@@ -4,15 +4,20 @@
 # runs it in the repository's root with the arguments, a path in them taken from where it was started (MINIMAXON_LAUNCH_DIR). It
 # holds no step of the gate: those are tools/gate/'s.
 $ErrorActionPreference = 'Stop'
-# Git for Windows' bash runs the scripts: the bash that PATH finds first may be WSL's, which would run them as Linux.
+# Git for Windows' bash runs the scripts: the bash that PATH finds first may be WSL's, which would run them as Linux. PATH holds the
+# installation's cmd\ from a Windows shell and its mingw64\bin\ from Git Bash, so bin\bash.exe is looked for above git.exe.
 $gitCommand = Get-Command git -ErrorAction SilentlyContinue
 if (-not $gitCommand) {
 	'tools/gate.ps1: git was not found on PATH: install Git for Windows so tools/scripts/fetch-seed.sh can run'
 	exit 1
 }
-$gitBash = Join-Path (Split-Path (Split-Path $gitCommand.Source)) 'bin\bash.exe'
-if (-not (Test-Path -LiteralPath $gitBash)) {
-	"tools/gate.ps1: git was found at $($gitCommand.Source), but '$gitBash' does not exist: install Git for Windows so tools/scripts/fetch-seed.sh can run"
+$gitBash = $null
+for ($dir = Split-Path $gitCommand.Source; $dir -and -not $gitBash; $dir = Split-Path $dir) {
+	$candidate = Join-Path $dir 'bin\bash.exe'
+	if (Test-Path -LiteralPath $candidate) { $gitBash = $candidate }
+}
+if (-not $gitBash) {
+	"tools/gate.ps1: git was found at $($gitCommand.Source), but no bin\bash.exe is above it: install Git for Windows so tools/scripts/fetch-seed.sh can run"
 	exit 1
 }
 $root = Split-Path $PSScriptRoot
@@ -23,19 +28,22 @@ $stamp = '.\bin\gate.fingerprint'
 # fingerprint is the digest of what a build of tools/gate/ reads, but a directory whose name starts with a dot, which holds no module
 # (`maxon test` stages a copy of the sources it tests in `.maxon\`).
 function Get-GateFingerprint {
-	$text = [Text.StringBuilder]::new()
 	$seedFile = [IO.FileInfo]::new((Join-Path $root $seed))
-	[void]$text.Append($gate).Append("`n").Append($seed).Append(' ').Append($seedFile.Length).Append(' ').Append($seedFile.LastWriteTimeUtc.Ticks).Append("`n")
+	# The files are listed in an order of their own: Windows PowerShell and PowerShell 7 enumerate a directory in different orders, and
+	# each host would otherwise see the other's fingerprint as a change and build the gate again, over one that is running.
+	$files = [Collections.Generic.List[string]]::new()
 	foreach ($dir in 'tools\gate', 'runtime', 'stdlib') {
 		foreach ($file in [IO.Directory]::EnumerateFiles((Join-Path $root $dir), '*', 'AllDirectories')) {
 			$name = $file.Substring($root.Length)
 			if ($name -match '\\\.') { continue }
 			$info = [IO.FileInfo]::new($file)
-			[void]$text.Append($name).Append(' ').Append($info.Length).Append(' ').Append($info.LastWriteTimeUtc.Ticks).Append("`n")
+			$files.Add("$name $($info.Length) $($info.LastWriteTimeUtc.Ticks)")
 		}
 	}
+	$files.Sort([StringComparer]::Ordinal)
+	$text = "$gate`n$seed $($seedFile.Length) $($seedFile.LastWriteTimeUtc.Ticks)`n$($files -join "`n")`n"
 	$sha = [Security.Cryptography.SHA256]::Create()
-	return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text.ToString()))).Replace('-', '')
+	return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text))).Replace('-', '')
 }
 
 # Windows PowerShell turns a native command's first stderr line into a terminating error under
@@ -53,6 +61,25 @@ function Invoke-Native($file, $arguments, [switch]$Capture) {
 	} finally {
 		$ErrorActionPreference = $prev
 	}
+}
+
+# Get-LaunchWords are the words the gate was started with, as they were typed, each a string of its own: Windows PowerShell hands a
+# native program a word of `-File` that starts with a dash and holds a space unquoted, unless it is copied. `pwsh -File` hands a script
+# a word that starts with a dash and holds a colon in two, split at the colon and without it (`--table=C:\x` is `--table=C` and `\x`),
+# so a script that the host started from its own command line reads its words from there, as the process was given them.
+function Get-LaunchWords($bound) {
+	$given = [Environment]::GetCommandLineArgs()
+	$switchesOnly = $true
+	for ($i = 1; $i -lt $given.Count; $i++) {
+		$named = try { [IO.Path]::GetFullPath($given[$i]) -ieq $PSCommandPath } catch { $false }
+		if ($named -and ($switchesOnly -or $given[$i - 1] -match '^[-/]f(i(l(e)?)?)?$')) {
+			return @(foreach ($word in ($given | Select-Object -Skip ($i + 1))) { "$word" })
+		}
+		if (-not $given[$i].StartsWith('-')) { $switchesOnly = $false }
+	}
+	# Started from a command, which reads a bare word with commas (--part=main,fuzz) as an array: each is given back as the one word it
+	# was written as.
+	return @(foreach ($arg in $bound) { if ($arg -is [array]) { $arg -join ',' } else { "$arg" } })
 }
 
 # The seed is the release tools/scripts/seed-tag pins, checked and fetched by the script every host uses (bash from Git for Windows, an authenticated gh).
@@ -82,9 +109,7 @@ try {
 		# A source changed while tools/gate/ was built leaves no stamp, so the next run builds it again.
 		if ((Get-GateFingerprint) -eq $fingerprint) { [IO.File]::WriteAllText((Join-Path $root $stamp), $fingerprint) }
 	}
-	# PowerShell reads a bare word with commas (--part=main,fuzz) as an array, which it would hand on as several arguments: each is
-	# given back as the one word it was written as. The list is kept a list when it holds one word, which is otherwise handed on as its letters.
-	$words = @(foreach ($arg in $args) { if ($arg -is [array]) { $arg -join ',' } else { $arg } })
+	$words = @(Get-LaunchWords $args)
 	& $gate @words
 	exit $LASTEXITCODE
 } finally {

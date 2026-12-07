@@ -1,4 +1,6 @@
-// Scopes: the declaration a place is in, named as a reader finds it, read from the parse of the place's file.
+// Scopes: each file's syntax table, read from its parse with every branch of its directives kept. A place is a run of
+// consecutive statements of one block inside one callable, so the table holds the callables, the declarations whose
+// bodies hold statements, and the statements of their blocks, each with its tokens and its shape.
 
 let scopeSeparator = "."
 
@@ -7,57 +9,520 @@ let extensionShown = "extension"
 // scannedModule numbers the module of one file's parse, whose diagnostics the scan never shows.
 let scannedModule = 0 as diag.ModuleID
 
-// DeclaredScope is a declaration with a body: where it starts, where its `end` label ends, and what the report calls it.
-type DeclaredScope
-	var start as Count
-	var until as Count
-	var shown as String
+typealias Shapes = Array with Word64
 
-	static function make(start Count, until Count, consumes shown String) returns DeclaredScope
-		return DeclaredScope{start: start, until: until, shown: shown}
+// Callable is a function, a method or a test whose body holds a statement: its tokens from the first of its declaration
+// to past the line of its end, those of its body's statements, what the report calls it, and the stretches of its blocks,
+// a range of its table's.
+export type Callable
+	export var header as Count
+	export var bodyFirst as Count
+	export var bodyLimit as Count
+	export var endLimit as Count
+	export var scope as String
+	var firstStretch as Count
+	var stretchLimit as Count
+
+	static function make(header Count, bodyFirst Count, bodyLimit Count, endLimit Count, consumes scope String, firstStretch Count, stretchLimit Count) returns Callable
+		return Callable{header: header, bodyFirst: bodyFirst, bodyLimit: bodyLimit, endLimit: endLimit, scope: scope, firstStretch: firstStretch, stretchLimit: stretchLimit}
 	end 'make'
 
-	// holds is whether the declaration is open at the end of a line: the line of its `end` ends where the declaration does,
-	// and is outside it.
-	function holds(lineEnd Count) returns bool
-		return start < lineEnd and lineEnd < until
-	end 'holds'
-end 'DeclaredScope'
+	export function body() returns Region
+		return Region.make(bodyFirst, limit: bodyLimit)
+	end 'body'
 
-typealias DeclaredScopes = Array with DeclaredScope
+	// shown is the tokens a copy of the whole body is reported with: the declaration's lines from its header to its end.
+	export function shown() returns Region
+		return Region.make(header, limit: endLimit)
+	end 'shown'
+end 'Callable'
 
-// declaredScopes is every declaration with a body in the file, in every branch of its directives, each before those it
-// holds. A syntax error abandons only what it is in, and a file that does not parse declares none.
-function declaredScopes(path String, text String, toks syntax.Tokens) returns DeclaredScopes
+export typealias Callables = Array with Callable
+
+// Statement is a statement of a callable: its tokens from its first to past the end of its line, the block it is a
+// statement of, and its shape, the kinds of its tokens that are not layout. A block's statements are consecutive in the
+// table, in their order.
+type Statement
+	var start as Count
+	var limit as Count
+	var block as Count
+	var shape as Word64
+
+	static function make(start Count, limit Count, block Count, shape Word64) returns Statement
+		return Statement{start: start, limit: limit, block: block, shape: shape}
+	end 'make'
+
+	// within is whether the statement's tokens but the end of its line lie in the region.
+	function within(r Region) returns bool
+		return start >= r.start and backward(limit, by: 1) <= r.limit
+	end 'within'
+end 'Statement'
+
+typealias Statements = Array with Statement
+
+// Stretch is a maximal run of sibling statements, from first up to limit in the table, in which each statement has the
+// shape of the one period after it, at least two periods long, with the least period that makes it one.
+type Stretch
+	var first as Count
+	var limit as Count
+	var period as Count
+
+	static function make(first Count, limit Count, period Count) returns Stretch
+		return Stretch{first: first, limit: limit, period: period}
+	end 'make'
+end 'Stretch'
+
+typealias Stretches = Array with Stretch
+
+// SyntaxTable is the callables and statements of a file, by the places of its tokens, or of a corpus once its files are
+// laid out.
+export type SyntaxTable
+	export var callables as Callables
+	var statements as Statements
+	var stretches as Stretches
+	var blocks as Count
+	// named is, in a file's table, each token's being a callee's name or a label; a corpus keeps its own.
+	var named as Flags
+
+	static function new() returns SyntaxTable
+		return SyntaxTable.unparsed(0)
+	end 'new'
+
+	// unparsed is the table of a file of the tokens that does not parse: no callable, and no token named.
+	static function unparsed(tokens Count) returns SyntaxTable
+		return SyntaxTable{callables: Callables.create(0), statements: Statements.create(0), stretches: Stretches.create(0), blocks: 0, named: Flags.create(tokens)}
+	end 'unparsed'
+
+	// append adds a file's table, its tokens shift places on.
+	function append(mutates self, other SyntaxTable, shift Count)
+		let statementShift = statements.count()
+		let stretchShift = stretches.count()
+		for f in other.callables 'callables'
+			callables.push(Callable.make(forward(f.header, by: shift), bodyFirst: forward(f.bodyFirst, by: shift), bodyLimit: forward(f.bodyLimit, by: shift), endLimit: forward(f.endLimit, by: shift), scope: f.scope.clone(), firstStretch: forward(f.firstStretch, by: stretchShift), stretchLimit: forward(f.stretchLimit, by: stretchShift)))
+		end 'callables'
+		for s in other.statements 'statements'
+			statements.push(Statement.make(forward(s.start, by: shift), limit: forward(s.limit, by: shift), block: forward(s.block, by: blocks), shape: s.shape))
+		end 'statements'
+		for st in other.stretches 'stretches'
+			stretches.push(Stretch.make(forward(st.first, by: statementShift), limit: forward(st.limit, by: statementShift), period: st.period))
+		end 'stretches'
+		blocks = try blocks + other.blocks otherwise panic("dupescan: more blocks than a count holds")
+	end 'append'
+
+	function statementAt(at Count) returns borrowed Statement
+		return try statements.get(at) otherwise panic("dupescan: a statement past the table")
+	end 'statementAt'
+
+	function callableAt(at Count) returns borrowed Callable
+		return try callables.get(at) otherwise panic("dupescan: a callable past the table")
+	end 'callableAt'
+
+	function stretchAt(at Count) returns borrowed Stretch
+		return try stretches.get(at) otherwise panic("dupescan: a stretch past the table")
+	end 'stretchAt'
+
+	// siblings is whether the statements at a and right after it are of one block.
+	function siblings(a Count) returns bool
+		let next = try a + 1 otherwise panic("dupescan: a statement past a count")
+		return next < statements.count() and self.statementAt(next).block == self.statementAt(a).block
+	end 'siblings'
+end 'SyntaxTable'
+
+// CallableDraft is a callable as the parse declares it: where its declaration starts and its `end` label ends, in its
+// text, its body and its name.
+type CallableDraft
+	var start as Count
+	var until as Count
+	var body as diag.U32
+	var scope as String
+
+	static function make(start Count, until Count, body diag.U32, consumes scope String) returns CallableDraft
+		return CallableDraft{start: start, until: until, body: body, scope: scope}
+	end 'make'
+end 'CallableDraft'
+
+typealias CallableDrafts = Array with CallableDraft
+
+typealias NodeIDs = Array with ast.NodeID
+
+// BlockDraft is a block's statements and where the first of them starts in the text.
+type BlockDraft
+	var start as Count
+	var stmts as NodeIDs
+
+	static function make(start Count, consumes stmts NodeIDs) returns BlockDraft
+		return BlockDraft{start: start, stmts: stmts}
+	end 'make'
+end 'BlockDraft'
+
+typealias BlockDrafts = Array with BlockDraft
+
+// fileSyntax is the syntax table of a file, by the places of its tokens. A syntax error abandons only the declaration it
+// is in, and a file that does not parse holds no callable.
+function fileSyntax(path String, text String, toks syntax.Tokens) returns SyntaxTable
 	let parsed = syntax.parseEveryBranch(scannedModule, path: path, text: text.clone())
-	var scopes = DeclaredScopes.create(0)
 	match consumes parsed 'parsed'
-		ok(m) then addDeclarations(m, toks: toks, scopes: scopes)
-		recovered(m, _) then addDeclarations(m, toks: toks, scopes: scopes)
-		err(_) then return scopes
+		ok(m) then return tableOf(m, toks: toks)
+		recovered(m, _) then return tableOf(m, toks: toks)
+		err(_) then return SyntaxTable.unparsed(toks.count())
 	end 'parsed'
-	return scopes
-end 'declaredScopes'
+end 'fileSyntax'
 
-function addDeclarations(m ast.ParsedModule, toks syntax.Tokens, mutates scopes DeclaredScopes)
+function tableOf(m ast.ParsedModule, toks syntax.Tokens) returns SyntaxTable
+	var drafts = CallableDrafts.create(0)
+	addDeclarations(m, toks: toks, drafts: drafts)
+	drafts.sortBy(function(a CallableDraft, b CallableDraft) gives table.countOrder(a.start, b: b.start))
+	let blocks = blocksOf(m.tree, drafts: drafts)
+	var built = SyntaxTable.new()
+	built.named = namedTokens(m.tree, toks: toks)
+	var next = 0 as Count
+	for d in drafts 'callables'
+		while next < blocks.count() and blockStart(blocks, at: next) < d.start 'before'
+			next = next + 1
+		end 'before'
+		let firstStretch = built.stretches.count()
+		while next < blocks.count() and blockStart(blocks, at: next) < d.until 'blocks'
+			addBlock(m.tree, toks: toks, stmts: blocks.get(next).stmts, into: built)
+			next = next + 1
+		end 'blocks'
+		let n = m.tree.listLen(d.body)
+		let first = firstTokenFrom(toks, offset: m.tree.startOf(m.tree.listAt(d.body, index: 0) as ast.NodeID) as Count)
+		let last = firstTokenFrom(toks, offset: m.tree.startOf(m.tree.listAt(d.body, index: backward(n, by: 1)) as ast.NodeID) as Count)
+		built.callables.push(Callable.make(firstTokenFrom(toks, offset: d.start), bodyFirst: first, bodyLimit: statementLimit(toks, start: last), endLimit: lineLimit(toks, at: firstTokenFrom(toks, offset: d.until)), scope: d.scope.clone(), firstStretch: firstStretch, stretchLimit: built.stretches.count()))
+	end 'callables'
+	return built
+end 'tableOf'
+
+function blockStart(blocks BlockDrafts, at Count) returns Count
+	return (try blocks.get(at) otherwise panic("dupescan: a block past the drafts")).start
+end 'blockStart'
+
+// lineLimit is past the end of the line of the token at at: past the newline there is, or at when none follows.
+function lineLimit(toks syntax.Tokens, at Count) returns Count
+	if at < toks.count() and toks.get(at).kind == syntax.TokenKind.newline then return at + 1
+	return at
+end 'lineLimit'
+
+// addBlock adds the block's statements, in order, and the stretches among them.
+function addBlock(tree ast.Tree, toks syntax.Tokens, stmts NodeIDs, mutates into SyntaxTable)
+	let first = into.statements.count()
+	for id in stmts 'statements'
+		let start = firstTokenFrom(toks, offset: tree.startOf(id) as Count)
+		let limit = statementLimit(toks, start: start)
+		into.statements.push(Statement.make(start, limit: limit, block: into.blocks, shape: shapeOf(toks, text: tree.text, named: into.named, start: start, limit: limit)))
+	end 'statements'
+	into.blocks = try into.blocks + 1 otherwise panic("dupescan: more blocks than a count holds")
+	addStretches(into, first: first)
+end 'addBlock'
+
+// statementLimit is past the newline that ends the statement whose first token is at start: the first at the statement's
+// own depth that no indented block follows.
+function statementLimit(toks syntax.Tokens, start Count) returns Count
+	var depth = 0 as Count
+	for t in start upto toks.count() 'tokens'
+		let kind = toks.get(t).kind
+		if kind == syntax.TokenKind.indent 'deeper'
+			depth = try depth + 1 otherwise panic("dupescan: more indents than a count holds")
+		end 'deeper' else if kind == syntax.TokenKind.dedent 'shallower'
+			depth = try depth - 1 otherwise panic("dupescan: a statement's block ends before its line")
+		end 'shallower' else if kind == syntax.TokenKind.newline and depth == 0 'line'
+			if t + 1 >= toks.count() or toks.get(t + 1).kind != syntax.TokenKind.indent then return t + 1
+		end 'line'
+	end 'tokens'
+	panic("dupescan: a statement with no end of line")
+end 'statementLimit'
+
+let fnvOffset = 0xCBF29CE484222325 as Word64
+
+let fnvPrime = 0x100000001B3 as Word64
+
+// shapeOf is the hash of the keys of the statement's tokens that are not layout.
+function shapeOf(toks syntax.Tokens, text String, named Flags, start Count, limit Count) returns Word64
+	var h = fnvOffset
+	for t in start upto limit 'tokens'
+		let tok = try toks.get(t) otherwise panic("dupescan: a statement past its tokens")
+		let kind = try tok.kind.ordinal as Byte otherwise panic("dupescan: a token kind past a byte")
+		if isLayoutKind(kind) then continue 'tokens'
+		h = mixKey(h, kind: kind, named: flagAt(named, at: t), text: text, start: tok.start as Count, length: tok.length as Count)
+	end 'tokens'
+	return h
+end 'shapeOf'
+
+// mixKey is the hash with a token's key mixed in: its kind, and its text when it is a callee's name or a label. Two
+// tokens are alike when their keys are equal (Corpus.alike).
+function mixKey(h Word64, kind Byte, named bool, text String, start Count, length Count) returns Word64
+	let mixed = (h xor (kind as Word64)) * fnvPrime
+	if not named then return mixed
+	return mixBytes((mixed xor namedBasis) * fnvPrime, text: text, start: start, length: length)
+end 'mixKey'
+
+// namedBasis marks a key that holds a text, so that it never meets the key of a token of the same kind that holds none.
+let namedBasis = 0xA5 as Word64
+
+// mixBytes is the hash with the bytes of a text from start mixed in, and their count.
+function mixBytes(h Word64, text String, start Count, length Count) returns Word64
+	var mixed = h
+	for i in 0 upto length 'bytes'
+		mixed = (mixed xor (text.byteAt(forward(start, by: i)) as Word64)) * fnvPrime
+	end 'bytes'
+	return (mixed xor (length as Word64)) * fnvPrime
+end 'mixBytes'
+
+// namedTokens is each token's being, by the parse, the name a call expression calls, bare or after `.`, or a label: an
+// argument's of a call, or a field's of a record literal. One inside a string's interpolation is part of the string's
+// token, which no other token is alike but by its text.
+function namedTokens(tree ast.Tree, toks syntax.Tokens) returns Flags
+	var named = Flags.create(toks.count())
+	for at in 1 upto tree.records.count() 'records'
+		let id = try at as ast.NodeID otherwise panic("dupescan: a node past its handles")
+		let kind = tree.kindOf(id)
+		let isCall = kind == ast.NodeKind.callExpr and isNamedCallee(tree, call: id)
+		let isLabel = (kind == ast.NodeKind.arg and ast.argLabelRef(tree, id: id) != 0) or kind == ast.NodeKind.structField
+		if not isCall and not isLabel then continue 'records'
+		match tokenAt(toks, offset: tree.startOf(id) as Count) 'token'
+			some(t) then setFlag(named, at: namedToken(tree, toks: toks, id: id, at: t, isCall: isCall), value: true)
+			none then continue 'records'
+		end 'token'
+	end 'records'
+	return named
+end 'namedTokens'
+
+// namedToken is the label at at, or the name the call that starts at at calls.
+function namedToken(tree ast.Tree, toks syntax.Tokens, id ast.NodeID, at Count, isCall bool) returns Count
+	if isCall then return calleeToken(tree, toks: toks, call: id, open: at)
+	return at
+end 'namedToken'
+
+function isNamedCallee(tree ast.Tree, call ast.NodeID) returns bool
+	let calleeKind = tree.kindOf(ast.callExprCallee(tree, id: call))
+	return calleeKind == ast.NodeKind.nameExpr or calleeKind == ast.NodeKind.memberExpr
+end 'isNamedCallee'
+
+// tokenAt is the token that starts at the offset, past an indentation there, or none when the offset is inside a token's
+// text: a string's interpolation.
+function tokenAt(toks syntax.Tokens, offset Count) returns Option with Count
+	let at = firstTokenFrom(toks, offset: offset)
+	if at < toks.count() and (toks.get(at).start as Count) == offset then return Option.some(at)
+	if at > 0 'inside'
+		let before = try toks.get(at - 1) otherwise panic("dupescan: a search past the tokens")
+		if (before.start as Count) < offset and offset < forward(before.start as Count, by: before.length as Count) then return Option.none
+	end 'inside'
+	panic("dupescan: a node that starts at no token")
+end 'tokenAt'
+
+// calleeToken is the token of the name the call calls: the one before the `(` the call starts at.
+function calleeToken(tree ast.Tree, toks syntax.Tokens, call ast.NodeID, open Count) returns Count
+	if (try toks.get(open) otherwise panic("dupescan: a call past its tokens")).kind != syntax.TokenKind.lParen then panic("dupescan: a call that starts at no '('")
+	let at = backward(open, by: 1)
+	let tok = try toks.get(at) otherwise panic("dupescan: a call past its tokens")
+	let from = tok.start as Count
+	let callee = ast.callExprCallee(tree, id: call)
+	var name = ""
+	if tree.kindOf(callee) == ast.NodeKind.nameExpr 'bare'
+		name = ast.nameExprName(tree, id: callee).clone()
+	end 'bare' else 'member'
+		name = ast.memberExprName(tree, id: callee).clone()
+	end 'member'
+	if tree.text.sliceBytes(from, endPos: forward(from, by: tok.length as Count)) != name then panic("dupescan: a call whose '(' does not follow its callee's name")
+	return at
+end 'calleeToken'
+
+// addStretches adds the stretches of the block whose statements are the table's from first on: from each statement, the
+// least period that repeats there, and the stretch it repeats over, which the next stretch starts after.
+function addStretches(mutates into SyntaxTable, first Count)
+	var shapes = Shapes.create(0)
+	for s in first upto into.statements.count() 'shapes'
+		shapes.push(into.statementAt(s).shape)
+	end 'shapes'
+	let n = shapes.count()
+	var i = 0 as Count
+	while forward(i, by: 1) < n 'stretches'
+		var period = 1 as Count
+		var found = false
+		while forward(i, by: doubled(period)) <= n 'periods'
+			if repeats(shapes, at: i, period: period) 'repeats'
+				found = true
+				break 'periods'
+			end 'repeats'
+			period = forward(period, by: 1)
+		end 'periods'
+		if not found 'none'
+			i = forward(i, by: 1)
+			continue 'stretches'
+		end 'none'
+		var limit = forward(i, by: doubled(period))
+		while limit < n and shapeAt(shapes, at: limit) == shapeAt(shapes, at: backward(limit, by: period)) 'longer'
+			limit = forward(limit, by: 1)
+		end 'longer'
+		into.stretches.push(Stretch.make(forward(first, by: i), limit: forward(first, by: limit), period: period))
+		i = limit
+	end 'stretches'
+end 'addStretches'
+
+function doubled(period Count) returns Count
+	return try period * 2 otherwise panic("dupescan: a period past a count")
+end 'doubled'
+
+// repeats is whether the period statements at at have the shapes of the period after them.
+function repeats(shapes Shapes, at Count, period Count) returns bool
+	for k in at upto forward(at, by: period) 'statements'
+		if shapeAt(shapes, at: k) != shapeAt(shapes, at: forward(k, by: period)) then return false
+	end 'statements'
+	return true
+end 'repeats'
+
+function shapeAt(shapes Shapes, at Count) returns Word64
+	return try shapes.get(at) otherwise panic("dupescan: a shape past its block")
+end 'shapeAt'
+
+// blocksOf is the blocks of statements of the tree, the callables' bodies among them, in the order of their first
+// statements.
+function blocksOf(tree ast.Tree, drafts CallableDrafts) returns BlockDrafts
+	var blocks = BlockDrafts.create(0)
+	for d in drafts 'bodies'
+		addListBlock(tree, ref: d.body, blocks: blocks)
+	end 'bodies'
+	for at in 1 upto tree.records.count() 'records'
+		let id = try at as ast.NodeID otherwise panic("dupescan: a node past its handles")
+		addBlocksOf(tree, id: id, blocks: blocks)
+	end 'records'
+	blocks.sortBy(function(a BlockDraft, b BlockDraft) gives table.countOrder(a.start, b: b.start))
+	return blocks
+end 'blocksOf'
+
+// addBlocksOf adds the blocks the node holds: the statement lists of a statement or a try's handler, and the one statement
+// of a match arm. A function's body is its callable's to add, and only a callable's are kept.
+function addBlocksOf(tree ast.Tree, id ast.NodeID, mutates blocks BlockDrafts)
+	match tree.kindOf(id) 'kind'
+		ifStmt then addBranchBlocks(tree, thenRef: ast.ifStmtThenRef(tree, id: id), elseRef: ast.ifStmtElseRef(tree, id: id), elseLabel: ast.ifStmtElseLabelRef(tree, id: id), blocks: blocks)
+		ifTryStmt then addBranchBlocks(tree, thenRef: ast.ifTryStmtThenRef(tree, id: id), elseRef: ast.ifTryStmtElseRef(tree, id: id), elseLabel: ast.ifTryStmtElseLabelRef(tree, id: id), blocks: blocks)
+		whileStmt then addListBlock(tree, ref: ast.whileStmtBodyRef(tree, id: id), blocks: blocks)
+		forStmt then addListBlock(tree, ref: ast.forStmtBodyRef(tree, id: id), blocks: blocks)
+		tryStmt then addListBlocks(tree, first: ast.tryStmtBodyRef(tree, id: id), second: ast.tryStmtHandlerRef(tree, id: id), blocks: blocks)
+		handlerBlock then addListBlock(tree, ref: ast.handlerBlockBodyRef(tree, id: id), blocks: blocks)
+		matchArm then addActionBlock(tree, action: ast.matchArmAction(tree, id: id), blocks: blocks)
+		none or
+		funcDecl or
+		param or
+		constDecl or
+		typeDecl or
+		fieldDecl or
+		extensionDecl or
+		enumDecl or
+		enumCaseDecl or
+		unionDecl or
+		unionCaseDecl or
+		aliasDecl or
+		funcType or
+		funcTypeParam or
+		bound or
+		typeRef or
+		typeCount or
+		typeParam or
+		constraint or
+		interfaceDecl or
+		funcSig or
+		endLabel or
+		letStmt or
+		destructStmt or
+		bindName or
+		tupleAssignStmt or
+		assignTarget or
+		discardStmt or
+		assignStmt or
+		exprStmt or
+		requiresStmt or
+		loopSetting or
+		throwStmt or
+		returnStmt or
+		breakStmt or
+		continueStmt or
+		matchStmt or
+		matchCore or
+		pattern or
+		memberExpr or
+		callExpr or
+		fromExpr or
+		unaryExpr or
+		asyncExpr or
+		awaitExpr or
+		castExpr or
+		binaryExpr or
+		rangeExpr or
+		condExpr or
+		tryExpr or
+		intLit or
+		floatLit or
+		strLit or
+		byteStrLit or
+		boolLit or
+		charLit or
+		nameExpr or
+		selfExpr or
+		tupleExpr or
+		structLitExpr or
+		structField or
+		collectionLitExpr or
+		arg or
+		spawnExpr or
+		panicExpr or
+		matchExpr or
+		typeQueryExpr or
+		closureExpr or
+		closureParam then return
+	end 'kind'
+end 'addBlocksOf'
+
+function addListBlocks(tree ast.Tree, first diag.U32, second diag.U32, mutates blocks BlockDrafts)
+	addListBlock(tree, ref: first, blocks: blocks)
+	addListBlock(tree, ref: second, blocks: blocks)
+end 'addListBlocks'
+
+// addBranchBlocks adds an if's branches. An else with no label is `else if`: the if it holds starts on the line of the
+// `end` before it and is a branch of the chain, not a statement of a block, and the record walk adds its own branches.
+function addBranchBlocks(tree ast.Tree, thenRef diag.U32, elseRef diag.U32, elseLabel diag.U32, mutates blocks BlockDrafts)
+	addListBlock(tree, ref: thenRef, blocks: blocks)
+	if elseLabel != 0 then addListBlock(tree, ref: elseRef, blocks: blocks)
+end 'addBranchBlocks'
+
+// addActionBlock adds an arm's statement, which an arm that gives a value or panics has none of.
+function addActionBlock(tree ast.Tree, action ast.NodeID, mutates blocks BlockDrafts)
+	if action == 0 then return
+	var one = NodeIDs.create(0)
+	one.push(action)
+	blocks.push(BlockDraft.make(tree.startOf(action) as Count, stmts: one))
+end 'addActionBlock'
+
+function addListBlock(tree ast.Tree, ref diag.U32, mutates blocks BlockDrafts)
+	let n = tree.listLen(ref)
+	if n == 0 then return
+	var stmts = NodeIDs.create(0)
+	for i in 0 upto n 'statements'
+		stmts.push(tree.listAt(ref, index: i) as ast.NodeID)
+	end 'statements'
+	let first = tree.startOf(tree.listAt(ref, index: 0) as ast.NodeID) as Count
+	blocks.push(BlockDraft.make(first, stmts: stmts))
+end 'addListBlock'
+
+function addDeclarations(m ast.ParsedModule, toks syntax.Tokens, mutates drafts CallableDrafts)
 	for d in m.decls 'decls'
 		if not isWritten(m.tree, d: d) then continue 'decls'
 		match d 'decl'
-			funcDecl(f) then addFunction(m.tree, f: f, toks: toks, scopes: scopes)
-			typeDecl(td) then addHolder(m.tree, id: td.id, endRef: td.endRef, shown: td.name, methods: td.methods, toks: toks, scopes: scopes)
-			enumDecl(ed) then addHolder(m.tree, id: ed.id, endRef: ed.endRef, shown: ed.name, methods: ed.methods, toks: toks, scopes: scopes)
-			unionDecl(ud) then addHolder(m.tree, id: ud.id, endRef: ud.endRef, shown: ud.name, methods: ud.methods, toks: toks, scopes: scopes)
-			extensionDecl(xd) then addHolder(m.tree, id: xd.id, endRef: xd.endRef, shown: extensionName(m.tree, id: xd.id, toks: toks), methods: xd.methods, toks: toks, scopes: scopes)
-			interfaceDecl(ifd) then addScope(m.tree, id: ifd.id, endRef: ifd.endRef, shown: ifd.name, toks: toks, scopes: scopes)
+			funcDecl(f) then addCallable(m.tree, f: f, holder: "", toks: toks, drafts: drafts)
+			typeDecl(td) then addMethods(m.tree, holder: td.name, methods: td.methods, toks: toks, drafts: drafts)
+			enumDecl(ed) then addMethods(m.tree, holder: ed.name, methods: ed.methods, toks: toks, drafts: drafts)
+			unionDecl(ud) then addMethods(m.tree, holder: ud.name, methods: ud.methods, toks: toks, drafts: drafts)
+			extensionDecl(xd) then addMethods(m.tree, holder: extensionName(m.tree, id: xd.id, toks: toks), methods: xd.methods, toks: toks, drafts: drafts)
+			interfaceDecl(_) then continue 'decls'
 			constDecl(_) then continue 'decls'
 			aliasDecl(_) then continue 'decls'
 		end 'decl'
 	end 'decls'
 end 'addDeclarations'
 
-// isWritten is whether the source writes the declaration: the parse also keeps one it abandoned by its name alone, whose
-// places take the scope around it, and files declarations of its own, a union's companion enum and a type's message
-// union, at the node of the declaration they come from.
+// isWritten is whether the source writes the declaration: the parse also keeps one it abandoned by its name alone, and
+// files declarations of its own, a union's companion enum and a type's message union, at the node of the declaration they
+// come from.
 function isWritten(tree ast.Tree, d ast.Decl) returns bool
 	let id = d.nodeID()
 	if tree.isAbandoned(id) then return false
@@ -74,26 +539,22 @@ function isWritten(tree ast.Tree, d ast.Decl) returns bool
 	end 'decl'
 end 'isWritten'
 
-// addHolder adds a declaration that holds methods, then the methods it did not abandon.
-function addHolder(tree ast.Tree, id ast.NodeID, endRef ast.NodeID, shown String, methods ast.FuncDeclList, toks syntax.Tokens, mutates scopes DeclaredScopes)
-	addScope(tree, id: id, endRef: endRef, shown: shown, toks: toks, scopes: scopes)
+// addMethods adds the methods of a declaration that holds them and did not abandon them, each named by the holder too.
+function addMethods(tree ast.Tree, holder String, methods ast.FuncDeclList, toks syntax.Tokens, mutates drafts CallableDrafts)
 	for f in methods 'methods'
-		if not tree.isAbandoned(f.id) then addFunction(tree, f: f, toks: toks, scopes: scopes)
+		if not tree.isAbandoned(f.id) then addCallable(tree, f: f, holder: holder, toks: toks, drafts: drafts)
 	end 'methods'
-end 'addHolder'
+end 'addMethods'
 
-function addFunction(tree ast.Tree, f ast.FuncDecl, toks syntax.Tokens, mutates scopes DeclaredScopes)
-	if f.testName != "" 'test'
-		addScope(tree, id: f.id, endRef: f.endRef, shown: "test '{f.testName}'", toks: toks, scopes: scopes)
-	end 'test' else 'function'
-		addScope(tree, id: f.id, endRef: f.endRef, shown: f.name, toks: toks, scopes: scopes)
-	end 'function'
-end 'addFunction'
-
-function addScope(tree ast.Tree, id ast.NodeID, endRef ast.NodeID, shown String, toks syntax.Tokens, mutates scopes DeclaredScopes)
-	let start = tree.startOf(id) as Count
-	scopes.push(DeclaredScope.make(start, until: endOf(tree, endRef: endRef, start: start, toks: toks), shown: shown.clone()))
-end 'addScope'
+// addCallable adds the function when its body holds a statement.
+function addCallable(tree ast.Tree, f ast.FuncDecl, holder String, toks syntax.Tokens, mutates drafts CallableDrafts)
+	if tree.listLen(f.body) == 0 then return
+	var shown = f.name.clone()
+	if f.testName != "" then shown = "test '{f.testName}'"
+	if holder != "" then shown = "{holder}{scopeSeparator}{shown}"
+	let start = tree.startOf(f.id) as Count
+	drafts.push(CallableDraft.make(start, until: endOf(tree, endRef: f.endRef, start: start, toks: toks), body: f.body, scope: shown))
+end 'addCallable'
 
 // endOf is where the label of a declaration's `end` ends, past its closing apostrophe. The tree holds no `end` that has no
 // label: that one is the first `end` at the depth the declaration starts at.
@@ -113,7 +574,8 @@ function endOf(tree ast.Tree, endRef ast.NodeID, start Count, toks syntax.Tokens
 	panic("dupescan: a declaration with no end")
 end 'endOf'
 
-// firstTokenFrom is the first token that starts at or after the offset.
+// firstTokenFrom is the first token that starts at or after the offset and is not an indent or a dedent: those start
+// where the first word of their line does, so a node's offset finds them first.
 function firstTokenFrom(toks syntax.Tokens, offset Count) returns Count
 	var low = 0 as Count
 	var high = toks.count()
@@ -125,8 +587,15 @@ function firstTokenFrom(toks syntax.Tokens, offset Count) returns Count
 			high = middle
 		end 'atOrAfter'
 	end 'search'
+	while low < toks.count() and isIndentation(toks.get(low).kind) 'indentation'
+		low = low + 1
+	end 'indentation'
 	return low
 end 'firstTokenFrom'
+
+function isIndentation(kind syntax.TokenKind) returns bool
+	return kind == syntax.TokenKind.indent or kind == syntax.TokenKind.dedent
+end 'isIndentation'
 
 // extensionName is `extension` and the extension's target as written, from the word after its keyword up to its
 // conformances, its constraints or the end of its line, each run of whitespace one space.
@@ -152,19 +621,3 @@ function extensionName(tree ast.Tree, id ast.NodeID, toks syntax.Tokens) returns
 	end 'target'
 	return shown
 end 'extensionName'
-
-// scopeAt is the declarations open at the end of the line of the token, outermost first, which for a place that starts
-// with a declaration's first line is that declaration; empty at the top level of a file.
-export function scopeAt(c Corpus, at Count) returns String
-	let lineEnd = c.lineEndAt(at)
-	var shown = ""
-	for s in c.fileOfToken(at).scopes 'scopes'
-		if not s.holds(lineEnd) then continue 'scopes'
-		if shown == "" 'first'
-			shown = s.shown.clone()
-		end 'first' else 'inner'
-			shown = "{shown}{scopeSeparator}{s.shown}"
-		end 'inner'
-	end 'scopes'
-	return shown
-end 'scopeAt'

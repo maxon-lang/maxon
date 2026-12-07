@@ -6,9 +6,6 @@ let defaultSimilarity = 80 as Count
 
 let mostSimilarity = 100 as Count
 
-// generatedSuffix ends the name of a file a generator writes, whose copies are its generator's to fold.
-let generatedSuffix = "_gen.maxon"
-
 // shownSubstitutions is the most substitutions the text report lists of a group; the JSON report lists every one.
 let shownSubstitutions = 12 as Count
 
@@ -24,11 +21,18 @@ type DupescanFlags
 	var includeGenerated as bool
 	var minTokens as Count
 	var similarity as Count
+	var workers as WorkerCount
 
 	static function new() returns DupescanFlags
-		return DupescanFlags{paths: ast.StringList.create(0), json: false, includeGenerated: false, minTokens: defaultMinTokens, similarity: defaultSimilarity}
+		return DupescanFlags{paths: ast.StringList.create(0), json: false, includeGenerated: false, minTokens: defaultMinTokens, similarity: defaultSimilarity, workers: defaultWorkers()}
 	end 'new'
 end 'DupescanFlags'
+
+// defaultWorkers is one fewer than the processors the runtime runs on, at least one: a scan leaves a processor to the
+// machine's other work.
+function defaultWorkers() returns WorkerCount
+	return try (Scheduler.processorCount() - 1) as WorkerCount otherwise 1
+end 'defaultWorkers'
 
 // dupescanCommand is the dupescan command: rest holds the command's name, then the paths and the options in any order.
 function dupescanCommand(rest StringArray) returns ExitCode
@@ -50,7 +54,11 @@ function dupescanCommand(rest StringArray) returns ExitCode
 				none then return refuseDupescanValue(arg, wanted: "a percentage from 1 to 100")
 			end 'percent'
 			if flags.similarity == 0 or flags.similarity > mostSimilarity then return refuseDupescanValue(arg, wanted: "a percentage from 1 to 100")
-		end 'similarity' else 'path'
+		end 'similarity' else if hasPrefix(arg, prefix: commandline.workersFlagPrefix) 'workers'
+			let given = parseCount(arg.sliceBytes(commandline.workersFlagPrefix.byteLength(), endPos: arg.byteLength()))
+			if not given.isSome() then return refuseDupescanValue(arg, wanted: "a count of threads from 1")
+			flags.workers = try given.unwrap() as WorkerCount otherwise return refuseDupescanValue(arg, wanted: "a count of threads from 1")
+		end 'workers' else 'path'
 			flags.paths.push(arg.clone())
 		end 'path'
 	end 'args'
@@ -69,7 +77,7 @@ end 'refuseDupescanValue'
 // isScannedPath is whether the scan reads the file: Maxon source, and a generator's output only when asked for.
 function isScannedPath(path String, includeGenerated bool) returns bool
 	if not project.isSourceFile(path) then return false
-	return includeGenerated or not path.endsWith(generatedSuffix)
+	return includeGenerated or not project.isGeneratedFile(path)
 end 'isScannedPath'
 
 // dupescanPaths scans the files under the paths and prints the groups found. A file that does not lex is reported and
@@ -86,7 +94,7 @@ function dupescanPaths(flags DupescanFlags) returns ExitCode
 		corpus.add(path, text: text)
 		if corpus.skipped.count() > skippedBefore and containsPath(flags.paths, path: path) then failed = true
 	end 'files'
-	let groups = dupescan.findGroups(corpus, options: dupescan.Options.make(flags.minTokens, similarity: flags.similarity))
+	let groups = dupescan.findGroups(corpus, options: dupescan.Options.make(flags.minTokens, similarity: flags.similarity), workers: flags.workers)
 	if flags.json 'json'
 		print("{dupescanJson(corpus, groups: groups)}\n")
 	end 'json' else 'text'

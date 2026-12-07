@@ -1,0 +1,123 @@
+// Spread: a scan's work split into chunks that run at once on worker threads. A chunk reads only what every chunk reads
+// and writes only its own result, its pieces are taken in their order, and the results are taken in the chunks' order,
+// so neither the count of workers nor the order the chunks run in reaches a group: the dupescan tests hold that at one,
+// two and every processor, and with the chunks taken in each traversal.
+
+// Spread is about how many chunks a scan's work is split into, how many workers they run on at once, and the order the
+// chunks, the clique search's roots, the sets it judges and each narrowing's steps are taken in.
+type Spread
+	var chunks as Count
+	var workers as WorkerCount
+	var traversal as Traversal
+
+	static function make(chunks Count, workers WorkerCount, traversal Traversal) returns Spread
+		return Spread{chunks: chunks, workers: workers, traversal: traversal}
+	end 'make'
+end 'Spread'
+
+// Traversal is an order of steps. No group depends on it: the dupescan tests take the groups in each.
+export enum Traversal
+	ascending
+	descending
+	// shuffled takes the even steps up, then the odd steps down.
+	shuffled
+end 'Traversal'
+
+// stepAt is the step's place among count steps taken in the traversal's order.
+function stepAt(traversal Traversal, step Count, count Count) returns Count
+	if step >= count then panic("dupescan: a step past its steps")
+	match traversal 'order'
+		ascending then return step
+		descending then return backward(count, by: forward(step, by: 1))
+		shuffled then return shuffledStep(step, count: count)
+	end 'order'
+end 'stepAt'
+
+// shuffledStep is the step's place among count steps taken evens up, then odds down.
+function shuffledStep(step Count, count Count) returns Count
+	let evens = forward(count, by: 1) / 2
+	if step < evens then return step * 2
+	return forward(try backward(backward(count, by: 1), by: step) * 2 otherwise panic("dupescan: a step past a count"), by: 1)
+end 'shuffledStep'
+
+// workChunks is about how many chunks a scan's work is split into: many more than the processors, so that a worker that
+// ends its chunk early takes another while a long one runs.
+let workChunks = 512 as Count
+
+// Chunks is pieces of work, numbered in the order a single thread would take them, each with a key, split into about as
+// many chunks as asked, each holding every piece of its keys: a piece reads and writes the state of its key alone, so a
+// chunk's pieces, taken in their numbers' order, do what one thread taking every piece in order does to them.
+type Chunks
+	// pieces is the pieces by key, each key's in their order; starts is where each chunk's pieces begin, and past the last.
+	var pieces as Links
+	var starts as Links
+
+	static function of(keys Links, asked Count) returns Chunks
+		let n = keys.count()
+		var pieces = Links.create(n)
+		for i in 0 upto n 'pieces'
+			setLink(pieces, at: i, value: i)
+		end 'pieces'
+		pieces.sortBy(function(x Count, y Count) gives pieceOrder(keys, x: x, y: y))
+		let size = forward(try n / asked otherwise panic("dupescan: work split into no chunks"), by: 1)
+		var starts = Links.create(0)
+		starts.push(0)
+		for at in 1 upto n 'starts'
+			let first = linkAt(starts, at: backward(starts.count(), by: 1))
+			if backward(at, by: first) >= size and linkAt(keys, at: linkAt(pieces, at: at)) != linkAt(keys, at: linkAt(pieces, at: backward(at, by: 1))) then starts.push(at)
+		end 'starts'
+		starts.push(n)
+		return Chunks{pieces: pieces, starts: starts}
+	end 'of'
+
+	// apart is the chunks of count pieces whose states are each their own.
+	static function apart(count Count, asked Count) returns Chunks
+		var keys = Links.create(0)
+		for i in 0 upto count 'keys'
+			keys.push(i)
+		end 'keys'
+		return Chunks.of(keys, asked: asked)
+	end 'apart'
+
+	function count() returns Count
+		return backward(starts.count(), by: 1)
+	end 'count'
+
+	// piecesOf is the chunk's pieces, in their order.
+	function piecesOf(chunk Count) returns Links
+		var taken = Links.create(0)
+		for at in linkAt(starts, at: chunk) upto linkAt(starts, at: forward(chunk, by: 1)) 'pieces'
+			taken.push(linkAt(pieces, at: at))
+		end 'pieces'
+		taken.sortBy(function(x Count, y Count) gives table.countOrder(x, b: y))
+		return taken
+	end 'piecesOf'
+end 'Chunks'
+
+// pieceOrder orders the pieces by key, then by number.
+function pieceOrder(keys Links, x Count, y Count) returns Ordering
+	let byKey = table.countOrder(linkAt(keys, at: x), b: linkAt(keys, at: y))
+	if byKey != Ordering.equalTo then return byKey
+	return table.countOrder(x, b: y)
+end 'pieceOrder'
+
+typealias VerifiedChunks = Array with Verifieds
+
+// mergedChunks is the copies of every chunk, in the chunks' order.
+function mergedChunks(consumes found VerifiedChunks, traversal Traversal) returns Verifieds
+	var held = found
+	var merged = Verifieds.create(0)
+	for slot in slotsOf(traversal, count: held.count()) 'merged'
+		merged.append(exchange(try held.get(slot) otherwise panic("dupescan: a chunk past its slots"), value: Verifieds.create(0)))
+	end 'merged'
+	return merged
+end 'mergedChunks'
+
+// slotsOf is, of each of count chunks in order, the slot that holds its result: slot i holds the chunk stepAt gives for i.
+function slotsOf(traversal Traversal, count Count) returns Links
+	var slots = Links.create(count)
+	for i in 0 upto count 'slots'
+		setLink(slots, at: stepAt(traversal, step: i, count: count), value: i)
+	end 'slots'
+	return slots
+end 'slotsOf'

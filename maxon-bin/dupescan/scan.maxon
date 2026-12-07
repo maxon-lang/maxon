@@ -1,8 +1,30 @@
-// dupescan finds the groups of duplicated and near-duplicated code of a corpus: seeds where runs of tokens share their
-// kinds, chained into regions, aligned, and joined into groups of places.
-export function findGroups(mutates c Corpus, options Options) returns Groups
-	c.lay()
-	let candidates = chainSeeds(c, seeds: findSeeds(c))
-	let pairs = verifiedPairs(c, candidates: candidates, options: options)
-	return groupPairs(c, pairs: pairs, options: options)
+// dupescan finds the groups of duplicated and near-duplicated code of a corpus: seeds where runs of tokens of callables'
+// bodies are alike, chained into regions, cut into runs of whole statements of one callable that verify, and joined
+// into groups of callables. Its work runs on at most workers threads at once, and the groups do not depend on how many.
+export function findGroups(mutates c Corpus, options Options, workers WorkerCount) returns Groups
+	let spread = Spread.make(workChunks, workers: workers, traversal: Traversal.ascending)
+	var found = verificationOf(c, options: options, spread: spread)
+	return groupsOf(c, periodic: found.periodic, verified: exchange(found.verified, value: Verifieds.create(0)), families: familiesOf(c, options: options), options: options, spread: spread)
 end 'findGroups'
+
+// Verification is a corpus's repeating stretches and the copies that verified in it.
+type Verification
+	var periodic as Periodic
+	var verified as Verifieds
+
+	static function make(consumes periodic Periodic, consumes verified Verifieds) returns Verification
+		return Verification{periodic: periodic, verified: verified}
+	end 'make'
+end 'Verification'
+
+function verificationOf(mutates c Corpus, options Options, spread Spread) returns Verification
+	c.lay()
+	let seeds = findSeeds(c)
+	let chained = chainSeeds(c, seeds: seeds, least: options.minTokens, spread: spread)
+	var periodic = periodicOf(c, seeds: seeds, overlapping: chained.overlapping, options: options)
+	let joined = joinedPairs(c, seeds: seeds)
+	let runs = runPlaces(c, joined: joined, options: options, periodic: periodic, spread: spread)
+	var verified = verifiedPairs(c, seeds: seeds, candidates: chained.candidates, periodic: periodic, options: options, spread: spread)
+	verified.append(runs)
+	return Verification.make(periodic, verified: verified)
+end 'verificationOf'

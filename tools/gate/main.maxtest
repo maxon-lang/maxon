@@ -1,0 +1,52 @@
+// The launchers, tools/gate.ps1 and tools/gate.sh, hand the gate the words they were typed as.
+
+typealias Commands = Array with StringArray
+
+// launchCommands are the ways each launcher is started. `pwsh` splits a script's argument that starts with a dash at its first
+// colon, the colon dropped, and the script must give the gate the word as it was typed.
+function launchCommands() returns Commands
+	var all = Commands.create(0)
+	#if os(Windows)
+		for host in ["powershell", "pwsh"] 'hosts'
+			all.push("{host} -NoProfile -File tools/gate.ps1".split(" "))
+			all.push("{host} -NoProfile tools/gate.ps1".split(" "))
+		end 'hosts'
+	#else
+		all.push("sh tools/gate.sh".split(" "))
+	#endif
+	return all
+end 'launchCommands'
+
+// printedBy runs the command, which ends with `selfargs`, and gives the lines that it printed.
+function printedBy(command StringArray, args StringArray) returns StringArray
+	var all = StringArray.create(0)
+	for (i, word) in command.enumerated() 'words'
+		if i > 0 then all.push(word.clone())
+	end 'words'
+	all.append(args.clone())
+	let program = try command.get(0) otherwise panic("a command of no program")
+	let out = try sys.ran("", env: sys.noEnvironment(), name: program, args: all) otherwise (error) 'unstarted'
+		panic("{error.text()}")
+	end 'unstarted'
+	if not out.succeeded then panic("{sys.commandText(program, args: all)}: {out.ending}\n{out.output}")
+	return sys.lines(out.standardOutput)
+end 'printedBy'
+
+test 'a path in a flag that the gate resolves reaches it whole through every launcher'
+	let compiler = try hosts.seedPath(hosts.target()) otherwise panic("the host has no seed")
+	let directory = sys.joined(try sys.absolute("tools"), rel: "a directory with spaces")
+	for command in launchCommands() 'commands'
+		var args = StringArray.create(0)
+		args.append(["selfargs", compiler.clone(), "maxon-bin"])
+		var wanted = StringArray.create(0)
+		for flag in launchDirectoryFlags() 'flags'
+			let word = "{flag}{sys.joined(directory, rel: "x.md")}"
+			args.push(word.clone())
+			wanted.push(word.clone())
+		end 'flags'
+		let printed = printedBy(command, args: args)
+		for word in wanted 'wanted'
+			if not printed.contains(word) then panic("{command.joined(separator: " ")} gave the gate something else than {word}:\n{printed.joined(separator: "\n")}")
+		end 'wanted'
+	end 'commands'
+end 'a path in a flag that the gate resolves reaches it whole through every launcher'

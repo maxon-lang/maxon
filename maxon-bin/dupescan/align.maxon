@@ -1,11 +1,11 @@
-// Alignment: the tokens two regions have in common, in order, as the longest common subsequence of their kinds, which
-// pairs the statements a copy kept and leaves out those it inserted or deleted.
+// Alignment: the tokens two regions have in common, in order, as the longest common subsequence of their alike tokens,
+// which pairs the statements a copy kept and leaves out those it inserted or deleted.
 
 // bandSlack is how far an alignment may stray from the diagonal beyond the difference of the regions' lengths: the most
 // tokens one side may insert before the other inserts as many.
 let bandSlack = 48 as Count
 
-// A pair of tokens of one kind scores the band's pairScore, which is more than every bonus of a whole alignment, so that
+// A pair of alike tokens scores the band's pairScore, which is more than every bonus of a whole alignment, so that
 // the alignment pairs the most tokens; of those that do, it takes the one whose pairs are most often written alike and at
 // the same place in their lines, which pairs equal names and leaves the tokens a copy inserted on lines of their own.
 let textBonus = 1 as Count
@@ -58,13 +58,20 @@ function sharePercent(shared Count, significantA Count, significantB Count) retu
 	return try shared * 2 * percent / total otherwise panic("dupescan: a share past a count")
 end 'sharePercent'
 
-// canReach is whether two regions of these sizes could be similar by threshold percent at all: the alignment pairs no more
-// tokens than the smaller has.
-export function canReach(significantA Count, significantB Count, threshold Count) returns bool
-	var least = significantA
-	if significantB < least then least = significantB
-	return sharePercent(least, significantA: significantA, significantB: significantB) >= threshold
+// canReach is whether two regions of these sizes, of which an alignment pairs at most paired tokens that are not layout,
+// could be similar by threshold percent at all.
+function canReach(paired Count, significantA Count, significantB Count, threshold Count) returns bool
+	return sharePercent(paired, significantA: significantA, significantB: significantB) >= threshold
 end 'canReach'
+
+// mayReach is whether the two regions could be similar by threshold percent: an alignment pairs no more tokens than the
+// smaller region holds, nor than alikeShared counts.
+function mayReach(c Corpus, a Region, b Region, threshold Count, mutates scratch Scratch) returns bool
+	let sa = c.significant(a)
+	let sb = c.significant(b)
+	if not canReach(sa if sa < sb else sb, significantA: sa, significantB: sb, threshold: threshold) then return false
+	return canReach(c.alikeShared(a, b: b, scratch: scratch), significantA: sa, significantB: sb, threshold: threshold)
+end 'mayReach'
 
 // Band is the cells of the alignment's table that it fills: row i, a token of the first region, holds the columns from
 // i - back to i + ahead, which hold the diagonal from the start of both regions to their ends.
@@ -76,7 +83,9 @@ type Band
 	var scores as Scores
 	var pairScore as Count
 
-	static function of(rows Count, columns Count) returns Band
+	// of is the band of the rows and columns over the scores, whose cells it reads only once the fill wrote them but row 0's
+	// and column 0's, which it sets to 0.
+	static function of(rows Count, columns Count, consumes scores Scores) returns Band
 		var back = bandSlack
 		var ahead = bandSlack
 		if rows > columns then back = try back + (rows - columns) otherwise panic("dupescan: a band past a count")
@@ -86,7 +95,15 @@ type Band
 		var least = rows
 		if columns < least then least = columns
 		let pairScore = try (least + 1) * (textBonus + columnBonus) + 1 otherwise panic("dupescan: a band past a count")
-		return Band{rows: rows, columns: columns, back: back, ahead: ahead, scores: Scores.create(cells), pairScore: pairScore}
+		var band = Band{rows: rows, columns: columns, back: back, ahead: ahead, scores: scores, pairScore: pairScore}
+		if band.scores.count() < cells then band.scores = Scores.create(cells)
+		for j in 0 to band.lastColumn(0) 'top'
+			band.setScore(forward(back, by: j), score: 0)
+		end 'top'
+		for i in 1 to (back if back < rows else rows) 'left'
+			band.setScore(band.rowBase(i), score: 0)
+		end 'left'
+		return band
 	end 'of'
 
 	function width() returns Count
@@ -110,50 +127,99 @@ type Band
 		return columns
 	end 'lastColumn'
 
-	function cell(i Count, j Count) returns Count
-		return try i * self.width() + (j + back - i) otherwise panic("dupescan: a cell past the band")
-	end 'cell'
+	// rowBase is where row i's column 0 would be: a cell of the row is at its base plus its column.
+	function rowBase(i Count) returns Count
+		return try i * self.width() + back - i otherwise panic("dupescan: a cell past the band")
+	end 'rowBase'
 
 	// at is the score of the cell, and 0 outside the band, which no path through the band leaves.
 	function at(i Count, j Count) returns Count
 		if not self.holds(i, j: j) then return 0
-		return try scores.get(self.cell(i, j: j)) otherwise panic("dupescan: a cell past the band")
+		return self.score(forward(self.rowBase(i), by: j))
 	end 'at'
 
-	function put(mutates self, i Count, j Count, score Count)
-		let index = self.cell(i, j: j)
-		try scores.set(index, value: score) otherwise panic("dupescan: a cell past the band")
-	end 'put'
+	function score(cell Count) returns Count
+		return try scores.get(cell) otherwise panic("dupescan: a cell past the band")
+	end 'score'
+
+	function setScore(mutates self, cell Count, score Count)
+		try scores.set(cell, value: score) otherwise panic("dupescan: a cell past the band")
+	end 'setScore'
 
 	function gain(c Corpus, a Count, b Count) returns Count
-		var score = pairScore
-		if c.sameText(a, b: b) then score = try score + textBonus otherwise panic("dupescan: a score past its range")
-		if c.columnAt(a) == c.columnAt(b) then score = try score + columnBonus otherwise panic("dupescan: a score past its range")
-		return score
+		return self.gainOf(c.textOf(a), textB: c.textOf(b), columnA: c.columnAt(a), columnB: c.columnAt(b))
 	end 'gain'
+
+	function gainOf(textA Count, textB Count, columnA Count, columnB Count) returns Count
+		var score = pairScore
+		if textA == textB then score = try score + textBonus otherwise panic("dupescan: a score past its range")
+		if columnA == columnB then score = try score + columnBonus otherwise panic("dupescan: a score past its range")
+		return score
+	end 'gainOf'
 end 'Band'
 
-export function align(c Corpus, a Region, b Region) returns Alignment
+// Scratch is what align and alikeShared fill, kept from one call to the next so that neither allocates: the band's cells,
+// the regions' keys, the second region's texts and columns, and the tallies of kinds and names.
+export type Scratch
+	var scores as Scores
+	var keysA as Links
+	var keysB as Links
+	var textsB as Links
+	var columnsB as Links
+	// kinds is 0 for every kind between two calls of alikeShared.
+	var kinds as Links
+	var namesA as Links
+	var namesB as Links
+
+	export static function new() returns Scratch
+		return Scratch{scores: Scores.create(0), keysA: Links.create(0), keysB: Links.create(0), textsB: Links.create(0), columnsB: Links.create(0), kinds: Links.create(kindCount), namesA: Links.create(0), namesB: Links.create(0)}
+	end 'new'
+end 'Scratch'
+
+// align fills the band a row at a time, carrying the cell to the left and the row above's cell to the upper left from
+// one column to the next: the cell above the row's last column is past the band only when that column is i + ahead.
+export function align(c Corpus, a Region, b Region, mutates scratch Scratch) returns Alignment
 	let n = a.tokens()
 	let m = b.tokens()
-	var band = Band.of(n, columns: m)
+	var band = Band.of(n, columns: m, scores: exchange(scratch.scores, value: Scores.create(0)))
+	c.alikeKeysOf(a, keys: scratch.keysA)
+	c.alikeKeysOf(b, keys: scratch.keysB)
+	scratch.textsB.truncate(0)
+	scratch.columnsB.truncate(0)
+	for at in b.start upto b.limit 'second'
+		scratch.textsB.push(c.textOf(at))
+		scratch.columnsB.push(c.columnAt(at))
+	end 'second'
 	for i in 1 to n 'rows'
 		var first = band.firstColumn(i)
 		if first == 0 then first = 1
-		for j in first to band.lastColumn(i) 'columns'
-			var best = band.at(i - 1, j: j)
-			let left = band.at(i, j: j - 1)
+		let last = band.lastColumn(i)
+		let keyA = linkAt(scratch.keysA, at: i - 1)
+		let ta = forward(a.start, by: i - 1)
+		let textA = c.textOf(ta)
+		let columnA = c.columnAt(ta)
+		let row = band.rowBase(i)
+		let above = band.rowBase(i - 1)
+		let aboveLimit = forward(i - 1, by: band.ahead)
+		var left = band.at(i, j: first - 1)
+		var upperLeft = band.at(i - 1, j: first - 1)
+		for j in first to last 'columns'
+			var up = 0 as Count
+			if j <= aboveLimit then up = band.score(forward(above, by: j))
+			var best = up
 			if left > best then best = left
-			let ta = try a.start + i - 1 otherwise panic("dupescan: a token past the region")
-			let tb = try b.start + j - 1 otherwise panic("dupescan: a token past the region")
-			if c.kindAt(ta) == c.kindAt(tb) 'pair'
-				let diagonal = try band.at(i - 1, j: j - 1) + band.gain(c, a: ta, b: tb) otherwise panic("dupescan: a score past its range")
+			if keyA == linkAt(scratch.keysB, at: j - 1) 'pair'
+				let diagonal = forward(upperLeft, by: band.gainOf(textA, textB: linkAt(scratch.textsB, at: j - 1), columnA: columnA, columnB: linkAt(scratch.columnsB, at: j - 1)))
 				if diagonal > best then best = diagonal
 			end 'pair'
-			band.put(i, j: j, score: best)
+			band.setScore(forward(row, by: j), score: best)
+			left = best
+			upperLeft = up
 		end 'columns'
 	end 'rows'
-	return traceBack(c, band: band, a: a, b: b)
+	let alignment = traceBack(c, band: band, a: a, b: b)
+	scratch.scores = exchange(band.scores, value: Scores.create(0))
+	return alignment
 end 'align'
 
 // traceBack walks the band from its last cell back to a cell of score 0, taking each pair that made a score.
@@ -165,7 +231,7 @@ function traceBack(c Corpus, band Band, a Region, b Region) returns Alignment
 		let score = band.at(i, j: j)
 		let ta = try a.start + i - 1 otherwise panic("dupescan: a token past the region")
 		let tb = try b.start + j - 1 otherwise panic("dupescan: a token past the region")
-		if c.kindAt(ta) == c.kindAt(tb) and score == (try band.at(i - 1, j: j - 1) + band.gain(c, a: ta, b: tb) otherwise panic("dupescan: a score past its range")) 'pair'
+		if c.alike(ta, b: tb) and score == (try band.at(i - 1, j: j - 1) + band.gain(c, a: ta, b: tb) otherwise panic("dupescan: a score past its range")) 'pair'
 			reversed.push(Match.make(ta, b: tb))
 			i = i - 1
 			j = j - 1
@@ -176,17 +242,22 @@ function traceBack(c Corpus, band Band, a Region, b Region) returns Alignment
 		end 'left'
 	end 'cells'
 	var matches = Matches.create(0)
-	var matched = 0 as Count
-	var alike = 0 as Count
 	var k = reversed.count()
 	while k > 0 'order'
 		k = k - 1
-		let mt = try reversed.get(k).clone() otherwise panic("dupescan: a match past the alignment")
-		if not c.isLayout(mt.a) 'counted'
-			matched = try matched + 1 otherwise panic("dupescan: matches past a count")
-			if c.sameText(mt.a, b: mt.b) then alike = try alike + 1 otherwise panic("dupescan: matches past a count")
-		end 'counted'
-		matches.push(mt)
+		matches.push(try reversed.get(k).clone() otherwise panic("dupescan: a match past the alignment"))
 	end 'order'
-	return Alignment.make(matches, significantA: c.significant(a), significantB: c.significant(b), matched: matched, alike: alike)
+	return alignmentOf(c, matches: matches, a: a, b: b)
 end 'traceBack'
+
+// alignmentOf is the alignment of the regions that the matches, in order, make.
+function alignmentOf(c Corpus, consumes matches Matches, a Region, b Region) returns Alignment
+	var matched = 0 as Count
+	var alike = 0 as Count
+	for mt in matches 'matches'
+		if c.isLayout(mt.a) then continue 'matches'
+		matched = try matched + 1 otherwise panic("dupescan: matches past a count")
+		if c.sameText(mt.a, b: mt.b) then alike = try alike + 1 otherwise panic("dupescan: matches past a count")
+	end 'matches'
+	return Alignment.make(matches, significantA: c.significant(a), significantB: c.significant(b), matched: matched, alike: alike)
+end 'alignmentOf'

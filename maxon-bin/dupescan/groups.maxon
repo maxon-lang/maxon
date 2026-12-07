@@ -1,9 +1,7 @@
-// Groups: the region pairs that verify, joined into the sets of places that copy one piece of code. Two regions of a file
-// that cover mostly the same tokens are one place; places that pair are one group.
-
-// sameExtentPercent is how much of the larger of two overlapping regions the overlap must cover for them to be one place:
-// a pair found inside a larger copy is a group of its own, since its other place may copy only that part.
-let sameExtentPercent = 50 as Count
+// Groups: the region pairs cut into runs of whole statements that each lie in one callable and verify again, the copies,
+// the sites where their ends meet in each unit, and the groups: each kept copy whole, and each maximal set of three or
+// more sites every two of which a copy maps onto each other, a site's place narrowed until every copy between two members
+// maps one place onto the other. A unit that repeats itself holds several sites of one group.
 
 // Options are what a scan reports: copies of at least minTokens tokens that are at least similarity percent alike.
 export type Options
@@ -26,7 +24,7 @@ end 'LineSpan'
 
 export typealias LineSpans = Array with LineSpan
 
-// Place is one copy of a group: its region, the declaration it is in, how alike it is to the group's first place, and,
+// Place is one copy of a group: its region, the callable it is in, how alike it is to the group's first place, and,
 // against that first place, the lines of each that the other has no counterpart of.
 export type Place
 	export var file as Count
@@ -60,10 +58,13 @@ end 'Substitution'
 
 export typealias Substitutions = Array with Substitution
 
-// Group is the places that copy one piece of code, the first being the one the others were aligned with.
+// Group is the places that copy one piece of code, in the order of their files and lines; the figures of each are taken
+// against the first.
 export type Group
 	export var places as Places
-	// tokens is the size of the first place, in tokens that are not layout.
+	// tokens is the size of the group's least place: its statements' tokens that are not layout, each stretch of one shape
+	// counted as one period where the first place, or for the first place another, does not copy it verbatim; of a family, a
+	// whole callable's tokens that are not layout, header to end.
 	export var tokens as Count
 	export var similarity as Count
 	export var substitutions as Substitutions
@@ -76,23 +77,6 @@ export type Group
 	export function saving() returns Count
 		return try (places.count() - 1) * tokens otherwise panic("dupescan: a saving past a count")
 	end 'saving'
-
-	// within is whether every place of the group lies inside a place of other, which has at least as many: the group then
-	// adds nothing to other.
-	function within(other Group) returns bool
-		if places.count() > other.places.count() then return false
-		for p in places 'places'
-			var held = false
-			for q in other.places 'others'
-				if p.file == q.file and q.region.holds(p.region) 'holds'
-					held = true
-					break 'others'
-				end 'holds'
-			end 'others'
-			if not held then return false
-		end 'places'
-		return true
-	end 'within'
 end 'Group'
 
 export typealias Groups = Array with Group
@@ -105,223 +89,1963 @@ typealias Alignments = Array with Alignment
 
 typealias Seen = table.StringMap with bool
 
-type Joins
-	var parent as Links
+typealias Vertices = Array with Links
 
-	static function of(count Count) returns Joins
-		var parent = Links.create(0)
-		for i in 0 upto count 'each'
-			parent.push(i)
-		end 'each'
-		return Joins{parent: parent}
-	end 'of'
+// Run is consecutive statements of one block, the table's from first to last.
+type Run
+	var first as Count
+	var last as Count
 
-	function root(mutates self, handle Count) returns Count
-		var at = handle
-		while self.parentOf(at) != at 'up'
-			let grand = self.parentOf(self.parentOf(at))
-			try parent.set(at, value: grand) otherwise panic("dupescan: a handle past the union")
-			at = grand
-		end 'up'
-		return at
-	end 'root'
+	static function make(first Count, last Count) returns Run
+		return Run{first: first, last: last}
+	end 'make'
 
-	function parentOf(at Count) returns Count
-		return try parent.get(at) otherwise panic("dupescan: a handle past the union")
-	end 'parentOf'
+	function count() returns Count
+		return forward(backward(last, by: first), by: 1)
+	end 'count'
+end 'Run'
 
-	// join makes one set of the sets of a and b, whose root is the lesser root, so that roots follow the handles' order.
-	function join(mutates self, a Count, b Count)
-		let ra = self.root(a)
-		let rb = self.root(b)
-		if ra == rb then return
-		if ra < rb 'lower'
-			try parent.set(rb, value: ra) otherwise panic("dupescan: a handle past the union")
-		end 'lower' else 'higher'
-			try parent.set(ra, value: rb) otherwise panic("dupescan: a handle past the union")
-		end 'higher'
-	end 'join'
-end 'Joins'
+typealias Runs = Array with Run
 
-// verifiedPairs is the pairs whose regions, made whole lines, align as alike as options ask and are large enough.
-export function verifiedPairs(c Corpus, candidates RegionPairs, options Options) returns RegionPairs
-	var kept = RegionPairs.create(0)
-	for pair in candidates 'pairs'
-		var whole as RegionPair
-		match consumes wholeLinePair(c, pair: pair) 'whole'
-			some(w) then whole = w
-			none then continue 'pairs'
-		end 'whole'
-		let a = whole.a.clone()
-		let b = whole.b.clone()
-		let sa = c.significant(a)
-		let sb = c.significant(b)
-		if sa < options.minTokens or sb < options.minTokens then continue 'pairs'
-		if not canReach(sa, significantB: sb, threshold: options.similarity) then continue 'pairs'
-		if align(c, a: a, b: b).similarity() < options.similarity then continue 'pairs'
-		kept.push(whole)
-	end 'pairs'
-	return kept
+// Cut is a run of each region of a pair, the runs whose statements the pair's alignment matches with each other.
+type Cut
+	var a as Run
+	var b as Run
+
+	static function make(consumes a Run, consumes b Run) returns Cut
+		return Cut{a: a, b: b}
+	end 'make'
+end 'Cut'
+
+typealias Cuts = Array with Cut
+
+// StatementPair is a statement of a run of each region that the alignment matches tokens of with each other, those runs,
+// and how many of the matches between the two statements are not layout.
+type StatementPair
+	var runA as Count
+	var runB as Count
+	var a as Count
+	var b as Count
+	var matched as Count
+
+	static function make(runA Count, runB Count, a Count, b Count) returns StatementPair
+		return StatementPair{runA: runA, runB: runB, a: a, b: b, matched: 0}
+	end 'make'
+
+	function sameRuns(other StatementPair) returns bool
+		return runA == other.runA and runB == other.runB
+	end 'sameRuns'
+
+	function sameStatements(other StatementPair) returns bool
+		return self.sameRuns(other) and a == other.a and b == other.b
+	end 'sameStatements'
+
+	// isAligned is whether the matches make the two whole statements, nested blocks included, as alike as similarity.
+	function isAligned(c Corpus, similarity Count) returns bool
+		return canReach(matched, significantA: c.significant(runRegion(c, run: Run.make(a, last: a))), significantB: c.significant(runRegion(c, run: Run.make(b, last: b))), threshold: similarity)
+	end 'isAligned'
+end 'StatementPair'
+
+typealias StatementPairs = Array with StatementPair
+
+// Verified is two runs that verified, each as the tokens it is reported with, their units, a run's callable or the
+// sequence of a run of whole callables, and the matches of the alignment that verified them, which are the copy's
+// correspondence: grouping maps one end's part onto the other's through them and aligns nothing again.
+export type Verified
+	var a as Region
+	var b as Region
+	var unitA as Count
+	var unitB as Count
+	var matches as Matches
+
+	static function make(consumes a Region, consumes b Region, unitA Count, unitB Count, consumes matches Matches) returns Verified
+		return Verified{a: a, b: b, unitA: unitA, unitB: unitB, matches: matches}
+	end 'make'
+
+	// swapped is the copy with its ends the other way round.
+	function swapped() returns Verified
+		var turned = Matches.create(0)
+		for mt in matches 'matches'
+			turned.push(Match.make(mt.b, b: mt.a))
+		end 'matches'
+		return Verified.make(b.clone(), b: a.clone(), unitA: unitB, unitB: unitA, matches: turned)
+	end 'swapped'
+end 'Verified'
+
+export typealias Verifieds = Array with Verified
+
+// PairIndex numbers pairs of regions by their exact tokens, in the order they were added.
+type PairIndex
+	var index as HashSlots
+	var pairs as RegionPairs
+
+	static function new() returns PairIndex
+		return PairIndex{index: HashSlots.of(firstPairSlots), pairs: RegionPairs.create(0)}
+	end 'new'
+
+	// slotOf is the slot that holds the pair, or the empty slot that would.
+	function slotOf(a Region, b Region, hash Word64) returns Count
+		var slot = index.slotOf(hash)
+		while index.isFilled(slot) 'probe'
+			let number = index.numberAt(slot)
+			let pair = try pairs.get(number) otherwise panic("dupescan: a pair past the index")
+			if index.hashOf(number) == hash and pair.a.start == a.start and pair.b.start == b.start and pair.a.limit == a.limit and pair.b.limit == b.limit then return slot
+			slot = index.nextSlot(slot)
+		end 'probe'
+		return slot
+	end 'slotOf'
+
+	function find(a Region, b Region) returns Option with Count
+		let slot = self.slotOf(a, b: b, hash: pairHash(a, b: b))
+		if not index.isFilled(slot) then return Option.none
+		return Option.some(index.numberAt(slot))
+	end 'find'
+
+	// add numbers the pair, which the index does not hold yet.
+	function add(mutates self, a Region, b Region) returns Count
+		let hash = pairHash(a, b: b)
+		let slot = self.slotOf(a, b: b, hash: hash)
+		if index.isFilled(slot) then panic("dupescan: a pair numbered twice")
+		pairs.push(RegionPair.make(a.clone(), b: b.clone()))
+		return index.add(slot, hash: hash)
+	end 'add'
+end 'PairIndex'
+
+// firstPairSlots is a pair index's first size, a power of two.
+let firstPairSlots = 4096 as Count
+
+// Verdicts is whether each pair of regions verified, by the pair's exact tokens: several chains reach one pair, and its
+// verdict and its runs are the same each time.
+type Verdicts
+	var numbers as PairIndex
+	var outcomes as Flags
+
+	static function new() returns Verdicts
+		return Verdicts{numbers: PairIndex.new(), outcomes: Flags.create(0)}
+	end 'new'
+
+	function known(a Region, b Region) returns Option with bool
+		return match numbers.find(a, b: b) 'found'
+			some(number) gives Option.some(flagAt(outcomes, at: number))
+			none gives Option.none
+		end 'found'
+	end 'known'
+
+	function record(mutates self, a Region, b Region, verified bool)
+		_ = numbers.add(a, b: b)
+		outcomes.push(verified)
+	end 'record'
+end 'Verdicts'
+
+function pairHash(a Region, b Region) returns Word64
+	var h = fnvOffset
+	h = (h xor (a.start as Word64)) * fnvPrime
+	h = (h xor (b.start as Word64)) * fnvPrime
+	h = (h xor (a.limit as Word64)) * fnvPrime
+	return (h xor (b.limit as Word64)) * fnvPrime
+end 'pairHash'
+
+typealias LastKept = table.IntMap with Count
+
+// Verifying is the runs kept so far and the verdicts of the pairs and of the cuts judged so far.
+type Verifying
+	var kept as Verifieds
+	var pairs as Verdicts
+	var cuts as Verdicts
+	var scratch as Scratch
+	// lastKept is, by the key of two callables, one more than the last kept copy between them; earlier is, of each kept
+	// copy, one more than the kept copy between the same two callables before it, or 0 for the first.
+	var lastKept as LastKept
+	var earlier as Links
+
+	static function new() returns Verifying
+		return Verifying{kept: Verifieds.create(0), pairs: Verdicts.new(), cuts: Verdicts.new(), scratch: Scratch.new(), lastKept: LastKept.new(), earlier: Links.create(0)}
+	end 'new'
+
+	function keep(mutates self, c Corpus, consumes copy Verified)
+		let key = callablesKey(c, a: copy.unitA, b: copy.unitB)
+		earlier.push(lastKept.getOr(key, fallback: 0))
+		lastKept.insert(key, value: forward(kept.count(), by: 1))
+		kept.push(copy)
+	end 'keep'
+
+	// holds is whether a kept copy of the pair's two callables holds each of its regions in one of its ends: every run the
+	// pair would verify lies inside that copy, which holds it, so verifying it adds no kept copy.
+	function holds(c Corpus, pair RegionPair) returns bool
+		let callableA = c.callableHolding(pair.a.start)
+		let callableB = c.callableHolding(pair.b.start)
+		if c.callableHolding(backward(pair.a.limit, by: 1)) != callableA or c.callableHolding(backward(pair.b.limit, by: 1)) != callableB then return false
+		var at = lastKept.getOr(callablesKey(c, a: callableA, b: callableB), fallback: 0)
+		while at > 0 'kept'
+			let k = backward(at, by: 1)
+			if k >= kept.count() then panic("dupescan: a kept copy past the kept")
+			if regionWithin(pair.a, of: kept.get(k).a) and regionWithin(pair.b, of: kept.get(k).b) then return true
+			if regionWithin(pair.a, of: kept.get(k).b) and regionWithin(pair.b, of: kept.get(k).a) then return true
+			at = linkAt(earlier, at: k)
+		end 'kept'
+		return false
+	end 'holds'
+end 'Verifying'
+
+// callablesKey is the key of two callables, whichever comes first.
+function callablesKey(c Corpus, a Count, b Count) returns Count
+	let n = c.scopes.callables.count()
+	return pairKey(a if a < b else b, b: b if a < b else a, n: n)
+end 'callablesKey'
+
+// verifiedPairs is the runs of the candidates, of the periodic's cuts and of its pairs of two blocks that verify. A
+// candidate with a cut that does not verify has each chain its chain continued verified as a candidate too, since a seed
+// farther on can move the alignment off the statements that verified without it; and the chain of each of its later
+// seeds becomes a candidate of its own, since a seed before can hold it in a pair that does not verify. Every verdict,
+// kept copy and queued seed a piece of this work reads is of the two callables the piece lies in, so the pieces are
+// verified in chunks of whole pairs of callables.
+function verifiedPairs(c Corpus, seeds Seeds, candidates Candidates, periodic Periodic, options Options, spread Spread) returns Verifieds
+	let chunks = Chunks.of(verifyKeys(c, candidates: candidates, periodic: periodic), asked: spread.chunks)
+	let n = chunks.count()
+	var found = VerifiedChunks.filled(n, value: Verifieds.create(0))
+	@workers spread.workers
+	parallel (i, out) in found.enumerated() 'chunks'
+		out = verifiedChunk(c, seeds: seeds, candidates: candidates, periodic: periodic, options: options, pieces: chunks.piecesOf(stepAt(spread.traversal, step: i as Count, count: n)))
+	end 'chunks'
+	return mergedChunks(found, traversal: spread.traversal)
 end 'verifiedPairs'
 
-// wholeLinePair is the pair with both regions cut to whole lines, none when either holds no whole line.
-function wholeLinePair(c Corpus, pair RegionPair) returns Option with RegionPair
-	var a as Region
-	match consumes wholeLines(c, region: pair.a) 'a'
-		some(r) then a = r
-		none then return Option.none
-	end 'a'
-	var b as Region
-	match consumes wholeLines(c, region: pair.b) 'b'
-		some(r) then b = r
-		none then return Option.none
-	end 'b'
-	return Option.some(RegionPair.make(a, b: b))
-end 'wholeLinePair'
+// verifyKeys is the key of the two callables of each piece of the verification, numbered as verifiedChunk takes them: the
+// periodic's cuts, its pairs apart, then the candidates.
+function verifyKeys(c Corpus, candidates Candidates, periodic Periodic) returns Links
+	var keys = Links.create(0)
+	for cut in periodic.cuts 'cuts'
+		keys.push(callablesKey(c, a: c.callableHolding(runRegion(c, run: cut.a).start), b: c.callableHolding(runRegion(c, run: cut.b).start)))
+	end 'cuts'
+	for pair in periodic.apart 'apart'
+		keys.push(pairCallablesKey(c, pair: pair))
+	end 'apart'
+	for candidate in candidates 'candidates'
+		keys.push(pairCallablesKey(c, pair: candidate.whole))
+	end 'candidates'
+	return keys
+end 'verifyKeys'
 
-// wholeLines is the region cut to the lines it holds whole: from the first token that starts a line to the end of the last
-// line that ends in it.
-export function wholeLines(c Corpus, region Region) returns Option with Region
-	var start = region.start
-	while start < region.limit and not c.startsLine(start) 'start'
-		start = start + 1
-	end 'start'
-	var limit = region.limit
-	while limit > start and not c.isNewline(limit - 1) 'end'
-		limit = limit - 1
-	end 'end'
-	if limit <= start then return Option.none
-	return Option.some(Region.make(start, limit: limit))
+function pairCallablesKey(c Corpus, pair RegionPair) returns Count
+	return callablesKey(c, a: c.callableHolding(pair.a.start), b: c.callableHolding(pair.b.start))
+end 'pairCallablesKey'
+
+typealias Queued = table.IntMap with bool
+
+// verifiedChunk is the runs that verify of the pieces, in order. A seed is marked when its chain is queued, before any
+// chain is verified: a chain that several failing chains hold is queued once. Each seed's chain is then verified, or a
+// chain holding it verified every cut.
+function verifiedChunk(c Corpus, seeds Seeds, candidates Candidates, periodic Periodic, options Options, pieces Links) returns Verifieds
+	var v = Verifying.new()
+	var queued = Queued.new()
+	var pending = Candidates.create(0)
+	let cuts = periodic.cuts.count()
+	let pairs = forward(cuts, by: periodic.apart.count())
+	for piece in pieces 'pieces'
+		if piece < cuts 'cut'
+			_ = verifyCut(c, cut: periodic.cuts.get(piece), periodic: periodic, options: options, v: v)
+			continue 'pieces'
+		end 'cut'
+		if piece < pairs 'apart'
+			_ = verifyPair(c, pair: try periodic.apart.get(backward(piece, by: cuts)) otherwise panic("dupescan: a pair past its list"), periodic: periodic, options: options, v: v)
+			continue 'pieces'
+		end 'apart'
+		pending.truncate(0)
+		pending.push(try candidates.get(backward(piece, by: pairs)).clone() otherwise panic("dupescan: a candidate past its list"))
+		var next = 0 as Count
+		while next < pending.count() 'pending'
+			let attempt = pending.get(next).clone()
+			next = forward(next, by: 1)
+			if v.holds(c, pair: attempt.whole) or verifyCandidate(c, candidate: attempt, periodic: periodic, options: options, v: v) then continue 'pending'
+			for prefix in prefixesOf(c, seeds: seeds, candidate: attempt) 'prefixes'
+				_ = verifyCandidate(c, candidate: prefix, periodic: periodic, options: options, v: v)
+			end 'prefixes'
+			for k in 1 upto attempt.seeds.count() 'suffixes'
+				let seed = linkAt(attempt.seeds, at: k)
+				if queued.has(seed) then continue 'suffixes'
+				queued.insert(seed, value: true)
+				pending.push(suffixOf(c, seeds: seeds, candidate: attempt, from: k))
+			end 'suffixes'
+		end 'pending'
+	end 'pieces'
+	return exchange(v.kept, value: Verifieds.create(0))
+end 'verifiedChunk'
+
+// verifyCandidate verifies the candidate's whole pair and is whether every cut of it verified. When one did not, the pair
+// is verified again as it ends at its last seeds' runs: taking those statements whole must not lose what verifies without
+// them.
+function verifyCandidate(c Corpus, candidate Candidate, periodic Periodic, options Options, mutates v Verifying) returns bool
+	if verifyPair(c, pair: candidate.whole, periodic: periodic, options: options, v: v) then return true
+	if candidate.seeded.a.limit != candidate.whole.a.limit or candidate.seeded.b.limit != candidate.whole.b.limit then _ = verifyPair(c, pair: candidate.seeded, periodic: periodic, options: options, v: v)
+	return false
+end 'verifyCandidate'
+
+// verifyPair keeps the runs of the pair that verify, and is whether it has a cut and every cut did: the pair is cut into
+// the runs its alignment matches, and each of those is aligned again and kept when as alike and as large as options ask.
+function verifyPair(c Corpus, pair RegionPair, periodic Periodic, options Options, mutates v Verifying) returns bool
+	if not pair.reaches(c, least: options.minTokens) then return false
+	let known = v.pairs.known(pair.a, b: pair.b)
+	let verified = match known 'known'
+		some(was) gives was
+		none gives pairVerifies(c, pair: pair, periodic: periodic, options: options, v: v)
+	end 'known'
+	if not known.isSome() then v.pairs.record(pair.a, b: pair.b, verified: verified)
+	return verified
+end 'verifyPair'
+
+function pairVerifies(c Corpus, pair RegionPair, periodic Periodic, options Options, mutates v Verifying) returns bool
+	let runsA = maximalRuns(c, region: pair.a)
+	let runsB = maximalRuns(c, region: pair.b)
+	if not reachesSize(c, runs: runsA, least: options.minTokens) or not reachesSize(c, runs: runsB, least: options.minTokens) then return false
+	// A pair whose regions each hold one whole statement has that pair of statements as its one cut: the pair's alignment
+	// would only find it.
+	if isOneStatement(runsA) and isOneStatement(runsB) 'one'
+		let cut = Cut.make(firstRun(runsA), b: firstRun(runsB))
+		if verifyCut(c, cut: cut, periodic: periodic, options: options, v: v) then return true
+		verifyNested(c, cut: cut, periodic: periodic, options: options, v: v)
+		return false
+	end 'one'
+	let alignment = align(c, a: pair.a, b: pair.b, scratch: v.scratch)
+	let pairs = statementPairsOf(c, matches: alignment.matches, runsA: runsA, runsB: runsB)
+	var every = true
+	var from = 0 as Count
+	while from < pairs.count() 'cuts'
+		var until = forward(from, by: 1)
+		while until < pairs.count() and pairAt(pairs, at: until).sameRuns(pairAt(pairs, at: from)) 'same'
+			until = forward(until, by: 1)
+		end 'same'
+		if not verifyCut(c, cut: spanOf(pairs, from: from, until: until), periodic: periodic, options: options, v: v) 'unverified'
+			every = false
+			verifyAligned(c, pairs: pairs, from: from, until: until, periodic: periodic, options: options, v: v)
+		end 'unverified'
+		from = until
+	end 'cuts'
+	return every and pairs.count() > 0
+end 'pairVerifies'
+
+// verifyAligned verifies, of a cut that did not, each longest run of its statement pairs that are each as alike as options
+// ask: statements a copy changed must not take with them the statements beside them that it copied whole. The statements
+// that one statement of a pair not alike is paired with are verified against its nested statements.
+function verifyAligned(c Corpus, pairs StatementPairs, from Count, until Count, periodic Periodic, options Options, mutates v Verifying)
+	var k = from
+	while k < until 'runs'
+		if not pairAt(pairs, at: k).isAligned(c, similarity: options.similarity) 'unaligned'
+			let shared = pastShared(c, pairs: pairs, from: k, until: until)
+			verifyNested(c, cut: spanOf(pairs, from: k, until: shared), periodic: periodic, options: options, v: v)
+			k = shared
+			continue 'runs'
+		end 'unaligned'
+		var past = forward(k, by: 1)
+		while past < until and pairAt(pairs, at: past).isAligned(c, similarity: options.similarity) 'aligned'
+			past = forward(past, by: 1)
+		end 'aligned'
+		if k > from or past < until then _ = verifyCut(c, cut: spanOf(pairs, from: k, until: past), periodic: periodic, options: options, v: v)
+		k = past
+	end 'runs'
+end 'verifyAligned'
+
+// pastShared is past the pairs from from on that share with the pair at from a statement holding nested statements, on
+// one side: past that pair alone when no other does.
+function pastShared(c Corpus, pairs StatementPairs, from Count, until Count) returns Count
+	let first = pairAt(pairs, at: from)
+	var onA = holdsStatements(c, statement: first.a)
+	var onB = holdsStatements(c, statement: first.b)
+	var past = forward(from, by: 1)
+	while past < until 'shared'
+		let pair = pairAt(pairs, at: past)
+		onA = onA and pair.a == first.a
+		onB = onB and pair.b == first.b
+		if not onA and not onB then break 'shared'
+		past = forward(past, by: 1)
+	end 'shared'
+	return past
+end 'pastShared'
+
+// verifyNested verifies the cut again, when one side is one statement holding nested statements and the other is not,
+// with that side taken as its nested statements. Each region of a pair is its outermost whole statements, so one that
+// holds a block whole pairs the statements the other cuts out of its copy of the block with the statement holding them.
+// Two statements that each hold a block are of one depth, and their alignment judged them. Each pass goes a block deeper.
+function verifyNested(c Corpus, cut Cut, periodic Periodic, options Options, mutates v Verifying)
+	let nestedA = isNesting(c, run: cut.a)
+	if nestedA == isNesting(c, run: cut.b) then return
+	_ = verifyPair(c, pair: RegionPair.make(nestedSide(c, run: cut.a, nested: nestedA), b: nestedSide(c, run: cut.b, nested: not nestedA)), periodic: periodic, options: options, v: v)
+end 'verifyNested'
+
+function isNesting(c Corpus, run Run) returns bool
+	return run.first == run.last and holdsStatements(c, statement: run.first)
+end 'isNesting'
+
+function holdsStatements(c Corpus, statement Count) returns bool
+	let st = c.scopes.statementAt(statement)
+	let next = c.firstStatementFrom(forward(st.start, by: 1))
+	return next < c.byStart.count() and c.scopes.statementAt(linkAt(c.byStart, at: next)).start < st.limit
+end 'holdsStatements'
+
+// nestedSide is the run's tokens, past its first when nested: the maximal runs of those are the statement's nested ones.
+function nestedSide(c Corpus, run Run, nested bool) returns Region
+	var region = runRegion(c, run: run)
+	if nested then region.start = forward(region.start, by: 1)
+	return region
+end 'nestedSide'
+
+// statementsOf is the tokens from the first to the last statement of the region's maximal runs, empty when it has none.
+// A region's cuts are made of those statements alone: two regions that share only a statement one of them cuts at its
+// edge are an ordinary pair, not one stretch.
+function statementsOf(c Corpus, region Region) returns Region
+	let runs = maximalRuns(c, region: region)
+	if runs.count() == 0 then return Region.make(region.start, limit: region.start)
+	return Region.make(runRegion(c, run: firstRun(runs)).start, limit: runRegion(c, run: runs.get(runs.count() - 1)).limit)
+end 'statementsOf'
+
+// maximalRuns is the runs of the statements that lie whole in the region and in no statement that does, in order.
+function maximalRuns(c Corpus, region Region) returns Runs
+	var runs = Runs.create(0)
+	var coveredUntil = region.start
+	for k in c.firstStatementFrom(region.start) upto c.byStart.count() 'statements'
+		let s = c.byStart.get(k)
+		let st = c.scopes.statementAt(s)
+		if st.start >= region.limit then break 'statements'
+		if st.start < coveredUntil or not st.within(region) then continue 'statements'
+		coveredUntil = st.limit
+		let n = runs.count()
+		if n > 0 'follows'
+			let last = runs.get(n - 1).last
+			if forward(last, by: 1) == s and c.scopes.siblings(last) 'sibling'
+				runs.set(n - 1, value: Run.make(runs.get(n - 1).first, last: s))
+				continue 'statements'
+			end 'sibling'
+		end 'follows'
+		runs.push(Run.make(s, last: s))
+	end 'statements'
+	return runs
+end 'maximalRuns'
+
+// reachesSize is whether one of the runs holds least tokens that are not layout: each cut of a pair lies in one run of
+// each side, and verifies only that large.
+function reachesSize(c Corpus, runs Runs, least Count) returns bool
+	for run in runs 'runs'
+		if c.significant(runRegion(c, run: run)) >= least then return true
+	end 'runs'
+	return false
+end 'reachesSize'
+
+function isOneStatement(runs Runs) returns bool
+	if runs.count() != 1 then return false
+	let run = firstRun(runs)
+	return run.first == run.last
+end 'isOneStatement'
+
+function firstRun(runs Runs) returns Run
+	return try runs.get(0).clone() otherwise panic("dupescan: a region with no run")
+end 'firstRun'
+
+function runRegion(c Corpus, run Run) returns Region
+	return Region.make(c.scopes.statementAt(run.first).start, limit: c.scopes.statementAt(run.last).limit)
+end 'runRegion'
+
+// statementPairsOf is the pairs of statements of the runs that the matches join, in order. The matches go forward in both
+// regions, so the pairs of one pair of runs are one stretch of them, and that stretch is a cut.
+function statementPairsOf(c Corpus, matches Matches, runsA Runs, runsB Runs) returns StatementPairs
+	var pairs = StatementPairs.create(0)
+	var ra = 0 as Count
+	var rb = 0 as Count
+	var open = false
+	var current = StatementPair.make(0, runB: 0, a: 0, b: 0)
+	for mt in matches 'matches'
+		if c.isLayout(mt.a) then continue 'matches'
+		ra = runPast(c, runs: runsA, from: ra, at: mt.a)
+		rb = runPast(c, runs: runsB, from: rb, at: mt.b)
+		if ra >= runsA.count() or rb >= runsB.count() then break 'matches'
+		let runA = runsA.get(ra)
+		let runB = runsB.get(rb)
+		if not runHolds(c, run: runA, at: mt.a) or not runHolds(c, run: runB, at: mt.b) then continue 'matches'
+		let pair = StatementPair.make(ra, runB: rb, a: statementHolding(c, run: runA, at: mt.a), b: statementHolding(c, run: runB, at: mt.b))
+		if open and not current.sameStatements(pair) then pairs.push(current.clone())
+		if not open or not current.sameStatements(pair) then current = pair.clone()
+		current.matched = forward(current.matched, by: 1)
+		open = true
+	end 'matches'
+	if open then pairs.push(current)
+	return pairs
+end 'statementPairsOf'
+
+// spanOf is the cut of the statement pairs from from up to until, which are of one pair of runs.
+function spanOf(pairs StatementPairs, from Count, until Count) returns Cut
+	let first = pairAt(pairs, at: from)
+	let last = pairAt(pairs, at: backward(until, by: 1))
+	return Cut.make(Run.make(first.a, last: last.a), b: Run.make(first.b, last: last.b))
+end 'spanOf'
+
+function pairAt(pairs StatementPairs, at Count) returns StatementPair
+	return try pairs.get(at).clone() otherwise panic("dupescan: a statement pair past the pairs")
+end 'pairAt'
+
+// runPast is the first run from from on that does not end before the token.
+function runPast(c Corpus, runs Runs, from Count, at Count) returns Count
+	var r = from
+	while r < runs.count() and c.scopes.statementAt(runs.get(r).last).limit <= at 'past'
+		r = r + 1
+	end 'past'
+	return r
+end 'runPast'
+
+function runHolds(c Corpus, run Run, at Count) returns bool
+	return c.scopes.statementAt(run.first).start <= at and at < c.scopes.statementAt(run.last).limit
+end 'runHolds'
+
+// statementHolding is the last statement of the run that starts at or before the token.
+function statementHolding(c Corpus, run Run, at Count) returns Count
+	var low = run.first
+	var high = forward(run.last, by: 1)
+	while low < high and high - low > 1 'search'
+		let middle = low + (high - low) / 2
+		if c.scopes.statementAt(middle).start <= at 'atOrBefore'
+			low = middle
+		end 'atOrBefore' else 'after'
+			high = middle
+		end 'after'
+	end 'search'
+	return low
+end 'statementHolding'
+
+// verifyCut keeps the cut's runs, and is whether it did, when each is large enough and they are as alike as options ask.
+// Two runs of one callable that share a token are one place, not a copy.
+function verifyCut(c Corpus, cut Cut, periodic Periodic, options Options, mutates v Verifying) returns bool
+	let a = runRegion(c, run: cut.a)
+	let b = runRegion(c, run: cut.b)
+	let callableA = c.callableHolding(a.start)
+	let callableB = c.callableHolding(b.start)
+	if callableA == callableB and a.overlap(b) > 0 then return false
+	let sa = c.significant(a)
+	let sb = c.significant(b)
+	if sa < options.minTokens or sb < options.minTokens then return false
+	let known = v.cuts.known(a, b: b)
+	if known.isSome() then return known.unwrap()
+	let shownA = shownRegion(c, run: a, callable: callableA)
+	let shownB = shownRegion(c, run: b, callable: callableB)
+	let matches = cutMatches(c, cut: cut, a: a, b: b, shownA: shownA, shownB: shownB, periodic: periodic, options: options, scratch: v.scratch)
+	let verified = matches.isSome()
+	// The runs are kept only when the verdict is first recorded: a cut that several pairs reach is kept once.
+	v.cuts.record(a, b: b, verified: verified)
+	if verified then v.keep(c, copy: Verified.make(shownA, b: shownB, unitA: callableA, unitB: callableB, matches: matches.unwrap()))
+	return verified
+end 'verifyCut'
+
+// cutMatches is the matches of the cut's runs a and b, each large enough, when they are as alike as options ask and as
+// large once a stretch that repeats counts one period. A run shown as its callable's whole declaration is aligned as that
+// too, and must be as alike so: the copy's correspondence covers what it reports.
+function cutMatches(c Corpus, cut Cut, a Region, b Region, shownA Region, shownB Region, periodic Periodic, options Options, mutates scratch Scratch) returns Option with Matches
+	let callableA = c.callableHolding(a.start)
+	let callableB = c.callableHolding(b.start)
+	if callableA == callableB and not areTiles(c, stretches: stretchesOf(c, periodic: periodic, callable: callableA), cut: cut, a: a, b: b) then return Option.none
+	if not mayReach(c, a: a, b: b, threshold: options.similarity, scratch: scratch) then return Option.none
+	var alignment = align(c, a: a, b: b, scratch: scratch)
+	if alignment.similarity() < options.similarity then return Option.none
+	if sizeOf(c, periodic: periodic, region: a, matches: alignment.matches, second: false) < options.minTokens then return Option.none
+	if sizeOf(c, periodic: periodic, region: b, matches: alignment.matches, second: true) < options.minTokens then return Option.none
+	if regionOrder(shownA, y: a) == Ordering.equalTo and regionOrder(shownB, y: b) == Ordering.equalTo then return Option.some(exchange(alignment.matches, value: Matches.create(0)))
+	var shown = align(c, a: shownA, b: shownB, scratch: scratch)
+	if shown.similarity() < options.similarity then return Option.none
+	return Option.some(exchange(shown.matches, value: Matches.create(0)))
+end 'cutMatches'
+
+// shownRegion is the run's tokens, or its callable's whole declaration when the run is the whole body.
+function shownRegion(c Corpus, run Region, callable Count) returns Region
+	let f = c.scopes.callableAt(callable)
+	if run.start == f.bodyFirst and run.limit == f.bodyLimit then return f.shown()
+	return run.clone()
+end 'shownRegion'
+
+// sizeOf is how many tokens of callables' bodies in the region are not layout, each stretch in it that repeats, of
+// statements of one shape or alike or of callables alike, counted as its first period unless the matches pair it, token
+// by token, with tokens written alike outside that stretch: a table copied verbatim keeps its size, one written with other
+// rows counts one row, and two periods of one stretch are never verbatim copies. Where stretches overlap, a token any of
+// them leaves out is left out. The matches are of the region on their second side when second.
+function sizeOf(c Corpus, periodic Periodic, region Region, matches Matches, second bool) returns Count
+	var counted = bodyTokens(c, region: region)
+	let first = c.callableFrom(region.start)
+	var limit = first
+	while limit < c.scopes.callables.count() and c.scopes.callableAt(limit).bodyFirst < region.limit 'callables'
+		for stretch in stretchesOf(c, periodic: periodic, callable: limit) 'stretches'
+			uncountRepeats(c, stretch: stretch, region: region, matches: matches, second: second, counted: counted)
+		end 'stretches'
+		limit = forward(limit, by: 1)
+	end 'callables'
+	if backward(limit, by: first) < 2 then return flagsSet(counted)
+	for st in periodic.callableStretches 'callableStretches'
+		uncountPeriods(c, stretch: st, region: region, first: first, limit: limit, matches: matches, second: second, counted: counted)
+	end 'callableStretches'
+	return flagsSet(counted)
+end 'sizeOf'
+
+// uncountPeriods leaves out the bodies of the callables past the stretch's first period that lie in the region, those
+// from first up to limit, but a body the matches copy verbatim from outside the stretch.
+function uncountPeriods(c Corpus, stretch Stretch, region Region, first Count, limit Count, matches Matches, second bool, mutates counted Flags)
+	let from = stretch.first if stretch.first > first else first
+	let until = stretch.limit if stretch.limit < limit else limit
+	if until <= from or backward(until, by: from) <= stretch.period then return
+	let outside = Region.make(c.scopes.callableAt(stretch.first).header, limit: c.scopes.callableAt(backward(stretch.limit, by: 1)).endLimit)
+	for k in forward(from, by: stretch.period) upto until 'repeated'
+		let body = clipped(c.scopes.callableAt(k).body(), to: region)
+		if isVerbatim(c, from: body.start, until: body.limit, outside: outside, matches: matches, second: second) then continue 'repeated'
+		for at in body.start upto body.limit 'tokens'
+			setFlag(counted, at: backward(at, by: region.start), value: false)
+		end 'tokens'
+	end 'repeated'
+end 'uncountPeriods'
+
+// areTiles is whether each stretch that holds both runs has each as one of its whole tiles: inside a stretch only its
+// periods are places, so two other runs of it never pair, touching or not, and a tile's size is one period's.
+function areTiles(c Corpus, stretches Stretches, cut Cut, a Region, b Region) returns bool
+	for st in stretches 'stretches'
+		let span = stretchRegion(c, stretch: st)
+		if not regionWithin(a, of: span) or not regionWithin(b, of: span) then continue 'stretches'
+		if not isTile(st, run: cut.a) or not isTile(st, run: cut.b) then return false
+	end 'stretches'
+	return true
+end 'areTiles'
+
+function isTile(st Stretch, run Run) returns bool
+	if run.first < st.first or run.last >= st.limit or forward(run.last, by: 1) != forward(run.first, by: st.period) then return false
+	return (try backward(run.first, by: st.first) mod st.period otherwise panic("dupescan: a stretch of no period")) == 0
+end 'isTile'
+
+// stretchesOf is the callable's stretches of one shape and those its overlapping chains found.
+function stretchesOf(c Corpus, periodic Periodic, callable Count) returns Stretches
+	let f = c.scopes.callableAt(callable)
+	var stretches = Stretches.create(0)
+	for st in f.firstStretch upto f.stretchLimit 'shaped'
+		stretches.push(c.scopes.stretchAt(st).clone())
+	end 'shaped'
+	for st in periodic.firstOf(callable) upto periodic.limitOf(callable) 'alike'
+		stretches.push(periodic.stretchAt(st))
+	end 'alike'
+	return stretches
+end 'stretchesOf'
+
+function stretchRegion(c Corpus, stretch Stretch) returns Region
+	return Region.make(c.scopes.statementAt(stretch.first).start, limit: c.scopes.statementAt(backward(stretch.limit, by: 1)).limit)
+end 'stretchRegion'
+
+// bodyTokens flags the tokens of the region that are not layout and of a callable's body: a run of whole callables counts
+// each body.
+function bodyTokens(c Corpus, region Region) returns Flags
+	var counted = Flags.create(region.tokens())
+	var k = c.callableFrom(region.start)
+	while k < c.scopes.callables.count() and c.scopes.callableAt(k).bodyFirst < region.limit 'callables'
+		let body = clipped(c.scopes.callableAt(k).body(), to: region)
+		for at in body.start upto body.limit 'tokens'
+			if not c.isLayout(at) then setFlag(counted, at: backward(at, by: region.start), value: true)
+		end 'tokens'
+		k = forward(k, by: 1)
+	end 'callables'
+	return counted
+end 'bodyTokens'
+
+function flagsSet(flags Flags) returns Count
+	var size = 0 as Count
+	for flag in flags 'flags'
+		if flag then size = forward(size, by: 1)
+	end 'flags'
+	return size
+end 'flagsSet'
+
+// uncountRepeats leaves out the tokens past the first period of the stretch's statements that lie whole in the region,
+// when more than one period does and the matches do not copy them verbatim.
+function uncountRepeats(c Corpus, stretch Stretch, region Region, matches Matches, second bool, mutates counted Flags)
+	var first = stretch.first
+	while first < stretch.limit and not c.scopes.statementAt(first).within(region) 'before'
+		first = forward(first, by: 1)
+	end 'before'
+	var limit = first
+	while limit < stretch.limit and c.scopes.statementAt(limit).within(region) 'inside'
+		limit = forward(limit, by: 1)
+	end 'inside'
+	if backward(limit, by: first) <= stretch.period then return
+	let from = c.scopes.statementAt(first).start
+	let until = clipped(Region.make(from, limit: c.scopes.statementAt(backward(limit, by: 1)).limit), to: region).limit
+	if isVerbatim(c, from: from, until: until, outside: stretchRegion(c, stretch: stretch), matches: matches, second: second) then return
+	for at in c.scopes.statementAt(forward(first, by: stretch.period)).start upto until 'repeated'
+		setFlag(counted, at: backward(at, by: region.start), value: false)
+	end 'repeated'
+end 'uncountRepeats'
+
+function setFlag(mutates flags Flags, at Count, value bool)
+	try flags.set(at, value: value) otherwise panic("dupescan: a flag past its list")
+end 'setFlag'
+
+// isVerbatim is whether the matches pair each token from from up to until, in order, with a token written alike on the
+// other side, outside the region outside, with no token there left out between them.
+function isVerbatim(c Corpus, from Count, until Count, outside Region, matches Matches, second bool) returns bool
+	let k0 = firstMatchFrom(matches, at: from, second: second)
+	let n = backward(until, by: from)
+	if forward(k0, by: n) > matches.count() or n == 0 then return false
+	let theirs = sideOf(matchAt(matches, at: k0), second: not second)
+	if Region.make(theirs, limit: forward(theirs, by: n)).overlap(outside) > 0 then return false
+	for i in 0 upto n 'tokens'
+		let mt = matchAt(matches, at: forward(k0, by: i))
+		if sideOf(mt, second: second) != forward(from, by: i) or sideOf(mt, second: not second) != forward(theirs, by: i) then return false
+		if not c.sameText(mt.a, b: mt.b) then return false
+	end 'tokens'
+	return true
+end 'isVerbatim'
+
+function matchAt(matches Matches, at Count) returns Match
+	return try matches.get(at).clone() otherwise panic("dupescan: a match past the alignment")
+end 'matchAt'
+
+function sideOf(mt Match, second bool) returns Count
+	if second then return mt.b
+	return mt.a
+end 'sideOf'
+
+// firstMatchFrom is the first match whose token on the side asked for is at or after at: the matches go forward on both.
+function firstMatchFrom(matches Matches, at Count, second bool) returns Count
+	var low = 0 as Count
+	var high = matches.count()
+	while low < high 'search'
+		let middle = low + (high - low) / 2
+		if sideOf(matchAt(matches, at: middle), second: second) < at 'before'
+			low = middle + 1
+		end 'before' else 'atOrAfter'
+			high = middle
+		end 'atOrAfter'
+	end 'search'
+	return low
+end 'firstMatchFrom'
+
+// Pair is an arc's tail and head.
+type Pair
+	var tail as Count
+	var head as Count
+
+	static function make(tail Count, head Count) returns Pair
+		return Pair{tail: tail, head: head}
+	end 'make'
+end 'Pair'
+
+typealias Pairs = Array with Pair
+
+function pairOrder(x Pair, y Pair) returns Ordering
+	let byTail = table.countOrder(x.tail, b: y.tail)
+	if byTail != Ordering.equalTo then return byTail
+	return table.countOrder(x.head, b: y.head)
+end 'pairOrder'
+
+// Arcs is a graph's arcs by their tails: the heads of vertex v's arcs are those of heads from first[v] up to first[v + 1],
+// in order, so that one vertex's arcs are a slice and a lookup is a binary search.
+type Arcs
+	var first as Links
+	var heads as Links
+
+	// of is the arcs of the pairs, each once, in the order of their tails and then of their heads.
+	static function of(vertices Count, pairs Pairs) returns Arcs
+		var ordered = pairs.clone()
+		ordered.sortBy(pairOrder)
+		var first = Links.create(0)
+		var heads = Links.create(0)
+		var at = 0 as Count
+		for v in 0 upto vertices 'vertices'
+			first.push(heads.count())
+			while at < ordered.count() and ordered.get(at).tail == v 'arcs'
+				let n = heads.count()
+				if n == linkAt(first, at: v) or linkAt(heads, at: backward(n, by: 1)) != ordered.get(at).head then heads.push(ordered.get(at).head)
+				at = forward(at, by: 1)
+			end 'arcs'
+		end 'vertices'
+		first.push(heads.count())
+		if at != ordered.count() then panic("dupescan: an arc of no vertex")
+		return Arcs{first: first, heads: heads}
+	end 'of'
+
+	function vertices() returns Count
+		return backward(first.count(), by: 1)
+	end 'vertices'
+
+	function firstOf(v Count) returns Count
+		return linkAt(first, at: v)
+	end 'firstOf'
+
+	function limitOf(v Count) returns Count
+		return linkAt(first, at: forward(v, by: 1))
+	end 'limitOf'
+
+	function headAt(arc Count) returns Count
+		return linkAt(heads, at: arc)
+	end 'headAt'
+
+	// lowerBound is the first of v's arcs whose head is not before w.
+	function lowerBound(v Count, w Count) returns Count
+		return firstAtLeast(heads, from: self.firstOf(v), until: self.limitOf(v), value: w)
+	end 'lowerBound'
+
+	function joins(v Count, w Count) returns bool
+		let at = self.lowerBound(v, w: w)
+		return at < self.limitOf(v) and linkAt(heads, at: at) == w
+	end 'joins'
+
+	// arcOf is v's arc to w, which the graph holds.
+	function arcOf(v Count, w Count) returns Count
+		let at = self.lowerBound(v, w: w)
+		if at == self.limitOf(v) or linkAt(heads, at: at) != w then panic("dupescan: an arc the graph does not hold")
+		return at
+	end 'arcOf'
+end 'Arcs'
+
+// groupsOf is the groups of the verified runs and the families of whole callables, the largest saving first, then by the
+// files and lines of their places: each kept copy whole, the groups of three or more of the copies' sites, and the
+// families, each one isReported passes, one of those with the same places, but a group another such holds place by place.
+function groupsOf(c Corpus, periodic Periodic, verified Verifieds, consumes families PlaceSets, options Options, spread Spread) returns Groups
+	let copies = maximalCopies(copiesOf(verified))
+	let sites = sitesOf(c, copies: copies, least: options.minTokens)
+	let links = SiteLinks.of(c, sites: sites, copies: copies, least: options.minTokens, traversal: spread.traversal)
+	var search = CliqueSearch.of(links.arcs(sites.count()), traversal: spread.traversal)
+	search.run()
+	// A group is measured before dominance: one under the size must not hide the smaller groups it holds.
+	var measured = sizedSiteSets(c, periodic: periodic, sites: sites, copies: copies, links: links, cliques: search.cliques, options: options)
+	for k in 0 upto copies.count() 'copies'
+		var places = Regions.create(0)
+		places.push(significantPart(c, region: copies.get(k).a))
+		places.push(significantPart(c, region: copies.get(k).b))
+		var alignments = Alignments.create(0)
+		alignments.push(restricted(c, copies: copies, copy: k, onA: true, p: regionAt(places, at: 0), q: regionAt(places, at: 1)))
+		let group = groupOf(c, periodic: periodic, regions: places, alignments: alignments, family: false)
+		if isReported(group, family: false, options: options) then measured.add(places, group: group, family: false)
+	end 'copies'
+	var scratch = Scratch.new()
+	for whole in families 'families'
+		var places = Regions.create(0)
+		for r in whole 'places'
+			places.push(significantPart(c, region: r))
+		end 'places'
+		let first = regionAt(places, at: 0)
+		var alignments = Alignments.create(0)
+		for k in 1 upto places.count() 'members'
+			alignments.push(align(c, a: first, b: places.get(k), scratch: scratch))
+		end 'members'
+		let group = groupOf(c, periodic: periodic, regions: places, alignments: alignments, family: true)
+		if isReported(group, family: true, options: options) then measured.add(places.clone(), group: group, family: true)
+	end 'families'
+	let distinct = distinctSets(measured.placeSets, ofFamily: measured.ofFamily)
+	var kept = PlaceSets.create(0)
+	for i in distinct 'distinct'
+		kept.push(setAt(measured.placeSets, at: i))
+	end 'distinct'
+	var groups = Groups.create(0)
+	for k in undominatedSets(c, placeSets: kept) 'groups'
+		groups.push(try measured.groups.get(linkAt(distinct, at: k)).clone() otherwise panic("dupescan: a group past the measured ones"))
+	end 'groups'
+	groups.sortBy(groupOrder)
+	return groups
+end 'groupsOf'
+
+// distinctSets is the indexes of the place sets in the canonical order of their places, one of those with the same places:
+// such sets make the same group, since a family's places count under the size and a copy's reach it.
+function distinctSets(placeSets PlaceSets, ofFamily Flags) returns Links
+	var order = Links.create(0)
+	for i in 0 upto placeSets.count() 'sets'
+		order.push(i)
+	end 'sets'
+	order.sortBy(function(x Count, y Count) gives placeSetOrder(setAt(placeSets, at: x), y: setAt(placeSets, at: y)))
+	var distinct = Links.create(0)
+	for i in order 'order'
+		let n = distinct.count()
+		if n > 0 'same'
+			let last = linkAt(distinct, at: backward(n, by: 1))
+			if placeSetOrder(setAt(placeSets, at: last), y: setAt(placeSets, at: i)) == Ordering.equalTo 'equal'
+				if flagAt(ofFamily, at: last) != flagAt(ofFamily, at: i) then panic("dupescan: a family and a group of copies with the same places")
+				continue 'order'
+			end 'equal'
+		end 'same'
+		distinct.push(i)
+	end 'order'
+	return distinct
+end 'distinctSets'
+
+// placeSetOrder orders place sets by their places in order, file and then start, a set before the longer sets it begins.
+function placeSetOrder(x Regions, y Regions) returns Ordering
+	for k in 0 upto x.count() 'places'
+		if k >= y.count() then return Ordering.greaterThan
+		let byPlace = regionOrder(regionAt(x, at: k), y: regionAt(y, at: k))
+		if byPlace != Ordering.equalTo then return byPlace
+	end 'places'
+	return table.countOrder(x.count(), b: y.count())
+end 'placeSetOrder'
+
+// isReported is the one test of every group: its copies together save the size, and each copy reaches it, but a family's
+// whole callables.
+function isReported(group Group, family bool, options Options) returns bool
+	if group.saving() < options.minTokens then return false
+	return family or group.tokens >= options.minTokens
+end 'isReported'
+
+// Measured is the place sets whose groups isReported passes, each with its group and whether it is a family's.
+type Measured
+	var placeSets as PlaceSets
+	var groups as Groups
+	var ofFamily as Flags
+
+	static function new() returns Measured
+		return Measured{placeSets: PlaceSets.create(0), groups: Groups.create(0), ofFamily: Flags.create(0)}
+	end 'new'
+
+	function add(mutates self, consumes places Regions, consumes group Group, family bool)
+		placeSets.push(places)
+		groups.push(group)
+		ofFamily.push(family)
+	end 'add'
+end 'Measured'
+
+// leastSites is the fewest sites a group of sites holds: a kept copy is a group of its two ends by itself.
+let leastSites = 3 as Count
+
+// sizedSiteSets is the places of the maximal sets of three or more sites, every two of them joined, that are a group,
+// with those groups. A set that is not is replaced by its sets of one member fewer, down to three, so the groups are the
+// maximal sets that are one, whatever order the sets are tried in. A failing set's core decides more: every set that
+// holds the core, up to the core's scope, fails as the set did, so of the set's sets of one member fewer only those
+// without a member of the core are tried, and a set a core found before decides is not judged again. The groups are the
+// same; without the cores a clique with one member unlike the rest would try every subset of the others.
+function sizedSiteSets(c Corpus, periodic Periodic, sites Sites, copies Verifieds, links SiteLinks, cliques Vertices, options Options) returns Measured
+	var pending = Vertices.create(0)
+	for x in 0 upto cliques.count() 'cliques'
+		var set = try cliques.get(stepAt(links.traversal, step: x, count: cliques.count())).clone() otherwise panic("dupescan: a clique past the cliques")
+		if set.count() < leastSites then continue 'cliques'
+		set.sortBy(function(a Count, b Count) gives table.countOrder(a, b: b))
+		pending.push(set)
+	end 'cliques'
+	var tried = Seen.new()
+	var cores = Cores.create(0)
+	var sized = Vertices.create(0)
+	var sizedPlaces = PlaceSets.create(0)
+	var sizedGroups = Groups.create(0)
+	while pending.count() > 0 'sets'
+		let set = pending.pop()
+		let key = setKey(set)
+		if tried.has(key) then continue 'sets'
+		tried.insert(key, value: true)
+		var dropped = coreDeciding(cores, set: set)
+		if not dropped.isSome() 'judged'
+			var verdict = judgedSites(c, periodic: periodic, sites: sites, copies: copies, links: links, set: set, options: options)
+			if verdict.group.isSome() 'reported'
+				var group = exchange(verdict.group, value: MaybeSiteGroup.none).unwrap()
+				sized.push(set)
+				sizedPlaces.push(exchange(group.places, value: Regions.create(0)))
+				sizedGroups.push(exchange(group.group, value: Group.make(Places.create(0), tokens: 0, similarity: 0, substitutions: Substitutions.create(0))))
+				continue 'sets'
+			end 'reported'
+			let core = exchange(verdict.core, value: MaybeCore.none).unwrap()
+			dropped = Option.some(core.members.clone())
+			cores.push(core)
+		end 'judged'
+		if set.count() == leastSites then continue 'sets'
+		for v in dropped.unwrap() 'members'
+			pending.push(withoutOne(set, v: v))
+		end 'members'
+	end 'sets'
+	var measured = Measured.new()
+	for k in maximalSets(sized, vertices: sites.count(), least: leastSites) 'kept'
+		measured.add(setAt(sizedPlaces, at: k), group: try sizedGroups.get(k).clone() otherwise panic("dupescan: a group past the sized sets"), family: false)
+	end 'kept'
+	return measured
+end 'sizedSiteSets'
+
+// SiteGroup is a group of sites: its places, in order, and its figures.
+type SiteGroup
+	var places as Regions
+	var group as Group
+
+	static function make(consumes places Regions, consumes group Group) returns SiteGroup
+		return SiteGroup{places: places, group: group}
+	end 'make'
+end 'SiteGroup'
+
+// Core is members of a set that is no group, which decide that: every set that holds them is no group either, or, when
+// bounded, every such set that the scope, the set the core was found in, holds.
+type Core
+	var members as Links
+	var bounded as bool
+	var scope as Links
+
+	static function make(consumes members Links, bounded bool, consumes scope Links) returns Core
+		return Core{members: members, bounded: bounded, scope: scope}
+	end 'make'
+
+	function decides(set Links) returns bool
+		return isSubset(members, of: set) and (not bounded or isSubset(set, of: scope))
+	end 'decides'
+end 'Core'
+
+typealias Cores = Array with Core
+
+// coreDeciding is the members of a core that decides the set, if one does.
+function coreDeciding(cores Cores, set Links) returns Option with Links
+	for core in cores 'cores'
+		if core.decides(set) then return Option.some(core.members.clone())
+	end 'cores'
+	return Option.none
+end 'coreDeciding'
+
+typealias MaybeSiteGroup = Option with SiteGroup
+
+typealias MaybeCore = Option with Core
+
+// SiteVerdict is a set of sites' group, or the core that decides it is none.
+type SiteVerdict
+	var group as MaybeSiteGroup
+	var core as MaybeCore
+
+	static function grouped(consumes group SiteGroup) returns SiteVerdict
+		return SiteVerdict{group: Option.some(group), core: Option.none}
+	end 'grouped'
+
+	static function failing(consumes core Core) returns SiteVerdict
+		return SiteVerdict{group: Option.none, core: Option.some(core)}
+	end 'failing'
+end 'SiteVerdict'
+
+// judgedSites is the set's group, or its core. Places under the size are so in every set that holds the core, since its
+// copies narrow them further there. Two places not alike are the same two places in every set between the core and the
+// set, which narrows them no less than the set and no more than the core. A group isReported refuses decides only itself.
+function judgedSites(c Corpus, periodic Periodic, sites Sites, copies Verifieds, links SiteLinks, set Links, options Options) returns SiteVerdict
+	let found = sitePlaces(c, sites: sites, copies: copies, links: links, set: set, least: options.minTokens)
+	if not found.isSome() then return SiteVerdict.failing(Core.make(undersizedCore(c, sites: sites, copies: copies, links: links, set: set, least: options.minTokens), bounded: false, scope: Links.create(0)))
+	let places = found.unwrap()
+	let unalike = unalikePair(c, sites: sites, copies: copies, links: links, set: set, places: places, similarity: options.similarity)
+	if unalike.isSome() then return SiteVerdict.failing(Core.make(unalikeCore(c, sites: sites, copies: copies, links: links, set: set, places: places, pair: unalike.unwrap(), least: options.minTokens), bounded: true, scope: set.clone()))
+	let group = siteGroup(c, periodic: periodic, sites: sites, copies: copies, links: links, set: set, places: places, options: options)
+	if group.isSome() then return SiteVerdict.grouped(group.unwrap())
+	return SiteVerdict.failing(Core.make(set.clone(), bounded: true, scope: set.clone()))
+end 'judgedSites'
+
+// pairAlignment is the alignment of the places p of the site s and q of the site t by the first copy that joins them.
+function pairAlignment(c Corpus, sites Sites, copies Verifieds, links SiteLinks, s Count, t Count, p Region, q Region) returns Alignment
+	let k = links.copyAt(links.firstOf(s, other: t))
+	return restricted(c, copies: copies, copy: k, onA: sites.endIn(k, site: s) mod 2 == 0, p: significantPart(c, region: p), q: significantPart(c, region: q))
+end 'pairAlignment'
+
+// unalikePair is the positions in the set of the first two members whose places are less alike than similarity, if any.
+function unalikePair(c Corpus, sites Sites, copies Verifieds, links SiteLinks, set Links, places Regions, similarity Count) returns Option with Pair
+	for i in 0 upto set.count() 'first'
+		for j in forward(i, by: 1) upto set.count() 'second'
+			let alignment = pairAlignment(c, sites: sites, copies: copies, links: links, s: linkAt(set, at: i), t: linkAt(set, at: j), p: regionAt(places, at: i), q: regionAt(places, at: j))
+			if alignment.similarity() < similarity then return Option.some(Pair.make(i, head: j))
+		end 'second'
+	end 'first'
+	return Option.none
+end 'unalikePair'
+
+// unalikeCore is the members of the set, the pair's two among them, with which those two keep the places the set gives
+// them: each other member is left out in turn and stays out while they keep them.
+function unalikeCore(c Corpus, sites Sites, copies Verifieds, links SiteLinks, set Links, places Regions, pair Pair, least Count) returns Links
+	let a = linkAt(set, at: pair.tail)
+	let b = linkAt(set, at: pair.head)
+	let placeA = regionAt(places, at: pair.tail)
+	let placeB = regionAt(places, at: pair.head)
+	var core = set.clone()
+	var k = 0 as Count
+	while k < core.count() 'members'
+		let v = linkAt(core, at: k)
+		if v == a or v == b 'pair'
+			k = forward(k, by: 1)
+			continue 'members'
+		end 'pair'
+		let without = withoutOne(core, v: v)
+		if keepsPlaces(c, sites: sites, copies: copies, links: links, set: without, a: a, placeA: placeA, b: b, placeB: placeB, least: least) 'left'
+			core = without
+		end 'left' else 'needed'
+			k = forward(k, by: 1)
+		end 'needed'
+	end 'members'
+	return core
+end 'unalikeCore'
+
+// keepsPlaces is whether sitePlaces gives the set's members a and b the places placeA and placeB.
+function keepsPlaces(c Corpus, sites Sites, copies Verifieds, links SiteLinks, set Links, a Count, placeA Region, b Count, placeB Region, least Count) returns bool
+	let found = sitePlaces(c, sites: sites, copies: copies, links: links, set: set, least: least)
+	if not found.isSome() then return false
+	let places = found.unwrap()
+	return hasPlace(set, places: places, site: a, place: placeA) and hasPlace(set, places: places, site: b, place: placeB)
+end 'keepsPlaces'
+
+// hasPlace is whether the site, a member of the ordered set, has the place among the set's places.
+function hasPlace(set Links, places Regions, site Count, place Region) returns bool
+	let at = firstAtLeast(set, from: 0, until: set.count(), value: site)
+	if at == set.count() or linkAt(set, at: at) != site then panic("dupescan: a site outside its set")
+	return regionOrder(regionAt(places, at: at), y: place) == Ordering.equalTo
+end 'hasPlace'
+
+// undersizedCore is a set of the members of the set, which sitePlaces refuses, that sitePlaces still refuses with any one
+// of them left out, or two members: each member is left out in turn and stays out while the rest are refused.
+function undersizedCore(c Corpus, sites Sites, copies Verifieds, links SiteLinks, set Links, least Count) returns Links
+	var core = set.clone()
+	var k = 0 as Count
+	while k < core.count() and core.count() > 2 'members'
+		let without = withoutOne(core, v: linkAt(core, at: k))
+		if sitePlaces(c, sites: sites, copies: copies, links: links, set: without, least: least).isSome() 'needed'
+			k = forward(k, by: 1)
+		end 'needed' else 'left'
+			core = without
+		end 'left'
+	end 'members'
+	return core
+end 'undersizedCore'
+
+// sitePlaces is the places of the set of two or more sites, in its order, when each reaches the size. A member's place
+// starts as the part its ends of the copies that join it to another member share; then each such copy narrows the places
+// of its two members to what it maps of each onto the other, until no place changes. Places only shrink, so where that
+// ends depends on no order, and a set holding this one has places inside these.
+function sitePlaces(c Corpus, sites Sites, copies Verifieds, links SiteLinks, set Links, least Count) returns Option with Regions
+	let n = set.count()
+	var places = Regions.create(0)
+	for i in 0 upto n 'members'
+		let s = linkAt(set, at: i)
+		var start = 0 as Count
+		var limit = 0 as Count
+		var any = false
+		for t in set 'others'
+			if t == s then continue 'others'
+			for at in links.firstOf(s, other: t) upto links.firstOf(s, other: forward(t, by: 1)) 'copies'
+				let r = endRegion(copies, number: sites.endIn(links.copyAt(at), site: s))
+				if not any or r.start > start then start = r.start
+				if not any or r.limit < limit then limit = r.limit
+				any = true
+			end 'copies'
+		end 'others'
+		if not any or limit <= start then panic("dupescan: a site of a group that shares no part with the others")
+		places.push(Region.make(start, limit: limit))
+	end 'members'
+	var changed = true
+	while changed 'narrowing'
+		changed = false
+		for x in 0 upto n 'first'
+			let i = stepAt(links.traversal, step: x, count: n)
+			for y in 0 upto n 'second'
+				let j = stepAt(links.traversal, step: y, count: n)
+				if j <= i then continue 'second'
+				let s = linkAt(set, at: i)
+				let t = linkAt(set, at: j)
+				let joining = links.firstOf(s, other: t)
+				let joined = backward(links.firstOf(s, other: forward(t, by: 1)), by: joining)
+				for z in 0 upto joined 'copies'
+					let k = links.copyAt(forward(joining, by: stepAt(links.traversal, step: z, count: joined)))
+					let narrowed = narrowedBy(c, copies: copies, copy: k, onA: sites.endIn(k, site: s) mod 2 == 0, p: regionAt(places, at: i), q: regionAt(places, at: j))
+					if not narrowed.isSome() then return Option.none
+					let pair = narrowed.unwrap()
+					if regionOrder(pair.a, y: regionAt(places, at: i)) == Ordering.equalTo and regionOrder(pair.b, y: regionAt(places, at: j)) == Ordering.equalTo then continue 'copies'
+					try places.set(i, value: pair.a.clone()) otherwise panic("dupescan: a member past the places")
+					try places.set(j, value: pair.b.clone()) otherwise panic("dupescan: a member past the places")
+					changed = true
+				end 'copies'
+			end 'second'
+		end 'first'
+	end 'narrowing'
+	for i in 0 upto n 'sized'
+		if not holdsSize(c, region: regionAt(places, at: i), unit: sites.unitOf(linkAt(set, at: i), copies: copies), least: least) then return Option.none
+	end 'sized'
+	return Option.some(places)
+end 'sitePlaces'
+
+// siteGroup is the group of the set of sites whose places sitePlaces found, every two of them alike, if isReported passes
+// its figures, taken against the first place by the first copy that joins it to each other.
+function siteGroup(c Corpus, periodic Periodic, sites Sites, copies Verifieds, links SiteLinks, set Links, places Regions, options Options) returns Option with SiteGroup
+	let n = set.count()
+	// Two places never share a token, so their starts order them.
+	var starts = Pairs.create(0)
+	for i in 0 upto n 'starts'
+		starts.push(Pair.make(regionAt(places, at: i).start, head: i))
+	end 'starts'
+	starts.sortBy(pairOrder)
+	var order = Links.create(0)
+	var ordered = Regions.create(0)
+	for st in starts 'ordered'
+		order.push(st.head)
+		ordered.push(significantPart(c, region: regionAt(places, at: st.head)))
+	end 'ordered'
+	var alignments = Alignments.create(0)
+	let first = linkAt(set, at: linkAt(order, at: 0))
+	for y in 1 upto n 'others'
+		alignments.push(pairAlignment(c, sites: sites, copies: copies, links: links, s: first, t: linkAt(set, at: linkAt(order, at: y)), p: regionAt(ordered, at: 0), q: regionAt(ordered, at: y)))
+	end 'others'
+	let group = groupOf(c, periodic: periodic, regions: ordered, alignments: alignments, family: false)
+	if not isReported(group, family: false, options: options) then return Option.none
+	return Option.some(SiteGroup.make(ordered, group: group))
+end 'siteGroup'
+
+// narrowedBy is the copy's correspondence, the one every part of the grouping maps by: p and q narrowed to the hulls of
+// the copy's pairs that lie inside p, on the copy's first end when onA and else its second, and inside q on the other
+// end, each taken to whole lines. A pair is two matched tokens that are not layout, or in a sequence their two whole
+// callables.
+function narrowedBy(c Corpus, copies Verifieds, copy Count, onA bool, p Region, q Region) returns Option with RegionPair
+	if copy >= copies.count() then panic("dupescan: a copy past the copies")
+	let unitP = copies.get(copy).unitA if onA else copies.get(copy).unitB
+	let unitQ = copies.get(copy).unitB if onA else copies.get(copy).unitA
+	return narrowedByMatches(c, matches: copies.get(copy).matches, onA: onA, p: p, unitP: unitP, q: q, unitQ: unitQ)
+end 'narrowedBy'
+
+function narrowedByMatches(c Corpus, matches Matches, onA bool, p Region, unitP Count, q Region, unitQ Count) returns Option with RegionPair
+	var any = false
+	var hullP = Region.make(0, limit: 0)
+	var hullQ = Region.make(0, limit: 0)
+	for k in firstMatchFrom(matches, at: p.start, second: not onA) upto matches.count() 'matches'
+		let x = matches.get(k).a if onA else matches.get(k).b
+		if x >= p.limit then break 'matches'
+		if c.isLayout(x) then continue 'matches'
+		let pieceP = pieceOf(c, at: x, unit: unitP)
+		let pieceQ = pieceOf(c, at: matches.get(k).b if onA else matches.get(k).a, unit: unitQ)
+		if not regionWithin(pieceP, of: p) or not regionWithin(pieceQ, of: q) then continue 'matches'
+		if not any 'first'
+			hullP = pieceP.clone()
+			hullQ = pieceQ.clone()
+			any = true
+			continue 'matches'
+		end 'first'
+		if pieceP.limit > hullP.limit then hullP.limit = pieceP.limit
+		if pieceQ.start < hullQ.start then hullQ.start = pieceQ.start
+		if pieceQ.limit > hullQ.limit then hullQ.limit = pieceQ.limit
+	end 'matches'
+	if not any then return Option.none
+	return Option.some(RegionPair.make(wholeLines(c, hull: hullP, within: p), b: wholeLines(c, hull: hullQ, within: q)))
+end 'narrowedByMatches'
+
+// wholeLines is the hull grown over the rest of the lines of its first and last tokens that the region holds: a token a
+// copy changed or dropped at a line's edge, as the label of an `end` only one side writes, must not take its line out of
+// the place while the copy pairs the rest of it. It stays inside the region, so narrowing still only shrinks.
+function wholeLines(c Corpus, hull Region, within Region) returns Region
+	var start = hull.start
+	var limit = hull.limit
+	while start > within.start and not c.isLayout(backward(start, by: 1)) 'before'
+		start = backward(start, by: 1)
+	end 'before'
+	while limit < within.limit and not c.isLayout(limit) 'after'
+		limit = forward(limit, by: 1)
+	end 'after'
+	return Region.make(start, limit: limit)
 end 'wholeLines'
 
-// groupPairs joins the verified pairs into groups, aligns each place with the group's first, keeps the places as alike as
-// options ask, and ranks the groups by what folding them would save.
-export function groupPairs(c Corpus, pairs RegionPairs, options Options) returns Groups
-	var regions = Regions.create(0)
-	for pair in pairs 'regions'
-		regions.push(pair.a.clone())
-		regions.push(pair.b.clone())
-	end 'regions'
-	var extents = Joins.of(regions.count())
-	let order = byPlace(regions)
-	for i in 0 upto order.count() 'sweep'
-		let ri = regionAt(regions, at: order.get(i))
-		for k in i + 1 upto order.count() 'later'
-			let rk = regionAt(regions, at: order.get(k))
-			if rk.start >= ri.limit then break 'later'
-			if sameExtent(ri, other: rk) then extents.join(order.get(i), b: order.get(k))
-		end 'later'
-	end 'sweep'
-	var copies = Joins.of(regions.count())
-	for p in 0 upto pairs.count() 'pairs'
-		let left = extents.root(p * 2)
-		let right = extents.root(p * 2 + 1)
-		if left != right then copies.join(left, b: right)
-	end 'pairs'
-	var groups = Groups.create(0)
-	var done = Links.create(0)
-	for i in 0 upto regions.count() 'groups'
-		let extent = extents.root(i)
-		if extent != i then continue 'groups'
-		let group = copies.root(i)
-		if group != i or done.contains(group) then continue 'groups'
-		done.push(group)
-		var members = Regions.create(0)
-		for k in 0 upto regions.count() 'members'
-			if extents.root(k) != k or copies.root(k) != group then continue 'members'
-			members.push(spanOfExtent(regions, extents: extents, root: k))
+// pieceOf is the piece of a copy's end that holds the token: the token, or in a sequence its whole callable.
+function pieceOf(c Corpus, at Count, unit Count) returns Region
+	if unit < c.scopes.callables.count() then return Region.make(at, limit: forward(at, by: 1))
+	let f = c.scopes.callableAt(c.callableFrom(at))
+	return Region.make(f.header, limit: f.endLimit)
+end 'pieceOf'
+
+// restricted is the copy's alignment of the place p with the place q, p first: its matches with one token in each, which
+// pair the two places' tokens as the verification that kept the copy did.
+function restricted(c Corpus, copies Verifieds, copy Count, onA bool, p Region, q Region) returns Alignment
+	if copy >= copies.count() then panic("dupescan: a copy past the copies")
+	return restrictedMatches(c, all: copies.get(copy).matches, onA: onA, p: p, q: q)
+end 'restricted'
+
+function restrictedMatches(c Corpus, all Matches, onA bool, p Region, q Region) returns Alignment
+	var matches = Matches.create(0)
+	for k in firstMatchFrom(all, at: p.start, second: not onA) upto all.count() 'matches'
+		let x = all.get(k).a if onA else all.get(k).b
+		let y = all.get(k).b if onA else all.get(k).a
+		if x >= p.limit then break 'matches'
+		if q.start <= y and y < q.limit then matches.push(Match.make(x, b: y))
+	end 'matches'
+	return alignmentOf(c, matches: matches, a: p, b: q)
+end 'restrictedMatches'
+
+// significantPart is the region from its first token that is not layout to its last. Every place a group reports is cut
+// so before groups are compared: a copy's end runs past its line's end and a place narrowed by a correspondence stops at
+// its last pair, and a copy lies inside a group's place exactly when its tokens that are not layout do.
+function significantPart(c Corpus, region Region) returns Region
+	var start = region.start
+	var limit = region.limit
+	while start < limit and c.isLayout(start) 'leading'
+		start = forward(start, by: 1)
+	end 'leading'
+	while limit > start and c.isLayout(backward(limit, by: 1)) 'trailing'
+		limit = backward(limit, by: 1)
+	end 'trailing'
+	if limit == start then panic("dupescan: a place with no token that is not layout")
+	return Region.make(start, limit: limit)
+end 'significantPart'
+
+// holdsSize is whether a place of the unit is of the size: least tokens of callables' bodies that are not layout, and in a
+// sequence two whole callables.
+function holdsSize(c Corpus, region Region, unit Count, least Count) returns bool
+	if c.bodySignificant(region) < least then return false
+	if unit < c.scopes.callables.count() then return true
+	return c.callableFrom(backward(region.limit, by: 1)) > c.callableFrom(region.start)
+end 'holdsSize'
+
+// SiteLink is a copy that joins a site to another: it has an end in each, and maps the common part of each onto the
+// other's by the size.
+type SiteLink
+	var site as Count
+	var other as Count
+	var copy as Count
+
+	static function make(site Count, other Count, copy Count) returns SiteLink
+		return SiteLink{site: site, other: other, copy: copy}
+	end 'make'
+end 'SiteLink'
+
+typealias SiteLinkList = Array with SiteLink
+
+function siteLinkOrder(x SiteLink, y SiteLink) returns Ordering
+	let bySite = table.countOrder(x.site, b: y.site)
+	if bySite != Ordering.equalTo then return bySite
+	let byOther = table.countOrder(x.other, b: y.other)
+	if byOther != Ordering.equalTo then return byOther
+	return table.countOrder(x.copy, b: y.copy)
+end 'siteLinkOrder'
+
+// SiteLinks is the sites' graph with the copies of each edge: each link both ways, in order, so that the copies joining
+// one site to another are a slice, and the traversal a narrowing takes them in.
+type SiteLinks
+	var links as SiteLinkList
+	var traversal as Traversal
+
+	static function of(c Corpus, sites Sites, copies Verifieds, least Count, traversal Traversal) returns SiteLinks
+		var links = SiteLinkList.create(0)
+		for k in 0 upto copies.count() 'copies'
+			let a = k * 2
+			let b = forward(a, by: 1)
+			for i in sites.holding.firstOf(a) upto sites.holding.limitOf(a) 'first'
+				let s = sites.holding.headAt(i)
+				for j in sites.holding.firstOf(b) upto sites.holding.limitOf(b) 'second'
+					let t = sites.holding.headAt(j)
+					if s == t then panic("dupescan: a site holding both ends of a copy")
+					let narrowed = narrowedBy(c, copies: copies, copy: k, onA: true, p: sites.commonOf(s), q: sites.commonOf(t))
+					if not narrowed.isSome() then continue 'second'
+					let pair = narrowed.unwrap()
+					if not holdsSize(c, region: pair.a, unit: copies.get(k).unitA, least: least) or not holdsSize(c, region: pair.b, unit: copies.get(k).unitB, least: least) then continue 'second'
+					links.push(SiteLink.make(s, other: t, copy: k))
+					links.push(SiteLink.make(t, other: s, copy: k))
+				end 'second'
+			end 'first'
+		end 'copies'
+		links.sortBy(siteLinkOrder)
+		return SiteLinks{links: links, traversal: traversal}
+	end 'of'
+
+	function arcs(vertices Count) returns Arcs
+		var pairs = Pairs.create(0)
+		for link in links 'links'
+			pairs.push(Pair.make(link.site, head: link.other))
+		end 'links'
+		return Arcs.of(vertices, pairs: pairs)
+	end 'arcs'
+
+	// firstOf is the first link from the site to the other or past it.
+	function firstOf(site Count, other Count) returns Count
+		var low = 0 as Count
+		var high = links.count()
+		while low < high 'search'
+			let middle = low + (high - low) / 2
+			let link = try links.get(middle) otherwise panic("dupescan: a link past the links")
+			if link.site < site or (link.site == site and link.other < other) 'before'
+				low = forward(middle, by: 1)
+			end 'before' else 'atOrAfter'
+				high = middle
+			end 'atOrAfter'
+		end 'search'
+		return low
+	end 'firstOf'
+
+	function copyAt(at Count) returns Count
+		if at >= links.count() then panic("dupescan: a link past the links")
+		return links.get(at).copy
+	end 'copyAt'
+end 'SiteLinks'
+
+function setKey(set Links) returns String
+	var members = StringArray.create(0)
+	for v in set 'members'
+		members.push("{v}")
+	end 'members'
+	return joinedKey(members)
+end 'setKey'
+
+function withoutOne(set Links, v Count) returns Links
+	var out = Links.create(0)
+	for u in set 'members'
+		if u != v then out.push(u)
+	end 'members'
+	return out
+end 'withoutOne'
+
+// copiesOf is the verified copies, each with its ends in the order of their positions, in the order of the positions of
+// both ends, each once: a copy's number is its place in that order, and the numbers of its ends twice that and one more,
+// so that neither the order the runs verified in nor the order of the roots reaches a group.
+function copiesOf(verified Verifieds) returns Verifieds
+	var ordered = Verifieds.create(0)
+	for v in verified 'verified'
+		if regionOrder(v.a, y: v.b) == Ordering.greaterThan 'swapped'
+			ordered.push(v.swapped())
+		end 'swapped' else 'kept'
+			ordered.push(v.clone())
+		end 'kept'
+	end 'verified'
+	ordered.sortBy(copyOrder)
+	var copies = Verifieds.create(0)
+	for v in ordered 'copies'
+		let n = copies.count()
+		if n > 0 and copyOrder(copies.get(n - 1), y: v) == Ordering.equalTo then continue 'copies'
+		copies.push(v.clone())
+	end 'copies'
+	return copies
+end 'copiesOf'
+
+// maximalCopies is the copies, in their order, but each that another copy of the same two units holds on both sides, each
+// end inside that copy's end in its unit: a held copy is reported through its holder. Holding is a partial order, so the
+// copies kept are its maximal ones whatever order the copies come in.
+function maximalCopies(copies Verifieds) returns Verifieds
+	var order = Links.create(0)
+	for i in 0 upto copies.count() 'order'
+		order.push(i)
+	end 'order'
+	order.sortBy(function(x Count, y Count) gives unitsOrder(try copies.get(x) otherwise panic("dupescan: a copy past its list"), y: try copies.get(y) otherwise panic("dupescan: a copy past its list")))
+	var held = Flags.create(copies.count())
+	var from = 0 as Count
+	while from < order.count() 'units'
+		var until = forward(from, by: 1)
+		while until < order.count() and unitsOrder(try copies.get(linkAt(order, at: from)) otherwise panic("dupescan: a copy past its list"), y: try copies.get(linkAt(order, at: until)) otherwise panic("dupescan: a copy past its list")) == Ordering.equalTo 'same'
+			until = forward(until, by: 1)
+		end 'same'
+		for i in from upto until 'copies'
+			for j in from upto until 'holders'
+				if i != j and holdsCopy(try copies.get(linkAt(order, at: j)) otherwise panic("dupescan: a copy past its list"), copy: try copies.get(linkAt(order, at: i)) otherwise panic("dupescan: a copy past its list")) 'held'
+					setFlag(held, at: linkAt(order, at: i), value: true)
+					break 'holders'
+				end 'held'
+			end 'holders'
+		end 'copies'
+		from = until
+	end 'units'
+	var kept = Verifieds.create(0)
+	for i in 0 upto copies.count() 'kept'
+		if not flagAt(held, at: i) then kept.push(copies.get(i).clone())
+	end 'kept'
+	return kept
+end 'maximalCopies'
+
+function unitsOrder(x Verified, y Verified) returns Ordering
+	let byUnitA = table.countOrder(x.unitA, b: y.unitA)
+	if byUnitA != Ordering.equalTo then return byUnitA
+	return table.countOrder(x.unitB, b: y.unitB)
+end 'unitsOrder'
+
+// holdsCopy is whether each end of the copy lies inside the holder's end of the same side: the copies' ends are in the
+// order of their positions, so in one unit the earlier end is held by the earlier, and a copy with both ends inside one
+// end of the holder is not held.
+function holdsCopy(holder Verified, copy Verified) returns bool
+	return regionWithin(copy.a, of: holder.a) and regionWithin(copy.b, of: holder.b)
+end 'holdsCopy'
+
+function copyOrder(x Verified, y Verified) returns Ordering
+	let byA = regionOrder(x.a, y: y.a)
+	if byA != Ordering.equalTo then return byA
+	let byB = regionOrder(x.b, y: y.b)
+	if byB != Ordering.equalTo then return byB
+	let byUnits = unitsOrder(x, y: y)
+	if byUnits != Ordering.equalTo then return byUnits
+	return matchesOrder(x.matches, y: y.matches)
+end 'copyOrder'
+
+// matchesOrder orders two copies of the same ends by their correspondences, so that which of them is kept does not depend
+// on the order they verified in.
+function matchesOrder(x Matches, y Matches) returns Ordering
+	let byCount = table.countOrder(x.count(), b: y.count())
+	if byCount != Ordering.equalTo then return byCount
+	for k in 0 upto x.count() 'matches'
+		if k >= y.count() then panic("dupescan: correspondences of one count that differ in it")
+		let byA = table.countOrder(x.get(k).a, b: y.get(k).a)
+		if byA != Ordering.equalTo then return byA
+		let byB = table.countOrder(x.get(k).b, b: y.get(k).b)
+		if byB != Ordering.equalTo then return byB
+	end 'matches'
+	return Ordering.equalTo
+end 'matchesOrder'
+
+function endRegion(copies Verifieds, number Count) returns Region
+	let copy = number / 2
+	if copy >= copies.count() then panic("dupescan: an end past the copies")
+	if number mod 2 == 0 then return copies.get(copy).a.clone()
+	return copies.get(copy).b.clone()
+end 'endRegion'
+
+// Sites is each unit's sites: the maximal sets of its copies' ends that share a part of the size, each in order.
+type Sites
+	// ends is each site's ends; holding is each end's sites; commons is each site's common part, the tokens all its ends
+	// hold. Both ends of a copy never lie in one site: a copy inside one unit has ends apart.
+	var ends as Arcs
+	var holding as Arcs
+	var commons as Regions
+
+	static function make(consumes ends Arcs, consumes holding Arcs, consumes commons Regions) returns Sites
+		return Sites{ends: ends, holding: holding, commons: commons}
+	end 'make'
+
+	function count() returns Count
+		return ends.vertices()
+	end 'count'
+
+	function commonOf(site Count) returns Region
+		return regionAt(commons, at: site)
+	end 'commonOf'
+
+	// endIn is the end of the copy that the site holds.
+	function endIn(copy Count, site Count) returns Count
+		let a = try copy * 2 otherwise panic("dupescan: an end past a count")
+		if holding.joins(a, w: site) then return a
+		if holding.joins(forward(a, by: 1), w: site) then return forward(a, by: 1)
+		panic("dupescan: a site that holds no end of a copy that joins it")
+	end 'endIn'
+
+	// unitOf is the unit the site lies in, its first end's.
+	function unitOf(site Count, copies Verifieds) returns Count
+		let e = ends.headAt(ends.firstOf(site))
+		let copy = e / 2
+		if copy >= copies.count() then panic("dupescan: an end past the copies")
+		if e mod 2 == 0 then return copies.get(copy).unitA
+		return copies.get(copy).unitB
+	end 'unitOf'
+end 'Sites'
+
+// sitesOf is the sites of the copies, the maximal cliques of each unit's ends once shrunk, in one sweep of the shrunk ends
+// of every unit, unit by unit: each set of ends open when one closes after another opened. Ends that pairwise share a
+// part of the size all share one, so a site is never a chain of ends that overlap.
+function sitesOf(c Corpus, copies Verifieds, least Count) returns Sites
+	var events = Endpoints.create(0)
+	var number = 0 as Count
+	for v in copies 'copies'
+		addEnd(c, region: v.a, unit: v.unitA, number: number, least: least, events: events)
+		addEnd(c, region: v.b, unit: v.unitB, number: forward(number, by: 1), least: least, events: events)
+		number = forward(number, by: 2)
+	end 'copies'
+	events.sortBy(endpointOrder)
+	var siteEnds = Pairs.create(0)
+	var endSites = Pairs.create(0)
+	var commons = Regions.create(0)
+	var active = Links.create(0)
+	var sites = 0 as Count
+	var grown = false
+	for e in events 'events'
+		if e.opens 'opens'
+			active.push(e.number)
+			grown = true
+			continue 'events'
+		end 'opens'
+		if grown 'site'
+			var common = endRegion(copies, number: linkAt(active, at: 0))
+			for held in active 'held'
+				siteEnds.push(Pair.make(sites, head: held))
+				endSites.push(Pair.make(held, head: sites))
+				let r = endRegion(copies, number: held)
+				if r.start > common.start then common.start = r.start
+				if r.limit < common.limit then common.limit = r.limit
+			end 'held'
+			commons.push(common)
+			sites = forward(sites, by: 1)
+			grown = false
+		end 'site'
+		removeLink(active, value: e.number)
+	end 'events'
+	if active.count() != 0 then panic("dupescan: a copy's end that does not close")
+	return Sites.make(Arcs.of(sites, pairs: siteEnds), holding: Arcs.of(number, pairs: endSites), commons: commons)
+end 'sitesOf'
+
+function addEnd(c Corpus, region Region, unit Count, number Count, least Count, mutates events Endpoints)
+	let shrunk = shrunkEnd(c, region: region, unit: unit, least: least)
+	events.push(Endpoint.make(unit, at: shrunk.start, opens: true, number: number))
+	events.push(Endpoint.make(unit, at: shrunk.limit, opens: false, number: number))
+end 'addEnd'
+
+// shrunkEnd is the end's tokens from each of which a part of the size still lies before its limit: least tokens that are
+// not layout, and in a sequence two whole callables as well, so up to the start of its second-to-last callable. Two ends
+// share such a part exactly when their shrunk ends share a token, so every place of a site reaches the size.
+function shrunkEnd(c Corpus, region Region, unit Count, least Count) returns Region
+	let sized = shrunkOf(c, component: region, least: least)
+	if unit < c.scopes.callables.count() then return sized
+	let last = c.callableFrom(backward(region.limit, by: 1))
+	if last <= c.callableFrom(region.start) then panic("dupescan: a run of whole callables with one callable")
+	let paired = forward(c.scopes.callableAt(backward(last, by: 1)).header, by: 1)
+	return Region.make(region.start, limit: paired if paired < sized.limit else sized.limit)
+end 'shrunkEnd'
+
+// shrunkOf is the component's tokens from each of which least tokens that are not layout still lie before its limit.
+function shrunkOf(c Corpus, component Region, least Count) returns Region
+	if c.bodySignificant(component) < least then panic("dupescan: a copy's end under the size of a copy")
+	var low = component.start
+	var high = component.limit
+	while forward(low, by: 1) < high 'search'
+		let middle = forward(low, by: backward(high, by: low) / 2)
+		if c.bodySignificant(Region.make(middle, limit: component.limit)) >= least 'reaches'
+			low = middle
+		end 'reaches' else 'short'
+			high = middle
+		end 'short'
+	end 'search'
+	return Region.make(component.start, limit: forward(low, by: 1))
+end 'shrunkOf'
+
+// Endpoint is where a shrunk end of a copy starts or ends in its unit.
+type Endpoint
+	var unit as Count
+	var at as Count
+	var opens as bool
+	var number as Count
+
+	static function make(unit Count, at Count, opens bool, number Count) returns Endpoint
+		return Endpoint{unit: unit, at: at, opens: opens, number: number}
+	end 'make'
+end 'Endpoint'
+
+typealias Endpoints = Array with Endpoint
+
+// endpointOrder sorts a limit before a start at the same token: ends that only touch share no token.
+function endpointOrder(x Endpoint, y Endpoint) returns Ordering
+	let byUnit = table.countOrder(x.unit, b: y.unit)
+	if byUnit != Ordering.equalTo then return byUnit
+	let byAt = table.countOrder(x.at, b: y.at)
+	if byAt != Ordering.equalTo then return byAt
+	if x.opens != y.opens 'kind'
+		if x.opens then return Ordering.greaterThan
+		return Ordering.lessThan
+	end 'kind'
+	return table.countOrder(x.number, b: y.number)
+end 'endpointOrder'
+
+function removeLink(mutates links Links, value Count)
+	for i in 0 upto links.count() 'links'
+		if linkAt(links, at: i) != value then continue 'links'
+		let last = try links.pop() otherwise panic("dupescan: a link removed from no list")
+		if i < links.count() then links.set(i, value: last)
+		return
+	end 'links'
+	panic("dupescan: a link removed that its list does not hold")
+end 'removeLink'
+
+// CliqueSearch finds the maximal cliques of a graph: Bron–Kerbosch with Tomita's pivot, its top level in a degeneracy
+// order (Eppstein, Löffler and Strash). The excluded and the candidates of each level are a slice of one stack, the
+// excluded first, so that a level allocates nothing.
+type CliqueSearch
+	var arcs as Arcs
+	var clique as Links
+	var stack as Links
+	// processed is a candidate whose branch its level has taken, and so excluded from the branches after it.
+	var processed as Flags
+	var cliques as Vertices
+	var traversal as Traversal
+
+	static function of(consumes arcs Arcs, traversal Traversal) returns CliqueSearch
+		let n = arcs.vertices()
+		return CliqueSearch{arcs: arcs, clique: Links.create(0), stack: Links.create(0), processed: Flags.create(n), cliques: Vertices.create(0), traversal: traversal}
+	end 'of'
+
+	// run takes the roots in any order the traversal gives, since each root's excluded are those before it: the order
+	// bounds the cost, never which cliques are found.
+	function run(mutates self)
+		let degeneracy = degeneracyOrder(arcs)
+		var order = Links.create(0)
+		for i in 0 upto degeneracy.count() 'order'
+			order.push(linkAt(degeneracy, at: stepAt(traversal, step: i, count: degeneracy.count())))
+		end 'order'
+		var position = Links.create(order.count())
+		for i in 0 upto order.count() 'positions'
+			setLink(position, at: linkAt(order, at: i), value: i)
+		end 'positions'
+		for v in order 'vertices'
+			let mine = linkAt(position, at: v)
+			for k in arcs.firstOf(v) upto arcs.limitOf(v) 'excluded'
+				let w = arcs.headAt(k)
+				if linkAt(position, at: w) < mine then stack.push(w)
+			end 'excluded'
+			let candidates = stack.count()
+			for k in arcs.firstOf(v) upto arcs.limitOf(v) 'candidates'
+				let w = arcs.headAt(k)
+				if linkAt(position, at: w) > mine then stack.push(w)
+			end 'candidates'
+			clique.push(v)
+			self.expand(0, candidates: candidates, limit: stack.count())
+			_ = try clique.pop() otherwise panic("dupescan: a clique search with no vertex")
+			stack.truncate(0)
+		end 'vertices'
+	end 'run'
+
+	// expand adds the maximal cliques that hold the clique, take the rest of their vertices from the stack's candidates,
+	// from candidates up to limit, and none of its excluded, from excluded up to candidates.
+	function expand(mutates self, excluded Count, candidates Count, limit Count)
+		if candidates == limit 'leaf'
+			if excluded == candidates then cliques.push(clique.clone())
+			return
+		end 'leaf'
+		let pivot = self.pivotOf(excluded, candidates: candidates, limit: limit)
+		for i in candidates upto limit 'branches'
+			let v = linkAt(stack, at: i)
+			if arcs.joins(pivot, w: v) then continue 'branches'
+			let base = stack.count()
+			for k in excluded upto candidates 'excluded'
+				let w = linkAt(stack, at: k)
+				if arcs.joins(v, w: w) then stack.push(w)
+			end 'excluded'
+			for k in candidates upto limit 'taken'
+				let w = linkAt(stack, at: k)
+				if flagAt(processed, at: w) and arcs.joins(v, w: w) then stack.push(w)
+			end 'taken'
+			let next = stack.count()
+			for k in candidates upto limit 'left'
+				let w = linkAt(stack, at: k)
+				if not flagAt(processed, at: w) and arcs.joins(v, w: w) then stack.push(w)
+			end 'left'
+			clique.push(v)
+			self.expand(base, candidates: next, limit: stack.count())
+			_ = try clique.pop() otherwise panic("dupescan: a clique search with no vertex")
+			stack.truncate(base)
+			setFlag(processed, at: v, value: true)
+		end 'branches'
+		for i in candidates upto limit 'reset'
+			setFlag(processed, at: linkAt(stack, at: i), value: false)
+		end 'reset'
+	end 'expand'
+
+	// pivotOf is, of the excluded and the candidates, the vertex joined to the most candidates.
+	function pivotOf(excluded Count, candidates Count, limit Count) returns Count
+		var best = linkAt(stack, at: candidates)
+		var bestCount = 0 as Count
+		var any = false
+		for i in excluded upto limit 'vertices'
+			let u = linkAt(stack, at: i)
+			var n = 0 as Count
+			for k in candidates upto limit 'candidates'
+				if arcs.joins(u, w: linkAt(stack, at: k)) then n = forward(n, by: 1)
+			end 'candidates'
+			if not any or n > bestCount 'better'
+				best = u
+				bestCount = n
+				any = true
+			end 'better'
+		end 'vertices'
+		return best
+	end 'pivotOf'
+end 'CliqueSearch'
+
+// degeneracyOrder is the vertices, each taken when it has the fewest neighbours not yet taken: Batagelj and Zaversnik's
+// buckets, the vertices kept sorted by their degree left, each degree's bucket a slice of one list.
+function degeneracyOrder(arcs Arcs) returns Links
+	let n = arcs.vertices()
+	var degree = Links.create(0)
+	var most = 0 as Count
+	for v in 0 upto n 'degrees'
+		let d = backward(arcs.limitOf(v), by: arcs.firstOf(v))
+		degree.push(d)
+		if d > most then most = d
+	end 'degrees'
+	var bin = Links.create(forward(most, by: 1))
+	for d in degree 'counts'
+		setLink(bin, at: d, value: forward(linkAt(bin, at: d), by: 1))
+	end 'counts'
+	var start = 0 as Count
+	for d in 0 to most 'starts'
+		let count = linkAt(bin, at: d)
+		setLink(bin, at: d, value: start)
+		start = forward(start, by: count)
+	end 'starts'
+	var position = Links.create(n)
+	var order = Links.create(n)
+	for v in 0 upto n 'place'
+		let d = linkAt(degree, at: v)
+		setLink(position, at: v, value: linkAt(bin, at: d))
+		setLink(order, at: linkAt(bin, at: d), value: v)
+		setLink(bin, at: d, value: forward(linkAt(bin, at: d), by: 1))
+	end 'place'
+	var d = most
+	while d > 0 'shift'
+		setLink(bin, at: d, value: linkAt(bin, at: backward(d, by: 1)))
+		d = backward(d, by: 1)
+	end 'shift'
+	setLink(bin, at: 0, value: 0)
+	for i in 0 upto n 'take'
+		let v = linkAt(order, at: i)
+		for k in arcs.firstOf(v) upto arcs.limitOf(v) 'neighbours'
+			let u = arcs.headAt(k)
+			let du = linkAt(degree, at: u)
+			if du <= linkAt(degree, at: v) then continue 'neighbours'
+			let pu = linkAt(position, at: u)
+			let pw = linkAt(bin, at: du)
+			let w = linkAt(order, at: pw)
+			if u != w 'swap'
+				setLink(position, at: u, value: pw)
+				setLink(order, at: pu, value: w)
+				setLink(position, at: w, value: pu)
+				setLink(order, at: pw, value: u)
+			end 'swap'
+			setLink(bin, at: du, value: forward(pw, by: 1))
+			setLink(degree, at: u, value: backward(du, by: 1))
+		end 'neighbours'
+	end 'take'
+	return order
+end 'degeneracyOrder'
+
+function setLink(mutates links Links, at Count, value Count)
+	try links.set(at, value: value) otherwise panic("dupescan: a handle past its list")
+end 'setLink'
+
+function flagAt(flags Flags, at Count) returns bool
+	return try flags.get(at) otherwise panic("dupescan: a flag past its list")
+end 'flagAt'
+
+// maximalSets is the indexes of the found ordered sets of least or more of the vertices, in setOrder, each set once, but
+// those another holds.
+function maximalSets(found Vertices, vertices Count, least Count) returns Links
+	var ordered = Links.create(0)
+	for i in 0 upto found.count() 'found'
+		ordered.push(i)
+	end 'found'
+	ordered.sortBy(function(x Count, y Count) gives setOrder(listAt(found, at: x), y: listAt(found, at: y)))
+	var kept = Links.create(0)
+	var holding = emptyLists(vertices)
+	for i in ordered 'sets'
+		let set = listAt(found, at: i)
+		if set.count() < least then continue 'sets'
+		var held = false
+		for k in listAt(holding, at: linkAt(set, at: 0)) 'holding'
+			if isSubset(set, of: listAt(found, at: linkAt(kept, at: k))) 'held'
+				held = true
+				break 'holding'
+			end 'held'
+		end 'holding'
+		if held then continue 'sets'
+		for v in set 'members'
+			addLink(holding, at: v, value: kept.count())
 		end 'members'
-		if members.count() < 2 then continue 'groups'
-		match consumes verifiedGroup(c, members: members, options: options) 'verified'
-			some(g) then groups.push(g)
-			none then continue 'groups'
-		end 'verified'
-	end 'groups'
-	return ranked(groups)
-end 'groupPairs'
+		kept.push(i)
+	end 'sets'
+	return kept
+end 'maximalSets'
+
+// setOrder puts the larger set first, so that a set comes after every set that holds it.
+function setOrder(x Links, y Links) returns Ordering
+	let bySize = table.countOrder(y.count(), b: x.count())
+	if bySize != Ordering.equalTo then return bySize
+	for i in 0 upto x.count() 'members'
+		let byMember = table.countOrder(linkAt(x, at: i), b: linkAt(y, at: i))
+		if byMember != Ordering.equalTo then return byMember
+	end 'members'
+	return Ordering.equalTo
+end 'setOrder'
+
+// isSubset is whether the ordered set other holds every callable of the ordered set.
+function isSubset(set Links, of Links) returns bool
+	var j = 0 as Count
+	for v in set 'members'
+		while j < of.count() and linkAt(of, at: j) < v 'skip'
+			j = forward(j, by: 1)
+		end 'skip'
+		if j == of.count() or linkAt(of, at: j) != v then return false
+		j = forward(j, by: 1)
+	end 'members'
+	return true
+end 'isSubset'
+
+function emptyLists(count Count) returns Vertices
+	var lists = Vertices.create(0)
+	for _ in 0 upto count 'lists'
+		lists.push(Links.create(0))
+	end 'lists'
+	return lists
+end 'emptyLists'
+
+function listAt(lists Vertices, at Count) returns Links
+	return try lists.get(at).clone() otherwise panic("dupescan: a list past its lists")
+end 'listAt'
+
+// addLink adds the value to the ordered list at at, once.
+function addLink(mutates lists Vertices, at Count, value Count)
+	let list = listAt(lists, at: at)
+	if holds(list, v: value) then return
+	try lists.set(at, value: withOne(list, v: value)) otherwise panic("dupescan: a list past its lists")
+end 'addLink'
+
+function holds(set Links, v Count) returns bool
+	let low = firstAtLeast(set, from: 0, until: set.count(), value: v)
+	return low < set.count() and linkAt(set, at: low) == v
+end 'holds'
+
+// firstAtLeast is the first of the ordered links from from up to until that is not before value.
+function firstAtLeast(links Links, from Count, until Count, value Count) returns Count
+	var low = from
+	var high = until
+	while low < high 'search'
+		let middle = low + (high - low) / 2
+		if linkAt(links, at: middle) < value 'before'
+			low = forward(middle, by: 1)
+		end 'before' else 'atOrAfter'
+			high = middle
+		end 'atOrAfter'
+	end 'search'
+	return low
+end 'firstAtLeast'
+
+function withOne(set Links, v Count) returns Links
+	var out = Links.create(0)
+	var placed = false
+	for u in set 'set'
+		if not placed and v < u 'here'
+			out.push(v)
+			placed = true
+		end 'here'
+		out.push(u)
+	end 'set'
+	if not placed then out.push(v)
+	return out
+end 'withOne'
 
 function regionAt(regions Regions, at Count) returns Region
 	return try regions.get(at).clone() otherwise panic("dupescan: a region past the list")
 end 'regionAt'
 
-// byPlace is the handles of the regions in the order of their places.
-function byPlace(regions Regions) returns Links
-	var order = Links.create(0)
-	for i in 0 upto regions.count() 'order'
-		order.push(i)
-	end 'order'
-	order.sortBy(function(x Count, y Count) gives regionOrder(regions, x: x, y: y))
-	return order
-end 'byPlace'
-
-function regionOrder(regions Regions, x Count, y Count) returns Ordering
-	let rx = regionAt(regions, at: x)
-	let ry = regionAt(regions, at: y)
-	let byStart = table.countOrder(rx.start, b: ry.start)
+function regionOrder(x Region, y Region) returns Ordering
+	let byStart = table.countOrder(x.start, b: y.start)
 	if byStart != Ordering.equalTo then return byStart
-	let byLimit = table.countOrder(rx.limit, b: ry.limit)
-	if byLimit != Ordering.equalTo then return byLimit
-	return table.countOrder(x, b: y)
+	return table.countOrder(x.limit, b: y.limit)
 end 'regionOrder'
 
-// sameExtent is whether two regions cover so much the same tokens that they are one place. Regions are of one file when
-// they overlap, since a file's tokens are a range of the corpus.
-function sameExtent(r Region, other Region) returns bool
-	var larger = r.tokens()
-	if other.tokens() > larger then larger = other.tokens()
-	return try r.overlap(other) * percent >= larger * sameExtentPercent otherwise panic("dupescan: a region past a count")
-end 'sameExtent'
-
-// spanOfExtent is the tokens of every region of one place.
-function spanOfExtent(regions Regions, mutates extents Joins, root Count) returns Region
-	var span = regionAt(regions, at: root)
-	for k in 0 upto regions.count() 'regions'
-		if extents.root(k) != root then continue 'regions'
-		let r = regionAt(regions, at: k)
-		if r.start < span.start then span.start = r.start
-		if r.limit > span.limit then span.limit = r.limit
-	end 'regions'
-	return span
-end 'spanOfExtent'
-
-// verifiedGroup is the group of the places in the order of the corpus, aligned with the first, without those not as alike
-// as options ask and those that share tokens with a place kept before them; none when fewer than two are left.
-function verifiedGroup(c Corpus, members Regions, options Options) returns Option with Group
-	let order = byPlace(members)
-	let first = regionAt(members, at: try order.get(0) otherwise panic("dupescan: a group with no place"))
+// groupOf is the group of the regions, in the order of the corpus, each but the first with the alignment of the first with
+// it, in order; of a family when family.
+function groupOf(c Corpus, periodic Periodic, regions Regions, alignments Alignments, family bool) returns Group
+	let first = try regions.get(0).clone() otherwise panic("dupescan: a group with no place")
+	if alignments.count() != backward(regions.count(), by: 1) then panic("dupescan: a group whose places and alignments differ in number")
 	var places = Places.create(0)
 	places.push(placeOf(c, region: first))
-	var alignments = Alignments.create(0)
 	var similarity = percent
-	for k in 1 upto order.count() 'members'
-		let r = regionAt(members, at: order.get(k))
-		if sharesTokens(places, region: r) then continue 'members'
-		let alignment = align(c, a: first, b: r)
-		if alignment.similarity() < options.similarity then continue 'members'
+	var tokens = 0 as Count
+	for k in 1 upto regions.count() 'members'
+		let r = regions.get(k).clone()
+		let index = backward(k, by: 1)
+		if index >= alignments.count() then panic("dupescan: a place past the alignments")
+		let alignment = alignments.get(index)
 		var place = placeOf(c, region: r)
 		place.similarity = alignment.similarity()
 		place.textSimilarity = alignment.textSimilarity()
 		place.extra = unmatchedLines(c, region: r, matches: alignment.matches, second: true)
 		place.missing = unmatchedLines(c, region: first, matches: alignment.matches, second: false)
 		if place.similarity < similarity then similarity = place.similarity
+		if not family 'size'
+			let size = sizeOf(c, periodic: periodic, region: first, matches: alignment.matches, second: false)
+			let theirs = sizeOf(c, periodic: periodic, region: r, matches: alignment.matches, second: true)
+			if k == 1 or size < tokens then tokens = size
+			if theirs < tokens then tokens = theirs
+		end 'size'
 		places.push(place)
-		alignments.push(alignment)
 	end 'members'
-	if places.count() < 2 then return Option.none
+	if family then tokens = c.significant(first)
 	let substitutions = substitutionsOf(c, first: first, alignments: alignments)
-	return Option.some(Group.make(places, tokens: c.significant(first), similarity: similarity, substitutions: substitutions))
-end 'verifiedGroup'
+	return Group.make(places, tokens: tokens, similarity: similarity, substitutions: substitutions)
+end 'groupOf'
 
-function sharesTokens(places Places, region Region) returns bool
-	for p in places 'places'
-		if p.region.overlap(region) > 0 then return true
-	end 'places'
-	return false
-end 'sharesTokens'
-
+// placeOf is the region's place, its scope its callable's, or for a run of callables its first's and last's apart by `..`.
 function placeOf(c Corpus, region Region) returns Place
 	let last = try region.limit - 1 otherwise panic("dupescan: an empty place")
-	return Place.make(c.fileAt(region.start), region: region.clone(), firstLine: c.lineAt(region.start), lastLine: c.lineAt(last), scope: scopeAt(c, at: region.start))
+	let first = c.callableFrom(region.start)
+	let final = c.callableFrom(last)
+	var scope = c.scopes.callableAt(first).scope.clone()
+	if final != first then scope = "{scope}..{c.scopes.callableAt(final).scope}"
+	return Place.make(c.fileAt(region.start), region: region.clone(), firstLine: c.lineAt(region.start), lastLine: c.lineAt(last), scope: scope)
 end 'placeOf'
 
 // unmatchedLines is the lines of the region that hold a token, not layout, that the matches leave unpaired: of the second
@@ -329,9 +2053,7 @@ end 'placeOf'
 function unmatchedLines(c Corpus, region Region, matches Matches, second bool) returns LineSpans
 	var paired = Flags.create(region.tokens())
 	for mt in matches 'matches'
-		var at = mt.a
-		if second then at = mt.b
-		try paired.set(at - region.start, value: true) otherwise panic("dupescan: a match outside its region")
+		try paired.set(sideOf(mt, second: second) - region.start, value: true) otherwise panic("dupescan: a match outside its region")
 	end 'matches'
 	var spans = LineSpans.create(0)
 	for at in region.start upto region.limit 'tokens'
@@ -353,7 +2075,8 @@ function unmatchedLines(c Corpus, region Region, matches Matches, second bool) r
 end 'unmatchedLines'
 
 // substitutionsOf is, for each name and literal of the first place that every other place pairs with a token and some
-// place writes differently, its text in every place, once for each different set of texts.
+// place writes differently, its text in every place, once for each different set of texts: the alignments are the first
+// place's with the others, in the order of the places.
 function substitutionsOf(c Corpus, first Region, alignments Alignments) returns Substitutions
 	var found = Substitutions.create(0)
 	var seen = Seen.new()
@@ -407,28 +2130,19 @@ function joinedKey(texts StringArray) returns String
 	return key
 end 'joinedKey'
 
-// ranked is the groups less those within another, the largest saving first, then by where their first place is.
-function ranked(groups Groups) returns Groups
-	var kept = Groups.create(0)
-	for i in 0 upto groups.count() 'groups'
-		var redundant = false
-		for k in 0 upto groups.count() 'others'
-			if k == i or not groups.get(i).within(groups.get(k)) then continue 'others'
-			// Two groups within each other are the same places: the first of them stays.
-			if groups.get(k).within(groups.get(i)) and k > i then continue 'others'
-			redundant = true
-			break 'others'
-		end 'others'
-		if not redundant then kept.push(groups.get(i).clone())
-	end 'groups'
-	kept.sortBy(groupOrder)
-	return kept
-end 'ranked'
-
 function groupOrder(x Group, y Group) returns Ordering
 	let bySaving = table.countOrder(y.saving(), b: x.saving())
 	if bySaving != Ordering.equalTo then return bySaving
-	let px = try x.places.get(0).clone() otherwise panic("dupescan: a group with no place")
-	let py = try y.places.get(0).clone() otherwise panic("dupescan: a group with no place")
-	return table.countOrder(px.region.start, b: py.region.start)
+	for k in 0 upto x.places.count() 'places'
+		if k >= y.places.count() then return Ordering.greaterThan
+		let px = x.places.get(k)
+		let py = y.places.get(k)
+		let byFile = table.countOrder(px.file, b: py.file)
+		if byFile != Ordering.equalTo then return byFile
+		let byFirst = table.countOrder(px.firstLine, b: py.firstLine)
+		if byFirst != Ordering.equalTo then return byFirst
+		let byLast = table.countOrder(px.lastLine, b: py.lastLine)
+		if byLast != Ordering.equalTo then return byLast
+	end 'places'
+	return table.countOrder(x.places.count(), b: y.places.count())
 end 'groupOrder'

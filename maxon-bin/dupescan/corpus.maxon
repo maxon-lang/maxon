@@ -7,17 +7,22 @@ typealias Words = Array with diag.U32
 
 let newlineByte = 10 as Byte
 
+// kindCount is how many kinds a token's byte names.
+let kindCount = 256 as Count
+
+// textNumberLimit is past every number a token's text is given: a record holds it in 32 bits.
+let textNumberLimit = 4294967296 as Count
+
 // ScannedFile is a file of the corpus: its path with `/` between its parts on every host, its text, the places of its
-// tokens, from first up to limit, and the declarations its places are in.
+// tokens, from first up to limit.
 export type ScannedFile
 	export var path as String
 	export var text as String
 	export var first as Count
 	export var limit as Count
-	var scopes as DeclaredScopes
 
-	static function make(consumes path String, consumes text String, first Count, limit Count, consumes scopes DeclaredScopes) returns ScannedFile
-		return ScannedFile{path: path, text: text, first: first, limit: limit, scopes: scopes}
+	static function make(consumes path String, consumes text String, first Count, limit Count) returns ScannedFile
+		return ScannedFile{path: path, text: text, first: first, limit: limit}
 	end 'make'
 end 'ScannedFile'
 
@@ -28,17 +33,18 @@ type AddedFile
 	var path as String
 	var text as String
 	var toks as syntax.Tokens
-	var scopes as DeclaredScopes
+	var scopes as SyntaxTable
 
-	static function make(consumes path String, consumes text String, consumes toks syntax.Tokens, consumes scopes DeclaredScopes) returns AddedFile
+	static function make(consumes path String, consumes text String, consumes toks syntax.Tokens, consumes scopes SyntaxTable) returns AddedFile
 		return AddedFile{path: path, text: text, toks: toks, scopes: scopes}
 	end 'make'
 end 'AddedFile'
 
 typealias AddedFiles = Array with AddedFile
 
-// Corpus holds, for each token, its kind, which is all the scan compares, and where it is: its file, its offset and
-// length in that file's text, and its line. A file's end and the module's end are not tokens of the corpus.
+// Corpus holds, for each token, its kind and whether it is a callee's name or a label, which is what the scan compares,
+// and where it is: its file, its offset and length in that file's text, and its line; and the syntax table of its files.
+// A file's end and the module's end are not tokens of the corpus.
 export type Corpus
 	export var files as ScannedFiles
 	var added as AddedFiles
@@ -50,11 +56,28 @@ export type Corpus
 	// columns is each token's place in its line, counting the tokens before it there.
 	var columns as Words
 	var fileOf as Words
+	var named as Flags
+	// significantBefore is, for each place and the corpus's end, how many tokens before it are not layout.
+	var significantBefore as Words
+	// texts is each token's text as a number, equal for two tokens exactly when they are written alike.
+	var texts as Words
+	// textual is each token's being in a stretch of statements of one shape, which a run holding it seeds by its text.
+	var textual as Flags
+	var scopes as SyntaxTable
+	// byStart is the handles of the table's statements, in the order of their first tokens.
+	var byStart as Links
+	// blockLimits is each block's end: the limit of its last statement.
+	var blockLimits as Links
+	// blockParents is, of each block a statement holds, that statement; heldBlocks is whether one does: a callable's body
+	// is held by none.
+	var blockParents as Links
+	var heldBlocks as Flags
+	var runEnds as RunEnds
 	// skipped is a file that does not lex, which the scan leaves out.
 	export var skipped as diag.ErrorList
 
 	export static function new() returns Corpus
-		return Corpus{files: ScannedFiles.create(0), added: AddedFiles.create(0), laid: false, kinds: Kinds.create(0), starts: Words.create(0), lengths: Words.create(0), lines: Words.create(0), columns: Words.create(0), fileOf: Words.create(0), skipped: diag.ErrorList.create(0)}
+		return Corpus{files: ScannedFiles.create(0), added: AddedFiles.create(0), laid: false, kinds: Kinds.create(0), starts: Words.create(0), lengths: Words.create(0), lines: Words.create(0), columns: Words.create(0), fileOf: Words.create(0), named: Flags.create(0), significantBefore: Words.create(0), texts: Words.create(0), textual: Flags.create(0), scopes: SyntaxTable.new(), byStart: Links.create(0), blockLimits: Links.create(0), blockParents: Links.create(0), heldBlocks: Flags.create(0), runEnds: RunEnds.new(), skipped: diag.ErrorList.create(0)}
 	end 'new'
 
 	export function count() returns Count
@@ -74,8 +97,8 @@ export type Corpus
 			skipped.push(try errs.pop() otherwise panic("dupescan: the lexer failed with no error"))
 			return
 		end 'refused'
-		let scopes = declaredScopes(slashed, text: text, toks: toks)
-		added.push(AddedFile.make(slashed, text: text.clone(), toks: toks, scopes: scopes))
+		let fileTable = fileSyntax(slashed, text: text, toks: toks)
+		added.push(AddedFile.make(slashed, text: text.clone(), toks: toks, scopes: fileTable))
 	end 'add'
 
 	// lay lays out the tokens of the files added, in the order of their paths, each after those of the file before it.
@@ -87,7 +110,50 @@ export type Corpus
 		for mutates f in pending 'files'
 			self.layFile(f)
 		end 'files'
+		var firsts = Links.create(0)
+		var order = Links.create(0)
+		var limits = Links.create(scopes.blocks)
+		for s in 0 upto scopes.statements.count() 'statements'
+			let st = scopes.statementAt(s)
+			firsts.push(st.start)
+			order.push(s)
+			if st.limit > linkAt(limits, at: st.block) then try limits.set(st.block, value: st.limit) otherwise panic("dupescan: a block past the table")
+		end 'statements'
+		blockLimits = limits
+		texts = self.textNumbers()
+		significantBefore = self.significantCounts()
+		order.sortBy(function(a Count, b Count) gives table.countOrder(linkAt(firsts, at: a), b: linkAt(firsts, at: b)))
+		byStart = order
+		self.holdBlocks()
+		runEnds = RunEnds.of(self)
 	end 'lay'
+
+	function holdBlocks(mutates self)
+		var parents = Links.create(scopes.blocks)
+		var held = Flags.create(scopes.blocks)
+		var open = Links.create(0)
+		for s in byStart 'statements'
+			let start = scopes.statementAt(s).start
+			let block = scopes.statementAt(s).block
+			while open.count() > 0 and scopes.statementAt(linkAt(open, at: open.count() - 1)).limit <= start 'closed'
+				_ = open.pop()
+			end 'closed'
+			if open.count() > 0 'held'
+				setLink(parents, at: block, value: linkAt(open, at: open.count() - 1))
+				setFlag(held, at: block, value: true)
+			end 'held'
+			open.push(s)
+		end 'statements'
+		blockParents = parents
+		heldBlocks = held
+	end 'holdBlocks'
+
+	// parentOf is the statement that holds the statement's block, none for a statement of a callable's body.
+	function parentOf(statement Count) returns Option with Count
+		let block = scopes.statementAt(statement).block
+		if not flagAt(heldBlocks, at: block) then return Option.none
+		return Option.some(linkAt(blockParents, at: block))
+	end 'parentOf'
 
 	function layFile(mutates self, mutates f AddedFile)
 		let file = try files.count() as diag.U32 otherwise panic("dupescan: more files than a corpus can number")
@@ -95,8 +161,17 @@ export type Corpus
 		var line = 1 as Count
 		var scanned = 0 as Count
 		var column = 0 as Count
+		var ended = false
+		var index = 0 as Count
 		for t in f.toks 'tokens'
-			if t.kind == syntax.TokenKind.fileEnd or t.kind == syntax.TokenKind.eof then continue 'tokens'
+			let isNamed = try f.scopes.named.get(index) otherwise panic("dupescan: a token past its file's table")
+			index = forward(index, by: 1)
+			if t.kind == syntax.TokenKind.fileEnd or t.kind == syntax.TokenKind.eof 'end'
+				ended = true
+				continue 'tokens'
+			end 'end'
+			// The file's table counts its tokens from its first, which holds while no end is left out before a token.
+			if ended then panic("dupescan: a token after the end of its file")
 			let start = t.start as Count
 			while scanned < start and scanned < f.text.byteLength() 'lines'
 				if f.text.byteAt(scanned) == newlineByte then line = try line + 1 otherwise panic("dupescan: more lines than a count holds")
@@ -110,9 +185,64 @@ export type Corpus
 			column = try column + 1 otherwise panic("dupescan: a column past a count")
 			if t.kind == syntax.TokenKind.newline then column = 0
 			fileOf.push(file)
+			named.push(isNamed)
+			textual.push(false)
 		end 'tokens'
-		files.push(ScannedFile.make(exchange(f.path, value: ""), text: exchange(f.text, value: ""), first: first, limit: kinds.count(), scopes: exchange(f.scopes, value: DeclaredScopes.create(0))))
+		let firstStretch = scopes.stretches.count()
+		scopes.append(f.scopes, shift: first)
+		for st in firstStretch upto scopes.stretches.count() 'stretches'
+			self.markTextual(st)
+		end 'stretches'
+		files.push(ScannedFile.make(exchange(f.path, value: ""), text: exchange(f.text, value: ""), first: first, limit: kinds.count()))
 	end 'layFile'
+
+	function markTextual(mutates self, stretch Count)
+		let st = scopes.stretchAt(stretch).clone()
+		let from = scopes.statementAt(st.first).start
+		let until = scopes.statementAt(backward(st.limit, by: 1)).limit
+		for at in from upto until 'tokens'
+			try textual.set(at, value: true) otherwise panic("dupescan: a stretch past the corpus")
+		end 'tokens'
+	end 'markTextual'
+
+	// isTextual is whether the tokens from at up to until hold a token of a stretch.
+	function isTextual(at Count, until Count) returns bool
+		for i in at upto until 'tokens'
+			if (try textual.get(i) otherwise panic("dupescan: a run past the corpus")) then return true
+		end 'tokens'
+		return false
+	end 'isTextual'
+
+	// callableHolding is the callable whose body holds the token.
+	function callableHolding(at Count) returns Count
+		var low = 0 as Count
+		var high = scopes.callables.count()
+		while low < high 'search'
+			let middle = low + (high - low) / 2
+			if scopes.callableAt(middle).bodyFirst <= at 'atOrBefore'
+				low = middle + 1
+			end 'atOrBefore' else 'after'
+				high = middle
+			end 'after'
+		end 'search'
+		if low == 0 or at >= scopes.callableAt(low - 1).bodyLimit then panic("dupescan: a token in no callable's body")
+		return low - 1
+	end 'callableHolding'
+
+	// firstStatementFrom is the place in byStart of the first statement that starts at or after the token.
+	function firstStatementFrom(at Count) returns Count
+		var low = 0 as Count
+		var high = byStart.count()
+		while low < high 'search'
+			let middle = low + (high - low) / 2
+			if scopes.statementAt(linkAt(byStart, at: middle)).start < at 'before'
+				low = middle + 1
+			end 'before' else 'atOrAfter'
+				high = middle
+			end 'atOrAfter'
+		end 'search'
+		return low
+	end 'firstStatementFrom'
 
 	// lineEndAt is the offset in its file's text of the end of the token's line.
 	function lineEndAt(at Count) returns Count
@@ -152,9 +282,148 @@ export type Corpus
 		return file.text.sliceBytes(start, endPos: start + length).clone()
 	end 'textAt'
 
-	// sameText is whether two tokens are written alike, read in place: the alignment asks it of most pairs of tokens it
-	// compares.
+	function blockLimit(block Count) returns Count
+		return linkAt(blockLimits, at: block)
+	end 'blockLimit'
+
+	// alike is whether two tokens are of one kind and, where either is a callee's name or a label, written alike: a copy
+	// that renames its values matches, one that calls other functions or passes other labels does not. Every comparison of
+	// the scan asks it or compares alikeKey, and mixKey hashes what it compares.
+	export function alike(a Count, b Count) returns bool
+		return self.alikeKey(a) == self.alikeKey(b)
+	end 'alike'
+
+	// alikeKey is the token's kind, and for a callee's name or a label its text as well, as one number: two tokens are alike
+	// exactly when their keys are equal, and only a named token's key is kindCount or more.
+	function alikeKey(at Count) returns Count
+		let kind = self.kindAt(at) as Count
+		if not self.isNamed(at) then return kind
+		return (kind + 1) * textNumberLimit + (wordOf(texts, at: at) as Count)
+	end 'alikeKey'
+
+	// alikeKeysOf sets keys to the alikeKey of each token of the region, in order.
+	function alikeKeysOf(r Region, mutates keys Links)
+		keys.truncate(0)
+		for at in r.start upto r.limit 'tokens'
+			keys.push(self.alikeKey(at))
+		end 'tokens'
+	end 'alikeKeysOf'
+
+	// alikeHash is the hash of the alikeKey of each token of the region that is not layout, in order.
+	function alikeHash(r Region) returns Word64
+		var h = fnvOffset
+		for at in r.start upto r.limit 'tokens'
+			if not self.isLayout(at) then h = (h xor (self.alikeKey(at) as Word64)) * fnvPrime
+		end 'tokens'
+		return h
+	end 'alikeHash'
+
+	// writtenAlike is whether the two regions' tokens that are not layout are alike one for one, and written alike too when
+	// byText.
+	function writtenAlike(a Region, b Region, byText bool) returns bool
+		if self.significant(a) != self.significant(b) then return false
+		var j = b.start
+		for i in a.start upto a.limit 'tokens'
+			if self.isLayout(i) then continue 'tokens'
+			while self.isLayout(j) 'layout'
+				j = forward(j, by: 1)
+			end 'layout'
+			if not self.alike(i, b: j) then return false
+			if byText and not self.sameText(i, b: j) then return false
+			j = forward(j, by: 1)
+		end 'tokens'
+		return true
+	end 'writtenAlike'
+
+	// alikeShared is the most pairs of alike tokens that are not layout any alignment of the two regions makes: for each
+	// key, the fewer of the two regions' tokens with it.
+	function alikeShared(a Region, b Region, mutates scratch Scratch) returns Count
+		scratch.namesA.truncate(0)
+		scratch.namesB.truncate(0)
+		for at in a.start upto a.limit 'first'
+			if self.isLayout(at) then continue 'first'
+			let key = self.alikeKey(at)
+			if key >= kindCount 'named'
+				scratch.namesA.push(key)
+				continue 'first'
+			end 'named'
+			try scratch.kinds.set(key, value: forward(linkAt(scratch.kinds, at: key), by: 1)) otherwise panic("dupescan: a kind past its count")
+		end 'first'
+		var shared = 0 as Count
+		for at in b.start upto b.limit 'second'
+			if self.isLayout(at) then continue 'second'
+			let key = self.alikeKey(at)
+			if key >= kindCount 'named'
+				scratch.namesB.push(key)
+				continue 'second'
+			end 'named'
+			let left = linkAt(scratch.kinds, at: key)
+			if left == 0 then continue 'second'
+			try scratch.kinds.set(key, value: left - 1) otherwise panic("dupescan: a kind past its count")
+			shared = forward(shared, by: 1)
+		end 'second'
+		for at in a.start upto a.limit 'cleared'
+			let key = self.alikeKey(at)
+			if key < kindCount then try scratch.kinds.set(key, value: 0) otherwise panic("dupescan: a kind past its count")
+		end 'cleared'
+		scratch.namesA.sort()
+		scratch.namesB.sort()
+		var i = 0 as Count
+		var j = 0 as Count
+		while i < scratch.namesA.count() and j < scratch.namesB.count() 'names'
+			let x = linkAt(scratch.namesA, at: i)
+			let y = linkAt(scratch.namesB, at: j)
+			if x <= y then i = forward(i, by: 1)
+			if y <= x then j = forward(j, by: 1)
+			if x == y then shared = forward(shared, by: 1)
+		end 'names'
+		return shared
+	end 'alikeShared'
+
+	function textOf(at Count) returns Count
+		return wordOf(texts, at: at) as Count
+	end 'textOf'
+
+	function isNamed(at Count) returns bool
+		return try named.get(at) otherwise panic("dupescan: a token past the corpus")
+	end 'isNamed'
+
+	// mixKeyAt is the hash with the token's key mixed in.
+	function mixKeyAt(at Count, into Word64) returns Word64
+		let file = self.fileOfToken(at)
+		return mixKey(into, kind: self.kindAt(at), named: self.isNamed(at), text: file.text, start: wordOf(starts, at: at) as Count, length: wordOf(lengths, at: at) as Count)
+	end 'mixKeyAt'
+
 	export function sameText(a Count, b Count) returns bool
+		return wordOf(texts, at: a) == wordOf(texts, at: b)
+	end 'sameText'
+
+	// textNumbers numbers the tokens' texts, the first text met first.
+	function textNumbers() returns Words
+		var numbers = Words.create(0)
+		var table = HashSlots.of(firstTableSlots)
+		var firsts = Links.create(0)
+		for at in 0 upto self.count() 'tokens'
+			let number = self.numberText(table, firsts: firsts, at: at)
+			numbers.push(try number as diag.U32 otherwise panic("dupescan: more texts than a record numbers"))
+		end 'tokens'
+		return numbers
+	end 'textNumbers'
+
+	// numberText is the number of the token's text in the table, which gains it when no token before was written alike.
+	function numberText(mutates table HashSlots, mutates firsts Links, at Count) returns Count
+		let hash = self.mixText(at, into: textTableBasis)
+		var slot = table.slotOf(hash)
+		while table.isFilled(slot) 'probe'
+			let number = table.numberAt(slot)
+			if table.hashOf(number) == hash and self.sameBytes(linkAt(firsts, at: number), b: at) then return number
+			slot = table.nextSlot(slot)
+		end 'probe'
+		firsts.push(at)
+		return table.add(slot, hash: hash)
+	end 'numberText'
+
+	function sameBytes(a Count, b Count) returns bool
 		let length = wordOf(lengths, at: a) as Count
 		if length != wordOf(lengths, at: b) as Count then return false
 		let startA = wordOf(starts, at: a) as Count
@@ -165,20 +434,66 @@ export type Corpus
 			if self.byteOf(fileA, offset: startA + i) != self.byteOf(fileB, offset: startB + i) then return false
 		end 'bytes'
 		return true
-	end 'sameText'
+	end 'sameBytes'
+
+	// mixText is the hash with the bytes of the token's text mixed in, and their count.
+	function mixText(at Count, into Word64) returns Word64
+		let file = self.fileOfToken(at)
+		return mixBytes(into, text: file.text, start: wordOf(starts, at: at) as Count, length: wordOf(lengths, at: at) as Count)
+	end 'mixText'
 
 	function byteOf(file Count, offset Count) returns Byte
 		return (try files.get(file) otherwise panic("dupescan: a file past the corpus")).text.byteAt(offset)
 	end 'byteOf'
 
+	// callableFrom is the first callable whose declaration ends past the token.
+	function callableFrom(at Count) returns Count
+		var low = 0 as Count
+		var high = scopes.callables.count()
+		while low < high 'search'
+			let middle = low + (high - low) / 2
+			if scopes.callableAt(middle).endLimit <= at 'before'
+				low = middle + 1
+			end 'before' else 'atOrAfter'
+				high = middle
+			end 'atOrAfter'
+		end 'search'
+		if low == scopes.callables.count() then panic("dupescan: a token past every callable")
+		return low
+	end 'callableFrom'
+
+	// bodySignificant is how many tokens of the region are not layout and lie in a callable's body: the size of a place,
+	// whose headers and ends are each callable's own.
+	export function bodySignificant(r Region) returns Count
+		var size = 0 as Count
+		var k = self.callableFrom(r.start)
+		while k < scopes.callables.count() and scopes.callableAt(k).bodyFirst < r.limit 'callables'
+			size = forward(size, by: self.significant(clipped(scopes.callableAt(k).body(), to: r)))
+			k = forward(k, by: 1)
+		end 'callables'
+		return size
+	end 'bodySignificant'
+
 	// significant is how many tokens of the region are not layout.
 	export function significant(r Region) returns Count
-		var n = 0 as Count
-		for at in r.start upto r.limit 'tokens'
-			if not self.isLayout(at) then n = n + 1
-		end 'tokens'
-		return n
+		return backward(self.significantTo(r.limit), by: self.significantTo(r.start))
 	end 'significant'
+
+	// significantTo is how many tokens before the place are not layout.
+	function significantTo(at Count) returns Count
+		return wordOf(significantBefore, at: at) as Count
+	end 'significantTo'
+
+	function significantCounts() returns Words
+		var counts = Words.create(0)
+		var n = 0 as Count
+		for at in 0 upto self.count() 'tokens'
+			counts.push(try n as diag.U32 otherwise panic("dupescan: more tokens than a record counts"))
+			if not self.isLayout(at) then n = forward(n, by: 1)
+		end 'tokens'
+		counts.push(try n as diag.U32 otherwise panic("dupescan: more tokens than a record counts"))
+		return counts
+	end 'significantCounts'
 
 	export function isLayout(at Count) returns bool
 		return isLayoutKind(self.kindAt(at))
@@ -197,6 +512,20 @@ export type Corpus
 	end 'isNewline'
 end 'Corpus'
 
+// forward is at moved by places on, which a place of the corpus never takes past a count.
+function forward(at Count, by Count) returns Count
+	return try at + by otherwise panic("dupescan: a place past a count")
+end 'forward'
+
+// backward is at moved by places back, which a place of the corpus never takes before its first.
+function backward(at Count, by Count) returns Count
+	return try at - by otherwise panic("dupescan: a place before the first")
+end 'backward'
+
+function linkAt(links Links, at Count) returns Count
+	return try links.get(at) otherwise panic("dupescan: a handle past its list")
+end 'linkAt'
+
 function wordOf(words Words, at Count) returns diag.U32
 	return try words.get(at) otherwise panic("dupescan: a token past the corpus")
 end 'wordOf'
@@ -212,3 +541,72 @@ end 'isLayoutKind'
 export function isWordKind(kind Byte) returns bool
 	return (kind as Count) == syntax.TokenKind.name.ordinal or (kind as Count) == syntax.TokenKind.integer.ordinal or (kind as Count) == syntax.TokenKind.floatNumber.ordinal or (kind as Count) == syntax.TokenKind.string.ordinal or (kind as Count) == syntax.TokenKind.byteString.ordinal
 end 'isWordKind'
+
+// HashSlots is an open-addressed index of entries, each found by its hash and numbered in the order it was added. It
+// doubles before it is half full, so that a probe ends at an empty slot.
+type HashSlots
+	var slots as Links
+	var filled as Flags
+	var hashes as Hashes
+
+	static function of(size Count) returns HashSlots
+		return HashSlots{slots: Links.create(size), filled: Flags.create(size), hashes: Hashes.create(0)}
+	end 'of'
+
+	function slotOf(hash Word64) returns Count
+		let mask = backward(slots.count(), by: 1) as Word64
+		return (hash and mask) as Count
+	end 'slotOf'
+
+	function nextSlot(slot Count) returns Count
+		let next = forward(slot, by: 1)
+		if next == slots.count() then return 0
+		return next
+	end 'nextSlot'
+
+	function isFilled(slot Count) returns bool
+		return try filled.get(slot) otherwise panic("dupescan: a slot past the table")
+	end 'isFilled'
+
+	function numberAt(slot Count) returns Count
+		return linkAt(slots, at: slot)
+	end 'numberAt'
+
+	function hashOf(number Count) returns Word64
+		return try hashes.get(number) otherwise panic("dupescan: an entry past the table")
+	end 'hashOf'
+
+	// add numbers an entry the index does not hold, at the empty slot its probe ended at.
+	function add(mutates self, slot Count, hash Word64) returns Count
+		let number = hashes.count()
+		hashes.push(hash)
+		self.fill(slot, number: number)
+		if forward(number, by: 1) > slots.count() / 2 then self.grow()
+		return number
+	end 'add'
+
+	function fill(mutates self, slot Count, number Count)
+		try slots.set(slot, value: number) otherwise panic("dupescan: a slot past the table")
+		try filled.set(slot, value: true) otherwise panic("dupescan: a slot past the table")
+	end 'fill'
+
+	function grow(mutates self)
+		let size = forward(slots.count(), by: slots.count())
+		slots = Links.create(size)
+		filled = Flags.create(size)
+		for number in 0 upto hashes.count() 'entries'
+			var slot = self.slotOf(self.hashOf(number))
+			while self.isFilled(slot) 'probe'
+				slot = self.nextSlot(slot)
+			end 'probe'
+			self.fill(slot, number: number)
+		end 'entries'
+	end 'grow'
+end 'HashSlots'
+
+typealias Hashes = Array with Word64
+
+// firstTableSlots is the text table's first size, a power of two as every size after it is, which slotOf's mask needs.
+let firstTableSlots = 65536 as Count
+
+let textTableBasis = 0xCBF29CE484222325 as Word64
