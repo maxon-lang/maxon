@@ -843,9 +843,10 @@ sorted
 
 ## Cross-checks: the sorted result checked against the definition of a sort
 
-Each case checks its own output rather than a second sort's: a second
-implementation is one more sort to maintain, and a bug the two shared would
-read as agreement. Every adjacent pair must be ordered by the comparator and
+Each case but the last checks its own output rather than a second sort's: a
+second implementation is one more sort to maintain, and a bug the two shared
+would read as agreement. The last compares with a plain insertion sort, too
+simple to share a bug with driftsort. Every adjacent pair must be ordered by the comparator and
 the multiset must survive — the element count, the sum and the sum of squares
 taken before the sort all unchanged after it, so an output that is ordered
 because an element was dropped, duplicated or invented still fails.
@@ -1324,6 +1325,157 @@ end 'main'
 ```
 ```stdout
 sorted within the bound
+```
+
+<!-- test: sort-by-agrees-with-a-plain-insertion-sort-on-thousands-of-arrays -->
+<!-- native: its interpreted run takes over 10 s (it is stopped at the run deadline) -->
+`sortBy` against a plain stable insertion sort, the one reference simple enough to trust, written out
+in the case. Every length from 0 to 300, then 700 and 4097 (past the `n > 4096` switch to
+`floor(sqrt(n))` runs), in four shapes (random keys, rising and falling saws, nearly sorted) and four
+key spreads from 2 to 2^20: 4848 arrays of keys that carry their arrival in their low bits, compared
+by key alone, so an array agrees only where the sort is stable as well as ordered. Arrays up to 120
+elements are sorted again as records, whose elements the sort clones and drops.
+```maxon
+typealias SortKey = int(0 to u32.max)
+
+typealias Tally = int(0 to u64.max)
+
+typealias Spread = int(1 to 1048576)
+
+typealias TallyArray = Array with Tally
+
+typealias SpreadArray = Array with Spread
+
+typealias LengthArray = Array with Count
+
+// An arrival is below this, so a packed element is its key times it plus its arrival.
+let ArrivalScale = 1048576
+
+let Shapes = 4
+
+let LongestRecordLength = 120
+
+type Ticket
+	export var key as SortKey
+	export var arrival as Tally
+
+	static function create(key SortKey, arrival Tally) returns Self
+		return Self{key: key, arrival: arrival}
+	end 'create'
+end 'Ticket'
+
+typealias TicketArray = Array with Ticket
+
+function byKey(a Ticket, b Ticket) returns Ordering
+	return a.key.compare(b.key)
+end 'byKey'
+
+function byPackedKey(a Tally, b Tally) returns Ordering
+	return (a / ArrivalScale).compare(b / ArrivalScale)
+end 'byPackedKey'
+
+function nextSeed(seed Tally) returns Tally
+	return try (seed * 1103515245 + 12345) mod 2147483648 otherwise panic("out of range")
+end 'nextSeed'
+
+// The key at `at` of an array of n elements in a shape: 0 random, 1 a rising saw, 2 a falling saw, 3 nearly sorted.
+function keyOf(shape Count, at Count, n Count, spread Spread, random Tally) returns SortKey
+	var key = random
+	if shape == 1 'rising'
+		key = at as Tally
+	end 'rising' else if shape == 2 'falling'
+		key = try (n - at) as Tally otherwise panic("out of range")
+	end 'falling' else if shape == 3 'nearly'
+		key = try (at as Tally) + random mod 4 otherwise panic("out of range")
+	end 'nearly'
+	return (key mod (spread as Tally)) as SortKey
+end 'keyOf'
+
+function referencePacked(mutates xs TallyArray)
+	for i in 1 upto xs.count() 'insert'
+		let pending = xs.get(i)
+		var j = i
+		while j > 0 requires j < xs.count() 'shift'
+			let before = xs.get(j - 1)
+			if before / ArrivalScale <= pending / ArrivalScale then break
+			xs.set(j, value: before)
+			j = j - 1
+		end 'shift'
+		xs.set(j, value: pending)
+	end 'insert'
+end 'referencePacked'
+
+function referenceTickets(mutates xs TicketArray)
+	for i in 1 upto xs.count() 'insert'
+		let pending = xs.get(i).clone()
+		var j = i
+		while j > 0 requires j < xs.count() 'shift'
+			if xs.get(j - 1).key <= pending.key then break
+			let moved = xs.get(j - 1).clone()
+			xs.set(j, value: moved)
+			j = j - 1
+		end 'shift'
+		xs.set(j, value: pending)
+	end 'insert'
+end 'referenceTickets'
+
+function ticketsAgree(sorted TicketArray, reference TicketArray) returns bool
+	if sorted.count() != reference.count() then return false
+	for i in 0 upto sorted.count() 'each'
+		let a = sorted.get(i)
+		let b = reference.get(i)
+		if a.key != b.key or a.arrival != b.arrival then return false
+	end 'each'
+	return true
+end 'ticketsAgree'
+
+function main() returns ExitCode
+	var spreads = SpreadArray.create(0)
+	for spread in [2, 7, 64, 1048576] 'spreads'
+		spreads.push(spread)
+	end 'spreads'
+	var lengths = LengthArray.create(0)
+	for n in 0 to 300 'short'
+		lengths.push(n)
+	end 'short'
+	lengths.push(700)
+	lengths.push(4097)
+	var seed = 11 as Tally
+	var compared = 0 as Tally
+	var disagreed = 0 as Tally
+	for n in lengths 'eachLength'
+		for shape in 0 upto Shapes 'eachShape'
+			for spread in spreads 'eachSpread'
+				var packed = TallyArray.create(0)
+				var tickets = TicketArray.create(0)
+				for arrival in 0 upto n 'fill'
+					seed = nextSeed(seed)
+					let key = keyOf(shape, at: arrival, n: n, spread: spread, random: seed / 65536)
+					packed.push(try (key as Tally) * ArrivalScale + (arrival as Tally) otherwise panic("out of range"))
+					if n <= LongestRecordLength then tickets.push(Ticket.create(key, arrival: arrival as Tally))
+				end 'fill'
+				var packedReference = packed.clone()
+				referencePacked(packedReference)
+				packed.sortBy(byPackedKey)
+				var ticketReference = tickets.clone()
+				referenceTickets(ticketReference)
+				tickets.sortBy(byKey)
+				compared = try compared + 1 otherwise panic("out of range")
+				if not packed.equals(packedReference) or not ticketsAgree(tickets, reference: ticketReference) 'disagrees'
+					disagreed = try disagreed + 1 otherwise panic("out of range")
+				end 'disagrees'
+			end 'eachSpread'
+		end 'eachShape'
+	end 'eachLength'
+	print("compared {compared} arrays, {disagreed} disagreed\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+compared 4848 arrays, 0 disagreed
 ```
 
 

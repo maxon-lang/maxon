@@ -31,90 +31,66 @@ export extension Array
 	// one record that no store into [lo, hi) displaces. `clear` keeps the capacity `pivotHold` already has, so
 	// only the very first `push` of a whole sort allocates.
 	//
-	// Each split loop tests membership of the BUFFERED class first, so the scanned element's last mention is the
-	// in-place `managed.set` that consumes it.
+	// The split loop tests membership of the BUFFERED class first, so the scanned element's last mention is the
+	// in-place `managed.set` that consumes it. A call of the comparator is opaque to the range analysis, which forgets
+	// there the count of every array this function changes: the split loop keeps its checks, and the copies after it
+	// state the count again, once.
 	function stablePartition(mutates self, lo ElementIndex, hi ElementIndex, pivotIndex ElementIndex, mutates scratch MergeScratchArray, mutates pivotHold MergeScratchArray, cmp SortComparator) returns ElementIndex where Element implements Droppable and Copyable
+		if lo > hi or hi > self.count() then panic("stablePartition: the range is not inside the array")
 		scratch.truncate(0)
 		pivotHold.clear()
-		pivotHold.push(try self.managed.get(pivotIndex).clone() otherwise panic("stablePartition: get OOB at pivot"))
-		let pv = pivotHold.get(0)
+		pivotHold.push(try self.get(pivotIndex).clone() otherwise panic("stablePartition: get OOB at pivot"))
 		// Count the `< pivot` class so we can pick the smaller class to buffer.
-		var lessCount = 0 as ElementIndex
-		var scan = lo
-		while scan < hi 'count'
-			let v = try self.managed.get(scan) otherwise panic("stablePartition: get OOB during count")
-			if cmp(v, pv) == core.Ordering.lessThan then lessCount = try lessCount + 1 otherwise panic("out of range")
-			scan = scan + 1
-		end 'count'
-		let total = try hi - lo otherwise panic("out of range")
-		let geCount = try total - lessCount otherwise panic("out of range")
-		if geCount <= lessCount 'bufferGe'
-			// Buffer the `>=` class. Single left-to-right pass: compact the
-			// `< pivot` class in place toward `lo` (cursor `w`, always <= the
-			// read cursor so nothing live is clobbered), push the `>= pivot`
-			// class into scratch. Both stay in original order. Then copy the
-			// buffered `>=` class back, right after the in-place `<` class — no
-			// shift, because the `<` class already sits at its final [lo, p).
-			var w = lo
-			var k = 0 as ElementIndex
-			var i = lo
-			while i < hi 'splitGe'
-				let v = (try self.managed.get(i) otherwise panic("stablePartition: get OOB at i (ge)")).clone()
-				if cmp(v, pv) != core.Ordering.lessThan 'toScratch'
-					scratch.push(v)
-					k = try k + 1 otherwise panic("out of range")
-				end 'toScratch' else 'keepLeft'
-					try self.managed.set(w, value: v) otherwise panic("stablePartition: set OOB at w (ge)")
-					w = try w + 1 otherwise panic("out of range")
-				end 'keepLeft'
-				i = i + 1
-			end 'splitGe'
-			var out = try lo + lessCount otherwise panic("out of range")
-			var s = 0 as ElementIndex
-			while s < geCount 'writeGe'
-				try self.managed.set(out, value: try scratch.get(s).clone() otherwise panic("stablePartition: scratch.get OOB (ge)")) otherwise panic("stablePartition: set OOB at out (ge)")
-				out = try out + 1 otherwise panic("out of range")
-				s = s + 1
-			end 'writeGe'
-			return try lo + lessCount otherwise panic("out of range")
-		end 'bufferGe' else 'bufferLess'
-			// Buffer the `<` class. Single left-to-right pass: compact the
-			// `>= pivot` class in place toward `lo`, push the `< pivot` class
-			// into scratch (both in original order). The in-place `>=` class
-			// now sits at [lo, lo+geCount); shift it right by `lessCount` (a
-			// backward copy, to handle the overlap) so it ends at [p, hi), then
-			// drop the buffered `<` class into [lo, p).
-			var w = lo
-			var k = 0 as ElementIndex
-			var i = lo
-			while i < hi 'splitLess'
-				let v = (try self.managed.get(i) otherwise panic("stablePartition: get OOB at i (less)")).clone()
-				if cmp(v, pv) == core.Ordering.lessThan 'toScratch2'
-					scratch.push(v)
-					k = try k + 1 otherwise panic("out of range")
-				end 'toScratch2' else 'keepRight'
-					try self.managed.set(w, value: v) otherwise panic("stablePartition: set OOB at w (less)")
-					w = try w + 1 otherwise panic("out of range")
-				end 'keepRight'
-				i = i + 1
-			end 'splitLess'
-			// Shift the in-place `>=` block [lo, lo+geCount) right by lessCount,
-			// copying from the high end down so we never overwrite an unread slot.
-			var src = try lo + geCount otherwise panic("out of range")
-			while src > lo 'shiftGe'
-				try self.managed.set(src - 1 + lessCount, value: try self.managed.get(src - 1).clone() otherwise panic("stablePartition: get OOB during shift")) otherwise panic("stablePartition: set OOB during shift")
-				src = src - 1
-			end 'shiftGe'
-			var out = lo
-			var s = 0 as ElementIndex
-			while s < lessCount 'writeLess'
-				try self.managed.set(out, value: try scratch.get(s).clone() otherwise panic("stablePartition: scratch.get OOB (less)")) otherwise panic("stablePartition: set OOB at out (less)")
-				out = try out + 1 otherwise panic("out of range")
-				s = s + 1
-			end 'writeLess'
-			return try lo + lessCount otherwise panic("out of range")
-		end 'bufferLess'
+		let lessCount = self.countBelow(lo, hi: hi, pivotHold: pivotHold, cmp: cmp)
+		let pv = pivotHold.get(0)
+		let geCount = try hi - lo - lessCount otherwise panic("out of range")
+		// One left-to-right pass: push the buffered class into scratch and compact the other in place toward `lo`
+		// (cursor `w`, always <= the read cursor so nothing live is clobbered). Both stay in original order.
+		let bufferLess = geCount > lessCount
+		var w = lo
+		for i in lo upto hi 'split'
+			let v = (try self.managed.get(i) otherwise panic("stablePartition: get OOB at i")).clone()
+			if (cmp(v, pv) == core.Ordering.lessThan) == bufferLess 'toScratch'
+				scratch.push(v)
+			end 'toScratch' else 'keepInPlace'
+				try self.managed.set(w, value: v) otherwise panic("stablePartition: set OOB at w")
+				w = try w + 1 otherwise panic("out of range")
+			end 'keepInPlace'
+		end 'split'
+		if hi > self.count() then panic("stablePartition: the partition lost elements")
+		let p = try lo + lessCount otherwise panic("out of range")
+		if not bufferLess 'bufferGe'
+			// The `<` class already sits at its final [lo, p): the buffered `>=` class goes right after it, no shift.
+			self.placeHeld(scratch, from: 0, at: p, hi: hi)
+			return p
+		end 'bufferGe'
+		// The in-place `>=` class sits at [lo, w): shift it right by `lessCount` so it ends at [p, hi), copying from the
+		// high end down so no unread slot is overwritten, then drop the buffered `<` class into [lo, p).
+		var src = w
+		var dst = hi
+		while src > lo and dst > src requires dst <= hi 'shiftGe'
+			let moved = self.get(src - 1).clone()
+			self.set(dst - 1, value: moved)
+			src = src - 1
+			dst = dst - 1
+		end 'shiftGe'
+		self.placeHeld(scratch, from: 0, at: lo, hi: hi)
+		return p
 	end 'stablePartition'
+
+	// How many elements of [lo, hi) compare below the pivot `pivotHold` holds. It borrows the array, so the comparator's
+	// calls, which the range analysis takes to change whatever the caller may change, leave its count known and every
+	// read proven.
+	function countBelow(lo ElementIndex, hi ElementIndex, pivotHold MergeScratchArray, cmp SortComparator) returns ElementIndex
+		requires hi <= self.count() and pivotHold.count() >= 1
+
+		let pv = pivotHold.get(0)
+		var below = 0 as ElementIndex
+		for scan in lo upto hi 'count'
+			if cmp(self.get(scan), pv) == core.Ordering.lessThan then below = try below + 1 otherwise panic("out of range")
+		end 'count'
+		return below
+	end 'countBelow'
 
 	// `pivotHold` is `stablePartition`'s one-slot pivot storage, threaded from
 	// `driftsortRange` alongside `scratch` for the same reason: allocated once

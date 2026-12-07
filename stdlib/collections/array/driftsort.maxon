@@ -123,30 +123,28 @@ export extension Array
 	// ascending case so stability is preserved. A descending run is reversed in
 	// place before return, so the returned run is always ascending.
 	function naturalRunLen(mutates self, lo ElementIndex, hi ElementIndex, cmp SortComparator) returns ElementIndex where Element implements Copyable
-		if (try hi - lo otherwise panic("out of range")) <= 1 then return try hi - lo otherwise panic("out of range")
-		var runEnd = try lo + 1 otherwise panic("out of range")
-		let v0 = try self.managed.get(lo) otherwise panic("naturalRunLen: get OOB at lo")
-		let v1 = try self.managed.get(lo + 1) otherwise panic("naturalRunLen: get OOB at lo+1")
-		let initialOrd = cmp(v0, v1)
-		let isDescending = initialOrd == core.Ordering.greaterThan
-		if isDescending 'desc'
-			while runEnd < hi 'scanDesc'
-				let a = try self.managed.get(runEnd - 1) otherwise panic("naturalRunLen: get OOB at runEnd-1 (desc)")
-				let b = try self.managed.get(runEnd) otherwise panic("naturalRunLen: get OOB at runEnd (desc)")
-				if cmp(a, b) != core.Ordering.greaterThan then break
-				runEnd = runEnd + 1
-			end 'scanDesc'
-			self.reverseRange(lo, hi: runEnd)
-		end 'desc' else 'asc'
-			while runEnd < hi 'scanAsc'
-				let a = try self.managed.get(runEnd - 1) otherwise panic("naturalRunLen: get OOB at runEnd-1 (asc)")
-				let b = try self.managed.get(runEnd) otherwise panic("naturalRunLen: get OOB at runEnd (asc)")
-				if cmp(a, b) == core.Ordering.greaterThan then break
-				runEnd = runEnd + 1
-			end 'scanAsc'
-		end 'asc'
+		if lo > hi or hi > self.count() then panic("naturalRunLen: the range is not inside the array")
+		if hi - lo <= 1 then return hi - lo
+		let (runEnd, descending) = self.naturalRunEnd(lo, hi: hi, cmp: cmp)
+		if descending then self.reverseRange(lo, hi: runEnd)
 		return try runEnd - lo otherwise panic("out of range")
 	end 'naturalRunLen'
+
+	// The end of the natural run at `lo`, and whether it descends: the run goes on while each pair compares as its first
+	// pair does. The scan borrows the array, so the comparator's calls in it, which the range analysis takes to change
+	// whatever the caller may change, leave its count known and every read proven.
+	function naturalRunEnd(lo ElementIndex, hi ElementIndex, cmp SortComparator) returns (ElementIndex, bool)
+		requires lo + 1 < hi and hi <= self.count()
+
+		let descending = cmp(self.get(lo), self.get(lo + 1)) == core.Ordering.greaterThan
+		var runEnd = lo + 1
+		while runEnd < hi requires lo < runEnd 'scan'
+			let falls = cmp(self.get(runEnd - 1), self.get(runEnd)) == core.Ordering.greaterThan
+			if falls != descending then break
+			runEnd = runEnd + 1
+		end 'scan'
+		return (runEnd, descending)
+	end 'naturalRunEnd'
 
 	// Driftsort's `create_run`. Produce the next run starting at `lo`:
 	//   - If a natural run is at least `minGood`, return it as-is (sorted).

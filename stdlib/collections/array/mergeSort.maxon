@@ -15,8 +15,10 @@ export extension Array
 	// `min(mid-lo, hi-mid)` slots. Saves O(n) scratch when one side is
 	// much smaller than the other — common in driftsort's merges.
 	export function mergeBuffered(mutates self, lo ElementIndex, mid ElementIndex, hi ElementIndex, mutates scratch MergeScratchArray, cmp SortComparator) where Element implements Droppable and Copyable
-		let leftLen = try mid - lo otherwise panic("out of range")
-		let rightLen = try hi - mid otherwise panic("out of range")
+		requires lo <= mid and mid <= hi and hi <= self.count()
+
+		let leftLen = mid - lo
+		let rightLen = hi - mid
 		if leftLen <= rightLen 'leftIsSmaller'
 			self.mergeBufferedLeft(lo, mid: mid, hi: hi, scratch: scratch, cmp: cmp)
 		end 'leftIsSmaller' else 'rightIsSmaller'
@@ -28,35 +30,53 @@ export extension Array
 	// into scratch, then sweeps left-to-right merging scratch + right into
 	// the output range. Stable (when picking equal, left wins).
 	function mergeBufferedLeft(mutates self, lo ElementIndex, mid ElementIndex, hi ElementIndex, mutates scratch MergeScratchArray, cmp SortComparator) where Element implements Droppable and Copyable
+		requires lo <= mid and mid <= hi and hi <= self.count()
+
 		scratch.truncate(0)
-		let leftLen = try mid - lo otherwise panic("out of range")
-		var i = 0 as ElementIndex
-		while i < leftLen 'copyLeft'
-			scratch.push(try self.managed.get(lo + i).clone() otherwise panic("mergeBufferedLeft: get OOB during copy"))
-			i = i + 1
+		for i in lo upto mid 'copyLeft'
+			scratch.push(self.get(i).clone())
 		end 'copyLeft'
+		self.mergeHeldLeft(scratch, lo: lo, mid: mid, hi: hi, cmp: cmp)
+	end 'mergeBufferedLeft'
+
+	// The sweep of `mergeBufferedLeft`, with the left run held. A call of the comparator is opaque to the range analysis,
+	// which forgets there the count of every array this function changes: the held run is borrowed, so its reads stay
+	// proven, while the array's reads in the sweep keep their checks and the drain states its count again, once.
+	function mergeHeldLeft(mutates self, held MergeScratchArray, lo ElementIndex, mid ElementIndex, hi ElementIndex, cmp SortComparator) where Element implements Droppable and Copyable
+		let leftLen = held.count()
 		var l = 0 as ElementIndex
 		var r = mid
 		var out = lo
 		while l < leftLen and r < hi 'pick'
-			let lv = try scratch.get(l) otherwise panic("mergeBufferedLeft: scratch.get OOB at l")
-			let rv = try self.managed.get(r) otherwise panic("mergeBufferedLeft: get OOB at r")
+			let lv = held.get(l)
+			let rv = try self.managed.get(r) otherwise panic("mergeHeldLeft: get OOB at r")
 			if cmp(lv, rv) == core.Ordering.greaterThan 'takeRight'
-				try self.managed.set(out, value: try self.managed.get(r).clone() otherwise panic("mergeBufferedLeft: get OOB at r (right)")) otherwise panic("mergeBufferedLeft: set OOB at out (right)")
+				try self.managed.set(out, value: try self.managed.get(r).clone() otherwise panic("mergeHeldLeft: get OOB at r (right)")) otherwise panic("mergeHeldLeft: set OOB at out (right)")
 				r = r + 1
 			end 'takeRight' else 'takeLeft'
-				try self.managed.set(out, value: try scratch.get(l).clone() otherwise panic("mergeBufferedLeft: scratch.get OOB at l (left)")) otherwise panic("mergeBufferedLeft: set OOB at out (left)")
+				try self.managed.set(out, value: held.get(l).clone()) otherwise panic("mergeHeldLeft: set OOB at out (left)")
 				l = l + 1
 			end 'takeLeft'
 			out = try out + 1 otherwise panic("out of range")
 		end 'pick'
-		while l < leftLen 'drainLeft'
-			try self.managed.set(out, value: try scratch.get(l).clone() otherwise panic("mergeBufferedLeft: scratch.get OOB drain")) otherwise panic("mergeBufferedLeft: set OOB drain")
-			l = l + 1
-			out = try out + 1 otherwise panic("out of range")
-		end 'drainLeft'
+		if hi > self.count() then panic("mergeHeldLeft: the merge lost elements")
+		self.placeHeld(held, from: l, at: out, hi: hi)
 	// Right tail is already in place; no drain needed.
-	end 'mergeBufferedLeft'
+	end 'mergeHeldLeft'
+
+	// Copies the held elements from `from` on into the array from `at` on. Every caller reaches `hi` exactly when the held
+	// elements run out: the loop tests both, as only the second proves the write.
+	function placeHeld(mutates self, held MergeScratchArray, from ElementIndex, at ElementIndex, hi ElementIndex) where Element implements Droppable and Copyable
+		requires hi <= self.count()
+
+		var s = from
+		var out = at
+		while s < held.count() and out < hi 'place'
+			self.set(out, value: held.get(s).clone())
+			out = out + 1
+			s = s + 1
+		end 'place'
+	end 'placeHeld'
 
 	// Buffered merge when the RIGHT side is smaller. Copies right into
 	// scratch, then sweeps right-to-left merging left + scratch into the
@@ -71,40 +91,47 @@ export extension Array
 	// "left > right" — equality falls through to "take right", which is
 	// the stability-preserving choice.
 	function mergeBufferedRight(mutates self, lo ElementIndex, mid ElementIndex, hi ElementIndex, mutates scratch MergeScratchArray, cmp SortComparator) where Element implements Droppable and Copyable
+		requires lo <= mid and mid <= hi and hi <= self.count()
+
 		scratch.truncate(0)
-		let rightLen = try hi - mid otherwise panic("out of range")
-		var i = 0 as ElementIndex
-		while i < rightLen 'copyRight'
-			scratch.push(try self.managed.get(mid + i).clone() otherwise panic("mergeBufferedRight: get OOB during copy"))
-			i = i + 1
+		for i in mid upto hi 'copyRight'
+			scratch.push(self.get(i).clone())
 		end 'copyRight'
+		self.mergeHeldRight(scratch, lo: lo, mid: mid, hi: hi, cmp: cmp)
+	end 'mergeBufferedRight'
+
+	// The sweep of `mergeBufferedRight`, with the right run held, proven as `mergeHeldLeft`'s is. The drain writes below
+	// `outEnd` while the held run lasts, and `outEnd` reaches 0 no sooner: it tests both, as only the second proves the
+	// write.
+	function mergeHeldRight(mutates self, held MergeScratchArray, lo ElementIndex, mid ElementIndex, hi ElementIndex, cmp SortComparator) where Element implements Droppable and Copyable
 		// Exclusive end-pointers: lEnd = first index past unconsumed left;
 		// rEnd = first index past unconsumed scratch; outEnd = first index
 		// past the next slot to write. All three start one past the rightmost
 		// unconsumed slot, and decrement before write/read.
 		var lEnd = mid
-		var rEnd = rightLen
+		var rEnd = held.count()
 		var outEnd = hi
-		while lEnd > lo and rEnd > 0 'pick'
-			let lv = try self.managed.get(lEnd - 1) otherwise panic("mergeBufferedRight: get OOB at lEnd-1")
-			let rv = try scratch.get(rEnd - 1) otherwise panic("mergeBufferedRight: scratch.get OOB at rEnd-1")
+		while lEnd > lo and rEnd > 0 requires rEnd <= held.count() 'pick'
+			let lv = try self.managed.get(lEnd - 1) otherwise panic("mergeHeldRight: get OOB at lEnd-1")
+			let rv = held.get(rEnd - 1)
 			if cmp(lv, rv) == core.Ordering.greaterThan 'takeLeft'
-				try self.managed.set(outEnd - 1, value: try self.managed.get(lEnd - 1).clone() otherwise panic("mergeBufferedRight: get OOB at lEnd-1 (left)")) otherwise panic("mergeBufferedRight: set OOB at outEnd-1 (left)")
+				try self.managed.set(outEnd - 1, value: try self.managed.get(lEnd - 1).clone() otherwise panic("mergeHeldRight: get OOB at lEnd-1 (left)")) otherwise panic("mergeHeldRight: set OOB at outEnd-1 (left)")
 				lEnd = lEnd - 1
 			end 'takeLeft' else 'takeRight'
-				try self.managed.set(outEnd - 1, value: try scratch.get(rEnd - 1).clone() otherwise panic("mergeBufferedRight: scratch.get OOB at rEnd-1 (right)")) otherwise panic("mergeBufferedRight: set OOB at outEnd-1 (right)")
+				try self.managed.set(outEnd - 1, value: held.get(rEnd - 1).clone()) otherwise panic("mergeHeldRight: set OOB at outEnd-1 (right)")
 				rEnd = rEnd - 1
 			end 'takeRight'
 			outEnd = try outEnd - 1 otherwise panic("out of range")
 		end 'pick'
 		// Drain remaining scratch (right). Any remaining left tail is already
 		// in place since `managed` was untouched there during the copy.
-		while rEnd > 0 'drainRight'
-			try self.managed.set(outEnd - 1, value: try scratch.get(rEnd - 1).clone() otherwise panic("mergeBufferedRight: scratch.get OOB at drain")) otherwise panic("mergeBufferedRight: set OOB at drain")
+		if hi > self.count() or outEnd > hi then panic("mergeHeldRight: the merge lost elements")
+		while rEnd > 0 and outEnd > 0 requires rEnd <= held.count() and outEnd <= hi 'drainRight'
+			self.set(outEnd - 1, value: held.get(rEnd - 1).clone())
 			rEnd = rEnd - 1
-			outEnd = try outEnd - 1 otherwise panic("out of range")
+			outEnd = outEnd - 1
 		end 'drainRight'
-	end 'mergeBufferedRight'
+	end 'mergeHeldRight'
 
 	// In-place rotation: swap the contents of [lo, mid) with [mid, hi).
 	// Result: original [mid, hi) ends up at [lo, lo + (hi - mid)); original
@@ -117,26 +144,25 @@ export extension Array
 		self.reverseRange(lo, hi: hi)
 	end 'rotateRange'
 
-	// Binary search: find the first index in [lo, hi) at which `target`
-	// could be inserted while keeping the run sorted ascending. Returns
-	// `lo` if every element in [lo, hi) is >= target, `hi` if every
-	// element is < target. The "lower bound" form — for stability, equal
-	// elements stay to the LEFT of `target` (i.e., the returned index is
-	// the first slot where inserting target wouldn't cross an equal).
-	function lowerBound(lo ElementIndex, hi ElementIndex, target Element, cmp SortComparator) returns ElementIndex where Element implements Copyable
+	// Binary search of the sorted run [lo, hi) for the first index whose element is above `target`, or, unless
+	// `pastEqual`, equal to it. Stability needs both: the lower bound (`pastEqual` false) keeps `target` before the
+	// equals of the right run, the upper bound (`pastEqual` true) keeps it after the equals of the left run.
+	function boundOf(lo ElementIndex, hi ElementIndex, target Element, pastEqual bool, cmp SortComparator) returns ElementIndex where Element implements Copyable
+		requires hi <= self.count()
+
 		var l = lo
 		var h = hi
-		while l < h 'binSearch'
+		while l < h requires h <= self.count() 'binSearch'
 			let m = l + (h - l) / 2
-			let v = try self.managed.get(m) otherwise panic("lowerBound: get OOB at m")
-			if cmp(v, target) == core.Ordering.lessThan 'goRight'
+			let ord = cmp(self.get(m), target)
+			if ord == core.Ordering.lessThan or (pastEqual and ord == core.Ordering.equalTo) 'goRight'
 				l = m + 1
 			end 'goRight' else 'goLeft'
 				h = m
 			end 'goLeft'
 		end 'binSearch'
 		return l
-	end 'lowerBound'
+	end 'boundOf'
 
 	// In-place rotation merge of two sorted runs [lo, mid) and [mid, hi).
 	// O(n^2) worst case but uses no auxiliary storage. Stable.
@@ -144,55 +170,34 @@ export extension Array
 	// block to bring the partition point of one side adjacent to the
 	// partition point of the other; recurse on the two sub-merges.
 	export function mergeRotation(mutates self, lo ElementIndex, mid ElementIndex, hi ElementIndex, cmp SortComparator) where Element implements Copyable
-		let leftLen = try mid - lo otherwise panic("out of range")
-		let rightLen = try hi - mid otherwise panic("out of range")
-		if leftLen == 0 or rightLen == 0 then return
-		// Pick the longer side; binary-search the shorter side for the
-		// split that mates with the longer side's midpoint.
-		if leftLen >= rightLen 'leftLonger'
-			let q = try lo + leftLen / 2 otherwise panic("out of range")
-			let qVal = try self.managed.get(q) otherwise panic("mergeRotation: get OOB at q (left)")
-			let r = self.lowerBound(mid, hi: hi, target: qVal, cmp: cmp)
-			// Rotate [q+1, mid) and [mid, r) so the right-side elements
-			// less-than-or-equal-to qVal land just past q.
-			// We rotate [q, mid) with [mid, r) — exclude q itself since
-			// qVal is the partition value.
-			self.rotateRange(q, mid: mid, hi: r)
-			let newMid = try q + (r - mid) otherwise panic("out of range")
-			// Recurse on left of newMid (excludes the partition slot at newMid).
-			self.mergeRotation(lo, mid: q, hi: newMid, cmp: cmp)
-			// Recurse on right of newMid + 1 — q's value already sits at newMid.
-			self.mergeRotation(try newMid + 1 otherwise panic("out of range"), mid: r, hi: hi, cmp: cmp)
+		if lo > mid or mid > hi or hi > self.count() then panic("mergeRotation: the runs are not inside the array")
+		if lo >= mid or mid >= hi then return
+		let leftLen = mid - lo
+		let rightLen = hi - mid
+		// Pick the longer side's midpoint as the partition value and binary-search the shorter side for the split that
+		// mates with it. Rotating [lCut, mid) with [mid, rCut) brings the two splits together, with the partition value at
+		// the seam: the first slot of the rotated left part when it came from the left run, the last of the rotated right
+		// part when it came from the right. Both recursions leave that slot out, so each is smaller than this merge.
+		let leftLonger = leftLen >= rightLen
+		var lCut = lo
+		var rCut = mid
+		if leftLonger 'leftLonger'
+			let q = lo + (mid - lo) / 2
+			let qVal = self.get(q)
+			lCut = q
+			rCut = self.boundOf(mid, hi: hi, target: qVal, pastEqual: false, cmp: cmp)
 		end 'leftLonger' else 'rightLonger'
-			let q = try mid + rightLen / 2 otherwise panic("out of range")
-			let qVal = try self.managed.get(q) otherwise panic("mergeRotation: get OOB at q (right)")
-			let l = self.upperBound(lo, hi: mid, target: qVal, cmp: cmp)
-			// Rotate [l, mid) and [mid, q+1) so q's value lands at the
-			// new partition point.
-			self.rotateRange(l, mid: mid, hi: try q + 1 otherwise panic("out of range"))
-			let newPos = try l + (q + 1 - mid) - 1 otherwise panic("out of range")
-			self.mergeRotation(lo, mid: l, hi: newPos, cmp: cmp)
-			self.mergeRotation(newPos + 1, mid: try q + 1 otherwise panic("out of range"), hi: hi, cmp: cmp)
+			let q = mid + (hi - mid) / 2
+			let qVal = self.get(q)
+			lCut = self.boundOf(lo, hi: mid, target: qVal, pastEqual: true, cmp: cmp)
+			rCut = q + 1
 		end 'rightLonger'
+		self.rotateRange(lCut, mid: mid, hi: rCut)
+		let seam = try lCut + (rCut - mid) otherwise panic("out of range")
+		let pivotAt = seam if leftLonger else try seam - 1 otherwise panic("out of range")
+		self.mergeRotation(lo, mid: lCut, hi: pivotAt, cmp: cmp)
+		self.mergeRotation(try pivotAt + 1 otherwise panic("out of range"), mid: rCut, hi: hi, cmp: cmp)
 	end 'mergeRotation'
-
-	// "Upper bound" binary search: first index in [lo, hi) > target.
-	// Mirror of lowerBound; needed by mergeRotation's right-longer branch
-	// to keep stability when the pivot value sits on the right side.
-	function upperBound(lo ElementIndex, hi ElementIndex, target Element, cmp SortComparator) returns ElementIndex where Element implements Copyable
-		var l = lo
-		var h = hi
-		while l < h 'binSearch'
-			let m = l + (h - l) / 2
-			let v = try self.managed.get(m) otherwise panic("upperBound: get OOB at m")
-			if cmp(v, target) == core.Ordering.greaterThan 'goLeft'
-				h = m
-			end 'goLeft' else 'goRight'
-				l = m + 1
-			end 'goRight'
-		end 'binSearch'
-		return l
-	end 'upperBound'
 
 	// Adaptive merge — driftsort's large-run merge strategy. If scratch can
 	// hold the smaller side, use the buffered merge (the common case: the
@@ -201,8 +206,9 @@ export extension Array
 	// even the smaller side exceeds scratchCap, fall back to the in-place
 	// rotation merge, which needs no auxiliary storage.
 	export function mergeAdaptive(mutates self, lo ElementIndex, mid ElementIndex, hi ElementIndex, mutates scratch MergeScratchArray, scratchCap ElementIndex, cmp SortComparator) where Element implements Copyable
-		let leftLen = try mid - lo otherwise panic("out of range")
-		let rightLen = try hi - mid otherwise panic("out of range")
+		if lo > mid or mid > hi or hi > self.count() then panic("mergeAdaptive: the runs are not inside the array")
+		let leftLen = mid - lo
+		let rightLen = hi - mid
 		let smaller = leftLen if leftLen < rightLen else rightLen
 		if smaller <= scratchCap 'fitsBuffer'
 			self.mergeBuffered(lo, mid: mid, hi: hi, scratch: scratch, cmp: cmp)
