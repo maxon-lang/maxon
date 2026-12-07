@@ -681,6 +681,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-07 | 4c09737e | The ast module keeps one copy of each built-in registration, interning, predicate and extent rule | 228258 | 3194 | 3002 | 2996 | 10449589 | 984.2 | 1026.2 | desky x64-windows |  | 2014 |
 | 2026-12-07 | 327aea01 | The library sort and the compiler's proved reads carry range proofs in place of bounds checks | 228259 | 2999 | 2951 | 2875 | 10402869 | 986.8 | 1024.8 | desky x64-windows |  | 1999 |
 | 2026-12-07 | 3fab67ab | The rotation merge has a standing case, and truncate's drop loop takes no bounds test | 228261 | 2911 | 2949 | 2927 | 10402741 | 978.4 | 1016.2 | desky x64-windows |  | 1976 |
+| 2026-12-07 | c1547c19 | The syntax module keeps one layout parse, literal parts reader, text run, quoted skip and nested alias walk | 228207 | 2969 | 2867 | 2929 | 10398645 | 976.8 | 1017.9 | desky x64-windows |  | 2046 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
