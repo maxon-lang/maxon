@@ -676,6 +676,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-07 | cfbbbe2b | FilePath.toSlash and fromSlash convert only the host's separator, and every path conversion goes through them | 228831 | 2857 | 3029 | 2890 | 10433141 | 984.6 | 1025.1 | desky x64-windows |  | 1991 |
 | 2026-12-07 | 17f582a3 | One checked item read and write, and one successor, serve every module | 228724 | 2927 | 3025 | 3017 | 10434613 | 982.2 | 1021.4 | desky x64-windows | Cached +3.0% | 2050 |
 | 2026-12-07 | 93473a2e | Hand-written sorts, swaps, joins, splits and contains tests use the standard library's | 228460 | 3122 | 3231 | 3044 | 10460853 | 998.4 | 1040.7 | desky x64-windows |  | 1962 |
+| 2026-12-07 | 96033502 | The gate compiles examples/ and bench/, whose programs are today's language | 228500 | 3003 | 3011 | 2946 | 10461877 | 981.0 | 1020.3 | desky x64-windows |  | 1967 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
