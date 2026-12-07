@@ -355,22 +355,6 @@ function arm64OperandRegister(x MInstr, index Count, count Count) returns Arm64R
 	end 'class'
 end 'arm64OperandRegister'
 
-// arm64FixupKindOf is the kind of the fixup of a form's patched field: the distance of a branch, an adrp's pages, or the
-// low bits of an address after one, in words for the load and the store of a word and in 16 bytes for the load of a vector.
-function arm64FixupKindOf(x MInstr) returns FixupKind
-	if isArm64Form(x, form: Arm64Form.b) or isArm64Form(x, form: Arm64Form.bl) then return FixupKind.branch26
-	if isArm64Form(x, form: Arm64Form.bCond) or isArm64Form(x, form: Arm64Form.cbz) or isArm64Form(x, form: Arm64Form.cbnz) 'near'
-		return FixupKind.branch19
-	end 'near'
-	if isArm64Form(x, form: Arm64Form.adrp) then return FixupKind.page21
-	if isArm64Form(x, form: Arm64Form.addPageOff) then return FixupKind.pageOffset12
-	if isArm64Form(x, form: Arm64Form.ldr64PageOff) or isArm64Form(x, form: Arm64Form.str64PageOff) or isArm64Form(x, form: Arm64Form.ldrDPageOff) 'words'
-		return FixupKind.pageOffset12Word
-	end 'words'
-	if isArm64Form(x, form: Arm64Form.ldrQPageOff) then return FixupKind.pageOffset12Vector
-	panic("backend: an arm64 form with a field a reference patches of no fixup kind")
-end 'arm64FixupKindOf'
-
 // arm64EncodeForm writes the instruction word of x's form from its fields, with any field a reference patches left 0.
 function arm64EncodeForm(mutates u CodeUnit, x MInstr)
 	let n = machineOperandCount(x.form)
@@ -382,19 +366,19 @@ function arm64EncodeTarget(mutates u CodeUnit, fn MirFunction, mutates lay Block
 	arm64EncodeForm(u, x: x)
 	match x.ref 'ref'
 		none then return
-		edge then u.asm.arm64UseLabel(lay.label(fn, edge: refIndex(x)), kind: arm64FixupKindOf(x))
-		symbol then u.asm.arm64NoteSymbol(arm64FixupKindOf(x), symbol: fn.symbolAt(refIndex(x)))
-		data then u.asm.arm64NoteData(arm64FixupKindOf(x), dataOffset: refIndex(x))
-		importSlot then u.asm.arm64NoteImport(arm64FixupKindOf(x), name: fn.symbolAt(refIndex(x)))
-		table then arm64UseTable(u, lay: lay)
+		edge then u.asm.arm64UseLabel(lay.label(fn, edge: refIndex(x)), kind: arm64FixupKindOf(x.form))
+		symbol then u.asm.arm64NoteSymbol(arm64FixupKindOf(x.form), symbol: fn.symbolAt(refIndex(x)))
+		data then u.asm.arm64NoteData(arm64FixupKindOf(x.form), dataOffset: refIndex(x))
+		importSlot then u.asm.arm64NoteImport(arm64FixupKindOf(x.form), name: fn.symbolAt(refIndex(x)))
+		table then arm64UseTable(u, lay: lay, kind: arm64FixupKindOf(x.form))
 	end 'ref'
 end 'arm64EncodeTarget'
 
 // arm64UseTable makes the adr written last give the table of the indexed jump that ends the block, which the jump writes
 // where it is.
-function arm64UseTable(mutates u CodeUnit, mutates lay BlockLayout)
+function arm64UseTable(mutates u CodeUnit, mutates lay BlockLayout, kind FixupKind)
 	lay.tableLabel = u.asm.newLabel()
-	u.asm.arm64UseLabel(lay.tableLabel, kind: FixupKind.adr21)
+	u.asm.arm64UseLabel(lay.tableLabel, kind: kind)
 end 'arm64UseTable'
 
 // arm64SavedDisp is where the frame keeps a callee-saved register the function's values were given, the words before it

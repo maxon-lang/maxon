@@ -89,20 +89,11 @@ let arm64WipeStep = Arm64Register.x11
 function emitArm64StackWipe(mutates u CodeUnit)
 	u.beginSection()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtStackWipe))
-	let changed = arm64InternalCallerSaved()
-	var zeroed = Arm64Register.x0
-	var anyZeroed = false
-	for r in arm64FirstVector upto arm64RegisterFileSize 'vectors'
-		if maskHas(changed, number: regNumOfCount(r)) 'changed'
-			let v = arm64RegisterOf((r - arm64FirstVector) as RegNum)
-			encodeArm64EorVec16(u.asm.code, dest: v, left: v, right: v)
-			if not anyZeroed 'first'
-				zeroed = v
-				anyZeroed = true
-			end 'first'
-		end 'changed'
+	let changed = changedVectors(ast.TargetArch.arm64)
+	for n in changed 'vectors'
+		encodeArm64EorVec16(u.asm.code, dest: arm64RegisterOf(n), left: arm64RegisterOf(n), right: arm64RegisterOf(n))
 	end 'vectors'
-	if not anyZeroed then panic("backend: the internal convention lets a call change no vector register")
+	let zeroed = arm64RegisterOf(try changed.get(0) otherwise panic("backend: no changed vector register to wipe with"))
 	let floorReady = u.asm.newLabel()
 	let blocks = u.asm.newLabel()
 	let blocksDone = u.asm.newLabel()
@@ -142,16 +133,11 @@ end 'emitArm64StackWipe'
 function emitArm64VectorRegistersStore(mutates u CodeUnit)
 	u.beginSection()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtVectorRegistersStore))
-	let changed = arm64InternalCallerSaved()
-	var stored = 0 as Count
-	for r in arm64FirstVector upto arm64RegisterFileSize 'vectors'
-		if maskHas(changed, number: regNumOfCount(r)) 'changed'
-			let v = arm64RegisterOf((r - arm64FirstVector) as RegNum)
-			encodeArm64StrQOff(u.asm.code, src: v, base: arm64ArgWord(), disp: imm32Of(stored * vectorBytes))
-			stored = stored + 1
-		end 'changed'
+	let changed = changedVectors(ast.TargetArch.arm64)
+	for (i, n) in changed.enumerated() 'vectors'
+		encodeArm64StrQOff(u.asm.code, src: arm64RegisterOf(n), base: arm64ArgWord(), disp: imm32Of(try i * vectorBytes otherwise panic("backend: a vector past memory")))
 	end 'vectors'
-	u.asm.arm64MovImm(arm64ResultWord(), value: stored as FullRangeInt)
+	u.asm.arm64MovImm(arm64ResultWord(), value: changed.count() as FullRangeInt)
 	u.asm.arm64Ret()
 	u.setSectionStack(0)
 end 'emitArm64VectorRegistersStore'

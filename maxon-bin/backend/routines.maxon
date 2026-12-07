@@ -678,15 +678,21 @@ end 'anyManagedColumn'
 // in the buffer of the array box at boxDisp.
 function wordAddress(mutates u CodeUnit, a ast.TargetArch, boxDisp Imm32, indexDisp Imm32, offset Count)
 	rLoad(u, a: a, dst: rSecond, base: rFrame, disp: boxDisp)
-	rLoad(u, a: a, dst: rSecond, base: rSecond, disp: arrayDataOffset)
 	rLoad(u, a: a, dst: rWork, base: rFrame, disp: indexDisp)
+	indexedWordAddress(u, a: a, offset: offset)
+end 'wordAddress'
+
+// indexedWordAddress leaves in second the address of the word at an offset in words from the index in the work register,
+// in the buffer of the array box in second.
+function indexedWordAddress(mutates u CodeUnit, a ast.TargetArch, offset Count)
+	rLoad(u, a: a, dst: rSecond, base: rSecond, disp: arrayDataOffset)
 	rMovImm(u, a: a, dst: rThird, imm: wordBytes)
 	rMul(u, a: a, dst: rWork, src: rThird)
 	rAdd(u, a: a, dst: rSecond, src: rWork)
 	if offset != 0 'offset'
 		rAddImm(u, a: a, dst: rSecond, imm: imm32Of(try offset * wordBytes otherwise panic("a column past memory")))
 	end 'offset'
-end 'wordAddress'
+end 'indexedWordAddress'
 
 // ArrayColumns is the words of an array box's buffer (wordColumns): the type of each, the word each starts at in its
 // element or group, a String's two words apart, and the stride, the words of an element or a group.
@@ -798,14 +804,23 @@ function boxWithBuffer(mutates u CodeUnit, a ast.TargetArch, bytesDisp Imm32, he
 	rStore(u, a: a, base: rSecond, disp: arrayDataOffset, src: data)
 end 'boxWithBuffer'
 
-// takeLength keeps the length of the array box that the argument is in the local at lengthDisp, and leaves it in the work
-// register, and goes to empty where it is 0.
-function takeLength(mutates u CodeUnit, a ast.TargetArch, lengthDisp Imm32, empty LabelID)
+// beginArrayCopy starts a routine that copies the array box its argument is in: it keeps the length in the local at
+// lengthDisp, goes to the label it gives, which endArrayCopy binds, where the length is 0, and else makes the copy's box
+// and buffer of elementBytes for each the length counts (boxWithBuffer).
+function beginArrayCopy(mutates u CodeUnit, a ast.TargetArch, locals Count, elementBytes Count, bytesDisp Imm32, headerDisp Imm32, bufferDisp Imm32, lengthDisp Imm32, data RoutineReg) returns LabelID
+	let empty = u.asm.newLabel()
+	routinePrologue(u, a: a, locals: locals)
 	rLoad(u, a: a, dst: rSecond, base: rFrame, disp: routineArg)
 	rLoad(u, a: a, dst: rWork, base: rSecond, disp: arrayLengthOffset)
 	rStore(u, a: a, base: rFrame, disp: lengthDisp, src: rWork)
 	rBranchOnZero(u, a: a, reg: rWork, cond: MCond.equal, label: empty)
-end 'takeLength'
+	if elementBytes != 1 'scaled'
+		rMovImm(u, a: a, dst: rThird, imm: try elementBytes as FullRangeInt otherwise panic("routines: an element past memory"))
+		rMul(u, a: a, dst: rWork, src: rThird)
+	end 'scaled'
+	boxWithBuffer(u, a: a, bytesDisp: bytesDisp, headerDisp: headerDisp, bufferDisp: bufferDisp, lengthDisp: lengthDisp, data: data)
+	return empty
+end 'beginArrayCopy'
 
 // endArrayCopy returns the box of a copy that the local at headerDisp holds, from done; from empty, the copy of an empty
 // array, it is first a box alone, as a new one is.
@@ -846,10 +861,7 @@ end 'dropArray'
 function cancelElements(mutates u CodeUnit, a ast.TargetArch)
 	let out = u.asm.newLabel()
 	let top = beginIndexLoop(u, a: a, indexDisp: routineLocal0, perLength: 1, out: out)
-	rLoad(u, a: a, dst: rSecond, base: rSecond, disp: arrayDataOffset)
-	rMovImm(u, a: a, dst: rThird, imm: wordBytes)
-	rMul(u, a: a, dst: rWork, src: rThird)
-	rAdd(u, a: a, dst: rSecond, src: rWork)
+	indexedWordAddress(u, a: a, offset: 0)
 	cancelPromiseAt(u, a: a, base: rSecond, disp: 0)
 	nextIndex(u, a: a, indexDisp: routineLocal0, stride: 1, top: top)
 	u.asm.bind(out)
@@ -1154,12 +1166,11 @@ let incomingArgsDisp = 16
 function moveReceiverWordThroughFrame(mutates u CodeUnit, p ast.Project, ms ast.ModuleState, fid ast.FuncID)
 	let a = p.target.arch
 	let sig = ir.funcSignature(p, ms: ms, fid: fid)
-	let places = methodPlaces(p, ms: ms, fid: fid)
+	let places = signaturePlaces(p, ms: ms, fid: fid)
 	var methodFloats as Array with bool
 	methodFloats = Array.create(0)
 	for place in 0 upto places 'places'
-		methodFloats.push(ir.isFloatAt(sig.args, place: place) and not ir.isFloatAt(sig.strings, place: place))
-		if ir.isFloatAt(sig.strings, place: place) then methodFloats.push(false)
+		pushPlaceWords(methodFloats, args: sig.args, strings: sig.strings, place: place)
 	end 'places'
 	for _ in 0 upto resultAreasOf(p, ms: ms, fid: fid) 'area'
 		methodFloats.push(false)
@@ -1249,16 +1260,17 @@ function resultAreasOf(p ast.Project, ms ast.ModuleState, fid ast.FuncID) return
 	return ir.resultAreas(ms.types, reads: p.types, b: p.builtins, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid))
 end 'resultAreasOf'
 
-// methodPlaces is how many places the arguments of the method fid take, its leading parameters' among them.
-function methodPlaces(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns Count
+// signaturePlaces is how many places of its float signature the arguments of the function fid take, its leading
+// parameters' among them.
+function signaturePlaces(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns Count
 	return addCounts(ast.leadingParams(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)), b: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).params.count())
-end 'methodPlaces'
+end 'signaturePlaces'
 
 // wordsAfterReceiver is how many words the method fid takes in general registers past its receiver: a word for each
 // parameter, two for a String, none for a float, and the area of its result.
 function wordsAfterReceiver(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns Count
 	let sig = ir.funcSignature(p, ms: ms, fid: fid)
-	let places = methodPlaces(p, ms: ms, fid: fid)
+	let places = signaturePlaces(p, ms: ms, fid: fid)
 	var words = resultAreasOf(p, ms: ms, fid: fid)
 	for place in 1 upto places 'places'
 		if ir.isFloatAt(sig.strings, place: place) 'string'
@@ -1439,14 +1451,12 @@ end 'dropHoldsAndRecord'
 // it, and the link keeps one, as it does an instance.
 export function emitAsyncThunk(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, symbol String, callee ast.FuncID, calleeSymbol String)
 	let a = p.target.arch
-	let params = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).params.count()
 	let fails = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).errTy != ast.noType
 	let sig = ir.funcSignature(p, ms: ms, fid: callee)
 	var floats as Array with bool
 	floats = Array.create(0)
-	for i in 0 upto params 'floats'
-		floats.push(ir.isFloatAt(sig.args, place: i))
-		if ir.isFloatAt(sig.strings, place: i) then floats.push(false)
+	for i in 0 upto signaturePlaces(p, ms: ms, fid: callee) 'floats'
+		pushPlaceWords(floats, args: sig.args, strings: sig.strings, place: i)
 	end 'floats'
 	// The area of a result held in place, which the async call gives as 0, so the function returns a box of it.
 	if ir.resultWords(ms.types, reads: p.types, b: p.builtins, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee)) > 0 'inPlace'
@@ -1529,9 +1539,15 @@ end 'dropResult'
 // dropOwnedArguments drops, for a coroutine whose promise was cancelled before it started, the arguments its function would
 // have owned: what a consumes parameter took. The rest the caller lent, and keeps.
 function dropOwnedArguments(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, callee ast.FuncID)
-	let params = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).params.count()
-	var word = 0 as Count
-	for i in 0 upto params 'params'
+	let sig = ir.funcSignature(p, ms: ms, fid: callee)
+	let first = ast.leadingParams(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee))
+	var words as Array with bool
+	words = Array.create(0)
+	for place in 0 upto signaturePlaces(p, ms: ms, fid: callee) 'places'
+		let word = words.count()
+		pushPlaceWords(words, args: sig.args, strings: sig.strings, place: place)
+		if place < first then continue 'places'
+		let i = place - first
 		let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).paramAt(i).conv
 		let ty = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).paramTypeAt(i)
 		if (conv == ast.Convention.convConsumes or conv == ast.Convention.convDestructs) and ir.holdsManaged(ms.types, reads: p.types, t: ty) 'owned'
@@ -1539,9 +1555,7 @@ function dropOwnedArguments(mutates u CodeUnit, a ast.TargetArch, p ast.Project,
 			let at = try (greenArgsOffset as Count) + word * wordBytes otherwise panic("routines: a coroutine past memory")
 			dropValueAt(u, a: a, p: p, ms: ms, base: rThunkBase, offset: at, ty: ty)
 		end 'owned'
-		let width = 2 as Count if ast.isStringType(ms.types, reads: p.types, t: ty) and not ast.isByAddress(conv) else 1 as Count
-		word = try word + width otherwise panic("routines: a coroutine past memory")
-	end 'params'
+	end 'places'
 end 'dropOwnedArguments'
 
 // coroutineWordDisp is where a coroutine holds its argument word at index.
@@ -1709,12 +1723,8 @@ function copyArray(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates 
 	let done = u.asm.newLabel()
 	let columns = ArrayColumns.make(p, ms: ms, ty: ty)
 	let perLength = lengthWords(ms.types, reads: p.types, ty: ty, stride: columns.stride)
-	let empty = u.asm.newLabel()
-	routinePrologue(u, a: a, locals: 6)
-	takeLength(u, a: a, lengthDisp: length, empty: empty)
-	rMovImm(u, a: a, dst: rThird, imm: try (perLength * wordBytes) as FullRangeInt otherwise panic("routines: an element past memory"))
-	rMul(u, a: a, dst: rWork, src: rThird)
-	boxWithBuffer(u, a: a, bytesDisp: routineLocal4, headerDisp: header, bufferDisp: buffer, lengthDisp: length, data: rWork)
+	let elementBytes = try perLength * wordBytes otherwise panic("routines: an element past memory")
+	let empty = beginArrayCopy(u, a: a, locals: 6, elementBytes: elementBytes, bytesDisp: routineLocal4, headerDisp: header, bufferDisp: buffer, lengthDisp: length, data: rWork)
 	let top = beginIndexLoop(u, a: a, indexDisp: index, perLength: perLength, out: done)
 	for j in 0 upto columns.types.count() 'columns'
 		wordAddress(u, a: a, boxDisp: routineArg, indexDisp: index, offset: columns.startOf(j))
@@ -1772,14 +1782,17 @@ function copyString(mutates u CodeUnit, a ast.TargetArch, checks bool)
 	rBranchOnZero(u, a: a, reg: rSecond, cond: MCond.equal, label: copied)
 	rCopyBytes(u, a: a)
 	u.asm.bind(copied)
-	rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineLocal1)
-	rLoad(u, a: a, dst: rResultWord, base: rFrame, disp: routineLocal0)
-	routineReturn(u, a: a)
+	returnString(u, a: a, firstDisp: routineLocal1)
 	u.asm.bind(shared)
-	rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineArg)
+	returnString(u, a: a, firstDisp: routineArg)
+end 'copyString'
+
+// returnString returns copyString's String: its first word from the frame at firstDisp, its second from the first local.
+function returnString(mutates u CodeUnit, a ast.TargetArch, firstDisp Imm32)
+	rLoad(u, a: a, dst: rWork, base: rFrame, disp: firstDisp)
 	rLoad(u, a: a, dst: rResultWord, base: rFrame, disp: routineLocal0)
 	routineReturn(u, a: a)
-end 'copyString'
+end 'returnString'
 
 // copyPlain is a copy of an array whose elements are copied as their bytes, elementBytes each (ir.plainElementBytes): a
 // header, and a buffer of the length's elements with the source's bytes in one copy, one allocation where the buffer is
@@ -1789,15 +1802,8 @@ function copyPlain(mutates u CodeUnit, a ast.TargetArch, elementBytes Count)
 	let length = routineLocal1
 	let buffer = routineLocal2
 	let bytes = routineLocal3
-	let empty = u.asm.newLabel()
 	let done = u.asm.newLabel()
-	routinePrologue(u, a: a, locals: 4)
-	takeLength(u, a: a, lengthDisp: length, empty: empty)
-	if elementBytes != 1 'scaled'
-		rMovImm(u, a: a, dst: rThird, imm: try elementBytes as FullRangeInt otherwise panic("routines: an element past memory"))
-		rMul(u, a: a, dst: rWork, src: rThird)
-	end 'scaled'
-	boxWithBuffer(u, a: a, bytesDisp: bytes, headerDisp: header, bufferDisp: buffer, lengthDisp: length, data: rThird)
+	let empty = beginArrayCopy(u, a: a, locals: 4, elementBytes: elementBytes, bytesDisp: bytes, headerDisp: header, bufferDisp: buffer, lengthDisp: length, data: rThird)
 	rMov(u, a: a, dst: rCopyTo, src: rThird)
 	rLoad(u, a: a, dst: rCopyFrom, base: rFrame, disp: routineArg)
 	rLoad(u, a: a, dst: rCopyFrom, base: rCopyFrom, disp: arrayDataOffset)

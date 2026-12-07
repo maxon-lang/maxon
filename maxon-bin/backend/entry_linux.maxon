@@ -63,14 +63,21 @@ end 'stubSyscall'
 function emitLinuxMap(mutates u CodeUnit, bytes FullRangeInt, reserve bool, failed LabelID)
 	u.asm.movImm(rdi, imm: noAddress)
 	u.asm.movImm(rsi, imm: bytes)
-	u.asm.movImm(rdx, imm: linuxProtReadWrite)
-	u.asm.movImm(r10, imm: mapFlags(ast.TargetSystem.linux, reserve: reserve))
-	u.asm.movImm(r8, imm: noFile)
-	u.asm.movImm(r9, imm: noOffset)
-	stubSyscall(u, number: linuxSysMmap)
+	emitLinuxMapRest(u, reserve: reserve)
 	u.asm.cmpImm(rax, imm: -linuxErrnoLimit)
 	u.asm.jcc(MCond.above, label: failed)
 end 'emitLinuxMap'
+
+// emitLinuxMapRest is what emitLinuxMap does after it has put the address and the length in rdi and rsi: the protection,
+// the flags, no file and no offset, and the call.
+function emitLinuxMapRest(mutates u CodeUnit, reserve bool)
+	let numbers = MapNumbers.of(ast.TargetSystem.linux)
+	u.asm.movImm(rdx, imm: numbers.protReadWrite)
+	u.asm.movImm(r10, imm: numbers.flags(reserve))
+	u.asm.movImm(r8, imm: noFile)
+	u.asm.movImm(r9, imm: noOffset)
+	stubSyscall(u, number: linuxSysMmap)
+end 'emitLinuxMapRest'
 
 // emitMainStack moves the main thread to a stack of stackReserveBytes of its own, as a worker's: the kernel's stack is as
 // large as the soft limit of the shell that started the process, often 8 MB, and the main thread runs what a worker
@@ -80,8 +87,9 @@ function emitMainStack(mutates u CodeUnit, unmapped LabelID)
 	emitLinuxMap(u, bytes: stackReserveBytes, reserve: true, failed: unmapped)
 	u.asm.mov(r12, src: rax)
 	u.asm.mov(rdi, src: rax)
-	u.asm.movImm(rsi, imm: linuxPageBytes)
-	u.asm.movImm(rdx, imm: linuxProtNone)
+	let numbers = MapNumbers.of(ast.TargetSystem.linux)
+	u.asm.movImm(rsi, imm: numbers.pageBytes)
+	u.asm.movImm(rdx, imm: numbers.protNone)
 	stubSyscall(u, number: linuxSysMprotect)
 	u.asm.jumpIfNotZero(rax, label: unmapped)
 	u.asm.leaSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
@@ -242,9 +250,7 @@ function emitLinuxFaultHandler(mutates u CodeUnit)
 	u.asm.bind(wild)
 	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(accessViolationWords)))
 	u.asm.bind(report)
-	emitFaultReport(u, system: ast.TargetSystem.linux)
-	u.asm.movImm(x64SystemArg(ast.TargetSystem.linux, index: 0), imm: faultExitCode)
-	emitExit(u, system: ast.TargetSystem.linux)
+	emitFaultExit(u, system: ast.TargetSystem.linux)
 end 'emitLinuxFaultHandler'
 
 // emitBesideGuard goes to overflow when the faulting stack pointer in rcx is within stackFaultReach of the guard whose

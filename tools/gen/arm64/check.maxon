@@ -39,6 +39,7 @@ function check(t Table) throws Problem
 		if seen.contains(f.name) then throw Problem.at(f.line, what: "{f.name} is declared twice")
 		seen.push(f.name.clone())
 		try checkForm(f)
+		try checkFixup(f)
 		if not f.direct then try checkAlloc(t, f: f)
 	end 'forms'
 	let n = machineForms(t).count()
@@ -125,6 +126,18 @@ function checkForm(f Form) throws Problem
 	if patched > 1 then throw Problem.at(line, what: "{f.name} has two fields a reference patches")
 	if imm > 2 or aux > 2 - imm or (aux > 0 and imm > 1) then throw Problem.at(line, what: "{f.name} has more immediates than the imm and aux of a machine instruction hold")
 end 'checkForm'
+
+// checkFixup refuses a form of the machine IR with a field a reference patches and no fixup, or a fixup of a kind the
+// backend has not, and a fixup of a form that no machine instruction holds or that has no such field.
+function checkFixup(f Form) throws Problem
+	let patched = hasPatchField(f) and not f.direct
+	if patched and f.fixup == "" then throw Problem.at(f.line, what: "{f.name} has a field a reference patches and no fixup row")
+	if not patched and f.fixup != "" then throw Problem.at(f.line, what: "{f.name} has a fixup row and no field a reference patches of a machine instruction")
+	if f.fixup != "" and not fixupKinds.contains(f.fixup) then throw Problem.at(f.line, what: "{f.fixup} is no fixup kind")
+end 'checkFixup'
+
+// fixupKinds are the kinds of fixup an arm64 form's field takes, cases of the backend's FixupKind.
+let fixupKinds = ["branch26", "branch19", "page21", "pageOffset12", "pageOffset12Word", "pageOffset12Vector", "adr21", "tableOffset"]
 
 // isLadder is whether a form is the ladder: its words are its moves, not an opcode with fields.
 function isLadder(f Form) returns bool

@@ -254,14 +254,24 @@ function encodeFrameSetup(mutates u CodeUnit, fn MirFunction, framed bool)
 			encodePushReg(u.asm.code, reg: x64RegisterOf(regNumOfCount(r)))
 		end 'save'
 	end 'saved'
+	x64SaveVectors(u, fn: fn, load: false)
+end 'encodeFrameSetup'
+
+// x64SaveVectors stores, or loads back, the callee-saved xmm registers the function's values were given, in the order of
+// the register file.
+function x64SaveVectors(mutates u CodeUnit, fn MirFunction, load bool)
 	var nth = 0 as Count
 	for r in x64FirstVector upto x64RegisterFileSize 'vectors'
-		if maskHas(fn.savedRegs, number: regNumOfCount(r)) 'save'
-			encodeVectorStore(u.asm.code, level: fn.level, wide: false, base: X64Register.rbp, disp: vectorSaveDisp(fn, nth: nth), src: vectorRegister(physOfCount(r)))
+		if maskHas(fn.savedRegs, number: regNumOfCount(r)) 'saved'
+			if load 'load'
+				encodeVectorLoad(u.asm.code, level: fn.level, wide: false, dest: vectorRegister(physOfCount(r)), base: X64Register.rbp, disp: vectorSaveDisp(fn, nth: nth))
+			end 'load' else 'store'
+				encodeVectorStore(u.asm.code, level: fn.level, wide: false, base: X64Register.rbp, disp: vectorSaveDisp(fn, nth: nth), src: vectorRegister(physOfCount(r)))
+			end 'store'
 			nth = nextCount(nth)
-		end 'save'
+		end 'saved'
 	end 'vectors'
-end 'encodeFrameSetup'
+end 'x64SaveVectors'
 
 // x64FrameSize is the bytes the frame encodeFrameSetup makes takes below the return address: rbp, the slots and the xmm
 // registers it saves, and the general registers it pushes.
@@ -274,13 +284,7 @@ end 'x64FrameSize'
 // encodeFrameTeardown restores the xmm registers the prologue saved and pops the general ones it pushed, in the other
 // order, then drops the frame.
 function encodeFrameTeardown(mutates u CodeUnit, fn MirFunction, framed bool)
-	var nth = 0 as Count
-	for v in x64FirstVector upto x64RegisterFileSize 'vectors'
-		if maskHas(fn.savedRegs, number: regNumOfCount(v)) 'restore'
-			encodeVectorLoad(u.asm.code, level: fn.level, wide: false, dest: vectorRegister(physOfCount(v)), base: X64Register.rbp, disp: vectorSaveDisp(fn, nth: nth))
-			nth = nextCount(nth)
-		end 'restore'
-	end 'vectors'
+	x64SaveVectors(u, fn: fn, load: true)
 	var r = x64FirstVector as Count
 	while r > 0 'saved'
 		r = prevCount(r)

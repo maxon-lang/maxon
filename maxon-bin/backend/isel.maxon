@@ -480,8 +480,7 @@ export type Selector
 		for at in 0 upto f.paramCount 'order'
 			let k = paramAtPosition(at, count: f.paramCount, closure: closureBody)
 			starts.push(paramFloats.count())
-			paramFloats.push(ir.isFloatAt(f.floatParams, place: k))
-			if ir.isFloatAt(f.stringParams, place: k) then paramFloats.push(false)
+			pushPlaceWords(paramFloats, args: f.floatParams, strings: f.stringParams, place: k)
 		end 'order'
 		for k in 0 upto f.paramCount 'params'
 			let start = try starts.get(paramPosition(k, count: f.paramCount, closure: closureBody)) otherwise panic("starts: index out of range")
@@ -531,6 +530,13 @@ export type Selector
 		self.callSymbol(symbol)
 		self.takeResult(dst, float: false)
 	end 'callWords'
+
+	// returned is a new temporary that holds the word the call selected last returned.
+	function returned(mutates self) returns MReg
+		let d = self.newTemp()
+		self.copy(d, src: physOfNumber(internalResultOf(arch)))
+		return d
+	end 'returned'
 
 	// callRoutine calls the drop or copy routine of a type with one value. The routine is generated once for the program,
 	// after every module, from the list each unit keeps of the ones it asked for.
@@ -1345,8 +1351,7 @@ function emitIsType(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let table = sel.load(vregOf(ir.isTypeSrc(ins)), disp: imm32Of(ifaceTableOffset))
 	let entry = sel.addImm(table, imm: imm32Of(try tableTypeEntry * tableEntrySize(sel.arch) otherwise panic("backend: a table past memory")))
 	sel.callRegister(entry)
-	let named = sel.newTemp()
-	sel.copy(named, src: physOfNumber(internalResultOf(sel.arch)))
+	let named = sel.returned()
 	let name = try sel.typeSymbols.get(ir.isTypeTy(fn, x: ins) as Count) otherwise panic("backend: a cast to a type that prepare did not name")
 	let symbol = name.clone()
 	let wanted = sel.address(symbol)
@@ -1378,18 +1383,12 @@ function emitCallRuntime(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 		emitStringView(sel, fn: fn, ins: ins)
 		return
 	end 'stringView'
-	if symbol == ir.Rt.rtStrOwned 'stringOwned'
+	if symbol == ir.Rt.rtStrOwned or symbol == ir.Rt.rtStrAscii 'stringBit'
 		let result = sel.resultOf(ins.dst)
 		let word = sel.secondOf(fn.argAt(start))
-		sel.maskInto(result, src: word, mask: stringOwnedBit)
+		sel.maskInto(result, src: word, mask: stringOwnedBit if symbol == ir.Rt.rtStrOwned else stringAsciiBit)
 		return
-	end 'stringOwned'
-	if symbol == ir.Rt.rtStrAscii 'stringAscii'
-		let result = sel.resultOf(ins.dst)
-		let word = sel.secondOf(fn.argAt(start))
-		sel.maskInto(result, src: word, mask: stringAsciiBit)
-		return
-	end 'stringAscii'
+	end 'stringBit'
 	if symbol == ir.Rt.rtArrayLen or symbol == ir.Rt.rtBytesLen or symbol == ir.Rt.rtFrozenGet 'load'
 		var offset = imm32Of(arrayLengthOffset)
 		if symbol == ir.Rt.rtFrozenGet then offset = imm32Of(frozenValueOffset)
@@ -1428,8 +1427,7 @@ function emitCallRuntime(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	if (symbol == ir.Rt.rtAsyncAwait or symbol == ir.Rt.rtAsyncTake) and isStringReg(fn, r: ins.dst) 'boxedString'
 		sel.addWords(fn, start: start, count: ir.callRuntimeArgsCount(ins))
 		sel.callSymbol(ir.rtSymbol(symbol))
-		let box = sel.newTemp()
-		sel.copy(box, src: physOfNumber(internalResultOf(sel.arch)))
+		let box = sel.returned()
 		sel.loadString(ins.dst, base: box, disp: imm32Of(stringBytesOffset))
 		sel.addArg(box, float: false)
 		sel.callSymbol(ir.rtSymbol(ir.Rt.rtFree))
@@ -1557,8 +1555,7 @@ function emitCallRuntime(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 		sel.callSymbol(ir.rtSymbol(symbol))
 	end 'entry'
 	if keeps 'gives'
-		let result = sel.newTemp()
-		sel.copy(result, src: physOfNumber(internalResultOf(sel.arch)))
+		let result = sel.returned()
 		sel.jumpWith(done, value: result)
 		sel.join(done, r: ins.dst)
 	end 'gives' else 'none'

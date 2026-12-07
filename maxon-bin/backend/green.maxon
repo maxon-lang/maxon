@@ -168,20 +168,11 @@ function emitStackWipe(mutates u CodeUnit)
 		panic("backend: the wipe's scratch registers hold its arguments")
 	end 'scratch'
 	u.asm.pop(wipeReturn)
-	let changed = x64InternalCallerSaved()
-	var zeroed = X64Register.rax
-	var anyZeroed = false
-	for r in x64FirstVector upto x64RegisterFileSize 'vectors'
-		if maskHas(changed, number: regNumOfCount(r)) 'changed'
-			let v = x64RegisterOf((r - x64FirstVector) as RegNum)
-			encodePxorRegReg(u.asm.code, dest: v, src: v)
-			if not anyZeroed 'first'
-				zeroed = v
-				anyZeroed = true
-			end 'first'
-		end 'changed'
+	let changed = changedVectors(ast.TargetArch.x64)
+	for n in changed 'vectors'
+		encodePxorRegReg(u.asm.code, dest: x64RegisterOf(n), src: x64RegisterOf(n))
 	end 'vectors'
-	if not anyZeroed then panic("backend: the internal convention lets a call change no xmm register")
+	let zeroed = x64RegisterOf(try changed.get(0) otherwise panic("backend: no changed vector register to wipe with"))
 	let floorReady = u.asm.newLabel()
 	let blocks = u.asm.newLabel()
 	let blocksDone = u.asm.newLabel()
@@ -223,16 +214,11 @@ end 'emitStackWipe'
 function emitVectorRegistersStore(mutates u CodeUnit)
 	u.beginSection()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtVectorRegistersStore))
-	let changed = x64InternalCallerSaved()
-	var stored = 0 as Count
-	for r in x64FirstVector upto x64RegisterFileSize 'vectors'
-		if maskHas(changed, number: regNumOfCount(r)) 'changed'
-			let v = x64RegisterOf((r - x64FirstVector) as RegNum)
-			encodeMovupsBaseDispReg(u.asm.code, base: argWord(), disp: imm32Of(stored * vectorBytes), src: v)
-			stored = stored + 1
-		end 'changed'
+	let changed = changedVectors(ast.TargetArch.x64)
+	for (i, n) in changed.enumerated() 'vectors'
+		encodeMovupsBaseDispReg(u.asm.code, base: argWord(), disp: imm32Of(try i * vectorBytes otherwise panic("backend: a vector past memory")), src: x64RegisterOf(n))
 	end 'vectors'
-	u.asm.movImm(resultWord(), imm: stored as FullRangeInt)
+	u.asm.movImm(resultWord(), imm: changed.count() as FullRangeInt)
 	u.asm.ret()
 	u.setSectionStack(wordBytes)
 end 'emitVectorRegistersStore'

@@ -131,26 +131,49 @@ function kernelCallForm(arch ast.TargetArch) returns FormID
 	end 'arch'
 end 'kernelCallForm'
 
-// An argument's place is where the internal convention passes it: a register, by its number in the register file, or
-// the stack, by its place among the arguments there from the size of the register file on.
-function stackPlaceBase(arch ast.TargetArch) returns Count
+// registerFileSize is how many registers arch's register file has, its vector ones last.
+function registerFileSize(arch ast.TargetArch) returns Count
 	return match arch 'arch'
 		x64 gives x64RegisterFileSize
 		arm64 gives arm64RegisterFileSize
 	end 'arch'
-end 'stackPlaceBase'
+end 'registerFileSize'
 
+// internalCallerSaved is the registers of arch that a call of the internal convention may change.
+function internalCallerSaved(arch ast.TargetArch) returns RegMask
+	return match arch 'arch'
+		x64 gives x64InternalCallerSaved()
+		arm64 gives arm64InternalCallerSaved()
+	end 'arch'
+end 'internalCallerSaved'
+
+// changedVectors are the vector registers of arch that a call of the internal convention may change, by their numbers
+// among the vector registers, in order; there is at least one.
+function changedVectors(arch ast.TargetArch) returns Array with RegNum
+	let changed = internalCallerSaved(arch)
+	let first = firstVectorOf(arch)
+	var out as Array with RegNum
+	out = Array.create(0)
+	for r in first upto registerFileSize(arch) 'vectors'
+		if maskHas(changed, number: regNumOfCount(r)) then out.push(regNumOfCount(r - first))
+	end 'vectors'
+	if out.count() == 0 then panic("backend: the internal convention lets a call change no vector register")
+	return out
+end 'changedVectors'
+
+// An argument's place is where the internal convention passes it: a register, by its number in the register file, or
+// the stack, by its place among the arguments there from the size of the register file on.
 function stackPlace(arch ast.TargetArch, slot Count) returns Count
-	return try stackPlaceBase(arch) + slot otherwise panic("backend: an argument past memory")
+	return try registerFileSize(arch) + slot otherwise panic("backend: an argument past memory")
 end 'stackPlace'
 
 function isStackPlace(arch ast.TargetArch, place Count) returns bool
-	return place >= stackPlaceBase(arch)
+	return place >= registerFileSize(arch)
 end 'isStackPlace'
 
 // stackSlotOf is the place among the arguments on the stack of a place there, the first nearest the call's stack pointer.
 function stackSlotOf(arch ast.TargetArch, place Count) returns Count
-	return try place - stackPlaceBase(arch) otherwise panic("backend: a register taken for a place on the stack")
+	return try place - registerFileSize(arch) otherwise panic("backend: a register taken for a place on the stack")
 end 'stackSlotOf'
 
 // placeArgs gives each argument of a call of the internal convention, in the order the convention passes them, its place
@@ -181,6 +204,17 @@ function placeArgs(arch ast.TargetArch, floats Array with bool, mutates places p
 	end 'args'
 	return stacked
 end 'placeArgs'
+
+// pushPlaceWords appends to floats, for each word the convention passes for the argument at a place of a signature,
+// whether it is a float: a String's two are words.
+function pushPlaceWords(mutates floats Array with bool, args ir.FloatMask, strings ir.FloatMask, place Count)
+	if ir.isFloatAt(strings, place: place) 'string'
+		floats.push(false)
+		floats.push(false)
+		return
+	end 'string'
+	floats.push(ir.isFloatAt(args, place: place))
+end 'pushPlaceWords'
 
 function internalFloatArg(arch ast.TargetArch, index Count) returns RegNum
 	return match arch 'arch'

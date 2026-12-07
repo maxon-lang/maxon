@@ -1,5 +1,5 @@
 // The arm64 instruction table, maxon-bin/backend/arm64.tsv (its header says what each kind of row holds): the constants, the
-// conditions, and the forms with their operands. The registers are arm64's of the target table.
+// conditions, and the forms with their operands and fixups. The registers are arm64's of the target table.
 
 let tablePath = "maxon-bin/backend/arm64.tsv"
 
@@ -79,10 +79,11 @@ type Form
 	var clobbers as StringArray
 	var call as bool
 	var ret as bool
+	var fixup as String
 	var line as Count
 
 	static function named(consumes name String, consumes mnemonic String, opcode tsv.Pattern, line Count) returns Form
-		return Form{name: name, mnemonic: mnemonic, opcode: opcode, operands: Operands.create(0), direct: false, effects: Effects.none(), fixedUses: StringArray.create(0), fixedDefs: StringArray.create(0), clobbers: StringArray.create(0), call: false, ret: false, line: line}
+		return Form{name: name, mnemonic: mnemonic, opcode: opcode, operands: Operands.create(0), direct: false, effects: Effects.none(), fixedUses: StringArray.create(0), fixedDefs: StringArray.create(0), clobbers: StringArray.create(0), call: false, ret: false, fixup: "", line: line}
 	end 'named'
 end 'Form'
 
@@ -134,10 +135,10 @@ type Table
 	end 'empty'
 end 'Table'
 
-// readTable reads the table's text: the constants, the conditions, and the forms with their operands.
+// readTable reads the table's text: the constants, the conditions, and the forms with their operands and fixups.
 function readTable(src String, file target.RegisterFile) returns Table throws Problem
 	var t = Table.empty(file)
-	let shapes = [tsv.Shape.make("const", columns: 3), tsv.Shape.make("pattern", columns: 3), tsv.Shape.make("cond", columns: 3), tsv.Shape.make("named", columns: 3), tsv.Shape.make("form", columns: 9), tsv.Shape.make("operand", columns: 9)]
+	let shapes = [tsv.Shape.make("const", columns: 3), tsv.Shape.make("pattern", columns: 3), tsv.Shape.make("cond", columns: 3), tsv.Shape.make("named", columns: 3), tsv.Shape.make("form", columns: 9), tsv.Shape.make("operand", columns: 9), tsv.Shape.make("fixup", columns: 3)]
 	for row in tsv.rows(src) 'rows'
 		let kind = try tsv.kindOf(row, shapes: shapes) otherwise (error) 'shape'
 			throw Problem.at(error.line(), what: error.what())
@@ -152,13 +153,18 @@ function readTable(src String, file target.RegisterFile) returns Table throws Pr
 			try readNamed(t.named, row: row)
 		end 'named' else if kind == "form" 'form'
 			t.forms.push(try readForm(row))
-		end 'form' else 'operand'
-			let owner = row.column(1)
-			let o = try readOperand(row, owner: owner, forms: t.forms)
+		end 'form' else if kind == "operand" 'operand'
+			let o = try readOperand(row, forms: t.forms)
 			var last = try t.forms.pop() otherwise panic("arm64: an operand of no form")
 			last.operands.push(o)
 			t.forms.push(last)
-		end 'operand'
+		end 'operand' else 'fixup'
+			try requireOwner(row, forms: t.forms)
+			var last = try t.forms.pop() otherwise panic("arm64: a fixup of no form")
+			if last.fixup != "" then throw Problem.at(row.line, what: "{last.name} has two fixups")
+			last.fixup = row.column(2)
+			t.forms.push(last)
+		end 'fixup'
 	end 'rows'
 	return t
 end 'readTable'
@@ -198,10 +204,16 @@ function readForm(row tsv.Row) returns Form throws Problem
 	return f
 end 'readForm'
 
-// readOperand is an operand row of the last form, which the row names as its owner.
-function readOperand(row tsv.Row, owner String, forms Forms) returns Operand throws Problem
+// requireOwner refuses a row of a form, an operand or a fixup, whose owner, its second column, is not the last form.
+function requireOwner(row tsv.Row, forms Forms) throws Problem
+	let owner = row.column(1)
 	let last = try forms.last() otherwise throw Problem.at(row.line, what: "{owner} is not the form above")
 	if last.name != owner then throw Problem.at(row.line, what: "{owner} is not the form above")
+end 'requireOwner'
+
+// readOperand is an operand row of the last form, which the row names as its owner.
+function readOperand(row tsv.Row, forms Forms) returns Operand throws Problem
+	try requireOwner(row, forms: forms)
 	var o = Operand.named(row.column(2), kind: try kindOf(row.column(3), line: row.line))
 	o.at = try numberOrNone(row.column(4), line: row.line)
 	o.width = try numberOrNone(row.column(5), line: row.line)
