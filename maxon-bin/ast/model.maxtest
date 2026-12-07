@@ -15,19 +15,22 @@ test 'i 128'
 	table.assertEqStr(I128.u64Max().toString(), expected: "18446744073709551615", label: "i128.u64Max")
 end 'i 128'
 
+// arrayNamed is the instance Array with element, which a test holds to be named expected.
+function arrayNamed(mutates ms ModuleState, p Project, element TypeID, expected String) returns TypeID
+	let t = instantiateType(ms.types, reads: p.types, origin: p.builtins.arrayOrigin, args: oneArgList(element))
+	table.assertEqStr(typeName(ms.types, reads: p.types, t: t), expected: expected, label: expected)
+	return t
+end 'arrayNamed'
+
 test 'ast model'
 	var proj = Project.new("self", home: Home.none())
 	if proj.stdlib.decls.count() < 20 then panic("expected >= 20 stdlib decls")
-	var args = TypeIDList.create(0)
-	args.push(proj.builtins.countTy)
+	let args = oneArgList(proj.builtins.countTy)
 	var ms = lendProject(proj)
-	let arrCount = instantiateType(ms.types, reads: proj.types, origin: proj.builtins.arrayOrigin, args: args)
-	table.assertEqStr(typeName(ms.types, reads: proj.types, t: arrCount), expected: "Array with Count", label: "arrCount")
-	var nested = TypeIDList.create(0)
-	nested.push(arrCount)
-	let arrArrCount = instantiateType(ms.types, reads: proj.types, origin: proj.builtins.arrayOrigin, args: nested)
-	table.assertEqStr(typeName(ms.types, reads: proj.types, t: arrArrCount), expected: "Array with (Array with Count)", label: "arrArrCount")
-	let arrArrCount2 = instantiateType(ms.types, reads: proj.types, origin: proj.builtins.arrayOrigin, args: nested)
+	let arrCount = arrayNamed(ms, p: proj, element: proj.builtins.countTy, expected: "Array with Count")
+	holdShapeClash(ms, p: proj, arrayOfCount: arrCount, counts: args)
+	let arrArrCount = arrayNamed(ms, p: proj, element: arrCount, expected: "Array with (Array with Count)")
+	let arrArrCount2 = instantiateType(ms.types, reads: proj.types, origin: proj.builtins.arrayOrigin, args: oneArgList(arrCount))
 	if arrArrCount != arrArrCount2 then panic("type interning failed")
 	let fid = typeEntry(ms.types, reads: proj.types, t: proj.builtins.arrayOrigin).findMethod("push").unwrap()
 	let instFid = instantiateFunc(ms.funcs, funcReads: proj.funcs, tt: ms.types, reads: proj.types, origin: fid, args: args, witnesses: WitnessList.create(0))

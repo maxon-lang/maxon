@@ -8,17 +8,48 @@ export typealias TypeIDMap = table.StringMap with TypeID
 
 function registerStdAlias(mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, mutates typeMap TypeIDMap, consumes name String, consumes lo I128, consumes hi I128) returns TypeID
 	let tid = internIntRange(tt, reads: reads, aliasName: name.clone(), minVal: lo.clone(), maxVal: hi.clone(), inferred: false)
+	declareStdAlias(tt, std: std, typeMap: typeMap, name: name, t: tid, number: "")
+	return tid
+end 'registerStdAlias'
+
+// nextStdDecl is the reference of the declaration that the library std declares next.
+function nextStdDecl(std ParsedModule) returns DeclRef
 	let ord = try std.decls.count() as DeclOrdinal otherwise panic("too many stdlib decls")
-	(try tt.listAt(typeList(tt, t: tid)).get(typeIndex(tt, t: tid)) otherwise panic("listAt: index out of range")).hasDecl = true
-	(try tt.listAt(typeList(tt, t: tid)).get(typeIndex(tt, t: tid)) otherwise panic("listAt: index out of range")).decl = DeclRef.make(diag.stdlibID, ordinal: ord)
+	return DeclRef.make(diag.stdlibID, ordinal: ord)
+end 'nextStdDecl'
+
+// declareStdAlias declares in the library std the built-in ranged alias t, whose shape a range interned, with the number
+// word of its typealias.
+function declareStdAlias(mutates tt TypeSlot, mutates std ParsedModule, mutates typeMap TypeIDMap, consumes name String, t TypeID, consumes number String)
+	let ref = nextStdDecl(std)
+	(try tt.listAt(typeList(tt, t: t)).get(typeIndex(tt, t: t)) otherwise panic("listAt: index out of range")).hasDecl = true
+	(try tt.listAt(typeList(tt, t: t)).get(typeIndex(tt, t: t)) otherwise panic("listAt: index out of range")).decl = ref
 	var ad = AliasDecl.make(0 as NodeID)
 	ad.visibility = builtinVisibility
 	ad.name = name.clone()
 	ad.inclusive = true
+	ad.number = number
 	_ = std.declare(Decl.aliasDecl(ad))
-	typeMap.insert(name, value: tid)
+	typeMap.insert(name, value: t)
+end 'declareStdAlias'
+
+// registerStdType makes e a built-in type that the library std declares as decl, under the declaration's name.
+function registerStdType(mutates tt TypeSlot, mutates std ParsedModule, mutates typeMap TypeIDMap, consumes e TypeEntry, consumes decl Decl) returns TypeID
+	var entry = e
+	entry.hasDecl = true
+	entry.decl = nextStdDecl(std)
+	let tid = allocType(tt, module: diag.stdlibID, e: entry)
+	typeMap.insert(decl.name(), value: tid)
+	_ = std.declare(decl)
 	return tid
-end 'registerStdAlias'
+end 'registerStdType'
+
+// addStdTypeParams gives the built-in type owner a type parameter of each name.
+function addStdTypeParams(mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, owner TypeID, names StringList)
+	for name in names 'eachP'
+		_ = addStdTypeParam(tt, reads: reads, std: std, owner: owner, name: name.clone())
+	end 'eachP'
+end 'addStdTypeParams'
 
 // workersSetting is the word of the loop setting that caps how many of a parallel loop's chunks run at once, which the checker
 // and the lowering of the loop both read: here, below both, so that neither module names the other.
@@ -39,92 +70,21 @@ end 'registerStdBitsAlias'
 
 function registerStdFloatAlias(mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, mutates typeMap TypeIDMap, consumes name String, lo Count, hi Count) returns TypeID
 	let tid = internFloatRange(tt, reads: reads, aliasName: name.clone(), lo: lo, hi: hi)
-	let ord = try std.decls.count() as DeclOrdinal otherwise panic("too many stdlib decls")
-	(try tt.listAt(typeList(tt, t: tid)).get(typeIndex(tt, t: tid)) otherwise panic("listAt: index out of range")).hasDecl = true
-	(try tt.listAt(typeList(tt, t: tid)).get(typeIndex(tt, t: tid)) otherwise panic("listAt: index out of range")).decl = DeclRef.make(diag.stdlibID, ordinal: ord)
-	var ad = AliasDecl.make(0 as NodeID)
-	ad.visibility = builtinVisibility
-	ad.name = name.clone()
-	ad.inclusive = true
-	ad.number = "float"
-	_ = std.declare(Decl.aliasDecl(ad))
-	typeMap.insert(name, value: tid)
+	declareStdAlias(tt, std: std, typeMap: typeMap, name: name, t: tid, number: "float")
 	return tid
 end 'registerStdFloatAlias'
 
 // registerStdInstanceAlias declares the library's typealias of an instance and gives its brand, which a row's parameter or
 // result written with the typealias wears.
 function registerStdInstanceAlias(mutates std ParsedModule, mutates typeMap TypeIDMap, consumes name String, ty TypeID) returns Brand
-	let ord = try std.decls.count() as DeclOrdinal otherwise panic("too many stdlib decls")
+	let ref = nextStdDecl(std)
 	var ad = AliasDecl.make(0 as NodeID)
 	ad.visibility = builtinVisibility
 	ad.name = name.clone()
 	_ = std.declare(Decl.aliasDecl(ad))
 	typeMap.insert(name, value: ty)
-	return brandOfDecl(DeclRef.make(diag.stdlibID, ordinal: ord))
+	return brandOfDecl(ref)
 end 'registerStdInstanceAlias'
-
-// brandResult gives the built-in f the brand of its result, the typealias its row writes the result with.
-function brandResult(mutates ft FuncSlot, f FuncID, brand Brand)
-	let l = funcList(ft, f: f)
-	let i = funcIndex(ft, f: f)
-	(try (try ft.lists.get(l) otherwise panic("the list {l} of a built-in's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a built-in is not in its list")).retBrand = brand
-end 'brandResult'
-
-// The functions below change the entry of a built-in where it lies, through the lend of its slot's list and of the list's
-// element, as brandResult does, so that each row of builtins_gen is one call.
-
-// builtinThrows gives the built-in f the error it throws.
-function builtinThrows(mutates ft FuncSlot, f FuncID, errTy TypeID)
-	let l = funcList(ft, f: f)
-	let i = funcIndex(ft, f: f)
-	(try (try ft.lists.get(l) otherwise panic("the list {l} of a built-in's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a built-in is not in its list")).errTy = errTy
-end 'builtinThrows'
-
-// lendBuiltinResult makes the built-in f lend its result rather than give it.
-function lendBuiltinResult(mutates ft FuncSlot, f FuncID)
-	let l = funcList(ft, f: f)
-	let i = funcIndex(ft, f: f)
-	(try (try ft.lists.get(l) otherwise panic("the list {l} of a built-in's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a built-in is not in its list")).result = ResultConv.resultBorrowed
-end 'lendBuiltinResult'
-
-// lendBuiltinPlace makes the result the built-in f lends a place, which the caller may change.
-function lendBuiltinPlace(mutates ft FuncSlot, f FuncID)
-	let l = funcList(ft, f: f)
-	let i = funcIndex(ft, f: f)
-	(try (try ft.lists.get(l) otherwise panic("the list {l} of a built-in's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a built-in is not in its list")).lendsPlace = true
-end 'lendBuiltinPlace'
-
-// boundBuiltin bounds the type parameter param of the built-in f by the interface iface.
-function boundBuiltin(mutates ft FuncSlot, f FuncID, param TypeID, iface TypeID)
-	let l = funcList(ft, f: f)
-	let i = funcIndex(ft, f: f)
-	(try (try ft.lists.get(l) otherwise panic("the list {l} of a built-in's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a built-in is not in its list")).bounds.push(ParamBound.make(param, ifaceTy: iface))
-end 'boundBuiltin'
-
-// addMethodGeneric gives the built-in method f a type parameter of its own after its type's, which a call infers from its
-// arguments, as a static of an instance has the rest of its own inferred from the type's given ones.
-function addMethodGeneric(mutates ft FuncSlot, f FuncID, param TypeID)
-	let l = funcList(ft, f: f)
-	let i = funcIndex(ft, f: f)
-	(try (try ft.lists.get(l) otherwise panic("the list {l} of a built-in's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a built-in is not in its list")).generics.push(param)
-end 'addMethodGeneric'
-
-// ownBuiltin makes the built-in f a member of the primitive type owner: a static one, or a method with a receiver.
-function ownBuiltin(mutates ft FuncSlot, f FuncID, owner TypeID, isStatic bool)
-	let l = funcList(ft, f: f)
-	let i = funcIndex(ft, f: f)
-	(try (try ft.lists.get(l) otherwise panic("the list {l} of a built-in's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a built-in is not in its list")).ownerTy = owner
-	(try (try ft.lists.get(l) otherwise panic("the list {l} of a built-in's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a built-in is not in its list")).isStatic = isStatic
-	(try (try ft.lists.get(l) otherwise panic("the list {l} of a built-in's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a built-in is not in its list")).hasReceiver = not isStatic
-end 'ownBuiltin'
-
-// builtinSelfConv gives the receiver of the built-in f its convention.
-function builtinSelfConv(mutates ft FuncSlot, f FuncID, conv Convention)
-	let l = funcList(ft, f: f)
-	let i = funcIndex(ft, f: f)
-	(try (try ft.lists.get(l) otherwise panic("the list {l} of a built-in's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a built-in is not in its list")).selfConv = conv
-end 'builtinSelfConv'
 
 // conformBuiltin records that the built-in type t conforms to the interface iface.
 function conformBuiltin(mutates tt TypeSlot, t TypeID, iface TypeID)
@@ -146,25 +106,18 @@ function addStdTypeParam(mutates tt TypeSlot, reads TypeTable, mutates std Parse
 end 'addStdTypeParam'
 
 function registerPrimType(mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, mutates typeMap TypeIDMap, kind TypeKind, consumes name String, paramNames StringList) returns TypeID
-	var e = TypeEntry.make(kind, name: name.clone())
-	let ord = try std.decls.count() as DeclOrdinal otherwise panic("too many stdlib decls")
-	e.hasDecl = true
-	e.decl = DeclRef.make(diag.stdlibID, ordinal: ord)
-	let tid = allocType(tt, module: diag.stdlibID, e: e)
 	var tps = TypeParamList.create(0)
-	for i in 0 upto paramNames.count() 'eachP'
-		let pn = paramNames.get(i).clone()
+	for pn in paramNames 'eachP'
 		var tp = TypeParam.make(0 as NodeID)
 		tp.name = pn.clone()
 		tps.push(tp)
-		_ = addStdTypeParam(tt, reads: reads, std: std, owner: tid, name: pn)
 	end 'eachP'
 	var td = TypeDecl.make(0 as NodeID)
 	td.visibility = builtinVisibility
 	td.name = name.clone()
 	td.typeParams = tps
-	_ = std.declare(Decl.typeDecl(td))
-	typeMap.insert(name, value: tid)
+	let tid = registerStdType(tt, std: std, typeMap: typeMap, e: TypeEntry.make(kind, name: name), decl: Decl.typeDecl(td))
+	addStdTypeParams(tt, reads: reads, std: std, owner: tid, names: paramNames)
 	return tid
 end 'registerPrimType'
 
@@ -209,9 +162,8 @@ function registerStdFunc(mutates ft FuncSlot, funcReads FuncTable, mutates std P
 		fn.paramTypes.push(pTy)
 	end 'eachP'
 	if declareInStd 'addStd'
-		let ord = try std.decls.count() as DeclOrdinal otherwise panic("too many stdlib decls")
 		fn.hasDecl = true
-		fn.decl = DeclRef.make(diag.stdlibID, ordinal: ord)
+		fn.decl = nextStdDecl(std)
 		var fd = FuncDecl.make(0 as NodeID)
 		fd.visibility = builtinVisibility
 		fd.name = name.clone()
@@ -228,47 +180,17 @@ function oneArgList(a TypeID) returns TypeIDList
 	return xs
 end 'oneArgList'
 
-function registerRecordType(mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, mutates typeMap TypeIDMap, consumes name String, paramNames StringList) returns TypeID
-	var e = TypeEntry.make(TypeKind.record, name: name.clone())
-	let ord = try std.decls.count() as DeclOrdinal otherwise panic("too many stdlib decls")
-	e.hasDecl = true
-	e.decl = DeclRef.make(diag.stdlibID, ordinal: ord)
-	let tid = allocType(tt, module: diag.stdlibID, e: e)
-	var tps = TypeParamList.create(0)
-	for pn in paramNames 'eachP'
-		var tp = TypeParam.make(0 as NodeID)
-		tp.name = pn.clone()
-		tps.push(tp)
-		_ = addStdTypeParam(tt, reads: reads, std: std, owner: tid, name: pn.clone())
-	end 'eachP'
-	var td = TypeDecl.make(0 as NodeID)
-	td.visibility = builtinVisibility
-	td.name = name.clone()
-	td.typeParams = tps
-	_ = std.declare(Decl.typeDecl(td))
-	typeMap.insert(name, value: tid)
-	return tid
-end 'registerRecordType'
-
 function addRecordField(mutates tt TypeSlot, reads TypeTable, owner TypeID, consumes name String, ty TypeID, isVar bool, exported bool)
 	let index = typeEntry(tt, reads: reads, t: owner).fields.count()
 	(try tt.listAt(typeList(tt, t: owner)).get(typeIndex(tt, t: owner)) otherwise panic("listAt: index out of range")).fields.push(FieldInfo.make(name, ty: ty, isVar: isVar, exported: exported, hasDefault: false, defaultExpr: 0 as NodeID, index: index))
 end 'addRecordField'
 
 function registerUnionType(mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, mutates typeMap TypeIDMap, consumes name String, paramNames StringList) returns TypeID
-	var e = TypeEntry.make(TypeKind.unionTy, name: name.clone())
-	let ord = try std.decls.count() as DeclOrdinal otherwise panic("too many stdlib decls")
-	e.hasDecl = true
-	e.decl = DeclRef.make(diag.stdlibID, ordinal: ord)
-	let tid = allocType(tt, module: diag.stdlibID, e: e)
-	for i in 0 upto paramNames.count() 'eachP'
-		_ = addStdTypeParam(tt, reads: reads, std: std, owner: tid, name: paramNames.get(i).clone())
-	end 'eachP'
 	var ud = UnionDecl.make(0 as NodeID)
 	ud.visibility = builtinVisibility
 	ud.name = name.clone()
-	_ = std.declare(Decl.unionDecl(ud))
-	typeMap.insert(name, value: tid)
+	let tid = registerStdType(tt, std: std, typeMap: typeMap, e: TypeEntry.make(TypeKind.unionTy, name: name), decl: Decl.unionDecl(ud))
+	addStdTypeParams(tt, reads: reads, std: std, owner: tid, names: paramNames)
 	return tid
 end 'registerUnionType'
 
@@ -278,33 +200,20 @@ end 'addUnionCase'
 
 function registerEnumType(mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, mutates typeMap TypeIDMap, consumes name String, cases StringList) returns TypeID
 	var e = TypeEntry.make(TypeKind.enumTy, name: name.clone())
-	let ord = try std.decls.count() as DeclOrdinal otherwise panic("too many stdlib decls")
-	e.hasDecl = true
-	e.decl = DeclRef.make(diag.stdlibID, ordinal: ord)
 	for i in 0 upto cases.count() 'eachCase'
 		e.cases.push(CaseInfo.make(cases.get(i).clone(), payload: CaseFieldList.create(0), hasRaw: false, rawValue: I128.zero()))
 	end 'eachCase'
-	let tid = allocType(tt, module: diag.stdlibID, e: e)
 	var ed = EnumDecl.make(0 as NodeID)
 	ed.visibility = builtinVisibility
-	ed.name = name.clone()
-	_ = std.declare(Decl.enumDecl(ed))
-	typeMap.insert(name, value: tid)
-	return tid
+	ed.name = name
+	return registerStdType(tt, std: std, typeMap: typeMap, e: e, decl: Decl.enumDecl(ed))
 end 'registerEnumType'
 
 function registerInterfaceType(mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, mutates typeMap TypeIDMap, consumes name String) returns TypeID
-	var e = TypeEntry.make(TypeKind.interfaceTy, name: name.clone())
-	let ord = try std.decls.count() as DeclOrdinal otherwise panic("too many stdlib decls")
-	e.hasDecl = true
-	e.decl = DeclRef.make(diag.stdlibID, ordinal: ord)
-	let tid = allocType(tt, module: diag.stdlibID, e: e)
 	var ifd = InterfaceDecl.make(0 as NodeID)
 	ifd.visibility = builtinVisibility
 	ifd.name = name.clone()
-	_ = std.declare(Decl.interfaceDecl(ifd))
-	typeMap.insert(name, value: tid)
-	return tid
+	return registerStdType(tt, std: std, typeMap: typeMap, e: TypeEntry.make(TypeKind.interfaceTy, name: name), decl: Decl.interfaceDecl(ifd))
 end 'registerInterfaceType'
 
 export function initBuiltins(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule) returns Builtins

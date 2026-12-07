@@ -187,20 +187,29 @@ function paramsOf(mutates m Body, t Types, f Fn, scope Scope) returns String
 	return v
 end 'paramsOf'
 
+function markFunc(mutates m Body, id String, mark String)
+	m.line("markFunc(ft, f: {id}, m: FuncMark.{mark})")
+end 'markFunc'
+
+// boundMark is the mark that bounds the type parameter param of a function by the interface the row names iface.
+function boundMark(param String, iface String) returns String
+	return "bound(ParamBound.make({param}, ifaceTy: b.{maxonField(iface, generic: false)}))"
+end 'boundMark'
+
 // retBrand gives the function id the brand of its result, when the row writes the result with a typealias that has one.
 function retBrand(mutates m Body, f Fn, id String)
-	if f.result.brand != "" then m.line("brandResult(ft, f: {id}, brand: b.{f.result.brand})")
+	if f.result.brand != "" then markFunc(m, id: id, mark: "retBrand(b.{f.result.brand})")
 end 'retBrand'
 
 // lends makes the function id lend a place, or a view, rather than give a value, when its row says so.
 function lends(mutates m Body, f Fn, id String)
-	if f.row.lends then m.line("lendBuiltinResult(ft, f: {id})")
-	if f.row.place then m.line("lendBuiltinPlace(ft, f: {id})")
+	if f.row.lends then markFunc(m, id: id, mark: "lendsResult")
+	if f.row.place then markFunc(m, id: id, mark: "lendsPlace")
 end 'lends'
 
 // errorType sets the error that the function id throws, when it throws one.
 function errorType(mutates m Body, f Fn, id String)
-	if f.row.thrown != "" then m.line("builtinThrows(ft, f: {id}, errTy: b.{maxonField(f.row.thrown, generic: false)})")
+	if f.row.thrown != "" then markFunc(m, id: id, mark: "errorType(b.{maxonField(f.row.thrown, generic: false)})")
 end 'errorType'
 
 // typeParam declares the type parameter of a function of its own, with its bound, and gives the expression of it.
@@ -236,8 +245,8 @@ function declareFunction(mutates m Body, t Types, f Fn)
 		let id = m.fresh("f")
 		m.line("let {id} = {call}")
 		if generic != "" 'generic'
-			m.line("addMethodGeneric(ft, f: {id}, param: {generic})")
-			if f.gbound != "" then m.line("boundBuiltin(ft, f: {id}, param: {generic}, iface: b.{maxonField(f.gbound, generic: false)})")
+			markFunc(m, id: id, mark: "methodGeneric({generic})")
+			if f.gbound != "" then markFunc(m, id: id, mark: boundMark(generic, iface: f.gbound))
 		end 'generic'
 		lends(m, f: f, id: id)
 		retBrand(m, f: f, id: id)
@@ -245,7 +254,7 @@ function declareFunction(mutates m Body, t Types, f Fn)
 			for (i, name) in ownerParams(t, name: row.owner).enumerated() 'params'
 				if name != bd.param then continue 'params'
 				let p = ownerParam(m, t: t, owner: row.owner, i: i as Count)
-				m.line("boundBuiltin(ft, f: {id}, param: {p}, iface: b.{maxonField(bd.iface, generic: false)})")
+				markFunc(m, id: id, mark: boundMark(p, iface: bd.iface))
 				break 'params'
 			end 'params'
 		end 'bounds'
@@ -274,11 +283,11 @@ function declareFunction(mutates m Body, t Types, f Fn)
 	errorType(m, f: f, id: id)
 	lends(m, f: f, id: id)
 	retBrand(m, f: f, id: id)
-	if f.gbound != "" then m.line("boundBuiltin(ft, f: {id}, param: {generic}, iface: b.{maxonField(f.gbound, generic: false)})")
+	if f.gbound != "" then markFunc(m, id: id, mark: boundMark(generic, iface: f.gbound))
 	if isPrimOwner(row.owner) 'prim'
 		let prefix = output.lowerFirst(row.owner)
-		m.line("ownBuiltin(ft, f: {id}, owner: b.{prefix}Ty, isStatic: {row.isStatic})")
-		if row.receiver != "" then m.line("builtinSelfConv(ft, f: {id}, conv: {maxonConv(row.receiver)})")
+		markFunc(m, id: id, mark: "owner(b.{prefix}Ty, staticMember: {row.isStatic})")
+		if row.receiver != "" then markFunc(m, id: id, mark: "receiverConv({maxonConv(row.receiver)})")
 		// A twin is chosen by the checker for a call of the row it stands in for, so a call of the name finds the row that has it.
 		if row.field == "" then m.line("b.{prefix}Methods.insert({output.quoted(row.name)}, value: {id})")
 	end 'prim'
@@ -367,25 +376,30 @@ function declareText(t Types, built Built) returns String throws EmitError
 	return sb
 end 'declareText'
 
+// registerArgs are the arguments that every call registering a built-in type opens with.
+let registerArgs = "tt, reads: reads, std: std, typeMap: typeMap"
+
+// typeRow writes the row that registers the type of key, named name with a type parameter of each of params, by the call
+// that head opens, which takes the name and the parameters' names last.
+function typeRow(mutates m Body, t Types, key String, head String, name String, params StringArray)
+	m.cut()
+	let names = m.strings(params)
+	m.line("{maxonOwner(t, key: key)} = {head}, name: {output.quoted(name)}, paramNames: {names})")
+end 'typeRow'
+
 // typesBody is the rows of declareBuiltinTypes: each type of the table registered, a record's fields and a union's cases
 // added once every union is registered, since a record's field may be of a union, and the conformances and the typealiases.
 function typesBody(t Types) returns Body throws EmitError
 	var m = Body.empty()
 	for b in t.builtins 'builtins'
-		m.cut()
-		let names = m.strings(b.params)
 		let kind = b.key.clone() if b.kind == "" else b.kind.clone()
-		m.line("{maxonOwner(t, key: b.key)} = registerPrimType(tt, reads: reads, std: std, typeMap: typeMap, kind: TypeKind.builtin{kind}, name: {output.quoted(b.name)}, paramNames: {names})")
+		typeRow(m, t: t, key: b.key, head: "registerPrimType({registerArgs}, kind: TypeKind.builtin{kind}", name: b.name, params: b.params)
 	end 'builtins'
 	for r in t.records 'records'
-		m.cut()
-		let names = m.strings(r.params)
-		m.line("{maxonOwner(t, key: r.key)} = registerRecordType(tt, reads: reads, std: std, typeMap: typeMap, name: {output.quoted(r.name)}, paramNames: {names})")
+		typeRow(m, t: t, key: r.key, head: "registerPrimType({registerArgs}, kind: TypeKind.record", name: r.name, params: r.params)
 	end 'records'
 	for u in t.unions 'unions'
-		m.cut()
-		let names = m.strings(u.params)
-		m.line("{maxonOwner(t, key: u.key)} = registerUnionType(tt, reads: reads, std: std, typeMap: typeMap, name: {output.quoted(u.name)}, paramNames: {names})")
+		typeRow(m, t: t, key: u.key, head: "registerUnionType({registerArgs}", name: u.name, params: u.params)
 	end 'unions'
 	for r in t.records 'fields'
 		let scope = Scope.make(r.key.clone(), fnGeneric: "", generic: "")

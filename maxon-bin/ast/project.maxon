@@ -1122,44 +1122,17 @@ export function addModule(mutates p Project, consumes m Module) returns diag.Mod
 	return id
 end 'addModule'
 
-// ModuleBody is what a module holds of its source and of its check: the parts that only a compile of the module itself
+// dropBody empties what a module holds of its source and of its check: the parts that only a compile of the module itself
 // reads, and that a compile of another module never does.
-export type ModuleBody
-	export var files as frozen with FileSpanList
-	export var tree as frozen with Tree
-	export var decls as frozen with DeclList
-	export var names as frozen with DeclIndex
-	export var resolution as frozen with Resolution
-	export var typing as frozen with Typing
-
-	export static function make(consumes files frozen with FileSpanList, consumes tree frozen with Tree, consumes decls frozen with DeclList, consumes names frozen with DeclIndex, consumes resolution frozen with Resolution, consumes typing frozen with Typing) returns ModuleBody
-		return ModuleBody{files: files, tree: tree, decls: decls, names: names, resolution: resolution, typing: typing}
-	end 'make'
-end 'ModuleBody'
-
-// takeBody takes the body of a module out of the project, which keeps the module with an empty one.
-export function takeBody(mutates p Project, module diag.ModuleID) returns ModuleBody
+export function dropBody(mutates p Project, module diag.ModuleID)
 	let m = modIndex(module)
-	let files = exchange(p.moduleAt(m).files, value: freeze(FileSpanList.create(0)))
-	let tree = exchange(p.moduleAt(m).tree, value: freeze(Tree.new(module, text: "")))
-	let decls = exchange(p.moduleAt(m).decls, value: freeze(DeclList.create(0)))
-	let names = exchange(p.moduleAt(m).names, value: freeze(DeclIndex.new()))
-	let resolution = exchange(try p.resolutions.get(m) otherwise panic("Project.resolutions: an index past the end"), value: freeze(Resolution.new(module)))
-	let typing = exchange(try p.typings.get(m) otherwise panic("Project.typings: an index past the end"), value: freeze(Typing.new(module)))
-	return ModuleBody.make(files, tree: tree, decls: decls, names: names, resolution: resolution, typing: typing)
-end 'takeBody'
-
-// putBody gives a module the body that takeBody took.
-export function putBody(mutates p Project, module diag.ModuleID, consumes body ModuleBody)
-	let m = modIndex(module)
-	var held = body
-	p.moduleAt(m).files = exchange(held.files, value: freeze(FileSpanList.create(0)))
-	p.moduleAt(m).tree = exchange(held.tree, value: freeze(Tree.new(module, text: "")))
-	p.moduleAt(m).decls = exchange(held.decls, value: freeze(DeclList.create(0)))
-	p.moduleAt(m).names = exchange(held.names, value: freeze(DeclIndex.new()))
-	try p.resolutions.set(m, value: exchange(held.resolution, value: freeze(Resolution.new(module)))) otherwise panic("Project.resolutions: an index past the end")
-	try p.typings.set(m, value: exchange(held.typing, value: freeze(Typing.new(module)))) otherwise panic("Project.typings: an index past the end")
-end 'putBody'
+	p.moduleAt(m).files = freeze(FileSpanList.create(0))
+	p.moduleAt(m).tree = freeze(Tree.new(module, text: ""))
+	p.moduleAt(m).decls = freeze(DeclList.create(0))
+	p.moduleAt(m).names = freeze(DeclIndex.new())
+	try p.resolutions.set(m, value: freeze(Resolution.new(module))) otherwise panic("Project.resolutions: an index past the end")
+	try p.typings.set(m, value: freeze(Typing.new(module))) otherwise panic("Project.typings: an index past the end")
+end 'dropBody'
 
 // rootQualifier and stdlibQualifier start a qualified name of the root module's and of the standard library's
 // declarations; every other module is qualified by its path.
@@ -1528,15 +1501,25 @@ end 'funcVisibleFrom'
 // cannot see it. Such a declaration is never a candidate of a bare name: it only words the error of a name that nothing the
 // module sees has, as hidden (E3008), which the resolve reports, or in a type's body leaves to the check (Resolution.hiders).
 export function libraryHider(p Project, name String, from diag.ModuleID) returns Option with DeclRef
+	for ref in libraryDeclarations(p, name: name) 'each'
+		if not declVisibleFrom(p, ref: ref, from: from) then return Option.some(ref.clone())
+	end 'each'
+	return Option.none
+end 'libraryHider'
+
+export typealias DeclRefList = Array with DeclRef
+
+// libraryDeclarations are the declarations of name in the modules of the library the compile parsed, in the modules' order.
+export function libraryDeclarations(p Project, name String) returns DeclRefList
+	var refs = DeclRefList.create(0)
 	for m in 0 upto p.modules.count() 'modules'
 		if not p.modules.get(m).tier.isLibrary then continue 'modules'
 		var slot as Count
 		if not p.modules.get(m).names.find(name, slot: slot) then continue 'modules'
-		let ref = DeclRef.make(p.modules.get(m).id, ordinal: p.modules.get(m).names.valueAt(slot))
-		if not declVisibleFrom(p, ref: ref, from: from) then return Option.some(ref)
+		refs.push(DeclRef.make(p.modules.get(m).id, ordinal: p.modules.get(m).names.valueAt(slot)))
 	end 'modules'
-	return Option.none
-end 'libraryHider'
+	return refs
+end 'libraryDeclarations'
 
 // stagedModuleOf is the path of the library module that the module of the program is staged in (ModuleTier.stagedModule), "" for
 // none.

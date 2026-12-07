@@ -805,6 +805,31 @@ export type FuncEntry
 		return try params.get(at) otherwise panic("FuncEntry.params: an index past the end")
 	end 'paramAt'
 
+	// mark writes m on the entry where it lies (markFunc).
+	function mark(mutates self, consumes m FuncMark)
+		match consumes m 'm'
+			retBrand(brand) then self.retBrand = brand
+			errorType(ty) then self.errTy = ty
+			lendsResult then self.result = ResultConv.resultBorrowed
+			lendsPlace then self.lendsPlace = true
+			bound(value) then self.bounds.push(value)
+			methodGeneric(param) then self.generics.push(param)
+			owner(ty, staticMember) then self.ownAs(ty, staticMember: staticMember)
+			receiverConv(conv) then self.selfConv = conv
+			diverges then self.facts.diverges = true
+			selfKeepsTables(on) then self.facts.selfKeepsTables = on
+			selfStoresNoKeys(on) then self.facts.selfStoresNoKeys = on
+			paramFlag(index, flag, on) then (try self.params.get(index) otherwise panic("the parameter {index} of a function is not in its entry")).set(flag, on: on)
+		end 'm'
+	end 'mark'
+
+	// ownAs makes the function a member of the type ty: a static one, or a method with a receiver.
+	function ownAs(mutates self, ty TypeID, staticMember bool)
+		self.ownerTy = ty
+		self.isStatic = staticMember
+		self.hasReceiver = not staticMember
+	end 'ownAs'
+
 	function typeArgAt(at Count) returns borrowed TypeID
 		return try typeArgs.get(at) otherwise panic("FuncEntry.typeArgs: an index past the end")
 	end 'typeArgAt'
@@ -1357,11 +1382,16 @@ function allocTypeIn(mutates tt TypeSlot, module diag.ModuleID, consumes e TypeE
 	requireHeld(tt.slot, slot: moduleSlot(module))
 	let open = openList(tt, segment: segment, kind: nominalTypes)
 	let id = try openHandle(tt, open: open) as TypeID otherwise panic("a type handle past its bits")
+	pushEntry(tt, open: open, e: e, id: id)
+	return id
+end 'allocTypeIn'
+
+// pushEntry puts e, as the type id, at the end of the open list open.
+function pushEntry(mutates tt TypeSlot, open Count, consumes e TypeEntry, id TypeID)
 	var copyE = e
 	copyE.id = id
 	tt.listAt(open).push(copyE)
-	return id
-end 'allocTypeIn'
+end 'pushEntry'
 
 // allocShape makes the structural type of word in the shapes of the slot tt, which no slot it reads holds.
 function allocShape(mutates tt TypeSlot, consumes e TypeEntry, word Count) returns TypeID
@@ -1369,9 +1399,7 @@ function allocShape(mutates tt TypeSlot, consumes e TypeEntry, word Count) retur
 	let open = openList(tt, segment: segment, kind: shapeTypes)
 	let place = openHandle(tt, open: open)
 	let id = try word as TypeID otherwise panic("a structural word past the bits of a handle")
-	var copyE = e
-	copyE.id = id
-	tt.listAt(open).push(copyE)
+	pushEntry(tt, open: open, e: e, id: id)
 	tt.shapeIndex.insert(word, place: place)
 	return id
 end 'allocShape'
@@ -1676,30 +1704,35 @@ end 'cloneTypeArgs'
 export function internIntRange(mutates tt TypeSlot, reads TypeTable, consumes aliasName String, consumes minVal I128, consumes maxVal I128, inferred bool) returns TypeID
 	let word = intRangeWord(aliasName, minVal: minVal, maxVal: maxVal, inferred: inferred)
 	let found = intRangeUnder(tt, reads: reads, word: word, aliasName: aliasName, minVal: minVal, maxVal: maxVal, inferred: inferred)
+	return internBounded(tt, reads: reads, found: found, word: word, kind: TypeKind.intRange, aliasName: aliasName, minVal: minVal, maxVal: maxVal, inferred: inferred)
+end 'internIntRange'
+
+// internBounded is the shape of kind, bounded by minVal and maxVal, that found holds under word, or a new one there; its
+// entry is made only where none is found.
+function internBounded(mutates tt TypeSlot, reads TypeTable, consumes found ShapeHit, word Count, kind TypeKind, consumes aliasName String, consumes minVal I128, consumes maxVal I128, inferred bool) returns TypeID
 	match takeShape(tt, reads: reads, hit: found) 'hit'
 		some(id) then return id
 		none then break
 	end 'hit'
-	var e = TypeEntry.make(TypeKind.intRange, name: aliasName)
+	var e = TypeEntry.make(kind, name: boundedName(kind, aliasName: aliasName, minVal: minVal))
 	e.inferred = inferred
 	e.minVal = minVal
 	e.maxVal = maxVal
-	let id = allocShape(tt, e: e, word: word)
-	return id
-end 'internIntRange'
+	return allocShape(tt, e: e, word: word)
+end 'internBounded'
+
+// boundedName is the name of a bounded shape's entry: its alias's, or the one of the constant it is.
+function boundedName(kind TypeKind, consumes aliasName String, minVal I128) returns String
+	if kind == TypeKind.intRange or kind == TypeKind.floatRange then return aliasName
+	if kind == TypeKind.constInt then return "const({minVal.toString()})"
+	if kind == TypeKind.constFloat then return "float"
+	panic("a type of kind {kind.name} is no bounded shape")
+end 'boundedName'
 
 export function internConstInt(mutates tt TypeSlot, reads TypeTable, consumes val I128) returns TypeID
 	let word = constIntWord(val)
 	let found = constIntUnder(tt, reads: reads, word: word, val: val)
-	match takeShape(tt, reads: reads, hit: found) 'hit'
-		some(id) then return id
-		none then break
-	end 'hit'
-	var e = TypeEntry.make(TypeKind.constInt, name: "const({val.toString()})")
-	e.minVal = val.clone()
-	e.maxVal = val
-	let id = allocShape(tt, e: e, word: word)
-	return id
+	return internBounded(tt, reads: reads, found: found, word: word, kind: TypeKind.constInt, aliasName: "", minVal: val.clone(), maxVal: val, inferred: false)
 end 'internConstInt'
 
 // internFloatRange is the float type of a range, whose bounds are the bits of the doubles that end it. One that runs from
@@ -1707,30 +1740,14 @@ end 'internConstInt'
 export function internFloatRange(mutates tt TypeSlot, reads TypeTable, consumes aliasName String, lo Count, hi Count) returns TypeID
 	let word = floatRangeWord(aliasName, lo: lo, hi: hi)
 	let found = floatRangeUnder(tt, reads: reads, word: word, aliasName: aliasName, lo: lo, hi: hi)
-	match takeShape(tt, reads: reads, hit: found) 'hit'
-		some(id) then return id
-		none then break
-	end 'hit'
-	var e = TypeEntry.make(TypeKind.floatRange, name: aliasName)
-	e.minVal = I128.fromCount(lo)
-	e.maxVal = I128.fromCount(hi)
-	let id = allocShape(tt, e: e, word: word)
-	return id
+	return internBounded(tt, reads: reads, found: found, word: word, kind: TypeKind.floatRange, aliasName: aliasName, minVal: I128.fromCount(lo), maxVal: I128.fromCount(hi), inferred: false)
 end 'internFloatRange'
 
 // internConstFloat is the type of a float constant, whose value is the bits of its double.
 export function internConstFloat(mutates tt TypeSlot, reads TypeTable, bits Count) returns TypeID
 	let word = constFloatWord(bits)
 	let found = constFloatUnder(tt, reads: reads, word: word, bits: bits)
-	match takeShape(tt, reads: reads, hit: found) 'hit'
-		some(id) then return id
-		none then break
-	end 'hit'
-	var e = TypeEntry.make(TypeKind.constFloat, name: "float")
-	e.minVal = I128.fromCount(bits)
-	e.maxVal = I128.fromCount(bits)
-	let id = allocShape(tt, e: e, word: word)
-	return id
+	return internBounded(tt, reads: reads, found: found, word: word, kind: TypeKind.constFloat, aliasName: "", minVal: I128.fromCount(bits), maxVal: I128.fromCount(bits), inferred: false)
 end 'internConstFloat'
 
 export function isFloatType(tt TypeSlot, reads TypeTable, t TypeID) returns bool
@@ -2364,10 +2381,10 @@ export function isSharedType(tt TypeSlot, reads TypeTable, t TypeID) returns boo
 	return k == TypeKind.builtinFrozen or k == TypeKind.builtinService
 end 'isSharedType'
 
-// isFunctionType is whether the type is a function type, whose values are closures that may hold borrows.
-export function isFunctionType(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	return t != noType and typeKind(tt, reads: reads, t: t) == TypeKind.funcTy
-end 'isFunctionType'
+// hasTypeKind is whether t is a type, not noType, of kind.
+export function hasTypeKind(tt TypeSlot, reads TypeTable, t TypeID, kind TypeKind) returns bool
+	return t != noType and typeKind(tt, reads: reads, t: t) == kind
+end 'hasTypeKind'
 
 // castRebrands is whether a cast of a value of src to target changes only the type of its value: a cast to anything but a
 // number or a tuple that converts its elements converts nothing, so its value is the operand's.
@@ -2427,7 +2444,7 @@ end 'recoveredLocal'
 // place that would take it takes another value that shares the closure. A value of a type that mutates its captures has
 // state of its own in its closure, so it has one owner and moves as a record does.
 export function sharesOnCopy(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	return isFunctionType(tt, reads: reads, t: t) and not funcMutatesCaptures(tt, reads: reads, t: t)
+	return hasTypeKind(tt, reads: reads, t: t, kind: TypeKind.funcTy) and not funcMutatesCaptures(tt, reads: reads, t: t)
 end 'sharesOnCopy'
 
 // changesInPlace is whether a value of the type can be changed where it is held, so that a program can tell a copy of it
@@ -2514,7 +2531,7 @@ end 'payloadsChangeInPlace'
 
 // isMutatingFunction is whether the type is a function type whose values mutate their captures.
 export function isMutatingFunction(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	return isFunctionType(tt, reads: reads, t: t) and funcMutatesCaptures(tt, reads: reads, t: t)
+	return hasTypeKind(tt, reads: reads, t: t, kind: TypeKind.funcTy) and funcMutatesCaptures(tt, reads: reads, t: t)
 end 'isMutatingFunction'
 
 // isStringType is whether a value of the type is laid out as a String: two words wherever it is held, the address of its
@@ -2668,7 +2685,7 @@ export function typeName(tt TypeSlot, reads TypeTable, t TypeID) returns String
 	if typeEntry(tt, reads: reads, t: t).typeArgs.count() > 0 'inst'
 		var argNames = StringList.create(0)
 		var spelled = typeEntry(tt, reads: reads, t: t).typeArgs.count()
-		if isPromiseType(tt, reads: reads, t: t) and promiseError(tt, reads: reads, t: t) == noType then spelled = 1
+		if hasTypeKind(tt, reads: reads, t: t, kind: TypeKind.builtinPromise) and promiseError(tt, reads: reads, t: t) == noType then spelled = 1
 		if isTableType(tt, reads: reads, t: t) 'table'
 			argNames.push(typeName(tt, reads: reads, t: tableKeyType(tt, reads: reads, t: t)))
 			argNames.push(typeName(tt, reads: reads, t: typeArgAt(tt, reads: reads, t: t, index: 0)))
@@ -2810,33 +2827,48 @@ export function funcList(ft FuncSlot, f FuncID) returns Count
 	return try list - ft.sealed.count() otherwise panic("a function of list {list} of slot {ft.slot} is written after its segment was sealed")
 end 'funcList'
 
-// markDiverges records that the function f, of a list of the slot ft that the task writes, never comes back
-// (check.inferDiverging). The entry is changed where it lies, through the lend of the slot's list and of the list's
-// element, which have the access the task has to the slot.
-export function markDiverges(mutates ft FuncSlot, f FuncID)
-	let l = funcList(ft, f: f)
-	let i = funcIndex(ft, f: f)
-	(try (try ft.lists.get(l) otherwise panic("the list {l} of a function's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a function is not in its list")).facts.diverges = true
-end 'markDiverges'
+// FuncMark is one fact that a task writes on the entry of a function of a slot it holds (markFunc): a built-in's row, or what
+// the check infers (check.inferDiverging, check.inferKeptTables, check.inferKeyStores).
+export union FuncMark
+	retBrand(brand Brand)
+	errorType(ty TypeID)
+	lendsResult
+	lendsPlace
+	bound(value ParamBound)
+	methodGeneric(param TypeID)
+	owner(ty TypeID, staticMember bool)
+	receiverConv(conv Convention)
+	diverges
+	selfKeepsTables(on bool)
+	selfStoresNoKeys(on bool)
+	paramFlag(index Count, flag ParamFlag, on bool)
+end 'FuncMark'
 
-// markSubject records whether the function f, of a list of the slot ft that the task writes, has the flag of a parameter
-// taken to change at index, or of its receiver where index is selfIndex (check.inferKeptTables, check.inferKeyStores), where
-// markDiverges writes. A receiver keeps the flags it has in fields of its own.
-export function markSubject(mutates ft FuncSlot, f FuncID, index Count, flag ParamFlag, on bool)
+// markFunc writes m on the entry of the function f, of a list of the slot ft that the task writes. The entry is changed
+// where it lies, through the lend of the slot's list and of the list's element, which have the access the task has to the
+// slot.
+export function markFunc(mutates ft FuncSlot, f FuncID, consumes m FuncMark)
 	let l = funcList(ft, f: f)
 	let i = funcIndex(ft, f: f)
-	if index == selfIndex 'receiver'
-		if flag == ParamFlag.keepsTables 'keeps'
-			(try (try ft.lists.get(l) otherwise panic("the list {l} of a function's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a function is not in its list")).facts.selfKeepsTables = on
-			return
-		end 'keeps'
-		if flag == ParamFlag.storesNoKeys 'stores'
-			(try (try ft.lists.get(l) otherwise panic("the list {l} of a function's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a function is not in its list")).facts.selfStoresNoKeys = on
-			return
-		end 'stores'
-		panic("a receiver has no field of the flag {flag.name}")
-	end 'receiver'
-	(try (try (try ft.lists.get(l) otherwise panic("the list {l} of a function's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a function is not in its list")).params.get(index) otherwise panic("the parameter {index} of a function is not in its entry")).set(flag, on: on)
+	(try (try ft.lists.get(l) otherwise panic("the list {l} of a function's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a function is not in its list")).mark(m)
+end 'markFunc'
+
+// markSubject records whether the function f has the flag of a parameter taken to change at index, or of its receiver where
+// index is selfIndex. A receiver keeps the flags it has in fields of its own.
+export function markSubject(mutates ft FuncSlot, f FuncID, index Count, flag ParamFlag, on bool)
+	if index != selfIndex 'param'
+		markFunc(ft, f: f, m: FuncMark.paramFlag(index, flag: flag, on: on))
+		return
+	end 'param'
+	if flag == ParamFlag.keepsTables 'keeps'
+		markFunc(ft, f: f, m: FuncMark.selfKeepsTables(on))
+		return
+	end 'keeps'
+	if flag == ParamFlag.storesNoKeys 'stores'
+		markFunc(ft, f: f, m: FuncMark.selfStoresNoKeys(on))
+		return
+	end 'stores'
+	panic("a receiver has no field of the flag {flag.name}")
 end 'markSubject'
 
 // selfIndex is the index that names a method's receiver among its parameters, past any parameter's.
@@ -3437,16 +3469,6 @@ export function lendsAsView(tt TypeSlot, reads TypeTable, b Builtins, have TypeI
 	return typeArgAt(tt, reads: reads, t: have, index: 0) == typeArgAt(tt, reads: reads, t: want, index: 0)
 end 'lendsAsView'
 
-// isReplyType is whether a type is a `Reply with T`: the reply of a message that `reply.later()` deferred.
-export function isReplyType(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	return t != noType and typeKind(tt, reads: reads, t: t) == TypeKind.builtinReply
-end 'isReplyType'
-
-// isPromiseType is whether a type is a `Promise with ...`: what an async call gives, which an await consumes.
-export function isPromiseType(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	return t != noType and typeKind(tt, reads: reads, t: t) == TypeKind.builtinPromise
-end 'isPromiseType'
-
 // promiseResult is the type of what the function of a promise's coroutine returns, which its await gives.
 export function promiseResult(tt TypeSlot, reads TypeTable, t TypeID) returns TypeID
 	return typeEntry(tt, reads: reads, t: t).typeArgAt(0)
@@ -3463,19 +3485,9 @@ end 'promiseError'
 // serviceHandleMember is the member that names the type of a service's handle after the service's type: `Calc.handle`.
 export let serviceHandleMember = "handle"
 
-// isServiceType is whether a type is the handle of a service, which `spawn` gives and a send goes through.
-export function isServiceType(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	return t != noType and typeKind(tt, reads: reads, t: t) == TypeKind.builtinService
-end 'isServiceType'
-
 // serviceOwnerMember is the member that names the type of a service's owner after the service's type, `Calc.owner`, and the
 // member of an owner that gives a handle of its service, `o.handle` being serviceHandleMember.
 export let serviceOwnerMember = "owner"
-
-// isOwnerType is whether a type is the owner of a service, `T.owner`, which `spawn` gives.
-export function isOwnerType(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	return t != noType and typeKind(tt, reads: reads, t: t) == TypeKind.builtinOwner
-end 'isOwnerType'
 
 // serviceState is the type of the state of the service a handle reaches: the type the service was spawned from.
 export function serviceState(tt TypeSlot, reads TypeTable, t TypeID) returns TypeID
@@ -3492,7 +3504,7 @@ end 'requirementRequiresService'
 // implements: a value of it is an interface value, the box of a table and the handle of the service's own type, whose
 // methods send each requirement as the service's own handle would (docs/SUBSET.md, "Interface handles").
 export function isInterfaceHandle(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	return isServiceType(tt, reads: reads, t: t) and typeKind(tt, reads: reads, t: serviceState(tt, reads: reads, t: t)) == TypeKind.interfaceTy
+	return hasTypeKind(tt, reads: reads, t: t, kind: TypeKind.builtinService) and typeKind(tt, reads: reads, t: serviceState(tt, reads: reads, t: t)) == TypeKind.interfaceTy
 end 'isInterfaceHandle'
 
 // sendStubKey is the key among a module's instances of the send stub of the handler through the interface handle ifaceHandle

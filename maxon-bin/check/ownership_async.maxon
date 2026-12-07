@@ -137,7 +137,7 @@ end 'refuseSetsArgument'
 function lendToRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, arg ast.NodeID, t ast.TypeID, name String, site diag.U32, consumes s OwnState) returns OwnState
 	if not isManagedOwn(p, ms: ms, t: t) then return s
 	let argSite = offsetOfOwn(o, p: p, ms: ms, node: arg)
-	if ast.isPromiseType(ms.types, reads: p.types, t: t) 'promise'
+	if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinPromise) 'promise'
 		fail(o, p: p, site: argSite, code: diag.errPromiseBorrowed, msg: "this argument is a promise, and the parameter '{name}' only reads it, while a promise has one owner that awaits it: pass it to a parameter that takes it ('consumes'), or await it and pass the result")
 		return s
 	end 'promise'
@@ -262,7 +262,7 @@ end 'lentFail'
 // holds, which the door at site consumes whole, and says whether it refused it: each arm's place keeps its own drop, so the
 // merged promise has no single owner to give away, as maxon refuses a promise that reached a door through a join.
 function refusesMergedPromise(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, door String, site diag.U32) returns bool
-	if e == 0 or ms.tree().kindOf(e) != ast.NodeKind.condExpr or not ast.isPromiseType(ms.types, reads: p.types, t: ownType(o, node: e)) then return false
+	if e == 0 or ms.tree().kindOf(e) != ast.NodeKind.condExpr or not ast.hasTypeKind(ms.types, reads: p.types, t: ownType(o, node: e), kind: ast.TypeKind.builtinPromise) then return false
 	let held = pathOf(o, p: p, ms: ms, e: ast.condExprThen(ms.tree(), id: e)).isPlace() or pathOf(o, p: p, ms: ms, e: ast.condExprElse(ms.tree(), id: e)).isPlace()
 	if not held then return false
 	fail(o, p: p, site: site, code: diag.errPromiseBorrowed, msg: "a promise cannot be borrowed through '{door}': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. No frame owns this one: either the slot it was read from has already been consumed by another read of it, or it reached here through a branch or loop join — and a merge has no single slot to empty, because the paths can name different ones. Consume each read once, and do it before the paths join")
@@ -285,7 +285,7 @@ end 'awaitExprOwn'
 
 // isPromiseLocal is whether a local holds a promise.
 function isPromiseLocal(o Ownership, p ast.Project, ms ast.ModuleState, l ast.LocalID) returns bool
-	return ast.isPromiseType(ms.types, reads: p.types, t: o.c.typing.localAt(l as Count).ty)
+	return ast.hasTypeKind(ms.types, reads: p.types, t: o.c.typing.localAt(l as Count).ty, kind: ast.TypeKind.builtinPromise)
 end 'isPromiseLocal'
 
 // promiseDropped is E3213, or E3212 for a tied promise, as maxon's reportDroppedPromise: the promise in the local named
@@ -326,11 +326,11 @@ end 'promiseUsedAgain'
 // arguments (requireCrossing). It is false when it refused one.
 function requireNoPromiseCaptured(mutates o Ownership, p ast.Project, ms ast.ModuleState, ref ast.NodeID, name String) returns bool
 	let site = offsetOfOwn(o, p: p, ms: ms, node: ref)
-	if ast.isOwnerType(ms.types, reads: p.types, t: ownType(o, node: ref)) 'owner'
+	if ast.hasTypeKind(ms.types, reads: p.types, t: ownType(o, node: ref), kind: ast.TypeKind.builtinOwner) 'owner'
 		fail(o, p: p, site: site, code: diag.errPromiseBorrowed, msg: "the closure captures '{name}', the owner of a service, which ends its service once and stays with the scope that holds it: capture a handle of it, 'let h = {name}.{ast.serviceHandleMember}', and send through that")
 		return false
 	end 'owner'
-	if not ast.isPromiseType(ms.types, reads: p.types, t: ownType(o, node: ref)) then return true
+	if not ast.hasTypeKind(ms.types, reads: p.types, t: ownType(o, node: ref), kind: ast.TypeKind.builtinPromise) then return true
 	fail(o, p: p, site: site, code: diag.errPromiseBorrowed, msg: "the closure captures the promise '{name}', and its body may run any number of times, so no run of it may give the promise away: await it in the function that started it, or hand the closure what it needs as a parameter")
 	return false
 end 'requireNoPromiseCaptured'

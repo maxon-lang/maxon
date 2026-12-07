@@ -108,6 +108,14 @@ let asKeywordToType = 3 as diag.U32
 // letKeywordToName is how many bytes the name of a binding lies after its 'let': 'let' and a space.
 let letKeywordToName = 4 as diag.U32
 
+// LeadToken is a token the layout puts a fixed number of bytes before a node, where a diagnostic about the token points: the
+// 'end' before an end label, the 'as' before a cast's type and the '(' before a list's first item.
+export enum LeadToken
+	endKeyword
+	castKeyword
+	listOpen
+end 'LeadToken'
+
 // aliasEqualsWidth is the width of the `=` between a typealias's name and its type.
 let aliasEqualsWidth = 1 as Count
 
@@ -239,26 +247,19 @@ export type Tree
 		return try (try records.get(id as Count) otherwise panic("records: index out of range")).a - 1 otherwise panic("a name expression names nothing")
 	end 'nameExprStart'
 
-	// endKeywordStart is where the 'end' that an end label closes starts: the layout puts one space between it and the label's
-	// apostrophe, which comes before the label's name.
-	export function endKeywordStart(id NodeID) returns diag.U32
-		return try (try records.get(id as Count) otherwise panic("records: index out of range")).start - endKeywordToLabelName otherwise panic("an end label starts before its 'end'")
-	end 'endKeywordStart'
+	export function leadStart(id NodeID, lead LeadToken) returns diag.U32
+		let start = (try records.get(id as Count) otherwise panic("records: index out of range")).start
+		match lead 'lead'
+			endKeyword then return try start - endKeywordToLabelName otherwise panic("an end label starts before its 'end'")
+			castKeyword then return try start - asKeywordToType otherwise panic("a cast's type starts before its 'as'")
+			listOpen then return try start - listOpenToFirst otherwise panic("a list's first item starts before its '('")
+		end 'lead'
+	end 'leadStart'
 
 	// labelStart is where a block's label starts, which is where a diagnostic about a reused label points.
 	export function labelStart(ref diag.U32) returns diag.U32
 		return try ref - labelNameToApostrophe otherwise panic("a label starts before the apostrophe that opens it")
 	end 'labelStart'
-
-	// castKeywordStart is where the 'as' of a cast starts, given the type it names.
-	export function castKeywordStart(typeRef NodeID) returns diag.U32
-		return try (try records.get(typeRef as Count) otherwise panic("records: index out of range")).start - asKeywordToType otherwise panic("a cast's type starts before its 'as'")
-	end 'castKeywordStart'
-
-	// listOpenStart is where the '(' of a parenthesized list starts, given the first item of the list.
-	export function listOpenStart(first NodeID) returns diag.U32
-		return try (try records.get(first as Count) otherwise panic("records: index out of range")).start - listOpenToFirst otherwise panic("a list's first item starts before its '('")
-	end 'listOpenStart'
 
 	// letKeywordStart is where the 'let' of a binding starts, given the binding's declaration.
 	export function letKeywordStart(id NodeID) returns diag.U32
@@ -369,18 +370,21 @@ export type Tree
 	export function becomeName(mutates self, target NodeID, head NodeID)
 		let nameRef = (try records.get(target as Count) otherwise panic("records: index out of range")).b
 		let headStart = (try records.get(head as Count) otherwise panic("records: index out of range")).start
-		var rec = Record.make(NodeKind.nameExpr, start: headStart)
-		rec.a = nameRef
-		try records.set(target as Count, value: rec) otherwise panic("records: index out of range")
+		self.becomeNameAt(target, start: headStart, nameRef: nameRef)
 	end 'becomeName'
 
 	// becomeSelfName makes the 'self' at target a name, which a closure captures as it does any other.
 	export function becomeSelfName(mutates self, target NodeID)
 		let start = (try records.get(target as Count) otherwise panic("records: index out of range")).start
-		var rec = Record.make(NodeKind.nameExpr, start: start)
-		rec.a = try start + 1 otherwise panic("AST name offset overflow")
-		try records.set(target as Count, value: rec) otherwise panic("records: index out of range")
+		self.becomeNameAt(target, start: start, nameRef: try start + 1 otherwise panic("AST name offset overflow"))
 	end 'becomeSelfName'
+
+	// becomeNameAt makes the node at target a name that starts at start and whose text is at nameRef.
+	function becomeNameAt(mutates self, target NodeID, start diag.U32, nameRef diag.U32)
+		var rec = Record.make(NodeKind.nameExpr, start: start)
+		rec.a = nameRef
+		try records.set(target as Count, value: rec) otherwise panic("records: index out of range")
+	end 'becomeNameAt'
 
 	// becomeCapturedReceiver makes the receiver at target, which a bare call in a closure was given, the name a closure
 	// captures the receiver by, keeping its capture refs; a message reads it as the name it starts at, the method's.

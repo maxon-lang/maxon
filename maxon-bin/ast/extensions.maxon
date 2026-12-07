@@ -587,6 +587,11 @@ function bindingsWiden(p Project, mutates ms ModuleState, from diag.ModuleID, bi
 	return true
 end 'bindingsWiden'
 
+// bindingsDiffer is whether t, written over params, is another type with the have arguments than with the want ones.
+function bindingsDiffer(mutates tt TypeSlot, reads TypeTable, t TypeID, params TypeIDList, have TypeIDList, want TypeIDList) returns bool
+	return substituteType(tt, reads: reads, t: t, params: params, args: have) != substituteType(tt, reads: reads, t: t, params: params, args: want)
+end 'bindingsDiffer'
+
 // WidenedResults is what the requirements of an interface instance make of a widening to it: the part of a Widening they
 // give, or the first requirement that names a held associated type otherwise than as its whole result.
 union WidenedResults
@@ -616,16 +621,17 @@ function widenedResults(p Project, mutates ms ModuleState, t TypeID, wantOrig Ty
 		var wantArgs = TypeIDList.create(0)
 		wantArgs.push(t)
 		wantArgs.append(wantReq.bindings.clone())
+		var differs = false
 		for spec in funcEntry(ms.funcs, funcReads: p.funcs, f: sig).params 'params'
-			let ty = spec.ty
-			if substituteType(ms.types, reads: p.types, t: ty, params: params, args: haveArgs) != substituteType(ms.types, reads: p.types, t: ty, params: params, args: wantArgs) 'parameter'
-				return WidenedResults.refused(funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name.clone())
+			if bindingsDiffer(ms.types, reads: p.types, t: spec.ty, params: params, have: haveArgs, want: wantArgs) 'parameter'
+				differs = true
+				break 'params'
 			end 'parameter'
 		end 'params'
 		let thrown = funcEntry(ms.funcs, funcReads: p.funcs, f: sig).errTy
-		if thrown != noType and substituteType(ms.types, reads: p.types, t: thrown, params: params, args: haveArgs) != substituteType(ms.types, reads: p.types, t: thrown, params: params, args: wantArgs) 'thrown'
+		if differs or (thrown != noType and bindingsDiffer(ms.types, reads: p.types, t: thrown, params: params, have: haveArgs, want: wantArgs)) 'refused'
 			return WidenedResults.refused(funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name.clone())
-		end 'thrown'
+		end 'refused'
 		let ret = funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retTy
 		var given = noType
 		var held = noType
@@ -853,12 +859,7 @@ end 'aliasOf'
 // A conditional conformance counts where t's type arguments meet its conditions, as code in the module from sees them.
 function conformsOf(p Project, mutates ms ModuleState, from diag.ModuleID, module diag.ModuleID, t TypeID, owner TypeID, iface TypeID, outside bool) returns bool
 	var written = ExtConformList.create(0)
-	if module == ms.module 'own'
-		appendConformsInModule(p, ms: ms, module: module, tables: ms.tables, owner: owner, outside: outside, out: written)
-	end 'own' else 'other'
-		p.moduleAt(modIndex(module)).tables.requireHeld()
-		appendConformsInModule(p, ms: ms, module: module, tables: p.moduleAt(modIndex(module)).tables, owner: owner, outside: outside, out: written)
-	end 'other'
+	appendConformsOf(p, ms: ms, module: module, owner: owner, outside: outside, out: written)
 	for entry in written 'each'
 		let have = conformanceAt(p, ms: ms, written: entry.iface, t: t)
 		if extendsInterface(ms.types, reads: p.types, have: have, want: iface) and conditionsMet(p, ms: ms, from: from, conditions: entry.conditions, t: t) 'hit'

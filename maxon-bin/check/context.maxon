@@ -917,7 +917,7 @@ export function coerce(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	if takesOwnerAsHandle(p, ms: ms, src: src, target: target) 'owner'
 		return ownerIntoHandle(c, p: p, ms: ms, node: node, at: at, src: src, target: target, wrong: wrong, errs: errs)
 	end 'owner'
-	if ast.isInterfaceHandle(ms.types, reads: p.types, t: target) and ast.isServiceType(ms.types, reads: p.types, t: src) and not ast.isInterfaceHandle(ms.types, reads: p.types, t: src) 'handle'
+	if ast.isInterfaceHandle(ms.types, reads: p.types, t: target) and ast.hasTypeKind(ms.types, reads: p.types, t: src, kind: ast.TypeKind.builtinService) and not ast.isInterfaceHandle(ms.types, reads: p.types, t: src) 'handle'
 		return boxHandleInto(c, p: p, ms: ms, node: node, at: at, src: src, target: target, wrong: wrong, errs: errs)
 	end 'handle'
 	if dk == ast.TypeKind.floatRange and (ast.isFloatType(ms.types, reads: p.types, t: src) or ast.isIntType(ms.types, reads: p.types, t: src)) 'float'
@@ -956,7 +956,7 @@ export function coerce(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: words, errs: errs)
 		return false
 	end 'function'
-	if ast.isPromiseType(ms.types, reads: p.types, t: src) and ast.isPromiseType(ms.types, reads: p.types, t: target) 'promise'
+	if ast.hasTypeKind(ms.types, reads: p.types, t: src, kind: ast.TypeKind.builtinPromise) and ast.hasTypeKind(ms.types, reads: p.types, t: target, kind: ast.TypeKind.builtinPromise) 'promise'
 		checkFail(c.modID, off: at, code: diag.errPromiseStorageMismatch, msg: diag.promiseStorageMismatch(promiseClaim(p, ms: ms, t: src), slot: tName, claim: promiseClaim(p, ms: ms, t: target)), errs: errs)
 		return false
 	end 'promise'
@@ -1401,7 +1401,7 @@ end 'lacksCap'
 // partLacks is lacksCap of a part of a value: a promise that a record, a union, a tuple or a collection holds is Droppable,
 // since the drop of its holder cancels it, as maxon's does; a promise of its own, in a local, is must-use (E3213).
 function partLacks(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, wantCopy bool, t ast.TypeID) returns LackInfo
-	if not wantCopy and ast.isPromiseType(ms.types, reads: p.types, t: t) then return LackInfo.ok()
+	if not wantCopy and ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinPromise) then return LackInfo.ok()
 	return lacksCap(c, p: p, ms: ms, wantCopy: wantCopy, t: t)
 end 'partLacks'
 
@@ -1735,7 +1735,7 @@ end 'verifyInterfaceTarget'
 // refuseSurplusList refuses a parenthesized list that binds more types than the interface declares, at its parenthesis.
 function refuseSurplusList(c Checker, p ast.Project, ms ast.ModuleState, argsRef diag.U32, tName String, declared Count, mutates errs diag.ErrorList)
 	let first = ms.tree().listAt(argsRef, index: 0) as ast.NodeID
-	checkFail(c.modID, off: ms.tree().listOpenStart(first), code: diag.errConformanceWithArgSurplus, msg: diag.conformanceWithArgSurplus(tName, declared: "{declared}", given: "{ms.tree().listLen(argsRef)}"), errs: errs)
+	checkFail(c.modID, off: ms.tree().leadStart(first, lead: ast.LeadToken.listOpen), code: diag.errConformanceWithArgSurplus, msg: diag.conformanceWithArgSurplus(tName, declared: "{declared}", given: "{ms.tree().listLen(argsRef)}"), errs: errs)
 end 'refuseSurplusList'
 
 // resolveBindingArg resolves a type that a conformance or a bound binds an associated type to. A bare 'int' or 'float' is the
