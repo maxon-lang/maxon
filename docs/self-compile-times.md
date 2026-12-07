@@ -679,6 +679,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-07 | 96033502 | The gate compiles examples/ and bench/, whose programs are today's language | 228500 | 3003 | 3011 | 2946 | 10461877 | 981.0 | 1020.3 | desky x64-windows |  | 1967 |
 | 2026-12-07 | d60ffd4e | A step a range proof covers is written + 1, and one successor and checked read serve ir, check and interp | 228398 | 2876 | 2936 | 2880 | 10448629 | 983.4 | 1021.6 | desky x64-windows |  | 2010 |
 | 2026-12-07 | 4c09737e | The ast module keeps one copy of each built-in registration, interning, predicate and extent rule | 228258 | 3194 | 3002 | 2996 | 10449589 | 984.2 | 1026.2 | desky x64-windows |  | 2014 |
+| 2026-12-07 | 327aea01 | The library sort and the compiler's proved reads carry range proofs in place of bounds checks | 228259 | 2999 | 2951 | 2875 | 10402869 | 986.8 | 1024.8 | desky x64-windows |  | 1999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
