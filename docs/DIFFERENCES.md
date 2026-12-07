@@ -481,7 +481,8 @@
   what it is given `consumes` (see "Coroutines: async and await" in SUBSET.md): a temporary passes as maxon's does, and a local is moved
   where maxon counts it. The spec tests that write such a variable while the call is pending are skipped with that reason. A tied
   promise is any whose call lent a place, not only mutable data, and it may not be assigned to a variable declared before
-  it. An async call takes at most eight arguments, and none that is not `Droppable` at a `consumes` parameter (`E2015`),
+  it. An async call passes at most eight argument words (a String takes two, see "Coroutines: async and await" in
+  SUBSET.md), and nothing that is not `Droppable` at a `consumes` parameter (`E2015`),
   where maxon refuses only a float result. `p.cancel()` waits for a coroutine that has started, as maxon's does for a tied
   promise, where maxon's returns at once for any other and lets the coroutine run on behind it: what the coroutine prints
   after its cancel comes before what the caller prints after it. So does the drop of a promise in a container, which

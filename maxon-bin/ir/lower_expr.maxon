@@ -1153,7 +1153,7 @@ function record(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t 
 	var bytes = 0 as Count
 	if tagged 'union'
 		caseIndex = try tag as Count otherwise panic("ir: a case index is out of range")
-		if unionForm(ms.types, reads: p.types, t: applied) != UnionForm.unionBoxed 'word'
+		if ast.unionForm(ms.types, reads: p.types, t: applied) != ast.UnionForm.unionBoxed 'word'
 			return unionWord(l, p: p, ms: ms, t: applied, caseIndex: caseIndex, values: values)
 		end 'word'
 		bytes = caseBoxBytes(ms.types, reads: p.types, owner: applied, caseIndex: caseIndex)
@@ -1169,7 +1169,7 @@ function record(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t 
 	end 'fields'
 	let box = newReg(l, kind: IrKind.kindManaged)
 	var drop = 0 as Count
-	if not tagged and hasNativeDrop(ms.types, reads: p.types, t: applied) then drop = nativeDropCode(recordNativeDrop(ms.types, reads: p.types, t: applied))
+	if not tagged and ast.hasNativeDrop(ms.types, reads: p.types, t: applied) then drop = nativeDropCode(recordNativeDrop(ms.types, reads: p.types, t: applied))
 	emit(l, i: newAlloc(box, bytes: bytes, drop: drop))
 	if tagged 'tagStore'
 		let tagReg = konst(l, value: tag as Word)
@@ -1269,10 +1269,10 @@ function copyValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	return d
 end 'copyValue'
 
-// unionWord is a value of the union t that is held as a word (UnionForm): the case's index, or the payload of the case
+// unionWord is a value of the union t that is held as a word (ast.UnionForm): the case's index, or the payload of the case
 // that carries one, or the niche for the case that does not.
 function unionWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList) returns Reg
-	return match unionForm(ms.types, reads: p.types, t: t) 'form'
+	return match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
 		unionCases gives konst(l, value: try caseIndex as Word otherwise panic("ir: a case index is out of range"))
 		unionNiche gives nicheCaseWord(l, p: p, ms: ms, t: t, caseIndex: caseIndex, values: values)
 		unionNull gives nullCaseWord(l, p: p, ms: ms, t: t, caseIndex: caseIndex, values: values)
@@ -1303,33 +1303,15 @@ end 'nicheCaseWord'
 // niche.
 function tagReg(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
 	let applied = applyType(l, p: p, ms: ms, t: t)
-	let form = unionForm(ms.types, reads: p.types, t: applied)
-	if form == UnionForm.unionCases then return v
-	if form == UnionForm.unionNiche 'niche'
-		let niche = konst(l, value: unionNicheWord(ms.types, reads: p.types, t: applied))
-		if emptyCase(ms.types, reads: p.types, t: applied) == 1 'emptySecond'
-			return compare(l, op: CmpOp.cmpEq, a: v, b: niche, unsigned: false)
-		end 'emptySecond'
-		return compare(l, op: CmpOp.cmpNe, a: v, b: niche, unsigned: false)
-	end 'niche'
-	if form == UnionForm.unionNull 'null'
-		let zero = konst(l, value: 0 as Word)
-		if emptyCase(ms.types, reads: p.types, t: applied) == 0 'emptyFirst'
-			return compare(l, op: CmpOp.cmpNe, a: v, b: zero, unsigned: false)
-		end 'emptyFirst'
-		return compare(l, op: CmpOp.cmpEq, a: v, b: zero, unsigned: false)
-	end 'null'
-	let d = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newLoadField(d, obj: v, offset: tagOffset))
-	return d
+	return unionTag(l, p: p, ms: ms, t: applied, v: v)
 end 'tagReg'
 
 // unionPayload is the payload at index of the case caseIndex of v, a value of the union t, read as a register of kind:
 // lent from its box, or the word itself where the union is held in the niche form.
 function unionPayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, v Reg, caseIndex Count, index Count, kind IrKind) returns Reg
 	let applied = applyType(l, p: p, ms: ms, t: t)
-	let form = unionForm(ms.types, reads: p.types, t: applied)
-	if form == UnionForm.unionNiche or form == UnionForm.unionNull then return v
+	let form = ast.unionForm(ms.types, reads: p.types, t: applied)
+	if form == ast.UnionForm.unionNiche or form == ast.UnionForm.unionNull then return v
 	let d = newReg(l, kind: kind)
 	emit(l, i: newLoadField(d, obj: v, offset: payloadOffset(ms.types, reads: p.types, owner: applied, caseIndex: caseIndex, index: index)))
 	return d

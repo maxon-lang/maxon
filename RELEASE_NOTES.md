@@ -40,6 +40,14 @@ release's version as its heading when the release is cut.
   event as the stream's end now receives the pieces through `heard`, and the end of the stream through `closed`.
   Fix: a sink that must refuse a long line adds up the bytes of the pieces `heard` brings and refuses there; delete the
   handling of this `broke` reason.
+- An async call is held to the eight argument words a coroutine holds, counted as words, where it was held to eight
+  arguments: a String passed by value takes two words, and the count a FixedArray static takes and the area of a result
+  held in place one each. A generic body is checked once, so in it a value of a type parameter passed by value counts as
+  two words, and a result of a type parameter, or of a record over one, as held in place: an async call there that every
+  instance passed in eight words or fewer is `E2015` when its count by those rules is more. A call of concrete types past
+  eight words made the compiler panic, and is `E2015` too.
+  Fix: pass the coroutine a record that holds the rest of the arguments, or take the generic value by `mutates`, which
+  passes its address in one word.
 
 ## 0.6.0 — 2026-12-05
 

@@ -165,7 +165,7 @@ end 'fieldHoldsManaged'
 // native drop, or a union that has no managed payload in any case.
 function onlyFrees(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) returns bool
 	let kind = ast.typeKind(ms.types, reads: p.types, t: ty)
-	if kind == ast.TypeKind.record and ir.hasNativeDrop(ms.types, reads: p.types, t: ty) then return false
+	if kind == ast.TypeKind.record and ast.hasNativeDrop(ms.types, reads: p.types, t: ty) then return false
 	if kind == ast.TypeKind.record 'record'
 		for i in 0 upto ir.fieldsOf(ms.types, reads: p.types, owner: ty) 'fields'
 			if fieldHoldsManaged(p, ms: ms, ty: ty, index: i) then return false
@@ -365,7 +365,7 @@ function routineShapeOf(p ast.Project, ms ast.ModuleState, kind RoutineKind, ty 
 	let typeKind = ast.typeKind(ms.types, reads: p.types, t: ty)
 	if typeKind == ast.TypeKind.primString or typeKind == ast.TypeKind.primCharacter then return RoutineShape.stringValue
 	if typeKind == ast.TypeKind.primCString then return RoutineShape.cstring
-	if typeKind == ast.TypeKind.record and ir.hasNativeDrop(ms.types, reads: p.types, t: ty) then return RoutineShape.nativeRecord
+	if typeKind == ast.TypeKind.record and ast.hasNativeDrop(ms.types, reads: p.types, t: ty) then return RoutineShape.nativeRecord
 	if typeKind == ast.TypeKind.record then return RoutineShape.record
 	if typeKind == ast.TypeKind.unionTy and ir.heldAsNull(ms.types, reads: p.types, t: ty) then return RoutineShape.nullUnion
 	if typeKind == ast.TypeKind.unionTy then return RoutineShape.boxedUnion
@@ -577,7 +577,7 @@ function dropRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates
 	endDrop(u, a: a, done: done)
 end 'dropRecord'
 
-// dropNativeRecord is the drop of a record of a type the library declares with a native drop (ir.hasNativeDrop), maxon's
+// dropNativeRecord is the drop of a record of a type the library declares with a native drop (ast.hasNativeDrop), maxon's
 // last-owner drop of a __ManagedPages or a __ManagedHandle: the runtime's entry releases what the box still holds (it reads
 // the record's words, and finds nothing where a release left the first 0), and then the box is given back. Its fields are
 // words, which hold nothing else to drop.
@@ -1451,7 +1451,8 @@ end 'dropHoldsAndRecord'
 // it, and the link keeps one, as it does an instance.
 export function emitAsyncThunk(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, symbol String, callee ast.FuncID, calleeSymbol String)
 	let a = p.target.arch
-	let fails = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).errTy != ast.noType
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee)
+	let fails = entry.errTy != ast.noType
 	let sig = ir.funcSignature(p, ms: ms, fid: callee)
 	var floats as Array with bool
 	floats = Array.create(0)
@@ -1459,10 +1460,11 @@ export function emitAsyncThunk(mutates u CodeUnit, p ast.Project, mutates ms ast
 		pushPlaceWords(floats, args: sig.args, strings: sig.strings, place: i)
 	end 'floats'
 	// The area of a result held in place, which the async call gives as 0, so the function returns a box of it.
-	if ir.resultWords(ms.types, reads: p.types, b: p.builtins, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee)) > 0 'inPlace'
-		floats.push(false)
-	end 'inPlace'
+	if ast.resultInPlace(ms.types, reads: p.types, result: entry.result, t: entry.retTy) then floats.push(false)
 	let words = floats.count()
+	if words != ast.coroutineWords(ms.types, reads: p.types, leading: ast.leadingParams(entry), params: entry.params, result: entry.result, retTy: entry.retTy) 'counted'
+		panic("backend: the thunk of {calleeSymbol} passes other words than the checker counts")
+	end 'counted'
 	var places = project.CountList.create(0)
 	let stacked = placeArgs(a, floats: floats, places: places)
 	u.beginSection()

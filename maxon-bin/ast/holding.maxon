@@ -1,0 +1,216 @@
+// How a value of a type is held (its ValueForm, a union's UnionForm, whether a record is held in place) and how many words a
+// call passes for it. The layout table (ir's layouts) builds every way a holder keeps a value on these answers, and the
+// checker counts what an async call passes with them, so the two never disagree about a call's words.
+
+// ValueForm is how a value is held.
+export enum ValueForm
+	formScalar
+	formManaged
+	formString
+end 'ValueForm'
+
+// Niche is the spare bit pattern of a value's form that no value of the type has, which a layout may give a meaning of its
+// own: the 0 of a managed word, a ranged integer's word below its least value, an enum's word past its last case, a bool's
+// word past true.
+export enum Niche
+	nicheNone
+	nicheNull
+	nicheBelow
+	nicheEnum
+	nicheBool
+end 'Niche'
+
+// UnionForm is how a value of a union is held: the address of a box of its case index and its payload; its case index
+// alone, where no case carries a payload; where one case carries one integer, enum or bool that has a niche and the only
+// other case carries nothing, that payload, with the niche standing for the other case; or, where that one payload is a
+// record or an array, the payload's address, with 0 standing for the other case. The two word forms hold nothing to drop,
+// and the null form drops and copies as its payload, so Option.none and an Option of a number or of a box allocate nothing.
+export enum UnionForm
+	unionBoxed
+	unionCases
+	unionNiche
+	unionNull
+end 'UnionForm'
+
+// stringWords is how many words a String takes where it is held.
+let stringWords = stringValueBytes / wordBytes
+
+// isServiceWord is whether the type is a service's handle or owner, a word that holds nothing (runtime/servicetable.maxon):
+// copied as it is and dropped by nothing, though the checker keeps an owner linear. An interface handle is an interface
+// value, the box of a table and such a word.
+function isServiceWord(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	let kind = typeKind(tt, reads: reads, t: t)
+	return kind == TypeKind.builtinOwner or (kind == TypeKind.builtinService and not isInterfaceHandle(tt, reads: reads, t: t))
+end 'isServiceWord'
+
+// valueForm is how a value of the type is held.
+export function valueForm(tt TypeSlot, reads TypeTable, t TypeID) returns ValueForm
+	if isStringType(tt, reads: reads, t: t) then return ValueForm.formString
+	if typeKind(tt, reads: reads, t: t) == TypeKind.unionTy and heldAsScalar(unionForm(tt, reads: reads, t: t)) 'word'
+		return ValueForm.formScalar
+	end 'word'
+	if isServiceWord(tt, reads: reads, t: t) then return ValueForm.formScalar
+	if isManagedType(tt, reads: reads, t: t) then return ValueForm.formManaged
+	return ValueForm.formScalar
+end 'valueForm'
+
+// heldAsScalar is whether a union of the form is held as a word of nothing to drop.
+export function heldAsScalar(form UnionForm) returns bool
+	return match form 'form'
+		unionBoxed gives false
+		unionCases gives true
+		unionNiche gives true
+		unionNull gives false
+	end 'form'
+end 'heldAsScalar'
+
+// heldInPlace is whether a value of the type t is held in place where a function holds it: a record with no destructor
+// whose every field is a word of nothing to drop or a record held in place, whose words its own words hold. Its value in a
+// register is the address of its words, which drops nothing: a frame area of the function that made it, the caller's place
+// for a parameter, an element's room in an array's buffer, or the words of a part. A local holds it in a frame area of its
+// own, a result is written to an area the caller passes, a record holds its words among its own, and any other holder (a
+// payload, a capture, the contents of an interface value, a frozen value or a service) holds it as a managed word, the
+// address of a box of its words, which the holder owns. Only the layout table's holding and resultInPlace ask it: every
+// other question of the way a value is held matches on what holding answers.
+export function heldInPlace(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return inPlaceWithin(tt, reads: reads, t: t, depth: deepestInline)
+end 'heldInPlace'
+
+// deepestInline is how many records held in place nest inside one another at most: a record nested deeper is a box. The
+// checker refuses a record that holds itself (E4014), whose nesting would never end; the bound keeps the walk finite
+// whatever type it is asked about, the field that would close such a circle being a box.
+let deepestInline = 16 as Count
+
+// inPlaceWithin is heldInPlace with at most depth more records nested inside t.
+function inPlaceWithin(tt TypeSlot, reads TypeTable, t TypeID, depth Count) returns bool
+	let kind = typeKind(tt, reads: reads, t: t)
+	if kind == TypeKind.builtinView then return true
+	if kind != TypeKind.record then return false
+	// A tuple of words of nothing to drop is held in place, so a function's tuple result is written to its caller's area
+	// rather than a box of its own. A tuple keeps every other element in its form, so one with a String, a box or a record
+	// among them is a box: no record nests in it (depth 0).
+	if isTupleType(tt, reads: reads, t: t) then return fieldsWithin(tt, reads: reads, t: t, depth: 0)
+	let origin = originOf(tt, reads: reads, t: t)
+	if typeEntry(tt, reads: reads, t: origin).dropFunc != noFunc or hasNativeDrop(tt, reads: reads, t: t) then return false
+	return fieldsWithin(tt, reads: reads, t: t, depth: depth)
+end 'inPlaceWithin'
+
+// fieldsWithin is whether every field of the record t is a word of nothing to drop or a record held in place with at most
+// depth more records nested inside t.
+function fieldsWithin(tt TypeSlot, reads TypeTable, t TypeID, depth Count) returns bool
+	let origin = originOf(tt, reads: reads, t: t)
+	for fieldItem in typeEntry(tt, reads: reads, t: origin).fields 'fields'
+		let field = boundType(tt, reads: reads, owner: t, declared: fieldItem.ty)
+		if valueForm(tt, reads: reads, t: field) == ValueForm.formScalar then continue 'fields'
+		if depth == 0 or not inPlaceWithin(tt, reads: reads, t: field, depth: depth - 1) then return false
+	end 'fields'
+	return true
+end 'fieldsWithin'
+
+// hasNativeDrop is whether t is a record of a type that the library declares with a native drop (libraryNativeDrop): its
+// drop routine releases what it holds by a runtime entry before it frees the box, so it is a box wherever it is held, never
+// words in place, and its drop is more than its fields'.
+export function hasNativeDrop(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	if typeKind(tt, reads: reads, t: t) != TypeKind.record then return false
+	let origin = originOf(tt, reads: reads, t: t)
+	return typeEntry(tt, reads: reads, t: origin).hasDecl and libraryNativeDrop(typeEntry(tt, reads: reads, t: origin).name.clone())
+end 'hasNativeDrop'
+
+// scalarNiche is the niche of a scalar of the type: an integer's whose least value is no further from 0 than an immediate
+// reaches, so that a test of the niche is one compare with an immediate, an enum's and a bool's.
+export function scalarNiche(tt TypeSlot, reads TypeTable, t TypeID) returns Niche
+	let kind = typeKind(tt, reads: reads, t: t)
+	if kind == TypeKind.primBool then return Niche.nicheBool
+	if kind == TypeKind.enumTy then return Niche.nicheEnum
+	if kind == TypeKind.intRange and hasWordBelow(typeEntry(tt, reads: reads, t: t)) then return Niche.nicheBelow
+	return Niche.nicheNone
+end 'scalarNiche'
+
+// leastImmediate and greatestImmediate bound the niche of an integer: the words an immediate of a compare reaches.
+let leastImmediate = -2147483648 as FullRangeInt
+
+let greatestImmediate = 2147483647 as FullRangeInt
+
+// hasWordBelow is whether a ranged integer is held as a signed word whose least value has a word below it that an
+// immediate reaches.
+function hasWordBelow(entry TypeEntry) returns bool
+	return entry.maxVal.le(I128.i64Max()) and entry.minVal.gt(I128.fromInt(leastImmediate)) and entry.minVal.le(I128.fromInt(greatestImmediate))
+end 'hasWordBelow'
+
+// unionForm is how a value of the union t is held. A case that carries more than one value, or one value in a union of
+// more cases than two, makes it a box at once, so most unions are decided by their first cases.
+// A message union is always a box, laid out as the words a message's behaviour holds after its case, so that a policy is
+// lent the queued message where it lies (docs/SUBSET.md, "Overload policies").
+export function unionForm(tt TypeSlot, reads TypeTable, t TypeID) returns UnionForm
+	let origin = originOf(tt, reads: reads, t: t)
+	if isMessageUnion(typeEntry(tt, reads: reads, t: origin).name) then return UnionForm.unionBoxed
+	let cases = typeEntry(tt, reads: reads, t: origin).cases.count()
+	var carrier = cases
+	for c in 0 upto cases 'cases'
+		let payloads = typeEntry(tt, reads: reads, t: origin).caseAt(c).payload.count()
+		if payloads > 1 or (payloads == 1 and cases != 2) then return UnionForm.unionBoxed
+		if payloads == 1 'one'
+			if carrier != cases then return UnionForm.unionBoxed
+			carrier = c
+		end 'one'
+	end 'cases'
+	if carrier == cases then return UnionForm.unionCases
+	let declared = typeEntry(tt, reads: reads, t: origin).caseAt(carrier).payloadAt(0).ty
+	let payload = boundType(tt, reads: reads, owner: t, declared: declared)
+	if scalarNiche(tt, reads: reads, t: payload) != Niche.nicheNone then return UnionForm.unionNiche
+	let kind = typeKind(tt, reads: reads, t: payload)
+	if kind == TypeKind.record or kind == TypeKind.builtinArray then return UnionForm.unionNull
+	return UnionForm.unionBoxed
+end 'unionForm'
+
+// boundType is the type a member of owner declared as declared has where that is the type's own form: a type parameter's
+// argument in an instance, and otherwise the declared type itself. A declared instance of other types (Array with T) is
+// left as it is, which is enough for what the layout asks of it (whether it is a String, whether it has a scalar niche),
+// and costs no substitution.
+export function boundType(tt TypeSlot, reads TypeTable, owner TypeID, declared TypeID) returns TypeID
+	if typeKind(tt, reads: reads, t: declared) != TypeKind.typeParam then return declared
+	let origin = originOf(tt, reads: reads, t: owner)
+	let params = typeEntry(tt, reads: reads, t: origin).typeParams.count()
+	for i in 0 upto params 'params'
+		if typeEntry(tt, reads: reads, t: origin).typeParamAt(i) == declared and i < typeEntry(tt, reads: reads, t: owner).typeArgs.count() 'bound'
+			return typeEntry(tt, reads: reads, t: owner).typeArgAt(i)
+		end 'bound'
+	end 'params'
+	return declared
+end 'boundType'
+
+// passesString is whether a value of type t passed by the convention conv is a String's two words: one passed by the
+// address of the caller's place is a word.
+export function passesString(tt TypeSlot, reads TypeTable, conv Convention, t TypeID) returns bool
+	return not isByAddress(conv) and isStringType(tt, reads: reads, t: t)
+end 'passesString'
+
+// resultInPlace is whether a function that gives a result of the type t by the convention result writes it to an area its
+// caller passes after its arguments: a result held in place that it does not lend.
+export function resultInPlace(tt TypeSlot, reads TypeTable, result ResultConv, t TypeID) returns bool
+	return result != ResultConv.resultBorrowed and t != noType and heldInPlace(tt, reads: reads, t: t)
+end 'resultInPlace'
+
+// coroutineWords is how many argument words an async call of a function passes its coroutine, each in the word its thunk
+// passes the function in: the leading parameters' (leadingParams), each parameter's (a String's two by value,
+// passesString), and the area of a result held in place (resultInPlace), which the call gives as 0. greenArgWords bounds
+// them. A type parameter counts as the most an instance can make of it, a String by value and a result held in place, so
+// a generic body, checked once, holds every instance to the bound.
+export function coroutineWords(tt TypeSlot, reads TypeTable, leading Count, params ParamSpecList, result ResultConv, retTy TypeID) returns Count
+	var words = leading
+	for spec in params 'params'
+		let open = not isByAddress(spec.conv) and typeKind(tt, reads: reads, t: spec.ty) == TypeKind.typeParam
+		let passed = stringWords if open or passesString(tt, reads: reads, conv: spec.conv, t: spec.ty) else 1
+		words = try words + passed otherwise panic("ast: a call past memory")
+	end 'params'
+	if resultInPlace(tt, reads: reads, result: result, t: retTy) or resultOpenInPlace(tt, reads: reads, result: result, t: retTy) then words = try words + 1 otherwise panic("ast: a call past memory")
+	return words
+end 'coroutineWords'
+
+// resultOpenInPlace is whether a result of the type t, which names a type parameter, is one an instance may hold in place: a
+// type parameter, or a record over one.
+function resultOpenInPlace(tt TypeSlot, reads TypeTable, result ResultConv, t TypeID) returns bool
+	if result == ResultConv.resultBorrowed or t == noType or not mentionsTypeParam(tt, reads: reads, t: t) then return false
+	let kind = typeKind(tt, reads: reads, t: t)
+	return kind == TypeKind.typeParam or kind == TypeKind.record
+end 'resultOpenInPlace'

@@ -57,8 +57,8 @@ function startedCall(mutates c Checker, p ast.Project, ms ast.ModuleState, call 
 end 'startedCall'
 
 // requireStartable refuses what it cannot start, as maxon does: a method of a value and a function value, at the start of
-// the call, a built-in the compiler lowers in place, at its name, and a float result and more arguments than a coroutine
-// holds, at the async call e.
+// the call, a built-in the compiler lowers in place, at its name, and a float result and more argument words than a
+// coroutine holds (ast.coroutineWords), at the async call e.
 function requireStartable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.NodeID, info ast.CallInfo, result ast.TypeID, mutates errs diag.ErrorList) returns bool
 	let name = calleeText(ms.tree(), call: call)
 	if info.kind == ast.CallKind.callMethod or info.kind == ast.CallKind.callBound 'method'
@@ -105,15 +105,14 @@ function requireStartable(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "`async {name}(…)` gives a value that holds a borrow, and the promise carries it past the scope of what it borrows: give the buffer, and make the cursor where it is used", errs: errs)
 		return false
 	end 'borrowResult'
-	if info.paramSpecs.count() > backendArgWords 'tooMany'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "`async {name}(…)` passes {info.paramSpecs.count()} argument words, and a coroutine holds at most {backendArgWords}: pass a record that holds the rest", errs: errs)
+	let started = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn)
+	let words = ast.coroutineWords(ms.types, reads: p.types, leading: ast.leadingParams(started), params: info.paramSpecs, result: started.result, retTy: result)
+	if words > ast.greenArgWords 'tooMany'
+		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "`async {name}(…)` passes {words} argument words, and a coroutine holds at most {ast.greenArgWords} (a String takes two, as a value of a type parameter does, which an instance may bind to one, and a result held in place takes one more): pass a record that holds the rest", errs: errs)
 		return false
 	end 'tooMany'
 	return true
 end 'requireStartable'
-
-// backendArgWords is how many words of arguments a coroutine holds (greenArgWords of the ABI table), a word to each.
-let backendArgWords = 8 as Count
 
 // calleeBaseText is the value an async call of a method names before the method, for a message.
 function calleeBaseText(tree ast.Tree, call ast.NodeID) returns String
