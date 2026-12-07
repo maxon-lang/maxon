@@ -3,14 +3,18 @@
 
 ChecksumsAsset="SHA256SUMS"
 
-# A stock macOS host has `shasum` but may lack `sha256sum`.
-sha256_of() (
+# sha256_command is the host's program that writes a `<hex> <name>` line for each file it is given: a stock macOS host has
+# `shasum` but may lack `sha256sum`.
+sha256_command() {
 	if command -v sha256sum >/dev/null 2>&1; then
-		sha256_line="$(sha256sum "$1")" || exit 1
+		printf 'sha256sum'
 	else
-		sha256_line="$(shasum -a 256 "$1")" || exit 1
+		printf 'shasum -a 256'
 	fi
+}
 
+sha256_of() (
+	sha256_line="$($(sha256_command) "$1")" || exit 1
 	printf '%s' "${sha256_line%% *}"
 )
 

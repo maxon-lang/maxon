@@ -1,4 +1,5 @@
-// The launchers, tools/gate.ps1 and tools/gate.sh, hand the gate the words they were typed as.
+// The launchers, tools/gate.ps1 and tools/gate.sh, hand the gate the words they were typed as. A launcher started under a running gate
+// runs that gate as it is and builds none, so the cases here, which the gate's own step runs, never write over the gate they run in.
 
 typealias Commands = Array with StringArray
 
@@ -17,34 +18,45 @@ function launchCommands() returns Commands
 	return all
 end 'launchCommands'
 
-// printedBy runs the command, which ends with `selfargs`, and gives the lines that it printed.
-function printedBy(command StringArray, args StringArray) returns StringArray
+// noSeedAnswer is what tools/gate.sh says to every command but `suites` on a host with no seed (arm64 Linux).
+let noSeedAnswer = "has no seed to build tools/gate/ with"
+
+// launched runs the command with args after its words and gives how it ended.
+function launched(command StringArray, args StringArray) returns sys.Ran
 	var all = StringArray.create(0)
 	for (i, word) in command.enumerated() 'words'
 		if i > 0 then all.push(word.clone())
 	end 'words'
 	all.append(args.clone())
 	let program = try command.get(0) otherwise panic("a command of no program")
-	let out = try sys.ran("", env: sys.noEnvironment(), name: program, args: all) otherwise (error) 'unstarted'
+	return try sys.ran("", env: sys.noEnvironment(), name: program, args: all) otherwise (error) 'unstarted'
 		panic("{error.text()}")
 	end 'unstarted'
-	if not out.succeeded then panic("{sys.commandText(program, args: all)}: {out.ending}\n{out.output}")
-	return sys.lines(out.standardOutput)
-end 'printedBy'
+end 'launched'
 
 test 'a path in a flag that the gate resolves reaches it whole through every launcher'
-	let compiler = try hosts.seedPath(hosts.target()) otherwise panic("the host has no seed")
+	var args = StringArray.create(0)
+	args.push("selfargs")
+	if not hosts.hasSeed(hosts.target()) 'unseeded'
+		for command in launchCommands() 'commands'
+			let out = launched(command, args: args)
+			if out.succeeded or not out.output.contains(noSeedAnswer) then panic("{command.joined(separator: " ")} selfargs on {hosts.target()}, which has no seed: {out.ending}\n{out.output}")
+		end 'commands'
+		return
+	end 'unseeded'
+	let compiler = try hosts.seedPath(hosts.target()) otherwise panic("{hosts.target()} has a seed and no path of it")
+	args.append([compiler.clone(), "maxon-bin"])
 	let directory = sys.joined(try sys.absolute("tools"), rel: "a directory with spaces")
+	var wanted = StringArray.create(0)
+	for flag in launchDirectoryFlags() 'flags'
+		let word = "{flag}{sys.joined(directory, rel: "x.md")}"
+		args.push(word.clone())
+		wanted.push(word.clone())
+	end 'flags'
 	for command in launchCommands() 'commands'
-		var args = StringArray.create(0)
-		args.append(["selfargs", compiler.clone(), "maxon-bin"])
-		var wanted = StringArray.create(0)
-		for flag in launchDirectoryFlags() 'flags'
-			let word = "{flag}{sys.joined(directory, rel: "x.md")}"
-			args.push(word.clone())
-			wanted.push(word.clone())
-		end 'flags'
-		let printed = printedBy(command, args: args)
+		let out = launched(command, args: args)
+		if not out.succeeded then panic("{command.joined(separator: " ")} {args.joined(separator: " ")}: {out.ending}\n{out.output}")
+		let printed = sys.lines(out.standardOutput)
 		for word in wanted 'wanted'
 			if not printed.contains(word) then panic("{command.joined(separator: " ")} gave the gate something else than {word}:\n{printed.joined(separator: "\n")}")
 		end 'wanted'

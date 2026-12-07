@@ -1,9 +1,9 @@
 #!/bin/sh
 # The gate, tools/gate/ (tools/gate/README.md), started on Linux and macOS: every command of it, `./tools/gate.sh <command> [arguments]`, as
-# tools/gate.ps1 starts it on Windows. It builds tools/gate/ with the host's seed into bin/gate when what that build reads (the files of tools/gate/,
-# runtime/ and stdlib/, and the seed) is not as bin/gate.fingerprint says it was: their list differs, or one is newer than the
-# stamp. Then it runs it in the repository's root with the arguments, a path in them taken from where it was started
-# (MINIMAXON_LAUNCH_DIR). arm64 Linux has no seed: there tools/gate/ is built by the compiler that `./tools/gate.sh suites <compiler>` names,
+# tools/gate.ps1 starts it on Windows. It builds tools/gate/ with the host's seed into bin/gate when the content of what that build reads (the
+# files of tools/gate/, runtime/ and stdlib/, and the seed) is not what bin/gate.fingerprint says it was, unless it was started under a
+# running gate (MINIMAXON_RUNNING_GATE). Then it runs it in the repository's root with the arguments, a path in them taken from where it
+# was started (MINIMAXON_LAUNCH_DIR). arm64 Linux has no seed: there tools/gate/ is built by the compiler that `./tools/gate.sh suites <compiler>` names,
 # as CI's arm64 job runs it. It holds no step of the gate: those are tools/gate/'s.
 set -e
 MINIMAXON_LAUNCH_DIR=$(pwd)
@@ -38,7 +38,9 @@ if [ -z "$builder" ] || [ ! -f "$builder" ]; then
 fi
 
 gate=bin/gate$exe
-stamp=bin/gate.fingerprint
+# Each executable has its stamp: a checkout that both Windows and WSL run has two gates.
+stamp=$gate.fingerprint
+running_gate=$(pwd -P)/$gate
 
 # inputs lists what a build of tools/gate/ reads, but a directory whose name starts with a dot, which holds no module (`maxon test`
 # stages a copy of the sources it tests in `.maxon/`).
@@ -46,19 +48,52 @@ inputs() {
 	find "$builder" tools/gate runtime stdlib -name '.?*' -prune -o -type f "$@" -print
 }
 
-fingerprint=$( { echo "$gate $builder"; inputs | LC_ALL=C sort; } | cksum)
-if [ ! -x "$gate" ] || [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$fingerprint" ] || [ -n "$(inputs -newer "$stamp" | head -n 1)" ]; then
-	mkdir -p bin
-	# The stamp is written before the build, so that a file changed while tools/gate/ is built is newer than it and builds it again.
-	printf '%s\n' "$fingerprint" > "$stamp"
-	build_status=0
-	env $builder_env "$builder" build tools/gate --output="$gate" || build_status=$?
-	if [ "$build_status" -ne 0 ]; then
-		rm -f "$stamp"
-		seed_tag=$(bash tools/scripts/fetch-seed.sh --print-record --output="$builder" 2>/dev/null) || seed_tag=none
-		[ -n "$seed_tag" ] || seed_tag=none
-		echo "tools/gate.sh: $builder build tools/gate failed (exit $build_status, seed $seed_tag)" >&2
-		exit 1
+. tools/scripts/lib/checksums.sh
+sha256=$(sha256_command)
+
+# content is the digest of the inputs' names and bytes, which decides whether the gate is built: a file written again as it was (the
+# step `curve tables` puts the library's tables back) is newer than the stamp and is no change. It is the digest of a line `<name>
+# <SHA-256>` for each input in the order of their names, which tools/gate.ps1 writes as well, so that on Windows the two scripts keep
+# one stamp of bin/gate.exe.
+content() {
+	inputs | LC_ALL=C sort | tr '\n' '\0' | xargs -0 $sha256 | sed 's/^\([0-9a-f]*\) [ *]\(.*\)$/\2 \1/' | $sha256 | cut -c1-64
+}
+
+# Started under a running gate (a step of it runs this script, as the gate's own tests do), the gate is the executable that runs, which
+# a build would write over: it is run as it is.
+if [ "${MINIMAXON_RUNNING_GATE:-}" != "$running_gate" ]; then
+	# The listing, the inputs' names, and no input newer than the stamp say that nothing changed, at no measurable cost.
+	listing=$( { echo "$gate $builder"; inputs | LC_ALL=C sort; } | cksum)
+	kept_listing=
+	kept_content=
+	if [ -f "$stamp" ]; then
+		{ read -r kept_listing || true; read -r kept_content || true; } < "$stamp"
+	fi
+	if [ ! -x "$gate" ] || [ "$kept_listing" != "$listing" ] || [ -n "$(inputs -newer "$stamp" | head -n 1)" ]; then
+		mkdir -p bin
+		# The stamp is dated from before the content is read, so that a file written from then on is newer than it. The time is UTC's,
+		# which no change of the clocks moves.
+		read_at=$(TZ=UTC0 date '+%Y%m%d%H%M.%S')
+		built=$(content)
+		if [ ! -x "$gate" ] || [ "$kept_content" != "$built" ]; then
+			rm -f "$stamp"
+			build_status=0
+			env $builder_env "$builder" build tools/gate --output="$gate" || build_status=$?
+			if [ "$build_status" -ne 0 ]; then
+				seed_tag=$(bash tools/scripts/fetch-seed.sh --print-record --output="$builder" 2>/dev/null) || seed_tag=none
+				[ -n "$seed_tag" ] || seed_tag=none
+				echo "tools/gate.sh: $builder build tools/gate failed (exit $build_status, seed $seed_tag)" >&2
+				exit 1
+			fi
+			# A source changed while tools/gate/ was built leaves no stamp, so the next run builds it again.
+			[ "$(content)" = "$built" ] || built=
+		fi
+		if [ -n "$built" ]; then
+			printf '%s\n%s\n' "$listing" "$built" > "$stamp"
+			TZ=UTC0 touch -t "$read_at" "$stamp"
+		fi
 	fi
 fi
+MINIMAXON_RUNNING_GATE=$running_gate
+export MINIMAXON_RUNNING_GATE
 exec "$gate" "$@"
