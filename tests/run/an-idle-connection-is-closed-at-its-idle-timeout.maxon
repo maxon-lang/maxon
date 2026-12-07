@@ -1,6 +1,11 @@
 // A kept connection that no request comes on is closed once ServerConfig.idleTimeoutMs has passed since its last answer, with
 // nothing sent (RFC 9112 §9.5). A request that comes before then is answered, and its wait starts again. The timeout is a
 // tenth of a second here.
+//
+// The second request must reach the idle wait within the timeout however late either side runs: a client that sleeps
+// between the answer and its next request is late on a loaded machine, and its request then crosses the close and is reset.
+// So the first answer is deferred to Hold, and the client sends the second request before it lets Hold answer: the
+// connection writes the first answer, begins its idle wait and reads the second request in that one message.
 // native-only
 //> answered: HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 17\r\n\r\nGET /one HTTP/1.1
 //> within the timeout: HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 17\r\n\r\nGET /two HTTP/1.1
@@ -124,15 +129,93 @@ end 'connected'
 // The content type of the answers: maxon's text/plain, with no charset.
 let PlainText = HttpFieldValue from "text/plain"
 
-// Echo answers each request with its request line, and with how many bytes its body had where it had one.
-type Echo implements HttpHandler
+typealias Waiters = Array with Reply with bool
+
+union Held
+	answer(responder HttpResponder, line String)
+	none
+end 'Held'
+
+function heldTwice(consumes responder HttpResponder)
+	responder.abandon()
+	panic("Hold.keep: only the answer to /one is held")
+end 'heldTwice'
+
+// Hold keeps the deferred answer to the first request until the client releases it, and tells the client once it has it,
+// which is once the connection has read that request.
+service Hold implements Ends
+	var held as Held
+	var waiting as Waiters
+
 	static function create() returns Self
-		return Self{}
+		return Self{held: Held.none, waiting: Waiters.create(0)}
+	end 'create'
+
+	@policy Keep
+	export function keep(mutates self, line String, consumes responder HttpResponder)
+		let earlier = exchange(self.held, value: Held.answer(responder, line: line.clone()))
+		match consumes earlier 'earlier'
+			answer(other, _) then heldTwice(other)
+			none then break
+		end 'earlier'
+		while self.waiting.count() > 0 'each'
+			let pending = self.waiting.pop()
+			pending.answer(true)
+		end 'each'
+	end 'keep'
+
+	export function holding(mutates self) returns bool throws ReplyStopped
+		let pending = reply.later()
+		let has = match self.held 'held'
+			answer(_, _) gives true
+			none gives false
+		end 'held'
+		if has 'now'
+			pending.answer(true)
+			return
+		end 'now'
+		self.waiting.push(pending)
+		return
+	end 'holding'
+
+	export function release(mutates self)
+		let taken = exchange(self.held, value: Held.none)
+		match consumes taken 'taken'
+			answer(responder, line) then responder.respondWith(StatusCode.ok, body: line, contentType: PlainText)
+			none then panic("Hold.release: a release comes once the client was told the answer is held")
+		end 'taken'
+	end 'release'
+
+	function finish(consumes self)
+		var left = self.held
+		match consumes left 'left'
+			answer(responder, _) then responder.abandon()
+			none then break
+		end 'left'
+	end 'finish'
+end 'Hold'
+
+// Echo answers each request with its request line, and with how many bytes its body had where it had one; the answer to
+// /one is Hold's to give.
+type Echo implements HttpHandler
+	let hold as Hold.handle
+
+	static function create(hold Hold.handle) returns Self
+		return Self{hold: hold.clone()}
 	end 'create'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		let line = "{methodName(exchange.request.method)} {exchange.request.target()} HTTP/1.{exchange.request.minorVersion}"
 		let count = exchange.requestBody.count()
+		if exchange.request.target() == "/one" 'held'
+			let (responder, answered) = exchange.respondLater()
+			try self.hold.keep(line, responder: responder) otherwise (e) 'refused'
+				match consumes e 'why'
+					serviceStopped(_, responder) then responder.fail(StatusCode.serviceUnavailable)
+				end 'why'
+			end 'refused'
+			return answered
+		end 'held'
 		return exchange.respondWith(StatusCode.ok, body: "{line} with {count} bytes" if count > 0 else line, contentType: PlainText)
 	end 'handle'
 end 'Echo'
@@ -154,16 +237,21 @@ function main() returns ExitCode
 	let port = server.port()
 	var config = ServerConfig.create()
 	config.idleTimeoutMs = 100
-	let serving = server.serve(freeze(Echo.create()), config: config)
+	let hold = spawn Hold.create()
+	let serving = server.serve(freeze(Echo.create(hold.handle)), config: config)
 	var answers = connected(port)
 	answers.send("GET /one HTTP/1.1\r\nHost: a\r\n\r\n")
-	print("answered: {answers.next()}\n")
-	sleep(30)
+	// /two is sent only once the connection has read /one, or both would come in one read, as a pipelined request.
+	if not (try await hold.holding() otherwise false) then panic("Hold is told the answer to /one")
 	answers.send("GET /two HTTP/1.1\r\nHost: a\r\n\r\n")
+	try hold.release() otherwise panic("a send to a service that runs")
+	print("answered: {answers.next()}\n")
 	print("within the timeout: {answers.next()}\n")
 	print("then, idle: {answers.next()}\n")
 	answers.close()
 	serving.stop(1000)
+	hold.handle.shutdown()
+	hold.wait()
 	print("stopped\n")
 	return 0
 end 'main'
