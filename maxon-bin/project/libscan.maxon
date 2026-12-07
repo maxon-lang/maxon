@@ -304,23 +304,16 @@ export type LibraryScan
 	// declarationAt reads the top-level declaration whose line is from to stop, adding its name, and says whether it is an
 	// extension, whose members the lines one tab deeper are.
 	function declarationAt(mutates self, text String, from Count, stop Count) returns bool
-		var at = from
-		var keywordEnd = wordEnd(text, at: at, stop: stop)
-		let exported = wordIs(text, at: at, endAt: keywordEnd, word: "export")
-		let visible = exported or wordIs(text, at: at, endAt: keywordEnd, word: "public")
-		if visible 'visibility'
-			at = wordAfter(text, endAt: keywordEnd, stop: stop)
-			keywordEnd = wordEnd(text, at: at, stop: stop)
-		end 'visibility'
-		let nameAt = wordAfter(text, endAt: keywordEnd, stop: stop)
+		let line = DeclarationLine.read(text, from: from, stop: stop)
+		let nameAt = wordAfter(text, endAt: line.keywordEnd, stop: stop)
 		let nameEnd = wordEnd(text, at: nameAt, stop: stop)
-		if wordIs(text, at: at, endAt: keywordEnd, word: "extension") 'extension'
+		if wordIs(text, at: line.keywordAt, endAt: line.keywordEnd, word: "extension") 'extension'
 			owner = extendedName(text, from: nameAt, stop: stop)
 			return true
 		end 'extension'
-		if nameEnd > nameAt and declaresName(text, at: at, endAt: keywordEnd) 'declares'
+		if nameEnd > nameAt and declaresName(text, at: line.keywordAt, endAt: line.keywordEnd) 'declares'
 			names.push(text.sliceBytes(nameAt, endPos: nameEnd).clone())
-			if visible then reachingNames.push(wordOf(text.sliceBytes(nameAt, endPos: nameEnd).clone(), exported: exported))
+			if line.visible then reachingNames.push(wordOf(text.sliceBytes(nameAt, endPos: nameEnd).clone(), exported: line.exported))
 		end 'declares'
 		return false
 	end 'declarationAt'
@@ -329,29 +322,21 @@ export type LibraryScan
 	// typealias that it exports, whose word words gives by memberReach. A member that has no visibility is the declaring
 	// module's own, which no other module names.
 	function memberAt(mutates self, text String, from Count, stop Count)
-		var at = from
-		var keywordEnd = wordEnd(text, at: at, stop: stop)
-		let exported = wordIs(text, at: at, endAt: keywordEnd, word: "export")
-		if not (exported or wordIs(text, at: at, endAt: keywordEnd, word: "public")) then return
-		at = wordAfter(text, endAt: keywordEnd, stop: stop)
-		keywordEnd = wordEnd(text, at: at, stop: stop)
-		var isStatic = false
-		if wordIs(text, at: at, endAt: keywordEnd, word: "static") 'static'
-			isStatic = true
-			at = wordAfter(text, endAt: keywordEnd, stop: stop)
-			keywordEnd = wordEnd(text, at: at, stop: stop)
-		end 'static'
-		let nameAt = wordAfter(text, endAt: keywordEnd, stop: stop)
+		var line = DeclarationLine.read(text, from: from, stop: stop)
+		if not line.visible then return
+		let isStatic = wordIs(text, at: line.keywordAt, endAt: line.keywordEnd, word: "static")
+		if isStatic then line.skipKeyword(text, stop: stop)
+		let nameAt = wordAfter(text, endAt: line.keywordEnd, stop: stop)
 		let nameEnd = wordEnd(text, at: nameAt, stop: stop)
 		if nameEnd == nameAt then return
-		let isAlias = wordIs(text, at: at, endAt: keywordEnd, word: "typealias")
-		let isFunction = wordIs(text, at: at, endAt: keywordEnd, word: "function")
-		let isStaticLet = isStatic and wordIs(text, at: at, endAt: keywordEnd, word: "let")
+		let isAlias = wordIs(text, at: line.keywordAt, endAt: line.keywordEnd, word: "typealias")
+		let isFunction = wordIs(text, at: line.keywordAt, endAt: line.keywordEnd, word: "function")
+		let isStaticLet = isStatic and wordIs(text, at: line.keywordAt, endAt: line.keywordEnd, word: "let")
 		if not (isFunction or isAlias or isStaticLet) then return
 		extensionMembers.push(text.sliceBytes(nameAt, endPos: nameEnd).clone())
 		owners.push(owner.clone())
 		staticMembers.push(isAlias or isStatic)
-		exportedMembers.push(exported)
+		exportedMembers.push(line.exported)
 	end 'memberAt'
 
 	// noteQualifier marks the library module that the text names right before the dot at dot and a name, where a name stands
@@ -497,6 +482,28 @@ function wordAfter(text String, endAt Count, stop Count) returns Count
 	end 'spaces'
 	return at
 end 'wordAfter'
+
+// DeclarationLine is a declaration's line read past its visibility word where it has one, `export` or `public`, to the
+// keyword from keywordAt to keywordEnd.
+type DeclarationLine
+	export var visible as bool
+	export var exported as bool
+	export var keywordAt as Count
+	export var keywordEnd as Count
+
+	static function read(text String, from Count, stop Count) returns DeclarationLine
+		let firstEnd = wordEnd(text, at: from, stop: stop)
+		let exported = wordIs(text, at: from, endAt: firstEnd, word: "export")
+		var line = DeclarationLine{visible: exported or wordIs(text, at: from, endAt: firstEnd, word: "public"), exported: exported, keywordAt: from, keywordEnd: firstEnd}
+		if line.visible then line.skipKeyword(text, stop: stop)
+		return line
+	end 'read'
+
+	function skipKeyword(mutates self, text String, stop Count)
+		keywordAt = wordAfter(text, endAt: keywordEnd, stop: stop)
+		keywordEnd = wordEnd(text, at: keywordAt, stop: stop)
+	end 'skipKeyword'
+end 'DeclarationLine'
 
 // wordIs is whether the text from at to endAt is the word.
 function wordIs(text String, at Count, endAt Count, word String) returns bool

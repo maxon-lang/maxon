@@ -857,7 +857,7 @@ function collectModuleTree(nodes DiscDirList, nodeIdx Count, mutates p ast.Proje
 	return mid
 end 'collectModuleTree'
 
-function allocShellTypeParams(mutates ms ast.ModuleState, p ast.Project, modID diag.ModuleID, tid ast.TypeID, tps ast.TypeParamList, mutates errs diag.ErrorList)
+function allocShellTypeParams(mutates ms ast.ModuleState, modID diag.ModuleID, tid ast.TypeID, tps ast.TypeParamList, mutates errs diag.ErrorList)
 	var seen = BoolStrMap.new()
 	for i in 0 upto tps.count() 'each'
 		let tpName = tps.get(i).name.clone()
@@ -878,10 +878,10 @@ function createShellType(mutates ms ast.ModuleState, p ast.Project, modID diag.M
 	let ref = ast.DeclRef.make(modID, ordinal: ord)
 	let d = ms.parsed.declAt(ord as Count).clone()
 	match d 'k'
-		typeDecl(td) then allocRecordShell(ms, p: p, ref: ref, td: td, errs: errs)
-		enumDecl(ed) then allocEnumShell(ms, p: p, ref: ref, ed: ed)
-		unionDecl(ud) then allocUnionShell(ms, p: p, ref: ref, ud: ud, errs: errs)
-		interfaceDecl(ifd) then allocIfaceShell(ms, p: p, ref: ref, ifd: ifd, errs: errs)
+		typeDecl(td) then allocDeclShell(ms, ref: ref, e: recordEntry(p, module: ref.module, td: td), tps: td.typeParams, errs: errs)
+		enumDecl(ed) then allocDeclShell(ms, ref: ref, e: ast.TypeEntry.make(ast.TypeKind.enumTy, name: ed.name.clone()), tps: ast.TypeParamList.create(0), errs: errs)
+		unionDecl(ud) then allocDeclShell(ms, ref: ref, e: unionEntry(ud), tps: ud.typeParams, errs: errs)
+		interfaceDecl(ifd) then allocDeclShell(ms, ref: ref, e: interfaceEntry(ifd), tps: ifd.typeParams, errs: errs)
 		extensionDecl(_) then break
 		aliasDecl(ad) then declareRangeAliasOrRefuse(ms, p: p, ref: ref, ad: ad, errs: errs)
 		funcDecl(_) then break
@@ -895,45 +895,34 @@ function declareRangeAliasOrRefuse(mutates ms ast.ModuleState, p ast.Project, re
 	if not ast.aliasNamesInstance(ad) and not ast.declType(p, ms: ms, ref: ref).isSome() then ast.refuseDecl(ms, ref: ref)
 end 'declareRangeAliasOrRefuse'
 
-function allocRecordShell(mutates ms ast.ModuleState, p ast.Project, ref ast.DeclRef, td ast.TypeDecl, mutates errs diag.ErrorList)
+function allocDeclShell(mutates ms ast.ModuleState, ref ast.DeclRef, consumes e ast.TypeEntry, tps ast.TypeParamList, mutates errs diag.ErrorList)
+	var entry = e
+	entry.hasDecl = true
+	entry.decl = ref.clone()
+	let tid = ast.allocShell(ms.types, module: ref.module, e: entry, completer: ast.Phase.declare)
+	allocShellTypeParams(ms, modID: ref.module, tid: tid, tps: tps, errs: errs)
+	ast.setDeclType(ms, ref: ref, t: tid)
+end 'allocDeclShell'
+
+function recordEntry(p ast.Project, module diag.ModuleID, td ast.TypeDecl) returns ast.TypeEntry
 	var e = ast.TypeEntry.make(ast.TypeKind.record, name: td.name.clone())
-	e.hasDecl = true
-	e.decl = ref.clone()
 	e.isNoncopyable = td.isNoncopyable
 	e.isService = td.isService
-	e.threadBound = ast.isLibraryModule(p, modID: ref.module) and ast.libraryThreadBound(td.name.clone()).isSome()
-	let tid = ast.allocShell(ms.types, module: ref.module, e: e, completer: ast.Phase.declare)
-	allocShellTypeParams(ms, p: p, modID: ref.module, tid: tid, tps: td.typeParams, errs: errs)
-	ast.setDeclType(ms, ref: ref, t: tid)
-end 'allocRecordShell'
+	e.threadBound = ast.isLibraryModule(p, modID: module) and ast.libraryThreadBound(td.name.clone()).isSome()
+	return e
+end 'recordEntry'
 
-function allocEnumShell(mutates ms ast.ModuleState, p ast.Project, ref ast.DeclRef, ed ast.EnumDecl)
-	var e = ast.TypeEntry.make(ast.TypeKind.enumTy, name: ed.name.clone())
-	e.hasDecl = true
-	e.decl = ref.clone()
-	let tid = ast.allocShell(ms.types, module: ref.module, e: e, completer: ast.Phase.declare)
-	ast.setDeclType(ms, ref: ref, t: tid)
-end 'allocEnumShell'
-
-function allocUnionShell(mutates ms ast.ModuleState, p ast.Project, ref ast.DeclRef, ud ast.UnionDecl, mutates errs diag.ErrorList)
+function unionEntry(ud ast.UnionDecl) returns ast.TypeEntry
 	var e = ast.TypeEntry.make(ast.TypeKind.unionTy, name: ud.name.clone())
-	e.hasDecl = true
-	e.decl = ref.clone()
 	e.isNoncopyable = ud.isNoncopyable
-	let tid = ast.allocShell(ms.types, module: ref.module, e: e, completer: ast.Phase.declare)
-	allocShellTypeParams(ms, p: p, modID: ref.module, tid: tid, tps: ud.typeParams, errs: errs)
-	ast.setDeclType(ms, ref: ref, t: tid)
-end 'allocUnionShell'
+	return e
+end 'unionEntry'
 
-function allocIfaceShell(mutates ms ast.ModuleState, p ast.Project, ref ast.DeclRef, ifd ast.InterfaceDecl, mutates errs diag.ErrorList)
+function interfaceEntry(ifd ast.InterfaceDecl) returns ast.TypeEntry
 	var e = ast.TypeEntry.make(ast.TypeKind.interfaceTy, name: ifd.name.clone())
-	e.hasDecl = true
-	e.decl = ref.clone()
 	e.requiresService = ifd.requiresService
-	let tid = ast.allocShell(ms.types, module: ref.module, e: e, completer: ast.Phase.declare)
-	allocShellTypeParams(ms, p: p, modID: ref.module, tid: tid, tps: ifd.typeParams, errs: errs)
-	ast.setDeclType(ms, ref: ref, t: tid)
-end 'allocIfaceShell'
+	return e
+end 'interfaceEntry'
 
 function buildModuleTable(mutates ms ast.ModuleState, p ast.Project, modID diag.ModuleID, mutates errs diag.ErrorList)
 	let count = ms.parsed.decls.count()

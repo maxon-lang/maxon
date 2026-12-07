@@ -34,43 +34,35 @@ test 'a source file in the root of the library is refused'
 	end 'refused'
 end 'a source file in the root of the library is refused'
 
-// groupedLibrary is a library held in memory whose files are at the paths `<library>/<module path>/<file>`: the module paths
-// given, with dots, each holding a file with one function of the module's last name, and a stray file where a path is given.
-function groupedLibrary(modules ast.StringList, strays ast.StringList) returns SourceFiles
+// groupedLibrary is the project, with no program but a root, whose library is held in memory with its files at the paths
+// `<library>/<module path>/<file>`: each module path of modules, apart by spaces and with dots, holds a file with one function of
+// the module's last name, and each path of strays a stray file.
+function groupedLibrary(modules String, strays String, mutates errs diag.ErrorList) returns ast.Project
 	var files = SourceFiles.whole(SourceFileList.create(0))
-	for path in modules 'modules'
+	for path in modules.split(" ") 'modules'
 		let leaf = ast.leafOf(path)
-		files.files.push(SourceFile.make(joinPath(joinPath("<library>", name: path.replace(".", with: ast.hostSeparator())), name: "Module.maxon"), text: "public function {leaf}Function()\nend '{leaf}Function'\n"))
+		files.files.push(libraryFile(path, name: "Module.maxon", text: "public function {leaf}Function()\nend '{leaf}Function'\n"))
 	end 'modules'
-	for path in strays 'strays'
-		files.files.push(SourceFile.make(joinPath(joinPath("<library>", name: path.replace(".", with: ast.hostSeparator())), name: "Stray.maxon"), text: "function stray()\nend 'stray'\n"))
+	if strays != "" 'strays'
+		for path in strays.split(" ") 'each'
+			files.files.push(libraryFile(path, name: "Stray.maxon", text: "function stray()\nend 'stray'\n"))
+		end 'each'
 	end 'strays'
-	return files
-end 'groupedLibrary'
-
-// libraryOf is the project, with no program but a root, that has the library of files.
-function libraryOf(files SourceFiles, mutates errs diag.ErrorList) returns ast.Project
 	var p = match consumes loadProject("tests/run/generics.maxon", home: ast.Home.none(), errs: errs) 'pr'
 		some(pv) gives pv
 		none panic("loadProject(\"tests/run/generics.maxon\") returned none")
 	end 'pr'
 	addLibraryFiles(p, dir: "<library>", files: files, errs: errs)
 	return p
-end 'libraryOf'
+end 'groupedLibrary'
 
-function pathsOf(first String, second String) returns ast.StringList
-	var paths = ast.StringList.create(0)
-	paths.push(first.clone())
-	paths.push(second.clone())
-	return paths
-end 'pathsOf'
+function libraryFile(path String, name String, consumes text String) returns SourceFile
+	return SourceFile.make(joinPath(joinPath("<library>", name: path.replace(".", with: ast.hostSeparator())), name: name), text: text)
+end 'libraryFile'
 
 test 'a source file in a group directory of the library is refused'
-	var modules = pathsOf("core", second: "crypto.aes")
-	var strays = ast.StringList.create(0)
-	strays.push("crypto")
 	var errs = diag.ErrorList.create(0)
-	_ = libraryOf(groupedLibrary(modules, strays: strays), errs: errs)
+	_ = groupedLibrary("core crypto.aes", strays: "crypto", errs: errs)
 	if errs.count() != 1 or errs.get(0).code != "E3928" 'refused'
 		panic("a group directory that holds Stray.maxon: expected one E3928, got {errs.count()} errors")
 	end 'refused'
@@ -78,10 +70,7 @@ end 'a source file in a group directory of the library is refused'
 
 test 'a library module is found by the last name of its path, and a group directory is no module'
 	var errs = diag.ErrorList.create(0)
-	var modules = pathsOf("core", second: "crypto.chacha")
-	modules.push("net.net")
-	modules.push("net.http")
-	let p = libraryOf(groupedLibrary(modules, strays: ast.StringList.create(0)), errs: errs)
+	let p = groupedLibrary("core crypto.chacha net.net net.http", strays: "", errs: errs)
 	if errs.count() != 0 then panic("a grouped library reported {errs.get(0).format()}")
 	table.assertEqStr(libraryPathNamed(p, name: "chacha"), expected: "stdlib.crypto.chacha", label: "chacha")
 	table.assertEqStr(libraryPathNamed(p, name: "net"), expected: "stdlib.net.net", label: "net")
@@ -99,9 +88,7 @@ end 'libraryPathNamed'
 
 test 'a last name that two library modules have names neither, and the whole paths name them'
 	var errs = diag.ErrorList.create(0)
-	var modules = pathsOf("core", second: "left.shared")
-	modules.push("right.shared")
-	let p = libraryOf(groupedLibrary(modules, strays: ast.StringList.create(0)), errs: errs)
+	let p = groupedLibrary("core left.shared right.shared", strays: "", errs: errs)
 	table.assertEqStr(libraryPathNamed(p, name: "shared"), expected: "", label: "shared")
 	table.assertEqStr(ast.libraryPathsEnding(p.modules, leaf: "shared").joined(separator: " "), expected: "left.shared right.shared", label: "the paths that end so")
 end 'a last name that two library modules have names neither, and the whole paths name them'
