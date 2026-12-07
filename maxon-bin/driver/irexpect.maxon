@@ -77,10 +77,10 @@ end 'IrClaimParse'
 // a function's closures and behaviours are functions of their own in the text.
 type IrFunctionText
 	var name as String
-	var lines as ast.StringList
+	var lines as StringArray
 
 	static function make(consumes name String) returns IrFunctionText
-		return IrFunctionText{name: name, lines: ast.StringList.create(0)}
+		return IrFunctionText{name: name, lines: StringArray.create(0)}
 	end 'make'
 end 'IrFunctionText'
 
@@ -159,7 +159,7 @@ function irFunctionTexts(irText String) returns IrFunctionTexts
 	var functions = IrFunctionTexts.create(0)
 	var current = IrFunctionText.make("")
 	var open = false
-	let lines = splitLines(irText)
+	let lines = irText.split(newlineText)
 	for line in lines 'lines'
 		if hasPrefix(line, prefix: functionHeaderWord) 'header'
 			let fresh = IrFunctionText.make(headerName(line).clone())
@@ -223,23 +223,13 @@ function isOp(word String, op String) returns bool
 end 'isOp'
 
 // countOps is how many of the lines are an operation op: of one function's text, or of the whole IR text.
-function countOps(lines ast.StringList, op String) returns Count
+function countOps(lines StringArray, op String) returns Count
 	var found = 0 as Count
 	for line in lines 'lines'
-		if isOp(opWord(line), op: op) 'op'
-			found = try found + 1 otherwise panic("test: more operations than a count holds")
-		end 'op'
+		if isOp(opWord(line), op: op) then found = table.successor(found)
 	end 'lines'
 	return found
 end 'countOps'
-
-// isCallWord is whether an operation's name is that of one that names what it calls.
-function isCallWord(word String) returns bool
-	for call in callOpWords 'calls'
-		if word == call then return true
-	end 'calls'
-	return false
-end 'isCallWord'
 
 // calleeWord is the symbol that a call's line names: the text after its operation up to the argument list, which opens
 // with a bracket and a register or closes at once.
@@ -264,12 +254,10 @@ function opensArguments(line String, at Count) returns bool
 end 'opensArguments'
 
 // countCalls is how many of the lines call symbol.
-function countCalls(lines ast.StringList, symbol String) returns Count
+function countCalls(lines StringArray, symbol String) returns Count
 	var found = 0 as Count
 	for line in lines 'lines'
-		if isCallWord(opWord(line)) and calleeWord(line) == symbol 'call'
-			found = try found + 1 otherwise panic("test: more calls than a count holds")
-		end 'call'
+		if callOpWords.contains(opWord(line)) and calleeWord(line) == symbol then found = table.successor(found)
 	end 'lines'
 	return found
 end 'countCalls'
@@ -280,22 +268,6 @@ function namesFunction(functions IrFunctionTexts, name String) returns bool
 	end 'each'
 	return false
 end 'namesFunction'
-
-function isPrintedOp(op String) returns bool
-	let names = ir.printedOpNames()
-	for name in names 'each'
-		if name == op then return true
-	end 'each'
-	return false
-end 'isPrintedOp'
-
-function isRuntimeSymbol(symbol String) returns bool
-	let texts = ir.rtTexts()
-	for text in texts 'each'
-		if text == symbol then return true
-	end 'each'
-	return false
-end 'isRuntimeSymbol'
 
 // checkIrClaims is whether the IR text holds what every expect-ir directive of the program says. A directive that names a
 // function that the text does not have, an operation the text never prints, or a symbol that is neither a function of the
@@ -325,7 +297,7 @@ function checkIrClaim(claim IrClaim, text String, functions IrFunctionTexts) ret
 	var verdict = TestResult.passed()
 	for f in functions 'functions'
 		if f.name == claim.subject 'named'
-			named = try named + 1 otherwise panic("test: more functions than a count holds")
+			named = table.successor(named)
 			verdict = checkIrClaimOf(claim, f: f, text: text, functions: functions)
 		end 'named'
 	end 'functions'
@@ -339,7 +311,7 @@ end 'checkIrClaim'
 // checkIrClaimOf is whether a claim holds of f, the function it names.
 function checkIrClaimOf(claim IrClaim, f IrFunctionText, text String, functions IrFunctionTexts) returns TestResult
 	if claim.kind == IrClaimKind.absent or claim.kind == IrClaimKind.present or claim.kind == IrClaimKind.counted 'ops'
-		if not isPrintedOp(claim.name) 'unknownOp'
+		if not ir.printedOpNames().contains(claim.name) 'unknownOp'
 			return TestResult.failed("{expectIrPrefix} {text}: {claim.name} is no operation of the IR")
 		end 'unknownOp'
 		let found = countOps(f.lines, op: claim.name)
@@ -351,7 +323,7 @@ function checkIrClaimOf(claim IrClaim, f IrFunctionText, text String, functions 
 		end 'count'
 		return TestResult.passed()
 	end 'ops'
-	if not namesFunction(functions, name: claim.name) and not isRuntimeSymbol(claim.name) 'unknownSymbol'
+	if not namesFunction(functions, name: claim.name) and not ir.rtTexts().contains(claim.name) 'unknownSymbol'
 		return TestResult.failed("{expectIrPrefix} {text}: {claim.name} is neither a function of the program nor a runtime entry")
 	end 'unknownSymbol'
 	let calls = countCalls(f.lines, symbol: claim.name) > 0
@@ -387,14 +359,14 @@ function irCountCommand(rest StringArray) returns ExitCode
 		end 'path'
 		pastName = true
 	end 'file'
-	let lines = splitLines(readText(path))
+	let lines = readText(path).split(newlineText)
 	pastName = false
 	var pastFile = false
 	for arg in rest 'arguments'
 		if pastFile 'counted'
 			if hasPrefix(arg, prefix: irCountOpArgument) 'op'
 				let op = afterPrefix(arg, prefix: irCountOpArgument)
-				if not isPrintedOp(op) 'unknown'
+				if not ir.printedOpNames().contains(op) 'unknown'
 					printError("ircount: {op} is no operation of the IR\n")
 					return usageExitCode
 				end 'unknown'

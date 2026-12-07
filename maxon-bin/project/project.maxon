@@ -407,21 +407,6 @@ export function deleteFile(path String) returns bool
 	return true
 end 'deleteFile'
 
-// splitAtByte is the pieces of text between its bytes equal to separator, which are one more than those bytes.
-export function splitAtByte(text String, separator Byte) returns ast.StringList
-	var lines = ast.StringList.create(0)
-	var start = 0 as Count
-	let n = text.byteLength()
-	for i in 0 upto n 'scan'
-		if text.byteAt(i) == separator 'cut'
-			lines.push(text.sliceBytes(start, endPos: i).clone())
-			start = i + 1
-		end 'cut'
-	end 'scan'
-	lines.push(text.sliceBytes(start, endPos: n).clone())
-	return lines
-end 'splitAtByte'
-
 // lastComponent is what follows the last separator of a path that Directory.list gave: the entry's name.
 export function lastComponent(path String) returns borrowed String
 	var at = path.byteLength()
@@ -471,10 +456,10 @@ function listOverDisk(dir String, memory SourceFileList, mutates files ast.Strin
 	var heldDirs = ast.StringList.create(0)
 	ignored = listMemory(dir, memory: memory, files: heldFiles, dirs: heldDirs) or ignored
 	for path in heldFiles 'files'
-		if endsWithMaxon(path) and not containsString(files, text: path) then files.push(path.clone())
+		if endsWithMaxon(path) and not files.contains(path) then files.push(path.clone())
 	end 'files'
 	for name in heldDirs 'dirs'
-		if not containsString(dirs, text: name) then dirs.push(name.clone())
+		if not dirs.contains(name) then dirs.push(name.clone())
 	end 'dirs'
 	files.sort()
 	dirs.sort()
@@ -695,10 +680,10 @@ function listMemory(dir String, memory SourceFileList, mutates files ast.StringL
 		if not below.isSome() then continue 'each'
 		let rest = below.unwrap()
 		if rest.isEmpty() then continue 'each'
-		let names = splitAtByte(rest, separator: nativeSeparatorByte())
+		let names = rest.split(ast.hostSeparator())
 		let name = try names.first() otherwise panic("project: a path below a directory with no name")
 		if names.count() > 1 'below'
-			if not containsString(dirs, text: name) then dirs.push(name.clone())
+			if not dirs.contains(name) then dirs.push(name.clone())
 		end 'below' else if isSourceFile(path) 'source'
 			files.push(path)
 		end 'source' else if name == ignoreMarkerName 'marker'
@@ -709,13 +694,6 @@ function listMemory(dir String, memory SourceFileList, mutates files ast.StringL
 	dirs.sort()
 	return ignored
 end 'listMemory'
-
-export function containsString(list ast.StringList, text String) returns bool
-	for i in 0 upto list.count() 'each'
-		if list.get(i) == text then return true
-	end 'each'
-	return false
-end 'containsString'
 
 // holdsPath is whether list names the place that path names, however either spells it (samePath).
 function holdsPath(list ast.StringList, path String) returns bool
@@ -1108,19 +1086,10 @@ end 'declaredByBody'
 // fileNameAt is the name of the file of the module that holds the offset, without its directory.
 function fileNameAt(m ast.ParsedModule, offset diag.U32) returns String
 	for i in 0 upto m.files.count() 'each'
-		if offset >= m.files.get(i).start and offset < m.files.get(i).endOff then return lastPathPart(m.files.get(i).path)
+		if offset >= m.files.get(i).start and offset < m.files.get(i).endOff then return ast.fileNameOf(m.files.get(i).path).clone()
 	end 'each'
 	panic("the offset {offset} is in no file of the module")
 end 'fileNameAt'
-
-function lastPathPart(path String) returns String
-	var start = 0 as Count
-	for i in 0 upto path.byteLength() 'each'
-		let c = path.byteAt(i)
-		if c == slashByte or c == backslashByte then start = i + 1
-	end 'each'
-	return path.sliceBytes(start, endPos: path.byteLength()).clone()
-end 'lastPathPart'
 
 function parseSingleModule(mutates ms ast.ModuleState, p ast.Project, memory SourceFiles, digests bool, mutates errs diag.ErrorList)
 	let mPath = ms.source.path.clone()

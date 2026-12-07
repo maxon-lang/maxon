@@ -91,8 +91,8 @@ type EditSequence
 
 	// step checks the texts, and holds the store's diagnostics to a fresh check's, its version to the step's, and the modules of
 	// the program it checked again to rechecked, by their paths, in module order.
-	function step(mutates self, what String, rechecked ast.StringList)
-		version = try version + 1 otherwise panic("store: a step past the count")
+	function step(mutates self, what String, rechecked StringArray)
+		version = table.successor(version)
 		let snapshot = checkedBy(store, files: project.SourceFiles.overDisk(files.clone()), version: version)
 		var fresh = CheckStore.make(lsp.ProjectRoot.directory(editRoot), options: Options.new(checkoutHome()), gates: WorkGates.none())
 		let expected = checkedBy(fresh, files: project.SourceFiles.overDisk(files.clone()), version: version)
@@ -105,14 +105,14 @@ type EditSequence
 	end 'step'
 
 	// edited replaces the one place in the file that holds was by now, then steps.
-	function edited(mutates self, module String, file String, was String, now String, what String, rechecked ast.StringList)
+	function edited(mutates self, module String, file String, was String, now String, what String, rechecked StringArray)
 		replace(module, file: file, was: was, now: now)
 		step(what, rechecked: rechecked)
 	end 'edited'
 
 	// stoppedStep checks the texts with a stop that has ended before the check begins, which stops it.
 	function stoppedStep(mutates self, what String)
-		version = try version + 1 otherwise panic("store: a step past the count")
+		version = table.successor(version)
 		let request = spawn projectfile.StopRequest.create()
 		let stop = request.handle
 		request.handle.shutdown()
@@ -146,25 +146,16 @@ end 'formattedErrors'
 
 // programModules are the paths of the program's modules that the store checked for the snapshot, the library's left out.
 function programModules(snapshot frozen with lsp.Snapshot) returns String
-	var paths = ast.StringList.create(0)
+	var paths = StringArray.create(0)
 	for m in snapshot.rechecked 'modules'
 		if not snapshot.project.moduleAt(m).tier.isLibrary then paths.push(snapshot.project.moduleAt(m).path.clone())
 	end 'modules'
 	return listed(paths)
 end 'programModules'
 
-function listed(paths ast.StringList) returns String
-	var text = ""
-	for p in paths 'paths'
-		if text != "" then text = "{text}, "
-		text = "{text}{quoted(p)}"
-	end 'paths'
-	return text
+function listed(paths StringArray) returns String
+	return paths.map(function(path String) gives quoted(path)).joined(separator: ", ")
 end 'listed'
-
-function editedModules(names String) returns ast.StringList
-	return project.splitAtByte(names, separator: commaByte)
-end 'editedModules'
 
 // The program's modules in module order: the root (""), then its directories in sorted order.
 let everyModule = ",k,low,mid,side,top"
@@ -173,42 +164,42 @@ let lowAndUp = ",low,mid,top"
 
 test 'the store checks again exactly the edited modules and those that reach them, as a fresh check reports'
 	var s = EditSequence.start()
-	s.step("the first check", rechecked: editedModules(everyModule))
-	s.edited("low", file: "low.maxon", was: "\tlet m = n\n", now: "\tlet m = n\n\tlet unused = m\n", what: "a body edit", rechecked: editedModules(lowAndUp))
-	s.edited("mid", file: "mid.maxon", was: "twice(n Count)", now: "twice(n Count, by Count)", what: "a signature edit", rechecked: editedModules(",mid,top"))
-	s.edited("mid", file: "mid.maxon", was: "twice(n Count, by Count)", now: "twice(n Count)", what: "a signature edit undone", rechecked: editedModules(",mid,top"))
-	s.edited("mid", file: "mid.maxon", was: "\treturn x\n", now: "\tlet y = x\n\treturn y\n", what: "a generic body edit", rechecked: editedModules(",mid,top"))
-	s.edited("low", file: "low.maxon", was: "\treturn m\n", now: "\treturn m +\n", what: "a parse error, which changes the order part of every module", rechecked: editedModules(everyModule))
-	s.edited("low", file: "low.maxon", was: "\treturn m +\n", now: "\treturn m\n", what: "the parse error fixed", rechecked: editedModules(everyModule))
+	s.step("the first check", rechecked: everyModule.split(commaText))
+	s.edited("low", file: "low.maxon", was: "\tlet m = n\n", now: "\tlet m = n\n\tlet unused = m\n", what: "a body edit", rechecked: lowAndUp.split(commaText))
+	s.edited("mid", file: "mid.maxon", was: "twice(n Count)", now: "twice(n Count, by Count)", what: "a signature edit", rechecked: ",mid,top".split(commaText))
+	s.edited("mid", file: "mid.maxon", was: "twice(n Count, by Count)", now: "twice(n Count)", what: "a signature edit undone", rechecked: ",mid,top".split(commaText))
+	s.edited("mid", file: "mid.maxon", was: "\treturn x\n", now: "\tlet y = x\n\treturn y\n", what: "a generic body edit", rechecked: ",mid,top".split(commaText))
+	s.edited("low", file: "low.maxon", was: "\treturn m\n", now: "\treturn m +\n", what: "a parse error, which changes the order part of every module", rechecked: everyModule.split(commaText))
+	s.edited("low", file: "low.maxon", was: "\treturn m +\n", now: "\treturn m\n", what: "the parse error fixed", rechecked: everyModule.split(commaText))
 	s.put("low", file: "extra.maxon", text: fn("more", header: "(n Count) returns Count", body: "\treturn n\n", exported: true))
-	s.step("a file added", rechecked: editedModules(lowAndUp))
+	s.step("a file added", rechecked: lowAndUp.split(commaText))
 	s.drop("low", file: "extra.maxon")
-	s.step("a file removed", rechecked: editedModules(lowAndUp))
+	s.step("a file removed", rechecked: lowAndUp.split(commaText))
 	s.put("new", file: "new.maxon", text: fn("fresh", header: "() returns Count", body: "\treturn 1\n", exported: true))
-	s.step("a module added, which empties the store", rechecked: editedModules(",k,low,mid,new,side,top"))
+	s.step("a module added, which empties the store", rechecked: ",k,low,mid,new,side,top".split(commaText))
 	s.drop("new", file: "new.maxon")
-	s.step("a module removed, which empties the store", rechecked: editedModules(everyModule))
-	s.edited("low", file: "low.maxon", was: "\tpanic(\"stopped\")\n", now: "\tprint(\"stopped\")\n", what: "a body edit that flips diverges", rechecked: editedModules(lowAndUp))
-	s.edited("low", file: "low.maxon", was: "\tprint(\"stopped\")\n", now: "\tpanic(\"stopped\")\n", what: "diverges flipped back", rechecked: editedModules(lowAndUp))
-	s.edited("low", file: "low.maxon", was: "\t_ = t.push(w)\n", now: "\tlet kept = w\n", what: "a body edit that flips a keeps or stores fact", rechecked: editedModules(lowAndUp))
-	s.edited("low", file: "low.maxon", was: "export function scaled", now: "function above() returns Count\n\treturn 1\nend 'above'\n\nexport function scaled", what: "a node added above a function with a default", rechecked: editedModules(lowAndUp))
-	s.edited("low", file: "low.maxon", was: "\tlet unused = m\n", now: "\tlet spare = m\n", what: "a body edit that changes no fact", rechecked: editedModules(lowAndUp))
-	s.edited("side", file: "side.maxon", was: "\treturn n\n", now: "\treturn n +\n", what: "a syntax error in a module that k does not reach", rechecked: editedModules(everyModule))
-	s.edited("side", file: "side.maxon", was: "\treturn n +\n", now: "\treturn n\n", what: "the syntax error fixed", rechecked: editedModules(everyModule))
+	s.step("a module removed, which empties the store", rechecked: everyModule.split(commaText))
+	s.edited("low", file: "low.maxon", was: "\tpanic(\"stopped\")\n", now: "\tprint(\"stopped\")\n", what: "a body edit that flips diverges", rechecked: lowAndUp.split(commaText))
+	s.edited("low", file: "low.maxon", was: "\tprint(\"stopped\")\n", now: "\tpanic(\"stopped\")\n", what: "diverges flipped back", rechecked: lowAndUp.split(commaText))
+	s.edited("low", file: "low.maxon", was: "\t_ = t.push(w)\n", now: "\tlet kept = w\n", what: "a body edit that flips a keeps or stores fact", rechecked: lowAndUp.split(commaText))
+	s.edited("low", file: "low.maxon", was: "export function scaled", now: "function above() returns Count\n\treturn 1\nend 'above'\n\nexport function scaled", what: "a node added above a function with a default", rechecked: lowAndUp.split(commaText))
+	s.edited("low", file: "low.maxon", was: "\tlet unused = m\n", now: "\tlet spare = m\n", what: "a body edit that changes no fact", rechecked: lowAndUp.split(commaText))
+	s.edited("side", file: "side.maxon", was: "\treturn n\n", now: "\treturn n +\n", what: "a syntax error in a module that k does not reach", rechecked: everyModule.split(commaText))
+	s.edited("side", file: "side.maxon", was: "\treturn n +\n", now: "\treturn n\n", what: "the syntax error fixed", rechecked: everyModule.split(commaText))
 	s.put("side", file: "side.maxon", text: "{sideText}\n{fn("main", header: "() returns ExitCode", body: "\treturn 0\n", exported: false)}")
-	s.step("a second main in an unrelated module", rechecked: editedModules("side"))
+	s.step("a second main in an unrelated module", rechecked: "side".split(commaText))
 	s.put("side", file: "side.maxon", text: sideText)
-	s.step("the second main removed", rechecked: editedModules("side"))
-	s.edited("low", file: "low.maxon", was: "\tlet spare = m\n", now: "\tlet other = m\n", what: "an edit of the low module", rechecked: editedModules(lowAndUp))
-	s.edited("top", file: "top.maxon", was: "\tlow.add(t, w: 5)\n", now: "\tlow.add(t, w: 6)\n", what: "then an edit of the top module, the middle one kept from the check before", rechecked: editedModules(",top"))
-	s.edited("", file: "main.maxon", was: "\treturn 0\n", now: "\tlet named = __DebugStream.nameId(\"r\")\n\treturn 0\n", what: "a name that moves the name ids of k", rechecked: editedModules(",k"))
-	s.step("nothing edited", rechecked: ast.StringList.create(0))
+	s.step("the second main removed", rechecked: "side".split(commaText))
+	s.edited("low", file: "low.maxon", was: "\tlet spare = m\n", now: "\tlet other = m\n", what: "an edit of the low module", rechecked: lowAndUp.split(commaText))
+	s.edited("top", file: "top.maxon", was: "\tlow.add(t, w: 5)\n", now: "\tlow.add(t, w: 6)\n", what: "then an edit of the top module, the middle one kept from the check before", rechecked: ",top".split(commaText))
+	s.edited("", file: "main.maxon", was: "\treturn 0\n", now: "\tlet named = __DebugStream.nameId(\"r\")\n\treturn 0\n", what: "a name that moves the name ids of k", rechecked: ",k".split(commaText))
+	s.step("nothing edited", rechecked: StringArray.create(0))
 end 'the store checks again exactly the edited modules and those that reach them, as a fresh check reports'
 
 test 'a check stopped before it begins leaves the store as it was, and the next check reports what a fresh check reports'
 	var s = EditSequence.start()
-	s.step("the first check", rechecked: editedModules(everyModule))
+	s.step("the first check", rechecked: everyModule.split(commaText))
 	s.replace("low", file: "low.maxon", was: "\tlet m = n\n", now: "\tlet m = n\n\tlet unused = m\n")
 	s.stoppedStep("a body edit, stopped")
-	s.step("the body edit checked, keeping what the first check kept", rechecked: editedModules(lowAndUp))
+	s.step("the body edit checked, keeping what the first check kept", rechecked: lowAndUp.split(commaText))
 end 'a check stopped before it begins leaves the store as it was, and the next check reports what a fresh check reports'

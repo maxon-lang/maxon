@@ -1,0 +1,25 @@
+function formatted(errs ErrorList) returns String
+	var lines = StringArray.create(0)
+	for e in errs 'errors'
+		lines.push(e.format())
+	end 'errors'
+	return lines.joined(separator: "\n")
+end 'formatted'
+
+test 'sortErrors orders errors by place, code and message, the unplaced last, and keeps the first of two that say the same'
+	var errs = ErrorList.create(0)
+	errs.push(CompileError.unplaced("E0002", message: "no main"))
+	errs.push(CompileError.at("E0001", message: "m", file: "b.maxon", line: 2, col: 1))
+	errs.push(CompileError.at("E0001", message: "m", file: "a.maxon", line: 3, col: 4))
+	errs.push(CompileError.atSite("E0003", message: "s", site: Site.make(1 as ModuleID, offset: 10 as U32)))
+	errs.push(CompileError.atSite("E0003", message: "s", site: Site.make(0 as ModuleID, offset: 5 as U32)))
+	var again = CompileError.at("E0001", message: "m", file: "a.maxon", line: 3, col: 4)
+	again.halts = true
+	errs.push(again)
+	errs.push(CompileError.at("E0001", message: "l", file: "a.maxon", line: 3, col: 4))
+	sortErrors(errs)
+	let want = "error E0001: a.maxon:3:4: l\nerror E0001: a.maxon:3:4: m\nerror E0001: b.maxon:2:1: m\nerror E0003: module 0 offset 5: s\nerror E0003: module 1 offset 10: s\nerror E0002: no main"
+	let got = formatted(errs)
+	if got != want then panic("sortErrors gave\n{got}")
+	if table.itemAt(errs, at: 1).halts then panic("sortErrors kept the later of two errors that say the same")
+end 'sortErrors orders errors by place, code and message, the unplaced last, and keeps the first of two that say the same'

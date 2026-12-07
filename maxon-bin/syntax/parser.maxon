@@ -64,14 +64,14 @@ end 'firstDirective'
 // nextDirectiveOpens is whether the first directive line after the line at line opens an `#if`; hasDirectiveAfter is whether
 // there is one.
 function nextDirectiveOpens(kinds GapLines, line Count) returns bool
-	for i in (try line + 1 otherwise panic("a gap has too many lines")) upto kinds.count() 'each'
+	for i in table.successor(line) upto kinds.count() 'each'
 		if isDirectiveLine(kinds.get(i)) then return kinds.get(i) == GapLine.opens
 	end 'each'
 	return false
 end 'nextDirectiveOpens'
 
 function hasDirectiveAfter(kinds GapLines, line Count) returns bool
-	for i in (try line + 1 otherwise panic("a gap has too many lines")) upto kinds.count() 'each'
+	for i in table.successor(line) upto kinds.count() 'each'
 		if isDirectiveLine(kinds.get(i)) then return true
 	end 'each'
 	return false
@@ -266,7 +266,7 @@ type Parser
 			if kind == TokenKind.indent 'indent'
 				format.depth = table.successor(depth)
 			end 'indent' else if kind == TokenKind.dedent 'dedent'
-				format.depth = try depth - 1 otherwise panic("the formatter dedents past the margin")
+				format.depth = table.predecessor(depth)
 			end 'dedent' else if kind != TokenKind.fileEnd and kind != TokenKind.eof 'code'
 				format.indent(format.tabsAt(depth))
 			end 'code'
@@ -298,7 +298,7 @@ type Parser
 			if kind == TokenKind.indent 'indent'
 				depth = table.successor(depth)
 			end 'indent' else if kind == TokenKind.dedent 'dedent'
-				depth = try depth - 1 otherwise panic("the formatter dedents past the margin")
+				depth = table.predecessor(depth)
 			end 'dedent' else 'code'
 				return depth
 			end 'code'
@@ -853,11 +853,11 @@ type Parser
 				lineTabs = try base + regions otherwise panic("the indentation overflows")
 				regions = table.successor(regions)
 			end 'opens' else if kinds.get(j) == GapLine.alternates 'alternates'
-				regions = try regions - 1 otherwise panic("an #else closes no #if")
+				regions = table.predecessor(regions)
 				lineTabs = try base + regions otherwise panic("the indentation overflows")
 				regions = table.successor(regions)
 			end 'alternates' else if kinds.get(j) == GapLine.closes 'closes'
-				regions = try regions - 1 otherwise panic("an #endif closes no #if")
+				regions = table.predecessor(regions)
 				lineTabs = try base + regions otherwise panic("the indentation overflows")
 			end 'closes'
 			tabs.push(lineTabs)
@@ -937,7 +937,7 @@ type Parser
 			end 'callerLocation'
 			return
 		end 'library'
-		if name.startsWith(reservedPrefix) and not minted.contains("{baseName(src.fileAt(self.fileNumber()).path)}\n{name}") 'prefixed'
+		if name.startsWith(reservedPrefix) and not minted.contains("{ast.fileNameOf(src.fileAt(self.fileNumber()).path)}\n{name}") 'prefixed'
 			errors.push(src.errorAt(diag.errReservedIdentifier, message: diag.reservedIdentifier(name), file: self.fileNumber(), offset: t.start as Count))
 			throw SyntaxError.refused
 		end 'prefixed'
@@ -1013,7 +1013,7 @@ type Parser
 			first = table.successor(first)
 		end 'dedents'
 		let k = (try toks.get(first) otherwise panic("toks: index out of range")).kind
-		let next = try first + 1 otherwise panic("the tokens are too many")
+		let next = table.successor(first)
 		if k == TokenKind.at 'annotated'
 			// A message's attribute on a line of its own above it, '@policy T', starts the function the next line declares.
 			let third = try first + 2 otherwise panic("the tokens are too many")
@@ -1579,16 +1579,6 @@ function parseDeclaration(mutates p Parser) returns ast.Decl throws SyntaxError
 	return try parseDecl(p)
 end 'parseDeclaration'
 
-// baseName is the last part of a path.
-function baseName(path String) returns String
-	var start = 0 as Count
-	for i in 0 upto path.byteLength() 'each'
-		let c = path.byteAt(i)
-		if c == byteSlash or c == byteBackslash then start = table.successor(i)
-	end 'each'
-	return path.sliceBytes(start, endPos: path.byteLength()).clone()
-end 'baseName'
-
 // testFileName is the name of the file of tests that a file is renamed to, which has the name of the file with its extension
 // made `.maxtest`.
 function testFileName(file String) returns String
@@ -1611,7 +1601,7 @@ end 'refuseAt'
 function parseTest(mutates p Parser) returns ast.FuncDecl throws SyntaxError
 	let keyword = p.cur().clone()
 	let named = p.peekTok().clone()
-	let file = baseName(p.src.fileAt(p.fileNumber()).path)
+	let file = ast.fileNameOf(p.src.fileAt(p.fileNumber()).path).clone()
 	if not p.layoutOnly and not file.endsWith(testFileExtension) 'outside'
 		throw refuseAt(p, code: diag.errTestOutsideTestFile, message: diag.testOutsideTestFile(file, renamed: testFileName(file)), at: keyword.start as Count)
 	end 'outside'

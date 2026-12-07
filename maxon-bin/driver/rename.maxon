@@ -486,7 +486,7 @@ function needsParens(src String, begin Count, until Count) returns bool
 	end 'afterBlanks'
 	var open = before == 0
 	if not open 'previous'
-		let last = src.byteAt(try before - 1 otherwise panic("rename: no byte before the first"))
+		let last = src.byteAt(table.predecessor(before))
 		open = last == equalsByte or last == openParenByte or last == commaByte or last == openBraceByte or last == colonByte or last == newlineByte
 		if not open and before >= returnWord.byteLength() 'returned'
 			open = src.sliceBytes(try before - returnWord.byteLength() otherwise panic("rename: no byte before the first"), endPos: before) == returnWord
@@ -665,7 +665,7 @@ end 'callInfoOf'
 // argTexts are the spans of the arguments of a call whose parentheses are at open and before close, by the name of the
 // parameter of the old signature each is given to. It gives nothing when the arguments are not the ones the call writes.
 function argTexts(p ast.Project, s Scan, src String, id ast.NodeID, info ast.CallInfo, open Count, close Count) returns Option with ArgSpans
-	let args = splitArgs(src, begin: table.successor(open), until: try close - 1 otherwise panic("rename: a call closed before it opened"))
+	let args = splitArgs(src, begin: table.successor(open), until: table.predecessor(close))
 	let argsRef = ast.callExprArgsRef(p.moduleAt(s.module).tree, id: id)
 	let written = p.moduleAt(s.module).tree.listLen(argsRef)
 	if args.count() != written then return Option.none
@@ -766,7 +766,7 @@ function callSites(p ast.Project, s Scan, id ast.NodeID) returns RenameSites
 		end 'suffixed'
 		spans.insert(callPlaceholderName.clone(), value: ArgSpan.make(start, until: close))
 		// The receiver is what the chain writes before the '.' of the method.
-		spans.insert(selfPlaceholderName.clone(), value: ArgSpan.make(start, until: try at - 1 otherwise panic("rename: a method before its receiver")))
+		spans.insert(selfPlaceholderName.clone(), value: ArgSpan.make(start, until: table.predecessor(at)))
 		let whole = templateParts(s.ruleAt(chosen).template, args: spans)
 		if not whole.isSome() then return missAt(s, file: file, at: at, name: "{memberSeparator}{name}")
 		var parts = whole.unwrap()
@@ -1046,7 +1046,7 @@ end 'splitCases'
 
 // renameProgram checks a program, a file or a project directory, or a file of cases each after the preludes, and is the code
 // the command exits with where it stops there, or 0.
-function renameProgram(mutates r Renamer, path String, preludes ast.StringList) returns ExitCode
+function renameProgram(mutates r Renamer, path String, preludes StringArray) returns ExitCode
 	let isDirectory = project.isDirectoryPath(path)
 	if not isDirectory and not isReadable(path) 'missing'
 		printError("cannot read {path}\n")
@@ -1135,7 +1135,7 @@ function readRuleFile(path String, mutates ruleTexts ast.StringList) returns boo
 		printError("cannot read {path}\n")
 		return false
 	end 'unreadable'
-	let lines = splitLines(readSourceText(path))
+	let lines = readSourceText(path).split(newlineText)
 	for i in 0 upto lines.count() 'lines'
 		let line = trimSpace(lines.get(i))
 		if line != "" then ruleTexts.push(line.clone())
@@ -1143,22 +1143,10 @@ function readRuleFile(path String, mutates ruleTexts ast.StringList) returns boo
 	return true
 end 'readRuleFile'
 
-// splitPreludes adds the files that a --prelude flag names, which are separated by commas, to preludes.
-function splitPreludes(list String, mutates preludes ast.StringList)
-	var begin = 0 as Count
-	for at in 0 upto list.byteLength() 'scan'
-		if list.byteAt(at) == commaByte 'separator'
-			preludes.push(list.sliceBytes(begin, endPos: at).clone())
-			begin = table.successor(at)
-		end 'separator'
-	end 'scan'
-	preludes.push(list.sliceBytes(begin, endPos: list.byteLength()).clone())
-end 'splitPreludes'
-
 // renameCommand is the rename command: rest holds its name, then the rules, the flags and the programs.
 function renameCommand(rest StringArray, home ast.Home) returns ExitCode
 	var ruleTexts = ast.StringList.create(0)
-	var preludes = ast.StringList.create(0)
+	var preludes = StringArray.create(0)
 	var programs = ast.StringList.create(0)
 	for i in 1 upto rest.count() 'arguments'
 		if hasPrefix(rest.get(i), prefix: commandline.rulesFlagPrefix) 'rules'
@@ -1166,7 +1154,7 @@ function renameCommand(rest StringArray, home ast.Home) returns ExitCode
 				return diagnosticsExitCode
 			end 'unreadable'
 		end 'rules' else if hasPrefix(rest.get(i), prefix: commandline.preludeFlagPrefix) 'prelude'
-			splitPreludes(rest.get(i).sliceBytes(commandline.preludeFlagPrefix.byteLength(), endPos: rest.get(i).byteLength()), preludes: preludes)
+			preludes.append(rest.get(i).sliceBytes(commandline.preludeFlagPrefix.byteLength(), endPos: rest.get(i).byteLength()).split(commaText))
 		end 'prelude' else if rest.get(i).contains(ruleSeparator) 'rule'
 			ruleTexts.push(rest.get(i).clone())
 		end 'rule' else 'program'

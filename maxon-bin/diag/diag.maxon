@@ -275,27 +275,21 @@ function errorBefore(a CompileError, b CompileError) returns bool
 	return stringLess(a.message, b: b.message)
 end 'errorBefore'
 
+// errorOrder is the order of errorBefore, for the stable sort that keeps errors it does not order in the order they came.
+function errorOrder(a CompileError, b CompileError) returns Ordering
+	if errorBefore(a, b: b) then return Ordering.lessThan
+	if errorBefore(b, b: a) then return Ordering.greaterThan
+	return Ordering.equalTo
+end 'errorOrder'
+
 export function sortErrors(mutates errs ErrorList)
 	let n = errs.count()
-	for i in 1 upto n 'ins'
-		var j = i
-		while j > 0 'shift'
-			let prev = j - 1
-			if errorBefore(try errs.get(j) otherwise panic("errs: index out of range"), b: try errs.get(prev) otherwise panic("errs: index out of range")) 'swap'
-				let cur = (try errs.get(j) otherwise panic("errs: index out of range")).clone()
-				try errs.set(j, value: (try errs.get(prev) otherwise panic("errs: index out of range")).clone()) otherwise panic("errs: index out of range")
-				try errs.set(prev, value: cur) otherwise panic("errs: index out of range")
-				j = prev
-			end 'swap' else 'done'
-				break 'shift'
-			end 'done'
-		end 'shift'
-	end 'ins'
+	errs.sortBy(function(a CompileError, b CompileError) gives errorOrder(a, b: b))
 	// Two stages that refuse one name at one place say the same thing once: the order makes them neighbours.
 	var kept = ErrorList.create(0)
 	for i in 0 upto n 'unique'
-		if kept.count() > 0 and not errorBefore(kept.get(kept.count() - 1), b: errs.get(i)) then continue 'unique'
-		kept.push(errs.get(i).clone())
+		if kept.count() > 0 and not errorBefore(table.itemAt(kept, at: kept.count() - 1), b: table.itemAt(errs, at: i)) then continue 'unique'
+		kept.push(table.itemAt(errs, at: i).clone())
 	end 'unique'
 	if kept.count() != n then errs = kept
 end 'sortErrors'

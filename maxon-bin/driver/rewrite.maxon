@@ -104,7 +104,7 @@ end 'usageFailure'
 // renameKeyword renames the keyword in every .maxon and .md file under paths, and reports the files it could not lex, which
 // it leaves alone.
 function renameKeyword(rename Rename, paths ast.StringList) returns ExitCode
-	for word in syntax.keywordWords(rename.old) 'words'
+	for word in rename.old.split(syntax.keywordRunSeparator) 'words'
 		if not ast.isReserved(word) 'reserved'
 			printError("'{word}' is not a keyword of the current grammar: rename it before changing Maxon.g4\n")
 			return usageExitCode
@@ -533,7 +533,7 @@ end 'corpusTierOf'
 function firstComponentUnder(path String, root String) returns String
 	let below = project.pathBelow(path, dir: root)
 	if not below.isSome() then return ""
-	let names = project.splitAtByte(below.unwrap(), separator: ast.hostSeparator().byteAt(0))
+	let names = below.unwrap().split(ast.hostSeparator())
 	return (try names.first() otherwise panic("rewrite: a path below a directory with no name")).clone()
 end 'firstComponentUnder'
 
@@ -643,30 +643,10 @@ function rootOf(roots ast.StringList, file String) returns Option with Count
 	return Option.none
 end 'rootOf'
 
-// listsFile is whether files has file.
-function listsFile(files ast.StringList, file String) returns bool
-	for listed in files 'files'
-		if listed == file then return true
-	end 'files'
-	return false
-end 'listsFile'
-
 // orderedCounts is counts in ascending order.
 function orderedCounts(counts project.CountList) returns project.CountList
-	var sorted = project.CountList.create(0)
-	for count in counts 'each'
-		var merged = project.CountList.create(0)
-		var placed = false
-		for existing in sorted 'merge'
-			if not placed and count < existing 'before'
-				merged.push(count)
-				placed = true
-			end 'before'
-			merged.push(existing)
-		end 'merge'
-		if not placed then merged.push(count)
-		sorted = merged
-	end 'each'
+	var sorted = counts.clone()
+	sorted.sortBy(function(a Count, b Count) gives table.countOrder(a, b: b))
 	return sorted
 end 'orderedCounts'
 
@@ -694,7 +674,7 @@ function rewriteServices(roots ast.StringList, home ast.Home) returns ExitCode
 	end 'programs'
 	var files = ast.StringList.create(0)
 	for target in found.targets 'files'
-		if not listsFile(files, file: target.file) then files.push(target.file.clone())
+		if not files.contains(target.file) then files.push(target.file.clone())
 	end 'files'
 	files.sort()
 	var written = ast.StringList.create(0)

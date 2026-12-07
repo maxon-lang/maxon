@@ -131,7 +131,13 @@ let carriageReturnByte = 13 as Byte
 
 let newlineByte = 10 as Byte
 
+let newlineText = "\n"
+
 let spaceByte = 32 as Byte
+
+let spaceText = " "
+
+let commaText = ","
 
 let zeroByte = 48 as Byte
 
@@ -308,18 +314,13 @@ function hasByteOrderMark(text String) returns bool
 end 'hasByteOrderMark'
 
 // readLines is the lines of a file, whatever its line endings, without a byte order mark.
-function readLines(path String) returns ast.StringList
+function readLines(path String) returns StringArray
 	let filePath = try FilePath.from(path) otherwise panic("test: {path} is not a path")
 	let content = try File.readText(filePath) otherwise panic("test: cannot read {path}")
 	var text = content.clone()
 	if hasByteOrderMark(text) then text = text.sliceBytes(byteOrderMarkBytes, endPos: text.byteLength()).clone()
-	return splitLines(withoutCarriageReturns(text, loneToo: true))
+	return withoutCarriageReturns(text, loneToo: true).split(newlineText)
 end 'readLines'
-
-// splitLines is the lines of a text, which end at each newline; a text that ends in one has an empty last line.
-function splitLines(text String) returns ast.StringList
-	return project.splitAtByte(text, separator: newlineByte)
-end 'splitLines'
 
 // directiveNumber is the number a directive's text holds, for the directive that file has on one of its lines.
 function directiveNumber(text String, file String, directive String) returns Count
@@ -574,7 +575,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 				return usageExitCode
 			end 'malformed'
 		end 'executables' else if hasPrefix(rest.get(i), prefix: commandline.workerCountsFlag) 'workerCounts'
-			let words = commaWords(afterPrefix(rest.get(i), prefix: commandline.workerCountsFlag))
+			let words = afterPrefix(rest.get(i), prefix: commandline.workerCountsFlag).split(commaText)
 			for w in 0 upto words.count() 'counts'
 				let count = match consumes parseCount(words.get(w)) 'count'
 					some(n) gives n
@@ -1179,7 +1180,7 @@ function runInterpreted(compiled CompiledProgram, expect Expectation) returns Te
 		if out.behaviours > 0 then atSeed = " under the schedule of seed {schedule}"
 		let code = interp.exitStatus(out.exitCode)
 		if out.violations.count() > 0 'violated'
-			return TestResult.failed("the interpreter found a violation of the memory model{atSeed}:\n{joinLines(out.violations)}")
+			return TestResult.failed("the interpreter found a violation of the memory model{atSeed}:\n{out.violations.joined(separator: newlineText)}")
 		end 'violated'
 		if out.timedOut 'timedOut'
 			return TestResult.failed("timed out (interpreted): the interpreter ran past the run deadline of {testRunDeadlineMs} ms or its step limit{atSeed}")
@@ -1194,7 +1195,7 @@ function runInterpreted(compiled CompiledProgram, expect Expectation) returns Te
 			return TestResult.failed("the interpreter's stdout differs{atSeed}\n--- expected\n{expect.stdout}--- actual\n{out.stdout}")
 		end 'stdout'
 		if expect.frees.count() > 0 and not sameLines(out.frees, expected: expect.frees) 'frees'
-			return TestResult.failed("the interpreter freed in another order{atSeed}\n--- expected\n{joinLines(expect.frees)}\n--- actual\n{joinLines(out.frees)}")
+			return TestResult.failed("the interpreter freed in another order{atSeed}\n--- expected\n{expect.frees.joined(separator: newlineText)}\n--- actual\n{out.frees.joined(separator: newlineText)}")
 		end 'frees'
 		if out.behaviours == 0 then break 'schedules'
 	end 'schedules'
@@ -1210,7 +1211,7 @@ end 'runInterpreted'
 function interpretedViolations(compiled CompiledProgram, directory String) returns TestResult
 	let out = interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, deadlineMs: testRunDeadlineMs, workingDirectory: directory, seed: interp.seedOf(0), wantFrees: false, races: true, stdin: "", honoursHashEnvironment: true)
 	if out.uncheckedAccess 'wrong'
-		return TestResult.failed("the interpreter found an access left unchecked whose check fails:\n{joinLines(out.violations)}")
+		return TestResult.failed("the interpreter found an access left unchecked whose check fails:\n{out.violations.joined(separator: newlineText)}")
 	end 'wrong'
 	if out.timedOut 'timedOut'
 		return TestResult.failed("timed out (interpreted): the interpreter ran past the run deadline of {testRunDeadlineMs} ms or its step limit")
@@ -1506,7 +1507,7 @@ end 'runFixTest'
 // caseCode is the code that the first line of a fix case names after prefix, or nothing where its first line is no such line.
 function caseCode(text String, prefix String) returns Option with String
 	if not hasPrefix(text, prefix: prefix) then return Option.none
-	for line in splitLines(text) 'first'
+	for line in text.split(newlineText) 'first'
 		return Option.some(trimSpace(afterPrefix(line, prefix: prefix)).clone())
 	end 'first'
 	return Option.none

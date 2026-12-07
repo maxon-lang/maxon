@@ -134,10 +134,6 @@ let digitZero = 48 as Byte
 
 let digitNine = 57 as Byte
 
-function proofLower(depth Count) returns Count
-	return try depth - 1 otherwise panic("fuzz: a proof depth below 0")
-end 'proofLower'
-
 type ProofGen
 	var rng as Rand
 	var out as StringList
@@ -191,12 +187,12 @@ type ProofGen
 	end 'chance'
 
 	function fresh(mutates self, prefix String) returns String
-		names = try names + 1 otherwise panic("fuzz: more names than memory")
+		names = table.successor(names)
 		return "{prefix}{names}"
 	end 'fresh'
 
 	function label(mutates self) returns String
-		labels = try labels + 1 otherwise panic("fuzz: more labels than memory")
+		labels = table.successor(labels)
 		return "'l{labels}'"
 	end 'label'
 
@@ -205,11 +201,11 @@ type ProofGen
 	end 'line'
 
 	function indentMore(mutates self)
-		indent = try indent + 1 otherwise panic("fuzz: an indent past memory")
+		indent = table.successor(indent)
 	end 'indentMore'
 
 	function indentLess(mutates self)
-		indent = try indent - 1 otherwise panic("fuzz: an indent below 0")
+		indent = table.predecessor(indent)
 	end 'indentLess'
 
 	function focusMark() returns Count
@@ -402,7 +398,7 @@ type ProofGen
 			// The place stays at most 1, so a step from it stays inside the fixed array, which a read under the fact may take.
 			if self.chance(35) 'atLeast'
 				let k = self.pickFrom(1, n: 2)
-				condPlace = "{proofLower(k)}"
+				condPlace = "{table.predecessor(k)}"
 				return "{(try arrays.get(array) otherwise panic("arrays: index out of range")).text}.count() >= {k}"
 			end 'atLeast'
 			if self.chance(70) then return "{kwNot} {(try arrays.get(array) otherwise panic("arrays: index out of range")).text}.isEmpty()"
@@ -1012,7 +1008,7 @@ type ProofGen
 			self.focusUses()
 		end 'fact'
 		let size = self.blockSize()
-		self.block(proofLower(depth), statements: size)
+		self.block(table.predecessor(depth), statements: size)
 		self.focusRelease(mark)
 		self.indentLess()
 		if self.chance(25) 'else'
@@ -1020,7 +1016,7 @@ type ProofGen
 			self.line("{kwEnd} {label} {kwElse} {other}")
 			self.indentMore()
 			let more = self.blockSize()
-			self.block(proofLower(depth), statements: more)
+			self.block(table.predecessor(depth), statements: more)
 			self.indentLess()
 			self.line("{kwEnd} {other}")
 			return
@@ -1098,7 +1094,7 @@ type ProofGen
 			self.readAt(array, index: "({proofHandled("{v} - {start}", fallback: "0")})")
 		end 'fromStart'
 		let size = self.blockSize()
-		self.block(proofLower(depth), statements: size)
+		self.block(table.predecessor(depth), statements: size)
 		self.focusRelease(mark)
 		try readable.pop() otherwise ignore
 		try loops.pop() otherwise ignore
@@ -1201,7 +1197,7 @@ type ProofGen
 		self.focusUses()
 		if clamp != "" then self.clampMoves(array, clamp: clamp, loop: label)
 		let size = self.blockSize()
-		self.block(proofLower(depth), statements: size)
+		self.block(table.predecessor(depth), statements: size)
 		if drains and self.chance(80) then self.line("{kwTry} {(try arrays.get(array) otherwise panic("arrays: index out of range")).text}.pop() {kwOtherwise} {kwIgnore}")
 		if steps and not stepsFirst and self.chance(85) 'step'
 			self.line("{place} = {proofHandled("{place} + 1", fallback: "0")}")
@@ -1385,7 +1381,7 @@ type ProofGen
 	end 'start'
 
 	function finish(library String) returns String
-		return "{trimTrailingNewlines(library)}\n\n{joinStrings(out, separator: "\n")}\n"
+		return "{trimTrailingNewlines(library)}\n\n{out.joined(separator: "\n")}\n"
 	end 'finish'
 end 'ProofGen'
 
@@ -1417,9 +1413,9 @@ export function proofAccessTally(source String) returns project.CountList
 			start = i + 1
 			let access = proofAccessAt(text)
 			if access.isSome() 'access'
-				accesses = try accesses + 1 otherwise panic("fuzz: more accesses than memory")
+				accesses = table.successor(accesses)
 				if not containsText(text.sliceBytes(0, endPos: access.unwrap()), needle: "{kwTry} ") 'bare'
-					proven = try proven + 1 otherwise panic("fuzz: more accesses than memory")
+					proven = table.successor(proven)
 				end 'bare'
 			end 'access'
 		end 'line'

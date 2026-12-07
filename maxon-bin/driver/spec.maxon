@@ -249,7 +249,7 @@ type SpecOptions
 	// namesFile is whether the spec file of that name is one the run names: any, when it names none. The filters are judged
 	// against the named files before the shard cuts them (commandline.shardFlag).
 	function namesFile(name String) returns bool
-		return only.count() == 0 or listsText(only, text: name)
+		return only.count() == 0 or only.contains(name)
 	end 'namesFile'
 
 	// selectsFile is whether the run takes the spec file of that name, whether or not the directory still holds it.
@@ -1112,7 +1112,7 @@ end 'withoutPositions'
 // differently from maxon (docs/DIFFERENCES.md, "Where it differs from Maxon"), so only what the program decides, which error and where,
 // is maxon's. An error that names no place in the fragment is its code alone.
 function diagnosticPlaces(text String) returns String
-	let lines = splitLines(text)
+	let lines = text.split(newlineText)
 	var out = ast.StringList.create(0)
 	for i in 0 upto lines.count() 'lines'
 		let line = lines.get(i).clone()
@@ -1135,7 +1135,7 @@ function diagnosticPlaces(text String) returns String
 			out.push(head.clone())
 		end 'elsewhere'
 	end 'lines'
-	return joinLines(out)
+	return out.joined(separator: newlineText)
 end 'diagnosticPlaces'
 
 // placeEnd ends the place of a diagnostic, before its message.
@@ -1179,8 +1179,8 @@ end 'oneLine'
 
 // firstDifference says in a line where two texts first differ, by their lines.
 function firstDifference(expected String, actual String) returns String
-	let wanted = splitLines(expected)
-	let got = splitLines(actual)
+	let wanted = expected.split(newlineText)
+	let got = actual.split(newlineText)
 	let shared = minCount(wanted.count(), b: got.count())
 	for i in 0 upto shared 'lines'
 		if (try wanted.get(i) otherwise panic("wanted: index out of range")) != (try got.get(i) otherwise panic("got: index out of range")) 'differs'
@@ -1402,7 +1402,7 @@ function finishSpecs(tally SpecRun) returns ExitCode
 	removeTree(specRunDirectory(project.parentDir(tally.listPath)))
 	print("\n")
 	printSummary(tally)
-	if tally.toolRuns.count() > 0 then print("{toolRunsPrefix}{joinWith(tally.toolRuns, separator: "; ")}\n")
+	if tally.toolRuns.count() > 0 then print("{toolRunsPrefix}{tally.toolRuns.joined(separator: "; ")}\n")
 	tally.slowest.report()
 	if tally.options.record then writePassedList(tally.listPath, tally: tally)
 	if tally.options.saves() then writeResults(tally.options.savePath, lines: tally.saved)
@@ -1557,7 +1557,7 @@ function passedListText(tally SpecRun) returns String
 	for key in keys 'keys'
 		rows.push(passedRowText(key, scope: tally.scopes.getOr(key, fallback: "")))
 	end 'keys'
-	return "{joinLines(rows)}\n"
+	return "{rows.joined(separator: newlineText)}\n"
 end 'passedListText'
 
 // writePassedList writes the list of the next run.
@@ -1570,7 +1570,7 @@ end 'writePassedList'
 function printSummary(tally SpecRun)
 	var manual = ""
 	if tally.byHand.count() > 0 'byHand'
-		manual = ", {tally.byHand.count()} manual, left out: {joinWith(tally.byHand, separator: ", ")}"
+		manual = ", {tally.byHand.count()} manual, left out: {tally.byHand.joined(separator: ", ")}"
 	end 'byHand'
 	print("{tally.passed} passed, {tally.failed} failed, {tally.skipped} skipped{manual}\n")
 	if tally.skipped == 0 then return
@@ -1663,7 +1663,7 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	var before = PassedRows.create(0)
 	let listedFor = compiling.target.name()
 	if options.record and not recordsList(listedFor) 'unrecording'
-		printError("test: {commandline.recordPassedFlag} writes the list for a target that records ({joinWith(recordingHosts(), separator: scopeSeparator)}), and {listedFor} holds the unscoped rows of {passedListName} and records none\n")
+		printError("test: {commandline.recordPassedFlag} writes the list for a target that records ({recordingHosts().joined(separator: scopeSeparator)}), and {listedFor} holds the unscoped rows of {passedListName} and records none\n")
 		return usageExitCode
 	end 'unrecording'
 	let paths = specFiles(root)
@@ -1712,7 +1712,7 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	end 'named'
 	let unmatched = unmatchedFilters(loaded, filters: options.filters)
 	if unmatched.count() > 0 'unmatched'
-		printError("{commandline.specTestCommandName}: no test matched {joinWith(unmatched, separator: ", ")}\n")
+		printError("{commandline.specTestCommandName}: no test matched {unmatched.joined(separator: ", ")}\n")
 		return usageExitCode
 	end 'unmatched'
 	for spec in loaded 'files'
@@ -1931,17 +1931,10 @@ function unmatchedFilters(specs LoadedSpecs, filters ast.StringList) returns ast
 		end 'tests'
 	end 'files'
 	for pattern in filters 'patterns'
-		if not listsText(matched, text: pattern) then unmatched.push(pattern.clone())
+		if not matched.contains(pattern) then unmatched.push(pattern.clone())
 	end 'patterns'
 	return unmatched
 end 'unmatchedFilters'
-
-function listsText(list ast.StringList, text String) returns bool
-	for item in list 'items'
-		if item == text then return true
-	end 'items'
-	return false
-end 'listsText'
 
 function readText(file String) returns String
 	let path = try FilePath.from(file) otherwise panic("test: {file} is not a path")
@@ -2079,7 +2072,7 @@ function expectedCodes(test SpecTest, text String) returns ast.StringList
 	var codes = ast.StringList.create(0)
 	let expected = fenceText(test, text: text, base: compilerErrorFence, target: hostTarget())
 	if not expected.isSome() then return codes
-	let lines = splitLines(trimSpace(expected.unwrap()))
+	let lines = trimSpace(expected.unwrap()).split(newlineText)
 	let codeEnd = offsetBy(errorLinePrefix.byteLength(), by: diagnosticCodeWidth)
 	for i in 0 upto lines.count() 'lines'
 		if hasPrefix(lines.get(i), prefix: errorLinePrefix) and lines.get(i).byteLength() >= codeEnd 'listed'
@@ -2120,7 +2113,7 @@ function checkSpecError(test SpecTest, expected String, stem String, errs diag.E
 	for i in 0 upto errs.count() 'errors'
 		lines.push(diagnosticText(errs.get(i), sections: sections))
 	end 'errors'
-	var actual = trimSpace(joinLines(lines)).clone()
+	var actual = trimSpace(lines.joined(separator: newlineText)).clone()
 	var wanted = trimSpace(replaceText(expected, needle: "specs/{stem}/{test.name}.maxon", replacement: fragmentToken)).clone()
 	if test.positionsMoved 'moved'
 		actual = withoutPositions(actual)
@@ -2135,30 +2128,14 @@ end 'checkSpecError'
 // placesAgree is whether the diagnostics, as diagnosticPlaces gives them, are the ones expected, one for one: the same
 // code at the same place, or at any place where maxon named none.
 function placesAgree(wanted String, actual String) returns bool
-	let want = splitLines(wanted)
-	let got = splitLines(actual)
+	let want = wanted.split(newlineText)
+	let got = actual.split(newlineText)
 	if want.count() != got.count() then return false
 	for i in 0 upto want.count() 'each'
 		if want.get(i) != got.get(i) and not hasPrefix(got.get(i), prefix: "{want.get(i)}{placeEnd}") then return false
 	end 'each'
 	return true
 end 'placesAgree'
-
-function joinLines(lines ast.StringList) returns String
-	return joinWith(lines, separator: "\n")
-end 'joinLines'
-
-// joinWith is the texts of a list with the separator between each two.
-function joinWith(texts ast.StringList, separator String) returns String
-	var out = ByteArray.create(0)
-	var first = true
-	for text in texts 'each'
-		if not first then out.append(separator.toByteArray())
-		first = false
-		out.append(text.toByteArray())
-	end 'each'
-	return String.from(out)
-end 'joinWith'
 
 // How long the executable of a spec test that starts a slow tool may run, in milliseconds, where any other test's has
 // testRunDeadlineMs. A start of Windows PowerShell on a machine whose cores are shared takes most of ten seconds (the test of
@@ -2227,7 +2204,7 @@ function checkTracedOutput(test SpecTest, text String, out CollectedOutput, muta
 	let block = fenceText(test, text: text, base: logTraceFence, target: options.target)
 	var wanted = ""
 	if block.isSome() then wanted = normalizedLogTrace(block.unwrap())
-	let traced = compareStream(logTraceFence, wanted: wanted, actual: normalizedLogTrace(joinLines(drain.lines)))
+	let traced = compareStream(logTraceFence, wanted: wanted, actual: normalizedLogTrace(drain.lines.joined(separator: newlineText)))
 	if traced.outcome == TestOutcome.testFailed then return traced
 	return checkSpecOutput(test, text: text, out: out, target: options.target)
 end 'checkTracedOutput'

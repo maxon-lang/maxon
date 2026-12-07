@@ -217,7 +217,7 @@ export type Corpus
 			if ended then panic("dupescan: a token after the end of its file")
 			let start = t.start as Count
 			while scanned < start and scanned < f.text.byteLength() 'lines'
-				if f.text.byteAt(scanned) == newlineByte then line = try line + 1 otherwise panic("dupescan: more lines than a count holds")
+				if f.text.byteAt(scanned) == newlineByte then line = table.successor(line)
 				scanned = scanned + 1
 			end 'lines'
 			kinds.push(try t.kind.ordinal as Byte otherwise panic("dupescan: a token kind past a byte"))
@@ -225,7 +225,7 @@ export type Corpus
 			lengths.push(t.length)
 			lines.push(try line as diag.U32 otherwise panic("dupescan: a line past the range of its record"))
 			columns.push(try column as diag.U32 otherwise panic("dupescan: a column past the range of its record"))
-			column = try column + 1 otherwise panic("dupescan: a column past a count")
+			column = table.successor(column)
 			if t.kind == syntax.TokenKind.newline then column = 0
 			fileOf.push(file)
 			named.push(isNamed)
@@ -295,7 +295,7 @@ export type Corpus
 			until = until + 1
 		end 'line'
 		if until == file.limit then return file.text.byteLength()
-		return wordOf(starts, at: until) as Count
+		return table.itemAt(starts, at: until) as Count
 	end 'lineEndAt'
 
 	export function kindAt(at Count) returns Byte
@@ -303,15 +303,15 @@ export type Corpus
 	end 'kindAt'
 
 	export function lineAt(at Count) returns Count
-		return wordOf(lines, at: at) as Count
+		return table.itemAt(lines, at: at) as Count
 	end 'lineAt'
 
 	export function columnAt(at Count) returns Count
-		return wordOf(columns, at: at) as Count
+		return table.itemAt(columns, at: at) as Count
 	end 'columnAt'
 
 	export function fileAt(at Count) returns Count
-		return wordOf(fileOf, at: at) as Count
+		return table.itemAt(fileOf, at: at) as Count
 	end 'fileAt'
 
 	export function fileOfToken(at Count) returns borrowed ScannedFile
@@ -319,8 +319,8 @@ export type Corpus
 	end 'fileOfToken'
 
 	export function textAt(at Count) returns String
-		let start = wordOf(starts, at: at) as Count
-		let length = wordOf(lengths, at: at) as Count
+		let start = table.itemAt(starts, at: at) as Count
+		let length = table.itemAt(lengths, at: at) as Count
 		let file = self.fileOfToken(at)
 		return file.text.sliceBytes(start, endPos: start + length).clone()
 	end 'textAt'
@@ -341,7 +341,7 @@ export type Corpus
 
 	// alikeKey is a number equal for two tokens exactly when they are alike.
 	function alikeKey(at Count) returns Count
-		return wordOf(alikeKeys, at: at) as Count
+		return table.itemAt(alikeKeys, at: at) as Count
 	end 'alikeKey'
 
 	// alikeKeyNumbers numbers each token's key as a node of a trie, reached from the node of its statement's names. A token
@@ -432,7 +432,7 @@ export type Corpus
 	end 'sortedKeysOf'
 
 	function textOf(at Count) returns Count
-		return wordOf(texts, at: at) as Count
+		return table.itemAt(texts, at: at) as Count
 	end 'textOf'
 
 	function isNamed(at Count) returns bool
@@ -440,7 +440,7 @@ export type Corpus
 	end 'isNamed'
 
 	export function sameText(a Count, b Count) returns bool
-		return wordOf(texts, at: a) == wordOf(texts, at: b)
+		return table.itemAt(texts, at: a) == table.itemAt(texts, at: b)
 	end 'sameText'
 
 	// textNumbers numbers the tokens' texts, the first text met first.
@@ -469,10 +469,10 @@ export type Corpus
 	end 'numberText'
 
 	function sameBytes(a Count, b Count) returns bool
-		let length = wordOf(lengths, at: a) as Count
-		if length != wordOf(lengths, at: b) as Count then return false
-		let startA = wordOf(starts, at: a) as Count
-		let startB = wordOf(starts, at: b) as Count
+		let length = table.itemAt(lengths, at: a) as Count
+		if length != table.itemAt(lengths, at: b) as Count then return false
+		let startA = table.itemAt(starts, at: a) as Count
+		let startB = table.itemAt(starts, at: b) as Count
 		let fileA = self.fileAt(a)
 		let fileB = self.fileAt(b)
 		for i in 0 upto length 'bytes'
@@ -484,7 +484,7 @@ export type Corpus
 	// mixText is the hash with the bytes of the token's text mixed in, and their count.
 	function mixText(at Count, into Word64) returns Word64
 		let file = self.fileOfToken(at)
-		return mixBytes(into, text: file.text, start: wordOf(starts, at: at) as Count, length: wordOf(lengths, at: at) as Count)
+		return mixBytes(into, text: file.text, start: table.itemAt(starts, at: at) as Count, length: table.itemAt(lengths, at: at) as Count)
 	end 'mixText'
 
 	function byteOf(file Count, offset Count) returns Byte
@@ -526,7 +526,7 @@ export type Corpus
 
 	// significantTo is how many tokens before the place are not layout.
 	function significantTo(at Count) returns Count
-		return wordOf(significantBefore, at: at) as Count
+		return table.itemAt(significantBefore, at: at) as Count
 	end 'significantTo'
 
 	function significantCounts() returns Words
@@ -549,7 +549,7 @@ export type Corpus
 		if self.isLayout(at) then return false
 		let file = self.fileOfToken(at)
 		if at == file.first then return true
-		return self.isLayout(try at - 1 otherwise panic("dupescan: a token before the corpus"))
+		return self.isLayout(table.predecessor(at))
 	end 'startsLine'
 
 	export function isNewline(at Count) returns bool
@@ -566,10 +566,6 @@ end 'forward'
 function backward(at Count, by Count) returns Count
 	return try at - by otherwise panic("dupescan: a place before the first")
 end 'backward'
-
-function wordOf(words Words, at Count) returns diag.U32
-	return try words.get(at) otherwise panic("dupescan: a token past the corpus")
-end 'wordOf'
 
 // isLayoutKind is whether a token kind is a line's end or a change of its indent, which carry the shape of the code and no
 // text a reader would call a difference.

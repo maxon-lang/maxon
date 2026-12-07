@@ -397,7 +397,7 @@ function numbered(source String) returns String
 		if source.byteAt(i) == 10 'line'
 			out.append(numberedLine(number, text: source.sliceBytes(start, endPos: i)).toByteArray())
 			start = i + 1
-			number = try number + 1 otherwise panic("fuzz: more lines than memory")
+			number = table.successor(number)
 		end 'line'
 	end 'bytes'
 	out.append(numberedLine(number, text: source.sliceBytes(start, endPos: n)).toByteArray())
@@ -464,7 +464,7 @@ type FuzzTally
 
 	// add takes in the counts of a worker's line, which says whether it was one.
 	function add(mutates self, tallyLine String) returns bool
-		let words = splitWords(tallyLine)
+		let words = tallyLine.split(spaceText).filter(function(word String) gives word != "")
 		if words.count() < tallyWords or words.get(0) != "tally" then return false
 		var numbers = project.CountList.create(0)
 		for i in 1 upto tallyWords 'numbers'
@@ -490,7 +490,7 @@ type FuzzTally
 			if split.isSome() 'pair'
 				let at = split.unwrap()
 				let code = words.get(i).sliceBytes(0, endPos: at)
-				let count = parseSeed(words.get(i).sliceBytes(try at + 1 otherwise panic("fuzz: a colon past memory"), endPos: words.get(i).byteLength()))
+				let count = parseSeed(words.get(i).sliceBytes(table.successor(at), endPos: words.get(i).byteLength()))
 				if count.isSome() then self.reject(code, programs: count.unwrap())
 			end 'pair'
 		end 'codes'
@@ -498,24 +498,9 @@ type FuzzTally
 	end 'add'
 end 'FuzzTally'
 
-// splitWords is the words of a line, which are cut at spaces.
-function splitWords(text String) returns ast.StringList
-	var words = ast.StringList.create(0)
-	var start = 0 as Count
-	let n = text.byteLength()
-	for i in 0 upto n 'bytes'
-		if text.byteAt(i) == spaceByte 'cut'
-			if i > start then words.push(text.sliceBytes(start, endPos: i).clone())
-			start = i + 1
-		end 'cut'
-	end 'bytes'
-	if n > start then words.push(text.sliceBytes(start, endPos: n).clone())
-	return words
-end 'splitWords'
-
 // fail reports a program that is a failure: it is kept, and the first few are printed whole.
 function fail(mutates tally FuzzTally, options FuzzOptions, seed Count, source String, message String)
-	tally.failures = try tally.failures + 1 otherwise panic("fuzz: more failures than memory")
+	tally.failures = table.successor(tally.failures)
 	keepSource(options.keep, name: "seed{seed}.maxon", source: source)
 	if tally.failures <= maxReportedFailures 'whole'
 		print("seed {seed}: {message}\n{numbered(source)}\n")
@@ -619,16 +604,14 @@ function fuzzWorker(options FuzzOptions, library String) returns ExitCode
 		end 'deadlocked' else if outcome.scheduleMismatch != "" 'mismatch'
 			fail(tally, options: options, seed: seed, source: source, message: "a program written to give one output under every schedule gives another: {outcome.scheduleMismatch}")
 		end 'mismatch' else if outcome.timedOut 'timedOut'
-			tally.timedOut = try tally.timedOut + 1 otherwise panic("fuzz: more programs than memory")
+			tally.timedOut = table.successor(tally.timedOut)
 			keepSource(options.keep, name: "timeout{seed}.maxon", source: source)
 		end 'timedOut' else 'accepted'
-			tally.accepted = try tally.accepted + 1 otherwise panic("fuzz: more programs than memory")
+			tally.accepted = table.successor(tally.accepted)
 			if options.proofs then tally.countAccesses(fuzz.proofAccessTally(source))
-			if outcome.exitCode != 0 'trapped'
-				tally.trapped = try tally.trapped + 1 otherwise panic("fuzz: more programs than memory")
-			end 'trapped'
+			if outcome.exitCode != 0 then tally.trapped = table.successor(tally.trapped)
 			if outcome.behaviours > 0 'concurrent'
-				tally.concurrent = try tally.concurrent + 1 otherwise panic("fuzz: more programs than memory")
+				tally.concurrent = table.successor(tally.concurrent)
 				tally.behaviours = try tally.behaviours + outcome.behaviours otherwise panic("fuzz: more behaviours than memory")
 			end 'concurrent'
 			if generated.isPlanted() 'planted'
@@ -636,7 +619,7 @@ function fuzzWorker(options FuzzOptions, library String) returns ExitCode
 				if refusal != "" 'plantAccepted'
 					fail(tally, options: options, seed: seed, source: generated.planted, message: "the checker must refuse the planted {generated.plantName} at lines {generated.plantFirst} to {generated.plantLast} with an ownership error, and {refusal}")
 				end 'plantAccepted' else 'plantRefused'
-					tally.planted = try tally.planted + 1 otherwise panic("fuzz: more programs than memory")
+					tally.planted = table.successor(tally.planted)
 				end 'plantRefused'
 			end 'planted'
 			if options.native 'native'
@@ -644,10 +627,8 @@ function fuzzWorker(options FuzzOptions, library String) returns ExitCode
 				if check.mismatch != "" 'mismatch'
 					fail(tally, options: options, seed: seed, source: source, message: "the executable and the interpreter differ: {check.mismatch}")
 				end 'mismatch' else if check.ran 'ran'
-					tally.compared = try tally.compared + 1 otherwise panic("fuzz: more programs than memory")
-					if outcome.behaviours > 0 'concurrent'
-						tally.comparedConcurrent = try tally.comparedConcurrent + 1 otherwise panic("fuzz: more programs than memory")
-					end 'concurrent'
+					tally.compared = table.successor(tally.compared)
+					if outcome.behaviours > 0 then tally.comparedConcurrent = table.successor(tally.comparedConcurrent)
 				end 'ran'
 			end 'native'
 		end 'accepted'
@@ -732,7 +713,7 @@ function runChunk(options FuzzOptions, first Count, count Count, mutates tally F
 	let source = generatedProgram(options, seed: current, library: found.unwrap()).source.clone()
 	fail(tally, options: options, seed: current, source: source, message: "internal compiler error: {trimSpace(result.stderr)}")
 	let after = try (first + count) - (current + 1) otherwise panic("fuzz: a worker's marker is after its chunk")
-	return runChunk(options, first: try current + 1 otherwise panic("fuzz: the seeds pass the largest number"), count: after, tally: tally)
+	return runChunk(options, first: table.successor(current), count: after, tally: tally)
 end 'runChunk'
 
 // fuzzSummary prints the counts of a run and gives its exit code: 0 for a run with no failure.
@@ -748,7 +729,7 @@ function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitC
 	if tally.compared > 0 'compared'
 		print("{tally.compared} accepted programs also ran as executables with the same output and exit code, {tally.comparedConcurrent} of them scheduling behaviours, each run {nativeBehaviourRuns} times with {workerCountText()}\n")
 	end 'compared'
-	print("{options.count} programs: {tally.accepted} accepted and clean ({tally.trapped} of them ended in a trap, {tally.timedOut} ran out of steps), {total} rejected by the checker [{fuzz.joinStrings(parts, separator: " ")}], {tally.failures} failed\n")
+	print("{options.count} programs: {tally.accepted} accepted and clean ({tally.trapped} of them ended in a trap, {tally.timedOut} ran out of steps), {total} rejected by the checker [{parts.joined(separator: " ")}], {tally.failures} failed\n")
 	if options.proofs 'proofs'
 		print("{tally.accesses} accesses in the accepted programs, {tally.proven} of them proven by the analysis\n")
 	end 'proofs' else if options.concurrent 'concurrent'

@@ -47,14 +47,6 @@ let intTypeWord = "int"
 
 let withWord = "with"
 
-function stepOn(at Count) returns Count
-	return try at + 1 otherwise panic("extents: a text longer than memory")
-end 'stepOn'
-
-function stepBack(at Count) returns Count
-	return try at - 1 otherwise panic("extents: a step back from the start of the text")
-end 'stepBack'
-
 function isWordByte(c Byte) returns bool
 	return (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == underscoreByte or c >= 128
 end 'isWordByte'
@@ -75,7 +67,7 @@ end 'isClosing'
 export function skipSpace(text String, at Count) returns Count
 	var i = at
 	while i < text.byteLength() and isSpaceByte(text.byteAt(i)) 'space'
-		i = stepOn(i)
+		i = table.successor(i)
 	end 'space'
 	return i
 end 'skipSpace'
@@ -84,7 +76,7 @@ end 'skipSpace'
 export function wordEnd(text String, at Count) returns Count
 	var i = at
 	while i < text.byteLength() and isWordByte(text.byteAt(i)) 'word'
-		i = stepOn(i)
+		i = table.successor(i)
 	end 'word'
 	return i
 end 'wordEnd'
@@ -92,8 +84,8 @@ end 'wordEnd'
 // dottedEnd is past a word and the dotted words after it, as a qualified name or a number with a fraction is written.
 function dottedEnd(text String, at Count) returns Count
 	var i = wordEnd(text, at: at)
-	while i < text.byteLength() and text.byteAt(i) == dotByte and stepOn(i) < text.byteLength() and isWordByte(text.byteAt(stepOn(i))) 'dots'
-		i = wordEnd(text, at: stepOn(i))
+	while i < text.byteLength() and text.byteAt(i) == dotByte and table.successor(i) < text.byteLength() and isWordByte(text.byteAt(table.successor(i))) 'dots'
+		i = wordEnd(text, at: table.successor(i))
 	end 'dots'
 	return i
 end 'dottedEnd'
@@ -101,29 +93,29 @@ end 'dottedEnd'
 // floatEnd is past the float literal that starts at at: its digits and point, and the sign of its exponent.
 function floatEnd(text String, at Count) returns Count
 	let i = dottedEnd(text, at: at)
-	let before = text.byteAt(try i - 1 otherwise panic("ast: a float literal has no digits"))
+	let before = text.byteAt(table.predecessor(i))
 	if i < text.byteLength() and (text.byteAt(i) == 43 or text.byteAt(i) == 45) and (before == 101 or before == 69) 'signed'
-		return wordEnd(text, at: stepOn(i))
+		return wordEnd(text, at: table.successor(i))
 	end 'signed'
 	return i
 end 'floatEnd'
 
 // stringEnd is past the string literal whose opening quote is at at, with the interpolations in it.
 function stringEnd(text String, at Count) returns Count
-	var i = stepOn(at)
+	var i = table.successor(at)
 	let n = text.byteLength()
 	while i < n 'chars'
 		let c = text.byteAt(i)
 		if c == backslashByte 'escape'
-			i = stepOn(stepOn(i))
+			i = table.successor(table.successor(i))
 		end 'escape' else if c == quoteByte 'close'
-			return stepOn(i)
+			return table.successor(i)
 		end 'close' else if c == openBraceByte 'interpolation'
 			i = closingEnd(text, at: i)
 		end 'interpolation' else if c == newlineByte 'unclosed'
 			return i
 		end 'unclosed' else 'plain'
-			i = stepOn(i)
+			i = table.successor(i)
 		end 'plain'
 	end 'chars'
 	return n
@@ -132,16 +124,16 @@ end 'stringEnd'
 // byteStringEnd is past the byte string literal that starts with its b at at: its text has no interpolation, and a newline
 // is part of it.
 function byteStringEnd(text String, at Count) returns Count
-	var i = stepOn(stepOn(at))
+	var i = table.successor(table.successor(at))
 	let n = text.byteLength()
 	while i < n 'chars'
 		let c = text.byteAt(i)
 		if c == backslashByte 'escape'
-			i = stepOn(stepOn(i))
+			i = table.successor(table.successor(i))
 		end 'escape' else if c == quoteByte 'close'
-			return stepOn(i)
+			return table.successor(i)
 		end 'close' else 'plain'
-			i = stepOn(i)
+			i = table.successor(i)
 		end 'plain'
 	end 'chars'
 	return n
@@ -154,11 +146,11 @@ function characterEnd(text String, at Count) returns Count
 	while i < n 'chars'
 		let c = text.byteAt(i)
 		if c == backslashByte 'escape'
-			i = stepOn(stepOn(i))
+			i = table.successor(table.successor(i))
 		end 'escape' else if c == apostropheByte 'close'
-			return stepOn(i)
+			return table.successor(i)
 		end 'close' else 'plain'
-			i = stepOn(i)
+			i = table.successor(i)
 		end 'plain'
 	end 'chars'
 	return n
@@ -166,11 +158,11 @@ end 'characterEnd'
 
 // labelEnd is past the quoted label whose opening apostrophe is at at.
 export function labelEnd(text String, at Count) returns Count
-	var i = stepOn(at)
+	var i = table.successor(at)
 	while i < text.byteLength() and text.byteAt(i) != apostropheByte and text.byteAt(i) != newlineByte 'chars'
-		i = stepOn(i)
+		i = table.successor(i)
 	end 'chars'
-	if i < text.byteLength() and text.byteAt(i) == apostropheByte then return stepOn(i)
+	if i < text.byteLength() and text.byteAt(i) == apostropheByte then return table.successor(i)
 	return i
 end 'labelEnd'
 
@@ -187,7 +179,7 @@ end 'jumpEnd'
 export function lineEnd(text String, at Count) returns Count
 	var i = at
 	while i < text.byteLength() and text.byteAt(i) != newlineByte 'line'
-		i = stepOn(i)
+		i = table.successor(i)
 	end 'line'
 	return i
 end 'lineEnd'
@@ -195,8 +187,8 @@ end 'lineEnd'
 // lineBegin is where the line that holds at starts.
 export function lineBegin(text String, at Count) returns Count
 	var i = at
-	while i > 0 and text.byteAt(stepBack(i)) != newlineByte 'line'
-		i = stepBack(i)
+	while i > 0 and text.byteAt(table.predecessor(i)) != newlineByte 'line'
+		i = table.predecessor(i)
 	end 'line'
 	return i
 end 'lineBegin'
@@ -204,7 +196,7 @@ end 'lineBegin'
 // lineAfter is where the line after the one that holds at starts, or the end of the text.
 export function lineAfter(text String, at Count) returns Count
 	let finish = lineEnd(text, at: at)
-	if finish < text.byteLength() then return stepOn(finish)
+	if finish < text.byteLength() then return table.successor(finish)
 	return finish
 end 'lineAfter'
 
@@ -221,11 +213,11 @@ function tokenEnd(text String, at Count) returns Count
 	let c = text.byteAt(at)
 	if c == quoteByte then return stringEnd(text, at: at)
 	if c == apostropheByte then return labelEnd(text, at: at)
-	if c == slashByte and stepOn(at) < text.byteLength() and text.byteAt(stepOn(at)) == slashByte 'comment'
+	if c == slashByte and table.successor(at) < text.byteLength() and text.byteAt(table.successor(at)) == slashByte 'comment'
 		return lineEnd(text, at: at)
 	end 'comment'
 	if isWordByte(c) then return wordEnd(text, at: at)
-	return stepOn(at)
+	return table.successor(at)
 end 'tokenEnd'
 
 // closingEnd is past the bracket that closes the one at at, skipping strings, labels and comments.
@@ -236,10 +228,10 @@ function closingEnd(text String, at Count) returns Count
 	while i < n 'tokens'
 		let c = text.byteAt(i)
 		if isOpening(c) 'open'
-			depth = stepOn(depth)
+			depth = table.successor(depth)
 		end 'open' else if isClosing(c) 'close'
 			depth = try depth - 1 otherwise 0 as Count
-			if depth == 0 then return stepOn(i)
+			if depth == 0 then return table.successor(i)
 		end 'close'
 		i = tokenEnd(text, at: i)
 	end 'tokens'
@@ -285,9 +277,9 @@ export function exprStart(t Tree, e NodeID) returns Count
 	if k == NodeKind.fromExpr then return exprStart(t, e: fromExprHead(t, id: e))
 	if k == NodeKind.rangeExpr then return exprStart(t, e: rangeExprLow(t, id: e))
 	let start = t.startOf(e) as Count
-	if k == NodeKind.charLit and start > 0 and t.text.byteAt(stepBack(start)) == apostropheByte 'character'
+	if k == NodeKind.charLit and start > 0 and t.text.byteAt(table.predecessor(start)) == apostropheByte 'character'
 		// A character literal's text starts after its opening quote (characterEnd), and the expression at the quote.
-		return stepBack(start)
+		return table.predecessor(start)
 	end 'character'
 	return start
 end 'exprStart'
@@ -307,17 +299,17 @@ export function exprEnd(t Tree, e NodeID) returns Option with Count
 	if k == NodeKind.rangeExpr then return exprEnd(t, e: rangeExprHigh(t, id: e))
 	if k == NodeKind.castExpr then return Option.some(typeEnd(t.text, at: wordEnd(t.text, at: start)))
 	if k == NodeKind.memberExpr and t.text.byteAt(start) != dotByte then return Option.none
-	if k == NodeKind.memberExpr then return Option.some(wordEnd(t.text, at: skipSpace(t.text, at: stepOn(start))))
+	if k == NodeKind.memberExpr then return Option.some(wordEnd(t.text, at: skipSpace(t.text, at: table.successor(start))))
 	if k == NodeKind.callExpr or k == NodeKind.collectionLitExpr or k == NodeKind.tupleExpr 'bracketed'
 		return Option.some(closingEnd(t.text, at: start))
 	end 'bracketed'
 	if k == NodeKind.floatLit 'float'
 		var at = start
-		if t.text.byteAt(at) == minusByte then at = skipSpace(t.text, at: stepOn(at))
+		if t.text.byteAt(at) == minusByte then at = skipSpace(t.text, at: table.successor(at))
 		return Option.some(floatEnd(t.text, at: at))
 	end 'float'
 	if k == NodeKind.intLit and t.text.byteAt(start) == minusByte 'negative'
-		return Option.some(dottedEnd(t.text, at: skipSpace(t.text, at: stepOn(start))))
+		return Option.some(dottedEnd(t.text, at: skipSpace(t.text, at: table.successor(start))))
 	end 'negative'
 	// A name ends where its word does, unless it is a qualified one, which starts at its module's name and is the member's
 	// (Tree.becomeName): a local's name before a member or a method (`words.filter(...)`) is the name alone.
@@ -371,29 +363,29 @@ export function exprExtent(t Tree, e NodeID) returns Option with Extent
 	while i < until 'balance'
 		let c = t.text.byteAt(i)
 		if c == openParenByte 'open'
-			unclosed = stepOn(unclosed)
+			unclosed = table.successor(unclosed)
 		end 'open' else if c == closeParenByte 'close'
 			if unclosed > 0 'paired'
 				unclosed = unclosed - 1
 			end 'paired' else 'unpaired'
-				unopened = stepOn(unopened)
+				unopened = table.successor(unopened)
 			end 'unpaired'
 		end 'close'
 		i = tokenEnd(t.text, at: i)
 	end 'balance'
 	while unopened > 0 'opens'
 		var back = begin
-		while back > 0 and isSpaceByte(t.text.byteAt(stepBack(back))) 'space'
-			back = stepBack(back)
+		while back > 0 and isSpaceByte(t.text.byteAt(table.predecessor(back))) 'space'
+			back = table.predecessor(back)
 		end 'space'
-		if back == 0 or t.text.byteAt(stepBack(back)) != openParenByte then return Option.none
-		begin = stepBack(back)
+		if back == 0 or t.text.byteAt(table.predecessor(back)) != openParenByte then return Option.none
+		begin = table.predecessor(back)
 		unopened = unopened - 1
 	end 'opens'
 	while unclosed > 0 'closes'
 		let next = skipSpace(t.text, at: until)
 		if next >= t.text.byteLength() or t.text.byteAt(next) != closeParenByte then return Option.none
-		until = stepOn(next)
+		until = table.successor(next)
 		unclosed = unclosed - 1
 	end 'closes'
 	return Option.some(Extent.make(try begin as diag.U32 otherwise panic("extents: an offset past a module"), until: try until as diag.U32 otherwise panic("extents: an offset past a module")))
@@ -415,21 +407,21 @@ let assignText = "="
 
 function operatorBefore(text String, at Count) returns bool
 	var i = at
-	while i > 0 and (text.byteAt(stepBack(i)) == 32 or text.byteAt(stepBack(i)) == 9) 'space'
-		i = stepBack(i)
+	while i > 0 and (text.byteAt(table.predecessor(i)) == 32 or text.byteAt(table.predecessor(i)) == 9) 'space'
+		i = table.predecessor(i)
 	end 'space'
 	if i == 0 then return false
-	let last = stepBack(i)
+	let last = table.predecessor(i)
 	if isWordByte(text.byteAt(last)) 'word'
 		var first = last
-		while first > 0 and isWordByte(text.byteAt(stepBack(first))) 'back'
-			first = stepBack(first)
+		while first > 0 and isWordByte(text.byteAt(table.predecessor(first))) 'back'
+			first = table.predecessor(first)
 		end 'back'
 		return holdsWord(operatorWords, word: text.sliceBytes(first, endPos: i))
 	end 'word'
 	var first = i
-	while first > 0 and holdsByte(operatorBytes, c: text.byteAt(stepBack(first))) 'symbols'
-		first = stepBack(first)
+	while first > 0 and holdsByte(operatorBytes, c: text.byteAt(table.predecessor(first))) 'symbols'
+		first = table.predecessor(first)
 	end 'symbols'
 	return first < i and text.sliceBytes(first, endPos: i) != assignText
 end 'operatorBefore'
@@ -437,7 +429,7 @@ end 'operatorBefore'
 function continuesAfter(text String, at Count) returns bool
 	var i = at
 	while i < text.byteLength() and (text.byteAt(i) == 32 or text.byteAt(i) == 9) 'space'
-		i = stepOn(i)
+		i = table.successor(i)
 	end 'space'
 	if i >= text.byteLength() then return false
 	let c = text.byteAt(i)
@@ -456,10 +448,10 @@ end 'holdsByte'
 function holdsWord(list String, word String) returns bool
 	var start = 0 as Count
 	let n = list.byteLength()
-	for i in 0 upto stepOn(n) 'scan'
+	for i in 0 upto table.successor(n) 'scan'
 		if i == n or list.byteAt(i) == 32 'cut'
 			if list.sliceBytes(start, endPos: i) == word then return true
-			start = stepOn(i)
+			start = table.successor(i)
 		end 'cut'
 	end 'scan'
 	return false
@@ -476,14 +468,14 @@ export function arithmeticParent(t Tree, e NodeID) returns NodeID
 	let n = t.records.count()
 	var before = e as Count
 	var after = e as Count
-	while before > 1 or stepOn(after) < n 'out'
+	while before > 1 or table.successor(after) < n 'out'
 		if before > 1 'down'
-			before = stepBack(before)
+			before = table.predecessor(before)
 			let node = try before as NodeID otherwise panic("extents: more nodes than a NodeID holds")
 			if takesOperand(t, node: node, e: e) then return node
 		end 'down'
-		if stepOn(after) < n 'up'
-			after = stepOn(after)
+		if table.successor(after) < n 'up'
+			after = table.successor(after)
 			let node = try after as NodeID otherwise panic("extents: more nodes than a NodeID holds")
 			if takesOperand(t, node: node, e: e) then return node
 		end 'up'
@@ -557,11 +549,11 @@ export function boundPlace(text String, at Count, param String) returns Option w
 	while i < finish 'header'
 		let c = text.byteAt(i)
 		let next = tokenEnd(text, at: i)
-		if c == slashByte and next == finish and stepOn(i) < finish and text.byteAt(stepOn(i)) == slashByte 'comment'
+		if c == slashByte and next == finish and table.successor(i) < finish and text.byteAt(table.successor(i)) == slashByte 'comment'
 			return Option.none
 		end 'comment'
 		if isOpening(c) 'open'
-			depth = stepOn(depth)
+			depth = table.successor(depth)
 		end 'open' else if isClosing(c) 'close'
 			depth = try depth - 1 otherwise 0 as Count
 		end 'close' else if depth == 0 and text.sliceBytes(i, endPos: next) == whereWord 'where'
@@ -580,7 +572,7 @@ export function boundPlace(text String, at Count, param String) returns Option w
 			return Option.some(BoundPlace.after(spaceBefore(text, at: partEnd, from: part), from: part))
 		end 'own'
 		if partEnd == finish then break 'constraints'
-		part = skipSpace(text, at: stepOn(partEnd))
+		part = skipSpace(text, at: table.successor(partEnd))
 	end 'constraints'
 	return Option.some(BoundPlace.make(spaceBefore(text, at: finish, from: at), form: BoundForm.newConstraint))
 end 'boundPlace'
@@ -592,7 +584,7 @@ function constraintEnd(text String, at Count, finish Count) returns Count
 	while i < finish 'tokens'
 		let c = text.byteAt(i)
 		if isOpening(c) 'open'
-			depth = stepOn(depth)
+			depth = table.successor(depth)
 		end 'open' else if isClosing(c) 'close'
 			depth = try depth - 1 otherwise 0 as Count
 		end 'close' else if depth == 0 and c == commaByte 'comma'
@@ -606,8 +598,8 @@ end 'constraintEnd'
 // spaceBefore is where the white space before at starts, going back no further than from.
 function spaceBefore(text String, at Count, from Count) returns Count
 	var i = at
-	while i > from and isSpaceByte(text.byteAt(stepBack(i))) 'back'
-		i = stepBack(i)
+	while i > from and isSpaceByte(text.byteAt(table.predecessor(i))) 'back'
+		i = table.predecessor(i)
 	end 'back'
 	return i
 end 'spaceBefore'
