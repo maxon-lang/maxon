@@ -666,6 +666,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-06 | fb850951 | dupescan reports no false group and groups locally; every ledger re-seeded | 229078 | 2990 | 2895 | 2877 | 10449845 | 983.3 | 1021.0 | desky x64-windows |  | 1969 |
 | 2026-12-06 | 61b9836d | The gate names itself to every program it starts, so no launcher builds over it | 229152 | 2917 | 2887 | 2961 | 10450485 | 971.2 | 1010.5 | desky x64-windows |  | 1937 |
 | 2026-12-06 | 4c23dcfe | dupescan: a cut that does not verify keeps its copies across the statements they changed | 229195 | 2982 | 2830 | 2917 | 10452661 | 978.9 | 1018.2 | desky x64-windows |  | 1911 |
+| 2026-12-06 | e852a44d | The backend and opt tests share their repeated setup through helpers | 229195 | 2952 | 2973 | 2903 | 10452661 | 981.7 | 1023.4 | desky x64-windows |  | 1922 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
