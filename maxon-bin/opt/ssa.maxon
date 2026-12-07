@@ -157,7 +157,7 @@ export type Ssa
 		for v in 0 upto n 'number'
 			if not (try promotable.get(v) otherwise panic("promotable: index out of range")) 'stays'
 				try newSlot.set(v, value: stays) otherwise panic("newSlot: index out of range")
-				stays = plusOne(stays)
+				stays = table.successor(stays)
 			end 'stays'
 		end 'number'
 		let moved = try n - stays otherwise panic("opt: more slots stay than there are")
@@ -169,7 +169,7 @@ export type Ssa
 	// requireKind keeps the slot v in the frame when the register r that it is read into or stored from is of another kind,
 	// since a register in its place would then change kind.
 	function requireKind(mutates self, f ir.IrFunction, v Count, r ir.Reg)
-		if f.regAt(regIndex(r)) != f.slotAt(v) then try promotable.set(v, value: false) otherwise panic("promotable: index out of range")
+		if f.regAt(ir.regIndex(r)) != f.slotAt(v) then try promotable.set(v, value: false) otherwise panic("promotable: index out of range")
 	end 'requireKind'
 
 	// splitEntry gives a function whose entry is the target of an edge, a loop at its start, a new entry that only jumps to
@@ -224,7 +224,7 @@ export type Ssa
 	end 'collect'
 
 	function noteUse(mutates self, v Count, s Count)
-		let mark = plusOne(s)
+		let mark = table.successor(s)
 		if not (try promotable.get(v) otherwise panic("promotable: index out of range")) or (try defMark.get(v) otherwise panic("defMark: index out of range")) == mark or (try useMark.get(v) otherwise panic("useMark: index out of range")) == mark then return
 		try useMark.set(v, value: mark) otherwise panic("useMark: index out of range")
 		useFrom.push(v)
@@ -232,7 +232,7 @@ export type Ssa
 	end 'noteUse'
 
 	function noteDef(mutates self, v Count, s Count)
-		let mark = plusOne(s)
+		let mark = table.successor(s)
 		if not (try promotable.get(v) otherwise panic("promotable: index out of range")) or (try defMark.get(v) otherwise panic("defMark: index out of range")) == mark then return
 		try defMark.set(v, value: mark) otherwise panic("defMark: index out of range")
 		defFrom.push(v)
@@ -267,7 +267,7 @@ export type Ssa
 	// liveness marks the segments that the slot v is live on entry to: those that read it before writing it, and every
 	// segment that reaches one of them without writing it on the way.
 	function liveness(mutates self, v Count)
-		let stamp = plusOne(v)
+		let stamp = table.successor(v)
 		work.clear()
 		defSegs.stampRow(v, stamps: defHere, mark: stamp)
 		useSegs.stampRow(v, stamps: liveMark, mark: stamp)
@@ -287,7 +287,7 @@ export type Ssa
 	// frontiers places the parameters of the slot v: a join in the dominance frontier of a segment that writes it, or of a
 	// join that got one, takes one where the slot is live.
 	function frontiers(mutates self, mutates f ir.IrFunction, v Count)
-		let stamp = plusOne(v)
+		let stamp = table.successor(v)
 		work.clear()
 		defSegs.stampRow(v, stamps: queued, mark: stamp)
 		defSegs.pushRow(v, out: work)
@@ -345,7 +345,7 @@ export type Ssa
 			let s = stack.get(top)
 			let at = try cursor.get(top) otherwise panic("cursor: index out of range")
 			if at < analysis.domChildren.rowEnd(s) 'child'
-				try cursor.set(top, value: plusOne(at)) otherwise panic("cursor: index out of range")
+				try cursor.set(top, value: table.successor(at)) otherwise panic("cursor: index out of range")
 				let child = analysis.domChildren.entryAt(at)
 				self.enter(f, s: child)
 			end 'child' else 'done'
@@ -518,7 +518,7 @@ export type Ssa
 		end 'stays'
 		if op == ir.Opcode.opLoadSlot or op == ir.Opcode.opMoveSlot 'reads'
 			let value = self.valueOf(f, v: v)
-			try repl.set(regIndex(f.instrAt(k).dst), value: value) otherwise panic("repl: index out of range")
+			try repl.set(ir.regIndex(f.instrAt(k).dst), value: value) otherwise panic("repl: index out of range")
 			if op == ir.Opcode.opMoveSlot then self.set(v, r: knownEmpty)
 			try keep.set(k, value: false) otherwise panic("keep: index out of range")
 		end 'reads' else if op == ir.Opcode.opStoreSlot 'store'
@@ -699,7 +699,7 @@ export type Ssa
 			if not (try promotable.get(v) otherwise panic("promotable: index out of range")) 'stays'
 				let kind = f.slots.get(v)
 				try f.slots.set(stays, value: kind) otherwise panic("IrFunction.slots: an index past the end")
-				stays = plusOne(stays)
+				stays = table.successor(stays)
 			end 'stays'
 		end 'slots'
 		while f.slots.count() > stays 'trim'

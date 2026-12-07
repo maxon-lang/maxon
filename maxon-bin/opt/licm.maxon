@@ -158,7 +158,7 @@ export type Licm
 	// fromLoop decides what leaves loop l, whose inner loops are decided already.
 	function fromLoop(mutates self, f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts)
 		let head = facts.loops.headerAt(l)
-		let mark = plusOne(l)
+		let mark = table.successor(l)
 		self.findMustSeg(l, analysis: analysis, facts: facts)
 		try guardFirst.set(l, value: guardBlock.count()) otherwise panic("guardFirst: index out of range")
 		chain = 0
@@ -169,7 +169,7 @@ export type Licm
 		var walking = true
 		while walking 'walk'
 			try walked.set(b, value: mark) otherwise panic("walked: index out of range")
-			for s in analysis.flow.segBaseAt(b) upto analysis.flow.segBaseAt(plusOne(b)) 'segs'
+			for s in analysis.flow.segBaseAt(b) upto analysis.flow.segBaseAt(table.successor(b)) 'segs'
 				if not facts.loops.holds(l, node: s) 'outside'
 					prefix = false
 					break 'segs'
@@ -215,13 +215,13 @@ export type Licm
 
 	// fromInner considers again, for loop l, what left its inner loop inner and went no further.
 	function fromInner(mutates self, f ir.IrFunction, inner Count, l Count, analysis Analysis, facts LoopFacts)
-		let mark = plusOne(inner)
+		let mark = table.successor(inner)
 		var link = try leftFirst.get(inner) otherwise panic("leftFirst: index out of range")
 		while link != noChain 'moved'
 			let i = linkIndex(link)
 			link = try leftNext.get(i) otherwise panic("leftNext: index out of range")
 			let k = try order.get(i) otherwise panic("order: index out of range")
-			if (try target.get(k) otherwise panic("target: index out of range")) == mark and (try lastAt.get(k) otherwise panic("lastAt: index out of range")) == plusOne(i) 'there'
+			if (try target.get(k) otherwise panic("target: index out of range")) == mark and (try lastAt.get(k) otherwise panic("lastAt: index out of range")) == table.successor(i) 'there'
 				_ = self.consider(f, x: f.instrAt(k), k: k, l: l, inPrefix: false, stored: false, analysis: analysis, facts: facts)
 			end 'there'
 		end 'moved'
@@ -242,7 +242,7 @@ export type Licm
 		end 'jump'
 		if t.kind != ir.TermKind.termBranch then return ir.noBlock
 		let c = ir.branchCond(t)
-		if facts.loops.holds(l, node: try home.get(regIndex(c)) otherwise panic("home: index out of range")) then return ir.noBlock
+		if facts.loops.holds(l, node: try home.get(ir.regIndex(c)) otherwise panic("home: index out of range")) then return ir.noBlock
 		let ifTrue = ir.branchIfTrue(t)
 		let ifFalse = ir.branchIfFalse(t)
 		var contTrue = true
@@ -255,8 +255,8 @@ export type Licm
 		end 'notGuard'
 		let cont = ifTrue if contTrue else ifFalse
 		let fail = ifFalse if contTrue else ifTrue
-		let last = try analysis.flow.segBaseAt(plusOne(b)) - 1 otherwise panic("opt: a block with no segment")
-		try guardSegLoop.set(last, value: plusOne(l)) otherwise panic("guardSegLoop: index out of range")
+		let last = try analysis.flow.segBaseAt(table.successor(b)) - 1 otherwise panic("opt: a block with no segment")
+		try guardSegLoop.set(last, value: table.successor(l)) otherwise panic("guardSegLoop: index out of range")
 		try guardSegFail.set(last, value: analysis.flow.segBaseAt(ir.blockIndex(fail))) otherwise panic("guardSegFail: index out of range")
 		guardBlock.push(b)
 		guardCond.push(c)
@@ -265,8 +265,8 @@ export type Licm
 		guardContTrue.push(contTrue)
 		guardArgsStart.push(ir.branchTrueArgsStart(t) if contTrue else ir.branchFalseArgsStart(t))
 		guardArgsCount.push(ir.branchTrueArgsCount(t) if contTrue else ir.branchFalseArgsCount(t))
-		hoisted = plusOne(hoisted)
-		chain = plusOne(chain)
+		hoisted = table.successor(hoisted)
+		chain = table.successor(chain)
 		return cont
 	end 'prefixNext'
 
@@ -275,7 +275,7 @@ export type Licm
 	function prefixGoesTo(b ir.BlockID, l Count, analysis Analysis, facts LoopFacts) returns bool
 		let at = ir.blockIndex(b)
 		let s = analysis.flow.segBaseAt(at)
-		return facts.loops.holds(l, node: s) and (try walked.get(at) otherwise panic("walked: index out of range")) != plusOne(l) and facts.headerOfAt(s) == ir.noLoop
+		return facts.loops.holds(l, node: s) and (try walked.get(at) otherwise panic("walked: index out of range")) != table.successor(l) and facts.headerOfAt(s) == ir.noLoop
 	end 'prefixGoesTo'
 
 	// onlyFails is whether block b is outside loop l and only fails: it and the blocks it jumps on to, at most
@@ -325,7 +325,7 @@ export type Licm
 		if not movable or self.foldsIntoAccess(f, x: x, k: k, analysis: analysis, facts: facts) or not self.invariant(f, x: x, l: l, analysis: analysis, facts: facts) 'stays'
 			return false
 		end 'stays'
-		let mark = plusOne(l)
+		let mark = table.successor(l)
 		try target.set(k, value: mark) otherwise panic("target: index out of range")
 		try chainOf.set(k, value: chain) otherwise panic("chainOf: index out of range")
 		try runsAt.set(k, value: facts.loops.headerAt(l)) otherwise panic("runsAt: index out of range")
@@ -334,21 +334,21 @@ export type Licm
 		chainAppend(leftFirst, tail: leftLast, next: leftNext, at: l, link: order.count())
 		try lastAt.set(k, value: order.count()) otherwise panic("lastAt: index out of range")
 		try anyLeft.set(l, value: true) otherwise panic("anyLeft: index out of range")
-		hoisted = plusOne(hoisted)
+		hoisted = table.successor(hoisted)
 		let box = boxRead(x)
-		if box != ir.noReg then try witness.set(regIndex(box), value: mark) otherwise panic("witness: index out of range")
+		if box != ir.noReg then try witness.set(ir.regIndex(box), value: mark) otherwise panic("witness: index out of range")
 		regs.clear()
 		ir.instrWrites(x, out: regs)
 		let outside = analysis.flow.graph.idomAt(facts.loops.headerAt(l))
 		for i in 0 upto regs.count() 'writes'
-			if regs.get(i) != ir.noReg then try home.set(regIndex(regs.get(i)), value: outside) otherwise panic("home: index out of range")
+			if regs.get(i) != ir.noReg then try home.set(ir.regIndex(regs.get(i)), value: outside) otherwise panic("home: index out of range")
 		end 'writes'
 		return true
 	end 'consider'
 
 	// witnessed is whether x reads an array's buffer whose box a read that left loop l before it read.
 	function witnessed(x ir.Instr, l Count) returns bool
-		return x.op == ir.Opcode.opBuffer and (try witness.get(regIndex(ir.bufferSrc(x))) otherwise panic("witness: index out of range")) == plusOne(l)
+		return x.op == ir.Opcode.opBuffer and (try witness.get(ir.regIndex(ir.bufferSrc(x))) otherwise panic("witness: index out of range")) == table.successor(l)
 	end 'witnessed'
 
 	// foldsIntoAccess is whether x, at k, is a sum of a register and a constant that only the access right after it reads,
@@ -359,8 +359,8 @@ export type Licm
 		if not self.isConstant(f, r: ir.binRight(x), analysis: analysis, facts: facts) and not self.isConstant(f, r: ir.binLeft(x), analysis: analysis, facts: facts) 'variable'
 			return false
 		end 'variable'
-		let next = plusOne(k)
-		if next >= f.instrs.count() or (try readCount.get(regIndex(x.dst)) otherwise panic("readCount: index out of range")) != 1 or not analysis.flow.defs.definedAt(regIndex(x.dst)) or next >= analysis.flow.segEndAt(analysis.flow.defs.segAt(regIndex(x.dst))) 'apart'
+		let next = table.successor(k)
+		if next >= f.instrs.count() or (try readCount.get(ir.regIndex(x.dst)) otherwise panic("readCount: index out of range")) != 1 or not analysis.flow.defs.definedAt(ir.regIndex(x.dst)) or next >= analysis.flow.segEndAt(analysis.flow.defs.segAt(ir.regIndex(x.dst))) 'apart'
 			return false
 		end 'apart'
 		let op = f.instrs.get(next).op
@@ -377,7 +377,7 @@ export type Licm
 		ir.instrReads(f, x: x, out: regs)
 		for i in 0 upto regs.count() 'reads'
 			let r = regs.get(i)
-			if facts.loops.holds(l, node: try home.get(regIndex(r)) otherwise panic("home: index out of range")) and not self.isConstant(f, r: r, analysis: analysis, facts: facts) 'varies'
+			if facts.loops.holds(l, node: try home.get(ir.regIndex(r)) otherwise panic("home: index out of range")) and not self.isConstant(f, r: r, analysis: analysis, facts: facts) 'varies'
 				return false
 			end 'varies'
 		end 'reads'
@@ -386,7 +386,7 @@ export type Licm
 
 	// isConstant is whether an instruction that motion.maxon calls constant defines r.
 	function isConstant(f ir.IrFunction, r ir.Reg, analysis Analysis, facts LoopFacts) returns bool
-		let at = analysis.flow.defs.instrAt(regIndex(r))
+		let at = analysis.flow.defs.instrAt(ir.regIndex(r))
 		if at == ir.noDef then return false
 		return motionOf(f.instrAt(at as Count)) == Motion.constant
 	end 'isConstant'
@@ -401,7 +401,7 @@ export type Licm
 		var seen = 0 as Count
 		while stack.count() > 0 'walk'
 			let s = stack.pop()
-			seen = plusOne(seen)
+			seen = table.successor(seen)
 			if seen > maxFailPathSegments then return false
 			for i in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
 				regs.clear()
@@ -421,7 +421,7 @@ export type Licm
 	// readsOutside is whether every register in regs is defined outside loop l.
 	function readsOutside(l Count, analysis Analysis, facts LoopFacts) returns bool
 		for i in 0 upto regs.count() 'each'
-			if facts.loops.holds(l, node: try home.get(regIndex(regs.get(i))) otherwise panic("home: index out of range")) then return false
+			if facts.loops.holds(l, node: try home.get(ir.regIndex(regs.get(i))) otherwise panic("home: index out of range")) then return false
 		end 'each'
 		return true
 	end 'readsOutside'
@@ -445,7 +445,7 @@ export type Licm
 		end 'names'
 		for i in 0 upto order.count() 'order'
 			let k = try order.get(i) otherwise panic("order: index out of range")
-			if (try lastAt.get(k) otherwise panic("lastAt: index out of range")) == plusOne(i) 'last'
+			if (try lastAt.get(k) otherwise panic("lastAt: index out of range")) == table.successor(i) 'last'
 				let l = try (try target.get(k) otherwise panic("target: index out of range")) - 1 otherwise panic("opt: an instruction that moved has no loop")
 				self.move(f, k: k, l: l, analysis: analysis, facts: facts)
 			end 'last'
@@ -495,15 +495,15 @@ export type Licm
 		params.clear()
 		for i in 0 upto regs.count() 'reads'
 			let r = regs.get(i)
-			if facts.loops.holds(l, node: try home.get(regIndex(r)) otherwise panic("home: index out of range")) and (try names.get(regIndex(r)) otherwise panic("names: index out of range")) == r 'constant'
-				let def = try analysis.flow.defs.instrAt(regIndex(r)) as Count otherwise panic("opt: a constant with no definition")
-				let kind = f.regAt(regIndex(r))
+			if facts.loops.holds(l, node: try home.get(ir.regIndex(r)) otherwise panic("home: index out of range")) and (try names.get(ir.regIndex(r)) otherwise panic("names: index out of range")) == r 'constant'
+				let def = try analysis.flow.defs.instrAt(ir.regIndex(r)) as Count otherwise panic("opt: a constant with no definition")
+				let kind = f.regAt(ir.regIndex(r))
 				let copy = f.newReg(kind)
 				names.push(copy)
 				var c = f.instrAt(def).clone()
 				c.dst = copy
 				editor.append(ph, x: c, span: ir.spanAt(f, k: def))
-				try names.set(regIndex(r), value: copy) otherwise panic("names: index out of range")
+				try names.set(ir.regIndex(r), value: copy) otherwise panic("names: index out of range")
 				params.push(r)
 			end 'constant'
 		end 'reads'
@@ -512,7 +512,7 @@ export type Licm
 			ir.renameInstrReads(moved, args: f.args, names: names)
 			for i in 0 upto params.count() 'reset'
 				let r = params.get(i)
-				try names.set(regIndex(r), value: r) otherwise panic("names: index out of range")
+				try names.set(ir.regIndex(r), value: r) otherwise panic("names: index out of range")
 			end 'reset'
 		end 'renamed'
 		editor.append(ph, x: moved, span: span)
@@ -536,7 +536,7 @@ export type Licm
 					stack.push(pb)
 					ir.visitBlock(editor.edges, f: f, b: pb)
 					for edge in editor.edges.out 'count'
-						if edge == header then edges = plusOne(edges)
+						if edge == header then edges = table.successor(edges)
 					end 'count'
 				end 'new'
 			end 'entering'
@@ -562,7 +562,7 @@ export type Licm
 		params.clear()
 		for i in 0 upto f.blockAt(hb).paramCount 'params'
 			let p = f.blockParam(hb, i: i)
-			let kind = f.regAt(regIndex(p))
+			let kind = f.regAt(ir.regIndex(p))
 			let r = f.newReg(kind)
 			params.push(r)
 		end 'params'

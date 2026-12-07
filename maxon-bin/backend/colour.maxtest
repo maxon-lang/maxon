@@ -60,10 +60,10 @@ function loopCost(fn MirFunction, depth Count, skip project.CountList) returns L
 				let edge = try x.aux as Count otherwise panic("an edge below 0")
 				if fn.edgeAt(edge).target as Count == next then continue 'instrs'
 			end 'jump'
-			cost.instrs = nextOf(cost.instrs)
-			if x.kind == MKind.copy then cost.moves = nextOf(cost.moves)
+			cost.instrs = table.successor(cost.instrs)
+			if x.kind == MKind.copy then cost.moves = table.successor(cost.moves)
 			if x.kind == MKind.spill or x.kind == MKind.reload or x.kind == MKind.restore 'stack'
-				cost.stack = nextOf(cost.stack)
+				cost.stack = table.successor(cost.stack)
 			end 'stack'
 		end 'instrs'
 	end 'blocks'
@@ -100,7 +100,7 @@ let loopExit = 3 as MBlockID
 // the counter has reached bound, else goes on to the body; it gives the header's parameters.
 function mirCountedHead(mutates fn MirFunction, init MRegList, bound Imm32, exit MBlockID) returns MRegList
 	let entered = mirEnter(fn, target: loopHeader, args: init)
-	mirSplitOnImm(fn, value: mirAt(entered, at: 0), imm: bound, cond: MCond.greaterEqual, target: exit, other: loopBody)
+	mirSplitOnImm(fn, value: table.itemAt(entered, at: 0), imm: bound, cond: MCond.greaterEqual, target: exit, other: loopBody)
 	return entered
 end 'mirCountedHead'
 
@@ -121,7 +121,7 @@ type AccumulatorHead
 
 	static function enter(mutates fn MirFunction, bound Imm32, exit MBlockID) returns AccumulatorHead
 		let entered = mirZeroHead(fn, width: 2, bound: bound, exit: exit)
-		return AccumulatorHead{counter: mirAt(entered, at: 0), acc: mirAt(entered, at: 1)}
+		return AccumulatorHead{counter: table.itemAt(entered, at: 0), acc: table.itemAt(entered, at: 1)}
 	end 'enter'
 end 'AccumulatorHead'
 
@@ -146,8 +146,8 @@ function mirCountedLoop(symbol String) returns MirFunction
 	let bound = mirValue(fn, n: colourIterations as FullRangeInt)
 	let zero = mirConst(fn, value: 0)
 	let enteredHeader = mirEnter(fn, target: loopHeader, args: mirArgs2(zero, b: zero))
-	let i = mirAt(enteredHeader, at: 0)
-	let s = mirAt(enteredHeader, at: 1)
+	let i = table.itemAt(enteredHeader, at: 0)
+	let s = table.itemAt(enteredHeader, at: 1)
 	mirSplitOnReg(fn, value: i, bound: bound, cond: MCond.greaterEqual, target: loopExit, other: loopBody)
 	let sum = mirAdd(fn, left: s, right: i)
 	mirLoopBack(fn, counter: i, carried: mirArgs1(sum), result: s)
@@ -168,8 +168,8 @@ function mirNestedLoops(symbol String) returns MirFunction
 	let outer = AccumulatorHead.enter(fn, bound: outerCount, exit: 6 as MBlockID)
 	let start = mirConst(fn, value: 0)
 	let enteredInnerHead = mirEnter(fn, target: innerHead, args: mirArgs2(start, b: outer.acc))
-	let j = mirAt(enteredInnerHead, at: 0)
-	let a = mirAt(enteredInnerHead, at: 1)
+	let j = table.itemAt(enteredInnerHead, at: 0)
+	let a = table.itemAt(enteredInnerHead, at: 1)
 	mirSplitOnImm(fn, value: j, imm: innerCount, cond: MCond.greaterEqual, target: outerNext, other: innerBody)
 	let t = mirAdd(fn, left: a, right: j)
 	let u = mirAdd(fn, left: t, right: outer.counter)
@@ -238,9 +238,9 @@ function mirBranchyLoop(symbol String) returns MirFunction
 	let odd = branchyOdd as MBlockID
 	let join = 5 as MBlockID
 	let enteredHeader = mirZeroHead(fn, width: 3, bound: colourIterations, exit: 6 as MBlockID)
-	let i = mirAt(enteredHeader, at: 0)
-	let s = mirAt(enteredHeader, at: 1)
-	let t = mirAt(enteredHeader, at: 2)
+	let i = table.itemAt(enteredHeader, at: 0)
+	let s = table.itemAt(enteredHeader, at: 1)
+	let t = table.itemAt(enteredHeader, at: 2)
 	let bit = mirDef(fn, form: chooseAndRegImm(1), b: i, c: noMReg, imm: 1)
 	mirSplitOnImm(fn, value: bit, imm: 0, cond: MCond.notEqual, target: odd, other: even)
 	let evenSum = mirAdd(fn, left: s, right: i)
@@ -248,8 +248,8 @@ function mirBranchyLoop(symbol String) returns MirFunction
 	_ = fn.startBlock()
 	let oddSum = mirAdd(fn, left: t, right: i)
 	let enteredJoin = mirEnter(fn, target: join, args: mirArgs2(s, b: oddSum))
-	let s2 = mirAt(enteredJoin, at: 0)
-	let t2 = mirAt(enteredJoin, at: 1)
+	let s2 = table.itemAt(enteredJoin, at: 0)
+	let t2 = table.itemAt(enteredJoin, at: 1)
 	mirLoopBackWeighted(fn, counter: i, carried: mirArgs2(s2, b: t2), once: s, twice: t)
 	return fn
 end 'mirBranchyLoop'
@@ -306,9 +306,9 @@ function mirSwapLoop(symbol String) returns MirFunction
 	let kept = mirValue(fn, n: swapOther)
 	let trips = colourIterations - 1
 	let enteredHeader = mirCountedHead(fn, init: mirArgs3(zero, b: swapped, c: kept), bound: trips, exit: loopExit)
-	let i = mirAt(enteredHeader, at: 0)
-	let p = mirAt(enteredHeader, at: 1)
-	let q = mirAt(enteredHeader, at: 2)
+	let i = table.itemAt(enteredHeader, at: 0)
+	let p = table.itemAt(enteredHeader, at: 1)
+	let q = table.itemAt(enteredHeader, at: 2)
 	mirLoopBackWeighted(fn, counter: i, carried: mirArgs2(q, b: p), once: p, twice: q)
 	return fn
 end 'mirSwapLoop'

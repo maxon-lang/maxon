@@ -109,7 +109,7 @@ export type BlockLayout
 			try sites.set(site, value: at) otherwise panic("sites: index out of range")
 		end 'again'
 		let far = try relaxed.get(site) otherwise panic("relaxed: index out of range")
-		site = nextCount(site)
+		site = table.successor(site)
 		return far
 	end 'nextSite'
 
@@ -120,7 +120,7 @@ export type BlockLayout
 		while low < high 'search'
 			let middle = (try low + high otherwise panic("backend: more branch sites than memory")) / 2
 			if (try sites.get(middle) otherwise panic("sites: index out of range")) < at 'below'
-				low = nextCount(middle)
+				low = table.successor(middle)
 			end 'below' else 'above'
 				high = middle
 			end 'above'
@@ -166,7 +166,7 @@ export type BlockLayout
 				if fn.instrAt(k).kind == MKind.target and fn.instrAt(k).ref == MRef.edge 'branch'
 					let target = (try resolved.get(fn.edgeAt(refIndex(fn.instrAt(k))).target as Count) otherwise panic("resolved: index out of range")) as Count
 					if (try position.get(target) otherwise panic("position: index out of range")) <= pos and fn.blockAt(target).loopDepth > 0 'back'
-						try loopEnd.set(target, value: nextCount(pos)) otherwise panic("loopEnd: index out of range")
+						try loopEnd.set(target, value: table.successor(pos)) otherwise panic("loopEnd: index out of range")
 						heads = true
 					end 'back'
 				end 'branch'
@@ -208,14 +208,14 @@ export type BlockLayout
 		ir.resetFlags(forwards, n: blocks)
 		for o in 1 upto fn.order.count() 'blocks'
 			let b = fn.order.get(o) as Count
-			try forwards.set(b, value: fn.blockAt(b).endAt == nextCount(fn.blockAt(b).first) and isEdgeJump(fn.instrAt(fn.blockAt(b).first))) otherwise panic("forwards: index out of range")
+			try forwards.set(b, value: fn.blockAt(b).endAt == table.successor(fn.blockAt(b).first) and isEdgeJump(fn.instrAt(fn.blockAt(b).first))) otherwise panic("forwards: index out of range")
 		end 'blocks'
 		for b in 0 upto blocks 'chains'
 			var at = b
 			var steps = 0 as Count
 			while (try forwards.get(at) otherwise panic("forwards: index out of range")) and steps <= blocks 'follow'
 				at = fn.edgeAt(refIndex(fn.instrAt(fn.blockAt(at).first))).target as Count
-				steps = nextCount(steps)
+				steps = table.successor(steps)
 			end 'follow'
 			if steps > blocks 'cycle'
 				try forwards.set(b, value: false) otherwise panic("forwards: index out of range")
@@ -255,7 +255,7 @@ export type BlockLayout
 		end 'scan'
 		var back = fn.order.count()
 		while back > 0 'chains'
-			back = prevCount(back)
+			back = table.predecessor(back)
 			let b = try fn.order.get(back) otherwise panic("backend: a position past the layout")
 			if not self.skipsBlock(b as Count) then self.extendLeaves(b as Count)
 		end 'chains'
@@ -322,10 +322,10 @@ export type BlockLayout
 	function noteBranches(mutates self, fn MirFunction, b Count)
 		let first = fn.blockFirst(b)
 		var stop = fn.blockEnd(b)
-		if stop > first and isTableJumpAt(fn, k: prevCount(stop)) then stop = prevCount(stop)
+		if stop > first and isTableJumpAt(fn, k: table.predecessor(stop)) then stop = table.predecessor(stop)
 		var at = stop
-		while at > first and fn.refAt(prevCount(at)) == MRef.edge 'tail'
-			at = prevCount(at)
+		while at > first and fn.refAt(table.predecessor(at)) == MRef.edge 'tail'
+			at = table.predecessor(at)
 		end 'tail'
 		var checks = false
 		for k in first upto at 'middle'
@@ -337,8 +337,8 @@ export type BlockLayout
 		let branches = checks or at != fn.blockEnd(b)
 		try length.set(b, value: try fn.blockEnd(b) - first otherwise panic("backend: a block that ends before it starts")) otherwise panic("backend: a block past the function's")
 		try leaves.set(b, value: not branches and endsTheFunction(fn, b: b)) otherwise panic("backend: a block past the function's")
-		let second = nextCount(at)
-		if stop == nextCount(second) and not isJumpAt(fn, k: at) and isJumpAt(fn, k: second) 'two'
+		let second = table.successor(at)
+		if stop == table.successor(second) and not isJumpAt(fn, k: at) and isJumpAt(fn, k: second) 'two'
 			let taken = self.targetAt(fn, k: at)
 			let other = self.targetAt(fn, k: second)
 			self.countEntry(taken)
@@ -365,7 +365,7 @@ export type BlockLayout
 
 	function countEntry(mutates self, target Count)
 		let seen = try edgesIn.get(target) otherwise panic("backend: a block past the function's")
-		try edgesIn.set(target, value: nextCount(seen)) otherwise panic("backend: a block past the function's")
+		try edgesIn.set(target, value: table.successor(seen)) otherwise panic("backend: a block past the function's")
 	end 'countEntry'
 
 	// goesBack is whether a branch from block `from` to a target goes back to the head of a loop: to a block of a loop that is
@@ -374,7 +374,7 @@ export type BlockLayout
 		if self.positionOf(target) <= self.positionOf(from) and fn.blockDepth(target) > 0 then return true
 		let stop = fn.blockEnd(target)
 		if stop == fn.blockFirst(target) then return false
-		let last = prevCount(stop)
+		let last = table.predecessor(stop)
 		if not isJumpAt(fn, k: last) or fn.refAt(last) != MRef.edge then return false
 		let head = self.targetAt(fn, k: last)
 		return self.positionOf(head) <= self.positionOf(from) and fn.blockDepth(head) > 0
@@ -404,7 +404,7 @@ export type BlockLayout
 			var live = flagsLiveOut(fn, b: b, liveIn: flagsLiveIn)
 			var k = fn.blocks.get(b).endAt
 			while k > fn.blocks.get(b).first 'instrs'
-				k = prevCount(k)
+				k = table.predecessor(k)
 				try flagsLiveAfter.set(k, value: live) otherwise panic("flagsLiveAfter: index out of range")
 				if killsFlags(fn.instrAt(k)) then live = false
 				if readsFlagsOf(fn.instrAt(k)) then live = true
@@ -440,7 +440,7 @@ function endsInTransfers(fn MirFunction) returns bool
 	for o in 0 upto fn.order.count() 'blocks'
 		let b = fn.order.get(o) as Count
 		if fn.blockAt(b).endAt == fn.blockAt(b).first then return false
-		let last = prevCount(fn.blockAt(b).endAt)
+		let last = table.predecessor(fn.blockAt(b).endAt)
 		if not transfers(fn.instrAt(last)) then return false
 	end 'blocks'
 	return true
@@ -510,10 +510,10 @@ end 'encodeLaidOut'
 // table, and the table is written after the indexed jump that ends the block.
 function encodeLaidAt(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout, arch ast.TargetArch, k Count, stop Count, next ir.Index) returns Count
 	let x = fn.instrAt(k)
-	if isEdgeJump(x) and lay.goesTo(fn, edge: refIndex(x), b: next) then return nextCount(k)
+	if isEdgeJump(x) and lay.goesTo(fn, edge: refIndex(x), b: next) then return table.successor(k)
 	if x.kind == MKind.target and x.form == tableEntryForm(arch) 'entry'
 		lay.tableEntries.push(lay.label(fn, edge: refIndex(x)) as LabelID)
-		return nextCount(k)
+		return table.successor(k)
 	end 'entry'
 	let after = match arch 'arch'
 		x64 gives encodeAt(u, fn: fn, lay: lay, k: k, stop: stop, next: next)
@@ -539,7 +539,7 @@ end 'tableEntryForm'
 function endsTheFunction(fn MirFunction, b Count) returns bool
 	let stop = fn.blockEnd(b)
 	if stop == fn.blockFirst(b) then return false
-	let last = prevCount(stop)
+	let last = table.predecessor(stop)
 	return fn.kindAt(last) == MKind.target and (isReturn(fn.formAt(last)) or isTrap(fn.formAt(last)))
 end 'endsTheFunction'
 

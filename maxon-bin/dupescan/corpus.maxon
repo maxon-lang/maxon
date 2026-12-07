@@ -159,12 +159,12 @@ export type Corpus
 			let st = scopes.statementAt(s)
 			firsts.push(st.start)
 			order.push(s)
-			if st.limit > linkAt(limits, at: st.block) then try limits.set(st.block, value: st.limit) otherwise panic("dupescan: a block past the table")
+			if st.limit > table.itemAt(limits, at: st.block) then try limits.set(st.block, value: st.limit) otherwise panic("dupescan: a block past the table")
 		end 'statements'
 		blockLimits = limits
 		texts = self.textNumbers()
 		significantBefore = self.significantCounts()
-		order.sortBy(function(a Count, b Count) gives table.countOrder(linkAt(firsts, at: a), b: linkAt(firsts, at: b)))
+		order.sortBy(function(a Count, b Count) gives table.countOrder(table.itemAt(firsts, at: a), b: table.itemAt(firsts, at: b)))
 		byStart = order
 		alikeKeys = self.alikeKeyNumbers()
 		self.holdBlocks()
@@ -178,12 +178,12 @@ export type Corpus
 		for s in byStart 'statements'
 			let start = scopes.statementAt(s).start
 			let block = scopes.statementAt(s).block
-			while open.count() > 0 and scopes.statementAt(linkAt(open, at: open.count() - 1)).limit <= start 'closed'
+			while open.count() > 0 and scopes.statementAt(table.itemAt(open, at: open.count() - 1)).limit <= start 'closed'
 				_ = open.pop()
 			end 'closed'
 			if open.count() > 0 'held'
-				setLink(parents, at: block, value: linkAt(open, at: open.count() - 1))
-				setFlag(held, at: block, value: true)
+				table.setItemAt(parents, at: block, value: table.itemAt(open, at: open.count() - 1))
+				table.setItemAt(held, at: block, value: true)
 			end 'held'
 			open.push(s)
 		end 'statements'
@@ -194,8 +194,8 @@ export type Corpus
 	// parentOf is the statement that holds the statement's block, none for a statement of a callable's body.
 	function parentOf(statement Count) returns Option with Count
 		let block = scopes.statementAt(statement).block
-		if not flagAt(heldBlocks, at: block) then return Option.none
-		return Option.some(linkAt(blockParents, at: block))
+		if not table.itemAt(heldBlocks, at: block) then return Option.none
+		return Option.some(table.itemAt(blockParents, at: block))
 	end 'parentOf'
 
 	function layFile(mutates self, mutates f AddedFile)
@@ -278,7 +278,7 @@ export type Corpus
 		var high = byStart.count()
 		while low < high 'search'
 			let middle = low + (high - low) / 2
-			if scopes.statementAt(linkAt(byStart, at: middle)).start < at 'before'
+			if scopes.statementAt(table.itemAt(byStart, at: middle)).start < at 'before'
 				low = middle + 1
 			end 'before' else 'atOrAfter'
 				high = middle
@@ -326,7 +326,7 @@ export type Corpus
 	end 'textAt'
 
 	function blockLimit(block Count) returns Count
-		return linkAt(blockLimits, at: block)
+		return table.itemAt(blockLimits, at: block)
 	end 'blockLimit'
 
 	// alike is whether two tokens are of one kind and, where either is a callee's name or a label, written alike, and lie in
@@ -352,16 +352,16 @@ export type Corpus
 		for s in byStart 'statements'
 			let st = scopes.statementAt(s)
 			for at in st.start upto st.limit 'tokens'
-				setLink(owners, at: at, value: forward(s, by: 1))
+				table.setItemAt(owners, at: at, value: forward(s, by: 1))
 			end 'tokens'
 		end 'statements'
 		var trie = KeyTrie.new()
 		var numbers = Words.create(0)
 		var at = 0 as Count
 		while at < self.count() 'statements'
-			let owner = linkAt(owners, at: at)
+			let owner = table.itemAt(owners, at: at)
 			var until = forward(at, by: 1)
-			while until < self.count() and linkAt(owners, at: until) == owner 'same'
+			while until < self.count() and table.itemAt(owners, at: until) == owner 'same'
 				until = forward(until, by: 1)
 			end 'same'
 			var names = trieRoot
@@ -413,8 +413,8 @@ export type Corpus
 		var i = 0 as Count
 		var j = 0 as Count
 		while i < scratch.sharedA.count() and j < scratch.sharedB.count() 'keys'
-			let x = linkAt(scratch.sharedA, at: i)
-			let y = linkAt(scratch.sharedB, at: j)
+			let x = table.itemAt(scratch.sharedA, at: i)
+			let y = table.itemAt(scratch.sharedB, at: j)
 			if x <= y then i = forward(i, by: 1)
 			if y <= x then j = forward(j, by: 1)
 			if x == y then shared = forward(shared, by: 1)
@@ -446,26 +446,26 @@ export type Corpus
 	// textNumbers numbers the tokens' texts, the first text met first.
 	function textNumbers() returns Words
 		var numbers = Words.create(0)
-		var table = HashSlots.of(firstTableSlots)
+		var slots = HashSlots.of(firstTableSlots)
 		var firsts = Links.create(0)
 		for at in 0 upto self.count() 'tokens'
-			let number = self.numberText(table, firsts: firsts, at: at)
+			let number = self.numberText(slots, firsts: firsts, at: at)
 			numbers.push(try number as diag.U32 otherwise panic("dupescan: more texts than a record numbers"))
 		end 'tokens'
 		return numbers
 	end 'textNumbers'
 
 	// numberText is the number of the token's text in the table, which gains it when no token before was written alike.
-	function numberText(mutates table HashSlots, mutates firsts Links, at Count) returns Count
+	function numberText(mutates slots HashSlots, mutates firsts Links, at Count) returns Count
 		let hash = self.mixText(at, into: textTableBasis)
-		var slot = table.slotOf(hash)
-		while table.isFilled(slot) 'probe'
-			let number = table.numberAt(slot)
-			if table.hashOf(number) == hash and self.sameBytes(linkAt(firsts, at: number), b: at) then return number
-			slot = table.nextSlot(slot)
+		var slot = slots.slotOf(hash)
+		while slots.isFilled(slot) 'probe'
+			let number = slots.numberAt(slot)
+			if slots.hashOf(number) == hash and self.sameBytes(table.itemAt(firsts, at: number), b: at) then return number
+			slot = slots.nextSlot(slot)
 		end 'probe'
 		firsts.push(at)
-		return table.add(slot, hash: hash)
+		return slots.add(slot, hash: hash)
 	end 'numberText'
 
 	function sameBytes(a Count, b Count) returns bool
@@ -567,10 +567,6 @@ function backward(at Count, by Count) returns Count
 	return try at - by otherwise panic("dupescan: a place before the first")
 end 'backward'
 
-function linkAt(links Links, at Count) returns Count
-	return try links.get(at) otherwise panic("dupescan: a handle past its list")
-end 'linkAt'
-
 function wordOf(words Words, at Count) returns diag.U32
 	return try words.get(at) otherwise panic("dupescan: a token past the corpus")
 end 'wordOf'
@@ -614,7 +610,7 @@ type HashSlots
 	end 'isFilled'
 
 	function numberAt(slot Count) returns Count
-		return linkAt(slots, at: slot)
+		return table.itemAt(slots, at: slot)
 	end 'numberAt'
 
 	function hashOf(number Count) returns Word64

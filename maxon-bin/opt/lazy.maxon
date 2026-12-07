@@ -38,7 +38,7 @@ end 'expandFunctionWith'
 // lazyCopyOf is the place among copies of the function g, or noPlace where g has no lazy parameter.
 function lazyCopyOf(copies ir.IrFunctionList, g ast.FuncID) returns Count
 	for i in 0 upto copies.count() 'each'
-		if copies.get(i).decl == g then return plusOne(i)
+		if copies.get(i).decl == g then return table.successor(i)
 	end 'each'
 	return noPlace
 end 'lazyCopyOf'
@@ -122,7 +122,7 @@ type LazyExpander
 		ir.resetCounts(termHome, n: ownBlocks)
 		ir.resetCounts(regionOf, n: f.regs.count())
 		for k in 0 upto f.instrs.count() 'args'
-			if f.instrs.get(k).op == ir.Opcode.opLazyArg then try regionOf.set(regIndex(f.instrs.get(k).dst), value: plusOne(ir.lazyArgRegion(f.instrs.get(k)))) otherwise panic("regionOf: index out of range")
+			if f.instrs.get(k).op == ir.Opcode.opLazyArg then try regionOf.set(ir.regIndex(f.instrs.get(k).dst), value: table.successor(ir.lazyArgRegion(f.instrs.get(k)))) otherwise panic("regionOf: index out of range")
 		end 'args'
 		exits.clear()
 		releases.clear()
@@ -145,7 +145,7 @@ type LazyExpander
 					splicer.push(f.instrAt(k).clone(), span: ir.spanAt(f, k: k))
 				end 'kept'
 			end 'instrs'
-			if splicer.writingAdded then try termHome.set(b, value: plusOne(splicer.writing)) otherwise panic("termHome: index out of range")
+			if splicer.writingAdded then try termHome.set(b, value: table.successor(splicer.writing)) otherwise panic("termHome: index out of range")
 			splicer.endBlock(f, t: term)
 		end 'blocks'
 		for r in 0 upto f.lazyRegions.count() 'wire'
@@ -206,7 +206,7 @@ type LazyExpander
 			let x = callee.instrs.get(k).clone()
 			if x.op == ir.Opcode.opLazyRead 'read'
 				let r = self.regionOfParam(f, call: call, param: ir.lazyReadParam(x))
-				try names.set(regIndex(x.dst), value: f.lazyRegionAt(r).value) otherwise panic("names: index out of range")
+				try names.set(ir.regIndex(x.dst), value: f.lazyRegionAt(r).value) otherwise panic("names: index out of range")
 				try regionSpans.set(r, value: span) otherwise panic("regionSpans: index out of range")
 				_ = countUse(reads, r: r)
 			end 'read' else if x.op == ir.Opcode.opLazyRelease 'release'
@@ -214,10 +214,10 @@ type LazyExpander
 			end 'release'
 		end 'reads'
 		for r in 0 upto reads.count() 'exitSlots'
-			if reads.get(r) > 1 and (try exitSlots.get(r) otherwise panic("exitSlots: index out of range")) == noPlace then try exitSlots.set(r, value: plusOne(f.newSlot(ir.IrKind.kindScalar))) otherwise panic("exitSlots: index out of range")
+			if reads.get(r) > 1 and (try exitSlots.get(r) otherwise panic("exitSlots: index out of range")) == noPlace then try exitSlots.set(r, value: table.successor(f.newSlot(ir.IrKind.kindScalar))) otherwise panic("exitSlots: index out of range")
 		end 'exitSlots'
 		for r in 0 upto releasesOf.count() 'releaseSlots'
-			if releasesOf.get(r) > 1 and (try releaseSlots.get(r) otherwise panic("releaseSlots: index out of range")) == noPlace then try releaseSlots.set(r, value: plusOne(f.newSlot(ir.IrKind.kindScalar))) otherwise panic("releaseSlots: index out of range")
+			if releasesOf.get(r) > 1 and (try releaseSlots.get(r) otherwise panic("releaseSlots: index out of range")) == noPlace then try releaseSlots.set(r, value: table.successor(f.newSlot(ir.IrKind.kindScalar))) otherwise panic("releaseSlots: index out of range")
 		end 'releaseSlots'
 		// Each block of the callee is copied as a run of blocks, one more for each read and release in it.
 		var firstOf as Array with Count
@@ -225,9 +225,9 @@ type LazyExpander
 		var pieces = 0 as Count
 		for j in 0 upto callee.blocks.count() 'layout'
 			firstOf.push(pieces)
-			pieces = plusOne(pieces)
+			pieces = table.successor(pieces)
 			for k in callee.blocks.get(j).first upto callee.blocks.get(j).endAt 'splits'
-				if isLazyUse(callee.instrAt(k).op) then pieces = plusOne(pieces)
+				if isLazyUse(callee.instrAt(k).op) then pieces = table.successor(pieces)
 			end 'splits'
 		end 'layout'
 		let entry = splicer.enterCopy(f, callee: callee, names: names, pieces: pieces, span: span)
@@ -251,7 +251,7 @@ type LazyExpander
 					let read = op == ir.Opcode.opLazyRead
 					let param = lazyUseParam(callee.instrAt(k))
 					let r = self.regionOfParam(f, call: call, param: param)
-					let next = plusOne(piece)
+					let next = table.successor(piece)
 					let back = ir.blockOf(try splicer.ownBlocks + next otherwise panic("opt: a function with more blocks than memory"))
 					if read 'enter'
 						self.enter(f, slot: try exitSlots.get(r) otherwise panic("exitSlots: index out of range"), number: countUse(readsSeen, r: r), span: span)
@@ -284,8 +284,8 @@ type LazyExpander
 
 	// regionOfParam is the region of the argument that call passes for the lazy parameter at param.
 	function regionOfParam(f ir.IrFunction, call ir.Instr, param Count) returns Count
-		let arg = f.argAt(try ir.callArgsStart(call) + param otherwise panic("opt: an argument past memory"))
-		let r = try regionOf.get(regIndex(arg)) otherwise panic("regionOf: index out of range")
+		let arg = callArg(f, call: call, at: param)
+		let r = try regionOf.get(ir.regIndex(arg)) otherwise panic("regionOf: index out of range")
 		if r == noPlace then panic("opt: a lazy parameter whose argument is no region of the caller")
 		return linkIndex(r)
 	end 'regionOfParam'
@@ -308,7 +308,7 @@ function countUse(mutates counts Array with Count, r Count) returns Count
 		counts.push(0)
 	end 'grow'
 	let before = counts.get(r)
-	counts.set(r, value: plusOne(before))
+	counts.set(r, value: table.successor(before))
 	return before
 end 'countUse'
 

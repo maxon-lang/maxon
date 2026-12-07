@@ -87,7 +87,7 @@ export type BoxSlots
 			end 'drop' else if x.op == ir.Opcode.opFieldAddr 'address'
 				if self.addressPromoted(x.dst) then _ = exchange(f.instrAt(k), value: ir.newConst(x.dst, value: 0))
 			end 'address' else if x.op == ir.Opcode.opMoveAt 'moved'
-				let addr = regIndex(ir.moveAtAddr(x))
+				let addr = ir.regIndex(ir.moveAtAddr(x))
 				if self.addressPromoted(ir.moveAtAddr(x)) 'promoted'
 					_ = exchange(f.instrAt(k), value: ir.newMoveSlot(x.dst, slot: try partSlot.get(self.partOf(try (try addrBox.get(addr) otherwise panic("addrBox: index out of range")) - 1 otherwise panic("opt: a move out of what is no box"), offset: try addrOffset.get(addr) otherwise panic("addrOffset: index out of range"))) otherwise panic("partSlot: index out of range")))
 				end 'promoted'
@@ -121,7 +121,7 @@ export type BoxSlots
 			addrOffset.push(0)
 		end 'regs'
 		for x in 0 upto boxAlloc.count() 'boxes'
-			try boxOfReg.set(regIndex(f.instrAt(boxAlloc.get(x)).dst), value: plusOne(x)) otherwise panic("boxOfReg: index out of range")
+			try boxOfReg.set(ir.regIndex(f.instrAt(boxAlloc.get(x)).dst), value: table.successor(x)) otherwise panic("boxOfReg: index out of range")
 		end 'boxes'
 		return true
 	end 'findBoxes'
@@ -130,8 +130,8 @@ export type BoxSlots
 	function findAddresses(mutates self, f ir.IrFunction)
 		for k in 0 upto f.instrs.count() 'scan'
 			if f.instrs.get(k).op == ir.Opcode.opFieldAddr 'field'
-				let dst = regIndex(f.instrs.get(k).dst)
-				try addrBox.set(dst, value: try boxOfReg.get(regIndex(ir.fieldAddrObj(f.instrs.get(k)))) otherwise panic("boxOfReg: index out of range")) otherwise panic("addrBox: index out of range")
+				let dst = ir.regIndex(f.instrs.get(k).dst)
+				try addrBox.set(dst, value: try boxOfReg.get(ir.regIndex(ir.fieldAddrObj(f.instrs.get(k)))) otherwise panic("boxOfReg: index out of range")) otherwise panic("addrBox: index out of range")
 				try addrOffset.set(dst, value: ir.fieldAddrOffset(f.instrs.get(k))) otherwise panic("addrOffset: index out of range")
 			end 'field'
 		end 'scan'
@@ -143,20 +143,20 @@ export type BoxSlots
 		for k in 0 upto f.instrs.count() 'instrs'
 			let x = f.instrs.get(k).clone()
 			if x.op == ir.Opcode.opLoadField 'load'
-				self.usePart(ir.loadFieldObj(x), offset: ir.loadFieldOffset(x), kind: f.regAt(regIndex(x.dst)))
+				self.usePart(ir.loadFieldObj(x), offset: ir.loadFieldOffset(x), kind: f.regAt(ir.regIndex(x.dst)))
 			end 'load' else if x.op == ir.Opcode.opStoreField 'store'
-				self.usePart(ir.storeFieldObj(x), offset: ir.storeFieldOffset(x), kind: f.regAt(regIndex(ir.storeFieldSrc(x))))
+				self.usePart(ir.storeFieldObj(x), offset: ir.storeFieldOffset(x), kind: f.regAt(ir.regIndex(ir.storeFieldSrc(x))))
 				if ir.storeFieldBorrow(x) then self.keepRead(ir.storeFieldObj(x))
 				self.keepRead(ir.storeFieldSrc(x))
 			end 'store' else if x.op == ir.Opcode.opDrop 'drop'
 				self.useDrop(ir.dropSrc(x), ty: ir.dropTy(f, x: x), tt: tt, reads: reads, b: b)
-			end 'drop' else if x.op == ir.Opcode.opFieldAddr and (try addrBox.get(regIndex(x.dst)) otherwise panic("addrBox: index out of range")) != noBox 'address'
+			end 'drop' else if x.op == ir.Opcode.opFieldAddr and (try addrBox.get(ir.regIndex(x.dst)) otherwise panic("addrBox: index out of range")) != noBox 'address'
 				continue 'instrs'
-			end 'address' else if x.op == ir.Opcode.opMoveAt and (try addrBox.get(regIndex(ir.moveAtAddr(x))) otherwise panic("addrBox: index out of range")) != noBox 'moved'
-				let addr = regIndex(ir.moveAtAddr(x))
+			end 'address' else if x.op == ir.Opcode.opMoveAt and (try addrBox.get(ir.regIndex(ir.moveAtAddr(x))) otherwise panic("addrBox: index out of range")) != noBox 'moved'
+				let addr = ir.regIndex(ir.moveAtAddr(x))
 				let box = try (try addrBox.get(addr) otherwise panic("addrBox: index out of range")) - 1 otherwise panic("opt: a move out of what is no box")
 				let offset = try addrOffset.get(addr) otherwise panic("addrOffset: index out of range")
-				self.usePartOf(box, offset: offset, kind: f.regAt(regIndex(x.dst)))
+				self.usePartOf(box, offset: offset, kind: f.regAt(ir.regIndex(x.dst)))
 			end 'moved' else if x.op != ir.Opcode.opAlloc 'other'
 				self.scratch.clear()
 				ir.instrReads(f, x: x, out: self.scratch)
@@ -181,10 +181,9 @@ export type BoxSlots
 				for j in 0 upto edges.argsCountAt(e) 'args'
 					let arg = edges.argAt(f, e: e, j: j)
 					let param = f.blockParamAt(try f.blockAt(target).params + j otherwise panic("opt: a parameter past memory"))
-					let box = try boxOfReg.get(regIndex(arg)) otherwise panic("boxOfReg: index out of range")
-					if box != noBox and (try boxOfReg.get(regIndex(param)) otherwise panic("boxOfReg: index out of range")) != box then try kept.set(box - 1, value: true) otherwise panic("kept: index out of range")
-					let field = try addrBox.get(regIndex(arg)) otherwise panic("addrBox: index out of range")
-					if field != noBox then try kept.set(field - 1, value: true) otherwise panic("kept: index out of range")
+					let box = try boxOfReg.get(ir.regIndex(arg)) otherwise panic("boxOfReg: index out of range")
+					if box != noBox and (try boxOfReg.get(ir.regIndex(param)) otherwise panic("boxOfReg: index out of range")) != box then try kept.set(box - 1, value: true) otherwise panic("kept: index out of range")
+					keepNumbered(kept, number: table.itemAt(addrBox, at: ir.regIndex(arg)), none: noBox)
 				end 'args'
 			end 'edges'
 		end 'terms'
@@ -197,7 +196,7 @@ export type BoxSlots
 		ir.resetFlags(mixed, n: f.regs.count())
 		for k in 0 upto f.instrs.count() 'zeros'
 			if f.instrs.get(k).op == ir.Opcode.opConst and ir.constValue(f.instrs.get(k)) == 0 'zero'
-				try isZero.set(regIndex(f.instrs.get(k).dst), value: true) otherwise panic("isZero: index out of range")
+				try isZero.set(ir.regIndex(f.instrs.get(k).dst), value: true) otherwise panic("isZero: index out of range")
 			end 'zero'
 		end 'zeros'
 		var changed = true
@@ -208,8 +207,8 @@ export type BoxSlots
 				for e in 0 upto edges.out.count() 'edges'
 					let target = ir.blockIndex(edges.out.get(e))
 					for j in 0 upto edges.argsCountAt(e) 'args'
-						let arg = regIndex(edges.argAt(f, e: e, j: j))
-						let param = regIndex(f.blockParamAt(try f.blockAt(target).params + j otherwise panic("opt: a parameter past memory")))
+						let arg = ir.regIndex(edges.argAt(f, e: e, j: j))
+						let param = ir.regIndex(f.blockParamAt(try f.blockAt(target).params + j otherwise panic("opt: a parameter past memory")))
 						if (try mixed.get(param) otherwise panic("mixed: index out of range")) or (try isZero.get(arg) otherwise panic("isZero: index out of range")) or ((try boxOfReg.get(arg) otherwise panic("boxOfReg: index out of range")) != noBox and (try boxOfReg.get(arg) otherwise panic("boxOfReg: index out of range")) == (try boxOfReg.get(param) otherwise panic("boxOfReg: index out of range"))) 'same'
 							continue 'args'
 						end 'same'
@@ -230,7 +229,7 @@ export type BoxSlots
 	// more than drop its fields and give the box back.
 	function useDrop(mutates self, obj ir.Reg, ty ast.TypeID, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins)
 		self.keepAddress(obj)
-		let box = try boxOfReg.get(regIndex(obj)) otherwise panic("boxOfReg: index out of range")
+		let box = try boxOfReg.get(ir.regIndex(obj)) otherwise panic("boxOfReg: index out of range")
 		if box == noBox then return
 		dropOffsets.clear()
 		dropTypes.clear()
@@ -248,7 +247,7 @@ export type BoxSlots
 	// usePart records a read, a write or a drop of the field at offset bytes into the box whose address obj is, as kind.
 	function usePart(mutates self, obj ir.Reg, offset Count, kind ir.IrKind)
 		self.keepAddress(obj)
-		let box = try boxOfReg.get(regIndex(obj)) otherwise panic("boxOfReg: index out of range")
+		let box = try boxOfReg.get(ir.regIndex(obj)) otherwise panic("boxOfReg: index out of range")
 		if box == noBox then return
 		self.usePartOf(box - 1, offset: offset, kind: kind)
 	end 'usePart'
@@ -294,33 +293,31 @@ export type BoxSlots
 	// keepRead keeps the box whose address r is, which something reads as a value.
 	function keepRead(mutates self, r ir.Reg)
 		if r == ir.noReg then return
-		let box = try boxOfReg.get(regIndex(r)) otherwise panic("boxOfReg: index out of range")
-		if box != noBox then try kept.set(box - 1, value: true) otherwise panic("kept: index out of range")
+		keepNumbered(kept, number: table.itemAt(boxOfReg, at: ir.regIndex(r)), none: noBox)
 		self.keepAddress(r)
 	end 'keepRead'
 
 	// keepAddress keeps the box of whose field r is the address, which something reads as anything but a moveat's address: the
 	// words of a record held in place among the box's, whose fields a load or a store reaches through it.
 	function keepAddress(mutates self, r ir.Reg)
-		let field = try addrBox.get(regIndex(r)) otherwise panic("addrBox: index out of range")
-		if field != noBox then try kept.set(field - 1, value: true) otherwise panic("kept: index out of range")
+		keepNumbered(kept, number: table.itemAt(addrBox, at: ir.regIndex(r)), none: noBox)
 	end 'keepAddress'
 
 	// promoted is whether r is the address of a box that is made slots.
 	function promoted(r ir.Reg) returns bool
-		let box = try boxOfReg.get(regIndex(r)) otherwise panic("boxOfReg: index out of range")
+		let box = try boxOfReg.get(ir.regIndex(r)) otherwise panic("boxOfReg: index out of range")
 		return box != noBox and not (try kept.get(box - 1) otherwise panic("kept: index out of range"))
 	end 'promoted'
 
 	// addressPromoted is whether r is the address of a field of a box that is made slots.
 	function addressPromoted(r ir.Reg) returns bool
-		let box = try addrBox.get(regIndex(r)) otherwise panic("addrBox: index out of range")
+		let box = try addrBox.get(ir.regIndex(r)) otherwise panic("addrBox: index out of range")
 		return box != noBox and not (try kept.get(box - 1) otherwise panic("kept: index out of range"))
 	end 'addressPromoted'
 
 	// partAt is the field of the box obj at offset bytes into it.
 	function partAt(obj ir.Reg, offset Count) returns Count
-		let x = try (try boxOfReg.get(regIndex(obj)) otherwise panic("boxOfReg: index out of range")) - 1 otherwise panic("opt: a field of what is no box")
+		let x = try (try boxOfReg.get(ir.regIndex(obj)) otherwise panic("boxOfReg: index out of range")) - 1 otherwise panic("opt: a field of what is no box")
 		return self.partOf(x, offset: offset)
 	end 'partAt'
 
@@ -361,3 +358,8 @@ function heldKind(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns ir
 		formString gives ir.IrKind.kindString
 	end 'form'
 end 'heldKind'
+
+// keepNumbered keeps the box or the frame area that number names: they count from one past none, which names nothing.
+function keepNumbered(mutates kept Array with bool, number Count, none Count)
+	if number != none then table.setItemAt(kept, at: try number - none - 1 otherwise panic("opt: a number below its first"), value: true)
+end 'keepNumbered'

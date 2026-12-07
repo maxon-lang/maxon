@@ -90,7 +90,7 @@ function indexOfText(text String, needle String, from Count) returns Option with
 	var at = from
 	while at < text.byteLength() 'scan'
 		if matchesAt(text, at: at, needle: needle) then return Option.some(at)
-		at = increment(at)
+		at = table.successor(at)
 	end 'scan'
 	return Option.none
 end 'indexOfText'
@@ -316,7 +316,7 @@ end 'isNameByte'
 function skipName(src String, at Count) returns Count
 	var stop = at
 	while stop < src.byteLength() and isNameByte(src.byteAt(stop)) 'name'
-		stop = increment(stop)
+		stop = table.successor(stop)
 	end 'name'
 	return stop
 end 'skipName'
@@ -341,36 +341,36 @@ function skipGroup(src String, at Count) returns Count
 	while stop < src.byteLength() 'scan'
 		let c = src.byteAt(stop)
 		if isOpenBracket(c) 'open'
-			depth = increment(depth)
+			depth = table.successor(depth)
 		end 'open' else if isCloseBracket(c) 'close'
 			if depth > 0 'inside'
 				depth = depth - 1
-				if depth == 0 then return increment(stop)
+				if depth == 0 then return table.successor(stop)
 			end 'inside'
 		end 'close' else if c == quoteByte 'string'
 			stop = skipString(src, at: stop)
 			continue 'scan'
 		end 'string'
-		stop = increment(stop)
+		stop = table.successor(stop)
 	end 'scan'
 	return stop
 end 'skipGroup'
 
 // skipString is the offset after the string literal at at, whose interpolations are skipped as groups.
 function skipString(src String, at Count) returns Count
-	var stop = increment(at)
+	var stop = table.successor(at)
 	while stop < src.byteLength() 'scan'
 		let c = src.byteAt(stop)
 		if c == backslashByte 'escape'
 			stop = stop + 2
 			continue 'scan'
 		end 'escape'
-		if c == quoteByte then return increment(stop)
+		if c == quoteByte then return table.successor(stop)
 		if c == openBraceByte 'interpolation'
 			stop = skipGroup(src, at: stop)
 			continue 'scan'
 		end 'interpolation'
-		stop = increment(stop)
+		stop = table.successor(stop)
 	end 'scan'
 	return stop
 end 'skipString'
@@ -389,9 +389,9 @@ function chainNames(src String, start Count) returns project.CountList
 	var at = skipPrimary(src, at: start)
 	while at < src.byteLength() 'chain'
 		let c = src.byteAt(at)
-		if c == dotByte and increment(at) < src.byteLength() and isNameByte(src.byteAt(increment(at))) 'member'
-			names.push(increment(at))
-			at = skipName(src, at: increment(at))
+		if c == dotByte and table.successor(at) < src.byteLength() and isNameByte(src.byteAt(table.successor(at))) 'member'
+			names.push(table.successor(at))
+			at = skipName(src, at: table.successor(at))
 		end 'member' else if isOpenBracket(c) and c != openBraceByte 'call'
 			at = skipGroup(src, at: at)
 		end 'call' else if c == openBraceByte 'literal'
@@ -409,8 +409,8 @@ function isPostfix(template String) returns bool
 	var at = skipPrimary(template, at: 0)
 	while at < template.byteLength() 'chain'
 		let c = template.byteAt(at)
-		if c == dotByte and increment(at) < template.byteLength() and isNameByte(template.byteAt(increment(at))) 'member'
-			at = skipName(template, at: increment(at))
+		if c == dotByte and table.successor(at) < template.byteLength() and isNameByte(template.byteAt(table.successor(at))) 'member'
+			at = skipName(template, at: table.successor(at))
 		end 'member' else if isOpenBracket(c) 'group'
 			at = skipGroup(template, at: at)
 		end 'group' else 'other'
@@ -429,7 +429,7 @@ function trimSpan(src String, begin Count, until Count) returns ArgSpan
 	var first = begin
 	var last = until
 	while first < last and isBlankByte(src.byteAt(first)) 'left'
-		first = increment(first)
+		first = table.successor(first)
 	end 'left'
 	while last > first and isBlankByte(src.byteAt(last - 1)) 'right'
 		last = last - 1
@@ -455,9 +455,9 @@ function splitArgs(src String, begin Count, until Count) returns SpanList
 		end 'string'
 		if c == commaByte 'comma'
 			out.push(trimSpan(src, begin: from, until: at))
-			from = increment(at)
+			from = table.successor(at)
 		end 'comma'
-		at = increment(at)
+		at = table.successor(at)
 	end 'scan'
 	out.push(trimSpan(src, begin: from, until: until))
 	return out
@@ -466,9 +466,9 @@ end 'splitArgs'
 // labelEnd is where the value of a labelled argument starts, after its 'label: '.
 function labelEnd(src String, at Count) returns Count
 	var stop = skipName(src, at: at)
-	if stop < src.byteLength() and src.byteAt(stop) == colonByte then stop = increment(stop)
+	if stop < src.byteLength() and src.byteAt(stop) == colonByte then stop = table.successor(stop)
 	while stop < src.byteLength() and src.byteAt(stop) == spaceByte 'blanks'
-		stop = increment(stop)
+		stop = table.successor(stop)
 	end 'blanks'
 	return stop
 end 'labelEnd'
@@ -482,7 +482,7 @@ function needsParens(src String, begin Count, until Count) returns bool
 	end 'beforeBlanks'
 	var after = until
 	while after < src.byteLength() and (src.byteAt(after) == spaceByte or src.byteAt(after) == tabByte) 'afterBlanks'
-		after = increment(after)
+		after = table.successor(after)
 	end 'afterBlanks'
 	var open = before == 0
 	if not open 'previous'
@@ -508,7 +508,7 @@ function templateParts(template String, args ArgSpans) returns Option with Templ
 	while at < template.byteLength() 'scan'
 		var open = at
 		while open < template.byteLength() and template.byteAt(open) != openBraceByte 'findOpen'
-			open = increment(open)
+			open = table.successor(open)
 		end 'findOpen'
 		if open == template.byteLength() 'rest'
 			parts.push(TemplatePart.text(template.sliceBytes(at, endPos: template.byteLength()).clone()))
@@ -516,15 +516,15 @@ function templateParts(template String, args ArgSpans) returns Option with Templ
 		end 'rest'
 		var closing = open
 		while closing < template.byteLength() and template.byteAt(closing) != closeBraceByte 'findClose'
-			closing = increment(closing)
+			closing = table.successor(closing)
 		end 'findClose'
 		if closing == template.byteLength() then return Option.none
 		if open > at then parts.push(TemplatePart.text(template.sliceBytes(at, endPos: open).clone()))
-		let found = args.copied(template.sliceBytes(increment(open), endPos: closing))
+		let found = args.copied(template.sliceBytes(table.successor(open), endPos: closing))
 		if not found.isSome() then return Option.none
 		let span = found.unwrap()
 		parts.push(TemplatePart.argument(span.begin, until: span.until))
-		at = increment(closing)
+		at = table.successor(closing)
 	end 'scan'
 	return Option.some(parts)
 end 'templateParts'
@@ -556,7 +556,7 @@ function chainLeaf(t ast.Tree, start ast.NodeID) returns ChainLeaf
 	while not leaf 'chain'
 		let kind = t.kindOf(node)
 		if kind == ast.NodeKind.memberExpr 'member'
-			steps = increment(steps)
+			steps = table.successor(steps)
 			node = ast.memberExprObj(t, id: node)
 		end 'member' else if kind == ast.NodeKind.callExpr 'call'
 			node = ast.callExprCallee(t, id: node)
@@ -611,7 +611,7 @@ function typeName(p ast.Project, s Scan, id ast.NodeID, name String, qualifiers 
 		for _ in 0 upto qualifiers 'qualifiers'
 			let dot = indexOfText(s.text.textAt(place.file), needle: memberSeparator, from: at)
 			if not dot.isSome() then return missAt(s, file: place.file, at: at, name: name.clone())
-			at = increment(dot.unwrap())
+			at = table.successor(dot.unwrap())
 		end 'qualifiers'
 		if not hasName(s.text.textAt(place.file), at: at, name: name) 'moved'
 			return missAt(s, file: place.file, at: at, name: name.clone())
@@ -665,7 +665,7 @@ end 'callInfoOf'
 // argTexts are the spans of the arguments of a call whose parentheses are at open and before close, by the name of the
 // parameter of the old signature each is given to. It gives nothing when the arguments are not the ones the call writes.
 function argTexts(p ast.Project, s Scan, src String, id ast.NodeID, info ast.CallInfo, open Count, close Count) returns Option with ArgSpans
-	let args = splitArgs(src, begin: increment(open), until: try close - 1 otherwise panic("rename: a call closed before it opened"))
+	let args = splitArgs(src, begin: table.successor(open), until: try close - 1 otherwise panic("rename: a call closed before it opened"))
 	let argsRef = ast.callExprArgsRef(p.moduleAt(s.module).tree, id: id)
 	let written = p.moduleAt(s.module).tree.listLen(argsRef)
 	if args.count() != written then return Option.none
@@ -716,7 +716,7 @@ function callSites(p ast.Project, s Scan, id ast.NodeID) returns RenameSites
 	if s.ruleAt(candidates.get(0)).newName == listRule 'list'
 		var lineEnd = start
 		while lineEnd < s.text.textAt(file).byteLength() and s.text.textAt(file).byteAt(lineEnd) != newlineByte 'line'
-			lineEnd = increment(lineEnd)
+			lineEnd = table.successor(lineEnd)
 		end 'line'
 		return missAt(s, file: file, at: start, name: "list {name}: {s.text.textAt(file).sliceBytes(start, endPos: lineEnd)}")
 	end 'list'
@@ -917,8 +917,8 @@ function reportMissed(file String, at Count, name String)
 	var lineStart = 0 as Count
 	for i in 0 upto at 'lines'
 		if src.byteAt(i) == newlineByte 'newline'
-			line = increment(line)
-			lineStart = increment(i)
+			line = table.successor(line)
+			lineStart = table.successor(i)
 		end 'newline'
 	end 'lines'
 	let col = try at - lineStart + 1 otherwise panic("rename: a column before its line")
@@ -970,7 +970,7 @@ function notePlaces(mutates r Renamer, sites RenameSites, segments Segments, map
 		if not project.mayChangeFile(root, path: file) then continue 'sites'
 		if sites.get(i).missed != "" 'missed'
 			reportMissed(file, at: edit.begin, name: sites.get(i).missed)
-			r.missed = increment(r.missed)
+			r.missed = table.successor(r.missed)
 			continue 'sites'
 		end 'missed'
 		r.store(file, edit: edit)
@@ -1025,7 +1025,7 @@ function splitCases(text String) returns SpanList
 		if matchesAt(text, at: at, needle: caseMarker) then starts.push(at)
 		let next = indexOfText(text, needle: "\n", from: at)
 		if not next.isSome() then break 'lines'
-		at = increment(next.unwrap())
+		at = table.successor(next.unwrap())
 	end 'lines'
 	var cases = SpanList.create(0)
 	if starts.count() == 0 'whole'
@@ -1034,7 +1034,7 @@ function splitCases(text String) returns SpanList
 	end 'whole'
 	for i in 0 upto starts.count() 'cases'
 		var stop = text.byteLength()
-		if increment(i) < starts.count() then stop = try starts.get(increment(i)) otherwise panic("starts: index out of range")
+		if table.successor(i) < starts.count() then stop = try starts.get(table.successor(i)) otherwise panic("starts: index out of range")
 		// The blank lines between cases belong to neither.
 		while stop >= 2 and stop - 1 > starts.get(i) and text.byteAt(stop - 1) == newlineByte and text.byteAt(stop - 2) == newlineByte 'blank'
 			stop = stop - 1
@@ -1108,7 +1108,7 @@ function renderSpan(text String, begin Count, until Count, edits RenameEdits) re
 		if not edits.get(i).templated 'plain'
 			out.append(edits.get(i).text.toByteArray())
 		end 'plain' else 'template'
-			let inner = withinSpan(edits, from: increment(i), begin: 0, until: text.byteLength())
+			let inner = withinSpan(edits, from: table.successor(i), begin: 0, until: text.byteLength())
 			for part in edits.get(i).parts 'parts'
 				if part.isArg 'argument'
 					let nested = withinSpan(inner, from: 0, begin: part.begin, until: part.until)
@@ -1149,7 +1149,7 @@ function splitPreludes(list String, mutates preludes ast.StringList)
 	for at in 0 upto list.byteLength() 'scan'
 		if list.byteAt(at) == commaByte 'separator'
 			preludes.push(list.sliceBytes(begin, endPos: at).clone())
-			begin = increment(at)
+			begin = table.successor(at)
 		end 'separator'
 	end 'scan'
 	preludes.push(list.sliceBytes(begin, endPos: list.byteLength()).clone())
@@ -1200,7 +1200,7 @@ function renameCommand(rest StringArray, home ast.Home) returns ExitCode
 		let out = renderEdits(text, edits: r.editAt(at))
 		if out != text 'differs'
 			ast.writeOutputText(names.get(i), content: out)
-			changed = increment(changed)
+			changed = table.successor(changed)
 		end 'differs'
 	end 'files'
 	print("renamed in {changed} files; {r.missed} places were not checked and are listed above\n")

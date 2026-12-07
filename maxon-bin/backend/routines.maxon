@@ -1086,7 +1086,7 @@ function frozenDepth(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Co
 	var depth = 0 as Count
 	var cur = t
 	while ast.typeKind(ms.types, reads: p.types, t: cur) == ast.TypeKind.builtinFrozen 'nest'
-		depth = nextCount(depth)
+		depth = table.successor(depth)
 		cur = ast.typeArgAt(ms.types, reads: p.types, t: cur, index: 0)
 	end 'nest'
 	return depth
@@ -1135,7 +1135,7 @@ function emitStringReceiver(mutates u CodeUnit, p ast.Project, mutates ms ast.Mo
 	let a = p.target.arch
 	let fid = t.methodAt(index)
 	let method = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: fid)
-	let last = nextCount(wordsAfterReceiver(p, ms: ms, fid: fid))
+	let last = table.successor(wordsAfterReceiver(p, ms: ms, fid: fid))
 	u.beginSection()
 	u.defineFunction(stringReceiverSymbol(t.symbol, index: index), instance: true)
 	if last >= rWordArgRegisters(a) 'stacked'
@@ -1146,8 +1146,8 @@ function emitStringReceiver(mutates u CodeUnit, p ast.Project, mutates ms ast.Mo
 	rRoleOfArg(u, a: a, dst: rThunkBase, index: last)
 	var i = last
 	while i > 1 'shift'
-		i = prevCount(i)
-		rArgFrom(u, a: a, index: nextCount(i), from: i)
+		i = table.predecessor(i)
+		rArgFrom(u, a: a, index: table.successor(i), from: i)
 	end 'shift'
 	rArgOfRole(u, a: a, index: 1, src: rThunkBase)
 	rJumpSymbol(u, a: a, symbol: method)
@@ -1224,8 +1224,8 @@ end 'moveReceiverWordThroughFrame'
 // receiver's word, the method's second, is the call's last, and the method's others follow the receiver's first word.
 function callerArgOf(k Count, count Count) returns Count
 	if k == 0 then return 0
-	if k == 1 then return prevCount(count)
-	return prevCount(k)
+	if k == 1 then return table.predecessor(count)
+	return table.predecessor(k)
 end 'callerArgOf'
 
 // wordIndices is, for each argument a word register passes, which of the convention's word registers it is, and 0 for
@@ -1238,7 +1238,7 @@ function wordIndices(floats Array with bool, places project.CountList, a ast.Tar
 			indices.push(0)
 		end 'other' else 'word'
 			indices.push(words)
-			words = nextCount(words)
+			words = table.successor(words)
 		end 'word'
 	end 'args'
 	return indices
@@ -1276,7 +1276,7 @@ function wordsAfterReceiver(p ast.Project, ms ast.ModuleState, fid ast.FuncID) r
 		if ir.isFloatAt(sig.strings, place: place) 'string'
 			words = addCounts(words, b: stringValueBytes / wordBytes)
 		end 'string' else if not ir.isFloatAt(sig.args, place: place) 'word'
-			words = nextCount(words)
+			words = table.successor(words)
 		end 'word'
 	end 'places'
 	return words
@@ -1353,7 +1353,7 @@ export function emitBehaviourThunk(mutates u CodeUnit, p ast.Project, mutates ms
 	rOpenArgs(u, a: a, count: pushed)
 	var w = words
 	while w > inRegisters 'stack'
-		w = prevCount(w)
+		w = table.predecessor(w)
 		loadBehaviourWord(u, a: a, start: start, index: w)
 		rPassArg(u, a: a, slot: try w - inRegisters otherwise panic("routines: a word on the stack below the registers"), src: rThunkWord)
 	end 'stack'
@@ -1476,7 +1476,7 @@ export function emitAsyncThunk(mutates u CodeUnit, p ast.Project, mutates ms ast
 	rOpenArgs(u, a: a, count: stacked)
 	var w = words
 	while w > 0 'stack'
-		w = prevCount(w)
+		w = table.predecessor(w)
 		if isStackPlace(a, place: try places.get(w) otherwise panic("places: index out of range")) 'pushed'
 			rLoad(u, a: a, dst: rThunkWord, base: rThunkBase, disp: coroutineWordDisp(w))
 			rPassArg(u, a: a, slot: stackSlotOf(a, place: try places.get(w) otherwise panic("places: index out of range")), src: rThunkWord)

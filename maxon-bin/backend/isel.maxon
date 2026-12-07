@@ -46,13 +46,9 @@ export type Referent
 	end 'make'
 end 'Referent'
 
-function regIndex(r ir.Reg) returns Count
-	return try r as Count otherwise panic("backend: a register that is not one")
-end 'regIndex'
-
 // vregOf is the virtual register of a register of the IR.
 function vregOf(r ir.Reg) returns MReg
-	return vregAt(regIndex(r))
+	return vregAt(ir.regIndex(r))
 end 'vregOf'
 
 function blockOf(b ir.BlockID) returns MBlockID
@@ -179,7 +175,7 @@ export type Selector
 			let op = f.instrs.get(k).op
 			let dst = f.instrs.get(k).dst
 			if dst != ir.noReg 'defines'
-				try defs.set(regIndex(dst), value: try k as DefAt otherwise panic("backend: more instructions than a register names")) otherwise panic("defs: index out of range")
+				try defs.set(ir.regIndex(dst), value: try k as DefAt otherwise panic("backend: more instructions than a register names")) otherwise panic("defs: index out of range")
 			end 'defines'
 			if op == ir.Opcode.opDrop or op == ir.Opcode.opDropSlot or op == ir.Opcode.opDropAt 'drop'
 				_ = u.needed.symbol(p, ms: ms, kind: RoutineKind.dropRoutine, ty: droppedTy(f, x: f.instrs.get(k)))
@@ -204,11 +200,11 @@ export type Selector
 	// writes the flags or memory and no operand of the definition lives longer. The definition is still selected at its
 	// place; the dead code removal leaves it out.
 	function fuses(f ir.IrFunction, r ir.Reg) returns bool
-		let d = try defs.get(regIndex(r)) otherwise panic("defs: index out of range")
-		if d == noDefAt or (try readCount.get(regIndex(r)) otherwise panic("readCount: index out of range")) != 1 then return false
+		let d = try defs.get(ir.regIndex(r)) otherwise panic("defs: index out of range")
+		if d == noDefAt or (try readCount.get(ir.regIndex(r)) otherwise panic("readCount: index out of range")) != 1 then return false
 		var k = irAt
 		while k > f.blockAt(irBlock).first 'back'
-			k = prevCount(k)
+			k = table.predecessor(k)
 			if k == (d as Count) then return true
 			if f.instrAt(k).op != ir.Opcode.opConst then return false
 		end 'back'
@@ -224,7 +220,7 @@ export type Selector
 		if ir.lengthSrc(f.instrAt(d)) != box or ir.lengthOf(f.instrAt(d)) != ir.Collection.collectionArray or d < f.blockAt(irBlock).first or d >= irAt 'elsewhere'
 			return false
 		end 'elsewhere'
-		for k in nextCount(d) upto irAt 'between'
+		for k in table.successor(d) upto irAt 'between'
 			if (ir.opEffects(f.instrAt(k).op) and (ir.effectWrites or ir.effectCalls)) != 0 then return false
 		end 'between'
 		return true
@@ -274,7 +270,7 @@ export type Selector
 		let out = self.beforeConstants(f, at: irAt)
 		if out == noInstrBefore then return false
 		let carryIn = f.argAt(carryArgAt(f.instrAt(irAt), index: carryInArg))
-		let d = try defs.get(regIndex(carryIn)) otherwise panic("defs: index out of range")
+		let d = try defs.get(ir.regIndex(carryIn)) otherwise panic("defs: index out of range")
 		if d == noDefAt or (d as Count) != out then return false
 		let word = self.beforeConstants(f, at: out)
 		return word != noInstrBefore and carryPairsWith(f, defs: defs, block: irBlock, word: word, out: out)
@@ -285,7 +281,7 @@ export type Selector
 	function beforeConstants(f ir.IrFunction, at Count) returns Count
 		var k = at
 		while k > f.blockAt(irBlock).first 'back'
-			k = prevCount(k)
+			k = table.predecessor(k)
 			if f.instrAt(k).op != ir.Opcode.opConst then return k
 		end 'back'
 		return noInstrBefore
@@ -336,14 +332,14 @@ export type Selector
 
 	// inXmm is whether the class analysis gave the IR register r an xmm register.
 	function inXmm(r ir.Reg) returns bool
-		return mir.classAt(regIndex(r)) == RegClass.xmm
+		return mir.classAt(ir.regIndex(r)) == RegClass.xmm
 	end 'inXmm'
 
 	// wide is whether the class analysis gave the IR register r a 256-bit vector, whose operations are the ymm forms of AVX2: the
 	// vector rules choose their forms by it. The checker holds every function that uses one to level avx2 (E3982), so a wide
 	// register in a function below it is a fault of the compiler.
 	function wide(r ir.Reg) returns bool
-		let holds = mir.isWide(regIndex(r))
+		let holds = mir.isWide(ir.regIndex(r))
 		if holds and not self.avx2() then panic("backend: a 256-bit vector in a function below level avx2")
 		return holds
 	end 'wide'
@@ -368,14 +364,14 @@ export type Selector
 
 	// definedBy is whether an instruction of the opcode op defines the register r.
 	function definedBy(f ir.IrFunction, r ir.Reg, op ir.Opcode) returns bool
-		let at = try defs.get(regIndex(r)) otherwise panic("defs: index out of range")
+		let at = try defs.get(ir.regIndex(r)) otherwise panic("defs: index out of range")
 		if at == noDefAt then return false
 		return f.instrAt(at as Count).op == op
 	end 'definedBy'
 
 	// defOf is the instruction that defines the register r, which one does.
 	function defOf(r ir.Reg) returns Count
-		return try (try defs.get(regIndex(r)) otherwise panic("defs: index out of range")) as Count otherwise panic("backend: a register that no instruction defines is matched")
+		return try (try defs.get(ir.regIndex(r)) otherwise panic("defs: index out of range")) as Count otherwise panic("backend: a register that no instruction defines is matched")
 	end 'defOf'
 
 	// edgeTo is the edge to an IR block that passes it the arguments args[start] on, count of them.
@@ -388,7 +384,7 @@ export type Selector
 		for i in 0 upto count 'args'
 			let r = f.argAt(try start + i otherwise panic("backend: an argument past the pool"))
 			args.push(vregOf(r))
-			let word = try second.get(regIndex(r)) otherwise panic("second: index out of range")
+			let word = try second.get(ir.regIndex(r)) otherwise panic("second: index out of range")
 			if word != noMReg then args.push(word)
 		end 'args'
 		return Referent.make(MRef.edge, aux: mir.addEdge(blockOf(target), args: args))
@@ -458,13 +454,13 @@ export type Selector
 	// addValue adds an IR register to the call being selected: a float, a word, or the two words of a String, in order.
 	function addValue(mutates self, r ir.Reg, float bool)
 		self.addArg(vregOf(r), float: float)
-		let word = try second.get(regIndex(r)) otherwise panic("second: index out of range")
+		let word = try second.get(ir.regIndex(r)) otherwise panic("second: index out of range")
 		if word != noMReg then self.addArg(word, float: false)
 	end 'addValue'
 
 	// secondOf is the second word of the String in the IR register r.
 	function secondOf(r ir.Reg) returns MReg
-		let word = try second.get(regIndex(r)) otherwise panic("second: index out of range")
+		let word = try second.get(ir.regIndex(r)) otherwise panic("second: index out of range")
 		if word == noMReg then panic("backend: in {fnSymbol}, the second word of register {r}, which holds no String")
 		return word
 	end 'secondOf'
@@ -486,7 +482,7 @@ export type Selector
 			let start = try starts.get(paramPosition(k, count: f.paramCount, closure: closureBody)) otherwise panic("starts: index out of range")
 			paramWordAt.push(wordPositions.count())
 			wordPositions.push(start)
-			if ir.isFloatAt(f.stringParams, place: k) then wordPositions.push(nextCount(start))
+			if ir.isFloatAt(f.stringParams, place: k) then wordPositions.push(table.successor(start))
 		end 'params'
 	end 'paramWords'
 
@@ -511,7 +507,7 @@ export type Selector
 	function takeResult(mutates self, dst ir.Reg, float bool)
 		if dst != ir.noReg 'kept'
 			self.copy(vregOf(dst), src: physOfNumber(internalResult(arch, float: float)))
-			let word = try second.get(regIndex(dst)) otherwise panic("second: index out of range")
+			let word = try second.get(ir.regIndex(dst)) otherwise panic("second: index out of range")
 			if word != noMReg then self.copy(word, src: physOfNumber(internalSecondResultOf(arch)))
 		end 'kept'
 	end 'takeResult'
@@ -596,7 +592,7 @@ export type Selector
 	// addParamOf adds an IR register to the parameters of the block being written: its word, or a String's two.
 	function addParamOf(mutates self, r ir.Reg)
 		mir.addBlockParam(vregOf(r))
-		let word = try second.get(regIndex(r)) otherwise panic("second: index out of range")
+		let word = try second.get(ir.regIndex(r)) otherwise panic("second: index out of range")
 		if word != noMReg then mir.addBlockParam(word)
 	end 'addParamOf'
 
@@ -620,7 +616,7 @@ export type Selector
 	// new one goes into at the index. Where the index is the array's length (knownLength), which a push's is, only the room
 	// is tested.
 	function pushInPlace(mutates self, fn ir.IrFunction, start Count, box MReg, index MReg, slow MBlockID) returns MReg
-		if not self.knownLength(fn, box: fn.argAt(start), index: fn.argAt(nextCount(start))) 'end'
+		if not self.knownLength(fn, box: fn.argAt(start), index: fn.argAt(table.successor(start))) 'end'
 			let length = self.load(box, disp: imm32Of(arrayLengthOffset))
 			self.compare(index, b: length)
 			self.branchTo(MCond.notEqual, block: slow)
@@ -746,7 +742,7 @@ export type Selector
 		var shift = wordElementShift as Count
 		while power < words 'power'
 			power = power + power
-			shift = nextCount(shift)
+			shift = table.successor(shift)
 		end 'power'
 		if power == words then return self.elementAddress(base, index: index, shift: shift)
 		let scaled = match arch 'arch'
@@ -1215,7 +1211,7 @@ function carryPartner(f ir.IrFunction, defs DefAtList, block Count, at Count) re
 	if f.instrAt(at).op != ir.Opcode.opCarry then return PartnerAt.none
 	let op = ir.carryOp(f.instrAt(at))
 	if not carryGivesWord(op) then return PartnerAt.none
-	for k in nextCount(at) upto f.blockAt(block).endAt 'after'
+	for k in table.successor(at) upto f.blockAt(block).endAt 'after'
 		if f.instrAt(k).op == ir.Opcode.opCarry and not carryGivesWord(ir.carryOp(f.instrAt(k))) and carryAdds(ir.carryOp(f.instrAt(k))) == carryAdds(op) and sameCarryWords(f, defs: defs, x: f.instrAt(at), y: f.instrAt(k)) 'same'
 			return PartnerAt.some(k)
 		end 'same'
@@ -1246,8 +1242,8 @@ end 'sameCarryWords'
 // sameWord is whether the registers a and b hold one word: they are one register, or two constants of one value.
 function sameWord(f ir.IrFunction, defs DefAtList, a ir.Reg, b ir.Reg) returns bool
 	if a == b then return true
-	let da = try defs.get(regIndex(a)) otherwise panic("defs: index out of range")
-	let db = try defs.get(regIndex(b)) otherwise panic("defs: index out of range")
+	let da = try defs.get(ir.regIndex(a)) otherwise panic("defs: index out of range")
+	let db = try defs.get(ir.regIndex(b)) otherwise panic("defs: index out of range")
 	if da == noDefAt or db == noDefAt then return false
 	let x = da as Count
 	let y = db as Count
@@ -1273,7 +1269,7 @@ function highPartner(f ir.IrFunction, block Count, low Count) returns PartnerAt
 	end 'notProduct'
 	let a = ir.binLeft(f.instrAt(low))
 	let c = ir.binRight(f.instrAt(low))
-	for k in nextCount(low) upto f.blockAt(block).endAt 'after'
+	for k in table.successor(low) upto f.blockAt(block).endAt 'after'
 		if isUnsignedProduct(f.instrAt(k), op: ir.BinOp.binMulHi) 'high'
 			let l = ir.binLeft(f.instrAt(k))
 			let r = ir.binRight(f.instrAt(k))
@@ -1412,10 +1408,10 @@ function emitCallRuntime(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 		sel.storeSecondWord(fn, value: value, holder: ins.dst, offset: frozenValueOffset)
 		return
 	end 'freeze'
-	if (symbol == ir.Rt.rtReplyGive or symbol == ir.Rt.rtReplyAnswer) and isStringReg(fn, r: fn.argAt(nextCount(start))) 'boxReply'
+	if (symbol == ir.Rt.rtReplyGive or symbol == ir.Rt.rtReplyAnswer) and isStringReg(fn, r: fn.argAt(table.successor(start))) 'boxReply'
 		let box = sel.newTemp()
 		sel.allocInto(box, bytes: stringValueBytes)
-		sel.storeString(box, disp: imm32Of(stringBytesOffset), r: fn.argAt(nextCount(start)))
+		sel.storeString(box, disp: imm32Of(stringBytesOffset), r: fn.argAt(table.successor(start)))
 		sel.addArg(argAt(fn, start: start, index: 0), float: false)
 		sel.addArg(box, float: false)
 		if symbol == ir.Rt.rtReplyGive 'error'
@@ -1437,7 +1433,7 @@ function emitCallRuntime(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let opens = symbol == ir.Rt.rtStrsOpen or symbol == ir.Rt.rtRecsOpen
 	// An element of an array of records held in place is written in place where its size is a constant, as lowering gives it.
 	let records = symbol == ir.Rt.rtRecsElem or symbol == ir.Rt.rtRecsOpen
-	let sized = records and sel.definedBy(fn, r: fn.argAt(nextCount(nextCount(start))), op: ir.Opcode.opConst)
+	let sized = records and sel.definedBy(fn, r: fn.argAt(table.successor(table.successor(start))), op: ir.Opcode.opConst)
 	// A word written over a byte array's bytes or appended to it is written in place where its width is a constant whole
 	// word, and an appended one where its order is the little-endian one, as writeWord and appendWord give them.
 	let words = symbol == ir.Rt.rtBytesWriteWord or symbol == ir.Rt.rtBytesAppendWord

@@ -363,7 +363,7 @@ function discoverTests(files ast.StringList, target ast.Target, debugStream bool
 		group.alone = saysRunsAlone(text)
 		for test in built 'built'
 			group.tests.push(DiscoveredTest.make(test.name.clone(), line: test.line, index: index))
-			index = plusOne(index)
+			index = table.successor(index)
 		end 'built'
 		for test in every 'every'
 			if not declaresLine(built, line: test.line) then discovery.leftOut.push(LeftOutTest.make(test.name.clone(), line: test.line, file: file))
@@ -515,7 +515,7 @@ function admitted(name String, display String, lowered ast.StringList, mutates c
 		if lowName.contains(lowered.get(k)) or lowPath.contains(lowered.get(k)) 'matches'
 			admits = true
 			let n = try counts.get(k) otherwise panic("test: a pattern past the run's")
-			try counts.set(k, value: plusOne(n)) otherwise panic("test: a pattern past the run's")
+			try counts.set(k, value: table.successor(n)) otherwise panic("test: a pattern past the run's")
 		end 'matches'
 	end 'patterns'
 	return admits
@@ -524,7 +524,7 @@ end 'admitted'
 function chosenCount(selected Selection) returns Count
 	var n = 0 as Count
 	for slot in selected 'count'
-		if slot then n = plusOne(n)
+		if slot then n = table.successor(n)
 	end 'count'
 	return n
 end 'chosenCount'
@@ -574,10 +574,6 @@ end 'reportOrder'
 function displayAt(groups TestGroups, index Count) returns String
 	return try groups.get(index).display.clone() otherwise ""
 end 'displayAt'
-
-function plusOne(n Count) returns Count
-	return try n + 1 otherwise panic("test: a count past its range")
-end 'plusOne'
 
 function isSelected(selected Selection, index Count) returns bool
 	return try selected.get(index) otherwise false
@@ -635,7 +631,7 @@ function listedFiles(discovery Discovery, selected Selection, leftSelected Selec
 		var k = 0 as Count
 		for test in discovery.leftOut 'leftOut'
 			if test.display == display and isSelected(leftSelected, index: k) then left.push(ListedTest.make(test.name, line: test.line, index: Option.none))
-			k = plusOne(k)
+			k = table.successor(k)
 		end 'leftOut'
 		var file = ListedFile.make(display)
 		file.tests = mergedByLine(built, left: left)
@@ -672,13 +668,13 @@ function mergedByLine(built ListedTests, left ListedTests) returns ListedTests
 	for test in built 'built'
 		while j < left.count() and left.get(j).line < test.line 'earlier'
 			merged.push(left.get(j).clone())
-			j = plusOne(j)
+			j = table.successor(j)
 		end 'earlier'
 		merged.push(test.clone())
 	end 'built'
 	while j < left.count() 'rest'
 		merged.push(left.get(j).clone())
-		j = plusOne(j)
+		j = table.successor(j)
 	end 'rest'
 	return merged
 end 'mergedByLine'
@@ -732,7 +728,7 @@ function listTests(subject TestSubject, discovery Discovery, selected Selection,
 				let mark = "" if test.index.isSome() else " {painted("({leftOutMark})", code: sgrDim, color: color)}"
 				listing = "{listing}{reportIndent}{test.name}{mark}\n"
 			end 'tests'
-			if listsBuiltTest(file) then counted = plusOne(counted)
+			if listsBuiltTest(file) then counted = table.successor(counted)
 		end 'files'
 		listing = "{listing}\n{testCountLine(chosen, files: counted, leftOut: leftOut)}\n"
 		if binary != "" then listing = "{listing} binary: {reportPathDisplay(binary)}\n"
@@ -1217,7 +1213,7 @@ type HashPins
 end 'HashPins'
 
 function hexDigit(n Count) returns String
-	return "0123456789abcdef".sliceBytes(n, endPos: plusOne(n)).clone()
+	return "0123456789abcdef".sliceBytes(n, endPos: table.successor(n)).clone()
 end 'hexDigit'
 
 // launchTests starts the executable of tests once for the tests at indices, maxon's launchSelected: with the selection, the
@@ -1391,7 +1387,7 @@ function withoutOwnFrames(text String, mutates frames ast.StringList) returns St
 			continue 'pieces'
 		end 'noToken'
 		let cut = at.unwrap()
-		let token = piece.sliceBytes(plusOne(cut), endPos: piece.byteLength()).trim()
+		let token = piece.sliceBytes(table.successor(cut), endPos: piece.byteLength()).trim()
 		if not token.startsWith(trackingTokenOwner()) 'someoneElses'
 			kept = "{kept}{descendantsFramePrefix}{piece}"
 			continue 'pieces'
@@ -1714,14 +1710,14 @@ service TestBoard
 
 	// launchSerial is a number no other launch of the run has, which names the launch's scratch directories and its token.
 	export function launchSerial(mutates self) returns Count
-		launches = plusOne(launches)
+		launches = table.successor(launches)
 		return launches
 	end 'launchSerial'
 
 	// settle takes in the results of the shard.
 	export function settle(mutates self, shard Count, consumes results UnitResults)
 		for result in results 'each'
-			if result.isFailure() then failures = plusOne(failures)
+			if result.isFailure() then failures = table.successor(failures)
 		end 'each'
 		try shardResults.set(shard, value: results) otherwise panic("test: a shard past the run's")
 		self.done(shard)
@@ -1747,7 +1743,7 @@ service TestBoard
 				if not json then print(testFileBlock(file, color: color, showTiming: showTiming))
 				files.push(file)
 			end 'selectedSomething'
-			emitted = plusOne(emitted)
+			emitted = table.successor(emitted)
 		end 'ready'
 	end 'done'
 end 'TestBoard'
@@ -1798,7 +1794,7 @@ function runBuiltTests(exe String, groups TestGroups, selected Selection, leftOu
 		end 'alone' else 'together'
 			together.append(made)
 		end 'together'
-		g = plusOne(g)
+		g = table.successor(g)
 	end 'files'
 	let board = spawn TestBoard.create(groups.clone(), shardGroup: shardGroup, flags: flags.clone(), color: color)
 	let scratch = RunScratch.prepare(project.parentDir(exe))
@@ -1873,17 +1869,13 @@ end 'testFileBlock'
 
 function testRunSummary(files UnitResultFiles, color bool, showTiming bool, compileMs Count, runMs Count, bailed bool, leftOut Count, pins HashPins) returns String
 	var summary = ""
-	var total = 0 as Count
-	var failed = 0 as Count
 	for file in files 'files'
 		for result in file.results 'results'
-			total = plusOne(total)
-			if result.isFailure() 'failure'
-				failed = plusOne(failed)
-				summary = "{summary}{failureDetail(file.display, result: result, color: color, pins: pins)}"
-			end 'failure'
+			if result.isFailure() then summary = "{summary}{failureDetail(file.display, result: result, color: color, pins: pins)}"
 		end 'results'
 	end 'files'
+	let total = resultCount(files)
+	let failed = failureCount(files)
 	let failText = "{failed} fail" if failed == 0 else painted("{failed} fail", code: sgrRed, color: color)
 	summary = "{summary}\n {try total - failed otherwise 0} pass\n {failText}\n"
 	if bailed then summary = "{summary} {painted(bailedNote, code: sgrYellow, color: color)}\n"
@@ -1891,6 +1883,24 @@ function testRunSummary(files UnitResultFiles, color bool, showTiming bool, comp
 	if showTiming then summary = "{summary}   compile {compileMs}ms, run {runMs}ms"
 	return "{summary}\n"
 end 'testRunSummary'
+
+function resultCount(files UnitResultFiles) returns Count
+	var total = 0 as Count
+	for file in files 'files'
+		total = try total + file.results.count() otherwise panic("test: a count past its range")
+	end 'files'
+	return total
+end 'resultCount'
+
+function failureCount(files UnitResultFiles) returns Count
+	var failed = 0 as Count
+	for file in files 'files'
+		for result in file.results 'results'
+			if result.isFailure() then failed = table.successor(failed)
+		end 'results'
+	end 'files'
+	return failed
+end 'failureCount'
 
 function failureDetail(display String, result UnitResult, color bool, pins HashPins) returns String
 	var detail = "\n{painted(outcomeLabel(result.outcome), code: sgrRed, color: color)}  {display} > {result.name}\n"
@@ -1913,14 +1923,8 @@ function runJson(files UnitResultFiles, flags TestFlags, reason String, compileM
 	var keys = StringArray.create(0)
 	var children = JsonNodeIdArray.create(0)
 	if reason != "" then pushJsonString(doc, keys: keys, children: children, key: "reason", value: reason)
-	var total = 0 as Count
-	var failed = 0 as Count
-	for file in files 'files'
-		for result in file.results 'results'
-			total = plusOne(total)
-			if result.isFailure() then failed = plusOne(failed)
-		end 'results'
-	end 'files'
+	let total = resultCount(files)
+	let failed = failureCount(files)
 	pushJsonNumber(doc, keys: keys, children: children, key: "total", value: total)
 	pushJsonNumber(doc, keys: keys, children: children, key: "passed", value: try total - failed otherwise 0)
 	pushJsonNumber(doc, keys: keys, children: children, key: "failed", value: failed)

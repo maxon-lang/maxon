@@ -51,7 +51,7 @@ export type Threader
 		var rounds = 0 as Count
 		while again and rounds < maxThreadRounds 'rounds'
 			again = false
-			rounds = plusOne(rounds)
+			rounds = table.successor(rounds)
 			self.facts(f)
 			var any = false
 			for b in 0 upto f.blocks.count() 'blocks'
@@ -87,7 +87,7 @@ export type Threader
 		try tests.set(p, value: false) otherwise panic("tests: index out of range")
 		ir.visitBlock(editor.edges, f: f, b: p)
 		editor.storeEdges(f, b: p)
-		threaded = plusOne(threaded)
+		threaded = table.successor(threaded)
 		return true
 	end 'hoist'
 
@@ -102,13 +102,13 @@ export type Threader
 		end 'grow'
 		for b in 0 upto f.blocks.count() 'blocks'
 			for i in 0 upto f.blocks.get(b).paramCount 'params'
-				let r = regIndex(f.blockParam(b, i: i))
-				try paramOf.set(r, value: plusOne(b)) otherwise panic("paramOf: index out of range")
+				let r = ir.regIndex(f.blockParam(b, i: i))
+				try paramOf.set(r, value: table.successor(b)) otherwise panic("paramOf: index out of range")
 				try paramAt.set(r, value: i) otherwise panic("paramAt: index out of range")
 			end 'params'
 			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 				if f.instrAt(k).op == ir.Opcode.opConst 'const'
-					let r = regIndex(f.instrAt(k).dst)
+					let r = ir.regIndex(f.instrAt(k).dst)
 					try isConst.set(r, value: true) otherwise panic("isConst: index out of range")
 					try value.set(r, value: ir.constValue(f.instrAt(k))) otherwise panic("value: index out of range")
 				end 'const'
@@ -130,7 +130,7 @@ export type Threader
 	// leaves for the fold to remove: an edge that a threading moved off them left them unread.
 	function holdsNothingRead(f ir.IrFunction, b Count) returns bool
 		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
-			if f.instrAt(k).op != ir.Opcode.opConst or (try reads.get(regIndex(f.instrAt(k).dst)) otherwise panic("reads: index out of range")) != 0 then return false
+			if f.instrAt(k).op != ir.Opcode.opConst or (try reads.get(ir.regIndex(f.instrAt(k).dst)) otherwise panic("reads: index out of range")) != 0 then return false
 		end 'instrs'
 		return true
 	end 'holdsNothingRead'
@@ -139,17 +139,17 @@ export type Threader
 	// its parameters.
 	function forwarder(mutates self, f ir.IrFunction, b Count) returns bool
 		if f.blockAt(b).first != f.blockAt(b).endAt or f.blockAt(b).term.kind != ir.TermKind.termBranch then return false
-		let cond = regIndex(ir.branchCond(f.blockAt(b).term))
-		if (try paramOf.get(cond) otherwise panic("paramOf: index out of range")) != plusOne(b) then return false
+		let cond = ir.regIndex(ir.branchCond(f.blockAt(b).term))
+		if (try paramOf.get(cond) otherwise panic("paramOf: index out of range")) != table.successor(b) then return false
 		regs.clear()
 		ir.termReads(f, t: f.blockAt(b).term, out: regs)
 		for i in 0 upto f.blockAt(b).paramCount 'params'
 			let r = f.blockParam(b, i: i)
 			var here = 0 as Count
 			for j in 0 upto regs.count() 'termReads'
-				if regs.get(j) == r then here = plusOne(here)
+				if regs.get(j) == r then here = table.successor(here)
 			end 'termReads'
-			if here != (try reads.get(regIndex(r)) otherwise panic("reads: index out of range")) then return false
+			if here != (try reads.get(ir.regIndex(r)) otherwise panic("reads: index out of range")) then return false
 		end 'params'
 		return true
 	end 'forwarder'
@@ -184,14 +184,14 @@ export type Threader
 				try editor.edges.argsStart.set(e, value: f.args.count()) otherwise panic("SuccessorVisitor.argsStart: an index past the end")
 				try editor.edges.argsCount.set(e, value: moved.count()) otherwise panic("SuccessorVisitor.argsCount: an index past the end")
 				f.args.append(moved.clone())
-				threaded = plusOne(threaded)
+				threaded = table.successor(threaded)
 				changed = true
 				continue 'edges'
 			end 'passes'
 			if t == p or not (try forwards.get(t) otherwise panic("forwards: index out of range")) then continue 'edges'
 			let term = f.blockAt(t).term.clone()
-			let at = try paramAt.get(regIndex(ir.branchCond(term))) otherwise panic("paramAt: index out of range")
-			let passed = regIndex(f.argAt(sum(editor.edges.argsStartAt(e), b: at)))
+			let at = try paramAt.get(ir.regIndex(ir.branchCond(term))) otherwise panic("paramAt: index out of range")
+			let passed = ir.regIndex(f.argAt(sum(editor.edges.argsStartAt(e), b: at)))
 			let decided = self.decidedBy(f, p: p, e: e, passed: passed)
 			if decided == undecided then continue 'edges'
 			var target = ir.branchIfFalse(term)
@@ -206,8 +206,8 @@ export type Threader
 			moved.clear()
 			for i in 0 upto count 'args'
 				let r = f.argAt(sum(start, b: i))
-				if (try paramOf.get(regIndex(r)) otherwise panic("paramOf: index out of range")) == plusOne(t) 'param'
-					moved.push(f.argAt(sum(editor.edges.argsStartAt(e), b: try paramAt.get(regIndex(r)) otherwise panic("paramAt: index out of range"))))
+				if (try paramOf.get(ir.regIndex(r)) otherwise panic("paramOf: index out of range")) == table.successor(t) 'param'
+					moved.push(f.argAt(sum(editor.edges.argsStartAt(e), b: try paramAt.get(ir.regIndex(r)) otherwise panic("paramAt: index out of range"))))
 				end 'param' else 'outer'
 					moved.push(r)
 				end 'outer'
@@ -221,7 +221,7 @@ export type Threader
 			try editor.edges.out.set(e, value: target) otherwise panic("SuccessorVisitor.out: an index past the end")
 			try editor.edges.argsStart.set(e, value: first) otherwise panic("SuccessorVisitor.argsStart: an index past the end")
 			try editor.edges.argsCount.set(e, value: moved.count()) otherwise panic("SuccessorVisitor.argsCount: an index past the end")
-			threaded = plusOne(threaded)
+			threaded = table.successor(threaded)
 			changed = true
 		end 'edges'
 		if changed then editor.storeEdges(f, b: p)
@@ -234,7 +234,7 @@ export type Threader
 	// branches on what it was given, which is how such a test becomes the branches on its operands alone.
 	function decidedBy(f ir.IrFunction, p Count, e Count, passed Count) returns Count
 		if (try isConst.get(passed) otherwise panic("isConst: index out of range")) then return decidedTrue if (try value.get(passed) otherwise panic("value: index out of range")) != 0 else decidedFalse
-		if f.blockAt(p).term.kind != ir.TermKind.termBranch or regIndex(ir.branchCond(f.blockAt(p).term)) != passed 'other'
+		if f.blockAt(p).term.kind != ir.TermKind.termBranch or ir.regIndex(ir.branchCond(f.blockAt(p).term)) != passed 'other'
 			return undecided
 		end 'other'
 		return decidedTrue if e == trueEdge else decidedFalse

@@ -105,7 +105,7 @@ end 'namedValues'
 // nameRegister names the virtual registers of the IR register r, two for a String.
 function nameRegister(mutates named MNamedList, sel Selector, f ir.IrFunction, binding Count, r ir.Reg)
 	named.push(MNamed.inRegister(binding, reg: vregOf(r), word: firstWord, incoming: noValue))
-	if isStringReg(f, r: r) then named.push(MNamed.inRegister(binding, reg: sel.secondAt(regIndex(r)), word: secondWord, incoming: noValue))
+	if isStringReg(f, r: r) then named.push(MNamed.inRegister(binding, reg: sel.secondAt(ir.regIndex(r)), word: secondWord, incoming: noValue))
 end 'nameRegister'
 
 // nameSlot names the words of a slot that stays in the frame, two for a String.
@@ -133,7 +133,7 @@ function nameParam(mutates named MNamedList, sel Selector, f ir.IrFunction, bind
 	let w = sel.paramWordAt.get(place)
 	nameParamWord(named, sel: sel, binding: binding, w: w, word: firstWord)
 	if ir.isFloatAt(f.stringParams, place: place) 'string'
-		nameParamWord(named, sel: sel, binding: binding, w: nextCount(w), word: secondWord)
+		nameParamWord(named, sel: sel, binding: binding, w: table.successor(w), word: secondWord)
 	end 'string'
 end 'nameParam'
 
@@ -375,7 +375,7 @@ type LocalHarvest
 				if c.openAt(k) 'bracket'
 					bracketValue.push(v)
 					bracketBlock.push(s.graph.blockAtAt(k))
-					bracketFrom.push(nextCount(k))
+					bracketFrom.push(table.successor(k))
 					bracketTo.push(c.bracketEndAt(k))
 				end 'bracket'
 			end 'spill'
@@ -402,7 +402,7 @@ type LocalHarvest
 	// reachingValue is the value that every spill to the slot that reaches the read at instruction at stores, or mixedSlot
 	// where they store more than one, or noValue where none reaches it: a slot that several values take turns in.
 	function reachingValue(mutates self, s Spiller, c Colourer, slot Count, at Count) returns Count
-		mark = nextCount(mark)
+		mark = table.successor(mark)
 		work.clear()
 		var value = self.meetStore(s, c: c, slot: slot, b: s.graph.blockAtAt(at), before: at, value: noValue)
 		while work.count() > 0 and value != mixedSlot 'walk'
@@ -438,7 +438,7 @@ type LocalHarvest
 		ir.resetCounts(edgesInto, n: c.origBlocks.count())
 		for e in 0 upto c.origEdges.count() 'counted'
 			let t = c.origEdgeAt(e).target as Count
-			try edgesInto.set(t, value: nextCount(try edgesInto.get(t) otherwise panic("edgesInto: index out of range"))) otherwise panic("edgesInto: index out of range")
+			try edgesInto.set(t, value: table.successor(try edgesInto.get(t) otherwise panic("edgesInto: index out of range"))) otherwise panic("edgesInto: index out of range")
 		end 'counted'
 		for e in 0 upto c.origEdges.count() 'passed'
 			let t = c.origEdgeAt(e).target as Count
@@ -482,8 +482,8 @@ type LocalHarvest
 				return
 			end 'instrs'
 			self.addPiece(b, lo: first, hi: stop, member: noValue, key: entryKey, binding: binding, disp: 0, fixed: number)
-			if stop == first or not isEdgeJump(c.origInstrAt(prevCount(stop))) then return
-			let next = c.origEdgeAt(refIndex(c.origInstrAt(prevCount(stop)))).target as Count
+			if stop == first or not isEdgeJump(c.origInstrAt(table.predecessor(stop))) then return
+			let next = c.origEdgeAt(refIndex(c.origInstrAt(table.predecessor(stop)))).target as Count
 			if (try edgesInto.get(next) otherwise panic("edgesInto: index out of range")) != 1 then return
 			b = next
 		end 'blocks'
@@ -538,7 +538,7 @@ type LocalHarvest
 				let target = try copyTo.get(i) otherwise panic("copyTo: index out of range")
 				if (try rootOf.get(copyFrom.get(i)) otherwise panic("rootOf: index out of range")) == member and not family.contains(target) then family.push(target)
 			end 'copies'
-			at = nextCount(at)
+			at = table.successor(at)
 		end 'members'
 	end 'addFamily'
 
@@ -556,14 +556,14 @@ type LocalHarvest
 	// live into, up to its last use there or the block's end when it is live out of it.
 	function addStretches(mutates self, fn MirFunction, s Spiller, c Colourer, m Count, key Count, binding Count)
 		if m >= c.coloured.count() or not c.coloured.get(m) then return
-		mark = nextCount(mark)
+		mark = table.successor(mark)
 		s.lv.valueLive.stampRow(m, stamps: liveStamp, mark: mark)
 		for e in s.lv.usesOf.rowStart(m) upto s.lv.usesOf.rowEnd(m) 'uses'
 			let k = s.lv.recordAtAt(s.lv.usesOf.entryAt(e))
 			let b = s.graph.blockAtAt(k)
-			if (try useStamp.get(b) otherwise panic("useStamp: index out of range")) != mark or (try lastUse.get(b) otherwise panic("lastUse: index out of range")) < nextCount(k) 'later'
+			if (try useStamp.get(b) otherwise panic("useStamp: index out of range")) != mark or (try lastUse.get(b) otherwise panic("lastUse: index out of range")) < table.successor(k) 'later'
 				try useStamp.set(b, value: mark) otherwise panic("useStamp: index out of range")
-				try lastUse.set(b, value: nextCount(k)) otherwise panic("lastUse: index out of range")
+				try lastUse.set(b, value: table.successor(k)) otherwise panic("lastUse: index out of range")
 			end 'later'
 		end 'uses'
 		self.stretchIn(fn, s: s, c: c, m: m, b: countOfIndex(s.lv.defBlockAt(m)), key: key, binding: binding, defined: true)
@@ -574,13 +574,13 @@ type LocalHarvest
 
 	function stretchIn(mutates self, fn MirFunction, s Spiller, c Colourer, m Count, b Count, key Count, binding Count, defined bool)
 		var lo = c.origBlockAt(b).first
-		if defined and s.lv.defAtAt(m) != noDef then lo = nextCount(countOfIndex(s.lv.defAtAt(m)))
+		if defined and s.lv.defAtAt(m) != noDef then lo = table.successor(countOfIndex(s.lv.defAtAt(m)))
 		var hi = lo
 		if self.liveOut(s, b: b) 'out'
 			hi = c.origBlockAt(b).endAt
 		end 'out' else if (try useStamp.get(b) otherwise panic("useStamp: index out of range")) == mark and (try lastUse.get(b) otherwise panic("lastUse: index out of range")) > hi 'dies'
 			hi = try lastUse.get(b) otherwise panic("lastUse: index out of range")
-			self.addForwarded(fn, s: s, c: c, m: m, b: b, at: prevCount(hi), key: key, binding: binding)
+			self.addForwarded(fn, s: s, c: c, m: m, b: b, at: table.predecessor(hi), key: key, binding: binding)
 		end 'dies'
 		self.addPiece(b, lo: lo, hi: hi, member: m, key: key, binding: binding, disp: 0, fixed: noValue)
 	end 'stretchIn'
@@ -592,12 +592,12 @@ type LocalHarvest
 		let copy = c.origInstrAt(at)
 		if copy.kind != MKind.copy or not isPhysical(copy.a) or not isVirtual(copy.b) or vregIndex(copy.b) != m then return
 		let number = physicalNumber(copy.a)
-		var reach = nextCount(at)
-		for k in nextCount(at) upto c.origBlockAt(b).endAt 'after'
-			if readsRegister(c.origInstrAt(k), fn: fn, number: number) then reach = nextCount(k)
+		var reach = table.successor(at)
+		for k in table.successor(at) upto c.origBlockAt(b).endAt 'after'
+			if readsRegister(c.origInstrAt(k), fn: fn, number: number) then reach = table.successor(k)
 			if writesRegister(c.origInstrAt(k), fn: fn, convs: s.convs, number: number) then break 'after'
 		end 'after'
-		self.addPiece(b, lo: nextCount(at), hi: reach, member: noValue, key: key, binding: binding, disp: 0, fixed: number as Count)
+		self.addPiece(b, lo: table.successor(at), hi: reach, member: noValue, key: key, binding: binding, disp: 0, fixed: number as Count)
 	end 'addForwarded'
 
 	// liveOut is whether the value whose live blocks liveStamp holds is live out of block b: into one of its successors.
@@ -622,13 +622,13 @@ type LocalHarvest
 	// before it, through every block between.
 	function addSlotPieces(mutates self, fn MirFunction, s Spiller, c Colourer, slot Count, m Count, key Count, binding Count)
 		let disp = spillFrameDisp(fn.arch, slot: try slot as SpillSlot otherwise panic("backend: a spill slot past 2 GiB"))
-		mark = nextCount(mark)
+		mark = table.successor(mark)
 		work.clear()
 		for r in 0 upto readAt.count() 'reads'
 			if (try readSlot.get(r) otherwise panic("readSlot: index out of range")) == slot and (try readValue.get(r) otherwise panic("readValue: index out of range")) == m 'read'
 				let k = try readAt.get(r) otherwise panic("readAt: index out of range")
 				let b = s.graph.blockAtAt(k)
-				self.addSlotPiece(s, c: c, slot: slot, b: b, hi: nextCount(k), key: key, binding: binding, disp: disp)
+				self.addSlotPiece(s, c: c, slot: slot, b: b, hi: table.successor(k), key: key, binding: binding, disp: disp)
 			end 'read'
 		end 'reads'
 		while work.count() > 0 'walk'
@@ -643,7 +643,7 @@ type LocalHarvest
 	// block's start, which then queues the blocks before it.
 	function addSlotPiece(mutates self, s Spiller, c Colourer, slot Count, b Count, hi Count, key Count, binding Count, disp FullRangeInt)
 		let store = self.lastStore(slot, from: c.origBlockAt(b).first, before: hi)
-		let lo = c.origBlockAt(b).first if store == noValue else nextCount(store)
+		let lo = c.origBlockAt(b).first if store == noValue else table.successor(store)
 		self.addPiece(b, lo: lo, hi: hi, member: noValue, key: key, binding: binding, disp: disp, fixed: noValue)
 		if store == noValue then self.queuePreds(s, b: b)
 	end 'addSlotPiece'
@@ -801,7 +801,7 @@ type LocalHarvest
 		let firstRecord = u.debugLocals.count()
 		var group = firstRecord
 		for i in 0 upto outBlock.count() 'records'
-			if i > 0 and ((try outWord.get(i) otherwise panic("outWord: index out of range")) != (try outWord.get(prevCount(i)) otherwise panic("outWord: index out of range")) or f.debugAt(try outBinding.get(i) otherwise panic("outBinding: index out of range")).name != f.debugAt(try outBinding.get(prevCount(i)) otherwise panic("outBinding: index out of range")).name) 'nextGroup'
+			if i > 0 and ((try outWord.get(i) otherwise panic("outWord: index out of range")) != (try outWord.get(table.predecessor(i)) otherwise panic("outWord: index out of range")) or f.debugAt(try outBinding.get(i) otherwise panic("outBinding: index out of range")).name != f.debugAt(try outBinding.get(table.predecessor(i)) otherwise panic("outBinding: index out of range")).name) 'nextGroup'
 				settleRecords(u.debugLocals, from: group)
 				group = u.debugLocals.count()
 			end 'nextGroup'
@@ -844,7 +844,7 @@ end 'LocalHarvest'
 function heldThrough(fn MirFunction, s Spiller, c Colourer, k Count, number RegNum) returns Option with Count
 	for n in c.outStartAt(k) upto c.outEndAt(k) 'out'
 		if not writesRegister(fn.instrAt(n), fn: fn, convs: s.convs, number: number) then continue 'out'
-		if nextCount(n) == c.outEndAt(k) then return Option.some(nextCount(k))
+		if table.successor(n) == c.outEndAt(k) then return Option.some(table.successor(k))
 		return Option.some(k)
 	end 'out'
 	return Option.none
@@ -884,26 +884,26 @@ end 'addGaps'
 // before it where both say the same place and the code of one goes on into the other's.
 function settleRecords(mutates list DebugLocalList, from Count)
 	if list.count() <= from then return
-	for i in nextCount(from) upto list.count() 'sort'
+	for i in table.successor(from) upto list.count() 'sort'
 		var j = i
-		while j > from and (try list.get(prevCount(j)) otherwise panic("list: index out of range")).start > (try list.get(j) otherwise panic("list: index out of range")).start 'back'
-			let earlier = (try list.get(prevCount(j)) otherwise panic("list: index out of range")).clone()
-			try list.set(prevCount(j), value: (try list.get(j) otherwise panic("list: index out of range")).clone()) otherwise panic("list: index out of range")
+		while j > from and (try list.get(table.predecessor(j)) otherwise panic("list: index out of range")).start > (try list.get(j) otherwise panic("list: index out of range")).start 'back'
+			let earlier = (try list.get(table.predecessor(j)) otherwise panic("list: index out of range")).clone()
+			try list.set(table.predecessor(j), value: (try list.get(j) otherwise panic("list: index out of range")).clone()) otherwise panic("list: index out of range")
 			try list.set(j, value: earlier) otherwise panic("list: index out of range")
-			j = prevCount(j)
+			j = table.predecessor(j)
 		end 'back'
 	end 'sort'
 	var kept = from
 	for i in from upto list.count() 'merge'
 		if kept > from 'joins'
-			let last = prevCount(kept)
+			let last = table.predecessor(kept)
 			if (try list.get(last) otherwise panic("list: index out of range")).kind == list.get(i).kind and (try list.get(last) otherwise panic("list: index out of range")).value == list.get(i).value and (try list.get(last) otherwise panic("list: index out of range")).stop >= list.get(i).start 'same'
 				if list.get(i).stop > (try list.get(last) otherwise panic("list: index out of range")).stop then (try list.get(last) otherwise panic("list: index out of range")).stop = list.get(i).stop
 				continue 'merge'
 			end 'same'
 		end 'joins'
 		if kept != i then try list.set(kept, value: list.get(i).clone()) otherwise panic("list: index out of range")
-		kept = nextCount(kept)
+		kept = table.successor(kept)
 	end 'merge'
 	list.truncate(kept)
 end 'settleRecords'
@@ -931,7 +931,7 @@ end 'frameSetupAt'
 // stack hold their locals.
 function frameSetupEndOf(fn MirFunction, lay BlockLayout) returns Count
 	var b as Count
-	let after = nextCount(frameSetupAt(fn, block: b))
+	let after = table.successor(frameSetupAt(fn, block: b))
 	if after < fn.blockAt(b).endAt and lay.codeAtAt(after) != notPlaced then return lay.codeAtAt(after)
 	return lay.codeEndAt(b)
 end 'frameSetupEndOf'
@@ -943,7 +943,7 @@ end 'frameSetupEndOf'
 function prologueEndOf(fn MirFunction, lay BlockLayout) returns Count
 	var b as Count
 	_ = frameSetupAt(fn, block: b)
-	let last = prevCount(fn.blockAt(b).endAt)
+	let last = table.predecessor(fn.blockAt(b).endAt)
 	if not isEdgeJump(fn.instrAt(last)) then panic("backend: the prologue block of {fn.symbol} ends in no jump to its body")
 	if lay.codeAtAt(last) != lay.codeEndAt(b) then return lay.codeAtAt(last)
 	let body = lay.label(fn, edge: refIndex(fn.instrAt(last))) as Count
@@ -980,7 +980,7 @@ end 'arm64RegisterName'
 
 // sortCounts sorts the counts from from up to to of list in ascending order, through scratch: a merge sort.
 function sortCounts(mutates list project.CountList, mutates scratch project.CountList, from Count, to Count)
-	if from >= to or nextCount(from) >= to then return
+	if from >= to or table.successor(from) >= to then return
 	while scratch.count() < to 'room'
 		scratch.push(0)
 	end 'room'
@@ -993,12 +993,12 @@ function sortCounts(mutates list project.CountList, mutates scratch project.Coun
 	while k < to 'merge'
 		if j >= to or (i < mid and (try list.get(i) otherwise panic("list: index out of range")) <= (try list.get(j) otherwise panic("list: index out of range"))) 'left'
 			try scratch.set(k, value: try list.get(i) otherwise panic("list: index out of range")) otherwise panic("scratch: index out of range")
-			i = nextCount(i)
+			i = table.successor(i)
 		end 'left' else 'right'
 			try scratch.set(k, value: try list.get(j) otherwise panic("list: index out of range")) otherwise panic("scratch: index out of range")
-			j = nextCount(j)
+			j = table.successor(j)
 		end 'right'
-		k = nextCount(k)
+		k = table.successor(k)
 	end 'merge'
 	for x in from upto to 'copy'
 		try list.set(x, value: try scratch.get(x) otherwise panic("scratch: index out of range")) otherwise panic("list: index out of range")
@@ -1008,15 +1008,15 @@ end 'sortCounts'
 // insertSorted puts value in the ascending list, once.
 function insertSorted(mutates list project.CountList, value Count)
 	var at = list.count()
-	while at > 0 and (try list.get(prevCount(at)) otherwise panic("list: index out of range")) >= value 'back'
-		at = prevCount(at)
+	while at > 0 and (try list.get(table.predecessor(at)) otherwise panic("list: index out of range")) >= value 'back'
+		at = table.predecessor(at)
 	end 'back'
 	if at < list.count() and list.get(at) == value then return
 	list.push(value)
-	var i = prevCount(list.count())
+	var i = table.predecessor(list.count())
 	while i > at 'shift'
-		try list.set(i, value: try list.get(prevCount(i)) otherwise panic("list: index out of range")) otherwise panic("list: index out of range")
-		i = prevCount(i)
+		try list.set(i, value: try list.get(table.predecessor(i)) otherwise panic("list: index out of range")) otherwise panic("list: index out of range")
+		i = table.predecessor(i)
 	end 'shift'
 	try list.set(at, value: value) otherwise panic("list: index out of range")
 end 'insertSorted'

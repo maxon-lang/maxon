@@ -41,17 +41,8 @@ end 'addSlashes'
 
 // holdsOffset is whether an offset of the sorted offsets is from begin until until.
 function holdsOffset(offsets Offsets, begin Count, until Count) returns bool
-	var low = 0 as Count
-	var high = offsets.count()
-	while low < high 'search'
-		let middle = low + (high - low) / 2
-		if (try offsets.get(middle) otherwise panic("offsets: index out of range")) < begin 'below'
-			low = after(middle)
-		end 'below' else 'atOrAbove'
-			high = middle
-		end 'atOrAbove'
-	end 'search'
-	return low < offsets.count() and offsets.get(low) < until
+	let at = table.firstAtLeast(offsets, from: 0, until: offsets.count(), value: begin)
+	return at < offsets.count() and table.itemAt(offsets, at: at) < until
 end 'holdsOffset'
 
 // takesLine is whether the statement s of the block of an if labelled label is one that the single-line form takes, and
@@ -68,7 +59,7 @@ end 'takesLine'
 function lineColumns(code String, tabs Count) returns Count
 	var columns = try tabs * tabColumns otherwise panic("an indent wider than memory")
 	for i in 0 upto code.byteLength() 'bytes'
-		if (code.byteAt(i) and continuationMask) != continuationBits then columns = after(columns)
+		if (code.byteAt(i) and continuationMask) != continuationBits then columns = table.successor(columns)
 	end 'bytes'
 	return columns
 end 'lineColumns'
@@ -85,8 +76,8 @@ function lineIfEdit(t ast.Tree, id ast.NodeID, comments Offsets) returns Option 
 	if not takesLine(t, s: s, label: label) then return Option.none
 	let ifAt = t.startOf(id) as Count
 	var lineBegin = ifAt
-	while lineBegin > 0 and t.text.byteAt(before(lineBegin)) != byteNewline 'lineStart'
-		lineBegin = before(lineBegin)
+	while lineBegin > 0 and t.text.byteAt(table.predecessor(lineBegin)) != byteNewline 'lineStart'
+		lineBegin = table.predecessor(lineBegin)
 	end 'lineStart'
 	let indent = t.text.sliceBytes(lineBegin, endPos: ifAt)
 	if indentEnd(t.text, begin: lineBegin, until: ifAt) != ifAt then return Option.none
@@ -95,12 +86,12 @@ function lineIfEdit(t ast.Tree, id ast.NodeID, comments Offsets) returns Option 
 	if ast.labelEnd(t.text, at: labelAt) != trimSpaceUntil(t.text, begin: labelAt, until: headerEnd) or headerEnd >= t.text.byteLength() 'header'
 		return Option.none
 	end 'header'
-	let stmtLine = after(headerEnd)
+	let stmtLine = table.successor(headerEnd)
 	let stmtAt = t.startOf(s) as Count
 	if stmtAt < stmtLine or t.text.sliceBytes(stmtLine, endPos: stmtAt) != "{indent}\t" then return Option.none
 	let stmtEnd = lineEndAt(t.text, at: stmtAt)
 	if stmtEnd >= t.text.byteLength() then return Option.none
-	let endLine = after(stmtEnd)
+	let endLine = table.successor(stmtEnd)
 	let endStop = trimSpaceUntil(t.text, begin: endLine, until: lineEndAt(t.text, at: endLine))
 	let closing = t.text.sliceBytes(endLine, endPos: endStop)
 	if closing != "{indent}{endWord}" and closing != "{indent}{endWord} '{label}'" then return Option.none
@@ -158,7 +149,7 @@ export function markdownSingleLineIfEdits(file String, text String) returns Mark
 			failed = true
 		end 'refused'
 		if failed 'unparsed'
-			result.refused = after(result.refused)
+			result.refused = table.successor(result.refused)
 			continue 'ranges'
 		end 'unparsed'
 		for e in 0 upto local.count() 'moved'

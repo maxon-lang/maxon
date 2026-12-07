@@ -294,7 +294,7 @@ export type Colourer
 		var phys = 0 as RegMask
 		var k = fn.blockAt(b).endAt
 		while k > fn.blockAt(b).first 'instrs'
-			k = prevCount(k)
+			k = table.predecessor(k)
 			ops.load(lv, k: k)
 			try physAfter.set(k, value: phys) otherwise panic("physAfter: index out of range")
 			try written.set(k, value: ops.physWrites) otherwise panic("written: index out of range")
@@ -338,7 +338,7 @@ export type Colourer
 			self.clearLive(v)
 		end 'params'
 		while liveList.count() > 0 'clear'
-			let last = try liveList.get(prevCount(liveList.count())) otherwise panic("liveList: index out of range")
+			let last = try liveList.get(table.predecessor(liveList.count())) otherwise panic("liveList: index out of range")
 			self.clearLive(last)
 		end 'clear'
 	end 'surveyBlock'
@@ -387,7 +387,7 @@ export type Colourer
 		if not (try homeless.get(v) otherwise panic("homeless: index out of range")) and not maskHas(self.lentMask(), number: regNumOfCount(try reg.get(v) otherwise panic("reg: index out of range"))) 'home'
 			homes = homes and not maskOfCount(try reg.get(v) otherwise panic("reg: index out of range"))
 		end 'home'
-		self.closeWindow(v, stop: nextCount(k))
+		self.closeWindow(v, stop: table.successor(k))
 	end 'retire'
 
 	function dies(v Count) returns bool
@@ -419,7 +419,7 @@ export type Colourer
 	// sweepBlock colours the parameters of block b and the values its instructions define, in order, with the values
 	// live into it in their registers.
 	function sweepBlock(mutates self, mutates fn MirFunction, lv Liveness, b Count)
-		stamp = nextCount(stamp)
+		stamp = table.successor(stamp)
 		let first = fn.blockAt(b).first
 		for k in first upto fn.blockAt(b).endAt 'deaths'
 			for e in dying.rowStart(k) upto dying.rowEnd(k) 'dying'
@@ -465,7 +465,7 @@ export type Colourer
 		var left = 0 as Count
 		for p in 0 upto fn.blockAt(b).paramCount 'count'
 			let v = vregIndex(fn.paramOf(fn.blockAt(b), i: p))
-			if lv.usesOf.rowLength(v) != 0 then left = nextCount(left)
+			if lv.usesOf.rowLength(v) != 0 then left = table.successor(left)
 		end 'count'
 		var room = 0 as Count
 		while left > 0 'levels'
@@ -473,10 +473,10 @@ export type Colourer
 				let v = vregIndex(fn.paramOf(fn.blockAt(b), i: p))
 				if lv.usesOf.rowLength(v) != 0 and not (try coloured.get(v) otherwise panic("coloured: index out of range")) and maskCount(self.allowed(fn, v: v, k: first, avail: allocatable(arch, class: fn.classAt(v)))) <= room 'due'
 					self.colourAt(fn, v: v, b: b, k: first, avail: allocatable(arch, class: fn.classAt(v)), reads: 0, operand: noDef, atEntry: true)
-					left = prevCount(left)
+					left = table.predecessor(left)
 				end 'due'
 			end 'params'
-			room = nextCount(room)
+			room = table.successor(room)
 		end 'levels'
 	end 'colourParams'
 
@@ -546,7 +546,7 @@ export type Colourer
 					let w = try holder.get(r) otherwise panic("holder: index out of range")
 					self.evict(fn, w: w, b: b, k: k)
 				end 'borrowed'
-				let last = prevCount(openValue.count())
+				let last = table.predecessor(openValue.count())
 				try openValue.set(i, value: try openValue.get(last) otherwise panic("openValue: index out of range")) otherwise panic("openValue: index out of range")
 				try openReg.set(i, value: try openReg.get(last) otherwise panic("openReg: index out of range")) otherwise panic("openReg: index out of range")
 				try openEnd.set(i, value: try openEnd.get(last) otherwise panic("openEnd: index out of range")) otherwise panic("openEnd: index out of range")
@@ -616,7 +616,7 @@ export type Colourer
 		if (try loc.get(v) otherwise panic("loc: index out of range")) != from 'copy'
 			let r = try loc.get(v) otherwise panic("loc: index out of range")
 			self.insertCopy(k, dst: r, src: from)
-			result.reuseCopies = nextCount(result.reuseCopies)
+			result.reuseCopies = table.successor(result.reuseCopies)
 		end 'copy'
 	end 'colourReuse'
 
@@ -758,7 +758,7 @@ export type Colourer
 			if (homes and bit) != 0 and (lent and bit) == 0 'home'
 				if (busy and bit) == 0 or (try homeless.get(try holder.get(r) otherwise panic("holder: index out of range")) otherwise panic("homeless: index out of range")) or (try reg.get(try holder.get(r) otherwise panic("holder: index out of range")) otherwise panic("reg: index out of range")) != r then foreign = foreign or bit
 			end 'home'
-			r = nextCount(r)
+			r = table.successor(r)
 		end 'registers'
 		return foreign
 	end 'foreignHomes'
@@ -777,14 +777,14 @@ export type Colourer
 		var r = 0 as Count
 		while r < firstVirtual as Count 'roots'
 			if maskHas(roots, number: regNumOfCount(r)) then queue.push(r)
-			r = nextCount(r)
+			r = table.successor(r)
 		end 'roots'
 		var head = 0 as Count
 		var found = false
 		var at = 0 as Count
 		while head < queue.count() 'search'
 			let current = queue.get(head)
-			head = nextCount(head)
+			head = table.successor(head)
 			if (busy and maskOfCount(current)) == 0 'free'
 				found = true
 				at = current
@@ -800,7 +800,7 @@ export type Colourer
 					try parent.set(s, value: current) otherwise panic("parent: index out of range")
 					queue.push(s)
 				end 'reach'
-				s = nextCount(s)
+				s = table.successor(s)
 			end 'next'
 		end 'search'
 		if not found then return 0
@@ -816,7 +816,7 @@ export type Colourer
 			self.vacate(from)
 			self.occupy(w, r: at)
 			self.openWindow(w, b: b, from: k, r: at)
-			result.repairMoves = nextCount(result.repairMoves)
+			result.repairMoves = table.successor(result.repairMoves)
 			at = from
 		end 'moves'
 		return maskOfCount(at)
@@ -927,7 +927,7 @@ export type Colourer
 					end 'swap'
 				end 'dying'
 			end 'held'
-			r = nextCount(r)
+			r = table.successor(r)
 		end 'registers'
 		panic("backend: in {fn.symbol}, virtual register {vregAt(w)} must leave its register before instruction {k} and has nowhere to go: the values live across it are more than the registers it leaves, which spilling rules out")
 	end 'takeFromDying'
@@ -984,7 +984,7 @@ export type Colourer
 		sequenceCopies(moveOut, arch: arch, level: level, wide: wide, dsts: moveDsts, srcs: moveSrcs, through: through, callerSaved: callerSaved, result: result)
 		for i in 0 upto moveOut.count() 'moves'
 			self.insertInstr(k, x: (try moveOut.get(i) otherwise panic("moveOut: index out of range")).clone())
-			result.repairMoves = nextCount(result.repairMoves)
+			result.repairMoves = table.successor(result.repairMoves)
 		end 'moves'
 		for j in 0 upto moveValue.count() 'windows'
 			let w = try moveValue.get(j) otherwise panic("moveValue: index out of range")
@@ -1149,7 +1149,7 @@ export type Colourer
 		let dst = self.physAt((try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).a, b: b, k: k)
 		let src = self.physAt((try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).b, b: b, k: k)
 		if dst == src 'same'
-			result.elided = nextCount(result.elided)
+			result.elided = table.successor(result.elided)
 			return
 		end 'same'
 		self.emitAt(out, x: newCopy(dst, src: src), k: k)
@@ -1303,7 +1303,7 @@ function lowestRegister(mask RegMask) returns Count
 	var r = 0 as Count
 	while (m and 1) == 0 'registers'
 		m = m shr 1
-		r = nextCount(r)
+		r = table.successor(r)
 	end 'registers'
 	return r
 end 'lowestRegister'

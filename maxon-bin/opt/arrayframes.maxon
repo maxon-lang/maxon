@@ -66,7 +66,7 @@ export type ArrayFrames
 		var any = false
 		for a in 0 upto allocAt.count() 'arrays'
 			self.settle(a)
-			any = any or not boolAt(kept, i: a)
+			any = any or not table.itemAt(kept, at: a)
 		end 'arrays'
 		if not any then return false
 		editor.begin(f)
@@ -109,14 +109,14 @@ export type ArrayFrames
 		for k in 0 upto f.instrs.count() 'constants'
 			let x = f.instrAt(k)
 			if x.op == ir.Opcode.opConst and ir.constValue(x) >= 0 'constant'
-				setFlag(isConst, i: regIndex(x.dst), v: true)
-				setCount(constOf, i: regIndex(x.dst), v: try ir.constValue(x) as Count otherwise panic("opt: a constant below 0"))
+				table.setItemAt(isConst, at: ir.regIndex(x.dst), value: true)
+				table.setItemAt(constOf, at: ir.regIndex(x.dst), value: try ir.constValue(x) as Count otherwise panic("opt: a constant below 0"))
 			end 'constant'
 		end 'constants'
 		for a in 0 upto allocAt.count() 'arrays'
-			let x = f.instrAt(countAt(allocAt, i: a))
+			let x = f.instrAt(table.itemAt(allocAt, at: a))
 			let symbol = ir.callRuntimeSymbol(x)
-			setCount(arrayOfReg, i: regIndex(x.dst), v: plusOne(a))
+			table.setItemAt(arrayOfReg, at: ir.regIndex(x.dst), value: table.successor(a))
 			reserved.push(0)
 			filled.push(0)
 			elementBytes.push(ir.wordBytes if symbol == ir.Rt.rtArrayNew or symbol == ir.Rt.rtArrayNewWith else (1 as Count) shl ir.byteElementShift)
@@ -132,16 +132,16 @@ export type ArrayFrames
 		scratch.clear()
 		ir.instrReads(f, x: x, out: scratch)
 		let count = regAt(scratch, i: 0)
-		var known = boolAt(isConst, i: regIndex(count))
+		var known = table.itemAt(isConst, at: ir.regIndex(count))
 		if ir.callRuntimeSymbol(x) == ir.Rt.rtArrayNewWith 'size'
 			let size = regAt(scratch, i: 1)
-			known = known and boolAt(isConst, i: regIndex(size)) and countAt(constOf, i: regIndex(size)) == ir.wordBytes
+			known = known and table.itemAt(isConst, at: ir.regIndex(size)) and table.itemAt(constOf, at: ir.regIndex(size)) == ir.wordBytes
 		end 'size'
 		if not known 'unknown'
-			setFlag(kept, i: a, v: true)
+			table.setItemAt(kept, at: a, value: true)
 			return
 		end 'unknown'
-		setCount(reserved, i: a, v: countAt(constOf, i: regIndex(count)))
+		table.setItemAt(reserved, at: a, value: table.itemAt(constOf, at: ir.regIndex(count)))
 	end 'useCount'
 
 	// findSlots finds the slots of f that hold an array: each stored to once, with the box of an array f makes; and makes
@@ -155,28 +155,28 @@ export type ArrayFrames
 			let x = f.instrAt(k)
 			if x.op != ir.Opcode.opStoreSlot then continue 'stores'
 			let s = ir.storeSlotSlot(x)
-			setCount(slotStores, i: s, v: plusOne(countAt(slotStores, i: s)))
-			let a = countAt(arrayOfReg, i: regIndex(ir.storeSlotSrc(x)))
-			setCount(slotArray, i: s, v: a if countAt(slotStores, i: s) == 1 else noFrameArray)
+			table.countUp(slotStores, at: s)
+			let a = table.itemAt(arrayOfReg, at: ir.regIndex(ir.storeSlotSrc(x)))
+			table.setItemAt(slotArray, at: s, value: a if table.itemAt(slotStores, at: s) == 1 else noFrameArray)
 			any = any or a != noFrameArray
 		end 'stores'
 		if not any then return
 		for k in 0 upto f.instrs.count() 'names'
 			let x = f.instrAt(k)
 			if x.op == ir.Opcode.opLoadSlot 'load'
-				let a = countAt(slotArray, i: ir.loadSlotSlot(x))
-				if a != noFrameArray then setCount(arrayOfReg, i: regIndex(x.dst), v: a)
+				let a = table.itemAt(slotArray, at: ir.loadSlotSlot(x))
+				if a != noFrameArray then table.setItemAt(arrayOfReg, at: ir.regIndex(x.dst), value: a)
 			end 'load' else if x.op == ir.Opcode.opSlotAddr 'addr'
-				let a = countAt(slotArray, i: ir.slotAddrSlot(x))
-				if a != noFrameArray then setCount(placeOfReg, i: regIndex(x.dst), v: a)
+				let a = table.itemAt(slotArray, at: ir.slotAddrSlot(x))
+				if a != noFrameArray then table.setItemAt(placeOfReg, at: ir.regIndex(x.dst), value: a)
 			end 'addr'
 		end 'names'
 		// A load through the slot's address, as a helper inlined with its parameter's place gives it, is a load of the slot.
 		for k in 0 upto f.instrs.count() 'through'
 			let x = f.instrAt(k)
 			if x.op != ir.Opcode.opLoadAt then continue 'through'
-			let a = countAt(placeOfReg, i: regIndex(ir.loadAtAddr(x)))
-			if a != noFrameArray then setCount(arrayOfReg, i: regIndex(x.dst), v: a)
+			let a = table.itemAt(placeOfReg, at: ir.regIndex(ir.loadAtAddr(x)))
+			if a != noFrameArray then table.setItemAt(arrayOfReg, at: ir.regIndex(x.dst), value: a)
 		end 'through'
 	end 'findSlots'
 
@@ -188,7 +188,7 @@ export type ArrayFrames
 		ir.resetFlags(isArea, n: f.regs.count())
 		for k in 0 upto f.instrs.count() 'areas'
 			let x = f.instrAt(k)
-			if x.op == ir.Opcode.opFrameArea then setFlag(isArea, i: regIndex(x.dst), v: true)
+			if x.op == ir.Opcode.opFrameArea then table.setItemAt(isArea, at: ir.regIndex(x.dst), value: true)
 		end 'areas'
 		var grew = true
 		while grew 'rounds'
@@ -196,21 +196,21 @@ export type ArrayFrames
 			for k in 0 upto f.instrs.count() 'instrs'
 				let x = f.instrAt(k)
 				if self.viewStore(x) 'store'
-					let obj = regIndex(ir.storeFieldObj(x))
-					let a = countAt(arrayOfReg, i: regIndex(ir.storeFieldSrc(x)))
-					let held = countAt(viewOfReg, i: obj)
+					let obj = ir.regIndex(ir.storeFieldObj(x))
+					let a = table.itemAt(arrayOfReg, at: ir.regIndex(ir.storeFieldSrc(x)))
+					let held = table.itemAt(viewOfReg, at: obj)
 					if held == a or a == noFrameArray then continue 'instrs'
 					if held != noFrameArray 'two'
-						setFlag(kept, i: a - 1, v: true)
-						setFlag(kept, i: held - 1, v: true)
+						table.setItemAt(kept, at: a - 1, value: true)
+						table.setItemAt(kept, at: held - 1, value: true)
 						continue 'instrs'
 					end 'two'
-					setCount(viewOfReg, i: obj, v: a)
+					table.setItemAt(viewOfReg, at: obj, value: a)
 					grew = true
 				end 'store' else if x.op == ir.Opcode.opLoadField and ir.loadFieldOffset(x) == viewSourceOffset() 'source'
-					let a = countAt(viewOfReg, i: regIndex(ir.loadFieldObj(x)))
-					if a == noFrameArray or countAt(arrayOfReg, i: regIndex(x.dst)) == a then continue 'instrs'
-					setCount(arrayOfReg, i: regIndex(x.dst), v: a)
+					let a = table.itemAt(viewOfReg, at: ir.regIndex(ir.loadFieldObj(x)))
+					if a == noFrameArray or table.itemAt(arrayOfReg, at: ir.regIndex(x.dst)) == a then continue 'instrs'
+					table.setItemAt(arrayOfReg, at: ir.regIndex(x.dst), value: a)
 					grew = true
 				end 'source'
 			end 'instrs'
@@ -220,18 +220,18 @@ export type ArrayFrames
 	// viewStore is whether x stores the box of an array f makes, lent, as the first word of a frame area of f.
 	function viewStore(x ir.Instr) returns bool
 		if x.op != ir.Opcode.opStoreField or ir.storeFieldOffset(x) != viewSourceOffset() or not ir.storeFieldBorrow(x) then return false
-		return countAt(arrayOfReg, i: regIndex(ir.storeFieldSrc(x))) != noFrameArray and boolAt(isArea, i: regIndex(ir.storeFieldObj(x)))
+		return table.itemAt(arrayOfReg, at: ir.regIndex(ir.storeFieldSrc(x))) != noFrameArray and table.itemAt(isArea, at: ir.regIndex(ir.storeFieldObj(x)))
 	end 'viewStore'
 
 	// viewUse is whether x only reads the words of a view of an array, writes its start or its count, or stores the array's box
 	// as its source.
 	function viewUse(x ir.Instr) returns bool
-		if x.op == ir.Opcode.opLoadField then return countAt(viewOfReg, i: regIndex(ir.loadFieldObj(x))) != noFrameArray
+		if x.op == ir.Opcode.opLoadField then return table.itemAt(viewOfReg, at: ir.regIndex(ir.loadFieldObj(x))) != noFrameArray
 		if x.op != ir.Opcode.opStoreField then return false
 		if self.viewStore(x) then return true
-		let src = regIndex(ir.storeFieldSrc(x))
-		let untracked = countAt(arrayOfReg, i: src) == noFrameArray and countAt(placeOfReg, i: src) == noFrameArray and countAt(viewOfReg, i: src) == noFrameArray
-		return untracked and ir.storeFieldOffset(x) != viewSourceOffset() and countAt(viewOfReg, i: regIndex(ir.storeFieldObj(x))) != noFrameArray
+		let src = ir.regIndex(ir.storeFieldSrc(x))
+		let untracked = table.itemAt(arrayOfReg, at: src) == noFrameArray and table.itemAt(placeOfReg, at: src) == noFrameArray and table.itemAt(viewOfReg, at: src) == noFrameArray
+		return untracked and ir.storeFieldOffset(x) != viewSourceOffset() and table.itemAt(viewOfReg, at: ir.regIndex(ir.storeFieldObj(x))) != noFrameArray
 	end 'viewUse'
 
 	// findUses keeps each array that an instruction or a terminator of f reads as anything but the array of an element
@@ -243,7 +243,7 @@ export type ArrayFrames
 		for k in 0 upto f.instrs.count() 'instrs'
 			let x = f.instrAt(k)
 			if readsInPlace(x.op) then continue 'instrs'
-			if x.op == ir.Opcode.opLoadAt and countAt(placeOfReg, i: regIndex(ir.loadAtAddr(x))) != noFrameArray then continue 'instrs'
+			if x.op == ir.Opcode.opLoadAt and table.itemAt(placeOfReg, at: ir.regIndex(ir.loadAtAddr(x))) != noFrameArray then continue 'instrs'
 			if x.op == ir.Opcode.opCall 'direct'
 				self.useArgs(f, x: x, own: own, named: named)
 				continue 'instrs'
@@ -274,19 +274,19 @@ export type ArrayFrames
 	// useRoom records the count that a reserve of an array gives, which is the array's room, or with fill the count that a
 	// fill of it adds: each one constant, given once.
 	function useRoom(mutates self, fill bool)
-		let a = countAt(arrayOfReg, i: regIndex(regAt(scratch, i: 0)))
+		let a = table.itemAt(arrayOfReg, at: ir.regIndex(regAt(scratch, i: 0)))
 		if a == noFrameArray then return
 		let count = regAt(scratch, i: 1)
-		let given = countAt(filled, i: a - 1) if fill else countAt(reserved, i: a - 1)
-		if not boolAt(isConst, i: regIndex(count)) or given != 0 'unknown'
-			setFlag(kept, i: a - 1, v: true)
+		let given = table.itemAt(filled, at: a - 1) if fill else table.itemAt(reserved, at: a - 1)
+		if not table.itemAt(isConst, at: ir.regIndex(count)) or given != 0 'unknown'
+			table.setItemAt(kept, at: a - 1, value: true)
 			return
 		end 'unknown'
-		let room = countAt(constOf, i: regIndex(count))
+		let room = table.itemAt(constOf, at: ir.regIndex(count))
 		if fill 'fill'
-			setCount(filled, i: a - 1, v: room)
+			table.setItemAt(filled, at: a - 1, value: room)
 		end 'fill' else 'reserve'
-			setCount(reserved, i: a - 1, v: room)
+			table.setItemAt(reserved, at: a - 1, value: room)
 		end 'reserve'
 	end 'useRoom'
 
@@ -294,14 +294,14 @@ export type ArrayFrames
 	// the one store, or a drop of elements with nothing to drop. Any other use of such a slot keeps its array; x is then no
 	// use of it, nor is one that names another slot.
 	function slotUse(mutates self, f ir.IrFunction, x ir.Instr, tt ast.TypeSlot, types ast.TypeTable) returns bool
-		let a = countAt(slotArray, i: ir.instrSlot(x))
+		let a = table.itemAt(slotArray, at: ir.instrSlot(x))
 		if a == noFrameArray then return false
 		if x.op == ir.Opcode.opLoadSlot or x.op == ir.Opcode.opSlotAddr or x.op == ir.Opcode.opStoreSlot then return true
 		if x.op == ir.Opcode.opDropSlot 'drop'
 			let content = ast.contentType(tt, reads: types, t: ir.dropSlotTy(f, x: x))
 			if ast.typeKind(tt, reads: types, t: content) == ast.TypeKind.builtinArray and not ir.holdsManaged(tt, reads: types, t: ast.typeArgAt(tt, reads: types, t: content, index: 0)) then return true
 		end 'drop'
-		setFlag(kept, i: a - 1, v: true)
+		table.setItemAt(kept, at: a - 1, value: true)
 		return true
 	end 'slotUse'
 
@@ -311,20 +311,20 @@ export type ArrayFrames
 		let callee = ir.callCallee(f, x: x)
 		let start = ir.callArgsStart(x)
 		for j in 0 upto ir.callArgsCount(x) 'args'
-			let r = regIndex(regAt(f.args, i: try start + j otherwise panic("opt: an argument past memory")))
-			var a = countAt(arrayOfReg, i: r)
-			if a == noFrameArray then a = countAt(placeOfReg, i: r)
-			if a == noFrameArray then a = countAt(viewOfReg, i: r)
+			let r = ir.regIndex(regAt(f.args, i: try start + j otherwise panic("opt: an argument past memory")))
+			var a = table.itemAt(arrayOfReg, at: r)
+			if a == noFrameArray then a = table.itemAt(placeOfReg, at: r)
+			if a == noFrameArray then a = table.itemAt(viewOfReg, at: r)
 			if a == noFrameArray then continue 'args'
-			if not framedAt(callee, param: j, own: own, named: named) then setFlag(kept, i: a - 1, v: true)
+			if not framedAt(callee, param: j, own: own, named: named) then table.setItemAt(kept, at: a - 1, value: true)
 		end 'args'
 	end 'useArgs'
 
 	// keepReads keeps each array whose box, slot's address or view is among the registers in scratch.
 	function keepReads(mutates self)
 		for i in 0 upto scratch.count() 'reads'
-			let a = countAt(arrayOfReg, i: regIndex(regAt(scratch, i: i)))
-			if a != noFrameArray then setFlag(kept, i: a - 1, v: true)
+			let a = table.itemAt(arrayOfReg, at: ir.regIndex(regAt(scratch, i: i)))
+			if a != noFrameArray then table.setItemAt(kept, at: a - 1, value: true)
 		end 'reads'
 		self.keepPlaces()
 	end 'keepReads'
@@ -332,46 +332,46 @@ export type ArrayFrames
 	// keepPlaces keeps each array whose slot's address, or a view of which, is among the registers in scratch.
 	function keepPlaces(mutates self)
 		for i in 0 upto scratch.count() 'reads'
-			let r = regIndex(regAt(scratch, i: i))
-			let a = countAt(placeOfReg, i: r)
-			if a != noFrameArray then setFlag(kept, i: a - 1, v: true)
-			let v = countAt(viewOfReg, i: r)
-			if v != noFrameArray then setFlag(kept, i: v - 1, v: true)
+			let r = ir.regIndex(regAt(scratch, i: i))
+			let a = table.itemAt(placeOfReg, at: r)
+			if a != noFrameArray then table.setItemAt(kept, at: a - 1, value: true)
+			let v = table.itemAt(viewOfReg, at: r)
+			if v != noFrameArray then table.setItemAt(kept, at: v - 1, value: true)
 		end 'reads'
 	end 'keepPlaces'
 
 	// settle keeps array a on the heap where its room is not a constant that its elements fill the frame with in bounds.
 	function settle(mutates self, a Count)
-		let count = countAt(reserved, i: a)
-		if count == 0 or count > maxFrameArrayBytes or countAt(filled, i: a) > count 'unfit'
-			setFlag(kept, i: a, v: true)
+		let count = table.itemAt(reserved, at: a)
+		if count == 0 or count > maxFrameArrayBytes or table.itemAt(filled, at: a) > count 'unfit'
+			table.setItemAt(kept, at: a, value: true)
 			return
 		end 'unfit'
-		let bytes = try count * countAt(elementBytes, i: a) otherwise panic("opt: a frame array past memory")
-		if bytes > maxFrameArrayBytes then setFlag(kept, i: a, v: true)
+		let bytes = try count * table.itemAt(elementBytes, at: a) otherwise panic("opt: a frame array past memory")
+		if bytes > maxFrameArrayBytes then table.setItemAt(kept, at: a, value: true)
 	end 'settle'
 
 	// promoted is whether r is the box of an array that is made a frame area.
 	function promoted(r ir.Reg) returns bool
-		let a = countAt(arrayOfReg, i: regIndex(r))
-		return a != noFrameArray and not boolAt(kept, i: a - 1)
+		let a = table.itemAt(arrayOfReg, at: ir.regIndex(r))
+		return a != noFrameArray and not table.itemAt(kept, at: a - 1)
 	end 'promoted'
 
 	// promotedSlot is whether the slot s holds an array that is made a frame area.
 	function promotedSlot(s Count) returns bool
-		let a = countAt(slotArray, i: s)
-		return a != noFrameArray and not boolAt(kept, i: a - 1)
+		let a = table.itemAt(slotArray, at: s)
+		return a != noFrameArray and not table.itemAt(kept, at: a - 1)
 	end 'promotedSlot'
 
 	// place writes in place of the allocation k of the array whose box is dst the address of its frame area, the box's
 	// three words and the buffer after them.
 	function place(mutates self, mutates f ir.IrFunction, k Count, dst ir.Reg)
-		let a = try countAt(arrayOfReg, i: regIndex(dst)) - 1 otherwise panic("opt: an allocation that is no array's")
-		let count = countAt(reserved, i: a)
-		let bufferWords = try (count * countAt(elementBytes, i: a) + ir.wordBytes - 1) / ir.wordBytes otherwise panic("opt: a frame array past memory")
+		let a = try table.itemAt(arrayOfReg, at: ir.regIndex(dst)) - 1 otherwise panic("opt: an allocation that is no array's")
+		let count = table.itemAt(reserved, at: a)
+		let bufferWords = try (count * table.itemAt(elementBytes, at: a) + ir.wordBytes - 1) / ir.wordBytes otherwise panic("opt: a frame array past memory")
 		let words = ir.arrayHeaderBytes / ir.wordBytes + bufferWords
 		editor.replace(k, x: ir.newFrameArea(dst, words: words, box: f.newFrameBoxes(ir.frameAreaBoxes(words))))
-		try f.regs.set(regIndex(dst), value: ir.IrKind.kindScalar) otherwise panic("opt: an array's box past the function's registers")
+		try f.regs.set(ir.regIndex(dst), value: ir.IrKind.kindScalar) otherwise panic("opt: an array's box past the function's registers")
 		let length = f.newReg(ir.IrKind.kindScalar)
 		let room = f.newReg(ir.IrKind.kindScalar)
 		let buffer = f.newReg(ir.IrKind.kindScalar)

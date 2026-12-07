@@ -44,11 +44,11 @@ end 'encodeArm64Function'
 // and is the instruction after them: a conditional branch to the block laid out next over a jump becomes one branch the
 // other way, and two loads or two stores of adjacent words are one ldp or stp (arm64Pairs).
 function arm64EncodeAt(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout, k Count, stop Count, next ir.Index) returns Count
-	let after = nextCount(k)
+	let after = table.successor(k)
 	if not arm64IsEdgeBranch(fn.instrAt(k)) 'other'
 		if after < stop and arm64Pairs(fn.instrAt(k), next: fn.instrAt(after)) and arm64PairForwards(lay, first: fn.instrAt(k), next: fn.instrAt(after), at: k) 'pair'
 			arm64EncodePair(u, first: fn.instrAt(k), next: fn.instrAt(after))
-			return nextCount(after)
+			return table.successor(after)
 		end 'pair'
 		arm64EncodeInstr(u, fn: fn, lay: lay, x: fn.instrAt(k))
 		return after
@@ -57,7 +57,7 @@ function arm64EncodeAt(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayo
 		var other = arm64Inverted(fn.instrAt(k))
 		other.aux = fn.instrAt(after).aux
 		arm64EncodeEdgeBranch(u, fn: fn, lay: lay, x: other)
-		return nextCount(after)
+		return table.successor(after)
 	end 'overJump'
 	arm64EncodeEdgeBranch(u, fn: fn, lay: lay, x: fn.instrAt(k))
 	return after
@@ -179,7 +179,7 @@ function arm64NoteAccesses(fn MirFunction, mutates lay BlockLayout)
 	for x in fn.instrs 'instrs'
 		let pos = try lay.positionAt.get(k) otherwise panic("backend: an instruction past the function's")
 		let at = k
-		k = nextCount(k)
+		k = table.successor(k)
 		if x.kind != MKind.target or x.ref != MRef.none or pos >= positions then continue 'instrs'
 		let bytes = arm64AccessBytes(x)
 		if bytes == 0 and not arm64AccessIndexed(x) then continue 'instrs'
@@ -230,7 +230,7 @@ function arm64PairForwards(lay BlockLayout, first MInstr, next MInstr, at Count)
 		if reachFrom >= high or reachTo <= low or (reachFrom == low and reachTo == high) then continue
 		let pos = try lay.accessPos.get(this) otherwise panic("backend: an access past its list")
 		let k = try lay.accessAt.get(this) otherwise panic("backend: an access past its list")
-		if pos == here and ((loads and k < at) or (not loads and k > nextCount(at))) then return false
+		if pos == here and ((loads and k < at) or (not loads and k > table.successor(at))) then return false
 		if to > from and pos >= from and pos < to then return false
 	end 'accesses'
 	return true

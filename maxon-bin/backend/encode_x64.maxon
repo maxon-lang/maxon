@@ -30,16 +30,16 @@ end 'encodeX64Function'
 // instruction after them: a conditional branch to the block laid out next over a jump becomes one branch the other way,
 // and a copy and the addition of a constant to it, whose flags nothing reads, become one lea.
 function encodeAt(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout, k Count, stop Count, next ir.Index) returns Count
-	let after = nextCount(k)
+	let after = table.successor(k)
 	if after < stop 'pair'
 		if isEdgeBranch(fn.instrAt(k)) and isEdgeJump(fn.instrAt(after)) and lay.goesTo(fn, edge: refIndex(fn.instrAt(k)), b: next) 'overJump'
 			encodeJccRel32(u.asm.code, cond: negated(fn.instrAt(k).cond), rel: 0)
 			u.asm.useLabel(lay.label(fn, edge: refIndex(fn.instrAt(after))))
-			return nextCount(after)
+			return table.successor(after)
 		end 'overJump'
 		if isCopyAdded(fn.instrAt(k), add: fn.instrAt(after)) and not lay.flagsLiveAfterAt(after) 'lea'
 			encodeLeaRegBaseDisp(u.asm.code, dest: generalRegister(fn.instrAt(after).a), base: generalRegister(fn.instrAt(k).b), disp: addedDisp(fn.instrAt(after)))
-			return nextCount(after)
+			return table.successor(after)
 		end 'lea'
 	end 'pair'
 	if isZeroConstant(fn.instrAt(k)) and not lay.flagsLiveAfterAt(k) 'zero'
@@ -268,7 +268,7 @@ function x64SaveVectors(mutates u CodeUnit, fn MirFunction, load bool)
 			end 'load' else 'store'
 				encodeVectorStore(u.asm.code, level: fn.level, wide: false, base: X64Register.rbp, disp: vectorSaveDisp(fn, nth: nth), src: vectorRegister(physOfCount(r)))
 			end 'store'
-			nth = nextCount(nth)
+			nth = table.successor(nth)
 		end 'saved'
 	end 'vectors'
 end 'x64SaveVectors'
@@ -287,7 +287,7 @@ function encodeFrameTeardown(mutates u CodeUnit, fn MirFunction, framed bool)
 	x64SaveVectors(u, fn: fn, load: true)
 	var r = x64FirstVector as Count
 	while r > 0 'saved'
-		r = prevCount(r)
+		r = table.predecessor(r)
 		if maskHas(fn.savedRegs, number: regNumOfCount(r)) 'restore'
 			encodePopReg(u.asm.code, reg: x64RegisterOf(regNumOfCount(r)))
 		end 'restore'

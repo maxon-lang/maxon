@@ -231,7 +231,7 @@ type Verdicts
 
 	function known(a Region, b Region) returns Option with bool
 		return match numbers.find(a, b: b) 'found'
-			some(number) gives Option.some(flagAt(outcomes, at: number))
+			some(number) gives Option.some(table.itemAt(outcomes, at: number))
 			none gives Option.none
 		end 'found'
 	end 'known'
@@ -286,7 +286,7 @@ type Verifying
 			if k >= kept.count() then panic("dupescan: a kept copy past the kept")
 			if regionWithin(pair.a, of: kept.get(k).a) and regionWithin(pair.b, of: kept.get(k).b) then return true
 			if regionWithin(pair.a, of: kept.get(k).b) and regionWithin(pair.b, of: kept.get(k).a) then return true
-			at = linkAt(earlier, at: k)
+			at = table.itemAt(earlier, at: k)
 		end 'kept'
 		return false
 	end 'holds'
@@ -369,7 +369,7 @@ function verifiedChunk(c Corpus, seeds Seeds, candidates Candidates, periodic Pe
 				_ = verifyCandidate(c, candidate: prefix, periodic: periodic, options: options, v: v)
 			end 'prefixes'
 			for k in 1 upto attempt.seeds.count() 'suffixes'
-				let seed = linkAt(attempt.seeds, at: k)
+				let seed = table.itemAt(attempt.seeds, at: k)
 				if queued.has(seed) then continue 'suffixes'
 				queued.insert(seed, value: true)
 				pending.push(suffixOf(c, seeds: seeds, candidate: attempt, from: k))
@@ -461,11 +461,11 @@ function verifyAligned(c Corpus, pairs StatementPairs, from Count, until Count, 
 	let matchedTo = matchedBefore(pairs, from: from, until: until)
 	var heldUntil = from
 	for i in 0 upto firsts.count() 'starts'
-		let first = linkAt(firsts, at: i)
+		let first = table.itemAt(firsts, at: i)
 		var j = lasts.count()
 		while j > i 'ends'
 			j = backward(j, by: 1)
-			let last = linkAt(lasts, at: j)
+			let last = table.itemAt(lasts, at: j)
 			if last < heldUntil then break 'ends'
 			if not spanReaches(c, pairs: pairs, matchedTo: matchedTo, from: from, first: first, last: last, similarity: options.similarity) then continue 'ends'
 			if verifyCut(c, cut: spanOf(pairs, from: first, until: forward(last, by: 1)), periodic: periodic, options: options, v: v) 'verified'
@@ -492,7 +492,7 @@ end 'matchedBefore'
 // the first pair's to the last's on each side. Each segment reaches it alone, its every pair being as alike.
 function spanReaches(c Corpus, pairs StatementPairs, matchedTo Links, from Count, first Count, last Count, similarity Count) returns bool
 	let cut = spanOf(pairs, from: first, until: forward(last, by: 1))
-	let matched = backward(linkAt(matchedTo, at: forward(backward(last, by: from), by: 1)), by: linkAt(matchedTo, at: backward(first, by: from)))
+	let matched = backward(table.itemAt(matchedTo, at: forward(backward(last, by: from), by: 1)), by: table.itemAt(matchedTo, at: backward(first, by: from)))
 	return canReach(matched, significantA: c.significant(runRegion(c, run: cut.a)), significantB: c.significant(runRegion(c, run: cut.b)), threshold: similarity)
 end 'spanReaches'
 
@@ -535,7 +535,7 @@ end 'isNesting'
 function holdsStatements(c Corpus, statement Count) returns bool
 	let st = c.scopes.statementAt(statement)
 	let next = c.firstStatementFrom(forward(st.start, by: 1))
-	return next < c.byStart.count() and c.scopes.statementAt(linkAt(c.byStart, at: next)).start < st.limit
+	return next < c.byStart.count() and c.scopes.statementAt(table.itemAt(c.byStart, at: next)).start < st.limit
 end 'holdsStatements'
 
 // nestedSide is the run's tokens, past its first when nested: the maximal runs of those are the statement's nested ones.
@@ -746,7 +746,7 @@ function uncountPeriods(c Corpus, stretch Stretch, region Region, first Count, l
 		let body = clipped(c.scopes.callableAt(k).body(), to: region)
 		if isVerbatim(c, from: body.start, until: body.limit, outside: outside, matches: matches, second: second) then continue 'repeated'
 		for at in body.start upto body.limit 'tokens'
-			setFlag(counted, at: backward(at, by: region.start), value: false)
+			table.setItemAt(counted, at: backward(at, by: region.start), value: false)
 		end 'tokens'
 	end 'repeated'
 end 'uncountPeriods'
@@ -792,7 +792,7 @@ function bodyTokens(c Corpus, region Region) returns Flags
 	while k < c.scopes.callables.count() and c.scopes.callableAt(k).bodyFirst < region.limit 'callables'
 		let body = clipped(c.scopes.callableAt(k).body(), to: region)
 		for at in body.start upto body.limit 'tokens'
-			if not c.isLayout(at) then setFlag(counted, at: backward(at, by: region.start), value: true)
+			if not c.isLayout(at) then table.setItemAt(counted, at: backward(at, by: region.start), value: true)
 		end 'tokens'
 		k = forward(k, by: 1)
 	end 'callables'
@@ -823,13 +823,9 @@ function uncountRepeats(c Corpus, stretch Stretch, region Region, matches Matche
 	let until = clipped(Region.make(from, limit: c.scopes.statementAt(backward(limit, by: 1)).limit), to: region).limit
 	if isVerbatim(c, from: from, until: until, outside: stretchRegion(c, stretch: stretch), matches: matches, second: second) then return
 	for at in c.scopes.statementAt(forward(first, by: stretch.period)).start upto until 'repeated'
-		setFlag(counted, at: backward(at, by: region.start), value: false)
+		table.setItemAt(counted, at: backward(at, by: region.start), value: false)
 	end 'repeated'
 end 'uncountRepeats'
-
-function setFlag(mutates flags Flags, at Count, value bool)
-	try flags.set(at, value: value) otherwise panic("dupescan: a flag past its list")
-end 'setFlag'
 
 // isVerbatim is whether the matches pair each token from from up to until, in order, with a token written alike on the
 // other side, outside the region outside, with no token there left out between them.
@@ -906,7 +902,7 @@ type Arcs
 			first.push(heads.count())
 			while at < ordered.count() and ordered.get(at).tail == v 'arcs'
 				let n = heads.count()
-				if n == linkAt(first, at: v) or linkAt(heads, at: backward(n, by: 1)) != ordered.get(at).head then heads.push(ordered.get(at).head)
+				if n == table.itemAt(first, at: v) or table.itemAt(heads, at: backward(n, by: 1)) != ordered.get(at).head then heads.push(ordered.get(at).head)
 				at = forward(at, by: 1)
 			end 'arcs'
 		end 'vertices'
@@ -920,31 +916,31 @@ type Arcs
 	end 'vertices'
 
 	function firstOf(v Count) returns Count
-		return linkAt(first, at: v)
+		return table.itemAt(first, at: v)
 	end 'firstOf'
 
 	function limitOf(v Count) returns Count
-		return linkAt(first, at: forward(v, by: 1))
+		return table.itemAt(first, at: forward(v, by: 1))
 	end 'limitOf'
 
 	function headAt(arc Count) returns Count
-		return linkAt(heads, at: arc)
+		return table.itemAt(heads, at: arc)
 	end 'headAt'
 
 	// lowerBound is the first of v's arcs whose head is not before w.
 	function lowerBound(v Count, w Count) returns Count
-		return firstAtLeast(heads, from: self.firstOf(v), until: self.limitOf(v), value: w)
+		return table.firstAtLeast(heads, from: self.firstOf(v), until: self.limitOf(v), value: w)
 	end 'lowerBound'
 
 	function joins(v Count, w Count) returns bool
 		let at = self.lowerBound(v, w: w)
-		return at < self.limitOf(v) and linkAt(heads, at: at) == w
+		return at < self.limitOf(v) and table.itemAt(heads, at: at) == w
 	end 'joins'
 
 	// arcOf is v's arc to w, which the graph holds.
 	function arcOf(v Count, w Count) returns Count
 		let at = self.lowerBound(v, w: w)
-		if at == self.limitOf(v) or linkAt(heads, at: at) != w then panic("dupescan: an arc the graph does not hold")
+		if at == self.limitOf(v) or table.itemAt(heads, at: at) != w then panic("dupescan: an arc the graph does not hold")
 		return at
 	end 'arcOf'
 end 'Arcs'
@@ -990,7 +986,7 @@ function groupsOf(c Corpus, periodic Periodic, verified Verifieds, consumes fami
 	end 'distinct'
 	var groups = Groups.create(0)
 	for k in undominatedSets(c, placeSets: kept) 'groups'
-		groups.push(try measured.groups.get(linkAt(distinct, at: k)).clone() otherwise panic("dupescan: a group past the measured ones"))
+		groups.push(try measured.groups.get(table.itemAt(distinct, at: k)).clone() otherwise panic("dupescan: a group past the measured ones"))
 	end 'groups'
 	groups.sortBy(groupOrder)
 	return groups
@@ -1008,9 +1004,9 @@ function distinctSets(placeSets PlaceSets, ofFamily Flags) returns Links
 	for i in order 'order'
 		let n = distinct.count()
 		if n > 0 'same'
-			let last = linkAt(distinct, at: backward(n, by: 1))
+			let last = table.itemAt(distinct, at: backward(n, by: 1))
 			if placeSetOrder(setAt(placeSets, at: last), y: setAt(placeSets, at: i)) == Ordering.equalTo 'equal'
-				if flagAt(ofFamily, at: last) != flagAt(ofFamily, at: i) then panic("dupescan: a family and a group of copies with the same places")
+				if table.itemAt(ofFamily, at: last) != table.itemAt(ofFamily, at: i) then panic("dupescan: a family and a group of copies with the same places")
 				continue 'order'
 			end 'equal'
 		end 'same'
@@ -1184,7 +1180,7 @@ end 'pairAlignment'
 function unalikePair(c Corpus, sites Sites, copies Verifieds, links SiteLinks, set Links, places Regions, similarity Count) returns Option with Pair
 	for i in 0 upto set.count() 'first'
 		for j in forward(i, by: 1) upto set.count() 'second'
-			let alignment = pairAlignment(c, sites: sites, copies: copies, links: links, s: linkAt(set, at: i), t: linkAt(set, at: j), p: regionAt(places, at: i), q: regionAt(places, at: j))
+			let alignment = pairAlignment(c, sites: sites, copies: copies, links: links, s: table.itemAt(set, at: i), t: table.itemAt(set, at: j), p: regionAt(places, at: i), q: regionAt(places, at: j))
 			if alignment.similarity() < similarity then return Option.some(Pair.make(i, head: j))
 		end 'second'
 	end 'first'
@@ -1194,14 +1190,14 @@ end 'unalikePair'
 // unalikeCore is the members of the set, the pair's two among them, with which those two keep the places the set gives
 // them: each other member is left out in turn and stays out while they keep them.
 function unalikeCore(c Corpus, sites Sites, copies Verifieds, links SiteLinks, set Links, places Regions, pair Pair, least Count) returns Links
-	let a = linkAt(set, at: pair.tail)
-	let b = linkAt(set, at: pair.head)
+	let a = table.itemAt(set, at: pair.tail)
+	let b = table.itemAt(set, at: pair.head)
 	let placeA = regionAt(places, at: pair.tail)
 	let placeB = regionAt(places, at: pair.head)
 	var core = set.clone()
 	var k = 0 as Count
 	while k < core.count() 'members'
-		let v = linkAt(core, at: k)
+		let v = table.itemAt(core, at: k)
 		if v == a or v == b 'pair'
 			k = forward(k, by: 1)
 			continue 'members'
@@ -1226,8 +1222,8 @@ end 'keepsPlaces'
 
 // hasPlace is whether the site, a member of the ordered set, has the place among the set's places.
 function hasPlace(set Links, places Regions, site Count, place Region) returns bool
-	let at = firstAtLeast(set, from: 0, until: set.count(), value: site)
-	if at == set.count() or linkAt(set, at: at) != site then panic("dupescan: a site outside its set")
+	let at = table.firstAtLeast(set, from: 0, until: set.count(), value: site)
+	if at == set.count() or table.itemAt(set, at: at) != site then panic("dupescan: a site outside its set")
 	return regionOrder(regionAt(places, at: at), y: place) == Ordering.equalTo
 end 'hasPlace'
 
@@ -1237,7 +1233,7 @@ function undersizedCore(c Corpus, sites Sites, copies Verifieds, links SiteLinks
 	var core = set.clone()
 	var k = 0 as Count
 	while k < core.count() and core.count() > 2 'members'
-		let without = withoutOne(core, v: linkAt(core, at: k))
+		let without = withoutOne(core, v: table.itemAt(core, at: k))
 		if sitePlaces(c, sites: sites, copies: copies, links: links, set: without, least: least).isSome() 'needed'
 			k = forward(k, by: 1)
 		end 'needed' else 'left'
@@ -1255,7 +1251,7 @@ function sitePlaces(c Corpus, sites Sites, copies Verifieds, links SiteLinks, se
 	let n = set.count()
 	var places = Regions.create(0)
 	for i in 0 upto n 'members'
-		let s = linkAt(set, at: i)
+		let s = table.itemAt(set, at: i)
 		var start = 0 as Count
 		var limit = 0 as Count
 		var any = false
@@ -1279,8 +1275,8 @@ function sitePlaces(c Corpus, sites Sites, copies Verifieds, links SiteLinks, se
 			for y in 0 upto n 'second'
 				let j = stepAt(links.traversal, step: y, count: n)
 				if j <= i then continue 'second'
-				let s = linkAt(set, at: i)
-				let t = linkAt(set, at: j)
+				let s = table.itemAt(set, at: i)
+				let t = table.itemAt(set, at: j)
 				let joining = links.firstOf(s, other: t)
 				let joined = backward(links.firstOf(s, other: forward(t, by: 1)), by: joining)
 				for z in 0 upto joined 'copies'
@@ -1297,7 +1293,7 @@ function sitePlaces(c Corpus, sites Sites, copies Verifieds, links SiteLinks, se
 		end 'first'
 	end 'narrowing'
 	for i in 0 upto n 'sized'
-		if not holdsSize(c, region: regionAt(places, at: i), unit: sites.unitOf(linkAt(set, at: i), copies: copies), least: least) then return Option.none
+		if not holdsSize(c, region: regionAt(places, at: i), unit: sites.unitOf(table.itemAt(set, at: i), copies: copies), least: least) then return Option.none
 	end 'sized'
 	return Option.some(places)
 end 'sitePlaces'
@@ -1319,9 +1315,9 @@ function siteGroup(c Corpus, periodic Periodic, sites Sites, copies Verifieds, l
 		ordered.push(significantPart(c, region: regionAt(places, at: st.head)))
 	end 'ordered'
 	var alignments = Alignments.create(0)
-	let first = linkAt(set, at: linkAt(order, at: 0))
+	let first = table.itemAt(set, at: table.itemAt(order, at: 0))
 	for y in 1 upto n 'others'
-		alignments.push(pairAlignment(c, sites: sites, copies: copies, links: links, s: first, t: linkAt(set, at: linkAt(order, at: y)), p: regionAt(ordered, at: 0), q: regionAt(ordered, at: y)))
+		alignments.push(pairAlignment(c, sites: sites, copies: copies, links: links, s: first, t: table.itemAt(set, at: table.itemAt(order, at: y)), p: regionAt(ordered, at: 0), q: regionAt(ordered, at: y)))
 	end 'others'
 	let group = groupOf(c, periodic: periodic, regions: ordered, alignments: alignments, family: false)
 	if not isReported(group, family: false, options: options) then return Option.none
@@ -1560,13 +1556,13 @@ function maximalCopies(copies Verifieds) returns Verifieds
 	var from = 0 as Count
 	while from < order.count() 'units'
 		var until = forward(from, by: 1)
-		while until < order.count() and unitsOrder(try copies.get(linkAt(order, at: from)) otherwise panic("dupescan: a copy past its list"), y: try copies.get(linkAt(order, at: until)) otherwise panic("dupescan: a copy past its list")) == Ordering.equalTo 'same'
+		while until < order.count() and unitsOrder(try copies.get(table.itemAt(order, at: from)) otherwise panic("dupescan: a copy past its list"), y: try copies.get(table.itemAt(order, at: until)) otherwise panic("dupescan: a copy past its list")) == Ordering.equalTo 'same'
 			until = forward(until, by: 1)
 		end 'same'
 		for i in from upto until 'copies'
 			for j in from upto until 'holders'
-				if i != j and holdsCopy(try copies.get(linkAt(order, at: j)) otherwise panic("dupescan: a copy past its list"), copy: try copies.get(linkAt(order, at: i)) otherwise panic("dupescan: a copy past its list")) 'held'
-					setFlag(held, at: linkAt(order, at: i), value: true)
+				if i != j and holdsCopy(try copies.get(table.itemAt(order, at: j)) otherwise panic("dupescan: a copy past its list"), copy: try copies.get(table.itemAt(order, at: i)) otherwise panic("dupescan: a copy past its list")) 'held'
+					table.setItemAt(held, at: table.itemAt(order, at: i), value: true)
 					break 'holders'
 				end 'held'
 			end 'holders'
@@ -1575,7 +1571,7 @@ function maximalCopies(copies Verifieds) returns Verifieds
 	end 'units'
 	var kept = Verifieds.create(0)
 	for i in 0 upto copies.count() 'kept'
-		if not flagAt(held, at: i) then kept.push(copies.get(i).clone())
+		if not table.itemAt(held, at: i) then kept.push(copies.get(i).clone())
 	end 'kept'
 	return kept
 end 'maximalCopies'
@@ -1688,7 +1684,7 @@ function sitesOf(c Corpus, copies Verifieds, least Count) returns Sites
 			continue 'events'
 		end 'opens'
 		if grown 'site'
-			var common = endRegion(copies, number: linkAt(active, at: 0))
+			var common = endRegion(copies, number: table.itemAt(active, at: 0))
 			for held in active 'held'
 				siteEnds.push(Pair.make(sites, head: held))
 				endSites.push(Pair.make(held, head: sites))
@@ -1769,7 +1765,7 @@ end 'endpointOrder'
 
 function removeLink(mutates links Links, value Count)
 	for i in 0 upto links.count() 'links'
-		if linkAt(links, at: i) != value then continue 'links'
+		if table.itemAt(links, at: i) != value then continue 'links'
 		let last = try links.pop() otherwise panic("dupescan: a link removed from no list")
 		if i < links.count() then links.set(i, value: last)
 		return
@@ -1800,22 +1796,22 @@ type CliqueSearch
 		let degeneracy = degeneracyOrder(arcs)
 		var order = Links.create(0)
 		for i in 0 upto degeneracy.count() 'order'
-			order.push(linkAt(degeneracy, at: stepAt(traversal, step: i, count: degeneracy.count())))
+			order.push(table.itemAt(degeneracy, at: stepAt(traversal, step: i, count: degeneracy.count())))
 		end 'order'
 		var position = Links.create(order.count())
 		for i in 0 upto order.count() 'positions'
-			setLink(position, at: linkAt(order, at: i), value: i)
+			table.setItemAt(position, at: table.itemAt(order, at: i), value: i)
 		end 'positions'
 		for v in order 'vertices'
-			let mine = linkAt(position, at: v)
+			let mine = table.itemAt(position, at: v)
 			for k in arcs.firstOf(v) upto arcs.limitOf(v) 'excluded'
 				let w = arcs.headAt(k)
-				if linkAt(position, at: w) < mine then stack.push(w)
+				if table.itemAt(position, at: w) < mine then stack.push(w)
 			end 'excluded'
 			let candidates = stack.count()
 			for k in arcs.firstOf(v) upto arcs.limitOf(v) 'candidates'
 				let w = arcs.headAt(k)
-				if linkAt(position, at: w) > mine then stack.push(w)
+				if table.itemAt(position, at: w) > mine then stack.push(w)
 			end 'candidates'
 			clique.push(v)
 			self.expand(0, candidates: candidates, limit: stack.count())
@@ -1833,43 +1829,44 @@ type CliqueSearch
 		end 'leaf'
 		let pivot = self.pivotOf(excluded, candidates: candidates, limit: limit)
 		for i in candidates upto limit 'branches'
-			let v = linkAt(stack, at: i)
+			let v = table.itemAt(stack, at: i)
 			if arcs.joins(pivot, w: v) then continue 'branches'
 			let base = stack.count()
 			for k in excluded upto candidates 'excluded'
-				let w = linkAt(stack, at: k)
+				let w = table.itemAt(stack, at: k)
 				if arcs.joins(v, w: w) then stack.push(w)
 			end 'excluded'
-			for k in candidates upto limit 'taken'
-				let w = linkAt(stack, at: k)
-				if flagAt(processed, at: w) and arcs.joins(v, w: w) then stack.push(w)
-			end 'taken'
+			self.pushJoined(v, from: candidates, limit: limit, done: true)
 			let next = stack.count()
-			for k in candidates upto limit 'left'
-				let w = linkAt(stack, at: k)
-				if not flagAt(processed, at: w) and arcs.joins(v, w: w) then stack.push(w)
-			end 'left'
+			self.pushJoined(v, from: candidates, limit: limit, done: false)
 			clique.push(v)
 			self.expand(base, candidates: next, limit: stack.count())
 			_ = try clique.pop() otherwise panic("dupescan: a clique search with no vertex")
 			stack.truncate(base)
-			setFlag(processed, at: v, value: true)
+			table.setItemAt(processed, at: v, value: true)
 		end 'branches'
 		for i in candidates upto limit 'reset'
-			setFlag(processed, at: linkAt(stack, at: i), value: false)
+			table.setItemAt(processed, at: table.itemAt(stack, at: i), value: false)
 		end 'reset'
 	end 'expand'
 
+	function pushJoined(mutates self, v Count, from Count, limit Count, done bool)
+		for k in from upto limit 'each'
+			let w = table.itemAt(stack, at: k)
+			if table.itemAt(processed, at: w) == done and arcs.joins(v, w: w) then stack.push(w)
+		end 'each'
+	end 'pushJoined'
+
 	// pivotOf is, of the excluded and the candidates, the vertex joined to the most candidates.
 	function pivotOf(excluded Count, candidates Count, limit Count) returns Count
-		var best = linkAt(stack, at: candidates)
+		var best = table.itemAt(stack, at: candidates)
 		var bestCount = 0 as Count
 		var any = false
 		for i in excluded upto limit 'vertices'
-			let u = linkAt(stack, at: i)
+			let u = table.itemAt(stack, at: i)
 			var n = 0 as Count
 			for k in candidates upto limit 'candidates'
-				if arcs.joins(u, w: linkAt(stack, at: k)) then n = forward(n, by: 1)
+				if arcs.joins(u, w: table.itemAt(stack, at: k)) then n = forward(n, by: 1)
 			end 'candidates'
 			if not any or n > bestCount 'better'
 				best = u
@@ -1894,57 +1891,49 @@ function degeneracyOrder(arcs Arcs) returns Links
 	end 'degrees'
 	var bin = Links.create(forward(most, by: 1))
 	for d in degree 'counts'
-		setLink(bin, at: d, value: forward(linkAt(bin, at: d), by: 1))
+		table.setItemAt(bin, at: d, value: forward(table.itemAt(bin, at: d), by: 1))
 	end 'counts'
 	var start = 0 as Count
 	for d in 0 to most 'starts'
-		let count = linkAt(bin, at: d)
-		setLink(bin, at: d, value: start)
+		let count = table.itemAt(bin, at: d)
+		table.setItemAt(bin, at: d, value: start)
 		start = forward(start, by: count)
 	end 'starts'
 	var position = Links.create(n)
 	var order = Links.create(n)
 	for v in 0 upto n 'place'
-		let d = linkAt(degree, at: v)
-		setLink(position, at: v, value: linkAt(bin, at: d))
-		setLink(order, at: linkAt(bin, at: d), value: v)
-		setLink(bin, at: d, value: forward(linkAt(bin, at: d), by: 1))
+		let d = table.itemAt(degree, at: v)
+		table.setItemAt(position, at: v, value: table.itemAt(bin, at: d))
+		table.setItemAt(order, at: table.itemAt(bin, at: d), value: v)
+		table.setItemAt(bin, at: d, value: forward(table.itemAt(bin, at: d), by: 1))
 	end 'place'
 	var d = most
 	while d > 0 'shift'
-		setLink(bin, at: d, value: linkAt(bin, at: backward(d, by: 1)))
+		table.setItemAt(bin, at: d, value: table.itemAt(bin, at: backward(d, by: 1)))
 		d = backward(d, by: 1)
 	end 'shift'
-	setLink(bin, at: 0, value: 0)
+	table.setItemAt(bin, at: 0, value: 0)
 	for i in 0 upto n 'take'
-		let v = linkAt(order, at: i)
+		let v = table.itemAt(order, at: i)
 		for k in arcs.firstOf(v) upto arcs.limitOf(v) 'neighbours'
 			let u = arcs.headAt(k)
-			let du = linkAt(degree, at: u)
-			if du <= linkAt(degree, at: v) then continue 'neighbours'
-			let pu = linkAt(position, at: u)
-			let pw = linkAt(bin, at: du)
-			let w = linkAt(order, at: pw)
+			let du = table.itemAt(degree, at: u)
+			if du <= table.itemAt(degree, at: v) then continue 'neighbours'
+			let pu = table.itemAt(position, at: u)
+			let pw = table.itemAt(bin, at: du)
+			let w = table.itemAt(order, at: pw)
 			if u != w 'swap'
-				setLink(position, at: u, value: pw)
-				setLink(order, at: pu, value: w)
-				setLink(position, at: w, value: pu)
-				setLink(order, at: pw, value: u)
+				table.setItemAt(position, at: u, value: pw)
+				table.setItemAt(order, at: pu, value: w)
+				table.setItemAt(position, at: w, value: pu)
+				table.setItemAt(order, at: pw, value: u)
 			end 'swap'
-			setLink(bin, at: du, value: forward(pw, by: 1))
-			setLink(degree, at: u, value: backward(du, by: 1))
+			table.setItemAt(bin, at: du, value: forward(pw, by: 1))
+			table.setItemAt(degree, at: u, value: backward(du, by: 1))
 		end 'neighbours'
 	end 'take'
 	return order
 end 'degeneracyOrder'
-
-function setLink(mutates links Links, at Count, value Count)
-	try links.set(at, value: value) otherwise panic("dupescan: a handle past its list")
-end 'setLink'
-
-function flagAt(flags Flags, at Count) returns bool
-	return try flags.get(at) otherwise panic("dupescan: a flag past its list")
-end 'flagAt'
 
 // maximalSets is the indexes of the found ordered sets of least or more of the vertices, in setOrder, each set once, but
 // those another holds.
@@ -1960,8 +1949,8 @@ function maximalSets(found Vertices, vertices Count, least Count) returns Links
 		let set = listAt(found, at: i)
 		if set.count() < least then continue 'sets'
 		var held = false
-		for k in listAt(holding, at: linkAt(set, at: 0)) 'holding'
-			if isSubset(set, of: listAt(found, at: linkAt(kept, at: k))) 'held'
+		for k in listAt(holding, at: table.itemAt(set, at: 0)) 'holding'
+			if isSubset(set, of: listAt(found, at: table.itemAt(kept, at: k))) 'held'
 				held = true
 				break 'holding'
 			end 'held'
@@ -1980,7 +1969,7 @@ function setOrder(x Links, y Links) returns Ordering
 	let bySize = table.countOrder(y.count(), b: x.count())
 	if bySize != Ordering.equalTo then return bySize
 	for i in 0 upto x.count() 'members'
-		let byMember = table.countOrder(linkAt(x, at: i), b: linkAt(y, at: i))
+		let byMember = table.countOrder(table.itemAt(x, at: i), b: table.itemAt(y, at: i))
 		if byMember != Ordering.equalTo then return byMember
 	end 'members'
 	return Ordering.equalTo
@@ -1990,10 +1979,10 @@ end 'setOrder'
 function isSubset(set Links, of Links) returns bool
 	var j = 0 as Count
 	for v in set 'members'
-		while j < of.count() and linkAt(of, at: j) < v 'skip'
+		while j < of.count() and table.itemAt(of, at: j) < v 'skip'
 			j = forward(j, by: 1)
 		end 'skip'
-		if j == of.count() or linkAt(of, at: j) != v then return false
+		if j == of.count() or table.itemAt(of, at: j) != v then return false
 		j = forward(j, by: 1)
 	end 'members'
 	return true
@@ -2019,24 +2008,9 @@ function addLink(mutates lists Vertices, at Count, value Count)
 end 'addLink'
 
 function holds(set Links, v Count) returns bool
-	let low = firstAtLeast(set, from: 0, until: set.count(), value: v)
-	return low < set.count() and linkAt(set, at: low) == v
+	let low = table.firstAtLeast(set, from: 0, until: set.count(), value: v)
+	return low < set.count() and table.itemAt(set, at: low) == v
 end 'holds'
-
-// firstAtLeast is the first of the ordered links from from up to until that is not before value.
-function firstAtLeast(links Links, from Count, until Count, value Count) returns Count
-	var low = from
-	var high = until
-	while low < high 'search'
-		let middle = low + (high - low) / 2
-		if linkAt(links, at: middle) < value 'before'
-			low = forward(middle, by: 1)
-		end 'before' else 'atOrAfter'
-			high = middle
-		end 'atOrAfter'
-	end 'search'
-	return low
-end 'firstAtLeast'
 
 function withOne(set Links, v Count) returns Links
 	var out = Links.create(0)

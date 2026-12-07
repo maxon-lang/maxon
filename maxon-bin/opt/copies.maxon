@@ -62,8 +62,8 @@ export type Copies
 		for b in 0 upto f.blocks.count() 'blocks'
 			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 				if f.instrAt(k).op == ir.Opcode.opCopy and not editor.isRemoved(k) 'copy'
-					let c = regIndex(f.instrAt(k).dst)
-					let x = regIndex(ir.copySrc(f.instrAt(k)))
+					let c = ir.regIndex(f.instrAt(k).dst)
+					let x = ir.regIndex(ir.copySrc(f.instrAt(k)))
 					if not (try involved.get(c) otherwise panic("involved: index out of range")) and not (try involved.get(x) otherwise panic("involved: index out of range")) 'free'
 						if self.lent(f, k: k) or self.moved(f, k: k) or self.datumLent(f, k: k) 'gone'
 							editor.remove(k)
@@ -71,7 +71,7 @@ export type Copies
 							try involved.set(c, value: true) otherwise panic("involved: index out of range")
 							try involved.set(x, value: true) otherwise panic("involved: index out of range")
 							replaced = true
-							elided = plusOne(elided)
+							elided = table.successor(elided)
 						end 'gone'
 					end 'free'
 				end 'copy'
@@ -114,24 +114,24 @@ export type Copies
 				regs.clear()
 				ir.instrWrites(f.instrAt(k), out: regs)
 				for w in 0 upto regs.count() 'writes'
-					try defAt.set(regIndex(regs.get(w)), value: plusOne(k)) otherwise panic("defAt: index out of range")
+					try defAt.set(ir.regIndex(regs.get(w)), value: table.successor(k)) otherwise panic("defAt: index out of range")
 				end 'writes'
 				let fail = ir.failTarget(f.instrAt(k))
 				if fail != ir.noBlock 'fails'
 					let t = ir.blockIndex(fail)
-					try preds.set(t, value: plusOne(try preds.get(t) otherwise panic("preds: index out of range"))) otherwise panic("preds: index out of range")
+					try preds.set(t, value: table.successor(try preds.get(t) otherwise panic("preds: index out of range"))) otherwise panic("preds: index out of range")
 				end 'fails'
 			end 'instrs'
 			regs.clear()
 			ir.termReads(f, t: f.blocks.get(b).term, out: regs)
 			for i in 0 upto regs.count() 'termReads'
-				let r = regIndex(regs.get(i))
-				try reads.set(r, value: plusOne(try reads.get(r) otherwise panic("reads: index out of range"))) otherwise panic("reads: index out of range")
+				let r = ir.regIndex(regs.get(i))
+				try reads.set(r, value: table.successor(try reads.get(r) otherwise panic("reads: index out of range"))) otherwise panic("reads: index out of range")
 			end 'termReads'
 			ir.visitBlock(successors, f: f, b: b)
 			for e in 0 upto successors.out.count() 'edges'
 				let t = ir.blockIndex(successors.out.get(e))
-				try preds.set(t, value: plusOne(try preds.get(t) otherwise panic("preds: index out of range"))) otherwise panic("preds: index out of range")
+				try preds.set(t, value: table.successor(try preds.get(t) otherwise panic("preds: index out of range"))) otherwise panic("preds: index out of range")
 			end 'edges'
 		end 'blocks'
 	end 'count'
@@ -140,8 +140,8 @@ export type Copies
 		regs.clear()
 		ir.instrReads(f, x: x, out: regs)
 		for i in 0 upto regs.count() 'reads'
-			let r = regIndex(regs.get(i))
-			try reads.set(r, value: plusOne(try reads.get(r) otherwise panic("reads: index out of range"))) otherwise panic("reads: index out of range")
+			let r = ir.regIndex(regs.get(i))
+			try reads.set(r, value: table.successor(try reads.get(r) otherwise panic("reads: index out of range"))) otherwise panic("reads: index out of range")
 		end 'reads'
 	end 'countReads'
 
@@ -151,7 +151,7 @@ export type Copies
 		ir.instrReads(f, x: x, out: regs)
 		var n = 0 as Count
 		for i in 0 upto regs.count() 'reads'
-			if regIndex(regs.get(i)) == r then n = plusOne(n)
+			if ir.regIndex(regs.get(i)) == r then n = table.successor(n)
 		end 'reads'
 		return n
 	end 'readsOf'
@@ -159,7 +159,7 @@ export type Copies
 	// lent is whether the copy k is only lent and then dropped, with nothing on its paths to its drops that could change or
 	// free what it copied; where it is, its drops are removed.
 	function lent(mutates self, f ir.IrFunction, k Count) returns bool
-		let c = regIndex(f.instrAt(k).dst)
+		let c = ir.regIndex(f.instrAt(k).dst)
 		self.startWalk(k)
 		var seen = 0 as Count
 		var budget = maxLentWindow
@@ -214,10 +214,10 @@ export type Copies
 	// call only borrowed it. Where it is, its drops are removed.
 	function datumLent(mutates self, f ir.IrFunction, k Count) returns bool
 		let copy = f.instrAt(k)
-		let x = regIndex(ir.copySrc(copy))
-		let at = self.countAt(defAt, i: x)
+		let x = ir.regIndex(ir.copySrc(copy))
+		let at = table.itemAt(defAt, at: x)
 		if at == 0 or f.instrAt(linkIndex(at)).op != ir.Opcode.opDatum then return false
-		let c = regIndex(copy.dst)
+		let c = ir.regIndex(copy.dst)
 		self.startWalk(k)
 		var seen = 0 as Count
 		var budget = maxDatumWindow
@@ -253,7 +253,7 @@ export type Copies
 				end 'edges'
 			end 'onward'
 		end 'paths'
-		if seen != self.countAt(reads, i: c) or drops.count() == 0 then return false
+		if seen != table.itemAt(reads, at: c) or drops.count() == 0 then return false
 		if not self.projectionsOnlyRead(f, c: c) then return false
 		for d in drops 'drops'
 			editor.remove(d)
@@ -273,11 +273,11 @@ export type Copies
 		while at < derived.count() 'regs'
 			let r = derived.get(at)
 			let inner = at > 0
-			at = plusOne(at)
+			at = table.successor(at)
 			for k in 0 upto f.instrs.count() 'instrs'
 				if editor.isRemoved(k) then continue 'instrs'
 				let y = f.instrAt(k)
-				if self.readsOf(f, x: y, r: regIndex(r)) == 0 then continue 'instrs'
+				if self.readsOf(f, x: y, r: ir.regIndex(r)) == 0 then continue 'instrs'
 				if projectsInsides(f, x: y) 'projects'
 					if not derived.contains(y.dst) then derived.push(y.dst)
 					continue 'instrs'
@@ -297,15 +297,15 @@ export type Copies
 
 	// startWalk starts the walk of the copy k at the instruction after it.
 	function startWalk(mutates self, k Count)
-		stamp = plusOne(stamp)
+		stamp = table.successor(stamp)
 		pendingBlock.clear()
 		pendingFrom.clear()
 		drops.clear()
 		made.clear()
-		let home = self.countAt(blockOf, i: k)
+		let home = table.itemAt(blockOf, at: k)
 		try visited.set(home, value: stamp) otherwise panic("opt: a block past the function's")
 		pendingBlock.push(home)
-		pendingFrom.push(plusOne(k))
+		pendingFrom.push(table.successor(k))
 	end 'startWalk'
 
 	// goesOn is whether the walk of the copy c goes on past the end of block b: its terminator neither reads the copy nor
@@ -320,15 +320,11 @@ export type Copies
 
 	// enterAny queues block t on the walk of a copy of a datum, once, by whichever edge reaches it first.
 	function enterAny(mutates self, f ir.IrFunction, t Count)
-		if self.countAt(visited, i: t) == stamp then return
+		if table.itemAt(visited, at: t) == stamp then return
 		try visited.set(t, value: stamp) otherwise panic("opt: a block past the function's")
 		pendingBlock.push(t)
 		pendingFrom.push(f.blockAt(t).first)
 	end 'enterAny'
-
-	function countAt(counts Array with Count, i Count) returns Count
-		return try counts.get(i) otherwise panic("opt: a place past the function's")
-	end 'countAt'
 
 	// enter queues block t on the walk of a lent copy, which only the walk's own edge may enter.
 	function enter(mutates self, f ir.IrFunction, t Count) returns bool
@@ -355,14 +351,14 @@ export type Copies
 	// with nothing from the read of the field on that reads its value but to lend it or changes memory but other fields of
 	// the same box; where it is, the drop is removed.
 	function moved(mutates self, f ir.IrFunction, k Count) returns bool
-		let x = regIndex(ir.copySrc(f.instrAt(k)))
+		let x = ir.regIndex(ir.copySrc(f.instrAt(k)))
 		if (try defAt.get(x) otherwise panic("defAt: index out of range")) == 0 then return false
 		let d = linkIndex(try defAt.get(x) otherwise panic("defAt: index out of range"))
 		let b = try blockOf.get(k) otherwise panic("blockOf: index out of range")
 		if f.instrAt(d).op != ir.Opcode.opLoadField or (try blockOf.get(d) otherwise panic("blockOf: index out of range")) != b then return false
 		let base = ir.loadFieldObj(f.instrAt(d))
-		let field = plusOne(ir.loadFieldOffset(f.instrAt(d)))
-		for j in plusOne(d) upto f.blockAt(b).endAt 'instrs'
+		let field = table.successor(ir.loadFieldOffset(f.instrAt(d)))
+		for j in table.successor(d) upto f.blockAt(b).endAt 'instrs'
 			if editor.isRemoved(j) or j == k then continue 'instrs'
 			if f.instrAt(j).op == ir.Opcode.opDropAt 'dropAt'
 				let at = self.fieldOf(f, addr: ir.dropAtAddr(f.instrAt(j)), base: base)
@@ -375,7 +371,7 @@ export type Copies
 				continue 'instrs'
 			end 'dropAt'
 			if f.instrAt(j).op == ir.Opcode.opStoreField and ir.storeFieldObj(f.instrAt(j)) == base 'store'
-				if plusOne(ir.storeFieldOffset(f.instrAt(j))) == field then return false
+				if table.successor(ir.storeFieldOffset(f.instrAt(j))) == field then return false
 				continue 'instrs'
 			end 'store'
 			if self.readsOf(f, x: f.instrAt(j), r: x) > 0 and not lends(f.instrAt(j)) then return false
@@ -386,20 +382,20 @@ export type Copies
 
 	// fieldOf is the offset plus 1 of the field of base whose address addr is, or noField when addr is not one.
 	function fieldOf(f ir.IrFunction, addr ir.Reg, base ir.Reg) returns Count
-		let at = try defAt.get(regIndex(addr)) otherwise panic("defAt: index out of range")
+		let at = try defAt.get(ir.regIndex(addr)) otherwise panic("defAt: index out of range")
 		if at == 0 then return noField
 		let i = linkIndex(at)
 		if f.instrAt(i).op != ir.Opcode.opFieldAddr or ir.fieldAddrObj(f.instrAt(i)) != base then return noField
-		return plusOne(ir.fieldAddrOffset(f.instrAt(i)))
+		return table.successor(ir.fieldAddrOffset(f.instrAt(i)))
 	end 'fieldOf'
 
 	// storedNext is whether the instruction after the drop j in block b stores the field of base at field (its offset
 	// plus 1) again.
 	function storedNext(f ir.IrFunction, j Count, b Count, base ir.Reg, field Count) returns bool
-		for n in plusOne(j) upto f.blockAt(b).endAt 'next'
+		for n in table.successor(j) upto f.blockAt(b).endAt 'next'
 			if editor.isRemoved(n) then continue 'next'
 			if f.instrAt(n).op == ir.Opcode.opStoreField 'field'
-				return ir.storeFieldObj(f.instrAt(n)) == base and plusOne(ir.storeFieldOffset(f.instrAt(n))) == field
+				return ir.storeFieldObj(f.instrAt(n)) == base and table.successor(ir.storeFieldOffset(f.instrAt(n))) == field
 			end 'field'
 			if f.instrAt(n).op == ir.Opcode.opStoreAt 'at'
 				return self.fieldOf(f, addr: ir.storeAtAddr(f.instrAt(n)), base: base) == field
@@ -424,7 +420,7 @@ function projectsInsides(f ir.IrFunction, x ir.Instr) returns bool
 	let op = x.op
 	if op == ir.Opcode.opFieldAddr or op == ir.Opcode.opElemAddr or op == ir.Opcode.opElemAddrAt or op == ir.Opcode.opBuffer then return true
 	if op != ir.Opcode.opLoadField and op != ir.Opcode.opElemLoad and not loadsThrough(op) then return false
-	return f.regAt(regIndex(x.dst)) != ir.IrKind.kindScalar
+	return f.regAt(ir.regIndex(x.dst)) != ir.IrKind.kindScalar
 end 'projectsInsides'
 
 // loadsThrough is whether op only reads the words at an address it is given.

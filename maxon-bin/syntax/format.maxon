@@ -27,7 +27,7 @@ end 'isSourceWhitespace'
 function skipSourceWhitespace(text String, begin Count, until Count) returns Count
 	var at = begin
 	while at < until and isSourceWhitespace(text.byteAt(at)) 'skip'
-		at = after(at)
+		at = table.successor(at)
 	end 'skip'
 	return at
 end 'skipSourceWhitespace'
@@ -35,15 +35,15 @@ end 'skipSourceWhitespace'
 // trimmedEnd is where the text from begin until until ends once its trailing whitespace is left out.
 function trimmedEnd(text String, begin Count, until Count) returns Count
 	var stop = until
-	while stop > begin and isSourceWhitespace(text.byteAt(before(stop))) 'trim'
-		stop = before(stop)
+	while stop > begin and isSourceWhitespace(text.byteAt(table.predecessor(stop))) 'trim'
+		stop = table.predecessor(stop)
 	end 'trim'
 	return stop
 end 'trimmedEnd'
 
 // startsWithComment is whether the text from at until until starts a comment.
 function startsWithComment(text String, at Count, until Count) returns bool
-	return after(at) < until and text.byteAt(at) == byteSlash and text.byteAt(after(at)) == byteSlash
+	return table.successor(at) < until and text.byteAt(at) == byteSlash and text.byteAt(table.successor(at)) == byteSlash
 end 'startsWithComment'
 
 // Formatter is the output of a parser that formats: the tokens of the program, each after the gap the layout puts before
@@ -80,7 +80,7 @@ type Formatter
 	function dropBlankLine(mutates self)
 		let n = out.count()
 		let alone = n == 1 and (try out.get(0) otherwise panic("out: index out of range")) == byteNewline
-		let doubled = n >= 2 and (try out.get(before(n)) otherwise panic("out: index out of range")) == byteNewline and (try out.get(before(before(n))) otherwise panic("out: index out of range")) == byteNewline
+		let doubled = n >= 2 and (try out.get(table.predecessor(n)) otherwise panic("out: index out of range")) == byteNewline and (try out.get(table.predecessor(table.predecessor(n))) otherwise panic("out: index out of range")) == byteNewline
 		if not alone and not doubled then panic("the formatter is asked to drop a blank line where there is none")
 		_ = try out.pop() otherwise panic("the formatter's output ran out while it dropped a blank line")
 	end 'dropBlankLine'
@@ -180,10 +180,10 @@ function normalizeLines(text String) returns String
 	end 'bom'
 	while at < length 'bytes'
 		let c = text.byteAt(at)
-		if not (c == byteCR and after(at) < length and text.byteAt(after(at)) == byteNewline) then bytes.push(c)
-		at = after(at)
+		if not (c == byteCR and table.successor(at) < length and text.byteAt(table.successor(at)) == byteNewline) then bytes.push(c)
+		at = table.successor(at)
 	end 'bytes'
-	if bytes.count() > 0 and (try bytes.get(before(bytes.count())) otherwise panic("bytes: index out of range")) != byteNewline then bytes.push(byteNewline)
+	if bytes.count() > 0 and (try bytes.get(table.predecessor(bytes.count())) otherwise panic("bytes: index out of range")) != byteNewline then bytes.push(byteNewline)
 	return String.from(bytes)
 end 'normalizeLines'
 
@@ -272,7 +272,7 @@ end 'isAsciiSpace'
 function trimSpaceFrom(text String, begin Count, until Count) returns Count
 	var at = begin
 	while at < until and isAsciiSpace(text.byteAt(at)) 'skip'
-		at = after(at)
+		at = table.successor(at)
 	end 'skip'
 	return at
 end 'trimSpaceFrom'
@@ -280,8 +280,8 @@ end 'trimSpaceFrom'
 // trimSpaceUntil is where the text from begin until until ends once its trailing white space is left out.
 function trimSpaceUntil(text String, begin Count, until Count) returns Count
 	var stop = until
-	while stop > begin and isAsciiSpace(text.byteAt(before(stop))) 'trim'
-		stop = before(stop)
+	while stop > begin and isAsciiSpace(text.byteAt(table.predecessor(stop))) 'trim'
+		stop = table.predecessor(stop)
 	end 'trim'
 	return stop
 end 'trimSpaceUntil'
@@ -291,7 +291,7 @@ function lineEndAt(text String, at Count) returns Count
 	let length = text.byteLength()
 	var stop = at
 	while stop < length and text.byteAt(stop) != byteNewline 'scan'
-		stop = after(stop)
+		stop = table.successor(stop)
 	end 'scan'
 	return stop
 end 'lineEndAt'
@@ -300,7 +300,7 @@ end 'lineEndAt'
 function indentEnd(text String, begin Count, until Count) returns Count
 	var at = begin
 	while at < until and (text.byteAt(at) == byteSpace or text.byteAt(at) == byteTab) 'indent'
-		at = after(at)
+		at = table.successor(at)
 	end 'indent'
 	return at
 end 'indentEnd'
@@ -308,7 +308,7 @@ end 'indentEnd'
 // opensFence is whether the text from at until until starts with a code fence.
 function opensFence(text String, at Count, until Count) returns bool
 	let stop = try at + codeFenceLength otherwise panic("a code fence ends past the text")
-	return stop <= until and text.byteAt(at) == byteBacktick and text.byteAt(after(at)) == byteBacktick and text.byteAt(after(after(at))) == byteBacktick
+	return stop <= until and text.byteAt(at) == byteBacktick and text.byteAt(table.successor(at)) == byteBacktick and text.byteAt(table.successor(table.successor(at))) == byteBacktick
 end 'opensFence'
 
 // isMaxonFence is whether the tag after the fence from begin until until marks Maxon: it is empty or maxon.
@@ -335,7 +335,7 @@ typealias CodeRanges = Array with CodeRange
 function indexOfByte(text String, c Byte, at Count, until Count) returns Count
 	var stop = at
 	while stop < until and text.byteAt(stop) != c 'scan'
-		stop = after(stop)
+		stop = table.successor(stop)
 	end 'scan'
 	return stop
 end 'indexOfByte'
@@ -346,11 +346,11 @@ function scanSpans(text String, begin Count, until Count, mutates ranges CodeRan
 	while at < until 'spans'
 		let open = indexOfByte(text, c: byteBacktick, at: at, until: until)
 		if open == until then return
-		let spanBegin = after(open)
+		let spanBegin = table.successor(open)
 		let close = indexOfByte(text, c: byteBacktick, at: spanBegin, until: until)
 		if close == until then return
 		if close > spanBegin then ranges.push(CodeRange.make(spanBegin, until: close, block: false))
-		at = after(close)
+		at = table.successor(close)
 	end 'spans'
 end 'scanSpans'
 
@@ -365,16 +365,16 @@ function scanMarkdown(text String, spans bool) returns CodeRanges
 		let first = indentEnd(text, begin: at, until: lineEnd)
 		if opensFence(text, at: first, until: lineEnd) 'fence'
 			var blockBegin = length
-			if after(lineEnd) < length then blockBegin = after(lineEnd)
+			if table.successor(lineEnd) < length then blockBegin = table.successor(lineEnd)
 			let closing = closingFence(text, begin: blockBegin)
-			if isMaxonFence(text, begin: after(after(after(first))), until: lineEnd) 'maxon'
+			if isMaxonFence(text, begin: table.successor(table.successor(table.successor(first))), until: lineEnd) 'maxon'
 				found.push(CodeRange.make(blockBegin, until: closing.begin, block: true))
 			end 'maxon'
 			at = closing.until
 			continue 'lines'
 		end 'fence'
 		if spans then scanSpans(text, begin: at, until: lineEnd, ranges: found)
-		at = after(lineEnd)
+		at = table.successor(lineEnd)
 	end 'lines'
 	return found
 end 'scanMarkdown'
@@ -388,7 +388,7 @@ function closingFence(text String, begin Count) returns Span
 	while at < length 'lines'
 		let lineEnd = lineEndAt(text, at: at)
 		var next = length
-		if lineEnd < length then next = after(lineEnd)
+		if lineEnd < length then next = table.successor(lineEnd)
 		if opensFence(text, at: indentEnd(text, begin: at, until: next), until: next) 'fence'
 			return Span.make(at, until: next)
 		end 'fence'
@@ -429,13 +429,13 @@ end 'formattedBlock'
 // block's does, and its lines with CRLF where the block's do.
 function withLineEndsOf(block String, formatted String) returns String
 	let length = block.byteLength()
-	let endsLine = length > 0 and block.byteAt(before(length)) == byteNewline
+	let endsLine = length > 0 and block.byteAt(table.predecessor(length)) == byteNewline
 	var crlf = false
 	for i in 1 upto length 'scan'
-		if block.byteAt(i) == byteNewline and block.byteAt(before(i)) == byteCR then crlf = true
+		if block.byteAt(i) == byteNewline and block.byteAt(table.predecessor(i)) == byteCR then crlf = true
 	end 'scan'
 	var stop = formatted.byteLength()
-	if not endsLine and stop > 0 and formatted.byteAt(before(stop)) == byteNewline then stop = before(stop)
+	if not endsLine and stop > 0 and formatted.byteAt(table.predecessor(stop)) == byteNewline then stop = table.predecessor(stop)
 	var out = ByteArray.create(0)
 	for i in 0 upto stop 'each'
 		let c = formatted.byteAt(i)

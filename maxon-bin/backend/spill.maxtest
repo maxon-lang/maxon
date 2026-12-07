@@ -159,7 +159,7 @@ function mirShapedLoop(symbol String, shape LoopShape) returns MirFunction
 	let registers = try shape.accs - shape.memory otherwise panic("more accumulators in memory than there are")
 	fn.spillSlots = shape.memory
 	let boundSlot = try shape.memory as SpillSlot otherwise panic("a slot past the frame")
-	if shape.bracket then fn.spillSlots = nextOf(shape.memory)
+	if shape.bracket then fn.spillSlots = table.successor(shape.memory)
 	let idle = mirIdleValues(fn, count: shape.idle)
 	var coldValue = noMReg
 	if shape.coldUse then coldValue = mirValue(fn, n: coldUseValue)
@@ -233,7 +233,7 @@ function mirShapedLoop(symbol String, shape LoopShape) returns MirFunction
 		mirJump(fn, target: rejoin, args: mirListFrom(mirArgs2(step, b: first), rest: current, start: 1))
 		_ = fn.startBlock()
 		var params = MRegList.create(0)
-		for j in 0 upto nextOf(registers) 'params'
+		for j in 0 upto table.successor(registers) 'params'
 			params.push(fn.addParam(RegClass.gpr))
 		end 'params'
 		mirJump(fn, target: header, args: params)
@@ -244,7 +244,7 @@ end 'mirShapedLoop'
 
 // nextAcc is the accumulator whose half accumulator j adds: the next one, the first after the last.
 function nextAcc(j Count, accs Count) returns Count
-	let next = nextOf(j)
+	let next = table.successor(j)
 	if next == accs then return 0
 	return next
 end 'nextAcc'
@@ -287,14 +287,6 @@ function accStartArgs(mutates fn MirFunction, first MRegList, count Count) retur
 	end 'start'
 	return args
 end 'accStartArgs'
-
-function addCounts2(a Count, b Count) returns Count
-	return try a + b otherwise panic("a count past memory")
-end 'addCounts2'
-
-function nextOf(n Count) returns Count
-	return try n + 1 otherwise panic("a count past memory")
-end 'nextOf'
 
 // accRead is the current value of accumulator j: its register, or a reload of its slot.
 function accRead(mutates fn MirFunction, current MRegList, j Count, registers Count) returns MReg
@@ -410,7 +402,7 @@ function testSpillRefusal(mutates p ast.Project)
 	// loop and six in it, and per accumulator in memory two reloads in the loop and one after it.
 	let fits = runSpilledLoop(p, label: "press6", shape: LoopShape.make(16, memory: 6, idle: 0), spills: 12, reloads: 18, hotSpills: 6, hotReloads: 12, restores: 0)
 	expectCount("press6", what: "stores spilling added", got: fits.stores, want: 0)
-	expectCount("press6", what: "reloads spilling added", got: addCounts2(fits.reloads, b: fits.remats), want: 0)
+	expectCount("press6", what: "reloads spilling added", got: addCounts(fits.reloads, b: fits.remats), want: 0)
 end 'testSpillRefusal'
 
 test 'a refusal counts no register for a value its loop holds in memory'
@@ -450,8 +442,8 @@ function mirNested(symbol String) returns MirFunction
 	let first = mirValue(fn, n: 1)
 	let args = accStartArgs(fn, first: mirArgs2(zero, b: first), count: nestedAccs)
 	let outerParams = mirEnter(fn, target: outer, args: args)
-	let j = mirAt(outerParams, at: 0)
-	let w = mirAt(outerParams, at: 1)
+	let j = table.itemAt(outerParams, at: 0)
+	let w = table.itemAt(outerParams, at: 1)
 	let outerAcc = mirListFrom(MRegList.create(0), rest: outerParams, start: 2)
 	mirCmpImm(fn, value: j, imm: outerIterations)
 	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
@@ -516,7 +508,7 @@ function mirTwoSlots(symbol String, afterLoopFirst bool) returns MirFunction
 	fn.emit(newSpill(start, slot: 0))
 	let zero = mirConst(fn, value: 0)
 	let enteredHeader = mirEnter(fn, target: header, args: mirArgs1(zero))
-	let i = mirAt(enteredHeader, at: 0)
+	let i = table.itemAt(enteredHeader, at: 0)
 	let param = mirGpr(fn)
 	fn.emit(newReload(param, slot: 0))
 	let next = mirAddImm(fn, left: param, imm: twoSlotsStep)
@@ -605,8 +597,8 @@ function testSpillEdgeConstants(mutates p ast.Project)
 	start.push(mirConst(fn, value: 0))
 	start.push(mirValue(fn, n: 0))
 	let enteredHeader = mirEnter(fn, target: header, args: start)
-	let i = mirAt(enteredHeader, at: 0)
-	let sum = mirAt(enteredHeader, at: 1)
+	let i = table.itemAt(enteredHeader, at: 0)
+	let sum = table.itemAt(enteredHeader, at: 1)
 	mirSplitOnImm(fn, value: i, imm: spillIterations, cond: MCond.greaterEqual, target: after, other: body)
 	var args = MRegList.create(0)
 	for j in 0 upto edgeConstants 'constants'

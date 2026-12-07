@@ -43,7 +43,7 @@ function rewriteCommand(rest StringArray, home ast.Home) returns ExitCode
 		var at = 0 as Count
 		for argument in rest 'roots'
 			if at >= 2 then roots.push(argument.clone())
-			at = increment(at)
+			at = table.successor(at)
 		end 'roots'
 		if rest.get(1) == commandline.ownersFlag then return rewriteOwners(roots, home: home)
 		return rewriteServices(roots, home: home)
@@ -53,7 +53,7 @@ function rewriteCommand(rest StringArray, home ast.Home) returns ExitCode
 		var at = 0 as Count
 		for argument in rest 'paths'
 			if at >= 2 then paths.push(argument.clone())
-			at = increment(at)
+			at = table.successor(at)
 		end 'paths'
 		return rewriteAttributes(paths)
 	end 'attributes'
@@ -67,7 +67,7 @@ function rewriteCommand(rest StringArray, home ast.Home) returns ExitCode
 			end 'check' else if at >= 2 'path'
 				paths.push(argument.clone())
 			end 'path'
-			at = increment(at)
+			at = table.successor(at)
 		end 'paths'
 		if paths.count() == 0 then return usageFailure()
 		return rewriteSingleLineIfs(paths, check: check)
@@ -139,7 +139,7 @@ function renameKeyword(rename Rename, paths ast.StringList) returns ExitCode
 				// A file the lexer refuses, such as a test of a lexer error, matters only if it may hold the keyword.
 				if text.contains(rename.old) 'holds'
 					print("skipped  {(try errs.get(0) otherwise panic("errs: index out of range")).format()}\n")
-					skipped = increment(skipped)
+					skipped = table.successor(skipped)
 				end 'holds'
 				continue 'files'
 			end 'unlexed'
@@ -149,7 +149,7 @@ function renameKeyword(rename Rename, paths ast.StringList) returns ExitCode
 			ast.unwritableOutput(file, reason: ast.writeRefusal(e))
 		end 'refused'
 		renamed = try renamed + edits.count() otherwise panic("rewrite: more edits than memory")
-		changedFiles = increment(changedFiles)
+		changedFiles = table.successor(changedFiles)
 	end 'files'
 	print("renamed {renamed} uses of '{rename.old}' in {changedFiles} files; {skipped} files or Markdown code spans that may hold it could not be lexed\n")
 	return 0
@@ -174,7 +174,7 @@ function singleLineIfEditsOfFile(file String, text String, mutates skipped Count
 		edits = syntax.singleLineIfEdits(syntax.sourceOf(text.clone(), path: file), errs: errs)
 	end 'parse' otherwise 'refused'
 		print("skipped  {(try errs.get(0) otherwise panic("errs: index out of range")).format()}\n")
-		skipped = increment(skipped)
+		skipped = table.successor(skipped)
 		return syntax.Edits.create(0)
 	end 'refused'
 	return edits
@@ -196,7 +196,7 @@ function rewriteAttributes(paths ast.StringList) returns ExitCode
 		let written = attributesOnOwnLines(text, count: count)
 		if count == 0 then continue 'files'
 		moved = try moved + count otherwise panic("rewrite: more edits than memory")
-		changedFiles = increment(changedFiles)
+		changedFiles = table.successor(changedFiles)
 		try File.writeText(filePath, content: written) otherwise (e) 'refused'
 			ast.unwritableOutput(file, reason: ast.writeRefusal(e))
 		end 'refused'
@@ -232,18 +232,18 @@ function attributesOnOwnLines(text String, sets count Count) returns String
 	while start < length 'lines'
 		var stop = start
 		while stop < length and text.byteAt(stop) != newlineByte 'scan'
-			stop = increment(stop)
+			stop = table.successor(stop)
 		end 'scan'
 		let line = text.sliceBytes(start, endPos: stop)
 		let split = attributeSplit(line)
 		if split > 0 'attribute'
 			out = "{out}{attributeOnItsLine(line, close: split)}"
-			count = increment(count)
+			count = table.successor(count)
 		end 'attribute' else 'other'
 			out = "{out}{line}"
 		end 'other'
 		if stop < length then out = "{out}\n"
-		start = increment(stop)
+		start = table.successor(stop)
 	end 'lines'
 	return out
 end 'attributesOnOwnLines'
@@ -253,28 +253,28 @@ end 'attributesOnOwnLines'
 function attributeSplit(line String) returns Count
 	var at = 0 as Count
 	while at < line.byteLength() and line.byteAt(at) == tabByte 'indent'
-		at = increment(at)
+		at = table.successor(at)
 	end 'indent'
 	if at >= line.byteLength() or line.byteAt(at) != atByte then return 0
-	at = increment(at)
+	at = table.successor(at)
 	let wordStart = at
 	while at < line.byteLength() and isWordByte(line.byteAt(at)) 'word'
-		at = increment(at)
+		at = table.successor(at)
 	end 'word'
 	if at == wordStart or at >= line.byteLength() or line.byteAt(at) != openParenByte then return 0
 	var depth = 0 as Count
 	while at < line.byteLength() 'operand'
 		let b = line.byteAt(at)
-		if b == openParenByte then depth = increment(depth)
+		if b == openParenByte then depth = table.successor(depth)
 		if b == closeParenByte 'close'
 			depth = try depth - 1 otherwise 0
 			if depth == 0 'closed'
-				let after = increment(at)
-				if after >= line.byteLength() or line.byteAt(after) != spaceByte or increment(after) >= line.byteLength() then return 0
+				let after = table.successor(at)
+				if after >= line.byteLength() or line.byteAt(after) != spaceByte or table.successor(after) >= line.byteLength() then return 0
 				return at
 			end 'closed'
 		end 'close'
-		at = increment(at)
+		at = table.successor(at)
 	end 'operand'
 	return 0
 end 'attributeSplit'
@@ -284,16 +284,16 @@ end 'attributeSplit'
 function attributeOnItsLine(line String, close Count) returns String
 	var indent = 0 as Count
 	while line.byteAt(indent) == tabByte 'indent'
-		indent = increment(indent)
+		indent = table.successor(indent)
 	end 'indent'
 	var open = indent
 	while line.byteAt(open) != openParenByte 'word'
-		open = increment(open)
+		open = table.successor(open)
 	end 'word'
 	let tabs = line.sliceBytes(0, endPos: indent)
 	let word = line.sliceBytes(indent, endPos: open)
-	let operand = line.sliceBytes(increment(open), endPos: close)
-	let rest = line.sliceBytes(increment(increment(close)), endPos: line.byteLength())
+	let operand = line.sliceBytes(table.successor(open), endPos: close)
+	let rest = line.sliceBytes(table.successor(table.successor(close)), endPos: line.byteLength())
 	return "{tabs}{word} {operand}\n{tabs}{rest}"
 end 'attributeOnItsLine'
 
@@ -303,7 +303,7 @@ let atByte = 64 as Byte
 function lineAtOffset(text String, offset Count) returns Count
 	var line = 1 as Count
 	for at in 0 upto offset 'bytes'
-		if text.byteAt(at) == newlineByte then line = increment(line)
+		if text.byteAt(at) == newlineByte then line = table.successor(line)
 	end 'bytes'
 	return line
 end 'lineAtOffset'
@@ -324,7 +324,7 @@ function rewriteSingleLineIfs(paths ast.StringList, check bool) returns ExitCode
 		let edits = singleLineIfEditsOfFile(file, text: text, skipped: skipped)
 		if edits.count() == 0 then continue 'files'
 		rewritten = try rewritten + edits.count() otherwise panic("rewrite: more edits than memory")
-		changedFiles = increment(changedFiles)
+		changedFiles = table.successor(changedFiles)
 		if check 'listed'
 			for edit in edits 'lines'
 				print("block if  {file}:{lineAtOffset(text, offset: edit.begin)}\n")
@@ -448,7 +448,7 @@ function noteSpawn(mutates found ServiceRewrite, p ast.Project, m ast.Module, in
 	let at = placeText(m, offset: m.tree.startOf(id))
 	let info = callInfoOf(p, module: index, id: ast.spawnExprCall(m.tree, id: id))
 	if info.kind != ast.CallKind.callStatic 'unresolved'
-		found.unresolved = increment(found.unresolved)
+		found.unresolved = table.successor(found.unresolved)
 		print("unresolved  {at}: the checker did not resolve this spawn to a static factory\n")
 		return
 	end 'unresolved'
@@ -487,12 +487,12 @@ function collectSpawns(mutates found ServiceRewrite, path String, home ast.Home)
 		return
 	end 'unloaded'
 	_ = frontEnd(p, makesProgram: false, errs: errs)
-	found.programs = increment(found.programs)
+	found.programs = table.successor(found.programs)
 	let ofLibrary = isLibraryProgram(p)
 	var index = 0 as Count
 	for m in p.modules 'modules'
 		let current = index
-		index = increment(index)
+		index = table.successor(index)
 		if m.tier.isLibrary and not ofLibrary then continue 'modules'
 		for n in 1 upto m.tree.records.count() 'nodes'
 			let id = try n as ast.NodeID otherwise panic("rewrite: more nodes than a node id holds")
@@ -552,14 +552,14 @@ function rewriteOwners(roots ast.StringList, home ast.Home) returns ExitCode
 	for program in programs 'programs'
 		if not mentionsSpawn(program) or programMentions(program, needle: expectsErrorText) then continue 'programs'
 		let tier = corpusTierOf(program)
-		checked = increment(checked)
+		checked = table.successor(checked)
 		let prog = ownersProgramAt(program, tier: tier, home: home)
 		let outcome = fixProgram(prog, libraries: noFixLibraries(), expected: Option.none, watches: ast.StringList.create(0), only: Option.none, choices: false)
 		print(outcome.said)
 		for i in 0 upto outcome.files.count() 'files'
 			if outcome.changedAt(i) 'changed'
 				writeFixed(outcome.files.get(i).path, text: outcome.files.get(i).text)
-				written = increment(written)
+				written = table.successor(written)
 				print("written  {outcome.files.get(i).path}\n")
 			end 'changed'
 		end 'files'
@@ -567,7 +567,7 @@ function rewriteOwners(roots ast.StringList, home ast.Home) returns ExitCode
 		let errs = checkFixing(left, libraries: noFixLibraries())
 		for e in errs 'left'
 			print("unended  {e.format()}\n")
-			unended = increment(unended)
+			unended = table.successor(unended)
 		end 'left'
 	end 'programs'
 	print("checked {checked} programs that spawn; wrote the ends of owners in {written} files; {unended} diagnostics are left, listed above\n")
@@ -638,7 +638,7 @@ function rootOf(roots ast.StringList, file String) returns Option with Count
 	var index = 0 as Count
 	for root in roots 'roots'
 		if project.isWithinPath(file, root: root) then return Option.some(index)
-		index = increment(index)
+		index = table.successor(index)
 	end 'roots'
 	return Option.none
 end 'rootOf'
@@ -720,12 +720,12 @@ function rewriteServices(roots ast.StringList, home ast.Home) returns ExitCode
 			let holder = rootOf(roots, file: file)
 			if holder.isSome() and holder.unwrap() == at 'inRoot'
 				types = try types + (try writtenTypes.get(next) otherwise panic("rewrite: a file without its count")) otherwise panic("rewrite: more types than memory")
-				inFiles = increment(inFiles)
+				inFiles = table.successor(inFiles)
 			end 'inRoot'
-			next = increment(next)
+			next = table.successor(next)
 		end 'written'
 		print("{root}: {types} types written as services in {inFiles} files\n")
-		at = increment(at)
+		at = table.successor(at)
 	end 'roots'
 	print("checked {found.programs} programs; {found.unresolved} spawns were not resolved by the checker and are listed above\n")
 	return 0

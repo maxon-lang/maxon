@@ -102,7 +102,7 @@ export type LibraryHeads
 				modules.push(m)
 				heads.push(LibraryHead.make(ast.libraryPathOf(candidate)))
 			end 'library'
-			m = after(m)
+			m = table.successor(m)
 		end 'modules'
 		return LibraryHeads.make(modules, heads: heads, core: core, testing: testing)
 	end 'of'
@@ -114,7 +114,7 @@ export type LibraryHeads
 		var ordinal = 0 as Count
 		for head in heads 'heads'
 			if paths.contains(head.path) then places.push(try modules.get(ordinal) otherwise panic("project: a head past the library's modules"))
-			ordinal = after(ordinal)
+			ordinal = table.successor(ordinal)
 		end 'heads'
 		return places
 	end 'modulesAt'
@@ -196,7 +196,7 @@ export type LibraryScan
 				afterValue(name) then reached.push(wordOf(name, exported: exported))
 			end 'reach'
 			addNew(words, from: reached, seen: seen)
-			place = after(place)
+			place = table.successor(place)
 		end 'members'
 		return words
 	end 'words'
@@ -235,7 +235,7 @@ export type LibraryScan
 			if isNamed 'kept'
 				modules.push(try heads.modules.get(ordinal) otherwise panic("project: a head past the library's modules"))
 			end 'kept'
-			ordinal = after(ordinal)
+			ordinal = table.successor(ordinal)
 		end 'named'
 		return modules
 	end 'namedModules'
@@ -272,22 +272,22 @@ export type LibraryScan
 		while at < n 'lines'
 			var tabs = 0 as Count
 			while at < n and text.byteAt(at) == tabByte 'tabs'
-				at = after(at)
-				tabs = after(tabs)
+				at = table.successor(at)
+				tabs = table.successor(tabs)
 			end 'tabs'
 			let from = at
 			var stop = at
 			while stop < n and text.byteAt(stop) != newlineByte 'line'
 				if text.byteAt(stop) == dotByte then self.noteQualifier(text, dot: stop, heads: heads)
-				stop = after(stop)
+				stop = table.successor(stop)
 			end 'line'
-			at = after(stop)
+			at = table.successor(stop)
 			if stop == from or text.byteAt(from) == slashByte then continue 'lines'
 			if text.byteAt(from) == hashByte 'directive'
 				if startsWithWord(text, at: from, stop: stop, word: "#if") 'open'
-					branches = after(branches)
+					branches = table.successor(branches)
 				end 'open' else if startsWithWord(text, at: from, stop: stop, word: "#endif") and branches > 0 'close'
-					branches = before(branches)
+					branches = table.predecessor(branches)
 				end 'close'
 				continue 'lines'
 			end 'directive'
@@ -359,17 +359,17 @@ export type LibraryScan
 	// or by the whole path (`crypto.chacha.Key`). A name that is only the module's group names no module, so the group's
 	// modules are not reached by every `text.` that is a local.
 	function noteQualifier(mutates self, text String, dot Count, heads LibraryHeads)
-		let next = after(dot)
+		let next = table.successor(dot)
 		if next >= text.byteLength() or not ast.isIdentByte(text.byteAt(next)) then return
 		var start = dot
-		while start > 0 and ast.isIdentByte(text.byteAt(before(start))) 'name'
-			start = before(start)
+		while start > 0 and ast.isIdentByte(text.byteAt(table.predecessor(start))) 'name'
+			start = table.predecessor(start)
 		end 'name'
-		if start == dot or (start > 0 and text.byteAt(before(start)) == dotByte) then return
+		if start == dot or (start > 0 and text.byteAt(table.predecessor(start)) == dotByte) then return
 		let first = text.sliceBytes(start, endPos: dot)
 		var nameEnd = next
 		while nameEnd < text.byteLength() and ast.isIdentByte(text.byteAt(nameEnd)) 'member'
-			nameEnd = after(nameEnd)
+			nameEnd = table.successor(nameEnd)
 		end 'member'
 		var ordinal = 0 as Count
 		var namesModule = false
@@ -378,7 +378,7 @@ export type LibraryScan
 				self.markNamed(ordinal)
 				namesModule = true
 			end 'named'
-			ordinal = after(ordinal)
+			ordinal = table.successor(ordinal)
 		end 'heads'
 		if namesModule or first == "self" then return
 		let pair = staticWord(first.clone(), member: text.sliceBytes(next, endPos: nameEnd).clone())
@@ -403,7 +403,7 @@ function writesPath(text String, at Count, path String) returns bool
 	let n = text.byteLength()
 	let last = try at + path.byteLength() otherwise return false
 	if last >= n or text.sliceBytes(at, endPos: last) != path or text.byteAt(last) != dotByte then return false
-	let next = after(last)
+	let next = table.successor(last)
 	return next < n and ast.isIdentByte(text.byteAt(next))
 end 'writesPath'
 
@@ -474,8 +474,8 @@ function extendedName(text String, from Count, stop Count) returns String
 	var start = from
 	var at = from
 	while at < stop and (ast.isIdentByte(text.byteAt(at)) or text.byteAt(at) == dotByte) 'name'
-		if text.byteAt(at) == dotByte then start = after(at)
-		at = after(at)
+		if text.byteAt(at) == dotByte then start = table.successor(at)
+		at = table.successor(at)
 	end 'name'
 	return text.sliceBytes(start, endPos: at).clone()
 end 'extendedName'
@@ -484,7 +484,7 @@ end 'extendedName'
 function wordEnd(text String, at Count, stop Count) returns Count
 	var last = at
 	while last < stop and ast.isIdentByte(text.byteAt(last)) 'word'
-		last = after(last)
+		last = table.successor(last)
 	end 'word'
 	return last
 end 'wordEnd'
@@ -493,7 +493,7 @@ end 'wordEnd'
 function wordAfter(text String, endAt Count, stop Count) returns Count
 	var at = endAt
 	while at < stop and text.byteAt(at) == spaceByte 'spaces'
-		at = after(at)
+		at = table.successor(at)
 	end 'spaces'
 	return at
 end 'wordAfter'
@@ -510,13 +510,3 @@ function startsWithWord(text String, at Count, stop Count, word String) returns 
 	if last > stop or text.sliceBytes(at, endPos: last) != word then return false
 	return last == stop or text.byteAt(last) == spaceByte
 end 'startsWithWord'
-
-// after is the place after at: a text is at most 4 GB, and a library has few modules, so it never overflows.
-function after(at Count) returns Count
-	return try at + 1 otherwise panic("project: a place past memory")
-end 'after'
-
-// before is the place before at, where there is one.
-function before(at Count) returns Count
-	return try at - 1 otherwise panic("project: a place before the start")
-end 'before'

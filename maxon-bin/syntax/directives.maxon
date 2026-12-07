@@ -118,14 +118,14 @@ type DirectiveWalker
 	// lays the code out.
 	function live() returns bool
 		if formatting or frames.count() == 0 then return true
-		return (try frames.get(before(frames.count())) otherwise panic("frames: index out of range")).live
+		return (try frames.get(table.predecessor(frames.count())) otherwise panic("frames: index out of range")).live
 	end 'live'
 
 	// keep passes the token on, unless it ends the indentation that the tokens before it began and nothing was left in: a
 	// body whose every line was in a branch that is left out has no body.
 	function keep(mutates self, at Count)
 		let kind = self.kindAt(at)
-		if kind == TokenKind.dedent and out.count() > 0 and (try out.get(before(out.count())) otherwise panic("out: index out of range")).kind == TokenKind.indent 'empty'
+		if kind == TokenKind.dedent and out.count() > 0 and (try out.get(table.predecessor(out.count())) otherwise panic("out: index out of range")).kind == TokenKind.indent 'empty'
 			_ = out.pop()
 			return
 		end 'empty'
@@ -135,7 +135,7 @@ type DirectiveWalker
 	// atLineStart is whether the directive at a starts its line.
 	function atLineStart(a Count) returns bool
 		if a == 0 then return true
-		return startsLine(self.kindAt(before(a)))
+		return startsLine(self.kindAt(table.predecessor(a)))
 	end 'atLineStart'
 
 	// endLine leaves the directive line that starts at the token first and ends at the newline at pos, and records its
@@ -147,10 +147,10 @@ type DirectiveWalker
 			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("the end of the line", got: self.describeAt(newline)), at: newline)
 		end 'text'
 		if formatting then lines.push(self.lineText(first, until: newline))
-		pos = after(newline)
+		pos = table.successor(newline)
 		if not opens then return
 		if self.kindAt(pos) == TokenKind.indent 'branch'
-			pos = after(pos)
+			pos = table.successor(pos)
 			return
 		end 'branch'
 		let here = pos
@@ -187,7 +187,7 @@ type DirectiveWalker
 			prev = kind
 		end 'each'
 		var f = Formatter.new()
-		f.trailingComment(src.text, begin: (try raw.get(before(until)) otherwise panic("raw: index out of range")).endOffset(), until: (try raw.get(until) otherwise panic("raw: index out of range")).start as Count)
+		f.trailingComment(src.text, begin: (try raw.get(table.predecessor(until)) otherwise panic("raw: index out of range")).endOffset(), until: (try raw.get(until) otherwise panic("raw: index out of range")).start as Count)
 		text.append(f.out)
 		return String.from(text)
 	end 'lineText'
@@ -201,8 +201,8 @@ type DirectiveWalker
 				try self.alternate()
 			end 'alternate' else if kind == TokenKind.hashEndif 'close'
 				try self.close()
-			end 'close' else if kind == TokenKind.dedent and after(pos) < raw.count() and (self.kindAt(after(pos)) == TokenKind.hashElse or self.kindAt(after(pos)) == TokenKind.hashEndif) 'branchEnd'
-				pos = after(pos)
+			end 'close' else if kind == TokenKind.dedent and table.successor(pos) < raw.count() and (self.kindAt(table.successor(pos)) == TokenKind.hashElse or self.kindAt(table.successor(pos)) == TokenKind.hashEndif) 'branchEnd'
+				pos = table.successor(pos)
 			end 'branchEnd' else 'token'
 				if self.live() 'kept'
 					let here = pos
@@ -210,12 +210,12 @@ type DirectiveWalker
 				end 'kept'
 				if kind == TokenKind.fileEnd 'file'
 					if frames.count() > 0 'unterminated'
-						let openAt = (try frames.get(before(frames.count())) otherwise panic("frames: index out of range")).at
+						let openAt = (try frames.get(table.predecessor(frames.count())) otherwise panic("frames: index out of range")).at
 						throw self.refuse(diag.errDirectiveUnbalanced, message: diag.directiveUnterminated(), at: openAt)
 					end 'unterminated'
-					file = after(file)
+					file = table.successor(file)
 				end 'file'
-				pos = after(pos)
+				pos = table.successor(pos)
 			end 'token'
 		end 'tokens'
 	end 'walk'
@@ -226,7 +226,7 @@ type DirectiveWalker
 			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("a directive at the start of a line", got: "#if"), at: at)
 		end 'inLine'
 		let parentLive = self.live()
-		pos = after(pos)
+		pos = table.successor(pos)
 		var holds = false
 		if parentLive and not formatting 'evaluate'
 			holds = try self.condition()
@@ -236,7 +236,7 @@ type DirectiveWalker
 			end 'trailing'
 		end 'evaluate' else 'skip'
 			while self.kindAt(pos) != TokenKind.newline and self.kindAt(pos) != TokenKind.fileEnd and self.kindAt(pos) != TokenKind.eof 'line'
-				pos = after(pos)
+				pos = table.successor(pos)
 			end 'line'
 		end 'skip'
 		frames.push(DirectiveFrame.make(holds, taken: holds, parentLive: parentLive, at: at))
@@ -251,11 +251,11 @@ type DirectiveWalker
 		if not self.atLineStart(at) 'inLine'
 			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("a directive at the start of a line", got: hashElseText), at: at)
 		end 'inLine'
-		let top = before(frames.count())
+		let top = table.predecessor(frames.count())
 		let branchLive = (try frames.get(top) otherwise panic("frames: index out of range")).parentLive and not (try frames.get(top) otherwise panic("frames: index out of range")).taken
 		(try frames.get(top) otherwise panic("frames: index out of range")).live = branchLive
 		(try frames.get(top) otherwise panic("frames: index out of range")).taken = (try frames.get(top) otherwise panic("frames: index out of range")).taken or branchLive
-		pos = after(pos)
+		pos = table.successor(pos)
 		try self.endLine(at, opens: true)
 	end 'alternate'
 
@@ -268,7 +268,7 @@ type DirectiveWalker
 			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("a directive at the start of a line", got: hashEndifText), at: at)
 		end 'inLine'
 		_ = frames.pop()
-		pos = after(pos)
+		pos = table.successor(pos)
 		try self.endLine(at, opens: false)
 	end 'close'
 
@@ -277,7 +277,7 @@ type DirectiveWalker
 	function condition(mutates self) returns bool throws SyntaxError
 		var result = try self.conjunction()
 		while self.kindAt(pos) == TokenKind.kw_or 'or'
-			pos = after(pos)
+			pos = table.successor(pos)
 			let right = try self.conjunction()
 			result = result or right
 		end 'or'
@@ -287,7 +287,7 @@ type DirectiveWalker
 	function conjunction(mutates self) returns bool throws SyntaxError
 		var result = try self.negation()
 		while self.kindAt(pos) == TokenKind.kw_and 'and'
-			pos = after(pos)
+			pos = table.successor(pos)
 			let right = try self.negation()
 			result = result and right
 		end 'and'
@@ -296,7 +296,7 @@ type DirectiveWalker
 
 	function negation(mutates self) returns bool throws SyntaxError
 		if self.kindAt(pos) == TokenKind.kw_not 'not'
-			pos = after(pos)
+			pos = table.successor(pos)
 			let inner = try self.negation()
 			return not inner
 		end 'not'
@@ -310,25 +310,25 @@ type DirectiveWalker
 
 	function predicate(mutates self) returns bool throws SyntaxError
 		if self.kindAt(pos) == TokenKind.lParen 'group'
-			pos = after(pos)
+			pos = table.successor(pos)
 			let inner = try self.condition()
 			if self.kindAt(pos) != TokenKind.rParen then throw self.malformed()
-			pos = after(pos)
+			pos = table.successor(pos)
 			return inner
 		end 'group'
 		if self.kindAt(pos) != TokenKind.name then throw self.malformed()
 		let nameAt = pos
-		pos = after(pos)
+		pos = table.successor(pos)
 		if self.kindAt(pos) != TokenKind.lParen then throw self.malformed()
-		pos = after(pos)
+		pos = table.successor(pos)
 		let argKind = self.kindAt(pos)
 		if argKind != TokenKind.name and argKind != TokenKind.kw_true and argKind != TokenKind.kw_false 'badArgument'
 			throw self.malformed()
 		end 'badArgument'
 		let argument = self.textOf(pos)
-		pos = after(pos)
+		pos = table.successor(pos)
 		if self.kindAt(pos) != TokenKind.rParen then throw self.malformed()
-		pos = after(pos)
+		pos = table.successor(pos)
 		let name = self.textOf(nameAt)
 		if name == predicateOs 'os'
 			return equalsIgnoringCase(argument, b: target.os())

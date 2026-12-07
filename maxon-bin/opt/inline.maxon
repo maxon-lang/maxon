@@ -173,15 +173,15 @@ export type Leaves
 
 	// add makes the function f, at place in its module's list, one of the leaves, and no body.
 	function add(mutates self, f ast.FuncID, place Count)
-		putPlace(places, f: f, value: plusOne(place))
+		putPlace(places, f: f, value: table.successor(place))
 		putPlace(bodies, f: f, value: noPlace)
 	end 'add'
 
 	// addBody makes the function f, at place in its module's list, one of the bodies, which another module may copy where
 	// shared says so.
 	function addBody(mutates self, f ast.FuncID, place Count, shared bool)
-		putPlace(bodies, f: f, value: plusOne(place))
-		putPlace(unshared, f: f, value: noPlace if shared else plusOne(noPlace))
+		putPlace(bodies, f: f, value: table.successor(place))
+		putPlace(unshared, f: f, value: noPlace if shared else table.successor(noPlace))
 	end 'addBody'
 
 	// dropBody makes the function f no body.
@@ -303,7 +303,7 @@ export type NamedModules
 		let module = ast.slotModuleIndex(slot)
 		if not compiled.compiles(module) then return false
 		at = compiled.slotOf(module)
-		return at < reads.count() and boolAt(reads, i: at)
+		return at < reads.count() and table.itemAt(reads, at: at)
 	end 'readsAt'
 
 	// leavesAt are the leaves of the module at a slot of the compile.
@@ -360,10 +360,10 @@ function calleesFirst(fns ir.IrFunctionList, slot Count) returns Array with Coun
 					let callee = ir.callCallee(try fns.get(i) otherwise panic("fns: index out of range"), x: (try fns.get(i) otherwise panic("fns: index out of range")).instrAt(k))
 					if index.holds(callee) 'own'
 						let j = index.placeOf(callee)
-						if (try state.get(j) otherwise panic("state: index out of range")) == unseenFunction then next = plusOne(j)
+						if (try state.get(j) otherwise panic("state: index out of range")) == unseenFunction then next = table.successor(j)
 					end 'own'
 				end 'call'
-				k = plusOne(k)
+				k = table.successor(k)
 			end 'calls'
 			try cursor.set(top, value: k) otherwise panic("cursor: index out of range")
 			if next == noPlace 'done'
@@ -427,7 +427,7 @@ end 'measure'
 // instrOps is what an instruction other than a parameter's read adds to the size of its block, cold where inCold says so: 1,
 // and callOps more for a call of code of the program on the hot path.
 function instrOps(x ir.Instr, inCold bool) returns Count
-	if not inCold and callsOut(x) then return plusOne(callOps)
+	if not inCold and callsOut(x) then return table.successor(callOps)
 	return 1
 end 'instrOps'
 
@@ -526,7 +526,7 @@ export type Inliner
 	function splice(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, span ir.Word)
 		var names = splicer.open(f, call: call, callee: callee, span: span)
 		if callee.blocks.count() == 1 and callee.blocks.get(0).term.kind == ir.TermKind.termRet 'straight'
-			let value = regIndex(ir.retValue(callee.blocks.get(0).term))
+			let value = ir.regIndex(ir.retValue(callee.blocks.get(0).term))
 			if (try names.get(value) otherwise panic("names: index out of range")) == ir.noReg 'made'
 				let dst = splicer.dst
 				if dst != ir.noReg then try names.set(value, value: dst) otherwise panic("names: index out of range")
@@ -801,7 +801,7 @@ function takeCopy(mutates o Optimizer, k Count, cost Count, limit Count, calls b
 	let total = sum(copied, b: cost)
 	if total > limit then return false
 	copied = total
-	setFlag(o.plan.copies, i: k, v: true)
+	table.setItemAt(o.plan.copies, at: k, value: true)
 	o.plan.copiesCalls = o.plan.copiesCalls or calls
 	return true
 end 'takeCopy'
@@ -847,7 +847,7 @@ function returnsCallResult(f ir.IrFunction, b Count, call Count) returns bool
 	let x = f.instrAt(call)
 	if block.term.kind != ir.TermKind.termRet or x.op != ir.Opcode.opCall then return false
 	if ir.callHasErrReg(x) then return false
-	for k in plusOne(call) upto block.endAt 'rest'
+	for k in table.successor(call) upto block.endAt 'rest'
 		if opAt(f, k: k) != ir.Opcode.opConst then return false
 	end 'rest'
 	return x.dst == ir.noReg or ir.retValue(block.term) == x.dst
@@ -899,12 +899,15 @@ end 'chooseForwarded'
 // passesFrameAddress is whether call passes an address in f's frame: the area that a callee which returns a tuple in place
 // is lent, whose fallback for a caller that lends none (a box of its own) the call never takes.
 function passesFrameAddress(plan InlinePlan, f ir.IrFunction, call ir.Instr) returns bool
-	let argsStart = ir.callArgsStart(call)
 	for i in 0 upto ir.callArgsCount(call) 'args'
-		if boolAt(plan.areaAt, i: regIndex(regAt(f.args, i: try argsStart + i otherwise panic("opt: an argument past memory")))) then return true
+		if table.itemAt(plan.areaAt, at: ir.regIndex(callArg(f, call: call, at: i))) then return true
 	end 'args'
 	return false
 end 'passesFrameAddress'
+
+function callArg(f ir.IrFunction, call ir.Instr, at Count) returns ir.Reg
+	return f.argAt(try ir.callArgsStart(call) + at otherwise panic("opt: an argument past memory"))
+end 'callArg'
 
 // unboxesResult is whether the call k of f is of a callee that returns only boxes it allocates, of which f only reads the
 // fields and drops the box: once the callee is copied, the box is made slots (boxes.maxon), and the call's allocation goes.
@@ -920,7 +923,7 @@ function unboxesResult(mutates plan InlinePlan, f ir.IrFunction, k Count, callee
 	end 'rets'
 	if not returned then return false
 	if not plan.readsFound then findResultReads(plan, f: f)
-	let state = plan.readStateAt(regIndex(result))
+	let state = plan.readStateAt(ir.regIndex(result))
 	if state == readByCopy then plan.unboxesNext = true
 	if state != readAsBox then return false
 	return true
@@ -946,7 +949,7 @@ function findResultReads(mutates plan InlinePlan, f ir.IrFunction)
 	ir.resetCounts(plan.addrObj, n: f.regs.count())
 	for j in 0 upto f.instrs.count() 'addresses'
 		if f.instrs.get(j).op == ir.Opcode.opFieldAddr 'field'
-			try plan.addrObj.set(regIndex(f.instrs.get(j).dst), value: plusOne(regIndex(ir.fieldAddrObj(f.instrs.get(j))))) otherwise panic("InlinePlan.addrObj: an index past the end")
+			try plan.addrObj.set(ir.regIndex(f.instrs.get(j).dst), value: table.successor(ir.regIndex(ir.fieldAddrObj(f.instrs.get(j))))) otherwise panic("InlinePlan.addrObj: an index past the end")
 		end 'field'
 	end 'addresses'
 	for j in 0 upto f.instrs.count() 'instrs'
@@ -954,19 +957,19 @@ function findResultReads(mutates plan InlinePlan, f ir.IrFunction)
 		if x.op == ir.Opcode.opLoadField or x.op == ir.Opcode.opDrop or x.op == ir.Opcode.opFieldAddr 'box'
 			continue 'instrs'
 		end 'box'
-		if x.op == ir.Opcode.opMoveAt and plan.addrObjAt(regIndex(ir.moveAtAddr(x))) != noAddr then continue 'instrs'
+		if x.op == ir.Opcode.opMoveAt and plan.addrObjAt(ir.regIndex(ir.moveAtAddr(x))) != noAddr then continue 'instrs'
 		plan.scratch.clear()
 		ir.instrReads(f, x: x, out: plan.scratch)
 		let how = readByCopy if plan.copyAt(j) else readOtherwise
 		for i in 0 upto plan.scratch.count() 'reads'
-			readAs(plan, r: regIndex(plan.scratchAt(i)), how: how)
+			readAs(plan, r: ir.regIndex(plan.scratchAt(i)), how: how)
 		end 'reads'
 	end 'instrs'
 	for b in 0 upto f.blocks.count() 'terms'
 		plan.scratch.clear()
 		ir.termReads(f, t: f.blocks.get(b).term, out: plan.scratch)
 		for i in 0 upto plan.scratch.count() 'reads'
-			readAs(plan, r: regIndex(plan.scratchAt(i)), how: readOtherwise)
+			readAs(plan, r: ir.regIndex(plan.scratchAt(i)), how: readOtherwise)
 		end 'reads'
 	end 'terms'
 end 'findResultReads'
@@ -991,19 +994,18 @@ end 'allocates'
 // removes them from the copy.
 function prunedCost(mutates plan InlinePlan, f ir.IrFunction, call ir.Instr, callee ir.IrFunction) returns Count
 	resetPruned(plan, callee: callee)
-	let argsStart = ir.callArgsStart(call)
 	for k in 0 upto callee.instrs.count() 'constants'
 		if callee.instrs.get(k).op == ir.Opcode.opLoadParam 'param'
-			let arg = regIndex(regAt(f.args, i: try argsStart + ir.loadParamParam(callee.instrs.get(k)) otherwise panic("opt: an argument past memory")))
+			let arg = ir.regIndex(callArg(f, call: call, at: ir.loadParamParam(callee.instrs.get(k))))
 			let at = plan.constAtAt(arg)
-			if boolAt(plan.areaAt, i: arg) then setFlag(plan.inFrame, i: regIndex(callee.instrs.get(k).dst), v: true)
+			if table.itemAt(plan.areaAt, at: arg) then table.setItemAt(plan.inFrame, at: ir.regIndex(callee.instrs.get(k).dst), value: true)
 			if at != noPlace 'constant'
-				try plan.known.set(regIndex(callee.instrs.get(k).dst), value: true) otherwise panic("InlinePlan.known: an index past the end")
-				try plan.values.set(regIndex(callee.instrs.get(k).dst), value: ir.constValue(f.instrAt(linkIndex(at)))) otherwise panic("InlinePlan.values: an index past the end")
+				try plan.known.set(ir.regIndex(callee.instrs.get(k).dst), value: true) otherwise panic("InlinePlan.known: an index past the end")
+				try plan.values.set(ir.regIndex(callee.instrs.get(k).dst), value: ir.constValue(f.instrAt(linkIndex(at)))) otherwise panic("InlinePlan.values: an index past the end")
 			end 'constant'
 		end 'param' else if callee.instrs.get(k).op == ir.Opcode.opConst 'const'
-			try plan.known.set(regIndex(callee.instrs.get(k).dst), value: true) otherwise panic("InlinePlan.known: an index past the end")
-			try plan.values.set(regIndex(callee.instrs.get(k).dst), value: ir.constValue(callee.instrs.get(k))) otherwise panic("InlinePlan.values: an index past the end")
+			try plan.known.set(ir.regIndex(callee.instrs.get(k).dst), value: true) otherwise panic("InlinePlan.known: an index past the end")
+			try plan.values.set(ir.regIndex(callee.instrs.get(k).dst), value: ir.constValue(callee.instrs.get(k))) otherwise panic("InlinePlan.values: an index past the end")
 		end 'const'
 	end 'constants'
 	return prunedWalk(plan, callee: callee)
@@ -1027,24 +1029,23 @@ function dispatchesForCall(mutates plan InlinePlan, caller ir.IrFunction, k Coun
 	plan.argKnown.clear()
 	plan.argValue.clear()
 	let call = caller.instrAt(k)
-	let argsStart = ir.callArgsStart(call)
 	for i in 0 upto ir.callArgsCount(call) 'args'
-		let arg = regIndex(regAt(caller.args, i: try argsStart + i otherwise panic("opt: an argument past memory")))
-		plan.argKnown.push(boolAt(plan.known, i: arg))
-		plan.argValue.push(wordAt(plan.values, i: arg))
+		let arg = ir.regIndex(callArg(caller, call: call, at: i))
+		plan.argKnown.push(table.itemAt(plan.known, at: arg))
+		plan.argValue.push(table.itemAt(plan.values, at: arg))
 	end 'args'
 	resetPruned(plan, callee: callee)
 	for j in 0 upto callee.instrs.count() 'constants'
 		let x = callee.instrAt(j)
 		if x.op == ir.Opcode.opLoadParam 'param'
 			let p = ir.loadParamParam(x)
-			if p < plan.argKnown.count() and boolAt(plan.argKnown, i: p) 'constant'
-				setFlag(plan.known, i: regIndex(x.dst), v: true)
-				setWord(plan.values, i: regIndex(x.dst), v: wordAt(plan.argValue, i: p))
+			if p < plan.argKnown.count() and table.itemAt(plan.argKnown, at: p) 'constant'
+				table.setItemAt(plan.known, at: ir.regIndex(x.dst), value: true)
+				table.setItemAt(plan.values, at: ir.regIndex(x.dst), value: table.itemAt(plan.argValue, at: p))
 			end 'constant'
 		end 'param' else if x.op == ir.Opcode.opConst 'const'
-			setFlag(plan.known, i: regIndex(x.dst), v: true)
-			setWord(plan.values, i: regIndex(x.dst), v: ir.constValue(x))
+			table.setItemAt(plan.known, at: ir.regIndex(x.dst), value: true)
+			table.setItemAt(plan.values, at: ir.regIndex(x.dst), value: ir.constValue(x))
 		end 'const'
 	end 'constants'
 	let cost = prunedWalk(plan, callee: callee)
@@ -1063,12 +1064,12 @@ function prunedWalk(mutates plan InlinePlan, callee ir.IrFunction) returns Count
 		var ops = 1 as Count
 		for k in callee.blockAt(b).first upto callee.blockAt(b).endAt 'instrs'
 			if callee.instrAt(k).op == ir.Opcode.opLoadParam then continue 'instrs'
-			if callee.instrAt(k).op == ir.Opcode.opCmp and plan.knownAt(regIndex(ir.cmpLeft(callee.instrAt(k)))) and plan.knownAt(regIndex(ir.cmpRight(callee.instrAt(k)))) 'decided'
-				try plan.known.set(regIndex(callee.instrAt(k).dst), value: true) otherwise panic("InlinePlan.known: an index past the end")
-				try plan.values.set(regIndex(callee.instrAt(k).dst), value: truth(ir.evalCmp(ir.cmpOp(callee.instrAt(k)), a: plan.valueAt(regIndex(ir.cmpLeft(callee.instrAt(k)))), b: plan.valueAt(regIndex(ir.cmpRight(callee.instrAt(k)))), unsigned: ir.cmpUnsigned(callee.instrAt(k))))) otherwise panic("InlinePlan.values: an index past the end")
+			if callee.instrAt(k).op == ir.Opcode.opCmp and plan.knownAt(ir.regIndex(ir.cmpLeft(callee.instrAt(k)))) and plan.knownAt(ir.regIndex(ir.cmpRight(callee.instrAt(k)))) 'decided'
+				try plan.known.set(ir.regIndex(callee.instrAt(k).dst), value: true) otherwise panic("InlinePlan.known: an index past the end")
+				try plan.values.set(ir.regIndex(callee.instrAt(k).dst), value: truth(ir.evalCmp(ir.cmpOp(callee.instrAt(k)), a: plan.valueAt(ir.regIndex(ir.cmpLeft(callee.instrAt(k)))), b: plan.valueAt(ir.regIndex(ir.cmpRight(callee.instrAt(k)))), unsigned: ir.cmpUnsigned(callee.instrAt(k))))) otherwise panic("InlinePlan.values: an index past the end")
 			end 'decided' else if callee.instrAt(k).op == ir.Opcode.opCmp and frameTest(plan, x: callee.instrAt(k)).isSome() 'frame'
-				try plan.known.set(regIndex(callee.instrAt(k).dst), value: true) otherwise panic("InlinePlan.known: an index past the end")
-				try plan.values.set(regIndex(callee.instrAt(k).dst), value: frameTest(plan, x: callee.instrAt(k)).unwrap()) otherwise panic("InlinePlan.values: an index past the end")
+				try plan.known.set(ir.regIndex(callee.instrAt(k).dst), value: true) otherwise panic("InlinePlan.known: an index past the end")
+				try plan.values.set(ir.regIndex(callee.instrAt(k).dst), value: frameTest(plan, x: callee.instrAt(k)).unwrap()) otherwise panic("InlinePlan.values: an index past the end")
 			end 'frame'
 			if not inCold and callsOut(callee.instrAt(k)) then plan.prunedCalls = true
 			ops = sum(ops, b: instrOps(callee.instrAt(k), inCold: inCold))
@@ -1086,11 +1087,11 @@ end 'prunedWalk'
 function frameTest(plan InlinePlan, x ir.Instr) returns Option with ir.Word
 	let op = ir.cmpOp(x)
 	if op != ir.CmpOp.cmpEq and op != ir.CmpOp.cmpNe then return Option.none
-	let left = regIndex(ir.cmpLeft(x))
-	let right = regIndex(ir.cmpRight(x))
-	let leftZero = boolAt(plan.known, i: left) and wordAt(plan.values, i: left) == 0
-	let rightZero = boolAt(plan.known, i: right) and wordAt(plan.values, i: right) == 0
-	if not ((boolAt(plan.inFrame, i: left) and rightZero) or (boolAt(plan.inFrame, i: right) and leftZero)) then return Option.none
+	let left = ir.regIndex(ir.cmpLeft(x))
+	let right = ir.regIndex(ir.cmpRight(x))
+	let leftZero = table.itemAt(plan.known, at: left) and table.itemAt(plan.values, at: left) == 0
+	let rightZero = table.itemAt(plan.known, at: right) and table.itemAt(plan.values, at: right) == 0
+	if not ((table.itemAt(plan.inFrame, at: left) and rightZero) or (table.itemAt(plan.inFrame, at: right) and leftZero)) then return Option.none
 	return Option.some(truth(op == ir.CmpOp.cmpNe))
 end 'frameTest'
 
@@ -1109,16 +1110,16 @@ end 'reachTargets'
 
 // reachBranch reaches the side of the branch t that its condition takes where plan knows it, and both sides otherwise.
 function reachBranch(mutates plan InlinePlan, t ir.Term)
-	let c = regIndex(ir.branchCond(t))
-	if boolAt(plan.known, i: c) then plan.decided = sum(plan.decided, b: 1)
+	let c = ir.regIndex(ir.branchCond(t))
+	if table.itemAt(plan.known, at: c) then plan.decided = sum(plan.decided, b: 1)
 	if not plan.knownAt(c) or plan.valueAt(c) != 0 then reachBlock(plan, b: ir.blockIndex(ir.branchIfTrue(t)))
 	if not plan.knownAt(c) or plan.valueAt(c) == 0 then reachBlock(plan, b: ir.blockIndex(ir.branchIfFalse(t)))
 end 'reachBranch'
 
 // reachSwitch reaches the case of the switch t that its value takes where plan knows it, and every case otherwise.
 function reachSwitch(mutates plan InlinePlan, callee ir.IrFunction, t ir.Term)
-	let v = regIndex(ir.switchValue(t))
-	if boolAt(plan.known, i: v) then plan.decided = sum(plan.decided, b: 1)
+	let v = ir.regIndex(ir.switchValue(t))
+	if table.itemAt(plan.known, at: v) then plan.decided = sum(plan.decided, b: 1)
 	let start = ir.switchCasesStart(t)
 	var matched = false
 	for i in 0 upto ir.switchCasesCount(t) 'cases'
@@ -1190,8 +1191,8 @@ function findPlanFacts(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns 
 	ir.resetCounts(o.plan.constAt, n: f.regs.count())
 	ir.resetFlags(o.plan.areaAt, n: f.regs.count())
 	for k in 0 upto f.instrs.count() 'instrs'
-		if f.instrs.get(k).op == ir.Opcode.opConst then try o.plan.constAt.set(regIndex(f.instrs.get(k).dst), value: plusOne(k)) otherwise panic("InlinePlan.constAt: an index past the end")
-		if f.instrs.get(k).op == ir.Opcode.opFrameArea then setFlag(o.plan.areaAt, i: regIndex(f.instrs.get(k).dst), v: true)
+		if f.instrs.get(k).op == ir.Opcode.opConst then try o.plan.constAt.set(ir.regIndex(f.instrs.get(k).dst), value: table.successor(k)) otherwise panic("InlinePlan.constAt: an index past the end")
+		if f.instrs.get(k).op == ir.Opcode.opFrameArea then table.setItemAt(o.plan.areaAt, at: ir.regIndex(f.instrs.get(k).dst), value: true)
 	end 'instrs'
 end 'findPlanFacts'
 
@@ -1240,9 +1241,8 @@ end 'treeCost'
 
 // passesAnyConstant is whether call passes a constant to any parameter.
 function passesAnyConstant(plan InlinePlan, f ir.IrFunction, call ir.Instr) returns bool
-	let argsStart = ir.callArgsStart(call)
 	for i in 0 upto ir.callArgsCount(call) 'args'
-		if countAt(plan.constAt, i: regIndex(regAt(f.args, i: try argsStart + i otherwise panic("opt: an argument past memory")))) != noPlace then return true
+		if table.itemAt(plan.constAt, at: ir.regIndex(callArg(f, call: call, at: i))) != noPlace then return true
 	end 'args'
 	return false
 end 'passesAnyConstant'
@@ -1251,7 +1251,7 @@ end 'passesAnyConstant'
 function passesConstant(plan InlinePlan, f ir.IrFunction, call ir.Instr, callee ir.IrFunction) returns bool
 	for k in 0 upto callee.instrs.count() 'params'
 		if callee.instrs.get(k).op == ir.Opcode.opLoadParam 'param'
-			if plan.constAtAt(regIndex(paramArg(f, call: call, callee: callee, k: k))) != noPlace and decides(callee, r: callee.instrs.get(k).dst) then return true
+			if plan.constAtAt(ir.regIndex(paramArg(f, call: call, callee: callee, k: k))) != noPlace and decides(callee, r: callee.instrs.get(k).dst) then return true
 		end 'param'
 	end 'params'
 	return false
@@ -1286,8 +1286,8 @@ function givenConstants(mutates plan InlinePlan, f ir.IrFunction, call ir.Instr,
 	for j in 0 upto callee.instrs.count() 'params'
 		if opAt(callee, k: j) != ir.Opcode.opLoadParam then continue 'params'
 		let param = callee.instrAt(j)
-		let given = regIndex(regAt(f.args, i: try outerArgs + ir.loadParamParam(param) otherwise panic("opt: an argument past memory")))
-		if countAt(plan.constAt, i: given) != noPlace then plan.scratch.push(param.dst)
+		let given = ir.regIndex(regAt(f.args, i: try outerArgs + ir.loadParamParam(param) otherwise panic("opt: an argument past memory")))
+		if table.itemAt(plan.constAt, at: given) != noPlace then plan.scratch.push(param.dst)
 	end 'params'
 	return plan.scratch.count() > 0
 end 'givenConstants'
@@ -1332,7 +1332,7 @@ function forwardsToDispatch(mutates plan InlinePlan, f ir.IrFunction, call ir.In
 			if not around then continue 'blocks'
 			if not walked then _ = prunedCost(plan, f: f, call: call, callee: callee)
 			walked = true
-			if not boolAt(plan.reached, i: b) then continue 'blocks'
+			if not table.itemAt(plan.reached, at: b) then continue 'blocks'
 			walked = false
 			if dispatchesForCall(plan, caller: callee, k: k, callee: inlineeOf(ownFns, named: named, fromOwn: fromOwn, list: list, place: place)) then return true
 		end 'instrs'
@@ -1342,9 +1342,8 @@ end 'forwardsToDispatch'
 
 // passesAnyOf is whether the call of f passes one of regs as an argument.
 function passesAnyOf(f ir.IrFunction, call ir.Instr, regs ir.RegList) returns bool
-	let argsStart = ir.callArgsStart(call)
 	for i in 0 upto ir.callArgsCount(call) 'args'
-		let arg = regAt(f.args, i: try argsStart + i otherwise panic("opt: an argument past memory"))
+		let arg = callArg(f, call: call, at: i)
 		for j in 0 upto regs.count() 'regs'
 			if regAt(regs, i: j) == arg then return true
 		end 'regs'
@@ -1383,8 +1382,8 @@ function pushSuccessors(mutates plan InlinePlan, f ir.IrFunction, b Count)
 end 'pushSuccessors'
 
 function pushSuccessor(mutates plan InlinePlan, to Count)
-	if boolAt(plan.seen, i: to) then return
-	setFlag(plan.seen, i: to, v: true)
+	if table.itemAt(plan.seen, at: to) then return
+	table.setItemAt(plan.seen, at: to, value: true)
 	plan.work.push(to)
 end 'pushSuccessor'
 
@@ -1513,10 +1512,10 @@ function isCalledFromLoop(mutates o Optimizer, f ir.IrFunction, ownFns ir.IrFunc
 	var entry = firstCallerOf(o.plan, f: f.decl)
 	while entry != noPlace 'callers'
 		let at = entry - 1
-		let caller = countAt(o.plan.callerOf, i: at)
-		entry = countAt(o.plan.callerNext, i: at)
-		if boolAt(o.plan.analyzed, i: caller) then continue 'callers'
-		setFlag(o.plan.analyzed, i: caller, v: true)
+		let caller = table.itemAt(o.plan.callerOf, at: at)
+		entry = table.itemAt(o.plan.callerNext, at: at)
+		if table.itemAt(o.plan.analyzed, at: caller) then continue 'callers'
+		table.setItemAt(o.plan.analyzed, at: caller, value: true)
 		findCalleesInLoops(o, g: try ownFns.get(caller) otherwise panic("opt: a function past the module's"), slot: slot)
 		if o.plan.calledFromLoop.holds(f.decl) then return true
 	end 'callers'
@@ -1550,16 +1549,16 @@ function addCaller(mutates plan InlinePlan, callee ast.FuncID, caller Count)
 	while plan.callerHead.count() <= at 'grow'
 		plan.callerHead.push(noPlace)
 	end 'grow'
-	plan.callerNext.push(countAt(plan.callerHead, i: at))
+	plan.callerNext.push(table.itemAt(plan.callerHead, at: at))
 	plan.callerOf.push(caller)
-	setCount(plan.callerHead, i: at, v: plan.callerOf.count())
+	table.setItemAt(plan.callerHead, at: at, value: plan.callerOf.count())
 end 'addCaller'
 
 // firstCallerOf is the entry plus 1 of the first function that names f, or noPlace.
 function firstCallerOf(plan InlinePlan, f ast.FuncID) returns Count
 	let at = ast.funcPlaceOf(f)
 	if at >= plan.callerHead.count() then return noPlace
-	return countAt(plan.callerHead, i: at)
+	return table.itemAt(plan.callerHead, at: at)
 end 'firstCallerOf'
 
 // findCalleesInLoops adds to o.plan.calledFromLoop the functions of the module (slot) that a loop of g calls. g is the
