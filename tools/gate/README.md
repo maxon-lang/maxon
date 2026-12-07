@@ -31,8 +31,10 @@ The gate: every command of the repository's checks, builds, renewals, regenerati
 `tools/gate.ps1` (Windows) and `tools/gate.sh` (Linux and macOS) at the repository's root start it: each builds `tools/gate/` with the host's seed
 into `bin/gate` when the content of what that build reads (the files of `tools/gate/`, `runtime/` and `stdlib/`, and the seed) is not
 what the executable's fingerprint (`bin/gate.fingerprint`, `bin/gate.exe.fingerprint`) keeps, which costs nothing measurable when no file was written since (a file written again as it was is no
-change), and runs it in the root with the arguments, naming the gate in `MINIMAXON_RUNNING_GATE`: a launcher started under it, as
-`main.maxtest` starts them, runs that gate as it is and builds none, which would write over the running one. It names the directory it
+change), and runs it in the root with the arguments. The gate names its own executable, after those of the gates above it, to every
+program it starts (`MINIMAXON_RUNNING_GATE`, a list apart as `PATH` is, `sys.ran`): a launcher whose gate the list names, as
+`main.maxtest` starts them, runs that gate as it is and builds none, which would write over the running one, however that gate was
+started. It names the directory it
 was started in in `MINIMAXON_LAUNCH_DIR` (a path given to `--tree=`, `--table=` or
 `--message-file=` is taken from there, and an absolute one reaches the gate whole under every PowerShell host). `tools/gate/` uses only what the seed compiles, since
 `tools/gate/` owns the compiler of every other command: it builds and stamps `maxon-bin/.maxon/maxon` (`compilers/`) and the programs of the

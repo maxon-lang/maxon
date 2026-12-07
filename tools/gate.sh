@@ -1,9 +1,9 @@
 #!/bin/sh
 # The gate, tools/gate/ (tools/gate/README.md), started on Linux and macOS: every command of it, `./tools/gate.sh <command> [arguments]`, as
 # tools/gate.ps1 starts it on Windows. It builds tools/gate/ with the host's seed into bin/gate when the content of what that build reads (the
-# files of tools/gate/, runtime/ and stdlib/, and the seed) is not what bin/gate.fingerprint says it was, unless it was started under a
-# running gate (MINIMAXON_RUNNING_GATE). Then it runs it in the repository's root with the arguments, a path in them taken from where it
-# was started (MINIMAXON_LAUNCH_DIR). arm64 Linux has no seed: there tools/gate/ is built by the compiler that `./tools/gate.sh suites <compiler>` names,
+# files of tools/gate/, runtime/ and stdlib/, and the seed) is not what bin/gate.fingerprint says it was, unless bin/gate runs above it
+# (MINIMAXON_RUNNING_GATE, the list of gates that every gate gives what it starts). Then it runs it in the repository's root with the arguments, a path in
+# them taken from where it was started (MINIMAXON_LAUNCH_DIR). arm64 Linux has no seed: there tools/gate/ is built by the compiler that `./tools/gate.sh suites <compiler>` names,
 # as CI's arm64 job runs it. It holds no step of the gate: those are tools/gate/'s.
 set -e
 MINIMAXON_LAUNCH_DIR=$(pwd)
@@ -40,7 +40,20 @@ fi
 gate=bin/gate$exe
 # Each executable has its stamp: a checkout that both Windows and WSL run has two gates.
 stamp=$gate.fingerprint
-running_gate=$(pwd -P)/$gate
+# The gate names itself by the path the system gives its executable: a physical one, and on Windows a Windows path, whose case the
+# system ignores.
+gate_path=$(pwd -P)/$gate
+running_gates=${MINIMAXON_RUNNING_GATE:-}
+gates_separator=:
+if [ -n "$exe" ]; then
+	gate_path=$(cygpath -w "$gate_path" | tr '[:upper:]' '[:lower:]')
+	running_gates=$(printf '%s' "$running_gates" | tr '[:upper:]' '[:lower:]')
+	gates_separator=';'
+fi
+under_gate=
+case "$gates_separator$running_gates$gates_separator" in
+	*"$gates_separator$gate_path$gates_separator"*) under_gate=1 ;;
+esac
 
 # inputs lists what a build of tools/gate/ reads, but a directory whose name starts with a dot, which holds no module (`maxon test`
 # stages a copy of the sources it tests in `.maxon/`).
@@ -61,7 +74,7 @@ content() {
 
 # Started under a running gate (a step of it runs this script, as the gate's own tests do), the gate is the executable that runs, which
 # a build would write over: it is run as it is.
-if [ "${MINIMAXON_RUNNING_GATE:-}" != "$running_gate" ]; then
+if [ -z "$under_gate" ]; then
 	# The listing, the inputs' names, and no input newer than the stamp say that nothing changed, at no measurable cost.
 	listing=$( { echo "$gate $builder"; inputs | LC_ALL=C sort; } | cksum)
 	kept_listing=
@@ -94,6 +107,4 @@ if [ "${MINIMAXON_RUNNING_GATE:-}" != "$running_gate" ]; then
 		fi
 	fi
 fi
-MINIMAXON_RUNNING_GATE=$running_gate
-export MINIMAXON_RUNNING_GATE
 exec "$gate" "$@"

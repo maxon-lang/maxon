@@ -16,3 +16,23 @@ test 'left-out directory names are dot names, bin, and obj'
 		if isLeftOutDirectoryName(kept) then panic("{kept} was left out")
 	end 'kept'
 end 'left-out directory names are dot names, bin, and obj'
+
+// A gate that no launcher started (one run by hand, or a landing's whose rebase brought the launchers in) is named by no launcher: the
+// gate names itself to what it starts, so that its own tests, run under it, never build over it.
+test 'a program that the gate starts is told the gates above this process, and this process last, however it was started'
+	let own = (try Process.executablePath() otherwise panic("the running test has no path")).toString()
+	let above = try Process.environmentVariable(runningGatesVariable) otherwise ""
+	let wanted = own if above == "" else "{above}{runningGatesSeparator}{own}"
+	var args = StringArray.create(0)
+	#if os(Windows)
+		let program = "powershell"
+		args.append(["-NoProfile", "-Command", "[Console]::Out.Write($env:{runningGatesVariable})"])
+	#else
+		let program = "sh"
+		args.append(["-c", "printf %s \"${runningGatesVariable}\""])
+	#endif
+	let out = try ran("", env: noEnvironment(), name: program, args: args) otherwise (error) 'unstarted'
+		panic("{error.text()}")
+	end 'unstarted'
+	if not out.succeeded or out.standardOutput != wanted then panic("{commandText(program, args: args)}: {out.ending}, wanted {wanted}:\n{out.output}")
+end 'a program that the gate starts is told the gates above this process, and this process last, however it was started'

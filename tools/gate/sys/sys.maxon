@@ -109,6 +109,7 @@ function ranConfigured(dir String, env EnvMap, name String, args StringArray, in
 	config.arguments = args.clone()
 	var updated = env.clone()
 	underThisProcess(updated)
+	try underTheseGates(updated)
 	config.environment = Environment.inheritUpdating(updated)
 	if dir != "" then config.workingDirectory = WorkingDirectory.at(try FilePath.from(dir) otherwise throw fail("{dir} is not a path"))
 	let out = try config.run() otherwise (e) 'unstarted'
@@ -119,6 +120,25 @@ function ranConfigured(dir String, env EnvMap, name String, args StringArray, in
 	end 'cut'
 	return Ran.make("{out.stdout}{out.stderr}", standardOutput: out.stdout.clone(), status: out.status, usage: out.usage.clone())
 end 'ranConfigured'
+
+// runningGatesVariable lists the executables that run the gate above a program it starts, each by its full path, apart as PATH's
+// directories are: tools/gate.ps1 and tools/gate.sh build no gate it names, since that build would write over an executable that
+// runs. The gate itself names them, so a gate however started (by a launcher, by hand, by a landing that rebased the launchers under
+// it) is never built over.
+let runningGatesVariable = "MINIMAXON_RUNNING_GATE"
+
+#if os(Windows)
+	let runningGatesSeparator = ";"
+#else
+	let runningGatesSeparator = ":"
+#endif
+
+// underTheseGates names, to a program the gate starts, the gates above this process and this process's own executable after them.
+function underTheseGates(mutates env EnvMap) throws Failure
+	let own = (try Process.executablePath() otherwise throw fail("gate: the system does not name this process's executable, which the programs it starts are told so that no launcher builds over it")).toString()
+	let above = try Process.environmentVariable(runningGatesVariable) otherwise ""
+	env.upsert(runningGatesVariable.clone(), value: own if above == "" else "{above}{runningGatesSeparator}{own}")
+end 'underTheseGates'
 
 // bytesOf is a figure of memory in bytes, 0 where the system does not give it.
 export function bytesOf(reading Reading with ByteCount) returns Count

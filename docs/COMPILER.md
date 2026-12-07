@@ -56,8 +56,9 @@ seeds' renewal, the regeneration of `specs/` and of `stdlib/`, the build and the
 scripts only call them, so that every host runs the same steps. A script builds `tools/gate/` with the host's seed into `bin\gate.exe`
 (`bin/gate`) when the content of what that build reads (the files of `tools/gate/`, `runtime/` and `stdlib/`, and the seed) changed,
 which it keeps in `bin\gate.exe.fingerprint` (`bin/gate.fingerprint`; a file written again as it was is no change), and then runs it in the repository's root with
-the arguments. Started under a running gate (`MINIMAXON_RUNNING_GATE`, which the script sets for the gate it runs), a script runs
-that gate as it is and builds none, since the build would write over the executable that runs; a path given to `--tree=`,
+the arguments. Started under a running gate (`MINIMAXON_RUNNING_GATE`, in which every gate names its own executable, after those of
+the gates above it, to the programs it starts), a script runs that gate as it is and builds none, since the build would write over
+the executable that runs; a path given to `--tree=`,
 `--table=` or `--message-file=` is taken from the directory it was started in
 (`MINIMAXON_LAUNCH_DIR`), and an absolute one reaches the gate whole however the PowerShell host (`pwsh -File` included) hands it to
 `tools/gate.ps1`. When nothing changed, the start costs well under a tenth of a second. The seed's own `build tools/gate` is no

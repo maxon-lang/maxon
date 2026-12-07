@@ -1,8 +1,8 @@
 # The gate, tools/gate/ (tools/gate/README.md), started on Windows: every command of it, `.\tools\gate.ps1 <command> [arguments]`, as tools/gate.sh starts
 # it on Linux and macOS. It builds tools/gate/ with the host's seed into bin\gate.exe when the content of what that build reads (the files
-# of tools/gate/, runtime/ and stdlib/, and the seed) is not what bin\gate.exe.fingerprint says it was, unless it was started under a
-# running gate (MINIMAXON_RUNNING_GATE), then runs it in the repository's root with the arguments, a path in them taken from where it
-# was started (MINIMAXON_LAUNCH_DIR). It holds no step of the gate: those are tools/gate/'s.
+# of tools/gate/, runtime/ and stdlib/, and the seed) is not what bin\gate.exe.fingerprint says it was, unless bin\gate.exe runs above
+# it (MINIMAXON_RUNNING_GATE, the list of gates that every gate gives what it starts), then runs it in the repository's root with the arguments, a path in
+# them taken from where it was started (MINIMAXON_LAUNCH_DIR). It holds no step of the gate: those are tools/gate/'s.
 $ErrorActionPreference = 'Stop'
 # Git for Windows' bash runs the scripts: the bash that PATH finds first may be WSL's, which would run them as Linux. PATH holds the
 # installation's cmd\ from a Windows shell and its mingw64\bin\ from Git Bash, so bin\bash.exe is looked for above git.exe.
@@ -24,8 +24,6 @@ $root = Split-Path $PSScriptRoot
 $seed = '.\.bootstrap\maxon.exe'
 $gate = '.\bin\gate.exe'
 $stamp = '.\bin\gate.exe.fingerprint'
-
-$runningGateVariable = 'MINIMAXON_RUNNING_GATE'
 
 # Get-GateInputs are the names, from the root and with forward slashes, of what a build of tools/gate/ reads: the seed and the files of
 # tools/gate/, runtime/ and stdlib/ but those below a directory whose name starts with a dot, which holds no module (`maxon test` stages
@@ -105,12 +103,12 @@ try { $fetch = Invoke-Native $gitBash @('tools/scripts/fetch-seed.sh', '--if-sta
 if ($fetch.ExitCode -ne 0) { "tools/gate.ps1: tools/scripts/fetch-seed.sh failed (exit $($fetch.ExitCode))"; exit 1 }
 $env:MINIMAXON_LAUNCH_DIR = (Get-Location).ProviderPath
 Push-Location $root
-$runningGate = [IO.Path]::GetFullPath((Join-Path $root $gate))
-$outerGate = [Environment]::GetEnvironmentVariable($runningGateVariable)
+$gatePath = [IO.Path]::GetFullPath((Join-Path $root $gate))
+$runningGates = @("$env:MINIMAXON_RUNNING_GATE" -split ';')
 try {
 	# Started under a running gate (a step of it runs this script, as the gate's own tests do), the gate is the executable that runs, which
 	# a build would write over: it is run as it is.
-	if ($outerGate -ine $runningGate) {
+	if ($runningGates -notcontains $gatePath) {
 		$inputs = Get-GateInputs
 		$kept = @(if (Test-Path -LiteralPath $stamp) { [IO.File]::ReadAllLines((Join-Path $root $stamp)) }) + @('', '')
 		$built = Test-Path -LiteralPath $gate
@@ -142,11 +140,8 @@ try {
 		}
 	}
 	$words = @(Get-LaunchWords $args)
-	# The variable is put back after the run: a script run from an interactive session sets the session's own environment.
-	[Environment]::SetEnvironmentVariable($runningGateVariable, $runningGate)
 	& $gate @words
 	exit $LASTEXITCODE
 } finally {
-	[Environment]::SetEnvironmentVariable($runningGateVariable, $outerGate)
 	Pop-Location
 }
