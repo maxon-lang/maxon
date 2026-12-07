@@ -669,6 +669,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-06 | e852a44d | The backend and opt tests share their repeated setup through helpers | 229195 | 2952 | 2973 | 2903 | 10452661 | 981.7 | 1023.4 | desky x64-windows |  | 1922 |
 | 2026-12-06 | 0a1eb727 | The optimiser's repeated decisions are one function each | 229120 | 3094 | 2900 | 2870 | 10449909 | 1001.8 | 1039.9 | desky x64-windows |  | 1946 |
 | 2026-12-06 | 41f06818 | The back end's repeated decisions are one function each | 229061 | 2900 | 3042 | 2857 | 10445173 | 982.8 | 1022.0 | desky x64-windows |  | 1941 |
+| 2026-12-07 | ddd4ddd7 | Async calls pass a FixedArray static its count, and float words are one decision | 229065 | 3000 | 2955 | 3015 | 10444405 | 973.5 | 1015.1 | desky x64-windows | C2 +3.9%, ms per 1000 lines +3.9%, Cached +6.1% | 2055 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
