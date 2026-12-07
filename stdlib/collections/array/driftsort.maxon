@@ -237,19 +237,6 @@ export extension Array
 			self.internalInsertionSortRange(lo, hi: hi, cmp: cmp)
 			return
 		end 'small'
-		// Driftsort's minimum good run length (~sqrt(n) for large n). A natural
-		// run shorter than this is manufactured by the stable quicksort rather
-		// than padded with insertion sort.
-		let minGood = self.minGoodRunLen(n)
-		var stack = RunArrayStack.create(0)
-		var scratch = MergeScratchArray.create(0)
-		// `stablePartition`'s one-slot pivot storage. It lives out here for the
-		// same reason `scratch` does — so a sort pays for it once rather than
-		// once per partition — and it must be a storage nothing else writes: that
-		// is the whole point of it (see `driftQuicksort.stablePartition`). It
-		// starts empty; the first partition's `push` gives it its one slot and
-		// every later `clear` + `push` reuses that slot's capacity.
-		var pivotHold = MergeScratchArray.create(0)
 		// The buffer holds max(n - n/2, min(n, 8 MB of elements), the small-sort
 		// threshold): full size, shrinking to about n/2 for large inputs. Every
 		// powersort merge's smaller side (<= n/2) then fits, so `mergeAdaptive`
@@ -270,7 +257,27 @@ export extension Array
 		var allocLen = halfUp
 		if byteCap > allocLen then allocLen = byteCap
 		if SmallSortThreshold > allocLen then allocLen = SmallSortThreshold as ElementIndex
-		let scratchCap = allocLen
+		self.driftsortBuffered(lo, hi: hi, scratchCap: allocLen, cmp: cmp)
+	end 'driftsortRange'
+
+	// The run stream and merges of `driftsortRange`, with a merge buffer of `scratchCap` elements: a merge whose smaller side
+	// does not fit takes the rotation merge. `driftsortRange` gives one that every merge fits, so only a caller that gives a
+	// smaller one, as the spec of the rotation does, reaches the rotation.
+	export function driftsortBuffered(mutates self, lo ElementIndex, hi ElementIndex, scratchCap ElementIndex, cmp SortComparator) where Element implements Copyable
+		let n = try hi - lo otherwise panic("out of range")
+		// Driftsort's minimum good run length (~sqrt(n) for large n). A natural
+		// run shorter than this is manufactured by the stable quicksort rather
+		// than padded with insertion sort.
+		let minGood = self.minGoodRunLen(n)
+		var stack = RunArrayStack.create(0)
+		var scratch = MergeScratchArray.create(0)
+		// `stablePartition`'s one-slot pivot storage. It lives out here for the
+		// same reason `scratch` does — so a sort pays for it once rather than
+		// once per partition — and it must be a storage nothing else writes: that
+		// is the whole point of it (see `driftQuicksort.stablePartition`). It
+		// starts empty; the first partition's `push` gives it its one slot and
+		// every later `clear` + `push` reuses that slot's capacity.
+		var pivotHold = MergeScratchArray.create(0)
 		scratch.reserve(scratchCap)
 		// Eager run-creation pays off only on short inputs, where a small-sort
 		// (or two plus a merge) beats deferring.
@@ -320,5 +327,5 @@ export extension Array
 				self.stableQuicksortRange(only.startIndex, hi: try only.startIndex + only.length otherwise panic("out of range"), scratch: scratch, scratchCap: scratchCap, pivotHold: pivotHold, cmp: cmp)
 			end 'loneLogical'
 		end 'lone'
-	end 'driftsortRange'
+	end 'driftsortBuffered'
 end 'Array'

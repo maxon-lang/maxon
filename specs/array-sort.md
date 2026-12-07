@@ -1478,6 +1478,111 @@ end 'main'
 compared 4848 arrays, 0 disagreed
 ```
 
+<!-- test: a-sort-whose-merge-buffer-holds-nothing-merges-by-rotation-and-stays-stable -->
+<!-- tier: stdlib -->
+`sortBy`'s buffer holds the smaller side of every merge, so its merges never reach the rotation merge,
+the fallback for a merge that does not fit. `driftsortBuffered` is the sort with the buffer's size
+given: with a buffer of no elements every merge but one with an empty side rotates. The same
+comparison with a plain stable insertion sort as above, over every length from 0 to 160 and 700, in
+the four shapes and three key spreads, the narrow ones holding many equal keys, which each of the
+rotation's two binary searches must keep in arrival order.
+```maxon
+typealias SortKey = int(0 to u32.max)
+
+typealias Tally = int(0 to u64.max)
+
+typealias Spread = int(1 to 1048576)
+
+typealias TallyArray = Array with Tally
+
+typealias SpreadArray = Array with Spread
+
+typealias LengthArray = Array with Count
+
+// An arrival is below this, so a packed element is its key times it plus its arrival.
+let ArrivalScale = 1048576
+
+let Shapes = 4
+
+// The rotation merge's buffer: none, so no merge with two sides fits it.
+let NoBuffer = 0
+
+function byPackedKey(a Tally, b Tally) returns Ordering
+	return (a / ArrivalScale).compare(b / ArrivalScale)
+end 'byPackedKey'
+
+function nextSeed(seed Tally) returns Tally
+	return try (seed * 1103515245 + 12345) mod 2147483648 otherwise panic("out of range")
+end 'nextSeed'
+
+// The key at `at` of an array of n elements in a shape: 0 random, 1 a rising saw, 2 a falling saw, 3 nearly sorted.
+function keyOf(shape Count, at Count, n Count, spread Spread, random Tally) returns SortKey
+	var key = random
+	if shape == 1 'rising'
+		key = at as Tally
+	end 'rising' else if shape == 2 'falling'
+		key = try (n - at) as Tally otherwise panic("out of range")
+	end 'falling' else if shape == 3 'nearly'
+		key = try (at as Tally) + random mod 4 otherwise panic("out of range")
+	end 'nearly'
+	return (key mod (spread as Tally)) as SortKey
+end 'keyOf'
+
+function referencePacked(mutates xs TallyArray)
+	for i in 1 upto xs.count() 'insert'
+		let pending = xs.get(i)
+		var j = i
+		while j > 0 requires j < xs.count() 'shift'
+			let before = xs.get(j - 1)
+			if before / ArrivalScale <= pending / ArrivalScale then break
+			xs.set(j, value: before)
+			j = j - 1
+		end 'shift'
+		xs.set(j, value: pending)
+	end 'insert'
+end 'referencePacked'
+
+function main() returns ExitCode
+	var spreads = SpreadArray.create(0)
+	for spread in [2, 7, 1048576] 'spreads'
+		spreads.push(spread)
+	end 'spreads'
+	var lengths = LengthArray.create(0)
+	for n in 0 to 160 'short'
+		lengths.push(n)
+	end 'short'
+	lengths.push(700)
+	var seed = 23 as Tally
+	var compared = 0 as Tally
+	var disagreed = 0 as Tally
+	for n in lengths 'eachLength'
+		for shape in 0 upto Shapes 'eachShape'
+			for spread in spreads 'eachSpread'
+				var packed = TallyArray.create(0)
+				for arrival in 0 upto n 'fill'
+					seed = nextSeed(seed)
+					let key = keyOf(shape, at: arrival, n: n, spread: spread, random: seed / 65536)
+					packed.push(try (key as Tally) * ArrivalScale + (arrival as Tally) otherwise panic("out of range"))
+				end 'fill'
+				var reference = packed.clone()
+				referencePacked(reference)
+				packed.driftsortBuffered(0, hi: packed.count(), scratchCap: NoBuffer, cmp: byPackedKey)
+				compared = try compared + 1 otherwise panic("out of range")
+				if not packed.equals(reference) then disagreed = try disagreed + 1 otherwise panic("out of range")
+			end 'eachSpread'
+		end 'eachShape'
+	end 'eachLength'
+	print("compared {compared} arrays, {disagreed} disagreed\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+compared 1944 arrays, 0 disagreed
+```
+
 
 ## Duplicate-heavy inputs
 
