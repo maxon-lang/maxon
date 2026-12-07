@@ -662,6 +662,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-06 | b8cf97fb | Cache digests are generated from cache.tsv rows | 225138 | 3042 | 3202 | 2905 | 10127285 | 960.2 | 997.1 | desky x64-windows |  | 1960 |
 | 2026-12-06 | 73d1b19a | A module's tier is one value, ast.ModuleTier | 225146 | 2882 | 2914 | 2895 | 10125813 | 976.6 | 1014.9 | desky x64-windows |  | 1933 |
 | 2026-12-06 | 4c6ff08e | Every cache key goes through one constructor, and a restore never replaces what dependents took | 225471 | 2937 | 2910 | 2888 | 10132085 | 959.1 | 996.7 | desky x64-windows |  | 1940 |
+| 2026-12-06 | 3bb81a86 | A debug session answers the program's bookkeeping while it waits for a command | 225528 | 2934 | 2931 | 2901 | 10134901 | 969.8 | 1005.4 | desky x64-windows | Cached +5.6% | 2041 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
