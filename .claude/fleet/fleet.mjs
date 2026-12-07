@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { readFileSync, existsSync, readdirSync, statSync, openSync, readSync, closeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir, hostname } from 'node:os';
@@ -71,13 +71,36 @@ function repo() {
   return fleetRepo;
 }
 
+const GH_ATTEMPTS = 5;
+const GH_FIRST_RETRY_SECONDS = 2;
+const TRANSIENT_GH_FAILURE = /HTTP 5\d\d|connection reset|i\/o timeout|TLS handshake timeout|unexpected EOF/i;
+
+// A POST may have been applied before its 5xx came back, so only a call safe to repeat is retried.
+function repeatable(args) {
+  const method = args.indexOf('-X');
+  return method < 0 || args[method + 1] !== 'POST';
+}
+
+function runGh(args, input) {
+  for (let attempt = 1; ; attempt++) {
+    const result = spawnSync('gh', args, {
+      encoding: 'utf8',
+      input,
+      stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+      maxBuffer: GH_MAX_BUFFER,
+    });
+    const transient = result.status !== 0 && TRANSIENT_GH_FAILURE.test(result.stderr);
+    if (!transient || attempt === GH_ATTEMPTS || !repeatable(args)) return result;
+    console.error(`fleet: gh ${args[0]} failed (${result.stderr.trim()}); retry ${attempt} of ${GH_ATTEMPTS - 1}`);
+    sleep(GH_FIRST_RETRY_SECONDS * 2 ** (attempt - 1));
+  }
+}
+
 function gh(args, input) {
-  return execFileSync('gh', args, {
-    encoding: 'utf8',
-    input,
-    stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'inherit'],
-    maxBuffer: GH_MAX_BUFFER,
-  });
+  const result = runGh(args, input);
+  if (result.status === 0) return result.stdout;
+  process.stderr.write(result.stderr);
+  throw new Error(`gh ${args.join(' ')} exited ${result.status}`);
 }
 
 function api(method, path, body) {
@@ -97,7 +120,7 @@ function get(path) {
   const cached = responses.get(path);
   const args = ['api', '-i', path];
   if (cached) args.push('-H', `If-None-Match: ${cached.etag}`);
-  const result = spawnSync('gh', args, { encoding: 'utf8', maxBuffer: GH_MAX_BUFFER });
+  const result = runGh(args);
   const separator = /\r?\n\r?\n/.exec(result.stdout);
   const head = separator ? result.stdout.slice(0, separator.index) : result.stdout;
   const status = Number(/^HTTP\/\S+ (\d{3})/.exec(head)?.[1]);
