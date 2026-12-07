@@ -79,7 +79,7 @@ export type ArrayFrames
 				end 'allocation' else if isReserve(symbol) 'reserve'
 					scratch.clear()
 					ir.instrReads(f, x: x, out: scratch)
-					if self.promoted(regAt(scratch, i: 0)) then editor.remove(k)
+					if self.promoted(table.itemAt(scratch, at: 0)) then editor.remove(k)
 				end 'reserve'
 			end 'call' else if x.op == ir.Opcode.opDrop and self.promoted(ir.dropSrc(x)) 'drop'
 				editor.remove(k)
@@ -131,10 +131,10 @@ export type ArrayFrames
 	function useCount(mutates self, f ir.IrFunction, x ir.Instr, a Count)
 		scratch.clear()
 		ir.instrReads(f, x: x, out: scratch)
-		let count = regAt(scratch, i: 0)
+		let count = table.itemAt(scratch, at: 0)
 		var known = table.itemAt(isConst, at: ir.regIndex(count))
 		if ir.callRuntimeSymbol(x) == ir.Rt.rtArrayNewWith 'size'
-			let size = regAt(scratch, i: 1)
+			let size = table.itemAt(scratch, at: 1)
 			known = known and table.itemAt(isConst, at: ir.regIndex(size)) and table.itemAt(constOf, at: ir.regIndex(size)) == ir.wordBytes
 		end 'size'
 		if not known 'unknown'
@@ -274,9 +274,9 @@ export type ArrayFrames
 	// useRoom records the count that a reserve of an array gives, which is the array's room, or with fill the count that a
 	// fill of it adds: each one constant, given once.
 	function useRoom(mutates self, fill bool)
-		let a = table.itemAt(arrayOfReg, at: ir.regIndex(regAt(scratch, i: 0)))
+		let a = table.itemAt(arrayOfReg, at: ir.regIndex(table.itemAt(scratch, at: 0)))
 		if a == noFrameArray then return
-		let count = regAt(scratch, i: 1)
+		let count = table.itemAt(scratch, at: 1)
 		let given = table.itemAt(filled, at: a - 1) if fill else table.itemAt(reserved, at: a - 1)
 		if not table.itemAt(isConst, at: ir.regIndex(count)) or given != 0 'unknown'
 			table.setItemAt(kept, at: a - 1, value: true)
@@ -311,7 +311,7 @@ export type ArrayFrames
 		let callee = ir.callCallee(f, x: x)
 		let start = ir.callArgsStart(x)
 		for j in 0 upto ir.callArgsCount(x) 'args'
-			let r = ir.regIndex(regAt(f.args, i: try start + j otherwise panic("opt: an argument past memory")))
+			let r = ir.regIndex(table.itemAt(f.args, at: try start + j otherwise panic("opt: an argument past memory")))
 			var a = table.itemAt(arrayOfReg, at: r)
 			if a == noFrameArray then a = table.itemAt(placeOfReg, at: r)
 			if a == noFrameArray then a = table.itemAt(viewOfReg, at: r)
@@ -323,7 +323,7 @@ export type ArrayFrames
 	// keepReads keeps each array whose box, slot's address or view is among the registers in scratch.
 	function keepReads(mutates self)
 		for i in 0 upto scratch.count() 'reads'
-			let a = table.itemAt(arrayOfReg, at: ir.regIndex(regAt(scratch, i: i)))
+			let a = table.itemAt(arrayOfReg, at: ir.regIndex(table.itemAt(scratch, at: i)))
 			if a != noFrameArray then table.setItemAt(kept, at: a - 1, value: true)
 		end 'reads'
 		self.keepPlaces()
@@ -332,7 +332,7 @@ export type ArrayFrames
 	// keepPlaces keeps each array whose slot's address, or a view of which, is among the registers in scratch.
 	function keepPlaces(mutates self)
 		for i in 0 upto scratch.count() 'reads'
-			let r = ir.regIndex(regAt(scratch, i: i))
+			let r = ir.regIndex(table.itemAt(scratch, at: i))
 			let a = table.itemAt(placeOfReg, at: r)
 			if a != noFrameArray then table.setItemAt(kept, at: a - 1, value: true)
 			let v = table.itemAt(viewOfReg, at: r)
@@ -366,7 +366,7 @@ export type ArrayFrames
 	// place writes in place of the allocation k of the array whose box is dst the address of its frame area, the box's
 	// three words and the buffer after them.
 	function place(mutates self, mutates f ir.IrFunction, k Count, dst ir.Reg)
-		let a = try table.itemAt(arrayOfReg, at: ir.regIndex(dst)) - 1 otherwise panic("opt: an allocation that is no array's")
+		let a = table.predecessor(table.itemAt(arrayOfReg, at: ir.regIndex(dst)))
 		let count = table.itemAt(reserved, at: a)
 		let bufferWords = try (count * table.itemAt(elementBytes, at: a) + ir.wordBytes - 1) / ir.wordBytes otherwise panic("opt: a frame array past memory")
 		let words = ir.arrayHeaderBytes / ir.wordBytes + bufferWords

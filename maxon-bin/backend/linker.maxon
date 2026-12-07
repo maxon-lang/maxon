@@ -127,18 +127,7 @@ typealias LiveSectionList = Array with LiveSection
 
 // containing is the index of the part whose start is the last at or before an offset.
 function containing(starts project.CountList, offset Count) returns Count
-	var low = 0 as Count
-	var high = starts.count()
-	while low < high 'search'
-		let span = high - low
-		let middle = try low + span / 2 otherwise panic("link: a part past memory")
-		if (try starts.get(middle) otherwise panic("starts: index out of range")) <= offset 'after'
-			low = try middle + 1 otherwise panic("link: a part past memory")
-		end 'after' else 'before'
-			high = middle
-		end 'before'
-	end 'search'
-	return try low - 1 otherwise panic("link: an offset before the first part")
+	return table.predecessor(table.firstAtLeast(starts, from: 0, until: starts.count(), value: table.successor(offset)))
 end 'containing'
 
 function falses(count Count) returns BoolList
@@ -217,7 +206,7 @@ export type InstanceCopies
 
 	// noteCopy counts a definition of an instance that another unit defined first, which holds bytes of code.
 	function noteCopy(mutates self, bytes Count)
-		copies = try copies + 1 otherwise panic("link: more instance copies than memory")
+		copies = table.successor(copies)
 		copyBytes = try copyBytes + bytes otherwise panic("link: more code than memory")
 	end 'noteCopy'
 
@@ -370,7 +359,7 @@ export type LinkUnits
 	// at is the unit at place i of the layout.
 	function at(i Count) returns borrowed CodeUnit
 		if i == 0 then return try own.get(0) otherwise panic("own: index out of range")
-		if i <= ready.count() then return try ready.get(ir.pred(i)) otherwise panic("ready: index out of range")
+		if i <= ready.count() then return ready.get(i - 1)
 		return try own.get(i - ready.count()) otherwise panic("own: index out of range")
 	end 'at'
 
@@ -400,7 +389,7 @@ export function link(units LinkUnits, entry String, choice SchedulerChoice, targ
 	end 'ids'
 	let preemptibleCode = next
 	var symbols = SymbolIds.new()
-	var defined = LinkTargetList.filled(try preemptibleCode + 1 otherwise panic("link: more symbols than memory"), value: LinkTarget.make(LinkTargetKind.linkUndefined, unit: 0, part: 0, offset: 0))
+	var defined = LinkTargetList.filled(table.successor(preemptibleCode), value: LinkTarget.make(LinkTargetKind.linkUndefined, unit: 0, part: 0, offset: 0))
 	for i in 0 upto links.count() 'define'
 		defineSymbols(links.get(i), u: units.at(i), index: i, symbols: symbols, defined: defined, copies: copies)
 	end 'define'
@@ -442,9 +431,9 @@ export function link(units LinkUnits, entry String, choice SchedulerChoice, targ
 		end 'again'
 	end 'choose'
 	let sizes = layOut(links, arch: target.arch)
-	let table = PreemptibleTable.of(links, wanted: namedByLiveCode(links, id: preemptibleCode))
+	let preemptible = PreemptibleTable.of(links, wanted: namedByLiveCode(links, id: preemptibleCode))
 	let tableAt = alignUp(sizes.data, alignment: linkDataAlignment)
-	let dataSize = try tableAt + table.bytes() otherwise panic("link: data past memory")
+	let dataSize = try tableAt + preemptible.bytes() otherwise panic("link: data past memory")
 	let pointers = livePointers(links, units: units)
 	let imports = LinkImports.of(target.system, links: links, units: units)
 	var image = buildImage(target, layout: ImageLayout.make(sizes.code, constSize: sizes.constant, dataSize: dataSize, entryOffset: codeOffset(links, t: start), pointers: pointers.clone()), imports: imports.names, stamp: stamp)
@@ -454,7 +443,7 @@ export function link(units LinkUnits, entry String, choice SchedulerChoice, targ
 	for i in 0 upto links.count() 'copy'
 		copyAndPatch(code, parts: parts, links: links, unit: i, u: units.at(i), defined: defined, image: image, imports: imports, tableAt: tableAt, arch: target.arch, depths: depths, units: units, symbols: symbols)
 	end 'copy'
-	table.write(parts.data, at: tableAt, image: image)
+	preemptible.write(parts.data, at: tableAt, image: image)
 	writePointers(target.system, image: image, data: parts.data, pointers: pointers)
 	var lines = CodeLines.none()
 	if describesLines then lines = describeLines(links, units: units, code: code, image: image)
@@ -489,7 +478,7 @@ function livePointers(links LinkUnitList, units LinkUnits) returns DataPointerLi
 			end 'apart'
 			let base = try links.get(u).dataBase + links.get(u).dataAtAt(piece) otherwise panic("link: data past memory")
 			let pos = try base + (try pointer.pos - links.get(u).pieceAt(piece) otherwise panic("link: a pointer before its piece")) otherwise panic("link: data past memory")
-			if out.count() > 0 and (try out.get(ir.pred(out.count())) otherwise panic("out: index out of range")).pos >= pos 'order'
+			if out.count() > 0 and (try out.get(table.predecessor(out.count())) otherwise panic("out: index out of range")).pos >= pos 'order'
 				panic("link: the pointers of the data are out of order")
 			end 'order'
 			let target = try base + (try pointer.target - links.get(u).pieceAt(piece) otherwise panic("link: a pointer before its piece")) otherwise panic("link: data past memory")
@@ -572,16 +561,16 @@ function defineSymbols(mutates l LinkUnit, u CodeUnit, index Count, mutates symb
 		let entered = defineAt(symbols, defined: defined, id: id, kind: LinkTargetKind.linkCode, unit: index, starts: l.sectionStarts, def: u.codeSymbols.get(i))
 		if not entered and copies.counts 'copy'
 			let part = containing(l.sectionStarts, offset: u.codeSymbols.get(i).offset)
-			let next = try part + 1 otherwise panic("link: more sections than memory")
+			let next = table.successor(part)
 			let sectionEnd = try l.sectionStarts.get(next) otherwise panic("link: a section without its end")
 			let sectionStart = try l.sectionStarts.get(part) otherwise panic("link: a section without its start")
 			copies.noteCopy(try sectionEnd - sectionStart otherwise panic("link: sections out of order"))
 		end 'copy'
-		id = try id + 1 otherwise panic("link: more symbols than memory")
+		id = table.successor(id)
 	end 'code'
 	for i in 0 upto u.dataSymbols.count() 'data'
 		_ = defineAt(symbols, defined: defined, id: id, kind: LinkTargetKind.linkData, unit: index, starts: l.pieces, def: u.dataSymbols.get(i))
-		id = try id + 1 otherwise panic("link: more symbols than memory")
+		id = table.successor(id)
 	end 'data'
 end 'defineSymbols'
 
@@ -610,7 +599,7 @@ end 'markLive'
 function markSection(mutates links LinkUnitList, u CodeUnit, symbols SymbolIds, defined LinkTargetList, section LiveSection, mutates work LiveSectionList)
 	let unit = section.unit
 	let begin = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(section.index).clone()
-	let nextSection = try section.index + 1 otherwise panic("link: more sections than memory")
+	let nextSection = table.successor(section.index)
 	let finish = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(nextSection).clone()
 	for j in begin.dataFixups upto finish.dataFixups 'data'
 		let piece = containing((try links.get(unit) otherwise panic("links: index out of range")).pieces, offset: u.asm.dataFixupAt(j).dataOffset)
@@ -782,7 +771,7 @@ type StackDepths
 		try state.get(unit).set(section, value: stackDepthLooking) otherwise panic("StackDepths: an index past the end")
 		let u = units.at(unit)
 		let first = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(section).symbolFixups
-		let last = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(try section + 1 otherwise panic("link: more sections than memory")).symbolFixups
+		let last = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(table.successor(section)).symbolFixups
 		var most = 0 as Count
 		for j in first upto last 'fixups'
 			let target = (try defined.get((try links.get(unit) otherwise panic("links: index out of range")).targetAt(j)) otherwise panic("defined: index out of range")).clone()
@@ -1022,7 +1011,7 @@ type PreemptibleTable
 					let length = try links.get(u).sectionAt(s + 1).code - links.get(u).sectionAt(s).code otherwise panic("link: a section that ends before it starts")
 					let finish = try at + length otherwise panic("link: code past memory")
 					if open 'extend'
-						try ends.set(ir.pred(ends.count()), value: finish) otherwise panic("ends: index out of range")
+						try ends.set(table.predecessor(ends.count()), value: finish) otherwise panic("ends: index out of range")
 					end 'extend' else 'begin'
 						starts.push(at)
 						ends.push(finish)

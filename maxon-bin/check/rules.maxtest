@@ -727,11 +727,6 @@ function anyValue() returns Reach
 	return Reach.to(0 as Count, hi: universeTop + spill)
 end 'anyValue'
 
-// past is the value after v.
-function past(v Count) returns Count
-	return try v + 1 otherwise panic("rules: a value past the universe")
-end 'past'
-
 function held(v Count) returns Reach
 	return Reach.to(v, hi: v)
 end 'held'
@@ -753,7 +748,7 @@ function effectReach(e ast.CountEffect, v Count) returns Reach
 	return match e 'e'
 		countKeep gives held(v)
 		countGrow gives Reach.to(v, hi: try v + spill otherwise panic("rules: a count past the universe"))
-		countGrowOne gives held(past(v))
+		countGrowOne gives held(table.successor(v))
 		countShrink gives Reach.to(0 as Count, hi: v)
 		countShrinkOne gives held(v - 1) if v >= 1 else Reach.nothing()
 		countChange gives anyValue()
@@ -901,7 +896,7 @@ end 'Universe'
 function nextValuation(mutates v Ints, lo Ints, hi Ints) returns bool
 	for q in 0 upto quantities 'each'
 		if (try v.get(q) otherwise panic("v: index out of range")) < (try hi.get(q) otherwise panic("hi: index out of range")) 'step'
-			try v.set(q, value: past(try v.get(q) otherwise panic("v: index out of range"))) otherwise panic("rules: no element {q} in v")
+			try v.set(q, value: table.successor(try v.get(q) otherwise panic("v: index out of range"))) otherwise panic("rules: no element {q} in v")
 			return true
 		end 'step'
 		try v.set(q, value: try lo.get(q) otherwise panic("lo: index out of range")) otherwise panic("rules: no element {q} in v")
@@ -1161,7 +1156,7 @@ end 'sidePick'
 // appendSpanStates adds every state whose spans of a, count(c) and n are any of spans.
 function appendSpanStates(mutates out RangeStateList, spans SpanList)
 	var choice = Ints.create(3)
-	let top = try spans.count() - 1 otherwise panic("rules: no spans")
+	let top = table.predecessor(spans.count())
 	var more = true
 	while more 'each'
 		out.push(startState(spans, pick: sidePick(choice)))
@@ -1172,7 +1167,7 @@ end 'appendSpanStates'
 // appendOneRelation adds every state whose spans of a, count(c) and n are any of spans, with one relation of pairs.
 function appendOneRelation(mutates out RangeStateList, spans SpanList, pairs Ints)
 	var choice = Ints.create(3)
-	let top = try spans.count() - 1 otherwise panic("rules: no spans")
+	let top = table.predecessor(spans.count())
 	var more = true
 	while more 'each'
 		let pick = sidePick(choice)
@@ -1213,7 +1208,7 @@ function appendChains(mutates out RangeStateList, qs Ints, spans SpanList)
 		if (try order.get(0) otherwise panic("order: index out of range")) != (try order.get(1) otherwise panic("order: index out of range")) and (try order.get(0) otherwise panic("order: index out of range")) != (try order.get(2) otherwise panic("order: index out of range")) and (try order.get(0) otherwise panic("order: index out of range")) != (try order.get(3) otherwise panic("order: index out of range")) and (try order.get(1) otherwise panic("order: index out of range")) != (try order.get(2) otherwise panic("order: index out of range")) and (try order.get(1) otherwise panic("order: index out of range")) != (try order.get(3) otherwise panic("order: index out of range")) and (try order.get(2) otherwise panic("order: index out of range")) != (try order.get(3) otherwise panic("order: index out of range")) 'distinct'
 			appendChainGaps(out, qs: qs, order: order, spans: spans)
 		end 'distinct'
-		more = stepFrom(order, from: 0 as Count, top: try n - 1 otherwise panic("rules: no quantities"))
+		more = stepFrom(order, from: 0 as Count, top: table.predecessor(n))
 	end 'orders'
 end 'appendChains'
 
@@ -1238,7 +1233,7 @@ end 'appendChainGaps'
 function stepFrom(mutates v Ints, from Count, top Count) returns bool
 	for i in 0 upto v.count() 'each'
 		if v.get(i) < top 'step'
-			v.set(i, value: past(v.get(i)))
+			v.set(i, value: table.successor(v.get(i)))
 			return true
 		end 'step'
 		v.set(i, value: from)
@@ -1515,7 +1510,7 @@ type Explorer
 	end 'new'
 
 	function begin(mutates self)
-		generation = try generation + 1 otherwise panic("rules: too many sets")
+		generation = table.successor(generation)
 	end 'begin'
 
 	function add(mutates self, code Count, mutates set Ints)

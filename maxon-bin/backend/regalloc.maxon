@@ -294,7 +294,7 @@ export type Colourer
 		var phys = 0 as RegMask
 		var k = fn.blockAt(b).endAt
 		while k > fn.blockAt(b).first 'instrs'
-			k = table.predecessor(k)
+			k = k - 1
 			ops.load(lv, k: k)
 			try physAfter.set(k, value: phys) otherwise panic("physAfter: index out of range")
 			try written.set(k, value: ops.physWrites) otherwise panic("written: index out of range")
@@ -338,7 +338,7 @@ export type Colourer
 			self.clearLive(v)
 		end 'params'
 		while liveList.count() > 0 'clear'
-			let last = try liveList.get(table.predecessor(liveList.count())) otherwise panic("liveList: index out of range")
+			let last = liveList.get(liveList.count() - 1)
 			self.clearLive(last)
 		end 'clear'
 	end 'surveyBlock'
@@ -752,13 +752,11 @@ export type Colourer
 	function foreignHomes() returns RegMask
 		var foreign = 0 as RegMask
 		let lent = self.lentMask()
-		var r = 0 as Count
-		while r < firstVirtual as Count 'registers'
+		for r in 0 upto firstVirtual as Count 'registers'
 			let bit = maskOfCount(r)
 			if (homes and bit) != 0 and (lent and bit) == 0 'home'
 				if (busy and bit) == 0 or (try homeless.get(try holder.get(r) otherwise panic("holder: index out of range")) otherwise panic("homeless: index out of range")) or (try reg.get(try holder.get(r) otherwise panic("holder: index out of range")) otherwise panic("reg: index out of range")) != r then foreign = foreign or bit
 			end 'home'
-			r = table.successor(r)
 		end 'registers'
 		return foreign
 	end 'foreignHomes'
@@ -774,17 +772,15 @@ export type Colourer
 		let roots = want and not foreign
 		var seen = want
 		queue.clear()
-		var r = 0 as Count
-		while r < firstVirtual as Count 'roots'
+		for r in 0 upto firstVirtual as Count 'roots'
 			if maskHas(roots, number: regNumOfCount(r)) then queue.push(r)
-			r = table.successor(r)
 		end 'roots'
 		var head = 0 as Count
 		var found = false
 		var at = 0 as Count
 		while head < queue.count() 'search'
 			let current = queue.get(head)
-			head = table.successor(head)
+			head = head + 1
 			if (busy and maskOfCount(current)) == 0 'free'
 				found = true
 				at = current
@@ -793,14 +789,12 @@ export type Colourer
 			let w = try holder.get(current) otherwise panic("holder: index out of range")
 			if not self.movable(w, k: k) then continue 'search'
 			let next = allocatable(arch, class: fn.classAt(w)) and not self.windowMask(w, k: k) and not self.bracketMask(w, k: k) and not reads and not seen and not foreign
-			var s = 0 as Count
-			while s < firstVirtual as Count 'next'
+			for s in 0 upto firstVirtual as Count 'next'
 				if maskHas(next, number: regNumOfCount(s)) 'reach'
 					seen = seen or maskOfCount(s)
 					try parent.set(s, value: current) otherwise panic("parent: index out of range")
 					queue.push(s)
 				end 'reach'
-				s = table.successor(s)
 			end 'next'
 		end 'search'
 		if not found then return 0
@@ -899,8 +893,7 @@ export type Colourer
 	// register, or with none, takes w's.
 	function takeFromDying(mutates self, fn MirFunction, w Count, k Count, keep RegMask, lent RegMask)
 		let suits = allocatable(arch, class: fn.classAt(w)) and not keep and not lent
-		var r = 0 as Count
-		while r < firstVirtual as Count 'registers'
+		for r in 0 upto firstVirtual as Count 'registers'
 			let bit = maskOfCount(r)
 			if (suits and busy and bit) != 0 'held'
 				let d = try holder.get(r) otherwise panic("holder: index out of range")
@@ -927,7 +920,6 @@ export type Colourer
 					end 'swap'
 				end 'dying'
 			end 'held'
-			r = table.successor(r)
 		end 'registers'
 		panic("backend: in {fn.symbol}, virtual register {vregAt(w)} must leave its register before instruction {k} and has nowhere to go: the values live across it are more than the registers it leaves, which spilling rules out")
 	end 'takeFromDying'

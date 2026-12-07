@@ -119,19 +119,19 @@ export type Copies
 				let fail = ir.failTarget(f.instrAt(k))
 				if fail != ir.noBlock 'fails'
 					let t = ir.blockIndex(fail)
-					try preds.set(t, value: table.successor(try preds.get(t) otherwise panic("preds: index out of range"))) otherwise panic("preds: index out of range")
+					table.countUp(preds, at: t)
 				end 'fails'
 			end 'instrs'
 			regs.clear()
 			ir.termReads(f, t: f.blocks.get(b).term, out: regs)
 			for i in 0 upto regs.count() 'termReads'
 				let r = ir.regIndex(regs.get(i))
-				try reads.set(r, value: table.successor(try reads.get(r) otherwise panic("reads: index out of range"))) otherwise panic("reads: index out of range")
+				table.countUp(reads, at: r)
 			end 'termReads'
 			ir.visitBlock(successors, f: f, b: b)
 			for e in 0 upto successors.out.count() 'edges'
 				let t = ir.blockIndex(successors.out.get(e))
-				try preds.set(t, value: table.successor(try preds.get(t) otherwise panic("preds: index out of range"))) otherwise panic("preds: index out of range")
+				table.countUp(preds, at: t)
 			end 'edges'
 		end 'blocks'
 	end 'count'
@@ -141,7 +141,7 @@ export type Copies
 		ir.instrReads(f, x: x, out: regs)
 		for i in 0 upto regs.count() 'reads'
 			let r = ir.regIndex(regs.get(i))
-			try reads.set(r, value: table.successor(try reads.get(r) otherwise panic("reads: index out of range"))) otherwise panic("reads: index out of range")
+			table.countUp(reads, at: r)
 		end 'reads'
 	end 'countReads'
 
@@ -216,7 +216,7 @@ export type Copies
 		let copy = f.instrAt(k)
 		let x = ir.regIndex(ir.copySrc(copy))
 		let at = table.itemAt(defAt, at: x)
-		if at == 0 or f.instrAt(linkIndex(at)).op != ir.Opcode.opDatum then return false
+		if at == 0 or f.instrAt(at - 1).op != ir.Opcode.opDatum then return false
 		let c = ir.regIndex(copy.dst)
 		self.startWalk(k)
 		var seen = 0 as Count
@@ -273,7 +273,7 @@ export type Copies
 		while at < derived.count() 'regs'
 			let r = derived.get(at)
 			let inner = at > 0
-			at = table.successor(at)
+			at = at + 1
 			for k in 0 upto f.instrs.count() 'instrs'
 				if editor.isRemoved(k) then continue 'instrs'
 				let y = f.instrAt(k)
@@ -352,8 +352,9 @@ export type Copies
 	// the same box; where it is, the drop is removed.
 	function moved(mutates self, f ir.IrFunction, k Count) returns bool
 		let x = ir.regIndex(ir.copySrc(f.instrAt(k)))
-		if (try defAt.get(x) otherwise panic("defAt: index out of range")) == 0 then return false
-		let d = linkIndex(try defAt.get(x) otherwise panic("defAt: index out of range"))
+		let link = table.itemAt(defAt, at: x)
+		if link == 0 then return false
+		let d = link - 1
 		let b = try blockOf.get(k) otherwise panic("blockOf: index out of range")
 		if f.instrAt(d).op != ir.Opcode.opLoadField or (try blockOf.get(d) otherwise panic("blockOf: index out of range")) != b then return false
 		let base = ir.loadFieldObj(f.instrAt(d))
@@ -384,7 +385,7 @@ export type Copies
 	function fieldOf(f ir.IrFunction, addr ir.Reg, base ir.Reg) returns Count
 		let at = try defAt.get(ir.regIndex(addr)) otherwise panic("defAt: index out of range")
 		if at == 0 then return noField
-		let i = linkIndex(at)
+		let i = at - 1
 		if f.instrAt(i).op != ir.Opcode.opFieldAddr or ir.fieldAddrObj(f.instrAt(i)) != base then return noField
 		return table.successor(ir.fieldAddrOffset(f.instrAt(i)))
 	end 'fieldOf'

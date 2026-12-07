@@ -292,8 +292,7 @@ type Parser
 	// logicalDepthAfterIndentTokens is that indentation before the tabs of the `#if` regions that hold the line.
 	function logicalDepthAfterIndentTokens() returns Count
 		var depth = format.depth
-		var i = pos
-		while i < toks.count() 'scan'
+		for i in pos upto toks.count() 'scan'
 			let kind = toks.get(i).kind
 			if kind == TokenKind.indent 'indent'
 				depth = table.successor(depth)
@@ -302,7 +301,6 @@ type Parser
 			end 'dedent' else 'code'
 				return depth
 			end 'code'
-			i = table.successor(i)
 		end 'scan'
 		return depth
 	end 'logicalDepthAfterIndentTokens'
@@ -344,10 +342,10 @@ type Parser
 	// ends the condition of.
 	function atHandlerBinding() returns bool
 		if pos < 4 then return false
-		let closing = table.predecessor(pos)
-		let name = table.predecessor(closing)
-		let opening = table.predecessor(name)
-		return (try toks.get(table.predecessor(opening)) otherwise panic("toks: index out of range")).kind == TokenKind.kw_otherwise and (try toks.get(opening) otherwise panic("toks: index out of range")).kind == TokenKind.lParen and (try toks.get(name) otherwise panic("toks: index out of range")).kind == TokenKind.name and (try toks.get(closing) otherwise panic("toks: index out of range")).kind == TokenKind.rParen
+		let closing = pos - 1
+		let name = closing - 1
+		let opening = name - 1
+		return (try toks.get(opening - 1) otherwise panic("toks: index out of range")).kind == TokenKind.kw_otherwise and (try toks.get(opening) otherwise panic("toks: index out of range")).kind == TokenKind.lParen and (try toks.get(name) otherwise panic("toks: index out of range")).kind == TokenKind.name and (try toks.get(closing) otherwise panic("toks: index out of range")).kind == TokenKind.rParen
 	end 'atHandlerBinding'
 
 	// scanParen reads the tokens from the parenthesis the parser is at to the one that closes it: whether a comma stands
@@ -367,7 +365,7 @@ type Parser
 			end 'close' else if kind == TokenKind.comma and depth == 0 'comma'
 				hasComma = true
 			end 'comma'
-			i = table.successor(i)
+			i = i + 1
 		end 'scan'
 		return ParenScan.make(hasComma, closing: toks.count())
 	end 'scanParen'
@@ -392,13 +390,13 @@ type Parser
 		var depth = 0 as Count
 		var i = pos
 		while i > 0 'scan'
-			i = table.predecessor(i)
+			i = i - 1
 			let kind = (try toks.get(i) otherwise panic("toks: index out of range")).kind
 			if kind == TokenKind.rParen or kind == TokenKind.rBracket or kind == TokenKind.rBrace 'close'
 				depth = table.successor(depth)
 			end 'close' else if kind == TokenKind.lParen or kind == TokenKind.lBracket or kind == TokenKind.lBrace 'open'
 				if depth == 0 then return true
-				depth = table.predecessor(depth)
+				depth = depth - 1
 			end 'open' else if kind == TokenKind.kw_in and depth == 0 'header'
 				return false
 			end 'header' else if kind == TokenKind.newline or kind == TokenKind.indent or kind == TokenKind.dedent 'lineStart'
@@ -470,7 +468,7 @@ type Parser
 		var i = pos
 		while i < toks.count() and toks.get(i).kind != TokenKind.newline 'line'
 			if toks.get(i).kind == kind then return true
-			i = table.successor(i)
+			i = i + 1
 		end 'line'
 		return false
 	end 'lineHolds'
@@ -682,8 +680,8 @@ type Parser
 	// none of.
 	function followsSettingWord() returns bool
 		if pos < 2 then return false
-		let word = table.predecessor(pos)
-		let at = table.predecessor(word)
+		let word = pos - 1
+		let at = word - 1
 		return (try toks.get(word) otherwise panic("toks: index out of range")).kind == TokenKind.name and (try toks.get(at) otherwise panic("toks: index out of range")).kind == TokenKind.at and (at == 0 or isLineBoundary((try toks.get(table.predecessor(at)) otherwise panic("toks: index out of range")).kind))
 	end 'followsSettingWord'
 
@@ -702,7 +700,7 @@ type Parser
 		while true 'lines'
 			var first = lineEnd
 			while first > 0 and not isLineBoundary((try toks.get(table.predecessor(first)) otherwise panic("toks: index out of range")).kind) 'back'
-				first = table.predecessor(first)
+				first = first - 1
 			end 'back'
 			if (try toks.get(first) otherwise panic("toks: index out of range")).kind == TokenKind.kw_requires 'requires'
 				clauses = true
@@ -712,10 +710,10 @@ type Parser
 				return false
 			end 'other'
 			if first == 0 then return false
-			let boundary = (try toks.get(table.predecessor(first)) otherwise panic("toks: index out of range")).kind
+			let boundary = (try toks.get(first - 1) otherwise panic("toks: index out of range")).kind
 			if boundary == TokenKind.indent then return clauses
 			if boundary != TokenKind.newline then return false
-			lineEnd = table.predecessor(first)
+			lineEnd = first - 1
 		end 'lines'
 		return false
 	end 'followsLeadingClauses'
@@ -750,7 +748,7 @@ type Parser
 		while at < lineStart 'lines'
 			var stop = at
 			while stop < lineStart and src.text.byteAt(stop) != byteNewline 'scan'
-				stop = table.successor(stop)
+				stop = stop + 1
 			end 'scan'
 			if stop == lineStart then break 'lines'
 			let blank = isBlankLine(src.text, from: at, until: stop)
@@ -783,7 +781,7 @@ type Parser
 	function lineEndWithin(begin Count, lineStart Count) returns Count
 		var stop = begin
 		while stop < lineStart and src.text.byteAt(stop) != byteNewline 'scan'
-			stop = table.successor(stop)
+			stop = stop + 1
 		end 'scan'
 		return stop
 	end 'lineEndWithin'
@@ -866,7 +864,7 @@ type Parser
 		following = try self.logicalDepthAfterIndentTokens() + regions otherwise panic("the indentation overflows")
 		var back = kinds.count()
 		while back > 0 'comments'
-			back = table.predecessor(back)
+			back = back - 1
 			if (try kinds.get(back) otherwise panic("kinds: index out of range")) == GapLine.comment 'comment'
 				try tabs.set(back, value: following) otherwise panic("tabs: index out of range")
 			end 'comment' else if (try kinds.get(back) otherwise panic("kinds: index out of range")) != GapLine.blank 'directive'
@@ -1023,7 +1021,7 @@ type Parser
 			if toks.get(third).kind == TokenKind.lParen then return self.lineOpensBody(first)
 			var line = third
 			while line < toks.count() and toks.get(line).kind != TokenKind.newline 'attribute'
-				line = table.successor(line)
+				line = line + 1
 			end 'attribute'
 			if line >= toks.count() then return false
 			return self.declaresFunctionAt(table.successor(line))
@@ -1035,9 +1033,9 @@ type Parser
 	// follows with no blank line between.
 	function followsAttributeLine() returns bool
 		if pos < 2 then return false
-		var i = table.predecessor(pos)
-		while i > 0 and not isLineBoundary((try toks.get(table.predecessor(i)) otherwise panic("toks: index out of range")).kind) 'back'
-			i = table.predecessor(i)
+		var i = pos - 1
+		while i > 0 and not isLineBoundary((try toks.get(i - 1) otherwise panic("toks: index out of range")).kind) 'back'
+			i = i - 1
 		end 'back'
 		return (try toks.get(i) otherwise panic("toks: index out of range")).kind == TokenKind.at
 	end 'followsAttributeLine'
@@ -1281,7 +1279,7 @@ function strRoomNew(length Count) returns StrRoom
 end 'strRoomNew'
 
 function strRoomPut(mutates room StrRoom, at Count, byte Byte)
-	try room.set(at, value: byte) otherwise panic("a text is written past its room")
+	table.setItemAt(room, at: at, value: byte)
 end 'strRoomPut'
 
 function strRoomCopy(mutates room StrRoom, at Count, text String, from Count, until Count)
@@ -1426,7 +1424,7 @@ function addNameUses(mutates found ast.NameUses, toks Tokens, keywords NameWords
 	var next = from
 	for t in toks 'tokens'
 		while next < keywords.count() and keywords.get(next) < t.start 'passed'
-			next = table.successor(next)
+			next = next + 1
 		end 'passed'
 		var named = t.kind == TokenKind.name
 		if not named and next < keywords.count() and keywords.get(next) == t.start then named = true
@@ -1876,8 +1874,7 @@ function memberAround(p Parser, at Count, keepsNames bool) returns Option with M
 	end 'starts'
 	if not found then return Option.none
 	var depth = 0 as Count
-	var i = table.successor(start)
-	while i < p.toks.count() 'tokens'
+	for i in table.successor(start) upto p.toks.count() 'tokens'
 		let kind = p.toks.get(i).kind
 		if kind == TokenKind.fileEnd or kind == TokenKind.eof then return Option.none
 		if kind == TokenKind.indent 'deeper'
@@ -1887,11 +1884,10 @@ function memberAround(p Parser, at Count, keepsNames bool) returns Option with M
 				if at > i then return Option.none
 				return Option.some(MemberSpan.make(start, until: i, keepsName: keepsNames))
 			end 'closes'
-			depth = table.predecessor(depth)
+			depth = depth - 1
 		end 'shallower' else if depth == 0 and i >= at and kind != TokenKind.kw_end and startsLine(p.tokAt(table.predecessor(i)).kind) 'next'
 			return Option.some(MemberSpan.make(start, until: i, keepsName: keepsNames))
 		end 'next'
-		i = table.successor(i)
 	end 'tokens'
 	return Option.none
 end 'memberAround'
@@ -1995,7 +1991,7 @@ function stubWords(p Parser, at Count, until Count, member bool) returns Option 
 	if p.tokAt(from).kind == TokenKind.at 'attribute'
 		// An attribute stands on the line above what it applies to.
 		while from < until and p.tokAt(from).kind != TokenKind.newline 'line'
-			from = table.successor(from)
+			from = from + 1
 		end 'line'
 		from = table.successor(from)
 	end 'attribute'
@@ -2022,7 +2018,7 @@ end 'stubWords'
 function keywordAfterModifiers(toks Tokens, at Count) returns Count
 	var i = at
 	while i < toks.count() and (toks.get(i).kind == TokenKind.kw_export or toks.get(i).kind == TokenKind.kw_public or toks.get(i).kind == TokenKind.kw_static) 'modifiers'
-		i = table.successor(i)
+		i = i + 1
 	end 'modifiers'
 	return i
 end 'keywordAfterModifiers'
@@ -2059,13 +2055,13 @@ function skipToNextDeclaration(mutates p Parser, from Count, start Count)
 	var depth = 0 as Count
 	while not p.atEndOfInput() 'tokens'
 		let kind = p.tokAt(p.pos).kind
-		if depth == 0 and p.pos >= from and p.pos > start and startsLine(p.tokAt(table.predecessor(p.pos)).kind) and (startsDeclaration(kind) or p.atTestDecl()) 'next'
+		if depth == 0 and p.pos >= from and p.pos > start and startsLine(p.tokAt(p.pos - 1).kind) and (startsDeclaration(kind) or p.atTestDecl()) 'next'
 			return
 		end 'next'
 		if kind == TokenKind.indent 'deeper'
 			depth = table.successor(depth)
 		end 'deeper' else if kind == TokenKind.dedent and depth > 0 'shallower'
-			depth = table.predecessor(depth)
+			depth = depth - 1
 		end 'shallower'
 		p.advance()
 	end 'tokens'

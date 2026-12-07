@@ -856,7 +856,7 @@ end 'senderSlowed'
 function countedAhead(d SharedData) returns Count
 	var parked = 0 as Count
 	for e in d.senders 'senders'
-		if e mod senderTag == 1 then parked = try parked + 1 otherwise panic("interp: a count of tasks past a word")
+		if e mod senderTag == 1 then parked = table.successor(parked)
 	end 'senders'
 	let sent = try d.gate mod serviceClosed - parked otherwise panic("interp: more tasks parked than places")
 	return try sent + d.posted otherwise panic("interp: a count past a word")
@@ -893,11 +893,11 @@ end 'markAgain'
 // go.
 function startTaken(mutates d SharedData, posted bool) returns project.CountList
 	if posted 'posted'
-		d.posted = try d.posted - 1 otherwise panic("interp: a posted message started that was not queued")
+		d.posted = table.predecessor(d.posted)
 	end 'posted' else 'sent'
-		d.gate = try d.gate - 1 otherwise panic("interp: a message taken that no send reserved")
+		d.gate = table.predecessor(d.gate)
 	end 'sent'
-	d.handled = try d.handled + 1 otherwise panic("interp: a count of starts past a word")
+	d.handled = table.successor(d.handled)
 	var passed = project.CountList.create(0)
 	if d.listedOn != 0 then return passed
 	while not d.marks.isEmpty() 'marks'
@@ -977,7 +977,7 @@ function countTurn(mutates vm Vm, svc Count) throws Halt
 		try caughtUp(vm, svc: svc)
 		return
 	end 'drained'
-	vm.h.sharedAt(at).turn = try vm.h.sharedAt(at).turn + 1 otherwise panic("interp: a turn past a word")
+	vm.h.sharedAt(at).turn = table.successor(vm.h.sharedAt(at).turn)
 	if vm.h.sharedAt(at).turn >= vm.turnLimit 'full'
 		vm.h.sharedAt(at).turn = 0
 		vm.h.sharedAt(at).behind = true
@@ -1090,7 +1090,7 @@ function completed(mutates vm Vm, svc Count)
 	var s = svc
 	while s != 0 'up'
 		let at = vm.h.oDataAt(s)
-		vm.h.sharedAt(at).generation = try vm.h.sharedAt(at).generation + 1 otherwise panic("interp: a generation past a word")
+		vm.h.sharedAt(at).generation = table.successor(vm.h.sharedAt(at).generation)
 		let rows = exchange(vm.h.sharedAt(at).watchers, value: project.CountList.create(0))
 		for i in 0 upto rows.count() 'rows'
 			finishPromise(vm, row: rows.get(i))
@@ -1101,7 +1101,7 @@ function completed(mutates vm Vm, svc Count)
 		s = 0
 		if parent != 0 'parented'
 			let pa = vm.h.oDataAt(parent)
-			vm.h.sharedAt(pa).children = try vm.h.sharedAt(pa).children - 1 otherwise panic("interp: a child completed that its parent did not count")
+			vm.h.sharedAt(pa).children = table.predecessor(vm.h.sharedAt(pa).children)
 			if vm.h.sharedAt(pa).ownEnded and vm.h.sharedAt(pa).children == 0 then s = parent
 		end 'parented'
 	end 'up'
@@ -1120,7 +1120,7 @@ function entryServiceAdopt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Ha
 	end 'twice'
 	vm.h.sharedAt(child).parent = parent
 	let pa = vm.h.oDataAt(parent)
-	vm.h.sharedAt(pa).children = try vm.h.sharedAt(pa).children + 1 otherwise panic("interp: a count past a word")
+	vm.h.sharedAt(pa).children = table.successor(vm.h.sharedAt(pa).children)
 end 'entryServiceAdopt'
 
 // entryServiceFreed is the call of the native drop routine of a service's handle type, which the IR never makes: the
@@ -1604,7 +1604,7 @@ function entryServiceViewMark(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let mark = markOf(vm, b: b)
 	let kept = try mark - mark mod 2 otherwise panic("interp: a mark below its own bit")
 	if argNum(vm, f: f, x: x, i: 2) != 0 'shed'
-		try vm.behaviours.capturesNAt(b).set(0, value: ir.wordOfBits(try kept + 1 otherwise panic("interp: a mark past a word"))) otherwise panic("capturesNAt: index out of range")
+		try vm.behaviours.capturesNAt(b).set(0, value: ir.wordOfBits(table.successor(kept))) otherwise panic("capturesNAt: index out of range")
 		return
 	end 'shed'
 	try vm.behaviours.capturesNAt(b).set(0, value: ir.wordOfBits(kept)) otherwise panic("capturesNAt: index out of range")

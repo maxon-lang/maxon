@@ -33,7 +33,7 @@ export function writeSidecar(mutates p ast.Project, lines CodeLines, out FilePat
 	var local = 0 as Count
 	for f in 0 upto lines.functions.count() 'functions'
 		while r < lines.rowOffsets.count() and lines.rowOffsets.get(r) < lines.startAt(f) 'before'
-			r = ir.succ(r)
+			r = r + 1
 		end 'before'
 		var origin = mxdbg.MxdbgOrigin.synthesized
 		if r < lines.rowOffsets.count() and lines.rowOffsets.get(r) < lines.endAt(f) 'placed'
@@ -42,7 +42,7 @@ export function writeSidecar(mutates p ast.Project, lines CodeLines, out FilePat
 		w.addFunction(lines.functions.get(f), displayName: lines.functions.get(f), origin: origin, codeStart: mxdbg.mxdbgWord(lines.startAt(f)), codeEnd: mxdbg.mxdbgWord(lines.endAt(f)), prologueOffset: mxdbg.mxdbgWord(lines.frameAt(f).prologue), frameSize: mxdbg.mxdbgWord(lines.frameAt(f).size), paramCount: mxdbg.mxdbgWord(lines.frameAt(f).params))
 		while local < lines.locals.count() and lines.localFunctionAt(local) == f 'locals'
 			writeLocal(w, types: types, local: lines.locals.get(local))
-			local = ir.succ(local)
+			local = local + 1
 		end 'locals'
 	end 'functions'
 	if local != lines.locals.count() 'apart'
@@ -53,7 +53,7 @@ export function writeSidecar(mutates p ast.Project, lines CodeLines, out FilePat
 		let call = lines.siteCallAt(s)
 		let field = ir.spanSite(call)
 		var parent = mxdbg.MxdbgNoInlineSite
-		if field != ir.ownBody then parent = mxdbg.mxdbgWord(ir.pred(field))
+		if field != ir.ownBody then parent = mxdbg.mxdbgWord(field - 1)
 		let place = SourcePlace.of(p, span: call, firstFile: firstFile)
 		w.addInlineSite(lines.siteCallees.get(s), parent: parent, callFileId: place.file, callLine: place.line, callColumn: place.column, origin: originOf(p, module: try siteModules.get(s) otherwise panic("siteModules: index out of range")))
 	end 'sites'
@@ -131,7 +131,7 @@ function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, lines CodeLines, 
 	for r in 0 upto lines.rowOffsets.count() 'rows'
 		let offset = lines.rowOffsets.get(r)
 		while f < lines.functions.count() and lines.endAt(f) <= offset 'function'
-			f = ir.succ(f)
+			f = f + 1
 		end 'function'
 		let entersFunction = f != lastFunction
 		lastFunction = f
@@ -163,16 +163,16 @@ function writeRanges(mutates w mxdbg.MxdbgWriter, lines CodeLines)
 				w.addInlineRange(mxdbg.mxdbgWord(start), codeEnd: mxdbg.mxdbgWord(lines.endAt(f)), site: mxdbg.mxdbgWord(site))
 				open = false
 			end 'close'
-			f = ir.succ(f)
+			f = f + 1
 		end 'function'
 		let field = ir.spanSite(lines.rowSpanAt(r))
-		if open and (field == ir.ownBody or ir.pred(field) != site) 'end'
+		if open and (field == ir.ownBody or field - 1 != site) 'end'
 			w.addInlineRange(mxdbg.mxdbgWord(start), codeEnd: mxdbg.mxdbgWord(offset), site: mxdbg.mxdbgWord(site))
 			open = false
 		end 'end'
 		if not open and field != ir.ownBody 'begin'
 			open = true
-			site = ir.pred(field)
+			site = field - 1
 			start = offset
 		end 'begin'
 	end 'rows'
@@ -196,8 +196,8 @@ end 'siteModulesOf'
 
 function noteSiteModule(mutates modules Array with diag.ModuleID, span ir.Word)
 	let field = ir.spanSite(span)
-	if span != ir.noSpan and field != ir.ownBody and (try modules.get(ir.pred(field)) otherwise panic("modules: index out of range")) == noModule 'first'
-		try modules.set(ir.pred(field), value: ir.spanModule(span)) otherwise panic("modules: index out of range")
+	if span != ir.noSpan and field != ir.ownBody and (try modules.get(table.predecessor(field)) otherwise panic("modules: index out of range")) == noModule 'first'
+		try modules.set(field - 1, value: ir.spanModule(span)) otherwise panic("modules: index out of range")
 	end 'first'
 end 'noteSiteModule'
 

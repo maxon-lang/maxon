@@ -186,7 +186,7 @@ export type Switches
 	// constants that only it read: nothing reads them once the block ends in the lowered code.
 	function dropTest(mutates self, f ir.IrFunction, cond ir.Reg)
 		if table.itemAt(reads, at: ir.regIndex(cond)) != 1 then return
-		let k = linkIndex(table.itemAt(definedAt, at: ir.regIndex(cond)))
+		let k = table.predecessor(table.itemAt(definedAt, at: ir.regIndex(cond)))
 		let x = f.instrAt(k)
 		editor.remove(k)
 		self.release(ir.cmpLeft(x))
@@ -198,7 +198,7 @@ export type Switches
 		let i = ir.regIndex(r)
 		let n = table.itemAt(reads, at: i)
 		table.setItemAt(reads, at: i, value: table.predecessor(n))
-		if n == 1 and table.itemAt(isConst, at: i) then editor.remove(linkIndex(table.itemAt(definedAt, at: i)))
+		if n == 1 and table.itemAt(isConst, at: i) then editor.remove(table.predecessor(table.itemAt(definedAt, at: i)))
 	end 'release'
 
 	// facts finds what the pass reads of each register and block, and which blocks a chain passes through.
@@ -309,7 +309,7 @@ export type Switches
 		if t.kind != ir.TermKind.termBranch then return SwitchTest.none()
 		let defined = table.itemAt(definedAt, at: ir.regIndex(ir.branchCond(t)))
 		if defined == 0 then return SwitchTest.none()
-		let k = linkIndex(defined)
+		let k = defined - 1
 		if k < block.first or k >= block.endAt then return SwitchTest.none()
 		let x = f.instrAt(k)
 		if x.op != ir.Opcode.opCmp or ir.cmpOp(x) != ir.CmpOp.cmpEq then return SwitchTest.none()
@@ -393,7 +393,7 @@ export type Switches
 	function intern(mutates self, f ir.IrFunction, e SwitchEdge) returns SwitchEdge
 		let at = pool.count()
 		for i in 0 upto e.count 'args'
-			pool.push(regAt(f.args, i: sum(e.start, b: i)))
+			pool.push(table.itemAt(f.args, at: sum(e.start, b: i)))
 		end 'args'
 		return SwitchEdge.make(e.target, start: at, count: e.count)
 	end 'intern'
@@ -403,7 +403,7 @@ export type Switches
 	function armOf(mutates self, f ir.IrFunction, e SwitchEdge) returns Count
 		let kept = self.intern(f, e: e)
 		for a in 0 upto arms.count() 'arms'
-			if self.sameEdge(edgeAt(arms, i: a), other: kept) 'same'
+			if self.sameEdge(table.itemAt(arms, at: a), other: kept) 'same'
 				pool.truncate(kept.start)
 				return table.successor(a)
 			end 'same'
@@ -416,7 +416,7 @@ export type Switches
 	function sameEdge(a SwitchEdge, other SwitchEdge) returns bool
 		if a.target != other.target or a.count != other.count then return false
 		for i in 0 upto a.count 'args'
-			if regAt(pool, i: sum(a.start, b: i)) != regAt(pool, i: sum(other.start, b: i)) then return false
+			if table.itemAt(pool, at: sum(a.start, b: i)) != table.itemAt(pool, at: sum(other.start, b: i)) then return false
 		end 'args'
 		return true
 	end 'sameEdge'
@@ -454,14 +454,14 @@ export type Switches
 	function emitYielding(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, fb SwitchEdge) returns bool
 		let fallbackYield = yieldOf(f, e: fb)
 		if not fallbackYield.valid then return false
-		let low = runAt(runs, i: 0).lo
+		let low = table.itemAt(runs, at: 0).lo
 		let limit = self.tableLimit()
-		if not self.within(low, high: runAt(runs, i: table.predecessor(runs.count())).hi, limit: limit) then return false
+		if not self.within(low, high: table.itemAt(runs, at: table.predecessor(runs.count())).hi, limit: limit) then return false
 		var values = ir.WordList.create(0)
 		var gaps = false
 		for r in 0 upto runs.count() 'runs'
-			let run = runAt(runs, i: r)
-			let y = yieldOf(f, e: edgeAt(arms, i: table.predecessor(run.arm)))
+			let run = table.itemAt(runs, at: r)
+			let y = yieldOf(f, e: table.itemAt(arms, at: table.predecessor(run.arm)))
 			if not y.valid or y.exits != fallbackYield.exits or y.join != fallbackYield.join then return false
 			while values.count() < distanceOf(low, toward: run.lo) 'gap'
 				values.push(fallbackYield.value)
@@ -513,7 +513,7 @@ export type Switches
 	function masksFit() returns bool
 		if self.armsOfRuns().count() > maxBitTestArms then return false
 		let width = bitTestSpan as FullRangeInt
-		let gap = try (runAt(runs, i: table.predecessor(runs.count())).hi as FullRangeInt) - (runAt(runs, i: 0).lo as FullRangeInt) otherwise width
+		let gap = try (table.itemAt(runs, at: table.predecessor(runs.count())).hi as FullRangeInt) - (table.itemAt(runs, at: 0).lo as FullRangeInt) otherwise width
 		return gap < width
 	end 'masksFit'
 
@@ -521,8 +521,8 @@ export type Switches
 	// the fallback where it is not, and then a test of the bit that the value less the first run's is, of the mask of each
 	// arm in turn: the last arm's is left out where the runs leave no gap, since what the others did not take is its.
 	function emitMasks(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, fb SwitchEdge)
-		let low = runAt(runs, i: 0).lo
-		let span = table.successor(distanceOf(low, toward: runAt(runs, i: table.predecessor(runs.count())).hi))
+		let low = table.itemAt(runs, at: 0).lo
+		let span = table.successor(distanceOf(low, toward: table.itemAt(runs, at: table.predecessor(runs.count())).hi))
 		var index as ir.Reg
 		let inside = self.rangeTest(f, block: block, tested: tested, low: low, length: try span as ir.Word otherwise panic("opt: a span past the word"), index: index)
 		var cur = self.newBlock(f)
@@ -535,7 +535,7 @@ export type Switches
 		let each = self.armsOfRuns()
 		for a in 0 upto each.count() 'arms'
 			let arm = table.itemAt(each, at: a)
-			let yes = edgeAt(arms, i: table.predecessor(arm)).clone()
+			let yes = table.itemAt(arms, at: table.predecessor(arm)).clone()
 			if table.successor(a) == each.count() and covered == span 'last'
 				self.jumpTo(f, block: cur, e: yes)
 				return
@@ -639,7 +639,7 @@ export type Switches
 		for o in order 'cases'
 			let v = table.itemAt(caseValue, at: o)
 			let arm = table.itemAt(caseArm, at: o)
-			if self.sameEdge(edgeAt(arms, i: table.predecessor(arm)), other: fallback) then continue 'cases'
+			if self.sameEdge(table.itemAt(arms, at: table.predecessor(arm)), other: fallback) then continue 'cases'
 			if runs.count() > 0 'previous'
 				var last = runs.pop()
 				if last.arm == arm and v == try last.hi + 1 otherwise panic("opt: a case past the largest word") 'extends'
@@ -657,7 +657,7 @@ export type Switches
 	function tableFits() returns bool
 		let r = runs.count()
 		if r < minTableRuns then return false
-		return self.within(runAt(runs, i: 0).lo, high: runAt(runs, i: table.predecessor(r)).hi, limit: self.tableLimit())
+		return self.within(table.itemAt(runs, at: 0).lo, high: table.itemAt(runs, at: r - 1).hi, limit: self.tableLimit())
 	end 'tableFits'
 
 	// emitTree makes the runs from up to upTo, which are two or more, the code of block `block`: a chain of their tests when
@@ -668,8 +668,8 @@ export type Switches
 		if n <= maxRangeRuns 'chain'
 			var cur = block
 			for i in from upto upTo 'runs'
-				let run = runAt(runs, i: i).clone()
-				let yes = edgeAt(arms, i: table.predecessor(run.arm)).clone()
+				let run = table.itemAt(runs, at: i).clone()
+				let yes = table.itemAt(arms, at: table.predecessor(run.arm)).clone()
 				if table.successor(i) < upTo 'more'
 					let next = self.newBlock(f)
 					self.testRun(f, block: cur, tested: tested, run: run, yes: yes, no: plainEdge(next))
@@ -683,7 +683,7 @@ export type Switches
 		let mid = sum(from, b: n / 2)
 		let left = self.newBlock(f)
 		let right = self.newBlock(f)
-		let below = editor.appendCmpConst(f, b: block, op: ir.CmpOp.cmpLt, left: tested, v: runAt(runs, i: mid).lo.clone(), unsigned: false)
+		let below = editor.appendCmpConst(f, b: block, op: ir.CmpOp.cmpLt, left: tested, v: table.itemAt(runs, at: mid).lo.clone(), unsigned: false)
 		self.branchTo(f, block: block, cond: below, yes: plainEdge(left), no: plainEdge(right))
 		self.emitTree(f, block: left, tested: tested, fb: fb, from: from, upTo: mid)
 		self.emitTree(f, block: right, tested: tested, fb: fb, from: mid, upTo: upTo)
@@ -706,14 +706,14 @@ export type Switches
 	// fallback's edge for the ones that no run has.
 	function emitTable(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, fb SwitchEdge)
 		let first = f.cases.count()
-		var next = runAt(runs, i: 0).lo
+		var next = table.itemAt(runs, at: 0).lo
 		for r in 0 upto runs.count() 'runs'
-			let run = runAt(runs, i: r).clone()
+			let run = table.itemAt(runs, at: r).clone()
 			while next < run.lo 'gap'
 				self.pushCase(f, v: next, e: fb)
 				next = next + 1
 			end 'gap'
-			let e = edgeAt(arms, i: table.predecessor(run.arm)).clone()
+			let e = table.itemAt(arms, at: table.predecessor(run.arm)).clone()
 			while next <= run.hi 'values'
 				self.pushCase(f, v: next, e: e)
 				next = try next + 1 otherwise panic("opt: a table past the largest word")
@@ -733,7 +733,7 @@ export type Switches
 	function pushArgs(mutates self, mutates f ir.IrFunction, e SwitchEdge) returns ir.Index
 		let start = ir.indexOf(f.args.count())
 		for i in 0 upto e.count 'args'
-			f.args.push(regAt(pool, i: sum(e.start, b: i)))
+			f.args.push(table.itemAt(pool, at: sum(e.start, b: i)))
 		end 'args'
 		return start
 	end 'pushArgs'
@@ -813,7 +813,7 @@ function yieldOf(f ir.IrFunction, e SwitchEdge) returns SwitchYield
 	if x.op != ir.Opcode.opConst then return SwitchYield.none()
 	let t = target.term.clone()
 	if t.kind == ir.TermKind.termRet and ir.retValue(t) == x.dst then return SwitchYield.make(ir.constValue(x), exits: true, join: ir.noBlock)
-	if t.kind == ir.TermKind.termJump and ir.jumpArgsCount(t) == 1 and regAt(f.args, i: ir.jumpArgsStart(t)) == x.dst then return SwitchYield.make(ir.constValue(x), exits: false, join: ir.jumpTarget(t))
+	if t.kind == ir.TermKind.termJump and ir.jumpArgsCount(t) == 1 and table.itemAt(f.args, at: ir.jumpArgsStart(t)) == x.dst then return SwitchYield.make(ir.constValue(x), exits: false, join: ir.jumpTarget(t))
 	return SwitchYield.none()
 end 'yieldOf'
 
@@ -843,15 +843,3 @@ end 'minOf'
 function kindOf(f ir.IrFunction, r ir.Reg) returns ir.IrKind
 	return try f.regs.get(ir.regIndex(r)) otherwise panic("opt: a register past the function's")
 end 'kindOf'
-
-function regAt(a ir.RegList, i Count) returns ir.Reg
-	return try a.get(i) otherwise panic("opt: a register past its list")
-end 'regAt'
-
-function edgeAt(a SwitchEdges, i Count) returns borrowed SwitchEdge
-	return try a.get(i) otherwise panic("opt: an arm past its list")
-end 'edgeAt'
-
-function runAt(a SwitchRuns, i Count) returns borrowed SwitchRun
-	return try a.get(i) otherwise panic("opt: a run past its list")
-end 'runAt'

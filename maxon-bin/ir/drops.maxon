@@ -5,7 +5,7 @@ end 'pushScope'
 
 // popScope leaves the innermost scope, dropping what it holds.
 export function popScope(mutates l Lowerer, p ast.Project, ms ast.ModuleState)
-	unwind(l, p: p, ms: ms, depth: pred(l.scopes.count()))
+	unwind(l, p: p, ms: ms, depth: table.predecessor(l.scopes.count()))
 	try l.scopes.pop() otherwise ignore
 end 'popScope'
 
@@ -14,12 +14,8 @@ end 'popScope'
 export function unwind(mutates l Lowerer, p ast.Project, ms ast.ModuleState, depth Count)
 	var i = l.scopes.count()
 	while i > depth 'scopes'
-		i = pred(i)
-		var n = l.scopeAt(i).drops.count()
-		while n > 0 'drops'
-			n = pred(n)
-			emitDrop(l, d: l.scopeAt(i).dropAt(n).clone())
-		end 'drops'
+		i = i - 1
+		emitDropsFrom(l, scope: i, mark: 0)
 		if l.scopeAt(i).drains 'drain'
 			let walk = l.scopeAt(i).walk.clone()
 			let arr = load(l, slot: walk.slot)
@@ -52,6 +48,15 @@ function emitDrop(mutates l Lowerer, d PendingDrop)
 	end 'reg'
 end 'emitDrop'
 
+// emitDropsFrom drops what the scope at scope holds past its first mark drops, the last first.
+function emitDropsFrom(mutates l Lowerer, scope Count, mark Count)
+	var n = l.scopeAt(scope).drops.count()
+	while n > mark 'drops'
+		n = n - 1
+		emitDrop(l, d: l.scopeAt(scope).dropAt(n).clone())
+	end 'drops'
+end 'emitDropsFrom'
+
 // ownLocal makes the block that is open drop a local when it ends. The slot holds nothing until the local is given a
 // value, and nothing again once it is moved from, and dropping an empty slot does nothing, so the drop needs no knowledge
 // of which path ran.
@@ -59,7 +64,7 @@ export function ownLocal(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	if not owning(kindOf(l, p: p, ms: ms, t: t)) then return
 	var i = l.scopes.count()
 	while i > 0 'scopes'
-		i = pred(i)
+		i = i - 1
 		if l.scopeAt(i).block 'block'
 			let ty = dropType(l, p: p, ms: ms, t: t)
 			l.scopeAt(i).drops.push(PendingDrop.ofSlot(slot, ty: ty))
@@ -71,7 +76,7 @@ end 'ownLocal'
 
 // ownTemp makes the innermost scope drop a fresh value that nothing owns.
 function ownTemp(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID)
-	let top = pred(l.scopes.count())
+	let top = table.predecessor(l.scopes.count())
 	let ty = dropType(l, p: p, ms: ms, t: t)
 	l.scopeAt(top).drops.push(PendingDrop.ofReg(v, ty: ty))
 end 'ownTemp'
@@ -83,7 +88,7 @@ function disownTemp(mutates l Lowerer, v Reg)
 	var i = 0 as Count
 	for d in scope.drops 'each'
 		if not d.inSlot and d.reg == v then found = i
-		i = succ(i)
+		i = table.successor(i)
 	end 'each'
 	if found < i then _ = try scope.drops.remove(found) otherwise panic("ir: a temporary past its scope's")
 	l.scopes.push(scope)

@@ -64,14 +64,15 @@ export function witnessTable(p ast.Project, mutates ms ast.ModuleState, module d
 			some(fid) then methods.push(fid)
 			none then return Option.none
 		end 'method'
-		if lendsByAddressIn(p, ms: ms, f: try methods.get(pred(methods.count())) otherwise panic("methods: index out of range")) != lendsByAddressIn(p, ms: ms, f: reqs.get(i).sig) 'lending'
+		let method = methods.get(methods.count() - 1)
+		if lendsByAddressIn(p, ms: ms, f: method) != lendsByAddressIn(p, ms: ms, f: reqs.get(i).sig) 'lending'
 			panic("lower: '{name}' lends by address and its requirement does not, or the other way about (check.lendsInSelf)")
 		end 'lending'
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: try methods.get(pred(methods.count())) otherwise panic("methods: index out of range")).intrinsic != ast.Intrinsic.intrNone 'builtin'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).intrinsic != ast.Intrinsic.intrNone 'builtin'
 			pushInstanceError(p, module: module, site: site, code: diag.errUnsupported, message: "Unsupported: an interface value of a '{ast.typeName(ms.types, reads: p.types, t: concrete)}', whose '{name}' is built in, has no code to call through its table; call it on the value, or through a bound of a type parameter", errs: errs)
 			return Option.none
 		end 'builtin'
-		if ast.defers(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: try methods.get(pred(methods.count())) otherwise panic("methods: index out of range"))) 'deferring'
+		if ast.defers(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)) 'deferring'
 			pushInstanceError(p, module: module, site: site, code: diag.errUnsupported, message: "Unsupported: an interface value of a '{ast.typeName(ms.types, reads: p.types, t: concrete)}', whose '{name}' defers its reply, which only a send runs: send it through a handle of the service, a '{ast.typeName(ms.types, reads: p.types, t: concrete)}.handle' or the interface's handle", errs: errs)
 			return Option.none
 		end 'deferring'
@@ -93,7 +94,7 @@ function boundLinkName(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns 
 	for arg in ast.typeArgsOf(ms.types, reads: p.types, t: t) 'args'
 		args.push(boundLinkName(p, ms: ms, t: arg))
 	end 'args'
-	return "{name}[{ast.joinNames(args, sep: ", ")}]"
+	return "{name}[{args.joined(separator: ", ")}]"
 end 'boundLinkName'
 
 // widenedOrRefused is how a value of concrete, which no declaration the module sees says implements wanted, is widened to
@@ -306,12 +307,12 @@ function lowerWidenStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID
 	if stub.hasReceiver 'receiver'
 		let kind = passedKind(l, p: p, ms: ms, conv: stub.selfConv, t: stub.ownerTy)
 		args.push(paramReg(l, index: index, kind: kind))
-		index = succ(index)
+		index = table.successor(index)
 	end 'receiver'
 	for param in stub.params 'params'
 		let kind = passedKind(l, p: p, ms: ms, conv: param.conv, t: param.ty)
 		args.push(paramReg(l, index: index, kind: kind))
-		index = succ(index)
+		index = table.successor(index)
 	end 'params'
 	let from = stub.widenedFrom
 	let v = newReg(l, kind: kindOf(l, p: p, ms: ms, t: from))
@@ -330,10 +331,10 @@ function lowerWidenStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID
 		l.b.terminate(l.cur, t: newBranch(failed, ifTrue: thrown, ifFalse: ok))
 		l.cur = ok
 	end 'throwing'
-	let table = tableOfBox(l, p: p, ms: ms, e: 0 as ast.NodeID, src: from, iface: stub.retTy, lent: false)
+	let witnesses = tableOfBox(l, p: p, ms: ms, e: 0 as ast.NodeID, src: from, iface: stub.retTy, lent: false)
 	let box = newReg(l, kind: IrKind.kindManaged)
 	let held = boxed(l, p: p, ms: ms, v: v, t: from)
-	let instr = l.b.box(box, t: table, src: held)
+	let instr = l.b.box(box, t: witnesses, src: held)
 	emit(l, i: instr)
 	return finishStub(l, p: p, ms: ms, fn: fn, result: box, instances: instances)
 end 'lowerWidenStub'

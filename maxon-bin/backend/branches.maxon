@@ -115,16 +115,7 @@ export type BlockLayout
 
 	// relax marks the site at a position of the last writing as relaxed.
 	function relax(mutates self, at Count)
-		var low = 0 as Count
-		var high = sites.count()
-		while low < high 'search'
-			let middle = (try low + high otherwise panic("backend: more branch sites than memory")) / 2
-			if (try sites.get(middle) otherwise panic("sites: index out of range")) < at 'below'
-				low = table.successor(middle)
-			end 'below' else 'above'
-				high = middle
-			end 'above'
-		end 'search'
+		let low = table.firstAtLeast(sites, from: 0, until: sites.count(), value: at)
 		if low == sites.count() or (try sites.get(low) otherwise panic("sites: index out of range")) != at 'none'
 			panic("backend: a far branch at {at} that is no conditional branch along an edge")
 		end 'none'
@@ -215,7 +206,7 @@ export type BlockLayout
 			var steps = 0 as Count
 			while (try forwards.get(at) otherwise panic("forwards: index out of range")) and steps <= blocks 'follow'
 				at = fn.edgeAt(refIndex(fn.instrAt(fn.blockAt(at).first))).target as Count
-				steps = table.successor(steps)
+				steps = steps + 1
 			end 'follow'
 			if steps > blocks 'cycle'
 				try forwards.set(b, value: false) otherwise panic("forwards: index out of range")
@@ -255,7 +246,7 @@ export type BlockLayout
 		end 'scan'
 		var back = fn.order.count()
 		while back > 0 'chains'
-			back = table.predecessor(back)
+			back = back - 1
 			let b = try fn.order.get(back) otherwise panic("backend: a position past the layout")
 			if not self.skipsBlock(b as Count) then self.extendLeaves(b as Count)
 		end 'chains'
@@ -322,10 +313,10 @@ export type BlockLayout
 	function noteBranches(mutates self, fn MirFunction, b Count)
 		let first = fn.blockFirst(b)
 		var stop = fn.blockEnd(b)
-		if stop > first and isTableJumpAt(fn, k: table.predecessor(stop)) then stop = table.predecessor(stop)
+		if stop > first and isTableJumpAt(fn, k: stop - 1) then stop = stop - 1
 		var at = stop
-		while at > first and fn.refAt(table.predecessor(at)) == MRef.edge 'tail'
-			at = table.predecessor(at)
+		while at > first and fn.refAt(at - 1) == MRef.edge 'tail'
+			at = at - 1
 		end 'tail'
 		var checks = false
 		for k in first upto at 'middle'
@@ -404,7 +395,7 @@ export type BlockLayout
 			var live = flagsLiveOut(fn, b: b, liveIn: flagsLiveIn)
 			var k = fn.blocks.get(b).endAt
 			while k > fn.blocks.get(b).first 'instrs'
-				k = table.predecessor(k)
+				k = k - 1
 				try flagsLiveAfter.set(k, value: live) otherwise panic("flagsLiveAfter: index out of range")
 				if killsFlags(fn.instrAt(k)) then live = false
 				if readsFlagsOf(fn.instrAt(k)) then live = true

@@ -62,9 +62,9 @@ type Deliveries
 	// send counts a message of a pair that behaviour from sent, 0 for a task, and gives its place among the pair's messages,
 	// from 1.
 	function send(mutates self, pair Count, from Count) returns Count
-		try sent.set(pair, value: try (try sent.get(pair) otherwise panic("sent: index out of range")) + 1 otherwise panic("interp: more messages than a word")) otherwise panic("sent: index out of range")
+		table.countUp(sent, at: pair)
 		if from != 0 and from == (try by.get(pair) otherwise panic("by: index out of range")) 'again'
-			try run.set(pair, value: try (try run.get(pair) otherwise panic("run: index out of range")) + 1 otherwise panic("interp: more messages than a word")) otherwise panic("run: index out of range")
+			table.countUp(run, at: pair)
 		end 'again' else 'first'
 			try by.set(pair, value: from) otherwise panic("by: index out of range")
 			try run.set(pair, value: 1) otherwise panic("run: index out of range")
@@ -84,7 +84,7 @@ type Deliveries
 	// handle counts the message of a pair at place seq as it is handled, and gives whether it came in its turn: the one after
 	// the last the pair had handled.
 	function handle(mutates self, pair Count, seq Count) returns bool
-		let inTurn = seq == (try (try handled.get(pair) otherwise panic("handled: index out of range")) + 1 otherwise panic("interp: more messages than a word"))
+		let inTurn = seq == table.successor(try handled.get(pair) otherwise panic("handled: index out of range"))
 		try handled.set(pair, value: seq) otherwise panic("handled: index out of range")
 		return inTurn
 	end 'handle'
@@ -230,7 +230,7 @@ end 'noteStopped'
 function noteDelivered(mutates vm Vm, b Count, verb String)
 	let pair = vm.behaviours.pairAt(b)
 	if pair == 0 then return
-	let handledValue = try vm.behaviours.handledAt(b) + 1 otherwise panic("interp: a count past a word")
+	let handledValue = table.successor(vm.behaviours.handledAt(b))
 	try vm.behaviours.handled.set(b, value: handledValue) otherwise panic("Behaviours.handled: an index past the end")
 	let what = "message {vm.behaviours.pairSeqAt(b)} of {senderText(vm, key: vm.deliveries.senderAt(pair))} to {objectText(vm, o: vm.deliveries.receiverAt(pair))} (behaviour #{vm.behaviours.seqAt(b)})"
 	if vm.behaviours.handledAt(b) > 1 'again'
@@ -264,9 +264,7 @@ function checkEnded(mutates vm Vm)
 		seen.push(svc)
 		// A pending word holds one message at most, whose behaviour its sends queue without being slowed.
 		var words = vm.h.sharedAt(vm.h.oDataAt(svc)).pending.count()
-		if vm.h.sharedAt(vm.h.oDataAt(svc)).sheds 'horizon'
-			words = try words - 1 otherwise panic("interp: a service that sheds without its horizon")
-		end 'horizon'
+		if vm.h.sharedAt(vm.h.oDataAt(svc)).sheds then words = table.predecessor(words)
 		let bound = queueBound(vm.deliveries, svc: svc, turn: vm.turnLimit)
 		if bound.isSome() 'stated'
 			let most = vm.h.sharedAt(vm.h.oDataAt(svc)).most

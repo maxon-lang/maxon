@@ -118,7 +118,7 @@ type DirectiveWalker
 	// lays the code out.
 	function live() returns bool
 		if formatting or frames.count() == 0 then return true
-		return (try frames.get(table.predecessor(frames.count())) otherwise panic("frames: index out of range")).live
+		return frames.get(frames.count() - 1).live
 	end 'live'
 
 	// keep passes the token on, unless it ends the indentation that the tokens before it began and nothing was left in: a
@@ -135,7 +135,7 @@ type DirectiveWalker
 	// atLineStart is whether the directive at a starts its line.
 	function atLineStart(a Count) returns bool
 		if a == 0 then return true
-		return startsLine(self.kindAt(table.predecessor(a)))
+		return startsLine(self.kindAt(a - 1))
 	end 'atLineStart'
 
 	// endLine leaves the directive line that starts at the token first and ends at the newline at pos, and records its
@@ -202,20 +202,18 @@ type DirectiveWalker
 			end 'alternate' else if kind == TokenKind.hashEndif 'close'
 				try self.close()
 			end 'close' else if kind == TokenKind.dedent and table.successor(pos) < raw.count() and (self.kindAt(table.successor(pos)) == TokenKind.hashElse or self.kindAt(table.successor(pos)) == TokenKind.hashEndif) 'branchEnd'
-				pos = table.successor(pos)
+				pos = pos + 1
 			end 'branchEnd' else 'token'
-				if self.live() 'kept'
-					let here = pos
-					self.keep(here)
-				end 'kept'
+				let here = pos
+				if self.live() then self.keep(here)
 				if kind == TokenKind.fileEnd 'file'
 					if frames.count() > 0 'unterminated'
-						let openAt = (try frames.get(table.predecessor(frames.count())) otherwise panic("frames: index out of range")).at
+						let openAt = frames.get(frames.count() - 1).at
 						throw self.refuse(diag.errDirectiveUnbalanced, message: diag.directiveUnterminated(), at: openAt)
 					end 'unterminated'
 					file = table.successor(file)
 				end 'file'
-				pos = table.successor(pos)
+				pos = here + 1
 			end 'token'
 		end 'tokens'
 	end 'walk'
@@ -251,10 +249,10 @@ type DirectiveWalker
 		if not self.atLineStart(at) 'inLine'
 			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("a directive at the start of a line", got: hashElseText), at: at)
 		end 'inLine'
-		let top = table.predecessor(frames.count())
-		let branchLive = (try frames.get(top) otherwise panic("frames: index out of range")).parentLive and not (try frames.get(top) otherwise panic("frames: index out of range")).taken
-		(try frames.get(top) otherwise panic("frames: index out of range")).live = branchLive
-		(try frames.get(top) otherwise panic("frames: index out of range")).taken = (try frames.get(top) otherwise panic("frames: index out of range")).taken or branchLive
+		let top = frames.count() - 1
+		let branchLive = frames.get(top).parentLive and not frames.get(top).taken
+		frames.get(top).live = branchLive
+		frames.get(top).taken = frames.get(top).taken or branchLive
 		pos = table.successor(pos)
 		try self.endLine(at, opens: true)
 	end 'alternate'

@@ -204,7 +204,7 @@ export type Selector
 		if d == noDefAt or (try readCount.get(ir.regIndex(r)) otherwise panic("readCount: index out of range")) != 1 then return false
 		var k = irAt
 		while k > f.blockAt(irBlock).first 'back'
-			k = table.predecessor(k)
+			k = k - 1
 			if k == (d as Count) then return true
 			if f.instrAt(k).op != ir.Opcode.opConst then return false
 		end 'back'
@@ -281,7 +281,7 @@ export type Selector
 	function beforeConstants(f ir.IrFunction, at Count) returns Count
 		var k = at
 		while k > f.blockAt(irBlock).first 'back'
-			k = table.predecessor(k)
+			k = k - 1
 			if f.instrAt(k).op != ir.Opcode.opConst then return k
 		end 'back'
 		return noInstrBefore
@@ -1082,11 +1082,11 @@ function emitSyscall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	requireSystemReach(sel.system, fn: fn, ins: ins, call: HostCall.kernel)
 	let start = ir.syscallArgsStart(ins)
 	let count = ir.syscallArgsCount(ins)
-	let words = try count - 1 otherwise panic("backend: a system call with no number")
+	let words = table.predecessor(count)
 	if words > conventionArgCount(sel.arch, kind: ConventionKind.syscall, system: sel.system) 'many'
 		panic("backend: a system call of more words than the system call convention has registers for")
 	end 'many'
-	let first = try start + 1 otherwise panic("backend: an argument past the pool")
+	let first = table.successor(start)
 	for i in 0 upto words 'registers'
 		sel.copy(physOfCount(conventionArg(sel.arch, kind: ConventionKind.syscall, system: sel.system, index: i) as Count), src: argAt(fn, start: first, index: i))
 	end 'registers'
@@ -1290,8 +1290,8 @@ end 'argAt'
 function emitCallCode(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let start = ir.callCodeArgsStart(ins)
 	let count = ir.callCodeArgsCount(ins)
-	let words = try count - 1 otherwise panic("backend: a call of code with no address")
-	sel.addWords(fn, start: try start + 1 otherwise panic("backend: an argument past the pool"), count: words)
+	let words = table.predecessor(count)
+	sel.addWords(fn, start: table.successor(start), count: words)
 	sel.callRegister(argAt(fn, start: start, index: 0))
 	sel.takeResult(ins.dst, float: false)
 end 'emitCallCode'
@@ -1311,7 +1311,7 @@ function emitCallValue(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let count = ir.callValueArgsCount(ins)
 	let closure = argAt(fn, start: start, index: 0)
 	let code = sel.load(closure, disp: imm32Of(closureCodeOffset))
-	sel.addArgs(fn, start: try start + 1 otherwise panic("backend: an argument past the pool"), count: try count - 1 otherwise panic("backend: a call of a function value with no closure"), floats: ir.callFloats(fn, x: ins), first: 1)
+	sel.addArgs(fn, start: table.successor(start), count: table.predecessor(count), floats: ir.callFloats(fn, x: ins), first: 1)
 	sel.addArg(closure, float: false)
 	sel.callRegister(code)
 	sel.takeResult(ins.dst, float: ir.callReturnsFloat(ins))
@@ -1326,10 +1326,10 @@ function emitCallWitness(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let count = ir.callWitnessArgsCount(ins)
 	let iface = argAt(fn, start: start, index: 0)
 	let value = sel.load(iface, disp: imm32Of(ifaceValueOffset))
-	let table = sel.load(iface, disp: imm32Of(ifaceTableOffset))
-	let entry = sel.addImm(table, imm: imm32Of(try (tableFirstMethod + ir.callWitnessSlot(ins)) * tableEntrySize(sel.arch) otherwise panic("backend: a table past memory")))
+	let witnesses = sel.load(iface, disp: imm32Of(ifaceTableOffset))
+	let entry = sel.addImm(witnesses, imm: imm32Of(try (tableFirstMethod + ir.callWitnessSlot(ins)) * tableEntrySize(sel.arch) otherwise panic("backend: a table past memory")))
 	sel.addArg(value, float: ir.isFloatAt(ir.callFloats(fn, x: ins), place: 0))
-	sel.addArgs(fn, start: try start + 1 otherwise panic("backend: an argument past the pool"), count: try count - 1 otherwise panic("backend: a witness call with no interface value"), floats: ir.callFloats(fn, x: ins), first: 1)
+	sel.addArgs(fn, start: table.successor(start), count: table.predecessor(count), floats: ir.callFloats(fn, x: ins), first: 1)
 	let word = sel.load(iface, disp: imm32Of(ifaceWordOffset))
 	sel.addArg(word, float: false)
 	sel.callRegister(entry)
@@ -1650,7 +1650,7 @@ end 'emitBox'
 function emitWhen(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let index = ir.whenBody(fn, x: ins)
 	let captures = ir.whenCapturesCount(ins)
-	let params = try captures + 1 otherwise panic("backend: a behaviour past memory")
+	let params = table.successor(captures)
 	if fn.bodyAt(index).paramCount != params or fn.bodyAt(index).serviceType == ast.noType 'shape'
 		panic("backend: a behaviour's body does not take its service's state and its captures, which its thunk passes it")
 	end 'shape'
@@ -1832,16 +1832,16 @@ end 'emitThrow'
 // the body of a closure, which takes the closure, its first parameter, last.
 function paramPosition(k Count, count Count, closure bool) returns Count
 	if not closure then return k
-	if k == 0 then return try count - 1 otherwise panic("backend: a closure's body with no parameters")
+	if k == 0 then return table.predecessor(count)
 	return k - 1
 end 'paramPosition'
 
 // paramAtPosition is the parameter that the internal convention passes at a position, which paramPosition gives.
 function paramAtPosition(position Count, count Count, closure bool) returns Count
 	if not closure then return position
-	let last = try count - 1 otherwise panic("backend: a closure's body with no parameters")
+	let last = table.predecessor(count)
 	if position == last then return 0
-	return try position + 1 otherwise panic("backend: a parameter past the count")
+	return table.successor(position)
 end 'paramAtPosition'
 
 // selectFunction writes the code of one function into the unit: its machine IR, by the rules and the helpers, then
@@ -2049,7 +2049,7 @@ function selectOrRefuse(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 		reportRefusals(p, ms: ms, f: f, refusals: written, errs: errs)
 		return
 	end 'refused'
-	sel.allocator.spiller.clock.spilledLoops = try sel.allocator.spiller.clock.spilledLoops + 1 otherwise panic("backend: more functions spilled than memory")
+	sel.allocator.spiller.clock.spilledLoops = table.successor(sel.allocator.spiller.clock.spilledLoops)
 	_ = selectFunction(sel, p: p, ms: ms, f: f, symbol: symbol, instance: instance, closure: closure, rule: HotLoops.spill)
 end 'selectOrRefuse'
 
@@ -2059,7 +2059,7 @@ function selectBodyAt(mutates sel Selector, p ast.Project, mutates ms ast.Module
 	if depth == path.count() 'here'
 		return selectFunction(sel, p: p, ms: ms, f: f, symbol: symbol, instance: instance, closure: closure, rule: HotLoops.test)
 	end 'here'
-	return selectBodyAt(sel, p: p, ms: ms, f: f.bodyAt(try path.get(depth) otherwise panic("path: index out of range")), path: path, depth: ir.succ(depth), symbol: symbol, instance: instance, closure: closure)
+	return selectBodyAt(sel, p: p, ms: ms, f: f.bodyAt(try path.get(depth) otherwise panic("path: index out of range")), path: path, depth: table.successor(depth), symbol: symbol, instance: instance, closure: closure)
 end 'selectBodyAt'
 
 // reportRefusals reports each hot loop of f that E5001 refuses, at the function's declaration, since the IR keeps no

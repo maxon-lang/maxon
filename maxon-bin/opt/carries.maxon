@@ -46,7 +46,8 @@ export type CarryPairs
 	var inPair as Array with bool
 	var order as Array with Count
 	// By place, over the order: where it is in it, the place of the first pair of the chain it is a link of, whether it
-	// goes above a chain and the next that goes above the same chain, and by place the first of those.
+	// goes above a chain and the next that goes above the same chain, and by place the first and last of those, as chainAppend
+	// links them: a place plus 1.
 	var at as Array with Count
 	var chainFirst as Array with Count
 	var lifted as Array with bool
@@ -233,16 +234,16 @@ export type CarryPairs
 		end 'where'
 		resetPlaces(chainFirst, n: n, value: noCarryPlace)
 		ir.resetFlags(lifted, n: n)
-		resetPlaces(nextLifted, n: n, value: noCarryPlace)
-		resetPlaces(firstLifted, n: n, value: noCarryPlace)
-		resetPlaces(lastLifted, n: n, value: noCarryPlace)
+		resetPlaces(nextLifted, n: n, value: noChain)
+		resetPlaces(firstLifted, n: n, value: noChain)
+		resetPlaces(lastLifted, n: n, value: noChain)
 		var any = false
 		for p in 0 upto order.count() 'links'
 			let w = table.itemAt(order, at: p)
 			let link = self.linkBefore(f, w: w)
 			if link == noCarryPlace then continue
 			// link is the place of the out before; the chain starts at its word's chain, or at its word.
-			let linkWord = table.itemAt(order, at: try table.itemAt(at, at: link) - 1 otherwise panic("opt: a link's out with no word before it"))
+			let linkWord = table.itemAt(order, at: table.predecessor(table.itemAt(at, at: link)))
 			var start = table.itemAt(chainFirst, at: linkWord)
 			if start == noCarryPlace then start = linkWord
 			try chainFirst.set(w, value: start) otherwise panic("opt: a place past the block's")
@@ -250,13 +251,7 @@ export type CarryPairs
 				let e = table.itemAt(order, at: g)
 				if self.liftable(f, e: e, start: start) 'lift'
 					try lifted.set(e, value: true) otherwise panic("opt: a place past the block's")
-					let last = table.itemAt(lastLifted, at: start)
-					if last == noCarryPlace 'firstLift'
-						try firstLifted.set(start, value: e) otherwise panic("opt: a place past the block's")
-					end 'firstLift' else 'nextLift'
-						try nextLifted.set(last, value: e) otherwise panic("opt: a place past the block's")
-					end 'nextLift'
-					try lastLifted.set(start, value: e) otherwise panic("opt: a place past the block's")
+					chainAppend(firstLifted, tail: lastLifted, next: nextLifted, at: start, link: table.successor(e))
 					any = true
 				end 'lift'
 			end 'between'
@@ -267,9 +262,9 @@ export type CarryPairs
 			let e = table.itemAt(order, at: p)
 			if table.itemAt(lifted, at: e) then continue
 			var l = table.itemAt(firstLifted, at: e)
-			while l != noCarryPlace 'lifts'
-				arranged.push(l)
-				l = table.itemAt(nextLifted, at: l)
+			while l != noChain 'lifts'
+				arranged.push(l - 1)
+				l = table.itemAt(nextLifted, at: l - 1)
 			end 'lifts'
 			arranged.push(e)
 		end 'rewrite'

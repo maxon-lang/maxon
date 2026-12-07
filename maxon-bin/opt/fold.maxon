@@ -330,7 +330,7 @@ export type Fold
 	function queueUses(mutates self, r ir.Reg)
 		var link = try useHead.get(ir.regIndex(r)) otherwise panic("useHead: index out of range")
 		while link != noChain 'uses'
-			let at = linkIndex(link)
+			let at = link - 1
 			let operand = try useItem.get(at) otherwise panic("useItem: index out of range")
 			self.push(operand)
 			link = try useNext.get(at) otherwise panic("useNext: index out of range")
@@ -340,7 +340,7 @@ export type Fold
 	function drain(mutates self, mutates f ir.IrFunction)
 		while head < tail 'items'
 			let it = try queue.get(head) otherwise panic("queue: index out of range")
-			head = table.successor(head)
+			head = head + 1
 			let index = it / itemKinds
 			let kind = it mod itemKinds
 			if kind == itemInstr 'instr'
@@ -423,7 +423,7 @@ export type Fold
 			if (try useTail.get(j) otherwise panic("useTail: index out of range")) == noChain 'empty'
 				try useHead.set(j, value: try useHead.get(i) otherwise panic("useHead: index out of range")) otherwise panic("useHead: index out of range")
 			end 'empty' else 'append'
-				try useNext.set(linkIndex(try useTail.get(j) otherwise panic("useTail: index out of range")), value: try useHead.get(i) otherwise panic("useHead: index out of range")) otherwise panic("useNext: index out of range")
+				try useNext.set(table.predecessor(try useTail.get(j) otherwise panic("useTail: index out of range")), value: try useHead.get(i) otherwise panic("useHead: index out of range")) otherwise panic("useNext: index out of range")
 			end 'append'
 			try useTail.set(j, value: try useTail.get(i) otherwise panic("useTail: index out of range")) otherwise panic("useTail: index out of range")
 			try useHead.set(i, value: noChain) otherwise panic("useHead: index out of range")
@@ -702,7 +702,7 @@ export type Fold
 	function killChain(mutates self, anchor Count)
 		var link = try chainFirst.get(anchor) otherwise panic("chainFirst: index out of range")
 		while link != noChain 'chain'
-			let j = linkIndex(link)
+			let j = link - 1
 			try dead.set(j, value: true) otherwise panic("dead: index out of range")
 			self.killChain(anchorOf(j))
 			link = try chainNext.get(j) otherwise panic("chainNext: index out of range")
@@ -932,7 +932,7 @@ export type Fold
 	function chainInto(mutates self, anchor Count)
 		var link = try chainFirst.get(anchor) otherwise panic("chainFirst: index out of range")
 		while link != noChain 'chain'
-			let j = linkIndex(link)
+			let j = link - 1
 			self.chainInto(anchorOf(j))
 			self.ordered(j)
 			link = try chainNext.get(j) otherwise panic("chainNext: index out of range")
@@ -966,8 +966,9 @@ export type Fold
 				self.markInstr(f, k: def as Count)
 				continue 'marks'
 			end 'instr'
-			if (try paramOf.get(i) otherwise panic("paramOf: index out of range")) == 0 then continue 'marks'
-			let e = try (try paramOf.get(i) otherwise panic("paramOf: index out of range")) - 1 otherwise panic("opt: a parameter out of order")
+			let link = table.itemAt(paramOf, at: i)
+			if link == 0 then continue 'marks'
+			let e = link - 1
 			let b = try paramBlock.get(e) otherwise panic("paramBlock: index out of range")
 			let at = try e - f.blockAt(b).params otherwise panic("opt: a parameter before its block's")
 			self.edgesInto(f, b: b)
@@ -1132,11 +1133,6 @@ function unaryValue(x ir.Instr, a ir.Word) returns ir.Word
 	if x.op == ir.Opcode.opFloatToInt then return ir.evalFloatToInt(a)
 	panic("opt: an instruction that is no operation of one operand is folded as one")
 end 'unaryValue'
-
-// linkIndex is the index that a link of a chain or a use list, which is not noChain, names.
-function linkIndex(link Count) returns Count
-	return try link - 1 otherwise panic("opt: a link that ends its list is followed")
-end 'linkIndex'
 
 // zeroCounts makes the first n elements of a 0, growing it to n if it is shorter.
 function zeroCounts(mutates a Array with Count, n Count)

@@ -162,13 +162,13 @@ export type Leaves
 	// placeOf is the place of the leaf f in its module's list.
 	export function placeOf(f ast.FuncID) returns Count
 		if not self.holds(f) then panic("opt: the place of a function that is no leaf")
-		return linkIndex(placeIn(places, f: f))
+		return table.predecessor(placeIn(places, f: f))
 	end 'placeOf'
 
 	// bodyPlaceOf is the place of the body f in its module's list.
 	export function bodyPlaceOf(f ast.FuncID) returns Count
 		if not self.holdsBody(f) then panic("opt: the place of a function that is no body")
-		return linkIndex(placeIn(bodies, f: f))
+		return table.predecessor(placeIn(bodies, f: f))
 	end 'bodyPlaceOf'
 
 	// add makes the function f, at place in its module's list, one of the leaves, and no body.
@@ -363,7 +363,7 @@ function calleesFirst(fns ir.IrFunctionList, slot Count) returns Array with Coun
 						if (try state.get(j) otherwise panic("state: index out of range")) == unseenFunction then next = table.successor(j)
 					end 'own'
 				end 'call'
-				k = table.successor(k)
+				k = k + 1
 			end 'calls'
 			try cursor.set(top, value: k) otherwise panic("cursor: index out of range")
 			if next == noPlace 'done'
@@ -372,7 +372,7 @@ function calleesFirst(fns ir.IrFunctionList, slot Count) returns Array with Coun
 				_ = stack.pop()
 				_ = try cursor.pop() otherwise panic("opt: an empty walk")
 			end 'done' else 'deeper'
-				let j = linkIndex(next)
+				let j = next - 1
 				try state.set(j, value: openFunction) otherwise panic("state: index out of range")
 				stack.push(j)
 				cursor.push(0)
@@ -509,7 +509,7 @@ export type Inliner
 					var place as Count
 					_ = findInlinee(f.instrAt(k), f: f, own: own, named: named, fromOwn: fromOwn, list: list, place: place)
 					self.splice(f, call: call, callee: inlineeOf(ownFns, named: named, fromOwn: fromOwn, list: list, place: place), span: span)
-					sites = try sites + 1 otherwise panic("opt: more calls inlined than memory")
+					sites = table.successor(sites)
 				end 'copy' else 'kept'
 					splicer.push(f.instrAt(k).clone(), span: ir.spanAt(f, k: k))
 				end 'kept'
@@ -1001,7 +1001,7 @@ function prunedCost(mutates plan InlinePlan, f ir.IrFunction, call ir.Instr, cal
 			if table.itemAt(plan.areaAt, at: arg) then table.setItemAt(plan.inFrame, at: ir.regIndex(callee.instrs.get(k).dst), value: true)
 			if at != noPlace 'constant'
 				try plan.known.set(ir.regIndex(callee.instrs.get(k).dst), value: true) otherwise panic("InlinePlan.known: an index past the end")
-				try plan.values.set(ir.regIndex(callee.instrs.get(k).dst), value: ir.constValue(f.instrAt(linkIndex(at)))) otherwise panic("InlinePlan.values: an index past the end")
+				try plan.values.set(ir.regIndex(callee.instrs.get(k).dst), value: ir.constValue(f.instrAt(at - 1))) otherwise panic("InlinePlan.values: an index past the end")
 			end 'constant'
 		end 'param' else if callee.instrs.get(k).op == ir.Opcode.opConst 'const'
 			try plan.known.set(ir.regIndex(callee.instrs.get(k).dst), value: true) otherwise panic("InlinePlan.known: an index past the end")
@@ -1229,7 +1229,7 @@ function treeCost(g ir.IrFunction, current ast.FuncID, own Leaves, ownFns ir.IrF
 				continue 'instrs'
 			end 'noCall'
 			var inner as Count
-			if not copiedCost(g.instrAt(k), f: g, current: current, own: own, ownFns: ownFns, named: named, depth: try depth - 1 otherwise panic("opt: a copy below its depth"), cost: inner) 'kept'
+			if not copiedCost(g.instrAt(k), f: g, current: current, own: own, ownFns: ownFns, named: named, depth: table.predecessor(depth), cost: inner) 'kept'
 				return false
 			end 'kept'
 			cost = sum(cost, b: inner)
@@ -1286,7 +1286,7 @@ function givenConstants(mutates plan InlinePlan, f ir.IrFunction, call ir.Instr,
 	for j in 0 upto callee.instrs.count() 'params'
 		if opAt(callee, k: j) != ir.Opcode.opLoadParam then continue 'params'
 		let param = callee.instrAt(j)
-		let given = ir.regIndex(regAt(f.args, i: try outerArgs + ir.loadParamParam(param) otherwise panic("opt: an argument past memory")))
+		let given = ir.regIndex(table.itemAt(f.args, at: try outerArgs + ir.loadParamParam(param) otherwise panic("opt: an argument past memory")))
 		if table.itemAt(plan.constAt, at: given) != noPlace then plan.scratch.push(param.dst)
 	end 'params'
 	return plan.scratch.count() > 0
@@ -1345,7 +1345,7 @@ function passesAnyOf(f ir.IrFunction, call ir.Instr, regs ir.RegList) returns bo
 	for i in 0 upto ir.callArgsCount(call) 'args'
 		let arg = callArg(f, call: call, at: i)
 		for j in 0 upto regs.count() 'regs'
-			if regAt(regs, i: j) == arg then return true
+			if table.itemAt(regs, at: j) == arg then return true
 		end 'regs'
 	end 'args'
 	return false

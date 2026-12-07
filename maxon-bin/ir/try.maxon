@@ -7,7 +7,7 @@ end 'enterTry'
 // (TryHandler.panics).
 function enterPanickingTry(mutates l Lowerer, target BlockID, binding Index, panics ast.NodeID) returns TryHandler
 	let depth = l.scopes.count()
-	let mark = l.scopeAt(pred(depth)).drops.count()
+	let mark = l.scopeAt(table.predecessor(depth)).drops.count()
 	var h = TryHandler.make(false, target: target, depth: depth, mark: mark, pending: l.pending.count(), binding: binding)
 	h.panics = panics
 	l.handlers.push(h.clone())
@@ -39,7 +39,7 @@ export function failureBiased(mutates l Lowerer, p ast.Project, ms ast.ModuleSta
 	if l.handlers.count() == 0 'unhandled'
 		panic("lower: an operation of {funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: l.fn)} that can fail is outside every try; the range analysis should have refused it")
 	end 'unhandled'
-	let h = l.handlerAt(pred(l.handlers.count())).clone()
+	let h = l.handlerAt(l.handlers.count() - 1).clone()
 	var error = err
 	let stub = l.b.newBlock()
 	let resume = l.cur
@@ -53,7 +53,7 @@ export function failureBiased(mutates l Lowerer, p ast.Project, ms ast.ModuleSta
 		dropPending(l, first: 0 as Count, past: l.pending.count())
 		unwind(l, p: p, ms: ms, depth: 0 as Count)
 		if error == noReg 'literal'
-			error = konst(l, value: try (succ(errorCase)) as Word otherwise panic("ir: an error case is out of range"))
+			error = konst(l, value: try table.successor(errorCase) as Word otherwise panic("ir: an error case is out of range"))
 		end 'literal'
 		if h.target != noBlock 'chunk'
 			// The chunk of a parallel loop gives its error's word back to the runtime, which throws the lowest index's.
@@ -99,7 +99,7 @@ function leaveTest(mutates l Lowerer, p ast.Project, ms ast.ModuleState, errorCa
 	let failureTy = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).errTy
 	if thrown == failureTy 'testFailure'
 		var error = err
-		if error == noReg then error = konst(l, value: try (succ(errorCase)) as Word otherwise panic("ir: an error case is out of range"))
+		if error == noReg then error = konst(l, value: try table.successor(errorCase) as Word otherwise panic("ir: an error case is out of range"))
 		l.b.terminate(l.cur, t: newThrow(error))
 		return
 	end 'testFailure'
@@ -171,7 +171,7 @@ end 'unionTag'
 function dropPending(mutates l Lowerer, first Count, past Count)
 	var i = past
 	while i > first 'back'
-		i = pred(i)
+		i = i - 1
 		emitDrop(l, d: l.pendingAt(i).clone())
 	end 'back'
 end 'dropPending'
@@ -198,12 +198,7 @@ end 'restorePending'
 // unwindTo drops what the scopes from depth inwards hold, and what the scope below them took on after it held mark drops.
 function unwindTo(mutates l Lowerer, p ast.Project, ms ast.ModuleState, depth Count, mark Count)
 	unwind(l, p: p, ms: ms, depth: depth)
-	let below = pred(depth)
-	var i = l.scopeAt(below).drops.count()
-	while i > mark 'back'
-		i = pred(i)
-		emitDrop(l, d: l.scopeAt(below).dropAt(i).clone())
-	end 'back'
+	emitDropsFrom(l, scope: table.predecessor(depth), mark: mark)
 end 'unwindTo'
 
 // visitThrowStmt lowers a throw: a failure with the error its value is a case of, which goes to the innermost try's
@@ -473,7 +468,7 @@ end 'constantPanic'
 function failingAccess(mutates l Lowerer, p ast.Project) returns bool
 	let n = l.handlers.count()
 	if n == 0 then return false
-	let panics = (try l.handlers.get(pred(n)) otherwise panic("lower: a try past the handlers")).panics
+	let panics = l.handlers.get(n - 1).panics
 	if panics == 0 then return false
 	let m = loweredModule(l, p: p)
 	let message = ast.panicExprMessage(m.tree, id: panics)
@@ -590,7 +585,7 @@ function atTryStartBegin(mutates l Lowerer, p ast.Project, h TryHandler) returns
 	let inFlight = l.pending.clone()
 	dropPending(l, first: 0 as Count, past: h.pending)
 	l.pending = PendingList.create(0)
-	let below = pred(h.depth)
+	let below = table.predecessor(h.depth)
 	var made = PendingList.create(0)
 	for i in h.mark upto l.scopeAt(below).drops.count() 'made'
 		made.push(l.scopeAt(below).dropAt(i).clone())
@@ -603,7 +598,7 @@ end 'atTryStartBegin'
 
 // atTryStartEnd puts back what atTryStartBegin set aside.
 function atTryStartEnd(mutates l Lowerer, h TryHandler, saved TrySaved)
-	let below = pred(h.depth)
+	let below = table.predecessor(h.depth)
 	while l.scopeAt(below).drops.count() > h.mark 'cut'
 		try l.scopeAt(below).drops.pop() otherwise ignore
 	end 'cut'

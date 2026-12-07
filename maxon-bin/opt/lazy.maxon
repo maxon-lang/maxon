@@ -110,7 +110,7 @@ type LazyExpander
 		if home == noPlace 'own'
 			f.blockAt(ir.blockIndex(b)).term = t
 		end 'own' else 'added'
-			(try splicer.added.get(linkIndex(home)) otherwise panic("added: index out of range")).term = t
+			(try splicer.added.get(home - 1) otherwise panic("added: index out of range")).term = t
 		end 'added'
 	end 'setTerm'
 
@@ -140,7 +140,7 @@ type LazyExpander
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				let callee = lazyCallee(f, x: f.instrAt(k), copies: copies)
 				if callee != noPlace 'lazy'
-					self.splice(f, call: f.instrAt(k).clone(), callee: try copies.get(linkIndex(callee)) otherwise panic("copies: index out of range"), span: ir.spanAt(f, k: k))
+					self.splice(f, call: f.instrAt(k).clone(), callee: try copies.get(callee - 1) otherwise panic("copies: index out of range"), span: ir.spanAt(f, k: k))
 				end 'lazy' else if f.instrAt(k).op != ir.Opcode.opLazyArg 'kept'
 					splicer.push(f.instrAt(k).clone(), span: ir.spanAt(f, k: k))
 				end 'kept'
@@ -176,7 +176,7 @@ type LazyExpander
 		let which = f.newReg(ir.IrKind.kindScalar)
 		let first = splicer.added.count()
 		splicer.startAdded(first, params: f.blockParams.count(), count: 0)
-		splicer.push(ir.newLoadSlot(which, slot: linkIndex(slot)), span: span)
+		splicer.push(ir.newLoadSlot(which, slot: table.predecessor(slot)), span: span)
 		let last = back.count() - 1
 		for i in 0 upto last 'tests'
 			let number = f.newReg(ir.IrKind.kindScalar)
@@ -279,7 +279,7 @@ type LazyExpander
 		if slot == noPlace then return
 		let value = f.newReg(ir.IrKind.kindScalar)
 		splicer.push(ir.newConst(value, value: try number as ir.Word otherwise panic("opt: more reads than a word")), span: span)
-		splicer.push(ir.newStoreSlot(linkIndex(slot), src: value, borrow: false), span: span)
+		splicer.push(ir.newStoreSlot(slot - 1, src: value, borrow: false), span: span)
 	end 'enter'
 
 	// regionOfParam is the region of the argument that call passes for the lazy parameter at param.
@@ -287,7 +287,7 @@ type LazyExpander
 		let arg = callArg(f, call: call, at: param)
 		let r = try regionOf.get(ir.regIndex(arg)) otherwise panic("regionOf: index out of range")
 		if r == noPlace then panic("opt: a lazy parameter whose argument is no region of the caller")
-		return linkIndex(r)
+		return r - 1
 	end 'regionOfParam'
 end 'LazyExpander'
 
@@ -316,7 +316,7 @@ end 'countUse'
 function collectLazyCallees(f ir.IrFunction, copies ir.IrFunctionList, mutates out Array with Count)
 	for k in 0 upto f.instrs.count() 'calls'
 		let callee = lazyCallee(f, x: f.instrs.get(k), copies: copies)
-		if callee != noPlace then out.push(linkIndex(callee))
+		if callee != noPlace then out.push(callee - 1)
 	end 'calls'
 	for i in 0 upto f.bodies.count() 'bodies'
 		collectLazyCallees(f.bodies.get(i), copies: copies, out: out)

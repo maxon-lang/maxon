@@ -465,7 +465,7 @@ function rankOf(t ast.Tree, node ast.NodeID, counted ast.NodeList) returns Count
 	let at = ast.exprExtent(t, e: node).unwrap().begin
 	var rank = 1 as Count
 	for other in counted 'each'
-		if other != node and ast.exprExtent(t, e: other).unwrap().begin < at then rank = nextOf(rank)
+		if other != node and ast.exprExtent(t, e: other).unwrap().begin < at then rank = table.successor(rank)
 	end 'each'
 	return rank
 end 'rankOf'
@@ -542,9 +542,7 @@ function wrappedEnd(t ast.Tree, begin Count, e ast.NodeID) returns Option with C
 	let extent = found.unwrap()
 	var opened = 0 as Count
 	for i in begin upto extent.begin as Count 'between'
-		if t.text.byteAt(i) == openParenByte 'open'
-			opened = try opened + 1 otherwise panic("fixes: more parentheses than a module holds")
-		end 'open'
+		if t.text.byteAt(i) == openParenByte then opened = table.successor(opened)
 	end 'between'
 	var at = extent.until as Count
 	while opened > 0 'close'
@@ -818,7 +816,7 @@ function unusedWordName(t ast.Tree, locals ast.LocalEntryList, ids ast.LocalIDLi
 			if left == 0 then return name
 			left = left - 1
 		end 'unused'
-		n = try n + 1 otherwise panic("fixes: more names than a module holds")
+		n = table.successor(n)
 	end 'candidates'
 	panic("fixes: no unused name")
 end 'unusedWordName'
@@ -918,10 +916,10 @@ function holdsNameWord(text String, begin Count, until Count, word String) retur
 	var i = begin
 	while i <= last 'positions'
 		let past = try i + width otherwise panic("fixes: an offset past a module")
-		if text.sliceBytes(i, endPos: past) == word and (i == begin or not isNameByte(text.byteAt(try i - 1 otherwise panic("fixes: an offset before a module")))) and (past == until or not isNameByte(text.byteAt(past))) 'found'
+		if text.sliceBytes(i, endPos: past) == word and (i == begin or not isNameByte(text.byteAt(table.predecessor(i)))) and (past == until or not isNameByte(text.byteAt(past))) 'found'
 			return true
 		end 'found'
-		i = try i + 1 otherwise panic("fixes: an offset past a module")
+		i = table.successor(i)
 	end 'positions'
 	return false
 end 'holdsNameWord'
@@ -977,7 +975,7 @@ function unusedName(locals ast.LocalEntryList, ids ast.LocalIDList, base String,
 			if left == 0 then return name
 			left = left - 1
 		end 'unused'
-		n = try n + 1 otherwise panic("fixes: more names than a module holds")
+		n = table.successor(n)
 	end 'candidates'
 	panic("fixes: no unused name")
 end 'unusedName'
@@ -1092,7 +1090,7 @@ export function stringAppendFix(t ast.Tree, call ast.NodeID) returns diag.Fix
 	if not isDottedName(placeText) then return diag.Fix.none()
 	var part = "\{{t.text.sliceBytes(valueExtent.begin as Count, endPos: valueExtent.until as Count)}\}"
 	if t.kindOf(arg) == ast.NodeKind.strLit 'literal'
-		part = t.text.sliceBytes(nextOf(valueExtent.begin as Count), endPos: try (valueExtent.until as Count) - 1 otherwise panic("fixes: a string literal with no quotes")).clone()
+		part = t.text.sliceBytes(table.successor(valueExtent.begin as Count), endPos: table.predecessor(valueExtent.until as Count)).clone()
 	end 'literal'
 	var edits = diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.make(t.module, begin: extent.begin, until: extent.until, text: "{placeText} = \"\{{placeText}\}{part}\""))
@@ -1143,7 +1141,7 @@ export function endingFix(t ast.Tree, at diag.U32, name String, call String, lab
 	end 'back'
 	var indentEnd = lineStart
 	while indentEnd < start and isBlank(t.text.byteAt(indentEnd)) 'indent'
-		indentEnd = nextOf(indentEnd)
+		indentEnd = indentEnd + 1
 	end 'indent'
 	let indent = t.text.sliceBytes(lineStart, endPos: indentEnd).clone()
 	var edits = diag.FixEdits.create(0)
@@ -1196,12 +1194,12 @@ function unusedLabel(t ast.Tree, base String, at Count) returns String
 		line = ast.lineBegin(t.text, at: line - 1)
 		let text = table.blankTrimmed(t.text.sliceBytes(line, endPos: ast.lineEnd(t.text, at: line)), fromStart: true, fromEnd: true)
 		if text.startsWith("function ") or text.contains(" function ") then break 'lines'
-		if text.startsWith("{ifKeyword} ") and text.contains(" {thenKeyword} ") then place = nextOf(place)
+		if text.startsWith("{ifKeyword} ") and text.contains(" {thenKeyword} ") then place = table.successor(place)
 	end 'lines'
 	var n = place
 	var label = base.clone() if n == 1 else "{base}{n}"
 	while t.text.contains("'{label}'") 'taken'
-		n = nextOf(n)
+		n = table.successor(n)
 		label = "{base}{n}"
 	end 'taken'
 	return label
@@ -1222,11 +1220,11 @@ function handlerExitFix(t ast.Tree, at diag.U32, indentEnd Count, indent String,
 	while lineEnd < t.text.byteLength() and t.text.byteAt(lineEnd) != newlineByte and t.text.byteAt(lineEnd) != carriageReturnByte 'rest'
 		let b = t.text.byteAt(lineEnd)
 		if b == openParenByte or b == openBracketByte 'open'
-			opens = nextOf(opens)
+			opens = table.successor(opens)
 		end 'open' else if b == closeParenByte or b == closeBracketByte 'close'
-			closes = nextOf(closes)
+			closes = table.successor(closes)
 		end 'close'
-		lineEnd = nextOf(lineEnd)
+		lineEnd = lineEnd + 1
 	end 'rest'
 	if closes > opens then return diag.Fix.none()
 	var edits = diag.FixEdits.create(0)
@@ -1262,7 +1260,7 @@ function mentionsWord(text String, from Count, until Count, word String) returns
 	while at < until 'words'
 		let past = ast.wordEnd(text, at: at)
 		if past == at 'punctuation'
-			at = nextOf(at)
+			at = at + 1
 			continue 'words'
 		end 'punctuation'
 		if text.sliceBytes(at, endPos: past) == word then return true
@@ -1270,10 +1268,6 @@ function mentionsWord(text String, from Count, until Count, word String) returns
 	end 'words'
 	return false
 end 'mentionsWord'
-
-function nextOf(at Count) returns Count
-	return try at + 1 otherwise panic("fixes: an offset past a module")
-end 'nextOf'
 
 // discardFix removes the discard s of a value that already exists, which does nothing: the line it stands alone on or, as the
 // action of a match arm, the statement, which becomes the 'break' that leaves the match. A discard that is the one
@@ -1306,7 +1300,7 @@ function aloneOnItsLine(t ast.Tree, begin Count, until Count) returns bool
 	at = until
 	while at < t.text.byteLength() and t.text.byteAt(at) != newlineByte 'after'
 		if not isBlank(t.text.byteAt(at)) then return false
-		at = nextOf(at)
+		at = at + 1
 	end 'after'
 	return true
 end 'aloneOnItsLine'
@@ -1343,7 +1337,7 @@ function endsDeclFix(t ast.Tree, td ast.TypeDecl, calls ast.StringList) returns 
 	let start = t.startOf(td.id) as Count
 	var lineEnd = start
 	while lineEnd < t.text.byteLength() and t.text.byteAt(lineEnd) != newlineByte and t.text.byteAt(lineEnd) != carriageReturnByte 'header'
-		lineEnd = nextOf(lineEnd)
+		lineEnd = lineEnd + 1
 	end 'header'
 	var at = lineEnd
 	if td.whereList.count() > 0 'where'
@@ -1356,8 +1350,8 @@ function endsDeclFix(t ast.Tree, td ast.TypeDecl, calls ast.StringList) returns 
 				at = scan
 				break 'scan'
 			end 'found'
-			scan = nextOf(scan)
-			past = nextOf(past)
+			scan = table.successor(scan)
+			past = past + 1
 		end 'scan'
 	end 'where'
 	let named = ", Ends" if td.conforms != 0 else " implements Ends"
@@ -1367,7 +1361,7 @@ function endsDeclFix(t ast.Tree, td ast.TypeDecl, calls ast.StringList) returns 
 	end 'back'
 	var indentEnd = endLine
 	while isBlank(t.text.byteAt(indentEnd)) 'indent'
-		indentEnd = nextOf(indentEnd)
+		indentEnd = table.successor(indentEnd)
 	end 'indent'
 	let indent = "{t.text.sliceBytes(endLine, endPos: indentEnd)}\t"
 	var body = ""

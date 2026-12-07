@@ -86,7 +86,7 @@ export type Converter
 			let there = f.argAt(sum(otherStart, b: i))
 			if here == there then continue 'args'
 			let at = try definedAt.get(ir.regIndex(here)) otherwise panic("definedAt: index out of range")
-			if at == 0 or not self.inBlock(f, k: minusOne(at), b: s) or f.instrAt(minusOne(at)).op != ir.Opcode.opBin or ir.binLeft(f.instrAt(minusOne(at))) != there 'notUpdate'
+			if at == 0 or not self.inBlock(f, k: at - 1, b: s) or f.instrAt(at - 1).op != ir.Opcode.opBin or ir.binLeft(f.instrAt(at - 1)) != there 'notUpdate'
 				return false
 			end 'notUpdate'
 			try updates.set(i, value: at) otherwise panic("updates: index out of range")
@@ -101,7 +101,7 @@ export type Converter
 				passed.push(there)
 				continue 'args'
 			end 'same'
-			let k = minusOne(try updates.get(i) otherwise panic("updates: index out of range"))
+			let k = table.predecessor(try updates.get(i) otherwise panic("updates: index out of range"))
 			let amount = self.amountOf(f, p: p, k: k, mask: mask)
 			let update = f.instrAt(k).clone()
 			let kind = f.regAt(ir.regIndex(update.dst))
@@ -127,9 +127,9 @@ export type Converter
 			return false
 		end 'notIdentity'
 		let left = try definedAt.get(ir.regIndex(ir.binLeft(f.instrAt(k)))) otherwise panic("definedAt: index out of range")
-		if left != 0 and self.inBlock(f, k: minusOne(left), b: s) then return false
+		if left != 0 and self.inBlock(f, k: left - 1, b: s) then return false
 		let right = try definedAt.get(ir.regIndex(ir.binRight(f.instrAt(k)))) otherwise panic("definedAt: index out of range")
-		return right != 0 and f.instrAt(minusOne(right)).op == ir.Opcode.opConst
+		return right != 0 and f.instrAt(right - 1).op == ir.Opcode.opConst
 	end 'isUpdate'
 
 	function inBlock(f ir.IrFunction, k Count, b Count) returns bool
@@ -142,7 +142,7 @@ export type Converter
 	function maskOf(mutates self, mutates f ir.IrFunction, p Count, holds bool) returns ir.Reg
 		let cond = ir.branchCond(f.blockAt(p).term)
 		let at = try definedAt.get(ir.regIndex(cond)) otherwise panic("definedAt: index out of range")
-		if holds and at != 0 and (f.instrAt(minusOne(at)).op == ir.Opcode.opCmp or f.instrAt(minusOne(at)).op == ir.Opcode.opFCmp) 'comparison'
+		if holds and at != 0 and (f.instrAt(at - 1).op == ir.Opcode.opCmp or f.instrAt(at - 1).op == ir.Opcode.opFCmp) 'comparison'
 			return cond
 		end 'comparison'
 		var op = ir.CmpOp.cmpNe
@@ -154,7 +154,7 @@ export type Converter
 	// instructions appended to block p: the mask itself for a constant of 1, else the constant and'ed with the mask's
 	// negation, all ones or none.
 	function amountOf(mutates self, mutates f ir.IrFunction, p Count, k Count, mask ir.Reg) returns ir.Reg
-		let value = ir.constValue(f.instrAt(minusOne(try definedAt.get(ir.regIndex(ir.binRight(f.instrAt(k)))) otherwise panic("definedAt: index out of range"))))
+		let value = ir.constValue(f.instrAt(table.predecessor(try definedAt.get(ir.regIndex(ir.binRight(f.instrAt(k)))) otherwise panic("definedAt: index out of range"))))
 		if value == oneValue then return mask
 		let ones = f.newReg(ir.IrKind.kindScalar)
 		editor.append(p, x: ir.newNeg(ones, src: mask, fail: ir.noBlock), span: ir.noSpan)
@@ -164,7 +164,3 @@ end 'Converter'
 
 // oneValue is the constant an update that adds a mask as it is applies.
 let oneValue = 1 as ir.Word
-
-function minusOne(n Count) returns Count
-	return try n - 1 otherwise panic("opt: an instruction plus 1 of 0")
-end 'minusOne'

@@ -703,11 +703,10 @@ export type Spiller
 	// reload's, whose value is in its slot already.
 	function dropIfUnused(mutates self, fn MirFunction, r MReg, owner Count)
 		let v = vregIndex(r)
-		var e = lv.usesOf.rowStart(owner)
-		if self.isMade(r) then e = self.firstEntryFrom(owner, at: fn.blockAt(countOfIndex(try madeBlock.get(v) otherwise panic("madeBlock: index out of range"))).first)
-		while e < lv.usesOf.rowEnd(owner) 'uses'
+		var first = lv.usesOf.rowStart(owner)
+		if self.isMade(r) then first = self.firstEntryFrom(owner, at: fn.blockAt(countOfIndex(try madeBlock.get(v) otherwise panic("madeBlock: index out of range"))).first)
+		for e in first upto lv.usesOf.rowEnd(owner) 'uses'
 			if self.names(fn, e: e, r: r) then return
-			e = table.successor(e)
 		end 'uses'
 		if self.isMade(r) 'piece'
 			if (try madeOut.get(v) otherwise panic("madeOut: index out of range")) then return
@@ -729,7 +728,7 @@ export type Spiller
 		pendCursor.push(cursor)
 		pendOut.push(out)
 		while at > 0 and (try pendPos.get(table.predecessor(at)) otherwise panic("pendPos: index out of range")) > pos 'sort'
-			let prev = table.predecessor(at)
+			let prev = at - 1
 			pendPos.swap(prev, j: at)
 			pendReg.swap(prev, j: at)
 			pendOwner.swap(prev, j: at)
@@ -1078,7 +1077,7 @@ function loopTier(mutates fn MirFunction, mutates s Spiller, level Count) return
 			for i in 0 upto s.splitThisRound.count() 'relieved'
 				let r = s.splitThisRound.get(i)
 				if need > 0 and classIndex(fn.classAt(vregIndex(r))) == c and liveInto(s, r: r, b: head) 'into'
-					need = table.predecessor(need)
+					need = need - 1
 				end 'into'
 			end 'relieved'
 			takeIdle(fn, s: s, loop: loop, c: c, need: need)
@@ -1112,7 +1111,7 @@ function takeIdle(mutates fn MirFunction, mutates s Spiller, loop Count, c Count
 		candidates.push(r)
 		distance.push(d)
 		while at > 0 and ((try distance.get(table.predecessor(at)) otherwise panic("distance: index out of range")) < d or ((try distance.get(table.predecessor(at)) otherwise panic("distance: index out of range")) == d and (try candidates.get(table.predecessor(at)) otherwise panic("candidates: index out of range")) > r)) 'sort'
-			let prev = table.predecessor(at)
+			let prev = at - 1
 			distance.swap(prev, j: at)
 			candidates.swap(prev, j: at)
 			at = prev
@@ -1121,7 +1120,7 @@ function takeIdle(mutates fn MirFunction, mutates s Spiller, loop Count, c Count
 	var taken = 0 as Count
 	while taken < need and taken < candidates.count() 'take'
 		s.split(fn, r: candidates.get(taken), cutBlock: head, cutPos: 0, region: indexOfCount(loop), scanning: noBlock)
-		taken = table.successor(taken)
+		taken = taken + 1
 	end 'take'
 end 'takeIdle'
 
@@ -1209,7 +1208,7 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 			var cursor = s.sCursorAt(at)
 			let owner = s.sOwnerAt(at)
 			while cursor < s.lv.usesOf.rowEnd(owner) and s.entryAt(cursor) <= k 'past'
-				cursor = table.successor(cursor)
+				cursor = cursor + 1
 			end 'past'
 			try s.sCursor.set(at, value: cursor) otherwise panic("Spiller.sCursor: an index past the end")
 			let further = cursor < s.lv.usesOf.rowEnd(owner) and s.entryAt(cursor) < endAt
@@ -1250,7 +1249,7 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 		end 'restore'
 	end 'instrs'
 	while s.sReg.count() > 0 'clear'
-		let r = s.sRegAt(table.predecessor(s.sReg.count()))
+		let r = s.sRegAt(s.sReg.count() - 1)
 		leave(fn, s: s, r: r)
 	end 'clear'
 	if s.pendPos.count() > 0 then panic("backend: a reload past the end of block {b}")
@@ -1275,8 +1274,8 @@ end 'readsOf'
 
 function popPending(mutates s Spiller)
 	for j in 1 upto s.pendPos.count() 'shift'
-		let prev = table.predecessor(j)
-		try s.pendPos.set(prev, value: s.pendPos.get(j)) otherwise panic("Spiller.pendPos: an index past the end")
+		let prev = j - 1
+		s.pendPos.set(prev, value: s.pendPos.get(j))
 		try s.pendReg.set(prev, value: try s.pendReg.get(j) otherwise panic("Spiller.pendReg: an index past the end")) otherwise panic("Spiller.pendReg: an index past the end")
 		try s.pendOwner.set(prev, value: try s.pendOwner.get(j) otherwise panic("Spiller.pendOwner: an index past the end")) otherwise panic("Spiller.pendOwner: an index past the end")
 		try s.pendCursor.set(prev, value: try s.pendCursor.get(j) otherwise panic("Spiller.pendCursor: an index past the end")) otherwise panic("Spiller.pendCursor: an index past the end")
@@ -1402,7 +1401,7 @@ function bracketClose(fn MirFunction, s Spiller, k Count, until Count) returns C
 	let left = implicitDefs(fn.instrAt(k), convs: s.convs)
 	var at = table.successor(k)
 	while at < until and fn.instrAt(at).kind == MKind.copy and isPhysical(fn.instrAt(at).b) and maskHas(left, number: physicalNumber(fn.instrAt(at).b)) 'results'
-		at = table.successor(at)
+		at = at + 1
 	end 'results'
 	return at
 end 'bracketClose'
@@ -1474,7 +1473,7 @@ function firstPlainFrom(fn MirFunction, b Count, k Count) returns Count
 	let last = table.predecessor(fn.blockAt(b).endAt)
 	var p = k
 	while p < last and definesFromNothing(fn.instrAt(p)) 'run'
-		p = table.successor(p)
+		p = p + 1
 	end 'run'
 	return p
 end 'firstPlainFrom'

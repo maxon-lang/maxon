@@ -274,7 +274,7 @@ export type Cse
 			stamp = 0
 		end 'room'
 		stamp = table.successor(stamp)
-		mask = try size - 1 otherwise panic("opt: a table of no slots")
+		mask = table.predecessor(size)
 		filled.clear()
 	end 'startTable'
 
@@ -335,7 +335,7 @@ export type Cse
 		self.learnParams(f, s: s, analysis: analysis)
 		if s != analysis.flow.segBaseAt(analysis.flow.segBlockAt(s)) 'afterCheck'
 			// The check that ended the segment before this one passed here.
-			let k = try analysis.flow.segEndAt(try s - 1 otherwise panic("opt: a segment before the first")) - 1 otherwise panic("opt: an empty segment ends in a check")
+			let k = table.predecessor(analysis.flow.segEndAt(table.predecessor(s)))
 			if not editor.isRemoved(k) and keyed(motionOf(f.instrAt(k))) then self.record(f, k: k, v: noVersion)
 		end 'afterCheck'
 		var v = try entry.get(s) otherwise panic("entry: index out of range")
@@ -367,7 +367,7 @@ export type Cse
 				merged = table.successor(merged)
 				let dst = f.instrAt(k).dst
 				if dst != ir.noReg 'value'
-					let kept = f.instrAt(linkIndex(earlier)).dst
+					let kept = f.instrAt(earlier - 1).dst
 					try repl.set(ir.regIndex(dst), value: kept) otherwise panic("repl: index out of range")
 					f.lengthen(kept)
 					replaced = true
@@ -464,7 +464,7 @@ export type Cse
 	function leastKnown(length ir.Reg) returns Count
 		var most = 0 as Count
 		for i in 0 upto leastReg.count() 'least'
-			if not self.sameOperand(self.canon(regAt(leastReg, i: i)), b: self.canon(length)) then continue 'least'
+			if not self.sameOperand(self.canon(table.itemAt(leastReg, at: i)), b: self.canon(length)) then continue 'least'
 			if table.itemAt(leastBy, at: i) > most then most = table.itemAt(leastBy, at: i)
 		end 'least'
 		return most
@@ -652,8 +652,8 @@ export type Cse
 			end 'added'
 		end 'defined'
 		for i in 0 upto provenIndex.count() 'pairs'
-			if not self.sameOperand(self.canon(regAt(provenLength, i: i)), b: self.canon(length)) then continue 'pairs'
-			let proven = self.canon(regAt(provenIndex, i: i))
+			if not self.sameOperand(self.canon(table.itemAt(provenLength, at: i)), b: self.canon(length)) then continue 'pairs'
+			let proven = self.canon(table.itemAt(provenIndex, at: i))
 			if self.sameOperand(proven, b: named) then return true
 			if base != ir.noReg and self.sameOperand(proven, b: base) and amount < table.itemAt(provenSlack, at: i) then return true
 		end 'pairs'
@@ -676,10 +676,10 @@ export type Cse
 		var slot = self.hashOf(f, x: f.instrAt(k), v: v) and mask
 		while (try slotStamp.get(slot) otherwise panic("slotStamp: index out of range")) == stamp 'probe'
 			let other = try slotInstr.get(slot) otherwise panic("slotInstr: index out of range")
-			if (try slotVersion.get(slot) otherwise panic("slotVersion: index out of range")) == v and self.sameComputation(f, a: f.instrAt(linkIndex(other)), b: f.instrAt(k)) 'hit'
+			if (try slotVersion.get(slot) otherwise panic("slotVersion: index out of range")) == v and self.sameComputation(f, a: f.instrAt(table.predecessor(other)), b: f.instrAt(k)) 'hit'
 				return other
 			end 'hit'
-			slot = (try slot + 1 otherwise panic("opt: a slot past memory")) and mask
+			slot = table.successor(slot) and mask
 		end 'probe'
 		return noEntry
 	end 'lookup'
@@ -687,7 +687,7 @@ export type Cse
 	function record(mutates self, f ir.IrFunction, k Count, v Count)
 		var slot = self.hashOf(f, x: f.instrAt(k), v: v) and mask
 		while (try slotStamp.get(slot) otherwise panic("slotStamp: index out of range")) == stamp 'probe'
-			slot = (try slot + 1 otherwise panic("opt: a slot past memory")) and mask
+			slot = table.successor(slot) and mask
 		end 'probe'
 		try slotStamp.set(slot, value: stamp) otherwise panic("slotStamp: index out of range")
 		try slotInstr.set(slot, value: table.successor(k)) otherwise panic("slotInstr: index out of range")
