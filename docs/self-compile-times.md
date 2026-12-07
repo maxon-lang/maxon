@@ -670,6 +670,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-06 | 0a1eb727 | The optimiser's repeated decisions are one function each | 229120 | 3094 | 2900 | 2870 | 10449909 | 1001.8 | 1039.9 | desky x64-windows |  | 1946 |
 | 2026-12-06 | 41f06818 | The back end's repeated decisions are one function each | 229061 | 2900 | 3042 | 2857 | 10445173 | 982.8 | 1022.0 | desky x64-windows |  | 1941 |
 | 2026-12-07 | ddd4ddd7 | Async calls pass a FixedArray static its count, and float words are one decision | 229065 | 3000 | 2955 | 3015 | 10444405 | 973.5 | 1015.1 | desky x64-windows | C2 +3.9%, ms per 1000 lines +3.9%, Cached +6.1% | 2055 |
+| 2026-12-07 | 9f120d63 | An async call is held to the words a coroutine holds, counted once for the checker and the back end | 229080 | 2976 | 2924 | 3016 | 10444533 | 982.2 | 1022.3 | desky x64-windows | C2 +3.9%, ms per 1000 lines +4.0% | 1987 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
