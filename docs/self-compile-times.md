@@ -684,6 +684,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-07 | c1547c19 | The syntax module keeps one layout parse, literal parts reader, text run, quoted skip and nested alias walk | 228207 | 2969 | 2867 | 2929 | 10398645 | 976.8 | 1017.9 | desky x64-windows |  | 2046 |
 | 2026-12-07 | 947ee7bb | The grammar names the conversion a field's token takes, and byte strings share strLitParts | 228202 | 2943 | 2933 | 3005 | 10398581 | 979.9 | 1017.5 | desky x64-windows |  | 2012 |
 | 2026-12-07 | ad152778 | The project and resolve modules keep one declaration shell, body scope, type walk and member binding | 228163 | 2863 | 2939 | 2881 | 10394229 | 982.3 | 1022.7 | desky x64-windows |  | 1968 |
+| 2026-12-07 | b2aaf84c | A breakpoint on a function whose entry falls into a loop stops once per call and reads every parameter | 228207 | 2893 | 2942 | 2946 | 10396789 | 982.9 | 1023.1 | desky x64-windows |  | 1970 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
