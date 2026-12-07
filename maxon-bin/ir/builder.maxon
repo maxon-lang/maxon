@@ -3,6 +3,16 @@ export function blockIndex(b BlockID) returns Count
 	return try b as Count otherwise panic("ir: a block that does not exist is used")
 end 'blockIndex'
 
+function blockIndexes(blocks BlockIDList) returns Array with Count
+	var out as Array with Count
+	out = Array.create(0)
+	out.reserve(blocks.count())
+	for i in 0 upto blocks.count() 'each'
+		out.push(blockIndex(blocks.get(i)))
+	end 'each'
+	return out
+end 'blockIndexes'
+
 // SuccessorVisitor collects the edges of a terminator, in the order of its operands: the block each goes to, in out, and
 // the arguments it passes, args[argsStart[i]] on, argsCount[i] of them.
 export type SuccessorVisitor implements TermVisitor
@@ -473,78 +483,23 @@ export type Builder
 		return newSwitchWith(indexed, value: value, casesFirst: indexOf(first), casesCount: indexOf(values.count()), fallback: def, fallbackArgsStart: defStart, fallbackArgsCount: indexOf(defArgs.count()))
 	end 'switchOf'
 
-	// groupParams lists the parameters of the blocks block by block, in the order each block's were made: those of block b
-	// are out[start[b]] up to, not including, out[start[b + 1]].
-	function groupParams(start Array with Count) returns RegList
-		let n = terms.count()
-		var out = RegList.create(try start.get(n) otherwise panic("start: index out of range"))
-		var fill as Array with Count
-		fill = Array.create(0)
-		for blk in 0 upto n 'starts'
-			fill.push(try start.get(blk) otherwise panic("start: index out of range"))
-		end 'starts'
-		for i in 0 upto paramRegs.count() 'each'
-			let blk = blockIndex(try paramBlock.get(i) otherwise panic("paramBlock: index out of range"))
-			try out.set(try fill.get(blk) otherwise panic("fill: index out of range"), value: paramRegs.get(i)) otherwise panic("out: index out of range")
-			try fill.set(blk, value: try (try fill.get(blk) otherwise panic("fill: index out of range")) + 1 otherwise panic("ir: a function has too many block parameters")) otherwise panic("fill: index out of range")
-		end 'each'
-		return out
-	end 'groupParams'
-
-	// paramStarts are where the parameters of each block start in the list groupParams makes, and how many there are in all
-	// at the end.
-	function paramStarts() returns Array with Count
-		let n = terms.count()
-		var start as Array with Count
-		start = Array.create(n + 1)
-		for i in 0 upto paramBlock.count() 'count'
-			let at = try blockIndex(paramBlock.get(i)) + 1 otherwise panic("ir: too many blocks")
-			try start.set(at, value: try (try start.get(at) otherwise panic("start: index out of range")) + 1 otherwise panic("ir: a block has too many parameters")) otherwise panic("start: index out of range")
-		end 'count'
-		for blk in 0 upto n 'sum'
-			try start.set(blk + 1, value: try (try start.get(blk + 1) otherwise panic("start: index out of range")) + (try start.get(blk) otherwise panic("start: index out of range")) otherwise panic("ir: a function has too many block parameters")) otherwise panic("start: index out of range")
-		end 'sum'
-		return start
-	end 'paramStarts'
-
-	// failEdges lists, for each block, the blocks its instructions can fail to: those of block b are
-	// edges[edgeStart[b]] up to, not including, edges[edgeStart[b + 1]].
-	function failEdges(edgeStart Array with Count) returns BlockIDList
-		let n = terms.count()
-		var edges = BlockIDList.create(try edgeStart.get(n) otherwise panic("edgeStart: index out of range"))
-		var fill as Array with Count
-		fill = Array.create(0)
-		for blk in 0 upto n 'starts'
-			fill.push(try edgeStart.get(blk) otherwise panic("edgeStart: index out of range"))
-		end 'starts'
-		for i in 0 upto instrs.count() 'each'
-			let target = failTarget(instrs.get(i))
-			if target != noBlock 'fails'
-				let blk = blockIndex(try instrBlock.get(i) otherwise panic("instrBlock: index out of range"))
-				let at = try fill.get(blk) otherwise panic("fill: index out of range")
-				try edges.set(at, value: target) otherwise panic("edges: index out of range")
-				try fill.set(blk, value: try at + 1 otherwise panic("ir: a function has too many failure edges")) otherwise panic("fill: index out of range")
-			end 'fails'
-		end 'each'
-		return edges
-	end 'failEdges'
-
 	// markReachable finds the blocks that the entry reaches.
 	function markReachable() returns Array with bool
 		let n = terms.count()
 		if n == 0 then panic("ir: a function has no blocks")
-		var edgeStart as Array with Count
-		edgeStart = Array.create(n + 1)
-		for i in 0 upto instrs.count() 'count'
-			if failTarget(instrs.get(i)) != noBlock 'fails'
-				let at = try blockIndex(try instrBlock.get(i) otherwise panic("instrBlock: index out of range")) + 1 otherwise panic("ir: too many blocks")
-				try edgeStart.set(at, value: try (try edgeStart.get(at) otherwise panic("edgeStart: index out of range")) + 1 otherwise panic("ir: a block has too many failure edges")) otherwise panic("edgeStart: index out of range")
-			end 'fails'
-		end 'count'
-		for blk in 0 upto n 'sum'
-			try edgeStart.set(blk + 1, value: try (try edgeStart.get(blk + 1) otherwise panic("edgeStart: index out of range")) + (try edgeStart.get(blk) otherwise panic("edgeStart: index out of range")) otherwise panic("ir: a function has too many failure edges")) otherwise panic("edgeStart: index out of range")
-		end 'sum'
-		let edges = self.failEdges(edgeStart)
+		var failFrom as Array with Count
+		failFrom = Array.create(0)
+		var failTo as Array with Count
+		failTo = Array.create(0)
+		for i in 0 upto instrs.count() 'fails'
+			let target = failTarget(instrs.get(i))
+			if target != noBlock 'edge'
+				failFrom.push(blockIndex(try instrBlock.get(i) otherwise panic("instrBlock: index out of range")))
+				failTo.push(blockIndex(target))
+			end 'edge'
+		end 'fails'
+		var fails = Csr.new()
+		fails.build(failFrom, targets: failTo, nodes: n)
 		var reached as Array with bool
 		reached = Array.create(n)
 		var work = BlockIDList.create(0)
@@ -559,9 +514,8 @@ export type Builder
 			let blk = blockIndex(work.pop())
 			next.clear()
 			visitTerm(next, f: f, t: try terms.get(blk) otherwise panic("terms: index out of range"))
-			let after = try blk + 1 otherwise panic("ir: too many blocks")
-			for at in (try edgeStart.get(blk) otherwise panic("edgeStart: index out of range")) upto (try edgeStart.get(after) otherwise panic("edgeStart: index out of range")) 'fails'
-				next.out.push(try edges.get(at) otherwise panic("edges: index out of range"))
+			for at in fails.rowStart(blk) upto fails.rowEnd(blk) 'fails'
+				next.out.push(blockOf(fails.entryAt(at)))
 			end 'fails'
 			for i in 0 upto next.out.count() 'visit'
 				markRoot(reached, work: work, root: next.out.get(i))
@@ -628,55 +582,34 @@ export type Builder
 		let found = self.markReachable()
 		let reached = self.splitSharedFailures(found)
 		let n = terms.count()
-		var counts as Array with Count
-		counts = Array.create(n)
-		for i in 0 upto instrs.count() 'perBlock'
-			let blk = blockIndex(try instrBlock.get(i) otherwise panic("instrBlock: index out of range"))
-			try counts.set(blk, value: try (try counts.get(blk) otherwise panic("counts: index out of range")) + 1 otherwise panic("ir: a block has too many instructions")) otherwise panic("counts: index out of range")
-		end 'perBlock'
-		var newID = BlockIDList.create(n)
-		var places as Array with Count
-		places = Array.create(n)
-		var kept = 0 as Count
-		var total = 0 as Count
-		for blk in 0 upto n 'number'
-			if (try reached.get(blk) otherwise panic("reached: index out of range")) 'live'
-				try newID.set(blk, value: blockOf(kept)) otherwise panic("newID: index out of range")
-				try places.set(blk, value: total) otherwise panic("places: index out of range")
-				kept = try kept + 1 otherwise panic("ir: too many blocks")
-				total = try total + (try counts.get(blk) otherwise panic("counts: index out of range")) otherwise panic("ir: a function has too many instructions")
-			end 'live'
-		end 'number'
-		let paramStart = self.paramStarts()
-		let grouped = self.groupParams(paramStart)
+		var byBlock = Csr.new()
+		byBlock.buildIndexes(blockIndexes(instrBlock), nodes: n)
+		var paramsByBlock = Csr.new()
+		paramsByBlock.buildIndexes(blockIndexes(paramBlock), nodes: n)
+		let newID = keptNumbers(reached)
+		var order as Array with Count
+		order = Array.create(0)
 		var blockParams = RegList.create(0)
 		var blocks = BlockList.create(0)
 		for blk in 0 upto n 'blocks'
 			if (try reached.get(blk) otherwise panic("reached: index out of range")) 'live'
 				var renumber = RenumberVisitor.new(newID.clone(), t: terms.get(blk).clone())
 				visitTerm(renumber, f: f, t: terms.get(blk))
-				let stop = try (try places.get(blk) otherwise panic("places: index out of range")) + (try counts.get(blk) otherwise panic("counts: index out of range")) otherwise panic("ir: a function has too many instructions")
+				let first = order.count()
+				byBlock.pushRow(blk, out: order)
 				let params = blockParams.count()
-				for at in (try paramStart.get(blk) otherwise panic("paramStart: index out of range")) upto (try paramStart.get(blk + 1) otherwise panic("paramStart: index out of range")) 'params'
-					blockParams.push(try grouped.get(at) otherwise panic("grouped: index out of range"))
+				for at in paramsByBlock.rowStart(blk) upto paramsByBlock.rowEnd(blk) 'params'
+					blockParams.push(try paramRegs.get(paramsByBlock.entryAt(at)) otherwise panic("paramRegs: index out of range"))
 				end 'params'
 				let paramCount = blockParams.count() - params
-				blocks.push(Block.make(try places.get(blk) otherwise panic("places: index out of range"), endAt: stop, params: params, paramCount: paramCount, term: renumber.out.clone()))
+				blocks.push(Block.make(first, endAt: order.count(), params: params, paramCount: paramCount, term: renumber.out.clone()))
 			end 'live'
 		end 'blocks'
-		var order as Array with Count
-		order = Array.create(total)
-		for i in 0 upto instrs.count() 'order'
-			let blk = blockIndex(try instrBlock.get(i) otherwise panic("instrBlock: index out of range"))
-			if (try reached.get(blk) otherwise panic("reached: index out of range")) 'live'
-				try order.set(try places.get(blk) otherwise panic("places: index out of range"), value: i) otherwise panic("order: index out of range")
-				try places.set(blk, value: try (try places.get(blk) otherwise panic("places: index out of range")) + 1 otherwise panic("ir: a function has too many instructions")) otherwise panic("places: index out of range")
-			end 'live'
-		end 'order'
+		let total = order.count()
 		var done = exchange(f, value: IrFunction.new(ast.noFunc, name: "", paramCount: 0 as Count))
 		if keepsSpans 'spans'
 			for k in 0 upto total 'place'
-				done.spans.push(try spans.get(try order.get(k) otherwise panic("order: index out of range")) otherwise panic("spans: index out of range"))
+				done.spans.push(try spans.get(order.get(k)) otherwise panic("spans: index out of range"))
 			end 'place'
 		end 'spans'
 		var listed as Array with bool
@@ -705,6 +638,21 @@ export type Builder
 	end 'finish'
 end 'Builder'
 
+// keptNumbers numbers the reached blocks from 0 in their order, and gives the others noBlock.
+function keptNumbers(reached Array with bool) returns BlockIDList
+	var newID = BlockIDList.create(0)
+	var kept = 0 as Count
+	for b in 0 upto reached.count() 'number'
+		if reached.get(b) 'live'
+			newID.push(blockOf(kept))
+			kept = try kept + 1 otherwise panic("ir: too many blocks")
+		end 'live' else 'dropped'
+			newID.push(noBlock)
+		end 'dropped'
+	end 'number'
+	return newID
+end 'keptNumbers'
+
 // dropUnreached removes the blocks of f that the walk from its entry does not reach, as a builder's finish does, keeping the
 // order of the others: what the expansion of lazy calls leaves of the regions it copied (opt/lazy.maxon).
 export function dropUnreached(mutates f IrFunction)
@@ -725,16 +673,8 @@ export function dropUnreached(mutates f IrFunction)
 			markRoot(reached, work: work, root: next.out.get(i))
 		end 'visit'
 	end 'walk'
-	var newID = BlockIDList.create(n)
-	var kept = 0 as Count
-	for b in 0 upto n 'number'
-		try newID.set(b, value: noBlock) otherwise panic("newID: index out of range")
-		if (try reached.get(b) otherwise panic("reached: index out of range")) 'live'
-			try newID.set(b, value: blockOf(kept)) otherwise panic("newID: index out of range")
-			kept = try kept + 1 otherwise panic("ir: too many blocks")
-		end 'live'
-	end 'number'
-	if kept == n then return
+	if not reached.contains(false) then return
+	let newID = keptNumbers(reached)
 	var instrs = InstrList.create(0)
 	var spans = SpanList.create(0)
 	var blocks = BlockList.create(0)

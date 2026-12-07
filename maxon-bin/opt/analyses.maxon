@@ -10,13 +10,10 @@
 // Analysis is the analyses of one function, reused for the next so that its arrays keep their capacity.
 export type Analysis
 	export var flow as ir.Flow
-	// The dominator tree: the children of segment s are domChild[domStart[s]] up to domChild[domStart[s + 1]], in reverse
-	// postorder.
-	export var domStart as Array with Count
-	export var domChild as Array with Count
-	// The dominance frontier of segment s is front[frontStart[s]] up to front[frontStart[s + 1]], in reverse postorder.
-	export var frontStart as Array with Count
-	export var front as Array with Count
+	// The dominator tree, the children of each segment in reverse postorder.
+	export var domChildren as ir.Csr
+	// The dominance frontier of each segment, in reverse postorder.
+	export var front as ir.Csr
 	// loopDepth is how many natural loops each segment is in, and headers the first segment of each loop, in the order
 	// that the walk of ir.Flow found its first back edge.
 	export var loopDepth as Array with Count
@@ -24,9 +21,8 @@ export type Analysis
 	// useCount is how many times the instructions and terminators of the function read each register, edge arguments
 	// included.
 	export var useCount as Array with Count
-	// The back edges into each header, latch[latchStart[h]] up to latch[latchStart[h + 1]].
-	var latchStart as Array with Count
-	var latch as Array with Count
+	// The back edges into each header, by header.
+	var latches as ir.Csr
 	var pairFrom as Array with Count
 	var pairTo as Array with Count
 	var stamp as Array with Count
@@ -34,7 +30,7 @@ export type Analysis
 	var regs as ir.RegList
 
 	export static function new() returns Analysis
-		return Analysis{flow: ir.Flow.new(), domStart: Array.create(0), domChild: Array.create(0), frontStart: Array.create(0), front: Array.create(0), loopDepth: Array.create(0), headers: Array.create(0), useCount: Array.create(0), latchStart: Array.create(0), latch: Array.create(0), pairFrom: Array.create(0), pairTo: Array.create(0), stamp: Array.create(0), work: Array.create(0), regs: ir.RegList.create(0)}
+		return Analysis{flow: ir.Flow.new(), domChildren: ir.Csr.new(), front: ir.Csr.new(), loopDepth: Array.create(0), headers: Array.create(0), useCount: Array.create(0), latches: ir.Csr.new(), pairFrom: Array.create(0), pairTo: Array.create(0), stamp: Array.create(0), work: Array.create(0), regs: ir.RegList.create(0)}
 	end 'new'
 
 	// analyze analyses the function f, which has a block and keeps the verifier's rules.
@@ -60,12 +56,12 @@ export type Analysis
 	function dominatorTree(mutates self)
 		pairFrom.clear()
 		pairTo.clear()
-		for i in 1 upto flow.order.count() 'each'
-			let s = flow.order.get(i)
-			pairFrom.push(flow.idomAt(s))
+		for i in 1 upto flow.graph.order.count() 'each'
+			let s = flow.graph.orderAt(i)
+			pairFrom.push(flow.graph.idomAt(s))
 			pairTo.push(s)
 		end 'each'
-		ir.buildCsr(pairFrom, targets: pairTo, nodes: flow.segCount(), starts: domStart, list: domChild)
+		domChildren.build(pairFrom, targets: pairTo, nodes: flow.segCount())
 	end 'dominatorTree'
 
 	// frontiers finds the dominance frontiers by Cooper, Harvey and Kennedy's walk: from each predecessor of a join up the
@@ -76,29 +72,28 @@ export type Analysis
 		ir.resetCounts(stamp, n: segs)
 		pairFrom.clear()
 		pairTo.clear()
-		for i in 0 upto flow.order.count() 'each'
-			let s = flow.order.get(i)
-			let edgesIn = try flow.predStartAt(plusOne(s)) - flow.predStartAt(s) otherwise panic("opt: edges out of order")
-			var entering = edgesIn as Count
+		for i in 0 upto flow.graph.order.count() 'each'
+			let s = flow.graph.orderAt(i)
+			var entering = flow.graph.pred.rowLength(s)
 			if s == 0 then entering = plusOne(entering)
 			if entering < 2 then continue 'each'
 			let mark = plusOne(s)
-			for e in flow.predStartAt(s) upto flow.predStartAt(plusOne(s)) 'preds'
-				var runner = flow.predAt(e)
-				if not flow.reachedAt(runner) then continue 'preds'
+			for e in flow.graph.pred.rowStart(s) upto flow.graph.pred.rowEnd(s) 'preds'
+				var runner = flow.graph.pred.entryAt(e)
+				if not flow.graph.reachedAt(runner) then continue 'preds'
 				// The entry has no immediate dominator to stop at, so the walk to a join at the entry goes up to it.
-				while s == 0 or runner != flow.idomAt(s) 'up'
+				while s == 0 or runner != flow.graph.idomAt(s) 'up'
 					if (try stamp.get(runner) otherwise panic("stamp: index out of range")) != mark 'new'
 						try stamp.set(runner, value: mark) otherwise panic("stamp: index out of range")
 						pairFrom.push(runner)
 						pairTo.push(s)
 					end 'new'
 					if runner == 0 then break 'up'
-					runner = flow.idomAt(runner)
+					runner = flow.graph.idomAt(runner)
 				end 'up'
 			end 'preds'
 		end 'each'
-		ir.buildCsr(pairFrom, targets: pairTo, nodes: segs, starts: frontStart, list: front)
+		front.build(pairFrom, targets: pairTo, nodes: segs)
 	end 'frontiers'
 
 	// loops finds the natural loop of each header, the segments that reach one of its back edges without passing through it,
@@ -109,17 +104,17 @@ export type Analysis
 		let segs = flow.segCount()
 		ir.resetCounts(loopDepth, n: segs)
 		headers.clear()
-		for k in 0 upto flow.retreatFrom.count() 'check'
-			let tail = flow.retreatFrom.get(k)
-			let head = flow.retreatToAt(k)
-			if not flow.dominates(head, b: tail) 'irreducible'
+		for k in 0 upto flow.graph.retreatFrom.count() 'check'
+			let tail = flow.graph.retreatFromAt(k)
+			let head = flow.graph.retreatToAt(k)
+			if not flow.graph.dominates(head, b: tail) 'irreducible'
 				panic("opt: an edge back to segment {head} from segment {tail}, which it does not dominate: the control flow is irreducible")
 			end 'irreducible'
 		end 'check'
-		ir.buildCsr(flow.retreatTo, targets: flow.retreatFrom, nodes: segs, starts: latchStart, list: latch)
+		latches.build(flow.graph.retreatTo, targets: flow.graph.retreatFrom, nodes: segs)
 		ir.resetCounts(stamp, n: segs)
-		for k in 0 upto flow.retreatTo.count() 'headers'
-			let head = flow.retreatTo.get(k)
+		for k in 0 upto flow.graph.retreatTo.count() 'headers'
+			let head = flow.graph.retreatToAt(k)
 			if (try stamp.get(head) otherwise panic("stamp: index out of range")) == 0 'first'
 				try stamp.set(head, value: 1) otherwise panic("stamp: index out of range")
 				headers.push(head)
@@ -132,15 +127,14 @@ export type Analysis
 			try stamp.set(head, value: mark) otherwise panic("stamp: index out of range")
 			try loopDepth.set(head, value: plusOne(try loopDepth.get(head) otherwise panic("loopDepth: index out of range"))) otherwise panic("loopDepth: index out of range")
 			work.clear()
-			for e in (try latchStart.get(head) otherwise panic("latchStart: index out of range")) upto (try latchStart.get(plusOne(head)) otherwise panic("latchStart: index out of range")) 'latches'
-				let tail = try latch.get(e) otherwise panic("latch: index out of range")
-				self.admit(tail, mark: mark)
+			for e in latches.rowStart(head) upto latches.rowEnd(head) 'latches'
+				self.admit(latches.entryAt(e), mark: mark)
 			end 'latches'
 			while work.count() > 0 'members'
 				let n = work.pop()
-				for e in flow.predStartAt(n) upto flow.predStartAt(plusOne(n)) 'preds'
-					let q = flow.predAt(e)
-					if flow.reachedAt(q) then self.admit(q, mark: mark)
+				for e in flow.graph.pred.rowStart(n) upto flow.graph.pred.rowEnd(n) 'preds'
+					let q = flow.graph.pred.entryAt(e)
+					if flow.graph.reachedAt(q) then self.admit(q, mark: mark)
 				end 'preds'
 			end 'members'
 		end 'each'
@@ -166,28 +160,10 @@ export type Analysis
 		var i = 0 as Count
 		while i < out.count() 'walk'
 			let s = out.get(i)
-			for c in self.domStartAt(s) upto self.domStartAt(plusOne(s)) 'children'
-				out.push(self.domChildAt(c))
-			end 'children'
+			domChildren.pushRow(s, out: out)
 			i = plusOne(i)
 		end 'walk'
 	end 'dominatedSegs'
-
-	function domChildAt(at Count) returns borrowed Count
-		return try domChild.get(at) otherwise panic("Analysis.domChild: an index past the end")
-	end 'domChildAt'
-
-	function domStartAt(at Count) returns borrowed Count
-		return try domStart.get(at) otherwise panic("Analysis.domStart: an index past the end")
-	end 'domStartAt'
-
-	function frontAt(at Count) returns borrowed Count
-		return try front.get(at) otherwise panic("Analysis.front: an index past the end")
-	end 'frontAt'
-
-	function frontStartAt(at Count) returns borrowed Count
-		return try frontStart.get(at) otherwise panic("Analysis.frontStart: an index past the end")
-	end 'frontStartAt'
 end 'Analysis'
 
 function plusOne(n Count) returns Count

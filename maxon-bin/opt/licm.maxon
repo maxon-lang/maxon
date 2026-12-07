@@ -198,8 +198,8 @@ export type Licm
 			try anyLeft.set(l, value: true) otherwise panic("anyLeft: index out of range")
 			self.findMustSeg(l, analysis: analysis, facts: facts)
 		end 'guarded'
-		for m in facts.memberStartAt(l) upto facts.memberStartAt(plusOne(l)) 'members'
-			let s = facts.memberAt(m)
+		for m in facts.members.rowStart(l) upto facts.members.rowEnd(l) 'members'
+			let s = facts.members.entryAt(m)
 			if (try walked.get(analysis.flow.segBlockAt(s)) otherwise panic("walked: index out of range")) == mark then continue 'members'
 			let inner = facts.headerOfAt(s)
 			if inner != ir.noLoop and loopIndex(inner) != l 'innerHeader'
@@ -317,7 +317,7 @@ export type Licm
 			pure gives true
 			divides gives inPrefix
 			check gives inPrefix and self.failStaysOut(f, x: x, l: l, analysis: analysis, facts: facts) and (not stored or self.onlyFails(f, b: ir.failTarget(x), l: l, analysis: analysis, facts: facts))
-			read gives not facts.clobbersFor(l, f: f, defs: analysis.flow.defs, x: x) and (inPrefix or analysis.flow.dominates(try runsAt.get(k) otherwise panic("runsAt: index out of range"), b: mustSeg) or self.witnessed(x, l: l) or x.op == ir.Opcode.opLoadSlot or readsLentPlace(f, defs: analysis.flow.defs, x: x))
+			read gives not facts.clobbersFor(l, f: f, defs: analysis.flow.defs, x: x) and (inPrefix or analysis.flow.graph.dominates(try runsAt.get(k) otherwise panic("runsAt: index out of range"), b: mustSeg) or self.witnessed(x, l: l) or x.op == ir.Opcode.opLoadSlot or readsLentPlace(f, defs: analysis.flow.defs, x: x))
 			sharedRead or
 			quiet or
 			clobber gives false
@@ -339,7 +339,7 @@ export type Licm
 		if box != ir.noReg then try witness.set(regIndex(box), value: mark) otherwise panic("witness: index out of range")
 		regs.clear()
 		ir.instrWrites(x, out: regs)
-		let outside = analysis.flow.idomAt(facts.loops.headerAt(l))
+		let outside = analysis.flow.graph.idomAt(facts.loops.headerAt(l))
 		for i in 0 upto regs.count() 'writes'
 			if regs.get(i) != ir.noReg then try home.set(regIndex(regs.get(i)), value: outside) otherwise panic("home: index out of range")
 		end 'writes'
@@ -413,10 +413,7 @@ export type Licm
 				ir.termReads(f, t: f.blockAt(analysis.flow.segBlockAt(s)).term, out: regs)
 				if not self.readsOutside(l, analysis: analysis, facts: facts) then return false
 			end 'last'
-			for c in analysis.domStartAt(s) upto analysis.domStartAt(plusOne(s)) 'children'
-				let child = analysis.domChildAt(c)
-				stack.push(child)
-			end 'children'
+			analysis.domChildren.pushRow(s, out: stack)
 		end 'walk'
 		return true
 	end 'failStaysOut'
@@ -531,9 +528,9 @@ export type Licm
 		let header = ir.blockOf(hb)
 		stack.clear()
 		var edges = 0 as Count
-		for e in analysis.flow.predStartAt(head) upto analysis.flow.predStartAt(plusOne(head)) 'preds'
-			let p = analysis.flow.predAt(e)
-			if analysis.flow.reachedAt(p) and not facts.loops.holds(l, node: p) 'entering'
+		for e in analysis.flow.graph.pred.rowStart(head) upto analysis.flow.graph.pred.rowEnd(head) 'preds'
+			let p = analysis.flow.graph.pred.entryAt(e)
+			if analysis.flow.graph.reachedAt(p) and not facts.loops.holds(l, node: p) 'entering'
 				let pb = analysis.flow.segBlockAt(p)
 				if not self.listed(pb) 'new'
 					stack.push(pb)

@@ -7,36 +7,23 @@
 // block, or one whose dominating blocks below the entry are all in loops, is the prologue's, as is one named only where the
 // entry never reaches.
 
-// SlotZeroing is where each slot of the function being selected is emptied: inPrologue says the prologue does it, and the
-// slots that block b empties on entry are zeroSlots[zeroStart[b]] up to zeroSlots[zeroStart[b + 1]]. The rest of its arrays
-// are the scratch of the blocks' graph, reused from one function to the next.
+// SlotZeroing is where each slot of the function being selected is emptied: inPrologue says the prologue does it, and row b
+// of zero holds the slots that block b empties on entry. The graph and loops are of the blocks, reused from one function to
+// the next.
 type SlotZeroing
 	var inPrologue as Array with bool
-	var zeroStart as Array with Count
-	var zeroSlots as Array with Count
+	var zero as ir.Csr
 	var named as Array with bool
 	var useBlock as Array with Count
 	var reachedUse as Array with bool
 	var placedFrom as Array with Count
 	var placedSlot as Array with Count
-	var succStart as Array with Count
-	var succ as Array with Count
-	var predStart as Array with Count
-	var pred as Array with Count
-	var order as Array with Count
-	var rpo as Array with Count
-	var reached as Array with bool
-	var idom as Array with Count
+	var graph as ir.Graph
 	var loops as ir.GraphLoops
-	var retreatFrom as Array with Count
-	var retreatTo as Array with Count
-	var edgeFrom as Array with Count
-	var edgeTo as Array with Count
-	var walk as ir.GraphWalk
 	var successors as ir.SuccessorVisitor
 
 	static function new() returns SlotZeroing
-		return SlotZeroing{inPrologue: Array.create(0), zeroStart: Array.create(0), zeroSlots: Array.create(0), named: Array.create(0), useBlock: Array.create(0), reachedUse: Array.create(0), placedFrom: Array.create(0), placedSlot: Array.create(0), succStart: Array.create(0), succ: Array.create(0), predStart: Array.create(0), pred: Array.create(0), order: Array.create(0), rpo: Array.create(0), reached: Array.create(0), idom: Array.create(0), loops: ir.GraphLoops.new(), retreatFrom: Array.create(0), retreatTo: Array.create(0), edgeFrom: Array.create(0), edgeTo: Array.create(0), walk: ir.GraphWalk.new(), successors: ir.SuccessorVisitor.new()}
+		return SlotZeroing{inPrologue: Array.create(0), zero: ir.Csr.new(), named: Array.create(0), useBlock: Array.create(0), reachedUse: Array.create(0), placedFrom: Array.create(0), placedSlot: Array.create(0), graph: ir.Graph.new(), loops: ir.GraphLoops.new(), successors: ir.SuccessorVisitor.new()}
 	end 'new'
 
 	// place decides where each owning slot of f is emptied.
@@ -54,7 +41,7 @@ type SlotZeroing
 				if flagAt(named, at: s) and not flagAt(inPrologue, at: s) then self.placeSlot(s)
 			end 'slots'
 		end 'later'
-		ir.buildCsr(placedFrom, targets: placedSlot, nodes: blocks, starts: zeroStart, list: zeroSlots)
+		zero.build(placedFrom, targets: placedSlot, nodes: blocks)
 	end 'place'
 
 	// markNamed marks each owning slot that an instruction names, the ones the entry block names as the prologue's, and gives
@@ -81,28 +68,20 @@ type SlotZeroing
 	// that fail to a block: the reverse postorder, the immediate dominators and the loops.
 	function buildGraph(mutates self, f ir.IrFunction)
 		let blocks = f.blocks.count()
-		edgeFrom.clear()
-		edgeTo.clear()
+		graph.clearEdges()
 		for b in 0 upto blocks 'blocks'
 			let block = f.blocks.get(b)
 			for k in block.first upto block.endAt 'instrs'
 				let target = ir.failTarget(f.instrAt(k))
-				if target != ir.noBlock 'fails'
-					edgeFrom.push(b)
-					edgeTo.push(ir.blockIndex(target))
-				end 'fails'
+				if target != ir.noBlock then graph.addEdge(b, dest: ir.blockIndex(target))
 			end 'instrs'
 			ir.visitBlock(successors, f: f, b: b)
 			for e in 0 upto successors.out.count() 'successors'
-				edgeFrom.push(b)
-				edgeTo.push(ir.blockIndex(successors.out.get(e)))
+				graph.addEdge(b, dest: ir.blockIndex(successors.out.get(e)))
 			end 'successors'
 		end 'blocks'
-		ir.buildCsr(edgeFrom, targets: edgeTo, nodes: blocks, starts: succStart, list: succ)
-		ir.buildCsr(edgeTo, targets: edgeFrom, nodes: blocks, starts: predStart, list: pred)
-		ir.graphReversePostorder(succStart, succ: succ, nodes: blocks, order: order, rpo: rpo, reached: reached, retreatFrom: retreatFrom, retreatTo: retreatTo, walk: walk)
-		ir.graphDominators(predStart, pred: pred, order: order, rpo: rpo, nodes: blocks, idom: idom, walk: walk)
-		loops.find(predStart, pred: pred, order: order, rpo: rpo, idom: idom, reached: reached, retreatFrom: retreatFrom, retreatTo: retreatTo, walk: walk)
+		graph.build(blocks)
+		loops.find(graph)
 	end 'buildGraph'
 
 	// dominateUses finds, for each slot named past the entry block, the nearest block that dominates every reached block
@@ -111,7 +90,7 @@ type SlotZeroing
 		ir.resetCounts(useBlock, n: f.slots.count())
 		ir.resetFlags(reachedUse, n: f.slots.count())
 		for b in 0 upto f.blocks.count() 'blocks'
-			if not flagAt(reached, at: b) then continue 'blocks'
+			if not graph.reachedAt(b) then continue 'blocks'
 			let block = f.blocks.get(b)
 			for k in block.first upto block.endAt 'instrs'
 				let x = f.instrAt(k)
@@ -119,7 +98,7 @@ type SlotZeroing
 				let s = ir.instrSlot(x)
 				if not flagAt(named, at: s) or flagAt(inPrologue, at: s) then continue 'instrs'
 				if flagAt(reachedUse, at: s) 'meet'
-					try useBlock.set(s, value: ir.graphCommonDominator(rpo, idom: idom, a: countAt(useBlock, at: s), other: b)) otherwise panic("backend: a slot past the function's")
+					try useBlock.set(s, value: graph.commonDominatorOf(countAt(useBlock, at: s), other: b)) otherwise panic("backend: a slot past the function's")
 				end 'meet' else 'first'
 					try useBlock.set(s, value: b) otherwise panic("backend: a slot past the function's")
 					try reachedUse.set(s, value: true) otherwise panic("backend: a slot past the function's")
@@ -136,8 +115,8 @@ type SlotZeroing
 			return
 		end 'unreached'
 		var at = countAt(useBlock, at: s)
-		while at != 0 and loops.loopAt(at) != ir.noLoop 'outOfLoops'
-			at = countAt(idom, at: at)
+		while at != 0 and loops.loopOfAt(at) != ir.noLoop 'outOfLoops'
+			at = graph.idomAt(at)
 		end 'outOfLoops'
 		if at == 0 'entry'
 			try inPrologue.set(s, value: true) otherwise panic("backend: a slot past the function's")
@@ -152,7 +131,9 @@ type SlotZeroing
 		for s in 0 upto placedSlot.count() 'placed'
 			try inPrologue.set(placedSlot.get(s), value: true) otherwise panic("backend: a slot past the function's")
 		end 'placed'
-		ir.resetCounts(zeroStart, n: zeroStart.count())
+		placedFrom.clear()
+		placedSlot.clear()
+		zero.build(placedFrom, targets: placedSlot, nodes: zero.rowCount())
 	end 'placeAllInPrologue'
 
 	// zeroesInPrologue is whether the prologue empties the slot s.
@@ -168,12 +149,6 @@ type SlotZeroing
 		end 'slots'
 		return count
 	end 'prologueCount'
-
-	// zeroedAt gives the range of zeroSlots that block b empties on entry.
-	function zeroedAt(b Count, sets start Count, sets stop Count)
-		start = try zeroStart.get(b) otherwise panic("backend: a block past the function's")
-		stop = try zeroStart.get(nextCount(b)) otherwise panic("backend: a block past the function's")
-	end 'zeroedAt'
 end 'SlotZeroing'
 
 extension Selector
@@ -199,11 +174,8 @@ extension Selector
 
 	// zeroPlacedSlots empties the owning slots that the IR block b is to on entry, a word at a time, a String's two.
 	function zeroPlacedSlots(mutates self, f ir.IrFunction, b Count)
-		var start as Count
-		var stop as Count
-		zeroing.zeroedAt(b, start: start, stop: stop)
-		for e in start upto stop 'slots'
-			let s = try zeroing.zeroSlots.get(e) otherwise panic("backend: a placed slot past the list")
+		for e in zeroing.zero.rowStart(b) upto zeroing.zero.rowEnd(b) 'slots'
+			let s = zeroing.zero.entryAt(e)
 			let disp = self.slotPlace(s)
 			self.storeImm(self.framePointer(), disp: disp, value: 0)
 			if (try f.slots.get(s) otherwise panic("backend: a slot past the function's")) == ir.IrKind.kindString 'string'

@@ -378,14 +378,10 @@ export type WordSharing
 	var siteValue as Array with FullRangeInt
 	var placed as Array with bool
 	var siteGroup as project.CountList
-	// header is the header of the outermost loop that holds each segment, or noLoop; walk is the stack of the walk that
-	// finds a loop's segments.
-	var header as project.CountList
-	var seen as project.CountList
-	var walk as project.CountList
+	var loops as ir.GraphLoops
 
 	static function new() returns WordSharing
-		return WordSharing{flow: ir.Flow.new(), shared: MRegList.create(0), dueBlock: project.CountList.create(0), dueAt: project.CountList.create(0), dueReg: MRegList.create(0), dueValue: Array.create(0), siteAt: project.CountList.create(0), siteValue: Array.create(0), placed: Array.create(0), siteGroup: project.CountList.create(0), header: project.CountList.create(0), seen: project.CountList.create(0), walk: project.CountList.create(0)}
+		return WordSharing{flow: ir.Flow.new(), shared: MRegList.create(0), dueBlock: project.CountList.create(0), dueAt: project.CountList.create(0), dueReg: MRegList.create(0), dueValue: Array.create(0), siteAt: project.CountList.create(0), siteValue: Array.create(0), placed: Array.create(0), siteGroup: project.CountList.create(0), loops: ir.GraphLoops.new()}
 	end 'new'
 
 	// sharedOf is the register that holds the word of the constant register r, or noMReg where r writes it in place.
@@ -414,42 +410,15 @@ export type WordSharing
 		return false
 	end 'isDue'
 
-	// findLoops sets header: the segments of the loop of each back edge are its header and those that reach its latch
-	// without passing through the header, and a segment takes the header of the outermost loop that holds it, the one
-	// whose header dominates the others'. seen stamps the segments each loop's walk has reached with the loop's number.
-	function findLoops(mutates self)
-		let segs = flow.segCount()
-		ir.resetCounts(header, n: segs)
-		ir.resetCounts(seen, n: segs)
-		for s in 0 upto segs 'none'
-			try header.set(s, value: noLoop) otherwise panic("header: index out of range")
-		end 'none'
-		for e in 0 upto flow.retreatTo.count() 'loops'
-			let h = flow.retreatToAt(e)
-			let latch = flow.retreatFromAt(e)
-			if not flow.dominates(h, b: latch) then continue 'loops'
-			let stamp = nextCount(e)
-			try seen.set(h, value: stamp) otherwise panic("seen: index out of range")
-			self.mark(h, h: h)
-			walk.clear()
-			walk.push(latch)
-			while walk.count() > 0 'body'
-				let s = walk.pop()
-				if (try seen.get(s) otherwise panic("seen: index out of range")) == stamp then continue 'body'
-				try seen.set(s, value: stamp) otherwise panic("seen: index out of range")
-				self.mark(s, h: h)
-				for p in flow.predStartAt(s) upto flow.predStartAt(nextCount(s)) 'preds'
-					let from = flow.predAt(p)
-					if flow.reachedAt(from) and (try seen.get(from) otherwise panic("seen: index out of range")) != stamp then walk.push(from)
-				end 'preds'
-			end 'body'
-		end 'loops'
-	end 'findLoops'
-
-	// mark puts the segment s in the loop whose header is h, unless a loop around that one holds it already.
-	function mark(mutates self, s Count, h Count)
-		if (try header.get(s) otherwise panic("header: index out of range")) == noLoop or (try header.get(s) otherwise panic("header: index out of range")) == h or flow.dominates(h, b: try header.get(s) otherwise panic("header: index out of range")) then try header.set(s, value: h) otherwise panic("header: index out of range")
-	end 'mark'
+	// outermostHeader is the header of the outermost loop that holds the segment s, or noLoop.
+	function outermostHeader(s Count) returns Count
+		var l = loops.loopOfAt(s)
+		if l == ir.noLoop then return noLoop
+		while loops.parentAt(countOfIndex(l)) != ir.noLoop 'out'
+			l = loops.parentAt(countOfIndex(l))
+		end 'out'
+		return loops.headerAt(countOfIndex(l))
+	end 'outermostHeader'
 
 	// addSite records that the constant instrs[k] writes a word that no one move sets.
 	function addSite(mutates self, k Count, value FullRangeInt)
@@ -464,7 +433,7 @@ export type WordSharing
 			shared.push(noMReg)
 		end 'regs'
 		flow.build(f)
-		self.findLoops()
+		loops.find(flow.graph)
 		ir.resetFlags(placed, n: siteAt.count())
 		ir.resetCounts(siteGroup, n: siteAt.count())
 		for i in 0 upto siteAt.count() 'words'
@@ -476,8 +445,8 @@ export type WordSharing
 					try placed.set(j, value: true) otherwise panic("placed: index out of range")
 					try siteGroup.set(j, value: noLoop) otherwise panic("siteGroup: index out of range")
 					let s = flow.defs.segAt(regIndex(f.instrAt(siteAt.get(j)).dst))
-					if flow.reachedAt(s) 'live'
-						at = s if at == noLoop else flow.commonDominatorOf(at, other: s)
+					if flow.graph.reachedAt(s) 'live'
+						at = s if at == noLoop else flow.graph.commonDominatorOf(at, other: s)
 						sites = sites + 1
 						try siteGroup.set(j, value: dueAt.count()) otherwise panic("siteGroup: index out of range")
 					end 'live'
@@ -486,8 +455,10 @@ export type WordSharing
 			// A loop's header is dominated by the segment before the loop, its immediate dominator, unless the header is the
 			// entry, which nothing comes before.
 			var hoisted = false
-			while at != noLoop and (try header.get(at) otherwise panic("header: index out of range")) != noLoop and flow.idomAt(try header.get(at) otherwise panic("header: index out of range")) != (try header.get(at) otherwise panic("header: index out of range")) 'out'
-				at = flow.idomAt(try header.get(at) otherwise panic("header: index out of range"))
+			while at != noLoop 'out'
+				let head = self.outermostHeader(at)
+				if head == noLoop or flow.graph.idomAt(head) == head then break 'out'
+				at = flow.graph.idomAt(head)
 				hoisted = true
 			end 'out'
 			if at == noLoop or (sites < 2 and not hoisted) 'inPlace'

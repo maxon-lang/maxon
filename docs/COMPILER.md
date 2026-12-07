@@ -2778,10 +2778,12 @@ what a later pass such as reference counting or an optimization changes.
   also what `__Raw.frameBuffer` gives the program, as is a word that a function lending nothing returns, which raw memory's
   `__Raw.addressOf` may make of a slot. It checks them over `ir.Flow` (`maxon-bin/ir/flow.maxon`), the analysis that the optimizer builds on
   too: the blocks cut into segments after each instruction that can fail (whose failure edge leaves from there, and whose
-  result is defined only at the start of the next segment), where each register is defined (`Defs`), the edges between the
-  segments as successor and predecessor lists (`buildCsr`), the reverse postorder with the retreating edges of the same walk,
-  and the immediate dominators (Cooper, Harvey and Kennedy: `commonDominatorOf`, `dominates`). Its arrays are reused from
-  one function to the next. `opt.Analysis` adds the dominator tree, the dominance frontiers, the loop nesting depth of each
+  result is defined only at the start of the next segment), where each register is defined (`Defs`), and the segments'
+  `ir.Graph` (`maxon-bin/ir/graph.maxon`): built from an edge list, it holds the successor and predecessor lists as `ir.Csr`
+  rows (`maxon-bin/ir/csr.maxon`, the one compressed-row type the compiler builds and walks), the reverse postorder with the
+  retreating edges of the same walk, and the immediate dominators (Cooper, Harvey and Kennedy: `commonDominatorOf`,
+  `dominates`). The backend's block graph (`MirGraph`) and its slot zeroing hold the same `ir.Graph`, and `ir.GraphLoops`
+  finds the natural loops of any of them. Its arrays are reused from one function to the next. `opt.Analysis` adds the dominator tree, the dominance frontiers, the loop nesting depth of each
   segment (natural loops from the retreating edges, each of which must go to a segment that dominates its source: lowering
   makes no irreducible flow, having no goto) and how often each register is read. `selftest` runs the verifier on IR built by hand
   (`maxon-bin/interp/verify.maxtest`), and `--verify-ir` on everything a build lowers, before SSA construction and after the fold pass. The interpreter and the backend read every

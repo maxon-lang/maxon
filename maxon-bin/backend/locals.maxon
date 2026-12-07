@@ -557,11 +557,9 @@ type LocalHarvest
 	function addStretches(mutates self, fn MirFunction, s Spiller, c Colourer, m Count, key Count, binding Count)
 		if m >= c.coloured.count() or not c.coloured.get(m) then return
 		mark = nextCount(mark)
-		for e in s.lv.valueLiveStartAt(m) upto s.lv.valueLiveStartAt(nextCount(m)) 'liveIn'
-			try liveStamp.set(s.lv.valueLiveAt(e), value: mark) otherwise panic("liveStamp: index out of range")
-		end 'liveIn'
-		for e in s.lv.useStartAt(m) upto s.lv.useStartAt(nextCount(m)) 'uses'
-			let k = s.lv.recordAtAt(s.lv.useListAt(e))
+		s.lv.valueLive.stampRow(m, stamps: liveStamp, mark: mark)
+		for e in s.lv.usesOf.rowStart(m) upto s.lv.usesOf.rowEnd(m) 'uses'
+			let k = s.lv.recordAtAt(s.lv.usesOf.entryAt(e))
 			let b = s.graph.blockAtAt(k)
 			if (try useStamp.get(b) otherwise panic("useStamp: index out of range")) != mark or (try lastUse.get(b) otherwise panic("lastUse: index out of range")) < nextCount(k) 'later'
 				try useStamp.set(b, value: mark) otherwise panic("useStamp: index out of range")
@@ -569,8 +567,8 @@ type LocalHarvest
 			end 'later'
 		end 'uses'
 		self.stretchIn(fn, s: s, c: c, m: m, b: countOfIndex(s.lv.defBlockAt(m)), key: key, binding: binding, defined: true)
-		for e in s.lv.valueLiveStartAt(m) upto s.lv.valueLiveStartAt(nextCount(m)) 'live'
-			self.stretchIn(fn, s: s, c: c, m: m, b: s.lv.valueLiveAt(e), key: key, binding: binding, defined: false)
+		for e in s.lv.valueLive.rowStart(m) upto s.lv.valueLive.rowEnd(m) 'live'
+			self.stretchIn(fn, s: s, c: c, m: m, b: s.lv.valueLive.entryAt(e), key: key, binding: binding, defined: false)
 		end 'live'
 	end 'addStretches'
 
@@ -604,8 +602,8 @@ type LocalHarvest
 
 	// liveOut is whether the value whose live blocks liveStamp holds is live out of block b: into one of its successors.
 	function liveOut(s Spiller, b Count) returns bool
-		for e in s.graph.succStartAt(b) upto s.graph.succStartAt(nextCount(b)) 'succs'
-			if (try liveStamp.get(s.graph.succAt(e)) otherwise panic("liveStamp: index out of range")) == mark then return true
+		for e in s.graph.graph.succ.rowStart(b) upto s.graph.graph.succ.rowEnd(b) 'succs'
+			if (try liveStamp.get(s.graph.graph.succ.entryAt(e)) otherwise panic("liveStamp: index out of range")) == mark then return true
 		end 'succs'
 		return false
 	end 'liveOut'
@@ -651,9 +649,9 @@ type LocalHarvest
 	end 'addSlotPiece'
 
 	function queuePreds(mutates self, s Spiller, b Count)
-		for e in s.graph.predStartAt(b) upto s.graph.predStartAt(nextCount(b)) 'preds'
-			let p = s.graph.predAt(e)
-			if s.graph.reachedAt(p) and (try stamp.get(p) otherwise panic("stamp: index out of range")) != mark then work.push(p)
+		for e in s.graph.graph.pred.rowStart(b) upto s.graph.graph.pred.rowEnd(b) 'preds'
+			let p = s.graph.graph.pred.entryAt(e)
+			if s.graph.graph.reachedAt(p) and (try stamp.get(p) otherwise panic("stamp: index out of range")) != mark then work.push(p)
 		end 'preds'
 	end 'queuePreds'
 

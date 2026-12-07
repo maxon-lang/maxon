@@ -249,8 +249,8 @@ export type Cse
 		ir.resetCounts(outsideEntry, n: segs)
 		ir.resetCounts(outsideExit, n: segs)
 		versions = noVersion
-		for i in 0 upto analysis.flow.order.count() 'order'
-			let s = analysis.flow.order.get(i)
+		for i in 0 upto analysis.flow.graph.order.count() 'order'
+			let s = analysis.flow.graph.orderAt(i)
 			let head = facts.headerOfAt(s)
 			let looped = head != ir.noLoop
 			let loopWrites = looped and (try facts.clobbers.get(loopIndex(head)) otherwise panic("LoopFacts.clobbers: an index past the end"))
@@ -289,9 +289,9 @@ export type Cse
 			let top = stack.count() - 1
 			let s = stack.get(top)
 			let at = try cursor.get(top) otherwise panic("cursor: index out of range")
-			if at < analysis.domStartAt(plusOne(s)) 'child'
+			if at < analysis.domChildren.rowEnd(s) 'child'
 				try cursor.set(top, value: plusOne(at)) otherwise panic("cursor: index out of range")
-				let child = analysis.domChildAt(at)
+				let child = analysis.domChildren.entryAt(at)
 				self.enter(f, s: child, analysis: analysis, facts: facts)
 			end 'child' else 'leave'
 				let mark = try marks.pop() otherwise panic("opt: an empty walk")
@@ -323,7 +323,7 @@ export type Cse
 
 	// enter visits the segment s: what it computes that was computed on the path to it goes, and the rest is recorded.
 	function enter(mutates self, mutates f ir.IrFunction, s Count, analysis Analysis, facts LoopFacts)
-		let children = analysis.domStartAt(s)
+		let children = analysis.domChildren.rowStart(s)
 		stack.push(s)
 		cursor.push(children)
 		let height = filled.count()
@@ -388,10 +388,10 @@ export type Cse
 	// learnBranch records what the branch into the segment s says of its condition, where s starts a block that the branch
 	// alone enters: the condition holds on its true side and not on its false one, everywhere that s dominates.
 	function learnBranch(mutates self, f ir.IrFunction, s Count, analysis Analysis)
-		if s != analysis.flow.segBaseAt(analysis.flow.segBlockAt(s)) or plusOne(analysis.flow.predStartAt(s)) != analysis.flow.predStartAt(plusOne(s)) 'notOnlyEdge'
+		if s != analysis.flow.segBaseAt(analysis.flow.segBlockAt(s)) or analysis.flow.graph.pred.rowLength(s) != 1 'notOnlyEdge'
 			return
 		end 'notOnlyEdge'
-		let p = analysis.flow.predAt(analysis.flow.predStartAt(s))
+		let p = analysis.flow.graph.pred.entryAt(analysis.flow.graph.pred.rowStart(s))
 		if analysis.flow.endsInFailure(p) then return
 		let from = analysis.flow.segBlockAt(p)
 		if f.blockAt(from).term.kind != ir.TermKind.termBranch then return
@@ -496,9 +496,9 @@ export type Cse
 			var length = ir.noReg
 			var edges = 0 as Count
 			var proven = true
-			for e in analysis.flow.predStartAt(s) upto analysis.flow.predStartAt(plusOne(s)) 'edges'
-				let p = analysis.flow.predAt(e)
-				if not analysis.flow.reachedAt(p) then continue 'edges'
+			for e in analysis.flow.graph.pred.rowStart(s) upto analysis.flow.graph.pred.rowEnd(s) 'edges'
+				let p = analysis.flow.graph.pred.entryAt(e)
+				if not analysis.flow.graph.reachedAt(p) then continue 'edges'
 				let bound = self.edgeBound(f, p: p, to: b, j: j, analysis: analysis)
 				if not bound.isSome() 'unknown'
 					proven = false
@@ -526,7 +526,7 @@ export type Cse
 		let at = regIndex(self.canon(r))
 		if not analysis.flow.defs.definedAt(at) then return false
 		let d = analysis.flow.defs.segAt(at)
-		return d != s and analysis.flow.dominates(d, b: s)
+		return d != s and analysis.flow.graph.dominates(d, b: s)
 	end 'definedAbove'
 
 	// edgeBound is the length that the edge from segment p into block b proves the value it passes to the parameter j of
@@ -548,10 +548,10 @@ export type Cse
 				return self.boundAt(f, cond: ir.branchCond(f.blockAt(block).term), holds: yes == into, index: arg.unwrap(), analysis: analysis)
 			end 'branch'
 			let start = analysis.flow.segBaseAt(block)
-			if f.blockAt(block).term.kind != ir.TermKind.termJump or plusOne(analysis.flow.predStartAt(start)) != analysis.flow.predStartAt(plusOne(start)) 'notPassing'
+			if f.blockAt(block).term.kind != ir.TermKind.termJump or analysis.flow.graph.pred.rowLength(start) != 1 'notPassing'
 				return Option.none
 			end 'notPassing'
-			let before = analysis.flow.predAt(analysis.flow.predStartAt(start))
+			let before = analysis.flow.graph.pred.entryAt(analysis.flow.graph.pred.rowStart(start))
 			if analysis.flow.endsInFailure(before) then return Option.none
 			into = block
 			block = analysis.flow.segBlockAt(before)
@@ -773,9 +773,9 @@ function agreedVersion(s Count, exits Array with Count, loopWrites bool, analysi
 	if s == 0 or loopWrites then return noVersion
 	let head = facts.headerOfAt(s)
 	var v = noVersion
-	for e in analysis.flow.predStartAt(s) upto analysis.flow.predStartAt(plusOne(s)) 'preds'
-		let p = analysis.flow.predAt(e)
-		if not analysis.flow.reachedAt(p) or (head != ir.noLoop and facts.loops.holds(loopIndex(head), node: p)) 'skip'
+	for e in analysis.flow.graph.pred.rowStart(s) upto analysis.flow.graph.pred.rowEnd(s) 'preds'
+		let p = analysis.flow.graph.pred.entryAt(e)
+		if not analysis.flow.graph.reachedAt(p) or (head != ir.noLoop and facts.loops.holds(loopIndex(head), node: p)) 'skip'
 			continue 'preds'
 		end 'skip'
 		if v == noVersion 'first'

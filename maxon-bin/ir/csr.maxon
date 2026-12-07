@@ -1,0 +1,121 @@
+// Csr is rows of counts over nodes numbered from 0, compressed into one list: row n is the entries from rowStart(n) up to
+// rowEnd(n), read with entryAt. It is the only reader of its bounds and entries, and it is reused from one build to the
+// next, so its arrays keep their room.
+export type Csr
+	var starts as Array with Count
+	var list as Array with Count
+
+	export static function new() returns Csr
+		return Csr{starts: Array.create(0), list: Array.create(0)}
+	end 'new'
+
+	// build groups the edges sources[i] to targets[i] by their source, over nodes rows: each row holds the targets of the
+	// edges from its node, in the order they come.
+	export function build(mutates self, sources Array with Count, targets Array with Count, nodes Count)
+		self.countRows(sources, nodes: nodes)
+		for i in 0 upto sources.count() 'fill'
+			self.place(sources.get(i), entry: try targets.get(i) otherwise panic("targets: index out of range"))
+		end 'fill'
+		self.shiftRows(nodes)
+	end 'build'
+
+	// buildIndexes groups the indexes of sources by the node each names, over nodes rows, each row's in order.
+	export function buildIndexes(mutates self, sources Array with Count, nodes Count)
+		self.countRows(sources, nodes: nodes)
+		for i in 0 upto sources.count() 'fill'
+			self.place(sources.get(i), entry: i)
+		end 'fill'
+		self.shiftRows(nodes)
+	end 'buildIndexes'
+
+	// countRows makes each start the end of the row before it, and the list as long as all the rows, for place to fill.
+	function countRows(mutates self, sources Array with Count, nodes Count)
+		resetCounts(starts, n: plusOne(nodes))
+		for i in 0 upto sources.count() 'count'
+			let at = plusOne(sources.get(i))
+			try starts.set(at, value: plusOne(try starts.get(at) otherwise panic("starts: index out of range"))) otherwise panic("starts: index out of range")
+		end 'count'
+		for n in 0 upto nodes 'sum'
+			let next = plusOne(n)
+			try starts.set(next, value: try (try starts.get(next) otherwise panic("starts: index out of range")) + (try starts.get(n) otherwise panic("starts: index out of range")) otherwise panic("ir: more edges than memory")) otherwise panic("starts: index out of range")
+		end 'sum'
+		resetCounts(list, n: sources.count())
+	end 'countRows'
+
+	// place puts entry at the end of row k so far. Placing moves each start to the next row's, so shiftRows moves them back
+	// once every entry is placed.
+	function place(mutates self, k Count, entry Count)
+		let at = try starts.get(k) otherwise panic("starts: index out of range")
+		try list.set(at, value: entry) otherwise panic("list: index out of range")
+		try starts.set(k, value: plusOne(at)) otherwise panic("starts: index out of range")
+	end 'place'
+
+	function shiftRows(mutates self, nodes Count)
+		var n = nodes
+		while n > 0 'shift'
+			let prev = n - 1
+			try starts.set(n, value: try starts.get(prev) otherwise panic("starts: index out of range")) otherwise panic("starts: index out of range")
+			n = prev
+		end 'shift'
+		try starts.set(0, value: 0) otherwise panic("starts: index out of range")
+	end 'shiftRows'
+
+	// openRows starts rows written in order instead of built from edges: each closeRow ends the next row with the entries
+	// pushed since the row before it.
+	export function openRows(mutates self)
+		starts.clear()
+		starts.push(0)
+		list.clear()
+	end 'openRows'
+
+	export function push(mutates self, entry Count)
+		list.push(entry)
+	end 'push'
+
+	export function closeRow(mutates self)
+		starts.push(list.count())
+	end 'closeRow'
+
+	export function rowCount() returns Count
+		return try starts.count() - 1 otherwise panic("ir: the rows of a Csr never built")
+	end 'rowCount'
+
+	export function rowStart(row Count) returns borrowed Count
+		return try starts.get(row) otherwise panic("ir: a row past the Csr's")
+	end 'rowStart'
+
+	export function rowEnd(row Count) returns borrowed Count
+		return try starts.get(plusOne(row)) otherwise panic("ir: a row past the Csr's")
+	end 'rowEnd'
+
+	export function rowLength(row Count) returns Count
+		return try self.rowEnd(row) - self.rowStart(row) otherwise panic("ir: rows out of order")
+	end 'rowLength'
+
+	export function entryAt(at Count) returns borrowed Count
+		return try list.get(at) otherwise panic("ir: an entry past the Csr's")
+	end 'entryAt'
+
+	export function stampRow(row Count, mutates stamps Array with Count, mark Count)
+		for e in self.rowStart(row) upto self.rowEnd(row) 'entries'
+			try stamps.set(self.entryAt(e), value: mark) otherwise panic("ir: an entry past the stamps")
+		end 'entries'
+	end 'stampRow'
+
+	export function pushRow(row Count, mutates out Array with Count)
+		for e in self.rowStart(row) upto self.rowEnd(row) 'entries'
+			out.push(self.entryAt(e))
+		end 'entries'
+	end 'pushRow'
+
+	// sameRow is whether row holds the same entries, in the same order, here and in other.
+	export function sameRow(row Count, other Csr) returns bool
+		if self.rowLength(row) != other.rowLength(row) then return false
+		var at = other.rowStart(row)
+		for e in self.rowStart(row) upto self.rowEnd(row) 'entries'
+			if self.entryAt(e) != other.entryAt(at) then return false
+			at = plusOne(at)
+		end 'entries'
+		return true
+	end 'sameRow'
+end 'Csr'

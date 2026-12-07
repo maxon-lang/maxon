@@ -35,15 +35,13 @@ export type Ssa
 	var defMark as Array with Count
 	var useMark as Array with Count
 	// The segments where each slot is read before it is written, and those where it is written, as pairs and then grouped
-	// by slot: useSeg[useStart[v]] up to useSeg[useStart[v + 1]].
+	// by slot.
 	var useFrom as Array with Count
 	var useTo as Array with Count
 	var defFrom as Array with Count
 	var defTo as Array with Count
-	var useStart as Array with Count
-	var useSeg as Array with Count
-	var defStart as Array with Count
-	var defSeg as Array with Count
+	var useSegs as ir.Csr
+	var defSegs as ir.Csr
 	// By segment, stamped with the slot plus 1 that the placement is at: live on entry, written in it, given a parameter,
 	// and on the worklist.
 	var liveMark as Array with Count
@@ -51,14 +49,12 @@ export type Ssa
 	var placed as Array with Count
 	var queued as Array with Count
 	var work as Array with Count
-	// The parameters placed, paramBlock[k], paramSlot[k] and paramReg[k] for each, and grouped by block in the order placed:
-	// paramAt[paramStart[b]] up to paramAt[paramStart[b + 1]] index them.
+	// The parameters placed, paramBlock[k], paramSlot[k] and paramReg[k] for each, and their indexes grouped by block in the
+	// order placed.
 	var paramBlock as Array with Count
 	var paramSlot as Array with Count
 	var paramReg as ir.RegList
-	var paramOrder as Array with Count
-	var paramStart as Array with Count
-	var paramAt as Array with Count
+	var paramsByBlock as ir.Csr
 	// Renaming: the value each slot holds, the changes to undo when the walk leaves a segment, the register that each
 	// register is read as, and whether each instruction stays.
 	var cur as ir.RegList
@@ -90,7 +86,7 @@ export type Ssa
 	var names as ir.SlotNames
 
 	export static function new() returns Ssa
-		return Ssa{analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useStart: Array.create(0), useSeg: Array.create(0), defStart: Array.create(0), defSeg: Array.create(0), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramOrder: Array.create(0), paramStart: Array.create(0), paramAt: Array.create(0), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeroScalar: ir.noReg, zeroManaged: ir.noReg, zeroString: ir.noReg, retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0)}
+		return Ssa{analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useSegs: ir.Csr.new(), defSegs: ir.Csr.new(), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramsByBlock: ir.Csr.new(), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeroScalar: ir.noReg, zeroManaged: ir.noReg, zeroString: ir.noReg, retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0)}
 	end 'new'
 
 	// construct puts the function f, which keeps the verifier's rules, and the bodies of its behaviours and closures in
@@ -103,12 +99,12 @@ export type Ssa
 		if f.keepsSpans then ir.slotNames(f, names: names)
 		if f.blocks.count() == 0 or not self.classify(f) then return
 		analysis.dominance(f)
-		if analysis.flow.predStartAt(1) > 0 'entryEntered'
+		if analysis.flow.graph.pred.rowLength(0) > 0 'entryEntered'
 			self.splitEntry(f)
 			analysis.dominance(f)
 		end 'entryEntered'
 		for b in 0 upto f.blocks.count() 'reached'
-			if not analysis.flow.reachedAt(analysis.blockSeg(b)) 'unreached'
+			if not analysis.flow.graph.reachedAt(analysis.blockSeg(b)) 'unreached'
 				panic("opt: block b{b} of {f.name} is not reached, which lowering never leaves")
 			end 'unreached'
 		end 'reached'
@@ -223,8 +219,8 @@ export type Ssa
 				end 'drop'
 			end 'instrs'
 		end 'segs'
-		ir.buildCsr(useFrom, targets: useTo, nodes: n, starts: useStart, list: useSeg)
-		ir.buildCsr(defFrom, targets: defTo, nodes: n, starts: defStart, list: defSeg)
+		useSegs.build(useFrom, targets: useTo, nodes: n)
+		defSegs.build(defFrom, targets: defTo, nodes: n)
 	end 'collect'
 
 	function noteUse(mutates self, v Count, s Count)
@@ -254,7 +250,6 @@ export type Ssa
 		paramBlock.clear()
 		paramSlot.clear()
 		paramReg.clear()
-		paramOrder.clear()
 		repl.clear()
 		for r in 0 upto f.regs.count() 'identity'
 			repl.push(ir.regOf(r))
@@ -266,7 +261,7 @@ export type Ssa
 			end 'promoted'
 		end 'slots'
 		params = try params + paramReg.count() otherwise panic("opt: a count past memory")
-		ir.buildCsr(paramBlock, targets: paramOrder, nodes: f.blocks.count(), starts: paramStart, list: paramAt)
+		paramsByBlock.buildIndexes(paramBlock, nodes: f.blocks.count())
 	end 'place'
 
 	// liveness marks the segments that the slot v is live on entry to: those that read it before writing it, and every
@@ -274,19 +269,14 @@ export type Ssa
 	function liveness(mutates self, v Count)
 		let stamp = plusOne(v)
 		work.clear()
-		for e in (try defStart.get(v) otherwise panic("defStart: index out of range")) upto (try defStart.get(plusOne(v)) otherwise panic("defStart: index out of range")) 'defs'
-			try defHere.set(try defSeg.get(e) otherwise panic("defSeg: index out of range"), value: stamp) otherwise panic("defHere: index out of range")
-		end 'defs'
-		for e in (try useStart.get(v) otherwise panic("useStart: index out of range")) upto (try useStart.get(plusOne(v)) otherwise panic("useStart: index out of range")) 'uses'
-			let s = try useSeg.get(e) otherwise panic("useSeg: index out of range")
-			try liveMark.set(s, value: stamp) otherwise panic("liveMark: index out of range")
-			work.push(s)
-		end 'uses'
+		defSegs.stampRow(v, stamps: defHere, mark: stamp)
+		useSegs.stampRow(v, stamps: liveMark, mark: stamp)
+		useSegs.pushRow(v, out: work)
 		while work.count() > 0 'walk'
 			let s = work.pop()
-			for e in analysis.flow.predStartAt(s) upto analysis.flow.predStartAt(plusOne(s)) 'preds'
-				let q = analysis.flow.predAt(e)
-				if analysis.flow.reachedAt(q) and (try liveMark.get(q) otherwise panic("liveMark: index out of range")) != stamp and (try defHere.get(q) otherwise panic("defHere: index out of range")) != stamp 'through'
+			for e in analysis.flow.graph.pred.rowStart(s) upto analysis.flow.graph.pred.rowEnd(s) 'preds'
+				let q = analysis.flow.graph.pred.entryAt(e)
+				if analysis.flow.graph.reachedAt(q) and (try liveMark.get(q) otherwise panic("liveMark: index out of range")) != stamp and (try defHere.get(q) otherwise panic("defHere: index out of range")) != stamp 'through'
 					try liveMark.set(q, value: stamp) otherwise panic("liveMark: index out of range")
 					work.push(q)
 				end 'through'
@@ -299,20 +289,16 @@ export type Ssa
 	function frontiers(mutates self, mutates f ir.IrFunction, v Count)
 		let stamp = plusOne(v)
 		work.clear()
-		for e in (try defStart.get(v) otherwise panic("defStart: index out of range")) upto (try defStart.get(plusOne(v)) otherwise panic("defStart: index out of range")) 'defs'
-			let d = try defSeg.get(e) otherwise panic("defSeg: index out of range")
-			try queued.set(d, value: stamp) otherwise panic("queued: index out of range")
-			work.push(d)
-		end 'defs'
+		defSegs.stampRow(v, stamps: queued, mark: stamp)
+		defSegs.pushRow(v, out: work)
 		while work.count() > 0 'walk'
 			let d = work.pop()
-			for e in analysis.frontStartAt(d) upto analysis.frontStartAt(plusOne(d)) 'front'
-				let join = analysis.frontAt(e)
+			for e in analysis.front.rowStart(d) upto analysis.front.rowEnd(d) 'front'
+				let join = analysis.front.entryAt(e)
 				if (try placed.get(join) otherwise panic("placed: index out of range")) == stamp or (try liveMark.get(join) otherwise panic("liveMark: index out of range")) != stamp then continue 'front'
 				try placed.set(join, value: stamp) otherwise panic("placed: index out of range")
 				let kind = f.slotAt(v)
 				let r = self.newReg(f, kind: kind)
-				paramOrder.push(paramReg.count())
 				paramBlock.push(analysis.flow.segBlockAt(join))
 				paramSlot.push(v)
 				paramReg.push(r)
@@ -358,9 +344,9 @@ export type Ssa
 			let top = stack.count() - 1
 			let s = stack.get(top)
 			let at = try cursor.get(top) otherwise panic("cursor: index out of range")
-			if at < analysis.domStartAt(plusOne(s)) 'child'
+			if at < analysis.domChildren.rowEnd(s) 'child'
 				try cursor.set(top, value: plusOne(at)) otherwise panic("cursor: index out of range")
-				let child = analysis.domChildAt(at)
+				let child = analysis.domChildren.entryAt(at)
 				self.enter(f, s: child)
 			end 'child' else 'done'
 				let height = try heights.get(top) otherwise panic("heights: index out of range")
@@ -379,12 +365,12 @@ export type Ssa
 	// then the terminator, if the segment ends in it.
 	function enter(mutates self, mutates f ir.IrFunction, s Count)
 		stack.push(s)
-		cursor.push(analysis.domStartAt(s))
+		cursor.push(analysis.domChildren.rowStart(s))
 		heights.push(undoSlot.count())
 		let b = analysis.flow.segBlockAt(s)
 		if analysis.blockSeg(b) == s 'first'
-			for e in (try paramStart.get(b) otherwise panic("paramStart: index out of range")) upto (try paramStart.get(plusOne(b)) otherwise panic("paramStart: index out of range")) 'params'
-				let k = try paramAt.get(e) otherwise panic("paramAt: index out of range")
+			for e in paramsByBlock.rowStart(b) upto paramsByBlock.rowEnd(b) 'params'
+				let k = paramsByBlock.entryAt(e)
 				let v = try paramSlot.get(k) otherwise panic("paramSlot: index out of range")
 				let r = try paramReg.get(k) otherwise panic("paramReg: index out of range")
 				self.set(v, r: r)
@@ -583,14 +569,10 @@ export type Ssa
 	function passesToParams(mutates self, f ir.IrFunction, b Count) returns bool
 		ir.visitBlock(successors, f: f, b: b)
 		for e in 0 upto successors.out.count() 'edges'
-			if self.placedAt(ir.blockIndex(successors.out.get(e))) > 0 then return true
+			if paramsByBlock.rowLength(ir.blockIndex(successors.out.get(e))) > 0 then return true
 		end 'edges'
 		return false
 	end 'passesToParams'
-
-	function placedAt(b Count) returns Count
-		return ir.csrRowLength(paramStart, row: b)
-	end 'placedAt'
 
 	// rebuildTerm makes the terminator of block b again with the targets and the arguments that retargetFrom, retargetTo
 	// and extending say.
@@ -644,7 +626,7 @@ export type Ssa
 	// edge gives an edge to target that passed args[start] on, count of them, its arguments: the same ones, or, when
 	// extending and the target was given parameters, a copy of them followed by the value of each parameter's slot.
 	function edge(mutates self, mutates f ir.IrFunction, start Count, count Count, target ir.BlockID)
-		if extending and self.placedAt(ir.blockIndex(target)) > 0 'extend'
+		if extending and paramsByBlock.rowLength(ir.blockIndex(target)) > 0 'extend'
 			self.edgeAlways(f, start: start, count: count, target: target)
 			return
 		end 'extend'
@@ -661,8 +643,8 @@ export type Ssa
 		end 'old'
 		if extending 'params'
 			let tb = ir.blockIndex(target)
-			for e in (try paramStart.get(tb) otherwise panic("paramStart: index out of range")) upto (try paramStart.get(plusOne(tb)) otherwise panic("paramStart: index out of range")) 'each'
-				let v = try paramSlot.get(try paramAt.get(e) otherwise panic("paramAt: index out of range")) otherwise panic("paramSlot: index out of range")
+			for e in paramsByBlock.rowStart(tb) upto paramsByBlock.rowEnd(tb) 'each'
+				let v = try paramSlot.get(paramsByBlock.entryAt(e)) otherwise panic("paramSlot: index out of range")
 				let value = self.valueOf(f, v: v)
 				f.args.push(value)
 			end 'each'
@@ -697,8 +679,8 @@ export type Ssa
 			for i in 0 upto f.blockAt(b).paramCount 'old'
 				blockParams.push(f.blockParam(b, i: i))
 			end 'old'
-			for e in (try paramStart.get(b) otherwise panic("paramStart: index out of range")) upto (try paramStart.get(plusOne(b)) otherwise panic("paramStart: index out of range")) 'placed'
-				blockParams.push(try paramReg.get(try paramAt.get(e) otherwise panic("paramAt: index out of range")) otherwise panic("paramReg: index out of range"))
+			for e in paramsByBlock.rowStart(b) upto paramsByBlock.rowEnd(b) 'placed'
+				blockParams.push(try paramReg.get(paramsByBlock.entryAt(e)) otherwise panic("paramReg: index out of range"))
 			end 'placed'
 			f.blockAt(b).first = first
 			f.blockAt(b).endAt = order.count()

@@ -67,13 +67,12 @@ export type Fold
 	var chainLast as Array with Count
 	var chainNext as Array with Count
 	// By block: whether nothing reaches it, how many edges from blocks that are not dead enter it (the entry counts one
-	// more), whether its terminator is queued, its predecessors as built (pred[predStart[b]] up to pred[predStart[b + 1]],
-	// each once), its new number and whether the final walk reached it.
+	// more), whether its terminator is queued, its predecessors as built (each once), its new number and whether the final
+	// walk reached it.
 	var blockDead as Array with bool
 	var livePreds as Array with Count
 	var queuedTerm as Array with bool
-	var predStart as Array with Count
-	var pred as Array with Count
+	var preds as ir.Csr
 	var newID as ir.BlockIDList
 	var reached as Array with bool
 	// By parameter, by its place in blockParams: its block, whether it is gone and whether it is queued.
@@ -114,7 +113,7 @@ export type Fold
 	var raising as bool
 
 	export static function new() returns Fold
-		return Fold{instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), predStart: Array.create(0), pred: Array.create(0), newID: ir.BlockIDList.create(0), reached: Array.create(0), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: Array.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), raising: false}
+		return Fold{instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), preds: ir.Csr.new(), newID: ir.BlockIDList.create(0), reached: Array.create(0), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: Array.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), raising: false}
 	end 'new'
 
 	// foldFunction folds the function f, which keeps the verifier's rules, and the bodies of its behaviours and closures;
@@ -226,7 +225,7 @@ export type Fold
 		none = Array.create(0)
 		let found = exchange(lowParams, value: none)
 		lowParams = exchange(defs.lowWord, value: found)
-		ir.buildCsr(pairTo, targets: pairFrom, nodes: blocks, starts: predStart, list: pred)
+		preds.build(pairTo, targets: pairFrom, nodes: blocks)
 		for b in 0 upto blocks 'unentered'
 			if (try livePreds.get(b) otherwise panic("livePreds: index out of range")) == 0 then markOnce(blockDead, stack: dying, top: dyingTop, i: b)
 		end 'unentered'
@@ -872,8 +871,8 @@ export type Fold
 	// edgesInto lists in into where the arguments start of each edge into block b from a block that is not dead.
 	function edgesInto(mutates self, f ir.IrFunction, b Count)
 		into.clear()
-		for at in (try predStart.get(b) otherwise panic("predStart: index out of range")) upto (try predStart.get(plusOne(b)) otherwise panic("predStart: index out of range")) 'preds'
-			let q = try pred.get(at) otherwise panic("pred: index out of range")
+		for at in preds.rowStart(b) upto preds.rowEnd(b) 'preds'
+			let q = preds.entryAt(at)
 			if (try blockDead.get(q) otherwise panic("blockDead: index out of range")) then continue 'preds'
 			ir.visitBlock(successors, f: f, b: q)
 			for edge in 0 upto successors.out.count() 'edges'

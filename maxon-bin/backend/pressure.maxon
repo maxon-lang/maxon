@@ -168,10 +168,10 @@ type BlockScan
 			written.push(0)
 			opens.push(false)
 		end 'masks'
-		for e in g.succStartAt(b) upto g.succStartAt(nextCount(b)) 'succs'
-			let s = g.succAt(e)
-			for i in lv.liveInStartAt(s) upto lv.liveInStartAt(nextCount(s)) 'live'
-				self.setLive(fn, r: vregAt(lv.liveInAt(i)))
+		for e in g.graph.succ.rowStart(b) upto g.graph.succ.rowEnd(b) 'succs'
+			let s = g.graph.succ.entryAt(e)
+			for i in lv.liveIn.rowStart(s) upto lv.liveIn.rowEnd(s) 'live'
+				self.setLive(fn, r: vregAt(lv.liveIn.entryAt(i)))
 			end 'live'
 		end 'succs'
 		var phys = 0 as RegMask
@@ -548,9 +548,8 @@ function checkPlacement(fn MirFunction, g MirGraph, convs Conventions, mutates p
 			pieceSlot.push(spillSlotOf(fn.instrs.get(k)) as Count)
 		end 'spill'
 	end 'instrs'
-	var slotsStart = project.CountList.create(0)
-	var slotsList = project.CountList.create(0)
-	ir.buildCsr(pieceReg, targets: pieceSlot, nodes: fn.vregCount(), starts: slotsStart, list: slotsList)
+	var slotsOf = ir.Csr.new()
+	slotsOf.build(pieceReg, targets: pieceSlot, nodes: fn.vregCount())
 	var touchSlot = project.CountList.create(0)
 	var touchBlock = project.CountList.create(0)
 	var codeSlot = project.CountList.create(0)
@@ -559,7 +558,7 @@ function checkPlacement(fn MirFunction, g MirGraph, convs Conventions, mutates p
 	for o in 0 upto fn.order.count() 'blocks'
 		let b = fn.order.get(o) as Count
 		for p in 0 upto fn.blockAt(b).paramCount 'params'
-			touch(slotsStart, slotsList: slotsList, r: fn.paramOf(fn.blockAt(b), i: p), b: b, slots: touchSlot, blocks: touchBlock)
+			touch(slotsOf, r: fn.paramOf(fn.blockAt(b), i: p), b: b, slots: touchSlot, blocks: touchBlock)
 		end 'params'
 		for k in fn.blockAt(b).first upto fn.blockAt(b).endAt 'instrs'
 			if isSpillCode(fn.instrAt(k)) 'code'
@@ -569,33 +568,31 @@ function checkPlacement(fn MirFunction, g MirGraph, convs Conventions, mutates p
 			end 'code'
 			ops.gather(fn, x: fn.instrAt(k), convs: convs)
 			for u in 0 upto ops.readLen 'reads'
-				touch(slotsStart, slotsList: slotsList, r: ops.readAt(u), b: b, slots: touchSlot, blocks: touchBlock)
+				touch(slotsOf, r: ops.readAt(u), b: b, slots: touchSlot, blocks: touchBlock)
 			end 'reads'
 			for d in 0 upto ops.writeLen 'writes'
-				touch(slotsStart, slotsList: slotsList, r: ops.writeAt(d), b: b, slots: touchSlot, blocks: touchBlock)
+				touch(slotsOf, r: ops.writeAt(d), b: b, slots: touchSlot, blocks: touchBlock)
 			end 'writes'
 		end 'instrs'
 	end 'blocks'
 	let slots = fn.spillSlots
-	var touchStart = project.CountList.create(0)
-	var touchList = project.CountList.create(0)
-	ir.buildCsr(touchSlot, targets: touchBlock, nodes: slots, starts: touchStart, list: touchList)
-	var codeStart = project.CountList.create(0)
-	var codeList = project.CountList.create(0)
-	ir.buildCsr(codeSlot, targets: codeAt, nodes: slots, starts: codeStart, list: codeList)
+	var touches = ir.Csr.new()
+	touches.build(touchSlot, targets: touchBlock, nodes: slots)
+	var code = ir.Csr.new()
+	code.build(codeSlot, targets: codeAt, nodes: slots)
 	var stamp = project.CountList.create(g.loops.loopCount())
 	for s in 0 upto slots 'slots'
 		let mark = nextCount(s)
-		for e in (try touchStart.get(s) otherwise panic("touchStart: index out of range")) upto (try touchStart.get(nextCount(s)) otherwise panic("touchStart: index out of range")) 'touching'
-			var l = g.loops.loopOfAt(try touchList.get(e) otherwise panic("touchList: index out of range"))
+		for e in touches.rowStart(s) upto touches.rowEnd(s) 'touching'
+			var l = g.loops.loopOfAt(touches.entryAt(e))
 			while l != ir.noLoop 'up'
 				let at = countOfIndex(l)
 				try stamp.set(at, value: mark) otherwise panic("stamp: index out of range")
 				l = g.loops.parentAt(at)
 			end 'up'
 		end 'touching'
-		for e in (try codeStart.get(s) otherwise panic("codeStart: index out of range")) upto (try codeStart.get(nextCount(s)) otherwise panic("codeStart: index out of range")) 'code'
-			let k = try codeList.get(e) otherwise panic("codeList: index out of range")
+		for e in code.rowStart(s) upto code.rowEnd(s) 'code'
+			let k = code.entryAt(e)
 			let b = g.blockAtAt(k)
 			if g.coldAt(b) then continue 'code'
 			var l = g.loops.loopOfAt(b)
@@ -611,12 +608,10 @@ function checkPlacement(fn MirFunction, g MirGraph, convs Conventions, mutates p
 end 'checkPlacement'
 
 // touch records that block b holds a piece of every slot the register r is stored to or loaded from.
-function touch(slotsStart project.CountList, slotsList project.CountList, r MReg, b Count, mutates slots Array with Count, mutates blocks Array with Count)
+function touch(slotsOf ir.Csr, r MReg, b Count, mutates slots Array with Count, mutates blocks Array with Count)
 	let v = vregIndex(r)
-	let first = try slotsStart.get(v) otherwise panic("backend: a register past the function's")
-	let endAt = try slotsStart.get(nextCount(v)) otherwise panic("backend: a register past the function's")
-	for e in first upto endAt 'slots'
-		slots.push(try slotsList.get(e) otherwise panic("backend: a slot of a register past the list"))
+	for e in slotsOf.rowStart(v) upto slotsOf.rowEnd(v) 'slots'
+		slots.push(slotsOf.entryAt(e))
 		blocks.push(b)
 	end 'slots'
 end 'touch'
@@ -920,8 +915,8 @@ end 'WebEffect'
 // values to move out of it: the one read least costs least in memory.
 function readsInLoop(g MirGraph, lv Liveness, v Count, loop Count) returns Count
 	var n = 0 as Count
-	for e in lv.useStartAt(v) upto lv.useStartAt(nextCount(v)) 'uses'
-		if g.loopHolds(loop, b: g.blockAtAt(lv.recordAtAt(lv.useListAt(e)))) then n = nextCount(n)
+	for e in lv.usesOf.rowStart(v) upto lv.usesOf.rowEnd(v) 'uses'
+		if g.loops.holds(loop, node: g.blockAtAt(lv.recordAtAt(lv.usesOf.entryAt(e)))) then n = nextCount(n)
 	end 'uses'
 	return n
 end 'readsInLoop'

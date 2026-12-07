@@ -30,20 +30,18 @@ export type LoopFacts
 	// By loop: whether its clobbers are none, all box writes through one place (boxPlace), or any others.
 	var boxState as Array with Count
 	var boxPlace as ir.RegList
-	// The members of loop l are member[memberStart[l]] up to member[memberStart[l + 1]], in reverse postorder.
-	export var memberStart as Array with Count
-	export var member as Array with Count
-	var walk as ir.GraphWalk
+	// The members of each loop, in reverse postorder.
+	export var members as ir.Csr
 	var pairFrom as Array with Count
 	var pairTo as Array with Count
 
 	export static function new() returns LoopFacts
-		return LoopFacts{loops: ir.GraphLoops.new(), headerOf: Array.create(0), clobbers: Array.create(0), lastClobber: Array.create(0), clobbersOutside: Array.create(0), lastOutside: Array.create(0), boxState: Array.create(0), boxPlace: ir.RegList.create(0), memberStart: Array.create(0), member: Array.create(0), walk: ir.GraphWalk.new(), pairFrom: Array.create(0), pairTo: Array.create(0)}
+		return LoopFacts{loops: ir.GraphLoops.new(), headerOf: Array.create(0), clobbers: Array.create(0), lastClobber: Array.create(0), clobbersOutside: Array.create(0), lastOutside: Array.create(0), boxState: Array.create(0), boxPlace: ir.RegList.create(0), members: ir.Csr.new(), pairFrom: Array.create(0), pairTo: Array.create(0)}
 	end 'new'
 
 	// find finds the facts of f, whose flow is built.
 	export function find(mutates self, f ir.IrFunction, flow ir.Flow)
-		loops.find(flow.predStart, pred: flow.pred, order: flow.order, rpo: flow.rpo, idom: flow.idom, reached: flow.reached, retreatFrom: flow.retreatFrom, retreatTo: flow.retreatTo, walk: walk)
+		loops.find(flow.graph)
 		let segs = flow.segCount()
 		headerOf.clear()
 		for _ in 0 upto segs 'none'
@@ -77,20 +75,20 @@ export type LoopFacts
 					if not storesElement(f, defs: flow.defs, x: f.instrAt(k)) then try lastOutside.set(s, value: plusOne(k)) otherwise panic("lastOutside: index out of range")
 				end 'clobber'
 			end 'instrs'
-			if flow.reachedAt(s) 'marks'
+			if flow.graph.reachedAt(s) 'marks'
 				if (try lastClobber.get(s) otherwise panic("lastClobber: index out of range")) != noClobber then markLoops(loops, s: s, marks: clobbers)
 				if (try lastOutside.get(s) otherwise panic("lastOutside: index out of range")) != noClobber then markLoops(loops, s: s, marks: clobbersOutside)
 				if state != noBoxWrites then self.markPlaces(f, defs: flow.defs, s: s, state: state, place: place)
 			end 'marks'
 		end 'segs'
-		self.members(flow)
+		self.listMembers(flow)
 	end 'find'
 
-	function members(mutates self, flow ir.Flow)
+	function listMembers(mutates self, flow ir.Flow)
 		pairFrom.clear()
 		pairTo.clear()
-		for i in 0 upto flow.order.count() 'order'
-			let s = flow.order.get(i)
+		for i in 0 upto flow.graph.order.count() 'order'
+			let s = flow.graph.orderAt(i)
 			var l = loops.loopOfAt(s)
 			while l != ir.noLoop 'up'
 				let at = l as Count
@@ -99,8 +97,8 @@ export type LoopFacts
 				l = loops.parentAt(at)
 			end 'up'
 		end 'order'
-		ir.buildCsr(pairFrom, targets: pairTo, nodes: loops.loopCount(), starts: memberStart, list: member)
-	end 'members'
+		members.build(pairFrom, targets: pairTo, nodes: loops.loopCount())
+	end 'listMembers'
 
 	// markPlaces merges what segment s writes, state and the place of the box it writes, into each loop that holds it.
 	function markPlaces(mutates self, f ir.IrFunction, defs ir.Defs, s Count, state Count, place ir.Reg)
@@ -122,9 +120,9 @@ export type LoopFacts
 		let head = loops.headerAt(l)
 		var entering = 0 as Count
 		var from = head
-		for e in flow.predStartAt(head) upto flow.predStartAt(plusOne(head)) 'preds'
-			let p = flow.predAt(e)
-			if flow.reachedAt(p) and not loops.holds(l, node: p) 'entering'
+		for e in flow.graph.pred.rowStart(head) upto flow.graph.pred.rowEnd(head) 'preds'
+			let p = flow.graph.pred.entryAt(e)
+			if flow.graph.reachedAt(p) and not loops.holds(l, node: p) 'entering'
 				entering = plusOne(entering)
 				from = p
 			end 'entering'
@@ -137,8 +135,8 @@ export type LoopFacts
 
 	// isInnermost is whether loop l holds no other loop's header.
 	export function isInnermost(l Count) returns bool
-		for m in self.memberStartAt(l) upto self.memberStartAt(plusOne(l)) 'members'
-			let inner = self.headerOfAt(self.memberAt(m))
+		for m in members.rowStart(l) upto members.rowEnd(l) 'members'
+			let inner = self.headerOfAt(members.entryAt(m))
 			if inner != ir.noLoop and loopIndex(inner) != l then return false
 		end 'members'
 		return true
@@ -170,14 +168,6 @@ export type LoopFacts
 	function lastOutsideAt(at Count) returns borrowed Count
 		return try lastOutside.get(at) otherwise panic("LoopFacts.lastOutside: an index past the end")
 	end 'lastOutsideAt'
-
-	function memberAt(at Count) returns borrowed Count
-		return try member.get(at) otherwise panic("LoopFacts.member: an index past the end")
-	end 'memberAt'
-
-	function memberStartAt(at Count) returns borrowed Count
-		return try memberStart.get(at) otherwise panic("LoopFacts.memberStart: an index past the end")
-	end 'memberStartAt'
 end 'LoopFacts'
 
 // markLoops marks in marks every loop of loops that holds the segment s. Marking a loop marks the loops around it, so the
@@ -200,17 +190,17 @@ function mustRunSeg(l Count, analysis Analysis, facts LoopFacts, movedLoop Array
 	let mark = plusOne(l)
 	var found = false
 	var at = head
-	for m in facts.memberStartAt(l) upto facts.memberStartAt(plusOne(l)) 'members'
-		let s = facts.memberAt(m)
-		for e in analysis.flow.succStartAt(s) upto analysis.flow.succStartAt(plusOne(s)) 'succs'
-			let t = analysis.flow.succAt(e)
+	for m in facts.members.rowStart(l) upto facts.members.rowEnd(l) 'members'
+		let s = facts.members.entryAt(m)
+		for e in analysis.flow.graph.succ.rowStart(s) upto analysis.flow.graph.succ.rowEnd(s) 'succs'
+			let t = analysis.flow.graph.succ.entryAt(e)
 			let moved = (try movedLoop.get(s) otherwise panic("movedLoop: index out of range")) == mark and (try movedFail.get(s) otherwise panic("movedFail: index out of range")) == t
 			if not moved and (t == head or not facts.loops.holds(l, node: t)) 'way'
 				if not found 'first'
 					at = s
 					found = true
 				end 'first' else 'meet'
-					at = analysis.flow.commonDominatorOf(at, other: s)
+					at = analysis.flow.graph.commonDominatorOf(at, other: s)
 				end 'meet'
 			end 'way'
 		end 'succs'
