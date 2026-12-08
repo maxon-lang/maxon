@@ -1,0 +1,343 @@
+// What an instruction does to one of its operands: the one answer every pass that removes, merges or moves a value asks
+// of the instructions that use it. A terminator's operand is not asked here: every caller keeps it out of sight.
+
+// OperandUse is what an instruction does to one operand. The members are not a total order: each says one thing.
+export enum OperandUse
+	// reads what the operand reaches, changes and keeps nothing, and does not look at the word itself.
+	reads
+	// projects: as reads, and the result reaches inside the operand, so the caller follows the result.
+	projects
+	// observes the word itself as a number, which tells a copy from the value it copied.
+	observes
+	// writes words already there: nothing grows, moves or is freed.
+	writes
+	// changes: may grow, move, replace or free anything the operand reaches, but not the operand's own box.
+	changes
+	// keeps a borrow of the operand past the instruction.
+	keeps
+	// takes the value: it moves in, and its new owner frees it. Out of sight to every caller.
+	takes
+	// unstated: the instruction cannot say what it does to this operand (an argument of a runtime entry, an import, a system
+	// call, code or a host call, or of a call through a value or a witness other than its closure or receiver). Out of sight to
+	// every caller, as takes is; only a check that must not refuse what it cannot show tells it from takes.
+	unstated
+end 'OperandUse'
+
+// Operand is one operand of an instruction: the register at a place among those it reads, in instrReads' order, or the
+// slot it names (instrNamesSlot).
+export union Operand
+	read(at Count)
+	slot
+end 'Operand'
+
+// soleRead and pairReads are how many registers an instruction of one register operand, and of two, reads.
+let soleRead = 1 as Count
+
+let pairReads = 2 as Count
+
+// firstPlace is the place of the first register an instruction reads: the closure of a CallValue, the interface value of a
+// CallWitness.
+let firstPlace = 0 as Count
+
+// The places of the operands of a CompareExchange among its arguments.
+let exchangeAddress = 0 as Count
+
+let exchangeExpected = 1 as Count
+
+// operandUse is what the instruction x of f does to operand, where calls answers for the arguments of a call. Asking about
+// what is not an operand of x panics. Each place a register is read at is its own question: a caller asks every one.
+export function operandUse(f IrFunction, x Instr, operand Operand, calls CallUses) returns OperandUse
+	return match x.op 'op'
+		opNone gives panic("ir: the operand of an instruction with no operation")
+		opConst or
+		opStr or
+		opDatum or
+		opLoadParam or
+		opLazyArg or
+		opLazyRead or
+		opLazyRelease or
+		opLoadGlobal or
+		opGlobalAddr or
+		opSpinPause or
+		opCalleeStackDepth or
+		opThreadContext or
+		opCodeAddress or
+		opBodyAddress or
+		opVecZero or
+		opAlloc or
+		opFuncValue or
+		opFrameArea or
+		opFrameWipe gives panic("ir: {opcodeName(x.op)} has no operand")
+		opLoadSlot gives slotOnly(x, operand: operand, use: loaded(f, x: x))
+		opStoreSlot gives slotStore(x, operand: operand)
+		opSlotAddr gives slotOnly(x, operand: operand, use: OperandUse.keeps)
+		opDropSlot or
+		opMoveSlot gives slotOnly(x, operand: operand, use: OperandUse.takes)
+		opLoadField or
+		opLoadAt gives sole(x, operand: operand, use: loaded(f, x: x))
+		opStoreField gives pair(x, operand: operand, first: overwrite(f, src: storeFieldSrc(x)), second: stored(storeFieldBorrow(x)))
+		opStoreAt gives pair(x, operand: operand, first: overwrite(f, src: storeAtSrc(x)), second: OperandUse.takes)
+		opFieldAddr or
+		opBuffer or
+		opLoadRaw or
+		opLoadAcquire gives sole(x, operand: operand, use: OperandUse.projects)
+		opLoadByteAt or
+		opLength or
+		opVecLoad or
+		opIsType or
+		opCopy gives sole(x, operand: operand, use: OperandUse.reads)
+		opStoreByteAt or
+		opAtomicAdd or
+		opVecStore gives pair(x, operand: operand, first: OperandUse.writes, second: OperandUse.observes)
+		opStoreRaw or
+		opStoreRelease or
+		opAtomicExchange gives pair(x, operand: operand, first: OperandUse.writes, second: OperandUse.takes)
+		opCompareExchange gives exchanged(listed(x, operand: operand, count: compareExchangeArgsCount(x)))
+		opFUnary or
+		opIntToFloat or
+		opFloatToInt or
+		opNeg or
+		opNot or
+		opTrailingZeros or
+		opByteSwap or
+		opRotateLeft or
+		opRotateLeft32 or
+		opGuard or
+		opVecWord or
+		opVecMatchMask or
+		opVecShift or
+		opVecShuffleDwords or
+		opVecAesInvMix or
+		opVecAesMix or
+		opXgetbv or
+		opStrPtr or
+		opStrBytes or
+		opStrWord gives sole(x, operand: operand, use: OperandUse.observes)
+		opBin or
+		opCmp or
+		opFBin or
+		opFCmp or
+		opBounds or
+		opVecFromWords or
+		opVecConst or
+		opVecBin or
+		opVecAlignBytes or
+		opVecBlendWords or
+		opVecBlendDwords or
+		opVecHalves or
+		opVecPermute128 or
+		opVecAes or
+		opVecAesArm or
+		opVecClmul or
+		opVecSha1Rounds4 or
+		opCpuid gives pair(x, operand: operand, first: OperandUse.observes, second: OperandUse.observes)
+		opCarry gives each(x, operand: operand, count: carryArgsCount(x), use: OperandUse.observes)
+		opVecSha gives each(x, operand: operand, count: vecShaArgsCount(x), use: OperandUse.observes)
+		opElemAddr or
+		opElemAddrAt gives pair(x, operand: operand, first: OperandUse.projects, second: OperandUse.observes)
+		opElemLoad or
+		opElemAt gives pair(x, operand: operand, first: loaded(f, x: x), second: OperandUse.observes)
+		opLoadByte or
+		opLoadWord or
+		opByteAt gives pair(x, operand: operand, first: OperandUse.reads, second: OperandUse.observes)
+		opStrMake gives pair(x, operand: operand, first: OperandUse.takes, second: OperandUse.observes)
+		opCall gives calls.argument(f, x: x, word: listed(x, operand: operand, count: callArgsCount(x)))
+		opCallRuntime gives calls.argument(f, x: x, word: listed(x, operand: operand, count: callRuntimeArgsCount(x)))
+		opAsync gives calls.argument(f, x: x, word: listed(x, operand: operand, count: asyncArgsCount(x)))
+		opCallValue gives calls.argument(f, x: x, word: listed(x, operand: operand, count: callValueArgsCount(x)))
+		opCallWitness gives calls.argument(f, x: x, word: listed(x, operand: operand, count: callWitnessArgsCount(x)))
+		opCallImport gives calls.argument(f, x: x, word: listed(x, operand: operand, count: callImportArgsCount(x)))
+		opSyscall gives calls.argument(f, x: x, word: listed(x, operand: operand, count: syscallArgsCount(x)))
+		opCallCode gives calls.argument(f, x: x, word: listed(x, operand: operand, count: callCodeArgsCount(x)))
+		opCallHost gives calls.argument(f, x: x, word: listed(x, operand: operand, count: callHostArgsCount(x)))
+		opWhen gives each(x, operand: operand, count: try whenServiceCount(x) + whenCapturesCount(x) otherwise panic("ir: a when past memory"), use: OperandUse.takes)
+		opClosure gives captured(f, x: x, at: listed(x, operand: operand, count: closureCapturesCount(x)))
+		opBox or
+		opDrop gives sole(x, operand: operand, use: OperandUse.takes)
+		opFrameBox gives sole(x, operand: operand, use: OperandUse.keeps)
+		opDropAt or
+		opMoveAt gives sole(x, operand: operand, use: OperandUse.changes)
+	end 'op'
+end 'operandUse'
+
+// listed is the place among the count registers x reads that operand names.
+function listed(x Instr, operand Operand, count Count) returns Count
+	return match operand 'operand'
+		read(at) gives at if at < count else panic("ir: {opcodeName(x.op)} reads {count} registers, and none at place {at}")
+		slot gives panic("ir: {opcodeName(x.op)} names no slot")
+	end 'operand'
+end 'listed'
+
+// each is use, which x puts every one of the count registers it reads to.
+function each(x Instr, operand Operand, count Count, use OperandUse) returns OperandUse
+	_ = listed(x, operand: operand, count: count)
+	return use
+end 'each'
+
+// sole is use, the use of the one register x reads.
+function sole(x Instr, operand Operand, use OperandUse) returns OperandUse
+	return each(x, operand: operand, count: soleRead, use: use)
+end 'sole'
+
+// pair is the use of the register at the place operand names of the two x reads: first or second.
+function pair(x Instr, operand Operand, first OperandUse, second OperandUse) returns OperandUse
+	if listed(x, operand: operand, count: pairReads) == firstPlace then return first
+	return second
+end 'pair'
+
+// slotOnly is use, the use of the slot x names, which reads no register.
+function slotOnly(x Instr, operand Operand, use OperandUse) returns OperandUse
+	return match operand 'operand'
+		read(at) gives panic("ir: {opcodeName(x.op)} reads no register, and none at place {at}")
+		slot gives use
+	end 'operand'
+end 'slotOnly'
+
+// slotStore is the use of the slot a StoreSlot writes, or of the value it stores there.
+function slotStore(x Instr, operand Operand) returns OperandUse
+	return match operand 'operand'
+		read(_) gives sole(x, operand: operand, use: stored(storeSlotBorrow(x)))
+		slot gives OperandUse.writes
+	end 'operand'
+end 'slotStore'
+
+// loaded is the use of what a load reads from: a load of a managed value or a String lends what it reaches.
+function loaded(f IrFunction, x Instr) returns OperandUse
+	if owning(f.regAt(regIndex(x.dst))) then return OperandUse.projects
+	return OperandUse.reads
+end 'loaded'
+
+// stored is the use of the value a store puts in a place, which the place owns unless it borrows it.
+function stored(borrow bool) returns OperandUse
+	if borrow then return OperandUse.keeps
+	return OperandUse.takes
+end 'stored'
+
+// overwrite is the use of the place a store of src writes to: a word that owns nothing is written where it lies, and a
+// managed value or a String replaces what the place reaches.
+function overwrite(f IrFunction, src Reg) returns OperandUse
+	if owning(f.regAt(regIndex(src))) then return OperandUse.changes
+	return OperandUse.writes
+end 'overwrite'
+
+// exchanged is the use of the argument at place at of a CompareExchange: the address written, the word compared or the
+// word stored.
+function exchanged(at Count) returns OperandUse
+	if at == exchangeAddress then return OperandUse.writes
+	if at == exchangeExpected then return OperandUse.observes
+	return OperandUse.takes
+end 'exchanged'
+
+// captured is the use of the capture at place at of the closure x makes: kept where the closure borrows it, taken where
+// it owns it.
+function captured(f IrFunction, x Instr, at Count) returns OperandUse
+	let body = try f.bodies.get(closureBody(f, x: x)) otherwise panic("ir: a closure of a body the function does not hold")
+	if (try body.captureOwned.get(at) otherwise panic("ir: a capture past the closure's body")) then return OperandUse.takes
+	return OperandUse.keeps
+end 'captured'
+
+// CallUses answers what a call does to each of its arguments (argument). The function tables cannot be held, so prepare
+// reads, for every function a function calls, the access of each IR parameter word its calls pass, before any is asked.
+export type CallUses
+	// By callee: where its accesses start, how many words its calls pass and whether it lends its result.
+	var callees as table.IntMap with Count
+	var starts as Array with Count
+	var words as Array with Count
+	var lends as Array with bool
+	var accesses as Array with ParamAccess
+
+	export static function new() returns CallUses
+		return CallUses{callees: table.IntMap.new(), starts: Array.create(0), words: Array.create(0), lends: Array.create(0), accesses: Array.create(0)}
+	end 'new'
+
+	// prepare reads the accesses of the parameter words of every function that f calls or starts.
+	export function prepare(mutates self, f IrFunction, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
+		callees = table.IntMap.new()
+		starts.clear()
+		words.clear()
+		lends.clear()
+		accesses.clear()
+		for k in 0 upto f.instrs.count() 'instrs'
+			let x = f.instrAt(k)
+			if x.op == Opcode.opCall then self.learn(callCallee(f, x: x), count: callArgsCount(x), tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
+			if x.op == Opcode.opAsync then self.learn(asyncCallee(f, x: x), count: asyncArgsCount(x), tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
+		end 'instrs'
+	end 'prepare'
+
+	// learn reads the accesses of the first count parameter words of callee, unless they are read already.
+	function learn(mutates self, callee ast.FuncID, count Count, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
+		var slot as Count
+		if callees.find(callee as Count, slot: slot) and table.itemAt(words, at: callees.valueAt(slot)) >= count then return
+		callees.insert(callee as Count, value: starts.count())
+		starts.push(accesses.count())
+		words.push(count)
+		lends.push(ast.funcEntry(ft, funcReads: funcReads, f: callee).result == ast.ResultConv.resultBorrowed)
+		for w in 0 upto count 'words'
+			accesses.push(paramWordAccess(tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: callee, word: w))
+		end 'words'
+	end 'learn'
+
+	// argument is what the call x of f does to its argument word `word`.
+	export function argument(f IrFunction, x Instr, word Count) returns OperandUse
+		return match x.op 'op'
+			opCall gives self.direct(callCallee(f, x: x), word: word)
+			opAsync gives started(self.access(asyncCallee(f, x: x), word: word))
+			opCallWitness gives witnessed(callWitnessRecv(x), word: word)
+			opCallValue gives OperandUse.changes if word == firstPlace else OperandUse.unstated
+			opCallRuntime gives runtimeArgument(callRuntimeSymbol(x))
+			opCallImport or
+			opSyscall or
+			opCallCode or
+			opCallHost gives OperandUse.unstated
+			default panic("ir: the argument of {opcodeName(x.op)}, which calls nothing")
+		end 'op'
+	end 'argument'
+
+	// direct is what a call of callee does to its argument word `word`: a word it only reads reaches its result where it
+	// lends it.
+	function direct(callee ast.FuncID, word Count) returns OperandUse
+		return match self.access(callee, word: word) 'access'
+			reads gives OperandUse.projects if table.itemAt(lends, at: self.entryOf(callee)) else OperandUse.reads
+			changes gives OperandUse.changes
+			owns gives OperandUse.takes
+		end 'access'
+	end 'direct'
+
+	// access is what callee does to its parameter word `word`, which prepare read.
+	function access(callee ast.FuncID, word Count) returns ParamAccess
+		let at = self.entryOf(callee)
+		if word >= table.itemAt(words, at: at) then panic("ir: a call passes word {word} that prepare did not read")
+		return table.itemAt(accesses, at: try table.itemAt(starts, at: at) + word otherwise panic("ir: an access past memory"))
+	end 'access'
+
+	function entryOf(callee ast.FuncID) returns Count
+		return callees.expect(callee as Count, what: "ir: the access of a function that prepare did not read")
+	end 'entryOf'
+end 'CallUses'
+
+// started is what an async call does to an argument its callee accesses so: the coroutine borrows past the call what
+// the callee reads, and takes the rest.
+function started(access ParamAccess) returns OperandUse
+	return match access 'access'
+		reads gives OperandUse.keeps
+		changes or
+		owns gives OperandUse.takes
+	end 'access'
+end 'started'
+
+// witnessed is what a call through an interface value's table does to its argument word `word`: the receiver, the
+// interface value, is lent to be changed or moved out of, and the method's own parameters are out of sight.
+function witnessed(recv ReceiverConv, word Count) returns OperandUse
+	if word != firstPlace then return OperandUse.unstated
+	return match recv 'recv'
+		receiverLent gives OperandUse.changes
+		receiverMoved gives OperandUse.takes
+	end 'recv'
+end 'witnessed'
+
+// runtimeArgument is what a call of the runtime entry symbol does to each of its arguments, by the table of entries.
+function runtimeArgument(symbol Rt) returns OperandUse
+	if onlyReads(symbol) then return OperandUse.reads
+	if writesInPlace(symbol) then return OperandUse.writes
+	return OperandUse.unstated
+end 'runtimeArgument'

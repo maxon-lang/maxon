@@ -5,8 +5,8 @@
 //
 // The fact is found on the IR of a module's functions once they are expanded and before any copy (inlineModule), in the
 // same terms that arrayframes judges a local array in: the parameter's box (or, for `mutates`, the address of the caller's
-// place and the boxes read from it) may be read only by an element access, a length, a runtime entry that leaves the box
-// alone (leavesAlone), and an argument of a direct call of a function whose parameter there has the fact. Anything else
+// place and the boxes read from it) may be read only by a use that leaves the box where it is (ir.operandUse: it reads,
+// reaches inside or writes it), and as an argument of a direct call of a function whose parameter there has the fact. Anything else
 // that names it refuses it: a store of it or to the place (an assignment, a push, a resize), a move or a drop, a return, a
 // block's argument, a closure's or a behaviour's capture, a spawn, a send, a call through an interface value or a function
 // value, and a runtime entry that may grow or move what it is given. The fact is kept in the module's Leaves, which a module
@@ -47,14 +47,15 @@ export type ParamFrames
 	var role as Array with ParamRole
 	var isArea as Array with bool
 	var scratch as ir.RegList
+	var calls as ir.CallUses
 
 	export static function new() returns ParamFrames
-		return ParamFrames{origin: Array.create(0), role: Array.create(0), isArea: Array.create(0), scratch: ir.RegList.create(0)}
+		return ParamFrames{origin: Array.create(0), role: Array.create(0), isArea: Array.create(0), scratch: ir.RegList.create(0), calls: ir.CallUses.new()}
 	end 'new'
 
 	// findFramed finds the parameters of the module's functions fns, of the slot of own, that leave an array where it is, and
 	// keeps them in own, by the facts of its own functions and of the named modules it may read. The types are read through tt and types, the entries through ft and funcReads.
-	export function findFramed(mutates self, mutates own Leaves, fns ir.IrFunctionList, order Array with Count, named NamedModules, tt ast.TypeSlot, types ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable)
+	export function findFramed(mutates self, mutates own Leaves, fns ir.IrFunctionList, order Array with Count, named NamedModules, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
 		var candidates as Array with Count
 		candidates = Array.create(0)
 		var places as Array with Count
@@ -65,7 +66,7 @@ export type ParamFrames
 		for i in 0 upto fns.count() 'candidates'
 			var byAddress as Count
 			var viewed as Count
-			let found = candidateParams(functionAt(fns, i: i), slot: own.slot, tt: tt, types: types, ft: ft, funcReads: funcReads, byAddress: byAddress, views: viewed)
+			let found = candidateParams(functionAt(fns, i: i), slot: own.slot, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads, byAddress: byAddress, views: viewed)
 			candidates.push(found)
 			places.push(byAddress)
 			views.push(viewed)
@@ -82,7 +83,7 @@ export type ParamFrames
 				let decl = functionAt(fns, i: i).decl
 				let known = own.framedOf(decl)
 				if known == wanted then continue 'functions'
-				let proven = self.framedParams(functionAt(fns, i: i), candidates: wanted, places: table.itemAt(places, at: i), views: table.itemAt(views, at: i), own: own, named: named) or known
+				let proven = self.framedParams(functionAt(fns, i: i), candidates: wanted, places: table.itemAt(places, at: i), views: table.itemAt(views, at: i), own: own, named: named, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads) or known
 				if proven != known 'more'
 					own.setFramed(decl, mask: proven)
 					changed = true
@@ -93,7 +94,8 @@ export type ParamFrames
 
 	// framedParams is which of the candidates, a mask of f's IR parameters (places those of them that are the address of the
 	// caller's place, views those that are a view's words), leave the array where it is, by the facts own and leaves hold now.
-	function framedParams(mutates self, f ir.IrFunction, candidates Count, places Count, views Count, own Leaves, named NamedModules) returns Count
+	function framedParams(mutates self, f ir.IrFunction, candidates Count, places Count, views Count, own Leaves, named NamedModules, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable) returns Count
+		calls.prepare(f, tt: tt, reads: types, b: b, ft: ft, funcReads: funcReads)
 		ir.resetCounts(origin, n: f.regs.count())
 		ir.resetFlags(isArea, n: f.regs.count())
 		role.clear()
@@ -125,13 +127,12 @@ export type ParamFrames
 			end 'call'
 			scratch.clear()
 			ir.instrReads(f, x: x, out: scratch)
-			let inPlace = readsInPlace(x.op) or (x.op == ir.Opcode.opCallRuntime and leavesAlone(ir.callRuntimeSymbol(x)))
-			refused = refused or self.refusedReads(inPlace)
+			refused = refused or self.refusedReads(f, x: x)
 		end 'uses'
 		for b in 0 upto f.blocks.count() 'terms'
 			scratch.clear()
 			ir.termReads(f, t: f.blockAt(b).term, out: scratch)
-			refused = refused or self.refusedReads(false)
+			refused = refused or self.refusedTermReads()
 		end 'terms'
 		return candidates and (refused xor allBits)
 	end 'framedParams'
@@ -206,18 +207,28 @@ export type ParamFrames
 		return try role.get(ir.regIndex(r)) otherwise panic("opt: a register past the function's")
 	end 'roleOf'
 
-	// refusedReads is the mask of the candidates whose register is among those in scratch, where boxes may be read (an element
-	// access, a length, an entry that leaves the box alone) or may not, and a place or a view never may.
-	function refusedReads(boxesAllowed bool) returns Count
+	// refusedReads is the mask of the candidates whose register is among the ones x reads, which are in scratch, unless it is
+	// a box that x puts to a use that leaves it where it is (ir.operandUse); a place or a view is never read so.
+	function refusedReads(mutates self, f ir.IrFunction, x ir.Instr) returns Count
 		var refused = 0 as Count
 		for i in 0 upto scratch.count() 'reads'
 			let r = scratch.get(i)
-			let o = table.itemAt(origin, at: ir.regIndex(r))
-			if o == noOrigin or (boxesAllowed and self.roleOf(r) == ParamRole.box) then continue 'reads'
-			refused = refused or bitOf(o - 1)
+			if table.itemAt(origin, at: ir.regIndex(r)) == noOrigin then continue 'reads'
+			if self.roleOf(r) == ParamRole.box and leavesInPlace(ir.operandUse(f, x: x, operand: ir.Operand.read(i), calls: calls)) then continue 'reads'
+			refused = refused or originBit(table.itemAt(origin, at: ir.regIndex(r)))
 		end 'reads'
 		return refused
 	end 'refusedReads'
+
+	// refusedTermReads is the mask of the candidates whose register is among the ones a terminator reads, which are in
+	// scratch: a terminator's read is out of sight.
+	function refusedTermReads(mutates self) returns Count
+		var refused = 0 as Count
+		for i in 0 upto scratch.count() 'reads'
+			refused = refused or originBit(table.itemAt(origin, at: ir.regIndex(scratch.get(i))))
+		end 'reads'
+		return refused
+	end 'refusedTermReads'
 
 	// refusedArgs is the mask of the candidates whose register the call x passes where its callee's parameter does not
 	// leave the array where it is.
@@ -276,30 +287,45 @@ end 'framedAt'
 
 // candidateParams is the mask of the parameters of f, a function of the module of the slot slot, that may leave an array
 // where it is, by their place among its IR's parameters, and sets byAddress to those of them that are the address of the
-// caller's place (`mutates`) and views to those that are a view's words: an array that a declared function takes `let` or
-// `mutates`, and a view it takes `let`.
-function candidateParams(f ir.IrFunction, slot Count, tt ast.TypeSlot, types ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, sets byAddress Count, sets views Count) returns Count
+// caller's place and views to those that are a view's words: an array that a declared function only reads or changes in the
+// caller's place, and a view it only reads.
+function candidateParams(f ir.IrFunction, slot Count, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, sets byAddress Count, sets views Count) returns Count
 	byAddress = 0
 	views = 0
 	if ast.funcSlotOf(f.decl) != slot or f.linkReplaced or f.refusals.count() > 0 then return 0
 	let entry = ast.funcEntry(ft, funcReads: funcReads, f: f.decl)
 	if entry.isClosure or entry.genericOrigin != ast.noFunc or entry.generics.count() > 0 or entry.typeArgs.count() > 0 then return 0
-	let lead = ast.leadingParams(entry)
 	var mask = 0 as Count
-	for j in 0 upto entry.params.count() 'params'
-		let spec = entry.params.get(j)
-		let place = try lead + j otherwise panic("opt: a parameter past memory")
-		if place >= maxFramedParams or spec.has(ast.ParamFlag.lazy) then continue 'params'
-		if spec.conv != ast.Convention.convLet and spec.conv != ast.Convention.convMutates then continue 'params'
-		let kind = ast.typeKind(tt, reads: types, t: ast.contentType(tt, reads: types, t: spec.ty))
-		if kind == ast.TypeKind.builtinView and spec.conv == ast.Convention.convLet 'view'
-			mask = mask or bitOf(place)
-			views = views or bitOf(place)
-			continue 'params'
-		end 'view'
-		if kind != ast.TypeKind.builtinArray then continue 'params'
-		mask = mask or bitOf(place)
-		if spec.conv == ast.Convention.convMutates then byAddress = byAddress or bitOf(place)
-	end 'params'
+	let words = f.paramCount if f.paramCount < maxFramedParams else maxFramedParams
+	for word in 0 upto words 'words'
+		let param = ir.paramWordParam(tt, reads: types, b: b, ft: ft, funcReads: funcReads, f: f.decl, word: word)
+		if not param.isSome() then continue 'words'
+		let spec = try entry.params.get(param.unwrap()) otherwise panic("opt: a parameter past the function's")
+		let role = candidateRole(tt, types: types, b: b, ft: ft, funcReads: funcReads, f: f.decl, spec: spec, word: word)
+		if role == ParamRole.none then continue 'words'
+		mask = mask or bitOf(word)
+		if role == ParamRole.place then byAddress = byAddress or bitOf(word)
+		if role == ParamRole.view then views = views or bitOf(word)
+	end 'words'
 	return mask
 end 'candidateParams'
+
+// candidateRole is what the IR parameter word `word` of the declared function f, whose declared parameter is spec, may be a
+// candidate as: an array it only reads (box), the place of an array it changes (place), or a view it only reads (view).
+function candidateRole(tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f ast.FuncID, spec ast.ParamSpec, word Count) returns ParamRole
+	if spec.has(ast.ParamFlag.lazy) then return ParamRole.none
+	let access = ir.paramWordAccess(tt, reads: types, b: b, ft: ft, funcReads: funcReads, f: f, word: word)
+	let kind = ast.typeKind(tt, reads: types, t: ast.contentType(tt, reads: types, t: spec.ty))
+	return match access 'access'
+		reads gives readRole(kind)
+		changes gives ParamRole.place if kind == ast.TypeKind.builtinArray else ParamRole.none
+		owns gives ParamRole.none
+	end 'access'
+end 'candidateRole'
+
+// readRole is what a parameter of the type kind that a function only reads may be a candidate as.
+function readRole(kind ast.TypeKind) returns ParamRole
+	if kind == ast.TypeKind.builtinView then return ParamRole.view
+	if kind == ast.TypeKind.builtinArray then return ParamRole.box
+	return ParamRole.none
+end 'readRole'

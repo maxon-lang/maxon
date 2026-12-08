@@ -5,14 +5,15 @@
 //
 // Dominance is over the segments of Flow (flow.maxon), the blocks cut after each instruction that can fail.
 
-// verifyIr is what is wrong with the IR of a function and of its bodies, a line for each rule it breaks.
-export function verifyIr(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction) returns ast.StringList
+// verifyIr is what is wrong with the IR of a function and of its bodies, a line for each rule it breaks. optimized says the IR
+// is what the optimizer left, which is the form that holds the rules of the constants that lowering does not (datumsStayFrozen).
+export function verifyIr(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, optimized bool) returns ast.StringList
 	var problems = ast.StringList.create(0)
-	verifyInto(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, problems: problems)
+	verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f, optimized: optimized, problems: problems)
 	return problems
 end 'verifyIr'
 
-function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, mutates problems ast.StringList)
+function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, optimized bool, mutates problems ast.StringList)
 	var v = Verifier.new(irSymbol(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f))
 	for k in 0 upto f.instrs.count() 'lazy'
 		let op = f.instrs.get(k).op
@@ -20,26 +21,32 @@ function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.
 	end 'lazy'
 	v.run(f)
 	if v.problems.count() == 0 then v.checkFloats(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f)
-	if v.problems.count() == 0 then v.frameStaysHome(f, lends: f.decl != ast.noFunc and ast.funcEntry(ft, funcReads: funcReads, f: f.decl).result == ast.ResultConv.resultBorrowed)
+	let lends = f.decl != ast.noFunc and ast.funcEntry(ft, funcReads: funcReads, f: f.decl).result == ast.ResultConv.resultBorrowed
+	if v.problems.count() == 0 then v.frameStaysHome(f, lends: lends)
+	if optimized and v.problems.count() == 0 then v.datumsStayFrozen(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, lends: lends)
 	problems.append(v.problems)
 	for i in 0 upto f.bodies.count() 'bodies'
-		verifyInto(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f.bodies.get(i), problems: problems)
+		verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f.bodies.get(i), optimized: optimized, problems: problems)
 	end 'bodies'
 end 'verifyInto'
 
-// Derivation is where the addresses that derivedRegs follows come from: the function's own frame, or its caller. The frame's
-// addresses are those of its slots and boxes, which only the compiler makes; a frame area is also what __Raw.frameBuffer
-// gives the program, whose address the program may give on as any number of raw memory's.
+// Derivation is where the addresses that derivedRegs follows come from: the function's own frame, its caller, or the
+// executable's data. The frame's addresses are those of its slots and boxes, which only the compiler makes; a frame area is
+// also what __Raw.frameBuffer gives the program, whose address the program may give on as any number of raw memory's. The
+// data's are those of the datums (a module constant) and what a use projects out of one.
 enum Derivation
 	ofFrame
 	ofCaller
+	ofData
 end 'Derivation'
 
 // derivedRegs flags each register of f whose value is an address that from says, or one past it: what an offset, an element
-// address or a block's parameter makes of one. A caller's address leads on to what is loaded from it.
-function derivedRegs(f IrFunction, from Derivation) returns Array with bool
+// address or a block's parameter makes of one. A caller's address leads on to what is loaded from it. Where from is the data,
+// calls answers what each use does to an operand (reads is the scratch it reads the registers of an instruction into).
+function derivedRegs(f IrFunction, from Derivation, calls CallUses) returns Array with bool
 	var flags as Array with bool
 	flags = Array.create(f.regs.count())
+	var reads = RegList.create(0)
 	var edges = SuccessorVisitor.new()
 	var changed = true
 	while changed 'fixpoint'
@@ -48,7 +55,7 @@ function derivedRegs(f IrFunction, from Derivation) returns Array with bool
 			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 				let x = f.instrAt(k)
 				if x.dst == noReg or regFlag(flags, r: x.dst) then continue 'instrs'
-				if derives(x, from: from, flags: flags) 'derived'
+				if derives(f, x: x, from: from, flags: flags, calls: calls, reads: reads) 'derived'
 					setRegFlag(flags, r: x.dst)
 					changed = true
 				end 'derived'
@@ -70,8 +77,17 @@ function derivedRegs(f IrFunction, from Derivation) returns Array with bool
 	return flags
 end 'derivedRegs'
 
-// derives is whether the instruction x gives an address that from says, given the registers flags already holds as such.
-function derives(x Instr, from Derivation, flags Array with bool) returns bool
+// derives is whether the instruction x of f gives an address that from says, given the registers flags already holds as such.
+function derives(f IrFunction, x Instr, from Derivation, flags Array with bool, calls CallUses, mutates reads RegList) returns bool
+	return match from 'from'
+		ofFrame gives offsetsAddress(x, flags: flags) or x.op == Opcode.opSlotAddr or x.op == Opcode.opFrameBox or (x.op == Opcode.opStrMake and regFlag(flags, r: strMakeBytes(x)))
+		ofCaller gives offsetsAddress(x, flags: flags) or x.op == Opcode.opLoadParam or (x.op == Opcode.opLoadField and regFlag(flags, r: loadFieldObj(x))) or (x.op == Opcode.opBuffer and regFlag(flags, r: bufferSrc(x)))
+		ofData gives x.op == Opcode.opDatum or projectsDatum(f, x: x, flags: flags, calls: calls, reads: reads)
+	end 'from'
+end 'derives'
+
+// offsetsAddress is whether the instruction x gives an address one past, or at an offset of, one that flags holds.
+function offsetsAddress(x Instr, flags Array with bool) returns bool
 	let op = x.op
 	if op == Opcode.opFieldAddr then return regFlag(flags, r: fieldAddrObj(x))
 	if op == Opcode.opElemAddrAt then return regFlag(flags, r: elemAddrAtData(x))
@@ -79,13 +95,9 @@ function derives(x Instr, from Derivation, flags Array with bool) returns bool
 		let o = binOp(x)
 		if o == BinOp.binAdd then return regFlag(flags, r: binLeft(x)) or regFlag(flags, r: binRight(x))
 		if o == BinOp.binSub then return regFlag(flags, r: binLeft(x))
-		return false
 	end 'offset'
-	return match from 'from'
-		ofFrame gives op == Opcode.opSlotAddr or op == Opcode.opFrameBox or (op == Opcode.opStrMake and regFlag(flags, r: strMakeBytes(x)))
-		ofCaller gives op == Opcode.opLoadParam or (op == Opcode.opLoadField and regFlag(flags, r: loadFieldObj(x))) or (op == Opcode.opBuffer and regFlag(flags, r: bufferSrc(x)))
-	end 'from'
-end 'derives'
+	return false
+end 'offsetsAddress'
 
 function regFlag(flags Array with bool, r Reg) returns bool
 	return try flags.get(regIndex(r)) otherwise panic("ir: a register past the function's")
@@ -94,6 +106,32 @@ end 'regFlag'
 function setRegFlag(mutates flags Array with bool, r Reg)
 	try flags.set(regIndex(r), value: true) otherwise panic("ir: a register past the function's")
 end 'setRegFlag'
+
+// projectsDatum is whether the instruction x projects out of a register that flags holds as a datum, reading its registers
+// into reads.
+function projectsDatum(f IrFunction, x Instr, flags Array with bool, calls CallUses, mutates reads RegList) returns bool
+	reads.clear()
+	instrReads(f, x: x, out: reads)
+	for i in 0 upto reads.count() 'reads'
+		if regFlag(flags, r: reads.get(i)) and operandUse(f, x: x, operand: Operand.read(i), calls: calls) == OperandUse.projects then return true
+	end 'reads'
+	return false
+end 'projectsDatum'
+
+// changesDatum is whether a use of a datum writes into it, changes what it reaches, or takes it: a datum is a frozen module
+// constant, which no use may do any of.
+function changesDatum(use OperandUse) returns bool
+	return match use 'use'
+		reads or
+		projects or
+		observes or
+		keeps or
+		unstated gives false
+		writes or
+		changes or
+		takes gives true
+	end 'use'
+end 'changesDatum'
 
 // isStore is whether the instruction x writes a register to memory at an address.
 function isStore(x Instr) returns bool
@@ -127,9 +165,10 @@ type Verifier
 	var problems as ast.StringList
 	var flow as Flow
 	var scratch as RegList
+	var calls as CallUses
 
 	static function new(consumes name String) returns Verifier
-		return Verifier{name: name, problems: ast.StringList.create(0), flow: Flow.new(), scratch: RegList.create(0)}
+		return Verifier{name: name, problems: ast.StringList.create(0), flow: Flow.new(), scratch: RegList.create(0), calls: CallUses.new()}
 	end 'new'
 
 	function problem(mutates self, text String)
@@ -159,8 +198,8 @@ type Verifier
 	// saves below the stack pointer. A word returned by a function that lends nothing is a number to the program, which raw
 	// memory's code (__Raw.addressOf) may make of a slot of its own.
 	function frameStaysHome(mutates self, f IrFunction, lends bool)
-		let inFrame = derivedRegs(f, from: Derivation.ofFrame)
-		let callers = derivedRegs(f, from: Derivation.ofCaller)
+		let inFrame = derivedRegs(f, from: Derivation.ofFrame, calls: calls)
+		let callers = derivedRegs(f, from: Derivation.ofCaller, calls: calls)
 		for b in 0 upto f.blocks.count() 'blocks'
 			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 				let x = f.instrAt(k)
@@ -174,6 +213,34 @@ type Verifier
 			end 'returned'
 		end 'blocks'
 	end 'frameStaysHome'
+
+	// datumsStayFrozen checks that no use of a datum (datumRegs) writes into it, changes what it reaches or takes it, and that a
+	// function that lends nothing does not return one: a copy of a constant that an optimization took for the constant itself
+	// is lent only to what reads it. A terminator's read, but a return, is out of sight.
+	function datumsStayFrozen(mutates self, f IrFunction, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, lends bool)
+		var any = false
+		for k in 0 upto f.instrs.count() 'find'
+			any = any or f.instrAt(k).op == Opcode.opDatum
+		end 'find'
+		if not any then return
+		calls.prepare(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
+		let datums = derivedRegs(f, from: Derivation.ofData, calls: calls)
+		for blk in 0 upto f.blocks.count() 'blocks'
+			for k in f.blocks.get(blk).first upto f.blocks.get(blk).endAt 'instrs'
+				let x = f.instrAt(k)
+				scratch.clear()
+				instrReads(f, x: x, out: scratch)
+				for i in 0 upto scratch.count() 'reads'
+					let r = try scratch.get(i) otherwise panic("scratch: index out of range")
+					if not regFlag(datums, r: r) then continue 'reads'
+					let use = operandUse(f, x: x, operand: Operand.read(i), calls: calls)
+					if changesDatum(use) then self.problem("instruction {k} of b{blk}, a {x.op.name}, {use.name} %{r}, a datum, which is frozen")
+				end 'reads'
+			end 'instrs'
+			let t = f.blocks.get(blk).term.clone()
+			if t.kind == TermKind.termRet and regFlag(datums, r: retValue(t)) and not lends then self.problem("b{blk} returns %{retValue(t)}, a datum, from a function that lends nothing")
+		end 'blocks'
+	end 'datumsStayFrozen'
 
 	// checkVectors checks that the operands of each vector operation agree in width: the operations that the 128-bit and the
 	// 256-bit vectors share take the width of their registers, so all of a shared operation's vector registers are of the one

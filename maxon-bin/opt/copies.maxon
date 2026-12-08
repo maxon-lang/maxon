@@ -4,10 +4,9 @@
 // the `let old = field.clone()` that the field's assignment ends, cost no more than a borrow and a move.
 //
 // A lent copy goes where every path from it reaches its drop, through blocks that the path alone enters, and nothing on
-// the way can change or free what it copied: the copy is only read (by an operation that does not keep it, or by a runtime
-// entry that only reads), and between it and its drops there is no clobber (motion.maxon) and no drop but of a copy made
-// on the way, whose boxes are new. Then the copied value is alive and unchanged wherever the copy was, and is read in its
-// place.
+// the way can change or free what it copied: every use of the copy only reads or projects it (ir.operandUse), and between
+// it and its drops there is no clobber (motion.maxon) and no drop but of a copy made on the way, whose boxes are new. Then
+// the copied value is alive and unchanged wherever the copy was, and is read in its place.
 //
 // A copy of a field becomes the field's value where, later in the same block, the field is dropped and stored again, and
 // from the read of the field on nothing reads the field's value but to lend it and nothing changes memory but the stores
@@ -49,14 +48,16 @@ export type Copies
 	var successors as ir.SuccessorVisitor
 	// derived is the registers that a copy's insides were projected into, which projectionsOnlyRead follows.
 	var derived as ir.RegList
+	var calls as ir.CallUses
 
 	export static function new() returns Copies
-		return Copies{elided: 0, editor: Editor.new(), preds: Array.create(0), reads: Array.create(0), defAt: Array.create(0), involved: Array.create(0), repl: ir.RegList.create(0), replaced: false, visited: Array.create(0), stamp: 0, pendingBlock: Array.create(0), pendingFrom: Array.create(0), drops: Array.create(0), made: ir.RegList.create(0), blockOf: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), derived: ir.RegList.create(0)}
+		return Copies{elided: 0, editor: Editor.new(), preds: Array.create(0), reads: Array.create(0), defAt: Array.create(0), involved: Array.create(0), repl: ir.RegList.create(0), replaced: false, visited: Array.create(0), stamp: 0, pendingBlock: Array.create(0), pendingFrom: Array.create(0), drops: Array.create(0), made: ir.RegList.create(0), blockOf: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), derived: ir.RegList.create(0), calls: ir.CallUses.new()}
 	end 'new'
 
 	// elide removes the copies of f that are lent or moved, and gives whether it removed any. f is in SSA form.
-	export function elide(mutates self, mutates f ir.IrFunction) returns bool
+	export function elide(mutates self, mutates f ir.IrFunction, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable) returns bool
 		if not holdsCopy(f) then return false
+		calls.prepare(f, tt: tt, reads: types, b: b, ft: ft, funcReads: funcReads)
 		self.count(f)
 		editor.begin(f)
 		for b in 0 upto f.blocks.count() 'blocks'
@@ -156,6 +157,16 @@ export type Copies
 		return n
 	end 'readsOf'
 
+	// lendsAll is whether the instruction x only reads or projects the register r at every place it reads it.
+	function lendsAll(mutates self, f ir.IrFunction, x ir.Instr, r Count) returns bool
+		regs.clear()
+		ir.instrReads(f, x: x, out: regs)
+		for i in 0 upto regs.count() 'reads'
+			if ir.regIndex(regs.get(i)) == r and not lendsTo(ir.operandUse(f, x: x, operand: ir.Operand.read(i), calls: calls)) then return false
+		end 'reads'
+		return true
+	end 'lendsAll'
+
 	// lent is whether the copy k is only lent and then dropped, with nothing on its paths to its drops that could change or
 	// free what it copied; where it is, its drops are removed.
 	function lent(mutates self, f ir.IrFunction, k Count) returns bool
@@ -182,7 +193,8 @@ export type Copies
 						dropped = true
 						break 'instrs'
 					end 'drop'
-					if spoiled or not lends(f.instrAt(j)) then return false
+					// A call may only read the copy and still change what it copied through another way in.
+					if spoiled or not self.lendsAll(f, x: f.instrAt(j), r: c) or not self.leavesAlone(f.instrAt(j)) then return false
 					seen = try seen + n otherwise panic("opt: a count past memory")
 				end 'reads' else if not self.leavesAlone(f.instrAt(j)) 'changes'
 					if not cold then return false
@@ -208,10 +220,9 @@ export type Copies
 	end 'lent'
 
 	// datumLent is whether the copy k copies a datum, the frozen words of a module constant, which nothing writes or frees,
-	// and is only lent, to an operation that keeps nothing or to a call, on every path to its drops: then it is the datum,
-	// wherever it is read, across clobbers and loops, as a `let` bound to a function that returns a module constant is. Every
-	// path from it to the function's end drops it, so no call took it (the caller drops no value a call takes), and so each
-	// call only borrowed it. Where it is, its drops are removed.
+	// and every use of it on every path to its drops only reads or projects it, as a call whose parameter only reads it does:
+	// then it is the datum, wherever it is read, across clobbers and loops, as a `let` bound to a function that returns a
+	// module constant is. Where it is, its drops are removed.
 	function datumLent(mutates self, f ir.IrFunction, k Count) returns bool
 		let copy = f.instrAt(k)
 		let x = ir.regIndex(ir.copySrc(copy))
@@ -239,7 +250,7 @@ export type Copies
 						dropped = true
 						break 'instrs'
 					end 'drop'
-					if not lends(y) and not isCall(y) then return false
+					if not self.lendsAll(f, x: y, r: c) then return false
 				end 'reads'
 				let fail = ir.failTarget(y)
 				if fail != ir.noBlock then self.enterAny(f, t: ir.blockIndex(fail))
@@ -261,11 +272,11 @@ export type Copies
 		return true
 	end 'datumLent'
 
-	// projectionsOnlyRead is whether every box or address that an operation projects out of register c (a field, an element,
-	// the address of one), and out of those in turn, is only lent to an operation that keeps nothing: never written through,
-	// given to a call or to a runtime entry that changes it, stored, or passed on at a block's end. A copy whose insides are
-	// changed is not the value it copies, though each read of the copy itself only lends it: `var mine = CONST` and then
-	// `mine.names.push(x)` reads the copy only to project its array, which the push changes.
+	// projectionsOnlyRead is whether every value that a use projects out of register c (ir.OperandUse.projects), and out of
+	// those in turn, is only read or projected again: never written through, given to what changes or keeps it, or passed
+	// on at a block's end. A copy whose insides are changed is not the value it copies, though each use of the copy itself
+	// only projects it: `var mine = CONST` and then `mine.names.push(x)` reads the copy only to project its array, which the
+	// push changes.
 	function projectionsOnlyRead(mutates self, f ir.IrFunction, c Count) returns bool
 		derived.clear()
 		derived.push(ir.regOf(c))
@@ -277,12 +288,17 @@ export type Copies
 			for k in 0 upto f.instrs.count() 'instrs'
 				if editor.isRemoved(k) then continue 'instrs'
 				let y = f.instrAt(k)
-				if self.readsOf(f, x: y, r: ir.regIndex(r)) == 0 then continue 'instrs'
-				if projectsInsides(f, x: y) 'projects'
-					if not derived.contains(y.dst) then derived.push(y.dst)
-					continue 'instrs'
-				end 'projects'
-				if inner and not lends(y) and not loadsThrough(y.op) then return false
+				regs.clear()
+				ir.instrReads(f, x: y, out: regs)
+				for i in 0 upto regs.count() 'places'
+					if regs.get(i) != r then continue 'places'
+					let use = ir.operandUse(f, x: y, operand: ir.Operand.read(i), calls: calls)
+					if use == ir.OperandUse.projects 'projects'
+						if y.dst != ir.noReg and not derived.contains(y.dst) then derived.push(y.dst)
+					end 'projects' else if inner and use != ir.OperandUse.reads 'other'
+						return false
+					end 'other'
+				end 'places'
 			end 'instrs'
 			if inner 'ends'
 				for b in 0 upto f.blocks.count() 'blocks'
@@ -375,7 +391,7 @@ export type Copies
 				if table.successor(ir.storeFieldOffset(f.instrAt(j))) == field then return false
 				continue 'instrs'
 			end 'store'
-			if self.readsOf(f, x: f.instrAt(j), r: x) > 0 and not lends(f.instrAt(j)) then return false
+			if not self.lendsAll(f, x: f.instrAt(j), r: x) then return false
 			if motionOf(f.instrAt(j)) == Motion.clobber then return false
 		end 'instrs'
 		return false
@@ -407,35 +423,10 @@ export type Copies
 	end 'storedNext'
 end 'Copies'
 
-// lends is whether x reads its operands without keeping them: it reads what they hold, or what an entry that only reads
-// gives from them, and makes no comparison, which would tell a copy from what it copied.
-function lends(x ir.Instr) returns bool
-	let op = x.op
-	if op == ir.Opcode.opCallRuntime then return ir.onlyReads(ir.callRuntimeSymbol(x))
-	return op == ir.Opcode.opLoadField or op == ir.Opcode.opFieldAddr or op == ir.Opcode.opLength or op == ir.Opcode.opElemLoad or op == ir.Opcode.opElemAddr or op == ir.Opcode.opBuffer or op == ir.Opcode.opCopy or op == ir.Opcode.opIsType
-end 'lends'
-
-// projectsInsides is whether x gives a box or an address inside the value it reads: the address of a field or an element, a
-// buffer, or a field or an element that is not a scalar.
-function projectsInsides(f ir.IrFunction, x ir.Instr) returns bool
-	let op = x.op
-	if op == ir.Opcode.opFieldAddr or op == ir.Opcode.opElemAddr or op == ir.Opcode.opElemAddrAt or op == ir.Opcode.opBuffer then return true
-	if op != ir.Opcode.opLoadField and op != ir.Opcode.opElemLoad and not loadsThrough(op) then return false
-	return f.regAt(ir.regIndex(x.dst)) != ir.IrKind.kindScalar
-end 'projectsInsides'
-
-// loadsThrough is whether op only reads the words at an address it is given.
-function loadsThrough(op ir.Opcode) returns bool
-	return op == ir.Opcode.opElemAt or op == ir.Opcode.opLoadAt or op == ir.Opcode.opLoadByteAt
-end 'loadsThrough'
-
-// isCall is whether x calls a function of the program, which takes each operand as its parameter's convention says: a
-// borrow, or the value. A runtime entry is not one: an array's push or insert changes the box it is given, and one that only
-// reads lends (lends).
-function isCall(x ir.Instr) returns bool
-	let op = x.op
-	return op == ir.Opcode.opCall or op == ir.Opcode.opCallWitness or op == ir.Opcode.opCallValue
-end 'isCall'
+// lendsTo is whether an operand put to use stays the value it was: a copy of it read so is read as well in its place.
+function lendsTo(use ir.OperandUse) returns bool
+	return use == ir.OperandUse.reads or use == ir.OperandUse.projects
+end 'lendsTo'
 
 // holdsCopy is whether f copies anything.
 function holdsCopy(f ir.IrFunction) returns bool

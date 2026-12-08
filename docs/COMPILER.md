@@ -2690,10 +2690,10 @@ what a later pass such as reference counting or an optimization changes.
     what stands between the links of a chain (a constant, or a pure operation that is no carry instruction) goes above the
     chain where it reads nothing the chain defines, so the backend's pairs and chains (`carry.sum` below) are found in a
     source that writes the out first, as P-256's arithmetic does, or the word as `a + b`.
-  - **Copy elision** (`maxon-bin/opt/copies.maxon`) runs before it: a copy that is only lent (read by an operation that keeps nothing,
-    or by a runtime entry that only reads, `ir.onlyReads`) and dropped on every path, with no clobber and no drop of anything
+  - **Copy elision** (`maxon-bin/opt/copies.maxon`) runs before it: a copy that is only lent (to an operation that `ir.operandUse` says reads or
+    projects it, a runtime entry that only reads included) and dropped on every path, with no clobber and no drop of anything
     else between, is the value it copied, as a `let` bound to `Array.get` that is only compared is; and a copy of a field
-    that the field's assignment then drops is a move, as `let old = field.clone()` before `field = new` is. A copy of a datum, the frozen words of a module constant, that is only lent (to an operation that keeps nothing or to a call) and dropped on every path to the function's end is the datum, across clobbers and loops, since nothing writes or frees it and no call took it: a `let` bound to a function that returns a module constant reads the constant where it is.
+    that the field's assignment then drops is a move, as `let old = field.clone()` before `field = new` is. A copy of a datum, the frozen words of a module constant, that is only lent (to an operation that `ir.operandUse` says reads or projects it, so a call that changes its argument, a `mutates` receiver for one, keeps the copy; and what a use projects out of it is only read in turn) and dropped on every path to the function's end is the datum, across clobbers and loops, since nothing writes or frees it and no call took it: a `let` bound to a function that returns a module constant reads the constant where it is.
   - **Switch lowering** (`maxon-bin/opt/switches.maxon`) runs after the elements of arrays, so that the loads of one parameter or
     one field that the tests of a chain each made are one register: a chain of blocks that hold nothing but constants and the
     equality of one register with one of them, and a branch on it, with the false edge the one edge into the next, however it
@@ -2808,7 +2808,9 @@ what a later pass such as reference counting or an optimization changes.
   lends its result or as a value that holds it, and none is stored through an address its caller gave (a parameter or what one
   leads to), such as the area a result held in place is written to (`Verifier.frameStaysHome`). A frame area is left out, being
   also what `__Raw.frameBuffer` gives the program, as is a word that a function lending nothing returns, which raw memory's
-  `__Raw.addressOf` may make of a slot. It checks them over `ir.Flow` (`maxon-bin/ir/flow.maxon`), the analysis that the optimizer builds on
+  `__Raw.addressOf` may make of a slot. On the IR the optimizer leaves it also checks that a register holding a module
+  constant (`datum`), or a projection of one (a use `ir.operandUse` calls `projects`), is never written, changed or taken, and
+  is not returned by a function that does not lend its result (`Verifier.datumsStayFrozen`). It checks them over `ir.Flow` (`maxon-bin/ir/flow.maxon`), the analysis that the optimizer builds on
   too: the blocks cut into segments after each instruction that can fail (whose failure edge leaves from there, and whose
   result is defined only at the start of the next segment), where each register is defined (`Defs`), and the segments'
   `ir.Graph` (`maxon-bin/ir/graph.maxon`): built from an edge list, it holds the successor and predecessor lists as `ir.Csr`
@@ -2818,12 +2820,24 @@ what a later pass such as reference counting or an optimization changes.
   finds the natural loops of any of them. Its arrays are reused from one function to the next. `opt.Analysis` adds the dominator tree, the dominance frontiers, the loop nesting depth of each
   segment (natural loops from the retreating edges, each of which must go to a segment that dominates its source: lowering
   makes no irreducible flow, having no goto) and how often each register is read. `selftest` runs the verifier on IR built by hand
-  (`maxon-bin/interp/verify.maxtest`), and `--verify-ir` on everything a build lowers, before SSA construction and after the fold pass. The interpreter and the backend read every
+  (`maxon-bin/interp/verify.maxtest`), and `--verify-ir` on everything a build lowers, before SSA construction and after the fold pass, and on the optimized IR of every function before code is generated. The interpreter and the backend read every
   argument of an edge before they set a parameter: colouring copies an edge's arguments to the target's parameters as one
   parallel copy.
 - What an analysis asks of every operation is generated from the IR table: the registers it reads (`instrReads`, `termReads`,
   the edges' arguments included) and writes (`instrWrites`, a call's error register included). `SuccessorVisitor` gives a
   terminator's edges with their arguments.
+- What an instruction does to one of its operands is `ir.operandUse` (`maxon-bin/ir/uses.maxon`), the one answer that the passes
+  which remove, merge or move a value ask (copy elision, the arrays made frame areas, the parameters that leave an array where
+  it is, the verifier's rule of the datums). It is one of `reads` (reads what the operand reaches, changes and keeps nothing),
+  `projects` (as `reads`, and the result reaches inside the operand, so the asker follows the result), `observes` (the word
+  itself, as a number), `writes` (words already there, so nothing grows, moves or is freed), `changes` (may grow, move,
+  replace or free what the operand reaches, not the operand's own box), `keeps` (a borrow of the operand outlives the
+  instruction), `takes` (the value moves in and its new owner frees it) and `unstated` (the instruction cannot say: an argument of a runtime
+  entry that neither only reads nor writes in place, of an import, a system call, code or a host call, or of a call through a
+  value or a witness other than its closure or receiver). `takes` and `unstated` are out of sight to every asker. The
+  arguments of a direct call or an `async` are answered by what the callee does to the parameter word they pass
+  (`ir.paramWordAccess`, which a pass reads once per function through `ir.CallUses`), and those of a runtime entry by its row's
+  Arrays column (`ir.onlyReads`, `ir.writesInPlace`). A terminator's operand is not asked.
 
 | Group | Instructions |
 |---|---|

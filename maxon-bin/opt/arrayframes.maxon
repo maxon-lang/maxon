@@ -50,18 +50,21 @@ export type ArrayFrames
 	var constOf as Array with Count
 	var scratch as ir.RegList
 	var editor as Editor
+	var calls as ir.CallUses
 
 	export static function new() returns ArrayFrames
-		return ArrayFrames{allocAt: Array.create(0), reserved: Array.create(0), filled: Array.create(0), elementBytes: Array.create(0), kept: Array.create(0), arrayOfReg: Array.create(0), placeOfReg: Array.create(0), viewOfReg: Array.create(0), isArea: Array.create(0), slotArray: Array.create(0), slotStores: Array.create(0), isConst: Array.create(0), constOf: Array.create(0), scratch: ir.RegList.create(0), editor: Editor.new()}
+		return ArrayFrames{allocAt: Array.create(0), reserved: Array.create(0), filled: Array.create(0), elementBytes: Array.create(0), kept: Array.create(0), arrayOfReg: Array.create(0), placeOfReg: Array.create(0), viewOfReg: Array.create(0), isArea: Array.create(0), slotArray: Array.create(0), slotStores: Array.create(0), isConst: Array.create(0), constOf: Array.create(0), scratch: ir.RegList.create(0), editor: Editor.new(), calls: ir.CallUses.new()}
 	end 'new'
 
 	// promote makes a frame area of each array that f makes and that nothing but the reads of its elements and length and
-	// its drop name, the types of f read through tt and types, and gives whether it made any. The parameters that leave an
-	// array where it is are those of own, the module's facts, and of the named modules it may read.
-	export function promote(mutates self, mutates f ir.IrFunction, tt ast.TypeSlot, types ast.TypeTable, own Leaves, named NamedModules) returns bool
+	// its drop name, the types of f read through tt and types and its calls through ft and funcReads, and gives whether it
+	// made any. The parameters that leave an array where it is are those of own, the module's facts, and of the named modules
+	// it may read.
+	export function promote(mutates self, mutates f ir.IrFunction, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, own Leaves, named NamedModules) returns bool
 		if not self.findArrays(f) then return false
 		self.findSlots(f)
 		self.findViews(f)
+		calls.prepare(f, tt: tt, reads: types, b: b, ft: ft, funcReads: funcReads)
 		self.findUses(f, tt: tt, types: types, own: own, named: named)
 		var any = false
 		for a in 0 upto allocAt.count() 'arrays'
@@ -234,15 +237,14 @@ export type ArrayFrames
 		return untracked and ir.storeFieldOffset(x) != viewSourceOffset() and table.itemAt(viewOfReg, at: ir.regIndex(ir.storeFieldObj(x))) != noFrameArray
 	end 'viewUse'
 
-	// findUses keeps each array that an instruction or a terminator of f reads as anything but the array of an element
-	// access, a length, a drop of elements with nothing to drop, a call of an entry that only reads, the reserve and
-	// the fill that give its room, the one store to its slot, or an argument of a call whose callee's parameter there leaves
-	// it where it is (own and named say which, as framedAt reads them), and records what those give. Its
+	// findUses keeps each array that an instruction or a terminator of f reads as anything but the array of a use that leaves
+	// it where it is (ir.operandUse: it reads, projects or writes it), a drop of elements with nothing to drop, the reserve and
+	// the fill that give its room, the one store to its slot, or an argument of a direct call whose callee's parameter there
+	// leaves it where it is (own and named say which, as framedAt reads them), and records what those give. Its
 	// slot's address may go nowhere else, and its slot may be named by nothing but those, its loads and its drop.
 	function findUses(mutates self, f ir.IrFunction, tt ast.TypeSlot, types ast.TypeTable, own Leaves, named NamedModules)
 		for k in 0 upto f.instrs.count() 'instrs'
 			let x = f.instrAt(k)
-			if readsInPlace(x.op) then continue 'instrs'
 			if x.op == ir.Opcode.opLoadAt and table.itemAt(placeOfReg, at: ir.regIndex(ir.loadAtAddr(x))) != noFrameArray then continue 'instrs'
 			if x.op == ir.Opcode.opCall 'direct'
 				self.useArgs(f, x: x, own: own, named: named)
@@ -252,17 +254,13 @@ export type ArrayFrames
 			if self.viewUse(x) then continue 'instrs'
 			scratch.clear()
 			ir.instrReads(f, x: x, out: scratch)
-			if x.op == ir.Opcode.opCallRuntime 'call'
-				let symbol = ir.callRuntimeSymbol(x)
-				if isReserve(symbol) or isFill(symbol) then self.useRoom(isFill(symbol))
-				if isReserve(symbol) or isFill(symbol) or leavesAlone(symbol) 'room'
-					self.keepPlaces()
-					continue 'instrs'
-				end 'room'
-			end 'call' else if x.op == ir.Opcode.opDrop 'drop'
-				if plainElements(f, x: x, tt: tt, types: types) then continue 'instrs'
-			end 'drop'
-			self.keepReads()
+			if x.op == ir.Opcode.opCallRuntime and (isReserve(ir.callRuntimeSymbol(x)) or isFill(ir.callRuntimeSymbol(x))) 'room'
+				self.useRoom(isFill(ir.callRuntimeSymbol(x)))
+				self.keepPlaces()
+				continue 'instrs'
+			end 'room'
+			if x.op == ir.Opcode.opDrop and plainElements(f, x: x, tt: tt, types: types) then continue 'instrs'
+			self.keepOutOfPlace(f, x: x)
 		end 'instrs'
 		for b in 0 upto f.blocks.count() 'terms'
 			scratch.clear()
@@ -319,6 +317,16 @@ export type ArrayFrames
 			if not framedAt(callee, param: j, own: own, named: named) then table.setItemAt(kept, at: a - 1, value: true)
 		end 'args'
 	end 'useArgs'
+
+	// keepOutOfPlace keeps each array whose box x, whose reads are in scratch, puts to a use that does not leave it where it is,
+	// and each array whose slot's address or view x reads.
+	function keepOutOfPlace(mutates self, f ir.IrFunction, x ir.Instr)
+		for i in 0 upto scratch.count() 'reads'
+			let a = table.itemAt(arrayOfReg, at: ir.regIndex(scratch.get(i)))
+			if a != noFrameArray and not leavesInPlace(ir.operandUse(f, x: x, operand: ir.Operand.read(i), calls: calls)) then table.setItemAt(kept, at: a - 1, value: true)
+		end 'reads'
+		self.keepPlaces()
+	end 'keepOutOfPlace'
 
 	// keepReads keeps each array whose box, slot's address or view is among the registers in scratch.
 	function keepReads(mutates self)
@@ -403,17 +411,11 @@ function isFill(symbol ir.Rt) returns bool
 	return symbol == ir.Rt.rtArrayFill or symbol == ir.Rt.rtBytesFill
 end 'isFill'
 
-// leavesAlone is whether a call of the entry symbol leaves the box of an array it is given where it is, with its buffer:
-// it reads, or writes elements that are there, as the table's Arrays column says (ir.onlyReads, ir.writesInPlace).
-function leavesAlone(symbol ir.Rt) returns bool
-	return ir.onlyReads(symbol) or ir.writesInPlace(symbol)
-end 'leavesAlone'
-
-// readsInPlace is whether an instruction of the operation reads the array it names, if it does, only as the box that holds
-// its elements and its length.
-function readsInPlace(op ir.Opcode) returns bool
-	return op == ir.Opcode.opElemLoad or op == ir.Opcode.opElemAddr or op == ir.Opcode.opLength or op == ir.Opcode.opLoadByte or op == ir.Opcode.opLoadWord
-end 'readsInPlace'
+// leavesInPlace is whether an instruction that puts an array's box to the use leaves the box where it is, with its buffer:
+// it reads, reaches inside, or writes words that are there, and grows, moves, frees and keeps nothing.
+function leavesInPlace(use ir.OperandUse) returns bool
+	return use == ir.OperandUse.reads or use == ir.OperandUse.projects or use == ir.OperandUse.writes
+end 'leavesInPlace'
 
 // plainElements is whether the drop x is of an array whose elements have nothing to drop, so that the box and the buffer
 // are all it frees.

@@ -1,0 +1,81 @@
+// useOf is what the instruction at k of f does to operand, its calls read from the project's tables.
+function useOf(p ast.Project, f IrFunction, k Count, operand Operand) returns OperandUse
+	var calls = CallUses.new()
+	calls.prepare(f, tt: ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs)
+	return operandUse(f, x: f.instrAt(k), operand: operand, calls: calls)
+end 'useOf'
+
+function expectUse(label String, got OperandUse, want OperandUse)
+	if got != want then panic("{label}: the use is number {got.ordinal} of OperandUse, not number {want.ordinal}")
+end 'expectUse'
+
+function usesMain(mutates p ast.Project) returns FnBuilder
+	return FnBuilder.new(interpFunction(p, name: "main", convs: convs0()), name: "main", paramCount: 0 as Count)
+end 'usesMain'
+
+// callWith calls in fb the function that entry declares, with a managed register for each of count arguments.
+function callWith(mutates p ast.Project, mutates fb FnBuilder, consumes entry ast.FuncEntry, count Count)
+	let callee = ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
+	var args = RegList.create(0)
+	for i in 0 upto count 'args'
+		args.push(fb.regOf(IrKind.kindManaged))
+	end 'args'
+	_ = fb.call(callee, args: args, errReg: noReg)
+end 'callWith'
+
+// A method that mutates its receiver is lent the record's box to change: its call does not leave the box as it was, as a
+// copy of a constant lent to it would need. A let argument of a call that lends its result is projected.
+test 'a mutates receiver is changed, a let argument read or projected and a consumes argument taken'
+	var p = irProject()
+	var fb = usesMain(p)
+	var convs = ConvList.create(0)
+	convs.push(ast.Convention.convLet)
+	convs.push(ast.Convention.convConsumes)
+	var relabel = interpEntry(p, name: "relabel", convs: convs)
+	relabel.hasReceiver = true
+	relabel.selfConv = ast.Convention.convMutates
+	callWith(p, fb: fb, entry: relabel, count: 3 as Count)
+	var first = interpEntry(p, name: "first", convs: convs)
+	first.result = ast.ResultConv.resultBorrowed
+	callWith(p, fb: fb, entry: first, count: 2 as Count)
+	expectUse("receiver", got: useOf(p, f: fb.f, k: 0 as Count, operand: Operand.read(0)), want: OperandUse.changes)
+	expectUse("let", got: useOf(p, f: fb.f, k: 0 as Count, operand: Operand.read(1)), want: OperandUse.reads)
+	expectUse("consumes", got: useOf(p, f: fb.f, k: 0 as Count, operand: Operand.read(2)), want: OperandUse.takes)
+	expectUse("lent", got: useOf(p, f: fb.f, k: 1 as Count, operand: Operand.read(0)), want: OperandUse.projects)
+end 'a mutates receiver is changed, a let argument read or projected and a consumes argument taken'
+
+test 'a runtime entry puts its arguments to the use its table names'
+	var p = irProject()
+	var fb = usesMain(p)
+	let box = fb.regOf(IrKind.kindManaged)
+	let index = fb.reg()
+	let len = fb.pushArgs(regs1(box))
+	let count = fb.reg()
+	fb.emit(newCallRuntime(count, symbol: Rt.rtArrayLen, argsStart: len, argsCount: 1 as Reg, routine: noRoutine, proven: false))
+	let set = fb.pushArgs(regs2(box, b: index))
+	fb.emit(newCallRuntime(noReg, symbol: Rt.rtBytesSet, argsStart: set, argsCount: 2 as Reg, routine: noRoutine, proven: false))
+	let insert = fb.pushArgs(regs2(box, b: index))
+	fb.emit(newCallRuntime(noReg, symbol: Rt.rtArrayInsert, argsStart: insert, argsCount: 2 as Reg, routine: noRoutine, proven: false))
+	expectUse("length", got: useOf(p, f: fb.f, k: 0 as Count, operand: Operand.read(0)), want: OperandUse.reads)
+	expectUse("set", got: useOf(p, f: fb.f, k: 1 as Count, operand: Operand.read(0)), want: OperandUse.writes)
+	expectUse("insert", got: useOf(p, f: fb.f, k: 2 as Count, operand: Operand.read(0)), want: OperandUse.unstated)
+end 'a runtime entry puts its arguments to the use its table names'
+
+test 'a slot is written by a store, projected by a load, kept by its address and taken by its drop'
+	var p = irProject()
+	var fb = usesMain(p)
+	let s = fb.slot(IrKind.kindManaged)
+	let value = fb.regOf(IrKind.kindManaged)
+	fb.emit(newStoreSlot(s, src: value, borrow: false))
+	let loaded = fb.regOf(IrKind.kindManaged)
+	fb.emit(newLoadSlot(loaded, slot: s))
+	let address = fb.reg()
+	fb.emit(newSlotAddr(address, slot: s))
+	let ty = fb.typeIndex(p.builtins.countTy)
+	fb.emit(newDropSlot(s, ty: ty))
+	expectUse("stored slot", got: useOf(p, f: fb.f, k: 0 as Count, operand: Operand.slot), want: OperandUse.writes)
+	expectUse("stored value", got: useOf(p, f: fb.f, k: 0 as Count, operand: Operand.read(0)), want: OperandUse.takes)
+	expectUse("loaded", got: useOf(p, f: fb.f, k: 1 as Count, operand: Operand.slot), want: OperandUse.projects)
+	expectUse("address", got: useOf(p, f: fb.f, k: 2 as Count, operand: Operand.slot), want: OperandUse.keeps)
+	expectUse("dropped", got: useOf(p, f: fb.f, k: 3 as Count, operand: Operand.slot), want: OperandUse.takes)
+end 'a slot is written by a store, projected by a load, kept by its address and taken by its drop'

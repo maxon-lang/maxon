@@ -1,6 +1,11 @@
+// bpProblems is what the verifier says of f as the optimizer leaves it.
+function bpProblems(p ast.Project, f IrFunction) returns ast.StringList
+	return verifyIr(p, tt: ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f, optimized: true)
+end 'bpProblems'
+
 // bpRefused requires the verifier to refuse the function, first for the reason fragment names.
 function bpRefused(label String, p ast.Project, f IrFunction, fragment String)
-	let problems = verifyIr(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f)
+	let problems = bpProblems(p, f: f)
 	if problems.count() == 0 then panic("{label}: the verifier accepts IR that breaks its rule")
 	if not table.contains(problems.get(0), fragment: fragment) 'other'
 		panic("{label}: the verifier says\n{problems.get(0)}\nand not '{fragment}'")
@@ -144,3 +149,73 @@ test 'an address of the frame stored where the caller reads it is refused'
 	b.b.terminate(entry, t: newRet(area))
 	bpRefused("stored", p: p, f: b.b.finish(), fragment: "stores %1, an address in the function's own frame, through %0")
 end 'an address of the frame stored where the caller reads it is refused'
+
+// datumMain starts main with a datum in %0.
+function datumMain(mutates p ast.Project) returns FnBuilder
+	var fb = FnBuilder.new(interpFunction(p, name: "main", convs: convs0()), name: "main", paramCount: 0 as Count)
+	let datum = fb.regOf(IrKind.kindManaged)
+	fb.emit(newDatum(datum, item: 0 as Count))
+	return fb
+end 'datumMain'
+
+// frozenCall builds main, which passes a datum to a function that takes its one parameter as conv says, and gives main.
+function frozenCall(mutates p ast.Project, conv ast.Convention) returns IrFunction
+	var convs = ConvList.create(0)
+	convs.push(conv)
+	let callee = interpFunction(p, name: "callee", convs: convs)
+	var fb = datumMain(p)
+	_ = fb.call(callee, args: regs1(0 as Reg), errReg: noReg)
+	let zero = fb.constant(0)
+	fb.finish(newRet(zero))
+	return fb.f
+end 'frozenCall'
+
+test 'a datum passed to a parameter that changes it is refused'
+	var p = irProject()
+	let f = frozenCall(p, conv: ast.Convention.convMutates)
+	bpRefused("changed", p: p, f: f, fragment: "changes %0, a datum, which is frozen")
+end 'a datum passed to a parameter that changes it is refused'
+
+test 'a datum passed to a parameter that consumes it is refused'
+	var p = irProject()
+	let f = frozenCall(p, conv: ast.Convention.convConsumes)
+	bpRefused("taken", p: p, f: f, fragment: "takes %0, a datum, which is frozen")
+end 'a datum passed to a parameter that consumes it is refused'
+
+test 'a datum passed to a parameter that only reads it is accepted'
+	var p = irProject()
+	let f = frozenCall(p, conv: ast.Convention.convLet)
+	let problems = bpProblems(p, f: f)
+	if problems.count() != 0 then panic("a datum that is only read is refused: {problems.get(0)}")
+end 'a datum passed to a parameter that only reads it is accepted'
+
+// A datum that a block's parameter holds is as frozen as the register that defines it.
+test 'a datum that a block passes on and a call changes is refused'
+	var p = irProject()
+	var convs = ConvList.create(0)
+	convs.push(ast.Convention.convMutates)
+	let callee = interpFunction(p, name: "callee", convs: convs)
+	var b = BpFn.new(p)
+	let entry = b.block()
+	let target = b.block()
+	let datum = b.b.f.newReg(IrKind.kindManaged)
+	b.b.emit(entry, i: newDatum(datum, item: 0 as Count))
+	let entryTerm = b.b.jumpWith(target, args: regs1(datum))
+	b.b.terminate(entry, t: entryTerm)
+	let held = b.b.blockParam(target, kind: IrKind.kindManaged)
+	let start = try b.b.f.args.count() as Reg otherwise panic("too many arguments")
+	b.b.f.args.push(held)
+	let calleeAt = try b.b.f.callees.count() as Index otherwise panic("too many callees")
+	b.b.f.callees.push(callee)
+	let result = b.b.f.newReg(IrKind.kindScalar)
+	b.b.emit(target, i: newCall(result, callee: calleeAt, argsStart: start, argsCount: 1 as Reg, errReg: noReg, floatResult: false))
+	b.b.terminate(target, t: newRet(result))
+	bpRefused("passed on", p: p, f: b.b.finish(), fragment: "changes %1, a datum, which is frozen")
+end 'a datum that a block passes on and a call changes is refused'
+
+test 'a datum returned from a function that lends nothing is refused'
+	var p = irProject()
+	var fb = datumMain(p)
+	fb.finish(newRet(0 as Reg))
+	bpRefused("returned", p: p, f: fb.f, fragment: "b0 returns %0, a datum, from a function that lends nothing")
+end 'a datum returned from a function that lends nothing is refused'
