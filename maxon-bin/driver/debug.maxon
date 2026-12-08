@@ -237,35 +237,21 @@ function isPeImage(image ByteArray) returns bool
 	return image.count() > peSignatureOffsetAt and image.get(0) == dosMagic0 and image.get(1) == dosMagic1
 end 'isPeImage'
 
-// peFileOffset is the file offset of the PE section whose address is rva.
+// peFileOffset is the file offset of the PE section whose address is rva, or none where the image holds no such section or
+// ends inside the headers that place it.
 function peFileOffset(image ByteArray, rva Count) returns Option with Count
-	let pe = littleEndian(image, at: peSignatureOffsetAt, bytes: 4)
-	let sections = littleEndian(image, at: sumCounts(pe, b: peSectionCountAt), bytes: 2)
-	let optional = littleEndian(image, at: sumCounts(pe, b: peOptionalSizeAt), bytes: 2)
+	let pe = (try image.readWord32(peSignatureOffsetAt) otherwise return Option.none) as Count
+	let sections = (try image.readWord16(sumCounts(pe, b: peSectionCountAt)) otherwise return Option.none) as Count
+	let optional = (try image.readWord16(sumCounts(pe, b: peOptionalSizeAt)) otherwise return Option.none) as Count
 	let table0 = sumCounts(pe, b: sumCounts(peSectionTableAt, b: optional))
 	for s in 0 upto sections 'sections'
-		let header = sumCounts(table0, b: try s * peSectionHeaderBytes otherwise panic("debug: a section past memory"))
-		if littleEndian(image, at: sumCounts(header, b: peSectionAddressAt), bytes: 4) == rva 'found'
-			return Option.some(littleEndian(image, at: sumCounts(header, b: peSectionFileOffsetAt), bytes: 4))
+		let header = sumCounts(table0, b: s * peSectionHeaderBytes)
+		if (try image.readWord32(sumCounts(header, b: peSectionAddressAt)) otherwise return Option.none) as Count == rva 'found'
+			return Option.some((try image.readWord32(sumCounts(header, b: peSectionFileOffsetAt)) otherwise return Option.none) as Count)
 		end 'found'
 	end 'sections'
 	return Option.none
 end 'peFileOffset'
-
-// littleEndian is the word of bytes bytes at at, or 0 past the end of the image.
-function littleEndian(image ByteArray, at Count, bytes Count) returns Count
-	var v = 0 as Count
-	var i = bytes
-	while i > 0 'bytes'
-		i = i - 1
-		let place = sumCounts(at, b: i)
-		if place >= image.count() then return 0
-		v = try (v shl debugByteBits) or (image.get(place) as Count) otherwise panic("debug: a word past 64 bits")
-	end 'bytes'
-	return v
-end 'littleEndian'
-
-let debugByteBits = 8 as Count
 
 function sumCounts(a Count, b Count) returns Count
 	return try a + b otherwise panic("debug: an offset past memory")

@@ -1,0 +1,188 @@
+// The words of a log entry's header and fields, as the producer packs them.
+let entrySizeShift = 65536 as Count
+
+let fieldLevelShift = 256 as Count
+
+let fieldLengthShift = 65536 as Count
+
+// A log_text entry of the 8-byte word of its text after its fixed bytes, and that word: "hi\n", the low byte first.
+let textEntryBytes = 40 as Count
+
+let textWord = 0x0A6968
+
+let traceGt = 42
+
+let tracePid = 3
+
+function ring(serial Count) returns SharedSegment
+	var segment = try publishTraceSegment(traceSegmentName(serial)) otherwise (e) 'noRing'
+		panic("monitor test: the segment could not be published ({e})")
+	end 'noRing'
+	return segment
+end 'ring'
+
+function putWord(mutates segment SharedSegment, at Count, value SegmentWord)
+	let offset = try at as SegmentOffset otherwise panic("monitor test: an offset past the segment")
+	try segment.writeWord(offset, value: value) otherwise panic("monitor test: a word past the segment")
+end 'putWord'
+
+// The bytes of a log text, a 16-bit field of its entry.
+typealias LogTextBytes = int(0 to 65535)
+
+// putLogText writes a log_text entry at the start of the ring whose fields give its text length bytes, and moves the write cursor
+// past it.
+function putLogText(mutates segment SharedSegment, length LogTextBytes, committed bool)
+	var header = textEntryBytes * entrySizeShift + traceLogText
+	if committed then header = header + traceCommittedBit
+	let fields = 1 + 2 * fieldLevelShift + length as Count * fieldLengthShift
+	putWord(segment, at: traceHeaderBytes, value: header as SegmentWord)
+	putWord(segment, at: traceHeaderBytes + traceLogOffGt, value: traceGt)
+	putWord(segment, at: traceHeaderBytes + traceLogOffPid, value: tracePid)
+	putWord(segment, at: traceHeaderBytes + traceLogOffFields, value: fields as SegmentWord)
+	putWord(segment, at: traceHeaderBytes + traceLogOffArg0, value: textWord)
+	putWord(segment, at: traceOffWriteCursor, value: textEntryBytes as SegmentWord)
+end 'putLogText'
+
+function drainRefusal(mutates segment SharedSegment) returns String
+	_ = try drainTrace(segment, names: StringArray.create(0), ended: false) otherwise (e) 'refused'
+		return e.text()
+	end 'refused'
+	panic("monitor test: a drain of a ring its wire format does not allow is not refused")
+end 'drainRefusal'
+
+function expectRefusal(mutates segment SharedSegment, fault TraceFault)
+	let refusal = drainRefusal(segment)
+	if refusal != fault.text() then panic("monitor test: the drain is refused with\n{refusal}\nwhen it should be with\n{fault.text()}")
+end 'expectRefusal'
+
+function namesRefusal(image ByteArray) returns String
+	_ = try traceNamesIn(image) otherwise (e) 'refused'
+		return e.text()
+	end 'refused'
+	panic("monitor test: a table of names cut short is not refused")
+end 'namesRefusal'
+
+function summaryRefusal(segment SharedSegment) returns String
+	_ = try traceSummary(segment, abandoned: 0) otherwise (e) 'refused'
+		return e.text()
+	end 'refused'
+	panic("monitor test: a summary of a header its wire format does not allow is not refused")
+end 'summaryRefusal'
+
+function readCursor(segment SharedSegment) returns SegmentWord
+	return try segment.readWord(traceOffReadCursor) otherwise panic("monitor test: the read cursor past the segment")
+end 'readCursor'
+
+test 'the monitor drains a committed log text and gives the read cursor back'
+	var segment = ring(1)
+	putLogText(segment, length: 3, committed: true)
+	let drain = try drainTrace(segment, names: StringArray.create(0), ended: false) otherwise panic("monitor test: a whole ring is refused")
+	if drain.lines.count() != 1 or drain.abandoned != 0 then panic("monitor test: a ring of one log text drains {drain.lines.count()} lines and {drain.abandoned} abandoned")
+	let want = "[+0000.000] log_text cat=1 lvl=2 gt=0x2a P3 unit=0 hi"
+	if drain.lines.get(0) != want then panic("monitor test: the log text drains as\n{drain.lines.get(0)}\nwhen it should as\n{want}")
+	if readCursor(segment) != textEntryBytes as SegmentWord then panic("monitor test: the read cursor is {readCursor(segment)} after the drain")
+end 'the monitor drains a committed log text and gives the read cursor back'
+
+test 'the monitor waits for an uncommitted entry while the program runs and steps over it once it ended'
+	var segment = ring(2)
+	putLogText(segment, length: 3, committed: false)
+	let running = try drainTrace(segment, names: StringArray.create(0), ended: false) otherwise panic("monitor test: a ring being written is refused")
+	if running.lines.count() != 0 or running.abandoned != 0 or readCursor(segment) != 0 then panic("monitor test: an entry being written is drained")
+	let ended = try drainTrace(segment, names: StringArray.create(0), ended: true) otherwise panic("monitor test: a ring left mid-entry is refused")
+	if ended.lines.count() != 0 or ended.abandoned != 1 then panic("monitor test: an entry left mid-write drains {ended.lines.count()} lines and {ended.abandoned} abandoned")
+	if readCursor(segment) != textEntryBytes as SegmentWord then panic("monitor test: the read cursor is {readCursor(segment)} past an abandoned entry")
+end 'the monitor waits for an uncommitted entry while the program runs and steps over it once it ended'
+
+test 'the monitor refuses a ring its wire format does not allow'
+	var sizeless = ring(3)
+	putWord(sizeless, at: traceHeaderBytes, value: traceLogText + traceCommittedBit)
+	putWord(sizeless, at: traceOffWriteCursor, value: 8)
+	expectRefusal(sizeless, fault: TraceFault.malformed("an entry of 0 bytes at 0, of a ring written up to 8"))
+	var overlong = ring(4)
+	putLogText(overlong, length: 3, committed: true)
+	putWord(overlong, at: traceOffWriteCursor, value: 32)
+	expectRefusal(overlong, fault: TraceFault.malformed("an entry of 40 bytes at 0, of a ring written up to 32"))
+	var negative = ring(5)
+	putWord(negative, at: traceOffWriteCursor, value: -8)
+	expectRefusal(negative, fault: TraceFault.malformed("a write cursor of -8"))
+	var behind = ring(6)
+	putWord(behind, at: traceOffReadCursor, value: 16)
+	putWord(behind, at: traceOffWriteCursor, value: 8)
+	expectRefusal(behind, fault: TraceFault.malformed("a write cursor of 8 behind the read cursor of 16"))
+	var otherSchema = ring(7)
+	putWord(otherSchema, at: traceOffProducerVersion, value: 3)
+	expectRefusal(otherSchema, fault: TraceFault.otherSchema(3))
+	var shortEvent = ring(8)
+	let shortHeader = traceLogFixedBytes * entrySizeShift + traceLogEvent + traceCommittedBit
+	putWord(shortEvent, at: traceHeaderBytes, value: shortHeader as SegmentWord)
+	putWord(shortEvent, at: traceOffWriteCursor, value: traceLogFixedBytes as SegmentWord)
+	expectRefusal(shortEvent, fault: TraceFault.malformed("a log entry of type {traceLogEvent} of {traceLogFixedBytes} bytes, short of the {traceLogEventBytes} its fields take"))
+	var longText = ring(9)
+	putLogText(longText, length: 9, committed: true)
+	expectRefusal(longText, fault: TraceFault.malformed("a log text of 9 bytes in an entry of 40"))
+end 'the monitor refuses a ring its wire format does not allow'
+
+test 'the summary of a ring is none for a program that never attached and refuses a peak past the ring'
+	var segment = ring(10)
+	let quiet = try traceSummary(segment, abandoned: 0) otherwise panic("monitor test: the summary of an untouched ring is refused")
+	if quiet.isSome() then panic("monitor test: an untouched ring has a summary")
+	putWord(segment, at: traceOffTotalEvents, value: 5)
+	putWord(segment, at: traceOffPeakUsed, value: 1048576)
+	let summary = try traceSummary(segment, abandoned: 0) otherwise panic("monitor test: the summary of a whole header is refused")
+	let want = "[debugstream] 5 events, 0 dropped, peak buffer: 1048576 bytes / 2097152 bytes (50%)"
+	let summarized = match summary 'summary'
+		some(text) gives text == want
+		none gives false
+	end 'summary'
+	if not summarized then panic("monitor test: the summary of a ring of 5 events is not\n{want}")
+	putWord(segment, at: traceOffPeakUsed, value: 2097160)
+	let overPeak = TraceFault.malformed("a peak use of 2097160 bytes of a ring of 2097152").text()
+	if summaryRefusal(segment) != overPeak then panic("monitor test: a peak past the ring is refused with {summaryRefusal(segment)}")
+	putWord(segment, at: traceOffTotalEvents, value: -1)
+	let negative = TraceFault.malformed("a count of events of -1").text()
+	if summaryRefusal(segment) != negative then panic("monitor test: a negative count of events is refused with {summaryRefusal(segment)}")
+end 'the summary of a ring is none for a program that never attached and refuses a peak past the ring'
+
+test 'the table of names reads its names by id and refuses one cut short'
+	var listed = ast.StringList.create(0)
+	listed.push("alpha")
+	listed.push("beta")
+	var image = "junk".toByteArray()
+	image.append(ir.debugStreamNameBlob(listed).toByteArray())
+	let names = try traceNamesIn(image) otherwise panic("monitor test: a whole table of names is refused")
+	if names.count() != 3 or names.get(0) != "" or names.get(1) != "alpha" or names.get(2) != "beta" then panic("monitor test: the table of names reads {names.count()} names")
+	let none = try traceNamesIn("no table".toByteArray()) otherwise panic("monitor test: an executable with no table of names is refused")
+	if none.count() != 0 then panic("monitor test: an executable with no table of names has {none.count()} names")
+	var cutName = ir.debugStreamNameBlob(listed).toByteArray()
+	_ = cutName.pop()
+	_ = cutName.pop()
+	let pastName = TraceFault.malformed("a table of names whose name of 4 bytes at 23 runs past the executable's 25").text()
+	if namesRefusal(cutName) != pastName then panic("monitor test: a name cut short is refused with {namesRefusal(cutName)}")
+	var cutField = ir.debugStreamNameBlob(listed).toByteArray()
+	for _ in 0 upto 5 'cut'
+		_ = cutField.pop()
+	end 'cut'
+	let pastField = TraceFault.malformed("a table of names cut short at 21 of the executable's 22 bytes").text()
+	if namesRefusal(cutField) != pastField then panic("monitor test: a field cut short is refused with {namesRefusal(cutField)}")
+	_ = try traceNamesOf("no/such/executable") otherwise (e) 'unread'
+		let named = match e 'fault'
+			unreadable(path, reason) gives path == "no/such/executable" and not reason.isEmpty()
+			malformed(_) gives false
+			otherSchema(_) gives false
+		end 'fault'
+		if not named then panic("monitor test: an executable that does not exist is refused with {e.text()}")
+		return
+	end 'unread'
+	panic("monitor test: an executable that does not exist is read")
+end 'the table of names reads its names by id and refuses one cut short'
+
+test 'findBytes finds the first start of a needle'
+	let bytes = "abcabd".toByteArray()
+	let foundAtThree = match findBytes(bytes, needle: "abd".toByteArray()) 'found'
+		some(at) gives at == 3
+		none gives false
+	end 'found'
+	if not foundAtThree then panic("monitor test: abd is not found at 3 of abcabd")
+	if findBytes(bytes, needle: "abe".toByteArray()).isSome() then panic("monitor test: abe is found in abcabd")
+	if findBytes("a".toByteArray(), needle: "ab".toByteArray()).isSome() then panic("monitor test: ab is found in a")
+end 'findBytes finds the first start of a needle'

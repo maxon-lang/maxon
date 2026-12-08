@@ -3581,7 +3581,10 @@ on standard output (`log_phase_begin <name> gt=0x<green> P<processor> unit=<unit
 a0=.. a1=..`, `log_text cat=.. lvl=.. ... <text>`), a name the table lacks as `name=<id>`; once the program has ended it
 steps over an entry its producer left uncommitted, counting it abandoned, prints maxon's summary on standard error
 (`[debugstream] <n> events, <d> dropped, peak buffer: ...`, nothing for a run that never attached) and exits with the
-program's code. Only the log family is decoded, so `mm` and `sched` print no event. The spec runner runs a test that reads the
+program's code. What the monitor cannot read is refused, never skipped, with why on standard error and exit code 2: an executable
+it cannot read or whose table of names is cut short, before the program starts; a producer of another schema or a ring its wire
+format does not allow (an entry shorter than its header or past the write cursor, a log entry shorter than its fields, a negative
+count in the header), which stops the draining, once the program has ended. Only the log family is decoded, so `mm` and `sched` print no event. The spec runner runs a test that reads the
 log family (`<!-- LogTrace -->`, a `log-trace` block) as maxon's capture mode does: built with `--debugstream`, run natively
 with a segment of its own that `tools/envrun/` names to the program (so it needs `--env-runner`, as a test that sets its
 environment does), and held to its block by maxon's normalization, the log lines alone without their stamp and their

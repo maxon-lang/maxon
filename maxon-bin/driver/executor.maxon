@@ -73,12 +73,6 @@ function opened(mutates gates Gates, task Count) returns Outcome
 	return exchange(gate.outcome, value: Outcome.none())
 end 'opened'
 
-// skips is whether a task of stage, which its inputs gave outcome, is skipped rather than run: its inputs say so
-// (Outcome.mustSkip), or the compile was asked to stop. Every service reads its own stop at the task boundary through it.
-function skips(outcome Outcome, stage Stage, stopped bool) returns bool
-	return stopped or outcome.mustSkip(stage)
-end 'skips'
-
 // Station is the service of one module: its state is the module's work, the gates of its tasks, by task, and whether the
 // compile was asked to stop.
 service Station
@@ -120,20 +114,16 @@ service Station
 		let stage = ctx.graph.taskAt(task).stage
 		let m = ctx.graph.taskAt(task).module
 		var found = diag.ErrorList.create(0)
-		var timing = TaskTiming.of(ctx.compile.options.timings)
-		var nanos = 0 as Count
-		var started = 0 as Count
+		var timing = TaskTiming.of(ctx.compile.options)
 		var state = TaskState.skipped
-		if skips(outcome, stage: stage, stopped: stopped) 'skip'
-			outcome.skipped = true
-		end 'skip' else 'run'
-			started = clockIf(ctx.compile.options.timesTasks())
+		if outcome.opens(stage, stopped: stopped) 'run'
+			timing.startClock()
 			let slot = ctx.compile.compiled.slotOf(m)
 			try outcome.known.set(slot, value: moduleTask(ctx.compile, work: work, stage: stage, m: m, known: outcome.known, failedBefore: outcome.refusedEarlier(stage), memory: ctx.memory, timing: timing, errs: found)) otherwise panic("Outcome.known: an index past the end")
-			nanos = elapsedIf(ctx.compile.options.timesTasks(), started: started)
+			timing.stopClock()
 			state = outcome.ended(found, stage: stage)
 		end 'run'
-		reportTask(ctx, task: task, state: state, found: found, started: started, nanos: nanos, timing: timing)
+		reportTask(ctx, task: task, state: state, found: found, timing: timing)
 		for d in (try ctx.dependents.get(task) otherwise panic("dependents: index out of range")) 'dependents'
 			let payload = moduleGives(ctx, work: work, dependent: d)
 			sendArrival(ctx, task: d, arrival: Arrival.make(outcome.copy(), payload: payload))
@@ -195,8 +185,8 @@ service ProjectStation
 	end 'stop'
 
 	// taskEnded keeps what became of task, which a module's service ran.
-	export function taskEnded(mutates self, task Count, state TaskState, consumes found diag.ErrorList, stage Stage, module Count, started Count, nanos Count, consumes timing TaskTiming)
-		record(task, state: state, found: found, stage: stage, module: module, started: started, nanos: nanos, timing: timing)
+	export function taskEnded(mutates self, task Count, state TaskState, consumes found diag.ErrorList, stage Stage, module Count, consumes timing TaskTiming)
+		record(task, state: state, found: found, stage: stage, module: module, timing: timing)
 	end 'taskEnded'
 
 	// result is what the compile's last task gave, once the compile's signal has ended (answer).
@@ -244,9 +234,9 @@ service ProjectStation
 		return ast.takeHome(p, module: module)
 	end 'giveOut'
 
-	// record keeps what became of task, of stage of module, and the errors it found, and charges its time, nanos from started,
-	// to the timings and the trace.
-	function record(mutates self, task Count, state TaskState, consumes found diag.ErrorList, stage Stage, module Count, started Count, nanos Count, timing TaskTiming)
+	// record keeps what became of task, of stage of module, and the errors it found, and charges its time to the timings and the
+	// trace.
+	function record(mutates self, task Count, state TaskState, consumes found diag.ErrorList, stage Stage, module Count, timing TaskTiming)
 		while states.count() <= task 'room'
 			states.push(TaskState.waiting)
 			errors.push(diag.ErrorList.create(0))
@@ -254,30 +244,26 @@ service ProjectStation
 		states.set(task, value: state)
 		try errors.set(task, value: found) otherwise panic("errors: index out of range")
 		if timings.enabled and state != TaskState.skipped 'timed'
-			chargeTask(timings, stage: stage, module: module, nanos: nanos, timing: timing)
+			chargeTask(timings, stage: stage, module: module, timing: timing)
 		end 'timed'
 		if trace.enabled() and state != TaskState.skipped 'traced'
-			trace.add(task, stage: stage, module: module, start: started, nanos: nanos)
+			trace.add(task, stage: stage, module: module, start: timing.started, nanos: timing.nanos)
 		end 'traced'
 	end 'record'
 
 	// runProject runs task, of a stage of the project, whose inputs all arrived, or skips it, and sends what it gave to the tasks
 	// that wait on it; the last task of the graph ends the compile instead.
 	function runProject(mutates self, ctx frozen with Context, task Count)
-		var outcome = opened(gates, task: task)
-		let stage = ctx.graph.taskAt(task).stage
-		var found = diag.ErrorList.create(0)
-		var timing = TaskTiming.of(ctx.compile.options.timings)
-		var nanos = 0 as Count
-		var state = TaskState.skipped
 		var next = share(ctx)
 		var starts as Array with CheckStart
 		starts = Array.create(0)
-		var started = 0 as Count
-		if skips(outcome, stage: stage, stopped: stopped) 'skip'
-			outcome.skipped = true
-		end 'skip' else 'run'
-			started = clockIf(ctx.compile.options.timesTasks())
+		var outcome = opened(gates, task: task)
+		let stage = ctx.graph.taskAt(task).stage
+		var found = diag.ErrorList.create(0)
+		var timing = TaskTiming.of(ctx.compile.options)
+		var state = TaskState.skipped
+		if outcome.opens(stage, stopped: stopped) 'run'
+			timing.startClock()
 			if isModuleStage(stage) 'kept'
 				appendErrors(found, found: ctx.compile.keptErrors(ctx.graph.taskAt(task).module, stage: stage))
 			end 'kept' else if stage == Stage.order 'order'
@@ -285,10 +271,10 @@ service ProjectStation
 			end 'order' else 'other'
 				projectTask(ctx, stage: stage, known: outcome.known, found: found)
 			end 'other'
-			nanos = elapsedIf(ctx.compile.options.timesTasks(), started: started)
+			timing.stopClock()
 			state = outcome.ended(found, stage: stage)
 		end 'run'
-		record(task, state: state, found: found, stage: stage, module: ctx.graph.taskAt(task).module, started: started, nanos: nanos, timing: timing)
+		record(task, state: state, found: found, stage: stage, module: ctx.graph.taskAt(task).module, timing: timing)
 		if (try next.dependents.get(task) otherwise panic("dependents: index out of range")).count() == 0 'last'
 			finishCompile(next, known: outcome.known)
 			return
@@ -621,18 +607,6 @@ function sendArrival(ctx frozen with Context, task Count, consumes arrival Arriv
 	end 'ofProject'
 end 'sendArrival'
 
-// clockIf is the clock's time where timed says the tasks are timed, which only then read it.
-function clockIf(timed bool) returns Count
-	if timed then return Clock.nowNanos()
-	return 0
-end 'clockIf'
-
-// elapsedIf is the time since started, which clockIf gave, where timed says the tasks are timed.
-function elapsedIf(timed bool, started Count) returns Count
-	if timed then return try (Clock.nowNanos() as Count) - started otherwise panic("driver: the clock went backwards")
-	return 0
-end 'elapsedIf'
-
 // moduleGives is what a task of the module whose work is work gives the task dependent besides its outcome: its home to the
 // program, its home and its unit to the link, which read the project whole.
 function moduleGives(ctx frozen with Context, mutates work ModuleWork, dependent Count) returns Payload
@@ -661,10 +635,10 @@ end 'moduleGives'
 
 // reportTask sends the record of what became of task to the project, before the tasks that wait on it are sent anything, so
 // that every task has reported when the last ends.
-function reportTask(ctx frozen with Context, task Count, state TaskState, consumes found diag.ErrorList, started Count, nanos Count, consumes timing TaskTiming)
+function reportTask(ctx frozen with Context, task Count, state TaskState, consumes found diag.ErrorList, consumes timing TaskTiming)
 	let stage = ctx.graph.taskAt(task).stage
 	let module = ctx.graph.taskAt(task).module
-	try ctx.project.taskEnded(task, state: state, found: found, stage: stage, module: module, started: started, nanos: nanos, timing: timing) otherwise panic("driver: the project's service ended before the compile")
+	try ctx.project.taskEnded(task, state: state, found: found, stage: stage, module: module, timing: timing) otherwise panic("driver: the project's service ended before the compile")
 end 'reportTask'
 
 // mispredicted is whether a module whose summary the compile took from before its lower made another, so that the units the

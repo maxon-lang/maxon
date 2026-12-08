@@ -1525,7 +1525,7 @@ runs the stages that can report an error.
 
 **Errors.** Each task's errors are kept with its stage, and the compile reports those of the earliest stage that has any, from
 every module; a task one of whose inputs failed in an earlier stage, directly or through the tasks it waited on, or was
-skipped, is not started (`Outcome.mustSkip`), since its errors would not be reported. The one exception is the check: a
+skipped, is not started (`Outcome.opens`), since its errors would not be reported. The one exception is the check: a
 stage of the check (aliases to verify) runs past a failure of an earlier stage of the check, of its own module or of a module
 it names, and its errors are reported beside the earliest. The verify's passes that follow values, the range analysis and the
 ownership pass, run on every function of a module with no error, and on a module with one (in an earlier stage, of its own or

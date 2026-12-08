@@ -389,15 +389,18 @@ type Outcome
 		failed = true
 	end 'noteFailure'
 
-	// mustSkip is whether a task of stage that its inputs gave this does not run: one of them was skipped, or failed, directly
-	// or through the tasks it waited on, in an earlier phase than stage's, so that no task runs whose errors would not be
-	// reported. A stage of the check runs past a failure of the check, of its module or of one it names (checksPastFailure), in a
-	// compile for the fixes (Options.reportsAll) too, which so reaches what the verify's passes that follow values find in sound
-	// bodies beside the earliest error, as the compile reports it. A syntax error the parse recovered from stops what follows the
-	// check.
-	function mustSkip(stage Stage) returns bool
-		return skipped or (recovered and stage.ordinal >= Stage.endCheck.ordinal) or (failedEarlier(stage) and not checksPastFailure(stage, failedPhase: failedPhase))
-	end 'mustSkip'
+	// opens is whether a task of stage that its inputs gave this runs, and notes a skip where it does not. It is skipped where
+	// the compile was asked to stop (stopped), which every service reads at the task boundary, or where one of its inputs was
+	// skipped, or failed, directly or through the tasks it waited on, in an earlier phase than stage's, so that no task runs
+	// whose errors would not be reported. A stage of the check runs past a failure of the check, of its module or of one it
+	// names (checksPastFailure), in a compile for the fixes (Options.reportsAll) too, which so reaches what the verify's passes
+	// that follow values find in sound bodies beside the earliest error, as the compile reports it. A syntax error the parse
+	// recovered from stops what follows the check.
+	function opens(mutates self, stage Stage, stopped bool) returns bool
+		let skips = stopped or skipped or (recovered and stage.ordinal >= Stage.endCheck.ordinal) or (failedEarlier(stage) and not checksPastFailure(stage, failedPhase: failedPhase))
+		if skips then skipped = true
+		return not skips
+	end 'opens'
 
 	// failedEarlier is whether a task of stage follows a failure in an earlier phase than stage's. A failure of the same stage
 	// of a module it waited on refused nothing that stage reads: counting it would hold back the passes that follow values
@@ -418,20 +421,35 @@ type Outcome
 	end 'knownAt'
 end 'Outcome'
 
-// TaskTiming is what a task times besides its wall time, which --timings reports: the phases of a lower and of an emit,
-// the calls an inline replaced, and the range analysis of a verify.
+// TaskTiming is what a task times: its wall time, where the compile reads the clock around each task (walled), when it started
+// and how long it ran, and what --timings reports besides: the phases of a lower and of an emit, the calls an inline replaced,
+// and the range analysis of a verify.
 type TaskTiming
+	var walled as bool
+	var started as Count
+	var nanos as Count
 	var lower as table.PhaseClock
 	var emit as backend.EmitClock
 	var inlined as Count
 	var ranges as table.PhaseClock
 
-	static function of(timed bool) returns TaskTiming
-		if timed 'on'
-			return TaskTiming{lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlined: 0, ranges: table.PhaseClock.start(check.rangesPhases)}
+	static function of(options Options) returns TaskTiming
+		let walled = options.timesTasks()
+		if options.timings 'on'
+			return TaskTiming{walled: walled, started: 0, nanos: 0, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlined: 0, ranges: table.PhaseClock.start(check.rangesPhases)}
 		end 'on'
-		return TaskTiming{lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlined: 0, ranges: table.PhaseClock.off()}
+		return TaskTiming{walled: walled, started: 0, nanos: 0, lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlined: 0, ranges: table.PhaseClock.off()}
 	end 'of'
+
+	// startClock reads the clock as the task starts, where its wall time is timed.
+	function startClock(mutates self)
+		if walled then started = Clock.nowNanos() as Count
+	end 'startClock'
+
+	// stopClock reads the clock as the task ends, where its wall time is timed.
+	function stopClock(mutates self)
+		if walled then nanos = try (Clock.nowNanos() as Count) - started otherwise panic("driver: the clock went backwards")
+	end 'stopClock'
 end 'TaskTiming'
 
 // startedKnown is what each module of works holds when the compile begins, which a task that waits on nothing knows.

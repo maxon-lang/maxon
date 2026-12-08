@@ -109,26 +109,35 @@ type TaskGraph
 	// addProjectTask adds a stage of the project that waits for every task of the stage added before it, and for the tasks
 	// also.
 	function addProjectTask(mutates self, stage Stage, also TaskIDs)
-		let id = tasks.count()
-		let firstInput = inputs.count()
-		inputs.append(group.clone())
-		inputs.append(also.clone())
-		tasks.push(Task.make(stage, module: 0, firstInput: firstInput, inputCount: inputs.count() - firstInput))
-		group = TaskIDs.create(0)
-		group.push(id)
+		group = singleTask(addSideTask(stage, also: also))
 		groupOfModules = false
 	end 'addProjectTask'
 
 	// addSideTask adds a stage of the project that waits for every task of the stage added before it, and for the tasks also,
 	// as addProjectTask does, but that no later stage of modules waits for, and gives the task.
 	function addSideTask(mutates self, stage Stage, also TaskIDs) returns Count
+		return pushTask(stage, module: 0, before: group.clone(), also: also)
+	end 'addSideTask'
+
+	// pushTask adds the task of stage of module, which waits for the tasks before and also, and gives it; a task of a module is
+	// the module's latest (moduleTask).
+	function pushTask(mutates self, stage Stage, module Count, consumes before TaskIDs, also TaskIDs) returns Count
 		let id = tasks.count()
 		let firstInput = inputs.count()
-		inputs.append(group.clone())
+		inputs.append(before)
 		inputs.append(also.clone())
-		tasks.push(Task.make(stage, module: 0, firstInput: firstInput, inputCount: inputs.count() - firstInput))
+		tasks.push(Task.make(stage, module: module, firstInput: firstInput, inputCount: inputs.count() - firstInput))
+		if isModuleStage(stage) then try moduleTask.set(module, value: id) otherwise panic("moduleTask: index out of range")
 		return id
-	end 'addSideTask'
+	end 'pushTask'
+
+	// addStageTasks adds to added the task of stage of each module of order, in that order, each waiting for the tasks before
+	// and also.
+	function addStageTasks(mutates self, stage Stage, order check.ModuleOrder, before TaskIDs, also TaskIDs, mutates added TaskIDs)
+		for i in 0 upto order.count() 'modules'
+			added.push(pushTask(stage, module: ast.modIndex(order.get(i)), before: before.clone(), also: also))
+		end 'modules'
+	end 'addStageTasks'
 
 	// addModuleTasks adds a stage of each module of order, in that order: each waits for its module's task of the stage added
 	// before, or for the task of the project that stage is, and, where the stage reads what the modules it names (deps) made
@@ -165,57 +174,37 @@ type TaskGraph
 	// words reach it (reachedByProgram). The core is reached whatever the program writes, so its parse waits for its own scan
 	// only, and runs beside the program's.
 	function addParseTasks(mutates self, program check.ModuleOrder, library check.ModuleOrder, core Option with Count)
-		let before = group.clone()
 		var scans = TaskIDs.create(0)
-		for i in 0 upto library.count() 'scans'
-			scans.push(addTaskAfter(Stage.scan, module: ast.modIndex(library.get(i)), before: before, also: TaskIDs.create(0)))
-		end 'scans'
-		var added = TaskIDs.create(0)
-		for i in 0 upto program.count() 'program'
-			added.push(addTaskAfter(Stage.parse, module: ast.modIndex(program.get(i)), before: before, also: scans))
-		end 'program'
-		var waited = added.clone()
-		waited.append(scans.clone())
-		var place = 0 as Count
-		for i in 0 upto library.count() 'library'
-			var also = waited.clone()
-			if core.isSome() and ast.modIndex(library.get(i)) == core.clone().unwrap() 'core'
-				also = singleTask(try scans.get(place) otherwise panic("driver: a library module without its scan"))
-			end 'core'
-			added.push(addTaskAfter(Stage.parse, module: ast.modIndex(library.get(i)), before: before, also: also))
-			place = place + 1
-		end 'library'
-		group = added
-		groupOfModules = true
+		addStageTasks(Stage.scan, order: library, before: group.clone(), also: TaskIDs.create(0), added: scans)
+		var coreScan = TaskIDs.create(0)
+		if core.isSome() 'core'
+			for i in 0 upto library.count() 'library'
+				if ast.modIndex(library.get(i)) == core.clone().unwrap() then coreScan = singleTask(try scans.get(i) otherwise panic("driver: a library module without its scan"))
+			end 'library'
+		end 'core'
+		addTieredTasks(Stage.parse, program: program, library: library, programAlso: scans, core: core, coreAlso: coreScan)
 	end 'addParseTasks'
 
-	// addResolveTasks adds the resolve of each module of program and then of library, each waiting for the task of the project
-	// added before it (the join of the parses), and each of library for the resolves of program as well: it resolves only for a
-	// program that names the library (resolvesModule).
-	function addResolveTasks(mutates self, program check.ModuleOrder, library check.ModuleOrder)
+	// addTieredTasks adds the task of stage of each module of program and then of library, each waiting for the tasks of the stage
+	// added before, those of program for programAlso as well, and those of library for the tasks of program and programAlso, but
+	// core's for coreAlso alone.
+	function addTieredTasks(mutates self, stage Stage, program check.ModuleOrder, library check.ModuleOrder, programAlso TaskIDs, core Option with Count, coreAlso TaskIDs)
 		let before = group.clone()
 		var added = TaskIDs.create(0)
-		for i in 0 upto program.count() 'program'
-			added.push(addTaskAfter(Stage.resolve, module: ast.modIndex(program.get(i)), before: before, also: TaskIDs.create(0)))
-		end 'program'
-		let programTasks = added.clone()
+		addStageTasks(stage, order: program, before: before, also: programAlso, added: added)
+		var waited = added.clone()
+		waited.append(programAlso.clone())
 		for i in 0 upto library.count() 'library'
-			added.push(addTaskAfter(Stage.resolve, module: ast.modIndex(library.get(i)), before: before, also: programTasks))
+			let m = ast.modIndex(library.get(i))
+			if core.isSome() and m == core.clone().unwrap() 'core'
+				added.push(pushTask(stage, module: m, before: before.clone(), also: coreAlso))
+			end 'core' else 'other'
+				added.push(pushTask(stage, module: m, before: before.clone(), also: waited))
+			end 'other'
 		end 'library'
 		group = added
 		groupOfModules = true
-	end 'addResolveTasks'
-
-	// addTaskAfter adds the task of stage of module m, which waits for the tasks before and also, and gives it.
-	function addTaskAfter(mutates self, stage Stage, module Count, before TaskIDs, also TaskIDs) returns Count
-		let id = tasks.count()
-		let firstInput = inputs.count()
-		inputs.append(before.clone())
-		inputs.append(also.clone())
-		tasks.push(Task.make(stage, module: module, firstInput: firstInput, inputCount: inputs.count() - firstInput))
-		try moduleTask.set(module, value: id) otherwise panic("moduleTask: index out of range")
-		return id
-	end 'addTaskAfter'
+	end 'addTieredTasks'
 
 	// namedTask is the task of stage of module, which module by names and which order put before it.
 	function namedTask(stage Stage, module Count, by Count) returns Count
@@ -509,7 +498,9 @@ function startGraph(mutates graph TaskGraph, c Compile, from Stage)
 		graph.addParseTasks(modulesMarked(modules, marks: c.libraryLater, marked: false), library: modulesMarked(modules, marks: c.libraryLater, marked: true), core: c.heads.coreModule())
 		graph.addProjectTask(Stage.parsed, also: TaskIDs.create(0))
 	end 'parse'
-	graph.addResolveTasks(modulesMarked(modules, marks: c.libraryLater, marked: false), library: modulesMarked(modules, marks: c.libraryLater, marked: true))
+	// A resolve of the library waits for the resolves of the program too: it resolves only for a program that names the library
+	// (resolvesModule).
+	graph.addTieredTasks(Stage.resolve, program: modulesMarked(modules, marks: c.libraryLater, marked: false), library: modulesMarked(modules, marks: c.libraryLater, marked: true), programAlso: TaskIDs.create(0), core: Option.none, coreAlso: TaskIDs.create(0))
 	graph.addProjectTask(Stage.order, also: TaskIDs.create(0))
 end 'startGraph'
 
@@ -564,18 +555,18 @@ function reportTimings(timings Timings, p ast.Project, goal Goal, compiled ast.C
 	printError(timings.report("compile timings, goal {goal}", names: timingNames(p), compiled: compiled))
 end 'reportTimings'
 
-// chargeTask adds what a task of stage of module took, nanos and what it timed besides (timing), to timings.
-function chargeTask(mutates timings Timings, stage Stage, module Count, nanos Count, timing TaskTiming)
+// chargeTask adds what a task of stage of module took (timing) to timings.
+function chargeTask(mutates timings Timings, stage Stage, module Count, timing TaskTiming)
 	if isModuleStage(stage) 'ofModule'
-		timings.addModule(stage.ordinal, module: module, nanos: nanos)
+		timings.addModule(stage.ordinal, module: module, nanos: timing.nanos)
 	end 'ofModule' else 'ofProject'
-		timings.addProject(stage.ordinal, nanos: nanos)
+		timings.addProject(stage.ordinal, nanos: timing.nanos)
 	end 'ofProject'
 	timings.addTask(timing.lower, emitted: timing.emit, inlined: timing.inlined, ranged: timing.ranges)
 end 'chargeTask'
 
 // execute runs the tasks in order, the ones that a task adds as well, each when every task it waits on has run: a task is
-// skipped when its inputs say it must be (Outcome.mustSkip).
+// skipped when its inputs say it must be (Outcome.opens).
 function execute(mutates run Run, mutates p ast.Project, memory project.SourceFiles, ready frozen with backend.UnitList, mutates errs diag.ErrorList)
 	var t = 0 as Count
 	while t < run.graph.tasks.count() 'tasks'
@@ -583,15 +574,12 @@ function execute(mutates run Run, mutates p ast.Project, memory project.SourceFi
 		let stage = run.graph.tasks.get(t).stage
 		var taskErrors = diag.ErrorList.create(0)
 		var state = TaskState.skipped
-		if outcome.mustSkip(stage) 'skip'
-			outcome.skipped = true
-		end 'skip' else 'run'
-			var timing = TaskTiming.of(run.timings.enabled)
-			let started = clockIf(run.timings.enabled)
+		if outcome.opens(stage, stopped: false) 'run'
+			var timing = TaskTiming.of(run.compile.options)
+			timing.startClock()
 			runTask(run, p: p, task: t, outcome: outcome, memory: memory, timing: timing, ready: ready, errs: taskErrors)
-			if run.timings.enabled 'timed'
-				chargeTask(run.timings, stage: stage, module: run.graph.taskAt(t).module, nanos: elapsedIf(true, started: started), timing: timing)
-			end 'timed'
+			timing.stopClock()
+			if run.timings.enabled then chargeTask(run.timings, stage: stage, module: run.graph.taskAt(t).module, timing: timing)
 			state = outcome.ended(taskErrors, stage: stage)
 		end 'run'
 		run.states.push(state)

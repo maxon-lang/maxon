@@ -93,7 +93,10 @@ reports into the ring; the processes that program starts report none.
 Each drain reads the committed prefix of the ring, stops at the first uncommitted entry, copies it out in at
 most two pieces across the wrap, and publishes the read cursor. An uncommitted entry left by a producer that
 exited is stepped over and counted as abandoned. The summary reports events, drops, abandoned entries and
-peak ring use.
+peak ring use. A ring the wire format does not allow — an entry shorter than its header or reaching past the
+write cursor, a write cursor behind the read cursor, a log entry shorter than its fields, a negative count or a
+peak past the ring — is refused like another schema: the monitor stops draining, names what it found on
+standard error once the program has ended, and exits with 2 (`TraceFault`, `maxon-bin/driver/monitor.maxon`).
 
 The interactive debugger ([Debugger](debugger.md)) has one link to this ring: the write cursor's offset,
 which it reads out of the stopped program at every stop so `maxon debug --trace` can show the events
