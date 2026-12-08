@@ -120,7 +120,8 @@ makes depends on when it runs. `--verify-reads` (development only) names the tas
 function entry its view of the project does not hold (each task of a module always runs in a view that holds only the
 products of the stages it waited on, as the executor of services gives it); the output must be the same as without it
 (`tools/gate.ps1 check` checks `maxon-bin` with it). `--update-positions` makes `test` rewrite the `at L:C` of an
-`expect-error` whose code was reported at another place, and count the test as passed.
+`expect-error` whose code was reported at another place, and count the test as passed: each such directive takes the next error
+of its code that no other directive has taken.
 
 
 ### The language server

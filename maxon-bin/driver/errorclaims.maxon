@@ -1,0 +1,102 @@
+// ErrorDirective is one expect-error directive, written as text: the code it names, and the position `L:C` it pins when it gives
+// one.
+type ErrorDirective
+	var text as String
+	var code as String
+	var position as String
+	var pinsPosition as bool
+
+	static function parse(expected String) returns ErrorDirective
+		let split = findText(expected, needle: errorLocationSplit)
+		if not split.isSome() then return ErrorDirective{text: expected.clone(), code: expected.clone(), position: "", pinsPosition: false}
+		let found = split.unwrap()
+		let atStart = try found + errorLocationSplit.byteLength() otherwise panic("test: {expected} is too long")
+		return ErrorDirective{text: expected.clone(), code: expected.sliceBytes(0, endPos: found).clone(), position: expected.sliceBytes(atStart, endPos: expected.byteLength()).clone(), pinsPosition: true}
+	end 'parse'
+
+	function claims(e diag.CompileError) returns bool
+		return e.code == code and (not pinsPosition or position == positionText(e))
+	end 'claims'
+
+	function anywhere() returns ErrorDirective
+		return ErrorDirective{text: text.clone(), code: code.clone(), position: "", pinsPosition: false}
+	end 'anywhere'
+end 'ErrorDirective'
+
+typealias ErrorDirectives = Array with ErrorDirective
+
+// Marks, one for each error or each directive of a program: whether a directive has claimed the error, or an error the directive.
+typealias Claimed = Array with bool
+
+// claimError is the first error of errs that directive claims and taken does not hold, which taken then holds, or none: an error
+// satisfies one directive.
+function claimError(directive ErrorDirective, errs diag.ErrorList, mutates taken Claimed) returns Option with Count
+	for i in 0 upto errs.count() 'each'
+		let held = try taken.get(i) otherwise panic("test: an error with no mark")
+		if not held and directive.claims(errs.get(i)) 'claimed'
+			try taken.set(i, value: true) otherwise panic("test: an error with no mark")
+			return Option.some(i)
+		end 'claimed'
+	end 'each'
+	return Option.none
+end 'claimError'
+
+// claimDirectives lets each directive that pins a position (or, when pinning is false, does not) and has no error yet claim one,
+// in the order of the directives. The directives that pin one claim first, so that one that names a code alone cannot take the
+// error that one with a position needs.
+function claimDirectives(directives ErrorDirectives, errs diag.ErrorList, mutates taken Claimed, mutates satisfied Claimed, pinning bool)
+	for i in 0 upto directives.count() 'directives'
+		let done = try satisfied.get(i) otherwise panic("test: a directive with no mark")
+		if done or directives.get(i).pinsPosition != pinning then continue 'directives'
+		if claimError(directives.get(i), errs: errs, taken: taken).isSome() 'claimed'
+			try satisfied.set(i, value: true) otherwise panic("test: a directive with no mark")
+		end 'claimed'
+	end 'directives'
+end 'claimDirectives'
+
+// movePositions is --update-positions: each directive that pins a position and has no error takes the next error of its code that
+// no directive holds, and its text in file is rewritten to that error's position.
+function movePositions(directives ErrorDirectives, file String, errs diag.ErrorList, mutates taken Claimed, mutates satisfied Claimed)
+	for i in 0 upto directives.count() 'directives'
+		let done = try satisfied.get(i) otherwise panic("test: a directive with no mark")
+		if done or not directives.get(i).pinsPosition then continue 'directives'
+		let claimed = claimError(directives.get(i).anywhere(), errs: errs, taken: taken)
+		if not claimed.isSome() then continue 'directives'
+		let moved = try errs.get(claimed.unwrap()) otherwise panic("test: a claimed error that is not one")
+		moveExpectedError(file, old: directives.get(i).text, replacement: "{directives.get(i).code}{errorLocationSplit}{positionText(moved)}")
+		try satisfied.set(i, value: true) otherwise panic("test: a directive with no mark")
+	end 'directives'
+end 'movePositions'
+
+// checkExpectedErrors is whether errs holds an error for every expect-error directive of the program, each directive its own: an
+// error that one directive claims satisfies no other. An error that no directive claims is not held against the program.
+function checkExpectedErrors(expect Expectation, file String, errs diag.ErrorList, updatePositions bool) returns TestResult
+	var directives = ErrorDirectives.create(0)
+	var satisfied = Claimed.create(0)
+	for text in expect.errors 'parse'
+		directives.push(ErrorDirective.parse(text))
+		satisfied.push(false)
+	end 'parse'
+	var taken = Claimed.create(0)
+	for i in 0 upto errs.count() 'errors'
+		taken.push(false)
+	end 'errors'
+	claimDirectives(directives, errs: errs, taken: taken, satisfied: satisfied, pinning: true)
+	claimDirectives(directives, errs: errs, taken: taken, satisfied: satisfied, pinning: false)
+	if updatePositions then movePositions(directives, file: file, errs: errs, taken: taken, satisfied: satisfied)
+	for i in 0 upto directives.count() 'directives'
+		let done = try satisfied.get(i) otherwise panic("test: a directive with no mark")
+		if not done then return TestResult.failed(unsatisfiedDirective(directives.get(i), errs: errs))
+	end 'directives'
+	return TestResult.of(TestOutcome.testPassed)
+end 'checkExpectedErrors'
+
+// unsatisfiedDirective is what a failure says of a directive that no error was left for: that the program compiled, or the errors
+// it got, and that one of them is another directive's when it is the one this names.
+function unsatisfiedDirective(directive ErrorDirective, errs diag.ErrorList) returns String
+	if errs.count() == 0 then return "expected {directive.text}, but it compiled"
+	for e in errs 'each'
+		if directive.claims(e) then return "expected {directive.text}, but the error that matches it is claimed by another directive, and an error satisfies one directive; got: {joinErrors(errs)}"
+	end 'each'
+	return "expected {directive.text}, got: {joinErrors(errs)}"
+end 'unsatisfiedDirective'

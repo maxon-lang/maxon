@@ -551,8 +551,8 @@ end 'CorpusOptions'
 // testCommand is `corpus [path...]` or `spec-test [dir|file.md]`, with [--verbose] [--update-positions] [--behaviours] [--repeat=N] [--executables=N]
 // [--compile-only] [--manual] [--slowest=N] [--interpret] [--skip-passed] [--require-passed] [--record-passed] [--only=file.md] [--only-scoped-elsewhere] [--no-shared-library] [--only-errors] [--save-results=file] [--replay-results=file]: the corpus is the programs and projects of the given paths, or the spec files at the given path, or
 // else the nearest tests directory from the executable's upward. With --update-positions a test whose expect-error got its
-// code at another place has the directive rewritten to that place, as after a change that only moves code, such as renaming
-// a keyword. --behaviours runs only the programs that schedule behaviours, natively, and --repeat makes N jobs of each program, which
+// code at another place has the directive rewritten to that place (the next error of its code that no directive holds), as after a
+// change that only moves code, such as renaming a keyword. --behaviours runs only the programs that schedule behaviours, natively, and --repeat makes N jobs of each program, which
 // share its one compile and run its executable side by side. --executables lets at most N test executables run at once. The last three flags are for the spec
 // files: one leaves out the tests that the list of the tests that pass has, one fails the run when one of them does not
 // pass, and one writes the list, which `--only-scoped-elsewhere` narrows to a run of the tests of the rows that a scope leaves the run's target out of (a target that the host runs through a runner, `--target=x64-linux` on Windows, then records itself in the scope of each that passes). The last two keep the result of each selected test in a file, and take the tests that passed from such a
@@ -1235,43 +1235,6 @@ function sameLines(actual ast.StringList, expected ast.StringList) returns bool
 	end 'each'
 	return true
 end 'sameLines'
-
-// checkExpectedErrors is whether errs holds the error of every expect-error directive of the program.
-function checkExpectedErrors(expect Expectation, file String, errs diag.ErrorList, updatePositions bool) returns TestResult
-	for i in 0 upto expect.errors.count() 'directives'
-		let result = checkExpectedError(expect.errors.get(i), file: file, errs: errs, updatePositions: updatePositions)
-		if result.outcome != TestOutcome.testPassed then return result
-	end 'directives'
-	return TestResult.of(TestOutcome.testPassed)
-end 'checkExpectedErrors'
-
-// checkExpectedError is whether errs holds the error of one expect-error directive, which says expected: its code, and its
-// position when the directive gives one.
-function checkExpectedError(expected String, file String, errs diag.ErrorList, updatePositions bool) returns TestResult
-	var code = expected.clone()
-	var at = ""
-	let split = findText(expected, needle: errorLocationSplit)
-	let hasAt = split.isSome()
-	if hasAt 'positioned'
-		let found = split.unwrap()
-		code = expected.sliceBytes(0, endPos: found).clone()
-		let atStart = try found + errorLocationSplit.byteLength() otherwise panic("test: {expected} is too long")
-		at = expected.sliceBytes(atStart, endPos: expected.byteLength()).clone()
-	end 'positioned'
-	for i in 0 upto errs.count() 'each'
-		if errs.get(i).code == code and (not hasAt or at == positionText(errs.get(i))) then return TestResult.of(TestOutcome.testPassed)
-	end 'each'
-	if updatePositions and hasAt 'moving'
-		for i in 0 upto errs.count() 'moved'
-			if errs.get(i).code == code 'sameCode'
-				moveExpectedError(file, old: expected, replacement: "{code}{errorLocationSplit}{positionText(errs.get(i))}")
-				return TestResult.of(TestOutcome.testPassed)
-			end 'sameCode'
-		end 'moved'
-	end 'moving'
-	if errs.count() == 0 then return TestResult.failed("expected {expected}, but it compiled")
-	return TestResult.failed("expected {expected}, got: {joinErrors(errs)}")
-end 'checkExpectedError'
 
 // exitCodeText is an exit code as a signed number, as the system reports a crash.
 function exitCodeText(code ExitCode) returns String

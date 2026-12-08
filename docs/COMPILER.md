@@ -687,7 +687,7 @@ Directives in comments say what the program must do:
 | `//> text` | one expected line of stdout, in order (none means stdout must be empty) |
 | `// expect-exit: N` | expected exit code (default 0; a panic exits 1) |
 | `// expect-stderr: text` | the native run's standard error must hold the text (a part of it, as a command case's); the interpreter's run is not held to it |
-| `// expect-error: E3102` | compiling must fail with this code; `E3102 at 7:5` also pins the line and column. A program may have several, and each must be reported |
+| `// expect-error: E3102` | compiling must fail with this code; `E3102 at 7:5` also pins the line and column. A program may have several, and each is satisfied by an error of its own: an error satisfies one directive, so two directives need two errors. A directive with a position takes an error of its code there, and one without takes any error of its code that no directive has taken, the positioned ones first. An error that no directive names does not fail the program |
 | `// expect-free: label` | the interpreter must free the program's values in the order of these lines, one value each, as `maxon interp --frees` prints them (`string "a1"`, `array`, `record`, `slot map`) |
 | `// memory-limit: N` | the native run may use at most N megabytes; the runner does not enforce it yet |
 | `// deadline-ms: N` | the native run may last N milliseconds before the runner ends its process tree and fails the test, naming it with the deadline, the machine's processors and the worker count it hung under (default 10000, `testRunDeadlineMs`, the deadline every runner of programs gives: the corpus, its behaviours, the spec tests and a command case); for a test of that deadline, whose program never ends |
@@ -4474,8 +4474,10 @@ differs from Maxon" in the same change. A change to the syntax touches many prog
   first, is listed for a hand edit; a program that does not parse has no tree to list, so `rename` leaves it alone and says
   nothing of it.
 - **`maxon corpus --update-positions`** moves each `expect-error` whose code is now reported at another line or column,
-  as after a rename that changes a line's length. It never changes the code a test expects, so a test that now fails
-  with another error still fails.
+  as after a rename that changes a line's length: of the directives of one code that no error is at, in the order of
+  the file, each takes the next error of that code that no directive has taken. It never changes the code a test
+  expects, so a test that now fails with another error still fails, and one that expects more errors of a code than the
+  program reports still fails.
 - **The compiler's own source.** `maxon rewrite` over `maxon-bin` and `runtime` renames keywords in the compiler, its
   tests and its runtime. The program generator spells each keyword it writes through one constant
   (`maxon-bin/fuzz/keywords.maxon`), so a rename edits that; the only other keyword spellings are in the generators' tests

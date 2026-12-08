@@ -1,0 +1,81 @@
+// expectingErrors is the expectation of a program whose directives say texts.
+function expectingErrors(texts ast.StringList) returns Expectation
+	var expect = Expectation.new()
+	for text in texts 'each'
+		expect.errors.push(text.clone())
+	end 'each'
+	return expect
+end 'expectingErrors'
+
+// reportedErrors are the errors of the code that a program is refused with, at the lines and columns, which are paired.
+function reportedErrors(code String, lines project.CountList, cols project.CountList) returns diag.ErrorList
+	var errs = diag.ErrorList.create(0)
+	for i in 0 upto lines.count() 'each'
+		let line = lines.get(i)
+		let col = try cols.get(i) otherwise panic("test: a line with no column")
+		errs.push(diag.CompileError.at(code.clone(), message: "reported", file: "program.maxon", line: line, col: col))
+	end 'each'
+	return errs
+end 'reportedErrors'
+
+// requireVerdict fails with what unless the program whose directives say texts, and that errs are the errors of, is given outcome.
+function requireVerdict(texts ast.StringList, errs diag.ErrorList, outcome TestOutcome, what String)
+	let result = checkExpectedErrors(expectingErrors(texts), file: "", errs: errs, updatePositions: false)
+	if result.outcome != outcome then panic("{what}: {result.detail}")
+end 'requireVerdict'
+
+// requireUpdated fails unless update-positions, over a program that is text whose directives say texts and whose errors are errs,
+// gives outcome and leaves the program as want.
+function requireUpdated(name String, text String, texts ast.StringList, errs diag.ErrorList, outcome TestOutcome, want String)
+	let root = emptyTemporaryDirectory("error-claims", of: name)
+	let path = try FilePath.from(project.joinPath(root.toString(), name: "program.maxon")) otherwise panic("{name} is not a path")
+	try File.writeText(path, content: text) otherwise panic("{path.toString()} cannot be written")
+	let result = checkExpectedErrors(expectingErrors(texts), file: path.toString(), errs: errs, updatePositions: true)
+	if result.outcome != outcome then panic("{name}: {result.detail}")
+	let moved = try File.readText(path) otherwise panic("{path.toString()} cannot be read")
+	if moved != want then panic("{name}: update-positions wrote {moved}")
+	removeTree(root.toString())
+end 'requireUpdated'
+
+test 'two directives that name one error fail, however they name it'
+	let errs = reportedErrors("E3001", lines: [3], cols: [5])
+	requireVerdict(["E3001 at 3:5", "E3001 at 3:5"], errs: errs, outcome: TestOutcome.testFailed, what: "two directives of one code and position were both satisfied by one error")
+	requireVerdict(["E3001", "E3001"], errs: errs, outcome: TestOutcome.testFailed, what: "two directives of one code alone were both satisfied by one error")
+	requireVerdict(["E3001", "E3001 at 3:5"], errs: errs, outcome: TestOutcome.testFailed, what: "a directive of a code alone and one of its position were both satisfied by one error")
+end 'two directives that name one error fail, however they name it'
+
+test 'each of two errors at one place satisfies its own directive'
+	let errs = reportedErrors("E3001", lines: [3, 3], cols: [5, 5])
+	requireVerdict(["E3001 at 3:5", "E3001 at 3:5"], errs: errs, outcome: TestOutcome.testPassed, what: "two errors at one place did not satisfy two directives that name it")
+	requireVerdict(["E3001", "E3001 at 3:5"], errs: errs, outcome: TestOutcome.testPassed, what: "two errors of one code did not satisfy a directive of the code alone and a positioned one")
+end 'each of two errors at one place satisfies its own directive'
+
+test 'a directive of a code alone does not take the error that a positioned one needs'
+	let errs = reportedErrors("E3001", lines: [3, 9], cols: [5, 1])
+	requireVerdict(["E3001", "E3001 at 3:5"], errs: errs, outcome: TestOutcome.testPassed, what: "a directive of a code alone, written first, took the error of the positioned one")
+	requireVerdict(["E3001 at 9:1", "E3001", "E3001 at 3:5"], errs: errs, outcome: TestOutcome.testFailed, what: "three directives were satisfied by two errors")
+end 'a directive of a code alone does not take the error that a positioned one needs'
+
+test 'an error that no directive names does not fail the program'
+	var errs = reportedErrors("E3001", lines: [3], cols: [5])
+	errs.append(reportedErrors("E3002", lines: [4], cols: [1]))
+	requireVerdict(["E3001 at 3:5"], errs: errs, outcome: TestOutcome.testPassed, what: "an error that no directive names failed the program")
+end 'an error that no directive names does not fail the program'
+
+test 'a directive whose error another directive holds says so'
+	let errs = reportedErrors("E3001", lines: [3], cols: [5])
+	let result = checkExpectedErrors(expectingErrors(["E3001", "E3001"]), file: "", errs: errs, updatePositions: false)
+	if not findText(result.detail, needle: "claimed by another directive").isSome() 'says'
+		panic("the failure does not say that the error is another directive's: {result.detail}")
+	end 'says'
+end 'a directive whose error another directive holds says so'
+
+test 'update-positions gives each directive of a code the next error of that code, and rewrites the line it names whole'
+	let errs = reportedErrors("E3001", lines: [1, 7, 8, 2], cols: [10, 3, 4, 2])
+	requireUpdated("update", text: "// expect-error: E3001 at 1:10\n// expect-error: E3001 at 1:1\n// expect-error: E3001 at 1:1\n// expect-error: E3001 at 2:2\nfunction f()\nend 'f'\n", texts: ["E3001 at 1:10", "E3001 at 1:1", "E3001 at 1:1", "E3001 at 2:2"], errs: errs, outcome: TestOutcome.testPassed, want: "// expect-error: E3001 at 1:10\n// expect-error: E3001 at 7:3\n// expect-error: E3001 at 8:4\n// expect-error: E3001 at 2:2\nfunction f()\nend 'f'\n")
+end 'update-positions gives each directive of a code the next error of that code, and rewrites the line it names whole'
+
+test 'update-positions does not count a directive that no error is left for'
+	let errs = reportedErrors("E3001", lines: [4], cols: [4])
+	requireUpdated("short", text: "// expect-error: E3001 at 1:1\n// expect-error: E3001 at 2:2\n", texts: ["E3001 at 1:1", "E3001 at 2:2"], errs: errs, outcome: TestOutcome.testFailed, want: "// expect-error: E3001 at 4:4\n// expect-error: E3001 at 2:2\n")
+end 'update-positions does not count a directive that no error is left for'
