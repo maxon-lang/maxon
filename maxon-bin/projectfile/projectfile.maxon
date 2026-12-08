@@ -994,11 +994,19 @@ type Description
 		return Description{doc: doc, node: node, manifest: manifest, base: base}
 	end 'make'
 
+	// child is the node a key holds, none where the description does not have the key, and refused where the node is not of
+	// kind.
+	function child(key String, kind JsonKind, consumes wrong FieldError) returns Option with JsonNodeId throws FieldFault
+		let valueId = try doc.getChild(node, key: key) otherwise return Option.none
+		if doc.get(valueId).kind != kind then throw FieldFault.malformed(key.clone(), error: wrong)
+		return Option.some(valueId)
+	end 'child'
+
 	// text is a string field, empty where it is absent, and refused where it is stated empty but not allowsEmpty.
 	function text(key String, allowsEmpty bool) returns String throws FieldFault
-		let valueId = try doc.getChild(node, key: key) otherwise return ""
-		let value = doc.get(valueId)
-		if value.kind != JsonKind.jsonString then throw FieldFault.malformed(key.clone(), error: FieldError.notAString)
+		let found = try child(key, kind: JsonKind.jsonString, wrong: FieldError.notAString)
+		if not found.isSome() then return ""
+		let value = doc.get(found.unwrap())
 		if value.stringValue.isEmpty() and not allowsEmpty then throw FieldFault.malformed(key.clone(), error: FieldError.empty)
 		return value.stringValue.clone()
 	end 'text'
@@ -1010,21 +1018,19 @@ type Description
 	end 'output'
 
 	function flag(key String, unstated bool) returns bool throws FieldFault
-		let valueId = try doc.getChild(node, key: key) otherwise return unstated
-		let value = doc.get(valueId)
-		if value.kind != JsonKind.jsonBool then throw FieldFault.malformed(key.clone(), error: FieldError.notABool)
-		return value.boolValue
+		let found = try child(key, kind: JsonKind.jsonBool, wrong: FieldError.notABool)
+		if not found.isSome() then return unstated
+		return doc.get(found.unwrap()).boolValue
 	end 'flag'
 
 	// strings is a field that lists strings, absent where required is false.
 	function strings(key String, required bool) returns ast.StringList throws FieldFault
-		if not doc.hasChild(node, key: key) 'absent'
+		let found = try child(key, kind: JsonKind.jsonArray, wrong: FieldError.notAListOfStrings)
+		if not found.isSome() 'absent'
 			if required then throw FieldFault.malformed(key.clone(), error: FieldError.missing)
 			return ast.StringList.create(0)
 		end 'absent'
-		let listId = try doc.getChild(node, key: key) otherwise panic("manifest: a key the description holds cannot be read")
-		let list = doc.get(listId)
-		if list.kind != JsonKind.jsonArray then throw FieldFault.malformed(key.clone(), error: FieldError.notAListOfStrings)
+		let list = doc.get(found.unwrap())
 		var items = ast.StringList.create(0)
 		for entryId in list.children 'entries'
 			let entry = doc.get(entryId)

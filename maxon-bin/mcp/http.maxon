@@ -108,17 +108,17 @@ function parseMcpOptions(words StringArray) returns McpStart
 			if not parsedPort.isSome() then return McpStart.refused("{word} is invalid: expected a port from {commandline.mcpMinPort} to {commandline.mcpMaxPort} (the HTTP transport is loopback-only on {LoopbackHost})")
 			httpMode = true
 			port = parsedPort.unwrap()
-		end 'httpOpt' else if kind == McpOptionKind.idleTimeout 'idle'
+		end 'httpOpt' else if kind == McpOptionKind.idleTimeout or kind == McpOptionKind.maxSessions 'bounded'
 			noteHttpOnly(firstHttpOnly, word: word)
-			let parsed = boundedFlagValue(word, prefix: commandline.mcpIdleTimeoutFlagPrefix, low: commandline.mcpMinIdleTimeoutSeconds, high: commandline.mcpMaxIdleTimeoutSeconds)
-			if not parsed.isSome() then return McpStart.refused("{word} is invalid: expected a whole number of seconds from {commandline.mcpMinIdleTimeoutSeconds} to {commandline.mcpMaxIdleTimeoutSeconds}")
-			idleTimeoutSeconds = parsed.unwrap()
-		end 'idle' else if kind == McpOptionKind.maxSessions 'sessions'
-			noteHttpOnly(firstHttpOnly, word: word)
-			let parsed = boundedFlagValue(word, prefix: commandline.mcpMaxSessionsFlagPrefix, low: commandline.mcpMinMaxSessions, high: commandline.mcpMaxMaxSessions)
-			if not parsed.isSome() then return McpStart.refused("{word} is invalid: expected a whole number from {commandline.mcpMinMaxSessions} to {commandline.mcpMaxMaxSessions}")
-			maxSessions = parsed.unwrap()
-		end 'sessions' else 'eof'
+			let option = BoundedOption.idleTimeout() if kind == McpOptionKind.idleTimeout else BoundedOption.maxSessions()
+			let parsed = parseBoundedDecimal(sliceAfterPrefix(word, prefix: option.prefix), low: option.low, high: option.high)
+			if not parsed.isSome() then return McpStart.refused("{word} is invalid: expected a whole number{option.unit} from {option.low} to {option.high}")
+			if kind == McpOptionKind.idleTimeout 'idle'
+				idleTimeoutSeconds = parsed.unwrap()
+			end 'idle' else 'sessions'
+				maxSessions = parsed.unwrap()
+			end 'sessions'
+		end 'bounded' else 'eof'
 			noteHttpOnly(firstHttpOnly, word: word)
 			exitOnStdinEof = true
 		end 'eof'
@@ -137,9 +137,21 @@ function noteHttpOnly(mutates first Option with String, word String)
 	if not first.isSome() then first = Option.some(word.clone())
 end 'noteHttpOnly'
 
-function boundedFlagValue(word String, prefix String, low Count, high Count) returns Option with Count
-	return parseBoundedDecimal(sliceAfterPrefix(word, prefix: prefix), low: low, high: high)
-end 'boundedFlagValue'
+// BoundedOption is a flag that states a whole number within bounds; unit is what the refusal says after "a whole number".
+type BoundedOption
+	var prefix as String
+	var low as Count
+	var high as Count
+	var unit as String
+
+	static function idleTimeout() returns BoundedOption
+		return Self{prefix: commandline.mcpIdleTimeoutFlagPrefix.clone(), low: commandline.mcpMinIdleTimeoutSeconds, high: commandline.mcpMaxIdleTimeoutSeconds, unit: " of seconds"}
+	end 'idleTimeout'
+
+	static function maxSessions() returns BoundedOption
+		return Self{prefix: commandline.mcpMaxSessionsFlagPrefix.clone(), low: commandline.mcpMinMaxSessions, high: commandline.mcpMaxMaxSessions, unit: ""}
+	end 'maxSessions'
+end 'BoundedOption'
 
 function sliceAfterPrefix(word String, prefix String) returns String
 	return word.sliceBytes(prefix.byteLength(), endPos: word.byteLength()).clone()

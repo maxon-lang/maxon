@@ -73,24 +73,29 @@ function readCursor(segment SharedSegment) returns SegmentWord
 	return try segment.readWord(traceOffReadCursor) otherwise panic("monitor test: the read cursor past the segment")
 end 'readCursor'
 
+// drained is the drain of the ring, which must give that many lines and abandoned entries and leave the read cursor at cursor.
+function drained(mutates segment SharedSegment, ended bool, lines Count, abandoned Count, cursor SegmentWord) returns TraceDrain
+	let drain = try drainTrace(segment, names: StringArray.create(0), ended: ended) otherwise (e) 'refused'
+		panic("monitor test: the drain is refused with\n{e.text()}")
+	end 'refused'
+	if drain.lines.count() != lines or drain.abandoned != abandoned then panic("monitor test: a ring drains {drain.lines.count()} lines and {drain.abandoned} abandoned, not {lines} and {abandoned}")
+	if readCursor(segment) != cursor then panic("monitor test: the read cursor is {readCursor(segment)} after the drain, not {cursor}")
+	return drain
+end 'drained'
+
 test 'the monitor drains a committed log text and gives the read cursor back'
 	var segment = ring(1)
 	putLogText(segment, length: 3, committed: true)
-	let drain = try drainTrace(segment, names: StringArray.create(0), ended: false) otherwise panic("monitor test: a whole ring is refused")
-	if drain.lines.count() != 1 or drain.abandoned != 0 then panic("monitor test: a ring of one log text drains {drain.lines.count()} lines and {drain.abandoned} abandoned")
+	let drain = drained(segment, ended: false, lines: 1, abandoned: 0, cursor: textEntryBytes as SegmentWord)
 	let want = "[+0000.000] log_text cat=1 lvl=2 gt=0x2a P3 unit=0 hi"
 	if drain.lines.get(0) != want then panic("monitor test: the log text drains as\n{drain.lines.get(0)}\nwhen it should as\n{want}")
-	if readCursor(segment) != textEntryBytes as SegmentWord then panic("monitor test: the read cursor is {readCursor(segment)} after the drain")
 end 'the monitor drains a committed log text and gives the read cursor back'
 
 test 'the monitor waits for an uncommitted entry while the program runs and steps over it once it ended'
 	var segment = ring(2)
 	putLogText(segment, length: 3, committed: false)
-	let running = try drainTrace(segment, names: StringArray.create(0), ended: false) otherwise panic("monitor test: a ring being written is refused")
-	if running.lines.count() != 0 or running.abandoned != 0 or readCursor(segment) != 0 then panic("monitor test: an entry being written is drained")
-	let ended = try drainTrace(segment, names: StringArray.create(0), ended: true) otherwise panic("monitor test: a ring left mid-entry is refused")
-	if ended.lines.count() != 0 or ended.abandoned != 1 then panic("monitor test: an entry left mid-write drains {ended.lines.count()} lines and {ended.abandoned} abandoned")
-	if readCursor(segment) != textEntryBytes as SegmentWord then panic("monitor test: the read cursor is {readCursor(segment)} past an abandoned entry")
+	_ = drained(segment, ended: false, lines: 0, abandoned: 0, cursor: 0)
+	_ = drained(segment, ended: true, lines: 0, abandoned: 1, cursor: textEntryBytes as SegmentWord)
 end 'the monitor waits for an uncommitted entry while the program runs and steps over it once it ended'
 
 test 'the monitor refuses a ring its wire format does not allow'

@@ -216,9 +216,11 @@ function addBlock(tree ast.Tree, toks syntax.Tokens, stmts NodeIDs, mutates into
 end 'addBlock'
 
 // statementLimit is past the newline that ends the statement whose first token is at start: the first at the statement's
-// own depth that no indented block follows.
+// own depth that no indented block follows. The lines of a parallel loop's settings (`@workers n`) are part of the loop's
+// statement, whose own line follows them.
 function statementLimit(toks syntax.Tokens, start Count) returns Count
 	var depth = 0 as Count
+	var settingLine = (try toks.get(start) otherwise panic("dupescan: a statement past its tokens")).kind == syntax.TokenKind.at
 	for t in start upto toks.count() 'tokens'
 		let kind = toks.get(t).kind
 		if kind == syntax.TokenKind.indent 'deeper'
@@ -226,6 +228,10 @@ function statementLimit(toks syntax.Tokens, start Count) returns Count
 		end 'deeper' else if kind == syntax.TokenKind.dedent 'shallower'
 			depth = table.predecessor(depth)
 		end 'shallower' else if kind == syntax.TokenKind.newline and depth == 0 'line'
+			if settingLine 'setting'
+				settingLine = t + 1 < toks.count() and toks.get(t + 1).kind == syntax.TokenKind.at
+				continue 'tokens'
+			end 'setting'
 			if t + 1 >= toks.count() or toks.get(t + 1).kind != syntax.TokenKind.indent then return t + 1
 		end 'line'
 	end 'tokens'
