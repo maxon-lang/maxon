@@ -1,12 +1,12 @@
-// bpRun requires the function to print as want, to keep the verifier's rules, and to return exit both interpreted and
-// compiled.
-function bpRun(label String, mutates p ast.Project, f ir.IrFunction, want ast.StringList, exit ExitCode)
+// expectIrRuns requires the function to print as want, to keep the verifier's rules, and to return exit both interpreted and
+// compiled, with no box left live when count is set. stem names the executable of the compiled run.
+function expectIrRuns(label String, mutates p ast.Project, f ir.IrFunction, want ast.StringList, exit ExitCode, count bool, stem String)
 	ir.expectIr(label, got: ir.irText(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f), want: want)
 	let problems = ir.verifyIr(p, tt: ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f, optimized: false)
 	if problems.count() > 0 then panic("{label}: the verifier refuses it: {problems.get(0)}")
 	expectClean(label, out: runMain(p, main: f), exit: exit as ir.Word)
-	backend.runIr(p, fns: ir.oneFunction(f.clone()), entry: f.decl, count: false, name: "minimaxon_bp_{label}.exe", expectedCode: exit, expectedOutput: "")
-end 'bpRun'
+	backend.runIr(p, fns: ir.oneFunction(f.clone()), entry: f.decl, count: count, name: "minimaxon_{stem}_{label}.exe", expectedCode: exit, expectedOutput: "")
+end 'expectIrRuns'
 
 // A loop whose counter is a parameter of its header, set by the entry and by the back edge.
 test 'a loop carries its counter in a parameter'
@@ -18,15 +18,13 @@ test 'a loop carries its counter in a parameter'
 	let exit = b.block()
 	let zero = b.konst(entry, value: 0)
 	let limit = b.konst(entry, value: 10)
-	let entryTerm = b.b.jumpWith(header, args: ir.regs1(zero))
-	b.b.terminate(entry, t: entryTerm)
+	b.jumpTo(entry, target: header, args: ir.regs1(zero))
 	let i = b.param(header)
 	let more = b.cmp(header, op: ir.CmpOp.cmpLt, left: i, right: limit)
 	b.b.terminate(header, t: ir.newBranch(more, ifTrue: body, ifFalse: exit))
 	let one = b.konst(body, value: 1)
 	let next = b.bin(body, op: ir.BinOp.binAdd, left: i, right: one, fail: ir.noBlock)
-	let bodyTerm = b.b.jumpWith(header, args: ir.regs1(next))
-	b.b.terminate(body, t: bodyTerm)
+	b.jumpTo(body, target: header, args: ir.regs1(next))
 	b.b.terminate(exit, t: ir.newRet(i))
 	var want = ast.StringList.create(0)
 	want.push("function main params 0")
@@ -44,7 +42,7 @@ test 'a loop carries its counter in a parameter'
 	want.push("b3:")
 	want.push("  ret %2")
 	want.push("")
-	bpRun("loop", p: p, f: b.b.finish(), want: want, exit: 10)
+	expectIrRuns("loop", p: p, f: b.b.finish(), want: want, exit: 10, count: false, stem: "bp")
 end 'a loop carries its counter in a parameter'
 
 // A diamond whose arms each pass their value to a parameter of the join.
@@ -58,11 +56,9 @@ test 'a diamond joins its arms in a parameter'
 	let yes = b.konst(entry, value: 1)
 	b.b.terminate(entry, t: ir.newBranch(yes, ifTrue: left, ifFalse: right))
 	let forty = b.konst(left, value: 40)
-	let leftTerm = b.b.jumpWith(join, args: ir.regs1(forty))
-	b.b.terminate(left, t: leftTerm)
+	b.jumpTo(left, target: join, args: ir.regs1(forty))
 	let seven = b.konst(right, value: 7)
-	let rightTerm = b.b.jumpWith(join, args: ir.regs1(seven))
-	b.b.terminate(right, t: rightTerm)
+	b.jumpTo(right, target: join, args: ir.regs1(seven))
 	let joined = b.param(join)
 	let two = b.konst(join, value: 2)
 	let sum = b.bin(join, op: ir.BinOp.binAdd, left: joined, right: two, fail: ir.noBlock)
@@ -83,7 +79,7 @@ test 'a diamond joins its arms in a parameter'
 	want.push("  %5 = add %3, %4")
 	want.push("  ret %5")
 	want.push("")
-	bpRun("diamond", p: p, f: b.b.finish(), want: want, exit: 42)
+	expectIrRuns("diamond", p: p, f: b.b.finish(), want: want, exit: 42, count: false, stem: "bp")
 end 'a diamond joins its arms in a parameter'
 
 // A loop that swaps two parameters on its back edge, a branch's false edge: every argument is read before a parameter is
@@ -102,8 +98,7 @@ test 'an edge sets its parameters all at once'
 	start.push(three)
 	start.push(five)
 	start.push(zero)
-	let entryTerm = b.b.jumpWith(header, args: start)
-	b.b.terminate(entry, t: entryTerm)
+	b.jumpTo(entry, target: header, args: start)
 	let x = b.param(header)
 	let y = b.param(header)
 	let i = b.param(header)
@@ -140,7 +135,7 @@ test 'an edge sets its parameters all at once'
 	want.push("  %12 = add %11, %4")
 	want.push("  ret %12")
 	want.push("")
-	bpRun("swap", p: p, f: b.b.finish(), want: want, exit: 53)
+	expectIrRuns("swap", p: p, f: b.b.finish(), want: want, exit: 53, count: false, stem: "bp")
 end 'an edge sets its parameters all at once'
 
 // A switch whose cases pass different values to one block.
@@ -185,7 +180,7 @@ test 'a switch case passes arguments'
 	want.push("  %4 = const 0")
 	want.push("  ret %4")
 	want.push("")
-	bpRun("switch", p: p, f: b.b.finish(), want: want, exit: 12)
+	expectIrRuns("switch", p: p, f: b.b.finish(), want: want, exit: 12, count: false, stem: "bp")
 end 'a switch case passes arguments'
 
 // The same checks made by the builder: each failure gets a block of its own that jumps to the one they shared, and the
@@ -218,5 +213,5 @@ test 'the builder gives each failure a block of its own'
 	want.push("b3:")
 	want.push("  jump b1")
 	want.push("")
-	bpRun("split", p: p, f: b.b.finish(), want: want, exit: 7)
+	expectIrRuns("split", p: p, f: b.b.finish(), want: want, exit: 7, count: false, stem: "bp")
 end 'the builder gives each failure a block of its own'

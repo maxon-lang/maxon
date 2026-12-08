@@ -32,6 +32,25 @@ function irNode(mutates p ast.Project, kind ast.NodeKind, ty ast.TypeID) returns
 	return node
 end 'irNode'
 
+// beginLowering starts the lowering of fn, which has no binds, in a scope of its own.
+function beginLowering(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
+	begin(l, p: p, ms: ms, fn: fn, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), name: "")
+	pushScope(l, block: true)
+end 'beginLowering'
+
+// finishReturning returns value, closes the openScopes scopes that are open, and ends the function with the return of 0 that
+// the dead block after a return leaves.
+function finishReturning(mutates l Lowerer, p ast.Project, ms ast.ModuleState, value Reg, openScopes Count) returns IrFunction
+	unwind(l, p: p, ms: ms, depth: 0 as Count)
+	seal(l, t: newRet(value))
+	for _ in 0 upto openScopes 'scopes'
+		popScope(l, p: p, ms: ms)
+	end 'scopes'
+	let tail = konst(l, value: 0 as Word)
+	l.b.terminate(l.cur, t: newRet(tail))
+	return l.b.finish()
+end 'finishReturning'
+
 // The function `sum`: the sum of its two parameters, or 0 when it does not fit.
 //
 //	function sum(a Count, b Count) returns Count
@@ -42,8 +61,7 @@ test 'sum'
 	let sum = irFunction(p, name: "sum", params: 2 as Count)
 	var l = Lowerer.new(InstanceSet.new())
 	var ms = ast.lendProject(p)
-	begin(l, p: p, ms: ms, fn: sum, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), name: "")
-	pushScope(l, block: true)
+	beginLowering(l, p: p, ms: ms, fn: sum)
 	let result = l.b.f.newSlot(IrKind.kindScalar)
 	let other = l.b.newBlock()
 	let join = l.b.newBlock()
@@ -63,12 +81,7 @@ test 'sum'
 	emit(l, i: newStoreSlot(result, src: zero, borrow: false))
 	goTo(l, target: join)
 	let value = fetch(l, slot: result)
-	unwind(l, p: p, ms: ms, depth: 0 as Count)
-	seal(l, t: newRet(value))
-	popScope(l, p: p, ms: ms)
-	let tail = konst(l, value: 0 as Word)
-	l.b.terminate(l.cur, t: newRet(tail))
-	let f = l.b.finish()
+	let f = finishReturning(l, p: p, ms: ms, value: value, openScopes: 1 as Count)
 	var want = ast.StringList.create(0)
 	want.push("function sum params 2 slots [s0 scalar]")
 	want.push("b0:")
@@ -165,8 +178,7 @@ test 'main'
 	let pushSite = CallSite.make(createNode, info: ast.CallInfo.make(ast.CallKind.callMethod, fn: ast.noFunc, receiverTy: arrayTy), receiver: receiverNode, ordered: ast.NodeIDList.create(0))
 	var l = Lowerer.new(InstanceSet.new())
 	var ms = ast.lendProject(p)
-	begin(l, p: p, ms: ms, fn: main, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), name: "")
-	pushScope(l, block: true)
+	beginLowering(l, p: p, ms: ms, fn: main)
 	// xs = Array.create(3)
 	pushScope(l, block: false)
 	let count = konst(l, value: 3 as Word)
@@ -210,13 +222,7 @@ test 'main'
 	// return 0
 	pushScope(l, block: false)
 	let status = konst(l, value: 0 as Word)
-	unwind(l, p: p, ms: ms, depth: 0 as Count)
-	seal(l, t: newRet(status))
-	popScope(l, p: p, ms: ms)
-	popScope(l, p: p, ms: ms)
-	let tail = konst(l, value: 0 as Word)
-	l.b.terminate(l.cur, t: newRet(tail))
-	let f = l.b.finish()
+	let f = finishReturning(l, p: p, ms: ms, value: status, openScopes: 2 as Count)
 	var want = ast.StringList.create(0)
 	want.push("function main params 0 slots [s0 managed, s1 scalar]")
 	want.push("b0:")
@@ -313,8 +319,7 @@ test 'raw'
 	let importSite = rawSite(p, first: nameNode, ordered: importOperands)
 	var l = Lowerer.new(InstanceSet.new())
 	var ms = ast.lendProject(p)
-	begin(l, p: p, ms: ms, fn: probe, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), name: "")
-	pushScope(l, block: true)
+	beginLowering(l, p: p, ms: ms, fn: probe)
 	let address = konst(l, value: 4096 as Word)
 	let offset = konst(l, value: 8 as Word)
 	let byte = intrinsicCall(l, p: p, ms: ms, op: ast.Intrinsic.intrRawLoad8, c: addressSite, recv: noReg, args: argsOf2(address, b: offset))
@@ -324,12 +329,7 @@ test 'raw'
 	_ = intrinsicCall(l, p: p, ms: ms, op: ast.Intrinsic.intrRawWrappingAdd, c: addressSite, recv: noReg, args: argsOf2(address, b: offset))
 	_ = intrinsicCall(l, p: p, ms: ms, op: ast.Intrinsic.intrRawAddressOf, c: addressSite, recv: noReg, args: RegList.create(0))
 	let status = intrinsicCall(l, p: p, ms: ms, op: ast.Intrinsic.intrRawCallImport, c: importSite, recv: noReg, args: RegList.create(0))
-	unwind(l, p: p, ms: ms, depth: 0 as Count)
-	seal(l, t: newRet(status))
-	popScope(l, p: p, ms: ms)
-	let tail = konst(l, value: 0 as Word)
-	l.b.terminate(l.cur, t: newRet(tail))
-	let f = l.b.finish()
+	let f = finishReturning(l, p: p, ms: ms, value: status, openScopes: 1 as Count)
 	var want = ast.StringList.create(0)
 	want.push("function probe params 0 slots [s0 scalar]")
 	want.push("b0:")

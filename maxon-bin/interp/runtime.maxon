@@ -68,6 +68,16 @@ function collection(mutates vm Vm, o Count, kind Count, what String) returns Cou
 	return live
 end 'collection'
 
+// collectionCount is the count of a live collection: the elements of an array, the bytes of a byte array or of a string.
+function collectionCount(vm Vm, o Count) returns Count
+	let data = vm.h.oDataAt(o)
+	let kind = vm.h.oKindAt(o)
+	if kind == kindArray then return vm.h.elementAt(data).count()
+	if kind == kindBytes then return vm.h.bufferAt(data).count()
+	if kind == kindString then return vm.h.textAt(data).byteLength()
+	panic("interp: a count of {objectText(vm, o: o)}")
+end 'collectionCount'
+
 function entryWrite(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 1), what: "a write")
 	let handle = argNum(vm, f: f, x: x, i: 0)
@@ -141,14 +151,11 @@ end 'entryPanicEmptySlot'
 function entryConcat(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let a = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a concatenation")
 	let b = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 1), what: "a concatenation")
-	let text = "{vm.h.textAt(a)}{vm.h.textAt(b)}"
-	let made = newString(vm, text: text)
-	giveRef(vm, x: x, o: made)
+	giveText(vm, x: x, text: "{vm.h.textAt(a)}{vm.h.textAt(b)}")
 end 'entryConcat'
 
 function entryItoa(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let made = newString(vm, text: decimalText(vm, f: f, x: x, at: 0))
-	giveRef(vm, x: x, o: made)
+	giveText(vm, x: x, text: decimalText(vm, f: f, x: x, at: 0))
 end 'entryItoa'
 
 // decimalText is the text of the word that an entry's argument at is, read as signed unless the argument after it says
@@ -170,8 +177,7 @@ end 'entryDecimalLength'
 // read the old text, and its release drops the old one, which the append moved out of its place.
 
 function entryStrJoinRoom(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let made = newString(vm, text: "")
-	giveRef(vm, x: x, o: made)
+	giveText(vm, x: x, text: "")
 end 'entryStrJoinRoom'
 
 // appendText adds text to the String object o and gives it back as the entry's value: a literal, which owns no buffer and is
@@ -180,18 +186,22 @@ function appendText(mutates vm Vm, x ir.Instr, o Count, text String) throws Halt
 	let at = try textIndex(vm, o: o, what: "an interpolation")
 	let joined = "{vm.h.textAt(at)}{text}"
 	if vm.h.oImmortalAt(o) 'literal'
-		let made = newString(vm, text: joined)
-		giveRef(vm, x: x, o: made)
+		giveText(vm, x: x, text: joined)
 		return
 	end 'literal'
 	try vm.h.texts.set(at, value: joined) otherwise panic("Heap.texts: an index past the end")
 	giveRef(vm, x: x, o: o)
 end 'appendText'
 
-function entryStrJoinPut(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let part = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 1), what: "a part of an interpolation")
-	let text = vm.h.textAt(part).clone()
+// appendTextArg appends the text of the String that argument part is to the String that argument 0 is.
+function appendTextArg(mutates vm Vm, f ir.IrFunction, x ir.Instr, part Count, what String) throws Halt
+	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: part), what: what)
+	let text = vm.h.textAt(at).clone()
 	try appendText(vm, x: x, o: argRef(vm, f: f, x: x, i: 0), text: text)
+end 'appendTextArg'
+
+function entryStrJoinPut(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	try appendTextArg(vm, f: f, x: x, part: 1, what: "a part of an interpolation")
 end 'entryStrJoinPut'
 
 function entryStrJoinDigits(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -214,8 +224,7 @@ end 'entryStrAscii'
 
 function entryStrExtend(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "an extended string")
-	let made = newString(vm, text: vm.h.textAt(at).clone())
-	giveRef(vm, x: x, o: made)
+	giveText(vm, x: x, text: vm.h.textAt(at).clone())
 end 'entryStrExtend'
 
 function entryStrRelease(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -226,19 +235,15 @@ function entryStrRelease(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 end 'entryStrRelease'
 
 function entryStrAppend(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let part = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 2), what: "an appended string")
-	let text = vm.h.textAt(part).clone()
-	try appendText(vm, x: x, o: argRef(vm, f: f, x: x, i: 0), text: text)
+	try appendTextArg(vm, f: f, x: x, part: 2, what: "an appended string")
 end 'entryStrAppend'
 
 function entryFtoa(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let made = newString(vm, text: ast.floatText(ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))))
-	giveRef(vm, x: x, o: made)
+	giveText(vm, x: x, text: ast.floatText(ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))))
 end 'entryFtoa'
 
 function entryFtoaExact(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let made = newString(vm, text: ast.floatExactText(ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))))
-	giveRef(vm, x: x, o: made)
+	giveText(vm, x: x, text: ast.floatExactText(ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))))
 end 'entryFtoaExact'
 
 function entryStreq(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -697,19 +702,7 @@ end 'entryRecsReserve'
 // need no drop.
 function entryRecsShrink(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let a = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "a shrink")
-	let keep = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
-	let data = vm.h.oDataAt(a)
-	let count = vm.h.elementAt(data).count()
-	if keep > count then throw trap(vm, message: indexOutOfRangeMessage)
-	if keep < count 'shorter'
-		try restructure(vm, o: a)
-		for i in keep upto count 'above'
-			let element = try vm.h.elementAt(data).get(i) otherwise panic("elementAt: index out of range")
-			try dropCell(vm, c: element)
-			vm.h.givePlaceUp(a, c: element)
-		end 'above'
-		vm.h.elementAt(data).truncate(keep)
-	end 'shorter'
+	try shrinkElements(vm, a: a, keep: ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1)), above: ShrinkAbove.dropBoxes)
 end 'entryRecsShrink'
 
 // entryArrayFill appends count copies of a word, each in a place of its own as an insert's element is.
@@ -761,18 +754,39 @@ function shrinkCollection(mutates vm Vm, a Count, keep Count) throws Halt
 		return
 	end 'bytes'
 	let array = try collection(vm, o: a, kind: kindArray, what: "a shrink")
+	try shrinkElements(vm, a: array, keep: keep, above: ShrinkAbove.holdNothing)
+end 'shrinkCollection'
+
+// ShrinkAbove is what the elements above the new length of an array are: places that own a box, which the shrink frees, or
+// places that hold no value.
+enum ShrinkAbove
+	dropBoxes
+	holdNothing
+end 'ShrinkAbove'
+
+// requireUnowned goes on when the element at index owns no value: a shrink that leaves one is a leak that a lowering made.
+function requireUnowned(vm Vm, c Count, index Count)
+	if vm.h.refOf(c) != 0 then panic("interp: a shrink leaves element {index} owning a value")
+end 'requireUnowned'
+
+// shrinkElements makes the length of the array a keep, which is not above its count.
+function shrinkElements(mutates vm Vm, a Count, keep Count, above ShrinkAbove) throws Halt
+	let data = vm.h.oDataAt(a)
 	let count = vm.h.elementAt(data).count()
 	if keep > count then throw trap(vm, message: indexOutOfRangeMessage)
 	if keep < count 'shorter'
-		try restructure(vm, o: array)
+		try restructure(vm, o: a)
 		for i in keep upto count 'above'
-			if vm.h.refOf(try vm.h.elementAt(data).get(i) otherwise panic("elementAt: index out of range")) != 0 then panic("interp: a shrink leaves element {i} owning a value")
 			let element = try vm.h.elementAt(data).get(i) otherwise panic("elementAt: index out of range")
-			vm.h.givePlaceUp(array, c: element)
+			match above 'release'
+				dropBoxes then try dropCell(vm, c: element)
+				holdNothing then requireUnowned(vm, c: element, index: i)
+			end 'release'
+			vm.h.givePlaceUp(a, c: element)
 		end 'above'
 		vm.h.elementAt(data).truncate(keep)
 	end 'shorter'
-end 'shrinkCollection'
+end 'shrinkElements'
 
 function entryBytesNew(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let made = newBytes(vm, buf: ByteArray.create(0))
@@ -899,19 +913,21 @@ function entryBytesFill(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	appendBytes(vm, b: b, more: ByteArray.filled(count, value: lowByte(argNum(vm, f: f, x: x, i: 2))))
 end 'entryBytesFill'
 
+// appendTarget is the array or byte array that argument 0 is, with which of the two it is.
+function appendTarget(mutates vm Vm, f ir.IrFunction, x ir.Instr, what String) returns (Count, Count) throws Halt
+	let held = try live(vm, o: argRef(vm, f: f, x: x, i: 0), what: what)
+	let kind = kindBytes if vm.h.oKindAt(held) == kindBytes else kindArray
+	let a = try collection(vm, o: held, kind: kind, what: what)
+	return (a, kind)
+end 'appendTarget'
+
 // entryArrayAppendSpan appends copies of count elements of another array or byte array from start: an element of an array
 // is copied as copyCell copies a place, which for the elements the code calls it for, those whose copy is their bytes, is
 // the word or the record's words as they are. The size of an element, its last argument, is the native runtime's.
 function entryArrayAppendSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let held = try live(vm, o: argRef(vm, f: f, x: x, i: 0), what: "an append of a span")
-	let kind = kindBytes if vm.h.oKindAt(held) == kindBytes else kindArray
-	let a = try collection(vm, o: held, kind: kind, what: "an append of a span")
-	let other = try collection(vm, o: argRef(vm, f: f, x: x, i: 1), kind: kind, what: "an append source")
-	let start = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2))
-	let count = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 3))
+	let (a, kind) = try appendTarget(vm, f: f, x: x, what: "an append of a span")
+	let (other, start, count) = try spanArgs(vm, f: f, x: x, index: 1, kind: kind, what: "an append source")
 	let source = vm.h.oDataAt(other)
-	let length = vm.h.bufferAt(source).count() if kind == kindBytes else vm.h.elementAt(source).count()
-	if count > length or start > length - count then throw trap(vm, message: indexOutOfRangeMessage)
 	let stop = try start + count otherwise panic("interp: a span past memory")
 	if count == 0 then return
 	try restructure(vm, o: a)
@@ -933,22 +949,27 @@ function pushCell(mutates vm Vm, a Count, c Count)
 	vm.h.elementAt(vm.h.oDataAt(a)).push(c)
 end 'pushCell'
 
+// pushOwned puts the object o, which no one owns, after the last element of the array arr, in a place of its own that owns it.
+function pushOwned(mutates vm Vm, arr Count, o Count)
+	let cell = vm.h.newCell(arr)
+	try vm.h.cellR.set(cell, value: try o as ir.Word otherwise panic("interp: a handle past a word")) otherwise panic("Heap.cellR: an index past the end")
+	try vm.h.oOwner.set(o, value: cell) otherwise panic("Heap.oOwner: an index past the end")
+	pushCell(vm, a: arr, c: cell)
+end 'pushOwned'
+
 // entryArrayAppendMoved moves every element of other in after the last element of the array and leaves other with none,
 // so that its drop frees it alone: an element that owns an object gives it up to its new place, which owns it from then on.
 function entryArrayAppendMoved(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let held = try live(vm, o: argRef(vm, f: f, x: x, i: 0), what: "an append that moves")
-	let heldKind = try vm.h.oKind.get(held) otherwise panic("interp: an object past the heap")
-	let kind = kindBytes if heldKind == kindBytes else kindArray
-	let a = try collection(vm, o: held, kind: kind, what: "an append that moves")
+	let (a, kind) = try appendTarget(vm, f: f, x: x, what: "an append that moves")
 	let other = try collection(vm, o: argRef(vm, f: f, x: x, i: 1), kind: kind, what: "an append's source")
 	if other == a then panic("interp: an array appended to itself, which the checker refuses")
-	let source = try vm.h.oData.get(other) otherwise panic("interp: an array past the heap")
+	let source = vm.h.oDataAt(other)
 	try restructure(vm, o: a)
 	if kind == kindBytes 'bytes'
-		let moved = (try vm.h.buffers.get(source) otherwise panic("interp: a byte array past the heap")).clone()
+		let moved = vm.h.bufferAt(source).clone()
 		appendBytes(vm, b: a, more: moved)
 	end 'bytes' else 'elements'
-		let cells = (try vm.h.elements.get(source) otherwise panic("interp: an array past the heap")).clone()
+		let cells = vm.h.elementAt(source).clone()
 		for cell in cells 'each'
 			let dst = elementPlace(vm, a: a)
 			try moveCell(vm, dst: dst, source: cell)
@@ -981,19 +1002,24 @@ end 'entryBytesAppendStr'
 // as the interpreter models a view.
 function entryBytesToStringSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let bytes = try spanBytes(vm, f: f, x: x, index: 0, what: "a toString")
-	let made = newString(vm, text: String.from(bytes))
-	giveRef(vm, x: x, o: made)
+	giveText(vm, x: x, text: String.from(bytes))
 end 'entryBytesToStringSpan'
 
-// spanBytes is a copy of the bytes of the span that the arguments from index on give: the source array, the index of the
-// span's first byte in it and its count. A span outside its array stops the program.
+// spanArgs is the collection of a kind that argument index is, with the start and the count of the span that the two arguments
+// after it give. A span outside its collection stops the program.
+function spanArgs(mutates vm Vm, f ir.IrFunction, x ir.Instr, index Count, kind Count, what String) returns (Count, Count, Count) throws Halt
+	let o = try collection(vm, o: argRef(vm, f: f, x: x, i: index), kind: kind, what: what)
+	let start = ir.bitsOfWord(argNum(vm, f: f, x: x, i: table.successor(index)))
+	let count = ir.bitsOfWord(argNum(vm, f: f, x: x, i: try index + 2 otherwise panic("interp: a span past the arguments")))
+	let length = collectionCount(vm, o: o)
+	if start > length or count > length - start then throw trap(vm, message: "a span of {count} from {start} outside a {kindName(kind)} of {length}")
+	return (o, start, count)
+end 'spanArgs'
+
+// spanBytes is a copy of the bytes of the span of a byte array that the arguments from index on give.
 function spanBytes(mutates vm Vm, f ir.IrFunction, x ir.Instr, index Count, what String) returns ByteArray throws Halt
-	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: index), kind: kindBytes, what: what)
-	let at = ir.bitsOfWord(argNum(vm, f: f, x: x, i: table.successor(index)))
-	let count = ir.bitsOfWord(argNum(vm, f: f, x: x, i: try index + 2 otherwise panic("out of range")))
-	let length = vm.h.bufferAt(vm.h.oDataAt(b)).count()
-	if at > length or count > length - at then throw trap(vm, message: "a span of {count} bytes from {at} outside an array of {length}")
-	return copiedBytes(vm.h.bufferAt(vm.h.oDataAt(b)), start: at, stop: try at + count otherwise panic("interp: a span past memory"))
+	let (b, start, count) = try spanArgs(vm, f: f, x: x, index: index, kind: kindBytes, what: what)
+	return copiedBytes(vm.h.bufferAt(vm.h.oDataAt(b)), start: start, stop: try start + count otherwise panic("interp: a span past memory"))
 end 'spanBytes'
 
 // copyObject is a deep copy of an object: a new object for each one inside it, in the same order. A string literal is never

@@ -241,12 +241,18 @@ function requireWritable(mutates vm Vm, c Count, what String) throws Halt
 	end 'constant'
 end 'requireWritable'
 
+// ownsLive is whether the place c still owns the object o, which is not a literal or freed: a drop that did not free it leaves
+// it leaked.
+function ownsLive(vm Vm, c Count, o Count) returns bool
+	return o != 0 and not vm.h.oImmortalAt(o) and not vm.h.oFreedFlagAt(o) and vm.h.heldBy(o, c: c)
+end 'ownsLive'
+
 // adopt stores an object into a place that owns what it holds. The value must be in flight, owned by no one: a value that has
 // an owner is moved first, and one that is stored twice would be freed twice. What the place held must be gone already, or it
 // is leaked.
 function adopt(mutates vm Vm, c Count, o Count, what String) throws Halt
 	let old = vm.h.refOf(c)
-	if old != 0 and not vm.h.oImmortalAt(old) and not vm.h.oFreedFlagAt(old) and vm.h.heldBy(old, c: c) 'lost'
+	if ownsLive(vm, c: c, o: old) 'lost'
 		let message = "{what} overwrites {objectText(vm, o: old)}, which {cellText(vm, c: c)} still owns: the old value is lost without being dropped"
 		throw violation(vm, kind: leak, message: message)
 	end 'lost'

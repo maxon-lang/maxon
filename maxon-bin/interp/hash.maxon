@@ -149,67 +149,57 @@ function entryHashWord(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	giveNum(vm, x: x, n: ir.wordOfBits(hashWordFold(word, seed: seed) as Count))
 end 'entryHashWord'
 
-function entryHashBytes(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "a hash of bytes")
-	let at = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
-	let count = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2))
-	let seed = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 3)) as HashWord
+// giveSpanHash gives the hash of bytes under the seed that argument seedAt is: the fold of a span, or of a whole text where
+// asWholeText.
+function giveSpanHash(mutates vm Vm, f ir.IrFunction, x ir.Instr, consumes bytes ByteArray, seedAt Count, asWholeText bool) throws Halt
+	let seed = ir.bitsOfWord(argNum(vm, f: f, x: x, i: seedAt)) as HashWord
 	try makeHash(vm)
-	let length = vm.h.bufferAt(vm.h.oDataAt(b)).count()
-	if at > length or count > length - at 'outside'
-		throw trap(vm, message: "a hashed span reaches past the end of its array")
-	end 'outside'
-	let input = HashInput.make(copiedBytes(vm.h.bufferAt(vm.h.oDataAt(b)), start: at, stop: try at + count otherwise panic("interp: a hashed span past a count")))
+	let count = bytes.count()
+	let input = HashInput.make(bytes)
+	if asWholeText 'whole'
+		giveNum(vm, x: x, n: ir.wordOfBits(hashWholeText(input, count: count, seed: seed) as Count))
+		return
+	end 'whole'
 	giveNum(vm, x: x, n: ir.wordOfBits(hashSpan(input, count: count, seed: seed) as Count))
+end 'giveSpanHash'
+
+function entryHashBytes(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	try makeHash(vm)
+	let bytes = try spanBytes(vm, f: f, x: x, index: 0, what: "a hash of bytes")
+	try giveSpanHash(vm, f: f, x: x, bytes: bytes, seedAt: 3, asWholeText: false)
 end 'entryHashBytes'
 
 // entryHashWords is the fold of the bytes of all the words of an array that holds a word to an element, each least
 // significant first, as the runtime's hashWords reads them where the array holds them.
 function entryHashWords(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let a = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "a hash of an array's words")
-	let seed = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1)) as HashWord
-	try makeHash(vm)
 	var bytes = ByteArray.create(0)
 	let data = vm.h.oDataAt(a)
 	for wordItem in vm.h.elementAt(data) 'words'
 		bytes.appendWord64(ir.bitsOfWord(vm.h.cellNAt(wordItem)) as Word64)
 	end 'words'
-	let count = bytes.count()
-	giveNum(vm, x: x, n: ir.wordOfBits(hashSpan(HashInput.make(bytes), count: count, seed: seed) as Count))
+	try giveSpanHash(vm, f: f, x: x, bytes: bytes, seedAt: 1, asWholeText: false)
 end 'entryHashWords'
 
 // entryHashWidenedBytes is the fold of the bytes of a byte array each widened to a word, least significant byte first, as
 // the runtime's hashWidenedBytes folds them.
 function entryHashWidenedBytes(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "a hash of an array's widened bytes")
-	let seed = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1)) as HashWord
-	try makeHash(vm)
 	var bytes = ByteArray.create(0)
 	let data = vm.h.oDataAt(b)
 	for byte in vm.h.bufferAt(data) 'bytes'
 		bytes.appendWord64(byte as Word64)
 	end 'bytes'
-	let count = bytes.count()
-	giveNum(vm, x: x, n: ir.wordOfBits(hashSpan(HashInput.make(bytes), count: count, seed: seed) as Count))
+	try giveSpanHash(vm, f: f, x: x, bytes: bytes, seedAt: 1, asWholeText: false)
 end 'entryHashWidenedBytes'
 
 function entryHashStringBytes(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let s = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindString, what: "a hash of a string's bytes")
-	let at = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
-	let count = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2))
-	let seed = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 3)) as HashWord
 	try makeHash(vm)
-	let bytes = vm.h.textAt(vm.h.oDataAt(s)).toByteArray()
-	let length = bytes.count()
-	if at > length or count > length - at 'outside'
-		throw trap(vm, message: "a hashed span reaches past the end of its string")
-	end 'outside'
-	let input = HashInput.make(copiedBytes(bytes, start: at, stop: try at + count otherwise panic("interp: a hashed span past a count")))
-	if at == 0 and count == length 'whole'
-		giveNum(vm, x: x, n: ir.wordOfBits(hashWholeText(input, count: count, seed: seed) as Count))
-		return
-	end 'whole'
-	giveNum(vm, x: x, n: ir.wordOfBits(hashSpan(input, count: count, seed: seed) as Count))
+	let (s, at, count) = try spanArgs(vm, f: f, x: x, index: 0, kind: kindString, what: "a hash of a string's bytes")
+	let text = vm.h.textAt(vm.h.oDataAt(s)).toByteArray()
+	let whole = at == 0 and count == text.count()
+	let span = copiedBytes(text, start: at, stop: try at + count otherwise panic("interp: a hashed span past a count"))
+	try giveSpanHash(vm, f: f, x: x, bytes: span, seedAt: 3, asWholeText: whole)
 end 'entryHashStringBytes'
 
 // hashWholeText is the hash of all the count bytes of a String or a Character, as the runtime's hashStringBytes gives it:

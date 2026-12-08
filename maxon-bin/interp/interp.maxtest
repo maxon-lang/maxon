@@ -16,6 +16,10 @@ type Fn
 		return Fn.of(p, decl: decl)
 	end 'new'
 
+	static function main(mutates p ast.Project) returns Fn
+		return Fn.new(p, name: "main", convs: ir.convs0())
+	end 'main'
+
 	// of builds the IR of the function decl, which takes the words its declaration gives it (ir.paramWords).
 	static function of(p ast.Project, decl ast.FuncID) returns Fn
 		var b = ir.Builder.new()
@@ -71,6 +75,22 @@ type Fn
 		self.emit(ir.newStoreSlot(slot, src: v, borrow: false))
 	end 'store'
 
+	function loadField(mutates self, obj ir.Reg) returns ir.Reg
+		let d = self.reg(ir.IrKind.kindScalar)
+		self.emit(ir.newLoadField(d, obj: obj, offset: 0))
+		return d
+	end 'loadField'
+
+	function storeField(mutates self, obj ir.Reg, src ir.Reg)
+		self.emit(ir.newStoreField(obj, offset: 0, src: src, borrow: false))
+	end 'storeField'
+
+	function loadAt(mutates self, addr ir.Reg, kind ir.IrKind) returns ir.Reg
+		let d = self.reg(kind)
+		self.emit(ir.newLoadAt(d, addr: addr, filled: false))
+		return d
+	end 'loadAt'
+
 	function runtime(mutates self, symbol ir.Rt, kind ir.IrKind, args ir.RegList) returns ir.Reg
 		let d = self.reg(kind)
 		let i = b.callRuntime(d, symbol: symbol, args: args, routine: ast.noFunc, proven: false)
@@ -108,17 +128,75 @@ type Fn
 		self.emit(i)
 	end 'write'
 
+	function newArray(mutates self) returns ir.Reg
+		return self.runtime(ir.Rt.rtArrayNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
+	end 'newArray'
+
+	function insertFront(mutates self, a ir.Reg, v ir.Reg)
+		let zero = self.konst(0)
+		_ = self.runtime(ir.Rt.rtArrayInsert, kind: ir.IrKind.kindScalar, args: regs3(a, b: zero, c: v))
+	end 'insertFront'
+
+	function arrayOfWord(mutates self, n ir.Word) returns ir.Reg
+		let a = self.newArray()
+		let element = self.konst(n)
+		self.insertFront(a, v: element)
+		return a
+	end 'arrayOfWord'
+
+	function elementAddress(mutates self, a ir.Reg) returns ir.Reg
+		let zero = self.konst(0)
+		return self.runtime(ir.Rt.rtArrayElem, kind: ir.IrKind.kindScalar, args: ir.regs2(a, b: zero))
+	end 'elementAddress'
+
+	// elemLoad reads the element of the array a at index, with no Bounds before it.
+	function elemLoad(mutates self, a ir.Reg, index ir.Reg, filled bool) returns ir.Reg
+		let d = self.reg(ir.IrKind.kindScalar)
+		self.emit(ir.newElemLoad(d, arr: a, index: index, shift: ir.wordElementShift, filled: filled))
+		return d
+	end 'elemLoad'
+
+	function frozenOf(mutates self, v ir.Reg) returns ir.Reg
+		return self.runtime(ir.Rt.rtFrozenFreeze, kind: ir.IrKind.kindManaged, args: ir.regs1(v))
+	end 'frozenOf'
+
+	function frozenBox(mutates self) returns ir.Reg
+		let box = self.alloc(1)
+		return self.frozenOf(box)
+	end 'frozenBox'
+
+	function frozenGet(mutates self, f ir.Reg) returns ir.Reg
+		return self.runtime(ir.Rt.rtFrozenGet, kind: ir.IrKind.kindManaged, args: ir.regs1(f))
+	end 'frozenGet'
+
+	function share(mutates self, f ir.Reg) returns ir.Reg
+		return self.runtime(ir.Rt.rtShare, kind: ir.IrKind.kindManaged, args: ir.regs1(f))
+	end 'share'
+
 	// service makes a service whose state is a new box of words, and gives its handle.
 	function service(mutates self, words Count) returns ir.Reg
 		let state = self.alloc(words)
 		return self.runtime(ir.Rt.rtServiceNew, kind: ir.IrKind.kindScalar, args: ir.regs1(state))
 	end 'service'
 
+	function reserve(mutates self, handle ir.Reg)
+		_ = self.runtime(ir.Rt.rtServiceReserve, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
+	end 'reserve'
+
+	function record(mutates self, handle ir.Reg) returns ir.Reg
+		return self.runtime(ir.Rt.rtServiceRecord, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
+	end 'record'
+
+	function sleep(mutates self, ms ir.Word)
+		let delay = self.konst(ms)
+		_ = self.runtime(ir.Rt.rtSleep, kind: ir.IrKind.kindScalar, args: ir.regs1(delay))
+	end 'sleep'
+
 	// send queues body as a message of the service of handle, capturing captures, after taking its place in the service's
 	// gate, as a send does.
 	function send(mutates self, consumes body ir.IrFunction, handle ir.Reg, captures ir.RegList)
-		_ = self.runtime(ir.Rt.rtServiceReserve, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
-		let record = self.runtime(ir.Rt.rtServiceRecord, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
+		self.reserve(handle)
+		let record = self.record(handle)
 		self.schedule(body, record: record, captures: captures)
 	end 'send'
 
@@ -140,11 +218,17 @@ type Fn
 		return self.ret(zero)
 	end 'idle'
 
+	// storeNewBox makes the slot s own a new box of one word, and gives the box.
+	function storeNewBox(mutates self, s Count) returns ir.Reg
+		let box = self.alloc(1)
+		self.store(s, v: box)
+		return box
+	end 'storeNewBox'
+
 	// boxedSlot is a new slot that owns a new box of one word.
 	function boxedSlot(mutates self) returns Count
 		let s = self.slot(ir.IrKind.kindManaged)
-		let box = self.alloc(1)
-		self.store(s, v: box)
+		_ = self.storeNewBox(s)
 		return s
 	end 'boxedSlot'
 
@@ -173,8 +257,14 @@ function convs2(a ast.Convention, b ast.Convention) returns ir.ConvList
 	return out
 end 'convs2'
 
-// runWith executes main with the other functions available, under the schedule of a seed.
-function runWith(p ast.Project, main ir.IrFunction, others ir.IrFunctionList, seed ir.Word) returns Outcome
+// idleFunction is a function that only returns 0.
+function idleFunction(mutates p ast.Project, name String, convs ir.ConvList) returns ir.IrFunction
+	var b = Fn.new(p, name: name, convs: convs)
+	return b.idle()
+end 'idleFunction'
+
+// modulesOf is the interpreter's module list of one module: main first, then the others.
+function modulesOf(main ir.IrFunction, others ir.IrFunctionList) returns backend.FunctionLists
 	var fns = ir.IrFunctionList.create(0)
 	fns.push(main.clone())
 	for i in 0 upto others.count() 'others'
@@ -182,22 +272,32 @@ function runWith(p ast.Project, main ir.IrFunction, others ir.IrFunctionList, se
 	end 'others'
 	var modules = backend.FunctionLists.create(0)
 	modules.push(fns)
-	return run(p, modules: modules, entry: main.decl, stepLimit: defaultStepLimit, deadlineMs: noDeadlineMs, workingDirectory: "", seed: seed, wantFrees: false, races: true, stdin: "", honoursHashEnvironment: false)
+	return modules
+end 'modulesOf'
+
+// runWith executes main with the other functions available, under the schedule of a seed.
+function runWith(p ast.Project, main ir.IrFunction, others ir.IrFunctionList, seed ir.Word, deadlineMs Count, wantFrees bool) returns Outcome
+	return run(p, modules: modulesOf(main, others: others), entry: main.decl, stepLimit: defaultStepLimit, deadlineMs: deadlineMs, workingDirectory: "", seed: seed, wantFrees: wantFrees, races: true, stdin: "", honoursHashEnvironment: false)
 end 'runWith'
 
 function runMain(p ast.Project, main ir.IrFunction) returns Outcome
-	return runWith(p, main: main, others: ir.IrFunctionList.create(0), seed: 0)
+	return runWith(p, main: main, others: ir.IrFunctionList.create(0), seed: 0, deadlineMs: noDeadlineMs, wantFrees: false)
 end 'runMain'
 
 function runAlone(p ast.Project, main ir.IrFunction, other ir.IrFunction) returns Outcome
-	var others = ir.IrFunctionList.create(0)
-	others.push(other.clone())
-	return runWith(p, main: main, others: others, seed: 0)
+	return runWith(p, main: main, others: others1(other), seed: 0, deadlineMs: noDeadlineMs, wantFrees: false)
 end 'runAlone'
 
 function runSeed(p ast.Project, main ir.IrFunction, seed ir.Word) returns Outcome
-	return runWith(p, main: main, others: ir.IrFunctionList.create(0), seed: seed)
+	return runWith(p, main: main, others: ir.IrFunctionList.create(0), seed: seed, deadlineMs: noDeadlineMs, wantFrees: false)
 end 'runSeed'
+
+// runCleanAt runs main under the schedule of the seed, which must report no violation.
+function runCleanAt(p ast.Project, main ir.IrFunction, seed Count) returns Outcome
+	let out = runSeed(p, main: main, seed: seedOfTest(seed))
+	if out.violations.count() != 0 then panic("seed {seed}: {out.violations.get(0)}")
+	return out
+end 'runCleanAt'
 
 function expectViolation(label String, out Outcome, kind String, fragments ast.StringList)
 	if out.violations.count() == 0 then panic("{label}: no violation; wanted {kind}")
@@ -225,10 +325,8 @@ end 'expectClean'
 
 test 'a clean program has no violation'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
-	let s = b.slot(ir.IrKind.kindManaged)
-	let boxs = b.alloc(2)
-	b.store(s, v: boxs)
+	var b = Fn.main(p)
+	let s = b.boxedSlot()
 	b.dropSlot(s)
 	let seven = b.konst(7)
 	expectClean("clean", out: runMain(p, main: b.ret(seven)), exit: 7)
@@ -236,140 +334,84 @@ end 'a clean program has no violation'
 
 test 'use after free'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
+	var b = Fn.main(p)
 	let box = b.alloc(1)
 	b.drop(box)
-	let d = b.reg(ir.IrKind.kindScalar)
-	b.emit(ir.newLoadField(d, obj: box, offset: 0))
-	let zero = b.konst(0)
-	expectViolation("use after free", out: runMain(p, main: b.ret(zero)), kind: "use after free", fragments: says("function main", b: "block b0", c: "instruction #2", d: "freed at main b0 #1"))
+	_ = b.loadField(box)
+	expectViolation("use after free", out: runMain(p, main: b.idle()), kind: "use after free", fragments: says("function main", b: "block b0", c: "instruction #2", d: "freed at main b0 #1"))
 end 'use after free'
 
 test 'double free'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
+	var b = Fn.main(p)
 	let box = b.alloc(1)
 	b.drop(box)
 	b.drop(box)
-	let zero = b.konst(0)
-	expectViolation("double free", out: runMain(p, main: b.ret(zero)), kind: "double free", fragments: says("instruction #2", b: "", c: "", d: ""))
+	expectViolation("double free", out: runMain(p, main: b.idle()), kind: "double free", fragments: says("instruction #2", b: "", c: "", d: ""))
 end 'double free'
 
 test 'freeing an owner frees what it owns once and never twice'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
+	var b = Fn.main(p)
 	let outer = b.alloc(1)
 	let inner = b.alloc(1)
-	b.emit(ir.newStoreField(outer, offset: 0, src: inner, borrow: false))
+	b.storeField(outer, src: inner)
 	b.drop(outer)
 	b.drop(inner)
-	let zero = b.konst(0)
-	expectViolation("owner", out: runMain(p, main: b.ret(zero)), kind: "double free", fragments: says("", b: "", c: "", d: ""))
+	expectViolation("owner", out: runMain(p, main: b.idle()), kind: "double free", fragments: says("", b: "", c: "", d: ""))
 end 'freeing an owner frees what it owns once and never twice'
 
 test 'leak at the end of the program'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
+	var b = Fn.main(p)
 	_ = b.alloc(1)
-	let zero = b.konst(0)
-	expectViolation("leak", out: runMain(p, main: b.ret(zero)), kind: "leak", fragments: says("still live at the end of the program", b: "made in main b0 #0", c: "", d: ""))
+	expectViolation("leak", out: runMain(p, main: b.idle()), kind: "leak", fragments: says("still live at the end of the program", b: "made in main b0 #0", c: "", d: ""))
 end 'leak at the end of the program'
 
 test 'a slot that still owns when the function returns'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
-	let s = b.slot(ir.IrKind.kindManaged)
-	let boxs = b.alloc(1)
-	b.store(s, v: boxs)
-	let zero = b.konst(0)
-	expectViolation("slot", out: runMain(p, main: b.ret(zero)), kind: "leak", fragments: says("slot s0 still owns", b: "", c: "", d: ""))
+	var b = Fn.main(p)
+	_ = b.boxedSlot()
+	expectViolation("slot", out: runMain(p, main: b.idle()), kind: "leak", fragments: says("slot s0 still owns", b: "", c: "", d: ""))
 end 'a slot that still owns when the function returns'
 
 test 'using a moved value through its old owner'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
-	let s = b.slot(ir.IrKind.kindManaged)
-	let boxs = b.alloc(1)
-	b.store(s, v: boxs)
+	var b = Fn.main(p)
+	let s = b.boxedSlot()
 	let moved = b.reg(ir.IrKind.kindManaged)
 	b.emit(ir.newMoveSlot(moved, slot: s))
 	b.drop(moved)
 	_ = b.load(s)
-	let zero = b.konst(0)
-	expectViolation("moved", out: runMain(p, main: b.ret(zero)), kind: "use of a moved value", fragments: says("moved out or never assigned", b: "", c: "", d: ""))
+	expectViolation("moved", out: runMain(p, main: b.idle()), kind: "use of a moved value", fragments: says("moved out or never assigned", b: "", c: "", d: ""))
 end 'using a moved value through its old owner'
 
 test 'a value with two owners'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
+	var b = Fn.main(p)
 	let s = b.slot(ir.IrKind.kindManaged)
 	let u = b.slot(ir.IrKind.kindManaged)
-	let box = b.alloc(1)
-	b.store(s, v: box)
+	let box = b.storeNewBox(s)
 	b.store(u, v: box)
-	let zero = b.konst(0)
-	expectViolation("two owners", out: runMain(p, main: b.ret(zero)), kind: "ownership", fragments: says("still owns it", b: "must be moved first", c: "", d: ""))
+	expectViolation("two owners", out: runMain(p, main: b.idle()), kind: "ownership", fragments: says("still owns it", b: "must be moved first", c: "", d: ""))
 end 'a value with two owners'
 
 test 'overwriting an owned value without dropping it'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
+	var b = Fn.main(p)
 	let s = b.slot(ir.IrKind.kindManaged)
-	let first = b.alloc(1)
-	b.store(s, v: first)
-	let second = b.alloc(1)
-	b.store(s, v: second)
-	let zero = b.konst(0)
-	expectViolation("overwrite", out: runMain(p, main: b.ret(zero)), kind: "leak", fragments: says("lost without being dropped", b: "", c: "", d: ""))
+	_ = b.storeNewBox(s)
+	_ = b.storeNewBox(s)
+	expectViolation("overwrite", out: runMain(p, main: b.idle()), kind: "leak", fragments: says("lost without being dropped", b: "", c: "", d: ""))
 end 'overwriting an owned value without dropping it'
 
 test 'returning a value that another owner holds'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
+	var b = Fn.main(p)
 	let s = b.slot(ir.IrKind.kindManaged)
-	let box = b.alloc(1)
-	b.store(s, v: box)
+	let box = b.storeNewBox(s)
 	expectViolation("return", out: runMain(p, main: b.ret(box)), kind: "ownership", fragments: says("still owns", b: "", c: "", d: ""))
 end 'returning a value that another owner holds'
-
-// Two arguments reach the same record, and one of them is passed mutable: the callee would reach one place through two names.
-test 'overlapping arguments at a call'
-	var p = ir.irProject()
-	var callee = Fn.new(p, name: "touch", convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
-	let calleeZero = callee.konst(0)
-	let calleeFn = callee.ret(calleeZero)
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
-	let s = b.slot(ir.IrKind.kindManaged)
-	let boxs = b.alloc(1)
-	b.store(s, v: boxs)
-	let address = b.addr(s)
-	let value = b.load(s)
-	b.call(callee.decl, args: ir.regs2(address, b: value))
-	b.dropSlot(s)
-	let zero = b.konst(0)
-	expectViolation("overlap", out: runAlone(p, main: b.ret(zero), other: calleeFn), kind: "exclusivity", fragments: says("arguments 0 and 1 of the call to touch", b: "", c: "", d: ""))
-end 'overlapping arguments at a call'
-
-test 'disjoint arguments at a call are fine'
-	var p = ir.irProject()
-	var callee = Fn.new(p, name: "touch", convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
-	let calleeZero = callee.konst(0)
-	let calleeFn = callee.ret(calleeZero)
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
-	let s = b.slot(ir.IrKind.kindManaged)
-	let u = b.slot(ir.IrKind.kindManaged)
-	let first = b.alloc(1)
-	b.store(s, v: first)
-	let second = b.alloc(1)
-	b.store(u, v: second)
-	let address = b.addr(s)
-	let value = b.load(u)
-	b.call(callee.decl, args: ir.regs2(address, b: value))
-	b.dropSlot(s)
-	b.dropSlot(u)
-	let zero = b.konst(0)
-	expectClean("disjoint", out: runAlone(p, main: b.ret(zero), other: calleeFn), exit: 0)
-end 'disjoint arguments at a call are fine'
 
 // oneLetFunction declares a function of one let Count whose result is of the type result, the body of a closure that
 // mutates its captures where mutatingClosure says so.
@@ -384,7 +426,7 @@ end 'oneLetFunction'
 // mainPassingOneBox is main, which calls callee with two words of one slot that owns a box: the slot's address where
 // byAddress says so, and the box otherwise.
 function mainPassingOneBox(mutates p ast.Project, callee ast.FuncID, firstByAddress bool, secondByAddress bool) returns ir.IrFunction
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
+	var b = Fn.main(p)
 	let s = b.boxedSlot()
 	let first = b.addr(s) if firstByAddress else b.load(s)
 	let second = b.addr(s) if secondByAddress else b.load(s)
@@ -392,13 +434,33 @@ function mainPassingOneBox(mutates p ast.Project, callee ast.FuncID, firstByAddr
 	return b.endWith(s)
 end 'mainPassingOneBox'
 
+// Two arguments reach the same record, and one of them is passed mutable: the callee would reach one place through two names.
+test 'overlapping arguments at a call'
+	var p = ir.irProject()
+	let callee = idleFunction(p, name: "touch", convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
+	let main = mainPassingOneBox(p, callee: callee.decl, firstByAddress: true, secondByAddress: false)
+	expectViolation("overlap", out: runAlone(p, main: main, other: callee), kind: "exclusivity", fragments: says("arguments 0 and 1 of the call to touch", b: "", c: "", d: ""))
+end 'overlapping arguments at a call'
+
+test 'disjoint arguments at a call are fine'
+	var p = ir.irProject()
+	let callee = idleFunction(p, name: "touch", convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
+	var b = Fn.main(p)
+	let s = b.boxedSlot()
+	let u = b.boxedSlot()
+	let address = b.addr(s)
+	let value = b.load(u)
+	b.call(callee.decl, args: ir.regs2(address, b: value))
+	b.dropSlot(s)
+	expectClean("disjoint", out: runAlone(p, main: b.endWith(u), other: callee), exit: 0)
+end 'disjoint arguments at a call are fine'
+
 // Two let parameters may be given one place, each as its address: an address read is a read.
 test 'one place passed by address to two let parameters is fine'
 	var p = ir.irProject()
-	var callee = Fn.new(p, name: "look", convs: convs2(ast.Convention.convLet, b: ast.Convention.convLet))
-	let calleeFn = callee.idle()
-	let main = mainPassingOneBox(p, callee: calleeFn.decl, firstByAddress: true, secondByAddress: true)
-	expectClean("shared place", out: runAlone(p, main: main, other: calleeFn), exit: 0)
+	let callee = idleFunction(p, name: "look", convs: convs2(ast.Convention.convLet, b: ast.Convention.convLet))
+	let main = mainPassingOneBox(p, callee: callee.decl, firstByAddress: true, secondByAddress: true)
+	expectClean("shared place", out: runAlone(p, main: main, other: callee), exit: 0)
 end 'one place passed by address to two let parameters is fine'
 
 // The area a function writes its result to is changed by it: an argument that reaches the area reaches what the callee changes.
@@ -421,7 +483,7 @@ test 'an argument that overlaps what a mutating closure captured'
 	var bodyFn = body.idle()
 	bodyFn.captureTypes.push(p.builtins.countTy)
 	bodyFn.captureOwned.push(false)
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
+	var b = Fn.main(p)
 	let s = b.boxedSlot()
 	let captured = b.addr(s)
 	let at = b.b.body(bodyFn)
@@ -439,84 +501,63 @@ end 'an argument that overlaps what a mutating closure captured'
 // pointing at what moved.
 test 'changing what an argument borrows before the call runs'
 	var p = ir.irProject()
-	var callee = Fn.new(p, name: "look", convs: convs2(ast.Convention.convLet, b: ast.Convention.convLet))
-	let calleeZero = callee.konst(0)
-	let calleeFn = callee.ret(calleeZero)
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
+	let callee = idleFunction(p, name: "look", convs: convs2(ast.Convention.convLet, b: ast.Convention.convLet))
+	var b = Fn.main(p)
 	let s = b.slot(ir.IrKind.kindManaged)
-	let box = b.alloc(1)
-	b.store(s, v: box)
+	let box = b.storeNewBox(s)
 	let first = b.load(s)
 	let three = b.konst(3)
-	b.emit(ir.newStoreField(box, offset: 0, src: three, borrow: false))
+	b.storeField(box, src: three)
 	let zeroArg = b.konst(0)
 	b.call(callee.decl, args: ir.regs2(first, b: zeroArg))
-	b.dropSlot(s)
-	let zero = b.konst(0)
-	expectViolation("borrow", out: runAlone(p, main: b.ret(zero), other: calleeFn), kind: "exclusivity", fragments: says("still waiting to use", b: "", c: "", d: ""))
+	expectViolation("borrow", out: runAlone(p, main: b.endWith(s), other: callee), kind: "exclusivity", fragments: says("still waiting to use", b: "", c: "", d: ""))
 end 'changing what an argument borrows before the call runs'
 
 test 'an address is stale once the array changes'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
+	var b = Fn.main(p)
 	let s = b.slot(ir.IrKind.kindManaged)
-	let a = b.runtime(ir.Rt.rtArrayNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
+	let a = b.arrayOfWord(1)
 	b.store(s, v: a)
-	let zero0 = b.konst(0)
-	let one = b.konst(1)
-	_ = b.runtime(ir.Rt.rtArrayInsert, kind: ir.IrKind.kindScalar, args: regs3(a, b: zero0, c: one))
-	let zero1 = b.konst(0)
-	let element = b.runtime(ir.Rt.rtArrayElem, kind: ir.IrKind.kindScalar, args: ir.regs2(a, b: zero1))
-	let zero2 = b.konst(0)
+	let element = b.elementAddress(a)
 	let two = b.konst(2)
-	_ = b.runtime(ir.Rt.rtArrayInsert, kind: ir.IrKind.kindScalar, args: regs3(a, b: zero2, c: two))
-	let loaded = b.reg(ir.IrKind.kindScalar)
-	b.emit(ir.newLoadAt(loaded, addr: element, filled: false))
-	let zero = b.konst(0)
-	expectViolation("stale", out: runMain(p, main: b.ret(zero)), kind: "stale borrow", fragments: says("before the structure changed", b: "", c: "", d: ""))
+	b.insertFront(a, v: two)
+	_ = b.loadAt(element, kind: ir.IrKind.kindScalar)
+	expectViolation("stale", out: runMain(p, main: b.idle()), kind: "stale borrow", fragments: says("before the structure changed", b: "", c: "", d: ""))
 end 'an address is stale once the array changes'
 
 test 'an array that is dropped frees its elements'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
-	let a = b.runtime(ir.Rt.rtArrayNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
+	var b = Fn.main(p)
+	let a = b.newArray()
 	let e = b.alloc(1)
-	let zero0 = b.konst(0)
-	_ = b.runtime(ir.Rt.rtArrayInsert, kind: ir.IrKind.kindScalar, args: regs3(a, b: zero0, c: e))
+	b.insertFront(a, v: e)
 	b.drop(a)
-	let d = b.reg(ir.IrKind.kindScalar)
-	b.emit(ir.newLoadField(d, obj: e, offset: 0))
-	let zero = b.konst(0)
-	expectViolation("array drop", out: runMain(p, main: b.ret(zero)), kind: "use after free", fragments: says("", b: "", c: "", d: ""))
+	_ = b.loadField(e)
+	expectViolation("array drop", out: runMain(p, main: b.idle()), kind: "use after free", fragments: says("", b: "", c: "", d: ""))
 end 'an array that is dropped frees its elements'
 
 test 'a moved element is owned by the caller'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
-	let a = b.runtime(ir.Rt.rtArrayNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
-	let zero0 = b.konst(0)
+	var b = Fn.main(p)
+	let a = b.newArray()
 	let element = b.alloc(1)
-	_ = b.runtime(ir.Rt.rtArrayInsert, kind: ir.IrKind.kindScalar, args: regs3(a, b: zero0, c: element))
-	let zero1 = b.konst(0)
-	_ = b.runtime(ir.Rt.rtArrayRemove, kind: ir.IrKind.kindManaged, args: ir.regs2(a, b: zero1))
+	b.insertFront(a, v: element)
+	let zero = b.konst(0)
+	_ = b.runtime(ir.Rt.rtArrayRemove, kind: ir.IrKind.kindManaged, args: ir.regs2(a, b: zero))
 	b.drop(a)
 	// The element is the caller's now and leaks unless dropped.
-	let zero = b.konst(0)
-	expectViolation("moved element", out: runMain(p, main: b.ret(zero)), kind: "leak", fragments: says("", b: "", c: "", d: ""))
+	expectViolation("moved element", out: runMain(p, main: b.idle()), kind: "leak", fragments: says("", b: "", c: "", d: ""))
 end 'a moved element is owned by the caller'
 
 // elementReadAt is main's IR with one element, 7, in an array, and a read of the element at index with no Bounds before it,
 // as an access the checker proved in range is lowered.
 function elementReadAt(index ir.Word) returns Outcome
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
-	let a = b.runtime(ir.Rt.rtArrayNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
-	let zero = b.konst(0)
-	let seven = b.konst(7)
-	_ = b.runtime(ir.Rt.rtArrayInsert, kind: ir.IrKind.kindScalar, args: regs3(a, b: zero, c: seven))
+	var b = Fn.main(p)
+	let a = b.arrayOfWord(7)
 	let at = b.konst(index)
-	let loaded = b.reg(ir.IrKind.kindScalar)
-	b.emit(ir.newElemLoad(loaded, arr: a, index: at, shift: ir.wordElementShift, filled: false))
+	let loaded = b.elemLoad(a, index: at, filled: false)
 	b.drop(a)
 	return runMain(p, main: b.ret(loaded))
 end 'elementReadAt'
@@ -533,18 +574,15 @@ end 'a proven access out of range is a violation that names the access'
 // marked filled, as a read of an array whose slots are never empty is lowered.
 function filledReadOf(boxed bool) returns Outcome
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
-	let a = b.runtime(ir.Rt.rtArrayNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
-	let zero = b.konst(0)
+	var b = Fn.main(p)
+	let a = b.newArray()
 	var element = b.konst(0)
 	if boxed then element = b.alloc(1)
-	_ = b.runtime(ir.Rt.rtArrayInsert, kind: ir.IrKind.kindScalar, args: regs3(a, b: zero, c: element))
+	b.insertFront(a, v: element)
 	let at = b.konst(0)
-	let loaded = b.reg(ir.IrKind.kindScalar)
-	b.emit(ir.newElemLoad(loaded, arr: a, index: at, shift: ir.wordElementShift, filled: true))
+	_ = b.elemLoad(a, index: at, filled: true)
 	b.drop(a)
-	let none = b.konst(0)
-	return runMain(p, main: b.ret(none))
+	return runMain(p, main: b.idle())
 end 'filledReadOf'
 
 test 'a read of a filled slot that has no test reports nothing'
@@ -557,19 +595,60 @@ end 'a read of an empty slot that has no test is a violation that names the acce
 
 test 'a use of what the interpreter does not model ends the run as unmodelled'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
-	let a = b.runtime(ir.Rt.rtArrayNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
+	var b = Fn.main(p)
+	let a = b.newArray()
 	_ = b.runtime(ir.Rt.rtArrayCapacity, kind: ir.IrKind.kindScalar, args: ir.regs1(a))
-	let zero = b.konst(0)
-	let out = runMain(p, main: b.ret(zero))
+	let out = runMain(p, main: b.idle())
 	if not out.unmodelled or out.violations.count() != 0 or not table.contains(out.stderr, fragment: "capacity") 'wrong'
 		panic("unmodelled: {out.unmodelled}, {out.violations.count()} violations, stderr {out.stderr}")
 	end 'wrong'
 end 'a use of what the interpreter does not model ends the run as unmodelled'
 
+// oneByteSource is a String of one byte, or a byte array of one byte.
+function oneByteSource(mutates b Fn, text bool) returns ir.Reg
+	if text then return b.text("a")
+	let bytes = b.runtime(ir.Rt.rtBytesNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
+	let one = b.konst(1)
+	let zero = b.konst(0)
+	_ = b.runtime(ir.Rt.rtBytesFill, kind: ir.IrKind.kindScalar, args: regs3(bytes, b: one, c: zero))
+	return bytes
+end 'oneByteSource'
+
+// spanRefusal is what a run says on standard error when main asks an entry for the span of two bytes from index 0 of a
+// source that holds one: the entry takes (source, start, count), after a byte array that it appends to where appends, and
+// a seed, or the size of an element, after them.
+function spanRefusal(symbol ir.Rt, kind ir.IrKind, text bool, trailing Count, appends bool) returns String
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	var args = ir.RegList.create(0)
+	if appends then args.push(oneByteSource(b, text: false))
+	args.push(oneByteSource(b, text: text))
+	let start = b.konst(0)
+	let count = b.konst(2)
+	args.push(start)
+	args.push(count)
+	for _ in 0 upto trailing 'trailing'
+		let word = b.konst(1)
+		args.push(word)
+	end 'trailing'
+	_ = b.runtime(symbol, kind: kind, args: args)
+	let out = runMain(p, main: b.idle())
+	return out.stderr.clone()
+end 'spanRefusal'
+
+test 'a span outside its collection has one message whatever asks for it'
+	let bytes = "panic: a span of 2 from 0 outside a byte array of 1\n"
+	let hashed = spanRefusal(ir.Rt.rtHashBytes, kind: ir.IrKind.kindScalar, text: false, trailing: 1, appends: false)
+	let copied = spanRefusal(ir.Rt.rtBytesToStringSpan, kind: ir.IrKind.kindManaged, text: false, trailing: 0, appends: false)
+	let appended = spanRefusal(ir.Rt.rtArrayAppendSpan, kind: ir.IrKind.kindScalar, text: false, trailing: 1, appends: true)
+	if hashed != bytes or copied != bytes or appended != bytes then panic("a span of two bytes in a byte array of one says\n{hashed}{copied}{appended}")
+	let text = spanRefusal(ir.Rt.rtHashStringBytes, kind: ir.IrKind.kindScalar, text: true, trailing: 1, appends: false)
+	if text != "panic: a span of 2 from 0 outside a string of 1\n" then panic("a span of two bytes in a string of one says\n{text}")
+end 'a span outside its collection has one message whatever asks for it'
+
 test 'a checked add that overflows goes to its failure block'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
+	var b = Fn.main(p)
 	let failed = b.b.newBlock()
 	let max = b.konst(9223372036854775807)
 	let sum = b.reg(ir.IrKind.kindScalar)
@@ -607,22 +686,36 @@ end 'waitForEnd'
 function shutDownOnly(mutates p ast.Project, mutates b Fn, handle ir.Reg)
 	_ = b.runtime(ir.Rt.rtServiceShutdown, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
 	var ender = message(p, name: "ender", convs: convs1(ast.Convention.convMutates))
-	let zero = ender.konst(0)
-	let record = b.runtime(ir.Rt.rtServiceRecord, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
-	b.schedule(ender.ret(zero), record: record, captures: ir.RegList.create(0))
+	let record = b.record(handle)
+	b.schedule(ender.idle(), record: record, captures: ir.RegList.create(0))
 end 'shutDownOnly'
 
 // writer is a message of a service that writes a word to standard output.
 function writer(mutates p ast.Project, name String, word String) returns ir.IrFunction
 	var b = message(p, name: name, convs: convs1(ast.Convention.convMutates))
 	b.write(word)
-	let zero = b.konst(0)
-	return b.ret(zero)
+	return b.idle()
 end 'writer'
 
 function seedOfTest(seed Count) returns ir.Word
 	return try seed as ir.Word otherwise panic("a seed past a word")
 end 'seedOfTest'
+
+// oneMessageMain is main sending body, without captures or with a new box of two words, to a new service, and then ending
+// the service: its test ends it with its own return. main waits for the end where waits says so.
+function oneMessageMain(mutates p ast.Project, body ir.IrFunction, capturesBox bool, waits bool) returns Fn
+	var b = Fn.main(p)
+	let c = b.service(1)
+	var captures = ir.RegList.create(0)
+	if capturesBox then captures.push(b.alloc(2))
+	b.send(body.clone(), handle: c, captures: captures)
+	if waits 'waits'
+		shutDown(p, b: b, handle: c)
+	end 'waits' else 'quits'
+		shutDownOnly(p, b: b, handle: c)
+	end 'quits'
+	return b
+end 'oneMessageMain'
 
 // The process ends when main returns: a message main sent and did not wait for runs only where the seed ran it before, and
 // one left queued is named, with main's exit code kept.
@@ -631,10 +724,7 @@ test 'a message left queued when main returns does not run and is named'
 	let body = writer(p, name: "body", word: "ran;")
 	var cutOff = 0 as Count
 	for seed in 0 upto seedsToTry 'seeds'
-		var b = Fn.new(p, name: "main", convs: ir.convs0())
-		let c = b.service(1)
-		b.send(body.clone(), handle: c, captures: ir.RegList.create(0))
-		shutDownOnly(p, b: b, handle: c)
+		var b = oneMessageMain(p, body: body, capturesBox: false, waits: false)
 		let seven = b.konst(7)
 		let out = runSeed(p, main: b.ret(seven), seed: seedOfTest(seed))
 		if out.exitCode != 7 then panic("seed {seed}: exit {out.exitCode}")
@@ -655,38 +745,52 @@ test 'messages to one service run in the order they were sent'
 	let second = writer(p, name: "second", word: "2")
 	let third = writer(p, name: "third", word: "3")
 	for seed in 0 upto seedsToTry 'seeds'
-		var b = Fn.new(p, name: "main", convs: ir.convs0())
+		var b = Fn.main(p)
 		let c = b.service(1)
 		b.send(first.clone(), handle: c, captures: ir.RegList.create(0))
 		b.send(second.clone(), handle: c, captures: ir.RegList.create(0))
 		b.send(third.clone(), handle: c, captures: ir.RegList.create(0))
 		shutDown(p, b: b, handle: c)
-		let zero = b.konst(0)
-		let out = runSeed(p, main: b.ret(zero), seed: seedOfTest(seed))
-		if out.violations.count() != 0 or out.stdout != "123" 'wrong'
-			panic("seed {seed}: {out.violations.count()} violations, {out.stdout}")
-		end 'wrong'
+		let out = runCleanAt(p, main: b.idle(), seed: seed)
+		if out.stdout != "123" then panic("seed {seed}: {out.stdout}")
 	end 'seeds'
 end 'messages to one service run in the order they were sent'
+
+// twoServiceMain sends left to one service and right to another, and waits for both to end.
+function twoServiceMain(mutates p ast.Project, left ir.IrFunction, right ir.IrFunction) returns ir.IrFunction
+	var b = Fn.main(p)
+	let a = b.service(1)
+	let c = b.service(1)
+	b.send(left.clone(), handle: a, captures: ir.RegList.create(0))
+	b.send(right.clone(), handle: c, captures: ir.RegList.create(0))
+	shutDown(p, b: b, handle: a)
+	shutDown(p, b: b, handle: c)
+	return b.idle()
+end 'twoServiceMain'
+
+// sameScheduleAt runs twoServiceMain of left and right twice under the seed, which must give one output and one step
+// count, and gives the first run.
+function sameScheduleAt(mutates p ast.Project, left ir.IrFunction, right ir.IrFunction, seed Count) returns Outcome
+	let mainOne = twoServiceMain(p, left: left, right: right)
+	let mainTwo = twoServiceMain(p, left: left, right: right)
+	let first = runSeed(p, main: mainOne, seed: seedOfTest(seed))
+	let second = runSeed(p, main: mainTwo, seed: seedOfTest(seed))
+	if first.stdout != second.stdout or first.steps != second.steps 'differs'
+		panic("seed {seed} gave {first.stdout} and {second.stdout}")
+	end 'differs'
+	return first
+end 'sameScheduleAt'
 
 // Messages to two services have no order, so the seeds between them find both.
 test 'messages to two services run in either order'
 	var p = ir.irProject()
 	let left = writer(p, name: "left", word: "L")
 	let right = writer(p, name: "right", word: "R")
+	let main = twoServiceMain(p, left: left, right: right)
 	var leftFirst = 0 as Count
 	var rightFirst = 0 as Count
 	for seed in 0 upto seedsToTry 'seeds'
-		var b = Fn.new(p, name: "main", convs: ir.convs0())
-		let a = b.service(1)
-		let c = b.service(1)
-		b.send(left.clone(), handle: a, captures: ir.RegList.create(0))
-		b.send(right.clone(), handle: c, captures: ir.RegList.create(0))
-		shutDown(p, b: b, handle: a)
-		shutDown(p, b: b, handle: c)
-		let zero = b.konst(0)
-		let out = runSeed(p, main: b.ret(zero), seed: seedOfTest(seed))
-		if out.violations.count() != 0 then panic("seed {seed}: {out.violations.get(0)}")
+		let out = runCleanAt(p, main: main, seed: seed)
 		if out.stdout == "LR" 'lr'
 			leftFirst = table.successor(leftFirst)
 		end 'lr' else if out.stdout == "RL" 'rl'
@@ -700,30 +804,12 @@ test 'messages to two services run in either order'
 	end 'one'
 end 'messages to two services run in either order'
 
-function twoServiceMain(mutates p ast.Project, left ir.IrFunction, right ir.IrFunction) returns ir.IrFunction
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
-	let a = b.service(1)
-	let c = b.service(1)
-	b.send(left.clone(), handle: a, captures: ir.RegList.create(0))
-	b.send(right.clone(), handle: c, captures: ir.RegList.create(0))
-	shutDown(p, b: b, handle: a)
-	shutDown(p, b: b, handle: c)
-	let zero = b.konst(0)
-	return b.ret(zero)
-end 'twoServiceMain'
-
 test 'the same seed gives the same schedule'
 	var p = ir.irProject()
 	let left = writer(p, name: "left", word: "L")
 	let right = writer(p, name: "right", word: "R")
 	for seed in 0 upto seedsToTry 'seeds'
-		let mainOne = twoServiceMain(p, left: left, right: right)
-		let mainTwo = twoServiceMain(p, left: left, right: right)
-		let first = runSeed(p, main: mainOne, seed: seedOfTest(seed))
-		let second = runSeed(p, main: mainTwo, seed: seedOfTest(seed))
-		if first.stdout != second.stdout or first.steps != second.steps 'differs'
-			panic("seed {seed} gave {first.stdout} and {second.stdout}")
-		end 'differs'
+		_ = sameScheduleAt(p, left: left, right: right, seed: seed)
 	end 'seeds'
 end 'the same seed gives the same schedule'
 
@@ -732,19 +818,15 @@ end 'the same seed gives the same schedule'
 test 'a captured value that the sender still owns'
 	var p = ir.irProject()
 	var body = message(p, name: "body", convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
-	let bodyZero = body.konst(0)
-	let bodyFn = body.ret(bodyZero)
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
+	let bodyFn = body.idle()
+	var b = Fn.main(p)
 	let c = b.service(1)
-	let s = b.slot(ir.IrKind.kindManaged)
-	let boxs = b.alloc(1)
-	b.store(s, v: boxs)
+	let s = b.boxedSlot()
 	let captured = b.load(s)
 	// The run stops at the behaviour's capture, so it takes no place in the gate, which no message would give back.
-	let record = b.runtime(ir.Rt.rtServiceRecord, kind: ir.IrKind.kindScalar, args: ir.regs1(c))
+	let record = b.record(c)
 	b.schedule(bodyFn, record: record, captures: ir.regs1(captured))
-	let zero = b.konst(0)
-	expectViolation("captured", out: runSeed(p, main: b.ret(zero), seed: 0), kind: "data race", fragments: says("captures", b: "still owns", c: "", d: ""))
+	expectViolation("captured", out: runSeed(p, main: b.idle(), seed: 0), kind: "data race", fragments: says("captures", b: "still owns", c: "", d: ""))
 end 'a captured value that the sender still owns'
 
 // A value that was in flight when the message was sent and then became main's belongs to main: the message that reads it,
@@ -753,13 +835,11 @@ test 'a thread reading what another thread owns'
 	var p = ir.irProject()
 	var body = message(p, name: "body", convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
 	let box = body.param(1, kind: ir.IrKind.kindManaged)
-	let field = body.reg(ir.IrKind.kindScalar)
-	body.emit(ir.newLoadField(field, obj: box, offset: 0))
-	let bodyZero = body.konst(0)
-	let bodyFn = body.ret(bodyZero)
+	_ = body.loadField(box)
+	let bodyFn = body.idle()
 	var raced = 0 as Count
 	for seed in 0 upto seedsToTry 'seeds'
-		var b = Fn.new(p, name: "main", convs: ir.convs0())
+		var b = Fn.main(p)
 		let c = b.service(1)
 		let s = b.slot(ir.IrKind.kindManaged)
 		let captured = b.alloc(1)
@@ -771,8 +851,7 @@ test 'a thread reading what another thread owns'
 		end 'wait'
 		waitForEnd(b, handle: c)
 		b.dropSlot(s)
-		let zero = b.konst(0)
-		let out = runSeed(p, main: b.ret(zero), seed: seedOfTest(seed))
+		let out = runSeed(p, main: b.idle(), seed: seedOfTest(seed))
 		for i in 0 upto out.violations.count() 'violations'
 			if table.contains(out.violations.get(i), fragment: "memory-model violation: data race") and table.contains(out.violations.get(i), fragment: "belongs to the thread") 'race'
 				raced = table.successor(raced)
@@ -784,46 +863,36 @@ end 'a thread reading what another thread owns'
 
 test 'changing a value that is part of a frozen value'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
-	let box = b.alloc(1)
-	let frozen = b.runtime(ir.Rt.rtFrozenFreeze, kind: ir.IrKind.kindManaged, args: ir.regs1(box))
-	let inner = b.runtime(ir.Rt.rtFrozenGet, kind: ir.IrKind.kindManaged, args: ir.regs1(frozen))
+	var b = Fn.main(p)
+	let frozen = b.frozenBox()
+	let inner = b.frozenGet(frozen)
 	let nine = b.konst(9)
-	b.emit(ir.newStoreField(inner, offset: 0, src: nine, borrow: false))
-	let zero = b.konst(0)
-	expectViolation("frozen change", out: runMain(p, main: b.ret(zero)), kind: "change to a frozen value", fragments: says("part of a frozen value", b: "", c: "", d: ""))
+	b.storeField(inner, src: nine)
+	expectViolation("frozen change", out: runMain(p, main: b.idle()), kind: "change to a frozen value", fragments: says("part of a frozen value", b: "", c: "", d: ""))
 end 'changing a value that is part of a frozen value'
 
 test 'reading a frozen value is fine'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
-	let box = b.alloc(1)
-	let frozen = b.runtime(ir.Rt.rtFrozenFreeze, kind: ir.IrKind.kindManaged, args: ir.regs1(box))
-	let inner = b.runtime(ir.Rt.rtFrozenGet, kind: ir.IrKind.kindManaged, args: ir.regs1(frozen))
-	let field = b.reg(ir.IrKind.kindScalar)
-	b.emit(ir.newLoadField(field, obj: inner, offset: 0))
+	var b = Fn.main(p)
+	let frozen = b.frozenBox()
+	let inner = b.frozenGet(frozen)
+	_ = b.loadField(inner)
 	b.drop(frozen)
-	let zero = b.konst(0)
-	expectClean("frozen read", out: runMain(p, main: b.ret(zero)), exit: 0)
+	expectClean("frozen read", out: runMain(p, main: b.idle()), exit: 0)
 end 'reading a frozen value is fine'
 
 // One count for a frozen value, however many objects it holds: the value is freed with its last owner.
 test 'a frozen value is freed with its last owner'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
+	var b = Fn.main(p)
 	let outer = b.alloc(1)
 	let inner = b.alloc(1)
-	b.emit(ir.newStoreField(outer, offset: 0, src: inner, borrow: false))
-	let frozen = b.runtime(ir.Rt.rtFrozenFreeze, kind: ir.IrKind.kindManaged, args: ir.regs1(outer))
-	let other = b.runtime(ir.Rt.rtShare, kind: ir.IrKind.kindManaged, args: ir.regs1(frozen))
+	b.storeField(outer, src: inner)
+	let frozen = b.frozenOf(outer)
+	let other = b.share(frozen)
 	b.drop(frozen)
 	b.drop(other)
-	let zero = b.konst(0)
-	var fns = ir.IrFunctionList.create(0)
-	fns.push(b.ret(zero))
-	var modules = backend.FunctionLists.create(0)
-	modules.push(fns)
-	let out = run(p, modules: modules, entry: (try modules.get(0).get(0) otherwise panic("modules: index out of range")).decl, stepLimit: defaultStepLimit, deadlineMs: noDeadlineMs, workingDirectory: "", seed: 0, wantFrees: true, races: true, stdin: "", honoursHashEnvironment: false)
+	let out = runWith(p, main: b.idle(), others: ir.IrFunctionList.create(0), seed: 0, deadlineMs: noDeadlineMs, wantFrees: true)
 	if out.violations.count() != 0 then panic("{out.violations.get(0)}")
 	if out.frees.count() != 3 or out.frees.get(0) != "frozen value" or out.frees.get(1) != "record" or out.frees.get(2) != "record" 'order'
 		panic("freed {out.frees.count()} values, the first {out.freeAt(0)}")
@@ -832,57 +901,47 @@ end 'a frozen value is freed with its last owner'
 
 test 'a frozen value is still there while an owner holds it'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
-	let box = b.alloc(1)
-	let frozen = b.runtime(ir.Rt.rtFrozenFreeze, kind: ir.IrKind.kindManaged, args: ir.regs1(box))
-	let other = b.runtime(ir.Rt.rtShare, kind: ir.IrKind.kindManaged, args: ir.regs1(frozen))
+	var b = Fn.main(p)
+	let frozen = b.frozenBox()
+	let other = b.share(frozen)
 	b.drop(frozen)
-	let inner = b.runtime(ir.Rt.rtFrozenGet, kind: ir.IrKind.kindManaged, args: ir.regs1(other))
-	let field = b.reg(ir.IrKind.kindScalar)
-	b.emit(ir.newLoadField(field, obj: inner, offset: 0))
+	let inner = b.frozenGet(other)
+	_ = b.loadField(inner)
 	b.drop(other)
-	let zero = b.konst(0)
-	expectClean("frozen held", out: runMain(p, main: b.ret(zero)), exit: 0)
+	expectClean("frozen held", out: runMain(p, main: b.idle()), exit: 0)
 end 'a frozen value is still there while an owner holds it'
 
 test 'a dropped frozen value that a place still holds'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
-	let box = b.alloc(1)
-	let frozen = b.runtime(ir.Rt.rtFrozenFreeze, kind: ir.IrKind.kindManaged, args: ir.regs1(box))
+	var b = Fn.main(p)
+	let frozen = b.frozenBox()
 	let s = b.slot(ir.IrKind.kindManaged)
 	b.store(s, v: frozen)
 	b.drop(frozen)
-	let zero = b.konst(0)
-	expectViolation("frozen held by a place", out: runMain(p, main: b.ret(zero)), kind: "reference count", fragments: says("still referenced", b: "", c: "", d: ""))
+	expectViolation("frozen held by a place", out: runMain(p, main: b.idle()), kind: "reference count", fragments: says("still referenced", b: "", c: "", d: ""))
 end 'a dropped frozen value that a place still holds'
 
 test 'a frozen value that no one drops leaks'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
-	let box = b.alloc(1)
-	_ = b.runtime(ir.Rt.rtFrozenFreeze, kind: ir.IrKind.kindManaged, args: ir.regs1(box))
-	let zero = b.konst(0)
-	expectViolation("frozen leak", out: runMain(p, main: b.ret(zero)), kind: "leak", fragments: says("frozen value", b: "", c: "", d: ""))
+	var b = Fn.main(p)
+	_ = b.frozenBox()
+	expectViolation("frozen leak", out: runMain(p, main: b.idle()), kind: "leak", fragments: says("frozen value", b: "", c: "", d: ""))
 end 'a frozen value that no one drops leaks'
 
 test 'a service that is never ended leaks'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
+	var b = Fn.main(p)
 	_ = b.service(1)
-	let zero = b.konst(0)
-	expectViolation("service leak", out: runMain(p, main: b.ret(zero)), kind: "leak", fragments: says("service", b: "", c: "", d: ""))
+	expectViolation("service leak", out: runMain(p, main: b.idle()), kind: "leak", fragments: says("service", b: "", c: "", d: ""))
 end 'a service that is never ended leaks'
 
 test 'dropping a frozen value once too often'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
-	let box = b.alloc(1)
-	let frozen = b.runtime(ir.Rt.rtFrozenFreeze, kind: ir.IrKind.kindManaged, args: ir.regs1(box))
+	var b = Fn.main(p)
+	let frozen = b.frozenBox()
 	b.drop(frozen)
 	b.drop(frozen)
-	let zero = b.konst(0)
-	expectViolation("frozen twice", out: runMain(p, main: b.ret(zero)), kind: "double free", fragments: says("", b: "", c: "", d: ""))
+	expectViolation("frozen twice", out: runMain(p, main: b.idle()), kind: "double free", fragments: says("", b: "", c: "", d: ""))
 end 'dropping a frozen value once too often'
 
 // A handle keeps nothing alive: a message that is still waiting keeps its service, and the state it owns, alive.
@@ -890,93 +949,62 @@ test 'a queued message keeps its service alive'
 	var p = ir.irProject()
 	var body = message(p, name: "body", convs: convs1(ast.Convention.convMutates))
 	let addr = body.param(0, kind: ir.IrKind.kindScalar)
-	let value = body.reg(ir.IrKind.kindManaged)
-	body.emit(ir.newLoadAt(value, addr: addr, filled: false))
-	let field = body.reg(ir.IrKind.kindScalar)
-	body.emit(ir.newLoadField(field, obj: value, offset: 0))
-	let bodyZero = body.konst(0)
-	let bodyFn = body.ret(bodyZero)
+	let value = body.loadAt(addr, kind: ir.IrKind.kindManaged)
+	_ = body.loadField(value)
+	let bodyFn = body.idle()
 	for seed in 0 upto seedsToTry 'seeds'
-		var b = Fn.new(p, name: "main", convs: ir.convs0())
-		let c = b.service(1)
-		b.send(bodyFn.clone(), handle: c, captures: ir.RegList.create(0))
-		shutDown(p, b: b, handle: c)
-		let zero = b.konst(0)
-		let out = runSeed(p, main: b.ret(zero), seed: seedOfTest(seed))
-		if out.violations.count() != 0 then panic("seed {seed}: {out.violations.get(0)}")
+		var b = oneMessageMain(p, body: bodyFn, capturesBox: false, waits: true)
+		_ = runCleanAt(p, main: b.idle(), seed: seed)
 	end 'seeds'
 end 'a queued message keeps its service alive'
 
-// A message owns what it captures, and frees it when it ends.
-test 'a captured value is freed by the message'
-	var p = ir.irProject()
+// capturingBody is a message that takes a box it consumes into a slot, and drops the slot where frees says so.
+function capturingBody(mutates p ast.Project, frees bool) returns ir.IrFunction
 	var body = message(p, name: "body", convs: convs2(ast.Convention.convMutates, b: ast.Convention.convConsumes))
 	let slot = body.slot(ir.IrKind.kindManaged)
 	let param = body.param(1, kind: ir.IrKind.kindManaged)
 	body.store(slot, v: param)
-	body.dropSlot(slot)
-	let bodyZero = body.konst(0)
-	let bodyFn = body.ret(bodyZero)
+	if frees then body.dropSlot(slot)
+	return body.idle()
+end 'capturingBody'
+
+// A message owns what it captures, and frees it when it ends.
+test 'a captured value is freed by the message'
+	var p = ir.irProject()
+	let bodyFn = capturingBody(p, frees: true)
 	for seed in 0 upto seedsToTry 'seeds'
-		var b = Fn.new(p, name: "main", convs: ir.convs0())
-		let c = b.service(1)
-		let captured = b.alloc(2)
-		b.send(bodyFn.clone(), handle: c, captures: ir.regs1(captured))
-		shutDown(p, b: b, handle: c)
-		let zero = b.konst(0)
-		let out = runSeed(p, main: b.ret(zero), seed: seedOfTest(seed))
-		if out.violations.count() != 0 then panic("seed {seed}: {out.violations.get(0)}")
+		var b = oneMessageMain(p, body: bodyFn, capturesBox: true, waits: true)
+		_ = runCleanAt(p, main: b.idle(), seed: seed)
 	end 'seeds'
 end 'a captured value is freed by the message'
 
 test 'a captured value that the message never frees'
 	var p = ir.irProject()
-	var body = message(p, name: "body", convs: convs2(ast.Convention.convMutates, b: ast.Convention.convConsumes))
-	let slot = body.slot(ir.IrKind.kindManaged)
-	let param = body.param(1, kind: ir.IrKind.kindManaged)
-	body.store(slot, v: param)
-	let bodyZero = body.konst(0)
-	let bodyFn = body.ret(bodyZero)
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
-	let c = b.service(1)
-	let captured = b.alloc(2)
-	b.send(bodyFn, handle: c, captures: ir.regs1(captured))
-	shutDown(p, b: b, handle: c)
-	let zero = b.konst(0)
-	expectViolation("never freed", out: runSeed(p, main: b.ret(zero), seed: 0), kind: "leak", fragments: says("slot s0 still owns", b: "", c: "", d: ""))
+	let bodyFn = capturingBody(p, frees: false)
+	var b = oneMessageMain(p, body: bodyFn, capturesBox: true, waits: true)
+	expectViolation("never freed", out: runSeed(p, main: b.idle(), seed: 0), kind: "leak", fragments: says("slot s0 still owns", b: "", c: "", d: ""))
 end 'a captured value that the message never frees'
 
 // A frame that returns gives its slots to the next frame of its function: an address taken of a slot in the first, which
 // the first leaves in a box, is stale in the second, which holds the same cells.
 test 'an address of a slot is stale once another frame of its function holds the slot'
 	var p = ir.irProject()
-	var user = Fn.new(p, name: "use", convs: convs1(ast.Convention.convMutates))
-	let userZero = user.konst(0)
-	let userFn = user.ret(userZero)
+	let userFn = idleFunction(p, name: "use", convs: convs1(ast.Convention.convMutates))
 	var leaker = Fn.new(p, name: "leak", convs: convs1(ast.Convention.convLet))
 	let s = leaker.slot(ir.IrKind.kindScalar)
 	let holder = leaker.param(0, kind: ir.IrKind.kindManaged)
-	let left = leaker.reg(ir.IrKind.kindScalar)
-	leaker.emit(ir.newLoadField(left, obj: holder, offset: 0))
-	leaker.call(user.decl, args: ir.regs1(left))
+	let left = leaker.loadField(holder)
+	leaker.call(userFn.decl, args: ir.regs1(left))
 	let address = leaker.addr(s)
-	leaker.emit(ir.newStoreField(holder, offset: 0, src: address, borrow: false))
-	let leakerZero = leaker.konst(0)
-	let leakerFn = leaker.ret(leakerZero)
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
-	let box = b.slot(ir.IrKind.kindManaged)
-	let made = b.alloc(1)
-	b.store(box, v: made)
+	leaker.storeField(holder, src: address)
+	let leakerFn = leaker.idle()
+	var b = Fn.main(p)
+	let box = b.boxedSlot()
 	let once = b.load(box)
 	b.call(leaker.decl, args: ir.regs1(once))
 	let twice = b.load(box)
 	b.call(leaker.decl, args: ir.regs1(twice))
-	b.dropSlot(box)
-	let zero = b.konst(0)
-	var others = ir.IrFunctionList.create(0)
-	others.push(leakerFn)
-	others.push(userFn)
-	let out = runWith(p, main: b.ret(zero), others: others, seed: 0)
+	let out = runWith(p, main: b.endWith(box), others: twoFunctions(leakerFn, b: userFn), seed: 0, deadlineMs: noDeadlineMs, wantFrees: false)
 	expectViolation("reused", out: out, kind: "stale borrow", fragments: says("argument 0 of the call to use", b: "a slot of leak, which has returned", c: "", d: ""))
 end 'an address of a slot is stale once another frame of its function holds the slot'
 
@@ -984,40 +1012,27 @@ end 'an address of a slot is stale once another frame of its function holds the 
 // the first is a use after free in the second, which holds the same cell.
 test 'an address of an element of a freed array is a use after free once another array holds its place'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
-	let first = b.runtime(ir.Rt.rtArrayNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
-	let zero0 = b.konst(0)
-	let one = b.konst(1)
-	_ = b.runtime(ir.Rt.rtArrayInsert, kind: ir.IrKind.kindScalar, args: regs3(first, b: zero0, c: one))
-	let zero1 = b.konst(0)
-	let element = b.runtime(ir.Rt.rtArrayElem, kind: ir.IrKind.kindScalar, args: ir.regs2(first, b: zero1))
+	var b = Fn.main(p)
+	let first = b.arrayOfWord(1)
+	let element = b.elementAddress(first)
 	b.drop(first)
-	let second = b.runtime(ir.Rt.rtArrayNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
-	let zero2 = b.konst(0)
-	let two = b.konst(2)
-	_ = b.runtime(ir.Rt.rtArrayInsert, kind: ir.IrKind.kindScalar, args: regs3(second, b: zero2, c: two))
-	let loaded = b.reg(ir.IrKind.kindScalar)
-	b.emit(ir.newLoadAt(loaded, addr: element, filled: false))
-	let zero = b.konst(0)
-	expectViolation("reused", out: runMain(p, main: b.ret(zero)), kind: "use after free", fragments: says("an address into a value that was freed", b: "", c: "", d: ""))
+	_ = b.arrayOfWord(2)
+	_ = b.loadAt(element, kind: ir.IrKind.kindScalar)
+	expectViolation("reused", out: runMain(p, main: b.idle()), kind: "use after free", fragments: says("an address into a value that was freed", b: "", c: "", d: ""))
 end 'an address of an element of a freed array is a use after free once another array holds its place'
 
 // A program of more instructions than the interpreter runs between two readings of the clock is ended by a deadline that has
 // already passed, as by the step limit, and runs to its end with none.
 test 'a run past its deadline in real time is a timeout'
 	var p = ir.irProject()
-	var b = Fn.new(p, name: "main", convs: ir.convs0())
+	var b = Fn.main(p)
 	for i in 0 upto clockCheckSteps * 2 'instructions'
 		_ = b.konst(i as ir.Word)
 	end 'instructions'
-	let zero = b.konst(0)
-	var fns = ir.IrFunctionList.create(0)
-	fns.push(b.ret(zero))
-	var modules = backend.FunctionLists.create(0)
-	modules.push(fns)
-	let late = run(p, modules: modules, entry: (try modules.get(0).get(0) otherwise panic("modules: index out of range")).decl, stepLimit: defaultStepLimit, deadlineMs: 0, workingDirectory: "", seed: 0, wantFrees: false, races: true, stdin: "", honoursHashEnvironment: false)
+	let main = b.idle()
+	let late = runWith(p, main: main, others: ir.IrFunctionList.create(0), seed: 0, deadlineMs: 0, wantFrees: false)
 	if not late.timedOut then panic("a run past its deadline ended after {late.steps} steps")
-	let free = run(p, modules: modules, entry: (try modules.get(0).get(0) otherwise panic("modules: index out of range")).decl, stepLimit: defaultStepLimit, deadlineMs: noDeadlineMs, workingDirectory: "", seed: 0, wantFrees: false, races: true, stdin: "", honoursHashEnvironment: false)
+	let free = runMain(p, main: main)
 	if free.timedOut or free.violations.count() != 0 then panic("a run with no deadline did not end clean")
 end 'a run past its deadline in real time is a timeout'
 

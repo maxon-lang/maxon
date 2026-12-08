@@ -58,23 +58,35 @@ type Clocks
 		return f < open.count() and open.get(f) > 0
 	end 'active'
 
-	// knows is the clock of u that t has, 0 for none.
-	function knows(t Count, u Count) returns Count
-		if t >= otherT.count() then return 0
+	// position is where u is, or would go, among the threads t has a clock of.
+	function position(t Count, u Count) returns Count
 		var lo = 0 as Count
-		var hi = otherT.get(t).count()
+		var hi = (try otherT.get(t) otherwise panic("otherT: index out of range")).count()
 		while lo < hi 'search'
 			let mid = lo + (hi - lo) / 2
-			let at = try otherT.get(t).get(mid) otherwise panic("otherT: index out of range")
-			if at == u then return try otherC.get(t).get(mid) otherwise panic("otherC: index out of range")
-			if at < u 'above'
+			if (try otherT.get(t).get(mid) otherwise panic("otherT: index out of range")) < u 'above'
 				lo = mid + 1
 			end 'above' else 'below'
 				hi = mid
 			end 'below'
 		end 'search'
+		return lo
+	end 'position'
+
+	// knows is the clock of u that t has, 0 for none.
+	function knows(t Count, u Count) returns Count
+		if t >= otherT.count() then return 0
+		let at = self.position(t, u: u)
+		if self.holds(t, at: at, u: u) 'known'
+			return try otherC.get(t).get(at) otherwise panic("otherC: index out of range")
+		end 'known'
 		return 0
 	end 'knows'
+
+	// holds is whether the clock t has of u is at position at.
+	function holds(t Count, at Count, u Count) returns bool
+		return at < (try otherT.get(t) otherwise panic("otherT: index out of range")).count() and (try otherT.get(t).get(at) otherwise panic("otherT: index out of range")) == u
+	end 'holds'
 
 	// ordered is whether the access of u at clock c comes before what t does now.
 	function ordered(u Count, c Count, t Count) returns bool
@@ -83,23 +95,13 @@ type Clocks
 
 	// learn raises what t has of u's clock to c.
 	function learn(mutates self, t Count, u Count, c Count)
-		var lo = 0 as Count
-		var hi = (try otherT.get(t) otherwise panic("otherT: index out of range")).count()
-		while lo < hi 'search'
-			let mid = lo + (hi - lo) / 2
-			let at = try otherT.get(t).get(mid) otherwise panic("otherT: index out of range")
-			if at == u 'found'
-				if (try otherC.get(t).get(mid) otherwise panic("otherC: index out of range")) < c then try otherC.get(t).set(mid, value: c) otherwise panic("otherC: index out of range")
-				return
-			end 'found'
-			if at < u 'above'
-				lo = mid + 1
-			end 'above' else 'below'
-				hi = mid
-			end 'below'
-		end 'search'
-		(try otherT.get(t) otherwise panic("otherT: index out of range")).insert(lo, value: u)
-		(try otherC.get(t) otherwise panic("otherC: index out of range")).insert(lo, value: c)
+		let at = self.position(t, u: u)
+		if self.holds(t, at: at, u: u) 'found'
+			if (try otherC.get(t).get(at) otherwise panic("otherC: index out of range")) < c then try otherC.get(t).set(at, value: c) otherwise panic("otherC: index out of range")
+			return
+		end 'found'
+		(try otherT.get(t) otherwise panic("otherT: index out of range")).insert(at, value: u)
+		(try otherC.get(t) otherwise panic("otherC: index out of range")).insert(at, value: c)
 	end 'learn'
 
 	// fork makes k a thread that parent forked: k has what parent has done so far, and parent's clock moves on, so that

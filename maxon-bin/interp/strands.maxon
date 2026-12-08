@@ -337,25 +337,25 @@ function giveValue(mutates vm Vm, f ir.IrFunction, x ir.Instr, row Count)
 	try vm.promises.valueR.set(row, value: 0) otherwise panic("Promises.valueR: an index past the end")
 end 'giveValue'
 
+// waitUnlessFinished waits for the promise row where it has not finished, and says whether it did.
+function waitUnlessFinished(mutates vm Vm, row Count) returns bool
+	if vm.promises.finishedAt(row) then return false
+	waitFor(vm, row: row)
+	vm.ticked = true
+	return true
+end 'waitUnlessFinished'
+
 function entryAsyncAwait(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let o = try promiseArg(vm, f: f, x: x, what: "an await")
 	let row = vm.h.oDataAt(o)
-	if not vm.promises.finishedAt(row) 'running'
-		waitFor(vm, row: row)
-		vm.ticked = true
-		return
-	end 'running'
+	if waitUnlessFinished(vm, row: row) then return
 	giveValue(vm, f: f, x: x, row: row)
 	freePromise(vm, o: o)
 end 'entryAsyncAwait'
 
 function entryAsyncWait(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let o = try promiseArg(vm, f: f, x: x, what: "an await")
-	let row = vm.h.oDataAt(o)
-	if not vm.promises.finishedAt(row) 'running'
-		waitFor(vm, row: row)
-		vm.ticked = true
-	end 'running'
+	_ = waitUnlessFinished(vm, row: vm.h.oDataAt(o))
 end 'entryAsyncWait'
 
 function entryAsyncError(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -635,6 +635,13 @@ function isEndedRecord(vm Vm, svc Count) returns bool
 	return svc == vm.endedService
 end 'isEndedRecord'
 
+// refusedClosed gives the word of a send to a service whose gate says it is shut down, and says whether it was.
+function refusedClosed(mutates vm Vm, x ir.Instr, gate Count) returns bool
+	if gate < serviceClosed then return false
+	giveNum(vm, x: x, n: caseWord(ast.sendServiceStopped))
+	return true
+end 'refusedClosed'
+
 // entryServiceReserve takes a place in a service's mailbox for a message, unless the service is shut down, which it gives as
 // the case of SendError plus 1, and else gives the service's record (Vm.setRecord), and slows the sender of a service that is
 // behind or muted (senderSlowed).
@@ -642,11 +649,8 @@ function entryServiceReserve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws 
 	let svc = try handleService(vm, f: f, x: x, i: 0, what: "a send")
 	let at = vm.h.oDataAt(svc)
 	let gate = vm.h.sharedAt(at).gate
-	if gate >= serviceClosed 'closed'
-		giveNum(vm, x: x, n: caseWord(ast.sendServiceStopped))
-		return
-	end 'closed'
-	let queued = gate + 1
+	if refusedClosed(vm, x: x, gate: gate) then return
+	let queued = try gate + 1 otherwise panic("interp: a service's gate past a word")
 	vm.h.sharedAt(at).gate = queued
 	vm.setRecord(result(x), o: svc)
 	noteReserved(vm, receiver: svc)
@@ -696,15 +700,12 @@ function entryServiceTryReserve(mutates vm Vm, f ir.IrFunction, x ir.Instr) thro
 	let svc = try handleService(vm, f: f, x: x, i: 0, what: "a send")
 	let at = vm.h.oDataAt(svc)
 	let gate = vm.h.sharedAt(at).gate
-	if gate >= serviceClosed 'closed'
-		giveNum(vm, x: x, n: caseWord(ast.sendServiceStopped))
-		return
-	end 'closed'
+	if refusedClosed(vm, x: x, gate: gate) then return
 	if slowsSenders(vm, at: at, queued: gate) or coinBehind(vm) 'behind'
 		giveNum(vm, x: x, n: sendBehind)
 		return
 	end 'behind'
-	vm.h.sharedAt(at).gate = gate + 1
+	vm.h.sharedAt(at).gate = try gate + 1 otherwise panic("interp: a service's gate past a word")
 	giveNum(vm, x: x, n: 0)
 	noteReserved(vm, receiver: svc)
 end 'entryServiceTryReserve'
@@ -744,9 +745,7 @@ end 'entryServicePutPending'
 
 // entryServiceTakePending gives the box of a pending word, given the address of the service's state, and leaves it empty.
 function entryServiceTakePending(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let c = vm.address(argAt(f, x: x, i: 0))
-	let svc = vm.h.cellHolderAt(c)
-	if c == 0 or vm.h.oKindAt(svc) != kindService then panic("interp: rt.service.takePending is given no service's state")
+	let svc = stateService(vm, f: f, x: x, what: "rt.service.takePending")
 	let slot = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
 	let at = vm.h.oDataAt(svc)
 	let box = exchange(vm.h.sharedAt(at).pendingAt(slot), value: 0)
@@ -1194,17 +1193,22 @@ function addOwner(mutates vm Vm, svc Count)
 	vm.h.sharedAt(at).count = try vm.h.sharedAt(at).count + 1 otherwise panic("interp: a count past a word")
 end 'addOwner'
 
+// stoppedAtStart notes the message b stopped and gives word where the service whose data is at was stopped at once, and
+// says whether it was.
+function stoppedAtStart(mutates vm Vm, x ir.Instr, at Count, b Count, word ir.Word) returns bool
+	if not vm.h.sharedAt(at).stoppedNow then return false
+	noteStopped(vm, b: b)
+	giveNum(vm, x: x, n: word)
+	return true
+end 'stoppedAtStart'
+
 // entryServiceStopStart is entryServiceStart of a message of a type that implements StopsNow, and says whether its service was
 // stopped at once, so that it is not handled.
 function entryServiceStopStart(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let svc = stateService(vm, f: f, x: x, what: "rt.service.stopStart")
 	let at = vm.h.oDataAt(svc)
 	let b = try startMessage(vm, svc: svc, posted: false)
-	if vm.h.sharedAt(at).stoppedNow 'stopped'
-		noteStopped(vm, b: b)
-		giveNum(vm, x: x, n: stopStoppedWord)
-		return
-	end 'stopped'
+	if stoppedAtStart(vm, x: x, at: at, b: b, word: stopStoppedWord) then return
 	noteHandled(vm, b: b)
 	giveNum(vm, x: x, n: 0)
 end 'entryServiceStopStart'
@@ -1219,6 +1223,13 @@ function entryReplyNew(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	giveRef(vm, x: x, o: o)
 end 'entryReplyNew'
 
+// setPromiseValue keeps the two words of register r as the value of the promise row.
+function setPromiseValue(mutates vm Vm, row Count, r ir.Reg)
+	let at = vm.regAt(r)
+	try vm.promises.valueN.set(row, value: try vm.regN.get(at) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Promises.valueN: an index past the end")
+	try vm.promises.valueR.set(row, value: try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Promises.valueR: an index past the end")
+end 'setPromiseValue'
+
 // entryReplyGive finishes a reply with what the handler returned and failed with, each handed on to the reply. The sender
 // owns the cell, which the message reaches as the runtime's message reaches its green thread's record.
 function entryReplyGive(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -1231,10 +1242,8 @@ function entryReplyGive(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let err = argAt(f, x: x, i: 2)
 	if isManaged(f, r: value) then try requireHandedOn(vm, src: value, verb: "replies with")
 	if isManaged(f, r: err) then try requireHandedOn(vm, src: err, verb: "replies with")
-	let v = vm.regAt(value)
 	let e = vm.regAt(err)
-	try vm.promises.valueN.set(row, value: try vm.regN.get(v) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Promises.valueN: an index past the end")
-	try vm.promises.valueR.set(row, value: try vm.regR.get(v) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Promises.valueR: an index past the end")
+	setPromiseValue(vm, row: row, r: value)
 	try vm.promises.errN.set(row, value: try vm.regN.get(e) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Promises.errN: an index past the end")
 	try vm.promises.errR.set(row, value: try vm.regR.get(e) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Promises.errR: an index past the end")
 	finishPromise(vm, row: row)
@@ -1329,9 +1338,7 @@ function entryReplyAnswer(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Hal
 	if vm.promises.finishedAt(row) 'twice'
 		oracleFails(vm, oracle: oracleOnce, found: "a deferred reply (promise row {row}) was answered after it was answered or failed")
 	end 'twice' else 'first'
-		let v = vm.regAt(value)
-		try vm.promises.valueN.set(row, value: try vm.regN.get(v) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Promises.valueN: an index past the end")
-		try vm.promises.valueR.set(row, value: try vm.regR.get(v) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Promises.valueR: an index past the end")
+		setPromiseValue(vm, row: row, r: value)
 		try vm.promises.errN.set(row, value: 0) otherwise panic("Promises.errN: an index past the end")
 		try vm.promises.errR.set(row, value: 0) otherwise panic("Promises.errR: an index past the end")
 		finishPromise(vm, row: row)
@@ -1425,11 +1432,7 @@ function entryServiceShedStart(mutates vm Vm, f ir.IrFunction, x ir.Instr) throw
 	let at = vm.h.oDataAt(svc)
 	let b = try startMessage(vm, svc: svc, posted: false)
 	vm.h.sharedAt(at).sheds = true
-	if vm.h.sharedAt(at).stoppedNow 'stopped'
-		noteStopped(vm, b: b)
-		giveNum(vm, x: x, n: shedStoppedWord)
-		return
-	end 'stopped'
+	if stoppedAtStart(vm, x: x, at: at, b: b, word: shedStoppedWord) then return
 	let slot = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
 	let horizon = vm.h.sharedAt(at).pendingAt(slot)
 	if horizon == b 'last'
@@ -1493,10 +1496,7 @@ function entryServiceViewMessages(mutates vm Vm, f ir.IrFunction, x ir.Instr) th
 	for i in 0 upto vm.viewAt(view).count() 'messages'
 		let b = try vm.viewAt(view).get(i) otherwise panic("viewAt: index out of range")
 		let message = try messageBox(vm, b: b)
-		let cell = vm.h.newCell(arr)
-		try vm.h.cellR.set(cell, value: try message as ir.Word otherwise panic("interp: a handle past a word")) otherwise panic("Heap.cellR: an index past the end")
-		try vm.h.oOwner.set(message, value: cell) otherwise panic("Heap.oOwner: an index past the end")
-		vm.h.elementAt(vm.h.oDataAt(arr)).push(cell)
+		pushOwned(vm, arr: arr, o: message)
 	end 'messages'
 	while vm.viewArrays.count() <= view 'grow'
 		vm.viewArrays.push(0)
