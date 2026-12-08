@@ -765,11 +765,15 @@
   `.clone()`, and so does naming it in a `for (a, b) in xs` over a collection of them. A tuple of bare numbers has the ranges of
   its numbers (`(int(1 to 1), int(2 to 2))`, for the messages that name it), not `(int, int)`, and two tuple literals of
   different numbers are two types. The spelling `t._0` of an element that some of Maxon's specs use is written `t.0` by
-  the converter, in code and in the interpolated parts of a string (`"{t._0}"`). A cast between tuple types converts element by element, as maxon's does, into a new tuple (a copy, so the
-  operand stays its owner's), and one that may narrow an element fails with `overflow` as the element's cast would, so it
-  takes a `try` where maxon's traps at run time. Not supported: a cast that changes an element's capability (`E3226`), a
-  tuple of a type parameter read by field in a generic body, a one-element target list `(x) = e`,
-  and the `E3064` lint on a tuple assignment of nothing but `_`.
+  the converter, in code and in the interpolated parts of a string (`"{t._0}"`). A cast between tuple types converts each element exactly as `element as T` would, as maxon's does, with the same
+  refusals and diagnostics. A cast takes its operand, as `let` does, and no cast copies: a cast that converts an element converts the operand it took,
+  and one whose every element only rebrands gives the operand's value, moved. So the source cannot be used after a cast that
+  converts an element (`E3102`) and a borrowed tuple cannot be cast (`E3900`); the fix is to cast a copy, `t.clone() as T`.
+  A cast that can fail runs every fit and recovery on the whole operand first, and a failure leaves an owned local that is the
+  whole operand with its value. One that may narrow an element fails with `overflow` as the element's cast would, so it
+  takes a `try` where maxon's traps at run time. A cast between `T` and `frozen with T`, at any depth, is `E3005` with the
+  `freeze` or `thaw` fix. Not supported: a tuple of a type parameter read by field in a
+  generic body, a one-element target list `(x) = e`, and the `E3064` lint on a tuple assignment of nothing but `_`.
 - **The debugger** is maxon's batch mode and its prompt (see "Debug info" in COMPILER.md) on x64 Windows only; `until`, `pause`, `detach`, the green-thread
   commands (`threads`, `gt`, `gt-backtrace`, `gt-park`, `gt-resume`), `trace` and conditional breakpoints answer an `error`
   until they are built. Its events name a function by its symbol (`export::named`), as the sidecar does, and a `stop` carries
@@ -1524,7 +1528,7 @@
   interpreter that runs all of it and a native backend that runs all but the list. `freeze` is a function here, and a
   frozen value is a type, `frozen with T`, where Maxon recovers immutability from facts about a value's history.
   The grammar has none of the rest, so each is a syntax error. Maxon's codes for the rules of its regions (`E3196`,
-  `E3198` to `E3203`, `E3205` to `E3209`, `E3211`, `E3214`, `E3226`) are not raised, and the spec tests that expect one
+  `E3198` to `E3203`, `E3205` to `E3209`, `E3211`, `E3214`) are not raised, and the spec tests that expect one
   are skipped with that reason.
 - **A value has one owner** (see "Ownership" in SUBSET.md): binding a place (`let b = a`), storing it, returning it and passing it
   to `consumes` or into an interface value move it, and using the old name afterwards is `E3102`, where maxon's names

@@ -599,50 +599,9 @@ export function rangeHi(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) retu
 	return ast.typeEntry(tt, reads: reads, t: t).maxVal.clone()
 end 'rangeHi'
 
-export function sameType(tt ast.TypeSlot, reads ast.TypeTable, a ast.TypeID, b ast.TypeID) returns bool
-	if a == b then return true
-	if a == ast.noType or b == ast.noType then return false
-	let ka = ast.typeKind(tt, reads: reads, t: a)
-	let kb = ast.typeKind(tt, reads: reads, t: b)
-	if ka != kb then return false
-	if ka == ast.TypeKind.intRange 'rng'
-		if ast.typeEntry(tt, reads: reads, t: a).name != "" or ast.typeEntry(tt, reads: reads, t: b).name != "" 'named'
-			return a == b
-		end 'named'
-		return ast.typeEntry(tt, reads: reads, t: a).minVal.eq(ast.typeEntry(tt, reads: reads, t: b).minVal) and ast.typeEntry(tt, reads: reads, t: a).maxVal.eq(ast.typeEntry(tt, reads: reads, t: b).maxVal)
-	end 'rng'
-	return false
-end 'sameType'
-
-// retags is whether a value of a is a value of b by its bits alone, so that a cast between them retags it, as maxon's
-// does a container: one type, or two instances of one generic whose arguments retag pairwise, where two integer
-// aliases retag when they are declarations of one name with one range and one domain (the alias of a library and the
-// author's own, or one spelled from two modules).
-export function retags(tt ast.TypeSlot, reads ast.TypeTable, a ast.TypeID, b ast.TypeID) returns bool
-	if sameType(tt, reads: reads, a: a, b: b) then return true
-	if a == ast.noType or b == ast.noType or ast.typeKind(tt, reads: reads, t: a) != ast.typeKind(tt, reads: reads, t: b) 'kinds'
-		return false
-	end 'kinds'
-	if ast.typeKind(tt, reads: reads, t: a) == ast.TypeKind.intRange 'range'
-		let named = ast.typeEntry(tt, reads: reads, t: a).name != "" and ast.typeEntry(tt, reads: reads, t: a).name == ast.typeEntry(tt, reads: reads, t: b).name
-		let ranged = ast.typeEntry(tt, reads: reads, t: a).minVal.eq(ast.typeEntry(tt, reads: reads, t: b).minVal) and ast.typeEntry(tt, reads: reads, t: a).maxVal.eq(ast.typeEntry(tt, reads: reads, t: b).maxVal)
-		return named and ranged and ast.typeEntry(tt, reads: reads, t: a).bitsWidth == ast.typeEntry(tt, reads: reads, t: b).bitsWidth
-	end 'range'
-	let origin = ast.typeEntry(tt, reads: reads, t: a).origin
-	if origin == ast.noType or origin != ast.typeEntry(tt, reads: reads, t: b).origin then return false
-	let arity = ast.typeEntry(tt, reads: reads, t: a).typeArgs.count()
-	if arity == 0 or arity != ast.typeEntry(tt, reads: reads, t: b).typeArgs.count() then return false
-	for i in 0 upto arity 'args'
-		if not retags(tt, reads: reads, a: ast.typeEntry(tt, reads: reads, t: a).typeArgAt(i), b: ast.typeEntry(tt, reads: reads, t: b).typeArgAt(i)) 'differs'
-			return false
-		end 'differs'
-	end 'args'
-	return true
-end 'retags'
-
 export function assignable(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID) returns bool
 	if src == ast.noType or dst == ast.noType then return true
-	if sameType(ms.types, reads: p.types, a: src, b: dst) or src == p.builtins.neverTy then return true
+	if ast.sameType(ms.types, reads: p.types, a: src, b: dst) or src == p.builtins.neverTy then return true
 	if ast.isSubtypeOf(ms.types, reads: p.types, sub: src, sup: dst) then return true
 	let dk = ast.typeKind(ms.types, reads: p.types, t: dst)
 	if dk == ast.TypeKind.intRange 'dstInt'
@@ -1165,7 +1124,7 @@ end 'unifyInts'
 export function joinTypes(c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, clash Clash, a ast.TypeID, b ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if a == ast.noType or b == ast.noType then return ast.noType
 	if a == p.builtins.neverTy then return b
-	if b == p.builtins.neverTy or sameType(ms.types, reads: p.types, a: a, b: b) then return a
+	if b == p.builtins.neverTy or ast.sameType(ms.types, reads: p.types, a: a, b: b) then return a
 	let common = ast.commonSupertype(ms.types, reads: p.types, a: a, b: b)
 	if common != ast.noType then return common
 	if ast.isIntType(ms.types, reads: p.types, t: a) and ast.isIntType(ms.types, reads: p.types, t: b) 'ints'
@@ -1587,7 +1546,7 @@ export function instantiateGeneric(mutates c Checker, p ast.Project, mutates ms 
 	let bk = ast.typeKind(ms.types, reads: p.types, t: base)
 	if bk == ast.TypeKind.builtinFrozen 'fr'
 		if (try args.get(0) otherwise panic("args: index out of range")) != ast.noType and not ast.isManagedType(ms.types, reads: p.types, t: try args.get(0) otherwise panic("args: index out of range")) 'badF'
-			checkFail(c.modID, off: off, code: diag.errFreezeScalar, msg: "'{ast.typeName(ms.types, reads: p.types, t: try args.get(0) otherwise panic("args: index out of range"))}' is a plain value, which is immutable already and copied freely, so there is nothing to freeze: freeze a record, a union, a String or a collection", errs: errs)
+			checkFail(c.modID, off: off, code: diag.errFreezeScalar, msg: diag.plainValueFrozen(ast.typeName(ms.types, reads: p.types, t: try args.get(0) otherwise panic("args: index out of range"))), errs: errs)
 			return ast.noType
 		end 'badF'
 	end 'fr'

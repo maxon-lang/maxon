@@ -22,20 +22,24 @@ export typealias PendingHandleList = Array with PendingHandle
 // boxHandleInto puts the handle of node, of the type src, in a value of the interface handle target, where one is expected.
 // An interface handle converts to no other, as an interface value does not (coerce refuses it).
 function boxHandleInto(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, src ast.TypeID, target ast.TypeID, wrong Mismatch, mutates errs diag.ErrorList) returns bool
-	let state = ast.serviceState(ms.types, reads: p.types, t: src)
-	let targetName = nameOfType(p, ms: ms, t: target)
-	if ast.typeKind(ms.types, reads: p.types, t: state) != ast.TypeKind.record 'notService'
-		checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: wrong.conformWords(gotName(p, ms: ms, t: src), iface: targetName), errs: errs)
-		return false
-	end 'notService'
 	let valueNode = ast.through(ms.tree(), e: node)
-	if not c.typing.boxes.has(valueNode as Count) 'first'
-		c.typing.boxes.insert(valueNode as Count, value: target)
-		c.pendingHandles.push(PendingHandle.make(at, state: state, iface: ast.serviceState(ms.types, reads: p.types, t: target)))
-		recordUse(c, call: valueNode)
-	end 'first'
+	let first = not c.typing.boxes.has(valueNode as Count)
+	if not handleValue(c, p: p, ms: ms, at: at, src: src, target: target, wrong: wrong, queue: first, errs: errs) then return false
+	if first then recordBox(c, node: valueNode, iface: target)
 	return true
 end 'boxHandleInto'
+
+// handleValue is whether the handle of a service, of the type src, may become the interface handle target, the half that needs
+// no node: the service's messages are queued to be held to the interface, at at, where queue says the handle is a new one.
+function handleValue(mutates c Checker, p ast.Project, ms ast.ModuleState, at diag.U32, src ast.TypeID, target ast.TypeID, wrong Mismatch, queue bool, mutates errs diag.ErrorList) returns bool
+	let state = ast.serviceState(ms.types, reads: p.types, t: src)
+	if ast.typeKind(ms.types, reads: p.types, t: state) != ast.TypeKind.record 'notService'
+		checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: wrong.conformWords(gotName(p, ms: ms, t: src), iface: nameOfType(p, ms: ms, t: target)), errs: errs)
+		return false
+	end 'notService'
+	if queue then c.pendingHandles.push(PendingHandle.make(at, state: state, iface: ast.serviceState(ms.types, reads: p.types, t: target)))
+	return true
+end 'handleValue'
 
 // ownerIntoHandle lends a new handle of the service whose owner node gives, of the type src, where a handle of the service,
 // target, is expected: from a place that holds the owner, which keeps it there. An owner that no place holds, a spawn's or a
@@ -64,36 +68,22 @@ function takesOwnerAsHandle(p ast.Project, ms ast.ModuleState, src ast.TypeID, t
 	if not ast.hasTypeKind(ms.types, reads: p.types, t: src, kind: ast.TypeKind.builtinOwner) or not ast.hasTypeKind(ms.types, reads: p.types, t: target, kind: ast.TypeKind.builtinService) 'notHandle'
 		return false
 	end 'notHandle'
-	return ast.isInterfaceHandle(ms.types, reads: p.types, t: target) or sameType(ms.types, reads: p.types, a: ast.serviceState(ms.types, reads: p.types, t: src), b: ast.serviceState(ms.types, reads: p.types, t: target))
+	return ast.isInterfaceHandle(ms.types, reads: p.types, t: target) or ast.sameType(ms.types, reads: p.types, a: ast.serviceState(ms.types, reads: p.types, t: src), b: ast.serviceState(ms.types, reads: p.types, t: target))
 end 'takesOwnerAsHandle'
 
-// checkHandleCast types `h as I.handle`, which makes the handle of a service an interface handle as where one is expected.
-function checkHandleCast(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, operand ast.NodeID, target ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let src = checkExpecting(c, p: p, ms: ms, e: operand, want: target, errs: errs)
-	if src == ast.noType then return ast.noType
-	if sameType(ms.types, reads: p.types, a: src, b: target) then return target
-	let off = offsetOf(c, p: p, ms: ms, node: e)
-	if takesOwnerAsHandle(p, ms: ms, src: src, target: target) 'owner'
-		if not ownerIntoHandle(c, p: p, ms: ms, node: operand, at: off, src: src, target: target, wrong: Mismatch.expectedGot, errs: errs) 'refusedOwner'
-			return ast.noType
-		end 'refusedOwner'
-		return target
-	end 'owner'
+// castToInterfaceHandle is whether a value of src becomes the interface handle target by a cast, `h as I.handle`, as where
+// one is expected: the handle of a service does, and an interface handle converts to no other.
+function castToInterfaceHandle(mutates c Checker, p ast.Project, ms ast.ModuleState, at diag.U32, src ast.TypeID, target ast.TypeID, queue bool, mutates errs diag.ErrorList) returns bool
 	if not ast.hasTypeKind(ms.types, reads: p.types, t: src, kind: ast.TypeKind.builtinService) 'notHandle'
-		checkFail(c.modID, off: off, code: diag.errUnsafeCast, msg: diag.castFormsAValue("'{nameOfType(p, ms: ms, t: src)}'", target: "'{nameOfType(p, ms: ms, t: target)}'", remedy: "only the handle of a service becomes an interface handle"), errs: errs)
-		return ast.noType
+		checkFail(c.modID, off: at, code: diag.errUnsafeCast, msg: diag.castFormsAValue("'{nameOfType(p, ms: ms, t: src)}'", target: "'{nameOfType(p, ms: ms, t: target)}'", remedy: "only the handle of a service becomes an interface handle"), errs: errs)
+		return false
 	end 'notHandle'
 	if ast.isInterfaceHandle(ms.types, reads: p.types, t: src) 'interface'
-		if coerce(c, p: p, ms: ms, node: operand, at: off, src: src, target: target, wrong: Mismatch.expectedGot, errs: errs) 'fits'
-			panic("check: an interface handle was taken for the handle of another interface")
-		end 'fits'
-		return ast.noType
+		checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: diag.expectedGot(nameOfType(p, ms: ms, t: target), got: nameOfType(p, ms: ms, t: src)), errs: errs)
+		return false
 	end 'interface'
-	if not boxHandleInto(c, p: p, ms: ms, node: operand, at: off, src: src, target: target, wrong: Mismatch.expectedGot, errs: errs) 'refused'
-		return ast.noType
-	end 'refused'
-	return target
-end 'checkHandleCast'
+	return handleValue(c, p: p, ms: ms, at: at, src: src, target: target, wrong: Mismatch.expectedGot, queue: queue, errs: errs)
+end 'castToInterfaceHandle'
 
 // verifyHandles checks each service's handle that the module makes an interface handle: its type implements the interface,
 // by a declaration the module sees, and declares every requirement as a message the one send can serve.

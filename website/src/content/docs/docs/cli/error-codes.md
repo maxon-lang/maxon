@@ -516,6 +516,8 @@ A value's type is not the type required where it stands.
 The compiler reports it as:
 
 - `type mismatch: 'expected {expected}, got {got}'`
+- `Cannot cast a value of type '{got}' to '{expected}': a cast does not freeze a value — freeze it with 'freeze(value)' before the cast`
+- `Cannot cast a value of type '{got}' to '{expected}': a cast does not thaw a frozen value — copy it out with 'thaw(value)' before the cast`
 - `type mismatch: 'expected {expected}, got {got}' — cast the value with 'as {expected}'`
 - `cannot assign a value of type '{got}' to {place}, which holds '{expected}'`
 - `cannot assign a value of type '{got}' to {place}, which holds '{expected}' — cast the value with 'as {expected}'`
@@ -1268,6 +1270,10 @@ A type parameter, bound or 'implements' clause is declared where it is not allow
 ### E3910 — `freezeScalar`
 
 'freeze' is applied to a plain value that is copied freely.
+
+The compiler reports it as:
+
+- `'{name}' is a plain value, which is immutable already and copied freely, so there is nothing to freeze: freeze a record, a union, a String or a collection`
 
 ### E3911 — `shareTarget`
 

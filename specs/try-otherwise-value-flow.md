@@ -387,6 +387,32 @@ end 'main'
 55
 ```
 
+<!-- test: a-borrowed-fallback-cannot-be-moved-into-the-result-of-a-try -->
+A `try` gives its fallback on a failure, so the fallback moves into the result of the `try`; a borrowed parameter is not
+owned, so it cannot move there, and the message names the `try` it would move into.
+```maxon
+enum Fail
+	nope
+end 'Fail'
+
+function risky(ok bool) returns String throws Fail
+	if ok then return "fresh"
+	throw Fail.nope
+end 'risky'
+
+function choose(base String, ok bool) returns String
+	return try risky(ok) otherwise base
+end 'choose'
+
+function main() returns ExitCode
+	print("{choose("kept", ok: false)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3900: <fragment>:12:33: 'base' is borrowed, not owned, so it cannot be moved into the result of a 'try'
+```
+
 <!-- test: a-range-checked-division-under-a-try-keeps-its-otherwise -->
 A checked division narrowed to a ranged alias inside a parenthesized `try` target, in an ordinary function.
 The cast emits no op and records a range site, so the division is the value the `try` claims: dividing by a

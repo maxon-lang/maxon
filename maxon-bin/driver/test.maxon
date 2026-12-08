@@ -176,6 +176,9 @@ type Expectation
 	// irClaims are the texts of the program's expect-ir directives, and irTier is whether the program is one that those hold.
 	var irClaims as ast.StringList
 	var irTier as bool
+	// isProject is whether the case is a project of the modules tier, whose expect-ir directives, as a test of the runtime's,
+	// hold of the host's IR before it runs.
+	var isProject as bool
 	// schedules is how many schedules of its behaviours the interpreter runs the program under, which a program that
 	// schedules so many that every seed would cost seconds lowers.
 	var schedules as Count
@@ -192,7 +195,7 @@ type Expectation
 	var build as BuildCase
 
 	static function new() returns Expectation
-		return Expectation{buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, stdout: "", stdin: "", memoryLimitMB: 0, deadlineMs: testRunDeadlineMs, nativeOnly: false, runsAlone: false, manual: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, irClaims: ast.StringList.create(0), irTier: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", saysScheduler: false, scheduled: false}
+		return Expectation{buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, stdout: "", stdin: "", memoryLimitMB: 0, deadlineMs: testRunDeadlineMs, nativeOnly: false, runsAlone: false, manual: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", saysScheduler: false, scheduled: false}
 	end 'new'
 end 'Expectation'
 
@@ -406,6 +409,7 @@ function readExpectation(program String) returns Expectation
 	var stdin = ByteArray.create(0)
 	var files = ast.StringList.create(0)
 	if project.isDirectoryPath(program) 'project'
+		expect.isProject = true
 		files = project.sourceFiles(program)
 		files.append(project.projectFilesIn(program))
 		files.append(project.filesEndingIn(program, suffix: projectfile.taskFileExtension))
@@ -1085,16 +1089,21 @@ function stageProgram(shared SharedRuntime, job CorpusJob, index Count, exe Stri
 		compiled = compileRuntimeTest(job.file, output: exe, options: runtimeOptions, errs: errs)
 		diag.sortErrors(errs)
 	end 'runtimeTier' else 'program'
-		compiled = compileForTest(shared, file: job.file, output: exe, inLibrary: job.expect.libraryTier, verifies: options.verifiesIr, preemptsFast: options.preemptsFast, keepsIr: job.expect.irTier, errs: errs)
+		compiled = compileForTest(shared, file: job.file, output: exe, inLibrary: job.expect.libraryTier, verifies: options.verifiesIr, preemptsFast: options.preemptsFast, keepsIr: job.expect.irTier or holdsIrClaims(job.expect, target: options.target), errs: errs)
 	end 'program'
 	return checkTest(job.expect, file: job.file, compiled: compiled, errs: errs, index: index, exe: exe, options: options)
 end 'stageProgram'
 
-// holdsIrClaims is whether the compile of a test of the runtime for target is held to the expect-ir directives it carries:
-// those are of the host's IR, which a compile for another target does not make.
+// holdsIrClaims is whether the compile of a test of the runtime or a project for target is held to the expect-ir directives it
+// carries before it runs: those are of the host's IR, which a compile for another target does not make.
 function holdsIrClaims(expect Expectation, target ast.Target) returns bool
-	return expect.runtimeTier and expect.irClaims.count() > 0 and target.name() == hostTarget().name()
+	return claimsBesideRun(expect) and expect.irClaims.count() > 0 and target.name() == hostTarget().name()
 end 'holdsIrClaims'
+
+// claimsBesideRun is whether the case is one that is run whose expect-ir directives also hold.
+function claimsBesideRun(expect Expectation) returns bool
+	return expect.runtimeTier or expect.isProject
+end 'claimsBesideRun'
 
 // checkTest is whether a compile that gave errs is what expect says, or, when it made the executable at exe, the run of the
 // executable that is to say it. A program is run natively and then under the interpreter too, unless it says it is too
@@ -1106,8 +1115,8 @@ function checkTest(expect Expectation, file String, consumes compiled CompiledPr
 		if errs.count() > 0 then return doneBuilt(TestResult.failed(joinErrors(errs)), exe: exe, built: built)
 		return doneBuilt(checkIrClaims(expect, irText: compiled.generated.irText), exe: exe, built: built)
 	end 'ir'
-	if expect.irClaims.count() > 0 and not expect.runtimeTier 'misplaced'
-		return doneBuilt(TestResult.failed("{expectIrPrefix} is for the programs of tests/{irTierDir} and tests/{runtimeTierDir}"), exe: exe, built: built)
+	if expect.irClaims.count() > 0 and not claimsBesideRun(expect) 'misplaced'
+		return doneBuilt(TestResult.failed("{expectIrPrefix} is for the programs of tests/{irTierDir} and tests/{runtimeTierDir} and the projects of tests/{modulesDir}"), exe: exe, built: built)
 	end 'misplaced'
 	if built and holdsIrClaims(expect, target: options.target) 'claims'
 		let verdict = checkIrClaims(expect, irText: compiled.generated.irText)

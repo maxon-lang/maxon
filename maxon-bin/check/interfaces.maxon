@@ -151,6 +151,25 @@ end 'boxable'
 // value lent to a let parameter is boxed with its contents, as a let parameter of the type it holds is lent them; one that
 // the interface value owns is held whole, an owner of it, where every requirement reads its receiver (frozenHoldable).
 function boxInto(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, src ast.TypeID, iface ast.TypeID, wrong Mismatch, lent bool, mutates errs diag.ErrorList) returns bool
+	// A try that passes its failure on gives its expression's value, which is what is put in the box.
+	let valueNode = ast.through(ms.tree(), e: node)
+	let first = not c.typing.boxes.has(valueNode as Count)
+	if not boxValue(c, p: p, ms: ms, at: at, src: src, iface: iface, wrong: wrong, lent: lent, queue: first, errs: errs) then return false
+	if first then recordBox(c, node: valueNode, iface: iface)
+	return true
+end 'boxInto'
+
+// recordBox records that the value of node is put in a value of iface, an interface or an interface handle, which the lowering
+// boxes it in.
+function recordBox(mutates c Checker, node ast.NodeID, iface ast.TypeID)
+	if c.typing.boxes.has(node as Count) then return
+	c.typing.boxes.insert(node as Count, value: iface)
+	recordUse(c, call: node)
+end 'recordBox'
+
+// boxValue is whether a value of src may be put in a value of iface, the box's half that needs no node: its conformance is
+// queued, at at, where queue says the box is a new one.
+function boxValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at diag.U32, src ast.TypeID, iface ast.TypeID, wrong Mismatch, lent bool, queue bool, mutates errs diag.ErrorList) returns bool
 	let ifaceName = nameOfType(p, ms: ms, t: iface)
 	let srcName = gotName(p, ms: ms, t: src)
 	if isFrozenType(p, ms: ms, t: src) and not lent 'frozen'
@@ -166,15 +185,9 @@ function boxInto(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, n
 	end 'outside'
 	let root = c.rootFn
 	if not holdable(c, p: p, ms: ms, at: at, src: src, iface: iface, fn: root, errs: errs) then return false
-	// A try that passes its failure on gives its expression's value, which is what is put in the box.
-	let valueNode = ast.through(ms.tree(), e: node)
-	if not c.typing.boxes.has(valueNode as Count) 'first'
-		c.typing.boxes.insert(valueNode as Count, value: iface)
-		c.pendingBoxes.push(PendingBox.make(at, src: src, iface: iface, withinFn: c.boundedFn, rootFn: c.rootFn, code: diag.errTypeMismatch, refusal: wrong.conformWords(srcName, iface: ifaceName)))
-		recordUse(c, call: valueNode)
-	end 'first'
+	if queue then c.pendingBoxes.push(PendingBox.make(at, src: src, iface: iface, withinFn: c.boundedFn, rootFn: c.rootFn, code: diag.errTypeMismatch, refusal: wrong.conformWords(srcName, iface: ifaceName)))
 	return true
-end 'boxInto'
+end 'boxValue'
 
 // frozenHoldable is whether a frozen value of the type src may be in a value of iface that owns it: the box holds the
 // frozen value, one owner of it, and its table reads the contents for each requirement (ir.witnessTable), so every
@@ -300,39 +313,20 @@ function requireHoldable(mutates c Checker, p ast.Project, mutates ms ast.Module
 	end 'each'
 end 'requireHoldable'
 
-// checkInterfaceCast types a cast to an interface: a value of a type that implements it is put in a value of it, as where
-// a value of it is expected. An interface value cast to its own interface is the value itself, and converts to no other
-// interface, as in maxon.
-function checkInterfaceCast(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, operand ast.NodeID, target ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let src = checkExpecting(c, p: p, ms: ms, e: operand, want: target, errs: errs)
-	if src == ast.noType then return ast.noType
-	let off = offsetOf(c, p: p, ms: ms, node: e)
-	if typeHasKind(p, ms: ms, t: src, kind: ast.TypeKind.interfaceTy) 'interface'
-		if sameType(ms.types, reads: p.types, a: src, b: target) then return target
-		checkFail(c.modID, off: off, code: diag.errUnsafeCast, msg: diag.castFormsAValue("interface '{nameOfType(p, ms: ms, t: src)}'", target: "interface '{nameOfType(p, ms: ms, t: target)}'", remedy: "an interface value converts to no other interface"), errs: errs)
-		return ast.noType
-	end 'interface'
-	if not boxInto(c, p: p, ms: ms, node: operand, at: off, src: src, iface: target, wrong: Mismatch.expectedGot, lent: false, errs: errs) 'unboxed'
-		return ast.noType
-	end 'unboxed'
-	return target
-end 'checkInterfaceCast'
-
-// checkRecoveryCast types a cast of an interface value to the type of the value it holds, which takes the value out of the
-// box. It fails with CastError.otherType where the box holds a value of another type, so a try covers it, and the type must
-// implement the interface, or no value of it would ever be in such a box.
-function checkRecoveryCast(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, src ast.TypeID, target ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let off = offsetOf(c, p: p, ms: ms, node: e)
+// castRecovers is whether a value of the interface src casts to target, the type of the value it holds, which takes the value
+// out of the box. It fails with CastError.otherType where the box holds a value of another type, so a try covers it, and the
+// type must implement the interface, or no value of it would ever be in such a box.
+function castRecovers(mutates c Checker, p ast.Project, ms ast.ModuleState, at diag.U32, src ast.TypeID, target ast.TypeID, queue bool, mutates errs diag.ErrorList) returns bool
 	let srcName = nameOfType(p, ms: ms, t: src)
 	let targetName = nameOfType(p, ms: ms, t: target)
 	if not boxable(p, ms: ms, t: target) 'unboxable'
-		checkFail(c.modID, off: off, code: diag.errUnsafeCast, msg: diag.castFormsAValue("interface '{srcName}'", target: "'{targetName}'", remedy: "a value of '{srcName}' holds a value of a type that implements it, which '{targetName}' cannot"), errs: errs)
-		return ast.noType
+		checkFail(c.modID, off: at, code: diag.errUnsafeCast, msg: diag.castFormsAValue("interface '{srcName}'", target: "'{targetName}'", remedy: "a value of '{srcName}' holds a value of a type that implements it, which '{targetName}' cannot"), errs: errs)
+		return false
 	end 'unboxable'
-	c.pendingBoxes.push(PendingBox.make(off, src: target, iface: src, withinFn: c.boundedFn, rootFn: c.rootFn, code: diag.errUnsafeCast, refusal: diag.castFormsAValue("interface '{srcName}'", target: "'{targetName}'", remedy: "'{targetName}' does not implement '{srcName}', so no value of '{srcName}' holds one")))
+	if queue then c.pendingBoxes.push(PendingBox.make(at, src: target, iface: src, withinFn: c.boundedFn, rootFn: c.rootFn, code: diag.errUnsafeCast, refusal: diag.castFormsAValue("interface '{srcName}'", target: "'{targetName}'", remedy: "'{targetName}' does not implement '{srcName}', so no value of '{srcName}' holds one")))
 	recordFailure(c, e: p.builtins.castErrorTy)
-	return target
-end 'checkRecoveryCast'
+	return true
+end 'castRecovers'
 
 // witnessCall types a call of a method that the interface of a value requires, which runs the method of the type the
 // value holds, through the table of the box. A method that an extension of the interface adds is lent the box: its

@@ -631,7 +631,7 @@ of the IR that the program's own compile made, in memory (`Options.keepsIrText`,
 for the host's target, so that no result depends on the target: a run for another target leaves these programs out as unsupported on this target.
 A directive that names a function that the IR does not have, an operation that the printer has no name for (`ir.printedOpNames`,
 generated from the IR table), or a symbol that is neither a function of the program nor a runtime entry (`ir.rtTexts`) fails the test,
-as does a program of `tests/ir/` with no directive, or a directive outside `tests/ir/` and `tests/runtime/`. A directive reads only the names of operations and symbols, never a
+as does a program of `tests/ir/` with no directive, or a directive outside `tests/ir/`, `tests/runtime/` and the projects of `tests/modules/`. A directive reads only the names of operations and symbols, never a
 register, a block, the order of the lines or their layout, so that a change in how code is generated that keeps what a test is about does not
 fail it: a test says `has no`, `has some`, `calls` or `does not call` where it can, and an exact count only where the number is the property,
 which a comment in the test says. The gate needs no step of its own, since `test` runs every program under `tests/`. `maxon ircount <file.ir>
@@ -645,7 +645,8 @@ compiled as one more file of the runtime's module (`compileRuntimeTest`), so it 
 `__Raw` intrinsics, and holds `main`; it is run natively only, since the interpreter does not run the runtime's source. It may
 carry `// expect-ir:` directives as well, which are held, before it runs, to the host's IR of the compile, its own functions' and
 the runtime's (so a claim may be about code only the runtime can write, such as a vector's); a run for another target runs it
-without them.
+without them. A project of `tests/modules/` carries them too, in any of its files, and its compile is held to them before the
+program runs, as a test of the runtime's is.
 `tests/runtime/scheduler.maxon` tests the scheduler alone: it builds behaviour records by hand. A test executable runs under a 10 second deadline (30 on every host for a spec test with a `deadline` line, see `spec-test specs`), and a program
 that outlives it fails the test with `timed out`. A run under the interpreter (each of a corpus program's schedules, and a spec test's under `--interpret`) has the same 10 seconds, of the wall clock, which `maxon-bin/interp` reads every 65536 instructions (a step count would not follow the machine's load or the cost of an instruction, and the step limit, 500 million, would take 90 seconds): a run past it fails as `timed out (interpreted)`, and a spec test that does so says `native` in `maxon-bin/driver/skips.tsv`, where a program of the corpus that does so is shrunk or says `// runs: manual`. The summary is `N passed, M failed, K unsupported on this target`, the
 failures are listed, and the exit code is 0 when nothing failed. With `--verbose` a `RUN` line comes when a test starts, so a crash of the compiler, which ends the run, names the tests that were under way; those lines fall between the others as the timing does.

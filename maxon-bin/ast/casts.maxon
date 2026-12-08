@@ -1,0 +1,177 @@
+// CastForm is what a cast the checker admitted does to its operand's value, decided once for every pass.
+export union CastForm
+	rebrand
+	integerFit
+	integerToFloat
+	floatFit
+	interfaceBox
+	handleWidening
+	recovery
+	family
+	tuple(forms CastForms)
+
+	// converts is whether the cast makes a value of its own rather than handing on the operand's.
+	export function converts() returns bool
+		return match self 'f'
+			rebrand gives false
+			integerFit or
+			integerToFloat or
+			floatFit or
+			interfaceBox or
+			handleWidening or
+			recovery or
+			family gives true
+			tuple(_) gives true
+		end 'f'
+	end 'converts'
+
+	// canFail is whether the cast may fail where it runs, at any depth: a number that may not fit its target, or a value
+	// recovered from an interface value. The ownership pass reads only this of the form, so that the take it makes of
+	// the operand is the same in a generic body and at each of its instances.
+	export function canFail() returns bool
+		match self 'f'
+			integerFit or
+			integerToFloat or
+			floatFit or
+			recovery or
+			family then return true
+			rebrand or
+			interfaceBox or
+			handleWidening then return false
+			tuple(forms) then return anyCanFail(forms)
+		end 'f'
+	end 'canFail'
+
+	// recovers is whether the cast takes a value out of an interface value, at any depth, which fails with CastError where
+	// the value is of another type whatever the ranges are.
+	export function recovers() returns bool
+		match self 'f'
+			recovery then return true
+			rebrand or
+			integerFit or
+			integerToFloat or
+			floatFit or
+			interfaceBox or
+			handleWidening or
+			family then return false
+			tuple(forms) then return anyRecovers(forms)
+		end 'f'
+	end 'recovers'
+end 'CastForm'
+
+export typealias CastForms = Array with CastForm
+
+function anyRecovers(forms CastForms) returns bool
+	for i in 0 upto forms.count() 'each'
+		if forms.get(i).recovers() then return true
+	end 'each'
+	return false
+end 'anyRecovers'
+
+function anyCanFail(forms CastForms) returns bool
+	for i in 0 upto forms.count() 'each'
+		if forms.get(i).canFail() then return true
+	end 'each'
+	return false
+end 'anyCanFail'
+
+// castForm is the form of a cast of a value of src to target, a pair the checker admitted. A pair that retags is a rebrand
+// at every depth, so that no pass converts what the checker retagged.
+export function castForm(tt TypeSlot, reads TypeTable, src TypeID, target TypeID) returns CastForm
+	if retags(tt, reads: reads, a: src, b: target) then return CastForm.rebrand
+	if familyOfSelf(tt, reads: reads, t: target) != noType then return CastForm.family
+	let from = typeKind(tt, reads: reads, t: src)
+	let to = typeKind(tt, reads: reads, t: target)
+	if from == TypeKind.interfaceTy and to != TypeKind.interfaceTy then return CastForm.recovery
+	if to == TypeKind.interfaceTy and from != TypeKind.interfaceTy then return CastForm.interfaceBox
+	if to == TypeKind.builtinService and (from == TypeKind.builtinService or from == TypeKind.builtinOwner) then return CastForm.handleWidening
+	// The checker types a function cast it refuses as its target too, so that the code after it is checked.
+	if to == TypeKind.funcTy then return CastForm.rebrand
+	let fromInteger = from == TypeKind.intRange or from == TypeKind.constInt
+	if to == TypeKind.intRange and fromInteger then return CastForm.integerFit
+	if to == TypeKind.floatRange and fromInteger then return CastForm.integerToFloat
+	if to == TypeKind.floatRange and (from == TypeKind.floatRange or from == TypeKind.constFloat) then return CastForm.floatFit
+	if isTupleType(tt, reads: reads, t: src) and isTupleType(tt, reads: reads, t: target) then return tupleForm(tt, reads: reads, src: src, target: target)
+	panic("castForm: a cast from {typeName(tt, reads: reads, t: src)} to {typeName(tt, reads: reads, t: target)}, which the checker does not admit")
+end 'castForm'
+
+// tupleForm is the form of a cast between two tuple types of one arity that do not retag: each element's own form, or a
+// rebrand where no element converts, which moves the operand as a rebrand of any other type does.
+function tupleForm(tt TypeSlot, reads TypeTable, src TypeID, target TypeID) returns CastForm
+	let n = typeEntry(tt, reads: reads, t: target).typeArgs.count()
+	if typeEntry(tt, reads: reads, t: src).typeArgs.count() != n then panic("castForm: a tuple cast between two arities")
+	var forms = CastForms.create(0)
+	var converts = false
+	for i in 0 upto n 'each'
+		let form = castForm(tt, reads: reads, src: typeEntry(tt, reads: reads, t: src).typeArgAt(i), target: typeEntry(tt, reads: reads, t: target).typeArgAt(i))
+		if form.converts() then converts = true
+		forms.push(form)
+	end 'each'
+	if not converts then return CastForm.rebrand
+	return CastForm.tuple(forms)
+end 'tupleForm'
+
+// ConstantCast is what a cast in a constant is laid out as: its operand's datum, the word of an integer that fits, or a
+// value built where it is read.
+export enum ConstantCast
+	operand
+	word
+	built
+end 'ConstantCast'
+
+export function constantCast(tt TypeSlot, reads TypeTable, src TypeID, target TypeID) returns ConstantCast
+	if src == noType then return ConstantCast.built
+	return match castForm(tt, reads: reads, src: src, target: target) 'f'
+		rebrand gives ConstantCast.operand
+		integerFit gives ConstantCast.word if constIntCastFits(tt, reads: reads, src: src, target: target) else ConstantCast.built
+		integerToFloat or
+		floatFit or
+		interfaceBox or
+		handleWidening or
+		recovery or
+		family gives ConstantCast.built
+		tuple(_) gives ConstantCast.built
+	end 'f'
+end 'constantCast'
+
+// sameType is whether a and b are one type, where an unnamed range is the same type as another of its bounds.
+export function sameType(tt TypeSlot, reads TypeTable, a TypeID, b TypeID) returns bool
+	if a == b then return true
+	if a == noType or b == noType then return false
+	let ka = typeKind(tt, reads: reads, t: a)
+	let kb = typeKind(tt, reads: reads, t: b)
+	if ka != kb then return false
+	if ka == TypeKind.intRange 'rng'
+		if typeEntry(tt, reads: reads, t: a).name != "" or typeEntry(tt, reads: reads, t: b).name != "" 'named'
+			return a == b
+		end 'named'
+		return typeEntry(tt, reads: reads, t: a).minVal.eq(typeEntry(tt, reads: reads, t: b).minVal) and typeEntry(tt, reads: reads, t: a).maxVal.eq(typeEntry(tt, reads: reads, t: b).maxVal)
+	end 'rng'
+	return false
+end 'sameType'
+
+// retags is whether a value of a is a value of b by its bits alone, so that a cast between them retags it, as maxon's
+// does a container: one type, or two instances of one generic whose arguments retag pairwise, where two integer
+// aliases retag when they are declarations of one name with one range and one domain (the alias of a library and the
+// author's own, or one spelled from two modules).
+export function retags(tt TypeSlot, reads TypeTable, a TypeID, b TypeID) returns bool
+	if sameType(tt, reads: reads, a: a, b: b) then return true
+	if a == noType or b == noType or typeKind(tt, reads: reads, t: a) != typeKind(tt, reads: reads, t: b) 'kinds'
+		return false
+	end 'kinds'
+	if typeKind(tt, reads: reads, t: a) == TypeKind.intRange 'range'
+		let named = typeEntry(tt, reads: reads, t: a).name != "" and typeEntry(tt, reads: reads, t: a).name == typeEntry(tt, reads: reads, t: b).name
+		let ranged = typeEntry(tt, reads: reads, t: a).minVal.eq(typeEntry(tt, reads: reads, t: b).minVal) and typeEntry(tt, reads: reads, t: a).maxVal.eq(typeEntry(tt, reads: reads, t: b).maxVal)
+		return named and ranged and typeEntry(tt, reads: reads, t: a).bitsWidth == typeEntry(tt, reads: reads, t: b).bitsWidth
+	end 'range'
+	let origin = typeEntry(tt, reads: reads, t: a).origin
+	if origin == noType or origin != typeEntry(tt, reads: reads, t: b).origin then return false
+	let arity = typeEntry(tt, reads: reads, t: a).typeArgs.count()
+	if arity == 0 or arity != typeEntry(tt, reads: reads, t: b).typeArgs.count() then return false
+	for i in 0 upto arity 'args'
+		if not retags(tt, reads: reads, a: typeEntry(tt, reads: reads, t: a).typeArgAt(i), b: typeEntry(tt, reads: reads, t: b).typeArgAt(i)) 'differs'
+			return false
+		end 'differs'
+	end 'args'
+	return true
+end 'retags'

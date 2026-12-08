@@ -321,6 +321,7 @@ function visitStructLitExpr(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 		if ast.originOf(ms.types, reads: p.types, t: lit.ty) == p.builtins.fixedArrayOrigin then return fixedArrayLiteral(l, p: p, ms: ms, e: e, box: box)
 		return arrayNew(l, p: p, ms: ms, box: box)
 	end 'emptyArray'
+	if p.typingAt(l.mi).castLiterals.has(e as Count) then return castLiteral(l, p: p, ms: ms, e: e, elements: lit.ordered, ty: ty)
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: lit.ty).effectiveOrigin()
 	var values = ExprRefList.create(0)
 	for i in 0 upto lit.ordered.count() 'each'
@@ -355,81 +356,259 @@ function visitCastExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let inner = ast.castExprE(p.moduleAt(l.mi).tree, id: e)
 	let written = exprType(p, module: l.module, node: e)
 	let castTy = applyType(l, p: p, ms: ms, t: written)
-	if isRecoveryCast(l, p: p, ms: ms, e: e) 'recovered'
-		return lowerRecoveryCast(l, p: p, ms: ms, e: e, inner: inner, target: castTy)
-	end 'recovered'
+	let source = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: inner))
+	// A rebrand's value is the operand's, which the ownership pass gave it; a cast to an interface is the box its operand
+	// was put in.
+	let form = ast.castForm(ms.types, reads: p.types, src: source, target: castTy)
+	return match form 'form'
+		recovery gives takenCast(l, p: p, ms: ms, e: e, src: source, target: castTy, form: form)
+		rebrand or
+		interfaceBox or
+		handleWidening gives lowerExpr(l, p: p, ms: ms, e: inner)
+		family panic("ir: a cast to the Self of a family at an instance's types, where Self is a number type")
+		tuple(_) gives takenCast(l, p: p, ms: ms, e: e, src: source, target: castTy, form: form)
+		integerToFloat or
+		floatFit gives floatCast(l, p: p, ms: ms, e: e, target: castTy)
+		integerFit gives integerCast(l, p: p, ms: ms, e: e, written: written, source: source, target: castTy)
+	end 'form'
+end 'visitCastExpr'
+
+function floatCast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, target ast.TypeID) returns Reg
+	let inner = ast.castExprE(p.moduleAt(l.mi).tree, id: e)
 	let v = lowerExpr(l, p: p, ms: ms, e: inner)
-	var source = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: inner))
-	if ast.castRebrands(ms.types, reads: p.types, src: source, target: castTy) 'rebrand'
-		// The value is the operand's, which the ownership pass gave it; a cast to an interface is the box its operand was
-		// put in.
-		return v
-	end 'rebrand'
+	return floatConverted(l, p: p, ms: ms, v: v, e: inner, target: target, fails: arithInfoAt(p, module: l.module, node: e).fails)
+end 'floatCast'
+
+function integerCast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, written ast.TypeID, source ast.TypeID, target ast.TypeID) returns Reg
+	let v = lowerExpr(l, p: p, ms: ms, e: ast.castExprE(p.moduleAt(l.mi).tree, id: e))
 	let fails = arithInfoAt(p, module: l.module, node: e).fails
 	let fail = overflowTo(l, p: p, ms: ms, fails: fails)
-	if ast.isTupleType(ms.types, reads: p.types, t: castTy) 'tuple'
-		return convertedTuple(l, p: p, ms: ms, site: siteOf(l, p: p, node: e), v: v, src: source, target: castTy, fails: fails, fail: fail)
-	end 'tuple'
-	if ast.typeKind(ms.types, reads: p.types, t: castTy) == ast.TypeKind.floatRange 'float'
-		return floatConverted(l, p: p, ms: ms, v: v, e: inner, target: castTy, fails: fails)
-	end 'float'
-	requireInt(p, ms: ms, t: castTy)
+	requireInt(p, ms: ms, t: target)
+	var from = source
 	if ast.familyOfSelf(ms.types, reads: p.types, t: written) != ast.noType and ast.typeKind(ms.types, reads: p.types, t: source) == ast.TypeKind.constInt 'constant'
 		// The checker could not tell whether a constant fits the instance's range, which the check against the widest
 		// integer does.
-		source = p.builtins.anon64Ty
+		from = p.builtins.anon64Ty
 	end 'constant'
-	fit(l, p: p, ms: ms, v: v, target: castTy, source: source, fails: fails, fail: fail)
+	fit(l, p: p, ms: ms, v: v, target: target, source: from, fails: fails, fail: fail)
 	return v
-end 'visitCastExpr'
+end 'integerCast'
 
-// convertedTuple is the tuple v of the type src converted to the tuple type target (ast.tupleConverts): a copy of it, the
-// numbers of whose elements are converted where they stand, as the two types hold every element in the same words. The
-// copy is in flight while an element's conversion can fail.
-function convertedTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, v Reg, src ast.TypeID, target ast.TypeID, fails Byte, fail BlockID) returns Reg
-	let copy = copyValue(l, p: p, ms: ms, site: site, v: v, t: src)
+// takenCast is the cast e, of the type src to target by form, one that can fail: a recovery, or a tuple cast. It takes its
+// operand, but runs every fit and every type test on the whole operand before it moves any part of it, so that a failure
+// leaves the operand whole: a local the cast takes it from still holds it (ast.recoveredLocal), and any other operand,
+// in flight, is dropped whole. The parts then move into the result, which no part of is a copy.
+function takenCast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, src ast.TypeID, target ast.TypeID, form ast.CastForm) returns Reg
 	let mark = l.pending.count()
-	if owning(regKind(l, v: copy)) 'owned'
-		let ty = dropType(l, p: p, ms: ms, t: src)
-		l.pending.push(PendingDrop.ofReg(copy, ty: ty))
-	end 'owned'
-	convertElements(l, p: p, ms: ms, obj: copy, src: src, target: target, fails: fails, fail: fail)
+	let slot = recoveredSlot(l, p: p, ms: ms, e: e)
+	var v = load(l, slot: slotIndex(slot)) if slot != noSlot else lowerExpr(l, p: p, ms: ms, e: ast.castExprE(p.moduleAt(l.mi).tree, id: e))
+	var numbers = RegList.create(0)
+	checkedCast(l, p: p, ms: ms, v: v, src: src, target: target, form: form, fails: arithInfoAt(p, module: l.module, node: e).fails, numbers: numbers)
+	if slot != noSlot then v = fetch(l, slot: slotIndex(slot))
 	popPending(l, n: mark)
-	return copy
-end 'convertedTuple'
+	var next = 0 as Count
+	return movedCast(l, p: p, ms: ms, site: e, v: v, src: src, target: target, form: form, numbers: numbers, next: next)
+end 'takenCast'
 
-// convertElements converts the elements of the tuple of the type src at obj, which is the converted value's own, to the
-// element types of the tuple type target.
-function convertElements(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, src ast.TypeID, target ast.TypeID, fails Byte, fail BlockID)
-	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: target).typeArgs.count() 'each'
+// checkedCast runs every fit and every type test of the cast of v, of the type src, to target by form, on v as it stands,
+// which it only reads. Each number it converts goes in numbers, in the order in which movedCast takes them.
+function checkedCast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, src ast.TypeID, target ast.TypeID, form ast.CastForm, fails Byte, mutates numbers RegList)
+	match form 'form'
+		integerFit then numbers.push(fitted(l, p: p, ms: ms, v: v, src: src, target: target, fails: fails))
+		integerToFloat or
+		floatFit then numbers.push(floatOfNumber(l, p: p, ms: ms, v: v, src: src, target: target, fails: fails))
+		recovery then passIfHolds(l, p: p, ms: ms, box: v, ty: target)
+		tuple(forms) then checkedTuple(l, p: p, ms: ms, obj: v, src: src, target: target, forms: forms, fails: fails, numbers: numbers)
+		rebrand or
+		interfaceBox or
+		handleWidening then break
+		family then panic("ir: a cast to the Self of a family at an instance's types, where Self is a number type")
+	end 'form'
+end 'checkedCast'
+
+function checkedTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, src ast.TypeID, target ast.TypeID, forms ast.CastForms, fails Byte, mutates numbers RegList)
+	for i in 0 upto forms.count() 'each'
+		if forms.get(i).canFail() 'checked'
+			let a = ast.typeEntry(ms.types, reads: p.types, t: src).typeArgAt(i)
+			let b = ast.typeEntry(ms.types, reads: p.types, t: target).typeArgAt(i)
+			let x = elementOf(l, p: p, ms: ms, obj: obj, owner: src, index: i, t: a)
+			checkedCast(l, p: p, ms: ms, v: x, src: a, target: b, form: forms.get(i), fails: fails, numbers: numbers)
+		end 'checked'
+	end 'each'
+end 'checkedTuple'
+
+// movedCast is the cast of v, of the type src, which it takes, to target by form, whose checks checkedCast has run: a
+// number is the one those checks converted, the next of numbers, and every other part of v moves into the result.
+function movedCast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, v Reg, src ast.TypeID, target ast.TypeID, form ast.CastForm, numbers RegList, mutates next Count) returns Reg
+	return match form 'form'
+		integerFit or
+		integerToFloat or
+		floatFit gives checkedNumber(numbers, next: next)
+		rebrand gives v
+		interfaceBox or
+		handleWidening gives boxConsumed(l, p: p, ms: ms, e: site, v: v, ty: src, iface: target)
+		recovery gives takenFromBox(l, p: p, ms: ms, box: v, ty: target, iface: src)
+		tuple(forms) gives movedTuple(l, p: p, ms: ms, site: site, obj: v, src: src, target: target, forms: forms, numbers: numbers, next: next)
+		family gives panic("ir: a cast to the Self of a family at an instance's types, where Self is a number type")
+	end 'form'
+end 'movedCast'
+
+function checkedNumber(numbers RegList, mutates next Count) returns Reg
+	let v = try numbers.get(next) otherwise panic("ir: a cast moves a number its checks did not convert")
+	next = table.successor(next)
+	return v
+end 'checkedNumber'
+
+// movedTuple is a new tuple of the type target whose elements are those of the tuple obj of the type src, which it takes,
+// each moved out of obj and converted by its form. Every element is moved into a new record rather than converted in
+// place, since a converted element's words differ from the operand's; obj's record, which the moves leave empty, is freed.
+function movedTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, obj Reg, src ast.TypeID, target ast.TypeID, forms ast.CastForms, numbers RegList, mutates next Count) returns Reg
+	let fresh = tupleShell(l, p: p, ms: ms, t: target)
+	let mark = l.pending.count()
+	for i in 0 upto forms.count() 'each'
 		let a = ast.typeEntry(ms.types, reads: p.types, t: src).typeArgAt(i)
 		let b = ast.typeEntry(ms.types, reads: p.types, t: target).typeArgAt(i)
-		let offset = recordFieldOffset(ms.types, reads: p.types, owner: src, index: i)
-		if ast.tupleConverts(ms.types, reads: p.types, src: a, target: b) 'nested'
-			let inner = newReg(l, kind: IrKind.kindScalar)
-			match holding(ms.types, reads: p.types, b: p.builtins, t: a, holder: Holder.inField(src, index: i)) 'holding'
-				heldInline(_) then emit(l, i: newFieldAddr(inner, obj: obj, offset: offset))
-				heldBox then emit(l, i: newLoadField(inner, obj: obj, offset: offset))
-				heldWord or
-				heldString or
-				heldPacked panic("ir: a tuple element of a tuple that is held neither in the tuple's words nor in a box")
-				heldAddress(_) panic("ir: a tuple element of a tuple that is held neither in the tuple's words nor in a box")
-			end 'holding'
-			convertElements(l, p: p, ms: ms, obj: inner, src: a, target: b, fails: fails, fail: fail)
-		end 'nested' else if a != b and ast.isFloatType(ms.types, reads: p.types, t: b) 'float'
-			let x = newReg(l, kind: IrKind.kindScalar)
-			emit(l, i: newLoadField(x, obj: obj, offset: offset))
-			let f = floatOfType(l, p: p, ms: ms, v: x, t: a)
-			let d = floatFitted(l, p: p, ms: ms, d: f, target: b, fails: fails)
-			emit(l, i: newStoreField(obj, offset: offset, src: d, borrow: false))
-		end 'float' else if a != b and ast.typeKind(ms.types, reads: p.types, t: b) == ast.TypeKind.intRange 'integer'
-			// An integer is the same word in either type, so the conversion only checks it.
-			let x = newReg(l, kind: IrKind.kindScalar)
-			emit(l, i: newLoadField(x, obj: obj, offset: offset))
-			fit(l, p: p, ms: ms, v: x, target: b, source: a, fails: fails, fail: fail)
-		end 'integer'
+		let x = elementTaken(l, p: p, ms: ms, obj: obj, owner: src, index: i, t: a)
+		let y = movedCast(l, p: p, ms: ms, site: site, v: x, src: a, target: b, form: forms.get(i), numbers: numbers, next: next)
+		storeElement(l, p: p, ms: ms, obj: fresh, owner: target, index: i, v: y, t: b)
+		popPending(l, n: mark)
 	end 'each'
-end 'convertElements'
+	if owning(regKind(l, v: obj)) 'owned'
+		let dropTy = dropType(l, p: p, ms: ms, t: src)
+		emitDropReg(l, src: obj, ty: dropTy)
+	end 'owned'
+	return fresh
+end 'movedTuple'
+
+// elementTaken is the element index, of the type t, of the tuple owner at obj, which it takes: a managed value moved out of
+// the record, which the move leaves empty, and else what elementOf reads, a scalar or the address of words the tuple holds
+// in place, whose parts the caller moves.
+function elementTaken(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count, t ast.TypeID) returns Reg
+	let kind = kindOf(l, p: p, ms: ms, t: t)
+	if not owning(kind) then return elementOf(l, p: p, ms: ms, obj: obj, owner: owner, index: index, t: t)
+	match holding(ms.types, reads: p.types, b: p.builtins, t: t, holder: Holder.inField(owner, index: index)) 'holding'
+		heldInline(_) then return elementOf(l, p: p, ms: ms, obj: obj, owner: owner, index: index, t: t)
+		heldWord or
+		heldString or
+		heldBox then break
+		heldAddress(_) panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
+		heldPacked panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
+	end 'holding'
+	let addr = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newFieldAddr(addr, obj: obj, offset: recordFieldOffset(ms.types, reads: p.types, owner: owner, index: index)))
+	let x = newReg(l, kind: kind)
+	emit(l, i: newMoveAt(x, addr: addr))
+	return x
+end 'elementTaken'
+
+// fitted is the integer v of the type src, checked to fit the integer type target where fails says it may not.
+function fitted(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Reg, src ast.TypeID, target ast.TypeID, fails Byte) returns Reg
+	let fail = overflowTo(l, p: p, ms: ms, fails: fails)
+	fit(l, p: p, ms: ms, v: v, target: target, source: src, fails: fails, fail: fail)
+	return v
+end 'fitted'
+
+// floatOfNumber is the number v of the type src as a float of the type target, checked to fit it where fails says it may not.
+function floatOfNumber(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, src ast.TypeID, target ast.TypeID, fails Byte) returns Reg
+	let d = floatOfType(l, p: p, ms: ms, v: v, t: src)
+	return floatFitted(l, p: p, ms: ms, d: d, target: target, fails: fails)
+end 'floatOfNumber'
+
+// castLiteral is the tuple literal e cast to its type ty (Typing.castLiterals), whose elements are lowered as their own
+// types: each converted to its column as the cast of one value converts it. A box or a handle that an element goes in was
+// made where the element was lowered (lowerExpr).
+function castLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, elements ast.NodeIDList, ty ast.TypeID) returns Reg
+	let target = applyType(l, p: p, ms: ms, t: ty)
+	let fails = arithInfoAt(p, module: l.module, node: e).fails
+	let fresh = tupleShell(l, p: p, ms: ms, t: target)
+	let mark = l.pending.count()
+	if owning(regKind(l, v: fresh)) 'owned'
+		let dropTy = dropType(l, p: p, ms: ms, t: target)
+		l.pending.push(PendingDrop.ofReg(fresh, ty: dropTy))
+	end 'owned'
+	for i in 0 upto elements.count() 'each'
+		let node = elements.get(i)
+		let a = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: node))
+		let b = ast.typeEntry(ms.types, reads: p.types, t: target).typeArgAt(i)
+		let v = lowerExpr(l, p: p, ms: ms, e: node)
+		let y = literalElement(l, p: p, ms: ms, literal: e, node: node, v: v, src: a, target: b, fails: fails)
+		storeElement(l, p: p, ms: ms, obj: fresh, owner: target, index: i, v: y, t: b)
+		popPending(l, n: table.successor(mark))
+	end 'each'
+	popPending(l, n: mark)
+	return fresh
+end 'castLiteral'
+
+// literalElement is the value v of the element node of the tuple literal cast literal, of the type src, which the literal
+// takes, converted to its column target as the cast of one value converts it.
+function literalElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, literal ast.NodeID, node ast.NodeID, v Reg, src ast.TypeID, target ast.TypeID, fails Byte) returns Reg
+	let form = ast.castForm(ms.types, reads: p.types, src: src, target: target)
+	match form 'form'
+		rebrand or
+		interfaceBox or
+		handleWidening then return v
+		integerFit or
+		integerToFloat or
+		floatFit or
+		recovery or
+		family then break
+		tuple(_) then break
+	end 'form'
+	if owning(regKind(l, v: v)) and not isConsumed(p, module: l.module, node: node) then panic("ir: a tuple literal under a cast lends an element it converts")
+	var numbers = RegList.create(0)
+	checkedCast(l, p: p, ms: ms, v: v, src: src, target: target, form: form, fails: fails, numbers: numbers)
+	var next = 0 as Count
+	return movedCast(l, p: p, ms: ms, site: literal, v: v, src: src, target: target, form: form, numbers: numbers, next: next)
+end 'literalElement'
+
+// elementOf is the element index, of the type t, of the tuple owner at obj, read where it stands: the address of its words
+// where the tuple holds them, and else the word or the value it holds.
+function elementOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count, t ast.TypeID) returns Reg
+	let offset = recordFieldOffset(ms.types, reads: p.types, owner: owner, index: index)
+	let x = newReg(l, kind: kindOf(l, p: p, ms: ms, t: t))
+	match holding(ms.types, reads: p.types, b: p.builtins, t: t, holder: Holder.inField(owner, index: index)) 'holding'
+		heldInline(_) then emit(l, i: newFieldAddr(x, obj: obj, offset: offset))
+		heldWord or
+		heldString or
+		heldBox then emit(l, i: newLoadField(x, obj: obj, offset: offset))
+		heldAddress(_) panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
+		heldPacked panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
+	end 'holding'
+	return x
+end 'elementOf'
+
+// storeElement gives the element index, of the type t, of the new tuple owner at obj the value v, which it takes.
+function storeElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count, v Reg, t ast.TypeID)
+	let offset = recordFieldOffset(ms.types, reads: p.types, owner: owner, index: index)
+	match holding(ms.types, reads: p.types, b: p.builtins, t: t, holder: Holder.inField(owner, index: index)) 'holding'
+		heldInline(words) then copyWordsAt(l, dst: obj, at: offset, src: v, words: words)
+		heldWord or
+		heldString or
+		heldBox then storeHeld(l, p: p, ms: ms, obj: obj, offset: offset, v: v, t: t, holder: owner)
+		heldAddress(_) panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
+		heldPacked panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
+	end 'holding'
+end 'storeElement'
+
+// storeHeld gives the field at offset of the new record holder at obj the value v of the type t, as the record holds it.
+function storeHeld(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, offset Count, v Reg, t ast.TypeID, holder ast.TypeID)
+	let held = arrayHeld(l, p: p, ms: ms, v: v, t: t, holder: holder)
+	emit(l, i: newStoreField(obj, offset: offset, src: held, borrow: false))
+end 'storeHeld'
+
+// tupleShell is a new tuple of the type t whose elements are still to be stored: a frame area for a tuple held in place,
+// and else a box.
+function tupleShell(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Reg
+	match heldAs(p, ms: ms, t: t) 'holding'
+		heldAddress(words) then return newArea(l, words: words)
+		heldWord or
+		heldString or
+		heldBox then break
+		heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
+		heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
+	end 'holding'
+	return recordAlloc(l, p: p, ms: ms, t: t)
+end 'tupleShell'
 
 function requireInt(p ast.Project, ms ast.ModuleState, t ast.TypeID)
 	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.intRange 'range'
@@ -1150,27 +1329,24 @@ function record(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t 
 	let count = values.count()
 	let applied = applyType(l, p: p, ms: ms, t: t)
 	var caseIndex = 0 as Count
-	var bytes = 0 as Count
+	var box = noReg
 	if tagged 'union'
 		caseIndex = try tag as Count otherwise panic("ir: a case index is out of range")
 		if ast.unionForm(ms.types, reads: p.types, t: applied) != ast.UnionForm.unionBoxed 'word'
 			return unionWord(l, p: p, ms: ms, t: applied, caseIndex: caseIndex, values: values)
 		end 'word'
-		bytes = caseBoxBytes(ms.types, reads: p.types, owner: applied, caseIndex: caseIndex)
+		box = newReg(l, kind: IrKind.kindManaged)
+		emit(l, i: newAlloc(box, bytes: caseBoxBytes(ms.types, reads: p.types, owner: applied, caseIndex: caseIndex), drop: 0))
 	end 'union' else 'fields'
 		match heldAs(p, ms: ms, t: applied) 'holding'
 			heldAddress(words) then return placedRecord(l, p: p, ms: ms, t: applied, words: words, values: values)
 			heldWord or
 			heldString or
-			heldBox then bytes = recordBoxBytes(ms.types, reads: p.types, owner: applied)
+			heldBox then box = recordAlloc(l, p: p, ms: ms, t: applied)
 			heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
 			heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
 		end 'holding'
 	end 'fields'
-	let box = newReg(l, kind: IrKind.kindManaged)
-	var drop = 0 as Count
-	if not tagged and ast.hasNativeDrop(ms.types, reads: p.types, t: applied) then drop = nativeDropCode(recordNativeDrop(ms.types, reads: p.types, t: applied))
-	emit(l, i: newAlloc(box, bytes: bytes, drop: drop))
 	if tagged 'tagStore'
 		let tagReg = konst(l, value: tag as Word)
 		emit(l, i: newStoreField(box, offset: tagOffset, src: tagReg, borrow: false))
@@ -1192,6 +1368,15 @@ function record(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t 
 	popPending(l, n: mark)
 	return box
 end 'record'
+
+// recordAlloc is a new box of the fields of the record t, which is not held in place, whose fields are still to be stored.
+function recordAlloc(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Reg
+	let box = newReg(l, kind: IrKind.kindManaged)
+	var drop = 0 as Count
+	if ast.hasNativeDrop(ms.types, reads: p.types, t: t) then drop = nativeDropCode(recordNativeDrop(ms.types, reads: p.types, t: t))
+	emit(l, i: newAlloc(box, bytes: recordBoxBytes(ms.types, reads: p.types, owner: t), drop: drop))
+	return box
+end 'recordAlloc'
 
 // placedRecord is a new value of the record t, held in place in words words, in a frame area of its own: values are the
 // expression of each field, every one a word of nothing to drop or a record held in place.

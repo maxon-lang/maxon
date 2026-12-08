@@ -1001,14 +1001,26 @@ end 'main'
 
 ### Tuple Casts
 
-`t as T` between two tuple types converts element by element: each element whose type differs goes through
-the cast its own value would take, with that cast's refusals and range checks, and a nested tuple element
+`t as T` between two tuple types converts element by element, and each element converts exactly as
+`element as T` would, with the same refusals and diagnostics. That covers an integer element fitting its
+column's range, an integer element into a float column, a float element fitting a float column, an element
+boxed into an interface or widened into an interface handle, a function element recast to another function
+shape, an interface element recovered into a type that implements it, and a nested tuple element, which
 converts the same way. So `(1, 2, big) as MyTriple` is **E3005** when the constant `big` is outside an
 element's range, a value computed at run time can fail there (so it needs a `try`), and
-`(Color, Wide) as (Wide, Wide)` is **E3009**, as `Color.green as Wide` is.
+`(Color, Wide) as (Wide, Wide)` is **E3009**, as `Color.green as Wide` is. A recovery fails with `CastError`
+as the scalar recovery does, so it needs a `try`.
 
-The result is a new tuple whenever any element type differs, even between aliases of one range, and the
-source stays as it was, so a write through either name reaches only that name's tuple:
+An element whose two types denote the same type, such as an alias spelled from two modules over one range,
+only rebrands and is not converted.
+
+A cast takes its operand, as `let` does, whatever the operand's form and at any depth, a tuple as a scalar
+alike. A cast that converts an element converts the operand it took and makes no copy of it, and
+a cast whose every element only rebrands gives the operand's value, moved. A cast between two brands of one
+place reads it and takes nothing. A number is copied when it is consumed, so casting a number leaves its source
+usable. After a cast that converts an element the source cannot be used (**E3102**, use after move), and a
+borrowed tuple cannot be cast (**E3900**). The fix for both is to cast a copy, `t.clone() as T`, so a write
+through either name reaches only that name's tuple:
 
 ```maxon
 typealias Small = int(0 to 100)
@@ -1021,29 +1033,35 @@ typealias BigPair = (Big, Big)
 
 function main() returns ExitCode
 	var wide = (1 as Big, 2 as Big)
-	let narrow = try wide as SmallPair otherwise panic("out of range")
+	let narrow = try wide.clone() as SmallPair otherwise panic("out of range")
 	wide.0 = 5000
 	print("{narrow.0}\n") // 1
 	let small = (1 as Small, 2 as Small)
-	var widened = small as BigPair
+	var widened = small.clone() as BigPair
 	widened.1 = 70000
 	print("{small.1}\n") // 2
 	return 0
 end 'main'
 ```
 
-- A cast whose elements each denote the same type and capability, such as two brands of one instance,
-  shares the record.
-- A cast written on a tuple literal (`(a, b) as T`) converts the literal's own element values, and retypes
-  the literal when no element converts.
+- A cast that can fail (an element that may not fit, or a recovery) runs every one of those tests on the whole
+  operand before it converts or moves any element. When one fails, an owned local that is the whole operand
+  keeps its value, and any other operand is dropped.
+- A cast whose every element only rebrands converts nothing: it gives the operand's value, moved as binding a
+  place does. No cast copies, and none shares a record.
+- A cast written on a tuple literal (`(a, b) as T`) checks each element as `element as T` does, and builds
+  the literal as the target type. A constant element out of range is **E3005**, and a literal enum case
+  into an integer column is **E3009**, as `Color.green as Wide` is.
 - The two tuples have the same number of elements: `(a, b) as (A, B, C)` is **E3009** (`a tuple converts
   only to a tuple with the same number of elements`).
+- A cast neither freezes nor thaws an element. A cast between `T` and `frozen with T`, at any depth, is
+  **E3005** as an assignment between them is, and its message names the fix: `freeze(x)` or `thaw(x)`.
 
 ### Memory Semantics
 
-A tuple is a reference-counted record, like a `type`. Assigning a tuple shares it, and a cast between tuple
-types whose elements differ builds a new one (see [Tuple Casts](#tuple-casts)); a tuple holding managed
-values (strings, records) releases them when the last reference goes away. A returned pair is the one
+A tuple is a record with one owner, like a `type`. Assigning a tuple moves it, and so does a cast between tuple
+types, which builds a new one only when an element converts (see [Tuple Casts](#tuple-casts)); a tuple holding
+managed values (strings, records) releases them when its owner drops it. A returned pair is the one
 exception: a two-element tuple of register-wide elements (a whole-word integer or a `bool`), returned by a
 function that does not throw and whose address is not taken, comes back in the two return registers and
 allocates nothing. Callers may be mixed: a call site that reads the two halves, or returns the pair from

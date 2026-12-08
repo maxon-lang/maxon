@@ -465,9 +465,28 @@ function rangeStructLit(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 	for i in 0 upto ordered.count() 'fields'
 		if ordered.get(i) != 0 then _ = rangeEval(r, p: p, ms: ms, e: ordered.get(i))
 	end 'fields'
+	if r.typing.castLiterals.has(e as Count) then rangeLiteralConversions(r, p: p, ms: ms, e: e, elements: ordered)
 	rangeCheckLiteral(r, p: p, ms: ms, e: e, since: since)
 	return noSpan()
 end 'rangeStructLit'
+
+// rangeLiteralConversions records at the tuple literal e, cast to its type, how the conversions of its elements to their
+// columns can fail, as a cast of a tuple records them at the cast.
+function rangeLiteralConversions(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, elements ast.NodeIDList)
+	let ty = typeOf(r, e: e)
+	var fails = ast.failNone
+	for i in 0 upto elements.count() 'each'
+		let src = typeOf(r, e: elements.get(i))
+		// A constant element was cast to its column where it was typed (check.castConstant), which refuses one it does not hold.
+		let kind = ast.typeKind(ms.types, reads: p.types, t: src)
+		if kind == ast.TypeKind.constInt or kind == ast.TypeKind.constFloat then continue 'each'
+		let column = ast.typeEntry(ms.types, reads: p.types, t: ty).typeArgAt(i)
+		let form = ast.castForm(ms.types, reads: p.types, src: src, target: column)
+		if form.recovers() and not isDead(r, s: r.st) then rangeFallible(r, p: p, ms: ms, site: elements.get(i), err: p.builtins.castErrorTy, why: Unchecked.recovered(src, ty: column))
+		fails = fails or castConversionFails(p, ms: ms, src: src, ty: column, form: form)
+	end 'each'
+	rangeFail(r, p: p, ms: ms, e: e, fails: fails, why: Unchecked.cast(ty))
+end 'rangeLiteralConversions'
 
 function rangeCollectionLit(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
 	let elemsRef = ast.collectionLitExprElemsRef(ms.tree(), id: e)
@@ -1730,32 +1749,34 @@ function rangeCastExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	let v = rangeEval(r, p: p, ms: ms, e: operand)
 	let ty = typeOf(r, e: e)
 	let src = typeOf(r, e: operand)
-	if ast.castRecovers(ms.types, reads: p.types, src: src, target: ty) 'recovered'
-		if not isDead(r, s: r.st) 'live'
-			rangeFallible(r, p: p, ms: ms, site: e, err: p.builtins.castErrorTy, why: Unchecked.recovered(src, ty: ty))
-		end 'live'
-		if typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.intRange) 'integer'
-			return typeSpan(ms.types, reads: p.types, t: ty)
-		end 'integer'
-		return noSpan()
-	end 'recovered'
-	if ast.familyOfSelf(ms.types, reads: p.types, t: ty) != ast.noType 'ofFamily'
-		// Each instance has its own range, so the value may lie outside it on either side.
-		if src != ty 'converted'
-			rangeFail(r, p: p, ms: ms, e: e, fails: ast.failBelow or ast.failAbove, why: Unchecked.cast(ty))
-		end 'converted'
-		return noSpan()
-	end 'ofFamily'
-	if ast.tupleConverts(ms.types, reads: p.types, src: src, target: ty) 'tuple'
-		rangeFail(r, p: p, ms: ms, e: e, fails: tupleConversionFails(p, ms: ms, src: src, ty: ty), why: Unchecked.cast(ty))
-		return noSpan()
-	end 'tuple'
-	if ast.castRebrands(ms.types, reads: p.types, src: src, target: ty) then return noSpan()
+	let form = ast.castForm(ms.types, reads: p.types, src: src, target: ty)
+	if form.recovers() and not isDead(r, s: r.st) then rangeFallible(r, p: p, ms: ms, site: e, err: p.builtins.castErrorTy, why: Unchecked.recovered(src, ty: ty))
+	return match form 'form'
+		rebrand gives v.clone() if typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.intRange) else noSpan()
+		interfaceBox or
+		handleWidening gives noSpan()
+		recovery gives typeSpan(ms.types, reads: p.types, t: ty) if typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.intRange) else noSpan()
+		family gives rangeElementsFail(r, p: p, ms: ms, e: e, src: src, ty: ty, form: form)
+		tuple(_) gives rangeElementsFail(r, p: p, ms: ms, e: e, src: src, ty: ty, form: form)
+		integerFit or
+		integerToFloat or
+		floatFit gives rangeNumberCast(r, p: p, ms: ms, e: e, operand: operand, v: v, src: src, ty: ty)
+	end 'form'
+end 'rangeCastExpr'
+
+// rangeElementsFail records how a cast that converts every value of its operand's type, a tuple's elements or a number to
+// the Self of a family, can fail.
+function rangeElementsFail(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, src ast.TypeID, ty ast.TypeID, form ast.CastForm) returns Span
+	rangeFail(r, p: p, ms: ms, e: e, fails: castConversionFails(p, ms: ms, src: src, ty: ty, form: form), why: Unchecked.cast(ty))
+	return noSpan()
+end 'rangeElementsFail'
+
+function rangeNumberCast(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, operand ast.NodeID, v Span, src ast.TypeID, ty ast.TypeID) returns Span
 	if refusesKnownCast(r, p: p, ms: ms, e: e, v: v, src: src, ty: ty) or refusesCounterCast(r, p: p, ms: ms, operand: operand, v: v, ty: ty) 'refused'
 		return typeSpan(ms.types, reads: p.types, t: ty)
 	end 'refused'
-	return rangeConverted(r, p: p, ms: ms, e: e, v: v, src: typeOf(r, e: operand), ty: ty, why: Unchecked.cast(ty))
-end 'rangeCastExpr'
+	return rangeConverted(r, p: p, ms: ms, e: e, v: v, src: src, ty: ty, why: Unchecked.cast(ty))
+end 'rangeNumberCast'
 
 // refusesKnownCast refuses a cast to an integer type of a value that constants fold to, one value that the type does not
 // hold, where no try covers it, and says whether it did: it can only fail, which maxon refuses as it does a literal outside
@@ -1866,23 +1887,29 @@ function rangeConverted(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 	return reinterpreted(p, ms: ms, v: v, src: src, ty: ty).clamp(typeSpan(ms.types, reads: p.types, t: ty))
 end 'rangeConverted'
 
-// tupleConversionFails is how the conversion of a tuple of the type src to the tuple type ty can fail: as any of its
-// elements' conversions can, each taken over every value of its type.
-function tupleConversionFails(p ast.Project, ms ast.ModuleState, src ast.TypeID, ty ast.TypeID) returns Byte
+// castConversionFails is how the conversion of every value of src by a cast of the form to ty can fail. A family's Self has
+// each instance's own range, so a value may lie outside it on either side.
+function castConversionFails(p ast.Project, ms ast.ModuleState, src ast.TypeID, ty ast.TypeID, form ast.CastForm) returns Byte
+	return match form 'form'
+		rebrand or
+		interfaceBox or
+		handleWidening or
+		recovery gives ast.failNone
+		family gives ast.failBelow or ast.failAbove
+		integerToFloat or
+		floatFit gives floatConversionFails(p, ms: ms, src: src, dst: ty)
+		integerFit gives conversionFails(p, ms: ms, v: typeSpan(ms.types, reads: p.types, t: src), src: src, ty: ty)
+		tuple(forms) gives elementConversionFails(p, ms: ms, src: src, ty: ty, forms: forms)
+	end 'form'
+end 'castConversionFails'
+
+function elementConversionFails(p ast.Project, ms ast.ModuleState, src ast.TypeID, ty ast.TypeID, forms ast.CastForms) returns Byte
 	var fails = ast.failNone
-	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: ty).typeArgs.count() 'each'
-		let a = ast.typeEntry(ms.types, reads: p.types, t: src).typeArgAt(i)
-		let b = ast.typeEntry(ms.types, reads: p.types, t: ty).typeArgAt(i)
-		if ast.isTupleType(ms.types, reads: p.types, t: b) 'nested'
-			fails = fails or tupleConversionFails(p, ms: ms, src: a, ty: b)
-		end 'nested' else if a != b and ast.isFloatType(ms.types, reads: p.types, t: b) 'float'
-			fails = fails or floatConversionFails(p, ms: ms, src: a, dst: b)
-		end 'float' else if a != b and typeHasKind(p, ms: ms, t: b, kind: ast.TypeKind.intRange) 'integer'
-			fails = fails or conversionFails(p, ms: ms, v: typeSpan(ms.types, reads: p.types, t: a), src: a, ty: b)
-		end 'integer'
+	for i in 0 upto forms.count() 'each'
+		fails = fails or castConversionFails(p, ms: ms, src: ast.typeEntry(ms.types, reads: p.types, t: src).typeArgAt(i), ty: ast.typeEntry(ms.types, reads: p.types, t: ty).typeArgAt(i), form: forms.get(i))
 	end 'each'
 	return fails
-end 'tupleConversionFails'
+end 'elementConversionFails'
 
 // conversionFails is how the conversion of the values v of the integer type src to the integer type ty can fail.
 function conversionFails(p ast.Project, ms ast.ModuleState, v Span, src ast.TypeID, ty ast.TypeID) returns Byte

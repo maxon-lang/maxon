@@ -21,10 +21,11 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
   one whose closures change what they capture), a function named without a call, a closure `function(n Count) gives n +
   offset` (its parameters' types and its result may be left to the function type it is written for), a call through a
   value (`f(x)`, `self.op(x)`, a module-level `let`), and a cast to another function type (`h as Callback`).
-- A cast to a type that is not a number is the value itself, moved or borrowed as the operand is: to the type the value
+- A cast to a type that is not a number is the value itself, which takes the operand as `let` does (a cast between two brands of one place reads it): to the type the value
   has (a literal is written as the target, `[1, 2] as Ages`), or between two instances of one generic whose type
   arguments are one type or integer aliases of one name, range and domain (the library's `Byte` and the author's), as
   maxon retags a container. A cast to another instance is `E3131`, and to any other type that is not the value's `E3009`.
+  A cast between two tuple types is the exception: it converts each element as `element as T` would (see "Tuples"). No cast copies.
 - `extension` blocks (see "Extensions"): methods, static functions, static lets and conformances added to a type, an enum, a
   union, `Array`, `Map`, `String`, `bool`, `int`, `float` or a built-in record from outside its body.
 - `let`, `var` (with a value, or `var x as T` without one), assignment to a variable, a field or an element,
@@ -1364,6 +1365,16 @@ end 'main'
   returns borrowed) gives each name a borrow of its element instead, a `let` that owns nothing and holds what the element
   lies in until its last use (`check.lentLetOwn`): moving one is `E3900` (`.clone()` is the fix), and a `var` takes a
   copy. The names count against the elements: `E2015` for a declaration and `E3005` for an assignment.
+- **Casts.** `t as T` between two tuple types has the same number of elements (`E3009` otherwise) and converts each element
+  through the one decision of the scalar cast for the two element types (`ast.castForm`): an integer fit, an integer to a float,
+  a float fit, an interface box, a handle widening, a recovery, a function-shape rebrand or, for a tuple element, the same walk, with
+  the refusals and codes of `element as T`. A tuple literal's elements go through that decision and not `coerce`, and the literal
+  is built at the target type. An element that only rebrands is not converted, and a cast whose every element only rebrands gives
+  the operand's value, moved, and when any element converts, the cast converts the operand it took: a cast takes its operand at any
+  depth and copies nothing, so the source cannot be used after a cast that converts an element (`E3102`) and a borrowed tuple
+  cannot be cast (`E3900`), and the fix for both is a copy, `t.clone() as T`. A cast that can fail runs every fit and recovery on
+  the whole operand before it converts or moves an element, and a failure leaves an owned local that is the whole operand with its
+  value and drops any other operand. A cast between `T` and `frozen with T`, at any depth, is `E3005` with the `freeze` or `thaw` fix.
 - **A tuple of lent places is lent.** A function that `returns borrowed (K, V)` may return a tuple written of places it may
   lend (`return (keys.current(), values.current())`, `return (a, b)` of the receiver's fields) and scalars, which a borrow of
   one is: each element is held to the law of a borrowed return (`E3926` for one made in the function, a nested tuple among

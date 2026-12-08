@@ -40,6 +40,17 @@ release's version as its heading when the release is cut.
   event as the stream's end now receives the pieces through `heard`, and the end of the stream through `closed`.
   Fix: a sink that must refuse a long line adds up the bytes of the pieces `heard` brings and refuses there; delete the
   handling of this `broke` reason.
+- A tuple literal under `as` checks each element as `element as T` does. Four element kinds that compiled in a literal under
+  `as` are refused as the same element is under `as` alone: a character literal into an integer column (`('a', 1) as Pair`),
+  a case of an enum with integer raw values into an integer column, a case of an enum with float raw values into a
+  full-range float column, and a constant collection `let` refit into a container column (`let xs = [1, 2, 3]`, then
+  `(xs, 1) as (Smalls, Wide)`). Each is `E3009` or `E3131`, as the element cast alone is.
+  Fix: convert the element first (an enum case through `.rawValue`, a character as its code point, a collection built at the
+  column's type), or write the literal where the tuple type is declared (a parameter, a field or a `return`) instead of casting it.
+- A tuple cast takes its operand, as `let` does. The source cannot be used after a cast that converts an element (`E3102`,
+  use after move), and a borrowed tuple cannot be cast (`E3900`). The cast no longer copies the operand: it converts the
+  elements it took, so a tuple holding a non-copyable value is cast where it trapped or crashed the compiler.
+  Fix: cast a copy, `t.clone() as T`.
 
 ## 0.6.0 — 2026-12-05
 

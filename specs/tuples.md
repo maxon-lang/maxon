@@ -4606,7 +4606,7 @@ end 'Holder'
 
 function main() returns ExitCode
 	var h = Holder.create()
-	let t = h.p as OtherTriple
+	let t = h.p.clone() as OtherTriple
 	h.swap()
 	let n = 5
 	print("{n}\n")
@@ -4860,7 +4860,7 @@ end 'mixedOf'
 
 function main() returns ExitCode
 	let source = mixedOf(1)
-	let converted = source as Converted
+	let converted = source.clone() as Converted
 	print("{converted.0} {converted.1} {converted.2}\n")
 	print("{source.1}\n")
 	return 0
@@ -5006,11 +5006,11 @@ typealias BigPair = (Big, Big)
 
 function main() returns ExitCode
 	var wide = (1 as Big, 2 as Big)
-	let narrow = try wide as SmallPair otherwise panic("out of range")
+	let narrow = try wide.clone() as SmallPair otherwise panic("out of range")
 	wide.0 = 5000
 	print("{narrow.0}\n")
 	let small = (1 as Small, 2 as Small)
-	var widened = small as BigPair
+	var widened = small.clone() as BigPair
 	widened.1 = 70000
 	print("{small.1}\n")
 	return 0
@@ -5155,6 +5155,474 @@ end 'main'
 ```
 ```maxoncstderr
 error E3009: <fragment>:10:12: Cannot cast from a tuple of 2 elements to a tuple of 3 elements — a tuple converts only to a tuple with the same number of elements
+```
+
+<!-- test: a-tuple-cast-rebrands-a-function-element-as-the-scalar-does -->
+Each element of a tuple cast is cast as `element as T` is, so a function element takes another function type of its shape.
+```maxon
+typealias Wide = int(0 to 1000)
+
+typealias Step = function(Wide) returns Wide
+
+typealias Named = function(Wide) returns Wide
+
+function twice(n Wide) returns Wide
+	return try n * 2 otherwise 0
+end 'twice'
+
+function pairOf(n Wide) returns (Step, Wide)
+	return (twice, n)
+end 'pairOf'
+
+function apply(f Named, n Wide) returns Wide
+	return f(n)
+end 'apply'
+
+function main() returns ExitCode
+	let source = pairOf(4)
+	let result = source as (Named, Wide)
+	print("{apply(result.0, n: result.1)}\n")
+	return 0
+end 'main'
+```
+```stdout
+8
+```
+
+<!-- test: a-tuple-cast-boxes-an-element-into-an-interface-as-the-scalar-does -->
+An element cast to an interface its type implements is boxed, as the value alone would be.
+```maxon
+typealias Wide = int(0 to 1000)
+
+interface Shape
+	function area() returns Wide
+end 'Shape'
+
+type Square implements Shape
+	export var side as Wide
+	var tag as String
+
+	static function create(side Wide) returns Self
+		return Self{side: side, tag: "square"}
+	end 'create'
+
+	function area() returns Wide
+		return try self.side * self.side otherwise 0
+	end 'area'
+end 'Square'
+
+function pairOf(n Wide) returns (Square, Wide)
+	return (Square.create(n), n)
+end 'pairOf'
+
+function main() returns ExitCode
+	let source = pairOf(3)
+	let result = source as (Shape, Wide)
+	print("{result.0.area()} {result.1}\n")
+	return 0
+end 'main'
+```
+```stdout
+9 3
+```
+
+<!-- test: a-tuple-cast-widens-a-handle-element-to-an-interface-handle-as-the-scalar-does -->
+A service's handle in a tuple widens to a handle of an interface the service implements, as the handle alone does.
+```maxon
+typealias Wide = int(0 to 1000)
+
+interface Sink
+	function total() returns Wide
+end 'Sink'
+
+service Adder implements Sink
+	var sum as Wide
+
+	static function create(sum Wide) returns Self
+		return Self{sum: sum}
+	end 'create'
+
+	export function total() returns Wide
+		return self.sum
+	end 'total'
+end 'Adder'
+
+function pairOf(h Adder.handle, n Wide) returns (Adder.handle, Wide)
+	return (h.clone(), n)
+end 'pairOf'
+
+function main() returns ExitCode
+	let adder = spawn Adder.create(5)
+	let source = pairOf(adder.handle, n: 2)
+	let result = source as (Sink.handle, Wide)
+	let total = try await result.0.total() otherwise 0
+	print("{total} {result.1}\n")
+	adder.handle.shutdown()
+	adder.wait()
+	return 0
+end 'main'
+```
+```stdout
+5 2
+```
+
+<!-- test: a-tuple-cast-recovers-an-element-from-an-interface-as-the-scalar-does -->
+An interface element cast to a type that implements it is recovered, as the value alone is, and the cast fails with `CastError` when the element holds another type.
+```maxon
+typealias Wide = int(0 to 1000)
+
+interface Shape
+	function area() returns Wide
+end 'Shape'
+
+type Square implements Shape
+	export var side as Wide
+	var tag as String
+
+	static function create(side Wide) returns Self
+		return Self{side: side, tag: "square"}
+	end 'create'
+
+	function area() returns Wide
+		return try self.side * self.side otherwise 0
+	end 'area'
+end 'Square'
+
+function pairOf(consumes s Shape, n Wide) returns (Shape, Wide)
+	return (s, n)
+end 'pairOf'
+
+function sideOf(consumes s Shape, n Wide) returns Wide throws CastError
+	let pair = try pairOf(s, n: n) as (Square, Wide)
+	return try pair.0.side + pair.1 otherwise 0
+end 'sideOf'
+
+function main() returns ExitCode
+	print("{try sideOf(Square.create(3) as Shape, n: 1) otherwise 999}\n")
+	return 0
+end 'main'
+```
+```stdout
+4
+```
+
+<!-- test: a-tuple-cast-whose-element-recovery-fails-drops-the-copy -->
+An element that holds another type than the one it is recovered as fails the cast with `CastError`, and the tuple the cast was building is dropped with the values it took.
+```maxon
+typealias Wide = int(0 to 1000)
+
+interface Shape
+	function area() returns Wide
+end 'Shape'
+
+type Square implements Shape
+	export var side as Wide
+	var tag as String
+
+	static function create(side Wide) returns Self
+		return Self{side: side, tag: "square"}
+	end 'create'
+
+	function area() returns Wide
+		return try self.side * self.side otherwise 0
+	end 'area'
+end 'Square'
+
+type Dot implements Shape
+	var tag as String
+
+	static function create() returns Self
+		return Self{tag: "dot"}
+	end 'create'
+
+	function area() returns Wide
+		return 0
+	end 'area'
+end 'Dot'
+
+function tripleOf(consumes s Shape, consumes t Shape, n Wide) returns (Shape, Shape, Wide)
+	return (s, t, n)
+end 'tripleOf'
+
+function sidesOf(consumes s Shape, consumes t Shape) returns Wide throws CastError
+	let triple = try tripleOf(s, t: t, n: 1) as (Square, Square, Wide)
+	return try triple.0.side + triple.1.side otherwise 0
+end 'sidesOf'
+
+function main() returns ExitCode
+	print("{try sidesOf(Square.create(3) as Shape, t: Dot.create() as Shape) otherwise 999}\n")
+	print("{try sidesOf(Square.create(3) as Shape, t: Square.create(4) as Shape) otherwise 999}\n")
+	return 0
+end 'main'
+```
+```stdout
+999
+7
+```
+
+<!-- test: a-nested-tuple-cast-casts-each-element-of-each-tuple-as-the-scalar-does -->
+A nested tuple's elements are cast by the same decision at every depth.
+```maxon
+typealias Wide = int(0 to 1000)
+
+typealias Real = float(-1000.0 to 1000.0)
+
+typealias Step = function(Wide) returns Wide
+
+typealias Named = function(Wide) returns Wide
+
+interface Shape
+	function area() returns Wide
+end 'Shape'
+
+type Square implements Shape
+	export var side as Wide
+	var tag as String
+
+	static function create(side Wide) returns Self
+		return Self{side: side, tag: "square"}
+	end 'create'
+
+	function area() returns Wide
+		return try self.side * self.side otherwise 0
+	end 'area'
+end 'Square'
+
+function twice(n Wide) returns Wide
+	return try n * 2 otherwise 0
+end 'twice'
+
+function nestOf(n Wide) returns ((Square, Wide), Step)
+	return ((Square.create(n), n), twice)
+end 'nestOf'
+
+function apply(f Named, n Wide) returns Wide
+	return f(n)
+end 'apply'
+
+function main() returns ExitCode
+	let source = nestOf(2)
+	let result = source as ((Shape, Real), Named)
+	print("{result.0.0.area()} {result.0.1} {apply(result.1, n: 5)}\n")
+	return 0
+end 'main'
+```
+```stdout
+4 2.0 10
+```
+
+<!-- test: error.a-tuple-cast-refuses-an-enum-literal-element-as-the-scalar-does -->
+<!-- positions: moved -->
+A tuple literal's elements are cast as each value alone is, so a case of an enum is not a number.
+```maxon
+typealias Wide = int(0 to 1000)
+
+enum Color
+	red
+	green
+end 'Color'
+
+function main() returns ExitCode
+	let t = (Color.green, 1) as (Wide, Wide)
+	print("{t.0}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3009: <fragment>:9:10: Cannot cast from enum to int
+```
+
+<!-- test: error.a-tuple-cast-refuses-a-character-literal-element-as-the-scalar-does -->
+<!-- positions: moved -->
+```maxon
+typealias Wide = int(0 to 1000)
+
+typealias WidePair = (Wide, Wide)
+
+function main() returns ExitCode
+	let t = ('a', 1) as WidePair
+	print("{t.0}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3009: <fragment>:6:10: Cannot cast from Character to int
+```
+
+<!-- test: error.a-tuple-cast-refuses-an-integer-raw-value-enum-element-as-the-scalar-does -->
+<!-- positions: moved -->
+```maxon
+typealias Wide = int(0 to 1000)
+
+typealias WidePair = (Wide, Wide)
+
+enum Code
+	low = 1
+	high = 2
+end 'Code'
+
+function main() returns ExitCode
+	let t = (Code.high, 1) as WidePair
+	print("{t.0}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3009: <fragment>:11:10: Cannot cast from enum to int
+```
+
+<!-- test: error.a-tuple-cast-refuses-a-float-raw-value-enum-element-as-the-scalar-does -->
+<!-- positions: moved -->
+```maxon
+enum Level
+	low = 1.5
+	high = 2.5
+end 'Level'
+
+function main() returns ExitCode
+	let t = (Level.high, 1.0) as (FullRangeFloat, FullRangeFloat)
+	print("{t.0}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3009: <fragment>:7:10: Cannot cast from enum to float
+```
+
+<!-- test: error.a-tuple-cast-refuses-a-constant-collection-element-as-the-scalar-does -->
+<!-- positions: moved -->
+```maxon
+typealias Wide = int(0 to 1000)
+
+typealias Small = int(0 to 100)
+
+typealias Smalls = Array with Small
+
+function main() returns ExitCode
+	let xs = [1, 2, 3]
+	let t = (xs, 1) as (Smalls, Wide)
+	print("{t.0.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3131: <fragment>:9:10: Cannot cast to 'Smalls': a container's elements have a storage layout of their own, so 'Array with int(1 to 3)' cannot be retagged as one — build the container with the element type you need, or convert it element by element
+```
+
+<!-- test: a-tuple-literal-cast-takes-a-service-owner-into-its-handle-column -->
+The owner of a service written in a tuple literal under a cast stands for its handle in a handle column, as at any place that expects the handle.
+```maxon
+typealias Wide = int(0 to 1000)
+
+service Counter
+	var n as Wide
+
+	static function create(n Wide) returns Self
+		return Self{n: n}
+	end 'create'
+
+	export function peek() returns Wide
+		return self.n
+	end 'peek'
+end 'Counter'
+
+function main() returns ExitCode
+	let owner = spawn Counter.create(3)
+	let t = (owner, 1) as (Counter.handle, Wide)
+	let seen = try await t.0.peek() otherwise 0
+	print("{seen} {t.1}\n")
+	owner.handle.shutdown()
+	owner.wait()
+	return 0
+end 'main'
+```
+```stdout
+3 1
+```
+
+<!-- test: error.a-tuple-cast-to-a-frozen-element-needs-a-freeze -->
+<!-- positions: moved -->
+A value and a frozen value of its type are two types, so a cast does not convert one into the other, as an assignment does not: `freeze` gives a value up to a frozen one and `thaw` copies one out.
+```maxon
+typealias Wide = int(0 to 1000)
+
+type Box
+	export var n as Wide
+
+	static function create(n Wide) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Box'
+
+function plainOf(n Wide) returns (Box, Wide)
+	return (Box.create(n), n)
+end 'plainOf'
+
+function main() returns ExitCode
+	let source = plainOf(4)
+	let result = source as (frozen with Box, Wide)
+	print("{result.1}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:16:15: Cannot assign a value of type 'Box' to 'frozen with Box' — freeze it with 'freeze(value)'
+```
+
+<!-- test: error.a-tuple-cast-to-a-frozen-element-of-a-nested-tuple-needs-a-freeze -->
+<!-- positions: moved -->
+```maxon
+typealias Wide = int(0 to 1000)
+
+type Box
+	export var n as Wide
+
+	static function create(n Wide) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Box'
+
+function nestOf(n Wide) returns ((Box, Wide), Wide)
+	return ((Box.create(n), n), n)
+end 'nestOf'
+
+function main() returns ExitCode
+	let source = nestOf(4)
+	let result = source as ((frozen with Box, Wide), Wide)
+	print("{result.1}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:16:15: Cannot assign a value of type 'Box' to 'frozen with Box' — freeze it with 'freeze(value)'
+```
+
+<!-- test: error.a-tuple-cast-from-a-frozen-element-needs-a-thaw -->
+<!-- positions: moved -->
+```maxon
+typealias Wide = int(0 to 1000)
+
+type Box
+	export var n as Wide
+
+	static function create(n Wide) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Box'
+
+function frozenOf(n Wide) returns (frozen with Box, Wide)
+	return (freeze(Box.create(n)), n)
+end 'frozenOf'
+
+function main() returns ExitCode
+	let source = frozenOf(4)
+	let result = source as (Box, Wide)
+	print("{result.1}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:16:15: Cannot assign a value of type 'frozen with Box' to 'Box' — copy it out with 'thaw(value)'
 ```
 
 <!-- test: error.a-tuple-cast-refuses-to-freeze-an-element -->
@@ -5527,4 +5995,159 @@ end 'main'
 ```
 ```maxoncstderr
 error E3226: <fragment>:11:22: Cannot cast element 0 of a tuple from 'FlagCell' to 'immutable FlagCell': a tuple cast keeps each element's capability; freeze the element (freeze x.clone()) and build the tuple from it
+```
+
+<!-- test: a-tuple-cast-moves-a-noncopyable-element-beside-one-it-converts -->
+A tuple cast takes its operand, so an element that cannot be copied moves into the result beside an element the cast converts.
+```maxon
+typealias Narrow = int(0 to 255)
+
+typealias Wide = int(0 to 1000)
+
+type Token is noncopyable
+	export var name as String
+
+	static function make(consumes name String) returns Self
+		return Self{name: name}
+	end 'make'
+end 'Token'
+
+function pairOf(n Narrow) returns (Token, Narrow)
+	return (Token.make("tok"), n)
+end 'pairOf'
+
+function main() returns ExitCode
+	let result = pairOf(7) as (Token, Wide)
+	print("{result.0.name} {result.1}\n")
+	return 0
+end 'main'
+```
+```stdout
+tok 7
+```
+
+<!-- test: a-use-of-a-tuple-after-a-cast-took-it-names-the-cast -->
+A cast takes its operand, so a later use of the source is a use of a moved value, and the message names the cast that took it.
+```maxon
+typealias Narrow = int(0 to 255)
+
+typealias Wide = int(0 to 1000)
+
+function pairOf(n Narrow) returns (String, Narrow)
+	return ("a", n)
+end 'pairOf'
+
+function main() returns ExitCode
+	let t = pairOf(1)
+	let w = t as (String, Wide)
+	print("{t.0} {w.1}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: <fragment>:13:10: use of moved value 't': its ownership moved to a cast
+```
+
+<!-- test: a-tuple-cast-moves-a-service-owner-beside-an-element-it-converts -->
+A service's owner in a tuple moves into the cast's result beside an element the cast converts, and the owner still stops its service.
+```maxon
+typealias Narrow = int(0 to 255)
+
+typealias Wide = int(0 to 1000)
+
+service Adder
+	var sum as Wide
+
+	static function create(sum Wide) returns Self
+		return Self{sum: sum}
+	end 'create'
+
+	export function total() returns Wide
+		return self.sum
+	end 'total'
+end 'Adder'
+
+function pairOf(consumes adder Adder.owner, n Narrow) returns (Adder.owner, Narrow)
+	return (adder, n)
+end 'pairOf'
+
+function main() returns ExitCode
+	let (adder, n) = pairOf(spawn Adder.create(5), n: 2) as (Adder.owner, Wide)
+	let total = try await adder.handle.total() otherwise 0
+	print("{total} {n}\n")
+	adder.handle.shutdown()
+	adder.wait()
+	return 0
+end 'main'
+```
+```stdout
+5 2
+```
+
+<!-- test: a-tuple-cast-that-fails-leaves-the-local-it-would-take-holding-its-value -->
+A tuple cast that can fail checks every element before it takes any: where one fails, the local the cast would have taken still holds the whole tuple.
+```maxon
+typealias Wide = int(0 to 1000)
+
+interface Shape
+	function area() returns Wide
+end 'Shape'
+
+type Square implements Shape
+	export var side as Wide
+	var tag as String
+
+	static function create(side Wide) returns Self
+		return Self{side: side, tag: "square"}
+	end 'create'
+
+	function area() returns Wide
+		return try self.side * self.side otherwise 0
+	end 'area'
+end 'Square'
+
+type Dot implements Shape
+	var tag as String
+
+	static function create() returns Self
+		return Self{tag: "dot"}
+	end 'create'
+
+	function area() returns Wide
+		return 7
+	end 'area'
+end 'Dot'
+
+function sideOf(consumes s Shape, n Wide) returns Wide
+	let pair = (s, n)
+	let square = try pair as (Square, Wide) otherwise return try pair.0.area() + pair.1 otherwise 0
+	return square.0.side
+end 'sideOf'
+
+function main() returns ExitCode
+	print("{sideOf(Square.create(3) as Shape, n: 1)} {sideOf(Dot.create() as Shape, n: 2)}\n")
+	return 0
+end 'main'
+```
+```stdout
+3 9
+```
+
+<!-- test: a-number-cast-copies-its-operand-so-the-source-still-holds-it -->
+A cast takes its operand, and a number is copied where it is taken, so the source of a number cast still holds its value.
+```maxon
+typealias Narrow = int(0 to 255)
+
+typealias Wide = int(0 to 1000)
+
+function main() returns ExitCode
+	let n = 7 as Narrow
+	let w = n as Wide
+	let again = n as Wide
+	print("{n} {w} {again}\n")
+	return 0
+end 'main'
+```
+```stdout
+7 7 7
 ```

@@ -678,7 +678,7 @@ function readsNumber(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, ot
 	if not isArithmeticOp(op) and not isComparisonOp(op) and not isLogicalOp(op) then return false
 	if numberBehind(p, ms: ms, t: t) == ast.noType then return false
 	if ast.typeKind(ms.types, reads: p.types, t: other) == ast.TypeKind.enumTy 'enums'
-		if sameType(ms.types, reads: p.types, a: t, b: other) then return op != "==" and op != "!="
+		if ast.sameType(ms.types, reads: p.types, a: t, b: other) then return op != "==" and op != "!="
 		return isArithmeticOp(op) and numberBehind(p, ms: ms, t: other) != ast.noType
 	end 'enums'
 	return ast.isIntType(ms.types, reads: p.types, t: other) or ast.isFloatType(ms.types, reads: p.types, t: other)
@@ -1123,78 +1123,188 @@ function checkCast(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		anchorUnknownTypes(c, mark: mark, at: ms.tree().leadStart(targetRef, lead: ast.LeadToken.castKeyword), errs: errs)
 		return ast.noType
 	end 'badTarget'
-	if typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.funcTy) 'function'
-		return checkFunctionCast(c, p: p, ms: ms, e: e, operand: operand, target: target, errs: errs)
-	end 'function'
-	if typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.interfaceTy) 'interface'
-		return checkInterfaceCast(c, p: p, ms: ms, e: e, operand: operand, target: target, errs: errs)
-	end 'interface'
-	if ast.isInterfaceHandle(ms.types, reads: p.types, t: target) 'interfaceHandle'
-		return checkHandleCast(c, p: p, ms: ms, e: e, operand: operand, target: target, errs: errs)
-	end 'interfaceHandle'
-	if ast.familyOfSelf(ms.types, reads: p.types, t: target) != ast.noType 'ofFamily'
-		return checkFamilyCast(c, p: p, ms: ms, e: e, operand: operand, target: target, errs: errs)
-	end 'ofFamily'
+	// A literal receiver that a let method refits is checked again (refits.writtenReceiver), and its casts with it: the
+	// conformances of a cast's boxes are queued at its first check alone.
+	let first = not c.typing.arith.has(e as Count)
+	return castOperand(c, p: p, ms: ms, cast: e, operand: operand, at: off, target: target, queue: first, errs: errs)
+end 'checkCast'
+
+// noCast is the cast of an element of a tuple literal cast to a tuple, which has no node of its own: what a cast records at
+// its node is recorded for the literal's cast.
+let noCast = 0 as ast.NodeID
+
+// castOperand types the value of operand cast to target, the node half of every cast, refusing at at: cast is the cast's
+// node, or noCast for an element of a tuple literal, cast to its column here as `element as T` is. queue says the cast is
+// checked for the first time.
+function castOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cast ast.NodeID, operand ast.NodeID, at diag.U32, target ast.TypeID, queue bool, mutates errs diag.ErrorList) returns ast.TypeID
+	if writesTupleLiteral(p, ms: ms, operand: operand, target: target) then return castTupleLiteral(c, p: p, ms: ms, cast: cast, literal: operand, at: at, target: target, queue: queue, errs: errs)
 	let toFloat = typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.floatRange)
 	let toInt = typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.intRange)
-	let numeric = toInt or toFloat
+	let ofFamily = ast.familyOfSelf(ms.types, reads: p.types, t: target) != ast.noType
+	let toFunction = typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.funcTy)
 	var src = ast.noType
-	if numeric 'number'
+	if toInt or toFloat or ofFamily 'number'
 		src = checkExpr(c, p: p, ms: ms, e: operand, errs: errs)
 	end 'number' else 'other'
-		// A literal is written as the target, as at any place that expects the type.
+		// A literal or a closure is written as the target, as at any place that expects the type.
 		src = checkExpecting(c, p: p, ms: ms, e: operand, want: target, errs: errs)
 	end 'other'
 	if src == ast.noType then return ast.noType
 	if toInt then admitWide(c, p: p, ms: ms, e: operand, t: src)
-	setOperand(c, node: e, operand: src)
-	if typeHasKind(p, ms: ms, t: src, kind: ast.TypeKind.interfaceTy) 'recovered'
-		return checkRecoveryCast(c, p: p, ms: ms, e: e, src: src, target: target, errs: errs)
-	end 'recovered'
-	if not numeric 'notNumber'
-		// Every spelling of a type is that one type here, so a cast to the type the value has, or to one it retags to,
-		// is the value itself.
-		if retags(ms.types, reads: p.types, a: src, b: target) 'retags'
-			c.typing.rebrands.insert(e as Count, value: true)
-			return target
-		end 'retags'
-		if ast.isTupleType(ms.types, reads: p.types, t: src) and ast.isTupleType(ms.types, reads: p.types, t: target) 'tuple'
-			if checkTupleCast(c, p: p, ms: ms, off: off, src: src, target: target, errs: errs) then return target
-			return ast.noType
-		end 'tuple'
-		if ast.typeEntry(ms.types, reads: p.types, t: target).typeArgs.count() > 0 and not ast.typeEntry(ms.types, reads: p.types, t: target).isTuple 'container'
-			checkFailCaused(c.modID, off: off, code: diag.errCastTargetIsAContainer, msg: diag.castTargetIsAContainer(nameOfType(p, ms: ms, t: target), source: nameOfType(p, ms: ms, t: src)), cause: rawSurfaceCauseOfTypes(p, ms: ms, a: target, b: src), errs: errs)
-			return ast.noType
-		end 'container'
-		if castTargetIsRefused(p, ms: ms, target: target) and not assignable(p, ms: ms, src: src, dst: target) 'refused'
-			failCast(c, p: p, ms: ms, off: off, src: src, target: target, errs: errs)
-			return ast.noType
-		end 'refused'
-		checkFail(c.modID, off: off, code: diag.errUnsupported, msg: "a cast to {nameOfType(p, ms: ms, t: target)} is not supported by minimaxon", errs: errs)
-		return ast.noType
-	end 'notNumber'
-	if toFloat then return checkFloatCast(c, p: p, ms: ms, e: e, off: off, src: src, target: target, errs: errs)
-	if ast.isFloatType(ms.types, reads: p.types, t: src) 'fromFloat'
-		failCast(c, p: p, ms: ms, off: off, src: src, target: target, errs: errs)
-		return ast.noType
-	end 'fromFloat'
-	if isConstInt(p, ms: ms, t: src) 'constant'
-		let value = ast.typeEntry(ms.types, reads: p.types, t: src).minVal.clone()
-		if reinterpretsFoldedWord(p, ms: ms, operand: ast.castExprE(ms.tree(), id: e), value: value, target: target) 'pattern'
-			return target
-		end 'pattern'
-		if not intRangeHolds(ms.types, reads: p.types, dst: target, v: value) 'doesNotFit'
-			refuseCastRange(c, p: p, ms: ms, e: e, msg: valueOutOfRange(p, ms: ms, value: value.toString(), target: target), errs: errs)
-			if c.fn == ast.noFunc then return ast.noType
-			c.refusedCasts.insert(e as Count, value: true)
-			return target
-		end 'doesNotFit'
+	if cast != noCast then setOperand(c, node: cast, operand: src)
+	if takesOwnerAsHandle(p, ms: ms, src: src, target: target) 'owner'
+		if not ownerIntoHandle(c, p: p, ms: ms, node: operand, at: at, src: src, target: target, wrong: Mismatch.expectedGot, errs: errs) then return ast.noType
 		return target
+	end 'owner'
+	if not ofFamily and (toInt or toFloat) and (isConstInt(p, ms: ms, t: src) or (toFloat and isConstFloat(p, ms: ms, t: src))) 'constant'
+		return castConstant(c, p: p, ms: ms, cast: cast, operand: operand, at: at, src: src, target: target, errs: errs)
 	end 'constant'
-	if typeHasKind(p, ms: ms, t: src, kind: ast.TypeKind.intRange) then return target
-	failCast(c, p: p, ms: ms, off: off, src: src, target: target, errs: errs)
-	return ast.noType
-end 'checkCast'
+	if not castBetween(c, p: p, ms: ms, at: at, src: src, target: target, queue: queue, errs: errs) 'refused'
+		// A function cast is a function still, of the type the cast names, which the code after it is checked against, as
+		// maxon checks it.
+		if toFunction then return target
+		return ast.noType
+	end 'refused'
+	let placed = not toInt and not toFloat and not ofFamily and not toFunction and not typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.interfaceTy) and not ast.isInterfaceHandle(ms.types, reads: p.types, t: target)
+	// A rebrand of a value that has a place keeps the operand's place.
+	if placed and cast != noCast and ast.retags(ms.types, reads: p.types, a: src, b: target) then c.typing.rebrands.insert(cast as Count, value: true)
+	recordCastSite(c, p: p, ms: ms, cast: cast, operand: operand, src: src, target: target)
+	return target
+end 'castOperand'
+
+// recordCastSite records at their nodes what an admitted cast does that the lowering reads: the box its operand is put in,
+// and the cast's own use, through which the boxes of a tuple's elements are judged at each instance of generic code.
+function recordCastSite(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cast ast.NodeID, operand ast.NodeID, src ast.TypeID, target ast.TypeID)
+	match ast.castForm(ms.types, reads: p.types, src: src, target: target) 'form'
+		interfaceBox or
+		handleWidening then recordBox(c, node: ast.through(ms.tree(), e: operand), iface: target)
+		tuple(_) then recordElementUse(c, cast: cast)
+		rebrand or
+		integerFit or
+		integerToFloat or
+		floatFit or
+		recovery or
+		family then return
+	end 'form'
+end 'recordCastSite'
+
+// recordElementUse records the use of a tuple cast; an element of a tuple literal has no cast of its own to record.
+function recordElementUse(mutates c Checker, cast ast.NodeID)
+	if cast != noCast and c.hasUses then recordUse(c, call: cast)
+end 'recordElementUse'
+
+// castConstant types a cast of a constant to a number type, whose value the target must hold where the cast is written. In a
+// function a value that it does not hold is still a value of the type the cast names (checkCast).
+function castConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cast ast.NodeID, operand ast.NodeID, at diag.U32, src ast.TypeID, target ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	if typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.floatRange) 'float'
+		if ast.floatRangeHolds(ms.types, reads: p.types, t: target, bits: constantBits(p, ms: ms, t: src)) then return target
+		refuseCastRange(c, p: p, ms: ms, cast: cast, at: at, msg: floatOutOfRange(p, ms: ms, value: src, target: target), errs: errs)
+		return ast.noType
+	end 'float'
+	let value = ast.typeEntry(ms.types, reads: p.types, t: src).minVal.clone()
+	if reinterpretsFoldedWord(p, ms: ms, operand: operand, value: value, target: target) or intRangeHolds(ms.types, reads: p.types, dst: target, v: value) 'fits'
+		return target
+	end 'fits'
+	refuseCastRange(c, p: p, ms: ms, cast: cast, at: at, msg: valueOutOfRange(p, ms: ms, value: value.toString(), target: target), errs: errs)
+	if c.fn == ast.noFunc or cast == noCast then return ast.noType
+	c.refusedCasts.insert(cast as Count, value: true)
+	return target
+end 'castConstant'
+
+// writesTupleLiteral is whether operand is a tuple literal with one element for each column of the tuple type target.
+function writesTupleLiteral(p ast.Project, ms ast.ModuleState, operand ast.NodeID, target ast.TypeID) returns bool
+	if ms.tree().kindOf(operand) != ast.NodeKind.tupleExpr or not ast.isTupleType(ms.types, reads: p.types, t: target) then return false
+	return ms.tree().listLen(ast.tupleExprElemsRef(ms.tree(), id: operand)) == ast.typeEntry(ms.types, reads: p.types, t: target).typeArgs.count()
+end 'writesTupleLiteral'
+
+// castTupleLiteral types a tuple literal cast to the tuple type target: each element is cast to its column, so that it is
+// written for the column's type, and the literal is built at target, which the cast then rebrands.
+function castTupleLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cast ast.NodeID, literal ast.NodeID, at diag.U32, target ast.TypeID, queue bool, mutates errs diag.ErrorList) returns ast.TypeID
+	let elemsRef = ast.tupleExprElemsRef(ms.tree(), id: literal)
+	var ordered = ast.NodeIDList.create(0)
+	for i in 0 upto ms.tree().listLen(elemsRef) 'each'
+		let node = ms.tree().listAt(elemsRef, index: i) as ast.NodeID
+		let column = ast.typeEntry(ms.types, reads: p.types, t: target).typeArgAt(i)
+		if castOperand(c, p: p, ms: ms, cast: noCast, operand: node, at: at, target: column, queue: queue, errs: errs) == ast.noType then return ast.noType
+		ordered.push(node)
+	end 'each'
+	c.typing.structLits.insert(literal as Count, value: ast.StructLitInfo.make(target, ordered: ordered))
+	c.typing.castLiterals.insert(literal as Count, value: true)
+	// The literal carries the fails of its elements' conversions (ranges.rangeLiteralConversions).
+	setOperand(c, node: literal, operand: target)
+	recordType(c, e: literal, t: target)
+	// An element that is a tuple converted by its elements boxes them at the literal, where each instance finds their tables.
+	if c.hasUses then recordUse(c, call: literal)
+	if cast != noCast 'rebrand'
+		setOperand(c, node: cast, operand: target)
+		c.typing.rebrands.insert(cast as Count, value: true)
+	end 'rebrand'
+	return target
+end 'castTupleLiteral'
+
+// castBetween is whether a value of src casts to target, refused at at with the scalar cast's words: the type-level half of
+// every cast, which a tuple cast applies to each pair of its elements. A value put in an interface value or an interface
+// handle, or taken out of an interface value, has its conformance checked at at, queued where queue says so.
+function castBetween(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at diag.U32, src ast.TypeID, target ast.TypeID, queue bool, mutates errs diag.ErrorList) returns bool
+	if ast.retags(ms.types, reads: p.types, a: src, b: target) then return true
+	if refusesFreezing(c, p: p, ms: ms, at: at, src: src, target: target, errs: errs) then return false
+	let family = ast.familyOfSelf(ms.types, reads: p.types, t: target)
+	if family != ast.noType 'family'
+		let fromInteger = family == p.builtins.anon64Ty and ast.isIntType(ms.types, reads: p.types, t: src)
+		let fromNumber = family == p.builtins.anonFloatTy and isNumberType(p, ms: ms, t: src)
+		if fromInteger or fromNumber then return true
+		failCast(c, p: p, ms: ms, off: at, src: src, target: target, errs: errs)
+		return false
+	end 'family'
+	if typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.funcTy) 'function'
+		if typeHasKind(p, ms: ms, t: src, kind: ast.TypeKind.funcTy) and shapeFits(p, ms: ms, src: src, dst: target) then return true
+		failCast(c, p: p, ms: ms, off: at, src: src, target: target, errs: errs)
+		return false
+	end 'function'
+	let fromInterface = typeHasKind(p, ms: ms, t: src, kind: ast.TypeKind.interfaceTy)
+	if typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.interfaceTy) 'interface'
+		if fromInterface 'otherInterface'
+			checkFail(c.modID, off: at, code: diag.errUnsafeCast, msg: diag.castFormsAValue("interface '{nameOfType(p, ms: ms, t: src)}'", target: "interface '{nameOfType(p, ms: ms, t: target)}'", remedy: "an interface value converts to no other interface"), errs: errs)
+			return false
+		end 'otherInterface'
+		return boxValue(c, p: p, ms: ms, at: at, src: src, iface: target, wrong: Mismatch.expectedGot, lent: false, queue: queue, errs: errs)
+	end 'interface'
+	if ast.isInterfaceHandle(ms.types, reads: p.types, t: target) then return castToInterfaceHandle(c, p: p, ms: ms, at: at, src: src, target: target, queue: queue, errs: errs)
+	if fromInterface then return castRecovers(c, p: p, ms: ms, at: at, src: src, target: target, queue: queue, errs: errs)
+	if ast.isTupleType(ms.types, reads: p.types, t: src) and ast.isTupleType(ms.types, reads: p.types, t: target) then return checkTupleCast(c, p: p, ms: ms, at: at, src: src, target: target, queue: queue, errs: errs)
+	if ast.typeEntry(ms.types, reads: p.types, t: target).typeArgs.count() > 0 and not ast.isTupleType(ms.types, reads: p.types, t: target) 'container'
+		checkFailCaused(c.modID, off: at, code: diag.errCastTargetIsAContainer, msg: diag.castTargetIsAContainer(nameOfType(p, ms: ms, t: target), source: nameOfType(p, ms: ms, t: src)), cause: rawSurfaceCauseOfTypes(p, ms: ms, a: target, b: src), errs: errs)
+		return false
+	end 'container'
+	let toFloat = typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.floatRange)
+	let toInt = typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.intRange)
+	if toFloat and isNumberType(p, ms: ms, t: src) then return true
+	if toInt and (typeHasKind(p, ms: ms, t: src, kind: ast.TypeKind.intRange) or isConstInt(p, ms: ms, t: src)) then return true
+	if toFloat or toInt or (castTargetIsRefused(p, ms: ms, target: target) and not assignable(p, ms: ms, src: src, dst: target)) 'refused'
+		failCast(c, p: p, ms: ms, off: at, src: src, target: target, errs: errs)
+		return false
+	end 'refused'
+	checkFail(c.modID, off: at, code: diag.errUnsupported, msg: "a cast to {nameOfType(p, ms: ms, t: target)} is not supported by minimaxon", errs: errs)
+	return false
+end 'castBetween'
+
+// refusesFreezing refuses a cast between a type and the frozen type of its contents, which a cast neither freezes nor thaws,
+// as an assignment does not.
+function refusesFreezing(c Checker, p ast.Project, ms ast.ModuleState, at diag.U32, src ast.TypeID, target ast.TypeID, mutates errs diag.ErrorList) returns bool
+	let frozenSrc = isFrozenType(p, ms: ms, t: src)
+	let frozenTarget = isFrozenType(p, ms: ms, t: target)
+	if frozenSrc == frozenTarget then return false
+	var plainSrc = src
+	if frozenSrc then plainSrc = ast.contentType(ms.types, reads: p.types, t: src)
+	var plainTarget = target
+	if frozenTarget then plainTarget = ast.contentType(ms.types, reads: p.types, t: target)
+	if not ast.retags(ms.types, reads: p.types, a: plainSrc, b: plainTarget) then return false
+	let got = nameOfType(p, ms: ms, t: src)
+	let expected = nameOfType(p, ms: ms, t: target)
+	let msg = diag.castThaws(got, expected: expected) if frozenSrc else diag.castFreezes(got, expected: expected)
+	checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: msg, errs: errs)
+	return true
+end 'refusesFreezing'
 
 // reinterpretsFoldedWord is whether a cast to a bits(64) pattern of a signed word that arithmetic folded to is its 64 bits
 // read again, as a cast of the same value at run time is, where maxon refuses at its range only a literal written there.
@@ -1209,78 +1319,30 @@ end 'reinterpretsFoldedWord'
 
 // refuseCastRange refuses the cast e of a value that the range of its type does not hold, at the cast. The default of a field
 // is made where a record literal leaves the field to it, and maxon refuses it there, so the refusal waits for that literal.
-function refuseCastRange(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, consumes msg String, mutates errs diag.ErrorList)
-	let off = offsetOf(c, p: p, ms: ms, node: e)
-	if e == c.defaultNode 'default'
-		c.pendingDefaults.push(PendingDefault.make(c.defaultOwner, field: c.defaultField, off: off, msg: msg))
+function refuseCastRange(mutates c Checker, p ast.Project, ms ast.ModuleState, cast ast.NodeID, at diag.U32, consumes msg String, mutates errs diag.ErrorList)
+	if cast != noCast and cast == c.defaultNode 'default'
+		c.pendingDefaults.push(PendingDefault.make(c.defaultOwner, field: c.defaultField, off: offsetOf(c, p: p, ms: ms, node: cast), msg: msg))
 		return
 	end 'default'
-	checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: msg, errs: errs)
+	checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: msg, errs: errs)
 end 'refuseCastRange'
 
 // checkTupleCast is whether a tuple of the type src converts to the tuple type target, as maxon's tuple casts do: element
-// by element, each a cast of its own, a number to another number type and a tuple to another tuple, and every other element
-// to a type it retags to.
-function checkTupleCast(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, src ast.TypeID, target ast.TypeID, mutates errs diag.ErrorList) returns bool
+// by element, each the cast of its own value.
+function checkTupleCast(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at diag.U32, src ast.TypeID, target ast.TypeID, queue bool, mutates errs diag.ErrorList) returns bool
 	let n = ast.typeEntry(ms.types, reads: p.types, t: target).typeArgs.count()
 	let m = ast.typeEntry(ms.types, reads: p.types, t: src).typeArgs.count()
 	if m != n 'arity'
-		checkFail(c.modID, off: off, code: diag.errUnsafeCast, msg: diag.castFormsAValue("a tuple of {m} elements", target: "a tuple of {n} elements", remedy: "a tuple converts only to a tuple with the same number of elements"), errs: errs)
+		checkFail(c.modID, off: at, code: diag.errUnsafeCast, msg: diag.castFormsAValue("a tuple of {m} elements", target: "a tuple of {n} elements", remedy: "a tuple converts only to a tuple with the same number of elements"), errs: errs)
 		return false
 	end 'arity'
 	for i in 0 upto n 'each'
 		let a = ast.typeEntry(ms.types, reads: p.types, t: src).typeArgAt(i)
 		let b = ast.typeEntry(ms.types, reads: p.types, t: target).typeArgAt(i)
-		if retags(ms.types, reads: p.types, a: a, b: b) then continue
-		if ast.isTupleType(ms.types, reads: p.types, t: a) and ast.isTupleType(ms.types, reads: p.types, t: b) 'nested'
-			if not checkTupleCast(c, p: p, ms: ms, off: off, src: a, target: b, errs: errs) then return false
-			continue
-		end 'nested'
-		let toNumber = typeHasKind(p, ms: ms, t: b, kind: ast.TypeKind.intRange) or typeHasKind(p, ms: ms, t: b, kind: ast.TypeKind.floatRange)
-		let fromInteger = typeHasKind(p, ms: ms, t: a, kind: ast.TypeKind.intRange)
-		let fromNumber = fromInteger or typeHasKind(p, ms: ms, t: a, kind: ast.TypeKind.floatRange)
-		if toNumber and fromNumber and (fromInteger or typeHasKind(p, ms: ms, t: b, kind: ast.TypeKind.floatRange)) 'number'
-			continue
-		end 'number'
-		if ast.typeEntry(ms.types, reads: p.types, t: b).typeArgs.count() > 0 and not ast.isTupleType(ms.types, reads: p.types, t: b) 'container'
-			checkFail(c.modID, off: off, code: diag.errCastTargetIsAContainer, msg: diag.castTargetIsAContainer(nameOfType(p, ms: ms, t: b), source: nameOfType(p, ms: ms, t: a)), errs: errs)
-			return false
-		end 'container'
-		failCast(c, p: p, ms: ms, off: off, src: a, target: b, errs: errs)
-		return false
+		if not castBetween(c, p: p, ms: ms, at: at, src: a, target: b, queue: queue, errs: errs) then return false
 	end 'each'
 	return true
 end 'checkTupleCast'
-
-// checkFamilyCast types a cast to the `Self` of a static function of an extension of a primitive family: a number of the
-// family converts to it, and which type `Self` is, so which values fit, is known only to each instance, so the range analysis
-// takes the conversion as one that can fail and the instance checks the value against its own range. A bool converts from
-// nothing, as any cast to one is refused.
-function checkFamilyCast(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, operand ast.NodeID, target ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let src = checkExpr(c, p: p, ms: ms, e: operand, errs: errs)
-	if src == ast.noType then return ast.noType
-	setOperand(c, node: e, operand: src)
-	let family = ast.familyOfSelf(ms.types, reads: p.types, t: target)
-	let fromInteger = family == p.builtins.anon64Ty and ast.isIntType(ms.types, reads: p.types, t: src)
-	let fromNumber = family == p.builtins.anonFloatTy and isNumberType(p, ms: ms, t: src)
-	if src == target or fromInteger or fromNumber then return target
-	failCast(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), src: src, target: target, errs: errs)
-	return ast.noType
-end 'checkFamilyCast'
-
-// checkFunctionCast casts a function value to another function type of its shape, which re-brands it, as in maxon: the
-// value is the same closure. A closure written in the cast takes the target as the type it is written for.
-function checkFunctionCast(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, operand ast.NodeID, target ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let src = checkExpecting(c, p: p, ms: ms, e: operand, want: target, errs: errs)
-	if src == ast.noType then return ast.noType
-	if not typeHasKind(p, ms: ms, t: src, kind: ast.TypeKind.funcTy) or not shapeFits(p, ms: ms, src: src, dst: target) 'shape'
-		// The value is a function still, of the type the cast names, which the code after it is checked against, as maxon
-		// checks it.
-		failCast(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), src: src, target: target, errs: errs)
-		return target
-	end 'shape'
-	return target
-end 'checkFunctionCast'
 
 // anchorUnknownTypes moves the refusals of an unknown type that were reported since mark to at, where maxon reports the type of a cast: at its 'as'.
 function anchorUnknownTypes(c Checker, mark Count, at diag.U32, mutates errs diag.ErrorList)

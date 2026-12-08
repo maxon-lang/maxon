@@ -382,10 +382,11 @@ function visitSites(p ast.Project, mutates ms ast.ModuleState, module diag.Modul
 		if boxed != ast.noType and not standsForInterface(p, ms: ms, t: boxedTy) 'box'
 			requireBoxCrossing(p, ms: ms, module: module, site: site, iface: boxed, written: boxedSource(p, ms: ms, module: module, node: site), t: boxedTy, errs: errs)
 			if not requireFrozenHeld(p, ms: ms, module: module, site: site, iface: boxed, bindParams: bindParams, bindArgs: bindArgs, errs: errs) then return false
-			if not noteTable(p, ms: ms, module: module, site: site, iface: boxed, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) 'deepTable'
+			if not noteTable(p, ms: ms, module: module, site: site, src: boxedSource(p, ms: ms, module: module, node: site), iface: boxed, lent: not isConsumed(p, module: module, node: site), bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) 'deepTable'
 				return false
 			end 'deepTable'
 		end 'box'
+		if not noteCastTables(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) then return false
 		if not p.typingAt(ast.modIndex(module)).calls.has(site as Count) then continue 'each'
 		let info = callInfoAt(p, module: module, node: site)
 		if not visitDefaults(p, ms: ms, module: module, info: info, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) 'deepDefault'
@@ -562,11 +563,55 @@ function requireFrozenHeld(p ast.Project, mutates ms ast.ModuleState, module dia
 	return false
 end 'requireFrozenHeld'
 
-// noteTable notes the instances that the methods of the table of a value boxed at site run.
-function noteTable(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, iface ast.TypeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
-	let src = boxedSource(p, ms: ms, module: module, node: site)
+// noteCastTables notes the tables of the boxes that a cast at site makes element by element at the instance's types: a tuple
+// cast's, and those of the elements of a tuple literal cast to its type that are tuples converted by their elements. A box
+// that an element of the literal is put in itself is recorded at the element.
+function noteCastTables(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	if p.moduleAt(ast.modIndex(module)).tree.kindOf(site) == ast.NodeKind.castExpr 'cast'
+		let operand = ast.castExprE(p.moduleAt(ast.modIndex(module)).tree, id: site)
+		let src = ast.substituteType(ms.types, reads: p.types, t: exprType(p, module: module, node: operand), params: bindParams, args: bindArgs)
+		let target = ast.substituteType(ms.types, reads: p.types, t: exprType(p, module: module, node: site), params: bindParams, args: bindArgs)
+		if not ast.isTupleType(ms.types, reads: p.types, t: src) or not ast.isTupleType(ms.types, reads: p.types, t: target) then return true
+		return noteElementTables(p, ms: ms, module: module, site: site, src: src, target: target, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
+	end 'cast'
+	if not p.typingAt(ast.modIndex(module)).castLiterals.has(site as Count) then return true
+	let elements = structLitInfoAt(p, module: module, node: site).ordered.clone()
+	let target = ast.substituteType(ms.types, reads: p.types, t: exprType(p, module: module, node: site), params: bindParams, args: bindArgs)
+	for i in 0 upto elements.count() 'each'
+		let a = ast.substituteType(ms.types, reads: p.types, t: exprType(p, module: module, node: elements.get(i)), params: bindParams, args: bindArgs)
+		let b = ast.typeEntry(ms.types, reads: p.types, t: target).typeArgAt(i)
+		if not ast.isTupleType(ms.types, reads: p.types, t: a) or not ast.isTupleType(ms.types, reads: p.types, t: b) then continue 'each'
+		if not noteElementTables(p, ms: ms, module: module, site: site, src: a, target: b, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) then return false
+	end 'each'
+	return true
+end 'noteCastTables'
+
+// noteElementTables notes the tables of the boxes that the conversion of a tuple of the type src to the tuple type target at
+// site puts its elements in, at any depth (ir.movedTuple).
+function noteElementTables(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, src ast.TypeID, target ast.TypeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: target).typeArgs.count() 'each'
+		let a = ast.typeEntry(ms.types, reads: p.types, t: src).typeArgAt(i)
+		let b = ast.typeEntry(ms.types, reads: p.types, t: target).typeArgAt(i)
+		let noted = match ast.castForm(ms.types, reads: p.types, src: a, target: b) 'form'
+			interfaceBox or
+			handleWidening gives noteTable(p, ms: ms, module: module, site: site, src: a, iface: b, lent: false, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
+			tuple(_) gives noteElementTables(p, ms: ms, module: module, site: site, src: a, target: b, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
+			rebrand or
+			integerFit or
+			integerToFloat or
+			floatFit or
+			recovery or
+			family gives true
+		end 'form'
+		if not noted then return false
+	end 'each'
+	return true
+end 'noteElementTables'
+
+// noteTable notes the instances that the methods of the table of a value of the type src boxed at site run.
+function noteTable(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, src ast.TypeID, iface ast.TypeID, lent bool, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
 	var methods = ast.FuncIDList.create(0)
-	match consumes witnessTable(p, ms: ms, module: module, site: site, src: src, iface: iface, lent: not isConsumed(p, module: module, node: site), bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs) 'table'
+	match consumes witnessTable(p, ms: ms, module: module, site: site, src: src, iface: iface, lent: lent, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs) 'table'
 		some(t) then methods = t.methods
 		none then return false
 	end 'table'

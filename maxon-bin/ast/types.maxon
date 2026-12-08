@@ -2386,55 +2386,20 @@ export function hasTypeKind(tt TypeSlot, reads TypeTable, t TypeID, kind TypeKin
 	return t != noType and typeKind(tt, reads: reads, t: t) == kind
 end 'hasTypeKind'
 
-// castRebrands is whether a cast of a value of src to target changes only the type of its value: a cast to anything but a
-// number or a tuple that converts its elements converts nothing, so its value is the operand's.
-export function castRebrands(tt TypeSlot, reads TypeTable, src TypeID, target TypeID) returns bool
-	let k = typeKind(tt, reads: reads, t: target)
-	return k != TypeKind.intRange and k != TypeKind.floatRange and not tupleConverts(tt, reads: reads, src: src, target: target)
-end 'castRebrands'
-
 export function constIntCastFits(tt TypeSlot, reads TypeTable, src TypeID, target TypeID) returns bool
 	if typeKind(tt, reads: reads, t: src) != TypeKind.constInt or typeKind(tt, reads: reads, t: target) != TypeKind.intRange then return false
 	let v = typeEntry(tt, reads: reads, t: src).minVal.clone()
 	return typeEntry(tt, reads: reads, t: target).minVal.le(v) and typeEntry(tt, reads: reads, t: target).maxVal.ge(v)
 end 'constIntCastFits'
 
-// tupleConverts is whether a cast of a tuple of the type src to the tuple type target converts a number of some element,
-// at any depth, to another number type, which makes a new tuple, as maxon's does.
-export function tupleConverts(tt TypeSlot, reads TypeTable, src TypeID, target TypeID) returns bool
-	if src == target or not isTupleType(tt, reads: reads, t: src) or not isTupleType(tt, reads: reads, t: target) 'notTuples'
-		return false
-	end 'notTuples'
-	let n = typeEntry(tt, reads: reads, t: target).typeArgs.count()
-	if typeEntry(tt, reads: reads, t: src).typeArgs.count() != n then return false
-	for i in 0 upto n 'each'
-		let a = typeEntry(tt, reads: reads, t: src).typeArgAt(i)
-		let b = typeEntry(tt, reads: reads, t: target).typeArgAt(i)
-		if a != b and isNumberKind(typeKind(tt, reads: reads, t: a)) and isNumberKind(typeKind(tt, reads: reads, t: b)) 'number'
-			return true
-		end 'number'
-		if tupleConverts(tt, reads: reads, src: a, target: b) then return true
-	end 'each'
-	return false
-end 'tupleConverts'
-
-function isNumberKind(k TypeKind) returns bool
-	return k == TypeKind.intRange or k == TypeKind.floatRange
-end 'isNumberKind'
-
-// castRecovers is whether a cast of a value of src to target takes a value out of an interface value: a cast of an interface
-// value to an interface is the value itself.
-export function castRecovers(tt TypeSlot, reads TypeTable, src TypeID, target TypeID) returns bool
-	return typeKind(tt, reads: reads, t: src) == TypeKind.interfaceTy and typeKind(tt, reads: reads, t: target) != TypeKind.interfaceTy
-end 'castRecovers'
-
-// recoveredLocal is the local whose interface value the cast e takes a value out of, where the operand is the name of one
-// that the function owns: the cast moves the value out of it only where it succeeds, and one that fails leaves the local
-// holding its value (docs/SUBSET.md, "Interface values", "Getting the value back"). It is noLocal for any other cast.
+// recoveredLocal is the local that the cast e, one that can fail (CastForm.canFail), takes its operand from, where the
+// operand is the name of one that the function owns: the cast checks the whole operand before it takes any of it, so it
+// moves the value out of the local only where it succeeds, and one that fails leaves the local holding its value
+// (docs/SUBSET.md, "Interface values", "Getting the value back"). It is noLocal for any other cast.
 export function recoveredLocal(tt TypeSlot, reads TypeTable, tree Tree, typing Typing, e NodeID) returns LocalID
 	let operand = through(tree, e: castExprE(tree, id: e))
 	if tree.kindOf(operand) != NodeKind.nameExpr then return noLocal
-	if not castRecovers(tt, reads: reads, src: nodeType(typing, node: operand), target: nodeType(typing, node: e)) then return noLocal
+	if not castForm(tt, reads: reads, src: nodeType(typing, node: operand), target: nodeType(typing, node: e)).canFail() then return noLocal
 	let name = typing.names.expect(operand as Count, what: "name")
 	if name.kind != NameKind.nameLocal or name.refit != 0 or typing.localAt(name.local as Count).isCapture then return noLocal
 	return name.local

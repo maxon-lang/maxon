@@ -44,36 +44,29 @@ IDENTIFIER    = ( letter | '_' ) { letter | digit | '_' }
 ### 1.3 Keywords
 
 ```
-KEYWORD       = 'and' | 'as' | 'async' | 'await' | 'bool' | 'break' | 'continue'
-              | 'countof' | 'cstring' | 'default' | 'else' | 'end' | 'enum' | 'export' | 'extends'
+KEYWORD       = 'and' | 'as' | 'async' | 'await' | 'bool' | 'break' | 'consumes' | 'continue'
+              | 'countof' | 'cstring' | 'default' | 'destructs' | 'else' | 'end' | 'enum' | 'export' | 'extends'
               | 'extension' | 'fallthrough' | 'false' | 'float'
               | 'for' | 'from' | 'function' | 'gives' | 'if' | 'ignore'
               | 'implements' | 'in' | 'int' | 'interface' | 'is' | 'let'
-              | 'match' | 'mod' | 'not' | 'or' | 'otherwise' | 'panic' | 'public'
-              | 'return' | 'returns' | 'self' | 'Self' | 'shl' | 'shr'
+              | 'match' | 'mod' | 'mutates' | 'noncopyable' | 'not' | 'or' | 'otherwise' | 'panic' | 'public'
+              | 'return' | 'returns' | 'self' | 'Self' | 'sets' | 'shl' | 'shr'
               | 'sizeof' | 'static' | 'then' | 'throw' | 'throws' | 'to'
               | 'true' | 'try' | 'type' | 'typealias' | 'union' | 'upto'
               | 'uses' | 'var' | 'where' | 'while' | 'with' | 'xor'
 ```
 
 Contextual keywords are IDENTIFIER tokens that act as syntax in one position only: `test` (a top-level declaration followed by a `TEST_NAME`), `spawn` (followed by a
-type's factory call, optionally after a `(capacity: n)` group), `bits` (followed by `(` on a typealias right-hand side), `unique` (after `is` in a `type_decl` header: `type Ticket is unique`),
-`sendable` (after `is` in a `constraint`), `mutates` and `captures` (the `mutates_clause` ending a
-`function_type`), `modify` (a `modify_stmt`: at the start of a statement, followed by an IDENTIFIER or `self`,
-on a line ending in a LABEL), `acquire` (an `acquire_stmt`: at the start of a statement, followed by an IDENTIFIER, on
-a line ending in a LABEL), `destruct` (a `destruct_stmt`: not after `.`, followed by `self`), `consuming` (a
-`receiver_param`: directly before `self`), `reply` (a `reply_later`: followed by `.later()`), and `freeze`, `swap` and `merge` (a `region_expr`: not after `.`, followed by an
-IDENTIFIER, `self`, `Self`, `try`, or a `(` set apart from the word by a space; `swap(` with the parenthesis
-adjacent is a call). `__line__` and `__file__`
+type's factory call, optionally after a `(capacity: n)` group), `bits` (followed by `(` on a typealias right-hand side),
+`captures` (after `mutates` in the `mutates_clause` ending a `function_type`), `borrowed` (between `returns` and a
+type), `lazy` (before a parameter's name and type), `acquire` (an `acquire_stmt`: at the start of a statement,
+followed by an IDENTIFIER, on a line ending in a LABEL), `destruct` (a `destruct_stmt`: not after `.`, followed by
+`self`) and `reply` (a `reply_later`: followed by `.later()`). `__line__` and `__file__`
 are identifiers in the reserved `__` space, legal only as a parameter default (§3.1).
 
-`mutable`, `isolated` and `immutable` are contextual words that qualify a type exactly where the
-grammar expects a type: after `as` or `returns`, after a parameter's name, as a `type_arg`, as an element of
-a `tuple_type`, in a `function_type` parameter, at the start of a `typealias_rhs`, and (for `isolated`)
-after `is` in a `constraint`. `mutable`, `isolated` and `immutable` also qualify `self` as a `receiver_param`.
-Everywhere else they are IDENTIFIER tokens, so `mutable(x)` is a call and `immutable` can name a local or an
-operand. A qualifier the position's production does not take, or one on a type that belongs to no region, is
-E2010.
+`mutable`, `isolated`, `immutable` and `unique` are not words of the grammar: a type takes no capability word before
+it, so they are IDENTIFIER tokens everywhere, and `mutable(x)` is a call and `immutable` can name a local or an
+operand.
 
 ### 1.4 Literals
 
@@ -262,27 +255,28 @@ needs no `try`: the test handles the error.
 
 ```
 function_decl = visibility_prefix 'function' IDENTIFIER '(' [ param_list ] ')'
-                [ 'returns' [ capability ] type_ref ] [ throws_clause ] NEWLINE
+                [ 'returns' [ 'borrowed' ] type_ref ] [ throws_clause ] NEWLINE
                 body
                 'end' LABEL
 
 receiver_param
-              = ( capability | 'mutable' | 'consuming' ) 'self'
+              = ( 'mutates' | 'consumes' | 'destructs' ) 'self'
                                                              (* directly after '(' and followed by ',' or ')'; first parameter of a
                                                                 method or requirement only; a static or free function, or `self`
-                                                                after another parameter, is a parse error; `consuming self` moves
-                                                                the receiver, and is legal in a method of a `type` that declares a
-                                                                finalizer (§5.1) *)
-
-capability    = 'isolated' | 'immutable'                     (* contextual; a prefix word on a type_ref *)
+                                                                after another parameter, is a parse error; a method without a
+                                                                receiver word reads `self` as a `let`; `consumes self` moves
+                                                                the receiver, and `destructs self` moves it and ends its life,
+                                                                which makes the method a destructor of the type (§5.1) *)
 
 param_list    = param { ',' param }
-param         = IDENTIFIER [ 'mutable' ] [ capability ] type_ref [ '=' default_value ]
-                                                             (* IDENTIFIER '_' discards the parameter; a parameter is a `let`
-                                                                unless `mutable`, which makes a value-type, `isolated` or
-                                                                `unique` parameter by reference and a record parameter
-                                                                write-through; a message or factory parameter takes no
-                                                                `mutable` *)
+param         = [ 'lazy' | 'mutates' | 'consumes' | 'sets' ] IDENTIFIER type_ref [ '=' default_value ]
+                                                             (* IDENTIFIER '_' discards the parameter; a parameter is a `let`, a
+                                                                read-only borrow, unless a convention comes before its name:
+                                                                `mutates` lends the argument's place to be changed, `consumes`
+                                                                moves the argument in, and `sets` lends a place the callee
+                                                                initialises; `lazy` makes the argument an expression of the
+                                                                caller that runs where the callee reads the parameter, and
+                                                                stands in place of a convention *)
 
 default_value = expression                                   (* evaluated at each call that omits the argument *)
               | caller_location                              (* caller-location default, see below *)
@@ -302,7 +296,7 @@ throws_clause = 'throws' IDENTIFIER { '.' IDENTIFIER }
 ### 3.2 Type (Struct) Declaration
 
 ```
-type_decl     = visibility_prefix 'type' IDENTIFIER [ 'is' 'unique' ] [ uses_clause ]
+type_decl     = visibility_prefix 'type' IDENTIFIER [ 'is' 'noncopyable' ] [ uses_clause ]
                 [ conformance_clause ] [ where_clause ] NEWLINE
                 { type_member }
                 'end' LABEL
@@ -314,7 +308,7 @@ type_member   = field_decl
               | typealias_decl
 
 field_decl    = visibility_prefix ('var' | 'let') IDENTIFIER
-                ( 'as' [ capability ] type_ref
+                ( 'as' type_ref
                 | '=' field_default )
                 NEWLINE
 
@@ -332,7 +326,7 @@ field_default = 'true' | 'false'
 cast_default  = expression 'as' type_ref
 
 method_decl   = visibility_prefix 'function' IDENTIFIER '(' [ receiver_param ',' ] [ param_list ] ')'
-                [ 'returns' [ capability ] type_ref ] [ throws_clause ] NEWLINE
+                [ 'returns' [ 'borrowed' ] type_ref ] [ throws_clause ] NEWLINE
                 body
                 'end' LABEL
 
@@ -343,7 +337,7 @@ static_field_decl
 
 static_method_decl
               = visibility_prefix 'static' 'function' IDENTIFIER '(' [ param_list ] ')'
-                [ 'returns' type_ref ] [ throws_clause ] NEWLINE
+                [ 'returns' [ 'borrowed' ] type_ref ] [ throws_clause ] NEWLINE
                 body
                 'end' LABEL
 ```
@@ -385,7 +379,7 @@ raw_field_init
 Unions define named cases with optional associated values. They do NOT implement `Equatable` or `Hashable`, do not support `==`/`!=` comparison. Use `match` to inspect union values. Unions support `.name`, `.ordinal`, and the static `.allCaseNames` property (an `Array with String` of case names). They do not support `.allCases` directly, but expose a synthesized `.unionCases` companion enum — `U.unionCases` is an int-backed enum with one bare case per variant, providing `.allCases`, `.fromRawValue`, etc. for symmetric (de)serialization. Unions can also tag each variant with a compile-time struct backing (read via `.rawValue`, identical shape to struct-backed enums).
 
 ```
-union_decl    = visibility_prefix 'union' IDENTIFIER
+union_decl    = visibility_prefix 'union' IDENTIFIER [ 'is' 'noncopyable' ]
                 [ conformance_clause ] NEWLINE
                 { union_case NEWLINE | method_decl }
                 'end' LABEL
@@ -393,10 +387,10 @@ union_decl    = visibility_prefix 'union' IDENTIFIER
 union_case    = IDENTIFIER [ '(' assoc_fields ')' ] [ '=' raw_value ]
 
 assoc_fields  = assoc_field { ',' assoc_field }
-assoc_field   = IDENTIFIER [ capability ] type_ref
+assoc_field   = IDENTIFIER type_ref
 ```
 
-A case's optional `= raw_value` (§3.3) is its explicit tag (`add(dest Id, src Id) = 5`) or its backing record (`= OpMeta{...}`). When struct-backed, every variant must carry an `= struct_raw_literal` of the same backing struct type. The backing struct is accessible via `.rawValue` on a union value; associated-value payloads are still accessed via `match`. An associated value may be of any type, `float` included, and a `static function` in a union is refused (E2015). Every payload is a `let`: it is never reassigned for the value's whole life, like a `let` field (E2013), and can be written through. A payload takes a `capability` as a field does: `named(text immutable ByteArray)` holds `immutable` data only.
+A case's optional `= raw_value` (§3.3) is its explicit tag (`add(dest Id, src Id) = 5`) or its backing record (`= OpMeta{...}`). When struct-backed, every variant must carry an `= struct_raw_literal` of the same backing struct type. The backing struct is accessible via `.rawValue` on a union value; associated-value payloads are still accessed via `match`. An associated value may be of any type, `float` included, and a `static function` in a union is refused (E2015). Every payload is a `let`: it is never reassigned for the value's whole life, like a `let` field (E2013), and can be written through. A payload is not a parameter and takes no convention.
 
 ### 3.5 Interface Declaration
 
@@ -413,11 +407,11 @@ extends_clause
 interface_method
               = [ 'static' ] 'function' IDENTIFIER
                 '(' [ receiver_param ',' ] [ req_param { ',' req_param } ] ')'
-                [ 'returns' [ capability ] type_ref ] [ throws_clause ]
-req_param     = IDENTIFIER [ 'mutable' ] [ capability ] type_ref [ '=' default_value ]
+                [ 'returns' [ 'borrowed' ] type_ref ] [ throws_clause ]
+req_param     = param
 
-                (* a requirement is read-only and never waits or yields unless it declares otherwise:
-                   `mutable self`, `mutable` and `immutable` parameters, `returns isolated|immutable` *)
+                (* a requirement is read-only unless it declares otherwise: a receiver word,
+                   a parameter convention, `returns borrowed` *)
 ```
 
 ### 3.6 Extension Block
@@ -447,14 +441,7 @@ typealias_rhs = ranged_type
               | raw_pattern_type
               | generic_type
               | tuple_type
-              | capability_alias
               | function_type
-
-capability_alias
-              = capability type_ref                          (* the type_ref names a record type or a generic alias, and the alias is
-                                                                that type with the capability; a number, `bool` or other type that
-                                                                belongs to no region is E2010, and a tuple or any other target is
-                                                                refused as not a record type *)
 
 ranged_type   = primitive_type '(' range_bound ('to' | 'upto') range_bound ')'
 
@@ -493,19 +480,15 @@ alias_type_args
               = type_arg { ',' type_arg }                    (* a bare list: typealias right-hand side only *)
               | '(' type_arg { ',' type_arg } ')'
 
-type_arg      = [ capability ] generic_base 'with' [ INTEGER ] type_args    (* nested instance: parenthesize several arguments *)
-              | [ capability ] type_ref
+type_arg      = generic_base 'with' [ INTEGER ] type_args    (* nested instance: parenthesize several arguments *)
+              | type_ref
 
-                (* a capability on a type argument: `Array with immutable Job`, `Map with (String, isolated Job)`;
-                   `isolated` only where the generic type declares `where T is isolated`, and never on a Map key
-                   or on a number, `bool`, enum or `String` argument (E2010) *)
+                (* a type argument takes no capability word before its type *)
 
                 (* the optional INTEGER is a fixed element count: `FixedArray with 3 Coord`; an absent INTEGER is the
                    runtime-sized form, whose length each value carries: `FixedArray with Coord` *)
 
-tuple_type    = '(' tuple_element ',' tuple_element { ',' tuple_element } ')'
-tuple_element = [ 'immutable' ] type_ref                     (* `isolated` and `mutable` on an element are E2010, as is
-                                                                `immutable` on a type that belongs to no region *)
+tuple_type    = '(' type_ref ',' type_ref { ',' type_ref } ')'     (* an element takes no capability word before its type *)
 ```
 
 ### 3.8 Top-Level Bindings
@@ -545,14 +528,7 @@ type_args     = type_ref
 
 where_clause  = 'where' constraint { ',' constraint }
 
-constraint    = IDENTIFIER 'is' constraint_bound { 'and' constraint_bound }
-
-constraint_bound
-              = constraint_iface
-              | region_bound
-
-region_bound  = 'sendable' | 'isolated'                  (* contextual; legal only in a generic `type`'s own
-                                                            `where` clause: in a function's or an extension's it is E3215 *)
+constraint    = IDENTIFIER 'implements' constraint_iface { 'and' constraint_iface }
 
 constraint_iface
               = IDENTIFIER { '.' IDENTIFIER } [ 'with' type_args ]
@@ -567,10 +543,10 @@ type_ref      = 'bool'
               | 'int' | 'float'              (* bare only on a typealias right-hand side and in sizeof; E3005 elsewhere *)
 
 function_type = 'function' '(' [ fn_type_param { ',' fn_type_param } ] ')'
-                [ 'returns' [ capability ] type_ref ] [ mutates_clause ]
+                [ 'returns' type_ref ] [ mutates_clause ]
 mutates_clause
               = 'mutates' 'captures'                     (* the closures of this type may write what they captured *)
-fn_type_param = [ IDENTIFIER ] [ 'mutable' ] [ capability ] type_ref
+fn_type_param = [ 'mutates' | 'consumes' | 'sets' ] type_ref
               (* `returns` is optional; without it, the function type
                  returns void. A function type cannot declare `throws`.
                  `function(...)` is legal only as a `typealias` right-hand
@@ -589,7 +565,6 @@ statement     = return_stmt
               | var_decl
               | let_decl
               | discard_stmt
-              | modify_stmt
               | acquire_stmt
               | destruct_stmt
               | if_stmt
@@ -622,28 +597,17 @@ expression_stmt
 annotated_decl
               = '@heap' ( var_decl | let_decl )
 
-var_decl      = 'var' IDENTIFIER '=' ( expression | isolated_init )
+var_decl      = 'var' IDENTIFIER '=' expression
               | 'var' '(' IDENTIFIER { ',' IDENTIFIER } ')' '=' expression
 
-let_decl      = 'let' IDENTIFIER '=' ( expression | isolated_init | reply_later )
+let_decl      = 'let' IDENTIFIER '=' ( expression | reply_later )
               | 'let' '(' IDENTIFIER { ',' IDENTIFIER } ')' '=' expression
 
 discard_stmt  = '_' '=' expression
 
-isolated_init = expression 'as' 'isolated' type_ref            (* the whole initializer of a `var_decl` or `let_decl`:
-                                                                  the local is a region of its own; as a call argument
-                                                                  or on a value type it is a parse error *)
-
 reply_later   = 'reply' '.' 'later' '(' ')'                    (* contextual; the whole initializer of a `let_decl` at the top level
                                                                   of a service message's body: takes the message's reply and binds
                                                                   a `Reply with T` (E3222 anywhere else) *)
-
-modify_stmt   = 'modify' modify_target LABEL NEWLINE           (* contextual; opens an `isolated` local, parameter or
-                body                                              field for the block; `await` and any call that may
-                'end' LABEL                                       wait or yield inside it is E3205 *)
-
-modify_target = IDENTIFIER { '.' IDENTIFIER }
-              | 'self' { '.' IDENTIFIER }
 
 acquire_stmt  = 'acquire' acquire_names LABEL NEWLINE
                 body
@@ -662,7 +626,7 @@ acquire_stmt  = 'acquire' acquire_names LABEL NEWLINE
 
 acquire_names = IDENTIFIER { ',' IDENTIFIER }                  (* each names a local or parameter that is a service handle *)
 
-destruct_stmt = 'destruct' 'self'                              (* contextual; a statement of a method that takes `consuming self`,
+destruct_stmt = 'destruct' 'self'                              (* contextual; a statement of a method that takes `destructs self`,
                                                                   on a `type` that holds fields; ends the life of the receiver;
                                                                   not after a `.` *)
 ```
@@ -921,20 +885,10 @@ cast_expr     = unary_expr [ 'as' type_ref ]                (* an operand that i
 
 unary_expr    = '-' postfix_expr                            (* '--x' is a parse error; write '-(-x)' *)
               | 'not' unary_expr
-              | region_expr
               | async_expr
               | await_expr
               | spawn_expr
               | postfix_expr
-
-region_expr   = 'freeze' unary_expr                         (* contextual; turns a region into frozen data *)
-              | 'merge' unary_expr                          (* contextual; moves an `isolated` region into the current one *)
-              | 'swap' postfix_expr 'with' expression             (* contextual; takes the region out of an `isolated` field
-                                                               and leaves the expression's value in the slot *)
-
-                (* `freeze`, `merge` and `swap` are the operators only where the next token is an IDENTIFIER,
-                   `self`, `Self`, `try`, or a `(` set apart from the word by a space, and the word does not
-                   follow a `.`; `swap(1, right: 2)` with the parenthesis against the name is a call *)
 
 postfix_expr  = primary { postfix_op }
 
@@ -1021,7 +975,7 @@ from_expr     = IDENTIFIER 'from' '[' [ expression { ',' expression } ] ']'   (*
 closure       = 'function' '(' [ closure_params ] ')' 'gives' expression
 closure_params
               = closure_param { ',' closure_param }
-closure_param = IDENTIFIER [ [ 'mutable' ] type_ref ]              (* '_' discards the parameter *)
+closure_param = [ 'mutates' | 'consumes' | 'sets' ] IDENTIFIER [ type_ref ]   (* '_' discards the parameter *)
 ```
 
 ### 6.4 Match Expression
@@ -1130,7 +1084,6 @@ if <cond> 'label'  ...  end 'label'
 while <cond> 'label'  ...  end 'label'
 for <var> in <iter> 'label'  ...  end 'label'
 match <expr> 'label'  ...  end 'label'
-modify <path> 'label'  ...  end 'label'
 try <expr> otherwise 'label'  ...  end 'label'
 else 'label'  ...  end 'label'
 ```

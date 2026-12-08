@@ -152,11 +152,12 @@ end 'checkedTable'
 // keeping it, and a scalar is copied in. A borrow cannot outlive the call it is lent to, and the frame outlives the call.
 function lowerBoxed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, v Reg, ty ast.TypeID, iface ast.TypeID) returns Reg
 	let consumed = isConsumed(p, module: l.module, node: e)
-	let table = tableOfBox(l, p: p, ms: ms, e: e, src: ty, iface: iface, lent: not consumed)
 	var value = v
 	if owning(regKind(l, v: v)) then value = settle(l, p: p, ms: ms, e: e, v: v, ty: ty, consumed: consumed)
+	if consumed then return boxConsumed(l, p: p, ms: ms, e: e, v: value, ty: ty, iface: iface)
+	let table = tableOfBox(l, p: p, ms: ms, e: e, src: ty, iface: iface, lent: true)
 	let applied = applyType(l, p: p, ms: ms, t: ty)
-	if not consumed and ast.typeKind(ms.types, reads: p.types, t: applied) == ast.TypeKind.builtinFrozen 'frozen'
+	if ast.typeKind(ms.types, reads: p.types, t: applied) == ast.TypeKind.builtinFrozen 'frozen'
 		// A frozen value lent to a let parameter is boxed in the frame with its contents. One that is consumed moves into the
 		// box as any value does, an owner of it, with the table of the frozen type (witnessTable).
 		let lent = contentsLent(l, p: p, ms: ms, e: e, v: value, have: applied, want: ast.noType)
@@ -165,24 +166,24 @@ function lowerBoxed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		emit(l, i: instr)
 		return lentBox
 	end 'frozen'
-	if consumed then return boxInFlight(l, p: p, ms: ms, table: table, value: value, ty: ty, iface: iface)
 	let box = newReg(l, kind: IrKind.kindManaged)
 	let instr = l.b.frameBox(box, t: table, src: value)
 	emit(l, i: instr)
 	return box
 end 'lowerBoxed'
 
-// boxInFlight puts value, of the type ty, which the box takes, in a new interface value of iface, which is in flight until
-// what takes it runs.
-function boxInFlight(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, consumes table WitnessTable, value Reg, ty ast.TypeID, iface ast.TypeID) returns Reg
+// boxConsumed puts value, of the type ty, which the box takes, in a new interface value of iface, which is in flight until
+// what takes it runs; the instances found for the site e give the box's table.
+function boxConsumed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, v Reg, ty ast.TypeID, iface ast.TypeID) returns Reg
+	let table = tableOfBox(l, p: p, ms: ms, e: e, src: ty, iface: iface, lent: false)
 	let box = newReg(l, kind: IrKind.kindManaged)
-	let held = boxed(l, p: p, ms: ms, v: value, t: ty)
+	let held = boxed(l, p: p, ms: ms, v: v, t: ty)
 	let instr = l.b.box(box, t: table, src: held)
 	emit(l, i: instr)
 	let dropTy = dropType(l, p: p, ms: ms, t: iface)
 	l.pending.push(PendingDrop.ofReg(box, ty: dropTy))
 	return box
-end 'boxInFlight'
+end 'boxConsumed'
 
 // lentHandle is the handle that the owner of a service in a place lends where a handle of the service is expected, of the type
 // handle, or an interface handle iface: the owner's own word where the handle is only borrowed, and else a new handle, which
@@ -202,26 +203,12 @@ function lentHandle(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		l.pending.push(PendingDrop.ofReg(v, ty: dropTy))
 		return v
 	end 'own'
-	let table = tableOfBox(l, p: p, ms: ms, e: e, src: handle, iface: iface, lent: false)
-	return boxInFlight(l, p: p, ms: ms, table: table, value: v, ty: handle, iface: iface)
+	return boxConsumed(l, p: p, ms: ms, e: e, v: v, ty: handle, iface: iface)
 end 'lentHandle'
 
-// isRecoveryCast is whether the cast e takes a value of a type out of an interface value.
-function isRecoveryCast(l Lowerer, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
-	let operandTy = exprType(p, module: l.module, node: ast.castExprE(p.moduleAt(l.mi).tree, id: e))
-	return ast.castRecovers(ms.types, reads: p.types, src: operandTy, target: exprType(p, module: l.module, node: e))
-end 'isRecoveryCast'
-
-// lowerRecoveryCast takes the value out of the interface value inner, which the cast consumes, when the box holds a value
-// of the type target, and frees the box; otherwise the cast fails with CastError.otherType. A box that a local holds stays
-// there on the failure, and leaves it only on the success (ast.recoveredLocal); any other is dropped with what it holds,
-// as any value in flight is where an operation fails.
-function lowerRecoveryCast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, inner ast.NodeID, target ast.TypeID) returns Reg
-	let mark = l.pending.count()
-	let slot = recoveredSlot(l, p: p, ms: ms, e: e)
-	var box = load(l, slot: slotIndex(slot)) if slot != noSlot else lowerExpr(l, p: p, ms: ms, e: inner)
-	let ty = applyType(l, p: p, ms: ms, t: target)
-	let iface = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: inner))
+// passIfHolds goes on where the interface value box holds a value of the type ty, and fails with CastError.otherType where it
+// holds another.
+function passIfHolds(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box Reg, ty ast.TypeID)
 	let holds = newReg(l, kind: IrKind.kindScalar)
 	let typed = l.b.typed(ty)
 	emit(l, i: newIsType(holds, src: box, ty: typed))
@@ -229,10 +216,10 @@ function lowerRecoveryCast(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 	let pass = l.b.newBlock()
 	l.b.terminate(l.cur, t: newBranch(holds, ifTrue: pass, ifFalse: fail))
 	l.cur = pass
-	if slot != noSlot 'taken'
-		box = newReg(l, kind: slotKind(l, slot: slotIndex(slot)))
-		emit(l, i: newMoveSlot(box, slot: slotIndex(slot)))
-	end 'taken'
+end 'passIfHolds'
+
+// takenFromBox moves the value of the type ty out of the interface value box of the type iface, which it frees.
+function takenFromBox(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box Reg, ty ast.TypeID, iface ast.TypeID) returns Reg
 	let addr = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newFieldAddr(addr, obj: box, offset: ifaceValueOffset))
 	let kind = holderKind(l, p: p, ms: ms, t: ty)
@@ -244,12 +231,11 @@ function lowerRecoveryCast(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 	end 'scalar'
 	let dropTy = dropType(l, p: p, ms: ms, t: iface)
 	emitDropReg(l, src: box, ty: dropTy)
-	popPending(l, n: mark)
 	return unboxed(l, p: p, ms: ms, v: v, t: ty)
-end 'lowerRecoveryCast'
+end 'takenFromBox'
 
-// recoveredSlot is the slot of the local that the recovery cast e takes its value out of (ast.recoveredLocal), or noSlot
-// where its operand is no such local.
+// recoveredSlot is the slot of the local that the cast e, one that can fail, takes its operand from (ast.recoveredLocal), or
+// noSlot where its operand is no such local.
 function recoveredSlot(l Lowerer, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Index
 	let local = ast.recoveredLocal(ms.types, reads: p.types, tree: p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), e: e)
 	if local == ast.noLocal then return noSlot

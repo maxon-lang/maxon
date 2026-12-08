@@ -31,15 +31,18 @@ value is checked at run time.
 
 ### Tuple Casts
 
-A cast between two tuple types converts element by element. Each element whose type differs goes through
-the cast its own value would take, with every refusal and range check that cast has, and a nested tuple
-converts the same way; E3010 is judged once, for the cast as written. The result is a new tuple, and the
-source is left as it was, so a later write through either name reaches only its own tuple. A cast
-whose elements each denote the same type and capability (a brand-only difference) shares the record. A cast
-written on a tuple literal converts the literal's own element values, so a constant element out of range is
-E3005. A cast between tuples of different numbers of elements is E3009, and one that changes an element's
-capability is E3226; `immutable` on a value-type element means the type itself, so `(immutable P, W)` is
-the type `(P, W)`.
+A cast between two tuple types converts element by element, and each element converts exactly as
+`element as T` would, with every refusal, diagnostic and range check that cast has: an integer fit, an
+integer into a float, a float fit, an interface box, a handle widening, a recovery that fails with
+`CastError`, a function-shape rebrand, and a nested tuple. E3010 is judged once, for the cast as written. An
+element that only rebrands (it denotes the same type) is not converted. A tuple cast takes its operand, as
+`let` does: the source cannot be used after it (E3102), a borrowed tuple cannot be cast (E3900), and a cast
+of a copy, `t.clone() as T`, keeps the source. A cast that can fail checks every element of the whole operand
+before it converts or moves any, so a failure leaves an owned local that is the whole operand with its value.
+No tuple cast copies. A cast written on a tuple literal checks each element as `element as T` does, so a constant element
+out of range is E3005 and a literal enum element into an integer column is E3009. A cast between tuples of
+different numbers of elements is E3009. A cast between `T` and `frozen with T`, at any depth, is E3005 with
+the `freeze` or `thaw` fix, as an assignment is.
 
 ### Syntax
 

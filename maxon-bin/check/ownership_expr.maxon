@@ -4,8 +4,29 @@
 // copiesAtMove is whether a move into dest records the moved expression, where a later use's fix copies it
 // (movedCloneFix).
 function copiesAtMove(dest OwnDestKind) returns bool
-	return dest == OwnDestKind.destParameter or dest == OwnDestKind.destField or dest == OwnDestKind.destBinding
+	return dest == OwnDestKind.destParameter or dest == OwnDestKind.destField or dest == OwnDestKind.destBinding or dest == OwnDestKind.destCast
 end 'copiesAtMove'
+
+// usedAfterMove is the message of a use of name after its value moved into dest. A bind or an assignment is named by what
+// the program wrote there; any other move is named by where the value went.
+function usedAfterMove(name String, dest OwnDest) returns String
+	return match dest.kind 'k'
+		destVariable or
+		destBinding gives diag.useOfMovedValue(name)
+		destParameter or
+		destField or
+		destReturn or
+		destResult or
+		destLiteral or
+		destMatch or
+		destDestructor or
+		destClosure or
+		destCast or
+		destBranch or
+		destAwait or
+		destTry gives diag.useOfValueMovedInto(name, into: dest.text())
+	end 'k'
+end 'usedAfterMove'
 
 // readRoot is a use of a local's value, which needs one to exist.
 function readRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, l ast.LocalID, site diag.U32, consumes s OwnState) returns OwnState
@@ -29,7 +50,7 @@ function readRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 				let msg = withCopyChoice(diag.movedInEarlierIteration(name), fix: fix)
 				failFixed(o, p: p, site: site, code: diag.errUseAfterMove, msg: msg, fix: fix)
 			end 'loop' else 'later'
-				let msg = withCopyChoice(diag.useOfMovedValue(name), fix: fix)
+				let msg = withCopyChoice(usedAfterMove(name, dest: fact.dest), fix: fix)
 				failFixed(o, p: p, site: site, code: diag.errUseAfterMove, msg: msg, fix: fix)
 			end 'later'
 		end 'unsaid'
@@ -996,22 +1017,12 @@ function visitKindOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 			let kept = failed(o, p: p, ms: ms, e: e, s: s)
 			return consume(o, p: p, ms: ms, e: operand, dest: OwnDest.of(OwnDestKind.destCast), s: kept)
 		end 'recovered'
-		if typeHasKind(p, ms: ms, t: ownType(o, node: e), kind: ast.TypeKind.interfaceTy) or typeHasKind(p, ms: ms, t: ownType(o, node: operand), kind: ast.TypeKind.interfaceTy) 'interface'
-			// A cast to an interface puts the value in a new box, and a cast of an interface value to a type takes it out of
-			// its box, so the operand moves either way.
-			let moved = consume(o, p: p, ms: ms, e: operand, dest: OwnDest.of(OwnDestKind.destCast), s: s)
-			return failed(o, p: p, ms: ms, e: e, s: moved)
-		end 'interface'
 		if ast.rebrandsPlace(ms.tree(), typing: o.c.typing, e: e) 'place'
 			// The operand's place under another brand, read as the operand is; a consumer takes the operand (consume).
 			return expr(o, p: p, ms: ms, e: operand, s: s)
 		end 'place'
-		if ast.castRebrands(ms.types, reads: p.types, src: ownType(o, node: operand), target: ownType(o, node: e)) 'rebrand'
-			// The cast gives the same value, which the value it makes shares or takes over.
-			return consume(o, p: p, ms: ms, e: operand, dest: OwnDest.of(OwnDestKind.destCast), s: s)
-		end 'rebrand'
-		let out = expr(o, p: p, ms: ms, e: operand, s: s)
-		return failed(o, p: p, ms: ms, e: e, s: out)
+		let moved = consume(o, p: p, ms: ms, e: operand, dest: OwnDest.of(OwnDestKind.destCast), s: s)
+		return failed(o, p: p, ms: ms, e: e, s: moved)
 	end 'cast'
 	if k == ast.NodeKind.condExpr then return condExprOwn(o, p: p, ms: ms, e: e, s: s)
 	if k == ast.NodeKind.callExpr then return callExprOwn(o, p: p, ms: ms, e: e, s: s)
@@ -1152,7 +1163,7 @@ end 'failed'
 // type whatever the ranges are: the range analysis records no failure of its own for it.
 function recovers(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
 	if ms.tree().kindOf(e) != ast.NodeKind.castExpr then return false
-	return ast.castRecovers(ms.types, reads: p.types, src: ownType(o, node: ast.castExprE(ms.tree(), id: e)), target: ownType(o, node: e))
+	return ast.castForm(ms.types, reads: p.types, src: ownType(o, node: ast.castExprE(ms.tree(), id: e)), target: ownType(o, node: e)).recovers()
 end 'recovers'
 
 // condExprOwn moves from each branch alone: the value it gives is a fresh one, so a place in a branch is moved.
