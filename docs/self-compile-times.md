@@ -688,6 +688,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-07 | 110c8aef | The debugger and its sidecar reader keep one field read, source window, trap hold and JSON array | 228063 | 2974 | 3012 | 2908 | 10405429 | 980.4 | 1020.7 | desky x64-windows |  | 1972 |
 | 2026-12-07 | c3aab940 | The fuzz generators share one instance, place, method call, collection and arm builder each | 228073 | 3003 | 3005 | 2910 | 10389365 | 979.6 | 1020.5 | desky x64-windows |  | 2004 |
 | 2026-12-07 | b5fadeed | The driver keeps one code skip, refusal report, start queue, cache line reader and test setup each | 228061 | 2892 | 2899 | 2852 | 10386933 | 983.6 | 1022.5 | desky x64-windows |  | 1966 |
+| 2026-12-07 | e33f6551 | The driver's scheduler opens stations and pushes tasks one way, and the trace monitor refuses what it cannot read | 228090 | 2953 | 2906 | 2832 | 10387957 | 983.2 | 1024.2 | desky x64-windows |  | 1943 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
