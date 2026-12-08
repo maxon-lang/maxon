@@ -2889,7 +2889,8 @@ parameter passed by address (`mutates`, `sets`) and a result that `returns borro
 takes words, as its thunk passes the words of the behaviour's record, and so do a runtime entry (`runtime`), whose
 signature `check runtime` holds to words, `callcode`, the drop and copy routines, the thread start and the entry stub.
 
-Records, and unions held in a box, are heap boxes of 8-byte words (a union's first word is its case index), allocated by the running
+Records, and unions held in a box (but a case without a payload, an immortal box of the data, see "The layout table" below),
+are heap boxes of 8-byte words (a union's first word is its case index), allocated by the running
 thread's heap (`runtime::alloc`, see "Native freeing") and freed by it (`runtime::free`) where their owner dies (see "Drops"); a box is
 zeroed when it is allocated. A String is two words (see "The IR"): a literal's bytes live in the executable's read-only data
 and are never freed, and any other string's bytes are a buffer on the heap. An enum value is its case index. A constant
@@ -2911,9 +2912,12 @@ A union is held as its form says (`ast.UnionForm`): where no case carries a payl
 where one case carries one integer, enum or bool that has a niche and the only other case carries nothing (`Option with
 Count`, an Option of a slot key, `Option with bool`), as that payload, with the niche standing for the other case (a `Count`'s
 -1, an enum's case count, a bool's 2; an integer's niche is the word below its least value where an immediate reaches it, so
-the test of the case is one compare); where that one payload is a record or an array (`Option with Place`, an Option of an
-array, `union Slot` of `held(thing Thing)` and `lent`), as the payload's address, with 0 for the other case (the null form,
-`ir.heldAsNull`): it is a managed word that
+the test of the case is one compare); where that one payload is a managed word whose 0 no value of it is (`ast.nicheOf`: a
+record, an array, an interface value, a closure, a frozen value, a cursor, a map's groups, a promise or a deferred reply,
+whose sender's dropped reply is a word that is no cell and not 0; not a union, whose own form may give its 0 a meaning, nor
+an unbound type parameter), as in `Option with Place`, an Option of an array, `union Slot` of `held(thing Thing)` and
+`lent`, or a union of `plain` and `secure(link Channel)`, as the payload's address, with 0 for the other case (the null
+form, `ir.heldAsNull`): it is a managed word that
 drops as its payload, whose drop skips 0, and copies as it (`copyNullUnion`, which keeps 0), so `Option.some` of a box is
 the box and `Option.none` is 0, and taking such a union out of a field and putting it back allocates nothing; the interpreter
 holds that 0 as one object of its own (`kindNone`, which a comparison sees as 0), since a managed register that holds 0 holds
@@ -2924,6 +2928,17 @@ scalar of the IR: `Option.none` and an Option of a number allocate nothing, an a
 match reads the case from the word. A thrown error of such a union is its word plus a bias that makes it nonzero, as an
 enum's case plus 1 is (`ir.errorBias`), and the debug info gives it the kind `unionWord`, each case without a payload at
 the word that stands for it.
+
+A case without a payload of a union held in a box is the one immortal box of its case index in the executable's data, the
+case index and the word of padding a box of no payload has (`ir.staticCase`, the datum `ir.caseBoxDatum`, named `case`
+and the index), which names no type, so every such union shares it, as Go's `runtime.zerobase` is shared; a message union's
+case is no such box, since its box is the queued message. Making the case is the copy of that datum, the path a constant
+read for an owner takes, and the union's copy routine gives such a box as it is and its drop routine frees nothing of it, so
+the case allocates nothing, and a union whose cases hold nothing to drop but has such a case drops by its routine, not by
+the free alone. Its case is read with the one load of any box's, and a match, a comparison and the debug info read it as
+they read any box. Every place that makes a case of such a union makes it through one function (`caseBox`: a literal and
+the error of a send that gives its arguments back), since a box of a payload-free case on the heap would never be freed. The
+interpreter's copy of the datum is an object of its own, so the interpreter's counts of objects are no native heap's.
 
 A record with no destructor whose every field is a word of nothing to drop or a record held in place, and a tuple whose
 every element is a word of nothing to drop, is held in place (`ast.heldInPlace`, `maxon-bin/ir/inplace.maxon`), so a function

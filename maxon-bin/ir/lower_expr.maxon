@@ -1330,8 +1330,7 @@ function record(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t 
 		if ast.unionForm(ms.types, reads: p.types, t: applied) != ast.UnionForm.unionBoxed 'word'
 			return unionWord(l, p: p, ms: ms, t: applied, caseIndex: caseIndex, values: values)
 		end 'word'
-		box = newReg(l, kind: IrKind.kindManaged)
-		emit(l, i: newAlloc(box, bytes: caseBoxBytes(ms.types, reads: p.types, owner: applied, caseIndex: caseIndex), drop: 0))
+		box = caseBox(l, p: p, ms: ms, t: applied, caseIndex: caseIndex)
 	end 'union' else 'fields'
 		match heldAs(p, ms: ms, t: applied) 'holding'
 			heldAddress(words) then return placedRecord(l, p: p, ms: ms, t: applied, words: words, values: values)
@@ -1342,10 +1341,6 @@ function record(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t 
 			heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
 		end 'holding'
 	end 'fields'
-	if tagged 'tagStore'
-		let tagReg = konst(l, value: tag as Word)
-		emit(l, i: newStoreField(box, offset: tagOffset, src: tagReg, borrow: false))
-	end 'tagStore'
 	let mark = l.pending.count()
 	if count > 0 'owned'
 		let ty = dropType(l, p: p, ms: ms, t: t)
@@ -1363,6 +1358,21 @@ function record(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t 
 	popPending(l, n: mark)
 	return box
 end 'record'
+
+// caseBox is a new value of the case caseIndex of the union t, held in a box, whose payloads are still to be stored: the
+// copy of the case's static box (staticCase), which allocates nothing, or a new box of its case index on the heap.
+function caseBox(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count) returns Reg
+	let box = newReg(l, kind: IrKind.kindManaged)
+	if staticCase(ms.types, reads: p.types, owner: t, caseIndex: caseIndex) 'static'
+		let datum = datumReg(l, d: caseBoxDatum(caseIndex))
+		emitCopy(l, dst: box, src: datum, ty: t)
+		return box
+	end 'static'
+	emit(l, i: newAlloc(box, bytes: caseBoxBytes(ms.types, reads: p.types, owner: t, caseIndex: caseIndex), drop: 0))
+	let tag = konst(l, value: try caseIndex as Word otherwise panic("ir: a case index is out of range"))
+	emit(l, i: newStoreField(box, offset: tagOffset, src: tag, borrow: false))
+	return box
+end 'caseBox'
 
 // recordAlloc is a new box of the fields of the record t, which is not held in place, whose fields are still to be stored.
 function recordAlloc(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Reg

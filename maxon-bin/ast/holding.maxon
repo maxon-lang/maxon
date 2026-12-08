@@ -23,8 +23,9 @@ end 'Niche'
 // UnionForm is how a value of a union is held: the address of a box of its case index and its payload; its case index
 // alone, where no case carries a payload; where one case carries one integer, enum or bool that has a niche and the only
 // other case carries nothing, that payload, with the niche standing for the other case; or, where that one payload is a
-// record or an array, the payload's address, with 0 standing for the other case. The two word forms hold nothing to drop,
-// and the null form drops and copies as its payload, so Option.none and an Option of a number or of a box allocate nothing.
+// managed word whose 0 no value of it is (nicheOf), the payload's address, with 0 standing for the other case. The two word
+// forms hold nothing to drop, and the null form drops and copies as its payload, so Option.none and an Option of a number
+// or of a box allocate nothing.
 export enum UnionForm
 	unionBoxed
 	unionCases
@@ -156,12 +157,28 @@ export function unionForm(tt TypeSlot, reads TypeTable, t TypeID) returns UnionF
 	end 'cases'
 	if carrier == cases then return UnionForm.unionCases
 	let declared = typeEntry(tt, reads: reads, t: origin).caseAt(carrier).payloadAt(0).ty
-	let payload = boundType(tt, reads: reads, owner: t, declared: declared)
-	if scalarNiche(tt, reads: reads, t: payload) != Niche.nicheNone then return UnionForm.unionNiche
-	let kind = typeKind(tt, reads: reads, t: payload)
-	if kind == TypeKind.record or kind == TypeKind.builtinArray then return UnionForm.unionNull
-	return UnionForm.unionBoxed
+	return match nicheOf(tt, reads: reads, t: boundType(tt, reads: reads, owner: t, declared: declared)) 'niche'
+		nicheNull gives UnionForm.unionNull
+		nicheBelow or
+		nicheEnum or
+		nicheBool gives UnionForm.unionNiche
+		nicheNone gives UnionForm.unionBoxed
+	end 'niche'
 end 'unionForm'
+
+// nicheOf is the niche of a value of the type t that a union whose one payload it is may stand its other case for: a
+// managed word's 0, which no box, closure, interface value, frozen value, cursor, promise or deferred reply is, and a
+// scalar's niche. A union has none here, as its form may give its 0 a meaning, and asking that form would ask a union
+// that holds itself again; a type parameter has none until it is bound.
+export function nicheOf(tt TypeSlot, reads TypeTable, t TypeID) returns Niche
+	let kind = typeKind(tt, reads: reads, t: t)
+	if kind == TypeKind.unionTy or kind == TypeKind.typeParam then return Niche.nicheNone
+	return match valueForm(tt, reads: reads, t: t) 'form'
+		formManaged gives Niche.nicheNull
+		formString gives Niche.nicheNone
+		formScalar gives scalarNiche(tt, reads: reads, t: t)
+	end 'form'
+end 'nicheOf'
 
 // boundType is the type a member of owner declared as declared has where that is the type's own form: a type parameter's
 // argument in an instance, and otherwise the declared type itself. A declared instance of other types (Array with T) is

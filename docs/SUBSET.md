@@ -3190,8 +3190,10 @@ maxon's surface, on the records of the service table, behaviours and green threa
   read from the declaration (`ast.defers`): the function's header reply and error are what its senders await, in any module,
   while the function itself returns nothing, throws nothing and takes the cell of its reply after its parameters, which its
   behaviour gives it (0 where the sender dropped the reply) instead of answering the cell itself; a send of a message that does
-  not defer, and its await, compile as they did. A Reply is that cell, one word, with no box: a parked Reply is a word of the
-  state, never a green thread or a timer, its answer is `rt.reply.answer` (where `rt.reply.held` says a sender waits, and the
+  not defer, and its await, compile as they did. A Reply is that cell, one word, with no box, and a word that is no cell and
+  not 0 where the sender dropped the reply, so a union that holds a Reply as its payload's address has 0 for its other case:
+  a parked Reply is a word of the state, never a green thread or a timer, its answer is `rt.reply.answer` (where
+  `rt.reply.held` says a sender waits, and the
   value is dropped otherwise), and its drop routine calls `rt.reply.drop` (`rt.reply.dropString` for a String, whose await
   takes its words out of a box). A stop of a service whose state can hold a Reply, `shutdown()`, `stopNow()` or a message's
   `self.stop()` or `self.stopNow()`, queues a behaviour on its record after the queued messages that drops the state, so the

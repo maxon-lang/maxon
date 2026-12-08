@@ -162,7 +162,8 @@ function fieldHoldsManaged(p ast.Project, mutates ms ast.ModuleState, ty ast.Typ
 end 'fieldHoldsManaged'
 
 // onlyFrees is whether dropping a value of the type is freeing its box and nothing else: a record with no managed field and no
-// native drop, or a union that has no managed payload in any case.
+// native drop, or a union that has no managed payload in any case and no static case (ir.staticCase), whose box is never
+// freed.
 function onlyFrees(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) returns bool
 	let kind = ast.typeKind(ms.types, reads: p.types, t: ty)
 	if kind == ast.TypeKind.record and ast.hasNativeDrop(ms.types, reads: p.types, t: ty) then return false
@@ -174,7 +175,7 @@ function onlyFrees(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) ret
 	end 'record'
 	if kind == ast.TypeKind.unionTy 'union'
 		for i in 0 upto ir.casesOf(ms.types, reads: p.types, owner: ty) 'cases'
-			if anyManagedPayload(ms.types, reads: p.types, owner: ty, caseIndex: i) then return false
+			if ir.staticCase(ms.types, reads: p.types, owner: ty, caseIndex: i) or anyManagedPayload(ms.types, reads: p.types, owner: ty, caseIndex: i) then return false
 		end 'cases'
 		return true
 	end 'union'
@@ -480,8 +481,8 @@ function dropPromise(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutate
 end 'dropPromise'
 
 // dropDeferredReply is the drop of a Reply that no answer consumed, which fails its sender's await with
-// ReplyStopped.serviceStopped (rt.reply.drop, rt.reply.dropString for a String, whose await takes its words out of a box); one
-// whose sender dropped the reply holds no cell, and nothing is done.
+// ReplyStopped.serviceStopped (rt.reply.drop, rt.reply.dropString for a String, whose await takes its words out of a box),
+// which does nothing for one whose sender dropped the reply, as it holds no cell.
 function dropDeferredReply(mutates u CodeUnit, a ast.TargetArch, p ast.Project, ms ast.ModuleState, ty ast.TypeID)
 	let done = beginNonEmpty(u, a: a, locals: 0)
 	let value = try ast.typeArgsOf(ms.types, reads: p.types, t: ty).get(0) otherwise panic("typeArgsOf: index out of range")
@@ -607,14 +608,19 @@ function copyCursor(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates
 	routineReturn(u, a: a)
 end 'copyCursor'
 
-// dropUnion drops the payload of the case the box holds, and then the box.
+// dropUnion drops the payload of the case the box holds, and then the box, but for a static case's (ir.staticCase), which
+// is the executable's.
 function dropUnion(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
 	let done = beginNonEmpty(u, a: a, locals: 0)
 	let release = u.asm.newLabel()
 	for i in 0 upto ir.casesOf(ms.types, reads: p.types, owner: ty) 'cases'
+		if ir.staticCase(ms.types, reads: p.types, owner: ty, caseIndex: i) 'static'
+			branchOnCase(u, a: a, caseIndex: i, cond: MCond.equal, label: done)
+			continue 'cases'
+		end 'static'
 		if not anyManagedPayload(ms.types, reads: p.types, owner: ty, caseIndex: i) then continue 'cases'
 		let next = u.asm.newLabel()
-		branchUnlessCase(u, a: a, caseIndex: i, next: next)
+		branchOnCase(u, a: a, caseIndex: i, cond: MCond.notEqual, label: next)
 		for j in 0 upto ir.payloadsOf(ms.types, reads: p.types, owner: ty, caseIndex: i) 'payload'
 			let payloadTy = ast.payloadType(ms.types, reads: p.types, owner: ty, caseIndex: i, index: j)
 			if ir.holdsManaged(ms.types, reads: p.types, t: payloadTy) 'managed'
@@ -1737,15 +1743,44 @@ function copyInlineWords(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mu
 	end 'words'
 end 'copyInlineWords'
 
-// branchUnlessCase goes to next unless the union box that the argument is holds the case caseIndex.
-function branchUnlessCase(mutates u CodeUnit, a ast.TargetArch, caseIndex Count, next LabelID)
+// branchOnCase goes to label where the case the union box that the argument is holds compared with caseIndex meets cond.
+function branchOnCase(mutates u CodeUnit, a ast.TargetArch, caseIndex Count, cond MCond, label LabelID)
 	rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineArg)
 	rLoad(u, a: a, dst: rWork, base: rWork, disp: imm32Of(ir.tagOffset))
 	rCmpImm(u, a: a, left: rWork, imm: imm32Of(caseIndex))
-	rBranch(u, a: a, cond: MCond.notEqual, label: next)
-end 'branchUnlessCase'
+	rBranch(u, a: a, cond: cond, label: label)
+end 'branchOnCase'
 
-// copyUnion makes a box for the case the value holds, sized for its payload as lowering sizes it.
+// copiesPayloads is whether every payload of the case caseIndex of the union ty is copied by a routine of its type: a
+// promise, a deferred reply and a service's record have none, and the checker lets no program copy a value of a case that
+// holds one, though the union's other cases are copied.
+function copiesPayloads(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, caseIndex Count) returns bool
+	for j in 0 upto ir.payloadsOf(ms.types, reads: p.types, owner: ty, caseIndex: caseIndex) 'payloads'
+		let payloadTy = ast.payloadType(ms.types, reads: p.types, owner: ty, caseIndex: caseIndex, index: j)
+		if not ir.holdsManaged(ms.types, reads: p.types, t: payloadTy) then continue 'payloads'
+		match routineShapeOf(p, ms: ms, kind: RoutineKind.copyRoutine, ty: payloadTy) 'shape'
+			serviceRecord or
+			promise or
+			reply then return false
+			stringValue or
+			cstring or
+			nativeRecord or
+			record or
+			boxedUnion or
+			nullUnion or
+			array or
+			groups or
+			closure or
+			interfaceValue or
+			frozen or
+			cursor then continue 'payloads'
+		end 'shape'
+	end 'payloads'
+	return true
+end 'copiesPayloads'
+
+// copyUnion makes a box for the case the value holds, sized for its payload as lowering sizes it, and gives a static case's
+// box itself (ir.staticCase). A case that holds what has no copy routine is never copied, and traps.
 function copyUnion(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
 	let done = u.asm.newLabel()
 	routinePrologue(u, a: a, locals: 1)
@@ -1754,16 +1789,23 @@ function copyUnion(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates 
 		let payload = ir.payloadsOf(ms.types, reads: p.types, owner: ty, caseIndex: i)
 		let last = i + 1 == cases
 		let next = u.asm.newLabel()
-		if not last then branchUnlessCase(u, a: a, caseIndex: i, next: next)
-		allocate(u, a: a, bytes: ir.caseBoxBytes(ms.types, reads: p.types, owner: ty, caseIndex: i))
-		rStore(u, a: a, base: rFrame, disp: routineLocal0, src: rWork)
-		rMovImm(u, a: a, dst: rSecond, imm: try i as FullRangeInt otherwise panic("a case index past memory"))
-		rStore(u, a: a, base: rWork, disp: imm32Of(ir.tagOffset), src: rSecond)
-		for j in 0 upto payload 'payload'
-			let payloadTy = ast.payloadType(ms.types, reads: p.types, owner: ty, caseIndex: i, index: j)
-			let offset = ir.payloadOffset(ms.types, reads: p.types, owner: ty, caseIndex: i, index: j)
-			copyWord(u, a: a, p: p, ms: ms, offset: offset, ty: payloadTy)
-		end 'payload'
+		if not last then branchOnCase(u, a: a, caseIndex: i, cond: MCond.notEqual, label: next)
+		if ir.staticCase(ms.types, reads: p.types, owner: ty, caseIndex: i) 'static'
+			rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineArg)
+			rStore(u, a: a, base: rFrame, disp: routineLocal0, src: rWork)
+		end 'static' else if not copiesPayloads(p, ms: ms, ty: ty, caseIndex: i) 'uncopied'
+			rTrap(u, a: a)
+		end 'uncopied' else 'boxed'
+			allocate(u, a: a, bytes: ir.caseBoxBytes(ms.types, reads: p.types, owner: ty, caseIndex: i))
+			rStore(u, a: a, base: rFrame, disp: routineLocal0, src: rWork)
+			rMovImm(u, a: a, dst: rSecond, imm: try i as FullRangeInt otherwise panic("a case index past memory"))
+			rStore(u, a: a, base: rWork, disp: imm32Of(ir.tagOffset), src: rSecond)
+			for j in 0 upto payload 'payload'
+				let payloadTy = ast.payloadType(ms.types, reads: p.types, owner: ty, caseIndex: i, index: j)
+				let offset = ir.payloadOffset(ms.types, reads: p.types, owner: ty, caseIndex: i, index: j)
+				copyWord(u, a: a, p: p, ms: ms, offset: offset, ty: payloadTy)
+			end 'payload'
+		end 'boxed'
 		if not last 'skip'
 			rJump(u, a: a, label: done)
 			u.asm.bind(next)

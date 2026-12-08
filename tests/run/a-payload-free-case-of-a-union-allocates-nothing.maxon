@@ -1,0 +1,241 @@
+// A case without a payload allocates nothing, whatever its union's other cases carry: of a union held in a box it is the one
+// box of its case index in the executable's data, which a copy gives as it is and a drop never frees, and of a union whose
+// one payload is a managed word (a record, an interface value) it is that word's 0. Making, copying, matching and dropping
+// them is no allocation and no free, and the case that carries an interface value costs only that value. The interpreter's
+// objects stand for boxes, so the counts are the native heap's.
+// native-only
+typealias Serial = int(0 to 1000)
+
+let Values = 64 as Count
+
+type Head
+	export var size as Count
+
+	static function create(size Count) returns Self
+		return Self{size: size}
+	end 'create'
+end 'Head'
+
+interface Channel extends Copyable
+	function serial() returns Serial
+end 'Channel'
+
+type Pipe implements Channel
+	export var n as Serial
+
+	static function create(n Serial) returns Self
+		return Self{n: n}
+	end 'create'
+
+	function serial() returns Serial
+		return n
+	end 'serial'
+end 'Pipe'
+
+// Framing has a record sibling, Holding an interface sibling and Status three cases: each is held in a box.
+union Framing
+	none
+	sized(head Head, tail Head)
+end 'Framing'
+
+union Holding
+	spent
+	held(channel Channel, serial Serial)
+end 'Holding'
+
+union Status
+	idle
+	busy
+	failed(code Serial)
+end 'Status'
+
+// Link is held as its channel, 0 for plain.
+union Link
+	plain
+	secure(link Channel)
+end 'Link'
+
+typealias Framings = Array with Framing
+
+typealias Holdings = Array with Holding
+
+typealias Statuses = Array with Status
+
+typealias Links = Array with Link
+
+typealias Channels = Array with Channel
+
+// Heap is what the thread allocated and freed since it was read.
+type Heap
+	export var madeBefore as HeapCount
+	export var freedBefore as HeapCount
+
+	static function now() returns Self
+		return Self{madeBefore: HeapStats.threadAllocations(), freedBefore: HeapStats.threadFrees()}
+	end 'now'
+
+	function since() returns String
+		let allocations = try HeapStats.threadAllocations() - madeBefore otherwise panic("allocations went back")
+		let frees = try HeapStats.threadFrees() - freedBefore otherwise panic("frees went back")
+		return "{allocations} {frees}"
+	end 'since'
+end 'Heap'
+
+function againFraming(f Framing) returns Framing
+	return f.clone()
+end 'againFraming'
+
+function againHolding(h Holding) returns Holding
+	return h.clone()
+end 'againHolding'
+
+function againStatus(s Status) returns Status
+	return s.clone()
+end 'againStatus'
+
+function againLink(k Link) returns Link
+	return k.clone()
+end 'againLink'
+
+function framings() returns String
+	var kept = Framings.create(Values, zeroed: false)
+	var copies = Framings.create(Values, zeroed: false)
+	var matched = 0 as Count
+	let heap = Heap.now()
+	for i in 0 upto Values 'make'
+		kept.push(Framing.none)
+	end 'make'
+	for f in kept 'copy'
+		copies.push(againFraming(f))
+	end 'copy'
+	for f in copies 'match'
+		match f 'f'
+			none then matched = try matched + 1 otherwise panic("matched")
+			sized(_, _) then panic("a none matched sized")
+		end 'f'
+	end 'match'
+	while copies.count() > 0 'drop'
+		_ = copies.pop()
+		_ = try kept.pop() otherwise panic("pop")
+	end 'drop'
+	return "{heap.since()} {matched}"
+end 'framings'
+
+function holdings() returns String
+	var kept = Holdings.create(Values, zeroed: false)
+	var copies = Holdings.create(Values, zeroed: false)
+	var matched = 0 as Count
+	let heap = Heap.now()
+	for i in 0 upto Values 'make'
+		kept.push(Holding.spent)
+	end 'make'
+	for h in kept 'copy'
+		copies.push(againHolding(h))
+	end 'copy'
+	for h in copies 'match'
+		match h 'h'
+			spent then matched = try matched + 1 otherwise panic("matched")
+			held(_, _) then panic("a spent matched held")
+		end 'h'
+	end 'match'
+	while copies.count() > 0 'drop'
+		_ = copies.pop()
+		_ = try kept.pop() otherwise panic("pop")
+	end 'drop'
+	return "{heap.since()} {matched}"
+end 'holdings'
+
+function statuses() returns String
+	var kept = Statuses.create(Values, zeroed: false)
+	var copies = Statuses.create(Values, zeroed: false)
+	var idle = 0 as Count
+	var busy = 0 as Count
+	let heap = Heap.now()
+	var even = true
+	for i in 0 upto Values 'make'
+		if even 'idle'
+			kept.push(Status.idle)
+		end 'idle' else 'busy'
+			kept.push(Status.busy)
+		end 'busy'
+		even = not even
+	end 'make'
+	for s in kept 'copy'
+		copies.push(againStatus(s))
+	end 'copy'
+	for s in copies 'match'
+		match s 's'
+			idle then idle = try idle + 1 otherwise panic("idle")
+			busy then busy = try busy + 1 otherwise panic("busy")
+			failed(_) then panic("an idle or a busy matched failed")
+		end 's'
+	end 'match'
+	while copies.count() > 0 'drop'
+		_ = copies.pop()
+		_ = try kept.pop() otherwise panic("pop")
+	end 'drop'
+	return "{heap.since()} {idle} {busy}"
+end 'statuses'
+
+function plainLinks() returns String
+	var kept = Links.create(Values, zeroed: false)
+	var copies = Links.create(Values, zeroed: false)
+	var matched = 0 as Count
+	let heap = Heap.now()
+	for i in 0 upto Values 'make'
+		kept.push(Link.plain)
+	end 'make'
+	for k in kept 'copy'
+		copies.push(againLink(k))
+	end 'copy'
+	for k in copies 'match'
+		match k 'k'
+			plain then matched = try matched + 1 otherwise panic("matched")
+			secure(_) then panic("a plain matched secure")
+		end 'k'
+	end 'match'
+	while copies.count() > 0 'drop'
+		_ = copies.pop()
+		_ = try kept.pop() otherwise panic("pop")
+	end 'drop'
+	return "{heap.since()} {matched}"
+end 'plainLinks'
+
+// secureCostsItsChannel is whether making a secure link allocates what making its channel alone does.
+function secureCostsItsChannel() returns bool
+	var channels = Channels.create(Values, zeroed: false)
+	var links = Links.create(Values, zeroed: false)
+	let channelsBefore = HeapStats.threadAllocations()
+	for i in 0 upto Values 'channels'
+		channels.push(Pipe.create(i as Serial))
+	end 'channels'
+	let channelAllocations = try HeapStats.threadAllocations() - channelsBefore otherwise panic("allocations went back")
+	let linksBefore = HeapStats.threadAllocations()
+	for i in 0 upto Values 'links'
+		links.push(Link.secure(Pipe.create(i as Serial)))
+	end 'links'
+	let linkAllocations = try HeapStats.threadAllocations() - linksBefore otherwise panic("allocations went back")
+	var serials = 0 as Count
+	for k in links 'read'
+		match k 'k'
+			plain then panic("a secure matched plain")
+			secure(link) then serials = try serials + (link.serial() as Count) otherwise panic("serials")
+		end 'k'
+	end 'read'
+	return linkAllocations == channelAllocations and channelAllocations > 0 and serials == 2016
+end 'secureCostsItsChannel'
+
+function main() returns ExitCode
+	print("framing {framings()}\n")
+	print("holding {holdings()}\n")
+	print("status {statuses()}\n")
+	print("link {plainLinks()}\n")
+	print("secure costs its channel: {secureCostsItsChannel()}\n")
+	return 0
+end 'main'
+
+//> framing 0 0 64
+//> holding 0 0 64
+//> status 0 0 32 32
+//> link 0 0 64
+//> secure costs its channel: true

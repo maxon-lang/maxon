@@ -1653,23 +1653,29 @@ function replyGive(promise Count, value Count, error Count)
 end 'replyGive'
 
 // A deferred reply, a Reply, is the cell of the reply its sender awaits, which `reply.later()` takes out of the behaviour of
-// the message, or 0 where the sender dropped the reply: no allocation, and a Reply waiting in a service's state is a word of
-// that state, never a green thread or a timer. Its answer gives the cell its value, and its drop, unanswered, fails the
-// sender's await with replyStoppedError.
+// the message, or noCell where the sender dropped the reply: no allocation, and a Reply waiting in a service's state is a
+// word of that state, never a green thread or a timer. Its answer gives the cell its value, and its drop, unanswered, fails
+// the sender's await with replyStoppedError.
 
 // replyStoppedError is the error word of ReplyStopped.serviceStopped, the first case of the library's enum, plus 1, which is
 // its word in every error of the await of a deferring message's reply.
 let replyStoppedError = 1 as Count
 
-// replyDefer is the Reply of a message whose handler deferred its reply: its cell.
+// noCell is the Reply of a message whose sender dropped the reply: no cell's address, as a cell is a box, and not 0, which is
+// the empty place a move leaves and which a union whose one payload is a Reply holds its other case as (ast.nicheOf).
+let noCell = 1 as Count
+
+// replyDefer is the Reply of a message whose handler deferred its reply: its cell, which is 0 where the sender dropped the
+// reply.
 function replyDefer(promise Count) returns Count
+	if promise == 0 then return noCell
 	return promise
 end 'replyDefer'
 
 // replyHeld is whether a Reply holds the cell of a reply its sender awaits: the compiled code drops the value of the answer of
 // one whose sender dropped the reply.
 function replyHeld(reply Count) returns bool
-	return reply != 0
+	return reply != noCell
 end 'replyHeld'
 
 // replyAnswer gives the reply a sender awaits the value of a Reply's answer.
@@ -1679,6 +1685,7 @@ end 'replyAnswer'
 
 // replyDrop is the drop of a Reply that no answer consumed: its sender's await fails with ReplyStopped.serviceStopped.
 function replyDrop(reply Count)
+	if not replyHeld(reply) then return
 	replyGive(reply, value: 0, error: replyStoppedError)
 end 'replyDrop'
 
@@ -1688,6 +1695,7 @@ let stringBoxBytes = 16 as Count
 // replyDropString is replyDrop of a Reply whose value is a String: the await of a String takes the words out of the box its
 // value is, also where the reply failed, so the failure gives a box of the empty String, whose words are 0.
 function replyDropString(reply Count)
+	if not replyHeld(reply) then return
 	let box = alloc(stringBoxBytes)
 	__Raw.storeWord(box, offset: 0, value: 0)
 	__Raw.storeWord(box, offset: 8, value: 0)

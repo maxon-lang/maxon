@@ -383,8 +383,7 @@ function datumRecord(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, t 
 			end 'field'
 		end 'fields'
 	end 'record'
-	let at = b.d.boxes.count()
-	b.d.boxes.push(DatumBox.make(DatumShape.words, first: 0, count: 0))
+	let at = reserveBox(b.d)
 	var parts = DatumWordList.create(0)
 	if tagged then parts.push(DatumWord.make(DatumPart.scalar, value: tag as Word))
 	for i in 0 upto values.count() 'each'
@@ -392,16 +391,42 @@ function datumRecord(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, t 
 		if not datumWord(b, p: p, ms: ms, module: values.get(i).module, e: values.get(i).node, w: v) then return false
 		parts.push(v)
 	end 'each'
-	let start = 1 as Count if tagged else 0 as Count
-	let words = boxBytes(datumWordsOf(parts, first: start, count: try parts.count() - start otherwise panic("ir: a datum below its tag")), tagged: tagged) / wordBytes
-	while datumWordsOf(parts, first: 0, count: parts.count()) < words 'pad'
-		parts.push(DatumWord.make(DatumPart.scalar, value: 0 as Word))
-	end 'pad'
-	try b.d.boxes.set(at, value: DatumBox.make(DatumShape.words, first: b.d.words.count(), count: parts.count())) otherwise panic("Datum.boxes: an index past the end")
-	b.d.words.append(parts)
+	finishWordsBox(b.d, at: at, parts: parts, tagged: tagged)
 	w = DatumWord.make(DatumPart.box, value: wordAt(at))
 	return true
 end 'datumRecord'
+
+// caseBoxDatum is the box of the case caseIndex of every union that holds it as a static case (staticCase): datumRecord's
+// box of that case with no values. It names no type, so the executable holds one for each case index.
+function caseBoxDatum(caseIndex Count) returns Datum
+	var d = Datum.make("case {caseIndex}")
+	let root = reserveBox(d)
+	var parts = DatumWordList.create(0)
+	parts.push(DatumWord.make(DatumPart.scalar, value: wordAt(caseIndex)))
+	finishWordsBox(d, at: root, parts: parts, tagged: true)
+	d.root = root
+	return d
+end 'caseBoxDatum'
+
+// reserveBox is the index of a new box of d, whose words are laid out once the boxes its words reach are.
+function reserveBox(mutates d Datum) returns Count
+	let at = d.boxes.count()
+	d.boxes.push(DatumBox.make(DatumShape.words, first: 0, count: 0))
+	return at
+end 'reserveBox'
+
+// finishWordsBox lays out the box at of d as parts, the case index first when tagged, padded to the size lowering gives the
+// box.
+function finishWordsBox(mutates d Datum, at Count, consumes parts DatumWordList, tagged bool)
+	var padded = parts
+	let start = 1 as Count if tagged else 0 as Count
+	let words = boxBytes(datumWordsOf(padded, first: start, count: try padded.count() - start otherwise panic("ir: a datum below its tag")), tagged: tagged) / wordBytes
+	while datumWordsOf(padded, first: 0, count: padded.count()) < words 'pad'
+		padded.push(DatumWord.make(DatumPart.scalar, value: 0 as Word))
+	end 'pad'
+	try d.boxes.set(at, value: DatumBox.make(DatumShape.words, first: d.words.count(), count: padded.count())) otherwise panic("Datum.boxes: an index past the end")
+	d.words.append(padded)
+end 'finishWordsBox'
 
 // datumArray lays out an array literal: its elements, a word each or a byte each for an array that packs them. A map and
 // a list are built where they are read. The literal e is of the module, whose tree is tree.

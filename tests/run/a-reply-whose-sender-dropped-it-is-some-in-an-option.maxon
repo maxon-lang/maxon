@@ -1,0 +1,48 @@
+// An Option of a Reply is held as the Reply's word, 0 for none, so the Reply of a sender that dropped the reply, which holds
+// no cell, is a word that is not 0: parked in an Option it is some, and its answer drops the value, as a Reply's answer does
+// where no sender waits.
+// schedules: 4
+//> parked parked two
+export typealias Parked = Option with Reply with String
+
+service Parker
+	var parked as Parked
+
+	static function create() returns Self
+		return Self{parked: Parked.none}
+	end 'create'
+
+	export function park(mutates self) returns String throws ReplyStopped
+		let pending = reply.later()
+		self.parked = Parked.some(pending)
+		return
+	end 'park'
+
+	export function release(mutates self, consumes text String) returns String
+		match consumes exchange(self.parked, value: Parked.none) 'parked'
+			some(pending) then return answered(pending, text: text)
+			none then return "none"
+		end 'parked'
+	end 'release'
+end 'Parker'
+
+// answered answers the parked Reply and says it was parked.
+function answered(consumes pending Reply with String, consumes text String) returns String
+	pending.answer(text)
+	return "parked"
+end 'answered'
+
+function main() returns ExitCode
+	let parker = spawn Parker.create()
+	_ = try parker.park() otherwise panic("a running service takes the send")
+	let first = try parker.release("one") otherwise panic("a running service takes the send")
+	let dropped = await first
+	let kept = try parker.park() otherwise panic("a running service takes the send")
+	let second = try parker.release("two") otherwise panic("a running service takes the send")
+	let held = await second
+	let answer = try await kept otherwise "stopped"
+	print("{dropped} {held} {answer}\n")
+	parker.handle.shutdown()
+	parker.wait()
+	return 0
+end 'main'
