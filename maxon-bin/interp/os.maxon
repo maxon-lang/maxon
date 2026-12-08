@@ -11,36 +11,11 @@ function caseWord(errorCase Count) returns ir.Word
 	return try (errorCase + 1) as ir.Word otherwise panic("interp: an error case past a word")
 end 'caseWord'
 
-// environmentFailure and infoFailure are the error word of the failures of the host's process introspection and of a file's
-// information.
-function environmentFailure(e ProcessIntrospectionError) returns ir.Word
-	return match e 'kind'
-		pathUnavailable gives caseWord(ast.errorPathUnavailable)
-		variableUnset gives caseWord(ast.errorVariableUnset)
-		environmentUnreadable gives caseWord(ast.errorEnvironmentUnreadable)
-	end 'kind'
-end 'environmentFailure'
-
-function infoFailure(e FileInfoError) returns ir.Word
-	return match e 'kind'
-		notFound gives caseWord(ast.errorInfoNotFound)
-		accessDenied gives caseWord(ast.errorInfoAccessDenied)
-		busy gives caseWord(ast.errorInfoBusy)
-		failed gives caseWord(ast.errorInfoFailed)
-	end 'kind'
-end 'infoFailure'
-
 // giveFoundText sets the error word of an entry that can fail to none and gives the text it found.
 function giveFoundText(mutates vm Vm, f ir.IrFunction, x ir.Instr, consumes text String) throws Halt
 	try errorWord(vm, f: f, x: x, word: 0)
 	giveText(vm, x: x, text: text)
 end 'giveFoundText'
-
-// giveTextUnlessFailed sets the error word of an entry that can fail and, where the word is 0, gives the text it found.
-function giveTextUnlessFailed(mutates vm Vm, f ir.IrFunction, x ir.Instr, word ir.Word, consumes text String) throws Halt
-	try errorWord(vm, f: f, x: x, word: word)
-	if word == 0 then giveText(vm, x: x, text: text)
-end 'giveTextUnlessFailed'
 
 // pathOf is the path that a string names: the paths the program gives are the ones FilePath.from made already. One that holds a
 // NUL (a joined path may, where `from` refuses it on Windows) names no file or directory, so it is the empty name, as the runtime
@@ -136,7 +111,7 @@ function entryOsEnvironmentVariable(mutates vm Vm, f ir.IrFunction, x ir.Instr) 
 	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "an environment variable's name")
 	let name = vm.h.textAt(at).clone()
 	let value = try Process.environmentVariable(name) otherwise (e) 'failed'
-		try errorWord(vm, f: f, x: x, word: environmentFailure(e))
+		try errorWord(vm, f: f, x: x, word: processIntrospectionErrorWord(e))
 		return
 	end 'failed'
 	try giveFoundText(vm, f: f, x: x, text: value)
@@ -144,7 +119,7 @@ end 'entryOsEnvironmentVariable'
 
 function entryOsExecutablePath(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let value = try Process.executablePath().toString() otherwise (e) 'failed'
-		try errorWord(vm, f: f, x: x, word: environmentFailure(e))
+		try errorWord(vm, f: f, x: x, word: processIntrospectionErrorWord(e))
 		return
 	end 'failed'
 	try giveFoundText(vm, f: f, x: x, text: value)
@@ -153,7 +128,7 @@ end 'entryOsExecutablePath'
 // entryOsTemporaryPath is the directory of temporary files, which the host's Directory.systemTemporaryPath names.
 function entryOsTemporaryPath(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let value = try Directory.systemTemporaryPath().toString() otherwise (e) 'failed'
-		try errorWord(vm, f: f, x: x, word: environmentFailure(e))
+		try errorWord(vm, f: f, x: x, word: processIntrospectionErrorWord(e))
 		return
 	end 'failed'
 	try giveFoundText(vm, f: f, x: x, text: value)
@@ -341,19 +316,11 @@ end 'entryOsExitAtOnce'
 function entryOsPathFrom(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
 	let text = vm.h.textAt(at).clone()
-	var word = 0 as ir.Word
-	var value = ""
-	try 'convert'
-		value = FilePath.from(text).toString()
-	end 'convert' otherwise (e) 'failed'
-		match e 'kind'
-			invalidCharacter then word = caseWord(ast.errorPathInvalidCharacter)
-			notFileURL then word = caseWord(ast.errorPathNotFileURL)
-			malformedURL then word = caseWord(ast.errorPathMalformedURL)
-			noParent then word = caseWord(ast.errorPathNoParent)
-		end 'kind'
+	let value = try FilePath.from(text).toString() otherwise (e) 'failed'
+		try errorWord(vm, f: f, x: x, word: filePathErrorWord(e))
+		return
 	end 'failed'
-	try giveTextUnlessFailed(vm, f: f, x: x, word: word, text: value)
+	try giveFoundText(vm, f: f, x: x, text: value)
 end 'entryOsPathFrom'
 
 function entryOsReadText(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -368,38 +335,19 @@ end 'entryOsReadBinary'
 // its bytes, which no read checks.
 function entryOsRead(mutates vm Vm, f ir.IrFunction, x ir.Instr, binary bool) throws Halt
 	let path = try textPath(vm, f: f, x: x, index: 0)
-	var word = 0 as ir.Word
-	var value = ""
-	try 'read'
-		value = File.readText(path)
-	end 'read' otherwise (e) 'failed'
-		match e 'kind'
-			notFound then word = caseWord(ast.errorReadNotFound)
-			accessDenied then word = caseWord(ast.errorReadAccessDenied)
-			busy then word = caseWord(ast.errorReadBusy)
-			failed then word = caseWord(ast.errorReadFailed)
-		end 'kind'
+	let value = try File.readText(path) otherwise (e) 'failed'
+		try errorWord(vm, f: f, x: x, word: fileReadErrorWord(e))
+		return
 	end 'failed'
-	try errorWord(vm, f: f, x: x, word: word)
-	if word == 0 'read'
-		let made = newBytes(vm, buf: value.toByteArray()) if binary else newString(vm, text: value)
-		giveRef(vm, x: x, o: made)
-	end 'read'
+	try errorWord(vm, f: f, x: x, word: 0)
+	let made = newBytes(vm, buf: value.toByteArray()) if binary else newString(vm, text: value)
+	giveRef(vm, x: x, o: made)
 end 'entryOsRead'
 
 // writeBytes writes a file with the mode and gives the error word of its failure, or 0.
 function writeBytes(path FilePath, content ByteArray, mode FilePermission) returns ir.Word
-	try 'write'
-		File.writeBinary(path, content: content, mode: mode)
-	end 'write' otherwise (e) 'failed'
-		match e 'kind'
-			failed then return caseWord(ast.errorWriteFailed)
-			notFound then return caseWord(ast.errorWriteNotFound)
-			accessDenied then return caseWord(ast.errorWriteAccessDenied)
-			alreadyExists then return caseWord(ast.errorWriteAlreadyExists)
-			busy then return caseWord(ast.errorWriteBusy)
-			partialFileLeft then return caseWord(ast.errorWritePartialFileLeft)
-		end 'kind'
+	try File.writeBinary(path, content: content, mode: mode) otherwise (e) 'failed'
+		return fileWriteErrorWord(e)
 	end 'failed'
 	return 0
 end 'writeBytes'
@@ -457,16 +405,8 @@ end 'entryOsRename'
 
 // renamed renames a file and gives the error word of its failure, or 0.
 function renamed(source FilePath, dest FilePath) returns ir.Word
-	try 'rename'
-		File.rename(source, to: dest)
-	end 'rename' otherwise (e) 'failed'
-		match e 'kind'
-			failed then return caseWord(ast.errorRenameFailed)
-			notFound then return caseWord(ast.errorRenameNotFound)
-			accessDenied then return caseWord(ast.errorRenameAccessDenied)
-			busy then return caseWord(ast.errorRenameBusy)
-			alreadyExists then return caseWord(ast.errorRenameAlreadyExists)
-		end 'kind'
+	try File.rename(source, to: dest) otherwise (e) 'failed'
+		return fileRenameErrorWord(e)
 	end 'failed'
 	return 0
 end 'renamed'
@@ -485,18 +425,11 @@ end 'entryOsRenameNew'
 
 function entryOsDelete(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let path = try textPath(vm, f: f, x: x, index: 0)
-	var word = 0 as ir.Word
-	try 'delete'
-		File.delete(path)
-	end 'delete' otherwise (e) 'failed'
-		match e 'kind'
-			notFound then word = caseWord(ast.errorDeleteNotFound)
-			accessDenied then word = caseWord(ast.errorDeleteAccessDenied)
-			busy then word = caseWord(ast.errorDeleteBusy)
-			failed then word = caseWord(ast.errorDeleteFailed)
-		end 'kind'
+	try File.delete(path) otherwise (e) 'failed'
+		try errorWord(vm, f: f, x: x, word: fileDeleteErrorWord(e))
+		return
 	end 'failed'
-	try errorWord(vm, f: f, x: x, word: word)
+	try errorWord(vm, f: f, x: x, word: 0)
 end 'entryOsDelete'
 
 // The places of rt.os.fileStat's arguments that it stores what it found at, and the bits of its attributes word.
@@ -540,7 +473,7 @@ end 'wordOf'
 function entryOsFileStat(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let path = try textPath(vm, f: f, x: x, index: 0)
 	let info = try File.info(path) otherwise (e) 'failed'
-		try errorWord(vm, f: f, x: x, word: infoFailure(e))
+		try errorWord(vm, f: f, x: x, word: fileInfoErrorWord(e))
 		return
 	end 'failed'
 	var flags = 0 as ir.Word
@@ -568,7 +501,7 @@ function entryOsFileMode(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let path = try textPath(vm, f: f, x: x, index: 0)
 	let follow = argNum(vm, f: f, x: x, i: 1) != 0
 	let mode = try File.modeWord(path, followLinks: follow) otherwise (e) 'failed'
-		try errorWord(vm, f: f, x: x, word: infoFailure(e))
+		try errorWord(vm, f: f, x: x, word: fileInfoErrorWord(e))
 		return
 	end 'failed'
 	try errorWord(vm, f: f, x: x, word: 0)
@@ -578,19 +511,11 @@ end 'entryOsFileMode'
 // entryOsReadLink is the text a symbolic link holds, which the host's File.readLink reads.
 function entryOsReadLink(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let path = try textPath(vm, f: f, x: x, index: 0)
-	var word = 0 as ir.Word
-	var text = ""
-	try 'link'
-		text = File.readLink(path)
-	end 'link' otherwise (e) 'failed'
-		match e 'kind'
-			notFound then word = caseWord(ast.errorLinkNotFound)
-			accessDenied then word = caseWord(ast.errorLinkAccessDenied)
-			notALink then word = caseWord(ast.errorLinkNotALink)
-			failed then word = caseWord(ast.errorLinkFailed)
-		end 'kind'
+	let text = try File.readLink(path) otherwise (e) 'failed'
+		try errorWord(vm, f: f, x: x, word: fileLinkErrorWord(e))
+		return
 	end 'failed'
-	try giveTextUnlessFailed(vm, f: f, x: x, word: word, text: text)
+	try giveFoundText(vm, f: f, x: x, text: text)
 end 'entryOsReadLink'
 
 // The places of rt.os.setTimes's arguments that hold the seconds of the time last read and of the time last written.
@@ -612,7 +537,7 @@ function entryOsSetTimes(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let accessed = timestampArg(vm, f: f, x: x, index: setTimesAccessedArg)
 	let modified = timestampArg(vm, f: f, x: x, index: setTimesModifiedArg)
 	try File.setTimes(path, accessedTime: accessed, modifiedTime: modified) otherwise (e) 'failed'
-		try errorWord(vm, f: f, x: x, word: infoFailure(e))
+		try errorWord(vm, f: f, x: x, word: fileInfoErrorWord(e))
 		return
 	end 'failed'
 	try errorWord(vm, f: f, x: x, word: 0)
@@ -647,25 +572,17 @@ end 'entryOsDeleteDirectory'
 
 function entryOsList(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let path = try textPath(vm, f: f, x: x, index: 0)
-	var word = 0 as ir.Word
-	var texts = ast.StringList.create(0)
-	try 'list'
-		let entries = Directory.list(path)
-		for entry in entries 'each'
-			texts.push(entry.toString())
-		end 'each'
-	end 'list' otherwise (e) 'failed'
-		match e 'kind'
-			notFound then word = caseWord(ast.errorListNotFound)
-			accessDenied then word = caseWord(ast.errorListAccessDenied)
-			listFailed then word = caseWord(ast.errorListFailed)
-		end 'kind'
+	let entries = try Directory.list(path) otherwise (e) 'failed'
+		try errorWord(vm, f: f, x: x, word: directoryListErrorWord(e))
+		return
 	end 'failed'
-	try errorWord(vm, f: f, x: x, word: word)
-	if word == 0 'listed'
-		let made = stringArray(vm, texts: texts)
-		giveRef(vm, x: x, o: made)
-	end 'listed'
+	var texts = ast.StringList.create(0)
+	for entry in entries 'each'
+		texts.push(entry.toString())
+	end 'each'
+	try errorWord(vm, f: f, x: x, word: 0)
+	let made = stringArray(vm, texts: texts)
+	giveRef(vm, x: x, o: made)
 end 'entryOsList'
 
 // The arguments of rt.os.run that are the child's deadline and the addresses its output is stored at; rt.os.runIn has the
@@ -741,34 +658,14 @@ function runChild(mutates vm Vm, f ir.IrFunction, x ir.Instr, directory String, 
 	var executable = Executable.name(exeText.clone())
 	if isPath(exeText) then executable = Executable.path(programPath(vm, text: exeText.clone()))
 	let deadline = deadlineOf(argNum(vm, f: f, x: x, i: runArg(runDeadlineArg, shift: shift)))
-	var word = 0 as ir.Word
-	var stdout = ""
-	var stderr = ""
-	var code = 0 as ir.Word
-	try 'run'
-		let out = try childOutput(executable, arguments: args, directory: childDirectory(vm, directory: directory), deadline: deadline)
-		stdout = out.stdout.clone()
-		stderr = out.stderr.clone()
-		code = out.exitCode() as ir.Word
-	end 'run' otherwise (e) 'failed'
-		match e 'kind'
-			executableNotFound then word = caseWord(ast.errorExecutableNotFound)
-			spawnFailed then word = caseWord(ast.errorSpawnFailed)
-			busy then word = caseWord(ast.errorSpawnBusy)
-			ioFailed then word = caseWord(ast.errorIoFailed)
-			timeout then word = caseWord(ast.errorTimeout)
-			treeNotEnded then word = caseWord(ast.errorTreeNotEnded)
-			detachRefused then word = caseWord(ast.errorDetachRefused)
-			inputTooLarge then word = caseWord(ast.errorInputTooLarge)
-			statusLost then word = caseWord(ast.errorStatusLost)
-		end 'kind'
+	let out = try childOutput(executable, arguments: args, directory: childDirectory(vm, directory: directory), deadline: deadline) otherwise (e) 'failed'
+		try errorWord(vm, f: f, x: x, word: subprocessErrorWord(e))
+		return
 	end 'failed'
-	try errorWord(vm, f: f, x: x, word: word)
-	if word == 0 'ran'
-		try output(vm, f: f, x: x, index: runArg(runStdoutArg, shift: shift), text: stdout)
-		try output(vm, f: f, x: x, index: runArg(runStderrArg, shift: shift), text: stderr)
-		giveNum(vm, x: x, n: code)
-	end 'ran'
+	try errorWord(vm, f: f, x: x, word: 0)
+	try output(vm, f: f, x: x, index: runArg(runStdoutArg, shift: shift), text: out.stdout.clone())
+	try output(vm, f: f, x: x, index: runArg(runStderrArg, shift: shift), text: out.stderr.clone())
+	giveNum(vm, x: x, n: out.exitCode() as ir.Word)
 end 'runChild'
 
 let quoteByte = 34 as Byte

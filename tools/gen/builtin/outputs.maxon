@@ -1,6 +1,7 @@
 // The outputs of the built-ins besides their declarations: self's Builtins record, the runtime's symbols in maxon-bin/ir, the
 // dispatch from an intrinsic to its lowering and to its check, the interpreter's dispatch from an entry to the function that
-// runs it, and the top-level names the converter leaves out of a library file.
+// runs it, the error word of each host failure the interpreter gives its program, and the top-level names the converter leaves
+// out of a library file.
 
 let recordOutput = "maxon-bin/ast/builtins_record_gen.maxon"
 
@@ -11,6 +12,8 @@ let intrinsicsOutput = "maxon-bin/ir/intrinsics_gen.maxon"
 let checkOutput = "maxon-bin/check/builtins_gen.maxon"
 
 let interpOutput = "maxon-bin/interp/builtins_gen.maxon"
+
+let failuresOutput = "maxon-bin/interp/failures_gen.maxon"
 
 let convertOutput = "tools/convert/builtins_gen.maxon"
 
@@ -42,6 +45,7 @@ function outputs(t Types, runtime RuntimeTable, built Built) returns output.Outp
 	outs.push(output.Output.make(intrinsicsOutput.clone(), code: intrinsicsText(built)))
 	outs.push(output.Output.make(checkOutput.clone(), code: checkText(built)))
 	outs.push(output.Output.make(interpOutput.clone(), code: try interpText(runtime)))
+	outs.push(output.Output.make(failuresOutput.clone(), code: failuresText(t)))
 	outs.push(output.Output.make(convertOutput.clone(), code: convertText(t, built: built)))
 	outs.push(output.Output.make(coroutinesOutput.clone(), code: coroutinesText(t, built: built)))
 	return outs
@@ -395,6 +399,25 @@ function interpText(runtime RuntimeTable) returns String throws EmitError
 	sb = "{sb}{joinedIfs(others, prefix: "internal", body: "\t\tpanic(\"interp: \{ir.rtText(symbol)\} is no entry the IR calls\")\n")}"
 	return "{sb}\tpanic(\"interp: a call of no runtime entry\")\nend 'runtimeEntry'\n"
 end 'interpText'
+
+// failuresText is maxon-bin/interp's error word of each host failure (the table's hostFailure rows): the case of the program's
+// enum of the same name as the host's case, whatever order the host's enum has its cases in.
+function failuresText(t Types) returns String
+	var sb = header(tablePath)
+	for (i, key) in t.hostFailures.enumerated() 'failures'
+		if i > 0 then sb = "{sb}\n"
+		for e in t.enums 'enums'
+			if e.key != key then continue 'enums'
+			let name = "{output.lowerFirst(key)}Word"
+			sb = "{sb}// {name} is the error word of the host's failure e: the program's case of the same name.\nfunction {name}(e {e.name}) returns ir.Word\n\treturn match e 'kind'\n"
+			for c in e.cases 'cases'
+				sb = "{sb}\t\t{c.name} gives caseWord(ast.{output.lowerFirst(c.constant)})\n"
+			end 'cases'
+			sb = "{sb}\tend 'kind'\nend '{name}'\n"
+		end 'enums'
+	end 'failures'
+	return sb
+end 'failuresText'
 
 // builtinNames are the names the table declares at the top level, in the table's order, each once.
 function builtinNames(t Types, built Built) returns StringArray

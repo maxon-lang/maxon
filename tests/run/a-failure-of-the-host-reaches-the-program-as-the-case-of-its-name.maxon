@@ -1,0 +1,122 @@
+// Every failure an OS function gives is the case of its enum that the system names, also under the interpreter, which gives each
+// program the word of the case of the same name as the host's failure: so each line below reaches a case past the first of its
+// enum, where a map that gave every failure the first case would be seen. A directory is read and deleted as a file is, which no
+// system allows, and every system names its failure as a case other than notFound; which of the others differs by system, so the
+// program says only that it is not notFound.
+//> an address that is no file: notFileURL
+//> an address with no scheme: malformedURL
+//> a variable that is not set: variableUnset
+//> a write into a directory that is not there: notFound
+//> a rename of a file that is not there: notFound
+//> a read of a directory is refused as notFound: false
+//> a delete of a directory is refused as notFound: false
+//> a link read of a file: notALink
+//> a link read of a file that is not there: notFound
+
+function pathFailure(text String) returns String
+	_ = try FilePath.from(text) otherwise (e) 'refused'
+		return match e 'why'
+			invalidCharacter gives "invalidCharacter"
+			notFileURL gives "notFileURL"
+			malformedURL gives "malformedURL"
+			noParent gives "noParent"
+		end 'why'
+	end 'refused'
+	return "a path"
+end 'pathFailure'
+
+function variableFailure(name String) returns String
+	_ = try Process.environmentVariable(name) otherwise (e) 'refused'
+		return match e 'why'
+			pathUnavailable gives "pathUnavailable"
+			variableUnset gives "variableUnset"
+			environmentUnreadable gives "environmentUnreadable"
+		end 'why'
+	end 'refused'
+	return "a value"
+end 'variableFailure'
+
+function writeFailure(path FilePath) returns String
+	try File.writeText(path, content: "x") otherwise (e) 'refused'
+		return match e 'why'
+			failed gives "failed"
+			notFound gives "notFound"
+			accessDenied gives "accessDenied"
+			alreadyExists gives "alreadyExists"
+			busy gives "busy"
+			partialFileLeft gives "partialFileLeft"
+		end 'why'
+	end 'refused'
+	return "written"
+end 'writeFailure'
+
+function renameFailure(from FilePath, to FilePath) returns String
+	try File.rename(from, to: to) otherwise (e) 'refused'
+		return match e 'why'
+			failed gives "failed"
+			notFound gives "notFound"
+			accessDenied gives "accessDenied"
+			busy gives "busy"
+			alreadyExists gives "alreadyExists"
+		end 'why'
+	end 'refused'
+	return "renamed"
+end 'renameFailure'
+
+function readIsNotFound(path FilePath) returns bool
+	_ = try File.readText(path) otherwise (e) 'refused'
+		return match e 'why'
+			notFound gives true
+			accessDenied gives false
+			busy gives false
+			failed gives false
+		end 'why'
+	end 'refused'
+	panic("a directory was read as a file")
+end 'readIsNotFound'
+
+function deleteIsNotFound(path FilePath) returns bool
+	try File.delete(path) otherwise (e) 'refused'
+		return match e 'why'
+			notFound gives true
+			accessDenied gives false
+			busy gives false
+			failed gives false
+		end 'why'
+	end 'refused'
+	panic("a directory was deleted as a file")
+end 'deleteIsNotFound'
+
+function linkFailure(path FilePath) returns String
+	_ = try File.readLink(path) otherwise (e) 'refused'
+		return match e 'why'
+			notFound gives "notFound"
+			accessDenied gives "accessDenied"
+			notALink gives "notALink"
+			failed gives "failed"
+		end 'why'
+	end 'refused'
+	return "a link"
+end 'linkFailure'
+
+function pathOf(text String) returns FilePath
+	return try FilePath.from(text) otherwise panic("not a path")
+end 'pathOf'
+
+function main() returns ExitCode
+	let root = "minimaxon_host_failure_{Process.id()}"
+	let file = pathOf("{root}.txt")
+	let missing = pathOf("{root}_missing")
+	print("an address that is no file: {pathFailure("http://example.com/a")}\n")
+	print("an address with no scheme: {pathFailure("://a")}\n")
+	print("a variable that is not set: {variableFailure("MINIMAXON_SURELY_NOT_SET")}\n")
+	print("a write into a directory that is not there: {writeFailure(pathOf("{root}_missing/a.txt"))}\n")
+	print("a rename of a file that is not there: {renameFailure(missing, to: pathOf("{root}_target"))}\n")
+	print("a read of a directory is refused as notFound: {readIsNotFound(pathOf("."))}\n")
+	print("a delete of a directory is refused as notFound: {deleteIsNotFound(pathOf("."))}\n")
+	try File.writeText(file, content: "x") otherwise panic("cannot write")
+	print("a link read of a file: {linkFailure(file)}\n")
+	try File.delete(file) otherwise panic("cannot delete")
+	print("a link read of a file that is not there: {linkFailure(missing)}\n")
+	return 0
+end 'main'
