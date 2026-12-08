@@ -1,10 +1,6 @@
 // A process's scratch directory is named by a prefix and the process's id, by which a later process knows one whose owner
 // has ended and removes it, maxon's TestProcessScratch.
 
-// busyWaitMs is how long removing a tree asks a file the system holds busy again, maxon's JustRunFileBusyWaitMs: a file an
-// executable that just ended still holds, on Windows.
-export let busyWaitMs = 2000 as Count
-
 let pathSeparator = ", "
 
 // ownName is the name of this process's scratch directory of prefix.
@@ -15,7 +11,7 @@ end 'ownName'
 // fresh makes the directory empty, sets made to its physical path and is none, or is the problem, maxon's.
 export function fresh(directory FilePath, sets made String) returns Option with String
 	made = ""
-	let stale = removeTree(directory)
+	let stale = project.removeAfterRun(directory)
 	if stale.count() > 0 then return Option.some("could not clear the scratch directory {directory.toString()} an earlier process left: {joined(stale)}")
 	if not Directory.create(directory) then return Option.some("could not create the scratch directory {directory.toString()}")
 	let resolved = try directory.resolvedPhysically() otherwise return Option.some(refusalAfterRemoving(directory, reason: "could not resolve the scratch directory {directory.toString()} to its physical path"))
@@ -23,13 +19,8 @@ export function fresh(directory FilePath, sets made String) returns Option with 
 	return Option.none
 end 'fresh'
 
-// removeTree removes the directory and everything in it, and is what it could not remove.
-export function removeTree(directory FilePath) returns FilePathArray
-	return Directory.removeTree(directory, waitForBusy: WaitDeadline.within(busyWaitMs))
-end 'removeTree'
-
 function refusalAfterRemoving(directory FilePath, reason String) returns String
-	let stuck = removeTree(directory)
+	let stuck = project.removeAfterRun(directory)
 	if stuck.count() == 0 then return reason.clone()
 	return "{reason}; {directory.toString()} could not be removed either: {joined(stuck)}"
 end 'refusalAfterRemoving'
@@ -61,7 +52,7 @@ export function removeEndedIn(parent FilePath, prefix String) returns StringArra
 		let owner = try int.fromString(name.sliceBytes(prefix.byteLength(), endPos: name.byteLength())) otherwise continue 'entries'
 		if owner < 1 or owner > i32.max then continue 'entries'
 		if Process.isAlive(owner as Pid) then continue 'entries'
-		for stuck in removeTree(entry) 'stuck'
+		for stuck in project.removeAfterRun(entry) 'stuck'
 			problems.push("could not remove {stuck.toString()}, which a process that has ended left in its scratch directory")
 		end 'stuck'
 	end 'entries'

@@ -20,6 +20,12 @@ release's version as its heading when the release is cut.
   and `File.writeText` or `File.delete` of one another handle is reading, appending to, locking or logging to, succeed where
   they threw `busy`.
   Fix: a program that kept other processes out of a file by holding it open takes a `FileLock.acquire` on it instead.
+- On Windows `File.delete` of a file that a process maps as its image, a program that runs or one that ended a moment ago,
+  throws `busy` where it threw `accessDenied`. Windows can keep an ended program's image mapped a moment after the wait for
+  its process has returned, so `Directory.removeTree(path, waitForBusy:)` now waits for an executable that has just run, as it
+  documents.
+  Fix: match `busy` where a program matched `accessDenied` for an executable it ran, or delete it with
+  `Directory.removeTree(path, waitForBusy: WaitDeadline.within(ms))`.
 - A directory given to `maxon test`, and a `.maxtest` file given to `test`, `check`, `fix`, `qualify` or `rename`, is compiled
   from the first source root that a target of the nearest `.maxproj` file above it describes and that holds it, so its tests
   name the project's modules as its build does. `test src/lib`, in a project whose `app.maxproj` builds `src` and whose

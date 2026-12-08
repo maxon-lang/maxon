@@ -25,6 +25,9 @@ let osBytesDataOffset = 16 as Count
 
 	let genericWrite = 0x40000000
 
+	// deleteAccess is DELETE, the right DeleteFileW opens a file with.
+	let deleteAccess = 0x10000
+
 	let noSharing = 0
 
 	let createNew = 1
@@ -1524,16 +1527,32 @@ end 'osReadBinary'
 		return bytes
 	end 'directoryResolve'
 
-	// osDelete deletes a file, which a directory is not: DeleteFileW refuses it.
+	// osDelete deletes a file, which a directory is not: DeleteFileW refuses it. A file that a process maps as its image is
+	// refused as busy (imageMapped).
 	function osDelete(path String, errorAddress Count)
 		let widePath = widePathOf(path)
 		var win32 = 0 as Count
 		enterBlocking()
 		if dword(__Raw.callImport1("DeleteFileW", arg1: widePath)) == 0 then win32 = win32Error()
+		if win32 == win32AccessDenied and imageMapped(widePath) then win32 = win32SharingViolation
 		exitBlocking()
 		free(widePath)
 		endWithError(errorAddress, osError: win32, table: deleteFailures())
 	end 'osDelete'
+
+	// imageMapped is whether the refusal of a delete of the file at a wide path as ERROR_ACCESS_DENIED was a process's mapping of
+	// it as its image, one that runs or one that has ended a moment ago: the refusal is the same for a read-only file, a directory
+	// and a file the process may not delete, and the file is none of them where its attributes say neither and it opens for
+	// deletion. Neither question asks whether the image is mapped still, which it may stop being at any moment, so the answer is
+	// the delete's own. The caller reads the delete's error before this, which replaces it.
+	function imageMapped(widePath Count) returns bool
+		let attributes = dword(__Raw.callImport1("GetFileAttributesW", arg1: widePath))
+		if attributes == invalidFileAttributes or (attributes and (fileAttributeReadOnly or fileAttributeDirectory)) != 0 then return false
+		let file = __Raw.callImport7("CreateFileW", arg1: widePath, arg2: deleteAccess, arg3: fileShareAll, arg4: noSecurity, arg5: openExisting, arg6: fileFlagOpenReparsePoint, arg7: noTemplate)
+		if file == invalidHandle then return false
+		closeHandle(file)
+		return true
+	end 'imageMapped'
 
 	// osDeleteDirectory removes an empty directory: RemoveDirectoryW refuses one that holds an entry, and a file or a link.
 	function osDeleteDirectory(path String, errorAddress Count)

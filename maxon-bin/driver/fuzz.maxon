@@ -343,19 +343,25 @@ function compareNative(shared SharedRuntime, source String, outcome GeneratedRun
 	diag.sortErrors(errs)
 	if errs.count() > 0 then return NativeCheck.differs("the program did not compile: {joinErrors(errs)}", ran: false)
 	let exePath = try FilePath.from(exe) otherwise return NativeCheck.differs("{exe} is not a path", ran: false)
+	let check = nativeRuns(exe, outcome: outcome)
+	if project.removeAfterRun(exePath).count() > 0 then panic("fuzz: cannot delete {exe}")
+	return check
+end 'compareNative'
+
+// nativeRuns runs the executable of a generated program as many times as its outcome asks, and is how the first run that
+// differs from the interpreter's outcome differs, or the agreement of them all.
+function nativeRuns(exe String, outcome GeneratedRun) returns NativeCheck
 	var runs = 1 as Count
 	if outcome.behaviours > 0 or outcome.everySchedule then runs = nativeBehaviourRuns
 	for run in 0 upto runs 'runs'
 		let check = compareExecutable(exe, outcome: outcome)
 		if check.mismatch != "" 'mismatch'
-			try File.delete(exePath) otherwise panic("fuzz: cannot delete {exe}")
 			if runs == 1 then return check
 			return NativeCheck.differs("run {run + 1} of {runs}, {workerCountText()}: {check.mismatch}", ran: check.ran)
 		end 'mismatch'
 	end 'runs'
-	try File.delete(exePath) otherwise panic("fuzz: cannot delete {exe}")
 	return NativeCheck.agreed(true)
-end 'compareNative'
+end 'nativeRuns'
 
 // compareExecutable runs the executable of a generated program under the deadline of every program the driver runs (runExecutable),
 // and compares it with the interpreter's outcome: a program that outlives it is a difference that says so.

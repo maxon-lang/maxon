@@ -1,0 +1,51 @@
+// A program's executable is busy to a delete while the program runs: Windows refuses to delete a file that a process maps as
+// its image, which it may keep doing a moment after the process has ended, while Linux and macOS delete it. A copy of this
+// program deletes its own executable; once it has ended, the removal that waits for busy files takes the copy away.
+// native-only
+//> own executable refused as busy where the host maps images: true
+//> gone once the copy ended: true
+
+#if os(Windows)
+	let runningImageDelete = "busy"
+
+	let executableSuffix = ".exe"
+#else
+	let runningImageDelete = "deleted"
+
+	let executableSuffix = ""
+#endif
+
+let copyWaitMs = 2000 as Count
+
+// deleteOutcome is what a delete of the file answers.
+function deleteOutcome(path FilePath) returns String
+	try File.delete(path) otherwise (e) 'refused'
+		match e 'why'
+			notFound then return "notFound"
+			accessDenied then return "accessDenied"
+			busy then return "busy"
+			failed then return "failed"
+		end 'why'
+	end 'refused'
+	return "deleted"
+end 'deleteOutcome'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 'copy'
+		let own = try Process.executablePath() otherwise return 1
+		print(deleteOutcome(own))
+		return 0
+	end 'copy'
+	let own = try Process.executablePath() otherwise return 2
+	let copy = (try Directory.temporary() otherwise return 3).join("minimaxon-own-image-{Process.id()}{executableSuffix}")
+	let bytes = try File.readBinary(own) otherwise return 4
+	try File.writeBinary(copy, content: bytes, mode: FilePermission.executable) otherwise return 5
+	var arguments = StringArray.create(0)
+	arguments.push("copy")
+	let out = try MxSubprocess.run(MxExecutable.path(copy.clone()), arguments: arguments) otherwise return 6
+	print("own executable refused as busy where the host maps images: {out.stdout == runningImageDelete}\n")
+	let stuck = Directory.removeTree(copy, waitForBusy: WaitDeadline.within(copyWaitMs))
+	print("gone once the copy ended: {stuck.count() == 0 and not File.exists(copy)}\n")
+	return 0
+end 'main'
