@@ -1234,9 +1234,9 @@ end 'userCall'
 // passArguments passes a call its receiver and arguments, each as its parameter takes it, and fails at site where fails
 // says the callee can fail there.
 function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, call ast.CallInfo, receiver ast.NodeID, fails bool, consumes s OwnState) returns OwnState
-	var exclusive = receiver != 0 and call.selfConv != ast.Convention.convLet
+	var exclusive = receiver != 0 and ast.excludesOtherAccess(call.selfConv)
 	for i in 0 upto call.paramSpecs.count() 'specs'
-		exclusive = exclusive or call.paramSpecs.get(i).conv != ast.Convention.convLet or ms.tree().kindOf(call.orderedAt(i)) == ast.NodeKind.closureExpr
+		exclusive = exclusive or ast.excludesOtherAccess(call.paramSpecs.get(i).conv) or ms.tree().kindOf(call.orderedAt(i)) == ast.NodeKind.closureExpr
 	end 'specs'
 	if exclusive and not ast.intrinsicMayOverlap(call.intrinsic) 'exclusive'
 		requireExclusive(o, p: p, ms: ms, call: call, receiver: receiver)
@@ -1592,14 +1592,14 @@ function requireExclusive(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		for i in 0 upto j 'earlier'
 			let a = o.accessAt(i).clone()
 			let b = o.accessAt(j).clone()
-			if (a.conv == ast.Convention.convLet and b.conv == ast.Convention.convLet) or not a.path.overlaps(b.path) or a.copiedOutOf(b) or b.copiedOutOf(a) 'apart'
+			if (not ast.excludesOtherAccess(a.conv) and not ast.excludesOtherAccess(b.conv)) or not a.path.overlaps(b.path) or a.copiedOutOf(b) or b.copiedOutOf(a) 'apart'
 				continue 'earlier'
 			end 'apart'
 			let msg = overlapMessage(o, p: p, ms: ms, a: a, b: b)
 			let site = offsetOfOwn(o, p: p, ms: ms, node: b.expr)
-			let borrowed = a.clone() if a.conv == ast.Convention.convLet else b.clone()
-			let changing = b.clone() if a.conv == ast.Convention.convLet else a.clone()
-			if changing.conv != ast.Convention.convLet and borrowed.conv == ast.Convention.convLet 'copyable'
+			let borrowed = a.clone() if not ast.excludesOtherAccess(a.conv) else b.clone()
+			let changing = b.clone() if not ast.excludesOtherAccess(a.conv) else a.clone()
+			if ast.excludesOtherAccess(changing.conv) and not ast.excludesOtherAccess(borrowed.conv) 'copyable'
 				let fix = cloneFixIf(o, p: p, ms: ms, e: borrowed.expr, t: ownType(o, node: borrowed.expr))
 				let shown = withCopyChoice(msg, fix: fix)
 				failFixed(o, p: p, site: site, code: diag.errExclusivity, msg: shown, fix: fix)
@@ -1628,7 +1628,7 @@ function requireApartFromClosure(mutates o Ownership, p ast.Project, ms ast.Modu
 		let path = AccessPath.at(b.roots.get(r))
 		for i in 0 upto o.accesses.count() 'earlier'
 			let a = o.accessAt(i).clone()
-			if (a.conv == ast.Convention.convLet and not b.mutableAt(r)) or not a.path.overlaps(path) 'apart'
+			if (not ast.excludesOtherAccess(a.conv) and not b.mutableAt(r)) or not a.path.overlaps(path) 'apart'
 				continue 'earlier'
 			end 'apart'
 			let text = pathText(o, p: p, ms: ms, path: a.path)
@@ -1676,7 +1676,7 @@ end 'addAccess'
 function overlapMessage(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, a CallAccess, b CallAccess) returns String
 	var changing = a.clone()
 	var other = b.clone()
-	if a.conv == ast.Convention.convLet 'swap'
+	if not ast.excludesOtherAccess(a.conv) 'swap'
 		changing = b.clone()
 		other = a.clone()
 	end 'swap'
@@ -1684,7 +1684,7 @@ function overlapMessage(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	let bText = pathText(o, p: p, ms: ms, path: b.path)
 	let changingText = pathText(o, p: p, ms: ms, path: changing.path)
 	let message = "'{aText}' and '{bText}' overlap, and '{changingText}' is passed {changing.conv.keyword()}, so the callee would reach one place through two names"
-	if other.conv == ast.Convention.convLet 'borrowed'
+	if not ast.excludesOtherAccess(other.conv) 'borrowed'
 		let otherText = pathText(o, p: p, ms: ms, path: other.path)
 		let advice = copyAdvice(o, p: p, ms: ms, t: ownType(o, node: other.expr), ifCopyable: "pass a copy of the borrowed one: '{otherText}.clone()'", fallback: "pass separate values")
 		return "{message}; {advice}"

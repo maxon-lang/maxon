@@ -13,11 +13,16 @@ type Fn
 
 	static function new(mutates p ast.Project, name String, convs ir.ConvList) returns Fn
 		let decl = ir.interpFunction(p, name: name, convs: convs)
+		return Fn.of(p, decl: decl)
+	end 'new'
+
+	// of builds the IR of the function decl, which takes the words its declaration gives it (ir.paramWords).
+	static function of(p ast.Project, decl ast.FuncID) returns Fn
 		var b = ir.Builder.new()
-		b.start(decl, name: "", paramCount: convs.count())
+		b.start(decl, name: "", paramCount: ir.paramWords(ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: decl))
 		let cur = b.newBlock()
 		return Fn{b: b, cur: cur, decl: decl, stringTy: p.builtins.stringTy}
-	end 'new'
+	end 'of'
 
 	function reg(mutates self, kind ir.IrKind) returns ir.Reg
 		return b.f.newReg(kind)
@@ -128,6 +133,26 @@ type Fn
 		b.terminate(cur, t: ir.newRet(v))
 		return b.finish()
 	end 'ret'
+
+	// idle ends the function with a return of 0.
+	function idle(mutates self) returns ir.IrFunction
+		let zero = self.konst(0)
+		return self.ret(zero)
+	end 'idle'
+
+	// boxedSlot is a new slot that owns a new box of one word.
+	function boxedSlot(mutates self) returns Count
+		let s = self.slot(ir.IrKind.kindManaged)
+		let box = self.alloc(1)
+		self.store(s, v: box)
+		return s
+	end 'boxedSlot'
+
+	// endWith drops what the slot s owns and ends the function with a return of 0.
+	function endWith(mutates self, s Count) returns ir.IrFunction
+		self.dropSlot(s)
+		return self.idle()
+	end 'endWith'
 end 'Fn'
 
 function regs3(a ir.Reg, b ir.Reg, c ir.Reg) returns ir.RegList
@@ -345,6 +370,70 @@ test 'disjoint arguments at a call are fine'
 	let zero = b.konst(0)
 	expectClean("disjoint", out: runAlone(p, main: b.ret(zero), other: calleeFn), exit: 0)
 end 'disjoint arguments at a call are fine'
+
+// oneLetFunction declares a function of one let Count whose result is of the type result, the body of a closure that
+// mutates its captures where mutatingClosure says so.
+function oneLetFunction(mutates p ast.Project, name String, result ast.TypeID, mutatingClosure bool) returns ast.FuncID
+	var entry = ir.interpEntry(p, name: name, convs: convs1(ast.Convention.convLet))
+	entry.retTy = result
+	entry.isClosure = mutatingClosure
+	entry.facts.mutatesCaptures = mutatingClosure
+	return ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
+end 'oneLetFunction'
+
+// mainPassingOneBox is main, which calls callee with two words of one slot that owns a box: the slot's address where
+// byAddress says so, and the box otherwise.
+function mainPassingOneBox(mutates p ast.Project, callee ast.FuncID, firstByAddress bool, secondByAddress bool) returns ir.IrFunction
+	var b = Fn.new(p, name: "main", convs: ir.convs0())
+	let s = b.boxedSlot()
+	let first = b.addr(s) if firstByAddress else b.load(s)
+	let second = b.addr(s) if secondByAddress else b.load(s)
+	b.call(callee, args: ir.regs2(first, b: second))
+	return b.endWith(s)
+end 'mainPassingOneBox'
+
+// Two let parameters may be given one place, each as its address: an address read is a read.
+test 'one place passed by address to two let parameters is fine'
+	var p = ir.irProject()
+	var callee = Fn.new(p, name: "look", convs: convs2(ast.Convention.convLet, b: ast.Convention.convLet))
+	let calleeFn = callee.idle()
+	let main = mainPassingOneBox(p, callee: calleeFn.decl, firstByAddress: true, secondByAddress: true)
+	expectClean("shared place", out: runAlone(p, main: main, other: calleeFn), exit: 0)
+end 'one place passed by address to two let parameters is fine'
+
+// The area a function writes its result to is changed by it: an argument that reaches the area reaches what the callee changes.
+test 'a result area that overlaps an argument'
+	var p = ir.irProject()
+	let pair = ir.pairOfCounts(p)
+	let writer = oneLetFunction(p, name: "write", result: pair, mutatingClosure: false)
+	var callee = Fn.of(p, decl: writer)
+	let calleeFn = callee.idle()
+	let main = mainPassingOneBox(p, callee: writer, firstByAddress: false, secondByAddress: true)
+	expectViolation("result area", out: runAlone(p, main: main, other: calleeFn), kind: "exclusivity", fragments: says("arguments 0 and 1 of the call to write", b: "", c: "", d: ""))
+end 'a result area that overlaps an argument'
+
+// A closure that mutates its captures changes the variables it holds the addresses of: an argument that reaches one of them,
+// passed to a call of the closure, reaches what the callee changes.
+test 'an argument that overlaps what a mutating closure captured'
+	var p = ir.irProject()
+	let decl = oneLetFunction(p, name: "main.closure", result: ast.noType, mutatingClosure: true)
+	var body = Fn.of(p, decl: decl)
+	var bodyFn = body.idle()
+	bodyFn.captureTypes.push(p.builtins.countTy)
+	bodyFn.captureOwned.push(false)
+	var b = Fn.new(p, name: "main", convs: ir.convs0())
+	let s = b.boxedSlot()
+	let captured = b.addr(s)
+	let at = b.b.body(bodyFn)
+	let closure = b.reg(ir.IrKind.kindManaged)
+	let making = b.b.closureInstr(closure, body: at, captures: ir.regs1(captured))
+	b.emit(making)
+	let value = b.load(s)
+	let calling = b.b.callValueInstr(ir.noReg, target: closure, args: ir.regs1(value), sig: ir.FloatSignature.words())
+	b.emit(calling)
+	b.drop(closure)
+	expectViolation("closure", out: runMain(p, main: b.endWith(s)), kind: "exclusivity", fragments: says("arguments 0 and 1 of the call to", b: "", c: "", d: ""))
+end 'an argument that overlaps what a mutating closure captured'
 
 // A borrow is taken when its argument is evaluated and used when the call runs. Changing what it borrows in between leaves it
 // pointing at what moved.

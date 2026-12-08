@@ -3397,10 +3397,19 @@ output and exit code are its own, a violation exits with 4 and a program that ou
 - **Violations**, each reported with the function, the block, the instruction and what happened: a use after free, a double free,
   a leak (a value still live when the program ends, or a slot that owns a value when its function returns), use of a moved value
   (a slot that was moved out of or never assigned, read again), a value with two owners or one that is freed or returned while
-  another owner holds it, a stale borrow (an element's address used after its structure changed), exclusivity (two arguments
-  that reach one place where one of them can be changed, or a change to a place that a borrow a call is still waiting to use
-  reaches), a proven access out of range, a read of an empty slot, and three that only threads can break (below). A violation in a program the checker
+  another owner holds it, a stale borrow (an element's address used after its structure changed), exclusivity (two argument
+  words that reach one place where the callee changes or owns what one of them reaches, or a change to a place that a borrow a
+  call is still waiting to use reaches), a proven access out of range, a read of an empty slot, and three that only threads can break (below). A violation in a program the checker
   accepted is a hole in the checker or in lowering. It stops the run; a leak is found at the end.
+- **Exclusivity** at a call is decided by each word's access, from the one description of a function's parameter words
+  (`maxon-bin/ir/access.maxon`): the lowering takes as many words as `ir.paramWords` counts, and `ir.paramWordAccess` gives the
+  access of word i of a function (and `ir.paramWordParam` which declared parameter it is) from its declaration alone, so a pass can ask it at a call of a function of any module,
+  lowered or not, by the callee a `Call` or an `Async` names (a `CallValue`'s and a `CallWitness`'s callee is found only when
+  it runs); the interpreter keeps each function's list of them (`ir.paramAccesses`). A `let` parameter reads, even one passed by address; `mutates` and `sets` change,
+  as do the area of a result and the reply cell of a message that defers; `consumes` and `destructs` own; and the box of a
+  closure changes when its function type mutates its captures. Two words that only read may reach one place. Whether a word
+  is an address, an object or a scalar decides only what it reaches, and a closure reaches the variables whose addresses it
+  captured.
 - **Proven accesses.** The expanded IR (`maxon-bin/opt/expand.maxon`) reads an element or a byte with no `bounds` before it where the
   checker proved the index in range; the interpreter keeps the length test on that read (`ElemAddr`, `ElemLoad`, `LoadByte`),
   and an index that fails it is the violation `proven access out of range`, which names the access, the index and the count

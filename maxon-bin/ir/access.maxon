@@ -1,0 +1,90 @@
+// paramWords, paramWordAccess and paramWordParam are the one description of a function's IR parameter words: begin takes
+// that many, the interpreter's law of exclusivity reads their accesses (paramAccesses), and a pass asks the access of an
+// argument of a call, or which declared parameter a word is,
+// so the words a call passes and the words the function takes are the same words in the same order. They read only the
+// declaration, and so answer for a function of any module whose declarations are made, lowered or not.
+
+// ParamAccess is what a function does with what one of its parameter words reaches. A word that changes or owns what it
+// reaches is the one way the call reaches it; words that read may reach one place together. Whether the word is an address,
+// a box or a scalar decides only what it reaches, never which of these it is.
+export enum ParamAccess
+	reads
+	changes
+	owns
+end 'ParamAccess'
+
+export typealias ParamAccessList = Array with ParamAccess
+
+// paramWords is how many parameter words the function f takes, in this order: the leading word (ast.leadingParams), each
+// declared parameter, the area of the result its caller passes (resultAreas), and the cell of the reply of a message that
+// defers it, which `reply.later()` takes (lowerReplyLater).
+export function paramWords(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f ast.FuncID) returns Count
+	let entry = ast.funcEntry(ft, funcReads: funcReads, f: f)
+	var words = try (ast.leadingParams(entry) + entry.params.count() + resultAreas(tt, reads: reads, b: b, f: entry)) as Count otherwise panic("ir: too many parameters")
+	if ast.defers(entry) then words = table.successor(words)
+	return words
+end 'paramWords'
+
+// paramWordAccess is the access of the parameter word `word` of the function f, among the words paramWords counts. A call
+// names f where its instruction does: a Call's callee, whose word i is the call's argument i, and an Async's.
+export function paramWordAccess(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f ast.FuncID, word Count) returns ParamAccess
+	let entry = ast.funcEntry(ft, funcReads: funcReads, f: f)
+	let leading = ast.leadingParams(entry)
+	if word < leading then return leadingAccess(entry)
+	let declared = word - leading
+	if declared < entry.params.count() then return conventionAccess(entry.paramAt(declared).conv)
+	// The words after the declared parameters are the result's area and the reply cell, which the function writes.
+	requireParamWord(tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f, word: word)
+	return ParamAccess.changes
+end 'paramWordAccess'
+
+// paramWordParam is the declared parameter whose word `word` of the function f is, or none for the leading word, the
+// result's area and the reply cell.
+export function paramWordParam(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f ast.FuncID, word Count) returns Option with Count
+	requireParamWord(tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f, word: word)
+	let entry = ast.funcEntry(ft, funcReads: funcReads, f: f)
+	let leading = ast.leadingParams(entry)
+	if word < leading then return Option.none
+	let declared = word - leading
+	if declared < entry.params.count() then return Option.some(declared)
+	return Option.none
+end 'paramWordParam'
+
+function requireParamWord(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f ast.FuncID, word Count)
+	if word < paramWords(tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f) then return
+	panic("ir: word {word} past the parameters of {ast.funcEntry(ft, funcReads: funcReads, f: f).name}")
+end 'requireParamWord'
+
+// paramAccesses are the accesses of every parameter word of the function f, in order.
+export function paramAccesses(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f ast.FuncID) returns ParamAccessList
+	let words = paramWords(tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f)
+	var accesses = ParamAccessList.create(0)
+	for word in 0 upto words 'words'
+		accesses.push(paramWordAccess(tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f, word: word))
+	end 'words'
+	return accesses
+end 'paramAccesses'
+
+function conventionAccess(conv ast.Convention) returns ParamAccess
+	if not ast.excludesOtherAccess(conv) then return ParamAccess.reads
+	return match conv 'conv'
+		convMutates or
+		convSets gives ParamAccess.changes
+		convConsumes or
+		convDestructs gives ParamAccess.owns
+		convLet gives panic("ir: a let parameter excludes other access")
+	end 'conv'
+end 'conventionAccess'
+
+// leadingAccess is the access of the word a function takes before its parameters: a method's receiver by its convention; the
+// box of a closure, which changes the variables whose addresses it holds when its function type mutates its captures; and
+// the count of a static that takes one, which it reads.
+function leadingAccess(entry ast.FuncEntry) returns ParamAccess
+	if entry.hasReceiver then return conventionAccess(entry.selfConv)
+	if entry.isClosure 'closure'
+		if entry.facts.mutatesCaptures then return ParamAccess.changes
+		return ParamAccess.reads
+	end 'closure'
+	if entry.facts.takesCount then return ParamAccess.reads
+	panic("ir: a leading parameter of a function that is no method, closure or static that takes a count")
+end 'leadingAccess'

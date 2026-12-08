@@ -1,33 +1,10 @@
 // A Program is the lowered IR of a whole program, as the modules' lists of functions; the interpreter indexes every function in
 // it, a behaviour's body included, by a number from 1, in the order it finds them.
 
-// convsOf are the conventions of the parameters of a declared function, its leading parameter (ast.leadingParams) counting
-// as the first: a method's receiver, a closure's own box or a static's count.
-function convsOf(p ast.Project, decl ast.FuncID) returns project.CountList
-	var convs = project.CountList.create(0)
-	if ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: decl).hasReceiver 'receiver'
-		convs.push(ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: decl).selfConv.ordinal)
-	end 'receiver' else if ast.leadingParams(ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: decl)) > 0 'leading'
-		convs.push(ast.Convention.convLet.ordinal)
-	end 'leading'
-	for param in ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: decl).params 'params'
-		convs.push(param.conv.ordinal)
-	end 'params'
-	// The area of the result, which the caller lends to be written.
-	for _ in 0 upto ir.resultAreas(ast.TypeSlot.none(), reads: p.types, b: p.builtins, f: ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: decl)) 'area'
-		convs.push(ast.Convention.convLet.ordinal)
-	end 'area'
-	if ast.defers(ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: decl)) 'deferring'
-		// The cell of the message's reply, which `reply.later()` takes.
-		convs.push(ast.Convention.convLet.ordinal)
-	end 'deferring'
-	return convs
-end 'convsOf'
-
 // addFunction indexes a function and the bodies of the behaviours and closures it holds.
-function addFunction(mutates prog Program, mutates paths CountLists, p ast.Project, f ir.IrFunction, path project.CountList, consumes convs project.CountList)
+function addFunction(mutates prog Program, mutates paths CountLists, p ast.Project, f ir.IrFunction, path project.CountList, consumes accesses ir.ParamAccessList)
 	let fi = prog.symbols.count()
-	prog.add(ir.irSymbol(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f), slots: f.slots.count(), regs: f.regs.count(), frameBoxes: f.frameBoxes, convs: convs)
+	prog.add(ir.irSymbol(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f), slots: f.slots.count(), regs: f.regs.count(), frameBoxes: f.frameBoxes, accesses: accesses)
 	try prog.fnTakesClosure.set(fi, value: ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: f.decl).isClosure) otherwise panic("Program.fnTakesClosure: an index past the end")
 	try prog.fnHasReceiver.set(fi, value: ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: f.decl).hasReceiver) otherwise panic("Program.fnHasReceiver: an index past the end")
 	try prog.fnCaptureOwned.set(fi, value: f.captureOwned.clone()) otherwise panic("Program.fnCaptureOwned: an index past the end")
@@ -36,11 +13,11 @@ function addFunction(mutates prog Program, mutates paths CountLists, p ast.Proje
 		var child = path.clone()
 		child.push(b)
 		prog.fnChildrenAt(fi).push(prog.symbols.count())
-		var bodyConvs = project.CountList.create(0)
+		var bodyAccesses = ir.ParamAccessList.create(0)
 		if ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: f.bodies.get(b).decl).isClosure 'closure'
-			bodyConvs = convsOf(p, decl: f.bodies.get(b).decl)
+			bodyAccesses = ir.paramAccesses(ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f.bodies.get(b).decl)
 		end 'closure'
-		addFunction(prog, paths: paths, p: p, f: f.bodies.get(b), path: child, convs: bodyConvs)
+		addFunction(prog, paths: paths, p: p, f: f.bodies.get(b), path: child, accesses: bodyAccesses)
 	end 'bodies'
 end 'addFunction'
 
@@ -77,7 +54,7 @@ function prepareProgram(mutates prog Program, mutates paths CountLists, p ast.Pr
 			path.push(m)
 			path.push(k)
 			prog.fnByFunc.insert(decl as Count, value: fi)
-			addFunction(prog, paths: paths, p: p, f: modules.get(m).get(k), path: path, convs: convsOf(p, decl: decl))
+			addFunction(prog, paths: paths, p: p, f: modules.get(m).get(k), path: path, accesses: ir.paramAccesses(ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: decl))
 		end 'functions'
 	end 'modules'
 	for m in 0 upto modules.count() 'tableModules'

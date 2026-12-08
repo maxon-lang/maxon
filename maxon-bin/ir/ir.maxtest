@@ -1,16 +1,11 @@
 // irFunction declares a function of the project's module, which the lowering reads its parameters from, and gives the
 // node it is declared at.
 function irFunction(mutates p ast.Project, name String, params Count) returns ast.FuncID
-	var tree = thaw(p.moduleAt(0).tree)
-	let node = tree.alloc(ast.NodeKind.funcDecl, start: 0 as diag.U32)
-	p.moduleAt(0).tree = freeze(tree)
-	var entry = ast.FuncEntry.make(name.clone(), visibility: "export", module: 0 as diag.ModuleID, nodeID: node)
-	for i in 0 upto params 'params'
-		entry.params.push(ast.ParamSpec.make("p{i}", ty: p.builtins.countTy, conv: ast.Convention.convLet))
-		entry.paramTypes.push(p.builtins.countTy)
+	var convs = convs0()
+	for _ in 0 upto params 'params'
+		convs.push(ast.Convention.convLet)
 	end 'params'
-	let module = p.rootModule
-	return ast.makeFunc(p, module: module, f: entry)
+	return interpFunction(p, name: name, convs: convs)
 end 'irFunction'
 
 // irLocal declares a local of a function that is not a parameter, in the slot it is given.
@@ -369,3 +364,40 @@ test 'an operation with no result defines no register'
 		panic("a store names register {newVecStore(0 as Reg, src: 1 as Reg).dst} as the one it defines")
 	end 'defines'
 end 'an operation with no result defines no register'
+
+// expectAccesses declares the function entry and holds each of its parameter words to the access want gives it and to the
+// declared parameter wantParams names ("-" for none), asked one word at a time as a pass asks at a call.
+function expectAccesses(mutates p ast.Project, consumes entry ast.FuncEntry, want ParamAccessList, wantParams ast.StringList)
+	let f = ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
+	let words = paramWords(ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f)
+	if words != want.count() or words != wantParams.count() then panic("the function takes {words} parameter words, and should take {want.count()}")
+	for word in 0 upto words 'words'
+		let got = paramWordAccess(ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f, word: word)
+		if got != want.get(word) then panic("word {word} has the access {got.ordinal}, and should have {want.get(word).ordinal}")
+		let param = match paramWordParam(ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f, word: word) 'param'
+			some(n) gives "{n}"
+			none gives "-"
+		end 'param'
+		if param != wantParams.get(word) then panic("word {word} is of the parameter {param}, and should be of {wantParams.get(word)}")
+	end 'words'
+end 'expectAccesses'
+
+// A method's words are its receiver, by its convention, each parameter, by its own, and the area of its result held in place,
+// which it writes.
+test 'the access of each parameter word of a method'
+	var p = irProject()
+	let pair = pairOfCounts(p)
+	var entry = interpEntry(p, name: "method", convs: ConvList from [ast.Convention.convMutates, ast.Convention.convLet, ast.Convention.convConsumes])
+	entry.hasReceiver = true
+	entry.retTy = pair
+	expectAccesses(p, entry: entry, want: ParamAccessList from [ParamAccess.reads, ParamAccess.changes, ParamAccess.reads, ParamAccess.owns, ParamAccess.changes], wantParams: ast.StringList from ["-", "0", "1", "2", "-"])
+end 'the access of each parameter word of a method'
+
+// The body of a closure takes the closure first, which changes the variables it captured when its type mutates its captures.
+test 'the access of the closure a mutating closure takes'
+	var p = irProject()
+	var entry = interpEntry(p, name: "main.closure", convs: ConvList from [ast.Convention.convLet])
+	entry.isClosure = true
+	entry.facts.mutatesCaptures = true
+	expectAccesses(p, entry: entry, want: ParamAccessList from [ParamAccess.changes, ParamAccess.reads], wantParams: ast.StringList from ["-", "0"])
+end 'the access of the closure a mutating closure takes'

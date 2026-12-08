@@ -362,11 +362,6 @@ function execMoveAt(mutates vm Vm, x ir.Instr) throws Halt
 	try moveOut(vm, c: c, dst: x.dst, what: "a move out of the place")
 end 'execMoveAt'
 
-// argumentConv is how a callee takes its i-th argument, the receiver of a method counting as the first.
-function argumentConv(vm Vm, callee Count, i Count) returns Count
-	return try vm.prog.fnConvAt(callee).get(i) otherwise panic("fnConvAt: index out of range")
-end 'argumentConv'
-
 // checkArgument refuses an argument that cannot be used: a value that is gone, or a borrow that is stale.
 function checkArgument(mutates vm Vm, f ir.IrFunction, callee Count, i Count, r ir.Reg) throws Halt
 	let at = vm.regAt(r)
@@ -389,9 +384,11 @@ function checkArgument(mutates vm Vm, f ir.IrFunction, callee Count, i Count, r 
 	end 'managed'
 end 'checkArgument'
 
-// requireDisjoint is the law of exclusivity at one call: an argument that the callee may change, by address or by owning it,
-// must not reach any place that another argument reaches. The arguments are the ones in argN and argR. An argument that is a
-// value of no tracked storage, a scalar or a string in the executable or a shared value, reaches nothing.
+// requireDisjoint is the law of exclusivity at one call: an argument word whose access (ir.ParamAccess) changes or owns what
+// it reaches must reach no place that another word reaches. The words are the ones in argN and argR, in the order of the
+// callee's accesses. Permission comes from the access alone: whether a word is an address, an object or a scalar decides
+// only what it reaches. A word of no tracked storage, a scalar or a string in the executable or a shared value, reaches
+// nothing; a closure reaches the variables it holds the addresses of.
 function requireDisjoint(mutates vm Vm, callee Count, count Count) throws Halt
 	if count < 2 then return
 	var reaches = 0 as Count
@@ -401,25 +398,55 @@ function requireDisjoint(mutates vm Vm, callee Count, count Count) throws Halt
 	if reaches < 2 then return
 	for j in 1 upto count 'second'
 		for i in 0 upto j 'first'
-			let ai = argumentCell(vm, i: i)
-			let ao = argumentObject(vm, i: i)
-			let aj = argumentCell(vm, i: j)
-			let bo = argumentObject(vm, i: j)
-			let valid = (ai != 0 or ao != 0) and (aj != 0 or bo != 0)
-			if valid and (ai != 0 or aj != 0 or argumentConv(vm, callee: callee, i: i) != convLet or argumentConv(vm, callee: callee, i: j) != convLet) and vm.h.overlaps(ai, ao: ao, bc: aj, bo: bo) 'overlap'
-				let message = "arguments {i} and {j} of the call to {vm.prog.symbolAt(callee)} reach one place, {regionText(vm, c: ai, o: ao)} and {regionText(vm, c: aj, o: bo)}, and one of them is passed so that the callee may change it"
-				throw violation(vm, kind: exclusivity, message: message)
-			end 'overlap'
+			if vm.prog.accessAt(callee, word: i) == ir.ParamAccess.reads and vm.prog.accessAt(callee, word: j) == ir.ParamAccess.reads then continue 'first'
+			for x in 0 upto argumentRegions(vm, i: i) 'regionsOfFirst'
+				for y in 0 upto argumentRegions(vm, i: j) 'regionsOfSecond'
+					let ac = regionCell(vm, i: i, region: x)
+					let ao = regionObject(vm, i: i, region: x)
+					let bc = regionCell(vm, i: j, region: y)
+					let bo = regionObject(vm, i: j, region: y)
+					if (ac != 0 or ao != 0) and (bc != 0 or bo != 0) and vm.h.overlaps(ac, ao: ao, bc: bc, bo: bo) 'overlap'
+						let message = "arguments {i} and {j} of the call to {vm.prog.symbolAt(callee)} reach one place, {regionText(vm, c: ac, o: ao)} and {regionText(vm, c: bc, o: bo)}, and one of them is passed so that the callee may change it"
+						throw violation(vm, kind: exclusivity, message: message)
+					end 'overlap'
+				end 'regionsOfSecond'
+			end 'regionsOfFirst'
 		end 'first'
 	end 'second'
 end 'requireDisjoint'
 
-// argumentCell is the cell that an argument has the address of, or 0: a cell is always reached by the callee as one it may change.
-function argumentCell(vm Vm, i Count) returns Count
-	let word = vm.argRAt(i)
-	if word < 0 then return try (0 - word) as Count otherwise panic("interp: an address past a word")
+// argumentRegions is how many regions an argument word reaches: the first is the cell it is the address of or the object it
+// holds, and each after it a variable whose address a closure it holds captured (regionCell, regionObject).
+function argumentRegions(vm Vm, i Count) returns Count
+	let o = argumentClosure(vm, i: i)
+	if o == 0 then return 1
+	return try 1 + (vm.h.oSizeAt(o) - closureHeaderWords) / captureWords otherwise panic("interp: a closure smaller than its header")
+end 'argumentRegions'
+
+// regionCell is the cell of the region at an index that argument word i reaches, the cell of an address, or 0. The cell
+// decides only what the word reaches; whether the callee may change it is the word's access.
+function regionCell(vm Vm, i Count, region Count) returns Count
+	if region == 0 then return addressedCell(vm.argRAt(i))
+	let capture = vm.h.field(argumentClosure(vm, i: i), i: captureWord(region - 1))
+	return addressedCell(vm.h.cellRAt(capture))
+end 'regionCell'
+
+// regionObject is the object of the region at an index that argument word i reaches, or 0: a closure's captures are reached
+// as the cells of the variables, never as objects.
+function regionObject(vm Vm, i Count, region Count) returns Count
+	if region == 0 then return argumentObject(vm, i: i)
 	return 0
-end 'argumentCell'
+end 'regionObject'
+
+// argumentClosure is the closure that an argument word holds, or 0.
+function argumentClosure(vm Vm, i Count) returns Count
+	let word = vm.argRAt(i)
+	if word > 0 'object'
+		let o = word as Count
+		if vm.h.oKindAt(o) == kindClosure then return o
+	end 'object'
+	return 0
+end 'argumentClosure'
 
 // argumentObject is the object that an argument holds when it is storage of the program's: not a string in the executable and
 // not a frozen value or a service, which every thread reaches the same way.

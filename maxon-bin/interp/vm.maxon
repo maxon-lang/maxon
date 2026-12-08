@@ -64,16 +64,15 @@ let fatalDeadlock = 5 as Count
 // noFailure is what failTo holds when the last instruction did not fail.
 let noFailure = -1 as ir.Word
 
-// Convention codes of a parameter, as the callee takes its argument.
-let convLet = 0 as Count
+// addressedCell is the cell that a reference word is the address of, or 0 for a word that is no address.
+function addressedCell(word ir.Word) returns Count
+	if word < 0 then return try (0 - word) as Count otherwise panic("interp: an address past a word")
+	return 0
+end 'addressedCell'
 
-let convConsumes = 3 as Count
-
-let convDestructs = 4 as Count
-
-// ownsArgument is whether the callee owns what it is given: the caller's value moves in.
-function ownsArgument(conv Count) returns bool
-	return conv == convConsumes or conv == convDestructs
+// ownsArgument is whether the callee owns what its argument word i is given: the caller's value moves in.
+function ownsArgument(prog Program, callee Count, i Count) returns bool
+	return prog.accessAt(callee, word: i) == ir.ParamAccess.owns
 end 'ownsArgument'
 
 // window is a borrow that a call holds while the arguments after it are evaluated: the address or pointer is taken when its
@@ -141,8 +140,8 @@ type Program
 	var fnSlots as project.CountList
 	var fnRegs as project.CountList
 	var fnFrameBoxes as project.CountList
-	// fnConvs are the conventions of a function's parameters, the receiver of a method counting as the first.
-	var fnConvs as CountLists
+	// fnAccesses are the accesses of a function's parameter words (ir.paramAccesses).
+	var fnAccesses as Array with ir.ParamAccessList
 	// fnChildren are the behaviour bodies of a function, in the order the function names them.
 	var fnChildren as CountLists
 	// fnTakesClosure is whether a function is the body of a closure, which a call through a function value gives the closure
@@ -162,18 +161,18 @@ type Program
 	var mainFn as Count
 
 	static function new() returns Program
-		var p = Program{symbols: ast.StringList.create(0), fnSlots: project.CountList.create(0), fnRegs: project.CountList.create(0), fnFrameBoxes: project.CountList.create(0), fnConvs: CountLists.create(0), fnChildren: CountLists.create(0), fnTakesClosure: BoolList.create(0), fnCaptureOwned: Array.create(0), fnHasReceiver: BoolList.create(0), fnByFunc: table.IntMap.new(), tables: table.StringMap.new(), tableMethods: CountLists.create(0), tableTypes: ast.TypeIDList.create(0), infos: Infos.create(0), infoBuilt: BoolList.create(0), mainFn: 0}
-		p.add("", slots: 0, regs: 0, frameBoxes: 0, convs: project.CountList.create(0))
+		var p = Program{symbols: ast.StringList.create(0), fnSlots: project.CountList.create(0), fnRegs: project.CountList.create(0), fnFrameBoxes: project.CountList.create(0), fnAccesses: Array.create(0), fnChildren: CountLists.create(0), fnTakesClosure: BoolList.create(0), fnCaptureOwned: Array.create(0), fnHasReceiver: BoolList.create(0), fnByFunc: table.IntMap.new(), tables: table.StringMap.new(), tableMethods: CountLists.create(0), tableTypes: ast.TypeIDList.create(0), infos: Infos.create(0), infoBuilt: BoolList.create(0), mainFn: 0}
+		p.add("", slots: 0, regs: 0, frameBoxes: 0, accesses: ir.ParamAccessList.create(0))
 		return p
 	end 'new'
 
 	// add makes the next function, which has the index that the count of the ones before it, and 1, names.
-	function add(mutates self, consumes symbol String, slots Count, regs Count, frameBoxes Count, consumes convs project.CountList)
+	function add(mutates self, consumes symbol String, slots Count, regs Count, frameBoxes Count, consumes accesses ir.ParamAccessList)
 		symbols.push(symbol)
 		fnSlots.push(slots)
 		fnRegs.push(regs)
 		fnFrameBoxes.push(frameBoxes)
-		fnConvs.push(convs)
+		fnAccesses.push(accesses)
 		fnChildren.push(project.CountList.create(0))
 		fnTakesClosure.push(false)
 		fnCaptureOwned.push(BoolList.create(0))
@@ -190,9 +189,10 @@ type Program
 		return try fnChildren.get(at) otherwise panic("Program.fnChildren: an index past the end")
 	end 'fnChildrenAt'
 
-	function fnConvAt(at Count) returns borrowed project.CountList
-		return try fnConvs.get(at) otherwise panic("Program.fnConvs: an index past the end")
-	end 'fnConvAt'
+	// accessAt is what the function at does with what its parameter word word reaches.
+	function accessAt(at Count, word Count) returns ir.ParamAccess
+		return try (try fnAccesses.get(at) otherwise panic("Program.fnAccesses: an index past the end")).get(word) otherwise panic("Program.fnAccesses: a word past the parameters of {symbolAt(at)}")
+	end 'accessAt'
 
 	function fnFrameBoxAt(at Count) returns borrowed Count
 		return try fnFrameBoxes.get(at) otherwise panic("Program.fnFrameBoxes: an index past the end")
@@ -779,9 +779,7 @@ type Vm
 
 	// address is the cell a register has the address of, or 0 for a register that is not an address.
 	function address(r ir.Reg) returns Count
-		let word = try regR.get(self.regAt(r)) otherwise panic("regR: index out of range")
-		if word < 0 then return try (0 - word) as Count otherwise panic("interp: an address past a word")
-		return 0
+		return addressedCell(try regR.get(self.regAt(r)) otherwise panic("regR: index out of range"))
 	end 'address'
 
 	function setNum(mutates self, r ir.Reg, n ir.Word)
