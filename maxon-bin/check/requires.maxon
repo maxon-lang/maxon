@@ -19,6 +19,58 @@ function refusesPreconditionValue(mutates c Checker, p ast.Project, ms ast.Modul
 	return true
 end 'refusesPreconditionValue'
 
+// suppliedTerm is the first comparison of the precondition of the call info that names its receiver, for a call whose site
+// supplies the receiver itself, which no source names and so no guard can prove. It reads the lowered precondition alone,
+// before any range analysis.
+function suppliedTerm(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns Option with ast.RequireTerm
+	let owner = preconditionsOf(p, ms: ms, info: info)
+	if owner == ast.noFunc then return Option.none
+	for term in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).preconditions 'terms'
+		if term.x.root == ast.RequireRoot.requireReceiver or term.y.root == ast.RequireRoot.requireReceiver then return Option.some(term.clone())
+	end 'terms'
+	return Option.none
+end 'suppliedTerm'
+
+// CallSite is the code that makes a call, which the error of a precondition the call does not prove names, with the place to
+// prove it. siteBuilt is a call the library makes to build a value written with no call syntax: a range, a map literal, a
+// constant's map literal used again.
+enum CallSite
+	siteWritten
+	siteOperator
+	siteInterpolation
+	siteFrom
+	siteBuilt
+	siteForBefore
+	siteForEach
+end 'CallSite'
+
+// SiteWords are how the error of an unproven precondition names the call of name that a site makes, and where it is proven.
+type SiteWords
+	var subject as String
+	var fix as String
+
+	static function of(site CallSite, name String) returns Self
+		let guard = "with an 'if' that tests it or a 'requires' of the calling function"
+		return match site 'site'
+			siteWritten gives Self{subject: "this call of '{name}'", fix: "establish it before the call, {guard}"}
+			siteOperator gives Self{subject: "the call of '{name}' this operator makes", fix: "establish it before the operator, {guard}"}
+			siteInterpolation gives Self{subject: "the call of '{name}' this interpolation makes", fix: "establish it before the string, {guard}"}
+			siteFrom gives Self{subject: "the call of '{name}' this 'from' makes", fix: "establish it before the 'from', {guard}"}
+			siteBuilt gives Self{subject: "the call of '{name}' that builds this value", fix: "establish it before the value, {guard}"}
+			siteForBefore gives Self{subject: "the call of '{name}' this for makes before the loop", fix: "establish it before the loop, {guard}"}
+			siteForEach gives Self{subject: "the call of '{name}' this for makes at every pass", fix: "establish it before the loop, with an 'if' that tests it, or test it in the method itself"}
+		end 'site'
+	end 'of'
+end 'SiteWords'
+
+// recordedSite is the site of a call recorded at the node e that has no call syntax of its own.
+function recordedSite(t ast.Tree, e ast.NodeID) returns CallSite
+	let k = t.kindOf(e)
+	if k == ast.NodeKind.binaryExpr then return CallSite.siteOperator
+	if k == ast.NodeKind.fromExpr then return CallSite.siteFrom
+	return CallSite.siteBuilt
+end 'recordedSite'
+
 // rangeAssumeRequires makes the precondition of the function being walked known where its body starts.
 function rangeAssumeRequires(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid ast.FuncID)
 	let n = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).preconditions.count()
@@ -137,19 +189,23 @@ function rangeAssume(mutates r Ranges, x CompareSide, op String, y CompareSide)
 end 'rangeAssume'
 
 // rangeProvePreconditions proves at the call e each comparison of the precondition of the function it calls, from what the
-// state knows of the arguments: those of info, and the receiver, which are the places and values written since since.
-function rangeProvePreconditions(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, receiver ast.NodeID, since Count)
+// state knows of the arguments: those of info, and the receiver, which are the places and values written since since. A
+// receiver of 0 is the caller's own self, where site is a call written with no receiver, a method called by its name alone in
+// a method of its type; a line on the receiver of an implicit call that has none, the cursor createIterator makes, is refused
+// before the analysis runs (suppliedTerm).
+function rangeProvePreconditions(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, site CallSite, info ast.CallInfo, receiver ast.NodeID, since Count)
 	let owner = preconditionsOf(p, ms: ms, info: info)
 	if owner == ast.noFunc then return
 	let n = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).preconditions.count()
 	if n == 0 or r.probing or r.failed or isDead(r, s: r.st) then return
+	let callerSelf = receiver == 0 and site == CallSite.siteWritten
 	let terms = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).preconditions.clone()
 	for i in 0 upto n 'terms'
-		let x = callSide(r, p: p, ms: ms, side: (try terms.get(i) otherwise panic("terms: index out of range")).x, info: info, receiver: receiver, since: since)
-		let y = callSide(r, p: p, ms: ms, side: (try terms.get(i) otherwise panic("terms: index out of range")).y, info: info, receiver: receiver, since: since)
+		let x = callSide(r, p: p, ms: ms, side: (try terms.get(i) otherwise panic("terms: index out of range")).x, info: info, receiver: receiver, callerSelf: callerSelf, since: since)
+		let y = callSide(r, p: p, ms: ms, side: (try terms.get(i) otherwise panic("terms: index out of range")).y, info: info, receiver: receiver, callerSelf: callerSelf, since: since)
 		let compared = x.isSome() and y.isSome() and r.states.listAt(r.st).provesCompared(x.unwrap(), op: (try terms.get(i) otherwise panic("terms: index out of range")).op, y: y.clone().unwrap())
 		if not compared and not provesStoredTie(r, p: p, ms: ms, term: try terms.get(i) otherwise panic("terms: index out of range"), info: info, y: y) 'unproven'
-			rangeRaise(r, p: p, ms: ms, node: e, code: diag.errRequiresUnproven, msg: unprovenText(p, ms: ms, owner: owner, term: try terms.get(i) otherwise panic("terms: index out of range"), info: info, receiver: receiver))
+			rangeRaise(r, p: p, ms: ms, node: e, code: diag.errRequiresUnproven, msg: unprovenText(p, ms: ms, owner: owner, site: site, term: try terms.get(i) otherwise panic("terms: index out of range"), info: info, receiver: receiver))
 			return
 		end 'unproven'
 	end 'terms'
@@ -171,7 +227,7 @@ end 'provesStoredTie'
 
 // callSide is a side of the precondition of a call's function as the caller knows it: a constant's, or the place its argument
 // names, extended by the side's path and count, if the analysis follows it and nothing wrote it since the arguments began.
-function callSide(r Ranges, p ast.Project, ms ast.ModuleState, side ast.RequireSide, info ast.CallInfo, receiver ast.NodeID, since Count) returns Option with CompareSide
+function callSide(r Ranges, p ast.Project, ms ast.ModuleState, side ast.RequireSide, info ast.CallInfo, receiver ast.NodeID, callerSelf bool, since Count) returns Option with CompareSide
 	if not side.isPlace() then return constantCompareSide(p, ms: ms, side: side)
 	var arg = receiver
 	if side.root == ast.RequireRoot.requireParam 'param'
@@ -180,8 +236,9 @@ function callSide(r Ranges, p ast.Project, ms ast.ModuleState, side ast.RequireS
 	end 'param'
 	var at as Place
 	if arg == 0 'implicit'
-		// A method called by its name alone in a method of the same type is called on the caller's receiver.
-		if side.root != ast.RequireRoot.requireReceiver or r.fn == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).hasReceiver then return Option.none
+		if side.root == ast.RequireRoot.requireParam then return Option.none
+		if not callerSelf then panic("ranges: a precondition names the receiver of a call made on a value no code names, which suppliedTerm refuses")
+		if r.fn == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).hasReceiver then return Option.none
 		at = selfPlace(r, p: p, ms: ms)
 	end 'implicit' else if side.depth == 0 and not side.counted 'value'
 		let value = rangeSideOf(r, p: p, ms: ms, e: arg, s: r.st)
@@ -215,15 +272,32 @@ function runEndSide(r Ranges, p ast.Project, ms ast.ModuleState, side ast.Requir
 	return Option.some(CompareSide.placed(o.at.clone(), span: span, by: o.by.add(by.unwrap())))
 end 'runEndSide'
 
-// unprovenText is the error of a call that does not prove the comparison term of the precondition of owner: it names the
-// comparison, its line, the function and what each place it compares is at the call.
-function unprovenText(p ast.Project, ms ast.ModuleState, owner ast.FuncID, term ast.RequireTerm, info ast.CallInfo, receiver ast.NodeID) returns String
+// unprovenText is the error of a call that site makes that does not prove the comparison term of the precondition of owner: it
+// names the call, the comparison, its line and what each place it compares is at the call, and where to prove it, or, where
+// a side is a parameter the call leaves to its default, which the analysis does not follow into the declaration, that the
+// argument be written.
+function unprovenText(p ast.Project, ms ast.ModuleState, owner ast.FuncID, site CallSite, term ast.RequireTerm, info ast.CallInfo, receiver ast.NodeID) returns String
 	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).name.clone()
 	let first = argumentText(p, ms: ms, owner: owner, side: term.x, info: info, receiver: receiver, given: "")
 	let second = argumentText(p, ms: ms, owner: owner, side: term.y, info: info, receiver: receiver, given: first)
 	let given = "{first}{second}"
-	return "this call of '{name}' does not prove '{term.text}' of its precondition 'requires {term.lineText}'{given}: the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function"
+	let words = SiteWords.of(site, name: name)
+	var fix = words.fix.clone()
+	let defaulted = defaultedParam(term, info: info)
+	if defaulted.isSome() then fix = "write the argument '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).paramAt(defaulted.unwrap()).name}', since a call proves nothing of a default it leaves out"
+	return "{words.subject} does not prove '{term.text}' of its precondition 'requires {term.lineText}'{given}: the range analysis does not know it here; {fix}"
 end 'unprovenText'
+
+// defaultedParam is the index of a parameter that a side of the comparison term names and the call leaves to its default.
+function defaultedParam(term ast.RequireTerm, info ast.CallInfo) returns Option with Count
+	if leftToDefault(term.x, info: info) then return Option.some(term.x.param)
+	if leftToDefault(term.y, info: info) then return Option.some(term.y.param)
+	return Option.none
+end 'defaultedParam'
+
+function leftToDefault(side ast.RequireSide, info ast.CallInfo) returns bool
+	return side.isPlace() and side.root == ast.RequireRoot.requireParam and (side.param >= info.ordered.count() or info.ordered.get(side.param) == 0)
+end 'leftToDefault'
 
 function argumentText(p ast.Project, ms ast.ModuleState, owner ast.FuncID, side ast.RequireSide, info ast.CallInfo, receiver ast.NodeID, given String) returns String
 	if not side.isPlace() then return ""
@@ -235,7 +309,12 @@ function argumentText(p ast.Project, ms ast.ModuleState, owner ast.FuncID, side 
 		if side.param < info.ordered.count() then arg = info.ordered.get(side.param)
 	end 'param'
 	if arg != 0 and argumentWords(ms.tree(), e: arg) == param then return ""
-	let text = "the caller's 'self'" if arg == 0 else "'{argumentWords(ms.tree(), e: arg)}'"
+	var text = "the caller's 'self'"
+	if arg != 0 'written'
+		text = "'{argumentWords(ms.tree(), e: arg)}'"
+	end 'written' else if side.root == ast.RequireRoot.requireParam 'defaulted'
+		text = "left to its default"
+	end 'defaulted'
 	let part = "'{param}' is {text}"
 	if given.contains(part) then return ""
 	let lead = ", where " if given == "" else " and "

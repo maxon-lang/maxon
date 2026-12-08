@@ -538,7 +538,8 @@ lives), so no loop is walked twice (but see accumulators, below); a condition sa
 itself, as in `if a > 5 and reset(a)`. Before a loop is walked, a scan of its body (and a `while` loop's condition) notes
 every way the walk would see a place change, by the same classifier (`maxon-bin/check/loops.maxon`): an assignment, a
 `mutates` or `sets` argument, a receiver a call takes to change (by its row's `Count` effect, or a change of everything
-in it), a closure made that captures a local to change it, a walk of a drain, in the loops nested in the body too; a
+in it), of a written call or of one the code makes with no call syntax (an interpolation's `toString`, and the `current` and
+`advance` that each pass of a `for` makes on the cursor it walks), a closure made that captures a local to change it, a walk of a drain, in the loops nested in the body too; a
 call of a function value and an `await` are opaque and forget whatever may be assigned. At the top, a local the
 body writes has its type's span again; a count the body only grows keeps its lowest and the relations it lies above, one
 it only shrinks its highest and the relations it lies below; anything else the body touches, or that holds or lies inside
@@ -593,7 +594,20 @@ comparison from what the analysis knows of its arguments where it is made, the r
 replaced by the arguments: a guard, a loop's invariant, the caller's own `requires`, a constant or an argument's span; one it
 cannot prove is `E3976`, which names the comparison, its line, the function and what each parameter is at the call. A line is
 never evaluated: there is no check and no trap, and a function that states none costs a call nothing. A recursive call proves
-the lines its body knows. An `async` call proves them where it is made, as its arguments are taken there. A requirement of an
+the lines its body knows. An `async` call proves them where it is made, as its arguments are taken there. A call the code
+makes with no call syntax proves them as a written one does: the `equals` or `compare` of a comparison on its left operand,
+the `toString` of an interpolated value on the value, the `init` of `Type from` a literal, and a `for`'s calls of the
+iteration protocol, `createIterator` on the collection before the loop and `current` and `advance` on the cursor at its top.
+The cursor a `for` walks itself is moved on by every pass, so nothing a test before the loop learned of it proves a line on it
+(`tests/errors/a-for-that-does-not-prove-the-requires-lines-of-its-iteration-calls-is-refused.maxon`); the error names the
+site, as "the call of 'current' this for makes at every pass". A line that names a value the site supplies and no code names
+is refused at the site (`E3978`), whatever the range analysis knows: a line of `current` or `advance` on the cursor that
+`createIterator` made for the `for`
+(`tests/errors/a-for-whose-cursor-createIterator-makes-refuses-a-requires-line-of-current-or-advance-on-that-cursor.maxon`).
+A line of the same method called by name
+names its receiver and is proven as any other. A call that leaves out an argument that a line names does not prove the line,
+since the analysis does not follow the default into the declaration: `E3976` says to write the argument
+(`tests/errors/a-call-that-leaves-out-an-argument-a-requires-line-names-does-not-prove-the-line.maxon`). A requirement of an
 interface states its lines indented under its signature; a method that meets it inherits them, its body knowing them and its
 callers, direct or through the interface, proving them, and may state none of its own (`E3977`), whether its type or an
 extension of its module says it implements the interface. An extension that makes a method of another module meet a

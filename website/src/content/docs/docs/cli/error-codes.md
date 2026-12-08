@@ -1473,7 +1473,7 @@ A method that meets an interface's requirement states 'requires' lines of its ow
 
 ### E3978 — `requiresUse`
 
-A function that states a precondition with 'requires' is used where no call of it proves the precondition: as a function value, or as a message of a service.
+A function that states a precondition with 'requires' is used where no call of it proves the precondition: as a function value, as a message of a service, or called with no call syntax where a line names a value the call's site supplies and no code names, the cursor that 'createIterator' makes for a for. Walk the cursor with a while that calls 'createIterator', 'current' and 'advance' by name, or drop the line and test the condition in the method.
 
 ### E3979 — `levelMarkerMisplaced`
 

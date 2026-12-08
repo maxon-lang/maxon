@@ -283,10 +283,7 @@ function calledEntryFact(c Checker, p ast.Project, ms ast.ModuleState, call ast.
 	if ms.tree().kindOf(call) != ast.NodeKind.callExpr then return false
 	var slot as Count
 	if not c.typing.calls.find(call as Count, slot: slot) then return false
-	let kind = c.typing.calls.valueAt(slot).kind
-	if kind != ast.CallKind.callFunction and kind != ast.CallKind.callMethod and kind != ast.CallKind.callStatic 'notFunction'
-		return false
-	end 'notFunction'
+	if not c.typing.calls.valueAt(slot).kind.runsItsFunction() then return false
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.typing.calls.valueAt(slot).fn)
 	return entry.facts.alwaysThrows if throws else entry.facts.diverges
 end 'calledEntryFact'
@@ -842,6 +839,9 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	var info = ast.IterationInfo.make(cursor, current: current.info.clone(), advance: advance.info.clone())
 	var generic = current.generic or advance.generic
 	if factory.found 'withFactory'
+		if refusesSuppliedCursor(c, p: p, ms: ms, s: s, call: current.info, name: currentMethod, errs: errs) or refusesSuppliedCursor(c, p: p, ms: ms, s: s, call: advance.info, name: advanceMethod, errs: errs) 'supplied'
+			return ast.noType
+		end 'supplied'
 		info.hasFactory = true
 		info.factory = factory.info.clone()
 		generic = generic or factory.generic
@@ -858,6 +858,15 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if generic then recordUse(c, call: s)
 	return current.result
 end 'checkIteration'
+
+// refusesSuppliedCursor refuses the for s whose cursor createIterator makes where call, the cursor's method name, states a
+// 'requires' line on the cursor: no code names that value, so no guard can prove the line (suppliedTerm).
+function refusesSuppliedCursor(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, call ast.CallInfo, name String, mutates errs diag.ErrorList) returns bool
+	let term = suppliedTerm(p, ms: ms, info: call)
+	if not term.isSome() then return false
+	failAt(c, p: p, ms: ms, node: s, code: diag.errRequiresUse, msg: "the call of '{name}' this for makes at every pass states 'requires {term.unwrap().lineText}' of the cursor that '{createIteratorMethod}' makes, which no code names, so no guard can prove it: walk with a while that calls '{createIteratorMethod}', '{currentMethod}' and '{advanceMethod}' by name, so that the line can be proved, or drop the line and test the condition in '{advanceMethod}', which throws 'IterationError.exhausted' where it fails", errs: errs)
+	return true
+end 'refusesSuppliedCursor'
 
 // iterationOf is how the for s walks the iteration protocol, which checkIteration recorded.
 function iterationOf(c Checker, s ast.NodeID) returns ast.IterationInfo

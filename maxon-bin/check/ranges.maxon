@@ -878,10 +878,7 @@ function rangeForStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast
 	let top = rangeKeep(r)
 	r.frames.push(RangeFrame.make(s))
 	let body = rangeLoopBody(r, p: p, ms: ms, s: s, top: top, from: from, upper: upper)
-	r.st = body
-	rangeBlock(r, p: p, ms: ms, body: ast.forStmtBodyRef(ms.tree(), id: s))
-	let breaks = rangePopFrame(r)
-	r.st = r.states.joined(top, b: breaks)
+	rangeForBody(r, p: p, ms: ms, s: s, top: top, body: body)
 	while r.bounds.count() > bounded 'unbind'
 		_ = r.bounds.pop()
 	end 'unbind'
@@ -891,22 +888,72 @@ end 'rangeForStmt'
 // rangeForEach walks a for over a collection as a while whose condition says nothing: it runs any number of times, and
 // its variable is any value of its type.
 function rangeForEach(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)
-	_ = rangeEval(r, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: s))
+	let since = r.written.count()
+	let from = ast.forStmtFrom(ms.tree(), id: s)
+	_ = rangeEval(r, p: p, ms: ms, e: from)
+	let calls = forCalls(r, t: ms.tree(), s: s)
+	rangeForCalls(r, p: p, ms: ms, s: s, site: CallSite.siteForBefore, calls: calls.before, receiver: from, since: since)
 	// A walk of a drain leaves the array at count 0 however it ends, a failure out of the body included, and the body cannot
 	// name the array, so it shrinks from the start.
 	if walksDrain(r, s: s) 'drained'
-		rangeReceiverChanged(r, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: s), effect: ast.CountEffect.countShrink, keepsTables: false)
+		rangeReceiverChanged(r, p: p, ms: ms, e: from, effect: ast.CountEffect.countShrink, keepsTables: false)
 	end 'drained'
 	rangeLoopTop(r, p: p, ms: ms, s: s)
 	let top = rangeKeep(r)
 	r.frames.push(RangeFrame.make(s))
 	let times = rangeScaleTimes(r, trips: pastEveryWord())
 	r.st = top
-	rangeBlock(r, p: p, ms: ms, body: ast.forStmtBodyRef(ms.tree(), id: s))
+	rangeForCalls(r, p: p, ms: ms, s: s, site: CallSite.siteForEach, calls: calls.each, receiver: calls.cursor, since: r.written.count())
+	rangeForBody(r, p: p, ms: ms, s: s, top: top, body: r.st)
 	rangeRestoreTimes(r, outer: times)
+end 'rangeForEach'
+
+// ForCalls are the calls of maxon's iteration protocol that a for makes, where it walks it: before the loop the factory's,
+// on the collection, and at each pass current's and advance's, on the cursor, which is the collection where there is no factory
+// and otherwise the value the factory made, which the code does not name (0).
+type ForCalls
+	export var before as ast.CallInfoList
+	export var each as ast.CallInfoList
+	export var cursor as ast.NodeID
+
+	static function none() returns Self
+		return Self{before: ast.CallInfoList.create(0), each: ast.CallInfoList.create(0), cursor: 0 as ast.NodeID}
+	end 'none'
+end 'ForCalls'
+
+// forCalls are the calls of the iteration protocol that the for s makes, none where it walks no protocol.
+function forCalls(r Ranges, t ast.Tree, s ast.NodeID) returns ForCalls
+	var out = ForCalls.none()
+	var slot as Count
+	if not r.typing.iterations.find(s as Count, slot: slot) then return out
+	let iteration = r.typing.iterations.valueAt(slot).clone()
+	if iteration.hasFactory 'factory'
+		out.before.push(iteration.factory.clone())
+	end 'factory' else 'cursor'
+		out.cursor = ast.forStmtFrom(t, id: s)
+	end 'cursor'
+	out.each.push(iteration.current.clone())
+	out.each.push(iteration.advance.clone())
+	return out
+end 'forCalls'
+
+// rangeForCalls walks the calls of the iteration protocol that the for s makes at the node s, either those before the loop,
+// on the collection, or those of each pass, at the top of the loop: they run at every pass, so the loop's scan forgets what
+// they change from the top on, where they are proven. since is where the places written since the calls' receiver began are.
+function rangeForCalls(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, site CallSite, calls ast.CallInfoList, receiver ast.NodeID, since Count)
+	for info in calls 'calls'
+		rangeImplicitCall(r, p: p, ms: ms, e: s, site: site, info: info, receiver: receiver, since: since)
+	end 'calls'
+end 'rangeForCalls'
+
+// rangeForBody walks the body of the for s from the state body, its frame pushed, and leaves the state that its top, top, and
+// its breaks join to, which is where the loop ends.
+function rangeForBody(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, top Count, body Count)
+	r.st = body
+	rangeBlock(r, p: p, ms: ms, body: ast.forStmtBodyRef(ms.tree(), id: s))
 	let breaks = rangePopFrame(r)
 	r.st = r.states.joined(top, b: breaks)
-end 'rangeForEach'
+end 'rangeForBody'
 
 // walksDrain is whether the for loop s walks a drain, which leaves the array it drains at count 0.
 function walksDrain(r Ranges, s ast.NodeID) returns bool

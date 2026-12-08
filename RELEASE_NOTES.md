@@ -72,6 +72,20 @@ release's version as its heading when the release is cut.
   `sealInPlace(buffer, from:, until:, ...)` on a range nothing tested, compiled; it is `E3976`, which names the line.
   Fix: establish each line before the call, with an `if` that tests it (`if from > until or until > buffer.count() or
   buffer.count() - until < 16 then ...` for a seal) or a `requires` line of the calling function.
+- A call the code makes with no call syntax proves the `requires` lines of the method it calls, as a written call does: a
+  comparison's `equals` or `compare`, an interpolation's `toString`, the `init` of `Type from` a literal, and a `for`'s
+  `createIterator`, `current` and `advance`. Such a call proved nothing, so `a == b` compiled where `a.equals(b)` was `E3976`;
+  it is `E3976` too, at the operator, the interpolated value, the literal or the `for`. A line of `current` or `advance` on the
+  cursor that `createIterator` makes for a `for`, which no code names, is `E3978` at the `for`.
+  Fix: establish each line before the comparison, the interpolation, the literal or the loop, with an `if` that tests it or a
+  `requires` line of the calling function. For a line on a cursor that `createIterator` makes, walk it with a `while` that
+  calls `createIterator`, `current` and `advance` by name, so that the line can be proved, or drop the line and test the
+  condition in `advance`, which throws `IterationError.exhausted` where it fails.
+- What a call made with no call syntax changes is forgotten, as for a written call: a `for` over a cursor moves the cursor on
+  at every pass, and an interpolation of a value whose `toString` takes `mutates self` changes the value. What a test learned of
+  such a place before the loop or the interpolation proved a `requires` line, an access or arithmetic after it, which it may
+  no longer hold; each is now refused as it would be with no test (`E3976`, `E3057`).
+  Fix: test the place again after the loop or the interpolation.
 
 ## 0.6.0 — 2026-12-05
 

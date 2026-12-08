@@ -360,6 +360,14 @@ end 'noSpan'
 // rangeEval walks an expression and gives its span, which means nothing for a value that is not an integer.
 function rangeEval(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
 	if r.failed then return noSpan()
+	let since = r.written.count()
+	let span = rangeExprSpan(r, p: p, ms: ms, e: e)
+	rangeNodeCalls(r, p: p, ms: ms, e: e, since: since)
+	return span
+end 'rangeEval'
+
+// rangeExprSpan walks the expression e, but for the calls it makes with no call syntax (rangeNodeCalls).
+function rangeExprSpan(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
 	let t = typeOf(r, e: e)
 	if isConstInt(p, ms: ms, t: t) then return typeSpan(ms.types, reads: p.types, t: t)
 	let k = ms.tree().kindOf(e)
@@ -423,7 +431,7 @@ function rangeEval(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.No
 	end 'ownCount'
 	if k == ast.NodeKind.typeQueryExpr then return rangeTyped(r, p: p, ms: ms, e: e)
 	panic("ranges: the node {e} of kind {k.name} is no expression")
-end 'rangeEval'
+end 'rangeExprSpan'
 
 // rangeClosure analyses the body of a closure as a function of its own: it runs when it is called, so nothing known where
 // it is made reaches into it. A closure the bodies check gave no function has nothing to follow.
@@ -462,9 +470,7 @@ function rangeStructLit(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 	let info = try r.typing.structLits.get(e as Count) otherwise panic("ranges: the record literal at node {e} was typed without a record of its fields")
 	let ordered = info.ordered.clone()
 	let since = r.written.count()
-	for i in 0 upto ordered.count() 'fields'
-		if ordered.get(i) != 0 then _ = rangeEval(r, p: p, ms: ms, e: ordered.get(i))
-	end 'fields'
+	rangeEvalEach(r, p: p, ms: ms, values: ordered)
 	if r.typing.castLiterals.has(e as Count) then rangeLiteralConversions(r, p: p, ms: ms, e: e, elements: ordered)
 	rangeCheckLiteral(r, p: p, ms: ms, e: e, since: since)
 	return noSpan()
@@ -550,30 +556,71 @@ function rangeCallExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 			end 'second'
 		end 'given'
 	end 'args'
-	rangeProvePreconditions(r, p: p, ms: ms, e: e, info: call, receiver: receiver, since: sinceArgs)
-	rangeCheckCallStores(r, p: p, ms: ms, e: e, info: call, receiver: receiver, since: sinceArgs)
+	rangeCallChecks(r, p: p, ms: ms, e: e, site: CallSite.siteWritten, info: call, receiver: receiver, since: sinceArgs)
 	var chosen = ast.Intrinsic.intrNone
 	if receiver != 0 'receiver'
 		let args = AccessArguments.make(first, sinceFirst: afterFirst, second: second, sinceSecond: afterSecond)
 		chosen = rangeAccess(r, p: p, ms: ms, e: e, info: call, receiver: receiver, args: args)
 	end 'receiver'
-	let access = chosen != ast.Intrinsic.intrNone
-	for i in 0 upto call.ordered.count() 'changes'
-		if argumentChanges(call, i: i) then rangeChangedAt(r, p: p, ms: ms, e: call.ordered.get(i), keepsTables: argumentKeepsTables(call, i: i))
-	end 'changes'
-	if receiverChanges(call, receiver: receiver) 'receiverChanges'
-		var effect = ast.intrinsicCountEffect(chosen)
-		if not access then effect = receiverEffect(p, ms: ms, info: call, receiverType: typeOf(r, e: receiver))
-		rangeReceiverChanged(r, p: p, ms: ms, e: receiver, effect: effect, keepsTables: receiverKeepsTables(p, ms: ms, info: call))
-		if call.intrinsic == ast.Intrinsic.intrSideTableExtend then rangeExtended(r, p: p, ms: ms, side: receiver, table: argumentAt(call, i: 0))
-	end 'receiverChanges'
-	if access then return rangeTyped(r, p: p, ms: ms, e: e)
+	rangeCallEffects(r, p: p, ms: ms, info: call, receiver: receiver, chosen: chosen)
+	if chosen != ast.Intrinsic.intrNone then return rangeTyped(r, p: p, ms: ms, e: e)
 	let err = callErrorType(p, ms: ms, info: call)
 	if err != ast.noType 'throws'
 		rangeFallible(r, p: p, ms: ms, site: e, err: err, why: Unchecked.call(callTargetName(p, ms: ms, info: call)))
 	end 'throws'
 	return rangeCountOrTyped(r, p: p, ms: ms, e: e)
 end 'rangeCallExpr'
+
+// rangeCallChecks holds the call e, which site makes, to what every call, written or made with no call syntax, proves where it
+// is made: the precondition of its function and the stores of keys into what it changes. since is where the places written
+// since its arguments began are.
+function rangeCallChecks(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, site CallSite, info ast.CallInfo, receiver ast.NodeID, since Count)
+	rangeProvePreconditions(r, p: p, ms: ms, e: e, site: site, info: info, receiver: receiver, since: since)
+	rangeCheckCallStores(r, p: p, ms: ms, e: e, info: info, receiver: receiver, since: since)
+end 'rangeCallChecks'
+
+// rangeCallEffects forgets what a call may change: each argument taken to change, and a receiver taken to change, by the count
+// effect of chosen, the access rangeAccess chose, or of what the call runs where it chose none.
+function rangeCallEffects(mutates r Ranges, p ast.Project, ms ast.ModuleState, info ast.CallInfo, receiver ast.NodeID, chosen ast.Intrinsic)
+	rangeArgumentEffects(r, p: p, ms: ms, info: info)
+	if receiverChanges(info, receiver: receiver) 'receiverChanges'
+		var effect = ast.intrinsicCountEffect(chosen)
+		if chosen == ast.Intrinsic.intrNone then effect = receiverEffect(p, ms: ms, info: info, receiverType: typeOf(r, e: receiver))
+		rangeReceiverChanged(r, p: p, ms: ms, e: receiver, effect: effect, keepsTables: receiverKeepsTables(p, ms: ms, info: info))
+		if info.intrinsic == ast.Intrinsic.intrSideTableExtend then rangeExtended(r, p: p, ms: ms, side: receiver, table: argumentAt(info, i: 0))
+	end 'receiverChanges'
+end 'rangeCallEffects'
+
+// rangeArgumentEffects forgets what a call may change of what its arguments name: each argument taken to change.
+function rangeArgumentEffects(mutates r Ranges, p ast.Project, ms ast.ModuleState, info ast.CallInfo)
+	for i in 0 upto info.ordered.count() 'changes'
+		if argumentChanges(info, i: i) then rangeChangedAt(r, p: p, ms: ms, e: info.ordered.get(i), keepsTables: argumentKeepsTables(info, i: i))
+	end 'changes'
+end 'rangeArgumentEffects'
+
+// rangeImplicitCall walks a call that site makes with no call syntax, at the node e, whose arguments and receiver have been
+// walked since since: it proves and changes what a written call does.
+function rangeImplicitCall(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, site CallSite, info ast.CallInfo, receiver ast.NodeID, since Count)
+	rangeCallChecks(r, p: p, ms: ms, e: e, site: site, info: info, receiver: receiver, since: since)
+	rangeCallEffects(r, p: p, ms: ms, info: info, receiver: receiver, chosen: ast.Intrinsic.intrNone)
+end 'rangeImplicitCall'
+
+// rangeNodeCalls walks the calls the expression e makes with no call syntax, once e itself has been walked since since: the
+// call an operator, a literal, a range, a from or a constant's use makes, recorded at e as a written call is, on the receiver
+// ast.callReceiver names, and the toString of an interpolated part, on the part. A written call walks its own between its
+// arguments and its effects (rangeCallExpr).
+function rangeNodeCalls(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, since Count)
+	var slot as Count
+	if r.typing.calls.find(e as Count, slot: slot) and ms.tree().kindOf(e) != ast.NodeKind.callExpr 'recorded'
+		let info = r.typing.calls.valueAt(slot).clone()
+		rangeImplicitCall(r, p: p, ms: ms, e: e, site: recordedSite(ms.tree(), e: e), info: info, receiver: ast.callReceiver(ms.tree(), e: e, kind: info.kind), since: since)
+	end 'recorded'
+	var hook as Count
+	if r.typing.hooks.find(e as Count, slot: hook) 'hook'
+		let info = r.typing.hooks.valueAt(hook).clone()
+		rangeImplicitCall(r, p: p, ms: ms, e: e, site: CallSite.siteInterpolation, info: info, receiver: e, since: since)
+	end 'hook'
+end 'rangeNodeCalls'
 
 // rangeCountOrTyped is the span of a call's value: the span a condition left the state of the count of a collection where the
 // call reads it, so that 'xs.count() - 8' after 'if xs.count() < 8 then return' cannot fail, and what its type says of any
@@ -613,15 +660,17 @@ end 'rangeKnownCount'
 function rangeAsyncCall(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID)
 	let call = r.typing.calls.expect(e as Count, what: "async call").clone()
 	let sinceArgs = r.written.count()
-	for i in 0 upto call.ordered.count() 'args'
-		if call.ordered.get(i) != 0 then _ = rangeEval(r, p: p, ms: ms, e: call.ordered.get(i))
-	end 'args'
-	rangeProvePreconditions(r, p: p, ms: ms, e: e, info: call, receiver: ast.callReceiver(ms.tree(), e: e, kind: call.kind), since: sinceArgs)
-	rangeCheckCallStores(r, p: p, ms: ms, e: e, info: call, receiver: ast.callReceiver(ms.tree(), e: e, kind: call.kind), since: sinceArgs)
-	for i in 0 upto call.ordered.count() 'changes'
-		if argumentChanges(call, i: i) then rangeChangedAt(r, p: p, ms: ms, e: call.ordered.get(i), keepsTables: argumentKeepsTables(call, i: i))
-	end 'changes'
+	rangeEvalEach(r, p: p, ms: ms, values: call.ordered)
+	rangeCallChecks(r, p: p, ms: ms, e: e, site: CallSite.siteWritten, info: call, receiver: ast.callReceiver(ms.tree(), e: e, kind: call.kind), since: sinceArgs)
+	rangeArgumentEffects(r, p: p, ms: ms, info: call)
 end 'rangeAsyncCall'
+
+// rangeEvalEach walks each value given, a value of 0 being one left out.
+function rangeEvalEach(mutates r Ranges, p ast.Project, ms ast.ModuleState, values ast.NodeIDList)
+	for i in 0 upto values.count() 'values'
+		if values.get(i) != 0 then _ = rangeEval(r, p: p, ms: ms, e: values.get(i))
+	end 'values'
+end 'rangeEvalEach'
 
 // argumentChanges is whether a call may change what its argument i names: an argument given to a parameter taken mutates
 // or sets. The walk and the scan of a loop's body both ask it.
@@ -1149,7 +1198,8 @@ end 'rangeTryExpr'
 
 // rangeBinaryExpr walks an operator and the operators nested in its left operand, innermost first, so that a long chain
 // takes no stack. An operator is an 'and' or an 'or' that evaluates its right operand only when the left one allows it,
-// a comparison, or an operator on integers.
+// a comparison, or an operator on integers. The nested operators are walked without rangeEval, so the calls they make with
+// no call syntax are walked here; rangeEval walks the outer one's.
 function rangeBinaryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
 	let since = r.written.count()
 	var chain = ast.leftChain(ms.tree(), e: e)
@@ -1158,6 +1208,7 @@ function rangeBinaryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e 
 	var l = rangeEval(r, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: node))
 	while node != e 'inner'
 		l = rangeOperator(r, p: p, ms: ms, e: node, l: l, since: since)
+		rangeNodeCalls(r, p: p, ms: ms, e: node, since: since)
 		node = ast.nextOperator(chain, e: e)
 	end 'inner'
 	return rangeOperator(r, p: p, ms: ms, e: e, l: l, since: since)

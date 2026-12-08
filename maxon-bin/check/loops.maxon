@@ -43,8 +43,8 @@ function rangeLoopMoves(mutates r Ranges, p ast.Project, ms ast.ModuleState, s a
 end 'rangeLoopMoves'
 
 // effectsOfLoop scans what each iteration of the loop s runs, and gives the loop: a while loop's condition and its body, a
-// for loop's body. A for loop's bounds and the collection it walks are evaluated once, before the loop, so their effects are
-// those of the code around it.
+// for loop's body and the calls of the iteration protocol it makes at each pass. A for loop's bounds, the collection it walks
+// and the call that makes its cursor are evaluated once, before the loop, so their effects are those of the code around it.
 function effectsOfLoop(r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, mutates scans LoopScans) returns Count
 	let loop = scans.enter(s)
 	let k = ms.tree().kindOf(s)
@@ -52,6 +52,8 @@ function effectsOfLoop(r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID
 		effectsOfExpr(r, p: p, ms: ms, e: ast.whileStmtCond(ms.tree(), id: s), scans: scans)
 		effectsOfBlock(r, p: p, ms: ms, body: ast.whileStmtBodyRef(ms.tree(), id: s), scans: scans)
 	end 'while' else if k == ast.NodeKind.forStmt 'for'
+		let calls = forCalls(r, t: ms.tree(), s: s)
+		effectsOfCalls(r, p: p, ms: ms, calls: calls.each, receiver: calls.cursor, scans: scans)
 		effectsOfBlock(r, p: p, ms: ms, body: ast.forStmtBodyRef(ms.tree(), id: s), scans: scans)
 	end 'for' else 'other'
 		panic("ranges: the node {s} of kind {k.name} is no loop")
@@ -191,8 +193,16 @@ function effectsOfFor(r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID,
 	effectsOfExpr(r, p: p, ms: ms, e: from, scans: scans)
 	effectsOfOptional(r, p: p, ms: ms, e: ast.forStmtTo(ms.tree(), id: s), scans: scans)
 	if walksDrain(r, s: s) then effectsAt(r, p: p, ms: ms, e: from, effect: ast.CountEffect.countShrink, scans: scans)
+	effectsOfCalls(r, p: p, ms: ms, calls: forCalls(r, t: ms.tree(), s: s).before, receiver: from, scans: scans)
 	_ = effectsOfLoop(r, p: p, ms: ms, s: s, scans: scans)
 end 'effectsOfFor'
+
+// effectsOfCalls notes what each of the calls, on the receiver, may change.
+function effectsOfCalls(r Ranges, p ast.Project, ms ast.ModuleState, calls ast.CallInfoList, receiver ast.NodeID, mutates scans LoopScans)
+	for info in calls 'calls'
+		effectsOfCallInfo(r, p: p, ms: ms, info: info, receiver: receiver, scans: scans)
+	end 'calls'
+end 'effectsOfCalls'
 
 function effectsOfTryStmt(r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, mutates scans LoopScans)
 	effectsOfBlock(r, p: p, ms: ms, body: ast.tryStmtBodyRef(ms.tree(), id: s), scans: scans)
@@ -215,6 +225,7 @@ function effectsOfMatch(r Ranges, p ast.Project, ms ast.ModuleState, core ast.No
 end 'effectsOfMatch'
 
 function effectsOfExpr(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
+	effectsOfNodeCalls(r, p: p, ms: ms, e: e, scans: scans)
 	let k = ms.tree().kindOf(e)
 	match k 'kind'
 		memberExpr then effectsOfMember(r, p: p, ms: ms, e: e, scans: scans)
@@ -340,20 +351,37 @@ function effectsOfCall(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID
 		effectsOfExpr(r, p: p, ms: ms, e: ast.callExprCallee(ms.tree(), id: e), scans: scans)
 		scans.opaque()
 	end 'value'
-	for i in 0 upto call.ordered.count() 'args'
-		let a = call.ordered.get(i)
-		if a != 0 then effectsOfExpr(r, p: p, ms: ms, e: a, scans: scans)
-		if argumentChanges(call, i: i) then effectsChanged(r, p: p, ms: ms, e: a, keepsTables: argumentKeepsTables(call, i: i), scans: scans)
+	effectsOfEach(r, p: p, ms: ms, values: call.ordered, scans: scans)
+	effectsOfCallInfo(r, p: p, ms: ms, info: call, receiver: receiver, scans: scans)
+end 'effectsOfCall'
+
+// effectsOfCallInfo notes what the call info may change, as the walk's rangeCallEffects decides it, its arguments and its
+// receiver being walked apart.
+function effectsOfCallInfo(r Ranges, p ast.Project, ms ast.ModuleState, info ast.CallInfo, receiver ast.NodeID, mutates scans LoopScans)
+	for i in 0 upto info.ordered.count() 'args'
+		if argumentChanges(info, i: i) then effectsChanged(r, p: p, ms: ms, e: info.ordered.get(i), keepsTables: argumentKeepsTables(info, i: i), scans: scans)
 	end 'args'
-	if receiverChanges(call, receiver: receiver) 'receiverChanges'
-		let effect = receiverEffect(p, ms: ms, info: call, receiverType: typeOf(r, e: receiver))
+	if receiverChanges(info, receiver: receiver) 'receiverChanges'
+		let effect = receiverEffect(p, ms: ms, info: info, receiverType: typeOf(r, e: receiver))
 		if effect == ast.CountEffect.countChange 'unknown'
-			effectsChanged(r, p: p, ms: ms, e: receiver, keepsTables: receiverKeepsTables(p, ms: ms, info: call), scans: scans)
+			effectsChanged(r, p: p, ms: ms, e: receiver, keepsTables: receiverKeepsTables(p, ms: ms, info: info), scans: scans)
 		end 'unknown' else 'known'
 			effectsAt(r, p: p, ms: ms, e: receiver, effect: effect, scans: scans)
 		end 'known'
 	end 'receiverChanges'
-end 'effectsOfCall'
+end 'effectsOfCallInfo'
+
+// effectsOfNodeCalls notes what the calls the expression e makes with no call syntax may change, as the walk's rangeNodeCalls
+// finds them.
+function effectsOfNodeCalls(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
+	var slot as Count
+	if r.typing.calls.find(e as Count, slot: slot) and ms.tree().kindOf(e) != ast.NodeKind.callExpr 'recorded'
+		let info = r.typing.calls.valueAt(slot).clone()
+		effectsOfCallInfo(r, p: p, ms: ms, info: info, receiver: ast.callReceiver(ms.tree(), e: e, kind: info.kind), scans: scans)
+	end 'recorded'
+	var hook as Count
+	if r.typing.hooks.find(e as Count, slot: hook) then effectsOfCallInfo(r, p: p, ms: ms, info: r.typing.hooks.valueAt(hook), receiver: e, scans: scans)
+end 'effectsOfNodeCalls'
 
 // effectsOfAwait is opaque: what the call of the promise changes, the analysis learns only where it is awaited.
 function effectsOfAwait(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
@@ -361,10 +389,12 @@ function effectsOfAwait(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeI
 	scans.opaque()
 end 'effectsOfAwait'
 
-// effectsOfChain walks an operator and the operators nested in its left operand without taking stack for each.
+// effectsOfChain walks an operator and the operators nested in its left operand without taking stack for each. The nested
+// operators bypass effectsOfExpr, so the calls they make with no call syntax are noted here; effectsOfExpr notes the outer one's.
 function effectsOfChain(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
 	var node = e
 	while ms.tree().kindOf(node) == ast.NodeKind.binaryExpr 'chain'
+		if node != e then effectsOfNodeCalls(r, p: p, ms: ms, e: node, scans: scans)
 		effectsOfExpr(r, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: node), scans: scans)
 		node = ast.binaryExprL(ms.tree(), id: node)
 	end 'chain'
