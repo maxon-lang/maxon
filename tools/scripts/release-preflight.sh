@@ -113,28 +113,28 @@ fi
 
 gh_unavailable="$(check_gh_reason)"
 
-# ⚠ NOT EVERY COMMIT HAS A RUN, AND THAT IS NOT A VERDICT. `ci.yml` triggers on `main` and on pull
-# requests but not on `release/*`, and its path filter skips a commit that touches nothing it reads —
-# so a release notes commit on a release branch legitimately has none, and the honest answer is "unknown".
+# ⚠ NOT EVERY COMMIT HAS A VERDICT, AND THAT IS NOT ONE. `ci.yml` publishes it (the status ci/main-verdict) at the end
+# of each run on `main` and `release/*`, and its path filter skips a commit that changes only the self compile
+# times — so a commit with no finished run legitimately has none, and the honest answer is "unknown". The tag's
+# `ci-green.sh` waits for it.
 if [ -n "$gh_unavailable" ]; then
 	check_skip ci-green "$gh_unavailable"
-elif ! ci_run="$(gh run list --commit "$head_commit" --workflow="$CiWorkflow" --limit 1 --json status,conclusion,url --jq '.[] | "\(.status) \(.conclusion) \(.url)"' 2>"$work/ci.err")"; then
-	check_skip ci-green "gh could not list $CiWorkflow runs for this commit"
+elif ! ci_verdict="$(bash tools/scripts/ci-verdict.sh status '{owner}/{repo}' "$head_commit" 2>"$work/ci.err")"; then
+	check_skip ci-green "gh could not read $CiWorkflow's verdict on this commit"
 	check_detail "$work/ci.err"
-elif [ -z "$ci_run" ]; then
-	check_skip ci-green "no $CiWorkflow run at this commit — it runs on main and pull requests, not on release/*"
+elif [ -z "$ci_verdict" ]; then
+	check_skip ci-green "no $CiWorkflow verdict at this commit yet — a run of it on main or release/* publishes one when it ends"
 else
-	ci_status="$(printf '%s' "$ci_run" | cut -d' ' -f1)"
-	ci_conclusion="$(printf '%s' "$ci_run" | cut -d' ' -f2)"
-	ci_url="$(printf '%s' "$ci_run" | cut -d' ' -f3)"
+	ci_state="$(printf '%s' "$ci_verdict" | cut -d' ' -f1)"
+	ci_url="$(printf '%s' "$ci_verdict" | cut -d' ' -f2)"
 
-	if [ "$ci_status" != completed ]; then
-		check_skip ci-green "$CiWorkflow is still $ci_status — $ci_url"
-	elif [ "$ci_conclusion" = success ]; then
-		check_pass ci-green "$CiWorkflow is green at this commit"
-	else
-		check_fail ci-green "$CiWorkflow is $ci_conclusion at this commit — $ci_url"
-	fi
+	case "$ci_state" in
+		success) check_pass ci-green "$CiWorkflow is green at this commit" ;;
+		failure) check_fail ci-green "$CiWorkflow is red at this commit — $ci_url" ;;
+		pending) check_skip ci-green "$CiWorkflow is undecided at this commit while its lanes that got no runner are re-run — $ci_url" ;;
+		error)   check_fail ci-green "$CiWorkflow is undecided at this commit and no re-run will follow: re-run the failed jobs or push again — $ci_url" ;;
+		*)       check_fail ci-green "$CiWorkflow's verdict at this commit is '$ci_state', which no reader maps — $ci_url" ;;
+	esac
 fi
 
 # ⛔ THE VERSION IS DERIVED FROM THE REF AT BUILD TIME AND LIVES NOWHERE ELSE, so the artifact is the

@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+#
+# The verdict of an attempt of a ci.yml run, read from its jobs, and whether the bounded re-run of the jobs that never got a
+# runner is due. ci.yml's job `verdict` publishes it as the commit status ci/main-verdict (`publish`) and ci-rerun.yml re-runs
+# by it (`rerun`): one decision, so a status that says a re-run is coming and the workflow that makes it never disagree.
+# docs/COMPILER.md, "Continuous integration".
+#
+# Usage:
+#   ci-verdict.sh classify <jobs.json>                     green, red or undecided, a tab, and the lanes that decide it
+#   ci-verdict.sh decide <verdict> <attempt> <eligible> <superseded>
+#                                                          the state of the status: success, failure, pending or error
+#   ci-verdict.sh state <owner/repo> <run id> <attempt>    that attempt's state, a tab, and its description
+#   ci-verdict.sh publish <owner/repo> <run id> <attempt>  posts the state as ci/main-verdict on the run's commit, prints the state
+#   ci-verdict.sh rerun <owner/repo> <run id> <attempt>    re-runs the attempt's failed jobs when its state is pending
+#   ci-verdict.sh status <owner/repo> <commit>             the commit's ci/main-verdict as "<state> <url>", or nothing
+#   ci-verdict.sh last-decided <owner/repo> <commit>       the newest commit before <commit> whose verdict is decided, as "<sha> <state>"
+#   ci-verdict.sh decided-after <owner/repo> <commit>      how many of main's commits after <commit> have a decided verdict
+#
+# Every <owner/repo> may be gh's `{owner}/{repo}` but last-decided's and decided-after's. GH_TOKEN needs `actions: read`
+# (`actions: write` for rerun) and `statuses: write` for publish.
+
+set -euo pipefail
+
+VerdictContext="ci/main-verdict"
+# The job of ci.yml that runs `publish`: it is still running when it classifies its own attempt, and it is not a lane.
+VerdictJob="verdict"
+# Three re-runs after the first attempt, and then an undecided verdict is final, so that no reader waits on it forever.
+MaxAttempts=4
+DescriptionLimit=140
+HistoryDepth=100
+
+die() {
+	echo "ci-verdict.sh: $*" >&2
+	exit 2
+}
+
+need_number() {
+	case "$1" in
+		''|*[!0-9]*) die "$2 must be a number, not '$1'" ;;
+	esac
+}
+
+# A job that is cancelled with no runner and no step was never acquired: GitHub's hosted-runner broker gave up on it.
+# A job cancelled after a runner took it ran out of time or was stopped by hand, which is red.
+classify_jobs() {
+	jq -r --arg verdict "$VerdictJob" '
+		def never_acquired: .conclusion == "cancelled" and (.runner_id // 0) == 0 and ((.steps // []) | length) == 0;
+		[.jobs[] | select(.name != $verdict)] as $lanes
+		| ($lanes | map(select(.status != "completed")) | map(.name)) as $open
+		| ($lanes | map(select(.status == "completed" and (.conclusion | IN("success", "skipped", "neutral", "failure", "timed_out", "cancelled") | not))) | map("\(.name) (\(.conclusion))")) as $unhandled
+		| if ($lanes | length) == 0 then error("the attempt has no lane")
+		elif ($open | length) > 0 then error("lanes not finished: \($open | join(", "))")
+		elif ($unhandled | length) > 0 then error("conclusions no verdict is defined for: \($unhandled | join(", "))")
+		else
+			($lanes | map(select(.conclusion == "failure" or .conclusion == "timed_out" or (.conclusion == "cancelled" and (never_acquired | not)))) | map(.name)) as $red
+			| ($lanes | map(select(never_acquired)) | map(.name)) as $gaps
+			| if ($red | length) > 0 then "red\t\($red | join(", "))"
+			elif ($gaps | length) > 0 then "undecided\t\($gaps | join(", "))"
+			else "green\t"
+			end
+		end'
+}
+
+# An undecided attempt is pending while ci-rerun.yml will still re-run it, and final (error) once it will not: a reader waits
+# on pending and never on error, so the two must follow the rule ci-rerun.yml re-runs by.
+decide() {
+	local verdict="$1" attempt="$2" eligible="$3" superseded="$4"
+	need_number "$attempt" "the attempt"
+	case "$eligible" in yes|no) ;; *) die "eligible must be yes or no, not '$eligible'" ;; esac
+	case "$superseded" in yes|no) ;; *) die "superseded must be yes or no, not '$superseded'" ;; esac
+
+	case "$verdict" in
+		green) echo success ;;
+		red) echo failure ;;
+		undecided)
+			if [ "$eligible" = yes ] && [ "$attempt" -lt "$MaxAttempts" ] && [ "$superseded" = no ]; then
+				echo pending
+			else
+				echo error
+			fi ;;
+		*) die "no state for the verdict '$verdict'" ;;
+	esac
+}
+
+# ci-rerun.yml runs only for a push to main or release/** of this repository's own branches.
+rerun_eligible() {
+	local event="$1" branch="$2" same_repository="$3"
+	if [ "$event" = push ] && [ "$same_repository" = true ] && { [ "$branch" = main ] || [[ "$branch" == release/* ]]; }; then
+		echo yes
+	else
+		echo no
+	fi
+}
+
+description_of() {
+	local state="$1" lanes="$2" attempt="$3" text
+	case "$state" in
+		success) text="green" ;;
+		failure) text="red: $lanes" ;;
+		pending) text="undecided: $lanes got no runner; re-run $attempt of $((MaxAttempts - 1)) is due" ;;
+		error) text="undecided: $lanes got no runner; re-run the failed jobs or push again" ;;
+		*) die "no description for the state '$state'" ;;
+	esac
+	printf '%s' "${text:0:$DescriptionLimit}"
+}
+
+# Sets State, Description, Sha and RunUrl for the attempt. A newer run on the run's branch would be displaced by a re-run, which
+# joins the branch's concurrency group, and a newer attempt has already re-run it: either makes an undecided attempt final.
+attempt_state() {
+	local repo="$1" id="$2" attempt="$3" run event branch number latest workflow same classified newer verdict lanes superseded
+	need_number "$id" "the run id"
+	need_number "$attempt" "the attempt"
+
+	run="$(gh api "repos/$repo/actions/runs/$id" \
+		--jq '[.event, .head_branch, .run_number, .run_attempt, .workflow_id, .head_sha, .html_url, (.head_repository.full_name == .repository.full_name)] | @tsv')"
+	IFS=$'\t' read -r event branch number latest workflow Sha RunUrl same <<<"$run"
+	need_number "$number" "the run number"
+	need_number "$latest" "the run's attempt"
+	need_number "$workflow" "the workflow id"
+
+	classified="$(gh api "repos/$repo/actions/runs/$id/attempts/$attempt/jobs?per_page=100" | classify_jobs)"
+	IFS=$'\t' read -r verdict lanes <<<"$classified"
+
+	newer="$(gh api -X GET "repos/$repo/actions/workflows/$workflow/runs" -f branch="$branch" -F per_page=100 \
+		--jq "[.workflow_runs[] | select(.run_number > $number)] | length")"
+	superseded=no
+	if [ "$latest" -gt "$attempt" ] || [ "$newer" -gt 0 ]; then
+		superseded=yes
+	fi
+
+	State="$(decide "$verdict" "$attempt" "$(rerun_eligible "$event" "$branch" "$same")" "$superseded")"
+	Description="$(description_of "$State" "$lanes" "$attempt")"
+}
+
+publish() {
+	local repo="$1" id="$2" attempt="$3"
+	attempt_state "$repo" "$id" "$attempt"
+	gh api -X POST "repos/$repo/statuses/$Sha" -f state="$State" -f context="$VerdictContext" \
+		-f target_url="$RunUrl" -f description="$Description" --silent
+	echo "$VerdictContext of $Sha: $State ($Description)" >&2
+	echo "$State"
+}
+
+rerun() {
+	local repo="$1" id="$2" attempt="$3"
+	attempt_state "$repo" "$id" "$attempt"
+	if [ "$State" != pending ]; then
+		echo "No re-run of attempt $attempt of $RunUrl: $State ($Description)"
+		return
+	fi
+	gh api -X POST "repos/$repo/actions/runs/$id/rerun-failed-jobs" --silent
+	echo "Re-ran the failed jobs of attempt $attempt of $RunUrl: $Description"
+}
+
+commit_status() {
+	local repo="$1" commit="$2"
+	gh api "repos/$repo/commits/$commit/status?per_page=100" \
+		--jq ".statuses[] | select(.context == \"$VerdictContext\") | \"\(.state) \(.target_url)\""
+}
+
+# Each commit of <expression>'s history, newest first, as "<sha> <state>", the state in GraphQL's capitals or NONE.
+history_verdicts() {
+	local repo="$1" expression="$2"
+	gh api graphql -f owner="${repo%%/*}" -f name="${repo#*/}" -f expression="$expression" -F depth="$HistoryDepth" -f query='
+		query($owner: String!, $name: String!, $expression: String!, $depth: Int!) {
+			repository(owner: $owner, name: $name) {
+				object(expression: $expression) {
+					... on Commit { history(first: $depth) { nodes { oid status { context(name: "'"$VerdictContext"'") { state } } } } }
+				}
+			}
+		}' --jq '.data.repository.object.history.nodes[] | "\(.oid) \(.status.context.state // "NONE")"'
+}
+
+# The readers below take every line: under pipefail a reader that stops early can kill gh with SIGPIPE.
+
+# From history_verdicts' lines, the first commit after the first line whose verdict is decided, as "<sha> <state>".
+first_decided_before() {
+	awk 'NR > 1 && !found && ($2 == "SUCCESS" || $2 == "FAILURE") { print $1, tolower($2); found = 1 }'
+}
+
+# From history_verdicts' lines, how many commits before <commit> have a decided verdict.
+decided_before_commit() {
+	local commit="$1"
+	awk -v commit="$commit" '$1 == commit { reached = 1 } !reached && ($2 == "SUCCESS" || $2 == "FAILURE") { n++ } END { print n + 0 }'
+}
+
+main() {
+	local command="${1:-}"
+	[ -n "$command" ] || die "name a command (see the head of tools/scripts/ci-verdict.sh)"
+	shift
+	case "$command" in
+		classify)
+			[ $# -eq 1 ] || die "usage: ci-verdict.sh classify <jobs.json>"
+			classify_jobs <"$1" ;;
+		decide)
+			[ $# -eq 4 ] || die "usage: ci-verdict.sh decide <verdict> <attempt> <eligible> <superseded>"
+			decide "$@" ;;
+		state)
+			[ $# -eq 3 ] || die "usage: ci-verdict.sh state <owner/repo> <run id> <attempt>"
+			attempt_state "$@"
+			printf '%s\t%s\n' "$State" "$Description" ;;
+		publish)
+			[ $# -eq 3 ] || die "usage: ci-verdict.sh publish <owner/repo> <run id> <attempt>"
+			publish "$@" ;;
+		rerun)
+			[ $# -eq 3 ] || die "usage: ci-verdict.sh rerun <owner/repo> <run id> <attempt>"
+			rerun "$@" ;;
+		status)
+			[ $# -eq 2 ] || die "usage: ci-verdict.sh status <owner/repo> <commit>"
+			commit_status "$@" ;;
+		last-decided)
+			[ $# -eq 2 ] || die "usage: ci-verdict.sh last-decided <owner/repo> <commit>"
+			history_verdicts "$1" "$2" | first_decided_before ;;
+		decided-after)
+			[ $# -eq 2 ] || die "usage: ci-verdict.sh decided-after <owner/repo> <commit>"
+			history_verdicts "$1" main | decided_before_commit "$2" ;;
+		*) die "no command '$command' (see the head of tools/scripts/ci-verdict.sh)" ;;
+	esac
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+	main "$@"
+fi

@@ -19,7 +19,10 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
    duplication ledger** (the step `duplication ledger`, `tools/dupes/`; `maxon-bin/AGENTS.md`, "No duplicated
    logic"): every group the change takes part in is folded, or, where its area is audited, gets a row with its
    reason, and the landing report says what was folded.
-2. **Look at CI first.** `gh run list --branch main --limit 3`. A red main does not stop a landing when its red has a
+2. **Look at CI first:** main's last decided verdict, the commit status `ci/main-verdict` of its newest commit that has a
+   green or red one (`gh api repos/{owner}/{repo}/commits/<sha>/status`; the focused gate prints it). A run's own conclusion
+   is not the verdict: a lane GitHub never gave a runner makes it failed, and the verdict undecided, which is neither green
+   nor red (docs/COMPILER.md, "Continuous integration"). A red main does not stop a landing when its red has a
    known cause and somebody is fixing it: land, and say in the report what is red and who has it. Hold only when nobody
    owns the red (finding its owner is then the first job) or when your change touches what fails. Never wait for a run
    that is in progress.
@@ -184,7 +187,7 @@ cross and other-target lane. A change whose break only those show is fixed forwa
 paths or cases that called for them, then each step's time, then `gate time: total X min; slowest: ...`. The self-build
 comparison (`gate selfab`) is not a step either: run it by hand when a layout, a lock or a hot path of the back end, the IR or
 the runtime moved.
-Main's last decided CI run (the newest of ci.yml's runs of main that succeeded or failed: a cancelled run was replaced by a newer push and says nothing) is printed as a NOTE when it is red, which does not stop the landing.
+Main's last decided CI verdict (the newest commit of main whose status `ci/main-verdict` is green or red: an undecided one, whose lanes GitHub never gave a runner, says nothing and gets a NOTE of its own) is printed as a NOTE when it is red, which does not stop the landing.
 
 **A compiler change that fixes tests in spec files the diff does not touch** records them with
 `.\tools\gate.ps1 specs --record <file.md>...` (the rows of those files alone, every other row as it was) and commits the list;
@@ -253,7 +256,7 @@ the other agents that a landing is on its way, so there is no "landing in 1 minu
 - the commits and what each does, in a line;
 - the gate's **total and its slowest steps**, and the step list when it changed;
 - the counts of the case steps: corpus, specs passed, lost and new;
-- the state of main's last finished CI run, and when it is red, what is red and who is fixing it;
+- main's last decided CI verdict, and when it is red, what is red and who is fixing it;
 - anything that failed once, anything left open.
 
 Gate time is watched: a step more than about 15% over its recent runs on that machine is explained in the report.

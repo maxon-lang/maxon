@@ -11,8 +11,8 @@ scripts, the package managers, the verification afterwards. This file is the ORD
 and the checks, and it links out for every "why".
 
 ⛔ **THE TAG IS THE STEP THAT PUBLISHES.** `release.yml`'s `guard` refuses a tag with no release notes
-entry or an unbumped extension before any runner starts, its `ci` job fails a commit whose latest `ci.yml`
-run is not green (that run is the suite proof; the package jobs pass `--skip-tests`), and `publish` runs
+entry or an unbumped extension before any runner starts, its `ci` job fails a commit whose CI verdict
+(the commit status `ci/main-verdict`) is not green (that run is the suite proof; the package jobs pass `--skip-tests`), and `publish` runs
 only after all four targets have built — so a failed target publishes nothing.
 
 ## 0 · No rehearsal unless the user asks for one

@@ -242,6 +242,28 @@ test 'the whole-tree steps are left to CI'
 	end 'ci'
 end 'the whole-tree steps are left to CI'
 
+// expectNote holds the note of main's CI that its newest commits, "<sha>\t<state>\t<url>" lines separated by "|", give to want.
+function expectNote(commits String, want String)
+	var lines = StringArray.create(0)
+	for each in commits.split("|") 'lines'
+		lines.push(each.clone())
+	end 'lines'
+	let got = mainVerdictNote(lines)
+	if got != want then panic("{commits} gave the note \"{got}\", want \"{want}\"")
+end 'expectNote'
+
+// Only green and red decide main's CI verdict: an undecided commit (a lane that never got a runner) is passed over for the last
+// decided one and named in a NOTE of its own, never read as green or red.
+test 'the note of main CI passes over undecided commits'
+	let red = "; a red main with a known owner does not stop a landing: name what is red and who has it in the report, and hold only if nobody owns it or this change touches what fails\n"
+	expectNote("c1\tSUCCESS\tu1", want: "main's last decided CI verdict: c1 green (u1)\n")
+	expectNote("c3\tNONE\t|c2\tERROR\tu2|c1\tSUCCESS\tu1", want: "main's last decided CI verdict: c1 green (u1)\nNOTE: main is undecided at c2: a lane got no runner and no re-run will follow; re-run the failed jobs or push again (u2)\n")
+	expectNote("c2\tPENDING\tu2|c1\tFAILURE\tu1", want: "NOTE: main is red: its last decided CI verdict is c1 red (u1){red}NOTE: main is undecided at c2: a lane got no runner, and its re-run is due (u2)\n")
+	expectNote("c3\tERROR\tu3|c2\tPENDING\tu2|c1\tFAILURE\tu1", want: "NOTE: main is red: its last decided CI verdict is c1 red (u1){red}NOTE: main is undecided at c3: a lane got no runner and no re-run will follow; re-run the failed jobs or push again (u3)\n")
+	expectNote("c2\tERROR\tu2|c1\tNONE", want: "NOTE: main's last decided CI verdict is not known (none of main's last 2 commits has a green or red ci/main-verdict): look it up before the report\nNOTE: main is undecided at c2: a lane got no runner and no re-run will follow; re-run the failed jobs or push again (u2)\n")
+	expectNote("0123456789abcdef\tSUCCESS\tu1", want: "main's last decided CI verdict: 01234567 green (u1)\n")
+end 'the note of main CI passes over undecided commits'
+
 test 'the targets of a step are generalized'
 	let general = generalized(suites.words("corpus"))
 	if general.count() != 1 then panic("generalized lost a name")

@@ -136,9 +136,9 @@ unset or empty, and keeps its build cache in maxon's cache root as macOS has it 
 
 ### Continuous integration
 
-`.github/workflows/ci.yml` runs on every push to `main`, `proven-access` and `cloud/**`, on every pull request and on demand, in nine
-jobs. `main` batches, as the maxon repository's CI does: a run that has started always finishes and a push replaces only the run that is
-waiting, so a run covers every commit since the last one and its summary names them (as does the issue a red run opens); on any other
+`.github/workflows/ci.yml` runs on every push to `main`, `cloud/**` and `release/**`, on every pull request and on demand, in nine
+jobs and the job `verdict`. `main` batches, as the maxon repository's CI does: a run that has started always finishes and a push replaces only the run that is
+waiting, so a run covers every commit since the last decided one (below) and its summary names them (as does the issue a red run opens); on any other
 branch a newer push replaces the older run. The x64 Linux gate is three of them that run at once, each a part of the gate (`--part=` of `gate check`, `partFlag` in `tools/gate/suites`; the parts together are the whole
 gate, each lane in exactly one, and a test holds that `ci.yml` runs every part): `linux-x64` (`ubuntu-latest`) runs `./tools/gate.sh check --part=main`, the generators and every
 lane but the two others, `linux-x64-fuzz` runs `./tools/gate.sh check --part=fuzz`, the four `fuzz` steps (the `fuzz` lane), and `linux-x64-cross` runs `./tools/gate.sh check --part=cross`, the compiles of the corpus and of
@@ -168,6 +168,28 @@ its platform: `linux-x64` holds the Linux seed to it, `macos-arm64` the macOS se
 arm64 Linux has no seed to hold. The runner's Defender has real-time
 protection off, so nothing scans the executables the gate builds; its git converts line endings and the job turns that off first. The jobs are
 expected to take about 21 and 14 minutes on the runner's 2 cores, the spec tests a fifth of the first (timeouts 40 and 30). A job fails on the step that fails, with the gate's own output.
+
+CI's verdict on a commit is not GitHub's conclusion of the run: the job `verdict`, which runs last in every run but a pull
+request's, reads the record of each job of the attempt (`tools/scripts/ci-verdict.sh`) and publishes the commit status
+`ci/main-verdict` on the run's commit. The verdict is:
+
+- **red** (`failure`) when a lane failed, timed out, or was cancelled after a runner took it;
+- **undecided** when the only gaps are lanes GitHub never gave a runner: a job cancelled with no runner and no step. Its arm64
+  macOS pool gives up on a job it could not place after about fifteen minutes, and GitHub's conclusion counts that run as failed;
+- **green** (`success`) otherwise.
+
+An undecided verdict is `pending` while `.github/workflows/ci-rerun.yml` will still re-run its lanes, and `error` once it will not.
+`ci-rerun.yml` starts when a run of a push to `main` or `release/**` ends, and re-runs the failed jobs of an attempt whose verdict is
+undecided: at most three times, so the fourth attempt is final, and never while a newer run of the branch exists, since a re-run
+joins the branch's concurrency group and would replace that run. It decides by the same script as the status, so a `pending`
+status is one a re-run follows; a newer run that appears between the two leaves the status `pending`, and `ci-green.sh` asks
+the script again once the run has ended.
+
+Undecided is never green and never red. Every reader of the verdict maps `success` to green, `failure` to red and any other state
+to undecided: the focused gate's note of main's CI, the release's `tools/scripts/ci-green.sh` and `release-preflight.sh`, and
+the issue of a red main, which a red verdict on `main` opens and a green one closes. A reader that
+looks for main's last decided verdict passes over an undecided commit, and the next decided run covers its commits. `ci-green.sh`
+waits on `pending` and fails at once on `error`, which re-running the failed jobs or pushing again settles.
 
 `.github/workflows/nightly-fuzz.yml` runs `fuzz --native` every night, and on demand over a range given as `start` and `count`, on
 arm64 macOS and arm64 Linux. By default a night runs 20,000 seeds from the days since 2026-01-01 times 20,000, so no two nights
@@ -375,8 +397,9 @@ the debug info for any other change, `check maxon-bin --tests --verify-reads`, `
 converter, the fuzz, bench and nightly fuzz runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, the cache, `stdlib compiles for
 <target>`, and every cross and other-target lane. The run prints the steps it chose and the paths or cases that called for each,
 prints each step's time, ends with `gate time: total X min; slowest: ...` and the time of every step, prints main's last decided CI
-run (the newest that succeeded or failed; a cancelled one is passed over) as a NOTE when it is red (a red main with a known owner
-does not stop a landing), and exits 1 at the first step that fails.
+verdict (the newest commit of main whose `ci/main-verdict` is green or red, "Continuous integration"), as a NOTE when it is red (a
+red main with a known owner does not stop a landing), and a NOTE of a newer commit whose verdict is undecided, and exits 1 at the
+first step that fails.
 
 
 `land` (`.\tools\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--who=<name>] [--wait=<duration>] [--rounds=<n>]`)

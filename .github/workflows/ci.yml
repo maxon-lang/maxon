@@ -16,7 +16,8 @@ on:
 # `main` batches, as the maxon repository's CI does: a run that has started always finishes, and a push replaces only the run
 # that is waiting, so each run covers every commit since the last one and names them in its summary. A run for each commit
 # would split the few macOS runners GitHub gives and all would finish later. On any other branch a newer push replaces the
-# run of an older one, running or not.
+# run of an older one, running or not. A re-run joins its branch's group too, so ci-rerun.yml re-runs no run that a newer
+# one follows: it would replace that run while it waits.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
@@ -36,9 +37,10 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - name: Seed slot and bench helper tests
+      - name: Seed slot, CI verdict and bench helper tests
         run: |
           bash tools/scripts/test-seed-slot.sh
+          bash tools/scripts/test-ci-verdict.sh
           python3 -I tools/scripts/test-bench-common.py
       - name: Gate, the part main
         run: ./tools/gate.sh check --part=main
@@ -166,33 +168,55 @@ jobs:
       - name: Gate, the part cross
         run: .\tools\gate.ps1 check --host-only --part=cross
 
+  # The verdict of this attempt, from its jobs' records (tools/scripts/ci-verdict.sh): red when a lane failed or was cancelled
+  # after a runner took it, undecided when the only gaps are lanes GitHub never gave a runner, green otherwise. It is the commit
+  # status ci/main-verdict of the run's commit, which every reader of CI's verdict reads (docs/COMPILER.md, "Continuous
+  # integration"); `needs.*.result` cannot give it, as it reads a lane that never got a runner as neither failed nor cancelled.
+  # ci-rerun.yml re-runs an undecided attempt by the same rule, and this job is re-run with it. The script leaves this job out of
+  # the lanes by its name, VerdictJob.
+  #
   # One issue stands for a red main, so that a run of failures notifies once when main breaks and once when it is green again: a
-  # red run opens the issue when none is open and a green one closes it. Runs of main go one after another (the concurrency
-  # group above) and a run covers every commit since the last, which its summary and the issue it opens name. A run that
-  # was replaced while it waited ran no job, this one included, and one whose job GitHub cancelled says nothing about main.
-  main-status:
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+  # red verdict opens the issue when none is open and a green one closes it. Runs of main go one after another (the concurrency
+  # group above) and a run covers every commit since the last decided one, which its summary and the issue it opens name. A run
+  # that was replaced while it waited ran no job, this one included, and an undecided one says nothing about main.
+  verdict:
+    if: always() && github.event_name != 'pull_request'
     needs: [linux-x64, linux-x64-fuzz, linux-x64-cross, arm64-compiler, linux-arm64, macos-arm64, macos-arm64-cross, windows-x64, windows-x64-cross]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: read
+      contents: read
       issues: write
+      statuses: write
     steps:
-      - name: Open or close the issue of a red main
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/scripts/ci-verdict.sh
+          sparse-checkout-cone-mode: false
+      - name: Publish the verdict
+        id: verdict
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RED: ${{ contains(needs.*.result, 'failure') }}
-          CANCELLED: ${{ contains(needs.*.result, 'cancelled') }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          state=$(bash tools/scripts/ci-verdict.sh publish "$GH_REPO" "$RUN_ID" "$RUN_ATTEMPT")
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+      - name: Open or close the issue of a red main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          STATE: ${{ steps.verdict.outputs.state }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           title="CI is red on main"
-          base=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=50" \
-            --jq "[.workflow_runs[] | select(.id != ${{ github.run_id }} and (.conclusion == \"success\" or .conclusion == \"failure\"))][0].head_sha // empty")
-          covered="- \`${{ github.sha }}\`"
-          if [ -n "$base" ] && [ "$base" != "${{ github.sha }}" ]; then
-            covered=$(gh api "repos/$GH_REPO/compare/$base...${{ github.sha }}" \
+          base=$(bash tools/scripts/ci-verdict.sh last-decided "$GH_REPO" "$GITHUB_SHA" | cut -d' ' -f1)
+          covered="- \`$GITHUB_SHA\`"
+          if [ -n "$base" ]; then
+            covered=$(gh api "repos/$GH_REPO/compare/$base...$GITHUB_SHA" \
               --jq '.commits | reverse | .[] | "- `\(.sha[0:10])` \(.commit.message | split("\n")[0])"')
           fi
           {
@@ -200,25 +224,29 @@ jobs:
             echo
             echo "$covered"
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$RED" != true ] && [ "$CANCELLED" = true ]; then
-            echo "A job was cancelled: the run says nothing about main."
-            exit 0
-          fi
-          newer=$(gh run list --workflow ci.yml --branch main --event push --status completed --limit 50 \
-            --json number --jq "[.[] | select(.number > ${{ github.run_number }})] | length")
+          case "$STATE" in
+            success|failure) ;;
+            pending|error)
+              echo "The verdict is undecided ($STATE): the run says nothing about main."
+              exit 0 ;;
+            *)
+              echo "::error::No verdict was published: '$STATE'"
+              exit 1 ;;
+          esac
+          newer=$(bash tools/scripts/ci-verdict.sh decided-after "$GH_REPO" "$GITHUB_SHA")
           if [ "$newer" != 0 ]; then
-            echo "A newer run of main has finished: it decides the issue."
+            echo "A newer commit of main has a decided verdict: it decides the issue."
             exit 0
           fi
           # The search behind --author finds no issue of the Actions bot, so the author is matched here.
           issue=$(gh issue list --state open --limit 100 --json number,title,author \
             --jq "[.[] | select(.title == \"$title\" and .author.is_bot)] | sort_by(.number)[0].number // empty")
-          if [ "$RED" = true ] && [ -z "$issue" ]; then
-            gh issue create --title "$title" --body "The run at ${{ github.sha }} failed: $RUN_URL
+          if [ "$STATE" = failure ] && [ -z "$issue" ]; then
+            gh issue create --title "$title" --body "The run at $GITHUB_SHA failed: $RUN_URL
 
           It covers these commits, newest first:
 
           $covered"
-          elif [ "$RED" != true ] && [ -n "$issue" ]; then
-            gh issue close "$issue" --comment "Green again at ${{ github.sha }}: $RUN_URL"
+          elif [ "$STATE" = success ] && [ -n "$issue" ]; then
+            gh issue close "$issue" --comment "Green again at $GITHUB_SHA: $RUN_URL"
           fi

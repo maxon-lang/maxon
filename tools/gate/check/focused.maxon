@@ -383,40 +383,72 @@ function focusedFailure(args StringArray) returns String throws sys.Failure
 	return failure
 end 'focusedFailure'
 
-// ciRunsRead is how many of main's latest finished runs are looked through for one that decided anything: CI batches pushes, so a
-// run of main is cancelled whenever a newer push replaces it while it waits.
-let ciRunsRead = 100
+// mainVerdictsRead is how many of main's newest commits are looked through for a decided CI verdict: CI batches pushes, so most
+// commits have none.
+let mainVerdictsRead = 100
 
-// mainCINote says what main's last decided CI run ended as (the newest that ended in success or failure: a cancelled run says
-// nothing about main, which is the rule of the workflow's main-status job too), and for a red one that it is a note and not a stop:
-// a landing goes ahead on a red main whose red has a known cause and an owner. A failure to ask is a note too.
+// mainVerdictsQuery asks for the commit status ci/main-verdict of main's newest commits, which ci.yml publishes for each run
+// (tools/scripts/ci-verdict.sh).
+let mainVerdictsQuery = "query($owner: String!, $name: String!, $depth: Int!) \{ repository(owner: $owner, name: $name) \{ ref(qualifiedName: \"main\") \{ target \{ ... on Commit \{ history(first: $depth) \{ nodes \{ oid status \{ context(name: \"ci/main-verdict\") \{ state targetUrl \} \} \} \} \} \} \} \} \}"
+
+// The states of a commit status as GraphQL spells them, and the word for a commit with no verdict. Green and red decide; every
+// other state is undecided.
+let verdictGreen = "SUCCESS"
+
+let verdictRed = "FAILURE"
+
+let verdictPending = "PENDING"
+
+let verdictError = "ERROR"
+
+let verdictNone = "NONE"
+
+// mainCINote prints main's last decided CI verdict, and for a red one that it is a note and not a stop: a landing goes ahead on a
+// red main whose red has a known cause and an owner. A failure to ask is a note too.
 export function mainCINote()
 	var args = StringArray.create(0)
-	args.append(["run", "list", "--workflow", "ci.yml", "--branch", "main", "--event", "push", "--status", "completed", "--limit", "{ciRunsRead}", "--json", "conclusion,headSha,workflowName,url", "--jq", ".[] | [.conclusion, .headSha, .workflowName, .url] | join(\"\\t\")"])
+	args.append(["api", "graphql", "-F", "owner=\{owner\}", "-F", "name=\{repo\}", "-F", "depth={mainVerdictsRead}", "-f", "query={mainVerdictsQuery}", "--jq", ".data.repository.ref.target.history.nodes[] | [.oid, (.status.context.state // \"{verdictNone}\"), (.status.context.targetUrl // \"\")] | join(\"\\t\")"])
 	let out = try sys.ran("", env: sys.noEnvironment(), name: "gh", args: args) otherwise (error) 'unasked'
-		print("NOTE: main's last decided CI run is not known (gh run list: {error.text()}): look it up before the report\n")
+		print("NOTE: main's last decided CI verdict is not known (gh api graphql: {error.text()}): look it up before the report\n")
 		return
 	end 'unasked'
 	if not out.succeeded 'failed'
-		print("NOTE: main's last decided CI run is not known (gh run list: {out.ending}: {out.output.trim()}): look it up before the report\n")
+		print("NOTE: main's last decided CI verdict is not known (gh api graphql: {out.ending}: {out.output.trim()}): look it up before the report\n")
 		return
 	end 'failed'
-	let runs = sys.lines(out.standardOutput)
-	for line in runs 'runs'
-		let fields = line.trim().split("\t")
-		if fields.count() < 4 then continue 'runs'
-		let conclusion = fields.get(0)
-		if conclusion != "success" and conclusion != "failure" then continue 'runs'
-		let short = shortRevision(fields.get(1))
-		if conclusion == "success" 'green'
-			print("main's last decided CI run: {short} {conclusion} ({fields.get(2)})\n")
-			return
-		end 'green'
-		print("NOTE: main is red: its last decided CI run is {short} {conclusion} ({fields.get(2)}, {fields.get(3)}); a red main with a known owner does not stop a landing: name what is red and who has it in the report, and hold only if nobody owns it or this change touches what fails\n")
-		return
-	end 'runs'
-	print("NOTE: main's last decided CI run is not known (gh run list: none of the last {runs.count()} finished runs ended in success or failure): look it up before the report\n")
+	print(mainVerdictNote(sys.lines(out.standardOutput)))
 end 'mainCINote'
+
+// mainVerdictNote reads main's newest commits, newest first, each "<sha>\t<state>\t<url>": the newest green or red one is main's
+// last decided verdict, and an undecided one newer than it gets a NOTE of its own, as it is neither green nor red and the next
+// decided run covers its commits.
+export function mainVerdictNote(commits StringArray) returns String
+	var undecided = ""
+	for line in commits 'commits'
+		let fields = line.split("\t")
+		if fields.count() < 2 'malformed'
+			return "NOTE: main's last decided CI verdict is not known (gh api graphql gave the line \"{line}\"): look it up before the report\n"
+		end 'malformed'
+		let state = fields.get(1).trim()
+		if state == verdictNone then continue 'commits'
+		let short = shortRevision(fields.get(0).trim())
+		var url = ""
+		if fields.count() > 2 then url = fields.get(2).trim().clone()
+		if state == verdictGreen then return "main's last decided CI verdict: {short} green ({url})\n{undecided}"
+		if state == verdictRed 'red'
+			return "NOTE: main is red: its last decided CI verdict is {short} red ({url}); a red main with a known owner does not stop a landing: name what is red and who has it in the report, and hold only if nobody owns it or this change touches what fails\n{undecided}"
+		end 'red'
+		if undecided == "" then undecided = undecidedNote(short, state: state, url: url)
+	end 'commits'
+	return "NOTE: main's last decided CI verdict is not known (none of main's last {commits.count()} commits has a green or red ci/main-verdict): look it up before the report\n{undecided}"
+end 'mainVerdictNote'
+
+// undecidedNote is the NOTE of a commit of main whose CI verdict is neither green nor red.
+function undecidedNote(short String, state String, url String) returns String
+	if state == verdictPending then return "NOTE: main is undecided at {short}: a lane got no runner, and its re-run is due ({url})\n"
+	if state == verdictError then return "NOTE: main is undecided at {short}: a lane got no runner and no re-run will follow; re-run the failed jobs or push again ({url})\n"
+	return "NOTE: main is undecided at {short}: its CI verdict is {state} ({url})\n"
+end 'undecidedNote'
 
 // planNameWidth is the width of a step's name in the lines of the plan.
 let planNameWidth = 28

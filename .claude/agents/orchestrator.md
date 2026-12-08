@@ -117,8 +117,8 @@ on the other account. Your fleet id is `orchestrator`.
   `run_in_background`. It polls GitHub, not you, so waiting costs no usage, and it heartbeats for you (at
   its start and every 10 minutes), so the account has a usage sample even when none
   of its workers can report one. It exits with a digest, one line per finding under the check that found
-  it: `message` (an unread message, with its id and body), or, new since it started, `main-red` (the
-  latest `ci` run on `main` failed), `silent` (the heartbeat of a session holding a task is over 60 minutes old), `budget` (an
+  it: `message` (an unread message, with its id and body), or, new since it started, `main-red` (main's
+  last decided CI verdict, the commit status `ci/main-verdict`, is red), `silent` (the heartbeat of a session holding a task is over 60 minutes old), `budget` (an
   account's action changed to `start` or `stop`; a change to `pause` or `hold` asks nothing of you and
   wakes no one), `unprioritized` (an open Roadmap issue without a priority), `release` (a
   parked task with nothing open left to wait on) and `metrics` (the self-compile table, per Host cell:

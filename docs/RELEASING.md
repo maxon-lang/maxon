@@ -131,16 +131,18 @@ the other installs a compiler that cannot compile anything.
   is not, and says so on stderr; it leaves a `<archive>.untested` marker beside the archive, and
   `--publish` flags that archive in the release notes' asset list. Use it for a target you
   have no hardware for, never as a shortcut past a runner you do have.
-- ⭐ **CI'S GREEN RUN OF THE TAGGED COMMIT IS THE PROOF THE SUITES PASSED.** `release.yml`'s `ci` job runs
-  `tools/scripts/ci-green.sh` on the tag's commit and fails the release unless the latest `ci.yml` run for that
-  exact sha concluded `success`; it waits (up to 75 minutes) for a run still going, and a missing, red or
-  cancelled run fails with the commit named. The package jobs then run `release.sh --package --skip-tests`,
+- ⭐ **CI'S GREEN VERDICT ON THE TAGGED COMMIT IS THE PROOF THE SUITES PASSED.** `release.yml`'s `ci` job runs
+  `tools/scripts/ci-green.sh` on the tag's commit and fails the release unless CI's verdict on that exact sha, the
+  commit status `ci/main-verdict` (`docs/COMPILER.md`, "Continuous integration"), is `success`; it waits (up to 75
+  minutes) for a run still going and for a `pending` verdict, whose lanes that got no runner are being re-run, and a
+  missing or red verdict fails with the commit named, as does an undecided one no re-run will follow (`error`: re-run
+  the failed jobs or push again). The package jobs then run `release.sh --package --skip-tests`,
   which is why packaging takes about a minute and not ten to twenty-five. Run without `--skip-tests` the
   script still runs the suites, which is what a local run wants.
 - ⛔ **A FIX PUSHED TO `release/X.Y.Z` NEEDS GREEN CI BEFORE (OR WHILE) IT IS TAGGED.** `ci.yml` runs on
   pushes to `release/**`, so pushing the branch starts it; tagging at once is fine, since `ci` waits for it.
-  A commit CI never ran (for example a `main` commit a batched run skipped) has no run to find: dispatch
-  one with `gh workflow run ci.yml --ref <branch>` and tag when it is green.
+  A commit CI never ran (for example a `main` commit a batched run skipped) has no verdict to find: dispatch
+  a run with `gh workflow run ci.yml --ref <branch>` and tag when its verdict is green.
 
 ### `--publish` — once, anywhere, over what the first half left
 

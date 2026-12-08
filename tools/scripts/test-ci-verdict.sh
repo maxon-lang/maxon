@@ -1,0 +1,288 @@
+#!/usr/bin/env bash
+#
+# Tests for tools/scripts/ci-verdict.sh: the verdict of an attempt's jobs, the state it publishes and whether ci-rerun.yml
+# re-runs it. GitHub is a stub that answers from fixtures with the script's own jq, so the run asks nothing of the network.
+
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$repo_root"
+. tools/scripts/ci-verdict.sh
+. tools/scripts/lib/system-temp.sh
+
+fail() {
+	echo "test-ci-verdict.sh: FAIL: $*" >&2
+	exit 1
+}
+
+assert_eq() {
+	local actual="$1" expected="$2" label="$3"
+	[ "$actual" = "$expected" ] || fail "$label: got '$actual', expected '$expected'"
+}
+
+temp_make dir test-ci-verdict
+work="$TempMade"
+calls="$work/calls"
+
+# A job as the jobs API gives it: a runner id of 0 and no steps is how GitHub leaves a job its broker never placed.
+job() {
+	local name="$1" status="$2" conclusion="$3" runner="$4" steps="$5" list="" i
+	for ((i = 0; i < steps; i++)); do
+		list="$list${list:+,}{\"name\":\"step $i\"}"
+	done
+	printf '{"name":"%s","status":"%s","conclusion":%s,"runner_id":%s,"steps":[%s]}' "$name" "$status" "$conclusion" "$runner" "$list"
+}
+
+lane() {
+	job "$1" completed "\"$2\"" "$3" "$4"
+}
+
+never_acquired() {
+	lane "$1" cancelled 0 0
+}
+
+# The verdict job is still running when it classifies its own attempt.
+verdict_running() {
+	job verdict in_progress null 1000023750 1
+}
+
+jobs_file() {
+	local path="$work/$1" IFS=,
+	shift
+	printf '{"total_count":%d,"jobs":[%s]}\n' "$#" "$*" >"$path"
+	echo "$path"
+}
+
+classified() {
+	classify_jobs <"$1"
+}
+
+green="$(jobs_file green.json "$(lane linux-x64 success 1000023739 6)" "$(lane macos-arm64 success 1000023559 6)" "$(lane linux-arm64 skipped null 0)" "$(verdict_running)")"
+failed="$(jobs_file failed.json "$(lane linux-x64 failure 1000023739 6)" "$(lane macos-arm64 success 1000023559 6)" "$(verdict_running)")"
+timed_out="$(jobs_file timed-out.json "$(lane linux-x64 timed_out 1000023739 6)" "$(verdict_running)")"
+ran_then_cancelled="$(jobs_file ran-then-cancelled.json "$(lane windows-x64 cancelled 1000023741 4)" "$(lane linux-x64 success 1000023739 6)" "$(verdict_running)")"
+runner_then_cancelled="$(jobs_file runner-then-cancelled.json "$(lane windows-x64 cancelled 1000023741 0)" "$(verdict_running)")"
+steps_then_cancelled="$(jobs_file steps-then-cancelled.json "$(lane windows-x64 cancelled 0 2)" "$(verdict_running)")"
+# The jobs of run 47948441834's first attempt, where GitHub never placed macos-arm64.
+unplaced="$(jobs_file unplaced.json "$(never_acquired macos-arm64)" "$(lane windows-x64-cross success 1000023740 6)" "$(lane macos-arm64-cross success 1000023745 6)" "$(lane arm64-compiler success 1000023736 7)" "$(lane linux-x64-fuzz success 1000023737 5)" "$(lane windows-x64 success 1000023741 6)" "$(lane linux-x64-cross success 1000023738 5)" "$(lane linux-x64 success 1000023739 6)" "$(lane linux-arm64 success 1000023744 8)" "$(verdict_running)")"
+unplaced_both="$(jobs_file unplaced-both.json "$(never_acquired macos-arm64)" "$(never_acquired macos-arm64-cross)" "$(lane linux-x64 success 1000023739 6)" "$(verdict_running)")"
+unplaced_and_failed="$(jobs_file unplaced-and-failed.json "$(never_acquired macos-arm64)" "$(lane linux-x64 failure 1000023739 6)" "$(verdict_running)")"
+unplaced_dependency="$(jobs_file unplaced-dependency.json "$(never_acquired arm64-compiler)" "$(lane linux-arm64 skipped null 0)" "$(verdict_running)")"
+unplaced_verdict_done="$(jobs_file unplaced-verdict-done.json "$(never_acquired macos-arm64)" "$(lane verdict success 1000023750 3)")"
+unfinished="$(jobs_file unfinished.json "$(job linux-x64 in_progress null 1000023739 2)" "$(verdict_running)")"
+unhandled="$(jobs_file unhandled.json "$(lane linux-x64 action_required 0 0)" "$(verdict_running)")"
+only_verdict="$(jobs_file only-verdict.json "$(verdict_running)")"
+
+assert_eq "$(classified "$green")" "green	" "every lane passed or was skipped"
+assert_eq "$(classified "$failed")" "red	linux-x64" "a failed lane"
+assert_eq "$(classified "$timed_out")" "red	linux-x64" "a lane that timed out"
+assert_eq "$(classified "$ran_then_cancelled")" "red	windows-x64" "a lane cancelled after it ran steps"
+assert_eq "$(classified "$runner_then_cancelled")" "red	windows-x64" "a lane cancelled after a runner took it"
+assert_eq "$(classified "$steps_then_cancelled")" "red	windows-x64" "a lane cancelled with steps and no runner id"
+assert_eq "$(classified "$unplaced")" "undecided	macos-arm64" "a lane GitHub never placed"
+assert_eq "$(classified "$unplaced_both")" "undecided	macos-arm64, macos-arm64-cross" "two lanes GitHub never placed"
+assert_eq "$(classified "$unplaced_and_failed")" "red	linux-x64" "a lane never placed beside a failed one"
+assert_eq "$(classified "$unplaced_dependency")" "undecided	arm64-compiler" "a lane skipped because its dependency was never placed"
+assert_eq "$(classified "$unplaced_verdict_done")" "undecided	macos-arm64" "the verdict job is no lane once it has finished"
+
+for refused in "$unfinished" "$unhandled" "$only_verdict"; do
+	if (classified "$refused") >/dev/null 2>&1; then
+		fail "$(basename "$refused") must be refused, not classified"
+	fi
+done
+
+assert_eq "$(decide green 1 yes no)" success "green"
+assert_eq "$(decide red 1 yes no)" failure "red"
+assert_eq "$(decide red 4 no yes)" failure "red, whatever the bound"
+assert_eq "$(decide undecided 1 yes no)" pending "undecided at the first attempt"
+assert_eq "$(decide undecided 3 yes no)" pending "undecided at the third attempt"
+assert_eq "$(decide undecided 4 yes no)" error "undecided at the fourth attempt"
+assert_eq "$(decide undecided 1 yes yes)" error "undecided with a newer run"
+assert_eq "$(decide undecided 1 no no)" error "undecided where no re-run comes"
+for refused in "amber 1 yes no" "green x yes no" "green 1 maybe no" "green 1 yes maybe"; do
+	# shellcheck disable=SC2086
+	if (decide $refused) >/dev/null 2>&1; then
+		fail "decide $refused must be refused"
+	fi
+done
+
+assert_eq "$(rerun_eligible push main true)" yes "a push to main"
+assert_eq "$(rerun_eligible push release/0.3.0 true)" yes "a push to a release branch"
+assert_eq "$(rerun_eligible push cloud/x true)" no "a push to a cloud branch"
+assert_eq "$(rerun_eligible workflow_dispatch main true)" no "a dispatched run"
+assert_eq "$(rerun_eligible push main false)" no "a push of another repository"
+
+# GitHub, from fixtures, first on PATH so that ci-green.sh's calls reach it too: a GET answers with its endpoint's fixture
+# through the caller's jq, a POST is recorded. gh's own jq ends a line with a bare newline, which jq on Windows does not.
+mkdir -p "$work/bin"
+printf '%s\n' '#!/usr/bin/env bash
+set -euo pipefail
+[ "$1" = api ] || { echo "unexpected gh $*" >&2; exit 3; }
+shift
+endpoint="" expression="" method=GET fields=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-X) method="$2"; shift 2 ;;
+		--jq) expression="$2"; shift 2 ;;
+		-f|-F) fields="$fields $2"; shift 2 ;;
+		--silent) shift ;;
+		*) endpoint="$1"; shift ;;
+	esac
+done
+if [ "$method" = POST ]; then
+	echo "POST $endpoint$fields" >>"$STUB_CALLS"
+	exit 0
+fi
+case "$endpoint" in
+	repos/o/r/actions/runs/7) fixture="$STUB_DIR/run.json" ;;
+	repos/o/r/actions/runs/7/attempts/*/jobs\?per_page=100) fixture="$STUB_JOBS" ;;
+	repos/o/r/actions/workflows/99/runs) fixture="$STUB_DIR/runs.json" ;;
+	repos/o/r/actions/workflows/ci.yml/runs\?head_sha=abc123\&per_page=100) fixture="$STUB_DIR/commit-runs.json" ;;
+	repos/o/r/commits/abc123/status\?per_page=100) fixture="$STUB_DIR/status.json" ;;
+	*) echo "no fixture for GET $endpoint" >&2; exit 3 ;;
+esac
+if [ -n "$expression" ]; then
+	jq -r "$expression" "$fixture" | tr -d "\r"
+else
+	cat "$fixture"
+fi' >"$work/bin/gh"
+chmod +x "$work/bin/gh"
+export PATH="$work/bin:$PATH" STUB_DIR="$work" STUB_CALLS="$calls"
+
+stage_run() {
+	local event="$1" branch="$2" latest="$3" head_repository="$4" newer="$5" status="${6:-in_progress}"
+	printf '{"event":"%s","head_branch":"%s","status":"%s","run_number":12,"run_attempt":%s,"workflow_id":99,"head_sha":"abc123","html_url":"https://github.com/o/r/actions/runs/7","head_repository":{"full_name":"%s"},"repository":{"full_name":"o/r"}}\n' \
+		"$event" "$branch" "$status" "$latest" "$head_repository" >"$work/run.json"
+	if [ "$newer" = yes ]; then
+		printf '{"workflow_runs":[{"run_number":13},{"run_number":12},{"run_number":11}]}\n' >"$work/runs.json"
+	else
+		printf '{"workflow_runs":[{"run_number":12},{"run_number":11}]}\n' >"$work/runs.json"
+	fi
+	: >"$calls"
+}
+
+expect_state() {
+	local attempt="$1" want="$2" label="$3"
+	attempt_state o/r 7 "$attempt"
+	assert_eq "$State" "$want" "$label"
+}
+
+export STUB_JOBS="$unplaced"
+stage_run push main 1 o/r no
+expect_state 1 pending "never placed, first attempt, nothing newer"
+assert_eq "$Description" "undecided: macos-arm64 got no runner; re-run 1 of 3 is due" "the description of a pending attempt"
+assert_eq "$Sha" "abc123" "the run's commit"
+stage_run push main 3 o/r no
+expect_state 3 pending "never placed, third attempt"
+stage_run push main 4 o/r no
+expect_state 4 error "never placed, fourth attempt"
+assert_eq "$Description" "undecided: macos-arm64 got no runner; re-run the failed jobs or push again" "the description of a final undecided attempt"
+stage_run push main 1 o/r yes
+expect_state 1 error "never placed, a newer run on the branch"
+stage_run push main 2 o/r no
+expect_state 1 error "never placed, a newer attempt of the run"
+stage_run push release/0.3.0 1 o/r no
+expect_state 1 pending "never placed on a release branch"
+stage_run push cloud/x 1 o/r no
+expect_state 1 error "never placed on a branch ci-rerun.yml does not re-run"
+stage_run workflow_dispatch main 1 o/r no
+expect_state 1 error "never placed in a dispatched run"
+stage_run push main 1 fork/r no
+expect_state 1 error "never placed in another repository's push"
+
+export STUB_JOBS="$unplaced_and_failed"
+stage_run push main 1 o/r no
+expect_state 1 failure "never placed beside a failure"
+assert_eq "$Description" "red: linux-x64" "the description of a red attempt"
+export STUB_JOBS="$green"
+stage_run push main 1 o/r no
+expect_state 1 success "green"
+assert_eq "$Description" "green" "the description of a green attempt"
+
+export STUB_JOBS="$unplaced"
+stage_run push main 1 o/r no
+assert_eq "$(publish o/r 7 1 2>/dev/null)" pending "publish prints the state"
+assert_eq "$(cat "$calls")" "POST repos/o/r/statuses/abc123 state=pending context=ci/main-verdict target_url=https://github.com/o/r/actions/runs/7 description=undecided: macos-arm64 got no runner; re-run 1 of 3 is due" "publish posts the status"
+
+stage_run push main 1 o/r no
+rerun o/r 7 1 >/dev/null
+assert_eq "$(cat "$calls")" "POST repos/o/r/actions/runs/7/rerun-failed-jobs" "a pending attempt is re-run"
+stage_run push main 4 o/r no
+rerun o/r 7 4 >/dev/null
+assert_eq "$(cat "$calls")" "" "the fourth attempt is not re-run"
+stage_run push main 1 o/r yes
+rerun o/r 7 1 >/dev/null
+assert_eq "$(cat "$calls")" "" "an attempt with a newer run is not re-run"
+export STUB_JOBS="$unplaced_and_failed"
+stage_run push main 1 o/r no
+rerun o/r 7 1 >/dev/null
+assert_eq "$(cat "$calls")" "" "a red attempt is not re-run"
+
+assert_contains() {
+	local haystack="$1" needle="$2" label="$3"
+	case "$haystack" in
+		*"$needle"*) ;;
+		*) fail "$label: expected '$needle' in '$haystack'" ;;
+	esac
+}
+
+stage_status() {
+	if [ -z "$1" ]; then
+		printf '{"statuses":[{"context":"other","state":"success","target_url":"x"}]}\n' >"$work/status.json"
+	else
+		printf '{"statuses":[{"context":"other","state":"failure","target_url":"x"},{"context":"ci/main-verdict","state":"%s","target_url":"https://github.com/o/r/actions/runs/7"}]}\n' "$1" >"$work/status.json"
+	fi
+}
+
+stage_commit_runs() {
+	printf '{"workflow_runs":[%s]}\n' "$1" >"$work/commit-runs.json"
+}
+
+# ci-green.sh with no time to wait: one look, then its answer.
+green_says() {
+	local rc=0 out
+	out="$(CI_GREEN_TIMEOUT_MINUTES=0 CI_GREEN_POLL_SECONDS=0 bash tools/scripts/ci-green.sh abc123 o/r 2>&1)" || rc=$?
+	printf '%s %s' "$rc" "$out"
+}
+
+stage_commit_runs '{"event":"push","status":"completed","html_url":"u"}'
+export STUB_JOBS="$unplaced"
+stage_run push main 1 o/r no completed
+stage_status success
+assert_contains "$(green_says)" "0 CI is green for abc123" "ci-green.sh on a green verdict"
+stage_status failure
+assert_contains "$(green_says)" "1 ::error title=CI was not green" "ci-green.sh on a red verdict"
+stage_status error
+assert_contains "$(green_says)" "1 ::error title=CI is undecided" "ci-green.sh fails at once on a final undecided verdict"
+stage_status pending
+assert_contains "$(green_says)" "re-run of the lanes that got no runner is due" "ci-green.sh waits on a pending verdict whose re-run is due"
+assert_contains "$(green_says)" "title=CI did not decide" "ci-green.sh gives up on a pending verdict at its timeout"
+stage_run push main 1 o/r yes completed
+assert_contains "$(green_says)" "1 ::error title=CI is undecided" "ci-green.sh fails at once on a pending verdict a newer run made final"
+stage_run push main 1 o/r yes in_progress
+assert_contains "$(green_says)" "re-run of the lanes that got no runner is due" "ci-green.sh waits on a pending verdict while its run goes on"
+stage_status ""
+stage_commit_runs ""
+assert_contains "$(green_says)" "no ci.yml run for abc123 yet" "ci-green.sh before any run"
+stage_commit_runs '{"event":"pull_request","status":"completed","html_url":"p"},{"event":"push","status":"in_progress","html_url":"u"}'
+assert_contains "$(green_says)" "waiting for CI on abc123: u is not finished" "ci-green.sh while a run goes on"
+stage_commit_runs '{"event":"pull_request","status":"completed","html_url":"p"}'
+assert_contains "$(green_says)" "no ci.yml run for abc123 yet" "ci-green.sh passes over a pull request's run"
+stage_commit_runs '{"event":"push","status":"completed","html_url":"u"}'
+assert_contains "$(green_says)" "1 ::error title=No CI verdict" "ci-green.sh on finished runs that published no verdict"
+
+history="c5 NONE
+c4 ERROR
+c3 PENDING
+c2 FAILURE
+c1 SUCCESS"
+assert_eq "$(first_decided_before <<<"$history")" "c2 failure" "the newest decided commit before the first"
+assert_eq "$(first_decided_before <<<"c2 SUCCESS
+c1 FAILURE")" "c1 failure" "the commit itself is not its own base"
+assert_eq "$(first_decided_before <<<"c5 NONE
+c4 ERROR")" "" "no decided commit"
+assert_eq "$(decided_before_commit c4 <<<"$history")" 0 "only undecided commits after c4"
+assert_eq "$(decided_before_commit c1 <<<"$history")" 1 "one decided commit after c1"
+assert_eq "$(decided_before_commit c0 <<<"$history")" 2 "a commit older than the history"
+
+echo "test-ci-verdict.sh: all cases passed"

@@ -47,11 +47,11 @@ const TOKENS_PER_THOUSAND = 1000;
 const UNKNOWN_FIGURE = '-';
 const PUBLIC_REPO = 'maxon-lang/maxon';
 const CI_WORKFLOW = 'ci';
-const RUN_COMPLETED = 'completed';
-const RUN_FAILED = 'failure';
-const RUN_PASSED = 'success';
-const RUN_VERDICTS = [RUN_PASSED, RUN_FAILED];
-const MAIN_RUNS_SCANNED = 20;
+const CI_VERDICT_CONTEXT = 'ci/main-verdict';
+const VERDICT_GREEN = 'SUCCESS';
+const VERDICT_RED = 'FAILURE';
+const VERDICTS_DECIDED = [VERDICT_GREEN, VERDICT_RED];
+const MAIN_COMMITS_SCANNED = 100;
 
 function fail(message) {
   console.error(`fleet: ${message}`);
@@ -1016,10 +1016,22 @@ function commandGate(options) {
   console.log(`gate of ${commit} on ${machine}: ${worked} s (${rows.length} recorded)`);
 }
 
+const MAIN_VERDICTS_QUERY = `query($owner: String!, $name: String!, $branch: String!, $depth: Int!) {
+  repository(owner: $owner, name: $name) {
+    ref(qualifiedName: $branch) {
+      target { ... on Commit { history(first: $depth) { nodes { oid status { context(name: "${CI_VERDICT_CONTEXT}") { state targetUrl } } } } } }
+    }
+  }
+}`;
+
+// Main's last decided verdict (docs/COMPILER.md, "Continuous integration"): a commit whose verdict is undecided (pending or
+// error, a lane GitHub never gave a runner) is passed over, as the next decided run covers it.
 function redMain() {
-  const runs = JSON.parse(gh(['run', 'list', '-R', PUBLIC_REPO, '--branch', MAIN_BRANCH, '--workflow', CI_WORKFLOW, '--limit', String(MAIN_RUNS_SCANNED), '--json', 'conclusion,headSha,status,url']));
-  const latestVerdict = runs.find(run => run.status === RUN_COMPLETED && RUN_VERDICTS.includes(run.conclusion));
-  return latestVerdict?.conclusion === RUN_FAILED ? [latestVerdict] : [];
+  const [owner, name] = PUBLIC_REPO.split('/');
+  const answer = JSON.parse(gh(['api', 'graphql', '-f', `query=${MAIN_VERDICTS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`,
+    '-f', `branch=${MAIN_BRANCH}`, '-F', `depth=${MAIN_COMMITS_SCANNED}`]));
+  const decided = answer.data.repository.ref.target.history.nodes.find(commit => VERDICTS_DECIDED.includes(commit.status?.context?.state));
+  return decided?.status.context.state === VERDICT_RED ? [{ headSha: decided.oid, url: decided.status.context.targetUrl }] : [];
 }
 
 // `pause` and `hold` leave every worker as it is, so only a pace the orchestrator acts on wakes it.
@@ -1035,7 +1047,7 @@ const WAKE_CHECKS = [
   },
   {
     name: 'main-red',
-    findings: () => redMain().map(run => ({ key: run.headSha, line: `${CI_WORKFLOW} failed on ${MAIN_BRANCH} at ${run.headSha}: ${run.url}` })),
+    findings: () => redMain().map(run => ({ key: run.headSha, line: `${CI_WORKFLOW} is red on ${MAIN_BRANCH} at ${run.headSha}: ${run.url}` })),
   },
   {
     name: 'silent',

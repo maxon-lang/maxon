@@ -18,7 +18,8 @@ what the issue needs:
 
 **A red lane on main is an issue labelled `ci-red`, `bug`, `accepted` and `priority: high`**, assigned
 ahead of every other. Its **Repro** is the run URL, the lane and the failing case; its **Suspects** are the
-commits between the last green run and the first red one (`gh run list`, then `git log <green>..<red>`).
+commits between the last green verdict and the first red one (the commit status `ci/main-verdict` of main's commits,
+which a commit with an undecided verdict does not settle, then `git log <green>..<red>`).
 
 **The orchestrator asks the culprit** with one message to every live session: the lane, the failing case,
 the run URL and the suspect shas, and *"Did your current task push one of these? If so, take this
