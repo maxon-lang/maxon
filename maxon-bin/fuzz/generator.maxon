@@ -26,6 +26,24 @@ enum Kind
 	kFrozen
 end 'Kind'
 
+// instanceBase is the generic type whose instances are of the kind.
+function instanceBase(kind Kind) returns String
+	return match kind 'kind'
+		kArray gives "Array"
+		kSlotMap gives "SlotMap"
+		kList gives "List"
+		kSlotKey gives "SlotKey"
+		kOption gives "Option"
+		kFrozen gives "frozen"
+		kCount gives panic("fuzz: Count is no generic type")
+		kBool gives panic("fuzz: bool is no generic type")
+		kByte gives panic("fuzz: Small is no generic type")
+		kString gives panic("fuzz: String is no generic type")
+		kRecord gives panic("fuzz: a record is no generic type")
+		kUnion gives panic("fuzz: a union is no generic type")
+	end 'kind'
+end 'instanceBase'
+
 // constName is the name of a record's constant in the data.
 let constName = "CONST"
 
@@ -268,27 +286,47 @@ type Generator
 		return Generator{rng: Rand.new(seed), tys: tys, tyIndex: TyIndex.new(), records: RecordList.create(0), unions: UnionList.create(0), fns: FnList.create(0), lazyFns: LazyFnList.create(0), aliases: project.CountList.create(0), out: StringList.create(0), indent: 0, labels: 0, names: 0, scopes: Scopes.create(0), vars: VarList.create(0), store: PlaceList.create(0), hasRet: false, ret: 0, loop: 0, budget: 0, guards: StringList.create(0), pendingInit: project.CountList.create(0), carelessPercent: 0, arraysOnly: false, sharing: false, sinsLeft: 0, heldSin: false, inMain: false, tries: 0, sinning: false, recent: 0, recentOK: false, mainAt: 0}
 	end 'new'
 
-	// kindOf is the kind of a type.
-	function kindOf(t Count) returns Kind
-		return (try tys.get(t) otherwise panic("tys: index out of range")).kind
-	end 'kindOf'
+	function tyAt(t Count) returns borrowed Ty
+		return try tys.get(t) otherwise panic("Generator.tys: an index past the end")
+	end 'tyAt'
 
-	function srcOf(t Count) returns String
-		return (try tys.get(t) otherwise panic("tys: index out of range")).src.clone()
-	end 'srcOf'
+	function recordAt(ri Count) returns borrowed Record
+		return try records.get(ri) otherwise panic("Generator.records: an index past the end")
+	end 'recordAt'
 
-	function argOf(t Count, index Count) returns Count
-		return (try tys.get(t) otherwise panic("tys: index out of range")).argAt(index)
-	end 'argOf'
+	function unionAt(ui Count) returns borrowed Union
+		return try unions.get(ui) otherwise panic("Generator.unions: an index past the end")
+	end 'unionAt'
+
+	function varAt(v Count) returns borrowed Variable
+		return try vars.get(v) otherwise panic("Generator.vars: an index past the end")
+	end 'varAt'
+
+	function placeAt(p Count) returns borrowed Place
+		return try store.get(p) otherwise panic("Generator.store: an index past the end")
+	end 'placeAt'
+
+	function fnAt(f Count) returns borrowed Fn
+		return try fns.get(f) otherwise panic("Generator.fns: an index past the end")
+	end 'fnAt'
+
+	function setMoved(mutates self, v Count, moved bool)
+		(try vars.get(v) otherwise panic("Generator.vars: an index past the end")).moved = moved
+	end 'setMoved'
+
+	// pickIn is one of the handles of a list that is not empty.
+	function pickIn(mutates self, handles project.CountList) returns Count
+		return try handles.get(self.pick(handles.count())) otherwise panic("fuzz: a pick from an empty list")
+	end 'pickIn'
 
 	// elementTypeOf is the type of an element of a collection: the last of its arguments.
 	function elementTypeOf(t Count) returns Count
-		let last = try (try tys.get(t) otherwise panic("tys: index out of range")).args.count() - 1 otherwise panic("fuzz: a collection with no arguments")
-		return (try tys.get(t) otherwise panic("tys: index out of range")).argAt(last)
+		let last = try self.tyAt(t).args.count() - 1 otherwise panic("fuzz: a collection with no arguments")
+		return self.tyAt(t).argAt(last)
 	end 'elementTypeOf'
 
 	function managed(t Count) returns bool
-		let k = (try tys.get(t) otherwise panic("tys: index out of range")).kind
+		let k = self.tyAt(t).kind
 		return k != Kind.kCount and k != Kind.kBool and k != Kind.kByte and k != Kind.kSlotKey
 	end 'managed'
 
@@ -299,10 +337,10 @@ type Generator
 	// typeExpr is a type written as an expression, to call a static function or name a case on it. An instance of a generic type
 	// is written through a typealias, which the program declares before its other declarations.
 	function typeExpr(mutates self, t Count) returns String
-		if (try tys.get(t) otherwise panic("tys: index out of range")).args.count() == 0 and not containsText((try tys.get(t) otherwise panic("tys: index out of range")).name, needle: " ") then return (try tys.get(t) otherwise panic("tys: index out of range")).src.clone()
-		if (try tys.get(t) otherwise panic("tys: index out of range")).alias != "" then return (try tys.get(t) otherwise panic("tys: index out of range")).alias.clone()
+		if self.tyAt(t).args.count() == 0 and not containsText(self.tyAt(t).name, needle: " ") then return self.tyAt(t).src.clone()
+		if self.tyAt(t).alias != "" then return self.tyAt(t).alias.clone()
 		let name = "I{aliases.count()}"
-		(try tys.get(t) otherwise panic("tys: index out of range")).alias = name.clone()
+		(try tys.get(t) otherwise panic("Generator.tys: an index past the end")).alias = name.clone()
 		aliases.push(t)
 		return name
 	end 'typeExpr'
@@ -312,7 +350,7 @@ type Generator
 		var text = ByteArray.create(0)
 		for i in 0 upto aliases.count() 'each'
 			let t = aliases.get(i)
-			text.append("{kwTypealias} {(try tys.get(t) otherwise panic("tys: index out of range")).alias} = {(try tys.get(t) otherwise panic("tys: index out of range")).src}\n\n".toByteArray())
+			text.append("{kwTypealias} {self.tyAt(t).alias} = {self.tyAt(t).src}\n\n".toByteArray())
 		end 'each'
 		return String.from(text)
 	end 'aliasDecls'
@@ -322,7 +360,7 @@ type Generator
 	function instanceSrc(base String, args project.CountList) returns String
 		var parts = StringList.create(0)
 		for i in 0 upto args.count() 'each'
-			parts.push((try tys.get(args.get(i)) otherwise panic("tys: index out of range")).src.clone())
+			parts.push(self.tyAt(args.get(i)).src.clone())
 		end 'each'
 		if parts.count() == 1 and not containsText(parts.get(0), needle: " {kwWith} ") 'single'
 			return "{base} {kwWith} {parts.get(0)}"
@@ -340,44 +378,17 @@ type Generator
 		return id
 	end 'intern'
 
-	function internInstance(mutates self, kind Kind, base String, consumes args project.CountList) returns Count
-		let src = self.instanceSrc(base, args: args)
+	// instanceOf is the instance of the generic type of the kind whose one argument is e.
+	function instanceOf(mutates self, kind Kind, e Count) returns Count
+		var args = project.CountList.create(0)
+		args.push(e)
+		let src = self.instanceSrc(instanceBase(kind), args: args)
 		return self.intern(kind, name: "", args: args, src: src)
-	end 'internInstance'
+	end 'instanceOf'
 
 	function internNamed(mutates self, kind Kind, name String) returns Count
 		return self.intern(kind, name: name.clone(), args: project.CountList.create(0), src: name.clone())
 	end 'internNamed'
-
-	function arrayOf(mutates self, e Count) returns Count
-		var args = project.CountList.create(0)
-		args.push(e)
-		return self.internInstance(Kind.kArray, base: "Array", args: args)
-	end 'arrayOf'
-
-	function slotMapOf(mutates self, e Count) returns Count
-		var args = project.CountList.create(0)
-		args.push(e)
-		return self.internInstance(Kind.kSlotMap, base: "SlotMap", args: args)
-	end 'slotMapOf'
-
-	function listOf(mutates self, e Count) returns Count
-		var args = project.CountList.create(0)
-		args.push(e)
-		return self.internInstance(Kind.kList, base: "List", args: args)
-	end 'listOf'
-
-	function slotKeyOf(mutates self, e Count) returns Count
-		var args = project.CountList.create(0)
-		args.push(e)
-		return self.internInstance(Kind.kSlotKey, base: "SlotKey", args: args)
-	end 'slotKeyOf'
-
-	function optionOf(mutates self, e Count) returns Count
-		var args = project.CountList.create(0)
-		args.push(e)
-		return self.internInstance(Kind.kOption, base: "Option", args: args)
-	end 'optionOf'
 
 	function chance(mutates self, percent Count) returns bool
 		return rng.chance(percent)
@@ -443,23 +454,30 @@ type Generator
 			if which == 2 then return tBool
 			return tCount
 		end 'scalar'
-		if n < 6 then return try managedList.get(self.pick(managedList.count())) otherwise panic("managedList: index out of range")
+		if n < 6 then return self.pickIn(managedList)
 		if n < 7 'array'
 			let inner = self.elementType()
-			return self.arrayOf(inner)
+			return self.instanceOf(Kind.kArray, e: inner)
 		end 'array'
 		if n < 8 'option'
 			let inner = self.elementType()
-			return self.optionOf(inner)
+			return self.instanceOf(Kind.kOption, e: inner)
 		end 'option'
 		if n < 9 and not arraysOnly 'pool'
 			let inner = self.elementType()
-			return self.slotMapOf(inner)
+			return self.instanceOf(Kind.kSlotMap, e: inner)
 		end 'pool'
 		let inner = self.elementType()
-		if self.pick(2) == 0 then return self.listOf(inner)
-		return self.arrayOf(inner)
+		if self.pick(2) == 0 then return self.instanceOf(Kind.kList, e: inner)
+		return self.instanceOf(Kind.kArray, e: inner)
 	end 'anyType'
+
+	// valueType is the type anyType picks, unless it is a slot key, which only an insert makes.
+	function valueType(mutates self) returns Option with Count
+		let t = self.anyType()
+		if self.tyAt(t).kind == Kind.kSlotKey then return Option.none
+		return Option.some(t)
+	end 'valueType'
 
 	// elementType is a type an array, a slot map or an option holds.
 	function elementType(mutates self) returns Count
@@ -470,7 +488,7 @@ type Generator
 		if n < 3 then return tCount
 		if n < 5 then return tString
 		let managedList = self.managedTypes()
-		return try managedList.get(self.pick(managedList.count())) otherwise panic("managedList: index out of range")
+		return self.pickIn(managedList)
 	end 'elementType'
 
 	// recordIndex is the index of the record that declares t, when t is a record.
@@ -497,7 +515,7 @@ type Generator
 	end 'isUnion'
 
 	function isBox(t Count) returns bool
-		return hasPrefix((try tys.get(t) otherwise panic("tys: index out of range")).name, prefix: "Box")
+		return hasPrefix(self.tyAt(t).name, prefix: "Box")
 	end 'isBox'
 
 	// Declarations
@@ -523,11 +541,8 @@ type Generator
 		for which in 0 upto 2 'boxes'
 			var name = "Box {kwWith} Count"
 			if which == 1 then name = "Box {kwWith} String"
-			let t = self.internNamed(Kind.kRecord, name: name)
 			let item = self.boxed(name)
-			var rec = Record.new(t)
-			rec.fields.push(Field.make("item", t: item, isVar: true))
-			rec.methods.push(Fn.make("peek", params: ParamList.create(0), hasRet: true, ret: item, recv: ""))
+			let rec = self.libraryRecord(name, field: "item", t: item, reader: "peek")
 			records.push(rec)
 		end 'boxes'
 		for i in 0 upto records.count() 'makes'
@@ -538,16 +553,22 @@ type Generator
 				records.get(i).makeParams.push(Param.make("p{k}", t: fieldT, conv: conv))
 			end 'params'
 		end 'makes'
-		let meter = self.internNamed(Kind.kRecord, name: "Meter")
-		var meterRecord = Record.new(meter)
-		meterRecord.fields.push(Field.make("n", t: tCount, isVar: true))
+		var meterRecord = self.libraryRecord("Meter", field: "n", t: tCount, reader: "score")
 		meterRecord.makeParams.push(Param.make("n", t: tCount, conv: ""))
-		meterRecord.methods.push(Fn.make("score", params: ParamList.create(0), hasRet: true, ret: tCount, recv: ""))
 		var growParams = ParamList.create(0)
 		growParams.push(Param.make("by", t: tCount, conv: ""))
 		meterRecord.methods.push(Fn.make("grow", params: growParams, hasRet: false, ret: 0, recv: kwMutates.clone()))
 		records.push(meterRecord)
 	end 'declareTypes'
+
+	// libraryRecord is a record the library declares, with one var field of type t and a method reader that gives it.
+	function libraryRecord(mutates self, name String, field String, t Count, reader String) returns Record
+		let rt = self.internNamed(Kind.kRecord, name: name)
+		var rec = Record.new(rt)
+		rec.fields.push(Field.make(field.clone(), t: t, isVar: true))
+		rec.methods.push(Fn.make(reader.clone(), params: ParamList.create(0), hasRet: true, ret: t, recv: ""))
+		return rec
+	end 'libraryRecord'
 
 	function boxed(name String) returns Count
 		if containsText(name, needle: "String") then return tString
@@ -566,23 +587,23 @@ type Generator
 		if n < 9 then return tString
 		if n < 10 'array'
 			let inner = self.elementTypeBefore()
-			return self.arrayOf(inner)
+			return self.instanceOf(Kind.kArray, e: inner)
 		end 'array'
 		if n < 11 'option'
 			let inner = self.elementTypeBefore()
-			return self.optionOf(inner)
+			return self.instanceOf(Kind.kOption, e: inner)
 		end 'option'
 		if n < 12 and not arraysOnly 'handle'
 			let inner = self.elementTypeBefore()
-			return self.slotKeyOf(inner)
+			return self.instanceOf(Kind.kSlotKey, e: inner)
 		end 'handle'
 		if n < 13 and not arraysOnly 'pool'
 			let inner = self.elementTypeBefore()
-			return self.slotMapOf(inner)
+			return self.instanceOf(Kind.kSlotMap, e: inner)
 		end 'pool'
 		if n < 14 'list'
 			let inner = self.elementTypeBefore()
-			return self.listOf(inner)
+			return self.instanceOf(Kind.kList, e: inner)
 		end 'list'
 		return self.elementTypeBefore()
 	end 'fieldType'
@@ -596,7 +617,7 @@ type Generator
 			if not self.isBox(records.get(i).t) then declared.push(records.get(i).t)
 		end 'each'
 		if declared.count() == 0 then return tString
-		return try declared.get(self.pick(declared.count())) otherwise panic("declared: index out of range")
+		return self.pickIn(declared)
 	end 'elementTypeBefore'
 
 	function newUnion(mutates self, i Count) returns Union
@@ -618,16 +639,16 @@ type Generator
 
 	function writeTypes(mutates self)
 		for i in 0 upto records.count() 'records'
-			let t = (try records.get(i) otherwise panic("records: index out of range")).t
-			let name = (try tys.get(t) otherwise panic("tys: index out of range")).name.clone()
+			let t = self.recordAt(i).t
+			let name = self.tyAt(t).name.clone()
 			if name == "Meter" or hasPrefix(name, prefix: "Box") then continue 'records'
 			self.line("{kwType} {name}")
 			self.indentMore()
-			for k in 0 upto (try records.get(i) otherwise panic("records: index out of range")).fields.count() 'fields'
+			for k in 0 upto self.recordAt(i).fields.count() 'fields'
 				var introducer = kwLet.clone()
-				if (try records.get(i) otherwise panic("records: index out of range")).fieldAt(k).isVar then introducer = kwVar.clone()
-				let fieldName = (try records.get(i) otherwise panic("records: index out of range")).fieldAt(k).name.clone()
-				let fieldSrc = (try tys.get((try records.get(i) otherwise panic("records: index out of range")).fieldAt(k).t) otherwise panic("tys: index out of range")).src.clone()
+				if self.recordAt(i).fieldAt(k).isVar then introducer = kwVar.clone()
+				let fieldName = self.recordAt(i).fieldAt(k).name.clone()
+				let fieldSrc = self.tyAt(self.recordAt(i).fieldAt(k).t).src.clone()
 				self.line("{kwExport} {introducer} {fieldName} {kwAs} {fieldSrc}")
 			end 'fields'
 			if self.constable(i) then self.line("{kwStatic} {kwLet} {constName} = {name}{braced(self.constFields(i))}")
@@ -637,11 +658,11 @@ type Generator
 			self.blank()
 		end 'records'
 		for i in 0 upto unions.count() 'unions'
-			let name = (try tys.get((try unions.get(i) otherwise panic("unions: index out of range")).t) otherwise panic("tys: index out of range")).name.clone()
+			let name = self.tyAt(self.unionAt(i).t).name.clone()
 			self.line("{kwUnion} {name}")
 			self.indentMore()
-			for c in 0 upto (try unions.get(i) otherwise panic("unions: index out of range")).cases.count() 'cases'
-				let signature = self.caseSignature((try unions.get(i) otherwise panic("unions: index out of range")).caseAt(c).clone())
+			for c in 0 upto self.unionAt(i).cases.count() 'cases'
+				let signature = self.caseSignature(self.unionAt(i).caseAt(c).clone())
 				self.line(signature)
 			end 'cases'
 			self.indentLess()
@@ -654,36 +675,36 @@ type Generator
 	// that is laid out there, `static let CONST`, whose copies the program changes (`Rec.CONST.clone()`, then a push to its
 	// array): a copy of a constant that only lent its insides once let a change through them write the constant's data.
 	function constable(ri Count) returns bool
-		let name = (try tys.get((try records.get(ri) otherwise panic("records: index out of range")).t) otherwise panic("tys: index out of range")).name.clone()
+		let name = self.tyAt(self.recordAt(ri).t).name.clone()
 		if name == "Meter" or hasPrefix(name, prefix: "Box") then return false
-		for k in 0 upto (try records.get(ri) otherwise panic("records: index out of range")).fields.count() 'fields'
-			if not self.laidOutType((try records.get(ri) otherwise panic("records: index out of range")).fieldAt(k).t, element: false) then return false
+		for k in 0 upto self.recordAt(ri).fields.count() 'fields'
+			if not self.laidOutType(self.recordAt(ri).fieldAt(k).t, element: false) then return false
 		end 'fields'
-		return (try records.get(ri) otherwise panic("records: index out of range")).fields.count() > 0
+		return self.recordAt(ri).fields.count() > 0
 	end 'constable'
 
 	// laidOutType is whether a value of t has a literal in the data: a Count, a bool or a String, or an array of one.
 	function laidOutType(t Count, element bool) returns bool
-		let kind = (try tys.get(t) otherwise panic("tys: index out of range")).kind
+		let kind = self.tyAt(t).kind
 		if kind == Kind.kCount or kind == Kind.kBool or kind == Kind.kString then return true
-		return kind == Kind.kArray and not element and self.laidOutType((try tys.get(t) otherwise panic("tys: index out of range")).argAt(0), element: true)
+		return kind == Kind.kArray and not element and self.laidOutType(self.tyAt(t).argAt(0), element: true)
 	end 'laidOutType'
 
 	// constFields is the fields of the constant of record ri, each its literal.
 	function constFields(ri Count) returns String
 		var inits = StringList.create(0)
-		for k in 0 upto (try records.get(ri) otherwise panic("records: index out of range")).fields.count() 'fields'
-			inits.push("{(try records.get(ri) otherwise panic("records: index out of range")).fieldAt(k).name}: {self.constLiteral((try records.get(ri) otherwise panic("records: index out of range")).fieldAt(k).t, k: k)}")
+		for k in 0 upto self.recordAt(ri).fields.count() 'fields'
+			inits.push("{self.recordAt(ri).fieldAt(k).name}: {self.constLiteral(self.recordAt(ri).fieldAt(k).t, k: k)}")
 		end 'fields'
 		return inits.joined(separator: ", ")
 	end 'constFields'
 
 	function constLiteral(t Count, k Count) returns String
-		let kind = (try tys.get(t) otherwise panic("tys: index out of range")).kind
+		let kind = self.tyAt(t).kind
 		if kind == Kind.kCount then return literal(k)
 		if kind == Kind.kBool then return kwTrue.clone()
 		if kind == Kind.kString then return quoted("c{k}")
-		let e = self.constLiteral((try tys.get(t) otherwise panic("tys: index out of range")).argAt(0), k: k)
+		let e = self.constLiteral(self.tyAt(t).argAt(0), k: k)
 		return "[{e}, {e}]"
 	end 'constLiteral'
 
@@ -691,26 +712,26 @@ type Generator
 		if c.payload.count() == 0 then return c.name.clone()
 		var parts = StringList.create(0)
 		for i in 0 upto c.payload.count() 'each'
-			parts.push("{c.payload.get(i).name} {(try tys.get(c.payload.get(i).t) otherwise panic("tys: index out of range")).src}")
+			parts.push("{c.payload.get(i).name} {self.tyAt(c.payload.get(i).t).src}")
 		end 'each'
 		return "{c.name}({parts.joined(separator: ", ")})"
 	end 'caseSignature'
 
 	// methods writes the factory and the methods of a record: ones that read, ones that change and ones that consume it.
 	function methods(mutates self, ri Count)
-		let t = (try records.get(ri) otherwise panic("records: index out of range")).t
-		let typeName = (try tys.get(t) otherwise panic("tys: index out of range")).name.clone()
+		let t = self.recordAt(ri).t
+		let typeName = self.tyAt(t).name.clone()
 		var params = StringList.create(0)
 		var inits = StringList.create(0)
-		for i in 0 upto (try records.get(ri) otherwise panic("records: index out of range")).fields.count() 'each'
-			let fieldT = (try records.get(ri) otherwise panic("records: index out of range")).fieldAt(i).t
+		for i in 0 upto self.recordAt(ri).fields.count() 'each'
+			let fieldT = self.recordAt(ri).fieldAt(i).t
 			var conv = ""
 			if self.managed(fieldT) then conv = "{kwConsumes} "
-			params.push("{conv}p{i} {(try tys.get(fieldT) otherwise panic("tys: index out of range")).src}")
-			inits.push("{(try records.get(ri) otherwise panic("records: index out of range")).fieldAt(i).name}: p{i}")
+			params.push("{conv}p{i} {self.tyAt(fieldT).src}")
+			inits.push("{self.recordAt(ri).fieldAt(i).name}: p{i}")
 		end 'each'
 		// A function in a declaration has a blank line before it, unless it is the body's first line.
-		if (try records.get(ri) otherwise panic("records: index out of range")).fields.count() > 0 then self.blank()
+		if self.recordAt(ri).fields.count() > 0 then self.blank()
 		self.line("{kwStatic} {kwFunction} make({params.joined(separator: ", ")}) {kwReturns} {typeName}")
 		self.indentMore()
 		self.line("{kwReturn} {typeName}\{{inits.joined(separator: ", ")}\}")
@@ -750,21 +771,21 @@ type Generator
 			let m = Fn.make(name, params: params, hasRet: specHasRet, ret: specRet, recv: recv)
 			self.blank()
 			self.method(ri, m: m.clone())
-			(try records.get(ri) otherwise panic("records: index out of range")).methods.push(m)
+			(try records.get(ri) otherwise panic("Generator.records: an index past the end")).methods.push(m)
 		end 'specs'
 	end 'methods'
 
 	// method writes a method whose body is generated like any other function's, with self a variable that the statements use. A
 	// method may call only the methods written before it, so no call can recurse.
 	function method(mutates self, ri Count, m Fn)
-		let t = (try records.get(ri) otherwise panic("records: index out of range")).t
+		let t = self.recordAt(ri).t
 		var parts = StringList.create(0)
 		if m.recv != "" then parts.push("{m.recv} {kwSelf}")
 		for i in 0 upto m.params.count() 'params'
-			parts.push("{m.params.get(i).name} {(try tys.get(m.params.get(i).t) otherwise panic("tys: index out of range")).src}")
+			parts.push("{m.params.get(i).name} {self.tyAt(m.params.get(i).t).src}")
 		end 'params'
 		var header = "{kwFunction} {m.name}({parts.joined(separator: ", ")})"
-		if m.hasRet then header = "{header} {kwReturns} {(try tys.get(m.ret) otherwise panic("tys: index out of range")).src}"
+		if m.hasRet then header = "{header} {kwReturns} {self.tyAt(m.ret).src}"
 		self.line(header)
 		let savedScopes = exchange(scopes, value: Scopes.create(0))
 		let savedHasRet = hasRet
@@ -773,9 +794,7 @@ type Generator
 		let savedBudget = budget
 		self.push()
 		_ = self.declare(kwSelf, t: t, owned: m.recv == kwConsumes, mutable: m.recv == kwMutates)
-		for i in 0 upto m.params.count() 'declared'
-			_ = self.declare(m.params.get(i).name, t: m.params.get(i).t, owned: false, mutable: false)
-		end 'declared'
+		self.declareBound(m.params)
 		hasRet = m.hasRet
 		ret = m.ret
 		loop = 0
@@ -832,7 +851,7 @@ type Generator
 		let seen = self.visible()
 		for i in 0 upto seen.count() 'each'
 			let v = seen.get(i)
-			if (try vars.get(v) otherwise panic("vars: index out of range")).moved 'moved'
+			if self.varAt(v).moved 'moved'
 				try state.set(v, value: stateMoved) otherwise panic("state: index out of range")
 			end 'moved' else 'held'
 				try state.set(v, value: stateHeld) otherwise panic("state: index out of range")
@@ -843,7 +862,7 @@ type Generator
 
 	function restoreMoves(mutates self, state MoveState)
 		for v in 0 upto state.count() 'each'
-			if state.get(v) != stateAbsent then (try vars.get(v) otherwise panic("vars: index out of range")).moved = state.get(v) == stateMoved
+			if state.get(v) != stateAbsent then self.setMoved(v, moved: state.get(v) == stateMoved)
 		end 'each'
 	end 'restoreMoves'
 
@@ -856,7 +875,7 @@ type Generator
 			for s in 0 upto states.count() 'states'
 				if v < states.get(s).count() and states.get(s).get(v) == stateMoved then moved = true
 			end 'states'
-			(try vars.get(v) otherwise panic("vars: index out of range")).moved = moved
+			self.setMoved(v, moved: moved)
 		end 'each'
 	end 'mergeMoves'
 
@@ -875,17 +894,17 @@ type Generator
 
 	// inside is the place a field of p names.
 	function inside(mutates self, p Count, src String, t Count, mutable bool) returns Count
-		let root = (try store.get(p) otherwise panic("store: index out of range")).root
+		let root = self.placeAt(p).root
 		var q = Place.new(src.clone(), t: t, root: root, mutable: mutable, whole: false)
 		q.hasParent = true
 		q.parent = p
-		q.guards = (try store.get(p) otherwise panic("store: index out of range")).guards.clone()
+		q.guards = self.placeAt(p).guards.clone()
 		return self.addPlace(q)
 	end 'inside'
 
 	// element marks the place as an element of a collection, which exists only where the guard holds.
 	function element(mutates self, p Count, guard String) returns Count
-		var q = (try store.get(p) otherwise panic("store: index out of range")).clone()
+		var q = self.placeAt(p).clone()
 		q.elements = true
 		q.guards.push(guard.clone())
 		return self.addPlace(q)
@@ -893,7 +912,7 @@ type Generator
 
 	// wholeOf is the place that names a variable as a whole.
 	function wholeOf(mutates self, v Count, mutable bool) returns Count
-		return self.addPlace(Place.new((try vars.get(v) otherwise panic("vars: index out of range")).name.clone(), t: (try vars.get(v) otherwise panic("vars: index out of range")).t, root: v, mutable: mutable, whole: true))
+		return self.addPlace(Place.new(self.varAt(v).name.clone(), t: self.varAt(v).t, root: v, mutable: mutable, whole: true))
 	end 'wholeOf'
 
 	// accepts is whether the types a walk looks for include t.
@@ -903,30 +922,35 @@ type Generator
 
 	// isCollection is whether a value of type t is an array, whose count the generator reads.
 	function isCollection(t Count) returns bool
-		let k = (try tys.get(t) otherwise panic("tys: index out of range")).kind
+		let k = self.tyAt(t).kind
 		return k == Kind.kArray
 	end 'isCollection'
 
-	// walk is the places in and under p whose type accept takes.
+	// walk is the places in and under p whose type accept takes. The fields inside a frozen value are immutable, and a program that
+	// is careless tries to change one.
 	function walk(mutates self, mutates found project.CountList, p Count, accept Accept, depth Count)
-		let pt = (try store.get(p) otherwise panic("store: index out of range")).t
+		let pt = self.placeAt(p).t
 		if self.accepts(accept, t: pt) then found.push(p)
 		if depth == 0 then return
-		if (try tys.get(pt) otherwise panic("tys: index out of range")).kind == Kind.kFrozen 'frozen'
-			self.walkFrozen(found, p: p, accept: accept, depth: depth)
-			return
-		end 'frozen'
-		let ri = self.recordIndex(pt)
+		let frozen = self.tyAt(pt).kind == Kind.kFrozen
+		var held = pt
+		if frozen then held = self.tyAt(pt).argAt(0)
+		let ri = self.recordIndex(held)
 		if not ri.isSome() then return
 		let r = ri.unwrap()
-		let src = (try store.get(p) otherwise panic("store: index out of range")).src.clone()
-		let outerMutable = (try store.get(p) otherwise panic("store: index out of range")).mutable
+		let src = self.placeAt(p).src.clone()
+		let outerMutable = self.placeAt(p).mutable
 		let below = depth - 1
-		for k in 0 upto (try records.get(r) otherwise panic("records: index out of range")).fields.count() 'fields'
-			let fieldName = (try records.get(r) otherwise panic("records: index out of range")).fieldAt(k).name.clone()
-			let fieldT = (try records.get(r) otherwise panic("records: index out of range")).fieldAt(k).t
-			let fieldVar = (try records.get(r) otherwise panic("records: index out of range")).fieldAt(k).isVar
-			let q = self.inside(p, src: "{src}.{fieldName}", t: fieldT, mutable: outerMutable and fieldVar)
+		for k in 0 upto self.recordAt(r).fields.count() 'fields'
+			let fieldName = self.recordAt(r).fieldAt(k).name.clone()
+			let fieldT = self.recordAt(r).fieldAt(k).t
+			var changeable = self.recordAt(r).fieldAt(k).isVar
+			if frozen 'frozen'
+				if changeable then changeable = self.careless()
+			end 'frozen' else 'owned'
+				changeable = outerMutable and changeable
+			end 'owned'
+			let q = self.inside(p, src: "{src}.{fieldName}", t: fieldT, mutable: changeable)
 			self.walk(found, p: q, accept: accept, depth: below)
 		end 'fields'
 	end 'walk'
@@ -939,14 +963,14 @@ type Generator
 		let seen = self.visible()
 		for i in 0 upto seen.count() 'each'
 			let v = seen.get(i)
-			if (try vars.get(v) otherwise panic("vars: index out of range")).moved and not careless then continue 'each'
-			if mutable and (not (try vars.get(v) otherwise panic("vars: index out of range")).mutable or ((try vars.get(v) otherwise panic("vars: index out of range")).frozen > 0 and not careless)) then continue 'each'
-			let rootMutable = (try vars.get(v) otherwise panic("vars: index out of range")).mutable and ((try vars.get(v) otherwise panic("vars: index out of range")).frozen == 0 or careless)
+			if self.varAt(v).moved and not careless then continue 'each'
+			if mutable and (not self.varAt(v).mutable or (self.varAt(v).frozen > 0 and not careless)) then continue 'each'
+			let rootMutable = self.varAt(v).mutable and (self.varAt(v).frozen == 0 or careless)
 			let root = self.wholeOf(v, mutable: rootMutable)
 			var walked = project.CountList.create(0)
 			self.walk(walked, p: root, accept: accept, depth: 3)
 			for k in 0 upto walked.count() 'walked'
-				if mutable and not (try store.get(walked.get(k)) otherwise panic("store: index out of range")).mutable then continue 'walked'
+				if mutable and not self.placeAt(walked.get(k)).mutable then continue 'walked'
 				found.push(walked.get(k))
 			end 'walked'
 		end 'each'
@@ -961,8 +985,31 @@ type Generator
 	function place(mutates self, want Count, mutable bool) returns Option with Count
 		let ps = self.places(want, mutable: mutable)
 		if ps.count() == 0 then return Option.none
-		return Option.some(try ps.get(self.pick(ps.count())) otherwise panic("ps: index out of range"))
+		return Option.some(self.pickIn(ps))
 	end 'place'
+
+	// assignedPlace is a mutable place of type want that a statement may overwrite whole, which 'self' itself is not.
+	function assignedPlace(mutates self, want Count) returns Option with Count
+		let found = self.place(want, mutable: true)
+		if not found.isSome() then return Option.none
+		if self.placeAt(found.clone().unwrap()).src == kwSelf then return Option.none
+		return found
+	end 'assignedPlace'
+
+	// placeOf is a place of the instance of the generic kind over e.
+	function placeOf(mutates self, kind Kind, e Count, mutable bool) returns Option with Count
+		let t = self.instanceOf(kind, e: e)
+		return self.place(t, mutable: mutable)
+	end 'placeOf'
+
+	// valuePlace is a place of the type valueType picks: one to overwrite whole when assigned, or one to read.
+	function valuePlace(mutates self, assigned bool) returns Option with Count
+		let picked = self.valueType()
+		if not picked.isSome() then return Option.none
+		let t = picked.unwrap()
+		if assigned then return self.assignedPlace(t)
+		return self.place(t, mutable: false)
+	end 'valuePlace'
 
 	// movable are the variables that own a value of type want and may give it away here.
 	function movable(mutates self, want Count) returns project.CountList
@@ -970,8 +1017,8 @@ type Generator
 		let seen = self.visible()
 		for i in 0 upto seen.count() 'each'
 			let v = seen.get(i)
-			if (try vars.get(v) otherwise panic("vars: index out of range")).owned and not (try vars.get(v) otherwise panic("vars: index out of range")).moved and (try vars.get(v) otherwise panic("vars: index out of range")).t == want 'candidate'
-				var allowed = (try vars.get(v) otherwise panic("vars: index out of range")).frozen == 0 and (try vars.get(v) otherwise panic("vars: index out of range")).loop == loop
+			if self.varAt(v).owned and not self.varAt(v).moved and self.varAt(v).t == want 'candidate'
+				var allowed = self.varAt(v).frozen == 0 and self.varAt(v).loop == loop
 				if not allowed then allowed = self.careless()
 				if allowed then found.push(v)
 			end 'candidate'
@@ -984,17 +1031,14 @@ type Generator
 		var leaf = depth <= 0
 		if not leaf then leaf = self.chance(40)
 		if leaf 'leaf'
-			let found = self.place(tCount, mutable: false)
-			if found.isSome() 'some'
-				let p = found.unwrap()
-				if self.chance(60) then return (try store.get(p) otherwise panic("store: index out of range")).src.clone()
-			end 'some'
+			let stored = self.storedRead(tCount)
+			if stored.isSome() then return stored.unwrap()
 			return literal(self.pick(10))
 		end 'leaf'
 		let n = self.pick(12)
 		if n < 3 then return self.arithmetic(depth)
 		if n < 7 'collection'
-			let c = self.countOfCollection()
+			let c = self.question("count()", options: false)
 			if c.isSome() then return c.unwrap()
 		end 'collection' else if n < 9 'call'
 			let c = self.callReturning(tCount, depth: depth)
@@ -1013,7 +1057,7 @@ type Generator
 		if not found.isSome() then return literal(self.pick(10))
 		let p = found.unwrap()
 		let op = arithmeticOp(self.pick(5))
-		let left = "({(try store.get(p) otherwise panic("store: index out of range")).src} {kwAs} Count)"
+		let left = "({self.placeAt(p).src} {kwAs} Count)"
 		var right = self.countExpr(lower(depth))
 		if (op == "/" or op == "mod") and right == literal(0) then right = literal(1)
 		if tries > 0 'inTry'
@@ -1023,17 +1067,32 @@ type Generator
 		return "({kwTry} {left} {op} {right} {kwOtherwise} {fallback})"
 	end 'arithmetic'
 
-	function countOfCollection(mutates self) returns Option with String
+	// question is a call that asks a variable in scope about its contents: the collection call of a collection, and with
+	// options, isSome of an option.
+	function question(mutates self, collectionCall String, options bool) returns Option with String
 		var found = StringList.create(0)
 		let seen = self.visible()
 		for i in 0 upto seen.count() 'each'
 			let v = seen.get(i)
-			if (try vars.get(v) otherwise panic("vars: index out of range")).moved then continue 'each'
-			if self.isCollection((try vars.get(v) otherwise panic("vars: index out of range")).t) then found.push("{(try vars.get(v) otherwise panic("vars: index out of range")).name}.count()")
+			if self.varAt(v).moved then continue 'each'
+			if self.isCollection(self.varAt(v).t) 'collection'
+				found.push("{self.varAt(v).name}.{collectionCall}")
+			end 'collection' else if options and self.tyAt(self.varAt(v).t).kind == Kind.kOption 'option'
+				found.push("{self.varAt(v).name}.isSome()")
+			end 'option'
 		end 'each'
 		if found.count() == 0 then return Option.none
-		return Option.some((try found.get(self.pick(found.count())) otherwise panic("found: index out of range")).clone())
-	end 'countOfCollection'
+		return Option.some((try found.get(self.pick(found.count())) otherwise panic("fuzz: a pick from an empty list")).clone())
+	end 'question'
+
+	// storedRead is a place of type t in scope, read, now and then where there is one.
+	function storedRead(mutates self, t Count) returns Option with String
+		let found = self.place(t, mutable: false)
+		if found.isSome() 'some'
+			if self.chance(60) then return Option.some(self.placeAt(found.unwrap()).src.clone())
+		end 'some'
+		return Option.none
+	end 'storedRead'
 
 	function boolExpr(mutates self, depth Depth) returns String
 		var leaf = depth <= 0
@@ -1043,11 +1102,8 @@ type Generator
 				if self.pick(2) == 0 then return kwTrue.clone()
 				return kwFalse.clone()
 			end 'literal'
-			let found = self.place(tBool, mutable: false)
-			if found.isSome() 'some'
-				let p = found.unwrap()
-				if self.chance(60) then return (try store.get(p) otherwise panic("store: index out of range")).src.clone()
-			end 'some'
+			let stored = self.storedRead(tBool)
+			if stored.isSome() then return stored.unwrap()
 			let left = self.countExpr(0)
 			let right = self.countExpr(0)
 			return "{left} < {right}"
@@ -1072,7 +1128,7 @@ type Generator
 			return "({left}) {op} ({right})"
 		end 'junction'
 		if n < 6 'query'
-			let c = self.queryExpr()
+			let c = self.question("isEmpty()", options: true)
 			if c.isSome() then return c.unwrap()
 		end 'query' else if n < 7 'call'
 			let c = self.callReturning(tBool, depth: depth)
@@ -1091,23 +1147,6 @@ type Generator
 		return kwTrue.clone()
 	end 'boolExpr'
 
-	// queryExpr is a bool that asks a collection or an option a question.
-	function queryExpr(mutates self) returns Option with String
-		var found = StringList.create(0)
-		let seen = self.visible()
-		for i in 0 upto seen.count() 'each'
-			let v = seen.get(i)
-			if (try vars.get(v) otherwise panic("vars: index out of range")).moved then continue 'each'
-			if self.isCollection((try vars.get(v) otherwise panic("vars: index out of range")).t) 'collection'
-				found.push("{(try vars.get(v) otherwise panic("vars: index out of range")).name}.isEmpty()")
-			end 'collection' else if (try tys.get((try vars.get(v) otherwise panic("vars: index out of range")).t) otherwise panic("tys: index out of range")).kind == Kind.kOption 'option'
-				found.push("{(try vars.get(v) otherwise panic("vars: index out of range")).name}.isSome()")
-			end 'option'
-		end 'each'
-		if found.count() == 0 then return Option.none
-		return Option.some((try found.get(self.pick(found.count())) otherwise panic("found: index out of range")).clone())
-	end 'queryExpr'
-
 	// ownedFromStorage is a value of type t taken from storage, as an owned copy or by moving a whole variable.
 	function ownedFromStorage(mutates self, t Count) returns Option with String
 		if self.careless() 'careless'
@@ -1115,13 +1154,13 @@ type Generator
 			let found = self.place(t, mutable: false)
 			if found.isSome() 'borrowed'
 				let p = found.unwrap()
-				if not (try store.get(p) otherwise panic("store: index out of range")).whole then return Option.some((try store.get(p) otherwise panic("store: index out of range")).src.clone())
+				if not self.placeAt(p).whole then return Option.some(self.placeAt(p).src.clone())
 			end 'borrowed'
 			let seen = self.visible()
 			for i in 0 upto seen.count() 'locals'
 				let v = seen.get(i)
-				if (try vars.get(v) otherwise panic("vars: index out of range")).t == t and not (try vars.get(v) otherwise panic("vars: index out of range")).owned 'borrow'
-					if self.chance(50) then return Option.some((try vars.get(v) otherwise panic("vars: index out of range")).name.clone())
+				if self.varAt(v).t == t and not self.varAt(v).owned 'borrow'
+					if self.chance(50) then return Option.some(self.varAt(v).name.clone())
 				end 'borrow'
 			end 'locals'
 			let c = self.collectionOf(t)
@@ -1130,15 +1169,15 @@ type Generator
 				let e = self.elementOf(cv, mutable: false)
 				if e.isSome() 'element'
 					let p = e.unwrap()
-					return Option.some((try store.get(p) otherwise panic("store: index out of range")).src.clone())
+					return Option.some(self.placeAt(p).src.clone())
 				end 'element'
 			end 'collection'
 			// A field of a value that is only a temporary.
 			for ri in 0 upto records.count() 'records'
-				for k in 0 upto (try records.get(ri) otherwise panic("records: index out of range")).fields.count() 'fields'
-					if (try records.get(ri) otherwise panic("records: index out of range")).fieldAt(k).t == t and not self.isBox((try records.get(ri) otherwise panic("records: index out of range")).t) 'candidate'
+				for k in 0 upto self.recordAt(ri).fields.count() 'fields'
+					if self.recordAt(ri).fieldAt(k).t == t and not self.isBox(self.recordAt(ri).t) 'candidate'
 						if self.chance(40) 'taken'
-							let fieldName = (try records.get(ri) otherwise panic("records: index out of range")).fieldAt(k).name.clone()
+							let fieldName = self.recordAt(ri).fieldAt(k).name.clone()
 							let value = self.recordExpr(ri, depth: 1)
 							return Option.some("{value}.{fieldName}")
 						end 'taken'
@@ -1146,27 +1185,27 @@ type Generator
 				end 'fields'
 			end 'records'
 		end 'careless'
-		let optionT = self.optionOf(t)
+		let optionT = self.instanceOf(Kind.kOption, e: t)
 		let opts = self.movable(optionT)
 		if opts.count() > 0 and self.managed(t) 'options'
 			if self.chance(30) 'taken'
-				let v = try opts.get(self.pick(opts.count())) otherwise panic("opts: index out of range")
-				(try vars.get(v) otherwise panic("vars: index out of range")).moved = true
-				return Option.some("{(try vars.get(v) otherwise panic("vars: index out of range")).name}.unwrap()")
+				let v = self.pickIn(opts)
+				self.setMoved(v, moved: true)
+				return Option.some("{self.varAt(v).name}.unwrap()")
 			end 'taken'
 		end 'options'
 		let moves = self.movable(t)
 		if moves.count() > 0 'moves'
 			if self.chance(55) 'taken'
-				let v = try moves.get(self.pick(moves.count())) otherwise panic("moves: index out of range")
-				(try vars.get(v) otherwise panic("vars: index out of range")).moved = true
-				return Option.some((try vars.get(v) otherwise panic("vars: index out of range")).name.clone())
+				let v = self.pickIn(moves)
+				self.setMoved(v, moved: true)
+				return Option.some(self.varAt(v).name.clone())
 			end 'taken'
 		end 'moves'
 		let copied = self.place(t, mutable: false)
 		if copied.isSome() 'copy'
 			let p = copied.unwrap()
-			return Option.some("{(try store.get(p) otherwise panic("store: index out of range")).src}.clone()")
+			return Option.some("{self.placeAt(p).src}.clone()")
 		end 'copy'
 		return Option.none
 	end 'ownedFromStorage'
@@ -1175,7 +1214,7 @@ type Generator
 	function owned(mutates self, t Count, depth Depth) returns String
 		var level = depth
 		if level < 0 then level = 0
-		let k = (try tys.get(t) otherwise panic("tys: index out of range")).kind
+		let k = self.tyAt(t).kind
 		if k == Kind.kCount then return self.countExpr(level)
 		if k == Kind.kBool then return self.boolExpr(level)
 		if k == Kind.kByte then return self.smallExpr(level)
@@ -1211,7 +1250,7 @@ type Generator
 		if k == Kind.kRecord 'record'
 			let ri = self.recordIndex(t).unwrap()
 			if level > 0 and self.constable(ri) 'constant'
-				if self.chance(25) then return "{(try tys.get(t) otherwise panic("tys: index out of range")).name}.{constName}.clone()"
+				if self.chance(25) then return "{self.tyAt(t).name}.{constName}.clone()"
 			end 'constant'
 			return self.recordExpr(ri, depth: level)
 		end 'record'
@@ -1225,7 +1264,7 @@ type Generator
 			if n < 4 'filled'
 				let typeText = self.typeExpr(t)
 				let count = self.pick(4)
-				let elemT = (try tys.get(t) otherwise panic("tys: index out of range")).argAt(0)
+				let elemT = self.tyAt(t).argAt(0)
 				let value = self.owned(elemT, depth: below)
 				return "{typeText}.filled({count}, value: {value})"
 			end 'filled'
@@ -1243,38 +1282,38 @@ type Generator
 		if k == Kind.kOption then return self.optionExpr(t, depth: level)
 		if k == Kind.kSlotKey then return self.slotKeyExpr(t, depth: level)
 		if k == Kind.kFrozen then return self.sharedExpr(t, depth: level)
-		panic("owned: unhandled type {(try tys.get(t) otherwise panic("tys: index out of range")).src}")
+		panic("owned: unhandled type {self.tyAt(t).src}")
 	end 'owned'
 
 	// smallExpr is a Small: a literal, or a Small that is in scope.
 	function smallExpr(mutates self, depth Depth) returns String
 		if depth > 0 and self.chance(30) 'place'
 			let found = self.place(tByte, mutable: false)
-			if found.isSome() then return (try store.get(found.unwrap()) otherwise panic("store: index out of range")).src.clone()
+			if found.isSome() then return self.placeAt(found.unwrap()).src.clone()
 		end 'place'
 		return literal(self.pick(201))
 	end 'smallExpr'
 
 	function recordExpr(mutates self, ri Count, depth Depth) returns String
-		let t = (try records.get(ri) otherwise panic("records: index out of range")).t
+		let t = self.recordAt(ri).t
 		if self.isBox(t) 'box'
 			let typeText = self.typeExpr(t)
-			let itemT = (try records.get(ri) otherwise panic("records: index out of range")).fieldAt(0).t
+			let itemT = self.recordAt(ri).fieldAt(0).t
 			let item = self.owned(itemT, depth: lower(depth))
 			return "{typeText}.make({item})"
 		end 'box'
-		let params = (try records.get(ri) otherwise panic("records: index out of range")).makeParams.clone()
-		let name = (try tys.get(t) otherwise panic("tys: index out of range")).name.clone()
+		let params = self.recordAt(ri).makeParams.clone()
+		let name = self.tyAt(t).name.clone()
 		return self.callArgsText("{name}.make", params: params, depth: depth)
 	end 'recordExpr'
 
 	function unionExpr(mutates self, ui Count, depth Depth) returns String
-		let c = self.pick((try unions.get(ui) otherwise panic("unions: index out of range")).cases.count())
-		let name = (try tys.get((try unions.get(ui) otherwise panic("unions: index out of range")).t) otherwise panic("tys: index out of range")).name.clone()
-		let caseName = (try unions.get(ui) otherwise panic("unions: index out of range")).caseAt(c).name.clone()
-		if (try unions.get(ui) otherwise panic("unions: index out of range")).caseAt(c).payload.count() == 0 then return "{name}.{caseName}"
+		let c = self.pick(self.unionAt(ui).cases.count())
+		let name = self.tyAt(self.unionAt(ui).t).name.clone()
+		let caseName = self.unionAt(ui).caseAt(c).name.clone()
+		if self.unionAt(ui).caseAt(c).payload.count() == 0 then return "{name}.{caseName}"
 		var params = ParamList.create(0)
-		for eachItem in (try unions.get(ui) otherwise panic("unions: index out of range")).caseAt(c).payload 'each'
+		for eachItem in self.unionAt(ui).caseAt(c).payload 'each'
 			params.push(Param.make(eachItem.name.clone(), t: eachItem.t, conv: kwConsumes.clone()))
 		end 'each'
 		return self.callArgsText("{name}.{caseName}", params: params, depth: depth)
@@ -1295,7 +1334,7 @@ type Generator
 	end 'callArgsText'
 
 	function optionExpr(mutates self, t Count, depth Depth) returns String
-		let elem = (try tys.get(t) otherwise panic("tys: index out of range")).argAt(0)
+		let elem = self.tyAt(t).argAt(0)
 		let below = lower(depth)
 		let n = self.pick(8)
 		if n < 2 then return "{self.typeExpr(t)}.none"
@@ -1305,21 +1344,16 @@ type Generator
 			return "{typeText}.some({value})"
 		end 'some'
 		if n < 6 'pop'
-			let arrayT = self.arrayOf(elem)
-			let a = self.place(arrayT, mutable: true)
+			let a = self.placeOf(Kind.kArray, e: elem, mutable: true)
 			if a.isSome() 'array'
 				let p = a.unwrap()
 				let typeText = self.typeExpr(t)
 				let value = self.owned(elem, depth: below)
-				return "{typeText}.some({kwTry} {(try store.get(p) otherwise panic("store: index out of range")).src}.pop() {kwOtherwise} {value})"
+				return "{typeText}.some({kwTry} {self.placeAt(p).src}.pop() {kwOtherwise} {value})"
 			end 'array'
 		end 'pop' else if n < 7 'first'
-			let arrayT = self.arrayOf(elem)
-			let a = self.place(arrayT, mutable: false)
-			if a.isSome() 'array'
-				let p = a.unwrap()
-				return "firstOf({(try store.get(p) otherwise panic("store: index out of range")).src})"
-			end 'array'
+			let a = self.placeOf(Kind.kArray, e: elem, mutable: false)
+			if a.isSome() then return "firstOf({self.placeAt(a.unwrap()).src})"
 		end 'first'
 		let s = self.ownedFromStorage(t)
 		if s.isSome() then return s.unwrap()
@@ -1328,30 +1362,29 @@ type Generator
 
 	// slotKeyExpr is the slot key of a new element of a slot map, or one that a variable already holds.
 	function slotKeyExpr(mutates self, t Count, depth Depth) returns String
-		let elem = (try tys.get(t) otherwise panic("tys: index out of range")).argAt(0)
+		let elem = self.tyAt(t).argAt(0)
 		let below = lower(depth)
 		if self.chance(40) 'held'
 			let p = self.place(t, mutable: false)
-			if p.isSome() then return (try store.get(p.unwrap()) otherwise panic("store: index out of range")).src.clone()
+			if p.isSome() then return self.placeAt(p.unwrap()).src.clone()
 		end 'held'
-		let poolT = self.slotMapOf(elem)
-		let pool = self.place(poolT, mutable: true)
+		let pool = self.placeOf(Kind.kSlotMap, e: elem, mutable: true)
 		if pool.isSome() 'pool'
 			if self.chance(60) 'insert'
 				let p = pool.unwrap()
 				let value = self.owned(elem, depth: below)
-				return "{(try store.get(p) otherwise panic("store: index out of range")).src}.insert({value})"
+				return "{self.placeAt(p).src}.insert({value})"
 			end 'insert'
 		end 'pool'
 		let again = self.place(t, mutable: false)
-		if again.isSome() then return (try store.get(again.unwrap()) otherwise panic("store: index out of range")).src.clone()
+		if again.isSome() then return self.placeAt(again.unwrap()).src.clone()
 		return self.freshSlotKey(elem, depth: depth)
 	end 'slotKeyExpr'
 
 	// freshSlotKey needs a slot map to put something in, so it makes one inside an expression it cannot: callers declare it.
 	function freshSlotKey(mutates self, elem Count, depth Depth) returns String
 		let value = self.owned(elem, depth: lower(depth))
-		return "mint({typed(self.kindOf(elem), value: value)})"
+		return "mint({typed(self.tyAt(elem).kind, value: value)})"
 	end 'freshSlotKey'
 
 	// condExpr is a conditional whose branches give owned values, so a place in one is moved.
@@ -1380,22 +1413,7 @@ type Generator
 		let found = subject.unwrap()
 		let armList = self.armsOf(found.t)
 		let label = self.label()
-		var arms = StringList.create(0)
-		let state = self.moveState()
-		var states = MoveStates.create(0)
-		for i in 0 upto armList.count() 'arms'
-			self.restoreMoves(state)
-			self.push()
-			let pattern = self.armPattern(armList.get(i).clone())
-			for b in 0 upto pattern.bound.count() 'bound'
-				_ = self.declare(pattern.bound.get(b).name, t: pattern.bound.get(b).t, owned: false, mutable: false)
-			end 'bound'
-			let value = self.owned(t, depth: lower(depth))
-			arms.push("{pattern.text} {kwGives} {value}")
-			states.push(self.moveState())
-			self.pop()
-		end 'arms'
-		self.mergeMoves(states)
+		let arms = self.armTexts(armList, gives: Option.some(t), depth: depth)
 		return "{kwMatch} {found.src} {label}\n{self.armLines(arms)}{kwEnd} {label}"
 	end 'matchExpr'
 
@@ -1413,38 +1431,38 @@ type Generator
 	function matchSubject(mutates self) returns Option with Subject
 		var candidates = SubjectList.create(0)
 		for u in 0 upto unions.count() 'unions'
-			let t = (try unions.get(u) otherwise panic("unions: index out of range")).t
+			let t = self.unionAt(u).t
 			let ps = self.places(t, mutable: false)
 			for i in 0 upto ps.count() 'each'
-				candidates.push(Subject.make((try store.get(ps.get(i)) otherwise panic("store: index out of range")).src.clone(), t: (try store.get(ps.get(i)) otherwise panic("store: index out of range")).t))
+				candidates.push(Subject.make(self.placeAt(ps.get(i)).src.clone(), t: self.placeAt(ps.get(i)).t))
 			end 'each'
 		end 'unions'
 		let seen = self.visible()
 		for i in 0 upto seen.count() 'each'
 			let v = seen.get(i)
-			if (try tys.get((try vars.get(v) otherwise panic("vars: index out of range")).t) otherwise panic("tys: index out of range")).kind == Kind.kOption and not (try vars.get(v) otherwise panic("vars: index out of range")).moved 'option'
-				candidates.push(Subject.make((try vars.get(v) otherwise panic("vars: index out of range")).name.clone(), t: (try vars.get(v) otherwise panic("vars: index out of range")).t))
+			if self.tyAt(self.varAt(v).t).kind == Kind.kOption and not self.varAt(v).moved 'option'
+				candidates.push(Subject.make(self.varAt(v).name.clone(), t: self.varAt(v).t))
 			end 'option'
 			// A frozen union is matched through its contents, which the arms borrow.
-			if (try tys.get((try vars.get(v) otherwise panic("vars: index out of range")).t) otherwise panic("tys: index out of range")).kind == Kind.kFrozen and not (try vars.get(v) otherwise panic("vars: index out of range")).moved and self.isUnion((try tys.get((try vars.get(v) otherwise panic("vars: index out of range")).t) otherwise panic("tys: index out of range")).argAt(0)) 'frozen'
-				candidates.push(Subject.make((try vars.get(v) otherwise panic("vars: index out of range")).name.clone(), t: (try tys.get((try vars.get(v) otherwise panic("vars: index out of range")).t) otherwise panic("tys: index out of range")).argAt(0)))
+			if self.tyAt(self.varAt(v).t).kind == Kind.kFrozen and not self.varAt(v).moved and self.isUnion(self.tyAt(self.varAt(v).t).argAt(0)) 'frozen'
+				candidates.push(Subject.make(self.varAt(v).name.clone(), t: self.tyAt(self.varAt(v).t).argAt(0)))
 			end 'frozen'
 		end 'each'
 		if candidates.count() == 0 then return Option.none
-		return Option.some((try candidates.get(self.pick(candidates.count())) otherwise panic("candidates: index out of range")).clone())
+		return Option.some((try candidates.get(self.pick(candidates.count())) otherwise panic("fuzz: a pick from an empty list")).clone())
 	end 'matchSubject'
 
 	function armsOf(t Count) returns ArmList
 		var found = ArmList.create(0)
-		if (try tys.get(t) otherwise panic("tys: index out of range")).kind == Kind.kOption 'option'
+		if self.tyAt(t).kind == Kind.kOption 'option'
 			var payload = FieldList.create(0)
-			payload.push(Field.make("v", t: (try tys.get(t) otherwise panic("tys: index out of range")).argAt(0), isVar: false))
+			payload.push(Field.make("v", t: self.tyAt(t).argAt(0), isVar: false))
 			found.push(Arm.make("some", payload: payload))
 			found.push(Arm.make("none", payload: FieldList.create(0)))
 			return found
 		end 'option'
 		let ui = self.unionIndex(t).unwrap()
-		for case in (try unions.get(ui) otherwise panic("unions: index out of range")).cases 'cases'
+		for case in self.unionAt(ui).cases 'cases'
 			found.push(Arm.make(case.name.clone(), payload: case.payload.clone()))
 		end 'cases'
 		return found
@@ -1483,9 +1501,9 @@ type Generator
 			if m.isSome() then return m
 		end 'count'
 		if candidates.count() == 0 then return self.libraryCall(t, depth: depth)
-		let f = try candidates.get(self.pick(candidates.count())) otherwise panic("candidates: index out of range")
-		let name = (try fns.get(f) otherwise panic("fns: index out of range")).name.clone()
-		let params = (try fns.get(f) otherwise panic("fns: index out of range")).params.clone()
+		let f = self.pickIn(candidates)
+		let name = self.fnAt(f).name.clone()
+		let params = self.fnAt(f).params.clone()
 		return self.callText(name, params: params, depth: depth)
 	end 'callReturning'
 
@@ -1501,7 +1519,7 @@ type Generator
 		for i in 0 upto params.count() 'each'
 			let arg = self.argument(params.get(i).clone(), depth: depth, earlier: roots)
 			if not arg.isSome() then return Option.none
-			if recentOK then roots.push((try store.get(recent) otherwise panic("store: index out of range")).root)
+			if recentOK then roots.push(self.placeAt(recent).root)
 			if i == 0 'first'
 				parts.push(arg.unwrap())
 			end 'first' else 'labelled'
@@ -1515,8 +1533,8 @@ type Generator
 	function callTextFirst(mutates self, fi Count, first String, depth Depth) returns Option with String
 		var parts = StringList.create(0)
 		parts.push(first.clone())
-		let params = (try fns.get(fi) otherwise panic("fns: index out of range")).params.clone()
-		let name = (try fns.get(fi) otherwise panic("fns: index out of range")).name.clone()
+		let params = self.fnAt(fi).params.clone()
+		let name = self.fnAt(fi).name.clone()
 		for i in 1 upto params.count() 'each'
 			let arg = self.argument(params.get(i).clone(), depth: depth, earlier: project.CountList.create(0))
 			if not arg.isSome() then return Option.none
@@ -1529,8 +1547,8 @@ type Generator
 	// writes arguments that overlap, or the place already picked.
 	function pickOverlapping(mutates self, ps project.CountList, picked Count, earlier project.CountList) returns Count
 		for i in 0 upto ps.count() 'each'
-			let want = try earlier.get(self.pick(earlier.count())) otherwise panic("earlier: index out of range")
-			if (try store.get(ps.get(i)) otherwise panic("store: index out of range")).root == want then return ps.get(i)
+			let want = self.pickIn(earlier)
+			if self.placeAt(ps.get(i)).root == want then return ps.get(i)
 		end 'each'
 		return picked
 	end 'pickOverlapping'
@@ -1543,51 +1561,58 @@ type Generator
 			let candidates = self.places(p.t, mutable: true)
 			let ps = self.notSelf(candidates)
 			if ps.count() == 0 then return Option.none
-			var pl = try ps.get(self.pick(ps.count())) otherwise panic("ps: index out of range")
-			if earlier.count() > 0 'earlier'
-				if self.adversarial() then pl = self.pickOverlapping(ps, picked: pl, earlier: earlier)
-			end 'earlier'
-			recent = pl
-			recentOK = true
-			return Option.some((try store.get(pl) otherwise panic("store: index out of range")).src.clone())
+			return Option.some(self.placeArgument(ps, earlier: earlier))
 		end 'mutates'
 		if p.conv == kwConsumes then return Option.some(self.owned(p.t, depth: lower(depth)))
 		if p.conv == kwSets 'sets'
 			// A variable with no value, which the call gives one.
 			let name = self.fresh("v")
-			self.line("{kwVar} {name} {kwAs} {(try tys.get(p.t) otherwise panic("tys: index out of range")).src}")
+			self.line("{kwVar} {name} {kwAs} {self.tyAt(p.t).src}")
 			let v = self.declare(name, t: p.t, owned: true, mutable: true)
-			(try vars.get(v) otherwise panic("vars: index out of range")).moved = true
+			self.setMoved(v, moved: true)
 			pendingInit.push(v)
 			return Option.some(name)
 		end 'sets'
 		if self.chance(60) 'read'
 			let ps = self.places(p.t, mutable: false)
-			if ps.count() > 0 'some'
-				var pl = try ps.get(self.pick(ps.count())) otherwise panic("ps: index out of range")
-				if earlier.count() > 0 'earlier'
-					if self.adversarial() then pl = self.pickOverlapping(ps, picked: pl, earlier: earlier)
-				end 'earlier'
-				recent = pl
-				recentOK = true
-				return Option.some((try store.get(pl) otherwise panic("store: index out of range")).src.clone())
-			end 'some'
+			if ps.count() > 0 then return Option.some(self.placeArgument(ps, earlier: earlier))
 		end 'read'
 		return Option.some(self.owned(p.t, depth: lower(depth)))
 	end 'argument'
 
-	// methodCall calls a method of a record that returns a Count: one that reads, one that changes, one that consumes.
-	function methodCall(mutates self, t Count, depth Depth) returns Option with String
+	// placeArgument is one of the places ps, which is not empty, as an argument, and makes it the recent one.
+	function placeArgument(mutates self, ps project.CountList, earlier project.CountList) returns String
+		var pl = self.pickIn(ps)
+		if earlier.count() > 0 and self.adversarial() then pl = self.pickOverlapping(ps, picked: pl, earlier: earlier)
+		recent = pl
+		recentOK = true
+		return self.placeAt(pl).src.clone()
+	end 'placeArgument'
+
+	// methodRecord is a record that has methods, when one has.
+	function methodRecord(mutates self) returns Option with Count
 		var recs = project.CountList.create(0)
 		for i in 0 upto records.count() 'each'
 			if records.get(i).methods.count() > 0 then recs.push(i)
 		end 'each'
 		if recs.count() == 0 then return Option.none
-		let ri = try recs.get(self.pick(recs.count())) otherwise panic("recs: index out of range")
-		let mi = self.pick((try records.get(ri) otherwise panic("records: index out of range")).methods.count())
-		let m = (try records.get(ri) otherwise panic("records: index out of range")).methodAt(mi).clone()
+		return Option.some(self.pickIn(recs))
+	end 'methodRecord'
+
+	// anyMethod is one of the methods of record ri, which has some.
+	function anyMethod(mutates self, ri Count) returns Fn
+		let mi = self.pick(self.recordAt(ri).methods.count())
+		return self.recordAt(ri).methodAt(mi).clone()
+	end 'anyMethod'
+
+	// methodCall calls a method of a record that returns a Count: one that reads, one that changes, one that consumes.
+	function methodCall(mutates self, t Count, depth Depth) returns Option with String
+		let picked = self.methodRecord()
+		if not picked.isSome() then return Option.none
+		let ri = picked.unwrap()
+		let m = self.anyMethod(ri)
 		if not m.hasRet or m.ret != t or m.params.count() > 0 then return Option.none
-		let rt = (try records.get(ri) otherwise panic("records: index out of range")).t
+		let rt = self.recordAt(ri).t
 		if m.recv == kwConsumes 'consumes'
 			let moves = self.movable(rt)
 			var fresh = moves.count() == 0
@@ -1596,12 +1621,12 @@ type Generator
 				let value = self.recordExpr(ri, depth: lower(depth))
 				return Option.some("{value}.{m.name}()")
 			end 'fresh'
-			let v = try moves.get(self.pick(moves.count())) otherwise panic("moves: index out of range")
-			(try vars.get(v) otherwise panic("vars: index out of range")).moved = true
-			return Option.some("{(try vars.get(v) otherwise panic("vars: index out of range")).name}.{m.name}()")
+			let v = self.pickIn(moves)
+			self.setMoved(v, moved: true)
+			return Option.some("{self.varAt(v).name}.{m.name}()")
 		end 'consumes'
 		let found = self.place(rt, mutable: false)
-		if found.isSome() then return Option.some("{(try store.get(found.unwrap()) otherwise panic("store: index out of range")).src}.{m.name}()")
+		if found.isSome() then return Option.some("{self.placeAt(found.unwrap()).src}.{m.name}()")
 		return Option.none
 	end 'methodCall'
 
@@ -1611,19 +1636,18 @@ type Generator
 		let meters = self.places(meterT, mutable: false)
 		if meters.count() > 0 'meters'
 			if self.chance(60) 'total'
-				let metered = try meters.get(self.pick(meters.count())) otherwise panic("meters: index out of range")
-				return Option.some("total({(try store.get(metered) otherwise panic("store: index out of range")).src})")
+				let metered = self.pickIn(meters)
+				return Option.some("total({self.placeAt(metered).src})")
 			end 'total'
 		end 'meters'
-		let counts = self.arrayOf(tCount)
-		let a = self.place(counts, mutable: true)
-		if a.isSome() then return Option.some("shrink({(try store.get(a.unwrap()) otherwise panic("store: index out of range")).src})")
+		let a = self.placeOf(Kind.kArray, e: tCount, mutable: true)
+		if a.isSome() then return Option.some("shrink({self.placeAt(a.unwrap()).src})")
 		if sharing 'sharing'
 			let frozen = self.varsOf(Kind.kFrozen)
 			for i in 0 upto frozen.count() 'each'
 				let v = frozen.get(i)
-				if (try tys.get((try vars.get(v) otherwise panic("vars: index out of range")).t) otherwise panic("tys: index out of range")).argAt(0) == meterT and not (try vars.get(v) otherwise panic("vars: index out of range")).moved 'meter'
-					return Option.some("totalFrozen({(try vars.get(v) otherwise panic("vars: index out of range")).name})")
+				if self.tyAt(self.varAt(v).t).argAt(0) == meterT and not self.varAt(v).moved 'meter'
+					return Option.some("totalFrozen({self.varAt(v).name})")
 				end 'meter'
 			end 'each'
 		end 'sharing'
@@ -1637,14 +1661,13 @@ type Generator
 	// libraryCall is a call of a library function that gives a value of type t.
 	function libraryCall(mutates self, t Count, depth Depth) returns Option with String
 		let below = lower(depth)
-		if (try tys.get(t) otherwise panic("tys: index out of range")).kind == Kind.kRecord and (try tys.get(t) otherwise panic("tys: index out of range")).name == "Meter" 'meter'
+		if self.tyAt(t).kind == Kind.kRecord and self.tyAt(t).name == "Meter" 'meter'
 			let n = self.countExpr(below)
 			return Option.some("Meter.make({n})")
-		end 'meter' else if (try tys.get(t) otherwise panic("tys: index out of range")).kind == Kind.kOption 'option'
-			let elemT = (try tys.get(t) otherwise panic("tys: index out of range")).argAt(0)
-			let arrayT = self.arrayOf(elemT)
-			let a = self.place(arrayT, mutable: false)
-			if a.isSome() then return Option.some("firstOf({(try store.get(a.unwrap()) otherwise panic("store: index out of range")).src})")
+		end 'meter' else if self.tyAt(t).kind == Kind.kOption 'option'
+			let elemT = self.tyAt(t).argAt(0)
+			let a = self.placeOf(Kind.kArray, e: elemT, mutable: false)
+			if a.isSome() then return Option.some("firstOf({self.placeAt(a.unwrap()).src})")
 		end 'option'
 		if not self.managed(t) then return Option.none
 		let n = self.pick(4)
@@ -1660,7 +1683,7 @@ type Generator
 		end 'pass2'
 		if n == 2 'dup'
 			let p = self.place(t, mutable: false)
-			if p.isSome() then return Option.some("dup({(try store.get(p.unwrap()) otherwise panic("store: index out of range")).src})")
+			if p.isSome() then return Option.some("dup({self.placeAt(p.unwrap()).src})")
 		end 'dup'
 		return Option.none
 	end 'libraryCall'
@@ -1668,7 +1691,7 @@ type Generator
 	// typedOf is a value of type t that names its type, so a call that infers its type arguments from it gets t: an integer
 	// expression names no alias of its own.
 	function typedOf(t Count, value String) returns String
-		return typed((try tys.get(t) otherwise panic("tys: index out of range")).kind, value: value)
+		return typed(self.tyAt(t).kind, value: value)
 	end 'typedOf'
 
 	// careless says whether to break a rule of ownership here, on purpose. Most programs do not, so most are accepted; the others
@@ -1684,14 +1707,14 @@ type Generator
 		let seen = self.visible()
 		for i in 0 upto seen.count() 'each'
 			let v = seen.get(i)
-			if (try vars.get(v) otherwise panic("vars: index out of range")).moved or (try vars.get(v) otherwise panic("vars: index out of range")).frozen > 0 then continue 'each'
-			let k = (try tys.get((try vars.get(v) otherwise panic("vars: index out of range")).t) otherwise panic("tys: index out of range")).kind
+			if self.varAt(v).moved or self.varAt(v).frozen > 0 then continue 'each'
+			let k = self.tyAt(self.varAt(v).t).kind
 			if k == Kind.kArray or k == Kind.kList 'sequence'
-				if (try tys.get((try vars.get(v) otherwise panic("vars: index out of range")).t) otherwise panic("tys: index out of range")).argAt(0) == t then found.push(v)
+				if self.tyAt(self.varAt(v).t).argAt(0) == t then found.push(v)
 			end 'sequence'
 		end 'each'
 		if found.count() == 0 then return Option.none
-		return Option.some(try found.get(self.pick(found.count())) otherwise panic("found: index out of range"))
+		return Option.some(self.pickIn(found))
 	end 'collectionOf'
 
 	// notSelf leaves out 'self' itself: a method's receiver cannot be passed as a mutates argument, and a field of it can.
@@ -1699,7 +1722,7 @@ type Generator
 		if self.careless() then return ps.clone()
 		var found = project.CountList.create(0)
 		for i in 0 upto ps.count() 'each'
-			if (try store.get(ps.get(i)) otherwise panic("store: index out of range")).src != kwSelf then found.push(ps.get(i))
+			if self.placeAt(ps.get(i)).src != kwSelf then found.push(ps.get(i))
 		end 'each'
 		return found
 	end 'notSelf'
@@ -1746,14 +1769,18 @@ type Generator
 		self.line("{kwEnd} {label}")
 	end 'guardedEnd'
 
+	// takeGuards makes the statement being written need the guards of the place.
+	function takeGuards(mutates self, p Count)
+		let held = self.placeAt(p).guards.clone()
+		guards.append(held)
+	end 'takeGuards'
+
 	// elementOf is a place for an element of a collection variable: it needs the guard that the element exists.
 	function elementOf(mutates self, v Count, mutable bool) returns Option with Count
 		let found = self.elementPlace(v, mutable: mutable)
 		if found.isSome() 'some'
 			let p = found.unwrap()
-			for guard in (try store.get(p) otherwise panic("store: index out of range")).guards 'guards'
-				guards.push(guard.clone())
-			end 'guards'
+			self.takeGuards(p)
 			return Option.some(p)
 		end 'some'
 		return Option.none
@@ -1762,27 +1789,31 @@ type Generator
 	// elementPlace is a place for an element of a collection variable, with the guard that the element exists among its guards.
 	// Nothing is written for it, so a caller that does not use the place leaves no guard behind.
 	function elementPlace(mutates self, v Count, mutable bool) returns Option with Count
-		if (try vars.get(v) otherwise panic("vars: index out of range")).moved or (mutable and (not (try vars.get(v) otherwise panic("vars: index out of range")).mutable or (try vars.get(v) otherwise panic("vars: index out of range")).frozen > 0)) then return Option.none
-		let name = (try vars.get(v) otherwise panic("vars: index out of range")).name.clone()
-		let t = (try vars.get(v) otherwise panic("vars: index out of range")).t
-		let k = (try tys.get(t) otherwise panic("tys: index out of range")).kind
-		let whole = self.addPlace(Place.new(name.clone(), t: t, root: v, mutable: (try vars.get(v) otherwise panic("vars: index out of range")).mutable and (try vars.get(v) otherwise panic("vars: index out of range")).frozen == 0, whole: true))
+		if self.varAt(v).moved or (mutable and (not self.varAt(v).mutable or self.varAt(v).frozen > 0)) then return Option.none
+		let name = self.varAt(v).name.clone()
+		let t = self.varAt(v).t
+		let k = self.tyAt(t).kind
+		let whole = self.addPlace(Place.new(name.clone(), t: t, root: v, mutable: self.varAt(v).mutable and self.varAt(v).frozen == 0, whole: true))
 		if k == Kind.kArray or k == Kind.kList 'collection'
 			// The first element, which get lends, read: a try with a value on a failure covers no assignment's target (E2001).
-			let elemT = (try tys.get(t) otherwise panic("tys: index out of range")).argAt(0)
-			let inner = self.inside(whole, src: "({kwTry} {name}.get(0) {kwOtherwise} panic(\"the collection is empty\"))", t: elemT, mutable: false)
-			return Option.some(self.element(inner, guard: "{name}.count() > 0"))
+			let elemT = self.tyAt(t).argAt(0)
+			return Option.some(self.firstElement(whole, name: name, elemT: elemT, holder: "collection"))
 		end 'collection'
 		if k == Kind.kFrozen 'frozen'
-			let held = (try tys.get(t) otherwise panic("tys: index out of range")).argAt(0)
-			if (try tys.get(held) otherwise panic("tys: index out of range")).kind == Kind.kArray 'array'
-				let heldElemT = (try tys.get(held) otherwise panic("tys: index out of range")).argAt(0)
-				let inner = self.inside(whole, src: "({kwTry} {name}.get(0) {kwOtherwise} panic(\"the array is empty\"))", t: heldElemT, mutable: false)
-				return Option.some(self.element(inner, guard: "{name}.count() > 0"))
+			let held = self.tyAt(t).argAt(0)
+			if self.tyAt(held).kind == Kind.kArray 'array'
+				let heldElemT = self.tyAt(held).argAt(0)
+				return Option.some(self.firstElement(whole, name: name, elemT: heldElemT, holder: "array"))
 			end 'array'
 		end 'frozen'
 		return Option.none
 	end 'elementPlace'
+
+	// firstElement is the place of the first element of the collection whole, named name, which panics where holder is empty.
+	function firstElement(mutates self, whole Count, name String, elemT Count, holder String) returns Count
+		let inner = self.inside(whole, src: "({kwTry} {name}.get(0) {kwOtherwise} panic(\"the {holder} is empty\"))", t: elemT, mutable: false)
+		return self.element(inner, guard: "{name}.count() > 0")
+	end 'firstElement'
 
 	function stmt(mutates self, depth Depth)
 		budget = table.predecessor(budget)
@@ -1835,10 +1866,10 @@ type Generator
 		let declared = (try scopes.get(top) otherwise panic("scopes: index out of range")).count()
 		pendingInit = project.CountList.create(0)
 		if self.runAction(a, depth: depth) 'written'
-			for i in 0 upto pendingInit.count() 'init'
-				(try vars.get(pendingInit.get(i)) otherwise panic("vars: index out of range")).moved = false
+			let initialised = exchange(pendingInit, value: project.CountList.create(0))
+			for i in 0 upto initialised.count() 'init'
+				self.setMoved(initialised.get(i), moved: false)
 			end 'init'
-			pendingInit = project.CountList.create(0)
 			return true
 		end 'written'
 		truncate(out, keep: mark)
@@ -1907,89 +1938,82 @@ type Generator
 	end 'nonEmptyBlock'
 
 	function actDeclare(mutates self, depth Depth) returns bool
-		let t = self.anyType()
-		if (try tys.get(t) otherwise panic("tys: index out of range")).kind == Kind.kSlotKey then return false
+		let picked = self.valueType()
+		if not picked.isSome() then return false
+		let t = picked.unwrap()
 		let name = self.fresh("v")
 		let isVar = self.chance(55)
-		var keyword = kwLet.clone()
-		if isVar then keyword = kwVar.clone()
 		var init = self.owned(t, depth: 2)
-		if (try tys.get(t) otherwise panic("tys: index out of range")).kind == Kind.kCount then init = "{literal(self.pick(10))} {kwAs} Count"
-		self.line("{keyword} {name} = {init}")
+		if self.tyAt(t).kind == Kind.kCount then init = "{literal(self.pick(10))} {kwAs} Count"
+		self.line("{introducer(isVar)} {name} = {init}")
 		_ = self.declare(name, t: t, owned: true, mutable: isVar)
 		return true
 	end 'actDeclare'
 
 	function actUninit(mutates self, depth Depth) returns bool
-		let t = self.anyType()
-		if (try tys.get(t) otherwise panic("tys: index out of range")).kind == Kind.kSlotKey then return false
+		let picked = self.valueType()
+		if not picked.isSome() then return false
+		let t = picked.unwrap()
 		let name = self.fresh("v")
-		self.line("{kwVar} {name} {kwAs} {(try tys.get(t) otherwise panic("tys: index out of range")).src}")
+		self.line("{kwVar} {name} {kwAs} {self.tyAt(t).src}")
 		let v = self.declare(name, t: t, owned: true, mutable: true)
-		(try vars.get(v) otherwise panic("vars: index out of range")).moved = true
+		self.setMoved(v, moved: true)
 		let label = self.label()
 		let label2 = self.label()
-		let test = self.boolExpr(1)
-		self.line("{kwIf} {test} {label}")
+		self.openIf(label, level: 1)
 		let state = self.moveState()
-		// Each branch is a scope of its own: a variable that a value declares there (a sets argument's) is not seen after it.
-		self.indentMore()
-		self.push()
-		let first = self.owned(t, depth: 1)
-		self.line("{name} = {first}")
-		self.pop()
-		self.indentLess()
+		self.assignInScope(name, t: t)
 		let stateA = self.moveState()
 		self.restoreMoves(state)
 		self.line("{kwEnd} {label} {kwElse} {label2}")
-		self.indentMore()
-		self.push()
-		let second = self.owned(t, depth: 1)
-		self.line("{name} = {second}")
-		self.pop()
-		self.indentLess()
+		self.assignInScope(name, t: t)
 		self.line("{kwEnd} {label2}")
 		let stateB = self.moveState()
 		self.mergeTwo(stateA, b: stateB)
-		(try vars.get(v) otherwise panic("vars: index out of range")).moved = false
+		self.setMoved(v, moved: false)
 		return true
 	end 'actUninit'
 
+	// assignInScope assigns the variable name an owned value in a block of its own: a variable that the value declares (a
+	// sets argument's) is not seen after it.
+	function assignInScope(mutates self, name String, t Count)
+		self.indentMore()
+		self.push()
+		let value = self.owned(t, depth: 1)
+		self.line("{name} = {value}")
+		self.pop()
+		self.indentLess()
+	end 'assignInScope'
+
+	// openIf writes the head of an if statement with a fresh test.
+	function openIf(mutates self, label String, level Depth)
+		let test = self.boolExpr(level)
+		self.line("{kwIf} {test} {label}")
+	end 'openIf'
+
 	function actAssign(mutates self, depth Depth) returns bool
-		let t = self.anyType()
-		if (try tys.get(t) otherwise panic("tys: index out of range")).kind == Kind.kSlotKey then return false
-		let found = self.place(t, mutable: true)
+		let found = self.valuePlace(true)
 		if not found.isSome() then return false
 		let p = found.unwrap()
-		if (try store.get(p) otherwise panic("store: index out of range")).src == kwSelf then return false
+		let t = self.placeAt(p).t
 		let value = self.owned(t, depth: 2)
-		self.line("{(try store.get(p) otherwise panic("store: index out of range")).src} = {value}")
-		if (try store.get(p) otherwise panic("store: index out of range")).whole then (try vars.get((try store.get(p) otherwise panic("store: index out of range")).root) otherwise panic("vars: index out of range")).moved = false
+		self.line("{self.placeAt(p).src} = {value}")
+		if self.placeAt(p).whole then self.setMoved(self.placeAt(p).root, moved: false)
 		return true
 	end 'actAssign'
 
 	function actFieldAssign(mutates self, depth Depth) returns bool
-		var recs = project.CountList.create(0)
-		for i in 0 upto records.count() 'records'
-			if (try records.get(i) otherwise panic("records: index out of range")).fields.count() > 0 'fields'
-				let rt = (try records.get(i) otherwise panic("records: index out of range")).t
-				let ps = self.places(rt, mutable: true)
-				recs.append(ps)
-			end 'fields'
-		end 'records'
-		if recs.count() == 0 then return false
-		let p = try recs.get(self.pick(recs.count())) otherwise panic("recs: index out of range")
-		let ri = self.recordIndex((try store.get(p) otherwise panic("store: index out of range")).t).unwrap()
-		var assignable = project.CountList.create(0)
-		for k in 0 upto (try records.get(ri) otherwise panic("records: index out of range")).fields.count() 'fields'
-			if (try records.get(ri) otherwise panic("records: index out of range")).fieldAt(k).isVar then assignable.push(k)
-		end 'fields'
+		let found = self.recordPlace(false)
+		if not found.isSome() then return false
+		let p = found.unwrap()
+		let ri = self.recordIndex(self.placeAt(p).t).unwrap()
+		let assignable = self.assignableFields(ri, smallOnly: false)
 		if assignable.count() == 0 then return false
-		let f = try assignable.get(self.pick(assignable.count())) otherwise panic("assignable: index out of range")
-		let fieldName = (try records.get(ri) otherwise panic("records: index out of range")).fieldAt(f).name.clone()
-		let fieldT = (try records.get(ri) otherwise panic("records: index out of range")).fieldAt(f).t
+		let f = self.pickIn(assignable)
+		let fieldName = self.recordAt(ri).fieldAt(f).name.clone()
+		let fieldT = self.recordAt(ri).fieldAt(f).t
 		let value = self.owned(fieldT, depth: 2)
-		self.line("{(try store.get(p) otherwise panic("store: index out of range")).src}.{fieldName} = {value}")
+		self.line("{self.placeAt(p).src}.{fieldName} = {value}")
 		return true
 	end 'actFieldAssign'
 
@@ -1998,38 +2022,34 @@ type Generator
 		let seen = self.visible()
 		for i in 0 upto seen.count() 'each'
 			let v = seen.get(i)
-			if (try vars.get(v) otherwise panic("vars: index out of range")).owned and not (try vars.get(v) otherwise panic("vars: index out of range")).moved and (try vars.get(v) otherwise panic("vars: index out of range")).frozen == 0 and (try vars.get(v) otherwise panic("vars: index out of range")).loop == loop and self.managed((try vars.get(v) otherwise panic("vars: index out of range")).t) 'movable'
+			if self.varAt(v).owned and not self.varAt(v).moved and self.varAt(v).frozen == 0 and self.varAt(v).loop == loop and self.managed(self.varAt(v).t) 'movable'
 				movable.push(v)
 			end 'movable'
 		end 'each'
 		if movable.count() == 0 then return false
-		let v = try movable.get(self.pick(movable.count())) otherwise panic("movable: index out of range")
+		let v = self.pickIn(movable)
 		let name = self.fresh("v")
 		if self.chance(30) 'copy'
-			self.line("{kwLet} {name} = {(try vars.get(v) otherwise panic("vars: index out of range")).name}.clone()")
+			self.line("{kwLet} {name} = {self.varAt(v).name}.clone()")
 		end 'copy' else 'move'
-			self.line("{kwLet} {name} = {(try vars.get(v) otherwise panic("vars: index out of range")).name}")
-			(try vars.get(v) otherwise panic("vars: index out of range")).moved = true
+			self.line("{kwLet} {name} = {self.varAt(v).name}")
+			self.setMoved(v, moved: true)
 		end 'move'
-		_ = self.declare(name, t: (try vars.get(v) otherwise panic("vars: index out of range")).t, owned: true, mutable: false)
+		_ = self.declare(name, t: self.varAt(v).t, owned: true, mutable: false)
 		return true
 	end 'actMove'
 
 	function actPrint(mutates self, depth Depth) returns bool
 		let n = self.pick(3)
-		if n == 0 'string'
-			let found = self.place(tString, mutable: false)
+		if n < 2 'stored'
+			var t = tString
+			if n == 1 then t = tBool
+			let found = self.place(t, mutable: false)
 			if found.isSome() 'some'
-				self.line(printed((try store.get(found.unwrap()) otherwise panic("store: index out of range")).src))
+				self.line(printed(self.placeAt(found.unwrap()).src))
 				return true
 			end 'some'
-		end 'string' else if n == 1 'bool'
-			let found = self.place(tBool, mutable: false)
-			if found.isSome() 'some'
-				self.line(printed((try store.get(found.unwrap()) otherwise panic("store: index out of range")).src))
-				return true
-			end 'some'
-		end 'bool'
+		end 'stored'
 		let value = self.countExpr(2)
 		self.line(printed(value))
 		return true
@@ -2037,8 +2057,10 @@ type Generator
 
 	// actDiscard binds an owned value to a name that nothing reads, so it is dropped where its scope ends.
 	function actDiscard(mutates self, depth Depth) returns bool
-		let t = self.anyType()
-		if (try tys.get(t) otherwise panic("tys: index out of range")).kind == Kind.kSlotKey or self.scalar(t) then return false
+		let picked = self.valueType()
+		if not picked.isSome() then return false
+		let t = picked.unwrap()
+		if self.scalar(t) then return false
 		let value = self.owned(t, depth: 2)
 		let name = self.fresh("d")
 		self.line("let {name} = {value}")
@@ -2048,9 +2070,9 @@ type Generator
 	function actCall(mutates self, depth Depth) returns bool
 		if fns.count() == 0 then return false
 		let f = self.pick(fns.count())
-		let name = (try fns.get(f) otherwise panic("fns: index out of range")).name.clone()
-		let params = (try fns.get(f) otherwise panic("fns: index out of range")).params.clone()
-		let returnsValue = (try fns.get(f) otherwise panic("fns: index out of range")).hasRet
+		let name = self.fnAt(f).name.clone()
+		let params = self.fnAt(f).params.clone()
+		let returnsValue = self.fnAt(f).hasRet
 		let text = self.callText(name, params: params, depth: 2)
 		if not text.isSome() then return false
 		self.writeCall(text.unwrap(), hasValue: returnsValue)
@@ -2068,8 +2090,9 @@ type Generator
 
 	// actMatchLet binds the value of a match, whose arms each give an owned value.
 	function actMatchLet(mutates self, depth Depth) returns bool
-		let t = self.anyType()
-		if (try tys.get(t) otherwise panic("tys: index out of range")).kind == Kind.kSlotKey or depth <= 0 then return false
+		let picked = self.valueType()
+		if not picked.isSome() or depth <= 0 then return false
+		let t = picked.unwrap()
 		let name = self.fresh("v")
 		let text = self.matchExpr(t, depth: 2)
 		if not hasPrefix(text, prefix: "{kwMatch} ") then return false
@@ -2079,50 +2102,45 @@ type Generator
 	end 'actMatchLet'
 
 	function actMethod(mutates self, depth Depth) returns bool
-		var recs = project.CountList.create(0)
-		for i in 0 upto records.count() 'records'
-			if records.get(i).methods.count() > 0 then recs.push(i)
-		end 'records'
-		if recs.count() == 0 then return false
-		let ri = try recs.get(self.pick(recs.count())) otherwise panic("recs: index out of range")
-		let mi = self.pick((try records.get(ri) otherwise panic("records: index out of range")).methods.count())
-		let m = (try records.get(ri) otherwise panic("records: index out of range")).methodAt(mi).clone()
-		let rt = (try records.get(ri) otherwise panic("records: index out of range")).t
+		let picked = self.methodRecord()
+		if not picked.isSome() then return false
+		let ri = picked.unwrap()
+		let m = self.anyMethod(ri)
+		let rt = self.recordAt(ri).t
 		var receiver = ""
 		var root = 0 as Count
-		if m.recv == kwMutates 'mutates'
-			let found = self.place(rt, mutable: true)
-			if not found.isSome() then return false
-			let p = found.unwrap()
-			receiver = (try store.get(p) otherwise panic("store: index out of range")).src.clone()
-			root = (try store.get(p) otherwise panic("store: index out of range")).root
-		end 'mutates' else if m.recv == kwConsumes 'consumes'
+		if m.recv == kwConsumes 'consumes'
 			let moves = self.movable(rt)
 			if moves.count() == 0 then return false
-			let v = try moves.get(self.pick(moves.count())) otherwise panic("moves: index out of range")
-			(try vars.get(v) otherwise panic("vars: index out of range")).moved = true
-			receiver = (try vars.get(v) otherwise panic("vars: index out of range")).name.clone()
+			let v = self.pickIn(moves)
+			self.setMoved(v, moved: true)
+			receiver = self.varAt(v).name.clone()
 			root = v
-		end 'consumes' else 'reads'
-			let found = self.place(rt, mutable: false)
+		end 'consumes' else 'place'
+			let found = self.place(rt, mutable: m.recv == kwMutates)
 			if not found.isSome() then return false
 			let p = found.unwrap()
-			receiver = (try store.get(p) otherwise panic("store: index out of range")).src.clone()
-			root = (try store.get(p) otherwise panic("store: index out of range")).root
-		end 'reads'
+			receiver = self.placeAt(p).src.clone()
+			root = self.placeAt(p).root
+		end 'place'
+		return self.callMethod(receiver, root: root, m: m)
+	end 'actMethod'
+
+	// callMethod writes a call of the method m on receiver, which lies in the variable root, as a statement, and is false where
+	// it finds no arguments.
+	function callMethod(mutates self, receiver String, root Count, m Fn) returns bool
 		var earlier = project.CountList.create(0)
 		earlier.push(root)
 		let text = self.callTextRoots("{receiver}.{m.name}", params: m.params.clone(), depth: 2, earlier: earlier)
 		if not text.isSome() then return false
 		self.writeCall(text.unwrap(), hasValue: m.hasRet)
 		return true
-	end 'actMethod'
+	end 'callMethod'
 
 	function actIf(mutates self, depth Depth) returns bool
 		if depth <= 0 then return false
 		let label = self.label()
-		let test = self.boolExpr(2)
-		self.line("{kwIf} {test} {label}")
+		self.openIf(label, level: 2)
 		let state = self.moveState()
 		self.nonEmptyBlock(3, depth: lower(depth))
 		let stateA = self.moveState()
@@ -2132,14 +2150,19 @@ type Generator
 			return true
 		end 'alone'
 		self.restoreMoves(state)
-		let label2 = self.label()
-		self.line("{kwEnd} {label} {kwElse} {label2}")
-		self.nonEmptyBlock(3, depth: lower(depth))
-		self.line("{kwEnd} {label2}")
-		let stateB = self.moveState()
+		let stateB = self.secondBlock(label, keyword: kwElse, count: 3, depth: depth)
 		self.mergeTwo(stateA, b: stateB)
 		return true
 	end 'actIf'
+
+	// secondBlock ends the block label and writes the one that follows it after keyword, and gives the moves after it.
+	function secondBlock(mutates self, label String, keyword String, count Count, depth Depth) returns MoveState
+		let next = self.label()
+		self.line("{kwEnd} {label} {keyword} {next}")
+		self.nonEmptyBlock(count, depth: lower(depth))
+		self.line("{kwEnd} {next}")
+		return self.moveState()
+	end 'secondBlock'
 
 	// actTry writes a try block, whose body may hold bare arithmetic, and its handler. The handler starts wherever the body
 	// failed, so it takes what the body moved as moved.
@@ -2153,11 +2176,7 @@ type Generator
 		tries = table.predecessor(tries)
 		let body = self.moveState()
 		self.mergeTwo(state, b: body)
-		let handler = self.label()
-		self.line("{kwEnd} {label} {kwOtherwise} {handler}")
-		self.nonEmptyBlock(2, depth: lower(depth))
-		self.line("{kwEnd} {handler}")
-		let after = self.moveState()
+		let after = self.secondBlock(label, keyword: kwOtherwise, count: 2, depth: depth)
 		self.mergeTwo(body, b: after)
 		return true
 	end 'actTry'
@@ -2188,8 +2207,8 @@ type Generator
 		let seen = self.visible()
 		for i in 0 upto seen.count() 'each'
 			let v = seen.get(i)
-			if (try tys.get((try vars.get(v) otherwise panic("vars: index out of range")).t) otherwise panic("tys: index out of range")).kind == Kind.kArray and not (try vars.get(v) otherwise panic("vars: index out of range")).moved 'array'
-				if self.chance(40) then bound = "{(try vars.get(v) otherwise panic("vars: index out of range")).name}.count()"
+			if self.tyAt(self.varAt(v).t).kind == Kind.kArray and not self.varAt(v).moved 'array'
+				if self.chance(40) then bound = "{self.varAt(v).name}.count()"
 			end 'array'
 		end 'each'
 		self.line("{kwFor} {index} {kwIn} 0 {kwUpto} {bound} {label}")
@@ -2217,8 +2236,7 @@ type Generator
 	function actLoopJump(mutates self, depth Depth) returns bool
 		if loop == 0 then return false
 		let label = self.label()
-		let test = self.boolExpr(1)
-		self.line("{kwIf} {test} {label}")
+		self.openIf(label, level: 1)
 		self.indentMore()
 		if self.chance(50) 'break'
 			self.line(kwBreak)
@@ -2236,8 +2254,7 @@ type Generator
 			if self.chance(50) then return false
 		end 'looping'
 		let label = self.label()
-		let test = self.boolExpr(1)
-		self.line("{kwIf} {test} {label}")
+		self.openIf(label, level: 1)
 		let state = self.moveState()
 		self.indentMore()
 		let returnT = ret
@@ -2258,7 +2275,7 @@ type Generator
 		let seen = self.visible()
 		for i in 0 upto seen.count() 'each'
 			let v = seen.get(i)
-			let name = (try vars.get(v) otherwise panic("vars: index out of range")).name.clone()
+			let name = self.varAt(v).name.clone()
 			if hasPrefix(subject.src, prefix: name) 'prefix'
 				if subject.src.byteLength() == name.byteLength() or subject.src.byteAt(name.byteLength()) == 46 'boundary'
 					rooted = true
@@ -2275,27 +2292,49 @@ type Generator
 	function matchOn(mutates self, subject String, rooted bool, root Count, arms ArmList)
 		let label = self.label()
 		self.line("{kwMatch} {subject} {label}")
-		if rooted then (try vars.get(root) otherwise panic("vars: index out of range")).frozen = try (try vars.get(root) otherwise panic("vars: index out of range")).frozen + 1 otherwise panic("fuzz: more borrows than memory")
+		if rooted then (try vars.get(root) otherwise panic("Generator.vars: an index past the end")).frozen = try self.varAt(root).frozen + 1 otherwise panic("fuzz: more borrows than memory")
+		let texts = self.armTexts(arms, gives: Option.none, depth: 0)
+		self.indentMore()
+		for i in 0 upto texts.count() 'arms'
+			self.line(texts.get(i))
+		end 'arms'
+		self.indentLess()
+		if rooted then (try vars.get(root) otherwise panic("Generator.vars: an index past the end")).frozen = try self.varAt(root).frozen - 1 otherwise panic("fuzz: a borrow below 0")
+		self.line("{kwEnd} {label}")
+	end 'matchOn'
+
+	// armTexts are the arms of a match over the arms' cases, each in a scope of its own that starts with the moves made before
+	// the match: an arm that gives an owned value of type gives, or one whose statement uses a binding. What any arm moved is
+	// moved after the match.
+	function armTexts(mutates self, arms ArmList, gives Option with Count, depth Depth) returns StringList
+		var texts = StringList.create(0)
 		let state = self.moveState()
 		var states = MoveStates.create(0)
-		self.indentMore()
 		for i in 0 upto arms.count() 'arms'
 			self.restoreMoves(state)
 			self.push()
 			let pattern = self.armPattern(arms.get(i).clone())
-			for b in 0 upto pattern.bound.count() 'bound'
-				_ = self.declare(pattern.bound.get(b).name, t: pattern.bound.get(b).t, owned: false, mutable: false)
-			end 'bound'
-			let action = self.armAction(pattern.bound)
-			self.line("{pattern.text} {kwThen} {action}")
+			self.declareBound(pattern.bound)
+			if gives.isSome() 'value'
+				let value = self.owned(gives.clone().unwrap(), depth: lower(depth))
+				texts.push("{pattern.text} {kwGives} {value}")
+			end 'value' else 'statement'
+				let action = self.armAction(pattern.bound)
+				texts.push("{pattern.text} {kwThen} {action}")
+			end 'statement'
 			states.push(self.moveState())
 			self.pop()
 		end 'arms'
-		self.indentLess()
 		self.mergeMoves(states)
-		if rooted then (try vars.get(root) otherwise panic("vars: index out of range")).frozen = try (try vars.get(root) otherwise panic("vars: index out of range")).frozen - 1 otherwise panic("fuzz: a borrow below 0")
-		self.line("{kwEnd} {label}")
-	end 'matchOn'
+		return texts
+	end 'armTexts'
+
+	// declareBound declares each of bound as a variable that borrows its value.
+	function declareBound(mutates self, bound ParamList)
+		for i in 0 upto bound.count() 'each'
+			_ = self.declare(bound.get(i).name, t: bound.get(i).t, owned: false, mutable: false)
+		end 'each'
+	end 'declareBound'
 
 	// armAction is a single statement for a match arm: what a binding can be used for.
 	function armAction(mutates self, bound ParamList) returns String
@@ -2308,7 +2347,7 @@ type Generator
 					let target = self.place(b.t, mutable: true)
 					if target.isSome() 'some'
 						let p = target.unwrap()
-						if (try store.get(p) otherwise panic("store: index out of range")).src != kwSelf then return "{(try store.get(p) otherwise panic("store: index out of range")).src} = {b.name}.clone()"
+						if self.placeAt(p).src != kwSelf then return "{self.placeAt(p).src} = {b.name}.clone()"
 					end 'some'
 					return "_ = {b.name}.clone()"
 				end 'assigned'
@@ -2323,23 +2362,23 @@ type Generator
 		let seen = self.visible()
 		for i in 0 upto seen.count() 'each'
 			let v = seen.get(i)
-			if (try vars.get(v) otherwise panic("vars: index out of range")).moved or (try vars.get(v) otherwise panic("vars: index out of range")).frozen > 0 then continue 'each'
+			if self.varAt(v).moved or self.varAt(v).frozen > 0 then continue 'each'
 			for k in 0 upto kinds.count() 'kinds'
-				if (try tys.get((try vars.get(v) otherwise panic("vars: index out of range")).t) otherwise panic("tys: index out of range")).kind == kinds.get(k) then found.push(v)
+				if self.tyAt(self.varAt(v).t).kind == kinds.get(k) then found.push(v)
 			end 'kinds'
 		end 'each'
 		if found.count() == 0 then return Option.none
-		return Option.some(try found.get(self.pick(found.count())) otherwise panic("found: index out of range"))
+		return Option.some(self.pickIn(found))
 	end 'collectionVar'
 
 	function actArray(mutates self, depth Depth) returns bool
 		let found = self.collectionVar(kindsOf(Kind.kArray))
 		if not found.isSome() then return false
 		let v = found.unwrap()
-		let name = (try vars.get(v) otherwise panic("vars: index out of range")).name.clone()
-		let t = (try vars.get(v) otherwise panic("vars: index out of range")).t
-		let elem = (try tys.get(t) otherwise panic("tys: index out of range")).argAt(0)
-		let mutable = (try vars.get(v) otherwise panic("vars: index out of range")).mutable
+		let name = self.varAt(v).name.clone()
+		let t = self.varAt(v).t
+		let elem = self.tyAt(t).argAt(0)
+		let mutable = self.varAt(v).mutable
 		let n = self.pick(9)
 		if n < 2 and mutable 'push'
 			let value = self.owned(elem, depth: 2)
@@ -2384,14 +2423,14 @@ type Generator
 
 	// elementStatement does something with the first element of an array, which the caller guards.
 	function elementStatement(mutates self, v Count)
-		let t = (try vars.get(v) otherwise panic("vars: index out of range")).t
-		let elem = (try tys.get(t) otherwise panic("tys: index out of range")).argAt(0)
+		let t = self.varAt(v).t
+		let elem = self.tyAt(t).argAt(0)
 		// The element that get lends is read only (elementPlace), and a changeable array has it replaced by a set.
-		let mutable = (try vars.get(v) otherwise panic("vars: index out of range")).mutable and (try tys.get(t) otherwise panic("tys: index out of range")).kind == Kind.kArray and (try vars.get(v) otherwise panic("vars: index out of range")).frozen == 0
+		let mutable = self.varAt(v).mutable and self.tyAt(t).kind == Kind.kArray and self.varAt(v).frozen == 0
 		let found = self.elementOf(v, mutable: false)
 		let p = found.unwrap()
-		let src = (try store.get(p) otherwise panic("store: index out of range")).src.clone()
-		let collection = (try vars.get(v) otherwise panic("vars: index out of range")).name.clone()
+		let src = self.placeAt(p).src.clone()
+		let collection = self.varAt(v).name.clone()
 		let n = self.pick(6)
 		if n < 2 and mutable 'set'
 			let value = self.owned(elem, depth: 1)
@@ -2406,9 +2445,9 @@ type Generator
 			let ri = self.recordIndex(elem)
 			if ri.isSome() and mutable 'record'
 				let r = ri.unwrap()
-				for k in 0 upto (try records.get(r) otherwise panic("records: index out of range")).fields.count() 'fields'
-					if (try records.get(r) otherwise panic("records: index out of range")).fieldAt(k).isVar and (try records.get(r) otherwise panic("records: index out of range")).fieldAt(k).t == tCount 'count'
-						let fieldName = (try records.get(r) otherwise panic("records: index out of range")).fieldAt(k).name.clone()
+				for k in 0 upto self.recordAt(r).fields.count() 'fields'
+					if self.recordAt(r).fieldAt(k).isVar and self.recordAt(r).fieldAt(k).t == tCount 'count'
+						let fieldName = self.recordAt(r).fieldAt(k).name.clone()
 						let value = self.countExpr(1)
 						self.writeElementField(collection, at: "0", field: fieldName, value: value)
 						return
@@ -2424,8 +2463,8 @@ type Generator
 		let found = self.collectionVar(allCollections())
 		if not found.isSome() then return false
 		let v = found.unwrap()
-		let elem = self.elementTypeOf((try vars.get(v) otherwise panic("vars: index out of range")).t)
-		if (try tys.get(elem) otherwise panic("tys: index out of range")).kind == Kind.kSlotKey then return false
+		let elem = self.elementTypeOf(self.varAt(v).t)
+		if self.tyAt(elem).kind == Kind.kSlotKey then return false
 		let mark = self.guardedBegin()
 		self.elementCall(v, elem: elem)
 		self.guardedEnd(mark)
@@ -2439,16 +2478,16 @@ type Generator
 			self.line(printNothing)
 			return
 		end 'none'
-		let src = (try store.get(found.unwrap()) otherwise panic("store: index out of range")).src.clone()
+		let src = self.placeAt(found.unwrap()).src.clone()
 		if elem == tCount or elem == tString 'printable'
 			self.line(printed(src))
 			return
 		end 'printable'
 		for f in 0 upto fns.count() 'fns'
-			if (try fns.get(f) otherwise panic("fns: index out of range")).params.count() >= 1 and (try fns.get(f) otherwise panic("fns: index out of range")).paramAt(0).t == elem and (try fns.get(f) otherwise panic("fns: index out of range")).paramAt(0).conv == "" 'takes'
+			if self.fnAt(f).params.count() >= 1 and self.fnAt(f).paramAt(0).t == elem and self.fnAt(f).paramAt(0).conv == "" 'takes'
 				let text = self.callTextFirst(f, first: src, depth: 2)
 				if text.isSome() 'called'
-					let producesValue = (try fns.get(f) otherwise panic("fns: index out of range")).hasRet
+					let producesValue = self.fnAt(f).hasRet
 					self.writeCall(text.unwrap(), hasValue: producesValue)
 					return
 				end 'called'
@@ -2458,26 +2497,20 @@ type Generator
 	end 'elementCall'
 
 	function actSlotMap(mutates self, depth Depth) returns bool
-		let found = self.collectionVar(kindsOf(Kind.kSlotMap))
+		let found = self.mutableCollection(Kind.kSlotMap)
 		if not found.isSome() then return false
 		let v = found.unwrap()
-		if not (try vars.get(v) otherwise panic("vars: index out of range")).mutable then return false
-		let name = (try vars.get(v) otherwise panic("vars: index out of range")).name.clone()
-		let elem = (try tys.get((try vars.get(v) otherwise panic("vars: index out of range")).t) otherwise panic("tys: index out of range")).argAt(0)
+		let name = self.varAt(v).name.clone()
+		let elem = self.tyAt(self.varAt(v).t).argAt(0)
 		let n = self.pick(6)
 		if n < 2 'insert'
-			let h = self.fresh("h")
-			let value = self.owned(elem, depth: 2)
-			self.line("{kwLet} {h} = {name}.insert({value})")
-			let handleT = self.slotKeyOf(elem)
-			_ = self.declare(h, t: handleT, owned: false, mutable: false)
+			self.insertKey(name, e: elem)
 		end 'insert' else if n < 3 'remove'
-			let handleT = self.slotKeyOf(elem)
-			let held = self.place(handleT, mutable: false)
+			let held = self.placeOf(Kind.kSlotKey, e: elem, mutable: false)
 			if held.isSome() 'some'
 				let kept = self.fresh("v")
-				self.line("{kwLet} {kept} = {name}.remove({(try store.get(held.unwrap()) otherwise panic("store: index out of range")).src})")
-				let optionT = self.optionOf(elem)
+				self.line("{kwLet} {kept} = {name}.remove({self.placeAt(held.unwrap()).src})")
+				let optionT = self.instanceOf(Kind.kOption, e: elem)
 				_ = self.declare(kept, t: optionT, owned: true, mutable: false)
 				return true
 			end 'some'
@@ -2487,10 +2520,9 @@ type Generator
 			self.elementStatement2(v)
 			self.guardedEnd(mark)
 		end 'element' else if n < 5 'contains'
-			let handleT = self.slotKeyOf(elem)
-			let held = self.place(handleT, mutable: false)
+			let held = self.placeOf(Kind.kSlotKey, e: elem, mutable: false)
 			if held.isSome() 'some'
-				self.line(printed("{name}.contains({(try store.get(held.unwrap()) otherwise panic("store: index out of range")).src})"))
+				self.line(printed("{name}.contains({self.placeAt(held.unwrap()).src})"))
 				return true
 			end 'some'
 			return false
@@ -2500,18 +2532,35 @@ type Generator
 		return true
 	end 'actSlotMap'
 
+	// mutableCollection is a variable in scope of the kind of collection, where the one collectionVar finds is mutable.
+	function mutableCollection(mutates self, kind Kind) returns Option with Count
+		let found = self.collectionVar(kindsOf(kind))
+		if not found.isSome() then return Option.none
+		if not self.varAt(found.clone().unwrap()).mutable then return Option.none
+		return found
+	end 'mutableCollection'
+
+	// insertKey inserts a fresh element into the slot map and declares the slot key it gives.
+	function insertKey(mutates self, name String, e Count)
+		let h = self.fresh("h")
+		let value = self.owned(e, depth: 2)
+		self.line("{kwLet} {h} = {name}.insert({value})")
+		let handleT = self.instanceOf(Kind.kSlotKey, e: e)
+		_ = self.declare(h, t: handleT, owned: false, mutable: false)
+	end 'insertKey'
+
 	// elementStatement2 does something with the element a slot key names in a slot map, or the first of a list, which the caller
 	// guards.
 	function elementStatement2(mutates self, v Count)
-		let elem = self.elementTypeOf((try vars.get(v) otherwise panic("vars: index out of range")).t)
+		let elem = self.elementTypeOf(self.varAt(v).t)
 		// A list's element is read only (elementPlace).
-		let mutable = (try vars.get(v) otherwise panic("vars: index out of range")).mutable and (try tys.get((try vars.get(v) otherwise panic("vars: index out of range")).t) otherwise panic("tys: index out of range")).kind != Kind.kList
+		let mutable = self.varAt(v).mutable and self.tyAt(self.varAt(v).t).kind != Kind.kList
 		let found = self.elementOf(v, mutable: mutable)
 		if not found.isSome() 'none'
 			self.line(printNothing)
 			return
 		end 'none'
-		let src = (try store.get(found.unwrap()) otherwise panic("store: index out of range")).src.clone()
+		let src = self.placeAt(found.unwrap()).src.clone()
 		let n = self.pick(4)
 		if n < 1 and mutable 'assign'
 			let value = self.owned(elem, depth: 1)
@@ -2552,18 +2601,16 @@ type Generator
 	// out of either end or of an index, writes a field of an element that get lends, does something with the first element,
 	// or prints the count.
 	function actList(mutates self, depth Depth) returns bool
-		let found = self.collectionVar(kindsOf(Kind.kList))
+		let found = self.mutableCollection(Kind.kList)
 		if not found.isSome() then return false
 		let v = found.unwrap()
-		if not (try vars.get(v) otherwise panic("vars: index out of range")).mutable then return false
-		let name = (try vars.get(v) otherwise panic("vars: index out of range")).name.clone()
-		let element = (try tys.get((try vars.get(v) otherwise panic("vars: index out of range")).t) otherwise panic("tys: index out of range")).argAt(0)
+		let name = self.varAt(v).name.clone()
+		let element = self.tyAt(self.varAt(v).t).argAt(0)
 		let n = self.pick(10)
 		if n < 2 'add'
 			var adder = "append"
 			if self.pick(2) == 1 then adder = "prepend"
-			let value = self.owned(element, depth: 2)
-			self.line("{name}.{adder}({value})")
+			self.addElement(name, e: element, add: adder)
 		end 'add' else if n < 3 'insert'
 			let value = self.owned(element, depth: 2)
 			self.line("{kwTry} {name}.insert({name}.count() / 2, value: {value}) {kwOtherwise} ignore")
@@ -2596,24 +2643,18 @@ type Generator
 	// the field after, and half the time changes the list's shape and reads the elements again. It writes nothing, and is
 	// false, where the element is no record with a field to assign.
 	function lentWrite(mutates self, v Count) returns bool
-		let elem = (try tys.get((try vars.get(v) otherwise panic("vars: index out of range")).t) otherwise panic("tys: index out of range")).argAt(0)
+		let elem = self.tyAt(self.varAt(v).t).argAt(0)
 		let ri = self.recordIndex(elem)
 		if not ri.isSome() then return false
 		let r = ri.unwrap()
-		var assignable = project.CountList.create(0)
-		var smalls = project.CountList.create(0)
-		for k in 0 upto (try records.get(r) otherwise panic("records: index out of range")).fields.count() 'fields'
-			if (try records.get(r) otherwise panic("records: index out of range")).fieldAt(k).isVar 'var'
-				assignable.push(k)
-				if (try records.get(r) otherwise panic("records: index out of range")).fieldAt(k).t == tByte then smalls.push(k)
-			end 'var'
-		end 'fields'
+		let assignable = self.assignableFields(r, smallOnly: false)
+		let smalls = self.assignableFields(r, smallOnly: true)
 		if assignable.count() == 0 then return false
-		var f = try assignable.get(self.pick(assignable.count())) otherwise panic("assignable: index out of range")
-		if smalls.count() > 0 and self.chance(80) then f = try smalls.get(self.pick(smalls.count())) otherwise panic("smalls: index out of range")
-		let fieldName = (try records.get(r) otherwise panic("records: index out of range")).fieldAt(f).name.clone()
-		let fieldT = (try records.get(r) otherwise panic("records: index out of range")).fieldAt(f).t
-		let name = (try vars.get(v) otherwise panic("vars: index out of range")).name.clone()
+		var f = self.pickIn(assignable)
+		if smalls.count() > 0 and self.chance(80) then f = self.pickIn(smalls)
+		let fieldName = self.recordAt(r).fieldAt(f).name.clone()
+		let fieldT = self.recordAt(r).fieldAt(f).t
+		let name = self.varAt(v).name.clone()
 		var at = "0"
 		if self.pick(2) == 1 then at = "{name}.count() / 2"
 		let mark = self.guardedBegin()
@@ -2669,19 +2710,12 @@ type Generator
 	end 'readField'
 
 	function actBox(mutates self, depth Depth) returns bool
-		var boxes = project.CountList.create(0)
-		for i in 0 upto records.count() 'records'
-			if self.isBox((try records.get(i) otherwise panic("records: index out of range")).t) 'box'
-				let rt = (try records.get(i) otherwise panic("records: index out of range")).t
-				let ps = self.places(rt, mutable: true)
-				boxes.append(ps)
-			end 'box'
-		end 'records'
-		if boxes.count() == 0 then return false
-		let p = try boxes.get(self.pick(boxes.count())) otherwise panic("boxes: index out of range")
-		let ri = self.recordIndex((try store.get(p) otherwise panic("store: index out of range")).t).unwrap()
-		let item = (try records.get(ri) otherwise panic("records: index out of range")).fieldAt(0).t
-		let src = (try store.get(p) otherwise panic("store: index out of range")).src.clone()
+		let found = self.recordPlace(true)
+		if not found.isSome() then return false
+		let p = found.unwrap()
+		let ri = self.recordIndex(self.placeAt(p).t).unwrap()
+		let item = self.recordAt(ri).fieldAt(0).t
+		let src = self.placeAt(p).src.clone()
 		let n = self.pick(3)
 		if n == 0 'replace'
 			let value = self.owned(item, depth: 1)
@@ -2699,35 +2733,33 @@ type Generator
 		let n = self.pick(4)
 		if n == 0 'grow'
 			let meterT = self.meterType()
-			let m = self.place(meterT, mutable: true)
+			let m = self.assignedPlace(meterT)
 			if m.isSome() 'some'
-				let p = m.unwrap()
-				if (try store.get(p) otherwise panic("store: index out of range")).src != kwSelf 'other'
-					self.line("growTwice({(try store.get(p) otherwise panic("store: index out of range")).src})")
-					return true
-				end 'other'
+				self.line("growTwice({self.placeAt(m.unwrap()).src})")
+				return true
 			end 'some'
 		end 'grow' else if n == 1 'overwrite'
-			let t = self.anyType()
-			if (try tys.get(t) otherwise panic("tys: index out of range")).kind == Kind.kSlotKey then return false
-			let a = self.place(t, mutable: true)
+			let a = self.valuePlace(true)
 			if not a.isSome() then return false
 			let p = a.unwrap()
-			if (try store.get(p) otherwise panic("store: index out of range")).src == kwSelf then return false
+			let t = self.placeAt(p).t
 			let value = self.owned(t, depth: 1)
-			self.line("overwrite({(try store.get(p) otherwise panic("store: index out of range")).src}, value: {value})")
+			self.line("overwrite({self.placeAt(p).src}, value: {value})")
 			return true
 		end 'overwrite' else if n == 2 'keep'
-			let t = self.anyType()
-			if (try tys.get(t) otherwise panic("tys: index out of range")).kind == Kind.kSlotKey or not self.managed(t) then return false
+			let picked = self.valueType()
+			if not picked.isSome() then return false
+			let t = picked.unwrap()
+			if not self.managed(t) then return false
 			let name = self.fresh("v")
 			let value = self.owned(t, depth: 2)
 			self.line("{kwLet} {name} = keep({self.typedOf(t, value: value)})")
 			_ = self.declare(name, t: t, owned: true, mutable: false)
 			return true
 		end 'keep' else 'pass2'
-			let t = self.anyType()
-			if (try tys.get(t) otherwise panic("tys: index out of range")).kind == Kind.kSlotKey then return false
+			let picked = self.valueType()
+			if not picked.isSome() then return false
+			let t = picked.unwrap()
 			let name = self.fresh("v")
 			let first = self.owned(t, depth: 1)
 			let second = self.owned(t, depth: 1)
@@ -2765,13 +2797,13 @@ type Generator
 			let seen = self.visible()
 			for i in 0 upto seen.count() 'each'
 				let v = seen.get(i)
-				if not (try vars.get(v) otherwise panic("vars: index out of range")).owned and not (try vars.get(v) otherwise panic("vars: index out of range")).moved and (try vars.get(v) otherwise panic("vars: index out of range")).frozen == 0 and (try vars.get(v) otherwise panic("vars: index out of range")).t == tString 'borrowed'
+				if not self.varAt(v).owned and not self.varAt(v).moved and self.varAt(v).frozen == 0 and self.varAt(v).t == tString 'borrowed'
 					borrowed.push(v)
 				end 'borrowed'
 			end 'each'
 			if borrowed.count() == 0 then return false
-			let chosen = try borrowed.get(self.pick(borrowed.count())) otherwise panic("borrowed: index out of range")
-			let b = (try vars.get(chosen) otherwise panic("vars: index out of range")).name.clone()
+			let chosen = self.pickIn(borrowed)
+			let b = self.varAt(chosen).name.clone()
 			let x = self.countExpr(lower(depth))
 			self.line("{kwLet} {name} = runLent({x}, f: {kwFunction}() {kwGives} {b}.byteLength() {kwAs} Count)")
 		end 'lent'
@@ -2787,7 +2819,7 @@ type Generator
 		if self.chance(60) 'returns'
 			hasFnRet = true
 			fnRet = self.anyType()
-			if (try tys.get(fnRet) otherwise panic("tys: index out of range")).kind == Kind.kSlotKey then fnRet = tCount
+			if self.tyAt(fnRet).kind == Kind.kSlotKey then fnRet = tCount
 		end 'returns'
 		let paramCount = self.pick(4)
 		var parts = StringList.create(0)
@@ -2800,24 +2832,24 @@ type Generator
 		for i in 0 upto paramCount 'params'
 			var t = first
 			if self.pick(2) == 1 then t = second
-			if (try tys.get(t) otherwise panic("tys: index out of range")).kind == Kind.kSlotKey then t = tCount
+			if self.tyAt(t).kind == Kind.kSlotKey then t = tCount
 			var conv = convention(self.pick(5))
 			if self.scalar(t) and conv == kwConsumes then conv = ""
 			let paramName = "a{i}"
 			params.push(Param.make(paramName.clone(), t: t, conv: conv.clone()))
 			var text = ""
 			if conv != "" then text = "{conv} "
-			parts.push("{text}{paramName} {(try tys.get(t) otherwise panic("tys: index out of range")).src}")
+			parts.push("{text}{paramName} {self.tyAt(t).src}")
 			let v = self.declare(paramName, t: t, owned: conv == kwConsumes or conv == kwSets, mutable: conv == kwMutates or conv == kwSets)
 			if conv == kwSets 'sets'
 				// A sets parameter starts with no value, and the function gives it one before it does anything else, except in a
 				// program that is careless about it.
-				(try vars.get(v) otherwise panic("vars: index out of range")).moved = true
+				self.setMoved(v, moved: true)
 				setParams.push(v)
 			end 'sets'
 		end 'params'
 		var header = "{kwFunction} {name}({parts.joined(separator: ", ")})"
-		if hasFnRet then header = "{header} {kwReturns} {(try tys.get(fnRet) otherwise panic("tys: index out of range")).src}"
+		if hasFnRet then header = "{header} {kwReturns} {self.tyAt(fnRet).src}"
 		self.line(header)
 		hasRet = hasFnRet
 		ret = fnRet
@@ -2828,10 +2860,10 @@ type Generator
 		for i in 0 upto setParams.count() 'sets'
 			if not self.careless() 'initialised'
 				let v = setParams.get(i)
-				let setT = (try vars.get(v) otherwise panic("vars: index out of range")).t
+				let setT = self.varAt(v).t
 				let value = self.owned(setT, depth: 1)
-				self.line("{(try vars.get(v) otherwise panic("vars: index out of range")).name} = {value}")
-				(try vars.get(v) otherwise panic("vars: index out of range")).moved = false
+				self.line("{self.varAt(v).name} = {value}")
+				self.setMoved(v, moved: false)
 			end 'initialised'
 		end 'sets'
 		if self.chance(60) then self.preamble()
@@ -2877,34 +2909,20 @@ type Generator
 		let managedList = self.managedTypes()
 		let n = self.pickFrom(2, n: 3)
 		for _ in 0 upto n 'variables'
-			let t = try managedList.get(self.pick(managedList.count())) otherwise panic("managedList: index out of range")
+			let t = self.pickIn(managedList)
 			let name = self.fresh("v")
 			let value = self.owned(t, depth: 2)
 			self.line("{kwVar} {name} = {value}")
 			_ = self.declare(name, t: t, owned: true, mutable: true)
 		end 'variables'
 		var elem = self.elementType()
-		let name = self.fresh("v")
-		let arr = self.arrayOf(elem)
-		let arrText = self.typeExpr(arr)
-		self.line("{kwVar} {name} = {arrText}.create(0)")
-		_ = self.declare(name, t: arr, owned: true, mutable: true)
-		let pushed = self.owned(elem, depth: 2)
-		self.line("{name}.push({pushed})")
-		let pushedAgain = self.owned(elem, depth: 2)
-		self.line("{name}.push({pushedAgain})")
+		let name = self.declareCollection(Kind.kArray, e: elem)
+		self.addElement(name, e: elem, add: "push")
+		self.addElement(name, e: elem, add: "push")
 		if self.chance(80) and not arraysOnly 'pool'
 			elem = self.elementType()
-			let p = self.fresh("v")
-			let pt = self.slotMapOf(elem)
-			let poolText = self.typeExpr(pt)
-			self.line("{kwVar} {p} = {poolText}.create()")
-			_ = self.declare(p, t: pt, owned: true, mutable: true)
-			let h = self.fresh("h")
-			let value = self.owned(elem, depth: 2)
-			self.line("{kwLet} {h} = {p}.insert({value})")
-			let handleT = self.slotKeyOf(elem)
-			_ = self.declare(h, t: handleT, owned: false, mutable: false)
+			let pool = self.declareCollection(Kind.kSlotMap, e: elem)
+			self.insertKey(pool, e: elem)
 		end 'pool'
 		if self.chance(70) 'list'
 			elem = self.elementType()
@@ -2912,16 +2930,29 @@ type Generator
 				let found = self.writableRecord()
 				if found.isSome() then elem = found.unwrap()
 			end 'writable'
-			let l = self.fresh("v")
-			let lt = self.listOf(elem)
-			let listText = self.typeExpr(lt)
-			self.line("{kwVar} {l} = {listText}.create()")
-			_ = self.declare(l, t: lt, owned: true, mutable: true)
-			let value = self.owned(elem, depth: 2)
-			self.line("{l}.append({value})")
+			let l = self.declareCollection(Kind.kList, e: elem)
+			self.addElement(l, e: elem, add: "append")
 		end 'list'
 		self.sharingPreamble()
 	end 'preamble'
+
+	// declareCollection declares an empty owned collection of the kind, of elements e, and gives its name.
+	function declareCollection(mutates self, kind Kind, e Count) returns String
+		let name = self.fresh("v")
+		let t = self.instanceOf(kind, e: e)
+		let text = self.typeExpr(t)
+		var size = ""
+		if kind == Kind.kArray then size = "0"
+		self.line("{kwVar} {name} = {text}.create({size})")
+		_ = self.declare(name, t: t, owned: true, mutable: true)
+		return name
+	end 'declareCollection'
+
+	// addElement adds a fresh element to the collection by its method add.
+	function addElement(mutates self, name String, e Count, add String)
+		let value = self.owned(e, depth: 2)
+		self.line("{name}.{add}({value})")
+	end 'addElement'
 
 	// writableRecord is a record with a field to assign, for a list whose elements lentWrite writes: one with a Small field
 	// where there is one, more often than not.
@@ -2929,21 +2960,36 @@ type Generator
 		var found = project.CountList.create(0)
 		var smalls = project.CountList.create(0)
 		for i in 0 upto records.count() 'records'
-			var assignable = false
-			var small = false
-			for k in 0 upto records.get(i).fields.count() 'fields'
-				if records.get(i).fieldAt(k).isVar 'var'
-					assignable = true
-					small = small or records.get(i).fieldAt(k).t == tByte
-				end 'var'
-			end 'fields'
-			if assignable then found.push(records.get(i).t)
-			if small then smalls.push(records.get(i).t)
+			if self.assignableFields(i, smallOnly: false).count() > 0 then found.push(records.get(i).t)
+			if self.assignableFields(i, smallOnly: true).count() > 0 then smalls.push(records.get(i).t)
 		end 'records'
-		if smalls.count() > 0 and self.chance(85) then return Option.some(try smalls.get(self.pick(smalls.count())) otherwise panic("smalls: index out of range"))
+		if smalls.count() > 0 and self.chance(85) then return Option.some(self.pickIn(smalls))
 		if found.count() == 0 then return Option.none
-		return Option.some(try found.get(self.pick(found.count())) otherwise panic("found: index out of range"))
+		return Option.some(self.pickIn(found))
 	end 'writableRecord'
+
+	// assignableFields are the indexes of the var fields of the record ri, or only those of them that are Small.
+	function assignableFields(ri Count, smallOnly bool) returns project.CountList
+		var found = project.CountList.create(0)
+		for k in 0 upto self.recordAt(ri).fields.count() 'fields'
+			let field = self.recordAt(ri).fieldAt(k)
+			if field.isVar and (not smallOnly or field.t == tByte) then found.push(k)
+		end 'fields'
+		return found
+	end 'assignableFields'
+
+	// recordPlace is a mutable place of a record with fields, or of a box when boxes.
+	function recordPlace(mutates self, boxes bool) returns Option with Count
+		var found = project.CountList.create(0)
+		for i in 0 upto records.count() 'records'
+			let rt = self.recordAt(i).t
+			var wanted = self.recordAt(i).fields.count() > 0
+			if boxes then wanted = self.isBox(rt)
+			if wanted then found.append(self.places(rt, mutable: true))
+		end 'records'
+		if found.count() == 0 then return Option.none
+		return Option.some(self.pickIn(found))
+	end 'recordPlace'
 
 	// anyPlace is a place of any managed type that is in scope, to be borrowed.
 	function anyPlace(mutates self, mutable bool) returns Option with Count
@@ -2951,24 +2997,24 @@ type Generator
 		let seen = self.visible()
 		for i in 0 upto seen.count() 'each'
 			let v = seen.get(i)
-			if (try vars.get(v) otherwise panic("vars: index out of range")).moved or not self.managed((try vars.get(v) otherwise panic("vars: index out of range")).t) or (mutable and not (try vars.get(v) otherwise panic("vars: index out of range")).mutable) then continue 'each'
-			let name = (try vars.get(v) otherwise panic("vars: index out of range")).name.clone()
+			if self.varAt(v).moved or not self.managed(self.varAt(v).t) or (mutable and not self.varAt(v).mutable) then continue 'each'
+			let name = self.varAt(v).name.clone()
 			if name != kwSelf or not mutable 'whole'
-				found.push(self.addPlace(Place.new(name.clone(), t: (try vars.get(v) otherwise panic("vars: index out of range")).t, root: v, mutable: false, whole: true)))
+				found.push(self.addPlace(Place.new(name.clone(), t: self.varAt(v).t, root: v, mutable: false, whole: true)))
 			end 'whole'
-			let ri = self.recordIndex((try vars.get(v) otherwise panic("vars: index out of range")).t)
+			let ri = self.recordIndex(self.varAt(v).t)
 			if ri.isSome() 'record'
 				let r = ri.unwrap()
-				for k in 0 upto (try records.get(r) otherwise panic("records: index out of range")).fields.count() 'fields'
-					if self.managed((try records.get(r) otherwise panic("records: index out of range")).fieldAt(k).t) and (not mutable or (try records.get(r) otherwise panic("records: index out of range")).fieldAt(k).isVar) 'field'
-						let fieldName = (try records.get(r) otherwise panic("records: index out of range")).fieldAt(k).name.clone()
-						found.push(self.addPlace(Place.new("{name}.{fieldName}", t: (try records.get(r) otherwise panic("records: index out of range")).fieldAt(k).t, root: v, mutable: false, whole: false)))
+				for k in 0 upto self.recordAt(r).fields.count() 'fields'
+					if self.managed(self.recordAt(r).fieldAt(k).t) and (not mutable or self.recordAt(r).fieldAt(k).isVar) 'field'
+						let fieldName = self.recordAt(r).fieldAt(k).name.clone()
+						found.push(self.addPlace(Place.new("{name}.{fieldName}", t: self.recordAt(r).fieldAt(k).t, root: v, mutable: false, whole: false)))
 					end 'field'
 				end 'fields'
 			end 'record'
 		end 'each'
 		if found.count() == 0 then return Option.none
-		return Option.some(try found.get(self.pick(found.count())) otherwise panic("found: index out of range"))
+		return Option.some(self.pickIn(found))
 	end 'anyPlace'
 
 	// actBoth passes a borrowed place and a place that is changed to a generic function that reads the first after it changed the
@@ -2996,7 +3042,7 @@ type Generator
 			return
 		end 'none'
 		let p = found.unwrap()
-		if not self.managed((try store.get(p) otherwise panic("store: index out of range")).t) 'plain'
+		if not self.managed(self.placeAt(p).t) 'plain'
 			self.line(printNothing)
 			return
 		end 'plain'
@@ -3010,25 +3056,25 @@ type Generator
 		var changed = found.unwrap()
 		let adversarial = self.adversarial()
 		if adversarial 'adversarial'
-			let borrowedT = (try store.get(borrowed) otherwise panic("store: index out of range")).t
+			let borrowedT = self.placeAt(borrowed).t
 			let c = self.collectionOf(borrowedT)
 			if c.isSome() 'collection'
 				let root = c.unwrap()
-				if (try vars.get(root) otherwise panic("vars: index out of range")).mutable 'mutable'
-					changed = self.addPlace(Place.new((try vars.get(root) otherwise panic("vars: index out of range")).name.clone(), t: (try vars.get(root) otherwise panic("vars: index out of range")).t, root: root, mutable: false, whole: false))
+				if self.varAt(root).mutable 'mutable'
+					changed = self.addPlace(Place.new(self.varAt(root).name.clone(), t: self.varAt(root).t, root: root, mutable: false, whole: false))
 				end 'mutable'
 			end 'collection'
 		end 'adversarial'
-		var sameRoot = (try store.get(borrowed) otherwise panic("store: index out of range")).root == (try store.get(changed) otherwise panic("store: index out of range")).root
+		var sameRoot = self.placeAt(borrowed).root == self.placeAt(changed).root
 		if sameRoot 'overlap'
 			let again = self.adversarial()
 			if not again then return false
 		end 'overlap'
-		let borrowedSrc = (try store.get(borrowed) otherwise panic("store: index out of range")).src.clone()
+		let borrowedSrc = self.placeAt(borrowed).src.clone()
 		if self.chance(50) 'both'
-			self.line("both({borrowedSrc}, b: {(try store.get(changed) otherwise panic("store: index out of range")).src})")
+			self.line("both({borrowedSrc}, b: {self.placeAt(changed).src})")
 		end 'both' else 'both2'
-			let changedT = (try store.get(changed) otherwise panic("store: index out of range")).t
+			let changedT = self.placeAt(changed).t
 			let value = self.owned(changedT, depth: 1)
 			self.line("both2({borrowedSrc}, b: {self.typedOf(changedT, value: value)})")
 		end 'both2'
@@ -3037,14 +3083,13 @@ type Generator
 
 	// actSet declares a variable with no value and has a function that takes it as a sets parameter initialise it.
 	function actSet(mutates self, depth Depth) returns bool
-		let t = self.anyType()
-		if (try tys.get(t) otherwise panic("tys: index out of range")).kind == Kind.kSlotKey then return false
-		let found = self.place(t, mutable: false)
+		let found = self.valuePlace(false)
 		if not found.isSome() then return false
 		let p = found.unwrap()
+		let t = self.placeAt(p).t
 		let name = self.fresh("v")
-		self.line("{kwVar} {name} {kwAs} {(try tys.get(t) otherwise panic("tys: index out of range")).src}")
-		self.line("fill({name}, from: {(try store.get(p) otherwise panic("store: index out of range")).src})")
+		self.line("{kwVar} {name} {kwAs} {self.tyAt(t).src}")
+		self.line("fill({name}, from: {self.placeAt(p).src})")
 		_ = self.declare(name, t: t, owned: true, mutable: true)
 		return true
 	end 'actSet'
@@ -3060,7 +3105,7 @@ type Generator
 		if n == 6 then t = tBool
 		if n > 6 'other'
 			t = self.anyType()
-			if (try tys.get(t) otherwise panic("tys: index out of range")).kind == Kind.kSlotKey or (try tys.get(t) otherwise panic("tys: index out of range")).kind == Kind.kFrozen then t = tString
+			if self.tyAt(t).kind == Kind.kSlotKey or self.tyAt(t).kind == Kind.kFrozen then t = tString
 		end 'other'
 		var defaultText = ""
 		if self.chance(40) 'default'
@@ -3070,7 +3115,7 @@ type Generator
 		end 'default'
 		let changes = self.chance(30)
 		let returnsCount = self.chance(40)
-		var header = "{kwFunction} {name}(cond bool, {kwLazy} message {(try tys.get(t) otherwise panic("tys: index out of range")).src}{defaultText}"
+		var header = "{kwFunction} {name}(cond bool, {kwLazy} message {self.tyAt(t).src}{defaultText}"
 		if changes then header = "{header}, {kwMutates} changed Count"
 		header = "{header})"
 		if returnsCount then header = "{header} {kwReturns} Count"
@@ -3122,7 +3167,7 @@ type Generator
 			if lazyFns.get(i).t == t then earlier.push(i)
 		end 'earlier'
 		if earlier.count() > 0 and self.chance(30) 'passed'
-			let at = try earlier.get(self.pick(earlier.count())) otherwise panic("earlier: index out of range")
+			let at = self.pickIn(earlier)
 			let f = (try lazyFns.get(at) otherwise panic("lazyFns: index out of range")).clone()
 			var call = "{f.name}(cond, message: message"
 			if f.changes 'changes'
@@ -3157,7 +3202,7 @@ type Generator
 		for ri in 0 upto records.count() 'records'
 			if not self.constable(ri) then continue 'records'
 			for k in 0 upto records.get(ri).fields.count() 'fields'
-				if records.get(ri).fieldAt(k).isVar and (try tys.get(records.get(ri).fieldAt(k).t) otherwise panic("tys: index out of range")).kind == Kind.kArray 'array'
+				if records.get(ri).fieldAt(k).isVar and self.tyAt(records.get(ri).fieldAt(k).t).kind == Kind.kArray 'array'
 					recs.push(ri)
 					fields.push(k)
 				end 'array'
@@ -3167,9 +3212,9 @@ type Generator
 		let at = self.pick(recs.count())
 		let ri = try recs.get(at) otherwise panic("recs: index out of range")
 		let k = try fields.get(at) otherwise panic("fields: index out of range")
-		let typeName = (try tys.get((try records.get(ri) otherwise panic("records: index out of range")).t) otherwise panic("tys: index out of range")).name.clone()
-		let field = (try records.get(ri) otherwise panic("records: index out of range")).fieldAt(k).name.clone()
-		let value = self.constLiteral((try tys.get((try records.get(ri) otherwise panic("records: index out of range")).fieldAt(k).t) otherwise panic("tys: index out of range")).argAt(0), k: k)
+		let typeName = self.tyAt(self.recordAt(ri).t).name.clone()
+		let field = self.recordAt(ri).fieldAt(k).name.clone()
+		let value = self.constLiteral(self.tyAt(self.recordAt(ri).fieldAt(k).t).argAt(0), k: k)
 		let copy = self.fresh("copy")
 		self.line("{kwVar} {copy} = {typeName}.{constName}")
 		self.line("{copy}.{field}.push({value})")
@@ -3197,8 +3242,8 @@ type Generator
 			if roots.count() > 0 and self.adversarial() 'overlapping'
 				let ps = self.places(tCount, mutable: true)
 				for i in 0 upto ps.count() 'places'
-					if roots.contains((try store.get(ps.get(i)) otherwise panic("store: index out of range")).root) 'reads'
-						changed = (try store.get(ps.get(i)) otherwise panic("store: index out of range")).src.clone()
+					if roots.contains(self.placeAt(ps.get(i)).root) 'reads'
+						changed = self.placeAt(ps.get(i)).src.clone()
 						break 'places'
 					end 'reads'
 				end 'places'
@@ -3228,17 +3273,17 @@ type Generator
 		end 'call'
 		let ps = self.places(t, mutable: false)
 		if ps.count() > 0 'place'
-			let pl = try ps.get(self.pick(ps.count())) otherwise panic("ps: index out of range")
-			roots.push((try store.get(pl) otherwise panic("store: index out of range")).root)
-			if form == 2 and self.managed(t) then return Option.some("{(try store.get(pl) otherwise panic("store: index out of range")).src}.clone()")
-			return Option.some((try store.get(pl) otherwise panic("store: index out of range")).src.clone())
+			let pl = self.pickIn(ps)
+			roots.push(self.placeAt(pl).root)
+			if form == 2 and self.managed(t) then return Option.some("{self.placeAt(pl).src}.clone()")
+			return Option.some(self.placeAt(pl).src.clone())
 		end 'place'
 		if t == tString 'text'
 			let shown = self.places(tCount, mutable: false)
 			if shown.count() == 0 then return Option.some(quoted("lazy text"))
-			let pl = try shown.get(self.pick(shown.count())) otherwise panic("shown: index out of range")
-			roots.push((try store.get(pl) otherwise panic("store: index out of range")).root)
-			return Option.some(quoted("lazy {braced((try store.get(pl) otherwise panic("store: index out of range")).src)}"))
+			let pl = self.pickIn(shown)
+			roots.push(self.placeAt(pl).root)
+			return Option.some(quoted("lazy {braced(self.placeAt(pl).src)}"))
 		end 'text'
 		if t == tCount then return Option.some("{literal(self.pick(10))} {kwAs} Count")
 		if t == tBool then return Option.some(kwFalse.clone())
@@ -3257,21 +3302,21 @@ type Generator
 			if plain then candidates.push(i)
 		end 'fns'
 		if candidates.count() == 0 then return Option.none
-		let f = try candidates.get(self.pick(candidates.count())) otherwise panic("candidates: index out of range")
-		let params = (try fns.get(f) otherwise panic("fns: index out of range")).params.clone()
+		let f = self.pickIn(candidates)
+		let params = self.fnAt(f).params.clone()
 		var parts = StringList.create(0)
 		for k in 0 upto params.count() 'params'
 			let ps = self.places(params.get(k).t, mutable: false)
 			if ps.count() == 0 then return Option.none
-			let pl = try ps.get(self.pick(ps.count())) otherwise panic("ps: index out of range")
-			roots.push((try store.get(pl) otherwise panic("store: index out of range")).root)
+			let pl = self.pickIn(ps)
+			roots.push(self.placeAt(pl).root)
 			if k == 0 'first'
-				parts.push((try store.get(pl) otherwise panic("store: index out of range")).src.clone())
+				parts.push(self.placeAt(pl).src.clone())
 			end 'first' else 'labelled'
-				parts.push("{params.get(k).name}: {(try store.get(pl) otherwise panic("store: index out of range")).src}")
+				parts.push("{params.get(k).name}: {self.placeAt(pl).src}")
 			end 'labelled'
 		end 'params'
-		return Option.some("{(try fns.get(f) otherwise panic("fns: index out of range")).name}({parts.joined(separator: ", ")})")
+		return Option.some("{self.fnAt(f).name}({parts.joined(separator: ", ")})")
 	end 'lazyCall'
 
 	// actTargetHold assigns to a part of an element with a value that changes the collection: the address of the element is
@@ -3280,7 +3325,7 @@ type Generator
 		let found = self.collectionVar(allCollections())
 		if not found.isSome() then return false
 		let v = found.unwrap()
-		if not (try vars.get(v) otherwise panic("vars: index out of range")).mutable or carelessPercent == 0 then return false
+		if not self.varAt(v).mutable or carelessPercent == 0 then return false
 		let mark = self.guardedBegin()
 		self.targetHold(v)
 		self.guardedEnd(mark)
@@ -3288,14 +3333,14 @@ type Generator
 	end 'actTargetHold'
 
 	function targetHold(mutates self, v Count)
-		let t = (try vars.get(v) otherwise panic("vars: index out of range")).t
+		let t = self.varAt(v).t
 		let elem = self.elementTypeOf(t)
 		let found = self.elementOf(v, mutable: true)
 		if not found.isSome() 'none'
 			self.line(printNothing)
 			return
 		end 'none'
-		var target = (try store.get(found.unwrap()) otherwise panic("store: index out of range")).src.clone()
+		var target = self.placeAt(found.unwrap()).src.clone()
 		if elem == tCount 'whole'
 			// An element, which get lends, is assigned only through a field, since a try with a value on a failure covers
 			// no assignment's target (E2001).
@@ -3310,9 +3355,9 @@ type Generator
 			end 'plain'
 			let r = ri.unwrap()
 			var located = false
-			for k in 0 upto (try records.get(r) otherwise panic("records: index out of range")).fields.count() 'fields'
-				if (try records.get(r) otherwise panic("records: index out of range")).fieldAt(k).t == tCount and (try records.get(r) otherwise panic("records: index out of range")).fieldAt(k).isVar 'count'
-					target = "{target}.{(try records.get(r) otherwise panic("records: index out of range")).fieldAt(k).name}"
+			for k in 0 upto self.recordAt(r).fields.count() 'fields'
+				if self.recordAt(r).fieldAt(k).t == tCount and self.recordAt(r).fieldAt(k).isVar 'count'
+					target = "{target}.{self.recordAt(r).fieldAt(k).name}"
 					located = true
 					break 'fields'
 				end 'count'
@@ -3322,8 +3367,8 @@ type Generator
 				return
 			end 'missing'
 		end 'record'
-		let name = (try vars.get(v) otherwise panic("vars: index out of range")).name.clone()
-		let k = (try tys.get(t) otherwise panic("tys: index out of range")).kind
+		let name = self.varAt(v).name.clone()
+		let k = self.tyAt(t).kind
 		var call = ""
 		if k == Kind.kArray 'array'
 			call = "churn({name})"
@@ -3357,13 +3402,13 @@ type Generator
 		let seen = self.visible()
 		for i in 0 upto seen.count() 'each'
 			let v = seen.get(i)
-			let changeable = (try vars.get(v) otherwise panic("vars: index out of range")).mutable
+			let changeable = self.varAt(v).mutable
 			let first = self.elementPlace(v, mutable: changeable)
 			if not first.isSome() then continue 'each'
 			var walked = project.CountList.create(0)
 			self.walk(walked, p: first.unwrap(), accept: accept, depth: 2)
 			for k in 0 upto walked.count() 'walked'
-				if not mutable or (try store.get(walked.get(k)) otherwise panic("store: index out of range")).mutable then found.push(walked.get(k))
+				if not mutable or self.placeAt(walked.get(k)).mutable then found.push(walked.get(k))
 			end 'walked'
 		end 'each'
 		return found
@@ -3374,8 +3419,8 @@ type Generator
 		var chain = project.CountList.create(0)
 		var at = p
 		chain.push(at)
-		while (try store.get(at) otherwise panic("store: index out of range")).hasParent 'up'
-			at = (try store.get(at) otherwise panic("store: index out of range")).parent
+		while self.placeAt(at).hasParent 'up'
+			at = self.placeAt(at).parent
 			chain.push(at)
 		end 'up'
 		table.reverse(chain)
@@ -3390,20 +3435,20 @@ type Generator
 		if broken 'broken'
 			for i in 0 upto path.count() 'each'
 				let q = path.get(i)
-				if not (try store.get(q) otherwise panic("store: index out of range")).mutable or (try store.get(q) otherwise panic("store: index out of range")).src == kwSelf then continue 'each'
-				calls.push(Sibling.make(SiblingKind.rebuild, src: (try store.get(q) otherwise panic("store: index out of range")).src.clone(), name: "", v: 0))
-				if (try tys.get((try store.get(q) otherwise panic("store: index out of range")).t) otherwise panic("tys: index out of range")).kind == Kind.kArray 'array'
-					calls.push(Sibling.make(SiblingKind.erase, src: (try store.get(q) otherwise panic("store: index out of range")).src.clone(), name: "", v: 0))
+				if not self.placeAt(q).mutable or self.placeAt(q).src == kwSelf then continue 'each'
+				calls.push(Sibling.make(SiblingKind.rebuild, src: self.placeAt(q).src.clone(), name: "", v: 0))
+				if self.tyAt(self.placeAt(q).t).kind == Kind.kArray 'array'
+					calls.push(Sibling.make(SiblingKind.erase, src: self.placeAt(q).src.clone(), name: "", v: 0))
 				end 'array'
-				let m = self.stringMethod((try store.get(q) otherwise panic("store: index out of range")).t, recv: kwMutates)
+				let m = self.stringMethod(self.placeAt(q).t, recv: kwMutates)
 				if m.isSome() and t == tString 'method'
-					calls.push(Sibling.make(SiblingKind.mutatingMethod, src: (try store.get(q) otherwise panic("store: index out of range")).src.clone(), name: m.unwrap(), v: 0))
+					calls.push(Sibling.make(SiblingKind.mutatingMethod, src: self.placeAt(q).src.clone(), name: m.unwrap(), v: 0))
 				end 'method'
 			end 'each'
-			let root = (try store.get(borrowed) otherwise panic("store: index out of range")).root
+			let root = self.placeAt(borrowed).root
 			if self.movesFrom(root) 'moves'
 				calls.push(Sibling.make(SiblingKind.swallow, src: "", name: "", v: root))
-				let m = self.stringMethod((try vars.get(root) otherwise panic("vars: index out of range")).t, recv: kwConsumes)
+				let m = self.stringMethod(self.varAt(root).t, recv: kwConsumes)
 				if m.isSome() and t == tString 'method'
 					calls.push(Sibling.make(SiblingKind.consumingMethod, src: "", name: m.unwrap(), v: root))
 				end 'method'
@@ -3411,41 +3456,41 @@ type Generator
 		end 'broken' else 'reading'
 			for i in 0 upto path.count() 'each'
 				let q = path.get(i)
-				calls.push(Sibling.make(SiblingKind.look, src: self.typedOf((try store.get(q) otherwise panic("store: index out of range")).t, value: (try store.get(q) otherwise panic("store: index out of range")).src), name: "", v: 0))
+				calls.push(Sibling.make(SiblingKind.look, src: self.typedOf(self.placeAt(q).t, value: self.placeAt(q).src), name: "", v: 0))
 			end 'each'
 			let seen = self.visible()
 			for i in 0 upto seen.count() 'each'
 				let v = seen.get(i)
-				let kind = (try tys.get((try vars.get(v) otherwise panic("vars: index out of range")).t) otherwise panic("tys: index out of range")).kind
-				if v == (try store.get(borrowed) otherwise panic("store: index out of range")).root or (try vars.get(v) otherwise panic("vars: index out of range")).moved or not self.managed((try vars.get(v) otherwise panic("vars: index out of range")).t) or (try vars.get(v) otherwise panic("vars: index out of range")).name == kwSelf or kind == Kind.kFrozen 'skipped'
+				let kind = self.tyAt(self.varAt(v).t).kind
+				if v == self.placeAt(borrowed).root or self.varAt(v).moved or not self.managed(self.varAt(v).t) or self.varAt(v).name == kwSelf or kind == Kind.kFrozen 'skipped'
 					continue 'each'
 				end 'skipped'
-				if (try vars.get(v) otherwise panic("vars: index out of range")).mutable and (try vars.get(v) otherwise panic("vars: index out of range")).frozen == 0 'rebuild'
-					calls.push(Sibling.make(SiblingKind.rebuild, src: (try vars.get(v) otherwise panic("vars: index out of range")).name.clone(), name: "", v: 0))
+				if self.varAt(v).mutable and self.varAt(v).frozen == 0 'rebuild'
+					calls.push(Sibling.make(SiblingKind.rebuild, src: self.varAt(v).name.clone(), name: "", v: 0))
 				end 'rebuild'
 				if self.movesFrom(v) then calls.push(Sibling.make(SiblingKind.swallow, src: "", name: "", v: v))
 			end 'each'
 		end 'reading'
 		if calls.count() == 0 then return Option.none
-		let c = (try calls.get(self.pick(calls.count())) otherwise panic("calls: index out of range")).clone()
+		let c = (try calls.get(self.pick(calls.count())) otherwise panic("fuzz: a pick from an empty list")).clone()
 		if c.kind == SiblingKind.rebuild then return Option.some("rebuildReturning({c.src}, result: {result})")
 		if c.kind == SiblingKind.erase then return Option.some("eraseReturning({c.src}, result: {result})")
 		if c.kind == SiblingKind.mutatingMethod then return Option.some("{c.src}.{c.name}()")
 		if c.kind == SiblingKind.swallow 'swallow'
-			(try vars.get(c.v) otherwise panic("vars: index out of range")).moved = true
+			self.setMoved(c.v, moved: true)
 			// The variable is typed, as look's place is, so that a match or a conditional of literals fixes T.
-			return Option.some("swallowReturning({self.typedOf((try vars.get(c.v) otherwise panic("vars: index out of range")).t, value: (try vars.get(c.v) otherwise panic("vars: index out of range")).name)}, result: {result})")
+			return Option.some("swallowReturning({self.typedOf(self.varAt(c.v).t, value: self.varAt(c.v).name)}, result: {result})")
 		end 'swallow'
 		if c.kind == SiblingKind.consumingMethod 'consuming'
-			(try vars.get(c.v) otherwise panic("vars: index out of range")).moved = true
-			return Option.some("{(try vars.get(c.v) otherwise panic("vars: index out of range")).name}.{c.name}()")
+			self.setMoved(c.v, moved: true)
+			return Option.some("{self.varAt(c.v).name}.{c.name}()")
 		end 'consuming'
 		return Option.some("lookReturning({c.src}, result: {result})")
 	end 'siblingCall'
 
 	// movesFrom says whether the variable can be given away at this point.
 	function movesFrom(mutates self, v Count) returns bool
-		let wantT = (try vars.get(v) otherwise panic("vars: index out of range")).t
+		let wantT = self.varAt(v).t
 		let moves = self.movable(wantT)
 		for i in 0 upto moves.count() 'each'
 			if moves.get(i) == v then return true
@@ -3465,7 +3510,7 @@ type Generator
 		let ri = self.recordIndex(t)
 		if not ri.isSome() then return Option.none
 		let r = ri.unwrap()
-		for method in (try records.get(r) otherwise panic("records: index out of range")).methods 'each'
+		for method in self.recordAt(r).methods 'each'
 			let m = method.clone()
 			if m.hasRet and m.ret == tString and m.recv == recv and m.params.count() == 0 'found'
 				return Option.some(m.name.clone())
@@ -3477,31 +3522,51 @@ type Generator
 	// heldCompare is a comparison of a place with a later operand, which is a call, another place or a literal. A comparison
 	// written inside a condition has no guard to put elements behind, so it takes none.
 	function heldCompare(mutates self, broken bool, elements bool) returns Option with String
+		let picked = self.heldLeft(elements)
+		if not picked.isSome() then return Option.none
+		let left = picked.unwrap()
+		let later = self.laterOperand(left, broken: broken)
+		if not later.isSome() then return Option.none
+		self.takeGuards(left)
+		let op = self.equality()
+		if not self.varAt(self.placeAt(left).root).moved 'held'
+			if self.chance(20) 'swapped'
+				// The call is evaluated first, so the place is read after whatever it did, which is only a legal read when the
+				// call did not give the place away.
+				return Option.some("{later.unwrap()} {op} {self.placeAt(left).src}")
+			end 'swapped'
+		end 'held'
+		return Option.some("{self.placeAt(left).src} {op} {later.unwrap()}")
+	end 'heldCompare'
+
+	// heldLeft is a place of a String, or less often of a Count, on a path that may be held, to read first.
+	function heldLeft(mutates self, elements bool) returns Option with Count
 		var accept = Accept.of(tString)
 		if self.chance(15) then accept = Accept.of(tCount)
 		let candidates = self.pathPlaces(accept, mutable: false, elements: elements)
 		if candidates.count() == 0 then return Option.none
-		let left = try candidates.get(self.pick(candidates.count())) otherwise panic("candidates: index out of range")
-		let later = self.laterOperand(left, broken: broken)
-		if not later.isSome() then return Option.none
-		for guard in (try store.get(left) otherwise panic("store: index out of range")).guards 'guards'
-			guards.push(guard.clone())
-		end 'guards'
-		var op = "=="
-		if self.pick(2) == 1 then op = "!="
-		if not (try vars.get((try store.get(left) otherwise panic("store: index out of range")).root) otherwise panic("vars: index out of range")).moved 'held'
-			if self.chance(20) 'swapped'
-				// The call is evaluated first, so the place is read after whatever it did, which is only a legal read when the
-				// call did not give the place away.
-				return Option.some("{later.unwrap()} {op} {(try store.get(left) otherwise panic("store: index out of range")).src}")
-			end 'swapped'
-		end 'held'
-		return Option.some("{(try store.get(left) otherwise panic("store: index out of range")).src} {op} {later.unwrap()}")
-	end 'heldCompare'
+		return Option.some(self.pickIn(candidates))
+	end 'heldLeft'
+
+	// equality is one of the two equality operators.
+	function equality(mutates self) returns String
+		if self.pick(2) == 1 then return "!="
+		return "=="
+	end 'equality'
+
+	// printIf writes an if statement on the condition that prints when it holds.
+	function printIf(mutates self, condition String)
+		let label = self.label()
+		self.line("{kwIf} {condition} {label}")
+		self.indentMore()
+		self.line(printedText("eq"))
+		self.indentLess()
+		self.line("{kwEnd} {label}")
+	end 'printIf'
 
 	function laterOperand(mutates self, left Count, broken bool) returns Option with String
 		var result = quoted("s{self.pick(3)}")
-		let leftT = (try store.get(left) otherwise panic("store: index out of range")).t
+		let leftT = self.placeAt(left).t
 		if leftT == tCount then result = typed(Kind.kCount, value: literal(self.pick(3)))
 		let n = self.pick(10)
 		if n < 6 then return self.siblingCall(left, t: leftT, result: result, broken: broken)
@@ -3510,7 +3575,7 @@ type Generator
 			if c.isSome() then return c
 		end 'call' else if n < 9 'place'
 			let p = self.place(leftT, mutable: false)
-			if p.isSome() then return Option.some((try store.get(p.unwrap()) otherwise panic("store: index out of range")).src.clone())
+			if p.isSome() then return Option.some(self.placeAt(p.unwrap()).src.clone())
 		end 'place'
 		return Option.some(result)
 	end 'laterOperand'
@@ -3526,12 +3591,7 @@ type Generator
 			wrote = true
 			let n = self.pick(3)
 			if n == 0 'condition'
-				let label = self.label()
-				self.line("{kwIf} {text} {label}")
-				self.indentMore()
-				self.line(printedText("eq"))
-				self.indentLess()
-				self.line("{kwEnd} {label}")
+				self.printIf(text)
 			end 'condition' else if n == 1 'printed'
 				self.line(printed(text))
 			end 'printed' else 'kept'
@@ -3549,11 +3609,9 @@ type Generator
 	// a text between the parts is joined to the first at once. A scalar first part is converted at once as well, and a call that
 	// comes first leaves nothing borrowed.
 	function heldInterpolation(mutates self, broken bool, elements bool) returns Option with String
-		var accept = Accept.of(tString)
-		if self.chance(15) then accept = Accept.of(tCount)
-		let candidates = self.pathPlaces(accept, mutable: false, elements: elements)
-		if candidates.count() == 0 then return Option.none
-		let left = try candidates.get(self.pick(candidates.count())) otherwise panic("candidates: index out of range")
+		let picked = self.heldLeft(elements)
+		if not picked.isSome() then return Option.none
+		let left = picked.unwrap()
 		var call as Option with String
 		call = Option.none
 		var haveCall = false
@@ -3567,12 +3625,10 @@ type Generator
 			haveCall = call.isSome()
 		end 'sibling'
 		if not haveCall then return Option.none
-		for guard in (try store.get(left) otherwise panic("store: index out of range")).guards 'guards'
-			guards.push(guard.clone())
-		end 'guards'
+		self.takeGuards(left)
 		let callText = call.unwrap()
-		let leftSrc = (try store.get(left) otherwise panic("store: index out of range")).src.clone()
-		if not (try vars.get((try store.get(left) otherwise panic("store: index out of range")).root) otherwise panic("vars: index out of range")).moved 'held'
+		let leftSrc = self.placeAt(left).src.clone()
+		if not self.varAt(self.placeAt(left).root).moved 'held'
 			if self.chance(15) then return Option.some("{braced(callText)}{braced(leftSrc)}")
 		end 'held'
 		if self.chance(15) then return Option.some("{braced(leftSrc)} {braced(callText)}")
@@ -3583,8 +3639,7 @@ type Generator
 	function heldInterpolationCompare(mutates self, broken bool, elements bool) returns Option with String
 		let found = self.heldInterpolation(broken, elements: elements)
 		if not found.isSome() then return Option.none
-		var op = "=="
-		if self.pick(2) == 1 then op = "!="
+		let op = self.equality()
 		let which = self.pick(3)
 		return Option.some("\"{found.unwrap()}\" {op} \"s{which}\"")
 	end 'heldInterpolationCompare'
@@ -3601,31 +3656,20 @@ type Generator
 				self.line(printedText(found.unwrap()))
 				wrote = true
 			end 'some'
-		end 'printed' else if n == 1 'kept'
+		end 'printed' else if n < 3 'kept'
 			let found = self.heldInterpolation(broken, elements: true)
 			if found.isSome() 'some'
 				let name = self.fresh("v")
-				self.line("{kwLet} {name} = \"{found.unwrap()}\"")
+				var value = "\"{found.unwrap()}\""
+				if n == 2 then value = "keep({value})"
+				self.line("{kwLet} {name} = {value}")
 				_ = self.declare(name, t: tString, owned: true, mutable: false)
 				wrote = true
 			end 'some'
-		end 'kept' else if n == 2 'passed'
-			let found = self.heldInterpolation(broken, elements: true)
-			if found.isSome() 'some'
-				let name = self.fresh("v")
-				self.line("{kwLet} {name} = keep(\"{found.unwrap()}\")")
-				_ = self.declare(name, t: tString, owned: true, mutable: false)
-				wrote = true
-			end 'some'
-		end 'passed' else 'compared'
+		end 'kept' else 'compared'
 			let found = self.heldInterpolationCompare(broken, elements: true)
 			if found.isSome() 'some'
-				let label = self.label()
-				self.line("{kwIf} {found.unwrap()} {label}")
-				self.indentMore()
-				self.line(printedText("eq"))
-				self.indentLess()
-				self.line("{kwEnd} {label}")
+				self.printIf(found.unwrap())
 				wrote = true
 			end 'some'
 		end 'compared'
@@ -3635,88 +3679,52 @@ type Generator
 
 	// The part of the generator that writes frozen values. A program that is careless changes the contents of a frozen value, to see
 	// that the checker refuses it.
-	function frozenOf(mutates self, inner Count) returns Count
-		var args = project.CountList.create(0)
-		args.push(inner)
-		return self.internInstance(Kind.kFrozen, base: "frozen", args: args)
-	end 'frozenOf'
-
 	// freezable is a type of a value that can be frozen: any that is not a plain value.
 	function freezable(mutates self) returns Count
 		if self.chance(20) 'array'
 			let e = self.elementType()
-			return self.arrayOf(e)
+			return self.instanceOf(Kind.kArray, e: e)
 		end 'array'
 		let managedList = self.managedTypes()
-		return try managedList.get(self.pick(managedList.count())) otherwise panic("managedList: index out of range")
+		return self.pickIn(managedList)
 	end 'freezable'
 
 	// sharedType is a frozen value of a type that can be frozen.
 	function sharedType(mutates self) returns Count
 		let inner = self.freezable()
-		return self.frozenOf(inner)
+		return self.instanceOf(Kind.kFrozen, e: inner)
 	end 'sharedType'
 
 	// sharedTypeBefore is a frozen value of a type declared earlier, for a field.
 	function sharedTypeBefore(mutates self) returns Count
 		var inner = self.elementTypeBefore()
 		if self.scalar(inner) then inner = tString
-		return self.frozenOf(inner)
+		return self.instanceOf(Kind.kFrozen, e: inner)
 	end 'sharedTypeBefore'
 
 	// sharedExpr is a new owner of a frozen value: a share of one that is in scope, or a new one.
 	function sharedExpr(mutates self, t Count, depth Depth) returns String
-		let inner = (try tys.get(t) otherwise panic("tys: index out of range")).argAt(0)
+		let inner = self.tyAt(t).argAt(0)
 		let found = self.place(t, mutable: false)
 		if found.isSome() 'share'
-			if self.chance(35) then return "share({(try store.get(found.unwrap()) otherwise panic("store: index out of range")).src})"
+			if self.chance(35) then return "share({self.placeAt(found.unwrap()).src})"
 		end 'share'
 		let value = self.owned(inner, depth: lower(depth))
 		return "freeze({value})"
 	end 'sharedExpr'
 
-	// walkFrozen is the places inside a frozen value: its fields, which are immutable. A program that is careless tries to change
-	// one.
-	function walkFrozen(mutates self, mutates found project.CountList, p Count, accept Accept, depth Count)
-		let ri = self.recordIndex((try tys.get((try store.get(p) otherwise panic("store: index out of range")).t) otherwise panic("tys: index out of range")).argAt(0))
-		if not ri.isSome() then return
-		let r = ri.unwrap()
-		let src = (try store.get(p) otherwise panic("store: index out of range")).src.clone()
-		let below = table.predecessor(depth)
-		for k in 0 upto (try records.get(r) otherwise panic("records: index out of range")).fields.count() 'fields'
-			let fieldName = (try records.get(r) otherwise panic("records: index out of range")).fieldAt(k).name.clone()
-			let fieldT = (try records.get(r) otherwise panic("records: index out of range")).fieldAt(k).t
-			var changeable = (try records.get(r) otherwise panic("records: index out of range")).fieldAt(k).isVar
-			if changeable then changeable = self.careless()
-			let q = self.inside(p, src: "{src}.{fieldName}", t: fieldT, mutable: changeable)
-			self.walk(found, p: q, accept: accept, depth: below)
-		end 'fields'
-	end 'walkFrozen'
-
 	// sharingPreamble gives the statements a frozen value to work with, in a program that shares.
 	function sharingPreamble(mutates self)
 		if not sharing then return
-		if self.chance(60) 'frozen'
-			let inner = self.freezable()
-			let t = self.frozenOf(inner)
-			let name = self.fresh("z")
-			let isVar = self.chance(50)
-			let value = self.sharedExpr(t, depth: 1)
-			self.line("{introducer(isVar)} {name} = {value}")
-			_ = self.declare(name, t: t, owned: true, mutable: isVar)
-		end 'frozen'
+		if self.chance(60) then self.declareFrozen(1)
 		if self.sinful() 'sinful'
 			// A frozen record gives the careless statements something to change.
 			var candidates = project.CountList.create(0)
 			for i in 0 upto records.count() 'records'
 				if records.get(i).fields.count() > 0 and not self.isBox(records.get(i).t) then candidates.push(records.get(i).t)
 			end 'records'
-			let picked = try candidates.get(self.pick(candidates.count())) otherwise panic("candidates: index out of range")
-			let t = self.frozenOf(picked)
-			let name = self.fresh("z")
-			let value = self.sharedExpr(t, depth: 1)
-			self.line("{kwVar} {name} = {value}")
-			_ = self.declare(name, t: t, owned: true, mutable: true)
+			let picked = self.pickIn(candidates)
+			self.frozenLocal(picked, isVar: true, depth: 1)
 		end 'sinful'
 	end 'sharingPreamble'
 
@@ -3726,8 +3734,8 @@ type Generator
 		let seen = self.visible()
 		for i in 0 upto seen.count() 'each'
 			let v = seen.get(i)
-			if (try tys.get((try vars.get(v) otherwise panic("vars: index out of range")).t) otherwise panic("tys: index out of range")).kind == k 'kind'
-				var holds = not (try vars.get(v) otherwise panic("vars: index out of range")).moved
+			if self.tyAt(self.varAt(v).t).kind == k 'kind'
+				var holds = not self.varAt(v).moved
 				if not holds then holds = self.careless()
 				if holds then found.push(v)
 			end 'kind'
@@ -3737,24 +3745,34 @@ type Generator
 
 	function actFreeze(mutates self, depth Depth) returns bool
 		if not sharing then return false
-		let inner = self.freezable()
-		let t = self.frozenOf(inner)
-		let name = self.fresh("z")
-		let isVar = self.chance(50)
-		let value = self.sharedExpr(t, depth: 2)
-		self.line("{introducer(isVar)} {name} = {value}")
-		_ = self.declare(name, t: t, owned: true, mutable: isVar)
+		self.declareFrozen(2)
 		return true
 	end 'actFreeze'
+
+	// declareFrozen declares a local holding a fresh frozen value of any type that can be frozen.
+	function declareFrozen(mutates self, depth Depth)
+		let inner = self.freezable()
+		let isVar = self.chance(50)
+		self.frozenLocal(inner, isVar: isVar, depth: depth)
+	end 'declareFrozen'
+
+	// frozenLocal declares a local holding a fresh frozen value of type inner.
+	function frozenLocal(mutates self, inner Count, isVar bool, depth Depth)
+		let t = self.instanceOf(Kind.kFrozen, e: inner)
+		let name = self.fresh("z")
+		let value = self.sharedExpr(t, depth: depth)
+		self.line("{introducer(isVar)} {name} = {value}")
+		_ = self.declare(name, t: t, owned: true, mutable: isVar)
+	end 'frozenLocal'
 
 	// actShare makes another owner of a frozen value that is in scope.
 	function actShare(mutates self, depth Depth) returns bool
 		let found = self.varsOf(Kind.kFrozen)
 		if found.count() == 0 then return false
-		let v = try found.get(self.pick(found.count())) otherwise panic("found: index out of range")
+		let v = self.pickIn(found)
 		let name = self.fresh("sh")
-		self.line("{kwLet} {name} = share({(try vars.get(v) otherwise panic("vars: index out of range")).name})")
-		let sharedT = (try vars.get(v) otherwise panic("vars: index out of range")).t
+		self.line("{kwLet} {name} = share({self.varAt(v).name})")
+		let sharedT = self.varAt(v).t
 		_ = self.declare(name, t: sharedT, owned: true, mutable: false)
 		return true
 	end 'actShare'
@@ -3763,37 +3781,40 @@ type Generator
 	function actThaw(mutates self, depth Depth) returns bool
 		let frozen = self.varsOf(Kind.kFrozen)
 		if frozen.count() == 0 then return false
-		let v = try frozen.get(self.pick(frozen.count())) otherwise panic("frozen: index out of range")
+		let v = self.pickIn(frozen)
 		let name = self.fresh("v")
-		self.line("{kwVar} {name} = thaw({(try vars.get(v) otherwise panic("vars: index out of range")).name})")
-		let thawedT = (try tys.get((try vars.get(v) otherwise panic("vars: index out of range")).t) otherwise panic("tys: index out of range")).argAt(0)
+		self.line("{kwVar} {name} = thaw({self.varAt(v).name})")
+		let thawedT = self.tyAt(self.varAt(v).t).argAt(0)
 		_ = self.declare(name, t: thawedT, owned: true, mutable: true)
 		return true
 	end 'actThaw'
 
+	// frozenRecords are the frozen values in scope that hold a record, in a random order, each with its record.
+	function frozenRecords(mutates self) returns HeldRecords
+		let all = self.varsOf(Kind.kFrozen)
+		let order = rng.shuffled(all.count())
+		var found = HeldRecords.create(0)
+		for i in 0 upto order.count() 'each'
+			let v = try all.get(order.get(i)) otherwise panic("fuzz: a shuffled index past the end")
+			let ri = self.recordIndex(self.tyAt(self.varAt(v).t).argAt(0))
+			if ri.isSome() then found.push(HeldRecord.make(v, ri: ri.unwrap()))
+		end 'each'
+		return found
+	end 'frozenRecords'
+
 	// actFrozenMethod calls a method of a record on a frozen value, which a method that only reads can do. A program that is
 	// careless calls one that changes or consumes it.
 	function actFrozenMethod(mutates self, depth Depth) returns bool
-		let all = self.varsOf(Kind.kFrozen)
-		let order = rng.shuffled(all.count())
-		for i in 0 upto order.count() 'each'
-			let v = try all.get(order.get(i)) otherwise panic("all: index out of range")
-			let ri = self.recordIndex((try tys.get((try vars.get(v) otherwise panic("vars: index out of range")).t) otherwise panic("tys: index out of range")).argAt(0))
-			if not ri.isSome() then continue 'each'
-			let rec = ri.unwrap()
-			if (try records.get(rec) otherwise panic("records: index out of range")).methods.count() == 0 then continue 'each'
-			let methodCount = (try records.get(rec) otherwise panic("records: index out of range")).methods.count()
-			let mi = self.pick(methodCount)
-			let m = (try records.get(rec) otherwise panic("records: index out of range")).methodAt(mi).clone()
+		let held = self.frozenRecords()
+		for i in 0 upto held.count() 'each'
+			let v = held.get(i).v
+			let rec = held.get(i).ri
+			if self.recordAt(rec).methods.count() == 0 then continue 'each'
+			let m = self.anyMethod(rec)
 			var abuse = self.sinful()
 			if abuse then abuse = self.chance(60)
 			if (m.recv != "" or m.params.count() > 0) and not abuse then continue 'each'
-			var earlier = project.CountList.create(0)
-			earlier.push(v)
-			let text = self.callTextRoots("{(try vars.get(v) otherwise panic("vars: index out of range")).name}.{m.name}", params: m.params.clone(), depth: 2, earlier: earlier)
-			if not text.isSome() then continue 'each'
-			self.writeCall(text.unwrap(), hasValue: m.hasRet)
-			return true
+			if self.callMethod(self.varAt(v).name.clone(), root: v, m: m) then return true
 		end 'each'
 		return false
 	end 'actFrozenMethod'
@@ -3809,27 +3830,24 @@ type Generator
 	// actFrozenAbuse changes a frozen value's contents, or takes them out of it, in one of the ways that is refused.
 	function actFrozenAbuse(mutates self, depth Depth) returns bool
 		if not self.sinful() then return false
-		let all = self.varsOf(Kind.kFrozen)
-		let order = rng.shuffled(all.count())
-		for i in 0 upto order.count() 'each'
-			let v = try all.get(order.get(i)) otherwise panic("all: index out of range")
-			let ri = self.recordIndex((try tys.get((try vars.get(v) otherwise panic("vars: index out of range")).t) otherwise panic("tys: index out of range")).argAt(0))
-			if not ri.isSome() then continue 'each'
-			let rec = ri.unwrap()
-			if (try records.get(rec) otherwise panic("records: index out of range")).fields.count() == 0 then continue 'each'
-			let f = self.pick((try records.get(rec) otherwise panic("records: index out of range")).fields.count())
-			let fieldName = (try records.get(rec) otherwise panic("records: index out of range")).fieldAt(f).name.clone()
-			let fieldT = (try records.get(rec) otherwise panic("records: index out of range")).fieldAt(f).t
-			let fieldVar = (try records.get(rec) otherwise panic("records: index out of range")).fieldAt(f).isVar
-			let target = "{(try vars.get(v) otherwise panic("vars: index out of range")).name}.{fieldName}"
+		let held = self.frozenRecords()
+		for i in 0 upto held.count() 'each'
+			let v = held.get(i).v
+			let rec = held.get(i).ri
+			if self.recordAt(rec).fields.count() == 0 then continue 'each'
+			let f = self.pick(self.recordAt(rec).fields.count())
+			let fieldName = self.recordAt(rec).fieldAt(f).name.clone()
+			let fieldT = self.recordAt(rec).fieldAt(f).t
+			let fieldVar = self.recordAt(rec).fieldAt(f).isVar
+			let target = "{self.varAt(v).name}.{fieldName}"
 			let n = self.pick(5)
 			if n == 0 'assign'
 				if not fieldVar then continue 'each'
 				let value = self.owned(fieldT, depth: 1)
 				self.line("{target} = {value}")
 			end 'assign' else if n == 1 'push'
-				if (try tys.get(fieldT) otherwise panic("tys: index out of range")).kind != Kind.kArray then continue 'each'
-				let pushedT = (try tys.get(fieldT) otherwise panic("tys: index out of range")).argAt(0)
+				if self.tyAt(fieldT).kind != Kind.kArray then continue 'each'
+				let pushedT = self.tyAt(fieldT).argAt(0)
 				let value = self.owned(pushedT, depth: 1)
 				self.line("{target}.push({value})")
 			end 'push' else if n == 2 'bump'

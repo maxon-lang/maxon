@@ -175,31 +175,9 @@ type ConcGen
 	end 'cellStatements'
 
 	function piece(mutates self, kind Count)
-		if kind == pieceNums 'nums'
-			let xs = self.fresh("xs")
-			let x = self.fresh("x")
-			let loop = self.fresh("p")
-			let count = self.length()
-			let value = self.literal()
-			self.line("{kwVar} {xs} = Nums.filled({count}, value: {value})")
-			self.open("{kwParallel} {x} {kwIn} {xs} '{loop}'")
-			self.numStatements(x, loop: loop, nested: true)
-			self.close("{kwEnd} '{loop}'")
-			self.line("h = mix(h, v: sumOf({xs}))")
-		end 'nums' else if kind == pieceEnumerated 'enumerated'
-			let xs = self.fresh("xs")
-			let i = self.fresh("i")
-			let x = self.fresh("x")
-			let loop = self.fresh("p")
-			let count = self.length()
-			let value = self.literal()
-			self.line("{kwVar} {xs} = Nums.filled({count}, value: {value})")
-			self.open("{kwParallel} ({i}, {x}) {kwIn} {xs}.enumerated() '{loop}'")
-			self.line("{x} = mix({x}, v: numOf({i} {kwAs} Count))")
-			self.numStatements(x, loop: loop, nested: true)
-			self.close("{kwEnd} '{loop}'")
-			self.line("h = mix(h, v: sumOf({xs}))")
-		end 'enumerated' else if kind == pieceRange 'range'
+		if kind == pieceNums or kind == pieceEnumerated 'nums'
+			self.numsPiece(kind == pieceEnumerated)
+		end 'nums' else if kind == pieceRange 'range'
 			let i = self.fresh("i")
 			let loop = self.fresh("p")
 			let count = self.length()
@@ -216,13 +194,10 @@ type ConcGen
 			let count = self.length()
 			let salt = self.literal()
 			self.line("{kwVar} {cs} = cellsOf({count}, salt: {salt})")
-			if rng.chance(halfTheTime) 'indexed'
-				let i = self.fresh("i")
-				self.open("{kwParallel} ({i}, {c}) {kwIn} {cs}.enumerated() '{loop}'")
-				self.line("{c}.value = mix({c}.value, v: numOf({i} {kwAs} Count))")
-			end 'indexed' else 'plain'
-				self.open("{kwParallel} {c} {kwIn} {cs} '{loop}'")
-			end 'plain'
+			var index as Option with String
+			index = Option.none
+			if rng.chance(halfTheTime) then index = Option.some(self.fresh("i"))
+			self.openParallel(index, element: c, over: cs, mixed: "{c}.value", loop: loop)
 			self.cellStatements(c, loop: loop)
 			self.close("{kwEnd} '{loop}'")
 			self.line("h = mix(h, v: cellSum({cs}))")
@@ -258,6 +233,36 @@ type ConcGen
 			panic("fuzz: {kind} is no kind of piece")
 		end 'unknown'
 	end 'piece'
+
+	// numsPiece writes a parallel loop over the numbers of a new array, or over them and their indexes when enumerated, and
+	// folds their sum into h.
+	function numsPiece(mutates self, enumerated bool)
+		let xs = self.fresh("xs")
+		var index as Option with String
+		index = Option.none
+		if enumerated then index = Option.some(self.fresh("i"))
+		let x = self.fresh("x")
+		let loop = self.fresh("p")
+		let count = self.length()
+		let value = self.literal()
+		self.line("{kwVar} {xs} = Nums.filled({count}, value: {value})")
+		self.openParallel(index, element: x, over: xs, mixed: x, loop: loop)
+		self.numStatements(x, loop: loop, nested: true)
+		self.close("{kwEnd} '{loop}'")
+		self.line("h = mix(h, v: sumOf({xs}))")
+	end 'numsPiece'
+
+	// openParallel opens a parallel loop over the elements of over, or over them and their indexes, which the place mixed then
+	// takes in, when there is an index.
+	function openParallel(mutates self, index Option with String, element String, over String, mixed String, loop String)
+		if not index.isSome() 'plain'
+			self.open("{kwParallel} {element} {kwIn} {over} '{loop}'")
+			return
+		end 'plain'
+		let i = index.clone().unwrap()
+		self.open("{kwParallel} ({i}, {element}) {kwIn} {over}.enumerated() '{loop}'")
+		self.line("{mixed} = mix({mixed}, v: numOf({i} {kwAs} Count))")
+	end 'openParallel'
 
 	// failingPiece writes a helper whose loop throws at an index, or where its element is past a limit, and a call of it
 	// that folds which error the loop threw, the lowest index's, into h. What the loop left in its array depends on which
