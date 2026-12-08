@@ -3444,7 +3444,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   checker proved the index in range; the interpreter keeps the length test on that read (`ElemAddr`, `ElemLoad`, `LoadByte`),
   and an index that fails it is the violation `proven access out of range`, which names the access, the index and the count
   (`a read of an element at index 5, count 5`) at the function, block and instruction. Every read whose check came first
-  never reaches it, so the violation is always a wrong proof. A read of an element of an array, which has no empty slot below
+  never reaches it, so the violation is always a wrong proof. An entry that lowering calls `proven` (an element's address, a
+  byte's read, a remove or pop, the write of a word over a byte array's bytes) is held to the same test, as is the close of an
+  element of an array of Strings or of records: one past the end is that violation where the call is proven, the panic of the
+  `try` it carries where it carries one, and `index out of range` otherwise. A read of an element of an array, which has no empty slot below
   its count (see "Where it differs from Maxon" in DIFFERENCES.md, the array's slot operations), has no test for one either, and its `loadat` or
   `elem` says so (` filled`) where an empty slot is told apart, a managed element or a String: one that finds its slot empty
   is the violation `read of an empty slot`, which names the read and its index, so the array's invariant is tested as a proof is. The test is the interpreter's own, so it costs a compiled program

@@ -208,7 +208,7 @@ function constantWordRef(mutates vm Vm, d ir.Datum, word ir.DatumWord, objects p
 		text gives literal(vm, text: d.textAt(try word.value as Count otherwise panic("interp: a string of a constant that is not one")))
 		box gives (try objects.get(try word.value as Count otherwise panic("interp: a box of a constant that is not one")) otherwise panic("objects: index out of range"))
 	end 'part'
-	return try o as ir.Word otherwise panic("interp: a handle past a word")
+	return handleWord(o)
 end 'constantWordRef'
 
 // isConstant is whether an object is part of a constant of the executable's data, which is never written or dropped: an
@@ -273,7 +273,7 @@ function adopt(mutates vm Vm, c Count, o Count, what String) throws Halt
 		end 'owned'
 	end 'mortal'
 	try vm.h.cellN.set(c, value: 0) otherwise panic("Heap.cellN: an index past the end")
-	try vm.h.cellR.set(c, value: try o as ir.Word otherwise panic("interp: a handle past a word")) otherwise panic("Heap.cellR: an index past the end")
+	try vm.h.cellR.set(c, value: handleWord(o)) otherwise panic("Heap.cellR: an index past the end")
 end 'adopt'
 
 // isManaged is whether a register holds an object, as against a scalar or an address.
@@ -289,9 +289,7 @@ function store(mutates vm Vm, f ir.IrFunction, c Count, src ir.Reg, what String)
 		try adopt(vm, c: c, o: o, what: what)
 		return
 	end 'managed'
-	let at = vm.regAt(src)
-	try vm.h.cellN.set(c, value: try vm.regN.get(at) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Heap.cellN: an index past the end")
-	try vm.h.cellR.set(c, value: try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Heap.cellR: an index past the end")
+	copyFromReg(vm, c: c, src: src)
 end 'store'
 
 // release takes the object out of a place and leaves it empty, as its owner gives it away or frees it: the object, or 0 when
@@ -453,9 +451,7 @@ end 'markFreed'
 // freeCell frees what a place owns, as part of freeing the object the place belongs to.
 function freeCell(mutates vm Vm, c Count) throws Halt
 	if vm.h.cellLentAt(c) 'lent'
-		try vm.h.cellN.set(c, value: 0) otherwise panic("Heap.cellN: an index past the end")
-		try vm.h.cellR.set(c, value: 0) otherwise panic("Heap.cellR: an index past the end")
-		try vm.h.cellLent.set(c, value: false) otherwise panic("Heap.cellLent: an index past the end")
+		vm.h.clearCell(c)
 		return
 	end 'lent'
 	let o = try release(vm, c: c, what: "freeing its owner")

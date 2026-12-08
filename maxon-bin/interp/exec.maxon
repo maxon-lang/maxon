@@ -10,6 +10,19 @@ function copyToReg(mutates vm Vm, dst ir.Reg, c Count)
 	try vm.regR.set(at, value: vm.h.cellRAt(c)) otherwise panic("Vm.regR: an index past the end")
 end 'copyToReg'
 
+// copyFromReg gives a cell the value that a register holds, as it is: the cell owns nothing it did not own before.
+function copyFromReg(mutates vm Vm, c Count, src ir.Reg)
+	let at = vm.regAt(src)
+	try vm.h.cellN.set(c, value: vm.regNAt(at)) otherwise panic("Heap.cellN: an index past the end")
+	try vm.h.cellR.set(c, value: vm.regRAt(at)) otherwise panic("Heap.cellR: an index past the end")
+end 'copyFromReg'
+
+// lendToCell gives a cell the object a register holds, which must be live, as a borrow that the cell does not own.
+function lendToCell(mutates vm Vm, c Count, src ir.Reg, what String) throws Halt
+	_ = try live(vm, o: vm.ref(src), what: what)
+	copyFromReg(vm, c: c, src: src)
+end 'lendToCell'
+
 // The exec functions run one operation each. An operation whose check fails leaves
 // the block it goes to in failTo.
 
@@ -48,16 +61,11 @@ function execStoreSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	raceCell(vm, c: c, write: true)
 	let src = ir.storeSlotSrc(x)
 	if not isManaged(f, r: src) 'scalar'
-		let at = vm.regAt(src)
-		try vm.h.cellN.set(c, value: try vm.regN.get(at) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Heap.cellN: an index past the end")
-		try vm.h.cellR.set(c, value: try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Heap.cellR: an index past the end")
+		copyFromReg(vm, c: c, src: src)
 		return
 	end 'scalar'
 	if ir.storeSlotBorrow(x) 'borrow'
-		_ = try live(vm, o: vm.ref(src), what: "a binding")
-		let at = vm.regAt(src)
-		try vm.h.cellN.set(c, value: try vm.regN.get(at) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Heap.cellN: an index past the end")
-		try vm.h.cellR.set(c, value: try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Heap.cellR: an index past the end")
+		try lendToCell(vm, c: c, src: src, what: "a binding")
 		return
 	end 'borrow'
 	try changed(vm, c: c, o: 0)
@@ -113,11 +121,7 @@ function execStoreField(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	raceCell(vm, c: c, write: true)
 	try changed(vm, c: c, o: 0)
 	if ir.storeFieldBorrow(x) 'lends'
-		let src = ir.storeFieldSrc(x)
-		_ = try live(vm, o: vm.ref(src), what: "a value a field borrows")
-		let at = vm.regAt(src)
-		try vm.h.cellN.set(c, value: try vm.regN.get(at) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Heap.cellN: an index past the end")
-		try vm.h.cellR.set(c, value: try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Heap.cellR: an index past the end")
+		try lendToCell(vm, c: c, src: ir.storeFieldSrc(x), what: "a value a field borrows")
 		try vm.h.cellLent.set(c, value: true) otherwise panic("Heap.cellLent: an index past the end")
 		return
 	end 'lends'
@@ -259,8 +263,8 @@ function execCmp(mutates vm Vm, x ir.Instr)
 	let objectA = nullOf(vm, o: vm.ref(x.a))
 	let objectB = nullOf(vm, o: vm.ref(x.b))
 	if objectA != 0 or objectB != 0 'objects'
-		a = try objectA as ir.Word otherwise panic("interp: a handle past a word")
-		b = try objectB as ir.Word otherwise panic("interp: a handle past a word")
+		a = handleWord(objectA)
+		b = handleWord(objectB)
 	end 'objects'
 	vm.setNum(x.dst, n: 1 if ir.evalCmp(ir.cmpOp(x), a: a, b: b, unsigned: ir.cmpUnsigned(x)) else 0)
 end 'execCmp'
@@ -467,19 +471,24 @@ function execCall(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	try enterCall(vm, f: f, callee: callee, start: ir.callArgsStart(x), from: 0, count: ir.callArgsCount(x), dst: x.dst as ir.Word, err: err)
 end 'execCall'
 
-// enterCall passes the arguments of the pool from start + from up to start + count after the arguments already passed, each
-// at its index among them, and enters the callee's frame.
-function enterCall(mutates vm Vm, f ir.IrFunction, callee Count, start Count, from Count, count Count, dst ir.Word, err ir.Word) throws Halt
+// passArguments passes the arguments of the pool from start + from up to start + count after the arguments already passed,
+// each at its index among them, which together must not overlap where the callee changes one.
+function passArguments(mutates vm Vm, f ir.IrFunction, callee Count, start Count, from Count, count Count) throws Halt
 	for i in from upto count 'args'
 		let r = f.argAt(try start + i otherwise panic("interp: an argument past the pool"))
 		let at = vm.regAt(r)
 		let index = vm.argN.count()
-		vm.argN.push(try vm.regN.get(at) otherwise panic("Vm.regN: an index past the end"))
-		vm.argR.push(try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end"))
+		vm.argN.push(vm.regNAt(at))
+		vm.argR.push(vm.regRAt(at))
 		try checkArgument(vm, f: f, callee: callee, i: index, r: r)
 	end 'args'
-	let given = vm.argN.count()
-	try requireDisjoint(vm, callee: callee, count: given)
+	try requireDisjoint(vm, callee: callee, count: vm.argN.count())
+end 'passArguments'
+
+// enterCall passes the arguments of the pool from start + from up to start + count after the arguments already passed and
+// enters the callee's frame.
+function enterCall(mutates vm Vm, f ir.IrFunction, callee Count, start Count, from Count, count Count, dst ir.Word, err ir.Word) throws Halt
+	try passArguments(vm, f: f, callee: callee, start: start, from: from, count: count)
 	let call = vm.curIdx
 	closeWindows(vm, call: call)
 	vm.post = true
@@ -516,12 +525,11 @@ function execClosure(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		let c = vm.h.field(o, i: captureWord(i))
 		if (try owned.get(i) otherwise panic("owned: index out of range")) 'owned'
 			try store(vm, f: f, c: c, src: r, what: "the capture of a closure")
-		end 'owned' else 'held'
-			if isManaged(f, r: r) then _ = try live(vm, o: vm.ref(r), what: "a value a closure borrows")
-			let at = vm.regAt(r)
-			try vm.h.cellN.set(c, value: try vm.regN.get(at) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Heap.cellN: an index past the end")
-			try vm.h.cellR.set(c, value: try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Heap.cellR: an index past the end")
-		end 'held'
+		end 'owned' else if isManaged(f, r: r) 'borrowed'
+			try lendToCell(vm, c: c, src: r, what: "a value a closure borrows")
+		end 'borrowed' else 'scalar'
+			copyFromReg(vm, c: c, src: r)
+		end 'scalar'
 	end 'captures'
 	vm.setRef(x.dst, o: o)
 end 'execClosure'
@@ -568,10 +576,7 @@ function execFrameBox(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	end 'first'
 	let o = try vm.fr.boxAt(vm.top).get(at) otherwise panic("boxAt: index out of range")
 	try vm.h.cellN.set(vm.h.field(o, i: boxTableWord), value: tableIndex(vm, t: ir.frameBoxTable(f, x: x))) otherwise panic("Heap.cellN: an index past the end")
-	let c = vm.h.field(o, i: boxValueWord)
-	let r = vm.regAt(src)
-	try vm.h.cellN.set(c, value: try vm.regN.get(r) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Heap.cellN: an index past the end")
-	try vm.h.cellR.set(c, value: try vm.regR.get(r) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Heap.cellR: an index past the end")
+	copyFromReg(vm, c: vm.h.field(o, i: boxValueWord), src: src)
 	vm.setRef(x.dst, o: o)
 end 'execFrameBox'
 

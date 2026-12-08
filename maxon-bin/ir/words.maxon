@@ -102,7 +102,8 @@ end 'lowerArrayReadWord16Proven'
 
 // writeWholeWord writes the low bytes bytes of value over those of the byte array arr from byte index on, the least
 // significant at index, by rt.bytes.writeWord, which the backend writes in place for a constant width; where checked, it
-// fails with indexOutOfBounds unless all of them are inside arr first, as readWholeWord does.
+// fails with indexOutOfBounds unless all of them are inside arr first, as readWholeWord does, and where not, the checker
+// proved they are, so the call is proven.
 function writeWholeWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, arr Reg, index Reg, value Reg, bytes Count, checked bool) returns Reg
 	if checked 'checked'
 		countBoundsTest(l, p: p)
@@ -116,7 +117,13 @@ function writeWholeWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c 
 		failUnless(l, p: p, ms: ms, cond: lastInside, errorCase: ast.errorIndexOutOfBounds)
 	end 'checked'
 	let width = konst(l, value: try bytes as Word otherwise panic("lower: a width of a word past a word"))
-	entryVoid(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtBytesWriteWord, args: argsOf4(arr, b: index, c: value, d: width))
+	let site = siteOf(l, p: p, node: c.node)
+	let args = argsOf4(arr, b: index, c: value, d: width)
+	if checked 'tested'
+		entryVoid(l, p: p, site: site, symbol: Rt.rtBytesWriteWord, args: args)
+	end 'tested' else 'proven'
+		emitAccess(l, p: p, site: site, dst: noReg, symbol: Rt.rtBytesWriteWord, args: args, checked: false)
+	end 'proven'
 	return konst(l, value: 0 as Word)
 end 'writeWholeWord'
 

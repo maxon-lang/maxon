@@ -78,6 +78,36 @@ function collectionCount(vm Vm, o Count) returns Count
 	panic("interp: a count of {objectText(vm, o: o)}")
 end 'collectionCount'
 
+// collectionWord is the collection of kind that argument 0 is, and the bits of argument 1: the head of every entry whose
+// signature starts with an array or a byte array and a word.
+function collectionWord(mutates vm Vm, f ir.IrFunction, x ir.Instr, kind Count, what String) returns (Count, Count) throws Halt
+	let a = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kind, what: what)
+	return (a, ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1)))
+end 'collectionWord'
+
+// IndexRoom is where an index may fall in a collection of n: below n for an element, at most n for an insertion.
+enum IndexRoom
+	element
+	insertion
+end 'IndexRoom'
+
+// checkedIndex is collectionWord whose word is an index inside the collection for room. An element index past the end is
+// outsideAccess; an insertion index past the end traps, as no proven entry inserts.
+function checkedIndex(mutates vm Vm, f ir.IrFunction, x ir.Instr, kind Count, room IndexRoom, what String) returns (Count, Count) throws Halt
+	let (a, i) = try collectionWord(vm, f: f, x: x, kind: kind, what: what)
+	let n = collectionCount(vm, o: a)
+	let inside = match room 'room'
+		element gives i < n
+		insertion gives i <= n
+	end 'room'
+	if inside then return (a, i)
+	let failure = match room 'failure'
+		element gives outsideAccess(vm, f: f, x: x, what: what, index: i, count: n)
+		insertion gives trap(vm, message: indexOutOfRangeMessage)
+	end 'failure'
+	throw failure
+end 'checkedIndex'
+
 function entryWrite(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 1), what: "a write")
 	let handle = argNum(vm, f: f, x: x, i: 0)
@@ -540,38 +570,65 @@ function textByte(mutates vm Vm, o Count, i Count) returns Byte throws Halt
 	return vm.h.textAt(at).byteAt(i)
 end 'textByte'
 
-function entryArrayElem(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let a = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "an element address")
-	let i = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
-	let data = vm.h.oDataAt(a)
-	let n = vm.h.elementAt(data).count()
-	if i >= n then throw outsideAccess(vm, f: f, x: x, what: "an element address", index: i, count: n)
+// indexedElement is the place of the element of the array at argument 0 at the index at argument 1, which must be below its
+// count.
+function indexedElement(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Count throws Halt
+	let (a, i) = try checkedIndex(vm, f: f, x: x, kind: kindArray, room: IndexRoom.element, what: "an element address")
 	raceStructure(vm, o: a, write: false)
-	let element = try vm.h.elementAt(data).get(i) otherwise panic("elementAt: index out of range")
+	return try vm.h.elementAt(vm.h.oDataAt(a)).get(i) otherwise panic("elementAt: index out of range")
+end 'indexedElement'
+
+// openCell puts a new empty place at index i of the array a, which checkedIndex let through as an insertion, and gives it.
+function openCell(mutates vm Vm, a Count, i Count) returns Count throws Halt
+	try restructure(vm, o: a)
+	let e = elementPlace(vm, a: a)
+	vm.h.elementAt(vm.h.oDataAt(a)).insert(i, value: e)
+	return e
+end 'openCell'
+
+// Removal is what a remove of an element does with the place it takes out of an array: gives its value to the caller, frees
+// the box it owns (a record's), or finds it empty (a String's, which the code moved out first).
+enum Removal
+	movedOut
+	boxFreed
+	foundEmpty
+end 'Removal'
+
+// removeCell takes the place at the index at argument 1 out of the array at argument 0, empties it as removal says, and
+// keeps it for the array's next element.
+function removeCell(mutates vm Vm, f ir.IrFunction, x ir.Instr, removal Removal) throws Halt
+	let (a, i) = try checkedIndex(vm, f: f, x: x, kind: kindArray, room: IndexRoom.element, what: "a remove")
+	try restructure(vm, o: a)
+	let e = try vm.h.elementAt(vm.h.oDataAt(a)).remove(i) otherwise panic("interp: an element that was there is gone")
+	match removal 'removal'
+		movedOut then try moveOutOfCollection(vm, x: x, c: e, what: "the remove")
+		boxFreed then try dropCell(vm, c: e)
+		foundEmpty then try requireMovedOut(vm, c: e)
+	end 'removal'
+	vm.h.givePlaceUp(a, c: e)
+end 'removeCell'
+
+// requireMovedOut goes on when the place c of an element of an array of Strings holds none: a close follows the move out.
+function requireMovedOut(mutates vm Vm, c Count) throws Halt
+	if vm.h.refOf(c) != 0 'held'
+		throw violation(vm, kind: movedUse, message: "a close of an element of an array of strings that still holds its String")
+	end 'held'
+end 'requireMovedOut'
+
+function entryArrayElem(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let element = try indexedElement(vm, f: f, x: x)
 	giveAddress(vm, x: x, c: element)
 end 'entryArrayElem'
 
 function entryArrayInsert(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let a = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "an insert")
-	let i = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
-	let data = vm.h.oDataAt(a)
-	if i > vm.h.elementAt(data).count() then throw trap(vm, message: indexOutOfRangeMessage)
+	let (a, i) = try checkedIndex(vm, f: f, x: x, kind: kindArray, room: IndexRoom.insertion, what: "an insert")
 	let e = try moveIn(vm, f: f, holder: a, src: argAt(f, x: x, i: 2), what: "the insert")
 	try restructure(vm, o: a)
-	vm.h.elementAt(data).insert(i, value: e)
+	vm.h.elementAt(vm.h.oDataAt(a)).insert(i, value: e)
 end 'entryArrayInsert'
 
 function entryArrayRemove(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let a = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "a remove")
-	let i = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
-	let data = vm.h.oDataAt(a)
-	if i >= vm.h.elementAt(data).count() 'outside'
-		throw outsideAccess(vm, f: f, x: x, what: "a remove", index: i, count: vm.h.elementAt(data).count())
-	end 'outside'
-	try restructure(vm, o: a)
-	let e = try vm.h.elementAt(data).remove(i) otherwise panic("interp: an element that was there is gone")
-	try moveOutOfCollection(vm, x: x, c: e, what: "the remove")
-	vm.h.givePlaceUp(a, c: e)
+	try removeCell(vm, f: f, x: x, removal: Removal.movedOut)
 end 'entryArrayRemove'
 
 // entryArrayPop moves the last element out, which the code checked there is, or the checker proved.
@@ -593,39 +650,23 @@ end 'entryStrsElem'
 
 // entryStrsOpen puts an empty cell at an index, which may be the length, and gives its address.
 function entryStrsOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let a = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "an insert")
-	let i = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
-	let data = vm.h.oDataAt(a)
-	if i > vm.h.elementAt(data).count() then throw trap(vm, message: indexOutOfRangeMessage)
-	try restructure(vm, o: a)
-	let e = elementPlace(vm, a: a)
-	vm.h.elementAt(data).insert(i, value: e)
+	let (a, i) = try checkedIndex(vm, f: f, x: x, kind: kindArray, room: IndexRoom.insertion, what: "an insert")
+	let e = try openCell(vm, a: a, i: i)
 	giveAddress(vm, x: x, c: e)
 end 'entryStrsOpen'
 
 // entryStrsClose takes out the cell at an index, which the code moved the String out of.
 function entryStrsClose(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let a = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "a remove")
-	let i = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
-	let data = vm.h.oDataAt(a)
-	if i >= vm.h.elementAt(data).count() then throw trap(vm, message: indexOutOfRangeMessage)
-	try restructure(vm, o: a)
-	let e = try vm.h.elementAt(data).remove(i) otherwise panic("interp: an element that was there is gone")
-	if vm.h.refOf(e) != 0 'held'
-		throw violation(vm, kind: movedUse, message: "a close of an element of an array of strings that still holds its String")
-	end 'held'
-	vm.h.givePlaceUp(a, c: e)
+	try removeCell(vm, f: f, x: x, removal: Removal.foundEmpty)
 end 'entryStrsClose'
 
 // entryStrsFill appends count empty cells.
 function entryStrsFill(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let a = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "a fill")
-	let count = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
-	let data = vm.h.oDataAt(a)
+	let (a, count) = try collectionWord(vm, f: f, x: x, kind: kindArray, what: "a fill")
 	try restructure(vm, o: a)
 	for _ in 0 upto count 'cells'
 		let cell = elementPlace(vm, a: a)
-		vm.h.elementAt(data).push(cell)
+		pushCell(vm, a: a, c: cell)
 	end 'cells'
 end 'entryStrsFill'
 
@@ -636,62 +677,45 @@ end 'entryStrsReserve'
 // The entries of an array of records held in place: its model is an array's, a cell to an element, which owns a box of the
 // element's words; an address of the element is that box, whose words the code copies in and out.
 function entryRecsElem(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let a = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "an element address")
-	let i = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
-	let data = vm.h.oDataAt(a)
-	if i >= vm.h.elementAt(data).count() 'outside'
-		throw outsideAccess(vm, f: f, x: x, what: "an element address", index: i, count: vm.h.elementAt(data).count())
-	end 'outside'
-	raceStructure(vm, o: a, write: false)
-	let element = try vm.h.elementAt(data).get(i) otherwise panic("elementAt: index out of range")
+	let element = try indexedElement(vm, f: f, x: x)
 	giveCell(vm, x: x, c: element)
 end 'entryRecsElem'
 
 // entryRecsOpen puts a cell at an index, which may be the length, that owns a new box of the element's words, 0, and gives
 // the box.
 function entryRecsOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let a = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "an insert")
-	let i = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
-	let words = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2)) / ir.wordBytes
-	let e = try openRecord(vm, a: a, i: i, words: words)
+	let (a, i) = try checkedIndex(vm, f: f, x: x, kind: kindArray, room: IndexRoom.insertion, what: "an insert")
+	let e = try openRecord(vm, a: a, i: i, words: recordWords(vm, f: f, x: x))
 	giveCell(vm, x: x, c: e)
 end 'entryRecsOpen'
+
+// recordWords is the words of an element of an array of records, whose bytes are argument 2.
+function recordWords(vm Vm, f ir.IrFunction, x ir.Instr) returns Count
+	return ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2)) / ir.wordBytes
+end 'recordWords'
 
 // openRecord puts a cell at an index of the array a, which may be the length, that owns a new box of words words, 0, and
 // gives the cell.
 function openRecord(mutates vm Vm, a Count, i Count, words Count) returns Count throws Halt
-	let data = vm.h.oDataAt(a)
-	if i > vm.h.elementAt(data).count() then throw trap(vm, message: indexOutOfRangeMessage)
-	try restructure(vm, o: a)
-	let e = elementPlace(vm, a: a)
+	let e = try openCell(vm, a: a, i: i)
 	let box = newBox(vm, words: words)
 	try adopt(vm, c: e, o: box, what: "the insert")
-	vm.h.elementAt(data).insert(i, value: e)
 	return e
 end 'openRecord'
 
 // entryRecsFill appends count cells, each owning a new box of the element's words, 0, as as many rt.recs.open at the end
 // would (openRecord): the model holds an element of an array of records as a box of its own, so each is made.
 function entryRecsFill(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let a = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "a fill")
-	let count = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
-	let words = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2)) / ir.wordBytes
+	let (a, count) = try collectionWord(vm, f: f, x: x, kind: kindArray, what: "a fill")
+	let words = recordWords(vm, f: f, x: x)
 	for _ in 0 upto count 'records'
-		let at = ir.bitsOfWord(try arrayCount(vm, o: a))
-		_ = try openRecord(vm, a: a, i: at, words: words)
+		_ = try openRecord(vm, a: a, i: collectionCount(vm, o: a), words: words)
 	end 'records'
 end 'entryRecsFill'
 
 // entryRecsClose takes out the cell at an index, whose words the code copied out, and frees its box.
 function entryRecsClose(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let a = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "a remove")
-	let i = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
-	let data = vm.h.oDataAt(a)
-	if i >= vm.h.elementAt(data).count() then throw trap(vm, message: indexOutOfRangeMessage)
-	try restructure(vm, o: a)
-	let e = try vm.h.elementAt(data).remove(i) otherwise panic("interp: an element that was there is gone")
-	try dropCell(vm, c: e)
-	vm.h.givePlaceUp(a, c: e)
+	try removeCell(vm, f: f, x: x, removal: Removal.boxFreed)
 end 'entryRecsClose'
 
 function entryRecsReserve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -707,13 +731,11 @@ end 'entryRecsShrink'
 
 // entryArrayFill appends count copies of a word, each in a place of its own as an insert's element is.
 function entryArrayFill(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let a = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "a fill")
-	let count = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
-	let data = vm.h.oDataAt(a)
+	let (a, count) = try collectionWord(vm, f: f, x: x, kind: kindArray, what: "a fill")
 	try restructure(vm, o: a)
 	for _ in 0 upto count 'words'
 		let e = try moveIn(vm, f: f, holder: a, src: argAt(f, x: x, i: 2), what: "the fill")
-		vm.h.elementAt(data).push(e)
+		pushCell(vm, a: a, c: e)
 	end 'words'
 end 'entryArrayFill'
 
@@ -724,14 +746,12 @@ function entryArrayCapacity(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws H
 end 'entryArrayCapacity'
 
 function entryArrayReserve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let a = try live(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a reserve")
-	_ = try collection(vm, o: a, kind: kindArray, what: "a reserve")
+	_ = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "a reserve")
 end 'entryArrayReserve'
 
 // entryBytesReserve is entryArrayReserve of a byte array.
 function entryBytesReserve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let a = try live(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a reserve")
-	_ = try collection(vm, o: a, kind: kindBytes, what: "a reserve")
+	_ = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "a reserve")
 end 'entryBytesReserve'
 
 // entryArrayShrink sets the length of an array or a byte array. The elements above it were dropped in place by the code
@@ -815,19 +835,12 @@ function entryBytesLen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 end 'entryBytesLen'
 
 function entryBytesGet(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "a byte read")
-	let i = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
-	let data = vm.h.oDataAt(b)
-	let n = vm.h.bufferAt(data).count()
-	if i >= n then throw outsideAccess(vm, f: f, x: x, what: "a byte read", index: i, count: n)
-	giveNum(vm, x: x, n: (try vm.h.bufferAt(data).get(i) otherwise panic("bufferAt: index out of range")) as ir.Word)
+	let (b, i) = try checkedIndex(vm, f: f, x: x, kind: kindBytes, room: IndexRoom.element, what: "a byte read")
+	giveNum(vm, x: x, n: (try vm.h.bufferAt(vm.h.oDataAt(b)).get(i) otherwise panic("bufferAt: index out of range")) as ir.Word)
 end 'entryBytesGet'
 
 function entryBytesElem(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "a byte address")
-	let i = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
-	let n = vm.h.bufferAt(vm.h.oDataAt(b)).count()
-	if i >= n then throw outsideAccess(vm, f: f, x: x, what: "a byte address", index: i, count: n)
+	let (b, i) = try checkedIndex(vm, f: f, x: x, kind: kindBytes, room: IndexRoom.element, what: "a byte address")
 	let c = byteCell(vm, b: b, i: i)
 	giveAddress(vm, x: x, c: c)
 end 'entryBytesElem'
@@ -838,13 +851,9 @@ function lowByte(n ir.Word) returns Byte
 end 'lowByte'
 
 function entryBytesSet(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "a byte write")
-	let i = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
-	let data = vm.h.oDataAt(b)
-	let n = vm.h.bufferAt(data).count()
-	if i >= n then throw outsideAccess(vm, f: f, x: x, what: "a byte write", index: i, count: n)
+	let (b, i) = try checkedIndex(vm, f: f, x: x, kind: kindBytes, room: IndexRoom.element, what: "a byte write")
 	try restructure(vm, o: b)
-	storeBufferByte(vm, data: data, at: i, value: lowByte(argNum(vm, f: f, x: x, i: 2)))
+	storeBufferByte(vm, data: vm.h.oDataAt(b), at: i, value: lowByte(argNum(vm, f: f, x: x, i: 2)))
 end 'entryBytesSet'
 
 // storeBufferByte writes a byte at an index of the buffer data, which the caller checked is inside it.
@@ -853,40 +862,33 @@ function storeBufferByte(mutates vm Vm, data Count, at Count, value Byte)
 end 'storeBufferByte'
 
 // entryBytesWriteWord writes the low width bytes of a word over those of a byte array from at on, the least significant
-// first, which the lowering checked are inside it, as the native entry and the in-place write do.
+// first, which the lowering checked are inside it or the checker proved are, as the native entry and the in-place write do.
 function entryBytesWriteWord(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let o = argRef(vm, f: f, x: x, i: 0)
-	let b = try collection(vm, o: o, kind: kindBytes, what: "a word write")
-	let at = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
+	let what = "a word write"
+	let (b, at) = try collectionWord(vm, f: f, x: x, kind: kindBytes, what: what)
 	let word = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2))
 	let width = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 3))
-	let room = try at + width otherwise throw trap(vm, message: indexOutOfRangeMessage)
-	if room > ir.bitsOfWord(try arrayCount(vm, o: o)) then throw trap(vm, message: indexOutOfRangeMessage)
+	let n = collectionCount(vm, o: b)
+	let room = try at + width otherwise throw outsideAccess(vm, f: f, x: x, what: what, index: at, count: n)
+	if room > n then throw outsideAccess(vm, f: f, x: x, what: what, index: at, count: n)
 	try restructure(vm, o: b)
-	let data = try vm.h.oData.get(b) otherwise throw trap(vm, message: indexOutOfRangeMessage)
+	let data = vm.h.oDataAt(b)
 	for i in 0 upto width 'bytes'
-		storeBufferByte(vm, data: data, at: try at + i otherwise room, value: ((word shr (try i * 8 otherwise 0)) and 255) as Byte)
+		let shift = try i * ir.bitsOfByte otherwise panic("interp: a word write's shift past a word")
+		storeBufferByte(vm, data: data, at: try at + i otherwise panic("interp: a word write past its room"), value: ((word shr shift) and 255) as Byte)
 	end 'bytes'
 end 'entryBytesWriteWord'
 
 function entryBytesInsert(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "an insert")
-	let i = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
-	let data = vm.h.oDataAt(b)
-	if i > vm.h.bufferAt(data).count() then throw trap(vm, message: indexOutOfRangeMessage)
+	let (b, i) = try checkedIndex(vm, f: f, x: x, kind: kindBytes, room: IndexRoom.insertion, what: "an insert")
 	try restructure(vm, o: b)
-	vm.h.bufferAt(data).insert(i, value: lowByte(argNum(vm, f: f, x: x, i: 2)))
+	vm.h.bufferAt(vm.h.oDataAt(b)).insert(i, value: lowByte(argNum(vm, f: f, x: x, i: 2)))
 end 'entryBytesInsert'
 
 function entryBytesRemove(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "a remove")
-	let i = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
-	let data = vm.h.oDataAt(b)
-	if i >= vm.h.bufferAt(data).count() 'outside'
-		throw outsideAccess(vm, f: f, x: x, what: "a byte remove", index: i, count: vm.h.bufferAt(data).count())
-	end 'outside'
+	let (b, i) = try checkedIndex(vm, f: f, x: x, kind: kindBytes, room: IndexRoom.element, what: "a byte remove")
 	try restructure(vm, o: b)
-	let removed = try vm.h.bufferAt(data).remove(i) otherwise panic("interp: a byte that was there is gone")
+	let removed = try vm.h.bufferAt(vm.h.oDataAt(b)).remove(i) otherwise panic("interp: a byte that was there is gone")
 	giveNum(vm, x: x, n: removed as ir.Word)
 end 'entryBytesRemove'
 
@@ -906,8 +908,7 @@ end 'appendBytes'
 // entryBytesFill appends count copies of a byte: one array of them, made by the host's own filled (one fill of its buffer
 // once the interpreter is compiled), appended in one step.
 function entryBytesFill(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "a fill")
-	let count = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
+	let (b, count) = try collectionWord(vm, f: f, x: x, kind: kindBytes, what: "a fill")
 	if count == 0 then return
 	try restructure(vm, o: b)
 	appendBytes(vm, b: b, more: ByteArray.filled(count, value: lowByte(argNum(vm, f: f, x: x, i: 2))))
@@ -952,7 +953,7 @@ end 'pushCell'
 // pushOwned puts the object o, which no one owns, after the last element of the array arr, in a place of its own that owns it.
 function pushOwned(mutates vm Vm, arr Count, o Count)
 	let cell = vm.h.newCell(arr)
-	try vm.h.cellR.set(cell, value: try o as ir.Word otherwise panic("interp: a handle past a word")) otherwise panic("Heap.cellR: an index past the end")
+	try vm.h.cellR.set(cell, value: handleWord(o)) otherwise panic("Heap.cellR: an index past the end")
 	try vm.h.oOwner.set(o, value: cell) otherwise panic("Heap.oOwner: an index past the end")
 	pushCell(vm, a: arr, c: cell)
 end 'pushOwned'

@@ -214,14 +214,18 @@ function hashWholeText(input HashInput, count Count, seed HashWord) returns Hash
 	return hashShortFold(hashLoadWord(input, at: 0), rest: rest, count: count, seed: seed)
 end 'hashWholeText'
 
+// orderedWordArgs is the head of an entry of an ordered word: collectionWord's byte array and word, the width in bytes at
+// argument 2, and whether argument 3 makes the first byte the most significant.
+function orderedWordArgs(mutates vm Vm, f ir.IrFunction, x ir.Instr, what String) returns (Count, Count, Count, bool) throws Halt
+	let (b, bits) = try collectionWord(vm, f: f, x: x, kind: kindBytes, what: what)
+	return (b, bits, ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2)), argNum(vm, f: f, x: x, i: 3) != 0)
+end 'orderedWordArgs'
+
 // entryBytesReadWord is the width bytes from an index as a word, the first the most significant where bigEndian, or
 // indexOutOfBounds when they are not all inside the array.
 function entryBytesReadWord(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "a read of an ordered word")
-	let at = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
-	let width = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2))
-	let bigEndian = argNum(vm, f: f, x: x, i: 3) != 0
-	let length = vm.h.bufferAt(vm.h.oDataAt(b)).count()
+	let (b, at, width, bigEndian) = try orderedWordArgs(vm, f: f, x: x, what: "a read of an ordered word")
+	let length = collectionCount(vm, o: b)
 	if at >= length or length - at < width 'outside'
 		try errorWord(vm, f: f, x: x, word: caseWord(ast.errorIndexOutOfBounds))
 		return
@@ -236,12 +240,9 @@ end 'entryBytesReadWord'
 
 // entryBytesAppendWord appends the width low bytes of a word, the most significant first where bigEndian.
 function entryBytesAppendWord(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "an append of an ordered word")
-	let word = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1)) as HashWord
-	let width = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2))
-	let bigEndian = argNum(vm, f: f, x: x, i: 3) != 0
+	let (b, bits, width, bigEndian) = try orderedWordArgs(vm, f: f, x: x, what: "an append of an ordered word")
 	try restructure(vm, o: b)
 	for i in 0 upto width 'bytes'
-		vm.h.bufferAt(vm.h.oDataAt(b)).push(orderedWordByte(word, index: i, width: width, bigEndian: bigEndian))
+		vm.h.bufferAt(vm.h.oDataAt(b)).push(orderedWordByte(bits as HashWord, index: i, width: width, bigEndian: bigEndian))
 	end 'bytes'
 end 'entryBytesAppendWord'

@@ -160,14 +160,7 @@ function execAsync(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let start = ir.asyncArgsStart(x)
 	let count = ir.asyncArgsCount(x)
 	clearArguments(vm)
-	for i in 0 upto count 'args'
-		let r = f.argAt(try start + i otherwise panic("interp: an argument past the pool"))
-		let at = vm.regAt(r)
-		vm.argN.push(try vm.regN.get(at) otherwise panic("Vm.regN: an index past the end"))
-		vm.argR.push(try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end"))
-		try checkArgument(vm, f: f, callee: callee, i: i, r: r)
-	end 'args'
-	try requireDisjoint(vm, callee: callee, count: count)
+	try passArguments(vm, f: f, callee: callee, start: start, from: 0, count: count)
 	let caller = vm.cur
 	let s = strandOf(vm, t: caller)
 	let t = vm.threads.count()
@@ -643,7 +636,7 @@ function refusedClosed(mutates vm Vm, x ir.Instr, gate Count) returns bool
 end 'refusedClosed'
 
 // entryServiceReserve takes a place in a service's mailbox for a message, unless the service is shut down, which it gives as
-// the case of SendError plus 1, and else gives the service's record (Vm.setRecord), and slows the sender of a service that is
+// the case of SendError plus 1, and else gives the service's record (recordWord), and slows the sender of a service that is
 // behind or muted (senderSlowed).
 function entryServiceReserve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let svc = try handleService(vm, f: f, x: x, i: 0, what: "a send")
@@ -652,7 +645,7 @@ function entryServiceReserve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws 
 	if refusedClosed(vm, x: x, gate: gate) then return
 	let queued = try gate + 1 otherwise panic("interp: a service's gate past a word")
 	vm.h.sharedAt(at).gate = queued
-	vm.setRecord(result(x), o: svc)
+	vm.setWords(result(x), n: recordWord, w: handleWord(svc))
 	noteReserved(vm, receiver: svc)
 	if slowsSenders(vm, at: at, queued: gate) 'slowing'
 		if queued > vm.h.sharedAt(at).most then vm.h.sharedAt(at).most = queued
@@ -660,15 +653,16 @@ function entryServiceReserve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws 
 	end 'slowing'
 end 'entryServiceReserve'
 
-// recordWord is the number a register holds where it holds a service's record (Vm.setRecord): the least word the native
-// reserve gives for a place taken (sendRecordFloor, maxon-bin/ir/services.maxon), which the interpreter's records stand for.
+// recordWord is the number a register holds where it holds a service's record, whose reference word is the service that a
+// when names: the least word the native reserve gives for a place taken (ir's sendRecordFloor), which a reserve's caller
+// compares with the least record, and which the interpreter's records stand for.
 let recordWord = 4096 as ir.Word
 
 // entryServiceRecord gives the record of a service's handle: the ended record where the handle is stale, which a posted record
 // made through it then names.
 function entryServiceRecord(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let svc = try handleService(vm, f: f, x: x, i: 0, what: "a service's record")
-	vm.setRecord(result(x), o: svc)
+	vm.setWords(result(x), n: recordWord, w: handleWord(svc))
 end 'entryServiceRecord'
 
 // entryServiceMostQueued gives the most messages a slowed send to a service found queued with its own.

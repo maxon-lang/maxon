@@ -646,6 +646,51 @@ test 'a span outside its collection has one message whatever asks for it'
 	if text != "panic: a span of 2 from 0 outside a string of 1\n" then panic("a span of two bytes in a string of one says\n{text}")
 end 'a span outside its collection has one message whatever asks for it'
 
+// accessOutside runs main with one call of the entry symbol that gives nothing, at index of a collection of one element, a
+// byte array where bytes and else an array of a word, with trailing words of 8 after the index: a proven call where proven,
+// and one that carries a try's panic where failing.
+function accessOutside(symbol ir.Rt, bytes bool, index ir.Word, trailing Count, proven bool, failing bool) returns Outcome
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	var args = ir.RegList.create(0)
+	if bytes 'bytes'
+		args.push(oneByteSource(b, text: false))
+	end 'bytes' else 'words'
+		args.push(b.arrayOfWord(7))
+	end 'words'
+	args.push(b.konst(index))
+	for _ in 0 upto trailing 'trailing'
+		args.push(b.konst(8))
+	end 'trailing'
+	let call = b.b.callRuntime(ir.noReg, symbol: symbol, args: args, routine: ast.noFunc, proven: proven)
+	if failing 'failing'
+		let failure = b.b.failure("main.maxon:3:5", message: "no such element")
+		b.b.f.keepFailure(ir.callRuntimeArgsStart(call), text: failure)
+	end 'failing'
+	b.emit(call)
+	return runMain(p, main: b.idle())
+end 'accessOutside'
+
+// expectOutside holds that a call past the end reports what an access past the end does: a wrong proof where the call is
+// proven, its try's panic where it carries one, and the entry's trap otherwise.
+function expectOutside(label String, symbol ir.Rt, bytes bool, index ir.Word, trailing Count, what String)
+	let proven = accessOutside(symbol, bytes: bytes, index: index, trailing: trailing, proven: true, failing: false)
+	expectViolation("{label}, proven", out: proven, kind: "proven access out of range", fragments: says(what, b: "the checker's proof that the index is in range is wrong", c: "", d: ""))
+	let failing = accessOutside(symbol, bytes: bytes, index: index, trailing: trailing, proven: false, failing: true)
+	if failing.stderr != "panic at main.maxon:3:5: no such element\n" then panic("{label}, carrying a try's panic, says\n{failing.stderr}")
+	let plain = accessOutside(symbol, bytes: bytes, index: index, trailing: trailing, proven: false, failing: false)
+	if plain.stderr != "panic: index out of range\n" then panic("{label}, plain, says\n{plain.stderr}")
+end 'expectOutside'
+
+test 'a close past the end of an array of strings or of records is an access past the end'
+	expectOutside("a close of a String's cell", symbol: ir.Rt.rtStrsClose, bytes: false, index: 1, trailing: 0, what: "a remove at index 1, count 1")
+	expectOutside("a close of a record's cell", symbol: ir.Rt.rtRecsClose, bytes: false, index: 1, trailing: 1, what: "a remove at index 1, count 1")
+end 'a close past the end of an array of strings or of records is an access past the end'
+
+test 'a word write past the end of a byte array is an access past the end'
+	expectOutside("a word write", symbol: ir.Rt.rtBytesWriteWord, bytes: true, index: 0, trailing: 2, what: "a word write at index 0, count 1")
+end 'a word write past the end of a byte array is an access past the end'
+
 test 'a checked add that overflows goes to its failure block'
 	var p = ir.irProject()
 	var b = Fn.main(p)
