@@ -345,7 +345,7 @@ function witnessCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		failAt(c, p: p, ms: ms, node: call, code: diag.errUnknownFunction, msg: "'{ifaceName}' has no method '{name}': a value of an interface has the methods the interface requires and those that the extensions of it that are seen here add, and no others", errs: errs)
 		return ast.noType
 	end 'notRequired'
-	var at as RequirementAt
+	var at as ast.RequirementAt
 	match consumes requirementReached(c, p: p, ms: ms, call: call, iface: iface, named: named, name: name, handle: false, errs: errs) 'reached'
 		some(r) then at = r
 		none then return ast.noType
@@ -359,7 +359,7 @@ end 'witnessCall'
 // requirementReached is the signature at iface's binding of the requirement that call reaches through a value of iface, or
 // through a handle of it where handle says so: the one of named, the requirements of that name, which hold at least one. It
 // is none after it refused two of them, or one that names an associated type that iface, bare, binds to nothing it says.
-function requirementReached(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, iface ast.TypeID, named ast.RequirementList, name String, handle bool, mutates errs diag.ErrorList) returns Option with RequirementAt
+function requirementReached(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, iface ast.TypeID, named ast.RequirementList, name String, handle bool, mutates errs diag.ErrorList) returns Option with ast.RequirementAt
 	let ifaceName = nameOfType(p, ms: ms, t: iface)
 	if named.count() > 1 'inheritedTwice'
 		let through = "a send through '{ifaceName}.handle' sends" if handle else "a call through a value of '{ifaceName}' runs"
@@ -370,7 +370,7 @@ function requirementReached(c Checker, p ast.Project, mutates ms ast.ModuleState
 	var unclaimed as String
 	match consumes unclaimedIn(ms, p: p, iface: iface, req: req) 'unclaimed'
 		some(u) then unclaimed = u
-		none then return Option.some(requirementAt(p, ms: ms, own: iface, req: req))
+		none then return Option.some(ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: iface, req: req))
 	end 'unclaimed'
 	let reach = "a handle of the bare '{ifaceName}' reaches a service of any type" if handle else "a value of the bare '{ifaceName}' holds a value of any type"
 	let act = "send" if handle else "call"
@@ -386,7 +386,7 @@ end 'requirementReached'
 function unclaimedIn(mutates ms ast.ModuleState, p ast.Project, iface ast.TypeID, req ast.Requirement) returns Option with String
 	let associated = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: iface).typeParams)
 	if ast.originOf(ms.types, reads: p.types, t: iface) != iface or associated.count() == 0 then return Option.none
-	let at = requirementAt(p, ms: ms, own: iface, req: req)
+	let at = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: iface, req: req)
 	var named = oneType(at.result)
 	named.push(at.thrown)
 	for spec in at.specs 'params'

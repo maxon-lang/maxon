@@ -232,7 +232,7 @@ function checkInterface(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'capability'
 	// The interface's 'where' bounds the types a conformance binds to its associated types, which the verify stage checks
 	// here, at the conformance, rather than at each use of it.
-	queueBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: site), params: requirementParams(p, ms: ms, iface: ifaceOrig), args: requirementArgs(p, ms: ms, iface: iface, own: own))
+	queueBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: site), params: ast.requirementParams(ms.types, reads: p.types, iface: ifaceOrig), args: requirementArgs(p, ms: ms, iface: iface, own: own))
 	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
 	for req in reqs 'sigs'
 		let mark = errs.count()
@@ -306,7 +306,7 @@ end 'refusesAParameter'
 function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, nt ast.TypeID, own ast.TypeID, req ast.Requirement, inherited bool, conditional bool, mutates lacks Shortfall, mutates errs diag.ErrorList)
 	let iface = req.iface
 	let sig = req.sig
-	let want = requirementAt(p, ms: ms, own: own, req: req)
+	let want = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: own, req: req)
 	let sigName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name.clone()
 	let typeName = ast.typeEntry(ms.types, reads: p.types, t: nt).name.clone()
 	let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone()
@@ -374,7 +374,7 @@ end 'methodSignatureText'
 
 // requiredSignatureText is the signature that the requirement req asks of the type own, as requireImplements expects it.
 function requiredSignatureText(p ast.Project, mutates ms ast.ModuleState, req ast.Requirement, own ast.TypeID) returns String
-	let want = requirementAt(p, ms: ms, own: own, req: req)
+	let want = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: own, req: req)
 	return signatureText(p, ms: ms, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).name, isStatic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).isStatic, specs: want.specs, ret: want.result, err: want.thrown, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).result, retBrand: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).retBrand)
 end 'requiredSignatureText'
 
@@ -394,7 +394,7 @@ function witnessMatches(c Checker, p ast.Project, mutates ms ast.ModuleState, m 
 			// meet the requirement, so that only that refusal is reported.
 			none then return true
 		end 'bound'
-		specs = applySpecs(p, ms: ms, specs: specs, params: generics, args: args)
+		specs = ast.substituteSpecs(ms.types, reads: p.types, specs: specs, params: generics, args: args)
 		ret = ast.substituteType(ms.types, reads: p.types, t: ret, params: generics, args: args)
 		err = ast.substituteType(ms.types, reads: p.types, t: err, params: generics, args: args)
 	end 'ofInterface'
@@ -455,14 +455,6 @@ function requirementText(p ast.Project, ms ast.ModuleState, req ast.Requirement)
 	return "{ast.typeEntry(ms.types, reads: p.types, t: req.iface).name}.{signatureText(p, ms: ms, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).name, isStatic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).isStatic, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).params, ret: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).retTy, err: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).errTy, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).result, retBrand: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).retBrand)}"
 end 'requirementText'
 
-// requirementParams are the types a requirement of iface is written over: 'Self', then the interface's associated types.
-function requirementParams(p ast.Project, ms ast.ModuleState, iface ast.TypeID) returns ast.TypeIDList
-	let orig = ast.originOf(ms.types, reads: p.types, t: iface)
-	var params = oneType(ast.typeEntry(ms.types, reads: p.types, t: orig).selfParam)
-	params.append(ast.typeEntry(ms.types, reads: p.types, t: orig).typeParams.clone())
-	return params
-end 'requirementParams'
-
 // requirementArgs are what requirementParams stand for where the type own implements iface: own, then the types that iface
 // binds.
 function requirementArgs(p ast.Project, ms ast.ModuleState, iface ast.TypeID, own ast.TypeID) returns ast.TypeIDList
@@ -470,30 +462,6 @@ function requirementArgs(p ast.Project, ms ast.ModuleState, iface ast.TypeID, ow
 	args.append(ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs.clone())
 	return args
 end 'requirementArgs'
-
-// RequirementAt is a requirement's signature where a type implements its interface (requirementAt): what it takes, gives and
-// throws there.
-export type RequirementAt
-	export var specs as ast.ParamSpecList
-	export var result as ast.TypeID
-	export var thrown as ast.TypeID
-
-	static function make(consumes specs ast.ParamSpecList, result ast.TypeID, thrown ast.TypeID) returns Self
-		return Self{specs: specs, result: result, thrown: thrown}
-	end 'make'
-end 'RequirementAt'
-
-// requirementAt is the signature of req where the type own implements the interface req was found in: 'Self' is own, and each
-// associated type what req's interface is bound to there. A call, a send and a conformance judge a requirement by it alone.
-export function requirementAt(p ast.Project, mutates ms ast.ModuleState, own ast.TypeID, req ast.Requirement) returns RequirementAt
-	let params = requirementParams(p, ms: ms, iface: req.iface)
-	var args = oneType(own)
-	args.append(req.bindings.clone())
-	let specs = applySpecs(p, ms: ms, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).params.clone(), params: params, args: args)
-	let result = ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).retTy, params: params, args: args)
-	let thrown = ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).errTy, params: params, args: args)
-	return RequirementAt.make(specs, result: result, thrown: thrown)
-end 'requirementAt'
 
 // conformanceTo is the instance of the interface origin that a declaration code in the module from sees says t implements
 // (its own, or an extension's: ast.seenInterfaces), at t's type arguments, or none: one it names, or one that an interface

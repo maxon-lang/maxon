@@ -1276,7 +1276,7 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 				open.push(generics.get(i))
 			end 'open'
 		end 'split'
-		filled = applySpecs(p, ms: ms, specs: declared, params: head, args: given)
+		filled = ast.substituteSpecs(ms.types, reads: p.types, specs: declared, params: head, args: given)
 		openResult = ast.substituteType(ms.types, reads: p.types, t: openResult, params: head, args: given)
 	end 'fills'
 	var instanced = hasGiven and not fills
@@ -1295,7 +1295,7 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	var ordered = ast.NodeIDList.create(0)
 	let mark = errs.count()
 	if instanced 'instance'
-		specs = applySpecs(p, ms: ms, specs: declared, params: generics, args: args)
+		specs = ast.substituteSpecs(ms.types, reads: p.types, specs: declared, params: generics, args: args)
 		ordered = orderArgs(c, p: p, ms: ms, call: call, callee: callee, specs: specs, receivers: receiverCount(p, ms: ms, f: target), errs: errs)
 		if failedSince(errs, mark: mark) then return ast.noType
 		for i in 0 upto specs.count() 'typed'
@@ -1320,7 +1320,7 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		args.append(inferred)
 		queueBorrowFree(c, p: p, ms: ms, off: off, params: generics, args: args)
 		queueBounds(c, p: p, ms: ms, off: off, params: generics, args: args)
-		specs = applySpecs(p, ms: ms, specs: declared, params: generics, args: args)
+		specs = ast.substituteSpecs(ms.types, reads: p.types, specs: declared, params: generics, args: args)
 	end 'fill' else if not instanced 'infer'
 		let result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).retTy
 		// A static of a generic type called through the type's bare name names no instance of it, which maxon refuses under a
@@ -1338,7 +1338,7 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		if failedSince(errs, mark: mark) then return ast.noType
 		queueBorrowFree(c, p: p, ms: ms, off: off, params: generics, args: args)
 		queueBounds(c, p: p, ms: ms, off: off, params: generics, args: args)
-		specs = applySpecs(p, ms: ms, specs: declared, params: generics, args: args)
+		specs = ast.substituteSpecs(ms.types, reads: p.types, specs: declared, params: generics, args: args)
 	end 'infer'
 	queueMethodBounds(c, p: p, ms: ms, off: off, method: target, args: args)
 	var info = signatureCall(p, ms: ms, kind: kind, fn: target, sig: target, receiver: ast.noType, specs: specs)
@@ -1530,7 +1530,7 @@ function boundCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	if not requireNotFrozenChange(c, p: p, ms: ms, call: call, recv: receiver, conv: selfConv, method: name, errs: errs) 'frozen'
 		return ast.noType
 	end 'frozen'
-	let at = requirementAt(p, ms: ms, own: param, req: req)
+	let at = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: param, req: req)
 	let specs = dispatchedSpecs(at.specs.clone())
 	let calleeName = "{nameOfType(p, ms: ms, t: param)}.{name}"
 	if not recordsCall(c, p: p, ms: ms, call: call, callee: calleeName, info: requirementCall(p, ms: ms, sig: sig, receiver: receiver, specs: specs), receivers: 0, argsChecked: false, sends: false, errs: errs) then return ast.noType
@@ -1599,7 +1599,7 @@ function boundOperatorCall(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errTypeMismatch, msg: diag.operatorRequiresConformance(op, typeParamName: nameOfType(p, ms: ms, t: param), interfaceName: operatorInterface(op)), fix: change, errs: errs)
 		return ast.noType
 	end 'notMet'
-	let at = requirementAt(p, ms: ms, own: param, req: req)
+	let at = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: param, req: req)
 	let info = requirementCall(p, ms: ms, sig: req.sig, receiver: param, specs: at.specs)
 	return recordOperatorCall(c, p: p, ms: ms, e: e, callee: "{nameOfType(p, ms: ms, t: param)}.{name}", info: info, errs: errs)
 end 'boundOperatorCall'
@@ -1622,7 +1622,7 @@ function methodOperatorCall(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	var info = ast.CallInfo.make(ast.CallKind.callMethod, fn: method, receiverTy: ast.noType)
 	if generics.count() > 0 'generic'
 		let given = ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.clone()
-		specs = applySpecs(p, ms: ms, specs: specs, params: generics, args: given)
+		specs = ast.substituteSpecs(ms.types, reads: p.types, specs: specs, params: generics, args: given)
 		queueMethodBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), method: method, args: given)
 		info.typeArgs = given
 	end 'generic'

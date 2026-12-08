@@ -744,6 +744,40 @@ end 'Requirement'
 
 export typealias RequirementList = Array with Requirement
 
+// RequirementAt is a requirement's signature where a type implements its interface (requirementAt): what it takes, gives and
+// throws there.
+export type RequirementAt
+	export var specs as ParamSpecList
+	export var result as TypeID
+	export var thrown as TypeID
+
+	static function make(consumes specs ParamSpecList, result TypeID, thrown TypeID) returns Self
+		return Self{specs: specs, result: result, thrown: thrown}
+	end 'make'
+end 'RequirementAt'
+
+// requirementParams are the types a requirement of iface is written over: 'Self', then the interface's associated types.
+export function requirementParams(tt TypeSlot, reads TypeTable, iface TypeID) returns TypeIDList
+	let orig = originOf(tt, reads: reads, t: iface)
+	var params = TypeIDList.create(0)
+	params.push(typeEntry(tt, reads: reads, t: orig).selfParam)
+	params.append(typeEntry(tt, reads: reads, t: orig).typeParams.clone())
+	return params
+end 'requirementParams'
+
+// requirementAt is the signature of req where the type own implements the interface req was found in: 'Self' is own, and each
+// associated type what req's interface is bound to there. A call, a send and a conformance judge a requirement by it alone.
+export function requirementAt(ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, own TypeID, req Requirement) returns RequirementAt
+	let params = requirementParams(tt, reads: reads, iface: req.iface)
+	var args = TypeIDList.create(0)
+	args.push(own)
+	args.append(req.bindings.clone())
+	let specs = substituteSpecs(tt, reads: reads, specs: funcEntry(ft, funcReads: funcReads, f: req.sig).params, params: params, args: args)
+	let result = substituteType(tt, reads: reads, t: funcEntry(ft, funcReads: funcReads, f: req.sig).retTy, params: params, args: args)
+	let thrown = substituteType(tt, reads: reads, t: funcEntry(ft, funcReads: funcReads, f: req.sig).errTy, params: params, args: args)
+	return RequirementAt.make(specs, result: result, thrown: thrown)
+end 'requirementAt'
+
 // requirementsOf are the methods an interface requires, its own and then those of the interfaces it extends, each once.
 // An instance of a generic interface reads them from its declaration. Their order is the order of the methods in the
 // table of an interface value, so a call through one and the table agree on where each method is.
