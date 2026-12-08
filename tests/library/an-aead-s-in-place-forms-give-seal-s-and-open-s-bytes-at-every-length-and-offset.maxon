@@ -35,19 +35,24 @@ function wrongAt(cipher Aead, offset Count, plain ByteArray, nonce ByteArray, ad
 	buffer.append(bytesFor(8, count: 5))
 	let given = buffer.clone()
 	let until = try offset + plain.count() otherwise panic("out of range")
-	let tagEnd = try until + 16 otherwise panic("out of range")
+	// The range and the tag's room after it are what the in-place forms require; the test proves them here, as a caller must.
+	if offset > until or until > buffer.count() or buffer.count() - until < 16 then panic("the buffer holds the range and the tag's room")
+	let tagEnd = until + 16
 	try cipher.sealInPlace(buffer, from: offset, until: until, nonce: nonce, additionalData: additional) otherwise panic("sealed")
 	if not part(buffer, start: offset, endIndex: tagEnd).equals(sealed) then return 1
 	if not part(buffer, start: 0, endIndex: offset).equals(part(given, start: 0, endIndex: offset)) then return 1
 	if not part(buffer, start: tagEnd, endIndex: buffer.count()).equals(part(given, start: tagEnd, endIndex: given.count())) then return 1
+	if tagEnd > buffer.count() then panic("the seal keeps the buffer's count")
 	try cipher.openInPlace(buffer, from: offset, until: tagEnd, nonce: nonce, additionalData: additional) otherwise return 1
 	if not part(buffer, start: offset, endIndex: until).equals(plain) then return 1
 	if not part(buffer, start: tagEnd, endIndex: buffer.count()).equals(part(given, start: tagEnd, endIndex: given.count())) then return 1
 	// The same sealed bytes with the tag's first byte changed: the open throws and leaves the range it decrypted zero.
 	var forged = given.clone()
+	if until > forged.count() or forged.count() - until < 16 then panic("the copy holds the range and the tag's room")
 	try cipher.sealInPlace(forged, from: offset, until: until, nonce: nonce, additionalData: additional) otherwise panic("sealed")
 	try forged.set(until, value: (try forged.get(until) otherwise panic("in range")) xor 0x80) otherwise panic("in range")
 	let before = forged.clone()
+	if tagEnd > forged.count() then panic("the seal and the change keep the copy's count")
 	var refused = false
 	try cipher.openInPlace(forged, from: offset, until: tagEnd, nonce: nonce, additionalData: additional) otherwise 'forgedRefused'
 		refused = true

@@ -67,9 +67,13 @@ function wrongOf(cipher Aead, c Case) returns Count
 	let length = c.plain.count()
 	wrong = try wrong + placedWrong(cipher, c: c, before: 0, after: 0) + placedWrong(cipher, c: c, before: 5, after: 0) + placedWrong(cipher, c: c, before: 3, after: 7) otherwise panic("out of range")
 	var empty = filler(0x11, count: 22)
+	// Each range, with a seal's tag after it, lying in its buffer is what the in-place forms require: the test proves it before
+	// each call, as a caller must.
+	if empty.count() < 20 then panic("the buffer holds the range and the tag's room")
 	try cipher.sealInPlace(empty, from: 4, until: 4, nonce: c.nonce, additionalData: c.additional) otherwise panic("sealed")
 	let emptyTag = try cipher.seal(c.nonce, plaintext: ByteArray.create(0), additionalData: c.additional) otherwise panic("sealed")
 	if not part(empty, start: 4, endIndex: 20).equals(emptyTag) or not part(empty, start: 20, endIndex: 22).equals(part(filler(0x11, count: 22), start: 20, endIndex: 22)) then wrong = try wrong + 1 otherwise panic("out of range")
+	if empty.count() < 20 then panic("the seal keeps the buffer's count")
 	try cipher.openInPlace(empty, from: 4, until: 20, nonce: c.nonce, additionalData: c.additional) otherwise panic("opened")
 	var forged = placed(c.sealed, before: 2, after: 3)
 	let last = 2 + c.sealed.count() - 1
@@ -87,14 +91,17 @@ function placedWrong(cipher Aead, c Case, before Count, after Count) returns Cou
 	var buffer = placed(c.plain, before: before, after: after)
 	let given = buffer.clone()
 	let until = try before + c.plain.count() otherwise panic("out of range")
+	if before > until or until > buffer.count() or buffer.count() - until < 16 then panic("the buffer holds the range and the tag's room")
+	let tagEnd = until + 16
 	try cipher.sealInPlace(buffer, from: before, until: until, nonce: c.nonce, additionalData: c.additional) otherwise panic("sealed")
-	if buffer.count() != given.count() or not part(buffer, start: before, endIndex: try until + 16 otherwise panic("out of range")).equals(c.sealed) then wrong = wrong + 1
+	if buffer.count() != given.count() or not part(buffer, start: before, endIndex: tagEnd).equals(c.sealed) then wrong = wrong + 1
 	if not part(buffer, start: 0, endIndex: before).equals(part(given, start: 0, endIndex: before)) then wrong = wrong + 1
-	if not part(buffer, start: try until + 16 otherwise panic("out of range"), endIndex: buffer.count()).equals(part(given, start: try until + 16 otherwise panic("out of range"), endIndex: given.count())) then wrong = wrong + 1
-	try cipher.openInPlace(buffer, from: before, until: until + 16, nonce: c.nonce, additionalData: c.additional) otherwise panic("opened")
+	if not part(buffer, start: tagEnd, endIndex: buffer.count()).equals(part(given, start: tagEnd, endIndex: given.count())) then wrong = wrong + 1
+	if tagEnd > buffer.count() then panic("the seal keeps the buffer's count")
+	try cipher.openInPlace(buffer, from: before, until: tagEnd, nonce: c.nonce, additionalData: c.additional) otherwise panic("opened")
 	if not part(buffer, start: before, endIndex: until).equals(c.plain) or buffer.count() != given.count() then wrong = wrong + 1
 	if not part(buffer, start: 0, endIndex: before).equals(part(given, start: 0, endIndex: before)) then wrong = wrong + 1
-	if not part(buffer, start: try until + 16 otherwise panic("out of range"), endIndex: buffer.count()).equals(part(given, start: try until + 16 otherwise panic("out of range"), endIndex: given.count())) then wrong = wrong + 1
+	if not part(buffer, start: tagEnd, endIndex: buffer.count()).equals(part(given, start: tagEnd, endIndex: given.count())) then wrong = wrong + 1
 	return wrong
 end 'placedWrong'
 
@@ -102,6 +109,7 @@ end 'placedWrong'
 // zero and every byte before the range and after it as it was, and 1 otherwise.
 function forgedZeroed(cipher Aead, buffer ByteArray, from Count, until Count, nonce ByteArray, additional ByteArray) returns Count
 	var held = buffer.clone()
+	if from > until or until > held.count() then panic("the buffer holds the range")
 	var right = false
 	try cipher.openInPlace(held, from: from, until: until, nonce: nonce, additionalData: additional) otherwise (failure) 'refused'
 		right = failure == AeadError.authenticationFailed
@@ -120,11 +128,13 @@ function refusedUnchanged(cipher Aead, buffer ByteArray, from Count, until Count
 	var thrown = false
 	var right = false
 	if opening 'open'
+		if from > until or until > held.count() then panic("the buffer holds the range")
 		try cipher.openInPlace(held, from: from, until: until, nonce: nonce, additionalData: additional) otherwise (failure) 'refused'
 			thrown = true
 			right = failure == expected
 		end 'refused'
 	end 'open' else 'seal'
+		if from > until or until > held.count() or held.count() - until < 16 then panic("the buffer holds the range and the tag's room")
 		try cipher.sealInPlace(held, from: from, until: until, nonce: nonce, additionalData: additional) otherwise (failure) 'refused'
 			thrown = true
 			right = failure == expected

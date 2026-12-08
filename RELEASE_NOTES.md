@@ -60,6 +60,12 @@ release's version as its heading when the release is cut.
   BidirectionalIterator` is `E2056`.
   Fix: write `implements BidirectionalIterator with X` in place of both conformances, `where T implements
   BidirectionalIterator with E` in a bound, and `CoalescingPolicy with M` in place of `OverloadPolicy with M, CoalescingPolicy`.
+- A call through an interface proves the `requires` lines of the requirement it calls, as a call of the method does: through a
+  value of the interface, through a type parameter it bounds, and by name in a method an extension of the interface adds. Such
+  a call proved nothing, so one whose arguments the range analysis does not know to meet the lines, as an `Aead`'s
+  `sealInPlace(buffer, from:, until:, ...)` on a range nothing tested, compiled; it is `E3976`, which names the line.
+  Fix: establish each line before the call, with an `if` that tests it (`if from > until or until > buffer.count() or
+  buffer.count() - until < 16 then ...` for a seal) or a `requires` line of the calling function.
 
 ## 0.6.0 — 2026-12-05
 

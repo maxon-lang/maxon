@@ -599,7 +599,9 @@ callers, direct or through the interface, proving them, and may state none of it
 extension of its module says it implements the interface. An extension that makes a method of another module meet a
 requirement is refused (`E3977`) where either states lines: that module published the method's entry without the
 extension, so a call through the interface and a call of the method would prove different lines. A call through the
-interface proves the requirement's lines whatever conformance its value came by. A function with
+interface proves the requirement's lines whatever conformance its value came by: through a value of the interface or of one
+that extends it, through a type parameter that the interface bounds, by name or on `self` in a method an extension of the
+interface adds (`tests/errors/a-call-through-a-type-parameter-that-does-not-prove-a-requires-line-is-refused.maxon`). A function with
 preconditions is not a function value and not a message of a service (`E3978`), since nothing would prove them there, and a
 `requires` line anywhere but at the start of a function's own body is `E3974`
 (`tests/run/a-function-s-requires-lines-are-proven-at-each-call-and-known-in-its-body.maxon`).
