@@ -691,6 +691,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-07 | e33f6551 | The driver's scheduler opens stations and pushes tasks one way, and the trace monitor refuses what it cannot read | 228090 | 2953 | 2906 | 2832 | 10387957 | 983.2 | 1024.2 | desky x64-windows |  | 1943 |
 | 2026-12-07 | f59bd460 | The language and MCP servers and the project file share one file edit, bounded option and child description | 228108 | 2924 | 2945 | 2883 | 10388917 | 976.0 | 1016.8 | desky x64-windows |  | 2013 |
 | 2026-12-07 | 1b579be5 | An async call passes any number of argument words | 228143 | 2856 | 2891 | 2900 | 10388021 | 978.7 | 1017.4 | desky x64-windows |  | 1975 |
+| 2026-12-08 | 49586ca3 | A tuple cast converts each element through the scalar cast's one decision, and every cast takes its operand | 228518 | 2826 | 2829 | 2940 | 10398773 | 999.7 | 1039.4 | desky x64-windows | Cached +3.3% | 2040 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
