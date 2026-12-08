@@ -926,7 +926,7 @@ The compiler reports it as:
 
 ### E3120 — `associatedTypeReturnNotMachineWord`
 
-A call through a value of a bare interface runs a requirement whose signature names an associated type that the value does not say the type of.
+A call through a value of a bare interface, or a send through the handle of one, runs a requirement whose signature names an associated type that the value or the handle does not say the type of: declare it at the binding, `Sink with Amount` or `Sink.handle with Amount`.
 
 ### E3124 — `ifTryDiscardsResult`
 

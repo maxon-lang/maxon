@@ -1554,7 +1554,7 @@ end 'instantiateGeneric'
 function refusesArity(c Checker, off diag.U32, name String, declared Count, supplied Count, consumes listAt Option with diag.U32, mutates errs diag.ErrorList) returns bool
 	if supplied == declared then return false
 	if declared == 0 'none'
-		failNotGeneric(c, off: off, name: name, errs: errs)
+		checkFail(c.modID, off: off, code: diag.errBaseNotGeneric, msg: diag.baseNotGeneric(name), errs: errs)
 		return true
 	end 'none'
 	if supplied > declared and declared > 1 and listAt.isSome() 'surplus'
@@ -1564,6 +1564,12 @@ function refusesArity(c Checker, off diag.U32, name String, declared Count, supp
 	checkFailCaused(c.modID, off: off, code: diag.errTypeArgumentCount, msg: diag.genericArityMismatch(name, expected: "{declared}", supplied: "{supplied}"), cause: diag.rawSurfaceCause(name), errs: errs)
 	return true
 end 'refusesArity'
+
+// refusesTypeArgsAfter refuses the type arguments tr writes after 'with', where it names written, a member type that takes
+// none.
+function refusesTypeArgsAfter(c Checker, ms ast.ModuleState, tr ast.NodeID, written String, mutates errs diag.ErrorList) returns bool
+	return refusesArity(c, off: ms.tree().startOf(tr), name: written, declared: 0, supplied: ms.tree().listLen(ast.typeRefTypeArgsRef(ms.tree(), id: tr)), listAt: Option.none, errs: errs)
+end 'refusesTypeArgsAfter'
 
 // instantiateTable is the instance of Table or SideTable that `Table with (K, T)` writes: its key K, which the verify stage holds to a
 // ranged alias that implements TableKey (verifyKeys), and its element T. The instance holds the element first, as every
@@ -1640,11 +1646,6 @@ function namesMemberTypealias(p ast.Project, ms ast.ModuleState, tr ast.NodeID) 
 	end 'each'
 	return false
 end 'namesMemberTypealias'
-
-// failNotGeneric refuses type arguments given to the type of the name, which has no type parameters.
-function failNotGeneric(c Checker, off diag.U32, name String, mutates errs diag.ErrorList)
-	checkFail(c.modID, off: off, code: diag.errBaseNotGeneric, msg: diag.baseNotGeneric(name), errs: errs)
-end 'failNotGeneric'
 
 function checkInterfaceRef(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, off diag.U32, tName String, ref ast.DeclRef, isBound bool, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if ast.declAbandoned(p, ms: ms, ref: ref) 'abandoned'
@@ -1897,6 +1898,12 @@ function applyTypeArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		return ast.noType
 	end 'unk'
 	if not ast.declIsAlias(p, ref: ref) and refusesRawType(c, p: p, ms: ms, off: off, t: target, keeps: c.declaringAlias, errs: errs) then return ast.noType
+	return writtenInstance(c, p: p, ms: ms, tr: tr, off: off, tName: tName, target: target, selfTy: selfTy, errs: errs)
+end 'applyTypeArgs'
+
+// writtenInstance is the type that tr names when it writes target, called tName: target itself, or its instance at the type
+// arguments and the count written after 'with', each of them judged and none dropped.
+function writtenInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, off diag.U32, tName String, target ast.TypeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let argsRef = ast.typeRefTypeArgsRef(ms.tree(), id: tr)
 	let argCount = ms.tree().listLen(argsRef)
 	if ast.typeEntry(ms.types, reads: p.types, t: target).typeParams.count() == 0 'nonGen'
@@ -1925,7 +1932,7 @@ function applyTypeArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let unsized = instantiateGeneric(c, p: p, ms: ms, off: off, orig: target, args: resolvedArgs, errs: errs)
 	if unsized == ast.noType then return ast.noType
 	return countedInstance(c, p: p, ms: ms, unsized: unsized, count: count, errs: errs)
-end 'applyTypeArgs'
+end 'writtenInstance'
 
 // fixedArrayCountLimit is the largest count a fixed array's type states, maxon's.
 let fixedArrayCountLimit = 4294967295 as Count

@@ -15,6 +15,13 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- `Iface.handle with X` is the handle at `Iface with X`, its `with` judged as every written `with` is, and so is the `with`
+  after a send's error, `Sink.take.sendError with X`. On an interface that declares no `uses`, and after a send's error, the
+  argument compiled and was ignored; it is now `E2055`. A count other than the interface's associated types is `E2056`, and the
+  handle of a generic interface is at the binding its `with` writes, so a handle of a service that implements the interface
+  at another binding is refused (`E3005`) where it was taken.
+  Fix: delete the `with` and its argument where the interface declares no `uses`, or after a send's error; write the binding
+  the service implements.
 - On Windows every open of a file shares reading, writing and deleting with every other open of it, as on Linux and macOS: to
   read, write, create or append, a `FileLock`'s and a `Logger.file` sink's. `File.readText` of a file another handle is writing,
   and `File.writeText` or `File.delete` of one another handle is reading, appending to, locking or logging to, succeed where

@@ -37,7 +37,7 @@ function handleTable(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 			some(m) gives m
 			none gives panic("ir: '{stateName}' has no message '{name}' after the verify stage held it to '{ifaceName}'")
 		end 'own'
-		let reply = stubReply(p, ms: ms, sig: reqs.get(i).sig)
+		let reply = stubReply(p, ms: ms, iface: iface, req: reqs.get(i))
 		let kept = ast.sendStub(ms.funcs, funcReads: p.funcs, module: declaring, handler: handler, sendTy: concrete, ifaceHandle: wanted, reply: reply, sendError: p.builtins.sendErrorTy, name: "{name} as {ifaceLink}")
 		methods.push(kept)
 		if reply == p.builtins.voidTy 'noReply'
@@ -58,11 +58,12 @@ function handleTable(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 	return Option.some(WitnessTable.make(symbol, concrete: concrete, iface: wanted, methods: methods))
 end 'handleTable'
 
-// stubReply is what a send of the requirement sig gives: the promise of its reply, of what it returns and throws, or
-// nothing where it does neither.
-function stubReply(p ast.Project, mutates ms ast.ModuleState, sig ast.FuncID) returns ast.TypeID
-	let ret = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retTy
-	let thrown = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).errTy
+// stubReply is what a send of the requirement req through a handle of iface gives, as the send's check typed it: the promise
+// of its reply, of what it returns and throws at iface's binding, or nothing where it does neither.
+function stubReply(p ast.Project, mutates ms ast.ModuleState, iface ast.TypeID, req ast.Requirement) returns ast.TypeID
+	let at = check.requirementAt(p, ms: ms, own: iface, req: req)
+	let ret = at.result
+	let thrown = at.thrown
 	if (ret == ast.noType or ret == p.builtins.voidTy) and thrown == ast.noType then return p.builtins.voidTy
 	var args = ast.TypeIDList.create(0)
 	args.push(p.builtins.voidTy if ret == ast.noType else ret)
@@ -89,9 +90,8 @@ function lowerInterfaceSend(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 	pushOrderedArgs(l, p: p, ms: ms, c: c)
 	let args = messageArgs(l, p: p, ms: ms, c: c, base: base)
 	popArgs(l, n: base)
-	let reply = stubReply(p, ms: ms, sig: c.info.fn)
 	var dst = noReg
-	if reply != p.builtins.voidTy and c.info.replyKept then dst = newReg(l, kind: IrKind.kindManaged)
+	if c.info.replyKept then dst = newReg(l, kind: IrKind.kindManaged)
 	let err = newReg(l, kind: IrKind.kindScalar)
 	var floats = 0 as FloatMask
 	for i in 0 upto c.info.paramSpecs.count() 'params'

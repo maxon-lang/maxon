@@ -835,7 +835,7 @@ function requireMessage(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if selfConv != ast.Convention.convLet and selfConv != ast.Convention.convMutates 'consumesSelf'
 		failAt(c, p: p, ms: ms, node: e, code: diag.errNotSendable, msg: "{what} takes its receiver as {selfConv.keyword()}, and a message is given the service's state, which it may read or change but never take: declare it 'mutates self', or leave the receiver as it is", errs: errs)
 	end 'consumesSelf'
-	requireCrossingParams(c, p: p, ms: ms, e: e, what: what, fn: method, errs: errs)
+	requireCrossing(c, p: p, ms: ms, e: e, what: what, fn: method, params: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).params.clone(), errs: errs)
 	let reply = ast.replyTypeOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method))
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).result != ast.ResultConv.resultOwned 'borrowed'
 		failAt(c, p: p, ms: ms, node: e, code: diag.errReplyNotCarriable, msg: "{what} returns a borrowed place, and a reply moves out of the service to the sender: return a value", errs: errs)
@@ -856,15 +856,10 @@ function requireMessage(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'throws'
 end 'requireMessage'
 
-// requireCrossingParams refuses a parameter of a factory or a message that does not take what crosses into the service:
-// one that borrows to change or initialise (mutates, sets), and one of a type that cannot cross. A parameter at a type that a
-// type parameter builds is judged at the spawn that fixes it (requireInstanceCrossing).
-function requireCrossingParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, what String, fn ast.FuncID, mutates errs diag.ErrorList)
-	let params = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).params.clone()
-	requireCrossing(c, p: p, ms: ms, e: e, what: what, fn: fn, params: params, errs: errs)
-end 'requireCrossingParams'
-
-// requireCrossing is requireCrossingParams over params, the parameters of fn at the types they have where they are judged.
+// requireCrossing refuses a parameter of a factory or a message fn that does not take what crosses into the service: one that
+// borrows to change or initialise (mutates, sets), and one of a type that cannot cross. params are fn's parameters at the
+// types they have where they are judged; one at a type that a type parameter builds is judged at the spawn that fixes it
+// (requireInstanceCrossing).
 function requireCrossing(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, what String, fn ast.FuncID, params ast.ParamSpecList, mutates errs diag.ErrorList)
 	let mark = errs.count()
 	crossingParams(c, p: p, ms: ms, e: e, what: what, params: params, errs: errs)

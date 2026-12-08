@@ -306,10 +306,7 @@ end 'refusesAParameter'
 function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, nt ast.TypeID, own ast.TypeID, req ast.Requirement, inherited bool, conditional bool, mutates lacks Shortfall, mutates errs diag.ErrorList)
 	let iface = req.iface
 	let sig = req.sig
-	let selfParams = requirementParams(p, ms: ms, iface: iface)
-	let bound = requirementBindings(own, req: req)
-	let wantSpecs = applySpecs(p, ms: ms, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).params.clone(), params: selfParams, args: bound)
-	let wantReturn = ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retTy, params: selfParams, args: bound)
+	let want = requirementAt(p, ms: ms, own: own, req: req)
 	let sigName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name.clone()
 	let typeName = ast.typeEntry(ms.types, reads: p.types, t: nt).name.clone()
 	let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone()
@@ -328,16 +325,15 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		return
 	end 'undeclaredThrows'
 	let sigConv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).selfConv
-	let sigError = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).errTy
 	let sigStatic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).isStatic
 	let sigResult = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).result
 	let sigBrand = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retBrand
-	if m != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).isStatic == sigStatic and (sigStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).selfConv == sigConv) and witnessMatches(c, p: p, ms: ms, m: m, own: own, wantSpecs: wantSpecs, wantReturn: wantReturn, wantError: sigError, wantResult: sigResult, wantBrand: sigBrand) 'matches'
+	if m != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).isStatic == sigStatic and (sigStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).selfConv == sigConv) and witnessMatches(c, p: p, ms: ms, m: m, own: own, wantSpecs: want.specs, wantReturn: want.result, wantError: want.thrown, wantResult: sigResult, wantBrand: sigBrand) 'matches'
 		if refusesLazyWitness(c, p: p, ms: ms, site: site, m: m, typeName: typeName, ifaceName: ifaceName, errs: errs) then return
 		noteRequirementMet(c, p: p, ms: ms, site: site, req: req, method: m)
 		return
 	end 'matches'
-	let wanted = signatureText(p, ms: ms, name: sigName, isStatic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).isStatic, specs: wantSpecs, ret: wantReturn, err: sigError, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).result, retBrand: sigBrand)
+	let wanted = requiredSignatureText(p, ms: ms, req: req, own: own)
 	if m == ast.noFunc and inherited 'absentInherited'
 		lacks.missing.push("{wanted} (from {ifaceName})")
 		return
@@ -350,7 +346,7 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	// a body that changes its receiver is: the requirement says the caller lends the receiver to be changed.
 	let mStatic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).isStatic
 	let mConv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).selfConv
-	if not sigStatic and not mStatic and sigConv == ast.Convention.convMutates and mConv == ast.Convention.convLet and witnessMatches(c, p: p, ms: ms, m: m, own: own, wantSpecs: wantSpecs, wantReturn: wantReturn, wantError: sigError, wantResult: sigResult, wantBrand: sigBrand) 'receiver'
+	if not sigStatic and not mStatic and sigConv == ast.Convention.convMutates and mConv == ast.Convention.convLet and witnessMatches(c, p: p, ms: ms, m: m, own: own, wantSpecs: want.specs, wantReturn: want.result, wantError: want.thrown, wantResult: sigResult, wantBrand: sigBrand) 'receiver'
 		var fix = diag.Fix.none()
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).module == c.modID 'here'
 			fix = mutatesSelfFix(ms.tree(), method: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).nodeID)
@@ -360,7 +356,7 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	end 'receiver'
 	// One that gives a value where the requirement lends a place is mended by lending it, which its return checks.
 	let mResult = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).result
-	if mStatic == sigStatic and (sigStatic or mConv == sigConv) and sigResult == ast.ResultConv.resultBorrowed and mResult == ast.ResultConv.resultOwned and witnessMatches(c, p: p, ms: ms, m: m, own: own, wantSpecs: wantSpecs, wantReturn: wantReturn, wantError: sigError, wantResult: mResult, wantBrand: sigBrand) 'lends'
+	if mStatic == sigStatic and (sigStatic or mConv == sigConv) and sigResult == ast.ResultConv.resultBorrowed and mResult == ast.ResultConv.resultOwned and witnessMatches(c, p: p, ms: ms, m: m, own: own, wantSpecs: want.specs, wantReturn: want.result, wantError: want.thrown, wantResult: mResult, wantBrand: sigBrand) 'lends'
 		var fix = diag.Fix.none()
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).module == c.modID 'here'
 			fix = borrowedResultFix(ms.tree(), method: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).nodeID)
@@ -378,11 +374,8 @@ end 'methodSignatureText'
 
 // requiredSignatureText is the signature that the requirement req asks of the type own, as requireImplements expects it.
 function requiredSignatureText(p ast.Project, mutates ms ast.ModuleState, req ast.Requirement, own ast.TypeID) returns String
-	let selfParams = requirementParams(p, ms: ms, iface: req.iface)
-	let bound = requirementBindings(own, req: req)
-	let specs = applySpecs(p, ms: ms, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).params.clone(), params: selfParams, args: bound)
-	let ret = ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).retTy, params: selfParams, args: bound)
-	return signatureText(p, ms: ms, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).name, isStatic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).isStatic, specs: specs, ret: ret, err: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).errTy, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).result, retBrand: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).retBrand)
+	let want = requirementAt(p, ms: ms, own: own, req: req)
+	return signatureText(p, ms: ms, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).name, isStatic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).isStatic, specs: want.specs, ret: want.result, err: want.thrown, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).result, retBrand: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).retBrand)
 end 'requiredSignatureText'
 
 // witnessMatches is whether the method m, which meets a requirement for the type own, takes and gives what the requirement
@@ -478,13 +471,29 @@ function requirementArgs(p ast.Project, ms ast.ModuleState, iface ast.TypeID, ow
 	return args
 end 'requirementArgs'
 
-// requirementBindings are what requirementParams of the interface that declares req stand for where the type own
-// implements the interface it was found in: own, then the types that req's interface is bound to there.
-function requirementBindings(own ast.TypeID, req ast.Requirement) returns ast.TypeIDList
+// RequirementAt is a requirement's signature where a type implements its interface (requirementAt): what it takes, gives and
+// throws there.
+export type RequirementAt
+	export var specs as ast.ParamSpecList
+	export var result as ast.TypeID
+	export var thrown as ast.TypeID
+
+	static function make(consumes specs ast.ParamSpecList, result ast.TypeID, thrown ast.TypeID) returns Self
+		return Self{specs: specs, result: result, thrown: thrown}
+	end 'make'
+end 'RequirementAt'
+
+// requirementAt is the signature of req where the type own implements the interface req was found in: 'Self' is own, and each
+// associated type what req's interface is bound to there. A call, a send and a conformance judge a requirement by it alone.
+export function requirementAt(p ast.Project, mutates ms ast.ModuleState, own ast.TypeID, req ast.Requirement) returns RequirementAt
+	let params = requirementParams(p, ms: ms, iface: req.iface)
 	var args = oneType(own)
 	args.append(req.bindings.clone())
-	return args
-end 'requirementBindings'
+	let specs = applySpecs(p, ms: ms, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).params.clone(), params: params, args: args)
+	let result = ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).retTy, params: params, args: args)
+	let thrown = ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).errTy, params: params, args: args)
+	return RequirementAt.make(specs, result: result, thrown: thrown)
+end 'requirementAt'
 
 // conformanceTo is the instance of the interface origin that a declaration code in the module from sees says t implements
 // (its own, or an extension's: ast.seenInterfaces), at t's type arguments, or none: one it names, or one that an interface
@@ -740,15 +749,19 @@ function extensionTargetName(p ast.Project, ms ast.ModuleState, t ast.TypeID) re
 	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).name.clone()
 end 'extensionTargetName'
 
-// spelled is how code in this module names an interface: qualified when another module declares it.
+// spelled is how code in this module names an interface, at the binding it writes: qualified when another module declares it.
 function spelled(c Checker, p ast.Project, ms ast.ModuleState, iface ast.TypeID) returns String
-	let name = ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone()
-	if not ast.typeEntry(ms.types, reads: p.types, t: iface).hasDecl then return name
-	let owner = ast.typeEntry(ms.types, reads: p.types, t: iface).decl.module
-	if owner != c.modID and owner != diag.stdlibID and p.moduleAt(ast.modIndex(owner)).path != "" 'qualified'
-		return "{p.moduleAt(ast.modIndex(owner)).path}.{name}"
-	end 'qualified'
-	return name
+	var name = ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone()
+	if ast.typeEntry(ms.types, reads: p.types, t: iface).hasDecl 'declared'
+		let owner = ast.typeEntry(ms.types, reads: p.types, t: iface).decl.module
+		if owner != c.modID and owner != diag.stdlibID and p.moduleAt(ast.modIndex(owner)).path != "" then name = "{p.moduleAt(ast.modIndex(owner)).path}.{name}"
+	end 'declared'
+	if ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs.count() == 0 then return name
+	var args = ast.StringList.create(0)
+	for arg in ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs 'args'
+		args.push(nameOfType(p, ms: ms, t: arg))
+	end 'args'
+	return ast.instanceSpelling(name, args: args)
 end 'spelled'
 
 // declarationWord is the word that declares the type t, as a message tells its author to write: `service` for a service, `type` for any other record.

@@ -345,51 +345,62 @@ function witnessCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		failAt(c, p: p, ms: ms, node: call, code: diag.errUnknownFunction, msg: "'{ifaceName}' has no method '{name}': a value of an interface has the methods the interface requires and those that the extensions of it that are seen here add, and no others", errs: errs)
 		return ast.noType
 	end 'notRequired'
-	if named.count() > 1 'inheritedTwice'
-		failAt(c, p: p, ms: ms, node: call, code: diag.errAmbiguousBound, msg: "'{name}' is required by both {requirementText(p, ms: ms, req: named.get(0))} and {requirementText(p, ms: ms, req: named.get(1))}, and a call through a value of '{ifaceName}' runs one of them; rename one requirement", errs: errs)
-		return ast.noType
-	end 'inheritedTwice'
+	var at as RequirementAt
+	match consumes requirementReached(c, p: p, ms: ms, call: call, iface: iface, named: named, name: name, handle: false, errs: errs) 'reached'
+		some(r) then at = r
+		none then return ast.noType
+	end 'reached'
 	let sig = named.get(0).sig
-	let unclaimed = unclaimedIn(ms, p: p, iface: iface, req: named.get(0))
-	if unclaimed != "" 'unclaimed'
-		failAt(c, p: p, ms: ms, node: call, code: diag.errUnclaimedAssociatedType, msg: "'{ifaceName}.{name}' names the associated type '{unclaimed}', and a value of the bare '{ifaceName}' holds a value of any type that implements it, whatever that type binds '{unclaimed}' to, so nothing here says what the call takes or gives: declare the value at '{ifaceName} with <binding>', which says it", errs: errs)
-		return ast.noType
-	end 'unclaimed'
-	let selfParams = requirementParams(p, ms: ms, iface: named.get(0).iface)
-	let selfArgs = requirementBindings(iface, req: named.get(0))
-	let specs = dispatchedSpecs(applySpecs(p, ms: ms, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).params.clone(), params: selfParams, args: selfArgs))
-	var info = requirementCall(p, ms: ms, sig: sig, receiver: receiver, specs: specs)
-	let mark = errs.count()
-	info.ordered = bindArgs(c, p: p, ms: ms, call: call, callee: "{ifaceName}.{name}", specs: specs, receivers: 0, argsChecked: false, payload: false, errs: errs)
-	if failedSince(errs, mark: mark) then return ast.noType
-	c.typing.calls.insert(call as Count, value: info)
-	return ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retTy, params: selfParams, args: selfArgs)
+	let specs = dispatchedSpecs(at.specs.clone())
+	if not recordsCall(c, p: p, ms: ms, call: call, callee: "{ifaceName}.{name}", info: requirementCall(p, ms: ms, sig: sig, receiver: receiver, specs: specs), receivers: 0, argsChecked: false, sends: false, errs: errs) then return ast.noType
+	return at.result
 end 'witnessCall'
 
+// requirementReached is the signature at iface's binding of the requirement that call reaches through a value of iface, or
+// through a handle of it where handle says so: the one of named, the requirements of that name, which hold at least one. It
+// is none after it refused two of them, or one that names an associated type that iface, bare, binds to nothing it says.
+function requirementReached(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, iface ast.TypeID, named ast.RequirementList, name String, handle bool, mutates errs diag.ErrorList) returns Option with RequirementAt
+	let ifaceName = nameOfType(p, ms: ms, t: iface)
+	if named.count() > 1 'inheritedTwice'
+		let through = "a send through '{ifaceName}.handle' sends" if handle else "a call through a value of '{ifaceName}' runs"
+		failAt(c, p: p, ms: ms, node: call, code: diag.errAmbiguousBound, msg: "'{name}' is required by both {requirementText(p, ms: ms, req: named.get(0))} and {requirementText(p, ms: ms, req: named.get(1))}, and {through} one of them; rename one requirement", errs: errs)
+		return Option.none
+	end 'inheritedTwice'
+	let req = try named.get(0) otherwise panic("check: a requirement reached where none has its name")
+	var unclaimed as String
+	match consumes unclaimedIn(ms, p: p, iface: iface, req: req) 'unclaimed'
+		some(u) then unclaimed = u
+		none then return Option.some(requirementAt(p, ms: ms, own: iface, req: req))
+	end 'unclaimed'
+	let reach = "a handle of the bare '{ifaceName}' reaches a service of any type" if handle else "a value of the bare '{ifaceName}' holds a value of any type"
+	let act = "send" if handle else "call"
+	let fix = "declare the handle at '{ifaceName}.handle with <binding>'" if handle else "declare the value at '{ifaceName} with <binding>'"
+	failAt(c, p: p, ms: ms, node: call, code: diag.errUnclaimedAssociatedType, msg: "'{ifaceName}.{name}' names the associated type '{unclaimed}', and {reach} that implements it, whatever that type binds '{unclaimed}' to, so nothing here says what the {act} takes or gives: {fix}, which says it", errs: errs)
+	return Option.none
+end 'requirementReached'
+
 // unclaimedIn is the name of an associated type of iface, a bare interface, which says none of them, that the signature of
-// req names where iface is the receiver's type, or empty where it names none or iface is an instance. An agreed binding that
+// req names where iface is the receiver's type, or none where it names none or iface is an instance. An agreed binding that
 // every conformer gives would be a search over the conformers, whose answer changes when a module is added, so the value's
 // type must say it.
-function unclaimedIn(mutates ms ast.ModuleState, p ast.Project, iface ast.TypeID, req ast.Requirement) returns String
+function unclaimedIn(mutates ms ast.ModuleState, p ast.Project, iface ast.TypeID, req ast.Requirement) returns Option with String
 	let associated = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: iface).typeParams)
-	if ast.originOf(ms.types, reads: p.types, t: iface) != iface or associated.count() == 0 then return ""
-	let params = requirementParams(p, ms: ms, iface: req.iface)
-	let args = requirementBindings(iface, req: req)
-	var named = oneType(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).retTy)
-	named.push(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).errTy)
-	for spec in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).params 'params'
+	if ast.originOf(ms.types, reads: p.types, t: iface) != iface or associated.count() == 0 then return Option.none
+	let at = requirementAt(p, ms: ms, own: iface, req: req)
+	var named = oneType(at.result)
+	named.push(at.thrown)
+	for spec in at.specs 'params'
 		named.push(spec.ty)
 	end 'params'
-	for t in named 'types'
-		if t == ast.noType then continue 'types'
-		let read = ast.substituteType(ms.types, reads: p.types, t: t, params: params, args: args)
+	for read in named 'types'
+		if read == ast.noType then continue 'types'
 		for a in associated 'associated'
 			if ast.mentionsType(ms.types, reads: p.types, t: read, target: a) 'names'
-				return ast.typeName(ms.types, reads: p.types, t: a)
+				return Option.some(ast.typeName(ms.types, reads: p.types, t: a))
 			end 'names'
 		end 'associated'
 	end 'types'
-	return ""
+	return Option.none
 end 'unclaimedIn'
 
 // dispatchedSpecs are the parameters of a requirement as a call through the interface binds them: its first argument may

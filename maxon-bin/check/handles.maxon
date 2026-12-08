@@ -96,7 +96,7 @@ export function verifyHandles(mutates c Checker, p ast.Project, mutates ms ast.M
 		match consumes ast.conformanceSource(p, ms: ms, from: c.modID, t: state, iface: iface) 'source'
 			found(_) then requireHandleMessages(c, p: p, ms: ms, off: handles.get(i).off, state: state, iface: iface, errs: errs)
 			ambiguous(first, second) then failAmbiguousConformance(c, p: p, off: handles.get(i).off, typeName: stateName, ifaceName: ifaceName, first: first, second: second, errs: errs)
-			absent then checkFail(c.modID, off: handles.get(i).off, code: diag.errTypeMismatch, msg: "'{stateName}' does not implement '{ifaceName}', so a '{stateName}.handle' is no '{ifaceName}.handle': declare 'service {stateName} implements {ifaceName}'", errs: errs)
+			absent then checkFail(c.modID, off: handles.get(i).off, code: diag.errTypeMismatch, msg: "'{stateName}' does not implement '{ifaceName}', so its handle is no handle of '{ifaceName}': declare 'service {stateName} implements {ifaceName}'", errs: errs)
 		end 'source'
 	end 'each'
 end 'verifyHandles'
@@ -150,6 +150,10 @@ function messageDisagreement(p ast.Project, ms ast.ModuleState, method ast.FuncI
 	return ""
 end 'messageDisagreement'
 
+// sendReceivers is how many arguments beyond a requirement's parameters a send through an interface handle takes in maxon's
+// arity message: the handle.
+let sendReceivers = 1 as Count
+
 // callInterfaceSend types a send through an interface handle of the requirement of its interface named so: its arguments
 // move into the service as a message's do, it fails with SendError, and where the requirement returns or throws it gives
 // the reply's promise, of what the requirement returns and throws.
@@ -161,33 +165,28 @@ function callInterfaceSend(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		failAt(c, p: p, ms: ms, node: call, code: diag.errNotAMessage, msg: "'{ifaceName}' requires no '{name}': a send through '{ifaceName}.handle' reaches the requirements of '{ifaceName}', each a message of every service behind it", errs: errs)
 		return ast.noType
 	end 'notRequired'
-	if named.count() > 1 'inheritedTwice'
-		failAt(c, p: p, ms: ms, node: call, code: diag.errAmbiguousBound, msg: "'{name}' is required by both {requirementText(p, ms: ms, req: named.get(0))} and {requirementText(p, ms: ms, req: named.get(1))}, and a send through '{ifaceName}.handle' sends one of them; rename one requirement", errs: errs)
-		return ast.noType
-	end 'inheritedTwice'
+	var at as RequirementAt
+	match consumes requirementReached(c, p: p, ms: ms, call: call, iface: iface, named: named, name: name, handle: true, errs: errs) 'reached'
+		some(r) then at = r
+		none then return ast.noType
+	end 'reached'
 	let sig = named.get(0).sig
+	let callee = "{nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: iface))}.{name}"
 	let mark = errs.count()
-	requireCrossingParams(c, p: p, ms: ms, e: call, what: "the requirement '{ifaceName}.{name}'", fn: sig, errs: errs)
-	let reply = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retTy
-	let replyWhy = unsendable(p, ms: ms, t: reply)
+	requireCrossing(c, p: p, ms: ms, e: call, what: "the requirement '{callee}'", fn: sig, params: at.specs, errs: errs)
+	let replyWhy = unsendable(p, ms: ms, t: at.result)
 	if replyWhy != "" 'reply'
-		failAt(c, p: p, ms: ms, node: call, code: diag.errNotSendable, msg: "the requirement '{ifaceName}.{name}' returns a '{nameOfType(p, ms: ms, t: reply)}', which cannot cross back to the sender: {replyWhy}", errs: errs)
+		failAt(c, p: p, ms: ms, node: call, code: diag.errNotSendable, msg: "the requirement '{callee}' returns a '{nameOfType(p, ms: ms, t: at.result)}', which cannot cross back to the sender: {replyWhy}", errs: errs)
 	end 'reply'
 	if failedSince(errs, mark: mark) then return ast.noType
-	let result = callFunction(c, p: p, ms: ms, call: call, kind: ast.CallKind.callSend, target: sig, hasGiven: false, given: ast.TypeIDList.create(0), errs: errs)
-	if result == ast.noType then return ast.noType
-	var info = (try c.typing.calls.get(call as Count) otherwise panic("check: a send was typed without a record of what it calls")).clone()
-	if not requireNoFrozenContents(c, p: p, ms: ms, call: call, info: info, errs: errs) then return ast.noType
-	movesEveryArgument(info)
-	info.receiverTy = handle
-	let thrown = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).errTy
-	let replies = result != p.builtins.voidTy or thrown != ast.noType
-	info.replyKept = replies and c.discardedSend != call
-	let kept = info.replyKept
-	c.typing.calls.insert(call as Count, value: info)
+	var info = signatureCall(p, ms: ms, kind: ast.CallKind.callSend, fn: sig, sig: sig, receiver: handle, specs: at.specs)
+	let replies = at.result != p.builtins.voidTy or at.thrown != ast.noType
+	let kept = replies and c.discardedSend != call
+	info.replyKept = kept
+	if not recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: info, receivers: sendReceivers, argsChecked: false, sends: true, errs: errs) then return ast.noType
 	if not kept then return p.builtins.voidTy
 	c.partyWaitNow = true
-	return replyPromise(c, p: p, ms: ms, call: call, reply: result, thrown: thrown, errs: errs)
+	return replyPromise(c, p: p, ms: ms, call: call, reply: at.result, thrown: at.thrown, errs: errs)
 end 'callInterfaceSend'
 
 // replyPromise is the promise of a reply of the type reply that fails with thrown, or with nothing where it is none.

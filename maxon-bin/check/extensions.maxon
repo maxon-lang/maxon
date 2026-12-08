@@ -397,8 +397,9 @@ function isHandleRef(p ast.Project, ref ast.MemberRef) returns bool
 end 'isHandleRef'
 
 // handleTypeOf is the handle or the owner type that the type reference tr names, `Owner.handle` or `Owner.owner`, when it
-// is one. The handle of a generic service is at an instance of it, which the reference writes after 'with' (`Box.handle with
-// Small`), as any generic type's instance is written; written bare inside the type, it is at the type's own parameters.
+// is one. The handle of a generic service or interface is at an instance of it, which the reference writes after 'with'
+// (`Box.handle with Small`), as any generic type's instance is written; written bare inside the type, it is at the type's own
+// parameters.
 function handleTypeOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns Option with ast.TypeID
 	for i in 0 upto ast.resolutionOf(p, ms: ms).memberRefs.count() 'each'
 		if ast.resolutionOf(p, ms: ms).memberRefAt(i).node == tr and isHandleRef(p, ref: ast.resolutionOf(p, ms: ms).memberRefAt(i)) 'hit'
@@ -410,8 +411,10 @@ function handleTypeOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 				none then return Option.none
 			end 'state'
 			// A type that is no service is refused by its own name, before any type argument written after it is read.
-			if not ast.typeEntry(ms.types, reads: p.types, t: declared).isService then return handleOrRefusal(c, p: p, ms: ms, tr: tr, state: declared, owner: isOwner, errs: errs)
-			let state = handleStateOf(c, p: p, ms: ms, tr: tr, declared: declared, selfTy: selfTy, errs: errs)
+			if not ast.typeEntry(ms.types, reads: p.types, t: declared).isService and ast.typeKind(ms.types, reads: p.types, t: declared) != ast.TypeKind.interfaceTy 'unspawned'
+				return handleOrRefusal(c, p: p, ms: ms, tr: tr, state: declared, owner: isOwner, errs: errs)
+			end 'unspawned'
+			let state = writtenInstance(c, p: p, ms: ms, tr: tr, off: ms.tree().startOf(tr), tName: ast.typeName(ms.types, reads: p.types, t: declared), target: declared, selfTy: selfTy, errs: errs)
 			if state == ast.noType then return Option.some(ast.noType)
 			return handleOrRefusal(c, p: p, ms: ms, tr: tr, state: state, owner: isOwner, errs: errs)
 		end 'hit'
@@ -431,27 +434,6 @@ function handleOrRefusal(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if owner then return Option.some(serviceOwnerType(c, p: p, ms: ms, off: off, state: state, errs: errs))
 	return Option.some(serviceHandleType(c, p: p, ms: ms, off: off, state: state, errs: errs))
 end 'handleOrRefusal'
-
-// handleStateOf is the state type of the handle or the owner that tr names, of the service declared: declared itself, or for a
-// generic one its instance at the type arguments tr writes. It is none after it reported why there is none.
-function handleStateOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, declared ast.TypeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let argsRef = ast.typeRefTypeArgsRef(ms.tree(), id: tr)
-	let argCount = ms.tree().listLen(argsRef)
-	let off = ms.tree().startOf(tr)
-	if ast.typeKind(ms.types, reads: p.types, t: declared) == ast.TypeKind.interfaceTy then return declared
-	if ast.typeEntry(ms.types, reads: p.types, t: declared).typeParams.count() == 0 'plain'
-		if argCount > 0 then failNotGeneric(c, off: off, name: ast.typeName(ms.types, reads: p.types, t: declared), errs: errs)
-		return declared
-	end 'plain'
-	var args = ast.TypeIDList.create(0)
-	if argCount == 0 then args = boundByName(p, ms: ms, target: declared, selfTy: selfTy)
-	for i in 0 upto argCount 'args'
-		let arg = resolveTypeArg(c, p: p, ms: ms, tr: ms.tree().listAt(argsRef, index: i) as ast.NodeID, selfTy: selfTy, buffer: false, errs: errs)
-		if arg == ast.noType then return ast.noType
-		args.push(arg)
-	end 'args'
-	return instantiateGeneric(c, p: p, ms: ms, off: off, orig: declared, args: args, errs: errs)
-end 'handleStateOf'
 
 // memberOwnerType is the type that Owner names in Owner.member, or none where it names something that declares no typealiases.
 function memberOwnerType(p ast.Project, ms ast.ModuleState, owner ast.DeclRef) returns Option with ast.TypeID

@@ -2887,7 +2887,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   `throws` clause, a parameter or a result. A function that sends the kind declares `throws Sink.take.sendError` and
   propagates the error with a `try`, and its caller ends the arguments it holds by the same rule (`E3919`). A name that no error
   answers to is `E3011`, with the reason: the service declares no such message, the function is no message, or the kind takes
-  nothing that cannot be dropped and fails with `SendError` (where maxon makes an error for every kind). The service's own module
+  nothing that cannot be dropped and fails with `SendError` (where maxon makes an error for every kind). The name takes no type
+  argument: a `with` after it is `E2055`. The service's own module
   makes the error once its headers are all declared, since only then is a kind known to take such a value, so a header may name it
   before: where a name of a service of the module is resolved, `allocSendError` makes the union empty (`PendingSendError`), a
   shell of the declare stage's segment like the types of the declarations, and `declareSendErrors`, which runs at the end of the
@@ -3226,7 +3227,12 @@ maxon's surface, on the records of the service table, behaviours and green threa
   other, not even the handle of an interface its own extends (`E3005`, as an interface value does not), and a call through it of a
   requirement of `I` is a send of the service's message of that name (`E3136` for any other name), whose arguments move, which
   fails with `SendError` and whose reply, where the requirement returns or throws, is a promise of what the requirement
-  returns and throws. One send serves every service behind the handle, so each service whose handle becomes an `I.handle`
+  returns and throws. The handle of an interface with associated types is at the binding its `with` writes: `Sink.handle with
+  Amount` is the handle at `Sink with Amount`, its `with` judged as every written `with` is (`E2055` on an interface that
+  declares no `uses`, `E2056` for a count other than its associated types'), a service's handle becomes one only where its type
+  implements the interface at that binding (`E3005`), and a send of a requirement that names an associated type takes and
+  gives the binding. Through the handle of the bare `Sink`, which reaches a service whatever it binds them to, such a send is
+  `E3120`. One send serves every service behind the handle, so each service whose handle becomes an `I.handle`
   declares every requirement as a message (`E3136`), which the conformance holds to the requirement's parameters, reply and
   error, and whose send and await fail with no more than the requirement says (`E3177`): a reply of a kind whose policy may
   refuse it (`busy`) or of a type that implements StopsNow (`serviceStopped`) is sent through the type's own handle. The

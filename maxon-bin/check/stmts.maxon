@@ -679,9 +679,9 @@ end 'checkForEach'
 // it.
 function forElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, source ast.NodeID, sets lent bool, mutates errs diag.ErrorList) returns ast.TypeID
 	lent = false
-	let typed = checkExpr(c, p: p, ms: ms, e: source, errs: errs)
-	if typed == ast.noType then return ast.noType
-	let t = ast.contentType(ms.types, reads: p.types, t: typed)
+	var typed as ast.TypeID
+	let t = checkContent(c, p: p, ms: ms, e: source, typed: typed, errs: errs)
+	if t == ast.noType then return ast.noType
 	let kind = kindOfType(p, ms: ms, t: t)
 	if kind != ast.TypeKind.builtinArray and ast.forStmtIsMutates(ms.tree(), id: s) 'mutates'
 		refuseMutatesSource(c, p: p, ms: ms, s: s, what: "walks {describeType(p, ms: ms, t: t)}", errs: errs)
@@ -753,9 +753,9 @@ let drainMethod = "drain"
 // moved out of its slot. The loop walks xs itself from here on, and the ownership pass holds it for the walk and needs it
 // to be a place the function may change.
 function checkDrain(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, receiver ast.NodeID, mutates errs diag.ErrorList)
-	let typed = checkExpr(c, p: p, ms: ms, e: receiver, errs: errs)
-	if typed == ast.noType then return
-	let t = ast.contentType(ms.types, reads: p.types, t: typed)
+	var typed as ast.TypeID
+	let t = checkContent(c, p: p, ms: ms, e: receiver, typed: typed, errs: errs)
+	if t == ast.noType then return
 	if ast.originOf(ms.types, reads: p.types, t: t) != p.builtins.arrayOrigin 'notArray'
 		failAt(c, p: p, ms: ms, node: receiver, code: diag.errTypeMismatch, msg: "a `for` over `{drainMethod}()` walks an `Array`, moving each element out, and '{nameOfType(p, ms: ms, t: typed)}' is not one; walk it with `for x in` and the value itself", errs: errs)
 		return
@@ -899,9 +899,14 @@ end 'failNotIterable'
 // requirement that call runs, names an associated type that the value does not say, as a written call of it is refused
 // (E3120, see witnessCall), and says whether it did.
 function refuseUnclaimed(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, t ast.TypeID, call ProtocolCall, name String, mutates errs diag.ErrorList) returns bool
-	if not call.found or call.unclaimed == "" then return false
+	if not call.found then return false
+	var unclaimed as String
+	match call.unclaimed 'unclaimed'
+		some(u) then unclaimed = u.clone()
+		none then return false
+	end 'unclaimed'
 	let ifaceName = nameOfType(p, ms: ms, t: t)
-	failAt(c, p: p, ms: ms, node: s, code: diag.errUnclaimedAssociatedType, msg: "a `for` over a value of the bare '{ifaceName}' calls '{ifaceName}.{name}', which names the associated type '{call.unclaimed}', and a value of the bare '{ifaceName}' holds a value of any type that implements it, whatever that type binds '{call.unclaimed}' to, so nothing here says what the loop walks: declare the value at '{ifaceName} with <binding>', which says it", errs: errs)
+	failAt(c, p: p, ms: ms, node: s, code: diag.errUnclaimedAssociatedType, msg: "a `for` over a value of the bare '{ifaceName}' calls '{ifaceName}.{name}', which names the associated type '{unclaimed}', and a value of the bare '{ifaceName}' holds a value of any type that implements it, whatever that type binds '{unclaimed}' to, so nothing here says what the loop walks: declare the value at '{ifaceName} with <binding>', which says it", errs: errs)
 	return true
 end 'refuseUnclaimed'
 
@@ -923,7 +928,7 @@ end 'declaresCursor'
 // ProtocolCall is how a for calls a method of the iteration protocol, which takes no arguments, on a value of a type: the
 // call, the type it gives and the error it throws. fn is the method, or none for a requirement of a type parameter's
 // bound, whose method is the one of the type the parameter stands for. unclaimed is the associated type that a requirement
-// called through a value of a bare interface names (unclaimedIn), which nothing about the value says, or empty.
+// called through a value of a bare interface names (unclaimedIn), which nothing about the value says, or none.
 type ProtocolCall
 	var found as bool
 	var info as ast.CallInfo
@@ -931,10 +936,10 @@ type ProtocolCall
 	var result as ast.TypeID
 	var thrown as ast.TypeID
 	var generic as bool
-	var unclaimed as String
+	var unclaimed as Option with String
 
 	static function none() returns ProtocolCall
-		return ProtocolCall{found: false, info: ast.CallInfo.make(ast.CallKind.callMethod, fn: ast.noFunc, receiverTy: ast.noType), fn: ast.noFunc, result: ast.noType, thrown: ast.noType, generic: false, unclaimed: ""}
+		return ProtocolCall{found: false, info: ast.CallInfo.make(ast.CallKind.callMethod, fn: ast.noFunc, receiverTy: ast.noType), fn: ast.noFunc, result: ast.noType, thrown: ast.noType, generic: false, unclaimed: Option.none}
 	end 'none'
 end 'ProtocolCall'
 
@@ -979,13 +984,12 @@ function requirementProtocolCall(p ast.Project, mutates ms ast.ModuleState, rece
 	let found = fittingRequirements(p, ms: ms, ifaces: ifaces, name: name)
 	if found.count() != 1 then return out
 	let sig = found.get(0).sig
-	let selfParams = requirementParams(p, ms: ms, iface: found.get(0).iface)
-	let selfArgs = requirementBindings(receiver, req: found.get(0))
+	let at = requirementAt(p, ms: ms, own: receiver, req: found.get(0))
 	var info = requirementCall(p, ms: ms, sig: sig, receiver: receiver, specs: ast.ParamSpecList.create(0))
 	out.found = true
 	out.info = info
-	out.result = ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retTy, params: selfParams, args: selfArgs)
-	out.thrown = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).errTy
+	out.result = at.result
+	out.thrown = at.thrown
 	out.generic = generic
 	if not generic then out.unclaimed = unclaimedIn(ms, p: p, iface: receiver, req: found.get(0))
 	return out

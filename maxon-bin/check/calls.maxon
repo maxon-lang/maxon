@@ -1170,11 +1170,8 @@ function callFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	end 'generic'
 	let specs = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).params.clone()
 	let callee = funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: target)
-	var info = ast.CallInfo.make(kind, fn: target, receiverTy: ast.noType)
-	info.paramSpecs = specs.clone()
-	info.selfConv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).selfConv
+	var info = signatureCall(p, ms: ms, kind: kind, fn: target, sig: target, receiver: ast.noType, specs: specs)
 	info.intrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic
-	info.result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).result
 	if refusesShortUcdCall(c, p: p, ms: ms, call: call, intrinsic: info.intrinsic, errs: errs) then return ast.noType
 	if isDebugStreamMember(info.intrinsic) 'debugStream'
 		return callDebugStream(c, p: p, ms: ms, call: call, callee: callee, specs: specs, info: info, errs: errs)
@@ -1344,12 +1341,9 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		specs = applySpecs(p, ms: ms, specs: declared, params: generics, args: args)
 	end 'infer'
 	queueMethodBounds(c, p: p, ms: ms, off: off, method: target, args: args)
-	var info = ast.CallInfo.make(kind, fn: target, receiverTy: ast.noType)
+	var info = signatureCall(p, ms: ms, kind: kind, fn: target, sig: target, receiver: ast.noType, specs: specs)
 	info.typeArgs = args.clone()
-	info.paramSpecs = specs.clone()
-	info.selfConv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).selfConv
 	info.intrinsic = intrinsic
-	info.result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).result
 	info.ordered = ordered.clone()
 	c.typing.calls.insert(call as Count, value: info)
 	if intrinsic == ast.Intrinsic.intrNone 'user'
@@ -1536,17 +1530,12 @@ function boundCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	if not requireNotFrozenChange(c, p: p, ms: ms, call: call, recv: receiver, conv: selfConv, method: name, errs: errs) 'frozen'
 		return ast.noType
 	end 'frozen'
-	let selfParams = requirementParams(p, ms: ms, iface: iface)
-	let selfArgs = requirementBindings(param, req: req)
-	let specs = dispatchedSpecs(applySpecs(p, ms: ms, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).params.clone(), params: selfParams, args: selfArgs))
+	let at = requirementAt(p, ms: ms, own: param, req: req)
+	let specs = dispatchedSpecs(at.specs.clone())
 	let calleeName = "{nameOfType(p, ms: ms, t: param)}.{name}"
-	var info = requirementCall(p, ms: ms, sig: sig, receiver: receiver, specs: specs)
-	let mark = errs.count()
-	info.ordered = bindArgs(c, p: p, ms: ms, call: call, callee: calleeName, specs: specs, receivers: 0, argsChecked: false, payload: false, errs: errs)
-	if failedSince(errs, mark: mark) then return ast.noType
-	c.typing.calls.insert(call as Count, value: info)
+	if not recordsCall(c, p: p, ms: ms, call: call, callee: calleeName, info: requirementCall(p, ms: ms, sig: sig, receiver: receiver, specs: specs), receivers: 0, argsChecked: false, sends: false, errs: errs) then return ast.noType
 	recordUse(c, call: call)
-	return ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retTy, params: selfParams, args: selfArgs)
+	return at.result
 end 'boundCall'
 
 // uniqueBoundRequirement is the requirement named name that one of the bounds of the type parameter param declares, written at
@@ -1610,8 +1599,8 @@ function boundOperatorCall(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errTypeMismatch, msg: diag.operatorRequiresConformance(op, typeParamName: nameOfType(p, ms: ms, t: param), interfaceName: operatorInterface(op)), fix: change, errs: errs)
 		return ast.noType
 	end 'notMet'
-	let specs = applySpecs(p, ms: ms, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).params.clone(), params: requirementParams(p, ms: ms, iface: req.iface), args: requirementBindings(param, req: req))
-	let info = requirementCall(p, ms: ms, sig: req.sig, receiver: param, specs: specs)
+	let at = requirementAt(p, ms: ms, own: param, req: req)
+	let info = requirementCall(p, ms: ms, sig: req.sig, receiver: param, specs: at.specs)
 	return recordOperatorCall(c, p: p, ms: ms, e: e, callee: "{nameOfType(p, ms: ms, t: param)}.{name}", info: info, errs: errs)
 end 'boundOperatorCall'
 
@@ -1703,13 +1692,37 @@ let compareMethod = "compare"
 // interface: it runs the method of whatever type stands there, and its result is a value or a borrowed place as the
 // requirement declares, which every method that meets it gives alike.
 function requirementCall(p ast.Project, ms ast.ModuleState, sig ast.FuncID, receiver ast.TypeID, specs ast.ParamSpecList) returns ast.CallInfo
-	var info = ast.CallInfo.make(ast.CallKind.callBound, fn: ast.noFunc, receiverTy: receiver)
+	var info = signatureCall(p, ms: ms, kind: ast.CallKind.callBound, fn: ast.noFunc, sig: sig, receiver: receiver, specs: specs)
 	info.method = sig
+	return info
+end 'requirementCall'
+
+// signatureCall is the record of a call of the kind given to fn on a value of receiver, which takes its receiver and gives its
+// result as sig declares, and its arguments as specs, sig's parameters where it is called.
+function signatureCall(p ast.Project, ms ast.ModuleState, kind ast.CallKind, fn ast.FuncID, sig ast.FuncID, receiver ast.TypeID, specs ast.ParamSpecList) returns ast.CallInfo
+	var info = ast.CallInfo.make(kind, fn: fn, receiverTy: receiver)
 	info.selfConv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).selfConv
 	info.paramSpecs = specs.clone()
 	info.result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).result
 	return info
-end 'requirementCall'
+end 'signatureCall'
+
+// recordsCall orders the arguments of call against info's parameters, checks them unless argsChecked says they are typed
+// already, and records info as call's typing; it is false, recording nothing, where binding them reported an error.
+// receivers is what maxon's arity message counts beyond the parameters. A send moves every argument into the service, so
+// where sends says so it refuses one that lends a frozen value's contents.
+function recordsCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, consumes info ast.CallInfo, receivers Count, argsChecked bool, sends bool, mutates errs diag.ErrorList) returns bool
+	let mark = errs.count()
+	var bound = info
+	bound.ordered = bindArgs(c, p: p, ms: ms, call: call, callee: callee, specs: bound.paramSpecs, receivers: receivers, argsChecked: argsChecked, payload: false, errs: errs)
+	if failedSince(errs, mark: mark) then return false
+	if sends 'sends'
+		if not requireNoFrozenContents(c, p: p, ms: ms, call: call, info: bound, errs: errs) then return false
+		movesEveryArgument(bound)
+	end 'sends'
+	c.typing.calls.insert(call as Count, value: bound)
+	return true
+end 'recordsCall'
 
 function oneType(t ast.TypeID) returns ast.TypeIDList
 	var list = ast.TypeIDList.create(0)
