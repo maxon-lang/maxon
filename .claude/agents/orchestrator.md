@@ -90,13 +90,11 @@ account or a usage figure anywhere public.
     "Orchestrator state" note.
   - Act when the user answers in your session. Gather everything pending into one notification per
     wake, rather than one per question.
-- **A worker's context is the user's to clear or compact.** Ask them (as above), and never do it
-  yourself. A worker's context size is the `ctx` column in `status`.
-  - **Between tasks:** after its `DONE`, ask whether to clear it before its next `ASSIGN`. Send the
-    `ASSIGN` anyway: it waits in the mailbox, and a cleared worker reads it once the user tells it to
-    rejoin.
-  - **During a task:** past 300k, ask whether to compact it. Never ask while it is inside its §8 gates
-    or its push.
+- **A worker's context is the user's to clear.** Every agent compacts itself at 400k, so nothing is
+  asked during a task. Between tasks, after its `DONE`, ask the user (as above) whether to clear it
+  before its next `ASSIGN`, and never clear it yourself. Send the `ASSIGN` anyway: it waits in the
+  mailbox, and a cleared worker reads it once the user tells it to rejoin. A worker's context size is
+  the `ctx` column in `status`.
 - **You never write code, run gates, build the compiler, or commit or push to the repository.**
   Everything you write is on GitHub. **The design pages are on the wiki** (`/plan-and-land` §4), in a
   clone of `maxon.wiki.git` in your scratchpad: a worker running `/plan-and-land` writes its own page
