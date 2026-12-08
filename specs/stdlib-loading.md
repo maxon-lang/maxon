@@ -1232,8 +1232,8 @@ err 4
 
 ## `stdlib/Range.maxon` — and the two things that make it real
 
-`RangeIterator implements Iterator with RangeBound, BidirectionalIterator`, where
-`BidirectionalIterator extends Iterator`, has its inherited `current()` checked under the `RangeBound`
+`RangeIterator implements BidirectionalIterator with RangeBound`, where
+`BidirectionalIterator uses Element extends Iterator with Element`, has its inherited `current()` checked under the `RangeBound`
 binding, so the module agrees with its own `returns RangeBound` and probes `E3001` and nothing else.
 
 ⚠ **A GREEN `E3001` IS EVIDENCE ONLY FOR THE DECLARATIONS THE COMPILER ACTUALLY ANALYZED**, so the

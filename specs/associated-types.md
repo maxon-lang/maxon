@@ -906,22 +906,62 @@ end 'main'
 
 ### A forward interface with NO `uses` clause does not swallow the conformance that follows it
 
-`Plain` declares no associated type, so its surplus `with Score` binds nothing (the rule the case below
-states) and the comma after it opens the SIBLING `Duo` — whose own two `uses` names then take BOTH of the
-remaining arguments. Every interface here is declared below the type, so the arity of each comes from the
-whole-program sweep. Without that sweep it fails the way the two cases above would — `Duo` truncates at
-`Score` and `Weight` is read as an interface — so what it pins is that a FORWARD `Plain` still stops its own
-comma loop while a FORWARD `Duo` continues one, in a single `implements` list.
+`Plain` declares no associated type and is written bare, so the comma after it opens the SIBLING `Duo` — whose
+own two `uses` names then take BOTH of the arguments. Every interface here is declared below the type, so the
+arity of each comes from the whole-program sweep. Without that sweep `Duo` would truncate at `Score` and `Weight`
+would be read as an interface, so what it pins is that a FORWARD `Plain` ends its own entry while a FORWARD
+`Duo` takes its two arguments, in a single `implements` list.
 
-⚠ **IT DOES NOT PIN ARITY 0 AS DISTINCT FROM THE UNRESOLVABLE DEFAULT OF 1, AND NO CASE CAN.**
-`parseConformanceWithArgs` consults the arity only once a first argument is already read
-and its loop is `while args.count() < arity`, so 0 and 1 stop at exactly the same token through the sole
-reader that exists. Collapsing `DeclaredInterfaceArity.declared(0)` into that default leaves every case
-green — so the 0-vs-undeclared split in `SignatureIndex.maxon` is
-correct modelling that the corpus cannot exercise, and an edit that breaks it will be caught by
-nothing here. Do not read this case as its guard.
+⚠ **A `with` AFTER A FORWARD `Plain` IS THE SAME REFUSAL AS AFTER ONE DECLARED ABOVE:** the arity of a forward
+interface is its declared count, 0 here, never an unresolved default of 1. The case after this one pins it.
 
 <!-- test: forward-interface-with-no-uses-clause -->
+```maxon
+
+typealias Score = int(i64.min to i64.max)
+
+typealias Weight = float(f64.min to f64.max)
+
+type Both implements Plain, Duo with (Score, Weight)
+	let a as Score
+	let b as Weight
+
+	function getFirst() returns Score
+		return a
+	end 'getFirst'
+
+	function getSecond() returns Weight
+		return b
+	end 'getSecond'
+
+	function plain() returns Score
+		return a
+	end 'plain'
+
+	static function create(a Score, b Weight) returns Self
+		return Self{a: a, b: b}
+	end 'create'
+end 'Both'
+
+interface Plain
+	function plain() returns Score
+end 'Plain'
+
+interface Duo uses P, Q
+	function getFirst() returns P
+	function getSecond() returns Q
+end 'Duo'
+
+function main() returns ExitCode
+	let v = Both.create(42, b: 1.5)
+	return try v.getFirst() as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```exitcode
+42
+```
+
+<!-- test: error.a-with-after-a-forward-interface-with-no-uses-clause-is-refused -->
 ```maxon
 
 typealias Score = int(i64.min to i64.max)
@@ -963,22 +1003,19 @@ function main() returns ExitCode
 	return try v.getFirst() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-42
+```maxoncstderr
+error E2055: <fragment>:7:22: Type 'Plain' has no associated types
 ```
 
 
-### An UNPARENTHESIZED `with` argument an interface declares no `uses` name for is IGNORED, not rejected
+### An argument an interface declares no `uses` name for is REFUSED, parenthesized or not
 
-The clause binds `min(names, args)` and drops the rest, *for this spelling*. See
-`ConformanceCheck.checkOneInterfaceConformance` for the argument in full; the short form is that without
-parentheses the list's LENGTH is not something the author asserted — it is decided by the interface's `uses`
-arity, and a trailing comma legitimately belongs to the outer `implements` list.
+An interface with no `uses` takes no `with`: the argument has no associated type to bind, and it is never
+dropped (`E2055`, wherever the `with` is written). The length of an unparenthesized list is decided by the
+interface's `uses` arity, so a trailing comma still belongs to the outer `implements` list; the case here is
+the refused program.
 
-⚖ The PARENTHESIZED spelling of the same surplus is refused — see the case below, which is this exact
-program with two characters added.
-
-<!-- test: surplus-conformance-argument-is-ignored -->
+<!-- test: error.an-unparenthesized-argument-for-an-interface-with-no-uses-is-refused -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -1004,8 +1041,8 @@ function main() returns ExitCode
 	return try o.value() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-42
+```maxoncstderr
+error E2055: <fragment>:9:21: Type 'NoUses' has no associated types
 ```
 
 
@@ -1135,15 +1172,16 @@ end 'main'
 ```
 
 
-### ⚖ …but a surplus INSIDE PARENTHESES is REFUSED, and the asymmetry is the whole rule
+### ⚖ A surplus is REFUSED in either spelling, and what refuses it depends on the interface's `uses`
 
-The two spellings are not the same claim. **Parentheses make the list explicit, so its LENGTH is
-something the author asserted and can be wrong about.** Without them the length is decided by the
-interface's `uses` arity and a trailing comma legitimately belongs to the outer `implements` list —
-which is why the parser consumes exactly `arity` items there, and why the case above pins the
-unparenthesized surplus as ignored. So this refusal diverges from nothing that case pinned.
+**Parentheses make the list explicit, so its LENGTH is something the author asserted and can be wrong
+about.** Without them the length is decided by the interface's `uses` arity and a trailing comma
+legitimately belongs to the outer `implements` list — which is why the parser consumes exactly `arity` items
+there. No argument is ever dropped: an interface with no `uses` takes no `with` at all (`E2055`), a
+parenthesized list longer than the two or more names of an interface's `uses` is `E2066`, and any other
+count that is not the interface's own is `E2056`.
 
-Without it, `implements One with (Integer, Float)` against `interface One uses A` would bind
+Without the refusal, `implements One with (Integer, Float)` against `interface One uses A` would bind
 `A := Integer`, drop `Float` and compile: a typo nothing reported.
 
 ### ⭐⭐ AT ARITY ONE THERE IS NO REFUSAL, AND `with (A, B)` IS A TUPLE ARGUMENT
@@ -1157,8 +1195,8 @@ rather than two separate type arguments, collapsed into one `__TupleN`.
 ⚠ **THE TUPLE READING NEEDS A TOP-LEVEL COMMA, WHICH IS WHAT KEEPS THE TWO SPELLINGS PINNED BELOW** —
 `with (T)` holds none and stays one ordinary binding (the case further down pins it), and `with ((A, B))`
 holds its comma one level DOWN and stays one binding whose single item is the tuple (pinned too). Only
-`with (A, B)` moves, and only at arity one. **E2066 fires at every other arity** — the three cases
-below it pin that.
+`with (A, B)` moves, and only at arity one. A list longer than the names of an
+interface with two or more is `E2066`, and any list against an interface with none is `E2055`.
 
 ⚠ **AND THE SURPLUS TYPO IS STILL CAUGHT AT ARITY ONE**, by the check that has the last word about it:
 `A` is the tuple, so a `get()` that returns `Integer` disagrees with the requirement — and the sentence
@@ -1199,11 +1237,10 @@ error E3016: specs/associated-types/error.surplus-parenthesized-conformance-argu
 ```
 
 
-### The SAME program as `surplus-conformance-argument-is-ignored`, written with parentheses
+### The SAME program as `an-unparenthesized-argument-for-an-interface-with-no-uses-is-refused`, written with parentheses
 
-The sharpest statement of the asymmetry: an interface with NO `uses` clause at all. `with Integer` is
-ignored (the case above, unchanged); `with (Integer)` is refused. Nothing but the parentheses differs,
-and the parentheses are exactly what makes the count an assertion.
+An interface with NO `uses` clause at all takes no `with`, so `with (Integer)` is refused as `with Integer`
+is, with the same `E2055`.
 
 <!-- test: error.a-where-clause-after-a-conformance-argument-is-not-part-of-its-spelling -->
 <!-- positions: moved -->
@@ -1260,7 +1297,39 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2066: specs/associated-types/error.surplus-parenthesized-argument-against-no-uses.maxon:9:33: interface 'NoUses' declares 0 associated type(s), but this parenthesized 'with' clause binds 1
+error E2055: <fragment>:9:21: Type 'NoUses' has no associated types
+```
+
+A parenthesized list longer than the two or more `uses` names of an interface is refused at its parenthesis, as
+`E2066`:
+
+<!-- test: error.surplus-parenthesized-argument-against-two-uses -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Duo uses P, Q
+	function first() returns P
+	function second() returns Q
+end 'Duo'
+
+type Pair implements Duo with (Integer, Integer, Integer)
+	let n as Integer
+
+	function first() returns Integer
+		return n
+	end 'first'
+
+	function second() returns Integer
+		return n
+	end 'second'
+end 'Pair'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2066: <fragment>:9:31: interface 'Duo' declares 2 associated type(s), but this parenthesized 'with' clause binds 3
 ```
 
 
@@ -1503,20 +1572,15 @@ end 'main'
 ```
 
 
-### ⚖ An `extends`-INHERITED `uses` name does NOT count toward the arity, and the sentence changes here
+### ⚖ An `extends`-INHERITED `uses` name does NOT count toward the arity, and the verdict is the same either way
 
-`conformanceUsesArity` counts the interface's OWN `uses` names and not its `extends`-inherited ones.
-`extendsInterfaces` rides the signature index's hash (a witness dispatch numbers its slot against the
-interface's transitive requirement list), so incrementality does not bind this; what does is that the
-compiler does not inherit associated-type BINDINGS at all:
-widening the count without also inheriting the binding would accept an argument nothing then substitutes
-(the function's header carries the argument in full).
+The arity of `interface Sub extends Base` is its OWN `uses` names, none here, and not the names `Base` declares:
+the compiler does not inherit associated-type BINDINGS through an `extends` that passes no argument on, so
+widening the count without also inheriting the binding would accept an argument nothing then substitutes.
 
-⚠ **This case pins that the parentheses change the SENTENCE and not the VERDICT, so that inheriting bindings
-turns it red and forces the decision rather than quietly widening.** The compiler does not inherit the
-binding, so `interface Sub extends Base` — where `Base uses Element` — rejects `implements Sub with
-(Integer)`, and the control below is the same program without the parentheses, reported by `ConformanceCheck`
-as a wrong SIGNATURE.
+⚠ **`Sub` takes no `with`, so `implements Sub with (Integer)` is `E2055` at the `with`, and so is the same
+program without the parentheses (the case below).** An `extends` that means to take the argument declares the
+parameter and passes it on (the case after that).
 
 <!-- test: error.surplus-parenthesized-argument-against-an-inherited-uses-name -->
 ```maxon
@@ -1553,16 +1617,16 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2066: specs/associated-types/error.surplus-parenthesized-argument-against-an-inherited-uses-name.maxon:13:31: interface 'Sub' declares 0 associated type(s), but this parenthesized 'with' clause binds 1
+error E2055: <fragment>:13:22: Type 'Sub' has no associated types
 ```
 
 
-### …and the control: unparenthesized, the same program is a SIGNATURE error
+### …and the control: unparenthesized, the same program is the same arity error
 
-The case above with two characters removed. It is what proves the parenthesized refusal is a different
-rejection of a program already rejected, rather than a rejection of one otherwise accepted.
+The case above with two characters removed. It is refused at the same `with`, as the same `E2055`, before any
+signature is compared: the argument is never dropped.
 
-<!-- test: error.inherited-uses-name-unparenthesized-is-still-a-signature-error -->
+<!-- test: error.an-unparenthesized-argument-for-an-inherited-uses-name-is-refused -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -1597,8 +1661,54 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: specs/associated-types/error.inherited-uses-name-unparenthesized-is-still-a-signature-error.maxon:13:6: Partial interface implementation: type 'Impl' has 1 method(s) with wrong signature:
-  - get() returns Integer (expected get() returns Element)
+error E2055: <fragment>:13:22: Type 'Sub' has no associated types
+```
+
+
+### An extending interface passes its `uses` name on to the interface it extends
+
+The interface that means to take the argument declares the parameter and passes it on, and implementing it
+implies the parent at that argument: `Impl` meets a bound of `Base with Integer`.
+
+<!-- test: an-interface-passes-its-uses-name-to-the-interface-it-extends -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Base uses Element
+	function get() returns Element
+end 'Base'
+
+interface Sub uses Element extends Base with Element
+	function extra() returns Integer
+end 'Sub'
+
+type Impl implements Sub with Integer
+	let v as Integer
+
+	function get() returns Integer
+		return v
+	end 'get'
+
+	function extra() returns Integer
+		return 1
+	end 'extra'
+
+	static function create(v Integer) returns Self
+		return Self{v: v}
+	end 'create'
+end 'Impl'
+
+function fromBase(b T) uses T, E returns E where T implements Base with E
+	return b.get()
+end 'fromBase'
+
+function main() returns ExitCode
+	let i = Impl.create(41)
+	return try (fromBase(i) + i.extra()) as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```exitcode
+42
 ```
 
 <!-- test: associated-types.uses-name-shadowing-a-builtin -->
@@ -4248,9 +4358,8 @@ end 'main'
 
 ⚖ The binding comes from a conformance, never from an inheritance of ARITY: `implements BiCursor` writes
 no conformance to `Cursor` at all, so `Element` is bound by nothing and the requirement is compared as
-written — the same sentence the `implements BiCursor with Pos` spelling one file over gets
-(`error.inherited-uses-name-unparenthesized-is-still-a-signature-error`), and
-`Parser.conformanceUsesArity` records why.
+written. Writing the argument, `implements BiCursor with Pos`, is refused where the `with` stands, since
+`BiCursor` declares no `uses` of its own (`error.an-unparenthesized-argument-for-an-inherited-uses-name-is-refused`).
 
 <!-- test: error.extends.no-sibling-conformance-leaves-the-inherited-name-unbound -->
 <!-- positions: moved -->

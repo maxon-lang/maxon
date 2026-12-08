@@ -436,8 +436,8 @@ error E3167: pkg/<fragment>:9:13: exported type 'pkg.Wrap' names unexported type
 
 <!-- test: error.a-where-constraint-cannot-bind-more-than-the-interface-declares -->
 <!-- positions: moved -->
-⭐ **AN OVER-LONG BINDING LIST IS THE `implements` CLAUSE'S REFUSAL, ONE DOOR OVER.** `Sized` declares
-no associated types at all, so there is no position for `with Integer` to name.
+⭐ **A BINDING LIST FOR AN INTERFACE THAT DECLARES NO `uses` IS THE `implements` CLAUSE'S REFUSAL, ONE DOOR OVER.**
+`Sized` declares no associated types at all, so there is no position for `with (Integer)` to name.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -462,7 +462,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2066: <fragment>:8:39: interface 'Sized' declares 0 associated type(s), but this parenthesized 'with' clause binds 1
+error E2055: <fragment>:7:36: Type 'Sized' has no associated types
 ```
 
 <!-- test: associated-binding.a-constraint-argument-written-as-a-typealias-gets-its-own-table -->

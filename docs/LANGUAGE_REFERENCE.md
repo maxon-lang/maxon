@@ -1738,7 +1738,8 @@ end 'main'
   from the layout descriptor the enclosing instantiation hands down, so `Wrap with String` releases a
   `Gen with String` and `Wrap with Tally` a `Gen with Tally`.
 - Wrong argument count is **E2056**; a bare `int` argument is **E2061**; a type argument to a non-generic
-  type is **E2055**. A `with` list names at most 64 type arguments; a longer one is **E2015**.
+  type, or to an interface that declares no `uses`, is **E2055**. A `with` list names at most 64 type
+  arguments; a longer one is **E2015**.
 - A `float` type argument, bare or through a ranged float alias such as `FullRangeFloat`, is **E2062**
   (`Box with FullRangeFloat`). The element of an `Array` or a `FixedArray` is the exception, because it is stored
   inline in a buffer: `Array with FullRangeFloat` and `FixedArray with 2 FullRangeFloat` compile, and there a bare `float` is
@@ -1895,7 +1896,12 @@ end 'Scores'
 ```
 
 Several associated types bind positionally: `implements Iterable with (Entry, MapIterator)`. A missing
-binding or a method whose types disagree with the binding is **E3016**.
+binding or a method whose types disagree with the binding is **E3016**. A `with` that gives an interface another
+number of arguments than its `uses` declares is **E2056**, and any at all where it declares none is **E2055**: an
+interface with no `uses` takes no `with`. An interface that
+takes the argument of the generic one it extends declares the parameter and passes it on, `interface
+BidirectionalIterator uses Element extends Iterator with Element`, and a type that implements it implements the parent
+at the same argument.
 
 ### Parameterized Existentials
 

@@ -51,6 +51,15 @@ release's version as its heading when the release is cut.
   use after move), and a borrowed tuple cannot be cast (`E3900`). The cast no longer copies the operand: it converts the
   elements it took, so a tuple holding a non-copyable value is cast where it trapped or crashed the compiler.
   Fix: cast a copy, `t.clone() as T`.
+- A `with` on an interface that declares no `uses` is `E2055` in an `implements` or `extends` clause, as it already was in a
+  bound or a type. The clause compiled and ignored the argument.
+  Fix: delete the `with` and its argument, or declare the `uses` it binds.
+- `BidirectionalIterator` and `CoalescingPolicy` pass their parameter on (`BidirectionalIterator uses Element extends Iterator
+  with Element`, `CoalescingPolicy uses Message extends OverloadPolicy with Message`), and implementing either implies its
+  parent at the same argument. `implements Iterator with X, BidirectionalIterator` is `E3016`, and a bound `where T implements
+  BidirectionalIterator` is `E2056`.
+  Fix: write `implements BidirectionalIterator with X` in place of both conformances, `where T implements
+  BidirectionalIterator with E` in a bound, and `CoalescingPolicy with M` in place of `OverloadPolicy with M, CoalescingPolicy`.
 
 ## 0.6.0 — 2026-12-05
 

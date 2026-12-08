@@ -1641,7 +1641,7 @@ end 'main'
 | `Stringable` | `toString() -> String` |
 | `FormattedStringable` | `toString(format) -> String` |
 | `Iterator uses E` | `current() -> E`, `advance(mutates self) throws IterationError` |
-| `BidirectionalIterator uses E` | adds `retreat(mutates self) throws IterationError` |
+| `BidirectionalIterator uses E` | extends `Iterator with E`; adds `retreat(mutates self) throws IterationError` |
 | `Iterable uses E, Iter` | `createIterator() -> Iter` |
 | `Error` | (marker for throwable enums) |
 

@@ -1068,9 +1068,11 @@ end 'wrap'
   bound or a value of the interface means the one that takes as many arguments as it passes, as maxon picks it, and is
   `E3114` where both take that many. A chain that comes back to the interface is `E3091`. An associated type of `Base`
   is not `Derived`'s, as in maxon: `Derived`'s are its own `uses` alone, which a conformance or an instance of it binds and
-  counts (`E2056`, `E2066` for a parenthesized list, an unparenthesized argument it has no associated type for being no
-  part of the conformance), so `interface BiCursor extends Cursor` has none and `implements BiCursor with Pos` leaves
-  `Cursor`'s `Element` unbound (`E3016`). An inherited requirement reads `Base`'s at what `Derived` binds them to: the
+  counts (`E2056`, `E2066` for a parenthesized list), so `interface BiCursor extends Cursor` has none and `implements
+  BiCursor with Pos` is `E2055`, as is any `with` on an interface that declares no `uses`, wherever it is written. An
+  interface that means to take its parent's argument declares the parameter and passes it on, `interface BiCursor uses
+  Element extends Cursor with Element`, as the library's `BidirectionalIterator` does: `implements BiCursor with Pos` then
+  implies `Cursor with Pos`. An inherited requirement reads `Base`'s at what `Derived` binds them to: the
   `with` of its `extends` clause, `interface IntWalker extends Walker with Ints` or `extends Walker with Extra` over its
   own `Extra` (one written with its own inside another type is `E2015`), else its own of the same name
   (`interface Sink extends Source uses Item`), as maxon binds them (`ast.inheritedBindings`); one that it binds to neither
@@ -1087,7 +1089,8 @@ end 'wrap'
   Element`), which its signatures name. A type binds them where it implements it, one type bare and several in
   parentheses, as any type arguments: `type IntCur implements Cursor with Integer`, `type Both implements Duo with
   (Score, Weight)`, `type Holder uses E implements Cursor with E`. A conformance that binds none is `E3016` (`Type
-  'Broken' does not define required associated type 'Element' ...`), any other count `E2056`, and each method is
+  'Broken' does not define required associated type 'Element' ...`), any other count `E2056` (any `with` at all on an
+  interface that declares none is `E2055`), and each method is
   checked against the requirement with the bound types in place of the associated ones. A bare `int` or `float` bound
   there (`implements Taker with float`) is the unnamed full range of its kind, which a method's parameter or result written
   with any alias of that kind meets (`take(e Real)`, `give() returns Real`), as maxon lets a named value decay into an
@@ -2962,7 +2965,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   `OverloadPolicy with Api.Message`, and a library policy is generic, `type DropOldest uses Message implements
   SheddingPolicy with Message`: `@policy T` that names a generic policy bare is the instance at the message union of the
   type it is written in, `@policy DropOldest` is `DropOldest with Api.Message`, and a field that holds one names it,
-  `var fair as PerClientFair with Api.Message`. A policy is lent messages and never owns one: admit's `message` is a `let`
+  `var fair as PerClientFair with Api.Message`. `CoalescingPolicy uses Message extends OverloadPolicy with Message`
+  passes its parameter on, so a coalescing policy writes `implements CoalescingPolicy with Message` alone. A policy is lent messages and never owns one: admit's `message` is a `let`
   parameter of what its sender still holds, and `pending.message(i)` `returns borrowed`, a place in the queue, so keeping
   either, in the policy's state, in a collection or by passing it on to own, is `E3900`, and `.clone()` makes a copy that
   is the policy's own. The union is always a box (`ast.unionForm`), laid out as a message's behaviour holds its case and its

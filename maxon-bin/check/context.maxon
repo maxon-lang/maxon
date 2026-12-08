@@ -1529,19 +1529,14 @@ end 'receiverOf'
 
 export function instantiateGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, orig ast.TypeID, args ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeID
 	let base = ast.originOf(ms.types, reads: p.types, t: orig)
-	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: base).typeParams)
 	if base == p.builtins.promiseOrigin and args.count() == 1 'unthrowing'
 		// `Promise with T` is the promise of a function that throws nothing: its error argument is void.
 		var both = ast.cloneTypeArgs(args)
 		both.push(p.builtins.voidTy)
 		return instantiateGeneric(c, p: p, ms: ms, off: off, orig: orig, args: both, errs: errs)
 	end 'unthrowing'
-	if args.count() != params.count() 'badCount'
-		let bName = ast.typeEntry(ms.types, reads: p.types, t: base).name.clone()
-		checkFailCaused(c.modID, off: off, code: diag.errTypeArgumentCount, msg: diag.genericArityMismatch(bName, expected: "{params.count()}", supplied: "{args.count()}"), cause: diag.rawSurfaceCause(bName), errs: errs)
-		return ast.noType
-	end 'badCount'
-	if base == p.builtins.tableOrigin or base == p.builtins.sideTableOrigin then return instantiateTable(c, p: p, ms: ms, off: off, base: base, written: args, errs: errs)
+	if refusesArity(c, off: off, name: ast.typeEntry(ms.types, reads: p.types, t: base).name, declared: ast.typeEntry(ms.types, reads: p.types, t: base).typeParams.count(), supplied: args.count(), listAt: Option.none, errs: errs) then return ast.noType
+	if base == p.builtins.tableOrigin or base == p.builtins.sideTableOrigin then return instantiateTable(c, p: p, ms: ms, off: off, base: base, written: args)
 	if base == p.builtins.keyRangeOrigin and (try args.get(0) otherwise panic("args: index out of range")) != p.builtins.erasedTy then c.pendingKeys.push(PendingKey.make(c.aliasAt if c.declaringAlias else off, key: try args.get(0) otherwise panic("args: index out of range")))
 	let bk = ast.typeKind(ms.types, reads: p.types, t: base)
 	if bk == ast.TypeKind.builtinFrozen 'fr'
@@ -1550,26 +1545,46 @@ export function instantiateGeneric(mutates c Checker, p ast.Project, mutates ms 
 			return ast.noType
 		end 'badF'
 	end 'fr'
-	queueBorrowFree(c, p: p, ms: ms, off: off, params: params, args: args)
-	queueBounds(c, p: p, ms: ms, off: off, params: params, args: args)
-	return ast.instantiateType(ms.types, reads: p.types, origin: base, args: args)
+	return boundInstance(c, p: p, ms: ms, off: off, base: base, args: args)
 end 'instantiateGeneric'
+
+// refusesArity is the one judge of how many arguments a 'with' gives the name it follows, which declares `declared` type
+// parameters, wherever the 'with' is written; an argument is never dropped. listAt is where the parenthesis opens of an
+// interface's binding written as a list, at which maxon refuses the list's surplus.
+function refusesArity(c Checker, off diag.U32, name String, declared Count, supplied Count, consumes listAt Option with diag.U32, mutates errs diag.ErrorList) returns bool
+	if supplied == declared then return false
+	if declared == 0 'none'
+		failNotGeneric(c, off: off, name: name, errs: errs)
+		return true
+	end 'none'
+	if supplied > declared and declared > 1 and listAt.isSome() 'surplus'
+		checkFail(c.modID, off: listAt.unwrap(), code: diag.errConformanceWithArgSurplus, msg: diag.conformanceWithArgSurplus(name, declared: "{declared}", given: "{supplied}"), errs: errs)
+		return true
+	end 'surplus'
+	checkFailCaused(c.modID, off: off, code: diag.errTypeArgumentCount, msg: diag.genericArityMismatch(name, expected: "{declared}", supplied: "{supplied}"), cause: diag.rawSurfaceCause(name), errs: errs)
+	return true
+end 'refusesArity'
 
 // instantiateTable is the instance of Table or SideTable that `Table with (K, T)` writes: its key K, which the verify stage holds to a
 // ranged alias that implements TableKey (verifyKeys), and its element T. The instance holds the element first, as every
 // array's does.
-function instantiateTable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, base ast.TypeID, written ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeID
+function instantiateTable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, base ast.TypeID, written ast.TypeIDList) returns ast.TypeID
 	let key = try written.get(0) otherwise panic("check: a Table instance with no key, whose count was checked")
 	let element = try written.get(1) otherwise panic("check: a Table instance with no element, whose count was checked")
 	if key != p.builtins.erasedTy then c.pendingKeys.push(PendingKey.make(c.aliasAt if c.declaringAlias else off, key: key))
 	var args = ast.TypeIDList.create(0)
 	args.push(element)
 	args.push(key)
+	return boundInstance(c, p: p, ms: ms, off: off, base: base, args: args)
+end 'instantiateTable'
+
+// boundInstance is the instance of base at args, whose borrow-free parameters and bounds the verify stage holds args to.
+function boundInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, base ast.TypeID, args ast.TypeIDList) returns ast.TypeID
 	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: base).typeParams)
 	queueBorrowFree(c, p: p, ms: ms, off: off, params: params, args: args)
 	queueBounds(c, p: p, ms: ms, off: off, params: params, args: args)
 	return ast.instantiateType(ms.types, reads: p.types, origin: base, args: args)
-end 'instantiateTable'
+end 'boundInstance'
 
 // resolveBoundTypeRef is the interface that a bound or an 'implements' names, the instance of a generic one at the types
 // its 'with' binds. A bound binds every associated type, since a call through it is typed by them; a conformance that
@@ -1654,33 +1669,9 @@ function verifyInterfaceTarget(mutates c Checker, p ast.Project, mutates ms ast.
 	let argsRef = ast.typeRefTypeArgsRef(ms.tree(), id: tr)
 	let argCount = ms.tree().listLen(argsRef)
 	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: tid).typeParams)
-	let listed = ast.typeRefIsList(ms.tree(), id: tr)
-	if params.count() == 0 'plain'
-		if argCount > 0 and listed 'listed'
-			refuseSurplusList(c, p: p, ms: ms, argsRef: argsRef, tName: tName, declared: params.count(), errs: errs)
-			return ast.noType
-		end 'listed'
-		if argCount > 0 and isBound 'bound'
-			failNotGeneric(c, off: off, name: tName, errs: errs)
-			return ast.noType
-		end 'bound'
-		// A bare argument that an interface with no associated type has nothing to bind is no part of the conformance, as
-		// maxon reads it: a comma after it belongs to the `implements` list.
-		return tid
-	end 'plain'
 	if argCount == 0 and not isBound then return tid
-	if listed and argCount > params.count() and params.count() > 1 'surplus'
-		refuseSurplusList(c, p: p, ms: ms, argsRef: argsRef, tName: tName, declared: params.count(), errs: errs)
-		return ast.noType
-	end 'surplus'
-	if argCount != params.count() 'badCount'
-		var names = ast.StringList.create(0)
-		for i in 0 upto params.count() 'names'
-			names.push(ast.typeEntry(ms.types, reads: p.types, t: params.get(i)).name.clone())
-		end 'names'
-		checkFail(c.modID, off: off, code: diag.errTypeArgumentCount, msg: "the interface '{tName}' binds {params.count()} associated type(s) and {argCount} were given: write '{ast.instanceSpelling(tName, args: names)}' with the type of each", errs: errs)
-		return ast.noType
-	end 'badCount'
+	if refusesArity(c, off: off, name: tName, declared: params.count(), supplied: argCount, listAt: listOpenOf(ms, tr: tr), errs: errs) then return ast.noType
+	if argCount == 0 then return tid
 	var args = ast.TypeIDList.create(0)
 	for i in 0 upto argCount 'args'
 		let at = resolveBindingArg(c, p: p, ms: ms, tr: ms.tree().listAt(argsRef, index: i) as ast.NodeID, selfTy: selfTy, errs: errs)
@@ -1691,11 +1682,12 @@ function verifyInterfaceTarget(mutates c Checker, p ast.Project, mutates ms ast.
 	return ast.instantiateType(ms.types, reads: p.types, origin: tid, args: args)
 end 'verifyInterfaceTarget'
 
-// refuseSurplusList refuses a parenthesized list that binds more types than the interface declares, at its parenthesis.
-function refuseSurplusList(c Checker, p ast.Project, ms ast.ModuleState, argsRef diag.U32, tName String, declared Count, mutates errs diag.ErrorList)
-	let first = ms.tree().listAt(argsRef, index: 0) as ast.NodeID
-	checkFail(c.modID, off: ms.tree().leadStart(first, lead: ast.LeadToken.listOpen), code: diag.errConformanceWithArgSurplus, msg: diag.conformanceWithArgSurplus(tName, declared: "{declared}", given: "{ms.tree().listLen(argsRef)}"), errs: errs)
-end 'refuseSurplusList'
+// listOpenOf is where the parenthesis opens of the type arguments tr writes, when it writes them as a list.
+function listOpenOf(ms ast.ModuleState, tr ast.NodeID) returns Option with diag.U32
+	if not ast.typeRefIsList(ms.tree(), id: tr) then return Option.none
+	let first = ms.tree().listAt(ast.typeRefTypeArgsRef(ms.tree(), id: tr), index: 0) as ast.NodeID
+	return Option.some(ms.tree().leadStart(first, lead: ast.LeadToken.listOpen))
+end 'listOpenOf'
 
 // resolveBindingArg resolves a type that a conformance or a bound binds an associated type to. A bare 'int' or 'float' is the
 // full range of its kind there, as in maxon, where an argument of a type argument list may be neither: the unnamed range,
@@ -1782,37 +1774,29 @@ function resolveNamedTypeRef(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	let off = ms.tree().startOf(tr)
 	let tName = ast.typeRefName(ms.tree(), id: tr).clone()
 	let argsRef = ast.typeRefTypeArgsRef(ms.tree(), id: tr)
-	let hasArgs = ms.tree().listLen(argsRef) > 0
+	let argCount = ms.tree().listLen(argsRef)
 	var tpSlotSlot as Count
 	if ast.resolutionOf(p, ms: ms).typeParamSlots.find(tr as Count, slot: tpSlotSlot) 'foundTpSlot'
 		let slot = ast.resolutionOf(p, ms: ms).typeParamSlots.valueAt(tpSlotSlot)
-		return resolveBoundTP(c, p: p, ms: ms, off: off, name: tName, slot: slot, hasArgs: hasArgs, errs: errs)
+		return resolveBoundTP(c, p: p, ms: ms, off: off, name: tName, slot: slot, argCount: argCount, errs: errs)
 	end 'foundTpSlot'
 	let qualCount = ms.tree().listLen(ast.typeRefQualifierRef(ms.tree(), id: tr))
 	if qualCount == 0 'unqual'
-		if tName == "bool" 'bl'
-			if hasArgs then failNotGeneric(c, off: off, name: "bool", errs: errs)
-			return p.builtins.boolTy
-		end 'bl'
-		if tName == "String" 'str'
-			if hasArgs then failNotGeneric(c, off: off, name: "String", errs: errs)
-			return p.builtins.stringTy
-		end 'str'
-		if tName == "Character" 'char'
-			if hasArgs then failNotGeneric(c, off: off, name: "Character", errs: errs)
-			return p.builtins.characterTy
-		end 'char'
-		if tName == "cstring" 'cstring'
-			if hasArgs then failNotGeneric(c, off: off, name: "cstring", errs: errs)
-			if refusesRawType(c, p: p, ms: ms, off: off, t: p.builtins.cStringTy, keeps: false, errs: errs) then return ast.noType
-			return p.builtins.cStringTy
-		end 'cstring'
+		let builtin = match consumes builtinNamed(p, name: tName) 'builtin'
+			some(t) gives t
+			none gives ast.noType
+		end 'builtin'
+		if builtin != ast.noType 'isBuiltin'
+			if refusesArity(c, off: off, name: tName, declared: 0, supplied: argCount, listAt: Option.none, errs: errs) then return ast.noType
+			if builtin == p.builtins.cStringTy and refusesRawType(c, p: p, ms: ms, off: off, t: builtin, keeps: false, errs: errs) then return ast.noType
+			return builtin
+		end 'isBuiltin'
 		if tName == "Self" 'slf'
 			if selfTy == ast.noType 'noS'
 				checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: diag.selfOutsideType("Self"), errs: errs)
 				return ast.noType
 			end 'noS'
-			if hasArgs then failNotGeneric(c, off: off, name: "Self", errs: errs)
+			if refusesArity(c, off: off, name: "Self", declared: 0, supplied: argCount, listAt: Option.none, errs: errs) then return ast.noType
 			return selfTy
 		end 'slf'
 		if tName == "int" and c.bareNumbers then return p.builtins.fullRangeIntTy
@@ -1852,8 +1836,16 @@ function resolveNamedTypeRef(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	return ast.noType
 end 'resolveNamedTypeRef'
 
-function resolveBoundTP(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, name String, slot Count, hasArgs bool, mutates errs diag.ErrorList) returns ast.TypeID
-	if hasArgs then failNotGeneric(c, off: off, name: name, errs: errs)
+function builtinNamed(p ast.Project, name String) returns Option with ast.TypeID
+	if name == "bool" then return Option.some(p.builtins.boolTy)
+	if name == "String" then return Option.some(p.builtins.stringTy)
+	if name == "Character" then return Option.some(p.builtins.characterTy)
+	if name == "cstring" then return Option.some(p.builtins.cStringTy)
+	return Option.none
+end 'builtinNamed'
+
+function resolveBoundTP(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, name String, slot Count, argCount Count, mutates errs diag.ErrorList) returns ast.TypeID
+	if refusesArity(c, off: off, name: name, declared: 0, supplied: argCount, listAt: Option.none, errs: errs) then return ast.noType
 	let tpNode = ast.resolutionOf(p, ms: ms).typeParamAt(slot).id
 	match ast.paramType(p, ms: ms, module: c.modID, node: tpNode) 'tid'
 		some(id) then return id
@@ -1908,7 +1900,7 @@ function applyTypeArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let argsRef = ast.typeRefTypeArgsRef(ms.tree(), id: tr)
 	let argCount = ms.tree().listLen(argsRef)
 	if ast.typeEntry(ms.types, reads: p.types, t: target).typeParams.count() == 0 'nonGen'
-		if argCount > 0 then failNotGeneric(c, off: off, name: tName, errs: errs)
+		if refusesArity(c, off: off, name: tName, declared: 0, supplied: argCount, listAt: Option.none, errs: errs) then return ast.noType
 		return target
 	end 'nonGen'
 	var resolvedArgs = ast.TypeIDList.create(0)

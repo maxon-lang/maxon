@@ -829,7 +829,7 @@ end 'main'
 <!-- test: held.a-generic-instance-conforming-through-extends -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 ⭐⭐ **`stdlib/Array.maxon`'s OWN SHAPE, TO THE LETTER.** `type ArrayIterator uses Element implements
-BidirectionalIterator with Element` with `interface BidirectionalIterator extends Iterator`, bound into
+BidirectionalIterator with Element` with `interface BidirectionalIterator uses Element extends Iterator with Element`, bound into
 `Array`'s `implements … Iterable with (Element, ArrayIter)` and held at `Iterator` by
 `typealias ElementIterator = Iterator with Element`. Both facts are in play at once — the binding is a
 generic INSTANCE, and it reaches the holding only THROUGH `extends` — and the two are decided by different
@@ -842,7 +842,7 @@ interface Cursor uses Element
 	function advance(mutates self) throws IterationError
 end 'Cursor'
 
-interface BiCursor extends Cursor
+interface BiCursor uses Element extends Cursor with Element
 	function retreat() throws IterationError
 end 'BiCursor'
 
