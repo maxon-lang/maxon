@@ -17,8 +17,11 @@ typealias SlotFlags = Array with bool
 
 // slotsRenewed is whether every slot of f is renewed on every pass through f.
 function slotsRenewed(f ir.IrFunction) returns bool
+	// Never prepared: no instruction that names a slot calls anything.
+	let calls = ir.CallUses.new()
+	var reads = ir.RegList.create(0)
 	for s in 0 upto f.slots.count() 'slots'
-		if not slotRenewed(f, slot: s) then return false
+		if not slotRenewed(f, slot: s, calls: calls, reads: reads) then return false
 	end 'slots'
 	return true
 end 'slotsRenewed'
@@ -29,7 +32,7 @@ let slotUnstored = 1 as Count
 let slotHolds = 2 as Count
 
 // slotRenewed is whether the slot slot of f is renewed on every pass through f (see the top of this file).
-function slotRenewed(f ir.IrFunction, slot Count) returns bool
+function slotRenewed(f ir.IrFunction, slot Count, calls ir.CallUses, mutates reads ir.RegList) returns bool
 	if not addressGoesOnlyToCalls(f, slot: slot) then return false
 	// At each block's entry, the states that may hold there, as slotUnstored and slotHolds summed; slotUnknown until a path
 	// reaches it.
@@ -40,26 +43,22 @@ function slotRenewed(f ir.IrFunction, slot Count) returns bool
 		queued.push(false)
 	end 'blocks'
 	var work = SlotStates.create(0)
-	try at.set(0, value: slotUnstored) otherwise return false
+	try at.set(0, value: slotUnstored) otherwise panic("opt: a function with no entry block")
 	work.push(0)
-	try queued.set(0, value: true) otherwise return false
+	try queued.set(0, value: true) otherwise panic("opt: a function with no entry block")
 	while work.count() > 0 'walk'
 		let b = work.pop()
-		try queued.set(b, value: false) otherwise return false
-		var state = try at.get(b) otherwise return false
+		try queued.set(b, value: false) otherwise panic("opt: a queued block past the function's")
+		var state = try at.get(b) otherwise panic("opt: a queued block past the function's")
 		let block = f.blockAt(b)
 		for k in block.first upto block.endAt 'instrs'
 			let x = f.instrAt(k)
 			let fail = ir.failTarget(x)
-			if fail != ir.noBlock and not reachSlotState(at, queued: queued, work: work, b: ir.blockIndex(fail), state: state) then return false
-			if not touchesSlot(x, slot: slot) then continue 'instrs'
-			if x.op == ir.Opcode.opStoreSlot 'store'
-				state = slotHolds if not ir.storeSlotBorrow(x) else 0 as Count
-				continue 'instrs'
-			end 'store'
-			// Anything else reads the slot: its load, its address, its move and its drop.
-			if (state and slotUnstored) != 0 then return false
-			if x.op == ir.Opcode.opMoveSlot or x.op == ir.Opcode.opDropSlot then state = state and slotUnstored
+			if fail != ir.noBlock then reachSlotState(at, queued: queued, work: work, b: ir.blockIndex(fail), state: state)
+			if not ir.instrNamesSlot(x) or ir.instrSlot(x) != slot then continue 'instrs'
+			let after = slotAfter(f, x: x, calls: calls, reads: reads, state: state)
+			if not after.isSome() then return false
+			state = after.unwrap()
 		end 'instrs'
 		let t = block.term.clone()
 		if t.kind == ir.TermKind.termNone then return false
@@ -67,17 +66,17 @@ function slotRenewed(f ir.IrFunction, slot Count) returns bool
 			if (state and slotHolds) != 0 then return false
 			continue 'walk'
 		end 'exit'
-		if t.kind == ir.TermKind.termJump and not reachSlotState(at, queued: queued, work: work, b: ir.blockIndex(ir.jumpTarget(t)), state: state) then return false
+		if t.kind == ir.TermKind.termJump then reachSlotState(at, queued: queued, work: work, b: ir.blockIndex(ir.jumpTarget(t)), state: state)
 		if t.kind == ir.TermKind.termBranch 'branch'
-			if not reachSlotState(at, queued: queued, work: work, b: ir.blockIndex(ir.branchIfTrue(t)), state: state) then return false
-			if not reachSlotState(at, queued: queued, work: work, b: ir.blockIndex(ir.branchIfFalse(t)), state: state) then return false
+			reachSlotState(at, queued: queued, work: work, b: ir.blockIndex(ir.branchIfTrue(t)), state: state)
+			reachSlotState(at, queued: queued, work: work, b: ir.blockIndex(ir.branchIfFalse(t)), state: state)
 		end 'branch'
 		if t.kind == ir.TermKind.termSwitch 'switch'
-			if not reachSlotState(at, queued: queued, work: work, b: ir.blockIndex(ir.switchFallback(t)), state: state) then return false
+			reachSlotState(at, queued: queued, work: work, b: ir.blockIndex(ir.switchFallback(t)), state: state)
 			let start = ir.switchCasesStart(t)
 			for i in 0 upto ir.switchCasesCount(t) 'cases'
-				let target = f.caseAt(try start + i otherwise return false).target
-				if not reachSlotState(at, queued: queued, work: work, b: ir.blockIndex(target), state: state) then return false
+				let target = f.caseAt(try start + i otherwise panic("opt: a switch case past memory")).target
+				reachSlotState(at, queued: queued, work: work, b: ir.blockIndex(target), state: state)
 			end 'cases'
 		end 'switch'
 	end 'walk'
@@ -87,30 +86,49 @@ end 'slotRenewed'
 // slotUnknown is the state of a block that no path of the walk has reached yet.
 let slotUnknown = 4 as Count
 
-// reachSlotState joins state into the states at the entry of block b, and queues b where that adds to them; it is false where
-// b is past the blocks, which no IR has.
-function reachSlotState(mutates at SlotStates, mutates queued SlotFlags, mutates work SlotStates, b Count, state Count) returns bool
-	let old = try at.get(b) otherwise return false
+// reachSlotState joins state into the states at the entry of block b, and queues b where that adds to them.
+function reachSlotState(mutates at SlotStates, mutates queued SlotFlags, mutates work SlotStates, b Count, state Count)
+	let old = try at.get(b) otherwise panic("opt: an edge to a block past the function's")
 	let joined = state if old == slotUnknown else old or state
-	if joined == old then return true
-	try at.set(b, value: joined) otherwise return false
-	let waiting = try queued.get(b) otherwise return false
+	if joined == old then return
+	try at.set(b, value: joined) otherwise panic("opt: an edge to a block past the function's")
+	let waiting = try queued.get(b) otherwise panic("opt: an edge to a block past the function's")
 	if not waiting 'queue'
 		work.push(b)
-		try queued.set(b, value: true) otherwise return false
+		try queued.set(b, value: true) otherwise panic("opt: an edge to a block past the function's")
 	end 'queue'
-	return true
 end 'reachSlotState'
 
-// touchesSlot is whether x reads, writes, takes the address of, moves or drops the slot slot.
-function touchesSlot(x ir.Instr, slot Count) returns bool
-	if x.op == ir.Opcode.opStoreSlot then return ir.storeSlotSlot(x) == slot
-	if x.op == ir.Opcode.opLoadSlot then return ir.loadSlotSlot(x) == slot
-	if x.op == ir.Opcode.opSlotAddr then return ir.slotAddrSlot(x) == slot
-	if x.op == ir.Opcode.opMoveSlot then return ir.moveSlotSlot(x) == slot
-	if x.op == ir.Opcode.opDropSlot then return ir.dropSlotSlot(x) == slot
+// slotAfter is the state of the slot x names past x, from state before it, or none where x refuses the copy: it reads
+// the slot where a path may not have stored it yet, or does what leaves the slot unknown.
+function slotAfter(f ir.IrFunction, x ir.Instr, calls ir.CallUses, mutates reads ir.RegList, state Count) returns Option with Count
+	return match ir.operandUse(f, x: x, operand: ir.Operand.slot, calls: calls) 'use'
+		writes gives Option.some(slotHolds if takesARead(f, x: x, calls: calls, reads: reads) else 0 as Count)
+		reads or
+		projects or
+		keeps gives readSlot(state, after: state)
+		takes gives readSlot(state, after: 0 as Count)
+		observes or
+		changes or
+		unstated gives Option.none
+	end 'use'
+end 'slotAfter'
+
+// readSlot is after, the state past a read of the slot in state, or none where a path may not have stored it yet.
+function readSlot(state Count, after Count) returns Option with Count
+	if (state and slotUnstored) != 0 then return Option.none
+	return Option.some(after)
+end 'readSlot'
+
+// takesARead is whether x takes one of the registers it reads, which a store to a slot then owns.
+function takesARead(f ir.IrFunction, x ir.Instr, calls ir.CallUses, mutates reads ir.RegList) returns bool
+	reads.clear()
+	ir.instrReads(f, x: x, out: reads)
+	for i in 0 upto reads.count() 'reads'
+		if ir.operandUse(f, x: x, operand: ir.Operand.read(i), calls: calls) == ir.OperandUse.takes then return true
+	end 'reads'
 	return false
-end 'touchesSlot'
+end 'takesARead'
 
 // addressGoesOnlyToCalls is whether every address f takes of the slot slot is only an argument of a call, of a function or
 // of a runtime entry, and goes to no other instruction and to no edge.

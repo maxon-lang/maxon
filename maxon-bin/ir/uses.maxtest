@@ -61,21 +61,32 @@ test 'a runtime entry puts its arguments to the use its table names'
 	expectUse("insert", got: useOf(p, f: fb.f, k: 2 as Count, operand: Operand.read(0)), want: OperandUse.unstated)
 end 'a runtime entry puts its arguments to the use its table names'
 
-test 'a slot is written by a store, projected by a load, kept by its address and taken by its drop'
+// A load of a managed value lends what the slot reaches, so it projects the slot, and a load of a scalar reads it. A store
+// that borrows the value it stores leaves the slot keeping it.
+test 'a slot is written by a store, loaded, kept by its address and taken by its drop and its move'
 	var p = irProject()
 	var fb = usesMain(p)
 	let s = fb.slot(IrKind.kindManaged)
+	let n = fb.slot(IrKind.kindScalar)
 	let value = fb.regOf(IrKind.kindManaged)
-	fb.emit(newStoreSlot(s, src: value, borrow: false))
 	let loaded = fb.regOf(IrKind.kindManaged)
-	fb.emit(newLoadSlot(loaded, slot: s))
+	let word = fb.reg()
 	let address = fb.reg()
-	fb.emit(newSlotAddr(address, slot: s))
 	let ty = fb.typeIndex(p.builtins.countTy)
+	let moved = fb.regOf(IrKind.kindManaged)
+	let lent = fb.regOf(IrKind.kindManaged)
+	fb.emit(newStoreSlot(s, src: value, borrow: false))
+	fb.emit(newLoadSlot(loaded, slot: s))
+	fb.emit(newLoadSlot(word, slot: n))
+	fb.emit(newSlotAddr(address, slot: s))
 	fb.emit(newDropSlot(s, ty: ty))
-	expectUse("stored slot", got: useOf(p, f: fb.f, k: 0 as Count, operand: Operand.slot), want: OperandUse.writes)
+	fb.emit(newMoveSlot(moved, slot: s))
+	fb.emit(newStoreSlot(s, src: lent, borrow: true))
+	// By instruction, in the order emitted: what it does to the slot it names.
+	let slotUses = [OperandUse.writes, OperandUse.projects, OperandUse.reads, OperandUse.keeps, OperandUse.takes, OperandUse.takes, OperandUse.writes]
+	for k in 0 upto slotUses.count() 'slots'
+		expectUse("the slot of instruction {k}", got: useOf(p, f: fb.f, k: k as Count, operand: Operand.slot), want: slotUses.get(k))
+	end 'slots'
 	expectUse("stored value", got: useOf(p, f: fb.f, k: 0 as Count, operand: Operand.read(0)), want: OperandUse.takes)
-	expectUse("loaded", got: useOf(p, f: fb.f, k: 1 as Count, operand: Operand.slot), want: OperandUse.projects)
-	expectUse("address", got: useOf(p, f: fb.f, k: 2 as Count, operand: Operand.slot), want: OperandUse.keeps)
-	expectUse("dropped", got: useOf(p, f: fb.f, k: 3 as Count, operand: Operand.slot), want: OperandUse.takes)
-end 'a slot is written by a store, projected by a load, kept by its address and taken by its drop'
+	expectUse("borrowed", got: useOf(p, f: fb.f, k: 6 as Count, operand: Operand.read(0)), want: OperandUse.keeps)
+end 'a slot is written by a store, loaded, kept by its address and taken by its drop and its move'

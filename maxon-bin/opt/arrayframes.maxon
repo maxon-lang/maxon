@@ -259,7 +259,7 @@ export type ArrayFrames
 				self.keepPlaces()
 				continue 'instrs'
 			end 'room'
-			if x.op == ir.Opcode.opDrop and plainElements(f, x: x, tt: tt, types: types) then continue 'instrs'
+			if x.op == ir.Opcode.opDrop and plainElements(tt, types: types, t: ir.dropTy(f, x: x)) then continue 'instrs'
 			self.keepOutOfPlace(f, x: x)
 		end 'instrs'
 		for b in 0 upto f.blocks.count() 'terms'
@@ -294,12 +294,19 @@ export type ArrayFrames
 	function slotUse(mutates self, f ir.IrFunction, x ir.Instr, tt ast.TypeSlot, types ast.TypeTable) returns bool
 		let a = table.itemAt(slotArray, at: ir.instrSlot(x))
 		if a == noFrameArray then return false
-		if x.op == ir.Opcode.opLoadSlot or x.op == ir.Opcode.opSlotAddr or x.op == ir.Opcode.opStoreSlot then return true
-		if x.op == ir.Opcode.opDropSlot 'drop'
-			let content = ast.contentType(tt, reads: types, t: ir.dropSlotTy(f, x: x))
-			if ast.typeKind(tt, reads: types, t: content) == ast.TypeKind.builtinArray and not ir.holdsManaged(tt, reads: types, t: ast.typeArgAt(tt, reads: types, t: content, index: 0)) then return true
-		end 'drop'
-		table.setItemAt(kept, at: a - 1, value: true)
+		// A slot at keeps leaves its array in place where a register at keeps does not (leavesInPlace): the borrow that a slot's
+		// address keeps is its dst, which placeOfReg tracks and useArgs and keepPlaces check.
+		let leaves = match ir.operandUse(f, x: x, operand: ir.Operand.slot, calls: calls) 'use'
+			reads or
+			projects or
+			writes or
+			keeps gives true
+			takes gives x.op == ir.Opcode.opDropSlot and plainElements(tt, types: types, t: ir.dropSlotTy(f, x: x))
+			observes or
+			changes or
+			unstated gives false
+		end 'use'
+		if not leaves then table.setItemAt(kept, at: a - 1, value: true)
 		return true
 	end 'slotUse'
 
@@ -417,10 +424,10 @@ function leavesInPlace(use ir.OperandUse) returns bool
 	return use == ir.OperandUse.reads or use == ir.OperandUse.projects or use == ir.OperandUse.writes
 end 'leavesInPlace'
 
-// plainElements is whether the drop x is of an array whose elements have nothing to drop, so that the box and the buffer
-// are all it frees.
-function plainElements(f ir.IrFunction, x ir.Instr, tt ast.TypeSlot, types ast.TypeTable) returns bool
-	let content = ast.contentType(tt, reads: types, t: ir.dropTy(f, x: x))
+// plainElements is whether a drop of the type t is of an array whose elements have nothing to drop, so that the box and the
+// buffer are all it frees.
+function plainElements(tt ast.TypeSlot, types ast.TypeTable, t ast.TypeID) returns bool
+	let content = ast.contentType(tt, reads: types, t: t)
 	if ast.typeKind(tt, reads: types, t: content) != ast.TypeKind.builtinArray then return false
 	return not ir.holdsManaged(tt, reads: types, t: ast.typeArgAt(tt, reads: types, t: content, index: 0))
 end 'plainElements'

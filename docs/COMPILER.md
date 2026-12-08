@@ -2827,17 +2827,18 @@ what a later pass such as reference counting or an optimization changes.
   the edges' arguments included) and writes (`instrWrites`, a call's error register included). `SuccessorVisitor` gives a
   terminator's edges with their arguments.
 - What an instruction does to one of its operands is `ir.operandUse` (`maxon-bin/ir/uses.maxon`), the one answer that the passes
-  which remove, merge or move a value ask (copy elision, the arrays made frame areas, the parameters that leave an array where
-  it is, the verifier's rule of the datums). It is one of `reads` (reads what the operand reaches, changes and keeps nothing),
-  `projects` (as `reads`, and the result reaches inside the operand, so the asker follows the result), `observes` (the word
-  itself, as a number), `writes` (words already there, so nothing grows, moves or is freed), `changes` (may grow, move,
-  replace or free what the operand reaches, not the operand's own box), `keeps` (a borrow of the operand outlives the
-  instruction), `takes` (the value moves in and its new owner frees it) and `unstated` (the instruction cannot say: an argument of a runtime
-  entry that neither only reads nor writes in place, of an import, a system call, code or a host call, or of a call through a
-  value or a witness other than its closure or receiver). `takes` and `unstated` are out of sight to every asker. The
-  arguments of a direct call or an `async` are answered by what the callee does to the parameter word they pass
-  (`ir.paramWordAccess`, which a pass reads once per function through `ir.CallUses`), and those of a runtime entry by its row's
-  Arrays column (`ir.onlyReads`, `ir.writesInPlace`). A terminator's operand is not asked.
+  which remove, merge or move a value ask (copy elision, SSA construction, the slot addresses made slots, the slots a copy may
+  keep, the arrays made frame areas, the parameters that leave an array where it is, the verifier's rule of the datums). It is one
+  of `reads` (reads what the operand reaches, changes and keeps nothing), `projects` (as `reads`, and the result reaches inside
+  the operand, so the asker follows the result), `observes` (the word itself, as a number), `writes` (words already there, so
+  nothing grows, moves or is freed), `changes` (may grow, move, replace or free what the operand reaches, not the operand's own
+  box), `keeps` (a borrow of the operand outlives the instruction), `takes` (the value moves in and its new owner frees it) and
+  `unstated` (the instruction cannot say: an argument of a runtime entry that neither only reads nor writes in place, of an
+  import, a system call, code or a host call, or of a call through a value or a witness other than its closure or receiver).
+  `takes` and `unstated` are out of sight to every asker. Of a slot, `writes` replaces its whole value without dropping the one it
+  held, and `takes` leaves it holding nothing. The arguments of a direct call or an `async` are answered by what the callee does
+  to the parameter word they pass (`ir.paramWordAccess`, which a pass reads once per function through `ir.CallUses`), and those of
+  a runtime entry by its row's Arrays column (`ir.onlyReads`, `ir.writesInPlace`). A terminator's operand is not asked.
 
 | Group | Instructions |
 |---|---|

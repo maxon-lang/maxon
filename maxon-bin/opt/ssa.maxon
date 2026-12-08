@@ -84,9 +84,12 @@ export type Ssa
 	// names is, when the function keeps spans, the binding of the source that each slot holds (ir.slotNames), which renaming
 	// gives each register a promoted slot becomes and compaction each slot that stays.
 	var names as ir.SlotNames
+	// Never prepared: no instruction that names a slot calls anything.
+	var calls as ir.CallUses
+	var reads as ir.RegList
 
 	export static function new() returns Ssa
-		return Ssa{analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useSegs: ir.Csr.new(), defSegs: ir.Csr.new(), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramsByBlock: ir.Csr.new(), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeroScalar: ir.noReg, zeroManaged: ir.noReg, zeroString: ir.noReg, retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0)}
+		return Ssa{analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useSegs: ir.Csr.new(), defSegs: ir.Csr.new(), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramsByBlock: ir.Csr.new(), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeroScalar: ir.noReg, zeroManaged: ir.noReg, zeroString: ir.noReg, retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0), calls: ir.CallUses.new(), reads: ir.RegList.create(0)}
 	end 'new'
 
 	// construct puts the function f, which keeps the verifier's rules, and the bodies of its behaviours and closures in
@@ -138,19 +141,23 @@ export type Ssa
 			try promotable.set(v, value: true) otherwise panic("promotable: index out of range")
 		end 'all'
 		for k in 0 upto f.instrs.count() 'instrs'
-			let op = f.instrs.get(k).op
-			if op == ir.Opcode.opSlotAddr 'addr'
-				try promotable.set(ir.slotAddrSlot(f.instrs.get(k)), value: false) otherwise panic("promotable: index out of range")
-			end 'addr' else if op == ir.Opcode.opLoadSlot 'load'
-				let v = ir.loadSlotSlot(f.instrs.get(k))
-				self.requireKind(f, v: v, r: f.instrs.get(k).dst)
-			end 'load' else if op == ir.Opcode.opMoveSlot 'move'
-				let v = ir.moveSlotSlot(f.instrs.get(k))
-				self.requireKind(f, v: v, r: f.instrs.get(k).dst)
-			end 'move' else if op == ir.Opcode.opStoreSlot 'store'
-				let v = ir.storeSlotSlot(f.instrs.get(k))
-				self.requireKind(f, v: v, r: ir.storeSlotSrc(f.instrs.get(k)))
-			end 'store'
+			let x = f.instrAt(k)
+			if not ir.instrNamesSlot(x) then continue 'instrs'
+			let v = ir.instrSlot(x)
+			// slotInstr replaces the instruction of a promoted slot outright, so each of its registers becomes the slot's value.
+			reads.clear()
+			ir.instrReads(f, x: x, out: reads)
+			let promotes = match ir.operandUse(f, x: x, operand: ir.Operand.slot, calls: calls) 'use'
+				reads or
+				projects or
+				writes or
+				takes gives registersOfKind(f, x: x, reads: reads, from: 0 as Count, kind: f.slotAt(v))
+				keeps or
+				observes or
+				changes or
+				unstated gives false
+			end 'use'
+			if not promotes then try promotable.set(v, value: false) otherwise panic("promotable: index out of range")
 		end 'instrs'
 		ir.resetCounts(newSlot, n: n)
 		var stays = 0 as Count
@@ -165,12 +172,6 @@ export type Ssa
 		kept = try kept + stays otherwise panic("opt: a count past memory")
 		return moved > 0
 	end 'classify'
-
-	// requireKind keeps the slot v in the frame when the register r that it is read into or stored from is of another kind,
-	// since a register in its place would then change kind.
-	function requireKind(mutates self, f ir.IrFunction, v Count, r ir.Reg)
-		if f.regAt(ir.regIndex(r)) != f.slotAt(v) then try promotable.set(v, value: false) otherwise panic("promotable: index out of range")
-	end 'requireKind'
 
 	// splitEntry gives a function whose entry is the target of an edge, a loop at its start, a new entry that only jumps to
 	// the old one, which becomes the last block: the entry takes no parameters, and a join may need some.
@@ -203,20 +204,20 @@ export type Ssa
 		defTo.clear()
 		for s in 0 upto analysis.flow.segCount() 'segs'
 			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
-				let op = f.instrAt(k).op
-				if op == ir.Opcode.opLoadSlot 'load'
-					self.noteUse(ir.loadSlotSlot(f.instrAt(k)), s: s)
-				end 'load' else if op == ir.Opcode.opStoreSlot 'store'
-					self.noteDef(ir.storeSlotSlot(f.instrAt(k)), s: s)
-				end 'store' else if op == ir.Opcode.opMoveSlot 'move'
-					let v = ir.moveSlotSlot(f.instrAt(k))
-					self.noteUse(v, s: s)
-					self.noteDef(v, s: s)
-				end 'move' else if op == ir.Opcode.opDropSlot 'drop'
-					let v = ir.dropSlotSlot(f.instrAt(k))
-					self.noteUse(v, s: s)
-					self.noteDef(v, s: s)
-				end 'drop'
+				let x = f.instrAt(k)
+				if not ir.instrNamesSlot(x) then continue 'instrs'
+				let v = ir.instrSlot(x)
+				if not (try promotable.get(v) otherwise panic("promotable: index out of range")) then continue 'instrs'
+				match ir.operandUse(f, x: x, operand: ir.Operand.slot, calls: calls) 'use'
+					reads or
+					projects then self.noteUse(v, s: s)
+					writes then self.noteDef(v, s: s)
+					takes then self.noteTake(v, s: s)
+					keeps or
+					observes or
+					changes or
+					unstated then panic("opt: a promoted slot at a use that classify refuses")
+				end 'use'
 			end 'instrs'
 		end 'segs'
 		useSegs.build(useFrom, targets: useTo, nodes: n)
@@ -225,7 +226,7 @@ export type Ssa
 
 	function noteUse(mutates self, v Count, s Count)
 		let mark = table.successor(s)
-		if not (try promotable.get(v) otherwise panic("promotable: index out of range")) or (try defMark.get(v) otherwise panic("defMark: index out of range")) == mark or (try useMark.get(v) otherwise panic("useMark: index out of range")) == mark then return
+		if (try defMark.get(v) otherwise panic("defMark: index out of range")) == mark or (try useMark.get(v) otherwise panic("useMark: index out of range")) == mark then return
 		try useMark.set(v, value: mark) otherwise panic("useMark: index out of range")
 		useFrom.push(v)
 		useTo.push(s)
@@ -233,11 +234,17 @@ export type Ssa
 
 	function noteDef(mutates self, v Count, s Count)
 		let mark = table.successor(s)
-		if not (try promotable.get(v) otherwise panic("promotable: index out of range")) or (try defMark.get(v) otherwise panic("defMark: index out of range")) == mark then return
+		if (try defMark.get(v) otherwise panic("defMark: index out of range")) == mark then return
 		try defMark.set(v, value: mark) otherwise panic("defMark: index out of range")
 		defFrom.push(v)
 		defTo.push(s)
 	end 'noteDef'
+
+	// noteTake records an instruction that takes the slot's value, which reads it before it leaves the slot empty.
+	function noteTake(mutates self, v Count, s Count)
+		self.noteUse(v, s: s)
+		self.noteDef(v, s: s)
+	end 'noteTake'
 
 	// place gives each join where a promoted slot is live, in the iterated dominance frontier of the segments that write it,
 	// a parameter for it.
@@ -399,8 +406,8 @@ export type Ssa
 			opLoadSlot or
 			opStoreSlot or
 			opMoveSlot or
-			opDropSlot then self.slotInstr(f, k: k, op: op)
-			opSlotAddr then ir.setInstrSlot(f.instrAt(k), slot: try newSlot.get(ir.slotAddrSlot(f.instrAt(k))) otherwise panic("newSlot: index out of range"))
+			opDropSlot or
+			opSlotAddr then self.slotInstr(f, k: k, op: op)
 			opNone or
 			opConst or
 			opStr or
@@ -508,8 +515,8 @@ export type Ssa
 		end 'op'
 	end 'instr'
 
-	// slotInstr renames the instruction instrs[k], of op, which loads, stores, moves or drops a slot: a slot that stays is
-	// renumbered, and a promoted one's value is read from and written to the registers that hold it.
+	// slotInstr renames the instruction instrs[k], of op, which names a slot: a slot that stays is renumbered, and a promoted
+	// one's value is read from and written to the registers that hold it.
 	function slotInstr(mutates self, mutates f ir.IrFunction, k Count, op ir.Opcode)
 		let v = ir.instrSlot(f.instrAt(k))
 		if not (try promotable.get(v) otherwise panic("promotable: index out of range")) 'stays'
@@ -535,7 +542,9 @@ export type Ssa
 			let ty = f.instrAt(k).c
 			_ = exchange(f.instrAt(k), value: ir.newDrop(value, ty: ty))
 			self.set(v, r: knownEmpty)
-		end 'drop' else 'other'
+		end 'drop' else if op == ir.Opcode.opSlotAddr 'address'
+			panic("opt: a slot whose address is taken was promoted")
+		end 'address' else 'other'
 			panic("opt: an instruction that names no slot is renamed as one")
 		end 'other'
 	end 'slotInstr'

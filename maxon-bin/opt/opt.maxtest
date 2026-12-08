@@ -33,9 +33,28 @@ function emitNeg(mutates f ir.IrFunction, src ir.Reg, fail ir.BlockID) returns C
 	return emitTo(f, x: ir.newNeg(dst, src: src, fail: fail))
 end 'emitNeg'
 
+// loadedParam loads the parameter param of f into a new register of kind.
+function loadedParam(mutates f ir.IrFunction, param Count, kind ir.IrKind) returns ir.Reg
+	let reg = f.newReg(kind)
+	_ = emitTo(f, x: ir.newLoadParam(reg, param: param))
+	return reg
+end 'loadedParam'
+
+// loadedSlot loads the slot slot of f into a new register of kind.
+function loadedSlot(mutates f ir.IrFunction, slot Count, kind ir.IrKind) returns ir.Reg
+	let reg = f.newReg(kind)
+	_ = emitTo(f, x: ir.newLoadSlot(reg, slot: slot))
+	return reg
+end 'loadedSlot'
+
+// endInOneBlock puts every instruction of f in one block that returns ret.
+function endInOneBlock(mutates f ir.IrFunction, ret ir.Reg)
+	f.blocks.push(ir.Block.make(0, endAt: f.instrs.count(), params: 0, paramCount: 0, term: ir.newRet(ret)))
+end 'endInOneBlock'
+
 // oneBlockFlow puts every instruction of f in one block that returns ret, and gives the flow of f.
 function oneBlockFlow(mutates f ir.IrFunction, ret ir.Reg) returns ir.Flow
-	f.blocks.push(ir.Block.make(0, endAt: f.instrs.count(), params: 0, paramCount: 0, term: ir.newRet(ret)))
+	endInOneBlock(f, ret: ret)
 	var flow = ir.Flow.new()
 	flow.build(f)
 	return flow
@@ -54,8 +73,7 @@ let operandHigh = 3 as ir.Reg
 function operandFunction(name String, low ir.Word, high ir.Word) returns ir.IrFunction
 	var f = ir.IrFunction.new(0 as ast.FuncID, name: name.clone(), paramCount: 2)
 	for param in 0 upto 2 'params'
-		let reg = f.newReg(ir.IrKind.kindScalar)
-		_ = emitTo(f, x: ir.newLoadParam(reg, param: param))
+		_ = loadedParam(f, param: param, kind: ir.IrKind.kindScalar)
 	end 'params'
 	let lowReg = f.newReg(ir.IrKind.kindScalar)
 	_ = emitTo(f, x: ir.newConst(lowReg, value: low))
@@ -192,13 +210,77 @@ test 'a vector of two constant words folds to a vector constant'
 	var f = b.b.finish()
 	var fold = Fold.new()
 	fold.foldFunction(f, raises: true)
-	var constants = 0 as Count
-	var words = 0 as Count
-	for k in 0 upto f.instrs.count() 'instrs'
-		if f.instrs.get(k).op == ir.Opcode.opVecConst then constants = constants + 1
-		if f.instrs.get(k).op == ir.Opcode.opVecFromWords then words = words + 1
-	end 'instrs'
+	let constants = countOps(f, op: ir.Opcode.opVecConst)
+	let words = countOps(f, op: ir.Opcode.opVecFromWords)
 	if constants != 1 or words != 1 'differs'
 		panic("{constants} vector constants and {words} vectors of words, not one of each")
 	end 'differs'
 end 'a vector of two constant words folds to a vector constant'
+
+function countOps(f ir.IrFunction, op ir.Opcode) returns Count
+	var count = 0 as Count
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrs.get(k).op == op then count = count + 1
+	end 'instrs'
+	return count
+end 'countOps'
+
+function expectOps(f ir.IrFunction, op ir.Opcode, count Count, label String)
+	let got = countOps(f, op: op)
+	if got != count then panic("{label}: {got} of {ir.opcodeName(op)}, not {count}")
+end 'expectOps'
+
+// addressedSlotFunction is a function of one parameter whose one slot of kind has its address taken, the parameter written
+// through that address and a register of the slot's kind read back through it, which lowering never makes of an owning value.
+function addressedSlotFunction(name String, kind ir.IrKind) returns ir.IrFunction
+	var f = ir.IrFunction.new(0 as ast.FuncID, name: name.clone(), paramCount: 1)
+	let slot = f.newSlot(kind)
+	let value = loadedParam(f, param: 0, kind: kind)
+	let addr = f.newReg(ir.IrKind.kindScalar)
+	_ = emitTo(f, x: ir.newSlotAddr(addr, slot: slot))
+	_ = emitTo(f, x: ir.newStoreAt(addr, src: value))
+	let back = f.newReg(kind)
+	_ = emitTo(f, x: ir.newLoadAt(back, addr: addr, filled: false))
+	endInOneBlock(f, ret: back)
+	return f
+end 'addressedSlotFunction'
+
+// A write of a managed value through a slot's address drops the value the slot held, which a store of the slot does not, so a
+// managed slot written so stays addressed; a scalar written and read the same way is made a store and a load of the slot.
+test 'a managed slot that an owning store writes through its address is kept'
+	var slots = SlotAddrs.new()
+	var managed = addressedSlotFunction("owning", kind: ir.IrKind.kindManaged)
+	if slots.promote(managed) then panic("a managed slot written through its address is promoted")
+	expectOps(managed, op: ir.Opcode.opSlotAddr, count: 1, label: "the managed slot")
+	expectOps(managed, op: ir.Opcode.opStoreAt, count: 1, label: "the managed slot")
+	expectOps(managed, op: ir.Opcode.opLoadAt, count: 1, label: "the managed slot")
+	expectOps(managed, op: ir.Opcode.opStoreSlot, count: 0, label: "the managed slot")
+	var scalar = addressedSlotFunction("plain", kind: ir.IrKind.kindScalar)
+	if not slots.promote(scalar) then panic("a scalar slot written through its address is not promoted")
+	expectOps(scalar, op: ir.Opcode.opSlotAddr, count: 0, label: "the scalar slot")
+	expectOps(scalar, op: ir.Opcode.opStoreAt, count: 0, label: "the scalar slot")
+	expectOps(scalar, op: ir.Opcode.opLoadAt, count: 0, label: "the scalar slot")
+	expectOps(scalar, op: ir.Opcode.opStoreSlot, count: 1, label: "the scalar slot")
+	expectOps(scalar, op: ir.Opcode.opLoadSlot, count: 1, label: "the scalar slot")
+end 'a managed slot that an owning store writes through its address is kept'
+
+// A register in the place of a promoted slot's value would change kind where the slot is stored from, or loaded into, a
+// register of another kind than its own, so such a slot stays in the frame; a slot of its own kind's registers is promoted.
+test 'a scalar slot written from or read into a register of another kind stays in the frame'
+	var f = ir.IrFunction.new(0 as ast.FuncID, name: "kinds".clone(), paramCount: 2)
+	let text = loadedParam(f, param: 0, kind: ir.IrKind.kindString)
+	let word = loadedParam(f, param: 1, kind: ir.IrKind.kindScalar)
+	let written = f.newSlot(ir.IrKind.kindScalar)
+	let read = f.newSlot(ir.IrKind.kindScalar)
+	let plain = f.newSlot(ir.IrKind.kindScalar)
+	_ = emitTo(f, x: ir.newStoreSlot(written, src: text, borrow: false))
+	_ = loadedSlot(f, slot: read, kind: ir.IrKind.kindString)
+	_ = emitTo(f, x: ir.newStoreSlot(plain, src: word, borrow: false))
+	let readWord = loadedSlot(f, slot: plain, kind: ir.IrKind.kindScalar)
+	endInOneBlock(f, ret: readWord)
+	var ssa = Ssa.new()
+	ssa.construct(f)
+	if ssa.promoted != 1 or ssa.kept != 2 then panic("{ssa.promoted} slots promoted and {ssa.kept} kept, not 1 and 2")
+	expectOps(f, op: ir.Opcode.opStoreSlot, count: 1, label: "the slots after construction")
+	expectOps(f, op: ir.Opcode.opLoadSlot, count: 1, label: "the slots after construction")
+end 'a scalar slot written from or read into a register of another kind stays in the frame'

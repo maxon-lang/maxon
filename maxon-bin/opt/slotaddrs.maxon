@@ -17,15 +17,20 @@
 // noSlotAddr is what slotOfReg holds for a register that is no slot's address.
 let noSlotAddr = 0 as Count
 
+// addressPlace is the place of the address among the registers a word or a byte read or write through it reads.
+let addressPlace = 0 as Count
+
 export type SlotAddrs
 	// By register: the slot, plus 1, whose address it is, or noSlotAddr.
 	var slotOfReg as Array with Count
 	// By slot: whether it stays in the frame, which every slot does that no `addr` names or that is no scalar's.
 	var kept as Array with bool
 	var reads as ir.RegList
+	// Never prepared: the reads and writes through an address that it answers for call nothing.
+	var calls as ir.CallUses
 
 	export static function new() returns SlotAddrs
-		return SlotAddrs{slotOfReg: Array.create(0), kept: Array.create(0), reads: ir.RegList.create(0)}
+		return SlotAddrs{slotOfReg: Array.create(0), kept: Array.create(0), reads: ir.RegList.create(0), calls: ir.CallUses.new()}
 	end 'new'
 
 	// promote makes loads and stores of the slots of f whose address only word and byte reads and writes of their own kind
@@ -60,7 +65,8 @@ export type SlotAddrs
 	end 'promote'
 
 	// findAddresses records the slot each register that an `addr` gives is the address of, and keeps every slot but the
-	// scalars that one names, and gives whether f has such an `addr`.
+	// scalars that one names, and gives whether f has such an `addr`. It follows the `addr` itself, not what it does to the
+	// slot: its dst is the slot's word address, through which a word read or write can become a slot's load or store.
 	function findAddresses(mutates self, f ir.IrFunction) returns bool
 		ir.resetCounts(slotOfReg, n: f.regs.count())
 		ir.resetFlags(kept, n: f.slots.count())
@@ -83,28 +89,21 @@ export type SlotAddrs
 		return true
 	end 'findAddresses'
 
-	// findUses keeps each slot whose address an instruction or a terminator of f reads as anything but the place of a word
-	// or a byte it reads or writes as a scalar.
+	// findUses keeps each slot whose address an instruction or a terminator of f reads anywhere but the address place of a
+	// word or a byte read or written through it, and each whose address such a read or write puts to another use (useWord).
 	function findUses(mutates self, f ir.IrFunction)
 		for k in 0 upto f.instrs.count() 'instrs'
 			let x = f.instrAt(k)
-			if x.op == ir.Opcode.opLoadAt 'load'
-				self.useWord(f, addr: ir.loadAtAddr(x), kind: kindOf(f, r: x.dst), writes: false)
-			end 'load' else if x.op == ir.Opcode.opLoadByteAt 'loadByte'
-				self.useWord(f, addr: ir.loadByteAtAddr(x), kind: kindOf(f, r: x.dst), writes: false)
-			end 'loadByte' else if x.op == ir.Opcode.opStoreAt 'store'
-				self.useWord(f, addr: ir.storeAtAddr(x), kind: kindOf(f, r: ir.storeAtSrc(x)), writes: true)
-				self.keepRead(ir.storeAtSrc(x))
-			end 'store' else if x.op == ir.Opcode.opStoreByteAt 'storeByte'
-				self.useWord(f, addr: ir.storeByteAtAddr(x), kind: kindOf(f, r: ir.storeByteAtSrc(x)), writes: true)
-				self.keepRead(ir.storeByteAtSrc(x))
-			end 'storeByte' else 'other'
-				reads.clear()
-				ir.instrReads(f, x: x, out: reads)
-				for i in 0 upto reads.count() 'reads'
-					self.keepRead(table.itemAt(reads, at: i))
-				end 'reads'
-			end 'other'
+			reads.clear()
+			ir.instrReads(f, x: x, out: reads)
+			for i in 0 upto reads.count() 'reads'
+				let r = table.itemAt(reads, at: i)
+				if i == addressPlace and readsThroughAddress(x.op) 'through'
+					self.useWord(f, x: x, addr: r)
+				end 'through' else 'other'
+					self.keepRead(r)
+				end 'other'
+			end 'reads'
 		end 'instrs'
 		for b in 0 upto f.blocks.count() 'terms'
 			reads.clear()
@@ -115,13 +114,23 @@ export type SlotAddrs
 		end 'terms'
 	end 'findUses'
 
-	// useWord keeps the slot whose address addr is when what is read or written through it is of another kind than the slot's,
-	// or is written and no scalar: a managed value that a write puts in the place drops the one it held, which a slot's store
-	// does not.
-	function useWord(mutates self, f ir.IrFunction, addr ir.Reg, kind ir.IrKind, writes bool)
+	// useWord keeps the slot whose address addr is, which x, whose reads are in reads, reads at the address place, unless x
+	// only reads or writes there words of the slot's kind. A managed value that a write puts in the place drops the one it
+	// held, which a slot's store does not: ir.operandUse says that write changes the place.
+	function useWord(mutates self, f ir.IrFunction, x ir.Instr, addr ir.Reg)
 		let slot = table.itemAt(slotOfReg, at: ir.regIndex(addr))
 		if slot == noSlotAddr then return
-		if kind != slotKindOf(f, v: slot - 1) or (writes and kind != ir.IrKind.kindScalar) then table.setItemAt(kept, at: slot - 1, value: true)
+		let leaves = match ir.operandUse(f, x: x, operand: ir.Operand.read(addressPlace), calls: calls) 'use'
+			reads or
+			projects or
+			writes gives registersOfKind(f, x: x, reads: reads, from: table.successor(addressPlace), kind: slotKindOf(f, v: slot - 1))
+			observes or
+			changes or
+			keeps or
+			takes or
+			unstated gives false
+		end 'use'
+		if not leaves then table.setItemAt(kept, at: slot - 1, value: true)
 	end 'useWord'
 
 	// keepRead keeps the slot whose address r is, which something reads as a value.
@@ -138,6 +147,23 @@ export type SlotAddrs
 		return Option.some(slot - 1)
 	end 'promotedSlot'
 end 'SlotAddrs'
+
+// readsThroughAddress is whether op is a word or a byte read or write through an address, which promote can make a load or
+// a store of the slot whose address it is.
+function readsThroughAddress(op ir.Opcode) returns bool
+	return op == ir.Opcode.opLoadAt or op == ir.Opcode.opLoadByteAt or op == ir.Opcode.opStoreAt or op == ir.Opcode.opStoreByteAt
+end 'readsThroughAddress'
+
+// registersOfKind is whether the register x defines, and each register x reads from the place from on (reads holds what
+// x reads), is of kind.
+function registersOfKind(f ir.IrFunction, x ir.Instr, reads ir.RegList, from Count, kind ir.IrKind) returns bool
+	let defined = ir.instrDef(x)
+	if defined.isSome() and kindOf(f, r: defined.unwrap()) != kind then return false
+	for i in from upto reads.count() 'reads'
+		if kindOf(f, r: table.itemAt(reads, at: i)) != kind then return false
+	end 'reads'
+	return true
+end 'registersOfKind'
 
 // slotKindOf is the kind of the slot v of f.
 function slotKindOf(f ir.IrFunction, v Count) returns ir.IrKind
