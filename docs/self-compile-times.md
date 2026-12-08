@@ -698,6 +698,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-08 | cd8e0b00 | A call through an interface proves its requirement's requires lines | 228686 | 2047 | 2105 | 2059 | 10119172 | 997.8 | — | joyces-macbook-pro.local arm64-macos | C2 +10.0%, Cached +4.9% | 1237 |
 | 2026-12-08 | 430d278e | The optimizer asks one predicate what an instruction does to its operand, and copy elision lends a constant only to a call that reads it | 229080 | 4134 | 4181 | 3994 | 10426613 | 966.9 | 1006.4 | eric-pc x64-windows | C2 +8.9%, Cached +7.0% | 2644 |
 | 2026-12-08 | a2151898 | An executable that has just run is deleted through one wait, and Windows calls its mapped image busy | 229089 | 3046 | 3036 | 2973 | 10427061 | 972.3 | 1011.1 | desky x64-windows |  | 2036 |
+| 2026-12-08 | b9045bcf | Every call proves its callee's requires lines, written or not | 229285 | 2045 | 2105 | 2103 | 10146180 | 994.8 | — | joyces-macbook-pro.local arm64-macos |  | 1252 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
