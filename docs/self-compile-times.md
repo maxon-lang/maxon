@@ -687,6 +687,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-07 | b2aaf84c | A breakpoint on a function whose entry falls into a loop stops once per call and reads every parameter | 228207 | 2893 | 2942 | 2946 | 10396789 | 982.9 | 1023.1 | desky x64-windows |  | 1970 |
 | 2026-12-07 | 110c8aef | The debugger and its sidecar reader keep one field read, source window, trap hold and JSON array | 228063 | 2974 | 3012 | 2908 | 10405429 | 980.4 | 1020.7 | desky x64-windows |  | 1972 |
 | 2026-12-07 | c3aab940 | The fuzz generators share one instance, place, method call, collection and arm builder each | 228073 | 3003 | 3005 | 2910 | 10389365 | 979.6 | 1020.5 | desky x64-windows |  | 2004 |
+| 2026-12-07 | b5fadeed | The driver keeps one code skip, refusal report, start queue, cache line reader and test setup each | 228061 | 2892 | 2899 | 2852 | 10386933 | 983.6 | 1022.5 | desky x64-windows |  | 1966 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
