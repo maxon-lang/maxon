@@ -704,6 +704,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-08 | aca15527 | A handle's with is judged at the door and sends at its binding | 229383 | 2269 | 2311 | 2364 | 10145412 | 987.6 | — | joyces-macbook-pro.local arm64-macos | C2 +13.7%, ms per 1000 lines +13.3% | 1257 |
 | 2026-12-08 | 6759af0f | A requirement at its binding is ast's, so ir names no check | 229385 | 2049 | 2093 | 2091 | 10145540 | 980.6 | — | joyces-macbook-pro.local arm64-macos |  | 1253 |
 | 2026-12-08 | e7f5ea4b | A payload-free case of a union allocates nothing | 229469 | 2059 | 2098 | 2075 | 10172676 | 977.9 | — | joyces-macbook-pro.local arm64-macos |  | 1246 |
+| 2026-12-08 | cd8ae21c | The interpreter's tests and its entries off the hot path fold (ir-interp ledger 1073 to 910) | 229405 | 3237 | 3310 | 3336 | 10436789 | 984.2 | 1022.9 | desky x64-windows | C2 +13.5%, ms per 1000 lines +13.0% | 2051 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
