@@ -1,0 +1,59 @@
+// The 'requires' lines that a message inherits from the requirement of an interface it meets are proved wherever its
+// arguments become fixed: at a send to its service, at a send through the interface's handle, and where a case of the
+// service's message union is made, which a post delivers later. A guard proves each here, and each message runs.
+//> took 1
+//> took 2
+//> took 3
+export typealias Amount = int(0 to 1000)
+
+interface Slotted
+	function take(mutates self, slot Count)
+		requires slot < 4
+end 'Slotted'
+
+service Board implements Slotted
+	var taken as Amount
+
+	static function create() returns Self
+		return Self{taken: 0}
+	end 'create'
+
+	export function take(mutates self, slot Count)
+		print("took {slot}\n")
+		self.taken = try self.taken + 1 otherwise 0
+		if self.taken == 3 then self.stop()
+	end 'take'
+end 'Board'
+
+service Child
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Child'
+
+function sendDirect(board Board.handle, slot Count)
+	if slot < 4 then try board.take(slot) otherwise panic("a running service takes the send")
+end 'sendDirect'
+
+function sendThrough(slotted Slotted.handle, slot Count)
+	if slot < 4 then try slotted.take(slot) otherwise panic("a running service takes the send")
+end 'sendThrough'
+
+function postWhenStopped(board Board.handle, child Child.handle, slot Count)
+	if slot < 4 then child.notifyStopped(board.post(Board.Message.take(slot)))
+end 'postWhenStopped'
+
+function main() returns ExitCode
+	let board = spawn Board.create()
+	let done = board.stopped()
+	let child = spawn Child.create()
+	sendDirect(board.handle, slot: 1)
+	sendThrough(board as Slotted.handle, slot: 2)
+	postWhenStopped(board.handle, child: child.handle, slot: 3)
+	child.handle.shutdown()
+	child.wait()
+	await done
+	board.handle.shutdown()
+	board.wait()
+	return 0
+end 'main'

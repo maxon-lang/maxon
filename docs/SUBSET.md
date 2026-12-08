@@ -615,8 +615,15 @@ requirement is refused (`E3977`) where either states lines: that module publishe
 extension, so a call through the interface and a call of the method would prove different lines. A call through the
 interface proves the requirement's lines whatever conformance its value came by: through a value of the interface or of one
 that extends it, through a type parameter that the interface bounds, by name or on `self` in a method an extension of the
-interface adds (`tests/errors/a-call-through-a-type-parameter-that-does-not-prove-a-requires-line-is-refused.maxon`). A function with
-preconditions is not a function value and not a message of a service (`E3978`), since nothing would prove them there, and a
+interface adds (`tests/errors/a-call-through-a-type-parameter-that-does-not-prove-a-requires-line-is-refused.maxon`). A message
+of a service that meets a requirement, of an interface that requires service or not, inherits its lines too, and they are proven
+wherever the message's arguments are fixed: at every send, direct or through the interface's handle, awaited or `async`, and
+at every case of the service's message union, `T.Message.k(args)`, whose arguments a later post delivers; the error at a case
+names "this case of the message 'k'"
+(`tests/errors/a-send-or-a-case-of-a-message-union-that-does-not-prove-a-message-s-inherited-requires-line-is-refused.maxon`,
+`tests/run/a-message-s-inherited-requires-lines-are-proved-at-each-send-and-at-each-case-of-its-message-union.maxon`). A
+message states no lines of its own (`E3978`): test the condition in the message and throw, or state it on a method the
+message calls. A function with preconditions is not a function value (`E3978`), since nothing would prove them there, and a
 `requires` line anywhere but at the start of a function's own body is `E3974`
 (`tests/run/a-function-s-requires-lines-are-proven-at-each-call-and-known-in-its-body.maxon`).
 
@@ -3068,7 +3075,9 @@ maxon's surface, on the records of the service table, behaviours and green threa
   requirements that the interface declares, and for those that an interface extending it inherits, but an interface that
   extends it holds the requirements it declares itself to it only by saying so. A generic type's conformance is judged once,
   at its declaration, where the methods of its type parameters are not seen: a requirement's method that calls one is
-  `E3221`, and one that calls none is accepted for every instance.
+  `E3221`, and one that calls none is accepted for every instance. A requirement's `requires` lines bind the method that
+  meets it as any interface's do ("A function may state preconditions"): where that method is a message of a service, every
+  send of it and every case of the service's message union prove them.
 - **Stops** (`stdlib/services/Stop.maxon`, `declareMessageErrors` in `maxon-bin/check/functions.maxon`, `startStopping` and
   `dropUnhandled` in `maxon-bin/ir/services.maxon`, "Stops" in `runtime/service.maxon`): a service stops in one of two ways, chosen
   at the stop. `h.shutdown()` by the owner of its handle, or `self.stop()` in one of its messages, closes its mailbox and lets

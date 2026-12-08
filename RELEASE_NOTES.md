@@ -86,6 +86,11 @@ release's version as its heading when the release is cut.
   such a place before the loop or the interpolation proved a `requires` line, an access or arithmetic after it, which it may
   no longer hold; each is now refused as it would be with no test (`E3976`, `E3057`).
   Fix: test the place again after the loop or the interpolation.
+- A case of a service's message union proves the `requires` lines of its message, as a send of the message does: the lines a
+  message inherits from the requirement of an interface it meets. `Board.Message.take(slot)`, which a post delivers later,
+  proved nothing, so it compiled with a `slot` the range analysis does not know to meet the lines; it is `E3976`, which names
+  "this case of the message 'take'" and the line.
+  Fix: establish each line before making the case, with an `if` that tests it or a `requires` line of the calling function.
 
 ## 0.6.0 — 2026-12-05
 

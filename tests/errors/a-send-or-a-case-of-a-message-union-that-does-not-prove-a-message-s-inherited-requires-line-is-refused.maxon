@@ -1,0 +1,48 @@
+// expect-error: E3976 at 32:16
+// expect-error: E3976 at 36:18
+// expect-error: E3976 at 40:51
+// A message that meets a requirement of an interface, here one that requires service, inherits the requirement's 'requires'
+// lines, which are proved wherever the message's arguments become fixed: a send to its service, a send through the
+// interface's handle, and a case of the service's message union, which a post delivers later. Each that proves nothing of its
+// argument is refused.
+interface Slotted requires service
+	function take(mutates self, slot Count)
+		requires slot < 4
+end 'Slotted'
+
+service Board implements Slotted
+	var taken as Count
+
+	static function create() returns Self
+		return Self{taken: 0}
+	end 'create'
+
+	export function take(mutates self, slot Count)
+		self.taken = slot
+	end 'take'
+end 'Board'
+
+service Child
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Child'
+
+function sendDirect(board Board.handle, slot Count)
+	try board.take(slot) otherwise panic("a running service takes the send")
+end 'sendDirect'
+
+function sendThrough(slotted Slotted.handle, slot Count)
+	try slotted.take(slot) otherwise panic("a running service takes the send")
+end 'sendThrough'
+
+function postWhenStopped(board Board.handle, child Child.handle, slot Count)
+	child.notifyStopped(board.post(Board.Message.take(slot)))
+end 'postWhenStopped'
+
+function main() returns ExitCode
+	let board = spawn Board.create()
+	board.handle.shutdown()
+	board.wait()
+	return 0
+end 'main'

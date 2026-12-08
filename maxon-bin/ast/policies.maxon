@@ -88,6 +88,33 @@ export function messageUnionOf(p Project, ms ModuleState, nt TypeID) returns Typ
 	return nestedTypeOf(p, ms: ms, nt: nt, member: messageUnionMember)
 end 'messageUnionOf'
 
+// messageOfCase is the message that the case at caseIndex of the union u delivers where u is the message union of a service,
+// whose payload is the message's parameters in order; noFunc for a case of any other union. A request union is declared by
+// its service, never by a union of its own, and no send or post takes one of its values.
+export function messageOfCase(p Project, ms ModuleState, u TypeID, caseIndex Count) returns FuncID
+	let declared = originDecl(p, ms: ms, t: u)
+	if not declared.isSome() then return noFunc
+	let decl = declared.unwrap()
+	if declKindOf(p, ref: decl) != DeclKind.unionDecl or not isMessageUnion(declName(p, ref: decl)) then return noFunc
+	let ownerName = nestedAliasOwner(declName(p, ref: decl)).unwrap()
+	let ord = match consumes declaredIn(p, module: decl.module, name: ownerName) 'declared'
+		some(o) gives o
+		none panic("ast: the type '{ownerName}' of a message union is not declared in its module")
+	end 'declared'
+	let owner = match consumes declType(p, ms: ms, ref: DeclRef.make(decl.module, ordinal: ord)) 'owner'
+		some(t) gives t
+		none gives noType
+	end 'owner'
+	if owner == noType then return noFunc
+	let kind = typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: u)).caseAt(caseIndex).name.clone()
+	let message = match consumes typeEntry(ms.types, reads: p.types, t: owner).findMethod(kind) 'method'
+		some(f) gives f
+		none panic("ast: '{ownerName}' has no method '{kind}' of its message union")
+	end 'method'
+	if not isServiceMessage(ms.types, reads: p.types, f: funcEntry(ms.funcs, funcReads: p.funcs, f: message)) then return noFunc
+	return message
+end 'messageOfCase'
+
 // nestedTypeOf is the type that the parser declares for the type nt under the member name, its message union or its
 // companion, or noType where it declares none.
 export function nestedTypeOf(p Project, ms ModuleState, nt TypeID, member String) returns TypeID

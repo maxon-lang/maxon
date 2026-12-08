@@ -365,7 +365,7 @@ function walkQualified(p ast.Project, start diag.ModuleID, rest ast.StringList) 
 	end 'walk'
 	if i == rest.count() then return QualifiedEnd.modules
 	let targetName = (try rest.get(i) otherwise panic("rest: index out of range")).clone()
-	match declaredIn(p, module: curMod, name: targetName) 'found'
+	match ast.declaredIn(p, module: curMod, name: targetName) 'found'
 		some(ord) then return QualifiedEnd.declares(ast.DeclRef.make(curMod, ordinal: ord), passed: i)
 		none then break
 	end 'found'
@@ -449,12 +449,6 @@ function unionWritesCase(ud ast.UnionDecl, member String) returns bool
 	end 'cases'
 	return false
 end 'unionWritesCase'
-
-// declaredIn is the declaration that the module, or the built-ins, declares by name.
-function declaredIn(p ast.Project, module diag.ModuleID, name String) returns Option with ast.DeclOrdinal
-	if module == diag.stdlibID then return p.stdlib.names.copied(name)
-	return p.moduleAt(ast.modIndex(module)).names.copied(name)
-end 'declaredIn'
 
 // nameOffset is the offset of the name at place of a qualified name whose names' offsets are offs, or the head's where there
 // is no such name.
@@ -1077,14 +1071,7 @@ end 'staticConstRef'
 function staticConstOf(p ast.Project, ref ast.DeclRef, owner String, statics ast.ConstDeclList, member String) returns Option with ast.DeclRef
 	for i in 0 upto statics.count() 'each'
 		if statics.get(i).name == member 'hit'
-			let qualified = ast.nestedAliasName(owner, name: member)
-			var ord as Option with ast.DeclOrdinal
-			if ref.module == diag.stdlibID 'std'
-				ord = p.stdlib.names.copied(qualified)
-			end 'std' else 'own'
-				ord = p.moduleAt(ast.modIndex(ref.module)).names.copied(qualified)
-			end 'own'
-			match consumes ord 'declared'
+			match consumes ast.declaredIn(p, module: ref.module, name: ast.nestedAliasName(owner, name: member)) 'declared'
 				some(o) then return Option.some(ast.DeclRef.make(ref.module, ordinal: o))
 				none then panic("the static let '{member}' of '{owner}' is not among the declarations of its module")
 			end 'declared'
