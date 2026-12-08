@@ -695,6 +695,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-08 | 2d11c704 | One door judges every written with; BidirectionalIterator and CoalescingPolicy pass their parameter on | 228505 | 2030 | 2124 | 2080 | 10114692 | 973.7 | — | joyces-macbook-pro.local arm64-macos | C2 +15.3%, Cached +11.9% | 1290 |
 | 2026-12-08 | 21d71d98 | Each expect-error directive claims its own error | 228573 | 2026 | 2056 | 2068 | 10116996 | 986.1 | — | joyces-macbook-pro.local arm64-macos | C2 +13.8%, Cached +7.6% | 1241 |
 | 2026-12-08 | 1837aaae | The memory-model oracle decides exclusivity by each argument word's access | 228684 | 3096 | 3446 | 3172 | 10403445 | 986.9 | 1026.8 | desky x64-windows | C2 +10.1%, ms per 1000 lines +9.8%, Cached +3.3% | 2041 |
+| 2026-12-08 | cd8e0b00 | A call through an interface proves its requirement's requires lines | 228686 | 2047 | 2105 | 2059 | 10119172 | 997.8 | — | joyces-macbook-pro.local arm64-macos | C2 +10.0%, Cached +4.9% | 1237 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
