@@ -1460,9 +1460,10 @@ export function emitAsyncThunk(mutates u CodeUnit, p ast.Project, mutates ms ast
 	// The area of a result held in place, which the async call gives as 0, so the function returns a box of it.
 	if ast.resultInPlace(ms.types, reads: p.types, result: entry.result, t: entry.retTy) then floats.push(false)
 	let words = floats.count()
-	if words != ast.coroutineWords(ms.types, reads: p.types, leading: ast.leadingParams(entry), params: entry.params, result: entry.result, retTy: entry.retTy) 'counted'
-		panic("backend: the thunk of {calleeSymbol} passes other words than the checker counts")
+	if words != asyncCallWords(p, ms: ms, callee: callee) 'counted'
+		panic("backend: the thunk of {calleeSymbol} passes other words than its async call writes")
 	end 'counted'
+	let args = CoroutineArgs.of(words)
 	var places = project.CountList.create(0)
 	let stacked = placeArgs(a, floats: floats, places: places)
 	u.beginSection()
@@ -1471,18 +1472,19 @@ export function emitAsyncThunk(mutates u CodeUnit, p ast.Project, mutates ms ast
 	requireThunkScratch(a, count: words)
 	let join = u.asm.newLabel()
 	let skip = branchOnArgWord(u, a: a, base: rThunkBase, reg: rThunkWord, disp: imm32Of(greenCancelOffset), cond: MCond.notEqual)
+	loadArgsBase(u, a: a, args: args, dst: rThunkBase)
 	rOpenArgs(u, a: a, count: stacked)
 	var w = words
 	while w > 0 'stack'
 		w = w - 1
 		if isStackPlace(a, place: try places.get(w) otherwise panic("places: index out of range")) 'pushed'
-			rLoad(u, a: a, dst: rThunkWord, base: rThunkBase, disp: coroutineWordDisp(w))
+			rLoad(u, a: a, dst: rThunkWord, base: rThunkBase, disp: imm32Of(args.wordAt(w)))
 			rPassArg(u, a: a, slot: stackSlotOf(a, place: try places.get(w) otherwise panic("places: index out of range")), src: rThunkWord)
 		end 'pushed'
 	end 'stack'
 	for i in 0 upto words 'registers'
 		if not isStackPlace(a, place: try places.get(i) otherwise panic("places: index out of range")) 'inRegister'
-			rLoadPlace(u, a: a, place: try places.get(i) otherwise panic("places: index out of range"), float: floats.get(i), base: rThunkBase, disp: coroutineWordDisp(i))
+			rLoadPlace(u, a: a, place: try places.get(i) otherwise panic("places: index out of range"), float: floats.get(i), base: rThunkBase, disp: imm32Of(args.wordAt(i)))
 		end 'inRegister'
 	end 'registers'
 	rCallSymbol(u, a: a, symbol: calleeSymbol)
@@ -1491,7 +1493,7 @@ export function emitAsyncThunk(mutates u CodeUnit, p ast.Project, mutates ms ast
 	if sig.stringResult then boxResultString(u, a: a)
 	rJump(u, a: a, label: join)
 	u.asm.bind(skip)
-	dropOwnedArguments(u, a: a, p: p, ms: ms, callee: callee)
+	dropOwnedArguments(u, a: a, p: p, ms: ms, callee: callee, args: args)
 	rMovImm(u, a: a, dst: rResult, imm: 0)
 	rMovImm(u, a: a, dst: rError, imm: 0)
 	if sig.stringResult 'emptyString'
@@ -1499,6 +1501,8 @@ export function emitAsyncThunk(mutates u CodeUnit, p ast.Project, mutates ms ast
 		boxResultString(u, a: a)
 	end 'emptyString'
 	u.asm.bind(join)
+	// Both paths have read the image for the last time here, and the call or the drops left their results to keep.
+	if args.imaged then freeArgImage(u, a: a, args: args)
 	if fails 'fails'
 		rLoad(u, a: a, dst: rThunkBase, base: rFrame, disp: routineArg)
 		rStore(u, a: a, base: rThunkBase, disp: imm32Of(greenErrorOffset), src: rError)
@@ -1509,9 +1513,7 @@ end 'emitAsyncThunk'
 // boxResultString puts the String a coroutine's function returned in a box of its own, whose address the coroutine keeps as
 // the word it gives: a promise holds a word, and the code that takes the value takes the String out of the box.
 function boxResultString(mutates u CodeUnit, a ast.TargetArch)
-	rStore(u, a: a, base: rFrame, disp: routineLocal0, src: rResult)
-	rStore(u, a: a, base: rFrame, disp: routineLocal1, src: rResultWord)
-	rStore(u, a: a, base: rFrame, disp: routineLocal2, src: rError)
+	keepResults(u, a: a)
 	allocate(u, a: a, bytes: stringValueBytes)
 	rLoad(u, a: a, dst: rSecond, base: rFrame, disp: routineLocal0)
 	rStore(u, a: a, base: rWork, disp: imm32Of(stringBytesOffset), src: rSecond)
@@ -1520,6 +1522,24 @@ function boxResultString(mutates u CodeUnit, a ast.TargetArch)
 	rMov(u, a: a, dst: rResult, src: rWork)
 	rLoad(u, a: a, dst: rError, base: rFrame, disp: routineLocal2)
 end 'boxResultString'
+
+// keepResults keeps a thunk's result words and its error in its three words of its own, across a call.
+function keepResults(mutates u CodeUnit, a ast.TargetArch)
+	rStore(u, a: a, base: rFrame, disp: routineLocal0, src: rResult)
+	rStore(u, a: a, base: rFrame, disp: routineLocal1, src: rResultWord)
+	rStore(u, a: a, base: rFrame, disp: routineLocal2, src: rError)
+end 'keepResults'
+
+// freeArgImage frees a coroutine's argument image through the uncounted door its async call allocated it by (emitAsync),
+// keeping what the thunk gives back.
+function freeArgImage(mutates u CodeUnit, a ast.TargetArch, args CoroutineArgs)
+	keepResults(u, a: a)
+	loadArgsBase(u, a: a, args: args, dst: rWork)
+	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtFreeUncounted)
+	rLoad(u, a: a, dst: rResult, base: rFrame, disp: routineLocal0)
+	rLoad(u, a: a, dst: rResultWord, base: rFrame, disp: routineLocal1)
+	rLoad(u, a: a, dst: rError, base: rFrame, disp: routineLocal2)
+end 'freeArgImage'
 
 // dropResult drops what a coroutine gave, which is in the work register: a String in the box it was kept in, or a value.
 function dropResult(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
@@ -1538,7 +1558,7 @@ end 'dropResult'
 
 // dropOwnedArguments drops, for a coroutine whose promise was cancelled before it started, the arguments its function would
 // have owned: what a consumes parameter took. The rest the caller lent, and keeps.
-function dropOwnedArguments(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, callee ast.FuncID)
+function dropOwnedArguments(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, callee ast.FuncID, args CoroutineArgs)
 	let sig = ir.funcSignature(p, ms: ms, fid: callee)
 	let first = ast.leadingParams(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee))
 	var words as Array with bool
@@ -1551,18 +1571,59 @@ function dropOwnedArguments(mutates u CodeUnit, a ast.TargetArch, p ast.Project,
 		let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).paramAt(i).conv
 		let ty = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).paramTypeAt(i)
 		if (conv == ast.Convention.convConsumes or conv == ast.Convention.convDestructs) and ir.holdsManaged(ms.types, reads: p.types, t: ty) 'owned'
-			rLoad(u, a: a, dst: rThunkBase, base: rFrame, disp: routineArg)
-			let at = try (greenArgsOffset as Count) + word * wordBytes otherwise panic("routines: a coroutine past memory")
-			dropValueAt(u, a: a, p: p, ms: ms, base: rThunkBase, offset: at, ty: ty)
+			loadArgsBase(u, a: a, args: args, dst: rThunkBase)
+			dropValueAt(u, a: a, p: p, ms: ms, base: rThunkBase, offset: args.wordAt(word), ty: ty)
 		end 'owned'
 	end 'places'
 end 'dropOwnedArguments'
 
-// coroutineWordDisp is where a coroutine holds its argument word at index.
-function coroutineWordDisp(index Count) returns Imm32
-	if index >= greenArgWords then panic("routines: a coroutine has no argument word of that index")
-	return imm32Of(greenArgsOffset + index * wordBytes)
-end 'coroutineWordDisp'
+// asyncCallWords is how many argument words an async call of callee passes its coroutine, which the call writes and the
+// thunk reads: ast.coroutineWords of the instance.
+function asyncCallWords(p ast.Project, ms ast.ModuleState, callee ast.FuncID) returns Count
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee)
+	return ast.coroutineWords(ms.types, reads: p.types, leading: ast.leadingParams(entry), params: entry.params, result: entry.result, retTy: entry.retTy)
+end 'asyncCallWords'
+
+// CoroutineArgs is where the coroutine of an async call of words argument words holds them, the one answer that the call
+// that writes them, the thunk that reads them and the drop of what a cancelled coroutine owned all ask: in the green
+// thread's own argument words while they fit, and otherwise every one in an argument image, whose address the green
+// thread's first argument word holds.
+type CoroutineArgs
+	var words as Count
+	var imaged as bool
+
+	static function of(words Count) returns Self
+		return Self{words: words, imaged: words > greenArgWords}
+	end 'of'
+
+	// firstAt is the offset of the first argument word from its base, the green thread or the image; the rest follow it.
+	function firstAt() returns Count
+		return 0 as Count if imaged else greenArgsOffset as Count
+	end 'firstAt'
+
+	function wordAt(index Count) returns Count
+		if index >= words then panic("backend: a coroutine has no argument word of that index")
+		return try self.firstAt() + index * wordBytes otherwise panic("backend: a coroutine past memory")
+	end 'wordAt'
+
+	// imageAt is the offset in the green thread of the address of its argument image.
+	function imageAt() returns Count
+		if not imaged then panic("backend: a coroutine that holds its argument words has no image")
+		return greenArgsOffset as Count
+	end 'imageAt'
+
+	function imageBytes() returns Count
+		if not imaged then panic("backend: a coroutine that holds its argument words has no image")
+		return try words * wordBytes otherwise panic("backend: a coroutine past memory")
+	end 'imageBytes'
+end 'CoroutineArgs'
+
+// loadArgsBase loads into dst the base of a coroutine's argument words (CoroutineArgs): the green thread, which is the
+// thunk's argument, or the image whose address it holds.
+function loadArgsBase(mutates u CodeUnit, a ast.TargetArch, args CoroutineArgs, dst RoutineReg)
+	rLoad(u, a: a, dst: dst, base: rFrame, disp: routineArg)
+	if args.imaged then rLoad(u, a: a, dst: dst, base: dst, disp: imm32Of(args.imageAt()))
+end 'loadArgsBase'
 
 // loadBehaviourWord loads into thunkWord the word of a behaviour's record, which thunkBase holds, that is the body's
 // argument at index, which the body takes on the stack: the address of the service's state, and then each capture.

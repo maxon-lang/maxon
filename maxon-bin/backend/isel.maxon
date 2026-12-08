@@ -29,6 +29,8 @@ typealias CalleeSymbols = table.IntMap with String
 
 typealias TableSet = table.StringMap with bool
 
+typealias CoroutineWordCounts = table.IntMap with Count
+
 // DefAt is the instruction that defines a register, or noDefAt for a block's parameter.
 typealias DefAt = int(-1 to 2147483647)
 
@@ -103,6 +105,9 @@ export type Selector
 	// thunks the function being selected needs and the unit does not have yet, which are written after it.
 	var thunks as TableSet
 	var dueThunks as ast.FuncIDList
+	// asyncWords is how many argument words an async call of each function that the function being selected starts passes
+	// its coroutine (asyncCallWords), by function.
+	var asyncWords as CoroutineWordCounts
 	// typeNames are the symbols of the data that names each type that the unit's tables hold and its casts test, which
 	// the unit defines once each.
 	var typeNames as TableSet
@@ -143,7 +148,7 @@ export type Selector
 	var zeroing as SlotZeroing
 
 	static function new(verifies bool, target ast.Target) returns Selector
-		return Selector{u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), defs: DefAtList.create(0), second: MRegList.create(0), stringTy: ast.noType, characterTy: ast.noType, args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: TableSet.new(), due: ir.WitnessTableList.create(0), thunks: TableSet.new(), dueThunks: ast.FuncIDList.create(0), typeNames: TableSet.new(), typeSymbols: CalleeSymbols.new(), datums: TableSet.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, dead: DeadCode.new(), layout: BlockLayout.new(), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(), sharedWords: WordSharing.new(), spareInstrs: MInstrList.create(0), functionStart: functionAlignment, zeroing: SlotZeroing.new()}
+		return Selector{u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), defs: DefAtList.create(0), second: MRegList.create(0), stringTy: ast.noType, characterTy: ast.noType, args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: TableSet.new(), due: ir.WitnessTableList.create(0), thunks: TableSet.new(), dueThunks: ast.FuncIDList.create(0), asyncWords: CoroutineWordCounts.new(), typeNames: TableSet.new(), typeSymbols: CalleeSymbols.new(), datums: TableSet.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, dead: DeadCode.new(), layout: BlockLayout.new(), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(), sharedWords: WordSharing.new(), spareInstrs: MInstrList.create(0), functionStart: functionAlignment, zeroing: SlotZeroing.new()}
 	end 'new'
 
 	// prepare names what the function's instructions ask for by handle: the symbols of its callees, and the drop and copy
@@ -183,6 +188,7 @@ export type Selector
 				let started = ir.asyncCallee(f, x: f.instrs.get(k))
 				let thunk = asyncThunkSymbol(self.calleeSymbol(started))
 				if firstSeen(thunks, symbol: thunk) then dueThunks.push(started)
+				asyncWords.insert(started as Count, value: asyncCallWords(p, ms: ms, callee: started))
 			end 'async' else if op == ir.Opcode.opIsType 'isType'
 				let ty = ir.isTypeTy(f, x: f.instrs.get(k))
 				let named = self.typeName(p, ms: ms, t: ty)
@@ -1696,19 +1702,31 @@ function emitUnexpandedLazy(mutates sel Selector, fn ir.IrFunction, ins ir.Instr
 end 'emitUnexpandedLazy'
 
 // emitAsync starts a coroutine: the runtime makes its green thread with the address of the thunk of the function, the
-// arguments are written into its argument words, and the runtime then queues it in the caller's strand, publishing it
-// last as maxon's __gt_ready does. The promise is the green thread.
+// arguments are written where the coroutine holds them (CoroutineArgs), and the runtime then queues it in the caller's
+// strand, publishing it last as maxon's __gt_ready does. The promise is the green thread.
 function emitAsync(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let callee = ir.asyncCallee(fn, x: ins)
+	let start = ir.asyncArgsStart(ins)
 	let count = ir.asyncArgsCount(ins)
-	if valueWords(fn, first: ir.asyncArgsStart(ins), count: count) > greenArgWords 'words'
-		panic("backend: an async call passes more words than a coroutine holds, which the checker refuses")
+	let words = try sel.asyncWords.get(callee as Count) otherwise panic("backend: an async call that prepare did not count")
+	if valueWords(fn, first: start, count: count) != words 'words'
+		panic("backend: an async call of {sel.calleeSymbol(callee)} passes other words than its coroutine takes")
 	end 'words'
-	let thunk = sel.address(asyncThunkSymbol(sel.calleeSymbol(ir.asyncCallee(fn, x: ins))))
+	let args = CoroutineArgs.of(words)
+	let thunk = sel.address(asyncThunkSymbol(sel.calleeSymbol(callee)))
 	sel.addArg(thunk, float: false)
 	sel.callSymbol(ir.rtSymbol(ir.Rt.rtAsyncNew))
 	sel.takeResult(ins.dst, float: false)
 	let g = vregOf(ins.dst)
-	storeValues(sel, fn: fn, record: g, first: ir.asyncArgsStart(ins), count: count, at: greenArgsOffset as Count)
+	var record = g
+	if args.imaged 'image'
+		// The image is the runtime's scaffolding, as a behaviour's record is (emitWhen), and the thunk frees it through the
+		// same door; its address is in the green thread before the start publishes it.
+		record = sel.newTemp()
+		sel.allocWith(record, bytes: args.imageBytes(), entry: ir.Rt.rtAllocUncounted)
+		sel.store(g, disp: imm32Of(args.imageAt()), src: record)
+	end 'image'
+	storeValues(sel, fn: fn, record: record, first: start, count: count, at: args.firstAt())
 	sel.addArg(g, float: false)
 	sel.callSymbol(ir.rtSymbol(ir.Rt.rtAsyncStart))
 end 'emitAsync'

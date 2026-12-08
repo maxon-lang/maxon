@@ -722,7 +722,7 @@ error E3207: <fragment>:33:15: 'adopt' needs 'getPart' frozen (line 21: `self.pa
 ```
 
 <!-- test: an-async-over-a-clone-of-mutable-data-is-not-tied -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 `items.clone()` is a deep copy that shares nothing with `items`, so the promise keeps no hold on the caller's data and may be stored in an array while the caller goes on writing `items`.
 
 ```maxon
@@ -877,7 +877,7 @@ error E3212: <fragment>:23:2: the promise of this `async` call is tied to the mu
 ```
 
 <!-- test: a-closure-over-the-callers-data-handed-to-a-coroutine-ties-its-promise -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The closure reads the caller's `counter`, which is not a clean input, so the promise of the `async` call is tied and may not be returned.
@@ -920,7 +920,7 @@ error E3212: <fragment>:21:2: the promise of this `async` call is tied to the mu
 ```
 
 <!-- test: a-closure-over-a-value-handed-to-a-coroutine-stays-untied -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- unsupported-targets: wasm32-wasi -->
 The closure captures only a value, so nothing the caller can write reaches the coroutine, and the promise may be returned.
 
@@ -1291,7 +1291,7 @@ error E3212: <fragment>:21:2: the promise of this `async` call is tied to the mu
 ```
 
 <!-- test: a-named-function-handed-to-a-coroutine-stays-untied -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- unsupported-targets: wasm32-wasi -->
 `seven` captures nothing, so the coroutine holds nothing the caller can write and the promise may be returned.
 
@@ -7494,7 +7494,7 @@ error E3207: <fragment>:44:26: 'echo' is spawned with `async`, and 'holder' is i
 ```
 
 <!-- test: a-coroutine-over-a-fresh-isolated-payload-hands-it-out-as-plain-data -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 The payload a `match` moves out of a local `isolated` union is that call's own region, so what a coroutine hands back from a closure over it is returned as plain data without a refusal.
 
 ```maxon

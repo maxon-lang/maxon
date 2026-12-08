@@ -5166,10 +5166,8 @@ run at once.
 
 - `sleep(milliseconds)` parks the current green thread; it takes a `Milliseconds` value.
 - `async` applies to a direct call of a function or a static function. A method of a value, a closure, a function
-  value, a built-in of the raw surface (`__Builtins.*`), a function that returns a float, and a call that passes more
-  than eight argument words are **E2015**: a String takes two words and every other argument one, the count a
-  FixedArray static takes and the area of a result held in place one each, and in a generic body a value of a type
-  parameter counts as two and a result of one as held in place. A built-in the library declares (`File.readText`, `Subprocess.run`, ...) may be
+  value, a built-in of the raw surface (`__Builtins.*`) and a function that returns a float are **E2015**; a call may
+  pass any number of arguments. A built-in the library declares (`File.readText`, `Subprocess.run`, ...) may be
   started like any function.
 - `async` may start any function, one that never waits too: a coroutine that only computes simply runs when its caller
   waits. To spread computation over the processors, use a [parallel loop](#the-parallel-loop--parallel) or services.

@@ -1141,7 +1141,7 @@ without the library. Such a module must compile with the seed, which builds C1 f
 | `table` | `StringMap` and `IntMap` (open addressing, their values in a `__SlotArray`) (the compiler's `Option` is the library's core one); `arrange` (`arrange.maxon`), which puts a list in a new order by swaps; the checked item reads and writes, `reverse`, `firstAtLeast` and the steps of a count, `successor` and `predecessor` (`items.maxon`), which every module's flat lists go through; `Digest`, `Hasher`, `ByteWriter` and `ByteReader` (`digest.maxon`), which the build cache names its entries by and stores them with, and `CacheWriter` and `CacheReader` (`cache.maxon`), which the generated functions store a module's checked state with | — |
 | `diag` | `CompileError` (a code, a message and a place: a `Site`, a module handle and an offset, until the error is located, then file, line and column), `ErrorList`, `sortErrors`, the error codes (generated from `codes.tsv`) and the message functions (from `messages.tsv`) | `table` |
 | `mxdbg` | the `.mxdbg` sidecar's format, maxon's (`format.maxon`), its writer (`MxdbgWriter`) and its reader (`MxdbgReader`), which the backend writes and the `debug` command reads (see "Debug info") | `table` |
-| `ast` | the program model: `Tree`, a module's nodes as flat `Record`s, the generated node kinds, accessors and declaration structs, `Module` and `Project`, the project's `TypeTable` and `FuncTable` of per-module slots and the accessors every read of an entry goes through (`typeEntry`, `funcEntry`), the `ModuleState` a module's task writes, which holds its module's slots (`state.maxon`), the built-in types and functions (generated), `Resolution` and `Typing`, the per-module tables the phases fill in (see "The AST"), link names, locating an error, `I128`, the forms of values that the layout table builds on and the argument words of an async call (`holding.maxon`, see "The layout table"), and the ABI table's rows the checker needs (`layout_gen.maxon`) | `diag`, `table` |
+| `ast` | the program model: `Tree`, a module's nodes as flat `Record`s, the generated node kinds, accessors and declaration structs, `Module` and `Project`, the project's `TypeTable` and `FuncTable` of per-module slots and the accessors every read of an entry goes through (`typeEntry`, `funcEntry`), the `ModuleState` a module's task writes, which holds its module's slots (`state.maxon`), the built-in types and functions (generated), `Resolution` and `Typing`, the per-module tables the phases fill in (see "The AST"), link names, locating an error, `I128`, the forms of values that the layout table builds on and the argument words of an async call (`holding.maxon`, see "The layout table"), and the ABI table's rows those need (`layout_gen.maxon`) | `diag`, `table` |
 | `syntax` | the grammar (`Maxon.g4`), the generated tokens and parser, the lexer loop, the layout rules, the formatter (the parser in a mode that writes the layout instead of checking it) and the edits that rename a keyword | `ast`, `diag`, `table` |
 | `project` | loading a project: discovery, finding the runtime's source (see "The runtime") and the standard library's (see "Modules"), reading and parsing each module, the declaration tables, the module graph and its import-cycle check | `ast`, `diag`, `syntax`, `table` |
 | `resolve` | name resolution, into the module's `Resolution`: which declaration each name and type reference names, which type parameter each constraint binds, which modules the module depends on, visibility | `ast`, `diag`, `table` |
@@ -1271,7 +1271,7 @@ runtime, the backend and the lowering cannot disagree. Each row is a name, its v
 | File | Holds |
 |---|---|
 | `runtime/layout_gen.maxon` | the word, the empty box, the string, array and byte array boxes, and the first capacity of each buffer, as `Count` constants |
-| `maxon-bin/ast/layout_gen.maxon` | `wordBytes`, the size of a String and the argument words a coroutine holds, which the checker counts an async call against |
+| `maxon-bin/ast/layout_gen.maxon` | `wordBytes` and the size of a String, which an async call's argument words are counted with |
 | `maxon-bin/ir/layout_gen.maxon` | `wordBytes` and `tagOffset`, which lowering sizes records and unions with |
 | `maxon-bin/backend/layout_gen.maxon` | `wordBytes`, the string length offset and the array box, which the drop and copy routines read |
 
@@ -2861,8 +2861,8 @@ lays out each piece of a unit's data (`DataSection.readOnly`) in one or the othe
 
 **The layout table** (`maxon-bin/ir/layouts.maxon`) is the one place that says how a value of a type is held and where the parts
 of a box lie: a value's form (a word of nothing to drop, a managed word whose 0 is the empty place, or a String's two
-words; `ast.valueForm`, `ast.unionForm` and `ast.heldInPlace` in `maxon-bin/ast/holding.maxon`, below the checker, which
-counts an async call's argument words with them, `ast.coroutineWords`), how many words it takes, whether its all-zero value is no value of the type (so an empty slot can be told), its
+words; `ast.valueForm`, `ast.unionForm` and `ast.heldInPlace` in `maxon-bin/ast/holding.maxon`, below the checker, with
+the count of an async call's argument words that the back end places, `ast.coroutineWords`), how many words it takes, whether its all-zero value is no value of the type (so an empty slot can be told), its
 niche (a bit pattern no value has: a managed word's 0, a ranged integer's word below its least value, an enum's past its
 last case, a bool's past true), and the size of a record's or a union case's box and the offset of each field and payload.
 Lowering, the drop and copy routines, the datums, a map's groups, the register kinds and the debug info all ask it, and it
@@ -4255,7 +4255,11 @@ trap on any thread writes its line and exits with 1 at once.
   strand. An async call makes the coroutine's green thread with the address of the thunk of its function
   (`rt.async.new`), writes its argument words, and queues it last in the strand (`rt.async.start`), so it runs once the
   caller waits; the thunk calls the function with the words, keeps what it failed with (`greenErrorOffset`) and gives back
-  what it returned. The tests of `tests/runtime/` that start
+  what it returned. The green thread holds eight argument words (`greenArgWords`); a call that passes more writes every word
+  into an argument image, which it allocates through the heap's uncounted doors as a behaviour's record is, and whose
+  address the green thread's first argument word holds (`backend.CoroutineArgs`), and the thunk frees the image once it has
+  read the last word, after the call or, for a coroutine cancelled before it started, after the drop of what the function
+  was given to own. The tests of `tests/runtime/` that start
 with `green-` hold the scheduler to many green threads ping-ponging, a busy loop stopped for another, a loop in the runtime's calls (the clock, allocation) giving way
 about once a slice, the float state
 across a preemption, a blocking call handed off, timers and a completion of the event queue.

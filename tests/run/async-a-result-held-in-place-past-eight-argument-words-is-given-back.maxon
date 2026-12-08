@@ -1,0 +1,56 @@
+// An async call of a function whose result is held in place, with more than eight argument words: the coroutine gives
+// back the result's box, and what the function failed with, after its thunk has let the arguments go; one that is
+// cancelled after it started drops what it gave.
+//> 10 4
+//> refused
+//> 10 2
+typealias Int = int(i64.min to i64.max)
+
+enum Refusal implements Error
+	tooShort
+end 'Refusal'
+
+type Span
+	var start as Int
+	var length as Int
+
+	static function make(start Int, length Int) returns Self
+		return Self{start: start, length: length}
+	end 'make'
+end 'Span'
+
+function spanOf(a String, b String, c String, d String, n Int) returns Span
+	sleep(1)
+	return Span.make("{a}{b}{c}{d}".byteLength() as Int, length: n)
+end 'spanOf'
+
+function checkedSpan(a String, b String, c String, d String, n Int) returns Span throws Refusal
+	sleep(1)
+	if d.byteLength() < 4 then throw Refusal.tooShort
+	return Span.make("{a}{b}{c}{d}".byteLength() as Int, length: n)
+end 'checkedSpan'
+
+function printChecked(a String, b String, c String, d String, n Int)
+	let q = async checkedSpan(a, b: b, c: c, d: d, n: n)
+	let span = try await q otherwise (err) 'refused'
+		print("refused\n")
+		return
+	end 'refused'
+	print("{span.start} {span.length}\n")
+end 'printChecked'
+
+function main() returns ExitCode
+	let a = "a"
+	let b = "bb"
+	let short = "ccc"
+	let long = "dddd"
+	let p = async spanOf(a, b: b, c: short, d: long, n: 4)
+	let span = await p
+	print("{span.start} {span.length}\n")
+	printChecked(a, b: b, c: long, d: short, n: 0)
+	printChecked(a, b: b, c: short, d: long, n: 2)
+	let s = async spanOf(a, b: b, c: short, d: long, n: 0)
+	sleep(5)
+	s.cancel()
+	return 0
+end 'main'

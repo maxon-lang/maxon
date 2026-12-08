@@ -301,7 +301,7 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.a-value-held-at-an-interface-type-rides-two-integer-slots -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 A value held at an interface type, handed to a parameter the callee only reads, travels as two words: the
 value in its integer slot and its witness table in the integer slot after the declared arguments.
 ```maxon
@@ -342,7 +342,7 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.a-concrete-conformer-is-widened-to-an-interface-parameter-at-the-spawn -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 The spawn names the witness table of the conformer the argument widens through.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -382,7 +382,7 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.an-interface-argument-shares-the-files-with-floats-and-integers -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 The witness table takes the integer slot after the last integer argument, the float between them takes
 float slot 0, and the callee reads all four.
 ```maxon
@@ -429,7 +429,7 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.a-cancelled-spawn-releases-its-interface-argument -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 A spawn dropped before it runs gives back the reference it took to the interface value, through the witness
 table stored beside it. The run is leak-free.
 ```maxon
@@ -471,7 +471,7 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.an-interface-argument-past-the-last-register-rides-the-thread-stack -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 Five integers and an interface value need seven integer slots: the value takes the sixth and its witness
 table the seventh, which is past the six integer argument registers x64 passes and so rides the new thread's
 stack.
@@ -541,7 +541,6 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.ten-integer-arguments-spill-onto-the-thread-stack -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 Ten integers overflow both targets' integer argument registers. The overflow words are copied onto the new
 thread's stack in the order the callee reads them.
 ```maxon
@@ -549,7 +548,7 @@ typealias Integer = int(i64.min to i64.max)
 
 function weigh(a Integer, b Integer, c Integer, d Integer, e Integer, f Integer, g Integer, h Integer, i Integer, j Integer) returns Integer
 	Scheduler.yield()
-	return a + b * 10 + c * 100 + d * 1000 + e * 10000 + f * 100000 + g * 1000000 + h * 10000000 + i * 100000000 + j * 1000000000
+	return try a + b * 10 + c * 100 + d * 1000 + e * 10000 + f * 100000 + g * 1000000 + h * 10000000 + i * 100000000 + j * 1000000000 otherwise panic("out of range")
 end 'weigh'
 
 function main() returns ExitCode
@@ -566,7 +565,6 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.ten-float-arguments-spill-onto-the-thread-stack -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 The same with ten floats: six or eight ride the float argument registers and the rest the stack.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -575,9 +573,9 @@ typealias Real = float(f64.min to f64.max)
 
 function weigh(a Real, b Real, c Real, d Real, e Real, f Real, g Real, h Real, i Real, j Real) returns Integer
 	Scheduler.yield()
-	let low = (trunc(a) as Integer) + (trunc(b) as Integer) * 10 + (trunc(c) as Integer) * 100 + (trunc(d) as Integer) * 1000 + (trunc(e) as Integer) * 10000
-	let high = (trunc(f) as Integer) * 100000 + (trunc(g) as Integer) * 1000000 + (trunc(h) as Integer) * 10000000 + (trunc(i) as Integer) * 100000000 + (trunc(j) as Integer) * 1000000000
-	return low + high
+	let low = try (trunc(a) as Integer) + (trunc(b) as Integer) * 10 + (trunc(c) as Integer) * 100 + (trunc(d) as Integer) * 1000 + (trunc(e) as Integer) * 10000 otherwise panic("out of range")
+	let high = try (trunc(f) as Integer) * 100000 + (trunc(g) as Integer) * 1000000 + (trunc(h) as Integer) * 10000000 + (trunc(i) as Integer) * 100000000 + (trunc(j) as Integer) * 1000000000 otherwise panic("out of range")
+	return try low + high otherwise panic("out of range")
 end 'weigh'
 
 function main() returns ExitCode
@@ -594,7 +592,7 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.integers-floats-and-interface-values-past-both-register-files -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 Ten integers, ten floats and two interface values: integers and floats overflow their own files
 independently, the overflow shares one run of stack words in argument order, and both witness tables are
 hidden integer arguments after the declared ones.
@@ -638,7 +636,6 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.managed-arguments-past-the-registers-are-released-by-the-thread -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 Ten strings: the ones past the argument registers sit on the new thread's stack, and the thread's own copy of
 each is given back after the await. The run is leak-free.
 ```maxon
@@ -646,7 +643,7 @@ typealias Integer = int(i64.min to i64.max)
 
 function total(a String, b String, c String, d String, e String, f String, g String, h String, i String, j String) returns Integer
 	Scheduler.yield()
-	return a.byteLength() + b.byteLength() + c.byteLength() + d.byteLength() + e.byteLength() + f.byteLength() + g.byteLength() + h.byteLength() + i.byteLength() + j.byteLength()
+	return try a.byteLength() + b.byteLength() + c.byteLength() + d.byteLength() + e.byteLength() + f.byteLength() + g.byteLength() + h.byteLength() + i.byteLength() + j.byteLength() otherwise panic("out of range")
 end 'total'
 
 function main() returns ExitCode
@@ -663,7 +660,7 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.a-cancelled-spawn-releases-the-arguments-it-holds-past-the-registers -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 A spawn dropped before it runs gives back the strings, the interface value and the argument image alike. The
 run is leak-free.
 ```maxon
@@ -704,7 +701,6 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.parameters-the-callee-reassigns-ride-cells-past-the-registers -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 Two parameters past the eighth argument are reassigned, so their cell addresses travel on the stack on both
 targets, and the coroutine owns the cells.
 ```maxon
@@ -712,9 +708,9 @@ typealias Integer = int(i64.min to i64.max)
 
 function bump(a Integer, b Integer, c Integer, d Integer, e Integer, f Integer, g Integer, h Integer, mutates i Integer, mutates j Integer) returns Integer
 	Scheduler.yield()
-	i = i + 100
-	j = j + 200
-	return a + b + c + d + e + f + g + h + i + j
+	i = try i + 100 otherwise panic("out of range")
+	j = try j + 200 otherwise panic("out of range")
+	return try a + b + c + d + e + f + g + h + i + j otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
@@ -733,7 +729,7 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.an-interface-value-and-its-witness-both-ride-the-thread-stack -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 Nine integers put the interface value on the stack on both targets, and its witness table follows it there.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -773,7 +769,6 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.stack-arguments-survive-a-stack-grow-before-the-callee-reads-them -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 The callee recurses far past the seed stack before it reads its last arguments, so the stack is relocated
 with the overflow words still on it.
 ```maxon
@@ -783,13 +778,13 @@ function deep(n Integer) returns Integer
 	if n == 0 'bottom'
 		return 0
 	end 'bottom'
-	return 1 + deep(n - 1)
+	return try 1 + deep(try n - 1 otherwise panic("out of range")) otherwise panic("out of range")
 end 'deep'
 
 function late(a Integer, b Integer, c Integer, d Integer, e Integer, f Integer, g Integer, h Integer, i Integer, j Integer) returns Integer
 	Scheduler.yield()
 	let levels = deep(4000)
-	return levels + a + b + c + d + e + f + g + h + i + j * 100
+	return try levels + a + b + c + d + e + f + g + h + i + j * 100 otherwise panic("out of range")
 end 'late'
 
 function main() returns ExitCode

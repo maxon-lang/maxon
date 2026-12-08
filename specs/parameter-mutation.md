@@ -208,7 +208,6 @@ end 'main'
 ```
 
 <!-- test: async-transitive-let-array-ok -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 The same mutation, one `async` further away: a spawn hands the coroutine a reference to what its caller was
 handed, so `outer` writes `d` whether the write runs before the await or after it.
 
@@ -217,20 +216,20 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias IntArray = Array with Integer
 
-function inner(d IntArray) returns Integer
+function inner(mutates d IntArray) returns Integer
 	Scheduler.yield()
 	d.push(7)
 	return d.count() as Integer
 end 'inner'
 
-function outer(d IntArray) returns Integer
+function outer(mutates d IntArray) returns Integer
 	let pending = async inner(d)
 	return await pending
 end 'outer'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
-	return outer(a) as ExitCode
+	var a = IntArray.create(0)
+	return try outer(a) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

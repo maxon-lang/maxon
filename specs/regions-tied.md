@@ -964,7 +964,6 @@ error E3212: <fragment>:32:14: this exit leaves 'later' neither awaited nor canc
 ```
 
 <!-- test: an-early-return-cancels-the-tied-coroutine-and-waits-for-it -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 `leave` starts `bump`, lets it begin, then `.cancel()`s it before returning early. The cancel ends `bump`'s sleep and waits for it to finish, so `main`, the caller's caller, reads the completed write.
 
 ```maxon
@@ -978,13 +977,13 @@ type Row
 	end 'create'
 end 'Row'
 
-function bump(row Row) returns Tally
+function bump(mutates row Row) returns Tally
 	sleep(1)
-	row.n = row.n + 1
+	row.n = try row.n + 1 otherwise panic("out of range")
 	return row.n
 end 'bump'
 
-function leave(row Row, early bool) returns Tally
+function leave(mutates row Row, early bool) returns Tally
 	let later = async bump(row)
 	Scheduler.yield()
 	if early 'leavingEarly'
@@ -995,7 +994,7 @@ function leave(row Row, early bool) returns Tally
 end 'leave'
 
 function main() returns ExitCode
-	let row = Row.create(1)
+	var row = Row.create(1)
 	_ = leave(row, early: true)
 	print("{row.n}\n")
 	return 0
@@ -1009,7 +1008,6 @@ end 'main'
 ```
 
 <!-- test: a-throw-exit-cancels-the-tied-coroutine-and-waits-for-it -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 `leave` cancels the started coroutine before it throws, so the error reaches `main` only after `bump` finished its write.
 
 ```maxon
@@ -1027,13 +1025,13 @@ type Row
 	end 'create'
 end 'Row'
 
-function bump(row Row) returns Tally
+function bump(mutates row Row) returns Tally
 	sleep(1)
-	row.n = row.n + 1
+	row.n = try row.n + 1 otherwise panic("out of range")
 	return row.n
 end 'bump'
 
-function leave(row Row, fail bool) returns Tally throws Refusal
+function leave(mutates row Row, fail bool) returns Tally throws Refusal
 	let later = async bump(row)
 	Scheduler.yield()
 	if fail 'failing'
@@ -1044,7 +1042,7 @@ function leave(row Row, fail bool) returns Tally throws Refusal
 end 'leave'
 
 function main() returns ExitCode
-	let row = Row.create(1)
+	var row = Row.create(1)
 	let attempt = try leave(row, fail: true) otherwise 0
 	print("{attempt} {row.n}\n")
 	return 0
@@ -1058,7 +1056,6 @@ end 'main'
 ```
 
 <!-- test: cancelling-a-tied-coroutine-that-never-started-leaves-the-data-unwritten -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 The coroutine is queued and `later.cancel()` runs before it was ever switched in, so it never runs: the write is not made then, and not after the cancel returned either, however long the caller waits.
 
 ```maxon
@@ -1072,19 +1069,19 @@ type Row
 	end 'create'
 end 'Row'
 
-function bump(row Row) returns Tally
+function bump(mutates row Row) returns Tally
 	sleep(1)
-	row.n = row.n + 1
+	row.n = try row.n + 1 otherwise panic("out of range")
 	return row.n
 end 'bump'
 
-function leave(row Row)
+function leave(mutates row Row)
 	let later = async bump(row)
 	later.cancel()
 end 'leave'
 
 function main() returns ExitCode
-	let row = Row.create(1)
+	var row = Row.create(1)
 	leave(row)
 	print("{row.n}\n")
 	sleep(20)
@@ -1102,7 +1099,6 @@ end 'main'
 ```
 
 <!-- test: cancelling-a-tied-coroutine-that-yielded-waits-for-it-to-finish -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 The coroutine ran up to its own `Scheduler.yield()` and is ready again when `later.cancel()` runs. The cancel waits for it to run out, so the write is complete when the cancel returns and nothing is written afterwards.
 
 ```maxon
@@ -1116,20 +1112,20 @@ type Row
 	end 'create'
 end 'Row'
 
-function bump(row Row) returns Tally
+function bump(mutates row Row) returns Tally
 	Scheduler.yield()
-	row.n = row.n + 1
+	row.n = try row.n + 1 otherwise panic("out of range")
 	return row.n
 end 'bump'
 
-function leave(row Row)
+function leave(mutates row Row)
 	let later = async bump(row)
 	Scheduler.yield()
 	later.cancel()
 end 'leave'
 
 function main() returns ExitCode
-	let row = Row.create(1)
+	var row = Row.create(1)
 	leave(row)
 	print("{row.n}\n")
 	sleep(20)
@@ -1147,7 +1143,6 @@ end 'main'
 ```
 
 <!-- test: many-tied-coroutines-cancelled-before-and-after-they-start-never-write-late -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 Alternate laps cancel the coroutine before it starts and after it ran once and yielded. After every cancel returns the counter holds exactly the writes of the laps that let it start, and a final wait adds nothing.
 
 ```maxon
@@ -1161,13 +1156,13 @@ type Row
 	end 'create'
 end 'Row'
 
-function bump(row Row) returns Tally
+function bump(mutates row Row) returns Tally
 	Scheduler.yield()
-	row.n = row.n + 1
+	row.n = try row.n + 1 otherwise panic("out of range")
 	return row.n
 end 'bump'
 
-function lap(row Row, started bool)
+function lap(mutates row Row, started bool)
 	let later = async bump(row)
 	if started 'letItStart'
 		Scheduler.yield()
@@ -1176,7 +1171,7 @@ function lap(row Row, started bool)
 end 'lap'
 
 function main() returns ExitCode
-	let row = Row.create(0)
+	var row = Row.create(0)
 	var expected = 0 as Tally
 	var started = false
 	for i in 0 upto 200 'laps'
@@ -1294,7 +1289,7 @@ end 'main'
 ```
 
 <!-- test: an-async-over-a-reader-taken-from-a-field-is-tied -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- positions: moved -->
 `take` is a method of `slot.child`, which the caller can still reach and write, so the `Reader` it builds is not a clean input: the promise is tied and may not be stored in `wakes`.
 
@@ -1567,7 +1562,7 @@ error E3212: <fragment>:16:3: this exit leaves the tied promise of the `async` c
 ```
 
 <!-- test: a-tied-promise-reassigned-through-a-branch-is-awaited-after-the-join -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- unsupported-targets: wasm32-wasi -->
 The promise `await` reads is the join of the two the branch chose, and it is the one the scope's drop reaches too.
 

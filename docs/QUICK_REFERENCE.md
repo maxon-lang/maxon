@@ -1423,7 +1423,7 @@ end 'main'
 - A coroutine is lent what it is passed instead of sharing it: a scalar is copied and a `consumes` argument moves in; a place passed to a `let` parameter is the coroutine's to read until the promise is awaited, so the caller may read it but changing it, moving it or passing it `mutates` meanwhile is E3943; a `var` handed to a `mutates` parameter is lent to be written, and any use of it before the await is E3102. A temporary at a `let` parameter is E2015.
 - Every promise held in a local is linear: awaited, cancelled (`p.cancel()`, which waits for a started coroutine), returned or passed to a `consumes` parameter along every path out of its scope. Dropping it, overwriting it or an early exit before the `await` is E3213; awaiting it twice is E3142. An `async` call that was lent a place makes a TIED promise: it is bound by a local and awaited in the scope of what it borrows, and never returned, stored or passed on (E3212). A closure does not capture a promise (E3141).
 - A promise leaves an array only by a door that removes it (`pop`, `remove`, `swapRemove`, `drain`): an await of `get(i)` or of a `for` variable is E3901. `promises.awaitAny()` gives the index of the first finished promise.
-- `async` passes at most eight argument words (a String takes two) and a function that returns a float is refused (E2015). A type bound to its green thread (a `MachinePin`) is refused as an argument (E3217).
+- `async` passes any number of arguments; a function that returns a float is refused (E2015). A type bound to its green thread (a `MachinePin`) is refused as an argument (E3217).
 
 ### Services
 

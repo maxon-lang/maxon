@@ -1826,7 +1826,7 @@ error E3102: <fragment>:30:10: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: ternary-expression.error.condition-lends-then-arm-reads-scalar -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 ### A lend made in the CONDITION is seen by a scalar read in the TRUE arm

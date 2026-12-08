@@ -2558,12 +2558,12 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   does this compiler, which writes no function for a built-in of the raw surface.
 - Refused as maxon refuses them (`E2015`): `async` of what is not a call, of a method of a value, of a built-in of the raw
   surface (`__Builtins.*`), of a
-  function that returns a float (and, minimaxon's, one that passes more than eight argument words, the words a coroutine
-  holds, or gives a `consumes` parameter a value that is not `Droppable`, a promise aside, which a cancel before the start
-  would have to drop). A String passed by value takes two words, and every other argument one; the count a FixedArray
-  static takes and the area of a result held in place take one each (`ast.coroutineWords`). A generic body is checked
-  once, so there a value of a type parameter passed by value counts as two words and a result of a type parameter, or of
-  a record over one, as held in place: the most any instance makes of it.
+  function that returns a float (and, minimaxon's, one that gives a `consumes` parameter a value that is not
+  `Droppable`, a promise aside, which a cancel before the start would have to drop). An async call passes any number of
+  arguments: a coroutine holds eight argument words, a String passed by value taking two and every other argument one,
+  the count a FixedArray static takes and the area of a result held in place one each (`ast.coroutineWords`, of the
+  instance the call starts), and a call that passes more puts every word in an argument image that the coroutine's
+  thunk frees once it has read them, whether the function runs or the coroutine is cancelled before it starts.
   A float argument is written into the coroutine as its bits, and the coroutine's thunk passes it in the xmm register the
   function takes it in; a float that an instance of generic code gives back comes back as its bits, the same way.
   `await` of what is not a promise is `E3005`. An async call may start any function, one that never waits too (see
