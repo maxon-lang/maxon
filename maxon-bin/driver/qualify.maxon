@@ -17,34 +17,76 @@ typealias Qualifications = Array with Qualification
 
 typealias QualificationLists = Array with Qualifications
 
+// FileSlots are the files that a command found something to write in, in the order it found them, each with its slot: its place
+// in this list and in each list that the command keeps by file beside it, which grows by one for each file met first.
+type FileSlots
+	var files as ast.StringList
+	var index as table.StringMap with Count
+
+	static function new() returns FileSlots
+		return FileSlots{files: ast.StringList.create(0), index: table.StringMap.new()}
+	end 'new'
+
+	// slotOf is the slot of file: a file met first takes the next one, the count of the files before it.
+	function slotOf(mutates self, file String) returns Count
+		if index.has(file) then return try index.get(file) otherwise panic("driver: a file that was met has no slot")
+		let slot = files.count()
+		files.push(file.clone())
+		index.insert(file.clone(), value: slot)
+		return slot
+	end 'slotOf'
+
+	// find is the slot of file, or nothing for a file that was not met.
+	function find(file String) returns Option with Count
+		if index.has(file) then return Option.some(try index.get(file) otherwise panic("driver: a file that was met has no slot"))
+		return Option.none
+	end 'find'
+
+	// byPath is the files with their slots in the order of their paths, the order the files are written in.
+	function byPath() returns FileSlotList
+		var names = files.clone()
+		names.sort()
+		var slots = FileSlotList.create(0)
+		for name in names 'names'
+			slots.push(FileSlot.make(name.clone(), slot: try index.get(name) otherwise panic("driver: a file that was met has no slot")))
+		end 'names'
+		return slots
+	end 'byPath'
+end 'FileSlots'
+
+type FileSlot
+	var file as String
+	var slot as Count
+
+	static function make(consumes file String, slot Count) returns FileSlot
+		return FileSlot{file: file, slot: slot}
+	end 'make'
+end 'FileSlot'
+
+typealias FileSlotList = Array with FileSlot
+
 // ProjectQualifications are the qualifications of a project's files, by file, and the places of the names it could not place.
 type ProjectQualifications
-	var files as ast.StringList
+	var slots as FileSlots
 	var found as QualificationLists
-	var index as table.StringMap with Count
 	var unplaced as ast.StringList
 
 	static function new() returns ProjectQualifications
-		return ProjectQualifications{files: ast.StringList.create(0), found: QualificationLists.create(0), index: table.StringMap.new(), unplaced: ast.StringList.create(0)}
+		return ProjectQualifications{slots: FileSlots.new(), found: QualificationLists.create(0), unplaced: ast.StringList.create(0)}
 	end 'new'
 
 	function add(mutates self, file String, offset Count, qualifier String)
-		var at = files.count()
-		if index.has(file) 'known'
-			at = try index.get(file) otherwise panic("qualify: a file that is known and has no slot")
-		end 'known' else 'fresh'
-			files.push(file.clone())
-			found.push(Qualifications.create(0))
-			index.insert(file.clone(), value: at)
-		end 'fresh'
+		let at = slots.slotOf(file)
+		if at == found.count() then found.push(Qualifications.create(0))
 		(try found.get(at) otherwise panic("found: index out of range")).push(Qualification.make(offset, qualifier: qualifier.clone()))
 	end 'add'
 
 	// ofFile is the qualifications of the file, none when it has none.
 	function ofFile(file String) returns Qualifications
-		var slotSlot as Count
-		if index.find(file, slot: slotSlot) then return try found.get(index.valueAt(slotSlot)).clone() otherwise panic("qualify: a index.valueAt(slotSlot) past the files")
-		return Qualifications.create(0)
+		return match slots.find(file) 'slot'
+			some(at) gives foundAt(at).clone()
+			none gives Qualifications.create(0)
+		end 'slot'
 	end 'ofFile'
 
 	function foundAt(at Count) returns borrowed Qualifications
@@ -150,15 +192,12 @@ function qualifyCommand(rest StringArray, home ast.Home) returns ExitCode
 			print("unplaced {place}\n")
 		end 'places'
 		unplaced = try unplaced + found.unplaced.count() otherwise panic("qualify: more names than memory")
-		var names = found.files.clone()
-		names.sort()
-		for f in 0 upto names.count() 'files'
-			let at = try found.index.get(names.get(f)) otherwise panic("qualify: a file without qualifications")
-			if not applyQualifications(names.get(f), items: found.foundAt(at)) 'failed'
-				printError("cannot write {names.get(f)}\n")
+		for entry in found.slots.byPath() 'files'
+			if not applyQualifications(entry.file, items: found.foundAt(entry.slot)) 'failed'
+				printError("cannot write {entry.file}\n")
 				return diagnosticsExitCode
 			end 'failed'
-			qualified = try qualified + found.foundAt(at).count() otherwise panic("qualify: more names than memory")
+			qualified = try qualified + found.foundAt(entry.slot).count() otherwise panic("qualify: more names than memory")
 			files = table.successor(files)
 		end 'files'
 	end 'projects'

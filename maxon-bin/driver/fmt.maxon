@@ -81,22 +81,44 @@ function containsPath(paths ast.StringList, path String) returns bool
 	return false
 end 'containsPath'
 
-// formatCommand is the fmt command: rest holds the command's name, then the paths and the --check flag in any order.
-function formatCommand(rest StringArray) returns ExitCode
-	var check = false
-	var paths = ast.StringList.create(0)
+// PathWords is what a command that takes paths and flags of no value, in any order, was given: its paths, and its flags.
+type PathWords
+	var paths as ast.StringList
+	var flags as ast.StringList
+
+	static function new() returns PathWords
+		return PathWords{paths: ast.StringList.create(0), flags: ast.StringList.create(0)}
+	end 'new'
+
+	function has(flag String) returns bool
+		return containsPath(flags, path: flag)
+	end 'has'
+end 'PathWords'
+
+// pathWords is the words of rest, which holds the command's name and then its words: a word that is one of known is a flag,
+// any other a path. Nothing, with the command's usage said, when there is no path.
+function pathWords(rest StringArray, command String, known ast.StringList) returns Option with PathWords
+	var words = PathWords.new()
 	for i in 1 upto rest.count() 'args'
-		if rest.get(i) == commandline.checkFlag 'check'
-			check = true
-		end 'check' else 'path'
-			paths.push(rest.get(i).clone())
+		if containsPath(known, path: rest.get(i)) 'flag'
+			words.flags.push(rest.get(i).clone())
+		end 'flag' else 'path'
+			words.paths.push(rest.get(i).clone())
 		end 'path'
 	end 'args'
-	if paths.count() == 0 'none'
-		printError(usage(commandline.fmtCommandName))
-		return usageExitCode
+	if words.paths.count() == 0 'none'
+		printError(usage(command))
+		return Option.none
 	end 'none'
-	return formatFiles(paths, check: check)
+	return Option.some(words)
+end 'pathWords'
+
+// formatCommand is the fmt command: rest holds the command's name, then the paths and the --check flag in any order.
+function formatCommand(rest StringArray) returns ExitCode
+	return match consumes pathWords(rest, command: commandline.fmtCommandName, known: [commandline.checkFlag]) 'words'
+		some(words) gives formatFiles(words.paths, check: words.has(commandline.checkFlag))
+		none gives usageExitCode
+	end 'words'
 end 'formatCommand'
 
 // formatFiles puts every .maxon file under paths, and the Maxon code blocks of every .md file, in the one layout, and with

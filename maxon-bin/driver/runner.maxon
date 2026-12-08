@@ -128,10 +128,10 @@ type SpecJob
 	// leftOutResult is the result of a test that the run leaves out: one that is run by hand is counted and named, one whose result
 	// is replayed has it, and any other is not counted.
 	function leftOutResult() returns TestResult
-		if byHand and not listed then return TestResult.manual()
+		if byHand and not listed then return TestResult.of(TestOutcome.testManual)
 		return match replayed 'replayed'
 			some(result) gives result.clone()
-			none gives TestResult.leftOut()
+			none gives TestResult.of(TestOutcome.testLeftOut)
 		end 'replayed'
 	end 'leftOutResult'
 end 'SpecJob'
@@ -288,6 +288,38 @@ type Resting
 		end 'lanes'
 	end 'wakeAll'
 end 'Resting'
+
+// StartQueue is the jobs that a board started and that wait for a lane, in the order they started, from at on.
+type StartQueue
+	var starts as project.CountList
+	var at as Count
+
+	static function new() returns StartQueue
+		return StartQueue{starts: project.CountList.create(0), at: 0}
+	end 'new'
+
+	function push(mutates self, index Count)
+		starts.push(index)
+	end 'push'
+
+	function waits() returns bool
+		return at < starts.count()
+	end 'waits'
+
+	// take is the job that started first of those that wait, which waits no more; the list is emptied once every job was taken.
+	function take(mutates self) returns Count
+		if at < starts.count() 'waits'
+			let index = starts.get(at)
+			at = at + 1
+			if at == starts.count() 'drained'
+				starts = project.CountList.create(0)
+				at = 0
+			end 'drained'
+			return index
+		end 'waits'
+		panic("driver: a board gives a start where none waits")
+	end 'take'
+end 'StartQueue'
 
 // Tally is what the results of a run add up to, which the board keeps while it takes them in.
 union Tally
@@ -468,9 +500,8 @@ service Board
 	// drains once for all of them and not once for each.
 	var deferred as project.CountList
 	var deferredAt as Count
-	// starts are the tests that were started and wait for a lane to compile them, in the order they started, from startsAt on.
-	var starts as project.CountList
-	var startsAt as Count
+	// starts are the tests that were started and wait for a lane to compile them.
+	var starts as StartQueue
 	var waiting as PendingRuns
 	var resting as Resting
 	var taken as Count
@@ -485,7 +516,7 @@ service Board
 		for _ in 0 upto tests 'slots'
 			results.push(Option.none)
 		end 'slots'
-		return Self{results: results, compiles: SharedCompiles.new(), sharing: SharingCounts.new(), next: 0, underWay: 0, running: 0, deferred: project.CountList.create(0), deferredAt: 0, starts: project.CountList.create(0), startsAt: 0, waiting: PendingRuns.create(0), resting: Resting.new(), taken: 0, ended: false, tally: tally, scratch: scratch, code: 0}
+		return Self{results: results, compiles: SharedCompiles.new(), sharing: SharingCounts.new(), next: 0, underWay: 0, running: 0, deferred: project.CountList.create(0), deferredAt: 0, starts: StartQueue.new(), waiting: PendingRuns.create(0), resting: Resting.new(), taken: 0, ended: false, tally: tally, scratch: scratch, code: 0}
 	end 'create'
 
 	// start starts the first tests of the run.
@@ -503,15 +534,7 @@ service Board
 			if at < waiting.count() then return Work.run(exchange(waiting.get(at), value: last))
 			return Work.run(last)
 		end 'run'
-		if startsAt < starts.count() 'compile'
-			let index = starts.get(startsAt)
-			startsAt = offsetBy(startsAt, by: 1)
-			if startsAt == starts.count() 'drained'
-				starts = project.CountList.create(0)
-				startsAt = 0
-			end 'drained'
-			return Work.compile(index)
-		end 'compile'
+		if starts.waits() then return Work.compile(starts.take())
 		if ended then return Work.done
 		return Work.rest
 	end 'take'
@@ -519,7 +542,7 @@ service Board
 	// rest keeps the signal of a lane that take had nothing for, until there is work for it, and ends it at once when there is
 	// some already.
 	export function rest(mutates self, bench frozen with Bench, consumes wake Signal.handle)
-		if ended or startsAt < starts.count() or self.mayRun(bench) 'ready'
+		if ended or starts.waits() or self.mayRun(bench) 'ready'
 			wake.shutdown()
 			return
 		end 'ready'
@@ -661,8 +684,9 @@ service Board
 	// endCopy counts the end of a copy that ran the executable of a repeated program, and deletes the executable with the last.
 	function endCopy(mutates self, bench frozen with Bench, index Count)
 		let first = copiesOf(bench, index: index).first
-		if not sharing.has(first) then return
-		let left = try sharing.getOr(first, fallback: 0) - 1 otherwise 0 as Count
+		let held = try sharing.get(first) otherwise return
+		// shareRun counts at least two copies, and a count that comes down to 0 is removed.
+		let left = try held - 1 otherwise panic("runner: a shared executable that no copy runs")
 		if left > 0 'others'
 			sharing.insert(first, value: left)
 			return
@@ -702,7 +726,7 @@ service Board
 			some(path) then scratch.left.push(path)
 			none then break
 		end 'left'
-		self.store(index, result: exchange(held.result, value: TestResult.passed()))
+		self.store(index, result: exchange(held.result, value: TestResult.of(TestOutcome.testPassed)))
 		self.endCopy(bench, index: index)
 		underWay = table.predecessor(underWay)
 		fill(bench)
@@ -817,7 +841,7 @@ end 'isLeftOut'
 // replayed has it, and any other is not counted.
 function leftOutResult(job Job) returns TestResult
 	return match job 'job'
-		corpus(value) gives TestResult.manual() if value.byHand and not value.leftOut else TestResult.leftOut()
+		corpus(value) gives TestResult.of(TestOutcome.testManual) if value.byHand and not value.leftOut else TestResult.of(TestOutcome.testLeftOut)
 		spec(value) gives value.leftOutResult()
 	end 'job'
 end 'leftOutResult'

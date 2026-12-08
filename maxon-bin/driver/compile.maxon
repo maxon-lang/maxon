@@ -285,10 +285,18 @@ type SharedRuntime
 	end 'atHome'
 
 	// projectForProgram is a copy of the project for one program to be added to: the runtime's, or the runtime's and the
-	// library's where the program's options ask for the library (Options.sharesLibrary).
+	// library's where the program's options ask for the library (Options.sharesLibrary). The shared project was made for no build
+	// in particular: a program's own flags that the lowering reads are its.
 	function projectForProgram(options Options) returns ast.Project
-		if options.sharesLibrary then return copyOfProject(library)
-		return copyOfProject(p)
+		var program as ast.Project
+		if options.sharesLibrary 'library'
+			program = copyOfProject(library)
+		end 'library' else 'runtime'
+			program = copyOfProject(p)
+		end 'runtime'
+		program.debugStream = options.debugStream
+		program.keepsSpans = options.debugInfo
+		return program
 	end 'projectForProgram'
 
 	// readyFor is the code that a program compiled on projectForProgram(options) is linked with.
@@ -462,9 +470,6 @@ end 'CompiledProgram'
 // the run shares, and keeps what it lowered.
 function compileProjectWith(shared SharedRuntime, path String, output String, options Options, mutates errs diag.ErrorList) returns CompiledProgram
 	var p = shared.projectForProgram(options)
-	// The shared runtime's project was made for no build in particular: a program's own flags that the lowering reads are its.
-	p.debugStream = options.debugStream
-	p.keepsSpans = options.debugInfo
 	let first = p.modules.count()
 	var generated = Generated.nothing()
 	match consumes project.discoverProjectInto(p, rootPath: path, testsRoot: Option.none, files: project.SourceFiles.disk(), errs: errs) 'found'
@@ -477,9 +482,6 @@ end 'compileProjectWith'
 // compileFilesWith is compileProjectWith for a project whose files are held in memory, as the directory at path holds them.
 function compileFilesWith(shared SharedRuntime, path String, files project.SourceFiles, output String, options Options, mutates errs diag.ErrorList) returns CompiledProgram
 	var p = shared.projectForProgram(options)
-	// The shared runtime's project was made for no build in particular: a program's own flags that the lowering reads are its.
-	p.debugStream = options.debugStream
-	p.keepsSpans = options.debugInfo
 	let first = p.modules.count()
 	project.discoverFilesInto(p, rootPath: path, files: files, errs: errs)
 	let generated = compileDiscovered(p, memory: files, first: first, ready: shared.readyFor(options), output: output, options: options, errs: errs)
@@ -489,9 +491,6 @@ end 'compileFilesWith'
 // compileSourceWith is compileProjectWith for a program that is the one file text, named path in the diagnostics.
 function compileSourceWith(shared SharedRuntime, path String, text String, output String, options Options, mutates errs diag.ErrorList) returns CompiledProgram
 	var p = shared.projectForProgram(options)
-	// The shared runtime's project was made for no build in particular: a program's own flags that the lowering reads are its.
-	p.debugStream = options.debugStream
-	p.keepsSpans = options.debugInfo
 	let first = p.modules.count()
 	let memory = project.discoverSourceInto(p, path: path, text: text, errs: errs)
 	let generated = compileDiscovered(p, memory: memory, first: first, ready: shared.readyFor(options), output: output, options: options, errs: errs)
@@ -605,23 +604,25 @@ function compileFrom(mutates p ast.Project, from Stage, memory project.SourceFil
 	var earlier = diag.ErrorList.create(0)
 	if redoes then earlier = errs.clone()
 	var run = runStages(p, from: from, memory: memory, compiled: ast.CompiledSet.from(first, count: p.modules.count()), goal: goalOf(output, options: options), makesProgram: output != "", output: output, options: options, ready: ready, errs: errs)
+	var again = Option.none as Option with Options
 	if redoes and run.mispredicted() 'redo'
-		p = exchange(pristine, value: ast.Project.new("", home: ast.Home.none()))
+		var redone = options.clone()
+		redone.speculates = false
 		errs = earlier
-		var again = options.clone()
-		again.speculates = false
-		return compileFrom(p, from: from, memory: memory, first: first, ready: ready, output: output, options: again, errs: errs)
-	end 'redo'
-	if retries 'retry'
+		again = Option.some(redone)
+	end 'redo' else if retries 'retry'
 		let reaches = hiddenModules(p, errs: errs, found: run.errors)
-		if not reaches.isEmpty() 'again'
-			p = exchange(pristine, value: ast.Project.new("", home: ast.Home.none()))
+		if not reaches.isEmpty() 'reaches'
+			var retried = options.clone()
+			retried.reachesAlso = reaches
 			errs = diag.ErrorList.create(0)
-			var again = options.clone()
-			again.reachesAlso = reaches
-			return compileFrom(p, from: from, memory: memory, first: first, ready: ready, output: output, options: again, errs: errs)
-		end 'again'
+			again = Option.some(retried)
+		end 'reaches'
 	end 'retry'
+	if again.isSome() 'again'
+		p = exchange(pristine, value: ast.Project.new("", home: ast.Home.none()))
+		return compileFrom(p, from: from, memory: memory, first: first, ready: ready, output: output, options: again.unwrap(), errs: errs)
+	end 'again'
 	let generated = run.generated()
 	if errs.count() > 0 then hiddenInLibrary(p, errs: errs)
 	ast.locateAllErrors(p.modules, errs: errs)
@@ -792,29 +793,14 @@ function writeIr(p ast.Project, lowered opt.LoweredLists, path String)
 	ast.writeOutputText(path, content: programIrText(p, lowered: lowered))
 end 'writeIr'
 
-// refusals are the places in the modules' functions where a program needs something the backend cannot run yet, such as
-// a map, a list or a slot map, which only the interpreter runs. One is reported for each function, at its first, and an
-// instance that several modules lowered is reported once.
-function refusals(p ast.Project, lowered opt.LoweredLists, mutates errs diag.ErrorList)
-	var seen = ir.RefusalList.create(0)
-	for m in 0 upto lowered.count() 'modules'
-		for fn in lowered.get(m) 'functions'
-			if fn.refusals.count() > 0 'refused'
-				let r = fn.refusals.get(0).clone()
-				if not containsRefusal(seen, r: r) 'new'
-					diag.pushSiteError(errs, code: r.code.clone(), message: r.message.clone(), module: r.module, offset: r.offset)
-					seen.push(r)
-				end 'new'
-			end 'refused'
-		end 'functions'
-	end 'modules'
-end 'refusals'
-
-function containsRefusal(seen ir.RefusalList, r ir.Refusal) returns bool
-	for i in 0 upto seen.count() 'each'
-		if seen.get(i).module == r.module and seen.get(i).offset == r.offset and seen.get(i).code == r.code and seen.get(i).message == r.message 'same'
-			return true
-		end 'same'
-	end 'each'
-	return false
-end 'containsRefusal'
+// reportRefusals reports the places in a module's functions where a program needs something that the lowering could not make,
+// or that the backend cannot run yet, such as a map, a list or a slot map, which only the interpreter runs: the first of each
+// function, and one that errs holds already, of an instance that several modules lowered, not again.
+function reportRefusals(functions ir.IrFunctionList, mutates errs diag.ErrorList)
+	for fn in functions 'functions'
+		if fn.refusals.count() == 0 then continue 'functions'
+		let r = fn.refusals.get(0).clone()
+		if diag.holdsSiteError(errs, code: r.code, message: r.message, module: r.module, offset: r.offset) then continue 'functions'
+		diag.pushSiteError(errs, code: r.code.clone(), message: r.message.clone(), module: r.module, offset: r.offset)
+	end 'functions'
+end 'reportRefusals'

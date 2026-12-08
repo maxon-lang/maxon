@@ -142,18 +142,14 @@ end 'indexPath'
 // not a whole index of this layout under that key.
 function readIndex(setup IndexSetup) returns LibraryIndex
 	if not setup.enabled() then return LibraryIndex.absent()
-	var text = ""
-	match consumes readCacheFile(indexPath(setup)) 'read'
-		some(t) then text = t
+	var r as table.ByteReader
+	match consumes readUsed(Option.some(setup.stamp), path: indexPath(setup)) 'read'
+		some(read) then r = read
 		none then return LibraryIndex.absent()
 	end 'read'
-	markUsed(Option.some(setup.stamp), path: indexPath(setup), bytes: text)
-	var r = table.ByteReader.of(text)
-	let magic = r.text()
-	let format = r.count()
-	let key = r.digest()
+	let head = readsHead(r, magic: indexMagic, format: indexFormat, key: setup.key)
 	let stamp = r.count()
-	if r.broken or magic != indexMagic or format != indexFormat or not key.equals(setup.key) or not indexSettled(setup.newest, stamp: stamp) 'missed'
+	if not head or r.broken or not indexSettled(setup.newest, stamp: stamp) 'missed'
 		dropMissed(indexPath(setup))
 		return LibraryIndex.absent()
 	end 'missed'
@@ -184,10 +180,7 @@ end 'readIndex'
 // writeIndex keeps the index of the library modules in the cache under the setup's key, written whole
 // (writeWhole).
 function writeIndex(setup IndexSetup, modules IndexedModules)
-	var w = table.ByteWriter.new()
-	w.text(indexMagic)
-	w.count(indexFormat)
-	w.digest(setup.key)
+	var w = headWriter(indexMagic, format: indexFormat, key: setup.key)
 	w.count(setup.stamp)
 	w.count(modules.count())
 	for module in modules 'modules'

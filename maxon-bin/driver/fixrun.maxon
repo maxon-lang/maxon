@@ -79,9 +79,8 @@ service FixBoard
 	var results as FixSlots
 	var next as Count
 	var underWay as Count
-	// starts are the jobs that were started and wait for a lane, in the order they started, from startsAt on.
-	var starts as project.CountList
-	var startsAt as Count
+	// starts are the jobs that were started and wait for a lane.
+	var starts as StartQueue
 	var resting as Resting
 	var taken as Count
 	var ended as bool
@@ -96,7 +95,7 @@ service FixBoard
 		for _ in 0 upto jobs 'slots'
 			results.push(Option.none)
 		end 'slots'
-		return Self{results: results, next: 0, underWay: 0, starts: project.CountList.create(0), startsAt: 0, resting: Resting.new(), taken: 0, ended: false, tally: FixTally.new(), edits: syntax.Edits.create(0), scratch: scratch, code: 0}
+		return Self{results: results, next: 0, underWay: 0, starts: StartQueue.new(), resting: Resting.new(), taken: 0, ended: false, tally: FixTally.new(), edits: syntax.Edits.create(0), scratch: scratch, code: 0}
 	end 'create'
 
 	// start starts the first jobs of the run.
@@ -106,15 +105,7 @@ service FixBoard
 
 	// take gives a lane that asks the next job, else nothing for now, or the end of the run.
 	export function take(mutates self) returns FixWork
-		if startsAt < starts.count() 'fix'
-			let index = starts.get(startsAt)
-			startsAt = offsetBy(startsAt, by: 1)
-			if startsAt == starts.count() 'drained'
-				starts = project.CountList.create(0)
-				startsAt = 0
-			end 'drained'
-			return FixWork.fix(index)
-		end 'fix'
+		if starts.waits() then return FixWork.fix(starts.take())
 		if ended then return FixWork.done
 		return FixWork.rest
 	end 'take'
@@ -122,7 +113,7 @@ service FixBoard
 	// rest keeps the signal of a lane that take had nothing for, until there is work for it, and ends it at once when there is
 	// some already.
 	export function rest(mutates self, consumes wake Signal.handle)
-		if ended or startsAt < starts.count() 'ready'
+		if ended or starts.waits() 'ready'
 			wake.shutdown()
 			return
 		end 'ready'

@@ -157,6 +157,13 @@ function isLeast(mask Count, orders Orders) returns bool
 	return true
 end 'isLeast'
 
+// stoppingSeed is the seed of the schedule that the stopping run of graph g runs under: one of the schedules' seeds, or 0 where
+// --schedules=0 asks for the stopping run alone.
+function stoppingSeed(g Count, schedules Count) returns Count
+	if schedules == 0 then return 0
+	return g mod schedules
+end 'stoppingSeed'
+
 // servicesLane runs the lane's program on every graph, or on --count of them spread evenly, and fails at the first run that breaks a rule or does not end with 0.
 function servicesLane(options FuzzOptions, program String) returns ExitCode
 	var errs = diag.ErrorList.create(0)
@@ -185,11 +192,11 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 					// The other half of the graphs stop the service at once, from one of its messages.
 					stop = try stop + laneServices otherwise panic("fuzz: a stop past a word")
 				end 'atOnce'
-				seed = try g mod options.schedules otherwise 0
+				seed = stoppingSeed(g, schedules: options.schedules)
 			end 'stopping'
 			let policy = try (g + schedule) mod lanePolicies otherwise panic("fuzz: a policy past a word")
 			let input = graph.input(stop, policy: policy)
-			let out = interp.run(p, modules: generated.modules, entry: generated.entry, stepLimit: laneStepLimit, deadlineMs: interp.noDeadlineMs, workingDirectory: inheritedDirectory, seed: interp.seedOf(seed), wantFrees: false, races: true, stdin: input, honoursHashEnvironment: true)
+			let out = interpretGenerated(p, generated: generated, stepLimit: laneStepLimit, seed: seed, stdin: input)
 			if out.violations.count() > 0 or out.timedOut or out.exitCode != 0 'failed'
 				var report = "exit {out.exitCode}"
 				if out.timedOut then report = "a timeout"

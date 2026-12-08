@@ -236,8 +236,8 @@ function attributesOnOwnLines(text String, sets count Count) returns String
 		end 'scan'
 		let line = text.sliceBytes(start, endPos: stop)
 		let split = attributeSplit(line)
-		if split > 0 'attribute'
-			out = "{out}{attributeOnItsLine(line, close: split)}"
+		if split.isSome() 'attribute'
+			out = "{out}{attributeOnItsLine(line, close: split.unwrap())}"
 			count = table.successor(count)
 		end 'attribute' else 'other'
 			out = "{out}{line}"
@@ -249,33 +249,34 @@ function attributesOnOwnLines(text String, sets count Count) returns String
 end 'attributesOnOwnLines'
 
 // attributeSplit is where the closing bracket of a line's leading attribute in brackets is, `@word(operand)` after the
-// indentation with a space and more after it, or 0 for a line that does not start with one.
-function attributeSplit(line String) returns Count
+// indentation with a space and more after it, or none for a line that does not start with one.
+function attributeSplit(line String) returns Option with Count
 	var at = 0 as Count
 	while at < line.byteLength() and line.byteAt(at) == tabByte 'indent'
 		at = at + 1
 	end 'indent'
-	if at >= line.byteLength() or line.byteAt(at) != atByte then return 0
-	at = table.successor(at)
+	if at >= line.byteLength() or line.byteAt(at) != atByte then return Option.none
+	at = at + 1
 	let wordStart = at
 	while at < line.byteLength() and isWordByte(line.byteAt(at)) 'word'
 		at = at + 1
 	end 'word'
-	if at == wordStart or at >= line.byteLength() or line.byteAt(at) != openParenByte then return 0
+	if at == wordStart or at >= line.byteLength() or line.byteAt(at) != openParenByte then return Option.none
 	var depth = 0 as Count
 	for k in at upto line.byteLength() 'operand'
 		let b = line.byteAt(k)
 		if b == openParenByte then depth = table.successor(depth)
 		if b == closeParenByte 'close'
-			depth = try depth - 1 otherwise 0
+			// The walk starts at the opening bracket and returns when the depth comes back to 0.
+			depth = try depth - 1 otherwise panic("rewrite: a closing bracket before the attribute's opening one")
 			if depth == 0 'closed'
-				let after = table.successor(k)
-				if after >= line.byteLength() or line.byteAt(after) != spaceByte or table.successor(after) >= line.byteLength() then return 0
-				return k
+				let after = k + 1
+				if after >= line.byteLength() or line.byteAt(after) != spaceByte or after + 1 >= line.byteLength() then return Option.none
+				return Option.some(k)
 			end 'closed'
 		end 'close'
 	end 'operand'
-	return 0
+	return Option.none
 end 'attributeSplit'
 
 // attributeOnItsLine writes a line whose leading attribute in brackets closes at close as the attribute on a line of its own

@@ -931,7 +931,7 @@ end 'SourceSection'
 // sectionOf is the section of the block that is the text from start until finish, trimmed.
 function sectionOf(kind SectionKind, name String, source String, start Count, finish Count, lineOffset Count) returns SourceSection
 	let raw = source.sliceBytes(start, endPos: finish)
-	let leading = try raw.byteLength() - trimLeft(raw).byteLength() otherwise 0 as Count
+	let leading = try raw.byteLength() - trimLeft(raw).byteLength() otherwise panic("spec: a section longer once trimmed")
 	return SourceSection.make(kind, name: name.clone(), text: trimSpace(raw).clone(), start: offsetBy(start, by: leading), lineOffset: lineOffset)
 end 'sectionOf'
 
@@ -1443,7 +1443,7 @@ end 'specCacheDirectory'
 let specCacheName = ".build-cache"
 
 // removeTree deletes the directory at path and everything in it, when it is there. An entry the system refuses to list or delete
-// is given its access back (restoreAccess) and tried again, and one that stays is named on standard error with why, in one line,
+// is given its access back (removeAfterRestoring) and tried again, and one that stays is named on standard error with why, in one line,
 // and left: a test that its deadline ended, or that failed, may leave a directory it denied itself, as the test of listing an
 // unreadable directory does between its denial and its restore, and a cleanup that stopped the run for it would end the run
 // before it printed its counts.
@@ -1514,7 +1514,9 @@ end 'removeFilledDirectory'
 // stays when it was given back already or cannot be.
 function removeAfterRestoring(entry FilePath, restored bool, action String, why String) returns bool
 	if restored then return stays(entry, action: action, why: why)
-	if not restoreAccess(entry) 'unrestored'
+	// icacls resets the entry's access control list to the one it inherits, which takes the denial of a test away, and chmod gives
+	// the owner every right, as the test of listing an unreadable directory restores what it denied (specs/directory.md).
+	if not runAccessTool("icacls", windowsArguments: [entry.toString(), "/reset"], chmodArguments: ["u+rwx", entry.toString()]) 'unrestored'
 		return stays(entry, action: action, why: "{why}, and its access could not be given back")
 	end 'unrestored'
 	return removeEntry(entry, restored: true)
@@ -1526,26 +1528,21 @@ function stays(path FilePath, action String, why String) returns bool
 	return false
 end 'stays'
 
-// restoreAccess is whether the tool that gives the entry at path its access back ran and succeeded: icacls resets the entry's
-// access control list to the one it inherits, which takes the denial of a test away, and elsewhere chmod gives the owner every
-// right, as the test of listing an unreadable directory restores what it denied (specs/directory.md).
-function restoreAccess(path FilePath) returns bool
-	var arguments = StringArray.create(0)
+// runAccessTool is whether the tool that changes an entry's access ran and succeeded: on Windows the windowsTool with the
+// windowsArguments, elsewhere chmod with the chmodArguments.
+function runAccessTool(windowsTool String, windowsArguments StringArray, chmodArguments StringArray) returns bool
 	var tool = "chmod"
+	var arguments = chmodArguments.clone()
 	if hostTarget().system == ast.TargetSystem.windows 'windows'
-		tool = "icacls"
-		arguments.push(path.toString())
-		arguments.push("/reset")
-	end 'windows' else 'elsewhere'
-		arguments.push("u+rwx")
-		arguments.push(path.toString())
-	end 'elsewhere'
-	let out = try Subprocess.runWithDeadline(Executable.name(tool), arguments: arguments, deadline: WaitDeadline.within(restoreAccessDeadlineMs)) otherwise return false
+		tool = windowsTool.clone()
+		arguments = windowsArguments.clone()
+	end 'windows'
+	let out = try Subprocess.runWithDeadline(Executable.name(tool), arguments: arguments, deadline: WaitDeadline.within(accessToolDeadlineMs)) otherwise return false
 	return out.exitCode() == 0
-end 'restoreAccess'
+end 'runAccessTool'
 
-// How long the tool that restores access may run, in milliseconds.
-let restoreAccessDeadlineMs = 30000 as Count
+// How long the tool that changes an entry's access may run, in milliseconds.
+let accessToolDeadlineMs = 30000 as Count
 
 // passedListText is the list of the next run, sorted by test: the tests this run found passing, the listed ones that it keeps
 // and the rows outside its part, each with the scope it has in the list (passedlist.maxon).
@@ -1944,9 +1941,7 @@ end 'readText'
 // fileStem is the name of a file without its directory and its extension.
 function fileStem(file String) returns String
 	let name = project.lastComponent(file)
-	if endsWith(name, suffix: specExtension) 'extension'
-		return name.sliceBytes(0, endPos: try name.byteLength() - specExtension.byteLength() otherwise 0).clone()
-	end 'extension'
+	if endsWith(name, suffix: specExtension) then return withoutSuffix(name, suffix: specExtension).clone()
 	return name.clone()
 end 'fileStem'
 
@@ -1966,7 +1961,7 @@ function stageSpecTest(shared SharedRuntime, host SharedRuntime, job SpecJob, fi
 	if options.compilesOnly 'compiledOnly'
 		if buildsDebugInfo(job.test) and errs.count() == 0 then discardSidecar(exe)
 		let built = errs.count() == 0
-		if not checked.isSome() then return doneBuilt(TestResult.passed(), exe: exe, built: built)
+		if not checked.isSome() then return doneBuilt(TestResult.of(TestOutcome.testPassed), exe: exe, built: built)
 		let result = checked.unwrap()
 		if result.outcome == TestOutcome.testFailed 'failed'
 			return compiledOnlyFailure(host, test: job.test, file: file, exe: exe, built: built, source: source, sections: sections, failure: result, options: options)
@@ -2121,7 +2116,7 @@ function checkSpecError(test SpecTest, expected String, stem String, errs diag.E
 	end 'moved'
 	actual = diagnosticPlaces(actual)
 	wanted = diagnosticPlaces(wanted)
-	if placesAgree(wanted, actual: actual) then return TestResult.passed()
+	if placesAgree(wanted, actual: actual) then return TestResult.of(TestOutcome.testPassed)
 	return TestResult.failed("wrong compile error: {firstDifference(wanted, actual: actual)}")
 end 'checkSpecError'
 
@@ -2380,7 +2375,7 @@ end 'checkStream'
 
 function compareStream(base String, wanted String, actual String) returns TestResult
 	let got = trimSpace(actual)
-	if got == wanted then return TestResult.passed()
+	if got == wanted then return TestResult.of(TestOutcome.testPassed)
 	return TestResult.failed("wrong {base}: {firstDifference(wanted, actual: got)}")
 end 'compareStream'
 

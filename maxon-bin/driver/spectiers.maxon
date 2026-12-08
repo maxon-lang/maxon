@@ -53,37 +53,41 @@ type StagedTiers
 		for section in sections 'sections'
 			match section.kind 'kind'
 				file then panic("spec: a file of the program is no section of a tier")
-				libraryOverlay then staged.overlay(section)
-				runtimeFile then staged.addRuntimeFile(section)
+				libraryOverlay then staged.stageSection(section, inRuntime: false)
+				runtimeFile then staged.stageSection(section, inRuntime: true)
 			end 'kind'
 		end 'sections'
 		return staged
 	end 'stage'
 
-	// overlay writes a library section above the text of the file it names, in the staged copy of the library, a blank line
-	// apart, as the layout keeps declarations; a test whose block names a file the library does not have would test nothing.
-	function overlay(mutates self, section SourceSection)
-		let library = tierCopy(home.library, root: root, name: stagedLibraryName)
-		home.library = Option.some(library.clone())
-		let path = project.joinPath(library, name: FilePath.fromSlash(section.name))
-		let at = try FilePath.from(path) otherwise panic("spec: the overlay '{section.name}' names no path")
-		let original = try File.readText(at.clone()) otherwise panic("spec: the overlay '{section.name}' names no file of the library")
-		try File.writeText(at, content: "{section.text}\n\n{original}") otherwise panic("spec: the overlay of {path} cannot be written")
+	// stageSection writes a section to the file it names in the staged copy of its tier: a library section above the text of
+	// that file, a blank line apart, as the layout keeps declarations, and a runtime section as a new file. A test whose block
+	// names a file the library does not have would test nothing, and a runtime section that names a file the runtime has would
+	// replace it, and the test would compile against a runtime that is not the compiler's.
+	function stageSection(mutates self, section SourceSection, inRuntime bool)
+		var tier = ""
+		var what = "the overlay"
+		if inRuntime 'runtime'
+			tier = tierCopy(home.runtime, root: root, name: stagedRuntimeName)
+			home.runtime = Option.some(tier.clone())
+			stagesRuntime = true
+			what = "the runtime file"
+		end 'runtime' else 'library'
+			tier = tierCopy(home.library, root: root, name: stagedLibraryName)
+			home.library = Option.some(tier.clone())
+		end 'library'
+		let path = project.joinPath(tier, name: FilePath.fromSlash(section.name))
+		let at = try FilePath.from(path) otherwise panic("spec: {what} '{section.name}' names no path")
+		var content = "{section.text}\n"
+		if inRuntime 'added'
+			if File.exists(at.clone()) then panic("spec: the runtime file '{section.name}' names a file the runtime has")
+		end 'added' else 'overlaid'
+			let original = try File.readText(at.clone()) otherwise panic("spec: the overlay '{section.name}' names no file of the library")
+			content = "{section.text}\n\n{original}"
+		end 'overlaid'
+		try File.writeText(at, content: content) otherwise panic("spec: the staged file {path} cannot be written")
 		files.push(StagedFile.make(path, name: section.name.clone(), lineOffset: section.lineOffset))
-	end 'overlay'
-
-	// addRuntimeFile writes a runtime section as a new file of the staged copy of the runtime; one that names a file the runtime
-	// has would replace it, and the test would compile against a runtime that is not the compiler's.
-	function addRuntimeFile(mutates self, section SourceSection)
-		let runtime = tierCopy(home.runtime, root: root, name: stagedRuntimeName)
-		home.runtime = Option.some(runtime.clone())
-		stagesRuntime = true
-		let path = project.joinPath(runtime, name: FilePath.fromSlash(section.name))
-		let at = try FilePath.from(path) otherwise panic("spec: the runtime file '{section.name}' names no path")
-		if File.exists(at.clone()) then panic("spec: the runtime file '{section.name}' names a file the runtime has")
-		try File.writeText(at, content: "{section.text}\n") otherwise panic("spec: the runtime file {path} cannot be written")
-		files.push(StagedFile.make(path, name: section.name.clone(), lineOffset: section.lineOffset))
-	end 'addRuntimeFile'
+	end 'stageSection'
 
 	// runtimeFrom is the runtime that the test's program compiles on: shared's, where the runtime is not staged, and otherwise
 	// the staged runtime, compiled anew, whose errors go to errs as the test's own.

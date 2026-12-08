@@ -1420,7 +1420,9 @@ function holdProgram(c Compile, p ast.Project, known Known, mutates errs diag.Er
 		verifyIr(p, lowered: lowered)
 		if p.keepsSpans then verifySpans(p, lowered: lowered)
 	end 'verifyIr'
-	refusals(p, lowered: lowered, errs: errs)
+	for functions in lowered 'refused'
+		reportRefusals(functions, errs: errs)
+	end 'refused'
 	return irText
 end 'holdProgram'
 
@@ -1510,7 +1512,8 @@ function keepEarliestErrors(graph TaskGraph, states TaskStates, errors ErrorList
 		end 'other'
 		if reportsFirstModule(graph.taskAt(t).stage) and t != reported then continue 'tasks'
 		for error in (try errors.get(t) otherwise panic("errors: index out of range")) 'errors'
-			if not refusedAlready(kept, e: error) then kept.push(error.clone())
+			let refusedAlready = error.code == diag.errRegisterPressure and diag.holdsSiteError(kept, code: error.code, message: error.message, module: error.site.module, offset: error.site.offset)
+			if not refusedAlready then kept.push(error.clone())
 		end 'errors'
 	end 'tasks'
 	errs = kept
@@ -1523,17 +1526,6 @@ function allRecovered(found diag.ErrorList) returns bool
 	end 'each'
 	return true
 end 'allRecovered'
-
-// refusedAlready is whether kept holds the register allocator's refusal e already, with its place and message.
-function refusedAlready(kept diag.ErrorList, e diag.CompileError) returns bool
-	if e.code != diag.errRegisterPressure then return false
-	for i in 0 upto kept.count() 'kept'
-		if kept.get(i).code == e.code and kept.get(i).site.module == e.site.module and kept.get(i).site.offset == e.site.offset and kept.get(i).message == e.message 'same'
-			return true
-		end 'same'
-	end 'kept'
-	return false
-end 'refusedAlready'
 
 // isReported is whether a task failed in phase, the earliest that any did, or in a later stage of the check, which runs past a
 // failure in it (checksPastFailure).

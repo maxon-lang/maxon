@@ -26,11 +26,13 @@ function expectCheckError(path String, code String, line Count, col Count)
 	var p = loadProjectAt(path, errs: errs)
 	_ = frontEnd(p, makesProgram: false, errs: errs)
 	ast.locateAllErrors(p.modules, errs: errs)
-	if errs.count() == 0 then panic("{path}: expected {code}, got none")
-	if errs.get(0).code != code or errs.get(0).line != line or errs.get(0).col != col 'where'
-		panic("{path}: expected {code} at {line}:{col}, got {errs.get(0).format()}")
-	end 'where'
+	expectFirstErrorAt(path, errs: errs, code: code, line: line, col: col)
 end 'expectCheckError'
+
+function expectFirstErrorAt(path String, errs diag.ErrorList, code String, line Count, col Count)
+	let first = try errs.get(0) otherwise panic("{path}: expected {code}, got none")
+	if first.code != code or first.line != line or first.col != col then panic("{path}: expected {code} at {line}:{col}, got {first.format()}")
+end 'expectFirstErrorAt'
 
 test 'bodies'
 	expectChecked("tests/run/generics.maxon")
@@ -63,9 +65,19 @@ function loadTestFiles(files project.SourceFiles, mutates errs diag.ErrorList) r
 	return p
 end 'loadTestFiles'
 
+function heldSuite(main String, suite String) returns project.SourceFiles
+	var files = heldMain(main)
+	files.files.push(project.SourceFile.make(project.joinPath("<project>", name: "suite.maxtest"), text: suite.clone()))
+	return files
+end 'heldSuite'
+
+function expectFirstCode(errs diag.ErrorList, code String, what String)
+	let first = try errs.get(0) otherwise panic("{what}")
+	if first.code != code then panic("{what}")
+end 'expectFirstCode'
+
 test 'files of tests'
-	var files = heldMain(emptyMain)
-	files.files.push(project.SourceFile.make(project.joinPath("<project>", name: "suite.maxtest"), text: "enum ApiError implements Error\n\tnotFound\nend 'ApiError'\n\nfunction lookup() throws ApiError\n\tthrow ApiError.notFound\nend 'lookup'\n\ntest 'a call that throws needs no try'\n\tlookup()\nend 'a call that throws needs no try'\n\ntest 'a bare try takes any error'\n\ttry lookup()\nend 'a bare try takes any error'\n"))
+	let files = heldSuite(emptyMain, suite: "enum ApiError implements Error\n\tnotFound\nend 'ApiError'\n\nfunction lookup() throws ApiError\n\tthrow ApiError.notFound\nend 'lookup'\n\ntest 'a call that throws needs no try'\n\tlookup()\nend 'a call that throws needs no try'\n\ntest 'a bare try takes any error'\n\ttry lookup()\nend 'a bare try takes any error'\n")
 	var errs = diag.ErrorList.create(0)
 	var p = loadTestFiles(files, errs: errs)
 	let checked = frontEnd(p, makesProgram: false, errs: errs)
@@ -80,20 +92,15 @@ test 'files of tests'
 			end 'test'
 		end 'functions'
 	end 'modules'
-	var clash = heldMain(emptyMain)
-	clash.files.push(project.SourceFile.make(project.joinPath("<project>", name: "suite.maxtest"), text: "test 'adds two'\n\tlet x = 1\nend 'adds two'\n\ntest 'adds-two'\n\tlet y = 1\nend 'adds-two'\n"))
+	let clash = heldSuite(emptyMain, suite: "test 'adds two'\n\tlet x = 1\nend 'adds two'\n\ntest 'adds-two'\n\tlet y = 1\nend 'adds-two'\n")
 	var clashErrs = diag.ErrorList.create(0)
 	var q = loadTestFiles(clash, errs: clashErrs)
 	_ = frontEnd(q, makesProgram: false, errs: clashErrs)
 	ast.locateAllErrors(q.modules, errs: clashErrs)
-	if clashErrs.count() == 0 or clashErrs.get(0).code != "E3107" 'clash'
-		panic("two tests that compile to one symbol are not refused")
-	end 'clash'
+	expectFirstCode(clashErrs, code: "E3107", what: "two tests that compile to one symbol are not refused")
 	let outside = heldMain("test 'a test'\n\tlet x = 1\nend 'a test'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n")
 	var outsideErrs = diag.ErrorList.create(0)
 	var r = loadTestFiles(outside, errs: outsideErrs)
 	ast.locateAllErrors(r.modules, errs: outsideErrs)
-	if outsideErrs.count() == 0 or outsideErrs.get(0).code != "E2058" 'outside'
-		panic("a test outside a file of tests is not refused")
-	end 'outside'
+	expectFirstCode(outsideErrs, code: "E2058", what: "a test outside a file of tests is not refused")
 end 'files of tests'

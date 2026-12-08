@@ -289,6 +289,15 @@ type TestSubject
 	function isFile() returns bool
 		return file != ""
 	end 'isFile'
+
+	// testFiles are the files of tests the subject holds: its file, or those under its directory, the manual ones with
+	// includesManual.
+	function testFiles(includesManual bool) returns ast.StringList
+		if not isFile() then return project.testFilesUnder(dir, includesManual: includesManual)
+		var files = ast.StringList.create(0)
+		files.push(file.clone())
+		return files
+	end 'testFiles'
 end 'TestSubject'
 
 // LeftOutTest is a test of a file of tests that a branch of a directive the target does not build holds: it is never compiled,
@@ -446,12 +455,7 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 		end 'parts'
 		if not named then return refuseTestRun("`--filter={value}` names no pattern")
 	end 'values'
-	var files = ast.StringList.create(0)
-	if subject.isFile() 'file'
-		files.push(subject.file.clone())
-	end 'file' else 'dir'
-		files = project.testFilesUnder(subject.dir, includesManual: flags.includesManual or flags.compilesOnly)
-	end 'dir'
+	let files = subject.testFiles(flags.includesManual or flags.compilesOnly)
 	let discovery = try discoverTests(files, target: options.target, debugStream: options.debugStream) otherwise return usageExitCode
 	let total = testCount(discovery.groups)
 	var lowered = ast.StringList.create(0)
@@ -558,22 +562,30 @@ function painted(text String, code String, color bool) returns String
 	return "{sgrEscape}{code}{text}{sgrEscape}0m"
 end 'painted'
 
-// reportOrder is the groups' indexes in the order a report names them, by their displayed paths' bytes.
-function reportOrder(groups TestGroups) returns Indices
-	var order = Indices.create(0)
+// ReportEntry is a group of a run, by its index, and the displayed path a report names it by.
+type ReportEntry
+	var group as Count
+	var display as String
+
+	static function make(group Count, consumes display String) returns ReportEntry
+		return ReportEntry{group: group, display: display}
+	end 'make'
+end 'ReportEntry'
+
+typealias ReportEntries = Array with ReportEntry
+
+// reportOrder is the groups in the order a report names them, by their displayed paths' bytes.
+function reportOrder(groups TestGroups) returns ReportEntries
+	var order = ReportEntries.create(0)
 	for i in 0 upto groups.count() 'each'
 		var at = order.count()
-		while at > 0 and displayAt(groups, index: try order.get(at - 1) otherwise 0) > groups.get(i).display 'back'
+		while at > 0 and (try order.get(at - 1) otherwise panic("order: index out of range")).display > groups.get(i).display 'back'
 			at = at - 1
 		end 'back'
-		order.insert(at, value: i)
+		order.insert(at, value: ReportEntry.make(i, display: groups.get(i).display.clone()))
 	end 'each'
 	return order
 end 'reportOrder'
-
-function displayAt(groups TestGroups, index Count) returns String
-	return try groups.get(index).display.clone() otherwise ""
-end 'displayAt'
 
 function isSelected(selected Selection, index Count) returns bool
 	return try selected.get(index) otherwise false
@@ -697,27 +709,22 @@ function listTests(subject TestSubject, discovery Discovery, selected Selection,
 		var listed = JsonNodeIdArray.create(0)
 		for file in files 'files'
 			for test in file.tests 'tests'
-				var keys = StringArray.create(0)
-				var children = JsonNodeIdArray.create(0)
-				pushJsonString(doc, keys: keys, children: children, key: "file", value: file.display)
-				pushJsonString(doc, keys: keys, children: children, key: "name", value: test.name)
-				pushJsonString(doc, keys: keys, children: children, key: "symbol", value: test.symbol)
-				pushJsonNumber(doc, keys: keys, children: children, key: "line", value: test.line)
+				var fields = JsonFields.new()
+				fields.text(doc, key: "file", value: file.display)
+				fields.text(doc, key: "name", value: test.name)
+				fields.text(doc, key: "symbol", value: test.symbol)
+				fields.number(doc, key: "line", value: test.line)
 				match test.index 'index'
-					some(index) then pushJsonString(doc, keys: keys, children: children, key: "select", value: "{testSelectBracket}{index}{testSelectBracket}")
-					none then pushJsonBool(doc, keys: keys, children: children, key: "leftOut", value: true)
+					some(index) then fields.text(doc, key: "select", value: "{testSelectBracket}{index}{testSelectBracket}")
+					none then fields.flag(doc, key: "leftOut", value: true)
 				end 'index'
-				listed.push(doc.add(JsonNode.objectNode(keys, children: children)))
+				listed.push(fields.object(doc))
 			end 'tests'
 		end 'files'
-		var keys = StringArray.create(0)
-		var children = JsonNodeIdArray.create(0)
-		if binary != "" then pushJsonString(doc, keys: keys, children: children, key: "binary", value: binary)
-		keys.push("tests")
-		children.push(doc.add(JsonNode.arrayNode(listed)))
-		let rootNode = doc.add(JsonNode.objectNode(keys, children: children))
-		doc.root = rootNode
-		print("{Json.stringify(doc)}\n")
+		var fields = JsonFields.new()
+		if binary != "" then fields.text(doc, key: "binary", value: binary)
+		fields.array(doc, key: "tests", items: listed)
+		print("{fields.root(doc)}\n")
 	end 'json' else 'text'
 		var listing = ""
 		var counted = 0 as Count
@@ -744,20 +751,48 @@ function listsBuiltTest(file ListedFile) returns bool
 	return false
 end 'listsBuiltTest'
 
-function pushJsonString(mutates doc JsonDoc, mutates keys StringArray, mutates children JsonNodeIdArray, key String, value String)
-	keys.push(key.clone())
-	children.push(doc.add(JsonNode.stringNode(value.clone())))
-end 'pushJsonString'
+// JsonFields are the fields of a JSON object being built in a document: their keys, and the nodes of their values, in order.
+type JsonFields
+	var keys as StringArray
+	var children as JsonNodeIdArray
 
-function pushJsonNumber(mutates doc JsonDoc, mutates keys StringArray, mutates children JsonNodeIdArray, key String, value Count)
-	keys.push(key.clone())
-	children.push(doc.add(JsonNode.numberNode(value as JsonFloat)))
-end 'pushJsonNumber'
+	static function new() returns JsonFields
+		return JsonFields{keys: StringArray.create(0), children: JsonNodeIdArray.create(0)}
+	end 'new'
 
-function pushJsonBool(mutates doc JsonDoc, mutates keys StringArray, mutates children JsonNodeIdArray, key String, value bool)
-	keys.push(key.clone())
-	children.push(doc.add(JsonNode.boolNode(value)))
-end 'pushJsonBool'
+	function node(mutates self, key String, value JsonNodeId)
+		keys.push(key.clone())
+		children.push(value)
+	end 'node'
+
+	function text(mutates self, mutates doc JsonDoc, key String, value String)
+		self.node(key, value: doc.add(JsonNode.stringNode(value.clone())))
+	end 'text'
+
+	function number(mutates self, mutates doc JsonDoc, key String, value Count)
+		self.node(key, value: doc.add(JsonNode.numberNode(value as JsonFloat)))
+	end 'number'
+
+	function flag(mutates self, mutates doc JsonDoc, key String, value bool)
+		self.node(key, value: doc.add(JsonNode.boolNode(value)))
+	end 'flag'
+
+	function array(mutates self, mutates doc JsonDoc, key String, consumes items JsonNodeIdArray)
+		self.node(key, value: doc.add(JsonNode.arrayNode(items)))
+	end 'array'
+
+	// object is the node of the object in doc.
+	function object(consumes self, mutates doc JsonDoc) returns JsonNodeId
+		return doc.add(JsonNode.objectNode(keys, children: children))
+	end 'object'
+
+	// root is the text of doc with the object as its root.
+	function root(consumes self, mutates doc JsonDoc) returns String
+		let rootNode = self.object(doc)
+		doc.root = rootNode
+		return Json.stringify(doc)
+	end 'root'
+end 'JsonFields'
 
 // reportNothingToRun is a run that found nothing to run, which says why in the report's own voice, on stdout, and ends with the
 // exit: it fails unless what it selected is only tests that `#if` leaves out.
@@ -875,13 +910,7 @@ function stageTests(subject TestSubject, groups TestGroups, staged String, flags
 		let problem = stageFile(project.absolutePath(source), root: root, staged: staged, appended: "")
 		if problem.isSome() then return problem
 	end 'sources'
-	var testFiles = ast.StringList.create(0)
-	if subject.isFile() 'file'
-		testFiles.push(subject.file.clone())
-	end 'file' else 'dir'
-		testFiles = project.testFilesUnder(subject.dir, includesManual: true)
-	end 'dir'
-	for file in testFiles 'tests'
+	for file in subject.testFiles(true) 'tests'
 		var appended = ""
 		for group in groups 'groups'
 			if group.file == file then appended = fileDispatcherSource(group)
@@ -1020,8 +1049,6 @@ type UnitResult
 end 'UnitResult'
 
 typealias UnitResults = Array with UnitResult
-
-typealias ResultsByFile = Array with UnitResults
 
 type UnitResultFile
 	var display as String
@@ -1666,15 +1693,25 @@ type BoardReport
 	end 'make'
 end 'BoardReport'
 
+// ShardSlot is what the board holds of a shard: the group of the file it runs, its results, and whether it has settled.
+type ShardSlot
+	var group as Count
+	var results as UnitResults
+	var done as bool
+
+	static function waiting(group Count) returns ShardSlot
+		return ShardSlot{group: group, results: UnitResults.create(0), done: false}
+	end 'waiting'
+end 'ShardSlot'
+
+typealias ShardSlots = Array with ShardSlot
+
 // TestBoard takes in the results of the shards, which run at once, and prints each file's block once every file before it
 // in report order has settled, maxon's ordered streaming, so that the report is the same however the processes interleave. It
 // counts the failures, by which a claim after --bail's count is refused.
 service TestBoard
-	var groups as TestGroups
-	var shardGroup as Indices
-	var shardResults as ResultsByFile
-	var shardDone as Selection
-	var order as Indices
+	var shards as ShardSlots
+	var order as ReportEntries
 	var emitted as Count
 	var failures as Count
 	var bails as bool
@@ -1686,15 +1723,12 @@ service TestBoard
 	var files as UnitResultFiles
 	var launches as Count
 
-	static function create(consumes groups TestGroups, consumes shardGroup Indices, flags TestFlags, color bool) returns Self
-		var shardResults = ResultsByFile.create(0)
-		var shardDone = Selection.create(0)
-		for _ in shardGroup 'slots'
-			shardResults.push(UnitResults.create(0))
-			shardDone.push(false)
+	static function create(consumes order ReportEntries, consumes shardGroup Indices, flags TestFlags, color bool) returns Self
+		var shards = ShardSlots.create(0)
+		for group in shardGroup 'slots'
+			shards.push(ShardSlot.waiting(group))
 		end 'slots'
-		let order = reportOrder(groups)
-		return Self{groups: groups, shardGroup: shardGroup, shardResults: shardResults, shardDone: shardDone, order: order, emitted: 0, failures: 0, bails: flags.bails, bailAfter: flags.bailAfter, bailed: false, json: flags.json, color: color, showTiming: flags.showTiming, files: UnitResultFiles.create(0), launches: 0}
+		return Self{shards: shards, order: order, emitted: 0, failures: 0, bails: flags.bails, bailAfter: flags.bailAfter, bailed: false, json: flags.json, color: color, showTiming: flags.showTiming, files: UnitResultFiles.create(0), launches: 0}
 	end 'create'
 
 	// claim is whether the shard may run: not once --bail's count of failures is reached, which settles it with no result.
@@ -1718,7 +1752,7 @@ service TestBoard
 		for result in results 'each'
 			if result.isFailure() then failures = table.successor(failures)
 		end 'each'
-		try shardResults.set(shard, value: results) otherwise panic("test: a shard past the run's")
+		(try shards.get(shard) otherwise panic("test: a shard past the run's")).results = results
 		self.done(shard)
 	end 'settle'
 
@@ -1728,17 +1762,17 @@ service TestBoard
 	end 'report'
 
 	function done(mutates self, shard Count)
-		try shardDone.set(shard, value: true) otherwise panic("test: a shard past the run's")
+		(try shards.get(shard) otherwise panic("test: a shard past the run's")).done = true
 		while emitted < order.count() 'ready'
-			let g = order.get(emitted)
+			let entry = order.get(emitted)
 			var results = UnitResults.create(0)
-			for k in 0 upto shardGroup.count() 'shards'
-				if shardGroup.get(k) != g then continue 'shards'
-				if not (try shardDone.get(k) otherwise false) then return
-				results.append(try shardResults.get(k).clone() otherwise UnitResults.create(0))
+			for slot in shards 'shards'
+				if slot.group != entry.group then continue 'shards'
+				if not slot.done then return
+				results.append(slot.results.clone())
 			end 'shards'
 			if results.count() > 0 'selectedSomething'
-				let file = UnitResultFile.make(displayAt(groups, index: g), results: results)
+				let file = UnitResultFile.make(entry.display.clone(), results: results)
 				if not json then print(testFileBlock(file, color: color, showTiming: showTiming))
 				files.push(file)
 			end 'selectedSomething'
@@ -1795,7 +1829,7 @@ function runBuiltTests(exe String, groups TestGroups, selected Selection, leftOu
 		end 'together'
 		g = table.successor(g)
 	end 'files'
-	let board = spawn TestBoard.create(groups.clone(), shardGroup: shardGroup, flags: flags.clone(), color: color)
+	let board = spawn TestBoard.create(reportOrder(groups), shardGroup: shardGroup, flags: flags.clone(), color: color)
 	let scratch = RunScratch.prepare(project.parentDir(exe))
 	let run = freeze(ShardRun.make(LaunchPlan.make(exe.clone(), timeoutMs: flags.timeoutMs, pins: pins.clone(), board: board.handle.clone(), scratch: scratch.clone()), groups: groups.clone(), shards: shards, board: board.handle.clone()))
 	parallel k in 0 upto together.count() 'together'
@@ -1874,9 +1908,9 @@ function testRunSummary(files UnitResultFiles, color bool, showTiming bool, comp
 		end 'results'
 	end 'files'
 	let total = resultCount(files)
-	let failed = failureCount(files)
+	let failed = countFailing(files, failing: true)
 	let failText = "{failed} fail" if failed == 0 else painted("{failed} fail", code: sgrRed, color: color)
-	summary = "{summary}\n {try total - failed otherwise 0} pass\n {failText}\n"
+	summary = "{summary}\n {countFailing(files, failing: false)} pass\n {failText}\n"
 	if bailed then summary = "{summary} {painted(bailedNote, code: sgrYellow, color: color)}\n"
 	summary = "{summary}\n{testCountLine(total, files: files.count(), leftOut: leftOut)}"
 	if showTiming then summary = "{summary}   compile {compileMs}ms, run {runMs}ms"
@@ -1891,15 +1925,16 @@ function resultCount(files UnitResultFiles) returns Count
 	return total
 end 'resultCount'
 
-function failureCount(files UnitResultFiles) returns Count
-	var failed = 0 as Count
+// countFailing is the count of the results that are failures, with failing, or that are not, which a report calls passed.
+function countFailing(files UnitResultFiles, failing bool) returns Count
+	var counted = 0 as Count
 	for file in files 'files'
 		for result in file.results 'results'
-			if result.isFailure() then failed = table.successor(failed)
+			if result.isFailure() == failing then counted = table.successor(counted)
 		end 'results'
 	end 'files'
-	return failed
-end 'failureCount'
+	return counted
+end 'countFailing'
 
 function failureDetail(display String, result UnitResult, color bool, pins HashPins) returns String
 	var detail = "\n{painted(outcomeLabel(result.outcome), code: sgrRed, color: color)}  {display} > {result.name}\n"
@@ -1919,54 +1954,45 @@ end 'failureDetail'
 // selected tests that `#if` left out of the build, counted where there are any.
 function runJson(files UnitResultFiles, flags TestFlags, reason String, compileMs Count, runMs Count, bailed bool, leftOut Count, pins HashPins) returns String
 	var doc = JsonDoc.create()
-	var keys = StringArray.create(0)
-	var children = JsonNodeIdArray.create(0)
-	if reason != "" then pushJsonString(doc, keys: keys, children: children, key: "reason", value: reason)
-	let total = resultCount(files)
-	let failed = failureCount(files)
-	pushJsonNumber(doc, keys: keys, children: children, key: "total", value: total)
-	pushJsonNumber(doc, keys: keys, children: children, key: "passed", value: try total - failed otherwise 0)
-	pushJsonNumber(doc, keys: keys, children: children, key: "failed", value: failed)
-	pushJsonNumber(doc, keys: keys, children: children, key: "files", value: files.count())
-	if leftOut > 0 then pushJsonNumber(doc, keys: keys, children: children, key: "leftOut", value: leftOut)
+	var fields = JsonFields.new()
+	if reason != "" then fields.text(doc, key: "reason", value: reason)
+	fields.number(doc, key: "total", value: resultCount(files))
+	fields.number(doc, key: "passed", value: countFailing(files, failing: false))
+	fields.number(doc, key: "failed", value: countFailing(files, failing: true))
+	fields.number(doc, key: "files", value: files.count())
+	if leftOut > 0 then fields.number(doc, key: "leftOut", value: leftOut)
 	if flags.showTiming 'timing'
-		pushJsonBool(doc, keys: keys, children: children, key: "compiled", value: true)
-		pushJsonNumber(doc, keys: keys, children: children, key: "compileMs", value: compileMs)
-		pushJsonNumber(doc, keys: keys, children: children, key: "runMs", value: runMs)
+		fields.flag(doc, key: "compiled", value: true)
+		fields.number(doc, key: "compileMs", value: compileMs)
+		fields.number(doc, key: "runMs", value: runMs)
 	end 'timing'
-	if bailed then pushJsonBool(doc, keys: keys, children: children, key: "bailed", value: true)
+	if bailed then fields.flag(doc, key: "bailed", value: true)
 	var results = JsonNodeIdArray.create(0)
 	for file in files 'files'
 		for result in file.results 'results'
-			var rk = StringArray.create(0)
-			var rc = JsonNodeIdArray.create(0)
-			pushJsonString(doc, keys: rk, children: rc, key: "file", value: file.display)
-			pushJsonString(doc, keys: rk, children: rc, key: "name", value: result.name)
-			pushJsonString(doc, keys: rk, children: rc, key: "symbol", value: result.symbol)
-			pushJsonNumber(doc, keys: rk, children: rc, key: "line", value: result.line)
-			pushJsonString(doc, keys: rk, children: rc, key: "state", value: outcomeState(result.outcome))
-			if flags.showTiming and measuredItsOwnDuration(result.outcome) then pushJsonNumber(doc, keys: rk, children: rc, key: "nanos", value: result.nanos)
+			var row = JsonFields.new()
+			row.text(doc, key: "file", value: file.display)
+			row.text(doc, key: "name", value: result.name)
+			row.text(doc, key: "symbol", value: result.symbol)
+			row.number(doc, key: "line", value: result.line)
+			row.text(doc, key: "state", value: outcomeState(result.outcome))
+			if flags.showTiming and measuredItsOwnDuration(result.outcome) then row.number(doc, key: "nanos", value: result.nanos)
 			if result.threwType != "" 'threw'
-				var tk = StringArray.create(0)
-				var tc = JsonNodeIdArray.create(0)
-				pushJsonString(doc, keys: tk, children: tc, key: "errorType", value: result.threwType)
-				pushJsonString(doc, keys: tk, children: tc, key: "errorCase", value: result.threwCase)
-				pushJsonString(doc, keys: tk, children: tc, key: "file", value: result.threwFile)
-				pushJsonNumber(doc, keys: tk, children: tc, key: "line", value: result.threwLine)
-				rk.push("threw")
-				rc.push(doc.add(JsonNode.objectNode(tk, children: tc)))
+				var threw = JsonFields.new()
+				threw.text(doc, key: "errorType", value: result.threwType)
+				threw.text(doc, key: "errorCase", value: result.threwCase)
+				threw.text(doc, key: "file", value: result.threwFile)
+				threw.number(doc, key: "line", value: result.threwLine)
+				row.node("threw", value: threw.object(doc))
 			end 'threw'
-			if result.output != "" then pushJsonString(doc, keys: rk, children: rc, key: "output", value: result.output)
+			if result.output != "" then row.text(doc, key: "output", value: result.output)
 			if result.isFailure() 'namesThePins'
-				pushJsonString(doc, keys: rk, children: rc, key: "hashSeed", value: pins.seed)
-				pushJsonString(doc, keys: rk, children: rc, key: "hashTier", value: pins.tier)
+				row.text(doc, key: "hashSeed", value: pins.seed)
+				row.text(doc, key: "hashTier", value: pins.tier)
 			end 'namesThePins'
-			results.push(doc.add(JsonNode.objectNode(rk, children: rc)))
+			results.push(row.object(doc))
 		end 'results'
 	end 'files'
-	keys.push("results")
-	children.push(doc.add(JsonNode.arrayNode(results)))
-	let rootNode = doc.add(JsonNode.objectNode(keys, children: children))
-	doc.root = rootNode
-	return Json.stringify(doc)
+	fields.array(doc, key: "results", items: results)
+	return fields.root(doc)
 end 'runJson'

@@ -291,30 +291,52 @@ typealias Indents = Array with Count
 function addPublicText(mutates h table.Hasher, text String, begin Count, finish Count)
 	var scopes = Indents.create(0)
 	var copied = Placed.create(0)
-	var at = begin
-	while at < finish 'lines'
-		let lineEnd = endOfLine(text, at: at, finish: finish)
-		let tabs = indentOf(text, at: at, lineEnd: lineEnd)
-		let start = try at + tabs otherwise panic("driver: a line past memory")
-		var next = lineEnd
-		next = table.successor(lineEnd)
-		if start < lineEnd and not startsWith(text, at: start, prefix: "//") 'code'
-			h.addRange(text, begin: at, finish: lineEnd)
-			let content = afterModifiers(text, at: start, lineEnd: lineEnd)
-			if scopes.count() > 0 and tabs == (try scopes.get(table.predecessor(scopes.count())) otherwise panic("scopes: index out of range")) and startsWith(text, at: start, prefix: "end '") 'close'
-				_ = scopes.pop()
-				_ = try copied.pop() otherwise panic("driver: no scope to close")
-			end 'close' else if opensScope(text, at: content) 'open'
-				scopes.push(tabs)
-				copied.push(startsWith(text, at: content, prefix: "interface ") or startsWith(text, at: content, prefix: "extension ") or usesTypeParameters(text, at: content, lineEnd: lineEnd))
-			end 'open' else if isFunctionHeader(text, at: content) and not inCopiedScope(copied) and not usesTypeParameters(text, at: content, lineEnd: lineEnd) and not hasLazyParameter(text, at: content, lineEnd: lineEnd) 'function'
-				addLeadingRequires(h, text: text, at: next, finish: finish, tabs: tabs)
-				next = bodyEnd(text, after: next, finish: finish, tabs: tabs)
-			end 'function'
-		end 'code'
-		at = next
+	var line = CodeLine.from(begin)
+	while line.advance(text, finish: finish) 'lines'
+		let tabs = line.indent
+		let lineEnd = line.lineEnd
+		h.addRange(text, begin: line.at, finish: lineEnd)
+		let content = afterModifiers(text, at: line.start, lineEnd: lineEnd)
+		if scopes.count() > 0 and tabs == (try scopes.get(table.predecessor(scopes.count())) otherwise panic("scopes: index out of range")) and startsWith(text, at: line.start, prefix: "end '") 'close'
+			_ = scopes.pop()
+			_ = try copied.pop() otherwise panic("driver: no scope to close")
+		end 'close' else if opensScope(text, at: content) 'open'
+			scopes.push(tabs)
+			copied.push(startsWith(text, at: content, prefix: "interface ") or startsWith(text, at: content, prefix: "extension ") or usesTypeParameters(text, at: content, lineEnd: lineEnd))
+		end 'open' else if isFunctionHeader(text, at: content) and not inCopiedScope(copied) and not usesTypeParameters(text, at: content, lineEnd: lineEnd) and not hasLazyParameter(text, at: content, lineEnd: lineEnd) 'function'
+			addLeadingRequires(h, text: text, at: line.next, finish: finish, tabs: tabs)
+			line.next = bodyEnd(text, after: line.next, finish: finish, tabs: tabs)
+		end 'function'
 	end 'lines'
 end 'addPublicText'
+
+// CodeLine is the walk over the lines of a module's text that hold code, neither blank nor a comment, from one line start: the
+// line it is at, where its code starts after its tabs, where its newline is, and where the next line starts, which a walk may
+// move past a body.
+type CodeLine
+	var at as Count
+	var indent as Count
+	var start as Count
+	var lineEnd as Count
+	var next as Count
+
+	static function from(at Count) returns CodeLine
+		return CodeLine{at: at, indent: 0, start: at, lineEnd: at, next: at}
+	end 'from'
+
+	// advance moves to the next line that holds code before finish, or is false when there is none.
+	function advance(mutates self, text String, finish Count) returns bool
+		while next < finish 'lines'
+			at = next
+			lineEnd = endOfLine(text, at: at, finish: finish)
+			indent = indentOf(text, at: at, lineEnd: lineEnd)
+			start = try at + indent otherwise panic("driver: a line past memory")
+			next = table.successor(lineEnd)
+			if start < lineEnd and not startsWith(text, at: start, prefix: "//") then return true
+		end 'lines'
+		return false
+	end 'advance'
+end 'CodeLine'
 
 function inCopiedScope(copied Placed) returns bool
 	for i in 0 upto copied.count() 'scopes'
@@ -327,32 +349,22 @@ end 'inCopiedScope'
 // precondition is published with the function, which its callers in other modules prove.
 function addLeadingRequires(mutates h table.Hasher, text String, at Count, finish Count, tabs Count)
 	let inner = table.successor(tabs)
-	var line = at
-	while line < finish 'lines'
-		let lineEnd = endOfLine(text, at: line, finish: finish)
-		let indent = indentOf(text, at: line, lineEnd: lineEnd)
-		let start = try line + indent otherwise panic("driver: a line past memory")
-		if start < lineEnd and not startsWith(text, at: start, prefix: "//") 'code'
-			if indent != inner or not startsWith(text, at: start, prefix: "requires ") then return
-			h.addRange(text, begin: line, finish: lineEnd)
-		end 'code'
-		line = table.successor(lineEnd)
+	var line = CodeLine.from(at)
+	while line.advance(text, finish: finish) 'lines'
+		if line.indent != inner or not startsWith(text, at: line.start, prefix: "requires ") then return
+		h.addRange(text, begin: line.at, finish: line.lineEnd)
 	end 'lines'
 end 'addLeadingRequires'
 
 // bodyEnd is where the line of the end of a function whose header is indented tabs and whose body starts at after begins: the
 // first line below it that is indented no deeper. A header with no lines below it deeper has no body, and nothing is left out.
 function bodyEnd(text String, after Count, finish Count, tabs Count) returns Count
-	var at = after
-	while at < finish 'lines'
-		let lineEnd = endOfLine(text, at: at, finish: finish)
-		let indent = indentOf(text, at: at, lineEnd: lineEnd)
-		let start = try at + indent otherwise panic("driver: a line past memory")
-		if start < lineEnd and not startsWith(text, at: start, prefix: "//") and indent <= tabs 'shallow'
-			if indent == tabs and startsWith(text, at: start, prefix: "end '") and at > after then return at
+	var line = CodeLine.from(after)
+	while line.advance(text, finish: finish) 'lines'
+		if line.indent <= tabs 'shallow'
+			if line.indent == tabs and startsWith(text, at: line.start, prefix: "end '") and line.at > after then return line.at
 			return after
 		end 'shallow'
-		at = table.successor(lineEnd)
 	end 'lines'
 	return after
 end 'bodyEnd'
@@ -375,7 +387,7 @@ end 'indentOf'
 
 function startsWith(text String, at Count, prefix String) returns bool
 	let n = prefix.byteLength()
-	let left = try text.byteLength() - at otherwise 0
+	let left = try text.byteLength() - at otherwise panic("driver: a line past its text")
 	if left < n then return false
 	for i in 0 upto n 'bytes'
 		if text.byteAt(try at + i otherwise panic("driver: a line past memory")) != prefix.byteAt(i) then return false
@@ -656,20 +668,16 @@ end 'entryPath'
 // of this layout under that key, which is then no entry.
 function readEntry(setup CacheSetup, key table.Digest) returns Option with CachedEntry
 	let path = entryPath(setup.dir, key: key)
-	var text = ""
-	match consumes readCacheFile(path) 'read'
-		some(t) then text = t
+	var r as table.ByteReader
+	match consumes readUsed(setup.now, path: path) 'read'
+		some(read) then r = read
 		none then return Option.none
 	end 'read'
-	markUsed(setup.now, path: path, bytes: text)
-	var r = table.ByteReader.of(text)
-	let magic = r.text()
-	let format = r.count()
-	let found = r.digest()
+	let head = readsHead(r, magic: entryMagic, format: entryFormat, key: key)
 	let summary = r.digest()
 	let check = r.digest()
 	let payload = r.text()
-	if r.broken or not r.atEnd() or magic != entryMagic or format != entryFormat or not found.equals(key) 'none'
+	if not head or r.broken or not r.atEnd() 'none'
 		dropMissed(path)
 		return Option.none
 	end 'none'
@@ -684,10 +692,7 @@ function writeEntry(dir String, key table.Digest, summary table.Digest, unit bac
 	backend.writeUnit(unit, w: body)
 	var check = table.Hasher.new()
 	check.addBytes(body.bytes)
-	var w = table.ByteWriter.new()
-	w.text(entryMagic)
-	w.count(entryFormat)
-	w.digest(key)
+	var w = headWriter(entryMagic, format: entryFormat, key: key)
 	w.digest(summary)
 	w.digest(check.digest())
 	w.run(body.bytes)
@@ -902,13 +907,11 @@ end 'speculationPath'
 // readSpeculation is the summary kept under key, or nothing.
 function readSpeculation(setup CacheSetup, key table.Digest) returns Option with table.Digest
 	let path = speculationPath(setup.dir, key: key)
-	var text = ""
-	match consumes readCacheFile(path) 'read'
-		some(t) then text = t
+	var r as table.ByteReader
+	match consumes readUsed(setup.now, path: path) 'read'
+		some(read) then r = read
 		none then return Option.none
 	end 'read'
-	markUsed(setup.now, path: path, bytes: text)
-	var r = table.ByteReader.of(text)
 	let magic = r.text()
 	let found = r.digest()
 	let summary = r.digest()
@@ -981,6 +984,36 @@ function readCacheFile(path String) returns Option with String
 	end 'attempts'
 	panic("driver: a read of the cache left its attempts")
 end 'readCacheFile'
+
+// readUsed is a reader of the file of the cache at path, which the read marks used at now (markUsed), or nothing where the file
+// cannot be read (readCacheFile).
+function readUsed(now Option with Count, path String) returns Option with table.ByteReader
+	var text = ""
+	match consumes readCacheFile(path) 'read'
+		some(t) then text = t
+		none then return Option.none
+	end 'read'
+	markUsed(now, path: path, bytes: text)
+	return Option.some(table.ByteReader.of(text))
+end 'readUsed'
+
+// readsHead reads the head of a file of the cache, its magic, the format of its layout and its key, and is whether they are
+// magic, format and key: a file of another layout or under another key is a miss.
+function readsHead(mutates r table.ByteReader, magic String, format Count, key table.Digest) returns bool
+	let foundMagic = r.text()
+	let foundFormat = r.count()
+	let found = r.digest()
+	return not r.broken and foundMagic == magic and foundFormat == format and found.equals(key)
+end 'readsHead'
+
+// headWriter is a writer of a file of the cache that holds its head, which readsHead reads.
+function headWriter(magic String, format Count, key table.Digest) returns table.ByteWriter
+	var w = table.ByteWriter.new()
+	w.text(magic)
+	w.count(format)
+	w.digest(key)
+	return w
+end 'headWriter'
 
 // dropMissed deletes the file of the cache at path, which a read takes for a miss that no compile will make a hit of as it is:
 // one that is no whole file of its kind under its name, which is damage, since every write is whole (writeWhole), or the
@@ -1300,13 +1333,11 @@ end 'CheckedEntry'
 // whole entry of this layout under that key.
 function readChecked(setup CacheSetup, key table.Digest) returns Option with CheckedEntry
 	let path = checkedPath(setup.dir, key: key)
-	var text = ""
-	match consumes readCacheFile(path) 'read'
-		some(t) then text = t
+	var r as table.ByteReader
+	match consumes readUsed(setup.now, path: path) 'read'
+		some(read) then r = read
 		none then return Option.none
 	end 'read'
-	markUsed(setup.now, path: path, bytes: text)
-	var r = table.ByteReader.of(text)
 	var check = checkedPayload(r, key: key)
 	let payload = r.text()
 	if not check.isSome() or r.broken or not r.atEnd() 'none'
@@ -1345,11 +1376,9 @@ end 'refreshChecked'
 // checkedPayload reads the head of a checked state's file under key, up to its payload, which is left as the rest of the
 // file: the payload's digest, or none for a file that is no whole entry of this layout under that key.
 function checkedPayload(mutates r table.ByteReader, key table.Digest) returns Option with table.Digest
-	let magic = r.text()
-	let format = r.count()
-	let found = r.digest()
+	let head = readsHead(r, magic: checkedMagic, format: checkedFormat, key: key)
 	let check = r.digest()
-	if r.broken or magic != checkedMagic or format != checkedFormat or not found.equals(key) then return Option.none
+	if not head or r.broken then return Option.none
 	return Option.some(check)
 end 'checkedPayload'
 
@@ -1357,10 +1386,7 @@ end 'checkedPayload'
 function writeChecked(dir String, key table.Digest, payload ByteArray)
 	var check = table.Hasher.new()
 	check.addBytes(payload)
-	var w = table.ByteWriter.new()
-	w.text(checkedMagic)
-	w.count(checkedFormat)
-	w.digest(key)
+	var w = headWriter(checkedMagic, format: checkedFormat, key: key)
 	w.digest(check.digest())
 	w.run(payload)
 	writeWhole(checkedPath(dir, key: key), bytes: w.bytes)

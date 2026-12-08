@@ -217,9 +217,10 @@ type TestResult
 	var runs as Count
 	var interpretedNanos as Count
 
-	static function passed() returns TestResult
-		return TestResult{outcome: TestOutcome.testPassed, detail: "", runNanos: 0, runs: 0, interpretedNanos: 0}
-	end 'passed'
+	// of is a result with nothing to say: one that passed, was left out or is run by hand.
+	static function of(outcome TestOutcome) returns TestResult
+		return TestResult{outcome: outcome, detail: "", runNanos: 0, runs: 0, interpretedNanos: 0}
+	end 'of'
 
 	static function failed(consumes detail String) returns TestResult
 		return TestResult{outcome: TestOutcome.testFailed, detail: detail, runNanos: 0, runs: 0, interpretedNanos: 0}
@@ -228,15 +229,13 @@ type TestResult
 	static function unsupported(consumes reason String) returns TestResult
 		return TestResult{outcome: TestOutcome.testUnsupported, detail: reason, runNanos: 0, runs: 0, interpretedNanos: 0}
 	end 'unsupported'
-
-	static function leftOut() returns TestResult
-		return TestResult{outcome: TestOutcome.testLeftOut, detail: "", runNanos: 0, runs: 0, interpretedNanos: 0}
-	end 'leftOut'
-
-	static function manual() returns TestResult
-		return TestResult{outcome: TestOutcome.testManual, detail: "", runNanos: 0, runs: 0, interpretedNanos: 0}
-	end 'manual'
 end 'TestResult'
+
+// withoutSuffix is text without suffix, which it ends with.
+function withoutSuffix(text String, suffix String) returns borrowed String
+	if not text.endsWith(suffix) then panic("driver: {text} does not end with {suffix}")
+	return text.sliceBytes(0, endPos: try text.byteLength() - suffix.byteLength() otherwise panic("driver: a suffix longer than its text"))
+end 'withoutSuffix'
 
 function hasPrefix(text String, prefix String) returns bool
 	let n = prefix.byteLength()
@@ -1065,7 +1064,7 @@ function stageProgram(shared SharedRuntime, job CorpusJob, index Count, exe Stri
 		return Staged.done(Finished.make(TestResult.unsupported("the IR expectations are held to the host's IR: {hostTarget().name()}, not {options.target.name()}")))
 	end 'foreign'
 	if job.file.endsWith(fixCaseExtension) 'fix'
-		let stem = job.file.sliceBytes(0, endPos: try job.file.byteLength() - fixCaseExtension.byteLength() otherwise 0 as Count)
+		let stem = withoutSuffix(job.file, suffix: fixCaseExtension)
 		if job.file.endsWith(specFixCaseExtension) 'spec'
 			if options.target.name() != hostTarget().name() then return Staged.done(Finished.make(TestResult.unsupported("a spec file's fix case runs the host's fix: {hostTarget().name()}, not {options.target.name()}")))
 			return Staged.done(Finished.make(runSpecFixTest(job.file, expected: "{stem}{fixedExtension}", exe: exe, home: shared.p.home)))
@@ -1118,14 +1117,14 @@ function checkTest(expect Expectation, file String, consumes compiled CompiledPr
 		return doneBuilt(checkExpectedErrors(expect, file: file, errs: errs, updatePositions: options.updatePositions), exe: exe, built: built)
 	end 'expected'
 	if errs.count() > 0 then return doneBuilt(TestResult.failed(joinErrors(errs)), exe: exe, built: built)
-	if expect.checkOnly then return doneBuilt(TestResult.passed(), exe: exe, built: built)
+	if expect.checkOnly then return doneBuilt(TestResult.of(TestOutcome.testPassed), exe: exe, built: built)
 	// The link says whether the program runs the scheduler, whatever it reached it by: a when, an async call, a sleep, or a
 	// test of the runtime's own.
 	let scheduling = compiled.generated.scheduled
 	if expect.saysScheduler and scheduling != expect.scheduled 'scheduler'
 		return doneBuilt(TestResult.failed("the link gave the program the scheduler: {scheduling}, and the program expects {expect.scheduled}"), exe: exe, built: built)
 	end 'scheduler'
-	if options.behavioursOnly and not scheduling then return doneBuilt(TestResult.leftOut(), exe: exe, built: built)
+	if options.behavioursOnly and not scheduling then return doneBuilt(TestResult.of(TestOutcome.testLeftOut), exe: exe, built: built)
 	var runs = 1 as Count
 	if scheduling then runs = options.repeats
 	let interprets = not (expect.nativeOnly or options.behavioursOnly)
@@ -1146,7 +1145,7 @@ function runNativeRuns(exe String, expect Expectation, runs Count, options Corpu
 			if result.outcome == TestOutcome.testFailed then return failedRun(result, number: run + 1, runs: runs, workers: workers)
 		end 'runs'
 	end 'counts'
-	var passed = TestResult.passed()
+	var passed = TestResult.of(TestOutcome.testPassed)
 	passed.runNanos = elapsedSince(started)
 	passed.runs = try counts.count() * runs otherwise panic("test: more runs than memory")
 	return passed
@@ -1199,7 +1198,7 @@ function runInterpreted(compiled CompiledProgram, expect Expectation) returns Te
 		end 'frees'
 		if out.behaviours == 0 then break 'schedules'
 	end 'schedules'
-	return TestResult.passed()
+	return TestResult.of(TestOutcome.testPassed)
 end 'runInterpreted'
 
 // interpretedViolations runs a program under the interpreter once, for the accesses left unchecked alone: a read the checker
@@ -1216,7 +1215,7 @@ function interpretedViolations(compiled CompiledProgram, directory String) retur
 	if out.timedOut 'timedOut'
 		return TestResult.failed("timed out (interpreted): the interpreter ran past the run deadline of {testRunDeadlineMs} ms or its step limit")
 	end 'timedOut'
-	return TestResult.passed()
+	return TestResult.of(TestOutcome.testPassed)
 end 'interpretedViolations'
 
 // sameLines is whether two lists hold the same lines in the same order.
@@ -1234,7 +1233,7 @@ function checkExpectedErrors(expect Expectation, file String, errs diag.ErrorLis
 		let result = checkExpectedError(expect.errors.get(i), file: file, errs: errs, updatePositions: updatePositions)
 		if result.outcome != TestOutcome.testPassed then return result
 	end 'directives'
-	return TestResult.passed()
+	return TestResult.of(TestOutcome.testPassed)
 end 'checkExpectedErrors'
 
 // checkExpectedError is whether errs holds the error of one expect-error directive, which says expected: its code, and its
@@ -1251,13 +1250,13 @@ function checkExpectedError(expected String, file String, errs diag.ErrorList, u
 		at = expected.sliceBytes(atStart, endPos: expected.byteLength()).clone()
 	end 'positioned'
 	for i in 0 upto errs.count() 'each'
-		if errs.get(i).code == code and (not hasAt or at == positionText(errs.get(i))) then return TestResult.passed()
+		if errs.get(i).code == code and (not hasAt or at == positionText(errs.get(i))) then return TestResult.of(TestOutcome.testPassed)
 	end 'each'
 	if updatePositions and hasAt 'moving'
 		for i in 0 upto errs.count() 'moved'
 			if errs.get(i).code == code 'sameCode'
 				moveExpectedError(file, old: expected, replacement: "{code}{errorLocationSplit}{positionText(errs.get(i))}")
-				return TestResult.passed()
+				return TestResult.of(TestOutcome.testPassed)
 			end 'sameCode'
 		end 'moved'
 	end 'moving'
@@ -1397,10 +1396,10 @@ function stdoutTail(text String) returns String
 	while at > 0 'back'
 		let c = text.byteAt(at - 1)
 		if c == newlineByte and at < stop 'line'
-			lines = try lines + 1 otherwise lines
+			lines = try lines + 1 otherwise panic("test: a tail of more lines than stdoutTailLines")
 			if lines == stdoutTailLines then break 'back'
 		end 'line'
-		if (try stop - at otherwise 0) >= stdoutTailBytes and not isContinuationByte(text.byteAt(at)) then break 'back'
+		if (try stop - at otherwise panic("test: a tail past the end of its output")) >= stdoutTailBytes and not isContinuationByte(text.byteAt(at)) then break 'back'
 		at = at - 1
 	end 'back'
 	let tail = trimSpace(text.sliceBytes(at, endPos: stop))
@@ -1421,7 +1420,7 @@ function checkNativeOutput(out CollectedOutput, exe String, expect Expectation) 
 	if actual != expect.stdout 'stdout'
 		return TestResult.failed("stdout differs\n--- expected\n{expect.stdout}--- actual\n{actual}")
 	end 'stdout'
-	return TestResult.passed()
+	return TestResult.of(TestOutcome.testPassed)
 end 'checkNativeOutput'
 
 // checkNativeExit is whether a program exited with the code the test expects.
@@ -1434,24 +1433,24 @@ function checkNativeExit(out CollectedOutput, expect Expectation) returns TestRe
 		end 'limited'
 		return TestResult.failed("exit {exitCodeText(code)}, expected {exitCodeText(expect.exit)}{limit}; stderr: {trimSpace(out.stderr)}{stdoutNote(out.stdout)}")
 	end 'exit'
-	return TestResult.passed()
+	return TestResult.of(TestOutcome.testPassed)
 end 'checkNativeExit'
 
-union SpecFixPass
-	applied(text String)
-	refused(message String)
-end 'SpecFixPass'
-
-function runSpecFixPass(display String, text String, exe String, home ast.Home, showOut bool) returns SpecFixPass
-	return match consumes fixSpecText(display, text: text, exe: exe, home: home, choices: true) 'ran'
-		fixed(res) gives appliedSpecFix(text, res: res, showOut: showOut)
-		refused(message) gives SpecFixPass.refused(message)
+// specFixFailure is how a run of `fix --choices` over text, of the spec file display, fails to make wanted, said after differs,
+// or nothing where it makes wanted. With showOut it prints what the run said.
+function specFixFailure(display String, text String, wanted String, exe String, home ast.Home, showOut bool, differs String) returns Option with TestResult
+	var made as String
+	match consumes fixSpecText(display, text: text, exe: exe, home: home, choices: true) 'ran'
+		fixed(res) then made = appliedSpecFix(text, res: res, showOut: showOut)
+		refused(message) then return Option.some(TestResult.failed(message))
 	end 'ran'
-end 'runSpecFixPass'
+	if made == wanted then return Option.none
+	return Option.some(TestResult.failed("{differs}: {firstDifference(wanted, actual: made)}"))
+end 'specFixFailure'
 
-function appliedSpecFix(text String, res FixResult, showOut bool) returns SpecFixPass
+function appliedSpecFix(text String, res FixResult, showOut bool) returns String
 	if showOut then print(res.out)
-	return SpecFixPass.applied(syntax.applyEdits(text, edits: res.edits))
+	return syntax.applyEdits(text, edits: res.edits)
 end 'appliedSpecFix'
 
 // runSpecFixTest is whether a run of `fix --choices` over the spec file at file makes the text of the file at expected, and a
@@ -1459,21 +1458,18 @@ end 'appliedSpecFix'
 function runSpecFixTest(file String, expected String, exe String, home ast.Home) returns TestResult
 	let text = withoutCarriageReturns(readText(file), loneToo: false)
 	let wanted = withoutCarriageReturns(readText(expected), loneToo: false)
-	let display = project.lastComponent(expected.sliceBytes(0, endPos: try expected.byteLength() - fixedExtension.byteLength() otherwise 0 as Count)).clone()
-	var once as String
-	match consumes runSpecFixPass(display, text: text, exe: exe, home: home, showOut: true) 'first'
-		applied(fixed) then once = fixed
-		refused(reason) then return TestResult.failed(reason)
-	end 'first'
-	if once != wanted then return TestResult.failed("fixed, it is not {expected}: {firstDifference(wanted, actual: once)}")
-	var twice as String
-	match consumes runSpecFixPass(display, text: once, exe: exe, home: home, showOut: false) 'second'
-		applied(fixed) then twice = fixed
-		refused(reason) then return TestResult.failed(reason)
-	end 'second'
+	let display = project.lastComponent(withoutSuffix(expected, suffix: fixedExtension)).clone()
+	match consumes specFixFailure(display, text: text, wanted: wanted, exe: exe, home: home, showOut: true, differs: "fixed, it is not {expected}") 'once'
+		some(failure) then return failure
+		none then break
+	end 'once'
+	// The second run is over what the first made, which is wanted, and must leave it as it is.
+	var twice = specFixFailure(display, text: wanted, wanted: wanted, exe: exe, home: home, showOut: false, differs: "fixed again, it changes")
 	_ = discarded(exe)
-	if twice != once then return TestResult.failed("fixed again, it changes: {firstDifference(once, actual: twice)}")
-	return TestResult.passed()
+	return match consumes twice 'twice'
+		some(failure) gives failure
+		none gives TestResult.of(TestOutcome.testPassed)
+	end 'twice'
 end 'runSpecFixTest'
 
 // runFixTest is whether the fix command makes of the program at file a program that checks clean, or of one file whose first
@@ -1532,5 +1528,5 @@ function fixedResult(outcome FixOutcome, expected String, leaves String, wanted 
 	if actual != wanted 'differs'
 		return TestResult.failed("fixed, it is not {expected}: {firstDifference(wanted, actual: actual)}")
 	end 'differs'
-	return TestResult.passed()
+	return TestResult.of(TestOutcome.testPassed)
 end 'fixedResult'

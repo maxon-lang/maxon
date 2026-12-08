@@ -1,14 +1,21 @@
-function keptOf(keys ast.StringList, results ResultList) returns ReplayedResults
-	return ReplayedResults.make(keys.clone(), results: results.clone())
-end 'keptOf'
+let onlyKeptKey = "a.md: test"
 
-// replayedOutcome is the outcome that the kept results replay for the first test of the run, or nothing.
-function replayedOutcome(kept ReplayedResults, key String, reruns bool) returns Option with TestOutcome
-	return match replayedResult(kept, at: 0, key: key, reruns: reruns) 'replayed'
+// replayedOutcome is the outcome that a kept run whose one result, of the test onlyKeptKey, is kept replays for the first test of
+// the run, or nothing.
+function replayedOutcome(kept TestResult, key String, reruns bool) returns Option with TestOutcome
+	var keys = ast.StringList.create(0)
+	keys.push(onlyKeptKey)
+	var results = ResultList.create(0)
+	results.push(kept.clone())
+	return match replayedResult(ReplayedResults.make(keys, results: results), at: 0, key: key, reruns: reruns) 'replayed'
 		some(result) gives Option.some(result.outcome)
 		none gives Option.none
 	end 'replayed'
 end 'replayedOutcome'
+
+function requireNotReplayed(got Option with TestOutcome, what String)
+	if got.isSome() then panic("specresults: {what} is replayed")
+end 'requireNotReplayed'
 
 function requireOutcome(got Option with TestOutcome, want TestOutcome, what String)
 	let matches = match got 'outcome'
@@ -19,33 +26,17 @@ function requireOutcome(got Option with TestOutcome, want TestOutcome, what Stri
 end 'requireOutcome'
 
 test 'a test that passed is replayed, and one on the list that did not pass is run again'
-	var keys = ast.StringList.create(0)
-	keys.push("a.md: test")
-	var passed = ResultList.create(0)
-	passed.push(TestResult.passed())
-	var failed = ResultList.create(0)
-	failed.push(TestResult.failed("chance"))
-	var skipped = ResultList.create(0)
-	skipped.push(TestResult.unsupported("not supported"))
-	requireOutcome(replayedOutcome(keptOf(keys, results: passed), key: "a.md: test", reruns: true), want: TestOutcome.testPassed, what: "a pass of a listed test")
-	requireOutcome(replayedOutcome(keptOf(keys, results: passed), key: "a.md: test", reruns: false), want: TestOutcome.testPassed, what: "a pass of an unlisted test")
-	if replayedOutcome(keptOf(keys, results: failed), key: "a.md: test", reruns: true).isSome() 'failed'
-		panic("specresults: a failure of a listed test is replayed")
-	end 'failed'
-	if replayedOutcome(keptOf(keys, results: skipped), key: "a.md: test", reruns: true).isSome() 'skipped'
-		panic("specresults: a skip of a listed test is replayed")
-	end 'skipped'
+	let passed = TestResult.of(TestOutcome.testPassed)
+	requireOutcome(replayedOutcome(passed, key: onlyKeptKey, reruns: true), want: TestOutcome.testPassed, what: "a pass of a listed test")
+	requireOutcome(replayedOutcome(passed, key: onlyKeptKey, reruns: false), want: TestOutcome.testPassed, what: "a pass of an unlisted test")
+	requireNotReplayed(replayedOutcome(TestResult.failed("chance"), key: onlyKeptKey, reruns: true), what: "a failure of a listed test")
+	requireNotReplayed(replayedOutcome(TestResult.unsupported("not supported"), key: onlyKeptKey, reruns: true), what: "a skip of a listed test")
 end 'a test that passed is replayed, and one on the list that did not pass is run again'
 
 test 'a failure of a test that no list holds to pass is replayed as the kept run saw it, and a test that is not the kept one is run'
-	var keys = ast.StringList.create(0)
-	keys.push("a.md: test")
-	var failed = ResultList.create(0)
-	failed.push(TestResult.failed("not supported yet"))
-	requireOutcome(replayedOutcome(keptOf(keys, results: failed), key: "a.md: test", reruns: false), want: TestOutcome.testFailed, what: "a failure of an unlisted test")
-	if replayedOutcome(keptOf(keys, results: failed), key: "a.md: another", reruns: false).isSome() 'other'
-		panic("specresults: the result of another test is replayed")
-	end 'other'
+	let failed = TestResult.failed("not supported yet")
+	requireOutcome(replayedOutcome(failed, key: onlyKeptKey, reruns: false), want: TestOutcome.testFailed, what: "a failure of an unlisted test")
+	requireNotReplayed(replayedOutcome(failed, key: "a.md: another", reruns: false), what: "the result of another test")
 end 'a failure of a test that no list holds to pass is replayed as the kept run saw it, and a test that is not the kept one is run'
 
 function runFilteredSpec(specs String, flag1 String, flag2 String) returns ExitCode

@@ -100,21 +100,39 @@ test 'a directory of the corpus has the role of the directory of the corpus root
 	removeTree(project.parentDir(tests))
 end 'a directory of the corpus has the role of the directory of the corpus root that holds it'
 
+// RoleCorpus is a scratch corpus of one directory of each role, each holding a file: a program in run, a benchmark, a case of
+// tests/modules, a left-out directory and an own project.
+type RoleCorpus
+	let tests as String
+	let run as String
+	let bench as String
+	let ofCase as String
+	let hidden as String
+	let own as String
+
+	// of is the corpus made for the test called test, whose case of tests/modules holds the file caseFile.
+	static function of(test String, caseFile String) returns RoleCorpus
+		let tests = roleScratch(test)
+		let run = roleDirectoryHolding(tests, below: ["run"], file: "a.maxon")
+		let bench = roleDirectoryHolding(tests, below: [benchDir], file: "c.maxon")
+		let ofCase = roleDirectoryHolding(tests, below: [modulesDir, "a-case"], file: caseFile)
+		let hidden = roleDirectoryHolding(tests, below: [".maxon"], file: "d.maxon")
+		let own = roleDirectoryHolding(tests, below: ["lsp"], file: "lsp.maxproj")
+		writeEmptyTestFile(project.joinPath(own, name: "e.maxon"))
+		return RoleCorpus{tests: tests, run: run, bench: bench, ofCase: ofCase, hidden: hidden, own: own}
+	end 'of'
+end 'RoleCorpus'
+
 test 'the walk collects the programs and the projects of the corpus and no file of the others'
-	let tests = roleScratch("walk")
-	let run = roleDirectoryHolding(tests, below: ["run"], file: "a.maxon")
+	let corpus = RoleCorpus.of("walk", caseFile: "main.maxon")
+	let tests = corpus.tests.clone()
 	let sub = roleDirectoryHolding(tests, below: ["run", "sub"], file: "b.maxon")
-	let ofCase = roleDirectoryHolding(tests, below: [modulesDir, "a-case"], file: "main.maxon")
-	let bench = roleDirectoryHolding(tests, below: [benchDir], file: "c.maxon")
-	_ = roleDirectoryHolding(tests, below: [".maxon"], file: "d.maxon")
-	let own = roleDirectoryHolding(tests, below: ["lsp"], file: "lsp.maxproj")
-	writeEmptyTestFile(project.joinPath(own, name: "e.maxon"))
 	var files = ast.StringList.create(0)
 	collectPrograms(tests, root: tests, includesBenchmarks: false, files: files)
 	files.sort()
 	var expected = ast.StringList.create(0)
-	expected.push(ofCase.clone())
-	expected.push(project.joinPath(run, name: "a.maxon"))
+	expected.push(corpus.ofCase.clone())
+	expected.push(project.joinPath(corpus.run, name: "a.maxon"))
 	expected.push(project.joinPath(sub, name: "b.maxon"))
 	expected.sort()
 	if files.count() != expected.count() then panic("walk: {files.count()} paths are collected, not {expected.count()}")
@@ -124,7 +142,7 @@ test 'the walk collects the programs and the projects of the corpus and no file 
 	var withBenchmarks = ast.StringList.create(0)
 	collectPrograms(tests, root: tests, includesBenchmarks: true, files: withBenchmarks)
 	if withBenchmarks.count() != expected.count() + 1 then panic("walk: {withBenchmarks.count()} paths are collected with the benchmarks")
-	if not withBenchmarks.contains(project.joinPath(bench, name: "c.maxon")) then panic("walk: a benchmark is left out of a walk that includes them")
+	if not withBenchmarks.contains(project.joinPath(corpus.bench, name: "c.maxon")) then panic("walk: a benchmark is left out of a walk that includes them")
 	removeTree(project.parentDir(tests))
 end 'the walk collects the programs and the projects of the corpus and no file of the others'
 
@@ -147,25 +165,19 @@ test 'a directory of an own project is refused by corpus, and one of programs or
 end 'a directory of an own project is refused by corpus, and one of programs or a left-out one named as its own root is not'
 
 test 'the programs of a service rewrite are those of the role of each directory it is given'
-	let tests = roleScratch("service")
-	let run = roleDirectoryHolding(tests, below: ["run"], file: "a.maxon")
-	writeEmptyTestFile(project.joinPath(run, name: "a.fix"))
-	let bench = roleDirectoryHolding(tests, below: [benchDir], file: "c.maxon")
-	let ofCase = roleDirectoryHolding(tests, below: [modulesDir, "a-case"], file: "app.maxproj")
-	let hidden = roleDirectoryHolding(tests, below: [".maxon"], file: "d.maxon")
-	let own = roleDirectoryHolding(tests, below: ["lsp"], file: "lsp.maxproj")
-	writeEmptyTestFile(project.joinPath(own, name: "e.maxon"))
+	let corpus = RoleCorpus.of("service", caseFile: "app.maxproj")
+	writeEmptyTestFile(project.joinPath(corpus.run, name: "a.fix"))
 	var all = ast.StringList.create(0)
-	if not serviceProgramsOf(tests, programs: all) then panic("service: the corpus is refused")
+	if not serviceProgramsOf(corpus.tests, programs: all) then panic("service: the corpus is refused")
 	if all.count() != 3 then panic("service: {all.count()} programs of the corpus, not its program, benchmark and project")
-	if not all.contains(project.joinPath(run, name: "a.maxon")) then panic("service: a program is left out")
-	if not all.contains(project.joinPath(bench, name: "c.maxon")) then panic("service: a benchmark is left out")
-	if not all.contains(ofCase) then panic("service: a project of tests/modules is left out")
-	expectOneServiceProgram(project.joinPath(tests, name: modulesDir), only: ofCase, what: "tests/modules")
-	expectOneServiceProgram(ofCase, only: ofCase, what: "a case of tests/modules")
-	expectOneServiceProgram(own, only: own, what: "an own project")
-	expectOneServiceProgram(hidden, only: project.joinPath(hidden, name: "d.maxon"), what: "a named left-out directory")
-	removeTree(project.parentDir(tests))
+	if not all.contains(project.joinPath(corpus.run, name: "a.maxon")) then panic("service: a program is left out")
+	if not all.contains(project.joinPath(corpus.bench, name: "c.maxon")) then panic("service: a benchmark is left out")
+	if not all.contains(corpus.ofCase) then panic("service: a project of tests/modules is left out")
+	expectOneServiceProgram(project.joinPath(corpus.tests, name: modulesDir), only: corpus.ofCase, what: "tests/modules")
+	expectOneServiceProgram(corpus.ofCase, only: corpus.ofCase, what: "a case of tests/modules")
+	expectOneServiceProgram(corpus.own, only: corpus.own, what: "an own project")
+	expectOneServiceProgram(corpus.hidden, only: project.joinPath(corpus.hidden, name: "d.maxon"), what: "a named left-out directory")
+	removeTree(project.parentDir(corpus.tests))
 end 'the programs of a service rewrite are those of the role of each directory it is given'
 
 test 'a path of tests that names nothing is refused as a usage error'

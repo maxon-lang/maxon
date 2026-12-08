@@ -1701,7 +1701,7 @@ of each task of a module the products of its stages up to the task's are publish
 driver: the module's `ast.ModuleProducts`, its code and leaves once its inline ended, and the entry function if its check found
 it), frozen. The errors are the task's own list, which the compile's list takes in task order when the compile ends
 (`keepEarliestErrors`), so the diagnostics do not depend on the order the tasks ran in, and a refusal of the register
-allocator that two modules' instances of one generic meet is kept once (`refusedAlready`). What a task knows (`Known` in the
+allocator that two modules' instances of one generic meet is kept once (`diag.holdsSiteError`). What a task knows (`Known` in the
 driver) is, of each module the compile compiles, the product of the latest of its stages that the task waited on, directly or
 through the tasks it waited on, or what the module held when the compile began (the parse's, for a compile of modules parsed
 already: `Compile.begun`): each task that ends gives the tasks that wait on it what it knew, with its own product, and whether

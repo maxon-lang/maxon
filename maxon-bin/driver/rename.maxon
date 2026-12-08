@@ -381,41 +381,28 @@ function skipPrimary(src String, at Count) returns Count
 	return skipName(src, at: at)
 end 'skipPrimary'
 
-// chainNames are the offsets of the names after each '.' of the postfix chain that starts at start.
-function chainNames(src String, start Count) returns project.CountList
-	var names = project.CountList.create(0)
+// chainEnd is where the postfix chain that starts at start ends, a name with its steps, calls and literals, and names gets the
+// offsets of the names after each of its '.'.
+function chainEnd(src String, start Count, mutates names project.CountList) returns Count
 	var at = skipPrimary(src, at: start)
 	while at < src.byteLength() 'chain'
 		let c = src.byteAt(at)
 		if c == dotByte and table.successor(at) < src.byteLength() and isNameByte(src.byteAt(table.successor(at))) 'member'
 			names.push(table.successor(at))
 			at = skipName(src, at: table.successor(at))
-		end 'member' else if isOpenBracket(c) and c != openBraceByte 'call'
+		end 'member' else if isOpenBracket(c) 'group'
 			at = skipGroup(src, at: at)
-		end 'call' else if c == openBraceByte 'literal'
-			at = skipGroup(src, at: at)
-		end 'literal' else 'end'
-			return names
+		end 'group' else 'end'
+			return at
 		end 'end'
 	end 'chain'
-	return names
-end 'chainNames'
+	return at
+end 'chainEnd'
 
-// isPostfix is whether a template is one postfix chain, a name with its steps and calls, which stays one operand where it is
-// written.
+// isPostfix is whether a template is one postfix chain, which stays one operand where it is written.
 function isPostfix(template String) returns bool
-	var at = skipPrimary(template, at: 0)
-	while at < template.byteLength() 'chain'
-		let c = template.byteAt(at)
-		if c == dotByte and table.successor(at) < template.byteLength() and isNameByte(template.byteAt(table.successor(at))) 'member'
-			at = skipName(template, at: table.successor(at))
-		end 'member' else if isOpenBracket(c) 'group'
-			at = skipGroup(template, at: at)
-		end 'group' else 'other'
-			return false
-		end 'other'
-	end 'chain'
-	return true
+	var names = project.CountList.create(0)
+	return chainEnd(template, start: 0, names: names) >= template.byteLength()
 end 'isPostfix'
 
 function isBlankByte(c Byte) returns bool
@@ -718,7 +705,8 @@ function callSites(p ast.Project, s Scan, id ast.NodeID) returns RenameSites
 		end 'line'
 		return missAt(s, file: file, at: start, name: "list {name}: {s.text.textAt(file).sliceBytes(start, endPos: lineEnd)}")
 	end 'list'
-	let names = chainNames(s.text.textAt(file), start: start)
+	var names = project.CountList.create(0)
+	_ = chainEnd(s.text.textAt(file), start: start, names: names)
 	var steps = leaf.steps
 	if p.moduleAt(s.module).tree.kindOf(leaf.node) == ast.NodeKind.nameExpr 'qualified'
 		let leafName = ast.nameExprName(p.moduleAt(s.module).tree, id: leaf.node)
@@ -871,28 +859,23 @@ end 'moduleSites'
 // is renamed once, and how many places could not be placed.
 type Renamer
 	var rules as RenameRules
-	var files as ast.StringList
+	var slots as FileSlots
 	var edits as RenameEditLists
 	var index as EditSlotLists
-	var fileIndex as table.StringMap with Count
 	var missed as Count
 	// home is where the compiler's runtime and library are, which every program it checks is compiled with (ast.Home).
 	var home as ast.Home
 
 	static function new(consumes rules RenameRules, consumes home ast.Home) returns Renamer
-		return Renamer{home: home, rules: rules, files: ast.StringList.create(0), edits: RenameEditLists.create(0), index: EditSlotLists.create(0), fileIndex: table.StringMap.new(), missed: 0 as Count}
+		return Renamer{home: home, rules: rules, slots: FileSlots.new(), edits: RenameEditLists.create(0), index: EditSlotLists.create(0), missed: 0 as Count}
 	end 'new'
 
 	// store keeps the edit of a file; an edit at the offset of an earlier one replaces it.
 	function store(mutates self, file String, edit RenameEdit)
-		var slot = files.count()
-		if fileIndex.has(file) 'known'
-			slot = (try fileIndex.get(file) otherwise panic("table: no value was recorded for the key"))
-		end 'known' else 'fresh'
-			files.push(file.clone())
+		let slot = slots.slotOf(file)
+		if slot == edits.count() 'fresh'
 			edits.push(RenameEdits.create(0))
 			index.push(EditSlots.new())
-			fileIndex.insert(file.clone(), value: slot)
 		end 'fresh'
 		let held = (try index.get(slot) otherwise panic("index: index out of range")).copied(edit.begin)
 		if held.isSome() 'again'
@@ -1177,15 +1160,12 @@ function renameCommand(rest StringArray, home ast.Home) returns ExitCode
 		let code = renameProgram(r, path: programs.get(i), preludes: preludes)
 		if code != 0 then return code
 	end 'programs'
-	var names = r.files.clone()
-	names.sort()
 	var changed = 0 as Count
-	for i in 0 upto names.count() 'files'
-		let at = (try r.fileIndex.get(names.get(i)) otherwise panic("table: no value was recorded for the key"))
-		let text = readSourceText(names.get(i))
-		let out = renderEdits(text, edits: r.editAt(at))
+	for entry in r.slots.byPath() 'files'
+		let text = readSourceText(entry.file)
+		let out = renderEdits(text, edits: r.editAt(entry.slot))
 		if out != text 'differs'
-			ast.writeOutputText(names.get(i), content: out)
+			ast.writeOutputText(entry.file, content: out)
 			changed = table.successor(changed)
 		end 'differs'
 	end 'files'
