@@ -690,6 +690,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-07 | b5fadeed | The driver keeps one code skip, refusal report, start queue, cache line reader and test setup each | 228061 | 2892 | 2899 | 2852 | 10386933 | 983.6 | 1022.5 | desky x64-windows |  | 1966 |
 | 2026-12-07 | e33f6551 | The driver's scheduler opens stations and pushes tasks one way, and the trace monitor refuses what it cannot read | 228090 | 2953 | 2906 | 2832 | 10387957 | 983.2 | 1024.2 | desky x64-windows |  | 1943 |
 | 2026-12-07 | f59bd460 | The language and MCP servers and the project file share one file edit, bounded option and child description | 228108 | 2924 | 2945 | 2883 | 10388917 | 976.0 | 1016.8 | desky x64-windows |  | 2013 |
+| 2026-12-07 | 1b579be5 | An async call passes any number of argument words | 228143 | 2856 | 2891 | 2900 | 10388021 | 978.7 | 1017.4 | desky x64-windows |  | 1975 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
