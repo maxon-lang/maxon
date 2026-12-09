@@ -90,3 +90,24 @@ type Tls12Secrets
 		return try Tls12Prf.finishedVerifyData(parameters.suite, masterSecret: master, sender: sender, handshakeHash: handshakeHash) otherwise throw TlsHandshakeError.internalError
 	end 'finishedData'
 end 'Tls12Secrets'
+
+// Tls12Flow is a handshake's TLS 1.2 flow, which takes the session and the peer from the handshake that owns them.
+interface Tls12Flow
+	function dispatch(mutates self, message ByteArray, mutates session TlsSession, mutates peer TlsPeerAuthenticator) throws TlsHandshakeError
+end 'Tls12Flow'
+
+// tlsRunTls12 gives a message to the handshake's TLS 1.2 flow, which is taken out of its slot for it and put back, thrown
+// or not.
+function tlsRunTls12(mutates slot core.Option with Flow, message ByteArray, mutates session TlsSession, mutates peer TlsPeerAuthenticator) uses Flow throws TlsHandshakeError where Flow implements Tls12Flow, Flow implements Droppable
+	var empty as core.Option with Flow
+	empty = core.Option.none
+	var flow = match consumes exchange(slot, value: empty) 'slot'
+		some(running) gives running
+		none gives panic("tlsRunTls12: a TLS 1.2 message came before the flow began")
+	end 'slot'
+	try flow.dispatch(message, session: session, peer: peer) otherwise (error) 'failed'
+		slot = core.Option.some(flow)
+		throw error
+	end 'failed'
+	slot = core.Option.some(flow)
+end 'tlsRunTls12'

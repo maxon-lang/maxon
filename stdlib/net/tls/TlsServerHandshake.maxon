@@ -32,11 +32,6 @@ union TlsServerPhase
 	tls12
 end 'TlsServerPhase'
 
-union Tls12ServerSlot
-	none
-	flow(flow Tls12ServerFlow)
-end 'Tls12ServerSlot'
-
 public type TlsServerHandshake implements TlsEndpoint
 	var config as TlsServerConfig
 	var entropy as TlsServerEntropy
@@ -45,14 +40,14 @@ public type TlsServerHandshake implements TlsEndpoint
 	var phase as TlsServerPhase
 	// tls12 is the TLS 1.2 flow, which is made only once the peer's hello settles on TLS 1.2, so that a TLS 1.3 handshake
 	// holds no second copy of the configuration and the entropy.
-	var tls12 as Tls12ServerSlot
+	var tls12 as core.Option with Tls12ServerFlow
 
 	public static function create(config TlsServerConfig, entropy TlsServerEntropy, consumes peer TlsPeerAuthenticator) returns TlsServerHandshake throws TlsHandshakeError
 		if entropy.random.count() != tlsRandomLength or config.chain.isEmpty() 'configuration'
 			throw TlsHandshakeError.internalError
 		end 'configuration'
 		let session = TlsSession.create(TlsRole.server, firstRecordVersion: tlsRecordVersion)
-		return Self{config: config.clone(), entropy: entropy.clone(), peer: peer, storedSession: session, phase: TlsServerPhase.awaitingClientHello, tls12: Tls12ServerSlot.none}
+		return Self{config: config.clone(), entropy: entropy.clone(), peer: peer, storedSession: session, phase: TlsServerPhase.awaitingClientHello, tls12: core.Option.none}
 	end 'create'
 
 	function session(mutates self) returns borrowed TlsSession
@@ -73,8 +68,8 @@ public type TlsServerHandshake implements TlsEndpoint
 			awaitingClientCertificate then try acceptClientCertificate(message)
 			awaitingClientCertificateVerify(key) then try acceptClientCertificateVerify(message, key: key)
 			awaitingFinished then try acceptFinished(message)
-			connected then try onEstablishedMessage(message)
-			tls12 then try dispatchTls12(message)
+			connected then try storedSession.followTls13PostHandshake(message)
+			tls12 then try tlsRunTls12(tls12, message: message, session: storedSession, peer: peer)
 		end 'phase'
 	end 'dispatch'
 
@@ -91,7 +86,7 @@ public type TlsServerHandshake implements TlsEndpoint
 	function beginTls12(mutates self, raw ByteArray, hello TlsClientHello, scan TlsExtensionScan) throws TlsHandshakeError
 		var flow = Tls12ServerFlow.create(config, entropy: entropy)
 		try flow.begin(raw, hello: hello, scan: scan, session: storedSession)
-		tls12 = Tls12ServerSlot.flow(flow)
+		tls12 = core.Option.some(flow)
 		phase = TlsServerPhase.tls12
 	end 'beginTls12'
 
@@ -283,31 +278,6 @@ public type TlsServerHandshake implements TlsEndpoint
 		storedSession.keys = TlsTrafficSecrets.application(clientSecret, serverTraffic: serverSecret)
 		phase = TlsServerPhase.connected
 	end 'acceptFinished'
-
-	function onEstablishedMessage(mutates self, raw ByteArray) throws TlsHandshakeError
-		let message = try tlsDecodeHandshake(raw, protocol: TlsProtocol.tls13)
-		match message 'message'
-			keyUpdate(request) then try storedSession.followKeyUpdate(request)
-			default throws TlsHandshakeError.unexpectedMessage
-		end 'message'
-	end 'onEstablishedMessage'
-
-	// dispatchTls12 gives a message to the TLS 1.2 flow, which is taken out of its slot for it and put back.
-	function dispatchTls12(mutates self, message ByteArray) throws TlsHandshakeError
-		match consumes exchange(tls12, value: Tls12ServerSlot.none) 'slot'
-			flow(running) then try runTls12(running, message: message)
-			none then panic("TlsServerHandshake: a TLS 1.2 message came before the flow began")
-		end 'slot'
-	end 'dispatchTls12'
-
-	function runTls12(mutates self, consumes running Tls12ServerFlow, message ByteArray) throws TlsHandshakeError
-		var flow = running
-		try flow.dispatch(message, session: storedSession, peer: peer) otherwise (error) 'failed'
-			tls12 = Tls12ServerSlot.flow(flow)
-			throw error
-		end 'failed'
-		tls12 = Tls12ServerSlot.flow(flow)
-	end 'runTls12'
 end 'TlsServerHandshake'
 
 function tlsAuthorityNames(authorities ByteArrays) returns ByteArray throws TlsEncodeError
