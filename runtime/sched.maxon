@@ -407,14 +407,7 @@ function findRunnable(context Count) returns Count
 			unlockScheduler(scheduler)
 			return late
 		end 'late'
-		let drained = idleProcPut(scheduler, proc: releaseProc(context))
-		unlockScheduler(scheduler)
-		if drained then endDrain(scheduler)
-		if __Raw.loadWord(context, offset: contextSpinningOffset) == set 'wasSpinning'
-			__Raw.storeWord(context, offset: contextSpinningOffset, value: unset)
-			_ = __Raw.atomicAdd(scheduler, offset: schedSpinningOffset, value: stepDown)
-			if takeProcForQueued(context, scheduler: scheduler) then continue 'top'
-		end 'wasSpinning'
+		if idleProc(context, scheduler: scheduler) and takeProcForQueued(context, scheduler: scheduler) then continue 'top'
 		if eventsPending(scheduler) and __Raw.atomicExchange(scheduler, offset: schedLastTakeOffset, value: 0) != 0 'wait'
 			if waitInEventQueue(context, scheduler: scheduler) then continue 'top'
 		end 'wait'
@@ -452,15 +445,20 @@ end 'startedAfterMain'
 // thread once every processor is idle (drainEnded).
 function idleAfterMain(context Count, scheduler Count) returns bool
 	lockScheduler(scheduler)
-	let drained = idleProcPut(scheduler, proc: releaseProc(context))
-	unlockScheduler(scheduler)
-	if drained then endDrain(scheduler)
-	if __Raw.loadWord(context, offset: contextSpinningOffset) == set 'wasSpinning'
-		__Raw.storeWord(context, offset: contextSpinningOffset, value: unset)
-		_ = __Raw.atomicAdd(scheduler, offset: schedSpinningOffset, value: stepDown)
-	end 'wasSpinning'
+	_ = idleProc(context, scheduler: scheduler)
 	return stopThread(context)
 end 'idleAfterMain'
+
+// idleProc is the thread going idle, under the lock, which it lets go: its processor joins the idle ones and it stops
+// spinning. It says whether it was spinning, after which Go's findRunnable looks at every run queue once more
+// (takeProcForQueued).
+function idleProc(context Count, scheduler Count) returns bool
+	idleProcPut(scheduler, proc: releaseProc(context))
+	unlockForDrain(scheduler)
+	if __Raw.loadWord(context, offset: contextSpinningOffset) != set then return false
+	_ = stopSpinning(context, scheduler: scheduler)
+	return true
+end 'idleProc'
 
 // mayStartSpinning is whether the thread may look for work on the other processors, which it marks itself as doing: Go
 // limits the spinning threads to half the busy processors, so that a burst of wakes does not have every idle thread
@@ -470,10 +468,24 @@ function mayStartSpinning(context Count, scheduler Count) returns bool
 	let busy = __Raw.wrappingSub(procCount(scheduler), right: __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset))
 	let spinning = __Raw.loadAcquire(scheduler, offset: schedSpinningOffset)
 	if __Raw.wrappingAdd(spinning, right: spinning) >= busy then return false
-	__Raw.storeWord(context, offset: contextSpinningOffset, value: set)
-	_ = __Raw.atomicAdd(scheduler, offset: schedSpinningOffset, value: 1)
+	markSpinning(context, scheduler: scheduler)
 	return true
 end 'mayStartSpinning'
+
+// markSpinning and stopSpinning are the two doors of a thread's own spinning: its flag and the scheduler's count of spinning
+// threads change together. A thread that another starts spinning (startSpinning) is counted by its starter instead.
+function markSpinning(context Count, scheduler Count)
+	__Raw.storeWord(context, offset: contextSpinningOffset, value: set)
+	_ = __Raw.atomicAdd(scheduler, offset: schedSpinningOffset, value: 1)
+end 'markSpinning'
+
+// stopSpinning gives the count of spinning threads before this one stopped.
+function stopSpinning(context Count, scheduler Count) returns Count
+	__Raw.storeWord(context, offset: contextSpinningOffset, value: unset)
+	let before = __Raw.atomicAdd(scheduler, offset: schedSpinningOffset, value: stepDown)
+	if before == 0 then panic("the count of spinning threads went below 0")
+	return before
+end 'stopSpinning'
 
 // takeProcForQueued is Go's check of every run queue after a thread stops spinning: work that was readied while it
 // spun, whose readier saw a spinning thread and woke none, would otherwise wait. When some queue holds work the thread
@@ -487,8 +499,7 @@ function takeProcForQueued(context Count, scheduler Count) returns bool
 			unlockScheduler(scheduler)
 			if proc == noProc then return false
 			acquireProc(context, proc: proc)
-			__Raw.storeWord(context, offset: contextSpinningOffset, value: set)
-			_ = __Raw.atomicAdd(scheduler, offset: schedSpinningOffset, value: 1)
+			markSpinning(context, scheduler: scheduler)
 			return true
 		end 'queued'
 	end 'procs'
@@ -499,8 +510,7 @@ end 'takeProcForQueued'
 // is idle it wakes another, which may find more.
 function resetSpinning(context Count)
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	__Raw.storeWord(context, offset: contextSpinningOffset, value: unset)
-	if __Raw.atomicAdd(scheduler, offset: schedSpinningOffset, value: stepDown) == 1 and __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset) > 0 'last'
+	if stopSpinning(context, scheduler: scheduler) == 1 and __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset) > 0 'last'
 		wakeProc(scheduler)
 	end 'last'
 end 'resetSpinning'
@@ -646,7 +656,7 @@ function drainEnded(context Count, scheduler Count) returns bool
 end 'drainEnded'
 
 // drainDue is whether the drain may be over, under the lock: main has returned in an executable that counts its allocations and
-// every processor is idle. It is what the thread that idles the last processor asks (idleProcPut); endDrain decides.
+// every processor is idle. It is what the thread that idles the last processor asks (unlockForDrain); endDrain decides.
 function drainDue(context Count, scheduler Count) returns bool
 	if __Raw.loadWord(context, offset: contextDrainsOffset) != set then return false
 	return __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == set and allProcsIdle(scheduler)
@@ -673,8 +683,8 @@ function liveCount(scheduler Count) returns Count
 	return live
 end 'liveCount'
 
-// endDrain is what the thread that puts the last processor on the idle list does once the drain may be over (idleProcPut says
-// so, and so does the monitor as it lets go of a take): it decides, once and for good, under the lock.
+// endDrain is what the thread that puts the last processor on the idle list, or the monitor as it lets go of a take, does once
+// the drain may be over (unlockForDrain): it decides, once and for good, under the lock.
 //
 // THE MECHANISM. Events are in a hand outside every processor in three places only: a thread that waits in the event queue (the
 // claim, schedLastTakeOffset 0, kept until waitInEventQueue has put what its take readied where a thread runs it, in one hold of
@@ -782,9 +792,16 @@ function wakeProc(scheduler Count)
 	if __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset) == 0 or __Raw.loadAcquire(scheduler, offset: schedSpinningOffset) != 0 'busy'
 		return
 	end 'busy'
-	if __Raw.compareExchange(scheduler, offset: schedSpinningOffset, expected: 0, desired: 1) != 0 then return
-	startThreadFor(scheduler, proc: noProc, spinning: true)
+	_ = startSpinning(scheduler, proc: noProc)
 end 'wakeProc'
+
+// startSpinning claims the scheduler's count of spinning threads while it is 0, and when it wins starts a thread spinning on
+// proc (an idle processor when noProc): a wake starts one spinning thread at most. It says whether it won.
+function startSpinning(scheduler Count, proc Count) returns bool
+	if __Raw.compareExchange(scheduler, offset: schedSpinningOffset, expected: 0, desired: 1) != 0 then return false
+	startThreadFor(scheduler, proc: proc, spinning: true)
+	return true
+end 'startSpinning'
 
 // handOffProc is Go's handoffp, for a processor the monitor took from a thread in a blocking call: a thread runs it when
 // it has work or work waits globally, or when no thread spins and none is idle; otherwise it goes idle, but the last one
@@ -795,10 +812,7 @@ function handOffProc(scheduler Count, proc Count)
 		return
 	end 'work'
 	if __Raw.loadAcquire(scheduler, offset: schedSpinningOffset) == 0 and __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset) == 0 'nobody'
-		if __Raw.compareExchange(scheduler, offset: schedSpinningOffset, expected: 0, desired: 1) == 0 'spin'
-			startThreadFor(scheduler, proc: proc, spinning: true)
-			return
-		end 'spin'
+		if startSpinning(scheduler, proc: proc) then return
 	end 'nobody'
 	lockScheduler(scheduler)
 	if globalQueued(scheduler) 'late'
@@ -811,9 +825,8 @@ function handOffProc(scheduler Count, proc Count)
 		startThreadFor(scheduler, proc: proc, spinning: false)
 		return
 	end 'eventQueue'
-	let drained = idleProcPut(scheduler, proc: proc)
-	unlockScheduler(scheduler)
-	if drained then endDrain(scheduler)
+	idleProcPut(scheduler, proc: proc)
+	unlockForDrain(scheduler)
 end 'handOffProc'
 
 // acquireProc is Go's acquirep: the thread holds the processor and runs its queues.
@@ -832,15 +845,22 @@ function releaseProc(context Count) returns Count
 	return proc
 end 'releaseProc'
 
-// idleProcPut is Go's pidleput, under the lock: the processor, whose queue is empty, joins the idle ones. It says whether
-// that may end the main thread's drain (drainDue), for which the caller calls endDrain once it has let the lock go.
-function idleProcPut(scheduler Count, proc Count) returns bool
+// idleProcPut is Go's pidleput, under the lock: the processor, whose queue is empty, joins the idle ones, which may end the
+// main thread's drain, so the caller lets the lock go with unlockForDrain.
+function idleProcPut(scheduler Count, proc Count)
 	__Raw.storeRelease(proc, offset: procStatusOffset, value: procIdle)
 	__Raw.storeRelease(proc, offset: procThreadOffset, value: noThread)
 	listPush(scheduler, head: schedIdleProcsOffset, item: proc, link: procLinkOffset)
 	_ = __Raw.atomicAdd(scheduler, offset: schedIdleProcCountOffset, value: 1)
-	return drainDue(__Raw.loadWord(scheduler, offset: schedMainThreadOffset), scheduler: scheduler)
 end 'idleProcPut'
+
+// unlockForDrain lets the scheduler's lock go after a change that may end the main thread's drain: whether it may is read
+// under the lock (drainDue), and endDrain, which takes the lock itself, decides only after it is let go.
+function unlockForDrain(scheduler Count)
+	let due = drainDue(__Raw.loadWord(scheduler, offset: schedMainThreadOffset), scheduler: scheduler)
+	unlockScheduler(scheduler)
+	if due then endDrain(scheduler)
+end 'unlockForDrain'
 
 // idleProcGet is Go's pidleget, under the lock: an idle processor, or noProc, and noProc for good once the end of the drain is
 // decided: every way a thread comes to hold a processor goes through here (a thread's start, a take of events, a return from a
@@ -1588,7 +1608,7 @@ end 'requestedWorkers'
 // processor again (regainProc), so nothingLeft is false for the others and eventsPending would keep one waiting in the
 // event queue until a dead entry's when; no green thread waits on an event
 // entry (eventWait counts it among the waiters only while it waits), so eventsPending is false and no queue holds work. A
-// thread is then either on the idle list; or between idling its processor and stopThread (findRunnable after idleProcPut,
+// thread is then either on the idle list; or between idling its processor and stopThread (findRunnable after idleProc,
 // endDrain among it), which finds no work to take a processor for and goes on to stopThread; or in the event queue's wait,
 // which the break here ends, after which it is given no processor (idleProcGet, since the drain's end is decided) and stops.
 // None holds a processor it took after the drain. None is in a blocking call: a green thread in one is live until it finishes (finished's
