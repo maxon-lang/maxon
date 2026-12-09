@@ -34,6 +34,23 @@ function evicted(entry Count) returns bool
 	return __Raw.loadAcquire(entry, offset: entryClosingOffset) == set
 end 'evicted'
 
+// writeAllThrough writes the length bytes at an address through the entry that a word of a record holds, at most a number of bytes
+// at a time, until a deadline, and gives 0 once all are written, or the failure word of the transfer that stopped it. It reads the
+// entry again before each write, since a close may take it away (noEntry), which stops it with transferClosed.
+function writeAllThrough(record Count, offset Count, address Count, length Count, most Count, deadline Count) returns Count
+	var done = 0 as Count
+	while done < length 'write'
+		let entry = __Raw.loadWord(record, offset: offset)
+		if entry == noEntry then return transferClosed
+		let left = __Raw.wrappingSub(length, right: done)
+		let asked = left if left < most else most
+		let wrote = eventTransfer(entry, mode: eventWrite, buffer: __Raw.wrappingAdd(address, right: done), length: asked, deadline: deadline)
+		if wrote > asked then return wrote
+		done = __Raw.wrappingAdd(done, right: wrote)
+	end 'write'
+	return 0
+end 'writeAllThrough'
+
 // pipeEndBytes is the room of eventPipe's two ends, a word each: the read end, then the write end.
 let pipeEndBytes = 16 as Count
 
@@ -58,10 +75,11 @@ let pipeEndBytes = 16 as Count
 		return transferFailed
 	end 'eventTransfer'
 
-	// eventPipeClose closes an end of a pipe that eventPipe made, after eventForget of its entry.
-	function eventPipeClose(handle Count)
+	// closeSystemHandle closes a handle of the system's, an fd or a HANDLE: an end of a pipe, a file or the null device, after
+	// eventForget of its entry where the event queue watches it.
+	function closeSystemHandle(handle Count)
 		closeFd(handle)
-	end 'eventPipeClose'
+	end 'closeSystemHandle'
 #endif
 
 #if os(Linux)
@@ -225,10 +243,7 @@ let pipeEndBytes = 16 as Count
 	// one this process uses and whose client end, which waits as any handle does, is the one the child inherits. The child writes
 	// the pipe where childWrites is set. It gives 0, or the failure that carries the error of the creation.
 	function eventChildPipe(ends Count, childWrites bool) returns Count
-		let security = alloc(securityBytes)
-		zeroRange(security, from: 0, count: securityBytes as ZeroedBytes)
-		__Raw.storeWord32(security, offset: securityLengthOffset, value: securityBytes)
-		__Raw.storeWord32(security, offset: securityInheritOffset, value: 1)
+		let security = inheritableSecurity()
 		let failure = namedPipe(ends, serverReads: childWrites, clientFlags: 0, clientSecurity: security)
 		free(security)
 		return failure
@@ -302,8 +317,9 @@ let pipeEndBytes = 16 as Count
 		return 0
 	end 'namedPipe'
 
-	// eventPipeClose closes an end of a pipe that eventPipe made, after eventForget of its entry.
-	function eventPipeClose(handle Count)
+	// closeSystemHandle closes a handle of the system's, an fd or a HANDLE: an end of a pipe, a file or the null device, after
+	// eventForget of its entry where the event queue watches it.
+	function closeSystemHandle(handle Count)
 		closeHandle(handle)
-	end 'eventPipeClose'
+	end 'closeSystemHandle'
 #endif

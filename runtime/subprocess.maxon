@@ -84,26 +84,17 @@
 
 	let resumeFailed = 0xFFFFFFFF
 
-	// The run's frame, one allocation: the startup record, the array of the handles the child inherits (which the attribute
-	// list points into until the child is created), the process record, the ends of the three pipes (a word for each of
-	// the read end and the write end), the handles opened for the streams that are not pipes, and the run's wait.
-	let frameStartupOffset = 0
+	// What a run keeps from runLaunchOffset on Windows: the startup record, the array of the handles the child inherits (which the
+	// attribute list points into until the child is created) and the process record.
+	let runStartupOffset = runLaunchOffset
 
-	let frameInheritedOffset = frameStartupOffset + startupBytes
+	let runInheritedOffset = (runStartupOffset + startupBytes) as Count
 
-	let frameProcessOffset = frameInheritedOffset + inheritedHandlesBytes
+	let runProcessOffset = (runInheritedOffset + inheritedHandlesBytes) as Count
 
-	let frameOutputEndsOffset = frameProcessOffset + processBytes
+	let runRecordBytes = (runProcessOffset + processBytes) as Count
 
-	let frameErrorEndsOffset = (frameOutputEndsOffset + pipeEndBytes) as Count
-
-	let frameInputEndsOffset = (frameErrorEndsOffset + pipeEndBytes) as Count
-
-	let frameStreamHandlesOffset = (frameInputEndsOffset + pipeEndBytes) as Count
-
-	let frameWaitOffset = (frameStreamHandlesOffset + streamHandlesBytes) as Count
-
-	let frameBytes = (frameWaitOffset + waitBytes) as Count
+	let noStreamHandle = invalidHandle
 #endif
 
 // The cases of SubprocessError that the run fails with besides the ones the system's error gives.
@@ -347,86 +338,227 @@ function waitNew(wait Count)
 	zeroRange(wait, from: 0, count: waitBytes as ZeroedBytes)
 end 'waitNew'
 
+// A run's record, one allocation on every system: the ends of the pipes of the child's standard streams as eventChildPipe makes them
+// (the read end then the write end, a word each), a pipeEndBytes each in the order of the streams' numbers; the handles that a start
+// opens for the streams (openStreamHandles); the run's wait; and from runLaunchOffset what the system's start keeps, which each
+// system's runRecordBytes ends.
+let runPipesOffset = 0 as Count
+
+let runStreamHandlesOffset = (runPipesOffset + standardStreams * pipeEndBytes) as Count
+
+let runWaitOffset = (runStreamHandlesOffset + streamHandlesBytes) as Count
+
+let runLaunchOffset = (runWaitOffset + waitBytes) as Count
+
+// newRun is a new run: a record whose wait has no entries.
+function newRun() returns Count
+	let run = alloc(runRecordBytes)
+	waitNew(waitOf(run))
+	return run
+end 'newRun'
+
+// waitOf is the wait of a run, which awaitChild serves.
+function waitOf(run Count) returns Count
+	return fieldAt(run, offset: runWaitOffset)
+end 'waitOf'
+
 // endOf is the handle of the read end or the write end of the pipe that eventChildPipe made into ends.
 function endOf(ends Count, writeEnd bool) returns Count
 	return wordAt(ends, offset: wordBytes if writeEnd else 0)
 end 'endOf'
 
-// openRunPipe makes the pipe of a stream or of the input into ends, registers the end that this process uses with the event
-// queue, keeps its entry in the record, and gives 0, or the failure that says what it could not do; the child writes the pipe
-// where childWrites is set.
-function openRunPipe(ends Count, childWrites bool, record Count) returns Count
+// pipeEndsOf is where a run keeps the two ends of the pipe of a standard stream.
+function pipeEndsOf(run Count, stream StandardStream) returns Count
+	return fieldAt(run, offset: __Raw.wrappingAdd(runPipesOffset, right: (stream as Count) * pipeEndBytes))
+end 'pipeEndsOf'
+
+// childEndOf is the end of the pipe of a standard stream that the child has: the read end of its input's, the write end of an
+// output's.
+function childEndOf(run Count, stream StandardStream) returns Count
+	return endOf(pipeEndsOf(run, stream: stream), writeEnd: stream != inputStream)
+end 'childEndOf'
+
+// streamRecordOf is the record in a run's wait of the pipe of a standard stream.
+function streamRecordOf(wait Count, stream StandardStream) returns Count
+	if stream == inputStream then return fieldAt(wait, offset: waitInputOffset)
+	if stream == outputStream then return fieldAt(wait, offset: waitOutputOffset)
+	if stream == errorStream then return fieldAt(wait, offset: waitErrorOffset)
+	panic("a standard stream that is none of the three")
+end 'streamRecordOf'
+
+// pipeOf is the bit that names the pipe of a standard stream in a set of a run's pipes.
+function pipeOf(stream StandardStream) returns Count
+	return (1 as Count) shl (stream as Count)
+end 'pipeOf'
+
+// openRunPipe makes the pipe of a standard stream of a run, which the child writes unless it is the input, registers the end that
+// this process uses with the event queue, keeps its entry in the stream's record of the wait, and gives 0, or the failure that says
+// what it could not do.
+function openRunPipe(run Count, stream StandardStream) returns Count
+	let ends = pipeEndsOf(run, stream: stream)
+	let childWrites = stream != inputStream
 	let failure = eventChildPipe(ends, childWrites: childWrites)
 	if failure != 0 then return failure
 	let entry = eventRegister(endOf(ends, writeEnd: not childWrites))
 	if entry == noEntry 'unregistered'
-		eventPipeClose(endOf(ends, writeEnd: false))
-		eventPipeClose(endOf(ends, writeEnd: true))
+		closeSystemHandle(endOf(ends, writeEnd: false))
+		closeSystemHandle(endOf(ends, writeEnd: true))
 		return setupFailure()
 	end 'unregistered'
-	__Raw.storeWord(record, offset: endEntryOffset, value: entry)
+	__Raw.storeWord(streamRecordOf(waitOf(run), stream: stream), offset: endEntryOffset, value: entry)
 	return 0
 end 'openRunPipe'
 
-// A run's pipes: which of the child's output, error and input are pipes of the run's, each one the child writes, or reads in a run
-// with input. A stream that is not collected, and an input that is not written, has none.
-let pipeOutput = 1
-
-let pipeErrors = 2
-
-let pipeInput = 4
-
-// pipesOf are the pipes that a request makes: the two streams that are collected, and the input that is written, which a
+// pipesOf is the set of the pipes that a request makes (pipeOf): an output that is collected and an input that is written, which a
 // child with none and one that is given bytes have.
 function pipesOf(request Count) returns Count
 	var pipes = 0 as Count
-	if wordAt(request, offset: requestOutputKindOffset) == spawnOutputCollect then pipes = pipes or pipeOutput
-	if wordAt(request, offset: requestErrorKindOffset) == spawnOutputCollect then pipes = pipes or pipeErrors
-	if wordAt(request, offset: requestInputKindOffset) == spawnStdinBytes then pipes = pipes or pipeInput
+	for number in 0 upto standardStreams 'streams'
+		let stream = number as StandardStream
+		if streamIs(request, stream: stream, inputKind: spawnStdinBytes, outputKind: spawnOutputCollect) then pipes = pipes or pipeOf(stream)
+	end 'streams'
 	return pipes
 end 'pipesOf'
 
-// openRunPipes makes the pipes of a run that the set of pipes names, and gives 0, or the failure of the pipe that it could not
-// make (openRunPipe), which leaves the ones before it closed.
-function openRunPipes(wait Count, output Count, errors Count, input Count, pipes Count) returns Count
-	let outputRecord = fieldAt(wait, offset: waitOutputOffset)
-	let errorRecord = fieldAt(wait, offset: waitErrorOffset)
-	let inputRecord = fieldAt(wait, offset: waitInputOffset)
-	if (pipes and pipeOutput) != 0 'output'
-		let failure = openRunPipe(output, childWrites: true, record: outputRecord)
-		if failure != 0 then return failure
-	end 'output'
-	if (pipes and pipeErrors) != 0 'errors'
-		let failure = openRunPipe(errors, childWrites: true, record: errorRecord)
-		if failure != 0 'unmade'
-			if (pipes and pipeOutput) != 0 then closeRunPipe(output, childWrites: true, record: outputRecord)
-			return failure
-		end 'unmade'
-	end 'errors'
-	if (pipes and pipeInput) != 0 'input'
-		let failure = openRunPipe(input, childWrites: false, record: inputRecord)
-		if failure != 0 'unmade'
-			if (pipes and pipeOutput) != 0 then closeRunPipe(output, childWrites: true, record: outputRecord)
-			if (pipes and pipeErrors) != 0 then closeRunPipe(errors, childWrites: true, record: errorRecord)
-			return failure
-		end 'unmade'
-	end 'input'
+// openRunPipes makes the pipes of a run that a set names, and gives 0, or the failure of the pipe that it could not make
+// (openRunPipe), with the ones it made closed.
+function openRunPipes(run Count, pipes Count) returns Count
+	var made = 0 as Count
+	for number in 0 upto standardStreams 'streams'
+		let stream = number as StandardStream
+		if (pipes and pipeOf(stream)) != 0 'wanted'
+			let failure = openRunPipe(run, stream: stream)
+			if failure != 0 'unmade'
+				closeChildEnds(run, pipes: made)
+				closeOurEnds(waitOf(run))
+				return failure
+			end 'unmade'
+			made = made or pipeOf(stream)
+		end 'wanted'
+	end 'streams'
 	return 0
 end 'openRunPipes'
 
-// closeRunPipe closes both ends of a pipe that openRunPipe made, which the child has not been given.
-function closeRunPipe(ends Count, childWrites bool, record Count)
-	eventPipeClose(endOf(ends, writeEnd: childWrites))
-	releaseEnd(wordAt(record, offset: endEntryOffset))
-	__Raw.storeWord(record, offset: endEntryOffset, value: noEntry)
-end 'closeRunPipe'
-
-// closeChildEnds closes the ends of a run's pipes that the child was to have, once it has them or will never have them.
-function closeChildEnds(output Count, errors Count, input Count, pipes Count)
-	if (pipes and pipeOutput) != 0 then eventPipeClose(endOf(output, writeEnd: true))
-	if (pipes and pipeErrors) != 0 then eventPipeClose(endOf(errors, writeEnd: true))
-	if (pipes and pipeInput) != 0 then eventPipeClose(endOf(input, writeEnd: false))
+// closeChildEnds closes the ends of a set of a run's pipes that the child was to have, once it has them or will never have them.
+function closeChildEnds(run Count, pipes Count)
+	for number in 0 upto standardStreams 'streams'
+		let stream = number as StandardStream
+		if (pipes and pipeOf(stream)) != 0 then closeSystemHandle(childEndOf(run, stream: stream))
+	end 'streams'
 end 'closeChildEnds'
+
+// The handles that a start opens for the child's standard streams, a word each in the run's record: the null device, which a stream
+// that is none or discarded is, and then the file of each stream whose kind is a file, in the order of the streams' numbers;
+// noStreamHandle for one that is not open.
+let streamNullOffset = 0 as Count
+
+let streamFilesOffset = 8 as Count
+
+let streamHandlesBytes = (streamFilesOffset + standardStreams * wordBytes) as Count
+
+// streamFileOffset is where the handles keep the file of a standard stream.
+function streamFileOffset(stream StandardStream) returns Count
+	return __Raw.wrappingAdd(streamFilesOffset, right: (stream as Count) * wordBytes)
+end 'streamFileOffset'
+
+// closeStreamHandles closes the handles that openStreamHandles opened, and leaves none open.
+function closeStreamHandles(handles Count)
+	for at in 0 upto streamHandlesBytes / wordBytes 'each'
+		let offset = at * wordBytes
+		let handle = wordAt(handles, offset: offset)
+		if handle != noStreamHandle 'open'
+			closeSystemHandle(handle)
+			__Raw.storeWord(handles, offset: offset, value: noStreamHandle)
+		end 'open'
+	end 'each'
+end 'closeStreamHandles'
+
+// keptStreamHandle keeps the handle that an open for a stream gave at an offset of the handles, and gives 0, or the failure of the
+// open (unopenedCode, asked before any other call of the system's) with every handle opened closed.
+function keptStreamHandle(handles Count, offset Count, handle Count) returns Count
+	let code = unopenedCode(handle)
+	if code != 0 'unopened'
+		closeStreamHandles(handles)
+		return systemFailure(failureStepStream, code: code)
+	end 'unopened'
+	__Raw.storeWord(handles, offset: offset, value: handle)
+	return 0
+end 'keptStreamHandle'
+
+// openStreamHandles opens what a request's streams are of the system's: the null device where one is none or discarded, and the
+// file of each that is a file, the input's to read and an output's made or emptied. It gives 0, or the failure of the open that
+// failed, with every handle it opened closed.
+function openStreamHandles(request Count, handles Count) returns Count
+	var nulled = false
+	for number in 0 upto standardStreams 'clear'
+		let stream = number as StandardStream
+		if streamIs(request, stream: stream, inputKind: spawnStdinNone, outputKind: spawnOutputDiscard) then nulled = true
+		__Raw.storeWord(handles, offset: streamFileOffset(stream), value: noStreamHandle)
+	end 'clear'
+	__Raw.storeWord(handles, offset: streamNullOffset, value: noStreamHandle)
+	if nulled 'null'
+		let failure = keptStreamHandle(handles, offset: streamNullOffset, handle: openNullDevice())
+		if failure != 0 then return failure
+	end 'null'
+	for number in 0 upto standardStreams 'files'
+		let stream = number as StandardStream
+		if streamIs(request, stream: stream, inputKind: spawnStdinFile, outputKind: spawnOutputFile) 'file'
+			let path = fieldAt(request, offset: __Raw.wrappingAdd(requestInputPathOffset, right: number * requestTextBytes))
+			let handle = openStreamFile(wordAt(path, offset: 0), length: wordAt(path, offset: wordBytes), forWrite: stream != inputStream)
+			let failure = keptStreamHandle(handles, offset: streamFileOffset(stream), handle: handle)
+			if failure != 0 then return failure
+		end 'file'
+	end 'files'
+	return 0
+end 'openStreamHandles'
+
+// childStreamHandle is the handle that the child of a run gets at a standard stream, by the kind of the request's stream: the child's
+// end of the run's pipe for an output that is collected and an input that is written, the file of one that is a file, the null
+// device of one that is none or discarded, inheritedHandle's for one that the child inherits, and for an error onto the output
+// childOutputCopy's of the words of streams that placeChildStreams fills.
+function childStreamHandle(streams Count, run Count, request Count, stream StandardStream) returns Count
+	let handles = fieldAt(run, offset: runStreamHandlesOffset)
+	if streamIs(request, stream: stream, inputKind: spawnStdinBytes, outputKind: spawnOutputCollect) then return childEndOf(run, stream: stream)
+	if streamIs(request, stream: stream, inputKind: spawnStdinFile, outputKind: spawnOutputFile) then return wordAt(handles, offset: streamFileOffset(stream))
+	if streamIs(request, stream: stream, inputKind: spawnStdinNone, outputKind: spawnOutputDiscard) then return wordAt(handles, offset: streamNullOffset)
+	if streamIs(request, stream: stream, inputKind: spawnStdinInherit, outputKind: spawnOutputInherit) then return inheritedHandle(stream)
+	if stream == errorStream and requestStreamKind(request, stream: stream) == spawnOutputOntoOutput then return childOutputCopy(streams)
+	panic("a standard stream of a kind that no start serves")
+end 'childStreamHandle'
+
+// placeChildStreams keeps at three words of streams, in the order of the streams' numbers, the handles that the child of a run gets
+// at its standard streams (childStreamHandle). The output's is kept before the error's, which may copy it.
+function placeChildStreams(streams Count, run Count, request Count)
+	for number in 0 upto standardStreams 'streams'
+		let stream = number as StandardStream
+		__Raw.storeWord(streams, offset: (stream as Count) * wordBytes, value: childStreamHandle(streams, run: run, request: request, stream: stream))
+	end 'streams'
+end 'placeChildStreams'
+
+// openRunStreams makes what the child's streams are of a run's: the caps of the outputs and the input's bytes in the wait (prepareRun),
+// the pipes that the request asks for (openRunPipes), and the null device and the files (openStreamHandles). It gives 0, or the
+// failure of the step that failed, with every pipe and handle it made closed.
+function openRunStreams(request Count, run Count) returns Count
+	let wait = waitOf(run)
+	let pipes = pipesOf(request)
+	prepareRun(wait, request: request)
+	let made = openRunPipes(run, pipes: pipes)
+	if made != 0 then return made
+	let opened = openStreamHandles(request, handles: fieldAt(run, offset: runStreamHandlesOffset))
+	if opened != 0 'unopened'
+		closeChildEnds(run, pipes: pipes)
+		closeOurEnds(wait)
+		return opened
+	end 'unopened'
+	return 0
+end 'openRunStreams'
+
+// closeChildStreams closes what a run opened for the child's streams once the child has them or will never have them: the child's
+// ends of its pipes, and the null device and the files.
+function closeChildStreams(run Count, request Count)
+	closeChildEnds(run, pipes: pipesOf(request))
+	closeStreamHandles(fieldAt(run, offset: runStreamHandlesOffset))
+end 'closeChildStreams'
 
 // closeOurEnds closes the ends of a run's pipes that this process uses, for a run that ends before its wait.
 function closeOurEnds(wait Count)
@@ -445,7 +577,7 @@ end 'releaseOurEnd'
 function releaseEnd(entry Count)
 	let handle = wordAt(entry, offset: entryHandleOffset)
 	eventForget(entry)
-	eventPipeClose(handle)
+	closeSystemHandle(handle)
 end 'releaseEnd'
 
 // runDeadline is the deadline of a run as the event queue's clock reads it, eventNoDeadline for a run that is never ended for
@@ -531,7 +663,7 @@ function waitForExit(wait Count) returns bool
 		killTree(wait)
 		deadline = eventNoDeadline
 	end 'exit'
-	return false
+	panic("a wait for a child's exit left the loop that only its answers leave")
 end 'waitForExit'
 
 // exitWaiterMain waits for the child of a run to exit, in the run's wait that is its green thread's argument (waitForExit), until
@@ -552,20 +684,28 @@ function streamReaderMain(g Count) returns Count
 	let entry = wordAt(stream, offset: endEntryOffset)
 	let deadline = wordAt(wait, offset: waitDeadlineOffset)
 	while true 'read'
-		let room = streamRoom(stream)
-		let asked = room if room < readMostBytes else readMostBytes
-		let length = wordAt(stream, offset: streamLengthOffset)
-		let got = eventTransfer(entry, mode: eventRead, buffer: __Raw.wrappingAdd(wordAt(stream, offset: streamTextOffset), right: length), length: asked, deadline: deadline)
+		let got = readChunk(stream, entry: entry, deadline: deadline)
 		if got == 0 then break 'read'
-		if got > asked 'stopped'
+		if got > readMostBytes 'stopped'
 			if got == transferExpired then markExpired(wait)
 			break 'read'
 		end 'stopped'
-		__Raw.storeWord(stream, offset: streamLengthOffset, value: __Raw.wrappingAdd(length, right: keptOf(stream, length: length, got: got)))
 	end 'read'
 	releaseOurEnd(stream)
 	return 0
 end 'streamReaderMain'
+
+// readChunk reads the pipe of a stream's entry into the stream's text past its length, as much as there is room for (streamRoom) and
+// at most readMostBytes, until a deadline, and adds what the stream keeps of it (keptOf) to its length. It gives the count read, 0 at
+// the end of the pipe, or the failure word of the transfer, which is past readMostBytes.
+function readChunk(stream Count, entry Count, deadline Count) returns Count
+	let room = streamRoom(stream)
+	let asked = room if room < readMostBytes else readMostBytes
+	let length = wordAt(stream, offset: streamLengthOffset)
+	let got = eventTransfer(entry, mode: eventRead, buffer: __Raw.wrappingAdd(wordAt(stream, offset: streamTextOffset), right: length), length: asked, deadline: deadline)
+	if got <= asked then __Raw.storeWord(stream, offset: streamLengthOffset, value: __Raw.wrappingAdd(length, right: keptOf(stream, length: length, got: got)))
+	return got
+end 'readChunk'
 
 // keptOf is how many of the got bytes that a read added after a stream's length it keeps: all of them, or the ones up to the
 // stream's limit. A limit caps what is kept and never what is read, since a child that fills a pipe that nothing reads waits for ever.
@@ -583,23 +723,8 @@ end 'keptOf'
 function inputWriterMain(g Count) returns Count
 	let input = greenArgument(g, index: 0)
 	let wait = wordAt(input, offset: inputWaitOffset)
-	let deadline = wordAt(wait, offset: waitDeadlineOffset)
-	let bytes = wordAt(input, offset: inputTextOffset)
-	let length = wordAt(input, offset: inputLengthOffset)
-	var done = 0 as Count
-	while done < length 'write'
-		// An input that a caller closed meanwhile has no entry: the end of what is written.
-		let entry = wordAt(input, offset: endEntryOffset)
-		if entry == noEntry then break 'write'
-		let left = __Raw.wrappingSub(length, right: done)
-		let asked = left if left < inputChunkBytes else inputChunkBytes
-		let wrote = eventTransfer(entry, mode: eventWrite, buffer: __Raw.wrappingAdd(bytes, right: done), length: asked, deadline: deadline)
-		if wrote > asked 'stopped'
-			if wrote == transferExpired then markExpired(wait)
-			break 'write'
-		end 'stopped'
-		done = __Raw.wrappingAdd(done, right: wrote)
-	end 'write'
+	let written = writeAllThrough(input, offset: endEntryOffset, address: wordAt(input, offset: inputTextOffset), length: wordAt(input, offset: inputLengthOffset), most: inputChunkBytes, deadline: wordAt(wait, offset: waitDeadlineOffset))
+	if written == transferExpired then markExpired(wait)
 	releaseOurEnd(input)
 	return 0
 end 'inputWriterMain'
@@ -684,42 +809,20 @@ function runChild(executable String, arguments Count, directory String, hasInput
 		failWith(errorAddress, errorCase: spawnFailed)
 		return 0
 	end 'nul'
-	let blobLength = argvBlobBytes(executable, arguments: arguments)
-	let blob = alloc(blobLength)
-	fillArgvBlob(executable, arguments: arguments, dst: blob)
-	let request = newRequest()
-	__Raw.storeWord(request, offset: requestArgvOffset, value: blob)
-	__Raw.storeWord(request, offset: requestArgvLengthOffset, value: blobLength)
-	__Raw.storeWord(request, offset: requestArgcOffset, value: __Raw.wrappingAdd(wordAt(arguments, offset: osArrayLengthOffset), right: 1))
-	__Raw.storeWord(request, offset: requestDirectoryOffset, value: __Raw.stringBytes(directory))
-	__Raw.storeWord(request, offset: requestDirectoryLengthOffset, value: __Raw.stringLength(directory))
-	var inputKind = spawnStdinInherit
-	if hasInput 'input'
-		inputKind = spawnStdinBytes
-		__Raw.storeWord(request, offset: requestInputOffset, value: __Raw.stringBytes(input))
-		__Raw.storeWord(request, offset: requestInputLengthOffset, value: __Raw.stringLength(input))
-	end 'input'
-	__Raw.storeWord(request, offset: requestInputKindOffset, value: inputKind)
-	__Raw.storeWord(request, offset: requestOutputKindOffset, value: spawnOutputCollect)
-	__Raw.storeWord(request, offset: requestOutputLimitOffset, value: noLimit)
-	__Raw.storeWord(request, offset: requestErrorKindOffset, value: spawnOutputCollect)
-	__Raw.storeWord(request, offset: requestErrorLimitOffset, value: noLimit)
-	__Raw.storeWord(request, offset: requestFlagsOffset, value: 0)
+	let blob = argvBlob(executable, arguments: arguments)
+	let inputKind = spawnStdinBytes if hasInput else spawnStdinInherit
+	let request = newRequest(blob, argc: __Raw.wrappingAdd(wordAt(arguments, offset: osArrayLengthOffset), right: 1), inputKind: inputKind, outputKind: spawnOutputCollect, outputLimit: noLimit, errorKind: spawnOutputCollect, errorLimit: noLimit, flags: 0)
+	storeText(request, offset: requestDirectoryOffset, bytes: __Raw.stringBytes(directory), length: __Raw.stringLength(directory))
+	if hasInput then storeText(request, offset: requestInputOffset, bytes: __Raw.stringBytes(input), length: __Raw.stringLength(input))
 	let run = newRun()
-	let failure = startTrackedChild(request, run: run)
-	free(request)
-	free(blob)
+	let failure = runRequest(request, blob: blob, run: run, deadlineMs: deadlineMs)
 	if failure != 0 'failed'
-		free(run)
 		reportRunFailure(errorAddress, failure: failure)
 		return 0
 	end 'failed'
 	let wait = waitOf(run)
-	let expired = awaitChild(wait, deadlineMs: deadlineMs)
-	finishRun(run)
-	if expired 'late'
-		freeStream(fieldAt(wait, offset: waitOutputOffset))
-		freeStream(fieldAt(wait, offset: waitErrorOffset))
+	if runExpired(run) 'late'
+		freeStreams(run)
 		let survived = wordAt(wait, offset: waitSurvivedOffset) != 0
 		free(run)
 		failWith(errorAddress, errorCase: treeNotEnded if survived else timedOut)
@@ -727,20 +830,53 @@ function runChild(executable String, arguments Count, directory String, hasInput
 	end 'late'
 	storeStream(stdout, stream: fieldAt(wait, offset: waitOutputOffset))
 	storeStream(stderr, stream: fieldAt(wait, offset: waitErrorOffset))
-	let code = exitCodeOf(wordAt(wait, offset: waitStatusOffset))
-	free(run)
-	succeed(errorAddress)
-	return code
+	return runExitCode(run, errorAddress: errorAddress)
 end 'runChild'
 
-// startTrackedChild starts the child that a request describes, as startChild does, with the tracking of the process's descendants
-// decided before it (process.maxon).
-function startTrackedChild(request Count, run Count) returns Count
+// startRequest starts the child that a request describes in a run, as each system's startChild does, with the tracking of the
+// process's descendants decided before it (process.maxon), frees the request, and gives 0 or the failure of the start.
+function startRequest(request Count, run Count) returns Count
 	let held = descendantsBeforeStart()
 	let failure = startChild(request, run: run)
 	descendantsAfterStart(held, pid: wordAt(waitOf(run), offset: waitPidOffset), started: failure == 0)
+	free(request)
 	return failure
-end 'startTrackedChild'
+end 'startRequest'
+
+// runRequest starts the child that a request describes in a run (startRequest) and frees the blob of its tokens; where the child
+// started, it waits for it until the deadline (awaitChild) and gives back what the child held (finishRun). It gives 0, or the failure
+// of the start with the run freed.
+function runRequest(request Count, blob Count, run Count, deadlineMs Count) returns Count
+	let failure = startRequest(request, run: run)
+	free(blob)
+	if failure != 0 'failed'
+		free(run)
+		return failure
+	end 'failed'
+	_ = awaitChild(waitOf(run), deadlineMs: deadlineMs)
+	finishRun(run)
+	return 0
+end 'runRequest'
+
+// runExpired is whether the deadline of a run that runRequest waited for ended a wait.
+function runExpired(run Count) returns bool
+	return wordAt(waitOf(run), offset: waitExpiredOffset) != 0
+end 'runExpired'
+
+// freeStreams frees the texts of a run's two outputs, which no string took.
+function freeStreams(run Count)
+	freeStream(fieldAt(waitOf(run), offset: waitOutputOffset))
+	freeStream(fieldAt(waitOf(run), offset: waitErrorOffset))
+end 'freeStreams'
+
+// runExitCode is the exit code of the child of a run that runRequest waited for, which it gives with the run freed and the call
+// succeeded.
+function runExitCode(run Count, errorAddress Count) returns Count
+	let code = exitCodeOf(wordAt(waitOf(run), offset: waitStatusOffset))
+	free(run)
+	succeed(errorAddress)
+	return code
+end 'runExitCode'
 
 // osRun runs an executable with arguments and gives its exit code, and stores what the child wrote to its standard output
 // and error as strings at the two addresses. An executable that is not found fails with the first case of the error. A
@@ -773,15 +909,14 @@ end 'osRunInput'
 
 	let commandLineFlags = spawnFlagRawLine
 
-	function commandLineBlobBytes(line String) returns Count
-		return __Raw.wrappingAdd(__Raw.stringLength(line), right: 1)
-	end 'commandLineBlobBytes'
-
-	function fillCommandLineBlob(line String, blob Count)
+	// commandLineBlob is a new blob of the one token of a line, as it stands.
+	function commandLineBlob(line String) returns Count
 		let lineBytes = __Raw.stringLength(line)
+		let blob = alloc(__Raw.wrappingAdd(lineBytes, right: 1))
 		if lineBytes != 0 then copyBytes(__Raw.stringBytes(line), target: blob, count: lineBytes)
 		_ = storeNextByte(blob, offset: lineBytes, value: 0)
-	end 'fillCommandLineBlob'
+		return blob
+	end 'commandLineBlob'
 #else
 	let commandShell = "/bin/sh"
 
@@ -791,15 +926,12 @@ end 'osRunInput'
 
 	let commandLineFlags = 0 as Count
 
-	function commandLineBlobBytes(line String) returns Count
-		let named = __Raw.wrappingAdd(__Raw.stringLength(commandShell), right: __Raw.stringLength(commandShellFlag))
-		return __Raw.wrappingAdd(named, right: __Raw.wrappingAdd(__Raw.stringLength(line), right: 3))
-	end 'commandLineBlobBytes'
-
-	function fillCommandLineBlob(line String, blob Count)
+	// commandLineBlob is a new blob of the three tokens that hand a line to the shell.
+	function commandLineBlob(line String) returns Count
 		let shellBytes = __Raw.stringLength(commandShell)
 		let flagBytes = __Raw.stringLength(commandShellFlag)
 		let lineBytes = __Raw.stringLength(line)
+		let blob = alloc(__Raw.wrappingAdd(__Raw.wrappingAdd(shellBytes, right: flagBytes), right: __Raw.wrappingAdd(lineBytes, right: 3)))
 		copyBytes(__Raw.stringBytes(commandShell), target: blob, count: shellBytes)
 		var at = storeNextByte(blob, offset: shellBytes, value: 0)
 		copyBytes(__Raw.stringBytes(commandShellFlag), target: __Raw.wrappingAdd(blob, right: at), count: flagBytes)
@@ -808,7 +940,8 @@ end 'osRunInput'
 			copyBytes(__Raw.stringBytes(line), target: __Raw.wrappingAdd(blob, right: at), count: lineBytes)
 		end 'some'
 		_ = storeNextByte(blob, offset: __Raw.wrappingAdd(at, right: lineBytes), value: 0)
-	end 'fillCommandLineBlob'
+		return blob
+	end 'commandLineBlob'
 #endif
 
 // The cases of RunProcessError (maxon's stdlib/Subprocess.maxon): the child could not be started, or its status could not be read.
@@ -817,7 +950,7 @@ let runProcessSpawnFailed = 0 as Count
 let runProcessStatusLost = 1 as Count
 
 // osRunCommandLine is maxon's __Builtins.runProcess: it runs a whole command line, as CreateProcessW takes it on Windows and as
-// /bin/sh -c takes it elsewhere (commandLineBlobBytes), with this process's standard streams, and gives the child's exit code once it has exited. The wait parks the green thread
+// /bin/sh -c takes it elsewhere (commandLineBlob), with this process's standard streams, and gives the child's exit code once it has exited. The wait parks the green thread
 // on the child's exit, as every run's does. A line that holds a NUL, which the system would end it at, or a start the system
 // refuses, fails with spawnFailed.
 function osRunCommandLine(line String, errorAddress Count) returns Count
@@ -825,60 +958,25 @@ function osRunCommandLine(line String, errorAddress Count) returns Count
 		failWith(errorAddress, errorCase: runProcessSpawnFailed)
 		return 0
 	end 'nul'
-	let blobLength = commandLineBlobBytes(line)
-	let blob = alloc(blobLength)
-	fillCommandLineBlob(line, blob: blob)
-	let request = newRequest()
-	__Raw.storeWord(request, offset: requestArgvOffset, value: blob)
-	__Raw.storeWord(request, offset: requestArgvLengthOffset, value: blobLength)
-	__Raw.storeWord(request, offset: requestArgcOffset, value: commandLineArgc)
-	__Raw.storeWord(request, offset: requestDirectoryOffset, value: 0)
-	__Raw.storeWord(request, offset: requestDirectoryLengthOffset, value: 0)
-	__Raw.storeWord(request, offset: requestInputKindOffset, value: spawnStdinInherit)
-	__Raw.storeWord(request, offset: requestOutputKindOffset, value: spawnOutputInherit)
-	__Raw.storeWord(request, offset: requestOutputLimitOffset, value: noLimit)
-	__Raw.storeWord(request, offset: requestErrorKindOffset, value: spawnOutputInherit)
-	__Raw.storeWord(request, offset: requestErrorLimitOffset, value: noLimit)
-	__Raw.storeWord(request, offset: requestFlagsOffset, value: commandLineFlags)
+	let blob = commandLineBlob(line)
+	let request = newRequest(blob, argc: commandLineArgc, inputKind: spawnStdinInherit, outputKind: spawnOutputInherit, outputLimit: noLimit, errorKind: spawnOutputInherit, errorLimit: noLimit, flags: commandLineFlags)
 	let run = newRun()
-	let failure = startTrackedChild(request, run: run)
-	free(request)
-	free(blob)
+	let failure = runRequest(request, blob: blob, run: run, deadlineMs: noDeadline)
 	if failure != 0 'failed'
-		free(run)
 		failWith(errorAddress, errorCase: runProcessSpawnFailed)
 		return 0
 	end 'failed'
-	let wait = waitOf(run)
-	let lost = awaitChild(wait, deadlineMs: noDeadline)
-	finishRun(run)
 	// The streams are this process's, so they hold no text: their rooms go as an expired run's do.
-	freeStream(fieldAt(wait, offset: waitOutputOffset))
-	freeStream(fieldAt(wait, offset: waitErrorOffset))
-	if lost 'lost'
+	freeStreams(run)
+	if runExpired(run) 'lost'
 		free(run)
 		failWith(errorAddress, errorCase: runProcessStatusLost)
 		return 0
 	end 'lost'
-	let code = exitCodeOf(wordAt(wait, offset: waitStatusOffset))
-	free(run)
-	succeed(errorAddress)
-	return code
+	return runExitCode(run, errorAddress: errorAddress)
 end 'osRunCommandLine'
 
 #if os(Windows)
-	// waitOf is the wait of a run, which awaitChild serves.
-	function waitOf(run Count) returns Count
-		return fieldAt(run, offset: frameWaitOffset)
-	end 'waitOf'
-
-	// newRun is a new run: a frame whose wait has no entries.
-	function newRun() returns Count
-		let frame = alloc(frameBytes)
-		waitNew(fieldAt(frame, offset: frameWaitOffset))
-		return frame
-	end 'newRun'
-
 	// tokenLengthAt is the length of the token of a blob that starts at an offset.
 	function tokenLengthAt(blob Count, offset Count) returns Count
 		return terminatedLength(__Raw.wrappingAdd(blob, right: offset))
@@ -924,9 +1022,7 @@ end 'osRunCommandLine'
 
 	// commandLineOf is the command line of an executable and the arguments of an array of strings.
 	function commandLineOf(executable String, arguments Count) returns Count
-		let length = argvBlobBytes(executable, arguments: arguments)
-		let blob = alloc(length)
-		fillArgvBlob(executable, arguments: arguments, dst: blob)
+		let blob = argvBlob(executable, arguments: arguments)
 		let line = commandLineOfBlob(blob, argc: __Raw.wrappingAdd(wordAt(arguments, offset: osArrayLengthOffset), right: 1), uncounted: false)
 		free(blob)
 		return line
@@ -947,11 +1043,39 @@ end 'osRunCommandLine'
 		return __Raw.wrappingAdd(count, right: 1)
 	end 'listInherited'
 
-	// createChild creates the child that command and the startup record describe, inheriting the handles of the array and no
-	// others, with the creation flags given, in the directory that the zero-terminated UTF-16 path names, or in the caller's
-	// working directory for noCurrentDirectory, with the environment that the zero-terminated block of UTF-16 names, or the
-	// caller's own for noEnvironment, and gives the Win32 error of the step that failed, or 0 when the child was created.
-	function createChild(command Count, startup Count, inherited Count, inheritedCount Count, process Count, flags Count, directory Count, environment Count) returns Count
+	// inheritedHandle is the caller's own handle of a standard stream, which a child that inherits the stream is given:
+	// STD_INPUT_HANDLE, STD_OUTPUT_HANDLE and STD_ERROR_HANDLE number down from stdInputHandle in the order of the streams.
+	function inheritedHandle(stream StandardStream) returns Count
+		return __Raw.callImport1("GetStdHandle", arg1: __Raw.wrappingSub(stdInputHandle, right: stream as Count))
+	end 'inheritedHandle'
+
+	// childOutputCopy is the handle that a child whose error is onto its output gets at its error: the output's own, of the words
+	// that placeChildStreams fills.
+	function childOutputCopy(streams Count) returns Count
+		return wordAt(streams, offset: (outputStream as Count) * wordBytes)
+	end 'childOutputCopy'
+
+	// unopenedCode is the Win32 error of an open that gave invalidHandle, which is the thread's last error, so it is asked straight
+	// after the open; 0 for an open that gave a handle.
+	function unopenedCode(handle Count) returns Count
+		if handle != invalidHandle then return 0
+		return win32Error()
+	end 'unopenedCode'
+
+	// createChild creates the child that command and the three standard handles that the caller put in the run's startup record
+	// describe, inheriting those handles and no others, with the creation flags given, in the directory that the zero-terminated
+	// UTF-16 path names, or in the caller's working directory for noCurrentDirectory, with the environment that the zero-terminated
+	// block of UTF-16 names, or the caller's own for noEnvironment, and gives the Win32 error of the step that failed, or 0 when the
+	// child was created, its handles in the run's process record.
+	function createChild(command Count, run Count, flags Count, directory Count, environment Count) returns Count
+		let startup = fieldAt(run, offset: runStartupOffset)
+		let inherited = fieldAt(run, offset: runInheritedOffset)
+		__Raw.storeWord32(startup, offset: startupSizeOffset, value: startupBytes)
+		__Raw.storeWord32(startup, offset: startupFlagsOffset, value: startfUseStdHandles)
+		var inheritedCount = 0 as Count
+		for stream in 0 upto standardStreams 'inherited'
+			inheritedCount = listInherited(inherited, count: inheritedCount, handle: wordAt(startup, offset: __Raw.wrappingAdd(startupInputOffset, right: stream * wordBytes)))
+		end 'inherited'
 		var listBytes = 0 as Count
 		// The call that asks for the size fails by design.
 		_ = __Raw.callImport4("InitializeProcThreadAttributeList", arg1: noAttributeList, arg2: attributeCount, arg3: noAttributeFlags, arg4: __Raw.addressOf(listBytes))
@@ -972,7 +1096,7 @@ end 'osRunCommandLine'
 			// before the pin is taken. For every other child, win32Error reads the creating thread's last error before exitBlocking.
 			let traced = (flags and debugOnlyThisProcess) != 0
 			if not traced then enterBlocking()
-			let created = __Raw.callImport10("CreateProcessW", arg1: noApplication, arg2: command, arg3: noSecurity, arg4: noThreadSecurity, arg5: inheritHandles, arg6: flags, arg7: environment, arg8: directory, arg9: startup, arg10: process)
+			let created = __Raw.callImport10("CreateProcessW", arg1: noApplication, arg2: command, arg3: noSecurity, arg4: noThreadSecurity, arg5: inheritHandles, arg6: flags, arg7: environment, arg8: directory, arg9: startup, arg10: fieldAt(run, offset: runProcessOffset))
 			if dword(created) == 0 then failure = win32Error()
 			if not traced then exitBlocking()
 		end 'update'
@@ -1247,73 +1371,6 @@ end 'osRunCommandLine'
 		return false
 	end 'osEndChildrenWithProcess'
 
-	// The handles that a start opens for the standard streams, a word each in the run's frame: the null device, which a stream
-	// that is none or discarded is, and the file of each stream whose kind is a file. invalidHandle for one that is not open.
-	let streamNullOffset = 0
-
-	let streamInputFileOffset = 8
-
-	let streamOutputFileOffset = 16
-
-	let streamErrorFileOffset = 24
-
-	let streamHandlesBytes = 32
-
-	// closeStreamHandles closes the handles that openStreamHandles opened, and leaves none open.
-	function closeStreamHandles(handles Count)
-		for at in 0 upto streamHandlesBytes / wordBytes 'each'
-			let offset = at * wordBytes
-			let handle = wordAt(handles, offset: offset)
-			if handle != invalidHandle 'open'
-				closeHandle(handle)
-				__Raw.storeWord(handles, offset: offset, value: invalidHandle)
-			end 'open'
-		end 'each'
-	end 'closeStreamHandles'
-
-	// openStreamFileInto opens the file of a stream and keeps its handle at an offset of the handles, and gives 0, or the failure of
-	// the open with every handle opened closed.
-	function openStreamFileInto(handles Count, offset Count, request Count, pathOffset Count, forWrite bool) returns Count
-		let handle = openStreamFile(wordAt(request, offset: pathOffset), length: wordAt(request, offset: __Raw.wrappingAdd(pathOffset, right: wordBytes)), forWrite: forWrite)
-		let code = win32Error()
-		if handle == invalidHandle 'unopened'
-			closeStreamHandles(handles)
-			return systemFailure(failureStepStream, code: code)
-		end 'unopened'
-		__Raw.storeWord(handles, offset: offset, value: handle)
-		return 0
-	end 'openStreamFileInto'
-
-	// openStreamHandles opens what a request's streams are of the system's: the null device where one is none or discarded, and the
-	// file of each that is a file. It gives 0, or the failure of the open that failed, with every handle it opened closed.
-	function openStreamHandles(request Count, handles Count) returns Count
-		for at in 0 upto streamHandlesBytes / wordBytes 'clear'
-			__Raw.storeWord(handles, offset: at * wordBytes, value: invalidHandle)
-		end 'clear'
-		let inputKind = wordAt(request, offset: requestInputKindOffset)
-		let outputKind = wordAt(request, offset: requestOutputKindOffset)
-		let errorKind = wordAt(request, offset: requestErrorKindOffset)
-		if inputKind == spawnStdinNone or outputKind == spawnOutputDiscard or errorKind == spawnOutputDiscard 'nulled'
-			let nullDevice = openNullDevice()
-			let code = win32Error()
-			if nullDevice == invalidHandle then return systemFailure(failureStepStream, code: code)
-			__Raw.storeWord(handles, offset: streamNullOffset, value: nullDevice)
-		end 'nulled'
-		if inputKind == spawnStdinFile 'input'
-			let failure = openStreamFileInto(handles, offset: streamInputFileOffset, request: request, pathOffset: requestInputPathOffset, forWrite: false)
-			if failure != 0 then return failure
-		end 'input'
-		if outputKind == spawnOutputFile 'output'
-			let failure = openStreamFileInto(handles, offset: streamOutputFileOffset, request: request, pathOffset: requestOutputPathOffset, forWrite: true)
-			if failure != 0 then return failure
-		end 'output'
-		if errorKind == spawnOutputFile 'errors'
-			let failure = openStreamFileInto(handles, offset: streamErrorFileOffset, request: request, pathOffset: requestErrorPathOffset, forWrite: true)
-			if failure != 0 then return failure
-		end 'errors'
-		return 0
-	end 'openStreamHandles'
-
 	// wideEnvironmentOf is a new uncounted block of UTF-16 of the environment block of the bytes at an address, its NAME=VALUE
 	// entries each ended by a unit of 0, and then two more such units, so that an empty block ends as Windows reads it.
 	function wideEnvironmentOf(block Count, length Count) returns Count
@@ -1331,49 +1388,10 @@ end 'osRunCommandLine'
 	// debug events only that thread's machine can wait for; its standard handles are the ends of the run's pipes, the null device, a file, or the caller's own;
 	// the zero-terminated UTF-16 copies it makes of the command line, the directory and the environment are freed before it returns.
 	function startChild(request Count, run Count) returns Count
-		let wait = waitOf(run)
-		let output = fieldAt(run, offset: frameOutputEndsOffset)
-		let errors = fieldAt(run, offset: frameErrorEndsOffset)
-		let inputEnds = fieldAt(run, offset: frameInputEndsOffset)
-		let handles = fieldAt(run, offset: frameStreamHandlesOffset)
-		let pipes = pipesOf(request)
-		let inputKind = wordAt(request, offset: requestInputKindOffset)
-		let outputKind = wordAt(request, offset: requestOutputKindOffset)
-		let errorKind = wordAt(request, offset: requestErrorKindOffset)
-		prepareRun(wait, request: request)
-		let made = openRunPipes(wait, output: output, errors: errors, input: inputEnds, pipes: pipes)
-		if made != 0 then return made
-		let opened = openStreamHandles(request, handles: handles)
-		if opened != 0 'unopened'
-			closeChildEnds(output, errors: errors, input: inputEnds, pipes: pipes)
-			closeOurEnds(wait)
-			return opened
-		end 'unopened'
-		var childInput = wordAt(handles, offset: streamNullOffset)
-		if inputKind == spawnStdinBytes then childInput = endOf(inputEnds, writeEnd: false)
-		if inputKind == spawnStdinInherit then childInput = __Raw.callImport1("GetStdHandle", arg1: stdInputHandle)
-		if inputKind == spawnStdinFile then childInput = wordAt(handles, offset: streamInputFileOffset)
-		var childOutput = wordAt(handles, offset: streamNullOffset)
-		if outputKind == spawnOutputCollect then childOutput = endOf(output, writeEnd: true)
-		if outputKind == spawnOutputInherit then childOutput = __Raw.callImport1("GetStdHandle", arg1: stdOutputHandle)
-		if outputKind == spawnOutputFile then childOutput = wordAt(handles, offset: streamOutputFileOffset)
-		var childErrors = wordAt(handles, offset: streamNullOffset)
-		if errorKind == spawnOutputCollect then childErrors = endOf(errors, writeEnd: true)
-		if errorKind == spawnOutputInherit then childErrors = __Raw.callImport1("GetStdHandle", arg1: stdErrorHandle)
-		if errorKind == spawnOutputFile then childErrors = wordAt(handles, offset: streamErrorFileOffset)
-		if errorKind == spawnOutputOntoOutput then childErrors = childOutput
+		let opened = openRunStreams(request, run: run)
+		if opened != 0 then return opened
+		placeChildStreams(fieldAt(run, offset: __Raw.wrappingAdd(runStartupOffset, right: startupInputOffset)), run: run, request: request)
 		let command = commandLineOfRequest(request)
-		let startup = fieldAt(run, offset: frameStartupOffset)
-		__Raw.storeWord32(startup, offset: startupSizeOffset, value: startupBytes)
-		__Raw.storeWord32(startup, offset: startupFlagsOffset, value: startfUseStdHandles)
-		__Raw.storeWord(startup, offset: startupInputOffset, value: childInput)
-		__Raw.storeWord(startup, offset: startupOutputOffset, value: childOutput)
-		__Raw.storeWord(startup, offset: startupErrorOffset, value: childErrors)
-		let inherited = fieldAt(run, offset: frameInheritedOffset)
-		var inheritedCount = listInherited(inherited, count: 0, handle: childInput)
-		inheritedCount = listInherited(inherited, count: inheritedCount, handle: childOutput)
-		inheritedCount = listInherited(inherited, count: inheritedCount, handle: childErrors)
-		let process = fieldAt(run, offset: frameProcessOffset)
 		var wideDirectory = noCurrentDirectory as Count
 		let directoryLength = wordAt(request, offset: requestDirectoryLengthOffset)
 		if directoryLength != 0 'directory'
@@ -1395,12 +1413,13 @@ end 'osRunCommandLine'
 			wideEnvironment = wideEnvironmentOf(wordAt(request, offset: requestEnvironmentOffset), length: wordAt(request, offset: requestEnvironmentLengthOffset))
 			creation = creation or createUnicodeEnvironment
 		end 'environment'
-		let win32 = createChild(command, startup: startup, inherited: inherited, inheritedCount: inheritedCount, process: process, flags: creation, directory: wideDirectory, environment: wideEnvironment)
+		let win32 = createChild(command, run: run, flags: creation, directory: wideDirectory, environment: wideEnvironment)
 		if wideEnvironment != noEnvironment then freeUncounted(wideEnvironment)
 		if wideDirectory != noCurrentDirectory then freeUncounted(wideDirectory)
-		closeChildEnds(output, errors: errors, input: inputEnds, pipes: pipes)
-		closeStreamHandles(handles)
+		closeChildStreams(run, request: request)
 		freeUncounted(command)
+		let wait = waitOf(run)
+		let process = fieldAt(run, offset: runProcessOffset)
 		if win32 != 0 'spawn'
 			closeOurEnds(wait)
 			if detached and win32 == codeAccessDenied and jobForbidsBreakaway() 'refused'
@@ -1779,60 +1798,200 @@ end 'osRunCommandLine'
 		return argumentVector(block, argc: environmentEntries(block, length: wordAt(request, offset: requestEnvironmentLengthOffset)))
 	end 'ownEnvironment'
 
-	// The fds opened for the streams whose kind is a file, a word each in the run's record: the input's, the output's and the
-	// error's, noFd for one that is not.
-	let streamInputFileOffset = 0
+	let noStreamHandle = noFd
 
-	let streamOutputFileOffset = 8
+	// unopenedCode is the errno of an open that gave -errno, and 0 for one that gave an fd.
+	function unopenedCode(fd Count) returns Count
+		if failed(fd) then return errnoOf(fd)
+		return 0
+	end 'unopenedCode'
 
-	let streamErrorFileOffset = 16
+	// inheritedHandle is the fd that the child of a run puts at a standard stream that it inherits: none, so that it keeps its own as
+	// it is, which a closed one stays.
+	function inheritedHandle(stream StandardStream) returns Count
+		return noFd
+	end 'inheritedHandle'
 
-	let streamFilesBytes = 24
+	// childOutputCopy is the fd that a child whose error is onto its output puts at its error: its own stdout, which the launch puts in
+	// place before its error, since an inherited output has no fd of the run's to copy.
+	function childOutputCopy(streams Count) returns Count
+		return stdoutFd
+	end 'childOutputCopy'
 
-	// closeStreamFiles closes the fds that openStreamFiles opened, and leaves none open.
-	function closeStreamFiles(files Count)
-		for at in 0 upto streamFilesBytes / wordBytes 'each'
-			let offset = at * wordBytes
-			let fd = wordAt(files, offset: offset)
-			if fd != noFd 'open'
-				closeFd(fd)
-				__Raw.storeWord(files, offset: offset, value: noFd)
-			end 'open'
-		end 'each'
-	end 'closeStreamFiles'
+	// What a run keeps from runLaunchOffset on Linux and macOS: the fds that the child puts in place of its standard streams
+	// (placeChildStreams), a word each in the order of the streams' numbers, and from runSystemOffset what the system's launch keeps.
+	let runChildStreamsOffset = runLaunchOffset
 
-	// openStreamFileInto opens the file of a stream and keeps its fd at an offset of the files, and gives 0, or the failure of the
-	// open with every fd opened closed.
-	function openStreamFileInto(files Count, offset Count, request Count, pathOffset Count, forWrite bool) returns Count
-		let fd = openStreamFile(wordAt(request, offset: pathOffset), length: wordAt(request, offset: __Raw.wrappingAdd(pathOffset, right: wordBytes)), forWrite: forWrite)
-		if failed(fd) 'unopened'
-			closeStreamFiles(files)
-			return systemFailure(failureStepStream, code: errnoOf(fd))
+	let runSystemOffset = (runChildStreamsOffset + standardStreams * wordBytes) as Count
+
+	// nullDeviceFlags is O_RDWR | O_CLOEXEC, which the null device is opened with: openReadOnly is O_RDONLY, which is 0, with
+	// O_CLOEXEC. A stream of the child's that is none or discarded is the launch's copy of it, which stays open on exec.
+	let nullDeviceFlags = openReadOnly or openReadWrite
+
+	let nullDevicePath = "/dev/null"
+
+	// openNullDevice is an fd of the null device, closed on exec, or -errno.
+	function openNullDevice() returns Count
+		return openPath(nullDevicePath, flags: nullDeviceFlags, mode: 0)
+	end 'openNullDevice'
+
+	// openStreamFile is the fd of the file that the bytes of a path name, open to read an existing file, or made or emptied for
+	// writing, closed on exec, or -errno.
+	function openStreamFile(path Count, length Count, forWrite bool) returns Count
+		if forWrite then return openPathBytes(path, length: length, flags: openReplace, mode: newFileMode)
+		return openPathBytes(path, length: length, flags: openReadOnly, mode: 0)
+	end 'openStreamFile'
+
+	// The separator of the directories of PATH, which a program named without a directory is looked for in.
+	let searchPathVariable = "PATH"
+
+	let searchPathSeparator = 0x3A as Byte
+
+	// joinedPath is a new zero-terminated path of the bytes of a directory, a separator and a name.
+	function joinedPath(directory Count, directoryLength Count, name Count, nameLength Count) returns Count
+		let path = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(directoryLength, right: nameLength), right: 2))
+		storeJoined(path, directory: directory, directoryLength: directoryLength, name: name, nameLength: nameLength, separate: true)
+		return path
+	end 'joinedPath'
+
+	// resolveProgram is a new zero-terminated path of the program that an executable names, its bytes and length: the name itself
+	// when it holds a separator, and otherwise the first directory of PATH that holds a program of the name, as execvp looks; 0
+	// when there is none.
+	function resolveProgram(name Count, length Count) returns Count
+		for i in 0 upto length 'separator'
+			if __Raw.loadByte(name, offset: i) == slashByte then return cStringOfBytes(name, length: length)
+		end 'separator'
+		var unset = 0 as Count
+		let search = osEnvironmentVariable(searchPathVariable, errorAddress: __Raw.addressOf(unset))
+		if unset != 0 then return 0
+		let searchBytes = __Raw.stringBytes(search)
+		let searchLength = __Raw.stringLength(search)
+		var start = 0 as Count
+		while start <= searchLength 'directories'
+			var stop = start
+			while stop < searchLength and __Raw.loadByte(searchBytes, offset: stop) != searchPathSeparator 'directory'
+				stop = stop + 1
+			end 'directory'
+			let candidate = joinedPath(__Raw.wrappingAdd(searchBytes, right: start), directoryLength: __Raw.wrappingSub(stop, right: start), name: name, nameLength: length)
+			if isProgramAt(candidate) then return candidate
+			freeUncounted(candidate)
+			start = __Raw.wrappingAdd(stop, right: 1)
+		end 'directories'
+		return 0
+	end 'resolveProgram'
+
+	// noDirectory is the directory of a child that starts in the run's working directory.
+	let noDirectory = 0
+
+	// startChild starts the child that a request describes in the run, and gives 0, or the failure of the step that failed, with
+	// every pipe and fd it made closed. The system's launchChild makes the child, of the program's path, the vector of the arguments,
+	// the zero-terminated copy of the directory and the vector of the environment, which are freed before it returns, on every way
+	// out, and keeps its pid in the run's wait.
+	function startChild(request Count, run Count) returns Count
+		let blob = wordAt(request, offset: requestArgvOffset)
+		let program = resolveProgram(blob, length: terminatedLength(blob))
+		if program == 0 then return systemFailure(failureStepProgram, code: errnoNoEntry)
+		let opened = openRunStreams(request, run: run)
+		if opened != 0 'unopened'
+			freeUncounted(program)
+			return opened
 		end 'unopened'
-		__Raw.storeWord(files, offset: offset, value: fd)
+		placeChildStreams(fieldAt(run, offset: runChildStreamsOffset), run: run, request: request)
+		let vector = argumentVector(blob, argc: wordAt(request, offset: requestArgcOffset))
+		let own = ownEnvironment(request)
+		var envp = environment()
+		if own != 0 then envp = own
+		var directory = noDirectory as Count
+		let directoryLength = wordAt(request, offset: requestDirectoryLengthOffset)
+		if directoryLength != 0 then directory = cStringOfBytes(wordAt(request, offset: requestDirectoryOffset), length: directoryLength)
+		let failure = launchChild(run, request: request, path: program, vector: vector, directory: directory, envp: envp)
+		if directory != noDirectory then freeUncounted(directory)
+		if own != 0 then freeUncounted(own)
+		freeUncounted(vector)
+		freeUncounted(program)
+		closeChildStreams(run, request: request)
+		let wait = waitOf(run)
+		if failure != 0 'unlaunched'
+			closeOurEnds(wait)
+			return failure
+		end 'unlaunched'
+		if isDetached(request) then return 0
+		let pid = wordAt(wait, offset: waitPidOffset)
+		let watch = eventProcessNew(pid)
+		if watch == noEntry 'unwatched'
+			endAndReap(run, pid: pid)
+			closeOurEnds(wait)
+			return setupFailure()
+		end 'unwatched'
+		__Raw.storeWord(wait, offset: waitChildOffset, value: pid)
+		__Raw.storeWord(wait, offset: waitProcessOffset, value: watch)
 		return 0
-	end 'openStreamFileInto'
+	end 'startChild'
 
-	// openStreamFiles opens the file of each stream of a request whose kind is a file, and gives 0, or the failure of the open
-	// that failed, with every fd it opened closed.
-	function openStreamFiles(request Count, files Count) returns Count
-		for at in 0 upto streamFilesBytes / wordBytes 'clear'
-			__Raw.storeWord(files, offset: at * wordBytes, value: noFd)
-		end 'clear'
-		if wordAt(request, offset: requestInputKindOffset) == spawnStdinFile 'input'
-			let failure = openStreamFileInto(files, offset: streamInputFileOffset, request: request, pathOffset: requestInputPathOffset, forWrite: false)
-			if failure != 0 then return failure
-		end 'input'
-		if wordAt(request, offset: requestOutputKindOffset) == spawnOutputFile 'output'
-			let failure = openStreamFileInto(files, offset: streamOutputFileOffset, request: request, pathOffset: requestOutputPathOffset, forWrite: true)
-			if failure != 0 then return failure
-		end 'output'
-		if wordAt(request, offset: requestErrorKindOffset) == spawnOutputFile 'errors'
-			let failure = openStreamFileInto(files, offset: streamErrorFileOffset, request: request, pathOffset: requestErrorPathOffset, forWrite: true)
-			if failure != 0 then return failure
-		end 'errors'
-		return 0
-	end 'openStreamFiles'
+	// renounceRun gives up a child that no wait has taken, as maxon's release does: the ends of its pipes are closed, and the
+	// child is left running, with its group, for the event queue to wait for once it ends (eventProcessOrphan), which a child that
+	// has been waited for already needs no more of than its entry given back.
+	function renounceRun(run Count)
+		let wait = waitOf(run)
+		closeOurEnds(wait)
+		if isReaped(wait) 'reaped'
+			eventProcessFree(wordAt(wait, offset: waitProcessOffset))
+		end 'reaped' else 'running'
+			eventProcessOrphan(wordAt(wait, offset: waitProcessOffset), pid: wordAt(wait, offset: waitChildOffset))
+		end 'running'
+	end 'renounceRun'
+
+	// finishRun gives back what a child holds once its wait has ended, which on Linux and macOS is nothing: the pid was waited for.
+	function finishRun(run Count)
+	end 'finishRun'
+
+	// reap waits for the child to end and gives its wait status.
+	function reap(run Count, pid Count) returns Count
+		let wait = waitOf(run)
+		while true 'wait'
+			let result = waitMeasured(pid, wait: wait, options: noWaitOptions)
+			if not interrupted(result) then return __Raw.loadWord32(fieldAt(wait, offset: waitStatusOffset), offset: 0)
+		end 'wait'
+		panic("a wait for a child left the loop that only its answer leaves")
+	end 'reap'
+
+	// reapChild waits for a child that has not run, or that is ended, and gives its wait status.
+	function reapChild(run Count, pid Count) returns Count
+		enterBlocking()
+		let status = reap(run, pid: pid)
+		exitBlocking()
+		return status
+	end 'reapChild'
+
+	// childWaited waits for the child with the options of wait4, its wait status kept in the wait, and gives whether it had ended
+	// (and it is waited for then): a child that has not been waited for may always be.
+	function childWaited(wait Count, child Count, options Count) returns bool
+		while true 'wait'
+			let result = waitMeasured(child, wait: wait, options: options)
+			if interrupted(result) then continue 'wait'
+			if failed(result) then panic("cannot wait for a child that has not been waited for")
+			if result == child then markReaped(wait)
+			return result == child
+		end 'wait'
+		panic("a wait for a child left the loop that only its answer leaves")
+	end 'childWaited'
+
+	// orphanEnded is whether a child that nothing waits for has ended, which it waits for if so: without waiting for one that has
+	// not, and a pid that is not a child of this process, one that something else waited for, is gone.
+	function orphanEnded(pid Count) returns bool
+		let result = waitChild(pid, status: 0, options: waitNoHang)
+		if failed(result) then return not interrupted(result)
+		return result == pid
+	end 'orphanEnded'
+
+	// orphanReap waits for a child that nothing waits for, which the event queue says has ended (on macOS, has started to exit, which
+	// the one wait here blocks the moment of), and ends with it, or with the wait's failure where it is no child of this process.
+	function orphanReap(pid Count)
+		while true 'wait'
+			let result = waitChild(pid, status: 0, options: noWaitOptions)
+			if not interrupted(result) then return
+		end 'wait'
+	end 'orphanReap'
 
 	// isReaped is whether the child has been waited for already, its wait status kept in the wait.
 	function isReaped(wait Count) returns bool
@@ -1901,7 +2060,7 @@ end 'osRunCommandLine'
 			if osClockMillis() >= bound then return refused
 			sleepMs(treePollMs)
 		end 'ending'
-		return 0
+		panic("the end of a child's tree left the loop that only its answers leave")
 	end 'endTree'
 
 	// endAndReap ends a child that no wait has taken where the caller may block, and waits for it: the kill, the wait for the leader,
@@ -1935,6 +2094,6 @@ end 'osRunCommandLine'
 			if osClockMillis() >= bound then return false
 			sleepMs(treePollMs)
 		end 'poll'
-		return false
+		panic("a wait for the end of a child's tree left the loop that only its answers leave")
 	end 'treeEnded'
 #endif

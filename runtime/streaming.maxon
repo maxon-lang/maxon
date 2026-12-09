@@ -93,22 +93,19 @@ function readStream(stream Count, most Count) returns Count
 		end 'buffered'
 		let entry = wordAt(stream, offset: endEntryOffset)
 		if wordAt(stream, offset: streamStateOffset) != streamOpen or entry == noEntry then break 'fill'
-		let room = streamRoom(stream)
-		let asked = room if room < readMostBytes else readMostBytes
-		let got = eventTransfer(entry, mode: eventRead, buffer: __Raw.wrappingAdd(wordAt(stream, offset: streamTextOffset), right: length), length: asked, deadline: eventNoDeadline)
+		let got = readChunk(stream, entry: entry, deadline: eventNoDeadline)
 		if got == 0 'atEnd'
 			__Raw.storeWord(stream, offset: streamStateOffset, value: streamAtEof)
 			releaseOurEnd(stream)
 			break 'fill'
 		end 'atEnd'
-		if got > asked 'stopped'
+		if got > readMostBytes 'stopped'
 			if got == transferFailed 'failed'
 				__Raw.storeWord(stream, offset: streamStateOffset, value: streamReadFailed)
 				releaseOurEnd(stream)
 			end 'failed'
 			break 'fill'
 		end 'stopped'
-		__Raw.storeWord(stream, offset: streamLengthOffset, value: __Raw.wrappingAdd(length, right: got))
 	end 'fill'
 	__Raw.storeRelease(stream, offset: streamBusyOffset, value: unset)
 	return bytes
@@ -154,18 +151,15 @@ end 'subprocessStderrState'
 // (stdinAccepted) or the input is closed or the child no longer reads it (stdinBroken).
 function writeToInput(input Count, address Count, length Count) returns Count
 	if wordAt(input, offset: endEntryOffset) == noEntry then return stdinBroken
-	var done = 0 as Count
-	while done < length 'write'
-		let entry = wordAt(input, offset: endEntryOffset)
-		if entry == noEntry then return stdinBroken
-		let left = __Raw.wrappingSub(length, right: done)
-		let asked = left if left < inputChunkBytes else inputChunkBytes
-		let wrote = eventTransfer(entry, mode: eventWrite, buffer: __Raw.wrappingAdd(address, right: done), length: asked, deadline: eventNoDeadline)
-		if wrote > asked then return stdinBroken
-		done = __Raw.wrappingAdd(done, right: wrote)
-	end 'write'
+	if writeAllThrough(input, offset: endEntryOffset, address: address, length: length, most: inputChunkBytes, deadline: eventNoDeadline) != 0 then return stdinBroken
 	return stdinAccepted
 end 'writeToInput'
+
+// inputChunk is what the next write of a queued payload offers, of what is left of it past the bytes done: at most inputChunkBytes.
+function inputChunk(input Count, done Count) returns Count
+	let left = __Raw.wrappingSub(wordAt(input, offset: inputLengthOffset), right: done)
+	return left if left < inputChunkBytes else inputChunkBytes
+end 'inputChunk'
 
 // writeStdin is a write of the length bytes at an address to the input of the child that a word names, which a payload that is
 // queued for it refuses (stdinQueuePending).
@@ -244,8 +238,7 @@ let stepFailed = 2 as Count
 			return stepMoved
 		end 'inFlight'
 		let done = wordAt(input, offset: inputDoneOffset)
-		let left = __Raw.wrappingSub(wordAt(input, offset: inputLengthOffset), right: done)
-		let asked = left if left < inputChunkBytes else inputChunkBytes
+		let asked = inputChunk(input, done: done)
 		let started = __Raw.callImport5("WriteFile", arg1: __Raw.loadWord(entry, offset: entryHandleOffset), arg2: __Raw.wrappingAdd(wordAt(input, offset: inputTextOffset), right: done), arg3: dword(asked), arg4: 0, arg5: eventOverlapped(entry, mode: eventWrite))
 		if dword(started) == 0 'notDone'
 			if dword(win32Error()) != errorIoPending then return stepFailed
@@ -277,15 +270,14 @@ let stepFailed = 2 as Count
 	// and a pipe that takes none (EAGAIN) is blocked until the event queue reports it writable.
 	function writeStep(input Count, entry Count) returns Count
 		let done = wordAt(input, offset: inputDoneOffset)
-		let left = __Raw.wrappingSub(wordAt(input, offset: inputLengthOffset), right: done)
-		let asked = left if left < inputChunkBytes else inputChunkBytes
+		let asked = inputChunk(input, done: done)
 		let result = transferCall(__Raw.loadWord(entry, offset: entryHandleOffset), mode: eventWrite, buffer: __Raw.wrappingAdd(wordAt(input, offset: inputTextOffset), right: done), length: asked)
 		if not failed(result) 'moved'
 			__Raw.storeWord(input, offset: inputDoneOffset, value: __Raw.wrappingAdd(done, right: result))
 			return stepMoved
 		end 'moved'
-		if errnoOf(result) == eintr then return stepMoved
-		if errnoOf(result) != eagain then return stepFailed
+		if interrupted(result) then return stepMoved
+		if not unready(result) then return stepFailed
 		__Raw.storeWord(input, offset: inputBlockedOffset, value: set)
 		return stepBlocked
 	end 'writeStep'

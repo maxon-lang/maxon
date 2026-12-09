@@ -18,8 +18,6 @@ let debuggeeOutOfBounds = 2
 
 	let stdOutputHandle = 0xFFFFFFF5
 
-	let stdErrorHandle = 0xFFFFFFF4
-
 	// PROCESS_INFORMATION's process id, after its two handles.
 	let processIdOffset = 16
 
@@ -48,31 +46,25 @@ let debuggeeOutOfBounds = 2
 	// its standard input is the caller's, and its output and error the caller's own or, with outputToError, both the
 	// caller's error. It gives the child's process id; its handles come with its first debug event.
 	function debugLaunch(executable String, arguments Count, outputToError bool, errorAddress Count) returns Count
-		let frame = alloc(frameBytes)
+		let run = alloc(runRecordBytes)
 		let command = commandLineOf(executable, arguments: arguments)
-		let startup = fieldAt(frame, offset: frameStartupOffset)
-		__Raw.storeWord32(startup, offset: startupSizeOffset, value: startupBytes)
-		__Raw.storeWord32(startup, offset: startupFlagsOffset, value: startfUseStdHandles)
-		let errors = __Raw.callImport1("GetStdHandle", arg1: stdErrorHandle)
-		__Raw.storeWord(startup, offset: startupInputOffset, value: __Raw.callImport1("GetStdHandle", arg1: stdInputHandle))
-		__Raw.storeWord(startup, offset: startupOutputOffset, value: errors if outputToError else __Raw.callImport1("GetStdHandle", arg1: stdOutputHandle))
+		let startup = fieldAt(run, offset: runStartupOffset)
+		let errors = inheritedHandle(errorStream)
+		__Raw.storeWord(startup, offset: startupInputOffset, value: inheritedHandle(inputStream))
+		__Raw.storeWord(startup, offset: startupOutputOffset, value: errors if outputToError else inheritedHandle(outputStream))
 		__Raw.storeWord(startup, offset: startupErrorOffset, value: errors)
-		let inherited = fieldAt(frame, offset: frameInheritedOffset)
-		var inheritedCount = listInherited(inherited, count: 0, handle: wordAt(startup, offset: startupInputOffset))
-		inheritedCount = listInherited(inherited, count: inheritedCount, handle: wordAt(startup, offset: startupOutputOffset))
-		inheritedCount = listInherited(inherited, count: inheritedCount, handle: wordAt(startup, offset: startupErrorOffset))
-		let process = fieldAt(frame, offset: frameProcessOffset)
-		let win32 = createChild(command, startup: startup, inherited: inherited, inheritedCount: inheritedCount, process: process, flags: extendedStartupInfoPresent or debugOnlyThisProcess, directory: noCurrentDirectory, environment: noEnvironment)
+		let win32 = createChild(command, run: run, flags: extendedStartupInfoPresent or debugOnlyThisProcess, directory: noCurrentDirectory, environment: noEnvironment)
 		free(command)
 		if win32 != 0 'spawn'
-			free(frame)
+			free(run)
 			endWithError(errorAddress, osError: win32, table: spawnFailures())
 			return 0
 		end 'spawn'
+		let process = fieldAt(run, offset: runProcessOffset)
 		closeHandle(wordAt(process, offset: processThreadOffset))
 		closeHandle(wordAt(process, offset: processHandleOffset))
 		let id = __Raw.loadWord32(process, offset: processIdOffset)
-		free(frame)
+		free(run)
 		succeed(errorAddress)
 		return id
 	end 'debugLaunch'

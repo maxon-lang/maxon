@@ -671,20 +671,28 @@ let fileTimeAtUnixEpoch = 116444736000000000 as Count
 let nanosPerFileTimeStep = 100 as Count
 
 #if os(Windows)
-	// osArgs is the program's arguments, the program's own name first, as the command line splits by the C runtime's rules.
-	function osArgs() returns Count
+	// processCommandLine is a new UTF-8 copy of the process's command line, its length set, and sets a new scratch that
+	// scanArgument can write any argument of it into. The caller frees both.
+	function processCommandLine(sets length Count, sets scratch Count) returns Count
 		let wideLine = __Raw.callImport0("GetCommandLineW")
 		let units = wideLength(wideLine)
 		if units >= textUnitLimit then panic("command line too long to split")
 		let line = alloc(units * maxUtf8BytesPerUnit + 1)
-		let length = utf8FromUtf16(wideLine, units: units, dst: line)
-		let scratch = alloc(__Raw.wrappingAdd(length, right: wordBytes))
+		length = utf8FromUtf16(wideLine, units: units, dst: line)
+		scratch = alloc(__Raw.wrappingAdd(length, right: wordBytes))
+		return line
+	end 'processCommandLine'
+
+	// osArgs is the program's arguments, the program's own name first, as the command line splits by the C runtime's rules.
+	function osArgs() returns Count
+		var length as Count
+		var scratch as Count
+		let line = processCommandLine(length, scratch: scratch)
 		let args = stringArrayNew()
 		var position = skipSeparators(line, length: length, position: 0)
 		while position < length 'each'
-			let next = scanArgument(line, length: length, position: position, scratch: scratch)
+			position = nextArgument(line, length: length, position: position, scratch: scratch)
 			pushBytes(args, address: __Raw.wrappingAdd(scratch, right: wordBytes), length: __Raw.loadWord(scratch, offset: 0))
-			position = skipSeparators(line, length: length, position: next)
 		end 'each'
 		free(scratch)
 		free(line)

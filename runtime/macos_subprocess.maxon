@@ -8,69 +8,8 @@
 // returns at once.
 
 #if os(macOS)
-	// The run's record, one allocation: the ends of the three pipes as eventChildPipe makes them (the read end then the write
-	// end, a word each), the fds opened for the streams that are files, and the run's wait (subprocess.maxon).
-	let runOutputPipeOffset = 0 as Count
-
-	let runErrorPipeOffset = (runOutputPipeOffset + pipeEndBytes) as Count
-
-	let runInputPipeOffset = (runErrorPipeOffset + pipeEndBytes) as Count
-
-	let runStreamFilesOffset = (runInputPipeOffset + pipeEndBytes) as Count
-
-	let runWaitOffset = (runStreamFilesOffset + streamFilesBytes) as Count
-
-	let runRecordBytes = (runWaitOffset + waitBytes) as Count
-
-	let stdoutFd = 1
-
-	let stderrFd = 2
-
-	// The separator of the directories of PATH, which a program named without a directory is looked for in.
-	let searchPathVariable = "PATH"
-
-	let searchPathSeparator = 0x3A as Byte
-
-	// joinedPath is a new zero-terminated path of the bytes of a directory, a separator and a name.
-	function joinedPath(directory Count, directoryLength Count, name Count, nameLength Count) returns Count
-		let path = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(directoryLength, right: nameLength), right: 2))
-		if directoryLength != 0 then copyBytes(directory, target: path, count: directoryLength)
-		let at = storeNextByte(path, offset: directoryLength, value: slashByte)
-		if nameLength != 0 then copyBytes(name, target: __Raw.wrappingAdd(path, right: at), count: nameLength)
-		return path
-	end 'joinedPath'
-
-	// programPath is a new zero-terminated path of the program that an executable names, its bytes and length: the name itself
-	// when it holds a separator, and otherwise the first directory of PATH that holds a program of the name, as execvp looks; 0
-	// when there is none.
-	function programPath(name Count, nameLength Count) returns Count
-		for i in 0 upto nameLength 'separator'
-			if __Raw.loadByte(name, offset: i) == slashByte then return cStringOfBytes(name, length: nameLength)
-		end 'separator'
-		var unset = 0 as Count
-		let search = osEnvironmentVariable(searchPathVariable, errorAddress: __Raw.addressOf(unset))
-		if unset != 0 then return 0
-		let searchBytes = __Raw.stringBytes(search)
-		let searchLength = __Raw.stringLength(search)
-		var start = 0 as Count
-		while start <= searchLength 'directories'
-			var stop = start
-			while stop < searchLength and __Raw.loadByte(searchBytes, offset: stop) != searchPathSeparator 'directory'
-				stop = stop + 1
-			end 'directory'
-			let candidate = joinedPath(__Raw.wrappingAdd(searchBytes, right: start), directoryLength: __Raw.wrappingSub(stop, right: start), name: name, nameLength: nameLength)
-			if isProgramAt(candidate) then return candidate
-			freeUncounted(candidate)
-			start = __Raw.wrappingAdd(stop, right: 1)
-		end 'directories'
-		return 0
-	end 'programPath'
-
-	// openPipes makes the pipes of a run that the set of pipes names, and gives 0, or the failure of the pipe it could not make; a
-	// pipe it could not make leaves those before it closed.
-	function openPipes(run Count, pipes Count) returns Count
-		return openRunPipes(fieldAt(run, offset: runWaitOffset), output: fieldAt(run, offset: runOutputPipeOffset), errors: fieldAt(run, offset: runErrorPipeOffset), input: fieldAt(run, offset: runInputPipeOffset), pipes: pipes)
-	end 'openPipes'
+	// A run on macOS keeps nothing past the fds of its child's streams: posix_spawn holds the launch.
+	let runRecordBytes = runSystemOffset
 
 	// noteRusage keeps what the struct rusage that wait4 filled says of the child in a usage: its peak memory in bytes, which the
 	// struct counts in bytes, and its CPU times in nanoseconds. A figure that does not fit a word of bytes or nanoseconds is absent.
@@ -91,34 +30,6 @@
 		freeUncounted(rusage)
 		return result
 	end 'waitMeasured'
-
-	// reap waits for the child to end and gives its wait status.
-	function reap(run Count, pid Count) returns Count
-		let wait = fieldAt(run, offset: runWaitOffset)
-		while true 'wait'
-			let result = waitMeasured(pid, wait: wait, options: noWaitOptions)
-			if not interrupted(result) then return __Raw.loadWord32(fieldAt(wait, offset: waitStatusOffset), offset: 0)
-		end 'wait'
-		return 0
-	end 'reap'
-
-	// orphanEnded is whether a child that nothing waits for has ended, which it waits for if so: without waiting for one that has
-	// not, and a pid that is not a child of this process, one that something else waited for, is gone.
-	function orphanEnded(pid Count) returns bool
-		let result = waitChild(pid, status: 0, options: waitNoHang)
-		if failed(result) then return not interrupted(result)
-		return result == pid
-	end 'orphanEnded'
-
-	// orphanReap waits for a child that nothing waits for, whose exit the kqueue reported or which has started to exit, and ends
-	// with it: the kqueue reports NOTE_EXIT before waitpid can take the child, so the one wait here blocks for the moment the exit
-	// takes, as the reap of a child that a wait found exiting does.
-	function orphanReap(pid Count)
-		while true 'wait'
-			let result = waitChild(pid, status: 0, options: noWaitOptions)
-			if not interrupted(result) then return
-		end 'wait'
-	end 'orphanReap'
 
 	// orphanArmed is whether the kqueue watches the process of an orphan's entry, and not that it has started to exit.
 	function orphanArmed(entry Count) returns bool
@@ -144,19 +55,6 @@
 		return waited
 	end 'childExited'
 
-	// childWaited waits for the child with the options of waitpid, its wait status kept in the wait, and gives whether it had
-	// ended (and it is waited for then): a child that has not been waited for may always be.
-	function childWaited(wait Count, child Count, options Count) returns bool
-		while true 'wait'
-			let result = waitMeasured(child, wait: wait, options: options)
-			if interrupted(result) then continue 'wait'
-			if failed(result) then panic("cannot wait for a child that has not been waited for")
-			if result == child then markReaped(wait)
-			return result == child
-		end 'wait'
-		return false
-	end 'childWaited'
-
 	// waitChild waits for a child to end, or with waitNoHang asks whether it has, its wait status at an address, and gives its pid,
 	// 0 for a child that has not, or -errno.
 	function waitChild(pid Count, status Count, options Count) returns Count
@@ -168,142 +66,19 @@
 		return checkedInt(__Raw.callImport2("kill", arg1: __Raw.wrappingSub(0, right: pid), arg2: signal))
 	end 'signalGroup'
 
-	// openStreamFile is the fd of the file that the bytes of a path name, open to read an existing file, or made or emptied for
-	// writing, or -errno.
-	function openStreamFile(path Count, length Count, forWrite bool) returns Count
-		if forWrite then return openPathBytes(path, length: length, flags: macosOpenReplace, mode: macosFileMode)
-		return openPathBytes(path, length: length, flags: macosOpenReadOnly, mode: 0)
-	end 'openStreamFile'
-
-	// reapChild waits for a child that has not run, or that is ended, and gives its wait status.
-	function reapChild(run Count, pid Count) returns Count
-		enterBlocking()
-		let status = reap(run, pid: pid)
-		exitBlocking()
-		return status
-	end 'reapChild'
-
-	// newRun is a new run: a record whose wait has no entries.
-	function newRun() returns Count
-		let run = alloc(runRecordBytes)
-		waitNew(fieldAt(run, offset: runWaitOffset))
-		return run
-	end 'newRun'
-
-	// waitOf is the wait of a run, which awaitChild serves.
-	function waitOf(run Count) returns Count
-		return fieldAt(run, offset: runWaitOffset)
-	end 'waitOf'
-
-	// nullDeviceFlags is O_RDWR | O_CLOEXEC, which the null device is opened with: a stream of the child's that is none or
-	// discarded is the file actions' copy of it.
-	let nullDeviceFlags = macosOpenReadOnly or 2
-
-	let nullDevicePath = "/dev/null"
-
-	// startChild starts the child that a request describes in the run, and gives 0, or the failure of the step that failed, with
-	// every pipe and fd it made closed. The zero-terminated copy of the directory is freed before it returns, on every way out.
-	function startChild(request Count, run Count) returns Count
-		let wait = fieldAt(run, offset: runWaitOffset)
-		let blob = wordAt(request, offset: requestArgvOffset)
-		let program = programPath(blob, nameLength: terminatedLength(blob))
-		if program == 0 then return systemFailure(failureStepProgram, code: macosEnoent)
-		let pipes = pipesOf(request)
-		let inputKind = wordAt(request, offset: requestInputKindOffset)
-		let outputKind = wordAt(request, offset: requestOutputKindOffset)
-		let errorKind = wordAt(request, offset: requestErrorKindOffset)
-		prepareRun(wait, request: request)
-		let opened = openPipes(run, pipes: pipes)
-		if opened != 0 'pipes'
-			freeUncounted(program)
-			return opened
-		end 'pipes'
-		let files = fieldAt(run, offset: runStreamFilesOffset)
-		let unfiled = openStreamFiles(request, files: files)
-		if unfiled != 0 'unfiled'
-			closeChildEnds(fieldAt(run, offset: runOutputPipeOffset), errors: fieldAt(run, offset: runErrorPipeOffset), input: fieldAt(run, offset: runInputPipeOffset), pipes: pipes)
-			closeOurEnds(wait)
-			freeUncounted(program)
-			return unfiled
-		end 'unfiled'
-		var nullFd = noFd
-		if inputKind == spawnStdinNone or outputKind == spawnOutputDiscard or errorKind == spawnOutputDiscard 'nulled'
-			nullFd = openPath(nullDevicePath, flags: nullDeviceFlags, mode: 0)
-			if failed(nullFd) 'unopened'
-				let failure = systemFailure(failureStepStream, code: errnoOf(nullFd))
-				closeStreamFiles(files)
-				closeChildEnds(fieldAt(run, offset: runOutputPipeOffset), errors: fieldAt(run, offset: runErrorPipeOffset), input: fieldAt(run, offset: runInputPipeOffset), pipes: pipes)
-				closeOurEnds(wait)
-				freeUncounted(program)
-				return failure
-			end 'unopened'
-		end 'nulled'
-		let vector = argumentVector(blob, argc: wordAt(request, offset: requestArgcOffset))
-		let own = ownEnvironment(request)
-		var envp = environment()
-		if own != 0 then envp = own
-		var start = noDirectory as Count
-		let directoryLength = wordAt(request, offset: requestDirectoryLengthOffset)
-		if directoryLength != 0 'directory'
-			start = cStringOfBytes(wordAt(request, offset: requestDirectoryOffset), length: directoryLength)
-		end 'directory'
-		let pid = spawnChild(run, request: request, path: program, vector: vector, directory: start, nullFd: nullFd, envp: envp)
-		// posix_spawn gives a directory it cannot move to the not-found codes of a missing program, so a refusal is the directory's
-		// when the directory is not one.
-		var failedStep = failureStepProgram
-		if failed(pid) and start != noDirectory and not directoryAt(start) then failedStep = failureStepDirectory
-		if start != noDirectory then freeUncounted(start)
-		if own != 0 then freeUncounted(own)
-		freeUncounted(vector)
-		freeUncounted(program)
-		closeChildEnds(fieldAt(run, offset: runOutputPipeOffset), errors: fieldAt(run, offset: runErrorPipeOffset), input: fieldAt(run, offset: runInputPipeOffset), pipes: pipes)
-		closeStreamFiles(files)
-		if nullFd != noFd then closeFd(nullFd)
-		if failed(pid) 'spawn'
-			closeOurEnds(wait)
-			return systemFailure(failedStep, code: errnoOf(pid))
-		end 'spawn'
-		if isDetached(request) 'left'
-			__Raw.storeWord(wait, offset: waitPidOffset, value: pid)
-			return 0
-		end 'left'
-		let watch = eventProcessNew(pid)
-		if watch == noEntry 'unwatched'
-			endAndReap(run, pid: pid)
-			closeOurEnds(wait)
-			return setupFailure()
-		end 'unwatched'
-		__Raw.storeWord(wait, offset: waitChildOffset, value: pid)
-		__Raw.storeWord(wait, offset: waitProcessOffset, value: watch)
-		__Raw.storeWord(wait, offset: waitPidOffset, value: pid)
+	// launchChild spawns the child of a run that startChild filled, of the program's path, the vector of the arguments, the
+	// zero-terminated directory unless it is noDirectory and the vector of the environment, and keeps its pid in the run's wait. It
+	// gives 0, or the failure of the step that failed. posix_spawn gives a directory it cannot move to the not-found codes of a
+	// missing program, so a refusal is the directory's when the directory is not one.
+	function launchChild(run Count, request Count, path Count, vector Count, directory Count, envp Count) returns Count
+		let pid = spawnChild(run, request: request, path: path, vector: vector, directory: directory, envp: envp)
+		if failed(pid) 'unspawned'
+			if directory != noDirectory and not directoryAt(directory) then return systemFailure(failureStepDirectory, code: errnoOf(pid))
+			return systemFailure(failureStepProgram, code: errnoOf(pid))
+		end 'unspawned'
+		__Raw.storeWord(waitOf(run), offset: waitPidOffset, value: pid)
 		return 0
-	end 'startChild'
-
-	// renounceRun gives up a child that no wait has taken, as maxon's release does: the ends of its pipes are closed, and the
-	// child is left running, with its group, for the event queue to wait for once it ends (eventProcessOrphan), which a child that
-	// has been waited for already needs no more of than its entry given back.
-	function renounceRun(run Count)
-		let wait = waitOf(run)
-		closeOurEnds(wait)
-		if isReaped(wait) 'reaped'
-			eventProcessFree(wordAt(wait, offset: waitProcessOffset))
-		end 'reaped' else 'running'
-			eventProcessOrphan(wordAt(wait, offset: waitProcessOffset), pid: wordAt(wait, offset: waitChildOffset))
-		end 'running'
-	end 'renounceRun'
-
-	// finishRun gives back what a child holds once its wait has ended, which on macOS is nothing: the pid was waited for.
-	function finishRun(run Count)
-	end 'finishRun'
-
-	// resolveProgram is the program that a name asks for, as a new zero-terminated path, or 0 when there is none: the name's own
-	// lookup (programPath), as execvp does.
-	function resolveProgram(name Count, length Count) returns Count
-		return programPath(name, nameLength: length)
-	end 'resolveProgram'
-
-	// noDirectory is the directory of a child that starts in the run's working directory.
-	let noDirectory = 0
+	end 'launchChild'
 
 	// firstFailure is the failure of the first call of a setup that failed: the failure so far, or else the error that the next call
 	// gave, which is 0 or an errno itself.
@@ -312,35 +87,26 @@
 		return intResult(result)
 	end 'firstFailure'
 
-	// addStream adds the file action that makes the child's fd of a stream what its kind says: an end of the run's pipe for a collected
-	// stream, the fd the child already has for one that is inherited (which the spawn closes unless told), the file the run opened
-	// for one that is a file, and the null device that the run opened for the others. It gives 0 or the error of the action.
-	function addStream(actions Count, fd Count, kind Count, collected Count, inherited Count, pipeEnd Count, nullFd Count, file Count, fileFd Count) returns Count
-		if kind == collected 'collected'
-			return intResult(__Raw.callImport3("posix_spawn_file_actions_adddup2", arg1: actions, arg2: pipeEnd, arg3: fd))
-		end 'collected'
-		if kind == inherited 'inherited'
-			return intResult(__Raw.callImport2("posix_spawn_file_actions_addinherit_np", arg1: actions, arg2: fd))
-		end 'inherited'
-		if kind == file 'file'
-			return intResult(__Raw.callImport3("posix_spawn_file_actions_adddup2", arg1: actions, arg2: fileFd, arg3: fd))
-		end 'file'
-		// spawnWith adds the stdout action first, so this duplicates the child's stdout as it will be.
-		if fd == stderrFd and kind == spawnOutputOntoOutput 'ontoOutput'
-			return intResult(__Raw.callImport3("posix_spawn_file_actions_adddup2", arg1: actions, arg2: stdoutFd, arg3: fd))
-		end 'ontoOutput'
-		return intResult(__Raw.callImport3("posix_spawn_file_actions_adddup2", arg1: actions, arg2: nullFd, arg3: fd))
+	// addStream adds the file action that puts the fd that the run names at a standard stream of the child's (an end of a pipe, a
+	// file, the null device or the child's own stdout), or for noFd keeps the fd the child already has, which the spawn closes unless
+	// told. It gives 0 or the error of the action.
+	function addStream(actions Count, stream StandardStream, fd Count) returns Count
+		if fd == noFd then return intResult(__Raw.callImport2("posix_spawn_file_actions_addinherit_np", arg1: actions, arg2: stream as Count))
+		return intResult(__Raw.callImport3("posix_spawn_file_actions_adddup2", arg1: actions, arg2: fd, arg3: stream as Count))
 	end 'addStream'
 
-	// spawnWith fills the file actions and the attributes of the run's child, whose standard streams are what the request's kinds
-	// say, which leads a process group of its own (a session of its own, where it is detached), moves to the zero-terminated directory unless that is noDirectory and executes
-	// the program with the environment that the vector of its entries is, and spawns it. It gives its pid, or -errno of the first
-	// step that failed: a file action or an attribute that is refused fails the spawn, as posix_spawn's own refusal does.
-	function spawnWith(run Count, request Count, path Count, vector Count, directory Count, nullFd Count, envp Count, actions Count, attributes Count) returns Count
-		let files = fieldAt(run, offset: runStreamFilesOffset)
-		var failure = addStream(actions, fd: stdoutFd, kind: wordAt(request, offset: requestOutputKindOffset), collected: spawnOutputCollect, inherited: spawnOutputInherit, pipeEnd: endOf(fieldAt(run, offset: runOutputPipeOffset), writeEnd: true), nullFd: nullFd, file: spawnOutputFile, fileFd: wordAt(files, offset: streamOutputFileOffset))
-		failure = firstFailure(failure, result: addStream(actions, fd: stderrFd, kind: wordAt(request, offset: requestErrorKindOffset), collected: spawnOutputCollect, inherited: spawnOutputInherit, pipeEnd: endOf(fieldAt(run, offset: runErrorPipeOffset), writeEnd: true), nullFd: nullFd, file: spawnOutputFile, fileFd: wordAt(files, offset: streamErrorFileOffset)))
-		failure = firstFailure(failure, result: addStream(actions, fd: stdinFd, kind: wordAt(request, offset: requestInputKindOffset), collected: spawnStdinBytes, inherited: spawnStdinInherit, pipeEnd: endOf(fieldAt(run, offset: runInputPipeOffset), writeEnd: false), nullFd: nullFd, file: spawnStdinFile, fileFd: wordAt(files, offset: streamInputFileOffset)))
+	// spawnWith fills the file actions and the attributes of the run's child, whose standard streams are the fds that the run names,
+	// which leads a process group of its own (a session of its own, where it is detached), moves to the zero-terminated directory
+	// unless that is noDirectory and executes the program with the environment that the vector of its entries is, and spawns it. It
+	// gives its pid, or -errno of the first step that failed: a file action or an attribute that is refused fails the spawn, as
+	// posix_spawn's own refusal does.
+	function spawnWith(run Count, request Count, path Count, vector Count, directory Count, envp Count, actions Count, attributes Count) returns Count
+		var failure = 0 as Count
+		// The output's action comes before the error's, whose fd is the child's stdout when the error is onto the output.
+		for stream in 0 upto standardStreams 'streams'
+			let fd = wordAt(run, offset: __Raw.wrappingAdd(runChildStreamsOffset, right: stream * wordBytes))
+			failure = firstFailure(failure, result: addStream(actions, stream: stream as StandardStream, fd: fd))
+		end 'streams'
 		if directory != noDirectory 'directory'
 			failure = firstFailure(failure, result: __Raw.callImport2("posix_spawn_file_actions_addchdir_np", arg1: actions, arg2: directory))
 		end 'directory'
@@ -379,7 +145,7 @@
 
 	// spawnChild spawns the run's child (spawnWith) with file actions and attributes that it makes and gives back, and gives its pid, or
 	// -errno of the step that failed, a refused init included.
-	function spawnChild(run Count, request Count, path Count, vector Count, directory Count, nullFd Count, envp Count) returns Count
+	function spawnChild(run Count, request Count, path Count, vector Count, directory Count, envp Count) returns Count
 		let actions = allocUncounted(macosSpawnObjectBytes)
 		let attributes = allocUncounted(macosSpawnObjectBytes)
 		var result = 0 as Count
@@ -391,7 +157,7 @@
 			if attributesError != 0 'attributesRefused'
 				result = __Raw.wrappingSub(0, right: attributesError)
 			end 'attributesRefused' else 'attributesMade'
-				result = spawnWith(run, request: request, path: path, vector: vector, directory: directory, nullFd: nullFd, envp: envp, actions: actions, attributes: attributes)
+				result = spawnWith(run, request: request, path: path, vector: vector, directory: directory, envp: envp, actions: actions, attributes: attributes)
 				_ = __Raw.callImport1("posix_spawnattr_destroy", arg1: attributes)
 			end 'attributesMade'
 			_ = __Raw.callImport1("posix_spawn_file_actions_destroy", arg1: actions)

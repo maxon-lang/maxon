@@ -186,61 +186,69 @@ function lastErrorOf(failure Count) returns Count
 end 'lastErrorOf'
 
 // The request of a start: what the child is to be, in words that the rows and osRun alike make and each system's start reads. The
-// program and the arguments are the tokens of a blob, each ended by a NUL, which a pointer and a length hold and argc counts; the
-// bytes a request names are the caller's, borrowed until the start returns, except the input's, which are kept until the child's
-// wait ends. A request has every word 0 that its maker does not set (newRequest).
+// program and the arguments are the tokens of a blob, each ended by a NUL, which argc counts; the bytes a request names are the
+// caller's, borrowed until the start returns, except the input's, which are kept until the child's wait ends. A request has every
+// word 0 that its maker does not set (newRequest).
 let requestArgvOffset = 0 as Count
 
-let requestArgvLengthOffset = 8 as Count
+let requestArgcOffset = 8 as Count
 
-let requestArgcOffset = 16 as Count
+let requestDirectoryOffset = 16 as Count
 
-let requestDirectoryOffset = 24 as Count
+let requestDirectoryLengthOffset = 24 as Count
 
-let requestDirectoryLengthOffset = 32 as Count
+// The kinds of the child's three standard streams, a word each in the order of the streams' numbers (requestStreamKind).
+let requestInputKindOffset = 32 as Count
 
-let requestInputKindOffset = 40 as Count
+let requestOutputKindOffset = 40 as Count
 
-let requestInputOffset = 48 as Count
+let requestErrorKindOffset = 48 as Count
 
-let requestInputLengthOffset = 56 as Count
+let requestInputOffset = 56 as Count
 
-let requestOutputKindOffset = 64 as Count
+let requestInputLengthOffset = 64 as Count
 
 let requestOutputLimitOffset = 72 as Count
 
-let requestErrorKindOffset = 80 as Count
+let requestErrorLimitOffset = 80 as Count
 
-let requestErrorLimitOffset = 88 as Count
+let requestFlagsOffset = 88 as Count
 
-let requestFlagsOffset = 96 as Count
+// The paths of the streams whose kind is a file, in the order of the streams' numbers (openStreamHandles), and the block of the
+// environment of a child that has its own: each an address and a length, the caller's, borrowed until the start returns.
+let requestInputPathOffset = 96 as Count
 
-// The paths of the streams whose kind is a file, and the block of the environment of a child that has its own: each an address
-// and a length, the caller's, borrowed until the start returns.
-let requestInputPathOffset = 104 as Count
+let requestOutputPathOffset = 112 as Count
 
-let requestInputPathLengthOffset = 112 as Count
+let requestErrorPathOffset = 128 as Count
 
-let requestOutputPathOffset = 120 as Count
+let requestEnvironmentOffset = 144 as Count
 
-let requestOutputPathLengthOffset = 128 as Count
-
-let requestErrorPathOffset = 136 as Count
-
-let requestErrorPathLengthOffset = 144 as Count
-
-let requestEnvironmentOffset = 152 as Count
-
-let requestEnvironmentLengthOffset = 160 as Count
+let requestEnvironmentLengthOffset = 152 as Count
 
 // Whether the child has an environment of its own, the block above, where 0 is the caller's.
-let requestEnvironmentOwnOffset = 168 as Count
+let requestEnvironmentOwnOffset = 160 as Count
 
 // Whether the input is a pipe that the run holds open, never writes and closes once the child has exited: its kind is then the
 // bytes' (a pipe with none to write), which every system's start serves.
-let requestInputHoldOffset = 176 as Count
+let requestInputHoldOffset = 168 as Count
 
-let requestBytes = 184 as Count
+let requestBytes = 176 as Count
+
+// A text that a request names takes two words: its address, then its length.
+let requestTextBytes = 16 as Count
+
+// The numbers of the child's standard streams, which are the fds that a POSIX child has them at, and the order that a request, a
+// run's pipes and the handles a start opens keep the three in.
+typealias StandardStream = int(0 to 2)
+
+let inputStream = 0 as StandardStream
+
+let outputStream = 1 as StandardStream
+
+let errorStream = 2 as StandardStream
+
+let standardStreams = 3 as Count
 
 // A child: the record that a handle names. It holds whether a wait has taken it, the run that the child's system record is (its
 // pipes, its exit and its wait), and the copy of the input that the child reads, which the run's input stream points into. A
@@ -493,26 +501,20 @@ function blobHoldsTokens(blob Count, length Count, argc Count) returns bool
 	return tokens == argc and __Raw.loadByte(blob, offset: __Raw.wrappingSub(length, right: 1)) == 0
 end 'blobHoldsTokens'
 
-// argvBlobBytes is how many bytes the blob of an executable and its arguments takes: each text and a NUL.
-function argvBlobBytes(executable String, arguments Count) returns Count
+// argvBlob is a new blob of an executable and its arguments: each text and a NUL.
+function argvBlob(executable String, arguments Count) returns Count
 	var bytes = __Raw.wrappingAdd(__Raw.stringLength(executable), right: 1)
 	let count = wordAt(arguments, offset: osArrayLengthOffset)
-	for i in 0 upto count 'arguments'
+	for i in 0 upto count 'sizes'
 		bytes = __Raw.wrappingAdd(bytes, right: __Raw.wrappingAdd(__Raw.stringLengthAt(argumentAt(arguments, index: i), offset: 0), right: 1))
-	end 'arguments'
-	return bytes
-end 'argvBlobBytes'
-
-// fillArgvBlob writes the blob of an executable and its arguments, each text and a NUL, at an address that has room for
-// argvBlobBytes.
-function fillArgvBlob(executable String, arguments Count, dst Count)
+	end 'sizes'
+	let dst = alloc(bytes)
 	var at = 0 as Count
 	if __Raw.stringLength(executable) != 0 'executable'
 		copyBytes(__Raw.stringBytes(executable), target: dst, count: __Raw.stringLength(executable))
 		at = __Raw.stringLength(executable)
 	end 'executable'
 	at = storeNextByte(dst, offset: at, value: 0)
-	let count = wordAt(arguments, offset: osArrayLengthOffset)
 	for i in 0 upto count 'arguments'
 		let argument = argumentAt(arguments, index: i)
 		let length = __Raw.stringLengthAt(argument, offset: 0)
@@ -522,7 +524,8 @@ function fillArgvBlob(executable String, arguments Count, dst Count)
 		end 'some'
 		at = storeNextByte(dst, offset: at, value: 0)
 	end 'arguments'
-end 'fillArgvBlob'
+	return dst
+end 'argvBlob'
 
 // environmentIsWhole is whether the words of an environment block that a caller made are a block: a buffer, empty or ended by a NUL,
 // as the entries of NAME=VALUE that each end in one and the NUL after the last are.
@@ -579,20 +582,40 @@ function isDetached(request Count) returns bool
 	return (wordAt(request, offset: requestFlagsOffset) and spawnFlagDetach) != 0
 end 'isDetached'
 
-// newRequest is a new request with every word 0.
-function newRequest() returns Count
+// newRequest is a new request for the child of the argc tokens of a blob, whose standard streams are of the kinds given and whose
+// outputs keep up to their limits; every other word is 0.
+function newRequest(blob Count, argc Count, inputKind Count, outputKind Count, outputLimit Count, errorKind Count, errorLimit Count, flags Count) returns Count
 	let request = alloc(requestBytes)
 	zeroRange(request, from: 0, count: requestBytes as ZeroedBytes)
+	__Raw.storeWord(request, offset: requestArgvOffset, value: blob)
+	__Raw.storeWord(request, offset: requestArgcOffset, value: argc)
+	__Raw.storeWord(request, offset: requestInputKindOffset, value: inputKind)
+	__Raw.storeWord(request, offset: requestOutputKindOffset, value: outputKind)
+	__Raw.storeWord(request, offset: requestOutputLimitOffset, value: outputLimit)
+	__Raw.storeWord(request, offset: requestErrorKindOffset, value: errorKind)
+	__Raw.storeWord(request, offset: requestErrorLimitOffset, value: errorLimit)
+	__Raw.storeWord(request, offset: requestFlagsOffset, value: flags)
 	return request
 end 'newRequest'
 
-// storePath puts the bytes and the length of a cstring's text, the path of a stream's file, in a request at the offsets of its two
-// words. The text is given as its address and length, which the caller reads of its own parameter: the bytes of a short string are
-// held in the words of the String that a call hands over, which are gone once the function that was handed them has returned.
-function storePath(request Count, offset Count, bytes Count, length Count)
+// requestStreamKind is the kind of a standard stream of a request's child.
+function requestStreamKind(request Count, stream StandardStream) returns Count
+	return wordAt(request, offset: __Raw.wrappingAdd(requestInputKindOffset, right: (stream as Count) * wordBytes))
+end 'requestStreamKind'
+
+// streamIs is whether a standard stream of a request's child is of a kind, which an input names by one of its own kinds and an
+// output or the error by an output's.
+function streamIs(request Count, stream StandardStream, inputKind Count, outputKind Count) returns bool
+	return requestStreamKind(request, stream: stream) == (inputKind if stream == inputStream else outputKind)
+end 'streamIs'
+
+// storeText puts the bytes and the length of a text in a request at the offsets of its two words. The text is given as its address
+// and length, which the caller reads of its own parameter: the bytes of a short string are held in the words of the String that a
+// call hands over, which are gone once the function that was handed them has returned.
+function storeText(request Count, offset Count, bytes Count, length Count)
 	__Raw.storeWord(request, offset: offset, value: bytes)
 	__Raw.storeWord(request, offset: __Raw.wrappingAdd(offset, right: wordBytes), value: length)
-end 'storePath'
+end 'storeText'
 
 // subprocessSpawn starts the child that its words describe and gives its handle, or -1 with the failure recorded. The program is
 // the first token of the argv blob, which is searched for on PATH where it holds no separator; the child's directory is cwd, the
@@ -607,68 +630,47 @@ end 'storePath'
 // code of the system's refusal recorded. A child of a POSIX system that has ended is waited for when the event queue takes its exit (eventProcessOrphan).
 function subprocessSpawn(argv Count, argc Count, cwd String, env Count, envInherit Count, stdinKind Count, stdinData String, stdoutKind Count, stdoutData String, stdoutLimit Count, stderrKind Count, stderrData String, stderrLimit Count, flags Count, stdinLength Count) returns Count
 	let refused = spawnRefusal(argv, argc: argc, cwd: cwd, env: env, envInherit: envInherit, stdinKind: stdinKind, stdinData: stdinData, stdoutKind: stdoutKind, stdoutData: stdoutData, stderrKind: stderrKind, stderrData: stderrData, flags: flags, stdinLength: stdinLength)
+	return spawnServed(refused, argv: argv, argc: argc, cwd: cwd, env: env, envInherit: envInherit, stdinKind: stdinKind, stdinData: stdinData, stdinLength: stdinLength, stdoutKind: stdoutKind, stdoutData: stdoutData, stdoutLimit: stdoutLimit, stderrKind: stderrKind, stderrData: stderrData, stderrLimit: stderrLimit, flags: flags, mode: childAttached)
+end 'subprocessSpawn'
+
+// spawnServed answers a spawn that its refusal is given for: -1 with the failure recorded for one that is refused, and otherwise
+// the answer of the start (spawnAnswer) of the request that its words describe, whose input's bytes are a copy of stdinData's for a
+// stream of bytes. The request holds the bytes of cwd and of the paths of the streams' files where it does not copy them: the bytes
+// of a short string are held in the words of the String that this call was handed (storeText), which stay until the start has
+// returned.
+function spawnServed(refused Count, argv Count, argc Count, cwd String, env Count, envInherit Count, stdinKind Count, stdinData String, stdinLength Count, stdoutKind Count, stdoutData String, stdoutLimit Count, stderrKind Count, stderrData String, stderrLimit Count, flags Count, mode Count) returns Count
 	if refused != 0 'refused'
 		setLastError(lastErrorOf(refused))
 		return noHandle
 	end 'refused'
 	var held = 0 as Count
-	var heldLength = 0 as Count
 	if stdinKind == spawnStdinBytes and stdinLength != 0 'copy'
 		held = alloc(stdinLength)
-		heldLength = stdinLength
 		copyBytes(__Raw.stringBytes(stdinData), target: held, count: stdinLength)
 	end 'copy'
-	let request = spawnRequest(argv, argc: argc, env: env, envInherit: envInherit, stdinKind: stdinKind, stdoutKind: stdoutKind, stdoutLimit: stdoutLimit, stderrKind: stderrKind, stderrLimit: stderrLimit, flags: flags, held: held, heldLength: heldLength)
-	storePath(request, offset: requestDirectoryOffset, bytes: __Raw.stringBytes(cwd), length: __Raw.stringLength(cwd))
-	if stdinKind == spawnStdinFile 'inputFile'
-		storePath(request, offset: requestInputPathOffset, bytes: __Raw.stringBytes(stdinData), length: __Raw.stringLength(stdinData))
-	end 'inputFile'
-	if stdoutKind == spawnOutputFile 'outputFile'
-		storePath(request, offset: requestOutputPathOffset, bytes: __Raw.stringBytes(stdoutData), length: __Raw.stringLength(stdoutData))
-	end 'outputFile'
-	if stderrKind == spawnOutputFile 'errorFile'
-		storePath(request, offset: requestErrorPathOffset, bytes: __Raw.stringBytes(stderrData), length: __Raw.stringLength(stderrData))
-	end 'errorFile'
-	return spawnAnswer(request, held: held, mode: childAttached)
-end 'subprocessSpawn'
-
-// spawnRequest is the request that the words of a spawn describe, whose input's bytes are the held copy, if there are any. It holds
-// no text: the caller puts in the working directory and the paths of the streams' files (storePath) from its own Strings, whose
-// bytes, where the string is short, are held in the words that the call handed it, so that they stay while it makes its start.
-function spawnRequest(argv Count, argc Count, env Count, envInherit Count, stdinKind Count, stdoutKind Count, stdoutLimit Count, stderrKind Count, stderrLimit Count, flags Count, held Count, heldLength Count) returns Count
-	let request = newRequest()
-	__Raw.storeWord(request, offset: requestArgvOffset, value: collectionData(argv))
-	__Raw.storeWord(request, offset: requestArgvLengthOffset, value: collectionLength(argv))
-	__Raw.storeWord(request, offset: requestArgcOffset, value: argc)
-	if stdinKind == spawnStdinHold 'held'
-		__Raw.storeWord(request, offset: requestInputKindOffset, value: spawnStdinBytes)
-		__Raw.storeWord(request, offset: requestInputHoldOffset, value: set)
-	end 'held' else 'kind'
-		__Raw.storeWord(request, offset: requestInputKindOffset, value: stdinKind)
-	end 'kind'
-	__Raw.storeWord(request, offset: requestInputOffset, value: held)
-	__Raw.storeWord(request, offset: requestInputLengthOffset, value: heldLength)
-	__Raw.storeWord(request, offset: requestOutputKindOffset, value: stdoutKind)
-	__Raw.storeWord(request, offset: requestOutputLimitOffset, value: stdoutLimit)
-	__Raw.storeWord(request, offset: requestErrorKindOffset, value: stderrKind)
-	__Raw.storeWord(request, offset: requestErrorLimitOffset, value: stderrLimit)
-	__Raw.storeWord(request, offset: requestFlagsOffset, value: flags)
+	let holding = stdinKind == spawnStdinHold
+	let inputKind = spawnStdinBytes if holding else stdinKind
+	let request = newRequest(collectionData(argv), argc: argc, inputKind: inputKind, outputKind: stdoutKind, outputLimit: stdoutLimit, errorKind: stderrKind, errorLimit: stderrLimit, flags: flags)
+	if holding then __Raw.storeWord(request, offset: requestInputHoldOffset, value: set)
+	storeText(request, offset: requestDirectoryOffset, bytes: __Raw.stringBytes(cwd), length: __Raw.stringLength(cwd))
+	storeText(request, offset: requestInputOffset, bytes: held, length: stdinLength if held != 0 else 0)
 	if envInherit == spawnEnvironmentBlock 'block'
-		__Raw.storeWord(request, offset: requestEnvironmentOffset, value: collectionData(env))
-		__Raw.storeWord(request, offset: requestEnvironmentLengthOffset, value: collectionLength(env))
+		storeText(request, offset: requestEnvironmentOffset, bytes: collectionData(env), length: collectionLength(env))
 		__Raw.storeWord(request, offset: requestEnvironmentOwnOffset, value: set)
 	end 'block'
-	return request
-end 'spawnRequest'
+	if stdinKind == spawnStdinFile then storeText(request, offset: requestInputPathOffset, bytes: __Raw.stringBytes(stdinData), length: __Raw.stringLength(stdinData))
+	if stdoutKind == spawnOutputFile then storeText(request, offset: requestOutputPathOffset, bytes: __Raw.stringBytes(stdoutData), length: __Raw.stringLength(stdoutData))
+	if stderrKind == spawnOutputFile then storeText(request, offset: requestErrorPathOffset, bytes: __Raw.stringBytes(stderrData), length: __Raw.stringLength(stderrData))
+	return spawnAnswer(request, held: held, mode: mode)
+end 'spawnServed'
 
-// spawnAnswer starts the child that a request describes, which it frees, and gives its handle, the process id of a detached one,
+// spawnAnswer starts the child that a request describes, which the start frees, and gives its handle, the process id of a detached one,
 // or the answer of a failed start with the failure recorded. The held copy of the input goes to the child's record, or is freed
 // where there is none. A child of the mode streaming has its two output streams made, to be read on demand.
 function spawnAnswer(request Count, held Count, mode Count) returns Count
-	let run = newRun()
-	let failure = startTrackedChild(request, run: run)
 	let detached = isDetached(request)
-	free(request)
+	let run = newRun()
+	let failure = startRequest(request, run: run)
 	if failure != 0 'failed'
 		if held != 0 then free(held)
 		free(run)
@@ -754,13 +756,7 @@ function subprocessSpawnStreaming(argv Count, argc Count, cwd String, flags Coun
 	end 'both' else 'served'
 		refused = spawnRefusal(argv, argc: argc, cwd: cwd, env: env, envInherit: envInherit, stdinKind: inputKind, stdinData: "", stdoutKind: outputKind, stdoutData: "", stderrKind: errorKind, stderrData: "", flags: spawnFlags, stdinLength: 0)
 	end 'served'
-	if refused != 0 'refused'
-		setLastError(lastErrorOf(refused))
-		return noHandle
-	end 'refused'
-	let request = spawnRequest(argv, argc: argc, env: env, envInherit: envInherit, stdinKind: inputKind, stdoutKind: outputKind, stdoutLimit: 0, stderrKind: errorKind, stderrLimit: 0, flags: spawnFlags, held: 0, heldLength: 0)
-	storePath(request, offset: requestDirectoryOffset, bytes: __Raw.stringBytes(cwd), length: __Raw.stringLength(cwd))
-	return spawnAnswer(request, held: 0, mode: childStreaming)
+	return spawnServed(refused, argv: argv, argc: argc, cwd: cwd, env: env, envInherit: envInherit, stdinKind: inputKind, stdinData: "", stdinLength: 0, stdoutKind: outputKind, stdoutData: "", stdoutLimit: noLimit, stderrKind: errorKind, stderrData: "", stderrLimit: noLimit, flags: spawnFlags, mode: childStreaming)
 end 'subprocessSpawnStreaming'
 
 // subprocessGetPid is the process id that the spawn recorded for a child.
