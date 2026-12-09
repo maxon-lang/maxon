@@ -1549,7 +1549,7 @@ itself. Where two tables of the key are there, a `requires` line names the table
 that takes the table, or a record that holds it, to change (a `mutates` argument or receiver) keeps what is known of the count
 that the table's growth cannot falsify, so a key known before it stays one after it, where the function it calls never replaces
 the table: a table shrinks only by being replaced whole. The declare stage infers that of each parameter and receiver taken
-`mutates` that holds a table to the depth the analysis follows (`check.inferKeptTables`, `ParamFlag.keepsTables`,
+`mutates` that holds a table to the depth the analysis follows (`check.inferFlags`, `ParamFlag.keepsTables`,
 `FuncFacts.selfKeepsTables`, carried to other modules in the entry, as `diverges` is): the body assigns no place of it that
 holds a table, and gives such a place to no call but a table's own methods, a parameter or receiver taken to read, or one so
 marked, rounds unmarking until none changes, so functions that pass it to each other keep it. A method called on a table that a
@@ -1582,7 +1582,7 @@ proves it at each store into an owner and knows it at each read out of one:
   a run of keys read out of one ends at most at the count, so a `for` over it gives keys of the table.
 - **A call is given a part to change only where it stores no key there.** The declare stage infers of each parameter taken
   `mutates` or `sets` and each receiver taken `mutates` whose type names a key whether the body may store a key in it, by any
-  path, as it infers whether it keeps its tables (`check.inferKeyStores`, `ParamFlag.storesNoKeys`, `FuncFacts.selfStoresNoKeys`,
+  path, as it infers whether it keeps its tables (`check.inferFlags`, `ParamFlag.storesNoKeys`, `FuncFacts.selfStoresNoKeys`,
   carried to other modules in the entry): a call that gives such a parameter or receiver a part of an owner that holds keys of
   its table is refused (`E3057`, naming the owner, whose own stores are proven), so a function that changes only what holds no
   key is given the part and one that may store a key is given the owner. A function of no body but a built-in, a call it cannot
