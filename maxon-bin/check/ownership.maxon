@@ -938,10 +938,24 @@ function lacksDroppable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	return lacksCap(o.c, p: p, ms: ms, wantCopy: false, t: t).missing
 end 'lacksDroppable'
 
-// copyAdvice is the fix for a message that would have the reader copy a value of type t.
-function copyAdvice(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, ifCopyable String, fallback String) returns String
-	return copyAdviceText(o.c, p: p, ms: ms, t: t, ifCopyable: ifCopyable, otherwiseText: fallback)
-end 'copyAdvice'
+// advisedMessage is lead followed by the advice that has the reader copy a value of type t, or do fallback where it cannot be
+// copied; where fix, the copy, is a choice, the advice names both choices instead.
+function advisedMessage(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, lead String, t ast.TypeID, ifCopyable String, fallback String, fix diag.Fix) returns String
+	let advice = copyChoiceAdvice(fix, advice: copyAdviceText(o.c, p: p, ms: ms, t: t, ifCopyable: ifCopyable, otherwiseText: fallback))
+	return "{lead}; {advice}"
+end 'advisedMessage'
+
+// failAdvised is failFixed for the message advisedMessage makes; its fix is none where the message offers no change.
+function failAdvised(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, code String, lead String, t ast.TypeID, ifCopyable String, fallback String, consumes fix diag.Fix)
+	let msg = advisedMessage(o, p: p, ms: ms, lead: lead, t: t, ifCopyable: ifCopyable, fallback: fallback, fix: fix)
+	failFixed(o, p: p, site: site, code: code, msg: msg, fix: fix)
+end 'failAdvised'
+
+// failCopyAdvised is failAdvised with the copy of the place e, of the type t, as its fix.
+function failCopyAdvised(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, code String, lead String, e ast.NodeID, t ast.TypeID, ifCopyable String, fallback String)
+	let fix = cloneFixIf(o, p: p, ms: ms, e: e, t: t)
+	failAdvised(o, p: p, ms: ms, site: site, code: code, lead: lead, t: t, ifCopyable: ifCopyable, fallback: fallback, fix: fix)
+end 'failCopyAdvised'
 
 // oblige records a local that owns a value of a type that cannot be dropped.
 function oblige(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, l ast.LocalID, site diag.U32)
@@ -1302,32 +1316,44 @@ function lineOf(o Ownership, p ast.Project, ms ast.ModuleState, site diag.U32) r
 	return ast.locateTextOffset(ms.tree().text, files: p.moduleAt(o.c.modIdx).files, offset: site).line
 end 'lineOf'
 
+function siteError(o Ownership, site diag.U32, code String, consumes msg String) returns diag.CompileError
+	return diag.CompileError.atSite(code.clone(), message: msg, site: diag.Site.make(o.c.modID, offset: site))
+end 'siteError'
+
 function fail(mutates o Ownership, p ast.Project, site diag.U32, code String, consumes msg String)
-	let modID = o.c.modID
-	report(o, err: diag.CompileError.atSite(code.clone(), message: msg, site: diag.Site.make(modID, offset: site)))
+	let err = siteError(o, site: site, code: code, msg: msg)
+	report(o, err: err)
 end 'fail'
 
 // failProvisional is fail for an error that maxon raises only in its semantic check, which a refusal of its parser keeps it from
 // reaching (diag.dropProvisionalBeside).
 function failProvisional(mutates o Ownership, p ast.Project, site diag.U32, code String, consumes msg String)
-	var err = diag.CompileError.atSite(code.clone(), message: msg, site: diag.Site.make(o.c.modID, offset: site))
+	var err = siteError(o, site: site, code: code, msg: msg)
 	err.provisional = true
 	report(o, err: err)
 end 'failProvisional'
 
 // failCaused is fail for an error that a tool tells apart from the others of its code by its cause.
 function failCaused(mutates o Ownership, p ast.Project, site diag.U32, code String, consumes msg String, cause diag.ErrorCause)
-	var err = diag.CompileError.atSite(code.clone(), message: msg, site: diag.Site.make(o.c.modID, offset: site))
+	var err = siteError(o, site: site, code: code, msg: msg)
 	err.cause = cause
 	report(o, err: err)
 end 'failCaused'
 
 // failFixed is fail for an error whose message names the change that fix makes.
 function failFixed(mutates o Ownership, p ast.Project, site diag.U32, code String, consumes msg String, consumes fix diag.Fix)
-	var err = diag.CompileError.atSite(code.clone(), message: msg, site: diag.Site.make(o.c.modID, offset: site))
+	var err = siteError(o, site: site, code: code, msg: msg)
 	err.fix = fix
 	report(o, err: err)
 end 'failFixed'
+
+// failCopyChoice is failFixed for a message that offers no copy of its own, with the copy of the place e, of the type t, as its
+// fix, and both choices after lead where that copy is one.
+function failCopyChoice(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, code String, consumes lead String, e ast.NodeID, t ast.TypeID)
+	let fix = cloneFixIf(o, p: p, ms: ms, e: e, t: t)
+	let msg = withCopyChoice(lead, fix: fix)
+	failFixed(o, p: p, site: site, code: code, msg: msg, fix: fix)
+end 'failCopyChoice'
 
 // canCopy is whether a value of type t can be copied, which is when a message offers '.clone()'.
 function canCopy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool

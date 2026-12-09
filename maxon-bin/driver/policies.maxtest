@@ -1,0 +1,20 @@
+let policyLibraryText = "export typealias Amount = int(0 to 1000000)\n\nexport service Log\n\tvar last as Amount\n\n\texport static function create() returns Self\n\t\treturn Self\{last: 0\}\n\tend 'create'\n\n\texport function record(mutates self, id Amount)\n\t\tself.last = id\n\tend 'record'\nend 'Log'\n\nexport type Teller uses T\n\tvar item as T\n\n\texport static function tell(log Log.handle, id Amount)\n\t\ttry log.record(id) otherwise ignore\n\tend 'tell'\nend 'Teller'\n"
+
+let policyMainText = "typealias BoolTeller = lib.Teller with bool\n\nservice Child\n\tvar id as lib.Amount\n\n\tstatic function create(id lib.Amount) returns Self\n\t\treturn Self\{id: id\}\n\tend 'create'\nend 'Child'\n\nservice Sup\n\tvar log as lib.Log.handle\n\n\tstatic function create(consumes log lib.Log.handle) returns Self\n\t\treturn Self\{log: log\}\n\tend 'create'\n\n\texport function watch(mutates self, child Child.handle)\n\t\tchild.notifyStopped(self.handle.post(Sup.Message.childStopped(1)))\n\tend 'watch'\n\n\texport function childStopped(mutates self, id lib.Amount)\n\t\tBoolTeller.tell(self.log, id: id)\n\tend 'childStopped'\nend 'Sup'\n\nfunction main() returns ExitCode\n\tlet sup = spawn Sup.create(spawn lib.Log.create())\n\ttry sup.watch(spawn Child.create(1)) otherwise ignore\n\treturn 0\nend 'main'\n"
+
+test 'a message names a method of a generic type by the name the type is declared with'
+	var errs = diag.ErrorList.create(0)
+	var files = fixtureProgramFiles(policyMainText)
+	files.files.push(fixtureFile(project.joinPath(fixtureProgram, name: "lib/lib.maxon"), text: policyLibraryText))
+	let p = compiledWithCheckoutLibrary(files, options: Options.new(checkoutHome()), errs: errs)
+	ast.locateAllErrors(p.modules, errs: errs)
+	var all = ""
+	for e in errs 'each'
+		if e.code == diag.errPolicyFedFromOutside 'found'
+			if not e.message.contains("in a send that 'Teller.tell' makes") then panic("the send is not named by its type's declared name: {e.format()}")
+			return
+		end 'found'
+		all = "{all}\n{e.format()}"
+	end 'each'
+	panic("no {diag.errPolicyFedFromOutside} for a send through a method of a generic type:{all}")
+end 'a message names a method of a generic type by the name the type is declared with'

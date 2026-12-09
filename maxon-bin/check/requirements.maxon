@@ -52,7 +52,7 @@ function verifyRequirement(mutates c Checker, p ast.Project, ms ast.ModuleState,
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).clone()
 	let own = entry.module == c.modID
 	let site = ms.tree().startOf(entry.nodeID) if own else offsetOf(c, p: p, ms: ms, node: requirement.site)
-	let held = "'{methodTitle(p, ms: ms, f: method)}' meets '{methodTitle(p, ms: ms, f: requirement.sig)}', a requirement of an interface that requires service, so a message may call it"
+	let held = "'{funcTitle(p, ms: ms, f: method)}' meets '{funcTitle(p, ms: ms, f: requirement.sig)}', a requirement of an interface that requires service, so a message may call it"
 	if entry.intrinsic != ast.Intrinsic.intrNone 'intrinsic'
 		if waitsOnParty(entry.intrinsic) 'select'
 			checkFail(c.modID, off: site, code: diag.errCapabilityConversion, msg: "{held} and it may not wait on another party, which it does (it awaits a reply or a coroutine that the check cannot see)", errs: errs)
@@ -86,19 +86,10 @@ function verifyRequirement(mutates c Checker, p ast.Project, ms ast.ModuleState,
 	end 'foreign'
 end 'verifyRequirement'
 
-// methodTitle is how a message names a function: 'Type.name' for a method, with the name of the type a generic one is declared
-// as, and its name otherwise.
-function methodTitle(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns String
-	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).ownerTy
-	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).name.clone()
-	if owner == ast.noType then return name
-	return "{ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).name}.{name}"
-end 'methodTitle'
-
 // inFunction says where a cause was found when it is not the method itself.
 function inFunction(p ast.Project, ms ast.ModuleState, method ast.FuncID, at ast.FuncID) returns String
 	if at == ast.noFunc or at == method then return ""
-	return ", in '{methodTitle(p, ms: ms, f: at)}', which it calls"
+	return ", in '{funcTitle(p, ms: ms, f: at)}', which it calls"
 end 'inFunction'
 
 // partyWaitText is how a method waits on another party, by the cause the wait inference found first.
@@ -110,7 +101,7 @@ function partyWaitText(p ast.Project, ms ast.ModuleState, method ast.FuncID, why
 		return "its module published that it may wait on another party or call what the check cannot see"
 	end 'published'
 	if why.cause == PartyCause.otherModule 'module'
-		return "it calls '{methodTitle(p, ms: ms, f: why.at)}', which may wait on another party or call what the check cannot see"
+		return "it calls '{funcTitle(p, ms: ms, f: why.at)}', which may wait on another party or call what the check cannot see"
 	end 'module'
 	return "it calls what may wait on another party"
 end 'partyWaitText'
@@ -118,12 +109,9 @@ end 'partyWaitText'
 // sendWithoutPolicyText says that a method sends a kind that names no policy, by itself or by the function via of another
 // module that it calls, and what to name.
 function sendWithoutPolicyText(p ast.Project, ms ast.ModuleState, kind ast.FuncID, via ast.FuncID) returns String
-	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind).ownerTy
-	let receiver = ast.typeName(ms.types, reads: p.types, t: owner)
-	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind).name.clone()
-	let by = "" if via == ast.noFunc else ", in a send that '{methodTitle(p, ms: ms, f: via)}' makes"
-	if ast.typeKind(ms.types, reads: p.types, t: owner) == ast.TypeKind.interfaceTy 'requirement'
-		return "it sends '{receiver}.{name}' through '{receiver}.handle'{by}, which does not say what each service behind it does with that work when it falls behind: send it through the service's own handle, and put an '@policy' line above its 'export function {name}'"
+	let send = PolicySend.of(p, ms: ms, kind: kind, via: via)
+	if send.throughInterface 'requirement'
+		return "it sends '{send.receiver}.{send.name}' through '{send.receiver}.handle'{send.by}, which does not say what each service behind it does with that work when it falls behind: send it through the service's own handle, and put an '@policy' line above its 'export function {send.name}'"
 	end 'requirement'
-	return "it sends '{receiver}.{name}'{by}, which names no policy, so '{receiver}' must say what happens to that work when it falls behind. Put one of these on the line above 'export function {name}' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):{policyMenu}"
+	return "it sends '{send.receiver}.{send.name}'{send.by}, which names no policy, so '{send.receiver}' must say what happens to that work when it falls behind. Put one of these on the line above 'export function {send.name}' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):{policyMenu}"
 end 'sendWithoutPolicyText'

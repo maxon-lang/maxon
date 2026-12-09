@@ -72,8 +72,8 @@ end 'readRoot'
 function staleRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, l ast.LocalID, site diag.U32, fact OwnFact)
 	let holder = o.c.typing.localAt(l as Count).name.clone()
 	let line = "{lineOf(o, p: p, ms: ms, site: site)}"
-	let fix = lentFix(o, p: p, ms: ms, bound: fact.moved)
-	let advice = lentAdvice(o, p: p, ms: ms, holder: holder, bound: fact.moved, fix: fix)
+	var advice as String
+	let fix = lentRepair(o, p: p, ms: ms, holder: holder, bound: fact.moved, advice: advice)
 	if site <= fact.site and fact.aroundLoop 'loop'
 		failFixed(o, p: p, site: fact.site, code: diag.errExclusivity, msg: diag.lentUsedNextIteration(fact.dest.name.clone(), holder: holder.clone(), line: line, advice: advice), fix: fix)
 		return
@@ -81,22 +81,25 @@ function staleRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	failFixed(o, p: p, site: fact.site, code: diag.errExclusivity, msg: diag.lentStillUsed(fact.dest.name.clone(), holder: holder, line: line, advice: advice), fix: fix)
 end 'staleRead'
 
-// lentAdvice is how a change of what the let holder, bound to the borrowed result bound, holds is made right: a copy of
-// what it is bound to, where that can be copied, or the change made after the let's last use; where fix, that copy, is a
-// choice, the message names both choices.
-function lentAdvice(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, holder String, bound ast.NodeID, fix diag.Fix) returns String
+// lentRepair is the fix of a change of what the let holder, bound to the borrowed result bound, holds: a copy of what it is
+// bound to, where it can be copied. It sets advice to how the change is made right: that copy, or the change made after the
+// let's last use; where the fix is a choice, the advice names both choices.
+function lentRepair(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, holder String, bound ast.NodeID, sets advice String) returns diag.Fix
 	let after = "change it after the last use of '{holder}'"
-	if bound == 0 then return after
-	if not canCopy(o, p: p, ms: ms, t: ownType(o, node: bound)) then return after
-	if fix.isChoice() then return "{after}, or {diag.copyOrKeepOne()}"
-	return "copy what '{holder}' is bound to with '.clone()', or {after}"
-end 'lentAdvice'
-
-// lentFix is the copy of what a let is bound to, the borrowed result bound, where it can be copied.
-function lentFix(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, bound ast.NodeID) returns diag.Fix
-	if bound == 0 then return diag.Fix.none()
-	return cloneFixIf(o, p: p, ms: ms, e: bound, t: ownType(o, node: bound))
-end 'lentFix'
+	if bound == 0 'unbound'
+		advice = after
+		return diag.Fix.none()
+	end 'unbound'
+	let fix = cloneFixIf(o, p: p, ms: ms, e: bound, t: ownType(o, node: bound))
+	if not canCopy(o, p: p, ms: ms, t: ownType(o, node: bound)) 'uncopyable'
+		advice = after
+	end 'uncopyable' else if fix.isChoice() 'choice'
+		advice = "{after}, or {diag.copyOrKeepOne()}"
+	end 'choice' else 'copy'
+		advice = "copy what '{holder}' is bound to with '.clone()', or {after}"
+	end 'copy'
+	return fix
+end 'lentRepair'
 
 // saidOf is s with the use of the moved value in l reported.
 function saidOf(consumes s OwnState, l ast.LocalID) returns OwnState
@@ -173,9 +176,7 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 	let path = pathOf(o, p: p, ms: ms, e: e)
 	if not path.isPlace() 'fresh'
 		if ast.isStorage(ms.tree(), typing: o.c.typing, node: e) 'part'
-			let fix = cloneFixIf(o, p: p, ms: ms, e: e, t: t)
-			let advice = copyChoiceAdvice(fix, advice: copyAdvice(o, p: p, ms: ms, t: t, ifCopyable: "copy it with '.clone()'", fallback: ""))
-			failFixed(o, p: p, site: site, code: diag.errMoveOutOfField, msg: "a part of a temporary value cannot be moved out of it into {dest.text()}, because the temporary is dropped when the statement ends; {advice}", fix: fix)
+			failCopyAdvised(o, p: p, ms: ms, site: site, code: diag.errMoveOutOfField, lead: "a part of a temporary value cannot be moved out of it into {dest.text()}, because the temporary is dropped when the statement ends", e: e, t: t, ifCopyable: "copy it with '.clone()'", fallback: "")
 		end 'part'
 		return out
 	end 'fresh'
@@ -189,9 +190,7 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		return out
 	end 'parallel'
 	if path.crossesFrozen() 'frozen'
-		let fix = cloneFixIf(o, p: p, ms: ms, e: e, t: t)
-		let advice = copyChoiceAdvice(fix, advice: copyAdvice(o, p: p, ms: ms, t: t, ifCopyable: "use '{text}.clone()'", fallback: ""))
-		failFixed(o, p: p, site: site, code: diag.errMoveOutOfField, msg: "'{text}' is part of a frozen value, which keeps its contents and shares them with its other owners, so it cannot be moved out of it into {dest.text()}; {advice}", fix: fix)
+		failCopyAdvised(o, p: p, ms: ms, site: site, code: diag.errMoveOutOfField, lead: "'{text}' is part of a frozen value, which keeps its contents and shares them with its other owners, so it cannot be moved out of it into {dest.text()}", e: e, t: t, ifCopyable: "use '{text}.clone()'", fallback: "")
 		return out
 	end 'frozen'
 	if isBorrowed(o.c.typing.localAt(path.root as Count)) and holdsPromise(p, ms: ms, t: t) 'borrowedPromise'
@@ -205,14 +204,11 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 	end 'borrowedPromise'
 	if isBorrowed(o.c.typing.localAt(path.root as Count)) 'borrowed'
 		let fix = borrowedMoveFix(o, p: p, ms: ms, e: e, t: t, path: path)
-		let advice = copyChoiceAdvice(fix, advice: copyAdvice(o, p: p, ms: ms, t: t, ifCopyable: "use '{text}.clone()' to give it its own copy", fallback: ""))
-		failFixed(o, p: p, site: site, code: diag.errMoveOutOfBorrow, msg: "'{text}' is borrowed, not owned, so it cannot be moved into {dest.text()}; {advice}", fix: fix)
+		failAdvised(o, p: p, ms: ms, site: site, code: diag.errMoveOutOfBorrow, lead: "'{text}' is borrowed, not owned, so it cannot be moved into {dest.text()}", t: t, ifCopyable: "use '{text}.clone()' to give it its own copy", fallback: "", fix: fix)
 		return out
 	end 'borrowed'
 	if path.crossesElement() 'element'
-		let fix = cloneFixIf(o, p: p, ms: ms, e: e, t: t)
-		let advice = copyChoiceAdvice(fix, advice: copyAdvice(o, p: p, ms: ms, t: t, ifCopyable: "use '{text}.clone()'", fallback: diag.takeOutOfCollection()))
-		failFixed(o, p: p, site: site, code: diag.errMoveOutOfField, msg: "'{text}' is, or lies inside, an element of a collection, which owns it, so it cannot be moved out of it into {dest.text()}; {advice}", fix: fix)
+		failCopyAdvised(o, p: p, ms: ms, site: site, code: diag.errMoveOutOfField, lead: "'{text}' is, or lies inside, an element of a collection, which owns it, so it cannot be moved out of it into {dest.text()}", e: e, t: t, ifCopyable: "use '{text}.clone()'", fallback: diag.takeOutOfCollection())
 		return out
 	end 'element'
 	if path.steps.count() > 0 then return movePart(o, p: p, ms: ms, e: e, path: path, dest: dest, s: out)
@@ -262,9 +258,9 @@ function moveOfProjection(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		advice = "copy it with '.clone()' to keep it"
 	end 'view' else if lendsBuiltIn(o, p: p, ms: ms, call: call) 'element'
 		// A built-in read of a collection lends its element, which leaves the collection only by a door that removes it.
-		advice = copyAdvice(o, p: p, ms: ms, t: t, ifCopyable: "copy it with '.clone()'", fallback: diag.takeOutOfCollection())
+		advice = copyAdviceText(o.c, p: p, ms: ms, t: t, ifCopyable: "copy it with '.clone()'", otherwiseText: diag.takeOutOfCollection())
 	end 'element' else 'place'
-		advice = copyAdvice(o, p: p, ms: ms, t: t, ifCopyable: "copy it with '.clone()'", fallback: "declare '{name}' 'returns T' to give a value")
+		advice = copyAdviceText(o.c, p: p, ms: ms, t: t, ifCopyable: "copy it with '.clone()'", otherwiseText: "declare '{name}' 'returns T' to give a value")
 	end 'place'
 	let choiceAdvice = copyChoiceAdvice(fix, advice: advice)
 	failFixed(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: code, msg: "'{name}' returns {what}, not a value of its own, so it cannot be moved into {dest.text()}; {choiceAdvice}", fix: fix)
@@ -517,8 +513,8 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	end 'part'
 	if root.projected 'projected'
 		let fix = lentLetCloneFix(o, p: p, ms: ms, root: root)
-		let advice = copyChoiceAdvice(fix, advice: copyAdvice(o, p: p, ms: ms, t: root.ty, ifCopyable: "copy it into a var first: 'var x = {root.name}.clone()'", fallback: "change the subject itself instead of a binding of it"))
-		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: fix, code: diag.errAssignToImmutable, msg: "'{root.name}' borrows part of {lenderName(o, p: p, ms: ms, root: root)} and cannot be changed; {advice}")
+		let msg = advisedMessage(o, p: p, ms: ms, lead: "'{root.name}' borrows part of {lenderName(o, p: p, ms: ms, root: root)} and cannot be changed", t: root.ty, ifCopyable: "copy it into a var first: 'var x = {root.name}.clone()'", fallback: "change the subject itself instead of a binding of it", fix: fix)
+		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: fix, code: diag.errAssignToImmutable, msg: msg)
 		return false
 	end 'projected'
 	for i in 0 upto path.steps.count() 'steps'
@@ -711,8 +707,8 @@ function lentChanged(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 		let why = heldWhy(o, p: p, ms: ms, local: local)
 		if why != "" 'held'
 			let holder = o.c.typing.localAt(local as Count).name.clone()
-			let fix = lentFix(o, p: p, ms: ms, bound: pr.bound)
-			let advice = lentAdvice(o, p: p, ms: ms, holder: holder.clone(), bound: pr.bound, fix: fix)
+			var advice as String
+			let fix = lentRepair(o, p: p, ms: ms, holder: holder, bound: pr.bound, advice: advice)
 			failFixed(o, p: p, site: site, code: diag.errExclusivity, msg: diag.lentHeldHere(lender.clone(), holder: holder, why: why, advice: advice), fix: fix)
 			return true
 		end 'held'
@@ -813,8 +809,8 @@ function applyStale(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 			why = "'{holder}' is lent to the coroutine of an `async` call until its promise is awaited"
 		end 'coroutine'
 		if why != "" 'held'
-			let fix = lentFix(o, p: p, ms: ms, bound: st.bound)
-			let advice = lentAdvice(o, p: p, ms: ms, holder: holder.clone(), bound: st.bound, fix: fix)
+			var advice as String
+			let fix = lentRepair(o, p: p, ms: ms, holder: holder, bound: st.bound, advice: advice)
 			failFixed(o, p: p, site: st.site, code: diag.errExclusivity, msg: diag.lentHeldHere(st.place.clone(), holder: holder, why: why, advice: advice), fix: fix)
 			continue 'each'
 		end 'held'
@@ -862,46 +858,62 @@ function refuseCaptureOfHeldArgument(mutates o Ownership, p ast.Project, mutates
 	return false
 end 'refuseCaptureOfHeldArgument'
 
+// ProjectionWords is the message of a conflict with a projection whose reader can copy what it borrows: the lead, what to do
+// where the borrowed value can be copied, and what to do where it cannot.
+type ProjectionWords
+	var lead as String
+	var ifCopyable as String
+	var fallback as String
+
+	static function make(consumes lead String, consumes ifCopyable String, consumes fallback String) returns ProjectionWords
+		return ProjectionWords{lead: lead, ifCopyable: ifCopyable, fallback: fallback}
+	end 'make'
+end 'ProjectionWords'
+
+// projectionWords is the words of a conflict of the place text with the projection of the kind k of the place held, for a
+// kind that has them.
+function projectionWords(k OwnProjectionKind, text String, held String) returns Option with ProjectionWords
+	return match k 'kind'
+		projectMatch gives Option.some(ProjectionWords.make("'{text}' is borrowed by a binding of an enclosing match on '{held}'", ifCopyable: "copy the payload out with '.clone()' before changing it", fallback: "change it after the match"))
+		projectArgument gives Option.some(ProjectionWords.make("'{text}' is borrowed by the argument '{held}', which the enclosing call holds while this runs", ifCopyable: "pass a copy: '{held}.clone()'", fallback: "compute this first into a variable"))
+		projectOperand gives Option.some(ProjectionWords.make("'{text}' is borrowed by the operand '{held}', which the enclosing comparison holds while its other operand is evaluated", ifCopyable: "compare a copy: '{held}.clone()'", fallback: "compute this first into a variable"))
+		projectPart gives Option.some(ProjectionWords.make("'{text}' is borrowed by the part '{held}' of an enclosing string, which holds it until the string is joined after its last part", ifCopyable: "interpolate a copy: '{held}.clone()'", fallback: "compute this first into a variable"))
+		projectTarget or
+		projectLoop or
+		projectCapture or
+		projectMutableCapture or
+		projectBorrow or
+		projectLent or
+		projectDrain gives Option.none
+	end 'kind'
+end 'projectionWords'
+
 function projectionConflict(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, pr OwnProjection, path AccessPath, site diag.U32)
 	let text = pathText(o, p: p, ms: ms, path: path)
 	let held = pathText(o, p: p, ms: ms, path: pr.subject)
 	let k = pr.kind
-	if k == OwnProjectionKind.projectMatch 'match'
-		let advice = copyAdvice(o, p: p, ms: ms, t: pr.ty, ifCopyable: "copy the payload out with '.clone()' before changing it", fallback: "change it after the match")
-		fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{text}' is borrowed by a binding of an enclosing match on '{held}'; {advice}")
-		return
-	end 'match'
 	if k == OwnProjectionKind.projectArgument and text == held and lacksCap(o.c, p: p, ms: ms, wantCopy: true, t: pr.ty).missing 'unique'
 		// A value no copy can be made of has one name, and the call would hold it at two of its arguments.
 		fail(o, p: p, site: site, code: diag.errUseAfterMove, msg: diag.uniquePassedTwice(text))
 		return
 	end 'unique'
-	if k == OwnProjectionKind.projectArgument 'argument'
-		let advice = copyAdvice(o, p: p, ms: ms, t: pr.ty, ifCopyable: "pass a copy: '{held}.clone()'", fallback: "compute this first into a variable")
-		fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{text}' is borrowed by the argument '{held}', which the enclosing call holds while this runs; {advice}")
+	let words = projectionWords(k, text: text, held: held)
+	if words.isSome() 'advised'
+		let advice = words.unwrap()
+		failAdvised(o, p: p, ms: ms, site: site, code: diag.errExclusivity, lead: advice.lead, t: pr.ty, ifCopyable: advice.ifCopyable, fallback: advice.fallback, fix: diag.Fix.none())
 		return
-	end 'argument'
+	end 'advised'
 	if k == OwnProjectionKind.projectTarget 'target'
 		fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{held}' is the target of an assignment whose value is still being computed, and this changes it; compute the value into a variable first")
 		return
 	end 'target'
-	if k == OwnProjectionKind.projectOperand 'operand'
-		let advice = copyAdvice(o, p: p, ms: ms, t: pr.ty, ifCopyable: "compare a copy: '{held}.clone()'", fallback: "compute this first into a variable")
-		fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{text}' is borrowed by the operand '{held}', which the enclosing comparison holds while its other operand is evaluated; {advice}")
-		return
-	end 'operand'
-	if k == OwnProjectionKind.projectPart 'part'
-		let advice = copyAdvice(o, p: p, ms: ms, t: pr.ty, ifCopyable: "interpolate a copy: '{held}.clone()'", fallback: "compute this first into a variable")
-		fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{text}' is borrowed by the part '{held}' of an enclosing string, which holds it until the string is joined after its last part; {advice}")
-		return
-	end 'part'
 	if k == OwnProjectionKind.projectLoop and pr.holder == mutatesLoopHolder 'mutatesLoop'
 		failCaused(o, p: p, site: site, code: diag.errExclusivity, msg: "'{text}' is held by the enclosing 'for mutates' over '{held}', which lends its elements to change while the body runs; change it after the loop", cause: diag.ErrorCause.loopHoldsCollection)
 		return
 	end 'mutatesLoop'
 	if k == OwnProjectionKind.projectLoop 'loop'
-		let advice = copyAdvice(o, p: p, ms: ms, t: pr.ty, ifCopyable: "loop over a copy: 'for x in {held}.clone()'", fallback: "change it after the loop")
-		failCaused(o, p: p, site: site, code: diag.errExclusivity, msg: "'{text}' is borrowed by the enclosing loop over '{held}', which lends its elements while the body runs; {advice}", cause: diag.ErrorCause.loopHoldsCollection)
+		let msg = advisedMessage(o, p: p, ms: ms, lead: "'{text}' is borrowed by the enclosing loop over '{held}', which lends its elements while the body runs", t: pr.ty, ifCopyable: "loop over a copy: 'for x in {held}.clone()'", fallback: "change it after the loop", fix: diag.Fix.none())
+		failCaused(o, p: p, site: site, code: diag.errExclusivity, msg: msg, cause: diag.ErrorCause.loopHoldsCollection)
 		return
 	end 'loop'
 	if k == OwnProjectionKind.projectCapture 'capture'
@@ -915,9 +927,7 @@ function projectionConflict(mutates o Ownership, p ast.Project, mutates ms ast.M
 		return
 	end 'borrow'
 	if k == OwnProjectionKind.projectLent 'lent'
-		let fix = cloneFixIf(o, p: p, ms: ms, e: pr.bound, t: pr.ty)
-		let advice = copyChoiceAdvice(fix, advice: copyAdvice(o, p: p, ms: ms, t: pr.ty, ifCopyable: "copy what {pr.holder} is bound to with '.clone()' to keep it apart", fallback: "change it after that scope"))
-		failFixed(o, p: p, site: site, code: diag.errExclusivity, msg: "'{held}' is lent to {pr.holder}, which is bound to what a call lends from it and borrows it until its scope ends, so '{text}' cannot be changed or moved here; {advice}", fix: fix)
+		failCopyAdvised(o, p: p, ms: ms, site: site, code: diag.errExclusivity, lead: "'{held}' is lent to {pr.holder}, which is bound to what a call lends from it and borrows it until its scope ends, so '{text}' cannot be changed or moved here", e: pr.bound, t: pr.ty, ifCopyable: "copy what {pr.holder} is bound to with '.clone()' to keep it apart", fallback: "change it after that scope")
 		return
 	end 'lent'
 	if k == OwnProjectionKind.projectMutableCapture 'mutableCapture'
@@ -1593,9 +1603,7 @@ function requireExclusive(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 			let borrowed = a.clone() if not ast.excludesOtherAccess(a.conv) else b.clone()
 			let changing = b.clone() if not ast.excludesOtherAccess(a.conv) else a.clone()
 			if ast.excludesOtherAccess(changing.conv) and not ast.excludesOtherAccess(borrowed.conv) 'copyable'
-				let fix = cloneFixIf(o, p: p, ms: ms, e: borrowed.expr, t: ownType(o, node: borrowed.expr))
-				let shown = withCopyChoice(msg, fix: fix)
-				failFixed(o, p: p, site: site, code: diag.errExclusivity, msg: shown, fix: fix)
+				failCopyChoice(o, p: p, ms: ms, site: site, code: diag.errExclusivity, lead: msg, e: borrowed.expr, t: ownType(o, node: borrowed.expr))
 				continue 'earlier'
 			end 'copyable'
 			fail(o, p: p, site: site, code: diag.errExclusivity, msg: msg)
@@ -1679,8 +1687,7 @@ function overlapMessage(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	let message = "'{aText}' and '{bText}' overlap, and '{changingText}' is passed {changing.conv.keyword()}, so the callee would reach one place through two names"
 	if not ast.excludesOtherAccess(other.conv) 'borrowed'
 		let otherText = pathText(o, p: p, ms: ms, path: other.path)
-		let advice = copyAdvice(o, p: p, ms: ms, t: ownType(o, node: other.expr), ifCopyable: "pass a copy of the borrowed one: '{otherText}.clone()'", fallback: "pass separate values")
-		return "{message}; {advice}"
+		return advisedMessage(o, p: p, ms: ms, lead: message, t: ownType(o, node: other.expr), ifCopyable: "pass a copy of the borrowed one: '{otherText}.clone()'", fallback: "pass separate values", fix: diag.Fix.none())
 	end 'borrowed'
 	return "{message}; pass separate values"
 end 'overlapMessage'

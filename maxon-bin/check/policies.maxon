@@ -200,31 +200,35 @@ function reportForeign(c Checker, p ast.Project, ms ast.ModuleState, node ast.No
 	checkFail(c.modID, off: ms.tree().reportStartOf(node), code: diag.errPolicyFedFromOutside, msg: fedFromOutside(p, ms: ms, kind: kind, posted: posted, via: via), errs: errs)
 end 'reportForeign'
 
-// funcTitle is how a message names a function: 'Type.name' for a method, and its name otherwise.
-function funcTitle(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns String
-	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).ownerTy
-	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).name.clone()
-	if owner == ast.noType then return name
-	return "{ast.typeName(ms.types, reads: p.types, t: owner)}.{name}"
-end 'funcTitle'
-
 // policyMenu lists the policies of the library, one line each, for the error that asks a kind to name one.
 let policyMenu = "\n  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)\n  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer \"try later\"\n  @policy DropNewest   a new message is thrown away and counted; for telemetry\n  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled\n  @policy Latest       only the newest message is kept; an older undelivered one is replaced"
 
 // fedFromOutside is the text of E3957 for a first hop of the kind, a kind with no policy, from the posted kind, made by via
 // where that is a function of another module that sends it, or noFunc for a send written here.
 function fedFromOutside(p ast.Project, ms ast.ModuleState, kind ast.FuncID, posted ast.FuncID, via ast.FuncID) returns String
-	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind).ownerTy
-	let receiver = ast.typeName(ms.types, reads: p.types, t: owner)
-	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind).name.clone()
+	let send = PolicySend.of(p, ms: ms, kind: kind, via: via)
 	let source = funcTitle(p, ms: ms, f: posted)
-	let by = "" if via == ast.noFunc else ", in a send that '{funcTitle(p, ms: ms, f: via)}' makes"
-	// A send through an interface handle sends a requirement, which names no policy, to services the sender does not know.
-	if ast.typeKind(ms.types, reads: p.types, t: owner) == ast.TypeKind.interfaceTy 'requirement'
-		return "'{receiver}.{name}' is sent through '{receiver}.handle' with work from a source that cannot be slowed ('{source}', which the runtime posts{by}), and an interface handle does not say what each service behind it does with that work when it falls behind: send it through the service's own handle, and put an '@policy' line above its 'export function {name}'"
+	if send.throughInterface 'requirement'
+		return "'{send.receiver}.{send.name}' is sent through '{send.receiver}.handle' with work from a source that cannot be slowed ('{source}', which the runtime posts{send.by}), and an interface handle does not say what each service behind it does with that work when it falls behind: send it through the service's own handle, and put an '@policy' line above its 'export function {send.name}'"
 	end 'requirement'
-	return "'{receiver}.{name}' receives work from a source that cannot be slowed ('{source}', which the runtime posts{by}), so '{receiver}' must say what happens to that work when it falls behind. Put one of these on the line above 'export function {name}' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):{policyMenu}"
+	return "'{send.receiver}.{send.name}' receives work from a source that cannot be slowed ('{source}', which the runtime posts{send.by}), so '{send.receiver}' must say what happens to that work when it falls behind. Put one of these on the line above 'export function {send.name}' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):{policyMenu}"
 end 'fedFromOutside'
+
+// PolicySend is what a message says of a send of a kind with no policy: the kind's receiver and name, where a function of
+// another module makes the send, and whether the receiver is an interface, whose handle sends a requirement, which names no
+// policy, to services the sender does not know.
+type PolicySend
+	var receiver as String
+	var name as String
+	var by as String
+	var throughInterface as bool
+
+	static function of(p ast.Project, ms ast.ModuleState, kind ast.FuncID, via ast.FuncID) returns PolicySend
+		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind)
+		let by = "" if via == ast.noFunc else ", in a send that '{funcTitle(p, ms: ms, f: via)}' makes"
+		return PolicySend{receiver: ast.typeName(ms.types, reads: p.types, t: entry.ownerTy), name: entry.name.clone(), by: by, throughInterface: ast.typeKind(ms.types, reads: p.types, t: entry.ownerTy) == ast.TypeKind.interfaceTy}
+	end 'of'
+end 'PolicySend'
 
 // publishUnpoliced keeps in the module's typing a kind with no policy that each of its functions sends, by its body or a
 // call it makes, which the check of a module whose posted kind's handler calls one reads. A module that sends none
