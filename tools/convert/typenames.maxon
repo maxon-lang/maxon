@@ -1,12 +1,12 @@
 // The names of maxon's types that minimaxon writes otherwise, and what the whole of a program says about the names its
 // files write.
 
-// typeNameHere is the name minimaxon types a type of maxon's as, or empty: the payload of the built-in WaitDeadline.within is a
-// Count, where maxon's is its own alias of that range, which the library's MxWaitDeadline.within still takes, so a program
-// that names the library's types keeps it.
-function typeNameHere(name String) returns String
+// typeNameHere is the name minimaxon types a type of maxon's as, where it differs: the payload of the built-in
+// WaitDeadline.within is a Count, where maxon's is its own alias of that range, which the library's MxWaitDeadline.within
+// still takes, so a program that names the library's types keeps it.
+function typeNameHere(name String) returns String throws NotTheForm
 	if name == "WaitDeadlineMs" then return "Count"
-	return ""
+	throw NotTheForm.none
 end 'typeNameHere'
 
 // rewriteTypeNames writes each name that typeNameHere renames as minimaxon's, but in a text that declares the type itself,
@@ -15,8 +15,8 @@ function rewriteTypeNames(mutates lines SourceLines)
 	for i in 0 upto lines.count() 'lines'
 		let code = (try lines.get(i) otherwise panic("out of range")).code.clone()
 		for (k, t) in code.enumerated() 'tokens'
-			let here = typeNameHere(t.text)
-			if here != "" and isBareIdentAt(code, at: k) and not declaresType(lines, name: t.text) then setLineText(lines, line: i, at: k as Count, text: here)
+			let here = try typeNameHere(t.text) otherwise continue 'tokens'
+			if isBareIdentAt(code, at: k) and not declaresType(lines, name: t.text) then setLineText(lines, line: i, at: k as Count, text: here)
 		end 'tokens'
 	end 'lines'
 end 'rewriteTypeNames'
@@ -108,13 +108,13 @@ end 'fillsBuffersWithBytes'
 
 // typeKeptByCall is the type of libraryBesideBuiltins that the arguments of the call whose parenthesis is at open keep as the
 // compiler's, since the call is of a built-in that takes it: removeTree and removeContents take the built-in WaitDeadline,
-// runWithInput the built-in Executable. It is empty for every other call.
-function typeKeptByCall(toks Tokens, open Count) returns String
-	if open == 0 then return ""
+// runWithInput the built-in Executable.
+function typeKeptByCall(toks Tokens, open Count) returns String throws NotTheForm
+	if open == 0 then throw NotTheForm.none
 	let callee = textAt(toks, at: open - 1)
 	if callee == "removeTree" or callee == "removeContents" then return "WaitDeadline"
 	if callee == "runWithInput" then return "Executable"
-	return ""
+	throw NotTheForm.none
 end 'typeKeptByCall'
 
 // keptBuiltin is whether the token at k, which names a type of libraryBesideBuiltins, stands inside the parentheses of a call
@@ -131,9 +131,9 @@ function keptBuiltin(toks Tokens, k Count) returns bool
 			depth = try depth + 1 otherwise panic("convert: brackets past memory")
 		end 'close' else if text == "(" and depth > 0 'inner'
 			depth = depth - 1
-		end 'inner' else if text == "(" and typeKeptByCall(toks, open: at) == name 'kept'
-			return true
-		end 'kept'
+		end 'inner' else if text == "(" 'outer'
+			if (try typeKeptByCall(toks, open: at) otherwise continue 'back') == name then return true
+		end 'outer'
 	end 'back'
 	return false
 end 'keptBuiltin'
@@ -157,8 +157,7 @@ function keptBindings(lines SourceLines) returns KeptBindings
 		let code = lines.get(i).code.clone()
 		for open in 0 upto code.count() 'calls'
 			if textAt(code, at: open) != "(" then continue 'calls'
-			let typeName = typeKeptByCall(code, open: open)
-			if typeName == "" then continue 'calls'
+			let typeName = try typeKeptByCall(code, open: open) otherwise continue 'calls'
 			for name in wholeArguments(code, open: open) 'arguments'
 				let binding = bindingLineOf(lines, name: name, from: i)
 				if binding.found then kept.push(KeptBinding.make(binding.at, typeName: typeName.clone()))

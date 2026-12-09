@@ -3,6 +3,8 @@
 
 let withIteratorMethod = "withIterator"
 
+let withIteratorCallTexts = [".", withIteratorMethod, "(", ")"]
+
 let iteratorIndexCall = ".index()"
 
 // iteratorUseMessage is the warning for a use of withIterator()'s iterator that is not its index(), which has no
@@ -50,7 +52,7 @@ function rewriteWithIterator(mutates lines SourceLines, mutates w Warner)
 		if plain.guard.count() > 0 then guards.push(GuardLine.make(i, code: plain.guard.clone()))
 		let call = withIteratorCall(lines.get(i).code)
 		if not call.found 'other'
-			if callsWithIterator(lines.get(i).code) then w.warn(lines.get(i), message: iteratorUseMessage)
+			if firstReading(lines.get(i).code, from: 0, texts: withIteratorCallTexts).found then w.warn(lines.get(i), message: iteratorUseMessage)
 			continue 'lines'
 		end 'other'
 		setText(lines.get(i).code, at: call.at, text: "enumerated")
@@ -138,7 +140,7 @@ function plainPairHead(toks Tokens) returns PlainHead
 		end 'try'
 	end 'peel'
 	if start == first or stop < (try start + 5 otherwise panic("out of range")) then return none
-	if textAt(toks, at: stop - 4) != "." or textAt(toks, at: stop - 3) != withIteratorMethod or textAt(toks, at: stop - 2) != "(" or textAt(toks, at: stop - 1) != ")" then return none
+	if not readsAt(toks, at: stop - 4, texts: withIteratorCallTexts) then return none
 	let receiver = sliceBetween(toks, start: start, stop: stop - 4)
 	var guard = Tokens.create(0)
 	if traps 'guard'
@@ -204,19 +206,9 @@ function withIteratorCall(toks Tokens) returns Found
 	let n = toks.count()
 	if n < 9 or textAt(toks, at: 0) != "for" or textAt(toks, at: 1) != "(" or kindAt(toks, at: 2) != TokKind.ident or textAt(toks, at: 3) != "," or kindAt(toks, at: n - 1) != TokKind.label then return Found.nowhere()
 	let call = n - 4
-	if textAt(toks, at: call - 1) != "." or textAt(toks, at: call) != withIteratorMethod or textAt(toks, at: call + 1) != "(" or textAt(toks, at: call + 2) != ")" then return Found.nowhere()
+	if not readsAt(toks, at: call - 1, texts: withIteratorCallTexts) then return Found.nowhere()
 	return Found.of(call)
 end 'withIteratorCall'
-
-// callsWithIterator is whether the line calls a `withIterator()`.
-function callsWithIterator(toks Tokens) returns bool
-	var i = 1 as Count
-	while (i + 2) < toks.count() 'scan'
-		if textAt(toks, at: i - 1) == "." and textAt(toks, at: i) == withIteratorMethod and textAt(toks, at: i + 1) == "(" and textAt(toks, at: i + 2) == ")" then return true
-		i = i + 1
-	end 'scan'
-	return false
-end 'callsWithIterator'
 
 // rewriteIteratorUses is the line with each `iterator.index()` made `iterator`, warning of any other use of the name. The
 // names a `for` binds, before its `in`, are no use of it.
@@ -244,7 +236,7 @@ function rewriteIteratorUses(mutates line SourceLine, iterator String, mutates w
 			k = k + 1
 			continue 'tokens'
 		end 'other'
-		if textAt(toks, at: k + 1) == "." and textAt(toks, at: k + 2) == "index" and textAt(toks, at: k + 3) == "(" and textAt(toks, at: k + 4) == ")" 'index'
+		if readsAt(toks, at: k + 1, texts: [".", "index", "(", ")"]) 'index'
 			out.push(t)
 			k = k + 5
 			continue 'tokens'

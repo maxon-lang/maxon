@@ -228,17 +228,18 @@ function runMain(args StringArray) returns ExitCode
 	// The files of a run are one program: a type may be spawned, declared or run through the library in another file than the
 	// one that names it. A spec test's program is one test's code, which its own conversion reads.
 	var texts = StringArray.create(0)
-	if not specs 'texts'
-		for job in jobs 'each'
-			texts.push(readFileText(job.srcPath))
-		end 'each'
-	end 'texts'
-	let names = runNamesOf(texts)
+	for job in jobs 'read'
+		let source = try FilePath.from(job.srcPath) otherwise return usageFailure("{job.srcPath}: not a path")
+		let text = try File.readText(source) otherwise return usageFailure("open {job.srcPath}: cannot read it")
+		texts.push(text)
+	end 'read'
+	var names = runNamesOf(StringArray.create(0))
+	if not specs then names = runNamesOf(texts)
 	// Twice: the second round gathers the files whose string literals hold Maxon source, which the first one laid out.
 	for _ in 0 upto collectRounds 'rounds'
 		run.layout.startCollecting()
-		for job in jobs 'collect'
-			_ = convertFile(run, specs: specs, name: job.srcPath, text: readFileText(job.srcPath), names: names)
+		for (k, job) in jobs.enumerated() 'collect'
+			_ = convertFile(run, specs: specs, name: job.srcPath, text: try texts.get(k) otherwise panic("a job with no text"), names: names)
 		end 'collect'
 		run.layout.formatCollected()
 	end 'rounds'
@@ -248,10 +249,9 @@ function runMain(args StringArray) returns ExitCode
 	var files = 0 as Count
 	var tally = WarningTally.create()
 	var counts = TestCounts.create()
-	for job in jobs 'jobs'
-		let source = try FilePath.from(job.srcPath) otherwise return usageFailure("{job.srcPath}: not a path")
-		let text = try File.readText(source) otherwise return usageFailure("open {job.srcPath}: cannot read it")
-		let res = convertFile(run, specs: specs, name: job.srcPath, text: text, names: names)
+	for (k, job) in jobs.enumerated() 'jobs'
+		let source = try FilePath.from(job.srcPath) otherwise panic("convert: {job.srcPath} was read as a path")
+		let res = convertFile(run, specs: specs, name: job.srcPath, text: try texts.get(k) otherwise panic("a job with no text"), names: names)
 		if specs and res.tests.count() == 0 then continue 'jobs'
 		files = try files + 1 otherwise panic("out of range")
 		for w in res.warnings 'each'
@@ -309,11 +309,10 @@ function afterPrefix(text String, prefix String) returns String
 	return text.sliceBytes(prefix.byteLength(), endPos: text.byteLength()).clone()
 end 'afterPrefix'
 
-// readFileText is the text of a file, empty when it cannot be read, as a file that a first pass cannot read is a failure the
-// second pass reports.
+// readFileText is the text of a file that a walk of a directory found.
 function readFileText(path String) returns String
-	let file = try FilePath.from(path) otherwise return ""
-	return try File.readText(file) otherwise ""
+	let file = try FilePath.from(path) otherwise panic("convert: {path} is not a path")
+	return try File.readText(file) otherwise panic("convert: cannot read {path}")
 end 'readFileText'
 
 // runNamesOf is what the source files of a run say together of the names each of them writes.

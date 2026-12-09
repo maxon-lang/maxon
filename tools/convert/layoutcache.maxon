@@ -41,15 +41,14 @@ type LayoutCache
 		let file = try FilePath.from(cache.path) otherwise return cache
 		let data = try File.readBinary(file) otherwise return cache
 		var reader = CacheReader.over(data)
-		if reader.text(cacheMagic.byteLength()) != cacheMagic then return cache
-		if reader.field() != cache.key then return cache
+		if (try reader.text(cacheMagic.byteLength()) otherwise return cache) != cacheMagic then return cache
+		if (try reader.field() otherwise return cache) != cache.key then return cache
 		var read = CachedLayouts.create()
 		while not reader.atEnd() 'entries'
-			let digest = reader.text(digestHexBytes)
-			let formatted = reader.text(1) == "1"
-			let text = reader.field()
-			let rejected = reader.field()
-			if reader.failed then return cache
+			let digest = try reader.text(digestHexBytes) otherwise return cache
+			let formatted = (try reader.text(1) otherwise return cache) == "1"
+			let text = try reader.field() otherwise return cache
+			let rejected = try reader.field() otherwise return cache
 			read.upsert(digest, value: LaidOut.make(text, formatted: formatted, rejected: rejected))
 		end 'entries'
 		cache.loaded = read.count()
@@ -117,43 +116,41 @@ function appendField(mutates out ByteArray, text String)
 	out.append(text.toByteArray())
 end 'appendField'
 
-// CacheReader reads the fields of a cache file, failed from the first that runs past its end.
+// CacheEnd is the failure of a read of a cache file that runs past its end.
+enum CacheEnd
+	short
+end 'CacheEnd'
+
+let lengthBytes = 8 as Count
+
+// CacheReader reads the fields of a cache file.
 type CacheReader
 	export var data as ByteArray
 	export var at as Count
-	export var failed as bool
 
 	static function over(consumes data ByteArray) returns CacheReader
-		return CacheReader{data: data, at: 0, failed: false}
+		return CacheReader{data: data, at: 0}
 	end 'over'
 
 	function atEnd() returns bool
-		return failed or at >= data.count()
+		return at >= data.count()
 	end 'atEnd'
 
 	// text is the next count bytes as text.
-	function text(mutates self, count Count) returns String
-		let stop = try at + count otherwise data.count() + 1
-		if failed or stop > data.count() 'short'
-			failed = true
-			return ""
-		end 'short'
-		let bytes = try data.slice(at, endIndex: stop).toArray() otherwise ByteArray.create(0)
+	function text(mutates self, count Count) returns String throws CacheEnd
+		let stop = try at + count otherwise throw CacheEnd.short
+		if stop > data.count() then throw CacheEnd.short
+		let bytes = try data.slice(at, endIndex: stop).toArray() otherwise panic("a slice inside the cache")
 		at = stop
 		return String.from(bytes)
 	end 'text'
 
 	// field is the next length and the text of that many bytes.
-	function field(mutates self) returns String
-		if failed or (try at + 8 otherwise data.count() + 1) > data.count() 'short'
-			failed = true
-			return ""
-		end 'short'
-		let length = try data.readWord64(at) otherwise 'short'
-			failed = true
-			return ""
-		end 'short'
-		at = try at + 8 otherwise panic("out of range")
-		return text(length as Count)
+	function field(mutates self) returns String throws CacheEnd
+		let stop = try at + lengthBytes otherwise throw CacheEnd.short
+		if stop > data.count() then throw CacheEnd.short
+		let length = try data.readWord64(at) otherwise throw CacheEnd.short
+		at = stop
+		return try text(length as Count)
 	end 'field'
 end 'CacheReader'

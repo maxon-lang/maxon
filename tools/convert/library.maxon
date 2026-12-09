@@ -30,8 +30,8 @@ type LibraryNames
 		for file in files 'files'
 			let dir = directoryOf(file)
 			for line in readFileText(file).split("\n") 'lines'
-				let name = helperDeclarationName(line)
-				if name != "" then helpers.upsert(name, value: dir.clone())
+				let name = try helperDeclarationName(line) otherwise continue 'lines'
+				helpers.upsert(name, value: dir.clone())
 			end 'lines'
 		end 'files'
 	end 'readHelpers'
@@ -51,19 +51,21 @@ type LibraryNames
 	end 'readWords'
 end 'LibraryNames'
 
+let publicWord = "public"
+
 // helperDeclarationName is the name a line `public type Name`, or of an enum, a union, an interface or a typealias, declares
-// at the top of a helper's file, or empty for any other line.
-function helperDeclarationName(line String) returns String
-	if not line.startsWith("public") then return ""
-	var at = afterBlanks(line, from: 6)
-	if at == 6 then return ""
+// at the top of a helper's file.
+function helperDeclarationName(line String) returns String throws NotTheForm
+	if not line.startsWith(publicWord) then throw NotTheForm.none
+	var at = afterBlanks(line, from: publicWord.byteLength())
+	if at == publicWord.byteLength() then throw NotTheForm.none
 	let wordEnd = identEnd(line, from: at)
 	let word = line.sliceBytes(at, endPos: wordEnd).clone()
-	if word != "type" and word != "enum" and word != "union" and word != "interface" and word != "typealias" then return ""
+	if word != "type" and word != "enum" and word != "union" and word != "interface" and word != "typealias" then throw NotTheForm.none
 	at = afterBlanks(line, from: wordEnd)
-	if at == wordEnd then return ""
+	if at == wordEnd then throw NotTheForm.none
 	let nameEnd = identEnd(line, from: at)
-	if nameEnd == at then return ""
+	if nameEnd == at then throw NotTheForm.none
 	return line.sliceBytes(at, endPos: nameEnd).clone()
 end 'helperDeclarationName'
 
@@ -167,7 +169,7 @@ function exportMembersNamingHelpers(mutates lines SourceLines, helpers NamesByNa
 		end 'function'
 		var namesHelper = false
 		for t in named 'named'
-			if t.kind == TokKind.ident and helpers.contains(t.text) and (try helpers.get(t.text) otherwise "") != dir then namesHelper = true
+			if t.kind == TokKind.ident and helpers.contains(t.text) and (try helpers.get(t.text) otherwise panic("a helper it holds")) != dir then namesHelper = true
 		end 'named'
 		if namesHelper then makeExport(lines.get(i))
 	end 'lines'
@@ -242,7 +244,7 @@ function namedByOtherModules(mutates run Run, root String, file String) returns 
 	var words = Names.create()
 	for (other, found) in run.library.words 'files'
 		if other == rel or (dir != "." and not other.startsWith("{dir}/")) then continue 'files'
-		if run.listing.contains(other) and (try run.listing.get(other) otherwise "") == module then continue 'files'
+		if run.listing.contains(other) and (try run.listing.get(other) otherwise panic("a file the listing holds")) == module then continue 'files'
 		for w in found 'words'
 			words.insert(w.clone())
 		end 'words'
@@ -336,8 +338,8 @@ function unmarkedDeclarations(lines SourceLines) returns Declarations
 		if at >= l.code.count() then at = l.code.count() - 1
 		open.push(DeclFrame.make(tabs, word: textAt(l.code, at: at)))
 		if not isDeclaredHere(enclosing) then continue 'lines'
-		let name = unmarkedDeclarationName(l.code)
-		if name != "" then found.push(Declaration.make(i, at: at, name: name, isType: isTypeWord(textAt(l.code, at: at))))
+		let name = try unmarkedDeclarationName(l.code) otherwise continue 'lines'
+		found.push(Declaration.make(i, at: at, name: name, isType: isTypeWord(textAt(l.code, at: at))))
 	end 'lines'
 	return found
 end 'unmarkedDeclarations'
@@ -385,14 +387,14 @@ function isDeclaringWord(word String) returns bool
 	return word == "function" or isTypeWord(word) or word == "let" or word == "var"
 end 'isDeclaringWord'
 
-// unmarkedDeclarationName is the name a line declares when the line has neither `public` nor `export`, or empty.
-function unmarkedDeclarationName(code Tokens) returns String
+// unmarkedDeclarationName is the name a line declares when the line has neither `public` nor `export`.
+function unmarkedDeclarationName(code Tokens) returns String throws NotTheForm
 	let at = skipModifiers(code)
 	let next = try at + 1 otherwise panic("out of range")
-	if next >= code.count() or kindAt(code, at: at) != TokKind.ident or not isDeclaringWord(textAt(code, at: at)) or kindAt(code, at: next) != TokKind.ident then return ""
+	if next >= code.count() or kindAt(code, at: at) != TokKind.ident or not isDeclaringWord(textAt(code, at: at)) or kindAt(code, at: next) != TokKind.ident then throw NotTheForm.none
 	for k in 0 upto at 'modifiers'
 		let word = textAt(code, at: k)
-		if word == "public" or word == "export" then return ""
+		if word == "public" or word == "export" then throw NotTheForm.none
 	end 'modifiers'
 	return textAt(code, at: next)
 end 'unmarkedDeclarationName'

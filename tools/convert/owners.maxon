@@ -49,7 +49,11 @@ function bindSpawns(lines SourceLines) returns SourceLines
 			if not spawn.found then break 'spawns'
 			var word = spawn.at
 			if textAt(l.code, at: word) != "spawn" then word = try word + 1 otherwise panic("out of range")
-			let name = freshName(lowerFirstWord(spawnedTypeAfter(l.code, from: try word + 1 otherwise panic("out of range"))), taken: taken)
+			var base = spawnedLocal
+			if let typeName = try spawnedTypeAfter(l.code, from: try word + 1 otherwise panic("out of range")) 'typed'
+				base = lowerFirstWord(typeName)
+			end 'typed'
+			let name = freshName(base, taken: taken)
 			var binding = SourceLine.make(l.origLine)
 			binding.indent = l.indent.clone()
 			binding.code.push(ident("let"))
@@ -126,9 +130,11 @@ function freshName(base String, mutates taken Names) returns String
 	return name
 end 'freshName'
 
+// spawnedLocal is the name of the local bound to a spawn whose target names no type.
+let spawnedLocal = "spawned"
+
 // lowerFirstWord is a type's name as a local's: its first letter lower case.
 function lowerFirstWord(name String) returns String
-	if name == "" then return "spawned"
 	return "{name.sliceBytes(0, endPos: 1).toLower()}{bytesFrom(name, start: 1)}"
 end 'lowerFirstWord'
 
@@ -162,7 +168,8 @@ function declareOwner(mutates code Tokens, at Count)
 	if textAt(code, at: 2) != "as" or at < 6 then return
 	let eq = at - 1
 	if textAt(code, at: eq - 1) != handleMember or textAt(code, at: eq - 2) != "." or kindAt(code, at: eq - 3) != TokKind.ident then return
-	if textAt(code, at: eq - 3) == spawnedTypeAfter(code, from: try at + 1 otherwise panic("out of range")) then setText(code, at: eq - 1, text: ownerMember)
+	let spawned = try spawnedTypeAfter(code, from: try at + 1 otherwise panic("out of range")) otherwise return
+	if textAt(code, at: eq - 3) == spawned then setText(code, at: eq - 1, text: ownerMember)
 end 'declareOwner'
 
 enum NoZeroArgMethod
@@ -239,8 +246,7 @@ typealias OwnerArrays = Array with OwnerArray
 // writeOwnerArrays applies the rule to every alias of an array of handles whose uses all qualify.
 function writeOwnerArrays(mutates lines SourceLines)
 	for i in 0 upto lines.count() 'lines'
-		let serviceName = handleArrayAlias((try lines.get(i) otherwise panic("out of range")).code)
-		if serviceName == "" then continue 'lines'
+		let serviceName = try handleArrayAlias((try lines.get(i) otherwise panic("out of range")).code) otherwise continue 'lines'
 		let alias = textAt((try lines.get(i) otherwise panic("out of range")).code, at: 1)
 		let arrays = ownerArraysOf(lines, decl: i, alias: alias, service: serviceName)
 		if not arrays.ok or arrays.arrays.count() == 0 then continue 'lines'
@@ -255,9 +261,9 @@ function writeOwnerArrays(mutates lines SourceLines)
 	end 'lines'
 end 'writeOwnerArrays'
 
-// handleArrayAlias is the service T of a line `typealias A = Array with T.handle`, or empty.
-function handleArrayAlias(code Tokens) returns String
-	if code.count() != 8 or textAt(code, at: 0) != "typealias" or textAt(code, at: 2) != "=" or textAt(code, at: 3) != "Array" or textAt(code, at: 4) != "with" or textAt(code, at: 6) != "." or textAt(code, at: 7) != handleMember then return ""
+// handleArrayAlias is the service T of a line `typealias A = Array with T.handle`.
+function handleArrayAlias(code Tokens) returns String throws NotTheForm
+	if code.count() != 8 or textAt(code, at: 0) != "typealias" or not readsAt(code, at: 2, texts: ["=", "Array", "with"]) or textAt(code, at: 6) != "." or textAt(code, at: 7) != handleMember then throw NotTheForm.none
 	return textAt(code, at: 5)
 end 'handleArrayAlias'
 
@@ -280,7 +286,7 @@ function ownerArraysOf(lines SourceLines, decl Count, alias String, service Stri
 		let code = lines.get(j).code.clone()
 		for (k, t) in code.enumerated() 'tokens'
 			if t.kind != TokKind.ident or t.text != alias or (k > 0 and textAt(code, at: k - 1) == ".") then continue 'tokens'
-			if k != 3 or code.count() < 7 or (textAt(code, at: 0) != "let" and textAt(code, at: 0) != "var") or textAt(code, at: 2) != "=" or textAt(code, at: 4) != "." or textAt(code, at: 5) != "create" or textAt(code, at: 6) != "(" then return FoundArrays.make(false, arrays: OwnerArrays.create(0))
+			if k != 3 or code.count() < 7 or (textAt(code, at: 0) != "let" and textAt(code, at: 0) != "var") or textAt(code, at: 2) != "=" or not readsAt(code, at: 4, texts: [".", "create", "("]) then return FoundArrays.make(false, arrays: OwnerArrays.create(0))
 			let a = OwnerArray.make(textAt(code, at: 1), decl: j, stop: scopeEnd(lines, from: j, depth: lines.get(j).indent.byteLength()))
 			if not ownerArrayQualifies(lines, a: a, service: service) then return FoundArrays.make(false, arrays: OwnerArrays.create(0))
 			out.push(a)
@@ -306,31 +312,33 @@ function ownerArrayQualifies(lines SourceLines, a OwnerArray, service String) re
 				continue 'tokens'
 			end 'get'
 			if method != "push" then return false
-			let owner = pushedOwner(code, k: k as Count)
-			if owner == "" or not spawnedBefore(lines, from: a.decl, at: j, name: owner, service: service) or namedAfter(lines, line: j, at: code.count(), stop: scopeEnd(lines, from: j, depth: (try lines.get(j) otherwise panic("out of range")).indent.byteLength()), name: owner) then return false
+			let owner = try pushedOwner(code, k: k as Count) otherwise return false
+			if not spawnedBefore(lines, from: a.decl, at: j, name: owner, service: service) or namedAfter(lines, line: j, at: code.count(), stop: scopeEnd(lines, from: j, depth: (try lines.get(j) otherwise panic("out of range")).indent.byteLength()), name: owner) then return false
 			pushes = try pushes + 1 otherwise panic("out of range")
 		end 'tokens'
 	end 'lines'
 	return pushes > 0
 end 'ownerArrayQualifies'
 
-// pushedOwner is the local whose owner the push at k gives, `xs.push(x)` or `xs.push(x.handle)`, or empty.
-function pushedOwner(code Tokens, k Count) returns String
+// pushedOwner is the local whose owner the push at k gives, `xs.push(x)` or `xs.push(x.handle)`.
+function pushedOwner(code Tokens, k Count) returns String throws NotTheForm
 	requires code.count() >= 1
 
 	let closing = findMatchingParen(code, openIdx: try k + 3 otherwise panic("out of range"))
-	if not closing.found or closing.at != code.count() - 1 then return ""
+	if not closing.found or closing.at != code.count() - 1 then throw NotTheForm.none
 	let arg = sliceBetween(code, start: try k + 4 otherwise panic("out of range"), stop: closing.at)
 	if arg.count() == 1 and kindAt(arg, at: 0) == TokKind.ident then return textAt(arg, at: 0)
 	if arg.count() == 3 and kindAt(arg, at: 0) == TokKind.ident and textAt(arg, at: 1) == "." and textAt(arg, at: 2) == handleMember then return textAt(arg, at: 0)
-	return ""
+	throw NotTheForm.none
 end 'pushedOwner'
 
 // spawnedBefore is whether a line between from and at binds name to a spawn of the service.
 function spawnedBefore(lines SourceLines, from Count, at Count, name String, service String) returns bool
 	for j in try from + 1 otherwise panic("out of range") upto at 'lines'
 		let binding = spawnBinding((try lines.get(j) otherwise panic("out of range")).code)
-		if binding.found and binding.name == name and spawnedTypeAfter((try lines.get(j) otherwise panic("out of range")).code, from: try binding.at + 1 otherwise panic("out of range")) == service then return true
+		if not binding.found or binding.name != name then continue 'lines'
+		let spawned = try spawnedTypeAfter((try lines.get(j) otherwise panic("out of range")).code, from: try binding.at + 1 otherwise panic("out of range")) otherwise continue 'lines'
+		if spawned == service then return true
 	end 'lines'
 	return false
 end 'spawnedBefore'
@@ -353,8 +361,7 @@ function ownerArrayUses(toks Tokens, name String) returns Tokens
 		if kindAt(code, at: at) != TokKind.ident or textAt(code, at: at) != name or (at > 0 and textAt(code, at: at - 1) == ".") or textAt(code, at: at + 1) != "." or textAt(code, at: at + 3) != "(" then continue 'tokens'
 		let method = textAt(code, at: at + 2)
 		if method == "push" 'push'
-			let owner = pushedOwner(code, k: at)
-			if owner != "" 'owner'
+			if let owner = try pushedOwner(code, k: at) 'owner'
 				var out = sliceBetween(code, start: 0, stop: at + 4)
 				out.push(ident(owner))
 				out.push(punct(")"))

@@ -163,7 +163,7 @@ function written(text String, origLine Count) returns SourceLines
 end 'written'
 
 // SocketDeclaration is the name a line binds a new socket to, `let NAME = try TcpClient.connect(...)` or
-// `if let NAME = ...`, empty for none, and whether it is an `if let`.
+// `if let NAME = ...`, and whether it is an `if let`.
 type SocketDeclaration
 	export var name as String
 	export var ifLet as bool
@@ -173,11 +173,18 @@ type SocketDeclaration
 	end 'make'
 end 'SocketDeclaration'
 
-function socketDeclaration(l SourceLine) returns SocketDeclaration
+enum NoSocketDeclaration
+	none
+end 'NoSocketDeclaration'
+
+function socketDeclaration(l SourceLine) returns SocketDeclaration throws NoSocketDeclaration
 	let c = l.code.clone()
-	if c.count() >= 4 and (textAt(c, at: 0) == "let" or textAt(c, at: 0) == "var") and kindAt(c, at: 1) == TokKind.ident and textAt(c, at: 2) == "=" and opensSocket(c) then return SocketDeclaration.make(textAt(c, at: 1), ifLet: false)
-	if c.count() >= 5 and textAt(c, at: 0) == "if" and textAt(c, at: 1) == "let" and kindAt(c, at: 2) == TokKind.ident and textAt(c, at: 3) == "=" and opensSocket(c) then return SocketDeclaration.make(textAt(c, at: 2), ifLet: true)
-	return SocketDeclaration.make("", ifLet: false)
+	let ifLet = textAt(c, at: 0) == "if"
+	var word = 0 as Count
+	if ifLet then word = 1
+	let binds = textAt(c, at: word) == "let" or (textAt(c, at: word) == "var" and not ifLet)
+	if c.count() < word + 4 or not binds or kindAt(c, at: word + 1) != TokKind.ident or textAt(c, at: word + 2) != "=" or not opensSocket(c) then throw NoSocketDeclaration.none
+	return SocketDeclaration.make(textAt(c, at: word + 1), ifLet: ifLet)
 end 'socketDeclaration'
 
 // socketParameters are the names of the parameters a function line declares of a socket type.
@@ -211,8 +218,9 @@ function rewriteSocketEndings(consumes lines SourceLines, expectsError bool) ret
 	var names = StringArray.create(0)
 	for l in out 'names'
 		if not l.isCode() then continue 'names'
-		let decl = socketDeclaration(l)
-		if decl.name != "" and not names.contains(decl.name) then names.push(decl.name.clone())
+		if let decl = try socketDeclaration(l) 'declared'
+			if not names.contains(decl.name) then names.push(decl.name.clone())
+		end 'declared'
 		for p in socketParameters(l) 'parameters'
 			if not names.contains(p) then names.push(p.clone())
 		end 'parameters'
@@ -330,8 +338,8 @@ type SocketScope
 		for i in 0 upto lines.count() 'lines'
 			let l = lines.get(i)
 			if not l.isCode() then continue 'lines'
-			let decl = socketDeclaration(l)
-			if decl.name == "" or decl.ifLet then continue 'lines'
+			let decl = try socketDeclaration(l) otherwise continue 'lines'
+			if decl.ifLet then continue 'lines'
 			let depth = indentDepth(l)
 			var from = i + 1
 			let n = l.code.count()
@@ -397,16 +405,11 @@ function endAtExits(consumes source SourceLines) returns SourceLines
 	var out = SourceLines.create(0)
 	var serial = 0 as Count
 	for (k, l) in lines.enumerated() 'write'
-		for name in try before.get(k) otherwise panic("out of range") 'closes'
-			out.append(written("{l.indent}{socketClose(name)}", origLine: l.origLine))
-		end 'closes'
+		out.append(closesWritten(try before.get(k) otherwise panic("out of range"), indent: l.indent, origLine: l.origLine))
 		let resultNames = try results.get(k) otherwise panic("out of range")
 		if resultNames.count() > 0 'result'
 			out.append(written("{l.indent}let {socketResult} = {renderCodeTokens(tokensFrom(l.code, start: 1))}", origLine: l.origLine))
-			for name in resultNames 'closes'
-				out.append(written("{l.indent}{socketClose(name)}", origLine: l.origLine))
-			end 'closes'
-			out.append(written("{l.indent}return {socketResult}", origLine: l.origLine))
+			out.append(closedReturn(l, names: resultNames, result: socketResult))
 			continue 'write'
 		end 'result'
 		let blockNames = try blocks.get(k) otherwise panic("out of range")
@@ -416,16 +419,37 @@ function endAtExits(consumes source SourceLines) returns SourceLines
 		end 'plain'
 		let other = textIndex(codeTexts(l.code), text: "otherwise").at
 		serial = try serial + 1 otherwise panic("out of range")
-		let label = "'{closedExit}{serial}'"
-		out.append(written("{l.indent}{renderCodeTokens(sliceBetween(l.code, start: 0, stop: other))} otherwise {label}", origLine: l.origLine))
-		for name in blockNames 'closes'
-			out.append(written("{l.indent}\t{socketClose(name)}", origLine: l.origLine))
-		end 'closes'
-		out.append(written("{l.indent}\t{renderCodeTokens(tokensFrom(l.code, start: try other + 1 otherwise panic("out of range")))}", origLine: l.origLine))
-		out.append(written("{l.indent}end {label}", origLine: l.origLine))
+		let head = "{renderCodeTokens(sliceBetween(l.code, start: 0, stop: other))} otherwise"
+		let last = renderCodeTokens(tokensFrom(l.code, start: try other + 1 otherwise panic("out of range")))
+		out.append(closingHandler(l, head: head, label: "'{closedExit}{serial}'", names: blockNames, last: last))
 	end 'write'
 	return out
 end 'endAtExits'
+
+// closesWritten is a close of each of the names, at the indent.
+function closesWritten(names StringArray, indent String, origLine Count) returns SourceLines
+	var out = SourceLines.create(0)
+	for name in names 'closes'
+		out.append(written("{indent}{socketClose(name)}", origLine: origLine))
+	end 'closes'
+	return out
+end 'closesWritten'
+
+// closedReturn closes the names after the line, then returns the value that a let took into result.
+function closedReturn(l SourceLine, names StringArray, result String) returns SourceLines
+	var out = closesWritten(names, indent: l.indent, origLine: l.origLine)
+	out.append(written("{l.indent}return {result}", origLine: l.origLine))
+	return out
+end 'closedReturn'
+
+// closingHandler is the line's head with a block handler of the label, which closes the names and then runs last.
+function closingHandler(l SourceLine, head String, label String, names StringArray, last String) returns SourceLines
+	var out = written("{l.indent}{head} {label}", origLine: l.origLine)
+	out.append(closesWritten(names, indent: "{l.indent}\t", origLine: l.origLine))
+	out.append(written("{l.indent}\t{last}", origLine: l.origLine))
+	out.append(written("{l.indent}end {label}", origLine: l.origLine))
+	return out
+end 'closingHandler'
 
 // closeBeforeFailures closes each socket that a `let` or a `var` binds before a try of its scope that passes its failure on
 // while the socket is open, as maxon's failure drops it and so closes it: the try's statement gets a block handler that closes
@@ -453,23 +477,11 @@ function closeBeforeFailures(lines SourceLines) returns SourceLines
 		let label = "'{failedExit}{serial}'"
 		let returning = l.first() == "return"
 		let result = "{failedExit}Result{serial}"
-		if returning 'returns'
-			// The value is taken first, and the sockets are closed on both paths before it is returned.
-			out.append(written("{l.indent}let {result} = {renderCodeTokens(tokensFrom(l.code, start: 1))} otherwise ({passedFailure}) {label}", origLine: l.origLine))
-		end 'returns' else 'statement'
-			out.append(written("{l.indent}{renderCodeTokens(l.code)} otherwise ({passedFailure}) {label}", origLine: l.origLine))
-		end 'statement'
-		for name in closingNames 'closes'
-			out.append(written("{l.indent}\t{socketClose(name)}", origLine: l.origLine))
-		end 'closes'
-		out.append(written("{l.indent}\tthrow {passedFailure}", origLine: l.origLine))
-		out.append(written("{l.indent}end {label}", origLine: l.origLine))
-		if returning 'closesAfter'
-			for name in closingNames 'closes'
-				out.append(written("{l.indent}{socketClose(name)}", origLine: l.origLine))
-			end 'closes'
-			out.append(written("{l.indent}return {result}", origLine: l.origLine))
-		end 'closesAfter'
+		var head = "{renderCodeTokens(l.code)} otherwise ({passedFailure})"
+		// The value is taken first, and the sockets are closed on both paths before it is returned.
+		if returning then head = "let {result} = {renderCodeTokens(tokensFrom(l.code, start: 1))} otherwise ({passedFailure})"
+		out.append(closingHandler(l, head: head, label: label, names: closingNames, last: "throw {passedFailure}"))
+		if returning then out.append(closedReturn(l, names: closingNames, result: result))
 	end 'write'
 	return out
 end 'closeBeforeFailures'
@@ -716,7 +728,7 @@ function tryBareCloses(mutates lines SourceLines, names StringArray)
 	for i in 0 upto lines.count() 'lines'
 		let l = try lines.get(i) otherwise panic("out of range")
 		if not l.isCode() or l.code.count() != 5 or not names.contains(textAt(l.code, at: 0)) then continue 'lines'
-		if textAt(l.code, at: 1) == "." and textAt(l.code, at: 2) == "close" and textAt(l.code, at: 3) == "(" and textAt(l.code, at: 4) == ")" 'close'
+		if readsAt(l.code, at: 1, texts: [".", "close", "(", ")"]) 'close'
 			let closing = written(socketClose(textAt(l.code, at: 0)), origLine: l.origLine)
 			setCode(lines, at: i, code: (try closing.get(0) otherwise panic("out of range")).code.clone())
 		end 'close'
@@ -743,8 +755,7 @@ function closeAtScopeEnds(consumes lines SourceLines) returns SourceLines
 	for i in 0 upto lines.count() 'lines'
 		let l = lines.get(i)
 		if not l.isCode() then continue 'lines'
-		let decl = socketDeclaration(l)
-		if decl.name == "" then continue 'lines'
+		let decl = try socketDeclaration(l) otherwise continue 'lines'
 		let name = decl.name.clone()
 		let depth = indentDepth(l)
 		let bodyDepth = (try depth + 1 otherwise panic("out of range")) if decl.ifLet else depth
@@ -821,7 +832,7 @@ function endsEndlessLoop(lines SourceLines, last Count) returns bool
 			if l.isCode() and hasText(l.code, text: "break") then return false
 			continue 'up'
 		end 'inner'
-		return indentDepth(l) == indentDepth(stop) and l.code.count() == 3 and textAt(l.code, at: 0) == "while" and textAt(l.code, at: 1) == "true" and textAt(l.code, at: 2) == label
+		return indentDepth(l) == indentDepth(stop) and l.code.count() == 3 and readsAt(l.code, at: 0, texts: ["while", "true", label])
 	end 'up'
 	return false
 end 'endsEndlessLoop'
@@ -840,15 +851,7 @@ function hoistInlineExits(consumes lines SourceLines) returns SourceLines
 			continue 'lines'
 		end 'plain'
 		while true 'hoist'
-			var at = Found.nowhere()
-			var k = 1 as Count
-			while (k + 1) < l.code.count() 'find'
-				if textAt(l.code, at: k) == "(" and textAt(l.code, at: k + 1) == "try" 'found'
-					at = Found.of(k)
-					break 'find'
-				end 'found'
-				k = k + 1
-			end 'find'
+			let at = firstReading(l.code, from: 1, texts: ["(", "try"])
 			if not at.found then break 'hoist'
 			let closeAt = findMatchingParen(l.code, openIdx: at.at)
 			if not closeAt.found then break 'hoist'
@@ -859,16 +862,15 @@ function hoistInlineExits(consumes lines SourceLines) returns SourceLines
 			serial = try serial + 1 otherwise panic("out of range")
 			let name = "{hoistedValue}{serial}"
 			out.append(written("{l.indent}let {name} = {renderCodeTokens(inner)}", origLine: l.origLine))
-			var code = Tokens.create(0)
+			var kept = at.at
+			var resumed = try closeAt.at + 1 otherwise panic("out of range")
 			if kindAt(l.code, at: try at.at - 1 otherwise panic("out of range")) == TokKind.ident 'call'
-				code = sliceBetween(l.code, start: 0, stop: try at.at + 1 otherwise panic("out of range"))
-				code.push(ident(name))
-				code.append(tokensFrom(l.code, start: closeAt.at))
-			end 'call' else 'group'
-				code = sliceBetween(l.code, start: 0, stop: at.at)
-				code.push(ident(name))
-				code.append(tokensFrom(l.code, start: try closeAt.at + 1 otherwise panic("out of range")))
-			end 'group'
+				kept = try at.at + 1 otherwise panic("out of range")
+				resumed = closeAt.at
+			end 'call'
+			var code = sliceBetween(l.code, start: 0, stop: kept)
+			code.push(ident(name))
+			code.append(tokensFrom(l.code, start: resumed))
 			l.code = code
 		end 'hoist'
 		out.push(l)
@@ -979,8 +981,8 @@ function holdsSocketBefore(lines SourceLines, header Count, at Count, names Stri
 	for k in try header + 1 otherwise panic("out of range") upto at 'lines'
 		let l = try lines.get(k) otherwise panic("out of range")
 		if not l.isCode() then continue 'lines'
-		let decl = socketDeclaration(l)
-		if decl.name == "" or not names.contains(decl.name) or indentDepth(l) > depth then continue 'lines'
+		let decl = try socketDeclaration(l) otherwise continue 'lines'
+		if not names.contains(decl.name) or indentDepth(l) > depth then continue 'lines'
 		let ownDepth = indentDepth(l)
 		var ended = false
 		var left = false

@@ -37,6 +37,8 @@ let lexerErrorPrefix = "error E1"
 
 let syntaxErrorPrefix = "error E2"
 
+let parserErrorMarker = "error E2010:"
+
 let errorExpectation = "maxoncstderr"
 
 // maxon's one `acquire` block takes the states of several services at once (its reference, "Atomic Updates"), which
@@ -92,19 +94,18 @@ function convertSpec(mutates run Run, file String, src String) returns FileResul
 	var i = 0 as Count
 	while i < lines.count() 'lines'
 		let line = lines.get(i).clone()
-		let fence = openingFence(line)
-		if fence != "" 'fence'
+		if let fence = try openingFence(line) 'fence'
 			let close = closingFence(lines, open: i, fence: fence)
-			let first = i + 1
-			let body = sliceBetween(lines, start: first, stop: close)
-			if inTests and c.open and trimSpace(bytesFrom(line, start: fence.byteLength())) == specSourceInfo 'source'
+			let info = bytesFrom(line, start: fence.byteLength())
+			let body = sliceBetween(lines, start: i + 1, stop: close)
+			if inTests and c.open and isSourceBlock(info) 'source'
 				c.convertBlock(run, body: body, firstLine: i + 2)
 				c.out.push(line.clone())
 				c.out.append(c.block.clone())
 				if close < lines.count() then c.out.push(lines.get(close).clone())
 			end 'source' else 'other'
-				if c.open and isErrorExpectation(line) 'expectation'
-					if not c.expectsError then c.firstExpected = firstErrorCode(body)
+				if c.open and isErrorExpectation(info) 'expectation'
+					if not c.expectsError then c.firstExpectsRegion = firstErrorIsRegion(body)
 					c.expectsError = true
 					c.expectsSyntaxError = c.expectsSyntaxError or hasSyntaxError(body)
 					c.expected.append(body.clone())
@@ -126,12 +127,12 @@ function convertSpec(mutates run Run, file String, src String) returns FileResul
 		end 'positions' else if line.startsWith(specTestMarker) 'test'
 			c.closeTest()
 			c.startTest(line)
-			let from = i + 1
-			var names = programNamesOf(testSource(lines, from: from))
-			names.expectsError = caseExpectsError(lines, from: from)
-			names.errorLines = caseErrorLines(lines, from: from)
-			names.parseErrorLines = caseParseErrorLines(lines, from: from)
-			names.keepsLines = caseOutputNamesLines(lines, from: from)
+			let fences = caseFences(lines, from: i + 1)
+			var names = programNamesOf(testSource(lines, fences: fences))
+			names.expectsError = caseExpectsError(lines, fences: fences)
+			names.errorLines = caseErrorLines(lines, fences: fences, parserOnly: false)
+			names.parseErrorLines = caseErrorLines(lines, fences: fences, parserOnly: true)
+			names.keepsLines = caseOutputNamesLines(lines, fences: fences)
 			c.names = names
 		end 'test' else if line.startsWith(specHeadingPrefix) 'heading'
 			c.closeTest()
@@ -167,8 +168,9 @@ type SpecConverter
 	// no longer names the same text; expectsError is whether the case has a compiler-error expectation.
 	export var moved as bool
 	export var expectsError as bool
-	// firstExpected is the code of the first error the case's first compiler-error expectation names, or empty.
-	export var firstExpected as String
+	// firstExpectsRegion is whether the first error that the case's first compiler-error expectation names has one of maxon's
+	// codes for the rules of its regions.
+	export var firstExpectsRegion as bool
 	// rejected holds the kinds of the case's blocks that minimaxon does not parse; expectsSyntaxError is whether the case
 	// expects such an error, which makes them the point of the case and no reason to skip it.
 	export var rejected as StringArray
@@ -184,7 +186,7 @@ type SpecConverter
 	export var names as ProgramNames
 
 	static function of(consumes file String, consumes warnings Warnings) returns SpecConverter
-		return SpecConverter{file: file, out: StringArray.create(0), tests: SpecTests.create(0), warnings: warnings, open: false, markerAt: 0, kinds: StringArray.create(0), warningsAt: 0, moved: false, expectsError: false, firstExpected: "", rejected: StringArray.create(0), expectsSyntaxError: false, expected: StringArray.create(0), block: StringArray.create(0), blockFirst: 0, names: ProgramNames.withSpawned(StringArray.create(0))}
+		return SpecConverter{file: file, out: StringArray.create(0), tests: SpecTests.create(0), warnings: warnings, open: false, markerAt: 0, kinds: StringArray.create(0), warningsAt: 0, moved: false, expectsError: false, firstExpectsRegion: false, rejected: StringArray.create(0), expectsSyntaxError: false, expected: StringArray.create(0), block: StringArray.create(0), blockFirst: 0, names: ProgramNames.withSpawned(StringArray.create(0))}
 	end 'of'
 
 	function startTest(mutates self, marker String)
@@ -198,7 +200,7 @@ type SpecConverter
 		expected = StringArray.create(0)
 		moved = false
 		expectsError = false
-		firstExpected = ""
+		firstExpectsRegion = false
 		expectsSyntaxError = false
 		out.push(marker.clone())
 	end 'startTest'
@@ -211,7 +213,7 @@ type SpecConverter
 				if not expectsRefusal(expected, message: bytesFrom(kind, start: rejectedKindPrefix.byteLength())) then kinds.push(kind.clone())
 			end 'kinds'
 		end 'rejected'
-		if isRegionCode(firstExpected) 'region'
+		if firstExpectsRegion 'region'
 			for k in 0 upto kinds.count() 'kinds'
 				if kinds.get(k) == serviceAcquireWarning then kinds.set(k, value: regionAcquireWarning)
 			end 'kinds'
@@ -357,86 +359,82 @@ function endsCase(line String) returns bool
 	return line.startsWith(specTestMarker) or line.startsWith(specHeadingPrefix)
 end 'endsCase'
 
-// testSource is the source of every ```maxon block of the test whose lines start at from, up to the next test or heading.
-function testSource(lines StringArray, from Count) returns String
-	var src = StringArray.create(0)
-	var i = from
-	while i < lines.count() 'lines'
-		let line = lines.get(i)
-		if endsCase(line) then break 'lines'
-		let fence = openingFence(line)
-		if fence != "" 'fence'
-			let close = closingFence(lines, open: i, fence: fence)
-			if trimSpace(bytesFrom(line, start: fence.byteLength())) == specSourceInfo then src.append(sliceBetween(lines, start: i + 1, stop: close))
-			i = close
-		end 'fence'
-		i = try i + 1 otherwise panic("out of range")
-	end 'lines'
-	return src.joined(separator: "\n")
-end 'testSource'
+// Fence is a fenced block of a test's case: the line that opens it, the line that closes it (the count of the lines when the
+// file ends inside it), and the info that follows the opening backticks.
+type Fence
+	var open as Count
+	var close as Count
+	var info as String
 
-// caseExpectsError is whether the case that starts at from has a compiler-error expectation.
-function caseExpectsError(lines StringArray, from Count) returns bool
-	var i = from
-	while i < lines.count() 'lines'
-		let line = lines.get(i)
-		if endsCase(line) then return false
-		let fence = openingFence(line)
-		if fence != "" 'fence'
-			if isErrorExpectation(line) then return true
-			i = closingFence(lines, open: i, fence: fence)
-		end 'fence'
-		i = try i + 1 otherwise panic("out of range")
-	end 'lines'
-	return false
-end 'caseExpectsError'
+	static function make(open Count, close Count, consumes info String) returns Fence
+		return Fence{open: open, close: close, info: info}
+	end 'make'
 
-// caseErrorLines is the lines of the block of the test whose lines start at from that its compile-error expectations name:
-// each `<fragment>:L:` of them.
-function caseErrorLines(lines StringArray, from Count) returns Counts
-	var out = Counts.create(0)
+	function body(lines StringArray) returns StringArray
+		return sliceBetween(lines, start: try open + 1 otherwise panic("out of range"), stop: close)
+	end 'body'
+end 'Fence'
+
+typealias Fences = Array with Fence
+
+// caseFences are the fenced blocks of the test whose lines start at from, up to the next test or heading.
+function caseFences(lines StringArray, from Count) returns Fences
+	var out = Fences.create(0)
 	var i = from
 	while i < lines.count() 'lines'
 		let line = lines.get(i)
 		if endsCase(line) then return out
-		let fence = openingFence(line)
-		if fence == "" 'plain'
+		let fence = try openingFence(line) otherwise 'plain'
 			i = i + 1
 			continue 'lines'
 		end 'plain'
 		let close = closingFence(lines, open: i, fence: fence)
-		if isErrorExpectation(line) 'expectation'
-			for l in sliceBetween(lines, start: i + 1, stop: close) 'expected'
-				fragmentLines(l, into: out)
-			end 'expected'
-		end 'expectation'
+		out.push(Fence.make(i, close: close, info: bytesFrom(line, start: fence.byteLength())))
 		i = try close + 1 otherwise panic("out of range")
 	end 'lines'
 	return out
+end 'caseFences'
+
+// testSource is the source of every ```maxon block of the case.
+function testSource(lines StringArray, fences Fences) returns String
+	var src = StringArray.create(0)
+	for f in fences 'fences'
+		if isSourceBlock(f.info) then src.append(f.body(lines))
+	end 'fences'
+	return src.joined(separator: "\n")
+end 'testSource'
+
+// caseExpectsError is whether the case has a compiler-error expectation.
+function caseExpectsError(lines StringArray, fences Fences) returns bool
+	for f in fences 'fences'
+		if isErrorExpectation(f.info) then return true
+	end 'fences'
+	return false
+end 'caseExpectsError'
+
+// caseErrorLines is the lines of the case's block that its compile-error expectations name: each `<fragment>:L:` of them, of
+// maxon's parser's errors (E2010) alone where parserOnly.
+function caseErrorLines(lines StringArray, fences Fences, parserOnly bool) returns Counts
+	var out = Counts.create(0)
+	for f in fences 'fences'
+		if not isErrorExpectation(f.info) then continue 'fences'
+		for l in f.body(lines) 'expected'
+			if not parserOnly or l.contains(parserErrorMarker) then fragmentLines(l, into: out)
+		end 'expected'
+	end 'fences'
+	return out
 end 'caseErrorLines'
 
-// fragmentLines adds the line of each `<fragment>:L:` of text to into.
 // caseOutputNamesLines is whether a stdout or stderr block of the case names a line of a program, `name.maxon:` and a digit,
 // as an assertion's failure prints where it stands.
-function caseOutputNamesLines(lines StringArray, from Count) returns bool
-	var i = from
-	while i < lines.count() 'lines'
-		let line = lines.get(i)
-		if endsCase(line) then return false
-		let fence = openingFence(line)
-		if fence == "" 'plain'
-			i = i + 1
-			continue 'lines'
-		end 'plain'
-		let close = closingFence(lines, open: i, fence: fence)
-		let kind = bytesFrom(line, start: fence.byteLength()).toLower()
-		if kind.startsWith("stdout") or kind.startsWith("stderr") 'output'
-			for l in sliceBetween(lines, start: i + 1, stop: close) 'text'
-				if namesSourceLine(l) then return true
-			end 'text'
-		end 'output'
-		i = try close + 1 otherwise panic("out of range")
-	end 'lines'
+function caseOutputNamesLines(lines StringArray, fences Fences) returns bool
+	for f in fences 'fences'
+		let kind = f.info.toLower()
+		if not kind.startsWith("stdout") and not kind.startsWith("stderr") then continue 'fences'
+		for l in f.body(lines) 'text'
+			if namesSourceLine(l) then return true
+		end 'text'
+	end 'fences'
 	return false
 end 'caseOutputNamesLines'
 
@@ -449,29 +447,7 @@ function namesSourceLine(text String) returns bool
 	return false
 end 'namesSourceLine'
 
-// caseParseErrorLines is caseErrorLines of the expected errors that are maxon's parser's, E2010.
-function caseParseErrorLines(lines StringArray, from Count) returns Counts
-	var out = Counts.create(0)
-	var i = from
-	while i < lines.count() 'lines'
-		let line = lines.get(i)
-		if endsCase(line) then return out
-		let fence = openingFence(line)
-		if fence == "" 'plain'
-			i = i + 1
-			continue 'lines'
-		end 'plain'
-		let close = closingFence(lines, open: i, fence: fence)
-		if isErrorExpectation(line) 'expectation'
-			for l in sliceBetween(lines, start: i + 1, stop: close) 'expected'
-				if l.contains("error E2010:") then fragmentLines(l, into: out)
-			end 'expected'
-		end 'expectation'
-		i = try close + 1 otherwise panic("out of range")
-	end 'lines'
-	return out
-end 'caseParseErrorLines'
-
+// fragmentLines adds the line of each `<fragment>:L:` of text to into.
 function fragmentLines(text String, mutates into Counts)
 	for start in positionsAfterMarker(text, marker: "<fragment>:") 'positions'
 		let stop = digitsEnd(text, from: start)
@@ -512,13 +488,13 @@ function namesSource(marker String) returns bool
 	return name.endsWith(".maxon") or name.endsWith(".maxtest")
 end 'namesSource'
 
-// openingFence is the run of backticks that opens a fenced block on the line, or empty for a line that opens none.
-function openingFence(line String) returns String
+// openingFence is the run of backticks that opens a fenced block on the line.
+function openingFence(line String) returns String throws NotTheForm
 	var n = 0 as Count
 	while n < line.byteLength() and line.byteAt(n) == backtickByte 'ticks'
 		n = n + 1
 	end 'ticks'
-	if n < specFenceWidth then return ""
+	if n < specFenceWidth then throw NotTheForm.none
 	return bytesBefore(line, stop: n)
 end 'openingFence'
 
@@ -536,29 +512,39 @@ function closingFence(lines StringArray, open Count, fence String) returns Count
 	return lines.count()
 end 'closingFence'
 
-// isErrorExpectation is whether the fence line opens a compiler-error block, with or without a target qualifier.
-function isErrorExpectation(fenceLine String) returns bool
-	var at = 0 as Count
-	while at < fenceLine.byteLength() and fenceLine.byteAt(at) == backtickByte 'ticks'
-		at = at + 1
-	end 'ticks'
-	return bytesFrom(fenceLine, start: at).toLower().startsWith(errorExpectation)
+// isSourceBlock is whether the info after a fence's backticks opens a ```maxon block.
+function isSourceBlock(info String) returns bool
+	return trimSpace(info) == specSourceInfo
+end 'isSourceBlock'
+
+// isErrorExpectation is whether the info after a fence's backticks opens a compiler-error block, with or without a target
+// qualifier.
+function isErrorExpectation(info String) returns bool
+	return info.toLower().startsWith(errorExpectation)
 end 'isErrorExpectation'
 
-// firstErrorCode is the code of the first error line of an expectation block, or empty.
-function firstErrorCode(block StringArray) returns String
+let errorLinePrefix = "error E"
+
+// errorCodeStart and errorCodeEnd bound the code `E1234` of an error line, after its `error `.
+let errorCodeStart = 6 as Count
+
+let errorCodeEnd = 11 as Count
+
+// firstErrorIsRegion is whether the first error line of an expectation block has one of maxon's codes for the rules of its
+// regions.
+function firstErrorIsRegion(block StringArray) returns bool
 	for line in block 'lines'
-		if line.startsWith("error E") and line.byteLength() >= 11 then return line.sliceBytes(6, endPos: 11).clone()
+		if line.startsWith(errorLinePrefix) and line.byteLength() >= errorCodeEnd then return isRegionCode(line.sliceBytes(errorCodeStart, endPos: errorCodeEnd).clone())
 	end 'lines'
-	return ""
-end 'firstErrorCode'
+	return false
+end 'firstErrorIsRegion'
 
 // expectsRefusal is whether an error line of the expectation ends with the message minimaxon's parser refused the source
 // with, after the place it names: the case expects that refusal.
 function expectsRefusal(expected StringArray, message String) returns bool
 	if message == "" then return false
 	for line in expected 'lines'
-		if line.startsWith("error E") and line.endsWith(": {message}") then return true
+		if line.startsWith(errorLinePrefix) and line.endsWith(": {message}") then return true
 	end 'lines'
 	return false
 end 'expectsRefusal'

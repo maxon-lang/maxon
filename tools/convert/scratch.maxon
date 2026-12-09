@@ -14,11 +14,11 @@ function callTokens(receiver String, method String) returns Tokens
 	return out
 end 'callTokens'
 
-// scratchResizeName is the receiver of a statement `s.resize(n)`, or empty.
-function scratchResizeName(code Tokens) returns String
-	if code.count() < 5 or kindAt(code, at: 0) != TokKind.ident or textAt(code, at: 1) != "." or textAt(code, at: 2) != "resize" or textAt(code, at: 3) != "(" then return ""
+// scratchResizeName is the receiver of a statement `s.resize(n)`.
+function scratchResizeName(code Tokens) returns String throws NotTheForm
+	if code.count() < 5 or kindAt(code, at: 0) != TokKind.ident or not readsAt(code, at: 1, texts: [".", "resize", "("]) then throw NotTheForm.none
 	let closing = findMatchingParen(code, openIdx: 3)
-	if not closing.found or closing.at != code.count() - 1 then return ""
+	if not closing.found or closing.at != code.count() - 1 then throw NotTheForm.none
 	return textAt(code, at: 0)
 end 'scratchResizeName'
 
@@ -34,17 +34,18 @@ end 'methodCallLine'
 function rewriteFilledPrefix(mutates lines SourceLines) returns SourceLines
 	var out = SourceLines.create(0)
 	for i in 0 upto lines.count() 'lines'
-		let name = scratchResizeName((try lines.get(i) otherwise panic("out of range")).code)
-		if name == "" or not fillsPrefix(lines, at: i, name: name) 'keep'
-			out.push((try lines.get(i) otherwise panic("out of range")).clone())
-			continue 'lines'
-		end 'keep'
-		let l = try lines.get(i) otherwise panic("out of range")
-		let size = sliceBetween(l.code, start: 4, stop: try l.code.count() - 1 otherwise panic("out of range"))
-		var zero = Tokens.create(0)
-		zero.push(Token.of(TokKind.int, text: "0"))
-		out.push(methodCallLine(l, receiver: name, method: "truncate", args: zero))
-		out.push(methodCallLine(l, receiver: name, method: "reserve", args: size))
+		if let name = try scratchResizeName((try lines.get(i) otherwise panic("out of range")).code) 'resize'
+			if fillsPrefix(lines, at: i, name: name) 'filled'
+				let l = try lines.get(i) otherwise panic("out of range")
+				let size = sliceBetween(l.code, start: 4, stop: try l.code.count() - 1 otherwise panic("out of range"))
+				var zero = Tokens.create(0)
+				zero.push(Token.of(TokKind.int, text: "0"))
+				out.push(methodCallLine(l, receiver: name, method: "truncate", args: zero))
+				out.push(methodCallLine(l, receiver: name, method: "reserve", args: size))
+				continue 'lines'
+			end 'filled'
+		end 'resize'
+		out.push((try lines.get(i) otherwise panic("out of range")).clone())
 	end 'lines'
 	return out
 end 'rewriteFilledPrefix'

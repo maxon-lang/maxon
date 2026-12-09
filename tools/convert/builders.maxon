@@ -7,8 +7,7 @@ function rewriteStringBuilders(mutates lines SourceLines)
 	for i in 0 upto lines.count() 'lines'
 		let l = try lines.get(i) otherwise panic("out of range")
 		if l.removed then continue 'lines'
-		let name = builderDeclName(l.code)
-		if name == "" then continue 'lines'
+		let name = try builderDeclName(l.code) otherwise continue 'lines'
 		let found = builderUses(lines, decl: i, name: name)
 		if not found.ok then continue 'lines'
 		var code = Tokens.create(0)
@@ -26,10 +25,10 @@ function rewriteStringBuilders(mutates lines SourceLines)
 	end 'lines'
 end 'rewriteStringBuilders'
 
-// builderDeclName is the name a line `let b = StringBuilder.create()` or `var b = ...` declares, or empty.
-function builderDeclName(code Tokens) returns String
-	if code.count() != 8 or (textAt(code, at: 0) != "let" and textAt(code, at: 0) != "var") or kindAt(code, at: 1) != TokKind.ident or textAt(code, at: 2) != "=" then return ""
-	if textAt(code, at: 3) != "StringBuilder" or textAt(code, at: 4) != "." or textAt(code, at: 5) != "create" or textAt(code, at: 6) != "(" or textAt(code, at: 7) != ")" then return ""
+// builderDeclName is the name a line `let b = StringBuilder.create()` or `var b = ...` declares.
+function builderDeclName(code Tokens) returns String throws NotTheForm
+	if code.count() != 8 or (textAt(code, at: 0) != "let" and textAt(code, at: 0) != "var") or kindAt(code, at: 1) != TokKind.ident or textAt(code, at: 2) != "=" then throw NotTheForm.none
+	if not readsAt(code, at: 3, texts: ["StringBuilder", ".", "create", "(", ")"]) then throw NotTheForm.none
 	return textAt(code, at: 1)
 end 'builderDeclName'
 
@@ -76,14 +75,14 @@ end 'builderUses'
 
 // isAppendStatement is whether a line is `b.append(x)` and nothing more.
 function isAppendStatement(code Tokens) returns bool
-	if code.count() <= 4 or textAt(code, at: 1) != "." or textAt(code, at: 2) != "append" or textAt(code, at: 3) != "(" then return false
+	if code.count() <= 4 or not readsAt(code, at: 1, texts: [".", "append", "("]) then return false
 	let closing = findMatchingParen(code, openIdx: 3)
 	return closing.found and closing.at == code.count() - 1
 end 'isAppendStatement'
 
 // isBuildCall is whether the tokens start with `b.build()`.
 function isBuildCall(code Tokens) returns bool
-	return code.count() >= 5 and textAt(code, at: 1) == "." and textAt(code, at: 2) == "build" and textAt(code, at: 3) == "(" and textAt(code, at: 4) == ")"
+	return code.count() >= 5 and readsAt(code, at: 1, texts: [".", "build", "(", ")"])
 end 'isBuildCall'
 
 // appendAsInterpolation writes `b.append(x)` as `b = "{b}x"`: a plain literal's text goes in as it is written, and any
