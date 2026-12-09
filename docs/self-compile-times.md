@@ -712,6 +712,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-08 | c327489c | Name tools/seed.sh beside tools/seed.ps1 wherever the seed's renewal is described | 229244 | 2063 | 2158 | 2241 | 10153092 | 981.2 | — | joyces-macbook-pro.local arm64-macos | C2 +6.6%, ms per 1000 lines +6.6% | 1267 |
 | 2026-12-08 | 3c1e17e7 | The lowering's throwing calls, and a test reports an awaited function's error (ir-interp ledger 408 to 392) | 229243 | 2894 | 2984 | 2970 | 10413173 | 988.7 | 1028.9 | desky x64-windows |  | 2044 |
 | 2026-12-08 | 437701e3 | The lowering's loops share their head, step and body, and a for over a view is a for over an array (ir-interp ledger 392 to 370) | 229193 | 2938 | 2998 | 2943 | 10407413 | 985.7 | 1024.0 | desky x64-windows |  | 1983 |
+| 2026-12-08 | 1abd2b4a | The lowering's expressions and statements share their field access, takes, jumps, guards and type reads (ir-interp ledger 262 to 230) | 228693 | 2930 | 3069 | 2909 | 10352757 | 979.7 | 1019.8 | desky x64-windows |  | 1956 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
