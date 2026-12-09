@@ -722,6 +722,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-08 | 10f04551 | The ir-interp duplication ledger is audited: the last folds, entry= for the runtime's own entries, and a row with its reason for each of the 205 groups that stay | 228113 | 3004 | 2971 | 2916 | 10345781 | 1000.5 | 1039.2 | desky x64-windows |  | 1977 |
 | 2026-12-08 | 3ca2ffdc | dupescan: an overlapping chain's seed of two blocks has its own two statements judged | 228141 | 1980 | 1975 | 1988 | 10102916 | 974.8 | — | joyces-macbook-pro.local arm64-macos |  | 1235 |
 | 2026-12-08 | bfdb53fd | check: every write into a type or function entry goes through Slot.openEntry | 228109 | 1972 | 2049 | 1970 | 10095236 | 976.5 | — | joyces-macbook-pro.local arm64-macos |  | 1236 |
+| 2026-12-08 | 88ac0291 | check, ast: the shapes the checker re-read by hand are read by one ast helper each | 228105 | 1957 | 1968 | 1963 | 10095620 | 973.0 | — | joyces-macbook-pro.local arm64-macos |  | 1241 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
