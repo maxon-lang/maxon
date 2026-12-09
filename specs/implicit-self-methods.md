@@ -451,3 +451,59 @@ end 'main'
 ```maxoncstderr
 error E3193: <fragment>:17:10: 'bump' is an instance method of 'Maker' and needs a receiver: call it on a value, such as 'value.bump(...)', or make it `static`
 ```
+
+<!-- test: error.an-ambiguous-sibling-method-is-refused-and-no-free-function-stands-in -->
+A bare call in a method names the method of its type before a function of the same name. Where two extensions add that
+method, the call is refused as ambiguous, and the function of that name is not called in its place.
+```maxon
+typealias Score = int(0 to 100)
+
+interface Named
+	function name() returns Score
+end 'Named'
+
+interface Sized
+	function size() returns Score
+end 'Sized'
+
+extension Named
+	function label() returns Score
+		return self.name()
+	end 'label'
+end 'Named'
+
+extension Sized
+	function label() returns Score
+		return self.size()
+	end 'label'
+end 'Sized'
+
+type Both implements Named, Sized
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function name() returns Score
+		return 1
+	end 'name'
+
+	function size() returns Score
+		return 2
+	end 'size'
+
+	function twice() returns Score
+		return label()
+	end 'twice'
+end 'Both'
+
+function label(x Score) returns Score
+	return x
+end 'label'
+
+function main() returns ExitCode
+	return Both.create().twice()
+end 'main'
+```
+```maxoncstderr
+error E3942: <fragment>:38:10: 'Both.label' is ambiguous here: an extension of Named in the project root and an extension of Sized in the project root both add 'label' to 'Both', and the project root sees both; a call cannot name the method through its module, so rename or remove one of the two
+```

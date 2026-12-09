@@ -834,3 +834,55 @@ end 'main'
 level=AUDIT source=main.maxon:21 msg=static
 level=AUDIT source=main.maxon:23 msg=instance via=logger n=1
 ```
+
+<!-- test: error.a-custom-log-writer-whose-write-is-ambiguous-is-refused-once -->
+<!-- tier: stdlib -->
+The sink's write calls its writer's own `write`. Where two extensions add one to the writer, the call is refused as
+ambiguous, and not again as a writer with no write.
+```maxon
+interface Counted
+	function count() returns Count
+end 'Counted'
+
+interface Sized
+	function size() returns Count
+end 'Sized'
+
+extension Counted
+	function write(mutates self, bytes ByteArray)
+		_ = bytes.count()
+	end 'write'
+end 'Counted'
+
+extension Sized
+	function write(mutates self, bytes ByteArray)
+		_ = bytes.count()
+	end 'write'
+end 'Sized'
+
+type Loud implements Counted, Sized
+	var n as Count
+
+	static function create() returns Loud
+		return Loud{n: 0}
+	end 'create'
+
+	function count() returns Count
+		return self.n
+	end 'count'
+
+	function size() returns Count
+		return self.n
+	end 'size'
+end 'Loud'
+
+typealias LoudSink = __LogSink with Loud
+
+function main() returns ExitCode
+	LoudSink.write(LoudSink.open(Loud.create()), bytes: "x".toByteArray())
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3942: <fragment>:41:11: 'Loud.write' is ambiguous here: an extension of Counted in the project root and an extension of Sized in the project root both add 'write' to 'Loud', and the project root sees both; a call cannot name the method through its module, so rename or remove one of the two
+```

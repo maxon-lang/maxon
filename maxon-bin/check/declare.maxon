@@ -276,12 +276,14 @@ function optOutAdvice(p ast.Project, iface ast.TypeID) returns String
 end 'optOutAdvice'
 
 // declareConforms records the interfaces that the declaration decl implements. Copyable and Droppable are no interface to
-// implement, since every type has them unless it opts out or holds a part that lacks them.
-function declareConforms(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, interfaces diag.U32, nt ast.TypeID, decl ast.NodeID, mutates errs diag.ErrorList)
-	if refusesUnknownInterface(c, p: p, ms: ms, interfaces: interfaces, nt: nt, decl: decl, errs: errs) then return
+// implement, since every type has them unless it opts out or holds a part that lacks them. It is false where it refused one.
+function declareConforms(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, interfaces diag.U32, nt ast.TypeID, decl ast.NodeID, mutates errs diag.ErrorList) returns bool
+	let mark = errs.count()
+	if refusesUnknownInterface(c, p: p, ms: ms, interfaces: interfaces, nt: nt, decl: decl, errs: errs) then return false
 	let selfTy = ast.selfType(ms.types, reads: p.types, declTy: nt)
 	let named = conformedInterfaces(c, p: p, ms: ms, interfaces: interfaces, capabilities: false, selfTy: selfTy, errs: errs)
 	ms.types.openEntry(nt).conforms.append(named)
+	return not failedSince(errs, mark: mark)
 end 'declareConforms'
 
 // conformedInterfaces are the interfaces a declaration or an extension names after 'implements', or an interface after
@@ -487,33 +489,35 @@ function requiresBuiltinClone(mutates c Checker, p ast.Project, mutates ms ast.M
 	return resolveTypeRef(c, p: p, ms: ms, tr: m.returnsRef, selfTy: selfTy, errs: unresolved) == selfTy and unresolved.count() == 0
 end 'requiresBuiltinClone'
 
-// typeNamed is the type that a name written as an expression names, or none if it names no type. A generic type names
-// its declaration, which only a call or a case that infers the arguments accepts; requireInstance refuses it anywhere
-// else. A typealias of an instance names the instance. It reports why a 'Self' outside a type names none.
-function typeNamed(c Checker, p ast.Project, ms ast.ModuleState, name ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+// typeNamed sets named to the type that a name written as an expression names, or none for one that names no type and any
+// other expression, and is false where it refused the name: a 'Self' outside a type, a qualifier a local shadows, or a raw
+// type. A generic type names its declaration, which only a call or a case that infers the arguments accepts;
+// requireInstance refuses it anywhere else. A typealias of an instance names the instance.
+function typeNamed(c Checker, p ast.Project, ms ast.ModuleState, name ast.NodeID, sets named ast.TypeID, mutates errs diag.ErrorList) returns bool
+	named = ast.noType
+	if ms.tree().kindOf(name) != ast.NodeKind.nameExpr then return true
 	let spelling = ast.nameExprName(ms.tree(), id: name)
-	if not checkShadowedQualifier(c, p: p, ms: ms, e: name, name: spelling, errs: errs) then return ast.noType
+	if not checkShadowedQualifier(c, p: p, ms: ms, e: name, name: spelling, errs: errs) then return false
 	if spelling == "Self" 'selfName'
 		if c.owner == ast.noType 'noOwner'
 			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: name), code: diag.errUnsupportedFeature, msg: diag.selfOutsideType("Self"), errs: errs)
+			return false
 		end 'noOwner'
-		return c.owner
+		named = c.owner
+		return true
 	end 'selfName'
 	if not isQualifiedName(c, p: p, ms: ms, e: name) 'bare'
-		if lookupLocal(c, name: spelling) != ast.noLocal then return ast.noType
+		if lookupLocal(c, name: spelling) != ast.noLocal then return true
 		let rt = selfRecord(c, p: p, ms: ms)
-		if rt != ast.noType and ast.fieldIndexOf(ms.types, reads: p.types, t: rt, name: spelling).isSome() 'field'
-			return ast.noType
-		end 'field'
+		if rt != ast.noType and ast.fieldIndexOf(ms.types, reads: p.types, t: rt, name: spelling).isSome() then return true
 	end 'bare'
-	let named = match consumes ast.nodeDecl(p, ms: ms, node: name as Count) 'bound'
+	let found = match consumes ast.nodeDecl(p, ms: ms, node: name as Count) 'bound'
 		some(ref) gives nominalTypeOf(p, ms: ms, ref: ref)
 		none gives ast.noType
 	end 'bound'
-	if named != ast.noType and refusesRawType(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: name), t: named, keeps: false, errs: errs) 'raw'
-		return ast.noType
-	end 'raw'
-	return named
+	if found != ast.noType and refusesRawType(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: name), t: found, keeps: false, errs: errs) then return false
+	named = found
+	return true
 end 'typeNamed'
 
 function nominalTypeOf(p ast.Project, ms ast.ModuleState, consumes ref ast.DeclRef) returns ast.TypeID
@@ -564,9 +568,8 @@ function defaultType(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if k == ast.NodeKind.charLit then return p.builtins.characterTy
 	let head = defaultHead(ms.tree(), e: e)
 	if head != 0 and ms.tree().kindOf(head) == ast.NodeKind.nameExpr 'named'
-		let mark = errs.count()
-		let nt = typeNamed(c, p: p, ms: ms, name: head, errs: errs)
-		if failedSince(errs, mark: mark) then return ast.noType
+		var nt as ast.TypeID
+		if not typeNamed(c, p: p, ms: ms, name: head, named: nt, errs: errs) then return ast.noType
 		if nt != ast.noType 'type'
 			return requireInstance(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: head), nt: nt, errs: errs)
 		end 'type'

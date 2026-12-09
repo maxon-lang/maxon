@@ -94,8 +94,8 @@ end 'holdsType'
 // returns or throws replies: the send gives the reply's promise, unless a discard drops it.
 function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, handle ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
 	let mark = errs.count()
-	let own = methodOf(c, p: p, ms: ms, t: handle, name: name, node: call, errs: errs)
-	if failedSince(errs, mark: mark) then return ast.noType
+	var own as ast.FuncID
+	if not methodOf(c, p: p, ms: ms, t: handle, name: name, node: call, method: own, errs: errs) then return ast.noType
 	if own != ast.noFunc 'handleMethod'
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: own).intrinsic == ast.Intrinsic.intrServiceStopNow and not requireStopsNow(c, p: p, ms: ms, node: call, state: ast.serviceState(ms.types, reads: p.types, t: handle), errs: errs) 'undeclared'
 			return ast.noType
@@ -120,8 +120,8 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		return callInterfaceSend(c, p: p, ms: ms, call: call, handle: handle, name: name, errs: errs)
 	end 'interface'
 	let state = ast.serviceState(ms.types, reads: p.types, t: handle)
-	let method = methodOf(c, p: p, ms: ms, t: state, name: name, node: call, errs: errs)
-	if failedSince(errs, mark: mark) then return ast.noType
+	var method as ast.FuncID
+	if not methodOf(c, p: p, ms: ms, t: state, name: name, node: call, method: method, errs: errs) then return ast.noType
 	if not isMessage(p, ms: ms, method: method) 'notMessage'
 		failAt(c, p: p, ms: ms, node: call, code: diag.errNotAMessage, msg: "'{name}' is not a message of '{nameOfType(p, ms: ms, t: handle)}': a handle reaches the export and public instance methods of '{nameOfType(p, ms: ms, t: state)}' that declare no type parameters of their own, each a message; export it, or call it inside a message", errs: errs)
 		if method != ast.noFunc then callsRefused(c, p: p, ms: ms, call: call, target: method, mark: mark, errs: errs)
@@ -161,9 +161,8 @@ end 'callSend'
 // (E3221): it ends an owner by shutdown or stopNow.
 function callOwner(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, owner ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
 	let state = ast.serviceState(ms.types, reads: p.types, t: owner)
-	let mark = errs.count()
-	let own = methodOf(c, p: p, ms: ms, t: owner, name: name, node: call, errs: errs)
-	if failedSince(errs, mark: mark) then return ast.noType
+	var own as ast.FuncID
+	if not methodOf(c, p: p, ms: ms, t: owner, name: name, node: call, method: own, errs: errs) then return ast.noType
 	if own == ast.noFunc 'throughHandle'
 		let handle = serviceHandleType(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), state: state, errs: errs)
 		return callSend(c, p: p, ms: ms, call: call, handle: handle, name: name, errs: errs)
@@ -274,11 +273,7 @@ end 'callStopped'
 
 // callNotifyStopped types `child.notifyStopped(message)`, whose message is a PostedMessage, which moves in.
 function callNotifyStopped(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, handle ast.TypeID, own ast.FuncID, mutates errs diag.ErrorList) returns ast.TypeID
-	let argsRef = ast.callExprArgsRef(ms.tree(), id: call)
-	if ms.tree().listLen(argsRef) != 1 'arity'
-		failAt(c, p: p, ms: ms, node: call, code: diag.errCallArgCountMismatch, msg: "'notifyStopped' takes the message to post once the service ends, as 'child.notifyStopped(self.handle.post(Sup.Message.childStopped(id)))'", errs: errs)
-		return ast.noType
-	end 'arity'
+	if refusesArgCount(c, p: p, ms: ms, call: call, want: 1, msg: "'notifyStopped' takes the message to post once the service ends, as 'child.notifyStopped(self.handle.post(Sup.Message.childStopped(id)))'", errs: errs) then return ast.noType
 	let posted = postedMessageType(p, ms: ms)
 	if posted == ast.noType 'noLibrary'
 		failAt(c, p: p, ms: ms, node: call, code: diag.errPostedMessageOfOtherType, msg: "'notifyStopped' takes the library's PostedMessage, which this project does not have", errs: errs)
@@ -286,27 +281,13 @@ function callNotifyStopped(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	end 'noLibrary'
 	var specs = ast.ParamSpecList.create(0)
 	specs.push(ast.ParamSpec.make("message", ty: posted, conv: ast.Convention.convConsumes))
-	let callee = funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: own)
-	let mark = errs.count()
-	let ordered = bindArgs(c, p: p, ms: ms, call: call, callee: callee, specs: specs, receivers: 1 as Count, argsChecked: false, payload: false, errs: errs)
-	if failedSince(errs, mark: mark) then return ast.noType
-	var info = ast.CallInfo.make(ast.CallKind.callMethod, fn: own, receiverTy: handle)
-	info.paramSpecs = specs.clone()
-	info.ordered = ordered
-	info.intrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: own).intrinsic
-	info.typeArgs = ast.typeEntry(ms.types, reads: p.types, t: handle).typeArgs.clone()
-	c.typing.calls.insert(call as Count, value: info)
-	return p.builtins.voidTy
+	return recordMethodCall(c, p: p, ms: ms, call: call, handle: handle, own: own, specs: specs, posts: false, errs: errs)
 end 'callNotifyStopped'
 
 // callPost types `h.post(m)`, a message to post to the service of h later, which a source of posted messages takes: the
 // library's PostedMessage. m is a value of the service's own message union, of a kind that gives no reply.
 function callPost(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, handle ast.TypeID, own ast.FuncID, mutates errs diag.ErrorList) returns ast.TypeID
-	let argsRef = ast.callExprArgsRef(ms.tree(), id: call)
-	if ms.tree().listLen(argsRef) != 1 'arity'
-		failAt(c, p: p, ms: ms, node: call, code: diag.errCallArgCountMismatch, msg: "'post' takes the message to post the service, as 'self.handle.post(Sup.Message.childStopped(id))'", errs: errs)
-		return ast.noType
-	end 'arity'
+	if refusesArgCount(c, p: p, ms: ms, call: call, want: 1, msg: "'post' takes the message to post the service, as 'self.handle.post(Sup.Message.childStopped(id))'", errs: errs) then return ast.noType
 	// A posted message is a value of the message union of the service's own type, which an interface handle does not name.
 	if ast.isInterfaceHandle(ms.types, reads: p.types, t: handle) 'interface'
 		let handleName = nameOfType(p, ms: ms, t: handle)
@@ -315,7 +296,7 @@ function callPost(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	end 'interface'
 	let messages = postedUnion(c, p: p, ms: ms, node: call, handle: handle, errs: errs)
 	if messages == ast.noType then return ast.noType
-	let messageArg = ast.argValue(ms.tree(), id: ms.tree().listAt(argsRef, index: 0 as Count) as ast.NodeID)
+	let messageArg = ast.firstArgument(ms.tree(), call: call).unwrap()
 	if not checkPostedMessage(c, p: p, ms: ms, e: messageArg, handle: handle, messages: messages, errs: errs) 'badMessage'
 		return ast.noType
 	end 'badMessage'
@@ -326,7 +307,7 @@ function callPost(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	end 'noLibrary'
 	var specs = ast.ParamSpecList.create(0)
 	specs.push(ast.ParamSpec.make("message", ty: messages, conv: ast.Convention.convConsumes))
-	if recordPosting(c, p: p, ms: ms, call: call, handle: handle, own: own, specs: specs, errs: errs) == ast.noType 'failed'
+	if recordMethodCall(c, p: p, ms: ms, call: call, handle: handle, own: own, specs: specs, posts: true, errs: errs) == ast.noType 'failed'
 		return ast.noType
 	end 'failed'
 	return posted
@@ -414,22 +395,18 @@ function writtenCase(c Checker, ms ast.ModuleState, e ast.NodeID) returns Count
 	return noWrittenCase
 end 'writtenCase'
 
-// recordPosting records a call of post, whose message was typed already: it moves in, and the call has the behaviour of the
-// posted message as its body.
-function recordPosting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, handle ast.TypeID, own ast.FuncID, specs ast.ParamSpecList, mutates errs diag.ErrorList) returns ast.TypeID
-	let callee = funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: own)
-	let mark = errs.count()
-	let ordered = bindArgs(c, p: p, ms: ms, call: call, callee: callee, specs: specs, receivers: 1 as Count, argsChecked: true, payload: false, errs: errs)
-	if failedSince(errs, mark: mark) then return ast.noType
+// recordMethodCall records a call of own, a handle's method, whose message moves in. A call of post (posts) has its message
+// typed already, and the behaviour of the posted message as its body.
+function recordMethodCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, handle ast.TypeID, own ast.FuncID, specs ast.ParamSpecList, posts bool, mutates errs diag.ErrorList) returns ast.TypeID
 	var info = ast.CallInfo.make(ast.CallKind.callMethod, fn: own, receiverTy: handle)
 	info.paramSpecs = specs.clone()
-	info.ordered = ordered
 	info.intrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: own).intrinsic
 	info.typeArgs = ast.typeEntry(ms.types, reads: p.types, t: handle).typeArgs.clone()
-	info.body = serviceBody(c, p: p, ms: ms, node: call)
-	c.typing.calls.insert(call as Count, value: info)
+	if posts then info.body = serviceBody(c, p: p, ms: ms, node: call)
+	let callee = funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: own)
+	if not recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: info, receivers: 1 as Count, argsChecked: posts, sends: false, errs: errs) then return ast.noType
 	return p.builtins.voidTy
-end 'recordPosting'
+end 'recordMethodCall'
 
 // requireStopsNow refuses a stopNow() of a service whose type does not implement StopsNow (E3952): the senders of such a type
 // await its replies as if its queued messages always ran, which stopNow() would drop.
@@ -559,7 +536,8 @@ function requireFactoryFixes(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	let head = ast.memberExprObj(ms.tree(), id: callee)
 	if ms.tree().kindOf(head) != ast.NodeKind.nameExpr then return true
 	var probe = diag.ErrorList.create(0)
-	let named = typeNamed(c, p: p, ms: ms, name: head, errs: probe)
+	var named as ast.TypeID
+	_ = typeNamed(c, p: p, ms: ms, name: head, named: named, errs: probe)
 	if named == ast.noType or probe.count() > 0 or ast.typeEntry(ms.types, reads: p.types, t: named).typeArgs.count() > 0 then return true
 	let orig = ast.originOf(ms.types, reads: p.types, t: named)
 	if ast.typeKind(ms.types, reads: p.types, t: orig) != ast.TypeKind.record or ast.typeEntry(ms.types, reads: p.types, t: orig).typeParams.count() == 0 then return true
@@ -586,7 +564,8 @@ function requireSpawnHead(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	if ms.tree().kindOf(qualifier) == ast.NodeKind.nameExpr 'bare'
 		if isQualifiedName(c, p: p, ms: ms, e: qualifier) or typeParamNamed(c, p: p, ms: ms, e: qualifier) != ast.noType then return true
 		var probe = diag.ErrorList.create(0)
-		if typeNamed(c, p: p, ms: ms, name: qualifier, errs: probe) != ast.noType or probe.count() > 0 then return true
+		var named as ast.TypeID
+		if not typeNamed(c, p: p, ms: ms, name: qualifier, named: named, errs: probe) or named != ast.noType then return true
 		if primitiveNamed(c, p: p, ms: ms, e: qualifier) != ast.noType then return true
 		return refuseSpawnHead(c, p: p, ms: ms, e: e, reason: "nothing declares `{typeKeyword} {ast.nameExprName(ms.tree(), id: qualifier)}`", errs: errs)
 	end 'bare'
@@ -624,7 +603,8 @@ function requireStaticFactory(mutates c Checker, p ast.Project, mutates ms ast.M
 	let head = ast.memberExprObj(ms.tree(), id: callee)
 	if ms.tree().kindOf(head) != ast.NodeKind.nameExpr then return true
 	var probe = diag.ErrorList.create(0)
-	let named = typeNamed(c, p: p, ms: ms, name: head, errs: probe)
+	var named as ast.TypeID
+	_ = typeNamed(c, p: p, ms: ms, name: head, named: named, errs: probe)
 	if named == ast.noType or probe.count() > 0 then return true
 	let orig = ast.originOf(ms.types, reads: p.types, t: named)
 	if ast.typeKind(ms.types, reads: p.types, t: orig) != ast.TypeKind.record then return true

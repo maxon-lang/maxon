@@ -1703,3 +1703,24 @@ end 'main'
 ```maxoncstderr
 error E3018: <fragment>:69:15: type 'Kind1' has no field named 'missing'
 ```
+
+<!-- test: error.a-generic-call-skips-an-argument-whose-parameter-type-was-refused -->
+A parameter whose type names nothing is refused where it is declared, and a call of the generic function binds its other
+arguments and leaves that one unchecked, as a call of a function that is not generic does.
+```maxon
+typealias Number = int(0 to 10)
+
+function pick(x T, mutates size Missing) uses T returns T
+	return x
+end 'pick'
+
+function main() returns ExitCode
+	var size = "text".clone()
+	let n = pick(3 as Number, size: size)
+	print("{n} {size}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3011: <fragment>:4:33: Unknown type 'Missing'
+```

@@ -44,12 +44,9 @@ end 'callEnumFromName'
 function fromNameOfCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, caseIndex Count, mutates errs diag.ErrorList) returns ast.TypeID
 	let orig = ast.originOf(ms.types, reads: p.types, t: nt)
 	let payloads = ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(caseIndex).payload.count()
+	if refusesArgCount(c, p: p, ms: ms, call: call, want: payloads + 1, msg: "wrong argument count: 'case '{ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(caseIndex).name}' requires {payloads} associated value(s)'", errs: errs) then return ast.noType
 	let args = ast.callExprArgsRef(ms.tree(), id: call)
 	let given = ms.tree().listLen(args)
-	if given != (payloads + 1) 'arity'
-		failAt(c, p: p, ms: ms, node: call, code: diag.errCallArgCountMismatch, msg: "wrong argument count: 'case '{ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(caseIndex).name}' requires {payloads} associated value(s)'", errs: errs)
-		return ast.noType
-	end 'arity'
 	if payloads == 0 then return fromNameLookup(c, p: p, ms: ms, call: call, nt: nt, errs: errs)
 	let mark = errs.count()
 	if checkExpecting(c, p: p, ms: ms, e: ast.argValue(ms.tree(), id: ms.tree().listAt(args, index: 0) as ast.NodeID), want: p.builtins.stringTy, errs: errs) == ast.noType 'badName'
@@ -77,14 +74,10 @@ end 'fromNameOfCase'
 function fromNameLookup(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	var specs = ast.ParamSpecList.create(0)
 	specs.push(ast.ParamSpec.make(positionalName.clone(), ty: p.builtins.stringTy, conv: ast.Convention.convLet))
-	let mark = errs.count()
-	let ordered = bindArgs(c, p: p, ms: ms, call: call, callee: "{nameOfType(p, ms: ms, t: nt)}.{fromNameMethod}", specs: specs, receivers: 0, argsChecked: false, payload: false, errs: errs)
-	if failedSince(errs, mark: mark) then return ast.noType
 	var info = ast.CallInfo.make(ast.CallKind.callStatic, fn: lookupFunction(c, p: p, ms: ms, call: call, nt: nt, name: fromNameMethod, given: p.builtins.stringTy, intrinsic: ast.Intrinsic.intrEnumFromName), receiverTy: ast.noType)
 	info.paramSpecs = specs
 	info.intrinsic = ast.Intrinsic.intrEnumFromName
-	info.ordered = ordered
-	c.typing.calls.insert(call as Count, value: info)
+	if not recordsCall(c, p: p, ms: ms, call: call, callee: "{nameOfType(p, ms: ms, t: nt)}.{fromNameMethod}", info: info, receivers: 0, argsChecked: false, sends: false, errs: errs) then return ast.noType
 	return nt
 end 'fromNameLookup'
 
@@ -104,9 +97,8 @@ function callEnumFromRawValue(mutates c Checker, p ast.Project, mutates ms ast.M
 	end 'valued'
 	var specs = ast.ParamSpecList.create(0)
 	specs.push(ast.ParamSpec.make(positionalName.clone(), ty: ast.noType, conv: ast.Convention.convLet))
-	let mark = errs.count()
-	let ordered = orderArgs(c, p: p, ms: ms, call: call, callee: "{nameOfType(p, ms: ms, t: nt)}.{fromRawValueMethod}", specs: specs, receivers: 0, errs: errs)
-	if failedSince(errs, mark: mark) then return ast.noType
+	var ordered as ast.NodeIDList
+	if not orderArgs(c, p: p, ms: ms, call: call, callee: "{nameOfType(p, ms: ms, t: nt)}.{fromRawValueMethod}", specs: specs, receivers: 0, ordered: ordered, errs: errs) then return ast.noType
 	var result = ast.noType
 	for arg in ordered 'argument'
 		result = typeRawValueArgument(c, p: p, ms: ms, call: call, nt: nt, arg: arg, ordered: ordered, errs: errs)
