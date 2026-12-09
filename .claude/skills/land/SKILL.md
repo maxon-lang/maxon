@@ -43,8 +43,14 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
 
 Run it in the worktree of the branch to land, with the work committed (a changed tracked file stops it). It runs, in order:
 
-1. the focused gate on the branch as it is, **without** the lock (`--gated` skips this when you have just run it on this
-   tip). A branch cut before the last change to `tools/gate/` runs its own,
+1. the focused gate on the branch as it is, **without** the lock. `--gated` leaves it out only when a passing focused gate
+   is recorded for the tip's exact tree and its merge base with `origin/main`: `check --focused` writes that record when it
+   passes on a working tree with no uncommitted change and no untracked file, and leaves it so (in `maxon-gate/` of the
+   checkout's own git directory, never a tracked file), and a failing one takes it away. Without such a record the landing
+   stops, naming the tree: run `check --focused` on this tip, or land without `--gated`. A commit, an amend or a rebase after
+   the gate makes another tree, which needs its own gate; `--squash` keeps the tree, and the record with it. Every push of any
+   round holds the tip to the same rule: gated by this landing, rebased over rows of the self compile times alone, or
+   recorded. A branch cut before the last change to `tools/gate/` runs its own,
    older `tools/gate/` here, which may stop on a file that the gate regenerates (`specs/passed.txt`): land such a branch with
    `--gated` after its own `check --focused`, and the rebased tip is gated by the new `tools/gate/`. The files that this gate
    writes again (a generator's `*_gen.*`, the rows its spec step records in `specs/passed.txt`) are amended into your commit and
@@ -147,7 +153,7 @@ the changed back end, linked with the changed runtime, and builds a byte-identic
 | `tests/bench/*.maxon` | `corpus <them> --compile-only --verify-ir` for each of the four targets (`benchmark cases`) |
 | any other `tests/**/*.maxon` but a file of a project of its own, `tests/fix/<stem>.fix` or `.fixed` | that program as a corpus case (a fix case by its `.fix` file) |
 | `specs/<f>.md`, a deleted one too, or a row of `specs/passed.txt` added, removed or rescoped | every test of that spec file (`spec cases`) |
-| `tools/gate/` | `gate's tests` (`maxon test tools/gate`), and `real git tests` for the land machinery's sources |
+| `tools/gate/` | `gate's tests` (`maxon test tools/gate`), and `real git tests` for the land machinery's sources and the record of the focused gates (`tools/gate/check/record.maxon`) |
 | a deleted case of any other kind; any other path | no case |
 
 Besides its row, any path held by a unit of the table of every target (`targetUnits`, `tools/gate/suites/targetunits.maxon`:

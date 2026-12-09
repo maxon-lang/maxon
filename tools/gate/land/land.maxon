@@ -31,7 +31,8 @@ export type Options
 	// wait is how long the landing waits for the lock, in seconds.
 	export var wait as Count
 	export var rounds as Count
-	// gated says that the focused gate has just run on this tip, so that the landing does not run it before the lock.
+	// gated leaves out the focused gate on the branch as it is, which a passing one recorded for the tip's tree must stand for
+	// (Landing.requireGated).
 	export var gated as bool
 	// squash makes the branch's commits since its merge base with origin/main one commit, with the message of messageFile.
 	export var squash as bool
@@ -159,13 +160,15 @@ export type Landing
 	var times as suites.Times
 	// lock is the landing lock while a round holds it, none otherwise.
 	var lock as Locks
+	// gated is the key of the tip that this landing gated itself, or took as gated (requireGated, markGated).
+	var gated as Option with check.GateKey
 	// ran says what the checks ran, in order: what the tests of a scripted landing read.
 	export var ran as StringArray
 
 	export static function make(repo Repo, opts Options, consumes checks Checks, timing Timing) returns Landing
 		let clock = WorkClock.start()
 		let began = clock.mark()
-		return Landing{repo: repo.clone(), opts: opts.clone(), checks: checks, timing: timing.clone(), branch: "", landed: StringArray.create(0), tier: Tier.none, clock: clock, began: began, times: suites.Times.create(), lock: Locks.create(0), ran: StringArray.create(0)}
+		return Landing{repo: repo.clone(), opts: opts.clone(), checks: checks, timing: timing.clone(), branch: "", landed: StringArray.create(0), tier: Tier.none, clock: clock, began: began, times: suites.Times.create(), lock: Locks.create(0), gated: Option.none, ran: StringArray.create(0)}
 	end 'make'
 
 	// run lands the branch, and fails saying why it did not.
@@ -181,7 +184,7 @@ export type Landing
 		let subject = (try tip.get(1) otherwise panic("land: git log says no tip")).clone()
 		try self.requireAhead()
 		if opts.gated 'gated'
-			print("The focused gate is not run again: {tipName}, the tip, was gated by the caller\n")
+			try self.requireGated()
 		end 'gated' else 'gate'
 			print("Running the focused gate on {tipName}, as it is, without the lock\n")
 			try self.focused("focused") otherwise (error) 'failed'
@@ -190,9 +193,35 @@ export type Landing
 			// The gate writes the generated files again, which go into the tip's commit as they do after
 			// a rebase; a tracked file that no generator writes stops the landing.
 			try self.commitRegenerated("the focused gate")
+			try self.markGated()
 		end 'gate'
 		try self.inRounds(subject)
 	end 'run'
+
+	// requireGated is the one place that decides that the tip needs no focused gate, and fails naming the fix where it does: the tip is
+	// one this landing gated or took as gated, or a passing focused gate is recorded for its tree and its merge base with main
+	// (check.passedRecorded). Each push to main asks it first.
+	function requireGated(mutates self) throws sys.Failure
+		let key = try self.headKey()
+		let known = match gated 'gated'
+			some(k) gives k.same(key)
+			none gives false
+		end 'gated'
+		if known then return
+		if not try check.passedRecorded(repo.dir, key: key) then throw sys.fail("landing stopped: no passing focused gate is recorded for {key.text()}, the tip's merge base with {main}: run `gate check --focused` on this tip, or land without {gatedFlag}")
+		print("The focused gate is not run again: a passing one is recorded for the tip's {key.text()}\n")
+		gated = Option.some(key)
+	end 'requireGated'
+
+	// markGated takes the tip as gated: one the landing's own focused gate passed on, with what that wrote again put in, or one rebased
+	// over what no check reads.
+	function markGated(mutates self) throws sys.Failure
+		gated = Option.some(try self.headKey())
+	end 'markGated'
+
+	function headKey() returns check.GateKey throws sys.Failure
+		return try check.GateKey.ofHead(repo.dir, since: try repo.mergeBase())
+	end 'headKey'
 
 	// inRounds is the part of a landing after the gate of the branch: the rounds, at most --rounds of them.
 	function inRounds(mutates self, subject String) throws sys.Failure
@@ -373,8 +402,10 @@ export type Landing
 		panic("land: the attempts to push ended")
 	end 'rebaseAndPush'
 
-	// readyToPush checks that the lock is still the landing's, and tells whether this is a dry run, which ends here.
+	// readyToPush checks that the tip is gated and the lock is still the landing's, and tells whether this is a dry run, which ends
+	// here.
 	function readyToPush(mutates self, subject String) returns bool throws sys.Failure
+		try self.requireGated()
 		for k in lock 'lock'
 			try k.stillHeld() otherwise (error) 'lost'
 				throw sys.fail("landing stopped before the push: {error.text()}")
@@ -460,6 +491,8 @@ export type Landing
 			beyond = Option.some(c.clone())
 			return Tier.none
 		end 'beyond'
+		// A tier that calls for no check takes the rebased tip as gated because the tip under it is.
+		if c.tier == Tier.none then try self.requireGated()
 		let own = try repo.changedPaths(base, to: "HEAD")
 		let resolved = try self.rebase()
 		print("Rebased onto {main}, over {over.count()} changed files of main; tier {c.tier.name()}: {c.why}\n")
@@ -470,6 +503,7 @@ export type Landing
 			none then try self.requireClean("the rebase")
 			rebased then try self.recheckRebased(own, over: over, resolved: resolved)
 		end 'tier'
+		try self.markGated()
 		return c.tier
 	end 'rebaseAndCheck'
 
@@ -531,8 +565,13 @@ export type Landing
 			sys.releaseMachineLock(held)
 			throw error
 		end 'unchanged'
+		let before = try check.cleanKey(repo.dir, since: since) otherwise (error) 'unkeyed'
+			sys.releaseMachineLock(held)
+			throw error
+		end 'unkeyed'
 		let steps = check.planned(run, since: since)
-		let failure = self.ranSteps(run, steps: steps)
+		let ranFailure = self.ranSteps(run, steps: steps)
+		let failure = check.failureRecorded(repo.dir, before: before, since: since, failure: ranFailure)
 		sys.releaseMachineLock(held)
 		if failure != "" then throw sys.fail(failure)
 	end 'focusedGate'

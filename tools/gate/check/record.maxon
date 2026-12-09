@@ -1,0 +1,116 @@
+// The record of the focused gates that passed, which is all that lets `gate land --gated` leave out the focused gate on its
+// branch (tools/gate/land): a landing takes no caller's word that one passed, only a record for its tip's exact tree and the
+// revision the gate's paths were changed since. It is the checkout's own, in its git directory, where nothing is tracked.
+
+let recordDirectory = "maxon-gate"
+
+let recordFile = "focused-passed.txt"
+
+// keptRecords is how many records the file keeps, the newest: a landing reads the record of the tip a checkout gated last, or
+// nearly so.
+let keptRecords = 32
+
+// GateKey is what a focused gate checked: the tree of HEAD and the commit its changed paths were counted since, so that a gate
+// of another selection of paths is another key.
+export type GateKey
+	export var tree as String
+	export var since as String
+
+	// ofHead is the key of HEAD of the checkout in dir ("" for the gate's own), its paths changed since the revision.
+	export static function ofHead(dir String, since String) returns GateKey throws sys.Failure
+		let tree = try gitOutput(dir, args: ["rev-parse", "--verify", "HEAD^\{tree\}"])
+		let commit = try gitOutput(dir, args: ["rev-parse", "--verify", "{since}^\{commit\}"])
+		return GateKey{tree: tree, since: commit}
+	end 'ofHead'
+
+	export function same(other GateKey) returns bool
+		return tree == other.tree and since == other.since
+	end 'same'
+
+	export function text() returns String
+		return "tree {tree} since {shortRevision(since)}"
+	end 'text'
+
+	function line() returns String
+		return "{tree} {since}"
+	end 'line'
+end 'GateKey'
+
+// gitOutput is what git wrote to its standard output in the checkout, without the white space around it.
+function gitOutput(dir String, args StringArray) returns String throws sys.Failure
+	let out = try sys.ran(dir, env: sys.noEnvironment(), name: "git", args: args)
+	if not out.succeeded then throw sys.fail("{sys.commandText("git", args: args)}: {out.ending}: {out.output.trim()}")
+	return out.standardOutput.trim().clone()
+end 'gitOutput'
+
+// recordsPath is the file of the records in the checkout's own git directory: a worktree's, not the common one of its
+// repository, as a gate checks the files of one checkout.
+function recordsPath(dir String) returns String throws sys.Failure
+	let gitDirectory = try gitOutput(dir, args: ["rev-parse", "--absolute-git-dir"])
+	return sys.joined(sys.joined(gitDirectory, rel: recordDirectory), rel: recordFile)
+end 'recordsPath'
+
+function recordedLines(path String) returns StringArray throws sys.Failure
+	if not File.exists(try sys.pathOf(path)) then return StringArray.create(0)
+	return sys.lines(try sys.readText(path))
+end 'recordedLines'
+
+// passedRecorded is whether a focused gate that passed is recorded for the key in the checkout in dir.
+export function passedRecorded(dir String, key GateKey) returns bool throws sys.Failure
+	return (try recordedLines(try recordsPath(dir))).contains(key.line())
+end 'passedRecorded'
+
+// cleanKey is the key of HEAD when the working tree holds HEAD's tree and nothing else, and none when it differs: a gate of
+// uncommitted changes, or of files that git does not track, checked no commit's tree.
+export function cleanKey(dir String, since String) returns Option with GateKey throws sys.Failure
+	if (try gitOutput(dir, args: ["status", "--porcelain"])) != "" then return Option.none
+	return Option.some(try GateKey.ofHead(dir, since: since))
+end 'cleanKey'
+
+// recordVerdict records how a focused gate ended that began on the clean key before, its paths changed since the revision. The last
+// gate of a key is the one that counts: a pass is recorded when the gate left the working tree as it found it, and any other ending
+// takes the key's record away.
+export function recordVerdict(dir String, before Option with GateKey, since String, passed bool) throws sys.Failure
+	match before 'before'
+		none then print("No passing focused gate is recorded: the working tree differed from HEAD's commit when the gate began\n")
+		some(key) then try recordKeyVerdict(dir, key: key, since: since, passed: passed)
+	end 'before'
+end 'recordVerdict'
+
+// failureRecorded records how a focused gate ended, as recordVerdict does, and gives its failure, "" for a pass, with a failure to
+// record it added: a record that cannot be written or taken away fails the gate, since a landing would read it.
+export function failureRecorded(dir String, before Option with GateKey, since String, failure String) returns String
+	try recordVerdict(dir, before: before, since: since, passed: failure == "") otherwise (error) 'unrecorded'
+		if failure == "" then return "the focused gate passed, and its record is not written: {error.text()}"
+		return "{failure}\nand the record of the gate is not taken away: {error.text()}"
+	end 'unrecorded'
+	return failure.clone()
+end 'failureRecorded'
+
+function recordKeyVerdict(dir String, key GateKey, since String, passed bool) throws sys.Failure
+	let path = try recordsPath(dir)
+	var kept = StringArray.create(0)
+	for line in try recordedLines(path) 'lines'
+		if line != key.line() then kept.push(line.clone())
+	end 'lines'
+	if passed 'passed'
+		let after = try cleanKey(dir, since: since)
+		let unchanged = match after 'after'
+			some(now) gives now.same(key)
+			none gives false
+		end 'after'
+		if unchanged 'recorded'
+			kept.push(key.line())
+			print("A passing focused gate is recorded for {key.text()}, which `gate land --gated` takes\n")
+		end 'recorded' else 'changed'
+			print("No passing focused gate is recorded: the gate left the working tree differing from the commit it began on: commit what it wrote and run it again, or land without --gated\n")
+		end 'changed'
+	end 'passed'
+	let dropped = try kept.count() - keptRecords otherwise 0
+	var text = ""
+	for (i, line) in kept.enumerated() 'newest'
+		if i >= dropped then text = "{text}{line}\n"
+	end 'newest'
+	try sys.makeDirectories(try sys.directoryOf(path))
+	try sys.writeText(path, text: text)
+end 'recordKeyVerdict'

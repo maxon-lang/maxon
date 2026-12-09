@@ -87,68 +87,169 @@ function options(gated bool) returns Options
 	return o
 end 'options'
 
+// timing is a landing's that waits for no lock.
+function timing() returns Timing
+	return Timing.of(900, refresh: 300, poll: 1, wait: 0)
+end 'timing'
+
 // landing is the landing of the work checkout with the checks scripted to fail at failing ("" for none), which waits for no lock.
 function landing(r Repos, gated bool, failing String) returns Landing
-	return Landing.make(r.work, opts: options(gated), checks: Checks.scripted(failing.clone()), timing: Timing.of(900, refresh: 300, poll: 1, wait: 0))
+	return Landing.make(r.work, opts: options(gated), checks: Checks.scripted(failing.clone()), timing: timing())
 end 'landing'
+
+// oneRound is a gated landing of the checkout in one round, the whole recheck under the lock, with the checks scripted to fail at
+// failing.
+function oneRound(repo Repo, failing String) returns Landing
+	var o = options(true)
+	o.rounds = 1
+	return Landing.make(repo, opts: o, checks: Checks.scripted(failing.clone()), timing: timing())
+end 'oneRound'
+
+// branch is the repositories of a test with a commit on the work checkout's branch that main lacks.
+function branch() returns Repos
+	let r = Repos.make()
+	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x\n", message: "the landing")
+	return r
+end 'branch'
+
+// recordGate records how a focused gate ended on the tip of the work checkout, its paths changed since the revision, as
+// `gate check --focused` records it.
+function recordGate(r Repos, since String, passed bool)
+	let before = try check.cleanKey(r.work.dir, since: since) otherwise (error) 'unkeyed'
+		panic("no key of the tip: {error.text()}")
+	end 'unkeyed'
+	try check.recordVerdict(r.work.dir, before: before, since: since, passed: passed) otherwise (error) 'unrecorded'
+		panic("the gate is not recorded: {error.text()}")
+	end 'unrecorded'
+end 'recordGate'
+
+function mergeBaseOf(r Repos) returns String
+	return try r.work.mergeBase() otherwise panic("no merge base")
+end 'mergeBaseOf'
+
+// recordPassed records a focused gate that passed on the tip of the work checkout, its paths changed since the merge base with main,
+// as a landing's caller runs it before `gate land --gated`.
+function recordPassed(r Repos)
+	recordGate(r, since: mergeBaseOf(r), passed: true)
+end 'recordPassed'
 
 function tipOf(repo Repo) returns String
 	return try repo.git("rev-parse HEAD") otherwise panic("no HEAD")
 end 'tipOf'
 
-function expectLanded(r Repos, l Landing, ran String)
+// expectLands runs the landing, and fails unless it pushed the tip, let the lock go and ran the checks named.
+function expectLands(r Repos, mutates l Landing, ran String)
+	try l.run() otherwise (error) 'failed'
+		panic("the landing failed: {error.text()}")
+	end 'failed'
 	let pushed = r.mainOfOrigin()
 	if not pushed.startsWith(tipOf(r.work)) then panic("main of origin is {pushed}, not the tip {tipOf(r.work)}")
 	if r.lockOfOrigin() != "" then panic("the lock is left on origin: {r.lockOfOrigin()}")
 	if l.ran.joined(separator: ", ") != ran then panic("the checks ran {l.ran.joined(separator: ", ")}, want {ran}")
-end 'expectLanded'
+end 'expectLands'
+
+// expectStops runs the landing, and fails unless it stops saying so, with main where it was and the lock of origin as it found it.
+function expectStops(r Repos, mutates l Landing, saying String)
+	let main = r.mainOfOrigin()
+	let lock = r.lockOfOrigin()
+	try l.run() otherwise (error) 'stopped'
+		if not error.text().contains(saying) then panic("the landing failed otherwise: {error.text()}")
+		if r.mainOfOrigin() != main then panic("main moved")
+		if r.lockOfOrigin() != lock then panic("the lock of origin is {r.lockOfOrigin()}, not {lock} as the landing found it")
+		return
+	end 'stopped'
+	panic("the landing went on, where it should stop saying {saying}")
+end 'expectStops'
+
+// expectUngated lands the work checkout with --gated, and fails unless the landing is refused for want of a passing focused gate
+// recorded for its tip before it runs any check.
+function expectUngated(r Repos)
+	var l = landing(r, gated: true, failing: "")
+	expectStops(r, l: l, saying: "no passing focused gate is recorded for tree ")
+	if l.ran.count() != 0 then panic("the checks ran {l.ran.joined(separator: ", ")}")
+end 'expectUngated'
 
 test 'a branch on a main that did not move is gated and pushed, and the lock let go'
-	let r = Repos.make()
-	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x\n", message: "the landing")
+	let r = branch()
 	var l = landing(r, gated: false, failing: "")
-	try l.run() otherwise (error) 'failed'
-		panic("the landing failed: {error.text()}")
-	end 'failed'
-	expectLanded(r, l: l, ran: "focused, selftime")
+	expectLands(r, l: l, ran: "focused, selftime")
 	r.remove()
 end 'a branch on a main that did not move is gated and pushed, and the lock let go'
 
+test 'a gated landing with no passing focused gate recorded for its tip is refused, and nothing is pushed'
+	let r = branch()
+	expectUngated(r)
+	r.remove()
+end 'a gated landing with no passing focused gate recorded for its tip is refused, and nothing is pushed'
+
+test 'a gated landing is refused by a record of another tree or of paths changed since another revision'
+	let r = branch()
+	recordPassed(r)
+	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x again\n", message: "the landing again")
+	expectUngated(r)
+	recordGate(r, since: "HEAD~1", passed: true)
+	expectUngated(r)
+	r.remove()
+end 'a gated landing is refused by a record of another tree or of paths changed since another revision'
+
+test 'a gate of a working tree that differs from its commit records nothing, and a gate that fails takes the record away'
+	let r = branch()
+	let untracked = sys.joined(r.work.dir, rel: "notes.txt")
+	try sys.writeText(untracked, text: "not committed\n") otherwise panic("cannot write {untracked}")
+	recordPassed(r)
+	sys.remove(untracked)
+	expectUngated(r)
+	recordPassed(r)
+	recordGate(r, since: mergeBaseOf(r), passed: false)
+	expectUngated(r)
+	r.remove()
+end 'a gate of a working tree that differs from its commit records nothing, and a gate that fails takes the record away'
+
+test 'a gated landing whose tip has a passing focused gate recorded is not gated again'
+	let r = branch()
+	recordPassed(r)
+	var l = landing(r, gated: true, failing: "")
+	expectLands(r, l: l, ran: "selftime")
+	r.remove()
+end 'a gated landing whose tip has a passing focused gate recorded is not gated again'
+
+// The retry with --gated of a landing whose focused gate on its rebased tip failed is the tip that no gate passed on.
+test 'a rebased tip whose focused gate failed is refused when it is landed again with --gated'
+	let r = branch()
+	recordPassed(r)
+	r.pushOther("maxon-bin/y.maxon", text: "y\n")
+	var l = oneRound(r.work, failing: "rebased maxon-bin/x.maxon")
+	expectStops(r, l: l, saying: "landing stopped at the focused gate on the rebased tip")
+	expectUngated(r)
+	r.remove()
+end 'a rebased tip whose focused gate failed is refused when it is landed again with --gated'
+
 test 'a main that gained only rows of the self compile times calls for no check'
-	let r = Repos.make()
-	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x\n", message: "the landing")
+	let r = branch()
+	recordPassed(r)
 	r.pushOther(selftime.tablePath, text: "{tableText}| 2026-11-02 | bbbbbbbb | second | 190000 | 1000 | 1000 | 2000 | 4000000 | 500.0 | — | eric-pc x64-windows |  | 600 |\n")
 	var l = landing(r, gated: true, failing: "")
-	try l.run() otherwise (error) 'failed'
-		panic("the landing failed: {error.text()}")
-	end 'failed'
-	expectLanded(r, l: l, ran: "selftime")
+	expectLands(r, l: l, ran: "selftime")
 	if l.tier != Tier.none then panic("the tier is {l.tier.name()}")
 	r.remove()
 end 'a main that gained only rows of the self compile times calls for no check'
 
 test 'a main that moved runs the focused gate on the rebased tip over the landing own paths'
-	let r = Repos.make()
-	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x\n", message: "the landing")
+	let r = branch()
+	recordPassed(r)
 	r.pushOther("maxon-bin/y.maxon", text: "y\n")
 	var l = landing(r, gated: true, failing: "")
-	try l.run() otherwise (error) 'failed'
-		panic("the landing failed: {error.text()}")
-	end 'failed'
-	expectLanded(r, l: l, ran: "rebased maxon-bin/x.maxon, selftime")
+	expectLands(r, l: l, ran: "rebased maxon-bin/x.maxon, selftime")
 	if l.tier != Tier.rebased then panic("the tier is {l.tier.name()}")
 	r.remove()
 end 'a main that moved runs the focused gate on the rebased tip over the landing own paths'
 
 test 'a main that moved in an input of a generator writes the generated files again before the recheck'
-	let r = Repos.make()
-	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x\n", message: "the landing")
+	let r = branch()
+	recordPassed(r)
 	r.pushOther("maxon-bin/diag/codes.tsv", text: "a code\n")
 	var l = landing(r, gated: true, failing: "")
-	try l.run() otherwise (error) 'failed'
-		panic("the landing failed: {error.text()}")
-	end 'failed'
-	expectLanded(r, l: l, ran: "regenerate, rebased maxon-bin/x.maxon, selftime")
+	expectLands(r, l: l, ran: "regenerate, rebased maxon-bin/x.maxon, selftime")
 	r.remove()
 end 'a main that moved in an input of a generator writes the generated files again before the recheck'
 
@@ -158,50 +259,33 @@ test 'a conflict in a generated file is resolved by writing it again'
 	git(r.work, args: ["push", "--quiet", "origin", "HEAD:main"])
 	try sys.writeText(sys.joined(r.work.dir, rel: "maxon-bin/ir/ops.tsv"), text: "an input\n") otherwise panic("cannot write the input")
 	commitFile(r.work, path: "maxon-bin/ir/ops_gen.maxon", text: "landing\n", message: "the landing")
+	recordPassed(r)
 	r.pushOther("maxon-bin/ir/ops_gen.maxon", text: "main\n")
 	var l = landing(r, gated: true, failing: "")
-	try l.run() otherwise (error) 'failed'
-		panic("the landing failed: {error.text()}")
-	end 'failed'
-	expectLanded(r, l: l, ran: "regenerate, rebased maxon-bin/ir/ops.tsv, selftime")
+	expectLands(r, l: l, ran: "regenerate, rebased maxon-bin/ir/ops.tsv, selftime")
 	r.remove()
 end 'a conflict in a generated file is resolved by writing it again'
 
 test 'a lock that another holds stops a landing that waits no longer, and nothing is pushed'
-	let r = Repos.make()
-	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x\n", message: "the landing")
+	let r = branch()
+	recordPassed(r)
 	git(r.other, args: ["fetch", "--quiet", "origin"])
 	var held = Lock.make(r.other, who: "elsewhere", branch: "theirs", timing: Timing.standard())
 	var clock = WorkClock.start()
 	_ = try held.acquire(clock) otherwise panic("the other's lock is not taken")
-	let before = r.mainOfOrigin()
 	var l = landing(r, gated: true, failing: "")
-	try l.run() otherwise (error) 'failed'
-		if not error.text().contains("the lock is held by \"elsewhere theirs") then panic("the landing failed otherwise: {error.text()}")
-		if r.mainOfOrigin() != before then panic("main moved")
-		try held.release() otherwise panic("the other's lock is not released")
-		r.remove()
-		return
-	end 'failed'
-	panic("the landing went on past a lock that another holds")
+	expectStops(r, l: l, saying: "the lock is held by \"elsewhere theirs")
+	try held.release() otherwise panic("the other's lock is not released")
+	r.remove()
 end 'a lock that another holds stops a landing that waits no longer, and nothing is pushed'
 
 test 'a failing step pushes nothing and lets the lock go'
-	let r = Repos.make()
-	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x\n", message: "the landing")
+	let r = branch()
+	recordPassed(r)
 	r.pushOther("maxon-bin/y.maxon", text: "y\n")
-	let before = r.mainOfOrigin()
-	var o = options(true)
-	o.rounds = 1
-	var l = Landing.make(r.work, opts: o, checks: Checks.scripted("rebased maxon-bin/x.maxon"), timing: Timing.of(900, refresh: 300, poll: 1, wait: 0))
-	try l.run() otherwise (error) 'failed'
-		if not error.text().contains("landing stopped at the focused gate on the rebased tip") then panic("the landing failed otherwise: {error.text()}")
-		if r.mainOfOrigin() != before then panic("main moved")
-		if r.lockOfOrigin() != "" then panic("the lock is left on origin")
-		r.remove()
-		return
-	end 'failed'
-	panic("the landing went on past a failing step")
+	var l = oneRound(r.work, failing: "rebased maxon-bin/x.maxon")
+	expectStops(r, l: l, saying: "landing stopped at the focused gate on the rebased tip")
+	r.remove()
 end 'a failing step pushes nothing and lets the lock go'
 
 // hungPushHook is a pre-push hook that never ends for a push to main, and lets every other push (the lock's) through. It spins in
@@ -219,21 +303,12 @@ function makeRunnable(path String)
 end 'makeRunnable'
 
 test 'a git that hangs is ended at its deadline, and the landing stops with the lock let go'
-	let r = Repos.make()
-	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x\n", message: "the landing")
+	let r = branch()
 	let hook = sys.joined(sys.joined(sys.joined(r.work.dir, rel: ".git"), rel: "hooks"), rel: "pre-push")
 	try sys.writeText(hook, text: hungPushHook) otherwise panic("cannot write the hook")
 	makeRunnable(hook)
-	let before = r.mainOfOrigin()
-	var o = options(true)
-	o.rounds = 1
-	var l = Landing.make(Repo.within(r.work.dir, deadlineMs: hungGitMs), opts: o, checks: Checks.scripted(""), timing: Timing.of(900, refresh: 300, poll: 1, wait: 0))
-	try l.run() otherwise (error) 'failed'
-		if not error.text().contains("timed out") then panic("the landing failed otherwise: {error.text()}")
-		if r.mainOfOrigin() != before then panic("main moved")
-		if r.lockOfOrigin() != "" then panic("the lock is left on origin")
-		r.remove()
-		return
-	end 'failed'
-	panic("the landing went on past a git that hangs")
+	recordPassed(r)
+	var l = oneRound(Repo.within(r.work.dir, deadlineMs: hungGitMs), failing: "")
+	expectStops(r, l: l, saying: "timed out")
+	r.remove()
 end 'a git that hangs is ended at its deadline, and the landing stops with the lock let go'

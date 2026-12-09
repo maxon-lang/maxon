@@ -376,7 +376,7 @@ is the tests that call it. `real git tests` runs its file the same way. A case s
 
 By the paths changed, the steps whose output a landing commits or that test the gate or the compiler: `tools/gate/land/` or what a landing merges and
 regenerates by (the sources of `tools/gate/main.maxon`, `tools/gate/programs/`, `tools/gate/rows/`, `tools/gate/passedrows/`,
-`tools/gate/selftime/table.maxon`) adds `real git tests` (`tools/gate/land/landing.manual.maxtest`, the tests that run git); `tools/gen/`,
+`tools/gate/selftime/table.maxon`) or the record of the focused gates (`tools/gate/check/record.maxon`) adds `real git tests` (`tools/gate/land/landing.manual.maxtest`, the tests that run git); `tools/gen/`,
 a generator's input outside it (`maxon-bin/diag/codes.tsv`, `messages.tsv`, `maxon-bin/driver/skips.tsv`, `maxon-bin/syntax/Maxon.g4`,
 `runtime/hashfold.maxon`, `runtime/textops.maxon`, `docs/WRITING_MAXON_CODE.md`, the back end's tables) or a `*_gen.*` file adds the generators, which fail on a
 stale generated file, and the generators' tests (which `runtime/`, `maxon-bin/ir/`, `maxon-bin/opt/`, `maxon-bin/backend/` and `tests/runtime/` add too: they compile programs other than the compiler, whose code the lowering, the optimizer and the backend decide);
@@ -399,17 +399,21 @@ converter, the fuzz, bench and nightly fuzz runners, `TMPDIR unset`, `unwritable
 prints each step's time, ends with `gate time: total X min; slowest: ...` and the time of every step, prints main's last decided CI
 verdict (the newest commit of main whose `ci/main-verdict` is green or red, "Continuous integration"), as a NOTE when it is red (a
 red main with a known owner does not stop a landing), and a NOTE of a newer commit whose verdict is undecided, and exits 1 at the
-first step that fails.
+first step that fails. A focused gate that passes on a working tree that holds `HEAD`'s commit and nothing else, and leaves it so, records
+the pass for `HEAD`'s tree and the revision its paths were changed since (the merge base with `origin/main`, or `--since`), in
+`maxon-gate/focused-passed.txt` of the checkout's own git directory (a worktree's own, never a tracked file); a gate that fails takes the
+record of that tree and revision away, and a gate of uncommitted changes or of files that git does not track records nothing. It is
+what `land --gated` (below) needs to leave out its first gate.
 
 
 `land` (`.\tools\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--who=<name>] [--wait=<duration>] [--rounds=<n>]`)
 lands the checked-out branch on `main` for agents on several machines (and the cloud agent) that all push there, so that a tip is never pushed on a main it
-was not checked against. In order: **(a)** the focused gate on the branch as it is, without the lock, through the code of `check --focused` (`--gated` skips it when the caller has just run it on this tip, which is how a branch cut before the last change to `tools/gate/` is landed after its own focused gate, since its own older `tools/gate/` runs this first gate and may stop on a regenerated file); then at most `--rounds` rounds (default 3: two that check without the lock, and the last), each of which does **(b)** a fetch and a
+was not checked against. In order: **(a)** the focused gate on the branch as it is, without the lock, through the code of `check --focused` (`--gated` leaves it out only for a tip whose tree has a passing focused gate recorded with the tip's merge base with `origin/main` (above), and otherwise stops, saying that no passing focused gate is recorded for the tree and the merge base it names, and that `check --focused` on this tip, or a landing without `--gated`, goes on; it is how a branch cut before the last change to `tools/gate/` is landed after its own focused gate, since its own older `tools/gate/` runs this first gate and may stop on a regenerated file. The record is keyed by the tree, so `--squash` keeps it, and every push to main, of any round, first holds the tip to one that this landing gated, that a tier calling for no check rebased over rows of the self compile times, or that has such a record); then at most `--rounds` rounds (default 3: two that check without the lock, and the last), each of which does **(b)** a fetch and a
 rebase onto `origin/main`, and when main gained more than rows of the self compile times since the tip was last checked, the focused gate again on the rebased tip (the tier, below), **without the lock**; **(c)** takes
 the landing lock; **(d)** fetches, and when main is where (b) rebased onto, `git push origin HEAD:main`, never forced, so only a fast-forward. When main moved again
 meanwhile, a main that gained only rows of the self compile times is rebased over and pushed, and anything else lets the lock go and starts the next round at (b), as does a push that main refuses. **The last round takes the lock
 first and holds it through its rebase, its checks and the push** (a refused push is tried once more there, and a second refusal ends the landing), so a landing
-always finishes; `--rounds=1` is that round alone, the landing as it was before rounds. So the lock is held for a fetch and the push in the common
+always finishes; `--rounds=1` is that round alone, the whole recheck under the lock. So the lock is held for a fetch and the push in the common
 case, and for a recheck only when main moved twice. Each round prints a line, `Round <n> of <rounds>: tier <x>; recheck <t> without the
 lock and <t> under it; lock held <t>; <how it ended>`, and just before `Landed:` a line, `Landing time: <work> working, <machine wait> waiting for this machine's lock, <origin wait> waiting for the landing lock, from start to push <wall>`.
 **Every time a landing prints but the lock's hold time is working time**: one clock (`tools/gate/land/clock.maxon`) counts the time between two readings less the waits that fell
