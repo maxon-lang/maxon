@@ -50,7 +50,7 @@ end 'makeView'
 function makeIterator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, t ast.TypeID, view Reg, textField Count, exit BlockID) returns Reg
 	let held = loadText(l, obj: view, field: textField)
 	let size = runtime(l, symbol: Rt.rtStrLen, kind: IrKind.kindScalar, args: argsOf1(held))
-	let present = nonZero(l, v: size)
+	let present = compareWith(l, op: CmpOp.cmpNe, a: size, value: 0 as Word, unsigned: false)
 	continueIf(l, p: p, ms: ms, cond: present, exit: exit)
 	let string = p.builtins.stringTy
 	let text = copyValue(l, p: p, ms: ms, site: site, v: held, t: string)
@@ -78,11 +78,9 @@ function stepOn(mutates l Lowerer, p ast.Project, ms ast.ModuleState, iterator R
 	let text = loadText(l, obj: iterator, field: textField)
 	let position = loadPosition(l, obj: iterator, field: positionField)
 	let step = runtime(l, symbol: symbol, kind: IrKind.kindScalar, args: argsOf2(text, b: position))
-	let present = nonZero(l, v: step)
+	let present = compareWith(l, op: CmpOp.cmpNe, a: step, value: 0 as Word, unsigned: false)
 	continueIf(l, p: p, ms: ms, cond: present, exit: exit)
-	let one = konst(l, value: 1 as Word)
-	let next = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(next, op: BinOp.binSub, left: step, right: one, unsigned: true, fail: noBlock))
+	let next = binConst(l, op: BinOp.binSub, a: step, value: 1 as Word, unsigned: true)
 	setPosition(l, iterator: iterator, positionField: positionField, position: next)
 	return konst(l, value: 0 as Word)
 end 'stepOn'
@@ -91,11 +89,8 @@ end 'stepOn'
 function byteStep(mutates l Lowerer, p ast.Project, ms ast.ModuleState, iterator Reg, exit BlockID) returns Reg
 	let text = loadText(l, obj: iterator, field: ast.byteIteratorTextField)
 	let position = loadPosition(l, obj: iterator, field: ast.byteIteratorPositionField)
-	let one = konst(l, value: 1 as Word)
-	let next = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(next, op: BinOp.binAdd, left: position, right: one, unsigned: true, fail: noBlock))
-	let size = runtime(l, symbol: Rt.rtStrLen, kind: IrKind.kindScalar, args: argsOf1(text))
-	let more = compare(l, op: CmpOp.cmpLt, a: next, b: size, unsigned: true)
+	let next = binConst(l, op: BinOp.binAdd, a: position, value: 1 as Word, unsigned: true)
+	let more = byteBelowLength(l, text: text, at: next)
 	continueIf(l, p: p, ms: ms, cond: more, exit: exit)
 	setPosition(l, iterator: iterator, positionField: ast.byteIteratorPositionField, position: next)
 	return konst(l, value: 0 as Word)

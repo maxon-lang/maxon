@@ -908,18 +908,14 @@ function lowerOperatorCall(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 	let lentLeft = contentsLent(l, p: p, ms: ms, e: c.receiver, v: left, have: leftTy, want: ast.contentType(ms.types, reads: p.types, t: leftTy))
 	let result = operatorCallResult(l, p: p, ms: ms, c: c, left: lentLeft)
 	if op == "==" then return result
-	if op == "!=" 'notEqual'
-		let zero = konst(l, value: 0 as Word)
-		return compare(l, op: CmpOp.cmpEq, a: result, b: zero, unsigned: true)
-	end 'notEqual'
+	if op == "!=" then return compareWith(l, op: CmpOp.cmpEq, a: result, value: 0 as Word, unsigned: true)
 	// a < b is lessThan and a <= b is not greaterThan, and so on.
 	var test = CmpOp.cmpEq
 	var caseName = ast.orderingLessThan
 	if op == "<=" or op == ">=" then test = CmpOp.cmpNe
 	if op == ">" or op == "<=" then caseName = ast.orderingGreaterThan
 	let ordinal = ast.orderingCase(ms.types, reads: p.types, t: ordering, name: caseName)
-	let tested = konst(l, value: try ordinal as Word otherwise panic("lower: an Ordering has more cases than a word holds"))
-	return compare(l, op: test, a: result, b: tested, unsigned: true)
+	return compareWith(l, op: test, a: result, value: try ordinal as Word otherwise panic("lower: an Ordering has more cases than a word holds"), unsigned: true)
 end 'lowerOperatorCall'
 
 // operatorCallResult is the result of the call c that a comparison makes on its left operand, lowered to left: a built-in
@@ -1004,8 +1000,7 @@ function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c 
 		// The callee has the arguments now, and drops them itself when it fails.
 		popPending(l, n: mark)
 		let ok = l.b.newBlock()
-		let zero = konst(l, value: 0 as Word)
-		let failed = compare(l, op: CmpOp.cmpNe, a: err, b: zero, unsigned: false)
+		let failed = compareWith(l, op: CmpOp.cmpNe, a: err, value: 0 as Word, unsigned: false)
 		let errDrop = errorDropType(l, p: p, ms: ms, t: errTy)
 		l.thrownTy = errApplied
 		l.thrownAt = c.node
@@ -1036,7 +1031,7 @@ function emitCallOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 			pushResultArea(l, p: p, ms: ms, args: rest, t: result)
 		end 'owned'
 		let sig = requirementSignature(l, p: p, ms: ms, c: c)
-		let instr = l.b.callWitness(dst, conv: receiverConv(c.info.selfConv), slot: slot, recv: try args.get(0) otherwise panic("args: index out of range"), args: rest, err: err, sig: sig)
+		let instr = l.b.callWitness(dst, conv: receiverConv(c.info.selfConv), slot: slot, recv: argAt(args, index: 0), args: rest, err: err, sig: sig)
 		emit(l, i: instr)
 		return
 	end 'witness'
@@ -2021,7 +2016,7 @@ function lowerOperator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	if arith.operand == p.builtins.stringTy 'string'
 		let b = lowerExpr(l, p: p, ms: ms, e: right)
 		let eq = runtime(l, symbol: Rt.rtStreq, kind: IrKind.kindScalar, args: argsOf2(left, b: b))
-		if op == "!=" then return flip(l, boolean: eq)
+		if op == "!=" then return binConst(l, op: BinOp.binXor, a: eq, value: 1 as Word, unsigned: false)
 		return eq
 	end 'string'
 	if arith.operand == p.builtins.characterTy 'character'
@@ -2029,7 +2024,7 @@ function lowerOperator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		if op == "==" then return characterEquals(l, left: left, right: other)
 		if op == "!=" 'ne'
 			let eq = characterEquals(l, left: left, right: other)
-			return flip(l, boolean: eq)
+			return binConst(l, op: BinOp.binXor, a: eq, value: 1 as Word, unsigned: false)
 		end 'ne'
 		return characterOrder(l, op: cmpOpOfText(op), left: left, right: other)
 	end 'character'
@@ -2073,10 +2068,7 @@ end 'wrapsAtWidth'
 // which the word's own wrap does only for n = 64. Any other type is v itself.
 function cutToPattern(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Reg, pattern ast.TypeID) returns Reg
 	if not ast.isBitPattern(ms.types, reads: p.types, t: pattern) or ast.isWordPattern(ms.types, reads: p.types, t: pattern) then return v
-	let mask = konst(l, value: wordOf(ast.typeEntry(ms.types, reads: p.types, t: pattern).maxVal.clone()))
-	let d = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(d, op: BinOp.binAnd, left: v, right: mask, unsigned: true, fail: noBlock))
-	return d
+	return binConst(l, op: BinOp.binAnd, a: v, value: wordOf(ast.typeEntry(ms.types, reads: p.types, t: pattern).maxVal.clone()), unsigned: true)
 end 'cutToPattern'
 
 // signFree is whether op, the operator of the binary expression e, gives the same word read as signed or as unsigned: a
@@ -2104,20 +2096,14 @@ function overflowTo(mutates l Lowerer, p ast.Project, ms ast.ModuleState, fails 
 	return failure(l, p: p, ms: ms, errorCase: ast.errorOverflow, err: noReg, errDrop: ast.noType)
 end 'overflowTo'
 
-function flip(mutates l Lowerer, boolean Reg) returns Reg
-	let d = newReg(l, kind: IrKind.kindScalar)
-	let one = konst(l, value: 1 as Word)
-	emit(l, i: newBin(d, op: BinOp.binXor, left: boolean, right: one, unsigned: false, fail: noBlock))
-	return d
-end 'flip'
-
 function visitUnaryExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
 	let op = ast.unaryExprOp(p.moduleAt(l.mi).tree, id: e)
 	let operand = ast.unaryExprE(p.moduleAt(l.mi).tree, id: e)
 	let v = lowerExpr(l, p: p, ms: ms, e: operand)
 	let ty = exprType(p, module: l.module, node: e)
-	if op == "not" and ty == p.builtins.boolTy then return flip(l, boolean: v)
-	if ast.isFloatType(ms.types, reads: p.types, t: ty) then return floatNegation(l, v: v)
+	if op == "not" and ty == p.builtins.boolTy then return binConst(l, op: BinOp.binXor, a: v, value: 1 as Word, unsigned: false)
+	// The sign bit flips as IEEE-754 negates: -(0.0) is -0.0 and a NaN keeps its payload.
+	if ast.isFloatType(ms.types, reads: p.types, t: ty) then return binConst(l, op: BinOp.binXor, a: v, value: floatWord(ast.floatSignBit), unsigned: false)
 	let fails = arithInfoAt(p, module: l.module, node: e).fails
 	let overflow = overflowTo(l, p: p, ms: ms, fails: fails)
 	let d = newReg(l, kind: IrKind.kindScalar)

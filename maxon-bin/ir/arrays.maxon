@@ -260,8 +260,7 @@ end 'requireFilled'
 // notZero is whether an element loaded from a slot of a word or a String is not the slot's zero, the empty slot.
 function notZero(mutates l Lowerer, p ast.Project, ms ast.ModuleState, elem ast.TypeID, element Reg) returns Reg
 	let word = slotWord(l, p: p, ms: ms, elem: elem, element: element)
-	let empty = konst(l, value: 0 as Word)
-	return compare(l, op: CmpOp.cmpNe, a: word, b: empty, unsigned: true)
+	return compareWith(l, op: CmpOp.cmpNe, a: word, value: 0 as Word, unsigned: true)
 end 'notZero'
 
 // slotWord is a word that is 0 exactly where an element loaded from a slot of a word or a String is the empty slot.
@@ -272,7 +271,7 @@ function slotWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, elem ast
 		let first = newReg(l, kind: IrKind.kindScalar)
 		emit(l, i: newStrPtr(first, src: element))
 		let second = stringWord(l, text: element)
-		word = wrappingBin(l, op: BinOp.binOr, a: first, b: second, kind: IrKind.kindScalar)
+		word = wrappingBin(l, op: BinOp.binOr, a: first, b: second, unsigned: true)
 	end 'string'
 	return word
 end 'slotWord'
@@ -406,8 +405,7 @@ function fillFormSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		let held = newReg(l, kind: kindOf(l, p: p, ms: ms, t: elem))
 		emit(l, i: newLoadAt(held, addr: addr, filled: false))
 		let word = slotWord(l, p: p, ms: ms, elem: elem, element: held)
-		let none = konst(l, value: 0 as Word)
-		let empty = compare(l, op: CmpOp.cmpEq, a: word, b: none, unsigned: true)
+		let empty = compareWith(l, op: CmpOp.cmpEq, a: word, value: 0 as Word, unsigned: true)
 		requireOrTrap(l, cond: empty, message: fillSlotMessage)
 	end 'mayHold'
 	emit(l, i: newStoreAt(addr, src: v))
@@ -670,13 +668,11 @@ function appendSpan(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		return
 	end 'plain'
 	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
-	let total = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(total, op: BinOp.binAdd, left: length, right: span, unsigned: true, fail: noBlock))
+	let total = wrappingBin(l, op: BinOp.binAdd, a: length, b: span, unsigned: true)
 	arrayReserve(l, p: p, ms: ms, box: box, arr: arr, count: total)
 	let loop = countedLoopBegin(l, limit: span)
 	let offset = countedLoopIndex(l, loop: loop)
-	let index = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(index, op: BinOp.binAdd, left: start, right: offset, unsigned: true, fail: noBlock))
+	let index = wrappingBin(l, op: BinOp.binAdd, a: start, b: offset, unsigned: true)
 	let element = arrayLoadProven(l, p: p, ms: ms, box: box, arr: other, index: index)
 	let copy = elementCopy(l, p: p, ms: ms, site: box.site, v: element, t: arrayElem(p, ms: ms, box: box))
 	arrayPush(l, p: p, ms: ms, box: box, arr: arr, v: copy)
@@ -741,8 +737,7 @@ function saturatingSub(mutates l Lowerer, a Reg, b Reg) returns Reg
 	let higher = compare(l, op: CmpOp.cmpGt, a: a, b: b, unsigned: true)
 	l.b.terminate(l.cur, t: newBranch(higher, ifTrue: above, ifFalse: join))
 	l.cur = above
-	let difference = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(difference, op: BinOp.binSub, left: a, right: b, unsigned: true, fail: noBlock))
+	let difference = wrappingBin(l, op: BinOp.binSub, a: a, b: b, unsigned: true)
 	emit(l, i: newStoreSlot(result, src: difference, borrow: false))
 	goTo(l, target: join)
 	return load(l, slot: result)
@@ -794,15 +789,11 @@ end 'shrinkWith'
 function shrinkForms(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, keep Reg, drop ElementDrop)
 	if drop.walks 'owning'
 		let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
-		let extra = newReg(l, kind: IrKind.kindScalar)
-		emit(l, i: newBin(extra, op: BinOp.binSub, left: length, right: keep, unsigned: true, fail: noBlock))
-		let one = konst(l, value: 1 as Word)
-		let last = newReg(l, kind: IrKind.kindScalar)
-		emit(l, i: newBin(last, op: BinOp.binSub, left: length, right: one, unsigned: true, fail: noBlock))
+		let extra = wrappingBin(l, op: BinOp.binSub, a: length, b: keep, unsigned: true)
+		let last = binConst(l, op: BinOp.binSub, a: length, value: 1 as Word, unsigned: true)
 		let loop = countedLoopBegin(l, limit: extra)
 		let offset = countedLoopIndex(l, loop: loop)
-		let index = newReg(l, kind: IrKind.kindScalar)
-		emit(l, i: newBin(index, op: BinOp.binSub, left: last, right: offset, unsigned: true, fail: noBlock))
+		let index = wrappingBin(l, op: BinOp.binSub, a: last, b: offset, unsigned: true)
 		// The index runs from the last element down to keep, which every caller gives at most the length read above; a drop
 		// of an element cannot reach the array that holds it, so that length holds through the loop and no index needs a test.
 		let addr = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
@@ -822,8 +813,7 @@ end 'arrayClear'
 function arrayTruncate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, newLength Reg)
 	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
 	let extra = saturatingSub(l, a: length, b: newLength)
-	let keep = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(keep, op: BinOp.binSub, left: length, right: extra, unsigned: true, fail: noBlock))
+	let keep = wrappingBin(l, op: BinOp.binSub, a: length, b: extra, unsigned: true)
 	arrayShrinkTo(l, p: p, ms: ms, box: box, arr: arr, keep: keep)
 end 'arrayTruncate'
 
@@ -865,8 +855,7 @@ function appendSliceOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let length = arrayLength(l, p: p, ms: ms, box: box, arr: source)
 	let within = compare(l, op: CmpOp.cmpLe, a: endIndex, b: length, unsigned: true)
 	failUnless(l, p: p, ms: ms, cond: within, errorCase: ast.errorIndexOutOfBounds)
-	let span = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(span, op: BinOp.binSub, left: endIndex, right: start, unsigned: true, fail: noBlock))
+	let span = wrappingBin(l, op: BinOp.binSub, a: endIndex, b: start, unsigned: true)
 	appendSpan(l, p: p, ms: ms, box: box, arr: arr, other: source, start: start, span: span)
 end 'appendSliceOf'
 
@@ -879,8 +868,7 @@ function arraySlice(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
 	let within = compare(l, op: CmpOp.cmpLe, a: endIndex, b: length, unsigned: true)
 	failUnless(l, p: p, ms: ms, cond: within, errorCase: ast.errorIndexOutOfBounds)
-	let span = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(span, op: BinOp.binSub, left: endIndex, right: start, unsigned: true, fail: noBlock))
+	let span = wrappingBin(l, op: BinOp.binSub, a: endIndex, b: start, unsigned: true)
 	let out = arrayNewWith(l, p: p, ms: ms, box: box, count: span)
 	appendSpan(l, p: p, ms: ms, box: box, arr: out, other: arr, start: start, span: span)
 	return out
@@ -929,12 +917,10 @@ function arrayPushMoving(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let filling = l.b.newBlock()
 	let none = l.b.newBlock()
 	let done = l.b.newBlock()
-	let empty = isZero(l, v: n)
+	let empty = compareWith(l, op: CmpOp.cmpEq, a: n, value: 0 as Word, unsigned: false)
 	l.b.terminate(l.cur, t: newBranch(empty, ifTrue: none, ifFalse: filling))
 	l.cur = filling
-	let one = konst(l, value: 1 as Word)
-	let copies = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(copies, op: BinOp.binSub, left: n, right: one, unsigned: true, fail: noBlock))
+	let copies = binConst(l, op: BinOp.binSub, a: n, value: 1 as Word, unsigned: true)
 	arrayPushCopies(l, p: p, ms: ms, box: box, arr: arr, n: copies, value: value)
 	arrayPush(l, p: p, ms: ms, box: box, arr: arr, v: value)
 	goTo(l, target: done)
@@ -989,12 +975,11 @@ function arrayRunMatches(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	emit(l, i: newStoreSlot(matched, src: yes, borrow: false))
 	let loop = countedLoopBegin(l, limit: length)
 	let j = countedLoopIndex(l, loop: loop)
-	let at = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(at, op: BinOp.binAdd, left: index, right: j, unsigned: true, fail: noBlock))
+	let at = wrappingBin(l, op: BinOp.binAdd, a: index, b: j, unsigned: true)
 	let ours = arrayLoadProven(l, p: p, ms: ms, box: box, arr: arr, index: at)
 	let theirs = arrayLoadProven(l, p: p, ms: ms, box: box, arr: sequence, index: j)
 	let same = elementsEqual(l, p: p, ms: ms, box: box, a: ours, b: theirs)
-	let differ = isZero(l, v: same)
+	let differ = compareWith(l, op: CmpOp.cmpEq, a: same, value: 0 as Word, unsigned: false)
 	leaveLoopWhen(l, loop: loop, slot: matched, cond: differ, value: 0 as Word)
 	countedLoopEnd(l, loop: loop)
 	return load(l, slot: matched)
@@ -1008,9 +993,7 @@ function arrayContainsSequence(mutates l Lowerer, p ast.Project, mutates ms ast.
 	emit(l, i: newStoreSlot(result, src: none, borrow: false))
 	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
 	let wanted = arrayLength(l, p: p, ms: ms, box: box, arr: sequence)
-	let one = konst(l, value: 1 as Word)
-	let room = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(room, op: BinOp.binAdd, left: length, right: one, unsigned: true, fail: noBlock))
+	let room = binConst(l, op: BinOp.binAdd, a: length, value: 1 as Word, unsigned: true)
 	let starts = saturatingSub(l, a: room, b: wanted)
 	let loop = countedLoopBegin(l, limit: starts)
 	let i = countedLoopIndex(l, loop: loop)

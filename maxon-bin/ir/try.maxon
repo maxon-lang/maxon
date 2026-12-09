@@ -77,8 +77,7 @@ export function failureBiased(mutates l Lowerer, p ast.Project, ms ast.ModuleSta
 			if error == noReg 'literal'
 				v = konst(l, value: try errorCase as Word otherwise panic("ir: an error case is out of range"))
 			end 'literal' else 'register'
-				let biasReg = konst(l, value: bias)
-				v = wrappingBin(l, op: BinOp.binSub, a: error, b: biasReg, kind: IrKind.kindScalar)
+				v = binConst(l, op: BinOp.binSub, a: error, value: bias, unsigned: true)
 			end 'register'
 			emit(l, i: newStoreSlot(slotIndex(h.binding), src: v, borrow: false))
 		end 'binding'
@@ -139,8 +138,7 @@ function thrownCaseText(mutates l Lowerer, p ast.Project, ms ast.ModuleState, er
 	if errDrop != ast.noType 'boxed'
 		value = unwrappedError(l, p: p, ms: ms, err: err, errDrop: errDrop)
 	end 'boxed' else 'word'
-		let biasReg = konst(l, value: bias)
-		value = wrappingBin(l, op: BinOp.binSub, a: err, b: biasReg, kind: IrKind.kindScalar)
+		value = binConst(l, op: BinOp.binSub, a: err, value: bias, unsigned: true)
 	end 'word'
 	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.unionTy then return names(l, index: value, names: cases)
 	let tag = unionTag(l, p: p, ms: ms, t: t, v: value)
@@ -153,14 +151,14 @@ function unionTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.Ty
 	let form = ast.unionForm(ms.types, reads: p.types, t: t)
 	if form == ast.UnionForm.unionCases then return v
 	if form == ast.UnionForm.unionNiche 'niche'
-		let niche = konst(l, value: unionNicheWord(ms.types, reads: p.types, t: t))
-		if emptyCase(ms.types, reads: p.types, t: t) == 1 then return compare(l, op: CmpOp.cmpEq, a: v, b: niche, unsigned: false)
-		return compare(l, op: CmpOp.cmpNe, a: v, b: niche, unsigned: false)
+		var test = CmpOp.cmpNe
+		if emptyCase(ms.types, reads: p.types, t: t) == 1 then test = CmpOp.cmpEq
+		return compareWith(l, op: test, a: v, value: unionNicheWord(ms.types, reads: p.types, t: t), unsigned: false)
 	end 'niche'
 	if form == ast.UnionForm.unionNull 'null'
-		let zero = konst(l, value: 0 as Word)
-		if emptyCase(ms.types, reads: p.types, t: t) == 0 then return compare(l, op: CmpOp.cmpNe, a: v, b: zero, unsigned: false)
-		return compare(l, op: CmpOp.cmpEq, a: v, b: zero, unsigned: false)
+		var test = CmpOp.cmpEq
+		if emptyCase(ms.types, reads: p.types, t: t) == 0 then test = CmpOp.cmpNe
+		return compareWith(l, op: test, a: v, value: 0 as Word, unsigned: false)
 	end 'null'
 	let d = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newLoadField(d, obj: v, offset: tagOffset))
@@ -213,8 +211,7 @@ function visitThrowStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	var err = value
 	let applied = applyType(l, p: p, ms: ms, t: thrown)
 	if not errorInBox(ms.types, reads: p.types, t: applied) 'word'
-		let biasReg = konst(l, value: errorBias(ms.types, reads: p.types, t: applied))
-		err = wrappingBin(l, op: BinOp.binAdd, a: value, b: biasReg, kind: IrKind.kindScalar)
+		err = binConst(l, op: BinOp.binAdd, a: value, value: errorBias(ms.types, reads: p.types, t: applied), unsigned: true)
 	end 'word' else 'box'
 		err = wrappedError(l, p: p, ms: ms, value: value, t: applied)
 	end 'box'

@@ -537,7 +537,7 @@ end 'visitReturnStmt'
 // taken before the scopes end, whose drops may free the box they are read from.
 function returnPlaced(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg)
 	let area = paramReg(l, index: table.predecessor(l.b.f.paramCount), kind: IrKind.kindScalar)
-	let given = nonZero(l, v: area)
+	let given = compareWith(l, op: CmpOp.cmpNe, a: area, value: 0 as Word, unsigned: false)
 	let copied = l.b.newBlock()
 	let owned = l.b.newBlock()
 	l.b.terminate(l.cur, t: newBranch(given, ifTrue: copied, ifFalse: owned))
@@ -810,10 +810,7 @@ end 'rangeBound'
 // characters, which steps over the surrogates.
 function rangeNext(mutates l Lowerer, cur Reg, characters bool, unsigned bool) returns Reg
 	if characters then return runtime(l, symbol: Rt.rtCharNextScalar, kind: IrKind.kindScalar, args: argsOf1(cur))
-	let next = newReg(l, kind: IrKind.kindScalar)
-	let one = konst(l, value: 1 as Word)
-	emit(l, i: newBin(next, op: BinOp.binAdd, left: cur, right: one, unsigned: unsigned, fail: noBlock))
-	return next
+	return binConst(l, op: BinOp.binAdd, a: cur, value: 1 as Word, unsigned: unsigned)
 end 'rangeNext'
 
 // visitForEach lowers a for over an array to a loop over its indexes. The array is read once, and the ownership pass keeps
@@ -875,10 +872,8 @@ function visitForEach(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	if drains then popScope(l, p: p, ms: ms)
 	goTo(l, target: cont)
 	popJumps(l)
-	let next = newReg(l, kind: IrKind.kindScalar)
 	let cur = load(l, slot: index)
-	let one = konst(l, value: 1 as Word)
-	emit(l, i: newBin(next, op: BinOp.binAdd, left: cur, right: one, unsigned: true, fail: noBlock))
+	let next = binConst(l, op: BinOp.binAdd, a: cur, value: 1 as Word, unsigned: true)
 	emit(l, i: newStoreSlot(index, src: next, borrow: false))
 	goTo(l, target: top)
 	l.cur = exit
@@ -931,23 +926,20 @@ function visitForClusters(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let zero = konst(l, value: 0 as Word)
 	emit(l, i: newStoreSlot(position, src: zero, borrow: false))
 	let bit = runtime(l, symbol: Rt.rtStrAscii, kind: IrKind.kindScalar, args: argsOf1(text))
-	let isAscii = nonZero(l, v: bit)
+	let isAscii = compareWith(l, op: CmpOp.cmpNe, a: bit, value: 0 as Word, unsigned: false)
 	emit(l, i: newStoreSlot(simple, src: isAscii, borrow: false))
 	startCount(l, p: p, s: s)
 	goTo(l, target: top)
 	let whole = load(l, slot: held)
-	let size = runtime(l, symbol: Rt.rtStrLen, kind: IrKind.kindScalar, args: argsOf1(whole))
 	let at = load(l, slot: position)
-	let below = compare(l, op: CmpOp.cmpLt, a: at, b: size, unsigned: true)
+	let below = byteBelowLength(l, text: whole, at: at)
 	l.b.terminate(l.cur, t: newBranch(below, ifTrue: body, ifFalse: exit))
 	l.cur = body
 	let isSimple = load(l, slot: simple)
 	l.b.terminate(l.cur, t: newBranch(isSimple, ifTrue: byByte, ifFalse: byCluster))
 	l.cur = byByte
 	let from = load(l, slot: position)
-	let one = konst(l, value: 1 as Word)
-	let nextByte = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(nextByte, op: BinOp.binAdd, left: from, right: one, unsigned: true, fail: noBlock))
+	let nextByte = binConst(l, op: BinOp.binAdd, a: from, value: 1 as Word, unsigned: true)
 	emit(l, i: newStoreSlot(after, src: nextByte, borrow: false))
 	goTo(l, target: lend)
 	l.cur = byCluster
@@ -988,9 +980,7 @@ function countPass(mutates l Lowerer, p ast.Project, s ast.NodeID)
 	if index == ast.noLocal then return
 	let slot = slotOf(localEntry(p, module: l.fnModule, id: index))
 	let passed = load(l, slot: slot)
-	let one = konst(l, value: 1 as Word)
-	let next = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(next, op: BinOp.binAdd, left: passed, right: one, unsigned: true, fail: noBlock))
+	let next = binConst(l, op: BinOp.binAdd, a: passed, value: 1 as Word, unsigned: true)
 	emit(l, i: newStoreSlot(slot, src: next, borrow: false))
 end 'countPass'
 
@@ -1105,8 +1095,7 @@ function protocolCallWith(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	end 'direct'
 	if not fails then return dst
 	let ok = l.b.newBlock()
-	let zero = konst(l, value: 0 as Word)
-	let failed = compare(l, op: CmpOp.cmpNe, a: err, b: zero, unsigned: false)
+	let failed = compareWith(l, op: CmpOp.cmpNe, a: err, value: 0 as Word, unsigned: false)
 	l.b.terminate(l.cur, t: newBranch(failed, ifTrue: exit, ifFalse: ok))
 	l.cur = ok
 	return dst

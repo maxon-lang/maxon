@@ -76,7 +76,7 @@ end 'cursorLength'
 function lowerCursorCreate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let box = arrayOfCall(l, p: p, ms: ms, c: c)
 	let n = arrayLength(l, p: p, ms: ms, box: box, arr: recv)
-	let present = nonZero(l, v: n)
+	let present = compareWith(l, op: CmpOp.cmpNe, a: n, value: 0 as Word, unsigned: false)
 	failUnless(l, p: p, ms: ms, cond: present, errorCase: ast.errorBufferIndexOutOfBounds)
 	let cursor = newReg(l, kind: IrKind.kindManaged)
 	emit(l, i: newAlloc(cursor, bytes: boxBytes(cursorFields, tagged: false), drop: 0))
@@ -103,9 +103,7 @@ function lowerCursorAdvance(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 	let box = cursorOfCall(l, p: p, ms: ms, c: c)
 	let n = cursorLength(l, p: p, ms: ms, box: box, cursor: recv)
 	let at = cursorPosition(l, cursor: recv)
-	let one = konst(l, value: 1 as Word)
-	let next = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(next, op: BinOp.binAdd, left: at, right: one, unsigned: true, fail: noBlock))
+	let next = binConst(l, op: BinOp.binAdd, a: at, value: 1 as Word, unsigned: true)
 	let inside = compare(l, op: CmpOp.cmpLt, a: next, b: n, unsigned: true)
 	failUnless(l, p: p, ms: ms, cond: inside, errorCase: ast.errorBufferIndexOutOfBounds)
 	setCursorPosition(l, cursor: recv, position: next)
@@ -115,11 +113,9 @@ end 'lowerCursorAdvance'
 // lowerCursorRetreat moves the cursor to the element before, and fails where it is at the first.
 function lowerCursorRetreat(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let at = cursorPosition(l, cursor: recv)
-	let past = nonZero(l, v: at)
+	let past = compareWith(l, op: CmpOp.cmpNe, a: at, value: 0 as Word, unsigned: false)
 	failUnless(l, p: p, ms: ms, cond: past, errorCase: ast.errorBufferIndexOutOfBounds)
-	let one = konst(l, value: 1 as Word)
-	let before = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(before, op: BinOp.binSub, left: at, right: one, unsigned: true, fail: noBlock))
+	let before = binConst(l, op: BinOp.binSub, a: at, value: 1 as Word, unsigned: true)
 	setCursorPosition(l, cursor: recv, position: before)
 	return konst(l, value: 0 as Word)
 end 'lowerCursorRetreat'
@@ -128,9 +124,9 @@ end 'lowerCursorRetreat'
 function lowerCursorSeek(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let box = cursorOfCall(l, p: p, ms: ms, c: c)
 	let n = cursorLength(l, p: p, ms: ms, box: box, cursor: recv)
-	let inside = compare(l, op: CmpOp.cmpLt, a: try args.get(0) otherwise panic("args: index out of range"), b: n, unsigned: true)
+	let inside = compare(l, op: CmpOp.cmpLt, a: argAt(args, index: 0), b: n, unsigned: true)
 	failUnless(l, p: p, ms: ms, cond: inside, errorCase: ast.errorBufferIndexOutOfBounds)
-	setCursorPosition(l, cursor: recv, position: try args.get(0) otherwise panic("args: index out of range"))
+	setCursorPosition(l, cursor: recv, position: argAt(args, index: 0))
 	return konst(l, value: 0 as Word)
 end 'lowerCursorSeek'
 
@@ -139,16 +135,14 @@ end 'lowerCursorSeek'
 function lowerCursorPeek(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let box = cursorOfCall(l, p: p, ms: ms, c: c)
 	let n = cursorLength(l, p: p, ms: ms, box: box, cursor: recv)
-	let ahead = try args.get(0) otherwise panic("args: index out of range")
+	let ahead = argAt(args, index: 0)
 	let near = compare(l, op: CmpOp.cmpLt, a: ahead, b: n, unsigned: true)
 	failUnless(l, p: p, ms: ms, cond: near, errorCase: ast.errorBufferIndexOutOfBounds)
-	let room = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(room, op: BinOp.binSub, left: n, right: ahead, unsigned: true, fail: noBlock))
+	let room = wrappingBin(l, op: BinOp.binSub, a: n, b: ahead, unsigned: true)
 	let at = cursorPosition(l, cursor: recv)
 	let fits = compare(l, op: CmpOp.cmpLt, a: at, b: room, unsigned: true)
 	failUnless(l, p: p, ms: ms, cond: fits, errorCase: ast.errorBufferIndexOutOfBounds)
-	let target = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(target, op: BinOp.binAdd, left: at, right: ahead, unsigned: true, fail: noBlock))
+	let target = wrappingBin(l, op: BinOp.binAdd, a: at, b: ahead, unsigned: true)
 	let buffer = cursorSource(l, cursor: recv)
 	return arrayRead(l, p: p, ms: ms, box: box, arr: buffer, index: target, checked: false, read: SlotRead.slotFailing)
 end 'lowerCursorPeek'
@@ -179,9 +173,9 @@ end 'clusterEnd'
 // lowerStringCursorCreate is a cursor at the first grapheme cluster of the String args[0], which it borrows, and fails with
 // indexOutOfBounds where the String is empty.
 function lowerStringCursorCreate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let text = try args.get(0) otherwise panic("args: index out of range")
+	let text = argAt(args, index: 0)
 	let size = runtime(l, symbol: Rt.rtStrLen, kind: IrKind.kindScalar, args: argsOf1(text))
-	let present = nonZero(l, v: size)
+	let present = compareWith(l, op: CmpOp.cmpNe, a: size, value: 0 as Word, unsigned: false)
 	failUnless(l, p: p, ms: ms, cond: present, errorCase: ast.errorBufferIndexOutOfBounds)
 	let cursor = newReg(l, kind: IrKind.kindManaged)
 	emit(l, i: newAlloc(cursor, bytes: boxBytes(stringCursorFields, tagged: false), drop: 0))
@@ -205,8 +199,7 @@ end 'lowerStringCursorCurrent'
 function lowerStringCursorAdvance(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let text = stringCursorText(l, cursor: recv)
 	let stop = stringCursorWord(l, cursor: recv, field: stringCursorEndField)
-	let size = runtime(l, symbol: Rt.rtStrLen, kind: IrKind.kindScalar, args: argsOf1(text))
-	let inside = compare(l, op: CmpOp.cmpLt, a: stop, b: size, unsigned: true)
+	let inside = byteBelowLength(l, text: text, at: stop)
 	failUnless(l, p: p, ms: ms, cond: inside, errorCase: ast.errorBufferIndexOutOfBounds)
 	setStringCursorWord(l, cursor: recv, field: stringCursorStartField, value: stop)
 	let next = clusterEnd(l, text: text, from: stop)

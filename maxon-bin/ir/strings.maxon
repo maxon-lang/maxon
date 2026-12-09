@@ -20,16 +20,16 @@ end 'lowerStringCStr'
 
 // lowerStringFromCString is a new String of the bytes of a cstring before its first zero byte.
 function lowerStringFromCString(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return runtime(l, symbol: Rt.rtStrFromCString, kind: IrKind.kindString, args: argsOf1(try args.get(0) otherwise panic("fromCString takes one argument, which the checker has seen")))
+	return runtime(l, symbol: Rt.rtStrFromCString, kind: IrKind.kindString, args: argsOf1(argAt(args, index: 0)))
 end 'lowerStringFromCString'
 
 function lowerStringIsEmpty(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let n = runtime(l, symbol: Rt.rtStrLen, kind: IrKind.kindScalar, args: argsOf1(recv))
-	return isZero(l, v: n)
+	return compareWith(l, op: CmpOp.cmpEq, a: n, value: 0 as Word, unsigned: false)
 end 'lowerStringIsEmpty'
 
 function lowerStringEquals(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return runtime(l, symbol: Rt.rtStreq, kind: IrKind.kindScalar, args: argsOf2(recv, b: try args.get(0) otherwise panic("args: index out of range")))
+	return runtime(l, symbol: Rt.rtStreq, kind: IrKind.kindScalar, args: argsOf2(recv, b: argAt(args, index: 0)))
 end 'lowerStringEquals'
 
 function lowerStringCount(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
@@ -46,14 +46,25 @@ function lowerStringHasSingleByteGraphemes(mutates l Lowerer, p ast.Project, ms 
 	return runtime(l, symbol: Rt.rtStrSingleByteGraphemes, kind: IrKind.kindScalar, args: argsOf1(recv))
 end 'lowerStringHasSingleByteGraphemes'
 
+// byteBelowLength is whether the byte position at is inside the String text.
+function byteBelowLength(mutates l Lowerer, text Reg, at Reg) returns Reg
+	let size = runtime(l, symbol: Rt.rtStrLen, kind: IrKind.kindScalar, args: argsOf1(text))
+	return compare(l, op: CmpOp.cmpLt, a: at, b: size, unsigned: true)
+end 'byteBelowLength'
+
+// findFromStart is the position that a search of text for needle from its first byte gave plus 1 (see found).
+function findFromStart(mutates l Lowerer, text Reg, needle Reg) returns Reg
+	let from = konst(l, value: 0 as Word)
+	return runtime(l, symbol: Rt.rtStrFind, kind: IrKind.kindScalar, args: argsOf3(text, b: needle, c: from))
+end 'findFromStart'
+
 // found is the position that a search gave plus 1, as a flag of whether it found.
 function found(mutates l Lowerer, result Reg) returns Reg
-	return nonZero(l, v: result)
+	return compareWith(l, op: CmpOp.cmpNe, a: result, value: 0 as Word, unsigned: false)
 end 'found'
 
 function lowerStringContains(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let from = konst(l, value: 0 as Word)
-	let result = runtime(l, symbol: Rt.rtStrFind, kind: IrKind.kindScalar, args: argsOf3(recv, b: try args.get(0) otherwise panic("args: index out of range"), c: from))
+	let result = findFromStart(l, text: recv, needle: argAt(args, index: 0))
 	return found(l, result: result)
 end 'lowerStringContains'
 
@@ -63,11 +74,11 @@ function hasAffix(mutates l Lowerer, text Reg, affix Reg, atEnd bool) returns Re
 end 'hasAffix'
 
 function lowerStringStartsWith(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return hasAffix(l, text: recv, affix: try args.get(0) otherwise panic("args: index out of range"), atEnd: false)
+	return hasAffix(l, text: recv, affix: argAt(args, index: 0), atEnd: false)
 end 'lowerStringStartsWith'
 
 function lowerStringEndsWith(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return hasAffix(l, text: recv, affix: try args.get(0) otherwise panic("args: index out of range"), atEnd: true)
+	return hasAffix(l, text: recv, affix: argAt(args, index: 0), atEnd: true)
 end 'lowerStringEndsWith'
 
 // stringIndex is the StringIndex of a byte position of a string: the position, and the number of clusters before it.
@@ -87,20 +98,17 @@ end 'indexRecord'
 function foundIndex(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, text Reg, result Reg) returns Reg
 	let present = found(l, result: result)
 	failUnless(l, p: p, ms: ms, cond: present, errorCase: ast.errorStringNotFound)
-	let one = konst(l, value: 1 as Word)
-	let at = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(at, op: BinOp.binSub, left: result, right: one, unsigned: true, fail: noBlock))
+	let at = binConst(l, op: BinOp.binSub, a: result, value: 1 as Word, unsigned: true)
 	return stringIndex(l, p: p, ms: ms, c: c, text: text, bytePos: at)
 end 'foundIndex'
 
 function lowerStringFindFirst(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let from = konst(l, value: 0 as Word)
-	let result = runtime(l, symbol: Rt.rtStrFind, kind: IrKind.kindScalar, args: argsOf3(recv, b: try args.get(0) otherwise panic("args: index out of range"), c: from))
+	let result = findFromStart(l, text: recv, needle: argAt(args, index: 0))
 	return foundIndex(l, p: p, ms: ms, c: c, text: recv, result: result)
 end 'lowerStringFindFirst'
 
 function lowerStringFindLast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let result = runtime(l, symbol: Rt.rtStrFindLast, kind: IrKind.kindScalar, args: argsOf2(recv, b: try args.get(0) otherwise panic("args: index out of range")))
+	let result = runtime(l, symbol: Rt.rtStrFindLast, kind: IrKind.kindScalar, args: argsOf2(recv, b: argAt(args, index: 0)))
 	return foundIndex(l, p: p, ms: ms, c: c, text: recv, result: result)
 end 'lowerStringFindLast'
 
@@ -130,10 +138,10 @@ function stringView(mutates l Lowerer, text Reg, from Reg, until Reg, checked bo
 		let size = runtime(l, symbol: Rt.rtStrLen, kind: IrKind.kindScalar, args: argsOf1(text))
 		let ordered = compare(l, op: CmpOp.cmpLe, a: from, b: until, unsigned: true)
 		let inside = compare(l, op: CmpOp.cmpLe, a: until, b: size, unsigned: true)
-		let both = wrappingBin(l, op: BinOp.binAnd, a: ordered, b: inside, kind: IrKind.kindScalar)
+		let both = wrappingBin(l, op: BinOp.binAnd, a: ordered, b: inside, unsigned: true)
 		requireOrTrap(l, cond: both, message: stringSliceOutside)
 	end 'bounds'
-	let length = wrappingBin(l, op: BinOp.binSub, a: until, b: from, kind: IrKind.kindScalar)
+	let length = wrappingBin(l, op: BinOp.binSub, a: until, b: from, unsigned: true)
 	let d = newReg(l, kind: IrKind.kindString)
 	emitCallRuntime(l, dst: d, symbol: Rt.rtStrView, args: argsOf3(text, b: from, c: length), routine: ast.noFunc)
 	return d
@@ -143,14 +151,14 @@ end 'stringView'
 let stringSliceOutside = "string slice out of bounds"
 
 function lowerStringSlice(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let start = indexBytePos(l, index: try args.get(0) otherwise panic("args: index out of range"))
-	let stop = indexBytePos(l, index: try args.get(1) otherwise panic("args: index out of range"))
+	let start = indexBytePos(l, index: argAt(args, index: 0))
+	let stop = indexBytePos(l, index: argAt(args, index: 1))
 	return stringView(l, text: recv, from: start, until: stop, checked: true)
 end 'lowerStringSlice'
 
 function lowerStringSliceLength(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let start = indexBytePos(l, index: try args.get(0) otherwise panic("args: index out of range"))
-	let stop = runtime(l, symbol: Rt.rtStrGraphemeBytePos, kind: IrKind.kindScalar, args: argsOf3(recv, b: start, c: try args.get(1) otherwise panic("args: index out of range")))
+	let start = indexBytePos(l, index: argAt(args, index: 0))
+	let stop = runtime(l, symbol: Rt.rtStrGraphemeBytePos, kind: IrKind.kindScalar, args: argsOf3(recv, b: start, c: argAt(args, index: 1)))
 	return stringView(l, text: recv, from: start, until: stop, checked: true)
 end 'lowerStringSliceLength'
 
@@ -161,11 +169,11 @@ function replace(mutates l Lowerer, text Reg, old Reg, replacement Reg, all bool
 end 'replace'
 
 function lowerStringReplace(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return replace(l, text: recv, old: try args.get(0) otherwise panic("args: index out of range"), replacement: try args.get(1) otherwise panic("args: index out of range"), all: true)
+	return replace(l, text: recv, old: argAt(args, index: 0), replacement: argAt(args, index: 1), all: true)
 end 'lowerStringReplace'
 
 function lowerStringReplaceFirst(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return replace(l, text: recv, old: try args.get(0) otherwise panic("args: index out of range"), replacement: try args.get(1) otherwise panic("args: index out of range"), all: false)
+	return replace(l, text: recv, old: argAt(args, index: 0), replacement: argAt(args, index: 1), all: false)
 end 'lowerStringReplaceFirst'
 
 function mapCase(mutates l Lowerer, text Reg, upper bool) returns Reg
@@ -194,16 +202,14 @@ end 'lowerStringIndexBytePos'
 // lowerStringIndexAfter is the index of the grapheme cluster after the one at the index, one cluster on and at the byte
 // where the runtime finds the cluster ends; an index at the end or past it fails with invalidIndex.
 function lowerStringIndexAfter(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let start = indexBytePos(l, index: try args.get(0) otherwise panic("args: index out of range"))
-	let size = runtime(l, symbol: Rt.rtStrLen, kind: IrKind.kindScalar, args: argsOf1(recv))
-	let inside = compare(l, op: CmpOp.cmpLt, a: start, b: size, unsigned: true)
+	let start = indexBytePos(l, index: argAt(args, index: 0))
+	let inside = byteBelowLength(l, text: recv, at: start)
 	failUnless(l, p: p, ms: ms, cond: inside, errorCase: ast.errorStringInvalidIndex)
 	let one = konst(l, value: 1 as Word)
 	let stop = runtime(l, symbol: Rt.rtStrGraphemeBytePos, kind: IrKind.kindScalar, args: argsOf3(recv, b: start, c: one))
 	let clusters = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newLoadField(clusters, obj: try args.get(0) otherwise panic("args: index out of range"), offset: fieldOffset(ast.stringIndexCharIdxField, tagged: false)))
-	let next = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(next, op: BinOp.binAdd, left: clusters, right: one, unsigned: true, fail: noBlock))
+	emit(l, i: newLoadField(clusters, obj: argAt(args, index: 0), offset: fieldOffset(ast.stringIndexCharIdxField, tagged: false)))
+	let next = wrappingBin(l, op: BinOp.binAdd, a: clusters, b: one, unsigned: true)
 	return indexRecord(l, p: p, ms: ms, c: c, clusters: next, bytePos: stop)
 end 'lowerStringIndexAfter'
 

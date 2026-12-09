@@ -3,19 +3,12 @@
 
 // rawAddress is the address that a load or a store works at: the address and the offset added, modulo 2^64.
 function rawAddress(mutates l Lowerer, address Reg, offset Reg) returns Reg
-	return wrappingBin(l, op: BinOp.binAdd, a: address, b: offset, kind: IrKind.kindScalar)
+	return wrappingBin(l, op: BinOp.binAdd, a: address, b: offset, unsigned: true)
 end 'rawAddress'
-
-// wrappingBin is an operation on two words that cannot fail: it has no failure block, so the result wraps.
-function wrappingBin(mutates l Lowerer, op BinOp, a Reg, b Reg, kind IrKind) returns Reg
-	let d = newReg(l, kind: kind)
-	emit(l, i: newBin(d, op: op, left: a, right: b, unsigned: true, fail: noBlock))
-	return d
-end 'wrappingBin'
 
 // rawLoad is the width bits at address + offset, zero-extended.
 function rawLoad(mutates l Lowerer, args RegList, width RawWidth) returns Reg
-	let at = rawAddress(l, address: try args.get(0) otherwise panic("args: index out of range"), offset: try args.get(1) otherwise panic("args: index out of range"))
+	let at = rawAddress(l, address: argAt(args, index: 0), offset: argAt(args, index: 1))
 	let d = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newLoadRaw(d, addr: at, width: width))
 	return d
@@ -23,8 +16,8 @@ end 'rawLoad'
 
 // rawStore writes the low width bits of the value at address + offset. A call has a value, which a store gives as 0.
 function rawStore(mutates l Lowerer, args RegList, width RawWidth) returns Reg
-	let at = rawAddress(l, address: try args.get(0) otherwise panic("args: index out of range"), offset: try args.get(1) otherwise panic("args: index out of range"))
-	emit(l, i: newStoreRaw(at, src: try args.get(2) otherwise panic("args: index out of range"), width: width))
+	let at = rawAddress(l, address: argAt(args, index: 0), offset: argAt(args, index: 1))
+	emit(l, i: newStoreRaw(at, src: argAt(args, index: 2), width: width))
 	return konst(l, value: 0 as Word)
 end 'rawStore'
 
@@ -68,28 +61,28 @@ function lowerRawStore64(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c
 end 'lowerRawStore64'
 
 function lowerRawLoadAcquire(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let at = rawAddress(l, address: try args.get(0) otherwise panic("args: index out of range"), offset: try args.get(1) otherwise panic("args: index out of range"))
+	let at = rawAddress(l, address: argAt(args, index: 0), offset: argAt(args, index: 1))
 	let d = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newLoadAcquire(d, addr: at))
 	return d
 end 'lowerRawLoadAcquire'
 
 function lowerRawStoreRelease(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let at = rawAddress(l, address: try args.get(0) otherwise panic("args: index out of range"), offset: try args.get(1) otherwise panic("args: index out of range"))
-	emit(l, i: newStoreRelease(at, src: try args.get(2) otherwise panic("args: index out of range")))
+	let at = rawAddress(l, address: argAt(args, index: 0), offset: argAt(args, index: 1))
+	emit(l, i: newStoreRelease(at, src: argAt(args, index: 2)))
 	return konst(l, value: 0 as Word)
 end 'lowerRawStoreRelease'
 
 function lowerRawWrappingAdd(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return wrappingBin(l, op: BinOp.binAdd, a: try args.get(0) otherwise panic("args: index out of range"), b: try args.get(1) otherwise panic("args: index out of range"), kind: IrKind.kindScalar)
+	return wrappingBin(l, op: BinOp.binAdd, a: argAt(args, index: 0), b: argAt(args, index: 1), unsigned: true)
 end 'lowerRawWrappingAdd'
 
 function lowerRawWrappingSub(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return wrappingBin(l, op: BinOp.binSub, a: try args.get(0) otherwise panic("args: index out of range"), b: try args.get(1) otherwise panic("args: index out of range"), kind: IrKind.kindScalar)
+	return wrappingBin(l, op: BinOp.binSub, a: argAt(args, index: 0), b: argAt(args, index: 1), unsigned: true)
 end 'lowerRawWrappingSub'
 
 function lowerRawMulHigh(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return wrappingBin(l, op: BinOp.binMulHi, a: try args.get(0) otherwise panic("args: index out of range"), b: try args.get(1) otherwise panic("args: index out of range"), kind: IrKind.kindScalar)
+	return wrappingBin(l, op: BinOp.binMulHi, a: argAt(args, index: 0), b: argAt(args, index: 1), unsigned: true)
 end 'lowerRawMulHigh'
 
 // lowerMulHigh is __Builtins.mulHigh, the library's door to what __Raw.mulHigh is to the runtime.
@@ -130,28 +123,23 @@ end 'lowerRawAddressOf'
 // The String intrinsics, which say nothing of the layout to the runtime's source: a String is its two words in one register
 // (strptr, strword, strmake), its room a box of runtime::alloc that the String owns once stringOf makes it.
 
-// shifted is the word w moved by a constant of the layout: plus it for binAdd, less it for binSub.
-function shifted(mutates l Lowerer, w Reg, op BinOp, offset Count) returns Reg
-	let k = konst(l, value: countWord(offset))
-	return wrappingBin(l, op: op, a: w, b: k, kind: IrKind.kindScalar)
-end 'shifted'
-
 // loadWordAt is the word at w plus a constant of the layout.
 function loadWordAt(mutates l Lowerer, w Reg, offset Count) returns Reg
-	let at = shifted(l, w: w, op: BinOp.binAdd, offset: offset)
+	let at = binConst(l, op: BinOp.binAdd, a: w, value: countWord(offset), unsigned: true)
 	let d = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newLoadRaw(d, addr: at, width: RawWidth.width64))
 	return d
 end 'loadWordAt'
 
+// stringAsciiShift is the bit of a String's word that says its bytes are ASCII.
+let stringAsciiShift = 1 as Count
+
 // ownedWord is the word of a String that owns its bytes, of a length and an ascii flag, 0 or 1.
 function ownedWord(mutates l Lowerer, length Reg, ascii Reg) returns Reg
-	let shift = konst(l, value: countWord(stringLengthShift))
-	let shiftedLength = wrappingBin(l, op: BinOp.binShl, a: length, b: shift, kind: IrKind.kindScalar)
-	let one = konst(l, value: 1 as Word)
-	let flag = wrappingBin(l, op: BinOp.binShl, a: ascii, b: one, kind: IrKind.kindScalar)
-	let flags = shifted(l, w: flag, op: BinOp.binAdd, offset: stringOwnedBit)
-	return wrappingBin(l, op: BinOp.binOr, a: shiftedLength, b: flags, kind: IrKind.kindScalar)
+	let shiftedLength = binConst(l, op: BinOp.binShl, a: length, value: countWord(stringLengthShift), unsigned: true)
+	let flag = binConst(l, op: BinOp.binShl, a: ascii, value: countWord(stringAsciiShift), unsigned: true)
+	let flags = binConst(l, op: BinOp.binAdd, a: flag, value: countWord(stringOwnedBit), unsigned: true)
+	return wrappingBin(l, op: BinOp.binOr, a: shiftedLength, b: flags, unsigned: true)
 end 'ownedWord'
 
 // stringWord is the word of a String.
@@ -178,26 +166,26 @@ function stringLength(mutates l Lowerer, text Reg) returns Reg
 end 'stringLength'
 
 function lowerRawStringBytes(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return stringBytes(l, text: try args.get(0) otherwise panic("args: index out of range"))
+	return stringBytes(l, text: argAt(args, index: 0))
 end 'lowerRawStringBytes'
 
 function lowerRawStringLength(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return stringLength(l, text: try args.get(0) otherwise panic("args: index out of range"))
+	return stringLength(l, text: argAt(args, index: 0))
 end 'lowerRawStringLength'
 
 function lowerRawStringFirstWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let d = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newStrPtr(d, src: try args.get(0) otherwise panic("args: index out of range")))
+	emit(l, i: newStrPtr(d, src: argAt(args, index: 0)))
 	return d
 end 'lowerRawStringFirstWord'
 
 function lowerRawStringSecondWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return stringWord(l, text: try args.get(0) otherwise panic("args: index out of range"))
+	return stringWord(l, text: argAt(args, index: 0))
 end 'lowerRawStringSecondWord'
 
 function lowerRawStringOfWords(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let d = newReg(l, kind: IrKind.kindString)
-	emit(l, i: newStrMake(d, bytes: try args.get(0) otherwise panic("args: index out of range"), word: try args.get(1) otherwise panic("args: index out of range")))
+	emit(l, i: newStrMake(d, bytes: argAt(args, index: 0), word: argAt(args, index: 1)))
 	return d
 end 'lowerRawStringOfWords'
 
@@ -211,27 +199,26 @@ function stringAt(mutates l Lowerer, at Reg) returns Reg
 end 'stringAt'
 
 function lowerRawStringAscii(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let word = stringWord(l, text: try args.get(0) otherwise panic("args: index out of range"))
-	let one = konst(l, value: 1 as Word)
-	let down = wrappingBin(l, op: BinOp.binShr, a: word, b: one, kind: IrKind.kindScalar)
-	return wrappingBin(l, op: BinOp.binAnd, a: down, b: one, kind: IrKind.kindScalar)
+	let word = stringWord(l, text: argAt(args, index: 0))
+	let down = binConst(l, op: BinOp.binShr, a: word, value: countWord(stringAsciiShift), unsigned: true)
+	return binConst(l, op: BinOp.binAnd, a: down, value: 1 as Word, unsigned: true)
 end 'lowerRawStringAscii'
 
 function lowerRawStringRoom(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return runtime(l, symbol: Rt.rtAlloc, kind: IrKind.kindScalar, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+	return runtime(l, symbol: Rt.rtAlloc, kind: IrKind.kindScalar, args: argsOf1(argAt(args, index: 0)))
 end 'lowerRawStringRoom'
 
 // lowerRawFreeStringRoom gives 0 as its value, as a store does.
 function lowerRawFreeStringRoom(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	_ = runtime(l, symbol: Rt.rtFree, kind: IrKind.kindScalar, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+	_ = runtime(l, symbol: Rt.rtFree, kind: IrKind.kindScalar, args: argsOf1(argAt(args, index: 0)))
 	return konst(l, value: 0 as Word)
 end 'lowerRawFreeStringRoom'
 
 // lowerRawStringOf is the string that owns the room, so the one the call gives is dropped like any other.
 function lowerRawStringOf(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let word = ownedWord(l, length: try args.get(1) otherwise panic("args: index out of range"), ascii: try args.get(2) otherwise panic("args: index out of range"))
+	let word = ownedWord(l, length: argAt(args, index: 1), ascii: argAt(args, index: 2))
 	let d = newReg(l, kind: IrKind.kindString)
-	emit(l, i: newStrMake(d, bytes: try args.get(0) otherwise panic("args: index out of range"), word: word))
+	emit(l, i: newStrMake(d, bytes: argAt(args, index: 0), word: word))
 	return d
 end 'lowerRawStringOf'
 
@@ -241,23 +228,23 @@ end 'lowerRawStringSize'
 
 // lowerRawStoreString gives 0 as its value, as a store does.
 function lowerRawStoreString(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let word = ownedWord(l, length: try args.get(3) otherwise panic("args: index out of range"), ascii: try args.get(4) otherwise panic("args: index out of range"))
-	let at = rawAddress(l, address: try args.get(0) otherwise panic("args: index out of range"), offset: try args.get(1) otherwise panic("args: index out of range"))
-	let bytesAt = shifted(l, w: at, op: BinOp.binAdd, offset: stringBytesOffset)
-	emit(l, i: newStoreRaw(bytesAt, src: try args.get(2) otherwise panic("args: index out of range"), width: RawWidth.width64))
-	let wordAt = shifted(l, w: at, op: BinOp.binAdd, offset: stringWordOffset)
+	let word = ownedWord(l, length: argAt(args, index: 3), ascii: argAt(args, index: 4))
+	let at = rawAddress(l, address: argAt(args, index: 0), offset: argAt(args, index: 1))
+	let bytesAt = binConst(l, op: BinOp.binAdd, a: at, value: countWord(stringBytesOffset), unsigned: true)
+	emit(l, i: newStoreRaw(bytesAt, src: argAt(args, index: 2), width: RawWidth.width64))
+	let wordAt = binConst(l, op: BinOp.binAdd, a: at, value: countWord(stringWordOffset), unsigned: true)
 	emit(l, i: newStoreRaw(wordAt, src: word, width: RawWidth.width64))
 	return konst(l, value: 0 as Word)
 end 'lowerRawStoreString'
 
 function lowerRawStringBytesAt(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let at = rawAddress(l, address: try args.get(0) otherwise panic("args: index out of range"), offset: try args.get(1) otherwise panic("args: index out of range"))
+	let at = rawAddress(l, address: argAt(args, index: 0), offset: argAt(args, index: 1))
 	let text = stringAt(l, at: at)
 	return stringBytes(l, text: text)
 end 'lowerRawStringBytesAt'
 
 function lowerRawStringLengthAt(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let at = rawAddress(l, address: try args.get(0) otherwise panic("args: index out of range"), offset: try args.get(1) otherwise panic("args: index out of range"))
+	let at = rawAddress(l, address: argAt(args, index: 0), offset: argAt(args, index: 1))
 	let text = stringAt(l, at: at)
 	return stringLength(l, text: text)
 end 'lowerRawStringLengthAt'
@@ -275,24 +262,24 @@ function lowerRawStderrAddress(mutates l Lowerer, p ast.Project, ms ast.ModuleSt
 end 'lowerRawStderrAddress'
 
 function lowerRawAtomicAdd(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let at = rawAddress(l, address: try args.get(0) otherwise panic("args: index out of range"), offset: try args.get(1) otherwise panic("args: index out of range"))
+	let at = rawAddress(l, address: argAt(args, index: 0), offset: argAt(args, index: 1))
 	let d = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newAtomicAdd(d, addr: at, src: try args.get(2) otherwise panic("args: index out of range")))
+	emit(l, i: newAtomicAdd(d, addr: at, src: argAt(args, index: 2)))
 	return d
 end 'lowerRawAtomicAdd'
 
 function lowerRawAtomicExchange(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let at = rawAddress(l, address: try args.get(0) otherwise panic("args: index out of range"), offset: try args.get(1) otherwise panic("args: index out of range"))
+	let at = rawAddress(l, address: argAt(args, index: 0), offset: argAt(args, index: 1))
 	let d = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newAtomicExchange(d, addr: at, src: try args.get(2) otherwise panic("args: index out of range")))
+	emit(l, i: newAtomicExchange(d, addr: at, src: argAt(args, index: 2)))
 	return d
 end 'lowerRawAtomicExchange'
 
 function lowerRawCompareExchange(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	var words = RegList.create(0)
-	words.push(rawAddress(l, address: try args.get(0) otherwise panic("args: index out of range"), offset: try args.get(1) otherwise panic("args: index out of range")))
-	words.push(try args.get(2) otherwise panic("args: index out of range"))
-	words.push(try args.get(3) otherwise panic("args: index out of range"))
+	words.push(rawAddress(l, address: argAt(args, index: 0), offset: argAt(args, index: 1)))
+	words.push(argAt(args, index: 2))
+	words.push(argAt(args, index: 3))
 	let d = newReg(l, kind: IrKind.kindScalar)
 	let instr = l.b.compareExchange(d, args: words)
 	emit(l, i: instr)
@@ -301,7 +288,7 @@ end 'lowerRawCompareExchange'
 
 // lowerRawCopyBytes calls rt.copyBytes, the backend's copy, and gives 0 as its value, as a store does.
 function lowerRawCopyBytes(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	emitCallRuntime(l, dst: noReg, symbol: Rt.rtCopyBytes, args: argsOf3(try args.get(0) otherwise panic("args: index out of range"), b: try args.get(1) otherwise panic("args: index out of range"), c: try args.get(2) otherwise panic("args: index out of range")), routine: ast.noFunc)
+	emitCallRuntime(l, dst: noReg, symbol: Rt.rtCopyBytes, args: argsOf3(argAt(args, index: 0), b: argAt(args, index: 1), c: argAt(args, index: 2)), routine: ast.noFunc)
 	return konst(l, value: 0 as Word)
 end 'lowerRawCopyBytes'
 

@@ -113,8 +113,7 @@ let sendRecordFloor = 4096 as Word
 
 // reserveFailed is whether the word a reserve gave is a failure: below sendRecordFloor.
 function reserveFailed(mutates l Lowerer, status Reg) returns Reg
-	let floor = konst(l, value: sendRecordFloor)
-	return compare(l, op: CmpOp.cmpLt, a: status, b: floor, unsigned: true)
+	return compareWith(l, op: CmpOp.cmpLt, a: status, value: sendRecordFloor, unsigned: true)
 end 'reserveFailed'
 
 // recordOf is the record of the service table a handle names (rt.service.record), which a when on the service names.
@@ -206,24 +205,20 @@ function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let queue = l.b.newBlock()
 	let refused = l.b.newBlock()
 	let done = l.b.newBlock()
-	let zero = konst(l, value: 0 as Word)
-	let taken = compare(l, op: CmpOp.cmpEq, a: status, b: zero, unsigned: false)
+	let taken = compareWith(l, op: CmpOp.cmpEq, a: status, value: 0 as Word, unsigned: false)
 	l.b.terminate(l.cur, t: newBranch(taken, ifTrue: queued, ifFalse: notTaken))
 	l.cur = notTaken
 	let stopped = sendStopped(l, p: p, ms: ms, send: c.node, status: status)
-	let behindWord = konst(l, value: sendBehind)
-	let isBehind = compare(l, op: CmpOp.cmpEq, a: status, b: behindWord, unsigned: false)
+	let isBehind = compareWith(l, op: CmpOp.cmpEq, a: status, value: sendBehind, unsigned: false)
 	l.b.terminate(l.cur, t: newBranch(isBehind, ifTrue: behind, ifFalse: stopped))
 	l.cur = behind
 	let message = arrivingMessage(l, p: p, ms: ms, handler: c.info.fn, captures: captures)
 	let answer = admitted(l, p: p, ms: ms, site: site, handle: handle, policy: handler.policy, message: message)
 	let notQueue = l.b.newBlock()
-	let queueWord = konst(l, value: admitQueue)
-	let queues = compare(l, op: CmpOp.cmpEq, a: answer, b: queueWord, unsigned: false)
+	let queues = compareWith(l, op: CmpOp.cmpEq, a: answer, value: admitQueue, unsigned: false)
 	l.b.terminate(l.cur, t: newBranch(queues, ifTrue: queue, ifFalse: notQueue))
 	l.cur = notQueue
-	let replaceWord = konst(l, value: admitReplacePending)
-	let replaces = compare(l, op: CmpOp.cmpEq, a: answer, b: replaceWord, unsigned: false)
+	let replaces = compareWith(l, op: CmpOp.cmpEq, a: answer, value: admitReplacePending, unsigned: false)
 	if pending != noBlock 'coalescing'
 		l.b.terminate(l.cur, t: newBranch(replaces, ifTrue: pending, ifFalse: refused))
 	end 'coalescing' else 'other'
@@ -420,7 +415,7 @@ function replacePending(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let refused = compare(l, op: CmpOp.cmpEq, a: left, b: box, unsigned: false)
 	let replaced = l.b.newBlock()
 	let first = l.b.newBlock()
-	let empty = compare(l, op: CmpOp.cmpEq, a: left, b: zero, unsigned: false)
+	let empty = compareWith(l, op: CmpOp.cmpEq, a: left, value: 0 as Word, unsigned: false)
 	l.b.terminate(l.cur, t: newBranch(empty, ifTrue: first, ifFalse: replaced))
 	l.cur = replaced
 	let drop = dropType(l, p: p, ms: ms, t: boxTy)
@@ -601,8 +596,7 @@ type FailurePaths
 	static function split(mutates l Lowerer, err Reg) returns FailurePaths
 		let failedBlock = l.b.newBlock()
 		let paths = FailurePaths{returned: l.b.newBlock(), join: l.b.newBlock()}
-		let zero = konst(l, value: 0 as Word)
-		let failed = compare(l, op: CmpOp.cmpNe, a: err, b: zero, unsigned: false)
+		let failed = compareWith(l, op: CmpOp.cmpNe, a: err, value: 0 as Word, unsigned: false)
 		l.b.terminate(l.cur, t: newBranch(failed, ifTrue: failedBlock, ifFalse: paths.returned))
 		l.cur = failedBlock
 		return paths
@@ -680,13 +674,13 @@ function lowerReplyAnswer(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let done = l.b.newBlock()
 	l.b.terminate(l.cur, t: newBranch(held, ifTrue: answered, ifFalse: unanswered))
 	l.cur = answered
-	let value = boxed(l, p: p, ms: ms, v: try args.get(0) otherwise panic("args: index out of range"), t: valueTy)
+	let value = boxed(l, p: p, ms: ms, v: argAt(args, index: 0), t: valueTy)
 	entryVoid(l, p: p, site: site, symbol: Rt.rtReplyAnswer, args: argsOf2(recv, b: value))
 	l.b.terminate(l.cur, t: newJump(done))
 	l.cur = unanswered
 	if holderOwns(l, p: p, ms: ms, t: valueTy) 'owned'
 		let drop = dropType(l, p: p, ms: ms, t: valueTy)
-		emitDropReg(l, src: try args.get(0) otherwise panic("args: index out of range"), ty: drop)
+		emitDropReg(l, src: argAt(args, index: 0), ty: drop)
 	end 'owned'
 	// The Reply holds no cell, so its drop does nothing but end it.
 	let replyDrop = dropType(l, p: p, ms: ms, t: t)
@@ -1156,12 +1150,12 @@ function dropUnhandled(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 end 'dropUnhandled'
 
 function lowerServiceViewMark(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	entryVoid(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtServiceViewMark, args: argsOf3(try args.get(0) otherwise panic("args: index out of range"), b: try args.get(1) otherwise panic("args: index out of range"), c: try args.get(2) otherwise panic("args: index out of range")))
+	entryVoid(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtServiceViewMark, args: argsOf3(argAt(args, index: 0), b: argAt(args, index: 1), c: argAt(args, index: 2)))
 	return konst(l, value: 0 as Word)
 end 'lowerServiceViewMark'
 
 function lowerServiceViewMarked(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtServiceViewMarked, kind: IrKind.kindScalar, args: argsOf2(try args.get(0) otherwise panic("args: index out of range"), b: try args.get(1) otherwise panic("args: index out of range")))
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtServiceViewMarked, kind: IrKind.kindScalar, args: argsOf2(argAt(args, index: 0), b: argAt(args, index: 1)))
 end 'lowerServiceViewMarked'
 
 // Posted messages (runtime/service.maxon, "Posted messages"): a registration's message is a behaviour of the watcher's
@@ -1303,7 +1297,7 @@ end 'postedHandler'
 // PostedMessage, which a source of posted messages takes.
 function lowerServicePost(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let handleTy = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.receiver))
-	let record = postedRecord(l, p: p, ms: ms, c: c, watcher: recv, watcherTy: handleTy, message: try args.get(0) otherwise panic("args: index out of range"))
+	let record = postedRecord(l, p: p, ms: ms, c: c, watcher: recv, watcherTy: handleTy, message: argAt(args, index: 0))
 	return builtinRecord(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node), values: argsOf1(record))
 end 'lowerServicePost'
 
@@ -1343,9 +1337,9 @@ function lowerServiceNotifyStopped(mutates l Lowerer, p ast.Project, mutates ms 
 	let postedTy = applyType(l, p: p, ms: ms, t: c.info.paramSpecAt(0).ty)
 	let record = newReg(l, kind: IrKind.kindScalar)
 	let offset = recordFieldOffset(ms.types, reads: p.types, owner: postedTy, index: 0 as Count)
-	emit(l, i: newLoadField(record, obj: try args.get(0) otherwise panic("args: index out of range"), offset: offset))
+	emit(l, i: newLoadField(record, obj: argAt(args, index: 0), offset: offset))
 	let drop = dropType(l, p: p, ms: ms, t: postedTy)
-	emitDropReg(l, src: try args.get(0) otherwise panic("args: index out of range"), ty: drop)
+	emitDropReg(l, src: argAt(args, index: 0), ty: drop)
 	let site = siteOf(l, p: p, node: c.node)
 	let handle = handleOf(l, p: p, ms: ms, c: c, recv: recv)
 	entryVoid(l, p: p, site: site, symbol: Rt.rtServiceNotifyStopped, args: argsOf2(handle, b: record))

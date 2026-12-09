@@ -27,48 +27,45 @@ function lowerCharacterCodepoint(mutates l Lowerer, p ast.Project, ms ast.Module
 end 'lowerCharacterCodepoint'
 
 function lowerCharacterAdvanceBy(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return runtime(l, symbol: Rt.rtCharAdvanceBy, kind: IrKind.kindString, args: argsOf2(recv, b: try args.get(0) otherwise panic("args: index out of range")))
+	return runtime(l, symbol: Rt.rtCharAdvanceBy, kind: IrKind.kindString, args: argsOf2(recv, b: argAt(args, index: 0)))
 end 'lowerCharacterAdvanceBy'
 
 function lowerCharacterFromCodepoint(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return runtime(l, symbol: Rt.rtCharFromCodepoint, kind: IrKind.kindString, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+	return runtime(l, symbol: Rt.rtCharFromCodepoint, kind: IrKind.kindString, args: argsOf1(argAt(args, index: 0)))
 end 'lowerCharacterFromCodepoint'
 
 function lowerHashCharacter(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return runtime(l, symbol: Rt.rtCharHash, kind: IrKind.kindScalar, args: argsOf2(try args.get(0) otherwise panic("args: index out of range"), b: try args.get(1) otherwise panic("args: index out of range")))
+	return runtime(l, symbol: Rt.rtCharHash, kind: IrKind.kindScalar, args: argsOf2(argAt(args, index: 0), b: argAt(args, index: 1)))
 end 'lowerHashCharacter'
 
 // lowerStringCharAt is the cluster that starts at the index's byte, as a Character of its bytes.
 function lowerStringCharAt(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let from = indexBytePos(l, index: try args.get(0) otherwise panic("args: index out of range"))
+	let from = indexBytePos(l, index: argAt(args, index: 0))
 	let one = konst(l, value: 1 as Word)
 	let until = runtime(l, symbol: Rt.rtStrGraphemeBytePos, kind: IrKind.kindScalar, args: argsOf3(recv, b: from, c: one))
-	let length = wrappingBin(l, op: BinOp.binSub, a: until, b: from, kind: IrKind.kindScalar)
+	let length = wrappingBin(l, op: BinOp.binSub, a: until, b: from, unsigned: true)
 	return runtime(l, symbol: Rt.rtCharOfBytes, kind: IrKind.kindString, args: argsOf3(recv, b: from, c: length))
 end 'lowerStringCharAt'
 
 // lowerStringContainsCharacter is whether the string holds the character's bytes, as maxon's searches for its toString().
 function lowerStringContainsCharacter(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let needle = runtime(l, symbol: Rt.rtCharToString, kind: IrKind.kindString, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
-	let from = konst(l, value: 0 as Word)
-	let result = runtime(l, symbol: Rt.rtStrFind, kind: IrKind.kindScalar, args: argsOf3(recv, b: needle, c: from))
+	let needle = runtime(l, symbol: Rt.rtCharToString, kind: IrKind.kindString, args: argsOf1(argAt(args, index: 0)))
+	let result = findFromStart(l, text: recv, needle: needle)
 	dropValue(l, p: p, ms: ms, v: needle, t: p.builtins.stringTy)
 	return found(l, result: result)
 end 'lowerStringContainsCharacter'
 
 function lowerCharacterEquals(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return characterEquals(l, left: recv, right: try args.get(0) otherwise panic("args: index out of range"))
+	return characterEquals(l, left: recv, right: argAt(args, index: 0))
 end 'lowerCharacterEquals'
 
 // lowerCharacterAsciiValue is the byte of a Character of one byte below 0x80, and fails with notAscii for any other.
 function lowerCharacterAsciiValue(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let length = runtime(l, symbol: Rt.rtCharLength, kind: IrKind.kindScalar, args: argsOf1(recv))
-	let one = konst(l, value: 1 as Word)
-	let single = compare(l, op: CmpOp.cmpEq, a: length, b: one, unsigned: true)
+	let single = compareWith(l, op: CmpOp.cmpEq, a: length, value: 1 as Word, unsigned: true)
 	failUnless(l, p: p, ms: ms, cond: single, errorCase: ast.errorCharacterNotAscii)
 	let cp = runtime(l, symbol: Rt.rtCharCodepoint, kind: IrKind.kindScalar, args: argsOf1(recv))
-	let limit = konst(l, value: asciiLimit)
-	let ascii = compare(l, op: CmpOp.cmpLt, a: cp, b: limit, unsigned: true)
+	let ascii = compareWith(l, op: CmpOp.cmpLt, a: cp, value: asciiLimit, unsigned: true)
 	failUnless(l, p: p, ms: ms, cond: ascii, errorCase: ast.errorCharacterNotAscii)
 	return cp
 end 'lowerCharacterAsciiValue'
@@ -93,6 +90,5 @@ end 'characterEquals'
 // characterOrder compares two Characters by their bytes with op, as rt.char.compare's answer compares with charOrderSame.
 function characterOrder(mutates l Lowerer, op CmpOp, left Reg, right Reg) returns Reg
 	let order = runtime(l, symbol: Rt.rtCharCompare, kind: IrKind.kindScalar, args: argsOf2(left, b: right))
-	let same = konst(l, value: countWord(charOrderSame))
-	return compare(l, op: op, a: order, b: same, unsigned: true)
+	return compareWith(l, op: op, a: order, value: countWord(charOrderSame), unsigned: true)
 end 'characterOrder'

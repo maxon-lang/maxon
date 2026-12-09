@@ -53,8 +53,7 @@ end 'viewWord'
 // viewElement lends the element at index of a view, an index inside its count: the array's element at start plus index.
 function viewElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, view Reg, index Reg) returns Reg
 	let start = viewWord(l, view: view, word: viewStartWord)
-	let at = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(at, op: BinOp.binAdd, left: start, right: index, unsigned: true, fail: noBlock))
+	let at = wrappingBin(l, op: BinOp.binAdd, a: start, b: index, unsigned: true)
 	let arr = viewSource(l, view: view)
 	return arrayRead(l, p: p, ms: ms, box: box, arr: arr, index: at, checked: false, read: SlotRead.slotLent)
 end 'viewElement'
@@ -84,8 +83,8 @@ end 'lowerArrayMakeViewProven'
 // arrayView is the view of the elements of an array from start up to endIndex, the call's two arguments: checked, it fails
 // with indexOutOfBounds where start is past endIndex or endIndex past the count.
 function arrayView(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList, checked bool) returns Reg
-	let start = try args.get(0) otherwise panic("args: index out of range")
-	let endIndex = try args.get(1) otherwise panic("args: index out of range")
+	let start = argAt(args, index: 0)
+	let endIndex = argAt(args, index: 1)
 	if checked 'checked'
 		let box = arrayOfCall(l, p: p, ms: ms, c: c)
 		countBoundsTest(l, p: p)
@@ -95,8 +94,7 @@ function arrayView(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		let within = compare(l, op: CmpOp.cmpLe, a: endIndex, b: length, unsigned: true)
 		failUnless(l, p: p, ms: ms, cond: within, errorCase: ast.errorIndexOutOfBounds)
 	end 'checked'
-	let count = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(count, op: BinOp.binSub, left: endIndex, right: start, unsigned: true, fail: noBlock))
+	let count = wrappingBin(l, op: BinOp.binSub, a: endIndex, b: start, unsigned: true)
 	return newView(l, arr: recv, start: start, count: count)
 end 'arrayView'
 
@@ -106,19 +104,19 @@ end 'lowerArrayViewCount'
 
 function lowerArrayViewIsEmpty(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let count = viewWord(l, view: recv, word: viewCountWord)
-	return isZero(l, v: count)
+	return compareWith(l, op: CmpOp.cmpEq, a: count, value: 0 as Word, unsigned: false)
 end 'lowerArrayViewIsEmpty'
 
 // lowerArrayViewGet lends the element at index, failing with indexOutOfBounds past the view's end.
 function lowerArrayViewGet(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let box = viewOfCall(l, p: p, ms: ms, c: c)
-	return viewElementChecked(l, p: p, ms: ms, box: box, view: recv, index: try args.get(0) otherwise panic("args: index out of range"))
+	return viewElementChecked(l, p: p, ms: ms, box: box, view: recv, index: argAt(args, index: 0))
 end 'lowerArrayViewGet'
 
 // lowerArrayViewGetProven lends the element at an index that the checker proved inside the view's count, with no test.
 function lowerArrayViewGetProven(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let box = viewOfCall(l, p: p, ms: ms, c: c)
-	return viewElement(l, p: p, ms: ms, box: box, view: recv, index: try args.get(0) otherwise panic("args: index out of range"))
+	return viewElement(l, p: p, ms: ms, box: box, view: recv, index: argAt(args, index: 0))
 end 'lowerArrayViewGetProven'
 
 function lowerArrayViewFirst(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
@@ -138,14 +136,14 @@ end 'lowerArrayViewFirstProven'
 function lowerArrayViewLast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let box = viewOfCall(l, p: p, ms: ms, c: c)
 	let count = viewWord(l, view: recv, word: viewCountWord)
-	let last = lastIndex(l, n: count)
+	let last = binConst(l, op: BinOp.binSub, a: count, value: 1 as Word, unsigned: true)
 	return viewElementChecked(l, p: p, ms: ms, box: box, view: recv, index: last)
 end 'lowerArrayViewLast'
 
 function lowerArrayViewLastProven(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let box = viewOfCall(l, p: p, ms: ms, c: c)
 	let count = viewWord(l, view: recv, word: viewCountWord)
-	let last = lastIndex(l, n: count)
+	let last = binConst(l, op: BinOp.binSub, a: count, value: 1 as Word, unsigned: true)
 	return viewElement(l, p: p, ms: ms, box: box, view: recv, index: last)
 end 'lowerArrayViewLastProven'
 
@@ -164,18 +162,16 @@ end 'lowerArrayViewToArray'
 // where start is past endIndex or endIndex past the view's count; it sees the same array from the view's start plus start.
 function lowerArrayViewSlice(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	countBoundsTest(l, p: p)
-	let start = try args.get(0) otherwise panic("args: index out of range")
-	let endIndex = try args.get(1) otherwise panic("args: index out of range")
+	let start = argAt(args, index: 0)
+	let endIndex = argAt(args, index: 1)
 	let ordered = compare(l, op: CmpOp.cmpLe, a: start, b: endIndex, unsigned: true)
 	failUnless(l, p: p, ms: ms, cond: ordered, errorCase: ast.errorIndexOutOfBounds)
 	let length = viewWord(l, view: recv, word: viewCountWord)
 	let within = compare(l, op: CmpOp.cmpLe, a: endIndex, b: length, unsigned: true)
 	failUnless(l, p: p, ms: ms, cond: within, errorCase: ast.errorIndexOutOfBounds)
-	let count = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(count, op: BinOp.binSub, left: endIndex, right: start, unsigned: true, fail: noBlock))
+	let count = wrappingBin(l, op: BinOp.binSub, a: endIndex, b: start, unsigned: true)
 	let base = viewWord(l, view: recv, word: viewStartWord)
-	let from = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(from, op: BinOp.binAdd, left: base, right: start, unsigned: true, fail: noBlock))
+	let from = wrappingBin(l, op: BinOp.binAdd, a: base, b: start, unsigned: true)
 	let arr = viewSource(l, view: recv)
 	return newView(l, arr: arr, start: from, count: count)
 end 'lowerArrayViewSlice'
@@ -185,14 +181,14 @@ end 'lowerArrayViewSlice'
 function lowerArrayViewEquals(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let box = viewOfCall(l, p: p, ms: ms, c: c)
 	let mine = heldView(l, view: recv)
-	let theirs = heldView(l, view: try args.get(0) otherwise panic("args: index out of range"))
+	let theirs = heldView(l, view: argAt(args, index: 0))
 	let result = l.b.f.newSlot(IrKind.kindScalar)
 	let no = konst(l, value: 0 as Word)
 	emit(l, i: newStoreSlot(result, src: no, borrow: false))
 	let walk = l.b.newBlock()
 	let done = l.b.newBlock()
 	let count = viewWord(l, view: recv, word: viewCountWord)
-	let otherCount = viewWord(l, view: try args.get(0) otherwise panic("args: index out of range"), word: viewCountWord)
+	let otherCount = viewWord(l, view: argAt(args, index: 0), word: viewCountWord)
 	let sameCount = compare(l, op: CmpOp.cmpEq, a: count, b: otherCount, unsigned: true)
 	l.b.terminate(l.cur, t: newBranch(sameCount, ifTrue: walk, ifFalse: done))
 	l.cur = walk
@@ -207,7 +203,7 @@ function lowerArrayViewEquals(mutates l Lowerer, p ast.Project, mutates ms ast.M
 	let otherView = load(l, slot: theirs)
 	let b = viewElement(l, p: p, ms: ms, box: box, view: otherView, index: i)
 	let same = elementsEqual(l, p: p, ms: ms, box: box, a: a, b: b)
-	let differ = isZero(l, v: same)
+	let differ = compareWith(l, op: CmpOp.cmpEq, a: same, value: 0 as Word, unsigned: false)
 	leaveLoopWhen(l, loop: loop, slot: result, cond: differ, value: 0 as Word)
 	countedLoopEnd(l, loop: loop)
 	goTo(l, target: done)
@@ -244,7 +240,7 @@ end 'viewSearch'
 
 function lowerArrayViewContains(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let box = viewOfCall(l, p: p, ms: ms, c: c)
-	let found = viewSearch(l, p: p, ms: ms, box: box, view: recv, value: try args.get(0) otherwise panic("args: index out of range"))
+	let found = viewSearch(l, p: p, ms: ms, box: box, view: recv, value: argAt(args, index: 0))
 	return load(l, slot: found)
 end 'lowerArrayViewContains'
 
@@ -252,8 +248,7 @@ end 'lowerArrayViewContains'
 // inside the view: one load from the array at the view's start plus at.
 function viewWordAt(mutates l Lowerer, view Reg, at Reg, bytes Count) returns Reg
 	let start = viewWord(l, view: view, word: viewStartWord)
-	let index = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(index, op: BinOp.binAdd, left: start, right: at, unsigned: true, fail: noBlock))
+	let index = wrappingBin(l, op: BinOp.binAdd, a: start, b: at, unsigned: true)
 	let arr = viewSource(l, view: view)
 	return loadWholeWord(l, src: arr, index: index, bytes: bytes, of: Collection.collectionArray)
 end 'viewWordAt'
@@ -265,8 +260,7 @@ function viewWordChecked(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v
 	let count = viewWord(l, view: view, word: viewCountWord)
 	let firstInside = compare(l, op: CmpOp.cmpLt, a: at, b: count, unsigned: true)
 	failUnless(l, p: p, ms: ms, cond: firstInside, errorCase: ast.errorIndexOutOfBounds)
-	let lastOffset = konst(l, value: try (bytes - 1) as Word otherwise panic("lower: a width of a word past a word"))
-	let last = wrappingBin(l, op: BinOp.binAdd, a: at, b: lastOffset, kind: IrKind.kindScalar)
+	let last = binConst(l, op: BinOp.binAdd, a: at, value: try (bytes - 1) as Word otherwise panic("lower: a width of a word past a word"), unsigned: true)
 	let lastInside = compare(l, op: CmpOp.cmpLt, a: last, b: count, unsigned: true)
 	failUnless(l, p: p, ms: ms, cond: lastInside, errorCase: ast.errorIndexOutOfBounds)
 	return viewWordAt(l, view: view, at: at, bytes: bytes)
@@ -332,10 +326,8 @@ function visitForView(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	lowerBlock(l, p: p, ms: ms, ref: ast.forStmtBodyRef(p.moduleAt(l.mi).tree, id: s))
 	goTo(l, target: cont)
 	popJumps(l)
-	let next = newReg(l, kind: IrKind.kindScalar)
 	let cur = load(l, slot: index)
-	let one = konst(l, value: 1 as Word)
-	emit(l, i: newBin(next, op: BinOp.binAdd, left: cur, right: one, unsigned: true, fail: noBlock))
+	let next = binConst(l, op: BinOp.binAdd, a: cur, value: 1 as Word, unsigned: true)
 	emit(l, i: newStoreSlot(index, src: next, borrow: false))
 	goTo(l, target: top)
 	l.cur = exit
