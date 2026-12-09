@@ -737,6 +737,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-09 | ca130de9 | check, ir, opt: a function with a vector in its signature is copied into each of its calls | 228252 | 2904 | 2931 | 2859 | 10308021 | 980.6 | 1019.1 | desky x64-windows |  | 1988 |
 | 2026-12-09 | f4dea082 | runtime: the heap's allocators share one class path and its frees one own-heap tail | 228252 | 2867 | 2888 | 2868 | 10308021 | 983.5 | 1020.4 | desky x64-windows |  | 1935 |
 | 2026-12-09 | c321032f | runtime: the SHA rounds are rows of calls of expanded group functions | 228252 | 2924 | 2959 | 2848 | 10308021 | 978.6 | 1016.0 | desky x64-windows |  | 1972 |
+| 2026-12-09 | 4bfd3eef | runtime: the intrusive lists push, take, unlink and queue through one set of helpers | 228252 | 2864 | 2951 | 2868 | 10308085 | 976.4 | 1012.9 | desky x64-windows |  | 1946 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
