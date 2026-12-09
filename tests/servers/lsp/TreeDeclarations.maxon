@@ -1,0 +1,101 @@
+// A position in a tree the tests do not own (stdlib/, runtime/) is found from a name the test itself spells, or as the first function
+// the file declares, never from the text of a line: a declaration's modifiers, parameters and place move with any refactor of its tree.
+
+let TreeLineSeparator = "\n"
+
+let TreeWordSeparator = " "
+
+let TreeParametersOpen = "("
+
+let TreeFunctionKeyword = "function"
+
+// TreeDeclaration is the head of a declaration of a name: its line, the character its name starts at, its keyword and the name.
+type TreeDeclaration
+	export let line as LspCoordinate
+	export let character as LspCoordinate
+	export let keyword as String
+	export let name as String
+
+	static function make(line LspCoordinate, character LspCoordinate, keyword String, name String) returns TreeDeclaration
+		return Self{line: line, character: character, keyword: keyword.clone(), name: name.clone()}
+	end 'make'
+end 'TreeDeclaration'
+
+typealias TreeDeclarationArray = Array with TreeDeclaration
+
+// treeDeclarationKeywords are the words that open a declaration of a name; the lowercase words before one are its modifiers.
+function treeDeclarationKeywords() returns StringArray
+	var all = StringArray.create(0)
+	all.append([TreeFunctionKeyword, "type", "enum", "union", "typealias", "interface"])
+	return all
+end 'treeDeclarationKeywords'
+
+function treeFileText(file FilePath) returns String
+	return try File.readText(file) otherwise panic("tree declarations: could not read {file}, which an editor opening it would have sent as the buffer's text")
+end 'treeFileText'
+
+// treeDeclarationsOf are the declaration heads of the text, in its order.
+function treeDeclarationsOf(text String) returns TreeDeclarationArray
+	let keywords = treeDeclarationKeywords()
+	var found = TreeDeclarationArray.create(0)
+	for (line, candidate) in text.split(TreeLineSeparator).enumerated() 'eachLine'
+		let coordinate = try line as LspCoordinate otherwise panic("tree declarations: a line past the coordinates")
+		match consumes treeDeclarationOn(candidate, line: coordinate, keywords: keywords) 'head'
+			some(declaration) then found.push(declaration)
+			none then continue 'eachLine'
+		end 'head'
+	end 'eachLine'
+	return found
+end 'treeDeclarationsOf'
+
+// treeDeclarationOn is the declaration the line opens: after its indentation, lowercase modifiers, a keyword, then the name, which
+// ends where its parameters open.
+function treeDeclarationOn(candidate String, line LspCoordinate, keywords StringArray) returns Option with TreeDeclaration
+	var at = treeIndentation(candidate)
+	let words = candidate.sliceBytes(at, endPos: candidate.byteLength()).trim().split(TreeWordSeparator)
+	for (index, word) in words.enumerated() 'eachWord'
+		at = try at + word.byteLength() + TreeWordSeparator.byteLength() otherwise panic("tree declarations: a line past the coordinates")
+		if keywords.contains(word) 'keyword'
+			let named = try words.get(index + 1) otherwise return Option.none
+			let name = (try named.split(TreeParametersOpen).get(0) otherwise panic("tree declarations: a split word has a part")).clone()
+			if name.isEmpty() then return Option.none
+			let character = candidate.sliceBytes(0, endPos: at).count() as LspCoordinate
+			return Option.some(TreeDeclaration.make(line, character: character, keyword: word, name: name))
+		end 'keyword'
+		if not isTreeModifier(word) then return Option.none
+	end 'eachWord'
+	return Option.none
+end 'treeDeclarationOn'
+
+function treeIndentation(candidate String) returns Count
+	var at = 0 as Count
+	while at < candidate.byteLength() and (candidate.byteAt(at) == '\t' or candidate.byteAt(at) == ' ') 'eachIndent'
+		at = at + 1
+	end 'eachIndent'
+	return at
+end 'treeIndentation'
+
+function isTreeModifier(word String) returns bool
+	if word.isEmpty() then return false
+	for i in 0 upto word.byteLength() 'bytes'
+		let b = word.byteAt(i)
+		if b < 'a' or b > 'z' then return false
+	end 'bytes'
+	return true
+end 'isTreeModifier'
+
+// treeLineDeclaring is the line of the file's first declaration of the name.
+function treeLineDeclaring(file FilePath, name String) returns LspCoordinate
+	for declaration in treeDeclarationsOf(treeFileText(file)) 'eachDeclaration'
+		if declaration.name == name then return declaration.line
+	end 'eachDeclaration'
+	panic("tree declarations: {file} declares no '{name}'")
+end 'treeLineDeclaring'
+
+// treeFirstFunctionOf is the first function the text declares.
+function treeFirstFunctionOf(text String, file String) returns TreeDeclaration
+	for declaration in treeDeclarationsOf(text) 'eachDeclaration'
+		if declaration.keyword == TreeFunctionKeyword then return declaration.clone()
+	end 'eachDeclaration'
+	panic("tree declarations: {file} declares no function")
+end 'treeFirstFunctionOf'

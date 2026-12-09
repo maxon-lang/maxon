@@ -2,23 +2,11 @@ let LibraryTierStdlibDirName = "stdlib"
 
 let LibraryTierRuntimeDirName = "runtime"
 
-let LibraryTierLineSeparator = "\n"
-
 let LibraryTierFilePathPath = "system/filepath/FilePath.maxon"
-
-let LibraryTierFilePathLine = "\tstatic function normalizeSeparators(path String) returns String"
 
 let LibraryTierHttpClientPath = "net/http/HttpClient.maxon"
 
-let LibraryTierHttpClientLine = "public function reasonPhraseOf(code StatusCode) returns String"
-
 let LibraryTierTimersPath = "timers.maxon"
-
-let LibraryTierTimersLine = "function lockTimers(proc Count)"
-
-let LibraryTierStringName = "String"
-
-let LibraryTierCountName = "Count"
 
 let LibraryTierSingleFileCount = 1
 
@@ -30,44 +18,39 @@ end 'LibraryTierAsking'
 type LibraryTierDocument
 	let uri as String
 	let content as String
-	let line as LspCoordinate
-	let character as LspCoordinate
 	export let tierDirName as String
 
-	static function at(tierDirName String, pathInTier String, lineNeedle String, name String) returns LibraryTierDocument
+	static function at(tierDirName String, pathInTier String) returns LibraryTierDocument
 		let file = Directory.currentPath().join(tierDirName).join(pathInTier)
-		let content = try File.readText(file) otherwise panic("library tier project: could not read {file}, which an editor opening it would have sent as the buffer's text")
-		var line = 0 as LspCoordinate
-		for candidate in content.split(LibraryTierLineSeparator) 'eachLine'
-			if candidate.startsWith(lineNeedle) 'thisOne'
-				let before = (try candidate.split(name).get(0) otherwise panic("library tier project: the line of {file} beginning '{lineNeedle}' was split on '{name}', which it holds")).clone()
-				return Self{uri: fileUriOf(file), content: content, line: line, character: before.count() as LspCoordinate, tierDirName: tierDirName.clone()}
-			end 'thisOne'
-			line = try line + 1 otherwise panic("out of range")
-		end 'eachLine'
-		panic("library tier project: no line of {file} begins with '{lineNeedle}'")
+		return Self{uri: fileUriOf(file), content: treeFileText(file), tierDirName: tierDirName.clone()}
 	end 'at'
 
 	function opened(asking LibraryTierAsking) returns WorkspaceFolderDocument
 		return match asking 'asking'
 			nothingBeyondTheOpen gives WorkspaceFolderDocument.create(self.uri, content: self.content)
-			aDefinitionInEach gives WorkspaceFolderDocument.followedByDefinition(self.uri, content: self.content, line: self.line, character: self.character)
+			aDefinitionInEach gives self.followedByDefinition()
 		end 'asking'
 	end 'opened'
+
+	// The definition is asked at the name of the file's first function: the request builds the project wherever it points.
+	function followedByDefinition() returns WorkspaceFolderDocument
+		let asked = treeFirstFunctionOf(self.content, file: self.uri)
+		return WorkspaceFolderDocument.followedByDefinition(self.uri, content: self.content, line: asked.line, character: asked.character)
+	end 'followedByDefinition'
 end 'LibraryTierDocument'
 
 typealias LibraryTierDocumentArray = Array with LibraryTierDocument
 
 function libraryTierFilePathDocument() returns LibraryTierDocument
-	return LibraryTierDocument.at(LibraryTierStdlibDirName, pathInTier: LibraryTierFilePathPath, lineNeedle: LibraryTierFilePathLine, name: LibraryTierStringName)
+	return LibraryTierDocument.at(LibraryTierStdlibDirName, pathInTier: LibraryTierFilePathPath)
 end 'libraryTierFilePathDocument'
 
 function libraryTierHttpClientDocument() returns LibraryTierDocument
-	return LibraryTierDocument.at(LibraryTierStdlibDirName, pathInTier: LibraryTierHttpClientPath, lineNeedle: LibraryTierHttpClientLine, name: LibraryTierStringName)
+	return LibraryTierDocument.at(LibraryTierStdlibDirName, pathInTier: LibraryTierHttpClientPath)
 end 'libraryTierHttpClientDocument'
 
 function libraryTierTimersDocument() returns LibraryTierDocument
-	return LibraryTierDocument.at(LibraryTierRuntimeDirName, pathInTier: LibraryTierTimersPath, lineNeedle: LibraryTierTimersLine, name: LibraryTierCountName)
+	return LibraryTierDocument.at(LibraryTierRuntimeDirName, pathInTier: LibraryTierTimersPath)
 end 'libraryTierTimersDocument'
 
 function libraryTierDocuments(first LibraryTierDocument) returns LibraryTierDocumentArray

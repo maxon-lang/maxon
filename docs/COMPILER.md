@@ -358,7 +358,8 @@ there, selects that unit: `tests/servers/lsp/NOTES.md`, which is no case, select
 selects none. A selected unit's tier is a corpus case, the directory as a whole: a change of `runtime/` runs `tests/runtime` on the
 host and compiles it for every other target, a change of `stdlib/` does the same with `tests/library`, and a change of `maxon-bin/` or of
 documents selects neither. A changed program below a selected tier is run as part of it, not again, and the tier is never moved to
-`other targets` alone: the runner skips a program that lists the host in `// unsupported-targets:` file by file.
+`other targets` alone: the runner skips a program that lists the host in `// unsupported-targets:` file by file. A `.maxon` file of
+`runtime/` or `stdlib/` also runs the step `server tests` (below), whose cases read those trees' text.
 
 Each case step runs its cases in one run however many there are (`test files` in one for each directory): `corpus cases` is `corpus <cases> --verify-ir` on the host, then
 `corpus <cases> --behaviours --worker-counts=1,2,4` (the runner takes those that schedule), a program or project that lists the
@@ -386,7 +387,9 @@ stale generated file, and the generators' tests (which `runtime/`, `maxon-bin/ir
 `stdlib/crypto/curves/CombTables.maxon`, is what `gate stdlib` writes; a `.maxon`, `.maxtest` or `.maxonignore` file under
 `maxon-bin/`, `runtime/`, `stdlib/` or `tools/`, or any file of `tools/dupes/`, adds the duplication ledger (above); any path under
 `maxon-bin/` adds `selftest`, the compiler's tests, which load and check its own source with the library as its build does and which
-its build and the chain do not test; a change under
+its build and the chain do not test; a `.maxon` file under `runtime/` or `stdlib/` adds `server tests` (`maxon test tests/servers`,
+about 40 s on Windows), whose cases open those trees' files as an editor's documents and find positions in their text, which a refactor
+that every compile accepts can move; a change under
 `docs/` or `website/`, or of `maxon-bin/diag/codes.tsv`, `maxon-bin/diag/messages.tsv` or `RELEASE_NOTES.md` (the sources of the site's
 generated reference pages, and the pages) adds `site pages`: `node scripts/sync-docs.mjs --check` run in `website/`, which fails on a
 page that differs from what its source generates and prints the page and its source, and on a link of any page of the docs that leads
@@ -395,7 +398,8 @@ that `npm ci` installs in `website/`, and fails naming the missing one and the c
 `samples`, of the changed documents alone.
 
 Left to CI and named in one line: `selftest` for a change outside `maxon-bin/`, the corpus but the tier of a changed unit, the spec step and the unshared spec step, the behaviours, `benchmarks compile`,
-the debug info for any other change, `check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib`, `server tests`, the
+the debug info for any other change, `check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib`, `server tests` for a
+change outside `runtime/` and `stdlib/`, the
 converter, the fuzz, bench and nightly fuzz runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, the cache, `stdlib compiles for
 <target>`, and every cross and other-target lane. The run prints the steps it chose and the paths or cases that called for each,
 prints each step's time, ends with `gate time: total X min; slowest: ...` and the time of every step, prints main's last decided CI

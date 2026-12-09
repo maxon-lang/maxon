@@ -24,6 +24,17 @@ function chooses(changed String, step String) returns bool
 	return chosen(changed).contains(step)
 end 'chooses'
 
+// expectChosenBy holds the step to being chosen by each of the paths of choosing alone and by none of those of notChoosing, the
+// paths of each separated by spaces.
+function expectChosenBy(step String, choosing String, notChoosing String)
+	for path in suites.words(choosing) 'choosing'
+		if not chooses(path, step: step) then panic("{path} chose no {step}")
+	end 'choosing'
+	for path in suites.words(notChoosing) 'notChoosing'
+		if chooses(path, step: step) then panic("{path} chose {step}")
+	end 'notChoosing'
+end 'expectChosenBy'
+
 // casesOf are the cases that a change of the paths selects on the host, each as its kind and its path.
 function casesOf(changed String, host String) returns String
 	let selection = try Selection.of(changedOf(changed), host: host, passedBefore: "", passedAfter: "") otherwise (error) 'refused'
@@ -71,29 +82,18 @@ end 'a change of the compiler alone selects its units and their tiers'
 // The compiler's tests load and check its own source with the library, which its build and the chain do not test: any path of
 // maxon-bin/ runs them, and no other path does.
 test 'a change of the compiler runs its tests'
-	for path in suites.words("maxon-bin/check/access.maxon maxon-bin/resolve/resolve.maxtest maxon-bin/diag/codes.tsv") 'compiler'
-		if not chooses(path, step: suites.selftestStep) then panic("{path} chose no {suites.selftestStep}")
-	end 'compiler'
-	if chooses("runtime/sched.maxon stdlib/bytes/bytes.maxon tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon tools/gate/check/check.maxon docs/COMPILER.md", step: suites.selftestStep) 'other'
-		panic("a change outside maxon-bin/ chose {suites.selftestStep}")
-	end 'other'
+	expectChosenBy(suites.selftestStep, choosing: "maxon-bin/check/access.maxon maxon-bin/resolve/resolve.maxtest maxon-bin/diag/codes.tsv", notChoosing: "runtime/sched.maxon stdlib/bytes/bytes.maxon tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon tools/gate/check/check.maxon docs/COMPILER.md")
 end 'a change of the compiler runs its tests'
 
 // A change of what decides the code of every program, the lowering, the optimizer or the backend, compiles the generators'
 // tests, programs that the compiler's own build does not show; a change of the front end alone does not.
 test 'a change of the code the compiler generates compiles the generators tests'
-	for path in suites.words("maxon-bin/ir/graph.maxon maxon-bin/opt/thread.maxon maxon-bin/backend/liveness.maxon") 'codegen'
-		if not chooses(path, step: "generators' tests") then panic("{path} chose no generators' tests")
-	end 'codegen'
-	if chooses("maxon-bin/check/access.maxon", step: "generators' tests") then panic("a change of the checker chose the generators' tests")
+	expectChosenBy("generators' tests", choosing: "maxon-bin/ir/graph.maxon maxon-bin/opt/thread.maxon maxon-bin/backend/liveness.maxon", notChoosing: "maxon-bin/check/access.maxon")
 end 'a change of the code the compiler generates compiles the generators tests'
 
 // The programs of examples/ and bench/ are compiled by their own step, which no other path runs.
 test 'a change of an example or a benchmark compiles them'
-	for path in suites.words("examples/wc.maxon bench/common/BenchProgram.maxon bench/http/rps.sh") 'programs'
-		if not chooses(path, step: suites.examplesStep) then panic("{path} chose no {suites.examplesStep}")
-	end 'programs'
-	if chooses("tests/bench/fib.maxon maxon-bin/check/access.maxon docs/COMPILER.md", step: suites.examplesStep) then panic("a change outside examples/ and bench/ chose {suites.examplesStep}")
+	expectChosenBy(suites.examplesStep, choosing: "examples/wc.maxon bench/common/BenchProgram.maxon bench/http/rps.sh", notChoosing: "tests/bench/fib.maxon maxon-bin/check/access.maxon docs/COMPILER.md")
 end 'a change of an example or a benchmark compiles them'
 
 // Any path of a unit selects it, a file of a project of tests of its own that is no case among them; a project of the corpus is a case
@@ -205,12 +205,7 @@ test 'the changed rows of the list of passes select their spec files'
 end 'the changed rows of the list of passes select their spec files'
 
 test 'the debug info step is chosen by its own programs and its step alone'
-	for path in suites.words("tests/check/debug-info-locals.maxon tools/gate/suites/debuginfo.maxon") 'debugInfo'
-		if not chooses(path, step: "debug info") then panic("{path} chose no debug info")
-	end 'debugInfo'
-	for path in suites.words("maxon-bin/opt/scalar.maxon maxon-bin/backend/x64.maxon maxon-bin/mxdbg/sidecar.maxon") 'notDebugInfo'
-		if chooses(path, step: "debug info") then panic("{path} chose the debug info")
-	end 'notDebugInfo'
+	expectChosenBy("debug info", choosing: "tests/check/debug-info-locals.maxon tools/gate/suites/debuginfo.maxon", notChoosing: "maxon-bin/opt/scalar.maxon maxon-bin/backend/x64.maxon maxon-bin/mxdbg/sidecar.maxon")
 	expectCases("tests/check/debug-info-locals.maxon", host: "x64-windows", want: "corpus tests/check/debug-info-locals.maxon")
 end 'the debug info step is chosen by its own programs and its step alone'
 
@@ -246,10 +241,16 @@ end 'the steps whose output is committed are chosen by the paths'
 // What the focused gate leaves to CI is never run by it, whatever changed.
 test 'the whole-tree steps are left to CI'
 	let all = "maxon-bin/check/access.maxon runtime/sched.maxon stdlib/bytes/bytes.maxon specs/abs.md tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon tests/bench/array-indexing.maxon tools/gate/check/check.maxon tools/convert/main.maxon maxon-bin/lsp/hover.maxon tests/servers/lsp/hover-docs.maxtest"
-	for name in ["corpus", "specs", "specs unshared", "behaviours", "benchmarks compile", "runtime", "stdlib", "self", "converter", "nightly fuzz runner", "bench runner", "TMPDIR unset", "unwritable output", "cache", "self compiles for arm64", "{suites.stdlibCompilesStep}{hosts.target()}", suites.serverTestsStep] 'ci'
+	for name in ["corpus", "specs", "specs unshared", "behaviours", "benchmarks compile", "runtime", "stdlib", "self", "converter", "nightly fuzz runner", "bench runner", "TMPDIR unset", "unwritable output", "cache", "self compiles for arm64", "{suites.stdlibCompilesStep}{hosts.target()}"] 'ci'
 		if chooses(all, step: name) then panic("the focused gate chose {name}")
 	end 'ci'
 end 'the whole-tree steps are left to CI'
+
+// The server tests open the runtime's and the library's files as documents: a source of either runs them, and the compiler's
+// server, a file of the server tests (a case of its own) or another file of those trees leaves them to CI.
+test 'a change of the runtime or the library runs the server tests'
+	expectChosenBy(suites.serverTestsStep, choosing: "runtime/timers.maxon stdlib/system/filepath/FilePath.maxon", notChoosing: "maxon-bin/lsp/hover.maxon tests/servers/lsp/hover-docs.maxtest runtime/README.md stdlib/files.txt docs/COMPILER.md")
+end 'a change of the runtime or the library runs the server tests'
 
 // expectNote holds the note of main's CI that its newest commits, "<sha>\t<state>\t<url>" lines separated by "|", give to want.
 function expectNote(commits String, want String)
