@@ -31,10 +31,7 @@ end 'cursorWords'
 // so that its reads meet an empty slot as the slot array's do.
 function cursorBuffer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, t ast.TypeID) returns ArrayBox
 	let cursor = applyType(l, p: p, ms: ms, t: t)
-	var args = ast.TypeIDList.create(0)
-	args.push(ast.typeArgAt(ms.types, reads: p.types, t: cursor, index: 0))
-	let buffer = ast.instantiateType(ms.types, reads: p.types, origin: walkedOrigin(p, ms: ms, cursor: cursor), args: args)
-	return arrayOf(l, p: p, ms: ms, site: site, t: buffer)
+	return elementBuffer(l, p: p, ms: ms, site: site, wrapper: cursor, origin: walkedOrigin(p, ms: ms, cursor: cursor))
 end 'cursorBuffer'
 
 // walkedOrigin is the type of the buffer that a buffer's or a slot array's cursor walks.
@@ -50,25 +47,37 @@ function cursorOfCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	return cursorBuffer(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), t: exprType(p, module: l.module, node: c.receiver))
 end 'cursorOfCall'
 
-function cursorSource(mutates l Lowerer, cursor Reg) returns Reg
-	let d = newReg(l, kind: IrKind.kindManaged)
-	emit(l, i: newLoadField(d, obj: cursor, offset: fieldOffset(cursorSourceField, tagged: false)))
+// cursorField is the word at field of a cursor's box, of the kind kind.
+function cursorField(mutates l Lowerer, cursor Reg, field Count, kind IrKind) returns Reg
+	let d = newReg(l, kind: kind)
+	emit(l, i: newLoadField(d, obj: cursor, offset: fieldOffset(field, tagged: false)))
 	return d
-end 'cursorSource'
+end 'cursorField'
 
-function cursorPosition(mutates l Lowerer, cursor Reg) returns Reg
-	let d = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newLoadField(d, obj: cursor, offset: fieldOffset(cursorPositionField, tagged: false)))
-	return d
-end 'cursorPosition'
+function setCursorField(mutates l Lowerer, cursor Reg, field Count, value Reg)
+	emit(l, i: newStoreField(cursor, offset: fieldOffset(field, tagged: false), src: value, borrow: false))
+end 'setCursorField'
 
-function setCursorPosition(mutates l Lowerer, cursor Reg, position Reg)
-	emit(l, i: newStoreField(cursor, offset: fieldOffset(cursorPositionField, tagged: false), src: position, borrow: false))
-end 'setCursorPosition'
+// untaggedBox is a box of words words that owns no more than its words: it has no tag and drops nothing.
+function untaggedBox(mutates l Lowerer, words Count) returns Reg
+	let box = newReg(l, kind: IrKind.kindManaged)
+	emit(l, i: newAlloc(box, bytes: boxBytes(words, tagged: false), drop: 0))
+	return box
+end 'untaggedBox'
+
+// newCursor is a cursor box of fields words that borrows source in its field sourceField, which fails with
+// bufferIndexOutOfBounds where the length of what it walks is 0.
+function newCursor(mutates l Lowerer, p ast.Project, ms ast.ModuleState, length Reg, source Reg, fields Count, sourceField Count) returns Reg
+	let present = compareWith(l, op: CmpOp.cmpNe, a: length, value: 0 as Word, unsigned: false)
+	failUnless(l, p: p, ms: ms, cond: present, errorCase: ast.errorBufferIndexOutOfBounds)
+	let cursor = untaggedBox(l, words: fields)
+	emit(l, i: newStoreField(cursor, offset: fieldOffset(sourceField, tagged: false), src: source, borrow: true))
+	return cursor
+end 'newCursor'
 
 // cursorLength is the number of elements of the buffer that a cursor walks.
 function cursorLength(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, cursor Reg) returns Reg
-	let buffer = cursorSource(l, cursor: cursor)
+	let buffer = cursorField(l, cursor: cursor, field: cursorSourceField, kind: IrKind.kindManaged)
 	return arrayLength(l, p: p, ms: ms, box: box, arr: buffer)
 end 'cursorLength'
 
@@ -76,47 +85,43 @@ end 'cursorLength'
 function lowerCursorCreate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let box = arrayOfCall(l, p: p, ms: ms, c: c)
 	let n = arrayLength(l, p: p, ms: ms, box: box, arr: recv)
-	let present = compareWith(l, op: CmpOp.cmpNe, a: n, value: 0 as Word, unsigned: false)
-	failUnless(l, p: p, ms: ms, cond: present, errorCase: ast.errorBufferIndexOutOfBounds)
-	let cursor = newReg(l, kind: IrKind.kindManaged)
-	emit(l, i: newAlloc(cursor, bytes: boxBytes(cursorFields, tagged: false), drop: 0))
-	emit(l, i: newStoreField(cursor, offset: fieldOffset(cursorSourceField, tagged: false), src: recv, borrow: true))
+	let cursor = newCursor(l, p: p, ms: ms, length: n, source: recv, fields: cursorFields, sourceField: cursorSourceField)
 	let start = konst(l, value: 0 as Word)
-	setCursorPosition(l, cursor: cursor, position: start)
+	setCursorField(l, cursor: cursor, field: cursorPositionField, value: start)
 	return cursor
 end 'lowerCursorCreate'
 
 // lowerCursorCurrent lends the element the cursor is at, which is always one of the buffer's.
 function lowerCursorCurrent(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let box = cursorOfCall(l, p: p, ms: ms, c: c)
-	let buffer = cursorSource(l, cursor: recv)
-	let at = cursorPosition(l, cursor: recv)
+	let buffer = cursorField(l, cursor: recv, field: cursorSourceField, kind: IrKind.kindManaged)
+	let at = cursorField(l, cursor: recv, field: cursorPositionField, kind: IrKind.kindScalar)
 	return arrayRead(l, p: p, ms: ms, box: box, arr: buffer, index: at, checked: false, read: SlotRead.slotLent)
 end 'lowerCursorCurrent'
 
 function lowerCursorIndex(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return cursorPosition(l, cursor: recv)
+	return cursorField(l, cursor: recv, field: cursorPositionField, kind: IrKind.kindScalar)
 end 'lowerCursorIndex'
 
 // lowerCursorAdvance moves the cursor to the next element, and fails where it is at the last.
 function lowerCursorAdvance(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let box = cursorOfCall(l, p: p, ms: ms, c: c)
 	let n = cursorLength(l, p: p, ms: ms, box: box, cursor: recv)
-	let at = cursorPosition(l, cursor: recv)
+	let at = cursorField(l, cursor: recv, field: cursorPositionField, kind: IrKind.kindScalar)
 	let next = binConst(l, op: BinOp.binAdd, a: at, value: 1 as Word, unsigned: true)
 	let inside = compare(l, op: CmpOp.cmpLt, a: next, b: n, unsigned: true)
 	failUnless(l, p: p, ms: ms, cond: inside, errorCase: ast.errorBufferIndexOutOfBounds)
-	setCursorPosition(l, cursor: recv, position: next)
+	setCursorField(l, cursor: recv, field: cursorPositionField, value: next)
 	return konst(l, value: 0 as Word)
 end 'lowerCursorAdvance'
 
 // lowerCursorRetreat moves the cursor to the element before, and fails where it is at the first.
 function lowerCursorRetreat(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let at = cursorPosition(l, cursor: recv)
+	let at = cursorField(l, cursor: recv, field: cursorPositionField, kind: IrKind.kindScalar)
 	let past = compareWith(l, op: CmpOp.cmpNe, a: at, value: 0 as Word, unsigned: false)
 	failUnless(l, p: p, ms: ms, cond: past, errorCase: ast.errorBufferIndexOutOfBounds)
 	let before = binConst(l, op: BinOp.binSub, a: at, value: 1 as Word, unsigned: true)
-	setCursorPosition(l, cursor: recv, position: before)
+	setCursorField(l, cursor: recv, field: cursorPositionField, value: before)
 	return konst(l, value: 0 as Word)
 end 'lowerCursorRetreat'
 
@@ -126,7 +131,7 @@ function lowerCursorSeek(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let n = cursorLength(l, p: p, ms: ms, box: box, cursor: recv)
 	let inside = compare(l, op: CmpOp.cmpLt, a: argAt(args, index: 0), b: n, unsigned: true)
 	failUnless(l, p: p, ms: ms, cond: inside, errorCase: ast.errorBufferIndexOutOfBounds)
-	setCursorPosition(l, cursor: recv, position: argAt(args, index: 0))
+	setCursorField(l, cursor: recv, field: cursorPositionField, value: argAt(args, index: 0))
 	return konst(l, value: 0 as Word)
 end 'lowerCursorSeek'
 
@@ -139,63 +144,43 @@ function lowerCursorPeek(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let near = compare(l, op: CmpOp.cmpLt, a: ahead, b: n, unsigned: true)
 	failUnless(l, p: p, ms: ms, cond: near, errorCase: ast.errorBufferIndexOutOfBounds)
 	let room = wrappingBin(l, op: BinOp.binSub, a: n, b: ahead, unsigned: true)
-	let at = cursorPosition(l, cursor: recv)
+	let at = cursorField(l, cursor: recv, field: cursorPositionField, kind: IrKind.kindScalar)
 	let fits = compare(l, op: CmpOp.cmpLt, a: at, b: room, unsigned: true)
 	failUnless(l, p: p, ms: ms, cond: fits, errorCase: ast.errorBufferIndexOutOfBounds)
 	let target = wrappingBin(l, op: BinOp.binAdd, a: at, b: ahead, unsigned: true)
-	let buffer = cursorSource(l, cursor: recv)
+	let buffer = cursorField(l, cursor: recv, field: cursorSourceField, kind: IrKind.kindManaged)
 	return arrayRead(l, p: p, ms: ms, box: box, arr: buffer, index: target, checked: false, read: SlotRead.slotFailing)
 end 'lowerCursorPeek'
-
-function stringCursorText(mutates l Lowerer, cursor Reg) returns Reg
-	let d = newReg(l, kind: IrKind.kindString)
-	emit(l, i: newLoadField(d, obj: cursor, offset: fieldOffset(stringCursorTextField, tagged: false)))
-	return d
-end 'stringCursorText'
-
-function stringCursorWord(mutates l Lowerer, cursor Reg, field Count) returns Reg
-	let d = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newLoadField(d, obj: cursor, offset: fieldOffset(field, tagged: false)))
-	return d
-end 'stringCursorWord'
-
-function setStringCursorWord(mutates l Lowerer, cursor Reg, field Count, value Reg)
-	emit(l, i: newStoreField(cursor, offset: fieldOffset(field, tagged: false), src: value, borrow: false))
-end 'setStringCursorWord'
 
 // lowerStringCursorCreate is a cursor at the first grapheme cluster of the String args[0], which it borrows, and fails with
 // indexOutOfBounds where the String is empty.
 function lowerStringCursorCreate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let text = argAt(args, index: 0)
 	let size = runtime(l, symbol: Rt.rtStrLen, kind: IrKind.kindScalar, args: argsOf1(text))
-	let present = compareWith(l, op: CmpOp.cmpNe, a: size, value: 0 as Word, unsigned: false)
-	failUnless(l, p: p, ms: ms, cond: present, errorCase: ast.errorBufferIndexOutOfBounds)
-	let cursor = newReg(l, kind: IrKind.kindManaged)
-	emit(l, i: newAlloc(cursor, bytes: boxBytes(stringCursorFields, tagged: false), drop: 0))
-	emit(l, i: newStoreField(cursor, offset: fieldOffset(stringCursorTextField, tagged: false), src: text, borrow: true))
+	let cursor = newCursor(l, p: p, ms: ms, length: size, source: text, fields: stringCursorFields, sourceField: stringCursorTextField)
 	let start = konst(l, value: 0 as Word)
-	setStringCursorWord(l, cursor: cursor, field: stringCursorStartField, value: start)
+	setCursorField(l, cursor: cursor, field: stringCursorStartField, value: start)
 	let stop = clusterEnd(l, text: text, from: start)
-	setStringCursorWord(l, cursor: cursor, field: stringCursorEndField, value: stop)
+	setCursorField(l, cursor: cursor, field: stringCursorEndField, value: stop)
 	return cursor
 end 'lowerStringCursorCreate'
 
 // lowerStringCursorCurrent lends the cluster the cursor is at as a view of the String's bytes, as a for over it does.
 function lowerStringCursorCurrent(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let text = stringCursorText(l, cursor: recv)
-	let start = stringCursorWord(l, cursor: recv, field: stringCursorStartField)
-	let stop = stringCursorWord(l, cursor: recv, field: stringCursorEndField)
+	let text = cursorField(l, cursor: recv, field: stringCursorTextField, kind: IrKind.kindString)
+	let start = cursorField(l, cursor: recv, field: stringCursorStartField, kind: IrKind.kindScalar)
+	let stop = cursorField(l, cursor: recv, field: stringCursorEndField, kind: IrKind.kindScalar)
 	return stringView(l, text: text, from: start, until: stop, checked: false)
 end 'lowerStringCursorCurrent'
 
 // lowerStringCursorAdvance moves the cursor to the next cluster, and fails where it is at the last.
 function lowerStringCursorAdvance(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let text = stringCursorText(l, cursor: recv)
-	let stop = stringCursorWord(l, cursor: recv, field: stringCursorEndField)
+	let text = cursorField(l, cursor: recv, field: stringCursorTextField, kind: IrKind.kindString)
+	let stop = cursorField(l, cursor: recv, field: stringCursorEndField, kind: IrKind.kindScalar)
 	let inside = byteBelowLength(l, text: text, at: stop)
 	failUnless(l, p: p, ms: ms, cond: inside, errorCase: ast.errorBufferIndexOutOfBounds)
-	setStringCursorWord(l, cursor: recv, field: stringCursorStartField, value: stop)
+	setCursorField(l, cursor: recv, field: stringCursorStartField, value: stop)
 	let next = clusterEnd(l, text: text, from: stop)
-	setStringCursorWord(l, cursor: recv, field: stringCursorEndField, value: next)
+	setCursorField(l, cursor: recv, field: stringCursorEndField, value: next)
 	return konst(l, value: 0 as Word)
 end 'lowerStringCursorAdvance'

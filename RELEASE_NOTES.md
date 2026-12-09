@@ -103,6 +103,8 @@ release's version as its heading when the release is cut.
 
 - A test whose body awaits a promise whose function throws reports the error and the line of the await, and fails, as it
   does for a call that throws. It crashed with "raised an error that it does not handle".
+- A map literal whose key or value expression throws, after an earlier key or value of its column made a fresh `String`,
+  frees that `String` once. It freed it twice, once with the column and once as the element's own pending drop.
 
 ## 0.6.0 — 2026-12-05
 

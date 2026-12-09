@@ -16,6 +16,20 @@ function arrayOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s
 	return ArrayBox.make(site.clone(), ty: bt)
 end 'arrayOf'
 
+// arrayOfNode is the runtime of the array type of the expression typed, at the source of the node at.
+function arrayOfNode(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at ast.NodeID, typed ast.NodeID) returns ArrayBox
+	return arrayOf(l, p: p, ms: ms, site: siteOf(l, p: p, node: at), t: exprType(p, module: l.module, node: typed))
+end 'arrayOfNode'
+
+// elementBuffer is the array box of the buffer that the view or cursor type wrapper (as the body names it) sees: origin with
+// the wrapper's element type.
+function elementBuffer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, wrapper ast.TypeID, origin ast.TypeID) returns ArrayBox
+	var args = ast.TypeIDList.create(0)
+	args.push(ast.typeArgAt(ms.types, reads: p.types, t: wrapper, index: 0))
+	let buffer = ast.instantiateType(ms.types, reads: p.types, origin: origin, args: args)
+	return arrayOf(l, p: p, ms: ms, site: site, t: buffer)
+end 'elementBuffer'
+
 // heldArray is a slot that borrows the array a loop walks, which every block of the loop reads it from.
 function heldArray(mutates l Lowerer, arr Reg) returns Count
 	let slot = l.b.f.newSlot(IrKind.kindManaged)
@@ -48,14 +62,7 @@ function arrayElem(p ast.Project, ms ast.ModuleState, box ArrayBox) returns ast.
 end 'arrayElem'
 
 function arrayNew(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox) returns Reg
-	let symbol = match elementWay(p, ms: ms, box: box) 'way'
-		heldPacked gives Rt.rtBytesNew
-		heldInline(_) gives Rt.rtArrayNew
-		heldString gives Rt.rtArrayNew
-		heldWord gives Rt.rtArrayNew
-		heldBox gives Rt.rtArrayNew
-		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
-	end 'way'
+	let symbol = Rt.rtBytesNew if arrayPacked(p, ms: ms, box: box) else Rt.rtArrayNew
 	return entry(l, p: p, site: box.site, symbol: symbol, kind: IrKind.kindManaged, args: RegList.create(0))
 end 'arrayNew'
 
@@ -133,14 +140,7 @@ function fillsInOneCall(p ast.Project, ms ast.ModuleState, box ArrayBox) returns
 end 'fillsInOneCall'
 
 function arrayLength(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg) returns Reg
-	let symbol = match elementWay(p, ms: ms, box: box) 'way'
-		heldPacked gives Rt.rtBytesLen
-		heldInline(_) gives Rt.rtArrayLen
-		heldString gives Rt.rtArrayLen
-		heldWord gives Rt.rtArrayLen
-		heldBox gives Rt.rtArrayLen
-		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
-	end 'way'
+	let symbol = Rt.rtBytesLen if arrayPacked(p, ms: ms, box: box) else Rt.rtArrayLen
 	return entry(l, p: p, site: box.site, symbol: symbol, kind: IrKind.kindScalar, args: argsOf1(arr))
 end 'arrayLength'
 
@@ -521,14 +521,26 @@ end 'swapWords'
 function swapForms(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, i Reg, j Reg)
 	let addrI = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: i, checked: false)
 	let addrJ = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: j, checked: false)
-	let kind = kindOf(l, p: p, ms: ms, t: arrayElem(p, ms: ms, box: box))
-	let first = newReg(l, kind: kind)
-	emit(l, i: newLoadAt(first, addr: addrI, filled: false))
-	let second = newReg(l, kind: kind)
-	emit(l, i: newLoadAt(second, addr: addrJ, filled: false))
+	let elem = arrayElem(p, ms: ms, box: box)
+	if not owning(kindOf(l, p: p, ms: ms, t: elem)) 'plain'
+		exchangePlaces(l, p: p, ms: ms, addrI: addrI, addrJ: addrJ, elem: elem)
+		return
+	end 'plain'
+	// An owned element is moved out of its place, which a place cannot be twice: an element swapped with itself stays.
+	let differ = compare(l, op: CmpOp.cmpNe, a: i, b: j, unsigned: true)
+	let done = branchAround(l, cond: differ)
+	exchangePlaces(l, p: p, ms: ms, addrI: addrI, addrJ: addrJ, elem: elem)
+	goTo(l, target: done)
+end 'swapForms'
+
+// exchangePlaces stores the elements at two different addresses into each other's place; an owned one is moved out first, so
+// that no place is overwritten while it holds an element.
+function exchangePlaces(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addrI Reg, addrJ Reg, elem ast.TypeID)
+	let first = moveOutAt(l, p: p, ms: ms, addr: addrI, t: elem)
+	let second = moveOutAt(l, p: p, ms: ms, addr: addrJ, t: elem)
 	emit(l, i: newStoreAt(addrI, src: second))
 	emit(l, i: newStoreAt(addrJ, src: first))
-end 'swapForms'
+end 'exchangePlaces'
 
 // arrayWrite writes v to the element at index as arrayStore does, through a proven address where the index is proved
 // inside the array (not checked). A byte is written by its entry either way.
@@ -678,10 +690,15 @@ function appendSpan(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let offset = countedLoopIndex(l, loop: loop)
 	let index = wrappingBin(l, op: BinOp.binAdd, a: start, b: offset, unsigned: true)
 	let element = arrayLoadProven(l, p: p, ms: ms, box: box, arr: other, index: index)
-	let copy = elementCopy(l, p: p, ms: ms, site: box.site, v: element, t: arrayElem(p, ms: ms, box: box))
-	arrayPush(l, p: p, ms: ms, box: box, arr: arr, v: copy)
+	pushCopy(l, p: p, ms: ms, box: box, arr: arr, v: element)
 	countedLoopEnd(l, loop: loop)
 end 'appendSpan'
+
+// pushCopy pushes a copy of v, which the call only reads.
+function pushCopy(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, v Reg)
+	let copy = elementCopy(l, p: p, ms: ms, site: box.site, v: v, t: arrayElem(p, ms: ms, box: box))
+	arrayPush(l, p: p, ms: ms, box: box, arr: arr, v: copy)
+end 'pushCopy'
 
 // spanArgs are the arguments of rt.array.appendSpan.
 function spanArgs(arr Reg, other Reg, start Reg, span Reg, size Reg) returns RegList
@@ -733,9 +750,7 @@ end 'arrayInBounds'
 
 // saturatingSub is a - b, or 0 when b is above a.
 function saturatingSub(mutates l Lowerer, a Reg, b Reg) returns Reg
-	let result = l.b.f.newSlot(IrKind.kindScalar)
-	let zero = konst(l, value: 0 as Word)
-	emit(l, i: newStoreSlot(result, src: zero, borrow: false))
+	let result = slotHolding(l, value: 0 as Word)
 	let above = l.b.newBlock()
 	let join = l.b.newBlock()
 	let higher = compare(l, op: CmpOp.cmpGt, a: a, b: b, unsigned: true)
@@ -828,20 +843,26 @@ function arrayGrowZero(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	arrayFillZero(l, p: p, ms: ms, box: box, arr: arr, count: missing)
 end 'arrayGrowZero'
 
-// fusableSlice is the call of slice that the argument of an append is, made for the append alone: the argument is a try that
-// gives the slice's value or leaves the statement (ast.isTransparent), so nothing else takes the slice's value; 0 for any
-// other argument. Such an append is lowered as the slice's checks and one span appended from its array (appendSliceOf).
-function fusableSlice(l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite) returns ast.NodeID
+// intrinsicCallArg is the call of the intrinsic op, with a receiver, that the one argument of the call c is, made for c alone:
+// the argument is a try that gives its value or leaves the statement (ast.isTransparent), so nothing else takes it, or, where
+// mustTry is not set, the call itself; 0 for any other argument. An append of the slice of an array (intrArraySlice, through a
+// try) or of the copy of a view (intrArrayViewToArray) is lowered as its checks and one span appended from the array.
+function intrinsicCallArg(l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, op ast.Intrinsic, mustTry bool) returns ast.NodeID
 	if c.receiver == 0 or c.ordered.count() != 1 then return 0 as ast.NodeID
-	let argument = c.ordered.get(0)
-	if argument == 0 or p.moduleAt(l.mi).tree.kindOf(argument) != ast.NodeKind.tryExpr or not ast.isTransparent(p.moduleAt(l.mi).tree, e: argument) then return 0 as ast.NodeID
-	let covered = ast.tryExprE(p.moduleAt(l.mi).tree, id: argument)
+	var covered = c.ordered.get(0)
+	if covered == 0 then return 0 as ast.NodeID
+	let isTry = p.moduleAt(l.mi).tree.kindOf(covered) == ast.NodeKind.tryExpr
+	if mustTry and not isTry then return 0 as ast.NodeID
+	if isTry 'covered'
+		if not ast.isTransparent(p.moduleAt(l.mi).tree, e: covered) then return 0 as ast.NodeID
+		covered = ast.tryExprE(p.moduleAt(l.mi).tree, id: covered)
+	end 'covered'
 	if p.moduleAt(l.mi).tree.kindOf(covered) != ast.NodeKind.callExpr then return 0 as ast.NodeID
 	let info = callInfoAt(p, module: l.module, node: covered)
-	if info.kind == ast.CallKind.callBound or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic != ast.Intrinsic.intrArraySlice then return 0 as ast.NodeID
+	if info.kind == ast.CallKind.callBound or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic != op then return 0 as ast.NodeID
 	if ast.callReceiver(p.moduleAt(l.mi).tree, e: covered, kind: info.kind) == 0 then return 0 as ast.NodeID
 	return covered
-end 'fusableSlice'
+end 'intrinsicCallArg'
 
 // appendSliceOf appends to arr the elements of the slice call's array from its start to below its end, failing with the
 // slice's indexOutOfBounds, before anything is appended, where the slice would: the checks arraySlice makes, then one span
@@ -852,29 +873,34 @@ function appendSliceOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let start = lowerConverted(l, p: p, ms: ms, e: slice.orderedAt(0), target: slice.info.paramSpecAt(0).ty)
 	let endIndex = lowerConverted(l, p: p, ms: ms, e: slice.orderedAt(1), target: slice.info.paramSpecAt(1).ty)
 	popPending(l, n: mark)
-	countBoundsTest(l, p: p)
-	let ordered = compare(l, op: CmpOp.cmpLe, a: start, b: endIndex, unsigned: true)
-	failUnless(l, p: p, ms: ms, cond: ordered, errorCase: ast.errorIndexOutOfBounds)
 	let length = arrayLength(l, p: p, ms: ms, box: box, arr: source)
-	let within = compare(l, op: CmpOp.cmpLe, a: endIndex, b: length, unsigned: true)
-	failUnless(l, p: p, ms: ms, cond: within, errorCase: ast.errorIndexOutOfBounds)
-	let span = wrappingBin(l, op: BinOp.binSub, a: endIndex, b: start, unsigned: true)
+	let span = checkedRun(l, p: p, ms: ms, start: start, endIndex: endIndex, length: length)
 	appendSpan(l, p: p, ms: ms, box: box, arr: arr, other: source, start: start, span: span)
 end 'appendSliceOf'
 
-// arraySlice is a new array of copies of the elements from start to below endIndex, which fails with indexOutOfBounds unless
-// start is not above endIndex and endIndex is not above the length, as maxon's slice does.
-function arraySlice(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, start Reg, endIndex Reg) returns Reg
+// checkedRun is the count of elements of a run from start to below endIndex inside length elements, which fails with
+// indexOutOfBounds unless start is not above endIndex and endIndex is not above length, as maxon's slice does.
+function checkedRun(mutates l Lowerer, p ast.Project, ms ast.ModuleState, start Reg, endIndex Reg, length Reg) returns Reg
 	countBoundsTest(l, p: p)
 	let ordered = compare(l, op: CmpOp.cmpLe, a: start, b: endIndex, unsigned: true)
 	failUnless(l, p: p, ms: ms, cond: ordered, errorCase: ast.errorIndexOutOfBounds)
-	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
 	let within = compare(l, op: CmpOp.cmpLe, a: endIndex, b: length, unsigned: true)
 	failUnless(l, p: p, ms: ms, cond: within, errorCase: ast.errorIndexOutOfBounds)
-	let span = wrappingBin(l, op: BinOp.binSub, a: endIndex, b: start, unsigned: true)
-	let out = arrayNewWith(l, p: p, ms: ms, box: box, count: span)
-	appendSpan(l, p: p, ms: ms, box: box, arr: out, other: arr, start: start, span: span)
+	return wrappingBin(l, op: BinOp.binSub, a: endIndex, b: start, unsigned: true)
+end 'checkedRun'
+
+// copyRun is a new array of copies of the count elements of arr from start on, which lie inside it.
+function copyRun(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, start Reg, count Reg) returns Reg
+	let out = arrayNewWith(l, p: p, ms: ms, box: box, count: count)
+	appendSpan(l, p: p, ms: ms, box: box, arr: out, other: arr, start: start, span: count)
 	return out
+end 'copyRun'
+
+// arraySlice is a new array of copies of the elements from start to below endIndex (checkedRun).
+function arraySlice(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, start Reg, endIndex Reg) returns Reg
+	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
+	let span = checkedRun(l, p: p, ms: ms, start: start, endIndex: endIndex, length: length)
+	return copyRun(l, p: p, ms: ms, box: box, arr: arr, start: start, count: span)
 end 'arraySlice'
 
 // arrayLendAt lends the element at index, which fails with indexOutOfBounds past the end, and with emptySlot at an empty
@@ -891,8 +917,7 @@ function arrayPushCopies(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		return
 	end 'scalar'
 	let loop = countedLoopBegin(l, limit: n)
-	let copy = elementCopy(l, p: p, ms: ms, site: box.site, v: value, t: arrayElem(p, ms: ms, box: box))
-	arrayPush(l, p: p, ms: ms, box: box, arr: arr, v: copy)
+	pushCopy(l, p: p, ms: ms, box: box, arr: arr, v: value)
 	countedLoopEnd(l, loop: loop)
 end 'arrayPushCopies'
 
@@ -955,9 +980,7 @@ end 'leaveLoopWhen'
 
 // arrayContains is whether some element equals value.
 function arrayContains(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, value Reg) returns Reg
-	let result = l.b.f.newSlot(IrKind.kindScalar)
-	let none = konst(l, value: 0 as Word)
-	emit(l, i: newStoreSlot(result, src: none, borrow: false))
+	let result = slotHolding(l, value: 0 as Word)
 	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
 	let loop = countedLoopBegin(l, limit: length)
 	let i = countedLoopIndex(l, loop: loop)
@@ -971,9 +994,7 @@ end 'arrayContains'
 // arrayRunMatches is whether the elements of the sequence are the ones of the array from index on, which the array has room
 // for.
 function arrayRunMatches(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, sequence Reg, index Reg, length Reg) returns Reg
-	let matched = l.b.f.newSlot(IrKind.kindScalar)
-	let yes = konst(l, value: 1 as Word)
-	emit(l, i: newStoreSlot(matched, src: yes, borrow: false))
+	let matched = slotHolding(l, value: 1 as Word)
 	let loop = countedLoopBegin(l, limit: length)
 	let j = countedLoopIndex(l, loop: loop)
 	let at = wrappingBin(l, op: BinOp.binAdd, a: index, b: j, unsigned: true)
@@ -989,9 +1010,7 @@ end 'arrayRunMatches'
 // arrayContainsSequence is whether the elements of the sequence follow one another somewhere in the array; the empty sequence
 // always does.
 function arrayContainsSequence(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, sequence Reg) returns Reg
-	let result = l.b.f.newSlot(IrKind.kindScalar)
-	let none = konst(l, value: 0 as Word)
-	emit(l, i: newStoreSlot(result, src: none, borrow: false))
+	let result = slotHolding(l, value: 0 as Word)
 	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
 	let wanted = arrayLength(l, p: p, ms: ms, box: box, arr: sequence)
 	let room = binConst(l, op: BinOp.binAdd, a: length, value: 1 as Word, unsigned: true)
@@ -1006,15 +1025,11 @@ end 'arrayContainsSequence'
 
 // arrayEquals is whether the arrays have the same length and equal elements in order.
 function arrayEquals(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, other Reg) returns Reg
-	let result = l.b.f.newSlot(IrKind.kindScalar)
-	let none = konst(l, value: 0 as Word)
-	emit(l, i: newStoreSlot(result, src: none, borrow: false))
+	let result = slotHolding(l, value: 0 as Word)
 	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
 	let otherLength = arrayLength(l, p: p, ms: ms, box: box, arr: other)
 	let sameLength = compare(l, op: CmpOp.cmpEq, a: length, b: otherLength, unsigned: true)
-	let compared = l.b.newBlock()
-	let done = l.b.newBlock()
-	branch(l, cond: sameLength, ifTrue: compared, ifFalse: done, next: compared)
+	let done = branchAround(l, cond: sameLength)
 	let zero = konst(l, value: 0 as Word)
 	let equal = arrayRunMatches(l, p: p, ms: ms, box: box, arr: arr, sequence: other, index: zero, length: length)
 	emit(l, i: newStoreSlot(result, src: equal, borrow: false))

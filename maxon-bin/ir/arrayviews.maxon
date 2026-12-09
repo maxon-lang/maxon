@@ -7,10 +7,7 @@
 // viewArray is the array box of the array that a view of the type t sees, an instance's types as the body names them.
 function viewArray(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, t ast.TypeID) returns ArrayBox
 	let view = applyType(l, p: p, ms: ms, t: t)
-	var args = ast.TypeIDList.create(0)
-	args.push(ast.typeArgAt(ms.types, reads: p.types, t: view, index: 0))
-	let array = ast.instantiateType(ms.types, reads: p.types, origin: p.builtins.arrayOrigin, args: args)
-	return arrayOf(l, p: p, ms: ms, site: site, t: array)
+	return elementBuffer(l, p: p, ms: ms, site: site, wrapper: view, origin: p.builtins.arrayOrigin)
 end 'viewArray'
 
 // viewOfCall is the array box of the array that the view a call of a view's method is on sees.
@@ -50,10 +47,15 @@ function viewWord(mutates l Lowerer, view Reg, word Count) returns Reg
 	return d
 end 'viewWord'
 
+// viewArrayIndex is the index in its array of the element at index of a view: the view's start plus index.
+function viewArrayIndex(mutates l Lowerer, view Reg, index Reg) returns Reg
+	let start = viewWord(l, view: view, word: viewStartWord)
+	return wrappingBin(l, op: BinOp.binAdd, a: start, b: index, unsigned: true)
+end 'viewArrayIndex'
+
 // viewElement lends the element at index of a view, an index inside its count: the array's element at start plus index.
 function viewElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, view Reg, index Reg) returns Reg
-	let start = viewWord(l, view: view, word: viewStartWord)
-	let at = wrappingBin(l, op: BinOp.binAdd, a: start, b: index, unsigned: true)
+	let at = viewArrayIndex(l, view: view, index: index)
 	let arr = viewSource(l, view: view)
 	return arrayRead(l, p: p, ms: ms, box: box, arr: arr, index: at, checked: false, read: SlotRead.slotLent)
 end 'viewElement'
@@ -61,10 +63,8 @@ end 'viewElement'
 // viewElementChecked lends the element at index of a view, failing with indexOutOfBounds at or past its count, as an
 // array's get does past the array's.
 function viewElementChecked(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, view Reg, index Reg) returns Reg
-	countBoundsTest(l, p: p)
 	let count = viewWord(l, view: view, word: viewCountWord)
-	let within = compare(l, op: CmpOp.cmpLt, a: index, b: count, unsigned: true)
-	failUnless(l, p: p, ms: ms, cond: within, errorCase: ast.errorIndexOutOfBounds)
+	wordInside(l, p: p, ms: ms, at: index, length: count, bytes: 1, errorCase: ast.errorIndexOutOfBounds)
 	return viewElement(l, p: p, ms: ms, box: box, view: view, index: index)
 end 'viewElementChecked'
 
@@ -87,12 +87,9 @@ function arrayView(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let endIndex = argAt(args, index: 1)
 	if checked 'checked'
 		let box = arrayOfCall(l, p: p, ms: ms, c: c)
-		countBoundsTest(l, p: p)
-		let ordered = compare(l, op: CmpOp.cmpLe, a: start, b: endIndex, unsigned: true)
-		failUnless(l, p: p, ms: ms, cond: ordered, errorCase: ast.errorIndexOutOfBounds)
 		let length = arrayLength(l, p: p, ms: ms, box: box, arr: recv)
-		let within = compare(l, op: CmpOp.cmpLe, a: endIndex, b: length, unsigned: true)
-		failUnless(l, p: p, ms: ms, cond: within, errorCase: ast.errorIndexOutOfBounds)
+		let count = checkedRun(l, p: p, ms: ms, start: start, endIndex: endIndex, length: length)
+		return newView(l, arr: recv, start: start, count: count)
 	end 'checked'
 	let count = wrappingBin(l, op: BinOp.binSub, a: endIndex, b: start, unsigned: true)
 	return newView(l, arr: recv, start: start, count: count)
@@ -153,25 +150,17 @@ function lowerArrayViewToArray(mutates l Lowerer, p ast.Project, mutates ms ast.
 	let count = viewWord(l, view: recv, word: viewCountWord)
 	let start = viewWord(l, view: recv, word: viewStartWord)
 	let arr = viewSource(l, view: recv)
-	let out = arrayNewWith(l, p: p, ms: ms, box: box, count: count)
-	appendSpan(l, p: p, ms: ms, box: box, arr: out, other: arr, start: start, span: count)
-	return out
+	return copyRun(l, p: p, ms: ms, box: box, arr: arr, start: start, count: count)
 end 'lowerArrayViewToArray'
 
 // lowerArrayViewSlice is the view of the elements of a view from start up to endIndex, which fails with indexOutOfBounds
 // where start is past endIndex or endIndex past the view's count; it sees the same array from the view's start plus start.
 function lowerArrayViewSlice(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	countBoundsTest(l, p: p)
 	let start = argAt(args, index: 0)
 	let endIndex = argAt(args, index: 1)
-	let ordered = compare(l, op: CmpOp.cmpLe, a: start, b: endIndex, unsigned: true)
-	failUnless(l, p: p, ms: ms, cond: ordered, errorCase: ast.errorIndexOutOfBounds)
 	let length = viewWord(l, view: recv, word: viewCountWord)
-	let within = compare(l, op: CmpOp.cmpLe, a: endIndex, b: length, unsigned: true)
-	failUnless(l, p: p, ms: ms, cond: within, errorCase: ast.errorIndexOutOfBounds)
-	let count = wrappingBin(l, op: BinOp.binSub, a: endIndex, b: start, unsigned: true)
-	let base = viewWord(l, view: recv, word: viewStartWord)
-	let from = wrappingBin(l, op: BinOp.binAdd, a: base, b: start, unsigned: true)
+	let count = checkedRun(l, p: p, ms: ms, start: start, endIndex: endIndex, length: length)
+	let from = viewArrayIndex(l, view: recv, index: start)
 	let arr = viewSource(l, view: recv)
 	return newView(l, arr: arr, start: from, count: count)
 end 'lowerArrayViewSlice'
@@ -182,15 +171,11 @@ function lowerArrayViewEquals(mutates l Lowerer, p ast.Project, mutates ms ast.M
 	let box = viewOfCall(l, p: p, ms: ms, c: c)
 	let mine = heldView(l, view: recv)
 	let theirs = heldView(l, view: argAt(args, index: 0))
-	let result = l.b.f.newSlot(IrKind.kindScalar)
-	let no = konst(l, value: 0 as Word)
-	emit(l, i: newStoreSlot(result, src: no, borrow: false))
-	let walk = l.b.newBlock()
-	let done = l.b.newBlock()
+	let result = slotHolding(l, value: 0 as Word)
 	let count = viewWord(l, view: recv, word: viewCountWord)
 	let otherCount = viewWord(l, view: argAt(args, index: 0), word: viewCountWord)
 	let sameCount = compare(l, op: CmpOp.cmpEq, a: count, b: otherCount, unsigned: true)
-	branch(l, cond: sameCount, ifTrue: walk, ifFalse: done, next: walk)
+	let done = branchAround(l, cond: sameCount)
 	let yes = konst(l, value: 1 as Word)
 	emit(l, i: newStoreSlot(result, src: yes, borrow: false))
 	let counted = load(l, slot: mine)
@@ -222,9 +207,7 @@ function viewSearch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let at = heldView(l, view: view)
 	let sought = l.b.f.newSlot(regKind(l, v: value))
 	emit(l, i: newStoreSlot(sought, src: value, borrow: owning(regKind(l, v: value))))
-	let found = l.b.f.newSlot(IrKind.kindScalar)
-	let no = konst(l, value: 0 as Word)
-	emit(l, i: newStoreSlot(found, src: no, borrow: false))
+	let found = slotHolding(l, value: 0 as Word)
 	let count = viewWord(l, view: view, word: viewCountWord)
 	let loop = countedLoopBegin(l, limit: count)
 	let i = countedLoopIndex(l, loop: loop)
@@ -246,8 +229,7 @@ end 'lowerArrayViewContains'
 // viewWordAt is the word of bytes bytes of a view of bytes from its index at on, which the checker proved or the caller tested
 // inside the view: one load from the array at the view's start plus at.
 function viewWordAt(mutates l Lowerer, view Reg, at Reg, bytes Count) returns Reg
-	let start = viewWord(l, view: view, word: viewStartWord)
-	let index = wrappingBin(l, op: BinOp.binAdd, a: start, b: at, unsigned: true)
+	let index = viewArrayIndex(l, view: view, index: at)
 	let arr = viewSource(l, view: view)
 	return loadWholeWord(l, src: arr, index: index, bytes: bytes, of: Collection.collectionArray)
 end 'viewWordAt'
@@ -255,13 +237,8 @@ end 'viewWordAt'
 // viewWordChecked is viewWordAt where all bytes bytes from at on are inside the view's count, and fails with
 // indexOutOfBounds otherwise, as a ByteArray's word read does inside its count.
 function viewWordChecked(mutates l Lowerer, p ast.Project, ms ast.ModuleState, view Reg, at Reg, bytes Count) returns Reg
-	countBoundsTest(l, p: p)
 	let count = viewWord(l, view: view, word: viewCountWord)
-	let firstInside = compare(l, op: CmpOp.cmpLt, a: at, b: count, unsigned: true)
-	failUnless(l, p: p, ms: ms, cond: firstInside, errorCase: ast.errorIndexOutOfBounds)
-	let last = binConst(l, op: BinOp.binAdd, a: at, value: try (bytes - 1) as Word otherwise panic("lower: a width of a word past a word"), unsigned: true)
-	let lastInside = compare(l, op: CmpOp.cmpLt, a: last, b: count, unsigned: true)
-	failUnless(l, p: p, ms: ms, cond: lastInside, errorCase: ast.errorIndexOutOfBounds)
+	wordInside(l, p: p, ms: ms, at: at, length: count, bytes: bytes, errorCase: ast.errorIndexOutOfBounds)
 	return viewWordAt(l, view: view, at: at, bytes: bytes)
 end 'viewWordChecked'
 
@@ -288,25 +265,6 @@ end 'lowerArrayViewReadWord32Proven'
 function lowerArrayViewReadWord16Proven(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	return viewWordAt(l, view: recv, at: argAt(args, index: 0), bytes: wordBytes16)
 end 'lowerArrayViewReadWord16Proven'
-
-// fusableViewCopy is the call of a view's toArray() that the argument of an append is, made for the append alone: the
-// argument itself, or a try that gives its value or leaves the statement (ast.isTransparent), as `a.append(b.slice(i,
-// endIndex: j).toArray())` is; 0 for any other argument. Such an append is lowered as one span appended from the view's
-// array (appendViewOf), with no array made for the copy.
-function fusableViewCopy(l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite) returns ast.NodeID
-	if c.receiver == 0 or c.ordered.count() != 1 then return 0 as ast.NodeID
-	var copied = c.ordered.get(0)
-	if copied == 0 then return 0 as ast.NodeID
-	if p.moduleAt(l.mi).tree.kindOf(copied) == ast.NodeKind.tryExpr 'covered'
-		if not ast.isTransparent(p.moduleAt(l.mi).tree, e: copied) then return 0 as ast.NodeID
-		copied = ast.tryExprE(p.moduleAt(l.mi).tree, id: copied)
-	end 'covered'
-	if p.moduleAt(l.mi).tree.kindOf(copied) != ast.NodeKind.callExpr then return 0 as ast.NodeID
-	let info = callInfoAt(p, module: l.module, node: copied)
-	if info.kind == ast.CallKind.callBound or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic != ast.Intrinsic.intrArrayViewToArray then return 0 as ast.NodeID
-	if ast.callReceiver(p.moduleAt(l.mi).tree, e: copied, kind: info.kind) == 0 then return 0 as ast.NodeID
-	return copied
-end 'fusableViewCopy'
 
 // appendViewOf appends to arr the elements of the view whose toArray() the call copied is, straight from the view's array:
 // one span (appendSpan).

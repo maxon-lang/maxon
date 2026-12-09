@@ -127,6 +127,19 @@ function failUnless(mutates l Lowerer, p ast.Project, ms ast.ModuleState, cond R
 	failUnlessEnd(l, p: p, ms: ms, errorCase: errorCase, ok: ok)
 end 'failUnless'
 
+// wordInside fails with errorCase unless the bytes bytes from at on lie inside length. Each test is a compare and a branch of
+// its own: the first says at is below length, which is below 2^63, so the index of the last byte, the second test, does not
+// wrap.
+function wordInside(mutates l Lowerer, p ast.Project, ms ast.ModuleState, at Reg, length Reg, bytes Count, errorCase Count)
+	countBoundsTest(l, p: p)
+	let firstInside = compare(l, op: CmpOp.cmpLt, a: at, b: length, unsigned: true)
+	failUnless(l, p: p, ms: ms, cond: firstInside, errorCase: errorCase)
+	if bytes == 1 then return
+	let last = binConst(l, op: BinOp.binAdd, a: at, value: try (bytes - 1) as Word otherwise panic("lower: a width of a word past a word"), unsigned: true)
+	let lastInside = compare(l, op: CmpOp.cmpLt, a: last, b: length, unsigned: true)
+	failUnless(l, p: p, ms: ms, cond: lastInside, errorCase: errorCase)
+end 'wordInside'
+
 // CountedLoop is a loop over the indexes from 0 to below a limit: the slots that hold them, and its top and its exit.
 export type CountedLoop
 	export var index as Count
@@ -257,26 +270,38 @@ end 'arrayTypeOf'
 function columnArray(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, ref diag.U32, element ast.TypeID) returns Reg
 	let t = arrayTypeOf(ms, p: p, element: element)
 	let box = arrayOf(l, p: p, ms: ms, site: site, t: t)
-	let arr = literalArray(l, p: p, ms: ms, box: box, count: p.moduleAt(l.mi).tree.listLen(ref))
 	let mark = l.pending.count()
-	let flight = dropType(l, p: p, ms: ms, t: t)
-	l.pending.push(PendingDrop.ofReg(arr, ty: flight))
+	let arr = literalInFlight(l, p: p, ms: ms, box: box, t: t, count: p.moduleAt(l.mi).tree.listLen(ref))
 	for i in 0 upto p.moduleAt(l.mi).tree.listLen(ref) 'each'
 		let node = p.moduleAt(l.mi).tree.listAt(ref, index: i) as ast.NodeID
 		let converted = lowerConverted(l, p: p, ms: ms, e: node, target: element)
 		let v = arrayHeld(l, p: p, ms: ms, v: converted, t: element, holder: t)
-		arrayPush(l, p: p, ms: ms, box: box, arr: arr, v: v)
+		pushLiteralElement(l, p: p, ms: ms, box: box, arr: arr, v: v, mark: mark)
 	end 'each'
-	popPending(l, n: table.successor(mark))
 	return arr
 end 'columnArray'
 
-// literalArray is a new array with room for the count elements of a literal before they are pushed, so that no push grows it.
+// literalInFlight is a new array of type t with room for the count elements of a literal before they are pushed, so that no
+// push grows it, and its drop pending from the position mark that the caller took before.
+function literalInFlight(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, t ast.TypeID, count Count) returns Reg
+	let arr = literalArray(l, p: p, ms: ms, box: box, count: count)
+	let flight = dropType(l, p: p, ms: ms, t: t)
+	l.pending.push(PendingDrop.ofReg(arr, ty: flight))
+	return arr
+end 'literalInFlight'
+
 function literalArray(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, count Count) returns Reg
 	if count == 0 then return arrayNew(l, p: p, ms: ms, box: box)
 	let n = konst(l, value: try count as Word otherwise panic("ir: a literal of more elements than a word counts"))
 	return arrayNewWith(l, p: p, ms: ms, box: box, count: n)
 end 'literalArray'
+
+// pushLiteralElement moves v, an element of the literal that is in flight above the position mark, into arr, which owns it
+// from then on: what was pending for it is released, so that a failure of a later element drops it once, with arr.
+function pushLiteralElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, v Reg, mark Count)
+	arrayPush(l, p: p, ms: ms, box: box, arr: arr, v: v)
+	popPending(l, n: table.successor(mark))
+end 'pushLiteralElement'
 
 // lowerCollectionLit builds the collection of type ty from the literal at e.
 function lowerCollectionLit(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, ty ast.TypeID) returns Reg
@@ -285,15 +310,12 @@ function lowerCollectionLit(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 	let valuesRef = ast.collectionLitExprValuesRef(p.moduleAt(l.mi).tree, id: e)
 	if p.moduleAt(l.mi).tree.listLen(valuesRef) > 0 then return lowerMapLiteral(l, p: p, ms: ms, e: e, ty: ty)
 	let box = arrayOf(l, p: p, ms: ms, site: site, t: ty)
-	let collection = literalArray(l, p: p, ms: ms, box: box, count: p.moduleAt(l.mi).tree.listLen(elemsRef))
 	let mark = l.pending.count()
-	let flight = dropType(l, p: p, ms: ms, t: ty)
-	l.pending.push(PendingDrop.ofReg(collection, ty: flight))
+	let collection = literalInFlight(l, p: p, ms: ms, box: box, t: ty, count: p.moduleAt(l.mi).tree.listLen(elemsRef))
 	for i in 0 upto p.moduleAt(l.mi).tree.listLen(elemsRef) 'each'
 		let node = p.moduleAt(l.mi).tree.listAt(elemsRef, index: i) as ast.NodeID
 		let first = heldIn(l, p: p, ms: ms, e: ExprRef.make(l.module, node: node), holder: ty)
-		arrayPush(l, p: p, ms: ms, box: box, arr: collection, v: first)
-		popPending(l, n: table.successor(mark))
+		pushLiteralElement(l, p: p, ms: ms, box: box, arr: collection, v: first, mark: mark)
 	end 'each'
 	popPending(l, n: mark)
 	return collection
@@ -318,9 +340,9 @@ function lowerIntrinsic(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).intrinsic
 	if ownsOperands(op) then return intrinsicCall(l, p: p, ms: ms, op: op, c: c, recv: noReg, args: RegList.create(0))
 	if op == ast.Intrinsic.intrArrayAppend 'append'
-		let slice = fusableSlice(l, p: p, ms: ms, c: c)
+		let slice = intrinsicCallArg(l, p: p, ms: ms, c: c, op: ast.Intrinsic.intrArraySlice, mustTry: true)
 		var copied = 0 as ast.NodeID
-		if slice == 0 then copied = fusableViewCopy(l, p: p, ms: ms, c: c)
+		if slice == 0 then copied = intrinsicCallArg(l, p: p, ms: ms, c: c, op: ast.Intrinsic.intrArrayViewToArray, mustTry: false)
 		if slice != 0 or copied != 0 'fused'
 			let mark = l.pending.count()
 			let target = lowerRead(l, p: p, ms: ms, e: c.receiver)
@@ -369,10 +391,8 @@ end 'lowerIntrinsic'
 
 // array is the runtime of the array a call makes or is made on.
 function arrayOfCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns ArrayBox
-	if c.receiver == 0 'made'
-		return arrayOf(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), t: exprType(p, module: l.module, node: c.node))
-	end 'made'
-	return arrayOf(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), t: exprType(p, module: l.module, node: c.receiver))
+	if c.receiver == 0 then return arrayOfNode(l, p: p, ms: ms, at: c.node, typed: c.node)
+	return arrayOfNode(l, p: p, ms: ms, at: c.node, typed: c.receiver)
 end 'arrayOfCall'
 
 // lowerArrayCreate is an array of count zero elements. An element with no zero value is refused unless count is 0, so
@@ -625,29 +645,30 @@ function lowerTableKeys(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let a = arrayOfCall(l, p: p, ms: ms, c: c)
 	let count = arrayLength(l, p: p, ms: ms, box: a, arr: recv)
 	let zero = konst(l, value: 0 as Word)
-	return keyRange(l, p: p, ms: ms, c: c, start: zero, endExclusive: count)
+	return pairOfCall(l, p: p, ms: ms, c: c, first: zero, second: count)
 end 'lowerTableKeys'
 
 // lowerTableKeysFrom gives the run of a table's keys from its argument up to its count.
 function lowerTableKeysFrom(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let a = arrayOfCall(l, p: p, ms: ms, c: c)
 	let count = arrayLength(l, p: p, ms: ms, box: a, arr: recv)
-	return keyRange(l, p: p, ms: ms, c: c, start: argAt(args, index: 0), endExclusive: count)
+	return pairOfCall(l, p: p, ms: ms, c: c, first: argAt(args, index: 0), second: count)
 end 'lowerTableKeysFrom'
 
 // lowerTableKeysBetween gives the run of a table's keys between its arguments, which the range analysis proved lie in order
 // and at most the count.
 function lowerTableKeysBetween(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return keyRange(l, p: p, ms: ms, c: c, start: argAt(args, index: 0), endExclusive: argAt(args, index: 1))
+	return pairOfCall(l, p: p, ms: ms, c: c, first: argAt(args, index: 0), second: argAt(args, index: 1))
 end 'lowerTableKeysBetween'
 
-// keyRange is the KeyRange the call c gives, from start up to endExclusive.
-function keyRange(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, start Reg, endExclusive Reg) returns Reg
+// pairOfCall is the record of two words that the call c gives: a KeyRange's start and end, a StringIndex's clusters and byte
+// position.
+function pairOfCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, first Reg, second Reg) returns Reg
 	var fields = RegList.create(0)
-	fields.push(start)
-	fields.push(endExclusive)
+	fields.push(first)
+	fields.push(second)
 	return builtinRecord(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node), values: fields)
-end 'keyRange'
+end 'pairOfCall'
 
 // sideFirstKey is where the element of a side table's key 0 is in its array, after the value that new elements copy.
 let sideFirstKey = 1 as Word
@@ -656,7 +677,7 @@ let sideFirstKey = 1 as Word
 function lowerTableSide(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let table = arrayOfCall(l, p: p, ms: ms, c: c)
 	let count = arrayLength(l, p: p, ms: ms, box: table, arr: recv)
-	let side = arrayOf(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), t: exprType(p, module: l.module, node: c.node))
+	let side = arrayOfNode(l, p: p, ms: ms, at: c.node, typed: c.node)
 	let elements = binConst(l, op: BinOp.binAdd, a: count, value: sideFirstKey, unsigned: true)
 	let out = arrayNew(l, p: p, ms: ms, box: side)
 	arrayReserve(l, p: p, ms: ms, box: side, arr: out, count: elements)
@@ -667,7 +688,7 @@ end 'lowerTableSide'
 // lowerSideTableExtend grows a side table to the count of a table of its key, each new element a copy of its first.
 function lowerSideTableExtend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let side = arrayOfCall(l, p: p, ms: ms, c: c)
-	let table = arrayOf(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), t: exprType(p, module: l.module, node: try c.ordered.get(0) otherwise panic("lower: an extend of a side table with no table")))
+	let table = arrayOfNode(l, p: p, ms: ms, at: c.node, typed: try c.ordered.get(0) otherwise panic("lower: an extend of a side table with no table"))
 	let count = arrayLength(l, p: p, ms: ms, box: table, arr: argAt(args, index: 0))
 	let elements = binConst(l, op: BinOp.binAdd, a: count, value: sideFirstKey, unsigned: true)
 	let zero = konst(l, value: 0 as Word)
@@ -967,7 +988,7 @@ end 'lowerStringSliceBytes'
 
 // lowerStringToByteArray is a new byte array of the string's UTF-8 bytes.
 function lowerStringToByteArray(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let a = arrayOf(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), t: exprType(p, module: l.module, node: c.node))
+	let a = arrayOfNode(l, p: p, ms: ms, at: c.node, typed: c.node)
 	let out = arrayNew(l, p: p, ms: ms, box: a)
 	arrayAppendText(l, p: p, ms: ms, box: a, arr: out, text: recv)
 	return out
@@ -1046,15 +1067,7 @@ function arrayFilled(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let a = arrayOfCall(l, p: p, ms: ms, c: c)
 	let out = arrayNew(l, p: p, ms: ms, box: a)
 	arrayReserve(l, p: p, ms: ms, box: a, arr: out, count: count)
-	if fillsInOneCall(p, ms: ms, box: a) 'scalar'
-		arrayFill(l, p: p, ms: ms, box: a, arr: out, count: count, v: value)
-		return out
-	end 'scalar'
-	let loop = countedLoopBegin(l, limit: count)
-	let i = countedLoopIndex(l, loop: loop)
-	let copy = elementCopy(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), v: value, t: arrayElem(p, ms: ms, box: a))
-	arrayInsert(l, p: p, ms: ms, box: a, arr: out, index: i, v: copy)
-	countedLoopEnd(l, loop: loop)
+	arrayPushCopies(l, p: p, ms: ms, box: a, arr: out, n: count, value: value)
 	dropValue(l, p: p, ms: ms, v: value, t: arrayElem(p, ms: ms, box: a))
 	return out
 end 'arrayFilled'

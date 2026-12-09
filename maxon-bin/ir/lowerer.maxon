@@ -462,13 +462,36 @@ function continueUnlessFailed(mutates l Lowerer, err Reg, failed BlockID, ok Blo
 	branch(l, cond: isFailed, ifTrue: failed, ifFalse: ok, next: ok)
 end 'continueUnlessFailed'
 
-function storeWhen(mutates l Lowerer, cond Reg, slot Count, v Reg)
+// branchAround goes on in a new block where cond holds, and gives the block where the code goes on whether or not it did,
+// which the code of the new block ends with goTo.
+function branchAround(mutates l Lowerer, cond Reg) returns BlockID
 	let take = l.b.newBlock()
 	let join = l.b.newBlock()
 	branch(l, cond: cond, ifTrue: take, ifFalse: join, next: take)
+	return join
+end 'branchAround'
+
+function storeWhen(mutates l Lowerer, cond Reg, slot Count, v Reg)
+	let join = branchAround(l, cond: cond)
 	emit(l, i: newStoreSlot(slot, src: v, borrow: false))
 	goTo(l, target: join)
 end 'storeWhen'
+
+// pickWhen is a where cond holds and b where it does not.
+function pickWhen(mutates l Lowerer, cond Reg, a Reg, b Reg) returns Reg
+	let slot = l.b.f.newSlot(IrKind.kindScalar)
+	emit(l, i: newStoreSlot(slot, src: b, borrow: false))
+	storeWhen(l, cond: cond, slot: slot, v: a)
+	return load(l, slot: slot)
+end 'pickWhen'
+
+// slotHolding is a new scalar slot that holds value.
+function slotHolding(mutates l Lowerer, value Word) returns Count
+	let slot = l.b.f.newSlot(IrKind.kindScalar)
+	let v = konst(l, value: value)
+	emit(l, i: newStoreSlot(slot, src: v, borrow: false))
+	return slot
+end 'slotHolding'
 
 export function newReg(mutates l Lowerer, kind IrKind) returns Reg
 	return l.b.f.newReg(kind)

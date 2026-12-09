@@ -1,14 +1,15 @@
 // The lowerings of the runtime's raw intrinsics (docs/COMPILER.md, "The runtime"): the machine operations that only the runtime's
 // source says. Each is one or two instructions; the checker admits them in no other module.
 
-// rawAddress is the address that a load or a store works at: the address and the offset added, modulo 2^64.
-function rawAddress(mutates l Lowerer, address Reg, offset Reg) returns Reg
-	return wrappingBin(l, op: BinOp.binAdd, a: address, b: offset, unsigned: true)
-end 'rawAddress'
+// argAddress is the address that a raw operation works at: its first two arguments, the address and the offset, added modulo
+// 2^64.
+function argAddress(mutates l Lowerer, args RegList) returns Reg
+	return wrappingBin(l, op: BinOp.binAdd, a: argAt(args, index: 0), b: argAt(args, index: 1), unsigned: true)
+end 'argAddress'
 
 // rawLoad is the width bits at address + offset, zero-extended.
 function rawLoad(mutates l Lowerer, args RegList, width RawWidth) returns Reg
-	let at = rawAddress(l, address: argAt(args, index: 0), offset: argAt(args, index: 1))
+	let at = argAddress(l, args: args)
 	let d = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newLoadRaw(d, addr: at, width: width))
 	return d
@@ -16,7 +17,7 @@ end 'rawLoad'
 
 // rawStore writes the low width bits of the value at address + offset. A call has a value, which a store gives as 0.
 function rawStore(mutates l Lowerer, args RegList, width RawWidth) returns Reg
-	let at = rawAddress(l, address: argAt(args, index: 0), offset: argAt(args, index: 1))
+	let at = argAddress(l, args: args)
 	emit(l, i: newStoreRaw(at, src: argAt(args, index: 2), width: width))
 	return konst(l, value: 0 as Word)
 end 'rawStore'
@@ -61,14 +62,14 @@ function lowerRawStore64(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c
 end 'lowerRawStore64'
 
 function lowerRawLoadAcquire(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let at = rawAddress(l, address: argAt(args, index: 0), offset: argAt(args, index: 1))
+	let at = argAddress(l, args: args)
 	let d = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newLoadAcquire(d, addr: at))
 	return d
 end 'lowerRawLoadAcquire'
 
 function lowerRawStoreRelease(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let at = rawAddress(l, address: argAt(args, index: 0), offset: argAt(args, index: 1))
+	let at = argAddress(l, args: args)
 	emit(l, i: newStoreRelease(at, src: argAt(args, index: 2)))
 	return konst(l, value: 0 as Word)
 end 'lowerRawStoreRelease'
@@ -87,7 +88,7 @@ end 'lowerRawMulHigh'
 
 // lowerMulHigh is __Builtins.mulHigh, the library's door to what __Raw.mulHigh is to the runtime.
 function lowerMulHigh(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return lowerRawMulHigh(l, p: p, ms: ms, c: c, recv: recv, args: args)
+	return wrappingBin(l, op: BinOp.binMulHi, a: argAt(args, index: 0), b: argAt(args, index: 1), unsigned: true)
 end 'lowerMulHigh'
 
 // lowerCarry is one of the carry built-ins, __Builtins.addWithCarry and the others: op of its three words.
@@ -229,7 +230,7 @@ end 'lowerRawStringSize'
 // lowerRawStoreString gives 0 as its value, as a store does.
 function lowerRawStoreString(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let word = ownedWord(l, length: argAt(args, index: 3), ascii: argAt(args, index: 4))
-	let at = rawAddress(l, address: argAt(args, index: 0), offset: argAt(args, index: 1))
+	let at = argAddress(l, args: args)
 	let bytesAt = binConst(l, op: BinOp.binAdd, a: at, value: countWord(stringBytesOffset), unsigned: true)
 	emit(l, i: newStoreRaw(bytesAt, src: argAt(args, index: 2), width: RawWidth.width64))
 	let wordAt = binConst(l, op: BinOp.binAdd, a: at, value: countWord(stringWordOffset), unsigned: true)
@@ -238,13 +239,13 @@ function lowerRawStoreString(mutates l Lowerer, p ast.Project, ms ast.ModuleStat
 end 'lowerRawStoreString'
 
 function lowerRawStringBytesAt(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let at = rawAddress(l, address: argAt(args, index: 0), offset: argAt(args, index: 1))
+	let at = argAddress(l, args: args)
 	let text = stringAt(l, at: at)
 	return stringBytes(l, text: text)
 end 'lowerRawStringBytesAt'
 
 function lowerRawStringLengthAt(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let at = rawAddress(l, address: argAt(args, index: 0), offset: argAt(args, index: 1))
+	let at = argAddress(l, args: args)
 	let text = stringAt(l, at: at)
 	return stringLength(l, text: text)
 end 'lowerRawStringLengthAt'
@@ -262,14 +263,14 @@ function lowerRawStderrAddress(mutates l Lowerer, p ast.Project, ms ast.ModuleSt
 end 'lowerRawStderrAddress'
 
 function lowerRawAtomicAdd(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let at = rawAddress(l, address: argAt(args, index: 0), offset: argAt(args, index: 1))
+	let at = argAddress(l, args: args)
 	let d = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newAtomicAdd(d, addr: at, src: argAt(args, index: 2)))
 	return d
 end 'lowerRawAtomicAdd'
 
 function lowerRawAtomicExchange(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let at = rawAddress(l, address: argAt(args, index: 0), offset: argAt(args, index: 1))
+	let at = argAddress(l, args: args)
 	let d = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newAtomicExchange(d, addr: at, src: argAt(args, index: 2)))
 	return d
@@ -277,7 +278,7 @@ end 'lowerRawAtomicExchange'
 
 function lowerRawCompareExchange(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	var words = RegList.create(0)
-	words.push(rawAddress(l, address: argAt(args, index: 0), offset: argAt(args, index: 1)))
+	words.push(argAddress(l, args: args))
 	words.push(argAt(args, index: 2))
 	words.push(argAt(args, index: 3))
 	let d = newReg(l, kind: IrKind.kindScalar)

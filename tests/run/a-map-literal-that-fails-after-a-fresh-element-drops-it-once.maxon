@@ -1,0 +1,54 @@
+// A map literal's key and value columns are built in flight: an element that made a fresh String is the column's alone once it
+// is pushed, so a later element of the column that throws drops it once, with the column, and not again as the element's own
+// in-flight drop. The key column fails after a fresh key, the value column fails after a fresh value (the keys already
+// built), and the literal that does not fail is whole.
+//> keys: refused
+//> values: refused
+//> whole: 2 k1 fresh 1
+union Fault implements Error
+	broke
+
+	public function displayReason() returns String
+		return "broke"
+	end 'displayReason'
+end 'Fault'
+
+typealias Pairs = Map with String, String
+
+function fresh(n Count) returns String
+	return "fresh {n}"
+end 'fresh'
+
+function refused(n Count) returns String throws Fault
+	if n > 0 then throw Fault.broke
+	return fresh(n)
+end 'refused'
+
+function failingKeys(n Count) returns Pairs throws Fault
+	return [fresh(1): "one", try refused(n): "two"]
+end 'failingKeys'
+
+function failingValues(n Count) returns Pairs throws Fault
+	return ["one": fresh(1), "two": try refused(n)]
+end 'failingValues'
+
+function whole() returns Pairs throws Fault
+	return ["k1": fresh(1), "k2": try refused(0)]
+end 'whole'
+
+function main() returns ExitCode
+	try 'keys'
+		_ = failingKeys(1)
+	end 'keys' otherwise 'keysRefused'
+		print("keys: refused\n")
+	end 'keysRefused'
+	try 'values'
+		_ = failingValues(1)
+	end 'values' otherwise 'valuesRefused'
+		print("values: refused\n")
+	end 'valuesRefused'
+	let made = try whole() otherwise panic("whole must not fail")
+	let first = try made.get("k1") otherwise panic("k1 is there")
+	print("whole: {made.count()} k1 {first}\n")
+	return 0
+end 'main'
