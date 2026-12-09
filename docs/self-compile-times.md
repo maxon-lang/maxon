@@ -720,6 +720,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-08 | 80fe3de3 | The builtin table says how a row is lowered: entry= rows call their entry with its result, failure, paths and spans, and lower= names a family whose parameters the row says (ir-interp ledger 230 to 191) | 228104 | 2883 | 2886 | 2917 | 10345141 | 972.3 | 1014.2 | desky x64-windows |  | 1971 |
 | 2026-12-08 | a0345d91 | gate selftime's quiet lines come from the machine's own baseline | 228152 | 1993 | 1996 | 1990 | 10104836 | 976.3 | — | joyces-macbook-pro.local arm64-macos |  | 1239 |
 | 2026-12-08 | 10f04551 | The ir-interp duplication ledger is audited: the last folds, entry= for the runtime's own entries, and a row with its reason for each of the 205 groups that stay | 228113 | 3004 | 2971 | 2916 | 10345781 | 1000.5 | 1039.2 | desky x64-windows |  | 1977 |
+| 2026-12-08 | 3ca2ffdc | dupescan: an overlapping chain's seed of two blocks has its own two statements judged | 228141 | 1980 | 1975 | 1988 | 10102916 | 974.8 | — | joyces-macbook-pro.local arm64-macos |  | 1235 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
