@@ -742,6 +742,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-09 | 90c94d48 | opt: the threading never moves an edge past a loop's header, which made irreducible flow | 228382 | 2840 | 2845 | 2860 | 10304106 | 957.4 | 991.8 | desky x64-windows |  | 1889 |
 | 2026-12-09 | de9efb51 | opt: one predicate decides a condition from a fact, and the threader decides a join's test on each edge | 228883 | 2849 | 2914 | 2845 | 10302634 | 963.2 | 997.7 | desky x64-windows |  | 1881 |
 | 2026-12-09 | 814bc8a7 | runtime: each SHA round block is one group function whose round function and schedule steps are constant arguments | 228883 | 2859 | 2878 | 2821 | 10302634 | 956.1 | 990.9 | desky x64-windows |  | 1870 |
+| 2026-12-09 | b514b662 | runtime: one tagged-entry offset for the timers' heap, the global run queue and the slowed senders | 228883 | 2811 | 2903 | 2815 | 10301994 | 963.7 | 995.5 | desky x64-windows |  | 1895 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
