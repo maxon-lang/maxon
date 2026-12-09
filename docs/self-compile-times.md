@@ -726,6 +726,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-08 | 3728f528 | check: a callee that orders, binds, infers or names a type reports its own refusal | 228073 | 1990 | 2008 | 2010 | 10094596 | 974.4 | — | joyces-macbook-pro.local arm64-macos |  | 1239 |
 | 2026-12-08 | f4a2e55c | check: the declarations' where lists, held-vector places and local entries each have one function | 228077 | 2041 | 1957 | 1988 | 10093444 | 973.1 | — | joyces-macbook-pro.local arm64-macos |  | 1235 |
 | 2026-12-08 | 83b40040 | check: keepsTables and storesNoKeys are inferred by one engine and one walker over a closed FlagFlow | 228034 | 1993 | 1967 | 1966 | 10091140 | 974.7 | — | joyces-macbook-pro.local arm64-macos |  | 1231 |
+| 2026-12-08 | a6716e88 | check: calls and generics decide a quiet type name, a type argument, a unique method, a spawn target and a zero-slot refusal once | 227989 | 1966 | 2029 | 1974 | 10086404 | 969.9 | — | joyces-macbook-pro.local arm64-macos |  | 1222 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
