@@ -1685,9 +1685,8 @@ every slot but its own a share of each frozen list of the segments it waited on 
 those stages left (`ast.typeListsSeen`, `ast.viewTypes`, `ast.viewFuncs`). What a stage it did not wait on made is not there. Every read of an entry goes through one accessor
 family that takes the slot the task holds and the project's table, and finds the entry in one or the other:
 `ast.typeEntry(ms.types, reads: p.types, t: t)` and `ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)`, functions that return
-a borrowed place (see "Ownership" in SUBSET.md), and `ast.typeKind`; a write indexes the task's own slot,
-`ms.types.listAt(ast.typeList(ms.types, t: t)).get(ast.typeIndex(ms.types, t: t))` or
-`ms.funcs.listAt(ast.funcList(ms.funcs, f: f)).get(ast.funcIndex(ms.funcs, f: f))`, whose accessors stop the compile with an internal
+a borrowed place (see "Ownership" in SUBSET.md), and `ast.typeKind`; a write goes through the task's own slot,
+`ms.types.openEntry(t)` or `ms.funcs.openEntry(f)`, which return the entry as a borrowed place and stop the compile with an internal
 error for an entry of another slot or of a segment that is complete (below). Every function of `ast` and of the stages that
 reads entries takes the pair (`tt`, `reads`; `ft`, `funcReads`), and one that makes entries takes the slot `mutates`. The task
 also holds the module's `ModuleTables` (the type, function and constant of each declaration, the locals its bodies bind, the

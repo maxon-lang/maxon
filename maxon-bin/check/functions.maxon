@@ -93,14 +93,14 @@ function declareGenerics(mutates c Checker, p ast.Project, mutates ms ast.Module
 			end 'bounds'
 		end 'cons'
 		generics.append(own)
-		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).generics = generics
-		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).bounds = bounds
+		ms.funcs.openEntry(fid).generics = generics
+		ms.funcs.openEntry(fid).bounds = bounds
 		return
 	end 'ofType'
 	if f.typeParams.count() > 0 'own'
 		var generics = ast.TypeIDList.create(0)
 		declareFunctionTypeParams(c, p: p, ms: ms, params: f.typeParams, constraints: f.whereList, generics: generics, errs: errs)
-		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).generics = generics
+		ms.funcs.openEntry(fid).generics = generics
 	end 'own'
 end 'declareGenerics'
 
@@ -110,15 +110,13 @@ end 'declareGenerics'
 function addFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, nt ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
 	if ms.tree().isAbandoned(f.id) 'abandoned'
 		// A syntax error refused the declaration, which stands by its name alone.
-		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).refused = true
+		ms.funcs.openEntry(fid).refused = true
 		return
 	end 'abandoned'
 	let mark = errs.count()
 	let before = declared.count()
 	declareFunctionSignature(c, p: p, ms: ms, f: f, fid: fid, nt: nt, declared: declared, errs: errs)
-	if errs.count() != mark and declared.count() == before 'refused'
-		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).refused = true
-	end 'refused'
+	if errs.count() != mark and declared.count() == before then ms.funcs.openEntry(fid).refused = true
 end 'addFunction'
 
 function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, nt ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
@@ -148,7 +146,7 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 	var selfTy = ast.noType
 	if nt != ast.noType 'owned'
 		selfTy = ast.selfType(ms.types, reads: p.types, declTy: nt)
-		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).ownerTy = selfTy
+		ms.funcs.openEntry(fid).ownerTy = selfTy
 	end 'owned'
 	let mark = errs.count()
 	declareGenerics(c, p: p, ms: ms, f: f, fid: fid, nt: nt, errs: errs)
@@ -158,7 +156,7 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 		checkFail(c.modID, off: off, code: diag.errDestructorMisuse, msg: "'{tName}' is an enum, whose values are plain numbers with nothing to end; remove 'destructs', or make '{tName}' a type or a union", errs: errs)
 		return
 	end 'enumDestructor'
-	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).selfConv = ast.parseConvention(f.receiver)
+	ms.funcs.openEntry(fid).selfConv = ast.parseConvention(f.receiver)
 	var specs = ast.ParamSpecList.create(0)
 	paramSpecs(c, p: p, ms: ms, params: f.params, selfTy: selfTy, specs: specs, errs: errs)
 	if not failedSince(errs, mark: mark) and nt == ast.noType and refusesUnnamedTypeParam(c, p: p, ms: ms, f: f, fid: fid, specs: specs, errs: errs) then return
@@ -166,31 +164,31 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 	for i in 0 upto specs.count() 'types'
 		types.push(specs.get(i).ty)
 	end 'types'
-	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).paramTypes = types
-	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).paramsKnown = true
+	ms.funcs.openEntry(fid).paramTypes = types
+	ms.funcs.openEntry(fid).paramsKnown = true
 	if failedSince(errs, mark: mark) 'badParams'
-		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).params = specs
+		ms.funcs.openEntry(fid).params = specs
 		reportHiddenReturn(c, p: p, ms: ms, returnsRef: f.returnsRef, selfTy: selfTy, errs: errs)
 		return
 	end 'badParams'
 	let ret = returnOf(c, p: p, ms: ms, returnsRef: f.returnsRef, selfTy: selfTy, errs: errs)
 	var err = ast.noType if failedSince(errs, mark: mark) else errorOf(c, p: p, ms: ms, site: f.id, throwsRef: f.throwsRef, specs: specs, requirement: false, errs: errs)
 	if f.testName != "" and f.throwsRef == 0 then err = testFailureType(p, ms: ms)
-	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).params = specs
+	ms.funcs.openEntry(fid).params = specs
 	if failedSince(errs, mark: mark) then return
 	let result = ast.parseResultConv(f.resultMode)
-	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).result = result
+	ms.funcs.openEntry(fid).result = result
 	if defersReply(c, p: p, ms: ms, f: f, nt: nt, ret: ret) 'deferred'
 		// Its senders await what the header declares; the function itself answers through its Reply.
-		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).deferredTy = ret
-		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).deferredErrTy = err
-		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).retTy = p.builtins.voidTy
-		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).errTy = ast.noType
+		ms.funcs.openEntry(fid).deferredTy = ret
+		ms.funcs.openEntry(fid).deferredErrTy = err
+		ms.funcs.openEntry(fid).retTy = p.builtins.voidTy
+		ms.funcs.openEntry(fid).errTy = ast.noType
 	end 'deferred' else 'plain'
-		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).retTy = ret
+		ms.funcs.openEntry(fid).retTy = ret
 		let retBrand = brandOfTypeRef(p, ms: ms, tr: f.returnsRef, t: ret)
-		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).retBrand = retBrand
-		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).errTy = err
+		ms.funcs.openEntry(fid).retBrand = retBrand
+		ms.funcs.openEntry(fid).errTy = err
 	end 'plain'
 	requireResultHoldsNoReply(c, p: p, ms: ms, f: f, nt: nt, ret: ret, errs: errs)
 	if f.isAnnotated then placePolicy(c, p: p, ms: ms, f: f, fid: fid, nt: nt, errs: errs)
@@ -284,17 +282,15 @@ function addMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		// The method is still declared, as maxon's is, so a call of it reports nothing more, and the type is refused, as a
 		// refused field refuses it: a use of a member it lacks is a consequence.
 		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.fieldAndMethod(m.name, typeName: ast.typeEntry(ms.types, reads: p.types, t: nt).name), errs: errs)
-		(try (try ms.types.lists.get(ast.typeList(ms.types, t: nt)) otherwise panic("check: a type's list is not in its slot")).get(ast.typeIndex(ms.types, t: nt)) otherwise panic("check: a type is not in its list")).refused = true
+		ms.types.openEntry(nt).refused = true
 	end 'field'
 	if ast.typeEntry(ms.types, reads: p.types, t: nt).findMethod(m.name).isSome() 'dup'
 		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.duplicateMethod(m.name, typeName: ast.typeEntry(ms.types, reads: p.types, t: nt).name), errs: errs)
 		return
 	end 'dup'
 	let fid = newFuncEntry(c, p: p, ms: ms, f: m, ownerTy: nt, ref: ast.DeclRef.make(c.modID, ordinal: 0 as ast.DeclOrdinal))
-	(try ms.types.listAt(ast.typeList(ms.types, t: nt)).get(ast.typeIndex(ms.types, t: nt)) otherwise panic("listAt: index out of range")).methods.push(ast.MethodRef.make(m.name.clone(), func: fid))
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isDestructor 'destructor'
-		(try (try ms.types.lists.get(ast.typeList(ms.types, t: nt)) otherwise panic("check: a type's list is not in its slot")).get(ast.typeIndex(ms.types, t: nt)) otherwise panic("check: a type is not in its list")).dropFunc = fid
-	end 'destructor'
+	ms.types.openEntry(nt).methods.push(ast.MethodRef.make(m.name.clone(), func: fid))
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isDestructor then ms.types.openEntry(nt).dropFunc = fid
 	addFunction(c, p: p, ms: ms, f: m, fid: fid, nt: nt, declared: declared, errs: errs)
 end 'addMethod'
 
@@ -535,9 +531,9 @@ function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	if coalescing 'pending'
 		slot = table.successor(ast.pendingWords(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: nt))
 	end 'pending'
-	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).policy = policy
-	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).pendingSlot = slot
-	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).policyField = field
+	ms.funcs.openEntry(fid).policy = policy
+	ms.funcs.openEntry(fid).pendingSlot = slot
+	ms.funcs.openEntry(fid).policyField = field
 	if shedding then numberShedPolicy(p, ms: ms, fid: fid, nt: nt, policy: policy, field: field)
 end 'declarePolicy'
 
@@ -579,7 +575,7 @@ function numberShedPolicy(p ast.Project, mutates ms ast.ModuleState, fid ast.Fun
 		end 'same'
 	end 'methods'
 	if number == ast.noShedPolicy then number = table.successor(most)
-	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).shedPolicy = number
+	ms.funcs.openEntry(fid).shedPolicy = number
 end 'numberShedPolicy'
 
 // PendingSendError is the error of the send of a message that a type reference named, `Sink.take.sendError`, before the module's
@@ -778,8 +774,8 @@ function declareSendError(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	for param in f.params 'params'
 		payload.push(ast.CaseFieldInfo.make(param.name.clone(), ty: param.ty))
 	end 'params'
-	(try ms.types.listAt(ast.typeList(ms.types, t: made)).get(ast.typeIndex(ms.types, t: made)) otherwise panic("listAt: index out of range")).cases.push(ast.CaseInfo.make(ast.serviceStoppedCaseName.clone(), payload: payload, hasRaw: false, rawValue: ast.I128.zero()))
-	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).sendErrTy = made
+	ms.types.openEntry(made).cases.push(ast.CaseInfo.make(ast.serviceStoppedCaseName.clone(), payload: payload, hasRaw: false, rawValue: ast.I128.zero()))
+	ms.funcs.openEntry(fid).sendErrTy = made
 	c.capKnown = LackMap.new()
 end 'declareSendError'
 
@@ -811,7 +807,7 @@ function declareAwaitError(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	e.hasDecl = true
 	e.decl = ast.typeEntry(ms.types, reads: p.types, t: nt).decl.clone()
 	let made = ast.allocType(ms.types, module: c.modID, e: e)
-	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).awaitErrTy = made
+	ms.funcs.openEntry(fid).awaitErrTy = made
 end 'declareAwaitError'
 
 // reportHiddenReturn reports, after a parameter of a signature was refused, the return type where it names a declaration

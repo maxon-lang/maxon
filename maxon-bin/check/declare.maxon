@@ -102,7 +102,7 @@ end 'declareBounds'
 
 // declareParamBound gives the type parameter param the bound iface, and the bounds that iface implies.
 function declareParamBound(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, iface ast.TypeID)
-	(try ms.types.listAt(ast.typeList(ms.types, t: param)).get(ast.typeIndex(ms.types, t: param)) otherwise panic("listAt: index out of range")).bounds.push(ast.ParamBound.make(param, ifaceTy: iface))
+	ms.types.openEntry(param).bounds.push(ast.ParamBound.make(param, ifaceTy: iface))
 	declareImpliedBounds(p, ms: ms, owner: param, iface: iface)
 end 'declareParamBound'
 
@@ -125,7 +125,7 @@ function declareImpliedBounds(p ast.Project, mutates ms ast.ModuleState, owner a
 		let stated = ast.typeEntry(ms.types, reads: p.types, t: associated.get(k)).bounds.clone()
 		for b in 0 upto stated.count() 'bounds'
 			let implied = ast.substituteType(ms.types, reads: p.types, t: stated.get(b).ifaceTy, params: params, args: args)
-			(try ms.types.listAt(ast.typeList(ms.types, t: held)).get(ast.typeIndex(ms.types, t: held)) otherwise panic("listAt: index out of range")).bounds.push(ast.ParamBound.make(held, ifaceTy: implied))
+			ms.types.openEntry(held).bounds.push(ast.ParamBound.make(held, ifaceTy: implied))
 		end 'bounds'
 	end 'each'
 end 'declareImpliedBounds'
@@ -243,7 +243,7 @@ function declareInterfaceTypeParams(mutates c Checker, p ast.Project, mutates ms
 	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: owner).typeParams)
 	for i in 0 upto params.count() 'each'
 		if ast.typeEntry(ms.types, reads: p.types, t: params.get(i)).bounds.count() > 0 'bounded'
-			(try (try ms.types.lists.get(ast.typeList(ms.types, t: params.get(i))) otherwise panic("check: a type's list is not in its slot")).get(ast.typeIndex(ms.types, t: params.get(i))) otherwise panic("check: a type is not in its list")).mayBorrow = true
+			ms.types.openEntry(params.get(i)).mayBorrow = true
 		end 'bounded'
 	end 'each'
 end 'declareInterfaceTypeParams'
@@ -281,7 +281,7 @@ function declareConforms(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if refusesUnknownInterface(c, p: p, ms: ms, interfaces: interfaces, nt: nt, decl: decl, errs: errs) then return
 	let selfTy = ast.selfType(ms.types, reads: p.types, declTy: nt)
 	let named = conformedInterfaces(c, p: p, ms: ms, interfaces: interfaces, capabilities: false, selfTy: selfTy, errs: errs)
-	(try ms.types.listAt(ast.typeList(ms.types, t: nt)).get(ast.typeIndex(ms.types, t: nt)) otherwise panic("listAt: index out of range")).conforms.append(named)
+	ms.types.openEntry(nt).conforms.append(named)
 end 'declareConforms'
 
 // conformedInterfaces are the interfaces a declaration or an extension names after 'implements', or an interface after
@@ -443,7 +443,7 @@ function declareSignature(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		end 'other'
 		// The built-in clone() of a Copyable type is the method, so the interface asks its conformers to be Copyable.
 		if not ast.reachesInterface(ms.types, reads: p.types, have: it, want: p.builtins.copyableTy) 'copyable'
-			(try ms.types.listAt(ast.typeList(ms.types, t: it)).get(ast.typeIndex(ms.types, t: it)) otherwise panic("listAt: index out of range")).conforms.push(p.builtins.copyableTy)
+			ms.types.openEntry(it).conforms.push(p.builtins.copyableTy)
 		end 'copyable'
 		return
 	end 'clone'
@@ -473,7 +473,7 @@ function declareSignature(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	if failedSince(errs, mark: mark) then return
 	fn.throwsUndeclared = m.throwsRef != 0 and fn.errTy == ast.noType
 	fn.result = ast.parseResultConv(m.resultMode)
-	(try ms.types.listAt(ast.typeList(ms.types, t: it)).get(ast.typeIndex(ms.types, t: it)) otherwise panic("listAt: index out of range")).sigs.push(ast.allocFunc(ms.funcs, module: c.modID, f: fn))
+	ms.types.openEntry(it).sigs.push(ast.allocFunc(ms.funcs, module: c.modID, f: fn))
 end 'declareSignature'
 
 // requiresBuiltinClone is whether the requirement m of the interface it is `function clone() returns Self`, which the
@@ -605,12 +605,10 @@ function declareFieldDefaults(mutates c Checker, p ast.Project, mutates ms ast.M
 				let typeName = ast.typeName(ms.types, reads: p.types, t: tid)
 				checkFail(c.modID, off: equalsOff, code: diag.errUnsupportedFeature, msg: diag.defaultOfOpaqueField(ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).name, typeName: typeName, param: nameOfType(p, ms: ms, t: t)), errs: errs)
 			end 'opaque'
-			if failedSince(errs, mark: mark) 'refused'
-				// The field has no type: its uses are judged against none, as any expression's that an error refused.
-				(try (try (try ms.types.lists.get(ast.typeList(ms.types, t: tid)) otherwise panic("check: a type's list is not in its slot")).get(ast.typeIndex(ms.types, t: tid)) otherwise panic("check: a type is not in its list")).fields.get(i) otherwise panic("check: no element {i} in fields")).ty = ast.noType
-			end 'refused' else 'typed'
-				(try (try (try ms.types.lists.get(ast.typeList(ms.types, t: tid)) otherwise panic("check: a type's list is not in its slot")).get(ast.typeIndex(ms.types, t: tid)) otherwise panic("check: a type is not in its list")).fields.get(i) otherwise panic("check: no element {i} in fields")).ty = t
-			end 'typed'
+			// A refused default leaves the field no type: its uses are judged against none, as any expression's that an error
+			// refused.
+			let fieldTy = ast.noType if failedSince(errs, mark: mark) else t
+			ms.types.openEntry(tid).fieldAt(i).ty = fieldTy
 		end 'hasDefault'
 	end 'each'
 end 'declareFieldDefaults'
@@ -690,7 +688,7 @@ function declareTypeDecl(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let mark = errs.count()
 	if ms.tree().isAbandoned(td.id) 'abandoned'
 		// A syntax error refused the declaration, which stands by its name alone.
-		(try (try ms.types.lists.get(ast.typeList(ms.types, t: tid)) otherwise panic("check: a type's list is not in its slot")).get(ast.typeIndex(ms.types, t: tid)) otherwise panic("check: a type is not in its list")).refused = true
+		ms.types.openEntry(tid).refused = true
 		return
 	end 'abandoned'
 	if paramsOk then declareRecordMembers(c, p: p, ms: ms, td: td, tid: tid, errs: errs)
@@ -716,9 +714,7 @@ end 'declareUnionDecl'
 
 // refuseMembersSince marks the type tid refused where its type parameters or the members declared since mark met an error.
 function refuseMembersSince(mutates ms ast.ModuleState, tid ast.TypeID, paramsOk bool, errs diag.ErrorList, mark Count)
-	if not paramsOk or errs.count() != mark 'refused'
-		(try (try ms.types.lists.get(ast.typeList(ms.types, t: tid)) otherwise panic("check: a type's list is not in its slot")).get(ast.typeIndex(ms.types, t: tid)) otherwise panic("check: a type is not in its list")).refused = true
-	end 'refused'
+	if not paramsOk or errs.count() != mark then ms.types.openEntry(tid).refused = true
 end 'refuseMembersSince'
 
 // declareTypeParamBounds declares the bounds of the type parameters of every type and union of the module, and gives for each

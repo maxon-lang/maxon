@@ -808,8 +808,8 @@ export type FuncEntry
 		return try params.get(at) otherwise panic("FuncEntry.params: an index past the end")
 	end 'paramAt'
 
-	// mark writes m on the entry where it lies (markFunc).
-	function mark(mutates self, consumes m FuncMark)
+	// mark writes m on the entry where it lies (FuncSlot.openEntry).
+	export function mark(mutates self, consumes m FuncMark)
 		match consumes m 'm'
 			retBrand(brand) then self.retBrand = brand
 			errorType(ty) then self.errTy = ty
@@ -925,9 +925,9 @@ export type TypeSlot implements SealedSlot
 	// in the order they were made, and at shapeTypes the structural types its stage made or took from a slot it read
 	// (segmentList). sealed are the lists of the segments that are complete, frozen when their stage ended, so that a task
 	// that waited on the stage shares them; lists are the ones after them, which the task holding the slot may still write:
-	// the list at l is lists[l - sealed.count()] (typeList gives that index).
+	// the list at l is lists[l - sealed.count()].
 	var sealed as Array with frozen with TypeEntryList
-	export var lists as TypeEntryLists
+	var lists as TypeEntryLists
 	// phase is the segment the task that holds the slot writes: the segments before it are complete.
 	var phase as Count
 	// shapeIndex finds, by handle, the shapes of the slot and those of the slots it reads that the stages its tasks waited
@@ -1006,7 +1006,20 @@ export type TypeSlot implements SealedSlot
 		lists = rest
 	end 'seal'
 
-	export function listAt(at Count) returns borrowed TypeEntryList
+	// openEntry is the entry of the type t, which a task writes: one of the slot it holds, of the segment it writes or of a
+	// later one, lent with the access the caller has to the slot. It is the one way to write an entry, so the slot and the
+	// segment are checked here for every write.
+	export function openEntry(t TypeID) returns borrowed TypeEntry
+		var h = t as Count
+		if (h and structuralBit) != 0 then h = heldShapePlace(self, word: h)
+		requireHeld(slot, slot: handleSlot(h))
+		let list = handleList(h)
+		requireOpen(slot, phase: phase, segment: list / listsPerSegment)
+		let open = try list - sealed.count() otherwise panic("an entry of list {list} of slot {slot} is written after its segment was sealed")
+		return try lists.get(open).get(handleIndex(h)) otherwise panic("the entry of a type is not in its slot's open list {open}")
+	end 'openEntry'
+
+	function listAt(at Count) returns borrowed TypeEntryList
 		return try lists.get(at) otherwise panic("TypeSlot.lists: an index past the end")
 	end 'listAt'
 
@@ -1124,7 +1137,7 @@ export let everySegment = 4294967295 as Count
 // list of the slot it is in, in the bits from handleListShift, and its place in that list, in the bits below: sharedSlot is
 // the stdlib's and the built-ins', and slot 1 + m is module m's. A structural type's handle is its word (shapes.maxon), the
 // same in every module, and each slot whose stages make it holds a copy of its entry. Every read of an entry goes through
-// typeEntry and funcEntry, and every write through typeList and typeIndex or funcList and funcIndex of the slot the task
+// typeEntry and funcEntry, and every write through TypeSlot.openEntry or FuncSlot.openEntry of the slot the task
 // holds, so only ast knows how a handle and an entry relate. A module's slot is written only by its own stages, so its
 // handles are a function of its source.
 let handleIndexMask = 4294967295 as Count
@@ -1223,25 +1236,6 @@ function heldShapePlace(tt TypeSlot, word Count) returns Count
 	requireHeld(tt.slot, slot: handleSlot(place))
 	return place
 end 'heldShapePlace'
-
-// typeList is the list of the slot tt that holds the entry of the type t, which a task writes: one of the slot it holds, of
-// the segment it writes or of a later one.
-export function typeList(tt TypeSlot, t TypeID) returns Count
-	var h = t as Count
-	if (h and structuralBit) != 0 then h = heldShapePlace(tt, word: h)
-	requireHeld(tt.slot, slot: handleSlot(h))
-	let list = handleList(h)
-	requireOpen(tt.slot, phase: tt.phase, segment: list / listsPerSegment)
-	return try list - tt.sealed.count() otherwise panic("an entry of list {list} of slot {tt.slot} is written after its segment was sealed")
-end 'typeList'
-
-// typeIndex is the position of the type t in the list typeList gives.
-export function typeIndex(tt TypeSlot, t TypeID) returns Count
-	let h = t as Count
-	if (h and structuralBit) != 0 then return handleIndex(heldShapePlace(tt, word: h))
-	requireHeld(tt.slot, slot: handleSlot(h))
-	return handleIndex(h)
-end 'typeIndex'
 
 // heldTypeEntry is the entry of the type t, of the slot tt that the task holds, in whichever segment it is.
 function heldTypeEntry(tt TypeSlot, t TypeID) returns borrowed TypeEntry
@@ -1900,7 +1894,7 @@ export function instantiateType(mutates tt TypeSlot, reads TypeTable, origin Typ
 			unsized.push(try args.get(i) otherwise panic("args: index out of range"))
 		end 'elements'
 		let sup = instantiateType(tt, reads: reads, origin: baseOrigin, args: unsized)
-		(try tt.listAt(typeList(tt, t: id)).get(typeIndex(tt, t: id)) otherwise panic("listAt: index out of range")).supertype = sup
+		tt.openEntry(id).supertype = sup
 	end 'counted'
 	return id
 end 'instantiateType'
@@ -2007,10 +2001,10 @@ export function tupleOrigin(mutates tt TypeSlot, reads TypeTable, arity Count) r
 	for i in 0 upto arity 'each'
 		var tp = TypeEntry.make(TypeKind.typeParam, name: "T{i}")
 		let param = allocShape(tt, e: tp, word: tupleParamWord(word, index: i))
-		(try tt.listAt(typeList(tt, t: origin)).get(typeIndex(tt, t: origin)) otherwise panic("listAt: index out of range")).typeParams.push(param)
+		tt.openEntry(origin).typeParams.push(param)
 		var field = FieldInfo.make("{i}", ty: param, isVar: true, exported: true, hasDefault: false, defaultExpr: 0 as NodeID, index: i)
 		field.level = Visibility.everyone
-		(try tt.listAt(typeList(tt, t: origin)).get(typeIndex(tt, t: origin)) otherwise panic("listAt: index out of range")).fields.push(field)
+		tt.openEntry(origin).fields.push(field)
 	end 'each'
 	return origin
 end 'tupleOrigin'
@@ -2691,9 +2685,9 @@ export type FuncSlot implements SealedSlot
 	var slot as Count
 	// The functions are by segment (Phase), each in the order its stage made them: sealed are the lists of the segments that
 	// are complete, frozen when their stage ended, and lists the ones after them, the list at l being lists[l -
-	// sealed.count()] (funcList gives that index), as TypeSlot keeps its lists.
+	// sealed.count()], as TypeSlot keeps its lists.
 	var sealed as Array with frozen with FuncEntryList
-	export var lists as FuncEntryLists
+	var lists as FuncEntryLists
 	// phase is the segment the task that holds the slot writes: the segments before it are complete.
 	var phase as Count
 	// instCache are the instances of generic functions that the stages of the slot's module made, by their key.
@@ -2757,7 +2751,17 @@ export type FuncSlot implements SealedSlot
 		lists = rest
 	end 'seal'
 
-	export function listAt(at Count) returns borrowed Array with FuncEntry
+	// openEntry is the entry of the function f, which a task writes, checked as TypeSlot.openEntry checks a type's.
+	export function openEntry(f FuncID) returns borrowed FuncEntry
+		let h = f as Count
+		requireHeld(slot, slot: handleSlot(h))
+		let list = handleList(h)
+		requireOpen(slot, phase: phase, segment: list)
+		let open = try list - sealed.count() otherwise panic("a function of list {list} of slot {slot} is written after its segment was sealed")
+		return try lists.get(open).get(handleIndex(h)) otherwise panic("the entry of a function is not in its slot's open list {open}")
+	end 'openEntry'
+
+	function listAt(at Count) returns borrowed Array with FuncEntry
 		return try lists.get(at) otherwise panic("FuncSlot.lists: an index past the end")
 	end 'listAt'
 end 'FuncSlot'
@@ -2801,18 +2805,8 @@ export function funcEntry(ft FuncSlot, funcReads FuncTable, f FuncID) returns bo
 	return funcReads.slotAt(s).entryIn(handleList(h), index: handleIndex(h))
 end 'funcEntry'
 
-// funcList is the index in ft.lists of the list that holds the entry of the function f, which a task writes: one of the
-// slot it holds, of the segment it writes or of a later one.
-export function funcList(ft FuncSlot, f FuncID) returns Count
-	let h = f as Count
-	requireHeld(ft.slot, slot: handleSlot(h))
-	let list = handleList(h)
-	requireOpen(ft.slot, phase: ft.phase, segment: list)
-	return try list - ft.sealed.count() otherwise panic("a function of list {list} of slot {ft.slot} is written after its segment was sealed")
-end 'funcList'
-
-// FuncMark is one fact that a task writes on the entry of a function of a slot it holds (markFunc): a built-in's row, or what
-// the check infers (check.inferDiverging, check.inferKeptTables, check.inferKeyStores).
+// FuncMark is one fact that a task writes on the entry of a function of a slot it holds (FuncEntry.mark): a built-in's row,
+// or what the check infers (check.inferDiverging, check.inferKeptTables, check.inferKeyStores).
 export union FuncMark
 	retBrand(brand Brand)
 	errorType(ty TypeID)
@@ -2828,28 +2822,19 @@ export union FuncMark
 	paramFlag(index Count, flag ParamFlag, on bool)
 end 'FuncMark'
 
-// markFunc writes m on the entry of the function f, of a list of the slot ft that the task writes. The entry is changed
-// where it lies, through the lend of the slot's list and of the list's element, which have the access the task has to the
-// slot.
-export function markFunc(mutates ft FuncSlot, f FuncID, consumes m FuncMark)
-	let l = funcList(ft, f: f)
-	let i = funcIndex(ft, f: f)
-	(try (try ft.lists.get(l) otherwise panic("the list {l} of a function's entry is not in its slot")).get(i) otherwise panic("the entry {i} of a function is not in its list")).mark(m)
-end 'markFunc'
-
 // markSubject records whether the function f has the flag of a parameter taken to change at index, or of its receiver where
 // index is selfIndex. A receiver keeps the flags it has in fields of its own.
 export function markSubject(mutates ft FuncSlot, f FuncID, index Count, flag ParamFlag, on bool)
 	if index != selfIndex 'param'
-		markFunc(ft, f: f, m: FuncMark.paramFlag(index, flag: flag, on: on))
+		ft.openEntry(f).mark(FuncMark.paramFlag(index, flag: flag, on: on))
 		return
 	end 'param'
 	if flag == ParamFlag.keepsTables 'keeps'
-		markFunc(ft, f: f, m: FuncMark.selfKeepsTables(on))
+		ft.openEntry(f).mark(FuncMark.selfKeepsTables(on))
 		return
 	end 'keeps'
 	if flag == ParamFlag.storesNoKeys 'stores'
-		markFunc(ft, f: f, m: FuncMark.selfStoresNoKeys(on))
+		ft.openEntry(f).mark(FuncMark.selfStoresNoKeys(on))
 		return
 	end 'stores'
 	panic("a receiver has no field of the flag {flag.name}")
@@ -2864,12 +2849,6 @@ function heldFuncEntry(ft FuncSlot, f FuncID) returns borrowed FuncEntry
 	requireHeld(ft.slot, slot: handleSlot(h))
 	return ft.entryIn(handleList(h), index: handleIndex(h))
 end 'heldFuncEntry'
-
-// funcIndex is the position of the function f in the list funcList gives.
-export function funcIndex(ft FuncSlot, f FuncID) returns Count
-	requireHeld(ft.slot, slot: handleSlot(f as Count))
-	return handleIndex(f as Count)
-end 'funcIndex'
 
 // funcSlotOf is the number of the slot that holds the entry of the function f, for a stage that holds no slot of the
 // function table.
