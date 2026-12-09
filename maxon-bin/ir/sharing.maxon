@@ -23,16 +23,21 @@ end 'contentsLent'
 
 // behaviourBodyName is the name of the function that a behaviour's body becomes, numbered in the order the bodies are met
 // in the enclosing function.
-function behaviourBodyName(enclosing String, index Count) returns String
-	return "{enclosing}$when{index}"
+function behaviourBodyName(l Lowerer, p ast.Project, ms ast.ModuleState) returns String
+	return "{irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: l.b.f)}$when{l.b.f.bodies.count()}"
 end 'behaviourBodyName'
 
-// lowerNested lowers the body of a behaviour or a closure as a function named name, with the type arguments of the
-// function around it. It has a builder of its own, and what it needs of the program is the function's around it.
-function lowerNested(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, consumes name String) returns IrFunction
+// nestedLowerer is the lowerer of the body fn, a function named by name inside the function being lowered: it has a builder
+// of its own and the type arguments of the function around it, and takes over the instances the code around it has asked for.
+function nestedLowerer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, consumes name String) returns Lowerer
 	var inner = Lowerer.new(exchange(l.instances, value: InstanceSet.new()))
 	begin(inner, p: p, ms: ms, fn: fn, bindParams: ast.cloneTypeArgs(l.bindParams), bindArgs: ast.cloneTypeArgs(l.bindArgs), bindWitnesses: l.bindWitnesses.clone(), name: name)
-	let body = lowerBody(inner, p: p, ms: ms)
+	return inner
+end 'nestedLowerer'
+
+// adoptBody hands back to the function being lowered what the body made by inner needed: the instances its code asked for,
+// and the uses and refusals that make it a user of what it calls.
+function adoptBody(mutates l Lowerer, mutates inner Lowerer, body IrFunction)
 	l.instances = exchange(inner.instances, value: InstanceSet.new())
 	l.b.f.usesArrays = l.b.f.usesArrays or body.usesArrays
 	l.b.f.usesBytes = l.b.f.usesBytes or body.usesBytes
@@ -40,8 +45,28 @@ function lowerNested(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	for i in 0 upto body.refusals.count() 'refusals'
 		l.b.f.refusals.push(body.refusals.get(i).clone())
 	end 'refusals'
+end 'adoptBody'
+
+// lowerNested lowers the body of a behaviour or a closure as a function named name, with the type arguments of the
+// function around it. It has a builder of its own, and what it needs of the program is the function's around it.
+function lowerNested(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, consumes name String) returns IrFunction
+	var inner = nestedLowerer(l, p: p, ms: ms, fn: fn, name: name)
+	let body = lowerBody(inner, p: p, ms: ms)
+	adoptBody(l, inner: inner, body: body)
 	return body
 end 'lowerNested'
+
+// closeBehaviour ends the body inner makes of a behaviour of the service of type serviceType with its return of 0, adds it
+// to the function being lowered, and gives its index.
+function closeBehaviour(mutates l Lowerer, mutates inner Lowerer, serviceType ast.TypeID, strings FloatMask) returns Count
+	let zero = konst(inner, value: 0 as Word)
+	inner.b.terminate(inner.cur, t: newRet(zero))
+	var body = inner.b.finish()
+	body.stringParams = strings
+	body.serviceType = serviceType
+	adoptBody(l, inner: inner, body: body)
+	return l.b.body(body)
+end 'closeBehaviour'
 
 function lowerFreeze(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtFrozenFreeze, kind: IrKind.kindManaged, args: argsOf1(argAt(args, index: 0)))

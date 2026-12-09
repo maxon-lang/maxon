@@ -175,15 +175,21 @@ end 'lowerBoxed'
 // boxConsumed puts value, of the type ty, which the box takes, in a new interface value of iface, which is in flight until
 // what takes it runs; the instances found for the site e give the box's table.
 function boxConsumed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, v Reg, ty ast.TypeID, iface ast.TypeID) returns Reg
+	let box = boxInterface(l, p: p, ms: ms, e: e, v: v, ty: ty, iface: iface)
+	let dropTy = dropType(l, p: p, ms: ms, t: iface)
+	l.pending.push(PendingDrop.ofReg(box, ty: dropTy))
+	return box
+end 'boxConsumed'
+
+// boxInterface is a new interface value of iface that holds value v of the type ty, which moves in.
+function boxInterface(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, v Reg, ty ast.TypeID, iface ast.TypeID) returns Reg
 	let table = tableOfBox(l, p: p, ms: ms, e: e, src: ty, iface: iface, lent: false)
 	let box = newReg(l, kind: IrKind.kindManaged)
 	let held = boxed(l, p: p, ms: ms, v: v, t: ty)
 	let instr = l.b.box(box, t: table, src: held)
 	emit(l, i: instr)
-	let dropTy = dropType(l, p: p, ms: ms, t: iface)
-	l.pending.push(PendingDrop.ofReg(box, ty: dropTy))
 	return box
-end 'boxConsumed'
+end 'boxInterface'
 
 // lentHandle is the handle that the owner of a service in a place lends where a handle of the service is expected, of the type
 // handle, or an interface handle iface: the owner's own word where the handle is only borrowed, and else a new handle, which
@@ -280,21 +286,16 @@ end 'interfaceOfReceiver'
 // and puts the value the method gives in a new box on the heap, with the table of its type as the stub's interface, which
 // it gives. A method that fails fails the stub with its error, which is the requirement's, and has dropped what it took.
 function lowerWidenStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates instances InstanceSet) returns IrFunction
-	var l = Lowerer.new(exchange(instances, value: InstanceSet.new()))
+	var l = startStub(p, ms: ms, fn: fn, instances: instances)
 	let stub = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
-	let unbound = ast.TypeIDList.create(0)
-	begin(l, p: p, ms: ms, fn: fn, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), name: "")
-	_ = enterPropagating(l)
 	var args = RegList.create(0)
 	var index = 0 as Count
 	if stub.hasReceiver 'receiver'
-		let kind = passedKind(l, p: p, ms: ms, conv: stub.selfConv, t: stub.ownerTy)
-		args.push(paramReg(l, index: index, kind: kind))
+		args.push(passedParam(l, p: p, ms: ms, index: index, conv: stub.selfConv, t: stub.ownerTy))
 		index = table.successor(index)
 	end 'receiver'
 	for param in stub.params 'params'
-		let kind = passedKind(l, p: p, ms: ms, conv: param.conv, t: param.ty)
-		args.push(paramReg(l, index: index, kind: kind))
+		args.push(passedParam(l, p: p, ms: ms, index: index, conv: param.conv, t: param.ty))
 		index = table.successor(index)
 	end 'params'
 	let from = stub.widenedFrom
@@ -307,11 +308,7 @@ function lowerWidenStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID
 	emitCall(l, p: p, ms: ms, dst: v, target: stub.widens, args: args, err: err)
 	// A stub is no test, so no handler reports its failure at a node.
 	if err != noReg then continueUnlessThrown(l, p: p, ms: ms, err: err, t: stub.errTy, at: 0 as ast.NodeID)
-	let witnesses = tableOfBox(l, p: p, ms: ms, e: 0 as ast.NodeID, src: from, iface: stub.retTy, lent: false)
-	let box = newReg(l, kind: IrKind.kindManaged)
-	let held = boxed(l, p: p, ms: ms, v: v, t: from)
-	let instr = l.b.box(box, t: witnesses, src: held)
-	emit(l, i: instr)
+	let box = boxInterface(l, p: p, ms: ms, e: 0 as ast.NodeID, v: v, ty: from, iface: stub.retTy)
 	return finishStub(l, p: p, ms: ms, fn: fn, result: box, instances: instances)
 end 'lowerWidenStub'
 
@@ -323,3 +320,9 @@ function passedKind(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	end 'consumed'
 	return kindOf(l, p: p, ms: ms, t: t)
 end 'passedKind'
+
+// passedParam is the register of the parameter at index, of the type t, which a function takes as conv.
+function passedParam(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, conv ast.Convention, t ast.TypeID) returns Reg
+	let kind = passedKind(l, p: p, ms: ms, conv: conv, t: t)
+	return paramReg(l, index: index, kind: kind)
+end 'passedParam'

@@ -1032,15 +1032,22 @@ function emitCallOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	emitCall(l, p: p, ms: ms, dst: dst, target: target, args: args, err: err)
 end 'emitCallOf'
 
+// argumentFloats is which of the arguments of a call through a table, the value the table holds being the first, pass a float,
+// by their place; the parameters are those of the requirement, as the call sees them.
+function argumentFloats(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns FloatMask
+	var floats = 0 as FloatMask
+	for i in 0 upto c.info.paramSpecs.count() 'params'
+		let t = applyType(l, p: p, ms: ms, t: c.info.paramSpecs.get(i).ty)
+		if passesFloat(p, ms: ms, conv: c.info.paramSpecs.get(i).conv, t: t) then floats = floats or floatBit(i + 1)
+	end 'params'
+	return floats
+end 'argumentFloats'
+
 // requirementSignature is the float signature of a call through the table of an interface value: the value the box holds
 // first, never a float, since no float meets an interface, then the requirement's parameters as the call sees them, the
 // types of the interface value bound, which the declaration of every method that meets the requirement has.
 function requirementSignature(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns FloatSignature
-	var args = 0 as FloatMask
-	for i in 0 upto c.info.paramSpecs.count() 'params'
-		let t = applyType(l, p: p, ms: ms, t: c.info.paramSpecs.get(i).ty)
-		if passesFloat(p, ms: ms, conv: c.info.paramSpecs.get(i).conv, t: t) then args = args or floatBit(i + 1)
-	end 'params'
+	let args = argumentFloats(l, p: p, ms: ms, c: c)
 	let lends = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.method).result == ast.ResultConv.resultBorrowed
 	let result = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node))
 	return FloatSignature.make(args, result: not lends and ast.isFloatType(ms.types, reads: p.types, t: result))
@@ -1080,11 +1087,7 @@ function visitCallExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let kind = c.info.kind
 	if kind == ast.CallKind.callPrint or kind == ast.CallKind.callPrintError 'print'
 		let text = lowerExpr(l, p: p, ms: ms, e: c.orderedAt(0))
-		let handle = newReg(l, kind: IrKind.kindScalar)
-		var symbol = Rt.rtStderr
-		if kind == ast.CallKind.callPrint then symbol = Rt.rtStdout
-		emit(l, i: newLoadGlobal(handle, symbol: symbol))
-		emitCallRuntime(l, dst: noReg, symbol: Rt.rtWrite, args: argsOf2(handle, b: text), routine: ast.noFunc)
+		emitWrite(l, stream: Rt.rtStdout if kind == ast.CallKind.callPrint else Rt.rtStderr, text: text)
 		return konst(l, value: 0 as Word)
 	end 'print'
 	if kind == ast.CallKind.callFunction or kind == ast.CallKind.callStatic or kind == ast.CallKind.callMethod or kind == ast.CallKind.callBound 'call'
@@ -1143,10 +1146,8 @@ end 'visitCallExpr'
 // instance: its value, built where it is read, in the module that declares it and with the type's parameters bound to the
 // instance's arguments, as the reader's bindings give them.
 function lowerInstanceConstant(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, name ast.NameInfo, instance ast.TypeID) returns Reg
-	let origin = ast.declConst(p, ms: ms, ref: name.decl).unwrap().instanceOf
-	let written = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: instance).typeArgs)
-	let args = applyAll(ms.types, reads: p.types, ts: written, params: l.bindParams, args: l.bindArgs)
-	let savedParams = exchange(l.bindParams, value: ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams))
+	let args = constantArgs(p, ms: ms, instance: instance, bindParams: l.bindParams, bindArgs: l.bindArgs)
+	let savedParams = exchange(l.bindParams, value: constantParams(p, ms: ms, ref: name.decl))
 	let savedArgs = exchange(l.bindArgs, value: args)
 	let v = exprIn(l, p: p, ms: ms, e: constantExpr(p, name: name))
 	l.bindParams = savedParams

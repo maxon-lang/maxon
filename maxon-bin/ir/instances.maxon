@@ -455,6 +455,19 @@ function requireSpawnCrossing(p ast.Project, mutates ms ast.ModuleState, module 
 	return errs.count() == mark
 end 'requireSpawnCrossing'
 
+// constantParams are the type parameters of the generic type whose instances each have the constant ref, which the constant's
+// value is read with bound; constantArgs are what they are bound to at the instance read, as the reader's bindings give them.
+// The finder of the instances a constant's value needs and the lowering of its read must agree on both.
+function constantParams(p ast.Project, mutates ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeIDList
+	let origin = ast.declConst(p, ms: ms, ref: ref).unwrap().instanceOf
+	return ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams)
+end 'constantParams'
+
+function constantArgs(p ast.Project, mutates ms ast.ModuleState, instance ast.TypeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList) returns ast.TypeIDList
+	let written = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: instance).typeArgs)
+	return applyAll(ms.types, reads: p.types, ts: written, params: bindParams, args: bindArgs)
+end 'constantArgs'
+
 // visitConstant follows a site that reads a constant of another module, or one that is one for each instance of its generic
 // type read through an instance, to the uses of the constant's value, and says whether the instances they need are
 // finite: an instance's read binds the type's parameters to its arguments, as the reader's bindings give them. Any other
@@ -469,10 +482,8 @@ function visitConstant(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 	let owner = ref.module
 	let calls = try p.typingAt(ast.modIndex(owner)).fieldUses.get(ast.constValueNode(p, ref: ref) as Count) otherwise return true
 	if instance.isSome() 'perInstance'
-		let origin = ast.declConst(p, ms: ms, ref: ref).unwrap().instanceOf
-		let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams)
-		let written = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: instance.unwrap()).typeArgs)
-		let args = applyAll(ms.types, reads: p.types, ts: written, params: bindParams, args: bindArgs)
+		let params = constantParams(p, ms: ms, ref: ref)
+		let args = constantArgs(p, ms: ms, instance: instance.unwrap(), bindParams: bindParams, bindArgs: bindArgs)
 		return visitSites(p, ms: ms, module: owner, recorded: calls, bindParams: params, bindArgs: args, bindWitnesses: bindWitnesses, found: found, errs: errs)
 	end 'perInstance'
 	let unbound = ast.TypeIDList.create(0)
@@ -693,11 +704,7 @@ function noteLazy(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleI
 		let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).module
 		followed = visitUses(p, ms: ms, module: owner, fn: target, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), found: found, errs: errs)
 	end 'plain' else 'instance'
-		let params = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).generics)
-		let args = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).typeArgs)
-		let witnesses = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).witnesses.clone()
-		let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module
-		followed = visitUses(p, ms: ms, module: owner, fn: origin, bindParams: params, bindArgs: args, bindWitnesses: witnesses, found: found, errs: errs)
+		followed = visitInstanceUses(p, ms: ms, instance: target, found: found, errs: errs)
 	end 'instance'
 	_ = try found.expanding.pop() otherwise panic("ir: a lazy function's calls ended twice")
 	return followed
@@ -738,18 +745,22 @@ function followInstances(p ast.Project, mutates ms ast.ModuleState, mutates foun
 			next = next + 1
 			continue 'follow'
 		end 'stub'
-		let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).genericOrigin
-		let params = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).generics)
-		let args = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).typeArgs)
-		let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module
-		let witnesses = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).witnesses.clone()
-		if not visitUses(p, ms: ms, module: owner, fn: origin, bindParams: params, bindArgs: args, bindWitnesses: witnesses, found: found, errs: errs) 'deep'
-			return false
-		end 'deep'
+		if not visitInstanceUses(p, ms: ms, instance: instance, found: found, errs: errs) then return false
 		next = next + 1
 	end 'follow'
 	return true
 end 'followInstances'
+
+// visitInstanceUses follows the uses in the body of the generic that the instance is made from, with its type parameters
+// bound to the instance's arguments and witnesses, in the module that declares the generic.
+function visitInstanceUses(p ast.Project, mutates ms ast.ModuleState, instance ast.FuncID, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).genericOrigin
+	let params = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).generics)
+	let args = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).typeArgs)
+	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module
+	let witnesses = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).witnesses.clone()
+	return visitUses(p, ms: ms, module: owner, fn: origin, bindParams: params, bindArgs: args, bindWitnesses: witnesses, found: found, errs: errs)
+end 'visitInstanceUses'
 
 // instancesOf are the instances among fns, the functions that lowerModule lowered for a module: every one it found, which
 // are the instances a function of the module calls when it is lowered again.

@@ -79,9 +79,14 @@ function arrayNewWith(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box 
 		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 	if bytes == 0 then return entry(l, p: p, site: box.site, symbol: Rt.rtBytesNewWith, kind: IrKind.kindManaged, args: argsOf1(count))
-	let size = konst(l, value: try bytes as Word otherwise panic("lower: an element past a word"))
-	return entry(l, p: p, site: box.site, symbol: Rt.rtArrayNewWith, kind: IrKind.kindManaged, args: argsOf2(count, b: size))
+	return newArrayOf(l, p: p, site: box.site, count: count, bytes: try bytes as Word otherwise panic("lower: an element past a word"))
 end 'arrayNewWith'
+
+// newArrayOf is a new empty array of the runtime's words, strings or records of bytes bytes each, with room for count of them.
+function newArrayOf(mutates l Lowerer, p ast.Project, site diag.Site, count Reg, bytes Word) returns Reg
+	let size = konst(l, value: bytes)
+	return entry(l, p: p, site: site, symbol: Rt.rtArrayNewWith, kind: IrKind.kindManaged, args: argsOf2(count, b: size))
+end 'newArrayOf'
 
 // arrayReserve makes the buffer of an array hold count elements, where a lowering knows how many it is about to push: an
 // array of words reserves them, and an array of bytes grows as it is pushed to.
@@ -945,8 +950,7 @@ function arrayPushMoving(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let filling = l.b.newBlock()
 	let none = l.b.newBlock()
 	let done = l.b.newBlock()
-	let empty = compareWith(l, op: CmpOp.cmpEq, a: n, value: 0 as Word, unsigned: false)
-	branch(l, cond: empty, ifTrue: none, ifFalse: filling, next: filling)
+	branchOnWord(l, op: CmpOp.cmpEq, a: n, value: 0 as Word, unsigned: false, ifTrue: none, ifFalse: filling, next: filling)
 	let copies = binConst(l, op: BinOp.binSub, a: n, value: 1 as Word, unsigned: true)
 	arrayPushCopies(l, p: p, ms: ms, box: box, arr: arr, n: copies, value: value)
 	arrayPush(l, p: p, ms: ms, box: box, arr: arr, v: value)

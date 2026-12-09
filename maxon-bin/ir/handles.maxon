@@ -86,18 +86,11 @@ end 'interfaceSlot'
 // lowerInterfaceSend sends the message c through the interface handle box: the arguments move to the stub of the table,
 // which sends them to the service and gives the reply's promise, or fails with SendError.
 function lowerInterfaceSend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, box Reg, handleTy ast.TypeID, mark Count) returns Reg
-	let base = l.args.count()
-	pushOrderedArgs(l, p: p, ms: ms, c: c)
-	let args = messageArgs(l, p: p, ms: ms, c: c, base: base)
-	popArgs(l, n: base)
+	let args = messageArgs(l, p: p, ms: ms, c: c)
 	var dst = noReg
 	if c.info.replyKept then dst = newReg(l, kind: IrKind.kindManaged)
 	let err = newReg(l, kind: IrKind.kindScalar)
-	var floats = 0 as FloatMask
-	for i in 0 upto c.info.paramSpecs.count() 'params'
-		let t = applyType(l, p: p, ms: ms, t: c.info.paramSpecs.get(i).ty)
-		if passesFloat(p, ms: ms, conv: c.info.paramSpecs.get(i).conv, t: t) then floats = floats or floatBit(i + 1)
-	end 'params'
+	let floats = argumentFloats(l, p: p, ms: ms, c: c)
 	let slot = interfaceSlot(p, ms: ms, handleTy: handleTy, sig: c.info.fn, kept: c.info.replyKept)
 	let call = l.b.callWitness(dst, conv: ReceiverConv.receiverLent, slot: slot, recv: box, args: args, err: err, sig: FloatSignature.make(floats, result: false))
 	emit(l, i: call)
@@ -134,12 +127,9 @@ end 'handleOf'
 // lowerSendStub is the IR of a send stub: it takes the service's handle, lent, and the message's arguments, which it owns,
 // and sends them as a send through that handle does, or shuts the service down for the shutdown stub.
 function lowerSendStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates instances InstanceSet) returns IrFunction
-	var l = Lowerer.new(exchange(instances, value: InstanceSet.new()))
-	let stub = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
-	let unbound = ast.TypeIDList.create(0)
-	begin(l, p: p, ms: ms, fn: fn, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), name: "")
 	// A send that fails gives its SendError to the caller, the send through the interface handle.
-	_ = enterPropagating(l)
+	var l = startStub(p, ms: ms, fn: fn, instances: instances)
+	let stub = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
 	let handle = paramReg(l, index: 0 as Count, kind: IrKind.kindScalar)
 	let handler = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: stub.sendsTo).clone()
 	var info = ast.CallInfo.make(ast.CallKind.callSend, fn: stub.sendsTo, receiverTy: stub.ownerTy)
@@ -177,6 +167,16 @@ function stubBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	let module = entry.module
 	return ast.allocFunc(ms.funcs, module: module, f: entry)
 end 'stubBody'
+
+// startStub is the lowerer of the stub fn, which is no part of any function: it has no type arguments bound, takes the
+// instances of the program so far, and hands any failure of a call to the caller of the stub.
+function startStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates instances InstanceSet) returns Lowerer
+	var l = Lowerer.new(exchange(instances, value: InstanceSet.new()))
+	let unbound = ast.TypeIDList.create(0)
+	begin(l, p: p, ms: ms, fn: fn, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), name: "")
+	_ = enterPropagating(l)
+	return l
+end 'startStub'
 
 function finishStub(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, result Reg, mutates instances InstanceSet) returns IrFunction
 	l.b.terminate(l.cur, t: newRet(result))

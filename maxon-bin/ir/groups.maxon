@@ -117,8 +117,7 @@ end 'lowerTrailingZeros'
 function lowerGroupsCreate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let g = groupsOfCall(l, p: p, ms: ms, c: c)
 	let words = binConst(l, op: BinOp.binMul, a: argAt(args, index: 0), value: g.groupWords(), unsigned: true)
-	let size = konst(l, value: wordBytes as Word)
-	let out = entry(l, p: p, site: g.site, symbol: Rt.rtArrayNewWith, kind: IrKind.kindManaged, args: argsOf2(words, b: size))
+	let out = newArrayOf(l, p: p, site: g.site, count: words, bytes: wordBytes as Word)
 	let empty = konst(l, value: 0 as Word)
 	entryVoid(l, p: p, site: g.site, symbol: Rt.rtArrayFill, args: argsOf3(out, b: words, c: empty))
 	let groups = countedLoopBegin(l, limit: argAt(args, index: 0))
@@ -196,14 +195,30 @@ function pairStore(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	emit(l, i: newStoreAt(addr, src: v))
 end 'pairStore'
 
-// lowerGroupsPut moves a first and a second half into the pair at an index. Both addresses are taken, and so checked,
-// before either half is written, so a pair is never left half written.
+// PairPlaces are the addresses of the two halves of the pair at an index.
+type PairPlaces
+	var first as Reg
+	var second as Reg
+
+	static function make(first Reg, second Reg) returns PairPlaces
+		return PairPlaces{first: first, second: second}
+	end 'make'
+end 'PairPlaces'
+
+// pairPlaces takes the addresses of both halves of the pair at an index, and so checks them, before the caller writes either
+// half, so a pair is never left half written.
+function pairPlaces(mutates l Lowerer, p ast.Project, g Groups, arr Reg, at Reg) returns PairPlaces
+	let first = pairHalf(l, p: p, g: g, arr: arr, at: at, half: firstHalf)
+	let second = pairHalf(l, p: p, g: g, arr: arr, at: at, half: secondHalf)
+	return PairPlaces.make(first, second: second)
+end 'pairPlaces'
+
+// lowerGroupsPut moves a first and a second half into the pair at an index.
 function lowerGroupsPut(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let g = groupsOfCall(l, p: p, ms: ms, c: c)
-	let first = pairHalf(l, p: p, g: g, arr: recv, at: argAt(args, index: 0), half: firstHalf)
-	let second = pairHalf(l, p: p, g: g, arr: recv, at: argAt(args, index: 0), half: secondHalf)
-	pairStore(l, p: p, ms: ms, g: g, addr: first, half: firstHalf, v: argAt(args, index: 1))
-	pairStore(l, p: p, ms: ms, g: g, addr: second, half: secondHalf, v: argAt(args, index: 2))
+	let places = pairPlaces(l, p: p, g: g, arr: recv, at: argAt(args, index: 0))
+	pairStore(l, p: p, ms: ms, g: g, addr: places.first, half: firstHalf, v: argAt(args, index: 1))
+	pairStore(l, p: p, ms: ms, g: g, addr: places.second, half: secondHalf, v: argAt(args, index: 2))
 	return konst(l, value: 0 as Word)
 end 'lowerGroupsPut'
 
@@ -239,9 +254,8 @@ end 'lowerGroupsTakeSecond'
 // lowerGroupsClear drops both halves of the pair at an index and leaves them empty.
 function lowerGroupsClear(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let g = groupsOfCall(l, p: p, ms: ms, c: c)
-	let first = pairHalf(l, p: p, g: g, arr: recv, at: argAt(args, index: 0), half: firstHalf)
-	let second = pairHalf(l, p: p, g: g, arr: recv, at: argAt(args, index: 0), half: secondHalf)
-	pairEmpty(l, p: p, ms: ms, g: g, addr: first, half: firstHalf)
-	pairEmpty(l, p: p, ms: ms, g: g, addr: second, half: secondHalf)
+	let places = pairPlaces(l, p: p, g: g, arr: recv, at: argAt(args, index: 0))
+	pairEmpty(l, p: p, ms: ms, g: g, addr: places.first, half: firstHalf)
+	pairEmpty(l, p: p, ms: ms, g: g, addr: places.second, half: secondHalf)
 	return konst(l, value: 0 as Word)
 end 'lowerGroupsClear'
