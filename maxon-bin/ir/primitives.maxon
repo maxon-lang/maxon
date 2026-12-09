@@ -92,19 +92,19 @@ function emitEntry(mutates l Lowerer, p ast.Project, site diag.Site, dst Reg, sy
 	emitCallRuntime(l, dst: dst, symbol: symbol, args: args, routine: routine)
 end 'emitEntry'
 
-// noteEntry records which part of the runtime a call of the entry symbol needs, or refuses one the backend has no code
-// for.
+// noteEntry records which part of the runtime a call of the entry symbol needs; the runtime's own unit, the source's and the
+// shared one are always there.
 function noteEntry(mutates l Lowerer, site diag.Site, symbol Rt)
-	let unit = rtUnit(symbol)
-	if unit == RtUnit.rtUnitOs 'os'
-		l.b.f.usesOs = true
-	end 'os' else if unit == RtUnit.rtUnitBytes 'bytes'
-		l.b.f.usesBytes = true
-	end 'bytes' else if unit == RtUnit.rtUnitArrays 'arrays'
-		l.b.f.usesArrays = true
-	end 'arrays' else if unit == RtUnit.rtUnitRuntime or unit == RtUnit.rtUnitLinker 'internal'
-		panic("lower: {rtSymbol(symbol)} is no entry of a primitive")
-	end 'internal'
+	match rtUnit(symbol) 'unit'
+		rtUnitOs then l.b.f.usesOs = true
+		rtUnitBytes then l.b.f.usesBytes = true
+		rtUnitArrays then l.b.f.usesArrays = true
+		rtUnitRuntime or
+		rtUnitShared or
+		rtUnitSource then return
+		// The linker's unit defines only globals, which no call names.
+		rtUnitLinker then panic("lower: {rtSymbol(symbol)} is a global of the linker, which no call names")
+	end 'unit'
 end 'noteEntry'
 
 // refuse notes a place that cannot be compiled yet, once for each site.
@@ -979,14 +979,6 @@ end 'lowerSlotKeyFromWord'
 function lowerSlotKeyWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	return recv
 end 'lowerSlotKeyWord'
-
-function lowerStringByteLength(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return runtime(l, symbol: Rt.rtStrLen, kind: IrKind.kindScalar, args: argsOf1(recv))
-end 'lowerStringByteLength'
-
-function lowerStringByteAt(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return runtime(l, symbol: Rt.rtStrByteAt, kind: IrKind.kindScalar, args: argsOf2(recv, b: argAt(args, index: 0)))
-end 'lowerStringByteAt'
 
 function lowerStringSliceBytes(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	return stringView(l, text: recv, from: argAt(args, index: 0), until: argAt(args, index: 1), checked: true)

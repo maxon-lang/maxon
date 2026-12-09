@@ -879,8 +879,7 @@ function appendSliceOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let start = lowerConverted(l, p: p, ms: ms, e: slice.orderedAt(0), target: slice.info.paramSpecAt(0).ty)
 	let endIndex = lowerConverted(l, p: p, ms: ms, e: slice.orderedAt(1), target: slice.info.paramSpecAt(1).ty)
 	popPending(l, n: mark)
-	let length = arrayLength(l, p: p, ms: ms, box: box, arr: source)
-	let span = checkedRun(l, p: p, ms: ms, start: start, endIndex: endIndex, length: length)
+	let span = checkedArrayRun(l, p: p, ms: ms, box: box, arr: source, start: start, endIndex: endIndex)
 	appendSpan(l, p: p, ms: ms, box: box, arr: arr, other: source, start: start, span: span)
 end 'appendSliceOf'
 
@@ -895,6 +894,12 @@ function checkedRun(mutates l Lowerer, p ast.Project, ms ast.ModuleState, start 
 	return wrappingBin(l, op: BinOp.binSub, a: endIndex, b: start, unsigned: true)
 end 'checkedRun'
 
+// checkedArrayRun is checkedRun inside the elements of arr.
+function checkedArrayRun(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, start Reg, endIndex Reg) returns Reg
+	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
+	return checkedRun(l, p: p, ms: ms, start: start, endIndex: endIndex, length: length)
+end 'checkedArrayRun'
+
 // copyRun is a new array of copies of the count elements of arr from start on, which lie inside it.
 function copyRun(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, start Reg, count Reg) returns Reg
 	let out = arrayNewWith(l, p: p, ms: ms, box: box, count: count)
@@ -904,8 +909,7 @@ end 'copyRun'
 
 // arraySlice is a new array of copies of the elements from start to below endIndex (checkedRun).
 function arraySlice(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, start Reg, endIndex Reg) returns Reg
-	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
-	let span = checkedRun(l, p: p, ms: ms, start: start, endIndex: endIndex, length: length)
+	let span = checkedArrayRun(l, p: p, ms: ms, box: box, arr: arr, start: start, endIndex: endIndex)
 	return copyRun(l, p: p, ms: ms, box: box, arr: arr, start: start, count: span)
 end 'arraySlice'
 
@@ -951,7 +955,8 @@ function arrayPushMoving(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let filling = l.b.newBlock()
 	let none = l.b.newBlock()
 	let done = l.b.newBlock()
-	branchOnWord(l, op: CmpOp.cmpEq, a: n, value: 0 as Word, unsigned: false, ifTrue: none, ifFalse: filling, next: filling)
+	let isEmpty = compareWith(l, op: CmpOp.cmpEq, a: n, value: 0 as Word, unsigned: false)
+	branch(l, cond: isEmpty, ifTrue: none, ifFalse: filling, next: filling)
 	let copies = binConst(l, op: BinOp.binSub, a: n, value: 1 as Word, unsigned: true)
 	arrayPushCopies(l, p: p, ms: ms, box: box, arr: arr, n: copies, value: value)
 	arrayPush(l, p: p, ms: ms, box: box, arr: arr, v: value)

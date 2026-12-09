@@ -207,7 +207,8 @@ function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let queue = l.b.newBlock()
 	let refused = l.b.newBlock()
 	let done = l.b.newBlock()
-	branchOnWord(l, op: CmpOp.cmpEq, a: status, value: 0 as Word, unsigned: false, ifTrue: queued, ifFalse: notTaken, next: notTaken)
+	let wasQueued = compareWith(l, op: CmpOp.cmpEq, a: status, value: 0 as Word, unsigned: false)
+	branch(l, cond: wasQueued, ifTrue: queued, ifFalse: notTaken, next: notTaken)
 	let stopped = sendStopped(l, p: p, ms: ms, send: c.node, status: status)
 	let isBehind = compareWith(l, op: CmpOp.cmpEq, a: status, value: sendBehind, unsigned: false)
 	branch(l, cond: isBehind, ifTrue: behind, ifFalse: stopped, next: behind)
@@ -420,7 +421,8 @@ function replacePending(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let refused = compare(l, op: CmpOp.cmpEq, a: left, b: box, unsigned: false)
 	let replaced = l.b.newBlock()
 	let first = l.b.newBlock()
-	branchOnWord(l, op: CmpOp.cmpEq, a: left, value: 0 as Word, unsigned: false, ifTrue: first, ifFalse: replaced, next: replaced)
+	let noneLeft = compareWith(l, op: CmpOp.cmpEq, a: left, value: 0 as Word, unsigned: false)
+	branch(l, cond: noneLeft, ifTrue: first, ifFalse: replaced, next: replaced)
 	let drop = dropType(l, p: p, ms: ms, t: boxTy)
 	emitDropReg(l, src: left, ty: drop)
 	l.b.terminate(l.cur, t: newBranch(refused, ifTrue: stopped, ifFalse: done))
@@ -520,11 +522,7 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 			args.push(konst(inner, value: 0 as Word))
 		end 'dropped'
 	end 'deferred'
-	var err = noReg
-	if fn.errTy != ast.noType 'throws'
-		let errKind = errorWordKind(l, p: p, ms: ms, t: fn.errTy)
-		err = newReg(inner, kind: errKind)
-	end 'throws'
+	let err = errorRegOf(inner, p: p, ms: ms, errTy: fn.errTy)
 	emitCall(inner, p: p, ms: ms, dst: dst, target: target, args: args, err: err)
 	dropLent(inner, l: l, p: p, ms: ms, fn: fn, values: owned)
 	if factory 'store'
@@ -980,7 +978,8 @@ end 'startStopping'
 function leaveWhereStopped(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, handler ast.FuncID, state Reg, unhandled Unhandled, status Reg, stoppedWord Word)
 	let stopped = inner.b.newBlock()
 	let open = inner.b.newBlock()
-	branchOnWord(inner, op: CmpOp.cmpEq, a: status, value: stoppedWord, unsigned: false, ifTrue: stopped, ifFalse: open, next: stopped)
+	let isStopped = compareWith(inner, op: CmpOp.cmpEq, a: status, value: stoppedWord, unsigned: false)
+	branch(inner, cond: isStopped, ifTrue: stopped, ifFalse: open, next: stopped)
 	dropUnhandled(inner, l: l, p: p, ms: ms, site: site, handler: handler, state: state, unhandled: unhandled, failure: ast.serviceStoppedCaseName)
 	inner.cur = open
 end 'leaveWhereStopped'
@@ -1165,7 +1164,8 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		if not postedKind(p, ms: ms, decl: decl, kind: kind) then continue 'cases'
 		let handles = inner.b.newBlock()
 		let next = inner.b.newBlock()
-		branchOnWord(inner, op: CmpOp.cmpEq, a: tag, value: i as Word, unsigned: false, ifTrue: handles, ifFalse: next, next: handles)
+		let isCase = compareWith(inner, op: CmpOp.cmpEq, a: tag, value: i as Word, unsigned: false)
+		branch(inner, cond: isCase, ifTrue: handles, ifFalse: next, next: handles)
 		postedHandler(inner, l: l, p: p, ms: ms, decl: decl, messages: messages, caseIndex: i, kind: kind, state: stateReg, box: box)
 		inner.b.terminate(inner.cur, t: newRet(zero))
 		inner.cur = next

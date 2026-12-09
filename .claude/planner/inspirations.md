@@ -57,6 +57,9 @@ marketing, not design evidence; where they disagree with a design page, the desi
 | Language server | gopls; rust-analyzer |
 | Debug info, debugger | Go's DWARF generation and Delve; LLDB |
 | Ranged integers | Ada's range types; Pascal subranges |
+| Lowering primitives (`branch`, `compareWith`, `binConst`) | Go's `cmd/compile/internal/ssagen`: `condBranch` takes a condition and its two targets, and a constant operand comes from `constInt*` |
+| Intrinsic lowering (the builtin rows' `entry=` and `lower=`) | Go's `cmd/compile/internal/ssagen/intrinsics.go` (a table of intrinsics by package and name, each with its builder); the old Maxon compiler's `RawIntrinsics` table |
+| Interpreter bounds failures (`outsideAccess`, `checkedIndex`) | Go's `runtime/error.go` `boundsError`: one error value records the index, the length and which access failed, and one function words every bounds failure |
 | Strings, `Character` | Swift's grapheme-cluster `Character`; Go's byte strings with UTF-8 |
 | Testing | Go's `testing` package (`t.TempDir`, subtests); Rust's test harness |
 | Test discovery and reports | Go's `loadTestFuncs` and `go test -json`; Rust's libtest |
