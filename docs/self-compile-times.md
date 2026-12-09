@@ -734,6 +734,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-09 | ee8283ae | check: expressions, statements and closures make each of their decisions once | 228106 | 1982 | 1991 | 1950 | 10069764 | 963.7 | — | joyces-macbook-pro.local arm64-macos |  | 1208 |
 | 2026-12-09 | 380f6a60 | check: the duplication ledger is audited, after the last folds of its re-scan | 228113 | 1980 | 1996 | 1973 | 10068740 | 971.1 | — | joyces-macbook-pro.local arm64-macos |  | 1202 |
 | 2026-12-09 | 1cabb0a9 | runtime: one addWord steps a word of a record for the heap, pages, scheduler and services | 228113 | 2918 | 2962 | 2880 | 10303477 | 975.3 | 1010.8 | desky x64-windows |  | 1905 |
+| 2026-12-09 | ca130de9 | check, ir, opt: a function with a vector in its signature is copied into each of its calls | 228252 | 2904 | 2931 | 2859 | 10308021 | 980.6 | 1019.1 | desky x64-windows |  | 1988 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
