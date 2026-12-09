@@ -379,7 +379,7 @@ regenerates by (the sources of `tools/gate/main.maxon`, `tools/gate/programs/`, 
 `tools/gate/selftime/table.maxon`) adds `real git tests` (`tools/gate/land/landing.manual.maxtest`, the tests that run git); `tools/gen/`,
 a generator's input outside it (`maxon-bin/diag/codes.tsv`, `messages.tsv`, `maxon-bin/driver/skips.tsv`, `maxon-bin/syntax/Maxon.g4`,
 `runtime/hashfold.maxon`, `runtime/textops.maxon`, `docs/WRITING_MAXON_CODE.md`, the back end's tables) or a `*_gen.*` file adds the generators, which fail on a
-stale generated file, and the generators' tests (which `runtime/`, `maxon-bin/backend/` and `tests/runtime/` add too);
+stale generated file, and the generators' tests (which `runtime/`, `maxon-bin/ir/`, `maxon-bin/opt/`, `maxon-bin/backend/` and `tests/runtime/` add too: they compile programs other than the compiler, whose code the lowering, the optimizer and the backend decide);
 `stdlib/crypto/` or `tools/gate/library/` adds `curve tables`, the check that the library's one generated file,
 `stdlib/crypto/curves/CombTables.maxon`, is what `gate stdlib` writes; a `.maxon`, `.maxtest` or `.maxonignore` file under
 `maxon-bin/`, `runtime/`, `stdlib/` or `tools/`, or any file of `tools/dupes/`, adds the duplication ledger (above); any path under
@@ -2822,8 +2822,10 @@ what a later pass such as reference counting or an optimization changes.
   instructions, `IrFunction.spans`, by instruction index, never in the record: one word, the module, the offset in its text and the
   inline site (`maxon-bin/ir/spans.maxon`). Any other build leaves the column empty and no pass touches it. See "Debug info" for how
   each pass carries it.
-- The verifier (`ir.verifyIr`, `maxon-bin/ir/verify.maxon`) checks the rules every pass must keep: each register is defined once;
-  every definition dominates its uses; an edge passes as many arguments as its target has parameters, each of the parameter's
+- The verifier (`ir.verifyIr`, `maxon-bin/ir/verify.maxon`) checks the rules every pass must keep: the flow is reducible, every
+  edge back going to a block that dominates its source, so a loop is entered at its header alone (`Verifier.reducible`;
+  the threading never moves an edge past a loop's header for this); each register is defined once; every definition
+  dominates its uses; an edge passes as many arguments as its target has parameters, each of the parameter's
   kind, and the entry has none; an edge that leaves its block before its end (an `else`) passes no arguments and is the
   only edge into its target; and no address in the function's own frame (a slot's, `slotaddr`, or a frame box's, and what an
   offset, an element address or a block parameter makes of one) leaves with the return: none is returned by a function that

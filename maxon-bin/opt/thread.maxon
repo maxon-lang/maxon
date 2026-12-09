@@ -9,7 +9,7 @@
 // place are seen to, and the fold that follows turns the test into a jump and removes the blocks and constants every edge
 // left. A block whose jump goes to a block that holds nothing, takes no parameters and branches takes that branch, so that
 // an edge into it that passes a constant for what the branch tests, as one into the block an inlined predicate returns to
-// does, can be threaded.
+// does, can be threaded. No edge is threaded through a loop's header, and no header's branch is copied (keepHeaders).
 
 // maxThreadRounds bounds the rounds over a function, since a cycle of forwarders that pass one another constants would
 // thread forever.
@@ -34,9 +34,12 @@ export type Threader
 	var tests as Array with bool
 	var regs as ir.RegList
 	var moved as ir.RegList
+	// The blocks of the function as a graph, whose retreating edges give its loops' headers.
+	var graph as ir.Graph
+	var successors as ir.SuccessorVisitor
 
 	export static function new() returns Threader
-		return Threader{threaded: 0, editor: Editor.new(), reads: Array.create(0), isConst: Array.create(0), value: ir.WordList.create(0), paramOf: Array.create(0), paramAt: Array.create(0), forwards: Array.create(0), passes: Array.create(0), tests: Array.create(0), regs: ir.RegList.create(0), moved: ir.RegList.create(0)}
+		return Threader{threaded: 0, editor: Editor.new(), reads: Array.create(0), isConst: Array.create(0), value: ir.WordList.create(0), paramOf: Array.create(0), paramAt: Array.create(0), forwards: Array.create(0), passes: Array.create(0), tests: Array.create(0), regs: ir.RegList.create(0), moved: ir.RegList.create(0), graph: ir.Graph.new(), successors: ir.SuccessorVisitor.new()}
 	end 'new'
 
 	// thread moves the edges of f and of the bodies of its closures and behaviours that pass a constant to a branch on it,
@@ -53,14 +56,7 @@ export type Threader
 			again = false
 			rounds = rounds + 1
 			self.facts(f)
-			var any = false
-			for b in 0 upto f.blocks.count() 'blocks'
-				if (try forwards.get(b) otherwise panic("forwards: index out of range")) or (try passes.get(b) otherwise panic("passes: index out of range")) or (try tests.get(b) otherwise panic("tests: index out of range")) 'forwarder'
-					any = true
-					break 'blocks'
-				end 'forwarder'
-			end 'blocks'
-			if not any then return changed
+			if not self.threadsThrough(f) then return changed
 			for p in 0 upto f.blocks.count() 'blocks'
 				let hoisted = self.hoist(f, p: p)
 				if self.threadEdges(f, p: p) or hoisted 'moved'
@@ -124,7 +120,31 @@ export type Threader
 			try passes.set(b, value: self.holdsNothingRead(f, b: b) and f.blocks.get(b).paramCount == 0 and f.blocks.get(b).term.kind == ir.TermKind.termJump and ir.blockIndex(ir.jumpTarget(f.blocks.get(b).term)) != b) otherwise panic("passes: index out of range")
 			try tests.set(b, value: f.blocks.get(b).first == f.blocks.get(b).endAt and f.blocks.get(b).paramCount == 0 and f.blocks.get(b).term.kind == ir.TermKind.termBranch) otherwise panic("tests: index out of range")
 		end 'forwarders'
+		if self.threadsThrough(f) then self.keepHeaders(f)
 	end 'facts'
+
+	// threadsThrough is whether the facts found a block that an edge may be threaded through or whose branch hoist may copy.
+	function threadsThrough(f ir.IrFunction) returns bool
+		for b in 0 upto f.blocks.count() 'blocks'
+			if (try forwards.get(b) otherwise panic("forwards: index out of range")) or (try passes.get(b) otherwise panic("passes: index out of range")) or (try tests.get(b) otherwise panic("tests: index out of range")) then return true
+		end 'blocks'
+		return false
+	end 'threadsThrough'
+
+	// keepHeaders leaves out of the blocks to thread through every block that an edge back enters, a loop's header: an edge
+	// moved past it, or its branch copied into a block that jumps to it, would enter its loop at a block that does not
+	// dominate the loop, and the flow would be irreducible. Through any other block, an edge moved keeps the graph
+	// reducible and makes no header, so the headers found once hold for the whole round.
+	function keepHeaders(mutates self, f ir.IrFunction)
+		ir.addBlockEdges(graph, f: f, edges: successors)
+		graph.buildOrder(f.blocks.count())
+		for k in 0 upto graph.retreatTo.count() 'headers'
+			let head = graph.retreatToAt(k)
+			try forwards.set(head, value: false) otherwise panic("forwards: index out of range")
+			try passes.set(head, value: false) otherwise panic("passes: index out of range")
+			try tests.set(head, value: false) otherwise panic("tests: index out of range")
+		end 'headers'
+	end 'keepHeaders'
 
 	// holdsNothingRead is whether block b holds nothing but constants nothing reads, which an edge that leaves the block out
 	// leaves for the fold to remove: an edge that a threading moved off them left them unread.

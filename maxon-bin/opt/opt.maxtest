@@ -292,10 +292,15 @@ function unknownIn(mutates b ir.BpFn, block ir.BlockID) returns ir.Reg
 	return r
 end 'unknownIn'
 
+// nonzeroIn is whether x is other than 0, compared in block.
+function nonzeroIn(mutates b ir.BpFn, block ir.BlockID, x ir.Reg) returns ir.Reg
+	let zero = b.konst(block, value: 0)
+	return b.cmp(block, op: ir.CmpOp.cmpNe, left: x, right: zero)
+end 'nonzeroIn'
+
 // branchOnNonzero ends block with a branch on whether x is other than 0.
 function branchOnNonzero(mutates b ir.BpFn, block ir.BlockID, x ir.Reg, ifTrue ir.BlockID, ifFalse ir.BlockID)
-	let zero = b.konst(block, value: 0)
-	let nonzero = b.cmp(block, op: ir.CmpOp.cmpNe, left: x, right: zero)
+	let nonzero = nonzeroIn(b, block: block, x: x)
 	b.b.terminate(block, t: ir.newBranch(nonzero, ifTrue: ifTrue, ifFalse: ifFalse))
 end 'branchOnNonzero'
 
@@ -406,3 +411,38 @@ test 'a block numbered before the block that jumps to it is absorbed in that blo
 	if f.blockAt(1).term.kind != ir.TermKind.termRet or ir.retValue(f.blockAt(1).term) != sum then panic("order: b1 does not return the sum")
 	if ir.retValue(f.blockAt(2).term) != x then panic("order: b2 does not return %{x}")
 end 'a block numbered before the block that jumps to it is absorbed in that block s place'
+
+// jumpWith ends block with a jump to target that passes op of x and x, worked out in block.
+function jumpWith(mutates b ir.BpFn, block ir.BlockID, op ir.BinOp, x ir.Reg, target ir.BlockID)
+	let passed = b.bin(block, op: op, left: x, right: x, fail: ir.noBlock)
+	b.jumpTo(block, target: target, args: ir.regs1(passed))
+end 'jumpWith'
+
+// A loop header that licm left holding nothing but its branch, on what it hoisted into the block before the loop, keeps that
+// branch: the block before the loop taking it would enter the loop at both of its sides, and the flow would be irreducible.
+test 'the branch of a loop header is not copied into the block that jumps to it'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	let entry = b.block()
+	let before = b.block()
+	let head = b.block()
+	let left = b.block()
+	let right = b.block()
+	let latch = b.block()
+	let out = b.block()
+	let x = unknownIn(b, block: entry)
+	branchOnNonzero(b, block: entry, x: x, ifTrue: before, ifFalse: out)
+	let hoisted = nonzeroIn(b, block: before, x: x)
+	b.b.terminate(before, t: ir.newJump(head))
+	b.b.terminate(head, t: ir.newBranch(hoisted, ifTrue: left, ifFalse: right))
+	jumpWith(b, block: left, op: ir.BinOp.binAdd, x: x, target: latch)
+	jumpWith(b, block: right, op: ir.BinOp.binMul, x: x, target: latch)
+	let got = b.param(latch)
+	branchOnNonzero(b, block: latch, x: got, ifTrue: head, ifFalse: out)
+	b.b.terminate(out, t: ir.newRet(x))
+	var g = b.b.finish()
+	var threader = Threader.new()
+	_ = threader.thread(g)
+	let f = foldedBlocks(p, f: g, count: 7, label: "header")
+	if f.blockAt(1).term.kind != ir.TermKind.termJump then panic("header: the block before the loop does not jump to its header")
+end 'the branch of a loop header is not copied into the block that jumps to it'

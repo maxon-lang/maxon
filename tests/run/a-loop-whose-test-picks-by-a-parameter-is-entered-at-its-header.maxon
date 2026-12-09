@@ -1,0 +1,37 @@
+// The test of this loop picks one of two predicates by a parameter the loop never changes. licm hoists the read of the
+// parameter out of the loop's header, which is left holding nothing but the branch on it; the threading of the optimizer's
+// last fold keeps that branch in the header, since the block before the loop taking it would enter the loop at both of its
+// sides, flow that the backend's loops refuse.
+let dotByte = 46 as Byte
+
+function isWord(c Byte) returns bool
+	return c == 95 or (c >= 97 and c <= 122) or (c >= 48 and c <= 57)
+end 'isWord'
+
+function isQualified(c Byte) returns bool
+	return isWord(c) or c == dotByte
+end 'isQualified'
+
+type Scan
+	var text as String
+	var at as Count
+
+	static function of(text String) returns Scan
+		return Scan{text: text.clone(), at: 0}
+	end 'of'
+
+	function word(mutates self, qualified bool) returns String
+		let start = at
+		while at < text.byteLength() and (isQualified(text.byteAt(at)) if qualified else isWord(text.byteAt(at))) 'bytes'
+			at = at + 1
+		end 'bytes'
+		return text.sliceBytes(start, endPos: at).clone()
+	end 'word'
+end 'Scan'
+
+function main() returns ExitCode
+	var qualified = Scan.of("ab.c d")
+	var plain = Scan.of("ab.c d")
+	if qualified.word(true) != "ab.c" or plain.word(false) != "ab" then return 1
+	return 0
+end 'main'

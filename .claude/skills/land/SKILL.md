@@ -174,7 +174,7 @@ prints `ran no case` and why.
 
 **By the paths changed** (the landing commits their output, or they test the gate or the compiler): `tools/gen/`, a generator's input or a
 `*_gen.*` file adds `generators`, which fail on a stale generated file, and `generators' tests` (also `runtime/`,
-`maxon-bin/backend/`, `tests/runtime/`); `stdlib/crypto/` or `tools/gate/library/` adds `curve tables`; a `.maxon`, `.maxtest` or
+`maxon-bin/ir/`, `maxon-bin/opt/`, `maxon-bin/backend/`, `tests/runtime/`: programs other than the compiler, whose code those decide); `stdlib/crypto/` or `tools/gate/library/` adds `curve tables`; a `.maxon`, `.maxtest` or
 `.maxonignore` file under `maxon-bin/`, `runtime/`, `stdlib/` or `tools/`, or `tools/dupes/`, adds `duplication ledger`; any path
 under `maxon-bin/` adds `selftest` (the compiler's tests, which the build and the chain do not hold it to); `docs/`,
 `website/`, `maxon-bin/diag/codes.tsv`, `maxon-bin/diag/messages.tsv` or `RELEASE_NOTES.md` adds `site pages` (`node

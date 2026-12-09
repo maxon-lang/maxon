@@ -41,13 +41,36 @@ export type Graph
 		edgeTo.push(dest)
 	end 'addEdge'
 
+	// countInto makes counts, over nodes nodes, how many of the edges added since clearEdges go to each.
+	export function countInto(mutates counts Array with Count, nodes Count)
+		resetCounts(counts, n: nodes)
+		for e in 0 upto edgeTo.count() 'edges'
+			table.countUp(counts, at: edgeTo.get(e))
+		end 'edges'
+	end 'countInto'
+
 	// build builds the graph of the edges added since clearEdges, over nodes nodes.
 	export function build(mutates self, nodes Count)
+		self.buildOrder(nodes)
+		self.findDominators(nodes)
+	end 'build'
+
+	// buildOrder is build without the dominators: idom is left as the last build found it.
+	export function buildOrder(mutates self, nodes Count)
 		succ.build(edgeFrom, targets: edgeTo, nodes: nodes)
 		pred.build(edgeTo, targets: edgeFrom, nodes: nodes)
 		self.reversePostorder(nodes)
-		self.findDominators(nodes)
-	end 'build'
+	end 'buildOrder'
+
+	// irreducibleEdge is the first edge the walk took back, by its place in retreatFrom and retreatTo, whose target does not
+	// dominate its source: such an edge enters a loop at a node other than the one that dominates it, which makes the graph
+	// irreducible.
+	export function irreducibleEdge() returns Option with Count
+		for k in 0 upto retreatFrom.count() 'retreats'
+			if not self.dominates(self.retreatToAt(k), b: self.retreatFromAt(k)) then return Option.some(k)
+		end 'retreats'
+		return Option.none
+	end 'irreducibleEdge'
 
 	export function nodeCount() returns Count
 		return rpo.count()
@@ -219,14 +242,13 @@ export type GraphLoops
 		end 'none'
 		resetCounts(depth, n: nodes)
 		resetFlags(isHeader, n: nodes)
-		for k in 0 upto g.retreatFrom.count() 'check'
-			let tail = g.retreatFromAt(k)
-			let head = g.retreatToAt(k)
-			if not g.dominates(head, b: tail) 'irreducible'
-				panic("ir: an edge back to node {head} from node {tail}, which it does not dominate: the control flow is irreducible")
-			end 'irreducible'
-			try isHeader.set(head, value: true) otherwise panic("isHeader: index out of range")
-		end 'check'
+		match g.irreducibleEdge() 'reducible'
+			some(k) then panic("ir: an edge back to node {g.retreatToAt(k)} from node {g.retreatFromAt(k)}, which it does not dominate: the control flow is irreducible")
+			none then break
+		end 'reducible'
+		for k in 0 upto g.retreatTo.count() 'marks'
+			try isHeader.set(g.retreatToAt(k), value: true) otherwise panic("isHeader: index out of range")
+		end 'marks'
 		latches.build(g.retreatTo, targets: g.retreatFrom, nodes: nodes)
 		resetCounts(stamp, n: nodes)
 		for i in 0 upto g.order.count() 'headers'

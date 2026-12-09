@@ -190,6 +190,7 @@ type Verifier
 			self.problem("the function keeps {f.spans.count()} spans for {f.instrs.count()} instructions")
 		end 'spans'
 		flow.build(f)
+		self.reducible()
 		self.definedOnce()
 		self.checkReads(f)
 		self.midBlockEdges()
@@ -246,6 +247,15 @@ type Verifier
 			if t.kind == TermKind.termRet and regFlag(datums, r: retValue(t)) and not lends then self.problem("b{blk} returns %{retValue(t)}, a datum, from a function that lends nothing")
 		end 'blocks'
 	end 'datumsStayFrozen'
+
+	// reducible checks that every loop is entered at its header alone, as lowering makes it and as the loop passes and the
+	// backend's loops require: no edge goes back to a segment that does not dominate its source.
+	function reducible(mutates self)
+		match flow.graph.irreducibleEdge() 'edge'
+			some(k) then self.problem("an edge back to segment {flow.graph.retreatToAt(k)} from segment {flow.graph.retreatFromAt(k)}, which it does not dominate: the control flow is irreducible")
+			none then break
+		end 'edge'
+	end 'reducible'
 
 	// noLoneJumps checks, of IR the fold ran on, that no block but the entry has one edge in that is another block's jump: the
 	// fold lays such a block out at the end of the block it follows, and no pass after the last fold leaves one.
