@@ -175,7 +175,29 @@ export type Verified
 		end 'matches'
 		return Verified.make(b.clone(), b: a.clone(), unitA: unitB, unitB: unitA, matches: turned)
 	end 'swapped'
+
+	// mapsOnto is whether the copy holds p in one of its ends and q in the other, and its correspondence maps them onto each
+	// other.
+	function mapsOnto(c Corpus, p Region, q Region) returns bool
+		if regionWithin(p, of: a) and regionWithin(q, of: b) and pairsInto(c, matches: matches, onA: true, p: p, q: q) and pairsInto(c, matches: matches, onA: false, p: q, q: p) then return true
+		return regionWithin(p, of: b) and regionWithin(q, of: a) and pairsInto(c, matches: matches, onA: false, p: p, q: q) and pairsInto(c, matches: matches, onA: true, p: q, q: p)
+	end 'mapsOnto'
 end 'Verified'
+
+// pairsInto is whether the matches pair a token of p that is not layout, on their first side when onA and else their
+// second, and pair each such token with one in q.
+function pairsInto(c Corpus, matches Matches, onA bool, p Region, q Region) returns bool
+	var any = false
+	for k in firstMatchFrom(matches, at: p.start, second: not onA) upto matches.count() 'matches'
+		let x = matches.get(k).a if onA else matches.get(k).b
+		if x >= p.limit then break 'matches'
+		if c.isLayout(x) then continue 'matches'
+		let y = matches.get(k).b if onA else matches.get(k).a
+		if y < q.start or y >= q.limit then return false
+		any = true
+	end 'matches'
+	return any
+end 'pairsInto'
 
 export typealias Verifieds = Array with Verified
 
@@ -274,8 +296,10 @@ type Verifying
 		kept.push(copy)
 	end 'keep'
 
-	// holds is whether a kept copy of the pair's two callables holds each of its regions in one of its ends: every run the
-	// pair would verify lies inside that copy, which holds it, so verifying it adds no kept copy.
+	// holds is whether a kept copy of the pair's two callables maps the pair's two regions onto each other: every run the
+	// pair would verify is a part of that copy, which holds it, so verifying it adds no kept copy. A copy that holds the
+	// regions in its ends but maps each elsewhere does not hold the pair: a statement written twice in a row, copied with
+	// its neighbour, is still a copy of the other's neighbour, and skipping that pair loses an edge of its group.
 	function holds(c Corpus, pair RegionPair) returns bool
 		let callableA = c.callableHolding(pair.a.start)
 		let callableB = c.callableHolding(pair.b.start)
@@ -284,8 +308,7 @@ type Verifying
 		while at > 0 'kept'
 			let k = backward(at, by: 1)
 			if k >= kept.count() then panic("dupescan: a kept copy past the kept")
-			if regionWithin(pair.a, of: kept.get(k).a) and regionWithin(pair.b, of: kept.get(k).b) then return true
-			if regionWithin(pair.a, of: kept.get(k).b) and regionWithin(pair.b, of: kept.get(k).a) then return true
+			if kept.get(k).mapsOnto(c, p: pair.a, q: pair.b) then return true
 			at = table.itemAt(earlier, at: k)
 		end 'kept'
 		return false
@@ -949,7 +972,7 @@ end 'Arcs'
 // files and lines of their places: each kept copy whole, the groups of three or more of the copies' sites, and the
 // families, each one isReported passes, one of those with the same places, but a group another such holds place by place.
 function groupsOf(c Corpus, periodic Periodic, verified Verifieds, consumes families PlaceSets, options Options, spread Spread) returns Groups
-	let copies = maximalCopies(copiesOf(verified))
+	let copies = maximalCopies(c, copies: copiesOf(verified))
 	let sites = sitesOf(c, copies: copies, least: options.minTokens)
 	let links = SiteLinks.of(c, sites: sites, copies: copies, least: options.minTokens, traversal: spread.traversal)
 	var search = CliqueSearch.of(links.arcs(sites.count()), traversal: spread.traversal)
@@ -1543,10 +1566,11 @@ function copiesOf(verified Verifieds) returns Verifieds
 	return copies
 end 'copiesOf'
 
-// maximalCopies is the copies, in their order, but each that another copy of the same two units holds on both sides, each
-// end inside that copy's end in its unit: a held copy is reported through its holder. Holding is a partial order, so the
-// copies kept are its maximal ones whatever order the copies come in.
-function maximalCopies(copies Verifieds) returns Verifieds
+// maximalCopies is the copies, in their order, but each that another copy of the same two units holds, its ends in that
+// copy's ends and their parts mapped onto each other by its correspondence: a held copy is reported through its holder.
+// Holding, of two copies of the same ends the first holding the other, is a partial order, so the copies kept are its
+// maximal ones whatever order the copies come in.
+function maximalCopies(c Corpus, copies Verifieds) returns Verifieds
 	var order = Links.create(0)
 	for i in 0 upto copies.count() 'order'
 		order.push(i)
@@ -1560,11 +1584,13 @@ function maximalCopies(copies Verifieds) returns Verifieds
 			until = forward(until, by: 1)
 		end 'same'
 		for i in from upto until 'copies'
+			let copy = table.itemAt(order, at: i)
 			for j in from upto until 'holders'
-				if i != j and holdsCopy(try copies.get(table.itemAt(order, at: j)) otherwise panic("dupescan: a copy past its list"), copy: try copies.get(table.itemAt(order, at: i)) otherwise panic("dupescan: a copy past its list")) 'held'
-					table.setItemAt(held, at: table.itemAt(order, at: i), value: true)
-					break 'holders'
-				end 'held'
+				let holder = table.itemAt(order, at: j)
+				if holder == copy or not copyHolds(c, copies: copies, holder: holder, copy: copy) then continue 'holders'
+				if copy < holder and copyHolds(c, copies: copies, holder: copy, copy: holder) then continue 'holders'
+				table.setItemAt(held, at: copy, value: true)
+				break 'holders'
 			end 'holders'
 		end 'copies'
 		from = until
@@ -1576,18 +1602,16 @@ function maximalCopies(copies Verifieds) returns Verifieds
 	return kept
 end 'maximalCopies'
 
+function copyHolds(c Corpus, copies Verifieds, holder Count, copy Count) returns bool
+	let held = try copies.get(copy) otherwise panic("dupescan: a copy past its list")
+	return (try copies.get(holder) otherwise panic("dupescan: a copy past its list")).mapsOnto(c, p: held.a, q: held.b)
+end 'copyHolds'
+
 function unitsOrder(x Verified, y Verified) returns Ordering
 	let byUnitA = table.countOrder(x.unitA, b: y.unitA)
 	if byUnitA != Ordering.equalTo then return byUnitA
 	return table.countOrder(x.unitB, b: y.unitB)
 end 'unitsOrder'
-
-// holdsCopy is whether each end of the copy lies inside the holder's end of the same side: the copies' ends are in the
-// order of their positions, so in one unit the earlier end is held by the earlier, and a copy with both ends inside one
-// end of the holder is not held.
-function holdsCopy(holder Verified, copy Verified) returns bool
-	return regionWithin(copy.a, of: holder.a) and regionWithin(copy.b, of: holder.b)
-end 'holdsCopy'
 
 function copyOrder(x Verified, y Verified) returns Ordering
 	let byA = regionOrder(x.a, y: y.a)
