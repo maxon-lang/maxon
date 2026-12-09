@@ -725,6 +725,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-08 | 88ac0291 | check, ast: the shapes the checker re-read by hand are read by one ast helper each | 228105 | 1957 | 1968 | 1963 | 10095620 | 973.0 | — | joyces-macbook-pro.local arm64-macos |  | 1241 |
 | 2026-12-08 | 3728f528 | check: a callee that orders, binds, infers or names a type reports its own refusal | 228073 | 1990 | 2008 | 2010 | 10094596 | 974.4 | — | joyces-macbook-pro.local arm64-macos |  | 1239 |
 | 2026-12-08 | f4a2e55c | check: the declarations' where lists, held-vector places and local entries each have one function | 228077 | 2041 | 1957 | 1988 | 10093444 | 973.1 | — | joyces-macbook-pro.local arm64-macos |  | 1235 |
+| 2026-12-08 | 83b40040 | check: keepsTables and storesNoKeys are inferred by one engine and one walker over a closed FlagFlow | 228034 | 1993 | 1967 | 1966 | 10091140 | 974.7 | — | joyces-macbook-pro.local arm64-macos |  | 1231 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
