@@ -744,6 +744,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-09 | 814bc8a7 | runtime: each SHA round block is one group function whose round function and schedule steps are constant arguments | 228883 | 2859 | 2878 | 2821 | 10302634 | 956.1 | 990.9 | desky x64-windows |  | 1870 |
 | 2026-12-09 | b514b662 | runtime: one tagged-entry offset for the timers' heap, the global run queue and the slowed senders | 228883 | 2811 | 2903 | 2815 | 10301994 | 963.7 | 995.5 | desky x64-windows |  | 1895 |
 | 2026-12-09 | 82e2099f | runtime: one idling of a thread's processor, one start of a spinning thread, and the spinning count's two doors | 228883 | 3206 | 3420 | 2959 | 10301994 | 956.1 | 990.2 | desky x64-windows | C2 +4.0%, ms per 1000 lines +4.0% | 1914 |
+| 2026-12-09 | c30d56bb | Optimizer: a test of a comparison is the opposite comparison; runtime: one flag lock, one message start, one segmented-table carve | 228941 | 2807 | 2903 | 2845 | 10295722 | 962.2 | 996.9 | desky x64-windows |  | 1879 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
