@@ -36,99 +36,54 @@ export function limbEqualMask(a WorkspaceLimb, b WorkspaceLimb) returns Workspac
 	return (((a xor b) - limbOne) shr limbTopBit) * limbAllOnes
 end 'limbEqualMask'
 
-export function limbBorrowChain(mutates dst WorkspaceLimbs, dstBase ElementIndex, a WorkspaceLimbs, aBase ElementIndex, b WorkspaceLimbs, bBase ElementIndex, count Count) returns WorkspaceLimb
+function limbRangesDisjoint(first ElementIndex, firstCount Count, second ElementIndex, secondCount Count) returns bool
+	return (try first + firstCount otherwise panic("out of range")) <= second or (try second + secondCount otherwise panic("out of range")) <= first
+end 'limbRangesDisjoint'
+
+// A chain reads word i of each operand before it writes word i of the destination, so an operand may share words with
+// the destination only where it starts at or after it.
+function requireReadsBeforeWrites(dstBase ElementIndex, srcBase ElementIndex, count Count)
+	if dstBase > srcBase and not limbRangesDisjoint(dstBase, firstCount: count, second: srcBase, secondCount: count) then panic("limb workspace: a chain would write an operand's word before reading it")
+end 'requireReadsBeforeWrites'
+
+export function limbBorrowChain(mutates ws WorkspaceLimbs, dstBase ElementIndex, aBase ElementIndex, bBase ElementIndex, count Count) returns WorkspaceLimb
+	requireReadsBeforeWrites(dstBase, srcBase: aBase, count: count)
+	requireReadsBeforeWrites(dstBase, srcBase: bBase, count: count)
 	var borrow = limbNone
 	for index in 0 upto count 'eachLimb'
-		let total = workspaceLimbAt(a, index: try aBase + index otherwise panic("out of range")) - workspaceLimbAt(b, index: try bBase + index otherwise panic("out of range")) - borrow
-		workspaceLimbPut(dst, index: try dstBase + index otherwise panic("out of range"), value: total and limbWordMask)
+		let total = workspaceLimbAt(ws, index: try aBase + index otherwise panic("out of range")) - workspaceLimbAt(ws, index: try bBase + index otherwise panic("out of range")) - borrow
+		workspaceLimbPut(ws, index: try dstBase + index otherwise panic("out of range"), value: total and limbWordMask)
 		borrow = total shr limbTopBit
 	end 'eachLimb'
 	return borrow
 end 'limbBorrowChain'
 
-export function limbBorrowChainSharingA(mutates dst WorkspaceLimbs, dstBase ElementIndex, aBase ElementIndex, b WorkspaceLimbs, bBase ElementIndex, count Count) returns WorkspaceLimb
-	var borrow = limbNone
+// Callers keep every word, `word` and `carry` below 2^32, so acc + word * src + carry stays below 2^64.
+export function limbMultiplyAccumulate(mutates ws WorkspaceLimbs, dstBase ElementIndex, accBase ElementIndex, srcBase ElementIndex, word WorkspaceLimb, carry WorkspaceLimb, count Count) returns WorkspaceLimb
+	requireReadsBeforeWrites(dstBase, srcBase: accBase, count: count)
+	requireReadsBeforeWrites(dstBase, srcBase: srcBase, count: count)
+	var rowCarry = carry
 	for index in 0 upto count 'eachLimb'
-		let total = workspaceLimbAt(dst, index: try aBase + index otherwise panic("out of range")) - workspaceLimbAt(b, index: try bBase + index otherwise panic("out of range")) - borrow
-		workspaceLimbPut(dst, index: try dstBase + index otherwise panic("out of range"), value: total and limbWordMask)
-		borrow = total shr limbTopBit
+		let total = workspaceLimbAt(ws, index: try accBase + index otherwise panic("out of range")) + word * workspaceLimbAt(ws, index: try srcBase + index otherwise panic("out of range")) + rowCarry
+		workspaceLimbPut(ws, index: try dstBase + index otherwise panic("out of range"), value: total and limbWordMask)
+		rowCarry = total shr limbWordBits
 	end 'eachLimb'
-	return borrow
-end 'limbBorrowChainSharingA'
+	return rowCarry
+end 'limbMultiplyAccumulate'
 
-export function limbBorrowChainSharingB(mutates dst WorkspaceLimbs, dstBase ElementIndex, a WorkspaceLimbs, aBase ElementIndex, bBase ElementIndex, count Count) returns WorkspaceLimb
-	var borrow = limbNone
-	for index in 0 upto count 'eachLimb'
-		let total = workspaceLimbAt(a, index: try aBase + index otherwise panic("out of range")) - workspaceLimbAt(dst, index: try bBase + index otherwise panic("out of range")) - borrow
-		workspaceLimbPut(dst, index: try dstBase + index otherwise panic("out of range"), value: total and limbWordMask)
-		borrow = total shr limbTopBit
-	end 'eachLimb'
-	return borrow
-end 'limbBorrowChainSharingB'
-
-export function limbBorrowChainSharingAB(mutates dst WorkspaceLimbs, dstBase ElementIndex, aBase ElementIndex, bBase ElementIndex, count Count) returns WorkspaceLimb
-	var borrow = limbNone
-	for index in 0 upto count 'eachLimb'
-		let total = workspaceLimbAt(dst, index: try aBase + index otherwise panic("out of range")) - workspaceLimbAt(dst, index: try bBase + index otherwise panic("out of range")) - borrow
-		workspaceLimbPut(dst, index: try dstBase + index otherwise panic("out of range"), value: total and limbWordMask)
-		borrow = total shr limbTopBit
-	end 'eachLimb'
-	return borrow
-end 'limbBorrowChainSharingAB'
-
-export function limbCarryChain(mutates dst WorkspaceLimbs, dstBase ElementIndex, a WorkspaceLimbs, aBase ElementIndex, b WorkspaceLimbs, bBase ElementIndex, bMask WorkspaceLimb, count Count) returns WorkspaceLimb
-	var carry = limbNone
-	for index in 0 upto count 'eachLimb'
-		let total = workspaceLimbAt(a, index: try aBase + index otherwise panic("out of range")) + (workspaceLimbAt(b, index: try bBase + index otherwise panic("out of range")) and bMask) + carry
-		workspaceLimbPut(dst, index: try dstBase + index otherwise panic("out of range"), value: total and limbWordMask)
-		carry = total shr limbWordBits
-	end 'eachLimb'
-	return carry
-end 'limbCarryChain'
-
-export function limbCarryChainSharingA(mutates dst WorkspaceLimbs, dstBase ElementIndex, aBase ElementIndex, b WorkspaceLimbs, bBase ElementIndex, bMask WorkspaceLimb, count Count) returns WorkspaceLimb
-	var carry = limbNone
-	for index in 0 upto count 'eachLimb'
-		let total = workspaceLimbAt(dst, index: try aBase + index otherwise panic("out of range")) + (workspaceLimbAt(b, index: try bBase + index otherwise panic("out of range")) and bMask) + carry
-		workspaceLimbPut(dst, index: try dstBase + index otherwise panic("out of range"), value: total and limbWordMask)
-		carry = total shr limbWordBits
-	end 'eachLimb'
-	return carry
-end 'limbCarryChainSharingA'
-
-export function limbCarryChainSharingB(mutates dst WorkspaceLimbs, dstBase ElementIndex, a WorkspaceLimbs, aBase ElementIndex, bBase ElementIndex, bMask WorkspaceLimb, count Count) returns WorkspaceLimb
-	var carry = limbNone
-	for index in 0 upto count 'eachLimb'
-		let total = workspaceLimbAt(a, index: try aBase + index otherwise panic("out of range")) + (workspaceLimbAt(dst, index: try bBase + index otherwise panic("out of range")) and bMask) + carry
-		workspaceLimbPut(dst, index: try dstBase + index otherwise panic("out of range"), value: total and limbWordMask)
-		carry = total shr limbWordBits
-	end 'eachLimb'
-	return carry
-end 'limbCarryChainSharingB'
-
-export function limbCarryChainSharingAB(mutates dst WorkspaceLimbs, dstBase ElementIndex, aBase ElementIndex, bBase ElementIndex, bMask WorkspaceLimb, count Count) returns WorkspaceLimb
-	var carry = limbNone
-	for index in 0 upto count 'eachLimb'
-		let total = workspaceLimbAt(dst, index: try aBase + index otherwise panic("out of range")) + (workspaceLimbAt(dst, index: try bBase + index otherwise panic("out of range")) and bMask) + carry
-		workspaceLimbPut(dst, index: try dstBase + index otherwise panic("out of range"), value: total and limbWordMask)
-		carry = total shr limbWordBits
-	end 'eachLimb'
-	return carry
-end 'limbCarryChainSharingAB'
-
-export function limbMultiplyInto(mutates dst WorkspaceLimbs, dstBase ElementIndex, a WorkspaceLimbs, aBase ElementIndex, aCount Count, b WorkspaceLimbs, bBase ElementIndex, bCount Count)
+export function limbMultiplyInto(mutates ws WorkspaceLimbs, dstBase ElementIndex, aBase ElementIndex, aCount Count, bBase ElementIndex, bCount Count)
+	let productCount = try aCount + bCount otherwise panic("out of range")
+	if not limbRangesDisjoint(dstBase, firstCount: productCount, second: aBase, secondCount: aCount) or not limbRangesDisjoint(dstBase, firstCount: productCount, second: bBase, secondCount: bCount) 'overlapping'
+		panic("limb workspace: a product overlaps a factor it clears before reading")
+	end 'overlapping'
 	for index in 0 upto bCount 'eachClear'
-		workspaceLimbPut(dst, index: try dstBase + index otherwise panic("out of range"), value: limbNone)
+		workspaceLimbPut(ws, index: try dstBase + index otherwise panic("out of range"), value: limbNone)
 	end 'eachClear'
 	for index in 0 upto aCount 'eachMultiplier'
-		let multiplier = workspaceLimbAt(a, index: try aBase + index otherwise panic("out of range"))
-		var carry = limbNone
-		for offset in 0 upto bCount 'eachMultiplicand'
-			let total = workspaceLimbAt(dst, index: try dstBase + index + offset otherwise panic("out of range")) + multiplier * workspaceLimbAt(b, index: try bBase + offset otherwise panic("out of range")) + carry
-			workspaceLimbPut(dst, index: try dstBase + index + offset otherwise panic("out of range"), value: total and limbWordMask)
-			carry = total shr limbWordBits
-		end 'eachMultiplicand'
-		workspaceLimbPut(dst, index: try dstBase + index + bCount otherwise panic("out of range"), value: carry)
+		let row = try dstBase + index otherwise panic("out of range")
+		let multiplier = workspaceLimbAt(ws, index: try aBase + index otherwise panic("out of range"))
+		let carry = limbMultiplyAccumulate(ws, dstBase: row, accBase: row, srcBase: bBase, word: multiplier, carry: limbNone, count: bCount)
+		workspaceLimbPut(ws, index: try row + bCount otherwise panic("out of range"), value: carry)
 	end 'eachMultiplier'
 end 'limbMultiplyInto'
 

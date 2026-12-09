@@ -6,8 +6,6 @@ export typealias NistScalarBytes = int(32 to 48) implements Count
 
 typealias NistSpan = (ElementIndex, ElementIndex)
 
-let nistLimbBits = 32
-
 let nistLimbBytes = 4
 
 let nistBitsPerByte = 8
@@ -32,17 +30,19 @@ let nistDoubledSlot = 5
 
 let nistCurveBSlot = 6
 
-let nistFirstFreeSlot = 7
+let nistModulusSlot = 7
 
-let nistPointASlot = 7
+let nistFirstFreeSlot = 8
 
-let nistPointBSlot = 10
+let nistPointASlot = 8
 
-let nistPointCSlot = 13
+let nistPointBSlot = 11
 
-let nistLookedSlot = 16
+let nistPointCSlot = 14
 
-let nistTemporarySlot = 19
+let nistLookedSlot = 17
+
+let nistTemporarySlot = 20
 
 let nistTemporarySlots = 32
 
@@ -50,11 +50,11 @@ let nistTableSlot = nistTemporarySlot + nistTemporarySlots
 
 let nistFieldSlots = 16
 
-let nistLimbMask = 0xFFFFFFFF as WorkspaceLimb
+let nistMinuendSlot = 0
 
-let nistAllOnes = u64.max as WorkspaceLimb
+let nistSubtrahendSlot = 1
 
-let nistZero = 0 as WorkspaceLimb
+let nistSubtractSlots = 2
 
 let nistOne = 1 as WorkspaceLimb
 
@@ -132,29 +132,37 @@ function nistSmall(count Count, value WorkspaceLimb) returns WorkspaceLimbs
 end 'nistSmall'
 
 function nistMask(bit WorkspaceLimb) returns WorkspaceLimb
-	return bit * nistAllOnes
+	return bit * limbAllOnes
 end 'nistMask'
 
 function nistSubtract(a WorkspaceLimbs, b WorkspaceLimbs) returns (WorkspaceLimbs, WorkspaceLimb)
-	var difference = zeroLimbs(a.count())
-	let borrow = limbBorrowChain(difference, dstBase: 0, a: a, aBase: 0, b: b, bBase: 0, count: a.count())
-	return (difference, borrow)
+	let count = a.count()
+	let slots = LimbSlots.create(count, limbCount: count)
+	var ws = slots.workspace(nistSubtractSlots)
+	slots.load(ws, slot: nistMinuendSlot, value: a)
+	slots.load(ws, slot: nistSubtrahendSlot, value: b)
+	let minuend = slots.offset(nistMinuendSlot)
+	let subtrahend = slots.offset(nistSubtrahendSlot)
+	let borrow = limbBorrowChain(ws, dstBase: minuend, aBase: minuend, bBase: subtrahend, count: count)
+	// The difference replaces the minuend, the first slot, so cutting the workspace at the subtrahend leaves exactly it.
+	ws.truncate(subtrahend)
+	return (ws, borrow)
 end 'nistSubtract'
 
 function nistIsZero(limbs WorkspaceLimbs) returns bool
-	var accumulated = nistZero
+	var accumulated = limbNone
 	for limb in limbs 'eachLimb'
 		accumulated = accumulated or limb
 	end 'eachLimb'
-	return accumulated == nistZero
+	return accumulated == limbNone
 end 'nistIsZero'
 
 function nistEqual(a WorkspaceLimbs, b WorkspaceLimbs) returns bool
-	var difference = nistZero
+	var difference = limbNone
 	for (iter, limb) in a.enumerated() 'eachLimb'
 		difference = difference or (limb xor workspaceLimbAt(b, index: iter))
 	end 'eachLimb'
-	return difference == nistZero
+	return difference == limbNone
 end 'nistEqual'
 
 function nistLimbsFromBytes(bytes ByteArray, start ElementIndex, count Count) returns WorkspaceLimbs
@@ -198,9 +206,9 @@ end 'nistLimbsFromHex'
 function nistMontgomeryInverse(low WorkspaceLimb) returns WorkspaceLimb
 	var inverse = low
 	for _ in 0 upto nistInverseRefinements 'eachRefinement'
-		inverse = (inverse * (nistTwo - low * inverse)) and nistLimbMask
+		inverse = (inverse * (nistTwo - low * inverse)) and limbWordMask
 	end 'eachRefinement'
-	return (nistZero - inverse) and nistLimbMask
+	return (limbNone - inverse) and limbWordMask
 end 'nistMontgomeryInverse'
 
 function nistDerSpan(der ByteArray, position ElementIndex, tag Byte) returns NistSpan throws NistRefusal
@@ -297,6 +305,7 @@ type NistModulus
 	function blankWorkspace(slotCount Count) returns WorkspaceLimbs
 		var ws = self.slots.workspace(slotCount)
 		self.slots.load(ws, slot: nistOneSlot, value: self.one)
+		self.slots.load(ws, slot: nistModulusSlot, value: self.limbs)
 		self.slots.load(ws, slot: nistUnitSlot, value: nistSmall(self.slots.limbCount, value: nistOne))
 		return ws
 	end 'blankWorkspace'
@@ -310,7 +319,7 @@ type NistModulus
 	function computeSquared() returns WorkspaceLimbs
 		var ws = blankWorkspace(nistFieldSlots)
 		self.slots.load(ws, slot: nistFirstFreeSlot, value: self.one)
-		for _ in 0 upto try self.slots.limbCount * nistLimbBits otherwise panic("out of range") 'eachDoubling'
+		for _ in 0 upto try self.slots.limbCount * limbWordBits otherwise panic("out of range") 'eachDoubling'
 			add(ws, dst: nistFirstFreeSlot, a: nistFirstFreeSlot, b: nistFirstFreeSlot)
 		end 'eachDoubling'
 		return self.slots.read(ws, slot: nistFirstFreeSlot)
@@ -324,7 +333,7 @@ type NistModulus
 	export function settle(mutates ws WorkspaceLimbs, dst Count)
 		let width = self.slots.limbCount
 		let sum = self.slots.offset(nistProductSlot)
-		let borrow = limbBorrowChainSharingA(ws, dstBase: self.slots.offset(nistRemainderSlot), aBase: sum, b: self.limbs, bBase: 0, count: width)
+		let borrow = limbBorrowChain(ws, dstBase: self.slots.offset(nistRemainderSlot), aBase: sum, bBase: self.slots.offset(nistModulusSlot), count: width)
 		let replace = nistMask(workspaceLimbAt(ws, index: try sum + width otherwise panic("out of range")) or (borrow xor nistOne))
 		self.slots.select(ws, dst: dst, kept: nistProductSlot, replacement: nistRemainderSlot, mask: replace)
 	end 'settle'
@@ -341,7 +350,7 @@ type NistModulus
 
 	export function add(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
 		let sum = self.slots.offset(nistProductSlot)
-		let carry = limbCarryChainSharingAB(ws, dstBase: sum, aBase: self.slots.offset(a), bBase: self.slots.offset(b), bMask: nistAllOnes, count: self.slots.limbCount)
+		let carry = limbMultiplyAccumulate(ws, dstBase: sum, accBase: self.slots.offset(a), srcBase: self.slots.offset(b), word: nistOne, carry: limbNone, count: self.slots.limbCount)
 		workspaceLimbPut(ws, index: try sum + self.slots.limbCount otherwise panic("out of range"), value: carry)
 		settle(ws, dst: dst)
 	end 'add'
@@ -353,8 +362,8 @@ type NistModulus
 
 	function subtract(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
 		let difference = self.slots.offset(nistProductSlot)
-		let borrow = limbBorrowChainSharingAB(ws, dstBase: difference, aBase: self.slots.offset(a), bBase: self.slots.offset(b), count: self.slots.limbCount)
-		_ = limbCarryChainSharingA(ws, dstBase: self.slots.offset(dst), aBase: difference, b: self.limbs, bBase: 0, bMask: nistMask(borrow), count: self.slots.limbCount)
+		let borrow = limbBorrowChain(ws, dstBase: difference, aBase: self.slots.offset(a), bBase: self.slots.offset(b), count: self.slots.limbCount)
+		_ = limbMultiplyAccumulate(ws, dstBase: self.slots.offset(dst), accBase: difference, srcBase: self.slots.offset(nistModulusSlot), word: borrow, carry: limbNone, count: self.slots.limbCount)
 	end 'subtract'
 
 	export function multiply(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
@@ -362,34 +371,25 @@ type NistModulus
 		let accumulator = self.slots.offset(nistProductSlot)
 		let left = self.slots.offset(a)
 		let right = self.slots.offset(b)
-		let modulus = self.limbs.clone()
+		let modulus = self.slots.offset(nistModulusSlot)
 		let factor = self.inverse
-		let first = workspaceLimbAt(modulus, index: 0)
+		let first = workspaceLimbAt(ws, index: modulus)
+		let reductionCount = try width - 1 otherwise panic("out of range")
 		for index in 0 upto try width + 2 otherwise panic("out of range") 'eachClear'
-			workspaceLimbPut(ws, index: try accumulator + index otherwise panic("out of range"), value: nistZero)
+			workspaceLimbPut(ws, index: try accumulator + index otherwise panic("out of range"), value: limbNone)
 		end 'eachClear'
 		for step in 0 upto width 'eachWord'
 			let word = workspaceLimbAt(ws, index: try right + step otherwise panic("out of range"))
-			var carry = nistZero
-			for index in 0 upto width 'eachProduct'
-				let total = workspaceLimbAt(ws, index: try accumulator + index otherwise panic("out of range")) + workspaceLimbAt(ws, index: try left + index otherwise panic("out of range")) * word + carry
-				workspaceLimbPut(ws, index: try accumulator + index otherwise panic("out of range"), value: total and nistLimbMask)
-				carry = total shr nistLimbBits
-			end 'eachProduct'
+			let carry = limbMultiplyAccumulate(ws, dstBase: accumulator, accBase: accumulator, srcBase: left, word: word, carry: limbNone, count: width)
 			let top = workspaceLimbAt(ws, index: try accumulator + width otherwise panic("out of range")) + carry
-			workspaceLimbPut(ws, index: try accumulator + width otherwise panic("out of range"), value: top and nistLimbMask)
-			workspaceLimbPut(ws, index: try accumulator + width + 1 otherwise panic("out of range"), value: top shr nistLimbBits)
+			workspaceLimbPut(ws, index: try accumulator + width otherwise panic("out of range"), value: top and limbWordMask)
+			workspaceLimbPut(ws, index: try accumulator + width + 1 otherwise panic("out of range"), value: top shr limbWordBits)
 			let low = workspaceLimbAt(ws, index: accumulator)
-			let quotient = (low * factor) and nistLimbMask
-			var shifted = (low + quotient * first) shr nistLimbBits
-			for index in 1 upto width 'eachReduction'
-				let total = workspaceLimbAt(ws, index: try accumulator + index otherwise panic("out of range")) + quotient * workspaceLimbAt(modulus, index: index) + shifted
-				workspaceLimbPut(ws, index: try accumulator + index - 1 otherwise panic("out of range"), value: total and nistLimbMask)
-				shifted = total shr nistLimbBits
-			end 'eachReduction'
+			let quotient = (low * factor) and limbWordMask
+			let shifted = limbMultiplyAccumulate(ws, dstBase: accumulator, accBase: try accumulator + 1 otherwise panic("out of range"), srcBase: try modulus + 1 otherwise panic("out of range"), word: quotient, carry: (low + quotient * first) shr limbWordBits, count: reductionCount)
 			let reducedTop = workspaceLimbAt(ws, index: try accumulator + width otherwise panic("out of range")) + shifted
-			workspaceLimbPut(ws, index: try accumulator + width - 1 otherwise panic("out of range"), value: reducedTop and nistLimbMask)
-			workspaceLimbPut(ws, index: try accumulator + width otherwise panic("out of range"), value: workspaceLimbAt(ws, index: try accumulator + width + 1 otherwise panic("out of range")) + (reducedTop shr nistLimbBits))
+			workspaceLimbPut(ws, index: try accumulator + width - 1 otherwise panic("out of range"), value: reducedTop and limbWordMask)
+			workspaceLimbPut(ws, index: try accumulator + width otherwise panic("out of range"), value: workspaceLimbAt(ws, index: try accumulator + width + 1 otherwise panic("out of range")) + (reducedTop shr limbWordBits))
 		end 'eachWord'
 		settle(ws, dst: dst)
 	end 'multiply'
@@ -403,9 +403,9 @@ type NistModulus
 		self.slots.copy(ws, dst: dst, src: nistOneSlot)
 		for step in 0 upto self.exponent.count() 'eachLimb'
 			let limb = workspaceLimbAt(self.exponent, index: try self.exponent.count() - 1 - step otherwise panic("out of range"))
-			for offset in 1 to nistLimbBits 'eachBit'
+			for offset in 1 to limbWordBits 'eachBit'
 				multiply(ws, dst: dst, a: dst, b: dst)
-				if ((limb shr (nistLimbBits - offset)) and nistOne) == nistOne then multiply(ws, dst: dst, a: dst, b: a)
+				if ((limb shr (limbWordBits - offset)) and nistOne) == nistOne then multiply(ws, dst: dst, a: dst, b: a)
 			end 'eachBit'
 		end 'eachLimb'
 	end 'inverted'
