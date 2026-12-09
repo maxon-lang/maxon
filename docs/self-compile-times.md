@@ -749,6 +749,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-09 | a0806d12 | Runtime: one comparison of spans, one put of a held part, and every spin through one backoff | 228987 | 2844 | 2913 | 2776 | 10285546 | 954.3 | 987.9 | desky x64-windows |  | 1887 |
 | 2026-12-09 | e27cc669 | Inliner: a body one loop deep is copied at every call that flattens a loop; a loop nest still comes in once | 229034 | 2774 | 2861 | 2888 | 10306090 | 963.9 | 999.6 | desky x64-windows |  | 1907 |
 | 2026-12-09 | f9e71e29 | The AES hash's classes share lanes, rounds and finish, and one function picks a span's tier | 229034 | 3096 | 3243 | 3028 | 10305962 | 962.7 | 996.1 | desky x64-windows | C2 +6.4%, ms per 1000 lines +6.4%, Cached +4.1% | 1964 |
+| 2026-12-09 | dea21971 | macOS kqueue changes go through one submission, written apart from a take's events | 229034 | 2900 | 2907 | 2855 | 10305834 | 960.6 | 994.9 | desky x64-windows |  | 1874 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
