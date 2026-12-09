@@ -252,7 +252,7 @@ do not rewrite it by reflex.
 > ## ⭐ THE ONLY TEST: **stage N+1's code CANNOT BE WRITTEN until stage N's commit exists.**
 > Not "easier", not "cleaner" — **cannot**. Only three things make it true, and a staging plan must NAME
 > which and show the evidence: **the SEED WALL** (a declaration the pinned seed does not know is refused by
-> it — a new seed is frozen and published by `tools/seed.ps1` through the coordinating session, never by hand) ·
+> it — a new seed is frozen and published by `tools/seed.ps1` (`tools/seed.sh`) through the coordinating session, never by hand) ·
 > **a PRE-EXISTING RED you did not cause** (its fix is its own commit first — name it **stage 0**) ·
 > **a USER RULING** that the halves are two deliverables.
 > ⚠ Building the compiler through C1 and C2 is NOT on this list — `gate land` does it inside one landing, no commit between.

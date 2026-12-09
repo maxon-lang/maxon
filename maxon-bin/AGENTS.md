@@ -93,7 +93,7 @@ is the gate (`.\tools\gate.ps1 check`): it builds one compiler from the seed (`m
 a distribution must be installed: the step fails without them and never skips), every spec test (failing when one that
 `specs/passed.txt` lists does not pass) and `fuzz`. Every file of `stdlib/` is edited by hand but the curves' generated
 `CombTables.maxon`, which the step `curve tables` holds to what `.\tools\gate.ps1 stdlib` writes.
-`.\tools\seed.ps1` freezes and publishes a new seed from HEAD, which must be pushed: `gate chain` (the current seed reproduces
+`.\tools\seed.ps1` (`./tools/seed.sh`) freezes and publishes a new seed from HEAD, which must be pushed: `gate chain` (the current seed reproduces
 itself), `gate build`, `tools/scripts/freeze-seed.sh` (that compiler builds `maxon-bin/` for each native target, packaged as a
 release archive) and `tools/scripts/publish-seed.sh` (the tag `seed-<date>-<12 characters of HEAD>` pushed, the pre-release
 created, `tools/scripts/seed-tag` written); the pin is then committed. Every gate whose parts include `main` holds the host's
@@ -116,7 +116,7 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   held by the build and the chain, and one to the compiler by its tests (`selftest`) as well, and the full gate
   (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's, whose red is fixed forward. Nothing else is required: no test written first, no test per change, no timing.
 - **A new seed is published only when `maxon-bin/`, `runtime/` or `tools/gate/` is to use a language feature, a built-in or a
-  macOS libSystem import the pinned seed does not have.** Land the feature written without using it, run `.\tools\seed.ps1` on
+  macOS libSystem import the pinned seed does not have.** Land the feature written without using it, run `.\tools\seed.ps1` (`./tools/seed.sh`) on
   the pushed commit, and commit the new pin (`tools/scripts/seed-tag`) on its own; then use the feature.
 - **Add a test only when** a bug would otherwise come back, or nothing in the corpus covers a feature. A test of a part
   of the compiler is a `test 'name'` declaration in a `.maxtest` file of its module's directory, run by

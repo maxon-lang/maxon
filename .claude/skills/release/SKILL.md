@@ -219,7 +219,7 @@ merge keeps the tag an ancestor of `main`; rebased copies would reappear in the 
 
 The seed is the `seed-*` pre-release that `tools/scripts/seed-tag` pins, frozen and independent of releases:
 cutting one changes nothing about what builds `main`, and there is nothing to refresh locally. A new seed
-is made only when a commit needs one: `tools/seed.ps1` freezes and publishes it from the pushed commit before that commit (maxon-bin/AGENTS.md).
+is made only when a commit needs one: `tools/seed.ps1` (`tools/seed.sh`) freezes and publishes it from the pushed commit before that commit (maxon-bin/AGENTS.md).
 `docs/RELEASING.md` owns the procedure.
 
 ## What this skill may not do

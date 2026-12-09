@@ -53,7 +53,7 @@ own build, gates and traps, and those rules load with it:
   builds and checks: `runtime/`, `stdlib/`, `specs/`, `tests/` and `tools/`.
   It says how to build it (`.\tools\gate.ps1 build`, `./tools/gate.sh build`: the fetched seed builds C1, C1 builds
   `maxon-bin/.maxon/maxon`), the gate (`.\tools\gate.ps1 check`, `./tools/gate.sh check`), landing (`gate land`), the seed (the `seed-*`
-  pre-release `tools/scripts/seed-tag` pins, renewed by `tools/seed.ps1`) and the targets. **Where it and this file differ, it wins
+  pre-release `tools/scripts/seed-tag` pins, renewed by `tools/seed.ps1` or `tools/seed.sh`) and the targets. **Where it and this file differ, it wins
   for those trees**: its rules on comments, `match` arms, tests and landing replace the ones below there.
 - **the compiler's skills** — `land` (the gate and `gate land`), `write-self` (writing `maxon-bin/` and `runtime/`),
   `language-change` (a keyword, syntax, rule or diagnostic), `convert-from-maxon` (bringing code and tests of the old

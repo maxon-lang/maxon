@@ -80,7 +80,7 @@ rename` rewrites built-in names by what the checker resolved. New code follows t
   `maxon-bin/backend/abi.tsv`; the built-in types from `maxon-bin/ast/builtins_types.tsv`, the runtime's entries from `maxon-bin/ir/runtime_entries.tsv` and the built-in functions from `maxon-bin/ast/builtins_functions.tsv`, `builtins_library.tsv` and `builtins_raw.tsv`. Run
   `.\tools\gate.ps1 generate` after an edit. A generator that is missing is written first, as a module of `tools/gen/`
   (`tools/gen/README.md`), which the gate's step `generators` runs and diffs.
-- **The seed must compile `maxon-bin/` and `runtime/`.** A language feature reaches them only after `.\tools\seed.ps1` has
+- **The seed must compile `maxon-bin/` and `runtime/`.** A language feature reaches them only after `.\tools\seed.ps1` (`./tools/seed.sh`) has
   published a seed that has it and its pin is committed (`maxon-bin/AGENTS.md`, "Building and testing"), so the feature is written first without using it.
 
 ## 5. Testing

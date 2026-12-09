@@ -11,10 +11,10 @@ it clearly does not apply.
 
 The compiler is `maxon-bin/`, built from the seed (`maxon-bin/AGENTS.md`, "Building and testing"). The seed has the old language, so a change that
 `maxon-bin/` or `runtime/` must follow takes two commits: first the compiler accepts the new form while `maxon-bin/` and
-`runtime/` still use the old one, and `.\tools\seed.ps1` publishes a new seed and its pin is committed; then `maxon-bin/` and `runtime/` move to the new form,
+`runtime/` still use the old one, and `.\tools\seed.ps1` (`./tools/seed.sh`) publishes a new seed and its pin is committed; then `maxon-bin/` and `runtime/` move to the new form,
 and the old one goes. A change that `maxon-bin/` and `runtime/` do not use needs no new seed. A change of a layout that the seed
 bakes into the code it makes and that the runtime shares with it (a String's two words) needs a seed built from the
-uncommitted change, which `tools/seed.ps1` does not make: bring it to the owner before starting.
+uncommitted change, which `tools/seed.ps1` (`tools/seed.sh`) does not make: bring it to the owner before starting.
 
 ## 0. Look at current maxon first
 
