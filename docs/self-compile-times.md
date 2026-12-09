@@ -750,6 +750,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-09 | e27cc669 | Inliner: a body one loop deep is copied at every call that flattens a loop; a loop nest still comes in once | 229034 | 2774 | 2861 | 2888 | 10306090 | 963.9 | 999.6 | desky x64-windows |  | 1907 |
 | 2026-12-09 | f9e71e29 | The AES hash's classes share lanes, rounds and finish, and one function picks a span's tier | 229034 | 3096 | 3243 | 3028 | 10305962 | 962.7 | 996.1 | desky x64-windows | C2 +6.4%, ms per 1000 lines +6.4%, Cached +4.1% | 1964 |
 | 2026-12-09 | dea21971 | macOS kqueue changes go through one submission, written apart from a take's events | 229034 | 2900 | 2907 | 2855 | 10305834 | 960.6 | 994.9 | desky x64-windows |  | 1874 |
+| 2026-12-09 | 14798cbf | Linux and macOS share one POSIX file layer, errno predicates and signal action, and a system call's scratch is uncounted | 229034 | 2867 | 2914 | 2897 | 10306602 | 963.6 | 996.4 | desky x64-windows |  | 1900 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
