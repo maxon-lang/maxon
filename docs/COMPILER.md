@@ -675,7 +675,7 @@ CI never runs the full unshared run, which would add about 7, 15 and 14 minutes 
 compiled on a library of their own by the corpus already (`tests/errors`, `tests/run`), so the errors-only step and the corpus cover the class, and the full run guards the two files that decide the reach. The step keeps and replays no results, which are of the shared run. The corpus compiles
 every program on a library of its own already (`tests/errors`, `tests/run`).
 
-`tests/bench/` holds the benchmarks: a counted loop, nested loops over an array, string building, records and unions, and a
+`tests/bench/` holds the benchmarks: a counted loop, nested loops over an array, string building, records and unions, P-384 signatures and a
 recursive function, each deterministic and ending in the checksum it prints (its `//>` line). The corpus runner leaves
 the directory out, since the programs run long enough to time. Each times its work with `Clock.nowNanos` and prints it last,
 as a `work ns` line. `.\tools\bench.ps1 [-Compiler maxon-bin\.maxon\maxon.exe] [-Target x64-windows|x64-linux] [-Runs 7]` builds each with
@@ -2496,7 +2496,12 @@ what a later pass such as reference counting or an optimization changes.
   loop's own blocks make outside a cold block is of a leaf or of a body whose calls are in turn, down to the rounds that are
   left, the copies add at most `maxLoopOps` (1600), and nothing in it calls a runtime entry or drops (an allocation, which
   a copy whose caller lends its frame's area folds away, aside), so the loop calls nothing and its values stay in
-  registers. A call in a loop is also copied where its constant arguments decide something in the body (a comparison, a
+  registers. The copies that flatten a loop bring each body with a loop of its own (a cycle of its blocks is real) into it
+  at most once, counted over every copy down every call the loop makes (`bringsLoopOnce`): one copy runs the bytes the call
+  ran, where two double the loop's hot code for the same work, so a loop that calls a map's lookup once has the lookup and
+  its probe copied in, and a loop that calls it twice, or that calls `inverted`'s `multiply` twice per bit, is left calling
+  them. Each round counts the calls the loop holds then, so the probe that a round's copy of the lookup brings is copied by
+  the next, and where the copies of two thin readers each bring the probe, both stay calls. A call in a loop is also copied where its constant arguments decide something in the body (a comparison, a
   guard, a branch or a switch on the parameter they are passed to), so they decide it on every iteration, measured by
   walking the body with the branches and switches that those constants decide taken (`prunedCost`), and the walk's hot
   path is at most `siteOps` (80, Go's budget) and a leaf's size or a quarter smaller than the body; the fold after the copy
@@ -2531,7 +2536,10 @@ what a later pass such as reference counting or an optimization changes.
   A call that passes a constant is also copied into a function with no loop that a loop of its own module calls
   (`isCalledFromLoop`), where the copies leave nothing below the call: every call down the callee's tree is of a leaf or of
   a body in turn, down to the rounds that are left (`copiedCost`, the test of a loop's flattening), so the function calls
-  nothing out of what the call brings, and the copies into it add at most `maxStraightOps` (8000). The function runs once
+  nothing out of what the call brings, no body with a loop of its own in the tree is one that another tree the round copies
+  into the function brings (`bringsLoopOnce`, the function counted as a loop's flattening counts the loop), and the copies
+  into it add at most `maxStraightOps` (8000). A copy of a body with a loop gives the function a loop, which ends these
+  copies into it. The function runs once
   for each trip of that loop, so a kernel of field operations that passes slots as constants is the case: each slot's
   offset folds into the reads and writes of the copy. Which functions a loop calls is found when a function asks, from the
   loops (`Analysis` and `LoopFacts`) of the functions of its module that name it and of no others, since a call is copied

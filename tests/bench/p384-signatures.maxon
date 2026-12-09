@@ -1,0 +1,86 @@
+// P-384 ECDSA with one key: signatures of a message whose first byte changes each time (RFC 6979, SHA-384), then the
+// verification of the last one, as many times, against the key's public point.
+
+let count = 100 as Count
+
+let privateKeyBytes = 48 as Count
+
+let messageBytes = 64 as Count
+
+let keyFill = 7 as Byte
+
+let messageFill = 3 as Byte
+
+let byteValues = 256 as Count
+
+// publicHex is the uncompressed public point of the private key of 48 bytes of keyFill.
+let publicHex = "04b01bfc4a2d7fe2095e6627cc5caf9abd153d5b551fe7f6da615da9d1bfd101e8d191e85902c0a34eaa3a16e666880b73059f658c4d6a6e57c0959de80109b0fa6b56bd63d1d5701a93d15322f2267a15526641c60cd07c912a6df58aa993d89b"
+
+function digit(symbol Byte) returns Byte
+	if symbol >= 0x61 then return symbol - 0x57
+	return try symbol - 0x30 otherwise panic("not a hex digit")
+end 'digit'
+
+function fromHex(hex String) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var high = 0 as Byte
+	var isHigh = true
+	for symbol in hex.bytes() 'eachSymbol'
+		if isHigh 'first'
+			high = digit(symbol)
+		end 'first' else 'second'
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("not a hex digit"))
+		end 'second'
+		isHigh = not isHigh
+	end 'eachSymbol'
+	return bytes
+end 'fromHex'
+
+function filled(length Count, value Byte) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for _ in 0 upto length 'fill'
+		bytes.push(value)
+	end 'fill'
+	return bytes
+end 'filled'
+
+// lap prints the time of the phase that began at since, which tools/bench.ps1 and tools/benchrun/ read from the line, and gives the
+// time the next one begins.
+function lap(phase String, since InstantNanos) returns InstantNanos
+	let now = Clock.nowNanos()
+	let elapsed = try (now - since) otherwise panic("the clock went backwards")
+	print("{phase} ns {elapsed}\n")
+	return now
+end 'lap'
+
+function work() returns ExitCode
+	var started = Clock.nowNanos()
+	let key = filled(privateKeyBytes, value: keyFill)
+	let publicKey = fromHex(publicHex)
+	var message = filled(messageBytes, value: messageFill)
+	var signature = ByteArray.create(0)
+	for i in 0 upto count 'sign'
+		try message.set(0, value: (i mod byteValues) as Byte) otherwise panic("an empty message")
+		signature = try EcdsaP384.sign(key, message: message) otherwise panic("the key was refused")
+	end 'sign'
+	started = lap("sign", since: started)
+	var verified = 0 as Count
+	for _ in 0 upto count 'verify'
+		let good = try Ecdsa.verify(EcdsaCurve.p384, publicKey: publicKey, message: message, signature: signature) otherwise false
+		if good then verified = try verified + 1 otherwise panic("verified overflowed")
+	end 'verify'
+	started = lap("verify", since: started)
+	print("verified {verified}\n")
+	return 0
+end 'work'
+
+// main times the work, which tools/bench.ps1 reads from the line it prints after the result.
+function main() returns ExitCode
+	let started = Clock.nowNanos()
+	let code = work()
+	let elapsed = try Clock.nowNanos() - started otherwise panic("the clock went backwards")
+	print("work ns {elapsed}\n")
+	return code
+end 'main'
+
+//> verified 100

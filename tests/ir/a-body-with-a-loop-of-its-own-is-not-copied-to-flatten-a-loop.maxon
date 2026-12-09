@@ -1,0 +1,159 @@
+// The copies that no constant justifies, those that flatten a loop and those that leave a function with no loop calling
+// nothing, bring each body with a loop of its own into that loop or that function once: one copy runs the bytes the call
+// ran, where two would double the loop's hot code for the same work. product's two calls in power's loop of bits keep
+// both calls, and in stepAll, a function with no loop that a loop calls with constant slots, the first copy gives stepAll a
+// loop and the others stay calls. powerOnce's one call is copied, and so is lookup's, with the probe loop its copy brings
+// into sumAll's loop. sumPairs's two lookups each bring probe, so its loop keeps both calls; sumWrapped's two thin readers
+// are copied, and the round after them still finds probe twice in the loop. stepOnce, the second function that main's
+// loop calls, copies square, and the next round the product that square's copy brings, which the round that copied square
+// counted.
+// expect-ir: power calls product
+// expect-ir: stepAll calls product
+// expect-ir: powerOnce does not call product
+// expect-ir: sumAll does not call lookup
+// expect-ir: sumAll does not call probe
+// expect-ir: sumPairs calls lookup
+// expect-ir: sumWrapped calls probe
+// expect-ir: stepOnce does not call square
+// expect-ir: stepOnce does not call product
+
+typealias Word = bits(64)
+
+typealias Words = Array with Word
+
+let width = 4
+
+let scratch = 24
+
+let slotCount = 32
+
+let probeSlots = 8
+
+let halfMask = 0xFFFFFFFF as Word
+
+let halfBits = 32
+
+function wordAt(ws Words, at Count) returns Word
+	return try ws.get(at) otherwise panic("a slot past the workspace")
+end 'wordAt'
+
+function putWord(mutates ws Words, at Count, value Word)
+	try ws.set(at, value: value) otherwise panic("a slot past the workspace")
+end 'putWord'
+
+function product(mutates ws Words, dst Count, a Count, b Count)
+	for i in 0 upto width * 2 'clear'
+		putWord(ws, at: scratch + i, value: 0)
+	end 'clear'
+	for i in 0 upto width 'rows'
+		let word = wordAt(ws, at: try b + i otherwise panic("out of range"))
+		var carry = 0 as Word
+		for j in 0 upto width 'columns'
+			let at = scratch + i + j
+			let total = wordAt(ws, at: at) + wordAt(ws, at: try a + j otherwise panic("out of range")) * word + carry
+			putWord(ws, at: at, value: total and halfMask)
+			carry = total shr halfBits
+		end 'columns'
+		putWord(ws, at: scratch + i + width, value: carry)
+	end 'rows'
+	for i in 0 upto width 'copyOut'
+		putWord(ws, at: try dst + i otherwise panic("out of range"), value: wordAt(ws, at: scratch + i))
+	end 'copyOut'
+end 'product'
+
+function power(mutates ws Words, dst Count, a Count, exponent Word)
+	for offset in 1 to halfBits 'eachBit'
+		product(ws, dst: dst, a: dst, b: dst)
+		if ((exponent shr (halfBits - offset)) and 1) == 1 then product(ws, dst: dst, a: dst, b: a)
+	end 'eachBit'
+end 'power'
+
+function powerOnce(mutates ws Words, dst Count, a Count, count Count)
+	for _ in 0 upto count 'eachStep'
+		product(ws, dst: dst, a: dst, b: a)
+	end 'eachStep'
+end 'powerOnce'
+
+function stepAll(mutates ws Words)
+	product(ws, dst: 0, a: 4, b: 8)
+	product(ws, dst: 12, a: 0, b: 16)
+	product(ws, dst: 4, a: 12, b: 8)
+end 'stepAll'
+
+function probe(ws Words, key Word) returns Count
+	let tag = ((key * 0x9E3779B97F4A7C15) xor (key shr 29)) and halfMask
+	let low = key and 0xFF
+	for i in 0 upto ws.count() 'slots'
+		let word = wordAt(ws, at: i)
+		if word == key or word == tag then return i
+		if (word and 0xFF) == low and (word shr 8) == (tag shr 8) then return i
+		if (word xor tag) == (key xor halfMask) then return i
+	end 'slots'
+	return ws.count()
+end 'probe'
+
+function lookup(ws Words, key Word) returns Word
+	let at = probe(ws, key: key)
+	let value = try at + probeSlots otherwise panic("out of range")
+	if value >= ws.count() then return 0
+	return wordAt(ws, at: value)
+end 'lookup'
+
+function probeOf(ws Words, key Word) returns Count
+	return probe(ws, key: key)
+end 'probeOf'
+
+function probeAfter(ws Words, key Word) returns Count
+	return probe(ws, key: key xor 1)
+end 'probeAfter'
+
+function sumAll(ws Words, count Count) returns Word
+	var total = 0 as Word
+	for i in 0 upto count 'eachKey'
+		total = total + lookup(ws, key: i as Word)
+	end 'eachKey'
+	return total
+end 'sumAll'
+
+function sumPairs(ws Words, count Count) returns Word
+	var total = 0 as Word
+	for i in 0 upto count 'eachKey'
+		total = total + lookup(ws, key: i as Word) + lookup(ws, key: (i as Word) xor 1)
+	end 'eachKey'
+	return total
+end 'sumPairs'
+
+function sumWrapped(ws Words, count Count) returns Count
+	var total = 0 as Count
+	for i in 0 upto count 'eachKey'
+		total = try total + probeOf(ws, key: i as Word) + probeAfter(ws, key: i as Word) otherwise panic("out of range")
+	end 'eachKey'
+	return total
+end 'sumWrapped'
+
+function square(mutates ws Words, at Count)
+	product(ws, dst: at, a: at, b: at)
+	putWord(ws, at: at, value: wordAt(ws, at: at) xor 1)
+end 'square'
+
+function stepOnce(mutates ws Words) returns Word
+	square(ws, at: 8)
+	return wordAt(ws, at: 8)
+end 'stepOnce'
+
+function main() returns ExitCode
+	var ws = Words.create(0)
+	for i in 0 upto slotCount 'fill'
+		ws.push((i * 1000003 + 7) as Word and halfMask)
+	end 'fill'
+	var once = 0 as Word
+	for _ in 0 upto 3 'steps'
+		stepAll(ws)
+		once = once + stepOnce(ws)
+	end 'steps'
+	power(ws, dst: 16, a: 20, exponent: 0xDEADBEEF)
+	powerOnce(ws, dst: 16, a: 20, count: 5)
+	print("{wordAt(ws, at: 0)} {wordAt(ws, at: 16)} {once}\n")
+	print("{sumAll(ws, count: 12)} {sumPairs(ws, count: 12)} {sumWrapped(ws, count: 12)}\n")
+	return 0
+end 'main'
