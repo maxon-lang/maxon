@@ -747,6 +747,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-09 | c30d56bb | Optimizer: a test of a comparison is the opposite comparison; runtime: one flag lock, one message start, one segmented-table carve | 228941 | 2807 | 2903 | 2845 | 10295722 | 962.2 | 996.9 | desky x64-windows |  | 1879 |
 | 2026-12-09 | 75608fdb | Inliner: a copy no constant justifies brings each looping body into a loop or a straight function once | 228973 | 2842 | 2857 | 2846 | 10283370 | 956.2 | 991.1 | desky x64-windows |  | 1885 |
 | 2026-12-09 | a0806d12 | Runtime: one comparison of spans, one put of a held part, and every spin through one backoff | 228987 | 2844 | 2913 | 2776 | 10285546 | 954.3 | 987.9 | desky x64-windows |  | 1887 |
+| 2026-12-09 | e27cc669 | Inliner: a body one loop deep is copied at every call that flattens a loop; a loop nest still comes in once | 229034 | 2774 | 2861 | 2888 | 10306090 | 963.9 | 999.6 | desky x64-windows |  | 1907 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
