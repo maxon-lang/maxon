@@ -193,15 +193,16 @@ export type Settling
 	export var spent as sys.Nanos
 	export var windows as Count
 	export var quiet as bool
-	// last is the other use of the last window, in processors.
+	// last is the other use of the last window, in processors, and readings that of each window.
 	export var last as FullRangeFloat
+	var readings as sys.Figures
 	// leastSpent is the time of the first settledWindows windows, which every wait takes.
 	var leastSpent as sys.Nanos
 	var calmWindows as Count
 	var processors as Count
 
 	export static function make(processors Count) returns Settling
-		return Settling{spent: 0, windows: 0, quiet: false, last: 0.0, leastSpent: 0, calmWindows: 0, processors: processors}
+		return Settling{spent: 0, windows: 0, quiet: false, last: 0.0, readings: sys.Figures.create(0), leastSpent: 0, calmWindows: 0, processors: processors}
 	end 'make'
 
 	export function wantsAnother() returns bool
@@ -220,6 +221,7 @@ export type Settling
 			calmWindows = 1
 		end 'moved'
 		last = use
+		readings.push(use)
 		windows = try windows + 1 otherwise panic("selftime: too many windows")
 		if windows <= settledWindows then leastSpent = try leastSpent + span otherwise panic("selftime: a wait past i64.max")
 		spent = try spent + span otherwise panic("selftime: a wait past i64.max")
@@ -234,7 +236,11 @@ export type Settling
 	// words say what came of the wait before what, naming the busiest processes of the last window when it did not settle.
 	export function words(what String, uses Uses) returns String
 		let seconds = (spent as FullRangeFloat) / secondNanos
-		let used = "other processes used {last:.2} of {processors} processors"
+		var each = StringArray.create(0)
+		for r in readings 'readings'
+			each.push("{r:.2}")
+		end 'readings'
+		let used = "other processes used {last:.2} of {processors} processors (each window: {each.joined(separator: " ")})"
 		if quiet then return "the machine settled before {what} in {seconds:.1} s: {used}"
 		return "the machine did not settle before {what} in {seconds:.0} s: {used}, more than the {shareOf(settleShare, processors: processors):.2} of a settled machine{busiest(uses)}"
 	end 'words'

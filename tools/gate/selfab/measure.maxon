@@ -121,16 +121,19 @@ export function parseCounts(out String) returns CheckCounts throws sys.Failure
 	return counts
 end 'parseCounts'
 
-// median is the middle of the times, the mean of the two middle ones, truncated, for an even count.
-export function median(times Times) returns sys.Nanos
-	var sorted = times.clone()
-	sorted.sort()
-	let middle = sorted.count() / 2
-	let upper = try sorted.get(middle) otherwise panic("selfab: the median of no times")
-	if sorted.count() mod 2 == 1 then return upper
-	let lower = try sorted.get(middle - 1) otherwise panic("selfab: the median of no times")
-	return (try lower + upper otherwise panic("selfab: times past i64.max nanoseconds")) / 2
+// median is the middle of the times in nanoseconds, the mean of the two middle ones for an even count.
+export function median(times Times) returns FullRangeFloat
+	var figures = sys.Figures.create(0)
+	for t in times 'times'
+		figures.push(t as FullRangeFloat)
+	end 'times'
+	return sys.median(figures)
 end 'median'
+
+// medianMillis is the median of the times in milliseconds.
+export function medianMillis(times Times) returns FullRangeFloat
+	return median(times) / (sys.millisecond as FullRangeFloat)
+end 'medianMillis'
 
 // ratio is the float a over b.
 export function ratio(a sys.Nanos, over sys.Nanos) returns FullRangeFloat
@@ -191,11 +194,11 @@ export function timesText(title String, a String, b String, timesA Times, timesB
 	let range = ratioRange(timesA, timesB: timesB)
 	var out = "{title}, {timesA.count()} runs each, interleaved\n"
 	out = "{out}{sideText(a, times: timesA)}{sideText(b, times: timesB)}"
-	return "{out}  B/A of the medians {ratio(median(timesB), over: median(timesA)):.4}; B/A by pair of runs {range.low:.4}-{range.high:.4}\n"
+	return "{out}  B/A of the medians {median(timesB) / median(timesA):.4}; B/A by pair of runs {range.low:.4}-{range.high:.4}\n"
 end 'timesText'
 
 function sideText(name String, times Times) returns String
-	return "  {sys.padRight(name, width: 28)} median {sys.milliseconds(median(times)):7.1} ms  range {sys.milliseconds(minimumOf(times)):7.1}-{sys.milliseconds(maximumOf(times)):7.1} ms\n"
+	return "  {sys.padRight(name, width: 28)} median {medianMillis(times):7.1} ms  range {sys.milliseconds(minimumOf(times)):7.1}-{sys.milliseconds(maximumOf(times)):7.1} ms\n"
 end 'sideText'
 
 // Sides are indexes of the sides, 0 for A and 1 for B.

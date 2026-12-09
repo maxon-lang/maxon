@@ -27,8 +27,6 @@ let perLineSkipped = "line count changed, per-line watch skipped"
 // linesPerThousand is what the lines of maxon-bin/ are divided by for the time per thousand lines.
 let linesPerThousand = 1000.0
 
-typealias Figures = Array with FullRangeFloat
-
 // Watch is what the watch says of a new row.
 export type Watch
 	// cell is the row's Watch cell, "" when nothing rose.
@@ -54,18 +52,6 @@ export type Watch
 		return note.clone()
 	end 'text'
 end 'Watch'
-
-// median is the middle of the values, the mean of the two in the middle for an even count. It is 0 for none.
-function median(values Figures) returns FullRangeFloat
-	if values.count() == 0 then return 0.0
-	var sorted = values.clone()
-	sorted.sort()
-	let middle = sorted.count() / 2
-	let upper = try sorted.get(middle) otherwise panic("selftime: the median of no figures")
-	if sorted.count() mod 2 == 1 then return upper
-	let lower = try sorted.get(middle - 1) otherwise panic("selftime: the median of no figures")
-	return (lower + upper) / 2.0
-end 'median'
 
 // percentOver is by how many percent the value is over the base.
 function percentOver(value FullRangeFloat, base FullRangeFloat) returns FullRangeFloat
@@ -151,12 +137,12 @@ function watchCached(rows Rows, record Record, mutates found Findings) returns C
 	if record.cached == 0 then return 0
 	let history = machineHistory(rows, record: record, of: History.cached)
 	if history.count() == 0 then return 0
-	var times = Figures.create(0)
+	var times = sys.Figures.create(0)
 	for row in history 'rows'
 		times.push(row.cached)
 	end 'rows'
 	let cached = sys.milliseconds(record.cached)
-	let medianTime = median(times)
+	let medianTime = sys.median(times)
 	let rise = percentOver(cached, base: medianTime)
 	if rise > watchPercent 'rose'
 		found.cells.push("Cached +{rise:.1}%")
@@ -171,15 +157,15 @@ function watchC2(rows Rows, record Record, mutates found Findings, mutates note 
 	if record.c2 == 0 or record.lines == 0 then return 0
 	let history = machineHistory(rows, record: record, of: History.c2)
 	if history.count() == 0 then return 0
-	var times = Figures.create(0)
-	var perThousand = Figures.create(0)
+	var times = sys.Figures.create(0)
+	var perThousand = sys.Figures.create(0)
 	for row in history 'rows'
 		times.push(row.c2)
 		if magnitude(percentOver(row.lines as FullRangeFloat, base: record.lines as FullRangeFloat)) <= watchLinesPercent then perThousand.push(row.c2 / ((row.lines as FullRangeFloat) / linesPerThousand))
 	end 'rows'
 	let c2 = record.millis()
 	let perKiloline = record.millisPerThousandLines()
-	let medianTime = median(times)
+	let medianTime = sys.median(times)
 	let timeRise = percentOver(c2, base: medianTime)
 	if timeRise > watchPercent 'rose'
 		found.cells.push("C2 +{timeRise:.1}%")
@@ -189,7 +175,7 @@ function watchC2(rows Rows, record Record, mutates found Findings, mutates note 
 		note = perLineSkipped.clone()
 		return history.count()
 	end 'skipped'
-	let medianPer = median(perThousand)
+	let medianPer = sys.median(perThousand)
 	let perRise = percentOver(perKiloline, base: medianPer)
 	if perRise > watchPercent 'perRose'
 		found.cells.push("ms per 1000 lines +{perRise:.1}%")
