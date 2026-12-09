@@ -24,7 +24,7 @@ x64 Windows, x64 Linux and arm64 macOS (and arm64 Linux, which the gate does not
 `tools/scripts/fetch-seed.sh --if-stale` (with an authenticated `gh`) on every start so absent or stale seeds are replaced, and on
 a failed build of `tools/gate/` report `build tools/gate failed (exit N, seed TAG TARGET)` (or `seed none`). Build-only scripts
 (`tools/scripts/build-from-seed.sh`, `tools/scripts/cross-target-gate.sh`) refuse a missing, unrecorded or mismatched seed naming the
-pinned tag and target, the recorded one or `none`, and `tools/scripts/fetch-seed.sh`. `tools/seed.ps1` freezes and publishes a new seed
+pinned tag and target, the recorded one or `none`, and `tools/scripts/fetch-seed.sh`. `tools/seed.ps1` (`tools/seed.sh` on Linux and macOS) freezes and publishes a new seed
 (`maxon-bin/AGENTS.md`, "Building and testing"). No binary is committed. The day-to-day compiler is built from the host's
 seed:
 
@@ -4526,10 +4526,10 @@ differs from Maxon" in the same change. A change to the syntax touches many prog
   (`tools/gen/grammar/grammar.maxtest`) and the converter (`tools/convert/`), which `maxon test tools/convert` finds.
 - **The seed.** The pinned seed (`tools/scripts/seed-tag`) has the language as it was when it was built, and it must compile `maxon-bin/` and `runtime/`.
   A change that `maxon-bin/` or `runtime/` must follow therefore takes two commits: first the compiler accepts the new form while
-  `maxon-bin/` and `runtime/` still use the old one, and `.\tools\seed.ps1` publishes a new seed and its pin is committed; then `maxon-bin/` and
+  `maxon-bin/` and `runtime/` still use the old one, and `.\tools\seed.ps1` (`./tools/seed.sh`) publishes a new seed and its pin is committed; then `maxon-bin/` and
   `runtime/` move to the new form and the old one goes. A change that they do not use needs no new seed. A change of a layout
   that the seed bakes into the code it makes and the runtime shares with it (a String's two words) needs a seed built from
-  the uncommitted change, which `tools/seed.ps1` does not make: bring such a change to the owner before starting it.
+  the uncommitted change, which neither `tools/seed.ps1` nor `tools/seed.sh` makes: bring such a change to the owner before starting it.
 - **`.\tools\gate.ps1 check`** runs every check this repository requires (see "Tests"), writing the generated files again first
   (a generated file that changed fails the run, named and left written for committing),
   and stops at the first failure. The seed builds `maxon-bin/` as `maxon-bin\.maxon\maxon.exe`, which runs every later step, so a change that only the compiled

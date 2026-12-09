@@ -33,12 +33,12 @@ be deleted or superseded without breaking the build of any commit. A seed pre-re
 frozen; a different compiler is a different `seed-*` tag. `fetch-seed.sh` refuses an archive that does not
 match the release's `SHA256SUMS`.
 
-### Renewing the seed — `tools/seed.ps1`
+### Renewing the seed — `tools/seed.ps1` and `tools/seed.sh`
 
 The seed is renewed only when `maxon-bin/` or `runtime/` is to use a language feature the seed does not compile
 (`maxon-bin/AGENTS.md`, "Building and testing"): land the feature written without using it, then renew, and commit
-the new pin on its own. `.\tools\seed.ps1` is the freeze and the publish in one command, run on x64 Windows with Git for
-Windows' `bash` and an authenticated `gh`:
+the new pin on its own. `.\tools\seed.ps1` on Windows, with Git for Windows' `bash`, and `./tools/seed.sh` on Linux and macOS are the freeze and the
+publish in one command, the same four steps with the same arguments, each needing an authenticated `gh`:
 
 1. `gate chain` proves that the seed that builds the tree reproduces itself (the seed builds C1, C1 builds C2, C2 builds a C3
    identical to it);

@@ -7,9 +7,9 @@ $gitBash = Join-Path (Split-Path (Split-Path (Get-Command git).Source)) 'bin\bas
 $repoRoot = Split-Path $PSScriptRoot
 Push-Location $repoRoot
 try {
-	& "$repoRoot\gate.ps1" chain
+	& "$PSScriptRoot\gate.ps1" chain
 	if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-	& "$repoRoot\gate.ps1" build
+	& "$PSScriptRoot\gate.ps1" build
 	if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 	& $gitBash tools/scripts/freeze-seed.sh @args
 	if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

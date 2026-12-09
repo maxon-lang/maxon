@@ -2,7 +2,7 @@
 #
 # Freeze this tree's compiler as a bootstrap seed: build it for the four native targets, package each
 # like a release archive, and write SHA256SUMS and the release notes. It publishes nothing and does not
-# move the pin: `tools/seed.ps1` runs it after `gate chain`, then `tools/scripts/publish-seed.sh` publishes and pins what it wrote.
+# move the pin: `tools/seed.ps1` and `tools/seed.sh` run it after `gate chain`, then `tools/scripts/publish-seed.sh` publishes and pins what it wrote.
 #
 # ⭐ A SEED IS A COMPILER THAT ACCEPTS THE TREE IT BUILDS. `tools/scripts/fetch-seed.sh` downloads the tag
 # `tools/scripts/seed-tag` names, and `tools/scripts/build-from-seed.sh` builds the tree with it.
@@ -13,7 +13,7 @@
 # sources are read.
 #
 # ⛔ THE COMPILER THAT RUNS THIS MUST BE BUILT FROM THE COMMIT IT FREEZES: the gate's compiler at
-# `maxon-bin/.maxon/` after `./tools/gate.sh compiler` or `.uild.ps1`. The seed is whatever
+# `maxon-bin/.maxon/` after `./tools/gate.sh build` or `.\tools\gate.ps1 build`. The seed is whatever
 # that compiler writes for each target, so a slot older than a source it compiles freezes a compiler
 # the tree no longer describes. This script refuses a slot older than any source under `maxon-bin/`,
 # `stdlib/` or `runtime/` (prose is not source), and refuses an uncommitted change under those

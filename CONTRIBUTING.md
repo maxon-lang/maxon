@@ -114,7 +114,7 @@ in this repo to fall back on — a frozen seed compiler, pinned in the repositor
 
 > Every command of the repository is a command of the gate, a Maxon program in `tools/gate/`: `.\tools\gate.ps1 <command>` in PowerShell
 > on Windows and `./tools/gate.sh <command>` on Linux and macOS. The scripts that call it (`tools/gate.ps1 build`, `tools/gate.ps1 check`, `tools/gate.sh check`, ...)
-> only name a command, so every host runs the same steps. On Windows, `tools/seed.ps1` and the `tools/scripts/*.sh` it runs need the
+> only name a command, so every host runs the same steps. On Windows, `tools/seed.ps1` (`tools/seed.sh` on Linux and macOS) and the `tools/scripts/*.sh` it runs need the
 > `bash` of Git for Windows, not WSL's.
 
 ### Build and test

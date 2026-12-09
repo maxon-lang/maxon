@@ -8,7 +8,7 @@
 # compiler reports is the one derived from the ref (a tag `v<version>` or a branch `release/<version>`).
 #
 # ⛔ A TREE DECLARING WHAT THE PINNED SEED DOES NOT KNOW CANNOT BE BUILT BY IT: the cure is a new seed frozen from
-# a commit the old seed builds (`tools/seed.ps1`, maxon-bin/AGENTS.md), which the refused change then lands on.
+# a commit the old seed builds (`tools/seed.ps1`, `tools/seed.sh`, maxon-bin/AGENTS.md), which the refused change then lands on.
 
 set -euo pipefail
 
