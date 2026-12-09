@@ -57,7 +57,7 @@ let classStepBytes = 8 as Count
 
 let classStepShift = 3 as Count
 
-// smallestBoxBytes is the least room a slot has for its box, so that alloc zeroes the first two words of a box it
+// smallestBoxBytes is the least room a slot has for its box, so that zeroSlot zeroes the first two words of a box it
 // reuses with no test of its size: most boxes are of two or three words.
 let smallestBoxBytes = 16 as Count
 
@@ -116,24 +116,9 @@ function alloc(bytes Count) returns Count
 	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
 	if heap == noHeap then return allocFirst(bytes)
 	countAlloc(heap, bytes: bytes)
-	var key = __Raw.wrappingAdd(bytes, right: classStepBytes - 1) and wordRoundMask
-	if bytes > linearLimitBytes 'above'
-		if bytes > largestSmallBytes then return allocLarge(heap, bytes: largeBytesOf(bytes), zeroed: true)
-		key = doublingKey(bytes)
-	end 'above'
-	let top = __Raw.loadWord(heap, offset: key)
-	let box = __Raw.loadWord(top, offset: 0)
-	if box == noBox then return allocFresh(heap, key: key, bytes: bytes)
-	__Raw.storeWord(heap, offset: key, value: __Raw.wrappingSub(top, right: wordBytes))
-	__Raw.storeWord(box, offset: 0, value: 0)
-	__Raw.storeWord(box, offset: wordBytes, value: 0)
-	if bytes > smallestBoxBytes 'more'
-		var done = smallestBoxBytes
-		while done < bytes 'zero'
-			__Raw.storeWord(box, offset: done, value: 0)
-			done = __Raw.wrappingAdd(done, right: wordBytes)
-		end 'zero'
-	end 'more'
+	let box = classPop(heap, bytes: bytes)
+	if box == noBox then return classMiss(heap, bytes: bytes, zeroed: true)
+	zeroSlot(box, bytes: bytes)
 	return box
 end 'alloc'
 
@@ -143,17 +128,54 @@ function allocUnzeroed(bytes Count) returns Count
 	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
 	if heap == noHeap then return allocFirst(bytes)
 	countAlloc(heap, bytes: bytes)
-	var key = __Raw.wrappingAdd(bytes, right: classStepBytes - 1) and wordRoundMask
-	if bytes > linearLimitBytes 'above'
-		if bytes > largestSmallBytes then return allocLarge(heap, bytes: largeBytesOf(bytes), zeroed: false)
-		key = doublingKey(bytes)
-	end 'above'
-	let top = __Raw.loadWord(heap, offset: key)
-	let box = __Raw.loadWord(top, offset: 0)
-	if box == noBox then return allocFresh(heap, key: key, bytes: bytes)
-	__Raw.storeWord(heap, offset: key, value: __Raw.wrappingSub(top, right: wordBytes))
+	let box = classPop(heap, bytes: bytes)
+	if box == noBox then return classMiss(heap, bytes: bytes, zeroed: false)
 	return box
 end 'allocUnzeroed'
+
+// classPop is a slot of the linear class of a number of bytes popped off its stack in heap, the running thread's, or noBox
+// where the class is not linear or its stack is empty, for classMiss. It and zeroSlot are leaves, so each allocator's hit path
+// is straight-line in its own frame, and its one call, classMiss, ends its path, so the frame saves no register.
+function classPop(heap Count, bytes Count) returns Count
+	if bytes > linearLimitBytes then return noBox
+	return popSlot(heap, key: linearKey(bytes))
+end 'classPop'
+
+// classMiss is a box of a number of bytes of heap, zeroed where zeroed says, where classPop gave none: a fresh slot of an
+// empty linear class (allocFresh), a large box past largestSmallBytes, or a slot of a doubling class.
+function classMiss(heap Count, bytes Count, zeroed bool) returns Count
+	if bytes <= linearLimitBytes then return allocFresh(heap, key: linearKey(bytes), bytes: bytes)
+	if bytes > largestSmallBytes then return allocLarge(heap, bytes: largeBytesOf(bytes), zeroed: zeroed)
+	let key = doublingKey(bytes)
+	let box = popSlot(heap, key: key)
+	if box == noBox then return allocFresh(heap, key: key, bytes: bytes)
+	if zeroed then zeroSlot(box, bytes: bytes)
+	return box
+end 'classMiss'
+
+// linearKey is the key of the class of a box of at most linearLimitBytes: its size rounded up to a word.
+function linearKey(bytes Count) returns Count
+	return __Raw.wrappingAdd(bytes, right: classStepBytes - 1) and wordRoundMask
+end 'linearKey'
+
+// popSlot is a slot popped off the stack of the class of key in heap, or noBox where the stack is empty.
+function popSlot(heap Count, key Count) returns Count
+	let top = __Raw.loadWord(heap, offset: key)
+	let box = __Raw.loadWord(top, offset: 0)
+	if box != noBox then __Raw.storeWord(heap, offset: key, value: __Raw.wrappingSub(top, right: wordBytes))
+	return box
+end 'popSlot'
+
+// zeroSlot zeroes the first bytes of a reused slot, at least its first two words.
+function zeroSlot(box Count, bytes Count)
+	__Raw.storeWord(box, offset: 0, value: 0)
+	__Raw.storeWord(box, offset: wordBytes, value: 0)
+	var done = smallestBoxBytes
+	while done < bytes 'zero'
+		__Raw.storeWord(box, offset: done, value: 0)
+		done = __Raw.wrappingAdd(done, right: wordBytes)
+	end 'zero'
+end 'zeroSlot'
 
 // allocFirst is the first alloc of a thread, which makes its heap.
 function allocFirst(bytes Count) returns Count
@@ -182,20 +204,9 @@ function allocUncounted(bytes Count) returns Count
 		_ = newHeapRecord()
 		return allocUncounted(bytes)
 	end 'first'
-	var key = __Raw.wrappingAdd(bytes, right: classStepBytes - 1) and wordRoundMask
-	if bytes > linearLimitBytes 'above'
-		if bytes > largestSmallBytes then return allocLarge(heap, bytes: largeBytesOf(bytes), zeroed: true)
-		key = doublingKey(bytes)
-	end 'above'
-	let top = __Raw.loadWord(heap, offset: key)
-	let box = __Raw.loadWord(top, offset: 0)
-	if box == noBox then return allocFresh(heap, key: key, bytes: bytes)
-	__Raw.storeWord(heap, offset: key, value: __Raw.wrappingSub(top, right: wordBytes))
-	var done = 0 as Count
-	while done < bytes 'zero'
-		__Raw.storeWord(box, offset: done, value: 0)
-		done = __Raw.wrappingAdd(done, right: wordBytes)
-	end 'zero'
+	let box = classPop(heap, bytes: bytes)
+	if box == noBox then return classMiss(heap, bytes: bytes, zeroed: true)
+	zeroSlot(box, bytes: bytes)
 	return box
 end 'allocUncounted'
 
@@ -208,14 +219,7 @@ function freeUncounted(box Count)
 		freeOther(heap, box: box, header: header, counted: false)
 		return
 	end 'other'
-	let key = header and heapKeyMask
-	let top = __Raw.wrappingAdd(__Raw.loadWord(heap, offset: key), right: wordBytes)
-	if top == __Raw.loadWord(heap, offset: __Raw.wrappingAdd(key, right: heapLimitsOffset)) 'full'
-		freeFull(heap, key: key, box: box)
-		return
-	end 'full'
-	__Raw.storeWord(top, offset: 0, value: box)
-	__Raw.storeWord(heap, offset: key, value: top)
+	freeOwned(heap, key: header and heapKeyMask, box: box)
 end 'freeUncounted'
 
 // grownBox is a buffer of bytes that holds the first kept bytes of box, a buffer of held bytes or noBox: box itself where
@@ -273,15 +277,20 @@ function free(box Count)
 		return
 	end 'other'
 	addWord(heap, offset: heapFreesOffset, change: 1)
-	let key = header and heapKeyMask
+	freeOwned(heap, key: header and heapKeyMask, box: box)
+end 'free'
+
+// freeOwned gives back a box of heap, the running thread's, uncounted: onto the stack of its key, or by freeFull where the
+// stack has no room. freeFull stays apart so that freeOwned's one call ends its path and the inliner copies it into free and
+// freeUncounted (isThin).
+function freeOwned(heap Count, key Count, box Count)
 	let top = __Raw.wrappingAdd(__Raw.loadWord(heap, offset: key), right: wordBytes)
 	if top == __Raw.loadWord(heap, offset: __Raw.wrappingAdd(key, right: heapLimitsOffset)) 'full'
 		freeFull(heap, key: key, box: box)
 		return
 	end 'full'
-	__Raw.storeWord(top, offset: 0, value: box)
-	__Raw.storeWord(heap, offset: key, value: top)
-end 'free'
+	pushFreed(heap, key: key, top: top, box: box)
+end 'freeOwned'
 
 // freeFull is a free that the stack of the box's key has no room for: a large box, whose key's stack is always full, or
 // a box of a class whose stack must grow first.
@@ -290,10 +299,14 @@ function freeFull(heap Count, key Count, box Count)
 		freeLarge(heap, box: box)
 		return
 	end 'large'
-	let top = growStack(heap, key: key)
+	pushFreed(heap, key: key, top: growStack(heap, key: key), box: box)
+end 'freeFull'
+
+// pushFreed puts a freed box on the stack of key in heap, at top, the word above the stack's top.
+function pushFreed(heap Count, key Count, top Count, box Count)
 	__Raw.storeWord(top, offset: 0, value: box)
 	__Raw.storeWord(heap, offset: key, value: top)
-end 'freeFull'
+end 'pushFreed'
 
 // freeOther frees a box that the running thread's heap (heap, or noHeap before its first alloc) did not make: a large box's
 // block goes back from the running thread, and a slot onto the list of the heap that owns it. The running thread counts the
