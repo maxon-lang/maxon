@@ -284,3 +284,125 @@ test 'a scalar slot written from or read into a register of another kind stays i
 	expectOps(f, op: ir.Opcode.opStoreSlot, count: 1, label: "the slots after construction")
 	expectOps(f, op: ir.Opcode.opLoadSlot, count: 1, label: "the slots after construction")
 end 'a scalar slot written from or read into a register of another kind stays in the frame'
+
+// unknownIn is a register of block that the fold cannot know: the function's first parameter.
+function unknownIn(mutates b ir.BpFn, block ir.BlockID) returns ir.Reg
+	let r = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(block, i: ir.newLoadParam(r, param: 0))
+	return r
+end 'unknownIn'
+
+// branchOnNonzero ends block with a branch on whether x is other than 0.
+function branchOnNonzero(mutates b ir.BpFn, block ir.BlockID, x ir.Reg, ifTrue ir.BlockID, ifFalse ir.BlockID)
+	let zero = b.konst(block, value: 0)
+	let nonzero = b.cmp(block, op: ir.CmpOp.cmpNe, left: x, right: zero)
+	b.b.terminate(block, t: ir.newBranch(nonzero, ifTrue: ifTrue, ifFalse: ifFalse))
+end 'branchOnNonzero'
+
+// foldedBlocks folds f, holds it to the verifier's rules for IR the optimizer left, requires count blocks of it, and gives it.
+function foldedBlocks(p ast.Project, consumes f ir.IrFunction, count Count, label String) returns ir.IrFunction
+	var g = f
+	var fold = Fold.new()
+	fold.foldFunction(g, raises: true)
+	let problems = ir.verifyIr(p, tt: ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: g, optimized: true)
+	if problems.count() > 0 then panic("{label}: {problems.get(0)}")
+	if g.blocks.count() != count then panic("{label}: {g.blocks.count()} blocks, not {count}")
+	return g
+end 'foldedBlocks'
+
+test 'a chain of three blocks that each only jump on is one block'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	let entry = b.block()
+	let middle = b.block()
+	let last = b.block()
+	let x = unknownIn(b, block: entry)
+	b.b.terminate(entry, t: ir.newJump(middle))
+	let sum = b.bin(middle, op: ir.BinOp.binAdd, left: x, right: x, fail: ir.noBlock)
+	b.b.terminate(middle, t: ir.newJump(last))
+	let product = b.bin(last, op: ir.BinOp.binMul, left: sum, right: x, fail: ir.noBlock)
+	b.b.terminate(last, t: ir.newRet(product))
+	let f = foldedBlocks(p, f: b.b.finish(), count: 1, label: "chain")
+	expectOps(f, op: ir.Opcode.opBin, count: 2, label: "chain")
+end 'a chain of three blocks that each only jump on is one block'
+
+// A block that one jump enters has its parameter made the jump's argument, so it keeps none where it is absorbed.
+test 'a block whose one edge in is a jump with an argument is absorbed and reads the argument'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	let entry = b.block()
+	let next = b.block()
+	let x = unknownIn(b, block: entry)
+	b.jumpTo(entry, target: next, args: ir.regs1(x))
+	let got = b.param(next)
+	let sum = b.bin(next, op: ir.BinOp.binAdd, left: got, right: got, fail: ir.noBlock)
+	b.b.terminate(next, t: ir.newRet(sum))
+	let f = foldedBlocks(p, f: b.b.finish(), count: 1, label: "argument")
+	if f.blockParams.count() != 0 then panic("argument: {f.blockParams.count()} block parameters are left")
+	if ir.binLeft(f.instrAt(1)) != x then panic("argument: the addition reads %{ir.binLeft(f.instrAt(1))}, not %{x}")
+end 'a block whose one edge in is a jump with an argument is absorbed and reads the argument'
+
+// The block that both a jump and a failure go to has two edges in, one of them through the block of its own that finish
+// gives the failure, and so stays apart from each.
+test 'a block that a jump and a failure enter is kept'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	let entry = b.block()
+	let failed = b.block()
+	let x = unknownIn(b, block: entry)
+	_ = b.bin(entry, op: ir.BinOp.binAdd, left: x, right: x, fail: failed)
+	b.b.terminate(entry, t: ir.newJump(failed))
+	b.b.terminate(failed, t: ir.newRet(x))
+	_ = foldedBlocks(p, f: b.b.finish(), count: 3, label: "failure")
+end 'a block that a jump and a failure enter is kept'
+
+// The entry is entered once more than its edges say, so the jump back to it from a loop never absorbs it, while the block it
+// jumps to is absorbed into it.
+test 'the entry is never absorbed'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	let entry = b.block()
+	let check = b.block()
+	let back = b.block()
+	let out = b.block()
+	let x = unknownIn(b, block: entry)
+	b.b.terminate(entry, t: ir.newJump(check))
+	branchOnNonzero(b, block: check, x: x, ifTrue: back, ifFalse: out)
+	b.b.terminate(back, t: ir.newJump(entry))
+	b.b.terminate(out, t: ir.newRet(x))
+	let f = foldedBlocks(p, f: b.b.finish(), count: 3, label: "entry")
+	if f.blockAt(0).term.kind != ir.TermKind.termBranch then panic("entry: the entry does not end in the test's branch")
+end 'the entry is never absorbed'
+
+test 'a block that jumps to itself is kept'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	let entry = b.block()
+	let spin = b.block()
+	let out = b.block()
+	let x = unknownIn(b, block: entry)
+	b.b.terminate(entry, t: ir.newJump(spin))
+	branchOnNonzero(b, block: spin, x: x, ifTrue: spin, ifFalse: out)
+	b.b.terminate(out, t: ir.newRet(x))
+	_ = foldedBlocks(p, f: b.b.finish(), count: 3, label: "self")
+end 'a block that jumps to itself is kept'
+
+// A block numbered before the one that jumps to it, as the expansion lays out a lazy region before the copy that enters it,
+// is laid out in that block's place.
+test 'a block numbered before the block that jumps to it is absorbed in that block s place'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	let entry = b.block()
+	let late = b.block()
+	let early = b.block()
+	let other = b.block()
+	let x = unknownIn(b, block: entry)
+	branchOnNonzero(b, block: entry, x: x, ifTrue: early, ifFalse: other)
+	b.b.terminate(early, t: ir.newJump(late))
+	let sum = b.bin(late, op: ir.BinOp.binAdd, left: x, right: x, fail: ir.noBlock)
+	b.b.terminate(late, t: ir.newRet(sum))
+	b.b.terminate(other, t: ir.newRet(x))
+	let f = foldedBlocks(p, f: b.b.finish(), count: 3, label: "order")
+	if f.blockAt(1).term.kind != ir.TermKind.termRet or ir.retValue(f.blockAt(1).term) != sum then panic("order: b1 does not return the sum")
+	if ir.retValue(f.blockAt(2).term) != x then panic("order: b2 does not return %{x}")
+end 'a block numbered before the block that jumps to it is absorbed in that block s place'

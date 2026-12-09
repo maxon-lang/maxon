@@ -1,7 +1,8 @@
 // The verifier: the rules that the IR of every function keeps, which a pass that changes it must keep too. Each register is
 // defined once, by an instruction or as a block parameter; every definition dominates its uses; an edge passes as many
 // arguments, of the kinds, as its target has parameters, and the entry has none; and an edge that leaves its block before
-// its end (an instruction's `else`) passes none and is the only edge into the block it goes to.
+// its end (an instruction's `else`) passes none and is the only edge into the block it goes to. In IR that the fold ran on,
+// no block but the entry has, as its one edge in, another block's jump.
 //
 // Dominance is over the segments of Flow (flow.maxon), the blocks cut after each instruction that can fail.
 
@@ -9,11 +10,14 @@
 // is what the optimizer left, which is the form that holds the rules of the constants that lowering does not (datumsStayFrozen).
 export function verifyIr(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, optimized bool) returns ast.StringList
 	var problems = ast.StringList.create(0)
-	verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f, optimized: optimized, problems: problems)
+	verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f, optimized: optimized, folded: optimized, problems: problems)
 	return problems
 end 'verifyIr'
 
-function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, optimized bool, mutates problems ast.StringList)
+// verifyInto is verifyIr for f and its bodies; folded says the fold ran on f, which it does on optimized IR but that of a
+// function with a refusal and of its bodies.
+function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, optimized bool, folded bool, mutates problems ast.StringList)
+	let foldedHere = folded and f.refusals.count() == 0
 	var v = Verifier.new(irSymbol(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f))
 	for k in 0 upto f.instrs.count() 'lazy'
 		let op = f.instrs.get(k).op
@@ -24,9 +28,10 @@ function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.B
 	let lends = f.decl != ast.noFunc and ast.funcEntry(ft, funcReads: funcReads, f: f.decl).result == ast.ResultConv.resultBorrowed
 	if v.problems.count() == 0 then v.frameStaysHome(f, lends: lends)
 	if optimized and v.problems.count() == 0 then v.datumsStayFrozen(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, lends: lends)
+	if foldedHere and v.problems.count() == 0 then v.noLoneJumps(f)
 	problems.append(v.problems)
 	for i in 0 upto f.bodies.count() 'bodies'
-		verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f.bodies.get(i), optimized: optimized, problems: problems)
+		verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f.bodies.get(i), optimized: optimized, folded: foldedHere, problems: problems)
 	end 'bodies'
 end 'verifyInto'
 
@@ -241,6 +246,16 @@ type Verifier
 			if t.kind == TermKind.termRet and regFlag(datums, r: retValue(t)) and not lends then self.problem("b{blk} returns %{retValue(t)}, a datum, from a function that lends nothing")
 		end 'blocks'
 	end 'datumsStayFrozen'
+
+	// noLoneJumps checks, of IR the fold ran on, that no block but the entry has one edge in that is another block's jump: the
+	// fold lays such a block out at the end of the block it follows, and no pass after the last fold leaves one.
+	function noLoneJumps(mutates self, f IrFunction)
+		var lone = LoneJumps.new()
+		lone.count(f)
+		for b in 0 upto f.blocks.count() 'blocks'
+			if lone.endsInLoneJump(f, b: b) then self.problem("b{blockIndex(jumpTarget(f.blockAt(b).term))} has one edge in, the jump of b{b}: the fold merges such a block into the block it follows")
+		end 'blocks'
+	end 'noLoneJumps'
 
 	// checkVectors checks that the operands of each vector operation agree in width: the operations that the 128-bit and the
 	// 256-bit vectors share take the width of their registers, so all of a shared operation's vector registers are of the one

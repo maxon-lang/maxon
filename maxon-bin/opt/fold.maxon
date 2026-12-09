@@ -75,6 +75,8 @@ export type Fold
 	var preds as ir.Csr
 	var newID as ir.BlockIDList
 	var reached as Array with bool
+	// absorbed is, by block, whether compact lays it out at the end of its one predecessor, which only jumps to it.
+	var absorbed as Array with bool
 	// By parameter, by its place in blockParams: its block, whether it is gone and whether it is queued.
 	var paramBlock as Array with Count
 	var paramGone as Array with bool
@@ -113,7 +115,7 @@ export type Fold
 	var raising as bool
 
 	export static function new() returns Fold
-		return Fold{instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), preds: ir.Csr.new(), newID: ir.BlockIDList.create(0), reached: Array.create(0), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: Array.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), raising: false}
+		return Fold{instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), preds: ir.Csr.new(), newID: ir.BlockIDList.create(0), reached: Array.create(0), absorbed: Array.create(0), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: Array.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), raising: false}
 	end 'new'
 
 	// foldFunction folds the function f, which keeps the verifier's rules, and the bodies of its behaviours and closures;
@@ -994,17 +996,75 @@ export type Fold
 		return not (try paramGone.get(e) otherwise panic("paramGone: index out of range")) and (try regLive.get(ir.regIndex(f.blockParamAt(e))) otherwise panic("regLive: index out of range"))
 	end 'keeps'
 
+	// findAbsorbed marks the blocks that compact lays out at the end of their one predecessor, and gives how many: a block
+	// that one edge enters, the jump of another block, so the two always run one after the other. livePreds counts every
+	// edge, an instruction's failure and both sides of a branch included, and gives the entry one more, so the entry, a loop
+	// header and the target of a failure are never absorbed.
+	function findAbsorbed(mutates self, f ir.IrFunction) returns Count
+		zeroFlags(absorbed, n: blocks)
+		var count = 0 as Count
+		for p in 0 upto blocks 'preds'
+			if (try blockDead.get(p) otherwise panic("blockDead: index out of range")) or f.blockAt(p).term.kind != ir.TermKind.termJump then continue 'preds'
+			let b = ir.blockIndex(ir.jumpTarget(f.blockAt(p).term))
+			if not ir.joinsJumper(b, from: p, edgesIn: table.itemAt(livePreds, at: b)) then continue 'preds'
+			try absorbed.set(b, value: true) otherwise panic("absorbed: index out of range")
+			count = table.successor(count)
+		end 'preds'
+		return count
+	end 'findAbsorbed'
+
+	// laysOut is whether block b is laid out as a block of its own: it lives and no predecessor absorbs it.
+	function laysOut(b Count) returns bool
+		return not (try blockDead.get(b) otherwise panic("blockDead: index out of range")) and not (try absorbed.get(b) otherwise panic("absorbed: index out of range"))
+	end 'laysOut'
+
+	// joinsNext is whether block b ends in a jump to a block it absorbs, which it sets next to. That block has one edge in, so
+	// visitParam made each of its parameters the value the jump passes.
+	function joinsNext(f ir.IrFunction, b Count, sets next Count) returns bool
+		next = 0
+		if f.blockAt(b).term.kind != ir.TermKind.termJump then return false
+		let target = ir.blockIndex(ir.jumpTarget(f.blockAt(b).term))
+		if not (try absorbed.get(target) otherwise panic("absorbed: index out of range")) then return false
+		for i in 0 upto f.blockAt(target).paramCount 'params'
+			if self.keeps(f, e: sum(f.blockAt(target).params, b: i)) then panic("opt: b{target} of {f.name} keeps a parameter where b{b} absorbs it")
+		end 'params'
+		next = target
+		return true
+	end 'joinsNext'
+
+	// layInstrs appends to source the instructions of block b that stay, in their order, and their spans.
+	function layInstrs(mutates self, f ir.IrFunction, b Count)
+		self.blockOrder(f, b: b)
+		for i in 0 upto orderCount 'instrs'
+			let k = try order.get(i) otherwise panic("order: index out of range")
+			if (try liveInstr.get(k) otherwise panic("liveInstr: index out of range")) and not (try dead.get(k) otherwise panic("dead: index out of range")) 'kept'
+				source.push(k)
+				ir.keepSpan(spans, f: f, k: k)
+			end 'kept'
+		end 'instrs'
+	end 'layInstrs'
+
+	// renumbered is the new number of the block target that an edge which stays goes to. One that is gone or absorbed has
+	// none: an edge to it is a fault of the fold.
+	function renumbered(f ir.IrFunction, target ir.BlockID) returns ir.BlockID
+		let id = try newID.get(ir.blockIndex(target)) otherwise panic("newID: index out of range")
+		if id == ir.noBlock then panic("opt: an edge of {f.name} goes to b{ir.blockIndex(target)}, which is gone or absorbed")
+		return id
+	end 'renumbered'
+
 	// compact lays out the blocks that live, numbered again in their order, with the instructions that are read or have an
-	// effect, the parameters that stay and the edges that pass them.
+	// effect, the parameters that stay and the edges that pass them. A block and the run of blocks it absorbs (findAbsorbed)
+	// are laid out as one block, in its place and with its number.
 	function compact(mutates self, mutates f ir.IrFunction)
+		let joined = self.findAbsorbed(f)
 		var n = 0 as Count
 		for b in 0 upto blocks 'number'
-			if (try blockDead.get(b) otherwise panic("blockDead: index out of range")) 'gone'
-				put(newID, at: b, v: ir.noBlock)
-			end 'gone' else 'kept'
+			if self.laysOut(b) 'kept'
 				put(newID, at: b, v: ir.blockOf(n))
 				n = table.successor(n)
-			end 'kept'
+			end 'kept' else 'gone'
+				put(newID, at: b, v: ir.noBlock)
+			end 'gone'
 		end 'number'
 		// source lists the instructions that stay, in their new order, and then the others, which are dropped.
 		source.clear()
@@ -1012,32 +1072,34 @@ export type Fold
 		spans.clear()
 		var blockList = ir.BlockList.create(0)
 		var blockParams = ir.RegList.create(0)
+		var absorbedLaid = 0 as Count
 		for b in 0 upto blocks 'blocks'
-			if (try blockDead.get(b) otherwise panic("blockDead: index out of range")) then continue 'blocks'
+			if not self.laysOut(b) then continue 'blocks'
 			let first = source.count()
-			self.blockOrder(f, b: b)
-			for i in 0 upto orderCount 'instrs'
-				let k = try order.get(i) otherwise panic("order: index out of range")
-				if (try liveInstr.get(k) otherwise panic("liveInstr: index out of range")) and not (try dead.get(k) otherwise panic("dead: index out of range")) 'kept'
-					source.push(k)
-					ir.keepSpan(spans, f: f, k: k)
-				end 'kept'
-			end 'instrs'
 			let firstParam = blockParams.count()
 			for i in 0 upto f.blockAt(b).paramCount 'params'
 				let e = sum(f.blockAt(b).params, b: i)
 				if self.keeps(f, e: e) then blockParams.push(f.blockParamAt(e))
 			end 'params'
-			let term = self.newTerm(f, t: f.blockAt(b).term.clone())
+			self.layInstrs(f, b: b)
+			var last = b
+			var next as Count
+			while self.joinsNext(f, b: last, next: next) 'run'
+				self.layInstrs(f, b: next)
+				absorbedLaid = table.successor(absorbedLaid)
+				last = next
+			end 'run'
+			let term = self.newTerm(f, t: f.blockAt(last).term.clone())
 			blockList.push(ir.Block.make(first, endAt: source.count(), params: firstParam, paramCount: blockParams.count() - firstParam, term: term))
 		end 'blocks'
+		if absorbedLaid != joined then panic("opt: {f.name} lays out {absorbedLaid} of the {joined} blocks it absorbs")
 		let kept = source.count()
 		table.arrange(f.instrs, source: source, taken: taken)
 		var spare = ir.Instr.make(ir.Opcode.opNone)
 		for k in 0 upto kept 'renumber'
 			var x = exchange(f.instrAt(k), value: spare)
 			let fail = ir.failTarget(x)
-			if fail != ir.noBlock then ir.setFail(x, fail: try newID.get(ir.blockIndex(fail)) otherwise panic("newID: index out of range"))
+			if fail != ir.noBlock then ir.setFail(x, fail: self.renumbered(f, target: fail))
 			spare = exchange(f.instrAt(k), value: x)
 		end 'renumber'
 		ir.takeSpans(f, laid: spans)
@@ -1051,7 +1113,7 @@ export type Fold
 		if kind == ir.TermKind.termJump 'jump'
 			let target = ir.jumpTarget(t)
 			let start = self.edgeArgs(f, target: target, start: ir.jumpArgsStart(t), count: ir.jumpArgsCount(t))
-			return ir.newJumpWith(try newID.get(ir.blockIndex(target)) otherwise panic("newID: index out of range"), argsStart: ir.indexOf(start), argsCount: ir.indexOf(try f.args.count() - start otherwise panic("opt: arguments out of order")))
+			return ir.newJumpWith(self.renumbered(f, target: target), argsStart: ir.indexOf(start), argsCount: ir.indexOf(try f.args.count() - start otherwise panic("opt: arguments out of order")))
 		end 'jump'
 		if kind == ir.TermKind.termBranch 'branch'
 			let yes = ir.branchIfTrue(t)
@@ -1060,7 +1122,7 @@ export type Fold
 			let start = self.edgeArgs(f, target: yes, start: ir.branchTrueArgsStart(t), count: ir.branchTrueArgsCount(t))
 			let middle = f.args.count()
 			_ = self.edgeArgs(f, target: no, start: ir.branchFalseArgsStart(t), count: ir.branchFalseArgsCount(t))
-			return ir.newBranchWith(ir.branchCond(t), ifTrue: try newID.get(ir.blockIndex(yes)) otherwise panic("newID: index out of range"), trueArgsStart: ir.indexOf(start), trueArgsCount: ir.indexOf(try middle - start otherwise panic("opt: arguments out of order")), ifFalse: try newID.get(ir.blockIndex(no)) otherwise panic("newID: index out of range"), falseArgsCount: ir.indexOf(try f.args.count() - middle otherwise panic("opt: arguments out of order")))
+			return ir.newBranchWith(ir.branchCond(t), ifTrue: self.renumbered(f, target: yes), trueArgsStart: ir.indexOf(start), trueArgsCount: ir.indexOf(try middle - start otherwise panic("opt: arguments out of order")), ifFalse: self.renumbered(f, target: no), falseArgsCount: ir.indexOf(try f.args.count() - middle otherwise panic("opt: arguments out of order")))
 		end 'branch'
 		if kind == ir.TermKind.termSwitch 'switch'
 			let first = ir.switchCasesStart(t)
@@ -1071,11 +1133,12 @@ export type Fold
 				let target = f.caseAt(at).target
 				let caseValue = f.caseAt(at).value
 				let start = self.edgeArgs(f, target: target, start: f.caseAt(at).argsStart(), count: f.caseAt(at).argsCount())
-				f.cases.push(ir.SwitchCase.make(caseValue, target: try newID.get(ir.blockIndex(target)) otherwise panic("newID: index out of range"), args: ir.indexOf(start), argCount: ir.indexOf(try f.args.count() - start otherwise panic("opt: arguments out of order"))))
+				let newTarget = self.renumbered(f, target: target)
+				f.cases.push(ir.SwitchCase.make(caseValue, target: newTarget, args: ir.indexOf(start), argCount: ir.indexOf(try f.args.count() - start otherwise panic("opt: arguments out of order"))))
 			end 'cases'
 			let fallback = ir.switchFallback(t)
 			let start = self.edgeArgs(f, target: fallback, start: ir.switchFallbackArgsStart(t), count: ir.switchFallbackArgsCount(t))
-			return ir.newSwitchWith(ir.switchIndexed(t), value: ir.switchValue(t), casesFirst: ir.indexOf(cases), casesCount: ir.indexOf(count), fallback: try newID.get(ir.blockIndex(fallback)) otherwise panic("newID: index out of range"), fallbackArgsStart: ir.indexOf(start), fallbackArgsCount: ir.indexOf(try f.args.count() - start otherwise panic("opt: arguments out of order")))
+			return ir.newSwitchWith(ir.switchIndexed(t), value: ir.switchValue(t), casesFirst: ir.indexOf(cases), casesCount: ir.indexOf(count), fallback: self.renumbered(f, target: fallback), fallbackArgsStart: ir.indexOf(start), fallbackArgsCount: ir.indexOf(try f.args.count() - start otherwise panic("opt: arguments out of order")))
 		end 'switch'
 		if kind == ir.TermKind.termRet or kind == ir.TermKind.termTrap or kind == ir.TermKind.termThrow 'exits'
 			return t.clone()

@@ -2444,7 +2444,9 @@ what a later pass such as reference counting or an optimization changes.
   constants, removes the `drop` of a register that holds 0, and makes a block parameter that every edge passes one value
   (or itself) that value, and one that every edge passes the same constant a `const`; then it removes the blocks nothing
   reaches, the parameters nothing reads and every instruction whose value nothing reads that has no effect in the IR table
-  and cannot fail. Its invariant is that a folded program fails exactly where and as it failed before: a check goes only
+  and cannot fail, and lays out a block whose one edge in is the jump of another block at the end of that block, as one
+  block in its place (an edge counts whatever it is, an instruction's failure and each side of a branch, and the entry
+  counts one more, so the entry, a loop's header and a failure's block stay blocks of their own). Its invariant is that a folded program fails exactly where and as it failed before: a check goes only
   where its constants pass it, an instruction whose constants fail its check becomes the jump to its failure block (and
   what followed it in its block goes), an operation with no meaning on its constants (a division by 0, a negative shift
   count) is left to its guard, and nothing that can fail or has an effect is removed, moved or merged. It is linear in the
@@ -2474,12 +2476,13 @@ what a later pass such as reference counting or an optimization changes.
   the dispatch on the width folds away. Calling nothing, it is never recursive. The leaves are decided on the bodies as the fold left them and a call
   is replaced only outside a cold block; a function whose calls were all copies is a leaf from then on (maxon's
   `followPromotedLeaves`), so a module's functions are inlined into callees first (`opt.calleesFirst`), and a predicate over
-  a helper, or `String.hash` over the fold of its bytes, is copied whole. A copy of one block that returns a
-  value it makes goes into the caller's block with that value made in the call's register; any other copy is blocks of
+  a helper, or `String.hash` over the fold of its bytes, is copied whole. A copy is blocks of
   its own after the function's (`ir.relocationInto` appends the callee's pools, and the generated `relocateInstr` and
   `relocateTerm` move each operation's registers, blocks and pool indexes), entered by a jump that ends the call's
   block, and its `ret` and `throw` jump to a new block holding the rest of it, passing the call's value and error (0
-  for the one that is not there), so a throwing callee joins the caller's failure handling where the call did. A module's
+  for the one that is not there), so a throwing callee joins the caller's failure handling where the call did; the fold of
+  the round then lays the copy's entry and the block after it out in the blocks whose jumps alone enter them, so a callee of
+  one block, or one whose constants left one way through it, joins the caller's block. A module's
   calls of the leaves of the modules it names, directly or through others, are inlined as its own: its inline task waited for theirs (see "The modules
   phase"), which a generic's instance in the module needs, since its code calls into the module that declares the generic and what that names. On `maxon-bin`, 7,226 calls are inlined, and the build of `maxon-bin` by itself takes about 6% less time.
 - **Inlining of bodies** goes beyond the leaves, in the same pass, where the call makes the copy cheap. A *body* is a
@@ -2732,9 +2735,11 @@ what a later pass such as reference counting or an optimization changes.
     IR"). **Tree**: the rest are halves of the runs, `cmp.lt` at the first value of the middle run, down to chains of
     `maxRangeRuns`. A chain's tests keep the order of the source, an arm's runs together; a chain of at most `maxRangeRuns`
     tests of one value each that none of the above serves is left as it is, and the pass looks for chains only in a function
-    with as many small blocks that end in a test for equality as a chain has beyond its first (`mayHoldSwitch`). No fold follows the
-    pass: the comparison that the branch of a lowered chain's first block was on, and the constants only it read, are removed
-    by the pass (`dropTest`), and the blocks no edge goes to any more are left out by the edit that writes the function. (A
+    with as many small blocks that end in a test for equality as a chain has beyond its first (`mayHoldSwitch`). The pass cleans up
+    after itself: the comparison that the branch of a lowered chain's first block was on, and the constants only it read, are removed
+    by the pass (`dropTest`), and the blocks no edge goes to any more are left out by the edit that writes the function. A jump
+    threading and a fold follow it, and the passes before it since the last fold, only in a function that they left with a block
+    whose one edge in is the jump of another (`ir.LoneJumps`), which the fold lays out in that block. (A
     fold and a jump threading after each function that the pass changed, and the rewrite of chains that it left the same, made
     a self-build, `selfab --full` with 21 runs, 1.024 times as long, of which the pass's own phase was 28 ms of 9.7 s of task time, the
     threading 53 ms and the fold 46 ms: the compilers that `selfab` times are built by the seed, so the forms are not in
@@ -2827,7 +2832,9 @@ what a later pass such as reference counting or an optimization changes.
   also what `__Raw.frameBuffer` gives the program, as is a word that a function lending nothing returns, which raw memory's
   `__Raw.addressOf` may make of a slot. On the IR the optimizer leaves it also checks that a register holding a module
   constant (`datum`), or a projection of one (a use `ir.operandUse` calls `projects`), is never written, changed or taken, and
-  is not returned by a function that does not lend its result (`Verifier.datumsStayFrozen`). It checks them over `ir.Flow` (`maxon-bin/ir/flow.maxon`), the analysis that the optimizer builds on
+  is not returned by a function that does not lend its result (`Verifier.datumsStayFrozen`), and, of a function the fold ran
+  on (one with no refusal), that no block but the entry has as its one edge in the jump of another block, which the fold
+  lays out in that block (`Verifier.noLoneJumps`), so a pass after the last fold that leaves one fails `--verify-ir`. It checks them over `ir.Flow` (`maxon-bin/ir/flow.maxon`), the analysis that the optimizer builds on
   too: the blocks cut into segments after each instruction that can fail (whose failure edge leaves from there, and whose
   result is defined only at the start of the next segment), where each register is defined (`Defs`), and the segments'
   `ir.Graph` (`maxon-bin/ir/graph.maxon`): built from an edge list, it holds the successor and predecessor lists as `ir.Csr`

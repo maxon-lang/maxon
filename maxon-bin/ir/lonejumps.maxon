@@ -1,0 +1,47 @@
+// LoneJumps finds the blocks of a function whose one edge in is the jump of another block. The fold lays such a block out
+// at the end of the block that jumps to it (opt.Fold), so optimized IR has none, which the verifier checks.
+export type LoneJumps
+	var edgesIn as Array with Count
+	var next as SuccessorVisitor
+
+	export static function new() returns LoneJumps
+		return LoneJumps{edgesIn: Array.create(0), next: SuccessorVisitor.new()}
+	end 'new'
+
+	// count counts the edges into each block of f: the failure of each instruction and each edge of each terminator.
+	export function count(mutates self, f IrFunction)
+		resetCounts(edgesIn, n: f.blocks.count())
+		for b in 0 upto f.blocks.count() 'blocks'
+			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+				let fail = failTarget(f.instrAt(k))
+				if fail != noBlock then table.countUp(edgesIn, at: blockIndex(fail))
+			end 'instrs'
+			visitBlock(next, f: f, b: b)
+			for e in 0 upto next.out.count() 'edges'
+				table.countUp(edgesIn, at: blockIndex(next.outAt(e)))
+			end 'edges'
+		end 'blocks'
+	end 'count'
+
+	// endsInLoneJump is whether block b of f, whose edges count counted, ends in the one edge into another block.
+	export function endsInLoneJump(f IrFunction, b Count) returns bool
+		if f.blockAt(b).term.kind != TermKind.termJump then return false
+		let target = blockIndex(jumpTarget(f.blockAt(b).term))
+		return joinsJumper(target, from: b, edgesIn: table.itemAt(edgesIn, at: target))
+	end 'endsInLoneJump'
+
+	// any is whether a block of f ends in the one edge into another block.
+	export function any(mutates self, f IrFunction) returns bool
+		self.count(f)
+		for b in 0 upto f.blocks.count() 'blocks'
+			if self.endsInLoneJump(f, b: b) then return true
+		end 'blocks'
+		return false
+	end 'any'
+end 'LoneJumps'
+
+// joinsJumper is whether block target, which edgesIn edges enter, one of them the jump of block from, is laid out at the end
+// of from: that jump is its one edge in, and it is neither the entry, which its call enters too, nor from itself.
+export function joinsJumper(target Count, from Count, edgesIn Count) returns bool
+	return target != 0 and target != from and edgesIn == 1
+end 'joinsJumper'

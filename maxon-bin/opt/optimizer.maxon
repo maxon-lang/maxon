@@ -86,6 +86,7 @@ export type Optimizer
 	export var converter as Converter
 	export var switches as Switches
 	export var buffers as BufferSplit
+	var lone as ir.LoneJumps
 	// The analyses the passes after inlining share: each pass that changes a function has them found again.
 	var analysis as Analysis
 	var facts as LoopFacts
@@ -94,7 +95,7 @@ export type Optimizer
 
 	// new is the passes of a build.
 	export static function new() returns Optimizer
-		return Optimizer{ssa: Ssa.new(), fold: Fold.new(), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), boxes: BoxSlots.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(), cse: Cse.new(), elements: ElementSlots.new(), copies: Copies.new(), carries: CarryPairs.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), analysis: Analysis.new(), facts: LoopFacts.new(), clock: table.PhaseClock.off()}
+		return Optimizer{ssa: Ssa.new(), fold: Fold.new(), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), boxes: BoxSlots.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(), cse: Cse.new(), elements: ElementSlots.new(), copies: Copies.new(), carries: CarryPairs.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), clock: table.PhaseClock.off()}
 	end 'new'
 
 	// lap charges the time since the clock's last lap to phase.
@@ -208,6 +209,11 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, tt ast.TypeSlot, t
 	end 'elements'
 	o.switches.lower(f)
 	o.lap(OptPhase.switches)
+	// Conversion, rotation, licm, the branches that cse decides and the lowering of switches can each leave a block that
+	// only a jump enters, which the fold merges into the block it follows. What comes after edits no terminator, so the IR
+	// leaves with no such block. A fold of every function here would be about a third of the build's folding, so only one
+	// with such a block is folded.
+	if o.lone.any(f) then threadAndFold(o, f: f, raises: true)
 	_ = o.copies.elide(f, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
 	o.lap(OptPhase.copies)
 	_ = o.carries.arrange(f)
