@@ -1,19 +1,25 @@
 // The copies that no constant justifies, those that flatten a loop and those that leave a function with no loop calling
-// nothing, bring each body with a loop of its own into that loop or that function once: one copy runs the bytes the call
-// ran, where two would double the loop's hot code for the same work. product's two calls in power's loop of bits keep
-// both calls, and in stepAll, a function with no loop that a loop calls with constant slots, the first copy gives stepAll a
-// loop and the others stay calls. powerOnce's one call is copied, and so is lookup's, with the probe loop its copy brings
-// into sumAll's loop. sumPairs's two lookups each bring probe, so its loop keeps both calls; sumWrapped's two thin readers
-// are copied, and the round after them still finds probe twice in the loop. stepOnce, the second function that main's
-// loop calls, copies square, and the next round the product that square's copy brings, which the round that copied square
-// counted.
+// nothing, bring a body whose copied tree is a loop nest into that loop or that function once: a nest does a nest's work
+// per call, so a second copy only doubles the code. A body one loop deep is copied at every call, since its call is paid on
+// every run of its loop. product's rows hold its columns, so power's loop of bits keeps both its calls, and in stepAll, a
+// function with no loop that a loop calls with constant slots, the first copy gives stepAll a loop and the others stay
+// calls. powerOnce's one call is copied, and so is lookup's, with the probe loop its copy brings into sumAll's loop.
+// probe is one loop deep: sumPairs's two lookups are both copied with their probes, and so are sumWrapped's two thin
+// readers and the probes their copies bring. rowMultiply's word loop calls row twice, the product's row and the
+// reduction's, and copies both; twoRows, a function with no loop that main's loop calls, copies both its rows. rowPower's
+// two calls of rowMultiply bring a nest, a row in a loop of words, so they stay calls. stepOnce, the second function that
+// main's loop calls, copies square, and the next round the product that square's copy brings, which the round that copied
+// square counted.
 // expect-ir: power calls product
 // expect-ir: stepAll calls product
 // expect-ir: powerOnce does not call product
 // expect-ir: sumAll does not call lookup
 // expect-ir: sumAll does not call probe
-// expect-ir: sumPairs calls lookup
-// expect-ir: sumWrapped calls probe
+// expect-ir: sumPairs does not call lookup
+// expect-ir: sumWrapped does not call probe
+// expect-ir: rowMultiply does not call row
+// expect-ir: twoRows does not call row
+// expect-ir: rowPower calls rowMultiply
 // expect-ir: stepOnce does not call square
 // expect-ir: stepOnce does not call product
 
@@ -131,6 +137,40 @@ function sumWrapped(ws Words, count Count) returns Count
 	return total
 end 'sumWrapped'
 
+function row(mutates ws Words, dst Count, a Count, word Word, count Count) returns Word
+	var carry = 0 as Word
+	for j in 0 upto count 'columns'
+		let at = try dst + j otherwise panic("out of range")
+		let total = wordAt(ws, at: at) + wordAt(ws, at: try a + j otherwise panic("out of range")) * word + carry
+		putWord(ws, at: at, value: total and halfMask)
+		carry = total shr halfBits
+	end 'columns'
+	return carry
+end 'row'
+
+function rowMultiply(mutates ws Words, dst Count, a Count, b Count, m Count, count Count)
+	for i in 0 upto count 'words'
+		let at = try dst + i otherwise panic("out of range")
+		let high = row(ws, dst: at, a: a, word: wordAt(ws, at: try b + i otherwise panic("out of range")), count: count)
+		let factor = (wordAt(ws, at: at) * 0x9E3779B9) and halfMask
+		let reduced = row(ws, dst: at, a: m, word: factor, count: count)
+		let top = try at + count otherwise panic("out of range")
+		putWord(ws, at: top, value: (wordAt(ws, at: top) + high + reduced) and halfMask)
+	end 'words'
+end 'rowMultiply'
+
+function rowPower(mutates ws Words, dst Count, a Count, m Count, exponent Word, count Count)
+	for offset in 1 to halfBits 'eachBit'
+		rowMultiply(ws, dst: dst, a: dst, b: dst, m: m, count: count)
+		if ((exponent shr (halfBits - offset)) and 1) == 1 then rowMultiply(ws, dst: dst, a: a, b: dst, m: m, count: count)
+	end 'eachBit'
+end 'rowPower'
+
+function twoRows(mutates ws Words, count Count) returns Word
+	let high = row(ws, dst: 24, a: 0, word: wordAt(ws, at: 8), count: count)
+	return high + row(ws, dst: 24, a: 4, word: wordAt(ws, at: 12), count: count)
+end 'twoRows'
+
 function square(mutates ws Words, at Count)
 	product(ws, dst: at, a: at, b: at)
 	putWord(ws, at: at, value: wordAt(ws, at: at) xor 1)
@@ -150,10 +190,14 @@ function main() returns ExitCode
 	for _ in 0 upto 3 'steps'
 		stepAll(ws)
 		once = once + stepOnce(ws)
+		once = once + twoRows(ws, count: width)
 	end 'steps'
 	power(ws, dst: 16, a: 20, exponent: 0xDEADBEEF)
 	powerOnce(ws, dst: 16, a: 20, count: 5)
 	print("{wordAt(ws, at: 0)} {wordAt(ws, at: 16)} {once}\n")
+	rowMultiply(ws, dst: 24, a: 0, b: 4, m: 8, count: width)
+	rowPower(ws, dst: 24, a: 20, m: 12, exponent: 0xBEEF, count: width)
+	print("{wordAt(ws, at: 24)} {wordAt(ws, at: 31)}\n")
 	print("{sumAll(ws, count: 12)} {sumPairs(ws, count: 12)} {sumWrapped(ws, count: 12)}\n")
 	return 0
 end 'main'

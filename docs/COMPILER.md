@@ -2508,12 +2508,16 @@ what a later pass such as reference counting or an optimization changes.
   loop's own blocks make outside a cold block is of a leaf or of a body whose calls are in turn, down to the rounds that are
   left, the copies add at most `maxLoopOps` (1600), and nothing in it calls a runtime entry or drops (an allocation, which
   a copy whose caller lends its frame's area folds away, aside), so the loop calls nothing and its values stay in
-  registers. The copies that flatten a loop bring each body with a loop of its own (a cycle of its blocks is real) into it
-  at most once, counted over every copy down every call the loop makes (`bringsLoopOnce`): one copy runs the bytes the call
-  ran, where two double the loop's hot code for the same work, so a loop that calls a map's lookup once has the lookup and
-  its probe copied in, and a loop that calls it twice, or that calls `inverted`'s `multiply` twice per bit, is left calling
-  them. Each round counts the calls the loop holds then, so the probe that a round's copy of the lookup brings is copied by
-  the next, and where the copies of two thin readers each bring the probe, both stay calls. A call in a loop is also copied where its constant arguments decide something in the body (a comparison, a
+  registers. The copies that flatten a loop bring each body whose copied tree is a loop nest into it at most once, counted
+  over every copy down every call the loop makes (`bringsLoopOnce`). A tree is as deep as the larger of its body's own
+  nest (the loop forest of its blocks, `ir.GraphLoops`, built where a cycle of its blocks is real) and, for each call it
+  copies, the loops of the body that hold the call plus that call's tree. A nest does a nest's work per call, so its call
+  costs little beside it and a second copy only doubles the loop's code: a loop that calls `inverted`'s `multiply` twice per
+  bit is left calling it. A body one loop deep, whose loops are innermost, is copied at every call: its call, and the spills
+  of the loop's values around it, are paid on every run of its loop, and the copies leave a nest that calls nothing. So a
+  loop that calls a map's lookup twice has both lookups and their probes copied in, and so has a word loop that calls a
+  row of multiplies and adds for the product and another for the reduction. Each round counts the calls the loop holds
+  then, so the nest that a round's copy of a helper brings is copied by the next, which finds it once. A call in a loop is also copied where its constant arguments decide something in the body (a comparison, a
   guard, a branch or a switch on the parameter they are passed to), so they decide it on every iteration, measured by
   walking the body with the branches and switches that those constants decide taken (`prunedCost`), and the walk's hot
   path is at most `siteOps` (80, Go's budget) and a leaf's size or a quarter smaller than the body; the fold after the copy
@@ -2548,7 +2552,7 @@ what a later pass such as reference counting or an optimization changes.
   A call that passes a constant is also copied into a function with no loop that a loop of its own module calls
   (`isCalledFromLoop`), where the copies leave nothing below the call: every call down the callee's tree is of a leaf or of
   a body in turn, down to the rounds that are left (`copiedCost`, the test of a loop's flattening), so the function calls
-  nothing out of what the call brings, no body with a loop of its own in the tree is one that another tree the round copies
+  nothing out of what the call brings, no body whose copied tree is a loop nest is one that another tree the round copies
   into the function brings (`bringsLoopOnce`, the function counted as a loop's flattening counts the loop), and the copies
   into it add at most `maxStraightOps` (8000). A copy of a body with a loop gives the function a loop, which ends these
   copies into it. The function runs once

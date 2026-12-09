@@ -39,9 +39,10 @@
 // where a loop holds it and the copies flatten the loop, so that it calls nothing (findPlanFacts); or where its constant
 // arguments decide something in it and fold it within Go's inlining budget of siteOps (chooseBody, prunedCost); or where it
 // is thin, a wrapper, a dispatch or a reader that only passes its calls on (isThin). The copies that flatten a loop, and
-// those that leave a function with no loop calling nothing (chooseStraight), bring each body with a loop of its own into
-// that loop or that function at most once (bringsLoopOnce): one copy moves the loop's code there, where two would double
-// the hot code for the same work. The copies
+// those that leave a function with no loop calling nothing (chooseStraight), bring a body whose copied tree is a loop nest
+// into that loop or that function at most once (bringsLoopOnce): a nest does a nest's work per call, so a second copy
+// doubles the hot code for a call that costs little beside it. A body whose loops are innermost is copied at every such
+// call, since its call and the spills around it are paid on every run of its one loop. The copies
 // may hold calls, of bodies whose arguments are now constants or which are now in a loop, so a function is planned again
 // after its copies are folded, up to maxInlineRounds times, and copies at most maxCopiedOps in all. A body that calls code
 // of the program is copied by another module only where each function it names has the handle in every compile that its
@@ -106,6 +107,10 @@ let maxLoopOps = 1600 as Count
 
 // maxStraightOps is the most the copies into one function that has no loop add to it, over all the rounds.
 let maxStraightOps = 8000 as Count
+
+// oneLoopDeep is how deep the loops of a copied tree nest when they are innermost: none holds another loop or a call of a
+// tree with one. bringsLoopOnce counts only the trees deeper than it.
+let oneLoopDeep = 1 as Count
 
 // noPlace is a function's place in Leaves.places when it is no leaf.
 let noPlace = 0 as Count
@@ -641,13 +646,19 @@ export type InlinePlan
 	var queried as Leaves
 	var calledFromLoop as Leaves
 	var callersFound as bool
-	// loopBodies are the bodies with a loop of their own that the copies planned in this round bring into a region, each beside
-	// its region in loopRegions: a loop of f that the copies flatten, or noLoop for f itself, which has no loop then.
+	// loopBodies are the bodies whose copied trees are loop nests that the copies planned in this round bring into a region,
+	// each beside its region in loopRegions: a loop of f that the copies flatten, or noLoop for f itself, which has no loop
+	// then.
 	var loopBodies as ast.FuncIDList
 	var loopRegions as Array with ir.Index
+	// The scratch of treeCost: the blocks of a body as a graph and its loops (pushBlockDepths), and how many loops hold each
+	// block of each body on the walk's path down the tree, the body the walk is in last.
+	var blockGraph as ir.Graph
+	var blockLoops as ir.GraphLoops
+	var blockDepths as Array with Count
 
 	export static function new() returns InlinePlan
-		return InlinePlan{copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), known: Marks.create(0), values: ir.WordList.create(0), inFrame: Marks.create(0), prunedCalls: false, decided: 0, forwardable: false, argKnown: Marks.create(0), argValue: ir.WordList.create(0), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), loopFree: false, callerHead: Array.create(0), callerNext: Array.create(0), callerOf: Array.create(0), analyzed: Marks.create(0), queried: Leaves.empty(), calledFromLoop: Leaves.empty(), callersFound: false, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0)}
+		return InlinePlan{copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), known: Marks.create(0), values: ir.WordList.create(0), inFrame: Marks.create(0), prunedCalls: false, decided: 0, forwardable: false, argKnown: Marks.create(0), argValue: ir.WordList.create(0), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), loopFree: false, callerHead: Array.create(0), callerNext: Array.create(0), callerOf: Array.create(0), analyzed: Marks.create(0), queried: Leaves.empty(), calledFromLoop: Leaves.empty(), callersFound: false, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0), blockGraph: ir.Graph.new(), blockLoops: ir.GraphLoops.new(), blockDepths: Array.create(0)}
 	end 'new'
 
 	function addrObjAt(at Count) returns borrowed Count
@@ -862,11 +873,13 @@ function loopsInside(mutates plan InlinePlan, f ir.IrFunction) returns bool
 	return false
 end 'loopsInside'
 
-// bringsLoopOnce is whether a copy of g, a body, may bring it into region, and records it there when g has a loop of its own
-// (loopsInside): a copy that no constant justifies brings such a body into its region once, since one copy runs the bytes
-// the call ran, where a second doubles the region's hot code for the same work.
-function bringsLoopOnce(mutates plan InlinePlan, g ir.IrFunction, region ir.Index) returns bool
-	if not loopsInside(plan, f: g) then return true
+// bringsLoopOnce is whether a copy of g, a body whose copied tree's loops nest loopDepth deep (treeCost), may bring it into
+// region, and records it there when they nest deeper than oneLoopDeep: a copy that no constant justifies brings a loop nest
+// into its region once, since a nest does a nest's work per call and a second copy only doubles the region's code. A tree
+// one loop deep comes in at every call: its call, and the spills of the region's values around it, are paid on every run
+// of that loop, and the copies leave a nest that calls nothing.
+function bringsLoopOnce(mutates plan InlinePlan, g ir.IrFunction, region ir.Index, loopDepth Count) returns bool
+	if loopDepth <= oneLoopDeep then return true
 	for i in 0 upto plan.loopBodies.count() 'planned'
 		if table.itemAt(plan.loopBodies, at: i) == g.decl and table.itemAt(plan.loopRegions, at: i) == region then return false
 	end 'planned'
@@ -878,8 +891,8 @@ end 'bringsLoopOnce'
 // chooseStraight plans the copy of callee, a body, at the call k of f where f has no loop and a loop of f's module calls f
 // (isCalledFromLoop), so that f's own straight-line code runs once per trip of that loop: where the call passes a constant,
 // every call down the body's tree is of a leaf or of a body in turn (copiedCost), so that the copies leave f calling nothing
-// out of what this call brings, no body with a loop of its own that the tree brings is one that another planned tree brings
-// (bringsLoopOnce), and what the copies of f add stays within maxStraightOps. A function that calls the field
+// out of what this call brings, no body whose copied tree is a loop nest that the tree brings is one that another planned
+// tree brings (bringsLoopOnce), and what the copies of f add stays within maxStraightOps. A function that calls the field
 // operations of a curve a hundred times in a row is the case: each call's offsets are constants that fold once the call is
 // copied. It adds what the copy adds to copied and gives whether it plans the copy.
 function chooseStraight(mutates o Optimizer, f ir.IrFunction, k Count, callee ir.IrFunction, mutates copied Count, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count) returns bool
@@ -890,8 +903,9 @@ function chooseStraight(mutates o Optimizer, f ir.IrFunction, k Count, callee ir
 	// The copies below the call are charged to copied where later rounds copy them, one call at a time, so what the whole
 	// tree adds (tree) is only held to copiedCost's own bound.
 	var tree as Count
+	var treeDepth as Count
 	let planned = o.plan.loopBodies.count()
-	if copiedCost(o.plan, x: call, f: f, current: f.decl, own: own, ownFns: ownFns, named: named, depth: depth, region: ir.noLoop, cost: tree) and takeWhole(o, k: k, callee: callee, limit: maxStraightOps, copied: copied) then return true
+	if copiedCost(o.plan, x: call, f: f, current: f.decl, own: own, ownFns: ownFns, named: named, depth: depth, region: ir.noLoop, cost: tree, loopDepth: treeDepth) and takeWhole(o, k: k, callee: callee, limit: maxStraightOps, copied: copied) then return true
 	o.plan.forgetLoopBodies(planned)
 	return false
 end 'chooseStraight'
@@ -1159,7 +1173,7 @@ end 'reachBlock'
 // findPlanFacts finds the facts of o.plan for f: the innermost loop of each block, which loops are flattened, and which
 // registers a constant defines. A loop is flattened where every call its own blocks make outside a cold block is of a leaf
 // or of a body whose calls are in turn, down to depth rounds of copies, the copies add at most maxLoopOps, bring no body
-// with a loop of its own into the loop twice (bringsLoopOnce), and nothing in
+// whose copied tree is a loop nest into the loop twice (bringsLoopOnce), and nothing in
 // it or them calls a runtime entry or drops (callsRuntime): a loop that calls nothing keeps its values in registers across
 // what it called and lets the passes after inlining see all of it, which a loop that still calls something gains little
 // of. An allocation is let pass: a copy of a function that returns a tuple in place boxes it only where its caller lends
@@ -1197,7 +1211,8 @@ function findPlanFacts(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns 
 				continue 'instrs'
 			end 'noCall'
 			var cost as Count
-			if not copiedCost(o.plan, x: f.instrAt(k), f: f, current: f.decl, own: own, ownFns: ownFns, named: named, depth: depth, region: l, cost: cost) 'kept'
+			var treeDepth as Count
+			if not copiedCost(o.plan, x: f.instrAt(k), f: f, current: f.decl, own: own, ownFns: ownFns, named: named, depth: depth, region: l, cost: cost, loopDepth: treeDepth) 'kept'
 				try o.plan.flattens.set(at, value: false) otherwise panic("InlinePlan.flattens: an index past the end")
 			end 'kept' else 'copied'
 				let loopOpsValue = sum(o.plan.loopOpAt(at), b: cost)
@@ -1220,28 +1235,60 @@ function loopOfBlock(o Optimizer, b Count) returns ir.Index
 end 'loopOfBlock'
 
 // copiedCost is whether the call x of f, the function current is copied into, is of a leaf or of a body whose calls are in
-// turn within depth rounds of copies and maxLoopOps, each body with a loop of its own brought into region once
-// (bringsLoopOnce), and sets cost to what copying all of it adds.
-function copiedCost(mutates plan InlinePlan, x ir.Instr, f ir.IrFunction, current ast.FuncID, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count, region ir.Index, sets cost Count) returns bool
+// turn within depth rounds of copies and maxLoopOps, each body whose copied tree is a loop nest brought into region once
+// (bringsLoopOnce), and sets cost to what copying all of it adds and loopDepth to how deep its loops nest (treeCost).
+function copiedCost(mutates plan InlinePlan, x ir.Instr, f ir.IrFunction, current ast.FuncID, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count, region ir.Index, sets cost Count, sets loopDepth Count) returns bool
 	var fromOwn as bool
 	var list as Count
 	var place as Count
 	let kind = findInlinee(x, f: f, own: own, named: named, fromOwn: fromOwn, list: list, place: place)
 	if kind == InlineKind.neither or depth == 0 or ir.callCallee(f, x: x) == current 'kept'
 		cost = 0
+		loopDepth = 0
 		return false
 	end 'kept'
 	let g = inlineeOf(ownFns, named: named, fromOwn: fromOwn, list: list, place: place)
-	if not treeCost(plan, g: g, current: current, own: own, ownFns: ownFns, named: named, depth: depth, region: region, cost: cost) then return false
-	return kind == InlineKind.leaf or bringsLoopOnce(plan, g: g, region: region)
+	if not treeCost(plan, g: g, current: current, own: own, ownFns: ownFns, named: named, depth: depth, region: region, cost: cost, loopDepth: loopDepth) then return false
+	return kind == InlineKind.leaf or bringsLoopOnce(plan, g: g, region: region, loopDepth: loopDepth)
 end 'copiedCost'
 
 // treeCost is whether g, a leaf or a body copied into current, has calls that are all copied in turn (copiedCost) within
-// depth rounds of copies, the round that copies g among them, and sets cost to what copying all of it adds.
-function treeCost(mutates plan InlinePlan, g ir.IrFunction, current ast.FuncID, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count, region ir.Index, sets cost Count) returns bool
+// depth rounds of copies, the round that copies g among them, and sets cost to what copying all of it adds and loopDepth to
+// how deep the loops of the copied tree nest: the larger of g's own nest and, for each call, the loops of g that hold the
+// call plus the depth of the call's tree.
+function treeCost(mutates plan InlinePlan, g ir.IrFunction, current ast.FuncID, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count, region ir.Index, sets cost Count, sets loopDepth Count) returns bool
 	var cold as Count
 	var calls as bool
+	loopDepth = 0
 	if not measure(g, hot: cost, cold: cold, calls: calls) then return false
+	let base = plan.blockDepths.count()
+	loopDepth = pushBlockDepths(plan, g: g)
+	let copied = copiesEveryCall(plan, g: g, current: current, own: own, ownFns: ownFns, named: named, depth: depth, region: region, base: base, cost: cost, loopDepth: loopDepth)
+	plan.blockDepths.truncate(base)
+	return copied
+end 'treeCost'
+
+// pushBlockDepths puts on plan.blockDepths how many loops of g hold each of its blocks, in their order, and gives the most.
+// The loop forest is built only where loopsInside finds a cycle.
+function pushBlockDepths(mutates plan InlinePlan, g ir.IrFunction) returns Count
+	let looped = loopsInside(plan, f: g)
+	if looped 'forest'
+		ir.addBlockEdges(plan.blockGraph, f: g, edges: plan.successors)
+		plan.blockGraph.build(g.blocks.count())
+		plan.blockLoops.find(plan.blockGraph)
+	end 'forest'
+	var most = 0 as Count
+	for b in 0 upto g.blocks.count() 'blocks'
+		let blockDepth = plan.blockLoops.depthAt(b) if looped else 0
+		plan.blockDepths.push(blockDepth)
+		if blockDepth > most then most = blockDepth
+	end 'blocks'
+	return most
+end 'pushBlockDepths'
+
+// copiesEveryCall is the walk of treeCost over the calls of g, whose blocks' loop depths plan.blockDepths holds from base
+// on: it adds what copying each call's tree adds to cost and raises loopDepth to each tree's depth plus its block's loops.
+function copiesEveryCall(mutates plan InlinePlan, g ir.IrFunction, current ast.FuncID, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count, region ir.Index, base Count, mutates cost Count, mutates loopDepth Count) returns bool
 	for b in 0 upto g.blocks.count() 'blocks'
 		if isColdBlock(g, b: b) then continue 'blocks'
 		for k in g.blocks.get(b).first upto g.blocks.get(b).endAt 'instrs'
@@ -1250,15 +1297,18 @@ function treeCost(mutates plan InlinePlan, g ir.IrFunction, current ast.FuncID, 
 				continue 'instrs'
 			end 'noCall'
 			var inner as Count
-			if not copiedCost(plan, x: g.instrAt(k), f: g, current: current, own: own, ownFns: ownFns, named: named, depth: table.predecessor(depth), region: region, cost: inner) 'kept'
+			var innerDepth as Count
+			if not copiedCost(plan, x: g.instrAt(k), f: g, current: current, own: own, ownFns: ownFns, named: named, depth: table.predecessor(depth), region: region, cost: inner, loopDepth: innerDepth) 'kept'
 				return false
 			end 'kept'
 			cost = sum(cost, b: inner)
 			if cost > maxLoopOps then return false
+			let nested = sum(table.itemAt(plan.blockDepths, at: sum(base, b: b)), b: innerDepth)
+			if nested > loopDepth then loopDepth = nested
 		end 'instrs'
 	end 'blocks'
 	return true
-end 'treeCost'
+end 'copiesEveryCall'
 
 // passesAnyConstant is whether call passes a constant to any parameter.
 function passesAnyConstant(plan InlinePlan, f ir.IrFunction, call ir.Instr) returns bool
