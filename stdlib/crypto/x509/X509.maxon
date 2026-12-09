@@ -238,9 +238,7 @@ let x509AttributeParts = 2
 
 let x509ValidityParts = 2
 
-let x509PublicKeyInfoParts = 2
-
-let x509RsaPublicKeyParts = 2
+let x509PairParts = 2
 
 let x509ExtensionParts = 3
 
@@ -782,6 +780,14 @@ type X509Reader
 		return try inner.elements()
 	end 'explicitElements'
 
+	// explicitElement is the one element an explicit tag numbered tagNumber wraps.
+	function explicitElement(mutates self, tagNumber der.DerTagNumber) returns ByteArray throws X509Error
+		var inner = X509Reader{der: try der.enterExplicit(tagNumber) otherwise throw X509Error.invalidEncoding}
+		let element = try inner.element()
+		if not inner.der.isAtEnd() then throw X509Error.invalidEncoding
+		return element
+	end 'explicitElement'
+
 	export function readSignedInteger(mutates self) returns ByteArray throws X509Error
 		return try der.readSignedInteger() otherwise throw X509Error.invalidEncoding
 	end 'readSignedInteger'
@@ -1110,9 +1116,8 @@ end 'x509IsSmallInteger'
 function x509Version(mutates cursor X509FieldCursor) returns CertificateVersion throws X509Error
 	if not cursor.nextHasTag(x509TagVersion) then return x509FirstVersion
 	var x509Reader = X509Reader.over(try cursor.take())
-	let inner = try x509Reader.explicitElements(x509VersionExplicitTag)
-	let integer = try inner.get(0) otherwise throw X509Error.invalidEncoding
-	if inner.count() != 1 or x509Tag(integer) != x509TagInteger then throw X509Error.invalidEncoding
+	let integer = try x509Reader.explicitElement(x509VersionExplicitTag)
+	if x509Tag(integer) != x509TagInteger then throw X509Error.invalidEncoding
 	var x509Reader2 = X509Reader.over(integer)
 	let value = try x509Reader2.readSignedInteger()
 	if x509IsSmallInteger(value, value: x509VersionOne) then throw X509Error.invalidEncoding
@@ -1202,11 +1207,9 @@ function x509PssField(item ByteArray, previous X509TaggedFields) returns X509Tag
 		if number <= last.0 then throw X509Error.invalidEncoding
 	end 'ordered'
 	var x509Reader = X509Reader.over(item)
-	let inner = try x509Reader.explicitElements(number as der.DerTagNumber)
-	if inner.count() != 1 then throw X509Error.invalidEncoding
-	let field = inner.get(0)
+	let field = try x509Reader.explicitElement(number as der.DerTagNumber)
 	try x509CheckPssFieldShape(number, field: field)
-	return (number, field.clone())
+	return (number, field)
 end 'x509PssField'
 
 function x509CheckPssFieldShape(number Count, field ByteArray) throws X509Error
@@ -1358,12 +1361,7 @@ end 'x509Time'
 function x509PublicKey(element ByteArray) returns X509PublicKey throws X509Error
 	if x509Tag(element) != x509TagSequence then throw X509Error.invalidEncoding
 	var x509Reader = X509Reader.over(element)
-	let items = try x509Reader.sequenceElements()
-	let identifier = try items.get(0) otherwise throw X509Error.invalidEncoding
-	let key = try items.get(1) otherwise throw X509Error.invalidEncoding
-	if items.count() != x509PublicKeyInfoParts or x509Tag(identifier) != x509TagSequence or x509Tag(key) != x509TagBitString 'shape'
-		throw X509Error.invalidEncoding
-	end 'shape'
+	let (identifier, key) = try x509TwoElements(try x509Reader.sequenceElements(), first: x509TagSequence, second: x509TagBitString)
 	let (oid, parameters) = try x509AlgorithmParts(identifier)
 	var x509Reader2 = X509Reader.over(key)
 	let bits = try x509Reader2.readBitString()
@@ -1398,16 +1396,21 @@ end 'x509IsUncompressedPoint'
 
 function x509IsRsaPublicKey(key ByteArray) returns bool throws X509Error
 	var whole = try X509Reader.whole(key)
-	let integers = try whole.sequenceElements()
-	let modulus = try integers.get(0) otherwise throw X509Error.invalidEncoding
-	let exponent = try integers.get(1) otherwise throw X509Error.invalidEncoding
-	if integers.count() != x509RsaPublicKeyParts or x509Tag(modulus) != x509TagInteger or x509Tag(exponent) != x509TagInteger 'shape'
-		throw X509Error.invalidEncoding
-	end 'shape'
+	let (modulus, exponent) = try x509TwoElements(try whole.sequenceElements(), first: x509TagInteger, second: x509TagInteger)
 	var x509Reader = X509Reader.over(modulus)
 	var x509Reader2 = X509Reader.over(exponent)
 	return x509IsPositive(try x509Reader.readSignedInteger()) and x509IsPositive(try x509Reader2.readSignedInteger())
 end 'x509IsRsaPublicKey'
+
+// x509TwoElements is the two elements of items, tagged first and second, and refuses items of any other shape.
+function x509TwoElements(consumes items ByteArrays, first Byte, second Byte) returns (ByteArray, ByteArray) throws X509Error
+	if items.count() != x509PairParts then throw X509Error.invalidEncoding
+	var pair = items
+	let last = try pair.pop() otherwise panic("x509TwoElements: two elements were counted")
+	let head = try pair.pop() otherwise panic("x509TwoElements: two elements were counted")
+	if x509Tag(head) != first or x509Tag(last) != second then throw X509Error.invalidEncoding
+	return (head, last)
+end 'x509TwoElements'
 
 function x509IsPositive(content ByteArray) returns bool
 	let first = try content.get(0) otherwise panic("an INTEGER has a first octet")
@@ -1431,9 +1434,8 @@ function x509Extensions(mutates cursor X509FieldCursor, version CertificateVersi
 	if not cursor.nextHasTag(x509TagExtensions) then return extensions
 	if version == x509FirstVersion then throw X509Error.invalidEncoding
 	var x509Reader = X509Reader.over(try cursor.take())
-	let wrapper = try x509Reader.explicitElements(x509ExtensionsExplicitTag)
-	let list = try wrapper.get(0) otherwise throw X509Error.invalidEncoding
-	if wrapper.count() != 1 or x509Tag(list) != x509TagSequence then throw X509Error.invalidEncoding
+	let list = try x509Reader.explicitElement(x509ExtensionsExplicitTag)
+	if x509Tag(list) != x509TagSequence then throw X509Error.invalidEncoding
 	var x509Reader2 = X509Reader.over(list)
 	let items = try x509Reader2.sequenceElements()
 	if items.isEmpty() then throw X509Error.invalidEncoding
@@ -1519,9 +1521,7 @@ function x509GeneralName(element ByteArray) returns der.DerTagNumber throws X509
 		throw X509Error.invalidEncoding
 	end 'tag'
 	var x509Reader = X509Reader.over(element)
-	if number == x509DirectoryNameTag and (try x509Reader.explicitElements(number as der.DerTagNumber)).count() != 1 'directoryName'
-		throw X509Error.invalidEncoding
-	end 'directoryName'
+	if number == x509DirectoryNameTag then _ = try x509Reader.explicitElement(number as der.DerTagNumber)
 	if isConstructed 'constructed'
 		var x509Reader2 = X509Reader.over(element)
 		_ = try x509Reader2.explicitElements(number as der.DerTagNumber)

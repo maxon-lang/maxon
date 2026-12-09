@@ -115,8 +115,6 @@ let derUtcLateCentury = 1900
 
 let derUtcEarlyCentury = 2000
 
-let derMonthsPerYear = 12
-
 let derHoursPerDay = 24
 
 let derMinutesPerHour = 60
@@ -125,41 +123,9 @@ let derSecondsPerMinute = 60
 
 let derSecondsPerDay = 86400
 
-let derDaysPerEra = 146097
-
-let derYearsPerEra = 400
-
-let derDaysToUnixEpoch = 719468
-
-let derFebruary = 2
-
-let derMarchShift = 3
-
-let derMonthsAfterFebruary = 9
-
-let derDaysPerMarchMonths = 153
-
-let derMarchMonthsPerCycle = 5
-
 let derDecimalBase = 10
 
 let derFieldDigits = 2
-
-let derMarchMonthOffset = 2
-
-let derDaysPerYear = 365
-
-let derLeapCycle = 4
-
-let derCenturyCycle = 100
-
-let derLongMonthDays = 31
-
-let derShortMonthDays = 30
-
-let derLeapFebruaryDays = 29
-
-let derFebruaryDays = 28
 
 let derAsciiLimit = 0x80
 
@@ -570,38 +536,6 @@ function derDigits(text ByteArray, start ElementIndex, count Count) returns DerT
 	return value
 end 'derDigits'
 
-function derIsLeapYear(year DerTimeField) returns bool
-	return year mod derLeapCycle == 0 and (year mod derCenturyCycle != 0 or year mod derYearsPerEra == 0)
-end 'derIsLeapYear'
-
-function derDaysInMonth(year DerTimeField, month DerTimeField) returns DerTimeField
-	return match month 'days'
-		4 or
-		6 or
-		9 or
-		11 gives derShortMonthDays
-		2 gives derLeapFebruaryDays if derIsLeapYear(year) else derFebruaryDays
-		1 or
-		3 or
-		5 or
-		7 or
-		8 or
-		10 or
-		12 gives derLongMonthDays
-		default panic("a month was checked to be from 1 to 12")
-	end 'days'
-end 'derDaysInMonth'
-
-function derDaysFromCivil(year UnixSeconds, month UnixSeconds, day UnixSeconds) returns UnixSeconds
-	let shiftedYear = (try year - 1 otherwise panic("out of range")) if month <= derFebruary else year
-	let era = (shiftedYear if shiftedYear >= 0 else (try shiftedYear - (derYearsPerEra - 1) otherwise panic("out of range"))) / derYearsPerEra
-	let yearOfEra = try shiftedYear - era * derYearsPerEra otherwise panic("out of range")
-	let marchMonth = month + derMonthsAfterFebruary if month <= derFebruary else month - derMarchShift
-	let dayOfYear = try (derDaysPerMarchMonths * marchMonth + derMarchMonthOffset) / derMarchMonthsPerCycle + day - 1 otherwise panic("out of range")
-	let dayOfEra = try yearOfEra * derDaysPerYear + yearOfEra / derLeapCycle - yearOfEra / derCenturyCycle + dayOfYear otherwise panic("out of range")
-	return try era * derDaysPerEra + dayOfEra - derDaysToUnixEpoch otherwise panic("out of range")
-end 'derDaysFromCivil'
-
 function derUnixSeconds(text ByteArray, layout DerTimeLayout) returns UnixSeconds throws DerError
 	let expectedLength = derUtcTimeLength if layout == DerTimeLayout.utc else derGeneralizedTimeLength
 	if text.count() != expectedLength or (text.get(expectedLength - 1)) != derZuluDesignator 'shape'
@@ -617,13 +551,13 @@ function derUnixSeconds(text ByteArray, layout DerTimeLayout) returns UnixSecond
 	let hour = try derDigits(text, start: yearDigits + 2 * derFieldDigits, count: derFieldDigits)
 	let minute = try derDigits(text, start: yearDigits + 3 * derFieldDigits, count: derFieldDigits)
 	let second = try derDigits(text, start: yearDigits + 4 * derFieldDigits, count: derFieldDigits)
-	if month < 1 or month > derMonthsPerYear or day < 1 or day > derDaysInMonth(year, month: month) 'badDate'
-		throw DerError.invalidTime
-	end 'badDate'
+	let civilMonth = try month as clock.CivilMonth otherwise throw DerError.invalidTime
+	let civilDay = try day as clock.CivilDay otherwise throw DerError.invalidTime
+	let date = try clock.CivilDate.create(year as clock.CivilYear, month: civilMonth, day: civilDay) otherwise throw DerError.invalidTime
 	if hour >= derHoursPerDay or minute >= derMinutesPerHour or second >= derSecondsPerMinute 'badClock'
 		throw DerError.invalidTime
 	end 'badClock'
-	let days = derDaysFromCivil(year as UnixSeconds, month: month as UnixSeconds, day: day as UnixSeconds)
+	let days = date.days() as UnixSeconds
 	let secondsOfDay = ((hour * derMinutesPerHour + minute) * derSecondsPerMinute + second) as UnixSeconds
 	return try days * derSecondsPerDay + secondsOfDay otherwise panic("out of range")
 end 'derUnixSeconds'
