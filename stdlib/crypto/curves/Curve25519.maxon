@@ -222,10 +222,6 @@ function curve25519Byte(bytes ByteArray, index ElementIndex) returns WorkspaceLi
 	return (try bytes.get(index) otherwise panic("curve25519: byte index past the 32 bytes the caller checked")) as WorkspaceLimb
 end 'curve25519Byte'
 
-function curve25519ReadWord(bytes ByteArray, first ElementIndex) returns WorkspaceLimb
-	return (try __Builtins.readLittleEndian(bytes, first, curve25519ReadBytes) otherwise panic("curve25519: word index past the bytes the caller checked")) as WorkspaceLimb
-end 'curve25519ReadWord'
-
 function curve25519Parity(encoded ByteArray) returns WorkspaceLimb
 	return curve25519Byte(encoded, index: 0) and curve25519OneWord
 end 'curve25519Parity'
@@ -455,16 +451,12 @@ function fePowPMinus5Over8(mutates ws WorkspaceLimbs, dst Count, z Count)
 end 'fePowPMinus5Over8'
 
 function feDecode(mutates ws WorkspaceLimbs, slot Count, bytes ByteArray)
-	let w0 = feReadWord(bytes, first: 0)
-	let w1 = feReadWord(bytes, first: feWordBytes)
-	let w2 = feReadWord(bytes, first: feWordBytes * 2)
-	let w3 = feReadWord(bytes, first: feWordBytes * 3)
+	let w0 = _helpers.readLittleEndianWithin(bytes, at: 0, width: feWordBytes) as WorkspaceLimb
+	let w1 = _helpers.readLittleEndianWithin(bytes, at: feWordBytes, width: feWordBytes) as WorkspaceLimb
+	let w2 = _helpers.readLittleEndianWithin(bytes, at: feWordBytes * 2, width: feWordBytes) as WorkspaceLimb
+	let w3 = _helpers.readLittleEndianWithin(bytes, at: feWordBytes * 3, width: feWordBytes) as WorkspaceLimb
 	feStore(ws, slot: slot, l0: w0 and fe51Mask, l1: ((w0 shr 51) or (w1 shl 13)) and fe51Mask, l2: ((w1 shr 38) or (w2 shl 26)) and fe51Mask, l3: ((w2 shr 25) or (w3 shl 39)) and fe51Mask, l4: (w3 shr 12) and fe51Mask)
 end 'feDecode'
-
-function feReadWord(bytes ByteArray, first ElementIndex) returns WorkspaceLimb
-	return (try __Builtins.readLittleEndian(bytes, first, feWordBytes) otherwise panic("curve25519: word index past the 32 bytes the caller checked")) as WorkspaceLimb
-end 'feReadWord'
 
 // feEncode is the 32 bytes of the value reduced below p: one more carry pass, then the quotient by p (0 or 1) is found by
 // adding 19 and carrying through, and 19 times it is added and carried with the top bits cut off, as Go's reduce does.
@@ -655,7 +647,7 @@ end 'ed25519ScalarWorkspace'
 function scalarLoadBytes(mutates ws WorkspaceLimbs, slot Count, bytes ByteArray, first ElementIndex, wordCount Count)
 	let base = ed25519ScalarOffset(slot)
 	for index in 0 upto wordCount 'eachWord'
-		workspaceLimbPut(ws, index: try base + index otherwise panic("out of range"), value: curve25519ReadWord(bytes, first: try first + index * curve25519ReadBytes otherwise panic("out of range")))
+		workspaceLimbPut(ws, index: try base + index otherwise panic("out of range"), value: _helpers.readLittleEndianWithin(bytes, at: try first + index * curve25519ReadBytes otherwise panic("out of range"), width: curve25519ReadBytes) as WorkspaceLimb)
 	end 'eachWord'
 	for index in wordCount upto ed25519ScalarSlotWidth 'eachClear'
 		workspaceLimbPut(ws, index: try base + index otherwise panic("out of range"), value: curve25519ZeroWord)
@@ -851,7 +843,7 @@ end 'ed25519BuildBaseTable'
 function ed25519ScalarLimbs(scalar ByteArray) returns WorkspaceLimbs
 	var limbs = WorkspaceLimbs.create(0)
 	for index in 0 upto curve25519ScalarWordCount 'eachWord'
-		limbs.push(curve25519ReadWord(scalar, first: index * curve25519ReadBytes))
+		limbs.push(_helpers.readLittleEndianWithin(scalar, at: index * curve25519ReadBytes, width: curve25519ReadBytes) as WorkspaceLimb)
 	end 'eachWord'
 	return limbs
 end 'ed25519ScalarLimbs'

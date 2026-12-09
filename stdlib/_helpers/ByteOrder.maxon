@@ -29,23 +29,24 @@ function byteOrderWordFitsBelow(off ElementIndex, width ByteWordWidth, limit Ele
 	return limit >= width and off <= limit - width
 end 'byteOrderWordFitsBelow'
 
-function readBigEndianInOneAccess(source ArrayView with Byte, off ElementIndex, width ByteWordWidth) returns OrderedWord throws ArrayError
+function readBigEndianWithin(source ArrayView with Byte, at ElementIndex, width ByteWordWidth) returns OrderedWord
 	return match width 'width'
-		2 gives try __Builtins.readBigEndian(source, off, 2)
-		4 gives try __Builtins.readBigEndian(source, off, 4)
-		8 gives try __Builtins.readBigEndian(source, off, 8)
-		default panic("readOrderedWord: a width of {width} is not moved in one access")
+		2 gives try __Builtins.readBigEndian(source, at, 2) otherwise panic("readBigEndianWithin: a word inside the bytes the caller checked is missing")
+		4 gives try __Builtins.readBigEndian(source, at, 4) otherwise panic("readBigEndianWithin: a word inside the bytes the caller checked is missing")
+		8 gives try __Builtins.readBigEndian(source, at, 8) otherwise panic("readBigEndianWithin: a word inside the bytes the caller checked is missing")
+		default panic("readBigEndianWithin: a width of {width} is not moved in one access")
 	end 'width'
-end 'readBigEndianInOneAccess'
+end 'readBigEndianWithin'
 
-function readLittleEndianInOneAccess(source ArrayView with Byte, off ElementIndex, width ByteWordWidth) returns OrderedWord throws ArrayError
+/// The 2, 4 or 8 bytes at `at` as a little-endian word, bytes the caller has made sure lie in `source`.
+export function readLittleEndianWithin(source ArrayView with Byte, at ElementIndex, width ByteWordWidth) returns OrderedWord
 	return match width 'width'
-		2 gives try __Builtins.readLittleEndian(source, off, 2)
-		4 gives try __Builtins.readLittleEndian(source, off, 4)
-		8 gives try __Builtins.readLittleEndian(source, off, 8)
-		default panic("readOrderedWord: a width of {width} is not moved in one access")
+		2 gives try __Builtins.readLittleEndian(source, at, 2) otherwise panic("readLittleEndianWithin: a word inside the bytes the caller checked is missing")
+		4 gives try __Builtins.readLittleEndian(source, at, 4) otherwise panic("readLittleEndianWithin: a word inside the bytes the caller checked is missing")
+		8 gives try __Builtins.readLittleEndian(source, at, 8) otherwise panic("readLittleEndianWithin: a word inside the bytes the caller checked is missing")
+		default panic("readLittleEndianWithin: a width of {width} is not moved in one access")
 	end 'width'
-end 'readLittleEndianInOneAccess'
+end 'readLittleEndianWithin'
 
 function appendBigEndianInOneAccess(mutates output ByteArray, word OrderedWord, width ByteWordWidth)
 	match width 'width'
@@ -83,8 +84,8 @@ end 'appendOrderedWord'
 export function readOrderedWord(source ArrayView with Byte, off ElementIndex, width ByteWordWidth, limit ElementIndex, order ByteOrder) returns OrderedWord
 	if byteOrderMovesInOneAccess(width) and byteOrderWordFitsBelow(off, width: width, limit: limit) 'oneAccess'
 		return match order 'order'
-			bigEndian gives try readBigEndianInOneAccess(source, off: off, width: width) otherwise panic("readOrderedWord: a word inside the limit the caller sized is missing")
-			littleEndian gives try readLittleEndianInOneAccess(source, off: off, width: width) otherwise panic("readOrderedWord: a word inside the limit the caller sized is missing")
+			bigEndian gives readBigEndianWithin(source, at: off, width: width)
+			littleEndian gives readLittleEndianWithin(source, at: off, width: width)
 		end 'order'
 	end 'oneAccess'
 	var word = 0 as OrderedWord
@@ -98,3 +99,14 @@ export function readOrderedWord(source ArrayView with Byte, off ElementIndex, wi
 	end 'eachByte'
 	return word
 end 'readOrderedWord'
+
+/// XORs the low `width` bytes of `word`, the least significant first, into `buffer`'s bytes from `at`, none at or past
+/// `until`, where they are.
+export function xorOrderedWordInPlace(mutates buffer ByteArray, at ElementIndex, until ElementIndex, word OrderedWord, width ByteWordWidth)
+	for offset in 0 upto (width as Count) 'eachByte'
+		let index = try at + offset otherwise panic("out of range")
+		if index >= until then return
+		let pad = ((word shr (offset * byteOrderBitsPerByte)) and byteOrderByteMask) as Byte
+		try buffer.set(index, value: (try buffer.get(index) otherwise panic("xorOrderedWordInPlace: the range lies in the buffer")) xor pad) otherwise panic("xorOrderedWordInPlace: the range lies in the buffer")
+	end 'eachByte'
+end 'xorOrderedWordInPlace'
