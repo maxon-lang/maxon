@@ -236,10 +236,8 @@ function spanReadsText(built Built) returns String
 	for f in built.fns 'fns'
 		if f.row.spans == "" or f.row.spans == spansInline then continue 'fns'
 		var mask = 0 as Count
-		var bit = 1 as Count
 		for (i, p) in f.params.enumerated() 'params'
-			if takesView(f, i: i as Count, p: p) then mask = try mask + bit otherwise panic("builtin: more parameters than the bits of a Count")
-			bit = try bit * 2 otherwise panic("builtin: more parameters than the bits of a Count")
+			if takesView(f, i: i as Count, p: p) then mask = try mask + ((1 as Count) shl (i as Count)) otherwise panic("builtin: more parameters than the bits of a Count")
 		end 'params'
 		sb = "{sb}\tif r == Rt.rt{f.row.spans} then return {mask}\n"
 	end 'fns'
@@ -300,7 +298,8 @@ function intrinsicsText(built Built) returns String
 	sb = "{sb}export function intrinsicCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, op ast.Intrinsic, c CallSite, recv Reg, args RegList) returns Reg\n"
 	for each in built.intrinsics 'calls'
 		var lowering = "lower{each.name}(l, p: p, ms: ms, c: c, recv: recv, args: args)"
-		if each.entry != "" then lowering = "wordEntry(l, p: p, c: c, symbol: Rt.rt{each.entry}, args: args, result: {each.returnsValue})"
+		if each.entry != "" then lowering = entryLowering(each)
+		if each.lower != "" then lowering = "lower{each.lower}(l, p: p, ms: ms, c: c, recv: recv, args: args{each.lowerArgs})"
 		sb = "{sb}\tif op == ast.Intrinsic.intr{each.name} 'intr{each.name}'\n\t\treturn {lowering}\n\tend 'intr{each.name}'\n"
 	end 'calls'
 	sb = "{sb}\tpanic(\"lower: a call names no intrinsic\")\nend 'intrinsicCall'\n\n"
@@ -311,6 +310,16 @@ function intrinsicsText(built Built) returns String
 	end 'owns'
 	return "{sb}\tpanic(\"lower: a call names no intrinsic\")\nend 'ownsOperands'\n"
 end 'intrinsicsText'
+
+// entryLowering is the lowering of an intrinsic whose rows name its entry: ir.rowEntry, told how the rows call it.
+function entryLowering(each Intrinsic) returns String
+	var result = "entryResultNone"
+	if each.call.hasResult then result = "entryResultWord"
+	if each.call.givesPath then result = "entryResultPath"
+	let recv = "recv" if each.call.receives else "noReg"
+	let spans = "spanReads(Rt.rt{each.spans})" if each.spans != "" else "0"
+	return "rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rt{each.entry}, recv: {recv}, args: args, result: EntryResult.{result}, paths: {each.call.paths}, spans: {spans}, fails: {each.call.fails})"
+end 'entryLowering'
 
 // joinedIfs are conditions joined conditionsPerIf to an if, each if's label the prefix and its number and its body the text.
 function joinedIfs(conds StringArray, prefix String, body String) returns String

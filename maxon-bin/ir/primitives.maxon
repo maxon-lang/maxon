@@ -13,14 +13,50 @@ function entryVoid(mutates l Lowerer, p ast.Project, site diag.Site, symbol Rt, 
 	emitEntry(l, p: p, site: site, dst: noReg, symbol: symbol, args: args, routine: ast.noFunc)
 end 'entryVoid'
 
-// wordEntry is a call of an entry over words, with its word as the result where it has one and 0 where it has none; it is
-// the whole lowering of an intrinsic whose table row names its entry.
-function wordEntry(mutates l Lowerer, p ast.Project, c CallSite, symbol Rt, args RegList, result bool) returns Reg
+// EntryResult is what the call of an intrinsic whose row names its entry gives: 0, the entry's word, or the FilePath of the
+// String the entry gives.
+export enum EntryResult
+	entryResultNone
+	entryResultWord
+	entryResultPath
+end 'EntryResult'
+
+// rowEntry is the whole lowering of an intrinsic whose table row names its entry: one call of it with the receiver first
+// where recv is one, then the arguments, those of paths (bit i for argument i) as their text and those of spans as spans; a
+// row that throws (fails) gives the entry the error word last and fails with its case. The entry's word is held in the
+// kind of the call's type.
+function rowEntry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, symbol Rt, recv Reg, args RegList, result EntryResult, paths Count, spans Count, fails bool) returns Reg
+	var words = RegList.create(0)
+	if recv != noReg then words.push(recv)
+	var given = RegList.create(0)
+	for i in 0 upto args.count() 'args'
+		let arg = argAt(args, index: i)
+		if ((paths shr i) and 1) == 0 'word'
+			given.push(arg)
+		end 'word' else 'path'
+			given.push(pathText(l, path: arg))
+		end 'path'
+	end 'args'
+	if spans != 0 then given = spannedArgs(l, p: p, ms: ms, c: c, args: given, reads: spans)
+	words.append(given)
 	let site = siteOf(l, p: p, node: c.node)
-	if result then return entry(l, p: p, site: site, symbol: symbol, kind: IrKind.kindScalar, args: args)
-	entryVoid(l, p: p, site: site, symbol: symbol, args: args)
-	return konst(l, value: 0 as Word)
-end 'wordEntry'
+	let d = match result 'result'
+		entryResultNone gives noReg
+		entryResultWord gives newReg(l, kind: resultKind(symbol, kind: kindOf(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node))))
+		entryResultPath gives newReg(l, kind: IrKind.kindString)
+	end 'result'
+	if fails 'fails'
+		let failed = failing(l, p: p, ms: ms, site: site, dst: d, symbol: symbol, args: words)
+		if result != EntryResult.entryResultPath then return failed
+	end 'fails' else if d == noReg 'void'
+		entryVoid(l, p: p, site: site, symbol: symbol, args: words)
+		return konst(l, value: 0 as Word)
+	end 'void' else 'plain'
+		emitEntry(l, p: p, site: site, dst: d, symbol: symbol, args: words, routine: ast.noFunc)
+	end 'plain'
+	if result == EntryResult.entryResultPath then return builtinRecord(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node), values: argsOf1(d))
+	return d
+end 'rowEntry'
 
 // argAt is the register of the argument of an intrinsic's call at index, which its row says it has.
 export function argAt(args RegList, index Count) returns Reg
@@ -485,12 +521,94 @@ function lowerFixedArrayCount(mutates l Lowerer, p ast.Project, mutates ms ast.M
 	return arrayLength(l, p: p, ms: ms, box: a, arr: recv)
 end 'lowerFixedArrayCount'
 
-// lowerArrayGetProven lends the element at an index that the checker proved inside the count, which cannot fail, of an
-// array or a fixed array: a read with no check (arrayRead).
-function lowerArrayGetProven(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+// Access is the parameter access of a family whose rows are a row that can fail and its twin, which the checker proved does
+// not and which is lowered with no failure exit.
+enum Access
+	accessChecked
+	accessProven
+end 'Access'
+
+// ElementAt is the element of a collection that get, first or last lends.
+enum ElementAt
+	elementAtArgument
+	elementAtFirst
+	elementAtLast
+end 'ElementAt'
+
+// elementIndex is the index of the element at names: argument 0, 0, or one below count, which the caller computes for last
+// alone.
+function elementIndex(mutates l Lowerer, at ElementAt, args RegList, count Reg) returns Reg
+	return match at 'at'
+		elementAtArgument gives argAt(args, index: 0)
+		elementAtFirst gives konst(l, value: 0 as Word)
+		elementAtLast gives binConst(l, op: BinOp.binSub, a: count, value: 1 as Word, unsigned: true)
+	end 'at'
+end 'elementIndex'
+
+// lowerArrayLend is the family of the rows lower=ArrayLend: the element of an array, a fixed array, a slot array or a buffer
+// that get, first or last lends, which fails with indexOutOfBounds past the end, or which the checker proved inside the count
+// (access proven). The index of last of an empty array wraps above its length, so it fails as well.
+function lowerArrayLend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList, at ElementAt, access Access) returns Reg
 	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	return provenLendAt(l, p: p, ms: ms, c: c, box: a, arr: recv, index: argAt(args, index: 0))
-end 'lowerArrayGetProven'
+	let count = arrayLength(l, p: p, ms: ms, box: a, arr: recv) if at == ElementAt.elementAtLast else noReg
+	let index = elementIndex(l, at: at, args: args, count: count)
+	if access == Access.accessProven then return provenLendAt(l, p: p, ms: ms, c: c, box: a, arr: recv, index: index)
+	return elementLendAt(l, p: p, ms: ms, c: c, box: a, arr: recv, index: index)
+end 'lowerArrayLend'
+
+// indexedArray is the array of the call, whose index, argument 0, fails with indexOutOfBounds past the end unless the checker
+// proved it inside the count (access proven).
+function indexedArray(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList, access Access) returns ArrayBox
+	let a = arrayOfCall(l, p: p, ms: ms, c: c)
+	if access == Access.accessChecked then arrayInBounds(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0))
+	return a
+end 'indexedArray'
+
+// lowerArrayRemove is the family of the rows lower=ArrayRemove: the element at an index moved out, which fails with
+// indexOutOfBounds past the end unless the checker proved it inside the count (access proven).
+function lowerArrayRemove(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList, access Access) returns Reg
+	let a = indexedArray(l, p: p, ms: ms, c: c, recv: recv, args: args, access: access)
+	return arrayRemove(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0), checked: access == Access.accessChecked)
+end 'lowerArrayRemove'
+
+// lowerArraySwapRemove is the family of the rows lower=ArraySwapRemove: the element at an index moved out, the last element
+// put in its place, a swap of the two, which may be one, and a pop; it fails as lowerArrayRemove does.
+function lowerArraySwapRemove(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList, access Access) returns Reg
+	let a = indexedArray(l, p: p, ms: ms, c: c, recv: recv, args: args, access: access)
+	return swapRemove(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0))
+end 'lowerArraySwapRemove'
+
+// lowerArrayPop is the family of the rows lower=ArrayPop: the last element moved out of an array, which fails with
+// indexOutOfBounds where it is empty, unless the checker proved it is not (access proven).
+function lowerArrayPop(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList, access Access) returns Reg
+	let a = arrayOfCall(l, p: p, ms: ms, c: c)
+	let n = arrayLength(l, p: p, ms: ms, box: a, arr: recv)
+	let checked = access == Access.accessChecked
+	if checked 'checked'
+		let present = compareWith(l, op: CmpOp.cmpNe, a: n, value: 0 as Word, unsigned: false)
+		failUnless(l, p: p, ms: ms, cond: present, errorCase: ast.errorIndexOutOfBounds)
+	end 'checked'
+	return popLast(l, p: p, ms: ms, box: a, arr: recv, n: n, checked: checked)
+end 'lowerArrayPop'
+
+// lowerArraySet is the family of the rows lower=ArraySet: set replaces the element at index, and fails with
+// indexOutOfBounds past the end, dropping the value it was given, as maxon's set does, unless the checker proved the index
+// inside the count (access proven).
+function lowerArraySet(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList, access Access) returns Reg
+	let a = arrayOfCall(l, p: p, ms: ms, c: c)
+	if access == Access.accessChecked 'checked'
+		if not slotsMayBeEmpty(p, ms: ms, box: a) and failingAccess(l, p: p) 'failing'
+			arrayWrite(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0), v: argAt(args, index: 1), checked: true)
+			tookFailure(l)
+			return konst(l, value: 0 as Word)
+		end 'failing'
+		let ok = arrayBoundsBegin(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0))
+		dropValue(l, p: p, ms: ms, v: argAt(args, index: 1), t: arrayElem(p, ms: ms, box: a))
+		failUnlessEnd(l, p: p, ms: ms, errorCase: ast.errorIndexOutOfBounds, ok: ok)
+	end 'checked'
+	arrayWrite(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0), v: argAt(args, index: 1), checked: false)
+	return konst(l, value: 0 as Word)
+end 'lowerArraySet'
 
 // provenLendAt lends the element at an index that the checker proved inside the count: its place, where the call lends with
 // the caller's access (lendsElementPlace), or its value.
@@ -521,13 +639,6 @@ function elementLendAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	if slotsMayBeEmpty(p, ms: ms, box: box) then _ = arrayRead(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false, read: SlotRead.slotFailing)
 	return arrayLend(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
 end 'elementLendAt'
-
-// lowerArraySetProven replaces the element at an index that the checker proved inside the count.
-function lowerArraySetProven(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	arrayWrite(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0), v: argAt(args, index: 1), checked: false)
-	return konst(l, value: 0 as Word)
-end 'lowerArraySetProven'
 
 // lowerFixedArrayRefill writes copies of the value over every element, which keeps the count.
 function lowerFixedArrayRefill(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
@@ -578,33 +689,6 @@ function lowerArrayIsEmpty(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 	let n = arrayLength(l, p: p, ms: ms, box: a, arr: recv)
 	return compareWith(l, op: CmpOp.cmpEq, a: n, value: 0 as Word, unsigned: false)
 end 'lowerArrayIsEmpty'
-
-// lowerArrayGet lends the element at index, which fails with indexOutOfBounds past the end, as maxon's get does.
-function lowerArrayGet(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	return elementLendAt(l, p: p, ms: ms, c: c, box: a, arr: recv, index: argAt(args, index: 0))
-end 'lowerArrayGet'
-
-// lowerManagedByteAt is a buffer's get, of the buffer of bytes that the checker holds byteAt to.
-function lowerManagedByteAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return lowerArrayGet(l, p: p, ms: ms, c: c, recv: recv, args: args)
-end 'lowerManagedByteAt'
-
-// lowerArraySet replaces the element at index, and fails with indexOutOfBounds past the end, dropping the value it was
-// given, as maxon's set does.
-function lowerArraySet(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	if not slotsMayBeEmpty(p, ms: ms, box: a) and failingAccess(l, p: p) 'failing'
-		arrayWrite(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0), v: argAt(args, index: 1), checked: true)
-		tookFailure(l)
-		return konst(l, value: 0 as Word)
-	end 'failing'
-	let ok = arrayBoundsBegin(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0))
-	dropValue(l, p: p, ms: ms, v: argAt(args, index: 1), t: arrayElem(p, ms: ms, box: a))
-	failUnlessEnd(l, p: p, ms: ms, errorCase: ast.errorIndexOutOfBounds, ok: ok)
-	arrayWrite(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0), v: argAt(args, index: 1), checked: false)
-	return konst(l, value: 0 as Word)
-end 'lowerArraySet'
 
 export function lowerArrayPush(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let a = arrayOfCall(l, p: p, ms: ms, c: c)
@@ -734,33 +818,6 @@ function lowerArrayInsert(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	return konst(l, value: 0 as Word)
 end 'lowerArrayInsert'
 
-function lowerArrayRemove(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	arrayInBounds(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0))
-	return arrayRemove(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0), checked: true)
-end 'lowerArrayRemove'
-
-// lowerArrayRemoveProven moves out the element at an index that the checker proved inside the count, with no test.
-function lowerArrayRemoveProven(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	return arrayRemove(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0), checked: false)
-end 'lowerArrayRemoveProven'
-
-// lowerArraySwapRemove moves out the element at an index, putting the last element in its place: a swap of the two, which
-// may be one, and a pop.
-function lowerArraySwapRemove(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	let index = argAt(args, index: 0)
-	arrayInBounds(l, p: p, ms: ms, box: a, arr: recv, index: index)
-	return swapRemove(l, p: p, ms: ms, box: a, arr: recv, index: index)
-end 'lowerArraySwapRemove'
-
-// lowerArraySwapRemoveProven is lowerArraySwapRemove at an index that the checker proved inside the count, with no test.
-function lowerArraySwapRemoveProven(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	return swapRemove(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0))
-end 'lowerArraySwapRemoveProven'
-
 // swapRemove moves the element at index, inside the array, to the end and pops it.
 function swapRemove(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg) returns Reg
 	let n = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
@@ -781,22 +838,6 @@ function lowerSlotArrayDropEmpty(mutates l Lowerer, p ast.Project, mutates ms as
 	dropValue(l, p: p, ms: ms, v: recv, t: exprType(p, module: l.module, node: c.receiver))
 	return konst(l, value: 0 as Word)
 end 'lowerSlotArrayDropEmpty'
-
-function lowerArrayPop(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	let n = arrayLength(l, p: p, ms: ms, box: a, arr: recv)
-	let present = compareWith(l, op: CmpOp.cmpNe, a: n, value: 0 as Word, unsigned: false)
-	failUnless(l, p: p, ms: ms, cond: present, errorCase: ast.errorIndexOutOfBounds)
-	return popLast(l, p: p, ms: ms, box: a, arr: recv, n: n, checked: true)
-end 'lowerArrayPop'
-
-// lowerArrayPopProven moves out the last element of an array that the checker proved is not empty: the length, one less,
-// and the move, with no test.
-function lowerArrayPopProven(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	let n = arrayLength(l, p: p, ms: ms, box: a, arr: recv)
-	return popLast(l, p: p, ms: ms, box: a, arr: recv, n: n, checked: false)
-end 'lowerArrayPopProven'
 
 // popLast moves out the element below n, the length of an array that is not empty, as arrayPop says.
 function popLast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, n Reg, checked bool) returns Reg
@@ -900,35 +941,6 @@ function lowerArraySlice(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	return arraySlice(l, p: p, ms: ms, box: a, arr: recv, start: argAt(args, index: 0), endIndex: argAt(args, index: 1))
 end 'lowerArraySlice'
 
-function lowerArrayFirst(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	let first = konst(l, value: 0 as Word)
-	return elementLendAt(l, p: p, ms: ms, c: c, box: a, arr: recv, index: first)
-end 'lowerArrayFirst'
-
-// lowerArrayLast lends the last element; the index of an empty array wraps above its length, so it fails with indexOutOfBounds.
-function lowerArrayLast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	let n = arrayLength(l, p: p, ms: ms, box: a, arr: recv)
-	let last = binConst(l, op: BinOp.binSub, a: n, value: 1 as Word, unsigned: true)
-	return elementLendAt(l, p: p, ms: ms, c: c, box: a, arr: recv, index: last)
-end 'lowerArrayLast'
-
-// lowerArrayFirstProven lends the first element of an array that the checker proved is not empty.
-function lowerArrayFirstProven(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	let first = konst(l, value: 0 as Word)
-	return provenLendAt(l, p: p, ms: ms, c: c, box: a, arr: recv, index: first)
-end 'lowerArrayFirstProven'
-
-// lowerArrayLastProven lends the last element of an array that the checker proved is not empty.
-function lowerArrayLastProven(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	let n = arrayLength(l, p: p, ms: ms, box: a, arr: recv)
-	let last = binConst(l, op: BinOp.binSub, a: n, value: 1 as Word, unsigned: true)
-	return provenLendAt(l, p: p, ms: ms, c: c, box: a, arr: recv, index: last)
-end 'lowerArrayLastProven'
-
 function lowerArrayContains(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let a = arrayOfCall(l, p: p, ms: ms, c: c)
 	return arrayContains(l, p: p, ms: ms, box: a, arr: recv, value: argAt(args, index: 0))
@@ -987,13 +999,6 @@ function lowerStringToByteArray(mutates l Lowerer, p ast.Project, mutates ms ast
 	arrayAppendText(l, p: p, ms: ms, box: a, arr: out, text: recv)
 	return out
 end 'lowerStringToByteArray'
-
-// lowerStringFrom is a string of a copy of the bytes, which the call only reads.
-function lowerStringFrom(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	// The bytes are given to the span entry as a span: a view's array, start and count, or an array's box, 0 and its count.
-	let spanned = spannedArgs(l, p: p, ms: ms, c: c, args: args, reads: spanReads(Rt.rtBytesToStringSpan))
-	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtBytesToStringSpan, kind: IrKind.kindManaged, args: spanned)
-end 'lowerStringFrom'
 
 // dropEmpty ends a collection that the call consumes, and traps if an element is left (left is not 0): dropping it would
 // drop the element, which a type with a destructor must never be left to do.

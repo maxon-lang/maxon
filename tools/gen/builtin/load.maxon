@@ -11,6 +11,8 @@ let boolName = "Bool"
 
 let arrayName = "Array"
 
+let filePathName = "FilePath"
+
 let requiresNone = "none"
 
 let requiresIndexBelow = "indexBelow"
@@ -108,10 +110,39 @@ end 'Fn'
 
 export typealias Fns = Array with Fn
 
+// EntryCall is how the lowering calls the entry of a row whose call is one call of its entry: whether the call gives a
+// value, and whether that is the FilePath of the String the entry gives; which arguments are FilePaths, which go as their
+// text, bit i for argument i; whether the receiver goes first; and whether the row throws, which calls the entry with the
+// error word after the others.
+export type EntryCall
+	export var hasResult as bool
+	export var givesPath as bool
+	export var paths as Count
+	export var receives as bool
+	export var fails as bool
+
+	static function none() returns EntryCall
+		return EntryCall{hasResult: false, givesPath: false, paths: 0, receives: false, fails: false}
+	end 'none'
+
+	static function ofRow(r Fn) returns EntryCall
+		var paths = 0 as Count
+		for (i, p) in r.params.enumerated() 'params'
+			if p.ty.name == filePathName then paths = try paths + ((1 as Count) shl (i as Count)) otherwise panic("builtin: more parameters than the bits of a Count")
+		end 'params'
+		let path = r.result.name == filePathName or (r.result.name == selfName and r.row.owner == filePathName)
+		return EntryCall{hasResult: r.row.result != "", givesPath: path, paths: paths, receives: r.row.owner != "" and not r.row.isStatic, fails: r.row.thrown != ""}
+	end 'ofRow'
+
+	function same(other EntryCall) returns bool
+		return hasResult == other.hasResult and givesPath == other.givesPath and paths == other.paths and receives == other.receives and fails == other.fails
+	end 'same'
+end 'EntryCall'
+
 // Intrinsic is a value of the Intrinsic enum, with what every row that lowers to it says about it: requirement, count, measure
 // and width are given by its rows and, once they are all read, the default where none gave one; changesSelf is whether a row of
 // it mutates or consumes its receiver, which decides the default of count; entry is the runtime entry that a call of it is,
-// where its rows name one, and returnsValue whether they return a value.
+// where its rows name one, with how its rows call it (EntryCall); spans is the span entry its rows name, where one does.
 export type Intrinsic
 	export var name as String
 	export var checked as bool
@@ -125,21 +156,27 @@ export type Intrinsic
 	export var width as FullRangeInt
 	export var changesSelf as bool
 	export var entry as String
-	export var returnsValue as bool
+	export var call as EntryCall
+	export var spans as String
+	export var lower as String
+	export var familyFacts as StringArray
+	export var lowerArgs as String
 
-	static function ofRow(f FunctionRow) returns Intrinsic
-		return Intrinsic{name: f.intrinsic.clone(), checked: f.checked, ownsOperands: f.ownsOperands, runtimeOnly: f.runtimeOnly, mayOverlap: f.mayOverlap, needsAvx2: f.needsAvx2, requirement: f.requirement.clone(), count: f.count.clone(), measure: f.measure.clone(), width: f.width, changesSelf: changesSelf(f), entry: f.entry.clone(), returnsValue: f.result != ""}
+	static function ofRow(r Fn) returns Intrinsic
+		let f = r.row.clone()
+		return Intrinsic{name: f.intrinsic.clone(), checked: f.checked, ownsOperands: f.ownsOperands, runtimeOnly: f.runtimeOnly, mayOverlap: f.mayOverlap, needsAvx2: f.needsAvx2, requirement: f.requirement.clone(), count: f.count.clone(), measure: f.measure.clone(), width: f.width, changesSelf: changesSelf(f), entry: f.entry.clone(), call: EntryCall.ofRow(r), spans: f.spans.clone(), lower: f.lower.clone(), familyFacts: sortedFacts(f), lowerArgs: ""}
 	end 'ofRow'
 
 	static function synthesized(consumes name String) returns Intrinsic
-		return Intrinsic{name: name, checked: false, ownsOperands: false, runtimeOnly: false, mayOverlap: false, needsAvx2: false, requirement: requiresNone.clone(), count: countKeep.clone(), measure: measureNone.clone(), width: defaultWidth, changesSelf: false, entry: "", returnsValue: false}
+		return Intrinsic{name: name, checked: false, ownsOperands: false, runtimeOnly: false, mayOverlap: false, needsAvx2: false, requirement: requiresNone.clone(), count: countKeep.clone(), measure: measureNone.clone(), width: defaultWidth, changesSelf: false, entry: "", call: EntryCall.none(), spans: "", lower: "", familyFacts: StringArray.create(0), lowerArgs: ""}
 	end 'synthesized'
 
 	// sameLowering is whether a row of the intrinsic says what it does of how it is checked or lowered, or where it may be called.
-	// The lowering of an entry's call gives its word or none, so the rows of one return a value alike.
-	function sameLowering(f FunctionRow) returns bool
-		let sameEntry = entry == f.entry and (entry == "" or returnsValue == (f.result != ""))
-		return sameEntry and checked == f.checked and ownsOperands == f.ownsOperands and runtimeOnly == f.runtimeOnly and mayOverlap == f.mayOverlap and needsAvx2 == f.needsAvx2
+	// One lowering calls an entry for every row, so the rows of one call it alike.
+	function sameLowering(r Fn) returns bool
+		let f = r.row.clone()
+		let sameEntry = entry == f.entry and (entry == "" or call.same(EntryCall.ofRow(r)))
+		return sameEntry and lower == f.lower and familyFacts.joined(separator: wordSeparator) == sortedFacts(f).joined(separator: wordSeparator) and checked == f.checked and ownsOperands == f.ownsOperands and runtimeOnly == f.runtimeOnly and mayOverlap == f.mayOverlap and needsAvx2 == f.needsAvx2
 	end 'sameLowering'
 
 	// resolveColumns gives a column that no row of the intrinsic said its default, and refuses a count effect on an intrinsic
@@ -216,7 +253,17 @@ export union FnError implements Error
 	spansFewWords(key String, spans String, reads Count)
 	spansNoFunction(key String, spans String)
 	entryLowering(key String)
+	entrySpans(key String, entry String, spans String)
+	entryReceiver(key String, receiver String)
 	entryNoEntry(key String, entry String)
+	lowerEntry(key String, lower String)
+	familyNone(key String, fact String)
+	familyUnknown(key String, family String)
+	familyParameter(key String, fact String, family String, params String)
+	familyTwice(key String, parameter String, family String)
+	familyValue(key String, parameter String, value String, family String, choices String)
+	familyMissing(key String, family String, parameter String, choices String)
+	familyAccess(intrinsic String, twin bool)
 	disagree(intrinsic String)
 	disagreeColumn(intrinsic String, column String, have String, row String)
 	disagreeWidth(intrinsic String, have FullRangeInt, row FullRangeInt)
@@ -264,8 +311,18 @@ export union FnError implements Error
 			spansNoEntry(key, spans) gives "{key}: Spans names {spans}, which is no entry the IR calls"
 			spansFewWords(key, spans, reads) gives "{key}: the span entry {spans} takes fewer words than three for each of the row's {reads} let array parameters"
 			spansNoFunction(key, spans) gives "{key}: Spans names {spans}, which no function of the runtime defines"
-			entryLowering(key) gives "{key}: Entry is a call of the entry with the arguments the lowering is given, and the row owns its operands or takes spans"
+			entryLowering(key) gives "{key}: Entry is a call of the entry with the arguments the lowering is given, and the row owns its operands"
+			entrySpans(key, entry, spans) gives "{key}: Entry names {entry} and Spans {spans}; a row that is one call of its span entry names it in both"
+			entryReceiver(key, receiver) gives "{key}: Entry gives the entry the receiver as a word, which a row that takes it {receiver} does not have"
 			entryNoEntry(key, entry) gives "{key}: Entry names {entry}, which is no entry the IR calls"
+			lowerEntry(key, lower) gives "{key}: Lower names the family {lower} whose handler lowers the row, and Entry the entry that is its whole lowering; a row has one"
+			familyNone(key, fact) gives "{key}: {fact} is no fact of a row, and no parameter of a family, since the row names none (Lower)"
+			familyUnknown(key, family) gives "{key}: Lower names the family {family}, which no family row declares"
+			familyParameter(key, fact, family, params) gives "{key}: {fact} is no parameter of the family {family}, whose parameters are {params}"
+			familyTwice(key, parameter, family) gives "{key}: the row says the parameter {parameter} of the family {family} twice"
+			familyValue(key, parameter, value, family, choices) gives "{key}: {parameter}={value} is none of the words of the parameter {parameter} of the family {family}: {choices}"
+			familyMissing(key, family, parameter, choices) gives "{key}: the family {family} takes the parameter {parameter}, which the row does not say: {parameter}= one of {choices}"
+			familyAccess(intrinsic, twin) gives "{intrinsic}: {familyAccessText(twin)}; the twin of a row that can fail (its Proven) is access=proven, and every other row access=checked"
 			disagree(intrinsic) gives "the rows of intrinsic {intrinsic} disagree on how it is checked or lowered, or where it may be called"
 			disagreeColumn(intrinsic, column, have, row) gives "the rows of intrinsic {intrinsic} disagree on {column}: {have} and {row}"
 			disagreeWidth(intrinsic, have, row) gives "the rows of intrinsic {intrinsic} disagree on Width: {have} and {row}"
@@ -357,8 +414,8 @@ function isOwnerParam(t Types, owner String, name String) returns bool
 end 'isOwnerParam'
 
 // loadAll is the rows parsed and checked, with the intrinsics and the runtime's functions, in a fixed order, which the outputs keep.
-export function loadAll(types Types, rows Functions, runtime RuntimeTable) returns Built throws BuiltinError
-	var built = try loadFunctions(types, rows: rows, runtime: runtime) otherwise (error) 'functions'
+export function loadAll(types Types, rows Functions, families Families, runtime RuntimeTable) returns Built throws BuiltinError
+	var built = try loadFunctions(types, rows: rows, families: families, runtime: runtime) otherwise (error) 'functions'
 		throw BuiltinError.functions(error)
 	end 'functions'
 	for name in synthesizedIntrinsics 'synthesized'
@@ -375,22 +432,25 @@ end 'loadAll'
 
 // loadFunctions parses the rows and makes the intrinsics of them, holding the rows to each other where they share an
 // intrinsic or are each other's twins.
-function loadFunctions(types Types, rows Functions, runtime RuntimeTable) returns Built throws FnError
+function loadFunctions(types Types, rows Functions, families Families, runtime RuntimeTable) returns Built throws FnError
 	var fns = Fns.create(0)
 	var intrinsics = Intrinsics.create(0)
 	var seen = IndexOfName.create()
 	var names = NameSet.create()
 	for f in rows 'rows'
 		let r = try loadRow(types, f: f, names: names, runtime: runtime)
-		fns.push(r)
+		fns.push(r.clone())
 		if not seen.contains(f.intrinsic) 'first'
 			seen.upsert(f.intrinsic.clone(), value: intrinsics.count())
-			intrinsics.push(Intrinsic.ofRow(f))
+			var first = Intrinsic.ofRow(r)
+			first.lowerArgs = try familyArguments(f, families: families)
+			intrinsics.push(first)
 			continue 'rows'
 		end 'first'
 		let at = try seen.get(f.intrinsic) otherwise panic("builtin: an intrinsic the map holds has no place")
 		var merged = (try intrinsics.get(at) otherwise panic("builtin: an intrinsic's place is past the intrinsics")).clone()
-		if not merged.sameLowering(f) then throw FnError.disagree(f.intrinsic.clone())
+		if not merged.sameLowering(r) then throw FnError.disagree(f.intrinsic.clone())
+		merged.spans = try mergeColumn(f.intrinsic, column: "Spans", have: merged.spans, row: f.spans)
 		merged.requirement = try mergeColumn(f.intrinsic, column: "Requires", have: merged.requirement, row: f.requirement)
 		merged.count = try mergeColumn(f.intrinsic, column: "Count", have: merged.count, row: f.count)
 		merged.measure = try mergeColumn(f.intrinsic, column: "Measure", have: merged.measure, row: f.measure)
@@ -404,6 +464,7 @@ function loadFunctions(types Types, rows Functions, runtime RuntimeTable) return
 	end 'resolve'
 	let built = Built.make(fns, intrinsics: intrinsics, rtFuncs: RtFuncs.create(0))
 	try checkTwins(built)
+	try checkFamilyAccess(built)
 	return built
 end 'loadFunctions'
 
@@ -586,10 +647,96 @@ end 'checkSpans'
 // checkEntry holds a row's entry to an entry the IR calls, given the arguments as the lowering evaluates them for any call.
 function checkEntry(f Fn, key String, runtime RuntimeTable) throws FnError
 	let row = f.row.clone()
+	if row.lower != "" and row.entry != "" then throw FnError.lowerEntry(key.clone(), lower: row.lower.clone())
 	if row.entry == "" then return
-	if row.ownsOperands or row.spans != "" then throw FnError.entryLowering(key.clone())
+	if row.ownsOperands then throw FnError.entryLowering(key.clone())
+	if row.spans != "" and row.spans != row.entry then throw FnError.entrySpans(key.clone(), entry: row.entry.clone(), spans: row.spans.clone())
+	if row.receiver != "" then throw FnError.entryReceiver(key.clone(), receiver: row.receiver.clone())
 	if not isCallEntry(runtime, name: row.entry) then throw FnError.entryNoEntry(key.clone(), entry: row.entry.clone())
 end 'checkEntry'
+
+// sortedFacts are a row's facts of its family's parameters in one order, which the rows of an intrinsic say alike.
+function sortedFacts(f FunctionRow) returns StringArray
+	var out = f.familyFacts.clone()
+	out.sort()
+	return out
+end 'sortedFacts'
+
+// familyArguments are the arguments the dispatch passes the handler of the row's family after the call's own, `, name:
+// expression` for each parameter of the family in its order, of the row's fact of it.
+function familyArguments(f FunctionRow, families Families) returns String throws FnError
+	let key = "{f.owner}.{f.name}"
+	if f.lower == "" 'none'
+		if f.familyFacts.count() > 0 then throw FnError.familyNone(key, fact: f.familyFacts.first().clone())
+		return ""
+	end 'none'
+	for family in families 'families'
+		if family.name == f.lower then return try argumentsOf(family, f: f, key: key)
+	end 'families'
+	throw FnError.familyUnknown(key, family: f.lower.clone())
+end 'familyArguments'
+
+// argumentsOf are familyArguments of the row's family, which refuses a fact of no parameter of it or of one twice.
+function argumentsOf(family Family, f FunctionRow, key String) returns String throws FnError
+	var names = StringArray.create(0)
+	for param in family.params 'names'
+		names.push(param.name.clone())
+	end 'names'
+	var said = StringArray.create(0)
+	for fact in f.familyFacts 'facts'
+		let name = Cut.of(fact, separator: factSeparator).before.clone()
+		if not names.contains(name) then throw FnError.familyParameter(key.clone(), fact: fact.clone(), family: family.name.clone(), params: names.joined(separator: ", "))
+		if said.contains(name) then throw FnError.familyTwice(key.clone(), parameter: name, family: family.name.clone())
+		said.push(name)
+	end 'facts'
+	var text = ""
+	for param in family.params 'params'
+		let expression = try expressionOf(param, f: f, key: key, family: family.name)
+		text = "{text}, {param.name}: {expression}"
+	end 'params'
+	return text
+end 'argumentsOf'
+
+// expressionOf is the expression of the word the row's fact of the parameter says.
+function expressionOf(param FamilyParam, f FunctionRow, key String, family String) returns String throws FnError
+	for fact in f.familyFacts 'facts'
+		let cut = Cut.of(fact, separator: factSeparator)
+		if cut.before != param.name then continue 'facts'
+		for (i, choice) in param.choices.enumerated() 'choices'
+			if choice == cut.after then return (try param.expressions.get(i as Count) otherwise panic("builtin: a word of a parameter has no expression")).clone()
+		end 'choices'
+		throw FnError.familyValue(key.clone(), parameter: param.name.clone(), value: cut.after.clone(), family: family.clone(), choices: param.choices.joined(separator: wordSeparator))
+	end 'facts'
+	throw FnError.familyMissing(key.clone(), family: family.clone(), parameter: param.name.clone(), choices: param.choices.joined(separator: wordSeparator))
+end 'expressionOf'
+
+// The facts of the parameter access, which a family whose rows are a row that can fail and its twin takes: the handler
+// leaves out the failure exit for proven, so loading holds the word to the twins.
+let accessProvenFact = "access=proven"
+
+let accessCheckedFact = "access=checked"
+
+// checkFamilyAccess refuses access=proven on a row that is no twin and access=checked on a twin.
+function checkFamilyAccess(built Built) throws FnError
+	var twins = StringArray.create(0)
+	for f in built.fns 'twins'
+		if f.row.field == "" then continue 'twins'
+		for checked in built.fns 'checked'
+			if checked.row.proven == f.row.field and not twins.contains(f.row.intrinsic) then twins.push(f.row.intrinsic.clone())
+		end 'checked'
+	end 'twins'
+	for each in built.intrinsics 'intrinsics'
+		let proven = each.familyFacts.contains(accessProvenFact)
+		if not proven and not each.familyFacts.contains(accessCheckedFact) then continue 'intrinsics'
+		let twin = twins.contains(each.name)
+		if proven != twin then throw FnError.familyAccess(each.name.clone(), twin: twin)
+	end 'intrinsics'
+end 'checkFamilyAccess'
+
+function familyAccessText(twin bool) returns String
+	if twin then return "access=checked names a twin"
+	return "access=proven names a row that is no twin"
+end 'familyAccessText'
 
 // isCallEntry is whether the runtime's table has an entry of the name that the IR calls.
 function isCallEntry(runtime RuntimeTable, name String) returns bool

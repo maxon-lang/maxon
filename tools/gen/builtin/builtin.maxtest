@@ -209,24 +209,25 @@ type Tables
 	var types as Types
 	var runtime as RuntimeTable
 	var rows as Functions
+	var families as Families
 
 	static function read() returns Tables
 		let types = try readTypes() otherwise panic("the table of the types: run the tests from the repository's root")
 		let runtime = try readEntries() otherwise panic("the table of the entries")
-		let rows = try readFunctions() otherwise panic("the tables of the functions")
-		return Tables{types: types, runtime: runtime, rows: rows}
+		let tables = try readFunctions() otherwise panic("the tables of the functions")
+		return Tables{types: types, runtime: runtime, rows: tables.rows, families: tables.families}
 	end 'read'
 
 	// problem is the refusal of the tables, or empty where they load.
 	function problem() returns String
-		_ = try loadAll(types, rows: rows, runtime: runtime) otherwise (error) 'refused'
+		_ = try loadAll(types, rows: rows, families: families, runtime: runtime) otherwise (error) 'refused'
 			return error.text()
 		end 'refused'
 		return ""
 	end 'problem'
 
 	function loaded() returns Built
-		return try loadAll(types, rows: rows, runtime: runtime) otherwise (error) 'refused'
+		return try loadAll(types, rows: rows, families: families, runtime: runtime) otherwise (error) 'refused'
 			panic("{error.text()}")
 		end 'refused'
 	end 'loaded'
@@ -355,9 +356,70 @@ function changed(owner String, name String, column String, value String) returns
 	if column == "count" then f.count = value.clone()
 	if column == "measure" then f.measure = value.clone()
 	if column == "spans" then f.spans = value.clone()
+	if column == "entry" then f.entry = value.clone()
+	if column == "receiver" then f.receiver = value.clone()
+	if column == "params" then f.params = [value.clone()]
+	if column == "lower" then f.lower = value.clone()
+	if column == "family" then f.familyFacts = tsv.words(value)
 	t.put(i, f: f)
 	return t
 end 'changed'
+
+// expectParseRefused fails unless each refusal's table text, its first word, is refused with its second word.
+function expectParseRefused(refusals Array with StringArray)
+	for r in refusals 'refusals'
+		var rows = Functions.create(0)
+		var declared = Families.create(0)
+		try parseFunctions(rows, families: declared, src: try r.get(0) otherwise panic("a refusal"), path: "t.tsv") otherwise (error) 'refused'
+			if error.text() != (try r.get(1) otherwise panic("a refusal")) then panic("{error.text()}")
+			continue 'refusals'
+		end 'refused'
+		panic("{try r.get(0) otherwise panic("a refusal")} was not refused")
+	end 'refusals'
+end 'expectParseRefused'
+
+test 'a row that is one call of its entry says how the lowering calls it'
+	let b = Tables.read().loaded()
+	let read = intrinsicNamed(b, name: "FileReadText")
+	if read.entry != "OsReadText" or not read.call.hasResult or read.call.givesPath or read.call.paths != 1 or read.call.receives or not read.call.fails then panic("File.readText's call of its entry")
+	if entryLowering(read) != "rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtOsReadText, recv: noReg, args: args, result: EntryResult.entryResultWord, paths: 1, spans: 0, fails: true)" then panic("{entryLowering(read)}")
+	if entryLowering(intrinsicNamed(b, name: "FileRename")) != "rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtOsRename, recv: noReg, args: args, result: EntryResult.entryResultNone, paths: 3, spans: 0, fails: true)" then panic("File.rename's call of its entry")
+	if not intrinsicNamed(b, name: "FilePathFrom").call.givesPath or not intrinsicNamed(b, name: "DirectoryCurrentPath").call.givesPath then panic("a FilePath result")
+	if entryLowering(intrinsicNamed(b, name: "PromiseIsComplete")) != "rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtAsyncComplete, recv: recv, args: args, result: EntryResult.entryResultWord, paths: 0, spans: 0, fails: false)" then panic("Promise.isComplete's receiver")
+	if entryLowering(intrinsicNamed(b, name: "AesGcmOpen")) != "rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtAesGcmOpenSpans, recv: noReg, args: args, result: EntryResult.entryResultWord, paths: 0, spans: spanReads(Rt.rtAesGcmOpenSpans), fails: false)" then panic("aesGcmOpen's spans")
+	changed("String", name: "from", column: "spans", value: "AesGcmInitSpans").expectRefused("a row that is one call of its span entry names it in both")
+	changed("", name: "exchange", column: "entry", value: "ArrayLen").expectRefused("Entry is a call of the entry with the arguments the lowering is given, and the row owns its operands")
+	changed("Promise", name: "isComplete", column: "receiver", value: "mutates").expectRefused("Entry gives the entry the receiver as a word, which a row that takes it mutates does not have")
+	changed("Directory", name: "exists", column: "params", value: "path String").expectRefused("the rows of intrinsic DirectoryIsDirectory disagree on how it is checked or lowered")
+	changed("File", name: "delete", column: "entry", value: "OsDeleted").expectRefused("Entry names OsDeleted, which is no entry the IR calls")
+end 'a row that is one call of its entry says how the lowering calls it'
+
+test 'a row of a family is lowered by the handler of the family, given the words of its parameters'
+	let b = Tables.read().loaded()
+	let proven = intrinsicNamed(b, name: "StringReadWord64Proven")
+	if proven.lower != "WordRead" or proven.lowerArgs != ", bytes: 8, of: Collection.collectionString, errorCase: ast.errorStringInvalidIndex, access: Access.accessProven" then panic("{proven.lowerArgs}")
+	let dispatch = intrinsicsText(b)
+	if not dispatch.contains("\t\treturn lowerWordRead(l, p: p, ms: ms, c: c, recv: recv, args: args, bytes: 8, of: Collection.collectionString, errorCase: ast.errorStringInvalidIndex, access: Access.accessChecked)\n") then panic("the dispatch of a family's row")
+	if not dispatch.contains("\treturn lowerVectorStore(l, p: p, ms: ms, c: c, recv: recv, args: args)\n") then panic("the dispatch of a family of no parameter")
+	let read = "bytes=8 of=string errorCase=invalidIndex"
+	changed("String", name: "readWord64", column: "entry", value: "OsReadText").expectRefused("String.readWord64: Lower names the family WordRead whose handler lowers the row, and Entry the entry that is its whole lowering; a row has one")
+	changed("FixedArray", name: "get", column: "lower", value: "WordRead").expectRefused("disagree on how it is checked or lowered")
+	changed("String", name: "readWord64", column: "lower", value: "Words").expectRefused("String.readWord64: Lower names the family Words, which no family row declares")
+	changed("String", name: "readWord64", column: "family", value: read).expectRefused("String.readWord64: the family WordRead takes the parameter access, which the row does not say: access= one of checked proven")
+	changed("String", name: "readWord64", column: "family", value: "{read} access=checked lanes=2").expectRefused("String.readWord64: lanes=2 is no parameter of the family WordRead, whose parameters are bytes, of, errorCase, access")
+	changed("String", name: "readWord64", column: "family", value: "{read} access=checked bytes=8").expectRefused("String.readWord64: the row says the parameter bytes of the family WordRead twice")
+	changed("String", name: "readWord64", column: "family", value: "bytes=3 of=string errorCase=invalidIndex access=checked").expectRefused("String.readWord64: bytes=3 is none of the words of the parameter bytes of the family WordRead: 2 4 8")
+	changed("String", name: "readWord64", column: "family", value: "{read} access=proven").expectRefused("StringReadWord64: access=proven names a row that is no twin; the twin of a row that can fail (its Proven) is access=proven, and every other row access=checked")
+	changed("Array", name: "count", column: "family", value: "bytes=8").expectRefused("Array.count: bytes=8 is no fact of a row, and no parameter of a family, since the row names none (Lower)")
+	var fs = Functions.create(0)
+	var families = Families.create(0)
+	try parseFunctions(fs, families: families, src: "family\tSwap\nparameter\tbytes\tCount\t2=2 8=8\nfunction\tWord64\tbyteSwapped\t-\t-\tWord64\t-\tWord64ByteSwapped\tlower=Swap bytes=8\t-\n", path: "t.tsv") otherwise (error) 'refused'
+		panic("{error.text()}")
+	end 'refused'
+	if fs.first().lower != "Swap" or fs.first().familyFacts != ["bytes=8"] or families.first().name != "Swap" or families.first().params.first().expressions != ["2", "8"] then panic("the family rows")
+	let refusals = [["parameter\tbytes\tCount\t2=2\n", "t.tsv:1: a parameter row with no family row above it"], ["family\tF\nfamily\tF\n", "t.tsv:2: the family F is declared twice"], ["family\tF\nparameter\tb\tCount\t2=2\nparameter\tb\tCount\t4=4\n", "t.tsv:3: the family above has the parameter b twice"], ["family\tF\nparameter\twidth\tCount\t2=2\n", "t.tsv:2: the parameter width is named as a fact of a row is, which a row could not say apart"], ["family\tF\nparameter\tb\tCount\t2\n", "t.tsv:2: \"2\" is neither a word=expression of a word of its own"]]
+	expectParseRefused(refusals)
+end 'a row of a family is lowered by the handler of the family, given the words of its parameters'
 
 test 'a column says a value of its own of a row it describes'
 	changed("FixedArray", name: "get", column: "requires", value: "nonEmpty").expectRefused("disagree on Requires")
@@ -403,19 +465,13 @@ end 'a row whose let arrays take a view names a span entry that takes them'
 
 test 'a function row is read with its facts and its raw row'
 	var fs = Functions.create(0)
-	try parseFunctions(fs, src: "function\tArray\tget\t-\tindex ElementIndex, to: Table with (K, T)\tElement\tArrayError\tArrayGet\tlends requires=indexBelow bound=T:Copyable width=8 whole=0 whole=2\t-\nraw\tthe raw get\tuse get\thidden\n", path: "t.tsv") otherwise (error) 'refused'
+	var families = Families.create(0)
+	try parseFunctions(fs, families: families, src: "function\tArray\tget\t-\tindex ElementIndex, to: Table with (K, T)\tElement\tArrayError\tArrayGet\tlends requires=indexBelow bound=T:Copyable width=8 whole=0 whole=2\t-\nraw\tthe raw get\tuse get\thidden\n", path: "t.tsv") otherwise (error) 'refused'
 		panic("{error.text()}")
 	end 'refused'
 	let f = fs.first()
 	if f.params != ["index ElementIndex", "to: Table with (K, T)"] or not f.lends or f.requirement != "indexBelow" or f.bounds != ["T Copyable"] or f.width != 8 or f.whole.count() != 2 then panic("the function row")
 	if not f.raw or not f.rawHidden or f.rawSurface.instead != "use get" then panic("the raw row")
 	let refusals = [["raw\tx\ty\t-\n", "t.tsv:1: a raw row with no function row above it"], ["function\tA\tb\tstatics\t-\t-\t-\tX\t-\t-\n", "t.tsv:1: \"statics\" is neither static, mutates, consumes nor -"], ["function\tA\tb\t-\t-\t-\t-\tX\tshiny\t-\n", "t.tsv:1: \"shiny\" is no fact of a function row"], ["function\tA\tb\t-\t-\t-\t-\tX\twidth=eight\t-\n", "t.tsv:1: \"eight\" is not a number"], ["function\tA\n", "t.tsv:1: a function row has 10 tab-separated columns, found 2"]]
-	for r in refusals 'refusals'
-		var rows = Functions.create(0)
-		try parseFunctions(rows, src: try r.get(0) otherwise panic("a refusal"), path: "t.tsv") otherwise (error) 'refused'
-			if error.text() != (try r.get(1) otherwise panic("a refusal")) then panic("{error.text()}")
-			continue 'refusals'
-		end 'refused'
-		panic("{try r.get(0) otherwise panic("a refusal")} was not refused")
-	end 'refusals'
+	expectParseRefused(refusals)
 end 'a function row is read with its facts and its raw row'

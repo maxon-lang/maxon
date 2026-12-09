@@ -104,45 +104,23 @@ function lowerArrayViewIsEmpty(mutates l Lowerer, p ast.Project, mutates ms ast.
 	return compareWith(l, op: CmpOp.cmpEq, a: count, value: 0 as Word, unsigned: false)
 end 'lowerArrayViewIsEmpty'
 
-// lowerArrayViewGet lends the element at index, failing with indexOutOfBounds past the view's end.
-function lowerArrayViewGet(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+// lowerViewLend is the family of the rows lower=ViewLend: the element of a view that get, first or last lends, which fails
+// with indexOutOfBounds at or past the view's count, or which the checker proved inside it (access proven). The index of last
+// of an empty view wraps above its count, so it fails as well.
+function lowerViewLend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList, at ElementAt, access Access) returns Reg
 	let box = viewOfCall(l, p: p, ms: ms, c: c)
-	return viewElementChecked(l, p: p, ms: ms, box: box, view: recv, index: argAt(args, index: 0))
-end 'lowerArrayViewGet'
+	let count = viewWord(l, view: recv, word: viewCountWord) if at == ElementAt.elementAtLast else noReg
+	let index = elementIndex(l, at: at, args: args, count: count)
+	if access == Access.accessProven then return viewElement(l, p: p, ms: ms, box: box, view: recv, index: index)
+	return viewElementChecked(l, p: p, ms: ms, box: box, view: recv, index: index)
+end 'lowerViewLend'
 
-// lowerArrayViewGetProven lends the element at an index that the checker proved inside the view's count, with no test.
-function lowerArrayViewGetProven(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let box = viewOfCall(l, p: p, ms: ms, c: c)
-	return viewElement(l, p: p, ms: ms, box: box, view: recv, index: argAt(args, index: 0))
-end 'lowerArrayViewGetProven'
-
-function lowerArrayViewFirst(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let box = viewOfCall(l, p: p, ms: ms, c: c)
-	let first = konst(l, value: 0 as Word)
-	return viewElementChecked(l, p: p, ms: ms, box: box, view: recv, index: first)
-end 'lowerArrayViewFirst'
-
-function lowerArrayViewFirstProven(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let box = viewOfCall(l, p: p, ms: ms, c: c)
-	let first = konst(l, value: 0 as Word)
-	return viewElement(l, p: p, ms: ms, box: box, view: recv, index: first)
-end 'lowerArrayViewFirstProven'
-
-// lowerArrayViewLast lends the last element; the index of an empty view wraps above its count, so it fails with
-// indexOutOfBounds.
-function lowerArrayViewLast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let box = viewOfCall(l, p: p, ms: ms, c: c)
-	let count = viewWord(l, view: recv, word: viewCountWord)
-	let last = binConst(l, op: BinOp.binSub, a: count, value: 1 as Word, unsigned: true)
-	return viewElementChecked(l, p: p, ms: ms, box: box, view: recv, index: last)
-end 'lowerArrayViewLast'
-
-function lowerArrayViewLastProven(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let box = viewOfCall(l, p: p, ms: ms, c: c)
-	let count = viewWord(l, view: recv, word: viewCountWord)
-	let last = binConst(l, op: BinOp.binSub, a: count, value: 1 as Word, unsigned: true)
-	return viewElement(l, p: p, ms: ms, box: box, view: recv, index: last)
-end 'lowerArrayViewLastProven'
+// lowerViewWordRead is the family of the rows lower=ViewWordRead: the word of bytes bytes from the byte index on inside the
+// view, checked as viewWordChecked does, or with no test (access proven).
+function lowerViewWordRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList, bytes Count, access Access) returns Reg
+	if access == Access.accessProven then return viewWordAt(l, view: recv, at: argAt(args, index: 0), bytes: bytes)
+	return viewWordChecked(l, p: p, ms: ms, view: recv, at: argAt(args, index: 0), bytes: bytes)
+end 'lowerViewWordRead'
 
 // lowerArrayViewToArray copies the elements the view sees into a new array of its own, as slice copies a run of an array.
 function lowerArrayViewToArray(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
@@ -241,30 +219,6 @@ function viewWordChecked(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v
 	wordInside(l, p: p, ms: ms, at: at, length: count, bytes: bytes, errorCase: ast.errorIndexOutOfBounds)
 	return viewWordAt(l, view: view, at: at, bytes: bytes)
 end 'viewWordChecked'
-
-function lowerArrayViewReadWord64(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return viewWordChecked(l, p: p, ms: ms, view: recv, at: argAt(args, index: 0), bytes: wordBytes64)
-end 'lowerArrayViewReadWord64'
-
-function lowerArrayViewReadWord32(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return viewWordChecked(l, p: p, ms: ms, view: recv, at: argAt(args, index: 0), bytes: wordBytes32)
-end 'lowerArrayViewReadWord32'
-
-function lowerArrayViewReadWord16(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return viewWordChecked(l, p: p, ms: ms, view: recv, at: argAt(args, index: 0), bytes: wordBytes16)
-end 'lowerArrayViewReadWord16'
-
-function lowerArrayViewReadWord64Proven(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return viewWordAt(l, view: recv, at: argAt(args, index: 0), bytes: wordBytes64)
-end 'lowerArrayViewReadWord64Proven'
-
-function lowerArrayViewReadWord32Proven(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return viewWordAt(l, view: recv, at: argAt(args, index: 0), bytes: wordBytes32)
-end 'lowerArrayViewReadWord32Proven'
-
-function lowerArrayViewReadWord16Proven(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return viewWordAt(l, view: recv, at: argAt(args, index: 0), bytes: wordBytes16)
-end 'lowerArrayViewReadWord16Proven'
 
 // appendViewOf appends to arr the elements of the view whose toArray() the call copied is, straight from the view's array:
 // one span (appendSpan).
