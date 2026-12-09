@@ -1,9 +1,8 @@
 // maxon's helpers/tls/TlsSession.maxon, written here: maxon's handshakes and their TLS 1.2 flows share one session, where
 // here the handshake owns it and lends it to the flow on each call (TlsClientHandshake.maxon), so the loop of receive and
-// process that dispatches a record's messages is each handshake's own; receive and process stay, generic over the handler,
-// since a `mutates` parameter of an interface type takes only an interface value here. TlsEndpoint.session() lends the
-// handshake's session to be changed (`mutates self`, `returns borrowed`), where maxon's returns the shared session. The rest
-// is the conversion's, and the names and the behaviour are maxon's.
+// process that dispatches a record's messages is TlsEndpoint's, over each endpoint's session and dispatch, where maxon's
+// is the session's. TlsEndpoint.session() lends the endpoint's session to be changed (`mutates self`, `returns borrowed`),
+// where maxon's returns the shared session. The rest is the conversion's, and the names and the behaviour are maxon's.
 
 union TlsNegotiation
 	pending
@@ -38,12 +37,50 @@ union TlsConnectionHealth
 end 'TlsConnectionHealth'
 
 public interface TlsEndpoint requires service
-	function receive(mutates self, record ByteArray) throws TlsHandshakeError
-	// receiveIn is receive of the record that lies in buffer from from to until, which the endpoint may open where it lies,
-	// leaving those bytes as the open leaves them.
-	function receiveIn(mutates self, mutates buffer ByteArray, from ElementIndex, until ElementIndex) throws TlsHandshakeError
+	function dispatch(mutates self, consumes message ByteArray) throws TlsHandshakeError
 	function session(mutates self) returns borrowed TlsSession
 	function peerRefusal(mutates self) returns TlsPeerVerdict
+end 'TlsEndpoint'
+
+// An interface extension's methods are dispatched statically, so no endpoint overrides these: each reaches the endpoint
+// only through dispatch and session.
+extension TlsEndpoint
+	function receive(mutates self, record ByteArray) throws TlsHandshakeError
+		if not (try session().isOpen()) then return
+		try process(record) otherwise (error) 'failed'
+			session().abort(error)
+			throw error
+		end 'failed'
+	end 'receive'
+
+	// receiveIn is receive of the record that lies in buffer from from to until, opened where it lies, which leaves those
+	// bytes as the open leaves them.
+	function receiveIn(mutates self, mutates buffer ByteArray, from ElementIndex, until ElementIndex) throws TlsHandshakeError
+		if not (try session().isOpen()) then return
+		try processIn(buffer, from: from, until: until) otherwise (error) 'failed'
+			session().abort(error)
+			throw error
+		end 'failed'
+	end 'receiveIn'
+
+	function process(mutates self, record ByteArray) throws TlsHandshakeError
+		if not (try session().accept(record)) then return
+		try dispatchMessages()
+	end 'process'
+
+	function processIn(mutates self, mutates buffer ByteArray, from ElementIndex, until ElementIndex) throws TlsHandshakeError
+		if not (try session().acceptIn(buffer, from: from, until: until)) then return
+		try dispatchMessages()
+	end 'processIn'
+
+	function dispatchMessages(mutates self) throws TlsHandshakeError
+		while true 'eachMessage'
+			match consumes try session().input.nextMessage() 'slot'
+				complete(message) then try dispatch(message)
+				incomplete then return
+			end 'slot'
+		end 'eachMessage'
+	end 'dispatchMessages'
 end 'TlsEndpoint'
 
 // TlsPeerPlaceholder holds a handshake's place of its peer while tlsPeerRefusalOf has the peer out, which it is for no more
@@ -103,10 +140,6 @@ function tlsSecretDrawn(mutates secrets TlsKeySecretArray, group TlsGroupCode) r
 	return secret
 end 'tlsSecretDrawn'
 
-interface TlsMessageHandler
-	function dispatch(mutates self, message ByteArray) throws TlsHandshakeError
-end 'TlsMessageHandler'
-
 public type TlsSession
 	public var input as TlsRecordInput
 	var writer as TlsRecordWriter
@@ -125,25 +158,6 @@ public type TlsSession
 	export static function create(role TlsRole, firstRecordVersion TlsRecordVersion) returns TlsSession
 		return Self{input: TlsRecordInput.create(), writer: TlsRecordWriter.create(firstRecordVersion), transcript: TlsTranscript.create(), negotiation: TlsNegotiation.pending, alpn: TlsAlpnChoice.absent, keys: TlsTrafficSecrets.none, peerVerified: false, peerChain: ByteArrays.create(0), compatibility: false, role: role, health: TlsConnectionHealth.healthy, received: ByteArray.create(0), closedByPeer: false}
 	end 'create'
-
-	function receive(mutates self, record ByteArray, mutates handler Handler) uses Handler throws TlsHandshakeError where Handler implements TlsMessageHandler
-		if not (try isOpen()) then return
-		try process(record, handler: handler) otherwise (error) 'failed'
-			abort(error)
-			throw error
-		end 'failed'
-	end 'receive'
-
-	function process(mutates self, record ByteArray, mutates handler Handler) uses Handler throws TlsHandshakeError where Handler implements TlsMessageHandler
-		let buffersMessages = try accept(record)
-		if not buffersMessages then return
-		while true 'eachMessage'
-			match try input.nextMessage() 'slot'
-				complete(message) then try handler.dispatch(message)
-				incomplete then return
-			end 'slot'
-		end 'eachMessage'
-	end 'process'
 
 	// keepReceived keeps application data that came: the data itself where none is waiting, so a record's plaintext is not copied.
 	function keepReceived(mutates self, consumes data ByteArray)

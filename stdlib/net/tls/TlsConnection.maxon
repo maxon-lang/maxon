@@ -63,8 +63,8 @@ export type TlsConnection
 			if bodyBytes > tlsMaxCiphertext12Bytes then throw reject(TlsHandshakeError.recordOverflow)
 			let recordBytes = tlsRecordHeaderBytes + bodyBytes
 			if (try inbound.count() - consumed otherwise panic("out of range")) < recordBytes then break 'records'
-			// The record is given where it lies in the bytes kept, which an established endpoint opens in place: no copy of it
-			// is cut out.
+			// The record is given where it lies in the bytes kept, and a protected one is opened there: no copy of it is cut
+			// out.
 			let from = consumed
 			consumed = try consumed + recordBytes otherwise panic("out of range")
 			try endpoint.receiveIn(inbound, from: from, until: consumed) otherwise (failure) 'refused'
@@ -192,42 +192,7 @@ type TlsEstablishedEndpoint implements TlsEndpoint
 		return Self{storedSession: session}
 	end 'holding'
 
-	function receive(mutates self, record ByteArray) throws TlsHandshakeError
-		if not (try storedSession.isOpen()) then return
-		try process(record) otherwise (error) 'failed'
-			storedSession.abort(error)
-			throw error
-		end 'failed'
-	end 'receive'
-
-	function receiveIn(mutates self, mutates buffer ByteArray, from ElementIndex, until ElementIndex) throws TlsHandshakeError
-		if not (try storedSession.isOpen()) then return
-		try processIn(buffer, from: from, until: until) otherwise (error) 'failed'
-			storedSession.abort(error)
-			throw error
-		end 'failed'
-	end 'receiveIn'
-
-	function processIn(mutates self, mutates buffer ByteArray, from ElementIndex, until ElementIndex) throws TlsHandshakeError
-		if not (try storedSession.acceptIn(buffer, from: from, until: until)) then return
-		try dispatchMessages()
-	end 'processIn'
-
-	function process(mutates self, record ByteArray) throws TlsHandshakeError
-		if not (try storedSession.accept(record)) then return
-		try dispatchMessages()
-	end 'process'
-
-	function dispatchMessages(mutates self) throws TlsHandshakeError
-		while true 'eachMessage'
-			match try storedSession.input.nextMessage() 'slot'
-				complete(message) then try dispatch(message)
-				incomplete then return
-			end 'slot'
-		end 'eachMessage'
-	end 'dispatchMessages'
-
-	function dispatch(mutates self, raw ByteArray) throws TlsHandshakeError
+	function dispatch(mutates self, consumes raw ByteArray) throws TlsHandshakeError
 		match try storedSession.negotiatedCipherSuite() 'suite'
 			tls13 then try followTls13(raw)
 			tls12 then try storedSession.followTls12Message(raw)

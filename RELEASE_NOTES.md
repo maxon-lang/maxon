@@ -98,6 +98,11 @@ release's version as its heading when the release is cut.
   proved nothing, so it compiled with a `slot` the range analysis does not know to meet the lines; it is `E3976`, which names
   "this case of the message 'take'" and the line.
   Fix: establish each line before making the case, with an `if` that tests it or a `requires` line of the calling function.
+- `TlsEndpoint` requires `dispatch(mutates self, consumes message ByteArray) throws TlsHandshakeError`, which is given each
+  whole handshake message of a record, and no longer requires `receive` and `receiveIn`. An extension of the interface
+  supplies those to every endpoint: it opens the record, hands its messages to `dispatch` and aborts the session on a failure.
+  A type that implemented `TlsEndpoint` no longer meets it, and its own `receive` or `receiveIn` is `E3006`.
+  Fix: declare `dispatch` with the body of the type's per-message step, and delete `receive` and `receiveIn`.
 
 ### Fixed
 

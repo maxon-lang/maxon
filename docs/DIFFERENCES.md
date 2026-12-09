@@ -2309,7 +2309,9 @@
   listener's settings parse when they are given the roots and every connection's peer shares, where maxon's peer parses
   them for each connection. The session, the two handshakes and the two TLS 1.2 flows are written by hand:
   maxon's handshake and its TLS 1.2 flow share one session and one peer, which here the handshake owns and lends to the flow
-  on each call, and the loop that dispatches a record's messages is the handshake's own; `TlsEndpoint.session()` lends the
+  on each call, and the loop that dispatches a record's messages is `TlsEndpoint`'s, an extension of the interface that opens
+  every record where it lies and hands each message to the endpoint's `dispatch`, where maxon's is the session's
+  `receive(record, handler)`; `TlsEndpoint.session()` lends the
   handshake's session to be changed (`function session(mutates self) returns borrowed TlsSession`, where maxon's returns the
   shared session), and so does an opened record its plaintext (`TlsOpenedRecord.plaintext() returns borrowed ByteArray`,
   where maxon's returns the plaintext the record shares), and, for the same reason, `HttpTransport.security()` takes `mutates

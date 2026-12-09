@@ -1,8 +1,8 @@
 // maxon's helpers/tls/TlsClientHandshake.maxon, written here: the handshake owns the session and the peer, which maxon's
-// shares with its TLS 1.2 flow, and lends both to the flow on each call (Tls12ClientFlow); receive runs the loop of maxon's
-// TlsSession.receive and process itself, dispatching each message of a record, and session() lends the session to be changed.
-// dispatch matches a copy of the phase, which the method it calls changes, and the identity is matched in a copy. The rest is
-// the conversion's, and the names and the behaviour are maxon's.
+// shares with its TLS 1.2 flow, and lends both to the flow on each call (Tls12ClientFlow); the loop of maxon's
+// TlsSession.receive and process is TlsEndpoint's, which hands each message of a record to dispatch, and session() lends
+// the session to be changed. dispatch matches a copy of the phase, which the method it calls changes, and the identity is
+// matched in a copy. The rest is the conversion's, and the names and the behaviour are maxon's.
 
 let tlsRecordLegacyVersion = 0x0301
 
@@ -61,7 +61,7 @@ union Tls12ClientSlot
 	flow(flow Tls12ClientFlow)
 end 'Tls12ClientSlot'
 
-public type TlsClientHandshake implements TlsEndpoint, TlsMessageHandler
+public type TlsClientHandshake implements TlsEndpoint
 	var config as TlsClientConfig
 	var entropy as TlsClientEntropy
 	var peer as TlsPeerAuthenticator
@@ -85,31 +85,6 @@ public type TlsClientHandshake implements TlsEndpoint, TlsMessageHandler
 		return Self{config: config.clone(), entropy: entropy.clone(), peer: peer, helloSource: helloSource, storedSession: session, phase: TlsClientPhase.awaitingServerHello, offer: offer.clone(), firstHello: hello.clone(), tls12: Tls12ClientSlot.none}
 	end 'create'
 
-	function receive(mutates self, record ByteArray) throws TlsHandshakeError
-		if not (try storedSession.isOpen()) then return
-		try process(record) otherwise (error) 'failed'
-			storedSession.abort(error)
-			throw error
-		end 'failed'
-	end 'receive'
-
-	// receiveIn is receive of the record that lies in buffer from from to until, cut out: a handshake's records are few.
-	function receiveIn(mutates self, mutates buffer ByteArray, from ElementIndex, until ElementIndex) throws TlsHandshakeError
-		try receive(tlsRecordPart(buffer, start: from, endIndex: until))
-	end 'receiveIn'
-
-	// process is TlsSession.process, here, where the handshake that dispatches each message owns the session.
-	function process(mutates self, record ByteArray) throws TlsHandshakeError
-		let buffersMessages = try storedSession.accept(record)
-		if not buffersMessages then return
-		while true 'eachMessage'
-			match try storedSession.input.nextMessage() 'slot'
-				complete(message) then try dispatch(message)
-				incomplete then return
-			end 'slot'
-		end 'eachMessage'
-	end 'process'
-
 	function session(mutates self) returns borrowed TlsSession
 		return storedSession
 	end 'session'
@@ -120,7 +95,7 @@ public type TlsClientHandshake implements TlsEndpoint, TlsMessageHandler
 		return tlsPeerRefusalOf(peer)
 	end 'peerRefusal'
 
-	function dispatch(mutates self, message ByteArray) throws TlsHandshakeError
+	function dispatch(mutates self, consumes message ByteArray) throws TlsHandshakeError
 		let current = phase.clone()
 		match current 'phase'
 			awaitingServerHello then try onServerHello(message)
