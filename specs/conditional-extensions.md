@@ -518,3 +518,68 @@ end 'main'
 ```exitcode
 3
 ```
+
+### An extension's where list stops at its first refused bound
+
+<!-- test: error.an-extension-where-list-stops-at-the-first-bound-it-refuses -->
+A `where` list is resolved in the order it is written and stops at the first bound that names no interface, as the list of
+a function or of a type does: the bounds after it are not reported.
+```maxon
+typealias Number = int(0 to 10)
+
+interface Tagged
+end 'Tagged'
+
+type Box uses T
+	export var item as T
+
+	static function create(consumes item T) returns Self
+		return Self{item: item}
+	end 'create'
+end 'Box'
+
+extension Box implements Tagged where T implements Missing, T implements Absent
+end 'Box'
+
+function main() returns ExitCode
+	let b = Box.create(3 as Number)
+	print("{b.item}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3011: <fragment>:15:52: Unknown type 'Missing'
+```
+
+### An extension whose where list is refused declares no conformance
+
+<!-- test: error.an-extension-whose-where-bound-is-refused-reports-no-missing-method -->
+An extension's conformance holds under its `where` list, so one whose list is refused is not declared, and the interface's
+methods it would have had to meet are not reported missing.
+```maxon
+typealias Number = int(0 to 10)
+
+interface Named
+	function label() returns String
+end 'Named'
+
+type Box uses T
+	export var item as T
+
+	static function create(consumes item T) returns Self
+		return Self{item: item}
+	end 'create'
+end 'Box'
+
+extension Box implements Named where T implements Missing
+end 'Box'
+
+function main() returns ExitCode
+	let b = Box.create(3 as Number)
+	print("{b.item}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3011: <fragment>:16:51: Unknown type 'Missing'
+```

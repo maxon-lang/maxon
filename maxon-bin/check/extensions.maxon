@@ -105,6 +105,16 @@ function addExtensionMethod(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	ms.funcs.openEntry(fid).conditionalBounds = conditional
 end 'addExtensionMethod'
 
+// addExtensionMethods adds each method of the extension xd under key, to the type nt, and a static one to familySelf where the
+// extension has one (familySelfParam).
+function addExtensionMethods(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, nt ast.TypeID, familySelf ast.TypeID, key ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+	for i in 0 upto xd.methods.count() 'methods'
+		var owner = nt
+		if xd.methods.get(i).isStatic and familySelf != ast.noType then owner = familySelf
+		addExtensionMethod(c, p: p, ms: ms, xd: xd, method: xd.methods.get(i).clone(), nt: owner, key: key, declared: declared, errs: errs)
+	end 'methods'
+end 'addExtensionMethods'
+
 // declareExtension declares the methods and the conformances an extension adds, under the key of the type it extends.
 function declareExtension(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
 	let mark = errs.count()
@@ -118,32 +128,14 @@ function declareExtension(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let key = ast.extensionKey(p, ms: ms, t: nt).unwrap()
 	let interfaces = conformedInterfaces(c, p: p, ms: ms, interfaces: xd.conforms, capabilities: false, selfTy: nt, errs: errs)
 	var conditions = ast.ParamBoundList.create(0)
-	if interfaces.count() > 0 then conditions = extensionConditions(c, p: p, ms: ms, xd: xd, errs: errs)
+	if interfaces.count() > 0 and not whereBounds(c, p: p, ms: ms, constraints: xd.whereList, bounds: conditions, errs: errs) then return
 	for iface in interfaces 'conforms'
 		ms.tables.pushExtConform(ast.ExtConform.make(key, iface: iface, site: xd.id, conditions: conditions.clone()))
 	end 'conforms'
 	if failedSince(errs, mark: mark) then return
 	let familySelf = familySelfParam(c, p: p, ms: ms, xd: xd, family: nt)
-	for i in 0 upto xd.methods.count() 'methods'
-		var owner = nt
-		if xd.methods.get(i).isStatic and familySelf != ast.noType then owner = familySelf
-		addExtensionMethod(c, p: p, ms: ms, xd: xd, method: xd.methods.get(i).clone(), nt: owner, key: key, declared: declared, errs: errs)
-	end 'methods'
+	addExtensionMethods(c, p: p, ms: ms, xd: xd, nt: nt, familySelf: familySelf, key: key, declared: declared, errs: errs)
 end 'declareExtension'
-
-// extensionConditions are the bounds of the 'where' of an extension, over the parameters of the type it extends, which a
-// conformance it declares holds under.
-function extensionConditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, mutates errs diag.ErrorList) returns ast.ParamBoundList
-	var conditions = ast.ParamBoundList.create(0)
-	for cs in xd.whereList 'clauses'
-		let constrained = boundedParamOf(c, p: p, ms: ms, cs: cs)
-		for bi in 0 upto ms.tree().listLen(cs.bounds) 'bounds'
-			let iface = resolveBoundTypeRef(c, p: p, ms: ms, tr: ms.tree().listAt(cs.bounds, index: bi) as ast.NodeID, isBound: true, selfTy: ast.noType, errs: errs)
-			conditions.push(ast.ParamBound.make(constrained, ifaceTy: iface))
-		end 'bounds'
-	end 'clauses'
-	return conditions
-end 'extensionConditions'
 
 // familySelfParam is the `Self` of the static functions of an extension of the primitive family, or none where the extension
 // is of another type or adds no static function. Such a function is generic over it: a call through the family's name binds
@@ -175,9 +167,7 @@ function declareInterfaceExtension(mutates c Checker, p ast.Project, mutates ms 
 	let bound = ast.selfType(ms.types, reads: p.types, declTy: iface)
 	ms.types.openEntry(selfParam).bounds.push(ast.ParamBound.make(selfParam, ifaceTy: bound))
 	ms.types.openEntry(selfParam).mayBorrow = true
-	for i in 0 upto xd.methods.count() 'methods'
-		addExtensionMethod(c, p: p, ms: ms, xd: xd, method: xd.methods.get(i).clone(), nt: selfParam, key: iface, declared: declared, errs: errs)
-	end 'methods'
+	addExtensionMethods(c, p: p, ms: ms, xd: xd, nt: selfParam, familySelf: ast.noType, key: iface, declared: declared, errs: errs)
 end 'declareInterfaceExtension'
 
 // checkExtensionConformances checks each interface the module's extensions say a type implements against the type's methods,

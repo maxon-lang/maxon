@@ -85,19 +85,31 @@ function repeatsEarlier(names ast.StringList, index Count) returns bool
 	return false
 end 'repeatsEarlier'
 
-// declareBounds gives each type parameter the bounds its declaration's constraints name. A bound is a handle to an
-// interface, so it needs nothing from the interface's own declaration.
-function declareBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, constraints ast.ConstraintList, mutates errs diag.ErrorList)
+// whereBounds resolves the bounds of a 'where' list into bounds, each over the parameter its constraint bounds, in the order
+// they are written. It stops at the first bound it refuses, which it has reported and bounds does not hold, and is false
+// then, so that no later bound of the list is reported.
+function whereBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, constraints ast.ConstraintList, mutates bounds ast.ParamBoundList, mutates errs diag.ErrorList) returns bool
 	let mark = errs.count()
 	for i in 0 upto constraints.count() 'each'
 		let cs = constraints.get(i).clone()
 		let constrained = boundedParamOf(c, p: p, ms: ms, cs: cs)
 		for bi in 0 upto ms.tree().listLen(cs.bounds) 'bounds'
 			let iface = resolveBoundTypeRef(c, p: p, ms: ms, tr: ms.tree().listAt(cs.bounds, index: bi) as ast.NodeID, isBound: true, selfTy: ast.noType, errs: errs)
-			if failedSince(errs, mark: mark) then return
-			declareParamBound(p, ms: ms, param: constrained, iface: iface)
+			if failedSince(errs, mark: mark) then return false
+			bounds.push(ast.ParamBound.make(constrained, ifaceTy: iface))
 		end 'bounds'
 	end 'each'
+	return true
+end 'whereBounds'
+
+// declareBounds gives each type parameter the bounds its declaration's constraints name. A bound is a handle to an
+// interface, so it needs nothing from the interface's own declaration.
+function declareBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, constraints ast.ConstraintList, mutates errs diag.ErrorList)
+	var bounds = ast.ParamBoundList.create(0)
+	_ = whereBounds(c, p: p, ms: ms, constraints: constraints, bounds: bounds, errs: errs)
+	for bound in bounds 'declare'
+		declareParamBound(p, ms: ms, param: bound.paramTy, iface: bound.ifaceTy)
+	end 'declare'
 end 'declareBounds'
 
 // declareParamBound gives the type parameter param the bound iface, and the bounds that iface implies.
@@ -354,9 +366,8 @@ function paramSpec(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: diag.untypedParameter(prm.name.clone()), errs: errs)
 		return refusedSpec(prm, conv: conv)
 	end 'untyped'
-	let t = resolveTypeRef(c, p: p, ms: ms, tr: prm.typeRef, selfTy: selfTy, errs: errs)
+	let t = resolvePlaceType(c, p: p, ms: ms, tr: prm.typeRef, selfTy: selfTy, place: "a parameter", errs: errs)
 	if failedSince(errs, mark: mark) then return refusedSpec(prm, conv: conv)
-	if refusesHeldVector(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: prm.typeRef), t: t, place: "a parameter", errs: errs) then return refusedSpec(prm, conv: conv)
 	if prm.defaultRef != 0 and ast.isByAddress(conv) 'byAddress'
 		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: prm.defaultRef), code: diag.errUnsupportedFeature, msg: "Unsupported: a default value on the {conv.keyword()} parameter '{prm.name}': it passes a place of the caller's, which a default is not", errs: errs)
 		return refusedSpec(prm, conv: conv)
@@ -380,11 +391,7 @@ end 'refusedSpec'
 // returnOf is the type a function returns, which is void where it writes none.
 function returnOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, returnsRef ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if returnsRef == 0 then return p.builtins.voidTy
-	let t = resolveTypeRef(c, p: p, ms: ms, tr: returnsRef, selfTy: selfTy, errs: errs)
-	if refusesHeldVector(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: returnsRef), t: t, place: "a result", errs: errs) 'vector'
-		return ast.noType
-	end 'vector'
-	return t
+	return resolvePlaceType(c, p: p, ms: ms, tr: returnsRef, selfTy: selfTy, place: "a result", errs: errs)
 end 'returnOf'
 
 // errorOf is the error a function's 'throws' names, or none for a function that throws nothing. An error is an enum, whose
@@ -693,30 +700,31 @@ function declareTypeDecl(mutates c Checker, p ast.Project, mutates ms ast.Module
 		return
 	end 'abandoned'
 	if paramsOk then declareRecordMembers(c, p: p, ms: ms, td: td, tid: tid, errs: errs)
-	refuseMembersSince(ms, tid: tid, paramsOk: paramsOk, errs: errs, mark: mark)
-	addMethods(c, p: p, ms: ms, methods: td.methods, nt: tid, declared: declared, errs: errs)
+	finishDeclMembers(c, p: p, ms: ms, tid: tid, paramsOk: paramsOk, methods: td.methods, mark: mark, declared: declared, errs: errs)
 	declareFieldDefaults(c, p: p, ms: ms, tid: tid, errs: errs)
 end 'declareTypeDecl'
 
 function declareEnumDecl(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ed ast.EnumDecl, tid ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
 	let mark = errs.count()
 	declareEnumMembers(c, p: p, ms: ms, ed: ed, tid: tid, errs: errs)
-	refuseMembersSince(ms, tid: tid, paramsOk: true, errs: errs, mark: mark)
-	addMethods(c, p: p, ms: ms, methods: ed.methods, nt: tid, declared: declared, errs: errs)
+	finishDeclMembers(c, p: p, ms: ms, tid: tid, paramsOk: true, methods: ed.methods, mark: mark, declared: declared, errs: errs)
 	giveEnumKeys(c, p: p, ms: ms, ed: ed, tid: tid)
 end 'declareEnumDecl'
 
 function declareUnionDecl(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ud ast.UnionDecl, tid ast.TypeID, paramsOk bool, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
 	let mark = errs.count()
 	if paramsOk then declareUnionMembers(c, p: p, ms: ms, ud: ud, tid: tid, errs: errs)
-	refuseMembersSince(ms, tid: tid, paramsOk: paramsOk, errs: errs, mark: mark)
-	addMethods(c, p: p, ms: ms, methods: ud.methods, nt: tid, declared: declared, errs: errs)
+	finishDeclMembers(c, p: p, ms: ms, tid: tid, paramsOk: paramsOk, methods: ud.methods, mark: mark, declared: declared, errs: errs)
 end 'declareUnionDecl'
 
-// refuseMembersSince marks the type tid refused where its type parameters or the members declared since mark met an error.
-function refuseMembersSince(mutates ms ast.ModuleState, tid ast.TypeID, paramsOk bool, errs diag.ErrorList, mark Count)
+// finishDeclMembers marks the type tid refused where its type parameters or the members declared since mark met an error, and
+// then declares its methods.
+function finishDeclMembers(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, paramsOk bool, methods ast.FuncDeclList, mark Count, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
 	if not paramsOk or errs.count() != mark then ms.types.openEntry(tid).refused = true
-end 'refuseMembersSince'
+	for i in 0 upto methods.count() 'methods'
+		addMethod(c, p: p, ms: ms, m: methods.get(i).clone(), nt: tid, declared: declared, errs: errs)
+	end 'methods'
+end 'finishDeclMembers'
 
 // declareTypeParamBounds declares the bounds of the type parameters of every type and union of the module, and gives for each
 // declaration whether it was declared without an error. It runs before the module's typealiases and members: an instance of

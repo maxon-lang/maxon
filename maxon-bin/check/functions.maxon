@@ -77,21 +77,17 @@ function declareGenerics(mutates c Checker, p ast.Project, mutates ms ast.Module
 		end 'self'
 		var own = ast.TypeIDList.create(0)
 		if not allocFunctionTypeParams(c, p: p, ms: ms, params: f.typeParams, generics: own, errs: errs) then return
+		var written = ast.ParamBoundList.create(0)
+		let resolved = whereBounds(c, p: p, ms: ms, constraints: f.whereList, bounds: written, errs: errs)
 		var bounds = ast.ParamBoundList.create(0)
-		let mark = errs.count()
-		for i in 0 upto f.whereList.count() 'cons'
-			let cs = f.whereList.get(i).clone()
-			let constrained = boundedParamOf(c, p: p, ms: ms, cs: cs)
-			for bi in 0 upto ms.tree().listLen(cs.bounds) 'bounds'
-				let iface = resolveBoundTypeRef(c, p: p, ms: ms, tr: ms.tree().listAt(cs.bounds, index: bi) as ast.NodeID, isBound: true, selfTy: ast.noType, errs: errs)
-				if failedSince(errs, mark: mark) then return
-				if own.contains(constrained) 'own'
-					declareParamBound(p, ms: ms, param: constrained, iface: iface)
-				end 'own' else 'type'
-					bounds.push(ast.ParamBound.make(constrained, ifaceTy: iface))
-				end 'type'
-			end 'bounds'
-		end 'cons'
+		for bound in written 'written'
+			if own.contains(bound.paramTy) 'own'
+				declareParamBound(p, ms: ms, param: bound.paramTy, iface: bound.ifaceTy)
+			end 'own' else 'type'
+				bounds.push(bound.clone())
+			end 'type'
+		end 'written'
+		if not resolved then return
 		generics.append(own)
 		ms.funcs.openEntry(fid).generics = generics
 		ms.funcs.openEntry(fid).bounds = bounds
@@ -104,7 +100,6 @@ function declareGenerics(mutates c Checker, p ast.Project, mutates ms ast.Module
 	end 'own'
 end 'declareGenerics'
 
-// addFunction declares the signature of a function or of a method of the type nt, which is none for a function.
 // addFunction declares the signature of f, whose entry is fid, and marks the entry refused where an error ended the signature
 // before it was declared.
 function addFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, nt ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
@@ -264,13 +259,6 @@ function requirementNamed(p ast.Project, ms ast.ModuleState, from diag.ModuleID,
 	end 'interfaces'
 	return Option.none
 end 'requirementNamed'
-
-// addMethods declares the methods of a type, a union or an enum.
-function addMethods(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, methods ast.FuncDeclList, nt ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
-	for i in 0 upto methods.count() 'each'
-		addMethod(c, p: p, ms: ms, m: methods.get(i).clone(), nt: nt, declared: declared, errs: errs)
-	end 'each'
-end 'addMethods'
 
 function addMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, m ast.FuncDecl, nt ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
 	let off = offsetOf(c, p: p, ms: ms, node: m.id)

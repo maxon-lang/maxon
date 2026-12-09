@@ -381,29 +381,32 @@ function finishFunction(mutates c Checker, node ast.NodeID)
 	if c.fnLocals.count() > 0 then c.typing.funcLocals.insert(node as Count, value: c.fnLocals.clone())
 end 'finishFunction'
 
+// declareParamLocal makes the receiver or the count of a call a local of the function, named in the scope of its body.
+function declareParamLocal(mutates c Checker, consumes entry ast.LocalEntry) returns ast.LocalID
+	let name = entry.name.clone()
+	let id = c.typing.allocLocal(entry)
+	c.fnLocals.push(id)
+	let top = table.predecessor(c.scopes.count())
+	c.scopeAt(top).insert(name, value: id)
+	return id
+end 'declareParamLocal'
+
 function declareReceiverAndParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, mutates errs diag.ErrorList)
 	var index = 0 as Count
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).hasReceiver 'receiver'
-		var receiver = ast.LocalEntry.make("self", ty: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).ownerTy, isVar: false, isParam: true, conv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).selfConv, definedAt: f.id)
+		var receiver = ast.LocalEntry.make(ast.receiverName, ty: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).ownerTy, isVar: false, isParam: true, conv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).selfConv, definedAt: f.id)
 		receiver.isSelf = true
 		// A destructor owns its receiver and ends it, so it may change it first: no one else holds it.
 		receiver.isVar = receiver.conv == ast.Convention.convDestructs
 		receiver.paramIndex = index
-		let id = c.typing.allocLocal(receiver)
-		c.fnLocals.push(id)
-		ast.setReceiverLocal(ms, f: fid, l: id)
-		let top = table.predecessor(c.scopes.count())
-		c.scopeAt(top).insert(ast.receiverName, value: id)
+		ast.setReceiverLocal(ms, f: fid, l: declareParamLocal(c, entry: receiver))
 		index = 1
 	end 'receiver'
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).facts.takesCount 'count'
 		// The count of the instance the call names, which countof(Self), a literal of Self and a call that forwards it read.
 		var count = ast.LocalEntry.make(ast.countParamName, ty: p.builtins.countTy, isVar: false, isParam: true, conv: ast.Convention.convLet, definedAt: f.id)
 		count.paramIndex = index
-		let id = c.typing.allocLocal(count)
-		c.fnLocals.push(id)
-		let top = table.predecessor(c.scopes.count())
-		c.scopeAt(top).insert(ast.countParamName, value: id)
+		_ = declareParamLocal(c, entry: count)
 		index = 1
 	end 'count'
 	for i in 0 upto f.params.count() 'params'

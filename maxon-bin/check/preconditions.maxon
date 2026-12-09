@@ -80,7 +80,7 @@ function declareBodyPreconditions(mutates c Checker, p ast.Project, mutates ms a
 		terms.append(ties.clone())
 		ms.funcs.openEntry(fid).preconditions = terms
 		if isMessage(p, ms: ms, method: fid) 'message'
-			failAt(c, p: p, ms: ms, node: ms.tree().listAt(body, index: 0 as Count) as ast.NodeID, code: diag.errRequiresUse, msg: "the message '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name}' states 'requires' lines of its own, and a message states none: it has only the lines of a requirement it meets, which every send of it and every case of its message union prove; test the condition in the message and throw, or state it on a method the message calls", errs: errs)
+			failAtBodyStart(c, p: p, ms: ms, fid: fid, code: diag.errRequiresUse, msg: "the message '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name}' states 'requires' lines of its own, and a message states none: it has only the lines of a requirement it meets, which every send of it and every case of its message union prove; test the condition in the message and throw, or state it on a method the message calls", errs: errs)
 			return
 		end 'message'
 	end 'own'
@@ -183,6 +183,12 @@ function findKeyTables(p ast.Project, ms ast.ModuleState, holder ast.RequireSide
 	end 'fields'
 end 'findKeyTables'
 
+// failAtBodyStart reports an error at the first statement of the body of fid, a function of the module that has one.
+function failAtBodyStart(c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID, consumes code String, consumes msg String, mutates errs diag.ErrorList)
+	let body = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).bodyRef
+	failAt(c, p: p, ms: ms, node: ms.tree().listAt(body, index: 0 as Count) as ast.NodeID, code: code, msg: msg, errs: errs)
+end 'failAtBodyStart'
+
 // statesOwn is whether the body of fid, a function of the module, starts with 'requires' lines.
 function statesOwn(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns bool
 	let body = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).bodyRef
@@ -203,8 +209,7 @@ end 'ifaceRequirement'
 function meetRequirement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, sig ast.FuncID, iface ast.TypeID, mutates errs diag.ErrorList)
 	if statesOwn(p, ms: ms, fid: fid) 'restated'
 		let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: iface)).name.clone()
-		let body = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).bodyRef
-		failAt(c, p: p, ms: ms, node: ms.tree().listAt(body, index: 0 as Count) as ast.NodeID, code: diag.errRequiresRestated, msg: "'{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name}' meets the requirement '{ifaceName}.{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name}', whose 'requires' lines it inherits and a caller through '{ifaceName}' proves: it may state none of its own; state the precondition on the requirement, or test the condition in the method", errs: errs)
+		failAtBodyStart(c, p: p, ms: ms, fid: fid, code: diag.errRequiresRestated, msg: "'{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name}' meets the requirement '{ifaceName}.{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name}', whose 'requires' lines it inherits and a caller through '{ifaceName}' proves: it may state none of its own; state the precondition on the requirement, or test the condition in the method", errs: errs)
 		return
 	end 'restated'
 	let inherited = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).preconditions.clone()

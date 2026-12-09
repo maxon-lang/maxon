@@ -217,10 +217,8 @@ function checkClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		result = ast.funcResult(ms.types, reads: p.types, t: shape)
 	end 'expected'
 	let mutating = shape != ast.noType and ast.funcMutatesCaptures(ms.types, reads: p.types, t: shape)
-	let fid = enterClosure(c, p: p, ms: ms, e: e, types: types, convs: convs, result: result, mutating: mutating, errs: errs)
-	if fid != ast.noFunc then checkBlock(c, p: p, ms: ms, body: ast.closureExprBodyRef(ms.tree(), id: e), errs: errs)
-	let made = leaveClosure(c, p: p, e: e)
-	if fid == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: made).retTy == ast.noType 'failed'
+	let made = checkClosureBody(c, p: p, ms: ms, e: e, types: types, convs: convs, result: result, mutating: mutating, errs: errs)
+	if made == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: made).retTy == ast.noType 'failed'
 		return ast.noType
 	end 'failed'
 	let t = ast.internFuncType(ms.types, reads: p.types, params: types, shape: ast.FuncShape.make(convs, mutatesCaptures: mutating), result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: made).retTy)
@@ -252,10 +250,18 @@ function checkUnofferedClosure(mutates c Checker, p ast.Project, mutates ms ast.
 		types.push(t)
 		convs.push(ast.parseConvention(ast.closureParamConvention(ms.tree(), id: param)))
 	end 'params'
-	let fid = enterClosure(c, p: p, ms: ms, e: e, types: types, convs: convs, result: ast.noType, mutating: false, errs: errs)
-	if fid != ast.noFunc then checkBlock(c, p: p, ms: ms, body: ast.closureExprBodyRef(ms.tree(), id: e), errs: errs)
-	_ = leaveClosure(c, p: p, e: e)
+	_ = checkClosureBody(c, p: p, ms: ms, e: e, types: types, convs: convs, result: ast.noType, mutating: false, errs: errs)
 end 'checkUnofferedClosure'
+
+// checkClosureBody checks the body of the closure e as a function of its own and gives it, or none where a parameter could
+// not be bound, which leaves the body unchecked.
+function checkClosureBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, types ast.TypeIDList, convs ast.ConventionList, result ast.TypeID, mutating bool, mutates errs diag.ErrorList) returns ast.FuncID
+	let fid = enterClosure(c, p: p, ms: ms, e: e, types: types, convs: convs, result: result, mutating: mutating, errs: errs)
+	if fid != ast.noFunc then checkBlock(c, p: p, ms: ms, body: ast.closureExprBodyRef(ms.tree(), id: e), errs: errs)
+	let made = leaveClosure(c, p: p, e: e)
+	if fid == ast.noFunc then return ast.noFunc
+	return made
+end 'checkClosureBody'
 
 // enterClosure starts checking the body of a closure as a function of its own, which takes the closure first and then its
 // parameters. A mutating closure, one written for a type that mutates its captures, borrows the mutable variables it

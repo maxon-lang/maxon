@@ -12,14 +12,11 @@ function declareRecordMembers(mutates c Checker, p ast.Project, mutates ms ast.M
 		var ft = p.builtins.voidTy
 		if f.typeRef != 0 'typed'
 			let mark = errs.count()
-			ft = resolveTypeRef(c, p: p, ms: ms, tr: f.typeRef, selfTy: selfTy, errs: errs)
+			ft = resolvePlaceType(c, p: p, ms: ms, tr: f.typeRef, selfTy: selfTy, place: "a field", errs: errs)
 			if failedSince(errs, mark: mark) then return
-			if refusesHeldVector(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: f.typeRef), t: ft, place: "a field", errs: errs) 'vector'
-				return
-			end 'vector'
 		end 'typed'
 		if f.typeRef != 0 and ast.holdsGrowingInstance(ms.types, reads: p.types, t: ft, origin: tid) 'grows'
-			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: f.typeRef), code: diag.errGenericGrowsWithoutBound, msg: diag.genericTypeGrowsWithoutBound(f.name, owner: td.name, declared: declaredTypeName(p, ms: ms, c: c, tr: f.typeRef, t: ft)), errs: errs)
+			refuseGrowingField(c, p: p, ms: ms, f: f, owner: td.name, held: ft, errs: errs)
 			return
 		end 'grows'
 		let level = ast.visibilityOf(f.visibility)
@@ -29,6 +26,11 @@ function declareRecordMembers(mutates c Checker, p ast.Project, mutates ms ast.M
 		ms.types.openEntry(tid).fields.push(info)
 	end 'each'
 end 'declareRecordMembers'
+
+// refuseGrowingField refuses the field f of the type named owner, whose type held holds the type again over larger arguments.
+function refuseGrowingField(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FieldDecl, owner String, held ast.TypeID, mutates errs diag.ErrorList)
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: f.typeRef), code: diag.errGenericGrowsWithoutBound, msg: diag.genericTypeGrowsWithoutBound(f.name, owner: owner, declared: declaredTypeName(p, ms: ms, c: c, tr: f.typeRef, t: held)), errs: errs)
+end 'refuseGrowingField'
 
 // declaredTypeName is how a declaration writes a type in a message: the typealias that names it, else the type.
 function declaredTypeName(p ast.Project, ms ast.ModuleState, c Checker, tr ast.NodeID, t ast.TypeID) returns String
@@ -179,11 +181,8 @@ function declareUnionMembers(mutates c Checker, p ast.Project, mutates ms ast.Mo
 				return
 			end 'convention'
 			let mark = errs.count()
-			let t = resolveTypeRef(c, p: p, ms: ms, tr: f.typeRef, selfTy: selfTy, errs: errs)
+			let t = resolvePlaceType(c, p: p, ms: ms, tr: f.typeRef, selfTy: selfTy, place: "a union's payload", errs: errs)
 			if failedSince(errs, mark: mark) then return
-			if refusesHeldVector(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: f.typeRef), t: t, place: "a union's payload", errs: errs) 'vector'
-				return
-			end 'vector'
 			var field = ast.CaseFieldInfo.make(f.name.clone(), ty: t)
 			field.brand = brandOfTypeRef(p, ms: ms, tr: f.typeRef, t: t)
 			payload.push(field)
