@@ -9,17 +9,6 @@
 // is. A coroutine never outlives its root: each is awaited in the frames of the strand's members, which end before the
 // root does.
 
-// lockStrand takes a strand's lock, which its holder and its queue are read and written under.
-function lockStrand(root Count)
-	while __Raw.compareExchange(root, offset: greenStrandLockOffset, expected: unset, desired: set) != unset 'spin'
-		__Raw.spinPause()
-	end 'spin'
-end 'lockStrand'
-
-function unlockStrand(root Count)
-	_ = __Raw.atomicExchange(root, offset: greenStrandLockOffset, value: unset)
-end 'unlockStrand'
-
 // strandQueue puts a member at the end of the strand's queue of the members that wait to run, under its lock.
 function strandQueue(root Count, g Count)
 	__Raw.storeWord(g, offset: greenLinkOffset, value: noGreen)
@@ -29,29 +18,29 @@ end 'strandQueue'
 // strandRelease is the member g giving up the strand it holds: to the member that waits first, which it readies, or to
 // none until a member that waits for something else is readied and takes it.
 function strandRelease(context Count, root Count, g Count)
-	lockStrand(root)
+	spinLock(root, offset: greenStrandLockOffset)
 	if __Raw.loadWord(root, offset: greenStrandHolderOffset) != g 'notHeld'
 		panic("a member of a strand gives up the strand while another holds it")
 	end 'notHeld'
 	let next = fifoTake(root, head: greenStrandHeadOffset, tail: greenStrandTailOffset, link: greenLinkOffset)
 	__Raw.storeWord(root, offset: greenStrandHolderOffset, value: next)
-	unlockStrand(root)
+	spinUnlock(root, offset: greenStrandLockOffset)
 	if next != noGreen then ready(context, g: next)
 end 'strandRelease'
 
 // strandAcquire has the member g, which a ready let run again, take the strand: at once when no member holds it, and else
 // once the holder hands it over, which it waits for parked in the queue.
 function strandAcquire(root Count, g Count)
-	lockStrand(root)
+	spinLock(root, offset: greenStrandLockOffset)
 	let holder = __Raw.loadWord(root, offset: greenStrandHolderOffset)
 	if holder == noGreen 'free'
 		__Raw.storeWord(root, offset: greenStrandHolderOffset, value: g)
-		unlockStrand(root)
+		spinUnlock(root, offset: greenStrandLockOffset)
 		return
 	end 'free'
 	if holder == g then panic("a member of a strand takes the strand it holds")
 	strandQueue(root, g: g)
-	unlockStrand(root)
+	spinUnlock(root, offset: greenStrandLockOffset)
 	waitForStrand(root, g: g)
 end 'strandAcquire'
 
@@ -70,15 +59,15 @@ end 'waitForStrand'
 // strandYield is a yield of the member g that holds the strand: when another member waits to run, it gets the strand,
 // and g waits behind the members queued already; it gives whether it did, and so whether the yield is done.
 function strandYield(context Count, root Count, g Count) returns bool
-	lockStrand(root)
+	spinLock(root, offset: greenStrandLockOffset)
 	let next = fifoTake(root, head: greenStrandHeadOffset, tail: greenStrandTailOffset, link: greenLinkOffset)
 	if next == noGreen 'alone'
-		unlockStrand(root)
+		spinUnlock(root, offset: greenStrandLockOffset)
 		return false
 	end 'alone'
 	strandQueue(root, g: g)
 	__Raw.storeWord(root, offset: greenStrandHolderOffset, value: next)
-	unlockStrand(root)
+	spinUnlock(root, offset: greenStrandLockOffset)
 	ready(context, g: next)
 	waitForStrand(root, g: g)
 	return true
@@ -104,9 +93,9 @@ end 'asyncNew'
 // strand's queue, behind the members queued before it, and runs once the members that run before it wait.
 function asyncStart(g Count)
 	let root = __Raw.loadWord(g, offset: greenStrandOffset)
-	lockStrand(root)
+	spinLock(root, offset: greenStrandLockOffset)
 	strandQueue(root, g: g)
-	unlockStrand(root)
+	spinUnlock(root, offset: greenStrandLockOffset)
 end 'asyncStart'
 
 // asyncAwait is `await` of a promise whose function throws nothing: it waits for the coroutine to finish, gives the value its

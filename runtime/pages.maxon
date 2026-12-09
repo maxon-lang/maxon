@@ -90,7 +90,7 @@ end 'pagesFor'
 // zeroFrom to zeroTo zeroed and the others as the pages held them. The search and the bitmaps are under the lock; the
 // zeroing is not, since the run is the caller's once it is marked.
 function pageAlloc(pages Count, count Count, zeroFrom Count, zeroTo Count) returns Count
-	lockPages(pages)
+	spinLock(pages, offset: pagesLockOffset)
 	var arena = pages
 	var first = findRun(arena, count: count)
 	while first == noPage 'arenas'
@@ -106,7 +106,7 @@ function pageAlloc(pages Count, count Count, zeroFrom Count, zeroTo Count) retur
 	let zeroStart = dirtyStart(arena, first: first, from: zeroFrom, to: zeroTo)
 	let zeroEnd = dirtyEnd(arena, first: first, from: zeroFrom, to: zeroTo)
 	takeRun(pages, arena: arena, first: first, count: count)
-	unlockPages(pages)
+	spinUnlock(pages, offset: pagesLockOffset)
 	let run = pageAddress(arena, page: first)
 	if zeroEnd > zeroStart then zeroRange(run, from: zeroStart, count: zeroedSpan(zeroStart, to: zeroEnd))
 	return run
@@ -115,7 +115,7 @@ end 'pageAlloc'
 // pageFree gives a run of count pages back to the page heap, free for the next run at once, and runs a release pass when
 // one is due.
 function pageFree(pages Count, run Count, count Count)
-	lockPages(pages)
+	spinLock(pages, offset: pagesLockOffset)
 	let now = pagesClock(pages)
 	let arena = arenaOf(pages, address: run)
 	let first = pageIndex(arena, address: run)
@@ -127,22 +127,22 @@ function pageFree(pages Count, run Count, count Count)
 		__Raw.storeWord(arena, offset: arenaHintOffset, value: first)
 	end 'lower'
 	scavengeIfDue(pages, now: now)
-	unlockPages(pages)
+	spinUnlock(pages, offset: pagesLockOffset)
 end 'pageFree'
 
 // pageExtend grows a run of count pages by more pages in place, when the pages after it are free, and says whether it grew
 // the run. It zeroes nothing: its one caller, growInPlace, grows a buffer whose room past its length is not zeroed (grownBox).
 function pageExtend(pages Count, run Count, count Count, more Count) returns bool
-	lockPages(pages)
+	spinLock(pages, offset: pagesLockOffset)
 	let arena = arenaOf(pages, address: run)
 	let at = __Raw.wrappingAdd(pageIndex(arena, address: run), right: count)
 	let past = __Raw.wrappingAdd(at, right: more)
 	if past > __Raw.loadWord(arena, offset: arenaPagesOffset) or countBits(arena, bitmap: bitmapUsed, first: at, count: more) != 0 'taken'
-		unlockPages(pages)
+		spinUnlock(pages, offset: pagesLockOffset)
 		return false
 	end 'taken'
 	takeRun(pages, arena: arena, first: at, count: more)
-	unlockPages(pages)
+	spinUnlock(pages, offset: pagesLockOffset)
 	return true
 end 'pageExtend'
 
@@ -163,9 +163,9 @@ function pagesTick(pages Count, now Count)
 	if __Raw.wrappingSub(now, right: __Raw.loadWord(pages, offset: pagesScavengedAtOffset)) < scavengePeriodNanos 'early'
 		return
 	end 'early'
-	lockPages(pages)
+	spinLock(pages, offset: pagesLockOffset)
 	scavengeIfDue(pages, now: now)
-	unlockPages(pages)
+	spinUnlock(pages, offset: pagesLockOffset)
 end 'pagesTick'
 
 // pagesClock is the monotonic clock in nanoseconds, read under the lock with no allocation, since a free into the page
@@ -177,14 +177,6 @@ function pagesClock(pages Count) returns Count
 		return monotonicNanos()
 	#endif
 end 'pagesClock'
-
-function lockPages(pages Count)
-	spinLock(pages, offset: pagesLockOffset)
-end 'lockPages'
-
-function unlockPages(pages Count)
-	spinUnlock(pages, offset: pagesLockOffset)
-end 'unlockPages'
 
 // newArena reserves an arena that has a free run of count pages after its header, arenaPages or a multiple of it, commits
 // its header and marks every other page free and released.
@@ -298,7 +290,7 @@ end 'scavengeIfDue'
 // scavengeNow runs a release pass at once, under the lock, that leaves no committed free page that was free at the last pass
 // too, and answers the bytes it gave back.
 function scavengeNow(pages Count) returns Count
-	lockPages(pages)
+	spinLock(pages, offset: pagesLockOffset)
 	let before = __Raw.loadWord(pages, offset: pagesRetainedOffset)
 	__Raw.storeWord(pages, offset: pagesScavengedAtOffset, value: pagesClock(pages))
 	releaseDown(pages, goal: 0, aged: true)
@@ -308,7 +300,7 @@ function scavengeNow(pages Count) returns Count
 		arena = __Raw.loadWord(arena, offset: arenaNextOffset)
 	end 'arenas'
 	let given = __Raw.wrappingSub(before, right: __Raw.loadWord(pages, offset: pagesRetainedOffset))
-	unlockPages(pages)
+	spinUnlock(pages, offset: pagesLockOffset)
 	return runBytes(given)
 end 'scavengeNow'
 

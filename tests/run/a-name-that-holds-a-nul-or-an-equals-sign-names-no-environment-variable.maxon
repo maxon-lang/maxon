@@ -1,0 +1,42 @@
+// A name that holds a NUL names no variable of the environment, as Go's Getenv reads it, and on Linux and macOS neither does
+// one that holds an '=', since no entry's name does: the name of the first entry of the environment, a NUL and the name of the
+// next is not the next entry's, whose bytes follow the first entry's zero; a variable's name, '=' and the start of its value
+// is not the variable; and a variable's name, a NUL and more is not the variable either, which Windows would read up to the
+// NUL. Windows itself answers for a name with an '=', which it reads its own way. The interpreter reads its host process's
+// environment, whose system answers for that name, so the program is native-only.
+// native-only
+//> plain: one=two
+//> name, NUL and more: unset
+//> first entry, NUL and the next name: unset
+//> name, = and the value's start: unset
+
+let probe = "MX_NAME_PROBE"
+
+let unset = "unset"
+
+function seen(name String) returns String
+	return try Process.environmentVariable(name) otherwise unset
+end 'seen'
+
+function main() returns ExitCode
+	try Process.setEnvironmentVariable(probe, value: "one=two") otherwise panic("the probe cannot be set")
+	print("plain: {seen(probe)}\n")
+	print("name, NUL and more: {seen("{probe}\0more")}\n")
+	let entries = try Process.currentEnvironmentEntries() otherwise panic("the environment cannot be read")
+	var first = ""
+	var next = ""
+	var index = 0 as Count
+	for entry in entries 'each'
+		if index == 0 then first = "{entry}"
+		if index == 1 then next = Process.envEntryName(entry)
+		index = try index + 1 otherwise panic("out of range")
+	end 'each'
+	if index < 2 then panic("the environment holds fewer than two entries")
+	print("first entry, NUL and the next name: {seen("{first}\0{next}")}\n")
+	var split = unset
+	#if not os(Windows)
+		split = seen("{probe}=one")
+	#endif
+	print("name, = and the value's start: {split}\n")
+	return 0
+end 'main'

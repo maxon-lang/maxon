@@ -125,7 +125,7 @@ function takeEventsIfStale(context Count, scheduler Count, now Count)
 		count = __Raw.wrappingAdd(count, right: 1)
 		g = entryLink(g)
 	end 'count'
-	lockScheduler(scheduler)
+	spinLock(scheduler, offset: schedLockOffset)
 	if list != noGreen then globalPutList(scheduler, list: list)
 	_ = __Raw.compareExchange(scheduler, offset: schedLastTakeOffset, expected: takeInHand, desired: now)
 	unlockForDrain(scheduler)
@@ -251,10 +251,11 @@ end 'preemptOne'
 function takeExitClaim(context Count)
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	if scheduler == noScheduler then return
+	var round = 0 as Count
 	while true 'claim'
 		let holder = __Raw.compareExchange(scheduler, offset: schedExitClaimOffset, expected: noThread, desired: context)
 		if holder == noThread or holder == context then return
-		__Raw.spinPause()
+		round = spinBackoff(round)
 	end 'claim'
 end 'takeExitClaim'
 

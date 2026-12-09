@@ -82,3 +82,33 @@ end 'bytesFill'
 function bytesToStringSpan(array Count, at Count, count Count) returns String
 	return stringOfBytes(collectionPlace(array, index: at, elementBytes: byteBytes), length: count)
 end 'bytesToStringSpan'
+
+let halfWordBytes = 4 as Count
+
+// bytesEqual is whether count bytes at one address are those at another: a word at a time, and then the last word of the
+// span, which overlaps words already compared, as Go's memequal does; fewer than a word as two half words that overlap, or
+// the few bytes. No read is outside either span, and it calls nothing.
+function bytesEqual(one Count, other Count, count Count) returns bool
+	if count < wordBytes 'short'
+		if count >= halfWordBytes 'halves'
+			let final = __Raw.wrappingSub(count, right: halfWordBytes)
+			return __Raw.loadWord32(one, offset: 0) == __Raw.loadWord32(other, offset: 0) and __Raw.loadWord32(one, offset: final) == __Raw.loadWord32(other, offset: final)
+		end 'halves'
+		for i in 0 upto count 'bytes'
+			if __Raw.loadByte(one, offset: i) != __Raw.loadByte(other, offset: i) then return false
+		end 'bytes'
+		return true
+	end 'short'
+	let last = __Raw.wrappingSub(count, right: wordBytes)
+	var at = 0 as Count
+	while at < last 'words'
+		if __Raw.loadWord(one, offset: at) != __Raw.loadWord(other, offset: at) then return false
+		at = __Raw.wrappingAdd(at, right: wordBytes)
+	end 'words'
+	return __Raw.loadWord(one, offset: last) == __Raw.loadWord(other, offset: last)
+end 'bytesEqual'
+
+// bytesAreText is whether the length bytes at an address are the bytes of a String.
+function bytesAreText(at Count, length Count, text String) returns bool
+	return length == __Raw.stringLength(text) and bytesEqual(at, other: __Raw.stringBytes(text), count: length)
+end 'bytesAreText'

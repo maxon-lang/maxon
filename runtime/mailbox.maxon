@@ -76,14 +76,23 @@ function releaseService(record Count, svc Count)
 			if held == svc then releasedIdle(svc)
 			return
 		end 'idle'
-		while next == notQueued 'link'
-			__Raw.spinPause()
-			next = __Raw.loadAcquire(slot, offset: requestNextOffset)
-		end 'link'
+		next = linkedSlot(slot)
 	end 'last'
 	_ = __Raw.atomicAdd(__Raw.loadWord(slot, offset: requestServiceOffset), offset: serviceCountOffset, value: behaviourHold)
 	handOn(__Raw.loadWord(next, offset: requestOwnerOffset))
 end 'releaseService'
+
+// linkedSlot is the slot of the behaviour queued after the one of a slot, which is queued: the acquirer that exchanged the
+// tail for its own slot stores the link only after the exchange, so this waits for it.
+function linkedSlot(slot Count) returns Count
+	var round = 0 as Count
+	while true 'link'
+		let next = __Raw.loadAcquire(slot, offset: requestNextOffset)
+		if next != notQueued then return next
+		round = spinBackoff(round)
+	end 'link'
+	panic("the wait for a queued behaviour's link ended without it")
+end 'linkedSlot'
 
 // handOn gives a behaviour that a release made runnable to the green thread that runs the released one, which runs it
 // next in the same turn (runTurn), as maxon's runner goes on to a service's next message: the service passes from one

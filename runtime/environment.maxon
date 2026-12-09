@@ -107,7 +107,8 @@ end 'appendBytesOf'
 	end 'environmentEnd'
 
 	// namesEntry is whether the zero-terminated entry of the environment at an address is the one of a name: the name, then
-	// '='.
+	// '='. The name holds no NUL and no '=' (namesNoEntry), so the entry's zero ends the comparison of a shorter entry: a byte
+	// at a time, since no read may pass it, which a comparison of spans (bytesEqual) would.
 	function namesEntry(entry Count, name Count, length Count) returns bool
 		for i in 0 upto length 'bytes'
 			if __Raw.loadByte(entry, offset: i) != __Raw.loadByte(name, offset: i) then return false
@@ -115,10 +116,21 @@ end 'appendBytesOf'
 		return __Raw.loadByte(entry, offset: length) == equalsByte
 	end 'namesEntry'
 
+	// namesNoEntry is whether a name holds a NUL or an '=', which the name of no entry does, as Go's lookup of a variable reads
+	// the entries.
+	function namesNoEntry(name Count, length Count) returns bool
+		for i in 0 upto length 'bytes'
+			let byte = __Raw.loadByte(name, offset: i)
+			if byte == 0 or byte == equalsByte then return true
+		end 'bytes'
+		return false
+	end 'namesNoEntry'
+
 	// environmentValueOf is the address of the zero-terminated value of a variable of the process's environment, or noBox for a
 	// variable that is not set.
 	function environmentValueOf(name String) returns Count
 		let length = __Raw.stringLength(name)
+		if namesNoEntry(__Raw.stringBytes(name), length: length) then return noBox
 		var at = environment()
 		while __Raw.loadWord(at, offset: 0) != terminatorWord 'entries'
 			let entry = __Raw.loadWord(at, offset: 0)

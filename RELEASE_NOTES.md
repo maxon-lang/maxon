@@ -108,6 +108,11 @@ release's version as its heading when the release is cut.
   does for a call that throws. It crashed with "raised an error that it does not handle".
 - A map literal whose key or value expression throws, after an earlier key or value of its column made a fresh `String`,
   frees that `String` once. It freed it twice, once with the column and once as the element's own pending drop.
+- `Process.environmentVariable` of a name that holds a NUL finds no variable on every system, as Go's `Getenv` does, and on
+  Linux and macOS neither does one that holds an `=`. On Windows a name with a NUL found the variable named by its bytes
+  before the NUL. On Linux and macOS a name with an `=` found the variable before it when its value started with the rest
+  (`A=1` gave `2` where `A` is `1=2`), and the name of an entry, a NUL and the name of the entry after it in memory gave that
+  entry's value, after reading past the end of the first.
 
 ## 0.6.0 — 2026-12-05
 

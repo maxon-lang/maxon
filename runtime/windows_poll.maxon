@@ -347,15 +347,15 @@
 		let scheduler = schedulerOf(__Raw.threadContext())
 		let table = winsockTable()
 		while true 'acquire'
-			lockScheduler(scheduler)
+			spinLock(scheduler, offset: schedLockOffset)
 			let group = __Raw.loadWord(table, offset: winsockGroupsOffset)
 			if group != noGroup 'room'
 				let count = addWord(group, offset: groupCountOffset, change: 1)
 				if count == afdGroupSockets then groupUnlink(table, group: group)
-				unlockScheduler(scheduler)
+				spinUnlock(scheduler, offset: schedLockOffset)
 				return group
 			end 'room'
-			unlockScheduler(scheduler)
+			spinUnlock(scheduler, offset: schedLockOffset)
 			if not groupMake(scheduler, table: table) then return noGroup
 		end 'acquire'
 		panic("runtime: a socket's group of AFD handles left the loop that only a group or a refusal leaves")
@@ -363,21 +363,21 @@
 
 	// groupMake opens an AFD handle and adds a group of it, with no sockets, to those with room, and says whether it could.
 	function groupMake(scheduler Count, table Count) returns bool
-		lockScheduler(scheduler)
+		spinLock(scheduler, offset: schedLockOffset)
 		var group = listPop(table, head: winsockSpareGroupsOffset, link: groupNextOffset)
-		unlockScheduler(scheduler)
+		spinUnlock(scheduler, offset: schedLockOffset)
 		if group == noGroup then group = carve(scheduler, bytes: groupBytes)
 		let handle = afdOpen(scheduler)
-		lockScheduler(scheduler)
+		spinLock(scheduler, offset: schedLockOffset)
 		if handle == 0 'refused'
 			listPush(table, head: winsockSpareGroupsOffset, item: group, link: groupNextOffset)
-			unlockScheduler(scheduler)
+			spinUnlock(scheduler, offset: schedLockOffset)
 			return false
 		end 'refused'
 		__Raw.storeWord(group, offset: groupHandleOffset, value: handle)
 		__Raw.storeWord(group, offset: groupCountOffset, value: 0)
 		groupPush(table, group: group)
-		unlockScheduler(scheduler)
+		spinUnlock(scheduler, offset: schedLockOffset)
 		return true
 	end 'groupMake'
 
@@ -411,7 +411,7 @@
 		let scheduler = schedulerOf(__Raw.threadContext())
 		let table = winsockTable()
 		var handle = 0 as Count
-		lockScheduler(scheduler)
+		spinLock(scheduler, offset: schedLockOffset)
 		let count = addWord(group, offset: groupCountOffset, change: stepDown)
 		if count == afdGroupLastRoom 'wasFull'
 			groupPush(table, group: group)
@@ -422,7 +422,7 @@
 				listPush(table, head: winsockSpareGroupsOffset, item: group, link: groupNextOffset)
 			end 'empty'
 		end 'room'
-		unlockScheduler(scheduler)
+		spinUnlock(scheduler, offset: schedLockOffset)
 		if handle != 0 then closeHandle(handle)
 	end 'groupRelease'
 

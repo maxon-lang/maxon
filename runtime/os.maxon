@@ -691,8 +691,13 @@ let nanosPerFileTimeStep = 100 as Count
 		return args
 	end 'osArgs'
 
-	// osEnvironmentVariable is the value of a variable of the environment, which a variable that is not set has none of.
+	// osEnvironmentVariable is the value of a variable of the environment, which a variable that is not set has none of. A name
+	// that holds a NUL names none, as Go's Getenv reads it: the system would read only the name before it.
 	function osEnvironmentVariable(name String, errorAddress Count) returns String
+		if bytesHoldNul(__Raw.stringBytes(name), length: __Raw.stringLength(name)) 'nul'
+			failWith(errorAddress, errorCase: variableUnset)
+			return noString()
+		end 'nul'
 		let wideName = wideOf(name)
 		var capacity = dword(__Raw.callImport3("GetEnvironmentVariableW", arg1: wideName, arg2: noBytes, arg3: 0))
 		var reads = 0 as Count
@@ -721,6 +726,7 @@ let nanosPerFileTimeStep = 100 as Count
 	// from the program's heap: its working memory is the runtime's own.
 	function osEnvironmentBytes(name String, room Count, capacity Count) returns Count
 		let nameLength = __Raw.stringLength(name)
+		if bytesHoldNul(__Raw.stringBytes(name), length: nameLength) then return 0
 		if nameLength >= textUnitLimit then panic("environment variable name too long to read")
 		let nameBytes = (nameLength + 1) * wideUnitBytes
 		let wideName = keep(nameBytes)

@@ -335,10 +335,11 @@ function servicePutPending(given Count, slot Count, box Count) returns Count
 	if not serviceLive(handle, given: given) then return box
 	let words = pendingBox(handle)
 	let offset = pendingOffset(slot)
+	var round = 0 as Count
 	while true 'word'
 		let held = __Raw.loadAcquire(words, offset: offset)
 		if held == pendingPlacing 'claimed'
-			__Raw.spinPause()
+			round = spinBackoff(round)
 		end 'claimed' else 'open'
 			if held == 0 'empty'
 				if __Raw.compareExchange(words, offset: offset, expected: 0, desired: pendingPlacing) == 0 'claim'
@@ -486,13 +487,7 @@ end 'policyOfMark'
 
 // recordAfter is the record of the behaviour queued after one on a service, which is queued already.
 function recordAfter(record Count) returns Count
-	let slot = requestSlot(record)
-	var next = __Raw.loadAcquire(slot, offset: requestNextOffset)
-	while next == notQueued 'link'
-		__Raw.spinPause()
-		next = __Raw.loadAcquire(slot, offset: requestNextOffset)
-	end 'link'
-	return __Raw.loadWord(next, offset: requestOwnerOffset)
+	return __Raw.loadWord(linkedSlot(requestSlot(record)), offset: requestOwnerOffset)
 end 'recordAfter'
 
 function serviceViewCount(view Count) returns Count
@@ -761,10 +756,10 @@ end 'serviceStopped'
 // off once it has stepped the generation: a watch registered before that take is given by it, and one registered after finds
 // the generation stepped.
 function registerWatch(scheduler Count, watch Count)
-	lockScheduler(scheduler)
+	spinLock(scheduler, offset: schedLockOffset)
 	__Raw.storeWord(watch, offset: watchNextOffset, value: __Raw.loadWord(scheduler, offset: schedWatchersOffset))
 	_ = __Raw.atomicExchange(scheduler, offset: schedWatchersOffset, value: watch)
-	unlockScheduler(scheduler)
+	spinUnlock(scheduler, offset: schedLockOffset)
 end 'registerWatch'
 
 // Posted messages (docs/SUBSET.md, "Stops"; out/dev/step3-readiness-design.md): a behaviour of a service that no send queued and no
@@ -1112,7 +1107,7 @@ end 'giveEndWatches'
 // takeWatches takes off the scheduler's list the watches of a service, or the one of a cell, and gives them linked.
 function takeWatches(scheduler Count, svc Count, cell Count) returns Count
 	var taken = noWatch
-	lockScheduler(scheduler)
+	spinLock(scheduler, offset: schedLockOffset)
 	var kept = noWatch
 	var watch = __Raw.loadWord(scheduler, offset: schedWatchersOffset)
 	while watch != noWatch 'list'
@@ -1133,7 +1128,7 @@ function takeWatches(scheduler Count, svc Count, cell Count) returns Count
 		watch = next
 	end 'list'
 	_ = __Raw.atomicExchange(scheduler, offset: schedWatchersOffset, value: kept)
-	unlockScheduler(scheduler)
+	spinUnlock(scheduler, offset: schedLockOffset)
 	return taken
 end 'takeWatches'
 
@@ -1558,9 +1553,9 @@ end 'unmuteFrom'
 // kept behaviour is counted among the live ones already.
 function onGlobalQueue(context Count, entry Count)
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	lockScheduler(scheduler)
+	spinLock(scheduler, offset: schedLockOffset)
 	globalPut(scheduler, g: entry)
-	unlockScheduler(scheduler)
+	spinUnlock(scheduler, offset: schedLockOffset)
 	wakeProc(scheduler)
 end 'onGlobalQueue'
 

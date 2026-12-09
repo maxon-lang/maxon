@@ -60,15 +60,6 @@ let timerHeapShift = 2 as Count
 // timerHeapArity is how many children a slot of the heap has.
 let timerHeapArity = 4 as Count
 
-// lockTimers takes a processor's timers' lock, which guards its heap (see above for its order).
-function lockTimers(proc Count)
-	spinLock(proc, offset: procTimersLockOffset)
-end 'lockTimers'
-
-function unlockTimers(proc Count)
-	spinUnlock(proc, offset: procTimersLockOffset)
-end 'unlockTimers'
-
 // runningProc is the processor of the running thread, whose heap an entry it arms goes on.
 function runningProc(context Count) returns Count
 	return __Raw.loadWord(context, offset: contextProcOffset)
@@ -194,10 +185,10 @@ function lockForArm(context Count, entry Count) returns Count
 	if entryHeap(entry) != noProc then return noProc
 	unlockEntry(entry)
 	let proc = runningProc(context)
-	lockTimers(proc)
+	spinLock(proc, offset: procTimersLockOffset)
 	lockEntry(entry)
 	if entryHeap(entry) != noProc 'since'
-		unlockTimers(proc)
+		spinUnlock(proc, offset: procTimersLockOffset)
 		return noProc
 	end 'since'
 	return proc
@@ -212,7 +203,7 @@ function greenTimerArm(context Count, g Count, due Count, checkCancel bool) retu
 	let proc = lockForArm(context, entry: g)
 	if checkCancel and isCancelled(g) 'cancelled'
 		unlockEntry(g)
-		if proc != noProc then unlockTimers(proc)
+		if proc != noProc then spinUnlock(proc, offset: procTimersLockOffset)
 		return false
 	end 'cancelled'
 	var wake = false
@@ -221,7 +212,7 @@ function greenTimerArm(context Count, g Count, due Count, checkCancel bool) retu
 		timerPush(proc, due: due, entry: g)
 		wake = __Raw.loadWord(proc, offset: procTimerNextOffset) == due
 		unlockEntry(g)
-		unlockTimers(proc)
+		spinUnlock(proc, offset: procTimersLockOffset)
 	end 'push' else 'revive'
 		// g runs, so its timer on a heap is dead: a sleep's fired, and a deadline's cleared, before g went on.
 		countDead(entryHeap(g), change: stepDown)
@@ -388,7 +379,7 @@ end 'runTimers'
 function runTimersAt(context Count, proc Count, now Count, own bool)
 	var due = noGreen
 	var fired = noRecord
-	lockTimers(proc)
+	spinLock(proc, offset: procTimersLockOffset)
 	var freed = timersAdjust(proc, now: now, force: false, freed: noRecord)
 	while __Raw.loadWord(proc, offset: procTimerCountOffset) > 0 'top'
 		let entry = timerAt(proc, index: 0)
@@ -433,7 +424,7 @@ function runTimersAt(context Count, proc Count, now Count, own bool)
 		end 'claimed'
 	end 'top'
 	if own and timersCrowded(proc) then freed = timersAdjust(proc, now: now, force: true, freed: freed)
-	unlockTimers(proc)
+	spinUnlock(proc, offset: procTimersLockOffset)
 	timersFree(freed)
 	while due != noGreen 'ready'
 		let after = __Raw.loadWord(due, offset: greenLinkOffset)
@@ -527,9 +518,9 @@ end 'timersFree'
 function sweepTimers(scheduler Count)
 	for i in 0 upto madeProcs(scheduler) 'procs'
 		let proc = procAt(scheduler, index: i)
-		lockTimers(proc)
+		spinLock(proc, offset: procTimersLockOffset)
 		let freed = timersAdjust(proc, now: 0, force: true, freed: noRecord)
-		unlockTimers(proc)
+		spinUnlock(proc, offset: procTimersLockOffset)
 		timersFree(freed)
 	end 'procs'
 end 'sweepTimers'
@@ -747,14 +738,6 @@ function isTimerEntry(entry Count) returns bool
 	return (entry and timerEntryTag) != 0
 end 'isTimerEntry'
 
-function lockTimer(timer Count)
-	spinLock(timer, offset: timerLockOffset)
-end 'lockTimer'
-
-function unlockTimer(timer Count)
-	spinUnlock(timer, offset: timerLockOffset)
-end 'unlockTimer'
-
 // timerNew is a timer, armed with a posted record to fire in a number of milliseconds (services.Timer.notifyAfter), or with a
 // period in milliseconds, its first tick a period from now (services.Ticker.notifyEvery).
 function timerNew(ms Count, period Count, record Count) returns Count
@@ -846,8 +829,8 @@ function timerArm(context Count, timer Count, record Count, due Count, period Co
 		end 'inPlace'
 	end 'keyed'
 	if dropped != noRecord then setPostedMark(dropped, bit: postedCancelled)
-	unlockTimer(timer)
-	if proc != noProc then unlockTimers(proc)
+	spinUnlock(timer, offset: timerLockOffset)
+	if proc != noProc then spinUnlock(proc, offset: procTimersLockOffset)
 	stepLive(context, change: 1)
 	if dropped != noRecord 'dropped'
 		stepLive(context, change: stepDown)
@@ -863,14 +846,14 @@ end 'timerArm'
 function timerReset(timer Count, ms Count) returns bool
 	let context = __Raw.threadContext()
 	let due = timerDue(context, ms: ms)
-	lockTimer(timer)
+	spinLock(timer, offset: timerLockOffset)
 	if timerArmed(timer) == noRecord 'spent'
 		timerDropInFlight(timer)
-		unlockTimer(timer)
+		spinUnlock(timer, offset: timerLockOffset)
 		return false
 	end 'spent'
 	let wake = modifyEntry(__Raw.wrappingAdd(timer, right: timerEntryTag), due: due)
-	unlockTimer(timer)
+	spinUnlock(timer, offset: timerLockOffset)
 	if wake then wakeEventQueue(__Raw.loadWord(context, offset: contextSchedulerOffset), at: due)
 	return true
 end 'timerReset'
@@ -880,7 +863,7 @@ end 'timerReset'
 // the timer is freed once nothing holds it, its slot among its holds.
 function timerCancel(timer Count)
 	let context = __Raw.threadContext()
-	lockTimer(timer)
+	spinLock(timer, offset: timerLockOffset)
 	timerDropInFlight(timer)
 	let armed = timerArmed(timer)
 	if armed != noRecord 'armed'
@@ -889,7 +872,7 @@ function timerCancel(timer Count)
 		countDead(entryHeap(__Raw.wrappingAdd(timer, right: timerEntryTag)), change: 1)
 	end 'armed'
 	let last = timerLetGo(timer)
-	unlockTimer(timer)
+	spinUnlock(timer, offset: timerLockOffset)
 	if armed != noRecord 'dropped'
 		stepLive(context, change: stepDown)
 		postedQueue(armed)
@@ -916,12 +899,12 @@ end 'timerLetGo'
 // longer holds it: the timer no longer names it as in flight, and the record lets go of the timer.
 function timerRecordStarts(record Count)
 	let timer = __Raw.loadWord(record, offset: postedTimerOffset())
-	lockTimer(timer)
+	spinLock(timer, offset: timerLockOffset)
 	if __Raw.loadWord(timer, offset: timerRecordOffset) == __Raw.wrappingAdd(record, right: timerInFlightTag) 'inFlight'
 		__Raw.storeWord(timer, offset: timerRecordOffset, value: noRecord)
 	end 'inFlight'
 	let last = timerLetGo(timer)
-	unlockTimer(timer)
+	spinUnlock(timer, offset: timerLockOffset)
 	if last then freeUncounted(timer)
 end 'timerRecordStarts'
 
@@ -931,13 +914,13 @@ end 'timerRecordStarts'
 function timerDisarm(record Count)
 	let context = __Raw.threadContext()
 	let timer = __Raw.loadWord(record, offset: postedTimerOffset())
-	lockTimer(timer)
+	spinLock(timer, offset: timerLockOffset)
 	let armed = timerArmed(timer) == record
 	if armed 'armed'
 		__Raw.storeWord(timer, offset: timerRecordOffset, value: noRecord)
 		countDead(entryHeap(__Raw.wrappingAdd(timer, right: timerEntryTag)), change: 1)
 	end 'armed'
-	unlockTimer(timer)
+	spinUnlock(timer, offset: timerLockOffset)
 	if armed 'queue'
 		stepLive(context, change: stepDown)
 		setPostedMark(record, bit: postedCancelled)

@@ -503,10 +503,10 @@ function requeue(context Count, g Count)
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	_ = __Raw.compareExchange(g, offset: greenStatusOffset, expected: greenRunning, desired: greenRunnable)
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
-	lockScheduler(scheduler)
+	spinLock(scheduler, offset: schedLockOffset)
 	let alone = proc != noProc and runqEmpty(proc) and not globalQueued(scheduler)
 	globalPut(scheduler, g: g)
-	unlockScheduler(scheduler)
+	spinUnlock(scheduler, offset: schedLockOffset)
 	if not alone then wakeProc(scheduler)
 end 'requeue'
 
@@ -703,10 +703,10 @@ function takeFreeGreen(scheduler Count, proc Count) returns Count
 			return g
 		end 'kept'
 	end 'own'
-	lockScheduler(scheduler)
+	spinLock(scheduler, offset: schedLockOffset)
 	let g = listPop(scheduler, head: schedFreeGreensOffset, link: greenLinkOffset)
 	if g != noGreen then stepCount(scheduler, offset: schedRecycledOffset)
-	unlockScheduler(scheduler)
+	spinUnlock(scheduler, offset: schedLockOffset)
 	if g != noGreen then return g
 	_ = __Raw.atomicAdd(scheduler, offset: schedRecordsCarvedOffset, value: 1)
 	return carve(scheduler, bytes: greenBytes)
@@ -716,20 +716,20 @@ end 'takeFreeGreen'
 // scheduler's list when it keeps too many.
 function putFreeGreen(scheduler Count, proc Count, g Count)
 	if proc == noProc 'shared'
-		lockScheduler(scheduler)
+		spinLock(scheduler, offset: schedLockOffset)
 		listPush(scheduler, head: schedFreeGreensOffset, item: g, link: greenLinkOffset)
-		unlockScheduler(scheduler)
+		spinUnlock(scheduler, offset: schedLockOffset)
 		return
 	end 'shared'
 	listPush(proc, head: procFreeGreensOffset, item: g, link: greenLinkOffset)
 	let kept = addWord(proc, offset: procFreeGreenCountOffset, change: 1)
 	if kept <= freeGreensKept then return
-	lockScheduler(scheduler)
+	spinLock(scheduler, offset: schedLockOffset)
 	for i in 0 upto freeGreensKept / 2 'spill'
 		let spilled = listPop(proc, head: procFreeGreensOffset, link: greenLinkOffset)
 		listPush(scheduler, head: schedFreeGreensOffset, item: spilled, link: greenLinkOffset)
 	end 'spill'
-	unlockScheduler(scheduler)
+	spinUnlock(scheduler, offset: schedLockOffset)
 	__Raw.storeWord(proc, offset: procFreeGreenCountOffset, value: __Raw.wrappingSub(kept, right: freeGreensKept / 2))
 end 'putFreeGreen'
 
@@ -740,10 +740,10 @@ function takeFreeStack(scheduler Count, proc Count) returns Count
 		_ = addWord(proc, offset: procFreeStackCountOffset, change: stepDown)
 		return kept
 	end 'kept'
-	lockScheduler(scheduler)
+	spinLock(scheduler, offset: schedLockOffset)
 	let shared = listPop(scheduler, head: schedFreeStacksOffset, link: pooledStackNextOffset)
 	if shared != noStack then _ = addWord(scheduler, offset: schedFreeStackCountOffset, change: stepDown)
-	unlockScheduler(scheduler)
+	spinUnlock(scheduler, offset: schedLockOffset)
 	if shared != noStack then return shared
 	return newStack()
 end 'takeFreeStack'
@@ -760,7 +760,7 @@ function putFreeStack(scheduler Count, proc Count, stack Count)
 	let kept = addWord(proc, offset: procFreeStackCountOffset, change: 1)
 	if kept <= freeStacksKept then return
 	var released = noStack
-	lockScheduler(scheduler)
+	spinLock(scheduler, offset: schedLockOffset)
 	for i in 0 upto freeStacksKept / 2 'spill'
 		let spilled = listPop(proc, head: procFreeStacksOffset, link: pooledStackNextOffset)
 		let shared = __Raw.loadWord(scheduler, offset: schedFreeStackCountOffset)
@@ -772,7 +772,7 @@ function putFreeStack(scheduler Count, proc Count, stack Count)
 			released = spilled
 		end 'full'
 	end 'spill'
-	unlockScheduler(scheduler)
+	spinUnlock(scheduler, offset: schedLockOffset)
 	__Raw.storeWord(proc, offset: procFreeStackCountOffset, value: __Raw.wrappingSub(kept, right: freeStacksKept / 2))
 	while released != noStack 'release'
 		let next = __Raw.loadWord(released, offset: pooledStackNextOffset)
@@ -814,9 +814,9 @@ function exitBlocking()
 	__Raw.storeWord(context, offset: contextProcOffset, value: noProc)
 	setGreenClockAside(context)
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	lockScheduler(scheduler)
+	spinLock(scheduler, offset: schedLockOffset)
 	let idle = idleProcGet(scheduler)
-	unlockScheduler(scheduler)
+	spinUnlock(scheduler, offset: schedLockOffset)
 	if idle != noProc 'idle'
 		__Raw.storeWord(context, offset: contextSyscallOffset, value: unset)
 		acquireProc(context, proc: idle)

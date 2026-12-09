@@ -101,15 +101,8 @@ function stringJoinPut(text String, part String) returns String
 	let second = __Raw.stringSecondWord(text)
 	if second >= signBit then return inlineAppend(text, part: part)
 	let partSecond = __Raw.stringSecondWord(part)
-	if partSecond >= signBit 'held'
-		// A part in its words is its two word stores: the room of a join, stringJoinRoom's or stringExtend's, always has the
-		// slack past the bytes it is made for.
-		let bytes = __Raw.stringFirstWord(text)
-		let length = second shr stringLengthShift
-		let count = (partSecond shr stringCountShift) and inlineCountMask
-		putPart(__Raw.wrappingAdd(bytes, right: length), part: part, count: count)
-		return __Raw.stringOf(bytes, length: __Raw.wrappingAdd(length, right: count), ascii: bothAscii(text, other: part))
-	end 'held'
+	// The room of a join, stringJoinRoom's or stringExtend's, always has the slack past the bytes it is made for.
+	if partSecond >= signBit then return putHeldPart(text, part: part)
 	return joinPutCopy(text, part: part)
 end 'stringJoinPut'
 
@@ -193,12 +186,26 @@ function withSlack(length Count) returns Count
 	return try length + stringSlackBytes otherwise panic("string size overflows")
 end 'withSlack'
 
-// putPart stores at an address with the slack past it the bytes of part, which holds count of them in its words: its first
-// word, and its rest where it has bytes past the first. It is small enough to be copied into its callers.
-function putPart(at Count, part String, count Count)
+// heldCountShift brings the count of a String that holds its bytes in its words down to where a length is in the word of one
+// that does not, and heldCountAsLength is the bits it then takes there.
+let heldCountShift = stringCountShift - stringLengthShift
+
+let heldCountAsLength = inlineCountMask shl stringLengthShift
+
+// putHeldPart is text, which owns room with the slack past its bytes, with the bytes of part, which holds them in its words,
+// put after its own as those two words, whatever their count: what is past the part is never read, so its rest goes in with
+// the bits above it. The word of the result is text's with part's count added to its length and its ASCII bit cleared where
+// part's is clear. Each step is one operation, so that it is a leaf (maxLeafOps) and copied into its callers.
+function putHeldPart(text String, part String) returns String
+	let word = __Raw.stringSecondWord(text)
+	let partWord = __Raw.stringSecondWord(part)
+	let bytes = __Raw.stringFirstWord(text)
+	let at = __Raw.wrappingAdd(bytes, right: word shr stringLengthShift)
 	__Raw.storeWord(at, offset: 0, value: __Raw.stringFirstWord(part))
-	if count > wordBytes then __Raw.storeWord(at, offset: wordBytes, value: inlineRest(part))
-end 'putPart'
+	__Raw.storeWord(at, offset: wordBytes, value: partWord shr stringLengthShift)
+	let grown = __Raw.wrappingAdd(word, right: (partWord shr heldCountShift) and heldCountAsLength)
+	return __Raw.stringOfWords(bytes, second: grown and (partWord or not stringAsciiBit))
+end 'putHeldPart'
 
 // stringAppend is text with part's bytes after its own: the append of one part, which may be a view of text's bytes.
 function stringAppend(text String, owned bool, part String) returns String
@@ -207,13 +214,7 @@ function stringAppend(text String, owned bool, part String) returns String
 	// An owned long text with sixteen bytes of room past its own and a piece in its words: the text's length is its word
 	// shifted, the result is long, and the piece is two word stores into the room.
 	if owned and (second < signBit) and (second >= emptyWordLimit) and (partSecond >= signBit) 'fast'
-		let have = second shr stringLengthShift
-		let bytes = __Raw.stringFirstWord(text)
-		if withSlack(have) <= boxCapacity(bytes) 'room'
-			let count = (partSecond shr stringCountShift) and inlineCountMask
-			putPart(__Raw.wrappingAdd(bytes, right: have), part: part, count: count)
-			return __Raw.stringOf(bytes, length: __Raw.wrappingAdd(have, right: count), ascii: bothAscii(text, other: part))
-		end 'room'
+		if withSlack(second shr stringLengthShift) <= boxCapacity(__Raw.stringFirstWord(text)) then return putHeldPart(text, part: part)
 	end 'fast'
 	let length = __Raw.stringLength(text)
 	let count = __Raw.stringLength(part)
@@ -226,14 +227,7 @@ function stringAppend(text String, owned bool, part String) returns String
 	let room = extendedRoom(bytes, length: length, owned: owned, needed: needed, fit: needed)
 	let at = __Raw.wrappingAdd(room, right: length)
 	if isInline(part) 'held'
-		// A piece of a word or more is two stores that overlap, written here: a call would cost more than they do.
-		if count >= wordBytes 'words'
-			__Raw.storeWord(at, offset: 0, value: __Raw.stringFirstWord(part))
-			let over = __Raw.wrappingSub(count, right: wordBytes)
-			if over > 0 then __Raw.storeWord(at, offset: over, value: inlineLastWord(part, over: over))
-		end 'words' else 'short'
-			storeInline(at, part: part, count: count)
-		end 'short'
+		storeInline(at, part: part, count: count)
 	end 'held' else 'elsewhere'
 		if count != 0 then copyBytes(__Raw.stringFirstWord(part), target: at, count: count)
 	end 'elsewhere'
@@ -241,43 +235,25 @@ function stringAppend(text String, owned bool, part String) returns String
 	return __Raw.stringOf(room, length: needed, ascii: bothAscii(text, other: part))
 end 'stringAppend'
 
-// halfWordBytes is the size of the half word that streq compares a string shorter than a word by.
-let halfWordBytes = 4 as Count
-
-// streq is whether two strings have the same bytes. Their bytes are compared a word at a time, and what is left past the
-// last whole word as the last word of the string, which overlaps words already compared, as Go's memequal does; a string
-// shorter than a word as two overlapping half words, or its few bytes. No read is outside either string's bytes.
+// streq is whether two strings have the same bytes: where either holds them in its words, whether their words are the same,
+// and otherwise whether their lengths and bytes are (bytesEqual).
 function streq(left String, right String) returns bool
 	let leftWord = __Raw.stringSecondWord(left)
 	let rightWord = __Raw.stringSecondWord(right)
 	if (leftWord or rightWord) >= signBit 'inline'
 		return leftWord == rightWord and __Raw.stringFirstWord(left) == __Raw.stringFirstWord(right)
 	end 'inline'
-	let length = __Raw.stringLength(left)
-	if length != __Raw.stringLength(right) then return false
-	let leftBytes = __Raw.stringBytes(left)
-	let rightBytes = __Raw.stringBytes(right)
-	if length >= wordBytes 'words'
-		var at = 0 as Count
-		while __Raw.wrappingAdd(at, right: wordBytes) <= length 'whole'
-			if __Raw.loadWord(leftBytes, offset: at) != __Raw.loadWord(rightBytes, offset: at) then return false
-			at = __Raw.wrappingAdd(at, right: wordBytes)
-		end 'whole'
-		if at == length then return true
-		let last = __Raw.wrappingSub(length, right: wordBytes)
-		return __Raw.loadWord(leftBytes, offset: last) == __Raw.loadWord(rightBytes, offset: last)
-	end 'words'
-	if length >= halfWordBytes 'halves'
-		let last = __Raw.wrappingSub(length, right: halfWordBytes)
-		return __Raw.loadWord32(leftBytes, offset: 0) == __Raw.loadWord32(rightBytes, offset: 0) and __Raw.loadWord32(leftBytes, offset: last) == __Raw.loadWord32(rightBytes, offset: last)
-	end 'halves'
-	var at = 0 as Count
-	while at < length 'bytes'
-		if __Raw.loadByte(leftBytes, offset: at) != __Raw.loadByte(rightBytes, offset: at) then return false
-		at = __Raw.wrappingAdd(at, right: 1)
-	end 'bytes'
-	return true
+	let length = leftWord shr stringLengthShift
+	if length != rightWord shr stringLengthShift then return false
+	return bytesEqual(__Raw.stringFirstWord(left), other: __Raw.stringFirstWord(right), count: length)
 end 'streq'
+
+// strMatchesAt is whether the bytes of needle are the ones of text from a position, which the text has room for: what the
+// text operations (textops.maxon) ask, which each module defines.
+function strMatchesAt(text String, at Count, needle String) returns bool
+	let count = __Raw.stringLength(needle)
+	return bytesEqual(__Raw.wrappingAdd(__Raw.stringBytes(text), right: at), other: __Raw.stringBytes(needle), count: count)
+end 'strMatchesAt'
 
 // stringLength is the number of bytes of a string.
 function stringLength(text String) returns Count

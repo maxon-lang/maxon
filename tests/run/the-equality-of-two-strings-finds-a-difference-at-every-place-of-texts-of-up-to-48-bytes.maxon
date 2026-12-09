@@ -1,0 +1,130 @@
+// The equality of two Strings (streq of runtime/strings.maxon, through the comparison of spans bytesEqual: a word at a time,
+// the last word again over the ones before it, and fewer bytes than a word as one word padded with zeros) and the prefix and
+// suffix tests (stringHasAffix of runtime/textops.maxon, through the same comparison natively) are held to the texts they
+// were made from: texts of 0 to 48 bytes that differ at any one place, by 1 or by the top bit, are unequal both ways round;
+// texts of the same bytes are equal however each was made, by bytes, by appends, or as a view that starts a byte into a
+// longer text; and every prefix and suffix is found, and not where its last or first byte is changed.
+//> equality: 0 wrong of 4996
+//> affixes: 0 wrong of 4802
+
+let longest = 48 as Count
+
+let letterA = 0x61 as Byte
+
+let letters = 23 as Count
+
+let topBit = 0x80 as Byte
+
+type Tally
+	export var cases as Count
+	export var wrong as Count
+
+	static function new() returns Tally
+		return Self{cases: 0, wrong: 0}
+	end 'new'
+
+	function check(mutates self, same bool)
+		self.cases = try self.cases + 1 otherwise panic("a count past memory")
+		if not same then self.wrong = try self.wrong + 1 otherwise panic("a count past memory")
+	end 'check'
+end 'Tally'
+
+function plus(left Count, right Count) returns Count
+	return try left + right otherwise panic("a count past memory")
+end 'plus'
+
+function minus(left Count, right Count) returns Count
+	return try left - right otherwise panic("a count below 0")
+end 'minus'
+
+// letterAt is the byte at a place of every text here: a run of distinct letters, so that a word read at the wrong place
+// differs from the right one.
+function letterAt(place Count) returns Byte
+	return letterA + (place mod letters) as Byte
+end 'letterAt'
+
+// textOf is size bytes from the place start of the run of letters, with the byte at the place at changed: a place at or
+// past the size changes nothing.
+function textOf(start Count, size Count, at Count, changed Byte) returns String
+	var bytes = ByteArray.create(0)
+	for i in 0 upto size 'bytes'
+		var next = letterAt(plus(start, right: i))
+		if i == at then next = changed
+		bytes.push(next)
+	end 'bytes'
+	return String.from(bytes)
+end 'textOf'
+
+function plain(size Count) returns String
+	return textOf(0, size: size, at: size, changed: 0)
+end 'plain'
+
+// appended is plain(size) made by an append of each byte to the text before it, so that its room is the growth's.
+function appended(size Count) returns String
+	var text = ""
+	for i in 0 upto size 'bytes'
+		var bytes = ByteArray.create(0)
+		bytes.push(letterAt(i))
+		text = "{text}{String.from(bytes)}"
+	end 'bytes'
+	return text
+end 'appended'
+
+function nextLetter(byte Byte) returns Byte
+	return try byte + 1 otherwise panic("a letter past the last byte")
+end 'nextLetter'
+
+function flipped(byte Byte) returns Byte
+	return byte xor topBit
+end 'flipped'
+
+function unequal(mutates t Tally, left String, right String)
+	t.check(not (left == right))
+	t.check(not (right == left))
+end 'unequal'
+
+function equal(mutates t Tally, left String, right String)
+	t.check(left == right)
+	t.check(right == left)
+end 'equal'
+
+function equality(mutates t Tally)
+	for size in 0 to longest 'sizes'
+		let text = plain(size)
+		equal(t, left: text, right: appended(size))
+		let longer = textOf(0, size: plus(size, right: 1), at: plus(size, right: 1), changed: 0)
+		equal(t, left: longer.sliceBytes(1, endPos: plus(size, right: 1)), right: textOf(1, size: size, at: size, changed: 0))
+		if size != 0 then unequal(t, left: text, right: plain(minus(size, right: 1)))
+		for at in 0 upto size 'places'
+			let byte = letterAt(at)
+			unequal(t, left: text, right: textOf(0, size: size, at: at, changed: nextLetter(byte)))
+			unequal(t, left: text, right: textOf(0, size: size, at: at, changed: flipped(byte)))
+		end 'places'
+	end 'sizes'
+end 'equality'
+
+function affixes(mutates t Tally)
+	for size in 0 to longest 'sizes'
+		let text = plain(size)
+		for length in 0 to size 'lengths'
+			t.check(text.startsWith(text.sliceBytes(0, endPos: length)))
+			let start = minus(size, right: length)
+			t.check(text.endsWith(textOf(start, size: length, at: length, changed: 0)))
+			if length != 0 'changed'
+				let last = minus(length, right: 1)
+				t.check(not text.startsWith(textOf(0, size: length, at: last, changed: flipped(letterAt(last)))))
+				t.check(not text.endsWith(textOf(start, size: length, at: 0, changed: flipped(letterAt(start)))))
+			end 'changed'
+		end 'lengths'
+	end 'sizes'
+end 'affixes'
+
+function main() returns ExitCode
+	var t = Tally.new()
+	equality(t)
+	print("equality: {t.wrong} wrong of {t.cases}\n")
+	var a = Tally.new()
+	affixes(a)
+	print("affixes: {a.wrong} wrong of {a.cases}\n")
+	return 0
+end 'main'

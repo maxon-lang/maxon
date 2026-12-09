@@ -87,10 +87,6 @@ let trackPredatingOffset = 80 as Count
 
 let trackRecordBytes = 88 as Count
 
-let unlocked = 0 as Count
-
-let locked = 1 as Count
-
 // descendantEndBoundMs is how long an end waits for the descendants it killed to end, maxon's five seconds.
 let descendantEndBoundMs = 5000 as Count
 
@@ -189,9 +185,9 @@ end 'descendantTracking'
 function descendantsBeforeStart() returns Count
 	let tracking = descendantTracking(schedulerOfThread())
 	if tracking == trackOff or not hostHoldsStarts() then return 0
-	lockHostList(tracking)
+	spinLock(tracking, offset: trackHostLockOffset)
 	_ = addWord(tracking, offset: trackHostStartingOffset, change: 1)
-	unlockHostList(tracking)
+	spinUnlock(tracking, offset: trackHostLockOffset)
 	return tracking
 end 'descendantsBeforeStart'
 
@@ -201,7 +197,7 @@ function descendantsAfterStart(tracking Count, pid Count, started bool)
 	if tracking == 0 then return
 	// The host's entry of the child is read before the lock, which a start holds only for loads and stores.
 	let entry = hostStartedEntry(pid) if started else 0
-	lockHostList(tracking)
+	spinLock(tracking, offset: trackHostLockOffset)
 	if started 'record'
 		let count = __Raw.loadWord(tracking, offset: trackHostCountOffset)
 		let capacity = __Raw.loadWord(tracking, offset: trackHostCapacityOffset)
@@ -219,20 +215,8 @@ function descendantsAfterStart(tracking Count, pid Count, started bool)
 		__Raw.storeWord(tracking, offset: trackHostCountOffset, value: __Raw.wrappingAdd(count, right: 1))
 	end 'record'
 	_ = addWord(tracking, offset: trackHostStartingOffset, change: stepDown)
-	unlockHostList(tracking)
+	spinUnlock(tracking, offset: trackHostLockOffset)
 end 'descendantsAfterStart'
-
-// lockHostList takes the lock of the tracking's list of started children, which every holder keeps for a few loads and stores
-// or a scan of /proc, and never across a park.
-function lockHostList(tracking Count)
-	while __Raw.compareExchange(tracking, offset: trackHostLockOffset, expected: unlocked, desired: locked) != unlocked 'lock'
-		__Raw.spinPause()
-	end 'lock'
-end 'lockHostList'
-
-function unlockHostList(tracking Count)
-	__Raw.storeRelease(tracking, offset: trackHostLockOffset, value: unlocked)
-end 'unlockHostList'
 
 // decideTracking arms the tracking where the program tracks always or a token asks for it, and gives its record, or trackOff.
 function decideTracking() returns Count
@@ -1027,14 +1011,6 @@ function detailsOwnerAt(work Count) returns Count
 	return fieldAt(work, offset: __Raw.wrappingAdd(processDetailsFixedBytes, right: detailsPathRoomBytes))
 end 'detailsOwnerAt'
 
-// bytesEqual is whether a number of bytes at two addresses are the same.
-function bytesEqual(address Count, other Count, count Count) returns bool
-	for i in 0 upto count 'bytes'
-		if __Raw.loadByte(address, offset: i) != __Raw.loadByte(other, offset: i) then return false
-	end 'bytes'
-	return true
-end 'bytesEqual'
-
 // osProcessDetails fills the buffer with one record of what the host says of the open process now, as many bytes as fit of the capacity
 // and the buffer's length, and gives the bytes the whole record needs, or processDetailsNoProcess for a word that names none. The host
 // writes the record into a work block, the path and the owner's name after its words, and the bytes are given to the buffer where
@@ -1802,11 +1778,11 @@ end 'foundReport'
 	function reapAdoptedOrphans()
 		let tracking = descendantTracking(schedulerOfThread())
 		if tracking == trackOff then return
-		if __Raw.compareExchange(tracking, offset: trackHostLockOffset, expected: unlocked, desired: locked) != unlocked 'busy'
+		if __Raw.compareExchange(tracking, offset: trackHostLockOffset, expected: unset, desired: set) != unset 'busy'
 			return
 		end 'busy'
 		if __Raw.loadWord(tracking, offset: trackHostStartingOffset) != 0 'starting'
-			unlockHostList(tracking)
+			spinUnlock(tracking, offset: trackHostLockOffset)
 			return
 		end 'starting'
 		let own = osProcessId()
@@ -1845,7 +1821,7 @@ end 'foundReport'
 			free(buffer)
 			closeFd(fd)
 		end 'opened'
-		unlockHostList(tracking)
+		spinUnlock(tracking, offset: trackHostLockOffset)
 	end 'reapAdoptedOrphans'
 
 	// pidOfName is the id that a name of /proc is, or 0 for a name that is not a number.
@@ -3258,7 +3234,7 @@ end 'foundReport'
 		if not uniqueIdOf(wordAt(member, offset: openPidOffset), uniqueAddress: __Raw.addressOf(unique), parentAddress: __Raw.addressOf(parent)) or unique != wordAt(member, offset: openIdentityOffset) or parent == 0 'unread'
 			return false
 		end 'unread'
-		lockHostList(tracking)
+		spinLock(tracking, offset: trackHostLockOffset)
 		let children = __Raw.loadWord(tracking, offset: trackHostOffset)
 		var started = false
 		for i in 0 upto __Raw.loadWord(tracking, offset: trackHostCountOffset) 'children'
@@ -3267,7 +3243,7 @@ end 'foundReport'
 				break 'children'
 			end 'started'
 		end 'children'
-		unlockHostList(tracking)
+		spinUnlock(tracking, offset: trackHostLockOffset)
 		return started
 	end 'orphanOfStarted'
 
@@ -3435,19 +3411,19 @@ end 'foundReport'
 	// predatingTake takes the table out of the tracking's record, or 0 where it holds none, so that no lock is held across a round,
 	// which parks: an end that runs meanwhile finds none and reads the unique ids itself.
 	function predatingTake(tracking Count) returns Count
-		lockHostList(tracking)
+		spinLock(tracking, offset: trackHostLockOffset)
 		let table = __Raw.loadWord(tracking, offset: trackPredatingOffset)
 		__Raw.storeWord(tracking, offset: trackPredatingOffset, value: 0)
-		unlockHostList(tracking)
+		spinUnlock(tracking, offset: trackHostLockOffset)
 		return table
 	end 'predatingTake'
 
 	// predatingGive puts a round's table in the tracking's record, and gives back the one an end that ran meanwhile put there.
 	function predatingGive(tracking Count, table Count)
-		lockHostList(tracking)
+		spinLock(tracking, offset: trackHostLockOffset)
 		let other = __Raw.loadWord(tracking, offset: trackPredatingOffset)
 		__Raw.storeWord(tracking, offset: trackPredatingOffset, value: table)
-		unlockHostList(tracking)
+		spinUnlock(tracking, offset: trackHostLockOffset)
 		predatingRelease(other)
 	end 'predatingGive'
 

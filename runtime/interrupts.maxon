@@ -211,12 +211,12 @@ function osInterruptWatch(mask Count, record Count) returns Count
 	__Raw.storeWord(watch, offset: sigWatchEntryOffset, value: eventUserNew())
 	__Raw.storeWord(watch, offset: sigWatchHoldsOffset, value: 1)
 	let listed = record != 0 and recordListed(watch, record: record)
-	hubLock(hub)
+	spinLock(hub, offset: hubLockOffset)
 	while __Raw.loadWord(hub, offset: hubEndingOffset) == set 'ending'
 		// The last cancel is ending the hub's green thread, which a new one may not wait beside on the hub's entry.
-		hubUnlock(hub)
+		spinUnlock(hub, offset: hubLockOffset)
 		greenYield()
-		hubLock(hub)
+		spinLock(hub, offset: hubLockOffset)
 	end 'ending'
 	if not actionsTaken(hub, mask: mask) 'refused'
 		var dropped = 0 as Count
@@ -226,7 +226,7 @@ function osInterruptWatch(mask Count, record Count) returns Count
 			__Raw.storeWord(watch, offset: sigWatchHoldsOffset, value: 2)
 		end 'drop'
 		let last = sigWatchLetGo(watch)
-		hubUnlock(hub)
+		spinUnlock(hub, offset: hubLockOffset)
 		if dropped != 0 then postedQueue(dropped)
 		eventUserFree(__Raw.loadWord(watch, offset: sigWatchEntryOffset))
 		if last then free(watch)
@@ -244,7 +244,7 @@ function osInterruptWatch(mask Count, record Count) returns Count
 		__Raw.storeRelease(hub, offset: hubGreenOffset, value: g)
 		greenReady(g)
 	end 'start'
-	hubUnlock(hub)
+	spinUnlock(hub, offset: hubLockOffset)
 	return watch
 end 'osInterruptWatch'
 
@@ -400,14 +400,6 @@ end 'actionsGivenBack'
 	end 'actionGivenBack'
 #endif
 
-function hubLock(hub Count)
-	spinLock(hub, offset: hubLockOffset)
-end 'hubLock'
-
-function hubUnlock(hub Count)
-	spinUnlock(hub, offset: hubLockOffset)
-end 'hubUnlock'
-
 // hubOf is the hub of a watch, which is made.
 function hubOf() returns Count
 	return __Raw.loadAcquire(__Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset), offset: schedInterruptsOffset)
@@ -459,14 +451,14 @@ function hubDelivers(hub Count)
 		signal = signal + 1
 	end 'words'
 	if came == 0 then return
-	hubLock(hub)
+	spinLock(hub, offset: hubLockOffset)
 	var watch = __Raw.loadWord(hub, offset: hubWatchesOffset)
 	while watch != 0 'watches'
 		let given = came and __Raw.loadWord(watch, offset: sigWatchMaskOffset)
 		if given != 0 then watchGiven(watch, signals: given)
 		watch = __Raw.loadWord(watch, offset: sigWatchNextOffset)
 	end 'watches'
-	hubUnlock(hub)
+	spinUnlock(hub, offset: hubLockOffset)
 end 'hubDelivers'
 
 // watchGiven gives a watch signals that came, under the hub's lock: they join its pending set, a next parked on its entry is woken,
@@ -493,15 +485,15 @@ function osInterruptNext(watch Count, ms Count) returns Count
 	var deadline = eventNoDeadline
 	if ms != 0 then deadline = eventDeadline(try ms * nanosPerMilli otherwise panic("a deadline past the end of the clock"))
 	while true 'next'
-		hubLock(hub)
+		spinLock(hub, offset: hubLockOffset)
 		let pending = __Raw.loadWord(watch, offset: sigWatchPendingOffset)
 		if pending != 0 'taken'
 			let signal = lowestSignal(pending)
 			__Raw.storeWord(watch, offset: sigWatchPendingOffset, value: __Raw.wrappingSub(pending, right: signalBit(signal)))
-			hubUnlock(hub)
+			spinUnlock(hub, offset: hubLockOffset)
 			return signal
 		end 'taken'
-		hubUnlock(hub)
+		spinUnlock(hub, offset: hubLockOffset)
 		let status = eventWait(entry, mode: eventRead, deadline: deadline)
 		if status == eventExpired then return interruptExpired
 		if status == eventCancelled then return interruptCancelled
@@ -521,10 +513,10 @@ end 'lowestSignal'
 // osInterruptTake takes every pending signal of a watch and gives their set.
 function osInterruptTake(watch Count) returns Count
 	let hub = hubOf()
-	hubLock(hub)
+	spinLock(hub, offset: hubLockOffset)
 	let pending = __Raw.loadWord(watch, offset: sigWatchPendingOffset)
 	__Raw.storeWord(watch, offset: sigWatchPendingOffset, value: 0)
-	hubUnlock(hub)
+	spinUnlock(hub, offset: hubLockOffset)
 	return pending
 end 'osInterruptTake'
 
@@ -534,13 +526,13 @@ end 'osInterruptTake'
 function osInterruptRearm(watch Count, record Count)
 	let hub = hubOf()
 	if not recordListed(watch, record: record) then return
-	hubLock(hub)
+	spinLock(hub, offset: hubLockOffset)
 	_ = addWord(watch, offset: sigWatchHoldsOffset, change: 1)
 	let dropped = watchDropsRecord(watch)
 	__Raw.storeWord(watch, offset: sigWatchRecordOffset, value: record)
 	__Raw.storeWord(watch, offset: sigWatchStateOffset, value: sigWatchArmed)
 	if __Raw.loadWord(watch, offset: sigWatchPendingOffset) != 0 then watchPosts(watch)
-	hubUnlock(hub)
+	spinUnlock(hub, offset: hubLockOffset)
 	if dropped != 0 then postedQueue(dropped)
 end 'osInterruptRearm'
 
@@ -562,7 +554,7 @@ function osInterruptCancel(watch Count)
 	let hub = hubOf()
 	let entry = __Raw.loadWord(watch, offset: sigWatchEntryOffset)
 	if __Raw.atomicAdd(entry, offset: entryWaitingOffset, value: 0) != 0 then panic("a watch of interrupts is cancelled while a next waits on it")
-	hubLock(hub)
+	spinLock(hub, offset: hubLockOffset)
 	let listed = listRemove(hub, head: hubWatchesOffset, item: watch, link: sigWatchNextOffset)
 	if not listed then panic("a watch of interrupts is cancelled that the hub does not hold")
 	let mask = __Raw.loadWord(watch, offset: sigWatchMaskOffset)
@@ -586,13 +578,13 @@ function osInterruptCancel(watch Count)
 		eventKick(__Raw.loadWord(hub, offset: interruptEntryOffset))
 	end 'last'
 	let last = sigWatchLetGo(watch)
-	hubUnlock(hub)
+	spinUnlock(hub, offset: hubLockOffset)
 	if dropped != 0 then postedQueue(dropped)
 	if ended != 0 'ending'
 		_ = greenAwait(ended)
-		hubLock(hub)
+		spinLock(hub, offset: hubLockOffset)
 		__Raw.storeWord(hub, offset: hubEndingOffset, value: unset)
-		hubUnlock(hub)
+		spinUnlock(hub, offset: hubLockOffset)
 	end 'ending'
 	eventUserFree(entry)
 	if last then free(watch)
@@ -603,10 +595,10 @@ end 'osInterruptCancel'
 function interruptRecordStarts(record Count)
 	let watch = __Raw.loadWord(record, offset: postedInterruptOffset())
 	let hub = hubOf()
-	hubLock(hub)
+	spinLock(hub, offset: hubLockOffset)
 	if __Raw.loadWord(watch, offset: sigWatchRecordOffset) == record then __Raw.storeWord(watch, offset: sigWatchRecordOffset, value: 0)
 	let last = sigWatchLetGo(watch)
-	hubUnlock(hub)
+	spinUnlock(hub, offset: hubLockOffset)
 	if last then free(watch)
 end 'interruptRecordStarts'
 
@@ -615,10 +607,10 @@ end 'interruptRecordStarts'
 function interruptDisarm(record Count)
 	let watch = __Raw.loadWord(record, offset: postedInterruptOffset())
 	let hub = hubOf()
-	hubLock(hub)
+	spinLock(hub, offset: hubLockOffset)
 	var dropped = 0 as Count
 	if __Raw.loadWord(watch, offset: sigWatchRecordOffset) == record then dropped = watchDropsRecord(watch)
-	hubUnlock(hub)
+	spinUnlock(hub, offset: hubLockOffset)
 	if dropped != 0 then postedQueue(dropped)
 end 'interruptDisarm'
 
