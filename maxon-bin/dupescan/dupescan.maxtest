@@ -1120,6 +1120,26 @@ test 'two callables each writing a line twice in a row and a third writing it on
 	if shownGroups(groups) != " 0:3-3 0:4-4 1:3-3 1:4-4 2:3-3; 0:3-4 1:3-4;" then panic("dupescan: the groups are{shownGroups(groups)}")
 end 'two callables each writing a line twice in a row and a third writing it once are one group of the five lines'
 
+test 'two statements in a row and a third in a block after them, all alike, are one group of the three'
+	let entry = "(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic(\"check: no list\")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic(\"check: no function\"))"
+	let text = "function f(ms State, fid Count, types Count, specs Count, mark Count)\n\t{entry}.paramTypes = types\n\t{entry}.paramsKnown = true\n\tif failedSince(errs, mark: mark) 'bad'\n\t\t{entry}.params = specs\n\t\treportHiddenReturn(c, p: p, ms: ms, returnsRef: f.returnsRef, selfTy: selfTy, errs: errs)\n\t\treturn\n\tend 'bad'\nend 'f'\n"
+	requireLines(scannedDefault([text]), lines: ["2-2", "3-3", "5-5"])
+	let mirrored = "function g(ms State, fid Count, ret Count, err Count, deferred bool)\n\t{entry}.params = specs\n\tif deferred 'deferred'\n\t\t{entry}.deferredTy = ret\n\t\t{entry}.errTy = ast.noType\n\tend 'deferred' else 'plain'\n\t\t{entry}.retTy = ret\n\tend 'plain'\nend 'g'\n"
+	requireLines(scannedDefault([mirrored]), lines: ["2-2", "4-4", "5-5", "7-7"])
+end 'two statements in a row and a third in a block after them, all alike, are one group of the three'
+
+// requireLines holds the groups to one whose places are exactly the lines, in order.
+function requireLines(groups Groups, lines StringArray)
+	for g in groups 'groups'
+		var shown = StringArray.create(0)
+		for p in g.places 'places'
+			shown.push(placeLines(p))
+		end 'places'
+		if shown.joined(separator: " ") == lines.joined(separator: " ") then return
+	end 'groups'
+	panic("dupescan: no group of {lines.joined(separator: " ")}, the groups are{shownGroups(groups)}")
+end 'requireLines'
+
 test 'branches of one if alike one after another from its first are a group'
 	let text = "function f(values Array with Count, scale Count) returns Count\n\tvar total = 0 as Count\n\tif scale > 20 'huge'\n\t\tlet first = try values.get(0) otherwise panic(\"first\")\n\t\treport(first, scale: scale, label: \"huge\", width: 14)\n\tend 'huge' else if scale > 10 'big'\n\t\tlet second = try values.get(1) otherwise panic(\"second\")\n\t\treport(second, scale: scale, label: \"big\", width: 12)\n\tend 'big' else if scale > 5 'mid'\n\t\tlet third = try values.get(2) otherwise panic(\"third\")\n\t\treport(third, scale: scale, label: \"mid\", width: 10)\n\tend 'mid'\n\treturn total\nend 'f'\n"
 	requireTogether(scanned([text]), first: "4-5", second: "7-8")
