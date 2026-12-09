@@ -62,8 +62,9 @@ and `passedrows` and `selftime union`, merges of text that a landing's rebase ru
 - A spec run's output is the runner's standard output followed by its standard error, not the two interleaved; the lines the
   gate reads from it (the counts, `LOST`, `NEW`, `DROPPED`) are on standard output.
 - `gate selftime` reads the machine's processor time (`Process.machineCpu`) less its own and the build's: before each timed build it
-  waits in windows of a second, for at most 30 s, until two windows in a row are quiet, and after it sets the other use during the
-  build against the build's time, and times a build on a busy machine again. `Process.list` only names the busiest processes. Its Commit MB cell is the build's `ProcessUse.peakCommit`, a dash on Linux and macOS,
+  waits in windows of a second, for at most 30 s, until two windows in a row are under the settle line, and after it sets the other use
+  during the build against the busy line, and times a build on a busy machine again. Both lines come from the baseline it reads once a run
+  (the low quartile of ten windows, capped at a tenth of the processors) and print with it. `Process.list` only names the busiest processes. Its Commit MB cell is the build's `ProcessUse.peakCommit`, a dash on Linux and macOS,
   where the system keeps no such figure of a child that has ended.
 - `gate land` refreshes the landing lock between the steps of its checks once it is 5 minutes old; an interrupted landing leaves
   the lock to go stale (15 minutes); and the landing does not clean `bin/` before each step (every other command cleans it when it starts).

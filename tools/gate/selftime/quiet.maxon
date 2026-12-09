@@ -6,24 +6,28 @@
 // through one function (Sample.take), whose figure counts every process, those the system denies us and those that start and end
 // between two readings among them: the other use is the machine's busy time less this process's and the build's.
 //
+// Both lines are the machine's own: once a run, before the seed's build, selftime reads its baseline (Baseline), the other use of a
+// quiet moment of this machine, and a window settles under the baseline and a margin, a build is busy over those and an allowance.
 // A wait that reaches settleBound without quiet is said, and the build is timed anyway; the row is then marked (table.unsettledCell).
-// A build during which the other use was more than busyShare of the processors is a busy build, made again, busyAttempts times in all;
-// when the last is busy too, its figure is kept and the row is marked (table.busyCell). Neither mark's row is counted in the medians that
-// later rows are compared with.
+// A busy build is made again, busyAttempts times in all; when the last is busy too, its figure is kept and the row is marked
+// (table.busyCell). Neither mark's row is counted in the medians that later rows are compared with.
 
-// settleShare is how much of the machine's processors its other processes may use on average in a window for the machine to count as
-// settled before a timed build. On an 8-processor Mac with nothing else running, the last window of a wait read 0.20 to 0.67
-// processors, and one stuck system service takes a whole processor more.
-let settleShare = 0.75 / 8.0 as FullRangeFloat
+// baselineWindows is how many windows the baseline is read from: enough that a burst of a few seconds leaves its low quartile alone.
+let baselineWindows = 10
 
-// busyShare is how much of the machine's processors its other processes may use on average while a build is timed: more than
-// settleShare, since the kernel's work for the build (its files, its memory) is the machine's and not the compiler's. Quiet C2 builds
-// on that Mac read 0.19 to 0.35 processors, and 0.7 and 1.1 with a window manager's work, the build's time unchanged.
-let busyShare = 1.0 / 8.0 as FullRangeFloat
+// baselineQuantile is the share of the baseline's windows at or under it: the low quartile, the machine's floor and not its bursts.
+let baselineQuantile = 0.25 as FullRangeFloat
 
-// settleTolerance is how far apart, in processors, the other use of two windows in a row may be for the machine to count as settled:
-// a load that is still falling has not settled.
-let settleTolerance = 0.25 as FullRangeFloat
+// baselineCapShare caps the baseline at this share of the processors, so that a machine busy through the baseline is not taken as quiet.
+let baselineCapShare = 1.0 / 10.0 as FullRangeFloat
+
+// marginShare is the other use, as a share of the processors, that moves C2 past the watch's watchPercent: 3% over the half of the
+// build's wall time that other work contends for.
+let marginShare = 1.0 / 16.0 as FullRangeFloat
+
+// buildAllowance is the processors of the build's own side work that the machine counts as other use (the kernel's I/O for it, an
+// antivirus scanning the executable it writes), which a build line allows beside the margin.
+let buildAllowance = 0.5 as FullRangeFloat
 
 // settleWindowMillis is the span of one reading of the other use while selftime waits.
 let settleWindowMillis = 1000
@@ -144,12 +148,82 @@ export function otherUse(machine sys.Nanos, own sys.Nanos, children sys.Nanos) r
 	return machine - ours
 end 'otherUse'
 
-// busyVerdict is "" when the other use is no more than busyShare of the processors over the wall time, and otherwise says how much
-// the other processes used and names those that used the most, the processes of one name together.
-export function busyVerdict(other sys.Nanos, wall sys.Nanos, processors Count, uses Uses) returns String
-	if wall == 0 or (other as FullRangeFloat) <= shareOf(busyShare, processors: processors) * (wall as FullRangeFloat) then return ""
-	let cores = (other as FullRangeFloat) / (wall as FullRangeFloat)
-	return "other processes used {other / sys.millisecond} ms of processor time in the {wall / sys.millisecond} ms of the build, {cores:.1} of {processors} processors{busiest(uses)}"
+// useOf is the processors that other processes used on average over the span.
+function useOf(other sys.Nanos, span sys.Nanos) returns FullRangeFloat
+	if span == 0 then return 0.0
+	return (other as FullRangeFloat) / (span as FullRangeFloat)
+end 'useOf'
+
+// windowsText is the other use of each window, in processors.
+function windowsText(readings sys.Figures) returns String
+	var each = StringArray.create(0)
+	for r in readings 'readings'
+		each.push("{r:.2}")
+	end 'readings'
+	return each.joined(separator: " ")
+end 'windowsText'
+
+// Baseline is the other use of this machine at a quiet moment, in processors (the low quartile of its windows, capped), and the two
+// lines it gives.
+export type Baseline
+	export var floor as FullRangeFloat
+	export var capped as bool
+	// quartile is the low quartile of the readings, which floor is unless the cap applied.
+	export var quartile as FullRangeFloat
+	export var readings as sys.Figures
+	export var processors as Count
+
+	static function make(floor FullRangeFloat, capped bool, quartile FullRangeFloat, readings sys.Figures, processors Count) returns Baseline
+		return Baseline{floor: floor, capped: capped, quartile: quartile, readings: readings.clone(), processors: processors}
+	end 'make'
+
+	// settleLine is the most other use of a window of a settled machine.
+	export function settleLine() returns FullRangeFloat
+		return floor + shareOf(marginShare, processors: processors)
+	end 'settleLine'
+
+	// busyLine is the most other use during a build of a quiet machine.
+	export function busyLine() returns FullRangeFloat
+		return floor + buildAllowance + shareOf(marginShare, processors: processors)
+	end 'busyLine'
+
+	export function words() returns String
+		let lines = "a wait settles under {self.settleLine():.2} and a build is busy over {self.busyLine():.2}"
+		let windows = "{readings.count()} windows (each window: {windowsText(readings)})"
+		if capped then return "the machine's baseline is {floor:.2} of {processors} processors, the cap of {baselineCapShare:.2} of them, over the low quartile {quartile:.2} of {windows}: {lines}"
+		return "the machine's baseline is {floor:.2} of {processors} processors, the low quartile of {windows}: {lines}"
+	end 'words'
+end 'Baseline'
+
+// baselineOf is the baseline of a machine of this many processors from the other use of its windows.
+export function baselineOf(readings sys.Figures, processors Count) returns Baseline
+	let quartile = sys.quantile(readings, share: baselineQuantile)
+	let cap = shareOf(baselineCapShare, processors: processors)
+	let capped = quartile > cap
+	return Baseline.make(cap if capped else quartile, capped: capped, quartile: quartile, readings: readings, processors: processors)
+end 'baselineOf'
+
+// takeBaseline reads the machine's baseline from baselineWindows windows and says it.
+function takeBaseline(log Log) returns Baseline throws sys.Failure
+	var readings = sys.Figures.create(0)
+	var from = try Sample.take()
+	for _ in 0 upto baselineWindows 'windows'
+		sleep(settleWindowMillis)
+		var to = try Sample.take()
+		readings.push(useOf(from.otherSince(to, children: 0), span: to.since(from)))
+		from = exchange(to, value: Sample.none())
+	end 'windows'
+	let baseline = baselineOf(readings, processors: Scheduler.machineCpuCount())
+	say(log, line: baseline.words())
+	return baseline
+end 'takeBaseline'
+
+// busyVerdict is "" when the other use over the wall time is no more than the baseline's busy line, and otherwise says how much the
+// other processes used, against which line, and names those that used the most, the processes of one name together.
+export function busyVerdict(other sys.Nanos, wall sys.Nanos, processors Count, baseline Baseline, uses Uses) returns String
+	let cores = useOf(other, span: wall)
+	if wall == 0 or cores <= baseline.busyLine() then return ""
+	return "other processes used {other / sys.millisecond} ms of processor time in the {wall / sys.millisecond} ms of the build, {cores:.1} of {processors} processors, over the line {baseline.busyLine():.2}{busiest(uses)}"
 end 'busyVerdict'
 
 // busiest names the processes that used the most, " (the most: ...)", or is "" when the listings saw none.
@@ -187,8 +261,8 @@ function byName(uses Uses) returns Uses
 	return merged
 end 'byName'
 
-// Settling is a wait for the machine to settle, fed the other use of one window at a time: it is quiet when two windows in a row are
-// each within settleShare of the processors and within settleTolerance of each other, and unsettled once the windows reach settleBound.
+// Settling is a wait for the machine to settle, fed the other use of one window at a time: it is quiet when settledWindows windows in a
+// row are each at most the baseline's settle line, and unsettled once the windows reach settleBound.
 export type Settling
 	export var spent as sys.Nanos
 	export var windows as Count
@@ -200,9 +274,10 @@ export type Settling
 	var leastSpent as sys.Nanos
 	var calmWindows as Count
 	var processors as Count
+	var line as FullRangeFloat
 
-	export static function make(processors Count) returns Settling
-		return Settling{spent: 0, windows: 0, quiet: false, last: 0.0, readings: sys.Figures.create(0), leastSpent: 0, calmWindows: 0, processors: processors}
+	export static function make(processors Count, baseline Baseline) returns Settling
+		return Settling{spent: 0, windows: 0, quiet: false, last: 0.0, readings: sys.Figures.create(0), leastSpent: 0, calmWindows: 0, processors: processors, line: baseline.settleLine()}
 	end 'make'
 
 	export function wantsAnother() returns bool
@@ -211,15 +286,8 @@ export type Settling
 
 	// add counts a window of the span, in which other processes used other.
 	export function add(mutates self, other sys.Nanos, span sys.Nanos)
-		let use = (other as FullRangeFloat) / (span as FullRangeFloat) if span > 0 else 0.0
-		let steady = calmWindows == 0 or magnitude(use - last) <= settleTolerance
-		if use > shareOf(settleShare, processors: processors) 'loud'
-			calmWindows = 0
-		end 'loud' else if steady 'calm'
-			calmWindows = try calmWindows + 1 otherwise panic("selftime: too many windows")
-		end 'calm' else 'moved'
-			calmWindows = 1
-		end 'moved'
+		let use = useOf(other, span: span)
+		calmWindows = 0 if use > line else try calmWindows + 1 otherwise panic("selftime: too many windows")
 		last = use
 		readings.push(use)
 		windows = try windows + 1 otherwise panic("selftime: too many windows")
@@ -236,13 +304,9 @@ export type Settling
 	// words say what came of the wait before what, naming the busiest processes of the last window when it did not settle.
 	export function words(what String, uses Uses) returns String
 		let seconds = (spent as FullRangeFloat) / secondNanos
-		var each = StringArray.create(0)
-		for r in readings 'readings'
-			each.push("{r:.2}")
-		end 'readings'
-		let used = "other processes used {last:.2} of {processors} processors (each window: {each.joined(separator: " ")})"
-		if quiet then return "the machine settled before {what} in {seconds:.1} s: {used}"
-		return "the machine did not settle before {what} in {seconds:.0} s: {used}, more than the {shareOf(settleShare, processors: processors):.2} of a settled machine{busiest(uses)}"
+		let used = "other processes used {last:.2} of {processors} processors (each window: {windowsText(readings)})"
+		if quiet then return "the machine settled under the line {line:.2} before {what} in {seconds:.1} s: {used}"
+		return "the machine did not settle under the line {line:.2} before {what} in {seconds:.0} s: {used}{busiest(uses)}"
 	end 'words'
 end 'Settling'
 
@@ -258,8 +322,8 @@ type Settled
 end 'Settled'
 
 // settle waits until the machine has settled before what, for no longer than settleBound, and says how it went.
-function settle(what String, log Log) returns Settled throws sys.Failure
-	var settling = Settling.make(Scheduler.machineCpuCount())
+function settle(what String, baseline Baseline, log Log) returns Settled throws sys.Failure
+	var settling = Settling.make(Scheduler.machineCpuCount(), baseline: baseline)
 	var from = try Sample.take()
 	while true 'windows'
 		sleep(settleWindowMillis)
@@ -349,15 +413,15 @@ type Bracket
 	end 'open'
 
 	// verdict is busyVerdict of the processor time that other processes used since the bracket was opened during what, the build's
-	// compiler, which used children, aside; of a quiet build it says the other use, the figure busyShare is set by.
-	function verdict(children sys.Nanos, what String, log Log) returns String throws sys.Failure
+	// compiler, which used children, aside; of a quiet build it says the other use and its line.
+	function verdict(children sys.Nanos, baseline Baseline, what String, log Log) returns String throws sys.Failure
 		let after = try Sample.take()
 		let named = foreignUse(before.listing, after: after.listing, own: Process.id() as Count)
 		let other = before.otherSince(after, children: children)
 		let wall = after.since(before)
 		let processors = Scheduler.machineCpuCount()
-		let busy = busyVerdict(other, wall: wall, processors: processors, uses: named)
-		if busy == "" and wall > 0 then say(log, line: "other processes used {(other as FullRangeFloat) / (wall as FullRangeFloat):.2} of {processors} processors during {what}")
+		let busy = busyVerdict(other, wall: wall, processors: processors, baseline: baseline, uses: named)
+		if busy == "" and wall > 0 then say(log, line: "other processes used {useOf(other, span: wall):.2} of {processors} processors during {what}, under the line {baseline.busyLine():.2}")
 		return busy
 	end 'verdict'
 end 'Bracket'

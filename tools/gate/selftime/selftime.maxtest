@@ -220,48 +220,84 @@ test 'the listing names the processes that the timing did not start, and not the
 	if found.count() != 3 then panic("{found.count()} processes used time")
 	if found.get(0).name != "maxon.exe" or found.get(0).nanos != nanos(1500) then panic("the first use is {found.get(0).name} {found.get(0).nanos}")
 	if found.get(2).name != "new.exe" or found.get(2).nanos != nanos(100) then panic("a reused id is not a new process")
-	let busy = busyVerdict(nanos(1900), wall: nanos(1500), processors: 3, uses: found)
-	if busy != "other processes used 1900 ms of processor time in the 1500 ms of the build, 1.3 of 3 processors (the most: maxon.exe 1500 ms, test.exe 300 ms, new.exe 100 ms)" then panic("the verdict is \"{busy}\"")
+	let busy = busyVerdict(nanos(1900), wall: nanos(1500), processors: 3, baseline: baselineAt(0.0, processors: 3), uses: found)
+	if busy != "other processes used 1900 ms of processor time in the 1500 ms of the build, 1.3 of 3 processors, over the line 0.69 (the most: maxon.exe 1500 ms, test.exe 300 ms, new.exe 100 ms)" then panic("the verdict is \"{busy}\"")
 end 'the listing names the processes that the timing did not start, and not the idle process'
 
-test 'the other use is the busy time of the machine less that of this process and of the build, and a busy build is over the quiet share'
+// baselineAt is a baseline of one window of this other use, which is its floor.
+function baselineAt(floor FullRangeFloat, processors Count) returns Baseline
+	var one = sys.Figures.create(0)
+	one.push(floor)
+	return baselineOf(one, processors: processors)
+end 'baselineAt'
+
+function figures(values Array with FullRangeFloat) returns sys.Figures
+	return values.clone()
+end 'figures'
+
+test 'the quantile is the least figure that at least its share of the figures is at most'
+	let odd = figures([5.0, 1.0, 3.0])
+	if sys.quantile(odd, share: 0.25) != 1.0 or sys.quantile(odd, share: 0.5) != 3.0 then panic("the quantiles of an odd count")
+	let even = figures([4.0, 1.0, 3.0, 2.0])
+	if sys.quantile(even, share: 0.25) != 1.0 or sys.quantile(even, share: 0.75) != 3.0 then panic("the quantiles of an even count")
+	if sys.quantile(figures([7.0]), share: 0.25) != 7.0 then panic("the quantile of one figure")
+end 'the quantile is the least figure that at least its share of the figures is at most'
+
+// expectBaseline checks the baseline of a 16-processor machine from the windows: its floor, whether it was capped, and its words.
+function expectBaseline(windows Array with FullRangeFloat, floor FullRangeFloat, capped bool, words String)
+	let b = baselineOf(figures(windows), processors: 16)
+	if b.floor != floor or b.capped != capped then panic("the baseline is {b.floor}, capped {b.capped}")
+	if b.words() != words then panic("the words are \"{b.words()}\"")
+end 'expectBaseline'
+
+test 'the baseline is the low quartile of its windows, capped at a tenth of the processors, and says its lines'
+	expectBaseline([1.70, 1.37, 2.57, 1.32, 2.15, 1.21, 1.24], floor: 1.24, capped: false, words: "the machine's baseline is 1.24 of 16 processors, the low quartile of 7 windows (each window: 1.70 1.37 2.57 1.32 2.15 1.21 1.24): a wait settles under 2.24 and a build is busy over 2.74")
+	expectBaseline([1.34, 2.05, 3.81, 2.24, 4.66, 1.88, 2.36, 1.65, 1.20, 2.44], floor: 1.6, capped: true, words: "the machine's baseline is 1.60 of 16 processors, the cap of 0.10 of them, over the low quartile 1.65 of 10 windows (each window: 1.34 2.05 3.81 2.24 4.66 1.88 2.36 1.65 1.20 2.44): a wait settles under 2.60 and a build is busy over 3.10")
+end 'the baseline is the low quartile of its windows, capped at a tenth of the processors, and says its lines'
+
+test 'the other use is the busy time of the machine less that of this process and of the build, and a busy build is over the baseline line'
 	if otherUse(nanos(9000), own: nanos(100), children: nanos(8000)) != nanos(900) then panic("the other use is {otherUse(nanos(9000), own: nanos(100), children: nanos(8000))}")
 	if otherUse(nanos(8000), own: nanos(100), children: nanos(8000)) != 0 then panic("a machine counted in ticks below the processes' time is not 0 other use")
 	let none = Uses.create(0)
-	if busyVerdict(nanos(3600), wall: nanos(4000), processors: 8, uses: none) != "" then panic("0.9 of 8 processors is a busy machine")
-	let busy = busyVerdict(nanos(4800), wall: nanos(4000), processors: 8, uses: none)
-	if busy != "other processes used 4800 ms of processor time in the 4000 ms of the build, 1.2 of 8 processors" then panic("the verdict is \"{busy}\"")
-end 'the other use is the busy time of the machine less that of this process and of the build, and a busy build is over the quiet share'
+	let desky = baselineAt(1.2, processors: 16)
+	if busyVerdict(nanos(2200), wall: nanos(1000), processors: 16, baseline: desky, uses: none) != "" then panic("2.2 of 16 over a baseline of 1.2 is a busy machine")
+	let busy = busyVerdict(nanos(2800), wall: nanos(1000), processors: 16, baseline: desky, uses: none)
+	if busy != "other processes used 2800 ms of processor time in the 1000 ms of the build, 2.8 of 16 processors, over the line 2.70" then panic("the verdict is \"{busy}\"")
+	if busyVerdict(nanos(770), wall: nanos(1000), processors: 12, baseline: baselineAt(0.2, processors: 12), uses: none) != "" then panic("0.77 of 12 over a baseline of 0.2 is a busy machine")
+end 'the other use is the busy time of the machine less that of this process and of the build, and a busy build is over the baseline line'
 
-// settled feeds a wait windows of a second with the other use of each, in milliseconds of processor time.
-function settled(uses Counts) returns Settling
-	var s = Settling.make(8)
+// settled feeds a wait over the baseline windows of a second with the other use of each, in hundredths of a processor.
+function settled(uses Counts, processors Count, baseline FullRangeFloat) returns Settling
+	var s = Settling.make(processors, baseline: baselineAt(baseline, processors: processors))
 	for u in uses 'uses'
 		if not s.wantsAnother() then break 'uses'
-		s.add(nanos(u), span: nanos(1000))
+		s.add(nanos(try u * 10 otherwise panic("too long")), span: nanos(1000))
 	end 'uses'
 	return s
 end 'settled'
 
 typealias Counts = Array with Count
 
-test 'a wait ends at two quiet windows in a row that agree, and only the time past them is a wait'
-	let at = settled([100, 200, 900, 50])
+test 'a wait ends at two windows in a row under the settle line, and only the time past them is a wait'
+	let at = settled([10, 20, 90, 5], processors: 8, baseline: 0.3)
 	if at.wantsAnother() or not at.quiet or at.windows != 2 then panic("two quiet windows did not end the wait: {at.windows}")
 	if at.waited() != 0 then panic("the first two windows are a wait of {at.waited()}")
-	let after = settled([3000, 2000, 100, 300, 50])
+	let after = settled([300, 200, 10, 30, 5], processors: 8, baseline: 0.3)
 	if not after.quiet or after.windows != 4 or after.waited() != nanos(2000) then panic("a load that ended: {after.windows} windows, waited {after.waited()}")
-	if not after.words("the build", uses: Uses.create(0)).startsWith("the machine settled before the build in 4.0 s: other processes used 0.30 of 8 processors (each window: 3.00 2.00 0.10 0.30)") then panic("the words are \"{after.words("the build", uses: Uses.create(0))}\"")
-end 'a wait ends at two quiet windows in a row that agree, and only the time past them is a wait'
+	let words = after.words("the build", uses: Uses.create(0))
+	if words != "the machine settled under the line 0.80 before the build in 4.0 s: other processes used 0.30 of 8 processors (each window: 3.00 2.00 0.10 0.30)" then panic("the words are \"{words}\"")
+	let desky = settled([235, 235, 157, 149, 264, 171], processors: 16, baseline: 1.2)
+	if not desky.quiet or desky.windows != 4 then panic("Desky's wait that hit the bound does not settle at window 4 over its baseline: {desky.windows}")
+	let ericPc = settled([36, 8, 45, 50], processors: 12, baseline: 0.2)
+	if not ericPc.quiet or ericPc.windows != 2 then panic("ERIC-PC's wait does not settle at window 2: {ericPc.windows}")
+end 'a wait ends at two windows in a row under the settle line, and only the time past them is a wait'
 
-test 'quiet windows further apart than the tolerance do not end the wait, and a load that stays hits the bound'
-	let moving = settled([0, 600, 0, 0])
-	if moving.windows != 4 or not moving.quiet then panic("windows 0.6 processors apart ended the wait at {moving.windows}")
+test 'a load that stays over the settle line hits the bound'
 	var loads = Counts.create(0)
 	for _ in 0 upto 40 'loads'
-		loads.push(1000)
+		loads.push(100)
 	end 'loads'
-	let stuck = settled(loads)
+	let stuck = settled(loads, processors: 8, baseline: 0.3)
 	if stuck.quiet or stuck.wantsAnother() or stuck.spent != settleBound then panic("a stuck processor: quiet {stuck.quiet}, spent {stuck.spent}")
 	var named = Uses.create(0)
 	named.push(Use.make("coreaudiod", nanos: nanos(990)))
@@ -271,8 +307,8 @@ test 'quiet windows further apart than the tolerance do not end the wait, and a 
 		each.push("1.00")
 	end 'ones'
 	let ones = each.joined(separator: " ")
-	if words != "the machine did not settle before the build in 30 s: other processes used 1.00 of 8 processors (each window: {ones}), more than the 0.75 of a settled machine (the most: coreaudiod 990 ms)" then panic("the words are \"{words}\"")
-end 'quiet windows further apart than the tolerance do not end the wait, and a load that stays hits the bound'
+	if words != "the machine did not settle under the line 0.80 before the build in 30 s: other processes used 1.00 of 8 processors (each window: {ones}) (the most: coreaudiod 990 ms)" then panic("the words are \"{words}\"")
+end 'a load that stays over the settle line hits the bound'
 
 // quietRecord and slowRecord are one commit timed on a quiet machine and 50% slower.
 function quietRecord() returns Record

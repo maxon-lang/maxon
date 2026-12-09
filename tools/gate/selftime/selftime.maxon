@@ -283,6 +283,7 @@ type Timing implements sys.DirectoryWork
 		let c1 = sys.joined(root, rel: "c1{exe}")
 		let c2 = sys.joined(root, rel: "c2{exe}")
 		let c3 = sys.joined(root, rel: "c3{exe}")
+		let baseline = try takeBaseline(log)
 		let bySeed = try build(tree, compiler: seed, output: c1) otherwise (error) 'seed'
 			throw sys.fail("selftime: the seed does not build maxon-bin/: {error.text()}")
 		end 'seed'
@@ -295,7 +296,7 @@ type Timing implements sys.DirectoryWork
 		record.c1 = byC1.elapsed
 		say(log, line: "C1 builds maxon-bin/ in {byC1.elapsed / sys.millisecond} ms")
 		var uncached = UncachedRun.make(tree, compiler: c2, output: c3)
-		let best = try fastestOf(uncached, what: "the build of maxon-bin/ by {c2}", done: "C2 builds maxon-bin/", log: log) otherwise (error) 'c2'
+		let best = try fastestOf(uncached, what: "the build of maxon-bin/ by {c2}", done: "C2 builds maxon-bin/", baseline: baseline, log: log) otherwise (error) 'c2'
 			say(log, line: "selftime: C2 does not build maxon-bin/: {error.text()}")
 			return
 		end 'c2'
@@ -306,7 +307,7 @@ type Timing implements sys.DirectoryWork
 			throw sys.fail("selftime: {error.text()}")
 		end 'size'
 		var rebuildLog = ""
-		let cached = try cachedRebuild(tree, compiler: c2, module: cachedModule, log: rebuildLog, said: log) otherwise (error) 'cached'
+		let cached = try cachedRebuild(tree, compiler: c2, module: cachedModule, baseline: baseline, log: rebuildLog, said: log) otherwise (error) 'cached'
 			say(log, line: "selftime: C2 does not rebuild maxon-bin/ with its cache: {error.text()}\n{rebuildLog}")
 			return
 		end 'cached'
@@ -369,15 +370,15 @@ end 'TouchRun'
 
 // watchedRun is a run after the machine has settled, with what the machine did beside it, timed again on a busy machine up to
 // busyAttempts times in all. Its waits are those of every attempt, and its unsettled words those of the attempt it gives.
-function watchedRun(mutates run R, what String, log Log) uses R returns Build throws sys.Failure where R implements TimedRun
+function watchedRun(mutates run R, what String, baseline Baseline, log Log) uses R returns Build throws sys.Failure where R implements TimedRun
 	var waited = 0 as sys.Nanos
 	var last = Build.none()
 	for attempt in 1 upto try busyAttempts + 1 otherwise panic("selftime: too many attempts") 'attempts'
-		let settled = try settle(what, log: log)
+		let settled = try settle(what, baseline: baseline, log: log)
 		waited = try waited + settled.waited otherwise panic("selftime: a wait past i64.max")
 		let bracket = try Bracket.open()
 		last = try run.timeOnce()
-		last.busy = try bracket.verdict(last.cpu, what: what, log: log)
+		last.busy = try bracket.verdict(last.cpu, baseline: baseline, what: what, log: log)
 		last.waited = waited
 		last.unsettled = settled.unsettled.clone()
 		if last.busy == "" then return last
@@ -388,14 +389,14 @@ end 'watchedRun'
 
 // fastestOf is the fastest of the watched runs that Runs asks for, saying each as done, with the waits of them all and the first busy
 // and unsettled words of any.
-function fastestOf(mutates run R, what String, done String, log Log) uses R returns Build throws sys.Failure where R implements TimedRun
+function fastestOf(mutates run R, what String, done String, baseline Baseline, log Log) uses R returns Build throws sys.Failure where R implements TimedRun
 	var best = Build.none()
 	var waited = 0 as sys.Nanos
 	var busy = ""
 	var unsettled = ""
 	var runs = Runs.none()
 	while runs.wantsAnother() 'runs'
-		let made = try watchedRun(run, what: what, log: log)
+		let made = try watchedRun(run, what: what, baseline: baseline, log: log)
 		waited = try waited + made.waited otherwise panic("selftime: a wait past i64.max")
 		if busy == "" then busy = made.busy.clone()
 		if unsettled == "" then unsettled = made.unsettled.clone()
@@ -412,11 +413,11 @@ end 'fastestOf'
 // cachedRebuild is the best time of the compiler rebuilding maxon-bin/ of the tree with a warm build cache after the module's source is
 // touched, in a copy of the tree (selftouch): it builds the copy once, which fills its cache, then touches the module and rebuilds,
 // and says each rebuild.
-function cachedRebuild(tree String, compiler String, module String, mutates log String, said Log) returns Build throws sys.Failure
+function cachedRebuild(tree String, compiler String, module String, baseline Baseline, mutates log String, said Log) returns Build throws sys.Failure
 	var modules = StringArray.create(0)
 	modules.push(module.clone())
 	var touching = TouchRun.make(try selftouch.Copy.make(tree, compiler: compiler, modules: modules))
-	let best = try timedRebuilds(touching, module: module, said: said) otherwise (error) 'failed'
+	let best = try timedRebuilds(touching, module: module, baseline: baseline, said: said) otherwise (error) 'failed'
 		log = touching.log.clone()
 		touching.copied.remove()
 		throw error
@@ -427,9 +428,9 @@ function cachedRebuild(tree String, compiler String, module String, mutates log 
 end 'cachedRebuild'
 
 // timedRebuilds fills the copy's cache with one build and gives the fastest of the rebuilds after a touch.
-function timedRebuilds(mutates touching TouchRun, module String, said Log) returns Build throws sys.Failure
+function timedRebuilds(mutates touching TouchRun, module String, baseline Baseline, said Log) returns Build throws sys.Failure
 	_ = try touching.copied.build(touching.log)
-	return try fastestOf(touching, what: "the rebuild after a touch of {module}", done: "C2 rebuilds maxon-bin/ with its cache after a touch of {module}", log: said)
+	return try fastestOf(touching, what: "the rebuild after a touch of {module}", done: "C2 rebuilds maxon-bin/ with its cache after a touch of {module}", baseline: baseline, log: said)
 end 'timedRebuilds'
 
 // countSelfLines is the lines of the tree's maxon-bin/ that are not blank, which is what the rows have counted since the first.

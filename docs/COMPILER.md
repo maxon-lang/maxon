@@ -454,11 +454,13 @@ cached rebuild: C2 rebuilding `maxon-bin/` with a warm build cache after a comme
 lowercased hostname (`Process.hostname`), or the value of `MAXON_SELFTIME_MACHINE` when that variable is set, which is how a cloud container, whose hostname changes, records as `cloud`. **Per OS:** the memory is the child's peak resident memory as the reap that took it measured it (`MxCollectedOutput.usage`: the peak working set on Windows, the maximum resident set on Linux and macOS); the library gives no peak commit, so that cell is `—`; the times are not comparable between machines, not even of one target. A timing is of a quiet
 machine (`tools/gate/selftime/quiet.maxon`). Its one reading of the machine is `Process.machineCpu` (each OS's own figure: `GetSystemTimes`,
 `/proc/stat`, `host_processor_info`), whose busy time counts every process, those the system denies a listing of and those that start and end
-between two readings among them, less selftime's own processor time and the build's (`ProcessUse.cpu`). Before each build of C2's and each
-rebuild it waits, in windows of a second, until two windows in a row each have other use under 0.75 of 8 processors' share and within 0.25 processor
-of each other, for at most 30 s, and says the wait; a wait that hits the bound times the build anyway, and the row's Watch cell begins
+between two readings among them, less selftime's own processor time and the build's (`ProcessUse.cpu`). Both lines are the machine's own:
+before the seed's build it reads ten one-second windows, and the baseline B is their low quartile, capped at a tenth of the processors P, which
+it prints with the windows and the lines. Before each build of C2's and each rebuild it waits, in windows of a second, until two windows in a
+row each have other use at most B + P/16 (the use that moves C2 past the 3% watch), for at most 30 s, and says the wait and its line; a wait that hits the bound times the build anyway, and the row's Watch cell begins
 `unsettled`, so a `WATCH` on it reads `WATCH, possibly perturbed`; the `Landed:` line says `settled N s` when the waits took longer than their
-first two windows. When the other use during a build was more than 1 of 8 processors' share on average over the build's wall time (a build or a test
+first two windows. When the other use during a build was more than B + 0.5 + P/16 processors on average over the build's wall time (the half processor is
+the build's own side work that the machine counts, such as its I/O and a scan of the executable it writes) (a build or a test
 run by hand or by a tool that does not take the machine's lock, a stuck system service), the build is timed once more; when that attempt was on a
 busy machine too its figure is kept, the row's Watch cell is `busy machine`, the output and the `Landed:` line say how much other processes used and
 name the busiest (from `Process.list`), and the row is compared with nothing. Neither mark's row is counted in the medians of later rows. Rows with no Host cell (written by `gate selftime`) or with a target alone are the coordinator's machine and are read as `coordinator x64-windows`
