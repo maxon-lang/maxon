@@ -32,6 +32,13 @@ function checkFromExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	return checkFromString(c, p: p, ms: ms, head: head, e: e, ty: ty, value: value, errs: errs)
 end 'checkFromExpr'
 
+// refusesKeyedLiteral refuses the array literal value of a from that gives keys, which a map literal does and an array's does not.
+function refusesKeyedLiteral(mutates c Checker, p ast.Project, ms ast.ModuleState, value ast.NodeID, name String, mutates errs diag.ErrorList) returns bool
+	if ms.tree().listLen(ast.collectionLitExprValuesRef(ms.tree(), id: value)) == 0 then return false
+	failAt(c, p: p, ms: ms, node: value, code: diag.errTypeMismatch, msg: "'{name} from' takes an array literal, and this one gives keys: '{name} from [a, b]'", errs: errs)
+	return true
+end 'refusesKeyedLiteral'
+
 // checkFromCollection types an array written from an array literal. A head that is an instance states the
 // element type, which each element must fit; the bare name takes the one the elements give.
 function checkFromCollection(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, ty ast.TypeID, value ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
@@ -40,10 +47,7 @@ function checkFromCollection(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		failAt(c, p: p, ms: ms, node: value, code: diag.errTypeMismatch, msg: "'{name} from' takes an array literal: '{name} from [a, b]'", errs: errs)
 		return ast.noType
 	end 'notLiteral'
-	if ms.tree().listLen(ast.collectionLitExprValuesRef(ms.tree(), id: value)) > 0 'map'
-		failAt(c, p: p, ms: ms, node: value, code: diag.errTypeMismatch, msg: "'{name} from' takes an array literal, and this one gives keys: '{name} from [a, b]'", errs: errs)
-		return ast.noType
-	end 'map'
+	if refusesKeyedLiteral(c, p: p, ms: ms, value: value, name: name, errs: errs) then return ast.noType
 	if ast.originOf(ms.types, reads: p.types, t: ty) == p.builtins.fixedArrayOrigin 'fixed'
 		return checkFromFixedArray(c, p: p, ms: ms, e: e, ty: ty, value: value, errs: errs)
 	end 'fixed'
@@ -56,10 +60,9 @@ function checkFromCollection(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		_ = refusesBrand(c, p: p, ms: ms, e: value, expected: typeNameBrand(p, ms: ms, node: ast.fromExprHead(ms.tree(), id: e)), wrong: Mismatch.expectedGot, at: offsetOf(c, p: p, ms: ms, node: value), errs: errs)
 		return ty
 	end 'stated'
-	var args = ast.TypeIDList.create(0)
 	let element = ast.typeArgAt(ms.types, reads: p.types, t: literal, index: 0)
-	args.push(element if ast.originOf(ms.types, reads: p.types, t: ty) == p.builtins.arrayOrigin else growableElement(p, ms: ms, element: element))
-	return instantiateGeneric(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: ty, args: args, errs: errs)
+	let held = element if ast.originOf(ms.types, reads: p.types, t: ty) == p.builtins.arrayOrigin else growableElement(p, ms: ms, element: element)
+	return instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: ty, arg: held, errs: errs)
 end 'checkFromCollection'
 
 // growableElement is the element of a collection that can grow, written from a literal that names no element: bare numbers
@@ -124,10 +127,7 @@ function checkFromFixedArray(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	let bare = ast.typeEntry(ms.types, reads: p.types, t: ty).typeParams.count() > 0
 	var want = ast.noType
 	if not bare 'stated'
-		var args = ast.TypeIDList.create(0)
-		args.push(ast.typeArgAt(ms.types, reads: p.types, t: ty, index: 0))
-		let arrayOrigin = p.builtins.arrayOrigin
-		want = instantiateGeneric(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: arrayOrigin, args: args, errs: errs)
+		want = instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: p.builtins.arrayOrigin, arg: ast.typeArgAt(ms.types, reads: p.types, t: ty, index: 0), errs: errs)
 	end 'stated'
 	let literal = checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs)
 	if literal == ast.noType then return ast.noType
@@ -142,9 +142,7 @@ function checkFromFixedArray(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	end 'counted'
 	var unsized = ty
 	if bare 'bare'
-		var args = ast.TypeIDList.create(0)
-		args.push(ast.typeArgAt(ms.types, reads: p.types, t: literal, index: 0))
-		unsized = instantiateGeneric(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: ty, args: args, errs: errs)
+		unsized = instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: ty, arg: ast.typeArgAt(ms.types, reads: p.types, t: literal, index: 0), errs: errs)
 		if unsized == ast.noType then return ast.noType
 	end 'bare'
 	return ast.countedType(ms.types, reads: p.types, unsized: unsized, count: written)
@@ -176,10 +174,7 @@ function checkFromArrayLiteral(mutates c Checker, p ast.Project, mutates ms ast.
 		failAt(c, p: p, ms: ms, node: head, code: diag.errTypeMismatch, msg: diag.typeDoesNotConform(name, interfaceName: arrayLiteralInterface), errs: errs)
 		return ast.noType
 	end 'doesNotConform'
-	if ms.tree().listLen(ast.collectionLitExprValuesRef(ms.tree(), id: value)) > 0 'map'
-		failAt(c, p: p, ms: ms, node: value, code: diag.errTypeMismatch, msg: "'{name} from' takes an array literal, and this one gives keys: '{name} from [a, b]'", errs: errs)
-		return ast.noType
-	end 'map'
+	if refusesKeyedLiteral(c, p: p, ms: ms, value: value, name: name, errs: errs) then return ast.noType
 	let init = methodNamed(p, ms: ms, t: ty, name: initName)
 	if init == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params.count() != 1 'missing'
 		failAt(c, p: p, ms: ms, node: e, code: diag.errUnknownFunction, msg: diag.undefinedFunction("{name}.{initName}"), errs: errs)
@@ -209,9 +204,7 @@ function checkFromArrayLiteral(mutates c Checker, p ast.Project, mutates ms ast.
 	end 'bare'
 	let given = ast.substituteSpecs(ms.types, reads: p.types, specs: specs, params: generics, args: args)
 	let conformance = conformanceTo(p, ms: ms, from: c.modID, t: made, iface: ast.originOf(ms.types, reads: p.types, t: declared))
-	var elementArgs = ast.TypeIDList.create(0)
-	elementArgs.push(ast.typeArgAt(ms.types, reads: p.types, t: conformance, index: 0))
-	let want = instantiateGeneric(c, p: p, ms: ms, off: off, orig: p.builtins.arrayOrigin, args: elementArgs, errs: errs)
+	let want = instantiateOver(c, p: p, ms: ms, off: off, orig: p.builtins.arrayOrigin, arg: ast.typeArgAt(ms.types, reads: p.types, t: conformance, index: 0), errs: errs)
 	if (try given.get(0) otherwise panic("given: index out of range")).ty != want 'otherElement'
 		failAt(c, p: p, ms: ms, node: head, code: diag.errTypeMismatch, msg: "'{name}.{initName}' takes '{nameOfType(p, ms: ms, t: (try given.get(0) otherwise panic("given: index out of range")).ty)}', where 'implements {arrayLiteralInterface}' states '{nameOfType(p, ms: ms, t: want)}'", errs: errs)
 		return ast.noType

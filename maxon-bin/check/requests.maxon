@@ -46,17 +46,22 @@ function requestTypeOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	return Option.none
 end 'requestTypeOf'
 
+// existingNested is the type of kind that a module made for the type owner under the member's name, or none where none did, and
+// sets name to the name that the one to make takes.
+function existingNested(p ast.Project, mutates ms ast.ModuleState, kind ast.TypeKind, owner ast.TypeID, member String, sets name String) returns Option with ast.TypeID
+	name = ast.nestedAliasName(ast.typeName(ms.types, reads: p.types, t: owner), name: member)
+	return ast.nestedShape(ms.types, reads: p.types, kind: kind, owner: owner, member: member, name: name)
+end 'existingNested'
+
 // requestUnionOf is the request union of the service, made the first time a module names it and found after: a case for each
 // export or public instance method, its message kinds in source order with the first at 0, whose payload is the message's parameters by
 // their names and types. Its code is named in the module of its service, where its cases are, as a message's send error's is.
 // It is noType for a generic service and for one a parameter of whose messages names no type.
 function requestUnionOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, service ast.TypeID) returns ast.TypeID
 	if ast.typeEntry(ms.types, reads: p.types, t: service).typeParams.count() > 0 then return ast.noType
-	let name = ast.nestedAliasName(ast.typeName(ms.types, reads: p.types, t: service), name: ast.requestUnionMember)
-	match consumes ast.nestedShape(ms.types, reads: p.types, kind: ast.TypeKind.unionTy, owner: service, member: ast.requestUnionMember, name: name) 'made'
-		some(t) then return t
-		none then break
-	end 'made'
+	var name as String
+	let made = existingNested(p, ms: ms, kind: ast.TypeKind.unionTy, owner: service, member: ast.requestUnionMember, name: name)
+	if made.isSome() then return made.unwrap()
 	let decl = ast.typeEntry(ms.types, reads: p.types, t: service).decl.clone()
 	var e = ast.TypeEntry.make(ast.TypeKind.unionTy, name: name)
 	e.hasDecl = true
@@ -113,11 +118,9 @@ end 'requestServiceOf'
 // requestCasesOf is the companion of the request union u, `Calc.request.unionCases`: an enum with a case for each of the
 // union's, in its order, whose raw value is its place, made the first time a module names it.
 function requestCasesOf(mutates ms ast.ModuleState, p ast.Project, u ast.TypeID) returns ast.TypeID
-	let name = ast.nestedAliasName(ast.typeName(ms.types, reads: p.types, t: u), name: ast.unionCasesMember)
-	match consumes ast.nestedShape(ms.types, reads: p.types, kind: ast.TypeKind.enumTy, owner: u, member: ast.unionCasesMember, name: name) 'made'
-		some(t) then return t
-		none then break
-	end 'made'
+	var name as String
+	let made = existingNested(p, ms: ms, kind: ast.TypeKind.enumTy, owner: u, member: ast.unionCasesMember, name: name)
+	if made.isSome() then return made.unwrap()
 	var e = ast.TypeEntry.inDeclOf(ast.TypeKind.enumTy, name: name, owner: ast.typeEntry(ms.types, reads: p.types, t: u))
 	for (i, kind) in ast.typeEntry(ms.types, reads: p.types, t: u).cases.enumerated() 'cases'
 		e.cases.push(ast.CaseInfo.make(kind.name.clone(), payload: ast.CaseFieldList.create(0), hasRaw: false, rawValue: ast.I128.fromCount(i as Count)))

@@ -54,7 +54,7 @@ function ownerIntoHandle(mutates c Checker, p ast.Project, mutates ms ast.Module
 		checkFailFixed(c.modID, off: at, code: diag.errNotDroppable, msg: "{what} the owner of a service, '{nameOfType(p, ms: ms, t: src)}', and only a '{nameOfType(p, ms: ms, t: target)}' is kept here, so the owner would be dropped, but an owner ends its service and is never dropped: bind it with 'let' first and pass its '.{ast.serviceHandleMember}'", fix: fix, errs: errs)
 		return false
 	end 'dropped'
-	let handle = serviceHandleType(c, p: p, ms: ms, off: at, state: state, errs: errs)
+	let handle = instantiateOver(c, p: p, ms: ms, off: at, orig: p.builtins.serviceOrigin, arg: state, errs: errs)
 	c.typing.ownerHandles.insert(valueNode as Count, value: handle)
 	if ast.isInterfaceHandle(ms.types, reads: p.types, t: target) 'interface'
 		return boxHandleInto(c, p: p, ms: ms, node: node, at: at, src: handle, target: target, wrong: wrong, errs: errs)
@@ -165,19 +165,13 @@ function callInterfaceSend(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		failAt(c, p: p, ms: ms, node: call, code: diag.errNotAMessage, msg: "'{ifaceName}' requires no '{name}': a send through '{ifaceName}.handle' reaches the requirements of '{ifaceName}', each a message of every service behind it", errs: errs)
 		return ast.noType
 	end 'notRequired'
+	var sig as ast.FuncID
 	var at as ast.RequirementAt
-	match consumes requirementReached(c, p: p, ms: ms, call: call, iface: iface, named: named, name: name, handle: true, errs: errs) 'reached'
-		some(r) then at = r
-		none then return ast.noType
-	end 'reached'
-	let sig = named.get(0).sig
+	if not requirementReached(c, p: p, ms: ms, call: call, iface: iface, named: named, name: name, handle: true, sig: sig, at: at, errs: errs) then return ast.noType
 	let callee = "{nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: iface))}.{name}"
 	let mark = errs.count()
 	requireCrossing(c, p: p, ms: ms, e: call, what: "the requirement '{callee}'", fn: sig, params: at.specs, errs: errs)
-	let replyWhy = unsendable(p, ms: ms, t: at.result)
-	if replyWhy != "" 'reply'
-		failAt(c, p: p, ms: ms, node: call, code: diag.errNotSendable, msg: "the requirement '{callee}' returns a '{nameOfType(p, ms: ms, t: at.result)}', which cannot cross back to the sender: {replyWhy}", errs: errs)
-	end 'reply'
+	_ = refusesUncrossingResult(c, p: p, ms: ms, node: call, code: diag.errNotSendable, what: "the requirement '{callee}'", verb: "returns", t: at.result, advice: "", errs: errs)
 	if failedSince(errs, mark: mark) then return ast.noType
 	var info = signatureCall(p, ms: ms, kind: ast.CallKind.callSend, fn: sig, sig: sig, receiver: handle, specs: at.specs)
 	let replies = at.result != p.builtins.voidTy or at.thrown != ast.noType

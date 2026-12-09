@@ -291,6 +291,14 @@ function fitJoined(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	return fitsA and fitsB
 end 'fitJoined'
 
+// readsReceiver is whether the name finds one instance method for a value of type t, which takes its receiver as a let.
+function readsReceiver(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns bool
+	let method = uniqueMethod(c, p: p, ms: ms, t: t, name: name)
+	if method == ast.noFunc then return false
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)
+	return not entry.isStatic and entry.selfConv == ast.Convention.convLet
+end 'readsReceiver'
+
 // joinedReceiver is the type that the receiver obj of the call of the method name, of type receiver, is fitted to where it
 // is a constant and the call's first argument is another, which the method only reads: their joined range
 // (joinedConstants). It is receiver itself otherwise.
@@ -302,15 +310,7 @@ function joinedReceiver(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	let arg = ast.argValue(ms.tree(), id: ms.tree().listAt(argsRef, index: 0) as ast.NodeID)
 	let local = constantLetNamed(c, p: p, ms: ms, node: arg)
 	if local == ast.noLocal then return receiver
-	var method = ast.noFunc
-	match consumes methodLookup(c, p: p, ms: ms, t: receiver, name: name) 'lookup'
-		found(fid) then method = fid
-		absent then return receiver
-		ambiguous(_, _) then return receiver
-	end 'lookup'
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).selfConv != ast.Convention.convLet 'writes'
-		return receiver
-	end 'writes'
+	if not readsReceiver(c, p: p, ms: ms, t: receiver, name: name) then return receiver
 	// The argument is not typed yet: the let it names is.
 	let declared = (try c.typing.locals.get(local as Count) otherwise panic("check: a name reads a local that is not declared")).ty
 	let off = offsetOf(c, p: p, ms: ms, node: call)
@@ -335,15 +335,7 @@ function writtenReceiver(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let literal = bareLiteral(p, ms: ms, value: obj, t: receiver)
 	if literal == 0 and constantLiteral(c, p: p, ms: ms, node: obj) == 0 then return receiver
 	let flat = typeIsAnonInt(ms.types, reads: p.types, t: ast.typeArgAt(ms.types, reads: p.types, t: receiver, index: 0))
-	var method = ast.noFunc
-	match consumes methodLookup(c, p: p, ms: ms, t: receiver, name: name) 'lookup'
-		found(fid) then method = fid
-		absent then return receiver
-		ambiguous(_, _) then return receiver
-	end 'lookup'
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).selfConv != ast.Convention.convLet 'writes'
-		return receiver
-	end 'writes'
+	if not readsReceiver(c, p: p, ms: ms, t: receiver, name: name) then return receiver
 	let argsRef = ast.callExprArgsRef(ms.tree(), id: call)
 	for i in 0 upto ms.tree().listLen(argsRef) 'args'
 		let arg = ast.argValue(ms.tree(), id: ms.tree().listAt(argsRef, index: i) as ast.NodeID)
@@ -353,10 +345,8 @@ function writtenReceiver(mutates c Checker, p ast.Project, mutates ms ast.Module
 		end 'untyped' else if written == ast.noType or ast.typeKind(ms.types, reads: p.types, t: written) != ast.TypeKind.intRange or typeIsAnonInt(ms.types, reads: p.types, t: written) 'unwritten'
 			continue 'args'
 		end 'unwritten'
-		var elements = ast.TypeIDList.create(0)
-		elements.push(written)
 		let off = offsetOf(c, p: p, ms: ms, node: call)
-		let target = instantiateGeneric(c, p: p, ms: ms, off: off, orig: p.builtins.arrayOrigin, args: elements, errs: errs)
+		let target = instantiateOver(c, p: p, ms: ms, off: off, orig: p.builtins.arrayOrigin, arg: written, errs: errs)
 		if target == ast.noType then return ast.noType
 		if literal != 0 then return checkExpecting(c, p: p, ms: ms, e: obj, want: target, errs: errs)
 		if not coerce(c, p: p, ms: ms, node: obj, at: off, src: receiver, target: target, wrong: Mismatch.expectedGot, errs: errs) 'unfit'

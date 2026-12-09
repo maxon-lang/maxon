@@ -262,7 +262,7 @@ those from `at` on, its least significant byte at `at` on every target, as `read
 with its `Width`): the checked row fails with `ArrayError.indexOutOfBounds` unless `at + width <= count()`, testing the first and
 the last byte as a read does, and the twin, which the range analysis proves, tests nothing; each changes no count (`countKeep`).
 An append only grows the count (`countGrow`), which the analysis follows as a push's. The checker holds all six to an array of
-bytes (`checkArrayReadWordArgs`). A write is the runtime entry `rt.bytes.writeWord` and an append `rt.bytes.appendWord` in its
+bytes (`checkWordReadArgs`). A write is the runtime entry `rt.bytes.writeWord` and an append `rt.bytes.appendWord` in its
 little-endian order, the entry the library's ordered append calls (`maxon-bin/ir/words.maxon`), and the backend writes both in place
 where the width is a constant (`ir.writtenInPlace`, `emitCallRuntime`): a write is one store of the width at the buffer plus
 `at` (`mov` of 16, 32 or 64 bits on x64, `strh`, `str w` and `str x` on arm64), and an append loads the length and the capacity,

@@ -331,47 +331,49 @@ function witnessCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	let ifaceName = nameOfType(p, ms: ms, t: iface)
 	let named = requirementsTaking(p, ms: ms, named: requirementsNamed(p, ms: ms, iface: iface, name: name), node: call)
 	if named.count() == 0 'notRequired'
-		let have = oneType(iface)
-		var extended as ast.FuncID
-		if not lookedUp(c, p: p, ms: ms, t: iface, name: name, node: call, lookup: ast.interfaceExtensionMethod(p, ms: ms, from: c.modID, have: have, name: name), method: extended, errs: errs) then return ast.noType
-		if extended != ast.noFunc 'extension'
-			return callInterfaceExtension(c, p: p, ms: ms, call: call, receiver: receiver, content: iface, method: extended, have: have, errs: errs)
-		end 'extension'
+		let added = interfaceExtensionCall(c, p: p, ms: ms, call: call, receiver: receiver, content: iface, have: oneType(iface), name: name, errs: errs)
+		if added.isSome() then return added.unwrap()
 		failAt(c, p: p, ms: ms, node: call, code: diag.errUnknownFunction, msg: "'{ifaceName}' has no method '{name}': a value of an interface has the methods the interface requires and those that the extensions of it that are seen here add, and no others", errs: errs)
 		return ast.noType
 	end 'notRequired'
+	var sig as ast.FuncID
 	var at as ast.RequirementAt
-	match consumes requirementReached(c, p: p, ms: ms, call: call, iface: iface, named: named, name: name, handle: false, errs: errs) 'reached'
-		some(r) then at = r
-		none then return ast.noType
-	end 'reached'
-	let sig = named.get(0).sig
-	let specs = dispatchedSpecs(at.specs.clone())
-	if not recordsCall(c, p: p, ms: ms, call: call, callee: "{ifaceName}.{name}", info: requirementCall(p, ms: ms, sig: sig, receiver: receiver, specs: specs), receivers: 0, argsChecked: false, sends: false, errs: errs) then return ast.noType
+	if not requirementReached(c, p: p, ms: ms, call: call, iface: iface, named: named, name: name, handle: false, sig: sig, at: at, errs: errs) then return ast.noType
+	if not recordsRequirementCall(c, p: p, ms: ms, call: call, callee: "{ifaceName}.{name}", sig: sig, receiver: receiver, at: at, errs: errs) then return ast.noType
 	return at.result
 end 'witnessCall'
 
-// requirementReached is the signature at iface's binding of the requirement that call reaches through a value of iface, or
-// through a handle of it where handle says so: the one of named, the requirements of that name, which hold at least one. It
-// is none after it refused two of them, or one that names an associated type that iface, bare, binds to nothing it says.
-function requirementReached(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, iface ast.TypeID, named ast.RequirementList, name String, handle bool, mutates errs diag.ErrorList) returns Option with ast.RequirementAt
+// recordsRequirementCall records the call of the requirement sig, whose signature at its binding is at, that a value of the
+// type receiver reaches through a bound or an interface, and is false where its arguments were refused.
+function recordsRequirementCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, sig ast.FuncID, receiver ast.TypeID, at ast.RequirementAt, mutates errs diag.ErrorList) returns bool
+	let specs = dispatchedSpecs(at.specs.clone())
+	return recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: requirementCall(p, ms: ms, sig: sig, receiver: receiver, specs: specs), receivers: 0, argsChecked: false, sends: false, errs: errs)
+end 'recordsRequirementCall'
+
+// requirementReached sets sig to the requirement that call reaches through a value of iface, or through a handle of it where
+// handle says so, and at to its signature at iface's binding: the one of named, the requirements of that name, which hold at
+// least one. It is false after it refused two of them, or one that names an associated type that iface, bare, binds to
+// nothing it says.
+function requirementReached(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, iface ast.TypeID, named ast.RequirementList, name String, handle bool, sets sig ast.FuncID, sets at ast.RequirementAt, mutates errs diag.ErrorList) returns bool
 	let ifaceName = nameOfType(p, ms: ms, t: iface)
+	let req = try named.get(0) otherwise panic("check: a requirement reached where none has its name")
+	sig = req.sig
+	at = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: iface, req: req)
 	if named.count() > 1 'inheritedTwice'
 		let through = "a send through '{ifaceName}.handle' sends" if handle else "a call through a value of '{ifaceName}' runs"
 		failAt(c, p: p, ms: ms, node: call, code: diag.errAmbiguousBound, msg: "'{name}' is required by both {requirementText(p, ms: ms, req: named.get(0))} and {requirementText(p, ms: ms, req: named.get(1))}, and {through} one of them; rename one requirement", errs: errs)
-		return Option.none
+		return false
 	end 'inheritedTwice'
-	let req = try named.get(0) otherwise panic("check: a requirement reached where none has its name")
 	var unclaimed as String
 	match consumes unclaimedIn(ms, p: p, iface: iface, req: req) 'unclaimed'
 		some(u) then unclaimed = u
-		none then return Option.some(ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: iface, req: req))
+		none then return true
 	end 'unclaimed'
 	let reach = "a handle of the bare '{ifaceName}' reaches a service of any type" if handle else "a value of the bare '{ifaceName}' holds a value of any type"
 	let act = "send" if handle else "call"
 	let fix = "declare the handle at '{ifaceName}.handle with <binding>'" if handle else "declare the value at '{ifaceName} with <binding>'"
 	failAt(c, p: p, ms: ms, node: call, code: diag.errUnclaimedAssociatedType, msg: "'{ifaceName}.{name}' names the associated type '{unclaimed}', and {reach} that implements it, whatever that type binds '{unclaimed}' to, so nothing here says what the {act} takes or gives: {fix}, which says it", errs: errs)
-	return Option.none
+	return false
 end 'requirementReached'
 
 // unclaimedIn is the name of an associated type of iface, a bare interface, which says none of them, that the signature of

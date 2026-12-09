@@ -959,7 +959,7 @@ function protocolCallTaking(c Checker, p ast.Project, mutates ms ast.ModuleState
 	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.interfaceTy 'interface'
 		return requirementProtocolCall(p, ms: ms, receiver: t, ifaces: oneType(t), name: name, generic: false)
 	end 'interface'
-	return ownProtocolCall(p, ms: ms, t: t, method: zeroArgumentMethod(p, ms: ms, t: t, name: name))
+	return ownProtocolCall(p, ms: ms, t: t, method: instanceMethodTaking(p, ms: ms, t: t, name: name, count: 0))
 end 'protocolCallTaking'
 
 // ownProtocolCall is the call of a type's own method on a value of type t, or not found where method is none.
@@ -1017,34 +1017,29 @@ end 'fittingRequirements'
 function extendedProtocolCall(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, name String, takesText bool) returns ProtocolCall
 	let own = protocolCallTaking(c, p: p, ms: ms, t: t, name: name, takesText: takesText)
 	if own.found or takesText or not typeIsNominal(ms.types, reads: p.types, t: t) then return own
-	var added = ast.noFunc
-	match consumes methodLookup(c, p: p, ms: ms, t: t, name: name) 'lookup'
-		absent then added = ast.noFunc
-		found(fid) then added = fid
-		ambiguous(_, _) then added = ast.noFunc
-	end 'lookup'
-	if added == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: added).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: added).params.count() != 0 then return own
+	let added = uniqueMethod(c, p: p, ms: ms, t: t, name: name)
+	if added == ast.noFunc or not takesArguments(p, ms: ms, f: added, count: 0) then return own
 	return ownProtocolCall(p, ms: ms, t: t, method: added)
 end 'extendedProtocolCall'
 
-// zeroArgumentMethod is the method of that name a value of type t has that takes no arguments, or none.
-function zeroArgumentMethod(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID
+// takesArguments is whether the method f is an instance method that takes count arguments.
+function takesArguments(p ast.Project, ms ast.ModuleState, f ast.FuncID, count Count) returns bool
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+	return not entry.isStatic and entry.params.count() == count
+end 'takesArguments'
+
+// instanceMethodTaking is the instance method of that name of the nominal type t that takes count arguments, or none.
+function instanceMethodTaking(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, count Count) returns ast.FuncID
 	if not typeIsNominal(ms.types, reads: p.types, t: t) then return ast.noFunc
 	let method = methodNamed(p, ms: ms, t: t, name: name)
-	if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).params.count() != 0 'unfit'
-		return ast.noFunc
-	end 'unfit'
+	if method == ast.noFunc or not takesArguments(p, ms: ms, f: method, count: count) then return ast.noFunc
 	return method
-end 'zeroArgumentMethod'
+end 'instanceMethodTaking'
 
 // textArgumentMethod is the instance method of that name of the nominal type t that takes one String, or none.
 function textArgumentMethod(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID
-	if not typeIsNominal(ms.types, reads: p.types, t: t) then return ast.noFunc
-	let method = methodNamed(p, ms: ms, t: t, name: name)
-	if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).params.count() != 1 'unfit'
-		return ast.noFunc
-	end 'unfit'
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).paramAt(0).ty != p.builtins.stringTy then return ast.noFunc
+	let method = instanceMethodTaking(p, ms: ms, t: t, name: name, count: 1)
+	if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).paramAt(0).ty != p.builtins.stringTy then return ast.noFunc
 	return method
 end 'textArgumentMethod'
 
@@ -1456,10 +1451,8 @@ end 'checkAssign'
 // storesThroughDeclaredType is whether the head of a store's target is a name of a type whose members its declaration gives,
 // not one whose surface the compiler owns.
 function storesThroughDeclaredType(c Checker, p ast.Project, ms ast.ModuleState, head ast.NodeID) returns bool
-	if ms.tree().kindOf(head) != ast.NodeKind.nameExpr then return false
-	var probe = diag.ErrorList.create(0)
 	var t as ast.TypeID
-	_ = typeNamed(c, p: p, ms: ms, name: head, named: t, errs: probe)
+	_ = typeNamedQuietly(c, p: p, ms: ms, name: head, named: t)
 	return t != ast.noType and surfaceOf(p, ms: ms, t: t) == Surface.none
 end 'storesThroughDeclaredType'
 

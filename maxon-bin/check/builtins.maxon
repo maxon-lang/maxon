@@ -13,19 +13,36 @@ function hasZero(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	return typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.intRange) and ast.typeEntry(ms.types, reads: p.types, t: t).minVal.le(ast.I128.zero()) and ast.typeEntry(ms.types, reads: p.types, t: t).maxVal.ge(ast.I128.zero())
 end 'hasZero'
 
+// ZeroSlotSite is a place that makes slots of an array's element start as zero.
+enum ZeroSlotSite
+	arrayCreate
+	arrayResize
+	fixedArrayCreate
+end 'ZeroSlotSite'
+
+// refusesZeroSlots refuses, at off, the zero slots that site makes of the element type elem, where zero is no value of it, and
+// is whether it did. A generic body is checked once, so an element of a type parameter has no zero there.
+function refusesZeroSlots(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, site ZeroSlotSite, elem ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if hasZero(p, ms: ms, t: elem) then return false
+	let name = nameOfType(p, ms: ms, t: elem)
+	let parameter = typeHasKind(p, ms: ms, t: elem, kind: ast.TypeKind.typeParam)
+	let managed = ast.isManagedType(ms.types, reads: p.types, t: elem)
+	let msg = match site 'message'
+		arrayCreate gives "'create(n)' cannot publish zeroed slots of a type parameter: '{name}' may be instantiated with a type that has no zero value (a managed type, a slot key, an enum, or a ranged alias that excludes 0). Create it empty with 'create(0)' and append with 'push(value)'" if parameter else "'create(n)' cannot publish zeroed slots of '{name}': zero is not a value of '{name}'. Create it empty with 'create(0)' and append with 'push(value)'"
+		arrayResize gives "'resize' cannot grow an array of a type parameter: '{name}' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), so the grown slots are zero and zero is not a value of it. Append with 'push(value)' or 'growFilled(n, value:)'" if parameter else "'resize' cannot grow an array of '{name}': a grown slot holds NO element — Maxon has no default constructor — so 'count()' would not agree with 'get()'. Append with 'push(value)'" if managed else "'resize' cannot grow an array of '{name}': the grown slots are zero and zero is not a value of '{name}'. Append with 'push(value)' or 'growFilled(n, value:)'"
+		fixedArrayCreate gives "'FixedArray.create' cannot publish slots of a type parameter: '{name}' may be instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Create it with 'create(value: v)', or hold the elements in an 'Array' and append with 'push(value)'" if parameter else "'FixedArray.create' cannot publish slots of '{name}': every slot is zero and zero is not a value of '{name}'"
+	end 'message'
+	let cause = diag.ErrorCause.growsWithoutZero if site == ZeroSlotSite.arrayResize else diag.ErrorCause.fillsWithoutZero if parameter else enumFillCause(p, ms: ms, t: elem)
+	checkFailCaused(c.modID, off: off, code: diag.errZeroOutsideElement, msg: msg, cause: cause, errs: errs)
+	return true
+end 'refusesZeroSlots'
+
 // checkArrayCreateArgs refuses Array.create(n) of an element that has no zero value, whose n slots would hold no element,
-// unless n is the literal 0. A generic body is checked once, so an element of a type parameter has no zero there.
+// unless n is the literal 0.
 function checkArrayCreateArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
 	let count = try ordered.get(0) otherwise panic("ordered: index out of range")
 	if ms.tree().kindOf(count) == ast.NodeKind.intLit and ast.intLitMagnitude(ms.tree(), id: count).isZero() then return
-	let elem = callElement(c, call: call)
-	if hasZero(p, ms: ms, t: elem) then return
-	let name = nameOfType(p, ms: ms, t: elem)
-	if typeHasKind(p, ms: ms, t: elem, kind: ast.TypeKind.typeParam) 'parameter'
-		checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: count), code: diag.errZeroOutsideElement, msg: "'create(n)' cannot publish zeroed slots of a type parameter: '{name}' may be instantiated with a type that has no zero value (a managed type, a slot key, an enum, or a ranged alias that excludes 0). Create it empty with 'create(0)' and append with 'push(value)'", cause: diag.ErrorCause.fillsWithoutZero, errs: errs)
-		return
-	end 'parameter'
-	checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: count), code: diag.errZeroOutsideElement, msg: "'create(n)' cannot publish zeroed slots of '{name}': zero is not a value of '{name}'. Create it empty with 'create(0)' and append with 'push(value)'", cause: enumFillCause(p, ms: ms, t: elem), errs: errs)
+	_ = refusesZeroSlots(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: count), site: ZeroSlotSite.arrayCreate, elem: callElement(c, call: call), errs: errs)
 end 'checkArrayCreateArgs'
 
 // checkArrayCreateZeroedArgs holds the flag of Array.create(n, zeroed:) to a literal true or false, as maxon does, and gives
@@ -82,18 +99,7 @@ end 'enumFillCause'
 // checkArrayResizeArgs refuses Array.resize(n) of an element that has no zero value: growing would publish slots that hold no
 // element. It refuses the whole call, since n is not known to grow, which is why truncate exists.
 function checkArrayResizeArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
-	let elem = callElement(c, call: call)
-	if hasZero(p, ms: ms, t: elem) then return
-	let name = nameOfType(p, ms: ms, t: elem)
-	if typeHasKind(p, ms: ms, t: elem, kind: ast.TypeKind.typeParam) 'parameter'
-		checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: call), code: diag.errZeroOutsideElement, msg: "'resize' cannot grow an array of a type parameter: '{name}' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), so the grown slots are zero and zero is not a value of it. Append with 'push(value)' or 'growFilled(n, value:)'", cause: diag.ErrorCause.growsWithoutZero, errs: errs)
-		return
-	end 'parameter'
-	if ast.isManagedType(ms.types, reads: p.types, t: elem) 'managed'
-		checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: call), code: diag.errZeroOutsideElement, msg: "'resize' cannot grow an array of '{name}': a grown slot holds NO element — Maxon has no default constructor — so 'count()' would not agree with 'get()'. Append with 'push(value)'", cause: diag.ErrorCause.growsWithoutZero, errs: errs)
-		return
-	end 'managed'
-	checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: call), code: diag.errZeroOutsideElement, msg: "'resize' cannot grow an array of '{name}': the grown slots are zero and zero is not a value of '{name}'. Append with 'push(value)' or 'growFilled(n, value:)'", cause: diag.ErrorCause.growsWithoutZero, errs: errs)
+	_ = refusesZeroSlots(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), site: ZeroSlotSite.arrayResize, elem: callElement(c, call: call), errs: errs)
 end 'checkArrayResizeArgs'
 
 // checkManagedByteAtArgs refuses byteAt on a buffer whose elements are not bytes. Of a managed element, whose bytes are an
@@ -114,49 +120,49 @@ function isByteElement(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns 
 	return typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.intRange) and ast.typeEntry(ms.types, reads: p.types, t: t).minVal.isZero() and ast.typeEntry(ms.types, reads: p.types, t: t).maxVal.eq(ast.I128.fromCount(255 as Count))
 end 'isByteElement'
 
-// checkArrayReadWordArgs refuses a word read, readWord64, readWord32 or readWord16, of an array whose elements are not bytes,
+// checkWordReadArgs refuses a word read, readWord64, readWord32 or readWord16, of an array or a view of it, owner, whose elements are not bytes,
 // which has no such method, and a word write or append (writeWord64, appendWord32, ...) as well: the words of a ByteArray
 // are the bytes it holds, and any other array is read by get and written by set.
-function checkArrayReadWordArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, method String, mutates errs diag.ErrorList)
+function checkWordReadArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, owner String, method String, mutates errs diag.ErrorList)
 	let elem = callElement(c, call: call)
 	if isByteElement(p, ms: ms, t: elem) then return
-	failAt(c, p: p, ms: ms, node: call, code: diag.errUnknownFunction, msg: undefinedFunctionText("Array with {nameOfType(p, ms: ms, t: elem)}.{method}"), errs: errs)
-end 'checkArrayReadWordArgs'
+	failAt(c, p: p, ms: ms, node: call, code: diag.errUnknownFunction, msg: undefinedFunctionText("{owner} with {nameOfType(p, ms: ms, t: elem)}.{method}"), errs: errs)
+end 'checkWordReadArgs'
 
 function checkArrayReadWord64Args(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
-	checkArrayReadWordArgs(c, p: p, ms: ms, call: call, method: "readWord64", errs: errs)
+	checkWordReadArgs(c, p: p, ms: ms, call: call, owner: "Array", method: "readWord64", errs: errs)
 end 'checkArrayReadWord64Args'
 
 function checkArrayReadWord32Args(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
-	checkArrayReadWordArgs(c, p: p, ms: ms, call: call, method: "readWord32", errs: errs)
+	checkWordReadArgs(c, p: p, ms: ms, call: call, owner: "Array", method: "readWord32", errs: errs)
 end 'checkArrayReadWord32Args'
 
 function checkArrayReadWord16Args(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
-	checkArrayReadWordArgs(c, p: p, ms: ms, call: call, method: "readWord16", errs: errs)
+	checkWordReadArgs(c, p: p, ms: ms, call: call, owner: "Array", method: "readWord16", errs: errs)
 end 'checkArrayReadWord16Args'
 
 function checkArrayWriteWord64Args(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
-	checkArrayReadWordArgs(c, p: p, ms: ms, call: call, method: "writeWord64", errs: errs)
+	checkWordReadArgs(c, p: p, ms: ms, call: call, owner: "Array", method: "writeWord64", errs: errs)
 end 'checkArrayWriteWord64Args'
 
 function checkArrayWriteWord32Args(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
-	checkArrayReadWordArgs(c, p: p, ms: ms, call: call, method: "writeWord32", errs: errs)
+	checkWordReadArgs(c, p: p, ms: ms, call: call, owner: "Array", method: "writeWord32", errs: errs)
 end 'checkArrayWriteWord32Args'
 
 function checkArrayWriteWord16Args(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
-	checkArrayReadWordArgs(c, p: p, ms: ms, call: call, method: "writeWord16", errs: errs)
+	checkWordReadArgs(c, p: p, ms: ms, call: call, owner: "Array", method: "writeWord16", errs: errs)
 end 'checkArrayWriteWord16Args'
 
 function checkArrayAppendWord64Args(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
-	checkArrayReadWordArgs(c, p: p, ms: ms, call: call, method: "appendWord64", errs: errs)
+	checkWordReadArgs(c, p: p, ms: ms, call: call, owner: "Array", method: "appendWord64", errs: errs)
 end 'checkArrayAppendWord64Args'
 
 function checkArrayAppendWord32Args(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
-	checkArrayReadWordArgs(c, p: p, ms: ms, call: call, method: "appendWord32", errs: errs)
+	checkWordReadArgs(c, p: p, ms: ms, call: call, owner: "Array", method: "appendWord32", errs: errs)
 end 'checkArrayAppendWord32Args'
 
 function checkArrayAppendWord16Args(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
-	checkArrayReadWordArgs(c, p: p, ms: ms, call: call, method: "appendWord16", errs: errs)
+	checkWordReadArgs(c, p: p, ms: ms, call: call, owner: "Array", method: "appendWord16", errs: errs)
 end 'checkArrayAppendWord16Args'
 
 // checkElementsComparable holds that a built-in method that compares elements is called only on an array whose elements

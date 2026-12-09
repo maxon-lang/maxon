@@ -116,15 +116,6 @@ export function entryRoleOf(plan EntryPlan, p ast.Project, modIdx Count) returns
 	return EntryRole.second
 end 'entryRoleOf'
 
-// withoutTests is the functions that are not tests: a test is checked, and no program is made of it.
-function withoutTests(p ast.Project, ms ast.ModuleState, consumes functions ast.FuncIDList) returns ast.FuncIDList
-	var kept = ast.FuncIDList.create(0)
-	for i in 0 upto functions.count() 'each'
-		if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: functions.get(i)).isTest then kept.push(functions.get(i))
-	end 'each'
-	return kept
-end 'withoutTests'
-
 // withBodies is functions but those whose body a syntax error refused, which the check read nothing of.
 function withBodies(p ast.Project, ms ast.ModuleState, functions ast.FuncIDList) returns ast.FuncIDList
 	if ms.tree().refusedBodies.count() == 0 then return functions.clone()
@@ -144,10 +135,10 @@ export function endModule(mutates state ModuleState, p ast.Project, keepsTests b
 	var callers = exchange(state.checker.callers, value: ast.FuncIDList.create(0))
 	var tests = ast.FuncIDList.create(0)
 	if keepsTests 'tests'
-		tests = testsAmong(p, ms: state.unit, functions: functions)
+		tests = selectFunctions(p, ms: state.unit, functions: functions, tests: true)
 	end 'tests' else 'program'
-		functions = withoutTests(p, ms: state.unit, functions: functions)
-		callers = withoutTests(p, ms: state.unit, functions: callers)
+		functions = selectFunctions(p, ms: state.unit, functions: functions, tests: false)
+		callers = selectFunctions(p, ms: state.unit, functions: callers, tests: false)
 	end 'program'
 	var checked = ModuleChecked.make(functions, callers: callers, entry: entryOf(state))
 	checked.tests = tests
@@ -160,14 +151,15 @@ export function entryOf(state ModuleState) returns ast.FuncID
 	return ast.noFunc
 end 'entryOf'
 
-// testsAmong is the tests among functions, in order: a compile of tests lowers them and its executable runs them.
-function testsAmong(p ast.Project, ms ast.ModuleState, functions ast.FuncIDList) returns ast.FuncIDList
-	var tests = ast.FuncIDList.create(0)
+// selectFunctions is the functions that are tests, or the ones that are not, in order: a test is checked and a compile of tests
+// lowers and runs it, and no program is made of it.
+function selectFunctions(p ast.Project, ms ast.ModuleState, functions ast.FuncIDList, tests bool) returns ast.FuncIDList
+	var selected = ast.FuncIDList.create(0)
 	for i in 0 upto functions.count() 'each'
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: functions.get(i)).isTest then tests.push(functions.get(i))
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: functions.get(i)).isTest == tests then selected.push(functions.get(i))
 	end 'each'
-	return tests
-end 'testsAmong'
+	return selected
+end 'selectFunctions'
 
 // moduleAliases declares the bounds of the type parameters of the module's types, then its typealiases of instances.
 export function moduleAliases(mutates state ModuleState, p ast.Project, mutates errs diag.ErrorList)

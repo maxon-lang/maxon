@@ -54,7 +54,7 @@ function callFixedArrayCreate(mutates c Checker, p ast.Project, mutates ms ast.M
 		if form.hasLength 'length'
 			// Maxon asks the rule of the plain create first, which a call without a value: is.
 			let named = ast.memberExprObj(ms.tree(), id: ast.callExprCallee(ms.tree(), id: call))
-			if not form.hasValue and refusesZeroedElement(c, p: p, ms: ms, node: named, elem: ast.typeEntry(ms.types, reads: p.types, t: nt).typeArgAt(0), errs: errs) then return ast.noType
+			if not form.hasValue and refusesZeroSlots(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: named), site: ZeroSlotSite.fixedArrayCreate, elem: ast.typeEntry(ms.types, reads: p.types, t: nt).typeArgAt(0), errs: errs) then return ast.noType
 			failAt(c, p: p, ms: ms, node: call, code: diag.errFixedArrayCreateForm, msg: "'{written}' states its length in its type ({nameOfType(p, ms: ms, t: nt)}), so 'create' takes no length: write '{written}.create()' or '{written}.create(value: v)'", errs: errs)
 			return ast.noType
 		end 'length'
@@ -71,7 +71,7 @@ function callFixedArrayCreate(mutates c Checker, p ast.Project, mutates ms ast.M
 		target = p.builtins.fixedArrayCreateCountedFunc
 		if form.hasValue then target = p.builtins.fixedArrayCreateCountedFilledFunc
 	end 'runtimeSized'
-	let t = callFunction(c, p: p, ms: ms, call: call, kind: ast.CallKind.callStatic, target: target, hasGiven: ast.typeEntry(ms.types, reads: p.types, t: nt).typeArgs.count() > 0, given: ast.typeEntry(ms.types, reads: p.types, t: nt).typeArgs.clone(), errs: errs)
+	let t = callOnInstance(c, p: p, ms: ms, call: call, kind: ast.CallKind.callStatic, target: target, instance: nt, errs: errs)
 	if t == ast.noType or stated then return t
 	return constantLengthType(c, p: p, ms: ms, unsized: t, length: form.length, errs: errs)
 end 'callFixedArrayCreate'
@@ -89,29 +89,11 @@ function constantLengthType(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	return ast.countedType(ms.types, reads: p.types, unsized: unsized, count: value.lo)
 end 'constantLengthType'
 
-// refuseZeroedFixedArray refuses a fixed array whose slots start as zero, of an element that has no zero value.
-function refuseZeroedFixedArray(mutates c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, call ast.NodeID, mutates errs diag.ErrorList)
-	_ = refusesZeroedElement(c, p: p, ms: ms, node: node, elem: callElement(c, call: call), errs: errs)
-end 'refuseZeroedFixedArray'
-
-// refusesZeroedElement refuses, at node, the zeroed slots of a fixed array of elem, an element that has no zero value, and is
-// whether it did.
-function refusesZeroedElement(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, elem ast.TypeID, mutates errs diag.ErrorList) returns bool
-	if hasZero(p, ms: ms, t: elem) then return false
-	let name = nameOfType(p, ms: ms, t: elem)
-	if typeHasKind(p, ms: ms, t: elem, kind: ast.TypeKind.typeParam) 'parameter'
-		checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errZeroOutsideElement, msg: "'FixedArray.create' cannot publish slots of a type parameter: '{name}' may be instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Create it with 'create(value: v)', or hold the elements in an 'Array' and append with 'push(value)'", cause: diag.ErrorCause.fillsWithoutZero, errs: errs)
-		return true
-	end 'parameter'
-	checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errZeroOutsideElement, msg: "'FixedArray.create' cannot publish slots of '{name}': every slot is zero and zero is not a value of '{name}'", cause: enumFillCause(p, ms: ms, t: elem), errs: errs)
-	return true
-end 'refusesZeroedElement'
-
 // checkFixedArrayCreateArgs refuses create() of a fixed array of an element that has no zero value, at the type the call
 // names.
 function checkFixedArrayCreateArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
 	let named = ast.memberExprObj(ms.tree(), id: ast.callExprCallee(ms.tree(), id: call))
-	refuseZeroedFixedArray(c, p: p, ms: ms, node: named, call: call, errs: errs)
+	_ = refusesZeroSlots(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: named), site: ZeroSlotSite.fixedArrayCreate, elem: callElement(c, call: call), errs: errs)
 end 'checkFixedArrayCreateArgs'
 
 // checkFixedArrayCreateCountedArgs refuses create(n) of a fixed array of an element that has no zero value.

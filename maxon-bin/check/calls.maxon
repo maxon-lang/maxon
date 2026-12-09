@@ -201,11 +201,7 @@ function constantSibling(c Checker, p ast.Project, ms ast.ModuleState, callee as
 	if c.constName == "" or typeHasKind(p, ms: ms, t: c.owner, kind: ast.TypeKind.typeParam) or typeHasKind(p, ms: ms, t: c.owner, kind: ast.TypeKind.interfaceTy) 'none'
 		return ast.noFunc
 	end 'none'
-	match consumes methodLookup(c, p: p, ms: ms, t: c.owner, name: ast.nameExprName(ms.tree(), id: callee)) 'lookup'
-		found(fid) then return fid
-		absent then return ast.noFunc
-		ambiguous(_, _) then return ast.noFunc
-	end 'lookup'
+	return uniqueMethod(c, p: p, ms: ms, t: c.owner, name: ast.nameExprName(ms.tree(), id: callee))
 end 'constantSibling'
 
 // namesInstanceSibling is whether a bare name in the initializer of a static let names an instance method of its type, which
@@ -516,6 +512,16 @@ function methodOf(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, na
 	return lookedUp(c, p: p, ms: ms, t: t, name: name, node: node, lookup: methodLookup(c, p: p, ms: ms, t: t, name: name), method: method, errs: errs)
 end 'methodOf'
 
+// uniqueMethod is the method that the name finds for a value of type t, or none where it finds none or two. A caller that
+// would refuse the two asks methodOf.
+function uniqueMethod(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID
+	return match consumes methodLookup(c, p: p, ms: ms, t: t, name: name) 'lookup'
+		found(fid) gives fid
+		absent or
+		ambiguous gives ast.noFunc
+	end 'lookup'
+end 'uniqueMethod'
+
 // lookedUp sets method to the method that a lookup of the name on a value of type t found, or none, and is false where the
 // lookup is ambiguous, which it refuses at node.
 function lookedUp(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, node ast.NodeID, consumes lookup ast.MethodLookup, sets method ast.FuncID, mutates errs diag.ErrorList) returns bool
@@ -797,10 +803,8 @@ function nestedTypeNamed(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let head = ast.memberExprObj(ms.tree(), id: e)
 	var owner = nestedTypeNamed(c, p: p, ms: ms, e: head)
 	if owner == ast.noType 'named'
-		if ms.tree().kindOf(head) != ast.NodeKind.nameExpr then return ast.noType
-		var probe = diag.ErrorList.create(0)
 		var named as ast.TypeID
-		_ = typeNamed(c, p: p, ms: ms, name: head, named: named, errs: probe)
+		_ = typeNamedQuietly(c, p: p, ms: ms, name: head, named: named)
 		owner = named
 	end 'named'
 	if owner == ast.noType or ast.typeKind(ms.types, reads: p.types, t: owner) != kind then return ast.noType
@@ -910,7 +914,7 @@ function callOnType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 			target = p.builtins.arrayCreateZeroedFunc
 		end 'zeroed'
 		if not checkCountedStaticCall(c, p: p, ms: ms, call: call, nt: nt, target: target, errs: errs) then return ast.noType
-		return callFunction(c, p: p, ms: ms, call: call, kind: ast.CallKind.callStatic, target: target, hasGiven: ast.typeEntry(ms.types, reads: p.types, t: nt).typeArgs.count() > 0, given: ast.typeEntry(ms.types, reads: p.types, t: nt).typeArgs.clone(), errs: errs)
+		return callOnInstance(c, p: p, ms: ms, call: call, kind: ast.CallKind.callStatic, target: target, instance: nt, errs: errs)
 	end 'static'
 	if sm != ast.noFunc 'instance'
 		if surfaceOf(p, ms: ms, t: nt) == Surface.buffer and refuseStaticOfNamedType(c, p: p, ms: ms, call: call, t: nt, name: name, errs: errs) 'buffer'
@@ -1099,7 +1103,7 @@ function callMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if not requireNotFrozenChange(c, p: p, ms: ms, call: call, recv: receiver, conv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).selfConv, method: name, errs: errs) 'frozen'
 		return ast.noType
 	end 'frozen'
-	return callFunction(c, p: p, ms: ms, call: call, kind: ast.CallKind.callMethod, target: method, hasGiven: ast.typeEntry(ms.types, reads: p.types, t: content).typeArgs.count() > 0, given: ast.typeEntry(ms.types, reads: p.types, t: content).typeArgs.clone(), errs: errs)
+	return callOnInstance(c, p: p, ms: ms, call: call, kind: ast.CallKind.callMethod, target: method, instance: content, errs: errs)
 end 'callMethod'
 
 // callInterfaceExtension types a call of the method that an extension of an interface adds, on a value of the type
@@ -1118,9 +1122,18 @@ function callInterfaceExtension(mutates c Checker, p ast.Project, mutates ms ast
 	return ast.noType
 end 'callInterfaceExtension'
 
+// interfaceExtensionCall types the call of the method name on a value of the type content that implements the interfaces have,
+// where an extension of one of them adds it. It is none where none does, and some of noType where the lookup or the call was
+// refused.
+function interfaceExtensionCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, content ast.TypeID, have ast.TypeIDList, name String, mutates errs diag.ErrorList) returns Option with ast.TypeID
+	var extended as ast.FuncID
+	if not lookedUp(c, p: p, ms: ms, t: content, name: name, node: call, lookup: ast.interfaceExtensionMethod(p, ms: ms, from: c.modID, have: have, name: name), method: extended, errs: errs) then return Option.some(ast.noType)
+	if extended == ast.noFunc then return Option.none
+	return Option.some(callInterfaceExtension(c, p: p, ms: ms, call: call, receiver: receiver, content: content, method: extended, have: have, errs: errs))
+end 'interfaceExtensionCall'
+
 function callExtensionWith(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, method ast.FuncID, args ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeID
-	queueBorrowFree(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), params: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics), args: args)
-	queueBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), params: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics), args: args)
+	queueInstanceChecks(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), params: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics), args: args)
 	return callFunction(c, p: p, ms: ms, call: call, kind: ast.CallKind.callMethod, target: method, hasGiven: true, given: args, errs: errs)
 end 'callExtensionWith'
 
@@ -1141,6 +1154,13 @@ function requireOwnedResult(c Checker, p ast.Project, ms ast.ModuleState, node a
 	failAt(c, p: p, ms: ms, node: node, code: diag.errUnsupported, msg: "'{name}' returns a borrowed place, and {use} takes a value of its own from it, which a borrowed place does not give; declare it 'returns T' to give a value", errs: errs)
 	return false
 end 'requireOwnedResult'
+
+// callOnInstance types a call of a method or a static function of the type instance, whose type arguments, if it has any, are
+// the ones a generic callee takes.
+function callOnInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, kind ast.CallKind, target ast.FuncID, instance ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let given = ast.typeEntry(ms.types, reads: p.types, t: instance).typeArgs.clone()
+	return callFunction(c, p: p, ms: ms, call: call, kind: kind, target: target, hasGiven: given.count() > 0, given: given, errs: errs)
+end 'callOnInstance'
 
 // callFunction types a call of a function, a method or a static function, once it is known which. given are the type
 // arguments of the instance a method or a static function is called on, which a generic callee takes as they are.
@@ -1310,9 +1330,6 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		var inferred as ast.TypeIDList
 		if not infer(c, p: p, ms: ms, node: call, callee: callee, params: open, specs: filled, ordered: ordered, result: openResult, erasable: ast.TypeIDList.create(0), code: diag.errCannotInfer, cause: diag.ErrorCause.none, args: inferred, errs: errs) then return ast.noType
 		args.append(inferred)
-		queueBorrowFree(c, p: p, ms: ms, off: off, params: generics, args: args)
-		queueBounds(c, p: p, ms: ms, off: off, params: generics, args: args)
-		specs = ast.substituteSpecs(ms.types, reads: p.types, specs: declared, params: generics, args: args)
 	end 'fill' else if not instanced 'infer'
 		let result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).retTy
 		// A static of a generic type called through the type's bare name names no instance of it, which maxon refuses under a
@@ -1329,10 +1346,11 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		var inferred as ast.TypeIDList
 		if not infer(c, p: p, ms: ms, node: call, callee: callee, params: generics, specs: declared, ordered: ordered, result: result, erasable: erasable, code: code, cause: cause, args: inferred, errs: errs) then return ast.noType
 		args = inferred
-		queueBorrowFree(c, p: p, ms: ms, off: off, params: generics, args: args)
-		queueBounds(c, p: p, ms: ms, off: off, params: generics, args: args)
-		specs = ast.substituteSpecs(ms.types, reads: p.types, specs: declared, params: generics, args: args)
 	end 'infer'
+	if not instanced 'checks'
+		queueInstanceChecks(c, p: p, ms: ms, off: off, params: generics, args: args)
+		specs = ast.substituteSpecs(ms.types, reads: p.types, specs: declared, params: generics, args: args)
+	end 'checks'
 	queueMethodBounds(c, p: p, ms: ms, off: off, method: target, args: args)
 	var info = signatureCall(p, ms: ms, kind: kind, fn: target, sig: target, receiver: ast.noType, specs: specs)
 	info.typeArgs = args.clone()
@@ -1496,18 +1514,13 @@ end 'payloadSpecs'
 // boundCall types a call of a method that a type parameter's bounds declare. It is the only method a value of a type
 // parameter has, and it runs the method of whatever type the parameter becomes.
 function boundCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, param ast.TypeID, receiver ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
-	let bounds = boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: param)
-	let looked = errs.count()
-	let req = uniqueBoundRequirement(c, p: p, ms: ms, node: call, param: param, bounds: bounds, name: name, errs: errs)
-	if failedSince(errs, mark: looked) then return ast.noType
+	var req as ast.Requirement
+	if not uniqueBoundRequirement(c, p: p, ms: ms, node: call, param: param, name: name, req: req, errs: errs) then return ast.noType
 	let iface = req.iface
 	let sig = req.sig
 	if sig == ast.noFunc 'notRequired'
-		var extended as ast.FuncID
-		if not lookedUp(c, p: p, ms: ms, t: param, name: name, node: call, lookup: ast.interfaceExtensionMethod(p, ms: ms, from: c.modID, have: bounds, name: name), method: extended, errs: errs) then return ast.noType
-		if extended != ast.noFunc 'extension'
-			return callInterfaceExtension(c, p: p, ms: ms, call: call, receiver: receiver, content: param, method: extended, have: bounds, errs: errs)
-		end 'extension'
+		let added = interfaceExtensionCall(c, p: p, ms: ms, call: call, receiver: receiver, content: param, have: boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: param), name: name, errs: errs)
+		if added.isSome() then return added.unwrap()
 		failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.noBoundRequirement(name, param: nameOfType(p, ms: ms, t: param)), errs: errs)
 		return ast.noType
 	end 'notRequired'
@@ -1520,9 +1533,7 @@ function boundCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		return ast.noType
 	end 'frozen'
 	let at = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: param, req: req)
-	let specs = dispatchedSpecs(at.specs.clone())
-	let calleeName = "{nameOfType(p, ms: ms, t: param)}.{name}"
-	if not recordsCall(c, p: p, ms: ms, call: call, callee: calleeName, info: requirementCall(p, ms: ms, sig: sig, receiver: receiver, specs: specs), receivers: 0, argsChecked: false, sends: false, errs: errs) then return ast.noType
+	if not recordsRequirementCall(c, p: p, ms: ms, call: call, callee: "{nameOfType(p, ms: ms, t: param)}.{name}", sig: sig, receiver: receiver, at: at, errs: errs) then return ast.noType
 	recordUse(c, call: call)
 	return at.result
 end 'boundCall'
@@ -1530,16 +1541,18 @@ end 'boundCall'
 // uniqueBoundRequirement is the requirement named name that one of the bounds of the type parameter param declares, written at
 // node, or one whose sig is noFunc where none does. Two bounds that declare it are an error, since a witness dispatch
 // binds one table slot. The call has a receiver, so a static requirement is no candidate, as in maxon: the first one is
-// the answer only where every requirement of the name is static, for the caller to refuse.
-function uniqueBoundRequirement(mutates c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, param ast.TypeID, bounds ast.TypeIDList, name String, mutates errs diag.ErrorList) returns ast.Requirement
+// the answer only where every requirement of the name is static, for the caller to refuse. It is false where it refused
+// two.
+function uniqueBoundRequirement(mutates c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, param ast.TypeID, name String, sets req ast.Requirement, mutates errs diag.ErrorList) returns bool
 	var bound = ast.noType
-	var req = ast.Requirement.make(ast.noType, sig: ast.noFunc, bindings: ast.TypeIDList.create(0))
+	let bounds = boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: param)
+	req = ast.Requirement.make(ast.noType, sig: ast.noFunc, bindings: ast.TypeIDList.create(0))
 	var firstStatic = ast.Requirement.make(ast.noType, sig: ast.noFunc, bindings: ast.TypeIDList.create(0))
 	for i in 0 upto bounds.count() 'candidates'
 		let named = requirementsTaking(p, ms: ms, named: instanceRequirementsNamed(p, ms: ms, iface: bounds.get(i), name: name, firstStatic: firstStatic), node: node)
 		if named.count() > 1 'inheritedTwice'
 			failAt(c, p: p, ms: ms, node: node, code: diag.errAmbiguousBound, msg: "'{name}' taking {ast.funcEntry(ms.funcs, funcReads: p.funcs, f: named.get(0).sig).params.count()} argument(s) is provided by both {requirementText(p, ms: ms, req: named.get(0))} and {requirementText(p, ms: ms, req: named.get(1))} through the constraints on type parameter '{nameOfType(p, ms: ms, t: param)}' — a witness dispatch binds ONE table slot, and these are two, so there is nothing to choose by. Rename one requirement, or drop one of the constraints", errs: errs)
-			return req
+			return false
 		end 'inheritedTwice'
 		if named.count() == 0 then continue 'candidates'
 		if named.get(0).sig == req.sig 'again'
@@ -1551,13 +1564,13 @@ function uniqueBoundRequirement(mutates c Checker, p ast.Project, ms ast.ModuleS
 		end 'again'
 		if req.sig != ast.noFunc 'ambiguous'
 			failAt(c, p: p, ms: ms, node: node, code: diag.errAmbiguousBound, msg: "the bounds '{nameOfType(p, ms: ms, t: bound)}' and '{nameOfType(p, ms: ms, t: bounds.get(i))}' of '{nameOfType(p, ms: ms, t: param)}' both declare '{name}'; keep only one bound that declares it", errs: errs)
-			return req
+			return false
 		end 'ambiguous'
 		bound = bounds.get(i)
 		req = named.get(0).clone()
 	end 'candidates'
-	if req.sig == ast.noFunc then return firstStatic
-	return req
+	if req.sig == ast.noFunc then req = firstStatic
+	return true
 end 'uniqueBoundRequirement'
 
 // instanceRequirementsNamed are the requirements named name of iface that take a receiver, and sets firstStatic to the
@@ -1578,11 +1591,9 @@ end 'instanceRequirementsNamed'
 // boundOperatorCall types a comparison on two values of the type parameter param as maxon's: a call of the 'equals' (for
 // '==' and '!=') or the 'compare' (for an ordering) that a bound of it declares.
 function boundOperatorCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, op String, param ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let bounds = boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: param)
 	let name = operatorMethod(op)
-	let mark = errs.count()
-	let req = uniqueBoundRequirement(c, p: p, ms: ms, node: e, param: param, bounds: bounds, name: name, errs: errs)
-	if failedSince(errs, mark: mark) then return ast.noType
+	var req as ast.Requirement
+	if not uniqueBoundRequirement(c, p: p, ms: ms, node: e, param: param, name: name, req: req, errs: errs) then return ast.noType
 	if req.sig == ast.noFunc or not meetsOperator(p, ms: ms, f: req.sig, op: op) 'notMet'
 		let change = paramBoundFix(p, ms: ms, fn: c.rootFn, param: param, bound: operatorInterface(op))
 		checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errTypeMismatch, msg: diag.operatorRequiresConformance(op, typeParamName: nameOfType(p, ms: ms, t: param), interfaceName: operatorInterface(op)), fix: change, errs: errs)
@@ -1724,8 +1735,7 @@ function copyCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "an expression with no value cannot be copied", errs: errs)
 		return ast.noType
 	end 'noValue'
-	var visiting = ast.TypeIDList.create(0)
-	if holdsPromise(p, ms: ms, t: t, visiting: visiting) 'promise'
+	if holdsPromise(p, ms: ms, t: t) 'promise'
 		failAt(c, p: p, ms: ms, node: call, code: diag.errPromiseBorrowed, msg: "a promise cannot be borrowed through 'clone': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. `{nameOfType(p, ms: ms, t: t)}` is or holds a promise, and a promise owns a green thread that exactly one owner may reclaim — so a copy would give two of them one thread. `await` the promise and copy a value holding its RESULT", errs: errs)
 		return ast.noType
 	end 'promise'

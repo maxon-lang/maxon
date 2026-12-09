@@ -1478,6 +1478,13 @@ export function copyAdviceText(mutates c Checker, p ast.Project, mutates ms ast.
 	return "'{ast.typeName(ms.types, reads: p.types, t: t)}' cannot be copied ({why}), so {ow}"
 end 'copyAdviceText'
 
+// queueInstanceChecks queues what the verify stage holds the arguments args of the generic with the parameters params to: that
+// the borrow-free parameters take no borrow, and the bounds.
+function queueInstanceChecks(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, params ast.TypeIDList, args ast.TypeIDList)
+	queueBorrowFree(c, p: p, ms: ms, off: off, params: params, args: args)
+	queueBounds(c, p: p, ms: ms, off: off, params: params, args: args)
+end 'queueInstanceChecks'
+
 // queueBounds queues the check of each type argument against its parameter's bounds, which are read at the arguments: a
 // bound may bind an interface's associated type to another of the parameters.
 export function queueBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, params ast.TypeIDList, args ast.TypeIDList)
@@ -1548,6 +1555,18 @@ export function instantiateGeneric(mutates c Checker, p ast.Project, mutates ms 
 	return boundInstance(c, p: p, ms: ms, off: off, base: base, args: args)
 end 'instantiateGeneric'
 
+// instantiateOver is the instance of the generic orig over the one type argument arg.
+function instantiateOver(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, orig ast.TypeID, arg ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	var args = ast.TypeIDList.create(0)
+	args.push(arg)
+	return instantiateGeneric(c, p: p, ms: ms, off: off, orig: orig, args: args, errs: errs)
+end 'instantiateOver'
+
+// instantiateLike is the instance of the generic orig over the type arguments of the instance like.
+function instantiateLike(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, orig ast.TypeID, like ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	return instantiateGeneric(c, p: p, ms: ms, off: off, orig: orig, args: ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: like).typeArgs), errs: errs)
+end 'instantiateLike'
+
 // refusesArity is the one judge of how many arguments a 'with' gives the name it follows, which declares `declared` type
 // parameters, wherever the 'with' is written; an argument is never dropped. listAt is where the parenthesis opens of an
 // interface's binding written as a list, at which maxon refuses the list's surplus.
@@ -1587,8 +1606,7 @@ end 'instantiateTable'
 // boundInstance is the instance of base at args, whose borrow-free parameters and bounds the verify stage holds args to.
 function boundInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, base ast.TypeID, args ast.TypeIDList) returns ast.TypeID
 	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: base).typeParams)
-	queueBorrowFree(c, p: p, ms: ms, off: off, params: params, args: args)
-	queueBounds(c, p: p, ms: ms, off: off, params: params, args: args)
+	queueInstanceChecks(c, p: p, ms: ms, off: off, params: params, args: args)
 	return ast.instantiateType(ms.types, reads: p.types, origin: base, args: args)
 end 'boundInstance'
 
