@@ -219,20 +219,23 @@ function holdable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 			return false
 		end 'refused'
 	end 'judged'
-	let dropping = lacksCap(c, p: p, ms: ms, wantCopy: false, t: src)
-	if dropping.missing 'notDroppable'
-		checkFailFixed(c.modID, off: at, code: diag.errNotDroppable, msg: "a value of '{srcName}' cannot be put in a '{ifaceName}' value, which drops what it holds: {lackWhyText(ms.types, reads: p.types, info: dropping, capName: "Droppable")}; {lackFixText(ms.types, reads: p.types, info: dropping, capName: "Droppable")}", fix: lackBoundFix(p, ms: ms, fn: fn, info: dropping, capName: "Droppable"), errs: errs)
-		return false
-	end 'notDroppable'
+	if refusesLackingCap(c, p: p, ms: ms, at: at, src: src, srcName: srcName, ifaceName: ifaceName, copies: false, fn: fn, errs: errs) then return false
 	if ast.reachesInterface(ms.types, reads: p.types, have: iface, want: p.builtins.copyableTy) 'copyable'
-		let copying = lacksCap(c, p: p, ms: ms, wantCopy: true, t: src)
-		if copying.missing 'notCopyable'
-			checkFailFixed(c.modID, off: at, code: diag.errNotCopyable, msg: "a value of '{srcName}' cannot be put in a '{ifaceName}' value, which every value of is Copyable: {lackWhyText(ms.types, reads: p.types, info: copying, capName: "Copyable")}; {lackFixText(ms.types, reads: p.types, info: copying, capName: "Copyable")}", fix: lackBoundFix(p, ms: ms, fn: fn, info: copying, capName: "Copyable"), errs: errs)
-			return false
-		end 'notCopyable'
+		if refusesLackingCap(c, p: p, ms: ms, at: at, src: src, srcName: srcName, ifaceName: ifaceName, copies: true, fn: fn, errs: errs) then return false
 	end 'copyable'
 	return true
 end 'holdable'
+
+// refusesLackingCap refuses, at at, a value of src put in a value of the interface ifaceName where it is not Copyable, where
+// copies, or not Droppable, with the bound that fn needs where a type parameter is all that lacks it, and is whether it did.
+function refusesLackingCap(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at diag.U32, src ast.TypeID, srcName String, ifaceName String, copies bool, fn ast.FuncID, mutates errs diag.ErrorList) returns bool
+	let lacking = lacksCap(c, p: p, ms: ms, wantCopy: copies, t: src)
+	if not lacking.missing then return false
+	let capName = capabilityName(copies)
+	let holds = "which every value of is Copyable" if copies else "which drops what it holds"
+	checkFailFixed(c.modID, off: at, code: lackCode(copies), msg: "a value of '{srcName}' cannot be put in a '{ifaceName}' value, {holds}: {lackWhyText(ms.types, reads: p.types, info: lacking, capName: capName)}; {lackFixText(ms.types, reads: p.types, info: lacking, capName: capName)}", fix: lackBoundFix(p, ms: ms, fn: fn, info: lacking, capName: capName), errs: errs)
+	return true
+end 'refusesLackingCap'
 
 // verifyBoxes checks that the type of each value the module puts in an interface value implements the interface, by a
 // declaration that the module sees: the conformance that the box is given.

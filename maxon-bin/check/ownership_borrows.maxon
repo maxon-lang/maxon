@@ -177,21 +177,24 @@ function requireOutlivesCall(mutates o Ownership, p ast.Project, ms ast.ModuleSt
 		fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "this value holds a borrow that the compiler cannot follow, so it cannot be {what}; make it from the parameters the caller lends")
 		return
 	end 'untracked'
-	for i in 0 upto b.roots.count() 'roots'
-		if not lentByCaller(o, local: b.roots.get(i), place: true) 'local'
-			let name = o.c.typing.localAt(b.roots.get(i) as Count).name.clone()
-			fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "this value borrows '{name}', which ends when the function returns, so it cannot be {what}: it would outlive what it borrows; make it from a parameter the caller lends, or use it where '{name}' lives")
-			return
-		end 'local'
-	end 'roots'
-	for i in 0 upto b.inherits.count() 'inherits'
-		if not lentByCaller(o, local: b.inherits.get(i), place: false) 'local'
-			let name = o.c.typing.localAt(b.inherits.get(i) as Count).name.clone()
-			fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "this value borrows what '{name}' borrows, which may end before the function returns, so it cannot be {what}; make it from a parameter the caller lends")
-			return
-		end 'local'
-	end 'inherits'
+	if refusesUnlent(o, p: p, locals: b.roots, place: true, site: site, what: what) then return
+	_ = refusesUnlent(o, p: p, locals: b.inherits, place: false, site: site, what: what)
 end 'requireOutlivesCall'
+
+// refusesUnlent refuses the first of locals that does not outlive the call, as lentByCaller judges it with place: a value
+// borrows the place of each local, where place, or carries what each borrows. It is whether it refused one.
+function refusesUnlent(mutates o Ownership, p ast.Project, locals ast.LocalIDList, place bool, site diag.U32, what String) returns bool
+	for i in 0 upto locals.count() 'locals'
+		if not lentByCaller(o, local: locals.get(i), place: place) 'local'
+			let name = o.c.typing.localAt(locals.get(i) as Count).name.clone()
+			let borrowed = "this value borrows '{name}', which ends when the function returns, so it cannot be {what}: it would outlive what it borrows; make it from a parameter the caller lends, or use it where '{name}' lives"
+			let carried = "this value borrows what '{name}' borrows, which may end before the function returns, so it cannot be {what}; make it from a parameter the caller lends"
+			fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: borrowed if place else carried)
+			return true
+		end 'local'
+	end 'locals'
+	return false
+end 'refusesUnlent'
 
 // requireHeldBy refuses storing a value that holds a borrow in a place rooted at the local holder, unless the place
 // borrows it already: the place could outlive what the value borrows. A place rooted at a parameter outlives the call,

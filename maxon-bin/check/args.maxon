@@ -456,13 +456,13 @@ function unifyType(p ast.Project, ms ast.ModuleState, param ast.TypeID, arg ast.
 	end 'parameter'
 	if kind == ast.TypeKind.record or kind == ast.TypeKind.unionTy or kind.isBuiltin() 'instance'
 		if ast.typeKind(ms.types, reads: p.types, t: arg) == kind and ast.originOf(ms.types, reads: p.types, t: param) == ast.originOf(ms.types, reads: p.types, t: arg) 'sameDeclaration'
-			unifyAll(p, ms: ms, param: ast.typeEntry(ms.types, reads: p.types, t: param).typeArgs.clone(), arg: ast.typeEntry(ms.types, reads: p.types, t: arg).typeArgs.clone(), params: params, args: args)
+			unifyTypeArgs(p, ms: ms, param: param, arg: arg, params: params, args: args)
 		end 'sameDeclaration'
 		// An array given where a view of its elements is taken, which a let parameter lends as a view of the whole array
 		// (ast.lendsAsView), fixes the view's element from the array's.
 		let source = ast.originOf(ms.types, reads: p.types, t: arg)
 		if ast.originOf(ms.types, reads: p.types, t: param) == p.builtins.arrayViewOrigin and (source == p.builtins.arrayOrigin or source == p.builtins.fixedArrayOrigin) 'view'
-			unifyAll(p, ms: ms, param: ast.typeEntry(ms.types, reads: p.types, t: param).typeArgs.clone(), arg: ast.typeEntry(ms.types, reads: p.types, t: arg).typeArgs.clone(), params: params, args: args)
+			unifyTypeArgs(p, ms: ms, param: param, arg: arg, params: params, args: args)
 		end 'view'
 	end 'instance'
 end 'unifyType'
@@ -473,11 +473,13 @@ function fixArg(p ast.Project, ms ast.ModuleState, arg ast.TypeID, index Count, 
 	end 'fix'
 end 'fixArg'
 
-function unifyAll(p ast.Project, ms ast.ModuleState, param ast.TypeIDList, arg ast.TypeIDList, params ast.TypeIDList, mutates args ast.TypeIDList)
-	for i in 0 upto param.count() 'each'
-		if i < arg.count() then unifyType(p, ms: ms, param: param.get(i), arg: arg.get(i), params: params, args: args)
+// unifyTypeArgs unifies each type argument of param with arg's at the same index, where arg has one.
+function unifyTypeArgs(p ast.Project, ms ast.ModuleState, param ast.TypeID, arg ast.TypeID, params ast.TypeIDList, mutates args ast.TypeIDList)
+	let given = ast.typeEntry(ms.types, reads: p.types, t: arg).typeArgs.count()
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: param).typeArgs.count() 'each'
+		if i < given then unifyType(p, ms: ms, param: ast.typeEntry(ms.types, reads: p.types, t: param).typeArgAt(i), arg: ast.typeEntry(ms.types, reads: p.types, t: arg).typeArgAt(i), params: params, args: args)
 	end 'each'
-end 'unifyAll'
+end 'unifyTypeArgs'
 
 // unifyBounds fixes the type parameters that a bound binds an associated type to, from what the fixed argument's
 // declaration that code in the module from sees binds it to: 'where S implements Cursor with E' takes E from the
@@ -492,7 +494,7 @@ function unifyBounds(p ast.Project, mutates ms ast.ModuleState, from diag.Module
 			if ast.typeEntry(ms.types, reads: p.types, t: bound).typeArgs.count() == 0 then continue 'bounds'
 			let declared = conformanceTo(p, ms: ms, from: from, t: arg, iface: ast.originOf(ms.types, reads: p.types, t: bound))
 			if declared != ast.noType 'found'
-				unifyAll(p, ms: ms, param: ast.typeEntry(ms.types, reads: p.types, t: bound).typeArgs.clone(), arg: ast.typeEntry(ms.types, reads: p.types, t: declared).typeArgs.clone(), params: params, args: args)
+				unifyTypeArgs(p, ms: ms, param: bound, arg: declared, params: params, args: args)
 			end 'found'
 		end 'bounds'
 	end 'each'

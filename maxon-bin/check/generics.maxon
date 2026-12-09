@@ -235,10 +235,8 @@ function checkInterface(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	queueBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: site), params: ast.requirementParams(ms.types, reads: p.types, iface: ifaceOrig), args: requirementArgs(p, ms: ms, iface: iface, own: own))
 	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
 	for req in reqs 'sigs'
-		let mark = errs.count()
 		let bound = boundByConformance(c, p: p, ms: ms, own: own, req: req)
-		requireImplements(c, p: p, ms: ms, site: site, nt: orig, own: own, req: bound, inherited: req.iface != iface, conditional: conditional, lacks: lacks, errs: errs)
-		if failedSince(errs, mark: mark) then return
+		if not requireImplements(c, p: p, ms: ms, site: site, nt: orig, own: own, req: bound, inherited: req.iface != iface, conditional: conditional, lacks: lacks, errs: errs) then return
 	end 'sigs'
 end 'checkInterface'
 
@@ -281,12 +279,11 @@ function requireCapabilities(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: iface)).name.clone()
 	let copies = ast.reachesInterface(ms.types, reads: p.types, have: iface, want: p.builtins.copyableTy)
 	if copies or ast.reachesInterface(ms.types, reads: p.types, have: iface, want: p.builtins.droppableTy) 'extends'
-		let capName = "Copyable" if copies else "Droppable"
+		let capName = capabilityName(copies)
 		let own = ast.selfType(ms.types, reads: p.types, declTy: nt)
 		let lacking = lacksCap(c, p: p, ms: ms, wantCopy: copies, t: own)
 		if lacking.missing 'lacks'
-			let code = diag.errNotCopyable if copies else diag.errNotDroppable
-			failAt(c, p: p, ms: ms, node: site, code: code, msg: "'{nameOfType(p, ms: ms, t: own)}' cannot implement {ifaceName}, which extends {capName}: {lackWhyText(ms.types, reads: p.types, info: lacking, capName: capName)}; {lackFixText(ms.types, reads: p.types, info: lacking, capName: capName)}", errs: errs)
+			failAt(c, p: p, ms: ms, node: site, code: lackCode(copies), msg: "'{nameOfType(p, ms: ms, t: own)}' cannot implement {ifaceName}, which extends {capName}: {lackWhyText(ms.types, reads: p.types, info: lacking, capName: capName)}; {lackFixText(ms.types, reads: p.types, info: lacking, capName: capName)}", errs: errs)
 			return false
 		end 'lacks'
 	end 'extends'
@@ -303,7 +300,9 @@ end 'refusesAParameter'
 
 // requireImplements files what an implementation lacks of one requirement: the requirement when the method is missing,
 // with the interface it comes from when it is inherited, and the method beside the requirement when its signature differs.
-function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, nt ast.TypeID, own ast.TypeID, req ast.Requirement, inherited bool, conditional bool, mutates lacks Shortfall, mutates errs diag.ErrorList)
+// It is false where it refused the implementation in errs instead: the method's lookup, a 'where' of the method or a lazy
+// witness.
+function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, nt ast.TypeID, own ast.TypeID, req ast.Requirement, inherited bool, conditional bool, mutates lacks Shortfall, mutates errs diag.ErrorList) returns bool
 	let iface = req.iface
 	let sig = req.sig
 	let want = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: own, req: req)
@@ -311,35 +310,35 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	let typeName = ast.typeEntry(ms.types, reads: p.types, t: nt).name.clone()
 	let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone()
 	var m as ast.FuncID
-	if not methodOf(c, p: p, ms: ms, t: nt, name: sigName, node: site, method: m, errs: errs) then return
+	if not methodOf(c, p: p, ms: ms, t: nt, name: sigName, node: site, method: m, errs: errs) then return false
 	// A method a parameter of which an error refused may meet the requirement once it is mended: its error is the one
 	// reported.
-	if m != ast.noFunc and refusesAParameter(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).params) then return
+	if m != ast.noFunc and refusesAParameter(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).params) then return true
 	if m != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).bounds.count() > 0 and not (conditional and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).bounds.count() == ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).conditionalBounds) 'ownBounds'
 		failAt(c, p: p, ms: ms, node: site, code: diag.errConformance, msg: "'{typeName}' says it implements {ifaceName}, but its method '{sigName}' adds a 'where' on the type's parameters, so '{typeName}' would implement {ifaceName} only for some instances: remove the 'where' from the method, or put the bound on the type", errs: errs)
-		return
+		return false
 	end 'ownBounds'
 	if m != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).throwsUndeclared 'undeclaredThrows'
 		lacks.addWrong("{sigName}() cannot meet {ifaceName}'s requirement, whose 'throws' names no declared enum or union: name the error enum or union in {ifaceName}", fix: diag.Fix.none())
-		return
+		return true
 	end 'undeclaredThrows'
 	let sigConv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).selfConv
 	let sigStatic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).isStatic
 	let sigResult = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).result
 	let sigBrand = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retBrand
 	if m != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).isStatic == sigStatic and (sigStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).selfConv == sigConv) and witnessMatches(c, p: p, ms: ms, m: m, own: own, wantSpecs: want.specs, wantReturn: want.result, wantError: want.thrown, wantResult: sigResult, wantBrand: sigBrand) 'matches'
-		if refusesLazyWitness(c, p: p, ms: ms, site: site, m: m, typeName: typeName, ifaceName: ifaceName, errs: errs) then return
+		if refusesLazyWitness(c, p: p, ms: ms, site: site, m: m, typeName: typeName, ifaceName: ifaceName, errs: errs) then return false
 		noteRequirementMet(c, p: p, ms: ms, site: site, req: req, method: m)
-		return
+		return true
 	end 'matches'
 	let wanted = requiredSignatureText(p, ms: ms, req: req, own: own)
 	if m == ast.noFunc and inherited 'absentInherited'
 		lacks.missing.push("{wanted} (from {ifaceName})")
-		return
+		return true
 	end 'absentInherited'
 	if m == ast.noFunc 'absent'
 		lacks.missing.push(wanted)
-		return
+		return true
 	end 'absent'
 	// A method that meets the requirement but for a receiver it does not declare mutable is mended by declaring it so, as
 	// a body that changes its receiver is: the requirement says the caller lends the receiver to be changed.
@@ -351,7 +350,7 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 			fix = mutatesSelfFix(ms.tree(), method: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).nodeID)
 		end 'here'
 		lacks.addWrong("{sigName}() does not declare 'mutates self' (expected {sigName}(mutates self), as {ifaceName} declares it)", fix: fix)
-		return
+		return true
 	end 'receiver'
 	// One that gives a value where the requirement lends a place is mended by lending it, which its return checks.
 	let mResult = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).result
@@ -361,9 +360,10 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 			fix = borrowedResultFix(ms.tree(), method: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).nodeID)
 		end 'here'
 		lacks.addWrong("{sigName}() gives a value where {ifaceName} lends a place (expected {wanted})", fix: fix)
-		return
+		return true
 	end 'lends'
 	lacks.addWrong("{methodSignatureText(p, ms: ms, m: m)} (expected {wanted})", fix: diag.Fix.none())
+	return true
 end 'requireImplements'
 
 // methodSignatureText is the signature of the method m as an incomplete implementation lists it.

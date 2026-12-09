@@ -369,9 +369,14 @@ function checkFactoryHandle(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		failAt(c, p: p, ms: ms, node: e, code: diag.errSelfHandleOffMessage, msg: "'self.handle' is the handle of the service a factory starts, and the factory '{name}' throws, so it runs where the spawn is, before its service exists: send the handle what it needs once the spawn has given it, or make the factory throw nothing", errs: errs)
 		return ast.noType
 	end 'throws'
+	return selfHandleOf(c, p: p, ms: ms, e: e, state: state, errs: errs)
+end 'checkFactoryHandle'
+
+// selfHandleOf records e as `self.handle` of the service whose state is state, and is the type of that handle.
+function selfHandleOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, state ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	c.typing.members.insert(e as Count, value: ast.MemberInfo.make(ast.MemberKind.memberSelfHandle, ownerTy: state))
 	return instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: p.builtins.serviceOrigin, arg: state, errs: errs)
-end 'checkFactoryHandle'
+end 'selfHandleOf'
 
 // refusePrimitiveMember refuses a member read after the name of a primitive type that no static let of an extension answers:
 // a static or an instance method is no function value, and anything else is no member of the type.
@@ -533,11 +538,7 @@ end 'bodyStaticOf'
 function readTypeStatic(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, obj ast.NodeID, nt ast.TypeID, consumes ref ast.DeclRef, mutates errs diag.ErrorList) returns ast.TypeID
 	let member = ast.memberExprName(ms.tree(), id: e).clone()
 	let off = offsetOf(c, p: p, ms: ms, node: e)
-	let level = ast.declLevel(p, ref: ref)
-	if ref.module != c.modID and not ast.isVisibleFrom(p, v: level, owner: ref.module, from: c.modID) 'hidden'
-		checkFail(c.modID, off: off, code: diag.errNotExported, msg: ast.notVisible(p, name: ast.declName(p, ref: ref), v: level, owner: ref.module, from: c.modID), errs: errs)
-		return ast.noType
-	end 'hidden'
+	if refusesHiddenDecl(c, p: p, ref: ref, off: off, errs: errs) then return ast.noType
 	let origin = ast.originOf(ms.types, reads: p.types, t: nt)
 	let throughInstance = ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams.count() > 0 and ast.typeEntry(ms.types, reads: p.types, t: nt).typeArgs.count() > 0
 	let instanceOf = instanceOfConstant(p, ms: ms, ref: ref)
@@ -759,25 +760,37 @@ function checkSelfHandle(mutates c Checker, p ast.Project, mutates ms ast.Module
 		failAt(c, p: p, ms: ms, node: e, code: diag.errSelfHandleOffMessage, msg: "'self.handle' is the handle of the service whose message runs, and only a message of '{stateName}', an export or public instance method, runs on one: pass the handle as a parameter to the function that needs it", errs: errs)
 		return ast.noType
 	end 'offMessage'
-	c.typing.members.insert(e as Count, value: ast.MemberInfo.make(ast.MemberKind.memberSelfHandle, ownerTy: content))
-	return instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: p.builtins.serviceOrigin, arg: content, errs: errs)
+	return selfHandleOf(c, p: p, ms: ms, e: e, state: content, errs: errs)
 end 'checkSelfHandle'
 
 // checkFieldMember types 'record.field', which the module must be able to name.
 function checkFieldMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, rt ast.TypeID, member String, mutates errs diag.ErrorList) returns ast.TypeID
 	let index = fieldIndexNamed(p, ms: ms, rt: rt, name: member)
-	let orig = ast.originOf(ms.types, reads: p.types, t: rt)
-	let level = ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(index).level
-	let owner = ast.typeEntry(ms.types, reads: p.types, t: orig).decl.module
-	if not ast.isVisibleFrom(p, v: level, owner: owner, from: c.modID) 'hidden'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errFieldNotExported, msg: "field {ast.notVisible(p, name: "{nameOfType(p, ms: ms, t: rt)}.{member}", v: level, owner: owner, from: c.modID)}", errs: errs)
-		return ast.noType
-	end 'hidden'
+	if refusesHiddenField(c, p: p, ms: ms, e: e, record: rt, index: index, errs: errs) then return ast.noType
 	var info = ast.MemberInfo.make(ast.MemberKind.memberField, ownerTy: rt)
 	info.fieldIndex = index
 	c.typing.members.insert(e as Count, value: info)
 	return ast.fieldType(ms.types, reads: p.types, owner: rt, index: index)
 end 'checkFieldMember'
+
+// refusesHiddenDecl refuses, at off, the declaration ref of another module where this module cannot name it, and is whether
+// it did.
+function refusesHiddenDecl(c Checker, p ast.Project, ref ast.DeclRef, off diag.U32, mutates errs diag.ErrorList) returns bool
+	if ref.module == c.modID or ast.declVisibleFrom(p, ref: ref, from: c.modID) then return false
+	checkFail(c.modID, off: off, code: diag.errNotExported, msg: ast.notVisible(p, name: ast.declName(p, ref: ref), v: ast.declLevel(p, ref: ref), owner: ref.module, from: c.modID), errs: errs)
+	return true
+end 'refusesHiddenDecl'
+
+// refusesHiddenField refuses, at e, the field at index of record where the module cannot name it, and is whether it did.
+function refusesHiddenField(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, record ast.TypeID, index Count, mutates errs diag.ErrorList) returns bool
+	let orig = ast.originOf(ms.types, reads: p.types, t: record)
+	let level = ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(index).level
+	let owner = ast.typeEntry(ms.types, reads: p.types, t: orig).decl.module
+	if ast.isVisibleFrom(p, v: level, owner: owner, from: c.modID) then return false
+	let name = "{nameOfType(p, ms: ms, t: record)}.{ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(index).name}"
+	failAt(c, p: p, ms: ms, node: e, code: diag.errFieldNotExported, msg: "field {ast.notVisible(p, name: name, v: level, owner: owner, from: c.modID)}", errs: errs)
+	return true
+end 'refusesHiddenField'
 
 function builtinMemberType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, member String, mutates errs diag.ErrorList) returns ast.TypeID
 	let isEnum = kindOfType(p, ms: ms, t: t) == ast.TypeKind.enumTy

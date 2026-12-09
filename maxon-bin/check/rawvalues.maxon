@@ -140,16 +140,11 @@ end 'rawBackingField'
 // the case: a scalar, since the record it is a field of is made for the read and gone after it.
 function rawFieldType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, index Count, mutates errs diag.ErrorList) returns ast.TypeID
 	let record = ast.rawTypeOf(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t))
-	let orig = ast.originOf(ms.types, reads: p.types, t: record)
-	let field = ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(index).clone()
-	let owner = ast.typeEntry(ms.types, reads: p.types, t: orig).decl.module
-	if not ast.isVisibleFrom(p, v: field.level, owner: owner, from: c.modID) 'hidden'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errFieldNotExported, msg: "field {ast.notVisible(p, name: "{nameOfType(p, ms: ms, t: record)}.{field.name}", v: field.level, owner: owner, from: c.modID)}", errs: errs)
-		return ast.noType
-	end 'hidden'
+	if refusesHiddenField(c, p: p, ms: ms, e: e, record: record, index: index, errs: errs) then return ast.noType
 	let ft = ast.fieldType(ms.types, reads: p.types, owner: record, index: index)
 	if isManagedOwn(p, ms: ms, t: ft) 'managed'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "Unsupported: the field '{field.name}' of the raw value of '{nameOfType(p, ms: ms, t: t)}' holds a value that is made with the raw value, so it is not read off the case: write '.rawValue.{field.name}'", errs: errs)
+		let field = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: record)).fieldAt(index).name.clone()
+		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "Unsupported: the field '{field}' of the raw value of '{nameOfType(p, ms: ms, t: t)}' holds a value that is made with the raw value, so it is not read off the case: write '.rawValue.{field}'", errs: errs)
 		return ast.noType
 	end 'managed'
 	return ft
