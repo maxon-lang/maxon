@@ -93,8 +93,7 @@ function sendMessage(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let ok = l.b.newBlock()
 	let failed = reserveFailed(l, status: status)
 	let stub = stoppedFailure(l, p: p, ms: ms, c: c, status: status, captures: captures, mark: mark)
-	l.b.terminate(l.cur, t: newBranch(failed, ifTrue: stub, ifFalse: ok))
-	l.cur = ok
+	branch(l, cond: failed, ifTrue: stub, ifFalse: ok, next: ok)
 	var reply = noReg
 	if c.info.replyKept 'kept'
 		reply = entry(l, p: p, site: site, symbol: Rt.rtReplyNew, kind: IrKind.kindManaged, args: RegList.create(0))
@@ -195,8 +194,7 @@ function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		let open = l.b.newBlock()
 		let word = konst(l, value: try (slot - 1) as Word otherwise panic("ir: a pending word past a word"))
 		let held = entry(l, p: p, site: site, symbol: Rt.rtServicePendingHeld, kind: IrKind.kindScalar, args: argsOf2(handle, b: word))
-		l.b.terminate(l.cur, t: newBranch(held, ifTrue: pending, ifFalse: open))
-		l.cur = open
+		branch(l, cond: held, ifTrue: pending, ifFalse: open, next: open)
 	end 'coalescing'
 	let status = entry(l, p: p, site: site, symbol: Rt.rtServiceTryReserve, kind: IrKind.kindScalar, args: argsOf1(handle))
 	let queued = l.b.newBlock()
@@ -206,18 +204,15 @@ function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let refused = l.b.newBlock()
 	let done = l.b.newBlock()
 	let taken = compareWith(l, op: CmpOp.cmpEq, a: status, value: 0 as Word, unsigned: false)
-	l.b.terminate(l.cur, t: newBranch(taken, ifTrue: queued, ifFalse: notTaken))
-	l.cur = notTaken
+	branch(l, cond: taken, ifTrue: queued, ifFalse: notTaken, next: notTaken)
 	let stopped = sendStopped(l, p: p, ms: ms, send: c.node, status: status)
 	let isBehind = compareWith(l, op: CmpOp.cmpEq, a: status, value: sendBehind, unsigned: false)
-	l.b.terminate(l.cur, t: newBranch(isBehind, ifTrue: behind, ifFalse: stopped))
-	l.cur = behind
+	branch(l, cond: isBehind, ifTrue: behind, ifFalse: stopped, next: behind)
 	let message = arrivingMessage(l, p: p, ms: ms, handler: c.info.fn, captures: captures)
 	let answer = admitted(l, p: p, ms: ms, site: site, handle: handle, policy: handler.policy, message: message)
 	let notQueue = l.b.newBlock()
 	let queues = compareWith(l, op: CmpOp.cmpEq, a: answer, value: admitQueue, unsigned: false)
-	l.b.terminate(l.cur, t: newBranch(queues, ifTrue: queue, ifFalse: notQueue))
-	l.cur = notQueue
+	branch(l, cond: queues, ifTrue: queue, ifFalse: notQueue, next: notQueue)
 	let replaces = compareWith(l, op: CmpOp.cmpEq, a: answer, value: admitReplacePending, unsigned: false)
 	if pending != noBlock 'coalescing'
 		l.b.terminate(l.cur, t: newBranch(replaces, ifTrue: pending, ifFalse: refused))
@@ -416,8 +411,7 @@ function replacePending(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let replaced = l.b.newBlock()
 	let first = l.b.newBlock()
 	let empty = compareWith(l, op: CmpOp.cmpEq, a: left, value: 0 as Word, unsigned: false)
-	l.b.terminate(l.cur, t: newBranch(empty, ifTrue: first, ifFalse: replaced))
-	l.cur = replaced
+	branch(l, cond: empty, ifTrue: first, ifFalse: replaced, next: replaced)
 	let drop = dropType(l, p: p, ms: ms, t: boxTy)
 	emitDropReg(l, src: left, ty: drop)
 	l.b.terminate(l.cur, t: newBranch(refused, ifTrue: stopped, ifFalse: done))
@@ -597,8 +591,7 @@ type FailurePaths
 		let failedBlock = l.b.newBlock()
 		let paths = FailurePaths{returned: l.b.newBlock(), join: l.b.newBlock()}
 		let failed = compareWith(l, op: CmpOp.cmpNe, a: err, value: 0 as Word, unsigned: false)
-		l.b.terminate(l.cur, t: newBranch(failed, ifTrue: failedBlock, ifFalse: paths.returned))
-		l.cur = failedBlock
+		branch(l, cond: failed, ifTrue: failedBlock, ifFalse: paths.returned, next: failedBlock)
 		return paths
 	end 'split'
 
@@ -672,8 +665,7 @@ function lowerReplyAnswer(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let answered = l.b.newBlock()
 	let unanswered = l.b.newBlock()
 	let done = l.b.newBlock()
-	l.b.terminate(l.cur, t: newBranch(held, ifTrue: answered, ifFalse: unanswered))
-	l.cur = answered
+	branch(l, cond: held, ifTrue: answered, ifFalse: unanswered, next: answered)
 	let value = boxed(l, p: p, ms: ms, v: argAt(args, index: 0), t: valueTy)
 	entryVoid(l, p: p, site: site, symbol: Rt.rtReplyAnswer, args: argsOf2(recv, b: value))
 	l.b.terminate(l.cur, t: newJump(done))
@@ -778,8 +770,7 @@ end 'endStateOf'
 function endStateIf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, closed Reg, handle Reg, handleTy ast.TypeID)
 	let queue = l.b.newBlock()
 	let done = l.b.newBlock()
-	l.b.terminate(l.cur, t: newBranch(closed, ifTrue: queue, ifFalse: done))
-	l.cur = queue
+	branch(l, cond: closed, ifTrue: queue, ifFalse: done, next: queue)
 	endState(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), body: c.info.body, handle: handle, handleTy: handleTy)
 	l.b.terminate(l.cur, t: newJump(done))
 	l.cur = done
@@ -842,8 +833,7 @@ function dropStateIfLast(mutates inner Lowerer, mutates l Lowerer, p ast.Project
 	let last = entry(inner, p: p, site: site, symbol: Rt.rtServiceStateEnds, kind: IrKind.kindScalar, args: argsOf1(state))
 	let taken = inner.b.newBlock()
 	let done = inner.b.newBlock()
-	inner.b.terminate(inner.cur, t: newBranch(last, ifTrue: taken, ifFalse: done))
-	inner.cur = taken
+	branch(inner, cond: last, ifTrue: taken, ifFalse: done, next: taken)
 	let value = newReg(inner, kind: IrKind.kindManaged)
 	emit(inner, i: newMoveAt(value, addr: state))
 	let empty = konst(inner, value: 0 as Word)
@@ -882,8 +872,7 @@ function stopOwn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s
 	let closed = entry(l, p: p, site: site, symbol: symbol, kind: IrKind.kindScalar, args: RegList.create(0))
 	let queue = l.b.newBlock()
 	let done = l.b.newBlock()
-	l.b.terminate(l.cur, t: newBranch(closed, ifTrue: queue, ifFalse: done))
-	l.cur = queue
+	branch(l, cond: closed, ifTrue: queue, ifFalse: done, next: queue)
 	let handle = entry(l, p: p, site: site, symbol: Rt.rtServiceCurrent, kind: IrKind.kindScalar, args: RegList.create(0))
 	endState(l, p: p, ms: ms, site: site, body: body, handle: handle, handleTy: handleTy)
 	l.b.terminate(l.cur, t: newJump(done))
@@ -973,22 +962,12 @@ function startShedding(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 	var dropped = noBlock
 	if mayShed then dropped = inner.b.newBlock()
 	if stops 'stops'
-		let stopped = inner.b.newBlock()
-		let open = inner.b.newBlock()
-		let stoppedWord = konst(inner, value: shedStoppedWord)
-		let isStopped = compare(inner, op: CmpOp.cmpEq, a: status, b: stoppedWord, unsigned: false)
-		inner.b.terminate(inner.cur, t: newBranch(isStopped, ifTrue: stopped, ifFalse: open))
-		inner.cur = stopped
-		dropUnhandled(inner, l: l, p: p, ms: ms, site: site, handler: c.info.fn, state: state, unhandled: unhandled, failure: ast.serviceStoppedCaseName)
-		inner.cur = open
+		leaveWhereStopped(inner, l: l, p: p, ms: ms, site: site, handler: c.info.fn, state: state, unhandled: unhandled, status: status, stoppedWord: shedStoppedWord)
 	end 'stops'
-	let dueWord = konst(inner, value: shedDueWord)
-	let isDue = compare(inner, op: CmpOp.cmpEq, a: status, b: dueWord, unsigned: false)
-	inner.b.terminate(inner.cur, t: newBranch(isDue, ifTrue: due, ifFalse: notDue))
-	inner.cur = notDue
+	let isDue = compareWith(inner, op: CmpOp.cmpEq, a: status, value: shedDueWord, unsigned: false)
+	branch(inner, cond: isDue, ifTrue: due, ifFalse: notDue, next: notDue)
 	if mayShed 'marked'
-		let droppedWord = konst(inner, value: shedDroppedWord)
-		let isDropped = compare(inner, op: CmpOp.cmpEq, a: status, b: droppedWord, unsigned: false)
+		let isDropped = compareWith(inner, op: CmpOp.cmpEq, a: status, value: shedDroppedWord, unsigned: false)
 		inner.b.terminate(inner.cur, t: newBranch(isDropped, ifTrue: dropped, ifFalse: run))
 	end 'marked' else 'kept'
 		inner.b.terminate(inner.cur, t: newJump(run))
@@ -997,8 +976,7 @@ function startShedding(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 	runSheds(inner, l: l, p: p, ms: ms, site: site, decl: decl, state: state, horizon: horizon)
 	if mayShed 'shedNow'
 		let marked = entry(inner, p: p, site: site, symbol: Rt.rtServiceShedMarked, kind: IrKind.kindScalar, args: argsOf1(state))
-		inner.b.terminate(inner.cur, t: newBranch(marked, ifTrue: dropped, ifFalse: run))
-		inner.cur = dropped
+		branch(inner, cond: marked, ifTrue: dropped, ifFalse: run, next: dropped)
 		dropUnhandled(inner, l: l, p: p, ms: ms, site: site, handler: c.info.fn, state: state, unhandled: unhandled, failure: ast.busyCaseName)
 	end 'shedNow' else 'noShed'
 		inner.b.terminate(inner.cur, t: newJump(run))
@@ -1022,15 +1000,19 @@ end 'handlerStops'
 function startStopping(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, state Reg, unhandled Unhandled)
 	let site = siteOf(l, p: p, node: c.node)
 	let status = entry(inner, p: p, site: site, symbol: Rt.rtServiceStopStart, kind: IrKind.kindScalar, args: argsOf1(state))
-	let stopped = inner.b.newBlock()
-	let run = inner.b.newBlock()
-	let stoppedWord = konst(inner, value: stopStoppedWord)
-	let isStopped = compare(inner, op: CmpOp.cmpEq, a: status, b: stoppedWord, unsigned: false)
-	inner.b.terminate(inner.cur, t: newBranch(isStopped, ifTrue: stopped, ifFalse: run))
-	inner.cur = stopped
-	dropUnhandled(inner, l: l, p: p, ms: ms, site: site, handler: c.info.fn, state: state, unhandled: unhandled, failure: ast.serviceStoppedCaseName)
-	inner.cur = run
+	leaveWhereStopped(inner, l: l, p: p, ms: ms, site: site, handler: c.info.fn, state: state, unhandled: unhandled, status: status, stoppedWord: stopStoppedWord)
 end 'startStopping'
+
+// leaveWhereStopped ends a message whose service was stopped at once, which its start's answer status says by being
+// stoppedWord: the message is not handled and answers serviceStopped. The body goes on in a new block where it was not.
+function leaveWhereStopped(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, handler ast.FuncID, state Reg, unhandled Unhandled, status Reg, stoppedWord Word)
+	let stopped = inner.b.newBlock()
+	let open = inner.b.newBlock()
+	let isStopped = compareWith(inner, op: CmpOp.cmpEq, a: status, value: stoppedWord, unsigned: false)
+	branch(inner, cond: isStopped, ifTrue: stopped, ifFalse: open, next: stopped)
+	dropUnhandled(inner, l: l, p: p, ms: ms, site: site, handler: handler, state: state, unhandled: unhandled, failure: ast.serviceStoppedCaseName)
+	inner.cur = open
+end 'leaveWhereStopped'
 
 // runSheds calls the shed of each shedding policy of the service type decl, in their order, with a view of the union of
 // its kinds: on the field that holds it, or on a value of a policy type that holds nothing.
@@ -1213,8 +1195,7 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let run = inner.b.newBlock()
 	let zero = konst(inner, value: 0 as Word)
 	let isDropped = compare(inner, op: CmpOp.cmpNe, a: status, b: zero, unsigned: false)
-	inner.b.terminate(inner.cur, t: newBranch(isDropped, ifTrue: dropped, ifFalse: run))
-	inner.cur = dropped
+	branch(inner, cond: isDropped, ifTrue: dropped, ifFalse: run, next: dropped)
 	emitDropReg(inner, src: box, ty: dropType(l, p: p, ms: ms, t: messages))
 	inner.b.terminate(inner.cur, t: newRet(zero))
 	inner.cur = run
@@ -1227,10 +1208,8 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		if not postedKind(p, ms: ms, decl: decl, kind: kind) then continue 'cases'
 		let handles = inner.b.newBlock()
 		let next = inner.b.newBlock()
-		let caseWord = konst(inner, value: i as Word)
-		let hit = compare(inner, op: CmpOp.cmpEq, a: tag, b: caseWord, unsigned: false)
-		inner.b.terminate(inner.cur, t: newBranch(hit, ifTrue: handles, ifFalse: next))
-		inner.cur = handles
+		let hit = compareWith(inner, op: CmpOp.cmpEq, a: tag, value: i as Word, unsigned: false)
+		branch(inner, cond: hit, ifTrue: handles, ifFalse: next, next: handles)
 		postedHandler(inner, l: l, p: p, ms: ms, decl: decl, messages: messages, caseIndex: i, kind: kind, state: stateReg, box: box)
 		inner.b.terminate(inner.cur, t: newRet(zero))
 		inner.cur = next

@@ -112,19 +112,23 @@ export let pathSeparator = 92 as Byte
 
 export let otherSeparator = 47 as Byte
 
-// failing calls an OS entry that can fail, giving it the address of its error word last, and goes on only when the entry
-// did not fail; dst is noReg for an entry that returns nothing.
-function failing(mutates l Lowerer, p ast.Project, ms ast.ModuleState, site diag.Site, dst Reg, symbol Rt, args RegList) returns Reg
+// entryWithError calls an OS entry that can fail, giving it the address of its error word last, and gives that word, 0 where
+// the entry did not fail; dst is noReg for an entry that returns nothing.
+function entryWithError(mutates l Lowerer, p ast.Project, site diag.Site, dst Reg, symbol Rt, args RegList) returns Reg
 	let errSlot = l.b.f.newSlot(IrKind.kindScalar)
 	var all = args.clone()
 	all.push(slotAddr(l, slot: errSlot))
 	emitEntry(l, p: p, site: site, dst: dst, symbol: symbol, args: all, routine: ast.noFunc)
-	let err = load(l, slot: errSlot)
-	let ok = l.b.newBlock()
-	let clear = compareWith(l, op: CmpOp.cmpEq, a: err, value: 0 as Word, unsigned: false)
+	return load(l, slot: errSlot)
+end 'entryWithError'
+
+// failing is entryWithError that goes on only where the entry did not fail, giving its result, or 0 for an entry that
+// returns nothing.
+function failing(mutates l Lowerer, p ast.Project, ms ast.ModuleState, site diag.Site, dst Reg, symbol Rt, args RegList) returns Reg
+	let err = entryWithError(l, p: p, site: site, dst: dst, symbol: symbol, args: args)
 	let stub = failure(l, p: p, ms: ms, errorCase: 0 as Count, err: err, errDrop: ast.noType)
-	l.b.terminate(l.cur, t: newBranch(clear, ifTrue: ok, ifFalse: stub))
-	l.cur = ok
+	continueUnlessFailed(l, err: err, failed: stub)
+	if dst == noReg then return konst(l, value: 0 as Word)
 	return dst
 end 'failing'
 
@@ -456,21 +460,10 @@ let invalidPathText = "FilePath: invalid path"
 
 // lowerFilePathInit is `FilePath from "text"`: FilePath.from, which stops the program where it would throw.
 function lowerFilePathInit(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let errSlot = l.b.f.newSlot(IrKind.kindScalar)
 	let dst = newReg(l, kind: IrKind.kindString)
-	var all = argsOf1(argAt(args, index: 0))
-	all.push(slotAddr(l, slot: errSlot))
-	emitEntry(l, p: p, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: Rt.rtOsPathFrom, args: all, routine: ast.noFunc)
-	let err = load(l, slot: errSlot)
-	let ok = l.b.newBlock()
-	let refused = l.b.newBlock()
+	let err = entryWithError(l, p: p, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: Rt.rtOsPathFrom, args: argsOf1(argAt(args, index: 0)))
 	let clear = compareWith(l, op: CmpOp.cmpEq, a: err, value: 0 as Word, unsigned: false)
-	l.b.terminate(l.cur, t: newBranch(clear, ifTrue: ok, ifFalse: refused))
-	l.cur = refused
-	let message = strReg(l, value: invalidPathText.clone())
-	emitCallRuntime(l, dst: noReg, symbol: Rt.rtPanic, args: argsOf1(message), routine: ast.noFunc)
-	l.b.terminate(l.cur, t: newTrap())
-	l.cur = ok
+	requireOrTrap(l, cond: clear, message: invalidPathText)
 	return builtinRecord(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node), values: argsOf1(dst))
 end 'lowerFilePathInit'
 
@@ -503,8 +496,7 @@ end 'isExecutable'
 function lowerFileWriteText(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let path = pathText(l, path: argAt(args, index: 0))
 	let executable = isExecutable(l, mode: argAt(args, index: 2))
-	_ = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsWriteTextMode, args: argsOf3(path, b: argAt(args, index: 1), c: executable))
-	return konst(l, value: 0 as Word)
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsWriteTextMode, args: argsOf3(path, b: argAt(args, index: 1), c: executable))
 end 'lowerFileWriteText'
 
 function lowerManagedFileOpenRead(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
@@ -640,8 +632,7 @@ end 'lowerManagedFileWrite'
 // no result and sets the error word when the system reports an error.
 function lowerManagedFileHandleEntry(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, args RegList, symbol Rt) returns Reg
 	let handle = argAt(args, index: 0)
-	_ = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: symbol, args: argsOf1(handle))
-	return konst(l, value: 0 as Word)
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: symbol, args: argsOf1(handle))
 end 'lowerManagedFileHandleEntry'
 
 // lowerManagedFileSync is the runtime's sync of the handle whose word is the call's one argument, which the library's
@@ -684,15 +675,13 @@ function lowerFileWriteBinary(mutates l Lowerer, p ast.Project, ms ast.ModuleSta
 	// The content (argument 1) is given to the span entry as a span: a view's array, start and count, or an array's box, 0 and its count.
 	var spanned = spannedArgs(l, p: p, ms: ms, c: c, args: argsOf2(path, b: argAt(args, index: 1)), reads: spanReads(Rt.rtOsWriteBinaryModeSpan))
 	spanned.push(executable)
-	_ = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsWriteBinaryModeSpan, args: spanned)
-	return konst(l, value: 0 as Word)
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsWriteBinaryModeSpan, args: spanned)
 end 'lowerFileWriteBinary'
 
 function lowerFileRename(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let from = pathText(l, path: argAt(args, index: 0))
 	let target = pathText(l, path: argAt(args, index: 1))
-	_ = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsRename, args: argsOf2(from, b: target))
-	return konst(l, value: 0 as Word)
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsRename, args: argsOf2(from, b: target))
 end 'lowerFileRename'
 
 // lowerFileRenameNew is a rename onto a destination that must not be there, by the runtime's entry, which fails alreadyExists
@@ -700,14 +689,12 @@ end 'lowerFileRename'
 function lowerFileRenameNew(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let from = pathText(l, path: argAt(args, index: 0))
 	let target = pathText(l, path: argAt(args, index: 1))
-	_ = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsRenameNew, args: argsOf2(from, b: target))
-	return konst(l, value: 0 as Word)
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsRenameNew, args: argsOf2(from, b: target))
 end 'lowerFileRenameNew'
 
 function lowerFileDelete(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let path = pathText(l, path: argAt(args, index: 0))
-	_ = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsDelete, args: argsOf1(path))
-	return konst(l, value: 0 as Word)
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsDelete, args: argsOf1(path))
 end 'lowerFileDelete'
 
 // lowerFileModeWord is the word of a file's kind and permission bits by the runtime's entry, of the link itself where the
@@ -758,8 +745,7 @@ function lowerFileSetTimes(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 	all.push(timestampField(l, p: p, ms: ms, stamp: accessed, index: ast.timestampNanosField))
 	all.push(timestampField(l, p: p, ms: ms, stamp: modified, index: ast.timestampSecondsField))
 	all.push(timestampField(l, p: p, ms: ms, stamp: modified, index: ast.timestampNanosField))
-	_ = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsSetTimes, args: all)
-	return konst(l, value: 0 as Word)
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsSetTimes, args: all)
 end 'lowerFileSetTimes'
 
 // lowerFileReadLink is the text of a symbolic link by the runtime's entry.
@@ -806,8 +792,7 @@ function fileCreatedTime(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let absent = l.b.newBlock()
 	let present = l.b.newBlock()
 	let join = l.b.newBlock()
-	l.b.terminate(l.cur, t: newBranch(notReported, ifTrue: absent, ifFalse: present))
-	l.cur = absent
+	branch(l, cond: notReported, ifTrue: absent, ifFalse: present, next: absent)
 	let none = newReg(l, kind: IrKind.kindManaged)
 	emit(l, i: newConst(none, value: 0 as Word))
 	emit(l, i: newStoreSlot(created, src: none, borrow: false))
@@ -884,8 +869,7 @@ end 'lowerDirectoryCreate'
 
 function lowerDirectoryDelete(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let path = pathText(l, path: argAt(args, index: 0))
-	_ = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsDeleteDirectory, args: argsOf1(path))
-	return konst(l, value: 0 as Word)
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsDeleteDirectory, args: argsOf1(path))
 end 'lowerDirectoryDelete'
 
 // lowerDirectoryList makes a FilePath of each String the entry gives, moved out of the array of strings the entry made,
@@ -951,8 +935,7 @@ end 'lowerBuiltinsRunProcess'
 function payloadWhen(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, v Reg, caseIndex Count, kind IrKind, holds BlockID, other BlockID) returns Reg
 	let tag = tagReg(l, p: p, ms: ms, t: t, v: v)
 	let isCase = compareWith(l, op: CmpOp.cmpEq, a: tag, value: try caseIndex as Word otherwise panic("lower: a union's case past a word"), unsigned: false)
-	l.b.terminate(l.cur, t: newBranch(isCase, ifTrue: holds, ifFalse: other))
-	l.cur = holds
+	branch(l, cond: isCase, ifTrue: holds, ifFalse: other, next: holds)
 	return unionPayload(l, p: p, ms: ms, t: t, v: v, caseIndex: caseIndex, index: payloadField, kind: kind)
 end 'payloadWhen'
 
@@ -1156,8 +1139,7 @@ function lowerDebuggeeReadMemory(mutates l Lowerer, p ast.Project, mutates ms as
 end 'lowerDebuggeeReadMemory'
 
 function lowerDebuggeeWriteCode(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	_ = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtDebugWriteCode, args: argsOf3(argAt(args, index: 0), b: argAt(args, index: 1), c: argAt(args, index: 2)))
-	return konst(l, value: 0 as Word)
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtDebugWriteCode, args: argsOf3(argAt(args, index: 0), b: argAt(args, index: 1), c: argAt(args, index: 2)))
 end 'lowerDebuggeeWriteCode'
 
 function lowerDebuggeeReadContext(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
@@ -1166,8 +1148,7 @@ function lowerDebuggeeReadContext(mutates l Lowerer, p ast.Project, mutates ms a
 end 'lowerDebuggeeReadContext'
 
 function lowerDebuggeeWriteContext(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	_ = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtDebugWriteContext, args: argsOf2(argAt(args, index: 0), b: argAt(args, index: 1)))
-	return konst(l, value: 0 as Word)
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtDebugWriteContext, args: argsOf2(argAt(args, index: 0), b: argAt(args, index: 1)))
 end 'lowerDebuggeeWriteContext'
 
 function lowerDebuggeeSuspend(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg

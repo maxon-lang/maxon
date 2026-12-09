@@ -81,15 +81,17 @@ end 'refuse'
 
 // requireOrTrap continues only when cond holds, and panics with the message otherwise.
 function requireOrTrap(mutates l Lowerer, cond Reg, message String)
-	let ok = l.b.newBlock()
-	let bad = l.b.newBlock()
-	l.b.terminate(l.cur, t: newBranch(cond, ifTrue: ok, ifFalse: bad))
-	l.cur = bad
+	let ok = failUnlessBegin(l, cond: cond)
+	panicWith(l, message: message)
+	l.cur = ok
+end 'requireOrTrap'
+
+// panicWith ends the block being lowered with a panic that says message.
+function panicWith(mutates l Lowerer, message String)
 	let text = strReg(l, value: message)
 	emitCallRuntime(l, dst: noReg, symbol: Rt.rtPanic, args: argsOf1(text), routine: ast.noFunc)
 	seal(l, t: newTrap())
-	l.cur = ok
-end 'requireOrTrap'
+end 'panicWith'
 
 // failUnlessBegin continues only when cond holds; the block it gives is where the operation goes on, and the one being
 // lowered is where it does not, which failUnlessEnd ends with the failure, after the code between them has dropped what
@@ -97,8 +99,7 @@ end 'requireOrTrap'
 function failUnlessBegin(mutates l Lowerer, cond Reg) returns BlockID
 	let ok = l.b.newBlock()
 	let bad = l.b.newBlock()
-	l.b.terminate(l.cur, t: newBranch(cond, ifTrue: ok, ifFalse: bad))
-	l.cur = bad
+	branch(l, cond: cond, ifTrue: ok, ifFalse: bad, next: bad)
 	return ok
 end 'failUnlessBegin'
 
@@ -152,8 +153,7 @@ function countedLoopBegin(mutates l Lowerer, limit Reg) returns CountedLoop
 	let i = load(l, slot: index)
 	let n = load(l, slot: bound)
 	let below = compare(l, op: CmpOp.cmpLt, a: i, b: n, unsigned: true)
-	l.b.terminate(l.cur, t: newBranch(below, ifTrue: inside, ifFalse: exit))
-	l.cur = inside
+	branch(l, cond: below, ifTrue: inside, ifFalse: exit, next: inside)
 	return CountedLoop.make(index, top: top, exit: exit)
 end 'countedLoopBegin'
 
@@ -697,13 +697,8 @@ function lowerArrayInsert(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let n = arrayLength(l, p: p, ms: ms, box: a, arr: recv)
 	let at = l.b.f.newSlot(IrKind.kindScalar)
 	emit(l, i: newStoreSlot(at, src: argAt(args, index: 0), borrow: false))
-	let clamp = l.b.newBlock()
-	let insert = l.b.newBlock()
 	let above = compare(l, op: CmpOp.cmpGt, a: argAt(args, index: 0), b: n, unsigned: true)
-	l.b.terminate(l.cur, t: newBranch(above, ifTrue: clamp, ifFalse: insert))
-	l.cur = clamp
-	emit(l, i: newStoreSlot(at, src: n, borrow: false))
-	goTo(l, target: insert)
+	storeWhen(l, cond: above, slot: at, v: n)
 	let index = load(l, slot: at)
 	arrayInsert(l, p: p, ms: ms, box: a, arr: recv, index: index, v: argAt(args, index: 1))
 	return konst(l, value: 0 as Word)

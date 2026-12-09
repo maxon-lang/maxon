@@ -438,6 +438,34 @@ export function goTo(mutates l Lowerer, target BlockID)
 	l.cur = target
 end 'goTo'
 
+// branch ends the block being lowered on cond and goes on in next, one of its two targets.
+function branch(mutates l Lowerer, cond Reg, ifTrue BlockID, ifFalse BlockID, next BlockID)
+	if next != ifTrue and next != ifFalse then panic("lower: a branch goes on in a block it does not reach")
+	l.b.terminate(l.cur, t: newBranch(cond, ifTrue: ifTrue, ifFalse: ifFalse))
+	l.cur = next
+end 'branch'
+
+// branchUnless goes on in a new block where cond holds, and to fail where it does not.
+function branchUnless(mutates l Lowerer, cond Reg, fail BlockID)
+	let pass = l.b.newBlock()
+	branch(l, cond: cond, ifTrue: pass, ifFalse: fail, next: pass)
+end 'branchUnless'
+
+// continueUnlessFailed goes on in a new block where the error word err is 0, and to failed where it is not.
+function continueUnlessFailed(mutates l Lowerer, err Reg, failed BlockID)
+	let ok = l.b.newBlock()
+	let isFailed = compareWith(l, op: CmpOp.cmpNe, a: err, value: 0 as Word, unsigned: false)
+	branch(l, cond: isFailed, ifTrue: failed, ifFalse: ok, next: ok)
+end 'continueUnlessFailed'
+
+function storeWhen(mutates l Lowerer, cond Reg, slot Count, v Reg)
+	let take = l.b.newBlock()
+	let join = l.b.newBlock()
+	branch(l, cond: cond, ifTrue: take, ifFalse: join, next: take)
+	emit(l, i: newStoreSlot(slot, src: v, borrow: false))
+	goTo(l, target: join)
+end 'storeWhen'
+
 export function newReg(mutates l Lowerer, kind IrKind) returns Reg
 	return l.b.f.newReg(kind)
 end 'newReg'

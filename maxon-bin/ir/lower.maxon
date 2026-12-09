@@ -133,9 +133,7 @@ function lowerTestBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	leaveTry(l)
 	goTo(l, target: done)
 	l.cur = failed
-	let message = strReg(l, value: "{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: l.fn)} raised an error that it does not handle")
-	emitCallRuntime(l, dst: noReg, symbol: Rt.rtPanic, args: argsOf1(message), routine: ast.noFunc)
-	seal(l, t: newTrap())
+	panicWith(l, message: "{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: l.fn)} raised an error that it does not handle")
 	l.cur = done
 end 'lowerTestBody'
 
@@ -442,8 +440,7 @@ function visitIfStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let hasElse = ast.ifStmtHasElse(p.moduleAt(l.mi).tree, id: s)
 	if hasElse then els = l.b.newBlock()
 	let cond = condition(l, p: p, ms: ms, e: ast.ifStmtCond(p.moduleAt(l.mi).tree, id: s))
-	l.b.terminate(l.cur, t: newBranch(cond, ifTrue: thenBlock, ifFalse: els))
-	l.cur = thenBlock
+	branch(l, cond: cond, ifTrue: thenBlock, ifFalse: els, next: thenBlock)
 	lowerBlock(l, p: p, ms: ms, ref: ast.ifStmtThenRef(p.moduleAt(l.mi).tree, id: s))
 	goTo(l, target: join)
 	if hasElse 'else2'
@@ -461,8 +458,7 @@ function visitWhileStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	pushJumps(l, node: s, brk: join, cont: top)
 	goTo(l, target: top)
 	let cond = condition(l, p: p, ms: ms, e: ast.whileStmtCond(p.moduleAt(l.mi).tree, id: s))
-	l.b.terminate(l.cur, t: newBranch(cond, ifTrue: body, ifFalse: join))
-	l.cur = body
+	branch(l, cond: cond, ifTrue: body, ifFalse: join, next: body)
 	lowerBlock(l, p: p, ms: ms, ref: ast.whileStmtBodyRef(p.moduleAt(l.mi).tree, id: s))
 	goTo(l, target: top)
 	popJumps(l)
@@ -540,8 +536,7 @@ function returnPlaced(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let given = compareWith(l, op: CmpOp.cmpNe, a: area, value: 0 as Word, unsigned: false)
 	let copied = l.b.newBlock()
 	let owned = l.b.newBlock()
-	l.b.terminate(l.cur, t: newBranch(given, ifTrue: copied, ifFalse: owned))
-	l.cur = copied
+	branch(l, cond: given, ifTrue: copied, ifFalse: owned, next: copied)
 	let words = l.resultWords
 	copyWords(l, dst: area, src: v, words: words)
 	unwind(l, p: p, ms: ms, depth: 0 as Count)
@@ -755,13 +750,10 @@ function visitForStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		let upper = rangeBound(l, p: p, ms: ms, e: ast.forStmtTo(p.moduleAt(l.mi).tree, id: s), characters: characters)
 		emit(l, i: newStoreSlot(limit, src: upper, borrow: false))
 	end 'bounds'
-	var pastOp = CmpOp.cmpGe
-	if inclusive then pastOp = CmpOp.cmpGt
 	let pastA = load(l, slot: counter)
 	let pastB = load(l, slot: limit)
-	let past = compare(l, op: pastOp, a: pastA, b: pastB, unsigned: unsigned)
-	l.b.terminate(l.cur, t: newBranch(past, ifTrue: exit, ifFalse: body))
-	l.cur = body
+	let past = rangeIsEmpty(l, from: pastA, to: pastB, inclusive: inclusive, unsigned: unsigned)
+	branch(l, cond: past, ifTrue: exit, ifFalse: body, next: body)
 	if characters 'character'
 		// Each pass owns its character, which its scope drops, as a cursor's element is.
 		pushScope(l, block: true)
@@ -777,8 +769,7 @@ function visitForStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		let a = load(l, slot: counter)
 		let b = load(l, slot: limit)
 		let done = compare(l, op: CmpOp.cmpEq, a: a, b: b, unsigned: unsigned)
-		l.b.terminate(l.cur, t: newBranch(done, ifTrue: exit, ifFalse: step))
-		l.cur = step
+		branch(l, cond: done, ifTrue: exit, ifFalse: step, next: step)
 	end 'inclusiveStep' else 'exclusiveStep'
 		goTo(l, target: step)
 	end 'exclusiveStep'
@@ -795,6 +786,13 @@ function visitForStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	popJumps(l)
 	l.cur = exit
 end 'visitForStmt'
+
+// rangeIsEmpty is whether the range from from to to, its last value included where inclusive, has no value.
+function rangeIsEmpty(mutates l Lowerer, from Reg, to Reg, inclusive bool, unsigned bool) returns Reg
+	var pastOp = CmpOp.cmpGe
+	if inclusive then pastOp = CmpOp.cmpGt
+	return compare(l, op: pastOp, a: from, b: to, unsigned: unsigned)
+end 'rangeIsEmpty'
 
 // rangeBound is the value a range for counts from or to: an integer, or the code point of a bound of a range of characters,
 // which is a character literal.
@@ -838,8 +836,7 @@ function visitForEach(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let n = arrayLength(l, p: p, ms: ms, box: box, arr: whole)
 	let at = load(l, slot: index)
 	let below = compare(l, op: CmpOp.cmpLt, a: at, b: n, unsigned: true)
-	l.b.terminate(l.cur, t: newBranch(below, ifTrue: body, ifFalse: exit))
-	l.cur = body
+	branch(l, cond: below, ifTrue: body, ifFalse: exit, next: body)
 	let arr = load(l, slot: held)
 	let i = load(l, slot: index)
 	var elem = noReg
@@ -933,11 +930,9 @@ function visitForClusters(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let whole = load(l, slot: held)
 	let at = load(l, slot: position)
 	let below = byteBelowLength(l, text: whole, at: at)
-	l.b.terminate(l.cur, t: newBranch(below, ifTrue: body, ifFalse: exit))
-	l.cur = body
+	branch(l, cond: below, ifTrue: body, ifFalse: exit, next: body)
 	let isSimple = load(l, slot: simple)
-	l.b.terminate(l.cur, t: newBranch(isSimple, ifTrue: byByte, ifFalse: byCluster))
-	l.cur = byByte
+	branch(l, cond: isSimple, ifTrue: byByte, ifFalse: byCluster, next: byByte)
 	let from = load(l, slot: position)
 	let nextByte = binConst(l, op: BinOp.binAdd, a: from, value: 1 as Word, unsigned: true)
 	emit(l, i: newStoreSlot(after, src: nextByte, borrow: false))
@@ -1094,10 +1089,7 @@ function protocolCallWith(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 		end 'plain'
 	end 'direct'
 	if not fails then return dst
-	let ok = l.b.newBlock()
-	let failed = compareWith(l, op: CmpOp.cmpNe, a: err, value: 0 as Word, unsigned: false)
-	l.b.terminate(l.cur, t: newBranch(failed, ifTrue: exit, ifFalse: ok))
-	l.cur = ok
+	continueUnlessFailed(l, err: err, failed: exit)
 	return dst
 end 'protocolCallWith'
 

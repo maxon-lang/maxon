@@ -131,8 +131,7 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 		let stub = failureBiased(l, p: p, ms: ms, errorCase: 0 as Count, err: word, errDrop: errorDrop, bias: errorBias)
 		if added then leaveTry(l)
 		let after = l.b.newBlock()
-		l.b.terminate(l.cur, t: newBranch(failedLoop, ifTrue: stub, ifFalse: after))
-		l.cur = after
+		branch(l, cond: failedLoop, ifTrue: stub, ifFalse: after, next: after)
 	end 'rethrow'
 end 'visitParallelFor'
 
@@ -169,13 +168,10 @@ function rangeStart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let to = lowerExpr(l, p: p, ms: ms, e: ast.forStmtTo(p.moduleAt(l.mi).tree, id: s))
 	let zero = konst(l, value: 0 as Word)
 	emit(l, i: newStoreSlot(count, src: zero, borrow: false))
-	var pastOp = CmpOp.cmpGe
-	if inclusive then pastOp = CmpOp.cmpGt
-	let empty = compare(l, op: pastOp, a: from, b: to, unsigned: unsigned)
+	let empty = rangeIsEmpty(l, from: from, to: to, inclusive: inclusive, unsigned: unsigned)
 	let some = l.b.newBlock()
 	let join = l.b.newBlock()
-	l.b.terminate(l.cur, t: newBranch(empty, ifTrue: join, ifFalse: some))
-	l.cur = some
+	branch(l, cond: empty, ifTrue: join, ifFalse: some, next: some)
 	var n = wrappingBin(l, op: BinOp.binSub, a: to, b: from, unsigned: true)
 	if inclusive then n = binConst(l, op: BinOp.binAdd, a: n, value: 1 as Word, unsigned: true)
 	emit(l, i: newStoreSlot(count, src: n, borrow: false))
@@ -193,8 +189,7 @@ function lowerIterations(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let at = load(l, slot: index)
 	let past = load(l, slot: high)
 	let below = compare(l, op: CmpOp.cmpLt, a: at, b: past, unsigned: true)
-	l.b.terminate(l.cur, t: newBranch(below, ifTrue: body, ifFalse: exit))
-	l.cur = body
+	branch(l, cond: below, ifTrue: body, ifFalse: exit, next: body)
 	let local = localOfNode(p, module: l.module, node: s)
 	let sym = localEntry(p, module: l.fnModule, id: local)
 	pushScope(l, block: true)

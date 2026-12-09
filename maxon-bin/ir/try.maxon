@@ -150,16 +150,14 @@ end 'thrownCaseText'
 function unionTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
 	let form = ast.unionForm(ms.types, reads: p.types, t: t)
 	if form == ast.UnionForm.unionCases then return v
-	if form == ast.UnionForm.unionNiche 'niche'
+	if form == ast.UnionForm.unionNiche or form == ast.UnionForm.unionNull 'marker'
+		// A union of two cases held as a marker: its tag is the empty case where v is the marker, and the other where not.
+		var marker = 0 as Word
+		if form == ast.UnionForm.unionNiche then marker = unionNicheWord(ms.types, reads: p.types, t: t)
 		var test = CmpOp.cmpNe
 		if emptyCase(ms.types, reads: p.types, t: t) == 1 then test = CmpOp.cmpEq
-		return compareWith(l, op: test, a: v, value: unionNicheWord(ms.types, reads: p.types, t: t), unsigned: false)
-	end 'niche'
-	if form == ast.UnionForm.unionNull 'null'
-		var test = CmpOp.cmpEq
-		if emptyCase(ms.types, reads: p.types, t: t) == 0 then test = CmpOp.cmpNe
-		return compareWith(l, op: test, a: v, value: 0 as Word, unsigned: false)
-	end 'null'
+		return compareWith(l, op: test, a: v, value: marker, unsigned: false)
+	end 'marker'
 	let d = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newLoadField(d, obj: v, offset: tagOffset))
 	return d
@@ -366,8 +364,7 @@ function visitTryExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	l.cur = other
 	pushScope(l, block: false)
 	storeConverted(l, p: p, ms: ms, slot: result, e: ast.tryExprValue(p.moduleAt(l.mi).tree, id: e), target: typ)
-	popScope(l, p: p, ms: ms)
-	goTo(l, target: join)
+	endArm(l, p: p, ms: ms, join: join)
 	return fetch(l, slot: result)
 end 'visitTryExpr'
 
@@ -406,8 +403,7 @@ function lentTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 		let fallback = lowerExpr(l, p: p, ms: ms, e: fallbackNode)
 		emit(l, i: newStoreSlot(result, src: fallback, borrow: true))
 	end 'borrowed'
-	popScope(l, p: p, ms: ms)
-	goTo(l, target: join)
+	endArm(l, p: p, ms: ms, join: join)
 	l.cur = join
 	let d = newReg(l, kind: slotKind(l, slot: result))
 	emit(l, i: newLoadSlot(d, slot: result))

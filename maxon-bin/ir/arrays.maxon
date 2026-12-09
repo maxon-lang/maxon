@@ -278,10 +278,7 @@ end 'slotWord'
 
 // panicUnlessFilled goes on when the slot is filled, and panics with maxon's message of the slot otherwise.
 function panicUnlessFilled(mutates l Lowerer, p ast.Project, site diag.Site, filled Reg, index Reg)
-	let ok = l.b.newBlock()
-	let bad = l.b.newBlock()
-	l.b.terminate(l.cur, t: newBranch(filled, ifTrue: ok, ifFalse: bad))
-	l.cur = bad
+	let ok = failUnlessBegin(l, cond: filled)
 	let location = strReg(l, value: ast.panicLocation(p.moduleAt(ast.modIndex(site.module)), offset: site.offset))
 	emitCallRuntime(l, dst: noReg, symbol: Rt.rtPanicEmptySlot, args: argsOf2(location, b: index), routine: ast.noFunc)
 	seal(l, t: newTrap())
@@ -735,8 +732,7 @@ function saturatingSub(mutates l Lowerer, a Reg, b Reg) returns Reg
 	let above = l.b.newBlock()
 	let join = l.b.newBlock()
 	let higher = compare(l, op: CmpOp.cmpGt, a: a, b: b, unsigned: true)
-	l.b.terminate(l.cur, t: newBranch(higher, ifTrue: above, ifFalse: join))
-	l.cur = above
+	branch(l, cond: higher, ifTrue: above, ifFalse: join, next: above)
 	let difference = wrappingBin(l, op: BinOp.binSub, a: a, b: b, unsigned: true)
 	emit(l, i: newStoreSlot(result, src: difference, borrow: false))
 	goTo(l, target: join)
@@ -918,8 +914,7 @@ function arrayPushMoving(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let none = l.b.newBlock()
 	let done = l.b.newBlock()
 	let empty = compareWith(l, op: CmpOp.cmpEq, a: n, value: 0 as Word, unsigned: false)
-	l.b.terminate(l.cur, t: newBranch(empty, ifTrue: none, ifFalse: filling))
-	l.cur = filling
+	branch(l, cond: empty, ifTrue: none, ifFalse: filling, next: filling)
 	let copies = binConst(l, op: BinOp.binSub, a: n, value: 1 as Word, unsigned: true)
 	arrayPushCopies(l, p: p, ms: ms, box: box, arr: arr, n: copies, value: value)
 	arrayPush(l, p: p, ms: ms, box: box, arr: arr, v: value)
@@ -944,8 +939,7 @@ end 'elementsEqual'
 function leaveLoopWhen(mutates l Lowerer, loop CountedLoop, slot Count, cond Reg, value Word)
 	let decided = l.b.newBlock()
 	let onward = l.b.newBlock()
-	l.b.terminate(l.cur, t: newBranch(cond, ifTrue: decided, ifFalse: onward))
-	l.cur = decided
+	branch(l, cond: cond, ifTrue: decided, ifFalse: onward, next: decided)
 	let v = konst(l, value: value)
 	emit(l, i: newStoreSlot(slot, src: v, borrow: false))
 	goTo(l, target: loop.exit)
@@ -1013,8 +1007,7 @@ function arrayEquals(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let sameLength = compare(l, op: CmpOp.cmpEq, a: length, b: otherLength, unsigned: true)
 	let compared = l.b.newBlock()
 	let done = l.b.newBlock()
-	l.b.terminate(l.cur, t: newBranch(sameLength, ifTrue: compared, ifFalse: done))
-	l.cur = compared
+	branch(l, cond: sameLength, ifTrue: compared, ifFalse: done, next: compared)
 	let zero = konst(l, value: 0 as Word)
 	let equal = arrayRunMatches(l, p: p, ms: ms, box: box, arr: arr, sequence: other, index: zero, length: length)
 	emit(l, i: newStoreSlot(result, src: equal, borrow: false))

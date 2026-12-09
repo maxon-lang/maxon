@@ -261,19 +261,31 @@ function visitCondExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let a = l.b.newBlock()
 	let b = l.b.newBlock()
 	let join = l.b.newBlock()
-	l.b.terminate(l.cur, t: newBranch(cond, ifTrue: a, ifFalse: b))
-	l.cur = a
-	pushScope(l, block: false)
+	beginArms(l, cond: cond, first: a, second: b)
 	storeConverted(l, p: p, ms: ms, slot: result, e: ast.condExprThen(p.moduleAt(l.mi).tree, id: e), target: typ)
-	popScope(l, p: p, ms: ms)
-	goTo(l, target: join)
-	l.cur = b
-	pushScope(l, block: false)
+	nextArm(l, p: p, ms: ms, join: join, second: b)
 	storeConverted(l, p: p, ms: ms, slot: result, e: ast.condExprElse(p.moduleAt(l.mi).tree, id: e), target: typ)
-	popScope(l, p: p, ms: ms)
-	goTo(l, target: join)
+	endArm(l, p: p, ms: ms, join: join)
 	return fetch(l, slot: result)
 end 'visitCondExpr'
+
+// beginArms ends the block on cond, whose arms start at first where it holds and at second where it does not, and enters
+// first in a scope of its own.
+function beginArms(mutates l Lowerer, cond Reg, first BlockID, second BlockID)
+	branch(l, cond: cond, ifTrue: first, ifFalse: second, next: first)
+	pushScope(l, block: false)
+end 'beginArms'
+
+function nextArm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, join BlockID, second BlockID)
+	endArm(l, p: p, ms: ms, join: join)
+	l.cur = second
+	pushScope(l, block: false)
+end 'nextArm'
+
+function endArm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, join BlockID)
+	popScope(l, p: p, ms: ms)
+	goTo(l, target: join)
+end 'endArm'
 
 // storeConverted puts the value of e, converted to the type target, into the slot that takes it: a branch's value until
 // the branches join, or a binding's for the block it is bound for. The value is no longer in flight, so a failure after the
@@ -715,17 +727,11 @@ function refitMerge(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let a = l.b.newBlock()
 	let b = l.b.newBlock()
 	let join = l.b.newBlock()
-	l.b.terminate(l.cur, t: newBranch(cond, ifTrue: a, ifFalse: b))
-	l.cur = a
-	pushScope(l, block: false)
+	beginArms(l, cond: cond, first: a, second: b)
 	storeRefit(l, p: p, ms: ms, slot: result, e: e, arm: ast.condExprThen(p.moduleAt(l.mi).tree, id: merge))
-	popScope(l, p: p, ms: ms)
-	goTo(l, target: join)
-	l.cur = b
-	pushScope(l, block: false)
+	nextArm(l, p: p, ms: ms, join: join, second: b)
 	storeRefit(l, p: p, ms: ms, slot: result, e: e, arm: ast.condExprElse(p.moduleAt(l.mi).tree, id: merge))
-	popScope(l, p: p, ms: ms)
-	goTo(l, target: join)
+	endArm(l, p: p, ms: ms, join: join)
 	return fetch(l, slot: result)
 end 'refitMerge'
 
@@ -1006,8 +1012,7 @@ function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c 
 		l.thrownAt = c.node
 		let stub = failureBiased(l, p: p, ms: ms, errorCase: 0 as Count, err: err, errDrop: errDrop, bias: errorBias(ms.types, reads: p.types, t: errApplied))
 		l.thrownTy = ast.noType
-		l.b.terminate(l.cur, t: newBranch(failed, ifTrue: stub, ifFalse: ok))
-		l.cur = ok
+		branch(l, cond: failed, ifTrue: stub, ifFalse: ok, next: ok)
 	end 'throwing'
 	if dst == noReg then return konst(l, value: 0 as Word)
 	return dst
@@ -1702,8 +1707,7 @@ function builtRawValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		let v = exprIn(l, p: p, ms: ms, e: ExprRef.make(module, node: ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(i).rawExpr))
 		emit(l, i: newStoreSlot(sel.result, src: v, borrow: false))
 		popPending(l, n: mark)
-		popScope(l, p: p, ms: ms)
-		goTo(l, target: sel.join)
+		endArm(l, p: p, ms: ms, join: sel.join)
 	end 'each'
 	return selectEnd(l, s: sel)
 end 'builtRawValue'
@@ -1999,16 +2003,14 @@ function lowerOperator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		let frame = try l.operators.pop() otherwise panic("lower: an 'and' or an 'or' has no blocks")
 		emit(l, i: newStoreSlot(frame.result, src: left, borrow: false))
 		if op == "and" 'and'
-			l.b.terminate(l.cur, t: newBranch(left, ifTrue: frame.rhs, ifFalse: frame.join))
+			branch(l, cond: left, ifTrue: frame.rhs, ifFalse: frame.join, next: frame.rhs)
 		end 'and' else 'or'
-			l.b.terminate(l.cur, t: newBranch(left, ifTrue: frame.join, ifFalse: frame.rhs))
+			branch(l, cond: left, ifTrue: frame.join, ifFalse: frame.rhs, next: frame.rhs)
 		end 'or'
-		l.cur = frame.rhs
 		pushScope(l, block: false)
 		let rv = lowerExpr(l, p: p, ms: ms, e: right)
 		emit(l, i: newStoreSlot(frame.result, src: rv, borrow: false))
-		popScope(l, p: p, ms: ms)
-		goTo(l, target: frame.join)
+		endArm(l, p: p, ms: ms, join: frame.join)
 		return load(l, slot: frame.result)
 	end 'logical'
 	if p.typingAt(l.mi).calls.has(e as Count) then return lowerOperatorCall(l, p: p, ms: ms, e: e, op: op, left: left)
