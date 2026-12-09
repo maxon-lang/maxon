@@ -731,6 +731,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-08 | 4b3f01e8 | check: the ownership pass decides a try's failure path, a loop's parts, an arm's bindings and a case's dropped payloads once | 227996 | 1973 | 1995 | 1996 | 10082308 | 972.7 | — | joyces-macbook-pro.local arm64-macos |  | 1242 |
 | 2026-12-08 | 0b28ae28 | ast: a try's failure path is one closed union, TryFailure, that every reader matches | 228119 | 1969 | 1983 | 1962 | 10076548 | 961.6 | — | joyces-macbook-pro.local arm64-macos |  | 1219 |
 | 2026-12-09 | 5e04994b | check: range analysis makes each of its decisions once | 228107 | 1982 | 1985 | 1978 | 10073476 | 973.2 | — | joyces-macbook-pro.local arm64-macos |  | 1209 |
+| 2026-12-09 | ee8283ae | check: expressions, statements and closures make each of their decisions once | 228106 | 1982 | 1991 | 1950 | 10069764 | 963.7 | — | joyces-macbook-pro.local arm64-macos |  | 1208 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
