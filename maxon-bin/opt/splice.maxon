@@ -1,7 +1,7 @@
 // Splicer lays a function out again with calls replaced by copies of their callees, for the inliner and the expansion of
-// lazy calls: the instructions of the function's own blocks (head) and of the blocks the copies add after them (tail), the
-// blocks added, and the block being written, one of the function's own or of those added. It is kept from one function to
-// the next so that its arrays keep their capacity.
+// calls of expanded functions: the instructions of the function's own blocks (head) and of the blocks the copies add after
+// them (tail), the blocks added, and the block being written, one of the function's own or of those added. It is kept from
+// one function to the next so that its arrays keep their capacity.
 type Splicer
 	var head as ir.InstrList
 	var tail as ir.InstrList
@@ -97,6 +97,25 @@ type Splicer
 		if ir.callHasErrReg(call) then err = ir.callErrReg(call).unwrap()
 		return paramNames(f, call: call, callee: callee)
 	end 'open'
+
+	// isStraight is whether the copy of callee goes in the block being written (copyStraight): callee is one block that returns
+	// a value it makes, which names, the names in f of callee's registers that open gave, does not name. Any other copy is a
+	// run of blocks (enterCopy).
+	function isStraight(callee ir.IrFunction, names ir.RegList) returns bool
+		if callee.blocks.count() != 1 or callee.blocks.get(0).term.kind != ir.TermKind.termRet then return false
+		return (try names.get(ir.regIndex(ir.retValue(callee.blocks.get(0).term))) otherwise panic("names: index out of range")) == ir.noReg
+	end 'isStraight'
+
+	// copyStraight copies callee, which isStraight says goes in the block being written, there, its value made in the call's
+	// register.
+	function copyStraight(mutates self, mutates f ir.IrFunction, callee ir.IrFunction, consumes names ir.RegList, span ir.Word)
+		var named = names
+		let value = ir.regIndex(ir.retValue(callee.blockAt(0).term))
+		if dst != ir.noReg then try named.set(value, value: dst) otherwise panic("names: index out of range")
+		freshNames(f, callee: callee, names: named)
+		self.copyBlock(callee, j: 0, at: ir.relocationInto(f, from: callee, names: named, blocks: ir.BlockIDList.create(0)))
+		if err != ir.noReg then self.push(ir.newConst(err, value: 0), span: span)
+	end 'copyStraight'
 
 	// enterCopy ends the block being written with a jump to the copy of callee, of pieces blocks from the next one added on,
 	// and names in names each register of callee it does not name yet. It gives the copy's first block.

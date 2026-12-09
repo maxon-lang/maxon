@@ -1,20 +1,21 @@
-// The expansion of lazy calls (docs/SUBSET.md, "Lazy parameters"): where a module's lower ends, before anything reads its functions,
-// every call of a function with a lazy parameter is replaced by a copy of the callee's body, as lowered, and each read of a
-// lazy parameter in the copy by a jump into the region of the caller that computes the argument (ir.LazyRegion), whose end
-// jumps back to the read. The release of what the read made, where the statement that read it ends, jumps through the
-// region's release the same way. A region that the copy reads on several paths is entered from each with the number of the
-// read in a slot of its own, which its end tests to go back. A region that no read reaches is left to nothing, so an argument
-// that the callee does not read costs nothing; the blocks no path reaches are then dropped.
+// The expansion of calls of expanded functions (docs/SUBSET.md, "Expanded functions"): where a module's lower ends, before
+// anything reads its functions, every call of a function with a lazy parameter or a vector in its signature is replaced by
+// a copy of the callee's body, as lowered, and each read of a lazy parameter in the copy by a jump into the region of the
+// caller that computes the argument (ir.LazyRegion), whose end jumps back to the read. The release of what the read made,
+// where the statement that read it ends, jumps through the region's release the same way. A region that the copy reads on
+// several paths is entered from each with the number of the read in a slot of its own, which its end tests to go back. A
+// region that no read reaches is left to nothing, so an argument that the callee does not read costs nothing; the blocks no
+// path reaches are then dropped.
 //
-// The functions with a lazy parameter that the module calls are lowered as copies (ir.lowerModule), each expanded before it
-// is copied, so a copy holds no lazy call of its own, only the reads of its own lazy parameters, which its caller's regions
-// replace. A cycle of them was refused when the module's instances were found (E3987).
+// The expanded functions that the module calls are lowered as copies (ir.lowerModule), each expanded before it is copied,
+// so a copy holds no call of an expanded function of its own, only the reads of its own lazy parameters, which its caller's
+// regions replace. A cycle of them was refused when the module's instances were found (E3987).
 
-// expandLazy expands the lazy calls of fns, a module's functions as its lower made them, and of copies, the functions with a
-// lazy parameter that it calls, which the expansion copies.
-export function expandLazy(mutates fns ir.IrFunctionList, mutates copies ir.IrFunctionList)
+// expandCalls expands the calls of expanded functions in fns, a module's functions as its lower made them, and in copies,
+// the expanded functions that it calls, which the expansion copies.
+export function expandCalls(mutates fns ir.IrFunctionList, mutates copies ir.IrFunctionList)
 	if copies.count() == 0 then return
-	var e = LazyExpander.new()
+	var e = CallExpander.new()
 	var done as Array with bool
 	done = Array.create(copies.count())
 	var expanding as Array with bool
@@ -25,36 +26,36 @@ export function expandLazy(mutates fns ir.IrFunctionList, mutates copies ir.IrFu
 	for i in 0 upto fns.count() 'functions'
 		e.expandFunction(fns.get(i), copies: copies)
 	end 'functions'
-end 'expandLazy'
+end 'expandCalls'
 
-// expandFunctionWith expands the lazy calls of f, a function lowered again from its declaration (sourceOf), with the copies
-// its module's lower expanded.
+// expandFunctionWith expands the calls of expanded functions in f, a function lowered again from its declaration (sourceOf),
+// with the copies its module's lower expanded.
 export function expandFunctionWith(mutates f ir.IrFunction, copies ir.IrFunctionList)
 	if copies.count() == 0 then return
-	var e = LazyExpander.new()
+	var e = CallExpander.new()
 	e.expandFunction(f, copies: copies)
 end 'expandFunctionWith'
 
-// lazyCopyOf is the place among copies of the function g, or noPlace where g has no lazy parameter.
-function lazyCopyOf(copies ir.IrFunctionList, g ast.FuncID) returns Count
+// copyOf is the place among copies plus 1 of the function g, or noPlace where g is no expanded function.
+function copyOf(copies ir.IrFunctionList, g ast.FuncID) returns Count
 	for i in 0 upto copies.count() 'each'
 		if copies.get(i).decl == g then return table.successor(i)
 	end 'each'
 	return noPlace
-end 'lazyCopyOf'
+end 'copyOf'
 
-// lazyCallee is the place among copies plus 1 of the function that x calls, where x is a call of one with a lazy parameter,
+// copiedCallee is the place among copies plus 1 of the function that x calls, where x is a call of an expanded function,
 // or noPlace.
-function lazyCallee(f ir.IrFunction, x ir.Instr, copies ir.IrFunctionList) returns Count
+function copiedCallee(f ir.IrFunction, x ir.Instr, copies ir.IrFunctionList) returns Count
 	if x.op != ir.Opcode.opCall then return noPlace
-	return lazyCopyOf(copies, g: ir.callCallee(f, x: x))
-end 'lazyCallee'
+	return copyOf(copies, g: ir.callCallee(f, x: x))
+end 'copiedCallee'
 
 typealias BlockIDLists = Array with ir.BlockIDList
 
-// LazyExpander is the state of the expansion of one function, kept from one to the next so that its arrays keep their
+// CallExpander is the state of the expansion of one function, kept from one to the next so that its arrays keep their
 // capacity.
-type LazyExpander
+type CallExpander
 	var splicer as Splicer
 	// termHome is, by own block, the added block plus 1 that holds its terminator now, after a copy split it, or noPlace
 	// while the block holds it itself.
@@ -71,18 +72,18 @@ type LazyExpander
 	// regionSpans are, by region, the span of the call that reads it, which its way back takes.
 	var regionSpans as ir.SpanList
 
-	static function new() returns LazyExpander
-		return LazyExpander{splicer: Splicer.new(), termHome: Array.create(0), regionOf: Array.create(0), exits: BlockIDLists.create(0), releases: BlockIDLists.create(0), exitSlots: Array.create(0), releaseSlots: Array.create(0), regionSpans: ir.SpanList.create(0)}
+	static function new() returns CallExpander
+		return CallExpander{splicer: Splicer.new(), termHome: Array.create(0), regionOf: Array.create(0), exits: BlockIDLists.create(0), releases: BlockIDLists.create(0), exitSlots: Array.create(0), releaseSlots: Array.create(0), regionSpans: ir.SpanList.create(0)}
 	end 'new'
 
 	// expandCopy expands the copy at at of copies, after the copies it calls, which it then holds expanded.
 	function expandCopy(mutates self, mutates copies ir.IrFunctionList, at Count, mutates done Array with bool, mutates expanding Array with bool)
 		if (try done.get(at) otherwise panic("done: index out of range")) then return
-		if (try expanding.get(at) otherwise panic("expanding: index out of range")) then panic("opt: functions with a lazy parameter that call each other, which finding the instances refused")
+		if (try expanding.get(at) otherwise panic("expanding: index out of range")) then panic("opt: expanded functions that call each other, which finding the instances refused")
 		try expanding.set(at, value: true) otherwise panic("expanding: index out of range")
 		var called as Array with Count
 		called = Array.create(0)
-		collectLazyCallees(try copies.get(at) otherwise panic("copies: index out of range"), copies: copies, out: called)
+		collectCopiedCallees(try copies.get(at) otherwise panic("copies: index out of range"), copies: copies, out: called)
 		for i in 0 upto called.count() 'callees'
 			self.expandCopy(copies, at: called.get(i), done: done, expanding: expanding)
 		end 'callees'
@@ -93,12 +94,13 @@ type LazyExpander
 		try done.set(at, value: true) otherwise panic("done: index out of range")
 	end 'expandCopy'
 
-	// expandFunction expands the lazy calls of f and of its bodies.
+	// expandFunction expands the calls of expanded functions in f and in its bodies. A call passes a lazy argument as a region,
+	// so a function with no region and no call of a copy has nothing to expand.
 	function expandFunction(mutates self, mutates f ir.IrFunction, copies ir.IrFunctionList)
 		for i in 0 upto f.bodies.count() 'bodies'
 			self.expandFunction(f.bodies.get(i), copies: copies)
 		end 'bodies'
-		if f.lazyRegions.count() == 0 then return
+		if f.lazyRegions.count() == 0 and not callsCopy(f, copies: copies) then return
 		self.rebuild(f, copies: copies)
 		f.lazyRegions.clear()
 		ir.dropUnreached(f)
@@ -114,8 +116,8 @@ type LazyExpander
 		end 'added'
 	end 'setTerm'
 
-	// rebuild lays f out again with every lazy call replaced by a copy of its callee, as the inliner's rebuild does, and the
-	// ends of the regions the copies read wired back to the reads.
+	// rebuild lays f out again with every call of an expanded function replaced by a copy of its callee, as the inliner's
+	// rebuild does, and the ends of the regions the copies read wired back to the reads.
 	function rebuild(mutates self, mutates f ir.IrFunction, copies ir.IrFunctionList)
 		splicer.begin(f)
 		let ownBlocks = splicer.ownBlocks
@@ -138,10 +140,10 @@ type LazyExpander
 			let term = f.blockAt(b).term.clone()
 			splicer.startOwn(b)
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
-				let callee = lazyCallee(f, x: f.instrAt(k), copies: copies)
-				if callee != noPlace 'lazy'
+				let callee = copiedCallee(f, x: f.instrAt(k), copies: copies)
+				if callee != noPlace 'copied'
 					self.splice(f, call: f.instrAt(k).clone(), callee: try copies.get(callee - 1) otherwise panic("copies: index out of range"), span: ir.spanAt(f, k: k))
-				end 'lazy' else if f.instrAt(k).op != ir.Opcode.opLazyArg 'kept'
+				end 'copied' else if f.instrAt(k).op != ir.Opcode.opLazyArg 'kept'
 					splicer.push(f.instrAt(k).clone(), span: ir.spanAt(f, k: k))
 				end 'kept'
 			end 'instrs'
@@ -191,9 +193,10 @@ type LazyExpander
 		splicer.endBlock(f, t: ir.newJump(back.get(last)))
 	end 'wire'
 
-	// splice puts a copy of callee in place of call, which calls it, as the inliner's splice does: the block being written
-	// ends with a jump to the copy, whose returns and throws jump to a block added after it that holds the rest. Each read of a
-	// lazy parameter in the copy, and each release of one, ends its block with a jump into the region of the call's argument,
+	// splice puts a copy of callee in place of call, which calls it, as the inliner's splice does: a callee of one block that
+	// reads no lazy parameter is copied into the block being written (Splicer.copyStraight); for any other, the block being
+	// written ends with a jump to the copy, whose returns and throws jump to a block added after it that holds the rest. Each
+	// read of a lazy parameter in the copy, and each release of one, ends its block with a jump into the region of the call's argument,
 	// whose end comes back to a block of its own that goes on with the copy. span is the call's, whose site the copy is.
 	function splice(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, span ir.Word)
 		var names = splicer.open(f, call: call, callee: callee, span: span)
@@ -213,6 +216,10 @@ type LazyExpander
 				_ = countUse(releasesOf, r: self.regionOfParam(f, call: call, param: ir.lazyReleaseParam(x)))
 			end 'release'
 		end 'reads'
+		if reads.count() == 0 and releasesOf.count() == 0 and splicer.isStraight(callee, names: names) 'straight'
+			splicer.copyStraight(f, callee: callee, names: names, span: span)
+			return
+		end 'straight'
 		for r in 0 upto reads.count() 'exitSlots'
 			if reads.get(r) > 1 and (try exitSlots.get(r) otherwise panic("exitSlots: index out of range")) == noPlace then try exitSlots.set(r, value: table.successor(f.newSlot(ir.IrKind.kindScalar))) otherwise panic("exitSlots: index out of range")
 		end 'exitSlots'
@@ -289,7 +296,7 @@ type LazyExpander
 		if r == noPlace then panic("opt: a lazy parameter whose argument is no region of the caller")
 		return r - 1
 	end 'regionOfParam'
-end 'LazyExpander'
+end 'CallExpander'
 
 // isLazyUse is whether op reads a lazy parameter or releases what a read made.
 function isLazyUse(op ir.Opcode) returns bool
@@ -312,13 +319,21 @@ function countUse(mutates counts Array with Count, r Count) returns Count
 	return before
 end 'countUse'
 
-// collectLazyCallees puts in out the places among copies of the functions with a lazy parameter that f and its bodies call.
-function collectLazyCallees(f ir.IrFunction, copies ir.IrFunctionList, mutates out Array with Count)
+// collectCopiedCallees puts in out the places among copies of the expanded functions that f and its bodies call.
+function collectCopiedCallees(f ir.IrFunction, copies ir.IrFunctionList, mutates out Array with Count)
 	for k in 0 upto f.instrs.count() 'calls'
-		let callee = lazyCallee(f, x: f.instrs.get(k), copies: copies)
+		let callee = copiedCallee(f, x: f.instrs.get(k), copies: copies)
 		if callee != noPlace then out.push(callee - 1)
 	end 'calls'
 	for i in 0 upto f.bodies.count() 'bodies'
-		collectLazyCallees(f.bodies.get(i), copies: copies, out: out)
+		collectCopiedCallees(f.bodies.get(i), copies: copies, out: out)
 	end 'bodies'
-end 'collectLazyCallees'
+end 'collectCopiedCallees'
+
+// callsCopy is whether f itself, apart from its bodies, calls an expanded function of copies.
+function callsCopy(f ir.IrFunction, copies ir.IrFunctionList) returns bool
+	for k in 0 upto f.instrs.count() 'calls'
+		if copiedCallee(f, x: f.instrs.get(k), copies: copies) != noPlace then return true
+	end 'calls'
+	return false
+end 'callsCopy'

@@ -1419,9 +1419,9 @@ A parallel loop's body reads a variable, or the loop walks an array of elements,
 
 A type written after a module's name, `url.URL.parse(s)`, is also a member of the type of a local or a parameter of the module's name, so the name could mean either.
 
-### E3965 — `vectorOutsideLocal`
+### E3965 — `vectorHeld`
 
-The runtime's 128-bit vector is a parameter, a result, a field, a union's payload, an element or a type argument, which no convention passes and no layout holds: a vector lives only in a local.
+The runtime's 128-bit or 256-bit vector is a field, a union's payload, an element, a type argument, or a parameter or the result of a function type or a closure, which no convention passes and no layout holds: keep the vector in a local, or take it as a parameter or give it as the result of a function, which each of its calls copies.
 
 ### E3966 — `linearParamLent`
 
@@ -1503,17 +1503,17 @@ An argument of a lazy parameter holds a try, an await or a closure, which the ex
 
 A lazy parameter is read a second time on a path, which would run the caller's argument again.
 
-### E3986 — `lazyNotExpanded`
+### E3986 — `notExpanded`
 
-A function with a lazy parameter is used where no call of it can be expanded (a function value, a message of a service, an async call), or a lazy parameter is lent by a borrowed result or read by a precondition.
+A function that is copied into each of its calls, because it has a lazy parameter or the runtime's vector as a parameter or its result, is used where no call of it can be copied (a function value, the address of its code, a message of a service, an async call), or a lazy parameter is lent by a borrowed result or read by a precondition.
 
-### E3987 — `lazyRecursion`
+### E3987 — `expansionRecursion`
 
-A function with a lazy parameter calls itself, directly or through other such functions, so expanding its calls would never end.
+A function that is copied into each of its calls, because it has a lazy parameter or the runtime's vector as a parameter or its result, calls itself, directly or through other such functions, so copying its calls would never end.
 
-### E3988 — `lazyRequirement`
+### E3988 — `expandedRequirement`
 
-A requirement of an interface, or a method that meets one, has a lazy parameter, which a call through the interface cannot expand.
+A requirement of an interface, or a method that meets one, has a lazy parameter or the runtime's vector as a parameter or its result, which makes a function copied into each of its calls, and a call through the interface has no body to copy.
 
 ### E3989 — `logWriterSignature`
 

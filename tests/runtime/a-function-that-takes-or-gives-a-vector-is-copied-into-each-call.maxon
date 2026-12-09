@@ -1,0 +1,50 @@
+// A function with a vector as a parameter or its result is copied into each of its calls, as one with a lazy parameter is, so
+// no vector crosses a call: a vector argument is the caller's value, a vector result is the copy's, and a `mutates` vector
+// parameter is the caller's local, which stays in a register, read and written through no address. The copies of one call
+// in another are copied too. A constant that an intrinsic takes stays a literal in the copy, and a choice among literals is
+// an if on a parameter, which the caller's constant argument decides.
+//> state 9 12 other 19 23
+//> up 0 9 down 23 0
+// expect-ir: testRounds has no call
+// expect-ir: testRounds has no vecload
+// expect-ir: testRounds has no vecstore
+// expect-ir: testRounds has no addr
+// expect-ir: testTurns has no call
+
+function spread(low Count, high Count) returns __Vector128
+	return __Raw.vectorOfWords(low, high: high)
+end 'spread'
+
+function mixInto(mutates state __Vector128, words __Vector128)
+	state = __Raw.vectorAddLanes32(state, right: words)
+end 'mixInto'
+
+function mixTwice(mutates state __Vector128, mutates other __Vector128, low Count, high Count)
+	mixInto(state, words: spread(low, high: high))
+	mixInto(other, words: state)
+end 'mixTwice'
+
+function turned(v __Vector128, up bool) returns __Vector128
+	if up then return __Raw.vectorShiftBytesUp(v, bytes: 8)
+	return __Raw.vectorShiftBytesDown(v, bytes: 8)
+end 'turned'
+
+function testRounds(seed Count) returns String
+	var state = spread(seed, high: 2)
+	var other = spread(10, high: 11)
+	mixInto(state, words: spread(3, high: 4))
+	mixTwice(state, other: other, low: 5, high: 6)
+	return "state {__Raw.vectorWord(state, lane: 0)} {__Raw.vectorWord(state, lane: 1)} other {__Raw.vectorWord(other, lane: 0)} {__Raw.vectorWord(other, lane: 1)}\n"
+end 'testRounds'
+
+function testTurns() returns String
+	let up = turned(spread(9, high: 12), up: true)
+	let down = turned(spread(19, high: 23), up: false)
+	return "up {__Raw.vectorWord(up, lane: 0)} {__Raw.vectorWord(up, lane: 1)} down {__Raw.vectorWord(down, lane: 0)} {__Raw.vectorWord(down, lane: 1)}\n"
+end 'testTurns'
+
+function main() returns ExitCode
+	print(testRounds(1))
+	print(testTurns())
+	return 0
+end 'main'

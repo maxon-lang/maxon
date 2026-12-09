@@ -1,5 +1,6 @@
 // Slots whose address a copy of a helper took, made slots again: a caller passes the address of a local to a function that
-// `mutates` it, and once the optimizer has copied the function into the caller, the copy reads and writes the local through
+// `mutates` it, and once the function is copied into the caller (by the inliner, or by the expansion of a function copied
+// into each of its calls, expanded.maxon), the copy reads and writes the local through
 // that address (`addr s`, `loadat`, `storeat`), a load and a store of memory for each use that no read may be merged across,
 // and SSA construction (ssa.maxon) leaves the slot in the frame since an `addr` names it.
 //
@@ -8,11 +9,13 @@
 // a load or a store of the slot, and the `addr` a constant that nothing reads, for the fold to remove; SSA construction then
 // makes the slot registers, so a local that a copy of a helper updates stays in a register, as one the caller updated itself.
 // A slot of a managed value (an array a helper only reads or writes the elements of) is made so where the address is only
-// read through, as the elements of a local array are, so that the array is a value the passes after it see.
+// read through, as the elements of a local array are, so that the array is a value the passes after it see. A slot of a
+// vector (a `mutates` vector of a function copied into each of its calls) is made so where only the vector loads and stores
+// of its width take its address.
 //
 // A slot is kept in the frame when its address goes anywhere else (a call that stays, a store of the address, a block's
 // argument, a return, a field's address), when a word read or written through it is of another kind than the slot, when
-// it is no scalar's and no managed value's, or when a managed value is written through it.
+// it is a String's, or when a managed value is written through it.
 
 // noSlotAddr is what slotOfReg holds for a register that is no slot's address.
 let noSlotAddr = 0 as Count
@@ -59,14 +62,21 @@ export type SlotAddrs
 			end 'store' else if x.op == ir.Opcode.opStoreByteAt 'storeByte'
 				let v = self.promotedSlot(ir.storeByteAtAddr(x))
 				if v.isSome() then putInstr(f, k: k, x: ir.newStoreSlot(v.unwrap(), src: ir.storeByteAtSrc(x), borrow: false))
-			end 'storeByte'
+			end 'storeByte' else if x.op == ir.Opcode.opVecLoad 'vectorLoad'
+				let v = self.promotedSlot(ir.vecLoadAddr(x))
+				if v.isSome() then putInstr(f, k: k, x: ir.newLoadSlot(x.dst, slot: v.unwrap()))
+			end 'vectorLoad' else if x.op == ir.Opcode.opVecStore 'vectorStore'
+				let v = self.promotedSlot(ir.vecStoreAddr(x))
+				if v.isSome() then putInstr(f, k: k, x: ir.newStoreSlot(v.unwrap(), src: ir.vecStoreSrc(x), borrow: false))
+			end 'vectorStore'
 		end 'rewrite'
 		return true
 	end 'promote'
 
 	// findAddresses records the slot each register that an `addr` gives is the address of, and keeps every slot but the
-	// scalars that one names, and gives whether f has such an `addr`. It follows the `addr` itself, not what it does to the
-	// slot: its dst is the slot's word address, through which a word read or write can become a slot's load or store.
+	// scalars, vectors and managed values that one names, and gives whether f has such an `addr`. It follows the `addr`
+	// itself, not what it does to the slot: its dst is the slot's word address, through which a word read or write can
+	// become a slot's load or store.
 	function findAddresses(mutates self, f ir.IrFunction) returns bool
 		ir.resetCounts(slotOfReg, n: f.regs.count())
 		ir.resetFlags(kept, n: f.slots.count())
@@ -83,7 +93,7 @@ export type SlotAddrs
 			if x.op == ir.Opcode.opSlotAddr 'addr'
 				let v = ir.slotAddrSlot(x)
 				table.setItemAt(slotOfReg, at: ir.regIndex(x.dst), value: table.successor(v))
-				if slotKindOf(f, v: v) == ir.IrKind.kindScalar or slotKindOf(f, v: v) == ir.IrKind.kindManaged then table.setItemAt(kept, at: v, value: false)
+				if promotableKind(slotKindOf(f, v: v)) then table.setItemAt(kept, at: v, value: false)
 			end 'addr'
 		end 'instrs'
 		return true
@@ -148,11 +158,23 @@ export type SlotAddrs
 	end 'promotedSlot'
 end 'SlotAddrs'
 
-// readsThroughAddress is whether op is a word or a byte read or write through an address, which promote can make a load or
-// a store of the slot whose address it is.
+// readsThroughAddress is whether op is a word, a byte or a vector read or write through an address, which promote can make a
+// load or a store of the slot whose address it is.
 function readsThroughAddress(op ir.Opcode) returns bool
-	return op == ir.Opcode.opLoadAt or op == ir.Opcode.opLoadByteAt or op == ir.Opcode.opStoreAt or op == ir.Opcode.opStoreByteAt
+	return op == ir.Opcode.opLoadAt or op == ir.Opcode.opLoadByteAt or op == ir.Opcode.opStoreAt or op == ir.Opcode.opStoreByteAt or op == ir.Opcode.opVecLoad or op == ir.Opcode.opVecStore
 end 'readsThroughAddress'
+
+// promotableKind is whether a slot of the kind k is made loads and stores where only reads and writes of its kind take its
+// address: no operation reads or writes a String's two words through one address.
+function promotableKind(k ir.IrKind) returns bool
+	return match k 'kind'
+		kindScalar or
+		kindManaged or
+		kindVector or
+		kindVector256 gives true
+		kindString gives false
+	end 'kind'
+end 'promotableKind'
 
 // registersOfKind is whether the register x defines, and each register x reads from the place from on (reads holds what
 // x reads), is of kind.

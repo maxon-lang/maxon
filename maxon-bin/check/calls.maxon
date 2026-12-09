@@ -1199,7 +1199,7 @@ function callFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	if declares(c, p: p, ms: ms, f: target) 'declared'
 		let mark = errs.count()
 		var ordered as ast.NodeIDList
-		let bound = bindArgs(c, p: p, ms: ms, call: call, callee: callee, specs: specs, receivers: receiverCount(p, ms: ms, f: target), argsChecked: false, payload: false, ordered: ordered, errs: errs)
+		let bound = bindArgs(c, p: p, ms: ms, call: call, callee: callee, fn: target, specs: specs, receivers: receiverCount(p, ms: ms, f: target), argsChecked: false, payload: false, ordered: ordered, errs: errs)
 		if not settleBoundCall(c, p: p, ms: ms, call: call, target: target, mark: mark, bound: bound, ordered: ordered, errs: errs) then return ast.noType
 		info.ordered = ordered
 		c.typing.calls.insert(call as Count, value: info)
@@ -1207,7 +1207,7 @@ function callFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	end 'declared'
 	c.typing.calls.insert(call as Count, value: info)
 	if not typeArgumentsOfOtherModule(c, p: p, ms: ms, call: call, specs: specs, errs: errs) then return ast.noType
-	queuePending(c, call: call, callee: callee, fn: target, specs: specs)
+	queuePending(c, p: p, ms: ms, call: call, callee: callee, fn: target, specs: specs)
 	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).retTy
 end 'callFunction'
 
@@ -1315,7 +1315,7 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 				return ast.noType
 			end 'failed'
 		end 'typed'
-	end 'instance' else if not checkedArgs(c, p: p, ms: ms, call: call, callee: callee, specs: filled, receivers: receiverCount(p, ms: ms, f: target), ordered: ordered, errs: errs) 'inferred'
+	end 'instance' else if not checkedArgs(c, p: p, ms: ms, call: call, callee: callee, fn: target, specs: filled, receivers: receiverCount(p, ms: ms, f: target), ordered: ordered, errs: errs) 'inferred'
 		return ast.noType
 	end 'inferred'
 	let isFree = intrinsic != ast.Intrinsic.intrNone and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).ownerTy == ast.noType
@@ -1362,7 +1362,7 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		if failedSince(errs, mark: mark) then return ast.noType
 	end 'checkAfter'
 	if not declares(c, p: p, ms: ms, f: target) 'pending'
-		queuePending(c, call: call, callee: callee, fn: target, specs: specs)
+		queuePending(c, p: p, ms: ms, call: call, callee: callee, fn: target, specs: specs)
 	end 'pending' else if not bindOrdered(c, p: p, ms: ms, call: call, callee: callee, specs: specs, ordered: ordered, argsChecked: true, payload: false, errs: errs) 'bound'
 		return ast.noType
 	end 'bound'
@@ -1404,8 +1404,8 @@ function unionConstructor(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	var ordered as ast.NodeIDList
 	let generic = ast.typeEntry(ms.types, reads: p.types, t: ut).typeParams.count() > 0
 	if generic 'generic'
-		if not checkedArgs(c, p: p, ms: ms, call: call, callee: callee, specs: specs, receivers: 0, ordered: ordered, errs: errs) then return ast.noType
-	end 'generic' else if not bindArgs(c, p: p, ms: ms, call: call, callee: callee, specs: specs, receivers: 0, argsChecked: false, payload: true, ordered: ordered, errs: errs) 'plain'
+		if not checkedArgs(c, p: p, ms: ms, call: call, callee: callee, fn: ast.noFunc, specs: specs, receivers: 0, ordered: ordered, errs: errs) then return ast.noType
+	end 'generic' else if not bindArgs(c, p: p, ms: ms, call: call, callee: callee, fn: ast.noFunc, specs: specs, receivers: 0, argsChecked: false, payload: true, ordered: ordered, errs: errs) 'plain'
 		return ast.noType
 	end 'plain'
 	return constructCase(c, p: p, ms: ms, call: call, ut: ut, caseIndex: caseIndex, ordered: ordered, bound: not generic, errs: errs)
@@ -1711,7 +1711,7 @@ end 'signatureCall'
 function recordsCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, consumes info ast.CallInfo, receivers Count, argsChecked bool, sends bool, mutates errs diag.ErrorList) returns bool
 	var bound = info
 	var ordered as ast.NodeIDList
-	if not bindArgs(c, p: p, ms: ms, call: call, callee: callee, specs: bound.paramSpecs, receivers: receivers, argsChecked: argsChecked, payload: false, ordered: ordered, errs: errs) then return false
+	if not bindArgs(c, p: p, ms: ms, call: call, callee: callee, fn: bound.fn, specs: bound.paramSpecs, receivers: receivers, argsChecked: argsChecked, payload: false, ordered: ordered, errs: errs) then return false
 	bound.ordered = ordered
 	if sends 'sends'
 		if not requireNoFrozenContents(c, p: p, ms: ms, call: call, info: bound, errs: errs) then return false
@@ -1748,7 +1748,7 @@ function copyCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	end 'noCopy'
 	var info = ast.CallInfo.make(ast.CallKind.callCopy, fn: ast.noFunc, receiverTy: t)
 	var ordered as ast.NodeIDList
-	if not bindArgs(c, p: p, ms: ms, call: call, callee: cloneMethod, specs: ast.ParamSpecList.create(0), receivers: 0, argsChecked: false, payload: false, ordered: ordered, errs: errs) then return ast.noType
+	if not bindArgs(c, p: p, ms: ms, call: call, callee: cloneMethod, fn: ast.noFunc, specs: ast.ParamSpecList.create(0), receivers: 0, argsChecked: false, payload: false, ordered: ordered, errs: errs) then return ast.noType
 	info.ordered = ordered
 	c.typing.calls.insert(call as Count, value: info)
 	return t

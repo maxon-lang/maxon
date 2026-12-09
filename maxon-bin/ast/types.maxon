@@ -3312,14 +3312,53 @@ export function leadingParams(f FuncEntry) returns Count
 	return 0
 end 'leadingParams'
 
-// isLazyFunction is whether a function has a lazy parameter, which makes every call of it a copy of its body (docs/SUBSET.md,
-// "Lazy parameters").
-export function isLazyFunction(f FuncEntry) returns bool
-	for i in 0 upto f.params.count() 'params'
-		if f.params.get(i).has(ParamFlag.lazy) then return true
-	end 'params'
-	return false
-end 'isLazyFunction'
+// Expansion is why every call of a function is a copy of its body, so that the function has no code of its own (docs/SUBSET.md,
+// "Expanded functions"): a lazy parameter, whose argument runs only where the copy reads it, or a vector of the runtime as a
+// parameter or the result, which no calling convention passes.
+export enum Expansion
+	notExpanded
+	lazyParameter
+	vectorSignature
+
+	// reason is what a refusal of a use that copies nothing says the function does: "'f' {reason}, so each call of it is a
+	// copy of its body".
+	export function reason() returns String
+		return match self 'expansion'
+			notExpanded panic("ast: the reason a function is copied into its calls, asked of one that is not")
+			lazyParameter gives "has a lazy parameter"
+			vectorSignature gives "takes or gives a vector"
+		end 'expansion'
+	end 'reason'
+
+	// remedy is how a refusal of a use that copies nothing says to write the function so that one copy is not needed.
+	export function remedy() returns String
+		return match self 'expansion'
+			notExpanded panic("ast: the remedy for a function copied into its calls, asked of one that is not")
+			lazyParameter gives "take the parameter without 'lazy'"
+			vectorSignature gives "pass the vector's two words (__Raw.vectorWord) or the address it is stored at"
+		end 'expansion'
+	end 'remedy'
+end 'Expansion'
+
+// expandedBy is why every call of f is a copy of its body, or notExpanded: the one decision that the checks of its uses,
+// the finding of a module's instances and the lowering ask.
+export function expandedBy(f FuncEntry, tt TypeSlot, reads TypeTable) returns Expansion
+	for i in 0 upto f.params.count() 'lazy'
+		if f.params.get(i).has(ParamFlag.lazy) then return Expansion.lazyParameter
+	end 'lazy'
+	if isVectorType(tt, reads: reads, t: f.retTy) then return Expansion.vectorSignature
+	for i in 0 upto f.params.count() 'vectors'
+		if isVectorType(tt, reads: reads, t: f.params.get(i).ty) then return Expansion.vectorSignature
+	end 'vectors'
+	return Expansion.notExpanded
+end 'expandedBy'
+
+// isVectorType is whether t is one of the runtime's vectors, __Vector128 or __Vector256.
+export function isVectorType(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	if t == noType then return false
+	let kind = typeKind(tt, reads: reads, t: t)
+	return kind == TypeKind.builtinVector128 or kind == TypeKind.builtinVector256
+end 'isVectorType'
 
 // libraryMapName is the type a map literal makes, the standard library's Map (its libraryMapModule), as maxon's makes the type
 // that implements BuiltinDictionaryLiteral (docs/DIFFERENCES.md, "Where it differs from Maxon").

@@ -3477,17 +3477,15 @@ level and a branch: nothing of the argument is evaluated, allocated or boxed. A 
   move to the check of moves: at most one read on every path, and a second is `E3985`, whose fix reads it once into a copy,
   `let m = message.clone()`. Passing the parameter on to another lazy parameter is its read and runs nothing until that
   callee reads it.
-- **Always copied.** A function with a lazy parameter is copied into each of its calls, across modules too, and has no code
-  of its own in the image. So it is no function value, is passed to no function-typed parameter, is no message of a
-  service, is started by no async call, and no borrowed result is lent from a lazy parameter nor does a precondition read
-  one (`E3986`); no requirement of an interface, nor a method that meets one, has a lazy parameter (`E3988`); and one that
-  reaches itself through calls of such functions is `E3987`, found where the module that calls it finds its instances.
-  Operators may take one. A generic one is copied as the instance its call needs.
-- **Lowering** (`ir/lazy.maxon`, `opt/lazy.maxon`). A call passes for a lazy parameter a `LazyArg` of a region of the
+- **Always copied.** A function with a lazy parameter is an expanded function (see "Expanded functions"): it is copied
+  into each of its calls, across modules too, and has no code of its own in the image. No borrowed result is lent from a
+  lazy parameter, nor does a precondition read one (`E3986`). Operators may take one. A generic one is copied as the
+  instance its call needs.
+- **Lowering** (`ir/lazy.maxon`, `opt/expanded.maxon`). A call passes for a lazy parameter a `LazyArg` of a region of the
   caller's blocks that nothing enters (`ir.LazyRegion`): the argument's code, ending in the value, and the release of what it
   made. The callee reads the parameter with `LazyRead` and releases it with `LazyRelease` where the statement's temporaries
   end. A module lowers, beside its code, each function with a lazy parameter that its code calls, whichever module declares
-  it (`InstanceSet.lazy`, found as instances are), and where its lower ends, before anything reads its functions, the
+  it (`InstanceSet.expanded`, found as instances are), and where its lower ends, before anything reads its functions, the
   expansion copies each callee's body into each call, as the inliner copies a body, with each read a jump into the region
   and the region's end a jump back (through a slot that numbers the read where a region is read on several paths). A region
   no read reaches is dropped with the blocks nothing reaches, so an argument the callee does not read costs nothing; a
@@ -3496,6 +3494,26 @@ level and a branch: nothing of the argument is evaluated, allocated or boxed. A 
   module's public text keeps it (`publicDigest`), so an edit of it rebuilds the modules that call it and no others. A
   function with a lazy parameter that nothing calls is never lowered, so an error that only lowering finds in its body is
   reported at its first call, as a generic's is at its first instance.
+
+### Expanded functions
+
+A function is copied into each of its calls, and has no code of its own in the image, when it has a lazy parameter or
+when it takes the runtime's vector (`__Vector128`, `__Vector256`) as a parameter or gives one as its result. One predicate
+decides it (`ast.expandedBy`, whose `ast.Expansion` names the reason), and the checks, the instances, the lowering and the
+expansion all ask it. Nothing marks such a function: its signature is the reason.
+
+- **Refused uses.** An expanded function is called directly and nothing else: it is no function value and is passed to no
+  function-typed parameter, has no address of its code (`__Raw.codeAddress`), is no message of a service and is started by
+  no async call (`E3986`); no requirement of an interface, nor a method that meets one, is one (`E3988`); and one that
+  reaches itself through calls of expanded functions is `E3987`, found where the module that calls it finds its instances.
+- **A vector in a signature.** No calling convention passes a vector, so a function with one in its signature exists only
+  as its copies, which the expansion makes before anything else reads the caller (`opt/expanded.maxon`): an argument is the
+  caller's own register, the result is the copy's, and a `mutates` vector parameter is the caller's local, which the copy
+  reads and writes through its address until the optimizer makes it a register again (`opt/slotaddrs.maxon`). A constant
+  that a vector intrinsic takes (a lane, a shift, a selection) is still a literal or a named constant in the body, so a
+  choice among several is an `if` on a parameter that the caller passes as a constant, which the fold decides in each copy.
+  A vector is still no field, payload, element, type argument, or parameter or result of a function type or a closure
+  (`E3965`), since a function value is no copy.
 
 ### The log library
 

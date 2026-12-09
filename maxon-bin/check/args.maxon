@@ -145,9 +145,9 @@ end 'orderArgs'
 
 // checkedArgs orders a call's arguments and types them, before the parameters' types are known: a generic callee's type
 // arguments come from them.
-function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, specs ast.ParamSpecList, receivers Count, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
+function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, specs ast.ParamSpecList, receivers Count, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
 	let mark = errs.count()
-	if not orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, specs: specs, receivers: receivers, ordered: ordered, errs: errs) then return false
+	if not orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, fn: fn, specs: specs, receivers: receivers, ordered: ordered, errs: errs) then return false
 	for i in 0 upto ordered.count() 'each'
 		if ordered.get(i) == 0 then continue 'each'
 		if checkExpr(c, p: p, ms: ms, e: ordered.get(i), errs: errs) == ast.noType then break 'each'
@@ -156,17 +156,17 @@ function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 end 'checkedArgs'
 
 // bindArgs orders a call's arguments and checks each against its parameter, typing it first unless it was typed already.
-function bindArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, specs ast.ParamSpecList, receivers Count, argsChecked bool, payload bool, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
+function bindArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, specs ast.ParamSpecList, receivers Count, argsChecked bool, payload bool, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
 	let mark = errs.count()
-	if not orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, specs: specs, receivers: receivers, ordered: ordered, errs: errs) then return false
+	if not orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, fn: fn, specs: specs, receivers: receivers, ordered: ordered, errs: errs) then return false
 	_ = bindOrdered(c, p: p, ms: ms, call: call, callee: callee, specs: specs, ordered: ordered, argsChecked: argsChecked, payload: payload, errs: errs)
 	return not failedSince(errs, mark: mark)
 end 'bindArgs'
 
 // orderWithDefaults is orderArgs for a call whose arguments are then typed, which records the defaults the call runs.
-function orderWithDefaults(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee String, specs ast.ParamSpecList, receivers Count, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
+function orderWithDefaults(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, specs ast.ParamSpecList, receivers Count, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
 	if not orderArgs(c, p: p, ms: ms, call: call, callee: callee, specs: specs, receivers: receivers, ordered: ordered, errs: errs) then return false
-	if c.hasUses then recordDefaults(c, call: call, specs: specs)
+	if c.hasUses then recordFollowedCall(c, p: p, ms: ms, call: call, fn: fn, specs: specs)
 	return true
 end 'orderWithDefaults'
 
@@ -226,18 +226,22 @@ function coerceArgGoesOn(mutates c Checker, p ast.Project, mutates ms ast.Module
 	return refusesByValueOnly(p, ms: ms, src: ast.nodeType(c.typing, node: value), target: spec.ty)
 end 'coerceArgGoesOn'
 
-// recordDefaults records a call of a function with a parameter that has a default as a use: a call that leaves the
-// argument out runs the default, which is code of the function's module, so finding the instances follows the call to
-// the calls of the default (ir.visitDefaults), as lowering lowers it there. A call of a function with a lazy parameter is
-// one too, since the module copies the callee's body into it (ir.noteLazy).
-function recordDefaults(mutates c Checker, call ast.NodeID, specs ast.ParamSpecList)
+// recordFollowedCall records a call of fn, whose parameters are specs, as a use where it runs code that finding the instances
+// must follow: a call that leaves out an argument with a default runs the default, which is code of the function's module,
+// so finding the instances follows the call to the calls of the default (ir.visitDefaults), as lowering lowers it there;
+// and a call of an expanded function is a copy of its body, which the module makes (ir.noteExpanded).
+function recordFollowedCall(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, fn ast.FuncID, specs ast.ParamSpecList)
+	if expansionAt(p, ms: ms, fid: fn) != ast.Expansion.notExpanded 'expanded'
+		recordUse(c, call: call)
+		return
+	end 'expanded'
 	for i in 0 upto specs.count() 'each'
-		if specs.get(i).defaultExpr != 0 or specs.get(i).has(ast.ParamFlag.lazy) 'defaulted'
+		if specs.get(i).defaultExpr != 0 'defaulted'
 			recordUse(c, call: call)
 			return
 		end 'defaulted'
 	end 'each'
-end 'recordDefaults'
+end 'recordFollowedCall'
 
 // takesElement is whether the parameter spec of the call is one that takes an element of the collection a built-in is
 // called on: a built-in's parameter declared with the collection's type parameter.
@@ -673,8 +677,8 @@ end 'requireVisible'
 
 // queuePending leaves a call of a function that another module declares to the verify phase, which binds its arguments to
 // the function's parameters once that module's signatures are known.
-function queuePending(mutates c Checker, call ast.NodeID, callee String, fn ast.FuncID, specs ast.ParamSpecList)
-	if c.hasUses then recordDefaults(c, call: call, specs: specs)
+function queuePending(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, specs ast.ParamSpecList)
+	if c.hasUses then recordFollowedCall(c, p: p, ms: ms, call: call, fn: fn, specs: specs)
 	var pending = PendingCall.make(c.modID, callNode: call, calleeName: callee.clone(), fnID: fn, params: specs.clone())
 	pending.hasUses = c.hasUses
 	pending.usesNode = c.usesNode
@@ -705,7 +709,7 @@ function verifyCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	c.recorded = ast.NodeIDList.create(0)
 	let mark = errs.count()
 	var ordered as ast.NodeIDList
-	let bound = bindArgs(c, p: p, ms: ms, call: pending.callNode, callee: pending.calleeName, specs: pending.params, receivers: 0, argsChecked: true, payload: false, ordered: ordered, errs: errs)
+	let bound = bindArgs(c, p: p, ms: ms, call: pending.callNode, callee: pending.calleeName, fn: pending.fnID, specs: pending.params, receivers: 0, argsChecked: true, payload: false, ordered: ordered, errs: errs)
 	keepVerifiedUses(c)
 	c.dead = wasDead
 	c.boundedFn = wasBounded

@@ -1,0 +1,106 @@
+// Expanded functions (docs/SUBSET.md, "Expanded functions"): a function with a lazy parameter, or with a vector of the runtime
+// as a parameter or its result, is copied into each of its calls (ast.expandedBy) and has no code of its own. So every use
+// of such a function that is not a direct call, or that passes through an interface, is refused here, and so is a
+// precondition that reads a lazy parameter, which the caller would prove from a value it never computes.
+
+// expansionAt is why every call of fid is a copy of its body, or notExpanded.
+function expansionAt(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns ast.Expansion
+	if fid == ast.noFunc then return ast.Expansion.notExpanded
+	return ast.expandedBy(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid), tt: ms.types, reads: p.types)
+end 'expansionAt'
+
+// ExpandedUse is a use of an expanded function that copies nothing, which refusesExpandedUse refuses.
+union ExpandedUse
+	functionValue
+	asyncCall
+	codeAddress
+	// witness is the function as the method of typeName that meets a requirement of ifaceName.
+	witness(typeName String, ifaceName String)
+
+	function code() returns String
+		return match self 'use'
+			functionValue or
+			asyncCall or
+			codeAddress gives diag.errNotExpanded
+			witness(_, _) gives diag.errExpandedRequirement
+		end 'use'
+	end 'code'
+
+	// message is the refusal of this use of name, copied into its calls for expansion.
+	function message(name String, expansion ast.Expansion) returns String
+		let copied = "{expansion.reason()}, so each call of it is a copy of its body"
+		return match self 'use'
+			// A closure that calls it is the fix only for a lazy parameter: no closure takes or gives a vector (E3965).
+			functionValue gives "'{name}' {copied}, and it is not a function value, whose calls are not copied: {valueRemedy(name, expansion: expansion)}"
+			asyncCall gives "'{name}' {copied}, which a coroutine cannot run: call it directly, or call it from a function that the async call starts"
+			codeAddress gives "'{name}' {copied}, and it has no code of its own whose address could be taken: name a function that calls it"
+			witness(typeName, ifaceName) gives "'{typeName}' meets {ifaceName}'s requirement '{name}' with a method that {expansion.reason()}, but a call through the interface has no body to copy at the call: {expansion.remedy()}"
+		end 'use'
+	end 'message'
+end 'ExpandedUse'
+
+// valueRemedy is how a refusal of name, copied into its calls for expansion, as a function value says to pass it.
+function valueRemedy(name String, expansion ast.Expansion) returns String
+	return match expansion 'remedy'
+		notExpanded panic("check: a function value that is copied into its calls, asked of one that is not")
+		lazyParameter gives "pass a closure that calls it, 'function(x T) gives {name}(x)'"
+		vectorSignature gives "call it directly, where its vectors are locals of the caller"
+	end 'remedy'
+end 'valueRemedy'
+
+// refusesExpandedUse refuses use, at node, of fid where fid is an expanded function, which has no code of its own for the use
+// to reach: a function value, an async call and the table of an interface call a function's code, and __Raw.codeAddress
+// takes its address.
+function refusesExpandedUse(mutates c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, fid ast.FuncID, use ExpandedUse, mutates errs diag.ErrorList) returns bool
+	let expansion = expansionAt(p, ms: ms, fid: fid)
+	if expansion == ast.Expansion.notExpanded then return false
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name.clone()
+	failAt(c, p: p, ms: ms, node: node, code: use.code(), msg: use.message(name, expansion: expansion), errs: errs)
+	return true
+end 'refusesExpandedUse'
+
+// checkExpandedDeclaration refuses an expanded function fid where it is a message of a service, which a send runs later on
+// the service's state, and a precondition of fid that reads a lazy parameter.
+function checkExpandedDeclaration(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, mutates errs diag.ErrorList)
+	let expansion = expansionAt(p, ms: ms, fid: fid)
+	if expansion == ast.Expansion.notExpanded then return
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
+	let name = entry.name.clone()
+	let node = entry.nodeID
+	if isMessage(p, ms: ms, method: fid) 'message'
+		failAt(c, p: p, ms: ms, node: node, code: diag.errNotExpanded, msg: "the message '{name}' {expansion.reason()}, but a send runs the message later on the service's state, where no copy of its body is at the send: {expansion.remedy()}, or give the parameter to a method the sender calls", errs: errs)
+		return
+	end 'message'
+	let terms = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).preconditions.clone()
+	for i in 0 upto terms.count() 'terms'
+		if readsLazy(p, ms: ms, fid: fid, side: terms.get(i).x) or readsLazy(p, ms: ms, fid: fid, side: terms.get(i).y) 'lazy'
+			failAtBodyStart(c, p: p, ms: ms, fid: fid, code: diag.errNotExpanded, msg: "the precondition '{terms.get(i).text}' of '{name}' reads a lazy parameter, whose argument the caller does not compute, so no call can prove it: take the parameter without 'lazy', or test the condition in the body", errs: errs)
+			return
+		end 'lazy'
+	end 'terms'
+end 'checkExpandedDeclaration'
+
+// readsLazy is whether the side of a precondition of fid reads a lazy parameter of it.
+function readsLazy(p ast.Project, ms ast.ModuleState, fid ast.FuncID, side ast.RequireSide) returns bool
+	if side.root != ast.RequireRoot.requireParam then return false
+	let params = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).params.count()
+	return side.param < params and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramAt(side.param).has(ast.ParamFlag.lazy)
+end 'readsLazy'
+
+// refusesExpandedRequirement refuses a requirement of an interface, the signature m declared as fn, that an expanded function
+// would be: a call through an interface value or a bound has no body to copy. It is refused where its signature writes the
+// lazy parameter or the vector.
+function refusesExpandedRequirement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, m ast.FuncSig, fn ast.FuncEntry, mutates errs diag.ErrorList) returns bool
+	let expansion = ast.expandedBy(fn, tt: ms.types, reads: p.types)
+	if expansion == ast.Expansion.notExpanded then return false
+	var site = m.id
+	for i in 0 upto fn.params.count() 'params'
+		let spec = fn.params.get(i)
+		if (expansion == ast.Expansion.lazyParameter and spec.has(ast.ParamFlag.lazy)) or (expansion == ast.Expansion.vectorSignature and ast.isVectorType(ms.types, reads: p.types, t: spec.ty)) 'written'
+			site = m.paramAt(i).id
+			break 'params'
+		end 'written'
+	end 'params'
+	failAt(c, p: p, ms: ms, node: site, code: diag.errExpandedRequirement, msg: "the requirement '{m.name}' {expansion.reason()}, but a call through an interface has no body to copy at the call: {expansion.remedy()}", errs: errs)
+	return true
+end 'refusesExpandedRequirement'

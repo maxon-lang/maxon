@@ -366,7 +366,7 @@ function paramSpec(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: diag.untypedParameter(prm.name.clone()), errs: errs)
 		return refusedSpec(prm, conv: conv)
 	end 'untyped'
-	let t = resolvePlaceType(c, p: p, ms: ms, tr: prm.typeRef, selfTy: selfTy, place: "a parameter", errs: errs)
+	let t = resolveTypeRef(c, p: p, ms: ms, tr: prm.typeRef, selfTy: selfTy, errs: errs)
 	if failedSince(errs, mark: mark) then return refusedSpec(prm, conv: conv)
 	if prm.defaultRef != 0 and ast.isByAddress(conv) 'byAddress'
 		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: prm.defaultRef), code: diag.errUnsupportedFeature, msg: "Unsupported: a default value on the {conv.keyword()} parameter '{prm.name}': it passes a place of the caller's, which a default is not", errs: errs)
@@ -391,7 +391,7 @@ end 'refusedSpec'
 // returnOf is the type a function returns, which is void where it writes none.
 function returnOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, returnsRef ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if returnsRef == 0 then return p.builtins.voidTy
-	return resolvePlaceType(c, p: p, ms: ms, tr: returnsRef, selfTy: selfTy, place: "a result", errs: errs)
+	return resolveTypeRef(c, p: p, ms: ms, tr: returnsRef, selfTy: selfTy, errs: errs)
 end 'returnOf'
 
 // errorOf is the error a function's 'throws' names, or none for a function that throws nothing. An error is an enum, whose
@@ -471,13 +471,13 @@ function declareSignature(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let mark = errs.count()
 	paramSpecs(c, p: p, ms: ms, params: m.params, selfTy: selfTy, specs: fn.params, errs: errs)
 	if failedSince(errs, mark: mark) then return
-	if refusesLazyRequirement(c, p: p, ms: ms, m: m, specs: fn.params, errs: errs) then return
 	for i in 0 upto fn.params.count() 'types'
 		fn.paramTypes.push(fn.params.get(i).ty)
 	end 'types'
 	fn.retTy = returnOf(c, p: p, ms: ms, returnsRef: m.returnsRef, selfTy: selfTy, errs: errs)
 	fn.retBrand = brandOfTypeRef(p, ms: ms, tr: m.returnsRef, t: fn.retTy)
 	if failedSince(errs, mark: mark) then return
+	if refusesExpandedRequirement(c, p: p, ms: ms, m: m, fn: fn, errs: errs) then return
 	fn.errTy = errorOf(c, p: p, ms: ms, site: m.id, throwsRef: m.throwsRef, specs: fn.params, requirement: true, errs: errs)
 	if failedSince(errs, mark: mark) then return
 	fn.throwsUndeclared = m.throwsRef != 0 and fn.errTy == ast.noType

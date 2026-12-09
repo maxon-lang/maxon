@@ -103,9 +103,9 @@ type ModuleWork
 	// ended, and leaves those of them that a call may be replaced by.
 	var lowered as ir.IrFunctionList
 	var kept as ir.IrFunctionList
-	// lazy are the functions with a lazy parameter that the module calls, as its lower expanded them, which a function lowered
-	// again from its declaration has copied into it the same way (Relowering).
-	var lazy as ir.IrFunctionList
+	// copies are the expanded functions that the module calls, as its lower expanded them, which a function lowered again from
+	// its declaration has copied into it the same way (Relowering).
+	var copies as ir.IrFunctionList
 	var code as frozen with ir.IrFunctionList
 	var leaves as frozen with opt.Leaves
 	var unit as backend.CodeUnit
@@ -157,7 +157,7 @@ type ModuleWork
 
 	static function make(consumes home ast.ModuleHome) returns ModuleWork
 		let module = home.module
-		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), lazy: ir.IrFunctionList.create(0), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), key: table.Digest.none(), found: FoundEntry.none, speculated: false, mispredicted: false, checkedState: ByteArray.create(0), checkedKey: table.Digest.none(), checkedFound: FoundChecked.none, restored: Restored.none(), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none()}
+		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), key: table.Digest.none(), found: FoundEntry.none, speculated: false, mispredicted: false, checkedState: ByteArray.create(0), checkedKey: table.Digest.none(), checkedFound: FoundChecked.none, restored: Restored.none(), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none()}
 	end 'make'
 
 	// startCheck starts the module's check as the order decided it (start).
@@ -954,10 +954,10 @@ function lowerModule(c Compile, mutates work ModuleWork, known Known, inputs ast
 		appendErrors(errs, found: found)
 		return giveTask(work, ms: ms, stage: Stage.lower)
 	end 'instances'
-	var lazy = ir.IrFunctionList.create(0)
-	var lowered = ir.lowerModule(view, ms: ms, functions: work.checked.functions, callers: work.checked.callers, lazy: lazy, errs: found)
-	if found.count() == 0 then opt.expandLazy(lowered, copies: lazy)
-	work.lazy = lazy
+	var copies = ir.IrFunctionList.create(0)
+	var lowered = ir.lowerModule(view, ms: ms, functions: work.checked.functions, callers: work.checked.callers, copies: copies, errs: found)
+	if found.count() == 0 then opt.expandCalls(lowered, copies: copies)
+	work.copies = copies
 	if c.options.keepsLowered 'keep'
 		work.kept = lowered.clone()
 		opt.expandModule(work.kept)
@@ -1084,7 +1084,7 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, inputs ast.
 			return giveTask(work, ms: ms, stage: Stage.emit)
 		end 'hit'
 	end 'probe'
-	var forms = Relowering.new(work.lazy.clone(), inRuntime: ast.isRuntimeModule(view, modID: ms.module))
+	var forms = Relowering.new(work.copies.clone(), inRuntime: ast.isRuntimeModule(view, modID: ms.module))
 	work.unit = backend.emitModule(view, ms: ms, fns: work.code, forms: forms, verifies: c.options.verifyIr, clock: timing.emit, errs: errs)
 	backend.carryRoutines(view, ms: ms, u: work.unit)
 	if c.cache.enabled() and errs.count() == 0 'keep'
@@ -1102,16 +1102,16 @@ end 'emitModule'
 // Relowering is the source of the source forms of a module's functions that the lower of this compile optimized: each
 // lowered again where its emit asks for it (opt.sourceOf).
 type Relowering implements backend.SourceForms
-	var lazy as ir.IrFunctionList
+	var copies as ir.IrFunctionList
 	// inRuntime is whether the module is the runtime's, which each function is lowered again knowing (ir.lowerFunction).
 	var inRuntime as bool
 
-	static function new(consumes lazy ir.IrFunctionList, inRuntime bool) returns Relowering
-		return Relowering{lazy: lazy, inRuntime: inRuntime}
+	static function new(consumes copies ir.IrFunctionList, inRuntime bool) returns Relowering
+		return Relowering{copies: copies, inRuntime: inRuntime}
 	end 'new'
 
 	function sourceOf(mutates self, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count) returns backend.SourceForm
-		match consumes opt.sourceOf(p, ms: ms, fns: fns, at: at, lazy: lazy, inRuntime: inRuntime) 'source'
+		match consumes opt.sourceOf(p, ms: ms, fns: fns, at: at, copies: copies, inRuntime: inRuntime) 'source'
 			some(f) then return backend.SourceForm.lowered(f)
 			none then return backend.SourceForm.straight
 		end 'source'

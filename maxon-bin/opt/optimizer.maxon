@@ -112,6 +112,10 @@ end 'optimizeModule'
 
 // optimizeFunction runs the passes before the source form on f.
 function optimizeFunction(mutates o Optimizer, mutates f ir.IrFunction)
+	// The copies of expanded functions that mutate a local reach it through its address, as the inliner's copies do, and
+	// SSA construction leaves a slot whose address is taken in the frame.
+	_ = o.addrs.promote(f)
+	o.lap(OptPhase.inlining)
 	o.ssa.construct(f)
 	o.lap(OptPhase.ssa)
 	threadAndFold(o, f: f, raises: false)
@@ -136,12 +140,12 @@ end 'threadAndFold'
 // sourceOf is the source form of the function at place at of fns, a module's functions as lowerModule lowered them and
 // the optimizer then changed: the function lowered again from its declaration and taken through the passes before the
 // source form, which give the same IR each time, so no function keeps a copy that its emit may never ask for; its calls of
-// functions with a lazy parameter are expanded with lazy, the copies its module's lower expanded. A function that may hold
+// expanded functions are expanded with copies, the copies its module's lower expanded. A function that may hold
 // no loop has none, and has no hot loop to refuse.
-export function sourceOf(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count, lazy ir.IrFunctionList, inRuntime bool) returns Option with ir.IrFunction
+export function sourceOf(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count, copies ir.IrFunctionList, inRuntime bool) returns Option with ir.IrFunction
 	var instances = ir.instancesOf(p, ms: ms, fns: fns)
 	var f = ir.lowerFunction(p, ms: ms, fn: (try fns.get(at) otherwise panic("fns: index out of range")).decl, instances: instances, inRuntime: inRuntime)
-	expandFunctionWith(f, copies: lazy)
+	expandFunctionWith(f, copies: copies)
 	var o = Optimizer.new()
 	optimizeFunction(o, f: f)
 	if not mayLoop(f) then return Option.none
