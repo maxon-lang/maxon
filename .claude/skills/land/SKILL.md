@@ -121,7 +121,7 @@ command runs (a lock whose command died is stale after 15 minutes), and never pu
 
 ## The focused gate
 
-One command, the same on every machine and from every script (`gate land`, the Mac's `focused-gate.sh`, a hand-run landing):
+One command, the same on every machine and from every script (`gate land`, a hand-run landing):
 
 ```
 .\tools\gate.ps1 check --focused [--since=<rev>]
@@ -200,9 +200,9 @@ green: a Mac change to the Windows timed wait is the example.
 
 ## On the Mac
 
-- **The machine lock.** Several agents share the Mac: every build, gate, test, fuzz, bench and selfab run goes through
-  `python3 ~/Dev/agents/minimaxon/out/dev/spec-triage/withlock.py <script>`, heavy steps batched into one script. A
-  benchmark runs only under the lock, so nothing else perturbs it.
+- **The machine lock.** Several agents share the Mac. The gate's own lock keeps two gates (and `selftime`, `selfab`)
+  from running at once; a build or test run by hand takes no lock, and `gate selftime`'s quiet wait and its system-wide
+  check after each timed build catch it, with any other load, so a perturbed timing is retimed or marked, never a WATCH.
 - **The environment.** `TMPDIR=/private/tmp/claude-502`,
   `MAXON_RUN_CACHE_ROOT=off`; tests get `< /dev/null`. Nothing ever runs with its working directory inside `~/Dev/maxon`,
   which is read-only: name its files by absolute path from elsewhere.
@@ -210,9 +210,6 @@ green: a Mac change to the Windows timed wait is the example.
 - **Which lanes are CI's.** macOS runs no Linux or Windows executable: the arm64-linux, x64-linux and x64-windows
   lanes are CI's (`cloud/<name>` for a change only they can see, such as one to the Windows timed wait). The OrbStack
   VM `ubuntu` is there for a Linux reproduction, never `maxon-linux`.
-- **The focused gate script** is `~/Dev/agents/minimaxon/out/dev/scripts/focused-gate.sh <worktree> <log name>`: it takes its steps from
-  `./tools/gate.sh check --focused` (above), not a list of its own, and keeps a sampler that records a stalled
-  FIFO test's process table. Its logs, with the steps by time, are in `~/Dev/agents/minimaxon/out/dev/scripts/logs/<log name>/`.
 
 ## Tests
 
