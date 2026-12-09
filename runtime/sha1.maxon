@@ -2,12 +2,10 @@
 // into a state of five little-endian 32-bit words, a to e, as Go's crypto/sha1 does on each target, step for step: x64's SHA
 // extensions (sha1rnds4, sha1nexte, sha1msg1 and sha1msg2: blockSHANI, from Intel's paper) and arm64's SHA1 instructions
 // (sha1c, sha1p, sha1m, sha1h, sha1su0 and sha1su1: sha1block_arm64.s). Each block's twenty groups of four rounds are rows of
-// calls of a group's head and tail: a function with a vector in its signature is copied into each of its calls, so the
-// schedule's vectors stay in registers and the round constants are operands of the code. The round function of each group
-// (an immediate of sha1rnds4, or one of sha1c, sha1p and sha1m) stands in its row between them, since a choice of it inside
-// a helper would be a branch: a copy whose branch the fold decides leaves its blocks apart, and the register allocator then
-// gives the rounds other registers than written-out rounds get. A processor without the instructions has no second tier:
-// cpuHasSha1 answers false there, and the library compresses by its own rounds.
+// calls of a group's function, with the group's round function and the steps of the schedule it takes as constants: a
+// function with a vector in its signature is copied into each of its calls, where the fold decides each choice on them, so
+// the schedule's vectors stay in registers and the round function is an operand of the code. A processor without the
+// instructions has no second tier: cpuHasSha1 answers false there, and the library compresses by its own rounds.
 
 let sha1StateBytes = 20 as Count
 
@@ -19,6 +17,15 @@ let sha1WordShift = 32 as Count
 let sha1WordMask = 0xFFFFFFFF as Count
 
 typealias Sha1Word = bits(64)
+
+// The round function of a group of four rounds: choose, parity, majority and parity again, each for twenty rounds, which on
+// arm64 also picks the group's round constant.
+enum Sha1Logic
+	choose
+	parity
+	majority
+	parityAgain
+end 'Sha1Logic'
 
 // The features that give sha1Blocks its one tier: x64's SHA extensions, which have SHA-1's instructions beside SHA-256's,
 // and arm64's SHA1 instructions, which its probe keeps apart from SHA2.
@@ -62,20 +69,23 @@ end 'sha1Blocks'
 	// The order of pshufd that reverses the four 32-bit lanes of a vector: the instructions keep A in the highest lane.
 	let sha1LaneReversal = 0x1B as Count
 
-	// sha1Begin is the head of a group whose schedule goes on: e takes the message's words (sha1nexte of the A that the group
-	// before rotated), eNext keeps the state's A to D for the group after, and sha1msg2 finishes next, the message after it.
-	function sha1Begin(mutates e __Vector128, mutates eNext __Vector128, abcd __Vector128, mutates next __Vector128, message __Vector128)
+	// sha1Group is a group of four rounds after the first: e takes the message's words (sha1nexte of the A that the group
+	// before rotated), eNext keeps the state's A to D for the group after, and sha1rnds4 runs the round function logic.
+	// Where the group finishes the schedule, sha1msg2 finishes next, the message after it; where it starts it, sha1msg1
+	// starts later, the message three on; where it continues it, the message goes by exclusive or into after, two on.
+	function sha1Group(mutates abcd __Vector128, mutates e __Vector128, mutates eNext __Vector128, mutates next __Vector128, mutates later __Vector128, mutates after __Vector128, message __Vector128, logic Sha1Logic, finishes bool, starts bool, continues bool)
 		e = __Raw.vectorSha1NextE(e, right: message)
 		eNext = abcd
-		next = __Raw.vectorSha1Message2(next, right: message)
-	end 'sha1Begin'
-
-	// sha1End is the tail of a group whose schedule goes on, after its four rounds: sha1msg1 starting later, the message three
-	// on, and the exclusive or into after, the message two on.
-	function sha1End(mutates later __Vector128, mutates after __Vector128, message __Vector128)
-		later = __Raw.vectorSha1Message1(later, right: message)
-		after = __Raw.vectorXor(after, right: message)
-	end 'sha1End'
+		if finishes then next = __Raw.vectorSha1Message2(next, right: message)
+		abcd = match logic 'logic'
+			choose gives __Raw.vectorSha1Rounds4(abcd, words: e, logic: sha1Choose)
+			parity gives __Raw.vectorSha1Rounds4(abcd, words: e, logic: sha1Parity)
+			majority gives __Raw.vectorSha1Rounds4(abcd, words: e, logic: sha1Majority)
+			parityAgain gives __Raw.vectorSha1Rounds4(abcd, words: e, logic: sha1ParityAgain)
+		end 'logic'
+		if starts then later = __Raw.vectorSha1Message1(later, right: message)
+		if continues then after = __Raw.vectorXor(after, right: message)
+	end 'sha1Group'
 
 	// sha1Compress is blockSHANI: the state's A to D in one vector with A in its highest lane and E alone in the highest lane
 	// of another, a block's words each four in a vector (the 16 bytes reversed, which puts each word's bytes and the words in
@@ -91,71 +101,37 @@ end 'sha1Blocks'
 		while left > 0 'blocks'
 			let savedAbcd = abcd
 			let savedE = e0
+			// Each message is loaded just before the first group that reads it, among the rounds; rows before that name it
+			// unread, so it starts as zero.
+			var message1 = __Raw.vectorZero()
+			var message2 = __Raw.vectorZero()
+			var message3 = __Raw.vectorZero()
 			var message0 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: 0), picks: reverse)
 			e0 = __Raw.vectorAddLanes32(e0, right: message0)
 			var e1 = abcd
 			abcd = __Raw.vectorSha1Rounds4(abcd, words: e0, logic: sha1Choose)
-			var message1 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: shaVectorBytes), picks: reverse)
-			e1 = __Raw.vectorSha1NextE(e1, right: message1)
-			e0 = abcd
-			abcd = __Raw.vectorSha1Rounds4(abcd, words: e1, logic: sha1Choose)
-			message0 = __Raw.vectorSha1Message1(message0, right: message1)
-			var message2 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: shaVectorBytes * 2), picks: reverse)
-			e0 = __Raw.vectorSha1NextE(e0, right: message2)
-			e1 = abcd
-			abcd = __Raw.vectorSha1Rounds4(abcd, words: e0, logic: sha1Choose)
-			sha1End(message1, after: message0, message: message2)
-			var message3 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: shaVectorBytes * 3), picks: reverse)
-			sha1Begin(e1, eNext: e0, abcd: abcd, next: message0, message: message3)
-			abcd = __Raw.vectorSha1Rounds4(abcd, words: e1, logic: sha1Choose)
-			sha1End(message2, after: message1, message: message3)
-			sha1Begin(e0, eNext: e1, abcd: abcd, next: message1, message: message0)
-			abcd = __Raw.vectorSha1Rounds4(abcd, words: e0, logic: sha1Choose)
-			sha1End(message3, after: message2, message: message0)
-			sha1Begin(e1, eNext: e0, abcd: abcd, next: message2, message: message1)
-			abcd = __Raw.vectorSha1Rounds4(abcd, words: e1, logic: sha1Parity)
-			sha1End(message0, after: message3, message: message1)
-			sha1Begin(e0, eNext: e1, abcd: abcd, next: message3, message: message2)
-			abcd = __Raw.vectorSha1Rounds4(abcd, words: e0, logic: sha1Parity)
-			sha1End(message1, after: message0, message: message2)
-			sha1Begin(e1, eNext: e0, abcd: abcd, next: message0, message: message3)
-			abcd = __Raw.vectorSha1Rounds4(abcd, words: e1, logic: sha1Parity)
-			sha1End(message2, after: message1, message: message3)
-			sha1Begin(e0, eNext: e1, abcd: abcd, next: message1, message: message0)
-			abcd = __Raw.vectorSha1Rounds4(abcd, words: e0, logic: sha1Parity)
-			sha1End(message3, after: message2, message: message0)
-			sha1Begin(e1, eNext: e0, abcd: abcd, next: message2, message: message1)
-			abcd = __Raw.vectorSha1Rounds4(abcd, words: e1, logic: sha1Parity)
-			sha1End(message0, after: message3, message: message1)
-			sha1Begin(e0, eNext: e1, abcd: abcd, next: message3, message: message2)
-			abcd = __Raw.vectorSha1Rounds4(abcd, words: e0, logic: sha1Majority)
-			sha1End(message1, after: message0, message: message2)
-			sha1Begin(e1, eNext: e0, abcd: abcd, next: message0, message: message3)
-			abcd = __Raw.vectorSha1Rounds4(abcd, words: e1, logic: sha1Majority)
-			sha1End(message2, after: message1, message: message3)
-			sha1Begin(e0, eNext: e1, abcd: abcd, next: message1, message: message0)
-			abcd = __Raw.vectorSha1Rounds4(abcd, words: e0, logic: sha1Majority)
-			sha1End(message3, after: message2, message: message0)
-			sha1Begin(e1, eNext: e0, abcd: abcd, next: message2, message: message1)
-			abcd = __Raw.vectorSha1Rounds4(abcd, words: e1, logic: sha1Majority)
-			sha1End(message0, after: message3, message: message1)
-			sha1Begin(e0, eNext: e1, abcd: abcd, next: message3, message: message2)
-			abcd = __Raw.vectorSha1Rounds4(abcd, words: e0, logic: sha1Majority)
-			sha1End(message1, after: message0, message: message2)
-			sha1Begin(e1, eNext: e0, abcd: abcd, next: message0, message: message3)
-			abcd = __Raw.vectorSha1Rounds4(abcd, words: e1, logic: sha1ParityAgain)
-			sha1End(message2, after: message1, message: message3)
-			sha1Begin(e0, eNext: e1, abcd: abcd, next: message1, message: message0)
-			abcd = __Raw.vectorSha1Rounds4(abcd, words: e0, logic: sha1ParityAgain)
-			sha1End(message3, after: message2, message: message0)
-			sha1Begin(e1, eNext: e0, abcd: abcd, next: message2, message: message1)
-			abcd = __Raw.vectorSha1Rounds4(abcd, words: e1, logic: sha1ParityAgain)
-			message3 = __Raw.vectorXor(message3, right: message1)
-			sha1Begin(e0, eNext: e1, abcd: abcd, next: message3, message: message2)
-			abcd = __Raw.vectorSha1Rounds4(abcd, words: e0, logic: sha1ParityAgain)
-			e1 = __Raw.vectorSha1NextE(e1, right: message3)
-			e0 = abcd
-			abcd = __Raw.vectorSha1Rounds4(abcd, words: e1, logic: sha1ParityAgain)
+			message1 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: shaVectorBytes), picks: reverse)
+			sha1Group(abcd, e: e1, eNext: e0, next: message2, later: message0, after: message3, message: message1, logic: Sha1Logic.choose, finishes: false, starts: true, continues: false)
+			message2 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: shaVectorBytes * 2), picks: reverse)
+			sha1Group(abcd, e: e0, eNext: e1, next: message3, later: message1, after: message0, message: message2, logic: Sha1Logic.choose, finishes: false, starts: true, continues: true)
+			message3 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: shaVectorBytes * 3), picks: reverse)
+			sha1Group(abcd, e: e1, eNext: e0, next: message0, later: message2, after: message1, message: message3, logic: Sha1Logic.choose, finishes: true, starts: true, continues: true)
+			sha1Group(abcd, e: e0, eNext: e1, next: message1, later: message3, after: message2, message: message0, logic: Sha1Logic.choose, finishes: true, starts: true, continues: true)
+			sha1Group(abcd, e: e1, eNext: e0, next: message2, later: message0, after: message3, message: message1, logic: Sha1Logic.parity, finishes: true, starts: true, continues: true)
+			sha1Group(abcd, e: e0, eNext: e1, next: message3, later: message1, after: message0, message: message2, logic: Sha1Logic.parity, finishes: true, starts: true, continues: true)
+			sha1Group(abcd, e: e1, eNext: e0, next: message0, later: message2, after: message1, message: message3, logic: Sha1Logic.parity, finishes: true, starts: true, continues: true)
+			sha1Group(abcd, e: e0, eNext: e1, next: message1, later: message3, after: message2, message: message0, logic: Sha1Logic.parity, finishes: true, starts: true, continues: true)
+			sha1Group(abcd, e: e1, eNext: e0, next: message2, later: message0, after: message3, message: message1, logic: Sha1Logic.parity, finishes: true, starts: true, continues: true)
+			sha1Group(abcd, e: e0, eNext: e1, next: message3, later: message1, after: message0, message: message2, logic: Sha1Logic.majority, finishes: true, starts: true, continues: true)
+			sha1Group(abcd, e: e1, eNext: e0, next: message0, later: message2, after: message1, message: message3, logic: Sha1Logic.majority, finishes: true, starts: true, continues: true)
+			sha1Group(abcd, e: e0, eNext: e1, next: message1, later: message3, after: message2, message: message0, logic: Sha1Logic.majority, finishes: true, starts: true, continues: true)
+			sha1Group(abcd, e: e1, eNext: e0, next: message2, later: message0, after: message3, message: message1, logic: Sha1Logic.majority, finishes: true, starts: true, continues: true)
+			sha1Group(abcd, e: e0, eNext: e1, next: message3, later: message1, after: message0, message: message2, logic: Sha1Logic.majority, finishes: true, starts: true, continues: true)
+			sha1Group(abcd, e: e1, eNext: e0, next: message0, later: message2, after: message1, message: message3, logic: Sha1Logic.parityAgain, finishes: true, starts: true, continues: true)
+			sha1Group(abcd, e: e0, eNext: e1, next: message1, later: message3, after: message2, message: message0, logic: Sha1Logic.parityAgain, finishes: true, starts: true, continues: true)
+			sha1Group(abcd, e: e1, eNext: e0, next: message2, later: message0, after: message3, message: message1, logic: Sha1Logic.parityAgain, finishes: true, starts: false, continues: true)
+			sha1Group(abcd, e: e0, eNext: e1, next: message3, later: message1, after: message0, message: message2, logic: Sha1Logic.parityAgain, finishes: true, starts: false, continues: false)
+			sha1Group(abcd, e: e1, eNext: e0, next: message0, later: message2, after: message1, message: message3, logic: Sha1Logic.parityAgain, finishes: false, starts: false, continues: false)
 			e0 = __Raw.vectorSha1NextE(e0, right: savedE)
 			abcd = __Raw.vectorAddLanes32(abcd, right: savedAbcd)
 			at = __Raw.wrappingAdd(at, right: shaBlockBytes)
@@ -174,20 +150,29 @@ end 'sha1Blocks'
 
 	let sha1KParityAgainPair = 0xCA62C1D6CA62C1D6 as Count
 
-	// sha1Begin is the head of a group whose schedule goes on: the message's words with the group's constant pair added, which
-	// it gives, and sha1su0 starting the message sixteen words on from the two after it.
-	function sha1Begin(mutates message __Vector128, second __Vector128, third __Vector128, pair Count) returns __Vector128
+	// sha1Group is a group of four rounds: the round function logic (sha1c, sha1p or sha1m) of the message's words with the
+	// group's constant pair added, and the next group's E, sha1h of the state's A from before them. Where the schedule
+	// extends, sha1su0 and sha1su1 make the message the one sixteen words on from it with the three after it, second to
+	// fourth.
+	function sha1Group(mutates abcd __Vector128, mutates e __Vector128, mutates message __Vector128, second __Vector128, third __Vector128, fourth __Vector128, logic Sha1Logic, extends bool)
+		let pair = match logic 'pair'
+			choose gives sha1KChoosePair
+			parity gives sha1KParityPair
+			majority gives sha1KMajorityPair
+			parityAgain gives sha1KParityAgainPair
+		end 'pair'
 		let words = __Raw.vectorAddLanes32(message, right: __Raw.vectorOfWords(pair, high: pair))
-		message = __Raw.vectorSha1Su0(message, second: second, third: third)
-		return words
-	end 'sha1Begin'
-
-	// sha1End is the tail of such a group, after its four rounds: the next group's E, sha1h of the state's A from before them,
-	// and sha1su1 finishing the message with the one three on.
-	function sha1End(mutates e __Vector128, mutates message __Vector128, before __Vector128, fourth __Vector128)
+		if extends then message = __Raw.vectorSha1Su0(message, second: second, third: third)
+		let before = abcd
+		abcd = match logic 'logic'
+			choose gives __Raw.vectorSha1C(abcd, e: e, words: words)
+			parity or
+			parityAgain gives __Raw.vectorSha1P(abcd, e: e, words: words)
+			majority gives __Raw.vectorSha1M(abcd, e: e, words: words)
+		end 'logic'
 		e = __Raw.vectorSha1H(before)
-		message = __Raw.vectorSha1Su1(message, second: fourth)
-	end 'sha1End'
+		if extends then message = __Raw.vectorSha1Su1(message, second: fourth)
+	end 'sha1Group'
 
 	// sha1Compress is Go's sha1block for arm64: the state's A to D as they are laid out and E in the lowest lane of another
 	// vector, a block's words each four in a vector with each word's bytes swapped, and for each group of four rounds
@@ -206,86 +191,26 @@ end 'sha1Blocks'
 			var message1 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: shaVectorBytes), picks: swap)
 			var message2 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: shaVectorBytes * 2), picks: swap)
 			var message3 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: shaVectorBytes * 3), picks: swap)
-			var words = sha1Begin(message0, second: message1, third: message2, pair: sha1KChoosePair)
-			var copy = abcd
-			abcd = __Raw.vectorSha1C(abcd, e: e, words: words)
-			sha1End(e, message: message0, before: copy, fourth: message3)
-			words = sha1Begin(message1, second: message2, third: message3, pair: sha1KChoosePair)
-			copy = abcd
-			abcd = __Raw.vectorSha1C(abcd, e: e, words: words)
-			sha1End(e, message: message1, before: copy, fourth: message0)
-			words = sha1Begin(message2, second: message3, third: message0, pair: sha1KChoosePair)
-			copy = abcd
-			abcd = __Raw.vectorSha1C(abcd, e: e, words: words)
-			sha1End(e, message: message2, before: copy, fourth: message1)
-			words = sha1Begin(message3, second: message0, third: message1, pair: sha1KChoosePair)
-			copy = abcd
-			abcd = __Raw.vectorSha1C(abcd, e: e, words: words)
-			sha1End(e, message: message3, before: copy, fourth: message2)
-			words = sha1Begin(message0, second: message1, third: message2, pair: sha1KChoosePair)
-			copy = abcd
-			abcd = __Raw.vectorSha1C(abcd, e: e, words: words)
-			sha1End(e, message: message0, before: copy, fourth: message3)
-			words = sha1Begin(message1, second: message2, third: message3, pair: sha1KParityPair)
-			copy = abcd
-			abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
-			sha1End(e, message: message1, before: copy, fourth: message0)
-			words = sha1Begin(message2, second: message3, third: message0, pair: sha1KParityPair)
-			copy = abcd
-			abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
-			sha1End(e, message: message2, before: copy, fourth: message1)
-			words = sha1Begin(message3, second: message0, third: message1, pair: sha1KParityPair)
-			copy = abcd
-			abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
-			sha1End(e, message: message3, before: copy, fourth: message2)
-			words = sha1Begin(message0, second: message1, third: message2, pair: sha1KParityPair)
-			copy = abcd
-			abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
-			sha1End(e, message: message0, before: copy, fourth: message3)
-			words = sha1Begin(message1, second: message2, third: message3, pair: sha1KParityPair)
-			copy = abcd
-			abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
-			sha1End(e, message: message1, before: copy, fourth: message0)
-			words = sha1Begin(message2, second: message3, third: message0, pair: sha1KMajorityPair)
-			copy = abcd
-			abcd = __Raw.vectorSha1M(abcd, e: e, words: words)
-			sha1End(e, message: message2, before: copy, fourth: message1)
-			words = sha1Begin(message3, second: message0, third: message1, pair: sha1KMajorityPair)
-			copy = abcd
-			abcd = __Raw.vectorSha1M(abcd, e: e, words: words)
-			sha1End(e, message: message3, before: copy, fourth: message2)
-			words = sha1Begin(message0, second: message1, third: message2, pair: sha1KMajorityPair)
-			copy = abcd
-			abcd = __Raw.vectorSha1M(abcd, e: e, words: words)
-			sha1End(e, message: message0, before: copy, fourth: message3)
-			words = sha1Begin(message1, second: message2, third: message3, pair: sha1KMajorityPair)
-			copy = abcd
-			abcd = __Raw.vectorSha1M(abcd, e: e, words: words)
-			sha1End(e, message: message1, before: copy, fourth: message0)
-			words = sha1Begin(message2, second: message3, third: message0, pair: sha1KMajorityPair)
-			copy = abcd
-			abcd = __Raw.vectorSha1M(abcd, e: e, words: words)
-			sha1End(e, message: message2, before: copy, fourth: message1)
-			words = sha1Begin(message3, second: message0, third: message1, pair: sha1KParityAgainPair)
-			copy = abcd
-			abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
-			sha1End(e, message: message3, before: copy, fourth: message2)
-			words = sha1Begin(message0, second: message1, third: message2, pair: sha1KParityAgainPair)
-			copy = abcd
-			abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
-			sha1End(e, message: message0, before: copy, fourth: message3)
-			words = __Raw.vectorAddLanes32(message1, right: __Raw.vectorOfWords(sha1KParityAgainPair, high: sha1KParityAgainPair))
-			copy = abcd
-			abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
-			e = __Raw.vectorSha1H(copy)
-			words = __Raw.vectorAddLanes32(message2, right: __Raw.vectorOfWords(sha1KParityAgainPair, high: sha1KParityAgainPair))
-			copy = abcd
-			abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
-			e = __Raw.vectorSha1H(copy)
-			words = __Raw.vectorAddLanes32(message3, right: __Raw.vectorOfWords(sha1KParityAgainPair, high: sha1KParityAgainPair))
-			copy = abcd
-			abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
-			e = __Raw.vectorSha1H(copy)
+			sha1Group(abcd, e: e, message: message0, second: message1, third: message2, fourth: message3, logic: Sha1Logic.choose, extends: true)
+			sha1Group(abcd, e: e, message: message1, second: message2, third: message3, fourth: message0, logic: Sha1Logic.choose, extends: true)
+			sha1Group(abcd, e: e, message: message2, second: message3, third: message0, fourth: message1, logic: Sha1Logic.choose, extends: true)
+			sha1Group(abcd, e: e, message: message3, second: message0, third: message1, fourth: message2, logic: Sha1Logic.choose, extends: true)
+			sha1Group(abcd, e: e, message: message0, second: message1, third: message2, fourth: message3, logic: Sha1Logic.choose, extends: true)
+			sha1Group(abcd, e: e, message: message1, second: message2, third: message3, fourth: message0, logic: Sha1Logic.parity, extends: true)
+			sha1Group(abcd, e: e, message: message2, second: message3, third: message0, fourth: message1, logic: Sha1Logic.parity, extends: true)
+			sha1Group(abcd, e: e, message: message3, second: message0, third: message1, fourth: message2, logic: Sha1Logic.parity, extends: true)
+			sha1Group(abcd, e: e, message: message0, second: message1, third: message2, fourth: message3, logic: Sha1Logic.parity, extends: true)
+			sha1Group(abcd, e: e, message: message1, second: message2, third: message3, fourth: message0, logic: Sha1Logic.parity, extends: true)
+			sha1Group(abcd, e: e, message: message2, second: message3, third: message0, fourth: message1, logic: Sha1Logic.majority, extends: true)
+			sha1Group(abcd, e: e, message: message3, second: message0, third: message1, fourth: message2, logic: Sha1Logic.majority, extends: true)
+			sha1Group(abcd, e: e, message: message0, second: message1, third: message2, fourth: message3, logic: Sha1Logic.majority, extends: true)
+			sha1Group(abcd, e: e, message: message1, second: message2, third: message3, fourth: message0, logic: Sha1Logic.majority, extends: true)
+			sha1Group(abcd, e: e, message: message2, second: message3, third: message0, fourth: message1, logic: Sha1Logic.majority, extends: true)
+			sha1Group(abcd, e: e, message: message3, second: message0, third: message1, fourth: message2, logic: Sha1Logic.parityAgain, extends: true)
+			sha1Group(abcd, e: e, message: message0, second: message1, third: message2, fourth: message3, logic: Sha1Logic.parityAgain, extends: true)
+			sha1Group(abcd, e: e, message: message1, second: message2, third: message3, fourth: message0, logic: Sha1Logic.parityAgain, extends: false)
+			sha1Group(abcd, e: e, message: message2, second: message3, third: message0, fourth: message1, logic: Sha1Logic.parityAgain, extends: false)
+			sha1Group(abcd, e: e, message: message3, second: message0, third: message1, fourth: message2, logic: Sha1Logic.parityAgain, extends: false)
 			abcd = __Raw.vectorAddLanes32(abcd, right: savedAbcd)
 			e = __Raw.vectorAddLanes32(e, right: savedE)
 			at = __Raw.wrappingAdd(at, right: shaBlockBytes)
