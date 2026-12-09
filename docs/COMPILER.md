@@ -2562,7 +2562,8 @@ what a later pass such as reference counting or an optimization changes.
   before the function that holds it is (`calleesFirst`) and analyzing the loops of every function of a module for
   the answer cost about 1% of a build of `maxon-bin`. X25519's ladder step (18 field operations) goes from 444 to 247 ns and
   P-256's complete addition from 940 to 798 ns on x64 Windows, where the same functions written out by hand take 233 and
-  735 ns (`bench/inline-cases`; `tests/ir/a-straight-function-a-loop-calls-copies-the-field-operations-it-calls.maxon` and
+  735 ns (the addition is what `p256PointTimes` times, the manual bench of
+  `tests/library/p-256-s-points-take-their-time-per-addition-and-doubling.maxon`; `tests/ir/a-straight-function-a-loop-calls-copies-the-field-operations-it-calls.maxon` and
   `tests/ir/a-straight-addition-a-loop-calls-copies-its-wrappers-and-word-helpers.maxon`), and the compiler is 1% smaller
   (8,161,280 to 8,082,944 bytes). A kernel that a loop of another module calls keeps its calls, and bodies over `maxBodyOps` stay calls (#439).
 - **Frame areas made slots** (`maxon-bin/opt/frameareas.maxon`): after the copies into a function, each frame area (the
