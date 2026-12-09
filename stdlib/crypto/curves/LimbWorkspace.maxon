@@ -20,21 +20,128 @@ export function selectByMask(kept WorkspaceLimb, replacement WorkspaceLimb, mask
 	return kept xor (mask and (kept xor replacement))
 end 'selectByMask'
 
-let limbWordBits = 32
+export let limbWordBits = 32
 
 let limbTopBit = 63
 
-let limbWordMask = 0xFFFFFFFF as WorkspaceLimb
+export let limbWordMask = 0xFFFFFFFF as WorkspaceLimb
 
-let limbNone = 0 as WorkspaceLimb
+export let limbNone = 0 as WorkspaceLimb
 
-let limbOne = 1
+export let limbOne = 1 as WorkspaceLimb
 
 let limbAllOnes = u64.max as WorkspaceLimb
+
+let limbSubtractSlots = 2
+
+let limbMinuendSlot = 0
+
+let limbSubtrahendSlot = 1
+
+let montgomeryProductSlot = 0
+
+let montgomeryRemainderSlot = 1
+
+export let montgomeryOneSlot = 2
+
+let montgomerySquaredSlot = 3
+
+export let montgomeryUnitSlot = 4
+
+let montgomeryDoubledSlot = 5
+
+export let montgomeryModulusSlot = 6
+
+export let montgomeryFirstFreeSlot = 7
+
+export let montgomeryHeadroomLimbs = 2
+
+let montgomeryInverseRefinements = 4
+
+let montgomeryTwo = 2 as WorkspaceLimb
 
 export function limbEqualMask(a WorkspaceLimb, b WorkspaceLimb) returns WorkspaceLimb
 	return (((a xor b) - limbOne) shr limbTopBit) * limbAllOnes
 end 'limbEqualMask'
+
+export function limbMask(bit WorkspaceLimb) returns WorkspaceLimb
+	return bit * limbAllOnes
+end 'limbMask'
+
+export function smallLimbs(count Count, value WorkspaceLimb) returns WorkspaceLimbs
+	var limbs = zeroLimbs(count)
+	workspaceLimbPut(limbs, index: 0, value: value)
+	return limbs
+end 'smallLimbs'
+
+function widerCount(a WorkspaceLimbs, b WorkspaceLimbs) returns Count
+	return a.count() if a.count() > b.count() else b.count()
+end 'widerCount'
+
+function limbOrZero(limbs WorkspaceLimbs, index ElementIndex) returns WorkspaceLimb
+	if index >= limbs.count() then return limbNone
+	return workspaceLimbAt(limbs, index: index)
+end 'limbOrZero'
+
+// The difference is as wide as the wider operand, and the borrow is 1 exactly when a < b.
+export function limbSubtract(a WorkspaceLimbs, b WorkspaceLimbs) returns (WorkspaceLimbs, WorkspaceLimb)
+	let count = widerCount(a, b: b)
+	let slots = LimbSlots.create(count, limbCount: count)
+	var ws = slots.workspace(limbSubtractSlots)
+	slots.load(ws, slot: limbMinuendSlot, value: a)
+	slots.load(ws, slot: limbSubtrahendSlot, value: b)
+	let minuend = slots.offset(limbMinuendSlot)
+	let subtrahend = slots.offset(limbSubtrahendSlot)
+	let borrow = limbBorrowChain(ws, dstBase: minuend, aBase: minuend, bBase: subtrahend, count: count)
+	// The difference replaces the minuend, the first slot, so cutting the workspace at the subtrahend leaves exactly it.
+	ws.truncate(subtrahend)
+	return (ws, borrow)
+end 'limbSubtract'
+
+export function limbsBelow(a WorkspaceLimbs, b WorkspaceLimbs) returns bool
+	let (_, borrow) = limbSubtract(a, b: b)
+	return borrow == limbOne
+end 'limbsBelow'
+
+export function limbsAreZero(limbs WorkspaceLimbs) returns bool
+	var accumulated = limbNone
+	for limb in limbs 'eachLimb'
+		accumulated = accumulated or limb
+	end 'eachLimb'
+	return accumulated == limbNone
+end 'limbsAreZero'
+
+export function limbsEqual(a WorkspaceLimbs, b WorkspaceLimbs) returns bool
+	var difference = limbNone
+	for index in 0 upto widerCount(a, b: b) 'eachLimb'
+		difference = difference or (limbOrZero(a, index: index) xor limbOrZero(b, index: index))
+	end 'eachLimb'
+	return difference == limbNone
+end 'limbsEqual'
+
+// The bit length of a modulus is public, as its encoding's length shows it, so this may stop at its top word.
+function limbBitLength(limbs WorkspaceLimbs) returns Count
+	var top = limbs.count()
+	while top > 0 and workspaceLimbAt(limbs, index: top - 1) == limbNone 'eachZero'
+		top = top - 1
+	end 'eachZero'
+	if top == 0 then panic("limb workspace: a modulus is not zero")
+	var bits = try (top - 1) * limbWordBits otherwise panic("out of range")
+	var word = workspaceLimbAt(limbs, index: top - 1)
+	while word != limbNone 'eachBit'
+		bits = try bits + 1 otherwise panic("out of range")
+		word = word shr 1
+	end 'eachBit'
+	return bits
+end 'limbBitLength'
+
+function montgomeryInverse(low WorkspaceLimb) returns WorkspaceLimb
+	var inverse = low
+	for _ in 0 upto montgomeryInverseRefinements 'eachRefinement'
+		inverse = (inverse * (montgomeryTwo - low * inverse)) and limbWordMask
+	end 'eachRefinement'
+	return (limbNone - inverse) and limbWordMask
+end 'montgomeryInverse'
 
 function limbRangesDisjoint(first ElementIndex, firstCount Count, second ElementIndex, secondCount Count) returns bool
 	return (try first + firstCount otherwise panic("out of range")) <= second or (try second + secondCount otherwise panic("out of range")) <= first
@@ -180,4 +287,155 @@ export type LimbSlots
 			workspaceLimbPut(ws, index: try target + index otherwise panic("out of range"), value: workspaceLimbAt(ws, index: try target + index otherwise panic("out of range")) or (workspaceLimbAt(ws, index: try origin + index otherwise panic("out of range")) and mask))
 		end 'eachLimb'
 	end 'accumulate'
+
+	export function swap(mutates ws WorkspaceLimbs, first Count, second Count, mask WorkspaceLimb)
+		let left = offset(first)
+		let right = offset(second)
+		for index in 0 upto self.limbCount 'eachLimb'
+			let leftIndex = try left + index otherwise panic("out of range")
+			let rightIndex = try right + index otherwise panic("out of range")
+			let leftLimb = workspaceLimbAt(ws, index: leftIndex)
+			let rightLimb = workspaceLimbAt(ws, index: rightIndex)
+			let flip = (leftLimb xor rightLimb) and mask
+			workspaceLimbPut(ws, index: leftIndex, value: leftLimb xor flip)
+			workspaceLimbPut(ws, index: rightIndex, value: rightLimb xor flip)
+		end 'eachLimb'
+	end 'swap'
 end 'LimbSlots'
+
+// A modulus in Montgomery form over a workspace whose first slots it owns: the product, the remainder, the residues of 1
+// and of R^2, plain 1, a scratch for triple and the modulus itself; its users' slots start at montgomeryFirstFreeSlot.
+export type MontgomeryModulus
+	export let limbs as WorkspaceLimbs
+	export let inverse as WorkspaceLimb
+	export let slots as LimbSlots
+	export var one as WorkspaceLimbs
+	export let inversionExponent as WorkspaceLimbs
+
+	export static function create(consumes limbs WorkspaceLimbs, slotWidth Count) returns MontgomeryModulus
+		let count = limbs.count()
+		if slotWidth < count + montgomeryHeadroomLimbs then panic("montgomery: a slot cannot hold a product of the modulus's width")
+		let bits = limbBitLength(limbs)
+		let shortfall = try count * limbWordBits - bits otherwise panic("out of range")
+		var power = zeroLimbs(count)
+		if shortfall > 0 then workspaceLimbPut(power, index: bits / limbWordBits, value: limbOne shl (bits mod limbWordBits))
+		// 2^bits - m is below m, since m has that many bits; a modulus filling its words gives R mod m at once.
+		let (residue, _) = limbSubtract(power, b: limbs)
+		let (inversionExponent, _) = limbSubtract(limbs, b: smallLimbs(count, value: montgomeryTwo))
+		let inverse = montgomeryInverse(workspaceLimbAt(limbs, index: 0))
+		var modulus = MontgomeryModulus{limbs: limbs, inverse: inverse, slots: LimbSlots.create(slotWidth, limbCount: count), one: residue, inversionExponent: inversionExponent}
+		if shortfall > 0 'doubled'
+			var ws = modulus.blankWorkspace(montgomeryFirstFreeSlot)
+			for _ in 0 upto shortfall 'eachDoubling'
+				modulus.add(ws, dst: montgomeryOneSlot, a: montgomeryOneSlot, b: montgomeryOneSlot)
+			end 'eachDoubling'
+			let one = modulus.slots.read(ws, slot: montgomeryOneSlot)
+			modulus.one = one
+		end 'doubled'
+		return modulus
+	end 'create'
+
+	function blankWorkspace(slotCount Count) returns WorkspaceLimbs
+		var ws = self.slots.workspace(slotCount)
+		self.slots.load(ws, slot: montgomeryOneSlot, value: self.one)
+		self.slots.load(ws, slot: montgomeryModulusSlot, value: self.limbs)
+		self.slots.load(ws, slot: montgomeryUnitSlot, value: smallLimbs(self.slots.limbCount, value: limbOne))
+		return ws
+	end 'blankWorkspace'
+
+	export function workspace(slotCount Count, squared WorkspaceLimbs) returns WorkspaceLimbs
+		var ws = blankWorkspace(slotCount)
+		self.slots.load(ws, slot: montgomerySquaredSlot, value: squared)
+		return ws
+	end 'workspace'
+
+	export function computeSquared() returns WorkspaceLimbs
+		var ws = blankWorkspace(try montgomeryFirstFreeSlot + 1 otherwise panic("out of range"))
+		self.slots.load(ws, slot: montgomeryFirstFreeSlot, value: self.one)
+		for _ in 0 upto try self.slots.limbCount * limbWordBits otherwise panic("out of range") 'eachDoubling'
+			add(ws, dst: montgomeryFirstFreeSlot, a: montgomeryFirstFreeSlot, b: montgomeryFirstFreeSlot)
+		end 'eachDoubling'
+		return self.slots.read(ws, slot: montgomeryFirstFreeSlot)
+	end 'computeSquared'
+
+	export function settle(mutates ws WorkspaceLimbs, dst Count)
+		let width = self.slots.limbCount
+		let sum = self.slots.offset(montgomeryProductSlot)
+		let borrow = limbBorrowChain(ws, dstBase: self.slots.offset(montgomeryRemainderSlot), aBase: sum, bBase: self.slots.offset(montgomeryModulusSlot), count: width)
+		let replace = limbMask(workspaceLimbAt(ws, index: try sum + width otherwise panic("out of range")) or (borrow xor limbOne))
+		self.slots.select(ws, dst: dst, kept: montgomeryProductSlot, replacement: montgomeryRemainderSlot, mask: replace)
+	end 'settle'
+
+	export function reduceOnce(value WorkspaceLimbs) returns WorkspaceLimbs
+		let (difference, borrow) = limbSubtract(value, b: self.limbs)
+		let replace = limbMask(borrow xor limbOne)
+		var reduced = WorkspaceLimbs.create(value.count(), zeroed: false)
+		for (iter, limb) in value.enumerated() 'eachLimb'
+			reduced.push(selectByMask(limb, replacement: workspaceLimbAt(difference, index: iter), mask: replace))
+		end 'eachLimb'
+		return reduced
+	end 'reduceOnce'
+
+	export function add(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
+		let sum = self.slots.offset(montgomeryProductSlot)
+		let carry = limbMultiplyAccumulate(ws, dstBase: sum, accBase: self.slots.offset(a), srcBase: self.slots.offset(b), word: limbOne, carry: limbNone, count: self.slots.limbCount)
+		workspaceLimbPut(ws, index: try sum + self.slots.limbCount otherwise panic("out of range"), value: carry)
+		settle(ws, dst: dst)
+	end 'add'
+
+	export function triple(mutates ws WorkspaceLimbs, dst Count, a Count)
+		add(ws, dst: montgomeryDoubledSlot, a: a, b: a)
+		add(ws, dst: dst, a: montgomeryDoubledSlot, b: a)
+	end 'triple'
+
+	export function subtract(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
+		let difference = self.slots.offset(montgomeryProductSlot)
+		let borrow = limbBorrowChain(ws, dstBase: difference, aBase: self.slots.offset(a), bBase: self.slots.offset(b), count: self.slots.limbCount)
+		_ = limbMultiplyAccumulate(ws, dstBase: self.slots.offset(dst), accBase: difference, srcBase: self.slots.offset(montgomeryModulusSlot), word: borrow, carry: limbNone, count: self.slots.limbCount)
+	end 'subtract'
+
+	export function multiply(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
+		let width = self.slots.limbCount
+		let accumulator = self.slots.offset(montgomeryProductSlot)
+		let left = self.slots.offset(a)
+		let right = self.slots.offset(b)
+		let modulus = self.slots.offset(montgomeryModulusSlot)
+		let factor = self.inverse
+		let first = workspaceLimbAt(ws, index: modulus)
+		let reductionCount = try width - 1 otherwise panic("out of range")
+		for index in 0 upto try width + 2 otherwise panic("out of range") 'eachClear'
+			workspaceLimbPut(ws, index: try accumulator + index otherwise panic("out of range"), value: limbNone)
+		end 'eachClear'
+		for step in 0 upto width 'eachWord'
+			let word = workspaceLimbAt(ws, index: try right + step otherwise panic("out of range"))
+			let carry = limbMultiplyAccumulate(ws, dstBase: accumulator, accBase: accumulator, srcBase: left, word: word, carry: limbNone, count: width)
+			let top = workspaceLimbAt(ws, index: try accumulator + width otherwise panic("out of range")) + carry
+			workspaceLimbPut(ws, index: try accumulator + width otherwise panic("out of range"), value: top and limbWordMask)
+			workspaceLimbPut(ws, index: try accumulator + width + 1 otherwise panic("out of range"), value: top shr limbWordBits)
+			let low = workspaceLimbAt(ws, index: accumulator)
+			let quotient = (low * factor) and limbWordMask
+			let shifted = limbMultiplyAccumulate(ws, dstBase: accumulator, accBase: try accumulator + 1 otherwise panic("out of range"), srcBase: try modulus + 1 otherwise panic("out of range"), word: quotient, carry: (low + quotient * first) shr limbWordBits, count: reductionCount)
+			let reducedTop = workspaceLimbAt(ws, index: try accumulator + width otherwise panic("out of range")) + shifted
+			workspaceLimbPut(ws, index: try accumulator + width - 1 otherwise panic("out of range"), value: reducedTop and limbWordMask)
+			workspaceLimbPut(ws, index: try accumulator + width otherwise panic("out of range"), value: workspaceLimbAt(ws, index: try accumulator + width + 1 otherwise panic("out of range")) + (reducedTop shr limbWordBits))
+		end 'eachWord'
+		settle(ws, dst: dst)
+	end 'multiply'
+
+	export function loadMontgomery(mutates ws WorkspaceLimbs, slot Count, value WorkspaceLimbs)
+		self.slots.load(ws, slot: slot, value: value)
+		multiply(ws, dst: slot, a: slot, b: montgomerySquaredSlot)
+	end 'loadMontgomery'
+
+	// The exponent is public: each of its bits decides whether a multiplication runs.
+	export function power(mutates ws WorkspaceLimbs, dst Count, a Count, exponent WorkspaceLimbs)
+		self.slots.copy(ws, dst: dst, src: montgomeryOneSlot)
+		for step in 0 upto exponent.count() 'eachLimb'
+			let limb = workspaceLimbAt(exponent, index: try exponent.count() - 1 - step otherwise panic("out of range"))
+			for offset in 1 to limbWordBits 'eachBit'
+				multiply(ws, dst: dst, a: dst, b: dst)
+				if ((limb shr (limbWordBits - offset)) and limbOne) == limbOne then multiply(ws, dst: dst, a: dst, b: a)
+			end 'eachBit'
+		end 'eachLimb'
+	end 'power'
+end 'MontgomeryModulus'

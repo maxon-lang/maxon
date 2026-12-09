@@ -10,29 +10,13 @@ let nistLimbBytes = 4
 
 let nistBitsPerByte = 8
 
-let nistInverseRefinements = 4
-
 let nistSlotWidth = 14
 
 let nistCoordinates = 3
 
-let nistProductSlot = 0
+let nistCurveBSlot = montgomeryFirstFreeSlot
 
-let nistRemainderSlot = 1
-
-let nistOneSlot = 2
-
-let nistSquaredSlot = 3
-
-let nistUnitSlot = 4
-
-let nistDoubledSlot = 5
-
-let nistCurveBSlot = 6
-
-let nistModulusSlot = 7
-
-let nistFirstFreeSlot = 8
+let nistFirstFreeSlot = nistCurveBSlot + 1
 
 let nistPointASlot = 8
 
@@ -49,16 +33,6 @@ let nistTemporarySlots = 32
 let nistTableSlot = nistTemporarySlot + nistTemporarySlots
 
 let nistFieldSlots = 16
-
-let nistMinuendSlot = 0
-
-let nistSubtrahendSlot = 1
-
-let nistSubtractSlots = 2
-
-let nistOne = 1 as WorkspaceLimb
-
-let nistTwo = 2
 
 let nistUncompressedTag = 0x04 as Byte
 
@@ -125,46 +99,6 @@ function nistByte(bytes ByteArray, index ElementIndex) returns Byte throws NistR
 	return try bytes.get(index) otherwise throw NistRefusal.invalidEncoding
 end 'nistByte'
 
-function nistSmall(count Count, value WorkspaceLimb) returns WorkspaceLimbs
-	var limbs = zeroLimbs(count)
-	workspaceLimbPut(limbs, index: 0, value: value)
-	return limbs
-end 'nistSmall'
-
-function nistMask(bit WorkspaceLimb) returns WorkspaceLimb
-	return bit * limbAllOnes
-end 'nistMask'
-
-function nistSubtract(a WorkspaceLimbs, b WorkspaceLimbs) returns (WorkspaceLimbs, WorkspaceLimb)
-	let count = a.count()
-	let slots = LimbSlots.create(count, limbCount: count)
-	var ws = slots.workspace(nistSubtractSlots)
-	slots.load(ws, slot: nistMinuendSlot, value: a)
-	slots.load(ws, slot: nistSubtrahendSlot, value: b)
-	let minuend = slots.offset(nistMinuendSlot)
-	let subtrahend = slots.offset(nistSubtrahendSlot)
-	let borrow = limbBorrowChain(ws, dstBase: minuend, aBase: minuend, bBase: subtrahend, count: count)
-	// The difference replaces the minuend, the first slot, so cutting the workspace at the subtrahend leaves exactly it.
-	ws.truncate(subtrahend)
-	return (ws, borrow)
-end 'nistSubtract'
-
-function nistIsZero(limbs WorkspaceLimbs) returns bool
-	var accumulated = limbNone
-	for limb in limbs 'eachLimb'
-		accumulated = accumulated or limb
-	end 'eachLimb'
-	return accumulated == limbNone
-end 'nistIsZero'
-
-function nistEqual(a WorkspaceLimbs, b WorkspaceLimbs) returns bool
-	var difference = limbNone
-	for (iter, limb) in a.enumerated() 'eachLimb'
-		difference = difference or (limb xor workspaceLimbAt(b, index: iter))
-	end 'eachLimb'
-	return difference == limbNone
-end 'nistEqual'
-
 function nistLimbsFromBytes(bytes ByteArray, start ElementIndex, count Count) returns WorkspaceLimbs
 	let limbCount = count / nistLimbBytes
 	var limbs = WorkspaceLimbs.create(limbCount, zeroed: false)
@@ -203,13 +137,9 @@ function nistLimbsFromHex(hex String) returns WorkspaceLimbs
 	return nistLimbsFromBytes(bytes, start: 0, count: bytes.count())
 end 'nistLimbsFromHex'
 
-function nistMontgomeryInverse(low WorkspaceLimb) returns WorkspaceLimb
-	var inverse = low
-	for _ in 0 upto nistInverseRefinements 'eachRefinement'
-		inverse = (inverse * (nistTwo - low * inverse)) and limbWordMask
-	end 'eachRefinement'
-	return (limbNone - inverse) and limbWordMask
-end 'nistMontgomeryInverse'
+function nistModulus(hex String) returns MontgomeryModulus
+	return MontgomeryModulus.create(nistLimbsFromHex(hex), slotWidth: nistSlotWidth)
+end 'nistModulus'
 
 function nistDerSpan(der ByteArray, position ElementIndex, tag Byte) returns NistSpan throws NistRefusal
 	let found = try nistByte(der, index: position)
@@ -286,131 +216,6 @@ function nistNonceStep(hash sha2.HashAlgorithm, key sha2.HmacKey, value ByteArra
 	return (nextKey, nextValue)
 end 'nistNonceStep'
 
-type NistModulus
-	export let limbs as WorkspaceLimbs
-	export let inverse as WorkspaceLimb
-	export let slots as LimbSlots
-	export let one as WorkspaceLimbs
-	export let exponent as WorkspaceLimbs
-
-	export static function create(hex String) returns NistModulus
-		let limbs = nistLimbsFromHex(hex)
-		let count = limbs.count()
-		let (one, _) = nistSubtract(zeroLimbs(count), b: limbs)
-		let (exponent, _) = nistSubtract(limbs, b: nistSmall(count, value: nistTwo))
-		let inverse = nistMontgomeryInverse(workspaceLimbAt(limbs, index: 0))
-		return NistModulus{limbs: limbs, inverse: inverse, slots: LimbSlots.create(nistSlotWidth, limbCount: count), one: one, exponent: exponent}
-	end 'create'
-
-	function blankWorkspace(slotCount Count) returns WorkspaceLimbs
-		var ws = self.slots.workspace(slotCount)
-		self.slots.load(ws, slot: nistOneSlot, value: self.one)
-		self.slots.load(ws, slot: nistModulusSlot, value: self.limbs)
-		self.slots.load(ws, slot: nistUnitSlot, value: nistSmall(self.slots.limbCount, value: nistOne))
-		return ws
-	end 'blankWorkspace'
-
-	function workspace(slotCount Count, squared WorkspaceLimbs) returns WorkspaceLimbs
-		var ws = blankWorkspace(slotCount)
-		self.slots.load(ws, slot: nistSquaredSlot, value: squared)
-		return ws
-	end 'workspace'
-
-	function computeSquared() returns WorkspaceLimbs
-		var ws = blankWorkspace(nistFieldSlots)
-		self.slots.load(ws, slot: nistFirstFreeSlot, value: self.one)
-		for _ in 0 upto try self.slots.limbCount * limbWordBits otherwise panic("out of range") 'eachDoubling'
-			add(ws, dst: nistFirstFreeSlot, a: nistFirstFreeSlot, b: nistFirstFreeSlot)
-		end 'eachDoubling'
-		return self.slots.read(ws, slot: nistFirstFreeSlot)
-	end 'computeSquared'
-
-	function isBelow(value WorkspaceLimbs) returns bool
-		let (_, borrow) = nistSubtract(value, b: self.limbs)
-		return borrow == nistOne
-	end 'isBelow'
-
-	export function settle(mutates ws WorkspaceLimbs, dst Count)
-		let width = self.slots.limbCount
-		let sum = self.slots.offset(nistProductSlot)
-		let borrow = limbBorrowChain(ws, dstBase: self.slots.offset(nistRemainderSlot), aBase: sum, bBase: self.slots.offset(nistModulusSlot), count: width)
-		let replace = nistMask(workspaceLimbAt(ws, index: try sum + width otherwise panic("out of range")) or (borrow xor nistOne))
-		self.slots.select(ws, dst: dst, kept: nistProductSlot, replacement: nistRemainderSlot, mask: replace)
-	end 'settle'
-
-	function reduceOnce(value WorkspaceLimbs) returns WorkspaceLimbs
-		let (difference, borrow) = nistSubtract(value, b: self.limbs)
-		let replace = nistMask(borrow xor nistOne)
-		var reduced = WorkspaceLimbs.create(value.count(), zeroed: false)
-		for (iter, limb) in value.enumerated() 'eachLimb'
-			reduced.push(selectByMask(limb, replacement: workspaceLimbAt(difference, index: iter), mask: replace))
-		end 'eachLimb'
-		return reduced
-	end 'reduceOnce'
-
-	export function add(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
-		let sum = self.slots.offset(nistProductSlot)
-		let carry = limbMultiplyAccumulate(ws, dstBase: sum, accBase: self.slots.offset(a), srcBase: self.slots.offset(b), word: nistOne, carry: limbNone, count: self.slots.limbCount)
-		workspaceLimbPut(ws, index: try sum + self.slots.limbCount otherwise panic("out of range"), value: carry)
-		settle(ws, dst: dst)
-	end 'add'
-
-	function triple(mutates ws WorkspaceLimbs, dst Count, a Count)
-		add(ws, dst: nistDoubledSlot, a: a, b: a)
-		add(ws, dst: dst, a: nistDoubledSlot, b: a)
-	end 'triple'
-
-	function subtract(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
-		let difference = self.slots.offset(nistProductSlot)
-		let borrow = limbBorrowChain(ws, dstBase: difference, aBase: self.slots.offset(a), bBase: self.slots.offset(b), count: self.slots.limbCount)
-		_ = limbMultiplyAccumulate(ws, dstBase: self.slots.offset(dst), accBase: difference, srcBase: self.slots.offset(nistModulusSlot), word: borrow, carry: limbNone, count: self.slots.limbCount)
-	end 'subtract'
-
-	export function multiply(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
-		let width = self.slots.limbCount
-		let accumulator = self.slots.offset(nistProductSlot)
-		let left = self.slots.offset(a)
-		let right = self.slots.offset(b)
-		let modulus = self.slots.offset(nistModulusSlot)
-		let factor = self.inverse
-		let first = workspaceLimbAt(ws, index: modulus)
-		let reductionCount = try width - 1 otherwise panic("out of range")
-		for index in 0 upto try width + 2 otherwise panic("out of range") 'eachClear'
-			workspaceLimbPut(ws, index: try accumulator + index otherwise panic("out of range"), value: limbNone)
-		end 'eachClear'
-		for step in 0 upto width 'eachWord'
-			let word = workspaceLimbAt(ws, index: try right + step otherwise panic("out of range"))
-			let carry = limbMultiplyAccumulate(ws, dstBase: accumulator, accBase: accumulator, srcBase: left, word: word, carry: limbNone, count: width)
-			let top = workspaceLimbAt(ws, index: try accumulator + width otherwise panic("out of range")) + carry
-			workspaceLimbPut(ws, index: try accumulator + width otherwise panic("out of range"), value: top and limbWordMask)
-			workspaceLimbPut(ws, index: try accumulator + width + 1 otherwise panic("out of range"), value: top shr limbWordBits)
-			let low = workspaceLimbAt(ws, index: accumulator)
-			let quotient = (low * factor) and limbWordMask
-			let shifted = limbMultiplyAccumulate(ws, dstBase: accumulator, accBase: try accumulator + 1 otherwise panic("out of range"), srcBase: try modulus + 1 otherwise panic("out of range"), word: quotient, carry: (low + quotient * first) shr limbWordBits, count: reductionCount)
-			let reducedTop = workspaceLimbAt(ws, index: try accumulator + width otherwise panic("out of range")) + shifted
-			workspaceLimbPut(ws, index: try accumulator + width - 1 otherwise panic("out of range"), value: reducedTop and limbWordMask)
-			workspaceLimbPut(ws, index: try accumulator + width otherwise panic("out of range"), value: workspaceLimbAt(ws, index: try accumulator + width + 1 otherwise panic("out of range")) + (reducedTop shr limbWordBits))
-		end 'eachWord'
-		settle(ws, dst: dst)
-	end 'multiply'
-
-	function loadMontgomery(mutates ws WorkspaceLimbs, slot Count, value WorkspaceLimbs)
-		self.slots.load(ws, slot: slot, value: value)
-		multiply(ws, dst: slot, a: slot, b: nistSquaredSlot)
-	end 'loadMontgomery'
-
-	function inverted(mutates ws WorkspaceLimbs, dst Count, a Count)
-		self.slots.copy(ws, dst: dst, src: nistOneSlot)
-		for step in 0 upto self.exponent.count() 'eachLimb'
-			let limb = workspaceLimbAt(self.exponent, index: try self.exponent.count() - 1 - step otherwise panic("out of range"))
-			for offset in 1 to limbWordBits 'eachBit'
-				multiply(ws, dst: dst, a: dst, b: dst)
-				if ((limb shr (limbWordBits - offset)) and nistOne) == nistOne then multiply(ws, dst: dst, a: dst, b: a)
-			end 'eachBit'
-		end 'eachLimb'
-	end 'inverted'
-end 'NistModulus'
-
 type NistParameters
 	export let cache as CombCurve
 	export let primeHex as String
@@ -430,8 +235,8 @@ type NistParameters
 end 'NistParameters'
 
 type NistCurve implements CombPoints
-	let primeField as NistModulus
-	let scalarField as NistModulus
+	let primeField as MontgomeryModulus
+	let scalarField as MontgomeryModulus
 	let primeSquared as WorkspaceLimbs
 	let orderSquared as WorkspaceLimbs
 	export let b as WorkspaceLimbs
@@ -445,7 +250,7 @@ type NistCurve implements CombPoints
 
 	static function squaredOf(curve EcdsaCurve) returns CombModuli
 		let parameters = NistParameters.of(curve)
-		return CombModuli.create(NistModulus.create(parameters.primeHex).computeSquared(), order: NistModulus.create(parameters.orderHex).computeSquared())
+		return CombModuli.create(nistModulus(parameters.primeHex).computeSquared(), order: nistModulus(parameters.orderHex).computeSquared())
 	end 'squaredOf'
 
 	export static function of(curve EcdsaCurve) returns NistCurve
@@ -461,14 +266,14 @@ type NistCurve implements CombPoints
 	// reference that the test of P-256's own verification holds it to (p256VerifyDigest).
 	static function genericOf(curve EcdsaCurve) returns NistCurve
 		let parameters = NistParameters.of(curve)
-		return made(curve, ownArithmetic: false, squared: CombModuli.create(NistModulus.create(parameters.primeHex).computeSquared(), order: NistModulus.create(parameters.orderHex).computeSquared()))
+		return made(curve, ownArithmetic: false, squared: CombModuli.create(nistModulus(parameters.primeHex).computeSquared(), order: nistModulus(parameters.orderHex).computeSquared()))
 	end 'genericOf'
 
 	static function made(curve EcdsaCurve, ownArithmetic bool, squared CombModuli) returns NistCurve
 		let parameters = NistParameters.of(curve)
-		let primeField = NistModulus.create(parameters.primeHex)
+		let primeField = nistModulus(parameters.primeHex)
 		let comb = FixedBaseComb.create(primeField.slots, pointSlots: nistCoordinates, chunkCount: primeField.slots.limbCount)
-		return NistCurve{primeField: primeField, scalarField: NistModulus.create(parameters.orderHex), primeSquared: squared.prime.clone(), orderSquared: squared.order.clone(), b: nistLimbsFromHex(parameters.bHex), generator: (nistLimbsFromHex(parameters.gxHex), nistLimbsFromHex(parameters.gyHex)), scalarBytes: parameters.scalarBytes, hash: parameters.hash, cache: parameters.cache, comb: comb, ownArithmetic: ownArithmetic}
+		return NistCurve{primeField: primeField, scalarField: nistModulus(parameters.orderHex), primeSquared: squared.prime.clone(), orderSquared: squared.order.clone(), b: nistLimbsFromHex(parameters.bHex), generator: (nistLimbsFromHex(parameters.gxHex), nistLimbsFromHex(parameters.gyHex)), scalarBytes: parameters.scalarBytes, hash: parameters.hash, cache: parameters.cache, comb: comb, ownArithmetic: ownArithmetic}
 	end 'made'
 
 	function tableAt(term Count) returns Count
@@ -484,12 +289,12 @@ type NistCurve implements CombPoints
 	function loadPoint(mutates ws WorkspaceLimbs, slot Count, point NistAffinePoint)
 		self.primeField.loadMontgomery(ws, slot: slot, value: point.0)
 		self.primeField.loadMontgomery(ws, slot: try slot + 1 otherwise panic("out of range"), value: point.1)
-		self.primeField.slots.copy(ws, dst: try slot + 2 otherwise panic("out of range"), src: nistOneSlot)
+		self.primeField.slots.copy(ws, dst: try slot + 2 otherwise panic("out of range"), src: montgomeryOneSlot)
 	end 'loadPoint'
 
 	export function loadIdentity(mutates ws WorkspaceLimbs, slot Count)
 		self.primeField.slots.clear(ws, slot: slot)
-		self.primeField.slots.copy(ws, dst: try slot + 1 otherwise panic("out of range"), src: nistOneSlot)
+		self.primeField.slots.copy(ws, dst: try slot + 1 otherwise panic("out of range"), src: montgomeryOneSlot)
 		self.primeField.slots.clear(ws, slot: try slot + 2 otherwise panic("out of range"))
 	end 'loadIdentity'
 
@@ -607,11 +412,11 @@ type NistCurve implements CombPoints
 		let inverse = nistTemporarySlot
 		let x = nistTemporarySlot + 1
 		let y = nistTemporarySlot + 2
-		field.inverted(ws, dst: inverse, a: try point + 2 otherwise panic("out of range"))
+		field.power(ws, dst: inverse, a: try point + 2 otherwise panic("out of range"), exponent: field.inversionExponent)
 		field.multiply(ws, dst: x, a: point, b: inverse)
 		field.multiply(ws, dst: y, a: try point + 1 otherwise panic("out of range"), b: inverse)
-		field.multiply(ws, dst: x, a: x, b: nistUnitSlot)
-		field.multiply(ws, dst: y, a: y, b: nistUnitSlot)
+		field.multiply(ws, dst: x, a: x, b: montgomeryUnitSlot)
+		field.multiply(ws, dst: y, a: y, b: montgomeryUnitSlot)
 		return (field.slots.read(ws, slot: x), field.slots.read(ws, slot: y))
 	end 'affine'
 
@@ -643,7 +448,7 @@ type NistCurve implements CombPoints
 	end 'buildGeneratorTable'
 
 	export function scalar(value WorkspaceLimbs) returns WorkspaceLimbs throws NistRefusal
-		if nistIsZero(value) or not self.scalarField.isBelow(value) then throw NistRefusal.invalidEncoding
+		if limbsAreZero(value) or not limbsBelow(value, b: self.scalarField.limbs) then throw NistRefusal.invalidEncoding
 		return value.clone()
 	end 'scalar'
 
@@ -673,7 +478,7 @@ type NistCurve implements CombPoints
 		if tag != nistUncompressedTag then throw NistRefusal.invalidEncoding
 		let x = nistLimbsFromBytes(bytes, start: nistPointTagBytes, count: self.scalarBytes)
 		let y = nistLimbsFromBytes(bytes, start: nistPointTagBytes + self.scalarBytes, count: self.scalarBytes)
-		if not self.primeField.isBelow(x) or not self.primeField.isBelow(y) then throw NistRefusal.invalidEncoding
+		if not limbsBelow(x, b: self.primeField.limbs) or not limbsBelow(y, b: self.primeField.limbs) then throw NistRefusal.invalidEncoding
 		if self.ownArithmetic 'own'
 			if not p256OnCurve(x, y: y) then throw NistRefusal.invalidEncoding
 			return (x, y)
@@ -692,7 +497,7 @@ type NistCurve implements CombPoints
 		field.subtract(ws, dst: rightSide, a: rightSide, b: leftSide)
 		field.add(ws, dst: rightSide, a: rightSide, b: nistCurveBSlot)
 		field.multiply(ws, dst: leftSide, a: ym, b: ym)
-		if not nistEqual(field.slots.read(ws, slot: leftSide), b: field.slots.read(ws, slot: rightSide)) 'offCurve'
+		if not limbsEqual(field.slots.read(ws, slot: leftSide), b: field.slots.read(ws, slot: rightSide)) 'offCurve'
 			throw NistRefusal.invalidEncoding
 		end 'offCurve'
 		return (x, y)
@@ -724,7 +529,7 @@ type NistCurve implements CombPoints
 			let (first, second) = p256VerifyScalars(s, hashed: hashed, r: r)
 			let (atInfinity, point) = p256DoubleMultiple(first, second: second, point: q)
 			if atInfinity then return false
-			return nistEqual(self.scalarField.reduceOnce(point.0), b: r)
+			return limbsEqual(self.scalarField.reduceOnce(point.0), b: r)
 		end 'own'
 		let order = self.scalarField.clone()
 		var orderWs = order.workspace(nistFieldSlots, squared: self.orderSquared)
@@ -733,22 +538,22 @@ type NistCurve implements CombPoints
 		let first = nistFirstFreeSlot + 2
 		let second = nistFirstFreeSlot + 3
 		order.loadMontgomery(orderWs, slot: sMontgomery, value: s)
-		order.inverted(orderWs, dst: sInverse, a: sMontgomery)
+		order.power(orderWs, dst: sInverse, a: sMontgomery, exponent: order.inversionExponent)
 		order.loadMontgomery(orderWs, slot: first, value: hashed)
 		order.multiply(orderWs, dst: first, a: first, b: sInverse)
-		order.multiply(orderWs, dst: first, a: first, b: nistUnitSlot)
+		order.multiply(orderWs, dst: first, a: first, b: montgomeryUnitSlot)
 		order.loadMontgomery(orderWs, slot: second, value: r)
 		order.multiply(orderWs, dst: second, a: second, b: sInverse)
-		order.multiply(orderWs, dst: second, a: second, b: nistUnitSlot)
+		order.multiply(orderWs, dst: second, a: second, b: montgomeryUnitSlot)
 		var ws = workspace(2)
 		loadPoint(ws, slot: nistPointBSlot, point: self.generator)
 		loadPoint(ws, slot: nistPointCSlot, point: q)
 		self.comb.buildTable(ws, points: self, table: tableAt(0), base: nistPointBSlot)
 		self.comb.buildTable(ws, points: self, table: tableAt(1), base: nistPointCSlot)
 		self.comb.multiply(ws, points: self, table: tableAt(0), scalars: CombScalars from [order.slots.read(orderWs, slot: first), order.slots.read(orderWs, slot: second)], looked: nistLookedSlot, result: nistPointASlot)
-		if nistIsZero(self.primeField.slots.read(ws, slot: nistPointASlot + 2)) then return false
+		if limbsAreZero(self.primeField.slots.read(ws, slot: nistPointASlot + 2)) then return false
 		let (x, _) = affine(ws, point: nistPointASlot)
-		return nistEqual(order.reduceOnce(x), b: r)
+		return limbsEqual(order.reduceOnce(x), b: r)
 	end 'verifiesDigest'
 
 	export function signature(nonce WorkspaceLimbs, key WorkspaceLimbs, hashed WorkspaceLimbs) returns ByteArray throws NistRefusal
@@ -756,10 +561,10 @@ type NistCurve implements CombPoints
 		let order = self.scalarField.clone()
 		let (x, _) = multiplyGenerator(k)
 		let r = order.reduceOnce(x)
-		if nistIsZero(r) then throw NistRefusal.rejectedNonce
+		if limbsAreZero(r) then throw NistRefusal.rejectedNonce
 		if self.ownArithmetic 'own'
 			let s = p256SignatureS(k, key: key, r: r, hashed: hashed)
-			if nistIsZero(s) then throw NistRefusal.rejectedNonce
+			if limbsAreZero(s) then throw NistRefusal.rejectedNonce
 			return nistSignatureEncoding(r, s: s)
 		end 'own'
 		var ws = order.workspace(nistFieldSlots, squared: self.orderSquared)
@@ -769,16 +574,16 @@ type NistCurve implements CombPoints
 		let rMontgomery = nistFirstFreeSlot + 3
 		let hashMontgomery = nistFirstFreeSlot + 4
 		order.loadMontgomery(ws, slot: kMontgomery, value: k)
-		order.inverted(ws, dst: kInverse, a: kMontgomery)
+		order.power(ws, dst: kInverse, a: kMontgomery, exponent: order.inversionExponent)
 		order.loadMontgomery(ws, slot: keyMontgomery, value: key)
 		order.loadMontgomery(ws, slot: rMontgomery, value: r)
 		order.loadMontgomery(ws, slot: hashMontgomery, value: hashed)
 		order.multiply(ws, dst: keyMontgomery, a: keyMontgomery, b: rMontgomery)
 		order.add(ws, dst: hashMontgomery, a: hashMontgomery, b: keyMontgomery)
 		order.multiply(ws, dst: hashMontgomery, a: kInverse, b: hashMontgomery)
-		order.multiply(ws, dst: hashMontgomery, a: hashMontgomery, b: nistUnitSlot)
+		order.multiply(ws, dst: hashMontgomery, a: hashMontgomery, b: montgomeryUnitSlot)
 		let s = order.slots.read(ws, slot: hashMontgomery)
-		if nistIsZero(s) then throw NistRefusal.rejectedNonce
+		if limbsAreZero(s) then throw NistRefusal.rejectedNonce
 		return nistSignatureEncoding(r, s: s)
 	end 'signature'
 
@@ -889,7 +694,7 @@ end 'EcdsaP384'
 // p256ReferenceFieldApply is p256FieldApply (P256.maxon) on the generic field of 32-bit limbs that P-384 keeps, the
 // reference the test of P-256's own fields holds them to (tests/library).
 export function p256ReferenceFieldApply(order bool, op Count, a ByteArray, b ByteArray) returns ByteArray
-	let field = NistModulus.create(p256OrderHex if order else p256PrimeHex)
+	let field = nistModulus(p256OrderHex if order else p256PrimeHex)
 	var ws = field.workspace(nistFieldSlots, squared: field.computeSquared())
 	let x = nistFirstFreeSlot
 	let y = nistFirstFreeSlot + 1
@@ -900,13 +705,13 @@ export function p256ReferenceFieldApply(order bool, op Count, a ByteArray, b Byt
 	if op == 1 then field.multiply(ws, dst: r, a: x, b: x)
 	if op == 2 then field.add(ws, dst: r, a: x, b: y)
 	if op == 3 then field.subtract(ws, dst: r, a: x, b: y)
-	if op == 4 then field.inverted(ws, dst: r, a: x)
+	if op == 4 then field.power(ws, dst: r, a: x, exponent: field.inversionExponent)
 	if op == 5 'chain'
 		field.multiply(ws, dst: r, a: x, b: y)
 		field.add(ws, dst: r, a: r, b: x)
 		field.multiply(ws, dst: r, a: r, b: r)
 	end 'chain'
-	field.multiply(ws, dst: r, a: r, b: nistUnitSlot)
+	field.multiply(ws, dst: r, a: r, b: montgomeryUnitSlot)
 	return nistBytesFromLimbs(field.slots.read(ws, slot: r))
 end 'p256ReferenceFieldApply'
 

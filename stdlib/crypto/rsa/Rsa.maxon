@@ -9,12 +9,6 @@ public enum RsaError implements Error
 	invalidSaltLength
 end 'RsaError'
 
-export typealias RsaLimb = bits(64)
-
-export typealias RsaLimbs = Array with RsaLimb
-
-typealias RsaLimbTable = Array with RsaLimbs
-
 typealias RsaIntegers = Array with ByteArray
 
 typealias RsaTopBits = int(0 to 7)
@@ -40,17 +34,7 @@ enum RsaPrivateKeyField
 	coefficient
 end 'RsaPrivateKeyField'
 
-let rsaLimbBits = 32
-
 let rsaLimbBytes = 4
-
-let rsaLimbMask = 0xFFFFFFFF as RsaLimb
-
-let rsaLimbBase = 0x100000000
-
-let rsaLowBit = 1 as RsaLimb
-
-let rsaHighBitShift = 63
 
 let rsaBitsPerByte = 8
 
@@ -58,15 +42,53 @@ let rsaByteMask = 0xFF
 
 let rsaWindowBits = 4
 
-let rsaWindowMask = 0xF as RsaLimb
+let rsaWindowMask = 0xF as curves.WorkspaceLimb
 
 let rsaTableEntries = 16
 
-let rsaNewtonSteps = 5
+let rsaTableEntrySlots = 1
 
-let rsaMontgomeryHeadroomLimbs = 2
+let rsaRemainderSlot = 0
 
-let rsaNewtonTwo = 2
+let rsaReduceModulusSlot = 1
+
+let rsaDifferenceSlot = 2
+
+let rsaReduceSlots = 3
+
+let rsaProductSlot = 0
+
+let rsaLeftSlot = 1
+
+let rsaRightSlot = 2
+
+let rsaAddendSlot = 3
+
+let rsaProductSlots = 4
+
+let rsaFactorSlot = curves.montgomeryFirstFreeSlot
+
+let rsaAccumulatorSlot = rsaFactorSlot + 1
+
+let rsaSelectedSlot = rsaFactorSlot + 2
+
+let rsaPublicSlots = rsaFactorSlot + 3
+
+let rsaTableSlot = rsaPublicSlots
+
+let rsaSecretSlots = rsaTableSlot + rsaTableEntries
+
+let rsaRemainingSlot = curves.montgomeryFirstFreeSlot
+
+let rsaDivisorSlot = rsaRemainingSlot + 1
+
+let rsaRemainingFactorSlot = rsaRemainingSlot + 2
+
+let rsaDivisorFactorSlot = rsaRemainingSlot + 3
+
+let rsaScratchSlot = rsaRemainingSlot + 4
+
+let rsaInvertSlots = rsaRemainingSlot + 5
 
 export let rsaMinimumModulusBits = 2048
 
@@ -100,37 +122,27 @@ let rsaSha384DigestInfo = ByteArray from [0x30, 0x41, 0x30, 0x0D, 0x06, 0x09, 0x
 
 let rsaSha512DigestInfo = ByteArray from [0x30, 0x51, 0x30, 0x0D, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03, 0x05, 0x00, 0x04, 0x40]
 
-function rsaZeroLimbs(count Count) returns RsaLimbs
-	var limbs = RsaLimbs.create(count, zeroed: false)
-	for _ in 0 upto count 'eachLimb'
-		limbs.push(0)
-	end 'eachLimb'
-	return limbs
-end 'rsaZeroLimbs'
+let rsaZero = curves.WorkspaceLimbs from [0]
 
-function rsaOne(count Count) returns RsaLimbs
-	var limbs = rsaZeroLimbs(count)
-	try limbs.set(0, value: rsaLowBit) otherwise panic("a limb array holds at least one limb")
-	return limbs
-end 'rsaOne'
+let rsaUnit = curves.WorkspaceLimbs from [1]
 
 function rsaLimbCount(bytes ByteArray) returns Count
 	return (bytes.count() + rsaLimbBytes - 1) / rsaLimbBytes
 end 'rsaLimbCount'
 
-function rsaLimbsFromBytes(bytes ByteArray, count Count) returns RsaLimbs
-	var limbs = rsaZeroLimbs(count)
+function rsaLimbsFromBytes(bytes ByteArray, count Count) returns curves.WorkspaceLimbs
+	var limbs = curves.zeroLimbs(count)
 	let last = try bytes.count() - 1 otherwise panic("out of range")
 	for (iter, byte) in bytes.enumerated() 'eachByte'
 		let fromEnd = try last - iter otherwise panic("out of range")
 		let index = fromEnd / rsaLimbBytes
 		let current = try limbs.get(index) otherwise panic("the limbs hold every byte of the value")
-		try limbs.set(index, value: current or ((byte as RsaLimb) shl ((fromEnd mod rsaLimbBytes) * rsaBitsPerByte))) otherwise panic("the limbs hold every byte of the value")
+		try limbs.set(index, value: current or ((byte as curves.WorkspaceLimb) shl ((fromEnd mod rsaLimbBytes) * rsaBitsPerByte))) otherwise panic("the limbs hold every byte of the value")
 	end 'eachByte'
 	return limbs
 end 'rsaLimbsFromBytes'
 
-function rsaBytesFromLimbs(limbs RsaLimbs, count Count) returns ByteArray
+function rsaBytesFromLimbs(limbs curves.WorkspaceLimbs, count Count) returns ByteArray
 	var bytes = ByteArray.create(count, zeroed: false)
 	for offset in 0 upto count 'eachByte'
 		let fromEnd = try count - 1 - offset otherwise panic("out of range")
@@ -140,152 +152,76 @@ function rsaBytesFromLimbs(limbs RsaLimbs, count Count) returns ByteArray
 	return bytes
 end 'rsaBytesFromLimbs'
 
-function rsaValueLimbs(bytes ByteArray) returns RsaLimbs
-	return rsaLimbsFromBytes(bytes, count: rsaLimbCount(bytes))
+// A value takes the words its bits need, not the words its octets fill: an INTEGER's leading zero octet would otherwise
+// widen every product on it by a word.
+function rsaValueLimbs(bytes ByteArray) returns curves.WorkspaceLimbs
+	let words = (try rsaBitLength(bytes) + curves.limbWordBits - 1 otherwise panic("out of range")) / curves.limbWordBits
+	return rsaResized(rsaLimbsFromBytes(bytes, count: rsaLimbCount(bytes)), count: words if words > 0 else 1)
 end 'rsaValueLimbs'
 
-function rsaResized(limbs RsaLimbs, count Count) returns RsaLimbs
-	var resized = rsaZeroLimbs(count)
+function rsaResized(limbs curves.WorkspaceLimbs, count Count) returns curves.WorkspaceLimbs
+	var resized = curves.zeroLimbs(count)
 	for (iter, limb) in limbs.enumerated() 'eachLimb'
 		if iter < count 'kept'
 			try resized.set(iter, value: limb) otherwise panic("the index is below the new count")
-		end 'kept' else if limb != 0 'dropped'
+		end 'kept' else if limb != curves.limbNone 'dropped'
 			panic("rsaResized: a value does not fit the limbs it is narrowed to")
 		end 'dropped'
 	end 'eachLimb'
 	return resized
 end 'rsaResized'
 
-function rsaLimbOrZero(limbs RsaLimbs, index ElementIndex) returns RsaLimb
-	if index >= limbs.count() then return 0
-	return limbs.get(index)
-end 'rsaLimbOrZero'
-
-function rsaSubtractMasked(mutates target RsaLimbs, subtrahend RsaLimbs, mask RsaLimb) returns RsaLimb
-	var borrow = 0 as RsaLimb
-	for index in 0 upto target.count() 'eachLimb'
-		let current = target.get(index)
-		let difference = current + rsaLimbBase - (rsaLimbOrZero(subtrahend, index: index) and mask) - borrow
-		target.set(index, value: difference and rsaLimbMask)
-		borrow = rsaLowBit - (difference shr rsaLimbBits)
-	end 'eachLimb'
-	return borrow
-end 'rsaSubtractMasked'
-
-function rsaAddMasked(mutates target RsaLimbs, addend RsaLimbs, mask RsaLimb) returns RsaLimb
-	var carry = 0 as RsaLimb
-	for index in 0 upto target.count() 'eachLimb'
-		let current = target.get(index)
-		let sum = current + (rsaLimbOrZero(addend, index: index) and mask) + carry
-		target.set(index, value: sum and rsaLimbMask)
-		carry = sum shr rsaLimbBits
-	end 'eachLimb'
-	return carry
-end 'rsaAddMasked'
-
-function rsaSelectInto(mutates target RsaLimbs, source RsaLimbs, mask RsaLimb)
-	for (iter, limb) in source.enumerated() 'eachLimb'
-		let current = try target.get(iter) otherwise panic("a selection's target is as wide as its source")
-		try target.set(iter, value: (current and (mask xor rsaLimbMask)) or (limb and mask)) otherwise panic("a selection's target is as wide as its source")
-	end 'eachLimb'
-end 'rsaSelectInto'
-
-function rsaSwapMasked(mutates left RsaLimbs, mutates right RsaLimbs, mask RsaLimb)
-	for index in 0 upto left.count() 'eachLimb'
-		let leftLimb = left.get(index)
-		let rightLimb = try right.get(index) otherwise panic("swapped values are equally wide")
-		let flip = (leftLimb xor rightLimb) and mask
-		left.set(index, value: leftLimb xor flip)
-		try right.set(index, value: rightLimb xor flip) otherwise panic("swapped values are equally wide")
-	end 'eachLimb'
-end 'rsaSwapMasked'
-
-function rsaShiftLeftInto(mutates target RsaLimbs, lowBit RsaLimb)
-	var carry = lowBit
-	for index in 0 upto target.count() 'eachLimb'
-		let shifted = ((target.get(index)) shl 1) or carry
-		target.set(index, value: shifted and rsaLimbMask)
-		carry = shifted shr rsaLimbBits
-	end 'eachLimb'
-end 'rsaShiftLeftInto'
-
-function rsaShiftRightInto(mutates target RsaLimbs, highBit RsaLimb)
+function rsaShiftRightInto(mutates ws curves.WorkspaceLimbs, base ElementIndex, count Count, highBit curves.WorkspaceLimb)
 	var carry = highBit
-	let last = try target.count() - 1 otherwise panic("out of range")
-	for offset in 0 upto target.count() 'eachLimb'
-		let limb = try target.get(last - offset) otherwise panic("the index is below the count")
-		try target.set(last - offset, value: (limb shr 1) or (carry shl (rsaLimbBits - 1))) otherwise panic("the index is below the count")
-		carry = limb and rsaLowBit
+	for offset in 0 upto count 'eachLimb'
+		let at = try base + count - 1 - offset otherwise panic("out of range")
+		let limb = curves.workspaceLimbAt(ws, index: at)
+		curves.workspaceLimbPut(ws, index: at, value: (limb shr 1) or (carry shl (curves.limbWordBits - 1)))
+		carry = limb and curves.limbOne
 	end 'eachLimb'
 end 'rsaShiftRightInto'
 
-function rsaMask(bit RsaLimb) returns RsaLimb
-	return bit * rsaLimbMask
-end 'rsaMask'
+// The target loses the subtrahend where the bit is 1 and keeps its value where it is 0; the borrow counts only where it
+// lost it.
+function rsaSubtractWhere(mutates ws curves.WorkspaceLimbs, slots curves.LimbSlots, target Count, subtrahend Count, scratch Count, bit curves.WorkspaceLimb) returns curves.WorkspaceLimb
+	let borrow = curves.limbBorrowChain(ws, dstBase: slots.offset(scratch), aBase: slots.offset(target), bBase: slots.offset(subtrahend), count: slots.limbCount)
+	slots.select(ws, dst: target, kept: target, replacement: scratch, mask: curves.limbMask(bit))
+	return borrow and bit
+end 'rsaSubtractWhere'
 
-function rsaWiderCount(left RsaLimbs, right RsaLimbs) returns Count
-	return left.count() if left.count() > right.count() else right.count()
-end 'rsaWiderCount'
-
-function rsaBelowBit(left RsaLimbs, right RsaLimbs) returns RsaLimb
-	let width = rsaWiderCount(left, right: right)
-	var difference = rsaResized(left, count: width)
-	return rsaSubtractMasked(difference, subtrahend: right, mask: rsaLimbMask)
-end 'rsaBelowBit'
-
-function rsaIsBelow(left RsaLimbs, right RsaLimbs) returns bool
-	return rsaBelowBit(left, right: right) == rsaLowBit
-end 'rsaIsBelow'
-
-function rsaEqual(left RsaLimbs, right RsaLimbs) returns bool
-	var difference = 0 as RsaLimb
-	for index in 0 upto rsaWiderCount(left, right: right) 'eachLimb'
-		difference = difference or (rsaLimbOrZero(left, index: index) xor rsaLimbOrZero(right, index: index))
-	end 'eachLimb'
-	return difference == 0
-end 'rsaEqual'
-
-function rsaReduceOnce(mutates value RsaLimbs, modulus RsaLimbs)
-	var difference = value.clone()
-	let borrow = rsaSubtractMasked(difference, subtrahend: modulus, mask: rsaLimbMask)
-	rsaSelectInto(value, source: difference, mask: rsaMask(rsaLowBit - borrow))
-end 'rsaReduceOnce'
-
-function rsaReduce(value RsaLimbs, modulus RsaLimbs) returns RsaLimbs
-	var remainder = rsaZeroLimbs(modulus.count() + 1)
+function rsaReduce(value curves.WorkspaceLimbs, modulus curves.WorkspaceLimbs) returns curves.WorkspaceLimbs
+	let width = modulus.count() + 1
+	let slots = curves.LimbSlots.create(width, limbCount: width)
+	var ws = slots.workspace(rsaReduceSlots)
+	slots.load(ws, slot: rsaReduceModulusSlot, value: modulus)
+	let remainder = slots.offset(rsaRemainderSlot)
 	let last = try value.count() - 1 otherwise panic("out of range")
 	for offset in 0 upto value.count() 'eachLimb'
-		let limb = try value.get(last - offset) otherwise panic("the index is below the count")
-		for bit in 0 upto rsaLimbBits 'eachBit'
-			rsaShiftLeftInto(remainder, lowBit: (limb shr (rsaLimbBits - 1 - bit)) and rsaLowBit)
-			rsaReduceOnce(remainder, modulus: modulus)
+		let limb = curves.workspaceLimbAt(value, index: try last - offset otherwise panic("out of range"))
+		for bit in 0 upto curves.limbWordBits 'eachBit'
+			// The remainder is below the modulus, so twice it plus the bit keeps its top word's room and carries nothing out.
+			_ = curves.limbMultiplyAccumulate(ws, dstBase: remainder, accBase: remainder, srcBase: remainder, word: curves.limbOne, carry: (limb shr (curves.limbWordBits - 1 - bit)) and curves.limbOne, count: width)
+			let borrow = curves.limbBorrowChain(ws, dstBase: slots.offset(rsaDifferenceSlot), aBase: remainder, bBase: slots.offset(rsaReduceModulusSlot), count: width)
+			slots.select(ws, dst: rsaRemainderSlot, kept: rsaRemainderSlot, replacement: rsaDifferenceSlot, mask: curves.limbMask(borrow xor curves.limbOne))
 		end 'eachBit'
 	end 'eachLimb'
-	return rsaResized(remainder, count: modulus.count())
+	return rsaResized(slots.read(ws, slot: rsaRemainderSlot), count: modulus.count())
 end 'rsaReduce'
 
-function rsaMultiplyAccumulate(mutates target RsaLimbs, source RsaLimbs, factor RsaLimb, offset ElementIndex)
-	var carry = 0 as RsaLimb
-	for (iter, limb) in source.enumerated() 'eachLimb'
-		let index = try offset + iter otherwise panic("out of range")
-		let sum = (try target.get(index) otherwise panic("the product fits its accumulator")) + limb * factor + carry
-		try target.set(index, value: sum and rsaLimbMask) otherwise panic("the product fits its accumulator")
-		carry = sum shr rsaLimbBits
-	end 'eachLimb'
-	for index in try offset + source.count() otherwise panic("out of range") upto target.count() 'eachCarry'
-		let sum = (target.get(index)) + carry
-		target.set(index, value: sum and rsaLimbMask)
-		carry = sum shr rsaLimbBits
-	end 'eachCarry'
-end 'rsaMultiplyAccumulate'
-
-function rsaMultiply(left RsaLimbs, right RsaLimbs) returns RsaLimbs
-	var product = rsaZeroLimbs(left.count() + right.count())
-	for (iter, factor) in right.enumerated() 'eachFactor'
-		rsaMultiplyAccumulate(product, source: left, factor: factor, offset: iter)
-	end 'eachFactor'
-	return product
-end 'rsaMultiply'
+// left * right + addend, which the callers keep within the product's words.
+function rsaMultiplyAdd(left curves.WorkspaceLimbs, right curves.WorkspaceLimbs, addend curves.WorkspaceLimbs) returns curves.WorkspaceLimbs
+	let width = left.count() + right.count()
+	let slots = curves.LimbSlots.create(width, limbCount: width)
+	var ws = slots.workspace(rsaProductSlots)
+	slots.load(ws, slot: rsaLeftSlot, value: left)
+	slots.load(ws, slot: rsaRightSlot, value: right)
+	slots.load(ws, slot: rsaAddendSlot, value: addend)
+	let product = slots.offset(rsaProductSlot)
+	curves.limbMultiplyInto(ws, dstBase: product, aBase: slots.offset(rsaLeftSlot), aCount: left.count(), bBase: slots.offset(rsaRightSlot), bCount: right.count())
+	let carry = curves.limbMultiplyAccumulate(ws, dstBase: product, accBase: product, srcBase: slots.offset(rsaAddendSlot), word: curves.limbOne, carry: curves.limbNone, count: width)
+	if carry != curves.limbNone then panic("rsaMultiplyAdd: the sum does not fit the product's words")
+	return slots.read(ws, slot: rsaProductSlot)
+end 'rsaMultiplyAdd'
 
 export function rsaBitLength(bytes ByteArray) returns Count
 	let first = try bytes.get(0) otherwise panic("an INTEGER has at least one octet")
@@ -303,127 +239,104 @@ function rsaIsOdd(bytes ByteArray) returns bool
 	return (last and 1) == 1
 end 'rsaIsOdd'
 
-type RsaMontgomery
-	export var modulus as RsaLimbs
-	var negatedInverse as RsaLimb
-	var squaredRadix as RsaLimbs
+type RsaModulus
+	let field as curves.MontgomeryModulus
+	let squared as curves.WorkspaceLimbs
 
-	export static function create(modulus RsaLimbs) returns RsaMontgomery
-		let lowest = try modulus.get(0) otherwise panic("a modulus has at least one limb")
-		var inverse = rsaLowBit
-		for _ in 0 upto rsaNewtonSteps 'eachStep'
-			inverse = (inverse * ((rsaNewtonTwo - lowest * inverse) and rsaLimbMask)) and rsaLimbMask
-		end 'eachStep'
-		var radix = rsaZeroLimbs(2 * modulus.count() + 1)
-		try radix.set(2 * modulus.count(), value: rsaLowBit) otherwise panic("the radix has its top limb")
-		return RsaMontgomery{modulus: modulus.clone(), negatedInverse: (rsaLimbBase - inverse) and rsaLimbMask, squaredRadix: rsaReduce(radix, modulus: modulus)}
+	export static function create(modulus curves.WorkspaceLimbs) returns RsaModulus
+		let field = curves.MontgomeryModulus.create(modulus.clone(), slotWidth: modulus.count() + curves.montgomeryHeadroomLimbs)
+		let squared = field.computeSquared()
+		return RsaModulus{field: field, squared: squared}
 	end 'create'
 
-	export function multiply(left RsaLimbs, right RsaLimbs) returns RsaLimbs
-		var accumulator = rsaZeroLimbs(modulus.count() + rsaMontgomeryHeadroomLimbs)
-		for factor in right 'eachFactor'
-			rsaMultiplyAccumulate(accumulator, source: left, factor: factor, offset: 0)
-			let lowest = try accumulator.get(0) otherwise panic("the accumulator has its lowest limb")
-			rsaMultiplyAccumulate(accumulator, source: modulus, factor: (lowest * negatedInverse) and rsaLimbMask, offset: 0)
-			_ = try accumulator.remove(0) otherwise panic("the accumulator has its lowest limb")
-			accumulator.push(0)
-		end 'eachFactor'
-		rsaReduceOnce(accumulator, modulus: modulus)
-		return rsaResized(accumulator, count: modulus.count())
-	end 'multiply'
+	// The factor slot holds the left operand; the result is it times right, out of Montgomery form.
+	function timesFactor(mutates ws curves.WorkspaceLimbs, right curves.WorkspaceLimbs) returns curves.WorkspaceLimbs
+		self.field.loadMontgomery(ws, slot: rsaSelectedSlot, value: right)
+		self.field.multiply(ws, dst: rsaAccumulatorSlot, a: rsaFactorSlot, b: rsaSelectedSlot)
+		return self.field.slots.read(ws, slot: rsaAccumulatorSlot)
+	end 'timesFactor'
 
-	function toMontgomery(value RsaLimbs) returns RsaLimbs
-		return multiply(value, right: squaredRadix)
-	end 'toMontgomery'
-
-	function fromMontgomery(value RsaLimbs) returns RsaLimbs
-		return multiply(value, right: rsaOne(modulus.count()))
-	end 'fromMontgomery'
-
-	export function product(left RsaLimbs, right RsaLimbs) returns RsaLimbs
-		return toMontgomery(multiply(left, right: right))
+	export function product(left curves.WorkspaceLimbs, right curves.WorkspaceLimbs) returns curves.WorkspaceLimbs
+		var ws = self.field.workspace(rsaPublicSlots, squared: self.squared)
+		self.field.slots.load(ws, slot: rsaFactorSlot, value: left)
+		return timesFactor(ws, right: right)
 	end 'product'
 
-	function publicPower(base RsaLimbs, exponent RsaLimbs) returns RsaLimbs
-		let factor = toMontgomery(base)
-		var accumulator = toMontgomery(rsaOne(modulus.count()))
-		let last = try exponent.count() - 1 otherwise panic("out of range")
-		for offset in 0 upto exponent.count() 'eachLimb'
-			let limb = try exponent.get(last - offset) otherwise panic("the index is below the count")
-			for bit in 0 upto rsaLimbBits 'eachBit'
-				accumulator = multiply(accumulator, right: accumulator)
-				if ((limb shr (rsaLimbBits - 1 - bit)) and rsaLowBit) == rsaLowBit 'set'
-					accumulator = multiply(accumulator, right: factor)
-				end 'set'
-			end 'eachBit'
-		end 'eachLimb'
-		return fromMontgomery(accumulator)
+	// (first - second) * factor, each of first and second below the modulus.
+	function differenceProduct(first curves.WorkspaceLimbs, second curves.WorkspaceLimbs, factor curves.WorkspaceLimbs) returns curves.WorkspaceLimbs
+		var ws = self.field.workspace(rsaPublicSlots, squared: self.squared)
+		self.field.slots.load(ws, slot: rsaFactorSlot, value: first)
+		self.field.slots.load(ws, slot: rsaAccumulatorSlot, value: second)
+		self.field.subtract(ws, dst: rsaFactorSlot, a: rsaFactorSlot, b: rsaAccumulatorSlot)
+		return timesFactor(ws, right: factor)
+	end 'differenceProduct'
+
+	function publicPower(base curves.WorkspaceLimbs, exponent curves.WorkspaceLimbs) returns curves.WorkspaceLimbs
+		var ws = self.field.workspace(rsaPublicSlots, squared: self.squared)
+		self.field.loadMontgomery(ws, slot: rsaFactorSlot, value: base)
+		self.field.power(ws, dst: rsaAccumulatorSlot, a: rsaFactorSlot, exponent: exponent)
+		self.field.multiply(ws, dst: rsaAccumulatorSlot, a: rsaAccumulatorSlot, b: curves.montgomeryUnitSlot)
+		return self.field.slots.read(ws, slot: rsaAccumulatorSlot)
 	end 'publicPower'
 
-	function powerTable(base RsaLimbs) returns RsaLimbTable
-		let factor = toMontgomery(base)
-		var table = RsaLimbTable.create(0)
-		table.push(toMontgomery(rsaOne(modulus.count())))
-		for _ in 1 upto rsaTableEntries 'eachEntry'
-			let previous = table.get(table.count() - 1)
-			table.push(multiply(previous, right: factor))
+	// Every window reads every entry of the table, masked: indexing it by the digit would leak the private exponent
+	// through cache timing.
+	function secretPower(base curves.WorkspaceLimbs, exponent curves.WorkspaceLimbs) returns curves.WorkspaceLimbs
+		var ws = self.field.workspace(rsaSecretSlots, squared: self.squared)
+		let first = rsaTableSlot + 1
+		self.field.slots.copy(ws, dst: rsaTableSlot, src: curves.montgomeryOneSlot)
+		self.field.loadMontgomery(ws, slot: first, value: base)
+		for entry in 2 upto rsaTableEntries 'eachEntry'
+			let slot = rsaTableSlot + entry
+			self.field.multiply(ws, dst: slot, a: slot - 1, b: first)
 		end 'eachEntry'
-		return table
-	end 'powerTable'
-
-	function secretWindow(accumulator RsaLimbs, table RsaLimbTable, digit RsaLimb) returns RsaLimbs
-		var squared = accumulator.clone()
-		for _ in 0 upto rsaWindowBits 'eachSquaring'
-			squared = multiply(squared, right: squared)
-		end 'eachSquaring'
-		var selected = rsaZeroLimbs(modulus.count())
-		for (iter, entry) in table.enumerated() 'eachEntry'
-			let difference = (iter as RsaLimb) xor digit
-			rsaSelectInto(selected, source: entry, mask: rsaMask((difference - 1) shr rsaHighBitShift))
-		end 'eachEntry'
-		return multiply(squared, right: selected)
-	end 'secretWindow'
-
-	function secretPower(base RsaLimbs, exponent RsaLimbs) returns RsaLimbs
-		let table = powerTable(base)
-		var accumulator = (try table.get(0) otherwise panic("the table starts with the Montgomery one")).clone()
+		self.field.slots.copy(ws, dst: rsaAccumulatorSlot, src: rsaTableSlot)
 		let last = try exponent.count() - 1 otherwise panic("out of range")
 		for offset in 0 upto exponent.count() 'eachLimb'
-			let limb = try exponent.get(last - offset) otherwise panic("the index is below the count")
-			for window in 0 upto rsaLimbBits / rsaWindowBits 'eachWindow'
-				let shift = rsaLimbBits - rsaWindowBits * (window + 1)
-				accumulator = secretWindow(accumulator, table: table, digit: (limb shr shift) and rsaWindowMask)
+			let limb = curves.workspaceLimbAt(exponent, index: try last - offset otherwise panic("out of range"))
+			for window in 0 upto curves.limbWordBits / rsaWindowBits 'eachWindow'
+				for _ in 0 upto rsaWindowBits 'eachSquaring'
+					self.field.multiply(ws, dst: rsaAccumulatorSlot, a: rsaAccumulatorSlot, b: rsaAccumulatorSlot)
+				end 'eachSquaring'
+				let shift = curves.limbWordBits - rsaWindowBits * (window + 1)
+				self.field.slots.lookup(ws, dst: rsaSelectedSlot, table: rsaTableSlot, entryCount: rsaTableEntries, entrySlots: rsaTableEntrySlots, digit: (limb shr shift) and rsaWindowMask)
+				self.field.multiply(ws, dst: rsaAccumulatorSlot, a: rsaAccumulatorSlot, b: rsaSelectedSlot)
 			end 'eachWindow'
 		end 'eachLimb'
-		return fromMontgomery(accumulator)
+		self.field.multiply(ws, dst: rsaAccumulatorSlot, a: rsaAccumulatorSlot, b: curves.montgomeryUnitSlot)
+		return self.field.slots.read(ws, slot: rsaAccumulatorSlot)
 	end 'secretPower'
 
-	function invert(value RsaLimbs) returns RsaLimbs throws RsaBlindingError
-		var remaining = value.clone()
-		var divisor = modulus.clone()
-		var remainingFactor = rsaOne(modulus.count())
-		var divisorFactor = rsaZeroLimbs(modulus.count())
-		for _ in 0 upto try 2 * rsaLimbBits * modulus.count() otherwise panic("out of range") 'eachStep'
-			let odd = (try remaining.get(0) otherwise panic("a value has its lowest limb")) and rsaLowBit
-			let swap = rsaMask(odd and rsaBelowBit(remaining, right: divisor))
-			rsaSwapMasked(remaining, right: divisor, mask: swap)
-			rsaSwapMasked(remainingFactor, right: divisorFactor, mask: swap)
-			_ = rsaSubtractMasked(remaining, subtrahend: divisor, mask: rsaMask(odd))
-			halveFactor(remainingFactor, subtrahend: divisorFactor, odd: odd)
-			rsaShiftRightInto(remaining, highBit: 0)
+	// A binary extended GCD that runs the same steps and touches the same words for every value.
+	function invert(value curves.WorkspaceLimbs) returns curves.WorkspaceLimbs throws RsaBlindingError
+		var ws = self.field.workspace(rsaInvertSlots, squared: self.squared)
+		let width = self.field.slots.limbCount
+		let remaining = self.field.slots.offset(rsaRemainingSlot)
+		let remainingFactor = self.field.slots.offset(rsaRemainingFactorSlot)
+		let modulus = self.field.slots.offset(curves.montgomeryModulusSlot)
+		self.field.slots.load(ws, slot: rsaRemainingSlot, value: value)
+		self.field.slots.copy(ws, dst: rsaDivisorSlot, src: curves.montgomeryModulusSlot)
+		self.field.slots.copy(ws, dst: rsaRemainingFactorSlot, src: curves.montgomeryUnitSlot)
+		for _ in 0 upto try 2 * curves.limbWordBits * width otherwise panic("out of range") 'eachStep'
+			let odd = curves.workspaceLimbAt(ws, index: remaining) and curves.limbOne
+			let below = curves.limbBorrowChain(ws, dstBase: self.field.slots.offset(rsaScratchSlot), aBase: remaining, bBase: self.field.slots.offset(rsaDivisorSlot), count: width)
+			let swap = curves.limbMask(odd and below)
+			self.field.slots.swap(ws, first: rsaRemainingSlot, second: rsaDivisorSlot, mask: swap)
+			self.field.slots.swap(ws, first: rsaRemainingFactorSlot, second: rsaDivisorFactorSlot, mask: swap)
+			_ = rsaSubtractWhere(ws, slots: self.field.slots, target: rsaRemainingSlot, subtrahend: rsaDivisorSlot, scratch: rsaScratchSlot, bit: odd)
+			let borrow = rsaSubtractWhere(ws, slots: self.field.slots, target: rsaRemainingFactorSlot, subtrahend: rsaDivisorFactorSlot, scratch: rsaScratchSlot, bit: odd)
+			// One row adds the modulus back where the subtraction borrowed and once more where that leaves the factor odd, to
+			// halve it: the modulus is odd, so the sum's low bit is the factor's xor the borrow. The borrow's wrap-around
+			// is the one carry out that is not the sum's top bit.
+			let lowest = (curves.workspaceLimbAt(ws, index: remainingFactor) xor borrow) and curves.limbOne
+			let carry = curves.limbMultiplyAccumulate(ws, dstBase: remainingFactor, accBase: remainingFactor, srcBase: modulus, word: borrow + lowest, carry: curves.limbNone, count: width)
+			rsaShiftRightInto(ws, base: remainingFactor, count: width, highBit: carry - borrow)
+			rsaShiftRightInto(ws, base: remaining, count: width, highBit: curves.limbNone)
 		end 'eachStep'
-		if not rsaEqual(divisor, right: rsaOne(1)) then throw RsaBlindingError.notInvertible
-		return divisorFactor
+		if not curves.limbsEqual(self.field.slots.read(ws, slot: rsaDivisorSlot), b: rsaUnit) then throw RsaBlindingError.notInvertible
+		return self.field.slots.read(ws, slot: rsaDivisorFactorSlot)
 	end 'invert'
-
-	function halveFactor(mutates factor RsaLimbs, subtrahend RsaLimbs, odd RsaLimb)
-		let borrow = rsaSubtractMasked(factor, subtrahend: subtrahend, mask: rsaMask(odd))
-		_ = rsaAddMasked(factor, addend: modulus, mask: rsaMask(borrow))
-		let lowest = (try factor.get(0) otherwise panic("a value has its lowest limb")) and rsaLowBit
-		let carry = rsaAddMasked(factor, addend: modulus, mask: rsaMask(lowest))
-		rsaShiftRightInto(factor, highBit: carry)
-	end 'halveFactor'
-end 'RsaMontgomery'
+end 'RsaModulus'
 
 union RsaRecoveredBlock
 	outOfRange
@@ -434,7 +347,7 @@ function rsaIntegerAt(integers RsaIntegers, index ElementIndex) returns ByteArra
 	return try integers.get(index).clone() otherwise panic("a key's INTEGER count was checked when it was read")
 end 'rsaIntegerAt'
 
-function rsaFieldLimbs(integers RsaIntegers, field RsaPrivateKeyField) returns RsaLimbs
+function rsaFieldLimbs(integers RsaIntegers, field RsaPrivateKeyField) returns curves.WorkspaceLimbs
 	return rsaValueLimbs(rsaIntegerAt(integers, index: field.ordinal))
 end 'rsaFieldLimbs'
 
@@ -479,39 +392,32 @@ function rsaIsAcceptable(modulus ByteArray, exponent ByteArray) returns bool
 		return false
 	end 'outOfRange'
 	let exponentLimbs = rsaValueLimbs(exponent)
-	return not rsaEqual(exponentLimbs, right: rsaOne(1)) and rsaIsBelow(exponentLimbs, right: rsaValueLimbs(modulus))
+	return not curves.limbsEqual(exponentLimbs, b: rsaUnit) and curves.limbsBelow(exponentLimbs, b: rsaValueLimbs(modulus))
 end 'rsaIsAcceptable'
 
-function rsaIsZero(value RsaLimbs) returns bool
-	return rsaEqual(value, right: rsaZeroLimbs(1))
-end 'rsaIsZero'
-
-function rsaMatchesPrime(prime RsaLimbs, publicExponent RsaLimbs, privateExponent RsaLimbs, crtExponent RsaLimbs) returns bool
-	let one = rsaOne(1)
-	var order = prime.clone()
-	_ = rsaSubtractMasked(order, subtrahend: one, mask: rsaLimbMask)
-	return rsaEqual(rsaReduce(privateExponent, modulus: order), right: crtExponent) and rsaEqual(rsaReduce(rsaMultiply(publicExponent, right: privateExponent), modulus: order), right: one)
+function rsaMatchesPrime(prime curves.WorkspaceLimbs, publicExponent curves.WorkspaceLimbs, privateExponent curves.WorkspaceLimbs, crtExponent curves.WorkspaceLimbs) returns bool
+	let (order, _) = curves.limbSubtract(prime, b: rsaUnit)
+	return curves.limbsEqual(rsaReduce(privateExponent, modulus: order), b: crtExponent) and curves.limbsEqual(rsaReduce(rsaMultiplyAdd(publicExponent, right: privateExponent, addend: rsaZero), modulus: order), b: rsaUnit)
 end 'rsaMatchesPrime'
 
 function rsaIsConsistent(integers RsaIntegers) returns bool
-	let one = rsaOne(1)
 	let modulus = rsaFieldLimbs(integers, field: RsaPrivateKeyField.modulus)
 	let publicExponent = rsaFieldLimbs(integers, field: RsaPrivateKeyField.publicExponent)
 	let privateExponent = rsaFieldLimbs(integers, field: RsaPrivateKeyField.privateExponent)
 	let primeOne = rsaFieldLimbs(integers, field: RsaPrivateKeyField.prime1)
 	let primeTwo = rsaFieldLimbs(integers, field: RsaPrivateKeyField.prime2)
 	let coefficient = rsaFieldLimbs(integers, field: RsaPrivateKeyField.coefficient)
-	if not rsaIsBelow(one, right: primeOne) or not rsaIsBelow(one, right: primeTwo) or not rsaEqual(rsaMultiply(primeOne, right: primeTwo), right: modulus) 'factors'
+	if not curves.limbsBelow(rsaUnit, b: primeOne) or not curves.limbsBelow(rsaUnit, b: primeTwo) or not curves.limbsEqual(rsaMultiplyAdd(primeOne, right: primeTwo, addend: rsaZero), b: modulus) 'factors'
 		return false
 	end 'factors'
-	if rsaIsZero(privateExponent) or not rsaIsBelow(privateExponent, right: modulus) then return false
+	if curves.limbsAreZero(privateExponent) or not curves.limbsBelow(privateExponent, b: modulus) then return false
 	if not rsaMatchesPrime(primeOne, publicExponent: publicExponent, privateExponent: privateExponent, crtExponent: rsaFieldLimbs(integers, field: RsaPrivateKeyField.exponent1)) 'firstExponent'
 		return false
 	end 'firstExponent'
 	if not rsaMatchesPrime(primeTwo, publicExponent: publicExponent, privateExponent: privateExponent, crtExponent: rsaFieldLimbs(integers, field: RsaPrivateKeyField.exponent2)) 'secondExponent'
 		return false
 	end 'secondExponent'
-	return not rsaIsZero(coefficient) and rsaIsBelow(coefficient, right: primeOne) and rsaEqual(rsaReduce(rsaMultiply(coefficient, right: primeTwo), modulus: primeOne), right: one)
+	return not curves.limbsAreZero(coefficient) and curves.limbsBelow(coefficient, b: primeOne) and curves.limbsEqual(rsaReduce(rsaMultiplyAdd(coefficient, right: primeTwo, addend: rsaZero), modulus: primeOne), b: rsaUnit)
 end 'rsaIsConsistent'
 
 function rsaEncodedLength(modulusBits Count) returns Count
@@ -555,11 +461,11 @@ end 'rsaPkcs1Block'
 
 function rsaMgf1(hash sha2.HashAlgorithm, seed ArrayView with Byte, length Count) returns ByteArray
 	var mask = ByteArray.create(length, zeroed: false)
-	var counter = 0 as RsaLimb
+	var counter = 0 as curves.WorkspaceLimb
 	while mask.count() < length 'eachBlock'
 		var digest = sha2.Digest.create(hash)
 		digest.update(seed)
-		digest.update(rsaBytesFromLimbs(RsaLimbs from [counter], count: rsaMgfCounterBytes))
+		digest.update(rsaBytesFromLimbs(curves.WorkspaceLimbs from [counter], count: rsaMgfCounterBytes))
 		for byte in digest.finalize() 'eachByte'
 			if mask.count() < length then mask.push(byte)
 		end 'eachByte'
@@ -625,14 +531,14 @@ function rsaPssMatches(block ByteArray, hash sha2.HashAlgorithm, message ByteArr
 end 'rsaPssMatches'
 
 export type RsaPublicKey
-	export var modulus as RsaLimbs
-	export var exponent as RsaLimbs
+	export var modulus as curves.WorkspaceLimbs
+	export var exponent as curves.WorkspaceLimbs
 	let modulusBits as Count
-	var montgomery as RsaMontgomery
+	var montgomery as RsaModulus
 
 	export static function create(modulus ByteArray, exponent ByteArray) returns RsaPublicKey
 		let limbs = rsaValueLimbs(modulus)
-		let montgomery = RsaMontgomery.create(limbs.clone())
+		let montgomery = RsaModulus.create(limbs.clone())
 		return RsaPublicKey{modulus: limbs, exponent: rsaValueLimbs(exponent), modulusBits: rsaBitLength(modulus), montgomery: montgomery}
 	end 'create'
 
@@ -649,7 +555,7 @@ export type RsaPublicKey
 	end 'parse'
 
 	function isSame(other RsaPublicKey) returns bool
-		return rsaEqual(modulus, right: other.modulus) and rsaEqual(exponent, right: other.exponent)
+		return curves.limbsEqual(modulus, b: other.modulus) and curves.limbsEqual(exponent, b: other.exponent)
 	end 'isSame'
 
 	export function width() returns Count
@@ -660,40 +566,32 @@ export type RsaPublicKey
 		return try (modulusBits + rsaBitsPerByte - 1) / rsaBitsPerByte otherwise panic("out of range")
 	end 'modulusBytes'
 
-	export function raise(value RsaLimbs) returns RsaLimbs
-		return montgomery.publicPower(value, exponent: exponent)
-	end 'raise'
-
-	export function product(left RsaLimbs, right RsaLimbs) returns RsaLimbs
-		return montgomery.product(left, right: right)
-	end 'product'
-
 	function recover(signature ByteArray) returns RsaRecoveredBlock throws RsaError
 		if signature.count() != modulusBytes() then throw RsaError.invalidSignatureLength
 		let value = rsaLimbsFromBytes(signature, count: modulus.count())
-		if not rsaIsBelow(value, right: modulus) then return RsaRecoveredBlock.outOfRange
-		return RsaRecoveredBlock.block(rsaBytesFromLimbs(raise(value), count: modulusBytes()), modulusBits: modulusBits)
+		if not curves.limbsBelow(value, b: modulus) then return RsaRecoveredBlock.outOfRange
+		return RsaRecoveredBlock.block(rsaBytesFromLimbs(montgomery.publicPower(value, exponent: exponent), count: modulusBytes()), modulusBits: modulusBits)
 	end 'recover'
 
-	function blinding() returns (RsaLimbs, RsaLimbs)
+	function blinding() returns (curves.WorkspaceLimbs, curves.WorkspaceLimbs)
 		while true 'eachDraw'
 			let drawn = try random.Random.bytes((modulusBytes() + rsaBlindingExtraBytes) as random.RandomByteCount) otherwise panic("the operating system refused random bytes for RSA blinding")
 			let factor = rsaReduce(rsaValueLimbs(drawn), modulus: modulus)
 			let inverse = try montgomery.invert(factor) otherwise continue
-			return (raise(factor), inverse)
+			return (montgomery.publicPower(factor, exponent: exponent), inverse)
 		end 'eachDraw'
 	end 'blinding'
 end 'RsaPublicKey'
 
 export type RsaPrivateKey
 	export var publicKey as RsaPublicKey
-	var primeOne as RsaLimbs
-	var primeTwo as RsaLimbs
-	var exponentOne as RsaLimbs
-	var exponentTwo as RsaLimbs
-	var coefficient as RsaLimbs
-	var primeOneMontgomery as RsaMontgomery
-	var primeTwoMontgomery as RsaMontgomery
+	var primeOne as curves.WorkspaceLimbs
+	var primeTwo as curves.WorkspaceLimbs
+	var exponentOne as curves.WorkspaceLimbs
+	var exponentTwo as curves.WorkspaceLimbs
+	var coefficient as curves.WorkspaceLimbs
+	var primeOneMontgomery as RsaModulus
+	var primeTwoMontgomery as RsaModulus
 
 	export static function parse(der ByteArray) returns RsaPrivateKey throws RsaError
 		let (version, algorithm, key) = try rsaPrivateKeyParts(der) otherwise throw RsaError.invalidPrivateKey
@@ -709,7 +607,7 @@ export type RsaPrivateKey
 		let primeOne = rsaFieldLimbs(integers, field: RsaPrivateKeyField.prime1)
 		let primeTwo = rsaFieldLimbs(integers, field: RsaPrivateKeyField.prime2)
 		let primeOneWidth = primeOne.count()
-		return RsaPrivateKey{publicKey: RsaPublicKey.create(modulus, exponent: exponent), primeOne: primeOne.clone(), primeTwo: primeTwo.clone(), exponentOne: rsaResized(rsaFieldLimbs(integers, field: RsaPrivateKeyField.exponent1), count: primeOneWidth), exponentTwo: rsaResized(rsaFieldLimbs(integers, field: RsaPrivateKeyField.exponent2), count: primeTwo.count()), coefficient: rsaResized(rsaFieldLimbs(integers, field: RsaPrivateKeyField.coefficient), count: primeOneWidth), primeOneMontgomery: RsaMontgomery.create(primeOne), primeTwoMontgomery: RsaMontgomery.create(primeTwo)}
+		return RsaPrivateKey{publicKey: RsaPublicKey.create(modulus, exponent: exponent), primeOne: primeOne.clone(), primeTwo: primeTwo.clone(), exponentOne: rsaResized(rsaFieldLimbs(integers, field: RsaPrivateKeyField.exponent1), count: primeOneWidth), exponentTwo: rsaResized(rsaFieldLimbs(integers, field: RsaPrivateKeyField.exponent2), count: primeTwo.count()), coefficient: rsaResized(rsaFieldLimbs(integers, field: RsaPrivateKeyField.coefficient), count: primeOneWidth), primeOneMontgomery: RsaModulus.create(primeOne), primeTwoMontgomery: RsaModulus.create(primeTwo)}
 	end 'parse'
 
 	export function pairs(certificateKey ByteArray) returns bool
@@ -718,38 +616,27 @@ export type RsaPrivateKey
 	end 'pairs'
 
 	export function signPkcs1v15(hash sha2.HashAlgorithm, message ByteArray) returns ByteArray throws RsaError
-		return try sign(rsaPkcs1Block(hash, message: message, length: modulusBytes()))
+		return try sign(rsaPkcs1Block(hash, message: message, length: publicKey.modulusBytes()))
 	end 'signPkcs1v15'
 
 	export function signPss(hash sha2.HashAlgorithm, message ByteArray, salt ByteArray) returns ByteArray throws RsaError
 		if salt.count() != hash.digestBytes() then throw RsaError.invalidSaltLength
-		return try sign(rsaPssEncode(hash, message: message, salt: salt, modulusBits: modulusBits()))
+		return try sign(rsaPssEncode(hash, message: message, salt: salt, modulusBits: publicKey.modulusBits))
 	end 'signPss'
 
-	function modulusBits() returns Count
-		return publicKey.modulusBits
-	end 'modulusBits'
-
-	function modulusBytes() returns Count
-		return publicKey.modulusBytes()
-	end 'modulusBytes'
-
-	function chineseRemainder(value RsaLimbs) returns RsaLimbs
+	// Garner's recombination: second + q * ((first - second) * qInv mod p), below n by construction.
+	function chineseRemainder(value curves.WorkspaceLimbs) returns curves.WorkspaceLimbs
 		let first = primeOneMontgomery.secretPower(rsaReduce(value, modulus: primeOne), exponent: exponentOne)
 		let second = primeTwoMontgomery.secretPower(rsaReduce(value, modulus: primeTwo), exponent: exponentTwo)
-		var difference = first.clone()
-		let borrow = rsaSubtractMasked(difference, subtrahend: rsaReduce(second, modulus: primeOne), mask: rsaLimbMask)
-		_ = rsaAddMasked(difference, addend: primeOne, mask: rsaMask(borrow))
-		var signature = rsaMultiply(primeTwo, right: primeOneMontgomery.product(difference, right: coefficient))
-		_ = rsaAddMasked(signature, addend: second, mask: rsaLimbMask)
-		return rsaResized(signature, count: publicKey.width())
+		let lifted = primeOneMontgomery.differenceProduct(first, second: rsaReduce(second, modulus: primeOne), factor: coefficient)
+		return rsaResized(rsaMultiplyAdd(primeTwo, right: lifted, addend: second), count: publicKey.width())
 	end 'chineseRemainder'
 
 	export function sign(encoded ByteArray) returns ByteArray throws RsaError
 		let message = rsaLimbsFromBytes(encoded, count: publicKey.width())
 		let (blind, unblind) = publicKey.blinding()
-		let signature = publicKey.product(chineseRemainder(publicKey.product(message, right: blind)), right: unblind)
-		if not rsaEqual(publicKey.raise(signature), right: message) then throw RsaError.invalidPrivateKey
+		let signature = publicKey.montgomery.product(chineseRemainder(publicKey.montgomery.product(message, right: blind)), right: unblind)
+		if not curves.limbsEqual(publicKey.montgomery.publicPower(signature, exponent: publicKey.exponent), b: message) then throw RsaError.invalidPrivateKey
 		return rsaBytesFromLimbs(signature, count: publicKey.modulusBytes())
 	end 'sign'
 end 'RsaPrivateKey'

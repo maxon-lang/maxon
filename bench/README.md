@@ -407,7 +407,7 @@ TLS_AES_128_GCM_SHA256. On the Mac (arm64-macos, Go 1.27.4; requests a second th
 - An idle Go connection holds its goroutine's stack and the bufio reader and writer of net/http (4 KiB each), and over TLS
   its crypto/tls Conn's buffers; a minimaxon one holds its service and its TLS state (below).
 - New connections are the handshake: the server's samples are the curves, X25519's field squaring (`feSquareTimes`) and
-  P-256's inversion (`NistModulus.inverted`, `loadMontgomery`), portable limb arithmetic against Go's assembly, as in the
+  P-256's inversion (`MontgomeryModulus.power`, `loadMontgomery`), portable limb arithmetic against Go's assembly, as in the
   handshake row of the table above.
 
 What an idle https connection holds (the RSS a piece adds, built 2000 at a time in one process, `HeapStats.scavenge`d, the
@@ -634,7 +634,7 @@ Where the time goes (`sample` of a `--debug-info` build, symbolized with `maxon 
   for the key stream, 992 MB/s for the seal and 653 MB/s for the TLS 1.2 loopback, once the seed is renewed. The TLS 1.3 row also differs in suite: Go uses the AES instructions, which we have (AES-GCM
   above runs at 8 GB/s) but do not prefer, since the default suites list ChaCha20 first.
 - A handshake: the curves, the CPU's samples being X25519's field squaring (`feSquareTimes`, 42%) and P-256's inversion and
-  Montgomery loads (`NistModulus.inverted`, `loadMontgomery`, `nistLimbsFromBytes`, 35%): four X25519 operations and an
+  Montgomery loads (`MontgomeryModulus.power`, `loadMontgomery`, `nistLimbsFromBytes`, 35%): four X25519 operations and an
   ECDSA sign and verify, portable limb arithmetic against Go's assembly. The rest of the process waits on the other side.
 
 #### Where a TLS 1.3 handshake's CPU goes, after the curves' own fields (main at 4864b0e1)
