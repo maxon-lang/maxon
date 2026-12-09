@@ -730,6 +730,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-08 | dc287a02 | check: a fix is built by one constructor per shape, and an ownership message that advises a copy is built once | 227995 | 1942 | 2025 | 2010 | 10082436 | 974.1 | — | joyces-macbook-pro.local arm64-macos |  | 1220 |
 | 2026-12-08 | 4b3f01e8 | check: the ownership pass decides a try's failure path, a loop's parts, an arm's bindings and a case's dropped payloads once | 227996 | 1973 | 1995 | 1996 | 10082308 | 972.7 | — | joyces-macbook-pro.local arm64-macos |  | 1242 |
 | 2026-12-08 | 0b28ae28 | ast: a try's failure path is one closed union, TryFailure, that every reader matches | 228119 | 1969 | 1983 | 1962 | 10076548 | 961.6 | — | joyces-macbook-pro.local arm64-macos |  | 1219 |
+| 2026-12-09 | 5e04994b | check: range analysis makes each of its decisions once | 228107 | 1982 | 1985 | 1978 | 10073476 | 973.2 | — | joyces-macbook-pro.local arm64-macos |  | 1209 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
