@@ -736,6 +736,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-09 | 1cabb0a9 | runtime: one addWord steps a word of a record for the heap, pages, scheduler and services | 228113 | 2918 | 2962 | 2880 | 10303477 | 975.3 | 1010.8 | desky x64-windows |  | 1905 |
 | 2026-12-09 | ca130de9 | check, ir, opt: a function with a vector in its signature is copied into each of its calls | 228252 | 2904 | 2931 | 2859 | 10308021 | 980.6 | 1019.1 | desky x64-windows |  | 1988 |
 | 2026-12-09 | f4dea082 | runtime: the heap's allocators share one class path and its frees one own-heap tail | 228252 | 2867 | 2888 | 2868 | 10308021 | 983.5 | 1020.4 | desky x64-windows |  | 1935 |
+| 2026-12-09 | c321032f | runtime: the SHA rounds are rows of calls of expanded group functions | 228252 | 2924 | 2959 | 2848 | 10308021 | 978.6 | 1016.0 | desky x64-windows |  | 1972 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
