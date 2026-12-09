@@ -86,8 +86,7 @@ For each stage, in order:
    an implementer into the next piece, a follow-up or a later stage by message: its context carries
    everything it has read, so each further turn is slower and dearer than a new agent with a narrow brief.
    A message to a running agent is for a correction to the piece it is on.
-   **Every agent runs on the cheapest model that can do its piece** (`/land`'s `brief.md`, "The model for
-   each stage"), chosen per piece and named in the dispatch:
+   **Every agent runs on the cheapest model that can do its piece**, chosen per piece and named in the dispatch:
    The rule covers the agents you dispatch, never you: the coordinator stays on the model the user
    started it on, and changes no model setting, in the session or in a settings file.
    - `haiku` for a mechanical piece: a rename, a re-pin, a tick, a doc line;
@@ -144,7 +143,7 @@ When every stage is ticked or `deferred`:
 3. **`code-review` over the whole diff**, one round, blockers only, for every plan §1 did not review
    per stage.
 4. **An optimization pass only for `ownership`, `generics`, `declaration-identity` and `kept-answers`**, the plans
-   that change how the compiler's cost grows with the program (the `optimize` skill is gone: the figures are
+   that change how the compiler's cost grows with the program (the figures are
    `gate selftime`'s rows in `docs/self-compile-times.md`).
 5. **Comments and documentation**, which each stage's author wrote with its code: check that the `docs/`
    sources the plan's surfaces own are updated, regenerate the site, and gather every `## Unreleased`

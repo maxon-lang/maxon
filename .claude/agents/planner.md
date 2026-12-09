@@ -17,7 +17,7 @@ Your answer becomes binding on every contributor, so the thinking is the job.
 
 Read `AGENTS.md` first. Its design principles bind you: Maxon never avoids a breaking change; a
 deterministic error that names the fix beats slower code; a syntax error is the parser's generic error.
-For compiler questions, read `maxon-bin/AGENTS.md` and `.claude/skills/maxon-coder/compiler.md` too. **Dispatched by the orchestrator, load
+For compiler questions, read `maxon-bin/AGENTS.md` and `docs/COMPILER.md` too. **Dispatched by the orchestrator, load
 the `fleet-planner` skill next**: it says where the fleet's rulings are recorded and how yours is worded.
 Dispatched by any other session, the brief, the plan file it names and the wiki's `Design-*` pages are
 your record of what is decided. Then read the code and specs the work is about. Read as much as the answer needs; do not rule or plan on a summary.

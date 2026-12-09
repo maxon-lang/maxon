@@ -15,7 +15,7 @@ with every program.
   (`maxon-bin/Compiler/Targets/Windows/PeWriter.maxon`), the x64 tables (`maxon-bin/Compiler/Targets/X64/`), the CRT
   command-line splitter (`Compiler/Runtime/CommandLineRuntime.maxon`), UTF-8 and UTF-16 conversion
   (`Compiler/Runtime/HostTextRuntime.maxon`), the error messages (`Compiler/ErrorCodeRegistry.maxon`), and stdlib
-  files (`stdlib/Map.maxon` in place of `maxon-bin/table/`).
+  files (`stdlib/collections/map/Map.maxon` in place of `maxon-bin/table/`).
 - If it fits `maxon-bin/`'s architecture, convert it with the converter (skill `convert-from-maxon`). Converted files are
   regenerated, never hand-edited.
 - If it does not fit, or needs a feature the compiler lacks, it is still the reference: follow its behaviour, edge
@@ -30,7 +30,7 @@ Follow what `maxon-bin/` does now; `docs/SUBSET.md` ("Ownership", "Generics", "P
 |---|---|
 | a record | `export type` with `export var` fields and a `static function make(...)` or `new()` returning `Self{...}` (`maxon-bin/ast/tree.maxon`) |
 | a list | `Array with T`, named by a typealias (`typealias Counts = Array with Count`); flat records indexed by handles, as `ast.Tree`'s 16-byte `Record` |
-| a map | `table.StringMap with V` / `table.IntMap with V` (`maxon-bin/table/map.maxon`), until `stdlib/Map.maxon` converts. Never the built-in `map`, `list` or `pool`, nor `frozen`/`cown`/`when`: they have no native code (`E9900`) |
+| a map | `table.StringMap with V` / `table.IntMap with V` (`maxon-bin/table/map.maxon`), until `stdlib/collections/map/Map.maxon` converts. Never the built-in `map`, `list` or `pool`, nor `frozen`/`cown`/`when`: they have no native code (`E9900`) |
 | a closed set of kinds | a `union` with payload cases and methods that `match self` (`ast.Decl` in `maxon-bin/ast/decls.maxon`), or an `enum`; code over every member matches on every one, or ends an `if` chain in `panic` (`maxon-bin/resolve/resolve.maxon`) |
 | a reference to a shared thing | a handle: `ast.FuncID`, `ast.TypeID`, `ast.NodeID`, `diag.ModuleID`, an index into a table the owner holds |
 | a compile error | append to a `mutates errs diag.ErrorList` with `diag.pushSiteError` (or `check.checkFail`) and return |

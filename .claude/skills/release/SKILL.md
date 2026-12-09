@@ -36,7 +36,7 @@ gh workflow run release.yml --ref release/X.Y.Z
 git checkout -b release/X.Y.Z
 ```
 
-⛔ **THEN REBUILD, BEFORE ANYTHING ELSE** — `.uild.ps1` (`./tools/gate.sh build`, or `tools/scripts/build-from-seed.sh`), which builds
+⛔ **THEN REBUILD, BEFORE ANYTHING ELSE** — `.\tools\gate.ps1 build` (`./tools/gate.sh build`, or `tools/scripts/build-from-seed.sh`), which builds
 `maxon-bin/.maxon/maxon` with the version arguments of `gate selfargs`. The version comes from the ref at BUILD time, so a
 compiler built before the branch existed still reports `dev`, and §3b's `compiler-version` check refuses it.
 
