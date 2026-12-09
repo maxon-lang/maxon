@@ -101,6 +101,9 @@ release's version as its heading when the release is cut.
 
 ### Fixed
 
+- A program that keeps more services live at once than the service table holds (about 67 million) ends with `fatal error:
+  more services live at once than the service table holds` and exit code 70, as one with more log sinks than their table holds
+  does. It ended with that text as a `panic:` and exit code 1.
 - A test whose body awaits a promise whose function throws reports the error and the line of the await, and fails, as it
   does for a call that throws. It crashed with "raised an error that it does not handle".
 - A map literal whose key or value expression throws, after an earlier key or value of its column made a fresh `String`,

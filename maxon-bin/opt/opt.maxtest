@@ -123,6 +123,80 @@ test 'rewrite'
 	end 'zero'
 end 'rewrite'
 
+// emitCompare appends the comparison x op y of f, of words or of floats, and gives its index.
+function emitCompare(mutates f ir.IrFunction, op ir.CmpOp, x ir.Reg, y ir.Reg, floats bool) returns Count
+	let dst = f.newReg(ir.IrKind.kindScalar)
+	if floats then return emitTo(f, x: ir.newFCmp(dst, op: op, left: x, right: y))
+	return emitTo(f, x: ir.newCmp(dst, op: op, left: x, right: y, unsigned: true))
+end 'emitCompare'
+
+// comparedReg appends the comparison x op y of f, of words or of floats, and gives its register.
+function comparedReg(mutates f ir.IrFunction, op ir.CmpOp, x ir.Reg, y ir.Reg, floats bool) returns ir.Reg
+	let at = emitCompare(f, op: op, x: x, y: y, floats: floats)
+	return f.instrAt(at).dst
+end 'comparedReg'
+
+// expectOpposite says that the test at is rewritten to the comparison of x and y that op names, of words or of floats.
+function expectOpposite(mutates f ir.IrFunction, defs ir.Defs, at Count, op ir.CmpOp, x ir.Reg, y ir.Reg, floats bool, label String)
+	var out = Rewrite.new()
+	if not rewriteCompareTest(f, at: at, defs: defs, out: out) or out.kind != RewriteKind.rewriteToInstr then panic("{label}: it is not rewritten to an instruction")
+	let made = out.instr
+	let want = ir.Opcode.opFCmp if floats else ir.Opcode.opCmp
+	if out.pre.count() != 0 or made.op != want or made.dst != f.instrAt(at).dst 'shape'
+		panic("{label}: it is not rewritten to one comparison of its own register")
+	end 'shape'
+	if floats 'floats'
+		if ir.fCmpOp(made) != op or ir.fCmpLeft(made) != x or ir.fCmpRight(made) != y then panic("{label}: it is not the opposite float comparison")
+		return
+	end 'floats'
+	if ir.cmpOp(made) != op or ir.cmpLeft(made) != x or ir.cmpRight(made) != y or not ir.cmpUnsigned(made) then panic("{label}: it is not the opposite comparison")
+end 'expectOpposite'
+
+// expectTested says that the test at is rewritten to the comparison want where rewrites says so, and is kept where not.
+function expectTested(mutates f ir.IrFunction, defs ir.Defs, at Count, rewrites bool, want ir.Reg, label String)
+	var out = Rewrite.new()
+	let rewritten = rewriteCompareTest(f, at: at, defs: defs, out: out)
+	if rewritten != rewrites then panic("{label}: it is rewritten where it should not be, or kept where it should not be")
+	if rewrites and (out.kind != RewriteKind.rewriteToReg or out.reg != want) then panic("{label}: it is not rewritten to the comparison")
+end 'expectTested'
+
+// A test of the 0 or 1 that a comparison gives is the comparison, or its opposite where one holds exactly where it fails: a
+// float comparison that orders has none, since it and its opposite both fail on a NaN.
+test 'a test of a comparison is the comparison or its opposite'
+	var f = operandFunction("tests", low: 0, high: 1)
+	let x = operandFirst
+	let y = operandSecond
+	let zero = operandLow
+	let one = operandHigh
+	let less = comparedReg(f, op: ir.CmpOp.cmpLt, x: x, y: y, floats: false)
+	let same = comparedReg(f, op: ir.CmpOp.cmpEq, x: x, y: y, floats: false)
+	let floatLess = comparedReg(f, op: ir.CmpOp.cmpLt, x: x, y: y, floats: true)
+	let floatSame = comparedReg(f, op: ir.CmpOp.cmpEq, x: x, y: y, floats: true)
+	let notLess = emitBin(f, op: ir.BinOp.binXor, left: less, right: one, unsigned: false, fail: ir.noBlock)
+	let oneXorSame = emitBin(f, op: ir.BinOp.binXor, left: one, right: same, unsigned: false, fail: ir.noBlock)
+	let notFloatLess = emitBin(f, op: ir.BinOp.binXor, left: floatLess, right: one, unsigned: false, fail: ir.noBlock)
+	let notFloatSame = emitBin(f, op: ir.BinOp.binXor, left: floatSame, right: one, unsigned: false, fail: ir.noBlock)
+	let notX = emitBin(f, op: ir.BinOp.binXor, left: x, right: one, unsigned: false, fail: ir.noBlock)
+	let lessIsZero = emitCompare(f, op: ir.CmpOp.cmpEq, x: less, y: zero, floats: false)
+	let oneIsNotLess = emitCompare(f, op: ir.CmpOp.cmpNe, x: one, y: less, floats: false)
+	let lessIsNotZero = emitCompare(f, op: ir.CmpOp.cmpNe, x: less, y: zero, floats: false)
+	let lessIsOne = emitCompare(f, op: ir.CmpOp.cmpEq, x: less, y: one, floats: false)
+	let floatLessIsZero = emitCompare(f, op: ir.CmpOp.cmpEq, x: floatLess, y: zero, floats: false)
+	let lessBelowOne = emitCompare(f, op: ir.CmpOp.cmpLt, x: less, y: one, floats: false)
+	let flow = oneBlockFlow(f, ret: x)
+	expectOpposite(f, defs: flow.defs, at: notLess, op: ir.CmpOp.cmpGe, x: x, y: y, floats: false, label: "not (x < y)")
+	expectOpposite(f, defs: flow.defs, at: oneXorSame, op: ir.CmpOp.cmpNe, x: x, y: y, floats: false, label: "1 xor (x == y)")
+	expectOpposite(f, defs: flow.defs, at: lessIsZero, op: ir.CmpOp.cmpGe, x: x, y: y, floats: false, label: "(x < y) == 0")
+	expectOpposite(f, defs: flow.defs, at: oneIsNotLess, op: ir.CmpOp.cmpGe, x: x, y: y, floats: false, label: "1 != (x < y)")
+	expectOpposite(f, defs: flow.defs, at: notFloatSame, op: ir.CmpOp.cmpNe, x: x, y: y, floats: true, label: "not (a == b) of floats")
+	expectTested(f, defs: flow.defs, at: lessIsNotZero, rewrites: true, want: less, label: "(x < y) != 0")
+	expectTested(f, defs: flow.defs, at: lessIsOne, rewrites: true, want: less, label: "(x < y) == 1")
+	expectTested(f, defs: flow.defs, at: notFloatLess, rewrites: false, want: ir.noReg, label: "not (a < b) of floats, which a NaN would answer wrong")
+	expectTested(f, defs: flow.defs, at: floatLessIsZero, rewrites: false, want: ir.noReg, label: "(a < b) == 0 of floats, which a NaN would answer wrong")
+	expectTested(f, defs: flow.defs, at: notX, rewrites: false, want: ir.noReg, label: "x xor 1, whose x is no comparison")
+	expectTested(f, defs: flow.defs, at: lessBelowOne, rewrites: false, want: ir.noReg, label: "(x < y) < 1, which is no test of equality")
+end 'a test of a comparison is the comparison or its opposite'
+
 // expectDisplaced runs the rules on the access at and says that it is rewritten to an access of the same operation with the
 // same data, the index of the sum or difference it read, the same scale and the displacement want.
 function expectDisplaced(mutates f ir.IrFunction, defs ir.Defs, at Count, index ir.Reg, want ir.Word, label String)

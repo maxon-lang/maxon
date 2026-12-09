@@ -138,12 +138,16 @@ export type Converter
 
 	// maskOf is a register that holds 1 where the branch that ends block p goes the way holds says and 0 where it does
 	// not, made by instructions appended to p where its condition is not such a register already: a comparison gives 0 or
-	// 1, and a branch tests any other word for 0.
+	// 1, its opposite where it has an exact one, and a branch tests any other word for 0.
 	function maskOf(mutates self, mutates f ir.IrFunction, p Count, holds bool) returns ir.Reg
 		let cond = ir.branchCond(f.blockAt(p).term)
 		let at = try definedAt.get(ir.regIndex(cond)) otherwise panic("definedAt: index out of range")
-		if holds and at != 0 and (f.instrAt(at - 1).op == ir.Opcode.opCmp or f.instrAt(at - 1).op == ir.Opcode.opFCmp) 'comparison'
-			return cond
+		if at != 0 and (f.instrAt(at - 1).op == ir.Opcode.opCmp or f.instrAt(at - 1).op == ir.Opcode.opFCmp) 'comparison'
+			if holds then return cond
+			if invertsExactly(f.instrAt(at - 1)) 'opposite'
+				let mask = f.newReg(ir.IrKind.kindScalar)
+				return editor.appendDef(p, x: invertedCompare(f.instrAt(at - 1), dst: mask))
+			end 'opposite'
 		end 'comparison'
 		var op = ir.CmpOp.cmpNe
 		if not holds then op = ir.CmpOp.cmpEq

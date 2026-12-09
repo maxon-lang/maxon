@@ -132,6 +132,20 @@ function negatedCmp(op ir.CmpOp) returns ir.CmpOp
 	end 'op'
 end 'negatedCmp'
 
+// invertsExactly is whether the comparison x has an opposite that holds exactly where it fails (invertedCompare): every
+// comparison of words, and of floats only eq and ne, since an ordered comparison and its opposite both fail on a NaN.
+function invertsExactly(x ir.Instr) returns bool
+	if x.op == ir.Opcode.opCmp then return true
+	return x.op == ir.Opcode.opFCmp and not isOrder(ir.fCmpOp(x))
+end 'invertsExactly'
+
+// invertedCompare is the comparison of the operands of x, which invertsExactly, that holds where x fails, defining dst.
+function invertedCompare(x ir.Instr, dst ir.Reg) returns ir.Instr
+	if x.op == ir.Opcode.opCmp then return ir.newCmp(dst, op: negatedCmp(ir.cmpOp(x)), left: ir.cmpLeft(x), right: ir.cmpRight(x), unsigned: ir.cmpUnsigned(x))
+	if not invertsExactly(x) then panic("opt: the opposite of an instruction that has no exact opposite comparison")
+	return ir.newFCmp(dst, op: negatedCmp(ir.fCmpOp(x)), left: ir.fCmpLeft(x), right: ir.fCmpRight(x))
+end 'invertedCompare'
+
 // mirroredCmp is the comparison that says of a pair of operands what op says of the pair the other way round.
 function mirroredCmp(op ir.CmpOp) returns ir.CmpOp
 	return match op 'op'

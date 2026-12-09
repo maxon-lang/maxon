@@ -128,20 +128,8 @@ end 'carveLogRecord'
 
 // carveLogRecordLocked is carveLogRecord for a caller that holds the table's lock.
 function carveLogRecordLocked(table Count, kind Count) returns Count
-	let index = __Raw.loadWord(table, offset: logTableCarvedOffset)
-	if index >= logSegments * logSegmentRecords 'full'
-		spinUnlock(table, offset: logTableLockOffset)
-		runtimeFatal("more log sinks than the table of log sinks holds")
-	end 'full'
-	__Raw.storeWord(table, offset: logTableCarvedOffset, value: __Raw.wrappingAdd(index, right: 1))
-	let directory = __Raw.loadWord(table, offset: logTableDirectoryOffset)
-	let at = try (index shr logSegmentShift) * wordBytes otherwise panic("a table of log sinks past memory")
-	var segment = __Raw.loadWord(directory, offset: at)
-	if segment == 0 'carve'
-		segment = keep(logSegmentRecords * logRecordBytes)
-		__Raw.storeRelease(directory, offset: at, value: segment)
-	end 'carve'
-	let record = __Raw.wrappingAdd(segment, right: (index and logSegmentMask) * logRecordBytes)
+	let index = carvedIndex(table, carvedOffset: logTableCarvedOffset, lockOffset: logTableLockOffset, capacity: logSegments * logSegmentRecords, full: "more log sinks than the table of log sinks holds")
+	let record = segmentRecord(__Raw.loadWord(table, offset: logTableDirectoryOffset), index: index, shift: logSegmentShift, records: logSegmentRecords, recordBytes: logRecordBytes)
 	__Raw.storeWord(record, offset: logKindOffset, value: kind)
 	__Raw.storeRelease(record, offset: logIdOffset, value: __Raw.wrappingAdd(index, right: firstLogGeneration))
 	return record

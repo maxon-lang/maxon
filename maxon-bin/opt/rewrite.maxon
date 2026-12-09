@@ -26,6 +26,50 @@ export type Rewrite
 	end 'preAt'
 end 'Rewrite'
 
+// rewriteCompareTest rewrites a test of the 0 or 1 that a comparison c gives, a rule that generic.rules cannot state since a
+// rule names the case of what it makes: `c xor 1`, `c == 0` and `c != 1` are the opposite comparison where c has an exact
+// one (invertsExactly), and `c != 0` and `c == 1` are c. The opposite is made where c has another use too, as one comparison
+// costs less than its negation.
+function rewriteCompareTest(fn ir.IrFunction, at Count, defs ir.Defs, mutates out Rewrite) returns bool
+	let root = fn.instrAt(at)
+	var compare as ir.Reg
+	var constant as ir.Reg
+	if root.op == ir.Opcode.opBin and ir.binOp(root) == ir.BinOp.binXor 'xor'
+		compare = ir.binLeft(root)
+		constant = ir.binRight(root)
+	end 'xor' else if root.op == ir.Opcode.opCmp and (ir.cmpOp(root) == ir.CmpOp.cmpEq or ir.cmpOp(root) == ir.CmpOp.cmpNe) 'equality'
+		compare = ir.cmpLeft(root)
+		constant = ir.cmpRight(root)
+	end 'equality' else 'other'
+		return false
+	end 'other'
+	if not isCompare(fn, defs: defs, r: compare) 'swapped'
+		let other = compare
+		compare = constant
+		constant = other
+	end 'swapped'
+	if not isCompare(fn, defs: defs, r: compare) or not definedBy(fn, defs: defs, r: constant, op: ir.Opcode.opConst) then return false
+	let value = ir.constValue(fn.instrAt(defOf(defs, r: constant)))
+	if value != 0 and value != 1 then return false
+	let isEq = root.op == ir.Opcode.opCmp and ir.cmpOp(root) == ir.CmpOp.cmpEq
+	if (value == 1) == isEq 'same'
+		out.reg = compare
+		out.kind = RewriteKind.rewriteToReg
+		return true
+	end 'same'
+	let tested = fn.instrAt(defOf(defs, r: compare))
+	if not invertsExactly(tested) then return false
+	out.pre.clear()
+	out.instr = invertedCompare(tested, dst: root.dst)
+	out.kind = RewriteKind.rewriteToInstr
+	return true
+end 'rewriteCompareTest'
+
+// isCompare is whether a comparison, which gives 0 or 1, defines the register r.
+function isCompare(f ir.IrFunction, defs ir.Defs, r ir.Reg) returns bool
+	return definedBy(f, defs: defs, r: r, op: ir.Opcode.opCmp) or definedBy(f, defs: defs, r: r, op: ir.Opcode.opFCmp)
+end 'isCompare'
+
 // definedBy is whether an instruction of the opcode op defines the register r.
 export function definedBy(f ir.IrFunction, defs ir.Defs, r ir.Reg, op ir.Opcode) returns bool
 	let i = ir.regIndex(r)

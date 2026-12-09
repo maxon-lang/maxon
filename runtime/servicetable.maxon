@@ -168,21 +168,10 @@ function tableTake() returns Count
 		freeUncounted(__Raw.atomicExchange(record, offset: servicePendingOffset, value: 0))
 		return record
 	end 'reuse'
-	let index = __Raw.loadWord(table, offset: svcTableCarvedOffset)
-	if index >= svcSegments * svcSegmentRecords 'full'
-		spinUnlock(table, offset: svcTableLockOffset)
-		panic("more services live at once than the service table holds")
-	end 'full'
-	__Raw.storeWord(table, offset: svcTableCarvedOffset, value: __Raw.wrappingAdd(index, right: 1))
+	let index = carvedIndex(table, carvedOffset: svcTableCarvedOffset, lockOffset: svcTableLockOffset, capacity: svcSegments * svcSegmentRecords, full: "more services live at once than the service table holds")
 	let directory = __Raw.loadWord(scheduler, offset: schedServiceDirectoryOffset)
-	let at = try (index shr svcSegmentShift) * wordBytes otherwise panic("a service table past memory")
-	var segment = __Raw.loadWord(directory, offset: at)
-	if segment == 0 'carve'
-		segment = keep(svcSegmentRecords * serviceBytes)
-		__Raw.storeRelease(directory, offset: at, value: segment)
-	end 'carve'
+	let made = segmentRecord(directory, index: index, shift: svcSegmentShift, records: svcSegmentRecords, recordBytes: serviceBytes)
 	spinUnlock(table, offset: svcTableLockOffset)
-	let made = __Raw.wrappingAdd(segment, right: (index and svcSegmentMask) * serviceBytes)
 	__Raw.storeRelease(made, offset: serviceHandleOffset, value: __Raw.wrappingAdd(index, right: firstServiceGeneration))
 	return made
 end 'tableTake'

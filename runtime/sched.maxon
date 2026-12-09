@@ -1176,6 +1176,20 @@ function spinUnlock(record Count, offset Count)
 	_ = __Raw.atomicExchange(record, offset: offset, value: unset)
 end 'spinUnlock'
 
+// lockFlagged takes a lock that is a flag of a word holding more beside it, as a service's ring of slowed senders and list
+// of arms are. It gives the word without the flag, and its holder lets the lock go with a release store of the word it
+// leaves. A holder keeps it for a few loads and stores, so a waiter only spins.
+function lockFlagged(record Count, offset Count, flag Count) returns Count
+	while true 'lock'
+		let word = __Raw.loadAcquire(record, offset: offset)
+		if (word and flag) == 0 and __Raw.compareExchange(record, offset: offset, expected: word, desired: __Raw.wrappingAdd(word, right: flag)) == word 'taken'
+			return word
+		end 'taken'
+		__Raw.spinPause()
+	end 'lock'
+	panic("a flag lock's spin ended without the lock")
+end 'lockFlagged'
+
 // yieldThread gives the processor the thread runs on to another thread of the system.
 function yieldThread()
 	#if os(Windows)

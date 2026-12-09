@@ -151,8 +151,8 @@ let noService = 0 as Count
 
 // A list of slowed senders (serviceMutedOffset) is a ring of entries: a service plus senderService, linked through its
 // serviceLinkOffset, or a task's green thread, linked through its run queue link, which nothing reads while it is parked.
-// mutedLock is added to the ring's word while one holds it; an address is a multiple of a word, so neither tag is part of
-// one.
+// mutedLock is added to the ring's word while one holds it (lockFlagged), and only its holder changes the ring; an address
+// is a multiple of a word, so neither tag is part of one.
 let noSender = 0 as Count
 
 let senderService = 2 as Count
@@ -241,7 +241,7 @@ function serviceReserve(given Count) returns Count
 		end 'taken'
 		gate = seen
 	end 'gate'
-	return handle
+	panic("a send's exchange of the gate ended without a place or a refusal")
 end 'serviceReserve'
 
 // Overload policies (docs/SUBSET.md, "Overload policies"). A send of a kind whose type names a policy other than Keep takes its
@@ -291,7 +291,7 @@ function serviceTryReserve(given Count) returns Count
 		if seen == gate then return sendAccepted
 		gate = seen
 	end 'gate'
-	return sendAccepted
+	panic("a send's exchange of the gate ended without a place or a refusal")
 end 'serviceTryReserve'
 
 function serviceQueuedCount(given Count) returns Count
@@ -315,7 +315,7 @@ function servicePlace(given Count) returns Count
 		if seen == gate then return sendAccepted
 		gate = seen
 	end 'gate'
-	return sendAccepted
+	panic("a send's exchange of the gate ended without a place or a refusal")
 end 'servicePlace'
 
 // pendingPlacing is a pending word claimed by a send that found it empty, while it takes the place of the behaviour it
@@ -355,7 +355,7 @@ function servicePutPending(given Count, slot Count, box Count) returns Count
 			end 'held'
 		end 'open'
 	end 'word'
-	return box
+	panic("a pending send ended without its box placed or given back")
 end 'servicePutPending'
 
 function serviceTakePending(state Count, slot Count) returns Count
@@ -545,16 +545,23 @@ function serviceMostQueued(given Count) returns Count
 end 'serviceMostQueued'
 
 // serviceStart gives a message's place in the mailbox back as its behaviour starts, counting it among the started ones
-// (startCounted), and names the service as the one the green thread runs a message of, and honours a stop the monitor
-// asked for (honourAsk). state is the address of the service's state, which the behaviour is given.
+// (startCounted), and starts it on its green thread (startOnGreen). state is the address of the service's state, which the
+// behaviour is given.
 function serviceStart(state Count)
 	let handle = __Raw.wrappingSub(state, right: serviceStateOffset)
 	startCounted(handle, offset: serviceGateOffset)
+	startOnGreen(handle)
+end 'serviceStart'
+
+// startOnGreen is what the behaviour of a message to a service does on its green thread as it starts, sent or posted, once
+// the start is counted: it names the service as the one the green thread runs a message of, and honours a stop the monitor
+// asked for (honourAsk).
+function startOnGreen(handle Count)
 	let context = __Raw.threadContext()
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
 	__Raw.storeWord(g, offset: greenServiceOffset, value: handle)
 	honourAsk(context, g: g)
-end 'serviceStart'
+end 'startOnGreen'
 
 // startCounted is what the holder of a service does as one of its messages starts: the count of started messages steps,
 // and then the count the message was among, the gate's for a sent one or servicePostedOffset for a posted one, steps down,
@@ -636,10 +643,10 @@ end 'stopNowRecord'
 // letSendersGo lets go the senders a service that was stopped at once slows: it is no longer behind, and those listed on it
 // are unmuted, as at a catching up. slowsSenders is false of it from then on, so none is listed again.
 function letSendersGo(svc Count)
-	let newest = lockMuted(svc)
+	let newest = lockFlagged(svc, offset: serviceMutedOffset, flag: mutedLock)
 	clearGateFlag(svc, flag: serviceBehind)
 	ringTaken(svc, newest: newest)
-	unlockMuted(svc, newest: noSender)
+	__Raw.storeRelease(svc, offset: serviceMutedOffset, value: noSender)
 	unmuteRing(newest)
 end 'letSendersGo'
 
@@ -863,9 +870,9 @@ function servicePostedCancel(record Count)
 end 'servicePostedCancel'
 
 // servicePostedStart is what the behaviour of a posted message calls as it starts, in place of serviceStart: it takes no place
-// back, names the service as the one its green thread runs a message of and honours a stop the monitor asked for, clears the
-// shedding horizon where it is this record (horizon is the horizon's word plus 1, or 0 for a type that sheds nothing), and says
-// whether the message runs or is dropped.
+// back, counting its start among servicePostedOffset's (startCounted), starts it on its green thread (startOnGreen), clears
+// the shedding horizon where it is this record (horizon is the horizon's word plus 1, or 0 for a type that sheds nothing),
+// and says whether the message runs or is dropped.
 //
 // Nothing runs on a service that has ended: a posted message armed or registered after its service's end (armedEnded,
 // which armedListAdd marks such an arm cancelled by), or one that starts once its state is gone (a state that can hold a
@@ -874,10 +881,8 @@ end 'servicePostedCancel'
 function servicePostedStart(state Count, horizon Count) returns Count
 	let handle = __Raw.wrappingSub(state, right: serviceStateOffset)
 	startCounted(handle, offset: servicePostedOffset)
+	startOnGreen(handle)
 	let context = __Raw.threadContext()
-	let g = __Raw.loadWord(context, offset: contextGreenOffset)
-	__Raw.storeWord(g, offset: greenServiceOffset, value: handle)
-	honourAsk(context, g: g)
 	let record = runningRecord()
 	var closed = false
 	if (postedMark(record) and postedOnTimer) != 0 'timer'
@@ -982,28 +987,13 @@ function postedSlotOffset() returns Count
 	return recordWordOffset(5)
 end 'postedSlotOffset'
 
-function lockArmed(svc Count) returns Count
-	while true 'lock'
-		let word = __Raw.loadAcquire(svc, offset: serviceArmedOffset)
-		if (word and armedLock) == 0 and __Raw.compareExchange(svc, offset: serviceArmedOffset, expected: word, desired: __Raw.wrappingAdd(word, right: armedLock)) == word 'taken'
-			return word
-		end 'taken'
-		__Raw.spinPause()
-	end 'lock'
-	return 0
-end 'lockArmed'
-
-function unlockArmed(svc Count, head Count)
-	__Raw.storeRelease(svc, offset: serviceArmedOffset, value: head)
-end 'unlockArmed'
-
 // armedListAdd lists an armed record on the service it posts to, and says whether it did: a service that has ended lists
 // none, and the record is marked cancelled, for its caller to queue at once in place of arming it (a late arm to an ended
 // service is dropped, its captures dropped, and nothing runs on the ended state).
 function armedListAdd(svc Count, record Count) returns bool
-	let head = lockArmed(svc)
+	let head = lockFlagged(svc, offset: serviceArmedOffset, flag: armedLock)
 	if (head and armedEnded) != 0 'ended'
-		unlockArmed(svc, head: head)
+		__Raw.storeRelease(svc, offset: serviceArmedOffset, value: head)
 		setPostedMark(record, bit: postedCancelled)
 		return false
 	end 'ended'
@@ -1012,14 +1002,14 @@ function armedListAdd(svc Count, record Count) returns bool
 	__Raw.storeWord(record, offset: postedNextOffset(), value: head)
 	__Raw.storeWord(record, offset: postedPrevOffset(), value: 0)
 	if head != 0 then __Raw.storeWord(head, offset: postedPrevOffset(), value: record)
-	unlockArmed(svc, head: record)
+	__Raw.storeRelease(svc, offset: serviceArmedOffset, value: record)
 	return true
 end 'armedListAdd'
 
 // armedListRemove takes a record that was armed off the list of its service as it starts, where the end has not taken it off.
 function armedListRemove(svc Count, record Count)
 	if (postedMark(record) and postedArmedOnce) == 0 then return
-	var head = lockArmed(svc)
+	var head = lockFlagged(svc, offset: serviceArmedOffset, flag: armedLock)
 	if (postedMark(record) and postedListed) != 0 'listed'
 		clearPostedMark(record, bit: postedListed)
 		let prev = __Raw.loadWord(record, offset: postedPrevOffset())
@@ -1031,7 +1021,7 @@ function armedListRemove(svc Count, record Count)
 		end 'first'
 		if next != 0 then __Raw.storeWord(next, offset: postedPrevOffset(), value: prev)
 	end 'listed'
-	unlockArmed(svc, head: head)
+	__Raw.storeRelease(svc, offset: serviceArmedOffset, value: head)
 end 'armedListRemove'
 
 // disarmArmed takes back each arm of a service that has ended: a record still armed, on an event entry or on a timer
@@ -1041,7 +1031,7 @@ end 'armedListRemove'
 // queued on the ended service ends it once more as it goes) finds none.
 function disarmArmed(svc Count)
 	if __Raw.loadAcquire(svc, offset: serviceArmedOffset) == armedEnded then return
-	let word = lockArmed(svc)
+	let word = lockFlagged(svc, offset: serviceArmedOffset, flag: armedLock)
 	var record = word if (word and armedEnded) == 0 else __Raw.wrappingSub(word, right: armedEnded)
 	while record != 0 'records'
 		let next = __Raw.loadWord(record, offset: postedNextOffset())
@@ -1065,7 +1055,7 @@ function disarmArmed(svc Count)
 		end 'disarmed'
 		record = next
 	end 'records'
-	unlockArmed(svc, head: armedEnded)
+	__Raw.storeRelease(svc, offset: serviceArmedOffset, value: armedEnded)
 end 'disarmArmed'
 
 // clearPostedMark takes a bit off a posted record's mark.
@@ -1240,23 +1230,23 @@ function listService(receiver Count, sender Count)
 		end 'again'
 		return
 	end 'listed'
-	let newest = lockMuted(receiver)
+	let newest = lockFlagged(receiver, offset: serviceMutedOffset, flag: mutedLock)
 	if not slowsSenders(receiver) 'caughtUp'
-		unlockMuted(receiver, newest: newest)
+		__Raw.storeRelease(receiver, offset: serviceMutedOffset, value: newest)
 		return
 	end 'caughtUp'
 	let entry = __Raw.wrappingAdd(sender, right: senderService)
 	__Raw.storeWord(sender, offset: serviceMarkOffset, value: ringMark(receiver, newest: newest))
 	__Raw.storeWord(sender, offset: serviceOnOffset, value: receiver)
 	__Raw.storeWord(sender, offset: serviceWaitOffset, value: waitListed)
-	unlockMuted(receiver, newest: ringAdd(newest, entry: entry))
+	__Raw.storeRelease(receiver, offset: serviceMutedOffset, value: ringAdd(newest, entry: entry))
 end 'listService'
 
 // markAgain moves the mark of a service listed on a receiver to what the receiver holds now, under the receiver's lock, and
 // the receiver's release point with it where the service is the oldest entry. The service is the one whose message runs,
 // so it is not muted, and an unmute that took it off the ring and has not yet cleared its wait finds the mark unread.
 function markAgain(receiver Count, sender Count)
-	let newest = lockMuted(receiver)
+	let newest = lockFlagged(receiver, offset: serviceMutedOffset, flag: mutedLock)
 	if newest != noSender and __Raw.loadAcquire(sender, offset: serviceWaitOffset) == waitListed 'listed'
 		let mark = slowedMark(receiver)
 		__Raw.storeWord(sender, offset: serviceMarkOffset, value: mark)
@@ -1264,7 +1254,7 @@ function markAgain(receiver Count, sender Count)
 			__Raw.storeRelease(receiver, offset: serviceReleaseAtOffset, value: mark)
 		end 'oldest'
 	end 'listed'
-	unlockMuted(receiver, newest: newest)
+	__Raw.storeRelease(receiver, offset: serviceMutedOffset, value: newest)
 end 'markAgain'
 
 // slowedMark is the mark of a sender slowed on a service now, read under the lock of its list: how many of its messages
@@ -1325,14 +1315,14 @@ end 'unparkPlaces'
 // readies it may hand it the rest of the list, which it unmutes in turn.
 function parkSender(context Count, receiver Count, g Count)
 	__Raw.storeWord(g, offset: greenMuteOffset, value: noSender)
-	let newest = lockMuted(receiver)
+	let newest = lockFlagged(receiver, offset: serviceMutedOffset, flag: mutedLock)
 	if not slowsSenders(receiver) 'caughtUp'
 		unparkPlaces(receiver, n: 1)
-		unlockMuted(receiver, newest: newest)
+		__Raw.storeRelease(receiver, offset: serviceMutedOffset, value: newest)
 		return
 	end 'caughtUp'
 	__Raw.storeWord(g, offset: greenMarkOffset, value: ringMark(receiver, newest: newest))
-	unlockMuted(receiver, newest: ringAdd(newest, entry: g))
+	__Raw.storeRelease(receiver, offset: serviceMutedOffset, value: ringAdd(newest, entry: g))
 	park(context)
 	let rest = __Raw.loadWord(g, offset: greenMuteOffset)
 	if rest != noSender 'rest'
@@ -1416,10 +1406,10 @@ end 'keepsRelease'
 // muteService marks a service muted and lets go the senders listed on it, under its lock, so that whoever is listed on it
 // from then on was listed after its mute (the progress argument).
 function muteService(svc Count)
-	let newest = lockMuted(svc)
+	let newest = lockFlagged(svc, offset: serviceMutedOffset, flag: mutedLock)
 	setGateFlag(svc, flag: serviceMuted)
 	ringTaken(svc, newest: newest)
-	unlockMuted(svc, newest: noSender)
+	__Raw.storeRelease(svc, offset: serviceMutedOffset, value: noSender)
 	unmuteRing(newest)
 end 'muteService'
 
@@ -1455,14 +1445,14 @@ end 'releasedIdle'
 // count a place still on its way to the queue.
 function caughtUpIfSlowing(svc Count)
 	if (__Raw.loadAcquire(svc, offset: serviceGateOffset) and serviceBehind) != 0 or __Raw.loadAcquire(svc, offset: serviceMutedOffset) != noSender 'slowing'
-		let newest = lockMuted(svc)
+		let newest = lockFlagged(svc, offset: serviceMutedOffset, flag: mutedLock)
 		if __Raw.loadAcquire(svc, offset: serviceTailOffset) != notQueued 'refilled'
-			unlockMuted(svc, newest: newest)
+			__Raw.storeRelease(svc, offset: serviceMutedOffset, value: newest)
 			return
 		end 'refilled'
 		clearGateFlag(svc, flag: serviceBehind)
 		ringTaken(svc, newest: newest)
-		unlockMuted(svc, newest: noSender)
+		__Raw.storeRelease(svc, offset: serviceMutedOffset, value: noSender)
 		unmuteRing(newest)
 	end 'slowing'
 end 'caughtUpIfSlowing'
@@ -1475,7 +1465,7 @@ function ringTaken(svc Count, newest Count)
 	var tasks = 0 as Count
 	var entry = newest
 	while true 'ring'
-		if (entry and senderService) == 0 then tasks = __Raw.wrappingAdd(tasks, right: 1)
+		if not isServiceSender(entry) then tasks = __Raw.wrappingAdd(tasks, right: 1)
 		entry = senderLink(entry)
 		if entry == newest then break 'ring'
 	end 'ring'
@@ -1487,10 +1477,10 @@ end 'ringTaken'
 // point, or noMark where none is left. The marks never fall along the ring (ringMark), so those passed are the oldest. The
 // decision is the lock holder's, on the started count, which only grows: no sender is let go on a count that was past.
 function takeProgress(svc Count)
-	let newest = lockMuted(svc)
+	let newest = lockFlagged(svc, offset: serviceMutedOffset, flag: mutedLock)
 	if newest == noSender 'none'
 		__Raw.storeRelease(svc, offset: serviceReleaseAtOffset, value: noMark)
-		unlockMuted(svc, newest: newest)
+		__Raw.storeRelease(svc, offset: serviceMutedOffset, value: newest)
 		return
 	end 'none'
 	let handled = __Raw.loadWord(svc, offset: serviceHandledOffset)
@@ -1499,25 +1489,25 @@ function takeProgress(svc Count)
 	var entry = oldest
 	var tasks = 0 as Count
 	while entryMark(entry) <= handled 'passed'
-		if (entry and senderService) == 0 then tasks = __Raw.wrappingAdd(tasks, right: 1)
+		if not isServiceSender(entry) then tasks = __Raw.wrappingAdd(tasks, right: 1)
 		last = entry
 		if entry == newest then break 'passed'
 		entry = senderLink(entry)
 	end 'passed'
 	if last == noSender 'early'
 		__Raw.storeRelease(svc, offset: serviceReleaseAtOffset, value: entryMark(oldest))
-		unlockMuted(svc, newest: newest)
+		__Raw.storeRelease(svc, offset: serviceMutedOffset, value: newest)
 		return
 	end 'early'
 	unparkPlaces(svc, n: tasks)
 	if last == newest 'whole'
 		__Raw.storeRelease(svc, offset: serviceReleaseAtOffset, value: noMark)
-		unlockMuted(svc, newest: noSender)
+		__Raw.storeRelease(svc, offset: serviceMutedOffset, value: noSender)
 	end 'whole' else 'part'
 		let next = senderLink(last)
 		setSenderLink(newest, link: next)
 		__Raw.storeRelease(svc, offset: serviceReleaseAtOffset, value: entryMark(next))
-		unlockMuted(svc, newest: newest)
+		__Raw.storeRelease(svc, offset: serviceMutedOffset, value: newest)
 	end 'part'
 	setSenderLink(last, link: noSender)
 	unmuteFrom(oldest)
@@ -1542,7 +1532,7 @@ function unmuteFrom(first Count)
 	while entry != noSender 'entries'
 		let next = senderLink(entry)
 		var queued = true
-		if (entry and senderService) != 0 'service'
+		if isServiceSender(entry) 'service'
 			let svc = __Raw.wrappingSub(entry, right: senderService)
 			let kept = __Raw.compareExchange(svc, offset: serviceWaitOffset, expected: waitListed, desired: waitNone)
 			if kept == waitListed 'running'
@@ -1574,23 +1564,6 @@ function onGlobalQueue(context Count, entry Count)
 	wakeProc(scheduler)
 end 'onGlobalQueue'
 
-// lockMuted takes the lock of a service's list of slowed senders and gives the ring's newest entry; only its holder
-// changes the ring, and unlockMuted lets it go with the newest entry it leaves.
-function lockMuted(svc Count) returns Count
-	while true 'lock'
-		let word = __Raw.loadAcquire(svc, offset: serviceMutedOffset)
-		if (word and mutedLock) == 0 and __Raw.compareExchange(svc, offset: serviceMutedOffset, expected: word, desired: __Raw.wrappingAdd(word, right: mutedLock)) == word 'taken'
-			return word
-		end 'taken'
-		__Raw.spinPause()
-	end 'lock'
-	return noSender
-end 'lockMuted'
-
-function unlockMuted(svc Count, newest Count)
-	__Raw.storeRelease(svc, offset: serviceMutedOffset, value: newest)
-end 'unlockMuted'
-
 // ringAdd adds an entry after the newest of a ring, as the newest, and gives it.
 function ringAdd(newest Count, entry Count) returns Count
 	if newest == noSender 'first'
@@ -1601,6 +1574,11 @@ function ringAdd(newest Count, entry Count) returns Count
 	setSenderLink(newest, link: entry)
 	return entry
 end 'ringAdd'
+
+// isServiceSender is whether an entry of a ring of slowed senders is a service rather than a task's green thread.
+function isServiceSender(entry Count) returns bool
+	return (entry and senderService) != 0
+end 'isServiceSender'
 
 function senderLink(entry Count) returns Count
 	let offset = taggedOffset(entry, tag: senderService, record: serviceLinkOffset, green: greenLinkOffset)

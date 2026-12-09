@@ -838,3 +838,31 @@ end 'keep'
 function unkeep(block Count, bytes Count)
 	pageFree(runningPages(), run: block, count: pagesFor(bytes))
 end 'unkeep'
+
+// carvedIndex is the index of a new record of a segmented table whose lock the caller holds: the count of records the table
+// has carved, which it steps. A program that needs more than the table holds misuses the runtime (runtimeFatal), and the lock
+// is let go first.
+function carvedIndex(table Count, carvedOffset Count, lockOffset Count, capacity Count, full String) returns Count
+	let index = __Raw.loadWord(table, offset: carvedOffset)
+	if index >= capacity 'full'
+		spinUnlock(table, offset: lockOffset)
+		runtimeFatal(full)
+	end 'full'
+	__Raw.storeWord(table, offset: carvedOffset, value: __Raw.wrappingAdd(index, right: 1))
+	return index
+end 'carvedIndex'
+
+// segmentRecord is the record at index of a segmented table, the service table's or the log sinks': its directory holds the
+// addresses of its segments, each of records records (1 shl shift), kept (keep) as the first of its records is taken. The
+// caller holds the table's lock, so one thread carves a segment, and the directory's word is stored with release, as a
+// reader that takes no lock finds a segment by it.
+function segmentRecord(directory Count, index Count, shift Count, records Count, recordBytes Count) returns Count
+	let at = try (index shr shift) * wordBytes otherwise panic("a segmented table past memory")
+	var segment = __Raw.loadWord(directory, offset: at)
+	if segment == 0 'carve'
+		segment = keep(try records * recordBytes otherwise panic("a segment of a table past memory"))
+		__Raw.storeRelease(directory, offset: at, value: segment)
+	end 'carve'
+	let place = try (index and __Raw.wrappingSub(records, right: 1)) * recordBytes otherwise panic("a segment of a table past memory")
+	return __Raw.wrappingAdd(segment, right: place)
+end 'segmentRecord'

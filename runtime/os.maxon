@@ -138,13 +138,14 @@ let pathUnavailable = 0
 
 let variableUnset = 1
 
-let readNotFound = 0
+// A file access failure's cases, which the errors of a read of a file, of a delete and of an info share.
+let fileAccessNotFound = 0
 
-let readAccessDenied = 1
+let fileAccessDenied = 1
 
-let readBusy = 2
+let fileAccessBusy = 2
 
-let readFailed = 3
+let fileAccessFailed = 3
 
 let writeFailed = 0
 
@@ -167,22 +168,6 @@ let renameAccessDenied = 2
 let renameBusy = 3
 
 let renameAlreadyExists = 4
-
-let deleteNotFound = 0
-
-let deleteAccessDenied = 1
-
-let deleteBusy = 2
-
-let deleteFailed = 3
-
-let infoNotFound = 0
-
-let infoAccessDenied = 1
-
-let infoBusy = 2
-
-let infoFailed = 3
 
 let listNotFound = 0
 
@@ -466,9 +451,9 @@ function failureCases(notFound FailureCase, accessDenied FailureCase, busy Failu
 	return low + alreadyExists * caseSpan * caseSpan * caseSpan + other * caseSpan * caseSpan * caseSpan * caseSpan
 end 'failureCases'
 
-function readFailures() returns Count
-	return failureCases(readNotFound, accessDenied: readAccessDenied, busy: readBusy, alreadyExists: readFailed, other: readFailed)
-end 'readFailures'
+function fileAccessFailures() returns Count
+	return failureCases(fileAccessNotFound, accessDenied: fileAccessDenied, busy: fileAccessBusy, alreadyExists: fileAccessFailed, other: fileAccessFailed)
+end 'fileAccessFailures'
 
 function writeFailures() returns Count
 	return failureCases(writeNotFound, accessDenied: writeAccessDenied, busy: writeBusy, alreadyExists: writeAlreadyExists, other: writeFailed)
@@ -483,14 +468,6 @@ end 'renameFailures'
 function resolveFailures() returns Count
 	return failureCases(managedDirectoryNotFound, accessDenied: managedDirectoryAccessDenied, busy: managedDirectoryResolveFailed, alreadyExists: managedDirectoryResolveFailed, other: managedDirectoryResolveFailed)
 end 'resolveFailures'
-
-function deleteFailures() returns Count
-	return failureCases(deleteNotFound, accessDenied: deleteAccessDenied, busy: deleteBusy, alreadyExists: deleteFailed, other: deleteFailed)
-end 'deleteFailures'
-
-function infoFailures() returns Count
-	return failureCases(infoNotFound, accessDenied: infoAccessDenied, busy: infoBusy, alreadyExists: infoFailed, other: infoFailed)
-end 'infoFailures'
 
 function linkFailures() returns Count
 	return failureCases(linkNotFound, accessDenied: linkAccessDenied, busy: linkFailed, alreadyExists: linkFailed, other: linkFailed)
@@ -1366,7 +1343,7 @@ let nanosPerFileTimeStep = 100 as Count
 		var win32 = 0 as Count
 		let file = openFile(path, access: genericRead, disposition: openExisting, win32Address: __Raw.addressOf(win32))
 		if file == invalidHandle 'open'
-			endWithError(errorAddress, osError: win32, table: readFailures())
+			endWithError(errorAddress, osError: win32, table: fileAccessFailures())
 			return 0
 		end 'open'
 		var size = 0 as Count
@@ -1377,7 +1354,7 @@ let nanosPerFileTimeStep = 100 as Count
 		exitBlocking()
 		if not sized 'sized'
 			closeHandle(file)
-			endWithError(errorAddress, osError: sizeError, table: readFailures())
+			endWithError(errorAddress, osError: sizeError, table: fileAccessFailures())
 			return 0
 		end 'sized'
 		let room = readRoomToEnd(file, size: size, lengthAddress: lengthAddress, errorAddress: errorAddress)
@@ -1453,7 +1430,7 @@ function readRoomToEnd(handle Count, size Count, lengthAddress Count, errorAddre
 	end 'read'
 	if osError != 0 'failed'
 		free(room)
-		endWithError(errorAddress, osError: osError, table: readFailures())
+		endWithError(errorAddress, osError: osError, table: fileAccessFailures())
 		return 0
 	end 'failed'
 	succeed(errorAddress)
@@ -1559,7 +1536,7 @@ end 'osReadBinary'
 		if win32 == win32AccessDenied and imageMapped(widePath) then win32 = win32SharingViolation
 		exitBlocking()
 		free(widePath)
-		endWithError(errorAddress, osError: win32, table: deleteFailures())
+		endWithError(errorAddress, osError: win32, table: fileAccessFailures())
 	end 'osDelete'
 
 	// imageMapped is whether the refusal of a delete of the file at a wide path as ERROR_ACCESS_DENIED was a process's mapping of
@@ -1621,7 +1598,7 @@ end 'osReadBinary'
 		if search == invalidHandle 'missing'
 			free(widePath)
 			free(findData)
-			endWithError(errorAddress, osError: win32, table: infoFailures())
+			endWithError(errorAddress, osError: win32, table: fileAccessFailures())
 			return 0
 		end 'missing'
 		_ = __Raw.callImport1("FindClose", arg1: search)
@@ -1675,14 +1652,14 @@ end 'osReadBinary'
 		let times = allocUncounted(fileTimePairBytes)
 		if not storeFileTime(accessed, nanos: accessedNanos, at: times) or not storeFileTime(modified, nanos: modifiedNanos, at: __Raw.wrappingAdd(times, right: wordBytes)) 'range'
 			freeUncounted(times)
-			failWith(errorAddress, errorCase: infoFailed)
+			failWith(errorAddress, errorCase: fileAccessFailed)
 			return
 		end 'range'
 		var win32 = 0 as Count
 		let handle = openWide(widePathOf(path), access: fileWriteAttributes, disposition: openExisting, flags: fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
 		if handle == invalidHandle 'refused'
 			freeUncounted(times)
-			endWithError(errorAddress, osError: win32, table: infoFailures())
+			endWithError(errorAddress, osError: win32, table: fileAccessFailures())
 			return
 		end 'refused'
 		enterBlocking()
@@ -1690,7 +1667,7 @@ end 'osReadBinary'
 		exitBlocking()
 		freeUncounted(times)
 		closeHandle(handle)
-		endWithError(errorAddress, osError: win32, table: infoFailures())
+		endWithError(errorAddress, osError: win32, table: fileAccessFailures())
 	end 'osSetTimes'
 
 	// osFileMode is the word of a file's kind (see modeKindShift), its permission bits not reported, which Windows has none
@@ -1701,7 +1678,7 @@ end 'osReadBinary'
 		var win32 = 0 as Count
 		let handle = openWide(widePathOf(path), access: noAccess, disposition: openExisting, flags: fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
 		if handle == invalidHandle 'refused'
-			endWithError(errorAddress, osError: win32, table: infoFailures())
+			endWithError(errorAddress, osError: win32, table: fileAccessFailures())
 			return 0
 		end 'refused'
 		let info = allocUncounted(byHandleInformationBytes)
@@ -1719,7 +1696,7 @@ end 'osReadBinary'
 		end 'character' else if fileType == fileTypePipe 'pipe'
 			kind = modeKindNamedPipe
 		end 'pipe' else if read == 0 'unread'
-			endWithError(errorAddress, osError: win32, table: infoFailures())
+			endWithError(errorAddress, osError: win32, table: fileAccessFailures())
 			return 0
 		end 'unread' else if (attributes and fileAttributeDirectory) != 0 'directory'
 			kind = modeKindDirectory
@@ -1738,7 +1715,7 @@ end 'osReadBinary'
 		free(widePath)
 		if search == invalidHandle 'missing'
 			free(findData)
-			endWithError(errorAddress, osError: win32, table: infoFailures())
+			endWithError(errorAddress, osError: win32, table: fileAccessFailures())
 			return 0
 		end 'missing'
 		_ = __Raw.callImport1("FindClose", arg1: search)
