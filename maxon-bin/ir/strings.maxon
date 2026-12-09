@@ -52,6 +52,13 @@ function byteBelowLength(mutates l Lowerer, text Reg, at Reg) returns Reg
 	return compare(l, op: CmpOp.cmpLt, a: at, b: size, unsigned: true)
 end 'byteBelowLength'
 
+// clusterEnd is the byte position where the grapheme cluster of text that starts at the byte position from ends, as a for
+// over a String finds it.
+function clusterEnd(mutates l Lowerer, text Reg, from Reg) returns Reg
+	let one = konst(l, value: 1 as Word)
+	return runtime(l, symbol: Rt.rtStrGraphemeBytePos, kind: IrKind.kindScalar, args: argsOf3(text, b: from, c: one))
+end 'clusterEnd'
+
 // findFromStart is the position that a search of text for needle from its first byte gave plus 1 (see found).
 function findFromStart(mutates l Lowerer, text Reg, needle Reg) returns Reg
 	let from = konst(l, value: 0 as Word)
@@ -205,11 +212,10 @@ function lowerStringIndexAfter(mutates l Lowerer, p ast.Project, mutates ms ast.
 	let start = indexBytePos(l, index: argAt(args, index: 0))
 	let inside = byteBelowLength(l, text: recv, at: start)
 	failUnless(l, p: p, ms: ms, cond: inside, errorCase: ast.errorStringInvalidIndex)
-	let one = konst(l, value: 1 as Word)
-	let stop = runtime(l, symbol: Rt.rtStrGraphemeBytePos, kind: IrKind.kindScalar, args: argsOf3(recv, b: start, c: one))
+	let stop = clusterEnd(l, text: recv, from: start)
 	let clusters = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newLoadField(clusters, obj: argAt(args, index: 0), offset: fieldOffset(ast.stringIndexCharIdxField, tagged: false)))
-	let next = wrappingBin(l, op: BinOp.binAdd, a: clusters, b: one, unsigned: true)
+	let next = binConst(l, op: BinOp.binAdd, a: clusters, value: 1 as Word, unsigned: true)
 	return indexRecord(l, p: p, ms: ms, c: c, clusters: next, bytePos: stop)
 end 'lowerStringIndexAfter'
 

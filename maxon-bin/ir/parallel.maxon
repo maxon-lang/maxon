@@ -17,9 +17,8 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	end 'range' else 'array'
 		let source = ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)
 		let box = arrayOf(l, p: p, ms: ms, site: siteOf(l, p: p, node: s), t: exprType(p, module: l.module, node: source))
-		let held = l.b.f.newSlot(IrKind.kindManaged)
 		let coll = lowerRead(l, p: p, ms: ms, e: source)
-		emit(l, i: newStoreSlot(held, src: coll, borrow: true))
+		let held = heldArray(l, arr: coll)
 		let whole = load(l, slot: held)
 		let n = arrayLength(l, p: p, ms: ms, box: box, arr: whole)
 		emit(l, i: newStoreSlot(count, src: n, borrow: false))
@@ -182,35 +181,24 @@ end 'rangeStart'
 // lowerIterations lowers, from the block being lowered, the iterations of a chunk from the index its slot holds up to the
 // one the slot high holds, and gives the block it ends in.
 function lowerIterations(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, walk ParallelWalk, index Count, high Count) returns BlockID
-	let body = l.b.newBlock()
+	let loop = countedLoopOver(l, index: index, bound: high)
 	let cont = l.b.newBlock()
-	let exit = l.b.newBlock()
-	let top = l.cur
-	let at = load(l, slot: index)
-	let past = load(l, slot: high)
-	let below = compare(l, op: CmpOp.cmpLt, a: at, b: past, unsigned: true)
-	branch(l, cond: below, ifTrue: body, ifFalse: exit, next: body)
-	let local = localOfNode(p, module: l.module, node: s)
-	let sym = localEntry(p, module: l.fnModule, id: local)
+	let variable = slotOf(localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s)))
 	pushScope(l, block: true)
 	match walk 'walk'
-		range(first) then startValue(l, first: first, index: index, slot: slotOf(sym))
+		range(first) then startValue(l, first: first, index: index, slot: variable)
 		array(held, box) then startElement(l, p: p, ms: ms, s: s, held: held, box: box, index: index)
 	end 'walk'
-	pushJumps(l, node: s, brk: exit, cont: cont)
-	lowerBlock(l, p: p, ms: ms, ref: ast.forStmtBodyRef(p.moduleAt(l.mi).tree, id: s))
-	popJumps(l)
+	pushJumps(l, node: s, brk: loop.exit, cont: cont)
+	lowerForBody(l, p: p, ms: ms, s: s, cont: cont, scoped: false)
 	match walk 'walkEnds'
 		range(_) then break
 		array(_, _) then _ = try l.parallelSlots.pop() otherwise panic("lower: a parallel loop ended that was never begun")
 	end 'walkEnds'
-	goTo(l, target: cont)
+	// The pass's scope is under its jumps, so a continue reaches cont still holding it, and cont drops it.
 	popScope(l, p: p, ms: ms)
-	let cur = load(l, slot: index)
-	let next = binConst(l, op: BinOp.binAdd, a: cur, value: 1 as Word, unsigned: true)
-	emit(l, i: newStoreSlot(index, src: next, borrow: false))
-	l.b.terminate(l.cur, t: newJump(top))
-	return exit
+	countedLoopEnd(l, loop: loop)
+	return loop.exit
 end 'lowerIterations'
 
 // startValue gives the variable of an iteration of a range its value: the first plus the index.
@@ -225,16 +213,8 @@ end 'startValue'
 // enumerated(), and makes an assignment to the variable store into the element (assignParallelElement).
 function startElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, held Count, box ArrayBox, index Count)
 	let local = localOfNode(p, module: l.module, node: s)
-	let sym = localEntry(p, module: l.fnModule, id: local)
-	let arr = load(l, slot: held)
-	let i = load(l, slot: index)
-	let elem = arrayLoadProven(l, p: p, ms: ms, box: box, arr: arr, index: i)
-	emit(l, i: newStoreSlot(slotOf(sym), src: elem, borrow: owning(regKind(l, v: elem))))
-	let indexLocal = indexLocalOf(p, module: l.module, node: s)
-	if indexLocal != ast.noLocal 'enumerated'
-		let position = load(l, slot: index)
-		emit(l, i: newStoreSlot(slotOf(localEntry(p, module: l.fnModule, id: indexLocal)), src: position, borrow: false))
-	end 'enumerated'
+	lendElement(l, p: p, ms: ms, box: box, held: held, index: index, slot: slotOf(localEntry(p, module: l.fnModule, id: local)))
+	giveEnumeratedIndex(l, p: p, s: s, index: index)
 	l.parallelSlots.push(SlotLoop.make(local, held: held, index: index, box: box.clone()))
 end 'startElement'
 

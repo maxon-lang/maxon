@@ -713,11 +713,7 @@ function visitForStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 			visitForClusters(l, p: p, ms: ms, s: s)
 			return
 		end 'clusters'
-		if walked == ast.TypeKind.builtinView 'view'
-			visitForView(l, p: p, ms: ms, s: s)
-			return
-		end 'view'
-		visitForEach(l, p: p, ms: ms, s: s)
+		visitIndexedFor(l, p: p, ms: ms, s: s, view: walked == ast.TypeKind.builtinView)
 		return
 	end 'forEach'
 	let sym = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s))
@@ -762,9 +758,7 @@ function visitForStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		emit(l, i: newStoreSlot(slot, src: character, borrow: false))
 		ownLocal(l, p: p, ms: ms, slot: slot, t: sym.ty)
 	end 'character'
-	lowerBlock(l, p: p, ms: ms, ref: ast.forStmtBodyRef(p.moduleAt(l.mi).tree, id: s))
-	if characters then popScope(l, p: p, ms: ms)
-	goTo(l, target: cont)
+	lowerForBody(l, p: p, ms: ms, s: s, cont: cont, scoped: characters)
 	if inclusive 'inclusiveStep'
 		let a = load(l, slot: counter)
 		let b = load(l, slot: limit)
@@ -783,7 +777,6 @@ function visitForStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		let over = compare(l, op: CmpOp.cmpGe, a: next, b: lim, unsigned: unsigned)
 		l.b.terminate(l.cur, t: newBranch(over, ifTrue: exit, ifFalse: body))
 	end 'exclusiveJump'
-	popJumps(l)
 	l.cur = exit
 end 'visitForStmt'
 
@@ -811,71 +804,88 @@ function rangeNext(mutates l Lowerer, cur Reg, characters bool, unsigned bool) r
 	return binConst(l, op: BinOp.binAdd, a: cur, value: 1 as Word, unsigned: unsigned)
 end 'rangeNext'
 
-// visitForEach lowers a for over an array to a loop over its indexes. The array is read once, and the ownership pass keeps
-// the body from changing it. Each element is lent to the variable, as a get lends it, and a loop over `enumerated()`
-// also gives the index to its variable. A walk of `xs.drain()` moves each element out to the variable, which owns it for
-// the pass, and its scope empties the array however the walk ends (pushDrainScope), so the walk allocates nothing.
-function visitForEach(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
+// visitIndexedFor lowers a for over an array or a view to a loop over its indexes. The collection is read once, and the
+// ownership pass keeps the body from changing it. Each element is lent to the variable, as a get lends it (a view's where it
+// stands in its array), and a loop over `enumerated()` also gives the index to its variable. A walk of `xs.drain()` moves
+// each element out to the variable, which owns it for the pass, and its scope empties the array however the walk ends
+// (pushDrainScope), so the walk allocates nothing.
+function visitIndexedFor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, view bool)
 	let drains = drainsAt(p, module: l.module, node: s)
 	let source = ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)
-	let box = arrayOf(l, p: p, ms: ms, site: siteOf(l, p: p, node: s), t: exprType(p, module: l.module, node: source))
+	let site = siteOf(l, p: p, node: s)
+	let walked = exprType(p, module: l.module, node: source)
+	let box = viewArray(l, p: p, ms: ms, site: site, t: walked) if view else arrayOf(l, p: p, ms: ms, site: site, t: walked)
 	let sym = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s))
-	let held = l.b.f.newSlot(IrKind.kindManaged)
+	let read = lowerRead(l, p: p, ms: ms, e: source)
+	let held = heldView(l, view: read) if view else heldArray(l, arr: read)
 	let index = l.b.f.newSlot(IrKind.kindScalar)
 	let top = l.b.newBlock()
 	let body = l.b.newBlock()
 	let cont = l.b.newBlock()
 	let exit = l.b.newBlock()
-	let coll = lowerRead(l, p: p, ms: ms, e: source)
-	emit(l, i: newStoreSlot(held, src: coll, borrow: true))
 	if drains then pushDrainScope(l, p: p, ms: ms, box: box.clone(), slot: held)
 	let zero = konst(l, value: 0 as Word)
 	emit(l, i: newStoreSlot(index, src: zero, borrow: false))
 	goTo(l, target: top)
 	let whole = load(l, slot: held)
-	let n = arrayLength(l, p: p, ms: ms, box: box, arr: whole)
-	let at = load(l, slot: index)
-	let below = compare(l, op: CmpOp.cmpLt, a: at, b: n, unsigned: true)
-	branch(l, cond: below, ifTrue: body, ifFalse: exit, next: body)
-	let arr = load(l, slot: held)
+	let n = viewWord(l, view: whole, word: viewCountWord) if view else arrayLength(l, p: p, ms: ms, box: box, arr: whole)
+	whileBelow(l, index: index, bound: n, body: body, exit: exit)
+	let walking = load(l, slot: held)
 	let i = load(l, slot: index)
 	var elem = noReg
 	if drains 'move'
-		elem = arrayMoveOut(l, p: p, ms: ms, box: box, arr: arr, index: i, fillsEvery: true)
-	end 'move' else 'lend'
-		elem = arrayLoadProven(l, p: p, ms: ms, box: box, arr: arr, index: i)
+		elem = arrayMoveOut(l, p: p, ms: ms, box: box, arr: walking, index: i, fillsEvery: true)
+	end 'move' else if view 'view'
+		elem = viewElement(l, p: p, ms: ms, box: box, view: walking, index: i)
+	end 'view' else 'lend'
+		elem = arrayLoadProven(l, p: p, ms: ms, box: box, arr: walking, index: i)
 	end 'lend'
 	let lent = owning(regKind(l, v: elem)) and not drains
 	emit(l, i: newStoreSlot(slotOf(sym), src: elem, borrow: lent))
-	let indexLocal = indexLocalOf(p, module: l.module, node: s)
-	if indexLocal != ast.noLocal 'enumerated'
-		let position = load(l, slot: index)
-		emit(l, i: newStoreSlot(slotOf(localEntry(p, module: l.fnModule, id: indexLocal)), src: position, borrow: false))
-	end 'enumerated'
+	giveEnumeratedIndex(l, p: p, s: s, index: index)
 	pushJumps(l, node: s, brk: exit, cont: cont)
-	let element = applyType(l, p: p, ms: ms, t: arrayElem(p, ms: ms, box: box))
 	if drains 'pass'
 		// Each pass owns its element, which its scope drops unless the body moved it on.
 		pushScope(l, block: true)
+		let element = applyType(l, p: p, ms: ms, t: arrayElem(p, ms: ms, box: box))
 		ownLocal(l, p: p, ms: ms, slot: slotOf(sym), t: element)
 	end 'pass'
 	// `for mutates` lends the variable its element to change as a parallel loop's iteration is lent it: an assignment to it
 	// stores into the element, and a call that takes it by address is given the element's place (assignParallelElement,
-	// parallelElementPlace).
+	// parallelElementPlace). The checker allows it only over an array.
 	let writable = ast.forStmtIsMutates(p.moduleAt(l.mi).tree, id: s)
 	if writable then l.parallelSlots.push(SlotLoop.make(sym.id, held: held, index: index, box: box.clone()))
-	lowerBlock(l, p: p, ms: ms, ref: ast.forStmtBodyRef(p.moduleAt(l.mi).tree, id: s))
+	lowerForBody(l, p: p, ms: ms, s: s, cont: cont, scoped: drains)
 	if writable then _ = try l.parallelSlots.pop() otherwise panic("lower: a for mutates ended that was never begun")
-	if drains then popScope(l, p: p, ms: ms)
-	goTo(l, target: cont)
-	popJumps(l)
-	let cur = load(l, slot: index)
-	let next = binConst(l, op: BinOp.binAdd, a: cur, value: 1 as Word, unsigned: true)
-	emit(l, i: newStoreSlot(index, src: next, borrow: false))
+	stepSlot(l, slot: index)
 	goTo(l, target: top)
 	l.cur = exit
 	if drains then popScope(l, p: p, ms: ms)
-end 'visitForEach'
+end 'visitIndexedFor'
+
+// lowerForBody lowers the body of the for s, whose jumps the caller pushed, and goes on to cont. Where scoped, the caller
+// opened the pass's own scope after the jumps, so that a break or a continue drops it; the body's end drops it before cont.
+function lowerForBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, cont BlockID, scoped bool)
+	lowerBlock(l, p: p, ms: ms, ref: ast.forStmtBodyRef(p.moduleAt(l.mi).tree, id: s))
+	if scoped then popScope(l, p: p, ms: ms)
+	goTo(l, target: cont)
+	popJumps(l)
+end 'lowerForBody'
+
+// giveEnumeratedIndex gives the index of the pass to the `i` of a `for (i, x) in xs.enumerated()`.
+function giveEnumeratedIndex(mutates l Lowerer, p ast.Project, s ast.NodeID, index Count)
+	let indexLocal = indexLocalOf(p, module: l.module, node: s)
+	if indexLocal == ast.noLocal then return
+	let position = load(l, slot: index)
+	emit(l, i: newStoreSlot(slotOf(localEntry(p, module: l.fnModule, id: indexLocal)), src: position, borrow: false))
+end 'giveEnumeratedIndex'
+
+function lendElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, held Count, index Count, slot Count)
+	let arr = load(l, slot: held)
+	let at = load(l, slot: index)
+	let elem = arrayLoadProven(l, p: p, ms: ms, box: box, arr: arr, index: at)
+	emit(l, i: newStoreSlot(slot, src: elem, borrow: owning(regKind(l, v: elem))))
+end 'lendElement'
 
 // assignParallelElement lowers an assignment of v to the variable of a parallel loop over an array, which is lent its
 // element to change as a whole: v replaces the element, which is dropped, and the variable is lent the new one. It is
@@ -890,10 +900,7 @@ function assignParallelElement(mutates l Lowerer, p ast.Project, mutates ms ast.
 			let arr = load(l, slot: held)
 			let at = load(l, slot: index)
 			arrayWrite(l, p: p, ms: ms, box: box, arr: arr, index: at, v: stored, checked: false)
-			let again = load(l, slot: held)
-			let atAgain = load(l, slot: index)
-			let elem = arrayLoadProven(l, p: p, ms: ms, box: box, arr: again, index: atAgain)
-			emit(l, i: newStoreSlot(slotOf(loc), src: elem, borrow: owning(regKind(l, v: elem))))
+			lendElement(l, p: p, ms: ms, box: box, held: held, index: index, slot: slotOf(loc))
 			return true
 		end 'loop'
 	end 'loops'
@@ -940,9 +947,8 @@ function visitForClusters(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	l.cur = byCluster
 	let all = load(l, slot: held)
 	let start = load(l, slot: position)
-	let count = konst(l, value: 1 as Word)
-	let clusterEnd = runtime(l, symbol: Rt.rtStrGraphemeBytePos, kind: IrKind.kindScalar, args: argsOf3(all, b: start, c: count))
-	emit(l, i: newStoreSlot(after, src: clusterEnd, borrow: false))
+	let ends = clusterEnd(l, text: all, from: start)
+	emit(l, i: newStoreSlot(after, src: ends, borrow: false))
 	goTo(l, target: lend)
 	l.cur = lend
 	let lending = load(l, slot: held)
@@ -951,9 +957,7 @@ function visitForClusters(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let cluster = stringView(l, text: lending, from: first, until: last, checked: false)
 	emit(l, i: newStoreSlot(slotOf(sym), src: cluster, borrow: true))
 	pushJumps(l, node: s, brk: exit, cont: cont)
-	lowerBlock(l, p: p, ms: ms, ref: ast.forStmtBodyRef(p.moduleAt(l.mi).tree, id: s))
-	goTo(l, target: cont)
-	popJumps(l)
+	lowerForBody(l, p: p, ms: ms, s: s, cont: cont, scoped: false)
 	countPass(l, p: p, s: s)
 	let next = load(l, slot: after)
 	emit(l, i: newStoreSlot(position, src: next, borrow: false))
@@ -973,10 +977,7 @@ end 'startCount'
 function countPass(mutates l Lowerer, p ast.Project, s ast.NodeID)
 	let index = indexLocalOf(p, module: l.module, node: s)
 	if index == ast.noLocal then return
-	let slot = slotOf(localEntry(p, module: l.fnModule, id: index))
-	let passed = load(l, slot: slot)
-	let next = binConst(l, op: BinOp.binAdd, a: passed, value: 1 as Word, unsigned: true)
-	emit(l, i: newStoreSlot(slot, src: next, borrow: false))
+	stepSlot(l, slot: slotOf(localEntry(p, module: l.fnModule, id: index)))
 end 'countPass'
 
 // visitForCursor lowers a for over a type with the iteration protocol. The cursor is made once, by the collection's
@@ -1031,10 +1032,7 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let lent = info.current.result == ast.ResultConv.resultBorrowed
 	emit(l, i: newStoreSlot(slotOf(sym), src: elem, borrow: lent))
 	if not lent then ownLocal(l, p: p, ms: ms, slot: slotOf(sym), t: sym.ty)
-	lowerBlock(l, p: p, ms: ms, ref: ast.forStmtBodyRef(p.moduleAt(l.mi).tree, id: s))
-	popScope(l, p: p, ms: ms)
-	goTo(l, target: cont)
-	popJumps(l)
+	lowerForBody(l, p: p, ms: ms, s: s, cont: cont, scoped: true)
 	countPass(l, p: p, s: s)
 	let moving = load(l, slot: cursor)
 	_ = protocolCall(l, p: p, ms: ms, s: s, info: info.advance, recv: moving, dst: noReg, resultTy: ast.noType, exit: exit)

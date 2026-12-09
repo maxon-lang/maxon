@@ -289,48 +289,6 @@ function lowerArrayViewReadWord16Proven(mutates l Lowerer, p ast.Project, mutate
 	return viewWordAt(l, view: recv, at: argAt(args, index: 0), bytes: wordBytes16)
 end 'lowerArrayViewReadWord16Proven'
 
-// visitForView lowers a for over a view to a loop over its indexes, as a for over an array is (visitForEach): the view is
-// read once, and each element is lent to the variable where it stands in the array, and a loop over `enumerated()` also
-// gives the index to its variable.
-function visitForView(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
-	let source = ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)
-	let box = viewArray(l, p: p, ms: ms, site: siteOf(l, p: p, node: s), t: exprType(p, module: l.module, node: source))
-	let sym = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s))
-	let index = l.b.f.newSlot(IrKind.kindScalar)
-	let top = l.b.newBlock()
-	let body = l.b.newBlock()
-	let cont = l.b.newBlock()
-	let exit = l.b.newBlock()
-	let view = lowerRead(l, p: p, ms: ms, e: source)
-	let at = heldView(l, view: view)
-	let zero = konst(l, value: 0 as Word)
-	emit(l, i: newStoreSlot(index, src: zero, borrow: false))
-	goTo(l, target: top)
-	let bounded = load(l, slot: at)
-	let n = viewWord(l, view: bounded, word: viewCountWord)
-	let i = load(l, slot: index)
-	let below = compare(l, op: CmpOp.cmpLt, a: i, b: n, unsigned: true)
-	branch(l, cond: below, ifTrue: body, ifFalse: exit, next: body)
-	let position = load(l, slot: index)
-	let walked = load(l, slot: at)
-	let elem = viewElement(l, p: p, ms: ms, box: box, view: walked, index: position)
-	emit(l, i: newStoreSlot(slotOf(sym), src: elem, borrow: owning(regKind(l, v: elem))))
-	let indexLocal = indexLocalOf(p, module: l.module, node: s)
-	if indexLocal != ast.noLocal 'enumerated'
-		let counted = load(l, slot: index)
-		emit(l, i: newStoreSlot(slotOf(localEntry(p, module: l.fnModule, id: indexLocal)), src: counted, borrow: false))
-	end 'enumerated'
-	pushJumps(l, node: s, brk: exit, cont: cont)
-	lowerBlock(l, p: p, ms: ms, ref: ast.forStmtBodyRef(p.moduleAt(l.mi).tree, id: s))
-	goTo(l, target: cont)
-	popJumps(l)
-	let cur = load(l, slot: index)
-	let next = binConst(l, op: BinOp.binAdd, a: cur, value: 1 as Word, unsigned: true)
-	emit(l, i: newStoreSlot(index, src: next, borrow: false))
-	goTo(l, target: top)
-	l.cur = exit
-end 'visitForView'
-
 // fusableViewCopy is the call of a view's toArray() that the argument of an append is, made for the append alone: the
 // argument itself, or a try that gives its value or leaves the statement (ast.isTransparent), as `a.append(b.slice(i,
 // endIndex: j).toArray())` is; 0 for any other argument. Such an append is lowered as one span appended from the view's

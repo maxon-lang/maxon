@@ -144,18 +144,23 @@ function countedLoopBegin(mutates l Lowerer, limit Reg) returns CountedLoop
 	let index = l.b.f.newSlot(IrKind.kindScalar)
 	let bound = l.b.f.newSlot(IrKind.kindScalar)
 	let top = l.b.newBlock()
-	let inside = l.b.newBlock()
-	let exit = l.b.newBlock()
 	let zero = konst(l, value: 0 as Word)
 	emit(l, i: newStoreSlot(index, src: zero, borrow: false))
 	emit(l, i: newStoreSlot(bound, src: limit, borrow: false))
 	goTo(l, target: top)
-	let i = load(l, slot: index)
-	let n = load(l, slot: bound)
-	let below = compare(l, op: CmpOp.cmpLt, a: i, b: n, unsigned: true)
-	branch(l, cond: below, ifTrue: inside, ifFalse: exit, next: inside)
-	return CountedLoop.make(index, top: top, exit: exit)
+	return countedLoopOver(l, index: index, bound: bound)
 end 'countedLoopBegin'
+
+// countedLoopOver starts a loop over the indexes from the one the slot index holds to below the one the slot bound holds.
+// The block being lowered is its top, which countedLoopEnd jumps back to, so nothing but the loop may enter it.
+function countedLoopOver(mutates l Lowerer, index Count, bound Count) returns CountedLoop
+	let top = l.cur
+	let inside = l.b.newBlock()
+	let exit = l.b.newBlock()
+	let n = load(l, slot: bound)
+	whileBelow(l, index: index, bound: n, body: inside, exit: exit)
+	return CountedLoop.make(index, top: top, exit: exit)
+end 'countedLoopOver'
 
 // countedLoopIndex is the index the body runs for.
 function countedLoopIndex(mutates l Lowerer, loop CountedLoop) returns Reg
@@ -163,12 +168,22 @@ function countedLoopIndex(mutates l Lowerer, loop CountedLoop) returns Reg
 end 'countedLoopIndex'
 
 function countedLoopEnd(mutates l Lowerer, loop CountedLoop)
-	let cur = load(l, slot: loop.index)
-	let next = binConst(l, op: BinOp.binAdd, a: cur, value: 1 as Word, unsigned: true)
-	emit(l, i: newStoreSlot(loop.index, src: next, borrow: false))
+	stepSlot(l, slot: loop.index)
 	goTo(l, target: loop.top)
 	l.cur = loop.exit
 end 'countedLoopEnd'
+
+function whileBelow(mutates l Lowerer, index Count, bound Reg, body BlockID, exit BlockID)
+	let at = load(l, slot: index)
+	let below = compare(l, op: CmpOp.cmpLt, a: at, b: bound, unsigned: true)
+	branch(l, cond: below, ifTrue: body, ifFalse: exit, next: body)
+end 'whileBelow'
+
+function stepSlot(mutates l Lowerer, slot Count)
+	let cur = load(l, slot: slot)
+	let next = binConst(l, op: BinOp.binAdd, a: cur, value: 1 as Word, unsigned: true)
+	emit(l, i: newStoreSlot(slot, src: next, borrow: false))
+end 'stepSlot'
 
 // builtinOf is the primitive type that a collection's type is, read through the binding and through a frozen value.
 function builtinOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, collection ast.TypeID) returns ast.TypeID
