@@ -312,12 +312,7 @@ public extension TcpClient
 			end 'theHead'
 		end 'together'
 		let secondLength = second.length() as BytePos
-		while sentOfSecond < secondLength 'rest'
-			let left = secondLength - sentOfSecond
-			let sent = try socket.sendFrom(second, offset: sentOfSecond, count: left if left < SendSliceBytes else SendSliceBytes) otherwise throw self.sendFailure()
-			if sent == 0 then throw NetworkError.connectionClosed
-			sentOfSecond = try sentOfSecond + sent otherwise panic("sendPair: more of the body sent than it holds")
-		end 'rest'
+		try self.sendSlices(second, from: sentOfSecond, until: secondLength)
 		return firstLength + secondLength
 	end 'sendPairFrom'
 
@@ -352,16 +347,20 @@ public extension TcpClient
 	// sendAll sends every byte of `bytes`, parking while the socket takes none: the HTTP server's answer written in the buffer
 	// it keeps (stdlib/net/http, exchange.maxon).
 	export function sendAll(mutates self, bytes ByteArray) returns BytePos throws NetworkError
-		var at = 0 as BytePos
 		let length = bytes.count() as BytePos
-		while at < length 'sending'
-			let left = length - at
-			let sent = try socket.sendFrom(bytes.managed, offset: at, count: left if left < SendSliceBytes else SendSliceBytes) otherwise throw self.sendFailure()
-			if sent == 0 then throw NetworkError.connectionClosed
-			at = try at + sent otherwise panic("sendAll: more sent than there was")
-		end 'sending'
+		try self.sendSlices(bytes.managed, from: 0, until: length)
 		return length
 	end 'sendAll'
+
+	function sendSlices(mutates self, source __ManagedMemory with Byte, from BytePos, until BytePos) throws NetworkError
+		var at = from
+		while at < until 'sending'
+			let left = until - at
+			let sent = try socket.sendFrom(source, offset: at, count: left if left < SendSliceBytes else SendSliceBytes) otherwise throw self.sendFailure()
+			if sent == 0 then throw NetworkError.connectionClosed
+			at = try at + sent otherwise panic("sendSlices: more sent than there was")
+		end 'sending'
+	end 'sendSlices'
 
 	function sendFailure(mutates self) returns NetworkError
 		return NetworkError.timedOut if socket.timedOut() else NetworkError.sendFailed
