@@ -227,7 +227,17 @@ function checkExprStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	var catches = false
 	if ms.tree().kindOf(e) == ast.NodeKind.tryExpr 'try'
 		c.statement = e
-		catches = ast.tryExprHandler(ms.tree(), id: e) != 0 or ast.tryExprIgnore(ms.tree(), id: e)
+		catches = match ast.tryFailure(ms.tree(), e: e) 'failure'
+			ignores or
+			handler gives true
+			passes or
+			value or
+			panics or
+			returns or
+			breaks or
+			continues or
+			throws gives false
+		end 'failure'
 		e = ast.tryExprE(ms.tree(), id: e)
 	end 'try'
 	let k = ms.tree().kindOf(e)
@@ -262,7 +272,7 @@ function neverComesBack(c Checker, p ast.Project, ms ast.ModuleState, whole ast.
 	var call = whole
 	let tried = ms.tree().kindOf(whole) == ast.NodeKind.tryExpr
 	if tried 'try'
-		if not ast.propagates(ms.tree(), e: whole) then return false
+		if ast.tryFailure(ms.tree(), e: whole).handles() then return false
 		call = ast.tryExprE(ms.tree(), id: whole)
 	end 'try'
 	if tried then return callAlwaysThrows(c, p: p, ms: ms, call: call)
@@ -1245,7 +1255,7 @@ function keptAlias(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.N
 	let alias = operandAlias(c, p: p, ms: ms, e: arithmetic)
 	if alias == ast.noType then return t
 	if arithmetic != node 'fallback'
-		let value = ast.tryExprValue(ms.tree(), id: node)
+		let value = ast.tryFallback(ms.tree(), e: node)
 		let given = ast.nodeType(c.typing, node: value) if value != 0 else ast.noType
 		if value != 0 and given != p.builtins.neverTy and not (isConstInt(p, ms: ms, t: given) and intRangeHolds(ms.types, reads: p.types, dst: alias, v: rangeLo(ms.types, reads: p.types, t: given))) 'outside'
 			return t
@@ -1460,7 +1470,7 @@ end 'storesThroughDeclaredType'
 // covers and whose failure it passes on, so nothing is written where the call fails. A try that handles the failure
 // would leave no place to write, and a try of a variable covers no call.
 function checkTryTarget(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, targetNode ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if not ast.propagates(ms.tree(), e: targetNode) 'handles'
+	if ast.tryFailure(ms.tree(), e: targetNode).handles() 'handles'
 		failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "a try before an assignment's target passes its failure on, so it takes no 'otherwise'; handle the failure in a try block around the assignment", errs: errs)
 		return ast.noType
 	end 'handles'

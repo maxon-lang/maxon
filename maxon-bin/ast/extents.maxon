@@ -140,12 +140,12 @@ export function labelEnd(text String, at Count) returns Count
 	return i
 end 'labelEnd'
 
-// jumpEnd is past the statement at at that leaves by a word alone or with a label: a break or a continue, which may name
-// the block it leaves, or a return with no value.
-export function jumpEnd(text String, at Count) returns Count
-	let word = wordEnd(text, at: at)
-	let next = skipSpace(text, at: word)
-	if next < text.byteLength() and text.byteAt(next) == apostropheByte then return labelEnd(text, at: next)
+// jumpEnd is past the statement s that leaves by a word alone or with a label: a break or a continue, which may name the
+// block it leaves, or a return with no value.
+export function jumpEnd(t Tree, s NodeID) returns Count
+	let word = wordEnd(t.text, at: t.startOf(s) as Count)
+	let next = skipSpace(t.text, at: word)
+	if next < t.text.byteLength() and t.text.byteAt(next) == apostropheByte then return labelEnd(t.text, at: next)
 	return word
 end 'jumpEnd'
 
@@ -313,16 +313,17 @@ export function exprEnd(t Tree, e NodeID) returns Option with Count
 		return Option.some(closingEnd(t.text, at: openingAfter(t.text, at: start)))
 	end 'opened'
 	if k == NodeKind.tryExpr 'try'
-		if tryFallback(t, e: e) != 0 then return exprEnd(t, e: tryFallback(t, e: e))
-		let ret = tryExprRet(t, id: e)
-		if ret != 0 and returnStmtValue(t, id: ret) != 0 then return exprEnd(t, e: returnStmtValue(t, id: ret))
-		if tryExprThr(t, id: e) != 0 then return exprEnd(t, e: throwStmtValue(t, id: tryExprThr(t, id: e)))
-		var jump = tryExprBrk(t, id: e)
-		if jump == 0 then jump = tryExprCont(t, id: e)
-		if jump == 0 then jump = ret
-		if jump != 0 then return Option.some(jumpEnd(t.text, at: t.startOf(jump) as Count))
-		if tryExprIgnore(t, id: e) or tryExprHandler(t, id: e) != 0 then return Option.none
-		return exprEnd(t, e: tryExprE(t, id: e))
+		return match tryFailure(t, e: e) 'failure'
+			passes gives exprEnd(t, e: tryExprE(t, id: e))
+			value(fallback) gives exprEnd(t, e: fallback)
+			panics(call) gives exprEnd(t, e: call)
+			returns(ret) gives exprEnd(t, e: returnStmtValue(t, id: ret)) if returnStmtValue(t, id: ret) != 0 else Option.some(jumpEnd(t, s: ret))
+			breaks(brk) gives Option.some(jumpEnd(t, s: brk))
+			continues(cont) gives Option.some(jumpEnd(t, s: cont))
+			throws(thr) gives exprEnd(t, e: throwStmtValue(t, id: thr))
+			ignores or
+			handler gives Option.none
+		end 'failure'
 	end 'try'
 	return Option.none
 end 'exprEnd'

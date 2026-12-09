@@ -369,25 +369,44 @@ function lowerHandler(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	lowerBlockOwning(l, p: p, ms: ms, ref: ast.handlerBlockBodyRef(p.moduleAt(l.mi).tree, id: handler), owned: localOfNode(p, module: l.module, node: t))
 end 'lowerHandler'
 
-// visitTryExpr lowers a try that gives a value on a failure: its expression and the value 'otherwise' gives are the two
-// branches of a value, as a conditional's are. One that ignores a failure has no value, and its failure goes on after it.
+// visitTryExpr lowers a try that gives a value on a failure, or ignores it, or has a handler block that runs off its end:
+// a try whose value is its expression's is lowered through it (lowerThrough).
 function visitTryExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
-	if ast.tryExprIgnore(p.moduleAt(l.mi).tree, id: e) 'ignore'
-		let join = l.b.newBlock()
-		lowerTried(l, p: p, ms: ms, e: e, target: join, binding: noSlot, join: join)
-		return konst(l, value: 0 as Word)
-	end 'ignore'
-	let handler = ast.tryExprHandler(p.moduleAt(l.mi).tree, id: e)
-	if handler != 0 'handler'
-		let onFailure = l.b.newBlock()
-		let join = l.b.newBlock()
-		lowerTried(l, p: p, ms: ms, e: e, target: onFailure, binding: tryBindingSlot(l, p: p, node: e), join: join)
-		l.cur = onFailure
-		lowerHandler(l, p: p, ms: ms, handler: handler, t: e)
-		goTo(l, target: join)
-		return konst(l, value: 0 as Word)
-	end 'handler'
-	if ast.isLentTry(p.typingAt(l.mi), e: e) then return lentTry(l, p: p, ms: ms, e: e)
+	return match ast.tryFailure(p.moduleAt(l.mi).tree, e: e) 'failure'
+		ignores gives ignoredTry(l, p: p, ms: ms, e: e)
+		handler(block) gives fallingTry(l, p: p, ms: ms, e: e, handler: block)
+		value(fallback) gives valueTry(l, p: p, ms: ms, e: e, fallback: fallback)
+		passes or
+		panics or
+		returns or
+		breaks or
+		continues or
+		throws panic("lower: a try whose value is its expression's is lowered through the expression")
+	end 'failure'
+end 'visitTryExpr'
+
+// ignoredTry lowers a try that ignores a failure: it has no value, and its failure goes on after it.
+function ignoredTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
+	let join = l.b.newBlock()
+	lowerTried(l, p: p, ms: ms, e: e, target: join, binding: noSlot, join: join)
+	return konst(l, value: 0 as Word)
+end 'ignoredTry'
+
+// fallingTry lowers a try whose handler block runs off its end, which gives the try no value.
+function fallingTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, handler ast.NodeID) returns Reg
+	let onFailure = l.b.newBlock()
+	let join = l.b.newBlock()
+	lowerTried(l, p: p, ms: ms, e: e, target: onFailure, binding: tryBindingSlot(l, p: p, node: e), join: join)
+	l.cur = onFailure
+	lowerHandler(l, p: p, ms: ms, handler: handler, t: e)
+	goTo(l, target: join)
+	return konst(l, value: 0 as Word)
+end 'fallingTry'
+
+// valueTry lowers a try that gives the value of fallback on a failure: its expression and the fallback are the two
+// branches of a value, as a conditional's are.
+function valueTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback ast.NodeID) returns Reg
+	if ast.isLentTry(p.typingAt(l.mi), e: e) then return lentTry(l, p: p, ms: ms, e: e, fallback: fallback)
 	let typ = exprType(p, module: l.module, node: e)
 	let result = l.b.f.newSlot(kindOf(l, p: p, ms: ms, t: typ))
 	let other = l.b.newBlock()
@@ -400,22 +419,21 @@ function visitTryExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	goTo(l, target: join)
 	l.cur = other
 	pushScope(l, block: false)
-	storeConverted(l, p: p, ms: ms, slot: result, e: ast.tryExprValue(p.moduleAt(l.mi).tree, id: e), target: typ)
+	storeConverted(l, p: p, ms: ms, slot: result, e: fallback, target: typ)
 	endArm(l, p: p, ms: ms, join: join)
 	return fetch(l, slot: result)
-end 'visitTryExpr'
+end 'valueTry'
 
 // lentTry lowers a try that lends the place its call lends on a success and its fallback on a failure (ast.isLentTry):
 // the result is a borrow on either path, and a fallback made here moves into the local the checker gave it, which the
 // enclosing block owns and ends (dropping what a success left empty does nothing).
-function lentTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
+function lentTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback ast.NodeID) returns Reg
 	let typ = exprType(p, module: l.module, node: e)
 	let result = l.b.f.newSlot(kindOf(l, p: p, ms: ms, t: typ))
 	var holder = noSlot
 	var holderTy = ast.noType
-	let fallbackNode = ast.tryFallback(p.moduleAt(l.mi).tree, e: e)
-	if p.typingAt(l.mi).nodeLocals.has(fallbackNode as Count) 'held'
-		let loc = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: fallbackNode))
+	if p.typingAt(l.mi).nodeLocals.has(fallback as Count) 'held'
+		let loc = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: fallback))
 		holder = indexOf(slotOf(loc))
 		holderTy = loc.ty
 		ownLocal(l, p: p, ms: ms, slot: slotOf(loc), t: loc.ty)
@@ -432,13 +450,13 @@ function lentTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 	l.cur = other
 	pushScope(l, block: false)
 	if holder != noSlot 'own'
-		storeConverted(l, p: p, ms: ms, slot: slotIndex(holder), e: fallbackNode, target: holderTy)
+		storeConverted(l, p: p, ms: ms, slot: slotIndex(holder), e: fallback, target: holderTy)
 		let held = newReg(l, kind: slotKind(l, slot: slotIndex(holder)))
 		emit(l, i: newLoadSlot(held, slot: slotIndex(holder)))
 		emit(l, i: newStoreSlot(result, src: held, borrow: true))
 	end 'own' else 'borrowed'
-		let fallback = lowerExpr(l, p: p, ms: ms, e: fallbackNode)
-		emit(l, i: newStoreSlot(result, src: fallback, borrow: true))
+		let lentFallback = lowerExpr(l, p: p, ms: ms, e: fallback)
+		emit(l, i: newStoreSlot(result, src: lentFallback, borrow: true))
 	end 'borrowed'
 	endArm(l, p: p, ms: ms, join: join)
 	l.cur = join
@@ -447,13 +465,7 @@ function lentTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 	return d
 end 'lentTry'
 
-// lowerThrough lowers a try whose value is its expression's, which passes a failure on or leaves the statement with a
-// return, a break, a continue or a throw, or with a handler block that leaves.
-function lowerThrough(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID) returns Reg
-	return lowerThroughAs(l, p: p, ms: ms, t: t, gives: Covered.coveredValue)
-end 'lowerThrough'
-
-// Covered is what lowerThroughAs gives of the expression a try covers: its value; the place a call takes by address
+// Covered is what lowerThrough gives of the expression a try covers: its value; the place a call takes by address
 // (address), which may be a slot of this frame that holds a byte of an array until the call returns; or the place a
 // function lends by address (wordPlace), which outlives the frame and so is never such a slot.
 enum Covered
@@ -462,29 +474,42 @@ enum Covered
 	coveredLent
 end 'Covered'
 
-// lowerThroughAs is lowerThrough giving what gives says of the expression the try covers: a place that a throwing method
-// lends to be changed is the try's place, which no failure reaches, since a failure leaves.
-function lowerThroughAs(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, gives Covered) returns Reg
-	if ast.propagates(p.moduleAt(l.mi).tree, e: t) 'propagates'
+// lowerThrough lowers a try whose value is its expression's, which passes a failure on or leaves the statement with a
+// return, a break, a continue, a throw, a panic or a handler block that leaves, giving what gives says of the expression
+// the try covers: a place that a throwing method lends to be changed is the try's place, which no failure reaches, since
+// a failure leaves.
+function lowerThrough(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, gives Covered) returns Reg
+	let failure = ast.tryFailure(p.moduleAt(l.mi).tree, e: t)
+	if not failure.handles() 'propagates'
 		let added = enterPropagating(l)
 		let v = coveredBy(l, p: p, ms: ms, t: t, gives: gives)
 		if added then leaveTry(l)
 		return v
 	end 'propagates'
 	let exit = l.b.newBlock()
-	let h = enterPanickingTry(l, target: exit, binding: tryBindingSlot(l, p: p, node: t), panics: constantPanic(l, p: p, t: t))
+	let h = enterPanickingTry(l, target: exit, binding: tryBindingSlot(l, p: p, node: t), panics: constantPanic(l, p: p, failure: failure))
 	let v = coveredBy(l, p: p, ms: ms, t: t, gives: gives)
 	leaveTry(l)
-	lowerTryExit(l, p: p, ms: ms, t: t, h: h, exit: exit)
+	lowerTryExit(l, p: p, ms: ms, t: t, failure: failure, h: h, exit: exit)
 	return v
-end 'lowerThroughAs'
+end 'lowerThrough'
 
-// constantPanic is the panic of the try t where its 'otherwise' is a panic whose message is a literal with no
-// interpolation, which a checked element entry can carry (failingAccess), or 0.
-function constantPanic(l Lowerer, p ast.Project, t ast.NodeID) returns ast.NodeID
+// constantPanic is the panic of a try whose failure is a panic with a message that is a literal with no interpolation,
+// which a checked element entry can carry (failingAccess), or 0.
+function constantPanic(l Lowerer, p ast.Project, failure ast.TryFailure) returns ast.NodeID
+	let panics = match failure 'failure'
+		panics(call) gives call
+		passes or
+		ignores or
+		value or
+		handler or
+		returns or
+		breaks or
+		continues or
+		throws gives 0 as ast.NodeID
+	end 'failure'
+	if panics == 0 then return 0 as ast.NodeID
 	let m = loweredModule(l, p: p)
-	if not ast.panicsOnFailure(m.tree, e: t) then return 0 as ast.NodeID
-	let panics = ast.tryFallback(m.tree, e: t)
 	let message = ast.panicExprMessage(m.tree, id: panics)
 	if m.tree.kindOf(message) != ast.NodeKind.strLit or not m.tree.strIsPlain(ast.strLitPartsRef(m.tree, id: message)) then return 0 as ast.NodeID
 	return panics
@@ -534,7 +559,8 @@ end 'FusedAppend'
 // appendThrough lowers an append whose argument is the try t of source: a failure of source's making goes where the try
 // sends it, before anything is appended.
 function appendThrough(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, source FusedAppend, box ArrayBox, arr Reg)
-	if ast.propagates(p.moduleAt(l.mi).tree, e: t) 'propagates'
+	let failure = ast.tryFailure(p.moduleAt(l.mi).tree, e: t)
+	if not failure.handles() 'propagates'
 		let added = enterPropagating(l)
 		appendFused(l, p: p, ms: ms, source: source, box: box, arr: arr)
 		if added then leaveTry(l)
@@ -544,7 +570,7 @@ function appendThrough(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let h = enterTry(l, target: exit, binding: tryBindingSlot(l, p: p, node: t))
 	appendFused(l, p: p, ms: ms, source: source, box: box, arr: arr)
 	leaveTry(l)
-	lowerTryExit(l, p: p, ms: ms, t: t, h: h, exit: exit)
+	lowerTryExit(l, p: p, ms: ms, t: t, failure: failure, h: h, exit: exit)
 end 'appendThrough'
 
 function appendFused(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, source FusedAppend, box ArrayBox, arr Reg)
@@ -555,37 +581,32 @@ function appendFused(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 end 'appendFused'
 
 // lowerTryExit lowers where a failure of the try t goes, the block exit, which leaves the statement: its handler block, its
-// panic, or its return, break, continue or throw. The code after the try goes on in the block it was in.
-function lowerTryExit(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, h TryHandler, exit BlockID)
+// panic, or its return, break, continue or throw, as failure says. The code after the try goes on in the block it was in.
+function lowerTryExit(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, failure ast.TryFailure, h TryHandler, exit BlockID)
 	let resume = l.cur
 	l.cur = exit
 	let saved = atTryStartBegin(l, p: p, h: h)
-	let ret = ast.tryExprRet(p.moduleAt(l.mi).tree, id: t)
-	let brk = ast.tryExprBrk(p.moduleAt(l.mi).tree, id: t)
-	let cont = ast.tryExprCont(p.moduleAt(l.mi).tree, id: t)
-	let thr = ast.tryExprThr(p.moduleAt(l.mi).tree, id: t)
-	let handler = ast.tryExprHandler(p.moduleAt(l.mi).tree, id: t)
-	if handler != 0 'handler'
-		lowerHandler(l, p: p, ms: ms, handler: handler, t: t)
-		// The handler leaves on every path (ast.isTransparent), so where its last statement is a match whose arms each jump
-		// out, the block after the match is never reached.
-		if not l.b.terminated(l.cur) then l.b.terminate(l.cur, t: newTrap())
-	end 'handler' else if ast.panicsOnFailure(p.moduleAt(l.mi).tree, e: t) 'panic'
-		_ = lowerExpr(l, p: p, ms: ms, e: ast.tryFallback(p.moduleAt(l.mi).tree, e: t))
-	end 'panic' else if ret != 0 'ret'
-		visitReturnStmt(l, p: p, ms: ms, s: ret)
-	end 'ret' else if brk != 0 'brk'
-		visitJumpStmt(l, p: p, ms: ms, s: brk)
-	end 'brk' else if cont != 0 'cont'
-		visitJumpStmt(l, p: p, ms: ms, s: cont)
-	end 'cont' else if thr != 0 'thr'
-		visitThrowStmt(l, p: p, ms: ms, s: thr)
-	end 'thr' else 'none'
-		panic("lower: a try with no handler is lowered as one that passes its failures on")
-	end 'none'
+	match failure 'failure'
+		handler(block) then lowerLeavingHandler(l, p: p, ms: ms, handler: block, t: t)
+		panics(call) then _ = lowerExpr(l, p: p, ms: ms, e: call)
+		returns(ret) then visitReturnStmt(l, p: p, ms: ms, s: ret)
+		breaks(brk) then visitJumpStmt(l, p: p, ms: ms, s: brk)
+		continues(cont) then visitJumpStmt(l, p: p, ms: ms, s: cont)
+		throws(thr) then visitThrowStmt(l, p: p, ms: ms, s: thr)
+		passes or
+		ignores or
+		value panic("lower: a try whose failure does not leave the statement has no exit")
+	end 'failure'
 	atTryStartEnd(l, h: h, saved: saved)
 	l.cur = resume
 end 'lowerTryExit'
+
+// lowerLeavingHandler lowers the handler block of the try t, which leaves on every path (TryFailure.transparent), so where
+// its last statement is a match whose arms each jump out, the block after the match is never reached.
+function lowerLeavingHandler(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, handler ast.NodeID, t ast.NodeID)
+	lowerHandler(l, p: p, ms: ms, handler: handler, t: t)
+	if not l.b.terminated(l.cur) then l.b.terminate(l.cur, t: newTrap())
+end 'lowerLeavingHandler'
 
 // coveredBy is what gives says of the expression the try t covers.
 function coveredBy(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, gives Covered) returns Reg

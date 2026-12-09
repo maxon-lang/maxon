@@ -1162,7 +1162,8 @@ function rangeTryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast
 		some(id) gives r.typing.localAt(id as Count).ty
 		none gives ast.noType
 	end 'local'
-	let entered = rangeEnterTry(r, p: p, ms: ms, site: e, handles: not ast.propagates(ms.tree(), e: e), takes: takes)
+	let failure = ast.tryFailure(ms.tree(), e: e)
+	let entered = rangeEnterTry(r, p: p, ms: ms, site: e, handles: failure.handles(), takes: takes)
 	let v = rangeEval(r, p: p, ms: ms, e: ast.tryExprE(ms.tree(), id: e))
 	rangeCheckTry(r, p: p, ms: ms, entered: entered)
 	if not entered.added then return v
@@ -1171,24 +1172,17 @@ function rangeTryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast
 	let ended = rangeKeep(r)
 	r.st = h.entry
 	var other = noSpan()
-	let value = ast.tryFallback(ms.tree(), e: e)
-	let handler = ast.tryExprHandler(ms.tree(), id: e)
-	let ret = ast.tryExprRet(ms.tree(), id: e)
-	let brk = ast.tryExprBrk(ms.tree(), id: e)
-	let thr = ast.tryExprThr(ms.tree(), id: e)
-	if value != 0 'value'
-		other = rangeEval(r, p: p, ms: ms, e: value)
-	end 'value' else if handler != 0 'handler'
-		rangeBlock(r, p: p, ms: ms, body: ast.handlerBlockBodyRef(ms.tree(), id: handler))
-	end 'handler' else if ret != 0 'return'
-		rangeReturnStmt(r, p: p, ms: ms, s: ret)
-	end 'return' else if brk != 0 'break'
-		rangeBreakStmt(r, s: brk)
-	end 'break' else if ast.tryExprCont(ms.tree(), id: e) != 0 'continue'
-		rangeContinueStmt(r, p: p, ms: ms, s: ast.tryExprCont(ms.tree(), id: e))
-	end 'continue' else if thr != 0 'throw'
-		rangeThrowStmt(r, p: p, ms: ms, s: thr)
-	end 'throw'
+	match failure 'failure'
+		value(fallback) then other = rangeEval(r, p: p, ms: ms, e: fallback)
+		panics(call) then other = rangeEval(r, p: p, ms: ms, e: call)
+		handler(block) then rangeBlock(r, p: p, ms: ms, body: ast.handlerBlockBodyRef(ms.tree(), id: block))
+		returns(ret) then rangeReturnStmt(r, p: p, ms: ms, s: ret)
+		breaks(brk) then rangeBreakStmt(r, s: brk)
+		continues(cont) then rangeContinueStmt(r, p: p, ms: ms, s: cont)
+		throws(thr) then rangeThrowStmt(r, p: p, ms: ms, s: thr)
+		ignores then break
+		passes panic("ranges: a try that passes its failure on adds no handler of its own")
+	end 'failure'
 	let failed = r.st
 	r.st = r.states.joined(ended, b: failed)
 	if isDead(r, s: failed) then return v
@@ -1673,7 +1667,7 @@ function needlessTryText(t ast.Tree, site ast.NodeID, access ast.NodeID) returns
 	if kind == ast.NodeKind.tryExpr 'expression'
 		let covered = ast.tryExprE(t, id: site)
 		let why = needlessReason(t, covered: covered, access: access)
-		if ast.propagates(t, e: site) 'passes'
+		if not ast.tryFailure(t, e: site).handles() 'passes'
 			return "{why}, so this 'try' passes on a failure that never happens; remove the 'try'"
 		end 'passes'
 		return "{why}, so this 'try' handles a failure that never happens; remove the 'try' and its handler"

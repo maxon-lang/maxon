@@ -1491,7 +1491,8 @@ end 'checkPanic'
 function checkTry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let want = c.expect
 	let guarded = ast.tryExprE(ms.tree(), id: e)
-	let propagates = ast.propagates(ms.tree(), e: e)
+	let failure = ast.tryFailure(ms.tree(), e: e)
+	let propagates = not failure.handles()
 	let alone = c.statement == e
 	if propagates and c.tries.count() == 0 and defersHere(c, p: p, ms: ms) 'deferred'
 		refuseDeferredThrow(c, p: p, ms: ms, node: e, errs: errs)
@@ -1502,29 +1503,48 @@ function checkTry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	let result = checkExpecting(c, p: p, ms: ms, e: guarded, want: want, errs: errs)
 	if not propagates then errors = endCatching(c)
 	if result == ast.noType then return ast.noType
-	let handler = ast.tryExprHandler(ms.tree(), id: e)
-	if not propagates and (handler == 0 or ast.tryBinding(ms.tree(), e: e) == "") and not ast.panicsOnFailure(ms.tree(), e: e) 'unnamed'
-		requireErrorsEnded(c, p: p, ms: ms, node: e, errors: errors, errs: errs)
+	let unnamed = match failure 'unnamed'
+		passes or
+		panics gives false
+		handler gives ast.tryBinding(ms.tree(), e: e) == ""
+		ignores or
+		value or
+		returns or
+		breaks or
+		continues or
+		throws gives true
 	end 'unnamed'
-	if handler != 0 'handler'
-		return checkTryHandler(c, p: p, ms: ms, e: e, result: result, errors: errors, alone: alone, errs: errs)
-	end 'handler'
-	if ast.tryExprIgnore(ms.tree(), id: e) 'ignore'
-		if c.statement != e 'notAlone'
-			failAt(c, p: p, ms: ms, node: e, code: diag.errErrorTypeMismatch, msg: diag.tryValueNeedsFallback(), errs: errs)
-			return ast.noType
-		end 'notAlone'
-		return p.builtins.voidTy
-	end 'ignore'
-	let fallback = ast.tryFallback(ms.tree(), e: e)
-	if fallback != 0 'value'
-		let t = checkFallback(c, p: p, ms: ms, e: e, fallback: fallback, result: result, want: want, errs: errs)
-		holdFallback(c, p: p, ms: ms, e: e, fallback: fallback, t: t, errs: errs)
-		return t
-	end 'value'
-	checkTryJump(c, p: p, ms: ms, e: e, errs: errs)
+	if unnamed then requireErrorsEnded(c, p: p, ms: ms, node: e, errors: errors, errs: errs)
+	match failure 'failure'
+		handler(block) then return checkTryHandler(c, p: p, ms: ms, e: e, handler: block, result: result, errors: errors, alone: alone, errs: errs)
+		ignores then return valuelessTry(c, p: p, ms: ms, e: e, alone: alone, errs: errs)
+		value(fallback) then return checkTryFallback(c, p: p, ms: ms, e: e, fallback: fallback, result: result, want: want, errs: errs)
+		panics(call) then return checkTryFallback(c, p: p, ms: ms, e: e, fallback: call, result: result, want: want, errs: errs)
+		returns(ret) then checkTryReturn(c, p: p, ms: ms, ret: ret, errs: errs)
+		breaks(brk) then checkJump(c, p: p, ms: ms, s: brk, isBreak: true, errs: errs)
+		continues(cont) then checkJump(c, p: p, ms: ms, s: cont, isBreak: false, errs: errs)
+		throws(thr) then checkThrow(c, p: p, ms: ms, s: thr, errs: errs)
+		passes then break
+	end 'failure'
 	return result
 end 'checkTry'
+
+// checkTryFallback types the fallback of the try e, the value it gives on a failure, and holds it where the try lends it.
+function checkTryFallback(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback ast.NodeID, result ast.TypeID, want ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let t = checkFallback(c, p: p, ms: ms, e: e, fallback: fallback, result: result, want: want, errs: errs)
+	holdFallback(c, p: p, ms: ms, e: e, fallback: fallback, t: t, errs: errs)
+	return t
+end 'checkTryFallback'
+
+// valuelessTry is the type of the try e, which gives no value on a failure: it stands alone as a statement where alone
+// says, and is refused anywhere else.
+function valuelessTry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, alone bool, mutates errs diag.ErrorList) returns ast.TypeID
+	if not alone 'notAlone'
+		failAt(c, p: p, ms: ms, node: e, code: diag.errErrorTypeMismatch, msg: diag.tryValueNeedsFallback(), errs: errs)
+		return ast.noType
+	end 'notAlone'
+	return p.builtins.voidTy
+end 'valuelessTry'
 
 // holdFallback declares the local that holds the fallback of a try over a call that lends a managed place, where the
 // fallback is a value made there (impliesFallbackLocal): the try lends it on a failure as it lends the place on a success,
@@ -1557,14 +1577,14 @@ end 'impliesFallbackLocal'
 
 // checkTryHandler types the block handler of a try: it runs on a failure, binding the error when it names it. A handler that
 // leaves gives the try its expression's value; one that runs off its end gives none, so the try stands alone as a statement.
-function checkTryHandler(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, result ast.TypeID, errors ast.TypeIDList, alone bool, mutates errs diag.ErrorList) returns ast.TypeID
+function checkTryHandler(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, handler ast.NodeID, result ast.TypeID, errors ast.TypeIDList, alone bool, mutates errs diag.ErrorList) returns ast.TypeID
 	if c.fn == ast.noFunc 'noFunction'
 		failAt(c, p: p, ms: ms, node: e, code: diag.errUnexpectedToken, msg: "a constant or a default is in no function to run a handler block in: give 'otherwise' the value to use", errs: errs)
 		return ast.noType
 	end 'noFunction'
 	let want = c.expect
 	let statement = c.statement
-	let body = ast.handlerBlockBodyRef(ms.tree(), id: ast.tryExprHandler(ms.tree(), id: e))
+	let body = ast.handlerBlockBodyRef(ms.tree(), id: handler)
 	let binding = ast.tryBinding(ms.tree(), e: e)
 	pushScope(c)
 	if binding == "" 'anonymous'
@@ -1576,38 +1596,18 @@ function checkTryHandler(mutates c Checker, p ast.Project, mutates ms ast.Module
 	c.statement = statement
 	c.expect = want
 	// Asked once the handler is checked, which knows which of its calls never come back.
-	if not ast.tryHandlerFallsThrough(ms.tree(), e: e) then return result
-	if not alone 'notAlone'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errErrorTypeMismatch, msg: diag.tryValueNeedsFallback(), errs: errs)
-		return ast.noType
-	end 'notAlone'
-	return p.builtins.voidTy
+	if not ast.handlerRunsOff(ms.tree(), block: handler) then return result
+	return valuelessTry(c, p: p, ms: ms, e: e, alone: alone, errs: errs)
 end 'checkTryHandler'
 
-// checkTryJump types the statement that a try with no value makes on a failure.
-function checkTryJump(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList)
-	let ret = ast.tryExprRet(ms.tree(), id: e)
-	if ret != 0 'return'
-		if c.fn == ast.noFunc 'noFunction'
-			failAt(c, p: p, ms: ms, node: ret, code: diag.errUnexpectedToken, msg: "a constant or a default is in no function to return from: give 'otherwise' the value to use", errs: errs)
-			return
-		end 'noFunction'
-		checkReturn(c, p: p, ms: ms, s: ret, errs: errs)
+// checkTryReturn types the return that a try makes on a failure.
+function checkTryReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ret ast.NodeID, mutates errs diag.ErrorList)
+	if c.fn == ast.noFunc 'noFunction'
+		failAt(c, p: p, ms: ms, node: ret, code: diag.errUnexpectedToken, msg: "a constant or a default is in no function to return from: give 'otherwise' the value to use", errs: errs)
 		return
-	end 'return'
-	let brk = ast.tryExprBrk(ms.tree(), id: e)
-	if brk != 0 'break'
-		checkJump(c, p: p, ms: ms, s: brk, isBreak: true, errs: errs)
-		return
-	end 'break'
-	let cont = ast.tryExprCont(ms.tree(), id: e)
-	if cont != 0 'continue'
-		checkJump(c, p: p, ms: ms, s: cont, isBreak: false, errs: errs)
-		return
-	end 'continue'
-	let thr = ast.tryExprThr(ms.tree(), id: e)
-	if thr != 0 then checkThrow(c, p: p, ms: ms, s: thr, errs: errs)
-end 'checkTryJump'
+	end 'noFunction'
+	checkReturn(c, p: p, ms: ms, s: ret, errs: errs)
+end 'checkTryReturn'
 
 // checkFallback types the otherwise value of the try e against the type of the call's result. A fallback that the result
 // does not take, by its kind or by its alias, is E3059 at the try, as maxon reports it, and so is a value that a call that

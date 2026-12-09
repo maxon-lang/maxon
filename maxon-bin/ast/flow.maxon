@@ -146,7 +146,7 @@ end 'liveCount'
 // value is the try's own.
 export function through(t Tree, e NodeID) returns NodeID
 	var cur = e
-	while t.kindOf(cur) == NodeKind.tryExpr and isTransparent(t, e: cur) 'down'
+	while t.kindOf(cur) == NodeKind.tryExpr and tryFailure(t, e: cur).transparent(t) 'down'
 		cur = tryExprE(t, id: cur)
 	end 'down'
 	return cur
@@ -155,27 +155,96 @@ end 'through'
 // throughPanicTry is e seen through a try whose 'otherwise' is a panic, as the expression that try covers; any other
 // expression is itself.
 export function throughPanicTry(t Tree, e NodeID) returns NodeID
-	if t.kindOf(e) == NodeKind.tryExpr and panicsOnFailure(t, e: e) then return through(t, e: tryExprE(t, id: e))
-	return e
+	if t.kindOf(e) != NodeKind.tryExpr then return e
+	return match tryFailure(t, e: e) 'failure'
+		panics gives through(t, e: tryExprE(t, id: e))
+		passes or
+		ignores or
+		value or
+		handler or
+		returns or
+		breaks or
+		continues or
+		throws gives e
+	end 'failure'
 end 'throughPanicTry'
 
-// isTransparent is whether a try's value is its expression's, with no other on a failure: it passes the failure on, or
-// leaves with a return, a break, a continue, a throw or a panic. A try that gives a value, or ignores the failure and has
-// none, is not.
-export function isTransparent(t Tree, e NodeID) returns bool
-	return (tryFallback(t, e: e) == 0 or panicsOnFailure(t, e: e)) and not tryExprIgnore(t, id: e) and not tryHandlerFallsThrough(t, e: e)
-end 'isTransparent'
+// TryFailure is where a try sends a failure of its expression: the one form its 'otherwise' writes, or on to the try around
+// it or the caller where it writes none (passes).
+export union TryFailure
+	passes
+	ignores
+	value(fallback NodeID)
+	panics(call NodeID)
+	handler(block NodeID)
+	returns(stmt NodeID)
+	breaks(stmt NodeID)
+	continues(stmt NodeID)
+	throws(stmt NodeID)
 
-// panicsOnFailure is whether a try's 'otherwise' is a panic, which gives no value: the try's value is its expression's.
-export function panicsOnFailure(t Tree, e NodeID) returns bool
+	// handles is whether the try catches a failure of its expression rather than passing it on.
+	export function handles() returns bool
+		return match self 'failure'
+			passes gives false
+			ignores or
+			value or
+			panics or
+			handler or
+			returns or
+			breaks or
+			continues or
+			throws gives true
+		end 'failure'
+	end 'handles'
+
+	// transparent is whether the try's value is its expression's, with no other on a failure: it passes the failure on, or
+	// leaves with a return, a break, a continue, a throw, a panic or a handler block of the tree t that leaves. A try that
+	// gives a value, or ignores the failure and has none, is not.
+	export function transparent(t Tree) returns bool
+		return match self 'failure'
+			passes or
+			panics or
+			returns or
+			breaks or
+			continues or
+			throws gives true
+			ignores or
+			value gives false
+			handler(block) gives not handlerRunsOff(t, block: block)
+		end 'failure'
+	end 'transparent'
+end 'TryFailure'
+
+// tryFailure is the failure form of the try e. The grammar admits one form after 'otherwise', so a try with two is a
+// broken tree.
+export function tryFailure(t Tree, e NodeID) returns TryFailure
+	let ignored = tryExprIgnore(t, id: e)
+	let handler = tryExprHandler(t, id: e)
 	let fallback = tryFallback(t, e: e)
-	return fallback != 0 and t.kindOf(fallback) == NodeKind.panicExpr
-end 'panicsOnFailure'
+	let ret = tryExprRet(t, id: e)
+	let brk = tryExprBrk(t, id: e)
+	let cont = tryExprCont(t, id: e)
+	let thr = tryExprThr(t, id: e)
+	let forms = formWritten(ignored) + formWritten(handler != 0) + formWritten(fallback != 0) + formWritten(ret != 0) + formWritten(brk != 0) + formWritten(cont != 0) + formWritten(thr != 0)
+	if forms > 1 then panic("the try {e} has {forms} forms of failure, and its 'otherwise' writes one")
+	if ignored then return TryFailure.ignores
+	if handler != 0 then return TryFailure.handler(handler)
+	if fallback != 0 and t.kindOf(fallback) == NodeKind.panicExpr then return TryFailure.panics(fallback)
+	if fallback != 0 then return TryFailure.value(fallback)
+	if ret != 0 then return TryFailure.returns(ret)
+	if brk != 0 then return TryFailure.breaks(brk)
+	if cont != 0 then return TryFailure.continues(cont)
+	if thr != 0 then return TryFailure.throws(thr)
+	return TryFailure.passes
+end 'tryFailure'
 
-// propagates is whether a try has no 'otherwise', so it passes its failures to the try around it, or to the caller.
-export function propagates(t Tree, e NodeID) returns bool
-	return isTransparent(t, e: e) and tryFallback(t, e: e) == 0 and tryExprHandler(t, id: e) == 0 and tryExprRet(t, id: e) == 0 and tryExprBrk(t, id: e) == 0 and tryExprCont(t, id: e) == 0 and tryExprThr(t, id: e) == 0
-end 'propagates'
+// FormsWritten is how many forms of failure one field of a try writes: none or one.
+typealias FormsWritten = int(0 to 1)
+
+function formWritten(written bool) returns FormsWritten
+	if written then return 1
+	return 0
+end 'formWritten'
 
 // leaves is whether control never reaches the statement after this one: it terminates, jumps out with a break or a
 // continue, or is an if whose every branch does or a match whose every arm does.
@@ -227,8 +296,7 @@ export function tryBinding(t Tree, e NodeID) returns String
 	return nameExprName(t, id: tryExprValue(t, id: e)).clone()
 end 'tryBinding'
 
-// tryHandlerFallsThrough is whether a try's block handler can run off its end, so that the try gives no value.
-export function tryHandlerFallsThrough(t Tree, e NodeID) returns bool
-	let handler = tryExprHandler(t, id: e)
-	return handler != 0 and not leavesBody(t, ref: handlerBlockBodyRef(t, id: handler))
-end 'tryHandlerFallsThrough'
+// handlerRunsOff is whether a try's block handler can run off its end, so that the try gives no value.
+export function handlerRunsOff(t Tree, block NodeID) returns bool
+	return not leavesBody(t, ref: handlerBlockBodyRef(t, id: block))
+end 'handlerRunsOff'

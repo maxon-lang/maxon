@@ -2983,7 +2983,7 @@ box, is copied one at a time, a slice's into room reserved for the span first. A
 argument, and `rt.array.appendMoved` moves every element in by one copy of the bytes, whatever the element, and leaves the
 argument with none, so that its drop frees its buffer and drops nothing (`ir.arrayAppendMove`).
 An append whose argument is the copy of a view made for it alone, `out.append(source.slice(a, endIndex: b).toArray())`, or
-the same under a try whose fallback leaves (`ast.isTransparent`), is the view's making, a failure of its bounds going where
+the same under a try whose fallback leaves (`ast.TryFailure.transparent`), is the view's making, a failure of its bounds going where
 the try sends it before anything is appended, and then one span copied straight from the view's array
 (`ir.appendViewOf`): no array is made for the copy, and the elements are copied once. A buffer's slice made for an append
 is fused the same way (`ir.appendSliceOf`).

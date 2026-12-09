@@ -304,11 +304,11 @@ function passingTriesIn(t ast.Tree, extent ast.Extent) returns ast.NodeList
 		if t.kindOf(node) != ast.NodeKind.tryExpr then continue 'nodes'
 		let found = ast.exprExtent(t, e: node)
 		if not found.isSome() or not spanHolds(extent, inner: found.unwrap()) then continue 'nodes'
-		if ast.propagates(t, e: node) 'passes'
-			passing.push(node)
-		end 'passes' else 'handles'
+		if ast.tryFailure(t, e: node).handles() 'handles'
 			handled.push(node)
-		end 'handles'
+		end 'handles' else 'passes'
+			passing.push(node)
+		end 'passes'
 	end 'nodes'
 	var ordered = ast.NodeList.create(0)
 	var after = 0 as Count
@@ -450,7 +450,7 @@ function countedTries(t ast.Tree, fn ast.Extent) returns ast.NodeList
 	let n = t.records.count()
 	for i in 1 upto n 'nodes'
 		let node = try i as ast.NodeID otherwise panic("fixes: more nodes than a NodeID holds")
-		if t.kindOf(node) != ast.NodeKind.tryExpr or not ast.propagates(t, e: node) then continue 'nodes'
+		if t.kindOf(node) != ast.NodeKind.tryExpr or ast.tryFailure(t, e: node).handles() then continue 'nodes'
 		let found = ast.exprExtent(t, e: node)
 		if not found.isSome() then continue 'nodes'
 		let extent = found.unwrap()
@@ -549,11 +549,12 @@ function untryExprFix(t ast.Tree, site ast.NodeID) returns diag.Fix
 	let afterTry = ast.skipSpace(t.text, at: ast.wordEnd(t.text, at: start))
 	var edits = diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.make(t.module, begin: at32(start), until: at32(afterTry), text: ""))
-	if ast.propagates(t, e: site) then return fixOf(fixKindUntry, edits: edits)
+	let failure = ast.tryFailure(t, e: site)
+	if not failure.handles() then return fixOf(fixKindUntry, edits: edits)
 	let covered = wrappedEnd(t, begin: afterTry, e: ast.tryExprE(t, id: site))
 	if not covered.isSome() then return diag.Fix.none()
 	let coveredEnd = covered.unwrap()
-	let finish = tryEnd(t, e: site, covered: coveredEnd)
+	let finish = tryEnd(t, failure: failure, covered: coveredEnd)
 	if not finish.isSome() then return diag.Fix.none()
 	edits.push(diag.FixEdit.make(t.module, begin: at32(coveredEnd), until: at32(finish.unwrap()), text: ""))
 	return fixOf(fixKindUntry, edits: edits)
@@ -614,33 +615,28 @@ function endLabelPast(t ast.Tree, label ast.NodeID) returns Count
 	return ast.labelEnd(t.text, at: try (t.startOf(label) as Count) - apostropheBeforeName otherwise panic("fixes: an end label starts before its apostrophe"))
 end 'endLabelPast'
 
-// tryEnd is where a try expression ends, whose covered expression ends at covered: after its fallback, the value of its
-// return or throw, the statement or the block its handler is, or the word ignore.
-function tryEnd(t ast.Tree, e ast.NodeID, covered Count) returns Option with Count
-	let ret = ast.tryExprRet(t, id: e)
-	if ret != 0 and ast.returnStmtValue(t, id: ret) != 0 'returns'
-		return wrappedEnd(t, begin: ast.wordEnd(t.text, at: t.startOf(ret) as Count), e: ast.returnStmtValue(t, id: ret))
-	end 'returns'
-	let thr = ast.tryExprThr(t, id: e)
-	if thr != 0 'throws'
-		return wrappedEnd(t, begin: ast.wordEnd(t.text, at: t.startOf(thr) as Count), e: ast.throwStmtValue(t, id: thr))
-	end 'throws'
-	var jump = ast.tryExprBrk(t, id: e)
-	if jump == 0 then jump = ast.tryExprCont(t, id: e)
-	if jump == 0 then jump = ret
-	if jump != 0 then return Option.some(ast.jumpEnd(t.text, at: t.startOf(jump) as Count))
-	if ast.tryExprIgnore(t, id: e) 'ignores'
-		return Option.some(ast.wordEnd(t.text, at: ast.skipSpace(t.text, at: ast.wordEnd(t.text, at: ast.skipSpace(t.text, at: covered)))))
-	end 'ignores'
-	let handler = ast.tryExprHandler(t, id: e)
-	if handler != 0 and ast.handlerBlockEnd(t, id: handler) != 0 'block'
-		return Option.some(endLabelPast(t, label: ast.handlerBlockEnd(t, id: handler)))
-	end 'block'
-	if handler != 0 then return Option.none
-	let fallback = ast.tryFallback(t, e: e)
-	if fallback == 0 then panic("fixes: a try with no handler that does not pass its failure on")
-	return wrappedEnd(t, begin: ast.wordEnd(t.text, at: ast.skipSpace(t.text, at: covered)), e: fallback)
+// tryEnd is where a try expression ends, whose covered expression ends at covered and whose failure is failure: after its
+// fallback, the value of its return or throw, the statement or the block its handler is, or the word ignore.
+function tryEnd(t ast.Tree, failure ast.TryFailure, covered Count) returns Option with Count
+	let afterOtherwise = ast.wordEnd(t.text, at: ast.skipSpace(t.text, at: covered))
+	return match failure 'failure'
+		passes panic("fixes: a try that passes its failure on has no handler to end")
+		returns(ret) gives leavingEnd(t, s: ret, value: ast.returnStmtValue(t, id: ret))
+		throws(thr) gives leavingEnd(t, s: thr, value: ast.throwStmtValue(t, id: thr))
+		breaks(brk) gives Option.some(ast.jumpEnd(t, s: brk))
+		continues(cont) gives Option.some(ast.jumpEnd(t, s: cont))
+		ignores gives Option.some(ast.wordEnd(t.text, at: ast.skipSpace(t.text, at: afterOtherwise)))
+		handler(block) gives Option.some(endLabelPast(t, label: ast.handlerBlockEnd(t, id: block))) if ast.handlerBlockEnd(t, id: block) != 0 else Option.none
+		value(fallback) gives wrappedEnd(t, begin: afterOtherwise, e: fallback)
+		panics(call) gives wrappedEnd(t, begin: afterOtherwise, e: call)
+	end 'failure'
 end 'tryEnd'
+
+// leavingEnd is past the return or throw s, which leaves with value, or for a return with none past its word and label.
+function leavingEnd(t ast.Tree, s ast.NodeID, value ast.NodeID) returns Option with Count
+	if value == 0 then return Option.some(ast.jumpEnd(t, s: s))
+	return wrappedEnd(t, begin: ast.wordEnd(t.text, at: t.startOf(s) as Count), e: value)
+end 'leavingEnd'
 
 // passingTryFix covers the failure of e with a try that passes it to the caller, around the whole arithmetic expression it is
 // part of, where the function throws the failure's error itself.
@@ -691,14 +687,21 @@ export function cloneFix(mutates ms ast.ModuleState, p ast.Project, e ast.NodeID
 end 'cloneFix'
 
 function cloneEdits(t ast.Tree, e ast.NodeID) returns diag.FixEdits
-	if t.kindOf(e) == ast.NodeKind.tryExpr and not ast.propagates(t, e: e) 'handled'
+	if t.kindOf(e) != ast.NodeKind.tryExpr then return appendEdits(t, e: e, text: ".clone()")
+	return match ast.tryFailure(t, e: e) 'failure'
+		passes gives appendEdits(t, e: e, text: ".clone()")
 		// A block handler cannot stand inside brackets, and what it leaves with is no value of the try: the copy is of the
 		// value that succeeded.
-		if ast.tryExprHandler(t, id: e) != 0 then return cloneEdits(t, e: ast.tryExprE(t, id: e))
+		handler gives cloneEdits(t, e: ast.tryExprE(t, id: e))
 		// A '.clone()' after the handler would copy only the fallback, or the value it returns or throws.
-		return wrapEdits(t, e: e, before: "(", after: ").clone()")
-	end 'handled'
-	return appendEdits(t, e: e, text: ".clone()")
+		ignores or
+		value or
+		panics or
+		returns or
+		breaks or
+		continues or
+		throws gives wrapEdits(t, e: e, before: "(", after: ").clone()")
+	end 'failure'
 end 'cloneEdits'
 
 // appendEdits writes text after the expression e.

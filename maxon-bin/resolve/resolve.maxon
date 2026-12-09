@@ -1239,17 +1239,7 @@ function resolveExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState, id a
 		resolveExpr(r, p: p, ms: ms, id: ast.condExprElse(r.tree, id: id), errs: errs)
 	end 'cnd' else if k == ast.NodeKind.tryExpr 'tryE'
 		resolveExpr(r, p: p, ms: ms, id: ast.tryExprE(r.tree, id: id), errs: errs)
-		let val = ast.tryFallback(r.tree, e: id)
-		if val != 0 then resolveExpr(r, p: p, ms: ms, id: val, errs: errs)
-		let handler = ast.tryExprHandler(r.tree, id: id)
-		if handler != 0 then resolveTryHandler(r, p: p, ms: ms, id: id, errs: errs)
-		let ret = ast.tryExprRet(r.tree, id: id)
-		if ret != 0 'rt'
-			let rv = ast.returnStmtValue(r.tree, id: ret)
-			if rv != 0 then resolveExpr(r, p: p, ms: ms, id: rv, errs: errs)
-		end 'rt'
-		let thr = ast.tryExprThr(r.tree, id: id)
-		if thr != 0 then resolveExpr(r, p: p, ms: ms, id: ast.throwStmtValue(r.tree, id: thr), errs: errs)
+		resolveTryFailure(r, p: p, ms: ms, id: id, errs: errs)
 	end 'tryE' else if k == ast.NodeKind.callExpr 'call'
 		resolveCallExpr(r, p: p, ms: ms, id: id, errs: errs)
 	end 'call' else if k == ast.NodeKind.structLitExpr 'slit'
@@ -1313,10 +1303,25 @@ function resolveExprList(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 	end 'each'
 end 'resolveExprList'
 
-// resolveTryHandler resolves a try expression's block handler, which sees the error it binds. The binding is the name in
+// resolveTryFailure resolves what the try id does on a failure: the value it gives, the value its return or throw leaves
+// with, or its block handler.
+function resolveTryFailure(mutates r Resolver, p ast.Project, ms ast.ModuleState, id ast.NodeID, mutates errs diag.ErrorList)
+	match ast.tryFailure(r.tree, e: id) 'failure'
+		value(fallback) then resolveExpr(r, p: p, ms: ms, id: fallback, errs: errs)
+		panics(call) then resolveExpr(r, p: p, ms: ms, id: call, errs: errs)
+		handler(block) then resolveTryHandler(r, p: p, ms: ms, id: id, handler: block, errs: errs)
+		returns(ret) then resolveExpr(r, p: p, ms: ms, id: ast.returnStmtValue(r.tree, id: ret), errs: errs)
+		throws(thr) then resolveExpr(r, p: p, ms: ms, id: ast.throwStmtValue(r.tree, id: thr), errs: errs)
+		passes or
+		ignores or
+		breaks or
+		continues then break
+	end 'failure'
+end 'resolveTryFailure'
+
+// resolveTryHandler resolves the block handler of the try id, which sees the error it binds. The binding is the name in
 // parentheses before the label, which the parser takes for an expression.
-function resolveTryHandler(mutates r Resolver, p ast.Project, ms ast.ModuleState, id ast.NodeID, mutates errs diag.ErrorList)
-	let handler = ast.tryExprHandler(r.tree, id: id)
+function resolveTryHandler(mutates r Resolver, p ast.Project, ms ast.ModuleState, id ast.NodeID, handler ast.NodeID, mutates errs diag.ErrorList)
 	checkEnd(r, label: ast.handlerBlockLabel(r.tree, id: handler), endNode: ast.handlerBlockEnd(r.tree, id: handler), errs: errs)
 	var bs = ast.StringList.create(0)
 	let bound = ast.tryExprValue(r.tree, id: id)
