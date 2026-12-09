@@ -15,7 +15,13 @@
 
 	let noTimeout = 0 as Count
 
+	// oneChange and bothFilters are how many changes a call makes: bothFilters is a handle's read filter and its write filter.
 	let oneChange = 1 as Count
+
+	let bothFilters = 2 as Count
+
+	// noFilterFlags is the fflags of a change that asks its filter for nothing of its own.
+	let noFilterFlags = 0 as Count
 
 	let microsPerSecond = 1000000 as Count
 
@@ -134,24 +140,38 @@
 		let eventQueue = checkedInt(__Raw.callImport0("kqueue"))
 		if failed(eventQueue) then panic("cannot make the event queue")
 		__Raw.storeWord(scheduler, offset: schedEventQueueOffset, value: eventQueue)
-		changeUserEvent(eventQueue, ident: eventBreakKey, flags: macosEvAddClear, fflags: 0, key: eventBreakKey)
+		changeUserEvent(eventQueue, ident: eventBreakKey, flags: macosEvAddClear, fflags: noFilterFlags, key: eventBreakKey)
 	end 'initEventQueue'
 
-	// changeUserEvent makes one change of the user event of an ident of the kqueue, which reports it with a key, through the
-	// running thread's block: not its events, which a take that passes a break on is still reading, and not a box, which
-	// would be live while the thread makes the change, after a drain whose last processor's thread breaks the wait as the
-	// main thread counts the live boxes (endDrain).
+	// changeUserEvent makes one change of the user event of an ident of the kqueue, which reports it with a key.
 	function changeUserEvent(eventQueue Count, ident Count, flags Count, fflags Count, key Count)
-		let change = __Raw.wrappingAdd(threadBlockSwitch(__Raw.threadContext()), right: threadBlockChangeOffset)
-		fillKevent(change, ident: ident, filter: macosEvfiltUser, flags: flags, key: key)
-		__Raw.storeWord32(change, offset: macosKeventFflagsOffset, value: fflags)
-		if failed(checkedInt(__Raw.callImport6("kevent", arg1: eventQueue, arg2: change, arg3: oneChange, arg4: noEvents, arg5: 0, arg6: noTimeout))) 'refused'
-			panic("cannot change a user event of the event queue")
-		end 'refused'
+		let result = submitChanges(eventQueue, ident: ident, flags: flags, fflags: fflags, key: key, filter: macosEvfiltUser, changes: oneChange)
+		if failed(result) then panic("cannot change a user event of the event queue")
 	end 'changeUserEvent'
 
-	// keventDataOffset is where a struct kevent holds data, the word its filter reports with.
-	let keventDataOffset = 16 as Count
+	// submitChanges makes a change of flags and fflags to the filter of an ident in a kqueue, which reports it with a key, and
+	// with bothFilters, where the filter is a handle's read filter, the same change to its write filter in the same call; it
+	// gives kevent's result, -errno where it failed. Every change a thread makes is written in its block: not its events, which
+	// a take is still reading when it passes a break on or gives an orphan's entry back, and not a box, which would be live
+	// while the thread makes the change, after a drain whose last processor's thread breaks the wait as the main thread counts
+	// the live boxes (endDrain).
+	function submitChanges(queue Count, ident Count, flags Count, fflags Count, key Count, filter Count, changes Count) returns Count
+		let first = __Raw.wrappingAdd(threadBlockSwitch(__Raw.threadContext()), right: threadBlockChangesOffset)
+		fillKevent(first, ident: ident, filter: filter, flags: flags, fflags: fflags, key: key)
+		if changes == bothFilters 'write'
+			fillKevent(__Raw.wrappingAdd(first, right: macosKeventBytes), ident: ident, filter: macosEvfiltWrite, flags: flags, fflags: fflags, key: key)
+		end 'write'
+		return checkedInt(__Raw.callImport6("kevent", arg1: queue, arg2: first, arg3: changes, arg4: noEvents, arg5: 0, arg6: noTimeout))
+	end 'submitChanges'
+
+	function fillKevent(change Count, ident Count, filter Count, flags Count, fflags Count, key Count)
+		__Raw.storeWord(change, offset: 0, value: ident)
+		__Raw.storeWord16(change, offset: macosKeventFilterOffset, value: filter)
+		__Raw.storeWord16(change, offset: macosKeventFlagsOffset, value: flags)
+		__Raw.storeWord32(change, offset: macosKeventFflagsOffset, value: fflags)
+		__Raw.storeWord(change, offset: macosKeventDataOffset, value: 0)
+		__Raw.storeWord(change, offset: macosKeventUdataOffset, value: key)
+	end 'fillKevent'
 
 	// longestKeventSeconds is the longest wait kevent is given, as Go's netpoll gives it: Darwin refuses a longer timeout with
 	// EINVAL, and a wait that ends at it with nothing come is taken again with the time that is left.
@@ -198,7 +218,7 @@
 	// entryRegister adds a handle's read and write filters to the kqueue, reset as they are reported, through two changes
 	// in the running thread's block, and says whether the kqueue took both: it refuses an fd that cannot be waited on.
 	function entryRegister(scheduler Count, entry Count) returns bool
-		return changeHandle(scheduler, entry: entry, flags: macosEvAddClear)
+		return changeHandle(scheduler, entry: entry, flags: macosEvAddClear, changes: bothFilters)
 	end 'entryRegister'
 
 	// entryUnregister takes the filters an entry registered off the kqueue, which its close does too, and only those: kevent applies a
@@ -212,10 +232,10 @@
 			return
 		end 'process'
 		if kind == entryKindExit 'exit'
-			_ = changeReadable(scheduler, entry: entry, flags: macosEvDelete)
+			_ = changeHandle(scheduler, entry: entry, flags: macosEvDelete, changes: oneChange)
 			return
 		end 'exit'
-		_ = changeHandle(scheduler, entry: entry, flags: macosEvDelete)
+		_ = changeHandle(scheduler, entry: entry, flags: macosEvDelete, changes: bothFilters)
 	end 'entryUnregister'
 
 	// processWatch has the kqueue report the exit of a process, the pid an entry holds: its EVFILT_PROC filter with NOTE_EXIT,
@@ -251,13 +271,10 @@
 		return changeExit(__Raw.loadWord(scheduler, offset: schedEventQueueOffset), pid: __Raw.loadWord(entry, offset: entryHandleOffset), flags: flags, key: entry)
 	end 'changeProcess'
 
-	// changeExit makes a change of flags to the exit filter of a pid in a kqueue, which reports it with a key, in the running thread's
-	// block, and gives kevent's result, -errno where it failed.
+	// changeExit makes a change of flags to the exit filter of a pid in a kqueue, which reports it with a key, and gives kevent's
+	// result, -errno where it failed.
 	function changeExit(queue Count, pid Count, flags Count, key Count) returns Count
-		let change = __Raw.wrappingAdd(threadBlockSwitch(__Raw.threadContext()), right: threadBlockEventsOffset)
-		fillKevent(change, ident: pid, filter: macosEvfiltProc, flags: flags, key: key)
-		__Raw.storeWord32(change, offset: macosKeventFflagsOffset, value: macosNoteExit)
-		return checkedInt(__Raw.callImport6("kevent", arg1: queue, arg2: change, arg3: oneChange, arg4: noEvents, arg5: 0, arg6: noTimeout))
+		return submitChanges(queue, ident: pid, flags: flags, fflags: macosNoteExit, key: key, filter: macosEvfiltProc, changes: oneChange)
 	end 'changeExit'
 
 	// processWatchClose has nothing to close: the filter left the kqueue with the entry, and a pid is no handle.
@@ -281,7 +298,7 @@
 			return exitGone if gone else noEntry
 		end 'refused'
 		let entry = entryTake(scheduler, kind: entryKindExit, handle: queue)
-		if not changeReadable(scheduler, entry: entry, flags: macosEvAddClear) 'unwatched'
+		if not changeHandle(scheduler, entry: entry, flags: macosEvAddClear, changes: oneChange) 'unwatched'
 			entryGive(scheduler, entry: entry)
 			closeFd(queue)
 			return noEntry
@@ -314,40 +331,23 @@
 		closeFd(queue)
 	end 'exitWatchFree'
 
-	// changeReadable makes a change of flags to the read filter alone of a handle's fd: a kqueue's descriptor has no other.
-	function changeReadable(scheduler Count, entry Count, flags Count) returns bool
-		let change = __Raw.wrappingAdd(threadBlockSwitch(__Raw.threadContext()), right: threadBlockEventsOffset)
-		fillKevent(change, ident: __Raw.loadWord(entry, offset: entryHandleOffset), filter: macosEvfiltRead, flags: flags, key: entry)
-		return not failed(checkedInt(__Raw.callImport6("kevent", arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: change, arg3: oneChange, arg4: noEvents, arg5: 0, arg6: noTimeout)))
-	end 'changeReadable'
-
-	// changeHandle makes a change of flags to both filters of a handle's fd.
-	function changeHandle(scheduler Count, entry Count, flags Count) returns bool
-		let changes = __Raw.wrappingAdd(threadBlockSwitch(__Raw.threadContext()), right: threadBlockEventsOffset)
-		let second = __Raw.wrappingAdd(changes, right: macosKeventBytes)
-		fillKevent(changes, ident: __Raw.loadWord(entry, offset: entryHandleOffset), filter: macosEvfiltRead, flags: flags, key: entry)
-		fillKevent(second, ident: __Raw.loadWord(entry, offset: entryHandleOffset), filter: macosEvfiltWrite, flags: flags, key: entry)
-		return not failed(checkedInt(__Raw.callImport6("kevent", arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: changes, arg3: 2, arg4: noEvents, arg5: 0, arg6: noTimeout)))
+	// changeHandle makes a change of flags to a handle's fd in the kqueue, and says whether it took it: to both its filters, or with
+	// oneChange to its read filter alone, which is all a kqueue's descriptor has.
+	function changeHandle(scheduler Count, entry Count, flags Count, changes Count) returns bool
+		let queue = __Raw.loadWord(scheduler, offset: schedEventQueueOffset)
+		let fd = __Raw.loadWord(entry, offset: entryHandleOffset)
+		return not failed(submitChanges(queue, ident: fd, flags: flags, fflags: noFilterFlags, key: entry, filter: macosEvfiltRead, changes: changes))
 	end 'changeHandle'
-
-	function fillKevent(change Count, ident Count, filter Count, flags Count, key Count)
-		__Raw.storeWord(change, offset: 0, value: ident)
-		__Raw.storeWord16(change, offset: macosKeventFilterOffset, value: filter)
-		__Raw.storeWord16(change, offset: macosKeventFlagsOffset, value: flags)
-		__Raw.storeWord32(change, offset: macosKeventFflagsOffset, value: 0)
-		__Raw.storeWord(change, offset: keventDataOffset, value: 0)
-		__Raw.storeWord(change, offset: macosKeventUdataOffset, value: key)
-	end 'fillKevent'
 
 	// entryUserNew gives a user event's entry a user event of its own, its address the event's ident and its key,
 	// which entryUserFree deletes.
 	function entryUserNew(scheduler Count, entry Count)
 		__Raw.storeWord(entry, offset: entryHandleOffset, value: __Raw.loadWord(scheduler, offset: schedEventQueueOffset))
-		changeUserEvent(__Raw.loadWord(entry, offset: entryHandleOffset), ident: entry, flags: macosEvAddClear, fflags: 0, key: entry)
+		changeUserEvent(__Raw.loadWord(entry, offset: entryHandleOffset), ident: entry, flags: macosEvAddClear, fflags: noFilterFlags, key: entry)
 	end 'entryUserNew'
 
 	function entryUserFree(scheduler Count, entry Count)
-		changeUserEvent(__Raw.loadWord(entry, offset: entryHandleOffset), ident: entry, flags: macosEvDelete, fflags: 0, key: entry)
+		changeUserEvent(__Raw.loadWord(entry, offset: entryHandleOffset), ident: entry, flags: macosEvDelete, fflags: noFilterFlags, key: entry)
 	end 'entryUserFree'
 
 	// eventSignal signals a user event's entry through its user event, from any thread.
