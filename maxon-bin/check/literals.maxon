@@ -104,14 +104,20 @@ function mapBoundOffset(c Checker, p ast.Project, ms ast.ModuleState, e ast.Node
 	return exprOffset(c, p: p, ms: ms, node: ms.tree().listAt(keysRef, index: 0) as ast.NodeID)
 end 'mapBoundOffset'
 
+// boundTypeOf is the type of the standard library that resolve bound the map literal or range value e to, or noType where
+// it bound it to none.
+function boundTypeOf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
+	let ref = try p.resolutionAt(ast.modIndex(c.modID)).decls.get(e as Count) otherwise return ast.noType
+	return declTypeOf(p, ms: ms, ref: ref)
+end 'boundTypeOf'
+
 // checkMapLit types a map literal, which makes the standard library's Map, the type that resolve bound the literal to:
 // a call of its static init, as maxon's literal is, with the keys and the values, each converted to its column.
 function checkMapLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, want ast.TypeID, wide bool, mutates errs diag.ErrorList) returns ast.TypeID
 	let keysRef = ast.collectionLitExprElemsRef(ms.tree(), id: e)
 	let valuesRef = ast.collectionLitExprValuesRef(ms.tree(), id: e)
-	var origin = ast.noType
-	let ref = try p.resolutionAt(ast.modIndex(c.modID)).decls.get(e as Count) otherwise return ast.noType
-	origin = declTypeOf(p, ms: ms, ref: ref)
+	let origin = boundTypeOf(c, p: p, ms: ms, e: e)
+	if origin == ast.noType then return ast.noType
 	var given = ast.TypeIDList.create(0)
 	if want != ast.noType and ast.originOf(ms.types, reads: p.types, t: want) == origin 'expected'
 		given = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: want).typeArgs)
@@ -144,6 +150,13 @@ function checkMapLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		failAt(c, p: p, ms: ms, node: e, code: diag.errExpressionError, msg: "a map literal makes the standard library's '{ast.libraryMapName}' through its static '{mapInitName}', which it does not declare", errs: errs)
 		return ast.noType
 	end 'noInit'
+	recordMapLitCall(c, p: p, ms: ms, e: e, init: init, args: args, off: off)
+	return t
+end 'checkMapLit'
+
+// recordMapLitCall records at e the call of the static init of the library's map, which builds a map literal, with the type
+// arguments args; a bound the arguments miss is refused at off.
+function recordMapLitCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, init ast.FuncID, args ast.TypeIDList, off diag.U32)
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).generics)
 	var info = ast.CallInfo.make(ast.CallKind.callStatic, fn: init, receiverTy: ast.noType)
 	info.typeArgs = args.clone()
@@ -152,8 +165,7 @@ function checkMapLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	c.typing.calls.insert(e as Count, value: info)
 	queueMethodBounds(c, p: p, ms: ms, off: off, method: init, args: args)
 	recordUse(c, call: e)
-	return t
-end 'checkMapLit'
+end 'recordMapLitCall'
 
 // rangeBounds is the number of bounds a range value gives its type's create, the first and the last or the end.
 let rangeBounds = 2 as Count
@@ -162,9 +174,8 @@ let rangeBounds = 2 as Count
 // type that resolve bound it to: a call of the type's static create with the two bounds, as maxon's range value is, each
 // converted to its parameter, so what a range is and which bounds it takes are the library's to say.
 function checkRangeExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
-	var t = ast.noType
-	let ref = try p.resolutionAt(ast.modIndex(c.modID)).decls.get(e as Count) otherwise return ast.noType
-	t = declTypeOf(p, ms: ms, ref: ref)
+	let t = boundTypeOf(c, p: p, ms: ms, e: e)
+	if t == ast.noType then return ast.noType
 	let create = methodNamed(p, ms: ms, t: t, name: ast.rangeCreateName)
 	if create == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: create).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: create).params.count() != rangeBounds 'noCreate'
 		failAt(c, p: p, ms: ms, node: e, code: diag.errExpressionError, msg: "a range value makes the standard library's '{nameOfType(p, ms: ms, t: t)}' through its static '{ast.rangeCreateName}' of the two bounds, which it does not declare", errs: errs)
@@ -190,53 +201,60 @@ function checkRangeExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: create).retTy
 end 'checkRangeExpr'
 
+// checkElementValue types an element of a tuple or of a literal, which holds a value: it is noType, with an error, for an
+// element that has none. noun is the tuple or the literal.
+function checkElementValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, wanted ast.TypeID, noun String, mutates errs diag.ErrorList) returns ast.TypeID
+	let t = checkExpecting(c, p: p, ms: ms, e: node, want: wanted, errs: errs)
+	if t == ast.noType then return ast.noType
+	if t == p.builtins.voidTy or t == p.builtins.neverTy 'noValue'
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errTypeMismatch, msg: "an element of a {noun} is an expression with no value", errs: errs)
+		return ast.noType
+	end 'noValue'
+	return t
+end 'checkElementValue'
+
 // addToColumn types an element and folds its type into the column, which gives whether it could.
 function addToColumn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates col Column, node ast.NodeID, mutates errs diag.ErrorList) returns bool
 	var wanted = col.ty
 	if not col.fixed and ast.isIntType(ms.types, reads: p.types, t: col.ty) then wanted = ast.noType
-	let t = checkExpecting(c, p: p, ms: ms, e: node, want: wanted, errs: errs)
+	let t = checkElementValue(c, p: p, ms: ms, node: node, wanted: wanted, noun: "literal", errs: errs)
 	if t == ast.noType then return false
 	let off = offsetOf(c, p: p, ms: ms, node: node)
-	if t == p.builtins.voidTy or t == p.builtins.neverTy 'noValue'
-		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "an element of a literal is an expression with no value", errs: errs)
-		return false
-	end 'noValue'
 	if col.fixed and ast.isTupleType(ms.types, reads: p.types, t: t) and isScalarKind(kindOfType(p, ms: ms, t: col.ty)) 'tuple'
 		// maxon converts each element to a stated scalar element as a cast does, which a tuple is no number for.
 		checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: node), code: diag.errUnsafeCast, msg: diag.invalidCast(tupleKindWords(p, ms: ms, t: t), target: castKindWord(p, ms: ms, t: col.ty)), errs: errs)
 		return false
 	end 'tuple'
-	if col.fixed 'stated'
-		return coerce(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), src: t, target: col.ty, wrong: Mismatch.argument(col.label.clone(), element: true), errs: errs)
-	end 'stated'
-	if col.ty == ast.noType 'first'
-		col.ty = bareRange(p, ms: ms, t: t)
-		col.constants = constantLiteral(c, p: p, ms: ms, node: node) != 0
-		return true
-	end 'first'
-	if ast.isIntType(ms.types, reads: p.types, t: col.ty) and ast.isIntType(ms.types, reads: p.types, t: t) 'integers'
-		if not requireCommonWord(c, p: p, ms: ms, off: exprOffset(c, p: p, ms: ms, node: node), a: col.ty, b: t, errs: errs) 'mixed'
-			return false
-		end 'mixed'
-		col.ty = joinTypes(c, p: p, ms: ms, off: off, clash: Clash.other, a: col.ty, b: t, errs: errs)
-		return col.ty != ast.noType
-	end 'integers'
-	col.constants = col.constants and constantLiteral(c, p: p, ms: ms, node: node) != 0
-	if col.constants 'constants'
-		let joined = joinedConstants(c, p: p, ms: ms, off: off, ta: col.ty, tb: t, errs: errs)
-		if joined != ast.noType 'joined'
-			col.ty = joined
-			col.joined = true
+	if not col.fixed 'folding'
+		if col.ty == ast.noType 'first'
+			col.ty = bareRange(p, ms: ms, t: t)
+			col.constants = constantLiteral(c, p: p, ms: ms, node: node) != 0
 			return true
-		end 'joined'
-	end 'constants'
-	let had = castKindWord(p, ms: ms, t: col.ty)
-	let got = castKindWord(p, ms: ms, t: t)
-	if col.mapNoun != "" and had != got 'otherKind'
-		// The first pair of a map literal fixes its columns, and a later one of another kind is refused where it is written.
-		checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: node), code: diag.errUnsupportedFeature, msg: diag.mapColumnOtherKind(col.mapNoun, column: articled(had), got: got), errs: errs)
-		return false
-	end 'otherKind'
+		end 'first'
+		if ast.isIntType(ms.types, reads: p.types, t: col.ty) and ast.isIntType(ms.types, reads: p.types, t: t) 'integers'
+			if not requireCommonWord(c, p: p, ms: ms, off: exprOffset(c, p: p, ms: ms, node: node), a: col.ty, b: t, errs: errs) 'mixed'
+				return false
+			end 'mixed'
+			col.ty = joinTypes(c, p: p, ms: ms, off: off, clash: Clash.other, a: col.ty, b: t, errs: errs)
+			return col.ty != ast.noType
+		end 'integers'
+		col.constants = col.constants and constantLiteral(c, p: p, ms: ms, node: node) != 0
+		if col.constants 'constants'
+			let joined = joinedConstants(c, p: p, ms: ms, off: off, ta: col.ty, tb: t, errs: errs)
+			if joined != ast.noType 'joined'
+				col.ty = joined
+				col.joined = true
+				return true
+			end 'joined'
+		end 'constants'
+		let had = castKindWord(p, ms: ms, t: col.ty)
+		let got = castKindWord(p, ms: ms, t: t)
+		if col.mapNoun != "" and had != got 'otherKind'
+			// The first pair of a map literal fixes its columns, and a later one of another kind is refused where it is written.
+			checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: node), code: diag.errUnsupportedFeature, msg: diag.mapColumnOtherKind(col.mapNoun, column: articled(had), got: got), errs: errs)
+			return false
+		end 'otherKind'
+	end 'folding'
 	return coerce(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), src: t, target: col.ty, wrong: Mismatch.argument(col.label.clone(), element: true), errs: errs)
 end 'addToColumn'
 
@@ -303,7 +321,7 @@ function columnType(p ast.Project, mutates ms ast.ModuleState, col Column, wide 
 		if rangeHi(ms.types, reads: p.types, t: col.ty).gt(ast.I128.i64Max()) then return p.builtins.anonU64Ty
 		return p.builtins.anon64Ty
 	end 'word'
-	return ast.internIntRange(ms.types, reads: p.types, aliasName: "", minVal: rangeLo(ms.types, reads: p.types, t: col.ty), maxVal: rangeHi(ms.types, reads: p.types, t: col.ty), inferred: true)
+	return spanningRange(p, ms: ms, a: col.ty, b: col.ty)
 end 'columnType'
 
 // bareRange is the range that a bare number spans, which a column of elements holds in place of the number; any other type
@@ -311,7 +329,7 @@ end 'columnType'
 function bareRange(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
 	if isConstFloat(p, ms: ms, t: t) then return p.builtins.anonFloatTy
 	if not isConstInt(p, ms: ms, t: t) then return t
-	return ast.internIntRange(ms.types, reads: p.types, aliasName: "", minVal: rangeLo(ms.types, reads: p.types, t: t), maxVal: rangeHi(ms.types, reads: p.types, t: t), inferred: true)
+	return spanningRange(p, ms: ms, a: t, b: t)
 end 'bareRange'
 
 // holdsBareNumbers is whether a collection stores numbers that no alias names, which a variable cannot hold: it could not

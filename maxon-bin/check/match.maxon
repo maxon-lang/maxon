@@ -175,7 +175,7 @@ function checkFallthrough(mutates c Checker, p ast.Project, ms ast.ModuleState, 
 	for i in 0 upto ms.tree().listLen(patternsRef) 'patterns'
 		let pattern = ms.tree().listAt(patternsRef, index: i) as ast.NodeID
 		if patternBindsNames(ms.tree(), pattern: pattern) 'binds'
-			let word = unionWordOf(p, ms: ms, t: st)
+			let word = caseNoun(p, ms: ms, t: st)
 			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: pattern), code: diag.errUnsupportedFeature, msg: "Unsupported: `and fallthrough` into the payload-binding arm '{ast.patternCaseName(ms.tree(), id: pattern)}' of `{word} {nameOfType(p, ms: ms, t: st)}` — the preceding arm matched a DIFFERENT case, so on that edge these bindings would destructure a case the value does not hold (reading another case's slots, or a slot that arm already moved out and nulled). Fall through into a payload-free arm, or give this arm its own body", errs: errs)
 			return
 		end 'binds'
@@ -191,10 +191,11 @@ function patternBindsNames(tree ast.Tree, pattern ast.NodeID) returns bool
 	return false
 end 'patternBindsNames'
 
-function unionWordOf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
+// caseNoun is how a message names the kind of the type t that has cases.
+function caseNoun(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
 	if kindOfType(p, ms: ms, t: t) == ast.TypeKind.enumTy then return enumWord
 	return unionWord
-end 'unionWordOf'
+end 'caseNoun'
 
 // checkSubject refuses a subject that cannot be matched on: at the first arm's pattern where that is a literal, whose type is
 // not the subject's (E2028), as maxon refuses it, and otherwise at the subject.
@@ -381,8 +382,7 @@ function checkExhaustive(c Checker, p ast.Project, ms ast.ModuleState, core ast.
 	if hasCases(p, ms: ms, t: st) 'cases'
 		let orig = ast.originOf(ms.types, reads: p.types, t: st)
 		if state.seen.count() < ast.typeEntry(ms.types, reads: p.types, t: orig).cases.count() 'missing'
-			var word = unionWord
-			if kindOfType(p, ms: ms, t: st) == ast.TypeKind.enumTy then word = enumWord
+			let word = caseNoun(p, ms: ms, t: st)
 			let missing = missingCases(p, ms: ms, orig: orig, state: state, separator: ", ")
 			checkFailFixed(c.modID, off: off, code: diag.errMatchNotExhaustive, msg: diag.enumMatchNotExhaustive(word, typeName: ast.typeEntry(ms.types, reads: p.types, t: orig).name, missing: missing), fix: trappedCasesFix(p, ms: ms, core: core, orig: orig, state: state, isExpr: isExpr), errs: errs)
 		end 'missing'
@@ -454,14 +454,11 @@ function checkCasePattern(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "a case pattern needs an enum or union subject, found {nameOfType(p, ms: ms, t: st)}", errs: errs)
 		return
 	end 'notCases'
-	let isEnum = kindOfType(p, ms: ms, t: st) == ast.TypeKind.enumTy
-	var word = unionWord
-	if isEnum then word = enumWord
 	let orig = ast.originOf(ms.types, reads: p.types, t: st)
 	var caseIdx = 0 as Count
 	let found = ast.typeEntry(ms.types, reads: p.types, t: orig).findCase(caseName)
 	if not found.isSome() 'unknown'
-		reportUnknownCase(c, off: off, word: word, caseName: caseName, errs: errs)
+		reportUnknownCase(c, off: off, word: caseNoun(p, ms: ms, t: st), caseName: caseName, errs: errs)
 		return
 	end 'unknown'
 	match consumes found 'index'
@@ -545,7 +542,7 @@ function checkLiteralPattern(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	if isConstInt(p, ms: ms, t: t) and ast.isIntType(ms.types, reads: p.types, t: st) 'integer'
 		var expected = st
 		if isConstInt(p, ms: ms, t: st) then expected = p.builtins.anon64Ty
-		_ = coerce(c, p: p, ms: ms, node: value, at: exprOffset(c, p: p, ms: ms, node: value), src: t, target: expected, wrong: Mismatch.expectedGot, errs: errs)
+		_ = coerceExpected(c, p: p, ms: ms, node: value, src: t, target: expected, errs: errs)
 		return
 	end 'integer'
 	checkFail(c.modID, off: off, code: diag.errMatchTypeMismatch, msg: diag.patternTypeMismatch(clashName(p, ms: ms, t: t, other: st), scrutinee: clashName(p, ms: ms, t: st, other: t)), errs: errs)

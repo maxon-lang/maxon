@@ -226,13 +226,8 @@ end 'checkTupleLit'
 
 // checkTupleElement types one element of a tuple literal and gives the type it has in the tuple.
 function checkTupleElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, wanted ast.TypeID, want ast.TypeID, index Count, wide bool, mutates errs diag.ErrorList) returns ast.TypeID
-	let t = checkExpecting(c, p: p, ms: ms, e: node, want: wanted, errs: errs)
+	let t = checkElementValue(c, p: p, ms: ms, node: node, wanted: wanted, noun: "tuple", errs: errs)
 	if t == ast.noType then return ast.noType
-	let off = offsetOf(c, p: p, ms: ms, node: node)
-	if t == p.builtins.voidTy or t == p.builtins.neverTy 'noValue'
-		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "an element of a tuple is an expression with no value", errs: errs)
-		return ast.noType
-	end 'noValue'
 	if wanted != ast.noType 'stated'
 		let elementPlace = "element {index} of tuple {nameOfType(p, ms: ms, t: want)}"
 		if not coerce(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), src: t, target: wanted, wrong: Mismatch.assignment(elementPlace.clone(), bare: elementPlace), errs: errs) 'badType'
@@ -639,13 +634,16 @@ end 'checkCaseListMember'
 function checkCaseMember(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, member String, nt ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let off = offsetOf(c, p: p, ms: ms, node: e)
 	let isEnum = kindOfType(p, ms: ms, t: nt) == ast.TypeKind.enumTy
-	var word = unionWord
-	if isEnum then word = enumWord
 	let orig = ast.originOf(ms.types, reads: p.types, t: nt)
 	var caseIndex = 0 as Count
-	match consumes ast.typeEntry(ms.types, reads: p.types, t: orig).findCase(member) 'found'
+	let found = ast.typeEntry(ms.types, reads: p.types, t: orig).findCase(member)
+	if not found.isSome() 'unknown'
+		reportUnknownCase(c, off: exprOffset(c, p: p, ms: ms, node: e), word: caseNoun(p, ms: ms, t: nt), caseName: member, errs: errs)
+		return ast.noType
+	end 'unknown'
+	match consumes found 'found'
 		some(i) then caseIndex = i
-		none then return unknownCase(c, off: exprOffset(c, p: p, ms: ms, node: e), word: word, member: member, errs: errs)
+		none then break
 	end 'found'
 	if not isEnum and ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(caseIndex).payload.count() > 0 'payload'
 		checkFail(c.modID, off: off, code: diag.errCallArgCountMismatch, msg: "case '{member}' carries a payload: construct it with arguments", errs: errs)
@@ -658,11 +656,6 @@ function checkCaseMember(mutates c Checker, p ast.Project, ms ast.ModuleState, e
 	c.typing.members.insert(e as Count, value: info)
 	return nt
 end 'checkCaseMember'
-
-function unknownCase(c Checker, off diag.U32, word String, member String, mutates errs diag.ErrorList) returns ast.TypeID
-	checkFail(c.modID, off: off, code: diag.errEnumUnknownCase, msg: diag.enumUnknownCase(word, caseName: member), errs: errs)
-	return ast.noType
-end 'unknownCase'
 
 // checkValueMember types a field of a record value, and '.name', '.ordinal' and '.rawValue' of an enum or a union value.
 function checkValueMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID

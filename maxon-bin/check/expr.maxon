@@ -385,9 +385,7 @@ function closureSelfField(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		some(i) then index = i
 		none then return ast.noType
 	end 'field'
-	let level = table.predecessor(c.outers.count())
-	let frame = c.activeClosure
-	let holder = captureFrom(c, p: p, ms: ms, frame: frame, level: level, use: e, refs: 0 as ast.NodeID, name: ast.receiverName, errs: errs)
+	let holder = captureOuter(c, p: p, ms: ms, use: e, name: ast.receiverName, errs: errs)
 	if holder == ast.noLocal then return ast.noType
 	c.typing.names.insert(e as Count, value: ast.NameInfo.selfFieldName(name.clone(), fieldIndex: index, holder: holder))
 	return ast.fieldType(ms.types, reads: p.types, owner: rt, index: index)
@@ -481,9 +479,7 @@ function closureReceiver(mutates c Checker, p ast.Project, mutates ms ast.Module
 		return ast.noType
 	end 'noReceiver'
 	ms.ownTree.appendCaptureRefs(e, depth: c.outers.count())
-	let level = table.predecessor(c.outers.count())
-	let frame = c.activeClosure
-	let holder = captureFrom(c, p: p, ms: ms, frame: frame, level: level, use: e, refs: 0 as ast.NodeID, name: ast.receiverName, errs: errs)
+	let holder = captureOuter(c, p: p, ms: ms, use: e, name: ast.receiverName, errs: errs)
 	if holder == ast.noLocal then return ast.noType
 	ms.ownTree.becomeCapturedReceiver(e)
 	c.typing.names.insert(e as Count, value: ast.NameInfo.localName(holder))
@@ -826,9 +822,7 @@ function checkIntegerOp(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		if lConst 'constLeft'
 			shifted = p.builtins.anon64Ty
 		end 'constLeft' else if anonymousInt(p, ms: ms, t: l) 'anonymousLeft'
-			let word = wordOf(c, p: p, ms: ms, off: off, l: l, r: l, errs: errs)
-			setOperand(c, node: e, operand: word)
-			return exactResult(p, ms: ms, op: op, l: l, r: r, word: word)
+			return exactWordResult(c, p: p, ms: ms, off: off, e: e, op: op, l: l, r: r, wordRight: l, errs: errs)
 		end 'anonymousLeft'
 		setOperand(c, node: e, operand: shifted)
 		return shifted
@@ -842,18 +836,12 @@ function checkIntegerOp(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'masked'
 	if isLogicalOp(op) and (anonymousInt(p, ms: ms, t: l) and anonymousInt(p, ms: ms, t: r)) 'anonymousBitwise'
 		// With no alias to keep, the result is the span its operands' bits give, as any other operator's is.
-		let word = wordOf(c, p: p, ms: ms, off: off, l: l, r: r, errs: errs)
-		if word == ast.noType then return ast.noType
-		setOperand(c, node: e, operand: word)
-		return exactResult(p, ms: ms, op: op, l: l, r: r, word: word)
+		return exactWordResult(c, p: p, ms: ms, off: off, e: e, op: op, l: l, r: r, wordRight: r, errs: errs)
 	end 'anonymousBitwise'
 	if (op == "or" or op == "xor") and leavesAlias(p, ms: ms, l: l, r: r) 'unnamed'
 		// An operand the alias of the other does not hold takes the result out of the alias, as maxon's does: it is the span
 		// the operands' bits give (`b xor -1` of an `int(0 to 100)` is negative).
-		let word = wordOf(c, p: p, ms: ms, off: off, l: l, r: r, errs: errs)
-		if word == ast.noType then return ast.noType
-		setOperand(c, node: e, operand: word)
-		return exactResult(p, ms: ms, op: op, l: l, r: r, word: word)
+		return exactWordResult(c, p: p, ms: ms, off: off, e: e, op: op, l: l, r: r, wordRight: r, errs: errs)
 	end 'unnamed'
 	if isLogicalOp(op) 'bitwise'
 		let t = unifyInts(c, p: p, ms: ms, off: off, clash: Clash.operator(op.clone()), l: l, r: r, errs: errs)
@@ -894,6 +882,16 @@ function exactResult(p ast.Project, mutates ms ast.ModuleState, op String, l ast
 	let computed = arithmetic(op, l: typeSpan(ms.types, reads: p.types, t: l), r: typeSpan(ms.types, reads: p.types, t: r))
 	return exactType(p, ms: ms, word: word, lo: computed.span.lo, hi: computed.span.hi)
 end 'exactResult'
+
+// exactWordResult types the operator e, of op on l and r, as the exact range of its result in the word that holds l and
+// wordRight, which it records as the operand: r, or l for a shift, whose count is no part of the word. It is noType where
+// no word holds them.
+function exactWordResult(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, e ast.NodeID, op String, l ast.TypeID, r ast.TypeID, wordRight ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let word = wordOf(c, p: p, ms: ms, off: off, l: l, r: wordRight, errs: errs)
+	if word == ast.noType then return ast.noType
+	setOperand(c, node: e, operand: word)
+	return exactResult(p, ms: ms, op: op, l: l, r: r, word: word)
+end 'exactWordResult'
 
 // maskedAlias is the alias of the one named operand of an 'and' whose other operand it does not hold, where it holds the
 // result all the same: the bits of a non-negative operand bound the result to between 0 and that operand, whatever the
@@ -1586,13 +1584,7 @@ function checkTryHandler(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let statement = c.statement
 	let body = ast.handlerBlockBodyRef(ms.tree(), id: handler)
 	let binding = ast.tryBinding(ms.tree(), e: e)
-	pushScope(c)
-	if binding == "" 'anonymous'
-		checkStmts(c, p: p, ms: ms, body: body, errs: errs)
-	end 'anonymous' else 'named'
-		checkHandlerBinding(c, p: p, ms: ms, s: e, binding: binding, errors: errors, body: body, requireMatch: false, errs: errs)
-	end 'named'
-	popScope(c)
+	checkHandlerScope(c, p: p, ms: ms, s: e, binding: binding, errors: errors, body: body, errs: errs)
 	c.statement = statement
 	c.expect = want
 	// Asked once the handler is checked, which knows which of its calls never come back.

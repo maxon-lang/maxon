@@ -577,7 +577,7 @@ function rangeCallEffects(mutates r Ranges, p ast.Project, ms ast.ModuleState, i
 		var effect = ast.intrinsicCountEffect(chosen)
 		if chosen == ast.Intrinsic.intrNone then effect = receiverEffect(p, ms: ms, info: info, receiverType: typeOf(r, e: receiver))
 		rangeReceiverChanged(r, p: p, ms: ms, e: receiver, effect: effect, keepsTables: receiverKeepsTables(p, ms: ms, info: info))
-		if info.intrinsic == ast.Intrinsic.intrSideTableExtend then rangeExtended(r, p: p, ms: ms, side: receiver, table: argumentAt(info, i: 0))
+		if info.intrinsic == ast.Intrinsic.intrSideTableExtend then rangeExtended(r, p: p, ms: ms, side: receiver, table: orderedAt(info.ordered, i: 0))
 	end 'receiverChanges'
 end 'rangeCallEffects'
 
@@ -716,10 +716,10 @@ function rangeAccess(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.
 	let twin = accessTwin(p, ms: ms, checked: checked)
 	let width = ast.intrinsicWidth(info.intrinsic)
 	let index = args.first.clone()
-	let endAt = argumentAt(info, i: 1)
-	let proof = rangeProof(r, p: p, ms: ms, at: indexArgument(info), receiver: receiver, requirement: requirement, index: index, since: args.sinceFirst, endAt: endAt, endSpan: args.second, endSince: args.sinceSecond)
+	let endAt = orderedAt(info.ordered, i: 1)
+	let proof = rangeProof(r, p: p, ms: ms, at: orderedAt(info.ordered, i: 0), receiver: receiver, requirement: requirement, index: index, since: args.sinceFirst, endAt: endAt, endSpan: args.second, endSince: args.sinceSecond)
 	let keyed = ast.originOf(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: receiver))) == p.builtins.tableOrigin
-	let proven = not isDead(r, s: r.st) and (provesPrecondition(requirement, least: proof.least, lowest: proof.lowest, width: width, between: proof.between) or keyed and provesStoredKey(r, p: p, ms: ms, at: indexArgument(info), receiver: receiver))
+	let proven = not isDead(r, s: r.st) and (provesPrecondition(requirement, least: proof.least, lowest: proof.lowest, width: width, between: proof.between) or keyed and provesStoredKey(r, p: p, ms: ms, at: orderedAt(info.ordered, i: 0), receiver: receiver))
 	if not r.probing 'record'
 		var chosen = info.clone()
 		chosen.fn = checked
@@ -733,15 +733,15 @@ function rangeAccess(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.
 	end 'inside'
 	let checkedIntrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: checked).intrinsic
 	if twin == checked and requirement == ast.Precondition.requiresRange 'run'
-		if not r.probing then rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: unprovenRunText(ms.tree(), call: e, receiver: receiver, start: indexArgument(info), endAt: endAt))
+		if not r.probing then rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: unprovenRunText(ms.tree(), call: e, receiver: receiver, start: orderedAt(info.ordered, i: 0), endAt: endAt))
 		return checkedIntrinsic
 	end 'run'
 	if twin == checked and ast.originOf(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: receiver))) == p.builtins.sideTableOrigin 'side'
-		if not r.probing then rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: unprovenSideText(ms.tree(), call: e, receiver: receiver, key: indexArgument(info)))
+		if not r.probing then rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: unprovenSideText(ms.tree(), call: e, receiver: receiver, key: orderedAt(info.ordered, i: 0)))
 		return checkedIntrinsic
 	end 'side'
 	if twin == checked 'keyed'
-		if not r.probing then rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: unprovenKeyText(ms.tree(), call: e, receiver: receiver, key: indexArgument(info)))
+		if not r.probing then rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: unprovenKeyText(ms.tree(), call: e, receiver: receiver, key: orderedAt(info.ordered, i: 0)))
 		return checkedIntrinsic
 	end 'keyed'
 	let t = ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: receiver))
@@ -758,11 +758,11 @@ function rangeAccess(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.
 	let err = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: checked).errTy
 	if requirement == ast.Precondition.requiresRange 'run'
 		let ordered = not proof.lowest.isNeg() and not proof.between.isNeg()
-		let why = Unchecked.run(receiver, start: indexArgument(info), endIndex: endAt, ordered: ordered, within: not proof.least.isNeg(), count: countText(p, ms: ms, t: t))
+		let why = Unchecked.run(receiver, start: orderedAt(info.ordered, i: 0), endIndex: endAt, ordered: ordered, within: not proof.least.isNeg(), count: countText(p, ms: ms, t: t))
 		rangeFallible(r, p: p, ms: ms, site: e, err: err, why: why)
 		return checkedIntrinsic
 	end 'run'
-	rangeFallible(r, p: p, ms: ms, site: e, err: err, why: Unchecked.access(receiver, index: indexArgument(info), requirement: requirement, width: width, count: countText(p, ms: ms, t: t)))
+	rangeFallible(r, p: p, ms: ms, site: e, err: err, why: Unchecked.access(receiver, index: orderedAt(info.ordered, i: 0), requirement: requirement, width: width, count: countText(p, ms: ms, t: t)))
 	return checkedIntrinsic
 end 'rangeAccess'
 
@@ -813,17 +813,8 @@ function rangeProvenCovered(mutates r Ranges, e ast.NodeID)
 	r.handlers.get(last).proven = e
 end 'rangeProvenCovered'
 
-// indexArgument is the first argument of a call, the index of an access, or 0 for a call with none.
-function indexArgument(info ast.CallInfo) returns ast.NodeID
-	return argumentAt(info, i: 0)
-end 'indexArgument'
-
-// argumentAt is the argument i of a call, or 0 for a call with no such argument.
-function argumentAt(info ast.CallInfo, i Count) returns ast.NodeID
-	return orderedAt(info.ordered, i: i)
-end 'argumentAt'
-
-// orderedAt is the node i of a list in the order of a call's parameters or a record's fields, or 0 past its end.
+// orderedAt is the node i of a list in the order of a call's parameters or a record's fields, or 0 past its end: the first
+// argument of a call is the index of an access, and a call with none has no such node.
 function orderedAt(ordered ast.NodeIDList, i Count) returns ast.NodeID
 	for (k, node) in ordered.enumerated() 'nodes'
 		if k == i then return node
@@ -1098,7 +1089,7 @@ function addTablesWithin(p ast.Project, ms ast.ModuleState, place Place, t ast.T
 		tables.push(place.clone())
 		return
 	end 'table'
-	if ast.typeKind(ms.types, reads: p.types, t: content) != ast.TypeKind.record or ast.typeEntry(ms.types, reads: p.types, t: content).typeArgs.count() > 0 then return
+	if not ast.isPlainRecord(ms.types, reads: p.types, t: content) then return
 	for (f, field) in ast.typeEntry(ms.types, reads: p.types, t: content).fields.enumerated() 'fields'
 		match consumes placeField(place, field: f as Count) 'field'
 			some(inner) then addTablesWithin(p, ms: ms, place: inner, t: field.ty, tables: tables)

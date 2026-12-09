@@ -118,14 +118,17 @@ function checkFieldDefaults(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		c.defaultAt = fieldNameOffset(c, p: p, ms: ms, defaultExpr: defaultExpr, name: ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).name)
 		c.defaultOwner = tid
 		c.defaultField = i
-		let t = checkExpecting(c, p: p, ms: ms, e: defaultExpr, want: fieldTy, errs: errs)
+		checkDefaultAs(c, p: p, ms: ms, defaultExpr: defaultExpr, ty: fieldTy, errs: errs)
 		c.defaultNode = 0 as ast.NodeID
-		if t != ast.noType 'typed'
-			_ = coerce(c, p: p, ms: ms, node: defaultExpr, at: exprOffset(c, p: p, ms: ms, node: defaultExpr), src: t, target: fieldTy, wrong: Mismatch.expectedGot, errs: errs)
-		end 'typed'
-		finishUses(c)
 	end 'each'
 end 'checkFieldDefaults'
+
+// checkDefaultAs types the default of a field or a parameter as a value of the type ty, and keeps the calls it records.
+function checkDefaultAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, defaultExpr ast.NodeID, ty ast.TypeID, mutates errs diag.ErrorList)
+	let t = checkExpecting(c, p: p, ms: ms, e: defaultExpr, want: ty, errs: errs)
+	if t != ast.noType then _ = coerceExpected(c, p: p, ms: ms, node: defaultExpr, src: t, target: ty, errs: errs)
+	finishUses(c)
+end 'checkDefaultAs'
 
 // takePendingDefault reports the refusal of the default of field of owner at the record literal that leaves the field to it, the
 // first such literal alone.
@@ -163,11 +166,7 @@ function checkParamDefaults(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		end 'callerLocation'
 		enterContext(c, p: p, ms: ms, f: ast.noFunc, owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).ownerTy, calls: true)
 		startUses(c, node: defaultExpr, inField: true)
-		let t = checkExpecting(c, p: p, ms: ms, e: defaultExpr, want: paramTy, errs: errs)
-		if t != ast.noType 'typed'
-			_ = coerce(c, p: p, ms: ms, node: defaultExpr, at: exprOffset(c, p: p, ms: ms, node: defaultExpr), src: t, target: paramTy, wrong: Mismatch.expectedGot, errs: errs)
-		end 'typed'
-		finishUses(c)
+		checkDefaultAs(c, p: p, ms: ms, defaultExpr: defaultExpr, ty: paramTy, errs: errs)
 	end 'each'
 end 'checkParamDefaults'
 
@@ -179,7 +178,7 @@ function checkCallerLocationDefault(mutates c Checker, p ast.Project, mutates ms
 	var t = p.builtins.stringTy
 	if location == ast.CallerLocation.line then t = ast.internConstInt(ms.types, reads: p.types, val: ast.I128.fromCount(firstLine))
 	recordType(c, e: e, t: t)
-	_ = coerce(c, p: p, ms: ms, node: e, at: exprOffset(c, p: p, ms: ms, node: e), src: t, target: paramTy, wrong: Mismatch.expectedGot, errs: errs)
+	_ = coerceExpected(c, p: p, ms: ms, node: e, src: t, target: paramTy, errs: errs)
 end 'checkCallerLocationDefault'
 
 // firstLine is the number of the first line of a file, and lastLine the largest that the 32 bits which count them hold.
@@ -323,6 +322,12 @@ function lendsInSelf(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDec
 	return lent > 0
 end 'lendsInSelf'
 
+// lendsReceiverByAddress is whether the call of info lends a place inside its receiver by address, which a bound call does
+// not: its receiver is no argument of its own.
+function lendsReceiverByAddress(c Checker, p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns bool
+	return info.kind != ast.CallKind.callBound and ast.lendsByAddress(p, typing: c.typing, module: c.modID, ft: ms.funcs, funcReads: p.funcs, f: info.fn)
+end 'lendsReceiverByAddress'
+
 // placeInSelf is whether e is a place inside self that has a word of its own: a field of self or of such a place, or what a
 // call that lends by address gives of one. Self itself is the caller's, passed as a value.
 function placeInSelf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
@@ -346,9 +351,7 @@ function placeInSelf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID)
 			return steps > 0
 		end 'self' else if k == ast.NodeKind.callExpr and c.typing.calls.has(at as Count) 'call'
 			let info = (try c.typing.calls.get(at as Count) otherwise panic("table: no value was recorded for the key"))
-			if info.kind == ast.CallKind.callBound or not ast.lendsByAddress(p, typing: c.typing, module: c.modID, ft: ms.funcs, funcReads: p.funcs, f: info.fn) 'value'
-				return false
-			end 'value'
+			if not lendsReceiverByAddress(c, p: p, ms: ms, info: info) then return false
 			let receiver = ast.callReceiver(ms.tree(), e: at, kind: info.kind)
 			if receiver == 0 then return false
 			at = ast.through(ms.tree(), e: receiver)

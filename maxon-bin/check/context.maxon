@@ -539,6 +539,11 @@ function isMutableLocal(l ast.LocalEntry) returns bool
 	return l.isVar or (l.isParam and ast.isByAddress(l.conv))
 end 'isMutableLocal'
 
+// isTypedName is whether e is a name expression that has been typed as naming something, which nameInfoOf then gives.
+function isTypedName(c Checker, ms ast.ModuleState, e ast.NodeID) returns bool
+	return ms.tree().kindOf(e) == ast.NodeKind.nameExpr and c.typing.names.has(e as Count)
+end 'isTypedName'
+
 // nameInfoOf is what a name expression was typed as naming.
 function nameInfoOf(typing ast.Typing, node ast.NodeID) returns borrowed ast.NameInfo
 	return typing.names.expect(node as Count, what: "name")
@@ -924,6 +929,11 @@ export function coerce(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	return false
 end 'coerce'
 
+// coerceExpected is coerce of the value of node where its type is expected, which a refusal reports at the value.
+function coerceExpected(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, src ast.TypeID, target ast.TypeID, mutates errs diag.ErrorList) returns bool
+	return coerce(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), src: src, target: target, wrong: Mismatch.expectedGot, errs: errs)
+end 'coerceExpected'
+
 // coerceRawValue coerces the value at node, an enum's case, to target as the raw value of its case, of the type raw.
 function coerceRawValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, raw ast.TypeID, target ast.TypeID, wrong Mismatch, mutates errs diag.ErrorList) returns bool
 	if not coerce(c, p: p, ms: ms, node: node, at: at, src: raw, target: target, wrong: wrong, errs: errs) then return false
@@ -941,7 +951,7 @@ end 'failMismatch'
 function refusedConstant(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
 	let node = ast.through(ms.tree(), e: e)
 	if c.refusedCasts.has(node as Count) then return ast.nodeType(c.typing, node: ast.castExprE(ms.tree(), id: node))
-	if ms.tree().kindOf(node) != ast.NodeKind.nameExpr or not c.typing.names.has(node as Count) then return ast.noType
+	if not isTypedName(c, ms: ms, e: node) then return ast.noType
 	let info = nameInfoOf(c.typing, node: node)
 	if info.kind != ast.NameKind.nameLocal then return ast.noType
 	let entry = c.typing.localAt(info.local as Count)
@@ -1504,17 +1514,20 @@ export function queueBounds(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	let at = c.aliasAt if c.declaringAlias else off
 	for i in 0 upto params.count() 'each'
 		// An erased argument meets no bound: the code it is erased in never reads it (inferRest).
-		if (try args.get(i) otherwise panic("args: index out of range")) == p.builtins.erasedTy then continue 'each'
+		let arg = try args.get(i) otherwise panic("args: index out of range")
+		if arg == p.builtins.erasedTy then continue 'each'
 		let pid = params.get(i)
 		let bCount = ast.typeEntry(ms.types, reads: p.types, t: pid).bounds.count()
 		let stdB = ast.typeEntry(ms.types, reads: p.types, t: pid).boundIface
-		if stdB != ast.noType 'hasStd'
-			c.pendingBounds.push(PendingBound.make(c.modID, off: at, paramTy: pid, argTy: try args.get(i) otherwise panic("args: index out of range"), ifaceTy: stdB, withinFn: c.boundedFn, inFn: c.rootFn, hasMethod: false, methodFn: ast.noFunc))
-		end 'hasStd'
-		for bi in 0 upto bCount 'eachB'
-			let declared = ast.typeEntry(ms.types, reads: p.types, t: pid).boundAt(bi).ifaceTy
-			let iface = ast.substituteType(ms.types, reads: p.types, t: declared, params: params, args: args)
-			c.pendingBounds.push(PendingBound.make(c.modID, off: at, paramTy: pid, argTy: try args.get(i) otherwise panic("args: index out of range"), ifaceTy: iface, withinFn: c.boundedFn, inFn: c.rootFn, hasMethod: false, methodFn: ast.noFunc))
+		// Step 0 is the parameter's own interface bound, the rest are its declared bounds.
+		for bi in 0 upto bCount + 1 'eachB'
+			var iface = stdB
+			if bi == 0 and stdB == ast.noType then continue 'eachB'
+			if bi > 0 'declared'
+				let declared = ast.typeEntry(ms.types, reads: p.types, t: pid).boundAt(bi - 1).ifaceTy
+				iface = ast.substituteType(ms.types, reads: p.types, t: declared, params: params, args: args)
+			end 'declared'
+			c.pendingBounds.push(PendingBound.make(c.modID, off: at, paramTy: pid, argTy: arg, ifaceTy: iface, withinFn: c.boundedFn, inFn: c.rootFn, hasMethod: false, methodFn: ast.noFunc))
 		end 'eachB'
 	end 'each'
 end 'queueBounds'

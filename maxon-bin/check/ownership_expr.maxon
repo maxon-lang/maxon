@@ -86,6 +86,14 @@ function staleRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	failFixed(o, p: p, site: fact.site, code: diag.errExclusivity, msg: diag.lentStillUsed(fact.dest.name.clone(), holder: holder, line: line, advice: advice), fix: fix)
 end 'staleRead'
 
+// failLentHeld refuses, at site, the change of place while the let holder, bound to the borrowed result bound, is held, as why
+// says, with the fix that lentRepair gives.
+function failLentHeld(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, place String, holder String, why String, bound ast.NodeID)
+	var advice as String
+	let fix = lentRepair(o, p: p, ms: ms, holder: holder, bound: bound, advice: advice)
+	failFixed(o, p: p, site: site, code: diag.errExclusivity, msg: diag.lentHeldHere(place.clone(), holder: holder, why: why, advice: advice), fix: fix)
+end 'failLentHeld'
+
 // lentRepair is the fix of a change of what the let holder, bound to the borrowed result bound, holds: a copy of what it is
 // bound to, where it can be copied. It sets advice to how the change is made right: that copy, or the change made after the
 // let's last use; where the fix is a choice, the advice names both choices.
@@ -331,9 +339,7 @@ end 'lentBase'
 function lendsWritably(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns bool
 	let info = ownCall(o, node: call).clone()
 	if ast.lendsToChange(info.result, selfConv: info.selfConv) then return true
-	if info.kind == ast.CallKind.callBound or not ast.lendsByAddress(p, typing: o.c.typing, module: o.c.modID, ft: ms.funcs, funcReads: p.funcs, f: info.fn) 'value'
-		return false
-	end 'value'
+	if not lendsReceiverByAddress(o.c, p: p, ms: ms, info: info) then return false
 	let receiver = ast.callReceiver(ms.tree(), e: call, kind: info.kind)
 	return receiver != 0 and mayChangeReceiver(o, p: p, ms: ms, receiver: receiver)
 end 'lendsWritably'
@@ -704,10 +710,7 @@ function lentChanged(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 		let local = stale.get(next)
 		let why = heldWhy(o, p: p, ms: ms, local: local)
 		if why != "" 'held'
-			let holder = o.c.typing.localAt(local as Count).name.clone()
-			var advice as String
-			let fix = lentRepair(o, p: p, ms: ms, holder: holder, bound: pr.bound, advice: advice)
-			failFixed(o, p: p, site: site, code: diag.errExclusivity, msg: diag.lentHeldHere(lender.clone(), holder: holder, why: why, advice: advice), fix: fix)
+			failLentHeld(o, p: p, ms: ms, site: site, place: lender, holder: o.c.typing.localAt(local as Count).name.clone(), why: why, bound: pr.bound)
 			return true
 		end 'held'
 		o.stale.push(OwnStale.make(local, site: site, place: lender.clone(), bound: pr.bound if local == pr.lender else 0 as ast.NodeID))
@@ -807,9 +810,7 @@ function applyStale(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 			why = "'{holder}' is lent to the coroutine of an `async` call until its promise is awaited"
 		end 'coroutine'
 		if why != "" 'held'
-			var advice as String
-			let fix = lentRepair(o, p: p, ms: ms, holder: holder, bound: st.bound, advice: advice)
-			failFixed(o, p: p, site: st.site, code: diag.errExclusivity, msg: diag.lentHeldHere(st.place.clone(), holder: holder, why: why, advice: advice), fix: fix)
+			failLentHeld(o, p: p, ms: ms, site: st.site, place: st.place, holder: holder, why: why, bound: st.bound)
 			continue 'each'
 		end 'held'
 		if out.dead then continue 'each'

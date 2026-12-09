@@ -156,7 +156,8 @@ function verifyFirstHops(c Checker, p ast.Project, ms ast.ModuleState, mutates e
 			walkFirstHops(c, p: p, ms: ms, posted: posted.kind, f: posted.kind, visited: visited, reported: reported, errs: errs)
 			continue 'posted'
 		end 'own'
-		reportForeign(c, p: p, ms: ms, node: posted.node, posted: posted.kind, via: posted.kind, reported: reported, errs: errs)
+		let kind = publishedKind(p, ms: ms, f: posted.kind)
+		if kind != ast.noFunc then reportFirstHop(c, p: p, ms: ms, node: posted.node, kind: kind, posted: posted.kind, via: posted.kind, reported: reported, errs: errs)
 	end 'posted'
 end 'verifyFirstHops'
 
@@ -166,9 +167,7 @@ function walkFirstHops(c Checker, p ast.Project, ms ast.ModuleState, posted ast.
 	var hops = UnpolicedSends.create(0)
 	unpolicedSendsOf(c, p: p, ms: ms, f: f, visited: visited, found: hops)
 	for hop in hops 'hops'
-		if reported.has(hop.node as Count) then continue 'hops'
-		reported.insert(hop.node as Count, value: true)
-		checkFail(c.modID, off: ms.tree().reportStartOf(hop.node), code: diag.errPolicyFedFromOutside, msg: fedFromOutside(p, ms: ms, kind: hop.kind, posted: posted, via: hop.via), errs: errs)
+		reportFirstHop(c, p: p, ms: ms, node: hop.node, kind: hop.kind, posted: posted, via: hop.via, reported: reported, errs: errs)
 	end 'hops'
 end 'walkFirstHops'
 
@@ -191,14 +190,13 @@ function unpolicedSendsOf(c Checker, p ast.Project, ms ast.ModuleState, f ast.Fu
 	end 'calls'
 end 'unpolicedSendsOf'
 
-// reportForeign reports, at node, a first hop of the posted kind that via, a function of another module, makes, by what its
-// module published: a kind with no policy it sends, if any.
-function reportForeign(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, posted ast.FuncID, via ast.FuncID, mutates reported BoolIntMap, mutates errs diag.ErrorList)
-	let kind = publishedKind(p, ms: ms, f: via)
-	if kind == ast.noFunc or reported.has(node as Count) then return
+// reportFirstHop reports, at node, a first hop of the posted kind: a send of a kind with no policy, made by via. A node is
+// reported once.
+function reportFirstHop(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, kind ast.FuncID, posted ast.FuncID, via ast.FuncID, mutates reported BoolIntMap, mutates errs diag.ErrorList)
+	if reported.has(node as Count) then return
 	reported.insert(node as Count, value: true)
 	checkFail(c.modID, off: ms.tree().reportStartOf(node), code: diag.errPolicyFedFromOutside, msg: fedFromOutside(p, ms: ms, kind: kind, posted: posted, via: via), errs: errs)
-end 'reportForeign'
+end 'reportFirstHop'
 
 // policyMenu lists the policies of the library, one line each, for the error that asks a kind to name one.
 let policyMenu = "\n  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)\n  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer \"try later\"\n  @policy DropNewest   a new message is thrown away and counted; for telemetry\n  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled\n  @policy Latest       only the newest message is kept; an older undelivered one is replaced"

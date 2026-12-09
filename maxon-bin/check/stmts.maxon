@@ -414,13 +414,7 @@ function checkIfTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if failed == "" then requireErrorsEnded(c, p: p, ms: ms, node: call, errors: errors, errs: errs)
 	if not ast.ifTryStmtHasElse(ms.tree(), id: s) then return
 	let handler = ast.ifTryStmtElseRef(ms.tree(), id: s)
-	pushScope(c)
-	if failed == "" 'anonymous'
-		checkStmts(c, p: p, ms: ms, body: handler, errs: errs)
-	end 'anonymous' else 'named'
-		checkHandlerBinding(c, p: p, ms: ms, s: call, binding: failed, errors: errors, body: handler, requireMatch: false, errs: errs)
-	end 'named'
-	popScope(c)
+	checkHandlerScope(c, p: p, ms: ms, s: call, binding: failed, errors: errors, body: handler, errs: errs)
 end 'checkIfTryStmt'
 
 // ifTryTargetText names what a conditional try tests, as maxon's tryTargetNoun: the callee as the call writes it, or the
@@ -542,16 +536,20 @@ function checkForBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		local = declareLocal(c, p: p, ms: ms, name: name, t: varType, isVar: false, definedAt: s, off: offsetOf(c, p: p, ms: ms, node: s), errs: errs)
 	end 'single'
 	if local != ast.noLocal 'declared'
-		(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).projected = borrows
-		if not destructures 'brand'
-			(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).brand = brand
-		end 'brand'
-		c.typing.nodeLocals.insert(s as Count, value: local)
-		checkStmts(c, p: p, ms: ms, body: ast.forStmtBodyRef(ms.tree(), id: s), errs: errs)
+		if not destructures then c.typing.localAt(local as Count).brand = brand
+		checkForBodyOf(c, p: p, ms: ms, s: s, local: local, projected: borrows, errs: errs)
 		if destructures then putStepsBeforeBody(c, p: p, ms: ms, s: s, steps: bound)
 	end 'declared'
 	leaveForBody(c)
 end 'checkForBody'
+
+// checkForBodyOf checks the body of the for s, in which local is the variable it declares; projected is whether it
+// borrows the elements the collection lends.
+function checkForBodyOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, local ast.LocalID, projected bool, mutates errs diag.ErrorList)
+	c.typing.localAt(local as Count).projected = projected
+	c.typing.nodeLocals.insert(s as Count, value: local)
+	checkStmts(c, p: p, ms: ms, body: ast.forStmtBodyRef(ms.tree(), id: s), errs: errs)
+end 'checkForBodyOf'
 
 function enterForBody(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID)
 	pushBlock(c, label: ast.forStmtLabel(ms.tree(), id: s).clone(), isLoop: true, node: s)
@@ -808,11 +806,7 @@ function checkEnumerated(mutates c Checker, p ast.Project, mutates ms ast.Module
 	end 'unnamed' else 'named'
 		element = declareLocal(c, p: p, ms: ms, name: elementName, t: elem, isVar: false, definedAt: s, off: offsetOf(c, p: p, ms: ms, node: elementAt), errs: errs)
 	end 'named'
-	if element != ast.noLocal 'declared'
-		(try c.typing.locals.get(element as Count) otherwise panic("check: no element {element} in locals")).projected = lent
-		c.typing.nodeLocals.insert(s as Count, value: element)
-		checkStmts(c, p: p, ms: ms, body: ast.forStmtBodyRef(ms.tree(), id: s), errs: errs)
-	end 'declared'
+	if element != ast.noLocal then checkForBodyOf(c, p: p, ms: ms, s: s, local: element, projected: lent, errs: errs)
 	leaveForBody(c)
 end 'checkEnumerated'
 
@@ -1352,7 +1346,7 @@ end 'aliasMeet'
 function leafAlias(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID) returns ast.TypeID
 	let t = ast.nodeType(c.typing, node: node)
 	if typeIsNamedInt(ms.types, reads: p.types, t: t) then return t
-	if ms.tree().kindOf(node) == ast.NodeKind.nameExpr and c.typing.names.has(node as Count) 'local'
+	if isTypedName(c, ms: ms, e: node) 'local'
 		let info = nameInfoOf(c.typing, node: node)
 		let defined = c.typing.localAt(info.local as Count).definedAt
 		if info.kind == ast.NameKind.nameLocal and defined != 0 and ms.tree().kindOf(defined) == ast.NodeKind.letStmt and ast.letStmtInit(ms.tree(), id: defined) != 0 'bound'
@@ -1736,6 +1730,17 @@ function checkHandlerBinding(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	end 'unmatched'
 end 'checkHandlerBinding'
 
+// checkHandlerScope types the body of a handler in a scope of its own, which names the error where binding is not empty.
+function checkHandlerScope(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, binding String, errors ast.TypeIDList, body diag.U32, mutates errs diag.ErrorList)
+	pushScope(c)
+	if binding == "" 'anonymous'
+		checkStmts(c, p: p, ms: ms, body: body, errs: errs)
+	end 'anonymous' else 'named'
+		checkHandlerBinding(c, p: p, ms: ms, s: s, binding: binding, errors: errors, body: body, requireMatch: false, errs: errs)
+	end 'named'
+	popScope(c)
+end 'checkHandlerScope'
+
 // handlerError is the error that a try block's handler names: the one error its body's calls and throws fail with, or with
 // none of those ArithmeticError, the error of an integer operation, which is all that is left to fail.
 function handlerError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, binding String, errors ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeID
@@ -1757,10 +1762,9 @@ end 'handlerError'
 // gives its (typing.mergedBusy); the await's failures keep their indexes. It is noType for any other handler, which names one
 // error.
 function mergedAwaitError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, errors ast.TypeIDList) returns ast.TypeID
-	if errors.count() != 2 or ms.tree().kindOf(s) != ast.NodeKind.tryExpr then return ast.noType
-	let covered = ast.through(ms.tree(), e: ast.tryExprE(ms.tree(), id: s))
-	if ms.tree().kindOf(covered) != ast.NodeKind.awaitExpr then return ast.noType
-	let send = ast.through(ms.tree(), e: ast.awaitExprE(ms.tree(), id: covered))
+	let covered = coveredSend(ms, s: s)
+	if errors.count() != 2 or not covered.isSome() then return ast.noType
+	let send = covered.unwrap()
 	if not c.typing.calls.has(send as Count) then return ast.noType
 	let info = (try c.typing.calls.get(send as Count) otherwise panic("table: no value was recorded for the key"))
 	if info.kind != ast.CallKind.callSend then return ast.noType
@@ -1801,11 +1805,18 @@ end 'mergedAwaitError'
 // mergesAwait is whether the handler of the try s binds the merged error of the awaited send it covers (mergedAwaitError),
 // which takes both of its failures.
 function mergesAwait(typing ast.Typing, ms ast.ModuleState, s ast.NodeID) returns bool
-	if s == 0 or ms.tree().kindOf(s) != ast.NodeKind.tryExpr then return false
-	let covered = ast.through(ms.tree(), e: ast.tryExprE(ms.tree(), id: s))
-	if ms.tree().kindOf(covered) != ast.NodeKind.awaitExpr then return false
-	return typing.mergedStops.has(ast.through(ms.tree(), e: ast.awaitExprE(ms.tree(), id: covered)) as Count)
+	if s == 0 then return false
+	let send = coveredSend(ms, s: s)
+	return send.isSome() and typing.mergedStops.has(send.unwrap() as Count)
 end 'mergesAwait'
+
+// coveredSend is the send that the await covered by the try expression s waits for, or none where s is no try over an await.
+function coveredSend(ms ast.ModuleState, s ast.NodeID) returns Option with ast.NodeID
+	if ms.tree().kindOf(s) != ast.NodeKind.tryExpr then return Option.none
+	let covered = ast.through(ms.tree(), e: ast.tryExprE(ms.tree(), id: s))
+	if ms.tree().kindOf(covered) != ast.NodeKind.awaitExpr then return Option.none
+	return Option.some(ast.through(ms.tree(), e: ast.awaitExprE(ms.tree(), id: covered)))
+end 'coveredSend'
 
 // markMatchedBinding notes a match on the error that a handler names.
 function markMatchedBinding(mutates c Checker, p ast.Project, ms ast.ModuleState, subject ast.NodeID)
