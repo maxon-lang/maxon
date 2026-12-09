@@ -359,7 +359,7 @@ selects none. A selected unit's tier is a corpus case, the directory as a whole:
 host and compiles it for every other target, a change of `stdlib/` does the same with `tests/library`, and a change of `maxon-bin/` or of
 documents selects neither. A changed program below a selected tier is run as part of it, not again, and the tier is never moved to
 `other targets` alone: the runner skips a program that lists the host in `// unsupported-targets:` file by file. A `.maxon` file of
-`runtime/` or `stdlib/` also runs the step `server tests` (below), whose cases read those trees' text.
+`runtime/` or `stdlib/`, or one of the four documents its MCP cases read, also runs the step `server tests` (below).
 
 Each case step runs its cases in one run however many there are (`test files` in one for each directory): `corpus cases` is `corpus <cases> --verify-ir` on the host, then
 `corpus <cases> --behaviours --worker-counts=1,2,4` (the runner takes those that schedule), a program or project that lists the
@@ -389,7 +389,9 @@ stale generated file, and the generators' tests (which `runtime/`, `maxon-bin/ir
 `maxon-bin/` adds `selftest`, the compiler's tests, which load and check its own source with the library as its build does and which
 its build and the chain do not test; a `.maxon` file under `runtime/` or `stdlib/` adds `server tests` (`maxon test tests/servers`,
 about 40 s on Windows), whose cases open those trees' files as an editor's documents and find positions in their text, which a refactor
-that every compile accepts can move; a change under
+that every compile accepts can move, as do `docs/CLI_REFERENCE.md`, `docs/WRITING_MAXON_CODE.md`, `RELEASE_NOTES.md` and
+`maxon-bin/diag/codes.tsv`, the documents its MCP cases read by path and hold to the tools, the agent instructions, the releases and the
+error codes; a change under
 `docs/` or `website/`, or of `maxon-bin/diag/codes.tsv`, `maxon-bin/diag/messages.tsv` or `RELEASE_NOTES.md` (the sources of the site's
 generated reference pages, and the pages) adds `site pages`: `node scripts/sync-docs.mjs --check` run in `website/`, which fails on a
 page that differs from what its source generates and prints the page and its source, and on a link of any page of the docs that leads
@@ -399,7 +401,7 @@ that `npm ci` installs in `website/`, and fails naming the missing one and the c
 
 Left to CI and named in one line: `selftest` for a change outside `maxon-bin/`, the corpus but the tier of a changed unit, the spec step and the unshared spec step, the behaviours, `benchmarks compile`,
 the debug info for any other change, `check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib`, `server tests` for a
-change outside `runtime/` and `stdlib/`, the
+change outside those paths, the
 converter, the fuzz, bench and nightly fuzz runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, the cache, `stdlib compiles for
 <target>`, and every cross and other-target lane. The run prints the steps it chose and the paths or cases that called for each,
 prints each step's time, ends with `gate time: total X min; slowest: ...` and the time of every step, prints main's last decided CI
