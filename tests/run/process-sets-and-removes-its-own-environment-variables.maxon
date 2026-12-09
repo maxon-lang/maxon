@@ -1,15 +1,11 @@
-// Process.setEnvironmentVariable and removeEnvironmentVariable change the process's own environment, and every reader of it
-// sees the change: the lookup by name, the walk of the entries, and a child started with the inherited environment, which on
-// Linux and macOS is given the process's environment as it is now and not the one it started with. A name the environment
-// cannot hold and a value with a NUL are refused before anything changes. The interpreter does not change its host's
-// environment, so the program is native-only.
-// native-only
+// Process.setEnvironmentVariable and removeEnvironmentVariable change the process's own environment, and every reader of it in the
+// process sees the change: the lookup by name and the walk of the entries (a child's view of it is
+// process-child-inherits-a-changed-environment's). A name the environment cannot hold and a value with a NUL are refused before
+// anything changes. The interpreter changes its host process's own environment, so it runs the program as well.
 //> set: value=first entries=1
 //> replaced: value=second entries=1
-//> child: probe=second
 //> removed: unset=true entries=0
 //> removed again: unset=true
-//> child after removal: probe=unset
 //> empty value: value= entries=1
 //> empty name: invalidName
 //> name with =: invalidName
@@ -35,16 +31,6 @@ function entriesNamed(name String) returns Count
 	return count
 end 'entriesNamed'
 
-function childSees(executable MxExecutable) returns String
-	var configuration = Configuration.create(executable)
-	configuration.arguments.push("child")
-	configuration.environment = Environment.inherit
-	let out = try configuration.run() otherwise (e) 'failed'
-		return "failed {e.displayReason()}"
-	end 'failed'
-	return out.stdout.clone()
-end 'childSees'
-
 function refusal(name String, value String) returns String
 	try Process.setEnvironmentVariable(name, value: value) otherwise (e) 'refused'
 		return describe(e)
@@ -61,23 +47,14 @@ function describe(e ProcessEnvironmentError) returns String
 end 'describe'
 
 function main() returns ExitCode
-	let args = CommandLine.args()
-	if args.count() > 1 'child'
-		print("probe={seen(probe)}")
-		return 0
-	end 'child'
-	let own = try Process.executablePath() otherwise return 1
-	let executable = MxExecutable.path(own)
 	try Process.setEnvironmentVariable(probe, value: "first") otherwise panic("the probe cannot be set")
 	print("set: value={seen(probe)} entries={entriesNamed(probe)}\n")
 	try Process.setEnvironmentVariable(probe, value: "second") otherwise panic("the probe cannot be set again")
 	print("replaced: value={seen(probe)} entries={entriesNamed(probe)}\n")
-	print("child: {childSees(executable.clone())}\n")
 	try Process.removeEnvironmentVariable(probe) otherwise panic("the probe cannot be removed")
 	print("removed: unset={seen(probe) == unset} entries={entriesNamed(probe)}\n")
 	try Process.removeEnvironmentVariable(probe) otherwise panic("an unset probe cannot be removed")
 	print("removed again: unset={seen(probe) == unset}\n")
-	print("child after removal: {childSees(executable.clone())}\n")
 	try Process.setEnvironmentVariable(probe, value: "") otherwise panic("the probe cannot be set empty")
 	print("empty value: value={seen(probe)} entries={entriesNamed(probe)}\n")
 	print("empty name: {refusal("", value: "x")}\n")

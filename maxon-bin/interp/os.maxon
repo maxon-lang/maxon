@@ -117,15 +117,28 @@ function entryOsEnvironmentVariable(mutates vm Vm, f ir.IrFunction, x ir.Instr) 
 	try giveFoundText(vm, f: f, x: x, text: value)
 end 'entryOsEnvironmentVariable'
 
-// The interpreter would change the host's own environment through the host's Process.setEnvironmentVariable and
-// removeEnvironmentVariable, which the pinned seed that builds this compiler does not declare; until a seed does, a program
-// that changes its environment is native-only.
+// A program's environment is the interpreter's own (entryOsEnvironmentVariable reads it, and a child inherits it), so a change goes
+// to the host's process.
 function entryOsSetEnvironmentVariable(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	throw unmodelled(vm, what: "Process.setEnvironmentVariable is not run by the interpreter: mark the program native-only")
+	let nameAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "an environment variable's name")
+	let valueAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 1), what: "an environment variable's value")
+	let name = vm.h.textAt(nameAt).clone()
+	let value = vm.h.textAt(valueAt).clone()
+	try Process.setEnvironmentVariable(name, value: value) otherwise 'refused'
+		giveFlag(vm, x: x, b: false)
+		return
+	end 'refused'
+	giveFlag(vm, x: x, b: true)
 end 'entryOsSetEnvironmentVariable'
 
 function entryOsRemoveEnvironmentVariable(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	throw unmodelled(vm, what: "Process.removeEnvironmentVariable is not run by the interpreter: mark the program native-only")
+	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "an environment variable's name")
+	let name = vm.h.textAt(at).clone()
+	try Process.removeEnvironmentVariable(name) otherwise 'refused'
+		giveFlag(vm, x: x, b: false)
+		return
+	end 'refused'
+	giveFlag(vm, x: x, b: true)
 end 'entryOsRemoveEnvironmentVariable'
 
 function entryOsExecutablePath(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -175,11 +188,40 @@ function entryOsProcessList(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws H
 	throw unmodelled(vm, what: "Process.list is not run by the interpreter: mark the program native-only")
 end 'entryOsProcessList'
 
-// The interpreter would read the machine's processor time through the host's Process.machineCpu, which the pinned seed that builds
-// this compiler does not declare; until a seed does, a program that reads it is native-only.
+// What the runtime's machineCpu gives and where it writes, as rt.os.machineCpu's row says: the busy and the idle nanoseconds, each a
+// little-endian word, and 0 where it wrote them or 1 where the host does not say.
+let machineCpuRead = 0 as Count
+
+let machineCpuUnsupported = 1 as Count
+
+let machineCpuIdleOffset = 8 as Count
+
+let machineCpuWordBytes = 8 as Count
+
+// entryOsMachineCpu writes the host's reading of the whole machine's processor time into the program's buffer.
 function entryOsMachineCpu(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	throw unmodelled(vm, what: "Process.machineCpu is not run by the interpreter: mark the program native-only")
+	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "the machine's processor time")
+	match Process.machineCpu() 'read'
+		value(times) then giveMachineCpu(vm, x: x, b: b, times: times)
+		unsupported or
+		denied or
+		ended then giveNum(vm, x: x, n: ir.wordOfBits(machineCpuUnsupported))
+	end 'read'
 end 'entryOsMachineCpu'
+
+function giveMachineCpu(mutates vm Vm, x ir.Instr, b Count, times MachineCpu)
+	putWord(vm, b: b, at: 0, word: times.busy as Count)
+	putWord(vm, b: b, at: machineCpuIdleOffset, word: times.idle as Count)
+	giveNum(vm, x: x, n: ir.wordOfBits(machineCpuRead))
+end 'giveMachineCpu'
+
+// putWord writes the word into the bytes of the byte array b at the offset, least significant byte first.
+function putWord(mutates vm Vm, b Count, at Count, word Count)
+	for i in 0 upto machineCpuWordBytes 'bytes'
+		let place = try at + i otherwise panic("interp: a word past memory")
+		try vm.h.bufferAt(vm.h.oDataAt(b)).set(place, value: orderedWordByte(word as HashWord, index: i, width: machineCpuWordBytes, bigEndian: false)) otherwise panic("interp: the machine's processor time past its buffer")
+	end 'bytes'
+end 'putWord'
 
 function entryOsProcessOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	throw unmodelled(vm, what: "ProcessHandle.open is not run by the interpreter: mark the program native-only")
@@ -828,10 +870,23 @@ function entryForceSegfault(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws H
 	throw trap(vm, message: "nil pointer or invalid memory access")
 end 'entryForceSegfault'
 
-// entryOsEnvironmentEntry halts: the compiler has no way to walk its own environment that its seed compiles, so a program that
-// reads the environment's entries says `// native-only`.
+// environmentUnreadableByte is the one byte that rt.os.environmentEntry gives where the environment cannot be read.
+let environmentUnreadableByte = 0 as Byte
+
+// entryOsEnvironmentEntry is the entry of the index in the host's own environment, which is the program's (entryOsEnvironmentVariable):
+// its bytes, none past the last, and environmentUnreadableByte alone where the host cannot read it.
 function entryOsEnvironmentEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	throw unmodelled(vm, what: "the process's environment entries are not run by the interpreter: mark the program native-only")
+	let index = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))
+	var answer = ByteArray.create(0)
+	let entries = try Process.currentEnvironmentEntries() otherwise 'unreadable'
+		answer.push(environmentUnreadableByte)
+		let unread = newBytes(vm, buf: answer)
+		giveRef(vm, x: x, o: unread)
+		return
+	end 'unreadable'
+	if index < entries.count() then answer = entries.get(index).toByteArray()
+	let made = newBytes(vm, buf: answer)
+	giveRef(vm, x: x, o: made)
 end 'entryOsEnvironmentEntry'
 
 // standardErrorStream is the number of standard error among the streams that __Builtins.writeStandard writes, as the runtime's.

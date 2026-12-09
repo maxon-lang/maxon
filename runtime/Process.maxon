@@ -2662,11 +2662,70 @@ end 'foundReport'
 #endif
 
 #if os(macOS)
-	// hostMachineCpu says nothing on macOS: the processors' ticks are host_processor_info's, a libSystem import that the pinned
-	// seed, which compiles this runtime, does not list, so no function here may call it until a seed does.
+	// PROCESSOR_CPU_LOAD_INFO, the flavor of host_processor_info that gives each processor's ticks: CPU_STATE_MAX (macosCpuStateWords)
+	// 32-bit counts each, in the order of the macosCpuState places.
+	let macosProcessorCpuLoadInfo = 2 as Count
+
+	let macosCpuStateWords = 4 as Count
+
+	let macosCpuStateUser = 0 as Count
+
+	let macosCpuStateSystem = 1 as Count
+
+	let macosCpuStateIdle = 2 as Count
+
+	let macosCpuStateNice = 3 as Count
+
+	// macosCpuTickNanos is the nanoseconds of a tick of the processors' load, which the kernel counts at its 100 Hz clock.
+	let macosCpuTickNanos = 10000000 as Count
+
+	// The words that host_processor_info gives back: the count of the processors, the region of their tick counts and the count of
+	// its 32-bit words.
+	let loadCountOffset = 0 as Count
+
+	let loadInfoOffset = 8 as Count
+
+	let loadInfoCountOffset = 16 as Count
+
+	let loadAnswerBytes = 24 as Count
+
+	let loadTickBytes = 4 as Count
+
+	let machSuccess = 0 as Count
+
+	// hostMachineCpu reads the processors' ticks since the machine started from host_processor_info, each processor's 32-bit
+	// counts summed in a word: HOST_CPU_LOAD_INFO's own sums are 32 bits, which wrap within weeks on a machine of many processors.
 	function hostMachineCpu(times Count) returns bool
-		return false
+		let task = __Raw.callImport0("mach_task_self") and machWordMask
+		let host = __Raw.callImport0("mach_host_self") and machWordMask
+		let answer = __Raw.frameBuffer(loadAnswerBytes)
+		zeroRange(answer, from: 0, count: loadAnswerBytes as ZeroedBytes)
+		let countAt = __Raw.wrappingAdd(answer, right: loadCountOffset)
+		let infoAt = __Raw.wrappingAdd(answer, right: loadInfoOffset)
+		let infoCountAt = __Raw.wrappingAdd(answer, right: loadInfoCountOffset)
+		let result = __Raw.callImport5("host_processor_info", arg1: host, arg2: macosProcessorCpuLoadInfo, arg3: countAt, arg4: infoAt, arg5: infoCountAt) and machWordMask
+		_ = __Raw.callImport2("mach_port_deallocate", arg1: task, arg2: host)
+		if result != machSuccess then return false
+		let processors = __Raw.loadWord32(countAt, offset: 0)
+		let info = __Raw.loadWord(infoAt, offset: 0)
+		var busy = 0 as Count
+		var idle = 0 as Count
+		for processor in 0 upto processors 'processors'
+			let counts = __Raw.wrappingAdd(info, right: try processor * macosCpuStateWords * loadTickBytes otherwise panic("a processor's tick counts past memory"))
+			busy = __Raw.wrappingAdd(busy, right: tickCount(counts, state: macosCpuStateUser))
+			busy = __Raw.wrappingAdd(busy, right: tickCount(counts, state: macosCpuStateSystem))
+			busy = __Raw.wrappingAdd(busy, right: tickCount(counts, state: macosCpuStateNice))
+			idle = __Raw.wrappingAdd(idle, right: tickCount(counts, state: macosCpuStateIdle))
+		end 'processors'
+		let infoBytes = try __Raw.loadWord32(infoCountAt, offset: 0) * loadTickBytes otherwise panic("a region of 32-bit tick counts past memory")
+		_ = __Raw.callImport3("mach_vm_deallocate", arg1: task, arg2: info, arg3: infoBytes)
+		return storeMachineCpu(times, busy: busy, idle: idle, unitNanos: macosCpuTickNanos)
 	end 'hostMachineCpu'
+
+	// tickCount is a processor's 32-bit count of the ticks of one state.
+	function tickCount(counts Count, state Count) returns Count
+		return __Raw.loadWord32(counts, offset: try state * loadTickBytes otherwise panic("a tick count past its processor's"))
+	end 'tickCount'
 
 	// kern.proc.all is every process's struct kinfo_proc, which a sysctl by name gives: its state, id and name in its struct
 	// extern_proc, and its parent's id in its struct eproc. macOS keeps no subreaper and no job: a process whose parent ended is

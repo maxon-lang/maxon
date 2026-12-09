@@ -1,56 +1,57 @@
 // Process.machineCpu reads the processor time of the whole machine since it started, which only grows: of two readings, the
-// second's busy and idle times are each at least the first's, and a machine that ran this program was busy some of the time.
-// macOS does not say yet, so there both readings are unsupported and the rest holds of nothing. The interpreter does not read its
-// host's processors, so the program is native-only.
-// native-only
-//> first as the host gives it: true
-//> second as the host gives it: true
+// second's busy and idle times are each at least the first's, and the machine was busy for at least some of the time this program
+// spun between them. Windows, Linux and macOS each give it, and the interpreter reads its host's.
+//> first: read
+//> second: read
 //> busy never goes back: true
 //> idle never goes back: true
-//> some busy time: true
+//> busy while this program spun: true
 
-#if os(macOS)
-	let hostReads = false
-#else
-	let hostReads = true
-#endif
+// spinNanos is how long the program keeps a processor busy between the readings: macOS counts the processors' time in ticks of
+// 10 ms, so a spin of several ticks shows in the busy time on every host.
+let spinNanos = 100000000
 
-let nothingAgainst = "busy never goes back: true\nidle never goes back: true\nsome busy time: true\n"
-
-function isRead(reading Reading with MachineCpu) returns bool
+function said(reading Reading with MachineCpu) returns String
 	return match reading 'kind'
-		value(_) gives true
-		unsupported or
-		denied or
-		ended gives false
+		value(_) gives "read"
+		unsupported gives "unsupported"
+		denied gives "denied"
+		ended gives "ended"
 	end 'kind'
-end 'isRead'
+end 'said'
 
-// lines says whether the times only grew from one reading to the next and show the machine busy; of readings the host does not
-// give, there is nothing to say against it.
+function spin()
+	let deadline = try Clock.nowNanos() + spinNanos otherwise panic("the clock past its range")
+	var turns = 0 as Count
+	while Clock.nowNanos() < deadline 'turns'
+		turns = try turns + 1 otherwise panic("too many turns")
+	end 'turns'
+end 'spin'
+
 function lines(first Reading with MachineCpu, second Reading with MachineCpu) returns String
 	return match first 'first'
 		value(before) gives linesAfter(before, second: second)
 		unsupported or
 		denied or
-		ended gives nothingAgainst.clone()
+		ended gives ""
 	end 'first'
 end 'lines'
 
 function linesAfter(before MachineCpu, second Reading with MachineCpu) returns String
 	return match second 'second'
-		value(after) gives "busy never goes back: {after.busy >= before.busy}\nidle never goes back: {after.idle >= before.idle}\nsome busy time: {after.busy > 0}\n"
+		value(after) gives "busy never goes back: {after.busy >= before.busy}\nidle never goes back: {after.idle >= before.idle}\nbusy while this program spun: {after.busy > before.busy}\n"
 		unsupported or
 		denied or
-		ended gives "the second reading failed\n"
+		ended gives ""
 	end 'second'
 end 'linesAfter'
 
 function main() returns ExitCode
 	let first = Process.machineCpu()
+	spin()
 	let second = Process.machineCpu()
-	print("first as the host gives it: {isRead(first) == hostReads}\n")
-	print("second as the host gives it: {isRead(second) == hostReads}\n")
+	print("first: {said(first)}\n")
+	print("second: {said(second)}\n")
 	print(lines(first, second: second))
 	return 0
 end 'main'

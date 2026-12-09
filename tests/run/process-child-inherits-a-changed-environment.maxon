@@ -1,0 +1,37 @@
+// A child started with the inherited environment is given the process's environment as it is now, after
+// Process.setEnvironmentVariable and removeEnvironmentVariable changed it, and not the one the process started with: on Linux and
+// macOS the runtime builds the child's environment from the process's own. The program starts its own executable, which under the
+// interpreter is the interpreter, so it is native-only.
+// native-only
+//> child: probe=second
+//> child after removal: probe=unset
+
+let probe = "MX_CHILD_ENVIRONMENT_PROBE"
+
+let unset = "unset"
+
+function childSees(executable MxExecutable) returns String
+	var configuration = Configuration.create(executable)
+	configuration.arguments.push("child")
+	configuration.environment = Environment.inherit
+	let out = try configuration.run() otherwise (e) 'failed'
+		return "failed {e.displayReason()}"
+	end 'failed'
+	return out.stdout.clone()
+end 'childSees'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 'child'
+		print("probe={try Process.environmentVariable(probe) otherwise unset}")
+		return 0
+	end 'child'
+	let own = try Process.executablePath() otherwise return 1
+	let executable = MxExecutable.path(own)
+	try Process.setEnvironmentVariable(probe, value: "first") otherwise panic("the probe cannot be set")
+	try Process.setEnvironmentVariable(probe, value: "second") otherwise panic("the probe cannot be set again")
+	print("child: {childSees(executable.clone())}\n")
+	try Process.removeEnvironmentVariable(probe) otherwise panic("the probe cannot be removed")
+	print("child after removal: {childSees(executable.clone())}\n")
+	return 0
+end 'main'
