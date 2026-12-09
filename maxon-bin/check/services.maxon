@@ -197,8 +197,8 @@ let stopNowFloor = "serviceStopNow"
 // a message of that type.
 function isSelfStop(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, content ast.TypeID, name String) returns bool
 	if name != stopMethod and name != stopNowMethod then return false
-	let callee = ast.callExprCallee(ms.tree(), id: call)
-	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr or ms.tree().kindOf(ast.memberExprObj(ms.tree(), id: callee)) != ast.NodeKind.selfExpr 'notSelf'
+	let callee = ast.memberCallee(ms.tree(), call: call)
+	if not callee.isSome() or ms.tree().kindOf(ast.memberExprObj(ms.tree(), id: callee.unwrap())) != ast.NodeKind.selfExpr 'notSelf'
 		return false
 	end 'notSelf'
 	if c.fn == ast.noFunc or not isMessage(p, ms: ms, method: c.fn) then return false
@@ -248,8 +248,8 @@ end 'noteOneShot'
 // floor: the program writes the stop, never the floor.
 function writesSelfStop(ms ast.ModuleState, call ast.NodeID, target ast.Intrinsic) returns bool
 	if target != ast.Intrinsic.intrServiceStopSelf and target != ast.Intrinsic.intrServiceStopNowSelf then return false
-	let callee = ast.callExprCallee(ms.tree(), id: call)
-	return ms.tree().kindOf(callee) == ast.NodeKind.memberExpr and ms.tree().kindOf(ast.memberExprObj(ms.tree(), id: callee)) == ast.NodeKind.selfExpr
+	let callee = ast.memberCallee(ms.tree(), call: call)
+	return callee.isSome() and ms.tree().kindOf(ast.memberExprObj(ms.tree(), id: callee.unwrap())) == ast.NodeKind.selfExpr
 end 'writesSelfStop'
 
 // callStopped types `h.stopped()`, a promise of no value that the service's end completes, which a task awaits and a message
@@ -566,11 +566,7 @@ function requireFactoryFixes(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	let factory = methodNamed(p, ms: ms, t: orig, name: ast.memberExprName(ms.tree(), id: callee))
 	if factory == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: factory).isStatic then return true
 	for param in ast.typeEntry(ms.types, reads: p.types, t: orig).typeParams 'params'
-		var fixed = false
-		for spec in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: factory).params 'specs'
-			if ast.mentionsType(ms.types, reads: p.types, t: spec.ty, target: param) then fixed = true
-		end 'specs'
-		if not fixed 'unfixed'
+		if not ast.paramsMention(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: factory, target: param) 'unfixed'
 			let name = ast.typeEntry(ms.types, reads: p.types, t: orig).name.clone()
 			let factoryName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: factory).name.clone()
 			failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "Unsupported: {spawnSpelling(ms, e: e)} fixes nothing for the type parameter `{nameOfType(p, ms: ms, t: param)}` of `type {name}` — a `spawn` names the type outright, so its type arguments are read off the factory's own arguments and `{factoryName}` declares no parameter typed at `{nameOfType(p, ms: ms, t: param)}`. Give the factory a parameter of that type, or spawn a type that fixes it", errs: errs)
@@ -612,7 +608,7 @@ function nameStandsForNothing(c Checker, p ast.Project, ms ast.ModuleState, name
 	if lookupLocal(c, name: spelling) != ast.noLocal or ast.nodeDecl(p, ms: ms, node: name as Count).isSome() then return false
 	if typeParamNamed(c, p: p, ms: ms, e: name) != ast.noType or ast.startsQualifiedName(p, module: c.modID, name: spelling) then return false
 	let rt = selfRecord(c, p: p, ms: ms)
-	return rt == ast.noType or not ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: rt)).findField(spelling).isSome()
+	return rt == ast.noType or not ast.fieldIndexOf(ms.types, reads: p.types, t: rt, name: spelling).isSome()
 end 'nameStandsForNothing'
 
 // refuseSpawnHead is E3134 at the spawn e, for the reason its target names no type, with the one form a spawn takes.
@@ -829,9 +825,9 @@ end 'endsFix'
 // requireMessage checks a message: it takes its state as let or mutates, takes only what can cross, and replies with what
 // can cross.
 function requireMessage(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, method ast.FuncID, mutates errs diag.ErrorList)
-	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).name.clone()
-	let what = "the message '{name}'"
-	let selfConv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).selfConv
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)
+	let what = "the message '{entry.name}'"
+	let selfConv = entry.selfConv
 	if selfConv != ast.Convention.convLet and selfConv != ast.Convention.convMutates 'consumesSelf'
 		failAt(c, p: p, ms: ms, node: e, code: diag.errNotSendable, msg: "{what} takes its receiver as {selfConv.keyword()}, and a message is given the service's state, which it may read or change but never take: declare it 'mutates self', or leave the receiver as it is", errs: errs)
 	end 'consumesSelf'

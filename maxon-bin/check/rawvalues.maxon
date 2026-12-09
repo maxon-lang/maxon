@@ -102,11 +102,18 @@ function refuseBackingField(mutates c Checker, p ast.Project, ms ast.ModuleState
 	checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: diag.backingFieldUnwritten(field, structName: structName, caseName: caseName, kindWord: kindWord, typeName: owner), errs: errs)
 end 'refuseBackingField'
 
+// nominalOrigin is the origin of t, where t is an enum or a union.
+function nominalOrigin(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Option with ast.TypeID
+	let k = kindOfType(p, ms: ms, t: t)
+	if k != ast.TypeKind.enumTy and k != ast.TypeKind.unionTy then return Option.none
+	return Option.some(ast.originOf(ms.types, reads: p.types, t: t))
+end 'nominalOrigin'
+
 // rawValuesUntyped is whether t is an enum or a union whose raw values are values that have no type, since typing them failed.
 function rawValuesUntyped(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
-	let k = kindOfType(p, ms: ms, t: t)
-	if k != ast.TypeKind.enumTy and k != ast.TypeKind.unionTy then return false
-	let orig = ast.originOf(ms.types, reads: p.types, t: t)
+	let nominal = nominalOrigin(p, ms: ms, t: t)
+	if not nominal.isSome() then return false
+	let orig = nominal.unwrap()
 	return ast.typeEntry(ms.types, reads: p.types, t: orig).rawKind == ast.RawKind.value and ast.rawTypeOf(p, ms: ms, t: orig) == ast.noType
 end 'rawValuesUntyped'
 
@@ -120,15 +127,13 @@ end 'failRawUntyped'
 // rawBackingField is the index of the field named member in the record that the raw values of an enum or a union are, or
 // none: `.name`, `.ordinal` and `.rawValue` are the value's own and are never read from it.
 function rawBackingField(p ast.Project, ms ast.ModuleState, t ast.TypeID, member String) returns Option with Count
-	let k = kindOfType(p, ms: ms, t: t)
-	if member == "name" or member == "ordinal" or member == "rawValue" or (k != ast.TypeKind.enumTy and k != ast.TypeKind.unionTy) 'own'
-		return Option.none
-	end 'own'
-	let orig = ast.originOf(ms.types, reads: p.types, t: t)
+	let nominal = nominalOrigin(p, ms: ms, t: t)
+	if member == "name" or member == "ordinal" or member == "rawValue" or not nominal.isSome() then return Option.none
+	let orig = nominal.unwrap()
 	if ast.typeEntry(ms.types, reads: p.types, t: orig).rawKind != ast.RawKind.value or not typeHasKind(p, ms: ms, t: ast.rawTypeOf(p, ms: ms, t: orig), kind: ast.TypeKind.record) 'noRecord'
 		return Option.none
 	end 'noRecord'
-	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: ast.rawTypeOf(p, ms: ms, t: orig))).findField(member)
+	return ast.fieldIndexOf(ms.types, reads: p.types, t: ast.rawTypeOf(p, ms: ms, t: orig), name: member)
 end 'rawBackingField'
 
 // rawFieldType is the type of the field at index of the raw value of the enum or union t, which a value reads straight off
@@ -175,10 +180,10 @@ end 'CaseRead'
 // (`Op.mul.latency`) is read without making one.
 function payloadCaseNamed(mutates c Checker, p ast.Project, ms ast.ModuleState, obj ast.NodeID) returns Option with CaseRead
 	if ms.tree().kindOf(obj) != ast.NodeKind.memberExpr then return Option.none
-	let head = ast.memberExprObj(ms.tree(), id: obj)
-	if ms.tree().kindOf(head) != ast.NodeKind.nameExpr then return Option.none
+	let head = ast.namedObject(ms.tree(), member: obj)
+	if not head.isSome() then return Option.none
 	var probe = diag.ErrorList.create(0)
-	let named = typeNamed(c, p: p, ms: ms, name: head, errs: probe)
+	let named = typeNamed(c, p: p, ms: ms, name: head.unwrap(), errs: probe)
 	if probe.count() > 0 or not typeHasKind(p, ms: ms, t: named, kind: ast.TypeKind.unionTy) or ast.typeEntry(ms.types, reads: p.types, t: named).typeParams.count() > 0 'notUnion'
 		return Option.none
 	end 'notUnion'

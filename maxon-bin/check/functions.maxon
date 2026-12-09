@@ -751,11 +751,8 @@ end 'findPendingSendError'
 // message's, `Sink.take.sendError`, which conforms to Error and has no case yet. It is of the declare stage's segment wherever
 // it is made, as the declarations' types are, since the declare stage completes it.
 function allocSendError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nt ast.TypeID, message String) returns ast.TypeID
-	var e = ast.TypeEntry.make(ast.TypeKind.unionTy, name: "{ast.typeName(ms.types, reads: p.types, t: nt)}.{message}.{ast.sendErrorSuffix}")
+	var e = ast.TypeEntry.inDeclOf(ast.TypeKind.unionTy, name: "{ast.typeName(ms.types, reads: p.types, t: nt)}.{message}.{ast.sendErrorSuffix}", owner: ast.typeEntry(ms.types, reads: p.types, t: nt))
 	e.conforms.push(p.builtins.errorTy)
-	// Its code is named in the module of its service, as the error of the message the service declares.
-	e.hasDecl = true
-	e.decl = ast.typeEntry(ms.types, reads: p.types, t: nt).decl.clone()
 	return ast.allocShell(ms.types, module: c.modID, e: e, completer: ast.Phase.declare)
 end 'allocSendError'
 
@@ -783,7 +780,7 @@ end 'declareSendError'
 function declareAwaitError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nt ast.TypeID, fid ast.FuncID, busy bool, stops bool, mutates errs diag.ErrorList)
 	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).clone()
 	let serviceName = ast.typeName(ms.types, reads: p.types, t: nt)
-	var e = ast.TypeEntry.make(ast.TypeKind.enumTy, name: "{serviceName}.{f.name}.Error")
+	var e = ast.TypeEntry.inDeclOf(ast.TypeKind.enumTy, name: "{serviceName}.{f.name}.Error", owner: ast.typeEntry(ms.types, reads: p.types, t: nt))
 	let thrown = ast.replyErrorOf(f)
 	if thrown != ast.noType 'throws'
 		if ast.typeKind(ms.types, reads: p.types, t: thrown) != ast.TypeKind.enumTy 'union'
@@ -791,21 +788,11 @@ function declareAwaitError(mutates c Checker, p ast.Project, mutates ms ast.Modu
 			checkFail(c.modID, off: ms.tree().startOf(f.nodeID), code: diag.errUnsupportedFeature, msg: "the reply of '{f.name}' may fail at its sender's await with more than it throws, since {why}, and the await's error is the handler's enum with those cases added, which a union cannot take: make the error the handler throws an enum", errs: errs)
 			return
 		end 'union'
-		let own = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: thrown)).cases.clone()
-		for i in 0 upto own.count() 'cases'
-			e.cases.push(ast.CaseInfo.make(own.get(i).name.clone(), payload: ast.CaseFieldList.create(0), hasRaw: false, rawValue: ast.I128.zero()))
-		end 'cases'
+		e.copyBareCases(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: thrown)))
 	end 'throws'
-	if busy and not e.findCase(ast.busyCaseName).isSome() 'busy'
-		e.cases.push(ast.CaseInfo.make(ast.busyCaseName.clone(), payload: ast.CaseFieldList.create(0), hasRaw: false, rawValue: ast.I128.zero()))
-	end 'busy'
-	if stops and not e.findCase(ast.serviceStoppedCaseName).isSome() 'stopped'
-		e.cases.push(ast.CaseInfo.make(ast.serviceStoppedCaseName.clone(), payload: ast.CaseFieldList.create(0), hasRaw: false, rawValue: ast.I128.zero()))
-	end 'stopped'
+	if busy then _ = e.addBareCase(ast.busyCaseName)
+	if stops then _ = e.addBareCase(ast.serviceStoppedCaseName)
 	e.conforms.push(p.builtins.errorTy)
-	// Its code is named in the module of its service, as the error of the message the service declares.
-	e.hasDecl = true
-	e.decl = ast.typeEntry(ms.types, reads: p.types, t: nt).decl.clone()
 	let made = ast.allocType(ms.types, module: c.modID, e: e)
 	ms.funcs.openEntry(fid).awaitErrTy = made
 end 'declareAwaitError'

@@ -8,7 +8,7 @@
 export function declarePreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, declared ast.FuncIDList, mutates errs diag.ErrorList)
 	var stating = false
 	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'interfaces'
-		if not isInterfaceDecl(p.moduleAt(c.modIdx).declAt(i)) then continue 'interfaces'
+		if p.moduleAt(c.modIdx).declAt(i).kind() != ast.DeclKind.interfaceDecl then continue 'interfaces'
 		let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
 		match p.moduleAt(c.modIdx).declAt(i).clone() 'k'
 			interfaceDecl(ifd) then stating = declareSigPreconditions(c, p: p, ms: ms, ifd: ifd, it: declTypeOf(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord)), errs: errs) or stating
@@ -28,19 +28,6 @@ export function declarePreconditions(mutates c Checker, p ast.Project, mutates m
 	end 'functions'
 	declareExtensionPreconditions(c, p: p, ms: ms, errs: errs)
 end 'declarePreconditions'
-
-function isInterfaceDecl(d ast.Decl) returns bool
-	return match d 'k'
-		interfaceDecl(_) gives true
-		typeDecl(_) gives false
-		funcDecl(_) gives false
-		constDecl(_) gives false
-		enumDecl(_) gives false
-		unionDecl(_) gives false
-		aliasDecl(_) gives false
-		extensionDecl(_) gives false
-	end 'k'
-end 'isInterfaceDecl'
 
 // declareSigPreconditions lowers the 'requires' lines of each requirement of the interface it, and says whether one states any.
 function declareSigPreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ifd ast.InterfaceDecl, it ast.TypeID, mutates errs diag.ErrorList) returns bool
@@ -68,7 +55,7 @@ end 'sigNamed'
 // precondition of, so that a method of a type that implements none of them asks nothing more.
 function markStatingInterfaces(mutates c Checker, p ast.Project, mutates ms ast.ModuleState)
 	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'interfaces'
-		if not isInterfaceDecl(p.moduleAt(c.modIdx).declAt(i)) then continue 'interfaces'
+		if p.moduleAt(c.modIdx).declAt(i).kind() != ast.DeclKind.interfaceDecl then continue 'interfaces'
 		let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
 		let it = declTypeOf(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord))
 		let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: it)
@@ -98,8 +85,9 @@ function declareBodyPreconditions(mutates c Checker, p ast.Project, mutates ms a
 		end 'message'
 	end 'own'
 	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).ownerTy
-	if owner == ast.noType or ast.typeKind(ms.types, reads: p.types, t: owner) == ast.TypeKind.typeParam then return
-	let origin = ast.originOf(ms.types, reads: p.types, t: owner)
+	let ownerOrigin = originUnlessParam(p, ms: ms, t: owner)
+	if not ownerOrigin.isSome() then return
+	let origin = ownerOrigin.unwrap()
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: origin).conforms.count() 'interfaces'
 		let iface = ast.typeEntry(ms.types, reads: p.types, t: origin).conformAt(i)
 		if not states and not ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: iface)).statesPreconditions then continue 'interfaces'
@@ -169,12 +157,20 @@ type KeyTables
 	end 'new'
 end 'KeyTables'
 
+// originUnlessParam is the origin of t, which holds the members an instance has: none for no type and for a type parameter,
+// which has none to follow.
+function originUnlessParam(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Option with ast.TypeID
+	if t == ast.noType or ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam then return Option.none
+	return Option.some(ast.originOf(ms.types, reads: p.types, t: t))
+end 'originUnlessParam'
+
 // findKeyTables adds to tables holder, named path, where it is a Table of the key, and otherwise each such table among its
 // fields, to the depth the range analysis follows.
 function findKeyTables(p ast.Project, ms ast.ModuleState, holder ast.RequireSide, path String, key ast.TypeID, mutates tables KeyTables)
 	let t = holder.ty
-	if t == ast.noType or ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam then return
-	let origin = ast.originOf(ms.types, reads: p.types, t: t)
+	let heldOrigin = originUnlessParam(p, ms: ms, t: t)
+	if not heldOrigin.isSome() then return
+	let origin = heldOrigin.unwrap()
 	if origin == p.builtins.tableOrigin 'table'
 		if ast.tableKeyType(ms.types, reads: p.types, t: t) != key then return
 		tables.sides.push(holder.clone())
@@ -388,10 +384,9 @@ function lowerPlace(p ast.Project, ms ast.ModuleState, fid ast.FuncID, e ast.Nod
 		end 'holder'
 	end 'member'
 	if k == ast.NodeKind.callExpr 'call'
-		let callee = ast.callExprCallee(t, id: e)
-		if t.kindOf(callee) != ast.NodeKind.memberExpr or t.listLen(ast.callExprArgsRef(t, id: e)) != 0 'other'
-			return Option.none
-		end 'other'
+		let found = ast.memberCallee(t, call: e)
+		if not found.isSome() or t.listLen(ast.callExprArgsRef(t, id: e)) != 0 then return Option.none
+		let callee = found.unwrap()
 		let collection = lowerPlace(p, ms: ms, fid: fid, e: ast.memberExprObj(t, id: callee))
 		if not collection.isSome() then return Option.none
 		var out = collection.unwrap()
@@ -413,8 +408,9 @@ end 'receiverSide'
 // one and its record has the field.
 function fieldSide(p ast.Project, ms ast.ModuleState, consumes holder ast.RequireSide, name String) returns Option with ast.RequireSide
 	if not holder.isPlace() or holder.counted or holder.depth == placeDepth as Count or holder.ty == ast.noType then return Option.none
-	if ast.typeKind(ms.types, reads: p.types, t: holder.ty) == ast.TypeKind.typeParam then return Option.none
-	let origin = ast.originOf(ms.types, reads: p.types, t: holder.ty)
+	let heldOrigin = originUnlessParam(p, ms: ms, t: holder.ty)
+	if not heldOrigin.isSome() then return Option.none
+	let origin = heldOrigin.unwrap()
 	if ast.typeKind(ms.types, reads: p.types, t: origin) != ast.TypeKind.record then return Option.none
 	return match consumes ast.typeEntry(ms.types, reads: p.types, t: origin).findField(name) 'field'
 		some(index) gives Option.some(fieldOf(holder, index: index, ty: ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(index).ty))

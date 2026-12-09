@@ -226,6 +226,10 @@ export type CaseInfo
 		return CaseInfo{name: name, payload: payload, hasRaw: hasRaw, rawValue: rawValue, rawText: "", rawExpr: 0 as NodeID}
 	end 'make'
 
+	export static function bare(consumes name String) returns CaseInfo
+		return CaseInfo.make(name, payload: CaseFieldList.create(0), hasRaw: false, rawValue: I128.zero())
+	end 'bare'
+
 	export function payloadAt(at Count) returns borrowed CaseFieldInfo
 		return try payload.get(at) otherwise panic("CaseInfo.payload: an index past the end")
 	end 'payloadAt'
@@ -511,6 +515,32 @@ export type TypeEntry
 		let z = I128.zero()
 		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z, bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: FuncIDList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, mayBorrow: false, family: noType, refused: false, statesPreconditions: false, threadBound: false}
 	end 'make'
+
+	// inDeclOf is the entry of a type that the compiler makes, whose code is named in the declaration of owner, as the error
+	// of a service's message is named in the service's module.
+	export static function inDeclOf(kind TypeKind, consumes name String, owner TypeEntry) returns TypeEntry
+		var e = TypeEntry.make(kind, name: name)
+		e.hasDecl = true
+		e.decl = owner.decl.clone()
+		return e
+	end 'inDeclOf'
+
+	// addBareCase is the index of the case name, which it adds with no payload and no raw value where the type has none.
+	export function addBareCase(mutates self, caseName String) returns Count
+		let at = cases.count()
+		match consumes findCase(caseName) 'found'
+			some(own) then return own
+			none then cases.push(CaseInfo.bare(caseName.clone()))
+		end 'found'
+		return at
+	end 'addBareCase'
+
+	// copyBareCases adds a case of each name of the cases of other, with no payload and no raw value.
+	export function copyBareCases(mutates self, other TypeEntry)
+		for i in 0 upto other.cases.count() 'cases'
+			cases.push(CaseInfo.bare(other.cases.get(i).name.clone()))
+		end 'cases'
+	end 'copyBareCases'
 
 	export function findMethod(methodName String) returns Option with FuncID
 		for i in 0 upto methods.count() 'each'
@@ -2047,6 +2077,16 @@ export function originOf(tt TypeSlot, reads TypeTable, t TypeID) returns TypeID
 	return typeEntry(tt, reads: reads, t: t).effectiveOrigin()
 end 'originOf'
 
+// bothOfOrigin is whether a and b are each an instance of the generic origin, or it.
+export function bothOfOrigin(tt TypeSlot, reads TypeTable, a TypeID, b TypeID, origin TypeID) returns bool
+	return originOf(tt, reads: reads, t: a) == origin and originOf(tt, reads: reads, t: b) == origin
+end 'bothOfOrigin'
+
+// fieldIndexOf is the index of the field name of the record t, found in its origin, which holds the fields an instance has.
+export function fieldIndexOf(tt TypeSlot, reads TypeTable, t TypeID, name String) returns Option with Count
+	return typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).findField(name)
+end 'fieldIndexOf'
+
 export function substituteType(mutates tt TypeSlot, reads TypeTable, t TypeID, params TypeIDList, args TypeIDList) returns TypeID
 	if t == noType or params.count() == 0 then return t
 	let kind = typeKind(tt, reads: reads, t: t)
@@ -2298,6 +2338,14 @@ export function mentionsType(tt TypeSlot, reads TypeTable, t TypeID, target Type
 	end 'each'
 	return false
 end 'mentionsType'
+
+// paramsMention is whether a parameter of the function f is of the type target or an instance with it anywhere in its arguments.
+export function paramsMention(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, f FuncID, target TypeID) returns bool
+	for param in funcEntry(ft, funcReads: funcReads, f: f).params 'params'
+		if mentionsType(tt, reads: reads, t: param.ty, target: target) then return true
+	end 'params'
+	return false
+end 'paramsMention'
 
 // mentionsTypeParam is whether the type is a type parameter or an instance with one anywhere in its arguments.
 export function mentionsTypeParam(tt TypeSlot, reads TypeTable, t TypeID) returns bool
@@ -3033,6 +3081,11 @@ export function payloadType(mutates tt TypeSlot, reads TypeTable, owner TypeID, 
 	return memberType(tt, reads: reads, owner: owner, declared: declared)
 end 'payloadType'
 
+// payloadName is the name of the payload at index of a case of the union owner.
+export function payloadName(tt TypeSlot, reads TypeTable, owner TypeID, caseIndex Count, index Count) returns String
+	return typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: owner)).caseAt(caseIndex).payloadAt(index).name.clone()
+end 'payloadName'
+
 // enumZeroIsFirstCase is whether the zero word of the enum t, its first case (a slot holds a case's ordinal), is the case
 // maxon fills a zeroed slot with, its case of raw value 0: it has a case, and none writes a raw value or a payload. It is
 // the enum's part of the checker's hasZero and of the lowering's, which agree on what create(n) and resize fill with.
@@ -3351,8 +3404,8 @@ end 'orderingCase'
 export function callReceiver(tree Tree, e NodeID, kind CallKind) returns NodeID
 	if tree.kindOf(e) == NodeKind.binaryExpr then return binaryExprL(tree, id: e)
 	if kind == CallKind.callMethod or kind == CallKind.callBound or kind == CallKind.callCopy or kind == CallKind.callSend 'member'
-		let callee = callExprCallee(tree, id: e)
-		if tree.kindOf(callee) == NodeKind.memberExpr then return memberExprObj(tree, id: callee)
+		let callee = memberCallee(tree, call: e)
+		if callee.isSome() then return memberExprObj(tree, id: callee.unwrap())
 	end 'member'
 	return 0 as NodeID
 end 'callReceiver'

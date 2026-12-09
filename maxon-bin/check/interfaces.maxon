@@ -84,11 +84,10 @@ export function valueRefusal(p ast.Project, ms ast.ModuleState, iface ast.TypeID
 	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
 	for i in 0 upto reqs.count() 'each'
 		let sig = reqs.get(i).sig
-		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name.clone()
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).isStatic 'static'
-			return "its requirement '{name}' is static, and a static function has no value to run on"
-		end 'static'
-		let selfParam = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: reqs.get(i).iface)).selfParam
+		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig)
+		let name = entry.name.clone()
+		if entry.isStatic then return "its requirement '{name}' is static, and a static function has no value to run on"
+		let selfParam = ast.requirementSelfParam(ms.types, reads: p.types, req: reqs.get(i))
 		if selfParam != ast.noType and namesType(p, ms: ms, sig: sig, t: selfParam) 'self'
 			return "its requirement '{name}' names 'Self', which is another type in each value"
 		end 'self'
@@ -104,18 +103,18 @@ end 'valueRefusal'
 export function frozenRefusal(p ast.Project, ms ast.ModuleState, iface ast.TypeID) returns String
 	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
 	for i in 0 upto reqs.count() 'each'
-		let sig = reqs.get(i).sig
-		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name.clone()
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).isStatic then return "its requirement '{name}' is static"
-		let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).selfConv
+		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: reqs.get(i).sig)
+		let name = entry.name.clone()
+		if entry.isStatic then return "its requirement '{name}' is static"
+		let conv = entry.selfConv
 		if conv != ast.Convention.convLet then return "its requirement '{name}' takes its receiver as {conv.keyword()}"
-		let selfParam = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: reqs.get(i).iface)).selfParam
+		let selfParam = ast.requirementSelfParam(ms.types, reads: p.types, req: reqs.get(i))
 		if selfParam == ast.noType then continue 'each'
-		let ret = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retTy
+		let ret = entry.retTy
 		if ret != ast.noType and ast.mentionsType(ms.types, reads: p.types, t: ret, target: selfParam) 'result'
 			return "its requirement '{name}' gives a 'Self'"
 		end 'result'
-		for param in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).params 'params'
+		for param in entry.params 'params'
 			let exact = param.ty == selfParam and param.conv == ast.Convention.convLet
 			if not exact and ast.mentionsType(ms.types, reads: p.types, t: param.ty, target: selfParam) 'named'
 				return "its requirement '{name}' takes 'Self' otherwise than as a let parameter, in '{param.name}'"
@@ -130,10 +129,7 @@ function namesType(p ast.Project, ms ast.ModuleState, sig ast.FuncID, t ast.Type
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retTy != ast.noType and ast.mentionsType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retTy, target: t) 'result'
 		return true
 	end 'result'
-	for paramItem in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).params 'params'
-		if ast.mentionsType(ms.types, reads: p.types, t: paramItem.ty, target: t) then return true
-	end 'params'
-	return false
+	return ast.paramsMention(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: sig, target: t)
 end 'namesType'
 
 // boxable is whether a value of the type t can be put in an interface value: a value of a type that can implement an

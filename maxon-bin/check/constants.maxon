@@ -38,7 +38,7 @@ end 'ConstReads'
 function typedByConstants(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns bool
 	if ast.declIsConst(p, ref: ref) then return true
 	if ref.module == diag.stdlibID then return false
-	if not isNominalDecl(p.moduleAt(ast.modIndex(ref.module)).declAt(ref.ordinal as Count)) then return false
+	if not p.moduleAt(ast.modIndex(ref.module)).declAt(ref.ordinal as Count).isNominal() then return false
 	return ast.typeEntry(ms.types, reads: p.types, t: declTypeOf(p, ms: ms, ref: ref)).rawKind == ast.RawKind.value
 end 'typedByConstants'
 
@@ -212,9 +212,8 @@ end 'constRefsOfLists'
 
 // isCopyCall is whether a call is `x.clone()`, which copies a value and runs no code of the program.
 function isCopyCall(p ast.Project, tree ast.Tree, call ast.NodeID) returns bool
-	let callee = ast.callExprCallee(tree, id: call)
-	if tree.kindOf(callee) != ast.NodeKind.memberExpr then return false
-	return ast.memberExprName(tree, id: callee) == cloneMethod and tree.listLen(ast.callExprArgsRef(tree, id: call)) == 0
+	let callee = ast.memberCallee(tree, call: call)
+	return callee.isSome() and ast.memberExprName(tree, id: callee.unwrap()) == cloneMethod and tree.listLen(ast.callExprArgsRef(tree, id: call)) == 0
 end 'isCopyCall'
 
 // constRefsOfMatch covers a match expression: its subject and, in each arm, its patterns' values and the arm's value. A
@@ -506,11 +505,11 @@ end 'hiddenDeclIn'
 // hiddenSpelling is the typealias less visible than tier that a constant's value is built through, `Tallies.create(0)`, where
 // the value is of the alias's type: the alias is the constant's spelling of its type, as maxon reads it. It is none otherwise.
 function hiddenSpelling(mutates c Checker, p ast.Project, ms ast.ModuleState, value ast.NodeID, t ast.TypeID, tier ast.Visibility) returns Option with ast.DeclRef
-	if ms.tree().kindOf(value) != ast.NodeKind.callExpr then return Option.none
-	let callee = ast.callExprCallee(ms.tree(), id: value)
-	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return Option.none
-	let obj = ast.memberExprObj(ms.tree(), id: callee)
-	if ms.tree().kindOf(obj) != ast.NodeKind.nameExpr then return Option.none
+	let callee = ast.memberCallee(ms.tree(), call: value)
+	if not callee.isSome() then return Option.none
+	let head = ast.namedObject(ms.tree(), member: callee.unwrap())
+	if not head.isSome() then return Option.none
+	let obj = head.unwrap()
 	let ref = ast.nodeDecl(p, ms: ms, node: obj as Count)
 	if not ref.isSome() then return Option.none
 	let alias = ref.unwrap()

@@ -161,7 +161,7 @@ function checkLiteralField(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	let name = ast.structFieldName(ms.tree(), id: sf).clone()
 	let value = ast.structFieldValue(ms.tree(), id: sf)
 	let typeName = nameOfType(p, ms: ms, t: rt)
-	if not ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: rt)).findField(name).isSome() 'unknown'
+	if not ast.fieldIndexOf(ms.types, reads: p.types, t: rt, name: name).isSome() 'unknown'
 		failUnknownMember(c, p: p, ms: ms, node: c.rawCase if c.inRawValue else sf, t: rt, msg: diag.unknownField(typeName, fieldName: name), errs: errs)
 		return false
 	end 'unknown'
@@ -365,9 +365,10 @@ end 'interfaceNoun'
 // behaviour, before any message, and only a spawn calls it (E3972). A factory that throws runs where the spawn is, before
 // its service exists, and any other static function runs on no service of its own, so either is E3953.
 function checkFactoryHandle(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).name.clone()
-	let state = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).ownerTy
-	let throwing = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).errTy != ast.noType
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn)
+	let name = entry.name.clone()
+	let state = entry.ownerTy
+	let throwing = entry.errTy != ast.noType
 	if not isServiceFactory(p, ms: ms, f: c.fn) 'notFactory'
 		failAt(c, p: p, ms: ms, node: e, code: diag.errSelfHandleOffMessage, msg: "'self.handle' is the handle of the service whose message or factory runs, and the static function '{name}' is neither: a message of a service, an export or public instance method, and a factory of one that throws nothing have it", errs: errs)
 		return ast.noType
@@ -674,7 +675,7 @@ end 'unknownCase'
 function checkValueMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let member = ast.memberExprName(ms.tree(), id: e).clone()
 	let content = ast.contentType(ms.types, reads: p.types, t: t)
-	if typeHasKind(p, ms: ms, t: content, kind: ast.TypeKind.record) and ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: content)).findField(member).isSome() 'field'
+	if typeHasKind(p, ms: ms, t: content, kind: ast.TypeKind.record) and ast.fieldIndexOf(ms.types, reads: p.types, t: content, name: member).isSome() 'field'
 		return checkFieldMember(c, p: p, ms: ms, e: e, rt: content, member: member, errs: errs)
 	end 'field'
 	if member == selfHandleMember and ms.tree().kindOf(ast.memberExprObj(ms.tree(), id: e)) == ast.NodeKind.selfExpr 'selfHandle'
@@ -837,7 +838,7 @@ end 'rawValueType'
 
 // fieldIndexNamed is the place of the field of that name among the fields of a record, which has one.
 function fieldIndexNamed(p ast.Project, ms ast.ModuleState, rt ast.TypeID, name String) returns Count
-	match ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: rt)).findField(name) 'field'
+	match consumes ast.fieldIndexOf(ms.types, reads: p.types, t: rt, name: name) 'field'
 		some(i) then return i
 		none then break
 	end 'field'

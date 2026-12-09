@@ -153,17 +153,7 @@ function refuseStaticOfInterface(c Checker, p ast.Project, ms ast.ModuleState, e
 	if not typed.isSome() or ast.typeKind(ms.types, reads: p.types, t: typed.unwrap()) != ast.TypeKind.interfaceTy 'notInterface'
 		return false
 	end 'notInterface'
-	let isAlias = match ast.moduleDecl(p, ref: ref) 'decl'
-		aliasDecl(_) gives true
-		funcDecl(_) gives false
-		constDecl(_) gives false
-		typeDecl(_) gives false
-		enumDecl(_) gives false
-		unionDecl(_) gives false
-		interfaceDecl(_) gives false
-		extensionDecl(_) gives false
-	end 'decl'
-	let noun = "an interface instance" if isAlias else "an interface"
+	let noun = "an interface instance" if ast.declIsAlias(p, ref: ref) else "an interface"
 	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errUnknownStaticMember, msg: diag.interfaceHasNoStaticValue(ast.nameExprName(ms.tree(), id: obj), noun: noun, member: ast.memberExprName(ms.tree(), id: e)), errs: errs)
 	return true
 end 'refuseStaticOfInterface'
@@ -171,11 +161,11 @@ end 'refuseStaticOfInterface'
 // refuseStaticOfNamedType refuses the call `Type.name(...)` of a static that t lacks, where a bare name or a typealias names the
 // type t and maxon refuses it as E2073, and says whether it did.
 function refuseStaticOfNamedType(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, t ast.TypeID, name String, mutates errs diag.ErrorList) returns bool
-	let callee = ast.callExprCallee(ms.tree(), id: call)
-	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return false
-	let head = ast.memberExprObj(ms.tree(), id: callee)
-	if ms.tree().kindOf(head) != ast.NodeKind.nameExpr then return false
-	return refuseMissingStatic(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), t: t, spelled: writtenType(c, p: p, ms: ms, obj: head), member: name, called: true, errs: errs)
+	let callee = ast.memberCallee(ms.tree(), call: call)
+	if not callee.isSome() then return false
+	let head = ast.namedObject(ms.tree(), member: callee.unwrap())
+	if not head.isSome() then return false
+	return refuseMissingStatic(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), t: t, spelled: writtenType(c, p: p, ms: ms, obj: head.unwrap()), member: name, called: true, errs: errs)
 end 'refuseStaticOfNamedType'
 
 // refuseMissingStatic refuses the static `member` written after the type t at off, in the words that maxon refuses it with

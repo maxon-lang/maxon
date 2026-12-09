@@ -240,7 +240,7 @@ end 'methodAround'
 function callStaticSpelling(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, method ast.FuncID, mutates errs diag.ErrorList) returns ast.TypeID
 	let callee = ast.callExprCallee(ms.tree(), id: call)
 	let args = ast.callExprArgsRef(ms.tree(), id: call)
-	let receiver = ast.argValue(ms.tree(), id: ms.tree().listAt(args, index: 0) as ast.NodeID)
+	let receiver = ast.firstArgument(ms.tree(), call: call).unwrap()
 	var rest = ast.U32List.create(0)
 	for i in 1 upto ms.tree().listLen(args) 'rest'
 		rest.push(ms.tree().listAt(args, index: i))
@@ -369,7 +369,7 @@ end 'namesFunctionField'
 function hasFunctionField(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, name String) returns bool
 	let content = ast.contentType(ms.types, reads: p.types, t: t)
 	if not typeHasKind(p, ms: ms, t: content, kind: ast.TypeKind.record) then return false
-	match consumes ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: content)).findField(name) 'field'
+	match consumes ast.fieldIndexOf(ms.types, reads: p.types, t: content, name: name) 'field'
 		some(index) then return fieldIsFunction(p, ms: ms, owner: content, index: index)
 		none then return false
 	end 'field'
@@ -622,17 +622,7 @@ function primitiveAliasNamed(p ast.Project, ms ast.ModuleState, e ast.NodeID) re
 	let bound = ast.nodeDecl(p, ms: ms, node: e as Count)
 	if not bound.isSome() then return ast.noType
 	let ref = bound.unwrap()
-	let isAlias = match ast.moduleDecl(p, ref: ref) 'decl'
-		aliasDecl(_) gives true
-		funcDecl(_) gives false
-		constDecl(_) gives false
-		typeDecl(_) gives false
-		enumDecl(_) gives false
-		unionDecl(_) gives false
-		interfaceDecl(_) gives false
-		extensionDecl(_) gives false
-	end 'decl'
-	if not isAlias then return ast.noType
+	if not ast.declIsAlias(p, ref: ref) then return ast.noType
 	let typed = ast.declType(p, ms: ms, ref: ref)
 	if not typed.isSome() then return ast.noType
 	let t = typed.unwrap()
@@ -860,9 +850,9 @@ function overloadByFirstArgument(mutates c Checker, p ast.Project, mutates ms as
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: declared).intrinsic != ast.Intrinsic.intrHashBytes 'single'
 		return declared
 	end 'single'
-	let args = ast.callExprArgsRef(ms.tree(), id: call)
-	if ms.tree().listLen(args) == 0 then return declared
-	let first = ast.argValue(ms.tree(), id: ms.tree().listAt(args, index: 0) as ast.NodeID)
+	let argument = ast.firstArgument(ms.tree(), call: call)
+	if not argument.isSome() then return declared
+	let first = argument.unwrap()
 	if ms.tree().kindOf(first) != ast.NodeKind.nameExpr then return declared
 	if checkExpr(c, p: p, ms: ms, e: first, errs: errs) == p.builtins.stringTy 'string'
 		return p.builtins.hashStringBytesFunc
@@ -945,9 +935,9 @@ end 'hiddenOnBuiltin'
 // refusesStaticReceiver refuses, as maxon does (E3005), the call `Type.method(x, ...)` of an instance method of a built-in
 // type whose first argument, the receiver of that spelling, is of another type, and says whether it did.
 function refusesStaticReceiver(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, mutates errs diag.ErrorList) returns bool
-	let args = ast.callExprArgsRef(ms.tree(), id: call)
-	if ms.tree().listLen(args) == 0 then return false
-	let receiver = ast.argValue(ms.tree(), id: ms.tree().listAt(args, index: 0) as ast.NodeID)
+	let argument = ast.firstArgument(ms.tree(), call: call)
+	if not argument.isSome() then return false
+	let receiver = argument.unwrap()
 	let mark = errs.count()
 	let t = checkExpr(c, p: p, ms: ms, e: receiver, errs: errs)
 	if failedSince(errs, mark: mark) then return true
@@ -1023,9 +1013,9 @@ end 'viewLacksArrayMethod'
 // it is the view's making, and after the value a local was bound to where the receiver names the local, so the local holds
 // the copy it changes.
 function viewCopyFix(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns diag.Fix
-	let callee = ast.callExprCallee(ms.tree(), id: call)
-	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return diag.Fix.none()
-	return viewCopyAt(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: callee), bound: true)
+	let callee = ast.memberCallee(ms.tree(), call: call)
+	if not callee.isSome() then return diag.Fix.none()
+	return viewCopyAt(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: callee.unwrap()), bound: true)
 end 'viewCopyFix'
 
 // callOnValue types 'value.method(...)'.
@@ -1258,8 +1248,9 @@ end 'expectedFrozenContents'
 function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, kind ast.CallKind, target ast.FuncID, hasGiven bool, given ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeID
 	let callee = funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: target)
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).generics)
-	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).params.clone()
-	let intrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target)
+	let declared = entry.params.clone()
+	let intrinsic = entry.intrinsic
 	// A static of an instance whose own type parameters follow the type's (`Ints.from(range)` over `from(source S) uses S, I`)
 	// has the type's given and the rest inferred, from the signature that the given ones fill in.
 	let fills = hasGiven and given.count() < generics.count()
@@ -1494,7 +1485,7 @@ function payloadSpecs(p ast.Project, mutates ms ast.ModuleState, ut ast.TypeID, 
 	let orig = ast.originOf(ms.types, reads: p.types, t: ut)
 	var specs = ast.ParamSpecList.create(0)
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(caseIndex).payload.count() 'each'
-		let name = ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(caseIndex).payloadAt(i).name.clone()
+		let name = ast.payloadName(ms.types, reads: p.types, owner: ut, caseIndex: caseIndex, index: i)
 		let t = ast.payloadType(ms.types, reads: p.types, owner: ut, caseIndex: caseIndex, index: i)
 		var spec = ast.ParamSpec.make(name, ty: t, conv: ast.Convention.convConsumes)
 		spec.brand = ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(caseIndex).payloadAt(i).brand

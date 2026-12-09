@@ -27,12 +27,35 @@ end 'terminates'
 // exitsProcess is whether an expression is a call of Process.exit, which ends the process and never returns: a statement
 // that is one ends its path as a panic does, so nothing after it runs and a function that ends with it needs no return.
 export function exitsProcess(t Tree, e NodeID) returns bool
-	if t.kindOf(e) != NodeKind.callExpr then return false
-	let callee = callExprCallee(t, id: e)
-	if t.kindOf(callee) != NodeKind.memberExpr or memberExprName(t, id: callee) != "exit" then return false
-	let owner = memberExprObj(t, id: callee)
-	return t.kindOf(owner) == NodeKind.nameExpr and nameExprName(t, id: owner) == "Process"
+	let callee = memberCallee(t, call: e)
+	if not callee.isSome() then return false
+	let member = callee.unwrap()
+	if memberExprName(t, id: member) != "exit" then return false
+	let owner = namedObject(t, member: member)
+	return owner.isSome() and nameExprName(t, id: owner.unwrap()) == "Process"
 end 'exitsProcess'
+
+// memberCallee is the callee of the call, where it is a member expression, `owner.name(...)`; none for any other node.
+export function memberCallee(t Tree, call NodeID) returns Option with NodeID
+	if t.kindOf(call) != NodeKind.callExpr then return Option.none
+	let callee = callExprCallee(t, id: call)
+	if t.kindOf(callee) != NodeKind.memberExpr then return Option.none
+	return Option.some(callee)
+end 'memberCallee'
+
+// namedObject is the object of the member expression, where it is a bare name, `Name.member`.
+export function namedObject(t Tree, member NodeID) returns Option with NodeID
+	let owner = memberExprObj(t, id: member)
+	if t.kindOf(owner) != NodeKind.nameExpr then return Option.none
+	return Option.some(owner)
+end 'namedObject'
+
+// firstArgument is the value of the first argument of the call, where it has one.
+export function firstArgument(t Tree, call NodeID) returns Option with NodeID
+	let args = callExprArgsRef(t, id: call)
+	if t.listLen(args) == 0 then return Option.none
+	return Option.some(argValue(t, id: t.listAt(args, index: 0) as NodeID))
+end 'firstArgument'
 
 // bodyDiverges is whether a call of the function f never comes back by what is written in it: it may (mayDiverge), and its
 // last statement ends every path in a panic or Process.exit. maxon asks the last statement to be a panic; a call of another
@@ -128,6 +151,13 @@ export function through(t Tree, e NodeID) returns NodeID
 	end 'down'
 	return cur
 end 'through'
+
+// throughPanicTry is e seen through a try whose 'otherwise' is a panic, as the expression that try covers; any other
+// expression is itself.
+export function throughPanicTry(t Tree, e NodeID) returns NodeID
+	if t.kindOf(e) == NodeKind.tryExpr and panicsOnFailure(t, e: e) then return through(t, e: tryExprE(t, id: e))
+	return e
+end 'throughPanicTry'
 
 // isTransparent is whether a try's value is its expression's, with no other on a failure: it passes the failure on, or
 // leaves with a return, a break, a continue, a throw or a panic. A try that gives a value, or ignores the failure and has

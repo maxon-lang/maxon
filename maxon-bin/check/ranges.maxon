@@ -181,11 +181,11 @@ end 'rangeParamValues'
 // rangeCheckValues analyses the defaults of a record's fields, and the raw values of an enum or a union that are no literal,
 // which no function holds.
 function rangeCheckValues(mutates r Ranges, p ast.Project, ms ast.ModuleState, ord ast.DeclOrdinal)
-	if isNominalDecl(p.moduleAt(r.modIdx).declAt(ord as Count)) 'raws'
+	if p.moduleAt(r.modIdx).declAt(ord as Count).isNominal() 'raws'
 		rangeRawValues(r, p: p, ms: ms, tid: declTypeOf(p, ms: ms, ref: ast.DeclRef.make(r.modID, ordinal: ord)))
 		return
 	end 'raws'
-	if not isRecordDecl(p.moduleAt(r.modIdx).declAt(ord as Count)) then return
+	if p.moduleAt(r.modIdx).declAt(ord as Count).kind() != ast.DeclKind.typeDecl then return
 	let tid = declTypeOf(p, ms: ms, ref: ast.DeclRef.make(r.modID, ordinal: ord))
 	for field in ast.typeEntry(ms.types, reads: p.types, t: tid).fields 'fields'
 		if field.hasDefault 'default'
@@ -204,33 +204,6 @@ function rangeRawValues(mutates r Ranges, p ast.Project, ms ast.ModuleState, tid
 		end 'written'
 	end 'cases'
 end 'rangeRawValues'
-
-// isNominalDecl is whether a declaration is an enum or a union, whose cases may write raw values.
-function isNominalDecl(d ast.Decl) returns bool
-	return match d 'k'
-		enumDecl(_) gives true
-		unionDecl(_) gives true
-		typeDecl(_) gives false
-		funcDecl(_) gives false
-		constDecl(_) gives false
-		aliasDecl(_) gives false
-		interfaceDecl(_) gives false
-		extensionDecl(_) gives false
-	end 'k'
-end 'isNominalDecl'
-
-function isRecordDecl(d ast.Decl) returns bool
-	return match d 'k'
-		typeDecl(_) gives true
-		funcDecl(_) gives false
-		constDecl(_) gives false
-		enumDecl(_) gives false
-		unionDecl(_) gives false
-		aliasDecl(_) gives false
-		interfaceDecl(_) gives false
-		extensionDecl(_) gives false
-	end 'k'
-end 'isRecordDecl'
 
 // rangeValue analyses an expression outside any function, a constant's value or a field's default, and gives its span.
 function rangeValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
@@ -716,9 +689,9 @@ function tableOfKey(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, m
 	if e == 0 or ms.tree().kindOf(e) != ast.NodeKind.callExpr then return Option.none
 	var slot as Count
 	if not r.typing.calls.find(e as Count, slot: slot) or r.typing.calls.valueAt(slot).intrinsic != made then return Option.none
-	let callee = ast.callExprCallee(ms.tree(), id: e)
-	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return Option.none
-	return rangePlaceOf(r, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: callee))
+	let callee = ast.memberCallee(ms.tree(), call: e)
+	if not callee.isSome() then return Option.none
+	return rangePlaceOf(r, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: callee.unwrap()))
 end 'tableOfKey'
 
 // rangeAssignComputed gives a place a value computed some other way, which a proven midpoint relates to its two sides.

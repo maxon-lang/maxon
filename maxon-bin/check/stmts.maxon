@@ -323,9 +323,9 @@ end 'failVoidTry'
 // failVoidSend refuses, as maxon does (E2015), the value of a send of a message that returns and throws nothing, which has no
 // reply slot, and of a handle's own shutdown, which is no message, and tells whether call was one.
 function failVoidSend(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList) returns bool
-	if ms.tree().kindOf(call) != ast.NodeKind.callExpr then return false
-	let callee = ast.callExprCallee(ms.tree(), id: call)
-	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return false
+	let found = ast.memberCallee(ms.tree(), call: call)
+	if not found.isSome() then return false
+	let callee = found.unwrap()
 	var slot as Count
 	if not c.typing.calls.find(call as Count, slot: slot) then return false
 	let member = ast.memberExprName(ms.tree(), id: callee)
@@ -1781,32 +1781,18 @@ function mergedAwaitError(mutates c Checker, p ast.Project, mutates ms ast.Modul
 			if name == ast.serviceStoppedCaseName or name == ast.busyCaseName then return ast.noType
 		end 'shared'
 	end 'ownCases'
-	let own = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: reply)).cases.clone()
-	var e = ast.TypeEntry.make(ast.TypeKind.enumTy, name: "{nameOfType(p, ms: ms, t: sendTy)} or {nameOfType(p, ms: ms, t: reply)}")
-	for i in 0 upto own.count() 'cases'
-		e.cases.push(ast.CaseInfo.make(own.get(i).name.clone(), payload: ast.CaseFieldList.create(0), hasRaw: false, rawValue: ast.I128.zero()))
-	end 'cases'
-	let stopped = mergedCase(e, name: ast.serviceStoppedCaseName)
+	let replyOrigin = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: reply))
+	var e = ast.TypeEntry.inDeclOf(ast.TypeKind.enumTy, name: "{nameOfType(p, ms: ms, t: sendTy)} or {nameOfType(p, ms: ms, t: reply)}", owner: replyOrigin)
+	e.copyBareCases(replyOrigin)
+	let stopped = e.addBareCase(ast.serviceStoppedCaseName)
 	c.typing.mergedStops.insert(send as Count, value: stopped)
 	if sendTy == p.builtins.sendBusyErrorTy 'busy'
-		let busy = mergedCase(e, name: ast.busyCaseName)
+		let busy = e.addBareCase(ast.busyCaseName)
 		c.typing.mergedBusy.insert(send as Count, value: busy)
 	end 'busy'
 	e.conforms.push(p.builtins.errorTy)
-	e.hasDecl = true
-	e.decl = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: reply)).decl.clone()
 	return ast.allocType(ms.types, module: c.modID, e: e)
 end 'mergedAwaitError'
-
-// mergedCase is the index of the case name of the merged error e, which it adds where e lacks it.
-function mergedCase(mutates e ast.TypeEntry, name String) returns Count
-	let at = e.cases.count()
-	match consumes e.findCase(name) 'found'
-		some(own) then return own
-		none then e.cases.push(ast.CaseInfo.make(name.clone(), payload: ast.CaseFieldList.create(0), hasRaw: false, rawValue: ast.I128.zero()))
-	end 'found'
-	return at
-end 'mergedCase'
 
 // mergesAwait is whether the handler of the try s binds the merged error of the awaited send it covers (mergedAwaitError),
 // which takes both of its failures.
