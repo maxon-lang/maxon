@@ -718,6 +718,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-08 | 437701e3 | The lowering's loops share their head, step and body, and a for over a view is a for over an array (ir-interp ledger 392 to 370) | 229193 | 2938 | 2998 | 2943 | 10407413 | 985.7 | 1024.0 | desky x64-windows |  | 1983 |
 | 2026-12-08 | 1abd2b4a | The lowering's expressions and statements share their field access, takes, jumps, guards and type reads (ir-interp ledger 262 to 230) | 228693 | 2930 | 3069 | 2909 | 10352757 | 979.7 | 1019.8 | desky x64-windows |  | 1956 |
 | 2026-12-08 | 80fe3de3 | The builtin table says how a row is lowered: entry= rows call their entry with its result, failure, paths and spans, and lower= names a family whose parameters the row says (ir-interp ledger 230 to 191) | 228104 | 2883 | 2886 | 2917 | 10345141 | 972.3 | 1014.2 | desky x64-windows |  | 1971 |
+| 2026-12-08 | a0345d91 | gate selftime's quiet lines come from the machine's own baseline | 228152 | 1993 | 1996 | 1990 | 10104836 | 976.3 | — | joyces-macbook-pro.local arm64-macos |  | 1239 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
