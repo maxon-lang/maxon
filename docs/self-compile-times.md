@@ -732,6 +732,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-08 | 0b28ae28 | ast: a try's failure path is one closed union, TryFailure, that every reader matches | 228119 | 1969 | 1983 | 1962 | 10076548 | 961.6 | — | joyces-macbook-pro.local arm64-macos |  | 1219 |
 | 2026-12-09 | 5e04994b | check: range analysis makes each of its decisions once | 228107 | 1982 | 1985 | 1978 | 10073476 | 973.2 | — | joyces-macbook-pro.local arm64-macos |  | 1209 |
 | 2026-12-09 | ee8283ae | check: expressions, statements and closures make each of their decisions once | 228106 | 1982 | 1991 | 1950 | 10069764 | 963.7 | — | joyces-macbook-pro.local arm64-macos |  | 1208 |
+| 2026-12-09 | 380f6a60 | check: the duplication ledger is audited, after the last folds of its re-scan | 228113 | 1980 | 1996 | 1973 | 10068740 | 971.1 | — | joyces-macbook-pro.local arm64-macos |  | 1202 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
