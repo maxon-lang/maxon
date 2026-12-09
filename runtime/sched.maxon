@@ -732,9 +732,8 @@ end 'putIdleThread'
 // getIdleThread is Go's mget, under the lock: the thread that joined the idle ones last, or noThread. The waker that takes it
 // off hands it a processor and wakes it.
 function getIdleThread(scheduler Count) returns Count
-	let thread = __Raw.loadWord(scheduler, offset: schedIdleThreadsOffset)
+	let thread = listPop(scheduler, head: schedIdleThreadsOffset, link: contextIdleNextOffset)
 	if thread == noThread then return noThread
-	listUnlinkFirst(scheduler, head: schedIdleThreadsOffset, first: thread, link: contextIdleNextOffset)
 	_ = addWord(scheduler, offset: schedIdleThreadCountOffset, change: stepDown)
 	return thread
 end 'getIdleThread'
@@ -859,14 +858,11 @@ end 'idleProcGet'
 // idleProcPop is the idle processor, or noProc, a processor that no thread has taken yet being idle too, and made when it is first
 // taken, after every idle one that was made: a program that keeps one processor busy holds the record of one.
 function idleProcPop(scheduler Count) returns Count
-	var proc = __Raw.loadWord(scheduler, offset: schedIdleProcsOffset)
-	if proc != noProc 'one'
-		listUnlinkFirst(scheduler, head: schedIdleProcsOffset, first: proc, link: procLinkOffset)
-	end 'one' else if madeProcs(scheduler) < procCount(scheduler) 'unmade'
+	var proc = listPop(scheduler, head: schedIdleProcsOffset, link: procLinkOffset)
+	if proc == noProc 'unmade'
+		if madeProcs(scheduler) >= procCount(scheduler) then return noProc
 		proc = makeProc(scheduler)
-	end 'unmade' else 'none'
-		return noProc
-	end 'none'
+	end 'unmade'
 	_ = __Raw.atomicAdd(scheduler, offset: schedIdleProcCountOffset, value: stepDown)
 	return proc
 end 'idleProcPop'

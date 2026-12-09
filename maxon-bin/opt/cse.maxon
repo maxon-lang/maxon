@@ -55,21 +55,15 @@ let cseFnvOffset = 2166136261 as Count
 
 let cseFnvPrime = 16777619 as Count
 
-// What the branches above a segment say of a register as a condition: nothing, that it is false, or that it is true.
-let unknownCondition = 0 as Count
-
-let conditionFails = 1 as Count
-
-let conditionHolds = 2 as Count
-
 // cseConstantTag sets the key of a constant operand apart from that of the register of the same number.
 let cseConstantTag = 2863311530 as Count
 
 export type Cse
 	// merged is how many instructions the pass removed, over every function it was given.
 	export var merged as Count
-	// decided is how many comparisons the pass decided from the indexes proven below lengths, which a fold then removes the
-	// branches of, over every function it was given.
+	// decided is how many comparisons the pass decided from the indexes proven below lengths and from what the branches on
+	// the path decided of comparisons of the same operands, which a fold then removes the branches of, over every function
+	// it was given.
 	export var decided as Count
 	var editor as Editor
 	// By segment: the version of memory it starts and ends with, and of the memory outside the elements of arrays.
@@ -99,9 +93,13 @@ export type Cse
 	var constantValue as Array with ir.Word
 	// By register: what the branches on the path to the segment being walked say of it as a condition; learned lists the
 	// registers they decided, which the walk forgets back to a mark as it leaves the segment that learned them.
-	var known as Array with Count
+	var known as Array with Decided
 	var learned as ir.RegList
 	var learnedMarks as Array with Count
+	// The comparison decidedOnPath is asked of, the one it found in the table, and the instruction it looks that one up by.
+	var asked as Condition
+	var pathFact as Condition
+	var probe as ir.Instr
 	// The indexes proven below lengths on the path, each beside its length, which the walk forgets back to a mark as it
 	// leaves the segment that proved them.
 	// provenSlack is how far below the length each index is, at least 1: an index below its length by n has index + (n - 1)
@@ -117,7 +115,7 @@ export type Cse
 	var leastMarks as Array with Count
 
 	export static function new() returns Cse
-		return Cse{leastReg: ir.RegList.create(0), leastBy: Array.create(0), leastMarks: Array.create(0), provenSlack: Array.create(0), decided: 0, merged: 0, editor: Editor.new(), entry: Array.create(0), exit: Array.create(0), outsideEntry: Array.create(0), outsideExit: Array.create(0), versions: 0, repl: ir.RegList.create(0), replaced: false, slotInstr: Array.create(0), slotVersion: Array.create(0), slotStamp: Array.create(0), stamp: 0, mask: 0, filled: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), regs: ir.RegList.create(0), constant: Array.create(0), constantValue: Array.create(0), known: Array.create(0), learned: ir.RegList.create(0), learnedMarks: Array.create(0), provenIndex: ir.RegList.create(0), provenLength: ir.RegList.create(0), provenMarks: Array.create(0)}
+		return Cse{leastReg: ir.RegList.create(0), leastBy: Array.create(0), leastMarks: Array.create(0), provenSlack: Array.create(0), decided: 0, merged: 0, editor: Editor.new(), entry: Array.create(0), exit: Array.create(0), outsideEntry: Array.create(0), outsideExit: Array.create(0), versions: 0, repl: ir.RegList.create(0), replaced: false, slotInstr: Array.create(0), slotVersion: Array.create(0), slotStamp: Array.create(0), stamp: 0, mask: 0, filled: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), regs: ir.RegList.create(0), constant: Array.create(0), constantValue: Array.create(0), known: Array.create(0), learned: ir.RegList.create(0), learnedMarks: Array.create(0), asked: Condition.new(), pathFact: Condition.new(), probe: ir.Instr.make(ir.Opcode.opCmp), provenIndex: ir.RegList.create(0), provenLength: ir.RegList.create(0), provenMarks: Array.create(0)}
 	end 'new'
 
 	// eliminate removes the redundant instructions of f, which is in SSA form and keeps the verifier's rules, and which
@@ -131,7 +129,7 @@ export type Cse
 		end 'regs'
 		replaced = false
 		self.findConstants(f)
-		ir.resetCounts(known, n: f.regs.count())
+		resetDecided(known, n: f.regs.count())
 		learned.clear()
 		learnedMarks.clear()
 		provenIndex.clear()
@@ -302,7 +300,7 @@ export type Cse
 				let learnedMark = try learnedMarks.pop() otherwise panic("opt: an empty walk")
 				while learned.count() > learnedMark 'forget'
 					let r = learned.pop()
-					try known.set(ir.regIndex(r), value: unknownCondition) otherwise panic("known: index out of range")
+					try known.set(ir.regIndex(r), value: Decided.unknown) otherwise panic("known: index out of range")
 				end 'forget'
 				let provenMark = try provenMarks.pop() otherwise panic("opt: an empty walk")
 				while provenIndex.count() > provenMark 'unprove'
@@ -361,7 +359,7 @@ export type Cse
 			if not keyed(m) then continue 'instrs'
 			var seen = noVersion
 			if m == Motion.read then seen = w if readsBeyondElements(f, defs: analysis.flow.defs, x: f.instrAt(k)) else v
-			let earlier = self.lookup(f, k: k, v: seen)
+			let earlier = self.lookup(f, x: f.instrAt(k), v: seen)
 			if earlier != noEntry 'redundant'
 				editor.remove(k)
 				merged = table.successor(merged)
@@ -396,10 +394,10 @@ export type Cse
 		let from = analysis.flow.segBlockAt(p)
 		if f.blockAt(from).term.kind != ir.TermKind.termBranch then return
 		let cond = ir.branchCond(f.blockAt(from).term)
-		if (try known.get(ir.regIndex(cond)) otherwise panic("known: index out of range")) != unknownCondition then return
+		if (try known.get(ir.regIndex(cond)) otherwise panic("known: index out of range")) != Decided.unknown then return
 		let b = analysis.flow.segBlockAt(s)
 		let holds = ir.blockIndex(ir.branchIfTrue(f.blockAt(from).term)) == b
-		try known.set(ir.regIndex(cond), value: conditionHolds if holds else conditionFails) otherwise panic("known: index out of range")
+		try known.set(ir.regIndex(cond), value: decidedBy(holds)) otherwise panic("known: index out of range")
 		learned.push(cond)
 		var index as ir.Reg
 		var length as ir.Reg
@@ -470,22 +468,68 @@ export type Cse
 		return most
 	end 'leastKnown'
 
-	// decideCompare makes the comparison x, which the walk is at, known where the indexes proven below lengths decide it: an
-	// unsigned index below its length is below it, and is not at or above it.
+	// decideCompare makes the comparison x, which the walk is at, known where the indexes proven below lengths decide it, or
+	// what the path decided of a comparison of the same operands.
 	function decideCompare(mutates self, f ir.IrFunction, x ir.Instr, analysis Analysis)
-		if not ir.cmpUnsigned(x) or table.itemAt(known, at: ir.regIndex(x.dst)) != unknownCondition then return
-		let op = ir.cmpOp(x)
-		var fact = unknownCondition
-		if op == ir.CmpOp.cmpLt and self.provenBelow(f, index: ir.cmpLeft(x), length: ir.cmpRight(x), analysis: analysis) 'below'
-			fact = conditionHolds
-		end 'below' else if op == ir.CmpOp.cmpGe and self.provenBelow(f, index: ir.cmpLeft(x), length: ir.cmpRight(x), analysis: analysis) 'notAbove'
-			fact = conditionFails
-		end 'notAbove'
-		if fact == unknownCondition then return
-		table.setItemAt(known, at: ir.regIndex(x.dst), value: fact)
+		if table.itemAt(known, at: ir.regIndex(x.dst)) != Decided.unknown then return
+		var said = self.decidedByIndex(f, x: x, analysis: analysis)
+		if said == Decided.unknown then said = self.decidedOnPath(f, x: x)
+		if said == Decided.unknown then return
+		table.setItemAt(known, at: ir.regIndex(x.dst), value: said)
 		learned.push(x.dst)
 		decided = table.successor(decided)
 	end 'decideCompare'
+
+	// decidedByIndex is what an index proven below a length says of the comparison x: an unsigned index below its length is
+	// below it, and is not at or above it.
+	function decidedByIndex(f ir.IrFunction, x ir.Instr, analysis Analysis) returns Decided
+		if not ir.cmpUnsigned(x) then return Decided.unknown
+		let op = ir.cmpOp(x)
+		if op != ir.CmpOp.cmpLt and op != ir.CmpOp.cmpGe then return Decided.unknown
+		if not self.provenBelow(f, index: ir.cmpLeft(x), length: ir.cmpRight(x), analysis: analysis) then return Decided.unknown
+		return decidedBy(op == ir.CmpOp.cmpLt)
+	end 'decidedByIndex'
+
+	// decidedOnPath is what the path to the comparison x decided of it (implied): what a branch on the path decided of a
+	// comparison of the same operands that the table holds, the other way or with the operands swapped (the same one is
+	// merged with x), or of one of x's operands, a branch on which is a test of it against 0.
+	function decidedOnPath(mutates self, f ir.IrFunction, x ir.Instr) returns Decided
+		if learned.count() == 0 then return Decided.unknown
+		asked.describe(x, isConst: constant, values: constantValue)
+		let op = ir.cmpOp(x)
+		var found = self.decidedAs(f, x: x, how: negatedCmp(op), swapped: false)
+		if found == Decided.unknown then found = self.decidedAs(f, x: x, how: mirroredCmp(op), swapped: true)
+		if found == Decided.unknown then found = self.decidedAs(f, x: x, how: negatedCmp(mirroredCmp(op)), swapped: true)
+		if found == Decided.unknown then found = self.decidedAsTruth(x.a)
+		if found == Decided.unknown then found = self.decidedAsTruth(x.b)
+		return found
+	end 'decidedOnPath'
+
+	// decidedAs is what the path decided of the comparison x through the comparison `how` of x's operands, swapped
+	// where swapped says so, where the table holds one and a branch on the path decided it.
+	function decidedAs(mutates self, f ir.IrFunction, x ir.Instr, how ir.CmpOp, swapped bool) returns Decided
+		probe.dst = x.dst
+		probe.sub = ir.cmpOpCode(how)
+		probe.flags = x.flags
+		probe.a = x.b if swapped else x.a
+		probe.b = x.a if swapped else x.b
+		let earlier = self.lookup(f, x: probe, v: noVersion)
+		if earlier == noEntry then return Decided.unknown
+		let k = table.predecessor(earlier)
+		let said = table.itemAt(known, at: ir.regIndex(f.instrAt(k).dst))
+		if said == Decided.unknown then return Decided.unknown
+		pathFact.describe(f.instrAt(k), isConst: constant, values: constantValue)
+		return implied(asked, fact: pathFact, holds: said == Decided.holds)
+	end 'decidedAs'
+
+	// decidedAsTruth is what the path decided of cond through a branch on the register r.
+	function decidedAsTruth(mutates self, r ir.Reg) returns Decided
+		if self.isConstant(r) then return Decided.unknown
+		let said = table.itemAt(known, at: ir.regIndex(r))
+		if said == Decided.unknown then return Decided.unknown
+		pathFact.truthOf(r)
+		return implied(asked, fact: pathFact, holds: said == Decided.holds)
+	end 'decidedAsTruth'
 
 	// learnParams proves each parameter of the block that s starts below a length where every edge into it gives a value
 	// below that length, and the length is defined in a segment that dominates s.
@@ -664,19 +708,19 @@ export type Cse
 	function takeKnownSide(mutates self, mutates f ir.IrFunction, b Count)
 		if f.blockAt(b).term.kind != ir.TermKind.termBranch then return
 		let fact = try known.get(ir.regIndex(ir.branchCond(f.blockAt(b).term))) otherwise panic("known: index out of range")
-		if fact == conditionHolds or fact == conditionFails 'decided'
-			let jump = takenSide(f.blockAt(b).term, holds: fact == conditionHolds)
+		if fact != Decided.unknown 'decided'
+			let jump = takenSide(f.blockAt(b).term, holds: fact == Decided.holds)
 			editor.retarget(f, b: b, t: jump)
 		end 'decided'
 	end 'takeKnownSide'
 
-	// lookup is the instruction plus 1 in the table that computes what instruction k does with memory at version v, or
+	// lookup is the instruction plus 1 in the table that computes what instruction x does with memory at version v, or
 	// noEntry.
-	function lookup(f ir.IrFunction, k Count, v Count) returns Count
-		var slot = self.hashOf(f, x: f.instrAt(k), v: v) and mask
+	function lookup(f ir.IrFunction, x ir.Instr, v Count) returns Count
+		var slot = self.hashOf(f, x: x, v: v) and mask
 		while (try slotStamp.get(slot) otherwise panic("slotStamp: index out of range")) == stamp 'probe'
 			let other = try slotInstr.get(slot) otherwise panic("slotInstr: index out of range")
-			if (try slotVersion.get(slot) otherwise panic("slotVersion: index out of range")) == v and self.sameComputation(f, a: f.instrAt(table.predecessor(other)), b: f.instrAt(k)) 'hit'
+			if (try slotVersion.get(slot) otherwise panic("slotVersion: index out of range")) == v and self.sameComputation(f, a: f.instrAt(table.predecessor(other)), b: x) 'hit'
 				return other
 			end 'hit'
 			slot = table.successor(slot) and mask
@@ -695,35 +739,6 @@ export type Cse
 		filled.push(slot)
 	end 'record'
 end 'Cse'
-
-// maxProofSteps is the most blocks that one edge enters and that jump on, that an edge passes through on its way back to
-// the branch that proves its value below a length: the preheader that loop-invariant code motion makes, and the block of
-// the branch's side.
-let maxProofSteps = 4 as Count
-
-// negatedCmp is the comparison that holds where op fails.
-function negatedCmp(op ir.CmpOp) returns ir.CmpOp
-	return match op 'op'
-		cmpEq gives ir.CmpOp.cmpNe
-		cmpNe gives ir.CmpOp.cmpEq
-		cmpLt gives ir.CmpOp.cmpGe
-		cmpLe gives ir.CmpOp.cmpGt
-		cmpGt gives ir.CmpOp.cmpLe
-		cmpGe gives ir.CmpOp.cmpLt
-	end 'op'
-end 'negatedCmp'
-
-// mirroredCmp is the comparison that says of a pair of operands what op says of the pair the other way round.
-function mirroredCmp(op ir.CmpOp) returns ir.CmpOp
-	return match op 'op'
-		cmpEq gives ir.CmpOp.cmpEq
-		cmpNe gives ir.CmpOp.cmpNe
-		cmpLt gives ir.CmpOp.cmpGt
-		cmpLe gives ir.CmpOp.cmpGe
-		cmpGt gives ir.CmpOp.cmpLt
-		cmpGe gives ir.CmpOp.cmpLe
-	end 'op'
-end 'mirroredCmp'
 
 // leastWhere is how much a value is at least where `value op n` holds, n being a number of 0 or more. An order, signed or
 // not, puts a value at least at n (above n for >), and so does equality; a value that an unsigned test says is not 0 is at

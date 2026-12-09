@@ -1,45 +1,82 @@
-// Jump threading, maxon's threadConstantBranches: an edge into a block that holds nothing but a branch on one of its own
-// parameters, where the edge passes a constant for it, or the condition of the branch it leaves (decidedBy), goes straight
-// to the side of the branch that value takes. A
-// `match` or a call of a predicate that gives a bool which an `if` then tests is a join of constants and a branch on the
-// join, so this is what makes such a test one compare and one branch. The edge passes the arguments that side passed,
-// with each of the block's parameters replaced by what the edge passed for it, so a parameter may be read only by the
-// block's own branch: what reads it elsewhere would not see the value on the threaded edge. An edge into a block that holds
-// nothing but constants nothing reads and jumps on goes where it jumps, so that the two sides of a test that end up in one
-// place are seen to, and the fold that follows turns the test into a jump and removes the blocks and constants every edge
-// left. A block whose jump goes to a block that holds nothing, takes no parameters and branches takes that branch, so that
-// an edge into it that passes a constant for what the branch tests, as one into the block an inlined predicate returns to
-// does, can be threaded. No edge is threaded through a loop's header, and no header's branch is copied (keepHeaders).
+// Jump threading, maxon's threadConstantBranches: an edge into a join, a block more than one edge enters, that computes
+// the condition of its branch from its own parameters, with a few pure instructions or none, goes straight to the side
+// of the branch that the condition takes on that edge, where implied decides it: from what the edge passes for the
+// parameters, or from the branch that the edge's chain of blocks that one edge enters leaves, on the side that enters
+// the chain. A `match` or a call of a predicate that gives a bool which an `if` then tests is a join of constants and a
+// branch on the join, and an inlined function whose test its caller repeats on what it gave is a join that tests what
+// the branch before it tested, so this is what makes such a test one compare and one branch. The edge passes the
+// arguments that side passed, with each of the block's parameters replaced by what the edge passed for it, so a
+// parameter and what the block computes may be read only inside the block: what reads them elsewhere would not see the
+// value on the threaded edge. A parameter that every edge passes one register, or a constant that the edge's chain says
+// the register equals, as the empty side of an inlined pop that returns none does, is that register, so that what reads
+// it elsewhere does not keep its block from being threaded through. An edge into a block that holds nothing but
+// constants nothing reads and jumps on goes where it jumps, so that the two sides of a test that end up in one place
+// are seen to, and the fold that follows turns the test into a jump and removes the blocks and constants every edge
+// left. A block whose jump goes to a block that holds nothing, takes no parameters and branches takes that branch, so
+// that an edge into it that passes a constant for what the branch tests, as one into the block an inlined predicate
+// returns to does, can be threaded. No edge is threaded through a loop's header, and no header's branch is copied
+// (headerFree).
 
 // maxThreadRounds bounds the rounds over a function, since a cycle of forwarders that pass one another constants would
 // thread forever.
 let maxThreadRounds = 8 as Count
 
+// maxForwarded is the most instructions a block that computes the condition of its branch may hold for an edge to be
+// threaded through it: the instructions are dead on a threaded edge, so the bound only keeps the test of each block short.
+let maxForwarded = 8 as Count
+
+// noDefinition is the instruction plus 1, and the block plus 1, of a register that no instruction defines.
+let noDefinition = 0 as Count
+
 export type Threader
 	// threaded is how many edges the pass moved, over every function it was given.
 	export var threaded as Count
 	var editor as Editor
-	// By register: how many times it is read, whether a const defines it and its value, and the block plus 1 whose
-	// parameter it is, with its place among the block's parameters.
+	// By register: how many times it is read, whether a const defines it and its value, the instruction plus 1 that
+	// defines it and the block plus 1 of that instruction, and the block plus 1 whose parameter it is, with its place among
+	// the block's parameters.
 	var reads as Array with Count
 	var isConst as Array with bool
 	var value as ir.WordList
+	var defAt as Array with Count
 	var paramOf as Array with Count
 	var paramAt as Array with Count
-	// By block: whether it is a branch on a parameter that only its branch reads, and whether it holds nothing but constants
-	// nothing reads and jumps on.
+	// By block: whether it computes the condition of its branch from its parameters and what it holds alone, and whether
+	// it holds nothing but constants nothing reads and jumps on.
 	var forwards as Array with bool
 	var passes as Array with bool
 	// By block: whether it holds nothing, takes no parameters and ends in a branch.
 	var tests as Array with bool
+	// By block: how many edges of terminators enter it, and the block and the place among its edges of the last one; and
+	// whether one edge of a terminator and nothing else enters it, which a round that moves an edge into or out of it
+	// clears.
+	var inCount as Array with Count
+	var inFrom as Array with Count
+	var inEdge as Array with Count
+	var walkable as Array with bool
+	// By block: whether it is a join shaped to be threaded through (forwarderShaped).
+	var shaped as Array with bool
+	// By parameter: the register mergeParams found one edge into its block passing other than a constant, and whether
+	// another passes another such register, or that register is no candidate.
+	var mergeWith as ir.RegList
+	var mergeOther as Array with bool
+	var names as ir.RegList
+	// By register: whether a join's parameter was merged into it this function.
+	var mergedInto as Array with bool
+	// The condition of the branch an edge is threaded through, and a fact that the edge's chain says of it.
+	var cond as Condition
+	var fact as Condition
 	var regs as ir.RegList
 	var moved as ir.RegList
 	// The blocks of the function as a graph, whose retreating edges give its loops' headers.
 	var graph as ir.Graph
 	var successors as ir.SuccessorVisitor
+	var isHeader as Array with bool
+	// headersKnown is whether headerFree has found this round's loop headers, which isHeader marks.
+	var headersKnown as bool
 
 	export static function new() returns Threader
-		return Threader{threaded: 0, editor: Editor.new(), reads: Array.create(0), isConst: Array.create(0), value: ir.WordList.create(0), paramOf: Array.create(0), paramAt: Array.create(0), forwards: Array.create(0), passes: Array.create(0), tests: Array.create(0), regs: ir.RegList.create(0), moved: ir.RegList.create(0), graph: ir.Graph.new(), successors: ir.SuccessorVisitor.new()}
+		return Threader{threaded: 0, editor: Editor.new(), reads: Array.create(0), isConst: Array.create(0), value: ir.WordList.create(0), defAt: Array.create(0), paramOf: Array.create(0), paramAt: Array.create(0), forwards: Array.create(0), passes: Array.create(0), tests: Array.create(0), inCount: Array.create(0), inFrom: Array.create(0), inEdge: Array.create(0), walkable: Array.create(0), shaped: Array.create(0), mergeWith: ir.RegList.create(0), mergeOther: Array.create(0), names: ir.RegList.create(0), mergedInto: Array.create(0), cond: Condition.new(), fact: Condition.new(), regs: ir.RegList.create(0), moved: ir.RegList.create(0), graph: ir.Graph.new(), successors: ir.SuccessorVisitor.new(), isHeader: Array.create(0), headersKnown: false}
 	end 'new'
 
 	// thread moves the edges of f and of the bodies of its closures and behaviours that pass a constant to a branch on it,
@@ -49,13 +86,14 @@ export type Threader
 		for i in 0 upto f.bodies.count() 'bodies'
 			if self.thread(f.bodies.get(i)) then changed = true
 		end 'bodies'
-		if f.refusals.count() > 0 or not holdsEmptyBlock(f) then return changed
+		if f.refusals.count() > 0 or not mayForward(f) then return changed
+		ir.resetFlags(mergedInto, n: f.regs.count())
 		var again = true
 		var rounds = 0 as Count
 		while again and rounds < maxThreadRounds 'rounds'
 			again = false
 			rounds = rounds + 1
-			self.facts(f)
+			if self.facts(f) then changed = true
 			if not self.threadsThrough(f) then return changed
 			for p in 0 upto f.blocks.count() 'blocks'
 				let hoisted = self.hoist(f, p: p)
@@ -74,105 +112,309 @@ export type Threader
 	function hoist(mutates self, mutates f ir.IrFunction, p Count) returns bool
 		if f.blockAt(p).term.kind != ir.TermKind.termJump or ir.jumpArgsCount(f.blockAt(p).term) != 0 then return false
 		let u = ir.blockIndex(ir.jumpTarget(f.blockAt(p).term))
-		if u == p or not (try tests.get(u) otherwise panic("tests: index out of range")) then return false
+		if u == p or not table.itemAt(tests, at: u) or not self.headerFree(f, b: u) then return false
 		f.blockAt(p).term = f.blockAt(u).term.clone()
 		// The facts of p were found for its jump, and an edge threaded through p as a block that passes would take the
 		// branch's first target as its jump's. p is no block to thread through until the next round finds its facts again.
-		try forwards.set(p, value: false) otherwise panic("forwards: index out of range")
-		try passes.set(p, value: false) otherwise panic("passes: index out of range")
-		try tests.set(p, value: false) otherwise panic("tests: index out of range")
+		table.setItemAt(forwards, at: p, value: false)
+		table.setItemAt(passes, at: p, value: false)
+		table.setItemAt(tests, at: p, value: false)
 		ir.visitBlock(editor.edges, f: f, b: p)
+		table.setItemAt(walkable, at: u, value: false)
+		for e in 0 upto editor.edges.out.count() 'edges'
+			table.setItemAt(walkable, at: ir.blockIndex(editor.edges.outAt(e)), value: false)
+		end 'edges'
 		editor.storeEdges(f, b: p)
 		threaded = table.successor(threaded)
 		return true
 	end 'hoist'
 
-	// facts finds what the pass reads of each register and block.
-	function facts(mutates self, f ir.IrFunction)
+	// facts finds what the pass reads of each block and register, after mergeParams, and gives whether that merged any. What
+	// only a join's test reads is found where a join is shaped to be threaded through: most rounds have none.
+	function facts(mutates self, mutates f ir.IrFunction) returns bool
+		let nBlocks = f.blocks.count()
+		headersKnown = false
+		ir.resetCounts(inCount, n: nBlocks)
+		ir.resetCounts(inFrom, n: nBlocks)
+		ir.resetCounts(inEdge, n: nBlocks)
+		ir.resetFlags(walkable, n: nBlocks)
+		for b in 0 upto nBlocks 'blocks'
+			ir.visitBlock(editor.edges, f: f, b: b)
+			for e in 0 upto editor.edges.out.count() 'edges'
+				let t = ir.blockIndex(editor.edges.outAt(e))
+				table.countUp(inCount, at: t)
+				table.setItemAt(inFrom, at: t, value: b)
+				table.setItemAt(inEdge, at: t, value: e)
+			end 'edges'
+		end 'blocks'
+		ir.resetFlags(forwards, n: nBlocks)
+		ir.resetFlags(passes, n: nBlocks)
+		ir.resetFlags(tests, n: nBlocks)
+		ir.resetFlags(shaped, n: nBlocks)
+		var joins = false
+		var mayThread = false
+		for b in 0 upto nBlocks 'shapes'
+			// A block that one edge enters is decided by the branch that dominates it, which CSE takes (takeKnownSide); only a join
+			// has edges a branch decides one by one, and only through what each passes for a parameter its test reads.
+			let join = table.itemAt(inCount, at: b) > 1 and forwarderShaped(f, b: b) and self.testsJoinValue(f, b: b)
+			table.setItemAt(shaped, at: b, value: join)
+			table.setItemAt(tests, at: b, value: testShaped(f, b: b))
+			if join then joins = true
+			if join or table.itemAt(tests, at: b) or passShaped(f, b: b) then mayThread = true
+		end 'shapes'
+		if not mayThread then return false
+		ir.countReads(f, counts: reads, scratch: regs)
+		var merged = false
+		if joins 'joins'
+			self.joinFacts(f)
+			merged = self.mergeParams(f)
+			if merged then ir.countReads(f, counts: reads, scratch: regs)
+		end 'joins'
+		for b in 0 upto nBlocks 'forwarders'
+			let forwarding = self.forwarder(f, b: b)
+			table.setItemAt(forwards, at: b, value: forwarding)
+			table.setItemAt(passes, at: b, value: self.passesOn(f, b: b))
+		end 'forwarders'
+		return merged
+	end 'facts'
+
+	// joinFacts finds what a join's test reads: where each register is defined and the constant it holds, the place of each
+	// parameter, and the blocks one edge enters, which the walk back from an edge goes through.
+	function joinFacts(mutates self, f ir.IrFunction)
 		let nRegs = f.regs.count()
+		let nBlocks = f.blocks.count()
 		ir.resetFlags(isConst, n: nRegs)
+		ir.resetCounts(defAt, n: nRegs)
 		ir.resetCounts(paramOf, n: nRegs)
 		ir.resetCounts(paramAt, n: nRegs)
 		while value.count() < nRegs 'grow'
 			value.push(0)
 		end 'grow'
-		for b in 0 upto f.blocks.count() 'blocks'
+		for b in 0 upto nBlocks 'blocks'
+			for i in 0 upto f.blockAt(b).paramCount 'params'
+				let r = ir.regIndex(f.blockParam(b, i: i))
+				table.setItemAt(paramOf, at: r, value: table.successor(b))
+				table.setItemAt(paramAt, at: r, value: i)
+			end 'params'
+			if b > 0 then table.setItemAt(walkable, at: b, value: table.itemAt(inCount, at: b) == 1)
+		end 'blocks'
+		for b in 0 upto nBlocks 'defs'
+			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+				let dst = f.instrAt(k).dst
+				if dst != ir.noReg then table.setItemAt(defAt, at: ir.regIndex(dst), value: table.successor(k))
+				if f.instrAt(k).op == ir.Opcode.opConst 'const'
+					table.setItemAt(isConst, at: ir.regIndex(dst), value: true)
+					table.setItemAt(value, at: ir.regIndex(dst), value: ir.constValue(f.instrAt(k)))
+				end 'const'
+				// A block that a failure enters is entered by more than the edge the count saw.
+				let fail = ir.failTarget(f.instrAt(k))
+				if fail != ir.noBlock then table.setItemAt(walkable, at: ir.blockIndex(fail), value: false)
+			end 'instrs'
+		end 'defs'
+	end 'joinFacts'
+
+	// mergeParams makes each parameter that every edge into its block passes one register, defined outside the block, or a
+	// constant where the edge's chain says the register equals it (decideOnEdge), that register wherever it is read, and
+	// gives whether it made any. The register is read on every way into the block, on the chain where the edge passes a
+	// constant, so it is defined above the block. The fold removes a parameter that every edge passes one value too, but
+	// it runs after this pass, whose forwarders a parameter read outside its block would refuse until then. The reads of f
+	// are counted (reads).
+	function mergeParams(mutates self, mutates f ir.IrFunction) returns bool
+		let nRegs = f.regs.count()
+		while mergeWith.count() < nRegs 'grow'
+			mergeWith.push(ir.noReg)
+			mergeOther.push(false)
+		end 'grow'
+		// Only a parameter of a join that something outside the join reads is a candidate: no other merge frees a forwarder.
+		var candidates = false
+		for b in 1 upto f.blocks.count() 'blocks'
+			let join = table.itemAt(shaped, at: b)
+			if join then ir.blockReads(f, b: b, out: regs)
 			for i in 0 upto f.blocks.get(b).paramCount 'params'
 				let r = ir.regIndex(f.blockParam(b, i: i))
-				try paramOf.set(r, value: table.successor(b)) otherwise panic("paramOf: index out of range")
-				try paramAt.set(r, value: i) otherwise panic("paramAt: index out of range")
+				let candidate = join and not self.readHereOnly(f.blockParam(b, i: i))
+				table.setItemAt(mergeWith, at: r, value: ir.noReg)
+				table.setItemAt(mergeOther, at: r, value: not candidate)
+				if candidate then candidates = true
 			end 'params'
-			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
-				if f.instrAt(k).op == ir.Opcode.opConst 'const'
-					let r = ir.regIndex(f.instrAt(k).dst)
-					try isConst.set(r, value: true) otherwise panic("isConst: index out of range")
-					try value.set(r, value: ir.constValue(f.instrAt(k))) otherwise panic("value: index out of range")
-				end 'const'
-			end 'instrs'
 		end 'blocks'
-		ir.countReads(f, counts: reads, scratch: regs)
-		ir.resetFlags(forwards, n: f.blocks.count())
-		ir.resetFlags(passes, n: f.blocks.count())
-		ir.resetFlags(tests, n: f.blocks.count())
-		for b in 0 upto f.blocks.count() 'forwarders'
-			let forwarding = self.forwarder(f, b: b)
-			try forwards.set(b, value: forwarding) otherwise panic("forwards: index out of range")
-			try passes.set(b, value: self.holdsNothingRead(f, b: b) and f.blocks.get(b).paramCount == 0 and f.blocks.get(b).term.kind == ir.TermKind.termJump and ir.blockIndex(ir.jumpTarget(f.blocks.get(b).term)) != b) otherwise panic("passes: index out of range")
-			try tests.set(b, value: f.blocks.get(b).first == f.blocks.get(b).endAt and f.blocks.get(b).paramCount == 0 and f.blocks.get(b).term.kind == ir.TermKind.termBranch) otherwise panic("tests: index out of range")
-		end 'forwarders'
-		if self.threadsThrough(f) then self.keepHeaders(f)
-	end 'facts'
+		if not candidates then return false
+		for p in 0 upto f.blocks.count() 'see'
+			ir.visitBlock(editor.edges, f: f, b: p)
+			for e in 0 upto editor.edges.out.count() 'edges'
+				let t = ir.blockIndex(editor.edges.outAt(e))
+				if t == 0 or not table.itemAt(shaped, at: t) then continue 'edges'
+				for i in 0 upto f.blockAt(t).paramCount 'params'
+					let param = f.blockParam(t, i: i)
+					let at = ir.regIndex(param)
+					let arg = f.argAt(sum(editor.edges.argsStartAt(e), b: i))
+					if arg == param then continue 'params'
+					if table.itemAt(isConst, at: ir.regIndex(arg)) then continue 'params'
+					if table.itemAt(mergeWith, at: at) == ir.noReg 'first'
+						table.setItemAt(mergeWith, at: at, value: arg)
+					end 'first' else if table.itemAt(mergeWith, at: at) != arg 'another'
+						table.setItemAt(mergeOther, at: at, value: true)
+					end 'another'
+				end 'params'
+			end 'edges'
+		end 'see'
+		var any = false
+		for b in 1 upto f.blocks.count() 'blocks'
+			for i in 0 upto f.blocks.get(b).paramCount 'params'
+				let at = ir.regIndex(f.blockParam(b, i: i))
+				let into = table.itemAt(mergeWith, at: at)
+				if into == ir.noReg or table.itemAt(mergeOther, at: at) 'none'
+					table.setItemAt(mergeOther, at: at, value: true)
+					continue 'params'
+				end 'none'
+				// A merge makes into read wherever the parameter was; one that only a block the pass may thread through reads,
+				// which defines it or takes it as its parameter, would be read outside that block, which then could not be.
+				let home = self.homeOf(f, r: into)
+				if home == table.successor(b) or (home != noDefinition and self.readOnlyInForwarder(f, b: table.predecessor(home), r: into)) 'inside'
+					table.setItemAt(mergeOther, at: at, value: true)
+					continue 'params'
+				end 'inside'
+				any = true
+			end 'params'
+		end 'blocks'
+		if not any then return false
+		for p in 0 upto f.blocks.count() 'check'
+			ir.visitBlock(editor.edges, f: f, b: p)
+			for e in 0 upto editor.edges.out.count() 'edges'
+				let t = ir.blockIndex(editor.edges.outAt(e))
+				if t == 0 then continue 'edges'
+				for i in 0 upto f.blockAt(t).paramCount 'params'
+					let at = ir.regIndex(f.blockParam(t, i: i))
+					if table.itemAt(mergeOther, at: at) then continue 'params'
+					let into = table.itemAt(mergeWith, at: at)
+					let arg = f.argAt(sum(editor.edges.argsStartAt(e), b: i))
+					if arg == into or arg == f.blockParam(t, i: i) then continue 'params'
+					cond.compares(ir.CmpOp.cmpEq, isUnsigned: false, a: arg, b: into)
+					cond.setLeft(table.itemAt(value, at: ir.regIndex(arg)))
+					if self.decideOnEdge(f, p: p, e: e) != Decided.holds then table.setItemAt(mergeOther, at: at, value: true)
+				end 'params'
+			end 'edges'
+		end 'check'
+		var named = false
+		for b in 1 upto f.blocks.count() 'blocks'
+			for i in 0 upto f.blocks.get(b).paramCount 'params'
+				let at = ir.regIndex(f.blockParam(b, i: i))
+				if table.itemAt(mergeOther, at: at) then continue 'params'
+				if not named 'identity'
+					names.clear()
+					for r in 0 upto nRegs 'regs'
+						names.push(ir.regOf(r))
+					end 'regs'
+					named = true
+				end 'identity'
+				table.setItemAt(names, at: at, value: table.itemAt(mergeWith, at: at))
+				table.setItemAt(mergedInto, at: ir.regIndex(table.itemAt(mergeWith, at: at)), value: true)
+			end 'params'
+		end 'blocks'
+		if not named then return false
+		// A merged register may be a parameter merged in its turn; the chain ends, since each register is defined above the
+		// block of the one merged into it.
+		for r in 0 upto nRegs 'resolve'
+			var to = table.itemAt(names, at: r)
+			while table.itemAt(names, at: ir.regIndex(to)) != to 'chain'
+				to = table.itemAt(names, at: ir.regIndex(to))
+			end 'chain'
+			table.setItemAt(names, at: r, value: to)
+			if ir.regIndex(to) != r then f.lengthen(to)
+		end 'resolve'
+		for k in 0 upto f.instrs.count() 'instrs'
+			f.renameReadsAt(k, names: names)
+		end 'instrs'
+		for b in 0 upto f.blocks.count() 'terms'
+			f.renameTermReadsAt(b, names: names)
+		end 'terms'
+		if f.keepsSpans then ir.renameBound(f, repl: names)
+		return true
+	end 'mergeParams'
 
 	// threadsThrough is whether the facts found a block that an edge may be threaded through or whose branch hoist may copy.
 	function threadsThrough(f ir.IrFunction) returns bool
 		for b in 0 upto f.blocks.count() 'blocks'
-			if (try forwards.get(b) otherwise panic("forwards: index out of range")) or (try passes.get(b) otherwise panic("passes: index out of range")) or (try tests.get(b) otherwise panic("tests: index out of range")) then return true
+			if table.itemAt(forwards, at: b) or table.itemAt(passes, at: b) or table.itemAt(tests, at: b) then return true
 		end 'blocks'
 		return false
 	end 'threadsThrough'
 
-	// keepHeaders leaves out of the blocks to thread through every block that an edge back enters, a loop's header: an edge
-	// moved past it, or its branch copied into a block that jumps to it, would enter its loop at a block that does not
-	// dominate the loop, and the flow would be irreducible. Through any other block, an edge moved keeps the graph
-	// reducible and makes no header, so the headers found once hold for the whole round.
-	function keepHeaders(mutates self, f ir.IrFunction)
-		ir.addBlockEdges(graph, f: f, edges: successors)
-		graph.buildOrder(f.blocks.count())
-		for k in 0 upto graph.retreatTo.count() 'headers'
-			let head = graph.retreatToAt(k)
-			try forwards.set(head, value: false) otherwise panic("forwards: index out of range")
-			try passes.set(head, value: false) otherwise panic("passes: index out of range")
-			try tests.set(head, value: false) otherwise panic("tests: index out of range")
-		end 'headers'
-	end 'keepHeaders'
+	// headerFree is whether block b is no block that an edge back enters, a loop's header, and so one an edge may be threaded
+	// through or whose branch hoist may copy: an edge moved past a header, or its branch copied into a block that jumps to
+	// it, would enter its loop at a block that does not dominate the loop, and the flow would be irreducible. Through any
+	// other block, an edge moved keeps the graph reducible and makes no header, so the headers found once hold for the
+	// whole round. They are found the first time a round asks, before it moves an edge: most rounds move none and build no
+	// graph. The graph's edges are visited apart from the editor's, which hold the edges of the block being threaded.
+	function headerFree(mutates self, f ir.IrFunction, b Count) returns bool
+		if not headersKnown 'find'
+			ir.addBlockEdges(graph, f: f, edges: successors)
+			graph.buildOrder(f.blocks.count())
+			ir.resetFlags(isHeader, n: f.blocks.count())
+			for k in 0 upto graph.retreatTo.count() 'headers'
+				table.setItemAt(isHeader, at: graph.retreatToAt(k), value: true)
+			end 'headers'
+			headersKnown = true
+		end 'find'
+		return not table.itemAt(isHeader, at: b)
+	end 'headerFree'
 
-	// holdsNothingRead is whether block b holds nothing but constants nothing reads, which an edge that leaves the block out
-	// leaves for the fold to remove: an edge that a threading moved off them left them unread.
-	function holdsNothingRead(f ir.IrFunction, b Count) returns bool
+	// passesOn is whether block b is shaped to pass edges on (passShaped) and nothing reads its constants, which an edge that
+	// leaves the block out leaves for the fold to remove: an edge that a threading moved off them left them unread.
+	function passesOn(f ir.IrFunction, b Count) returns bool
+		if not passShaped(f, b: b) then return false
 		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
-			if f.instrAt(k).op != ir.Opcode.opConst or (try reads.get(ir.regIndex(f.instrAt(k).dst)) otherwise panic("reads: index out of range")) != 0 then return false
+			if table.itemAt(reads, at: ir.regIndex(f.instrAt(k).dst)) != 0 then return false
 		end 'instrs'
 		return true
-	end 'holdsNothingRead'
+	end 'passesOn'
 
-	// forwarder is whether block b holds nothing but a branch on one of its parameters, and its branch is all that reads
-	// its parameters.
+	// forwarder is whether block b is shaped as one an edge may be threaded through (forwarderShaped), and only the block
+	// reads its parameters and what its instructions give.
 	function forwarder(mutates self, f ir.IrFunction, b Count) returns bool
-		if f.blockAt(b).first != f.blockAt(b).endAt or f.blockAt(b).term.kind != ir.TermKind.termBranch then return false
-		let cond = ir.regIndex(ir.branchCond(f.blockAt(b).term))
-		if (try paramOf.get(cond) otherwise panic("paramOf: index out of range")) != table.successor(b) then return false
-		regs.clear()
-		ir.termReads(f, t: f.blockAt(b).term, out: regs)
+		if not table.itemAt(shaped, at: b) then return false
+		ir.blockReads(f, b: b, out: regs)
 		for i in 0 upto f.blockAt(b).paramCount 'params'
-			let r = f.blockParam(b, i: i)
-			var here = 0 as Count
-			for j in 0 upto regs.count() 'termReads'
-				if regs.get(j) == r then here = table.successor(here)
-			end 'termReads'
-			if here != (try reads.get(ir.regIndex(r)) otherwise panic("reads: index out of range")) then return false
+			if not self.readHereOnly(f.blockParam(b, i: i)) then return false
 		end 'params'
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'defs'
+			let dst = f.instrAt(k).dst
+			if dst != ir.noReg and not self.readHereOnly(dst) then return false
+		end 'defs'
 		return true
 	end 'forwarder'
+
+	// readOnlyInForwarder is whether block b is shaped as one an edge may be threaded through and is all that reads r.
+	function readOnlyInForwarder(mutates self, f ir.IrFunction, b Count, r ir.Reg) returns bool
+		if not table.itemAt(shaped, at: b) then return false
+		ir.blockReads(f, b: b, out: regs)
+		return self.readHereOnly(r)
+	end 'readOnlyInForwarder'
+
+	// readHereOnly is whether every read of r is among regs, the reads of a block ir.blockReads listed.
+	function readHereOnly(r ir.Reg) returns bool
+		var here = 0 as Count
+		for j in 0 upto regs.count() 'reads'
+			if regs.get(j) == r then here = table.successor(here)
+		end 'reads'
+		return here == table.itemAt(reads, at: ir.regIndex(r))
+	end 'readHereOnly'
+
+	// definedIn is whether an instruction of block t of f defines r.
+	function definedIn(f ir.IrFunction, t Count, r ir.Reg) returns bool
+		let at = table.itemAt(defAt, at: ir.regIndex(r))
+		return at != noDefinition and table.predecessor(at) >= f.blockAt(t).first and table.predecessor(at) < f.blockAt(t).endAt
+	end 'definedIn'
+
+	// homeOf is the block plus 1 whose instruction gives r or whose parameter it is.
+	function homeOf(f ir.IrFunction, r ir.Reg) returns Count
+		let param = table.itemAt(paramOf, at: ir.regIndex(r))
+		if param != noDefinition then return param
+		for b in 0 upto f.blocks.count() 'blocks'
+			if self.definedIn(f, t: b, r: r) then return table.successor(b)
+		end 'blocks'
+		return noDefinition
+	end 'homeOf'
 
 	// shared is whether an edge of the terminator being threaded other than e enters target with other arguments than
 	// the count from start of f.args that e would pass: two edges of one branch into one block would need their arguments
@@ -187,97 +429,205 @@ export type Threader
 		return false
 	end 'shared'
 
-	// threadEdges moves each edge of block p that passes a constant to the branch of a forwarder, and says whether it moved
-	// any.
+	// threadEdges moves each edge of block p into a block that passes, or into a forwarder whose branch the edge decides,
+	// and says whether it moved any.
 	function threadEdges(mutates self, mutates f ir.IrFunction, p Count) returns bool
 		ir.visitBlock(editor.edges, f: f, b: p)
 		var changed = false
 		for e in 0 upto editor.edges.out.count() 'edges'
 			let t = ir.blockIndex(editor.edges.outAt(e))
-			if t != p and (try passes.get(t) otherwise panic("passes: index out of range")) and not self.shared(f, e: e, target: ir.jumpTarget(f.blockAt(t).term), start: ir.jumpArgsStart(f.blockAt(t).term), count: ir.jumpArgsCount(f.blockAt(t).term)) 'passes'
-				try editor.edges.out.set(e, value: ir.jumpTarget(f.blockAt(t).term)) otherwise panic("SuccessorVisitor.out: an index past the end")
+			if t != p and table.itemAt(passes, at: t) and self.headerFree(f, b: t) and not self.shared(f, e: e, target: ir.jumpTarget(f.blockAt(t).term), start: ir.jumpArgsStart(f.blockAt(t).term), count: ir.jumpArgsCount(f.blockAt(t).term)) 'passes'
+				self.moveEdge(e, from: t, target: ir.jumpTarget(f.blockAt(t).term))
 				// The edge gets arguments of its own, since a pass that renames what one edge reads does not rename the other.
 				moved.clear()
 				for i in 0 upto ir.jumpArgsCount(f.blockAt(t).term) 'args'
 					moved.push(f.argAt(sum(ir.jumpArgsStart(f.blockAt(t).term), b: i)))
 				end 'args'
-				try editor.edges.argsStart.set(e, value: f.args.count()) otherwise panic("SuccessorVisitor.argsStart: an index past the end")
-				try editor.edges.argsCount.set(e, value: moved.count()) otherwise panic("SuccessorVisitor.argsCount: an index past the end")
+				table.setItemAt(editor.edges.argsStart, at: e, value: f.args.count())
+				table.setItemAt(editor.edges.argsCount, at: e, value: moved.count())
 				f.args.append(moved.clone())
-				threaded = table.successor(threaded)
 				changed = true
 				continue 'edges'
 			end 'passes'
-			if t == p or not (try forwards.get(t) otherwise panic("forwards: index out of range")) then continue 'edges'
+			if t == p or not table.itemAt(forwards, at: t) or not self.edgeCondition(f, t: t, e: e) then continue 'edges'
+			let decided = self.decideOnEdge(f, p: p, e: e)
+			if decided == Decided.unknown then continue 'edges'
+			if not self.headerFree(f, b: t) then continue 'edges'
 			let term = f.blockAt(t).term.clone()
-			let at = try paramAt.get(ir.regIndex(ir.branchCond(term))) otherwise panic("paramAt: index out of range")
-			let passed = ir.regIndex(f.argAt(sum(editor.edges.argsStartAt(e), b: at)))
-			let decided = self.decidedBy(f, p: p, e: e, passed: passed)
-			if decided == undecided then continue 'edges'
 			var target = ir.branchIfFalse(term)
 			var start = ir.branchFalseArgsStart(term)
 			var count = ir.branchFalseArgsCount(term)
-			if decided == decidedTrue 'taken'
+			if decided == Decided.holds 'taken'
 				target = ir.branchIfTrue(term)
 				start = ir.branchTrueArgsStart(term)
 				count = ir.branchTrueArgsCount(term)
 			end 'taken'
 			if target == editor.edges.outAt(e) then continue 'edges'
-			moved.clear()
-			for i in 0 upto count 'args'
-				let r = f.argAt(sum(start, b: i))
-				if (try paramOf.get(ir.regIndex(r)) otherwise panic("paramOf: index out of range")) == table.successor(t) 'param'
-					moved.push(f.argAt(sum(editor.edges.argsStartAt(e), b: try paramAt.get(ir.regIndex(r)) otherwise panic("paramAt: index out of range"))))
-				end 'param' else 'outer'
-					moved.push(r)
-				end 'outer'
-			end 'args'
 			let first = f.args.count()
-			f.args.append(moved.clone())
-			if self.shared(f, e: e, target: target, start: first, count: moved.count()) 'apart'
+			if not self.sideArgs(f, t: t, e: e, start: start, count: count) or self.shared(f, e: e, target: target, start: first, count: count) 'apart'
 				f.args.truncate(first)
 				continue 'edges'
 			end 'apart'
-			try editor.edges.out.set(e, value: target) otherwise panic("SuccessorVisitor.out: an index past the end")
-			try editor.edges.argsStart.set(e, value: first) otherwise panic("SuccessorVisitor.argsStart: an index past the end")
-			try editor.edges.argsCount.set(e, value: moved.count()) otherwise panic("SuccessorVisitor.argsCount: an index past the end")
-			threaded = table.successor(threaded)
+			self.moveEdge(e, from: t, target: target)
+			table.setItemAt(editor.edges.argsStart, at: e, value: first)
+			table.setItemAt(editor.edges.argsCount, at: e, value: count)
 			changed = true
 		end 'edges'
 		if changed then editor.storeEdges(f, b: p)
 		return changed
 	end 'threadEdges'
 
-	// decidedBy is what edge e of block p passes as the register passed, as a condition: a constant's value, or, on an edge
-	// of a branch on passed itself, the side that edge is on, since the branch went that way because of passed. A short
-	// circuit `a or b` passes its first operand on the edge where it holds, and `a and b` where it fails, to a block that
-	// branches on what it was given, which is how such a test becomes the branches on its operands alone.
-	function decidedBy(f ir.IrFunction, p Count, e Count, passed Count) returns Count
-		if (try isConst.get(passed) otherwise panic("isConst: index out of range")) then return decidedTrue if (try value.get(passed) otherwise panic("value: index out of range")) != 0 else decidedFalse
-		if f.blockAt(p).term.kind != ir.TermKind.termBranch or ir.regIndex(ir.branchCond(f.blockAt(p).term)) != passed 'other'
-			return undecided
-		end 'other'
-		return decidedTrue if e == trueEdge else decidedFalse
-	end 'decidedBy'
+	// moveEdge sends edge e, which entered block from, to target: one edge more enters target and one less from, so neither
+	// is one that a single edge enters until the next round counts again.
+	function moveEdge(mutates self, e Count, from Count, target ir.BlockID)
+		table.setItemAt(editor.edges.out, at: e, value: target)
+		table.setItemAt(walkable, at: from, value: false)
+		table.setItemAt(walkable, at: ir.blockIndex(target), value: false)
+		threaded = table.successor(threaded)
+	end 'moveEdge'
+
+	// sideArgs appends to f.args the count arguments from start of a side of block t's branch as edge e passes them: a
+	// parameter of t is what the edge passes it, and an argument that t's own instructions give refuses the edge, which
+	// does not compute it. It gives whether it appended them.
+	function sideArgs(mutates self, mutates f ir.IrFunction, t Count, e Count, start Count, count Count) returns bool
+		moved.clear()
+		for i in 0 upto count 'args'
+			let r = f.argAt(sum(start, b: i))
+			if self.definedIn(f, t: t, r: r) then return false
+			moved.push(self.onEdge(f, t: t, e: e, r: r))
+		end 'args'
+		f.args.append(moved.clone())
+		return true
+	end 'sideArgs'
+
+	// onEdge is what the register r of block t is on edge e of the block being threaded: what the edge passes for a
+	// parameter of t, and r itself otherwise.
+	function onEdge(f ir.IrFunction, t Count, e Count, r ir.Reg) returns ir.Reg
+		if table.itemAt(paramOf, at: ir.regIndex(r)) != table.successor(t) then return r
+		return f.argAt(sum(editor.edges.argsStartAt(e), b: table.itemAt(paramAt, at: ir.regIndex(r))))
+	end 'onEdge'
+
+	// edgeCondition makes cond the condition of block t's branch on edge e of the block being threaded, its parameters
+	// what the edge passes them, and gives whether it could: an operand that one of t's own instructions other than a
+	// constant gives is not computed on the edge.
+	function edgeCondition(mutates self, f ir.IrFunction, t Count, e Count) returns bool
+		let c = self.onEdge(f, t: t, e: e, r: ir.branchCond(f.blockAt(t).term))
+		let at = table.itemAt(defAt, at: ir.regIndex(c))
+		if at != noDefinition and f.instrAt(table.predecessor(at)).op == ir.Opcode.opCmp 'compare'
+			let x = f.instrAt(table.predecessor(at))
+			let left = self.onEdge(f, t: t, e: e, r: ir.cmpLeft(x))
+			let right = self.onEdge(f, t: t, e: e, r: ir.cmpRight(x))
+			if self.computedInside(f, t: t, r: left) or self.computedInside(f, t: t, r: right) then return false
+			cond.compares(ir.cmpOp(x), isUnsigned: ir.cmpUnsigned(x), a: left, b: right)
+		end 'compare' else 'truth'
+			if self.computedInside(f, t: t, r: c) then return false
+			cond.truthOf(c)
+		end 'truth'
+		cond.settle(isConst, values: value)
+		return true
+	end 'edgeCondition'
+
+	// computedInside is whether an instruction of block t other than a constant gives r.
+	function computedInside(f ir.IrFunction, t Count, r ir.Reg) returns bool
+		return self.definedIn(f, t: t, r: r) and not table.itemAt(isConst, at: ir.regIndex(r))
+	end 'computedInside'
+
+	// decideOnEdge is what cond is on edge e of block p (implied): what it is on its own, or what the branch that p, or a
+	// block of the chain that one edge enters each of back from p, ends in says of it, on the side the chain is on.
+	function decideOnEdge(mutates self, f ir.IrFunction, p Count, e Count) returns Decided
+		let own = decide(cond)
+		if own != Decided.unknown then return own
+		var block = p
+		var edge = e
+		for _ in 0 upto maxProofSteps 'back'
+			if f.blockAt(block).term.kind == ir.TermKind.termBranch 'branch'
+				describeBranchOn(fact, f: f, r: ir.branchCond(f.blockAt(block).term), defAt: defAt, isConst: isConst, values: value)
+				let found = implied(cond, fact: fact, holds: edge == trueEdge)
+				if found != Decided.unknown then return found
+			end 'branch'
+			if not table.itemAt(walkable, at: block) then return Decided.unknown
+			edge = table.itemAt(inEdge, at: block)
+			block = table.itemAt(inFrom, at: block)
+		end 'back'
+		return Decided.unknown
+	end 'decideOnEdge'
+
+	// testsJoinValue is whether the branch that ends block b of f tests a value of the join (joinValue), or a comparison in b
+	// reads one: only what an edge passes the join can decide its test on that edge.
+	function testsJoinValue(f ir.IrFunction, b Count) returns bool
+		let c = ir.branchCond(f.blockAt(b).term)
+		if self.joinValue(f, b: b, r: c) then return true
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			let x = f.instrAt(k)
+			if x.dst == c and x.op == ir.Opcode.opCmp then return self.joinValue(f, b: b, r: ir.cmpLeft(x)) or self.joinValue(f, b: b, r: ir.cmpRight(x))
+		end 'instrs'
+		return false
+	end 'testsJoinValue'
+
+	// joinValue is whether r is one of block b's parameters, or a register a join's parameter was merged into, which stands
+	// for that parameter in the rounds after the merge.
+	function joinValue(f ir.IrFunction, b Count, r ir.Reg) returns bool
+		if table.itemAt(mergedInto, at: ir.regIndex(r)) then return true
+		for i in 0 upto f.blockAt(b).paramCount 'params'
+			if f.blockParam(b, i: i) == r then return true
+		end 'params'
+		return false
+	end 'joinValue'
 end 'Threader'
-
-// What an edge passes as a condition (decidedBy): nothing known, or that it holds or fails.
-let undecided = 0 as Count
-
-let decidedFalse = 1 as Count
-
-let decidedTrue = 2 as Count
 
 // trueEdge is the place of a branch's true edge among the edges ir.SuccessorVisitor gives, which visits it first.
 let trueEdge = 0 as Count
 
-// holdsEmptyBlock is whether a block of f holds no instruction, which every block the pass threads through is.
-function holdsEmptyBlock(f ir.IrFunction) returns bool
+// describeBranchOn makes c the condition of a branch on r: the comparison that defines r, by defAt (the instruction plus 1
+// that defines each register), or `r != 0`, each operand that isConst says a constant gives as its number in values.
+function describeBranchOn(mutates c Condition, f ir.IrFunction, r ir.Reg, defAt Array with Count, isConst Array with bool, values ir.WordList)
+	let at = table.itemAt(defAt, at: ir.regIndex(r))
+	if at != noDefinition and f.instrAt(table.predecessor(at)).op == ir.Opcode.opCmp 'compare'
+		c.describe(f.instrAt(table.predecessor(at)), isConst: isConst, values: values)
+		return
+	end 'compare'
+	c.truthOf(r)
+	c.settle(isConst, values: values)
+end 'describeBranchOn'
+
+// mayForward is whether a block of f holds nothing, or ends in a branch and holds no more than a forwarder may: f has no
+// block the pass threads through otherwise.
+function mayForward(f ir.IrFunction) returns bool
 	for b in 0 upto f.blocks.count() 'blocks'
-		if f.blocks.get(b).first == f.blocks.get(b).endAt then return true
+		let held = heldIn(f, b: b)
+		if held == 0 or (held <= maxForwarded and f.blockAt(b).term.kind == ir.TermKind.termBranch) then return true
 	end 'blocks'
 	return false
-end 'holdsEmptyBlock'
+end 'mayForward'
+
+// testShaped is whether block b of f holds nothing, takes no parameters and ends in a branch, which hoist may copy.
+function testShaped(f ir.IrFunction, b Count) returns bool
+	return f.blockAt(b).first == f.blockAt(b).endAt and f.blockAt(b).paramCount == 0 and f.blockAt(b).term.kind == ir.TermKind.termBranch
+end 'testShaped'
+
+// forwarderShaped is whether block b of f ends in a branch and holds at most maxForwarded instructions, each pure.
+function forwarderShaped(f ir.IrFunction, b Count) returns bool
+	if f.blockAt(b).term.kind != ir.TermKind.termBranch or heldIn(f, b: b) > maxForwarded then return false
+	for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+		let m = motionOf(f.instrAt(k))
+		if m != Motion.pure and m != Motion.constant then return false
+	end 'instrs'
+	return true
+end 'forwarderShaped'
+
+// passShaped is whether block b of f takes no parameters, holds nothing but constants and jumps to another block.
+function passShaped(f ir.IrFunction, b Count) returns bool
+	if f.blockAt(b).paramCount != 0 or f.blockAt(b).term.kind != ir.TermKind.termJump or ir.blockIndex(ir.jumpTarget(f.blockAt(b).term)) == b then return false
+	for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+		if f.instrAt(k).op != ir.Opcode.opConst then return false
+	end 'instrs'
+	return true
+end 'passShaped'
+
+// heldIn is how many instructions block b of f holds.
+function heldIn(f ir.IrFunction, b Count) returns Count
+	return try f.blockAt(b).endAt - f.blockAt(b).first otherwise panic("opt: a block that ends before it starts")
+end 'heldIn'
 
 // sameEdgeArgs is whether the count arguments of f.args from a are those from b.
 function sameEdgeArgs(f ir.IrFunction, a Count, b Count, count Count) returns bool

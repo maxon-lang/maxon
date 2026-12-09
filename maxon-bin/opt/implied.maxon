@@ -1,0 +1,145 @@
+// What a branch's condition is known to be where it is tested (LLVM's isImpliedCondition): the one decision that the fold
+// makes of a constant condition, that the threader makes of the condition an edge enters a block with, and that the common
+// subexpression elimination makes of a comparison the path to it decided. Each pass describes the condition and the fact as
+// it sees their operands; this file alone says what one comparison says of another.
+
+// Decided is what is known of a condition: nothing, that it holds, or that it fails.
+export enum Decided
+	unknown
+	holds
+	fails
+end 'Decided'
+
+// Condition is a comparison as a pass sees it, `left op right`, each operand a register or the number a constant gives it,
+// so that two constants of one number are one operand. A branch on a register that no comparison defines is a branch on
+// `register != 0`.
+export type Condition
+	export var op as ir.CmpOp
+	export var unsigned as bool
+	export var left as ir.Reg
+	export var right as ir.Reg
+	export var leftKnown as bool
+	export var rightKnown as bool
+	export var leftValue as ir.Word
+	export var rightValue as ir.Word
+
+	export static function new() returns Condition
+		return Condition{op: ir.CmpOp.cmpNe, unsigned: false, left: ir.noReg, right: ir.noReg, leftKnown: false, rightKnown: false, leftValue: 0, rightValue: 0}
+	end 'new'
+
+	// compares makes this `left op right` of two registers, which setLeft and setRight then say constants give where they do.
+	export function compares(mutates self, how ir.CmpOp, isUnsigned bool, a ir.Reg, b ir.Reg)
+		op = how
+		unsigned = isUnsigned
+		left = a
+		right = b
+		leftKnown = false
+		rightKnown = false
+	end 'compares'
+
+	// truthOf makes this the condition of a branch on register r, `r != 0`.
+	export function truthOf(mutates self, r ir.Reg)
+		self.compares(ir.CmpOp.cmpNe, isUnsigned: false, a: r, b: ir.noReg)
+		self.setRight(0)
+	end 'truthOf'
+
+	// describe makes this the comparison x, each operand that isConst says a constant gives as its number in values.
+	export function describe(mutates self, x ir.Instr, isConst Array with bool, values ir.WordList)
+		self.compares(ir.cmpOp(x), isUnsigned: ir.cmpUnsigned(x), a: ir.cmpLeft(x), b: ir.cmpRight(x))
+		self.settle(isConst, values: values)
+	end 'describe'
+
+	// settle makes each register operand that isConst says a constant gives its number in values.
+	export function settle(mutates self, isConst Array with bool, values ir.WordList)
+		if not leftKnown and table.itemAt(isConst, at: ir.regIndex(left)) then self.setLeft(table.itemAt(values, at: ir.regIndex(left)))
+		if not rightKnown and table.itemAt(isConst, at: ir.regIndex(right)) then self.setRight(table.itemAt(values, at: ir.regIndex(right)))
+	end 'settle'
+
+	export function setLeft(mutates self, value ir.Word)
+		leftKnown = true
+		leftValue = value
+	end 'setLeft'
+
+	export function setRight(mutates self, value ir.Word)
+		rightKnown = true
+		rightValue = value
+	end 'setRight'
+end 'Condition'
+
+// decide is what cond is known to be on its own: a comparison of two numbers holds or fails.
+export function decide(cond Condition) returns Decided
+	if not cond.leftKnown or not cond.rightKnown then return Decided.unknown
+	return decidedBy(ir.evalCmp(cond.op, a: cond.leftValue, b: cond.rightValue, unsigned: cond.unsigned))
+end 'decide'
+
+// implied is what cond is known to be where fact holds, or fails where holds is false: what it is on its own, or what the
+// fact says of the same operands, compared the same way, the other way, or with the operands swapped.
+export function implied(cond Condition, fact Condition, holds bool) returns Decided
+	let own = decide(cond)
+	if own != Decided.unknown then return own
+	let op = fact.op if holds else negatedCmp(fact.op)
+	if sameOperand(cond, aRight: false, b: fact, bRight: false) and sameOperand(cond, aRight: true, b: fact, bRight: true) then return comparedAs(cond, op: op, unsigned: fact.unsigned)
+	if sameOperand(cond, aRight: false, b: fact, bRight: true) and sameOperand(cond, aRight: true, b: fact, bRight: false) then return comparedAs(cond, op: mirroredCmp(op), unsigned: fact.unsigned)
+	return Decided.unknown
+end 'implied'
+
+// comparedAs is what cond is known to be where `op` holds of its own operands in its own order: an order says nothing of
+// one that compares as the other sign does.
+function comparedAs(cond Condition, op ir.CmpOp, unsigned bool) returns Decided
+	if isOrder(cond.op) and cond.unsigned != unsigned then return Decided.unknown
+	if cond.op == op then return Decided.holds
+	if cond.op == negatedCmp(op) then return Decided.fails
+	return Decided.unknown
+end 'comparedAs'
+
+// resetDecided makes a n unknowns long, in the room it has: unknown is the first of Decided, whose ordinal is 0.
+function resetDecided(mutates a Array with Decided, n Count)
+	a.clear()
+	a.resize(n)
+end 'resetDecided'
+
+function decidedBy(holds bool) returns Decided
+	return Decided.holds if holds else Decided.fails
+end 'decidedBy'
+
+// isOrder is whether op says which of two numbers is the greater, which their sign decides.
+function isOrder(op ir.CmpOp) returns bool
+	return op != ir.CmpOp.cmpEq and op != ir.CmpOp.cmpNe
+end 'isOrder'
+
+// sameOperand is whether an operand of a, its right one where aRight says so, is one of b, its right one where bRight says
+// so: one number, or one register that no constant gives.
+function sameOperand(a Condition, aRight bool, b Condition, bRight bool) returns bool
+	let aKnown = a.rightKnown if aRight else a.leftKnown
+	let bKnown = b.rightKnown if bRight else b.leftKnown
+	if aKnown or bKnown then return aKnown and bKnown and (a.rightValue if aRight else a.leftValue) == (b.rightValue if bRight else b.leftValue)
+	return (a.right if aRight else a.left) == (b.right if bRight else b.left)
+end 'sameOperand'
+
+// maxProofSteps is the most blocks that one edge enters that an edge passes through on its way back to the branch whose
+// condition proves something of it: the preheader that loop-invariant code motion makes, and the block of the branch's side.
+let maxProofSteps = 4 as Count
+
+// negatedCmp is the comparison that holds where op fails.
+function negatedCmp(op ir.CmpOp) returns ir.CmpOp
+	return match op 'op'
+		cmpEq gives ir.CmpOp.cmpNe
+		cmpNe gives ir.CmpOp.cmpEq
+		cmpLt gives ir.CmpOp.cmpGe
+		cmpLe gives ir.CmpOp.cmpGt
+		cmpGt gives ir.CmpOp.cmpLe
+		cmpGe gives ir.CmpOp.cmpLt
+	end 'op'
+end 'negatedCmp'
+
+// mirroredCmp is the comparison that says of a pair of operands what op says of the pair the other way round.
+function mirroredCmp(op ir.CmpOp) returns ir.CmpOp
+	return match op 'op'
+		cmpEq gives ir.CmpOp.cmpEq
+		cmpNe gives ir.CmpOp.cmpNe
+		cmpLt gives ir.CmpOp.cmpGt
+		cmpLe gives ir.CmpOp.cmpGe
+		cmpGt gives ir.CmpOp.cmpLt
+		cmpGe gives ir.CmpOp.cmpLe
+	end 'op'
+end 'mirroredCmp'

@@ -1,0 +1,65 @@
+// A caller's test of what an inlined pop gave is decided on each edge into it by the pop's own test of the same
+// word, so the two tests are one compare and one branch: the edge from the empty side goes to the caller's empty
+// side, and the edge from the side that took an item to the side that uses it. A pop that gives the word it read on
+// both sides (unlink) is a join that tests that word again; one that gives none on the empty side (popOrNone) is a
+// join of none and the word, which is the word on both edges, since the empty side is where the word is none.
+// expect-ir: takeOne has 1 cmp
+// expect-ir: takeOne has 1 branch
+// expect-ir: takeOne does not call popOrNone
+// expect-ir: takeUnlinked has 1 cmp
+// expect-ir: takeUnlinked has 1 branch
+// expect-ir: takeUnlinked does not call unlink
+typealias Item = int(0 to 1000)
+
+type Stack
+	var top as Item
+	var below as Item
+
+	static function make(top Item, below Item) returns Stack
+		return Stack{top: top, below: below}
+	end 'make'
+end 'Stack'
+
+let empty = 0 as Item
+
+function popOrNone(mutates s Stack) returns Item
+	let item = s.top
+	if item == empty then return empty
+	s.top = s.below
+	s.below = empty
+	return item
+end 'popOrNone'
+
+function unlink(mutates s Stack) returns Item
+	let item = s.top
+	if item != empty 'took'
+		s.top = s.below
+		s.below = empty
+	end 'took'
+	return item
+end 'unlink'
+
+function takeOne(mutates s Stack) returns Count
+	let r = popOrNone(s)
+	if r != empty then return r + 10
+	return s.below + 20
+end 'takeOne'
+
+function takeUnlinked(mutates s Stack) returns Count
+	let r = unlink(s)
+	if r != empty then return r + 30
+	return s.below + 40
+end 'takeUnlinked'
+
+function main() returns ExitCode
+	var s = Stack.make(3, below: 5)
+	var t = Stack.make(4, below: 6)
+	let first = takeOne(s)
+	let second = takeOne(s)
+	let third = takeOne(s)
+	let fourth = takeUnlinked(t)
+	let fifth = takeUnlinked(t)
+	let sixth = takeUnlinked(t)
+	print("{first} {second} {third} {fourth} {fifth} {sixth}\n")
+	return 0
+end 'main'

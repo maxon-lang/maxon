@@ -230,6 +230,15 @@ function expectOps(f ir.IrFunction, op ir.Opcode, count Count, label String)
 	if got != count then panic("{label}: {got} of {ir.opcodeName(op)}, not {count}")
 end 'expectOps'
 
+// expectCompare holds f to one compare, of op.
+function expectCompare(f ir.IrFunction, op ir.CmpOp, label String)
+	expectOps(f, op: ir.Opcode.opCmp, count: 1, label: label)
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrs.get(k)
+		if x.op == ir.Opcode.opCmp and ir.cmpOp(x) != op then panic("{label}: the compare left is not of the op expected")
+	end 'instrs'
+end 'expectCompare'
+
 // addressedSlotFunction is a function of one parameter whose one slot of kind has its address taken, the parameter written
 // through that address and a register of the slot's kind read back through it, which lowering never makes of an owning value.
 function addressedSlotFunction(name String, kind ir.IrKind) returns ir.IrFunction
@@ -285,13 +294,6 @@ test 'a scalar slot written from or read into a register of another kind stays i
 	expectOps(f, op: ir.Opcode.opLoadSlot, count: 1, label: "the slots after construction")
 end 'a scalar slot written from or read into a register of another kind stays in the frame'
 
-// unknownIn is a register of block that the fold cannot know: the function's first parameter.
-function unknownIn(mutates b ir.BpFn, block ir.BlockID) returns ir.Reg
-	let r = b.b.f.newReg(ir.IrKind.kindScalar)
-	b.b.emit(block, i: ir.newLoadParam(r, param: 0))
-	return r
-end 'unknownIn'
-
 // nonzeroIn is whether x is other than 0, compared in block.
 function nonzeroIn(mutates b ir.BpFn, block ir.BlockID, x ir.Reg) returns ir.Reg
 	let zero = b.konst(block, value: 0)
@@ -304,13 +306,18 @@ function branchOnNonzero(mutates b ir.BpFn, block ir.BlockID, x ir.Reg, ifTrue i
 	b.b.terminate(block, t: ir.newBranch(nonzero, ifTrue: ifTrue, ifFalse: ifFalse))
 end 'branchOnNonzero'
 
-// foldedBlocks folds f, holds it to the verifier's rules for IR the optimizer left, requires count blocks of it, and gives it.
+// foldedChecked folds f and holds it to the verifier's rules for IR the optimizer left.
+function foldedChecked(p ast.Project, mutates f ir.IrFunction, label String)
+	var fold = Fold.new()
+	fold.foldFunction(f, raises: true)
+	let problems = ir.verifyIr(p, tt: ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f, optimized: true)
+	if problems.count() > 0 then panic("{label}: {problems.get(0)}")
+end 'foldedChecked'
+
+// foldedBlocks is f folded and checked (foldedChecked), which must have count blocks.
 function foldedBlocks(p ast.Project, consumes f ir.IrFunction, count Count, label String) returns ir.IrFunction
 	var g = f
-	var fold = Fold.new()
-	fold.foldFunction(g, raises: true)
-	let problems = ir.verifyIr(p, tt: ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: g, optimized: true)
-	if problems.count() > 0 then panic("{label}: {problems.get(0)}")
+	foldedChecked(p, f: g, label: label)
 	if g.blocks.count() != count then panic("{label}: {g.blocks.count()} blocks, not {count}")
 	return g
 end 'foldedBlocks'
@@ -321,7 +328,7 @@ test 'a chain of three blocks that each only jump on is one block'
 	let entry = b.block()
 	let middle = b.block()
 	let last = b.block()
-	let x = unknownIn(b, block: entry)
+	let x = b.loadedParam(entry, param: 0)
 	b.b.terminate(entry, t: ir.newJump(middle))
 	let sum = b.bin(middle, op: ir.BinOp.binAdd, left: x, right: x, fail: ir.noBlock)
 	b.b.terminate(middle, t: ir.newJump(last))
@@ -337,7 +344,7 @@ test 'a block whose one edge in is a jump with an argument is absorbed and reads
 	var b = ir.BpFn.new(p)
 	let entry = b.block()
 	let next = b.block()
-	let x = unknownIn(b, block: entry)
+	let x = b.loadedParam(entry, param: 0)
 	b.jumpTo(entry, target: next, args: ir.regs1(x))
 	let got = b.param(next)
 	let sum = b.bin(next, op: ir.BinOp.binAdd, left: got, right: got, fail: ir.noBlock)
@@ -354,7 +361,7 @@ test 'a block that a jump and a failure enter is kept'
 	var b = ir.BpFn.new(p)
 	let entry = b.block()
 	let failed = b.block()
-	let x = unknownIn(b, block: entry)
+	let x = b.loadedParam(entry, param: 0)
 	_ = b.bin(entry, op: ir.BinOp.binAdd, left: x, right: x, fail: failed)
 	b.b.terminate(entry, t: ir.newJump(failed))
 	b.b.terminate(failed, t: ir.newRet(x))
@@ -370,7 +377,7 @@ test 'the entry is never absorbed'
 	let check = b.block()
 	let back = b.block()
 	let out = b.block()
-	let x = unknownIn(b, block: entry)
+	let x = b.loadedParam(entry, param: 0)
 	b.b.terminate(entry, t: ir.newJump(check))
 	branchOnNonzero(b, block: check, x: x, ifTrue: back, ifFalse: out)
 	b.b.terminate(back, t: ir.newJump(entry))
@@ -385,7 +392,7 @@ test 'a block that jumps to itself is kept'
 	let entry = b.block()
 	let spin = b.block()
 	let out = b.block()
-	let x = unknownIn(b, block: entry)
+	let x = b.loadedParam(entry, param: 0)
 	b.b.terminate(entry, t: ir.newJump(spin))
 	branchOnNonzero(b, block: spin, x: x, ifTrue: spin, ifFalse: out)
 	b.b.terminate(out, t: ir.newRet(x))
@@ -401,7 +408,7 @@ test 'a block numbered before the block that jumps to it is absorbed in that blo
 	let late = b.block()
 	let early = b.block()
 	let other = b.block()
-	let x = unknownIn(b, block: entry)
+	let x = b.loadedParam(entry, param: 0)
 	branchOnNonzero(b, block: entry, x: x, ifTrue: early, ifFalse: other)
 	b.b.terminate(early, t: ir.newJump(late))
 	let sum = b.bin(late, op: ir.BinOp.binAdd, left: x, right: x, fail: ir.noBlock)
@@ -430,7 +437,7 @@ test 'the branch of a loop header is not copied into the block that jumps to it'
 	let right = b.block()
 	let latch = b.block()
 	let out = b.block()
-	let x = unknownIn(b, block: entry)
+	let x = b.loadedParam(entry, param: 0)
 	branchOnNonzero(b, block: entry, x: x, ifTrue: before, ifFalse: out)
 	let hoisted = nonzeroIn(b, block: before, x: x)
 	b.b.terminate(before, t: ir.newJump(head))
@@ -441,8 +448,173 @@ test 'the branch of a loop header is not copied into the block that jumps to it'
 	branchOnNonzero(b, block: latch, x: got, ifTrue: head, ifFalse: out)
 	b.b.terminate(out, t: ir.newRet(x))
 	var g = b.b.finish()
-	var threader = Threader.new()
-	_ = threader.thread(g)
+	_ = threaded(g)
 	let f = foldedBlocks(p, f: g, count: 7, label: "header")
 	if f.blockAt(1).term.kind != ir.TermKind.termJump then panic("header: the block before the loop does not jump to its header")
 end 'the branch of a loop header is not copied into the block that jumps to it'
+
+// threaded threads the edges of f, and gives what thread gives.
+function threaded(mutates f ir.IrFunction) returns bool
+	var threader = Threader.new()
+	return threader.thread(f)
+end 'threaded'
+
+// goesTo is whether an edge of block from's terminator enters block to.
+function goesTo(f ir.IrFunction, from ir.BlockID, to ir.BlockID) returns bool
+	var edges = ir.SuccessorVisitor.new()
+	ir.visitBlock(edges, f: f, b: ir.blockIndex(from))
+	for e in 0 upto edges.out.count() 'edges'
+		if edges.outAt(e) == to then return true
+	end 'edges'
+	return false
+end 'goesTo'
+
+// testsAndReturns ends block with a branch on `left op right` to two blocks that return the constants 1 and 2, and gives the
+// first.
+function testsAndReturns(mutates b ir.BpFn, block ir.BlockID, op ir.CmpOp, left ir.Reg, right ir.Reg) returns ir.BlockID
+	let yes = b.block()
+	let no = b.block()
+	b.branchOn(block, op: op, left: left, right: right, ifTrue: yes, ifFalse: no)
+	b.returnsConstant(yes, value: 1)
+	b.returnsConstant(no, value: 2)
+	return yes
+end 'testsAndReturns'
+
+// Join is a function whose entry compares x, its first parameter, and branches to two sides that each jump to one join and
+// pass it a value, which the join takes as its parameter.
+type Join
+	var b as ir.BpFn
+	var entry as ir.BlockID
+	var onTrue as ir.BlockID
+	var onFalse as ir.BlockID
+	var join as ir.BlockID
+	// x and y are the function's parameters, zero a constant 0 of the entry, and param the join's parameter.
+	var x as ir.Reg
+	var y as ir.Reg
+	var zero as ir.Reg
+	var param as ir.Reg
+
+	// make makes the entry, which branches on `x op y`, or on `x op 0` where againstZero, to onTrue and onFalse.
+	static function make(mutates p ast.Project, op ir.CmpOp, againstZero bool) returns Join
+		var b = ir.BpFn.new(p)
+		let entry = b.block()
+		let onTrue = b.block()
+		let onFalse = b.block()
+		let join = b.block()
+		let x = b.loadedParam(entry, param: 0)
+		let y = b.loadedParam(entry, param: 1)
+		let zero = b.konst(entry, value: 0)
+		let right = zero if againstZero else y
+		b.branchOn(entry, op: op, left: x, right: right, ifTrue: onTrue, ifFalse: onFalse)
+		let param = b.param(join)
+		return Join{b: b, entry: entry, onTrue: onTrue, onFalse: onFalse, join: join, x: x, y: y, zero: zero, param: param}
+	end 'make'
+
+	// passes ends side in a jump to the join that passes x where passed is none, and the constant passed otherwise.
+	function passes(mutates self, side ir.BlockID, passed Option with ir.Word)
+		var value = x
+		match passed 'passed'
+			some(v) then value = b.konst(side, value: v)
+			none then break
+		end 'passed'
+		b.jumpTo(side, target: join, args: ir.regs1(value))
+	end 'passes'
+end 'Join'
+
+// joinTesting is a Join whose entry branches on `x before y`, both sides passing x, and whose join ends in a branch on
+// `left after right` (testsAndReturns); the operands name the entry's 0, the join's parameter and y as 0, 1 and 2.
+function joinTesting(mutates p ast.Project, before ir.CmpOp, after ir.CmpOp, left Count, right Count) returns ir.IrFunction
+	var j = Join.make(p, op: before, againstZero: false)
+	j.passes(j.onTrue, passed: Option.none)
+	j.passes(j.onFalse, passed: Option.none)
+	var operands = ir.RegList.create(0)
+	operands.push(j.zero)
+	operands.push(j.param)
+	operands.push(j.y)
+	_ = testsAndReturns(j.b, block: j.join, op: after, left: table.itemAt(operands, at: left), right: table.itemAt(operands, at: right))
+	return j.b.b.finish()
+end 'joinTesting'
+
+// A join that tests what the entry tested, the other way or of the swapped operands, is entered on each edge where that
+// test is decided, so both edges go past it and one compare is left; one whose test the entry's says nothing of is kept,
+// and the entry's, whose sides both reach the join, is the one that goes.
+test 'an edge leaving a branch on the negated or the swapped comparison goes past the join that repeats it'
+	var p = ir.irProject()
+	var negated = joinTesting(p, before: ir.CmpOp.cmpEq, after: ir.CmpOp.cmpNe, left: 1, right: 2)
+	if not threaded(negated) then panic("negated: nothing was threaded")
+	foldedChecked(p, f: negated, label: "negated")
+	expectOps(negated, op: ir.Opcode.opCmp, count: 1, label: "negated")
+	var swapped = joinTesting(p, before: ir.CmpOp.cmpLt, after: ir.CmpOp.cmpGt, left: 2, right: 1)
+	_ = threaded(swapped)
+	foldedChecked(p, f: swapped, label: "swapped")
+	expectOps(swapped, op: ir.Opcode.opCmp, count: 1, label: "swapped")
+	var unknown = joinTesting(p, before: ir.CmpOp.cmpLt, after: ir.CmpOp.cmpEq, left: 1, right: 2)
+	_ = threaded(unknown)
+	foldedChecked(p, f: unknown, label: "unknown")
+	expectCompare(unknown, op: ir.CmpOp.cmpEq, label: "unknown")
+	var others = joinTesting(p, before: ir.CmpOp.cmpLt, after: ir.CmpOp.cmpGe, left: 1, right: 0)
+	_ = threaded(others)
+	foldedChecked(p, f: others, label: "other operands")
+	expectCompare(others, op: ir.CmpOp.cmpGe, label: "other operands")
+end 'an edge leaving a branch on the negated or the swapped comparison goes past the join that repeats it'
+
+// An edge that passes a constant into a block that compares its parameter and branches goes to the side the constant takes;
+// the edge that passes what the entry tested, of which its branch says nothing that decides the test, is kept.
+test 'an edge passing a constant through a block of a compare and a branch is threaded'
+	var p = ir.irProject()
+	var j = Join.make(p, op: ir.CmpOp.cmpNe, againstZero: true)
+	j.passes(j.onTrue, passed: Option.some(5))
+	j.passes(j.onFalse, passed: Option.none)
+	let five = j.b.konst(j.join, value: 5)
+	let yes = testsAndReturns(j.b, block: j.join, op: ir.CmpOp.cmpEq, left: j.param, right: five)
+	var f = j.b.b.finish()
+	if not threaded(f) then panic("constant: nothing was threaded")
+	if not goesTo(f, from: j.onTrue, to: yes) then panic("constant: the edge that passes 5 does not go to the side 5 takes")
+	if not goesTo(f, from: j.onFalse, to: j.join) then panic("constant: the edge that passes x does not enter the join")
+	foldedChecked(p, f: f, label: "constant")
+end 'an edge passing a constant through a block of a compare and a branch is threaded'
+
+// The sides pass x on to the join, so both are the entry's edges. The true side of the join is passed what the join
+// computes, which an edge that goes past the join does not compute, so the edge that would go there is kept, and the one
+// that goes to the false side is threaded.
+test 'a side argument that the block computes keeps the edge that would pass it'
+	var p = ir.irProject()
+	var j = Join.make(p, op: ir.CmpOp.cmpEq, againstZero: true)
+	j.passes(j.onTrue, passed: Option.none)
+	j.passes(j.onFalse, passed: Option.none)
+	let yes = j.b.block()
+	let no = j.b.block()
+	let twice = j.b.bin(j.join, op: ir.BinOp.binAdd, left: j.param, right: j.param, fail: ir.noBlock)
+	let full = j.b.cmp(j.join, op: ir.CmpOp.cmpNe, left: j.param, right: j.zero)
+	let t = j.b.b.branchWith(full, ifTrue: yes, trueArgs: ir.regs1(twice), ifFalse: no, falseArgs: ir.RegList.create(0))
+	j.b.b.terminate(j.join, t: t)
+	let got = j.b.param(yes)
+	j.b.b.terminate(yes, t: ir.newRet(got))
+	j.b.returnsConstant(no, value: 2)
+	var f = j.b.b.finish()
+	if not threaded(f) then panic("side: nothing was threaded")
+	if not goesTo(f, from: j.entry, to: no) then panic("side: the edge where x is 0 does not go to the false side")
+	if not goesTo(f, from: j.entry, to: j.join) then panic("side: the edge that would pass what the join computes left it")
+	foldedChecked(p, f: f, label: "side")
+end 'a side argument that the block computes keeps the edge that would pass it'
+
+// The empty side of an inlined pop that gives 0 there passes 0 where the word it tested is 0, so the join's parameter is that
+// word on both edges, and the caller's test of it is decided on each: what reads the parameter outside the join reads the
+// word.
+test 'a parameter that each edge passes a register or a constant its chain says the register equals is the register'
+	var p = ir.irProject()
+	var j = Join.make(p, op: ir.CmpOp.cmpEq, againstZero: true)
+	j.passes(j.onTrue, passed: Option.some(0))
+	j.passes(j.onFalse, passed: Option.none)
+	let yes = j.b.block()
+	let no = j.b.block()
+	j.b.branchOn(j.join, op: ir.CmpOp.cmpNe, left: j.param, right: j.zero, ifTrue: yes, ifFalse: no)
+	let twice = j.b.bin(yes, op: ir.BinOp.binAdd, left: j.param, right: j.param, fail: ir.noBlock)
+	j.b.b.terminate(yes, t: ir.newRet(twice))
+	j.b.returnsConstant(no, value: 2)
+	var f = j.b.b.finish()
+	if not threaded(f) then panic("merged: nothing was threaded")
+	foldedChecked(p, f: f, label: "merged")
+	expectOps(f, op: ir.Opcode.opCmp, count: 1, label: "merged")
+	if f.blockParams.count() != 0 then panic("merged: {f.blockParams.count()} block parameters are left")
+end 'a parameter that each edge passes a register or a constant its chain says the register equals is the register'

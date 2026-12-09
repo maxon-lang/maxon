@@ -1,0 +1,61 @@
+// What one comparison says of another (implied.maxon), of the registers x and y.
+
+let impliedX = 1 as ir.Reg
+
+let impliedY = 2 as ir.Reg
+
+function comparison(op ir.CmpOp, left ir.Reg, right ir.Reg, unsigned bool) returns Condition
+	var c = Condition.new()
+	c.compares(op, isUnsigned: unsigned, a: left, b: right)
+	return c
+end 'comparison'
+
+function expectImplied(cond Condition, fact Condition, holds bool, want Decided, label String)
+	let got = implied(cond, fact: fact, holds: holds)
+	if got != want then panic("{label}: {got.ordinal}, not {want.ordinal}")
+end 'expectImplied'
+
+test 'a comparison that holds holds again and fails negated'
+	let xBelowY = comparison(ir.CmpOp.cmpLt, left: impliedX, right: impliedY, unsigned: false)
+	let xAtLeastY = comparison(ir.CmpOp.cmpGe, left: impliedX, right: impliedY, unsigned: false)
+	expectImplied(xBelowY, fact: xBelowY, holds: true, want: Decided.holds, label: "x < y where x < y")
+	expectImplied(xBelowY, fact: xBelowY, holds: false, want: Decided.fails, label: "x < y where not x < y")
+	expectImplied(xAtLeastY, fact: xBelowY, holds: true, want: Decided.fails, label: "x >= y where x < y")
+	expectImplied(xAtLeastY, fact: xBelowY, holds: false, want: Decided.holds, label: "x >= y where not x < y")
+	let xIsY = comparison(ir.CmpOp.cmpEq, left: impliedX, right: impliedY, unsigned: false)
+	let xIsNotY = comparison(ir.CmpOp.cmpNe, left: impliedX, right: impliedY, unsigned: true)
+	expectImplied(xIsNotY, fact: xIsY, holds: false, want: Decided.holds, label: "x != y where not x == y, of either sign")
+end 'a comparison that holds holds again and fails negated'
+
+test 'a comparison of the swapped operands is the mirrored one'
+	let xBelowY = comparison(ir.CmpOp.cmpLt, left: impliedX, right: impliedY, unsigned: true)
+	expectImplied(comparison(ir.CmpOp.cmpGt, left: impliedY, right: impliedX, unsigned: true), fact: xBelowY, holds: true, want: Decided.holds, label: "y > x where x < y")
+	expectImplied(comparison(ir.CmpOp.cmpLe, left: impliedY, right: impliedX, unsigned: true), fact: xBelowY, holds: true, want: Decided.fails, label: "y <= x where x < y")
+	expectImplied(comparison(ir.CmpOp.cmpLe, left: impliedY, right: impliedX, unsigned: true), fact: xBelowY, holds: false, want: Decided.holds, label: "y <= x where not x < y")
+end 'a comparison of the swapped operands is the mirrored one'
+
+test 'a comparison of two numbers is decided by them alone'
+	var five = comparison(ir.CmpOp.cmpLt, left: ir.noReg, right: ir.noReg, unsigned: false)
+	five.setLeft(-5)
+	five.setRight(3)
+	let unrelated = comparison(ir.CmpOp.cmpEq, left: impliedX, right: impliedY, unsigned: false)
+	expectImplied(five, fact: unrelated, holds: true, want: Decided.holds, label: "-5 < 3")
+	var unsignedFive = comparison(ir.CmpOp.cmpLt, left: ir.noReg, right: ir.noReg, unsigned: true)
+	unsignedFive.setLeft(-5)
+	unsignedFive.setRight(3)
+	expectImplied(unsignedFive, fact: unrelated, holds: true, want: Decided.fails, label: "-5 < 3 unsigned")
+	// Two constants of one number are one operand, whatever registers give them.
+	var xIsFour = comparison(ir.CmpOp.cmpEq, left: impliedX, right: impliedY, unsigned: false)
+	xIsFour.setRight(4)
+	var xIsFourAgain = comparison(ir.CmpOp.cmpNe, left: impliedX, right: 7 as ir.Reg, unsigned: false)
+	xIsFourAgain.setRight(4)
+	expectImplied(xIsFourAgain, fact: xIsFour, holds: true, want: Decided.fails, label: "x != 4 where x == 4")
+end 'a comparison of two numbers is decided by them alone'
+
+test 'what a comparison says nothing of is unknown'
+	let xBelowY = comparison(ir.CmpOp.cmpLt, left: impliedX, right: impliedY, unsigned: false)
+	expectImplied(comparison(ir.CmpOp.cmpEq, left: impliedX, right: impliedY, unsigned: false), fact: xBelowY, holds: false, want: Decided.unknown, label: "x == y where not x < y")
+	expectImplied(comparison(ir.CmpOp.cmpLt, left: impliedX, right: 3 as ir.Reg, unsigned: false), fact: xBelowY, holds: true, want: Decided.unknown, label: "x < z where x < y")
+	// An order of the other sign says nothing: x < y as signed numbers is no answer for them unsigned.
+	expectImplied(comparison(ir.CmpOp.cmpLt, left: impliedX, right: impliedY, unsigned: true), fact: xBelowY, holds: true, want: Decided.unknown, label: "unsigned x < y where signed x < y")
+end 'what a comparison says nothing of is unknown'

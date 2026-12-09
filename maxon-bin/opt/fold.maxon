@@ -113,9 +113,11 @@ export type Fold
 	var spans as ir.SpanList
 	// raising is whether the function being folded is past its source form, where the rules of pressure.rules apply too.
 	var raising as bool
+	// condition is the condition of the branch visitTerm decides.
+	var condition as Condition
 
 	export static function new() returns Fold
-		return Fold{instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), preds: ir.Csr.new(), newID: ir.BlockIDList.create(0), reached: Array.create(0), absorbed: Array.create(0), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: Array.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), raising: false}
+		return Fold{instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), preds: ir.Csr.new(), newID: ir.BlockIDList.create(0), reached: Array.create(0), absorbed: Array.create(0), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: Array.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), raising: false, condition: Condition.new()}
 	end 'new'
 
 	// foldFunction folds the function f, which keeps the verifier's rules, and the bodies of its behaviours and closures;
@@ -799,9 +801,9 @@ export type Fold
 		let kind = f.blockAt(b).term.kind
 		if kind == ir.TermKind.termBranch 'branch'
 			let t = f.blockAt(b).term.clone()
-			let cond = ir.branchCond(t)
-			if self.isKnown(cond) 'known'
-				self.replaceTerm(f, b: b, t: takenSide(t, holds: self.valueOf(cond) != 0))
+			let said = self.decideBranch(ir.branchCond(t))
+			if said != Decided.unknown 'known'
+				self.replaceTerm(f, b: b, t: takenSide(t, holds: said == Decided.holds))
 			end 'known' else if ir.branchIfTrue(t) == ir.branchIfFalse(t) and sameEdgeArgs(f, a: ir.branchTrueArgsStart(t), b: ir.branchFalseArgsStart(t), count: ir.branchTrueArgsCount(t)) 'same'
 				self.replaceTerm(f, b: b, t: takenSide(t, holds: true))
 			end 'same'
@@ -831,6 +833,16 @@ export type Fold
 			self.queueParams(f, b: ir.blockIndex(successors.outAt(e)))
 		end 'edges'
 	end 'visitTerm'
+
+	// decideBranch is what the fold knows of the condition of a branch on r: that it holds or fails where r is a constant.
+	function decideBranch(mutates self, r ir.Reg) returns Decided
+		condition.truthOf(r)
+		if self.isKnown(r) 'known'
+			let v = self.valueOf(r)
+			condition.setLeft(v)
+		end 'known'
+		return decide(condition)
+	end 'decideBranch'
 
 	// visitParam removes the parameter blockParams[e] where every edge into its block that is not dead passes one value or
 	// the parameter itself: it is that value from here on. Where they pass constants that are all the same but in
