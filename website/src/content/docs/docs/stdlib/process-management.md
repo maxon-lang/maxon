@@ -64,6 +64,13 @@ end 'main'
 `CpuTime` has `user` and `system` in `DurationNanos` and `total()`, which saturates at the largest duration. `ProcessUse`, which
 `MxCollectedOutput.usage` and `StreamingSubprocess.usage()` give for a child, holds `cpu`, `peakResident` and `peakCommit`, each a `Reading`.
 
+## The machine's processor time
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `Process.machineCpu()` | `Reading with MachineCpu` | — | The processor time of the whole machine since it started, summed over all its processors: on Windows from `GetSystemTimes` (busy is the kernel's and the user's time without the idle time), on Linux from the first line of `/proc/stat` in its clock ticks (idle is idle and iowait, busy the rest of user, nice, system, irq, softirq and steal). `unsupported` where the host does not say, as macOS does not yet. Both figures only grow, so the machine's use between two readings is the difference of their `busy`. Not run by the interpreter. |
+| `MachineCpu.busy`, `MachineCpu.idle` | `DurationNanos` | — | The time the processors ran anything, and the time they were idle. |
+
 ## ProcessHandle
 
 `ProcessHandle` is linear, as an open file is: it has no copy and no drop, and `close()` ends it and consumes it. A handle read after its close is

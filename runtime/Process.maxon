@@ -433,6 +433,34 @@ function osProcessList(buffer Count, capacity Count) returns Count
 	return needed if listed else processListFailed
 end 'osProcessList'
 
+// What osMachineCpu gives: the two words written, or nothing written because the host does not say.
+let machineCpuRead = 0 as Count
+
+let machineCpuUnsupported = 1 as Count
+
+// The words of the machine's processor time that osMachineCpu writes: the nanoseconds busy, then the nanoseconds idle.
+let machineCpuBusyOffset = 0 as Count
+
+let machineCpuIdleOffset = 8 as Count
+
+let machineCpuBytes = 16 as Count
+
+// osMachineCpu writes the processor time of the whole machine since it started, summed over its processors, into the first two
+// words of a byte array of at least machineCpuBytes, and gives machineCpuRead, or machineCpuUnsupported where the host does not say.
+function osMachineCpu(buffer Count) returns Count
+	if collectionLength(buffer) < machineCpuBytes then panic("the buffer of the machine's processor time is shorter than its two words")
+	return machineCpuRead if hostMachineCpu(collectionData(buffer)) else machineCpuUnsupported
+end 'osMachineCpu'
+
+// storeMachineCpu writes the machine's processor time, busy and idle, in units of a number of nanoseconds, into its two words.
+function storeMachineCpu(times Count, busy Count, idle Count, unitNanos Count) returns bool
+	let busyNanos = try busy * unitNanos otherwise return false
+	let idleNanos = try idle * unitNanos otherwise return false
+	__Raw.storeWord(times, offset: machineCpuBusyOffset, value: busyNanos)
+	__Raw.storeWord(times, offset: machineCpuIdleOffset, value: idleNanos)
+	return true
+end 'storeMachineCpu'
+
 // An open process (osProcessOpen) is a record of the handle table (processKind): its id, its start time as the listing counts it,
 // what else makes the process the same one for as long as the record lives (macOS's unique id; the pidfd of Linux's, -1 where the
 // kernel has none), and what the host opened (a Windows process handle, a Linux pidfd, 0 on macOS). Open keeps the identity, and
@@ -1570,6 +1598,61 @@ end 'foundReport'
 #endif
 
 #if os(Linux)
+	// /proc/stat, whose first line is the processors' times since the machine started summed over them, in clock ticks:
+	// `cpu`, then user, nice, system, idle, iowait, irq, softirq and steal, and the guest times, which user and nice count
+	// already. The line is well under machineStatBytes.
+	let machineStatPath = "/proc/stat"
+
+	let machineStatBytes = 512 as Count
+
+	let machineStatFields = 8 as Count
+
+	let machineStatIdleField = 3 as Count
+
+	let machineStatIowaitField = 4 as Count
+
+	let newlineByte = 0x0A as Byte
+
+	// hostMachineCpu reads the processors' times since the machine started from the first line of /proc/stat: the idle time is
+	// its idle and iowait, and the busy time the rest of its first eight fields.
+	function hostMachineCpu(times Count) returns bool
+		let tickNanos = listTickNanos()
+		if tickNanos == 0 then return false
+		let buffer = __Raw.frameBuffer(machineStatBytes)
+		let path = cStringOf(machineStatPath)
+		let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: linuxOpenCloseOnExec, arg4: 0)
+		freeUncounted(path)
+		if failed(fd) then return false
+		let length = __Raw.syscall3(linuxSysRead, arg1: fd, arg2: buffer, arg3: machineStatBytes)
+		closeFd(fd)
+		if failed(length) then return false
+		var at = 0 as Count
+		while at < length and __Raw.loadByte(buffer, offset: at) != spaceByte 'label'
+			at = at + 1
+		end 'label'
+		var busy = 0 as Count
+		var idle = 0 as Count
+		let value = __Raw.frameBuffer(wordBytes)
+		for field in 0 upto machineStatFields 'fields'
+			while at < length and __Raw.loadByte(buffer, offset: at) == spaceByte 'gap'
+				at = at + 1
+			end 'gap'
+			var tokenEnd = at
+			while tokenEnd < length and __Raw.loadByte(buffer, offset: tokenEnd) != spaceByte and __Raw.loadByte(buffer, offset: tokenEnd) != newlineByte 'token'
+				tokenEnd = tokenEnd + 1
+			end 'token'
+			if not digitsValue(buffer, from: at, to: tokenEnd, valueAddress: value) then return false
+			let ticks = __Raw.loadWord(value, offset: 0)
+			if field == machineStatIdleField or field == machineStatIowaitField 'idle'
+				idle = try idle + ticks otherwise return false
+			end 'idle' else 'busy'
+				busy = try busy + ticks otherwise return false
+			end 'busy'
+			at = tokenEnd
+		end 'fields'
+		return storeMachineCpu(times, busy: busy, idle: idle, unitNanos: tickNanos)
+	end 'hostMachineCpu'
+
 	// prSetChildSubreaper is prctl's PR_SET_CHILD_SUBREAPER: the orphans of the process's descendants are its children then,
 	// in place of init's, so a walk of its children finds them.
 	let prSetChildSubreaper = 36 as Count
@@ -2579,6 +2662,12 @@ end 'foundReport'
 #endif
 
 #if os(macOS)
+	// hostMachineCpu says nothing on macOS: the processors' ticks are host_processor_info's, a libSystem import that the pinned
+	// seed, which compiles this runtime, does not list, so no function here may call it until a seed does.
+	function hostMachineCpu(times Count) returns bool
+		return false
+	end 'hostMachineCpu'
+
 	// kern.proc.all is every process's struct kinfo_proc, which a sysctl by name gives: its state, id and name in its struct
 	// extern_proc, and its parent's id in its struct eproc. macOS keeps no subreaper and no job: a process whose parent ended is
 	// launchd's, and an end finds a descendant through the parents it has when it looks.
@@ -3403,6 +3492,30 @@ end 'foundReport'
 #endif
 
 #if os(Windows)
+	// The three FILETIMEs that GetSystemTimes writes: the idle time, the kernel's, which counts the idle time too, and the user's.
+	let systemTimesIdleOffset = 0 as Count
+
+	let systemTimesKernelOffset = 8 as Count
+
+	let systemTimesUserOffset = 16 as Count
+
+	let systemTimesBytes = 24 as Count
+
+	// hostMachineCpu reads the processors' times since the machine started, summed over them, from GetSystemTimes.
+	function hostMachineCpu(times Count) returns bool
+		let read = __Raw.frameBuffer(systemTimesBytes)
+		let idleAt = __Raw.wrappingAdd(read, right: systemTimesIdleOffset)
+		let kernelAt = __Raw.wrappingAdd(read, right: systemTimesKernelOffset)
+		let userAt = __Raw.wrappingAdd(read, right: systemTimesUserOffset)
+		if dword(__Raw.callImport3("GetSystemTimes", arg1: idleAt, arg2: kernelAt, arg3: userAt)) == 0 then return false
+		let idle = __Raw.loadWord(idleAt, offset: 0)
+		let kernel = __Raw.loadWord(kernelAt, offset: 0)
+		let user = __Raw.loadWord(userAt, offset: 0)
+		let all = try kernel + user otherwise return false
+		let busy = try all - idle otherwise return false
+		return storeMachineCpu(times, busy: busy, idle: idle, unitNanos: nanosPerFileTimeStep)
+	end 'hostMachineCpu'
+
 	// The low two bits of a process id, which the kernel ignores, so an id with either set would open the process at the multiple
 	// of four below it.
 	let processIdGranuleMask = 3 as Count

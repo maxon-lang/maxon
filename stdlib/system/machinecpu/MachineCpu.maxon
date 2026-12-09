@@ -1,0 +1,39 @@
+// The processor time of the whole machine, which is no maxon function. It is a module of its own, apart from `system/process`,
+// because the pinned seed builds programs that reach that module and does not declare its floor.
+
+// The two words that `__Builtins.machineCpu` writes, the runtime's machineCpuBusyOffset and machineCpuIdleOffset, which the
+// library cannot name and so repeats, and what it gives where it wrote them.
+let MachineCpuBusyOffset = 0 as Count
+
+let MachineCpuIdleOffset = 8 as Count
+
+let MachineCpuBytes = 16 as ElementIndex
+
+let MachineCpuRead = 0
+
+/// The processor time of the whole machine since it started, summed over all its processors, in nanoseconds: the time they ran
+/// anything (`busy`), and the time they were idle (`idle`). Both only grow, so the use of the machine between two readings is the
+/// difference of their busy times, and its share of the processors that difference over the difference of their sums.
+/// @category System
+public type MachineCpu
+	public let busy as clock.DurationNanos
+	public let idle as clock.DurationNanos
+
+	public static function create(busy clock.DurationNanos, idle clock.DurationNanos) returns MachineCpu
+		return MachineCpu{busy: busy, idle: idle}
+	end 'create'
+end 'MachineCpu'
+
+extension Process
+	/// The processor time of the whole machine since it started, summed over all its processors: on Windows from
+	/// `GetSystemTimes` (busy is the kernel's and the user's time without the idle time), on Linux from the first line of
+	/// `/proc/stat` (idle is its idle and iowait, busy the rest of user, nice, system, irq, softirq and steal). `unsupported`
+	/// where the host does not say, as macOS does not yet.
+	public static function machineCpu() returns core.Reading with MachineCpu
+		var times = ByteArray.create(MachineCpuBytes)
+		if __Builtins.machineCpu(times.managed) != MachineCpuRead then return core.Reading.unsupported
+		let busy = try times.readWord64(MachineCpuBusyOffset) otherwise panic("the machine's processor time is two words")
+		let idle = try times.readWord64(MachineCpuIdleOffset) otherwise panic("the machine's processor time is two words")
+		return core.Reading.value(MachineCpu.create(busy as clock.DurationNanos, idle: idle as clock.DurationNanos))
+	end 'machineCpu'
+end 'Process'

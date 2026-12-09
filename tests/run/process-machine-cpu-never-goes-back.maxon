@@ -1,0 +1,56 @@
+// Process.machineCpu reads the processor time of the whole machine since it started, which only grows: of two readings, the
+// second's busy and idle times are each at least the first's, and a machine that ran this program was busy some of the time.
+// macOS does not say yet, so there both readings are unsupported and the rest holds of nothing. The interpreter does not read its
+// host's processors, so the program is native-only.
+// native-only
+//> first as the host gives it: true
+//> second as the host gives it: true
+//> busy never goes back: true
+//> idle never goes back: true
+//> some busy time: true
+
+#if os(macOS)
+	let hostReads = false
+#else
+	let hostReads = true
+#endif
+
+let nothingAgainst = "busy never goes back: true\nidle never goes back: true\nsome busy time: true\n"
+
+function isRead(reading Reading with MachineCpu) returns bool
+	return match reading 'kind'
+		value(_) gives true
+		unsupported or
+		denied or
+		ended gives false
+	end 'kind'
+end 'isRead'
+
+// lines says whether the times only grew from one reading to the next and show the machine busy; of readings the host does not
+// give, there is nothing to say against it.
+function lines(first Reading with MachineCpu, second Reading with MachineCpu) returns String
+	return match first 'first'
+		value(before) gives linesAfter(before, second: second)
+		unsupported or
+		denied or
+		ended gives nothingAgainst.clone()
+	end 'first'
+end 'lines'
+
+function linesAfter(before MachineCpu, second Reading with MachineCpu) returns String
+	return match second 'second'
+		value(after) gives "busy never goes back: {after.busy >= before.busy}\nidle never goes back: {after.idle >= before.idle}\nsome busy time: {after.busy > 0}\n"
+		unsupported or
+		denied or
+		ended gives "the second reading failed\n"
+	end 'second'
+end 'linesAfter'
+
+function main() returns ExitCode
+	let first = Process.machineCpu()
+	let second = Process.machineCpu()
+	print("first as the host gives it: {isRead(first) == hostReads}\n")
+	print("second as the host gives it: {isRead(second) == hostReads}\n")
+	print(lines(first, second: second))
+	return 0
+end 'main'
