@@ -212,19 +212,21 @@ function requireHeldBy(mutates o Ownership, p ast.Project, ms ast.ModuleState, b
 		return
 	end 'unheld'
 	let have = held.unwrap()
-	for i in 0 upto b.roots.count() 'roots'
-		if not have.roots.contains(b.roots.get(i)) 'more'
-			failNotHeld(o, p: p, site: site, holder: entry.name, borrowed: o.c.typing.localAt(b.roots.get(i) as Count).name.clone())
-			return
-		end 'more'
-	end 'roots'
-	for i in 0 upto b.inherits.count() 'inherits'
-		if not have.inherits.contains(b.inherits.get(i)) 'more'
-			failNotHeld(o, p: p, site: site, holder: entry.name, borrowed: o.c.typing.localAt(b.inherits.get(i) as Count).name.clone())
-			return
-		end 'more'
-	end 'inherits'
+	var more = firstNotIn(b.roots, have: have.roots)
+	if not more.isSome() then more = firstNotIn(b.inherits, have: have.inherits)
+	match consumes more 'more'
+		some(l) then failNotHeld(o, p: p, site: site, holder: entry.name, borrowed: o.c.typing.localAt(l as Count).name.clone())
+		none then return
+	end 'more'
 end 'requireHeldBy'
+
+// firstNotIn is the first local of mine that have lacks.
+function firstNotIn(mine ast.LocalIDList, have ast.LocalIDList) returns Option with ast.LocalID
+	for i in 0 upto mine.count() 'each'
+		if not have.contains(mine.get(i)) then return Option.some(mine.get(i))
+	end 'each'
+	return Option.none
+end 'firstNotIn'
 
 function failNotHeld(mutates o Ownership, p ast.Project, site diag.U32, holder String, borrowed String)
 	fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "this stores a value that borrows '{borrowed}' in '{holder}', which does not borrow it already and could outlive it; declare a new variable with the value, in the scope of '{borrowed}'")
@@ -239,12 +241,20 @@ end 'borrowedName'
 
 // requireStoredBorrows refuses a value that holds a borrow where it is stored in target, a place rooted at a local.
 function requireStoredBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, target ast.NodeID, value ast.NodeID, site diag.U32)
-	if not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: value)) then return
-	let path = pathOf(o, p: p, ms: ms, e: target)
-	if not path.isPlace() then return
+	let stored = storedRoot(o, p: p, ms: ms, typed: value, target: target)
+	if not stored.isSome() then return
 	let b = valueBorrows(o, p: p, ms: ms, e: value)
-	requireHeldBy(o, p: p, ms: ms, b: b, holder: path.root, site: site)
+	requireHeldBy(o, p: p, ms: ms, b: b, holder: stored.unwrap(), site: site)
 end 'requireStoredBorrows'
+
+// storedRoot is the local that target is rooted at, where target is a place and the type of typed, what is stored there,
+// holds a borrow.
+function storedRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, typed ast.NodeID, target ast.NodeID) returns Option with ast.LocalID
+	if not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: typed)) then return Option.none
+	let path = pathOf(o, p: p, ms: ms, e: target)
+	if not path.isPlace() then return Option.none
+	return Option.some(path.root)
+end 'storedRoot'
 
 // requireAbsorbedBorrows refuses a call that could store what its other arguments borrow, or a place they are, in an
 // argument passed 'mutates' whose type holds a borrow, which would then outlive them.
@@ -260,9 +270,8 @@ function requireAbsorbedBorrows(mutates o Ownership, p ast.Project, mutates ms a
 end 'requireAbsorbedBorrows'
 
 function requireAbsorbedBy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, call ast.CallInfo, receiver ast.NodeID, target ast.NodeID)
-	if not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: target)) then return
-	let path = pathOf(o, p: p, ms: ms, e: target)
-	if not path.isPlace() then return
+	let stored = storedRoot(o, p: p, ms: ms, typed: target, target: target)
+	if not stored.isSome() then return
 	var b = OwnBorrows.new()
 	if receiver != 0 and receiver != target 'receiver'
 		addArgumentBorrows(o, p: p, ms: ms, arg: receiver, conv: call.selfConv, out: b)
@@ -273,7 +282,7 @@ function requireAbsorbedBy(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 		end 'other'
 	end 'args'
 	if b.roots.count() == 0 and b.inherits.count() == 0 and not b.untracked then return
-	requireHeldBy(o, p: p, ms: ms, b: b, holder: path.root, site: site)
+	requireHeldBy(o, p: p, ms: ms, b: b, holder: stored.unwrap(), site: site)
 end 'requireAbsorbedBy'
 
 // requireBorrowsStay refuses a value that holds a borrow where it is consumed into something that may outlive what it

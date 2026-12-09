@@ -66,6 +66,11 @@ function readRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	return without(s, l: l)
 end 'readRoot'
 
+// readSelf is a read of 'self' at node, which names it or a field of it.
+function readSelf(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, consumes s OwnState) returns OwnState
+	return readRoot(o, p: p, ms: ms, l: selfLocalOf(o, p: p, ms: ms), site: offsetOfOwn(o, p: p, ms: ms, node: node), s: s)
+end 'readSelf'
+
 // staleRead refuses, at the change, the change of a place that the let l bound to a borrowed result holds, which fact
 // records, now that l is read at site, after the change on some path: in a later iteration of a loop where the read comes
 // first in the source.
@@ -140,11 +145,7 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		let mark = o.inFlight.count()
 		let added = enterTry(o, handles: not ast.propagates(ms.tree(), e: e))
 		let after = consume(o, p: p, ms: ms, e: ast.tryExprE(ms.tree(), id: e), dest: dest, s: s)
-		let entry = leaveTryEntry(o, added: added)
-		// What leaves on a failure runs where the expression failed, without what the expression would have given.
-		let computed = takeInFlight(o, mark: mark)
-		handled(o, p: p, ms: ms, e: e, entry: entry)
-		giveInFlight(o, taken: computed)
+		_ = failedTryOwn(o, p: p, ms: ms, e: e, mark: mark, added: added)
 		return after
 	end 'transparent'
 	if isView(o, ms: ms, e: e) 'view'
@@ -479,12 +480,12 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	end 'view'
 	let forVariable = isForVariable(ms.tree(), l: root)
 	let writable = forVariable and lendsElementWritably(ms.tree(), st: root.definedAt)
-	if writable 'element'
+	if writable or (root.projected and not forVariable and path.steps.count() > 0) 'lent'
 		match consumes lenderOf(o, local: path.root) 'lender'
 			some(collection) then return requireMutable(o, p: p, ms: ms, site: site, path: throughElement(collection, path: path), call: call)
 			none then break
 		end 'lender'
-	end 'element'
+	end 'lent'
 	if (forVariable or root.projected) and path.steps.count() == 0 'forVariable'
 		var fix = lentLetCloneFix(o, p: p, ms: ms, root: root)
 		if forVariable and not fix.isSome() then fix = forMutatesFix(o, p: p, ms: ms, st: root.definedAt)
@@ -505,12 +506,6 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: fix, code: diag.errAssignToImmutable, msg: "'{text}' is a part of '{root.name}', the variable of a plain for, which lends each element read-only; write 'for mutates' to change the elements")
 		return false
 	end 'forField'
-	if root.projected and path.steps.count() > 0 'part'
-		match consumes lenderOf(o, local: path.root) 'lender'
-			some(collection) then return requireMutable(o, p: p, ms: ms, site: site, path: throughElement(collection, path: path), call: call)
-			none then break
-		end 'lender'
-	end 'part'
 	if root.projected 'projected'
 		let fix = lentLetCloneFix(o, p: p, ms: ms, root: root)
 		let msg = advisedMessage(o, p: p, ms: ms, lead: "'{root.name}' borrows part of {lenderName(o, p: p, ms: ms, root: root)} and cannot be changed", t: root.ty, ifCopyable: "copy it into a var first: 'var x = {root.name}.clone()'", fallback: "change the subject itself instead of a binding of it", fix: fix)
@@ -1004,7 +999,7 @@ function visitKindOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	end 'literal'
 	if k == ast.NodeKind.selfExpr 'self'
 		if o.lazyArgs > 0 then o.lazyReads.push(selfLocalOf(o, p: p, ms: ms))
-		return readRoot(o, p: p, ms: ms, l: selfLocalOf(o, p: p, ms: ms), site: offsetOfOwn(o, p: p, ms: ms, node: e), s: s)
+		return readSelf(o, p: p, ms: ms, node: e, s: s)
 	end 'self'
 	if k == ast.NodeKind.strLit then return strLitOwn(o, p: p, ms: ms, e: e, s: s)
 	if k == ast.NodeKind.nameExpr then return nameExprOwn(o, p: p, ms: ms, e: e, s: s)

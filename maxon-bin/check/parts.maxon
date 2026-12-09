@@ -76,18 +76,21 @@ function mergeFacts(a OwnFact, b OwnFact) returns OwnFact
 		return whole
 	end 'aWhole'
 	if not b.isPartial() then return b.clone()
-	var extra = OwnMoves.create(0)
-	for i in 0 upto b.moves.count() 'each'
-		if not coveredBy(a.moves, m: b.moves.get(i)) then extra.push(b.moves.get(i).clone())
-	end 'each'
+	let extra = uncoveredMoves(b.moves, by: a.moves)
 	if extra.count() == 0 then return a.clone()
-	var moves = OwnMoves.create(0)
-	for i in 0 upto a.moves.count() 'kept'
-		if not coveredBy(extra, m: a.moves.get(i)) then moves.push(a.moves.get(i).clone())
-	end 'kept'
+	var moves = uncoveredMoves(a.moves, by: extra)
 	moves.append(extra)
 	return OwnFact.partly(a.local, site: a.site, moves: moves)
 end 'mergeFacts'
+
+// uncoveredMoves are the moves of from that no move of by covers.
+function uncoveredMoves(from OwnMoves, by OwnMoves) returns OwnMoves
+	var out = OwnMoves.create(0)
+	for i in 0 upto from.count() 'each'
+		if not coveredBy(by, m: from.get(i)) then out.push(from.get(i).clone())
+	end 'each'
+	return out
+end 'uncoveredMoves'
 
 // requireMayTakeApart is E3922: a move of a part, or a 'match consumes', takes t apart, which a type with destructors
 // only allows inside its own destructors, so that no value of it ends without one.
@@ -225,17 +228,27 @@ function requireRemainder(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		return
 	end 'record'
 	if k == ast.TypeKind.unionTy 'union'
+		let prefix = "{name}."
+		let unbound = ast.LocalIDList.create(0)
 		for ci in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).cases.count() 'cases'
-			for pi in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(ci).payload.count() 'payload'
-				let pName = ast.payloadName(ms.types, reads: p.types, owner: ty, caseIndex: ci, index: pi)
-				let pTy = ast.payloadType(ms.types, reads: p.types, owner: ty, caseIndex: ci, index: pi)
-				requireDroppable(o, p: p, ms: ms, site: site, t: pTy, d: OwnDrop.make(kind, name: "{name}.{pName}"))
-			end 'payload'
+			requireCaseDroppable(o, p: p, ms: ms, site: site, u: ty, caseIndex: ci, named: unbound, kind: kind, prefix: prefix)
 		end 'cases'
 		return
 	end 'union'
 	panic("ownership: '{ast.typeName(ms.types, reads: p.types, t: ty)}' has no fields to move out of")
 end 'requireRemainder'
+
+// requireCaseDroppable is the drop of the payloads of the case caseIndex of the union u that named binds to no local, each
+// named in the message after prefix, the text of what holds it.
+function requireCaseDroppable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, u ast.TypeID, caseIndex Count, named ast.LocalIDList, kind OwnDropKind, prefix String)
+	let orig = ast.originOf(ms.types, reads: p.types, t: u)
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(caseIndex).payload.count() 'payload'
+		if i < named.count() and named.get(i) != ast.noLocal then continue 'payload'
+		let name = ast.payloadName(ms.types, reads: p.types, owner: u, caseIndex: caseIndex, index: i)
+		let t = ast.payloadType(ms.types, reads: p.types, owner: u, caseIndex: caseIndex, index: i)
+		requireDroppable(o, p: p, ms: ms, site: site, t: t, d: OwnDrop.make(kind, name: "{prefix}{name}"))
+	end 'payload'
+end 'requireCaseDroppable'
 
 // requireHeld is the drop of an obliged local at the place where it is dropped, whatever its fact says it lost.
 function requireHeld(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, ob OwnObliged, s OwnState, kind OwnDropKind)
