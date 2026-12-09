@@ -112,7 +112,30 @@ type TlsReader
 		if window.remaining() mod tlsCodePointBytes != 0 then throw TlsCodecError.decodeError
 		return window
 	end 'readCodePointList'
+
+	function readVectorList(mutates self, outer TlsLengthPrefix, outerMinimum TlsVectorBytes, inner TlsLengthPrefix, innerMinimum TlsVectorBytes) returns ByteArrays throws TlsCodecError
+		var list = try readVector(outer, minimum: outerMinimum)
+		var items = ByteArrays.create(0)
+		while not list.isAtEnd() 'eachItem'
+			items.push(try list.readVectorBytes(inner, minimum: innerMinimum))
+		end 'eachItem'
+		return items
+	end 'readVectorList'
 end 'TlsReader'
+
+// A type parameter takes neither a ranged bound nor a cast, so the code points of each alias are read by a static generic
+// over Self, called through the alias.
+extension int
+	static function readCodePoints(mutates reader TlsReader) returns Array with Self throws TlsCodecError
+		var codes as Array with Self
+		codes = Array.create(0)
+		while not reader.isAtEnd() 'eachCode'
+			let raw = try reader.readUnsigned(TlsWireWidth.uint16)
+			codes.push(try raw as Self otherwise panic("out of range"))
+		end 'eachCode'
+		return codes
+	end 'readCodePoints'
+end 'int'
 
 function appendUnsigned(mutates output ByteArray, value TlsWireValue, width TlsWireWidth)
 	_helpers.appendOrderedWord(output, word: value as OrderedWord, width: try width.rawValue as _helpers.ByteWordWidth otherwise panic("out of range"), order: _helpers.ByteOrder.bigEndian)
@@ -123,3 +146,11 @@ function appendVector(mutates output ByteArray, prefix TlsLengthPrefix, contents
 	_helpers.appendOrderedWord(output, word: contents.count() as OrderedWord, width: prefix.width(), order: _helpers.ByteOrder.bigEndian)
 	output.append(contents.clone())
 end 'appendVector'
+
+function appendVectorList(mutates output ByteArray, outer TlsLengthPrefix, items ByteArrays, inner TlsLengthPrefix) throws TlsEncodeError
+	var list = ByteArray.create(0)
+	for item in items 'eachItem'
+		try appendVector(list, prefix: inner, contents: item)
+	end 'eachItem'
+	try appendVector(output, prefix: outer, contents: list)
+end 'appendVectorList'

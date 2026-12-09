@@ -277,12 +277,7 @@ end 'decodeServerName'
 function decodeSupportedGroups(mutates data TlsReader) returns TlsExtension throws TlsCodecError
 	var list = try data.readCodePointList(TlsLengthPrefix.uint16, minimum: tlsNonEmpty, maximum: tlsMaxCodePointCount)
 	try data.finish()
-	var groups = TlsGroupCodeArray.create(0)
-	while not list.isAtEnd() 'eachGroup'
-		let tried1 = try list.readUnsigned(TlsWireWidth.uint16)
-		groups.push(try tried1 as TlsGroupCode otherwise panic("out of range"))
-	end 'eachGroup'
-	return TlsExtension.supportedGroups(groups)
+	return TlsExtension.supportedGroups(try TlsGroupCode.readCodePoints(list))
 end 'decodeSupportedGroups'
 
 function decodeEcPointFormats(mutates data TlsReader) returns TlsExtension throws TlsCodecError
@@ -294,20 +289,16 @@ end 'decodeEcPointFormats'
 function decodeSignatureAlgorithms(mutates data TlsReader) returns TlsExtension throws TlsCodecError
 	var list = try data.readCodePointList(TlsLengthPrefix.uint16, minimum: tlsNonEmpty, maximum: tlsMaxCodePointCount)
 	try data.finish()
-	return TlsExtension.signatureAlgorithms(try tlsReadSignatureSchemes(list))
+	return TlsExtension.signatureAlgorithms(try TlsSignatureSchemeCode.readCodePoints(list))
 end 'decodeSignatureAlgorithms'
 
 function decodeApplicationProtocols(mutates data TlsReader, context TlsExtensionContext) returns TlsExtension throws TlsCodecError
-	var list = try data.readVector(TlsLengthPrefix.uint16, minimum: tlsMinProtocolListBytes)
+	let protocols = try data.readVectorList(TlsLengthPrefix.uint16, outerMinimum: tlsMinProtocolListBytes, inner: TlsLengthPrefix.uint8, innerMinimum: tlsNonEmpty)
 	try data.finish()
-	var protocols = TlsProtocolNameArray.create(0)
-	while not list.isAtEnd() 'eachName'
-		protocols.push(try list.readVectorBytes(TlsLengthPrefix.uint8, minimum: tlsNonEmpty))
-	end 'eachName'
 	if context != TlsExtensionContext.clientHello and protocols.count() != tlsServerProtocolCount 'selection'
 		throw TlsCodecError.decodeError
 	end 'selection'
-	return TlsExtension.applicationProtocols(protocols)
+	return TlsExtension.applicationProtocols(protocols as TlsProtocolNameArray)
 end 'decodeApplicationProtocols'
 
 function decodeExtendedMasterSecret(data TlsReader) returns TlsExtension throws TlsCodecError
@@ -324,12 +315,7 @@ function decodeSupportedVersions(mutates data TlsReader, context TlsExtensionCon
 	end 'selection'
 	var list = try data.readCodePointList(TlsLengthPrefix.uint8, minimum: tlsNonEmpty, maximum: tlsMaxVersionCount)
 	try data.finish()
-	var versions = TlsVersionCodeArray.create(0)
-	while not list.isAtEnd() 'eachVersion'
-		let tried2 = try list.readUnsigned(TlsWireWidth.uint16)
-		versions.push(try tried2 as TlsVersionCode otherwise panic("out of range"))
-	end 'eachVersion'
-	return TlsExtension.supportedVersions(versions)
+	return TlsExtension.supportedVersions(try TlsVersionCode.readCodePoints(list))
 end 'decodeSupportedVersions'
 
 function decodeCookie(mutates data TlsReader) returns TlsExtension throws TlsCodecError
@@ -386,15 +372,6 @@ function decodeRenegotiationInfo(mutates data TlsReader) returns TlsExtension th
 	try data.finish()
 	return TlsExtension.renegotiationInfo(connection)
 end 'decodeRenegotiationInfo'
-
-function tlsReadSignatureSchemes(mutates list TlsReader) returns TlsSignatureSchemeCodeArray throws TlsCodecError
-	var schemes = TlsSignatureSchemeCodeArray.create(0)
-	while not list.isAtEnd() 'eachScheme'
-		let tried1 = try list.readUnsigned(TlsWireWidth.uint16)
-		schemes.push(try tried1 as TlsSignatureSchemeCode otherwise panic("out of range"))
-	end 'eachScheme'
-	return schemes
-end 'tlsReadSignatureSchemes'
 
 function tlsHasSupportedVersions(raws TlsRawExtensionArray) returns bool
 	for raw in raws 'eachExtension'
@@ -459,7 +436,7 @@ function appendExtensionData(mutates output ByteArray, item TlsExtension) throws
 		supportedGroups(groups) then try appendGroups(output, groups: groups)
 		ecPointFormats(formats) then try appendVector(output, prefix: TlsLengthPrefix.uint8, contents: formats)
 		signatureAlgorithms(schemes) then try tlsAppendSignatureSchemes(output, schemes: schemes)
-		applicationProtocols(protocols) then try appendProtocolNames(output, protocols: protocols)
+		applicationProtocols(protocols) then try appendVectorList(output, outer: TlsLengthPrefix.uint16, items: protocols as ByteArrays, inner: TlsLengthPrefix.uint8)
 		supportedVersions(versions) then try appendVersions(output, versions: versions)
 		selectedVersion(version) then appendUnsigned(output, value: version, width: TlsWireWidth.uint16)
 		cookie(cookie) then try appendVector(output, prefix: TlsLengthPrefix.uint16, contents: cookie)
@@ -501,14 +478,6 @@ function appendServerName(mutates output ByteArray, hostName String) throws TlsE
 	try appendVector(entry, prefix: TlsLengthPrefix.uint16, contents: hostName.toByteArray())
 	try appendVector(output, prefix: TlsLengthPrefix.uint16, contents: entry)
 end 'appendServerName'
-
-function appendProtocolNames(mutates output ByteArray, protocols TlsProtocolNameArray) throws TlsEncodeError
-	var list = ByteArray.create(0)
-	for name in protocols 'eachName'
-		try appendVector(list, prefix: TlsLengthPrefix.uint8, contents: name)
-	end 'eachName'
-	try appendVector(output, prefix: TlsLengthPrefix.uint16, contents: list)
-end 'appendProtocolNames'
 
 function appendClientKeyShares(mutates output ByteArray, shares TlsKeyShareArray) throws TlsEncodeError
 	var list = ByteArray.create(0)

@@ -295,7 +295,7 @@ public union TlsHandshakeMessage
 			newSessionTicket(ticket) then try appendNewSessionTicket(body, ticket: ticket)
 			encryptedExtensions(extensions) then try tlsAppendExtensions(body, extensions: extensions)
 			tls13Certificate(requestContext, entries) then try appendTls13Certificate(body, requestContext: requestContext, entries: entries)
-			tls12Certificate(certificates) then try appendTls12Certificate(body, certificates: certificates)
+			tls12Certificate(certificates) then try appendVectorList(body, outer: TlsLengthPrefix.uint24, items: certificates, inner: TlsLengthPrefix.uint24)
 			tls13CertificateRequest(requestContext, extensions) then try appendTls13CertificateRequest(body, requestContext: requestContext, extensions: extensions)
 			tls12CertificateRequest(request) then try appendTls12CertificateRequest(body, request: request)
 			certificateVerify(scheme, signature) then try appendCertificateVerify(body, scheme: scheme, signature: signature)
@@ -352,17 +352,18 @@ function decodeBody(kind TlsHandshakeType, protocol TlsProtocol, mutates body Tl
 	end 'kind'
 end 'decodeBody'
 
-function decodeClientHello(mutates body TlsReader) returns TlsHandshakeMessage throws TlsCodecError
+function readHelloPrefix(mutates body TlsReader) returns (TlsVersionCode, ByteArray, ByteArray) throws TlsCodecError
 	let tried1 = try body.readUnsigned(TlsWireWidth.uint16)
 	let legacyVersion = try tried1 as TlsVersionCode otherwise panic("out of range")
 	let random = try body.readBytes(tlsRandomBytes)
 	let sessionId = try body.readBoundedVectorBytes(TlsLengthPrefix.uint8, minimum: tlsAnyLength, maximum: tlsMaxSessionIdBytes)
+	return (legacyVersion, random, sessionId)
+end 'readHelloPrefix'
+
+function decodeClientHello(mutates body TlsReader) returns TlsHandshakeMessage throws TlsCodecError
+	let (legacyVersion, random, sessionId) = try readHelloPrefix(body)
 	var suites = try body.readCodePointList(TlsLengthPrefix.uint16, minimum: tlsNonEmpty, maximum: tlsMaxCodePointCount)
-	var cipherSuites = TlsCipherSuiteCodeArray.create(0)
-	while not suites.isAtEnd() 'eachSuite'
-		let tried2 = try suites.readUnsigned(TlsWireWidth.uint16)
-		cipherSuites.push(try tried2 as TlsCipherSuiteCode otherwise panic("out of range"))
-	end 'eachSuite'
+	let cipherSuites = try TlsCipherSuiteCode.readCodePoints(suites)
 	let compressionMethods = try body.readVectorBytes(TlsLengthPrefix.uint8, minimum: tlsNonEmpty)
 	var extensions = TlsExtensionBlock.absent
 	if not body.isAtEnd() 'present'
@@ -372,10 +373,7 @@ function decodeClientHello(mutates body TlsReader) returns TlsHandshakeMessage t
 end 'decodeClientHello'
 
 function decodeServerHello(mutates body TlsReader) returns TlsHandshakeMessage throws TlsCodecError
-	let tried1 = try body.readUnsigned(TlsWireWidth.uint16)
-	let legacyVersion = try tried1 as TlsVersionCode otherwise panic("out of range")
-	let random = try body.readBytes(tlsRandomBytes)
-	let sessionIdEcho = try body.readBoundedVectorBytes(TlsLengthPrefix.uint8, minimum: tlsAnyLength, maximum: tlsMaxSessionIdBytes)
+	let (legacyVersion, random, sessionIdEcho) = try readHelloPrefix(body)
 	let tried2 = try body.readUnsigned(TlsWireWidth.uint16)
 	let cipherSuite = try tried2 as TlsCipherSuiteCode otherwise panic("out of range")
 	let tried3 = try body.readUnsigned(TlsWireWidth.uint8)
@@ -429,12 +427,7 @@ function decodeTls13Certificate(mutates body TlsReader) returns TlsHandshakeMess
 end 'decodeTls13Certificate'
 
 function decodeTls12Certificate(mutates body TlsReader) returns TlsHandshakeMessage throws TlsCodecError
-	var list = try body.readVector(TlsLengthPrefix.uint24, minimum: tlsAnyLength)
-	var certificates = ByteArrays.create(0)
-	while not list.isAtEnd() 'eachCertificate'
-		certificates.push(try list.readVectorBytes(TlsLengthPrefix.uint24, minimum: tlsNonEmpty))
-	end 'eachCertificate'
-	return TlsHandshakeMessage.tls12Certificate(certificates)
+	return TlsHandshakeMessage.tls12Certificate(try body.readVectorList(TlsLengthPrefix.uint24, outerMinimum: tlsAnyLength, inner: TlsLengthPrefix.uint24, innerMinimum: tlsNonEmpty))
 end 'decodeTls12Certificate'
 
 function decodeCertificateRequest(mutates body TlsReader, protocol TlsProtocol) returns TlsHandshakeMessage throws TlsCodecError
@@ -455,12 +448,8 @@ end 'decodeTls13CertificateRequest'
 function decodeTls12CertificateRequest(mutates body TlsReader) returns TlsHandshakeMessage throws TlsCodecError
 	let certificateTypes = try body.readVectorBytes(TlsLengthPrefix.uint8, minimum: tlsNonEmpty)
 	var schemes = try body.readCodePointList(TlsLengthPrefix.uint16, minimum: tlsNonEmpty, maximum: tlsMaxCodePointCount)
-	var list = try body.readVector(TlsLengthPrefix.uint16, minimum: tlsAnyLength)
-	var authorities = TlsAuthorityNameArray.create(0)
-	while not list.isAtEnd() 'eachAuthority'
-		authorities.push(try list.readVectorBytes(TlsLengthPrefix.uint16, minimum: tlsNonEmpty))
-	end 'eachAuthority'
-	return TlsHandshakeMessage.tls12CertificateRequest(Tls12CertificateRequest.create(certificateTypes, signatureSchemes: try tlsReadSignatureSchemes(schemes), authorities: authorities))
+	let authorities = try body.readVectorList(TlsLengthPrefix.uint16, outerMinimum: tlsAnyLength, inner: TlsLengthPrefix.uint16, innerMinimum: tlsNonEmpty)
+	return TlsHandshakeMessage.tls12CertificateRequest(Tls12CertificateRequest.create(certificateTypes, signatureSchemes: try TlsSignatureSchemeCode.readCodePoints(schemes), authorities: authorities as TlsAuthorityNameArray))
 end 'decodeTls12CertificateRequest'
 
 function decodeCertificateVerify(mutates body TlsReader) returns TlsHandshakeMessage throws TlsCodecError
@@ -532,27 +521,15 @@ function appendTls13Certificate(mutates body ByteArray, requestContext ByteArray
 	try appendVector(body, prefix: TlsLengthPrefix.uint24, contents: list)
 end 'appendTls13Certificate'
 
-function appendTls12Certificate(mutates body ByteArray, certificates ByteArrays) throws TlsEncodeError
-	var list = ByteArray.create(0)
-	for certificate in certificates 'eachCertificate'
-		try appendVector(list, prefix: TlsLengthPrefix.uint24, contents: certificate)
-	end 'eachCertificate'
-	try appendVector(body, prefix: TlsLengthPrefix.uint24, contents: list)
-end 'appendTls12Certificate'
-
 function appendTls13CertificateRequest(mutates body ByteArray, requestContext ByteArray, extensions TlsExtensionArray) throws TlsEncodeError
 	try appendVector(body, prefix: TlsLengthPrefix.uint8, contents: requestContext)
 	try tlsAppendExtensions(body, extensions: extensions)
 end 'appendTls13CertificateRequest'
 
 function appendTls12CertificateRequest(mutates body ByteArray, request Tls12CertificateRequest) throws TlsEncodeError
-	var list = ByteArray.create(0)
-	for authority in request.authorities 'eachAuthority'
-		try appendVector(list, prefix: TlsLengthPrefix.uint16, contents: authority)
-	end 'eachAuthority'
 	try appendVector(body, prefix: TlsLengthPrefix.uint8, contents: request.certificateTypes)
 	try tlsAppendSignatureSchemes(body, schemes: request.signatureSchemes())
-	try appendVector(body, prefix: TlsLengthPrefix.uint16, contents: list)
+	try appendVectorList(body, outer: TlsLengthPrefix.uint16, items: request.authorities as ByteArrays, inner: TlsLengthPrefix.uint16)
 end 'appendTls12CertificateRequest'
 
 function appendCertificateVerify(mutates body ByteArray, scheme TlsSignatureSchemeCode, signature ByteArray) throws TlsEncodeError
