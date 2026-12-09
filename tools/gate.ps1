@@ -4,20 +4,10 @@
 # it (MINIMAXON_RUNNING_GATE, the list of gates that every gate gives what it starts), then runs it in the repository's root with the arguments, a path in
 # them taken from where it was started (MINIMAXON_LAUNCH_DIR). It holds no step of the gate: those are tools/gate/'s.
 $ErrorActionPreference = 'Stop'
-# Git for Windows' bash runs the scripts: the bash that PATH finds first may be WSL's, which would run them as Linux. PATH holds the
-# installation's cmd\ from a Windows shell and its mingw64\bin\ from Git Bash, so bin\bash.exe is looked for above git.exe.
-$gitCommand = Get-Command git -ErrorAction SilentlyContinue
-if (-not $gitCommand) {
-	'tools/gate.ps1: git was not found on PATH: install Git for Windows so tools/scripts/fetch-seed.sh can run'
-	exit 1
-}
-$gitBash = $null
-for ($dir = Split-Path $gitCommand.Source; $dir -and -not $gitBash; $dir = Split-Path $dir) {
-	$candidate = Join-Path $dir 'bin\bash.exe'
-	if (Test-Path -LiteralPath $candidate) { $gitBash = $candidate }
-}
-if (-not $gitBash) {
-	"tools/gate.ps1: git was found at $($gitCommand.Source), but no bin\bash.exe is above it: install Git for Windows so tools/scripts/fetch-seed.sh can run"
+try {
+	$gitBash = & "$PSScriptRoot\scripts\git-bash.ps1"
+} catch {
+	"tools/gate.ps1: $_ (tools/scripts/fetch-seed.sh needs it)"
 	exit 1
 }
 $root = Split-Path $PSScriptRoot
