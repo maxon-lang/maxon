@@ -111,10 +111,6 @@ function ghashReadWord(source ArrayView with Byte, at ElementIndex) returns Ghas
 	return (try __Builtins.readBigEndian(source, at, aesGcmWordBytes) otherwise panic("aesgcm: a word inside an array the caller sized is missing")) as GhashWord
 end 'ghashReadWord'
 
-function ghashBlockWords(data ArrayView with Byte, blockStart ElementIndex) returns GhashBlock
-	return ghashBlockWordsUntil(data, blockStart: blockStart, limit: data.count())
-end 'ghashBlockWords'
-
 // ghashBlockWordsUntil is the block of the data's bytes from blockStart, a byte at or past limit read as zero.
 function ghashBlockWordsUntil(data ArrayView with Byte, blockStart ElementIndex, limit ElementIndex) returns GhashBlock
 	if (try blockStart + aesGcmBlockBytes otherwise panic("out of range")) <= limit 'whole'
@@ -172,20 +168,8 @@ type GhashKey
 		return (t3, u2)
 	end 'multiply'
 
-	function absorb(startHigh GhashWord, startLow GhashWord, data ArrayView with Byte) returns GhashBlock
-		var high = startHigh
-		var low = startLow
-		var blockStart = 0 as ElementIndex
-		let limit = data.count()
-		while blockStart < limit 'eachBlock'
-			let (blockHigh, blockLow) = ghashBlockWords(data, blockStart: blockStart)
-			(high, low) = multiply(high xor blockHigh, y0: low xor blockLow)
-			blockStart = blockStart + aesGcmBlockBytes
-		end 'eachBlock'
-		return (high, low)
-	end 'absorb'
-
-	// absorbRange is absorb of the data's bytes from from to until, read where they are.
+	// absorbRange carries the hash startHigh, startLow over the data's bytes from from to until, read where they are, a short
+	// last block padded with zeros.
 	function absorbRange(startHigh GhashWord, startLow GhashWord, data ArrayView with Byte, from ElementIndex, until ElementIndex) returns GhashBlock
 		var high = startHigh
 		var low = startLow
@@ -201,7 +185,22 @@ type GhashKey
 	export function finish(high GhashWord, low GhashWord, additionalBytes Count, ciphertextBytes Count) returns GhashBlock
 		return multiply(high xor (try (additionalBytes * aesGcmBitsPerByte) as GhashWord otherwise panic("out of range")), y0: low xor (try (ciphertextBytes * aesGcmBitsPerByte) as GhashWord otherwise panic("out of range")))
 	end 'finish'
+
+	// digestRange is GHASH of the additional data and the ciphertext's bytes from from to until, each padded to a block, and
+	// of the block of their lengths.
+	function digestRange(additionalData ArrayView with Byte, ciphertext ArrayView with Byte, from ElementIndex, until ElementIndex) returns GhashBlock
+		let (afterAdditionalHigh, afterAdditionalLow) = absorbRange(ghashZeroWord, startLow: ghashZeroWord, data: additionalData, from: 0, until: additionalData.count())
+		let (afterCiphertextHigh, afterCiphertextLow) = absorbRange(afterAdditionalHigh, startLow: afterAdditionalLow, data: ciphertext, from: from, until: until)
+		return finish(afterCiphertextHigh, low: afterCiphertextLow, additionalBytes: additionalData.count(), ciphertextBytes: try until - from otherwise panic("out of range"))
+	end 'digestRange'
 end 'GhashKey'
+
+// ghashMaskedTag is the tag of a digest: the digest XOR the key stream's block at the tag mask counter, given as its lanes.
+function ghashMaskedTag(digest GhashBlock, lanes AesPair) returns GhashBlock
+	let (digestHigh, digestLow) = digest
+	let (firstLane, secondLane) = lanes
+	return (digestHigh xor ghashReverseBytes(firstLane as GhashWord), digestLow xor ghashReverseBytes(secondLane as GhashWord))
+end 'ghashMaskedTag'
 
 function ghashAppendTag(mutates output ByteArray, high GhashWord, low GhashWord)
 	__Builtins.appendBigEndian(output, high as OrderedWord, aesGcmWordBytes)
@@ -226,8 +225,8 @@ type AesGcmSoftware
 
 	export function seal(nonce ArrayView with Byte, plaintext ArrayView with Byte, additionalData ArrayView with Byte) returns ByteArray
 		var sealed = ByteArray.create(plaintext.count() + aesGcmTagBytes, zeroed: false)
-		let (firstLane, secondLane) = applyBehindMask(nonce, data: plaintext, output: sealed)
-		let (tagHigh, tagLow) = authenticate(additionalData, ciphertext: sealed, firstLane: firstLane, secondLane: secondLane)
+		let lanes = applyBehindMask(nonce, data: plaintext, output: sealed)
+		let (tagHigh, tagLow) = ghashMaskedTag(hashKey.digestRange(additionalData, ciphertext: sealed, from: 0, until: sealed.count()), lanes: lanes)
 		ghashAppendTag(sealed, high: tagHigh, low: tagLow)
 		return sealed
 	end 'seal'
@@ -237,8 +236,8 @@ type AesGcmSoftware
 	// hands back unauthenticated bytes.
 	export function open(nonce ArrayView with Byte, ciphertext ArrayView with Byte, received ArrayView with Byte, additionalData ArrayView with Byte) returns ByteArray throws aead.AeadError
 		var plaintext = ByteArray.create(ciphertext.count(), zeroed: false)
-		let (firstLane, secondLane) = applyBehindMask(nonce, data: ciphertext, output: plaintext)
-		let (tagHigh, tagLow) = authenticate(additionalData, ciphertext: ciphertext, firstLane: firstLane, secondLane: secondLane)
+		let lanes = applyBehindMask(nonce, data: ciphertext, output: plaintext)
+		let (tagHigh, tagLow) = ghashMaskedTag(hashKey.digestRange(additionalData, ciphertext: ciphertext, from: 0, until: ciphertext.count()), lanes: lanes)
 		var expected = ByteArray.create(aesGcmTagBytes, zeroed: false)
 		ghashAppendTag(expected, high: tagHigh, low: tagLow)
 		try aead.aeadRequireTag(expected, received: received)
@@ -260,8 +259,8 @@ type AesGcmSoftware
 	// sealInPlace seals buffer's bytes from from to until where they are and writes the tag from until, which the caller has
 	// made sure lie in the buffer: no copy is made.
 	export function sealInPlace(nonce ArrayView with Byte, mutates buffer ByteArray, from ElementIndex, until ElementIndex, additionalData ArrayView with Byte)
-		let (firstLane, secondLane) = applyBehindMaskInPlace(nonce, buffer: buffer, from: from, until: until)
-		let (tagHigh, tagLow) = authenticateRange(additionalData, buffer: buffer, from: from, until: until, firstLane: firstLane, secondLane: secondLane)
+		let lanes = applyBehindMaskInPlace(nonce, buffer: buffer, from: from, until: until)
+		let (tagHigh, tagLow) = ghashMaskedTag(hashKey.digestRange(additionalData, ciphertext: buffer, from: from, until: until), lanes: lanes)
 		var tag = ByteArray.create(aesGcmTagBytes, zeroed: false)
 		ghashAppendTag(tag, high: tagHigh, low: tagLow)
 		aead.aeadWriteAt(buffer, at: until, bytes: tag)
@@ -271,12 +270,11 @@ type AesGcmSoftware
 	// then decrypted where it lies, and a tag that does not match zeroes the bytes before it and throws authenticationFailed.
 	export function openInPlace(nonce ArrayView with Byte, mutates buffer ByteArray, from ElementIndex, until ElementIndex, additionalData ArrayView with Byte) throws aead.AeadError
 		let textEnd = try until - aesGcmTagBytes otherwise panic("AesGcm: the range holds a tag")
-		let (hashHigh, hashLow) = hashKey.absorbRange(ghashZeroWord, startLow: ghashZeroWord, data: additionalData, from: 0, until: additionalData.count())
-		let (textHigh, textLow) = hashKey.absorbRange(hashHigh, startLow: hashLow, data: buffer, from: from, until: textEnd)
-		let (digestHigh, digestLow) = hashKey.finish(textHigh, low: textLow, additionalBytes: additionalData.count(), ciphertextBytes: try textEnd - from otherwise panic("out of range"))
-		let (firstLane, secondLane) = applyBehindMaskInPlace(nonce, buffer: buffer, from: from, until: textEnd)
+		let digest = hashKey.digestRange(additionalData, ciphertext: buffer, from: from, until: textEnd)
+		let lanes = applyBehindMaskInPlace(nonce, buffer: buffer, from: from, until: textEnd)
+		let (tagHigh, tagLow) = ghashMaskedTag(digest, lanes: lanes)
 		var expected = ByteArray.create(aesGcmTagBytes, zeroed: false)
-		ghashAppendTag(expected, high: digestHigh xor ghashReverseBytes(firstLane as GhashWord), low: digestLow xor ghashReverseBytes(secondLane as GhashWord))
+		ghashAppendTag(expected, high: tagHigh, low: tagLow)
 		// The tag is read in place, a view whose borrow ends with the comparison, before the handler zeroes the range.
 		try aead.aeadRequireTag(expected, received: try buffer.slice(textEnd, endIndex: until) otherwise panic("AesGcm: the range holds a tag")) otherwise (failure) 'forged'
 			aead.aeadZeroRange(buffer, from: from, until: textEnd)
@@ -293,20 +291,6 @@ type AesGcmSoftware
 		end 'refused'
 		return lanes
 	end 'applyBehindMaskInPlace'
-
-	function authenticateRange(additionalData ArrayView with Byte, buffer ArrayView with Byte, from ElementIndex, until ElementIndex, firstLane AesWord, secondLane AesWord) returns GhashBlock
-		let (afterAdditionalHigh, afterAdditionalLow) = hashKey.absorbRange(ghashZeroWord, startLow: ghashZeroWord, data: additionalData, from: 0, until: additionalData.count())
-		let (afterCiphertextHigh, afterCiphertextLow) = hashKey.absorbRange(afterAdditionalHigh, startLow: afterAdditionalLow, data: buffer, from: from, until: until)
-		let (digestHigh, digestLow) = hashKey.finish(afterCiphertextHigh, low: afterCiphertextLow, additionalBytes: additionalData.count(), ciphertextBytes: try until - from otherwise panic("out of range"))
-		return (digestHigh xor ghashReverseBytes(firstLane as GhashWord), digestLow xor ghashReverseBytes(secondLane as GhashWord))
-	end 'authenticateRange'
-
-	export function authenticate(additionalData ArrayView with Byte, ciphertext ArrayView with Byte, firstLane AesWord, secondLane AesWord) returns GhashBlock
-		let (afterAdditionalHigh, afterAdditionalLow) = hashKey.absorb(ghashZeroWord, startLow: ghashZeroWord, data: additionalData)
-		let (afterCiphertextHigh, afterCiphertextLow) = hashKey.absorb(afterAdditionalHigh, startLow: afterAdditionalLow, data: ciphertext)
-		let (digestHigh, digestLow) = hashKey.finish(afterCiphertextHigh, low: afterCiphertextLow, additionalBytes: additionalData.count(), ciphertextBytes: ciphertext.count())
-		return (digestHigh xor ghashReverseBytes(firstLane as GhashWord), digestLow xor ghashReverseBytes(secondLane as GhashWord))
-	end 'authenticate'
 end 'AesGcmSoftware'
 
 union AesGcmBacking

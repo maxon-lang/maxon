@@ -22,6 +22,9 @@ export typealias AesKeySlot = int(0 to 8)
 
 typealias AesSwapDistance = int(1 to 4)
 
+// AesFirstSlot is the slot a batch's XOR starts from: 0 for a whole batch, 1 past the tag mask's block.
+typealias AesFirstSlot = int(0 to 1)
+
 typealias AesConstantIndex = int(0 to 10) implements ElementIndex
 
 export enum AesDirection
@@ -124,7 +127,7 @@ function aesSpreadBytes(column AesWord) returns AesWord
 	return (halves or (halves shl aesBitsPerByte)) and aesByteLaneMask
 end 'aesSpreadBytes'
 
-// `loadBlock`, `roundKeys` and `streamNonceWords` all pack columns through this function. `aesKeyPlane`
+// `loadBlock`, `roundKeys` and `AesCounterStream.start` all pack columns through this function. `aesKeyPlane`
 // is correct only while the round keys are packed the way `loadBlock` packs a block.
 function aesInterleave(even AesWord, odd AesWord) returns AesWord
 	return aesSpreadBytes(even) or (aesSpreadBytes(odd) shl aesBitsPerByte)
@@ -297,33 +300,30 @@ type AesState
 		return aesSlotLanes(self.q0, high: self.q4)
 	end 'lanes'
 
-	function xorBatch(mutates output ByteArray, data ArrayView with Byte, at ElementIndex)
-		aesXorSlot(output, data: data, at: at, low: self.q0, high: self.q4)
-		aesXorSlot(output, data: data, at: try at + aesBlockBytes otherwise panic("out of range"), low: self.q1, high: self.q5)
-		aesXorSlot(output, data: data, at: try at + 2 * aesBlockBytes otherwise panic("out of range"), low: self.q2, high: self.q6)
-		aesXorSlot(output, data: data, at: try at + 3 * aesBlockBytes otherwise panic("out of range"), low: self.q3, high: self.q7)
+	// xorBatch appends the data from at XORed with the batch's key stream from the block in firstSlot on. The slots are
+	// written out, not looped over: a loop reads each slot's words through a call, which costs the hot path ~2%.
+	function xorBatch(mutates output ByteArray, data ArrayView with Byte, at ElementIndex, firstSlot AesFirstSlot)
+		var blockAt = at
+		if firstSlot == 0 'slot0'
+			aesXorSlot(output, data: data, at: blockAt, low: self.q0, high: self.q4)
+			blockAt = try blockAt + aesBlockBytes otherwise panic("out of range")
+		end 'slot0'
+		aesXorSlot(output, data: data, at: blockAt, low: self.q1, high: self.q5)
+		aesXorSlot(output, data: data, at: try blockAt + aesBlockBytes otherwise panic("out of range"), low: self.q2, high: self.q6)
+		aesXorSlot(output, data: data, at: try blockAt + 2 * aesBlockBytes otherwise panic("out of range"), low: self.q3, high: self.q7)
 	end 'xorBatch'
 
-	// xorBatchInPlace XORs the batch's four blocks of key stream into buffer's bytes from at, none at or past until.
-	function xorBatchInPlace(mutates buffer ByteArray, at ElementIndex, until ElementIndex)
-		aesXorSlotInPlace(buffer, at: at, until: until, low: self.q0, high: self.q4)
-		aesXorSlotInPlace(buffer, at: try at + aesBlockBytes otherwise panic("out of range"), until: until, low: self.q1, high: self.q5)
-		aesXorSlotInPlace(buffer, at: try at + 2 * aesBlockBytes otherwise panic("out of range"), until: until, low: self.q2, high: self.q6)
-		aesXorSlotInPlace(buffer, at: try at + 3 * aesBlockBytes otherwise panic("out of range"), until: until, low: self.q3, high: self.q7)
+	// xorBatchInPlace is xorBatch into buffer's bytes from at, none at or past until.
+	function xorBatchInPlace(mutates buffer ByteArray, at ElementIndex, until ElementIndex, firstSlot AesFirstSlot)
+		var blockAt = at
+		if firstSlot == 0 'slot0'
+			aesXorSlotInPlace(buffer, at: blockAt, until: until, low: self.q0, high: self.q4)
+			blockAt = try blockAt + aesBlockBytes otherwise panic("out of range")
+		end 'slot0'
+		aesXorSlotInPlace(buffer, at: blockAt, until: until, low: self.q1, high: self.q5)
+		aesXorSlotInPlace(buffer, at: try blockAt + aesBlockBytes otherwise panic("out of range"), until: until, low: self.q2, high: self.q6)
+		aesXorSlotInPlace(buffer, at: try blockAt + 2 * aesBlockBytes otherwise panic("out of range"), until: until, low: self.q3, high: self.q7)
 	end 'xorBatchInPlace'
-
-	// xorBatchPastMaskInPlace is xorBatchPastMask into buffer's bytes from at, none at or past until.
-	function xorBatchPastMaskInPlace(mutates buffer ByteArray, at ElementIndex, until ElementIndex)
-		aesXorSlotInPlace(buffer, at: at, until: until, low: self.q1, high: self.q5)
-		aesXorSlotInPlace(buffer, at: try at + aesBlockBytes otherwise panic("out of range"), until: until, low: self.q2, high: self.q6)
-		aesXorSlotInPlace(buffer, at: try at + 2 * aesBlockBytes otherwise panic("out of range"), until: until, low: self.q3, high: self.q7)
-	end 'xorBatchPastMaskInPlace'
-
-	function xorBatchPastMask(mutates output ByteArray, data ArrayView with Byte)
-		aesXorSlot(output, data: data, at: 0, low: self.q1, high: self.q5)
-		aesXorSlot(output, data: data, at: aesBlockBytes, low: self.q2, high: self.q6)
-		aesXorSlot(output, data: data, at: 2 * aesBlockBytes, low: self.q3, high: self.q7)
-	end 'xorBatchPastMask'
 
 	function shiftRows(mutates self)
 		self.q0 = aesShiftRowsWord(self.q0)
@@ -783,6 +783,31 @@ function aesHoldBlock(mutates output ByteArray, at ElementIndex)
 	if aesOutputIsShort(output, at: at) then output.resize(try at + aesBlockBytes otherwise panic("out of range"))
 end 'aesHoldBlock'
 
+// AesCounterStream is a key stream call's counter blocks: the nonce's packed words, the first block's counter and the
+// blocks the stream covers, lead of them before the data's.
+type AesCounterStream
+	let nonceLow as AesWord
+	let nonceMid as AesWord
+	let firstBlock as Count
+	let streamBlocks as Count
+	let lead as Count
+
+	// start refuses a nonce not of 12 bytes, or a stream past the counter 2^32 − 1, before any byte is written.
+	static function start(nonce ArrayView with Byte, counter AesCounter, dataBytes Count, lead Count) returns AesCounterStream throws AesKeyStreamError
+		let streamBlocks = try aesBlockCount(dataBytes) + lead otherwise panic("out of range")
+		let firstBlock = counter as Count
+		if nonce.count() != aesNonceBytes then throw AesKeyStreamError.invalidNonceLength
+		if (try firstBlock + streamBlocks otherwise panic("out of range")) > aesCounterLimit then throw AesKeyStreamError.counterOverflow
+		let (nonceLow, nonceMid) = aesPackColumns(aesReadWord(nonce, at: 0), c1: aesReadWord(nonce, at: aesWordBytes), c2: aesReadWord(nonce, at: 2 * aesWordBytes), c3: 0)
+		return Self{nonceLow: nonceLow, nonceMid: nonceMid, firstBlock: firstBlock, streamBlocks: streamBlocks, lead: lead}
+	end 'start'
+
+	// dataAt is where in the data the batch done blocks into the stream begins.
+	function dataAt(done Count) returns ElementIndex
+		return try (done - lead) shl aesBlockShift otherwise panic("out of range")
+	end 'dataAt'
+end 'AesCounterStream'
+
 export type AesBitsliced
 	// Not zeroed when the `AesBitsliced` is dropped: there is no destructor hook to do it.
 	let roundKeys as AesRoundKeys
@@ -812,12 +837,10 @@ export type AesBitsliced
 	end 'cryptBlockInto'
 
 	export function xorKeyStream(nonce ByteArray, counter AesCounter, data ByteArray) returns ByteArray throws AesKeyStreamError
-		let blocks = aesBlockCount(data.count())
-		let firstBlock = counter as Count
-		let (nonceLow, nonceMid) = try streamNonceWords(nonce, firstCounter: firstBlock, streamBlocks: blocks)
+		let stream = try AesCounterStream.start(nonce, counter: counter, dataBytes: data.count(), lead: 0)
 		var state = AesState.create()
 		var output = ByteArray.create(data.count(), zeroed: false)
-		xorBatches(state, nonceLow: nonceLow, nonceMid: nonceMid, firstCounter: firstBlock, streamBlocks: blocks, lead: 0, data: data, output: output, startBlock: 0)
+		xorBatches(state, stream: stream, data: data, output: output, startBlock: 0)
 		return output
 	end 'xorKeyStream'
 
@@ -825,15 +848,12 @@ export type AesBitsliced
 	// `counter` is returned as its two lanes instead of being XORed in. The overflow check covers that
 	// block plus the data.
 	export function xorKeyStreamPastFirstBlock(nonce ArrayView with Byte, counter AesCounter, data ArrayView with Byte, mutates output ByteArray) returns AesPair throws AesKeyStreamError
-		let streamBlocks = try aesBlockCount(data.count()) + aesMaskLeadBlocks otherwise panic("out of range")
-		let firstBlock = counter as Count
-		let (nonceLow, nonceMid) = try streamNonceWords(nonce, firstCounter: firstBlock, streamBlocks: streamBlocks)
+		let stream = try AesCounterStream.start(nonce, counter: counter, dataBytes: data.count(), lead: aesMaskLeadBlocks)
 		var state = AesState.create()
-		encryptCounters(state, nonceLow: nonceLow, nonceMid: nonceMid, counter: firstBlock)
-		state.ortho()
-		state.xorBatchPastMask(output, data: data)
+		encryptBatch(state, stream: stream, done: 0)
+		state.xorBatch(output, data: data, at: 0, firstSlot: aesMaskLeadBlocks)
 		let firstBlockLanes = state.lanes()
-		xorBatches(state, nonceLow: nonceLow, nonceMid: nonceMid, firstCounter: firstBlock, streamBlocks: streamBlocks, lead: aesMaskLeadBlocks, data: data, output: output, startBlock: aesBatchBlocks)
+		xorBatches(state, stream: stream, data: data, output: output, startBlock: aesBatchBlocks)
 		return firstBlockLanes
 	end 'xorKeyStreamPastFirstBlock'
 
@@ -841,43 +861,32 @@ export type AesBitsliced
 	// are: no output is made.
 	export function xorKeyStreamPastFirstBlockInPlace(nonce ArrayView with Byte, counter AesCounter, mutates buffer ByteArray, from ElementIndex, until ElementIndex) returns AesPair throws AesKeyStreamError
 		if from > until then panic("aes: a range that ends before it starts")
-		let streamBlocks = try aesBlockCount(until - from) + aesMaskLeadBlocks otherwise panic("out of range")
-		let firstBlock = counter as Count
-		let (nonceLow, nonceMid) = try streamNonceWords(nonce, firstCounter: firstBlock, streamBlocks: streamBlocks)
+		let stream = try AesCounterStream.start(nonce, counter: counter, dataBytes: until - from, lead: aesMaskLeadBlocks)
 		var state = AesState.create()
-		encryptCounters(state, nonceLow: nonceLow, nonceMid: nonceMid, counter: firstBlock)
-		state.ortho()
-		state.xorBatchPastMaskInPlace(buffer, at: from, until: until)
+		encryptBatch(state, stream: stream, done: 0)
+		state.xorBatchInPlace(buffer, at: from, until: until, firstSlot: aesMaskLeadBlocks)
 		let firstBlockLanes = state.lanes()
 		var done = aesBatchBlocks as Count
-		while done < streamBlocks 'eachBatch'
-			encryptCounters(state, nonceLow: nonceLow, nonceMid: nonceMid, counter: try firstBlock + done otherwise panic("out of range"))
-			state.ortho()
-			state.xorBatchInPlace(buffer, at: try from + ((done - aesMaskLeadBlocks) shl aesBlockShift) otherwise panic("out of range"), until: until)
+		while done < stream.streamBlocks 'eachBatch'
+			encryptBatch(state, stream: stream, done: done)
+			state.xorBatchInPlace(buffer, at: try from + stream.dataAt(done) otherwise panic("out of range"), until: until, firstSlot: 0)
 			done = try done + aesBatchBlocks otherwise panic("out of range")
 		end 'eachBatch'
 		return firstBlockLanes
 	end 'xorKeyStreamPastFirstBlockInPlace'
 
-	function streamNonceWords(nonce ArrayView with Byte, firstCounter Count, streamBlocks Count) returns AesPair throws AesKeyStreamError
-		if nonce.count() != aesNonceBytes then throw AesKeyStreamError.invalidNonceLength
-		if (try firstCounter + streamBlocks otherwise panic("out of range")) > aesCounterLimit 'overflow'
-			throw AesKeyStreamError.counterOverflow
-		end 'overflow'
-		return aesPackColumns(aesReadWord(nonce, at: 0), c1: aesReadWord(nonce, at: aesWordBytes), c2: aesReadWord(nonce, at: 2 * aesWordBytes), c3: 0)
-	end 'streamNonceWords'
-
-	function encryptCounters(mutates state AesState, nonceLow AesWord, nonceMid AesWord, counter Count)
-		state.loadCounters(nonceLow, nonceMid: nonceMid, firstCounter: counter)
+	// encryptBatch leaves in state, out of the bitsliced form, the key stream of the batch done blocks into the stream.
+	function encryptBatch(mutates state AesState, stream AesCounterStream, done Count)
+		state.loadCounters(stream.nonceLow, nonceMid: stream.nonceMid, firstCounter: try stream.firstBlock + done otherwise panic("out of range"))
 		state.encrypt(roundKeys, rounds: rounds)
-	end 'encryptCounters'
+		state.ortho()
+	end 'encryptBatch'
 
-	function xorBatches(mutates state AesState, nonceLow AesWord, nonceMid AesWord, firstCounter Count, streamBlocks Count, lead Count, data ArrayView with Byte, mutates output ByteArray, startBlock Count)
+	function xorBatches(mutates state AesState, stream AesCounterStream, data ArrayView with Byte, mutates output ByteArray, startBlock Count)
 		var done = startBlock
-		while done < streamBlocks 'eachBatch'
-			encryptCounters(state, nonceLow: nonceLow, nonceMid: nonceMid, counter: try firstCounter + done otherwise panic("out of range"))
-			state.ortho()
-			state.xorBatch(output, data: data, at: try (done - lead) shl aesBlockShift otherwise panic("out of range"))
+		while done < stream.streamBlocks 'eachBatch'
+			encryptBatch(state, stream: stream, done: done)
+			state.xorBatch(output, data: data, at: stream.dataAt(done), firstSlot: 0)
 			done = try done + aesBatchBlocks otherwise panic("out of range")
 		end 'eachBatch'
 	end 'xorBatches'
