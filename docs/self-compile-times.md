@@ -708,6 +708,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-08 | 5d1087e0 | The interpreter's hot path folds onto one entry head and one cell writer (ir-interp ledger 910 to 818) | 229397 | 2917 | 2993 | 2890 | 10431093 | 986.4 | 1024.4 | desky x64-windows |  | 2038 |
 | 2026-12-08 | 09ec0b26 | The error word of a host failure is generated from the table by case name (ir-interp ledger 818 to 813) | 229394 | 2962 | 3040 | 3134 | 10431221 | 978.5 | 1015.4 | desky x64-windows | C2 +5.4%, ms per 1000 lines +5.3% | 2073 |
 | 2026-12-08 | d8763a13 | The lowering's operand primitives, and a case's function may take a constant argument (ir-interp ledger 813 to 539) | 229237 | 2930 | 2974 | 2930 | 10418421 | 977.9 | 1017.4 | desky x64-windows |  | 1942 |
+| 2026-12-08 | 10680702 | The lowering's block primitives (ir-interp ledger 539 to 408) | 229139 | 3046 | 3057 | 3000 | 10410229 | 969.4 | 1007.7 | desky x64-windows |  | 2007 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
