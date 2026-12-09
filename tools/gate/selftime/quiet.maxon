@@ -1,20 +1,46 @@
 // A timing of the build of maxon-bin/ is a figure of a quiet machine. The machine's lock of the heavy commands keeps every gate, selftime
 // and selfab run apart, but whatever does not take the lock (a compiler, a corpus or a test run by hand or by an agent's tool, a build
-// of the gate itself) takes cores from the timed builds, and its row would read as a slower compiler. So each build whose time the watch reads is bracketed
-// by two listings of the machine's processes, and the processor time that the processes other than the timing and its children used
-// between them is set against the build's wall time: more than busyMachineShare of the machine's processors on average is a busy machine. A busy build is
-// made again, busyAttempts times in all; when the last is busy too, its figure is kept and the row is marked (table.busyCell), so that
-// it is neither compared nor counted in the medians that later rows are compared with.
+// of the gate itself, a stuck system service) takes cores from the timed builds, and its row would read as a slower compiler. So before
+// each build whose time the watch reads, selftime waits until the machine has settled (settle), and after it, it sets the processor
+// time that other processes used during the build against the build's wall time (Bracket). Both read the machine's processor time
+// through one function (Sample.take), whose figure counts every process, those the system denies us and those that start and end
+// between two readings among them: the other use is the machine's busy time less this process's and the build's.
+//
+// A wait that reaches settleBound without quiet is said, and the build is timed anyway; the row is then marked (table.unsettledCell).
+// A build during which the other use was more than busyShare of the processors is a busy build, made again, busyAttempts times in all;
+// when the last is busy too, its figure is kept and the row is marked (table.busyCell). Neither mark's row is counted in the medians that
+// later rows are compared with.
 
-// busyMachineShare is how much of the machine's processors its other processes may use on average while a build is timed. A desktop
-// with a browser, the agents and a WSL machine idling used 2.3 to 3.9 of 16 on the coordinator's machine while the timed builds were
-// as fast as its best rows; a second build of the compiler takes as many processors as the timed one gets, half of them.
-let busyMachineShare = 1.0 / 3.0 as FullRangeFloat
+// settleShare is how much of the machine's processors its other processes may use on average in a window for the machine to count as
+// settled before a timed build. On an 8-processor Mac with nothing else running, the last window of a wait read 0.20 to 0.67
+// processors, and one stuck system service takes a whole processor more.
+let settleShare = 0.75 / 8.0 as FullRangeFloat
+
+// busyShare is how much of the machine's processors its other processes may use on average while a build is timed: more than
+// settleShare, since the kernel's work for the build (its files, its memory) is the machine's and not the compiler's. Quiet C2 builds
+// on that Mac read 0.19 to 0.35 processors, and 0.7 and 1.1 with a window manager's work, the build's time unchanged.
+let busyShare = 1.0 / 8.0 as FullRangeFloat
+
+// settleTolerance is how far apart, in processors, the other use of two windows in a row may be for the machine to count as settled:
+// a load that is still falling has not settled.
+let settleTolerance = 0.25 as FullRangeFloat
+
+// settleWindowMillis is the span of one reading of the other use while selftime waits.
+let settleWindowMillis = 1000
+
+// settledWindows is how many windows in a row must be quiet: every wait takes at least that many, and only the time past them is a wait.
+let settledWindows = 2
+
+// settleBound is the longest selftime waits for the machine to settle before it times the build anyway.
+export let settleBound = 30000000000 as sys.Nanos
+
+// secondNanos is the nanoseconds of a second, which the words of a wait count in.
+let secondNanos = 1000000000.0 as FullRangeFloat
 
 // busyAttempts is how many times a build is timed, at most, for one figure taken on a quiet machine.
 export let busyAttempts = 2
 
-// namedUsers is how many of the processes that used the most processor time a busy verdict names.
+// namedUsers is how many of the processes that used the most processor time the words of a busy machine name.
 let namedUsers = 3
 
 // idleProcess is the process whose processor time is the time no process used: Windows's System Idle Process (and macOS's
@@ -53,7 +79,7 @@ export typealias Snapshot = Array with Seen
 
 typealias Parents = Map with Count, Count
 
-// CpuReading is the processor time of a process, none where the system does not give it.
+// CpuReading is a processor time, none where the system does not give it.
 typealias CpuReading = Option with sys.Nanos
 
 // Use is the processor time that one process used between two listings.
@@ -69,8 +95,8 @@ end 'Use'
 export typealias Uses = Array with Use
 
 // foreignUse is the processor time that each process of after used since before, but for own, its children and theirs, and the idle
-// process. A process that before does not hold started between the two, and used all of its time there; one that started and ended
-// between them is in neither and is not seen.
+// process. It only names the busiest processes: one the system denies us, or that started and ended between the two listings, is
+// not in it, and the other use is the machine's figure (otherUse).
 export function foreignUse(before Snapshot, after Snapshot, own Count) returns Uses
 	var parents = Parents.create()
 	for p in after 'parents'
@@ -105,14 +131,29 @@ function descendsFrom(pid Count, ancestor Count, parents Parents) returns bool
 	return false
 end 'descendsFrom'
 
-// busyVerdict is "" when the uses add up to no more than busyMachineShare of the processors over the wall time, and otherwise says
-// how much the other processes used and names those that used the most, the processes of one name together.
-export function busyVerdict(uses Uses, wall sys.Nanos, processors Count) returns String
-	var total = 0 as sys.Nanos
-	for u in uses 'uses'
-		total = try total + u.nanos otherwise panic("selftime: processor time past i64.max")
-	end 'uses'
-	if wall == 0 or (total as FullRangeFloat) <= busyMachineShare * (processors as FullRangeFloat) * (wall as FullRangeFloat) then return ""
+// shareOf is how many processors the share of a machine of this many is.
+function shareOf(share FullRangeFloat, processors Count) returns FullRangeFloat
+	return share * (processors as FullRangeFloat)
+end 'shareOf'
+
+// otherUse is the processor time that the machine was busy between two samples but for this process and the children whose
+// processor time is given. The machine counts its time in ticks on some hosts, which can make it a little less than the processes'.
+export function otherUse(machine sys.Nanos, own sys.Nanos, children sys.Nanos) returns sys.Nanos
+	let ours = try own + children otherwise panic("selftime: processor time past i64.max")
+	if machine <= ours then return 0
+	return machine - ours
+end 'otherUse'
+
+// busyVerdict is "" when the other use is no more than busyShare of the processors over the wall time, and otherwise says how much
+// the other processes used and names those that used the most, the processes of one name together.
+export function busyVerdict(other sys.Nanos, wall sys.Nanos, processors Count, uses Uses) returns String
+	if wall == 0 or (other as FullRangeFloat) <= shareOf(busyShare, processors: processors) * (wall as FullRangeFloat) then return ""
+	let cores = (other as FullRangeFloat) / (wall as FullRangeFloat)
+	return "other processes used {other / sys.millisecond} ms of processor time in the {wall / sys.millisecond} ms of the build, {cores:.1} of {processors} processors{busiest(uses)}"
+end 'busyVerdict'
+
+// busiest names the processes that used the most, " (the most: ...)", or is "" when the listings saw none.
+function busiest(uses Uses) returns String
 	var left = byName(uses)
 	var named = StringArray.create(0)
 	while named.count() < namedUsers and left.count() > 0 'name'
@@ -123,9 +164,9 @@ export function busyVerdict(uses Uses, wall sys.Nanos, processors Count) returns
 		let u = try left.remove(most) otherwise panic("selftime: the busiest process past the list")
 		named.push("{u.name} {u.nanos / sys.millisecond} ms")
 	end 'name'
-	let cores = (total as FullRangeFloat) / (wall as FullRangeFloat)
-	return "other processes used {total / sys.millisecond} ms of processor time in the {wall / sys.millisecond} ms of the build, {cores:.1} of {processors} processors (the most: {named.joined(separator: ", ")})"
-end 'busyVerdict'
+	if named.count() == 0 then return ""
+	return " (the most: {named.joined(separator: ", ")})"
+end 'busiest'
 
 // byName are the uses with the processes of one name added together, in the order of their first.
 function byName(uses Uses) returns Uses
@@ -146,6 +187,175 @@ function byName(uses Uses) returns Uses
 	return merged
 end 'byName'
 
+// Settling is a wait for the machine to settle, fed the other use of one window at a time: it is quiet when two windows in a row are
+// each within settleShare of the processors and within settleTolerance of each other, and unsettled once the windows reach settleBound.
+export type Settling
+	export var spent as sys.Nanos
+	export var windows as Count
+	export var quiet as bool
+	// last is the other use of the last window, in processors.
+	export var last as FullRangeFloat
+	// leastSpent is the time of the first settledWindows windows, which every wait takes.
+	var leastSpent as sys.Nanos
+	var calmWindows as Count
+	var processors as Count
+
+	export static function make(processors Count) returns Settling
+		return Settling{spent: 0, windows: 0, quiet: false, last: 0.0, leastSpent: 0, calmWindows: 0, processors: processors}
+	end 'make'
+
+	export function wantsAnother() returns bool
+		return not quiet and spent < settleBound
+	end 'wantsAnother'
+
+	// add counts a window of the span, in which other processes used other.
+	export function add(mutates self, other sys.Nanos, span sys.Nanos)
+		let use = (other as FullRangeFloat) / (span as FullRangeFloat) if span > 0 else 0.0
+		let steady = calmWindows == 0 or magnitude(use - last) <= settleTolerance
+		if use > shareOf(settleShare, processors: processors) 'loud'
+			calmWindows = 0
+		end 'loud' else if steady 'calm'
+			calmWindows = try calmWindows + 1 otherwise panic("selftime: too many windows")
+		end 'calm' else 'moved'
+			calmWindows = 1
+		end 'moved'
+		last = use
+		windows = try windows + 1 otherwise panic("selftime: too many windows")
+		if windows <= settledWindows then leastSpent = try leastSpent + span otherwise panic("selftime: a wait past i64.max")
+		spent = try spent + span otherwise panic("selftime: a wait past i64.max")
+		quiet = calmWindows >= settledWindows
+	end 'add'
+
+	// waited is the time past the windows that every wait takes.
+	export function waited() returns sys.Nanos
+		return try spent - leastSpent otherwise panic("selftime: a wait shorter than its first windows")
+	end 'waited'
+
+	// words say what came of the wait before what, naming the busiest processes of the last window when it did not settle.
+	export function words(what String, uses Uses) returns String
+		let seconds = (spent as FullRangeFloat) / secondNanos
+		let used = "other processes used {last:.2} of {processors} processors"
+		if quiet then return "the machine settled before {what} in {seconds:.1} s: {used}"
+		return "the machine did not settle before {what} in {seconds:.0} s: {used}, more than the {shareOf(settleShare, processors: processors):.2} of a settled machine{busiest(uses)}"
+	end 'words'
+end 'Settling'
+
+// Settled is what a wait came to: the time past the windows that every wait takes, and the words of a wait that reached settleBound
+// ("" for one that reached quiet).
+type Settled
+	var waited as sys.Nanos
+	var unsettled as String
+
+	static function make(waited sys.Nanos, unsettled String) returns Settled
+		return Settled{waited: waited, unsettled: unsettled.clone()}
+	end 'make'
+end 'Settled'
+
+// settle waits until the machine has settled before what, for no longer than settleBound, and says how it went.
+function settle(what String, log Log) returns Settled throws sys.Failure
+	var settling = Settling.make(Scheduler.machineCpuCount())
+	var from = try Sample.take()
+	while true 'windows'
+		sleep(settleWindowMillis)
+		var to = try Sample.take()
+		settling.add(from.otherSince(to, children: 0), span: to.since(from))
+		if not settling.wantsAnother() 'done'
+			let words = settling.words(what, uses: foreignUse(from.listing, after: to.listing, own: Process.id() as Count))
+			say(log, line: words)
+			return Settled.make(settling.waited(), unsettled: "" if settling.quiet else words)
+		end 'done'
+		from = exchange(to, value: Sample.none())
+	end 'windows'
+	panic("selftime: a wait that ended without a verdict")
+end 'settle'
+
+// Sample is one reading of the machine: the monotonic clock, the machine's busy time over all its processors, this process's processor
+// time and the listing of the processes, which names the busiest. Process.machineCpu reads the machine on each host (GetSystemTimes on
+// Windows, /proc/stat on Linux, host_processor_info on macOS), and every quiet decision of selftime goes through take.
+type Sample
+	var at as sys.Nanos
+	var machine as sys.Nanos
+	var own as sys.Nanos
+	var listing as Snapshot
+
+	static function none() returns Sample
+		return Sample{at: 0, machine: 0, own: 0, listing: Snapshot.create(0)}
+	end 'none'
+
+	static function take() returns Sample throws sys.Failure
+		let listing = try snapshot()
+		let machine = machineBusy()
+		if not machine.isSome() then throw sys.fail("selftime: the machine's processor time is not known on this host, and a timing needs it to see that nothing else ran beside it")
+		let pid = Process.id() as Count
+		var own = CpuReading.none
+		for p in listing 'own'
+			if p.pid == pid and p.cpuKnown then own = CpuReading.some(p.cpu)
+		end 'own'
+		if not own.isSome() then throw sys.fail("selftime: the listing of the machine's processes does not give selftime's own processor time")
+		return Sample{at: sys.now(), machine: machine.unwrap(), own: own.unwrap(), listing: listing}
+	end 'take'
+
+	function since(earlier Sample) returns sys.Nanos
+		return try at - earlier.at otherwise panic("selftime: the clock went back")
+	end 'since'
+
+	// otherSince is the processor time that the machine was busy from this sample to the later one but for this process and the children
+	// whose processor time is given.
+	function otherSince(later Sample, children sys.Nanos) returns sys.Nanos
+		let busy = try (later.machine - machine) as sys.Nanos otherwise panic("selftime: the machine's processor time went back")
+		let mine = try (later.own - own) as sys.Nanos otherwise panic("selftime: the process's processor time went back")
+		return otherUse(busy, own: mine, children: children)
+	end 'otherSince'
+end 'Sample'
+
+function machineBusy() returns CpuReading
+	return match Process.machineCpu() 'machine'
+		value(times) gives CpuReading.some(try times.busy as sys.Nanos otherwise panic("selftime: the machine's processor time past i64.max"))
+		unsupported or
+		denied or
+		ended gives CpuReading.none
+	end 'machine'
+end 'machineBusy'
+
+// cpuNanos is the processor time of a reading, none where the system does not give it.
+function cpuNanos(reading Reading with CpuTime) returns CpuReading
+	return match reading 'cpu'
+		value(time) gives CpuReading.some(try time.total() as sys.Nanos otherwise panic("selftime: a process's processor time past i64.max"))
+		unsupported or
+		denied or
+		ended gives CpuReading.none
+	end 'cpu'
+end 'cpuNanos'
+
+// childCpu is the processor time that a build's compiler used, which the system gives of every child that ended.
+function childCpu(usage ProcessUse) returns sys.Nanos throws sys.Failure
+	let cpu = cpuNanos(usage.cpu)
+	if not cpu.isSome() then throw sys.fail("selftime: the system does not give the processor time of the build's compiler")
+	return cpu.unwrap()
+end 'childCpu'
+
+// Bracket is the sample taken just before a timed build, which tells after the build whether the machine was quiet through it.
+type Bracket
+	var before as Sample
+
+	static function open() returns Bracket throws sys.Failure
+		return Bracket{before: try Sample.take()}
+	end 'open'
+
+	// verdict is busyVerdict of the processor time that other processes used since the bracket was opened during what, the build's
+	// compiler, which used children, aside; of a quiet build it says the other use, the figure busyShare is set by.
+	function verdict(children sys.Nanos, what String, log Log) returns String throws sys.Failure
+		let after = try Sample.take()
+		let named = foreignUse(before.listing, after: after.listing, own: Process.id() as Count)
+		let other = before.otherSince(after, children: children)
+		let wall = after.since(before)
+		let processors = Scheduler.machineCpuCount()
+		let busy = busyVerdict(other, wall: wall, processors: processors, uses: named)
+		if busy == "" and wall > 0 then say(log, line: "other processes used {(other as FullRangeFloat) / (wall as FullRangeFloat):.2} of {processors} processors during {what}")
+		return busy
+	end 'verdict'
+end 'Bracket'
+
 // snapshot lists the machine's processes with the processor time each has used.
 export function snapshot() returns Snapshot throws sys.Failure
 	let listed = try Process.list() otherwise (e) 'unlisted'
@@ -159,12 +369,7 @@ export function snapshot() returns Snapshot throws sys.Failure
 			denied gives ""
 			ended gives ""
 		end 'start'
-		let cpu = match entry.cpu() 'cpu'
-			value(time) gives CpuReading.some(try time.total() as sys.Nanos otherwise panic("selftime: a process's processor time past i64.max"))
-			unsupported gives CpuReading.none
-			denied gives CpuReading.none
-			ended gives CpuReading.none
-		end 'cpu'
+		let cpu = cpuNanos(entry.cpu())
 		let known = cpu.isSome()
 		procs.push(Seen.make(entry.pid as Count, parent: entry.parent as Count, name: entry.name(), start: start, cpu: cpu.unwrap() if known else 0, cpuKnown: known))
 	end 'entries'

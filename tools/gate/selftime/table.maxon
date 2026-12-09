@@ -46,6 +46,10 @@ let bytesPerMegabyte = 1048576
 // are kept as a record, compared with nothing, and never counted in the medians of later rows.
 export let busyCell = "busy machine"
 
+// unsettledCell begins the Watch cell of a row with a timed build that the machine did not settle before (quiet.maxon): its figures are
+// compared, what rose follows the mark and reads as possibly perturbed, and the row is never counted in the medians of later rows.
+export let unsettledCell = "unsettled"
+
 // Record is one measurement of the builds of maxon-bin/, which row writes as a row. A duration or a size of 0 is one that was not
 // measured, and its cell is absentCell.
 export type Record
@@ -73,9 +77,13 @@ export type Record
 	export var cached as sys.Nanos
 	// busy says what the machine did beside a build whose every attempt was on a busy machine (busyVerdict), "" when none was.
 	export var busy as String
+	// settled is how long the timed builds waited for the machine to settle, past the windows that every wait takes; unsettled is what
+	// a wait said that reached settleBound, "" when none did.
+	export var settled as sys.Nanos
+	export var unsettled as String
 
 	export static function empty() returns Record
-		return Record{date: "", commit: "", note: "", host: "", lines: 0, seed: 0, c1: 0, c2: 0, textBytes: 0, peakResident: 0, peakCommit: 0, watch: "", cached: 0, busy: ""}
+		return Record{date: "", commit: "", note: "", host: "", lines: 0, seed: 0, c1: 0, c2: 0, textBytes: 0, peakResident: 0, peakCommit: 0, watch: "", cached: 0, busy: "", settled: 0, unsettled: ""}
 	end 'empty'
 
 	// row is the line of the table that holds the record.
@@ -143,11 +151,12 @@ export type Row
 	export var c2 as FullRangeFloat
 	// cached is C2's cached rebuild after a touch in milliseconds, 0 for a row without the column or without the rebuild.
 	export var cached as FullRangeFloat
-	// busy is whether the row was measured on a busy machine (busyCell), which the watch leaves out.
-	export var busy as bool
+	// perturbed is whether the row was measured on a busy machine (busyCell) or one that did not settle (unsettledCell), which the
+	// watch leaves out.
+	export var perturbed as bool
 
-	static function make(consumes text String, consumes date String, consumes commit String, consumes host String, lines Count, c2 FullRangeFloat, cached FullRangeFloat, busy bool) returns Row
-		return Row{text: text, date: date, commit: commit, host: host, lines: lines, c2: c2, cached: cached, busy: busy}
+	static function make(consumes text String, consumes date String, consumes commit String, consumes host String, lines Count, c2 FullRangeFloat, cached FullRangeFloat, perturbed bool) returns Row
+		return Row{text: text, date: date, commit: commit, host: host, lines: lines, c2: c2, cached: cached, perturbed: perturbed}
 	end 'make'
 
 	// sameMeasurement is whether two rows are of one commit measured on one machine (the whole Host cell).
@@ -187,9 +196,10 @@ export function parseRow(line String) returns Option with Row
 	if cells.count() > cellHost then hostText = cells.get(cellHost).clone()
 	var cached = 0.0 as FullRangeFloat
 	if cells.count() > cellCached then cached = figure(cells.get(cellCached))
-	let busy = cells.count() > cellWatch and cells.get(cellWatch) == busyCell
+	let watch = cells.get(cellWatch).clone() if cells.count() > cellWatch else ""
+	let perturbed = watch == busyCell or watch.startsWith(unsettledCell)
 	let lines = try Count.fromString(cells.get(cellLines)) otherwise 0
-	let row = Row.make(line.clone(), date: cells.get(cellDate).clone(), commit: cells.get(cellCommit).clone(), host: readHostCell(hostText), lines: lines, c2: figure(cells.get(cellC2)), cached: cached, busy: busy)
+	let row = Row.make(line.clone(), date: cells.get(cellDate).clone(), commit: cells.get(cellCommit).clone(), host: readHostCell(hostText), lines: lines, c2: figure(cells.get(cellC2)), cached: cached, perturbed: perturbed)
 	if row.date == "" or row.commit == "" then return Option.none
 	return Option.some(row)
 end 'parseRow'

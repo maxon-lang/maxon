@@ -95,7 +95,7 @@ the landing from the lines before it.
 
 **The self compile time is recorded by the landing, not by you.** A landing whose commits change `maxon-bin/` or `runtime/` (not
 the skip table alone, specs, `stdlib/` or documents) builds `maxon-bin/` on the commit it has pushed with `gate selftime`
-(the fastest of two or three C2 builds, under the machine lock and **not** the landing lock), adds a row to `docs/self-compile-times.md`
+(the fastest of two or three C2 builds, each after a wait of up to 30 s for the machine to settle, under the machine lock and **not** the landing lock), adds a row to `docs/self-compile-times.md`
 and pushes it as a commit of its own that changes only that file (under the landing lock for the fetch, rebase and push),
 and says so after `tier <x>` in the `Landed:` line. Never run `.\tools\gate.ps1 selftime` by hand after a task, never put a row in your
 own commit, and do not gate a row. The row's Host cell is this machine's name and its target (`eric-pc x64-windows`): the
@@ -106,7 +106,8 @@ time on this machine is more than 3% over the median of this machine's last five
 the line says `line count changed, per-line watch skipped` instead, which is no `WATCH` and needs no word), or C2's cached rebuild
 after a touch (the Cached column) is more than 3% over the median of the machine's last five rows that have one; the words say which;
 quote it in the report and say what in the landing could cause it (a code generator change, a larger table), or that nothing
-does. `self compile time NOT recorded` or `its row is committed here and NOT on main` means
+does. `WATCH, possibly perturbed` is a WATCH on a timing that the machine did not settle before (its row is marked `unsettled`):
+quote it as possibly perturbed, not as a regression. `settled N s` says how long the timing waited for the machine. `self compile time NOT recorded` or `its row is committed here and NOT on main` means
 the landing happened and the row did not: say so, and run `.\tools\gate.ps1 selftime`, then commit and land the row. A main
 that gained only rows of that table is no change for the checks (tier `none`), and a conflict in the table is resolved by tool
 to the rows of both sides.

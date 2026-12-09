@@ -43,7 +43,7 @@ export type Watch
 	end 'make'
 
 	export function marked() returns bool
-		return cell != "" and cell != busyCell
+		return words != ""
 	end 'marked'
 
 	// text is what the landing's line and the output of `gate selftime` say of the watch: its words when the row is marked (which
@@ -93,7 +93,9 @@ end 'Findings'
 // and only when watchMinLineRows of them are: after a change of the size of maxon-bin/ the rows before it are of another size, and the
 // watch then says it skipped the per-line comparison, where C2's time is still held to its rule.
 //
-// A record measured on a busy machine is not compared: its cell is busyCell, and the rows that have it are in no history.
+// A record measured on a busy machine is not compared: its cell is busyCell, and the rows that have it are in no history. A record with a
+// build that the machine did not settle before is compared, but its cell begins with unsettledCell, its words read as possibly
+// perturbed, and its row is in no history either.
 //
 // The cached rebuild after a touch (the Cached column) is held to the same rule on its own: against the median of the last
 // watchRows rows of the machine that have it, once watchMinRows do. The words say which of the two rose.
@@ -104,9 +106,14 @@ export function watchRecord(rows Rows, record Record) returns Watch
 	var medianRows = watchC2(rows, record: record, found: found, note: note)
 	let cachedRows = watchCached(rows, record: record, found: found)
 	if medianRows == 0 then medianRows = cachedRows
-	if found.cells.count() == 0 then return Watch.make("", words: "", note: note.clone())
+	if record.unsettled != "" 'unsettled'
+		found.cells.insert(0, value: unsettledCell.clone())
+		note = "{unsettledCell}: {record.unsettled}; the row is in no later median" if note == "" else "{unsettledCell}: {record.unsettled}; the row is in no later median; {note}"
+	end 'unsettled'
+	if found.words.count() == 0 then return Watch.make(found.cells.joined(separator: ", "), words: "", note: note.clone())
 	if note != "" then found.words.push(note.clone())
-	let words = "WATCH: {found.words.joined(separator: "; ")} (medians of the last {medianRows} rows of {record.host}, over {watchPercent:.0}% is marked)"
+	let watchWord = "WATCH, possibly perturbed" if record.unsettled != "" else "WATCH"
+	let words = "{watchWord}: {found.words.joined(separator: "; ")} (medians of the last {medianRows} rows of {record.host}, over {watchPercent:.0}% is marked)"
 	return Watch.make(found.cells.joined(separator: ", "), words: words, note: note.clone())
 end 'watchRecord'
 
@@ -128,7 +135,7 @@ end 'hasValue'
 function machineHistory(rows Rows, record Record, of History) returns Rows
 	var history = Rows.create(0)
 	for row in rows 'rows'
-		if row.host == record.host and not row.busy and hasValue(row, of: of) and not sameCommit(row.commit, b: record.commit) then history.push(row.clone())
+		if row.host == record.host and not row.perturbed and hasValue(row, of: of) and not sameCommit(row.commit, b: record.commit) then history.push(row.clone())
 	end 'rows'
 	if history.count() < watchMinRows then return Rows.create(0)
 	var last = Rows.create(0)

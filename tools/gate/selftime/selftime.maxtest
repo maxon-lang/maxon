@@ -74,13 +74,13 @@ test 'a row has every cell, the host and the watch among them, and a dash for wh
 end 'a row has every cell, the host and the watch among them, and a dash for what was not measured'
 
 test 'the Peak MB and Commit MB cells are what the system measured of the build, and a dash where it gives no figure'
-	let windows = ProcessUse.create(Reading.unsupported, peakResident: Reading.value(524288000), peakCommit: Reading.value(734003200))
+	let windows = ProcessUse.create(Reading.value(CpuTime.create(2000000000, system: 300000000)), peakResident: Reading.value(524288000), peakCommit: Reading.value(734003200))
 	var r = recordOf(pc, date: "2026-12-01", commit: "abcdef12", lines: 190000, c2: 2500, cached: 600)
-	noteMemory(r, build: Build.measured(nanos(2500), usage: windows, busy: ""))
+	noteMemory(r, build: try Build.measured(nanos(2500), usage: windows) otherwise panic("the build's processor time is given"))
 	let measured = "| 2026-12-01 | abcdef12 | note abcdef12 | 190000 | 1000 | 1500 | 2500 | 4000000 | 500.0 | 700.0 | eric-pc x64-windows |  | 600 |"
 	if r.row() != measured then panic("the row is\n{r.row()}\nwant\n{measured}")
-	let elsewhere = ProcessUse.create(Reading.unsupported, peakResident: Reading.value(524288000), peakCommit: Reading.unsupported)
-	noteMemory(r, build: Build.measured(nanos(2500), usage: elsewhere, busy: ""))
+	let elsewhere = ProcessUse.create(Reading.value(CpuTime.create(2000000000, system: 300000000)), peakResident: Reading.value(524288000), peakCommit: Reading.unsupported)
+	noteMemory(r, build: try Build.measured(nanos(2500), usage: elsewhere) otherwise panic("the build's processor time is given"))
 	let unmeasured = "| 2026-12-01 | abcdef12 | note abcdef12 | 190000 | 1000 | 1500 | 2500 | 4000000 | 500.0 | — | eric-pc x64-windows |  | 600 |"
 	if r.row() != unmeasured then panic("the row is\n{r.row()}\nwant\n{unmeasured}")
 end 'the Peak MB and Commit MB cells are what the system measured of the build, and a dash where it gives no figure'
@@ -202,7 +202,7 @@ test 'the lines that are not blank are counted'
 	if countNonBlankLines("a\n\n  \n\tb\nc") != 3 then panic("counted {countNonBlankLines("a\n\n  \n\tb\nc")}")
 end 'the lines that are not blank are counted'
 
-test 'the processor time of the processes that the timing did not start is counted, and the idle process is not'
+test 'the listing names the processes that the timing did not start, and not the idle process'
 	var before = Snapshot.create(0)
 	before.push(maxonSeen(nanos(1000)))
 	before.push(Seen.make(100, parent: 1, name: "gate.exe", start: "1", cpu: nanos(50), cpuKnown: true))
@@ -220,23 +220,98 @@ test 'the processor time of the processes that the timing did not start is count
 	if found.count() != 3 then panic("{found.count()} processes used time")
 	if found.get(0).name != "maxon.exe" or found.get(0).nanos != nanos(1500) then panic("the first use is {found.get(0).name} {found.get(0).nanos}")
 	if found.get(2).name != "new.exe" or found.get(2).nanos != nanos(100) then panic("a reused id is not a new process")
-	if busyVerdict(found, wall: nanos(4000), processors: 3) != "" then panic("1.9 s of other work in 4 s, under a third of 3 processors, is a busy machine")
-	let busy = busyVerdict(found, wall: nanos(1500), processors: 3)
+	let busy = busyVerdict(nanos(1900), wall: nanos(1500), processors: 3, uses: found)
 	if busy != "other processes used 1900 ms of processor time in the 1500 ms of the build, 1.3 of 3 processors (the most: maxon.exe 1500 ms, test.exe 300 ms, new.exe 100 ms)" then panic("the verdict is \"{busy}\"")
-end 'the processor time of the processes that the timing did not start is counted, and the idle process is not'
+end 'the listing names the processes that the timing did not start, and not the idle process'
+
+test 'the other use is the busy time of the machine less that of this process and of the build, and a busy build is over the quiet share'
+	if otherUse(nanos(9000), own: nanos(100), children: nanos(8000)) != nanos(900) then panic("the other use is {otherUse(nanos(9000), own: nanos(100), children: nanos(8000))}")
+	if otherUse(nanos(8000), own: nanos(100), children: nanos(8000)) != 0 then panic("a machine counted in ticks below the processes' time is not 0 other use")
+	let none = Uses.create(0)
+	if busyVerdict(nanos(3600), wall: nanos(4000), processors: 8, uses: none) != "" then panic("0.9 of 8 processors is a busy machine")
+	let busy = busyVerdict(nanos(4800), wall: nanos(4000), processors: 8, uses: none)
+	if busy != "other processes used 4800 ms of processor time in the 4000 ms of the build, 1.2 of 8 processors" then panic("the verdict is \"{busy}\"")
+end 'the other use is the busy time of the machine less that of this process and of the build, and a busy build is over the quiet share'
+
+// settled feeds a wait windows of a second with the other use of each, in milliseconds of processor time.
+function settled(uses Counts) returns Settling
+	var s = Settling.make(8)
+	for u in uses 'uses'
+		if not s.wantsAnother() then break 'uses'
+		s.add(nanos(u), span: nanos(1000))
+	end 'uses'
+	return s
+end 'settled'
+
+typealias Counts = Array with Count
+
+test 'a wait ends at two quiet windows in a row that agree, and only the time past them is a wait'
+	let at = settled([100, 200, 900, 50])
+	if at.wantsAnother() or not at.quiet or at.windows != 2 then panic("two quiet windows did not end the wait: {at.windows}")
+	if at.waited() != 0 then panic("the first two windows are a wait of {at.waited()}")
+	let after = settled([3000, 2000, 100, 300, 50])
+	if not after.quiet or after.windows != 4 or after.waited() != nanos(2000) then panic("a load that ended: {after.windows} windows, waited {after.waited()}")
+	if not after.words("the build", uses: Uses.create(0)).startsWith("the machine settled before the build in 4.0 s: other processes used 0.30 of 8 processors") then panic("the words are \"{after.words("the build", uses: Uses.create(0))}\"")
+end 'a wait ends at two quiet windows in a row that agree, and only the time past them is a wait'
+
+test 'quiet windows further apart than the tolerance do not end the wait, and a load that stays hits the bound'
+	let moving = settled([0, 600, 0, 0])
+	if moving.windows != 4 or not moving.quiet then panic("windows 0.6 processors apart ended the wait at {moving.windows}")
+	var loads = Counts.create(0)
+	for _ in 0 upto 40 'loads'
+		loads.push(1000)
+	end 'loads'
+	let stuck = settled(loads)
+	if stuck.quiet or stuck.wantsAnother() or stuck.spent != settleBound then panic("a stuck processor: quiet {stuck.quiet}, spent {stuck.spent}")
+	var named = Uses.create(0)
+	named.push(Use.make("coreaudiod", nanos: nanos(990)))
+	let words = stuck.words("the build", uses: named)
+	if words != "the machine did not settle before the build in 30 s: other processes used 1.00 of 8 processors, more than the 0.75 of a settled machine (the most: coreaudiod 990 ms)" then panic("the words are \"{words}\"")
+end 'quiet windows further apart than the tolerance do not end the wait, and a load that stays hits the bound'
+
+// quietRecord and slowRecord are one commit timed on a quiet machine and 50% slower.
+function quietRecord() returns Record
+	return recordOf(coordinator, date: "2026-11-01", commit: "x", lines: 190000, c2: 2000, cached: 0)
+end 'quietRecord'
+
+function slowRecord() returns Record
+	return recordOf(coordinator, date: "2026-11-01", commit: "x", lines: 190000, c2: 3000, cached: 0)
+end 'slowRecord'
+
+// expectLeftOutOfMedians checks that the rows of the marked record are counted in no later row's median.
+function expectLeftOutOfMedians(marked Record)
+	var history = repeated(quietRecord(), times: 3)
+	history.append(repeated(marked, times: 3))
+	let later = watched(recordOf(coordinator, date: "2026-11-02", commit: "y", lines: 190000, c2: 2100, cached: 0), history: history)
+	if not later.cell.startsWith("C2 +5.0%") then panic("the rows marked \"{marked.watch}\" were counted: \"{later.cell}\"")
+end 'expectLeftOutOfMedians'
+
+test 'a record that did not settle is compared, reads as possibly perturbed, and its row is in no later median'
+	var unsettled = slowRecord()
+	unsettled.unsettled = "the machine did not settle"
+	let w = watched(unsettled, history: repeated(quietRecord(), times: 5))
+	if not w.marked() or not w.cell.startsWith("unsettled, C2 +50.0%") then panic("an unsettled record is marked \"{w.cell}\"")
+	if not w.text().startsWith("WATCH, possibly perturbed: C2 took 3000 ms") then panic("the watch says \"{w.text()}\"")
+	var calm = unsettled.clone()
+	calm.c2 = nanos(2000)
+	let c = watched(calm, history: repeated(quietRecord(), times: 5))
+	if c.marked() or c.cell != "unsettled" or not c.text().startsWith("unsettled: the machine did not settle") then panic("an unsettled record that rose nothing: \"{c.cell}\" \"{c.text()}\"")
+	unsettled.watch = w.cell.clone()
+	expectLeftOutOfMedians(unsettled)
+	let row = parseRow(unsettled.row()).unwrap()
+	if not row.perturbed then panic("an unsettled row is read as quiet")
+	let merged = try union(tableOf(Records.create(0)), ours: tableOf(repeated(unsettled, times: 1)), theirs: tableOf(repeated(quietRecord(), times: 1))) otherwise panic("the union failed")
+	if not merged.contains("unsettled, C2 +50.0%") then panic("the union lost the unsettled row")
+end 'a record that did not settle is compared, reads as possibly perturbed, and its row is in no later median'
 
 test 'a record of a busy machine is not compared, and its row is in no later median'
-	let quiet = recordOf(coordinator, date: "2026-11-01", commit: "x", lines: 190000, c2: 2000, cached: 0)
-	var busy = recordOf(coordinator, date: "2026-11-01", commit: "x", lines: 190000, c2: 3000, cached: 0)
+	var busy = slowRecord()
 	busy.busy = "other processes used a lot"
-	let w = watched(busy, history: repeated(quiet, times: 5))
+	let w = watched(busy, history: repeated(quietRecord(), times: 5))
 	if w.marked() or w.cell != busyCell then panic("a busy record is marked \"{w.cell}\"")
 	if not w.text().startsWith("busy machine: other processes used a lot") then panic("the watch says \"{w.text()}\"")
-	var history = repeated(quiet, times: 3)
 	busy.watch = busyCell.clone()
-	history.append(repeated(busy, times: 3))
-	let later = watched(recordOf(coordinator, date: "2026-11-02", commit: "y", lines: 190000, c2: 2100, cached: 0), history: history)
-	if not later.cell.startsWith("C2 +5.0%") then panic("the rows of a busy machine were counted: \"{later.cell}\"")
+	expectLeftOutOfMedians(busy)
 end 'a record of a busy machine is not compared, and its row is in no later median'
 
 test 'a figure is timed twice, and a third time only when the two runs are further apart than the watch marks'

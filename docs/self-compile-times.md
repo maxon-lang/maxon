@@ -56,7 +56,11 @@ not those of another, even of one target: Host is the machine's name and its tar
 x64-windows`, `cloud x64-linux`), the name being the lowercased hostname or the value of `MAXON_SELFTIME_MACHINE` when that is
 set, and the watch compares a row only with the last five rows of its own Host cell. Watch is empty, or says what rose more
 than 3% over the median of that machine's last five rows (with at least three): C2's time, or C2's time per thousand lines of
-`maxon-bin/` (`gate land` says it in words on its `Landed:` line). A row without a Host cell (written by `selftime.ps1` before the
+`maxon-bin/` (`gate land` says it in words on its `Landed:` line). Before each of C2's timed builds and rebuilds `gate selftime` waits,
+in windows of a second and for at most 30 s, until the other processes' share of the machine's processor time has settled, and
+says each wait; `busy machine` marks a row whose build stayed busy through both of its attempts, and is compared with nothing; a
+Watch cell that begins `unsettled` marks a row with a build the machine did not settle before in 30 s, whose rises read as possibly
+perturbed. Neither row is counted in a later row's medians. A row without a Host cell (written by `selftime.ps1` before the
 column existed) or with a target alone is the coordinator's machine, and is read as `coordinator x64-windows` (or `coordinator`
 and its target). The rows up to 2026-11-29 were taken on the coordinator's machine, except the row of 134702cd, which was
 taken on `eric-pc` and whose cell was corrected. Cached ms is C2 rebuilding `maxon-bin/` with a warm build cache after one comment

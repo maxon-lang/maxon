@@ -135,6 +135,7 @@ end 'runCommand'
 // landingWords are what the line of a landing says of the timing.
 export function landingWords(record Record, watch Watch) returns String
 	var words = "; self compile C2 {record.c2 / sys.millisecond} ms on {record.host} ({record.millisPerThousandLines():.1} ms per 1000 lines of maxon-bin/)"
+	if record.settled > 0 then words = "{words}; settled {(record.settled as FullRangeFloat) / secondNanos:.1} s"
 	if watch.text() != "" then words = "{words}; {watch.text()}"
 	return words
 end 'landingWords'
@@ -225,20 +226,25 @@ export function measure(o Options, log Log) returns Record throws sys.Failure
 end 'measure'
 
 // Build is a build of maxon-bin/ as it was measured: its wall time, the most memory it held resident and the most it had committed, each 0
-// where the system does not say, and what the machine did beside it (busyVerdict), "" on a quiet machine.
+// where the system does not say, the processor time its compiler used, what the machine did beside it (busyVerdict), "" on a quiet
+// machine, and the waits for the machine to settle before it: their time past the windows that every wait takes, and the words of
+// one that did not settle.
 type Build
 	var elapsed as sys.Nanos
 	var peakResident as Count
 	var peakCommit as Count
+	var cpu as sys.Nanos
 	var busy as String
+	var waited as sys.Nanos
+	var unsettled as String
 
-	static function make(elapsed sys.Nanos, busy String) returns Build
-		return Build{elapsed: elapsed, peakResident: 0, peakCommit: 0, busy: busy.clone()}
-	end 'make'
+	static function none() returns Build
+		return Build{elapsed: 0, peakResident: 0, peakCommit: 0, cpu: 0, busy: "", waited: 0, unsettled: ""}
+	end 'none'
 
-	// measured is a build whose memory is what the system measured of its compiler.
-	static function measured(elapsed sys.Nanos, usage ProcessUse, busy String) returns Build
-		return Build{elapsed: elapsed, peakResident: sys.bytesOf(usage.peakResident), peakCommit: sys.bytesOf(usage.peakCommit), busy: busy.clone()}
+	// measured is a build whose memory and processor time are what the system measured of its compiler.
+	static function measured(elapsed sys.Nanos, usage ProcessUse) returns Build throws sys.Failure
+		return Build{elapsed: elapsed, peakResident: sys.bytesOf(usage.peakResident), peakCommit: sys.bytesOf(usage.peakCommit), cpu: try childCpu(usage), busy: "", waited: 0, unsettled: ""}
 	end 'measured'
 end 'Build'
 
@@ -248,20 +254,12 @@ function noteMemory(mutates record Record, build Build)
 	record.peakCommit = build.peakCommit
 end 'noteMemory'
 
-// Bracket is the listing of the machine's processes taken just before a timed build, which tells after the build whether the
-// machine was quiet through it.
-type Bracket
-	var before as Snapshot
-
-	static function open() returns Bracket throws sys.Failure
-		return Bracket{before: try snapshot()}
-	end 'open'
-
-	// verdict is busyVerdict of the processor time that other processes used since the bracket was opened, over the elapsed time.
-	function verdict(elapsed sys.Nanos) returns String throws sys.Failure
-		return busyVerdict(foreignUse(before, after: try snapshot(), own: Process.id() as Count), wall: elapsed, processors: Scheduler.machineCpuCount())
-	end 'verdict'
-end 'Bracket'
+// noteBuild puts what the watch reads of a watched figure in the record: the waits, and the first busy and the first unsettled words.
+function noteBuild(mutates record Record, build Build)
+	record.settled = try record.settled + build.waited otherwise panic("selftime: a wait past i64.max")
+	if record.busy == "" then record.busy = build.busy.clone()
+	if record.unsettled == "" then record.unsettled = build.unsettled.clone()
+end 'noteBuild'
 
 // busyWords say that a timed build of the attempt was made on a busy machine, and what comes of it.
 function busyWords(what String, busy String, attempt Count) returns String
@@ -269,16 +267,11 @@ function busyWords(what String, busy String, attempt Count) returns String
 	return "the machine was busy during {what} ({busy}) in all {busyAttempts} attempts: the row is marked {busyCell}"
 end 'busyWords'
 
-// markBusy keeps the first busy verdict of the record's builds.
-function markBusy(mutates record Record, busy String)
-	if record.busy == "" then record.busy = busy.clone()
-end 'markBusy'
-
 // Timing is the seed's build of maxon-bin/ into C1, C1's into C2, C2's builds of it, the fastest of which is the row's, and C2's
 // cached rebuild. A compiler that cannot build maxon-bin/ leaves its own cell and the cells after it empty, as the first rows have
 // them, except the seed, whose failure is the repository's. The seed's and C1's builds exist to make C2 and no watch reads their
-// times, so each runs once whatever the machine does beside it; only C2's figures are timed again on a busy machine (watchedBuild),
-// and the record keeps the first busy verdict that stayed.
+// times, so each runs once whatever the machine does beside it; only C2's figures wait for a settled machine and are timed again on a
+// busy one (watchedRun).
 type Timing implements sys.DirectoryWork
 	var tree as String
 	var log as Log
@@ -301,20 +294,14 @@ type Timing implements sys.DirectoryWork
 		end 'c1'
 		record.c1 = byC1.elapsed
 		say(log, line: "C1 builds maxon-bin/ in {byC1.elapsed / sys.millisecond} ms")
-		var best = Build.make(0, busy: "")
-		var runs = Runs.none()
-		while runs.wantsAnother() 'runs'
-			let byC2 = try watchedBuild(tree, compiler: c2, output: c3, log: log) otherwise (error) 'c2'
-				say(log, line: "selftime: C2 does not build maxon-bin/: {error.text()}")
-				return
-			end 'c2'
-			markBusy(record, busy: byC2.busy)
-			let fastest = runs.add(byC2.elapsed)
-			say(log, line: "C2 builds maxon-bin/ in {byC2.elapsed / sys.millisecond} ms (run {runs.made})")
-			if fastest then best = byC2
-		end 'runs'
+		var uncached = UncachedRun.make(tree, compiler: c2, output: c3)
+		let best = try fastestOf(uncached, what: "the build of maxon-bin/ by {c2}", done: "C2 builds maxon-bin/", log: log) otherwise (error) 'c2'
+			say(log, line: "selftime: C2 does not build maxon-bin/: {error.text()}")
+			return
+		end 'c2'
 		record.c2 = best.elapsed
 		noteMemory(record, build: best)
+		noteBuild(record, build: best)
 		record.textBytes = try codeSize(c2) otherwise (error) 'size'
 			throw sys.fail("selftime: {error.text()}")
 		end 'size'
@@ -324,7 +311,7 @@ type Timing implements sys.DirectoryWork
 			return
 		end 'cached'
 		record.cached = cached.elapsed
-		markBusy(record, busy: cached.busy)
+		noteBuild(record, build: cached)
 	end 'runIn'
 
 	static function timed(tree String, work String, log Log) returns Record throws sys.Failure
@@ -334,28 +321,93 @@ type Timing implements sys.DirectoryWork
 	end 'timed'
 end 'Timing'
 
-// build runs the compiler on maxon-bin/ of the tree, uncached, writes the executable to output, and gives its wall time and the peak of
-// its memory.
+// build runs the compiler on maxon-bin/ of the tree, uncached, writes the executable to output, and gives its wall time, the peak of
+// its memory and its processor time.
 function build(tree String, compiler String, output String) returns Build throws sys.Failure
 	let args = try compilers.Builder.make().selfBuildArgs(compiler, path: output, extra: StringArray.create(0))
 	let timed = try selftouch.timedBuild(tree, cache: selftouch.cacheOff, compiler: compiler, args: args)
 	if not timed.out.succeeded then throw sys.fail("{compiler} build maxon-bin: {timed.out.ending}\n{timed.out.output}")
 	if not File.exists(try sys.pathOf(output)) then throw sys.fail("{compiler} build maxon-bin wrote no {output}")
-	return Build.measured(timed.elapsed, usage: timed.out.usage, busy: "")
+	return try Build.measured(timed.elapsed, usage: timed.out.usage)
 end 'build'
 
-// watchedBuild is build with what the machine did beside it, timed again on a busy machine up to busyAttempts times in all.
-function watchedBuild(tree String, compiler String, output String, log Log) returns Build throws sys.Failure
-	var last = Build.make(0, busy: "")
+// TimedRun is one run of a watched figure, which watchedRun waits for a settled machine before and judges after.
+interface TimedRun
+	function timeOnce(mutates self) returns Build throws sys.Failure
+end 'TimedRun'
+
+// UncachedRun is C2's build of maxon-bin/, uncached.
+type UncachedRun implements TimedRun
+	var tree as String
+	var compiler as String
+	var output as String
+
+	static function make(tree String, compiler String, output String) returns UncachedRun
+		return UncachedRun{tree: tree.clone(), compiler: compiler.clone(), output: output.clone()}
+	end 'make'
+
+	function timeOnce(mutates self) returns Build throws sys.Failure
+		return try build(tree, compiler: compiler, output: output)
+	end 'timeOnce'
+end 'UncachedRun'
+
+// TouchRun is C2's rebuild of maxon-bin/ in a copy of the tree with a warm build cache after the module's source is touched, with
+// what the compiler wrote.
+type TouchRun implements TimedRun
+	var copied as selftouch.Copy
+	var log as String
+
+	static function make(consumes copied selftouch.Copy) returns TouchRun
+		return TouchRun{copied: copied, log: ""}
+	end 'make'
+
+	function timeOnce(mutates self) returns Build throws sys.Failure
+		let timed = try copied.touch(0, log: log)
+		return try Build.measured(timed.elapsed, usage: timed.out.usage)
+	end 'timeOnce'
+end 'TouchRun'
+
+// watchedRun is a run after the machine has settled, with what the machine did beside it, timed again on a busy machine up to
+// busyAttempts times in all. Its waits are those of every attempt, and its unsettled words those of the attempt it gives.
+function watchedRun(mutates run R, what String, log Log) uses R returns Build throws sys.Failure where R implements TimedRun
+	var waited = 0 as sys.Nanos
+	var last = Build.none()
 	for attempt in 1 upto try busyAttempts + 1 otherwise panic("selftime: too many attempts") 'attempts'
+		let settled = try settle(what, log: log)
+		waited = try waited + settled.waited otherwise panic("selftime: a wait past i64.max")
 		let bracket = try Bracket.open()
-		last = try build(tree, compiler: compiler, output: output)
-		last.busy = try bracket.verdict(last.elapsed)
+		last = try run.timeOnce()
+		last.busy = try bracket.verdict(last.cpu, what: what, log: log)
+		last.waited = waited
+		last.unsettled = settled.unsettled.clone()
 		if last.busy == "" then return last
-		say(log, line: busyWords("the build of maxon-bin/ by {compiler}", busy: last.busy, attempt: attempt))
+		say(log, line: busyWords(what, busy: last.busy, attempt: attempt))
 	end 'attempts'
 	return last
-end 'watchedBuild'
+end 'watchedRun'
+
+// fastestOf is the fastest of the watched runs that Runs asks for, saying each as done, with the waits of them all and the first busy
+// and unsettled words of any.
+function fastestOf(mutates run R, what String, done String, log Log) uses R returns Build throws sys.Failure where R implements TimedRun
+	var best = Build.none()
+	var waited = 0 as sys.Nanos
+	var busy = ""
+	var unsettled = ""
+	var runs = Runs.none()
+	while runs.wantsAnother() 'runs'
+		let made = try watchedRun(run, what: what, log: log)
+		waited = try waited + made.waited otherwise panic("selftime: a wait past i64.max")
+		if busy == "" then busy = made.busy.clone()
+		if unsettled == "" then unsettled = made.unsettled.clone()
+		let fastest = runs.add(made.elapsed)
+		say(log, line: "{done} in {made.elapsed / sys.millisecond} ms (run {runs.made})")
+		if fastest then best = made
+	end 'runs'
+	best.waited = waited
+	best.busy = busy
+	best.unsettled = unsettled
+	return best
+end 'fastestOf'
 
 // cachedRebuild is the best time of the compiler rebuilding maxon-bin/ of the tree with a warm build cache after the module's source is
 // touched, in a copy of the tree (selftouch): it builds the copy once, which fills its cache, then touches the module and rebuilds,
@@ -363,35 +415,21 @@ end 'watchedBuild'
 function cachedRebuild(tree String, compiler String, module String, mutates log String, said Log) returns Build throws sys.Failure
 	var modules = StringArray.create(0)
 	modules.push(module.clone())
-	var copied = try selftouch.Copy.make(tree, compiler: compiler, modules: modules)
-	let best = try timedRebuilds(copied, module: module, log: log, said: said) otherwise (error) 'failed'
-		copied.remove()
+	var touching = TouchRun.make(try selftouch.Copy.make(tree, compiler: compiler, modules: modules))
+	let best = try timedRebuilds(touching, module: module, said: said) otherwise (error) 'failed'
+		log = touching.log.clone()
+		touching.copied.remove()
 		throw error
 	end 'failed'
-	copied.remove()
+	log = touching.log.clone()
+	touching.copied.remove()
 	return best
 end 'cachedRebuild'
 
-// timedRebuilds is the best of the rebuilds after a touch, each timed again on a busy machine as watchedBuild's are, with the first busy
-// verdict that stayed.
-function timedRebuilds(mutates copied selftouch.Copy, module String, mutates log String, said Log) returns Build throws sys.Failure
-	_ = try copied.build(log)
-	var runs = Runs.none()
-	var busy = ""
-	while runs.wantsAnother() 'runs'
-		var rebuilt = 0 as sys.Nanos
-		for attempt in 1 upto try busyAttempts + 1 otherwise panic("selftime: too many attempts") 'attempts'
-			let bracket = try Bracket.open()
-			rebuilt = try copied.touch(0, log: log)
-			let verdict = try bracket.verdict(rebuilt)
-			if verdict == "" then break 'attempts'
-			say(said, line: busyWords("the rebuild after a touch of {module}", busy: verdict, attempt: attempt))
-			if attempt == busyAttempts and busy == "" then busy = verdict.clone()
-		end 'attempts'
-		_ = runs.add(rebuilt)
-		say(said, line: "C2 rebuilds maxon-bin/ with its cache after a touch of {module} in {rebuilt / sys.millisecond} ms (run {runs.made})")
-	end 'runs'
-	return Build.make(runs.fastest, busy: busy)
+// timedRebuilds fills the copy's cache with one build and gives the fastest of the rebuilds after a touch.
+function timedRebuilds(mutates touching TouchRun, module String, said Log) returns Build throws sys.Failure
+	_ = try touching.copied.build(touching.log)
+	return try fastestOf(touching, what: "the rebuild after a touch of {module}", done: "C2 rebuilds maxon-bin/ with its cache after a touch of {module}", log: said)
 end 'timedRebuilds'
 
 // countSelfLines is the lines of the tree's maxon-bin/ that are not blank, which is what the rows have counted since the first.
