@@ -115,8 +115,7 @@ let noSlot = 0 as Count
 function alloc(bytes Count) returns Count
 	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
 	if heap == noHeap then return allocFirst(bytes)
-	__Raw.storeWord(heap, offset: heapAllocsOffset, value: __Raw.wrappingAdd(__Raw.loadWord(heap, offset: heapAllocsOffset), right: 1))
-	__Raw.storeWord(heap, offset: heapAllocBytesOffset, value: __Raw.wrappingAdd(__Raw.loadWord(heap, offset: heapAllocBytesOffset), right: bytes))
+	countAlloc(heap, bytes: bytes)
 	var key = __Raw.wrappingAdd(bytes, right: classStepBytes - 1) and wordRoundMask
 	if bytes > linearLimitBytes 'above'
 		if bytes > largestSmallBytes then return allocLarge(heap, bytes: largeBytesOf(bytes), zeroed: true)
@@ -143,8 +142,7 @@ end 'alloc'
 function allocUnzeroed(bytes Count) returns Count
 	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
 	if heap == noHeap then return allocFirst(bytes)
-	__Raw.storeWord(heap, offset: heapAllocsOffset, value: __Raw.wrappingAdd(__Raw.loadWord(heap, offset: heapAllocsOffset), right: 1))
-	__Raw.storeWord(heap, offset: heapAllocBytesOffset, value: __Raw.wrappingAdd(__Raw.loadWord(heap, offset: heapAllocBytesOffset), right: bytes))
+	countAlloc(heap, bytes: bytes)
 	var key = __Raw.wrappingAdd(bytes, right: classStepBytes - 1) and wordRoundMask
 	if bytes > linearLimitBytes 'above'
 		if bytes > largestSmallBytes then return allocLarge(heap, bytes: largeBytesOf(bytes), zeroed: false)
@@ -274,7 +272,7 @@ function free(box Count)
 		freeOther(heap, box: box, header: header, counted: true)
 		return
 	end 'other'
-	__Raw.storeWord(heap, offset: heapFreesOffset, value: __Raw.wrappingAdd(__Raw.loadWord(heap, offset: heapFreesOffset), right: 1))
+	addWord(heap, offset: heapFreesOffset, change: 1)
 	let key = header and heapKeyMask
 	let top = __Raw.wrappingAdd(__Raw.loadWord(heap, offset: key), right: wordBytes)
 	if top == __Raw.loadWord(heap, offset: __Raw.wrappingAdd(key, right: heapLimitsOffset)) 'full'
@@ -302,7 +300,7 @@ end 'freeFull'
 // free where counted says (free, and not freeUncounted).
 function freeOther(heap Count, box Count, header Count, counted bool)
 	let mine = heapMade(heap)
-	if counted then addHeapWord(mine, offset: heapFreesOffset, change: 1)
+	if counted then addWord(mine, offset: heapFreesOffset, change: 1)
 	if (header and heapKeyMask) == heapLargeKey 'large'
 		freeLarge(mine, box: box)
 		return
@@ -423,14 +421,15 @@ end 'heapLive'
 
 // countAlloc counts an allocation of a number of bytes in a heap.
 function countAlloc(heap Count, bytes Count)
-	addHeapWord(heap, offset: heapAllocsOffset, change: 1)
-	addHeapWord(heap, offset: heapAllocBytesOffset, change: bytes)
+	addWord(heap, offset: heapAllocsOffset, change: 1)
+	addWord(heap, offset: heapAllocBytesOffset, change: bytes)
 end 'countAlloc'
 
-// addHeapWord adds a number, which wraps to subtract, to a word of a heap's record.
-function addHeapWord(heap Count, offset Count, change Count)
-	__Raw.storeWord(heap, offset: offset, value: __Raw.wrappingAdd(__Raw.loadWord(heap, offset: offset), right: change))
-end 'addHeapWord'
+// addWord adds a number, which wraps to subtract, to a word of a record by a plain load and store: the caller is the
+// word's one writer while it runs (a record of its own thread's, or one under the record's lock).
+function addWord(record Count, offset Count, change Count)
+	__Raw.storeWord(record, offset: offset, value: __Raw.wrappingAdd(__Raw.loadWord(record, offset: offset), right: change))
+end 'addWord'
 
 // threadHeapCount is a counter of the running thread's heap, 0 before its first allocation.
 function threadHeapCount(offset Count) returns Count
@@ -491,11 +490,6 @@ function heapScavenge() returns Count
 	releaseKept(heap)
 	return scavengeNow(heapPages(heap))
 end 'heapScavenge'
-
-// countOut adds a number, which wraps to subtract, to the boxes a heap gave out that no stack holds.
-function countOut(heap Count, change Count)
-	__Raw.storeWord(heap, offset: heapOutOffset, value: __Raw.wrappingAdd(__Raw.loadWord(heap, offset: heapOutOffset), right: change))
-end 'countOut'
 
 // newHeapRecord makes the running thread's heap: a record of the page heap's pages, which are aligned to heapAlignBytes,
 // kept for the life of the process, with every stack the empty one, no chunk yet, and the size of each class's boxes; it
@@ -585,7 +579,7 @@ function allocFresh(heap Count, key Count, bytes Count) returns Count
 	end 'chunk'
 	__Raw.storeWord(heap, offset: heapNextOffset, value: __Raw.wrappingAdd(slot, right: slotBytes))
 	__Raw.storeWord(slot, offset: 0, value: __Raw.wrappingAdd(heap, right: key))
-	countOut(heap, change: 1)
+	addWord(heap, offset: heapOutOffset, change: 1)
 	return __Raw.wrappingAdd(slot, right: boxHeaderBytes)
 end 'allocFresh'
 
@@ -625,7 +619,7 @@ end 'growStack'
 // freeLarge takes a large box out of the count of heap, the freeing thread's, and keeps its run in heap for a large box to
 // come.
 function freeLarge(heap Count, box Count)
-	countOut(heap, change: __Raw.wrappingSub(0, right: 1))
+	addWord(heap, offset: heapOutOffset, change: stepDown)
 	let block = __Raw.wrappingSub(box, right: largeBoxPadBytes)
 	keepLarge(heap, block: block, length: __Raw.loadWord(block, offset: largeBoxLengthOffset))
 end 'freeLarge'
@@ -647,7 +641,7 @@ end 'boxCapacity'
 // pages that were written, with the header before the box. The run's first word holds its length, which boxCapacity reads
 // and giving it back takes.
 function allocLarge(heap Count, bytes LargeBoxBytes, zeroed bool) returns Count
-	countOut(heap, change: 1)
+	addWord(heap, offset: heapOutOffset, change: 1)
 	let length = largeBlockBytes(bytes as Count)
 	var block = takeKept(heap, length: length)
 	if block != noBox 'kept'
@@ -697,7 +691,7 @@ function takeKept(heap Count, length Count) returns Count
 	if best == noSlot then return noBox
 	let block = __Raw.loadWord(heap, offset: best)
 	__Raw.storeWord(heap, offset: best, value: noBox)
-	addKept(heap, change: __Raw.wrappingSub(0, right: bestLength))
+	addWord(heap, offset: heapLargeKeptOffset, change: __Raw.wrappingSub(0, right: bestLength))
 	return block
 end 'takeKept'
 
@@ -722,7 +716,7 @@ function keepLarge(heap Count, block Count, length Count)
 		end 'giveBack'
 	end 'room'
 	__Raw.storeWord(heap, offset: free, value: block)
-	addKept(heap, change: length)
+	addWord(heap, offset: heapLargeKeptOffset, change: length)
 end 'keepLarge'
 
 // releaseKept gives every run that a thread's heap keeps back to the page heap: the thread stops for want of work, and an
@@ -741,7 +735,7 @@ function giveBackKept(heap Count, slot Count)
 	let block = __Raw.loadWord(heap, offset: slot)
 	let length = __Raw.loadWord(block, offset: largeBoxLengthOffset)
 	__Raw.storeWord(heap, offset: slot, value: noBox)
-	addKept(heap, change: __Raw.wrappingSub(0, right: length))
+	addWord(heap, offset: heapLargeKeptOffset, change: __Raw.wrappingSub(0, right: length))
 	pageFree(heapPages(heap), run: block, count: length shr pageShift)
 end 'giveBackKept'
 
@@ -754,11 +748,6 @@ function emptySlot(heap Count) returns Count
 	end 'slots'
 	return noSlot
 end 'emptySlot'
-
-// addKept adds a number, which wraps to subtract, to the bytes of large runs that heap keeps.
-function addKept(heap Count, change Count)
-	__Raw.storeWord(heap, offset: heapLargeKeptOffset, value: __Raw.wrappingAdd(__Raw.loadWord(heap, offset: heapLargeKeptOffset), right: change))
-end 'addKept'
 
 // keep is a zeroed block of the page heap that the runtime keeps until the process ends, such as a thread's context and a
 // processor, which no program drops: it is not one of the program's boxes, so the leak check does not count it.
