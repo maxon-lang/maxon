@@ -723,6 +723,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-08 | 3ca2ffdc | dupescan: an overlapping chain's seed of two blocks has its own two statements judged | 228141 | 1980 | 1975 | 1988 | 10102916 | 974.8 | — | joyces-macbook-pro.local arm64-macos |  | 1235 |
 | 2026-12-08 | bfdb53fd | check: every write into a type or function entry goes through Slot.openEntry | 228109 | 1972 | 2049 | 1970 | 10095236 | 976.5 | — | joyces-macbook-pro.local arm64-macos |  | 1236 |
 | 2026-12-08 | 88ac0291 | check, ast: the shapes the checker re-read by hand are read by one ast helper each | 228105 | 1957 | 1968 | 1963 | 10095620 | 973.0 | — | joyces-macbook-pro.local arm64-macos |  | 1241 |
+| 2026-12-08 | 3728f528 | check: a callee that orders, binds, infers or names a type reports its own refusal | 228073 | 1990 | 2008 | 2010 | 10094596 | 974.4 | — | joyces-macbook-pro.local arm64-macos |  | 1239 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
