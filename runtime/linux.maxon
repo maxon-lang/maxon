@@ -22,16 +22,121 @@
 	// linuxPathBytes is PATH_MAX, the longest path the kernel gives back, with its terminator.
 	let linuxPathBytes = 4096 as Count
 
+	// The names that the bodies Linux shares with macOS (posix.maxon), the event layer and the sockets read: errnos, the
+	// layout of a struct stat and a timespec, the room of a path, and the signals and handlers of an action.
+	let eintr = linuxEintr
+
+	let eagain = linuxEagain
+
+	let einval = linuxEinval
+
+	let esrch = linuxEsrch
+
+	let epipe = linuxEpipe
+
+	let statRecordBytes = linuxStatBytes
+
+	let statSizeOffset = linuxStatSizeOffset
+
+	let statInodeOffset = linuxStatInodeOffset
+
+	let statAccessedOffset = linuxStatAccessedOffset
+
+	let statAccessedNanosOffset = linuxStatAccessedNanosOffset
+
+	let statModifiedOffset = linuxStatModifiedOffset
+
+	let statModifiedNanosOffset = linuxStatModifiedNanosOffset
+
+	let modeTypeMask = linuxModeTypeMask
+
+	let modeDirectory = linuxModeDirectory
+
+	let modeCharacter = linuxModeCharacter
+
+	let modeOwnerWrite = linuxModeOwnerWrite
+
+	let timespecBytes = linuxTimespecBytes
+
+	let timespecNanosOffset = linuxTimespecNanosOffset
+
+	let pathRoomBytes = linuxPathBytes
+
+	let sigactionBytes = linuxSigactionBytes
+
+	let brokenPipeSignal = linuxSigpipe
+
+	let signalIgnore = linuxSigIgnore
+
+	let openNonblock = linuxOpenNonblock
+
+	let preemptionSignal = linuxSigurg
+
+	let preemptActionFlags = linuxPreemptActionFlags
+
+	// statMode is the kind and permission bits of a struct stat, and statDevice the device of its file.
+	function statMode(stat Count) returns Count
+		return __Raw.loadWord32(stat, offset: linuxStatModeOffset)
+	end 'statMode'
+
+	function statDevice(stat Count) returns Count
+		return __Raw.loadWord(stat, offset: linuxStatDeviceOffset)
+	end 'statDevice'
+
+	// The calls the shared bodies make, each giving the kernel's result or -errno: statCString fills a struct stat of a
+	// zero-terminated path, of a symbolic link itself where followLinks is false, in the blocking bracket.
+	function sysRead(fd Count, buffer Count, length Count) returns Count
+		return __Raw.syscall3(linuxSysRead, arg1: fd, arg2: buffer, arg3: length)
+	end 'sysRead'
+
+	function sysFstat(fd Count, stat Count) returns Count
+		return __Raw.syscall2(linuxSysFstat, arg1: fd, arg2: stat)
+	end 'sysFstat'
+
+	function statCString(cPath Count, stat Count, followLinks bool) returns Count
+		let flags = noFlags if followLinks else linuxAtSymlinkNoFollow
+		enterBlocking()
+		let result = __Raw.syscall4(linuxSysNewfstatat, arg1: atCwd(), arg2: cPath, arg3: stat, arg4: flags)
+		exitBlocking()
+		return result
+	end 'statCString'
+
+	function setTimesCall(cPath Count, times Count) returns Count
+		return __Raw.syscall4(linuxSysUtimensat, arg1: atCwd(), arg2: cPath, arg3: times, arg4: noFlags)
+	end 'setTimesCall'
+
+	function readLinkCall(cPath Count, buffer Count, room Count) returns Count
+		return __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: cPath, arg3: buffer, arg4: room)
+	end 'readLinkCall'
+
+	// fdStatusFlags is an fd's status flags (F_GETFL) or -errno, which setFdStatusFlags sets (F_SETFL).
+	function fdStatusFlags(fd Count) returns Count
+		return __Raw.syscall2(linuxSysFcntl, arg1: fd, arg2: linuxFcntlGetFlags)
+	end 'fdStatusFlags'
+
+	function setFdStatusFlags(fd Count, flags Count)
+		_ = __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlSetFlags, arg3: flags)
+	end 'setFdStatusFlags'
+
+	// unblockSignals lets the signals of a set through to the running thread, and is whether the kernel took the mask.
+	function unblockSignals(set Count) returns bool
+		var through = set
+		return not failed(__Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigUnblock, arg2: __Raw.addressOf(through), arg3: 0, arg4: linuxSignalMaskBytes))
+	end 'unblockSignals'
+
+	// signalActionTaken makes a handler, with flags, the action of a signal for every thread, through the struct sigaction at
+	// action, which it fills, and keeps the action it replaces at found unless that is noOldAction; it is whether the kernel
+	// took it. The restorer is the runtime's, which a handler with SA_RESTORER returns through.
+	function signalActionTaken(signal Count, handler Count, flags Count, action Count, found Count) returns bool
+		__Raw.storeWord(action, offset: linuxSigactionHandlerOffset, value: handler)
+		__Raw.storeWord(action, offset: linuxSigactionFlagsOffset, value: flags)
+		__Raw.storeWord(action, offset: linuxSigactionRestorerOffset, value: __Raw.signalReturnAddress())
+		__Raw.storeWord(action, offset: linuxSigactionMaskOffset, value: 0)
+		return not failed(__Raw.syscall4(linuxSysRtSigaction, arg1: signal, arg2: action, arg3: found, arg4: linuxSignalMaskBytes))
+	end 'signalActionTaken'
+
 	// affinityMaskBytes is the room for the mask of the processors a thread may run on: 1024 of them, a bit each.
 	let affinityMaskBytes = 128 as Count
-
-	// The bytes of a path that the runtime reads: the separator, the other one that FilePath.from turns into it, as maxon's
-	// does, and the terminator of a C string.
-	let slashByte = 0x2F as Byte
-
-	let terminatorByte = 0 as Byte
-
-	let dotEntryByte = 0x2E as Byte
 
 	let selfExecutable = "/proc/self/exe"
 
@@ -62,57 +167,19 @@
 		return failureOther
 	end 'failureOf'
 
-	// writeAll writes the bytes at an address to an fd, as many calls as the kernel takes, and gives the errno that
-	// stopped it, or 0.
-	function writeAll(fd Count, data Count, length Count) returns Count
-		var done = 0 as Count
-		while done < length 'write'
-			let written = sysWrite(fd, data: __Raw.wrappingAdd(data, right: done), length: length - done)
-			if failed(written) 'failed'
-				if errnoOf(written) == linuxEintr then continue 'write'
-				return errnoOf(written)
-			end 'failed'
-			done = __Raw.wrappingAdd(done, right: written)
-		end 'write'
-		return 0
-	end 'writeAll'
-
 	// sysWrite is one write of an fd, its count or -errno.
 	function sysWrite(fd Count, data Count, length Count) returns Count
 		return __Raw.syscall3(linuxSysWrite, arg1: fd, arg2: data, arg3: length)
 	end 'sysWrite'
 
-	// ignoreBrokenPipes makes SIGPIPE's action SIG_IGN, whatever the process inherited, so that a write to a pipe or socket
-	// whose reader has gone fails with EPIPE (endOnBrokenStandardStream ends the process for standard output and error). A
-	// child gets the default action back before its execve (defaultActions).
-	function ignoreBrokenPipes()
-		if not setBrokenPipeAction(linuxSigIgnore) then panic("cannot set the action of SIGPIPE")
-	end 'ignoreBrokenPipes'
-
 	// dieOfBrokenPipe ends the process by SIGPIPE, as Go's dieFromSignal does: the default action, the signal let through to
 	// this thread and sent to it.
 	function dieOfBrokenPipe()
 		_ = setBrokenPipeAction(linuxSigDefault)
-		var pipeSignal = (1 as Count) shl (linuxSigpipe - 1)
-		_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigUnblock, arg2: __Raw.addressOf(pipeSignal), arg3: 0, arg4: linuxSignalMaskBytes)
+		_ = unblockSignals((1 as Count) shl (linuxSigpipe - 1))
 		_ = __Raw.syscall3(linuxSysTgkill, arg1: __Raw.syscall0(linuxSysGetpid), arg2: __Raw.syscall0(linuxSysGettid), arg3: linuxSigpipe)
 		exitProcess(brokenPipeExitCode)
 	end 'dieOfBrokenPipe'
-
-	// setBrokenPipeAction makes SIG_DFL or SIG_IGN the action of SIGPIPE for every thread, and is whether the kernel took it.
-	function setBrokenPipeAction(handler Count) returns bool
-		let action = alloc(linuxSigactionBytes)
-		zeroRange(action, from: 0, count: linuxSigactionBytes as ZeroedBytes)
-		__Raw.storeWord(action, offset: linuxSigactionHandlerOffset, value: handler)
-		let result = __Raw.syscall4(linuxSysRtSigaction, arg1: linuxSigpipe, arg2: action, arg3: 0, arg4: linuxSignalMaskBytes)
-		free(action)
-		return not failed(result)
-	end 'setBrokenPipeAction'
-
-	// writeHandle writes a string to an fd, all of it.
-	function writeHandle(handle Count, text String)
-		_ = writeAll(handle, data: __Raw.stringBytes(text), length: __Raw.stringLength(text))
-	end 'writeHandle'
 
 	// exitProcess ends the process, every thread of it, with a code; it does not return.
 	function exitProcess(code Count)
@@ -164,16 +231,23 @@
 		freeUncounted(path)
 	end 'reopenStandardFds'
 
+	// linkTargetRead reads the target of the link at a zero-terminated path, which it frees, into a buffer of linuxPathBytes, in
+	// the blocking bracket, and is whether it read one that fits, whose length it sets.
+	function linkTargetRead(link Count, buffer Count, sets length Count) returns bool
+		enterBlocking()
+		let result = readLinkCall(link, buffer: buffer, room: linuxPathBytes)
+		exitBlocking()
+		freeUncounted(link)
+		length = result
+		return not failed(result) and result != linuxPathBytes
+	end 'linkTargetRead'
+
 	// osExecutablePath is the full path of the running executable, which the link /proc/self/exe names, as maxon's runtime
 	// reads it; a kernel with no /proc cannot give it.
 	function osExecutablePath(errorAddress Count) returns String
-		let link = cStringOf(selfExecutable)
 		let buffer = allocUncounted(linuxPathBytes)
-		enterBlocking()
-		let length = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: link, arg3: buffer, arg4: linuxPathBytes)
-		exitBlocking()
-		freeUncounted(link)
-		if failed(length) or length == linuxPathBytes 'failed'
+		var length as Count
+		if not linkTargetRead(cStringOf(selfExecutable), buffer: buffer, length: length) 'failed'
 			freeUncounted(buffer)
 			failWith(errorAddress, errorCase: pathUnavailable)
 			return noString()
@@ -348,7 +422,7 @@
 		changed = false
 		let fd = openPath(taskDirectory, flags: linuxOpenDirectory, mode: 0)
 		if failed(fd) then return priorityRefused
-		let buffer = alloc(directoryBufferBytes)
+		let buffer = allocUncounted(directoryBufferBytes)
 		var answer = prioritySet
 		var listing = true
 		while listing 'batches'
@@ -368,7 +442,7 @@
 						if not failed(read) and __Raw.wrappingSub(niceBias, right: read) != nice 'other'
 							let set = __Raw.syscall3(linuxSysSetpriority, arg1: linuxPrioProcess, arg2: tid, arg3: nice)
 							if failed(set) 'refused'
-								if errnoOf(set) != linuxEsrch then answer = priorityFailure(errnoOf(set))
+								if not noSuchProcess(set) then answer = priorityFailure(errnoOf(set))
 							end 'refused' else 'set'
 								changed = true
 							end 'set'
@@ -379,7 +453,7 @@
 				if answer != prioritySet then listing = false
 			end 'batch'
 		end 'batches'
-		free(buffer)
+		freeUncounted(buffer)
 		closeFd(fd)
 		return answer
 	end 'setTasksPriority'
@@ -412,22 +486,6 @@
 		return false
 	end 'osEndChildrenWithProcess'
 
-	// osPathFrom is a path with the native separator in place of the other one; a Linux path may hold any other byte.
-	function osPathFrom(path String, errorAddress Count) returns String
-		let length = __Raw.stringLength(path)
-		let source = __Raw.stringBytes(path)
-		let failure = fileURLFailure(source, length: length)
-		if failure != 0 'url'
-			__Raw.storeWord(errorAddress, offset: 0, value: failure)
-			return noString()
-		end 'url'
-		let start = fileURLPathStart(source, length: length)
-		let dest = __Raw.stringRoom(length)
-		let written = copyPathBytes(source, at: start, length: length, dest: dest, other: backslashByte as Count, native: slashByte as Count, decodes: start > 0)
-		succeed(errorAddress)
-		return ownedString(dest, length: written, ascii: asciiBytes(dest, length: written))
-	end 'osPathFrom'
-
 	// openPathBytes is the fd of the file that the bytes of a path name, opened with flags, or -errno.
 	function openPathBytes(path Count, length Count, flags Count, mode Count) returns Count
 		let cPath = cPathOfBytes(path, length: length)
@@ -442,6 +500,11 @@
 	function openPath(path String, flags Count, mode Count) returns Count
 		return openPathBytes(__Raw.stringBytes(path), length: __Raw.stringLength(path), flags: flags, mode: mode)
 	end 'openPath'
+
+	// openReading opens a file to read, and gives the fd or -errno.
+	function openReading(path String) returns Count
+		return openPath(path, flags: linuxOpenReadOnly, mode: 0)
+	end 'openReading'
 
 	// openFileBytes is the fd of an owned file handle (file.maxon), the file that the bytes of a path name opened in a way, close
 	// on exec as every open of the runtime is; or it stores the errno at osErrorAddress and gives 0. A file opened to write is
@@ -478,19 +541,6 @@
 		return fd
 	end 'openLogFile'
 
-	// logFileIdentity writes the identity of the file of an fd, its device and its inode (fstat), as two words at identity, and
-	// gives the errno of the fstat, or 0.
-	function logFileIdentity(fd Count, identity Count) returns Count
-		let stat = allocUncounted(linuxStatBytes)
-		enterBlocking()
-		let statted = __Raw.syscall2(linuxSysFstat, arg1: fd, arg2: stat)
-		exitBlocking()
-		__Raw.storeWord(identity, offset: 0, value: __Raw.loadWord(stat, offset: linuxStatDeviceOffset))
-		__Raw.storeWord(identity, offset: wordBytes, value: __Raw.loadWord(stat, offset: linuxStatInodeOffset))
-		freeUncounted(stat)
-		return osErrorOf(statted)
-	end 'logFileIdentity'
-
 	// openWriterBytes is the fd of the file that the bytes of a path name, opened with flags to write, or -errno, put on the
 	// writers' list. It holds the fork lock shared for the open and the list, so that no clone comes between them: a slot of the
 	// list is taken first (takeWriterSlot), so that a list that is full refuses the open with EMFILE before the file is made or
@@ -517,9 +567,9 @@
 		if failed(fd) and errnoOf(fd) == linuxEnxio 'unreadFifo'
 			fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: cPath, arg3: flags, arg4: mode)
 		end 'unreadFifo' else if not failed(fd) 'opened'
-			let status = __Raw.syscall2(linuxSysFcntl, arg1: fd, arg2: linuxFcntlGetFlags)
+			let status = fdStatusFlags(fd)
 			if not failed(status) and (status and linuxOpenNonblock) != 0 'waits'
-				_ = __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlSetFlags, arg3: __Raw.wrappingSub(status, right: linuxOpenNonblock))
+				setFdStatusFlags(fd, flags: __Raw.wrappingSub(status, right: linuxOpenNonblock))
 			end 'waits'
 		end 'opened'
 		exitBlocking()
@@ -554,31 +604,16 @@
 	// block device have none, and neither has an fd the event queue refuses (epoll's EPERM, as /dev/null's), whose flags are
 	// put back. No fd of Linux must wait there, so the open is never unwaited.
 	function fileEntryOf(fd Count, path Count, length Count, unwaitedAddress Count) returns Count
-		let stat = allocUncounted(linuxStatBytes)
-		enterBlocking()
-		let statted = __Raw.syscall2(linuxSysFstat, arg1: fd, arg2: stat)
-		exitBlocking()
-		let kind = __Raw.loadWord32(stat, offset: linuxStatModeOffset) and linuxModeTypeMask
-		freeUncounted(stat)
-		if failed(statted) or not (kind == linuxModeFifo or kind == linuxModeSocket or kind == linuxModeCharacter) 'plain'
-			return noEntry
-		end 'plain'
-		let flags = __Raw.syscall2(linuxSysFcntl, arg1: fd, arg2: linuxFcntlGetFlags)
-		if failed(flags) then return noEntry
-		_ = __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlSetFlags, arg3: flags or linuxOpenNonblock)
-		let entry = eventRegister(fd)
-		if entry == noEntry then _ = __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlSetFlags, arg3: flags)
-		return entry
+		var kind as Count
+		if not fdKind(fd, kind: kind) or not (kind == linuxModeFifo or kind == linuxModeSocket or kind == linuxModeCharacter) then return noEntry
+		return nonblockingEntry(fd)
 	end 'fileEntryOf'
 
 	// readFileHandle is one read of up to length bytes of an open file's fd that does not wait on the event queue, in the
 	// blocking bracket, made again after a signal: its count, 0 at the end of the file, or 0 with the errno at osErrorAddress.
 	function readFileHandle(fd Count, buffer Count, length Count, osErrorAddress Count) returns Count
 		enterBlocking()
-		var result = __Raw.syscall3(linuxSysRead, arg1: fd, arg2: buffer, arg3: length)
-		while failed(result) and errnoOf(result) == linuxEintr 'again'
-			result = __Raw.syscall3(linuxSysRead, arg1: fd, arg2: buffer, arg3: length)
-		end 'again'
+		let result = readRetrying(fd, buffer: buffer, length: length)
 		exitBlocking()
 		if failed(result) 'refused'
 			__Raw.storeWord(osErrorAddress, offset: 0, value: errnoOf(result))
@@ -602,23 +637,12 @@
 	function syncFileHandle(fd Count) returns Count
 		enterBlocking()
 		var result = __Raw.syscall1(linuxSysFsync, arg1: fd)
-		while failed(result) and errnoOf(result) == linuxEintr 'again'
+		while interrupted(result) 'again'
 			result = __Raw.syscall1(linuxSysFsync, arg1: fd)
 		end 'again'
 		exitBlocking()
 		return osErrorOf(result)
 	end 'syncFileHandle'
-
-	// sizeOfFileHandle stores the size of an open file's fd, by fstat, at sizeAddress: the errno that it fails with, or 0.
-	function sizeOfFileHandle(fd Count, sizeAddress Count) returns Count
-		let stat = allocUncounted(linuxStatBytes)
-		enterBlocking()
-		let statted = __Raw.syscall2(linuxSysFstat, arg1: fd, arg2: stat)
-		exitBlocking()
-		__Raw.storeWord(sizeAddress, offset: 0, value: __Raw.loadWord(stat, offset: linuxStatSizeOffset))
-		freeUncounted(stat)
-		return osErrorOf(statted)
-	end 'sizeOfFileHandle'
 
 	// positionOfFileHandle stores the position of an open file's fd, by an lseek of 0 from SEEK_CUR, at positionAddress: the
 	// errno that it fails with, or 0.
@@ -639,66 +663,21 @@
 		if not wait then operation = operation or flockNonblocking
 		enterBlocking()
 		var result = __Raw.syscall2(linuxSysFlock, arg1: fd, arg2: operation)
-		while failed(result) and errnoOf(result) == linuxEintr 'again'
+		while interrupted(result) 'again'
 			result = __Raw.syscall2(linuxSysFlock, arg1: fd, arg2: operation)
 		end 'again'
 		exitBlocking()
 		return osErrorOf(result)
 	end 'lockFileHandle'
 
-	// lockHeldByAnother is whether a lock's errno says that another open file description holds a lock that keeps it out.
-	function lockHeldByAnother(errno Count) returns bool
-		return errno == linuxEagain
-	end 'lockHeldByAnother'
-
 	// unlockFileHandle is flock's LOCK_UN of an open file's fd, made again after a signal: the errno or 0.
 	function unlockFileHandle(fd Count) returns Count
 		var result = __Raw.syscall2(linuxSysFlock, arg1: fd, arg2: flockUnlock)
-		while failed(result) and errnoOf(result) == linuxEintr 'again'
+		while interrupted(result) 'again'
 			result = __Raw.syscall2(linuxSysFlock, arg1: fd, arg2: flockUnlock)
 		end 'again'
 		return osErrorOf(result)
 	end 'unlockFileHandle'
-
-	// statPath fills a struct stat of the file a path names and gives 0, or gives -errno, as statCString does for a
-	// zero-terminated path.
-	function statPath(path String, stat Count) returns Count
-		let cPath = cPathOf(path)
-		let result = statCString(cPath, stat: stat)
-		freeUncounted(cPath)
-		return result
-	end 'statPath'
-
-	function statCString(cPath Count, stat Count) returns Count
-		enterBlocking()
-		let result = __Raw.syscall4(linuxSysNewfstatat, arg1: atCwd(), arg2: cPath, arg3: stat, arg4: noFlags)
-		exitBlocking()
-		return result
-	end 'statCString'
-
-	// readFileRoom is the whole content of a file in a string room that the caller owns: it stores the length at lengthAddress and
-	// gives the room, or sets the error word and gives nothing to use.
-	function readFileRoom(path String, lengthAddress Count, errorAddress Count) returns Count
-		let fd = openPath(path, flags: linuxOpenReadOnly, mode: 0)
-		if failed(fd) 'open'
-			endWithError(errorAddress, osError: errnoOf(fd), table: fileAccessFailures())
-			return 0
-		end 'open'
-		let stat = allocUncounted(linuxStatBytes)
-		enterBlocking()
-		let statted = __Raw.syscall2(linuxSysFstat, arg1: fd, arg2: stat)
-		exitBlocking()
-		let size = __Raw.loadWord(stat, offset: linuxStatSizeOffset)
-		freeUncounted(stat)
-		if failed(statted) 'sized'
-			closeFd(fd)
-			endWithError(errorAddress, osError: errnoOf(statted), table: fileAccessFailures())
-			return 0
-		end 'sized'
-		let room = readRoomToEnd(fd, size: size, lengthAddress: lengthAddress, errorAddress: errorAddress)
-		closeFd(fd)
-		return room
-	end 'readFileRoom'
 
 	// writeFile replaces a file with bytes at an address, and gives the errno that stopped it, or 0. The mode applies to a file
 	// that it creates; one that is there keeps its own. The file is open for writing only while the write holds the fork lock
@@ -750,8 +729,8 @@
 		if refusal == linuxEinval or refusal == linuxEnosys 'noExclusiveRename'
 			result = __Raw.syscall5(linuxSysLinkat, arg1: atCwd(), arg2: oldPath, arg3: atCwd(), arg4: newPath, arg5: noFlags)
 			if not failed(result) 'linked'
-				result = unlinkPath(oldPath)
-				if failed(result) then _ = unlinkPath(newPath)
+				result = unlinkPath(oldPath, flags: noFlags)
+				if failed(result) then _ = unlinkPath(newPath, flags: noFlags)
 			end 'linked'
 		end 'noExclusiveRename'
 		exitBlocking()
@@ -760,13 +739,10 @@
 		endWithError(errorAddress, osError: osErrorOf(result), table: renameFailures())
 	end 'osRenameNew'
 
-	// unlinkPath is unlink of a zero-terminated path, which arm64's kernel has as unlinkat with no flags.
-	function unlinkPath(cPath Count) returns Count
-		#if arch(arm64)
-			return __Raw.syscall3(linuxSysUnlinkat, arg1: atCwd(), arg2: cPath, arg3: noFlags)
-		#else
-			return __Raw.syscall1(linuxSysUnlink, arg1: cPath)
-		#endif
+	// unlinkPath is unlinkat of a zero-terminated path relative to the working directory: with no flags it refuses a directory, and
+	// with linuxAtRemoveDirectory it removes an empty one, as rmdir does.
+	function unlinkPath(cPath Count, flags Count) returns Count
+		return __Raw.syscall3(linuxSysUnlinkat, arg1: atCwd(), arg2: cPath, arg3: flags)
 	end 'unlinkPath'
 
 	// procFdPrefix is where /proc names the fds of the process, as links to what each names.
@@ -776,7 +752,7 @@
 	function procFdLinkOf(fd Count) returns Count
 		let prefixLength = stringLength(procFdPrefix)
 		let digits = decimalLength(fd, unsigned: true)
-		let link = alloc(__Raw.wrappingAdd(__Raw.wrappingAdd(prefixLength, right: digits), right: 1))
+		let link = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(prefixLength, right: digits), right: 1))
 		copyBytes(__Raw.stringBytes(procFdPrefix), target: link, count: prefixLength)
 		writeDecimal(__Raw.wrappingAdd(link, right: prefixLength), n: fd, unsigned: true, length: digits)
 		__Raw.storeByte(link, offset: __Raw.wrappingAdd(prefixLength, right: digits), value: terminatorByte)
@@ -797,80 +773,48 @@
 			endWithError(errorAddress, osError: errnoOf(fd), table: resolveFailures())
 			return 0
 		end 'refused'
-		let link = procFdLinkOf(fd)
-		let buffer = alloc(linuxPathBytes)
-		enterBlocking()
-		let length = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: link, arg3: buffer, arg4: linuxPathBytes)
+		let buffer = allocUncounted(linuxPathBytes)
+		var length as Count
+		let named = linkTargetRead(procFdLinkOf(fd), buffer: buffer, length: length)
 		closeFd(fd)
-		exitBlocking()
-		free(link)
-		if failed(length) or length == linuxPathBytes 'unnamed'
-			free(buffer)
+		if not named 'unnamed'
+			freeUncounted(buffer)
 			failWith(errorAddress, errorCase: managedDirectoryResolveFailed)
 			return 0
 		end 'unnamed'
 		let bytes = bytesNew()
 		appendBytesOf(bytes, address: buffer, length: length)
-		free(buffer)
+		freeUncounted(buffer)
 		succeed(errorAddress)
 		return bytes
 	end 'directoryResolve'
 
-	// osDelete deletes a file, which a directory is not: unlink refuses it.
+	// osDelete deletes a file, which a directory is not: unlinkat with no flags refuses it.
 	function osDelete(path String, errorAddress Count)
-		let cPath = cPathOf(path)
-		enterBlocking()
-		#if arch(arm64)
-			let result = __Raw.syscall3(linuxSysUnlinkat, arg1: atCwd(), arg2: cPath, arg3: noFlags)
-		#else
-			let result = __Raw.syscall1(linuxSysUnlink, arg1: cPath)
-		#endif
-		exitBlocking()
-		freeUncounted(cPath)
-		endWithError(errorAddress, osError: osErrorOf(result), table: fileAccessFailures())
+		endWithError(errorAddress, osError: osErrorOf(unlinkedPath(path, flags: noFlags)), table: fileAccessFailures())
 	end 'osDelete'
 
-	// osDeleteDirectory removes an empty directory: rmdir, which arm64's kernel has as unlinkat with AT_REMOVEDIR.
+	// osDeleteDirectory removes an empty directory.
 	function osDeleteDirectory(path String, errorAddress Count)
-		let cPath = cPathOf(path)
-		enterBlocking()
-		#if arch(arm64)
-			let result = __Raw.syscall3(linuxSysUnlinkat, arg1: atCwd(), arg2: cPath, arg3: linuxAtRemoveDirectory)
-		#else
-			let result = __Raw.syscall1(linuxSysRmdir, arg1: cPath)
-		#endif
-		exitBlocking()
-		freeUncounted(cPath)
+		let result = unlinkedPath(path, flags: linuxAtRemoveDirectory)
 		endDirectoryDelete(errorAddress, osError: osErrorOf(result), notDirectory: linuxEnotdir, path: path)
 	end 'osDeleteDirectory'
 
-	// osFileMode is the word of a file's kind and permission bits (posixModeWord), of the link itself where followLinks is
-	// false, as lstat reads it.
-	function osFileMode(path String, followLinks bool, errorAddress Count) returns Count
+	// unlinkedPath is unlinkPath of a path, in the blocking bracket.
+	function unlinkedPath(path String, flags Count) returns Count
 		let cPath = cPathOf(path)
-		let record = allocUncounted(linuxStatBytes)
-		let flags = noFlags if followLinks else linuxAtSymlinkNoFollow
 		enterBlocking()
-		let result = __Raw.syscall4(linuxSysNewfstatat, arg1: atCwd(), arg2: cPath, arg3: record, arg4: flags)
+		let result = unlinkPath(cPath, flags: flags)
 		exitBlocking()
 		freeUncounted(cPath)
-		let osError = osErrorOf(result)
-		if osError != 0 'failed'
-			freeUncounted(record)
-			endWithError(errorAddress, osError: osError, table: fileAccessFailures())
-			return 0
-		end 'failed'
-		let mode = __Raw.loadWord32(record, offset: linuxStatModeOffset)
-		freeUncounted(record)
-		succeed(errorAddress)
-		return posixModeWord(mode)
-	end 'osFileMode'
+		return result
+	end 'unlinkedPath'
 
 	// storeCreatedTime stores at created and createdNanos the time when the file at cPath was made, whole seconds and the nanoseconds
 	// past them, and gives 0, or stores 0 and 0 and gives infoNotReportedFlag when the system does not report it: a file system that
 	// records none leaves STATX_BTIME out of stx_mask, and a kernel without statx refuses the call. A struct stat has no birth time,
 	// and the inode's change time is not one.
-	function storeCreatedTime(cPath Count, created Count, createdNanos Count) returns Count
+	function storeCreatedTime(cPath Count, stat Count, created Count, createdNanos Count) returns Count
 		let record = allocUncounted(linuxStatxBytes)
 		enterBlocking()
 		let result = __Raw.syscall5(linuxSysStatx, arg1: atCwd(), arg2: cPath, arg3: noFlags, arg4: linuxStatxBirthTime, arg5: record)
@@ -888,107 +832,6 @@
 		__Raw.storeWord(createdNanos, offset: 0, value: nanos)
 		return flag
 	end 'storeCreatedTime'
-
-	// osFileStat is the time a file was last written, in Unix seconds, a signed word that is negative before 1970 as the kernel keeps
-	// it, and stores its size, the times it was made and last read (each as its seconds and the nanoseconds past them), the
-	// nanoseconds of the time last written and a word of its attributes (infoDirectoryFlag, infoReadOnlyFlag, infoNotReportedFlag)
-	// at the addresses given.
-	function osFileStat(path String, size Count, created Count, createdNanos Count, accessed Count, accessedNanos Count, modifiedNanos Count, attributes Count, errorAddress Count) returns Count
-		let cPath = cPathOf(path)
-		let record = alloc(linuxStatBytes)
-		let osError = osErrorOf(statCString(cPath, stat: record))
-		if osError != 0 'failed'
-			freeUncounted(cPath)
-			free(record)
-			endWithError(errorAddress, osError: osError, table: fileAccessFailures())
-			return 0
-		end 'failed'
-		let mode = __Raw.loadWord32(record, offset: linuxStatModeOffset)
-		var flags = 0 as Count
-		if (mode and linuxModeTypeMask) == linuxModeDirectory then flags = flags or infoDirectoryFlag
-		if (mode and linuxModeOwnerWrite) == 0 then flags = flags or infoReadOnlyFlag
-		flags = flags or storeCreatedTime(cPath, created: created, createdNanos: createdNanos)
-		freeUncounted(cPath)
-		__Raw.storeWord(size, offset: 0, value: __Raw.loadWord(record, offset: linuxStatSizeOffset))
-		__Raw.storeWord(accessed, offset: 0, value: __Raw.loadWord(record, offset: linuxStatAccessedOffset))
-		__Raw.storeWord(accessedNanos, offset: 0, value: __Raw.loadWord32(record, offset: linuxStatAccessedNanosOffset))
-		__Raw.storeWord(attributes, offset: 0, value: flags)
-		__Raw.storeWord(modifiedNanos, offset: 0, value: __Raw.loadWord32(record, offset: linuxStatModifiedNanosOffset))
-		let modified = __Raw.loadWord(record, offset: linuxStatModifiedOffset)
-		free(record)
-		succeed(errorAddress)
-		return modified
-	end 'osFileStat'
-
-	// osSetTimes sets the times a file was last read and written, as Go's os.Chtimes does: utimensat on what a link names, which
-	// keeps the nanoseconds as far as the file system does. A time the file system cannot hold fails.
-	function osSetTimes(path String, accessed Count, accessedNanos Count, modified Count, modifiedNanos Count, errorAddress Count)
-		let cPath = cPathOf(path)
-		let times = allocUncounted(linuxTimespecBytes + linuxTimespecBytes)
-		__Raw.storeWord(times, offset: 0, value: accessed)
-		__Raw.storeWord(times, offset: linuxTimespecNanosOffset, value: accessedNanos)
-		__Raw.storeWord(times, offset: linuxTimespecBytes, value: modified)
-		__Raw.storeWord(times, offset: linuxTimespecBytes + linuxTimespecNanosOffset, value: modifiedNanos)
-		enterBlocking()
-		let result = __Raw.syscall4(linuxSysUtimensat, arg1: atCwd(), arg2: cPath, arg3: times, arg4: noFlags)
-		exitBlocking()
-		freeUncounted(times)
-		freeUncounted(cPath)
-		endWithError(errorAddress, osError: osErrorOf(result), table: fileAccessFailures())
-	end 'osSetTimes'
-
-	// osReadLink is the text a symbolic link holds, by readlinkat: EINVAL, a path that is no link, is notALink.
-	function osReadLink(path String, errorAddress Count) returns String
-		let cPath = cPathOf(path)
-		let buffer = allocUncounted(linuxPathBytes)
-		enterBlocking()
-		let length = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: cPath, arg3: buffer, arg4: linuxPathBytes)
-		exitBlocking()
-		freeUncounted(cPath)
-		if failed(length) 'refused'
-			freeUncounted(buffer)
-			if errnoOf(length) == linuxEinval 'notALink'
-				failWith(errorAddress, errorCase: linkNotALink)
-				return noString()
-			end 'notALink'
-			endWithError(errorAddress, osError: errnoOf(length), table: linkFailures())
-			return noString()
-		end 'refused'
-		let text = __Raw.stringRoom(length)
-		copyBytes(buffer, target: text, count: length)
-		freeUncounted(buffer)
-		succeed(errorAddress)
-		return stringOfRoom(text, length: length)
-	end 'osReadLink'
-
-	function osIsDirectory(path String) returns bool
-		let stat = alloc(linuxStatBytes)
-		let result = statPath(path, stat: stat)
-		let mode = __Raw.loadWord32(stat, offset: linuxStatModeOffset)
-		free(stat)
-		return not failed(result) and (mode and linuxModeTypeMask) == linuxModeDirectory
-	end 'osIsDirectory'
-
-	// osExists is whether a file or a directory is at a path: it has a status.
-	function osExists(path String) returns bool
-		let stat = alloc(linuxStatBytes)
-		let result = statPath(path, stat: stat)
-		free(stat)
-		return not failed(result)
-	end 'osExists'
-
-	// osEntryExists is whether an entry is at a path, a symbolic link whose target is gone among them: a status of the link
-	// itself.
-	function osEntryExists(path String) returns bool
-		let cPath = cPathOf(path)
-		let record = allocUncounted(linuxStatBytes)
-		enterBlocking()
-		let result = __Raw.syscall4(linuxSysNewfstatat, arg1: atCwd(), arg2: cPath, arg3: record, arg4: linuxAtSymlinkNoFollow)
-		exitBlocking()
-		freeUncounted(cPath)
-		freeUncounted(record)
-		return not failed(result)
-	end 'osEntryExists'
 
 	// osCreateDirectory makes a directory and the parents it is missing, each prefix that ends before a separator first,
 	// and gives whether the directory is there after it. A directory that is there already fails to be made, which is no
@@ -1017,30 +860,6 @@
 		freeUncounted(cPath)
 		return osIsDirectory(path)
 	end 'osCreateDirectory'
-
-	// isDotName is whether the zero-terminated name of a directory entry is `.` or `..`, which a listing leaves out.
-	function isDotName(name Count) returns bool
-		if __Raw.loadByte(name, offset: 0) != dotEntryByte then return false
-		let second = __Raw.loadByte(name, offset: 1)
-		return second == terminatorByte or (second == dotEntryByte and __Raw.loadByte(name, offset: 2) == terminatorByte)
-	end 'isDotName'
-
-	// pushEntryPath puts a new string of the path joined to the zero-terminated name of an entry at the end of an array of
-	// strings: a separator goes between them unless the path is empty or ends with one.
-	function pushEntryPath(entries Count, path String, name Count)
-		let pathLength = __Raw.stringLength(path)
-		let pathBytes = __Raw.stringBytes(path)
-		let nameLength = cLength(name)
-		let separate = pathLength != 0 and __Raw.loadByte(pathBytes, offset: pathLength - 1) != slashByte
-		var length = __Raw.wrappingAdd(pathLength, right: nameLength)
-		if separate then length = __Raw.wrappingAdd(length, right: 1)
-		let bytes = __Raw.stringRoom(length)
-		if pathLength != 0 then copyBytes(pathBytes, target: bytes, count: pathLength)
-		var at = pathLength
-		if separate then at = storeNextByte(bytes, offset: at, value: slashByte)
-		if nameLength != 0 then copyBytes(name, target: __Raw.wrappingAdd(bytes, right: at), count: nameLength)
-		stringArrayPush(entries, room: bytes, textLength: length)
-	end 'pushEntryPath'
 
 	// osList is the path joined to the name of each entry of a directory, `.` and `..` left out, in the order the kernel
 	// gives.
@@ -1258,11 +1077,9 @@
 	// commits a page at a time, its lowest page the guard, whose address the context keeps for the fault handler. The top
 	// word of the stack holds the thread's context, and is the word that the thread's fs points at (rt.threadStart).
 	function startThread(context Count)
-		let block = __Raw.syscall6(linuxSysMmap, arg1: 0, arg2: stackReserveBytes, arg3: linuxProtReadWrite, arg4: linuxMapAnonPrivate or linuxMapNoReserve, arg5: noFd, arg6: noMappingOffset)
+		let block = mapReserve(stackReserveBytes)
 		if failed(block) then panic("cannot map a worker thread's stack")
-		if failed(__Raw.syscall3(linuxSysMprotect, arg1: block, arg2: linuxPageBytes, arg3: linuxProtNone)) 'unguarded'
-			panic("cannot guard a worker thread's stack")
-		end 'unguarded'
+		if failed(guardPage(block, bytes: linuxPageBytes)) then panic("cannot guard a worker thread's stack")
 		__Raw.storeWord(context, offset: contextStackGuardOffset, value: block)
 		let top = __Raw.wrappingAdd(block, right: stackReserveBytes - 2 * wordBytes)
 		__Raw.storeWord(top, offset: 0, value: context)
@@ -1272,7 +1089,7 @@
 	// onlineProcessors is how many processors the process may run on, the bits of its affinity mask, which maxon's runtime
 	// counts too; 0 when the kernel does not say.
 	function onlineProcessors() returns Count
-		let mask = alloc(affinityMaskBytes)
+		let mask = allocUncounted(affinityMaskBytes)
 		let filled = __Raw.syscall3(linuxSysSchedGetaffinity, arg1: 0, arg2: affinityMaskBytes, arg3: mask)
 		var count = 0 as Count
 		if not failed(filled) 'counted'
@@ -1280,7 +1097,7 @@
 				count = __Raw.wrappingAdd(count, right: countSetBits(__Raw.loadByte(mask, offset: i) as Count))
 			end 'bytes'
 		end 'counted'
-		free(mask)
+		freeUncounted(mask)
 		return count
 	end 'onlineProcessors'
 
@@ -1293,27 +1110,4 @@
 		if limit < affinity then return limit
 		return affinity
 	end 'processorsAllowed'
-
-	let stdinFd = 0
-
-	// readStandardInput reads up to count bytes of standard input to room and gives how many it read: 0 at the end of the
-	// stream, which a failure is as well.
-	function readStandardInput(room Count, count Count) returns Count
-		enterBlocking()
-		var got = __Raw.syscall3(linuxSysRead, arg1: stdinFd, arg2: room, arg3: count)
-		while failed(got) and errnoOf(got) == linuxEintr 'again'
-			got = __Raw.syscall3(linuxSysRead, arg1: stdinFd, arg2: room, arg3: count)
-		end 'again'
-		exitBlocking()
-		if failed(got) then return 0
-		return got
-	end 'readStandardInput'
-
-	function stdoutIsCharacterDevice() returns bool
-		let stat = alloc(linuxStatBytes)
-		let result = __Raw.syscall2(linuxSysFstat, arg1: stdoutFd, arg2: stat)
-		let mode = __Raw.loadWord32(stat, offset: linuxStatModeOffset)
-		free(stat)
-		return not failed(result) and (mode and linuxModeTypeMask) == linuxModeCharacter
-	end 'stdoutIsCharacterDevice'
 #endif

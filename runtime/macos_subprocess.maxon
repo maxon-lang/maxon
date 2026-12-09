@@ -31,15 +31,6 @@
 
 	let searchPathSeparator = 0x3A as Byte
 
-	// isProgramAt is whether a zero-terminated path names a file that is not a directory.
-	function isProgramAt(cPath Count) returns bool
-		let stat = newStat()
-		let result = statCString(cPath, stat: stat)
-		let directory = statIsDirectory(stat)
-		free(stat)
-		return not failed(result) and not directory
-	end 'isProgramAt'
-
 	// joinedPath is a new zero-terminated path of the bytes of a directory, a separator and a name.
 	function joinedPath(directory Count, directoryLength Count, name Count, nameLength Count) returns Count
 		let path = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(directoryLength, right: nameLength), right: 2))
@@ -94,10 +85,10 @@
 	// it took the child, what the system measured of the child in the wait's usage: the one way a child that has a wait is waited
 	// for, so that every reap of it measures it. It gives the pid, 0 for a child that has not ended, or -errno.
 	function waitMeasured(pid Count, wait Count, options Count) returns Count
-		let rusage = alloc(macosRusageBytes)
+		let rusage = allocUncounted(macosRusageBytes)
 		let result = checkedInt(__Raw.callImport4("wait4", arg1: pid, arg2: fieldAt(wait, offset: waitStatusOffset), arg3: options, arg4: rusage))
 		if result == pid then noteRusage(fieldAt(wait, offset: waitUsageOffset), rusage: rusage)
-		free(rusage)
+		freeUncounted(rusage)
 		return result
 	end 'waitMeasured'
 
@@ -166,8 +157,6 @@
 		return false
 	end 'childWaited'
 
-	let stdinFd = 0
-
 	// waitChild waits for a child to end, or with waitNoHang asks whether it has, its wait status at an address, and gives its pid,
 	// 0 for a child that has not, or -errno.
 	function waitChild(pid Count, status Count, options Count) returns Count
@@ -178,11 +167,6 @@
 	function signalGroup(pid Count, signal Count) returns Count
 		return checkedInt(__Raw.callImport2("kill", arg1: __Raw.wrappingSub(0, right: pid), arg2: signal))
 	end 'signalGroup'
-
-	// noSuchGroup is whether the result of signalGroup says that the group has no member.
-	function noSuchGroup(result Count) returns bool
-		return failed(result) and errnoOf(result) == macosEsrch
-	end 'noSuchGroup'
 
 	// openStreamFile is the fd of the file that the bytes of a path name, open to read an existing file, or made or emptied for
 	// writing, or -errno.

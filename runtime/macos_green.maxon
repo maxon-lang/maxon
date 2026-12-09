@@ -25,38 +25,11 @@
 
 	let microsPerSecond = 1000000 as Count
 
-	let noRemaining = 0 as Count
-
-	// newStack maps a stack whose pages the system commits as they are touched, its lowest page the guard, as a worker
-	// thread's (startThread).
-	function newStack() returns Count
-		let low = mapReserve(stackReserveBytes)
-		if failed(low) then panic("out of memory: no address space for a green thread's stack")
-		if failed(guardPage(low)) then panic("cannot guard a green thread's stack")
-		return stackRecord(low, high: __Raw.wrappingAdd(low, right: stackReserveBytes), limit: low)
-	end 'newStack'
-
-	// releaseStack unmaps a stack's reserve, its record with it.
-	function releaseStack(stack Count)
-		if failed(unmapBlock(__Raw.loadWord(stack, offset: pooledStackLowOffset), bytes: stackReserveBytes)) 'failed'
-			panic("a green thread's stack cannot be given back to the system")
-		end 'failed'
-	end 'releaseStack'
-
 	// stackGrew is false: the system commits a stack's pages as they are touched and does not say how many were, so a
 	// pooled stack keeps what its green threads touched, and only the cap on the pools bounds it.
 	function stackGrew(stack Count) returns bool
 		return false
 	end 'stackGrew'
-
-	// sleepMicros sleeps the monitor for a number of microseconds, through the timespec of its block; a signal that ends the
-	// sleep early only shortens the round.
-	function sleepMicros(context Count, micros Count)
-		let time = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockClockOffset)
-		__Raw.storeWord(time, offset: 0, value: micros / microsPerSecond)
-		__Raw.storeWord(time, offset: wordBytes, value: (micros mod microsPerSecond) * nanosPerMicro)
-		_ = sysNanosleep(time, remaining: noRemaining)
-	end 'sleepMicros'
 
 	// signalNanos is the monotonic clock in nanoseconds, as the preemption signal's handler reads it.
 	function signalNanos(context Count) returns Count
@@ -64,14 +37,14 @@
 	end 'signalNanos'
 
 	// mapReserve maps a stack's reserve of a number of bytes, whose pages the system commits as they are touched, and gives
-	// its address or -errno; guardPage makes its lowest page the guard, and unmapBlock gives a block back, each giving 0 or
+	// its address or -errno; guardPage makes the lowest bytes of a block the guard, and unmapBlock gives a block back, each giving 0 or
 	// -errno.
 	function mapReserve(bytes Count) returns Count
 		return checked(__Raw.callImport6("mmap", arg1: nullPointer, arg2: bytes, arg3: macosProtReadWrite, arg4: macosMapAnonPrivate or macosMapNoReserve, arg5: noFd, arg6: noMappingOffset))
 	end 'mapReserve'
 
-	function guardPage(low Count) returns Count
-		return checkedInt(__Raw.callImport3("mprotect", arg1: low, arg2: stackGuardBytes, arg3: macosProtNone))
+	function guardPage(low Count, bytes Count) returns Count
+		return checkedInt(__Raw.callImport3("mprotect", arg1: low, arg2: bytes, arg3: macosProtNone))
 	end 'guardPage'
 
 	function unmapBlock(block Count, bytes Count) returns Count
@@ -105,25 +78,10 @@
 	function setThreadIdentity(context Count)
 		__Raw.storeWord(context, offset: contextThreadOffset, value: __Raw.callImport0("pthread_self"))
 		// A watched interrupt is let through too, as its watch let it through to the thread that made it (interrupts.maxon).
-		var preemption = ((1 as Count) shl (macosSigurg - 1)) or (interruptsWatched(context) shr 1)
-		if intResult(__Raw.callImport3("pthread_sigmask", arg1: macosSigUnblock, arg2: __Raw.addressOf(preemption), arg3: noOldMask)) != 0 'refused'
+		if not unblockSignals(((1 as Count) shl (macosSigurg - 1)) or (interruptsWatched(context) shr 1)) 'refused'
 			panic("cannot let the preemption signal through to a thread")
 		end 'refused'
 	end 'setThreadIdentity'
-
-	// initPreemption makes rt.preemptHandler the action of the preemption signal for every thread, on the thread's signal
-	// stack, with the calls it breaks off made again where the system can. The mask, 32 bits, and the flags after it are
-	// one word.
-	function initPreemption()
-		let action = alloc(macosSigactionBytes)
-		__Raw.storeWord(action, offset: macosSigactionHandlerOffset, value: __Raw.preemptHandlerAddress())
-		__Raw.storeWord32(action, offset: macosSigactionMaskOffset, value: 0)
-		__Raw.storeWord32(action, offset: macosSigactionFlagsOffset, value: macosPreemptActionFlags)
-		if intResult(__Raw.callImport3("sigaction", arg1: macosSigurg, arg2: action, arg3: noOldAction)) != 0 'refused'
-			panic("cannot set the preemption signal's action")
-		end 'refused'
-		free(action)
-	end 'initPreemption'
 
 	// signalPcAddress and signalSpAddress are where the context of a signal holds the stopped code's program counter and
 	// stack pointer: in the record of the registers that the ucontext_t points at.
@@ -247,7 +205,7 @@
 		let entry = entryTake(scheduler, kind: entryKindProcess, handle: process)
 		let result = changeProcess(scheduler, entry: entry, flags: macosEvAddClear)
 		if not failed(result) then return entry
-		if errnoOf(result) == macosEsrch 'ended'
+		if noSuchProcess(result) 'ended'
 			__Raw.storeRelease(entry, offset: eventRead, value: eventQueued)
 			return entry
 		end 'ended'
@@ -261,7 +219,7 @@
 	function processArm(entry Count) returns bool
 		let result = changeProcess(schedulerOf(__Raw.threadContext()), entry: entry, flags: macosEvAddClear)
 		if not failed(result) then return true
-		if errnoOf(result) != macosEsrch then panic("the event queue refused to watch a child again")
+		if not noSuchProcess(result) then panic("the event queue refused to watch a child again")
 		return false
 	end 'processArm'
 
@@ -292,7 +250,7 @@
 		let queue = checkedInt(__Raw.callImport0("kqueue"))
 		if failed(queue) then return noEntry
 		let added = changeExit(queue, pid: process, flags: macosEvAddClear, key: process)
-		let gone = failed(added) and errnoOf(added) == macosEsrch
+		let gone = noSuchProcess(added)
 		if failed(added) 'refused'
 			closeFd(queue)
 			return exitGone if gone else noEntry

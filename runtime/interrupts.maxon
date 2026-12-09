@@ -330,6 +330,21 @@ end 'actionsGivenBack'
 		__Raw.storeWord(hub, offset: hubKeptOffset, value: kept and not signalBit(signal))
 		return true
 	end 'handlerStillKept'
+
+	// actionTaken makes the handler the action of a signal, with the flags of the preemption signal's, and keeps the action it
+	// found; a signal that came before is forgotten, and the signal is let through to the running thread, which lives as long as the
+	// process (Go's ensureSigM: one thread that takes it is enough for a signal sent to the process), as a thread that starts lets
+	// every watched signal through (setThreadIdentity).
+	function actionTaken(hub Count, signal Count) returns bool
+		__Raw.storeWord(hub, offset: pendingWordOffset(signal), value: 0)
+		if not handlerStillKept(hub, signal: signal) 'install'
+			let action = __Raw.wrappingAdd(hub, right: hubScratchOffset)
+			let found = __Raw.wrappingAdd(hub, right: signalActionOffset(signal))
+			if not signalActionTaken(signal, handler: interruptHandlerAddress(), flags: preemptActionFlags, action: action, found: found) then return false
+		end 'install'
+		_ = unblockSignals(signalSetBit(signal))
+		return true
+	end 'actionTaken'
 #endif
 
 #if os(Linux)
@@ -342,26 +357,6 @@ end 'actionsGivenBack'
 	function foundDefault(action Count) returns bool
 		return __Raw.loadWord(action, offset: linuxSigactionHandlerOffset) == linuxSigDefault
 	end 'foundDefault'
-
-	// actionTaken makes the handler the action of a signal, with the flags of the preemption signal's, and keeps the action it
-	// found; a signal that came before is forgotten, and the signal is let through to the running thread, which lives as long as the
-	// process (Go's ensureSigM: one thread that takes it is enough for a signal sent to the process), as a thread that starts lets
-	// every watched signal through (setThreadIdentity).
-	function actionTaken(hub Count, signal Count) returns bool
-		__Raw.storeWord(hub, offset: pendingWordOffset(signal), value: 0)
-		if not handlerStillKept(hub, signal: signal) 'install'
-			let action = __Raw.wrappingAdd(hub, right: hubScratchOffset)
-			__Raw.storeWord(action, offset: linuxSigactionHandlerOffset, value: interruptHandlerAddress())
-			__Raw.storeWord(action, offset: linuxSigactionFlagsOffset, value: linuxPreemptActionFlags)
-			__Raw.storeWord(action, offset: linuxSigactionRestorerOffset, value: __Raw.signalReturnAddress())
-			__Raw.storeWord(action, offset: linuxSigactionMaskOffset, value: 0)
-			let found = __Raw.wrappingAdd(hub, right: signalActionOffset(signal))
-			if failed(__Raw.syscall4(linuxSysRtSigaction, arg1: signal, arg2: action, arg3: found, arg4: linuxSignalMaskBytes)) then return false
-		end 'install'
-		var through = signalSetBit(signal)
-		_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigUnblock, arg2: __Raw.addressOf(through), arg3: 0, arg4: linuxSignalMaskBytes)
-		return true
-	end 'actionTaken'
 
 	function actionGivenBack(hub Count, signal Count)
 		_ = __Raw.syscall4(linuxSysRtSigaction, arg1: signal, arg2: __Raw.wrappingAdd(hub, right: signalActionOffset(signal)), arg3: 0, arg4: linuxSignalMaskBytes)
@@ -378,22 +373,6 @@ end 'actionsGivenBack'
 	function foundDefault(action Count) returns bool
 		return __Raw.loadWord(action, offset: macosSigactionHandlerOffset) == macosSigDefault
 	end 'foundDefault'
-
-	// actionTaken is Linux's, through libSystem's sigaction, which supplies the trampoline, and pthread_sigmask.
-	function actionTaken(hub Count, signal Count) returns bool
-		__Raw.storeWord(hub, offset: pendingWordOffset(signal), value: 0)
-		if not handlerStillKept(hub, signal: signal) 'install'
-			let action = __Raw.wrappingAdd(hub, right: hubScratchOffset)
-			__Raw.storeWord(action, offset: macosSigactionHandlerOffset, value: interruptHandlerAddress())
-			__Raw.storeWord32(action, offset: macosSigactionMaskOffset, value: 0)
-			__Raw.storeWord32(action, offset: macosSigactionFlagsOffset, value: macosPreemptActionFlags)
-			let found = __Raw.wrappingAdd(hub, right: signalActionOffset(signal))
-			if intResult(__Raw.callImport3("sigaction", arg1: signal, arg2: action, arg3: found)) != 0 then return false
-		end 'install'
-		var through = signalSetBit(signal)
-		_ = __Raw.callImport3("pthread_sigmask", arg1: macosSigUnblock, arg2: __Raw.addressOf(through), arg3: noOldMask)
-		return true
-	end 'actionTaken'
 
 	function actionGivenBack(hub Count, signal Count)
 		_ = __Raw.callImport3("sigaction", arg1: signal, arg2: __Raw.wrappingAdd(hub, right: signalActionOffset(signal)), arg3: noOldAction)

@@ -1001,17 +1001,18 @@ let nanosPerFileTimeStep = 100 as Count
 	end 'widePathRootOf'
 
 	// fullWidePath is a new zero-terminated UTF-16 full path of the zero-terminated UTF-16 path at an address, in a buffer that
-	// holds slack units more than the text, or 0 when Windows gives none.
+	// holds slack units more than the text, which the caller frees with freeUncounted, or 0 when Windows gives
+	// none.
 	function fullWidePath(wide Count, slack Count) returns Count
 		var needed = dword(__Raw.callImport4("GetFullPathNameW", arg1: wide, arg2: 0, arg3: 0, arg4: 0))
 		var reads = 0 as Count
 		while needed != 0 and reads < maxPathReads 'read'
 			let capacity = __Raw.wrappingAdd(needed, right: slack)
 			if capacity >= textUnitLimit then return 0
-			let buffer = alloc(capacity * wideUnitBytes)
+			let buffer = allocUncounted(capacity * wideUnitBytes)
 			let written = dword(__Raw.callImport4("GetFullPathNameW", arg1: wide, arg2: capacity, arg3: buffer, arg4: 0))
 			if written != 0 and __Raw.wrappingAdd(written, right: slack) < capacity then return buffer
-			free(buffer)
+			freeUncounted(buffer)
 			needed = __Raw.wrappingAdd(written, right: 1) if written != 0 else 0
 			reads = reads + 1
 		end 'read'
@@ -1039,16 +1040,16 @@ let nanosPerFileTimeStep = 100 as Count
 	end 'extendWidePath'
 
 	// widePathOfBytes is a new zero-terminated UTF-16 copy of the length bytes of a path at an address in the form that Win32
-	// takes (above), which the caller frees. A path that holds a NUL is the empty path (`pathExtentOf`). A path that Windows
+	// takes (above), which the caller frees with freeUncounted: scratch of a system call. A path that holds a NUL is the empty path (`pathExtentOf`). A path that Windows
 	// cannot resolve goes as it is, for the call that uses it to report its own error.
 	function widePathOfBytes(source Count, length Count) returns Count
-		let wide = wideOfBytes(source, length: pathExtentOf(source, length: length), uncounted: false)
+		let wide = wideOfBytes(source, length: pathExtentOf(source, length: length), uncounted: true)
 		let units = wideLength(wide)
 		let root = widePathRootOf(wide, units: units)
 		if root == widePathDevice or (units < extendedPathThresholdUnits and root != widePathRelative) then return wide
 		let full = fullWidePath(wide, slack: extendedPrefixSlackUnits)
 		if full == 0 then return wide
-		free(wide)
+		freeUncounted(wide)
 		let fullUnits = wideLength(full)
 		let fullRoot = widePathRootOf(full, units: fullUnits)
 		if fullUnits >= extendedPathThresholdUnits and fullRoot != widePathDevice 'extend'
@@ -1063,39 +1064,17 @@ let nanosPerFileTimeStep = 100 as Count
 		return widePathOfBytes(__Raw.stringBytes(path), length: __Raw.stringLength(path))
 	end 'widePathOf'
 
-	// osPathFrom is a path with the native separator in place of the other one, which refuses a character that Windows does
-	// not allow in a path.
-	function osPathFrom(path String, errorAddress Count) returns String
-		let length = __Raw.stringLength(path)
-		let source = __Raw.stringBytes(path)
+	// pathBytesAllowed is whether a number of bytes at an address hold no character that Windows does not allow in a path.
+	function pathBytesAllowed(source Count, length Count) returns bool
 		for i in 0 upto length 'check'
 			let byte = __Raw.loadByte(source, offset: i)
-			if byte <= lastControlByte 'control'
-				failWith(errorAddress, errorCase: pathInvalidCharacter)
-				return noString()
-			end 'control'
+			if byte <= lastControlByte then return false
 			for j in 0 upto stringLength(invalidPathBytes) 'invalid'
-				if byte == stringByteAt(invalidPathBytes, index: j) 'refused'
-					failWith(errorAddress, errorCase: pathInvalidCharacter)
-					return noString()
-				end 'refused'
+				if byte == stringByteAt(invalidPathBytes, index: j) then return false
 			end 'invalid'
 		end 'check'
-		let failure = fileURLFailure(source, length: length)
-		if failure != 0 'url'
-			__Raw.storeWord(errorAddress, offset: 0, value: failure)
-			return noString()
-		end 'url'
-		let start = fileURLPathStart(source, length: length)
-		let dest = __Raw.stringRoom(length)
-		var written = copyPathBytes(source, at: start, length: length, dest: dest, other: otherSeparator as Count, native: pathSeparator as Count, decodes: start > 0)
-		if start > 0 and startsWithDrive(dest, length: written, at: 1) 'drive'
-			// file:///C:/path is the path C:\path: the slash before the drive letter is not part of it, the colon escaped or not.
-			written = copyPathBytes(source, at: __Raw.wrappingAdd(start, right: 1), length: length, dest: dest, other: otherSeparator as Count, native: pathSeparator as Count, decodes: true)
-		end 'drive'
-		succeed(errorAddress)
-		return ownedString(dest, length: written, ascii: asciiBytes(dest, length: written))
-	end 'osPathFrom'
+		return true
+	end 'pathBytesAllowed'
 
 	// startsWithDrive is whether the length bytes at bytes, from the index at, open with a drive letter and its colon.
 	function startsWithDrive(bytes Count, length Count, at Count) returns bool
@@ -1320,7 +1299,7 @@ let nanosPerFileTimeStep = 100 as Count
 		let file = __Raw.callImport7("CreateFileW", arg1: widePath, arg2: access, arg3: fileShareAll, arg4: noSecurity, arg5: disposition, arg6: flags, arg7: noTemplate)
 		if file == invalidHandle then __Raw.storeWord(win32Address, offset: 0, value: win32Error())
 		exitBlocking()
-		free(widePath)
+		freeUncounted(widePath)
 		return file
 	end 'openWide'
 
@@ -1390,6 +1369,35 @@ let nanosPerFileTimeStep = 100 as Count
 		return win32
 	end 'writeFile'
 #endif
+
+// osPathFrom is a path with the native separator in place of the other one, of a file URL its path. Windows refuses a
+// character it does not allow in a path; a Linux or macOS path may hold any other byte.
+function osPathFrom(path String, errorAddress Count) returns String
+	let length = __Raw.stringLength(path)
+	let source = __Raw.stringBytes(path)
+	#if os(Windows)
+		if not pathBytesAllowed(source, length: length) 'refused'
+			failWith(errorAddress, errorCase: pathInvalidCharacter)
+			return noString()
+		end 'refused'
+	#endif
+	let failure = fileURLFailure(source, length: length)
+	if failure != 0 'url'
+		__Raw.storeWord(errorAddress, offset: 0, value: failure)
+		return noString()
+	end 'url'
+	let start = fileURLPathStart(source, length: length)
+	let dest = __Raw.stringRoom(length)
+	var written = copyPathBytes(source, at: start, length: length, dest: dest, other: otherSeparator as Count, native: pathSeparator as Count, decodes: start > 0)
+	#if os(Windows)
+		if start > 0 and startsWithDrive(dest, length: written, at: 1) 'drive'
+			// file:///C:/path is the path C:\path: the slash before the drive letter is not part of it, the colon escaped or not.
+			written = copyPathBytes(source, at: __Raw.wrappingAdd(start, right: 1), length: length, dest: dest, other: otherSeparator as Count, native: pathSeparator as Count, decodes: true)
+		end 'drive'
+	#endif
+	succeed(errorAddress)
+	return ownedString(dest, length: written, ascii: asciiBytes(dest, length: written))
+end 'osPathFrom'
 
 // writeContent writes a file whole, as osWriteTextMode and osWriteBinaryMode do, and ends the entry.
 function writeContent(path String, data Count, length Count, executable bool, errorAddress Count)
@@ -1477,8 +1485,8 @@ end 'osReadBinary'
 			win32 = win32Error()
 		end 'failed'
 		exitBlocking()
-		free(wideSource)
-		free(wideDestination)
+		freeUncounted(wideSource)
+		freeUncounted(wideDestination)
 		endWithError(errorAddress, osError: win32, table: renameFailures())
 	end 'osRename'
 
@@ -1494,8 +1502,8 @@ end 'osReadBinary'
 			win32 = win32Error()
 		end 'failed'
 		exitBlocking()
-		free(wideSource)
-		free(wideDestination)
+		freeUncounted(wideSource)
+		freeUncounted(wideDestination)
 		endWithError(errorAddress, osError: win32, table: renameFailures())
 	end 'osRenameNew'
 
@@ -1541,7 +1549,7 @@ end 'osReadBinary'
 		if dword(__Raw.callImport1("DeleteFileW", arg1: widePath)) == 0 then win32 = win32Error()
 		if win32 == win32AccessDenied and imageMapped(widePath) then win32 = win32SharingViolation
 		exitBlocking()
-		free(widePath)
+		freeUncounted(widePath)
 		endWithError(errorAddress, osError: win32, table: fileAccessFailures())
 	end 'osDelete'
 
@@ -1566,7 +1574,7 @@ end 'osReadBinary'
 		enterBlocking()
 		if dword(__Raw.callImport1("RemoveDirectoryW", arg1: widePath)) == 0 then win32 = win32Error()
 		exitBlocking()
-		free(widePath)
+		freeUncounted(widePath)
 		endWithError(errorAddress, osError: win32, table: directoryDeleteFailures())
 	end 'osDeleteDirectory'
 
@@ -1598,17 +1606,17 @@ end 'osReadBinary'
 	// reads the directory's record of the file, as maxon does, so a file that another process holds open is no failure.
 	function osFileStat(path String, size Count, created Count, createdNanos Count, accessed Count, accessedNanos Count, modifiedNanos Count, attributes Count, errorAddress Count) returns Count
 		let widePath = widePathOf(path)
-		let findData = alloc(findDataBytes)
+		let findData = allocUncounted(findDataBytes)
 		var win32 = 0 as Count
 		let search = findFirst(widePath, findData: findData, win32Address: __Raw.addressOf(win32))
 		if search == invalidHandle 'missing'
-			free(widePath)
-			free(findData)
+			freeUncounted(widePath)
+			freeUncounted(findData)
 			endWithError(errorAddress, osError: win32, table: fileAccessFailures())
 			return 0
 		end 'missing'
 		_ = __Raw.callImport1("FindClose", arg1: search)
-		free(widePath)
+		freeUncounted(widePath)
 		let high = dword(__Raw.loadWord(findData, offset: findDataSizeHighOffset))
 		let low = dword(__Raw.loadWord(findData, offset: findDataSizeLowOffset))
 		let highPart = try high shl dwordBits otherwise panic("a file's size is past a word")
@@ -1624,7 +1632,7 @@ end 'osReadBinary'
 		__Raw.storeWord(attributes, offset: 0, value: flags)
 		__Raw.storeWord(modifiedNanos, offset: 0, value: fileTimeNanos(findData, offset: findDataModifiedOffset))
 		let modified = fileTimeUnixSeconds(findData, offset: findDataModifiedOffset)
-		free(findData)
+		freeUncounted(findData)
 		succeed(errorAddress)
 		return modified
 	end 'osFileStat'
@@ -1715,19 +1723,19 @@ end 'osReadBinary'
 	// reads its attributes and reparse tag.
 	function linkModeOf(path String, errorAddress Count) returns Count
 		let widePath = widePathOf(path)
-		let findData = alloc(findDataBytes)
+		let findData = allocUncounted(findDataBytes)
 		var win32 = 0 as Count
 		let search = findFirst(widePath, findData: findData, win32Address: __Raw.addressOf(win32))
-		free(widePath)
+		freeUncounted(widePath)
 		if search == invalidHandle 'missing'
-			free(findData)
+			freeUncounted(findData)
 			endWithError(errorAddress, osError: win32, table: fileAccessFailures())
 			return 0
 		end 'missing'
 		_ = __Raw.callImport1("FindClose", arg1: search)
 		let attributes = dword(__Raw.loadWord(findData, offset: findDataAttributesOffset))
 		let tag = dword(__Raw.loadWord(findData, offset: findDataReserved0Offset))
-		free(findData)
+		freeUncounted(findData)
 		succeed(errorAddress)
 		return ((recordKind(attributes, tag: tag) as Count) shl modeKindShift) or modeNoPermissionsFlag
 	end 'linkModeOf'
@@ -1841,7 +1849,7 @@ end 'osReadBinary'
 	function osIsDirectory(path String) returns bool
 		let widePath = widePathOf(path)
 		let there = directoryAt(widePath)
-		free(widePath)
+		freeUncounted(widePath)
 		return there
 	end 'osIsDirectory'
 
@@ -1849,7 +1857,7 @@ end 'osReadBinary'
 	function osExists(path String) returns bool
 		let widePath = widePathOf(path)
 		let attributes = attributesAt(widePath)
-		free(widePath)
+		freeUncounted(widePath)
 		return attributes != invalidFileAttributes
 	end 'osExists'
 
@@ -1881,7 +1889,7 @@ end 'osReadBinary'
 		end 'prefixes'
 		createDirectoryAt(widePath)
 		let there = directoryAt(widePath)
-		free(widePath)
+		freeUncounted(widePath)
 		return there
 	end 'osCreateDirectory'
 
@@ -1914,12 +1922,12 @@ end 'osReadBinary'
 		var win32 = 0 as Count
 		let search = findFirst(widePattern, findData: findData, win32Address: __Raw.addressOf(win32))
 		if search == invalidHandle 'open'
-			free(widePattern)
+			freeUncounted(widePattern)
 			freeUncounted(findData)
 			endWithError(errorAddress, osError: win32, table: listFailures())
 			return noBox
 		end 'open'
-		free(widePattern)
+		freeUncounted(widePattern)
 		let entries = stringArrayNew()
 		let name = __Raw.wrappingAdd(findData, right: findDataNameOffset)
 		var more = true

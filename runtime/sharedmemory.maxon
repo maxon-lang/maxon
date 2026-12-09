@@ -117,16 +117,12 @@ end 'shmAnswer'
 	end 'shmOpenPath'
 
 	function shmUnlinkPath(path Count)
-		_ = unlinkPath(path)
+		_ = unlinkPath(path, flags: noFlags)
 	end 'shmUnlinkPath'
 
 	function shmSize(fd Count, bytes Count) returns Count
 		return __Raw.syscall2(linuxSysFtruncate, arg1: fd, arg2: bytes)
 	end 'shmSize'
-
-	function shmStat(fd Count, stat Count) returns Count
-		return __Raw.syscall2(linuxSysFstat, arg1: fd, arg2: stat)
-	end 'shmStat'
 
 	function shmMapFd(fd Count, bytes Count) returns Count
 		return __Raw.syscall6(linuxSysMmap, arg1: 0, arg2: bytes, arg3: linuxProtReadWrite, arg4: linuxMapShared, arg5: fd, arg6: noMappingOffset)
@@ -141,10 +137,6 @@ end 'shmAnswer'
 	let shmCreateMode = linuxSharedSegmentMode
 
 	let shmAdoptFlags = linuxOpenReadWrite
-
-	let shmStatBytes = linuxStatBytes
-
-	let shmStatSizeOffset = linuxStatSizeOffset
 
 	let shmNameTakenErrno = linuxEexist
 
@@ -169,10 +161,6 @@ end 'shmAnswer'
 		return checkedInt(__Raw.callImport2("ftruncate", arg1: fd, arg2: bytes))
 	end 'shmSize'
 
-	function shmStat(fd Count, stat Count) returns Count
-		return checkedInt(__Raw.callImport2("fstat", arg1: fd, arg2: stat))
-	end 'shmStat'
-
 	function shmMapFd(fd Count, bytes Count) returns Count
 		return checked(__Raw.callImport6("mmap", arg1: nullPointer, arg2: bytes, arg3: macosProtReadWrite, arg4: macosMapShared, arg5: fd, arg6: noMappingOffset))
 	end 'shmMapFd'
@@ -186,10 +174,6 @@ end 'shmAnswer'
 	let shmCreateMode = macosSharedSegmentMode
 
 	let shmAdoptFlags = macosOpenReadWrite
-
-	let shmStatBytes = macosStatBytes
-
-	let shmStatSizeOffset = macosStatSizeOffset
 
 	let shmNameTakenErrno = macosEexist
 
@@ -229,10 +213,10 @@ end 'shmAnswer'
 			if errnoOf(fd) == shmNotPublishedErrno then return shmAnswer(shmNotYetPublishedMagnitude)
 			return shmRefused
 		end 'unopened'
-		let stat = alloc(shmStatBytes)
-		let statted = shmStat(fd, stat: stat)
-		let size = __Raw.loadWord(stat, offset: shmStatSizeOffset)
-		free(stat)
+		let stat = newStat()
+		let statted = sysFstat(fd, stat: stat)
+		let size = statSize(stat)
+		freeUncounted(stat)
 		if failed(statted) or (size != 0 and size < bytes) 'unusable'
 			closeFd(fd)
 			return shmRefused

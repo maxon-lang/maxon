@@ -19,30 +19,10 @@
 	// eventfdWordBytes is what a read or a write of an eventfd moves, its 64-bit count.
 	let eventfdWordBytes = 8 as Count
 
-	let noRemaining = 0 as Count
-
 	let microsPerSecond = 1000000 as Count
 
 	// noSignalMask is the mask of a wait that leaves the thread's signals as they are.
 	let noSignalMask = 0 as Count
-
-	// newStack maps a stack whose pages the kernel commits as they are touched, its lowest page the guard, as a worker
-	// thread's (startThread).
-	function newStack() returns Count
-		let low = __Raw.syscall6(linuxSysMmap, arg1: 0, arg2: stackReserveBytes, arg3: linuxProtReadWrite, arg4: linuxMapAnonPrivate or linuxMapNoReserve, arg5: noFd, arg6: noMappingOffset)
-		if failed(low) then panic("out of memory: no address space for a green thread's stack")
-		if failed(__Raw.syscall3(linuxSysMprotect, arg1: low, arg2: stackGuardBytes, arg3: linuxProtNone)) 'unguarded'
-			panic("cannot guard a green thread's stack")
-		end 'unguarded'
-		return stackRecord(low, high: __Raw.wrappingAdd(low, right: stackReserveBytes), limit: low)
-	end 'newStack'
-
-	// releaseStack unmaps a stack's reserve, its record with it.
-	function releaseStack(stack Count)
-		if failed(__Raw.syscall2(linuxSysMunmap, arg1: __Raw.loadWord(stack, offset: pooledStackLowOffset), arg2: stackReserveBytes)) 'failed'
-			panic("a green thread's stack cannot be given back to the system")
-		end 'failed'
-	end 'releaseStack'
 
 	// stackGrew is false: the kernel commits a stack's pages as they are touched and does not say how many were, so a
 	// pooled stack keeps what its green threads touched, and only the cap on the pools bounds it.
@@ -55,14 +35,20 @@
 		return clockNanosInto(__Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockClockOffset))
 	end 'nanotime'
 
-	// sleepMicros sleeps the monitor for a number of microseconds, through the timespec of its block; a signal that ends the
-	// sleep early only shortens the round.
-	function sleepMicros(context Count, micros Count)
-		let time = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockClockOffset)
-		__Raw.storeWord(time, offset: 0, value: micros / microsPerSecond)
-		__Raw.storeWord(time, offset: wordBytes, value: (micros mod microsPerSecond) * nanosPerMicro)
-		_ = __Raw.syscall2(linuxSysNanosleep, arg1: time, arg2: noRemaining)
-	end 'sleepMicros'
+	// mapReserve maps a stack's reserve of a number of bytes, whose pages the kernel commits as they are touched, and gives its
+	// address or -errno; guardPage makes the lowest bytes of a block the guard, and unmapBlock gives a block back, each giving 0
+	// or -errno.
+	function mapReserve(bytes Count) returns Count
+		return __Raw.syscall6(linuxSysMmap, arg1: 0, arg2: bytes, arg3: linuxProtReadWrite, arg4: linuxMapAnonPrivate or linuxMapNoReserve, arg5: noFd, arg6: noMappingOffset)
+	end 'mapReserve'
+
+	function guardPage(low Count, bytes Count) returns Count
+		return __Raw.syscall3(linuxSysMprotect, arg1: low, arg2: bytes, arg3: linuxProtNone)
+	end 'guardPage'
+
+	function unmapBlock(block Count, bytes Count) returns Count
+		return __Raw.syscall2(linuxSysMunmap, arg1: block, arg2: bytes)
+	end 'unmapBlock'
 
 	// setThreadIdentity keeps what the monitor signals the running thread by, its thread id, and lets the signal through,
 	// as Go's minitSignalMask does: a thread starts with its creator's mask, and the main thread with the one its process
@@ -72,24 +58,10 @@
 	function setThreadIdentity(context Count)
 		__Raw.storeWord(context, offset: contextThreadOffset, value: __Raw.syscall0(linuxSysGettid))
 		// A watched interrupt is let through too, as its watch let it through to the thread that made it (interrupts.maxon).
-		var preemption = ((1 as Count) shl (linuxSigurg - 1)) or (interruptsWatched(context) shr 1)
-		if failed(__Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigUnblock, arg2: __Raw.addressOf(preemption), arg3: 0, arg4: linuxSignalMaskBytes)) 'refused'
+		if not unblockSignals(((1 as Count) shl (linuxSigurg - 1)) or (interruptsWatched(context) shr 1)) 'refused'
 			panic("cannot let the preemption signal through to a thread")
 		end 'refused'
 	end 'setThreadIdentity'
-
-	// initPreemption makes rt.preemptHandler the action of the preemption signal for every thread, on the thread's signal
-	// stack, with the system calls it breaks off made again where the kernel can.
-	function initPreemption()
-		let action = alloc(linuxSigactionBytes)
-		__Raw.storeWord(action, offset: linuxSigactionHandlerOffset, value: __Raw.preemptHandlerAddress())
-		__Raw.storeWord(action, offset: linuxSigactionFlagsOffset, value: linuxPreemptActionFlags)
-		__Raw.storeWord(action, offset: linuxSigactionRestorerOffset, value: __Raw.signalReturnAddress())
-		if failed(__Raw.syscall4(linuxSysRtSigaction, arg1: linuxSigurg, arg2: action, arg3: 0, arg4: linuxSignalMaskBytes)) 'refused'
-			panic("cannot set the preemption signal's action")
-		end 'refused'
-		free(action)
-	end 'initPreemption'
 
 	// signalNanos is the monotonic clock in nanoseconds, read in the preemption signal's handler through the timespec of the
 	// thread's block, whose words the stopped code may be reading a clock through, so they are put back.
@@ -168,7 +140,7 @@
 			let got = __Raw.syscall4(linuxSysEpollWait, arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: events, arg3: eventSlots, arg4: eventWaitArgument(context, delay: delay))
 		#endif
 		if failed(got) 'failed'
-			if errnoOf(got) == linuxEintr then return noGreen
+			if interrupted(got) then return noGreen
 			panic("the event queue's wait failed")
 		end 'failed'
 		var list = noGreen

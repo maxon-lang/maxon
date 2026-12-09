@@ -89,15 +89,6 @@
 		return __Raw.loadWord32(pipes, offset: pipeWriteEndOffset if writeEnd else 0)
 	end 'pipeFd'
 
-	// isProgramAt is whether a zero-terminated path names a file that is not a directory.
-	function isProgramAt(cPath Count) returns bool
-		let stat = alloc(linuxStatBytes)
-		let result = statCString(cPath, stat: stat)
-		let mode = __Raw.loadWord32(stat, offset: linuxStatModeOffset)
-		free(stat)
-		return not failed(result) and (mode and linuxModeTypeMask) != linuxModeDirectory
-	end 'isProgramAt'
-
 	// joinedPath is a new zero-terminated path of the bytes of a directory, a separator and a name.
 	function joinedPath(directory Count, directoryLength Count, name Count, nameLength Count) returns Count
 		let path = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(directoryLength, right: nameLength), right: 2))
@@ -259,13 +250,9 @@
 	// execve that succeeded closes it.
 	function execErrno(run Count) returns Count
 		let status = pipeFd(fieldAt(run, offset: runStatusPipeOffset), writeEnd: false)
-		while true 'read'
-			let got = __Raw.syscall3(linuxSysRead, arg1: status, arg2: fieldAt(run, offset: runExecErrnoOffset), arg3: wordBytes)
-			if failed(got) and errnoOf(got) == linuxEintr then continue 'read'
-			closeFd(status)
-			if got == wordBytes then return __Raw.loadWord(run, offset: runExecErrnoOffset)
-			return 0
-		end 'read'
+		let got = readRetrying(status, buffer: fieldAt(run, offset: runExecErrnoOffset), length: wordBytes)
+		closeFd(status)
+		if got == wordBytes then return __Raw.loadWord(run, offset: runExecErrnoOffset)
 		return 0
 	end 'execErrno'
 
@@ -283,10 +270,10 @@
 	// it took the child, what the system measured of the child in the wait's usage: the one way a child that has a wait is waited
 	// for, so that every reap of it measures it. It gives the pid, 0 for a child that has not ended, or -errno.
 	function waitMeasured(pid Count, wait Count, options Count) returns Count
-		let rusage = alloc(linuxRusageBytes)
+		let rusage = allocUncounted(linuxRusageBytes)
 		let result = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: fieldAt(wait, offset: waitStatusOffset), arg3: options, arg4: rusage)
 		if result == pid then noteRusage(fieldAt(wait, offset: waitUsageOffset), rusage: rusage)
-		free(rusage)
+		freeUncounted(rusage)
 		return result
 	end 'waitMeasured'
 
@@ -295,7 +282,7 @@
 		let wait = fieldAt(run, offset: runWaitOffset)
 		while true 'wait'
 			let result = waitMeasured(pid, wait: wait, options: noWaitOptions)
-			if not (failed(result) and errnoOf(result) == linuxEintr) then return __Raw.loadWord32(fieldAt(wait, offset: waitStatusOffset), offset: 0)
+			if not interrupted(result) then return __Raw.loadWord32(fieldAt(wait, offset: waitStatusOffset), offset: 0)
 		end 'wait'
 		return 0
 	end 'reap'
@@ -305,7 +292,7 @@
 	function childWaited(wait Count, child Count, options Count) returns bool
 		while true 'wait'
 			let result = waitMeasured(child, wait: wait, options: options)
-			if failed(result) and errnoOf(result) == linuxEintr then continue 'wait'
+			if interrupted(result) then continue 'wait'
 			if failed(result) then panic("cannot wait for a child that has not been waited for")
 			if result == child then markReaped(wait)
 			return result == child
@@ -317,7 +304,7 @@
 	// not, and a pid that is not a child of this process, one that something else waited for, is gone.
 	function orphanEnded(pid Count) returns bool
 		let result = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: 0, arg3: waitNoHang, arg4: noUsage)
-		if failed(result) then return errnoOf(result) != linuxEintr
+		if failed(result) then return not interrupted(result)
 		return result == pid
 	end 'orphanEnded'
 
@@ -326,7 +313,7 @@
 	function orphanReap(pid Count)
 		while true 'wait'
 			let result = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: 0, arg3: noWaitOptions, arg4: noUsage)
-			if not (failed(result) and errnoOf(result) == linuxEintr) then return
+			if not interrupted(result) then return
 		end 'wait'
 	end 'orphanReap'
 
@@ -350,11 +337,6 @@
 	function signalGroup(pid Count, signal Count) returns Count
 		return __Raw.syscall2(linuxSysKill, arg1: __Raw.wrappingSub(0, right: pid), arg2: signal)
 	end 'signalGroup'
-
-	// noSuchGroup is whether the result of signalGroup says that the group has no member.
-	function noSuchGroup(result Count) returns bool
-		return failed(result) and errnoOf(result) == linuxEsrch
-	end 'noSuchGroup'
 
 	// openStreamFile is the fd of the file that the bytes of a path name, open to read an existing file, or made or emptied for
 	// writing, closed on exec, or -errno.

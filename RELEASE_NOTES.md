@@ -112,6 +112,12 @@ release's version as its heading when the release is cut.
 
 ### Fixed
 
+- A call that asks the system about a path or an open file keeps its scratch (the system's status record, a C or UTF-16
+  copy of the path, a link's target, a signal's action) out of `HeapStats`' counts, as every record of the runtime's that the
+  program never owns is kept out: `File.exists`, `File.info`, `File.modeWord`, `File.readLink`, `File.setTimes`,
+  `Directory.isDirectory`, `Directory.exists`, a file's size, and on Windows every call that takes a path. Each counted
+  an allocation or two, on Linux and macOS a status record and on Windows its path, and since the call can resume on another
+  thread, the thread that freed the scratch was not always the one that counted it.
 - A program that keeps more services live at once than the service table holds (about 67 million) ends with `fatal error:
   more services live at once than the service table holds` and exit code 70, as one with more log sinks than their table holds
   does. It ended with that text as a `panic:` and exit code 1.

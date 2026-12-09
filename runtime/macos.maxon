@@ -31,14 +31,6 @@
 
 	let fifoPollMostMs = 50 as Count
 
-	// The bytes of a path that the runtime reads: the separator, the other one that FilePath.from turns into it, as maxon's
-	// does, and the terminator of a C string.
-	let slashByte = 0x2F as Byte
-
-	let terminatorByte = 0 as Byte
-
-	let dotEntryByte = 0x2E as Byte
-
 	// failed is whether what a call returned is -errno, a word in the last page of the address space, which checked makes
 	// of a libSystem function's failure, as a Linux system call gives it.
 	function failed(result Count) returns bool
@@ -56,66 +48,6 @@
 		return 0
 	end 'osErrorOf'
 
-	// writeAll writes the bytes at an address to an fd, as many calls as the kernel takes, and gives the errno that
-	// stopped it, or 0.
-	function writeAll(fd Count, data Count, length Count) returns Count
-		var done = 0 as Count
-		while done < length 'write'
-			let written = sysWrite(fd, data: __Raw.wrappingAdd(data, right: done), length: length - done)
-			if failed(written) 'failed'
-				if interrupted(written) then continue 'write'
-				return errnoOf(written)
-			end 'failed'
-			done = __Raw.wrappingAdd(done, right: written)
-		end 'write'
-		return 0
-	end 'writeAll'
-
-	// writeHandle writes a string to an fd, all of it.
-	function writeHandle(handle Count, text String)
-		_ = writeAll(handle, data: __Raw.stringBytes(text), length: __Raw.stringLength(text))
-	end 'writeHandle'
-
-	// osPathFrom is a path with the native separator in place of the other one; a macOS path may hold any other byte.
-	function osPathFrom(path String, errorAddress Count) returns String
-		let length = __Raw.stringLength(path)
-		let source = __Raw.stringBytes(path)
-		let failure = fileURLFailure(source, length: length)
-		if failure != 0 'url'
-			__Raw.storeWord(errorAddress, offset: 0, value: failure)
-			return noString()
-		end 'url'
-		let start = fileURLPathStart(source, length: length)
-		let dest = __Raw.stringRoom(length)
-		let written = copyPathBytes(source, at: start, length: length, dest: dest, other: backslashByte as Count, native: slashByte as Count, decodes: start > 0)
-		succeed(errorAddress)
-		return ownedString(dest, length: written, ascii: asciiBytes(dest, length: written))
-	end 'osPathFrom'
-
-	// readFileRoom is the whole content of a file in a string room that the caller owns: it stores the length at lengthAddress and
-	// gives the room, or sets the error word and gives nothing to use.
-	function readFileRoom(path String, lengthAddress Count, errorAddress Count) returns Count
-		let fd = openReading(path)
-		if failed(fd) 'open'
-			endWithError(errorAddress, osError: errnoOf(fd), table: fileAccessFailures())
-			return 0
-		end 'open'
-		let stat = newStat()
-		enterBlocking()
-		let statted = sysFstat(fd, stat: stat)
-		exitBlocking()
-		let size = statSize(stat)
-		free(stat)
-		if failed(statted) 'sized'
-			closeFd(fd)
-			endWithError(errorAddress, osError: errnoOf(statted), table: fileAccessFailures())
-			return 0
-		end 'sized'
-		let room = readRoomToEnd(fd, size: size, lengthAddress: lengthAddress, errorAddress: errorAddress)
-		closeFd(fd)
-		return room
-	end 'readFileRoom'
-
 	// writeFile replaces a file with bytes at an address, and gives the errno that stopped it, or 0. The mode applies to a file
 	// that it creates; one that is there keeps its own.
 	function writeFile(path String, data Count, length Count, executable bool) returns Count
@@ -127,38 +59,6 @@
 		closeFd(fd)
 		return errno
 	end 'writeFile'
-
-	function osIsDirectory(path String) returns bool
-		let cPath = cPathOf(path)
-		let directory = directoryAt(cPath)
-		freeUncounted(cPath)
-		return directory
-	end 'osIsDirectory'
-
-	// directoryAt is whether a directory is at a zero-terminated path.
-	function directoryAt(cPath Count) returns bool
-		let stat = newStat()
-		let result = statCString(cPath, stat: stat)
-		let directory = not failed(result) and statIsDirectory(stat)
-		free(stat)
-		return directory
-	end 'directoryAt'
-
-	// osExists is whether a file or a directory is at a path: it has a status.
-	function osExists(path String) returns bool
-		let stat = newStat()
-		let result = statPath(path, stat: stat)
-		free(stat)
-		return not failed(result)
-	end 'osExists'
-
-	// osEntryExists is whether an entry is at a path, a symbolic link whose target is gone among them: lstat reads it.
-	function osEntryExists(path String) returns bool
-		let stat = newStat()
-		let result = linkStat(path, stat: stat)
-		free(stat)
-		return not failed(result)
-	end 'osEntryExists'
 
 	// osCreateDirectory makes a directory and the parents it is missing, each prefix that ends before a separator first,
 	// and gives whether the directory is there after it. A directory that is there already fails to be made, which is no
@@ -178,38 +78,12 @@
 		return osIsDirectory(path)
 	end 'osCreateDirectory'
 
-	// isDotName is whether the zero-terminated name of a directory entry is `.` or `..`, which a listing leaves out.
-	function isDotName(name Count) returns bool
-		if __Raw.loadByte(name, offset: 0) != dotEntryByte then return false
-		let second = __Raw.loadByte(name, offset: 1)
-		return second == terminatorByte or (second == dotEntryByte and __Raw.loadByte(name, offset: 2) == terminatorByte)
-	end 'isDotName'
-
-	// pushEntryPath puts a new string of the path joined to the zero-terminated name of an entry at the end of an array of
-	// strings: a separator goes between them unless the path is empty or ends with one.
-	function pushEntryPath(entries Count, path String, name Count)
-		let pathLength = __Raw.stringLength(path)
-		let pathBytes = __Raw.stringBytes(path)
-		let nameLength = cLength(name)
-		let separate = pathLength != 0 and __Raw.loadByte(pathBytes, offset: pathLength - 1) != slashByte
-		var length = __Raw.wrappingAdd(pathLength, right: nameLength)
-		if separate then length = __Raw.wrappingAdd(length, right: 1)
-		let bytes = __Raw.stringRoom(length)
-		if pathLength != 0 then copyBytes(pathBytes, target: bytes, count: pathLength)
-		var at = pathLength
-		if separate then at = storeNextByte(bytes, offset: at, value: slashByte)
-		if nameLength != 0 then copyBytes(name, target: __Raw.wrappingAdd(bytes, right: at), count: nameLength)
-		stringArrayPush(entries, room: bytes, textLength: length)
-	end 'pushEntryPath'
-
 	// failedCall is what a libSystem function that fails returns, -1.
 	let failedCall = 0xFFFFFFFFFFFFFFFF as Count
 
 	// noAttributes is the default attributes of a mutex or a condition, and noOldAction the action sigaction is not asked
 	// to give back.
 	let noAttributes = 0 as Count
-
-	let noOldAction = 0 as Count
 
 	// nullPointer is the address a libSystem function that finds nothing gives, or that a caller passes for none.
 	let nullPointer = 0 as Count
@@ -296,64 +170,135 @@
 		return checked(__Raw.callImport3("write", arg1: fd, arg2: data, arg3: length))
 	end 'sysWrite'
 
-	// ignoreBrokenPipes makes SIGPIPE's action SIG_IGN, whatever the process inherited, so that a write to a pipe or socket
-	// whose reader has gone fails with EPIPE (endOnBrokenStandardStream ends the process for standard output and error). A
-	// child gets the default action back (POSIX_SPAWN_SETSIGDEF, defaultSignals).
-	function ignoreBrokenPipes()
-		if not setBrokenPipeAction(macosSigIgnore) then panic("cannot set the action of SIGPIPE")
-	end 'ignoreBrokenPipes'
-
 	// dieOfBrokenPipe ends the process by SIGPIPE, as Go's dieFromSignal does: the default action, the signal let through to
 	// this thread and sent to it.
 	function dieOfBrokenPipe()
 		_ = setBrokenPipeAction(macosSigDefault)
-		var pipeSignal = (1 as Count) shl (macosSigpipe - 1)
-		_ = __Raw.callImport3("pthread_sigmask", arg1: macosSigUnblock, arg2: __Raw.addressOf(pipeSignal), arg3: noOldMask)
+		_ = unblockSignals((1 as Count) shl (macosSigpipe - 1))
 		_ = __Raw.callImport2("pthread_kill", arg1: __Raw.callImport0("pthread_self"), arg2: macosSigpipe)
 		exitProcess(brokenPipeExitCode)
 	end 'dieOfBrokenPipe'
 
-	// setBrokenPipeAction makes SIG_DFL or SIG_IGN the action of SIGPIPE for every thread, and is whether the system took it.
-	function setBrokenPipeAction(handler Count) returns bool
-		let action = alloc(macosSigactionBytes)
-		__Raw.storeWord(action, offset: macosSigactionHandlerOffset, value: handler)
-		__Raw.storeWord32(action, offset: macosSigactionMaskOffset, value: 0)
-		__Raw.storeWord32(action, offset: macosSigactionFlagsOffset, value: 0)
-		let result = intResult(__Raw.callImport3("sigaction", arg1: macosSigpipe, arg2: action, arg3: noOldAction))
-		free(action)
-		return result == 0
-	end 'setBrokenPipeAction'
+	// The names that the bodies macOS shares with Linux (posix.maxon), the event layer and the sockets read: errnos, the
+	// layout of a struct stat and a timespec, the room of a path, and the signals and handlers of an action.
+	let eintr = macosEintr
 
-	function sysFstat(fd Count, stat Count) returns Count
-		return checkedInt(__Raw.callImport2("fstat", arg1: fd, arg2: stat))
-	end 'sysFstat'
+	let eagain = macosEagain
 
-	// interrupted is whether a call failed because a signal broke it off, so that it is made again.
-	function interrupted(result Count) returns bool
-		return failed(result) and errnoOf(result) == macosEintr
-	end 'interrupted'
+	let einval = macosEinval
 
-	// unready is whether a read failed because the fd has nothing yet.
-	function unready(result Count) returns bool
-		return failed(result) and errnoOf(result) == macosEagain
-	end 'unready'
+	let esrch = macosEsrch
 
-	// newStat is room for a struct stat, which statSize and statIsDirectory read.
-	function newStat() returns Count
-		return alloc(macosStatBytes)
-	end 'newStat'
+	let epipe = macosEpipe
 
-	function statSize(stat Count) returns Count
-		return __Raw.loadWord(stat, offset: macosStatSizeOffset)
-	end 'statSize'
+	let statRecordBytes = macosStatBytes
 
+	let statSizeOffset = macosStatSizeOffset
+
+	let statInodeOffset = macosStatInodeOffset
+
+	let statAccessedOffset = macosStatAccessedOffset
+
+	let statAccessedNanosOffset = macosStatAccessedNanosOffset
+
+	let statModifiedOffset = macosStatModifiedOffset
+
+	let statModifiedNanosOffset = macosStatModifiedNanosOffset
+
+	let modeTypeMask = macosModeTypeMask
+
+	let modeDirectory = macosModeDirectory
+
+	let modeCharacter = macosModeCharacter
+
+	let modeOwnerWrite = macosModeOwnerWrite
+
+	let timespecBytes = macosTimespecBytes
+
+	let timespecNanosOffset = macosTimespecNanosOffset
+
+	let pathRoomBytes = macosPathBytes
+
+	let sigactionBytes = macosSigactionBytes
+
+	let brokenPipeSignal = macosSigpipe
+
+	let signalIgnore = macosSigIgnore
+
+	let openNonblock = macosOpenNonblock
+
+	let preemptionSignal = macosSigurg
+
+	let preemptActionFlags = macosPreemptActionFlags
+
+	// statMode is the kind and permission bits of a struct stat, and statDevice the device of its file, 32 bits.
 	function statMode(stat Count) returns Count
 		return __Raw.loadWord16(stat, offset: macosStatModeOffset)
 	end 'statMode'
 
-	function statIsDirectory(stat Count) returns bool
-		return (statMode(stat) and macosModeTypeMask) == macosModeDirectory
-	end 'statIsDirectory'
+	function statDevice(stat Count) returns Count
+		return __Raw.loadWord32(stat, offset: macosStatDeviceOffset)
+	end 'statDevice'
+
+	// The calls the shared bodies make, each giving what libSystem returned or -errno, read before exitBlocking where the caller
+	// holds the blocking bracket: statCString fills a struct stat of a zero-terminated path, of a symbolic link itself (lstat)
+	// where followLinks is false, in the blocking bracket.
+	function sysFstat(fd Count, stat Count) returns Count
+		return checkedInt(__Raw.callImport2("fstat", arg1: fd, arg2: stat))
+	end 'sysFstat'
+
+	function statCString(cPath Count, stat Count, followLinks bool) returns Count
+		enterBlocking()
+		var result = 0 as Count
+		if followLinks 'follow'
+			result = checkedInt(__Raw.callImport2("stat", arg1: cPath, arg2: stat))
+		end 'follow' else 'link'
+			result = checkedInt(__Raw.callImport2("lstat", arg1: cPath, arg2: stat))
+		end 'link'
+		exitBlocking()
+		return result
+	end 'statCString'
+
+	function setTimesCall(cPath Count, times Count) returns Count
+		return checkedInt(__Raw.callImport4("utimensat", arg1: atCwd(), arg2: cPath, arg3: times, arg4: noFlags))
+	end 'setTimesCall'
+
+	function readLinkCall(cPath Count, buffer Count, room Count) returns Count
+		return checkedInt(__Raw.callImport3("readlink", arg1: cPath, arg2: buffer, arg3: room))
+	end 'readLinkCall'
+
+	// storeCreatedTime stores at created and createdNanos the time when the file was made, which macOS's struct stat holds, whole
+	// seconds and the nanoseconds past them, and gives 0.
+	function storeCreatedTime(cPath Count, stat Count, created Count, createdNanos Count) returns Count
+		__Raw.storeWord(created, offset: 0, value: __Raw.loadWord(stat, offset: macosStatCreatedOffset))
+		__Raw.storeWord(createdNanos, offset: 0, value: __Raw.loadWord32(stat, offset: macosStatCreatedNanosOffset))
+		return 0
+	end 'storeCreatedTime'
+
+	// fdStatusFlags is an fd's status flags (F_GETFL) or -errno, which setFdStatusFlags sets (F_SETFL).
+	function fdStatusFlags(fd Count) returns Count
+		return checkedInt(__Raw.callImport3("fcntl", arg1: fd, arg2: macosFcntlGetFlags, arg3: 0))
+	end 'fdStatusFlags'
+
+	function setFdStatusFlags(fd Count, flags Count)
+		_ = __Raw.callImport3("fcntl", arg1: fd, arg2: macosFcntlSetFlags, arg3: flags)
+	end 'setFdStatusFlags'
+
+	// unblockSignals lets the signals of a set through to the running thread, and is whether the system took the mask.
+	function unblockSignals(set Count) returns bool
+		var through = set
+		return intResult(__Raw.callImport3("pthread_sigmask", arg1: macosSigUnblock, arg2: __Raw.addressOf(through), arg3: noOldMask)) == 0
+	end 'unblockSignals'
+
+	// signalActionTaken makes a handler, with flags, the action of a signal for every thread, through the struct sigaction at
+	// action, which it fills, and keeps the action it replaces at found unless that is noOldAction; it is whether the system took
+	// it. libSystem's sigaction supplies the trampoline. The mask, 32 bits, and the flags after it are one word.
+	function signalActionTaken(signal Count, handler Count, flags Count, action Count, found Count) returns bool
+		__Raw.storeWord(action, offset: macosSigactionHandlerOffset, value: handler)
+		__Raw.storeWord32(action, offset: macosSigactionMaskOffset, value: 0)
+		__Raw.storeWord32(action, offset: macosSigactionFlagsOffset, value: flags)
+		return intResult(__Raw.callImport3("sigaction", arg1: signal, arg2: action, arg3: found)) == 0
+	end 'signalActionTaken'
 
 	// openPathBytes is the fd of the file that the bytes of a path name, opened with flags, or -errno; open is variadic, so the
 	// mode is passed on the stack. A call that may block reads errno before exitBlocking, which may move the green thread to
@@ -415,19 +360,6 @@
 		return openFileBytes(path, length: length, how: openToAppend, osErrorAddress: osErrorAddress)
 	end 'openLogFile'
 
-	// logFileIdentity writes the identity of the file of an fd, its device and its inode (fstat), as two words at identity, and
-	// gives the errno of the fstat, or 0.
-	function logFileIdentity(fd Count, identity Count) returns Count
-		let stat = newStat()
-		enterBlocking()
-		let statted = sysFstat(fd, stat: stat)
-		exitBlocking()
-		__Raw.storeWord(identity, offset: 0, value: __Raw.loadWord32(stat, offset: macosStatDeviceOffset))
-		__Raw.storeWord(identity, offset: wordBytes, value: __Raw.loadWord(stat, offset: macosStatInodeOffset))
-		free(stat)
-		return osErrorOf(statted)
-	end 'logFileIdentity'
-
 	// closeFileHandle closes the fd of an owned file handle in the blocking bracket, since a close may wait on its file system (a
 	// flush to NFS or SMB, a macFUSE daemon's), and gives its errno, read before exitBlocking, or 0. A close that a signal breaks
 	// off has still freed the fd, so it is not made again.
@@ -447,23 +379,14 @@
 	// a read that waited for that end of file would wait for good. Their reads and writes block, in the blocking bracket. No
 	// fd of macOS must wait there, so the open is never unwaited.
 	function fileEntryOf(fd Count, path Count, length Count, unwaitedAddress Count) returns Count
-		let stat = newStat()
-		enterBlocking()
-		let statted = sysFstat(fd, stat: stat)
-		exitBlocking()
-		let kind = statMode(stat) and macosModeTypeMask
-		free(stat)
-		if not failed(statted) and kind == macosModeFifo 'fifo'
+		var kind as Count
+		if not fdKind(fd, kind: kind) then return noEntry
+		if kind == macosModeFifo 'fifo'
 			readWithoutWaitingForClose(fd)
 			return noEntry
 		end 'fifo'
-		if failed(statted) or not (kind == macosModeSocket or kind == macosModeCharacter) then return noEntry
-		let flags = intResult(__Raw.callImport3("fcntl", arg1: fd, arg2: macosFcntlGetFlags, arg3: 0))
-		if failed(flags) then return noEntry
-		_ = __Raw.callImport3("fcntl", arg1: fd, arg2: macosFcntlSetFlags, arg3: flags or macosOpenNonblock)
-		let entry = eventRegister(fd)
-		if entry == noEntry then _ = __Raw.callImport3("fcntl", arg1: fd, arg2: macosFcntlSetFlags, arg3: flags)
-		return entry
+		if not (kind == macosModeSocket or kind == macosModeCharacter) then return noEntry
+		return nonblockingEntry(fd)
 	end 'fileEntryOf'
 
 	// readWithoutWaitingForClose makes a FIFO's fd that only reads non-blocking, so that readFileHandle never sleeps in read(2)
@@ -474,9 +397,9 @@
 	// FIFOs off kqueue on darwin, whose readers get no event for that close (issue 24164), and reads them with a blocking read. An
 	// fd that also writes keeps blocking, since its writes would then fail with EAGAIN.
 	function readWithoutWaitingForClose(fd Count)
-		let flags = intResult(__Raw.callImport3("fcntl", arg1: fd, arg2: macosFcntlGetFlags, arg3: 0))
+		let flags = fdStatusFlags(fd)
 		if failed(flags) or (flags and macosOpenAccessMask) != macosOpenReadAccess then return
-		_ = __Raw.callImport3("fcntl", arg1: fd, arg2: macosFcntlSetFlags, arg3: flags or macosOpenNonblock)
+		setFdStatusFlags(fd, flags: flags or macosOpenNonblock)
 	end 'readWithoutWaitingForClose'
 
 	// readFileHandle is one read of up to length bytes of an open file's fd that does not wait on the event queue, in the
@@ -543,19 +466,6 @@
 		return result
 	end 'fullSync'
 
-	// sizeOfFileHandle stores the size of an open file's fd, by fstat, at sizeAddress: the errno that it fails with, read before
-	// exitBlocking, or 0.
-	function sizeOfFileHandle(fd Count, sizeAddress Count) returns Count
-		let stat = newStat()
-		enterBlocking()
-		let statted = sysFstat(fd, stat: stat)
-		let osError = osErrorOf(statted)
-		exitBlocking()
-		__Raw.storeWord(sizeAddress, offset: 0, value: __Raw.loadWord(stat, offset: macosStatSizeOffset))
-		free(stat)
-		return osError
-	end 'sizeOfFileHandle'
-
 	// positionOfFileHandle stores the position of an open file's fd, by an lseek of 0 from SEEK_CUR, at positionAddress: the
 	// errno that it fails with, read before exitBlocking, or 0.
 	function positionOfFileHandle(fd Count, positionAddress Count) returns Count
@@ -583,12 +493,6 @@
 		return osErrorOf(result)
 	end 'lockFileHandle'
 
-	// lockHeldByAnother is whether a lock's errno says that another open file description holds a lock that keeps it out:
-	// EWOULDBLOCK, which is EAGAIN on macOS.
-	function lockHeldByAnother(errno Count) returns bool
-		return errno == macosEagain
-	end 'lockHeldByAnother'
-
 	// unlockFileHandle is flock's LOCK_UN of an open file's fd, made again after a signal: the errno or 0.
 	function unlockFileHandle(fd Count) returns Count
 		var result = checkedInt(__Raw.callImport2("flock", arg1: fd, arg2: flockUnlock))
@@ -597,22 +501,6 @@
 		end 'again'
 		return osErrorOf(result)
 	end 'unlockFileHandle'
-
-	// statPath fills a struct stat of the file a path names and gives 0, or gives -errno, as statCString does for a
-	// zero-terminated path.
-	function statPath(path String, stat Count) returns Count
-		let cPath = cPathOf(path)
-		let result = statCString(cPath, stat: stat)
-		freeUncounted(cPath)
-		return result
-	end 'statPath'
-
-	function statCString(cPath Count, stat Count) returns Count
-		enterBlocking()
-		let result = checkedInt(__Raw.callImport2("stat", arg1: cPath, arg2: stat))
-		exitBlocking()
-		return result
-	end 'statCString'
 
 	// makeDirectory makes the directory of a zero-terminated path, which may fail.
 	function makeDirectory(cPath Count)
@@ -820,19 +708,19 @@
 			endWithError(errorAddress, osError: errnoOf(fd), table: resolveFailures())
 			return 0
 		end 'refused'
-		let buffer = alloc(macosPathBytes)
+		let buffer = allocUncounted(macosPathBytes)
 		enterBlocking()
 		let result = checkedInt(__Raw.callImport3("fcntl", arg1: fd, arg2: macosFcntlGetPath, arg3: buffer))
 		closeFd(fd)
 		exitBlocking()
 		if failed(result) 'unnamed'
-			free(buffer)
+			freeUncounted(buffer)
 			failWith(errorAddress, errorCase: managedDirectoryResolveFailed)
 			return 0
 		end 'unnamed'
 		let bytes = bytesNew()
 		appendBytesOf(bytes, address: buffer, length: cLength(buffer))
-		free(buffer)
+		freeUncounted(buffer)
 		succeed(errorAddress)
 		return bytes
 	end 'directoryResolve'
@@ -856,109 +744,6 @@
 		freeUncounted(cPath)
 		endDirectoryDelete(errorAddress, osError: osErrorOf(result), notDirectory: macosEnotdir, path: path)
 	end 'osDeleteDirectory'
-
-	// osFileMode is the word of a file's kind and permission bits (posixModeWord), of the link itself where followLinks is
-	// false (lstat).
-	function osFileMode(path String, followLinks bool, errorAddress Count) returns Count
-		let stat = newStat()
-		var result = 0 as Count
-		if followLinks 'follow'
-			result = statPath(path, stat: stat)
-		end 'follow' else 'link'
-			result = linkStat(path, stat: stat)
-		end 'link'
-		let osError = osErrorOf(result)
-		if osError != 0 'failed'
-			free(stat)
-			endWithError(errorAddress, osError: osError, table: fileAccessFailures())
-			return 0
-		end 'failed'
-		let mode = statMode(stat)
-		free(stat)
-		succeed(errorAddress)
-		return posixModeWord(mode)
-	end 'osFileMode'
-
-	// osSetTimes sets the times a file was last read and written, as Go's os.Chtimes does: utimensat, which follows a link and
-	// keeps the nanoseconds as far as the file system does, where utimes would cut them to microseconds. A time the file system
-	// cannot hold fails.
-	function osSetTimes(path String, accessed Count, accessedNanos Count, modified Count, modifiedNanos Count, errorAddress Count)
-		let cPath = cPathOf(path)
-		let times = allocUncounted(macosTimespecBytes + macosTimespecBytes)
-		__Raw.storeWord(times, offset: 0, value: accessed)
-		__Raw.storeWord(times, offset: macosTimespecNanosOffset, value: accessedNanos)
-		__Raw.storeWord(times, offset: macosTimespecBytes, value: modified)
-		__Raw.storeWord(times, offset: macosTimespecBytes + macosTimespecNanosOffset, value: modifiedNanos)
-		enterBlocking()
-		let result = checkedInt(__Raw.callImport4("utimensat", arg1: atCwd(), arg2: cPath, arg3: times, arg4: noFlags))
-		exitBlocking()
-		freeUncounted(times)
-		freeUncounted(cPath)
-		endWithError(errorAddress, osError: osErrorOf(result), table: fileAccessFailures())
-	end 'osSetTimes'
-
-	// linkStat fills stat with what lstat reads of path: of a symbolic link, the link itself.
-	function linkStat(path String, stat Count) returns Count
-		let cPath = cPathOf(path)
-		enterBlocking()
-		let result = checkedInt(__Raw.callImport2("lstat", arg1: cPath, arg2: stat))
-		exitBlocking()
-		freeUncounted(cPath)
-		return result
-	end 'linkStat'
-
-	// osReadLink is the text a symbolic link holds, by readlink: EINVAL, a path that is no link, is notALink.
-	function osReadLink(path String, errorAddress Count) returns String
-		let cPath = cPathOf(path)
-		let buffer = allocUncounted(macosPathBytes)
-		enterBlocking()
-		let length = checkedInt(__Raw.callImport3("readlink", arg1: cPath, arg2: buffer, arg3: macosPathBytes))
-		exitBlocking()
-		freeUncounted(cPath)
-		if failed(length) 'refused'
-			freeUncounted(buffer)
-			if errnoOf(length) == macosEinval 'notALink'
-				failWith(errorAddress, errorCase: linkNotALink)
-				return noString()
-			end 'notALink'
-			endWithError(errorAddress, osError: errnoOf(length), table: linkFailures())
-			return noString()
-		end 'refused'
-		let text = __Raw.stringRoom(length)
-		copyBytes(buffer, target: text, count: length)
-		freeUncounted(buffer)
-		succeed(errorAddress)
-		return stringOfRoom(text, length: length)
-	end 'osReadLink'
-
-	// osFileStat is the time a file was last written, in Unix seconds, a signed word that is negative before 1970 as libSystem
-	// keeps it, and stores its size, the times it was made and last read (each as its seconds and the nanoseconds past them), the
-	// nanoseconds of the time last written and a word of its attributes (infoDirectoryFlag, infoReadOnlyFlag) at the addresses
-	// given. macOS's struct stat holds the time a file was made.
-	function osFileStat(path String, size Count, created Count, createdNanos Count, accessed Count, accessedNanos Count, modifiedNanos Count, attributes Count, errorAddress Count) returns Count
-		let stat = newStat()
-		let osError = osErrorOf(statPath(path, stat: stat))
-		if osError != 0 'failed'
-			free(stat)
-			endWithError(errorAddress, osError: osError, table: fileAccessFailures())
-			return 0
-		end 'failed'
-		let mode = statMode(stat)
-		var flags = 0 as Count
-		if (mode and macosModeTypeMask) == macosModeDirectory then flags = flags or infoDirectoryFlag
-		if (mode and macosModeOwnerWrite) == 0 then flags = flags or infoReadOnlyFlag
-		__Raw.storeWord(size, offset: 0, value: statSize(stat))
-		__Raw.storeWord(created, offset: 0, value: __Raw.loadWord(stat, offset: macosStatCreatedOffset))
-		__Raw.storeWord(createdNanos, offset: 0, value: __Raw.loadWord32(stat, offset: macosStatCreatedNanosOffset))
-		__Raw.storeWord(accessed, offset: 0, value: __Raw.loadWord(stat, offset: macosStatAccessedOffset))
-		__Raw.storeWord(accessedNanos, offset: 0, value: __Raw.loadWord32(stat, offset: macosStatAccessedNanosOffset))
-		__Raw.storeWord(attributes, offset: 0, value: flags)
-		__Raw.storeWord(modifiedNanos, offset: 0, value: __Raw.loadWord32(stat, offset: macosStatModifiedNanosOffset))
-		let modified = __Raw.loadWord(stat, offset: macosStatModifiedOffset)
-		free(stat)
-		succeed(errorAddress)
-		return modified
-	end 'osFileStat'
 
 	// osList is the path joined to the name of each entry of a directory, `.` and `..` left out, in the order libSystem
 	// gives. readdir gives no entry at the end and on a failure alike, which errno, cleared before it, tells apart.
@@ -1085,25 +870,4 @@
 			filled = __Raw.wrappingAdd(filled, right: request)
 		end 'fill'
 	end 'fillEntropy'
-
-	// readStandardInput reads up to count bytes of standard input to room and gives how many it read: 0 at the end of the
-	// stream, which a failure is as well.
-	function readStandardInput(room Count, count Count) returns Count
-		enterBlocking()
-		var got = sysRead(stdinFd, buffer: room, length: count)
-		while interrupted(got) 'again'
-			got = sysRead(stdinFd, buffer: room, length: count)
-		end 'again'
-		exitBlocking()
-		if failed(got) then return 0
-		return got
-	end 'readStandardInput'
-
-	function stdoutIsCharacterDevice() returns bool
-		let stat = newStat()
-		let result = sysFstat(stdoutFd, stat: stat)
-		let mode = __Raw.loadWord16(stat, offset: macosStatModeOffset)
-		free(stat)
-		return not failed(result) and (mode and macosModeTypeMask) == macosModeCharacter
-	end 'stdoutIsCharacterDevice'
 #endif

@@ -1,0 +1,47 @@
+// A call that reads the status of a path (whether something is there, whether it is a directory, its mode, of the link itself
+// or of what it names) fills the system's record in scratch that the program never owns: the call may resume on another thread
+// after its blocking bracket, so the scratch comes and goes through the heap's uncounted doors, and the thread's count of
+// allocations is the same after the call as before it. A scratch taken through the counted alloc adds one to it.
+// native-only
+//> exists: nothing counted
+//> missing: nothing counted
+//> directory: nothing counted
+//> mode: nothing counted
+//> link mode: nothing counted
+//> results: true false true true
+function verdict(before HeapCount) returns String
+	let after = HeapStats.threadAllocations()
+	if after == before then return "nothing counted"
+	return "{after} counted where {before} were"
+end 'verdict'
+
+function main() returns ExitCode
+	let here = try FilePath.from(".") otherwise return 1
+	let nowhere = try FilePath.from("minimaxon_status_missing_{Process.id()}") otherwise return 1
+	// A first round, so that what the runtime makes once is made before the counts are read.
+	_ = File.exists(here)
+	_ = Directory.isDirectory(here)
+	_ = try File.modeWord(here, followLinks: true) otherwise return 2
+	var before = HeapStats.threadAllocations()
+	let there = File.exists(here)
+	let thereVerdict = verdict(before)
+	before = HeapStats.threadAllocations()
+	let missing = File.exists(nowhere)
+	let missingVerdict = verdict(before)
+	before = HeapStats.threadAllocations()
+	let directory = Directory.isDirectory(here)
+	let directoryVerdict = verdict(before)
+	before = HeapStats.threadAllocations()
+	let mode = try File.modeWord(here, followLinks: true) otherwise return 3
+	let modeVerdict = verdict(before)
+	before = HeapStats.threadAllocations()
+	let linkMode = try File.modeWord(here, followLinks: false) otherwise return 4
+	let linkModeVerdict = verdict(before)
+	print("exists: {thereVerdict}\n")
+	print("missing: {missingVerdict}\n")
+	print("directory: {directoryVerdict}\n")
+	print("mode: {modeVerdict}\n")
+	print("link mode: {linkModeVerdict}\n")
+	print("results: {there} {missing} {directory} {mode == linkMode}\n")
+	return 0
+end 'main'

@@ -1,0 +1,393 @@
+// The OS layer that Linux and macOS share, as Go keeps it in its *_unix.go files: the errno predicates, the file layer's
+// reads, writes, statuses, times, links and listings, the action of SIGPIPE, and the monitor's sleep and the green threads'
+// stacks. Each body reaches the system only through names both systems define, in linux.maxon and macos.maxon (and their
+// _green files): a call such as sysRead or statCString, an errno such as eintr, an offset of a struct stat such as
+// statSizeOffset.
+
+#if os(Linux) or os(macOS)
+	// stdinFd is standard input's fd.
+	let stdinFd = 0
+
+	// The bytes of a path that the runtime reads: the separator, the other one that FilePath.from turns into it, as maxon's
+	// does, the terminator of a C string, and the dot of a directory's `.` and `..`.
+	let slashByte = 0x2F as Byte
+
+	let pathSeparator = 0x2F
+
+	let otherSeparator = 0x5C
+
+	let terminatorByte = 0 as Byte
+
+	let dotEntryByte = 0x2E as Byte
+
+	// noOldAction is the action sigaction is not asked to give back, and noRemaining the timespec nanosleep is not asked to
+	// fill with what is left of its sleep.
+	let noOldAction = 0 as Count
+
+	let noRemaining = 0 as Count
+
+	// interrupted is whether a call failed because a signal broke it off, so that it is made again, unready whether it failed
+	// because the fd has nothing yet, and noSuchProcess whether no process or process group has the id it named.
+	function interrupted(result Count) returns bool
+		return failed(result) and errnoOf(result) == eintr
+	end 'interrupted'
+
+	function unready(result Count) returns bool
+		return failed(result) and errnoOf(result) == eagain
+	end 'unready'
+
+	function noSuchProcess(result Count) returns bool
+		return failed(result) and errnoOf(result) == esrch
+	end 'noSuchProcess'
+
+	// lockHeldByAnother is whether a lock's errno says that another open file description holds a lock that keeps it out.
+	function lockHeldByAnother(errno Count) returns bool
+		return errno == eagain
+	end 'lockHeldByAnother'
+
+	// readRetrying is one read of up to length bytes of an fd, made again after a signal: its count, 0 at the end, or -errno.
+	function readRetrying(fd Count, buffer Count, length Count) returns Count
+		var got = sysRead(fd, buffer: buffer, length: length)
+		while interrupted(got) 'again'
+			got = sysRead(fd, buffer: buffer, length: length)
+		end 'again'
+		return got
+	end 'readRetrying'
+
+	// writeAll writes the bytes at an address to an fd, as many calls as the kernel takes, and gives the errno that
+	// stopped it, or 0.
+	function writeAll(fd Count, data Count, length Count) returns Count
+		var done = 0 as Count
+		while done < length 'write'
+			let written = sysWrite(fd, data: __Raw.wrappingAdd(data, right: done), length: length - done)
+			if failed(written) 'failed'
+				if interrupted(written) then continue 'write'
+				return errnoOf(written)
+			end 'failed'
+			done = __Raw.wrappingAdd(done, right: written)
+		end 'write'
+		return 0
+	end 'writeAll'
+
+	// writeHandle writes a string to an fd, all of it.
+	function writeHandle(handle Count, text String)
+		_ = writeAll(handle, data: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+	end 'writeHandle'
+
+	// readStandardInput reads up to count bytes of standard input to room and gives how many it read: 0 at the end of the
+	// stream, which a failure is as well.
+	function readStandardInput(room Count, count Count) returns Count
+		enterBlocking()
+		let got = readRetrying(stdinFd, buffer: room, length: count)
+		exitBlocking()
+		if failed(got) then return 0
+		return got
+	end 'readStandardInput'
+
+	// ignoreBrokenPipes makes SIGPIPE's action SIG_IGN, whatever the process inherited, so that a write to a pipe or socket
+	// whose reader has gone fails with EPIPE (endOnBrokenStandardStream ends the process for standard output and error). A
+	// child gets the default action back (Linux's defaultActions before its execve, macOS's POSIX_SPAWN_SETSIGDEF).
+	function ignoreBrokenPipes()
+		if not setBrokenPipeAction(signalIgnore) then panic("cannot set the action of SIGPIPE")
+	end 'ignoreBrokenPipes'
+
+	// setBrokenPipeAction makes SIG_DFL or SIG_IGN the action of SIGPIPE for every thread, and is whether the system took it.
+	function setBrokenPipeAction(handler Count) returns bool
+		let action = allocUncounted(sigactionBytes)
+		let taken = signalActionTaken(brokenPipeSignal, handler: handler, flags: noFlags, action: action, found: noOldAction)
+		freeUncounted(action)
+		return taken
+	end 'setBrokenPipeAction'
+
+	// initPreemption makes rt.preemptHandler the action of the preemption signal for every thread, on the thread's signal
+	// stack, with the calls it breaks off made again where the system can.
+	function initPreemption()
+		let action = allocUncounted(sigactionBytes)
+		let taken = signalActionTaken(preemptionSignal, handler: __Raw.preemptHandlerAddress(), flags: preemptActionFlags, action: action, found: noOldAction)
+		freeUncounted(action)
+		if not taken then panic("cannot set the preemption signal's action")
+	end 'initPreemption'
+
+	// newStat is room for a struct stat, scratch that a system call fills in the blocking bracket, which may resume the green
+	// thread on another thread, so it comes and goes through the heap's uncounted doors.
+	function newStat() returns Count
+		return allocUncounted(statRecordBytes)
+	end 'newStat'
+
+	function statSize(stat Count) returns Count
+		return __Raw.loadWord(stat, offset: statSizeOffset)
+	end 'statSize'
+
+	function statIsDirectory(stat Count) returns bool
+		return (statMode(stat) and modeTypeMask) == modeDirectory
+	end 'statIsDirectory'
+
+	// statFd fills a struct stat of an open fd, in the blocking bracket, and gives 0 or -errno.
+	function statFd(fd Count, stat Count) returns Count
+		enterBlocking()
+		let result = sysFstat(fd, stat: stat)
+		exitBlocking()
+		return result
+	end 'statFd'
+
+	// fdKind is whether fstat reads an open fd, in the blocking bracket, and sets kind to the bits of what it is (modeTypeMask).
+	function fdKind(fd Count, sets kind Count) returns bool
+		let stat = newStat()
+		let result = statFd(fd, stat: stat)
+		kind = statMode(stat) and modeTypeMask
+		freeUncounted(stat)
+		return not failed(result)
+	end 'fdKind'
+
+	// nonblockingEntry is the event entry of an open file's fd, which it makes not wait (O_NONBLOCK) and registers, or noEntry
+	// where its flags cannot be read or the event queue refuses it, whose flags are put back then.
+	function nonblockingEntry(fd Count) returns Count
+		let flags = fdStatusFlags(fd)
+		if failed(flags) then return noEntry
+		setFdStatusFlags(fd, flags: flags or openNonblock)
+		let entry = eventRegister(fd)
+		if entry == noEntry then setFdStatusFlags(fd, flags: flags)
+		return entry
+	end 'nonblockingEntry'
+
+	// statPath fills a struct stat of the file a path names, of a symbolic link itself where followLinks is false, and gives 0,
+	// or gives -errno, as statCString does for a zero-terminated path.
+	function statPath(path String, stat Count, followLinks bool) returns Count
+		let cPath = cPathOf(path)
+		let result = statCString(cPath, stat: stat, followLinks: followLinks)
+		freeUncounted(cPath)
+		return result
+	end 'statPath'
+
+	// entryAt is whether an entry is at a zero-terminated path, of a symbolic link itself where followLinks is false, and sets
+	// kind to the bits of what it is (modeTypeMask).
+	function entryAt(cPath Count, followLinks bool, sets kind Count) returns bool
+		let stat = newStat()
+		let result = statCString(cPath, stat: stat, followLinks: followLinks)
+		kind = statMode(stat) and modeTypeMask
+		freeUncounted(stat)
+		return not failed(result)
+	end 'entryAt'
+
+	// pathEntryAt is entryAt of a path.
+	function pathEntryAt(path String, followLinks bool, sets kind Count) returns bool
+		let cPath = cPathOf(path)
+		let there = entryAt(cPath, followLinks: followLinks, kind: kind)
+		freeUncounted(cPath)
+		return there
+	end 'pathEntryAt'
+
+	// directoryAt is whether a directory is at a zero-terminated path, and isProgramAt whether a file that is not one is.
+	function directoryAt(cPath Count) returns bool
+		var kind as Count
+		return entryAt(cPath, followLinks: true, kind: kind) and kind == modeDirectory
+	end 'directoryAt'
+
+	function isProgramAt(cPath Count) returns bool
+		var kind as Count
+		return entryAt(cPath, followLinks: true, kind: kind) and kind != modeDirectory
+	end 'isProgramAt'
+
+	function osIsDirectory(path String) returns bool
+		var kind as Count
+		return pathEntryAt(path, followLinks: true, kind: kind) and kind == modeDirectory
+	end 'osIsDirectory'
+
+	// osExists is whether a file or a directory is at a path: it has a status.
+	function osExists(path String) returns bool
+		var kind as Count
+		return pathEntryAt(path, followLinks: true, kind: kind)
+	end 'osExists'
+
+	// osEntryExists is whether an entry is at a path, a symbolic link whose target is gone among them: a status of the link
+	// itself.
+	function osEntryExists(path String) returns bool
+		var kind as Count
+		return pathEntryAt(path, followLinks: false, kind: kind)
+	end 'osEntryExists'
+
+	function stdoutIsCharacterDevice() returns bool
+		let stat = newStat()
+		let result = sysFstat(stdoutFd, stat: stat)
+		let kind = statMode(stat) and modeTypeMask
+		freeUncounted(stat)
+		return not failed(result) and kind == modeCharacter
+	end 'stdoutIsCharacterDevice'
+
+	// osFileMode is the word of a file's kind and permission bits (posixModeWord), of the link itself where followLinks is
+	// false, as lstat reads it.
+	function osFileMode(path String, followLinks bool, errorAddress Count) returns Count
+		let stat = newStat()
+		let osError = osErrorOf(statPath(path, stat: stat, followLinks: followLinks))
+		let mode = statMode(stat)
+		freeUncounted(stat)
+		if osError != 0 'failed'
+			endWithError(errorAddress, osError: osError, table: fileAccessFailures())
+			return 0
+		end 'failed'
+		succeed(errorAddress)
+		return posixModeWord(mode)
+	end 'osFileMode'
+
+	// osFileStat is the time a file was last written, in Unix seconds, a signed word that is negative before 1970 as the system
+	// keeps it, and stores its size, the times it was made and last read (each as its seconds and the nanoseconds past them),
+	// the nanoseconds of the time last written and a word of its attributes (infoDirectoryFlag, infoReadOnlyFlag, and
+	// infoNotReportedFlag where the system does not say when it was made: storeCreatedTime) at the addresses given.
+	function osFileStat(path String, size Count, created Count, createdNanos Count, accessed Count, accessedNanos Count, modifiedNanos Count, attributes Count, errorAddress Count) returns Count
+		let cPath = cPathOf(path)
+		let stat = newStat()
+		let osError = osErrorOf(statCString(cPath, stat: stat, followLinks: true))
+		if osError != 0 'failed'
+			freeUncounted(cPath)
+			freeUncounted(stat)
+			endWithError(errorAddress, osError: osError, table: fileAccessFailures())
+			return 0
+		end 'failed'
+		var flags = storeCreatedTime(cPath, stat: stat, created: created, createdNanos: createdNanos)
+		freeUncounted(cPath)
+		if statIsDirectory(stat) then flags = flags or infoDirectoryFlag
+		if (statMode(stat) and modeOwnerWrite) == 0 then flags = flags or infoReadOnlyFlag
+		__Raw.storeWord(size, offset: 0, value: statSize(stat))
+		__Raw.storeWord(accessed, offset: 0, value: __Raw.loadWord(stat, offset: statAccessedOffset))
+		__Raw.storeWord(accessedNanos, offset: 0, value: __Raw.loadWord32(stat, offset: statAccessedNanosOffset))
+		__Raw.storeWord(attributes, offset: 0, value: flags)
+		__Raw.storeWord(modifiedNanos, offset: 0, value: __Raw.loadWord32(stat, offset: statModifiedNanosOffset))
+		let modified = __Raw.loadWord(stat, offset: statModifiedOffset)
+		freeUncounted(stat)
+		succeed(errorAddress)
+		return modified
+	end 'osFileStat'
+
+	// readFileRoom is the whole content of a file in a string room that the caller owns: it stores the length at lengthAddress and
+	// gives the room, or sets the error word and gives nothing to use.
+	function readFileRoom(path String, lengthAddress Count, errorAddress Count) returns Count
+		let fd = openReading(path)
+		if failed(fd) 'open'
+			endWithError(errorAddress, osError: errnoOf(fd), table: fileAccessFailures())
+			return 0
+		end 'open'
+		let stat = newStat()
+		let statted = statFd(fd, stat: stat)
+		let size = statSize(stat)
+		freeUncounted(stat)
+		if failed(statted) 'sized'
+			closeFd(fd)
+			endWithError(errorAddress, osError: errnoOf(statted), table: fileAccessFailures())
+			return 0
+		end 'sized'
+		let room = readRoomToEnd(fd, size: size, lengthAddress: lengthAddress, errorAddress: errorAddress)
+		closeFd(fd)
+		return room
+	end 'readFileRoom'
+
+	// logFileIdentity writes the identity of the file of an fd, its device and its inode (fstat), as two words at identity, and
+	// gives the errno of the fstat, or 0.
+	function logFileIdentity(fd Count, identity Count) returns Count
+		let stat = newStat()
+		let statted = statFd(fd, stat: stat)
+		__Raw.storeWord(identity, offset: 0, value: statDevice(stat))
+		__Raw.storeWord(identity, offset: wordBytes, value: __Raw.loadWord(stat, offset: statInodeOffset))
+		freeUncounted(stat)
+		return osErrorOf(statted)
+	end 'logFileIdentity'
+
+	// sizeOfFileHandle stores the size of an open file's fd, by fstat, at sizeAddress: the errno that it fails with, or 0.
+	function sizeOfFileHandle(fd Count, sizeAddress Count) returns Count
+		let stat = newStat()
+		let statted = statFd(fd, stat: stat)
+		__Raw.storeWord(sizeAddress, offset: 0, value: statSize(stat))
+		freeUncounted(stat)
+		return osErrorOf(statted)
+	end 'sizeOfFileHandle'
+
+	// osSetTimes sets the times a file was last read and written, as Go's os.Chtimes does: utimensat on what a link names, which
+	// keeps the nanoseconds as far as the file system does, where utimes would cut them to microseconds. A time the file system
+	// cannot hold fails.
+	function osSetTimes(path String, accessed Count, accessedNanos Count, modified Count, modifiedNanos Count, errorAddress Count)
+		let cPath = cPathOf(path)
+		let times = allocUncounted(timespecBytes + timespecBytes)
+		__Raw.storeWord(times, offset: 0, value: accessed)
+		__Raw.storeWord(times, offset: timespecNanosOffset, value: accessedNanos)
+		__Raw.storeWord(times, offset: timespecBytes, value: modified)
+		__Raw.storeWord(times, offset: timespecBytes + timespecNanosOffset, value: modifiedNanos)
+		enterBlocking()
+		let result = setTimesCall(cPath, times: times)
+		exitBlocking()
+		freeUncounted(times)
+		freeUncounted(cPath)
+		endWithError(errorAddress, osError: osErrorOf(result), table: fileAccessFailures())
+	end 'osSetTimes'
+
+	// osReadLink is the text a symbolic link holds: EINVAL, a path that is no link, is notALink.
+	function osReadLink(path String, errorAddress Count) returns String
+		let cPath = cPathOf(path)
+		let buffer = allocUncounted(pathRoomBytes)
+		enterBlocking()
+		let length = readLinkCall(cPath, buffer: buffer, room: pathRoomBytes)
+		exitBlocking()
+		freeUncounted(cPath)
+		if failed(length) 'refused'
+			freeUncounted(buffer)
+			if errnoOf(length) == einval 'notALink'
+				failWith(errorAddress, errorCase: linkNotALink)
+				return noString()
+			end 'notALink'
+			endWithError(errorAddress, osError: errnoOf(length), table: linkFailures())
+			return noString()
+		end 'refused'
+		let text = __Raw.stringRoom(length)
+		copyBytes(buffer, target: text, count: length)
+		freeUncounted(buffer)
+		succeed(errorAddress)
+		return stringOfRoom(text, length: length)
+	end 'osReadLink'
+
+	// isDotName is whether the zero-terminated name of a directory entry is `.` or `..`, which a listing leaves out.
+	function isDotName(name Count) returns bool
+		if __Raw.loadByte(name, offset: 0) != dotEntryByte then return false
+		let second = __Raw.loadByte(name, offset: 1)
+		return second == terminatorByte or (second == dotEntryByte and __Raw.loadByte(name, offset: 2) == terminatorByte)
+	end 'isDotName'
+
+	// pushEntryPath puts a new string of the path joined to the zero-terminated name of an entry at the end of an array of
+	// strings: a separator goes between them unless the path is empty or ends with one.
+	function pushEntryPath(entries Count, path String, name Count)
+		let pathLength = __Raw.stringLength(path)
+		let pathBytes = __Raw.stringBytes(path)
+		let nameLength = cLength(name)
+		let separate = pathLength != 0 and __Raw.loadByte(pathBytes, offset: pathLength - 1) != slashByte
+		var length = __Raw.wrappingAdd(pathLength, right: nameLength)
+		if separate then length = __Raw.wrappingAdd(length, right: 1)
+		let bytes = __Raw.stringRoom(length)
+		if pathLength != 0 then copyBytes(pathBytes, target: bytes, count: pathLength)
+		var at = pathLength
+		if separate then at = storeNextByte(bytes, offset: at, value: slashByte)
+		if nameLength != 0 then copyBytes(name, target: __Raw.wrappingAdd(bytes, right: at), count: nameLength)
+		stringArrayPush(entries, room: bytes, textLength: length)
+	end 'pushEntryPath'
+
+	// sleepMicros sleeps the monitor for a number of microseconds, through the timespec of its block; a signal that ends the
+	// sleep early only shortens the round.
+	function sleepMicros(context Count, micros Count)
+		let time = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockClockOffset)
+		__Raw.storeWord(time, offset: 0, value: micros / microsPerSecond)
+		__Raw.storeWord(time, offset: wordBytes, value: (micros mod microsPerSecond) * nanosPerMicro)
+		_ = sysNanosleep(time, remaining: noRemaining)
+	end 'sleepMicros'
+
+	// newStack maps a stack whose pages the system commits as they are touched, its lowest page the guard, as a worker
+	// thread's (startThread).
+	function newStack() returns Count
+		let low = mapReserve(stackReserveBytes)
+		if failed(low) then panic("out of memory: no address space for a green thread's stack")
+		if failed(guardPage(low, bytes: stackGuardBytes)) then panic("cannot guard a green thread's stack")
+		return stackRecord(low, high: __Raw.wrappingAdd(low, right: stackReserveBytes), limit: low)
+	end 'newStack'
+
+	// releaseStack unmaps a stack's reserve, its record with it.
+	function releaseStack(stack Count)
+		if failed(unmapBlock(__Raw.loadWord(stack, offset: pooledStackLowOffset), bytes: stackReserveBytes)) 'failed'
+			panic("a green thread's stack cannot be given back to the system")
+		end 'failed'
+	end 'releaseStack'
+#endif

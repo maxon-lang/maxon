@@ -65,12 +65,6 @@ let pipeEndBytes = 16 as Count
 #endif
 
 #if os(Linux)
-	let eintr = linuxEintr
-
-	let eagain = linuxEagain
-
-	let epipe = linuxEpipe
-
 	// transferCall is one read or write of an fd, its count or -errno.
 	function transferCall(fd Count, mode Count, buffer Count, length Count) returns Count
 		if mode == eventWrite then return sysWrite(fd, data: buffer, length: length)
@@ -100,19 +94,13 @@ let pipeEndBytes = 16 as Count
 		let failure = pipeCreated(ends, flags: linuxOpenCloseOnExec)
 		if failure != 0 then return failure
 		let ours = __Raw.loadWord(ends, offset: 0 if childWrites else wordBytes)
-		let flags = __Raw.syscall2(linuxSysFcntl, arg1: ours, arg2: linuxFcntlGetFlags)
-		_ = __Raw.syscall3(linuxSysFcntl, arg1: ours, arg2: linuxFcntlSetFlags, arg3: flags or linuxOpenNonblock)
+		let flags = fdStatusFlags(ours)
+		setFdStatusFlags(ours, flags: flags or linuxOpenNonblock)
 		return 0
 	end 'eventChildPipe'
 #endif
 
 #if os(macOS)
-	let eintr = macosEintr
-
-	let eagain = macosEagain
-
-	let epipe = macosEpipe
-
 	// transferCall is one read or write of an fd, its count or -errno.
 	function transferCall(fd Count, mode Count, buffer Count, length Count) returns Count
 		if mode == eventWrite then return sysWrite(fd, data: buffer, length: length)
@@ -158,8 +146,8 @@ let pipeEndBytes = 16 as Count
 
 	// nonblockingCloseOnExec makes an fd, an end of a pipe or a socket, one that does not wait and that an exec closes.
 	function nonblockingCloseOnExec(fd Count)
-		let flags = intResult(__Raw.callImport3("fcntl", arg1: fd, arg2: macosFcntlGetFlags, arg3: 0))
-		_ = __Raw.callImport3("fcntl", arg1: fd, arg2: macosFcntlSetFlags, arg3: flags or macosOpenNonblock)
+		let flags = fdStatusFlags(fd)
+		setFdStatusFlags(fd, flags: flags or macosOpenNonblock)
 		_ = __Raw.callImport3("fcntl", arg1: fd, arg2: macosFcntlSetFd, arg3: macosFdCloexec)
 	end 'nonblockingCloseOnExec'
 #endif
