@@ -286,7 +286,7 @@ end 'admitted'
 // arrivalCall calls admit with a box of the fields of what it sees, which it only borrows.
 function arrivalCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, admit ast.FuncID, arrivalTy ast.TypeID, fields RegList, message Reg, answer Reg)
 	let arrival = builtinRecord(l, p: p, ms: ms, t: arrivalTy, values: fields)
-	emitCall(l, p: p, ms: ms, dst: answer, target: admit, args: argsOf2(arrival, b: message))
+	emitCall(l, p: p, ms: ms, dst: answer, target: admit, args: argsOf2(arrival, b: message), err: noReg)
 	let drop = dropType(l, p: p, ms: ms, t: arrivalTy)
 	emitDropReg(l, src: arrival, ty: drop)
 end 'arrivalCall'
@@ -294,7 +294,7 @@ end 'arrivalCall'
 // placedCall calls admit with what it sees held in place, in a frame area, which nothing drops.
 function placedCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, admit ast.FuncID, arrivalTy ast.TypeID, words Count, fields RegList, message Reg, answer Reg)
 	let arrival = placedFields(l, p: p, ms: ms, t: arrivalTy, words: words, values: fields)
-	emitCall(l, p: p, ms: ms, dst: answer, target: admit, args: argsOf2(arrival, b: message))
+	emitCall(l, p: p, ms: ms, dst: answer, target: admit, args: argsOf2(arrival, b: message), err: noReg)
 end 'placedCall'
 
 // placedFields is a value of the record t held in place in words words of a frame area of its own, whose fields are the
@@ -524,14 +524,10 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	end 'deferred'
 	var err = noReg
 	if fn.errTy != ast.noType 'throws'
-		var errKind = IrKind.kindScalar
-		let errApplied = applyType(l, p: p, ms: ms, t: fn.errTy)
-		if errorInBox(ms.types, reads: p.types, t: errApplied) then errKind = IrKind.kindManaged
+		let errKind = errorWordKind(l, p: p, ms: ms, t: fn.errTy)
 		err = newReg(inner, kind: errKind)
-		emitThrowingCall(inner, p: p, ms: ms, dst: dst, target: target, args: args, err: err)
-	end 'throws' else 'plain'
-		emitCall(inner, p: p, ms: ms, dst: dst, target: target, args: args)
-	end 'plain'
+	end 'throws'
+	emitCall(inner, p: p, ms: ms, dst: dst, target: target, args: args, err: err)
 	for i in 0 upto params 'borrowed'
 		let ty = applyType(l, p: p, ms: ms, t: fn.paramTypeAt(i))
 		if fn.params.get(i).conv == ast.Convention.convLet and holderOwns(l, p: p, ms: ms, t: ty) 'lent'
@@ -841,7 +837,7 @@ function dropStateIfLast(mutates inner Lowerer, mutates l Lowerer, p ast.Project
 	let finish = stateFinish(p, ms: ms, stateTy: stateTy)
 	if finish != ast.noFunc 'finish'
 		// finish is given the state, which it ends: what it leaves, a Reply among it, is dropped where it returns.
-		emitCall(inner, p: p, ms: ms, dst: noReg, target: finish, args: argsOf1(value))
+		emitCall(inner, p: p, ms: ms, dst: noReg, target: finish, args: argsOf1(value), err: noReg)
 	end 'finish' else 'drop'
 		emitDropReg(inner, src: value, ty: dropType(l, p: p, ms: ms, t: stateTy))
 	end 'drop'
@@ -1067,7 +1063,7 @@ function runShed(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutate
 		if owning(regKind(inner, v: made)) then policyDrop = dropType(l, p: p, ms: ms, t: f.policy)
 	end 'type'
 	args.push(pending)
-	emitCall(inner, p: p, ms: ms, dst: noReg, target: shed, args: args)
+	emitCall(inner, p: p, ms: ms, dst: noReg, target: shed, args: args, err: noReg)
 	// The view's messages are lent, so it gives them up before it is dropped with the array that held them.
 	entryVoid(inner, p: p, site: site, symbol: Rt.rtServiceViewClose, args: argsOf1(view))
 	emitDropReg(inner, src: pending, ty: dropType(l, p: p, ms: ms, t: viewTy))
@@ -1263,7 +1259,7 @@ function postedHandler(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 	emit(inner, i: newLoadAt(recv, addr: state, filled: false))
 	var callArgs = args.clone()
 	callArgs.insert(0, value: recv)
-	emitCall(inner, p: p, ms: ms, dst: noReg, target: handler, args: callArgs)
+	emitCall(inner, p: p, ms: ms, dst: noReg, target: handler, args: callArgs, err: noReg)
 	for j in 0 upto fn.params.count() 'borrowed'
 		let ty = applyType(l, p: p, ms: ms, t: fn.paramTypeAt(j))
 		if fn.params.get(j).conv == ast.Convention.convLet and holderOwns(l, p: p, ms: ms, t: ty) 'lent'

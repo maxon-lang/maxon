@@ -39,49 +39,54 @@ export function failureBiased(mutates l Lowerer, p ast.Project, ms ast.ModuleSta
 	if l.handlers.count() == 0 'unhandled'
 		panic("lower: an operation of {funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: l.fn)} that can fail is outside every try; the range analysis should have refused it")
 	end 'unhandled'
-	let h = l.handlerAt(l.handlers.count() - 1).clone()
+	let top = l.handlers.count() - 1
+	let target = l.handlerAt(top).target
 	var error = err
 	let stub = l.b.newBlock()
 	let resume = l.cur
 	l.cur = stub
-	if h.ofTest and l.thrownTy != ast.noType 'test'
+	if l.handlerAt(top).ofTest and l.thrownTy != ast.noType 'test'
 		leaveTest(l, p: p, ms: ms, errorCase: errorCase, err: err, errDrop: errDrop, bias: bias)
 		l.cur = resume
 		return stub
 	end 'test'
-	if h.propagates 'propagates'
+	if l.handlerAt(top).propagates 'propagates'
 		dropPending(l, first: 0 as Count, past: l.pending.count())
 		unwind(l, p: p, ms: ms, depth: 0 as Count)
 		if error == noReg 'literal'
 			error = konst(l, value: try table.successor(errorCase) as Word otherwise panic("ir: an error case is out of range"))
 		end 'literal'
-		if h.target != noBlock 'chunk'
+		if target != noBlock 'chunk'
 			// The chunk of a parallel loop gives its error's word back to the runtime, which throws the lowest index's.
 			keepChunkError(l, error: error, errDrop: errDrop, bias: bias)
-			l.b.terminate(l.cur, t: newJump(h.target))
+			l.b.terminate(l.cur, t: newJump(target))
 		end 'chunk' else 'caller'
 			l.b.terminate(l.cur, t: newThrow(error))
 		end 'caller'
 	end 'propagates' else 'handled'
-		dropPending(l, first: h.pending, past: l.pending.count())
-		unwindTo(l, p: p, ms: ms, depth: h.depth, mark: h.mark)
+		let pending = l.handlerAt(top).pending
+		let depth = l.handlerAt(top).depth
+		let mark = l.handlerAt(top).mark
+		let binding = l.handlerAt(top).binding
+		dropPending(l, first: pending, past: l.pending.count())
+		unwindTo(l, p: p, ms: ms, depth: depth, mark: mark)
 		if errDrop != ast.noType 'union'
-			if h.binding != noSlot 'unionBinding'
+			if binding != noSlot 'unionBinding'
 				let bound = unwrappedError(l, p: p, ms: ms, err: error, errDrop: errDrop)
-				emit(l, i: newStoreSlot(slotIndex(h.binding), src: bound, borrow: false))
+				emit(l, i: newStoreSlot(slotIndex(binding), src: bound, borrow: false))
 			end 'unionBinding' else 'unionDropped'
 				emitDrop(l, d: PendingDrop.ofReg(error, ty: errDrop))
 			end 'unionDropped'
-		end 'union' else if h.binding != noSlot 'binding'
+		end 'union' else if binding != noSlot 'binding'
 			var v = noReg
 			if error == noReg 'literal'
 				v = konst(l, value: try errorCase as Word otherwise panic("ir: an error case is out of range"))
 			end 'literal' else 'register'
 				v = binConst(l, op: BinOp.binSub, a: error, value: bias, unsigned: true)
 			end 'register'
-			emit(l, i: newStoreSlot(slotIndex(h.binding), src: v, borrow: false))
+			emit(l, i: newStoreSlot(slotIndex(binding), src: v, borrow: false))
 		end 'binding'
-		l.b.terminate(l.cur, t: newJump(h.target))
+		l.b.terminate(l.cur, t: newJump(target))
 	end 'handled'
 	l.cur = resume
 	return stub
@@ -214,14 +219,37 @@ function visitThrowStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		err = wrappedError(l, p: p, ms: ms, value: value, t: applied)
 	end 'box'
 	let added = enterPropagating(l)
-	let errDrop = errorDropType(l, p: p, ms: ms, t: thrown)
-	l.thrownTy = applied
-	l.thrownAt = s
-	let stub = failureBiased(l, p: p, ms: ms, errorCase: 0 as Count, err: err, errDrop: errDrop, bias: errorBias(ms.types, reads: p.types, t: applied))
-	l.thrownTy = ast.noType
+	let stub = thrownFailure(l, p: p, ms: ms, err: err, t: thrown, at: s)
 	seal(l, t: newJump(stub))
 	if added then leaveTry(l)
 end 'visitThrowStmt'
+
+// thrownFailure is the failure of the error err of the type t, as the body names it, that the operation at the node at threw
+// (a call, an await, a throw); a test's handler reports it at that node.
+export function thrownFailure(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, err Reg, t ast.TypeID, at ast.NodeID) returns BlockID
+	let applied = applyType(l, p: p, ms: ms, t: t)
+	let errDrop = errorDropType(l, p: p, ms: ms, t: t)
+	l.thrownTy = applied
+	l.thrownAt = at
+	let stub = failureBiased(l, p: p, ms: ms, errorCase: 0 as Count, err: err, errDrop: errDrop, bias: errorBias(ms.types, reads: p.types, t: applied))
+	l.thrownTy = ast.noType
+	return stub
+end 'thrownFailure'
+
+// continueUnlessThrown goes on in a new block where the operation at the node at threw no error into err, and to its
+// thrownFailure where it did.
+function continueUnlessThrown(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, err Reg, t ast.TypeID, at ast.NodeID)
+	let ok = l.b.newBlock()
+	let stub = thrownFailure(l, p: p, ms: ms, err: err, t: t, at: at)
+	continueUnlessFailed(l, err: err, failed: stub, ok: ok)
+end 'continueUnlessThrown'
+
+// errorWordKind is the kind of the register that receives a thrown error of the type t, as the body names it.
+export function errorWordKind(l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns IrKind
+	let applied = applyType(l, p: p, ms: ms, t: t)
+	if errorInBox(ms.types, reads: p.types, t: applied) then return IrKind.kindManaged
+	return IrKind.kindScalar
+end 'errorWordKind'
 
 // errorDropType is the type that drops the error of the type t, which is noType for an enum: its errors are numbers.
 export function errorDropType(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID

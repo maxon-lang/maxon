@@ -99,6 +99,11 @@ release's version as its heading when the release is cut.
   "this case of the message 'take'" and the line.
   Fix: establish each line before making the case, with an `if` that tests it or a `requires` line of the calling function.
 
+### Fixed
+
+- A test whose body awaits a promise whose function throws reports the error and the line of the await, and fails, as it
+  does for a call that throws. It crashed with "raised an error that it does not handle".
+
 ## 0.6.0 — 2026-12-05
 
 This release replaces the compiler. The new compiler is written in Maxon and compiles itself, and it is the compiler of

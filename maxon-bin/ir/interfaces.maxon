@@ -212,8 +212,7 @@ function passIfHolds(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let holds = newReg(l, kind: IrKind.kindScalar)
 	let typed = l.b.typed(ty)
 	emit(l, i: newIsType(holds, src: box, ty: typed))
-	let fail = failure(l, p: p, ms: ms, errorCase: ast.errorCastOtherType, err: noReg, errDrop: ast.noType)
-	branchUnless(l, cond: holds, fail: fail)
+	failUnless(l, p: p, ms: ms, cond: holds, errorCase: ast.errorCastOtherType)
 end 'passIfHolds'
 
 // takenFromBox moves the value of the type ty out of the interface value box of the type iface, which it frees.
@@ -300,17 +299,14 @@ function lowerWidenStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID
 	end 'params'
 	let from = stub.widenedFrom
 	let v = newReg(l, kind: kindOf(l, p: p, ms: ms, t: from))
-	if stub.errTy == ast.noType 'plain'
-		emitCall(l, p: p, ms: ms, dst: v, target: stub.widens, args: args)
-	end 'plain' else 'throwing'
-		var errKind = IrKind.kindScalar
-		if errorInBox(ms.types, reads: p.types, t: stub.errTy) then errKind = IrKind.kindManaged
-		let err = newReg(l, kind: errKind)
-		emitThrowingCall(l, p: p, ms: ms, dst: v, target: stub.widens, args: args, err: err)
-		let errDrop = errorDropType(l, p: p, ms: ms, t: stub.errTy)
-		let thrown = failureBiased(l, p: p, ms: ms, errorCase: 0 as Count, err: err, errDrop: errDrop, bias: errorBias(ms.types, reads: p.types, t: stub.errTy))
-		continueUnlessFailed(l, err: err, failed: thrown)
-	end 'throwing'
+	var err = noReg
+	if stub.errTy != ast.noType 'throws'
+		let errKind = errorWordKind(l, p: p, ms: ms, t: stub.errTy)
+		err = newReg(l, kind: errKind)
+	end 'throws'
+	emitCall(l, p: p, ms: ms, dst: v, target: stub.widens, args: args, err: err)
+	// A stub is no test, so no handler reports its failure at a node.
+	if err != noReg then continueUnlessThrown(l, p: p, ms: ms, err: err, t: stub.errTy, at: 0 as ast.NodeID)
 	let witnesses = tableOfBox(l, p: p, ms: ms, e: 0 as ast.NodeID, src: from, iface: stub.retTy, lent: false)
 	let box = newReg(l, kind: IrKind.kindManaged)
 	let held = boxed(l, p: p, ms: ms, v: v, t: from)

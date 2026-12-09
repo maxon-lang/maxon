@@ -271,15 +271,24 @@ export type Builder
 	// arguments adds the registers of a call to the pool and gives where they start.
 	function arguments(mutates self, args RegList) returns Reg
 		let start = regOf(f.args.count())
-		f.args.append(args.clone())
+		self.pooled(args)
 		return start
 	end 'arguments'
 
-	// callArguments adds the arguments of a call of a function to the pool, with which of them are floats to the float
-	// pool, and gives where they start.
-	function callArguments(mutates self, args RegList, floats FloatMask) returns Reg
-		let start = self.arguments(args)
-		if args.count() > 0 'some'
+	// pooled adds regs to the pool after what it holds, one by one: regs is borrowed, and append would consume a copy of it.
+	function pooled(mutates self, regs RegList)
+		for r in regs 'each'
+			f.args.push(r)
+		end 'each'
+	end 'pooled'
+
+	// callArguments adds the arguments of a call of a function to the pool, head first unless it is noReg, with which of
+	// them are floats to the float pool, and gives where they start.
+	function callArguments(mutates self, head Reg, args RegList, floats FloatMask) returns Reg
+		let start = regOf(f.args.count())
+		if head != noReg then f.args.push(head)
+		self.pooled(args)
+		if head != noReg or args.count() > 0 'some'
 			f.keepFloats(try start as Count otherwise panic("ir: arguments before the pool"), mask: floats)
 		end 'some'
 		return start
@@ -288,7 +297,7 @@ export type Builder
 	// edgeArguments adds the arguments of an edge to the pool and gives where they start.
 	function edgeArguments(mutates self, args RegList) returns Index
 		let start = indexOf(f.args.count())
-		f.args.append(args.clone())
+		self.pooled(args)
 		return start
 	end 'edgeArguments'
 
@@ -316,17 +325,18 @@ export type Builder
 		return indexOf(n)
 	end 'typed'
 
-	// call calls a function, whose float signature is sig; dst is noReg for one whose value nothing reads.
-	export function call(mutates self, dst Reg, target ast.FuncID, args RegList, sig FloatSignature) returns Instr
-		return self.throwingCall(dst, target: target, args: args, err: noReg, sig: sig)
-	end 'call'
-
-	// throwingCall calls a function that throws, whose error err receives.
-	export function throwingCall(mutates self, dst Reg, target ast.FuncID, args RegList, err Reg, sig FloatSignature) returns Instr
+	// call calls a function, whose float signature is sig, with args and then the area it writes its result to, unless area
+	// is noReg; dst is noReg for one whose value nothing reads, and err the error of one that throws, else noReg.
+	export function call(mutates self, dst Reg, target ast.FuncID, args RegList, area Reg, err Reg, sig FloatSignature) returns Instr
 		let at = self.callee(target)
-		let start = self.callArguments(args, floats: sig.args)
-		return newCall(dst, callee: at, argsStart: start, argsCount: regOf(args.count()), errReg: err, floatResult: sig.result)
-	end 'throwingCall'
+		let start = self.callArguments(noReg, args: args, floats: sig.args)
+		var count = args.count()
+		if area != noReg 'area'
+			f.args.push(area)
+			count = table.successor(count)
+		end 'area'
+		return newCall(dst, callee: at, argsStart: start, argsCount: regOf(count), errReg: err, floatResult: sig.result)
+	end 'call'
 
 	// callRuntime calls a runtime entry. routine is the function the entry stores to call later, noFunc for every entry
 	// but the one that makes a service and the one that gives a service its ending; proven is the flag of an element's entry whose index is proved in range.
@@ -363,11 +373,8 @@ export type Builder
 
 	// callValueInstr calls the closure in target with args, by the float signature sig of its function type.
 	export function callValueInstr(mutates self, dst Reg, target Reg, args RegList, sig FloatSignature) returns Instr
-		var all = RegList.create(0)
-		all.push(target)
-		all.append(args.clone())
-		let start = self.callArguments(all, floats: sig.args)
-		return newCallValue(dst, argsStart: start, argsCount: regOf(all.count()), floatResult: sig.result)
+		let start = self.callArguments(target, args: args, floats: sig.args)
+		return newCallValue(dst, argsStart: start, argsCount: regOf(table.successor(args.count())), floatResult: sig.result)
 	end 'callValueInstr'
 
 	// asyncInstr starts target with args as a coroutine and gives its promise in dst. Its arguments are words, which the
@@ -380,16 +387,18 @@ export type Builder
 
 	// whenInstr schedules a behaviour that body added on serviceRecord, the record of its service.
 	export function whenInstr(mutates self, behaviour Count, serviceRecord Reg, captures RegList) returns Instr
-		let start = self.arguments(argsOf1(serviceRecord))
-		f.args.append(captures.clone())
+		let start = regOf(f.args.count())
+		f.args.push(serviceRecord)
+		self.pooled(captures)
 		return newWhen(noReg, body: behaviour, serviceStart: start, serviceCount: regOf(1), capturesCount: indexOf(captures.count()))
 	end 'whenInstr'
 
 	// postedWhenInstr makes the record of a posted message's behaviour that body added, which it gives in dst: no acquire
 	// queues it.
 	export function postedWhenInstr(mutates self, dst Reg, behaviour Count, serviceRecord Reg, captures RegList) returns Instr
-		let start = self.arguments(argsOf1(serviceRecord))
-		f.args.append(captures.clone())
+		let start = regOf(f.args.count())
+		f.args.push(serviceRecord)
+		self.pooled(captures)
 		return newWhen(dst, body: behaviour, serviceStart: start, serviceCount: regOf(1), capturesCount: indexOf(captures.count()))
 	end 'postedWhenInstr'
 
@@ -422,11 +431,8 @@ export type Builder
 	// callWitness calls the method in place slot of the table of the interface value recv, with the value it holds given as
 	// conv says, and args, by the float signature sig of the requirement; err is noReg for a method that does not throw.
 	export function callWitness(mutates self, dst Reg, conv ReceiverConv, slot Count, recv Reg, args RegList, err Reg, sig FloatSignature) returns Instr
-		var all = RegList.create(0)
-		all.push(recv)
-		all.append(args.clone())
-		let start = self.callArguments(all, floats: sig.args)
-		return newCallWitness(dst, recv: conv, slot: slot, argsStart: start, argsCount: regOf(all.count()), errReg: err, floatResult: sig.result)
+		let start = self.callArguments(recv, args: args, floats: sig.args)
+		return newCallWitness(dst, recv: conv, slot: slot, argsStart: start, argsCount: regOf(table.successor(args.count())), errReg: err, floatResult: sig.result)
 	end 'callWitness'
 
 	// drop drops the owned value in a register, such as a temporary that nothing took, a removed element, or the old

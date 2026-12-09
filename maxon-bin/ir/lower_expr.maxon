@@ -989,30 +989,19 @@ function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c 
 	end 'bound' else 'target'
 		errTy = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).errTy
 	end 'target'
-	if errTy == ast.noType 'plain'
-		emitCallOf(l, p: p, ms: ms, c: c, iface: iface, dst: dst, target: target, args: argsSince(l, base: base), err: noReg)
-		popArgs(l, n: base)
-		writeBack(l, p: p, ms: ms, mark: places)
-	end 'plain' else 'throwing'
-		var errKind = IrKind.kindScalar
-		let errApplied = applyType(l, p: p, ms: ms, t: errTy)
-		if errorInBox(ms.types, reads: p.types, t: errApplied) then errKind = IrKind.kindManaged
-		let err = newReg(l, kind: errKind)
-		emitCallOf(l, p: p, ms: ms, c: c, iface: iface, dst: dst, target: target, args: argsSince(l, base: base), err: err)
-		popArgs(l, n: base)
-		// What the callee wrote to an element before it failed stays written, as it would through the element's own
-		// address.
-		writeBack(l, p: p, ms: ms, mark: places)
+	var err = noReg
+	if errTy != ast.noType 'throws'
+		let errKind = errorWordKind(l, p: p, ms: ms, t: errTy)
+		err = newReg(l, kind: errKind)
+	end 'throws'
+	emitCallOf(l, p: p, ms: ms, c: c, iface: iface, dst: dst, target: target, args: argsSince(l, base: base), err: err)
+	popArgs(l, n: base)
+	// What the callee wrote to an element before it failed stays written, as it would through the element's own address.
+	writeBack(l, p: p, ms: ms, mark: places)
+	if err != noReg 'throwing'
 		// The callee has the arguments now, and drops them itself when it fails.
 		popPending(l, n: mark)
-		let ok = l.b.newBlock()
-		let failed = compareWith(l, op: CmpOp.cmpNe, a: err, value: 0 as Word, unsigned: false)
-		let errDrop = errorDropType(l, p: p, ms: ms, t: errTy)
-		l.thrownTy = errApplied
-		l.thrownAt = c.node
-		let stub = failureBiased(l, p: p, ms: ms, errorCase: 0 as Count, err: err, errDrop: errDrop, bias: errorBias(ms.types, reads: p.types, t: errApplied))
-		l.thrownTy = ast.noType
-		branch(l, cond: failed, ifTrue: stub, ifFalse: ok, next: ok)
+		continueUnlessThrown(l, p: p, ms: ms, err: err, t: errTy, at: c.node)
 	end 'throwing'
 	if dst == noReg then return konst(l, value: 0 as Word)
 	return dst
@@ -1040,11 +1029,7 @@ function emitCallOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		emit(l, i: instr)
 		return
 	end 'witness'
-	if err == noReg 'plain'
-		emitCall(l, p: p, ms: ms, dst: dst, target: target, args: args)
-		return
-	end 'plain'
-	emitThrowingCall(l, p: p, ms: ms, dst: dst, target: target, args: args, err: err)
+	emitCall(l, p: p, ms: ms, dst: dst, target: target, args: args, err: err)
 end 'emitCallOf'
 
 // requirementSignature is the float signature of a call through the table of an interface value: the value the box holds

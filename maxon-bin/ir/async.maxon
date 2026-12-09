@@ -40,7 +40,27 @@ function visitAwaitExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let promise = lowerExpr(l, p: p, ms: ms, e: operand)
 	// The await consumes the promise, so no failure after it drops it.
 	popPending(l, n: mark)
-	let t = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: operand))
+	let outcome = awaitOutcome(l, p: p, ms: ms, site: site, promise: promise, node: operand)
+	if outcome.err != noReg then continueUnlessThrown(l, p: p, ms: ms, err: outcome.err, t: outcome.errTy, at: e)
+	return awaited(l, p: p, ms: ms, dst: outcome.dst, t: outcome.result)
+end 'visitAwaitExpr'
+
+// AwaitOutcome is what the coroutine of a promise gave once it finished: its value in dst, noReg for a function that
+// returns nothing, and its error in err, noReg for a function that cannot throw.
+type AwaitOutcome
+	export var dst as Reg
+	export var err as Reg
+	export var result as ast.TypeID
+	export var errTy as ast.TypeID
+
+	export static function make(dst Reg, err Reg, result ast.TypeID, errTy ast.TypeID) returns AwaitOutcome
+		return AwaitOutcome{dst: dst, err: err, result: result, errTy: errTy}
+	end 'make'
+end 'AwaitOutcome'
+
+// awaitOutcome waits for the coroutine of promise, the value of node, and reads what it gave.
+function awaitOutcome(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, promise Reg, node ast.NodeID) returns AwaitOutcome
+	let t = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: node))
 	let result = ast.promiseResult(ms.types, reads: p.types, t: t)
 	let errTy = ast.promiseError(ms.types, reads: p.types, t: t)
 	var dst = noReg
@@ -48,21 +68,17 @@ function visitAwaitExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		let kind = holderKind(l, p: p, ms: ms, t: result)
 		dst = newReg(l, kind: kind)
 	end 'value'
-	if errTy == ast.noType 'plain'
-		emitEntry(l, p: p, site: site, dst: dst, symbol: Rt.rtAsyncAwait, args: argsOf1(promise), routine: ast.noFunc)
-		return awaited(l, p: p, ms: ms, dst: dst, t: result)
-	end 'plain'
-	entryVoid(l, p: p, site: site, symbol: Rt.rtAsyncWait, args: argsOf1(promise))
-	var errKind = IrKind.kindScalar
-	let errApplied = applyType(l, p: p, ms: ms, t: errTy)
-	if errorInBox(ms.types, reads: p.types, t: errApplied) then errKind = IrKind.kindManaged
-	let err = entry(l, p: p, site: site, symbol: Rt.rtAsyncError, kind: errKind, args: argsOf1(promise))
-	emitEntry(l, p: p, site: site, dst: dst, symbol: Rt.rtAsyncTake, args: argsOf1(promise), routine: ast.noFunc)
-	let errDrop = errorDropType(l, p: p, ms: ms, t: errTy)
-	let stub = failureBiased(l, p: p, ms: ms, errorCase: 0 as Count, err: err, errDrop: errDrop, bias: errorBias(ms.types, reads: p.types, t: errApplied))
-	continueUnlessFailed(l, err: err, failed: stub)
-	return awaited(l, p: p, ms: ms, dst: dst, t: result)
-end 'visitAwaitExpr'
+	var err = noReg
+	var take = Rt.rtAsyncAwait
+	if errTy != ast.noType 'throws'
+		entryVoid(l, p: p, site: site, symbol: Rt.rtAsyncWait, args: argsOf1(promise))
+		let errKind = errorWordKind(l, p: p, ms: ms, t: errTy)
+		err = entry(l, p: p, site: site, symbol: Rt.rtAsyncError, kind: errKind, args: argsOf1(promise))
+		take = Rt.rtAsyncTake
+	end 'throws'
+	emitEntry(l, p: p, site: site, dst: dst, symbol: take, args: argsOf1(promise), routine: ast.noFunc)
+	return AwaitOutcome.make(dst, err: err, result: result, errTy: errTy)
+end 'awaitOutcome'
 
 // awaited is the value of an await of a result of the type t: what dst holds, taken out of its box for a value held in
 // place, or nothing for a function that returns nothing.
@@ -77,27 +93,14 @@ end 'awaited'
 function lowerPromiseCancel(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let site = siteOf(l, p: p, node: c.node)
 	entryVoid(l, p: p, site: site, symbol: Rt.rtAsyncCancel, args: argsOf1(recv))
-	let t = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.receiver))
-	let result = ast.promiseResult(ms.types, reads: p.types, t: t)
-	let errTy = ast.promiseError(ms.types, reads: p.types, t: t)
-	var dst = noReg
+	let outcome = awaitOutcome(l, p: p, ms: ms, site: site, promise: recv, node: c.receiver)
 	var valueDrop = ast.noType
-	if result != p.builtins.voidTy 'value'
-		let kind = holderKind(l, p: p, ms: ms, t: result)
-		dst = newReg(l, kind: kind)
-		if holderOwns(l, p: p, ms: ms, t: result) then valueDrop = dropType(l, p: p, ms: ms, t: result)
-	end 'value'
-	if errTy == ast.noType 'plain'
-		emitEntry(l, p: p, site: site, dst: dst, symbol: Rt.rtAsyncAwait, args: argsOf1(recv), routine: ast.noFunc)
-		dropOutcome(l, dst: dst, valueDrop: valueDrop, err: noReg, errDrop: ast.noType)
-		return konst(l, value: 0 as Word)
-	end 'plain'
-	entryVoid(l, p: p, site: site, symbol: Rt.rtAsyncWait, args: argsOf1(recv))
-	let errDrop = errorDropType(l, p: p, ms: ms, t: errTy)
-	let errKind = IrKind.kindManaged if errDrop != ast.noType else IrKind.kindScalar
-	let err = entry(l, p: p, site: site, symbol: Rt.rtAsyncError, kind: errKind, args: argsOf1(recv))
-	emitEntry(l, p: p, site: site, dst: dst, symbol: Rt.rtAsyncTake, args: argsOf1(recv), routine: ast.noFunc)
-	dropOutcome(l, dst: dst, valueDrop: valueDrop, err: err, errDrop: errDrop)
+	if outcome.dst != noReg and holderOwns(l, p: p, ms: ms, t: outcome.result) 'owned'
+		valueDrop = dropType(l, p: p, ms: ms, t: outcome.result)
+	end 'owned'
+	var errDrop = ast.noType
+	if outcome.err != noReg then errDrop = errorDropType(l, p: p, ms: ms, t: outcome.errTy)
+	dropOutcome(l, dst: outcome.dst, valueDrop: valueDrop, err: outcome.err, errDrop: errDrop)
 	return konst(l, value: 0 as Word)
 end 'lowerPromiseCancel'
 

@@ -308,7 +308,8 @@ export type Lowerer
 	// failing is the failure that the next checked element entry carries (failingAccess), noFailure for none.
 	export var failing as Index
 	// thrownTy is the type, as applied, of the error of the operation being lowered that can fail by throwing it (a call that
-	// throws, a throw), and thrownAt its node, which a test's handler reports it at; noType for an operation of a built-in error.
+	// throws, an await of one, a throw), and thrownAt its node, which a test's handler reports it at; noType for an
+	// operation of a built-in error.
 	export var thrownTy as ast.TypeID
 	export var thrownAt as ast.NodeID
 
@@ -445,15 +446,18 @@ function branch(mutates l Lowerer, cond Reg, ifTrue BlockID, ifFalse BlockID, ne
 	l.cur = next
 end 'branch'
 
-// branchUnless goes on in a new block where cond holds, and to fail where it does not.
+// branchUnless goes on in a new block where cond holds, and to fail where it does not. fail is a block the code reaches
+// already (a pattern's next test, a loop's exit); a failure made for this test goes through failUnless, which makes the block
+// that goes on first, since blocks that are not exits are laid out in the order they were made.
 function branchUnless(mutates l Lowerer, cond Reg, fail BlockID)
 	let pass = l.b.newBlock()
 	branch(l, cond: cond, ifTrue: pass, ifFalse: fail, next: pass)
 end 'branchUnless'
 
-// continueUnlessFailed goes on in a new block where the error word err is 0, and to failed where it is not.
-function continueUnlessFailed(mutates l Lowerer, err Reg, failed BlockID)
-	let ok = l.b.newBlock()
+// continueUnlessFailed goes on in ok where the error word err is 0, and to failed where it is not. A caller makes ok before
+// it makes the failure's block: blocks that are not exits are laid out in the order they were made, so the code that goes on
+// then runs straight past the branch.
+function continueUnlessFailed(mutates l Lowerer, err Reg, failed BlockID, ok BlockID)
 	let isFailed = compareWith(l, op: CmpOp.cmpNe, a: err, value: 0 as Word, unsigned: false)
 	branch(l, cond: isFailed, ifTrue: failed, ifFalse: ok, next: ok)
 end 'continueUnlessFailed'
@@ -592,34 +596,22 @@ function emitStr(mutates l Lowerer, d Reg, consumes text String)
 	emit(l, i: instr)
 end 'emitStr'
 
-// emitCall calls the function target, by the float signature of its declaration, which the function's own is.
-export function emitCall(mutates l Lowerer, p ast.Project, ms ast.ModuleState, dst Reg, target ast.FuncID, args RegList)
-	emitThrowingCall(l, p: p, ms: ms, dst: dst, target: target, args: args, err: noReg)
-end 'emitCall'
-
-// emitThrowingCall calls the function target, which throws into err unless that is noReg. A function that lends a tuple is
-// given a frame area of the call's own after the arguments, which it fills and returns (ast.lentTupleElements).
-function emitThrowingCall(mutates l Lowerer, p ast.Project, ms ast.ModuleState, dst Reg, target ast.FuncID, args RegList, err Reg)
+// emitCall calls the function target, by the float signature of its declaration, which the function's own is; it throws
+// into err unless that is noReg. A function that lends a tuple is given a frame area of the call's own after the arguments,
+// which it fills and returns (ast.lentTupleElements).
+export function emitCall(mutates l Lowerer, p ast.Project, ms ast.ModuleState, dst Reg, target ast.FuncID, args RegList, err Reg)
 	let callee = settledTarget(p, ms: ms, target: target)
+	var area = noReg
 	let elements = ast.lentTupleElements(ms.types, reads: p.types, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee))
 	if elements > 0 'lentTuple'
-		var all = args.clone()
-		all.push(frameArea(l, elements: elements))
-		let lending = l.b.throwingCall(dst, target: callee, args: all, err: err, sig: funcSignature(p, ms: ms, fid: callee))
-		emit(l, i: lending)
-		return
-	end 'lentTuple'
-	let words = resultWords(ms.types, reads: p.types, b: p.builtins, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee))
-	if words > 0 'inPlace'
-		var given = args.clone()
-		given.push(newArea(l, words: words))
-		let writing = l.b.throwingCall(dst, target: callee, args: given, err: err, sig: funcSignature(p, ms: ms, fid: callee))
-		emit(l, i: writing)
-		return
-	end 'inPlace'
-	let instr = l.b.throwingCall(dst, target: callee, args: args, err: err, sig: funcSignature(p, ms: ms, fid: callee))
+		area = frameArea(l, elements: elements)
+	end 'lentTuple' else 'owned'
+		let words = resultWords(ms.types, reads: p.types, b: p.builtins, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee))
+		if words > 0 then area = newArea(l, words: words)
+	end 'owned'
+	let instr = l.b.call(dst, target: callee, args: args, area: area, err: err, sig: funcSignature(p, ms: ms, fid: callee))
 	emit(l, i: instr)
-end 'emitThrowingCall'
+end 'emitCall'
 
 // frameArea is a new frame area of a lent tuple of that many elements, room for a String's two words each, the most an
 // element takes of the tuple's box.
