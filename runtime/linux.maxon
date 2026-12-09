@@ -1,6 +1,6 @@
 // The runtime's OS layer on Linux, which calls the kernel itself, by its x86-64 system calls (the linux constants of
-// layout_gen.maxon), with no C library: output and exit, the pages the heap is carved from, the arguments and the
-// environment the process started with, the clock, files and directories, a worker's thread and the futex it parks on.
+// layout_gen.maxon), with no C library: output and exit, the pages the heap is carved from, the clock, files and
+// directories, a worker's thread and the futex it parks on.
 // What each entry does is what its Windows twin does, in the files of the entries; a failure gives the case of its error
 // that the same failure gives there (failureOf).
 
@@ -31,15 +31,9 @@
 
 	let terminatorByte = 0 as Byte
 
-	let equalsByte = 0x3D as Byte
-
 	let dotEntryByte = 0x2E as Byte
 
 	let selfExecutable = "/proc/self/exe"
-
-	// The process starts with the argument count at its stack pointer, the arguments' addresses after it, a null, and then
-	// the environment's, ended by a null.
-	let argumentsOffset = 8 as Count
 
 	let directoryBufferBytes = 4096 as Count
 
@@ -147,25 +141,6 @@
 		end 'failed'
 	end 'releasePagesToSystem'
 
-	// processStart is the stack pointer the process started with.
-	function processStart() returns Count
-		return __Raw.loadWord(__Raw.processStartAddress(), offset: 0)
-	end 'processStart'
-
-	// startWord is the word at an index of the words the process started with: the argument count is the first.
-	function startWord(index Count) returns Count
-		return __Raw.loadWord(processStart(), offset: try index * wordBytes otherwise panic("a word past the process's start"))
-	end 'startWord'
-
-	// cLength is the length of the zero-terminated bytes at an address.
-	function cLength(address Count) returns Count
-		var length = 0 as Count
-		while __Raw.loadByte(address, offset: length) != terminatorByte 'each'
-			length = __Raw.wrappingAdd(length, right: 1)
-		end 'each'
-		return length
-	end 'cLength'
-
 	// atCwd is the directory fd of a path relative to the working directory, AT_FDCWD.
 	function atCwd() returns Count
 		return __Raw.wrappingSub(0, right: linuxAtCwdNegated)
@@ -188,70 +163,6 @@
 		end 'fds'
 		freeUncounted(path)
 	end 'reopenStandardFds'
-
-	// osArgs is the program's arguments, the program's own name first, as the kernel gives them.
-	function osArgs() returns Count
-		let count = startWord(0)
-		let args = stringArrayNew()
-		for i in 0 upto count 'each'
-			let arg = startWord(i + 1)
-			pushBytes(args, address: arg, length: cLength(arg))
-		end 'each'
-		return args
-	end 'osArgs'
-
-	// environment is the address of the first of the environment's entries, each `NAME=value`, which a null ends.
-	function environment() returns Count
-		return __Raw.wrappingAdd(processStart(), right: try (startWord(0) + 2) * wordBytes otherwise panic("an environment past memory"))
-	end 'environment'
-
-	// namesEntry is whether the zero-terminated entry of the environment at an address is the one of a name: the name, then
-	// '='.
-	function namesEntry(entry Count, name Count, length Count) returns bool
-		for i in 0 upto length 'bytes'
-			if __Raw.loadByte(entry, offset: i) != __Raw.loadByte(name, offset: i) then return false
-		end 'bytes'
-		return __Raw.loadByte(entry, offset: length) == equalsByte
-	end 'namesEntry'
-
-	// environmentValueOf is the address of the zero-terminated value of a variable of the environment the process started with,
-	// or noBox for a variable that is not set.
-	function environmentValueOf(name String) returns Count
-		let length = __Raw.stringLength(name)
-		var at = environment()
-		while __Raw.loadWord(at, offset: 0) != 0 'entries'
-			let entry = __Raw.loadWord(at, offset: 0)
-			if namesEntry(entry, name: __Raw.stringBytes(name), length: length) 'found'
-				return __Raw.wrappingAdd(entry, right: __Raw.wrappingAdd(length, right: 1))
-			end 'found'
-			at = __Raw.wrappingAdd(at, right: wordBytes)
-		end 'entries'
-		return noBox
-	end 'environmentValueOf'
-
-	// osEnvironmentVariable is the value of a variable of the environment the process started with, which a variable that
-	// is not set has none of.
-	function osEnvironmentVariable(name String, errorAddress Count) returns String
-		let value = environmentValueOf(name)
-		if value == noBox 'unset'
-			failWith(errorAddress, errorCase: variableUnset)
-			return noString()
-		end 'unset'
-		succeed(errorAddress)
-		return stringOfBytes(value, length: cLength(value))
-	end 'osEnvironmentVariable'
-
-	// osEnvironmentBytes writes the first bytes of the value of a variable to room, at most capacity of them, and gives how
-	// many: 0 for a variable that is not set and for an empty one. Unlike osEnvironmentVariable it allocates nothing from
-	// the program's heap.
-	function osEnvironmentBytes(name String, room Count, capacity Count) returns Count
-		let value = environmentValueOf(name)
-		if value == noBox then return 0
-		var length = cLength(value)
-		if length > capacity then length = capacity
-		if length != 0 then copyBytes(value, target: room, count: length)
-		return length
-	end 'osEnvironmentBytes'
 
 	// osExecutablePath is the full path of the running executable, which the link /proc/self/exe names, as maxon's runtime
 	// reads it; a kernel with no /proc cannot give it.

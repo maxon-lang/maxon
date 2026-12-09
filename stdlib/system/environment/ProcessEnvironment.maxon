@@ -1,0 +1,36 @@
+// The changes of the process's own environment, which are no maxon functions. They are a module of their own, apart from
+// `system/process`, because the pinned seed builds programs that reach that module and does not declare their floors.
+
+/// Why `Process.setEnvironmentVariable` or `Process.removeEnvironmentVariable` changed nothing: the name is empty or holds `=`
+/// or a NUL (`invalidName`), the value holds a NUL (`invalidValue`), or the host refused the change (`changeFailed`: Windows,
+/// for a value past its limit of 32,767 characters).
+/// @category System
+public enum ProcessEnvironmentError implements Error
+	invalidName
+	invalidValue
+	changeFailed
+end 'ProcessEnvironmentError'
+
+extension Process
+	/// Set a variable of this process's own environment, as Go's `os.Setenv` does: every later read of it
+	/// (`environmentVariable`, `currentEnvironmentEntries`) gives the value, and so does every child started with the inherited
+	/// environment. A variable set before is replaced in place, and a new one is added last. Names are case-insensitive on
+	/// Windows and exact elsewhere, as `environmentVariable` reads them.
+	public static function setEnvironmentVariable(name String, value String) throws ProcessEnvironmentError
+		try refuseInvalidName(name)
+		if value.contains("\0") then throw ProcessEnvironmentError.invalidValue
+		if not __Builtins.osSetEnvironmentVariable(name, value) then throw ProcessEnvironmentError.changeFailed
+	end 'setEnvironmentVariable'
+
+	/// Remove a variable from this process's own environment, as Go's `os.Unsetenv` does; a variable that is not set is left
+	/// unset, which is no failure.
+	public static function removeEnvironmentVariable(name String) throws ProcessEnvironmentError
+		try refuseInvalidName(name)
+		if not __Builtins.osRemoveEnvironmentVariable(name) then throw ProcessEnvironmentError.changeFailed
+	end 'removeEnvironmentVariable'
+end 'Process'
+
+// refuseInvalidName throws invalidName for a name no environment can hold: empty, or holding the `=` that ends a name or a NUL.
+function refuseInvalidName(name String) throws ProcessEnvironmentError
+	if name.byteLength() == 0 or name.contains("=") or name.contains("\0") then throw ProcessEnvironmentError.invalidName
+end 'refuseInvalidName'

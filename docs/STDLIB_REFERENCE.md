@@ -1827,6 +1827,8 @@ and WASI, matching what each platform can report.
 | `Process.endDescendants()` | `DescendantProcessArray` | — | End every process descended from this one that is still running, detached ones included, wait until each has ended, and answer them; a descendant that has already ended is left out. Panics when the host cannot list every descendant or one has not ended five seconds after its kill, and when the answer needs more than 64 KiB, which it reports after ending them all. `maxon test` and `spec-test` call it at the end of each test and case (see [Processes a test leaves](CLI_REFERENCE.md#commands)). A program that calls it tracks its descendants from startup, so the first call also finds the processes started before it. |
 | `Process.enterBackgroundPriority()` | `BackgroundPriority` | — | Put this process at background scheduling priority and answer the priority the OS reports afterwards: a priority class on Windows (`BELOW_NORMAL_PRIORITY_CLASS`, 16384), a nice value under POSIX (10). Children spawned afterwards inherit it. `BackgroundPriority` is `int(i64.min to i64.max)`. |
 | `Process.environmentVariable(name String)` | `String` | `ProcessIntrospectionError.variableUnset`, `.environmentUnreadable` | The variable's value. Names are case-insensitive on Windows (`Path` answers to `PATH`) and exact elsewhere. An unset variable throws; a variable set to `""` returns `""`. |
+| `Process.setEnvironmentVariable(name String, value String)` | — | `ProcessEnvironmentError.invalidName`, `.invalidValue`, `.changeFailed` | Set a variable of this process's own environment, as Go's `os.Setenv` does: every later `environmentVariable` and `currentEnvironmentEntries` gives the value, and so does every child started with `Environment.inherit` or `inheritUpdating`. A variable set before is replaced in place, a new one is added last. A name that is empty or holds `=` or a NUL is `invalidName`, a value with a NUL `invalidValue`; `changeFailed` is the host's refusal (Windows, for a value past 32,767 characters). Safe beside readers on other threads. Not run by the interpreter. |
+| `Process.removeEnvironmentVariable(name String)` | — | `ProcessEnvironmentError.invalidName`, `.changeFailed` | Remove a variable from this process's own environment, as Go's `os.Unsetenv` does; every later read, and every child that inherits the environment, finds it unset. Removing a variable that is not set changes nothing and does not throw. Not run by the interpreter. |
 | `Process.currentEnvironmentEntries()` | `StringArray` | `ProcessIntrospectionError.environmentUnreadable` | Every `NAME=VALUE` entry, in the order the OS reports them. Throws when the OS fails to hand the environment over. |
 | `Process.envEntryName(entry String)` | `String` | — | The text before the first `=` (searching from the second byte, so Windows' `=C:=C:\dir` entries keep their name). |
 | `Process.envEntryValue(entry String)` | `String` | — | The text after that `=`, or `""`. |
@@ -1839,6 +1841,14 @@ enum ProcessIntrospectionError implements Error
 	variableUnset
 	environmentUnreadable
 end 'ProcessIntrospectionError'
+```
+
+```maxon
+enum ProcessEnvironmentError implements Error
+	invalidName
+	invalidValue
+	changeFailed
+end 'ProcessEnvironmentError'
 ```
 
 ```maxon

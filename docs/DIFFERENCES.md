@@ -1521,7 +1521,7 @@
   `S_IFCHR`, `NO_COLOR` unset, `TERM` not `dumb`), where maxon's runtime answers false there: its Linux lanes have the
   terminal test but not yet the environment, which a libc-less image reaches only through what its entry stub captured
   (maxon's `TerminalRuntime.maxon`), a gap rather than a decision, which this runtime has not, reading the environment from
-  the stack the process started with.
+  the words the process started with, which a change of the environment publishes again.
 - No alias subtyping (an alias implementing another), characters, region capabilities (`isolated` and `immutable` of a
   local, a payload or a receiver, and `modify`), static fields, default parameters. The memory model of [docs/regions.md](docs/regions.md) is implemented: owned
   values, the primitives and frozen values (see "Ownership" in SUBSET.md, "Primitives" and "Immutable values" in SUBSET.md), with an

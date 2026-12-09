@@ -44,12 +44,12 @@ function osExecutablePathBytes() returns Count
 end 'osExecutablePathBytes'
 
 // The variable that arms a process's tracking of its descendants, and the bytes of its value: a value that starts with
-// armedMark arms it, the rest the harness's token, and the arm turns that byte into inertMark.
+// armedMark arms it, the rest the harness's token, and the arm writes the value again with inertMark in place of that byte.
 let trackVariable = "MAXON_TRACK_DESCENDANTS"
 
 let armedMark = 0x41 as Byte
 
-let inertMark = 0x44 as Byte
+let inertMark = "D"
 
 // The scheduler's word of the tracking (schedDescendantsOffset) is trackOff where the process does not track its descendants,
 // and else the address of the tracking's record. It is written once, before main runs (descendantsAtStart), and only read
@@ -251,6 +251,29 @@ function decideTracking() returns Count
 	hostSeal(record, armed: token != 0)
 	return record
 end 'decideTracking'
+
+// armedToken is a kept copy of the token of a value of the variable that arms the tracking, as UTF-8, with its length, or 0.
+function armedToken(lengthAddress Count) returns Count
+	var failure = 0 as Count
+	let value = osEnvironmentVariable(trackVariable, errorAddress: __Raw.addressOf(failure))
+	if failure != 0 or __Raw.stringLength(value) == 0 or __Raw.loadByte(__Raw.stringBytes(value), offset: 0) != armedMark 'unarmed'
+		return 0
+	end 'unarmed'
+	let length = __Raw.wrappingSub(__Raw.stringLength(value), right: 1)
+	let token = keep(__Raw.wrappingAdd(length, right: 1))
+	if length != 0 then copyBytes(__Raw.wrappingAdd(__Raw.stringBytes(value), right: 1), target: token, count: length)
+	__Raw.storeWord(lengthAddress, offset: 0, value: length)
+	return token
+end 'armedToken'
+
+#if os(Linux) or os(Windows)
+	// hostSeal writes the tracking's variable again with the token's mark inert, which the processes this one starts are given.
+	function hostSeal(tracking Count, armed bool)
+		if not armed then return
+		let token = stringOfBytes(__Raw.loadWord(tracking, offset: trackTokenOffset), length: __Raw.loadWord(tracking, offset: trackTokenLengthOffset))
+		_ = osSetEnvironmentVariable(trackVariable, value: "{inertMark}{token}")
+	end 'hostSeal'
+#endif
 
 // descendantsAtExit runs the gate of a tracking that a token armed, once main has returned.
 function descendantsAtExit(scheduler Count)
@@ -1140,36 +1163,6 @@ end 'foundReport'
 		return not (failed(probe) and errnoOf(probe) == esrchErrno())
 	end 'processNamed'
 
-	// environmentSlot is the word of the environment's vector that holds the entry of a name, or 0 where none does.
-	function environmentSlot(name String) returns Count
-		var at = environment()
-		while __Raw.loadWord(at, offset: 0) != 0 'entries'
-			if namesEntry(__Raw.loadWord(at, offset: 0), name: __Raw.stringBytes(name), length: __Raw.stringLength(name)) 'named'
-				return at
-			end 'named'
-			at = __Raw.wrappingAdd(at, right: wordBytes)
-		end 'entries'
-		return 0
-	end 'environmentSlot'
-
-	// trackValue is the address of the value of the tracking's variable in the environment, or 0 where it is not set.
-	function trackValue() returns Count
-		let slot = environmentSlot(trackVariable)
-		if slot == 0 then return 0
-		return __Raw.wrappingAdd(__Raw.loadWord(slot, offset: 0), right: __Raw.wrappingAdd(__Raw.stringLength(trackVariable), right: 1))
-	end 'trackValue'
-
-	// armedToken is a kept copy of the token of a value of the variable that arms the tracking, with its length, or 0.
-	function armedToken(lengthAddress Count) returns Count
-		let value = trackValue()
-		if value == 0 or __Raw.loadByte(value, offset: 0) != armedMark then return 0
-		let length = cLength(__Raw.wrappingAdd(value, right: 1))
-		let token = keep(__Raw.wrappingAdd(length, right: 1))
-		if length != 0 then copyBytes(__Raw.wrappingAdd(value, right: 1), target: token, count: length)
-		__Raw.storeWord(lengthAddress, offset: 0, value: length)
-		return token
-	end 'armedToken'
-
 	// The words of a process that hostListProcesses lists: its id, its parent's, its group's, set where it has ended, and set
 	// where it leads a session, as a detached child does.
 	let listedPidOffset = 0 as Count
@@ -1577,11 +1570,6 @@ end 'foundReport'
 #endif
 
 #if os(Linux)
-	// hostSeal turns the token's mark into the inert one, in place in the environment's vector, which a child is started with.
-	function hostSeal(tracking Count, armed bool)
-		if armed then __Raw.storeByte(trackValue(), offset: 0, value: inertMark)
-	end 'hostSeal'
-
 	// prSetChildSubreaper is prctl's PR_SET_CHILD_SUBREAPER: the orphans of the process's descendants are its children then,
 	// in place of init's, so a walk of its children finds them.
 	let prSetChildSubreaper = 36 as Count
@@ -1978,24 +1966,6 @@ end 'foundReport'
 	let listPagesMost = 1099511627776 as Count
 
 	let listPageBytesMost = 4194304 as Count
-
-	// The end of the auxiliary vector's pairs: the type 0, AT_NULL.
-	let auxiliaryEnd = 0 as Count
-
-	// auxiliaryValue is the value that the kernel gave this process for a type of its auxiliary vector, which follows the
-	// environment's null on the stack, or 0 where it gave none.
-	function auxiliaryValue(kind Count) returns Count
-		var at = environment()
-		while __Raw.loadWord(at, offset: 0) != 0 'environment'
-			at = __Raw.wrappingAdd(at, right: wordBytes)
-		end 'environment'
-		at = __Raw.wrappingAdd(at, right: wordBytes)
-		while __Raw.loadWord(at, offset: 0) != auxiliaryEnd 'pairs'
-			if __Raw.loadWord(at, offset: 0) == kind then return __Raw.loadWord(at, offset: wordBytes)
-			at = __Raw.wrappingAdd(at, right: 2 * wordBytes)
-		end 'pairs'
-		return 0
-	end 'auxiliaryValue'
 
 	// listTickNanos is the nanoseconds of a clock tick of /proc, or 0 where the kernel did not say what it is.
 	function listTickNanos() returns Count
@@ -3169,36 +3139,17 @@ end 'foundReport'
 	// hostSeal writes the tracking's variable as maxon's macOS arm does (mrt_darwin_descendants_track), whether a token armed it
 	// or the program tracks always: `MAXON_TRACK_DESCENDANTS=D<pid>`, inert, which every process this one starts inherits with
 	// the environment, so a nested tracker's descendants carry that tracker's own. It is the entry an end looks for in the
-	// environment of an orphan that launchd adopted (carriesNeedle). The token was copied before (armedToken).
+	// environment of an orphan that launchd adopted (carriesNeedle), which keeps a copy of the entry of its own. The token was
+	// copied before (armedToken).
 	function hostSeal(tracking Count, armed bool)
-		let text = "{trackVariable}=D{osProcessId()}"
+		let value = "{inertMark}{osProcessId()}"
+		let text = "{trackVariable}={value}"
 		let length = __Raw.stringLength(text)
-		let entry = keep(__Raw.wrappingAdd(length, right: 1))
-		copyBytes(__Raw.stringBytes(text), target: entry, count: length)
-		__Raw.storeWord(tracking, offset: trackNeedleOffset, value: entry)
-		let slot = environmentSlot(trackVariable)
-		if slot != 0 'set'
-			__Raw.storeWord(slot, offset: 0, value: entry)
-			return
-		end 'set'
-		withEnvironmentEntry(entry)
+		let needle = keep(__Raw.wrappingAdd(length, right: 1))
+		copyBytes(__Raw.stringBytes(text), target: needle, count: length)
+		__Raw.storeWord(tracking, offset: trackNeedleOffset, value: needle)
+		_ = osSetEnvironmentVariable(trackVariable, value: value)
 	end 'hostSeal'
-
-	// withEnvironmentEntry makes the words the process started with hold one more entry of its environment, last: a kept copy
-	// of the count, the arguments and the environment with the entry before the environment's null, which processStart gives
-	// from then on, as setenv adds a variable to environ. It runs once, before main, while no other thread reads the words.
-	function withEnvironmentEntry(entry Count)
-		let first = __Raw.wrappingAdd(startWord(0), right: 2)
-		var entries = 0 as Count
-		while startWord(__Raw.wrappingAdd(first, right: entries)) != 0 'entries'
-			entries = __Raw.wrappingAdd(entries, right: 1)
-		end 'entries'
-		let held = entriesBytes(__Raw.wrappingAdd(first, right: entries), each: wordBytes)
-		let words = keep(__Raw.wrappingAdd(held, right: 2 * wordBytes))
-		copyBytes(processStart(), target: words, count: held)
-		__Raw.storeWord(words, offset: held, value: entry)
-		__Raw.storeRelease(__Raw.processStartAddress(), offset: 0, value: words)
-	end 'withEnvironmentEntry'
 
 	// KERN_PROCARGS2, the sysctl that gives a process's argument count, its executable's path, its arguments and its
 	// environment, each zero-terminated, as maxon's sweep reads them, into a buffer of procArgsBytes, the system's ARG_MAX.
@@ -3497,22 +3448,6 @@ end 'foundReport'
 		return waited == waitTimeout
 	end 'processRunning'
 
-	// armedToken is a kept copy of the token of a value of the variable that arms the tracking, as UTF-8, with its length, or 0.
-	function armedToken(lengthAddress Count) returns Count
-		var failure = 0 as Count
-		let value = osEnvironmentVariable(trackVariable, errorAddress: __Raw.addressOf(failure))
-		if failure != 0 or __Raw.stringLength(value) == 0 or __Raw.loadByte(__Raw.stringBytes(value), offset: 0) != armedMark 'unarmed'
-			return 0
-		end 'unarmed'
-		let length = __Raw.wrappingSub(__Raw.stringLength(value), right: 1)
-		let token = keep(__Raw.wrappingAdd(length, right: 1))
-		if length != 0 'some'
-			copyBytes(__Raw.wrappingAdd(__Raw.stringBytes(value), right: 1), target: token, count: length)
-		end 'some'
-		__Raw.storeWord(lengthAddress, offset: 0, value: length)
-		return token
-	end 'armedToken'
-
 	// hostTrack puts this process in a job that lets nothing leave it, and then in a job inside it that lets a child leave, so that
 	// a detached child, which breaks away from the inner one, still lands in the outer one, which nothing this process starts can
 	// leave; the record keeps the outer job.
@@ -3540,17 +3475,6 @@ end 'foundReport'
 	function hostStartedEntry(pid Count) returns Count
 		return pid
 	end 'hostStartedEntry'
-
-	// hostSeal turns the token's mark into the inert one in the environment, which the processes this one starts are given.
-	function hostSeal(tracking Count, armed bool)
-		if not armed then return
-		let token = stringOfBytes(__Raw.loadWord(tracking, offset: trackTokenOffset), length: __Raw.loadWord(tracking, offset: trackTokenLengthOffset))
-		let name = wideOf(trackVariable)
-		let value = wideOf("D{token}")
-		_ = __Raw.callImport2("SetEnvironmentVariableW", arg1: name, arg2: value)
-		free(value)
-		free(name)
-	end 'hostSeal'
 
 	// jobIds lists the ids of the processes of the job into a block it gives, its count of ids listed at jobListedOffset, or 0.
 	function jobIds(job Count) returns Count

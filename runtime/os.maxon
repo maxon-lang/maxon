@@ -103,6 +103,10 @@ let osBytesDataOffset = 16 as Count
 	// win32AlreadyExists is ERROR_ALREADY_EXISTS, which MoveFileExW without MOVEFILE_REPLACE_EXISTING fails with where the
 	// destination is there.
 	let win32AlreadyExists = 183
+
+	// win32EnvvarNotFound is ERROR_ENVVAR_NOT_FOUND, which SetEnvironmentVariableW fails with where it removes a variable that is
+	// not set, which is no failure of a removal.
+	let win32EnvvarNotFound = 203
 #endif
 
 let failureNotFound = 0
@@ -768,6 +772,24 @@ let nanosPerFileTimeStep = 100 as Count
 		unkeep(wideName, bytes: nameBytes)
 		return length
 	end 'osEnvironmentBytes'
+
+	// osSetEnvironmentVariable sets a variable of the process's environment, which Windows keeps itself.
+	function osSetEnvironmentVariable(name String, value String) returns bool
+		let wideName = wideOf(name)
+		let wideValue = wideOf(value)
+		let changed = dword(__Raw.callImport2("SetEnvironmentVariableW", arg1: wideName, arg2: wideValue)) != 0
+		free(wideValue)
+		free(wideName)
+		return changed
+	end 'osSetEnvironmentVariable'
+
+	// osRemoveEnvironmentVariable removes a variable from the process's environment: SetEnvironmentVariableW with no value.
+	function osRemoveEnvironmentVariable(name String) returns bool
+		let wideName = wideOf(name)
+		let changed = dword(__Raw.callImport2("SetEnvironmentVariableW", arg1: wideName, arg2: noBytes)) != 0 or win32Error() == win32EnvvarNotFound
+		free(wideName)
+		return changed
+	end 'osRemoveEnvironmentVariable'
 
 	// osExecutablePath is the full path of the running executable, which Windows may not be able to give.
 	function osExecutablePath(errorAddress Count) returns String
