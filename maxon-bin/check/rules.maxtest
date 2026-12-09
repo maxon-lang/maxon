@@ -40,6 +40,8 @@ let wrapWord = 3 as Count
 
 typealias Ints = Array with Count
 
+typealias Truths = Array with bool
+
 typealias Strings = Array with String
 
 typealias Effects = Array with ast.CountEffect
@@ -321,41 +323,61 @@ function startStates() returns RangeStateList
 	let spans = spanChoices()
 	let pairs = relationChoices(0 as Count, past: atCollection)
 	var out = RangeStateList.create(0)
-	var pick = Ints.create(quantities)
-	for s0 in 0 upto spans.count() 'a'
-		for s1 in 0 upto spans.count() 'countC'
-			for s2 in 0 upto spans.count() 'countG'
-				try pick.set(0, value: s0) otherwise panic("rules: no element 0 in pick")
-				try pick.set(1, value: s1) otherwise panic("rules: no element 1 in pick")
-				try pick.set(2, value: s2) otherwise panic("rules: no element 2 in pick")
-				out.push(startState(spans, pick: pick))
-				for r in 0 upto pairs.count() 'pair'
-					for g in 0 upto gapChoices 'gap'
-						var st = startState(spans, pick: pick)
-						relateChoice(st, pair: pairs.get(r), gap: g)
-						out.push(st)
-					end 'gap'
-				end 'pair'
-			end 'countG'
-		end 'countC'
-	end 'a'
-	try pick.set(0, value: 0) otherwise panic("rules: no element 0 in pick")
-	try pick.set(1, value: 0) otherwise panic("rules: no element 1 in pick")
-	try pick.set(2, value: 0) otherwise panic("rules: no element 2 in pick")
+	appendPicked(out, spans: spans, qs: [0 as Count, 1 as Count, 2 as Count], base: Ints.create(quantities), unrelated: true, pairs: pairs)
+	appendTwoRelations(out, spans: spans, pairs: pairs, firstGap: 0 as Count, pastGap: gapChoices)
+	return out
+end 'startStates'
+
+// appendPicked adds, for every pick of spans for the quantities qs, the others as base picks them, the state with no
+// relation where unrelated says, and the state with each relation of pairs at each gap.
+function appendPicked(mutates out RangeStateList, spans SpanList, qs Ints, base Ints, unrelated bool, pairs Ints)
+	var pick = base.clone()
+	var choice = Ints.create(qs.count())
+	let top = table.predecessor(spans.count())
+	var more = true
+	while more 'each'
+		placeChoice(pick, qs: qs, choice: choice)
+		if unrelated then out.push(startState(spans, pick: pick))
+		appendOneRelation(out, spans: spans, pick: pick, pairs: pairs)
+		more = stepFrom(choice, from: 0 as Count, top: top)
+	end 'each'
+end 'appendPicked'
+
+// placeChoice writes each digit of choice into v at the quantity of qs at the same index.
+function placeChoice(mutates v Ints, qs Ints, choice Ints)
+	for k in 0 upto qs.count() 'digits'
+		try v.set(qs.get(k), value: try choice.get(k) otherwise panic("choice: index out of range")) otherwise panic("rules: no element {qs.get(k)} in v")
+	end 'digits'
+end 'placeChoice'
+
+// appendOneRelation adds the state that pick starts with each relation of pairs at each gap.
+function appendOneRelation(mutates out RangeStateList, spans SpanList, pick Ints, pairs Ints)
+	for r in 0 upto pairs.count() 'pair'
+		for g in 0 upto gapChoices 'gap'
+			var st = startState(spans, pick: pick)
+			relateChoice(st, pair: pairs.get(r), gap: g)
+			out.push(st)
+		end 'gap'
+	end 'pair'
+end 'appendOneRelation'
+
+// appendTwoRelations adds every state with two relations of pairs, each at a gap from firstGap until pastGap, and no span
+// known.
+function appendTwoRelations(mutates out RangeStateList, spans SpanList, pairs Ints, firstGap Count, pastGap Count)
+	let pick = Ints.create(quantities)
 	for r1 in 0 upto pairs.count() 'first'
-		for r2 in r1 + 1 upto pairs.count() 'second'
-			for g1 in 0 upto gapChoices 'firstGap'
-				for g2 in 0 upto gapChoices 'secondGap'
+		for r2 in r1 + 1 upto pairs.count() 'next'
+			for g1 in firstGap upto pastGap 'firstGap'
+				for g2 in firstGap upto pastGap 'nextGap'
 					var st = startState(spans, pick: pick)
 					relateChoice(st, pair: pairs.get(r1), gap: g1)
 					relateChoice(st, pair: pairs.get(r2), gap: g2)
 					out.push(st)
-				end 'secondGap'
+				end 'nextGap'
 			end 'firstGap'
-		end 'second'
+		end 'next'
 	end 'first'
-	return out
-end 'startStates'
+end 'appendTwoRelations'
 
 function comparisons() returns Strings
 	var out = Strings.create(0)
@@ -470,23 +492,10 @@ function collectionStates() returns RangeStateList
 	let spans = spanChoices()
 	let pairs = relationChoices(2 as Count, past: atCollection + 1)
 	var out = RangeStateList.create(0)
-	var pick = Ints.create(quantities)
-	try pick.set(0, value: 1) otherwise panic("rules: no element 0 in pick")
-	try pick.set(1, value: 1) otherwise panic("rules: no element 1 in pick")
-	for s2 in 0 upto spans.count() 'countG'
-		for s3 in 0 upto spans.count() 'atG'
-			try pick.set(2, value: s2) otherwise panic("rules: no element 2 in pick")
-			try pick.set(3, value: s3) otherwise panic("rules: no element 3 in pick")
-			out.push(startState(spans, pick: pick))
-			for r in 0 upto pairs.count() 'pair'
-				for g in 0 upto gapChoices 'gap'
-					var st = startState(spans, pick: pick)
-					relateChoice(st, pair: pairs.get(r), gap: g)
-					out.push(st)
-				end 'gap'
-			end 'pair'
-		end 'atG'
-	end 'countG'
+	var held = Ints.create(quantities)
+	try held.set(0, value: 1) otherwise panic("rules: no element 0 in held")
+	try held.set(1, value: 1) otherwise panic("rules: no element 1 in held")
+	appendPicked(out, spans: spans, qs: [2 as Count, atCollection], base: held, unrelated: true, pairs: pairs)
 	return out
 end 'collectionStates'
 
@@ -607,12 +616,16 @@ function guardBoth(mutates st RangeState, x Count, dx FullRangeInt, op String, y
 	let ix = ast.I128.fromInt(dx)
 	let iy = ast.I128.fromInt(dy)
 	let exactSums = not wraps
-	let ySide = sideSpan(st, p: py, d: iy, exact: exactSums)
-	guardSide(st, x: px, dx: ix, op: op, y: Option.some(py.clone()), dy: iy, exact: exactSums, other: ySide)
-	let xSide = sideSpan(st, p: px, d: ix, exact: exactSums)
-	let flipped = flippedComparison(op)
-	guardSide(st, x: py, dx: iy, op: flipped, y: Option.some(px.clone()), dy: ix, exact: exactSums, other: xSide)
+	guardAgainst(st, x: px, dx: ix, op: op, y: py, dy: iy, exact: exactSums)
+	guardAgainst(st, x: py, dx: iy, op: flippedComparison(op), y: px, dy: ix, exact: exactSums)
 end 'guardBoth'
+
+// guardAgainst narrows x by 'x + dx op y + dy' against the span y's side has in the state as it stands, so the second turn
+// of guardBoth sees what the first narrowed.
+function guardAgainst(mutates st RangeState, x Place, dx ast.I128, op String, y Place, dy ast.I128, exact bool)
+	let other = sideSpan(st, p: y, d: dy, exact: exact)
+	guardSide(st, x: x, dx: dx, op: op, y: Option.some(y.clone()), dy: dy, exact: exact, other: other)
+end 'guardAgainst'
 
 // assignLocal writes the local quantity target, as the walk's rangeWrite does.
 function assignLocal(mutates st RangeState, target Count, v Span)
@@ -1119,9 +1132,10 @@ function relationStates() returns RangeStateList
 	let qs = relationQuantities()
 	let pairs = relationPairs(qs)
 	var out = RangeStateList.create(0)
-	appendSpanStates(out, spans: spans)
-	appendOneRelation(out, spans: fewSpans(), pairs: pairs)
-	appendTwoRelations(out, spans: spans, pairs: pairs)
+	let sides = sideQuantities()
+	appendPicked(out, spans: spans, qs: sides, base: Ints.create(quantities), unrelated: true, pairs: Ints.create(0))
+	appendPicked(out, spans: fewSpans(), qs: sides, base: Ints.create(quantities), unrelated: false, pairs: pairs)
+	appendTwoRelations(out, spans: spans, pairs: pairs, firstGap: gapBias - 1, pastGap: gapBias + 2)
 	appendChains(out, qs: qs, spans: spans)
 	return out
 end 'relationStates'
@@ -1136,61 +1150,6 @@ function relationPairs(qs Ints) returns Ints
 	end 'hi'
 	return pairs
 end 'relationPairs'
-
-// sidePick is the pick of spans for a, count(c) and n by the three digits of choice, the others unknown.
-function sidePick(choice Ints) returns Ints
-	var pick = Ints.create(quantities)
-	try pick.set(0, value: try choice.get(0) otherwise panic("choice: index out of range")) otherwise panic("rules: no element 0 in pick")
-	try pick.set(1, value: try choice.get(1) otherwise panic("choice: index out of range")) otherwise panic("rules: no element 1 in pick")
-	try pick.set(second, value: try choice.get(2) otherwise panic("choice: index out of range")) otherwise panic("rules: no element {second} in pick")
-	return pick
-end 'sidePick'
-
-// appendSpanStates adds every state whose spans of a, count(c) and n are any of spans.
-function appendSpanStates(mutates out RangeStateList, spans SpanList)
-	var choice = Ints.create(3)
-	let top = table.predecessor(spans.count())
-	var more = true
-	while more 'each'
-		out.push(startState(spans, pick: sidePick(choice)))
-		more = stepFrom(choice, from: 0 as Count, top: top)
-	end 'each'
-end 'appendSpanStates'
-
-// appendOneRelation adds every state whose spans of a, count(c) and n are any of spans, with one relation of pairs.
-function appendOneRelation(mutates out RangeStateList, spans SpanList, pairs Ints)
-	var choice = Ints.create(3)
-	let top = table.predecessor(spans.count())
-	var more = true
-	while more 'each'
-		let pick = sidePick(choice)
-		for r in 0 upto pairs.count() 'pair'
-			for g in 0 upto gapChoices 'gap'
-				var st = startState(spans, pick: pick)
-				relateChoice(st, pair: pairs.get(r), gap: g)
-				out.push(st)
-			end 'gap'
-		end 'pair'
-		more = stepFrom(choice, from: 0 as Count, top: top)
-	end 'each'
-end 'appendOneRelation'
-
-// appendTwoRelations adds every state with two relations of pairs and no span known.
-function appendTwoRelations(mutates out RangeStateList, spans SpanList, pairs Ints)
-	let pick = Ints.create(quantities)
-	for r1 in 0 upto pairs.count() 'first'
-		for r2 in r1 + 1 upto pairs.count() 'next'
-			for g1 in gapBias - 1 upto gapBias + 2 'firstGap'
-				for g2 in gapBias - 1 upto gapBias + 2 'nextGap'
-					var st = startState(spans, pick: pick)
-					relateChoice(st, pair: pairs.get(r1), gap: g1)
-					relateChoice(st, pair: pairs.get(r2), gap: g2)
-					out.push(st)
-				end 'nextGap'
-			end 'firstGap'
-		end 'next'
-	end 'first'
-end 'appendTwoRelations'
 
 // appendChains adds every chain q0 - q1, q1 - q2, q2 - q3 over the four quantities in each order, with each gap from -1 to 1.
 function appendChains(mutates out RangeStateList, qs Ints, spans SpanList)
@@ -1778,71 +1737,77 @@ function loopStates() returns RangeStateList
 			out.push(startState(spans, pick: pick))
 		end 'span'
 	end 'spans'
-	for r in 0 upto pairs.count() 'pair'
-		for g in 0 upto gapChoices 'gap'
-			var st = startState(spans, pick: Ints.create(quantities))
-			relateChoice(st, pair: pairs.get(r), gap: g)
-			out.push(st)
-		end 'gap'
-	end 'pair'
+	appendOneRelation(out, spans: spans, pick: Ints.create(quantities), pairs: pairs)
 	return out
 end 'loopStates'
 
 // loopStarts are the valuations a loop is entered with, each of a, count(c), count(g.0) and n from 0 to universeTop.
 function loopStarts() returns Ints
+	let qs = relationQuantities()
 	var out = Ints.create(0)
 	var v = Ints.create(quantities)
-	var choice = Ints.create(4)
+	var choice = Ints.create(qs.count())
 	var more = true
 	while more 'each'
-		try v.set(0, value: try choice.get(0) otherwise panic("choice: index out of range")) otherwise panic("rules: no element 0 in v")
-		try v.set(1, value: try choice.get(1) otherwise panic("choice: index out of range")) otherwise panic("rules: no element 1 in v")
-		try v.set(2, value: try choice.get(2) otherwise panic("choice: index out of range")) otherwise panic("rules: no element 2 in v")
-		try v.set(second, value: try choice.get(3) otherwise panic("choice: index out of range")) otherwise panic("rules: no element {second} in v")
+		placeChoice(v, qs: qs, choice: choice)
 		out.push(encoded(v))
 		more = stepFrom(choice, from: 0 as Count, top: universeTop)
 	end 'each'
 	return out
 end 'loopStarts'
 
-// Reached are the valuations at the start of each iteration from one valuation where the loop is entered: codes[i] at the
-// start of iteration iterations[i], counted from 0.
+// Reached are the codes of the valuations a loop is entered with, and the valuations at the start of each iteration from
+// them, a row each: its code, its iteration, counted from 0, and the index of the valuation entered with.
 type Reached
+	export var starts as Ints
 	export var codes as Ints
 	export var iterations as Ints
+	export var entries as Ints
 
 	static function new() returns Reached
-		return Reached{codes: Ints.create(0), iterations: Ints.create(0)}
+		return Reached{starts: Ints.create(0), codes: Ints.create(0), iterations: Ints.create(0), entries: Ints.create(0)}
 	end 'new'
 
-	function codeAt(at Count) returns borrowed Count
-		return try codes.get(at) otherwise panic("Reached.codes: an index past the end")
-	end 'codeAt'
+	function count() returns Count
+		return codes.count()
+	end 'count'
+
+	function valuationAt(at Count) returns Ints
+		return decoded(try codes.get(at) otherwise panic("Reached.codes: an index past the end"))
+	end 'valuationAt'
 
 	function iterationAt(at Count) returns borrowed Count
 		return try iterations.get(at) otherwise panic("Reached.iterations: an index past the end")
 	end 'iterationAt'
+
+	function entryAt(at Count) returns borrowed Count
+		return try entries.get(at) otherwise panic("Reached.entries: an index past the end")
+	end 'entryAt'
+
+	function fromAt(at Count) returns Ints
+		return decoded(try starts.get(entryAt(at)) otherwise panic("Reached.starts: an index past the end"))
+	end 'fromAt'
 end 'Reached'
 
-typealias ReachedList = Array with Reached
-
-function reachedFrom(mutates ex Explorer, items LoopItems, start Count) returns Reached
-	var out = Reached.new()
+// appendReached adds start and the rows of the iterations that the loop with the body items reaches when entered with it.
+function appendReached(mutates out Reached, mutates ex Explorer, items LoopItems, start Count)
+	let entry = out.starts.count()
+	out.starts.push(start)
 	var set = Ints.create(0)
 	set.push(start)
 	for k in 0 upto loopIterations + 1 'iterations'
 		for i in 0 upto set.count() 'codes'
 			out.codes.push(set.get(i))
 			out.iterations.push(k)
+			out.entries.push(entry)
 		end 'codes'
 		if k < loopIterations then set = ranBody(ex, items: items, set: set)
 	end 'iterations'
-	return out
-end 'reachedFrom'
+end 'appendReached'
 
 // checkLoopTop fails unless every fact the top of a loop with the body items keeps from each state holds at the start of
 // every iteration that a valuation the state describes reaches.
-function checkLoopTop(items LoopItems, states RangeStateList, starts Ints, reached ReachedList)
+function checkLoopTop(items LoopItems, states RangeStateList, reached Reached)
 	let scans = scannedBody(items)
 	let mutable = rootMask(assignableRoots)
 	let wide = wideSpans()
@@ -1852,18 +1817,19 @@ function checkLoopTop(items LoopItems, states RangeStateList, starts Ints, reach
 		top.keepThrough(scans, loop: 0 as Count, mutable: mutable, wide: wide)
 		let entered = Bounds.of(states.get(s), derive: false, places: places)
 		let kept = Bounds.of(top, derive: true, places: places)
-		for i in 0 upto starts.count() 'starts'
-			let from = decoded(starts.get(i))
-			if entered.broken(from) == "" 'described'
-				for j in 0 upto (try reached.get(i) otherwise panic("reached: index out of range")).codes.count() 'reached'
-					let v = decoded((try reached.get(i) otherwise panic("reached: index out of range")).codeAt(j))
-					let why = kept.broken(v)
-					if why != "" 'broken'
-						panic("rules: a loop of {bodyText(items)} entered with {stateText(states.get(s))} keeps {stateText(top)} at its top{why}, but {valuationText(from)} reaches {valuationText(v)} at the start of iteration {(try reached.get(i) otherwise panic("reached: index out of range")).iterationAt(j)}")
-					end 'broken'
-				end 'reached'
-			end 'described'
+		var described = Truths.create(0)
+		for i in 0 upto reached.starts.count() 'starts'
+			described.push(entered.broken(decoded(reached.starts.get(i))) == "")
 		end 'starts'
+		for k in 0 upto reached.count() 'reached'
+			if (try described.get(reached.entryAt(k)) otherwise panic("described: index out of range")) 'described'
+				let v = reached.valuationAt(k)
+				let why = kept.broken(v)
+				if why != "" 'broken'
+					panic("rules: a loop of {bodyText(items)} entered with {stateText(states.get(s))} keeps {stateText(top)} at its top{why}, but {valuationText(reached.fromAt(k))} reaches {valuationText(v)} at the start of iteration {reached.iterationAt(k)}")
+				end 'broken'
+			end 'described'
+		end 'reached'
 	end 'states'
 end 'checkLoopTop'
 
@@ -1871,7 +1837,7 @@ end 'checkLoopTop'
 // iteration that runs: below its bound, count(c), count(g.0) or n less 1 or 0, where the body only raises it, and above its
 // start, a or count(c) plus 0 or 1, where the body only lowers it. The counter starts at 0 below a bound, and below no bound
 // above a start.
-function checkCounter(items LoopItems, starts Ints, reached ReachedList)
+function checkCounter(items LoopItems, reached Reached)
 	let scans = scannedBody(items)
 	let mutable = rootMask(assignableRoots)
 	let bounds = relationQuantities()
@@ -1879,50 +1845,78 @@ function checkCounter(items LoopItems, starts Ints, reached ReachedList)
 		let q = bounds.get(b)
 		if risesOnly(scans.effectOn(0 as Count, q: quantityPlace(q), mutable: mutable)) 'rises'
 			for by in -1 upto 1 'by'
-				checkBound(items, q: q, by: by, inclusive: false, starts: starts, reached: reached)
-				checkBound(items, q: q, by: by, inclusive: true, starts: starts, reached: reached)
+				checkCounterFact(items, fact: CounterFact.bound(false), q: q, by: by, reached: reached)
+				checkCounterFact(items, fact: CounterFact.bound(true), q: q, by: by, reached: reached)
 			end 'by'
 		end 'rises'
 	end 'bounds'
 	for q in 0 upto 2 'starts'
 		if fallsOnly(scans.effectOn(0 as Count, q: quantityPlace(q), mutable: mutable)) 'falls'
 			for by in 0 upto 2 'by'
-				checkStart(items, q: q, by: by, starts: starts, reached: reached)
+				checkCounterFact(items, fact: CounterFact.start, q: q, by: by, reached: reached)
 			end 'by'
 		end 'falls'
 	end 'starts'
 end 'checkCounter'
 
-function checkBound(items LoopItems, q Count, by FullRangeInt, inclusive bool, starts Ints, reached ReachedList)
-	let gap = small(boundGap(ast.I128.fromInt(by), exact: true, inclusive: inclusive).unwrap())
-	for i in 0 upto starts.count() 'starts'
-		let from = decoded(starts.get(i))
-		let bound = try signed(try from.get(q) otherwise panic("from: index out of range")) + by otherwise panic("rules: a bound past the word")
-		for j in 0 upto (try reached.get(i) otherwise panic("reached: index out of range")).codes.count() 'reached'
-			let counter = signed((try reached.get(i) otherwise panic("reached: index out of range")).iterationAt(j))
-			let runs = counter <= bound if inclusive else counter < bound
-			let v = decoded((try reached.get(i) otherwise panic("reached: index out of range")).codeAt(j))
-			if runs and (try signed(try v.get(q) otherwise panic("v: index out of range")) - counter otherwise panic("rules: a difference past the word")) < gap 'broken'
-				panic("rules: a for loop of {bodyText(items)} up to {quantityText(quantityPlace(q))} + {by} (reached: {inclusive}) records the bound at least {gap} above the counter, but {valuationText(from)} reaches {valuationText(v)} with the counter at {counter}")
-			end 'broken'
-		end 'reached'
-	end 'starts'
-end 'checkBound'
+// CounterFact is a fact a for loop records of its counter against q + by, as q is when the loop is entered: a bound, reached
+// where inclusive, that stays at least the gap above the counter while the loop runs, or a start the counter counts up from
+// and stays at least the gap above.
+union CounterFact
+	bound(inclusive bool)
+	start
 
-function checkStart(items LoopItems, q Count, by FullRangeInt, starts Ints, reached ReachedList)
-	let gap = small(startGap(ast.I128.fromInt(by), exact: true).unwrap())
-	for i in 0 upto starts.count() 'starts'
-		let from = decoded(starts.get(i))
-		let start = try signed(try from.get(q) otherwise panic("from: index out of range")) + by otherwise panic("rules: a start past the word")
-		for j in 0 upto (try reached.get(i) otherwise panic("reached: index out of range")).codes.count() 'reached'
-			let counter = try start + signed((try reached.get(i) otherwise panic("reached: index out of range")).iterationAt(j)) otherwise panic("rules: a counter past the word")
-			let v = decoded((try reached.get(i) otherwise panic("reached: index out of range")).codeAt(j))
-			if (try counter - signed(try v.get(q) otherwise panic("v: index out of range")) otherwise panic("rules: a difference past the word")) < gap 'broken'
-				panic("rules: a for loop of {bodyText(items)} from {quantityText(quantityPlace(q))} + {by} records the counter at least {gap} above it, but {valuationText(from)} reaches {valuationText(v)} with the counter at {counter}")
-			end 'broken'
-		end 'reached'
-	end 'starts'
-end 'checkStart'
+	function gap(by FullRangeInt) returns FullRangeInt
+		return match self 'fact'
+			bound(inclusive) gives small(boundGap(ast.I128.fromInt(by), exact: true, inclusive: inclusive).unwrap())
+			start gives small(startGap(ast.I128.fromInt(by), exact: true).unwrap())
+		end 'fact'
+	end 'gap'
+
+	// counter is the counter at iteration: a bound's counts from 0, a start's from entered.
+	function counter(entered FullRangeInt, iteration FullRangeInt) returns FullRangeInt
+		return match self 'fact'
+			bound(inclusive) gives iteration
+			start gives try entered + iteration otherwise panic("rules: a counter past the word")
+		end 'fact'
+	end 'counter'
+
+	function runs(counter FullRangeInt, entered FullRangeInt) returns bool
+		return match self 'fact'
+			bound(inclusive) gives counter <= entered if inclusive else counter < entered
+			start gives true
+		end 'fact'
+	end 'runs'
+
+	// lead is how far what the fact keeps above is above the other: q above the counter for a bound, the counter above q for
+	// a start.
+	function lead(counter FullRangeInt, value FullRangeInt) returns FullRangeInt
+		return match self 'fact'
+			bound(inclusive) gives try value - counter otherwise panic("rules: a difference past the word")
+			start gives try counter - value otherwise panic("rules: a difference past the word")
+		end 'fact'
+	end 'lead'
+
+	function text(q Count, by FullRangeInt, gap FullRangeInt) returns String
+		return match self 'fact'
+			bound(inclusive) gives "up to {quantityText(quantityPlace(q))} + {by} (reached: {inclusive}) records the bound at least {gap} above the counter"
+			start gives "from {quantityText(quantityPlace(q))} + {by} records the counter at least {gap} above it"
+		end 'fact'
+	end 'text'
+end 'CounterFact'
+
+function checkCounterFact(items LoopItems, fact CounterFact, q Count, by FullRangeInt, reached Reached)
+	let gap = fact.gap(by)
+	for k in 0 upto reached.count() 'reached'
+		let from = reached.fromAt(k)
+		let entered = try signed(try from.get(q) otherwise panic("from: index out of range")) + by otherwise panic("rules: q + by past the word")
+		let counter = fact.counter(entered, iteration: signed(reached.iterationAt(k)))
+		let v = reached.valuationAt(k)
+		if fact.runs(counter, entered: entered) and fact.lead(counter, value: signed(try v.get(q) otherwise panic("v: index out of range"))) < gap 'broken'
+			panic("rules: a for loop of {bodyText(items)} {fact.text(q, by: by, gap: gap)}, but {valuationText(from)} reaches {valuationText(v)} with the counter at {counter}")
+		end 'broken'
+	end 'reached'
+end 'checkCounterFact'
 
 test 'the top of a loop keeps only what no iteration of its body can falsify'
 	let bodies = loopBodies()
@@ -1930,12 +1924,12 @@ test 'the top of a loop keeps only what no iteration of its body can falsify'
 	let starts = loopStarts()
 	var ex = Explorer.new()
 	for b in 0 upto bodies.count() 'bodies'
-		var reached = ReachedList.create(0)
+		var reached = Reached.new()
 		for i in 0 upto starts.count() 'starts'
-			reached.push(reachedFrom(ex, items: bodies.get(b), start: starts.get(i)))
+			appendReached(reached, ex: ex, items: bodies.get(b), start: starts.get(i))
 		end 'starts'
-		checkLoopTop(bodies.get(b), states: states, starts: starts, reached: reached)
-		checkCounter(bodies.get(b), starts: starts, reached: reached)
+		checkLoopTop(bodies.get(b), states: states, reached: reached)
+		checkCounter(bodies.get(b), reached: reached)
 	end 'bodies'
 end 'the top of a loop keeps only what no iteration of its body can falsify'
 
