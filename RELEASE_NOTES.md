@@ -103,6 +103,12 @@ release's version as its heading when the release is cut.
   supplies those to every endpoint: it opens the record, hands its messages to `dispatch` and aborts the session on a failure.
   A type that implemented `TlsEndpoint` no longer meets it, and its own `receive` or `receiveIn` is `E3006`.
   Fix: declare `dispatch` with the body of the type's per-message step, and delete `receive` and `receiveIn`.
+- `TraceThreadState.isIn(state TraceProcessState)` replaces `isRunning()`, `isUninterruptible()` and `isTraceStopped()`, the
+  states being the cases `running`, `uninterruptible` and `traceStopped` of the public enum `TraceProcessState`.
+  Fix: write `state.isIn(TraceProcessState.running)` for `state.isRunning()`, and so on for the other two.
+- `ProcessTrace.wait` takes the debuggee it waits on as `target TraceWaitTarget`, a union of `process(id)`, any thread of the
+  process, and `thread(id)`, that thread alone, in place of `process DebuggeeProcessId`.
+  Fix: write `trace.wait(budgetMs, target: TraceWaitTarget.process(id))` for `trace.wait(budgetMs, process: id)`.
 
 ### Fixed
 

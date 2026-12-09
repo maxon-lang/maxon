@@ -1218,7 +1218,7 @@ The `CONTEXT` accessors throw `outOfBounds` for a block of any other size.
 | `isReady()` | `bool` | — | True while the scratch region is held. |
 | `close()` | — | — | Release the scratch region. |
 | `configure(process DebuggeeProcessId)` | `bool` | — | Trace new threads of `process` too, and kill it when the tracer exits. |
-| `wait(budgetMs DebuggeeWaitMs, process DebuggeeProcessId)` | `TraceReport` | — | Wait up to `budgetMs` for a thread of `process` to report. |
+| `wait(budgetMs DebuggeeWaitMs, target TraceWaitTarget)` | `TraceReport` | — | Wait up to `budgetMs` for the target to report: `TraceWaitTarget.process(id)`, any thread of process `id`, or `TraceWaitTarget.thread(id)`, that thread alone. |
 | `resume(thread DebuggeeThreadId, signal DebuggeeSignal, stepping bool)` | `bool` | — | Continue the thread, or single-step it when `stepping`, delivering `signal`; `NoTraceSignal` (0) resumes it silently. |
 | `detach(thread DebuggeeThreadId, signal DebuggeeSignal)` | `bool` | — | Stop tracing the thread, delivering `signal`. |
 | `cloneChild(parent DebuggeeThreadId)` | `DebuggeeThreadId` | `DebuggeeError.unreadable` | The id of the thread `parent` started, read while `parent` is stopped at the `cloneEvent` that reported it. The kernel has traced that thread since its birth, before its own first stop is reported. |
@@ -1263,8 +1263,8 @@ as byte offsets for the architecture the program is built for:
 | `present(code)` | The thread's record; `code` starts with its state letter. |
 
 `hasLeft()` is true for `absent` and for a thread that is a zombie (`Z`) or dead (`X`).
-`isRunning()` is true for state `R`, `isUninterruptible()` for state `D`, and `isTraceStopped()` for state `t`, a
-thread stopped for its tracer.
+`isIn(state TraceProcessState)` is true for a present thread in that state: `running` (state `R`), `uninterruptible`
+(state `D`) or `traceStopped` (state `t`, a thread stopped for its tracer).
 
 | Type | Definition |
 |------|------------|

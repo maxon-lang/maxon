@@ -384,19 +384,44 @@ function transferIsWanted(count TransferByteCount, refusal DebuggeeError) return
 	return size == TransferSize.withinTheWindow
 end 'transferIsWanted'
 
+type ScratchRegion
+	let name as String
+	let slot as ScratchOffset
+	let bytes as ScratchBytes
+
+	static function make(consumes name String, slot ScratchOffset, bytes ScratchBytes) returns ScratchRegion
+		return ScratchRegion{name: name, slot: slot, bytes: bytes}
+	end 'make'
+end 'ScratchRegion'
+
+typealias ScratchRegions = Array with ScratchRegion
+
+// `regions` lie in the pages in the order listed, so each ends at the latest where the next starts.
+function requireScratchLayout(owner String, regions ScratchRegions, total ScratchBytes)
+	for (index, region) in regions.enumerated() 'eachRegion'
+		let regionEnd = (region.slot as ScratchBytes) + region.bytes
+		let nextIndex = try index + 1 otherwise panic("requireScratchLayout: more regions than an index counts")
+		if nextIndex == regions.count() 'theLastRegion'
+			if regionEnd > total 'itLeavesThePages'
+				panic("{owner}: a {region.bytes}-byte {region.name} at {region.slot} runs off a {total}-byte scratch region")
+			end 'itLeavesThePages'
+		end 'theLastRegion' else 'anotherFollows'
+			let next = try regions.get(nextIndex) otherwise panic("requireScratchLayout: region {nextIndex} of {regions.count()} follows one that is not the last")
+			if regionEnd > (next.slot as ScratchBytes) 'itReachesTheNext'
+				panic("{owner}: a {region.bytes}-byte {region.name} at {region.slot} runs into the {next.name} at {next.slot}")
+			end 'itReachesTheNext'
+		end 'anotherFollows'
+	end 'eachRegion'
+end 'requireScratchLayout'
+
 function requireDebugScratchLayoutIsDisjoint()
-	if (ContextSlot as ScratchBytes) + Win64ContextBytes > (EventSlot as ScratchBytes) 'theContextReachesTheEventRecord'
-		panic("DebugPort: a {Win64ContextBytes}-byte CONTEXT at {ContextSlot} runs into the debug event record at {EventSlot}")
-	end 'theContextReachesTheEventRecord'
-	if EventSlot + Win64DebugEventBytes > TransferSlot 'theEventRecordReachesTheTransferWindow'
-		panic("DebugPort: a {Win64DebugEventBytes}-byte DEBUG_EVENT at {EventSlot} runs into the transfer window at {TransferSlot}")
-	end 'theEventRecordReachesTheTransferWindow'
-	if TransferSlot + DebugTransferBytes > OutWordSlot 'theTransferWindowReachesTheOutWord'
-		panic("DebugPort: a {DebugTransferBytes}-byte transfer window at {TransferSlot} runs into the byte-count word at {OutWordSlot}")
-	end 'theTransferWindowReachesTheOutWord'
-	if (SecondOutWordSlot as ScratchBytes) + WordBytes > DebugScratchBytes 'theOutWordsLeaveThePages'
-		panic("DebugPort: the saved-protection word at {SecondOutWordSlot} runs off a {DebugScratchBytes}-byte scratch region")
-	end 'theOutWordsLeaveThePages'
+	var regions = ScratchRegions.create(0)
+	regions.push(ScratchRegion.make("CONTEXT", slot: ContextSlot, bytes: Win64ContextBytes))
+	regions.push(ScratchRegion.make("DEBUG_EVENT", slot: EventSlot, bytes: Win64DebugEventBytes as ScratchBytes))
+	regions.push(ScratchRegion.make("transfer window", slot: TransferSlot, bytes: DebugTransferBytes as ScratchBytes))
+	regions.push(ScratchRegion.make("byte-count word", slot: OutWordSlot, bytes: WordBytes as ScratchBytes))
+	regions.push(ScratchRegion.make("saved-protection word", slot: SecondOutWordSlot, bytes: WordBytes as ScratchBytes))
+	requireScratchLayout("DebugPort", regions: regions, total: DebugScratchBytes)
 end 'requireDebugScratchLayoutIsDisjoint'
 
 let Win64ContextBytes = 0x4D0 as ScratchBytes
@@ -597,6 +622,10 @@ function traceHostCall(verb TraceHostVerb, a0 RegisterWord, a1 RegisterWord, a2 
 	#endif
 end 'traceHostCall'
 
+function ptraceRequest(request RegisterWord, thread DebuggeeThreadId, address RegisterWord, data RegisterWord) returns bool
+	return traceHostCall(TraceHostVerb.request, a0: request, a1: try thread as RegisterWord otherwise panic("out of range"), a2: address, a3: data, a4: 0) != 0
+end 'ptraceRequest'
+
 public function signalProcess(process DebuggeeProcessId, signal DebuggeeSignal) returns bool
 	#if os(Linux) or os(Macos)
 		return __Builtins.debugProcessSignal(try process as RegisterWord otherwise panic("out of range"), signal as RegisterWord) != 0
@@ -672,27 +701,18 @@ let TraceSigInfoCodeSlot = (TraceSigInfoSlot + SigInfoCodeOffset) as ScratchOffs
 let TraceTransferSlot = (TraceSigInfoSlot + SigInfoBlockBytes) as ScratchOffset
 
 function requireTraceScratchLayoutIsDisjoint()
-	if (TraceRegsSlot as ScratchBytes) + GeneralBlockBytes > (TraceIovecSlot as ScratchBytes) 'theRegisterBlockReachesTheIovec'
-		panic("ProcessTrace: a {GeneralBlockBytes}-byte register block at {TraceRegsSlot} runs into the iovec at {TraceIovecSlot}")
-	end 'theRegisterBlockReachesTheIovec'
-	if TraceIovecSlot + 2 * WordBytes > TraceFpRegsSlot 'theIovecReachesTheVectorBlock'
-		panic("ProcessTrace: the iovec at {TraceIovecSlot} runs into the vector block at {TraceFpRegsSlot}")
-	end 'theIovecReachesTheVectorBlock'
-	if (TraceFpRegsSlot as ScratchBytes) + VectorBlockBytes > (TraceStatusSlot as ScratchBytes) 'theVectorBlockReachesTheStatusWord'
-		panic("ProcessTrace: a {VectorBlockBytes}-byte vector block at {TraceFpRegsSlot} runs into the wait status at {TraceStatusSlot}")
-	end 'theVectorBlockReachesTheStatusWord'
-	if TraceReadCountSlot + WordBytes > TraceEventMessageSlot 'theReadCountReachesTheEventMessage'
-		panic("ProcessTrace: the read count at {TraceReadCountSlot} runs into the event message at {TraceEventMessageSlot}")
-	end 'theReadCountReachesTheEventMessage'
-	if TraceEventMessageSlot + WordBytes > TraceSigInfoSlot 'theEventMessageReachesTheSignalBlock'
-		panic("ProcessTrace: the event message at {TraceEventMessageSlot} runs into the signal block at {TraceSigInfoSlot}")
-	end 'theEventMessageReachesTheSignalBlock'
-	if TraceSigInfoSlot + SigInfoBlockBytes > TraceTransferSlot 'theSignalBlockReachesTheTransferWindow'
-		panic("ProcessTrace: a {SigInfoBlockBytes}-byte signal block at {TraceSigInfoSlot} runs into the transfer window at {TraceTransferSlot}")
-	end 'theSignalBlockReachesTheTransferWindow'
-	if (TraceTransferSlot as ScratchBytes) + DebugTransferBytes > TraceScratchBytes 'theTransferWindowLeavesThePages'
-		panic("ProcessTrace: a {DebugTransferBytes}-byte transfer window at {TraceTransferSlot} runs off a {TraceScratchBytes}-byte scratch region")
-	end 'theTransferWindowLeavesThePages'
+	let word = WordBytes as ScratchBytes
+	var regions = ScratchRegions.create(0)
+	regions.push(ScratchRegion.make("register block", slot: TraceRegsSlot, bytes: GeneralBlockBytes))
+	regions.push(ScratchRegion.make("iovec", slot: TraceIovecSlot, bytes: (2 * WordBytes) as ScratchBytes))
+	regions.push(ScratchRegion.make("vector block", slot: TraceFpRegsSlot, bytes: VectorBlockBytes))
+	regions.push(ScratchRegion.make("wait status", slot: TraceStatusSlot, bytes: word))
+	regions.push(ScratchRegion.make("peeked word", slot: TracePeekSlot, bytes: word))
+	regions.push(ScratchRegion.make("read count", slot: TraceReadCountSlot, bytes: word))
+	regions.push(ScratchRegion.make("event message", slot: TraceEventMessageSlot, bytes: word))
+	regions.push(ScratchRegion.make("signal block", slot: TraceSigInfoSlot, bytes: SigInfoBlockBytes as ScratchBytes))
+	regions.push(ScratchRegion.make("transfer window", slot: TraceTransferSlot, bytes: DebugTransferBytes as ScratchBytes))
+	requireScratchLayout("ProcessTrace", regions: regions, total: TraceScratchBytes)
 end 'requireTraceScratchLayoutIsDisjoint'
 
 let PtracePeekData = 2
@@ -816,27 +836,29 @@ public union TraceThreadState
 		end 'state'
 	end 'hasLeft'
 
-	public function isRunning() returns bool
+	public function isIn(state TraceProcessState) returns bool
+		let letter = match state 'letter'
+			running gives TraceProcStateRunning
+			uninterruptible gives TraceProcStateUninterruptible
+			traceStopped gives TraceProcStateTraceStopped
+		end 'letter'
 		return match self 'state'
 			absent gives false
-			present(code) gives code.startsWith(TraceProcStateRunning)
+			present(code) gives code.startsWith(letter)
 		end 'state'
-	end 'isRunning'
-
-	public function isUninterruptible() returns bool
-		return match self 'state'
-			absent gives false
-			present(code) gives code.startsWith(TraceProcStateUninterruptible)
-		end 'state'
-	end 'isUninterruptible'
-
-	public function isTraceStopped() returns bool
-		return match self 'state'
-			absent gives false
-			present(code) gives code.startsWith(TraceProcStateTraceStopped)
-		end 'state'
-	end 'isTraceStopped'
+	end 'isIn'
 end 'TraceThreadState'
+
+public enum TraceProcessState
+	running
+	uninterruptible
+	traceStopped
+end 'TraceProcessState'
+
+public union TraceWaitTarget
+	process(id DebuggeeProcessId)
+	thread(id DebuggeeThreadId)
+end 'TraceWaitTarget'
 
 /// Drives a debuggee through `ptrace`, on Linux only. It owns a scratch region that `close()`
 /// releases, and a call that needs the region after `close()` panics.
@@ -856,11 +878,15 @@ public type ProcessTrace
 		self.scratch.release()
 	end 'close'
 
-	public function wait(budgetMs DebuggeeWaitMs, process DebuggeeProcessId) returns TraceReport
+	public function wait(budgetMs DebuggeeWaitMs, target TraceWaitTarget) returns TraceReport
 		self.scratch.setWord(TraceStatusSlot, value: 0)
-		// Negated, the id names the process's group, so any of its threads may report; `reapedGone` passes a
-		// thread id as it is, to wait on that thread alone.
-		let reporter = traceHostCall(TraceHostVerb.awaitTracee, a0: self.scratch.addressOf(TraceStatusSlot), a1: budgetMs as RegisterWord, a2: try 0 - (process as RegisterWord) otherwise panic("out of range"), a3: 0, a4: 0)
+		// Negated, the id names the process's group, so any of its threads may report; a thread id is passed as
+		// it is, to wait on that thread alone.
+		let waitedId = match target 'which'
+			process(id) gives try 0 - (id as RegisterWord) otherwise panic("out of range")
+			thread(id) gives try id as RegisterWord otherwise panic("out of range")
+		end 'which'
+		let reporter = traceHostCall(TraceHostVerb.awaitTracee, a0: self.scratch.addressOf(TraceStatusSlot), a1: budgetMs as RegisterWord, a2: waitedId, a3: 0, a4: 0)
 		if reporter == 0 then return TraceReport.nothing
 		return self.decodedReport(try reporter as DebuggeeThreadId otherwise panic("out of range"), waited: self.scratch.word(TraceStatusSlot) and LowDwordMask)
 	end 'wait'
@@ -880,18 +906,21 @@ public type ProcessTrace
 	end 'decodedReport'
 
 	public function configure(process DebuggeeProcessId) returns bool
-		return traceHostCall(TraceHostVerb.request, a0: PtraceSetOptions, a1: try process as RegisterWord otherwise panic("out of range"), a2: 0, a3: PtraceOptionExitKill or PtraceOptionTraceClone, a4: 0) != 0
+		return ptraceRequest(PtraceSetOptions, thread: process as DebuggeeThreadId, address: 0, data: PtraceOptionExitKill or PtraceOptionTraceClone)
 	end 'configure'
 
 	// Valid only while `parent` is stopped at the clone event: the kernel's message is about the event
 	// that just stopped it, so read at any other stop it names something else.
 	public function cloneChild(parent DebuggeeThreadId) returns DebuggeeThreadId throws DebuggeeError
-		self.scratch.setWord(TraceEventMessageSlot, value: 0)
-		if traceHostCall(TraceHostVerb.request, a0: PtraceGetEventMessage, a1: try parent as RegisterWord otherwise panic("out of range"), a2: 0, a3: self.scratch.addressOf(TraceEventMessageSlot), a4: 0) == 0 'theKernelRefused'
-			throw DebuggeeError.unreadable
-		end 'theKernelRefused'
-		return try self.scratch.word(TraceEventMessageSlot) as DebuggeeThreadId otherwise panic("out of range")
+		let child = try self.ptraceWordInto(PtraceGetEventMessage, thread: parent, address: 0, slot: TraceEventMessageSlot, refusal: DebuggeeError.unreadable)
+		return try child as DebuggeeThreadId otherwise panic("out of range")
 	end 'cloneChild'
+
+	function ptraceWordInto(request RegisterWord, thread DebuggeeThreadId, address RegisterWord, slot ScratchOffset, refusal DebuggeeError) returns RegisterWord throws DebuggeeError
+		self.scratch.setWord(slot, value: 0)
+		if not ptraceRequest(request, thread: thread, address: address, data: self.scratch.addressOf(slot)) then throw refusal
+		return self.scratch.word(slot)
+	end 'ptraceWordInto'
 
 	public function threadState(process DebuggeeProcessId, thread DebuggeeThreadId) returns TraceThreadState
 		let path = try FilePath.from("{TraceProcRoot}/{process}/{TraceProcTaskDirectory}/{thread}/{TraceProcStatFile}") otherwise return TraceThreadState.absent
@@ -902,27 +931,23 @@ public type ProcessTrace
 	end 'threadState'
 
 	public function resume(thread DebuggeeThreadId, signal DebuggeeSignal, stepping bool) returns bool
-		let request = PtraceSingleStep if stepping else PtraceCont
-		return traceHostCall(TraceHostVerb.request, a0: request, a1: try thread as RegisterWord otherwise panic("out of range"), a2: 0, a3: signal as RegisterWord, a4: 0) != 0
+		return ptraceRequest(PtraceSingleStep if stepping else PtraceCont, thread: thread, address: 0, data: signal as RegisterWord)
 	end 'resume'
 
 	public function detach(thread DebuggeeThreadId, signal DebuggeeSignal) returns bool
-		return traceHostCall(TraceHostVerb.request, a0: PtraceDetach, a1: try thread as RegisterWord otherwise panic("out of range"), a2: 0, a3: signal as RegisterWord, a4: 0) != 0
+		return ptraceRequest(PtraceDetach, thread: thread, address: 0, data: signal as RegisterWord)
 	end 'detach'
 
 	export function seize(thread DebuggeeThreadId) returns bool
-		return traceHostCall(TraceHostVerb.request, a0: PtraceSeize, a1: try thread as RegisterWord otherwise panic("out of range"), a2: 0, a3: 0, a4: 0) != 0
+		return ptraceRequest(PtraceSeize, thread: thread, address: 0, data: 0)
 	end 'seize'
 
 	export function interrupt(thread DebuggeeThreadId) returns bool
-		return traceHostCall(TraceHostVerb.request, a0: PtraceInterrupt, a1: try thread as RegisterWord otherwise panic("out of range"), a2: 0, a3: 0, a4: 0) != 0
+		return ptraceRequest(PtraceInterrupt, thread: thread, address: 0, data: 0)
 	end 'interrupt'
 
 	export function reapedGone(thread DebuggeeThreadId) returns bool
-		self.scratch.setWord(TraceStatusSlot, value: 0)
-		let reporter = traceHostCall(TraceHostVerb.awaitTracee, a0: self.scratch.addressOf(TraceStatusSlot), a1: 0, a2: try thread as RegisterWord otherwise panic("out of range"), a3: 0, a4: 0)
-		if reporter == 0 then return false
-		return match self.decodedReport(try reporter as DebuggeeThreadId otherwise panic("out of range"), waited: self.scratch.word(TraceStatusSlot) and LowDwordMask) 'which'
+		return match self.wait(0, target: TraceWaitTarget.thread(thread)) 'which'
 			exited or
 			killed gives true
 			nothing or
@@ -947,7 +972,7 @@ public type ProcessTrace
 	end 'signalThread'
 
 	function signalInfoRead(thread DebuggeeThreadId) returns bool
-		return traceHostCall(TraceHostVerb.request, a0: PtraceGetSigInfo, a1: try thread as RegisterWord otherwise panic("out of range"), a2: 0, a3: self.scratch.addressOf(TraceSigInfoSlot), a4: 0) != 0
+		return ptraceRequest(PtraceGetSigInfo, thread: thread, address: 0, data: self.scratch.addressOf(TraceSigInfoSlot))
 	end 'signalInfoRead'
 
 	public function signalWasSentByKill(thread DebuggeeThreadId) returns bool
@@ -996,18 +1021,12 @@ public type ProcessTrace
 	end 'writeCode'
 
 	function wordOverlaid(thread DebuggeeThreadId, aligned RegisterWord, at RegisterWord, taking RegisterWord, from ByteArray, startingAt RegisterWord) throws DebuggeeError
-		self.scratch.setWord(TracePeekSlot, value: 0)
-		if traceHostCall(TraceHostVerb.request, a0: PtracePeekData, a1: try thread as RegisterWord otherwise panic("out of range"), a2: aligned, a3: self.scratch.addressOf(TracePeekSlot), a4: 0) == 0 'unreadable'
-			throw DebuggeeError.unwritable
-		end 'unreadable'
-		var bytes = wordToBytes(self.scratch.word(TracePeekSlot))
+		var bytes = wordToBytes(try self.ptraceWordInto(PtracePeekData, thread: thread, address: aligned, slot: TracePeekSlot, refusal: DebuggeeError.unwritable))
 		for step in 0 upto taking 'eachByte'
 			let value = try from.get((startingAt + step) as ElementIndex) otherwise throw DebuggeeError.outOfBounds
 			try bytes.set((at + step) as ElementIndex, value: value) otherwise throw DebuggeeError.outOfBounds
 		end 'eachByte'
-		if traceHostCall(TraceHostVerb.request, a0: PtracePokeData, a1: try thread as RegisterWord otherwise panic("out of range"), a2: aligned, a3: packedWord(bytes, from: 0), a4: 0) == 0 'unwritable'
-			throw DebuggeeError.unwritable
-		end 'unwritable'
+		if not ptraceRequest(PtracePokeData, thread: thread, address: aligned, data: packedWord(bytes, from: 0)) then throw DebuggeeError.unwritable
 	end 'wordOverlaid'
 
 	public function registers(thread DebuggeeThreadId) returns RegisterBlock throws DebuggeeError
@@ -1022,7 +1041,9 @@ public type ProcessTrace
 	end 'setRegisters'
 
 	public function vectorRegisters(thread DebuggeeThreadId) returns RegisterBlock throws DebuggeeError
-		if not self.vectorBlockRead(thread) then throw DebuggeeError.unreadable
+		if not self.registerBlockMoved(thread, slot: TraceFpRegsSlot, length: VectorBlockBytes, note: NoteFloatRegisters, x64Request: PtraceGetFpRegs, arm64Request: PtraceGetRegSet) 'unread'
+			throw DebuggeeError.unreadable
+		end 'unread'
 		return RegisterBlock.readFrom(self.scratch, at: TraceFpRegsSlot, length: VectorBlockBytes)
 	end 'vectorRegisters'
 
@@ -1033,22 +1054,20 @@ public type ProcessTrace
 	end 'described'
 
 	function generalBlockMoved(thread DebuggeeThreadId, writing bool) returns bool
-		#if arch(arm64)
-			let request = PtraceSetRegSet if writing else PtraceGetRegSet
-			return traceHostCall(TraceHostVerb.request, a0: request, a1: try thread as RegisterWord otherwise panic("out of range"), a2: NoteGeneralRegisters, a3: self.described(TraceRegsSlot, length: GeneralBlockBytes), a4: 0) != 0
-		#else
-			let request = PtraceSetRegs if writing else PtraceGetRegs
-			return traceHostCall(TraceHostVerb.request, a0: request, a1: try thread as RegisterWord otherwise panic("out of range"), a2: 0, a3: self.scratch.addressOf(TraceRegsSlot), a4: 0) != 0
-		#endif
+		let x64Request = PtraceSetRegs if writing else PtraceGetRegs
+		let arm64Request = PtraceSetRegSet if writing else PtraceGetRegSet
+		return self.registerBlockMoved(thread, slot: TraceRegsSlot, length: GeneralBlockBytes, note: NoteGeneralRegisters, x64Request: x64Request, arm64Request: arm64Request)
 	end 'generalBlockMoved'
 
-	function vectorBlockRead(thread DebuggeeThreadId) returns bool
+	// x64 moves a block with a request of its own and no length, arm64 with a register-set request that names the
+	// block's note and describes it with an iovec.
+	function registerBlockMoved(thread DebuggeeThreadId, slot ScratchOffset, length ScratchBytes, note RegisterWord, x64Request RegisterWord, arm64Request RegisterWord) returns bool
 		#if arch(arm64)
-			return traceHostCall(TraceHostVerb.request, a0: PtraceGetRegSet, a1: try thread as RegisterWord otherwise panic("out of range"), a2: NoteFloatRegisters, a3: self.described(TraceFpRegsSlot, length: VectorBlockBytes), a4: 0) != 0
+			return ptraceRequest(arm64Request, thread: thread, address: note, data: self.described(slot, length: length))
 		#else
-			return traceHostCall(TraceHostVerb.request, a0: PtraceGetFpRegs, a1: try thread as RegisterWord otherwise panic("out of range"), a2: 0, a3: self.scratch.addressOf(TraceFpRegsSlot), a4: 0) != 0
+			return ptraceRequest(x64Request, thread: thread, address: 0, data: self.scratch.addressOf(slot))
 		#endif
-	end 'vectorBlockRead'
+	end 'registerBlockMoved'
 end 'ProcessTrace'
 
 function stringAnchor(anchored string.GraphemeIndex)

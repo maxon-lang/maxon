@@ -247,7 +247,7 @@ no longer holds. The status word sits after the register block and the vector bl
 function main() returns ExitCode
 	var trace = ProcessTrace.create()
 	trace.close()
-	let report = trace.wait(0, process: 1)
+	let report = trace.wait(0, target: TraceWaitTarget.process(1))
 	//
 	return 0 if not report.arrived() else 1
 end 'main'
