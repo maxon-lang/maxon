@@ -136,10 +136,7 @@ public type TlsServerHandshake implements TlsEndpoint
 			throw TlsHandshakeError.illegalParameter
 		end 'compression'
 		let suite = try chooseSuite(hello)
-		if not scan.types.contains(TlsExtensionKind.signatureAlgorithms.code()) 'noSchemes'
-			throw TlsHandshakeError.missingExtension
-		end 'noSchemes'
-		let scheme = try tlsPickScheme(config.signatureAlgorithms, offered: scan.signatureSchemes, algorithm: config.key.algorithm(), protocol: TlsProtocol.tls13) otherwise throw TlsHandshakeError.handshakeFailure
+		let scheme = try config.pickScheme(scan, protocol: TlsProtocol.tls13)
 		let group = try chooseGroup(scan)
 		let alpn = try config.applicationProtocol(scan)
 		return TlsServerChoice.create(suite, scheme: scheme, group: group, alpn: alpn, acknowledgesName: scan.types.contains(TlsExtensionKind.serverName.code()), sessionId: hello.legacySessionId())
@@ -215,7 +212,7 @@ public type TlsServerHandshake implements TlsEndpoint
 		let verifyData = try Tls13KeySchedule.finishedVerifyData(suite, baseKey: stage.serverTrafficSecret, transcriptHash: storedSession.transcript.hash(suite.hashAlgorithm())) otherwise throw TlsHandshakeError.internalError
 		try storedSession.emit(flight, message: TlsHandshakeMessage.finished(verifyData))
 		try storedSession.writer.writeHandshake(flight)
-		let application = try Tls13KeySchedule.applicationStage(suite, masterSecret: stage.masterSecret, serverFinishedHash: storedSession.transcript.hash(suite.hashAlgorithm())) otherwise throw TlsHandshakeError.internalError
+		let application = try storedSession.applicationStage(suite, masterSecret: stage.masterSecret)
 		storedSession.writer.install(try tlsTrafficCipher(suite, secret: application.serverTrafficSecret))
 		storedSession.keys = TlsTrafficSecrets.flightSent(stage.clientTrafficSecret.clone(), clientTraffic: application.clientTrafficSecret, serverTraffic: application.serverTrafficSecret)
 		phase = match config.clientAuthentication 'authentication'
@@ -247,15 +244,11 @@ public type TlsServerHandshake implements TlsEndpoint
 		if context.count() != 0 then throw TlsHandshakeError.illegalParameter
 		let chain = try tlsCertificateChain(entries, offered: TlsExtensionTypeTally.create())
 		storedSession.transcript.append(raw)
-		if chain.isEmpty() 'anonymous'
-			if config.clientAuthentication == TlsClientAuthentication.require 'required'
-				throw TlsHandshakeError.certificateRequired
-			end 'required'
-			phase = TlsServerPhase.awaitingFinished
-			return
-		end 'anonymous'
-		let leaf = try tlsAuthenticateChain(chain, host: x509.X509VerifyHost.none, peer: peer, session: storedSession)
-		phase = TlsServerPhase.awaitingClientCertificateVerify(leaf.publicKey())
+		let proof = try tlsClientChainProof(chain, authentication: config.clientAuthentication, refusal: TlsHandshakeError.certificateRequired, session: storedSession, peer: peer)
+		phase = match consumes proof 'proof'
+			anonymous gives TlsServerPhase.awaitingFinished
+			certified(key) gives TlsServerPhase.awaitingClientCertificateVerify(key)
+		end 'proof'
 	end 'acceptClientCertificate'
 
 	function acceptClientCertificateVerify(mutates self, raw ByteArray, key x509.X509PublicKey) throws TlsHandshakeError
@@ -270,9 +263,7 @@ public type TlsServerHandshake implements TlsEndpoint
 		let verifyData = try tlsDecodeFinished(raw, protocol: TlsProtocol.tls13)
 		let suite = try storedSession.negotiatedSuite()
 		let (handshakeSecret, clientSecret, serverSecret) = try storedSession.flightSecrets()
-		try storedSession.requireTls13Finished(verifyData, baseKey: handshakeSecret)
-		storedSession.transcript.append(raw)
-		try storedSession.input.requireKeyBoundary()
+		try storedSession.acceptTls13Finished(raw, verifyData: verifyData, baseKey: handshakeSecret)
 		storedSession.input.install(try tlsTrafficCipher(suite, secret: clientSecret))
 		storedSession.input.changeCipherSpecAllowed = false
 		storedSession.input.established = true

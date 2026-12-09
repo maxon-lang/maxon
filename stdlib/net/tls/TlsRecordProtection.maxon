@@ -127,6 +127,12 @@ type TlsRecordState
 		return Self{aead: tlsAead(kind, key: key), kind: kind, iv: iv.clone(), next: sequenceNumber, exhausted: false}
 	end 'create'
 
+	static function forSuite(suite S, key ByteArray, iv ByteArray, sequenceNumber TlsSequenceNumber) uses S returns TlsRecordState throws TlsRecordError where S implements TlsAeadSuite
+		if key.count() != suite.keyBytes() then throw TlsRecordError.invalidKeyLength
+		if iv.count() != suite.ivBytes() then throw TlsRecordError.invalidIvLength
+		return create(suite.aeadKind(), key: key, iv: iv, sequenceNumber: sequenceNumber)
+	end 'forSuite'
+
 	function sequence() returns TlsSequenceNumber throws TlsRecordError
 		if exhausted then throw TlsRecordError.sequenceNumberExhausted
 		return next
@@ -204,8 +210,7 @@ public type Tls13RecordProtection implements TlsRecordOpener
 
 	/// A protection for `key` and the 12-byte `iv`, whose first record is number `sequenceNumber`.
 	public static function create(suite Tls13CipherSuite, key ByteArray, iv ByteArray, sequenceNumber TlsSequenceNumber = 0) returns Tls13RecordProtection throws TlsRecordError
-		try tlsRequireKeyMaterial(key, iv: iv, keyBytes: suite.keyBytes(), ivBytes: suite.ivBytes())
-		return Self{state: TlsRecordState.create(suite.aeadKind(), key: key, iv: iv, sequenceNumber: sequenceNumber)}
+		return Self{state: try TlsRecordState.forSuite(suite, key: key, iv: iv, sequenceNumber: sequenceNumber)}
 	end 'create'
 
 	/// The protected record of `plaintext`, with `paddingLength` zero bytes after the inner content
@@ -296,8 +301,7 @@ public type Tls12RecordProtection implements TlsRecordOpener
 	/// A protection for `key` and the suite's implicit `iv`: 4 bytes for AES-GCM, 12 for
 	/// ChaCha20-Poly1305.
 	public static function create(suite Tls12CipherSuite, key ByteArray, iv ByteArray, sequenceNumber TlsSequenceNumber = 0) returns Tls12RecordProtection throws TlsRecordError
-		try tlsRequireKeyMaterial(key, iv: iv, keyBytes: suite.keyBytes(), ivBytes: suite.ivBytes())
-		return Self{state: TlsRecordState.create(suite.aeadKind(), key: key, iv: iv, sequenceNumber: sequenceNumber)}
+		return Self{state: try TlsRecordState.forSuite(suite, key: key, iv: iv, sequenceNumber: sequenceNumber)}
 	end 'create'
 
 	/// The protected record of `plaintext`; an AES-GCM record carries the sequence number as its
@@ -381,11 +385,6 @@ public type Tls12RecordProtection implements TlsRecordOpener
 		return TlsOpenedRecord.create(contentType, plaintext: tlsRecordPart(buffer, start: sealedStart, endIndex: plaintextEnd))
 	end 'openIn'
 end 'Tls12RecordProtection'
-
-function tlsRequireKeyMaterial(key ByteArray, iv ByteArray, keyBytes TlsKeyBytes, ivBytes TlsIvBytes) throws TlsRecordError
-	if key.count() != keyBytes then throw TlsRecordError.invalidKeyLength
-	if iv.count() != ivBytes then throw TlsRecordError.invalidIvLength
-end 'tlsRequireKeyMaterial'
 
 function tlsRequireProtectedType(contentType TlsContentType) throws TlsRecordError
 	if not contentType.isProtectable() then throw TlsRecordError.invalidContentType

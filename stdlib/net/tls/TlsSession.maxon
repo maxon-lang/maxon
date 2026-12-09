@@ -276,12 +276,19 @@ public type TlsSession
 		end 'keys'
 	end 'flightSecrets'
 
-	function requireTls13Finished(verifyData ByteArray, baseKey ByteArray) throws TlsHandshakeError
+	function acceptTls13Finished(mutates self, raw ByteArray, verifyData ByteArray, baseKey ByteArray) throws TlsHandshakeError
 		let suite = try negotiatedSuite()
 		if verifyData.count() != suite.hashAlgorithm().digestBytes() then throw TlsHandshakeError.decodeError
 		let expected = try Tls13KeySchedule.finishedVerifyData(suite, baseKey: baseKey, transcriptHash: transcript.hash(suite.hashAlgorithm())) otherwise throw TlsHandshakeError.internalError
 		if not sha2.constantTimeEqual(verifyData, b: expected) then throw TlsHandshakeError.decryptError
-	end 'requireTls13Finished'
+		transcript.append(raw)
+		try input.requireKeyBoundary()
+	end 'acceptTls13Finished'
+
+	function applicationStage(suite Tls13CipherSuite, masterSecret ByteArray) returns Tls13ApplicationStage throws TlsHandshakeError
+		let serverFinishedHash = transcript.hash(suite.hashAlgorithm())
+		return try Tls13KeySchedule.applicationStage(suite, masterSecret: masterSecret, serverFinishedHash: serverFinishedHash) otherwise throw TlsHandshakeError.internalError
+	end 'applicationStage'
 
 	function followKeyUpdate(mutates self, request TlsKeyUpdateRequest) throws TlsHandshakeError
 		try input.requireKeyBoundary()
