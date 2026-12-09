@@ -76,49 +76,30 @@ end 'runningProc'
 
 // The fields of an entry, a timer (an address plus timerEntryTag) or a green thread.
 
-function entryAddress(entry Count) returns Count
-	return __Raw.wrappingSub(entry, right: timerEntryTag) if isTimerEntry(entry) else entry
-end 'entryAddress'
-
 function lockEntry(entry Count)
-	if isTimerEntry(entry) 'timer'
-		spinLock(__Raw.wrappingSub(entry, right: timerEntryTag), offset: timerLockOffset)
-		return
-	end 'timer'
-	spinLock(entry, offset: greenTimerLockOffset)
+	spinLock(entry, offset: taggedOffset(entry, tag: timerEntryTag, record: timerLockOffset, green: greenTimerLockOffset))
 end 'lockEntry'
 
 function unlockEntry(entry Count)
-	if isTimerEntry(entry) 'timer'
-		spinUnlock(__Raw.wrappingSub(entry, right: timerEntryTag), offset: timerLockOffset)
-		return
-	end 'timer'
-	spinUnlock(entry, offset: greenTimerLockOffset)
+	spinUnlock(entry, offset: taggedOffset(entry, tag: timerEntryTag, record: timerLockOffset, green: greenTimerLockOffset))
 end 'unlockEntry'
 
 // entryWhen is when an entry is due.
 function entryWhen(entry Count) returns Count
-	if isTimerEntry(entry) 'timer'
-		return __Raw.loadWord(__Raw.wrappingSub(entry, right: timerEntryTag), offset: timerWhenOffset)
-	end 'timer'
-	return __Raw.loadWord(entry, offset: greenWhenOffset)
+	let offset = taggedOffset(entry, tag: timerEntryTag, record: timerWhenOffset, green: greenWhenOffset)
+	return __Raw.loadWord(entry, offset: offset)
 end 'entryWhen'
 
 // entryKeyed is when an entry's slot says it is due, while it is on a heap.
 function entryKeyed(entry Count) returns Count
-	if isTimerEntry(entry) 'timer'
-		return __Raw.loadWord(__Raw.wrappingSub(entry, right: timerEntryTag), offset: timerKeyedOffset)
-	end 'timer'
-	return __Raw.loadWord(entry, offset: greenTimerKeyedOffset)
+	let offset = taggedOffset(entry, tag: timerEntryTag, record: timerKeyedOffset, green: greenTimerKeyedOffset)
+	return __Raw.loadWord(entry, offset: offset)
 end 'entryKeyed'
 
 // setEntryKeyed writes when an entry's slot says it is due, under its heap's lock and its own.
 function setEntryKeyed(entry Count, due Count)
-	if isTimerEntry(entry) 'timer'
-		__Raw.storeWord(__Raw.wrappingSub(entry, right: timerEntryTag), offset: timerKeyedOffset, value: due)
-		return
-	end 'timer'
-	__Raw.storeWord(entry, offset: greenTimerKeyedOffset, value: due)
+	let offset = taggedOffset(entry, tag: timerEntryTag, record: timerKeyedOffset, green: greenTimerKeyedOffset)
+	__Raw.storeWord(entry, offset: offset, value: due)
 end 'setEntryKeyed'
 
 // entryDead is whether an entry on a heap is dead (Go's timerZombie): a timer armed with no record, a green thread with no
@@ -172,11 +153,11 @@ end 'countDead'
 // load. Against timersAdjust's exchange of the modified when for 0, then, either the scan that follows the exchange reads
 // the new when, or lowerModified reads 0 and lowers it again.
 function publishWhen(entry Count, due Count)
-	let offset = timerWhenOffset if isTimerEntry(entry) else greenWhenOffset
+	let offset = taggedOffset(entry, tag: timerEntryTag, record: timerWhenOffset, green: greenWhenOffset)
 	#if arch(arm64)
-		__Raw.storeRelease(entryAddress(entry), offset: offset, value: due)
+		__Raw.storeRelease(entry, offset: offset, value: due)
 	#else
-		_ = __Raw.atomicExchange(entryAddress(entry), offset: offset, value: due)
+		_ = __Raw.atomicExchange(entry, offset: offset, value: due)
 	#endif
 end 'publishWhen'
 
@@ -664,19 +645,14 @@ function timerPlace(proc Count, index Count, due Count, entry Count)
 	let slot = timerSlot(proc, index: index)
 	__Raw.storeWord(slot, offset: timerSlotWhenOffset, value: due)
 	__Raw.storeWord(slot, offset: timerSlotEntryOffset, value: entry)
-	if isTimerEntry(entry) 'timer'
-		__Raw.storeWord(__Raw.wrappingSub(entry, right: timerEntryTag), offset: timerIndexOffset, value: index)
-		return
-	end 'timer'
-	__Raw.storeWord(entry, offset: greenTimerIndexOffset, value: index)
+	let offset = taggedOffset(entry, tag: timerEntryTag, record: timerIndexOffset, green: greenTimerIndexOffset)
+	__Raw.storeWord(entry, offset: offset, value: index)
 end 'timerPlace'
 
 // timerIndexOf is the index of an entry on its heap.
 function timerIndexOf(entry Count) returns Count
-	if isTimerEntry(entry) 'timer'
-		return __Raw.loadWord(__Raw.wrappingSub(entry, right: timerEntryTag), offset: timerIndexOffset)
-	end 'timer'
-	return __Raw.loadWord(entry, offset: greenTimerIndexOffset)
+	let offset = taggedOffset(entry, tag: timerEntryTag, record: timerIndexOffset, green: greenTimerIndexOffset)
+	return __Raw.loadWord(entry, offset: offset)
 end 'timerIndexOf'
 
 // growTimers gives a processor's heap twice the room, under its timers' lock.
