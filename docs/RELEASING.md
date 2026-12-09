@@ -12,7 +12,8 @@ Almost all of it is automated. This document exists for the parts that are not.
 There is no second implementation. Every machine that builds the compiler needs a compiler first, and
 the one it takes is **the seed: the `seed-*` pre-release named by [`tools/scripts/seed-tag`](../tools/scripts/seed-tag)**,
 for its own target. `tools/scripts/fetch-seed.sh` downloads it, checks the archive against the release's
-`SHA256SUMS`, places the binary alone at `.bootstrap/maxon` with `<seed>.tag` recording `<tag> <target>`,
+`SHA256SUMS`, unpacks it with no tool a host may lack (on Windows, Windows' own `tar.exe`; see "Platform-specific
+facts that have bitten"), places the binary alone at `.bootstrap/maxon` with `<seed>.tag` recording `<tag> <target>`,
 and refuses a non-host target without `--output=PATH`. `tools/gate.ps1` and `tools/gate.sh` call
 `tools/scripts/fetch-seed.sh --if-stale` unconditionally so absent or stale seeds are replaced; build-only scripts
 (`tools/scripts/build-from-seed.sh`, `tools/scripts/cross-target-gate.sh`) refuse a missing, unrecorded or mismatched
@@ -214,9 +215,14 @@ The installers take the new target from the release itself, whose `SHA256SUMS` l
   flag rather than inferring it from the platform, and falls back to a plain tar where `chmod +x` is
   real. `require_executable_in_tar` then reads the mode back out of the listing and fails the package
   if it is not executable — this bit has shipped wrong twice and neither build nor upload noticed.
-- ⛔ **PowerShell's `Compress-Archive` writes backslashes as path separators**, which extract as files
-  with literal backslashes in their names everywhere but Windows. It is the last fallback and warns
-  when used; `zip`, then Windows' own bsdtar, come first.
+- ⛔ **On Windows every archive is unpacked, and every `.zip` written, by Windows' own bsdtar**,
+  `System32\tar.exe`, named by its full path (`host_bsdtar` in `tools/scripts/lib/archive.sh`). Git for
+  Windows need not ship `unzip` or `xz` (the CI image's ships neither) and never ships `zip`, and the
+  `tar` its bash finds first is GNU tar, which reads no zip. PowerShell's `Compress-Archive` is no
+  substitute: it writes backslashes as path separators, which extract as files with literal
+  backslashes in their names everywhere but Windows. Elsewhere a bsdtar does the same where the host
+  has one (macOS's `tar`), and a host without one needs `zip` and `unzip` only for a `.zip`.
+  `tools/scripts/test-archive.sh`, which CI runs on all three hosts, holds it.
 - ⚠ **`maxon.mxdbg` is not a release asset.** Only a cross-build creates one — a native package copies
   an already-built compiler — so this defect hides on whichever target you happen to build natively.
   `package_one` sweeps the stage.

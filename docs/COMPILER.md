@@ -158,7 +158,9 @@ compiler finds `runtime/` and `stdlib/` by walking up from its executable, which
 (`macos-latest`) runs `./tools/gate.sh check --part=main,fuzz` and `macos-arm64-cross` `./tools/gate.sh check --part=cross`, the arm64 macOS gate in two jobs at once (it took 28 to 29 minutes in one, against its timeout of 30; the
 cross part is its compiles for `x64-windows` (with every spec test), `x64-linux` and `arm64-linux`, about 12 minutes, and `--part` takes parts joined by commas, so the fuzz steps stay with `main` and no job is added for them). `windows-x64` (`windows-latest`, two cores and a runner whose WSL has no distribution) runs `.\tools\gate.ps1 check --host-only --part=main,fuzz`, and `windows-x64-cross` runs
 `.\tools\gate.ps1 check --host-only --part=cross` (the compiles for `x64-linux`, `arm64-linux` and `arm64-macos`, about 14 minutes), each with the same settings of git, checkout and Go: the
-Windows gate on the lanes of x64 Windows alone, in two jobs at once (one job took 33 to 35 minutes). `--host-only` is a flag of the gate, not a second list of steps: the lanes of the other
+Windows gate on the lanes of x64 Windows alone, in two jobs at once (one job took 33 to 35 minutes). Before their gates, `linux-x64`, `macos-arm64` and `windows-x64`
+run `tools/scripts/test-archive.sh` (`windows-x64` with the bash `tools/gate.ps1` runs scripts with), which packs and unpacks every archive format and
+fetches a seed from a local directory with `zip` and `unzip` shadowed by commands that fail: a cold seed fetch may need no tool a host can lack. `--host-only` is a flag of the gate, not a second list of steps: the lanes of the other
 targets' executables (`x64-linux`'s corpus and behaviours under WSL, `arm64-macos`'s on the Mac) are left out, and the run
 names every step it leaves out, as `corpus on x64-linux: skipped on this host, --host-only: ...`, where a Windows machine without WSL
 fails those steps. The compiles for the other targets (`compiles for x64-linux` and the like) still run, in the cross part, and the job of the part `main` ends,

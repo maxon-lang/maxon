@@ -71,43 +71,57 @@ make_tar() {
 	require_executable_in_tar "$archive"
 }
 
-# ⚠ `zip` IS NOT A WINDOWS TOOL AND GIT BASH DOES NOT SHIP ONE, so this tries three writers in order of
-# how well they behave rather than how convenient they are.
+# ⛔ ONE TOOL UNPACKS EVERY ARCHIVE AND WRITES EVERY .ZIP ON WINDOWS: WINDOWS' OWN BSDTAR,
+# `System32\tar.exe`, which every Windows since Windows 10 1803 ships. A script can count on nothing else
+# there: Git for Windows need not ship `unzip` or `xz` (the CI image's ships neither), never ships `zip`,
+# and the `tar` its bash finds first on PATH is GNU tar, which reads no zip — so Windows' own is named by
+# its full path. (`make_tar` keeps GNU tar there, for `--mode`.)
+# PowerShell's `Compress-Archive` is no substitute: it writes backslash separators, which extract on Linux
+# and macOS as files with literal backslashes in their names.
 #
-# ⛔ POWERSHELL'S `Compress-Archive` IS LAST, AND ONLY WITH A WARNING, BECAUSE IT WRITES BACKSLASHES AS
-# PATH SEPARATORS. A zip is specified to use `/`; one built with `\` extracts as files with literal
-# backslashes in their names on Linux and macOS, and `unzip` says so —
-# "appears to use backslashes as path separators" — MEASURED on the first Windows archive this script
-# produced. PowerShell reads its own output back happily, which is exactly what makes the defect ship:
-# it looks correct on the machine that built it and is broken everywhere else.
-#
-# Windows has shipped bsdtar as `tar.exe` since Windows 10, and it writes a conforming zip, so the
-# fallback order is `zip`, then bsdtar, then a warning.
+# Elsewhere a bsdtar does the same where the host has one (macOS's `tar` is bsdtar); a host with none
+# unpacks a tarball with its own `tar` and needs `zip` and `unzip` for a .zip. Prints the bsdtar, or
+# nothing on a host other than Windows that has none; fails only on a Windows without one.
+host_bsdtar() {
+	local windows_tar
+
+	if [ "$MAXON_HOST_IS_WINDOWS" = 1 ]; then
+		windows_tar="$(cygpath -u "${SYSTEMROOT:?archive.sh: SYSTEMROOT is unset, so System32/tar.exe cannot be found}")/System32/tar.exe"
+		[ -x "$windows_tar" ] || { echo "archive.sh: no $windows_tar, the bsdtar Windows 10 1803 and later ship, which packs and unpacks every archive here" >&2; return 1; }
+		printf '%s' "$windows_tar"
+	elif command -v bsdtar >/dev/null 2>&1; then
+		printf 'bsdtar'
+	elif tar --version 2>/dev/null | grep -q '^bsdtar'; then
+		printf 'tar'
+	fi
+}
+
+# Windows' bsdtar is a native program, so it is handed Windows paths rather than relying on MSYS's
+# rewriting of arguments, which `MSYS_NO_PATHCONV` turns off.
+bsdtar_path() {
+	if [ "$MAXON_HOST_IS_WINDOWS" = 1 ]; then
+		cygpath -w "$1"
+	else
+		printf '%s' "$1"
+	fi
+}
+
 make_zip() {
 	local archive="$1" stage="$2"
-	local dir base target
+	local dir base target bsdtar
 	dir="$(dirname "$stage")"
 	base="$(basename "$stage")"
 	target="$(cd "$(dirname "$archive")" && pwd)/$(basename "$archive")"
+	bsdtar="$(host_bsdtar)" || return 1
 
-	if command -v zip >/dev/null 2>&1; then
+	if [ -n "$bsdtar" ]; then
+		( cd "$dir" && "$bsdtar" -a -c -f "$(bsdtar_path "$target")" "$base" )
+	elif command -v zip >/dev/null 2>&1; then
 		( cd "$dir" && zip -qr "$target" "$base" )
-		return
+	else
+		echo "archive.sh: nothing here writes $archive — install bsdtar (libarchive-tools) or zip" >&2
+		return 1
 	fi
-
-	if [ -x /c/Windows/System32/tar.exe ]; then
-		( cd "$dir" && /c/Windows/System32/tar.exe -a -c -f "$target" "$base" )
-		return
-	fi
-
-	if command -v powershell >/dev/null 2>&1; then
-		echo "archive.sh: WARNING — falling back to Compress-Archive, which writes backslash separators" >&2
-		powershell -NoProfile -Command "Compress-Archive -Path '$(cygpath -w "$stage")' -DestinationPath '$(cygpath -w "$archive")' -Force" 			|| { echo "archive.sh: Compress-Archive failed for $archive" >&2; return 1; }
-		return
-	fi
-
-	echo "archive.sh: no way to make a .zip here — install zip, or run this on Windows" >&2
-	return 1
 }
 
 make_archive() {
@@ -124,16 +138,26 @@ make_archive() {
 }
 
 unpack_archive() {
-	local archive="$1" into="$2"
-
-	mkdir -p "$into"
+	local archive="$1" into="$2" bsdtar
 
 	case "$archive" in
-		*.zip)    unzip -q -o "$archive" -d "$into" ;;
-		*.tar.xz) tar -xJf "$archive" -C "$into" ;;
-		*.tar.gz) tar -xzf "$archive" -C "$into" ;;
+		*.zip|*.tar.xz|*.tar.gz) ;;
 		*) echo "archive.sh: no unpacker reads $archive" >&2; return 1 ;;
 	esac
+
+	mkdir -p "$into"
+	bsdtar="$(host_bsdtar)" || return 1
+
+	if [ -n "$bsdtar" ]; then
+		"$bsdtar" -xf "$(bsdtar_path "$archive")" -C "$(bsdtar_path "$into")"
+	elif [ "${archive%.zip}" = "$archive" ]; then
+		tar -xf "$archive" -C "$into"
+	elif command -v unzip >/dev/null 2>&1; then
+		unzip -q -o "$archive" -d "$into"
+	else
+		echo "archive.sh: nothing here reads $archive — install bsdtar (libarchive-tools) or unzip" >&2
+		return 1
+	fi
 }
 
 archives_in() {
