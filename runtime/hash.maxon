@@ -174,9 +174,7 @@ function makeHashState() returns Count
 	unkeep(room, bytes: hashPinBytes)
 	__Raw.storeWord(state, offset: hashSecretOffset, value: secret)
 	__Raw.storeWord(state, offset: hashTierOffset, value: tier)
-	var seed = hashEmptyFold(secret as HashWord) as Count
-	if tier == hashTierAes then seed = aesHashSpan(0, count: 0, seed: secret)
-	__Raw.storeWord(state, offset: hashSeedOffset, value: seed)
+	__Raw.storeWord(state, offset: hashSeedOffset, value: hashSpanByTier(0, count: 0, seed: secret, aes: tier == hashTierAes))
 	return state
 end 'makeHashState'
 
@@ -230,11 +228,12 @@ function noteHashTier() returns bool
 	return aes
 end 'noteHashTier'
 
-// hashTieredSpan is the fold of the count bytes at an address under a seed by the process's tier.
-function hashTieredSpan(input Count, count Count, seed Count) returns Count
-	if hashTierIsAes() then return aesHashSpan(input, count: count, seed: seed)
+// hashSpanByTier is the fold of the count bytes at an address under a seed by the AES tier where aes, else by the software
+// fold.
+function hashSpanByTier(input Count, count Count, seed Count, aes bool) returns Count
+	if aes then return aesHashSpan(input, count: count, seed: seed)
 	return hashSpan(input as HashInput, count: count, seed: seed as HashWord) as Count
-end 'hashTieredSpan'
+end 'hashSpanByTier'
 
 // refuseHashSeed ends the process over a pin of length bytes at an address that is not a secret, with maxon's message.
 function refuseHashSeed(pin Count, length Count)
@@ -307,16 +306,14 @@ end 'hashWord'
 function hashBytes(array Count, at Count, count Count, seed Count) returns Count
 	let length = collectionLength(array)
 	if at > length or count > length - at then panic("a hashed span reaches past the end of its array")
-	if count == 0 then return hashTieredSpan(0, count: 0, seed: seed)
-	return hashTieredSpan(collectionPlace(array, index: at, elementBytes: byteBytes), count: count, seed: seed)
+	return hashSpanByTier(collectionPlace(array, index: at, elementBytes: byteBytes), count: count, seed: seed, aes: hashTierIsAes())
 end 'hashBytes'
 
 // hashWords is __Builtins.hashArrayStorage of an array that holds a word to an element: the fold of the bytes of all its
 // words under a seed, each word's least significant byte first, as the array holds them.
 function hashWords(array Count, seed Count) returns Count
 	let length = collectionLength(array)
-	if length == 0 then return hashTieredSpan(0, count: 0, seed: seed)
-	return hashTieredSpan(collectionPlace(array, index: 0, elementBytes: wordBytes), count: collectionBytes(length, elementBytes: wordBytes), seed: seed)
+	return hashSpanByTier(collectionPlace(array, index: 0, elementBytes: wordBytes), count: collectionBytes(length, elementBytes: wordBytes), seed: seed, aes: hashTierIsAes())
 end 'hashWords'
 
 // hashWidenedBytes is __Builtins.hashArrayStorage of an array of integers that no alias names and that holds one to a byte:
@@ -324,14 +321,14 @@ end 'hashWords'
 // an element is maxon's int, which its array holds in eight bytes.
 function hashWidenedBytes(array Count, seed Count) returns Count
 	let length = collectionLength(array)
-	if length == 0 then return hashTieredSpan(0, count: 0, seed: seed)
+	if length == 0 then return hashSpanByTier(0, count: 0, seed: seed, aes: hashTierIsAes())
 	let bytes = collectionBytes(length, elementBytes: wordBytes)
 	let words = alloc(bytes)
 	let source = collectionPlace(array, index: 0, elementBytes: byteBytes)
 	for i in 0 upto length 'each'
 		__Raw.storeWord(words, offset: collectionBytes(i, elementBytes: wordBytes), value: __Raw.loadByte(source, offset: i) as Count)
 	end 'each'
-	let folded = hashTieredSpan(words, count: bytes, seed: seed)
+	let folded = hashSpanByTier(words, count: bytes, seed: seed, aes: hashTierIsAes())
 	free(words)
 	return folded
 end 'hashWidenedBytes'
@@ -342,16 +339,13 @@ end 'hashWidenedBytes'
 function hashStringBytes(text String, at Count, count Count, seed Count) returns Count
 	let length = stringLength(text)
 	if at > length or count > length - at then panic("a hashed span reaches past the end of its string")
-	if count == 0 then return hashTieredSpan(0, count: 0, seed: seed)
-	if at == 0 and count == length and isInline(text) 'inline'
+	if count != 0 and at == 0 and count == length and isInline(text) 'inline'
 		if hashTierIsAes() 'aes'
 			return aesHashShort(__Raw.stringFirstWord(text), rest: inlineRest(text), count: count, seed: seed)
 		end 'aes'
 		return hashShortFold(__Raw.stringFirstWord(text) as HashWord, rest: inlineRest(text) as HashWord, count: count, seed: seed as HashWord) as Count
 	end 'inline'
-	let input = __Raw.wrappingAdd(__Raw.stringBytes(text), right: at)
-	if hashTierIsAes() then return aesHashSpan(input, count: count, seed: seed)
-	return hashSpan(input as HashInput, count: count, seed: seed as HashWord) as Count
+	return hashSpanByTier(__Raw.wrappingAdd(__Raw.stringBytes(text), right: at), count: count, seed: seed, aes: hashTierIsAes())
 end 'hashStringBytes'
 
 function hashLoadWord(input HashInput, at Count) returns HashWord

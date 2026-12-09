@@ -5,7 +5,8 @@
 // 2, 4 or 8 lanes, the first half from its start and the rest from its end, and a longer one as 8 lanes from its end that
 // take in its whole octets of blocks from the start. Each lane starts as a block of the span under the seed's state,
 // which a round steps after each lane; the lanes take rounds of the tier's keys, fold pairwise into the first, and a
-// finish of two rounds ends it. Every vector is a local of the one function, as the runtime's vectors must be.
+// finish of two rounds ends it. The state, a lane, a round and the finish are each a function with a vector in its
+// signature, which is copied into each of its calls, so every vector stays in a register of its class's function.
 
 // The four round keys of the tier, two little-endian words each: maxon's AesHashKeyWordList.
 let aesHashKey0Low = 0x6a09e667f3bcc908 as Count
@@ -106,13 +107,68 @@ function aesHashShort(first Count, rest Count, count Count, seed Count) returns 
 	return aesHashBlock(low as Count, high: high as Count, count: count, seed: seed)
 end 'aesHashShort'
 
+// aesHashState is the state that a span's first lane takes: the seed and the count under key 0, stepped by key 1.
+function aesHashState(seed Count, count Count, k1 __Vector128) returns __Vector128
+	let keyed = __Raw.vectorXor(__Raw.vectorOfWords(seed, high: count), right: __Raw.vectorOfWords(aesHashKey0Low, high: aesHashKey0High))
+	return __Raw.vectorAesEncrypt(keyed, key: k1)
+end 'aesHashState'
+
+// aesHashLane is a lane: the block at offset from an address under the state, which key 2 then steps for the next lane.
+function aesHashLane(mutates state __Vector128, at Count, offset Count, k2 __Vector128) returns __Vector128
+	let lane = __Raw.vectorXor(__Raw.vectorLoad(at, offset: offset), right: state)
+	state = __Raw.vectorAesEncrypt(state, key: k2)
+	return lane
+end 'aesHashLane'
+
+// aesHashRound takes two lanes a round of a key.
+function aesHashRound(mutates first __Vector128, mutates second __Vector128, key __Vector128)
+	first = __Raw.vectorAesEncrypt(first, key: key)
+	second = __Raw.vectorAesEncrypt(second, key: key)
+end 'aesHashRound'
+
+function aesHashQuadRound(mutates l0 __Vector128, mutates l1 __Vector128, mutates l2 __Vector128, mutates l3 __Vector128, key __Vector128)
+	aesHashRound(l0, second: l1, key: key)
+	aesHashRound(l2, second: l3, key: key)
+end 'aesHashQuadRound'
+
+function aesHashOctetRound(mutates l0 __Vector128, mutates l1 __Vector128, mutates l2 __Vector128, mutates l3 __Vector128, mutates l4 __Vector128, mutates l5 __Vector128, mutates l6 __Vector128, mutates l7 __Vector128, key __Vector128)
+	aesHashQuadRound(l0, l1: l1, l2: l2, l3: l3, key: key)
+	aesHashQuadRound(l4, l1: l5, l2: l6, l3: l7, key: key)
+end 'aesHashOctetRound'
+
+// aesHashAbsorb takes the octet of blocks at an address into the eight lanes: a round of key 1 and a round of its block each.
+function aesHashAbsorb(mutates l0 __Vector128, mutates l1 __Vector128, mutates l2 __Vector128, mutates l3 __Vector128, mutates l4 __Vector128, mutates l5 __Vector128, mutates l6 __Vector128, mutates l7 __Vector128, at Count, k1 __Vector128)
+	l0 = __Raw.vectorAesEncrypt(__Raw.vectorAesEncrypt(l0, key: k1), key: __Raw.vectorLoad(at, offset: 0))
+	l1 = __Raw.vectorAesEncrypt(__Raw.vectorAesEncrypt(l1, key: k1), key: __Raw.vectorLoad(at, offset: 16))
+	l2 = __Raw.vectorAesEncrypt(__Raw.vectorAesEncrypt(l2, key: k1), key: __Raw.vectorLoad(at, offset: 32))
+	l3 = __Raw.vectorAesEncrypt(__Raw.vectorAesEncrypt(l3, key: k1), key: __Raw.vectorLoad(at, offset: 48))
+	l4 = __Raw.vectorAesEncrypt(__Raw.vectorAesEncrypt(l4, key: k1), key: __Raw.vectorLoad(at, offset: 64))
+	l5 = __Raw.vectorAesEncrypt(__Raw.vectorAesEncrypt(l5, key: k1), key: __Raw.vectorLoad(at, offset: 80))
+	l6 = __Raw.vectorAesEncrypt(__Raw.vectorAesEncrypt(l6, key: k1), key: __Raw.vectorLoad(at, offset: 96))
+	l7 = __Raw.vectorAesEncrypt(__Raw.vectorAesEncrypt(l7, key: k1), key: __Raw.vectorLoad(at, offset: 112))
+end 'aesHashAbsorb'
+
+// aesHashFinish is the hash of the two lanes the others folded into: the second folded into the first, then a round of key
+// 3 and one of key 1, and the low word.
+function aesHashFinish(first __Vector128, second __Vector128, k1 __Vector128, k3 __Vector128) returns Count
+	let folded = __Raw.vectorAesEncrypt(first, key: second)
+	return __Raw.vectorWord(__Raw.vectorAesEncrypt(__Raw.vectorAesEncrypt(folded, key: k3), key: k1), lane: 0)
+end 'aesHashFinish'
+
+function aesHashQuadFinish(l0 __Vector128, l1 __Vector128, l2 __Vector128, l3 __Vector128, k1 __Vector128, k3 __Vector128) returns Count
+	return aesHashFinish(__Raw.vectorAesEncrypt(l0, key: l2), second: __Raw.vectorAesEncrypt(l1, key: l3), k1: k1, k3: k3)
+end 'aesHashQuadFinish'
+
+function aesHashOctetFinish(l0 __Vector128, l1 __Vector128, l2 __Vector128, l3 __Vector128, l4 __Vector128, l5 __Vector128, l6 __Vector128, l7 __Vector128, k1 __Vector128, k3 __Vector128) returns Count
+	return aesHashQuadFinish(__Raw.vectorAesEncrypt(l0, key: l4), l1: __Raw.vectorAesEncrypt(l1, key: l5), l2: __Raw.vectorAesEncrypt(l2, key: l6), l3: __Raw.vectorAesEncrypt(l3, key: l7), k1: k1, k3: k3)
+end 'aesHashOctetFinish'
+
 // aesHashBlock folds the block of a tail, two little-endian words, under the seed's state for count bytes.
 function aesHashBlock(low Count, high Count, count Count, seed Count) returns Count
 	let k1 = __Raw.vectorOfWords(aesHashKey1Low, high: aesHashKey1High)
 	let k2 = __Raw.vectorOfWords(aesHashKey2Low, high: aesHashKey2High)
 	let k3 = __Raw.vectorOfWords(aesHashKey3Low, high: aesHashKey3High)
-	var state = __Raw.vectorXor(__Raw.vectorOfWords(seed, high: count), right: __Raw.vectorOfWords(aesHashKey0Low, high: aesHashKey0High))
-	state = __Raw.vectorAesEncrypt(state, key: k1)
+	let state = aesHashState(seed, count: count, k1: k1)
 	var lane = __Raw.vectorXor(__Raw.vectorOfWords(low, high: high), right: state)
 	lane = __Raw.vectorAesEncrypt(lane, key: k1)
 	lane = __Raw.vectorAesEncrypt(lane, key: k2)
@@ -125,21 +181,13 @@ function aesHashPair(input Count, count Count, seed Count) returns Count
 	let k1 = __Raw.vectorOfWords(aesHashKey1Low, high: aesHashKey1High)
 	let k2 = __Raw.vectorOfWords(aesHashKey2Low, high: aesHashKey2High)
 	let k3 = __Raw.vectorOfWords(aesHashKey3Low, high: aesHashKey3High)
-	var state = __Raw.vectorXor(__Raw.vectorOfWords(seed, high: count), right: __Raw.vectorOfWords(aesHashKey0Low, high: aesHashKey0High))
-	state = __Raw.vectorAesEncrypt(state, key: k1)
-	let past = __Raw.wrappingAdd(input, right: count)
-	let back = __Raw.wrappingSub(past, right: aesHashPairBytes)
-	var l0 = __Raw.vectorXor(__Raw.vectorLoad(input, offset: 0), right: state)
-	state = __Raw.vectorAesEncrypt(state, key: k2)
-	var l1 = __Raw.vectorXor(__Raw.vectorLoad(back, offset: 16), right: state)
-	l0 = __Raw.vectorAesEncrypt(l0, key: k1)
-	l1 = __Raw.vectorAesEncrypt(l1, key: k1)
-	l0 = __Raw.vectorAesEncrypt(l0, key: k2)
-	l1 = __Raw.vectorAesEncrypt(l1, key: k2)
-	l0 = __Raw.vectorAesEncrypt(l0, key: l1)
-	l0 = __Raw.vectorAesEncrypt(l0, key: k3)
-	l0 = __Raw.vectorAesEncrypt(l0, key: k1)
-	return __Raw.vectorWord(l0, lane: 0)
+	var state = aesHashState(seed, count: count, k1: k1)
+	let back = __Raw.wrappingSub(__Raw.wrappingAdd(input, right: count), right: aesHashPairBytes)
+	var l0 = aesHashLane(state, at: input, offset: 0, k2: k2)
+	var l1 = aesHashLane(state, at: back, offset: 16, k2: k2)
+	aesHashRound(l0, second: l1, key: k1)
+	aesHashRound(l0, second: l1, key: k2)
+	return aesHashFinish(l0, second: l1, k1: k1, k3: k3)
 end 'aesHashPair'
 
 // aesHashQuad folds a span of 33 to 64 bytes as four lanes.
@@ -147,42 +195,40 @@ function aesHashQuad(input Count, count Count, seed Count) returns Count
 	let k1 = __Raw.vectorOfWords(aesHashKey1Low, high: aesHashKey1High)
 	let k2 = __Raw.vectorOfWords(aesHashKey2Low, high: aesHashKey2High)
 	let k3 = __Raw.vectorOfWords(aesHashKey3Low, high: aesHashKey3High)
-	var state = __Raw.vectorXor(__Raw.vectorOfWords(seed, high: count), right: __Raw.vectorOfWords(aesHashKey0Low, high: aesHashKey0High))
-	state = __Raw.vectorAesEncrypt(state, key: k1)
-	let past = __Raw.wrappingAdd(input, right: count)
-	let back = __Raw.wrappingSub(past, right: aesHashQuadBytes)
-	var l0 = __Raw.vectorXor(__Raw.vectorLoad(input, offset: 0), right: state)
-	state = __Raw.vectorAesEncrypt(state, key: k2)
-	var l1 = __Raw.vectorXor(__Raw.vectorLoad(input, offset: 16), right: state)
-	state = __Raw.vectorAesEncrypt(state, key: k2)
-	var l2 = __Raw.vectorXor(__Raw.vectorLoad(back, offset: 32), right: state)
-	state = __Raw.vectorAesEncrypt(state, key: k2)
-	var l3 = __Raw.vectorXor(__Raw.vectorLoad(back, offset: 48), right: state)
-	l0 = __Raw.vectorAesEncrypt(l0, key: k1)
-	l1 = __Raw.vectorAesEncrypt(l1, key: k1)
-	l2 = __Raw.vectorAesEncrypt(l2, key: k1)
-	l3 = __Raw.vectorAesEncrypt(l3, key: k1)
-	l0 = __Raw.vectorAesEncrypt(l0, key: k2)
-	l1 = __Raw.vectorAesEncrypt(l1, key: k2)
-	l2 = __Raw.vectorAesEncrypt(l2, key: k2)
-	l3 = __Raw.vectorAesEncrypt(l3, key: k2)
-	l0 = __Raw.vectorAesEncrypt(l0, key: l2)
-	l1 = __Raw.vectorAesEncrypt(l1, key: l3)
-	l0 = __Raw.vectorAesEncrypt(l0, key: l1)
-	l0 = __Raw.vectorAesEncrypt(l0, key: k3)
-	l0 = __Raw.vectorAesEncrypt(l0, key: k1)
-	return __Raw.vectorWord(l0, lane: 0)
+	var state = aesHashState(seed, count: count, k1: k1)
+	let back = __Raw.wrappingSub(__Raw.wrappingAdd(input, right: count), right: aesHashQuadBytes)
+	var l0 = aesHashLane(state, at: input, offset: 0, k2: k2)
+	var l1 = aesHashLane(state, at: input, offset: 16, k2: k2)
+	var l2 = aesHashLane(state, at: back, offset: 32, k2: k2)
+	var l3 = aesHashLane(state, at: back, offset: 48, k2: k2)
+	aesHashQuadRound(l0, l1: l1, l2: l2, l3: l3, key: k1)
+	aesHashQuadRound(l0, l1: l1, l2: l2, l3: l3, key: k2)
+	return aesHashQuadFinish(l0, l1: l1, l2: l2, l3: l3, k1: k1, k3: k3)
 end 'aesHashQuad'
 
-// aesHashOctets folds a longer span as eight lanes: one class to 128 bytes, and past it the long class.
+// aesHashOctetLanes starts the eight lanes of a span of more than 64 bytes: the first four from front, the rest from back.
+function aesHashOctetLanes(mutates state __Vector128, front Count, back Count, k2 __Vector128, mutates l0 __Vector128, mutates l1 __Vector128, mutates l2 __Vector128, mutates l3 __Vector128, mutates l4 __Vector128, mutates l5 __Vector128, mutates l6 __Vector128, mutates l7 __Vector128)
+	l0 = aesHashLane(state, at: front, offset: 0, k2: k2)
+	l1 = aesHashLane(state, at: front, offset: 16, k2: k2)
+	l2 = aesHashLane(state, at: front, offset: 32, k2: k2)
+	l3 = aesHashLane(state, at: front, offset: 48, k2: k2)
+	l4 = aesHashLane(state, at: back, offset: 64, k2: k2)
+	l5 = aesHashLane(state, at: back, offset: 80, k2: k2)
+	l6 = aesHashLane(state, at: back, offset: 96, k2: k2)
+	l7 = aesHashLane(state, at: back, offset: 112, k2: k2)
+end 'aesHashOctetLanes'
+
+// aesHashOctets folds a longer span as eight lanes: to 128 bytes the first four from its start, and past it the long class,
+// whose lanes all come from its end, take in its whole octets of blocks from the start, and take a round of key 3 more.
+// Each class starts its lanes and ends on its own side of a test of the length, so the class to 128 bytes runs no test of
+// the octets, and on arm64, whose AES round leaves its result in another register, no lane is moved where the two would
+// join.
 function aesHashOctets(input Count, count Count, seed Count) returns Count
 	let k1 = __Raw.vectorOfWords(aesHashKey1Low, high: aesHashKey1High)
 	let k2 = __Raw.vectorOfWords(aesHashKey2Low, high: aesHashKey2High)
 	let k3 = __Raw.vectorOfWords(aesHashKey3Low, high: aesHashKey3High)
-	var state = __Raw.vectorXor(__Raw.vectorOfWords(seed, high: count), right: __Raw.vectorOfWords(aesHashKey0Low, high: aesHashKey0High))
-	state = __Raw.vectorAesEncrypt(state, key: k1)
-	let past = __Raw.wrappingAdd(input, right: count)
-	let back = __Raw.wrappingSub(past, right: aesHashOctetBytes)
+	var state = aesHashState(seed, count: count, k1: k1)
+	let back = __Raw.wrappingSub(__Raw.wrappingAdd(input, right: count), right: aesHashOctetBytes)
 	var l0 = __Raw.vectorZero()
 	var l1 = __Raw.vectorZero()
 	var l2 = __Raw.vectorZero()
@@ -192,100 +238,22 @@ function aesHashOctets(input Count, count Count, seed Count) returns Count
 	var l6 = __Raw.vectorZero()
 	var l7 = __Raw.vectorZero()
 	if count <= aesHashOctetBytes 'octet'
-		l0 = __Raw.vectorXor(__Raw.vectorLoad(input, offset: 0), right: state)
-		state = __Raw.vectorAesEncrypt(state, key: k2)
-		l1 = __Raw.vectorXor(__Raw.vectorLoad(input, offset: 16), right: state)
-		state = __Raw.vectorAesEncrypt(state, key: k2)
-		l2 = __Raw.vectorXor(__Raw.vectorLoad(input, offset: 32), right: state)
-		state = __Raw.vectorAesEncrypt(state, key: k2)
-		l3 = __Raw.vectorXor(__Raw.vectorLoad(input, offset: 48), right: state)
-		state = __Raw.vectorAesEncrypt(state, key: k2)
-		l4 = __Raw.vectorXor(__Raw.vectorLoad(back, offset: 64), right: state)
-		state = __Raw.vectorAesEncrypt(state, key: k2)
-		l5 = __Raw.vectorXor(__Raw.vectorLoad(back, offset: 80), right: state)
-		state = __Raw.vectorAesEncrypt(state, key: k2)
-		l6 = __Raw.vectorXor(__Raw.vectorLoad(back, offset: 96), right: state)
-		state = __Raw.vectorAesEncrypt(state, key: k2)
-		l7 = __Raw.vectorXor(__Raw.vectorLoad(back, offset: 112), right: state)
-		l0 = __Raw.vectorAesEncrypt(l0, key: k1)
-		l1 = __Raw.vectorAesEncrypt(l1, key: k1)
-		l2 = __Raw.vectorAesEncrypt(l2, key: k1)
-		l3 = __Raw.vectorAesEncrypt(l3, key: k1)
-		l4 = __Raw.vectorAesEncrypt(l4, key: k1)
-		l5 = __Raw.vectorAesEncrypt(l5, key: k1)
-		l6 = __Raw.vectorAesEncrypt(l6, key: k1)
-		l7 = __Raw.vectorAesEncrypt(l7, key: k1)
-		l0 = __Raw.vectorAesEncrypt(l0, key: k2)
-		l1 = __Raw.vectorAesEncrypt(l1, key: k2)
-		l2 = __Raw.vectorAesEncrypt(l2, key: k2)
-		l3 = __Raw.vectorAesEncrypt(l3, key: k2)
-		l4 = __Raw.vectorAesEncrypt(l4, key: k2)
-		l5 = __Raw.vectorAesEncrypt(l5, key: k2)
-		l6 = __Raw.vectorAesEncrypt(l6, key: k2)
-		l7 = __Raw.vectorAesEncrypt(l7, key: k2)
+		aesHashOctetLanes(state, front: input, back: back, k2: k2, l0: l0, l1: l1, l2: l2, l3: l3, l4: l4, l5: l5, l6: l6, l7: l7)
 	end 'octet' else 'long'
-		l0 = __Raw.vectorXor(__Raw.vectorLoad(back, offset: 0), right: state)
-		state = __Raw.vectorAesEncrypt(state, key: k2)
-		l1 = __Raw.vectorXor(__Raw.vectorLoad(back, offset: 16), right: state)
-		state = __Raw.vectorAesEncrypt(state, key: k2)
-		l2 = __Raw.vectorXor(__Raw.vectorLoad(back, offset: 32), right: state)
-		state = __Raw.vectorAesEncrypt(state, key: k2)
-		l3 = __Raw.vectorXor(__Raw.vectorLoad(back, offset: 48), right: state)
-		state = __Raw.vectorAesEncrypt(state, key: k2)
-		l4 = __Raw.vectorXor(__Raw.vectorLoad(back, offset: 64), right: state)
-		state = __Raw.vectorAesEncrypt(state, key: k2)
-		l5 = __Raw.vectorXor(__Raw.vectorLoad(back, offset: 80), right: state)
-		state = __Raw.vectorAesEncrypt(state, key: k2)
-		l6 = __Raw.vectorXor(__Raw.vectorLoad(back, offset: 96), right: state)
-		state = __Raw.vectorAesEncrypt(state, key: k2)
-		l7 = __Raw.vectorXor(__Raw.vectorLoad(back, offset: 112), right: state)
+		aesHashOctetLanes(state, front: back, back: back, k2: k2, l0: l0, l1: l1, l2: l2, l3: l3, l4: l4, l5: l5, l6: l6, l7: l7)
 		var at = input
 		var octets = ((count - 1) shr aesHashOctetShift) as Count
 		while octets > 0 'octets'
-			l0 = __Raw.vectorAesEncrypt(__Raw.vectorAesEncrypt(l0, key: k1), key: __Raw.vectorLoad(at, offset: 0))
-			l1 = __Raw.vectorAesEncrypt(__Raw.vectorAesEncrypt(l1, key: k1), key: __Raw.vectorLoad(at, offset: 16))
-			l2 = __Raw.vectorAesEncrypt(__Raw.vectorAesEncrypt(l2, key: k1), key: __Raw.vectorLoad(at, offset: 32))
-			l3 = __Raw.vectorAesEncrypt(__Raw.vectorAesEncrypt(l3, key: k1), key: __Raw.vectorLoad(at, offset: 48))
-			l4 = __Raw.vectorAesEncrypt(__Raw.vectorAesEncrypt(l4, key: k1), key: __Raw.vectorLoad(at, offset: 64))
-			l5 = __Raw.vectorAesEncrypt(__Raw.vectorAesEncrypt(l5, key: k1), key: __Raw.vectorLoad(at, offset: 80))
-			l6 = __Raw.vectorAesEncrypt(__Raw.vectorAesEncrypt(l6, key: k1), key: __Raw.vectorLoad(at, offset: 96))
-			l7 = __Raw.vectorAesEncrypt(__Raw.vectorAesEncrypt(l7, key: k1), key: __Raw.vectorLoad(at, offset: 112))
+			aesHashAbsorb(l0, l1: l1, l2: l2, l3: l3, l4: l4, l5: l5, l6: l6, l7: l7, at: at, k1: k1)
 			at = __Raw.wrappingAdd(at, right: aesHashOctetBytes)
 			octets = octets - 1
 		end 'octets'
-		l0 = __Raw.vectorAesEncrypt(l0, key: k1)
-		l1 = __Raw.vectorAesEncrypt(l1, key: k1)
-		l2 = __Raw.vectorAesEncrypt(l2, key: k1)
-		l3 = __Raw.vectorAesEncrypt(l3, key: k1)
-		l4 = __Raw.vectorAesEncrypt(l4, key: k1)
-		l5 = __Raw.vectorAesEncrypt(l5, key: k1)
-		l6 = __Raw.vectorAesEncrypt(l6, key: k1)
-		l7 = __Raw.vectorAesEncrypt(l7, key: k1)
-		l0 = __Raw.vectorAesEncrypt(l0, key: k2)
-		l1 = __Raw.vectorAesEncrypt(l1, key: k2)
-		l2 = __Raw.vectorAesEncrypt(l2, key: k2)
-		l3 = __Raw.vectorAesEncrypt(l3, key: k2)
-		l4 = __Raw.vectorAesEncrypt(l4, key: k2)
-		l5 = __Raw.vectorAesEncrypt(l5, key: k2)
-		l6 = __Raw.vectorAesEncrypt(l6, key: k2)
-		l7 = __Raw.vectorAesEncrypt(l7, key: k2)
-		l0 = __Raw.vectorAesEncrypt(l0, key: k3)
-		l1 = __Raw.vectorAesEncrypt(l1, key: k3)
-		l2 = __Raw.vectorAesEncrypt(l2, key: k3)
-		l3 = __Raw.vectorAesEncrypt(l3, key: k3)
-		l4 = __Raw.vectorAesEncrypt(l4, key: k3)
-		l5 = __Raw.vectorAesEncrypt(l5, key: k3)
-		l6 = __Raw.vectorAesEncrypt(l6, key: k3)
-		l7 = __Raw.vectorAesEncrypt(l7, key: k3)
 	end 'long'
-	l0 = __Raw.vectorAesEncrypt(l0, key: l4)
-	l1 = __Raw.vectorAesEncrypt(l1, key: l5)
-	l2 = __Raw.vectorAesEncrypt(l2, key: l6)
-	l3 = __Raw.vectorAesEncrypt(l3, key: l7)
-	l0 = __Raw.vectorAesEncrypt(l0, key: l2)
-	l1 = __Raw.vectorAesEncrypt(l1, key: l3)
-	l0 = __Raw.vectorAesEncrypt(l0, key: l1)
-	l0 = __Raw.vectorAesEncrypt(l0, key: k3)
-	l0 = __Raw.vectorAesEncrypt(l0, key: k1)
-	return __Raw.vectorWord(l0, lane: 0)
+	aesHashOctetRound(l0, l1: l1, l2: l2, l3: l3, l4: l4, l5: l5, l6: l6, l7: l7, key: k1)
+	aesHashOctetRound(l0, l1: l1, l2: l2, l3: l3, l4: l4, l5: l5, l6: l6, l7: l7, key: k2)
+	if count > aesHashOctetBytes 'longFinish'
+		aesHashOctetRound(l0, l1: l1, l2: l2, l3: l3, l4: l4, l5: l5, l6: l6, l7: l7, key: k3)
+		return aesHashOctetFinish(l0, l1: l1, l2: l2, l3: l3, l4: l4, l5: l5, l6: l6, l7: l7, k1: k1, k3: k3)
+	end 'longFinish'
+	return aesHashOctetFinish(l0, l1: l1, l2: l2, l3: l3, l4: l4, l5: l5, l6: l6, l7: l7, k1: k1, k3: k3)
 end 'aesHashOctets'
