@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execFileSync } from 'node:child_process';
+import { REPEAT, gh } from '../lib/gh.mjs';
 
 const OWNER = 'maxon-lang';
 const REPO = 'maxon-lang/maxon';
@@ -12,10 +12,6 @@ const ITEMS_PER_ISSUE = 20;
 function fail(message) {
   console.error(`status: ${message}`);
   process.exit(1);
-}
-
-function gh(args) {
-  return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
 }
 
 const [issue, status, priority] = process.argv.slice(2);
@@ -35,7 +31,7 @@ const query = `query($owner: String!, $name: String!, $number: Int!) {
     }
   }
 }`;
-const boards = JSON.parse(gh(['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${repoOwner}`, '-f', `name=${repoName}`, '-F', `number=${issue}`]));
+const boards = JSON.parse(gh(['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${repoOwner}`, '-f', `name=${repoName}`, '-F', `number=${issue}`], { repeat: REPEAT.safe }));
 const nodes = boards.data.repository.issue.projectItems.nodes;
 const roadmapItem = nodes.find(node => String(node.project.number) === PROJECT_NUMBER);
 const currentPriority = roadmapItem?.priority?.name ?? null;
@@ -43,8 +39,8 @@ if (!priority && !currentPriority) {
   fail(`#${issue} has no ${PRIORITY_FIELD} on the Roadmap; give one (P0-P3) as the third argument`);
 }
 
-const project = JSON.parse(gh(['project', 'view', PROJECT_NUMBER, '--owner', OWNER, '--format', 'json']));
-const fields = JSON.parse(gh(['project', 'field-list', PROJECT_NUMBER, '--owner', OWNER, '--format', 'json'])).fields;
+const project = JSON.parse(gh(['project', 'view', PROJECT_NUMBER, '--owner', OWNER, '--format', 'json'], { repeat: REPEAT.safe }));
+const fields = JSON.parse(gh(['project', 'field-list', PROJECT_NUMBER, '--owner', OWNER, '--format', 'json'], { repeat: REPEAT.safe })).fields;
 
 function optionOf(fieldName, value) {
   const field = fields.find(candidate => candidate.name === fieldName);
@@ -57,14 +53,14 @@ function optionOf(fieldName, value) {
 const choices = [optionOf(STATUS_FIELD, status), ...(priority ? [optionOf(PRIORITY_FIELD, priority)] : [])];
 
 const url = `https://github.com/${REPO}/issues/${issue}`;
-const item = JSON.parse(gh(['project', 'item-add', PROJECT_NUMBER, '--owner', OWNER, '--url', url, '--format', 'json']));
+const item = JSON.parse(gh(['project', 'item-add', PROJECT_NUMBER, '--owner', OWNER, '--url', url, '--format', 'json'], { repeat: REPEAT.safe }));
 for (const { field, option } of choices) {
-  gh(['project', 'item-edit', '--project-id', project.id, '--id', item.id, '--field-id', field.id, '--single-select-option-id', option.id]);
+  gh(['project', 'item-edit', '--project-id', project.id, '--id', item.id, '--field-id', field.id, '--single-select-option-id', option.id], { repeat: REPEAT.safe });
 }
 
 const backlogItems = nodes.filter(node => node.project.number === BACKLOG_PROJECT_NUMBER);
 for (const backlogItem of backlogItems) {
-  gh(['project', 'item-delete', String(BACKLOG_PROJECT_NUMBER), '--owner', OWNER, '--id', backlogItem.id]);
+  gh(['project', 'item-delete', String(BACKLOG_PROJECT_NUMBER), '--owner', OWNER, '--id', backlogItem.id], { repeat: REPEAT.safe });
 }
 
 console.log(`#${issue} is ${status}, ${priority ?? currentPriority}${backlogItems.length > 0 ? ', and off the Backlog' : ''}`);

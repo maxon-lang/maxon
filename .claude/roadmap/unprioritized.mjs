@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execFileSync } from 'node:child_process';
+import { REPEAT, gh } from '../lib/gh.mjs';
 import { pathToFileURL } from 'node:url';
 
 const OWNER = 'maxon-lang';
@@ -20,7 +20,7 @@ const QUERY = `query($endCursor: String) {
 }`;
 
 export function unprioritizedIssues() {
-  const pages = JSON.parse(execFileSync('gh', ['api', 'graphql', '--paginate', '--slurp', '-f', `query=${QUERY}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }));
+  const pages = JSON.parse(gh(['api', 'graphql', '--paginate', '--slurp', '-f', `query=${QUERY}`], { repeat: REPEAT.safe }));
   return pages
     .flatMap(page => page.data.organization.projectV2.items.nodes)
     .filter(node => node.content?.state === 'OPEN' && !node.priority)

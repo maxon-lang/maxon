@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
+import { REPEAT, gh } from '../lib/gh.mjs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -36,7 +37,7 @@ if (!onRoadmap && options.priority) fail('only an accepted bug or design goes on
 
 const args = ['issue', 'create', '-R', REPO, '--title', options.title, '--body-file', options['body-file']];
 for (const label of options.label) args.push('--label', label);
-const url = execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim();
+const url = gh(args, { repeat: REPEAT.once }).trim();
 const number = url.split('/').pop();
 
 if (onRoadmap) {

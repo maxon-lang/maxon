@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { unprioritizedIssues } from '../roadmap/unprioritized.mjs';
+import { REPEAT, GhError, gh, api, runGh, ghOutcome, sleep } from '../lib/gh.mjs';
 
 const TARGET_PERCENT = 95;
 const START_BELOW_PERCENT = 85;
@@ -38,7 +39,6 @@ const READ_REACTION = '+1';
 const WATERMARK_KIND = 'watermark';
 const WATERMARK_PATTERN = new RegExp(`<!-- fleet-${WATERMARK_KIND}:(.*?) -->`);
 const ACK_SEPARATOR = ',';
-const GH_MAX_BUFFER = 64 * 1024 * 1024;
 const HTTP_NOT_MODIFIED = 304;
 const SESSION_ENV = 'CLAUDE_CODE_SESSION_ID';
 const TRANSCRIPTS_DIR = 'projects';
@@ -71,45 +71,6 @@ function repo() {
   return fleetRepo;
 }
 
-const GH_ATTEMPTS = 5;
-const GH_FIRST_RETRY_SECONDS = 2;
-const TRANSIENT_GH_FAILURE = /HTTP 5\d\d|connection reset|i\/o timeout|TLS handshake timeout|unexpected EOF/i;
-
-// A POST may have been applied before its 5xx came back, so only a call safe to repeat is retried.
-function repeatable(args) {
-  const method = args.indexOf('-X');
-  return method < 0 || args[method + 1] !== 'POST';
-}
-
-function runGh(args, input) {
-  for (let attempt = 1; ; attempt++) {
-    const result = spawnSync('gh', args, {
-      encoding: 'utf8',
-      input,
-      stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
-      maxBuffer: GH_MAX_BUFFER,
-    });
-    const transient = result.status !== 0 && TRANSIENT_GH_FAILURE.test(result.stderr);
-    if (!transient || attempt === GH_ATTEMPTS || !repeatable(args)) return result;
-    console.error(`fleet: gh ${args[0]} failed (${result.stderr.trim()}); retry ${attempt} of ${GH_ATTEMPTS - 1}`);
-    sleep(GH_FIRST_RETRY_SECONDS * 2 ** (attempt - 1));
-  }
-}
-
-function gh(args, input) {
-  const result = runGh(args, input);
-  if (result.status === 0) return result.stdout;
-  process.stderr.write(result.stderr);
-  throw new Error(`gh ${args.join(' ')} exited ${result.status}`);
-}
-
-function api(method, path, body) {
-  const args = ['api', '-X', method, path];
-  if (body !== undefined) args.push('--input', '-');
-  const out = gh(args, body === undefined ? undefined : JSON.stringify(body));
-  return out.trim() ? JSON.parse(out) : null;
-}
-
 const responses = new Map();
 
 function header(head, name) {
@@ -120,13 +81,14 @@ function get(path) {
   const cached = responses.get(path);
   const args = ['api', '-i', path];
   if (cached) args.push('-H', `If-None-Match: ${cached.etag}`);
-  const result = runGh(args);
+  const result = runGh(args, { repeat: REPEAT.safe });
   const separator = /\r?\n\r?\n/.exec(result.stdout);
   const head = separator ? result.stdout.slice(0, separator.index) : result.stdout;
   const status = Number(/^HTTP\/\S+ (\d{3})/.exec(head)?.[1]);
 
   if (cached && status === HTTP_NOT_MODIFIED) return { data: JSON.parse(cached.text), next: cached.next };
-  if (result.status !== 0 || !separator) fail(`gh api ${path}: ${result.stderr.trim() || `HTTP ${status}`}`);
+  if (result.status !== 0) throw new GhError(args, result);
+  if (!separator) throw new Error(`gh api ${path} answered HTTP ${status} with no headers`);
 
   const text = result.stdout.slice(separator.index + separator[0].length);
   const next = /rel="next"/.test(header(head, 'Link') ?? '');
@@ -138,7 +100,7 @@ function get(path) {
 function apiAll(path) {
   const first = get(path);
   if (!first.next) return first.data;
-  return JSON.parse(gh(['api', '--paginate', '--slurp', path])).flat();
+  return JSON.parse(gh(['api', '--paginate', '--slurp', path], { repeat: REPEAT.safe })).flat();
 }
 
 function parseArgs(argv) {
@@ -179,17 +141,31 @@ function nowSeconds() {
   return Date.now() / 1000;
 }
 
-function sleep(secondsToSleep) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, secondsToSleep * 1000);
+function reportGhFailure(what, { error }) {
+  if (error) console.error(`fleet: ${what} failed, and the watch goes on: ${error.message}`);
 }
 
-async function watch(interval, max, evaluate) {
+// Inside the loop a heartbeat or a poll whose gh calls still fail after their retries is reported, not thrown: the next poll
+// tries again, and the next heartbeat is due a period later.
+async function watch(interval, max, beat, evaluate) {
+  await commandHeartbeat(beat);
   const start = nowSeconds();
+  let lastBeat = start;
 
   for (;;) {
-    const result = await evaluate();
-    if (result) return result;
-    if (nowSeconds() - start + interval > max) return null;
+    if (nowSeconds() - lastBeat >= WAITING_HEARTBEAT_SECONDS) {
+      lastBeat = nowSeconds();
+      reportGhFailure('a heartbeat', await ghOutcome(() => commandHeartbeat(beat)));
+    }
+
+    const poll = await ghOutcome(evaluate);
+    reportGhFailure('a poll', poll);
+    if (poll.value) return poll.value;
+
+    if (nowSeconds() - start + interval > max) {
+      await commandHeartbeat(beat);
+      return null;
+    }
     sleep(interval);
   }
 }
@@ -207,7 +183,7 @@ function findIssue(label, title) {
 }
 
 function ensureIssue(label, title) {
-  return findIssue(label, title) ?? api('POST', `repos/${repo()}/issues`, { title, labels: [label] });
+  return findIssue(label, title) ?? api('POST', `repos/${repo()}/issues`, { repeat: REPEAT.once, body: { title, labels: [label] } });
 }
 
 function comments(issue, since = null) {
@@ -247,7 +223,7 @@ function advanceWatermark(box, acked) {
 
   const next = pending.length > 0 ? times[0] : times[times.length - 1];
   if (next === watermark(box)) return;
-  api('PATCH', `repos/${repo()}/issues/${box.number}`, { body: marker(WATERMARK_KIND, next) });
+  api('PATCH', `repos/${repo()}/issues/${box.number}`, { repeat: REPEAT.safe, body: { body: marker(WATERMARK_KIND, next) } });
 }
 
 function formatMessage(message) {
@@ -279,8 +255,8 @@ function parseJsonBody(body) {
 
 function upsertComment(issue, existing, kind, key, data) {
   const body = jsonBody(kind, key, data);
-  if (existing) return api('PATCH', `repos/${repo()}/issues/comments/${existing.id}`, { body });
-  return api('POST', `repos/${repo()}/issues/${issue.number}/comments`, { body });
+  if (existing) return api('PATCH', `repos/${repo()}/issues/comments/${existing.id}`, { repeat: REPEAT.safe, body: { body } });
+  return api('POST', `repos/${repo()}/issues/${issue.number}/comments`, { repeat: REPEAT.once, body: { body } });
 }
 
 function fleetIssue() {
@@ -472,7 +448,7 @@ function usageAccount(row) {
 function commandInit() {
   for (const name of Object.values(LABELS)) {
     try {
-      api('POST', `repos/${repo()}/labels`, { name });
+      api('POST', `repos/${repo()}/labels`, { repeat: REPEAT.once, body: { name } });
     } catch {
       if (!apiAll(`repos/${repo()}/labels?per_page=100`).some(label => label.name === name)) fail(`could not create label ${name}`);
     }
@@ -513,7 +489,7 @@ function commandSend(options) {
   const text = readFileSync(required(options, 'file'), 'utf8').trim();
   if (text.split(/\s/, 1)[0] === ASSIGN_KIND) requireBudgetRoom(to, options);
   const box = ensureIssue(LABELS.mailbox, mailboxTitle(to));
-  const posted = api('POST', `repos/${repo()}/issues/${box.number}/comments`, { body: `FROM ${from}\n\n${text}` });
+  const posted = api('POST', `repos/${repo()}/issues/${box.number}/comments`, { repeat: REPEAT.once, body: { body: `FROM ${from}\n\n${text}` } });
   console.log(`sent ${posted.id} to ${to}`);
 }
 
@@ -525,7 +501,7 @@ function commandAck(options, given) {
   const id = required(options, 'as');
   const ids = given.flatMap(arg => String(arg).split(ACK_SEPARATOR)).filter(Boolean);
   if (ids.length === 0) fail('ack needs the ids of the messages read');
-  for (const comment of ids) api('POST', `repos/${repo()}/issues/comments/${comment}/reactions`, { content: READ_REACTION });
+  for (const comment of ids) api('POST', `repos/${repo()}/issues/comments/${comment}/reactions`, { repeat: REPEAT.safe, body: { content: READ_REACTION } });
   const acked = new Set(ids.map(String));
   for (const box of mailboxes(id)) advanceWatermark(box, acked);
   console.log(`acknowledged ${ids.length}`);
@@ -548,20 +524,13 @@ async function commandWait(options) {
   const id = required(options, 'as');
   const max = seconds(options, 'max', Infinity);
   const beat = waitHeartbeat(id, options);
-  let lastBeat = nowSeconds();
-  await commandHeartbeat(beat);
 
-  const messages = await watch(seconds(options, 'interval', DEFAULT_POLL_SECONDS), max, async () => {
-    if (nowSeconds() - lastBeat >= WAITING_HEARTBEAT_SECONDS) {
-      lastBeat = nowSeconds();
-      await commandHeartbeat(beat);
-    }
+  const messages = await watch(seconds(options, 'interval', DEFAULT_POLL_SECONDS), max, beat, () => {
     const found = unread(id);
     return found.length > 0 ? found : null;
   });
 
   if (!messages) {
-    await commandHeartbeat(beat);
     console.log(`no messages for ${id} within ${max} s`);
     process.exit(WAIT_TIMEOUT_EXIT);
   }
@@ -775,8 +744,8 @@ function commandLand(options) {
   const sha = git(['rev-parse', '--short=9', tip]);
   git(['push', '--quiet', MAIN_REMOTE, `${tip}:refs/heads/${MAIN_BRANCH}`]);
   git(['push', '--quiet', MAIN_REMOTE, '--delete', branch]);
-  api('POST', `repos/${repo()}/issues/${task}/comments`, { body: `Landed as ${sha} (${branch} fast-forwarded to ${MAIN_BRANCH} and deleted).` });
-  api('PATCH', `repos/${repo()}/issues/${task}`, { state: 'closed' });
+  api('POST', `repos/${repo()}/issues/${task}/comments`, { repeat: REPEAT.once, body: { body: `Landed as ${sha} (${branch} fast-forwarded to ${MAIN_BRANCH} and deleted).` } });
+  api('PATCH', `repos/${repo()}/issues/${task}`, { repeat: REPEAT.safe, body: { state: 'closed' } });
   console.log(`landed ${sha}; ${branch} deleted; task ${task} closed`);
   releaseWaiters(task);
 }
@@ -817,9 +786,9 @@ function releaseWaiters(closedTask) {
     const body = `GO ${waiter.number}\n\nEvery task it waited on is closed (the last was task ${closed}). Rebase onto origin/main and carry on.`;
     if (owner) {
       const box = ensureIssue(LABELS.mailbox, mailboxTitle(owner));
-      api('POST', `repos/${repo()}/issues/${box.number}/comments`, { body });
+      api('POST', `repos/${repo()}/issues/${box.number}/comments`, { repeat: REPEAT.once, body: { body } });
     }
-    api('POST', `repos/${repo()}/issues/${waiter.number}/comments`, { body: `Released: task ${closed} closed, nothing left to wait on.` });
+    api('POST', `repos/${repo()}/issues/${waiter.number}/comments`, { repeat: REPEAT.once, body: { body: `Released: task ${closed} closed, nothing left to wait on.` } });
     console.log(`task ${waiter.number}: GO sent to ${owner ?? '(no owner in title; tell it yourself)'}`);
   }
 }
@@ -1029,7 +998,7 @@ const MAIN_VERDICTS_QUERY = `query($owner: String!, $name: String!, $branch: Str
 function redMain() {
   const [owner, name] = PUBLIC_REPO.split('/');
   const answer = JSON.parse(gh(['api', 'graphql', '-f', `query=${MAIN_VERDICTS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`,
-    '-f', `branch=${MAIN_BRANCH}`, '-F', `depth=${MAIN_COMMITS_SCANNED}`]));
+    '-f', `branch=${MAIN_BRANCH}`, '-F', `depth=${MAIN_COMMITS_SCANNED}`], { repeat: REPEAT.safe }));
   const decided = answer.data.repository.ref.target.history.nodes.find(commit => VERDICTS_DECIDED.includes(commit.status?.context?.state));
   return decided?.status.context.state === VERDICT_RED ? [{ headSha: decided.oid, url: decided.status.context.targetUrl }] : [];
 }
@@ -1078,9 +1047,50 @@ const WAKE_CHECKS = [
   },
 ];
 
-function evaluateChecks(id) {
-  const context = { id, fleet: readFleet() };
-  return WAKE_CHECKS.map(check => ({ check, findings: check.findings(context) }));
+// A check whose gh calls still fail after their retries answers with its error and the others go on; one that needs the fleet
+// fails with the fleet's read, made once a round.
+async function evaluateChecks(id) {
+  const fleet = await ghOutcome(readFleet);
+  const context = {
+    id,
+    get fleet() {
+      if (fleet.error) throw fleet.error;
+      return fleet.value;
+    },
+  };
+  const results = [];
+  for (const check of WAKE_CHECKS) {
+    const { value, error } = await ghOutcome(() => check.findings(context));
+    results.push({ check, findings: value ?? [], error });
+  }
+  return results;
+}
+
+// A failing check is reported when it starts failing and when it answers again. A check's findings are baselined at its
+// first answer, so one that failed in the first round does not fire on what was already standing.
+function wakeRound(results, memory) {
+  for (const { check, error } of results) {
+    if (error && !memory.failing.has(check)) console.error(`wake: the ${check.name} check failed, and the others go on: ${error.message}`);
+    if (!error && memory.failing.has(check)) console.error(`wake: the ${check.name} check answers again`);
+    if (error) memory.failing.set(check, error);
+    else memory.failing.delete(check);
+  }
+
+  const answered = results.filter(result => !result.error);
+  for (const { check, findings } of answered) {
+    if (!memory.baseline.has(check)) memory.baseline.set(check, new Set(findings.map(finding => finding.key)));
+  }
+  const select = isNew => answered.map(({ check, findings }) => ({
+    check,
+    findings: findings.filter(finding => (check.always || !memory.baseline.get(check).has(finding.key)) === isNew),
+  }));
+  return { news: select(true), standing: select(false) };
+}
+
+function printFailing(failing) {
+  if (failing.size === 0) return;
+  console.log('--- failing');
+  for (const [check, error] of failing) console.log(`${check.name}: ${error.message}`);
 }
 
 function printFindings(title, results) {
@@ -1096,39 +1106,26 @@ async function commandWake(options) {
   const id = required(options, 'as');
   const max = seconds(options, 'max', Infinity);
   const beat = { ...options, state: STATE.working };
-  let lastBeat = nowSeconds();
-  await commandHeartbeat(beat);
-
-  let baseline = null;
+  const memory = { baseline: new Map(), failing: new Map() };
   let standing = [];
 
-  const fired = await watch(seconds(options, 'interval', DEFAULT_POLL_SECONDS), max, async () => {
-    if (nowSeconds() - lastBeat >= WAITING_HEARTBEAT_SECONDS) {
-      lastBeat = nowSeconds();
-      await commandHeartbeat(beat);
-    }
-
-    const results = evaluateChecks(id);
-    baseline ??= new Map(results.map(({ check, findings }) => [check, new Set(findings.map(finding => finding.key))]));
-    const select = isNew => results.map(({ check, findings }) => ({
-      check,
-      findings: findings.filter(finding => (check.always || !baseline.get(check).has(finding.key)) === isNew),
-    }));
-    standing = select(false);
-    const news = select(true);
-    return news.some(result => result.findings.length > 0) ? news : null;
+  const fired = await watch(seconds(options, 'interval', DEFAULT_POLL_SECONDS), max, beat, async () => {
+    const round = wakeRound(await evaluateChecks(id), memory);
+    standing = round.standing;
+    return round.news.some(result => result.findings.length > 0) ? round.news : null;
   });
 
   if (!fired) {
-    await commandHeartbeat(beat);
     console.log(`wake: no check fired within ${max} s`);
     printFindings('standing', standing);
+    printFailing(memory.failing);
     process.exit(WAIT_TIMEOUT_EXIT);
   }
 
   console.log(`wake: ${fired.filter(result => result.findings.length > 0).map(result => result.check.name).join(', ')}`);
   printFindings('fired', fired);
   printFindings('standing', standing);
+  printFailing(memory.failing);
 }
 
 function commandRetire(options) {
@@ -1145,12 +1142,12 @@ function commandRetire(options) {
       place: beat?.data.machine ?? options.place ?? null,
       at: Math.round(nowSeconds()),
     };
-    api('POST', `repos/${repo()}/issues/${issue.number}/comments`, { body: jsonBody(FINISHED_KIND, id, data) });
+    api('POST', `repos/${repo()}/issues/${issue.number}/comments`, { repeat: REPEAT.once, body: { body: jsonBody(FINISHED_KIND, id, data) } });
   }
 
-  if (beat) api('DELETE', `repos/${repo()}/issues/comments/${beat.comment.id}`);
+  if (beat) api('DELETE', `repos/${repo()}/issues/comments/${beat.comment.id}`, { repeat: REPEAT.safe });
   for (const mailbox of mailboxes(id)) {
-    api('PATCH', `repos/${repo()}/issues/${mailbox.number}`, { state: 'closed' });
+    api('PATCH', `repos/${repo()}/issues/${mailbox.number}`, { repeat: REPEAT.safe, body: { state: 'closed' } });
   }
   console.log(`retired ${id}${archived ? ' (archived itself)' : '; finished marker posted for the panel'}`);
 }
