@@ -400,6 +400,17 @@ function applyType(l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.T
 	return ast.substituteType(ms.types, reads: p.types, t: t, params: l.bindParams, args: l.bindArgs)
 end 'applyType'
 
+// appliedTypeOf is applyType of the type of the expression node.
+function appliedTypeOf(l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID) returns ast.TypeID
+	return applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: node))
+end 'appliedTypeOf'
+
+// boundContent is the type t under the bindings of params to args, read through a frozen value to the type it holds.
+function boundContent(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, params ast.TypeIDList, args ast.TypeIDList) returns ast.TypeID
+	let bound = ast.substituteType(ms.types, reads: p.types, t: t, params: params, args: args)
+	return ast.contentType(ms.types, reads: p.types, t: bound)
+end 'boundContent'
+
 // kindOf is the kind of a value of a type the body names, which may be a type parameter of the function.
 function kindOf(l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns IrKind
 	let applied = applyType(l, p: p, ms: ms, t: t)
@@ -505,6 +516,30 @@ function slotHolding(mutates l Lowerer, value Word) returns Count
 	emit(l, i: newStoreSlot(slot, src: v, borrow: false))
 	return slot
 end 'slotHolding'
+
+// takeAt is the value of kind at addr, moved out where the kind owns what it holds, which leaves the place empty so that
+// it can be written without a drop, and else loaded.
+function takeAt(mutates l Lowerer, addr Reg, kind IrKind) returns Reg
+	let d = newReg(l, kind: kind)
+	if owning(kind) 'moved'
+		emit(l, i: newMoveAt(d, addr: addr))
+		return d
+	end 'moved'
+	emit(l, i: newLoadAt(d, addr: addr, filled: false))
+	return d
+end 'takeAt'
+
+// takeField is takeAt of the field at offset of the box, which reads a field it does not empty in place.
+function takeField(mutates l Lowerer, box Reg, offset Count, kind IrKind) returns Reg
+	if owning(kind) 'moved'
+		let addr = newReg(l, kind: IrKind.kindScalar)
+		emit(l, i: newFieldAddr(addr, obj: box, offset: offset))
+		return takeAt(l, addr: addr, kind: kind)
+	end 'moved'
+	let v = newReg(l, kind: kind)
+	emit(l, i: newLoadField(v, obj: box, offset: offset))
+	return v
+end 'takeField'
 
 export function newReg(mutates l Lowerer, kind IrKind) returns Reg
 	return l.b.f.newReg(kind)
@@ -664,7 +699,7 @@ export function emitCallRuntime(mutates l Lowerer, dst Reg, symbol Rt, args RegL
 end 'emitCallRuntime'
 
 function emitWhen(mutates l Lowerer, behaviour Count, serviceRecord Reg, captures RegList)
-	let instr = l.b.whenInstr(behaviour, serviceRecord: serviceRecord, captures: captures)
+	let instr = l.b.whenInstr(noReg, behaviour: behaviour, serviceRecord: serviceRecord, captures: captures)
 	emit(l, i: instr)
 end 'emitWhen'
 

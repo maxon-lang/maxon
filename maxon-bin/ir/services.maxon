@@ -20,7 +20,7 @@ function spawnService(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let site = siteOf(l, p: p, node: e)
 	let c = callSite(l, p: p, node: call)
 	let mark = l.pending.count()
-	let handleTy = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: e))
+	let handleTy = appliedTypeOf(l, p: p, ms: ms, node: e)
 	if c.info.body == ast.noFunc 'here'
 		let made = lowerExpr(l, p: p, ms: ms, e: call)
 		let state = boxed(l, p: p, ms: ms, v: made, t: exprType(p, module: l.module, node: call))
@@ -63,7 +63,7 @@ end 'newService'
 function lowerSend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns Reg
 	let mark = l.pending.count()
 	let handle = lowerRead(l, p: p, ms: ms, e: c.receiver)
-	let handleTy = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.receiver))
+	let handleTy = appliedTypeOf(l, p: p, ms: ms, node: c.receiver)
 	if ast.isInterfaceHandle(ms.types, reads: p.types, t: handleTy) 'interface'
 		return lowerInterfaceSend(l, p: p, ms: ms, c: c, box: handle, handleTy: handleTy, mark: mark)
 	end 'interface'
@@ -639,7 +639,7 @@ end 'lowerReplyLater'
 // holder keeps it, and is dropped where the sender dropped the reply. The answer consumes the Reply.
 function lowerReplyAnswer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let site = siteOf(l, p: p, node: c.node)
-	let t = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.receiver))
+	let t = appliedTypeOf(l, p: p, ms: ms, node: c.receiver)
 	let valueTy = try ast.typeArgsOf(ms.types, reads: p.types, t: t).get(0) otherwise panic("typeArgsOf: index out of range")
 	let held = entry(l, p: p, site: site, symbol: Rt.rtReplyHeld, kind: IrKind.kindScalar, args: argsOf1(recv))
 	let answered = l.b.newBlock()
@@ -664,7 +664,7 @@ end 'lowerReplyAnswer'
 
 function lowerServiceShutdown(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	if c.receiver != 0 'written'
-		let handleTy = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.receiver))
+		let handleTy = appliedTypeOf(l, p: p, ms: ms, node: c.receiver)
 		if ast.isInterfaceHandle(ms.types, reads: p.types, t: handleTy) 'interface'
 			return lowerInterfaceShutdown(l, p: p, ms: ms, box: recv, handleTy: handleTy)
 		end 'interface'
@@ -1026,9 +1026,7 @@ function runShed(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutate
 		let index = f.policyField - 1
 		let recv = newReg(inner, kind: IrKind.kindManaged)
 		emit(inner, i: newLoadAt(recv, addr: state, filled: false))
-		let addr = newReg(inner, kind: IrKind.kindScalar)
-		let offset = fieldAt(inner, p: p, ms: ms, owner: decl, index: index)
-		emit(inner, i: newFieldAddr(addr, obj: recv, offset: offset))
+		let addr = fieldAddr(inner, p: p, ms: ms, obj: recv, owner: decl, index: index)
 		let fieldTy = ast.typeEntry(ms.types, reads: p.types, t: decl).fieldAt(index).ty
 		args.push(fieldReceiver(inner, p: p, ms: ms, owner: decl, index: index, t: fieldTy, addr: addr))
 	end 'field' else 'type'
@@ -1124,7 +1122,7 @@ function postedRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	captures.push(message)
 	let made = newReg(l, kind: IrKind.kindScalar)
 	let record = recordOf(l, p: p, site: site, handle: watcher)
-	let instr = l.b.postedWhenInstr(made, behaviour: body, serviceRecord: record, captures: captures)
+	let instr = l.b.whenInstr(made, behaviour: body, serviceRecord: record, captures: captures)
 	emit(l, i: instr)
 	return entry(l, p: p, site: site, symbol: Rt.rtServicePostedHold, kind: IrKind.kindScalar, args: argsOf2(made, b: watcher))
 end 'postedRecord'
@@ -1209,20 +1207,6 @@ function postedHandler(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 	dropLent(inner, l: l, p: p, ms: ms, fn: fn, values: args)
 end 'postedHandler'
 
-// takeField is the field at offset of the box, moved out of it where its kind owns what it holds, which leaves the field
-// empty, and else loaded.
-function takeField(mutates l Lowerer, box Reg, offset Count, kind IrKind) returns Reg
-	let v = newReg(l, kind: kind)
-	if owning(kind) 'moved'
-		let addr = newReg(l, kind: IrKind.kindScalar)
-		emit(l, i: newFieldAddr(addr, obj: box, offset: offset))
-		emit(l, i: newMoveAt(v, addr: addr))
-		return v
-	end 'moved'
-	emit(l, i: newLoadField(v, obj: box, offset: offset))
-	return v
-end 'takeField'
-
 // dropLent drops, after a behaviour called the handler fn with values, each of them that a let parameter only borrowed.
 function dropLent(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncEntry, values RegList)
 	for i in 0 upto fn.params.count() 'borrowed'
@@ -1236,7 +1220,7 @@ end 'dropLent'
 // lowerServicePost makes `h.post(m)`: the record of a posted message to the service of h, carrying m, in the library's
 // PostedMessage, which a source of posted messages takes.
 function lowerServicePost(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let handleTy = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.receiver))
+	let handleTy = appliedTypeOf(l, p: p, ms: ms, node: c.receiver)
 	let record = postedRecord(l, p: p, ms: ms, c: c, watcher: recv, watcherTy: handleTy, message: argAt(args, index: 0))
 	return builtinRecord(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node), values: argsOf1(record))
 end 'lowerServicePost'

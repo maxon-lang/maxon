@@ -198,12 +198,6 @@ function stepSlot(mutates l Lowerer, slot Count)
 	emit(l, i: newStoreSlot(slot, src: next, borrow: false))
 end 'stepSlot'
 
-// builtinOf is the primitive type that a collection's type is, read through the binding and through a frozen value.
-function builtinOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, collection ast.TypeID) returns ast.TypeID
-	let applied = applyType(l, p: p, ms: ms, t: collection)
-	return ast.contentType(ms.types, reads: p.types, t: applied)
-end 'builtinOf'
-
 // elementType is the type of t[i]: what the primitive holds.
 function elementType(p ast.Project, ms ast.ModuleState, bt ast.TypeID) returns ast.TypeID
 	let kind = ast.typeKind(ms.types, reads: p.types, t: bt)
@@ -213,7 +207,7 @@ function elementType(p ast.Project, ms ast.ModuleState, bt ast.TypeID) returns a
 end 'elementType'
 
 function isArray(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, collection ast.TypeID) returns bool
-	let bt = builtinOf(l, p: p, ms: ms, collection: collection)
+	let bt = boundContent(p, ms: ms, t: collection, params: l.bindParams, args: l.bindArgs)
 	return ast.typeKind(ms.types, reads: p.types, t: bt) == ast.TypeKind.builtinArray
 end 'isArray'
 
@@ -1010,19 +1004,6 @@ function dropEmpty(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	return konst(l, value: 0 as Word)
 end 'dropEmpty'
 
-// moveOutAt reads the value at an address of the type t and leaves the place empty when t is owned, so that the place can
-// be written without dropping what was there.
-function moveOutAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addr Reg, t ast.TypeID) returns Reg
-	let kind = kindOf(l, p: p, ms: ms, t: t)
-	let d = newReg(l, kind: kind)
-	if owning(kind) 'managed'
-		emit(l, i: newMoveAt(d, addr: addr))
-	end 'managed' else 'scalar'
-		emit(l, i: newLoadAt(d, addr: addr, filled: false))
-	end 'scalar'
-	return d
-end 'moveOutAt'
-
 // lowerExchange moves the new value into a place and gives the value that was there to the caller, so the place is never
 // dropped and a type without Droppable can be replaced. The value is computed before the place is addressed, so that
 // computing it cannot leave the address stale.
@@ -1056,7 +1037,8 @@ end 'exchangeWords'
 
 // exchangeWord gives the place at addr of a value of the type t held in its form the value, and the caller the value it held.
 function exchangeWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addr Reg, value Reg, t ast.TypeID) returns Reg
-	let old = moveOutAt(l, p: p, ms: ms, addr: addr, t: t)
+	let kind = kindOf(l, p: p, ms: ms, t: t)
+	let old = takeAt(l, addr: addr, kind: kind)
 	emit(l, i: newStoreAt(addr, src: value))
 	return old
 end 'exchangeWord'

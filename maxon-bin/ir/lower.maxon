@@ -179,12 +179,17 @@ end 'adoptOwned'
 
 function adopt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, t ast.TypeID) returns Count
 	let kind = kindOf(l, p: p, ms: ms, t: t)
-	let slot = l.b.f.newSlot(kind)
 	let v = paramReg(l, index: index, kind: kind)
+	return ownedSlot(l, p: p, ms: ms, v: v, kind: kind, t: t)
+end 'adopt'
+
+// ownedSlot is a new slot that owns v, a value of the type t, and drops it when its scope ends.
+function ownedSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, kind IrKind, t ast.TypeID) returns Count
+	let slot = l.b.f.newSlot(kind)
 	emit(l, i: newStoreSlot(slot, src: v, borrow: false))
 	ownLocal(l, p: p, ms: ms, slot: slot, t: t)
 	return slot
-end 'adopt'
+end 'ownedSlot'
 
 // adoptPlaced takes the box of a consumes parameter held in place, the parameter at index, out to a frame area of its own,
 // whose address a new slot holds, and drops the box: the caller boxes what a callee consumes (argValue).
@@ -243,15 +248,15 @@ end 'selfType'
 // fieldAt is where the field at index of a box of the record owner, a type the body names, sits: the record a frozen value
 // holds, for one read through it.
 function fieldAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, index Count) returns Count
-	let applied = applyType(l, p: p, ms: ms, t: owner)
-	let record = ast.contentType(ms.types, reads: p.types, t: applied)
+	let record = boundContent(p, ms: ms, t: owner, params: l.bindParams, args: l.bindArgs)
 	return recordFieldOffset(ms.types, reads: p.types, owner: record, index: index)
 end 'fieldAt'
 
-// fieldPlace is the place of the field at index of the record owner, of the type t, whose address is addr, as a call that
-// takes it by address is given it: the field itself, or, where its words are the record's own, a place that holds their
+// fieldPlace is the place of the field at index, of the type t, of obj, a box of the record owner, as a call that takes it
+// by address is given it: the field itself, or, where its words are the record's own, a place that holds their
 // address (heldPlace), as every place of a value held in place does.
-function fieldPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, index Count, t ast.TypeID, addr Reg) returns Reg
+function fieldPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count, t ast.TypeID) returns Reg
+	let addr = fieldAddr(l, p: p, ms: ms, obj: obj, owner: owner, index: index)
 	return match fieldHeld(l, p: p, ms: ms, owner: owner, index: index, t: t) 'holding'
 		heldInline(_) gives heldPlace(l, words: addr)
 		heldWord gives addr
@@ -261,6 +266,14 @@ function fieldPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		heldPacked gives panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'
 end 'fieldPlace'
+
+// fieldAddr is the address of the field at index of obj, a box of the record owner.
+function fieldAddr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count) returns Reg
+	let d = newReg(l, kind: IrKind.kindScalar)
+	let offset = fieldAt(l, p: p, ms: ms, owner: owner, index: index)
+	emit(l, i: newFieldAddr(d, obj: obj, offset: offset))
+	return d
+end 'fieldAddr'
 
 function selfReg(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState) returns Reg
 	if l.selfOwner != noSlot then return load(l, slot: slotIndex(l.selfOwner))
@@ -274,11 +287,15 @@ function holderReg(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let loc = localEntry(p, module: l.fnModule, id: name.local)
 	if not loc.isCapture then panic("ir: the field '{name.fieldName}' is read through a local that no closure captured")
 	if not isByRef(loc) then return captureRead(l, p: p, ms: ms, loc: loc)
+	return refRead(l, p: p, ms: ms, loc: loc)
+end 'holderReg'
+
+function refRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, loc ast.LocalEntry) returns Reg
 	let d = newReg(l, kind: kindOf(l, p: p, ms: ms, t: loc.ty))
 	let addr = refAddress(l, p: p, ms: ms, loc: loc)
 	emit(l, i: newLoadAt(d, addr: addr, filled: false))
 	return d
-end 'holderReg'
+end 'refRead'
 
 // holderType is the type of the value holderReg gives.
 function holderType(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, name ast.NameInfo) returns ast.TypeID
@@ -371,14 +388,10 @@ function visitStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		visitReturnStmt(l, p: p, ms: ms, s: s)
 		return
 	end 'returnStmt'
-	if k == ast.NodeKind.breakStmt 'breakStmt'
-		visitBreakStmt(l, p: p, ms: ms, s: s)
+	if k == ast.NodeKind.breakStmt or k == ast.NodeKind.continueStmt 'jumpStmt'
+		visitJumpStmt(l, p: p, ms: ms, s: s)
 		return
-	end 'breakStmt'
-	if k == ast.NodeKind.continueStmt 'continueStmt'
-		visitContinueStmt(l, p: p, ms: ms, s: s)
-		return
-	end 'continueStmt'
+	end 'jumpStmt'
 	// A precondition is proven at every call and never evaluated.
 	if k == ast.NodeKind.requiresStmt then return
 	if k == ast.NodeKind.assignStmt 'assignStmt'
@@ -510,7 +523,7 @@ function visitReturnStmt(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	end 'changing' else 'some'
 		v = lowerExpr(l, p: p, ms: ms, e: value)
 		if l.b.f.lendsResult 'lent'
-			let have = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: value))
+			let have = appliedTypeOf(l, p: p, ms: ms, node: value)
 			let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy
 			let want = applyType(l, p: p, ms: ms, t: declared)
 			v = contentsLent(l, p: p, ms: ms, e: value, v: v, have: have, want: want)
@@ -592,17 +605,14 @@ function convertReturned(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	return v
 end 'convertReturned'
 
-function visitBreakStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
+// visitJumpStmt lowers a break or a continue.
+function visitJumpStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
+	let k = p.moduleAt(l.mi).tree.kindOf(s)
+	if k != ast.NodeKind.breakStmt and k != ast.NodeKind.continueStmt then panic("lower: a jump that is neither a break nor a continue")
 	let target = jumpsOf(l, node: jumpTargetOf(p, module: l.module, node: s))
 	unwind(l, p: p, ms: ms, depth: target.depth)
-	seal(l, t: newJump(target.brk))
-end 'visitBreakStmt'
-
-function visitContinueStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
-	let target = jumpsOf(l, node: jumpTargetOf(p, module: l.module, node: s))
-	unwind(l, p: p, ms: ms, depth: target.depth)
-	seal(l, t: newJump(target.cont))
-end 'visitContinueStmt'
+	seal(l, t: newJump(target.brk if k == ast.NodeKind.breakStmt else target.cont))
+end 'visitJumpStmt'
 
 // visitAssignStmt stores a value into a place, dropping the value the place held: the assignment is where that owner's
 // value dies. The value is computed first, so it may read the old one.
@@ -660,9 +670,7 @@ function assignTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 			let v = lowerExpr(l, p: p, ms: ms, e: value)
 			let obj = holderReg(l, p: p, ms: ms, name: name)
 			let owner = holderType(l, p: p, ms: ms, name: name)
-			let offset = fieldAt(l, p: p, ms: ms, owner: owner, index: name.fieldIndex)
-			let h = fieldHeld(l, p: p, ms: ms, owner: owner, index: name.fieldIndex, t: exprType(p, module: l.module, node: target))
-			storeField(l, p: p, ms: ms, obj: obj, offset: offset, h: h, t: exprType(p, module: l.module, node: target), v: v)
+			storeField(l, p: p, ms: ms, obj: obj, owner: owner, index: name.fieldIndex, t: exprType(p, module: l.module, node: target), v: v)
 			return
 		end 'field'
 	end 'name'
@@ -672,10 +680,7 @@ function assignTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 			let objExpr = ast.memberExprObj(p.moduleAt(l.mi).tree, id: target)
 			let obj = lowerExpr(l, p: p, ms: ms, e: objExpr)
 			let v = lowerExpr(l, p: p, ms: ms, e: value)
-			let owner = exprType(p, module: l.module, node: objExpr)
-			let offset = fieldAt(l, p: p, ms: ms, owner: owner, index: member.fieldIndex)
-			let h = fieldHeld(l, p: p, ms: ms, owner: owner, index: member.fieldIndex, t: exprType(p, module: l.module, node: target))
-			storeField(l, p: p, ms: ms, obj: obj, offset: offset, h: h, t: exprType(p, module: l.module, node: target), v: v)
+			storeField(l, p: p, ms: ms, obj: obj, owner: exprType(p, module: l.module, node: objExpr), index: member.fieldIndex, t: exprType(p, module: l.module, node: target), v: v)
 			return
 		end 'field'
 	end 'member'
@@ -707,7 +712,7 @@ function visitForStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	end 'cursor'
 	let keys = not ast.forStmtIsRange(p.moduleAt(l.mi).tree, id: s) and ast.isKeyRangeType(ms.types, reads: p.types, b: p.builtins, t: exprType(p, module: l.module, node: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)))
 	if not ast.forStmtIsRange(p.moduleAt(l.mi).tree, id: s) and not keys 'forEach'
-		let collection = builtinOf(l, p: p, ms: ms, collection: exprType(p, module: l.module, node: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)))
+		let collection = boundContent(p, ms: ms, t: exprType(p, module: l.module, node: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)), params: l.bindParams, args: l.bindArgs)
 		let walked = ast.typeKind(ms.types, reads: p.types, t: collection)
 		if walked == ast.TypeKind.primString 'clusters'
 			visitForClusters(l, p: p, ms: ms, s: s)
@@ -733,7 +738,7 @@ function visitForStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	if keys 'keys'
 		// A for over a run of keys counts from its start up to its end, read once where the loop starts.
 		let run = lowerExpr(l, p: p, ms: ms, e: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s))
-		let runType = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)))
+		let runType = appliedTypeOf(l, p: p, ms: ms, node: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s))
 		let start = newReg(l, kind: IrKind.kindScalar)
 		emit(l, i: newLoadField(start, obj: run, offset: recordFieldOffset(ms.types, reads: p.types, owner: runType, index: ast.keyRangeStartField)))
 		emit(l, i: newStoreSlot(counter, src: start, borrow: false))
@@ -1005,19 +1010,17 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let cont = l.b.newBlock()
 	let exit = l.b.newBlock()
 	let collection = lowerRead(l, p: p, ms: ms, e: source)
-	if placed 'placed'
+	if info.hasFactory 'factory'
 		// A cursor held in place lives in the slot's frame area, which drops nothing.
-		placeLocal(l, slot: cursor, words: words)
-		let fresh = newReg(l, kind: IrKind.kindScalar)
-		let made = protocolCall(l, p: p, ms: ms, s: s, info: info.factory, recv: collection, dst: fresh, resultTy: info.cursorTy, exit: exit)
+		if placed then placeLocal(l, slot: cursor, words: words)
+		let fresh = newReg(l, kind: IrKind.kindScalar if placed else IrKind.kindManaged)
+		let made = protocolCall(l, p: p, ms: ms, s: s, info: info.factory, recv: collection, text: noReg, dst: fresh, resultTy: info.cursorTy, exit: exit)
 		emit(l, i: newStoreSlot(cursor, src: made, borrow: false))
-	end 'placed' else if info.hasFactory 'factory'
-		let fresh = newReg(l, kind: IrKind.kindManaged)
-		let made = protocolCall(l, p: p, ms: ms, s: s, info: info.factory, recv: collection, dst: fresh, resultTy: info.cursorTy, exit: exit)
-		emit(l, i: newStoreSlot(cursor, src: made, borrow: false))
-		let top = table.predecessor(l.scopes.count())
-		let ty = dropType(l, p: p, ms: ms, t: info.cursorTy)
-		l.scopeAt(top).drops.push(PendingDrop.ofSlot(cursor, ty: ty))
+		if not placed 'owned'
+			let top = table.predecessor(l.scopes.count())
+			let ty = dropType(l, p: p, ms: ms, t: info.cursorTy)
+			l.scopeAt(top).drops.push(PendingDrop.ofSlot(cursor, ty: ty))
+		end 'owned'
 	end 'factory' else 'itself'
 		emit(l, i: newStoreSlot(cursor, src: collection, borrow: true))
 	end 'itself'
@@ -1027,7 +1030,7 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	pushScope(l, block: true)
 	let reading = load(l, slot: cursor)
 	let slotValue = newReg(l, kind: kindOf(l, p: p, ms: ms, t: sym.ty))
-	let elem = protocolCall(l, p: p, ms: ms, s: s, info: info.current, recv: reading, dst: slotValue, resultTy: sym.ty, exit: exit)
+	let elem = protocolCall(l, p: p, ms: ms, s: s, info: info.current, recv: reading, text: noReg, dst: slotValue, resultTy: sym.ty, exit: exit)
 	// An element that current() lends stays the cursor's, which outlives the pass.
 	let lent = info.current.result == ast.ResultConv.resultBorrowed
 	emit(l, i: newStoreSlot(slotOf(sym), src: elem, borrow: lent))
@@ -1035,7 +1038,7 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	lowerForBody(l, p: p, ms: ms, s: s, cont: cont, scoped: true)
 	countPass(l, p: p, s: s)
 	let moving = load(l, slot: cursor)
-	_ = protocolCall(l, p: p, ms: ms, s: s, info: info.advance, recv: moving, dst: noReg, resultTy: ast.noType, exit: exit)
+	_ = protocolCall(l, p: p, ms: ms, s: s, info: info.advance, recv: moving, text: noReg, dst: noReg, resultTy: ast.noType, exit: exit)
 	goTo(l, target: body)
 	l.cur = exit
 end 'visitForCursor'
@@ -1043,13 +1046,9 @@ end 'visitForCursor'
 // protocolCall calls a method of the iteration protocol on recv and gives the register that has its result: dst, or the
 // register of an operation that a built-in iterator's method lowers to in place. One that throws goes to exit when it
 // fails: the error is IterationError, which carries nothing to drop. resultTy is the type of the value the method gives.
-function protocolCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, info ast.CallInfo, recv Reg, dst Reg, resultTy ast.TypeID, exit BlockID) returns Reg
-	return protocolCallWith(l, p: p, ms: ms, s: s, info: info, recv: recv, text: noReg, dst: dst, resultTy: resultTy, exit: exit)
-end 'protocolCall'
-
-// protocolCallWith is protocolCall that passes text after the receiver where it is a register: the specifier an
-// interpolation hands to a type's own `toString(format)`.
-function protocolCallWith(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, info ast.CallInfo, recv Reg, text Reg, dst Reg, resultTy ast.TypeID, exit BlockID) returns Reg
+// text, where it is a register, is passed after the receiver: the specifier an interpolation hands to a type's own
+// `toString(format)`.
+function protocolCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, info ast.CallInfo, recv Reg, text Reg, dst Reg, resultTy ast.TypeID, exit BlockID) returns Reg
 	var op = ast.Intrinsic.intrNone
 	if info.kind != ast.CallKind.callBound then op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic
 	if op != ast.Intrinsic.intrNone 'intrinsic'
@@ -1086,7 +1085,7 @@ function protocolCallWith(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let ok = l.b.newBlock()
 	continueUnlessFailed(l, err: err, failed: exit, ok: ok)
 	return dst
-end 'protocolCallWith'
+end 'protocolCall'
 
 // lowerFunction is the IR of a function, or of an instance of a generic one. instances are the ones the function's module
 // needs, which every generic call in the body must be one of. inRuntime is whether that module is the runtime's, whose functions call

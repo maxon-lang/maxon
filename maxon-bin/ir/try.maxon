@@ -347,31 +347,36 @@ function visitIfTryStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	l.cur = join
 end 'visitIfTryStmt'
 
+// lowerTried lowers the expression of the try e, whose failures go to target, and goes on at join.
+function lowerTried(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, target BlockID, binding Index, join BlockID)
+	_ = enterTry(l, target: target, binding: binding)
+	pushScope(l, block: false)
+	_ = lowerExpr(l, p: p, ms: ms, e: ast.tryExprE(p.moduleAt(l.mi).tree, id: e))
+	popScope(l, p: p, ms: ms)
+	leaveTry(l)
+	goTo(l, target: join)
+end 'lowerTried'
+
+// lowerHandler lowers the handler block of the try t, which owns the error that t binds.
+function lowerHandler(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, handler ast.NodeID, t ast.NodeID)
+	lowerBlockOwning(l, p: p, ms: ms, ref: ast.handlerBlockBodyRef(p.moduleAt(l.mi).tree, id: handler), owned: localOfNode(p, module: l.module, node: t))
+end 'lowerHandler'
+
 // visitTryExpr lowers a try that gives a value on a failure: its expression and the value 'otherwise' gives are the two
 // branches of a value, as a conditional's are. One that ignores a failure has no value, and its failure goes on after it.
 function visitTryExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
 	if ast.tryExprIgnore(p.moduleAt(l.mi).tree, id: e) 'ignore'
 		let join = l.b.newBlock()
-		_ = enterTry(l, target: join, binding: noSlot)
-		pushScope(l, block: false)
-		_ = lowerExpr(l, p: p, ms: ms, e: ast.tryExprE(p.moduleAt(l.mi).tree, id: e))
-		popScope(l, p: p, ms: ms)
-		leaveTry(l)
-		goTo(l, target: join)
+		lowerTried(l, p: p, ms: ms, e: e, target: join, binding: noSlot, join: join)
 		return konst(l, value: 0 as Word)
 	end 'ignore'
 	let handler = ast.tryExprHandler(p.moduleAt(l.mi).tree, id: e)
 	if handler != 0 'handler'
 		let onFailure = l.b.newBlock()
 		let join = l.b.newBlock()
-		_ = enterTry(l, target: onFailure, binding: tryBindingSlot(l, p: p, node: e))
-		pushScope(l, block: false)
-		_ = lowerExpr(l, p: p, ms: ms, e: ast.tryExprE(p.moduleAt(l.mi).tree, id: e))
-		popScope(l, p: p, ms: ms)
-		leaveTry(l)
-		goTo(l, target: join)
+		lowerTried(l, p: p, ms: ms, e: e, target: onFailure, binding: tryBindingSlot(l, p: p, node: e), join: join)
 		l.cur = onFailure
-		lowerBlockOwning(l, p: p, ms: ms, ref: ast.handlerBlockBodyRef(p.moduleAt(l.mi).tree, id: handler), owned: localOfNode(p, module: l.module, node: e))
+		lowerHandler(l, p: p, ms: ms, handler: handler, t: e)
 		goTo(l, target: join)
 		return konst(l, value: 0 as Word)
 	end 'handler'
@@ -554,7 +559,7 @@ function lowerTryExit(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let thr = ast.tryExprThr(p.moduleAt(l.mi).tree, id: t)
 	let handler = ast.tryExprHandler(p.moduleAt(l.mi).tree, id: t)
 	if handler != 0 'handler'
-		lowerBlockOwning(l, p: p, ms: ms, ref: ast.handlerBlockBodyRef(p.moduleAt(l.mi).tree, id: handler), owned: localOfNode(p, module: l.module, node: t))
+		lowerHandler(l, p: p, ms: ms, handler: handler, t: t)
 		// The handler leaves on every path (ast.isTransparent), so where its last statement is a match whose arms each jump
 		// out, the block after the match is never reached.
 		if not l.b.terminated(l.cur) then l.b.terminate(l.cur, t: newTrap())
@@ -563,9 +568,9 @@ function lowerTryExit(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	end 'panic' else if ret != 0 'ret'
 		visitReturnStmt(l, p: p, ms: ms, s: ret)
 	end 'ret' else if brk != 0 'brk'
-		visitBreakStmt(l, p: p, ms: ms, s: brk)
+		visitJumpStmt(l, p: p, ms: ms, s: brk)
 	end 'brk' else if cont != 0 'cont'
-		visitContinueStmt(l, p: p, ms: ms, s: cont)
+		visitJumpStmt(l, p: p, ms: ms, s: cont)
 	end 'cont' else if thr != 0 'thr'
 		visitThrowStmt(l, p: p, ms: ms, s: thr)
 	end 'thr' else 'none'

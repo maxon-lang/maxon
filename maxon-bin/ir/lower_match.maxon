@@ -1,8 +1,7 @@
 // lowerMatch lowers a match, as a statement when resultType is none and as an expression of that type otherwise.
 function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, core ast.NodeID, resultType ast.TypeID) returns Reg
 	let subjectNode = ast.matchCoreSubject(p.moduleAt(l.mi).tree, id: core)
-	let applied = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: subjectNode))
-	let st = ast.contentType(ms.types, reads: p.types, t: applied)
+	let st = boundContent(p, ms: ms, t: exprType(p, module: l.module, node: subjectNode), params: l.bindParams, args: l.bindArgs)
 	let mark = l.pending.count()
 	let subject = lowerRead(l, p: p, ms: ms, e: subjectNode)
 	// A subject that the match consumes is the match's from here: each arm takes it apart before anything can fail.
@@ -139,14 +138,7 @@ function takeApart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 					continue 'bindings'
 				end 'word'
 				let offset = payloadAt(l, p: p, ms: ms, st: st, caseIndex: info.caseIdx, index: j)
-				let d = newReg(l, kind: kind)
-				if owning(kind) 'managed'
-					let addr = newReg(l, kind: IrKind.kindScalar)
-					emit(l, i: newFieldAddr(addr, obj: subject, offset: offset))
-					emit(l, i: newMoveAt(d, addr: addr))
-				end 'managed' else 'scalar'
-					emit(l, i: newLoadField(d, obj: subject, offset: offset))
-				end 'scalar'
+				let d = takeField(l, box: subject, offset: offset, kind: kind)
 				emit(l, i: newStoreSlot(slotOf(local), src: d, borrow: false))
 				ownLocal(l, p: p, ms: ms, slot: slotOf(local), t: local.ty)
 			end 'named'
@@ -160,10 +152,7 @@ function testPattern(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let fail = l.b.newBlock()
 	let form = ast.patternForm(p.moduleAt(l.mi).tree, id: pat)
 	if form == ast.PatternKind.patCase 'case'
-		var scrutinee = subject
-		if ast.typeKind(ms.types, reads: p.types, t: st) == ast.TypeKind.unionTy 'union'
-			scrutinee = tagReg(l, p: p, ms: ms, t: st, v: subject)
-		end 'union'
+		let scrutinee = caseIndexOf(l, p: p, ms: ms, t: st, v: subject)
 		let cmp = compareWith(l, op: CmpOp.cmpEq, a: scrutinee, value: try patternInfoAt(p, module: l.module, node: pat).caseIdx as Word otherwise panic("ir: a case index is out of range"), unsigned: false)
 		l.b.terminate(l.cur, t: newBranch(cmp, ifTrue: body, ifFalse: fail))
 	end 'case' else if form == ast.PatternKind.patLiteral and st == p.builtins.stringTy 'string'

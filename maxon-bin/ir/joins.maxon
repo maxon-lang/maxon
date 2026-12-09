@@ -154,7 +154,7 @@ function appendsTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		return false
 	end 'shape'
 	if p.moduleAt(l.mi).tree.strPartFormat(partsRef, index: 0 as Count).byteLength() > 0 then return false
-	let applied = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: target))
+	let applied = appliedTypeOf(l, p: p, ms: ms, node: target)
 	if ast.contentType(ms.types, reads: p.types, t: applied) != p.builtins.stringTy then return false
 	if lendsElementToChange(l, p: p, target: target) then return false
 	return samePlace(l, p: p, a: target, b: p.moduleAt(l.mi).tree.strPartExpr(partsRef, index: 0 as Count))
@@ -164,14 +164,22 @@ end 'appendsTo'
 // loop's or a `for mutates`: an assignment to it stores into the element (assignParallelElement), which an append in place
 // to the variable's String would not reach.
 function lendsElementToChange(l Lowerer, p ast.Project, target ast.NodeID) returns bool
-	if p.moduleAt(l.mi).tree.kindOf(target) != ast.NodeKind.nameExpr then return false
-	let name = nameInfoAt(p, module: l.module, node: target)
-	if name.kind != ast.NameKind.nameLocal then return false
+	let named = localNamed(l, p: p, target: target)
+	if not named.isSome() then return false
+	let local = named.unwrap()
 	for k in 0 upto l.parallelSlots.count() 'loops'
-		if l.parallelSlots.get(k).local == name.local then return true
+		if l.parallelSlots.get(k).local == local then return true
 	end 'loops'
 	return false
 end 'lendsElementToChange'
+
+// localNamed is the local that target names, where it is a bare name of one.
+function localNamed(l Lowerer, p ast.Project, target ast.NodeID) returns Option with ast.LocalID
+	if p.moduleAt(l.mi).tree.kindOf(target) != ast.NodeKind.nameExpr then return Option.none
+	let name = nameInfoAt(p, module: l.module, node: target)
+	if name.kind != ast.NameKind.nameLocal then return Option.none
+	return Option.some(name.local)
+end 'localNamed'
 
 // samePlace is whether two expressions name one place whatever runs between them: the same local, the same field of the
 // same place, or the same element, at a literal index or one that an immutable local holds, of the same place.
@@ -206,10 +214,7 @@ end 'samePlace'
 // address.
 function lowerAppend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, target ast.NodeID, value ast.NodeID)
 	let partsRef = ast.strLitPartsRef(p.moduleAt(l.mi).tree, id: ast.through(p.moduleAt(l.mi).tree, e: value))
-	let mark = l.pending.count()
-	var parts = TextParts.create(0)
-	textParts(l, p: p, ms: ms, partsRef: partsRef, from: 1 as Count, parts: parts)
-	popPending(l, n: mark)
+	let parts = literalParts(l, p: p, ms: ms, partsRef: partsRef, from: 1 as Count)
 	let slot = localSlot(l, p: p, target: target)
 	if slot.isSome() 'slot'
 		let local = slot.unwrap()
@@ -231,10 +236,9 @@ end 'lowerAppend'
 
 // localSlot is the slot of the local that target names, where the local lives in one of the function's own.
 function localSlot(mutates l Lowerer, p ast.Project, target ast.NodeID) returns Option with Count
-	if p.moduleAt(l.mi).tree.kindOf(target) != ast.NodeKind.nameExpr then return Option.none
-	let name = nameInfoAt(p, module: l.module, node: target)
-	if name.kind != ast.NameKind.nameLocal then return Option.none
-	let loc = localEntry(p, module: l.fnModule, id: name.local)
+	let named = localNamed(l, p: p, target: target)
+	if not named.isSome() then return Option.none
+	let loc = localEntry(p, module: l.fnModule, id: named.unwrap())
 	if isByRef(loc) then return Option.none
 	return Option.some(slotOf(loc))
 end 'localSlot'
