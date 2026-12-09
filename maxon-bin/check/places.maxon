@@ -272,6 +272,15 @@ type RangeState
 		fields.push(PlaceSpan.make(p.clone(), span: v.clone()))
 	end 'refine'
 
+	// narrow refines p to v, where a v that holds no value means no path reaches the state.
+	function narrow(mutates self, p Place, v Span)
+		if rulesOut(v) 'never'
+			dead = true
+			return
+		end 'never'
+		self.refine(p, v: v)
+	end 'narrow'
+
 	// relate records that hi - lo >= gap. A state that holds maxRelations already forgets the new one, which knowing less
 	// allows.
 	function relate(mutates self, hi Place, lo Place, gap ast.I128)
@@ -448,11 +457,15 @@ type RangeState
 	// exact; what names a place inside p or holding it goes. The caller gives p its new span.
 	function shiftPlace(mutates self, p Place, by ast.I128)
 		self.drop(Gone.apart(p.clone()))
+		self.shiftRelations(p, by: by)
+	end 'shiftPlace'
+
+	function shiftRelations(mutates self, p Place, by ast.I128)
 		for i in 0 upto relations.count() 'each'
 			if relations.get(i).hi.same(p) then relations.get(i).gap = relations.get(i).gap.add(by)
 			if relations.get(i).lo.same(p) then relations.get(i).gap = relations.get(i).gap.sub(by)
 		end 'each'
-	end 'shiftPlace'
+	end 'shiftRelations'
 
 	// drop forgets the fields and relations that name a place gone says is gone. A local's own span stays: whoever changed
 	// it sets the new one.
@@ -627,10 +640,7 @@ type RangeState
 				fields.get(i).span = Span.make(lo, hi: hi)
 			end 'count'
 		end 'fields'
-		for i in 0 upto relations.count() 'relations'
-			if relations.get(i).hi.same(measure) then relations.get(i).gap = relations.get(i).gap.add(by)
-			if relations.get(i).lo.same(measure) then relations.get(i).gap = relations.get(i).gap.sub(by)
-		end 'relations'
+		self.shiftRelations(measure, by: by)
 	end 'shiftCount'
 
 	function fieldAt(at Count) returns borrowed PlaceSpan
@@ -899,10 +909,11 @@ function comparedGap(op String, dx ast.I128, dy ast.I128, exact bool) returns Op
 	end 'gap'
 end 'comparedGap'
 
-// comparedSpan is what 'x + dx op y' leaves of x's span cur, where y's side has the span other, if the sum is exact.
-function comparedSpan(cur Span, op String, other Span, dx ast.I128, exact bool) returns Option with Span
-	if not exact and not dx.isZero() then return Option.none
-	return Option.some(narrowedSpan(cur, op: op, other: shiftedSpan(other, by: dx.neg())))
+// comparedSpan is what 'x + dx op y' leaves of x's span cur, where y's side has the span other: cur where the sum may have
+// wrapped.
+function comparedSpan(cur Span, op String, other Span, dx ast.I128, exact bool) returns Span
+	if not exact and not dx.isZero() then return cur.clone()
+	return narrowedSpan(cur, op: op, other: shiftedSpan(other, by: dx.neg()))
 end 'comparedSpan'
 
 // rulesOut is whether a span holds no value, so that no path reaches where it is known.

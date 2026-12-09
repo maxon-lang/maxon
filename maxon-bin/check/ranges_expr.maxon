@@ -78,11 +78,10 @@ end 'rangeNarrow'
 // without a try. Nothing is narrowed where the condition changed the String after it read it.
 function rangeNarrowAffix(mutates r Ranges, p ast.Project, ms ast.ModuleState, mutates st Count, from Count, c ast.NodeID, since Count)
 	if isDead(r, s: st) then return
-	let call = r.typing.calls.expect(c as Count, what: "call")
-	if call.intrinsic != ast.Intrinsic.intrStringStartsWith and call.intrinsic != ast.Intrinsic.intrStringEndsWith then return
-	let receiver = ast.callReceiver(ms.tree(), e: c, kind: call.kind)
-	let affix = try call.ordered.get(0) otherwise return
-	if receiver == 0 or ms.tree().kindOf(ast.through(ms.tree(), e: affix)) != ast.NodeKind.strLit then return
+	var receiver as ast.NodeID
+	var affix as ast.NodeID
+	if not intrinsicOperands(r, ms: ms, e: c, a: ast.Intrinsic.intrStringStartsWith, b: ast.Intrinsic.intrStringEndsWith, receiver: receiver, first: affix) then return
+	if ms.tree().kindOf(ast.through(ms.tree(), e: affix)) != ast.NodeKind.strLit then return
 	let parts = ast.strLitPartsRef(ms.tree(), id: ast.through(ms.tree(), e: affix))
 	if not ms.tree().strIsPlain(parts) then return
 	var bytes = 0 as Count
@@ -255,10 +254,7 @@ function rangeCompareAt(mutates r Ranges, p ast.Project, ms ast.ModuleState, mut
 	end 'y'
 	let cur = rangeSpanAt(r, p: p, ms: ms, s: st, place: ox.at, t: typeOf(r, e: ox.node))
 	let other = rangeSidePeek(r, p: p, ms: ms, s: st, e: y, side: oy, since: since)
-	match consumes comparedSpan(cur, op: op, other: other, dx: ox.by, exact: ox.exact) 'narrowed'
-		some(next) then rangeRefineAt(r, st: st, from: from, place: ox.at, cur: cur, next: next)
-		none then break
-	end 'narrowed'
+	rangeRefineAt(r, st: st, from: from, place: ox.at, cur: cur, next: comparedSpan(cur, op: op, other: other, dx: ox.by, exact: ox.exact))
 end 'rangeCompareAt'
 
 // rangeSidePeek is the span of the operand y of a comparison as the comparison read it: its place's moved by its constant
@@ -282,11 +278,7 @@ end 'rangeOffsetSpan'
 function rangeRefineAt(mutates r Ranges, mutates st Count, from Count, place Place, cur Span, next Span)
 	if next.same(cur) then return
 	if st == from then st = r.states.copyOf(from)
-	if rulesOut(next) 'never'
-		(try r.states.list.get(st) otherwise panic("ranges: no element {st} in list")).dead = true
-		return
-	end 'never'
-	r.states.listAt(st).refine(place, v: next)
+	r.states.listAt(st).narrow(place, v: next)
 end 'rangeRefineAt'
 
 // rangeNarrowCount narrows the count of a collection by 'count op 0', what a test of whether it is empty says, unless the
@@ -325,17 +317,37 @@ end 'rangeRelateBy'
 function rangePeek(r Ranges, p ast.Project, ms ast.ModuleState, s Count, e ast.NodeID) returns Span
 	let t = typeOf(r, e: e)
 	if isConstInt(p, ms: ms, t: t) then return typeSpan(ms.types, reads: p.types, t: t)
-	match consumes rangePlaceOf(r, p: p, ms: ms, e: e) 'place'
-		some(place) then return rangeSpanAt(r, p: p, ms: ms, s: s, place: place, t: t)
+	match consumes rangeKnownSpan(r, p: p, ms: ms, s: s, e: e, t: t) 'known'
+		some(v) then return v
 		none then break
-	end 'place'
-	if ms.tree().kindOf(e) == ast.NodeKind.nameExpr 'name'
-		let name = nameInfoOf(r.typing, node: e)
-		if name.kind == ast.NameKind.nameConst then return constSpan(p, ms: ms, ref: name.decl)
-	end 'name'
+	end 'known'
 	if ms.tree().kindOf(e) == ast.NodeKind.callExpr and r.typing.calls.has(e as Count) then return lengthBounded(r, e: e, typed: typeSpan(ms.types, reads: p.types, t: t))
 	return typeSpan(ms.types, reads: p.types, t: t)
 end 'rangePeek'
+
+// rangeKnownSpan is what the state s knows of the expression e of the type t: its place's span where the analysis follows its
+// place, and a constant's value where it names one.
+function rangeKnownSpan(r Ranges, p ast.Project, ms ast.ModuleState, s Count, e ast.NodeID, t ast.TypeID) returns Option with Span
+	match consumes rangePlaceOf(r, p: p, ms: ms, e: e) 'place'
+		some(place) then return Option.some(rangeSpanAt(r, p: p, ms: ms, s: s, place: place, t: t))
+		none then break
+	end 'place'
+	var slot as Count
+	if r.typing.names.find(e as Count, slot: slot) and r.typing.names.valueAt(slot).kind == ast.NameKind.nameConst 'constant'
+		return Option.some(constSpan(p, ms: ms, ref: r.typing.names.valueAt(slot).decl))
+	end 'constant'
+	return Option.none
+end 'rangeKnownSpan'
+
+// rangeReadSpan is the span of a name or a member that reads a value in the current state.
+function rangeReadSpan(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
+	let t = typeOf(r, e: e)
+	if not ast.isIntType(ms.types, reads: p.types, t: t) then return noSpan()
+	return match consumes rangeKnownSpan(r, p: p, ms: ms, s: r.st, e: e, t: t) 'known'
+		some(v) gives v
+		none gives typeSpan(ms.types, reads: p.types, t: t)
+	end 'known'
+end 'rangeReadSpan'
 
 // constSpan is the span that the range analysis gave a constant's value.
 function constSpan(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns Span
@@ -378,7 +390,7 @@ function rangeExprSpan(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	if k == ast.NodeKind.strLit then return rangeStrLit(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.structLitExpr or k == ast.NodeKind.tupleExpr then return rangeStructLit(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.collectionLitExpr then return rangeCollectionLit(r, p: p, ms: ms, e: e)
-	if k == ast.NodeKind.nameExpr then return rangeNameExpr(r, p: p, ms: ms, e: e)
+	if k == ast.NodeKind.nameExpr then return rangeReadSpan(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.panicExpr 'panic'
 		_ = rangeEval(r, p: p, ms: ms, e: ast.panicExprMessage(ms.tree(), id: e))
 		return noSpan()
@@ -389,7 +401,7 @@ function rangeExprSpan(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	end 'match'
 	if k == ast.NodeKind.memberExpr and r.typing.names.has(e as Count) 'deferredName'
 		// A read Type.member of a static let in a constant's initializer, which the bodies stage makes a name.
-		return rangeNameExpr(r, p: p, ms: ms, e: e)
+		return rangeReadSpan(r, p: p, ms: ms, e: e)
 	end 'deferredName'
 	if k == ast.NodeKind.memberExpr then return rangeMemberExpr(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.callExpr then return rangeCallExpr(r, p: p, ms: ms, e: e)
@@ -506,32 +518,10 @@ function rangeCollectionLit(mutates r Ranges, p ast.Project, ms ast.ModuleState,
 	return noSpan()
 end 'rangeCollectionLit'
 
-function rangeNameExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
-	let t = typeOf(r, e: e)
-	if ast.isIntType(ms.types, reads: p.types, t: t) 'int'
-		match consumes rangePlaceOf(r, p: p, ms: ms, e: e) 'place'
-			some(place) then return rangeSpanAt(r, p: p, ms: ms, s: r.st, place: place, t: t)
-			none then break
-		end 'place'
-	end 'int'
-	let name = nameInfoOf(r.typing, node: e)
-	if name.kind == ast.NameKind.nameConst and ast.isIntType(ms.types, reads: p.types, t: t) 'constant'
-		return constSpan(p, ms: ms, ref: name.decl)
-	end 'constant'
-	return rangeTyped(r, p: p, ms: ms, e: e)
-end 'rangeNameExpr'
-
 function rangeMemberExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
 	let kind = memberInfoOf(r, e: e).kind
 	if not ast.memberOfType(kind) then _ = rangeEval(r, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e))
-	let t = typeOf(r, e: e)
-	if ast.isIntType(ms.types, reads: p.types, t: t) 'int'
-		match consumes rangePlaceOf(r, p: p, ms: ms, e: e) 'place'
-			some(place) then return rangeSpanAt(r, p: p, ms: ms, s: r.st, place: place, t: t)
-			none then break
-		end 'place'
-	end 'int'
-	return rangeTyped(r, p: p, ms: ms, e: e)
+	return rangeReadSpan(r, p: p, ms: ms, e: e)
 end 'rangeMemberExpr'
 
 function rangeCallExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
@@ -1138,12 +1128,7 @@ end 'rangeArm'
 // arm ends, as the branches of an 'if' that assign it are, so that what each arm says of how the place compares with others
 // (the place is 'at', or is 'size - 8') is what the join of the two keeps.
 function rangeCondValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, target Option with Place, t ast.TypeID) returns Span
-	let cond = ast.condExprCond(ms.tree(), id: e)
-	let since = rangeCondition(r, p: p, ms: ms, c: cond)
-	let start = rangeKeep(r)
-	let whenTrue = rangeNarrowed(r, p: p, ms: ms, from: start, c: cond, truth: true, since: since)
-	let whenFalse = rangeNarrowed(r, p: p, ms: ms, from: start, c: cond, truth: false, since: since)
-	r.st = whenTrue
+	let whenFalse = rangeFork(r, p: p, ms: ms, c: ast.condExprCond(ms.tree(), id: e))
 	let thenSpan = rangeArm(r, p: p, ms: ms, arm: ast.condExprThen(ms.tree(), id: e), target: target, t: t)
 	let thenEnd = r.st
 	r.st = whenFalse
@@ -1158,12 +1143,8 @@ end 'rangeCondValue'
 // rangeTryExpr covers the failures of its expression: a try with 'otherwise' catches them, and one without passes them to
 // the caller.
 function rangeTryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
-	let takes = match consumes nodeLocalOf(r, node: e) 'local'
-		some(id) gives r.typing.localAt(id as Count).ty
-		none gives ast.noType
-	end 'local'
 	let failure = ast.tryFailure(ms.tree(), e: e)
-	let entered = rangeEnterTry(r, p: p, ms: ms, site: e, handles: failure.handles(), takes: takes)
+	let entered = rangeEnterTry(r, p: p, ms: ms, site: e, handles: failure.handles(), binder: e)
 	let v = rangeEval(r, p: p, ms: ms, e: ast.tryExprE(ms.tree(), id: e))
 	rangeCheckTry(r, p: p, ms: ms, entered: entered)
 	if not entered.added then return v

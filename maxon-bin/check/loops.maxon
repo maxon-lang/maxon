@@ -19,7 +19,7 @@ function rangeLoopTop(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast
 	for i in 0 upto r.bounds.count() 'bounds'
 		let slot = r.bounds.get(i).local
 		let bounded = r.states.listAt(st).spanAt(slot).clamp(r.bounds.get(i).span)
-		try (try r.states.list.get(st) otherwise panic("ranges: no element {st} in list")).spans.set(slot, value: bounded) otherwise panic("ranges: no element {slot} in spans")
+		try r.states.listAt(st).spans.set(slot, value: bounded) otherwise panic("ranges: no element {slot} in spans")
 	end 'bounds'
 end 'rangeLoopTop'
 
@@ -449,15 +449,15 @@ function effectsOfEach(r Ranges, p ast.Project, ms ast.ModuleState, values ast.N
 end 'effectsOfEach'
 
 function effectsOfCollection(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
-	let elemsRef = ast.collectionLitExprElemsRef(ms.tree(), id: e)
-	let valuesRef = ast.collectionLitExprValuesRef(ms.tree(), id: e)
-	for i in 0 upto ms.tree().listLen(elemsRef) 'each'
-		effectsOfExpr(r, p: p, ms: ms, e: ms.tree().listAt(elemsRef, index: i) as ast.NodeID, scans: scans)
-	end 'each'
-	for i in 0 upto ms.tree().listLen(valuesRef) 'values'
-		effectsOfExpr(r, p: p, ms: ms, e: ms.tree().listAt(valuesRef, index: i) as ast.NodeID, scans: scans)
-	end 'values'
+	effectsOfList(r, p: p, ms: ms, list: ast.collectionLitExprElemsRef(ms.tree(), id: e), scans: scans)
+	effectsOfList(r, p: p, ms: ms, list: ast.collectionLitExprValuesRef(ms.tree(), id: e), scans: scans)
 end 'effectsOfCollection'
+
+function effectsOfList(r Ranges, p ast.Project, ms ast.ModuleState, list diag.U32, mutates scans LoopScans)
+	for i in 0 upto ms.tree().listLen(list) 'each'
+		effectsOfExpr(r, p: p, ms: ms, e: ms.tree().listAt(list, index: i) as ast.NodeID, scans: scans)
+	end 'each'
+end 'effectsOfList'
 
 function effectsOfSpawn(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
 	effectsOfExpr(r, p: p, ms: ms, e: ast.spawnExprCall(ms.tree(), id: e), scans: scans)
@@ -538,7 +538,7 @@ end 'rangeUnproven'
 // not prove, at the node at, or at the comparison where at is 0. where says which point of the loop it is and how to keep
 // the invariant there.
 function rangeRequireInvariant(mutates r Ranges, p ast.Project, ms ast.ModuleState, loop ast.NodeID, at ast.NodeID, where String)
-	if r.probing or r.failed or isDead(r, s: r.st) then return
+	if not rangeJudges(r) then return
 	let broken = rangeUnproven(r, p: p, ms: ms, e: ast.whileStmtInvariant(ms.tree(), id: loop), s: r.st)
 	if broken == 0 then return
 	let node = broken if at == 0 else at

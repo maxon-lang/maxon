@@ -325,19 +325,6 @@ function storedKeyTable(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 	return ownerKeyTable(r, p: p, ms: ms, e: e, key: t)
 end 'storedKeyTable'
 
-// rangeAssignStoredKey relates a place given a key read out of an owner to the owner's table, as a push or a check of it does,
-// and says whether it did.
-function rangeAssignStoredKey(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, v Span, t ast.TypeID) returns bool
-	let table = storedKeyTable(r, p: p, ms: ms, e: value)
-	if not table.isSome() then return false
-	let at = table.unwrap()
-	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
-	if isDead(r, s: r.st) or place.changes(at) then return true
-	let st = r.st
-	(try r.states.list.get(st) otherwise panic("ranges: a state past the arena's")).relate(placeCount(at), lo: place, gap: ast.I128.one())
-	return true
-end 'rangeAssignStoredKey'
-
 // provesStoredKey is whether the key that the expression at gives, which a table at the place of receiver is accessed by, is
 // read out of the owner of that table.
 function provesStoredKey(mutates r Ranges, p ast.Project, ms ast.ModuleState, at ast.NodeID, receiver ast.NodeID) returns bool
@@ -577,9 +564,9 @@ end 'fieldHoldsKey'
 function storedKeyProven(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, proof StoreProof) returns bool
 	if not proof.table.isSome() then return false
 	let table = proof.table.clone().unwrap()
-	let pushed = tableOfKey(r, p: p, ms: ms, e: e, made: ast.Intrinsic.intrTablePush)
+	let pushed = tableCalled(r, p: p, ms: ms, e: e, made: ast.Intrinsic.intrTablePush)
 	if pushed.isSome() and pushed.unwrap().same(table) then return true
-	let checked = tableOfKey(r, p: p, ms: ms, e: ast.through(ms.tree(), e: e), made: ast.Intrinsic.intrTableCheck)
+	let checked = tableCalled(r, p: p, ms: ms, e: ast.through(ms.tree(), e: e), made: ast.Intrinsic.intrTableCheck)
 	if checked.isSome() and checked.unwrap().same(table) then return true
 	let index = rangePeek(r, p: p, ms: ms, s: r.st, e: uncast(ms.tree(), e: e))
 	let least = rangeCountAbove(r, p: p, ms: ms, count: placeCount(table), stated: Span.make(ast.I128.zero(), hi: ast.I128.fromCount(maxElementCount)), index: index, at: e, since: proof.since)
@@ -606,35 +593,83 @@ end 'storedRunProven'
 // owner's other fields hold keys of is replaced only with the owner whole (rule 5). since is the count of the places written when
 // the value began.
 function rangeCheckStore(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, target ast.NodeID, value ast.NodeID, since Count)
-	if r.probing or r.failed or isDead(r, s: r.st) then return
+	if not rangeJudges(r) then return
 	let ty = typeOf(r, e: target)
 	if not rangeMentionsKey(r, p: p, ms: ms, t: ty) then return
-	var claimed = ownedKeys(p, ms: ms, t: ty)
-	var h = holderOf(r, p: p, ms: ms, e: target, reads: false)
-	var first = true
-	while h.found 'up'
-		let holderTy = holderType(r, h: h)
-		for key in ownedKeys(p, ms: ms, t: holderTy) 'keys'
-			if claimed.contains(key) then continue 'keys'
-			claimed.push(key)
-			let f = ownerTableField(p, ms: ms, t: holderTy, key: key).unwrap()
-			if first and partField(r, ms: ms, e: target) == f and ownerStoresKeys(p, ms: ms, t: holderTy, table: f, key: key) 'table'
-				rangeRaise(r, p: p, ms: ms, node: s, code: diag.errUncheckedFailure, msg: tableReplacedText(r, p: p, ms: ms, holder: h, holderTy: holderTy, table: f, key: key, what: "the assignment to '{exprText(ms.tree(), e: target)}' replaces"))
-				return
-			end 'table'
-			if not holdsKey(p, ms: ms, t: ty, key: key) then continue 'keys'
-			let proof = StoreProof.make(key, table: tablePlaceOf(r, p: p, ms: ms, h: h, f: f), inclusive: false, since: since)
-			let bad = unprovenStored(r, p: p, ms: ms, e: value, proof: proof)
-			if bad != 0 'unproven'
-				rangeRaise(r, p: p, ms: ms, node: s, code: diag.errUncheckedFailure, msg: unprovenStoreText(r, p: p, ms: ms, what: "the assignment to '{exprText(ms.tree(), e: target)}'", bad: bad, holder: h, holderTy: holderTy, table: f))
-				return
-			end 'unproven'
-		end 'keys'
-		if h.node == 0 then return
-		h = holderOf(r, p: p, ms: ms, e: h.node, reads: false)
-		first = false
-	end 'up'
+	var w = KeyHolders.over(r, p: p, ms: ms, part: target)
+	while w.advance(r, p: p, ms: ms) 'keys'
+		if w.isTable() and w.keysElsewhere(p, ms: ms).isSome() 'table'
+			rangeRaiseReplaced(r, p: p, ms: ms, node: s, w: w, what: "the assignment to '{exprText(ms.tree(), e: target)}' replaces")
+			return
+		end 'table'
+		if not holdsKey(p, ms: ms, t: ty, key: w.key) then continue 'keys'
+		let proof = StoreProof.make(w.key, table: tablePlaceOf(r, p: p, ms: ms, h: w.h, f: w.table), inclusive: false, since: since)
+		let bad = unprovenStored(r, p: p, ms: ms, e: value, proof: proof)
+		if bad != 0 'unproven'
+			rangeRaiseUnproven(r, p: p, ms: ms, node: s, w: w, what: "the assignment to '{exprText(ms.tree(), e: target)}'", bad: bad)
+			return
+		end 'unproven'
+	end 'keys'
 end 'rangeCheckStore'
+
+// KeyHolders walks up from a part through the owners of keys that hold it, nearest first, and gives each key type that one of
+// them owns and no nearer one does, with that owner and the field of its table: a key the part holds is one of the table of
+// the nearest owner of its type.
+type KeyHolders
+	export var h as Holder
+	export var holderTy as ast.TypeID
+	export var key as ast.TypeID
+	export var table as Count
+	var first as bool
+	var partAt as Count
+	var claimed as ast.TypeIDList
+	var keys as ast.TypeIDList
+	var at as Count
+
+	static function over(r Ranges, p ast.Project, ms ast.ModuleState, part ast.NodeID) returns KeyHolders
+		var w = KeyHolders{h: holderOf(r, p: p, ms: ms, e: part, reads: false), holderTy: ast.noType, key: ast.noType, table: noField, first: true, partAt: partField(r, ms: ms, e: part), claimed: ownedKeys(p, ms: ms, t: typeOf(r, e: part)), keys: ast.TypeIDList.create(0), at: 0 as Count}
+		if w.h.found then w.enter(r, p: p, ms: ms)
+		return w
+	end 'over'
+
+	// advance moves to the next key type and its owner, and says whether there is one.
+	function advance(mutates self, r Ranges, p ast.Project, ms ast.ModuleState) returns bool
+		while h.found 'up'
+			for i in at upto keys.count() 'keys'
+				at = i + 1
+				if claimed.contains(keys.get(i)) then continue 'keys'
+				key = keys.get(i)
+				claimed.push(key)
+				table = ownerTableField(p, ms: ms, t: holderTy, key: key).unwrap()
+				return true
+			end 'keys'
+			if h.node == 0 then return false
+			h = holderOf(r, p: p, ms: ms, e: h.node, reads: false)
+			first = false
+			if h.found then self.enter(r, p: p, ms: ms)
+		end 'up'
+		return false
+	end 'advance'
+
+	function enter(mutates self, r Ranges, p ast.Project, ms ast.ModuleState)
+		holderTy = holderType(r, h: h)
+		keys = ownedKeys(p, ms: ms, t: holderTy)
+		at = 0 as Count
+	end 'enter'
+
+	// isTable is whether the part is the owner's table itself.
+	function isTable() returns bool
+		return first and partAt == table
+	end 'isTable'
+
+	// keysElsewhere is the first field of the owner but its table that can hold a key of the table.
+	function keysElsewhere(p ast.Project, ms ast.ModuleState) returns Option with Count
+		for (f, field) in ast.typeEntry(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: holderTy)).fields.enumerated() 'fields'
+			if f as Count != table and holdsKey(p, ms: ms, t: field.ty, key: key) then return Option.some(f as Count)
+		end 'fields'
+		return Option.none
+	end 'keysElsewhere'
+end 'KeyHolders'
 
 // partField is the field of its record that the expression e names, or the count of no field where it names none.
 function partField(r Ranges, ms ast.ModuleState, e ast.NodeID) returns Count
@@ -650,18 +685,10 @@ end 'partField'
 // noField is past any record's fields.
 let noField = 18446744073709551615 as Count
 
-// ownerStoresKeys is whether the owner t holds a key of its table at field table anywhere but in that table.
-function ownerStoresKeys(p ast.Project, ms ast.ModuleState, t ast.TypeID, table Count, key ast.TypeID) returns bool
-	for (f, field) in ast.typeEntry(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: t)).fields.enumerated() 'fields'
-		if f as Count != table and holdsKey(p, ms: ms, t: field.ty, key: key) then return true
-	end 'fields'
-	return false
-end 'ownerStoresKeys'
-
 // rangeCheckLiteral proves a record literal of an owner: its table of each key is a new one, Table.create(), or one of elements
 // that hold no key of it, and every key its other fields hold is below that table's count.
 function rangeCheckLiteral(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, since Count)
-	if r.probing or r.failed or isDead(r, s: r.st) then return
+	if not rangeJudges(r) then return
 	let ty = typeOf(r, e: e)
 	if not rangeMentionsKey(r, p: p, ms: ms, t: ty) then return
 	let keys = ownedKeys(p, ms: ms, t: ty)
@@ -729,7 +756,7 @@ end 'rangeArmKeys'
 function relateKeyBelow(mutates r Ranges, from Count, out Count, key Place, table Place) returns Count
 	var to = out
 	if to == from then to = r.states.copyOf(from)
-	(try r.states.list.get(to) otherwise panic("ranges: a state past the arena's")).relate(placeCount(table), lo: key, gap: ast.I128.one())
+	r.states.listAt(to).relate(placeCount(table), lo: key, gap: ast.I128.one())
 	return to
 end 'relateKeyBelow'
 
@@ -746,7 +773,7 @@ end 'isNewTable'
 // (ParamFlag.storesNoKeys), and the owner's table itself only where it keeps it or the owner holds none of its keys elsewhere
 // (rule 4). since is the count of the places written when the arguments began.
 function rangeCheckCallStores(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, receiver ast.NodeID, since Count)
-	if not r.tables or r.probing or r.failed or isDead(r, s: r.st) then return
+	if not r.tables or not rangeJudges(r) then return
 	if receiverChanges(info, receiver: receiver) and rangeMentionsKey(r, p: p, ms: ms, t: typeOf(r, e: receiver)) 'receiver'
 		rangeCheckGiven(r, p: p, ms: ms, e: e, info: info, receiver: receiver, given: receiver, index: ast.selfIndex, since: since)
 	end 'receiver'
@@ -761,40 +788,29 @@ end 'rangeCheckCallStores'
 // rangeCheckGiven judges the part given of an owner, which the call e takes to change as its receiver or its argument at index.
 function rangeCheckGiven(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, receiver ast.NodeID, given ast.NodeID, index Count, since Count)
 	let ty = typeOf(r, e: given)
-	var claimed = ownedKeys(p, ms: ms, t: ty)
-	var h = holderOf(r, p: p, ms: ms, e: given, reads: false)
-	var first = true
+	var w = KeyHolders.over(r, p: p, ms: ms, part: given)
 	let builtin = info.fn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic != ast.Intrinsic.intrNone
-	while h.found 'up'
-		let holderTy = holderType(r, h: h)
-		for key in ownedKeys(p, ms: ms, t: holderTy) 'keys'
-			if claimed.contains(key) then continue 'keys'
-			claimed.push(key)
-			let f = ownerTableField(p, ms: ms, t: holderTy, key: key).unwrap()
-			let isTable = first and partField(r, ms: ms, e: given) == f
-			if isTable and not (builtin and index == ast.selfIndex) and not keepsGiven(p, ms: ms, info: info, index: index) and ownerStoresKeys(p, ms: ms, t: holderTy, table: f, key: key) 'replaced'
-				rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: tableReplacedText(r, p: p, ms: ms, holder: h, holderTy: holderTy, table: f, key: key, what: "'{exprText(ms.tree(), e: e)}' may replace"))
-				return
-			end 'replaced'
-			if not holdsKey(p, ms: ms, t: ty, key: key) then continue 'keys'
-			if builtin 'builtin'
-				let inclusive = isTable and info.intrinsic == ast.Intrinsic.intrTablePush
-				let proof = StoreProof.make(key, table: tablePlaceOf(r, p: p, ms: ms, h: h, f: f), inclusive: inclusive, since: since)
-				let bad = unprovenArguments(r, p: p, ms: ms, info: info, receiver: receiver, given: given, proof: proof)
-				if bad != 0 'unproven'
-					rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: unprovenStoreText(r, p: p, ms: ms, what: "'{exprText(ms.tree(), e: e)}'", bad: bad, holder: h, holderTy: holderTy, table: f))
-					return
-				end 'unproven'
-				continue 'keys'
-			end 'builtin'
-			if storesNoKeys(p, ms: ms, info: info, index: index) then continue 'keys'
-			rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: partGivenText(r, p: p, ms: ms, e: e, info: info, given: given, holder: h, holderTy: holderTy, table: f))
+	while w.advance(r, p: p, ms: ms) 'keys'
+		let isTable = w.isTable()
+		if isTable and not (builtin and index == ast.selfIndex) and not keepsGiven(p, ms: ms, info: info, index: index) and w.keysElsewhere(p, ms: ms).isSome() 'replaced'
+			rangeRaiseReplaced(r, p: p, ms: ms, node: e, w: w, what: "'{exprText(ms.tree(), e: e)}' may replace")
 			return
-		end 'keys'
-		if h.node == 0 then return
-		h = holderOf(r, p: p, ms: ms, e: h.node, reads: false)
-		first = false
-	end 'up'
+		end 'replaced'
+		if not holdsKey(p, ms: ms, t: ty, key: w.key) then continue 'keys'
+		if builtin 'builtin'
+			let inclusive = isTable and info.intrinsic == ast.Intrinsic.intrTablePush
+			let proof = StoreProof.make(w.key, table: tablePlaceOf(r, p: p, ms: ms, h: w.h, f: w.table), inclusive: inclusive, since: since)
+			let bad = unprovenArguments(r, p: p, ms: ms, info: info, receiver: receiver, given: given, proof: proof)
+			if bad != 0 'unproven'
+				rangeRaiseUnproven(r, p: p, ms: ms, node: e, w: w, what: "'{exprText(ms.tree(), e: e)}'", bad: bad)
+				return
+			end 'unproven'
+			continue 'keys'
+		end 'builtin'
+		if storesNoKeys(p, ms: ms, info: info, index: index) then continue 'keys'
+		rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: partGivenText(r, p: p, ms: ms, e: e, info: info, given: given, w: w))
+		return
+	end 'keys'
 end 'rangeCheckGiven'
 
 // unprovenArguments is the first part of the receiver and the arguments of a built-in's call, but the part given, that holds a key
@@ -824,32 +840,29 @@ function keepsGiven(p ast.Project, ms ast.ModuleState, info ast.CallInfo, index 
 	return argumentKeepsTables(info, i: index)
 end 'keepsGiven'
 
-// unprovenStoreText is the error of a store into an owner, what, of a value whose part bad holds a key the analysis does not know is one
-// of the owner's table at field table.
-function unprovenStoreText(r Ranges, p ast.Project, ms ast.ModuleState, what String, bad ast.NodeID, holder Holder, holderTy ast.TypeID, table Count) returns String
-	let owner = holderText(r, ms: ms, h: holder)
-	let tableText = "{owner}.{ownerFieldName(p, ms: ms, t: holderTy, f: table)}"
+// rangeRaiseUnproven reports a store into the owner w is at, what, of a value whose part bad holds a key the analysis does not
+// know is one of the owner's table.
+function rangeRaiseUnproven(mutates r Ranges, p ast.Project, ms ast.ModuleState, node ast.NodeID, w KeyHolders, what String, bad ast.NodeID)
+	let owner = holderText(r, ms: ms, h: w.h)
+	let tableText = "{owner}.{ownerFieldName(p, ms: ms, t: w.holderTy, f: w.table)}"
 	let t = ms.tree()
-	return "{what} stores '{exprText(t, e: bad)}' in '{owner}', which holds only keys of its table '{tableText}', and the range analysis does not know it is one here: a key is the table's where its push gave it, after a 'try {tableText}.check(k)' that leaves on a failure, and where it is read out of '{owner}'; convert it with 'try {tableText}.check({exprText(t, e: bad)})'"
-end 'unprovenStoreText'
+	rangeRaise(r, p: p, ms: ms, node: node, code: diag.errUncheckedFailure, msg: "{what} stores '{exprText(t, e: bad)}' in '{owner}', which holds only keys of its table '{tableText}', and the range analysis does not know it is one here: a key is the table's where its push gave it, after a 'try {tableText}.check(k)' that leaves on a failure, and where it is read out of '{owner}'; convert it with 'try {tableText}.check({exprText(t, e: bad)})'")
+end 'rangeRaiseUnproven'
 
-// tableReplacedText is the error of a change, what, of the table at field table of an owner that holds keys of it elsewhere.
-function tableReplacedText(r Ranges, p ast.Project, ms ast.ModuleState, holder Holder, holderTy ast.TypeID, table Count, key ast.TypeID, what String) returns String
-	let owner = holderText(r, ms: ms, h: holder)
-	let tableName = ownerFieldName(p, ms: ms, t: holderTy, f: table)
-	var holding = ""
-	for (f, field) in ast.typeEntry(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: holderTy)).fields.enumerated() 'fields'
-		if f as Count != table and holding == "" and holdsKey(p, ms: ms, t: field.ty, key: key) then holding = field.name.clone()
-	end 'fields'
-	return "{what} the table '{owner}.{tableName}' while '{owner}' holds keys of it in '{holding}', which would name elements of a table it no longer holds: replace '{owner}' whole, with a value made from its parts"
-end 'tableReplacedText'
+// rangeRaiseReplaced reports a change, what, of the table of the owner w is at, whose other fields hold keys of it.
+function rangeRaiseReplaced(mutates r Ranges, p ast.Project, ms ast.ModuleState, node ast.NodeID, w KeyHolders, what String)
+	let owner = holderText(r, ms: ms, h: w.h)
+	let tableName = ownerFieldName(p, ms: ms, t: w.holderTy, f: w.table)
+	let holding = ownerFieldName(p, ms: ms, t: w.holderTy, f: w.keysElsewhere(p, ms: ms).unwrap())
+	rangeRaise(r, p: p, ms: ms, node: node, code: diag.errUncheckedFailure, msg: "{what} the table '{owner}.{tableName}' while '{owner}' holds keys of it in '{holding}', which would name elements of a table it no longer holds: replace '{owner}' whole, with a value made from its parts")
+end 'rangeRaiseReplaced'
 
-// partGivenText is the error of a call that gives a part of an owner that holds keys of its table to a function that may store
-// a key in it.
-function partGivenText(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, given ast.NodeID, holder Holder, holderTy ast.TypeID, table Count) returns String
-	let owner = holderText(r, ms: ms, h: holder)
+// partGivenText is the error of a call that gives a part of the owner w is at, which holds keys of its table, to a function that
+// may store a key in it.
+function partGivenText(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, given ast.NodeID, w KeyHolders) returns String
+	let owner = holderText(r, ms: ms, h: w.h)
 	let t = ms.tree()
-	return "'{exprText(t, e: e)}' gives '{exprText(t, e: given)}', a part of '{owner}' that holds keys of its table '{owner}.{ownerFieldName(p, ms: ms, t: holderTy, f: table)}', to '{callTargetName(p, ms: ms, info: info)}', which may store a key in it that no store into '{owner}' proves: pass '{owner}' itself, whose stores the range analysis proves, or change a copy and store it with 'set'"
+	return "'{exprText(t, e: e)}' gives '{exprText(t, e: given)}', a part of '{owner}' that holds keys of its table '{owner}.{ownerFieldName(p, ms: ms, t: w.holderTy, f: w.table)}', to '{callTargetName(p, ms: ms, info: info)}', which may store a key in it that no store into '{owner}' proves: pass '{owner}' itself, whose stores the range analysis proves, or change a copy and store it with 'set'"
 end 'partGivenText'
 
 // ownerFieldName is the name of the field f of the record t.

@@ -86,33 +86,16 @@ end 'rangeKeyLoop'
 // rangeKeyLoopBody is the state in the body of a for over a run of keys, whose variable is a key from the run's start up to
 // one below its end.
 function rangeKeyLoopBody(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, top Count, run KeyRun) returns Count
-	let local = match consumes nodeLocalOf(r, node: s) 'local'
-		some(id) gives id
-		none gives ast.noLocal
-	end 'local'
-	if local == ast.noLocal or isDead(r, s: top) then return top
-	let ty = r.typing.localAt(local as Count).ty
-	let body = r.states.copyOf(top)
-	let counter = Place.local(slotOf(r, local: local))
+	let counter = loopCounter(r, s: s, top: top)
+	if not counter.isSome() then return top
+	let local = counter.unwrap()
+	let ty = r.typing.localType(local)
 	var v = typeSpan(ms.types, reads: p.types, t: ty)
 	match run.endExclusive 'endSpan'
-		some(o) then v = Span.make(v.lo.clone(), hi: ast.minI128(v.hi, b: rangeSpanAt(r, p: p, ms: ms, s: body, place: o.at, t: ty).hi.add(o.by).sub(ast.I128.one())))
+		some(o) then v = Span.make(v.lo.clone(), hi: ast.minI128(v.hi, b: rangeSpanAt(r, p: p, ms: ms, s: top, place: o.at, t: ty).hi.add(o.by).sub(ast.I128.one())))
 		none then break
 	end 'endSpan'
-	if v.isEmpty() 'never'
-		(try r.states.list.get(body) otherwise panic("ranges: no element {body} in list")).dead = true
-		return body
-	end 'never'
-	r.states.listAt(body).refine(counter, v: v)
-	match run.endExclusive 'bound'
-		some(bound) then rangeRelateBound(r, p: p, ms: ms, s: s, body: body, bound: bound, counter: counter)
-		none then break
-	end 'bound'
-	match run.start 'start'
-		some(start) then rangeRelateStart(r, p: p, ms: ms, s: s, body: body, start: start, counter: counter)
-		none then break
-	end 'start'
-	return body
+	return rangeCountedBody(r, p: p, ms: ms, s: s, top: top, local: local, v: v, bound: run.endExclusive, start: run.start)
 end 'rangeKeyLoopBody'
 
 // rangeAssignKeyRun gives a place the run that value gives, which the walk evaluated already: its start and its end are
@@ -168,12 +151,8 @@ end 'isSideTable'
 // made has that table's count.
 function rangeAssignSide(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, v Span, t ast.TypeID)
 	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
-	if isDead(r, s: r.st) or ms.tree().kindOf(value) != ast.NodeKind.callExpr then return
-	var slot as Count
-	if not r.typing.calls.find(value as Count, slot: slot) or r.typing.calls.valueAt(slot).intrinsic != ast.Intrinsic.intrTableSide then return
-	let callee = ast.memberCallee(ms.tree(), call: value)
-	if not callee.isSome() then return
-	let table = rangePlaceOf(r, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: callee.unwrap()))
+	if isDead(r, s: r.st) then return
+	let table = tableCalled(r, p: p, ms: ms, e: value, made: ast.Intrinsic.intrTableSide)
 	if table.isSome() then relateCounts(r, side: place, table: table.unwrap())
 end 'rangeAssignSide'
 

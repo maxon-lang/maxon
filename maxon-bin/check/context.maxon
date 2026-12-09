@@ -852,21 +852,11 @@ export function coerce(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 			return coerce(c, p: p, ms: ms, node: node, at: at, src: raw, target: target, wrong: wrong, errs: errs)
 		end 'written'
 		let span = rawValueSpan(p, ms: ms, t: src)
-		if span != ast.noType 'constants'
-			if not coerce(c, p: p, ms: ms, node: node, at: at, src: span, target: target, wrong: wrong, errs: errs) 'unfit'
-				return false
-			end 'unfit'
-			c.typing.rawReads.insert(node as Count, value: true)
-			return true
-		end 'constants'
+		if span != ast.noType then return coerceRawValue(c, p: p, ms: ms, node: node, at: at, raw: span, target: target, wrong: wrong, errs: errs)
 	end 'rawCase'
 	if sk == ast.TypeKind.enumTy and dk == ast.TypeKind.floatRange and numberBehind(p, ms: ms, t: src) == p.builtins.anonFloatTy 'floatCase'
 		// A value of an enum whose cases write floats goes where a float is expected as the raw value of its case, as in maxon.
-		if not coerce(c, p: p, ms: ms, node: node, at: at, src: p.builtins.anonFloatTy, target: target, wrong: wrong, errs: errs) 'unfitFloat'
-			return false
-		end 'unfitFloat'
-		c.typing.rawReads.insert(node as Count, value: true)
-		return true
+		return coerceRawValue(c, p: p, ms: ms, node: node, at: at, raw: p.builtins.anonFloatTy, target: target, wrong: wrong, errs: errs)
 	end 'floatCase'
 	if dk == ast.TypeKind.interfaceTy and sk != ast.TypeKind.interfaceTy 'interface'
 		return boxInto(c, p: p, ms: ms, node: node, at: at, src: src, iface: target, wrong: wrong, lent: false, errs: errs)
@@ -926,13 +916,25 @@ export function coerce(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	end 'view' else 'frozen'
 		fix = frozenFix(c, p: p, ms: ms, node: node, src: src, target: target)
 	end 'frozen'
-	checkFailFixed(c.modID, off: at, code: diag.errTypeMismatch, msg: wrong.words(clashName(p, ms: ms, t: target, other: src), got: clashName(p, ms: ms, t: src, other: target), castable: integers), fix: fix, errs: errs)
+	failMismatch(c, p: p, ms: ms, at: at, src: src, target: target, wrong: wrong, castable: integers, fix: fix, errs: errs)
 	let reported = table.predecessor(errs.count())
 	(try errs.get(reported) otherwise panic("check: no element {reported} in errs")).cause = rawSurfaceCauseOfTypes(p, ms: ms, a: target, b: src)
 	// maxon throws at an assignment of a value of another type, so the body is abandoned there.
 	(try errs.get(reported) otherwise panic("check: no element {reported} in errs")).halts = wrong.isAssignment()
 	return false
 end 'coerce'
+
+// coerceRawValue coerces the value at node, an enum's case, to target as the raw value of its case, of the type raw.
+function coerceRawValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, raw ast.TypeID, target ast.TypeID, wrong Mismatch, mutates errs diag.ErrorList) returns bool
+	if not coerce(c, p: p, ms: ms, node: node, at: at, src: raw, target: target, wrong: wrong, errs: errs) then return false
+	c.typing.rawReads.insert(node as Count, value: true)
+	return true
+end 'coerceRawValue'
+
+// failMismatch refuses a value of src where target is needed, naming the two types as wrong words them.
+function failMismatch(c Checker, p ast.Project, ms ast.ModuleState, at diag.U32, src ast.TypeID, target ast.TypeID, wrong Mismatch, castable bool, consumes fix diag.Fix, mutates errs diag.ErrorList)
+	checkFailFixed(c.modID, off: at, code: diag.errTypeMismatch, msg: wrong.words(clashName(p, ms: ms, t: target, other: src), got: clashName(p, ms: ms, t: src, other: target), castable: castable), fix: fix, errs: errs)
+end 'failMismatch'
 
 // refusedConstant is the type of the constant that a refused cast (Checker.refusedCasts) was given, where e is that cast or a name
 // of a let bound to one, and noType for any other expression.
@@ -1096,17 +1098,11 @@ export function exactType(p ast.Project, mutates ms ast.ModuleState, word ast.Ty
 end 'exactType'
 
 export function unifyInts(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, clash Clash, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if not requireOneAlias(c, p: p, ms: ms, off: off, clash: clash, l: l, r: r, errs: errs) then return ast.noType
-	var alias = ast.noType
-	var other = r
-	if typeIsNamedInt(ms.types, reads: p.types, t: l) 'la'
-		alias = l
-		other = r
-	end 'la' else if typeIsNamedInt(ms.types, reads: p.types, t: r) 'ra'
-		alias = r
-		other = l
-	end 'ra'
-	if alias == ast.noType then return wordOf(c, p: p, ms: ms, off: off, l: l, r: r, errs: errs)
+	var named as Option with ast.TypeID
+	if not aliasOperand(c, p: p, ms: ms, off: off, clash: clash, l: l, r: r, errs: errs, named: named) then return ast.noType
+	if not named.isSome() then return wordOf(c, p: p, ms: ms, off: off, l: l, r: r, errs: errs)
+	let alias = named.unwrap()
+	let other = r if alias == l else l
 	if typeIsNamedInt(ms.types, reads: p.types, t: other) 'related'
 		return ast.commonSupertype(ms.types, reads: p.types, a: l, b: r)
 	end 'related'
@@ -1119,6 +1115,19 @@ export function unifyInts(c Checker, p ast.Project, ms ast.ModuleState, off diag
 	return alias
 end 'unifyInts'
 
+// aliasOperand refuses integer operands of two aliases with no common ancestor, and otherwise sets named to whichever of the
+// types l and r is an alias, l where both are.
+function aliasOperand(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, clash Clash, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList, sets named Option with ast.TypeID) returns bool
+	named = Option.none
+	if not requireOneAlias(c, p: p, ms: ms, off: off, clash: clash, l: l, r: r, errs: errs) then return false
+	if typeIsNamedInt(ms.types, reads: p.types, t: l) 'left'
+		named = Option.some(l)
+	end 'left' else if typeIsNamedInt(ms.types, reads: p.types, t: r) 'right'
+		named = Option.some(r)
+	end 'right'
+	return true
+end 'aliasOperand'
+
 export function joinTypes(c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, clash Clash, a ast.TypeID, b ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if a == ast.noType or b == ast.noType then return ast.noType
 	if a == p.builtins.neverTy then return b
@@ -1126,22 +1135,15 @@ export function joinTypes(c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	let common = ast.commonSupertype(ms.types, reads: p.types, a: a, b: b)
 	if common != ast.noType then return common
 	if ast.isIntType(ms.types, reads: p.types, t: a) and ast.isIntType(ms.types, reads: p.types, t: b) 'ints'
-		if not requireOneAlias(c, p: p, ms: ms, off: off, clash: clash, l: a, r: b, errs: errs) then return ast.noType
-		var alias = ast.noType
-		var other = b
-		if typeIsNamedInt(ms.types, reads: p.types, t: a) 'alA'
-			alias = a
-			other = b
-		end 'alA' else if typeIsNamedInt(ms.types, reads: p.types, t: b) 'alB'
-			alias = b
-			other = a
-		end 'alB'
-		if alias != ast.noType and assignable(p, ms: ms, src: other, dst: alias) then return alias
+		var named as Option with ast.TypeID
+		if not aliasOperand(c, p: p, ms: ms, off: off, clash: clash, l: a, r: b, errs: errs, named: named) then return ast.noType
+		if named.isSome() 'named'
+			let alias = named.unwrap()
+			if assignable(p, ms: ms, src: b if alias == a else a, dst: alias) then return alias
+		end 'named'
 		let w = wordOf(c, p: p, ms: ms, off: off, l: a, r: b, errs: errs)
 		if w == ast.noType then return ast.noType
-		let nLo = ast.minI128(rangeLo(ms.types, reads: p.types, t: a), b: rangeLo(ms.types, reads: p.types, t: b))
-		let nHi = ast.maxI128(rangeHi(ms.types, reads: p.types, t: a), b: rangeHi(ms.types, reads: p.types, t: b))
-		return ast.internIntRange(ms.types, reads: p.types, aliasName: "", minVal: nLo, maxVal: nHi, inferred: true)
+		return spanningRange(p, ms: ms, a: a, b: b)
 	end 'ints'
 	if (ast.isFloatType(ms.types, reads: p.types, t: a) or ast.isFloatType(ms.types, reads: p.types, t: b)) and isNumberType(p, ms: ms, t: a) and isNumberType(p, ms: ms, t: b) 'floats'
 		if not requireOneFloatAlias(c, p: p, ms: ms, off: off, l: a, r: b, errs: errs) then return ast.noType
@@ -1166,12 +1168,17 @@ function joinBareColumns(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID
 	let ea = ast.typeArgAt(ms.types, reads: p.types, t: a, index: 0)
 	let eb = ast.typeArgAt(ms.types, reads: p.types, t: b, index: 0)
 	if not typeIsAnonInt(ms.types, reads: p.types, t: ea) or not typeIsAnonInt(ms.types, reads: p.types, t: eb) then return ast.noType
-	let lo = ast.minI128(rangeLo(ms.types, reads: p.types, t: ea), b: rangeLo(ms.types, reads: p.types, t: eb))
-	let hi = ast.maxI128(rangeHi(ms.types, reads: p.types, t: ea), b: rangeHi(ms.types, reads: p.types, t: eb))
 	var args = ast.TypeIDList.create(0)
-	args.push(ast.internIntRange(ms.types, reads: p.types, aliasName: "", minVal: lo, maxVal: hi, inferred: true))
+	args.push(spanningRange(p, ms: ms, a: ea, b: eb))
 	return ast.instantiateType(ms.types, reads: p.types, origin: p.builtins.arrayOrigin, args: args)
 end 'joinBareColumns'
+
+// spanningRange is the anonymous range of the integers that the integer types a and b hold between them.
+function spanningRange(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns ast.TypeID
+	let lo = ast.minI128(rangeLo(ms.types, reads: p.types, t: a), b: rangeLo(ms.types, reads: p.types, t: b))
+	let hi = ast.maxI128(rangeHi(ms.types, reads: p.types, t: a), b: rangeHi(ms.types, reads: p.types, t: b))
+	return ast.internIntRange(ms.types, reads: p.types, aliasName: "", minVal: lo, maxVal: hi, inferred: true)
+end 'spanningRange'
 
 export function boundsOfParam(p ast.Project, ms ast.ModuleState, boundedFn ast.FuncID, paramTy ast.TypeID) returns ast.TypeIDList
 	var out = ast.TypeIDList.create(0)

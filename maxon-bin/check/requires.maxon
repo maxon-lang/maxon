@@ -82,17 +82,14 @@ end 'writtenSite'
 
 // rangeAssumeRequires makes the precondition of the function being walked known where its body starts.
 function rangeAssumeRequires(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid ast.FuncID)
-	let n = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).preconditions.count()
-	if n == 0 then return
-	let terms = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).preconditions.clone()
-	for i in 0 upto n 'terms'
-		let x = ownSide(r, p: p, ms: ms, side: (try terms.get(i) otherwise panic("terms: index out of range")).x)
-		let y = ownSide(r, p: p, ms: ms, side: (try terms.get(i) otherwise panic("terms: index out of range")).y)
+	for term in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).preconditions 'terms'
+		let x = ownSide(r, p: p, ms: ms, side: term.x)
+		let y = ownSide(r, p: p, ms: ms, side: term.y)
 		if x.isSome() and y.isSome() 'known'
 			let xs = x.unwrap()
 			let ys = y.unwrap()
-			rangeAssume(r, x: xs, op: (try terms.get(i) otherwise panic("terms: index out of range")).op, y: ys)
-			rangeAssume(r, x: ys, op: flippedComparison((try terms.get(i) otherwise panic("terms: index out of range")).op), y: xs)
+			rangeAssume(r, x: xs, op: term.op, y: ys)
+			rangeAssume(r, x: ys, op: flippedComparison(term.op), y: xs)
 		end 'known'
 	end 'terms'
 end 'rangeAssumeRequires'
@@ -190,10 +187,7 @@ function rangeAssume(mutates r Ranges, x CompareSide, op String, y CompareSide)
 	end 'relation'
 	let cur = r.states.listAt(st).tightened(at, cur: x.span)
 	let other = shiftedSpan(r.states.listAt(st).sideSpan(y), by: y.by)
-	match consumes comparedSpan(cur, op: op, other: other, dx: x.by, exact: true) 'narrowed'
-		some(next) then rangeRefineAt(r, st: st, from: from, place: at, cur: cur, next: next)
-		none then break
-	end 'narrowed'
+	rangeRefineAt(r, st: st, from: from, place: at, cur: cur, next: comparedSpan(cur, op: op, other: other, dx: x.by, exact: true))
 	r.st = st
 end 'rangeAssume'
 
@@ -206,15 +200,13 @@ end 'rangeAssume'
 function rangeProvePreconditions(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, site CallSite, info ast.CallInfo, receiver ast.NodeID, since Count)
 	let owner = preconditionsOf(p, ms: ms, info: info)
 	if owner == ast.noFunc then return
-	let n = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).preconditions.count()
-	if n == 0 or r.probing or r.failed or isDead(r, s: r.st) then return
-	let terms = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).preconditions.clone()
-	for i in 0 upto n 'terms'
-		let x = callSide(r, p: p, ms: ms, side: (try terms.get(i) otherwise panic("terms: index out of range")).x, info: info, receiver: receiver, site: site, since: since)
-		let y = callSide(r, p: p, ms: ms, side: (try terms.get(i) otherwise panic("terms: index out of range")).y, info: info, receiver: receiver, site: site, since: since)
-		let compared = x.isSome() and y.isSome() and r.states.listAt(r.st).provesCompared(x.unwrap(), op: (try terms.get(i) otherwise panic("terms: index out of range")).op, y: y.clone().unwrap())
-		if not compared and not provesStoredTie(r, p: p, ms: ms, term: try terms.get(i) otherwise panic("terms: index out of range"), info: info, y: y) 'unproven'
-			rangeRaise(r, p: p, ms: ms, node: e, code: diag.errRequiresUnproven, msg: unprovenText(p, ms: ms, owner: owner, site: site, term: try terms.get(i) otherwise panic("terms: index out of range"), info: info, receiver: receiver))
+	if not rangeJudges(r) then return
+	for term in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).preconditions 'terms'
+		let x = callSide(r, p: p, ms: ms, side: term.x, info: info, receiver: receiver, site: site, since: since)
+		let y = callSide(r, p: p, ms: ms, side: term.y, info: info, receiver: receiver, site: site, since: since)
+		let compared = x.isSome() and y.isSome() and r.states.listAt(r.st).provesCompared(x.unwrap(), op: term.op, y: y.clone().unwrap())
+		if not compared and not provesStoredTie(r, p: p, ms: ms, term: term, info: info, y: y) 'unproven'
+			rangeRaise(r, p: p, ms: ms, node: e, code: diag.errRequiresUnproven, msg: unprovenText(p, ms: ms, owner: owner, site: site, term: term, info: info, receiver: receiver))
 			return
 		end 'unproven'
 	end 'terms'
