@@ -190,7 +190,7 @@ function descendantsBeforeStart() returns Count
 	let tracking = descendantTracking(schedulerOfThread())
 	if tracking == trackOff or not hostHoldsStarts() then return 0
 	lockHostList(tracking)
-	addWord(tracking, offset: trackHostStartingOffset, change: 1)
+	_ = addWord(tracking, offset: trackHostStartingOffset, change: 1)
 	unlockHostList(tracking)
 	return tracking
 end 'descendantsBeforeStart'
@@ -218,7 +218,7 @@ function descendantsAfterStart(tracking Count, pid Count, started bool)
 		__Raw.storeWord(children, offset: entriesBytes(count, each: wordBytes), value: entry)
 		__Raw.storeWord(tracking, offset: trackHostCountOffset, value: __Raw.wrappingAdd(count, right: 1))
 	end 'record'
-	addWord(tracking, offset: trackHostStartingOffset, change: stepDown)
+	_ = addWord(tracking, offset: trackHostStartingOffset, change: stepDown)
 	unlockHostList(tracking)
 end 'descendantsAfterStart'
 
@@ -375,7 +375,7 @@ function listerAdd(lister Count, pid Count, parent Count, start Count, known Cou
 	let at = __Raw.loadWord(lister, offset: listerNeededOffset)
 	let after = __Raw.wrappingAdd(at, right: size)
 	__Raw.storeWord(lister, offset: listerNeededOffset, value: after)
-	addWord(lister, offset: listerCountOffset, change: 1)
+	_ = addWord(lister, offset: listerCountOffset, change: 1)
 	if after > __Raw.loadWord(lister, offset: listerRoomOffset) then return
 	let record = __Raw.wrappingAdd(__Raw.loadWord(lister, offset: listerDataOffset), right: at)
 	__Raw.storeWord(record, offset: __Raw.wrappingSub(size, right: wordBytes), value: 0)
@@ -559,7 +559,7 @@ function endWaits(record Count)
 	__Raw.storeRelease(record, offset: openClosingOffset, value: set)
 	spinLock(record, offset: openLockOffset)
 	var entry = __Raw.loadWord(record, offset: openWaitersOffset)
-	while entry != 0 'waits'
+	while entry != noEntry 'waits'
 		eventEvict(entry)
 		entry = __Raw.loadWord(entry, offset: entryLinkOffset)
 	end 'waits'
@@ -574,10 +574,7 @@ end 'endWaits'
 function waiterAdd(record Count, entry Count) returns bool
 	spinLock(record, offset: openLockOffset)
 	let open = __Raw.loadWord(record, offset: openClosingOffset) == unset
-	if open 'listed'
-		__Raw.storeWord(entry, offset: entryLinkOffset, value: __Raw.loadWord(record, offset: openWaitersOffset))
-		__Raw.storeWord(record, offset: openWaitersOffset, value: entry)
-	end 'listed'
+	if open then listPush(record, head: openWaitersOffset, item: entry, link: entryLinkOffset)
 	spinUnlock(record, offset: openLockOffset)
 	return open
 end 'waiterAdd'
@@ -585,16 +582,9 @@ end 'waiterAdd'
 // waiterRemove takes the event entry of a wait out of the record's list, which waiterAdd put it in: once it is out no close touches it.
 function waiterRemove(record Count, entry Count)
 	spinLock(record, offset: openLockOffset)
-	if __Raw.loadWord(record, offset: openWaitersOffset) == entry 'first'
-		__Raw.storeWord(record, offset: openWaitersOffset, value: __Raw.loadWord(entry, offset: entryLinkOffset))
-	end 'first' else 'inside'
-		var before = __Raw.loadWord(record, offset: openWaitersOffset)
-		while __Raw.loadWord(before, offset: entryLinkOffset) != entry 'find'
-			before = __Raw.loadWord(before, offset: entryLinkOffset)
-		end 'find'
-		__Raw.storeWord(before, offset: entryLinkOffset, value: __Raw.loadWord(entry, offset: entryLinkOffset))
-	end 'inside'
+	let listed = listRemove(record, head: openWaitersOffset, item: entry, link: entryLinkOffset)
 	spinUnlock(record, offset: openLockOffset)
+	if not listed then panic("runtime: the entry of a wait for a process was taken out of a list that did not hold it")
 end 'waiterRemove'
 
 // processSeenEnded notes that the process of a record has ended, which it never stops having, and gives the answer of a wait for it.

@@ -237,8 +237,7 @@ function osInterruptWatch(mask Count, record Count) returns Count
 		__Raw.storeWord(watch, offset: sigWatchStateOffset, value: sigWatchArmed)
 		__Raw.storeWord(watch, offset: sigWatchHoldsOffset, value: 2)
 	end 'armed'
-	__Raw.storeWord(watch, offset: sigWatchNextOffset, value: __Raw.loadWord(hub, offset: hubWatchesOffset))
-	__Raw.storeWord(hub, offset: hubWatchesOffset, value: watch)
+	listPush(hub, head: hubWatchesOffset, item: watch, link: sigWatchNextOffset)
 	if __Raw.loadWord(hub, offset: hubGreenOffset) == 0 'start'
 		let g = greenSpawn(__Raw.codeAddress("interruptHubMain"))
 		greenSetArgument(g, index: 0, value: hub)
@@ -416,8 +415,7 @@ end 'hubOf'
 
 // sigWatchLetGo takes one off a watch's holds, under the hub's lock, and says whether that was the last.
 function sigWatchLetGo(watch Count) returns bool
-	let holds = __Raw.wrappingSub(__Raw.loadWord(watch, offset: sigWatchHoldsOffset), right: 1)
-	__Raw.storeWord(watch, offset: sigWatchHoldsOffset, value: holds)
+	let holds = addWord(watch, offset: sigWatchHoldsOffset, change: stepDown)
 	return holds == 0
 end 'sigWatchLetGo'
 
@@ -537,7 +535,7 @@ function osInterruptRearm(watch Count, record Count)
 	let hub = hubOf()
 	if not recordListed(watch, record: record) then return
 	hubLock(hub)
-	addWord(watch, offset: sigWatchHoldsOffset, change: 1)
+	_ = addWord(watch, offset: sigWatchHoldsOffset, change: 1)
 	let dropped = watchDropsRecord(watch)
 	__Raw.storeWord(watch, offset: sigWatchRecordOffset, value: record)
 	__Raw.storeWord(watch, offset: sigWatchStateOffset, value: sigWatchArmed)
@@ -565,14 +563,14 @@ function osInterruptCancel(watch Count)
 	let entry = __Raw.loadWord(watch, offset: sigWatchEntryOffset)
 	if __Raw.atomicAdd(entry, offset: entryWaitingOffset, value: 0) != 0 then panic("a watch of interrupts is cancelled while a next waits on it")
 	hubLock(hub)
-	watchUnlinked(hub, watch: watch)
+	let listed = listRemove(hub, head: hubWatchesOffset, item: watch, link: sigWatchNextOffset)
+	if not listed then panic("a watch of interrupts is cancelled that the hub does not hold")
 	let mask = __Raw.loadWord(watch, offset: sigWatchMaskOffset)
 	var unwatched = 0 as Count
 	var signal = 1 as Count
 	while signal < interruptSignalLimit 'counts'
 		if (mask and signalBit(signal)) != 0 'watched'
-			let count = __Raw.wrappingSub(__Raw.loadWord(hub, offset: signalCountOffset(signal)), right: 1)
-			__Raw.storeWord(hub, offset: signalCountOffset(signal), value: count)
+			let count = addWord(hub, offset: signalCountOffset(signal), change: stepDown)
 			if count == 0 then unwatched = unwatched or signalBit(signal)
 		end 'watched'
 		signal = signal + 1
@@ -599,23 +597,6 @@ function osInterruptCancel(watch Count)
 	eventUserFree(entry)
 	if last then free(watch)
 end 'osInterruptCancel'
-
-// watchUnlinked takes a watch off the hub's list, under its lock.
-function watchUnlinked(hub Count, watch Count)
-	var before = 0 as Count
-	var at = __Raw.loadWord(hub, offset: hubWatchesOffset)
-	while at != watch 'find'
-		if at == 0 then panic("a watch of interrupts is cancelled that the hub does not hold")
-		before = at
-		at = __Raw.loadWord(at, offset: sigWatchNextOffset)
-	end 'find'
-	let next = __Raw.loadWord(watch, offset: sigWatchNextOffset)
-	if before == 0 'first'
-		__Raw.storeWord(hub, offset: hubWatchesOffset, value: next)
-	end 'first' else 'inner'
-		__Raw.storeWord(before, offset: sigWatchNextOffset, value: next)
-	end 'inner'
-end 'watchUnlinked'
 
 // interruptRecordStarts is what the start of a record that a watch was armed with does: the watch no longer names it, and the
 // record gives back its hold of the watch.

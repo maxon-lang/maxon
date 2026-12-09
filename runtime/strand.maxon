@@ -23,24 +23,8 @@ end 'unlockStrand'
 // strandQueue puts a member at the end of the strand's queue of the members that wait to run, under its lock.
 function strandQueue(root Count, g Count)
 	__Raw.storeWord(g, offset: greenLinkOffset, value: noGreen)
-	let tail = __Raw.loadWord(root, offset: greenStrandTailOffset)
-	if tail == noGreen 'empty'
-		__Raw.storeWord(root, offset: greenStrandHeadOffset, value: g)
-	end 'empty' else 'after'
-		__Raw.storeWord(tail, offset: greenLinkOffset, value: g)
-	end 'after'
-	__Raw.storeWord(root, offset: greenStrandTailOffset, value: g)
+	fifoAppend(root, head: greenStrandHeadOffset, tail: greenStrandTailOffset, first: g, last: g, link: greenLinkOffset)
 end 'strandQueue'
-
-// strandNext takes the first member of the strand's queue, under its lock, or gives noGreen when none waits.
-function strandNext(root Count) returns Count
-	let next = __Raw.loadWord(root, offset: greenStrandHeadOffset)
-	if next == noGreen then return noGreen
-	let after = __Raw.loadWord(next, offset: greenLinkOffset)
-	__Raw.storeWord(root, offset: greenStrandHeadOffset, value: after)
-	if after == noGreen then __Raw.storeWord(root, offset: greenStrandTailOffset, value: noGreen)
-	return next
-end 'strandNext'
 
 // strandRelease is the member g giving up the strand it holds: to the member that waits first, which it readies, or to
 // none until a member that waits for something else is readied and takes it.
@@ -49,7 +33,7 @@ function strandRelease(context Count, root Count, g Count)
 	if __Raw.loadWord(root, offset: greenStrandHolderOffset) != g 'notHeld'
 		panic("a member of a strand gives up the strand while another holds it")
 	end 'notHeld'
-	let next = strandNext(root)
+	let next = fifoTake(root, head: greenStrandHeadOffset, tail: greenStrandTailOffset, link: greenLinkOffset)
 	__Raw.storeWord(root, offset: greenStrandHolderOffset, value: next)
 	unlockStrand(root)
 	if next != noGreen then ready(context, g: next)
@@ -87,7 +71,7 @@ end 'waitForStrand'
 // and g waits behind the members queued already; it gives whether it did, and so whether the yield is done.
 function strandYield(context Count, root Count, g Count) returns bool
 	lockStrand(root)
-	let next = strandNext(root)
+	let next = fifoTake(root, head: greenStrandHeadOffset, tail: greenStrandTailOffset, link: greenLinkOffset)
 	if next == noGreen 'alone'
 		unlockStrand(root)
 		return false

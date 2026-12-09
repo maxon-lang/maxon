@@ -486,8 +486,7 @@ function timersAdjust(proc Count, now Count, force bool, freed Count) returns Co
 		end 'same'
 		lockEntry(entry)
 		if entryDead(entry) 'dead'
-			let last = __Raw.wrappingSub(__Raw.loadWord(proc, offset: procTimerCountOffset), right: 1)
-			__Raw.storeWord(proc, offset: procTimerCountOffset, value: last)
+			let last = addWord(proc, offset: procTimerCountOffset, change: stepDown)
 			if i != last 'moved'
 				timerPlace(proc, index: i, due: timerWhen(proc, index: last), entry: timerAt(proc, index: last))
 			end 'moved'
@@ -580,7 +579,7 @@ function timerPush(proc Count, due Count, entry Count)
 	setEntryHeap(entry, proc: proc)
 	if isTimerEntry(entry) 'hold'
 		let timer = __Raw.wrappingSub(entry, right: timerEntryTag)
-		addWord(timer, offset: timerHoldsOffset, change: 1)
+		_ = addWord(timer, offset: timerHoldsOffset, change: 1)
 	end 'hold'
 	__Raw.storeRelease(proc, offset: procTimerNextOffset, value: timerWhen(proc, index: 0))
 end 'timerPush'
@@ -590,8 +589,7 @@ end 'timerPush'
 // there. The hold of a timer's slot is the caller's to let go of (entryLetGo).
 function timerRemove(proc Count, entry Count)
 	let at = timerIndexOf(entry)
-	let count = __Raw.wrappingSub(__Raw.loadWord(proc, offset: procTimerCountOffset), right: 1)
-	__Raw.storeWord(proc, offset: procTimerCountOffset, value: count)
+	let count = addWord(proc, offset: procTimerCountOffset, change: stepDown)
 	if at != count 'moved'
 		timerPlaceAt(proc, at: at, due: timerWhen(proc, index: count), entry: timerAt(proc, index: count), count: count)
 	end 'moved'
@@ -838,7 +836,7 @@ function timerArm(context Count, timer Count, record Count, due Count, period Co
 		return
 	end 'ended'
 	let proc = lockForArm(context, entry: entry)
-	addWord(timer, offset: timerHoldsOffset, change: 1)
+	_ = addWord(timer, offset: timerHoldsOffset, change: 1)
 	let old = timerArmed(timer)
 	var dropped = noRecord
 	var at = due
@@ -934,8 +932,7 @@ end 'timerDropInFlight'
 
 // timerLetGo takes one off a timer's holds, under its lock, and says whether that was the last.
 function timerLetGo(timer Count) returns bool
-	let holds = __Raw.wrappingSub(__Raw.loadWord(timer, offset: timerHoldsOffset), right: 1)
-	__Raw.storeWord(timer, offset: timerHoldsOffset, value: holds)
+	let holds = addWord(timer, offset: timerHoldsOffset, change: stepDown)
 	return (holds and timerHoldsMask) == 0
 end 'timerLetGo'
 

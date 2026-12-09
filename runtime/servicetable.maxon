@@ -163,7 +163,7 @@ function tableTake() returns Count
 		record = __Raw.loadWord(table, offset: svcTableReadyOffset)
 	end 'advance'
 	if record != noServiceRecord 'reuse'
-		__Raw.storeWord(table, offset: svcTableReadyOffset, value: __Raw.loadWord(record, offset: serviceParentOffset))
+		listUnlinkFirst(table, head: svcTableReadyOffset, first: record, link: serviceParentOffset)
 		spinUnlock(table, offset: svcTableLockOffset)
 		// Its last service's pending words, which a send that found it live may have read until the grace period passed.
 		freeUncounted(__Raw.atomicExchange(record, offset: servicePendingOffset, value: 0))
@@ -196,12 +196,11 @@ function tableRelease(record Count)
 	spinLock(table, offset: svcTableLockOffset)
 	if handle < serviceGenerationUnit 'retired'
 		// A retired record keeps its pending words: no grace period is waited out for a record never reused.
-		addWord(table, offset: svcTableRetiredOffset, change: 1)
+		_ = addWord(table, offset: svcTableRetiredOffset, change: 1)
 		spinUnlock(table, offset: svcTableLockOffset)
 		return
 	end 'retired'
-	__Raw.storeWord(record, offset: serviceParentOffset, value: __Raw.loadWord(table, offset: svcTablePendingOffset))
-	__Raw.storeWord(table, offset: svcTablePendingOffset, value: record)
+	listPush(table, head: svcTablePendingOffset, item: record, link: serviceParentOffset)
 	spinUnlock(table, offset: svcTableLockOffset)
 end 'tableRelease'
 

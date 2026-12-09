@@ -159,7 +159,7 @@ end 'behaviourQueued'
 // which is when it is read (drained), each count published by the lock that put its processor on the idle list.
 function stepLive(context Count, change Count)
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
-	addWord(proc, offset: procLiveOffset, change: change)
+	_ = addWord(proc, offset: procLiveOffset, change: change)
 end 'stepLive'
 
 // A run queue's entry is a green thread's record, or a runnable behaviour's record with behaviourEntryTag added: a
@@ -536,8 +536,7 @@ end 'stealWork'
 
 // nextRandom steps the thread's Weyl sequence.
 function nextRandom(context Count) returns Count
-	let state = __Raw.wrappingAdd(__Raw.loadWord(context, offset: contextRandomOffset), right: randomStep)
-	__Raw.storeWord(context, offset: contextRandomOffset, value: state)
+	let state = addWord(context, offset: contextRandomOffset, change: randomStep)
 	return state shr randomShift
 end 'nextRandom'
 
@@ -726,9 +725,8 @@ end 'endDrain'
 // its threads (schedIdleThreadCountOffset); quiesceForCount empties it.
 function putIdleThread(scheduler Count, context Count)
 	__Raw.storeWord(context, offset: contextStoppedOffset, value: set)
-	__Raw.storeWord(context, offset: contextIdleNextOffset, value: __Raw.loadWord(scheduler, offset: schedIdleThreadsOffset))
-	__Raw.storeWord(scheduler, offset: schedIdleThreadsOffset, value: context)
-	addWord(scheduler, offset: schedIdleThreadCountOffset, change: 1)
+	listPush(scheduler, head: schedIdleThreadsOffset, item: context, link: contextIdleNextOffset)
+	_ = addWord(scheduler, offset: schedIdleThreadCountOffset, change: 1)
 end 'putIdleThread'
 
 // getIdleThread is Go's mget, under the lock: the thread that joined the idle ones last, or noThread. The waker that takes it
@@ -736,30 +734,16 @@ end 'putIdleThread'
 function getIdleThread(scheduler Count) returns Count
 	let thread = __Raw.loadWord(scheduler, offset: schedIdleThreadsOffset)
 	if thread == noThread then return noThread
-	__Raw.storeWord(scheduler, offset: schedIdleThreadsOffset, value: __Raw.loadWord(thread, offset: contextIdleNextOffset))
-	addWord(scheduler, offset: schedIdleThreadCountOffset, change: stepDown)
+	listUnlinkFirst(scheduler, head: schedIdleThreadsOffset, first: thread, link: contextIdleNextOffset)
+	_ = addWord(scheduler, offset: schedIdleThreadCountOffset, change: stepDown)
 	return thread
 end 'getIdleThread'
 
 // takeIdleThread takes a thread off the idle list, under the lock, and says whether it was on it (Go's mgetSpecific).
 function takeIdleThread(scheduler Count, context Count) returns bool
-	var previous = noThread
-	var at = __Raw.loadWord(scheduler, offset: schedIdleThreadsOffset)
-	while at != noThread 'walk'
-		let next = __Raw.loadWord(at, offset: contextIdleNextOffset)
-		if at == context 'found'
-			if previous == noThread 'head'
-				__Raw.storeWord(scheduler, offset: schedIdleThreadsOffset, value: next)
-			end 'head' else 'inner'
-				__Raw.storeWord(previous, offset: contextIdleNextOffset, value: next)
-			end 'inner'
-			addWord(scheduler, offset: schedIdleThreadCountOffset, change: stepDown)
-			return true
-		end 'found'
-		previous = at
-		at = next
-	end 'walk'
-	return false
+	if not listRemove(scheduler, head: schedIdleThreadsOffset, item: context, link: contextIdleNextOffset) then return false
+	_ = addWord(scheduler, offset: schedIdleThreadCountOffset, change: stepDown)
+	return true
 end 'takeIdleThread'
 
 // startThreadFor is Go's startm: a stopped thread, or a new one, runs proc, or an idle processor when proc is noProc;
@@ -859,8 +843,7 @@ end 'releaseProc'
 function idleProcPut(scheduler Count, proc Count) returns bool
 	__Raw.storeRelease(proc, offset: procStatusOffset, value: procIdle)
 	__Raw.storeRelease(proc, offset: procThreadOffset, value: noThread)
-	__Raw.storeWord(proc, offset: procLinkOffset, value: __Raw.loadWord(scheduler, offset: schedIdleProcsOffset))
-	__Raw.storeWord(scheduler, offset: schedIdleProcsOffset, value: proc)
+	listPush(scheduler, head: schedIdleProcsOffset, item: proc, link: procLinkOffset)
 	_ = __Raw.atomicAdd(scheduler, offset: schedIdleProcCountOffset, value: 1)
 	return drainDue(__Raw.loadWord(scheduler, offset: schedMainThreadOffset), scheduler: scheduler)
 end 'idleProcPut'
@@ -878,7 +861,7 @@ end 'idleProcGet'
 function idleProcPop(scheduler Count) returns Count
 	var proc = __Raw.loadWord(scheduler, offset: schedIdleProcsOffset)
 	if proc != noProc 'one'
-		__Raw.storeWord(scheduler, offset: schedIdleProcsOffset, value: __Raw.loadWord(proc, offset: procLinkOffset))
+		listUnlinkFirst(scheduler, head: schedIdleProcsOffset, first: proc, link: procLinkOffset)
 	end 'one' else if madeProcs(scheduler) < procCount(scheduler) 'unmade'
 		proc = makeProc(scheduler)
 	end 'unmade' else 'none'
@@ -1280,10 +1263,8 @@ function initThread(scheduler Count, context Count)
 	#endif
 	__Raw.storeWord(context, offset: contextRandomOffset, value: __Raw.wrappingAdd(context, right: randomStep))
 	lockScheduler(scheduler)
-	__Raw.storeWord(context, offset: contextAllNextOffset, value: __Raw.loadWord(scheduler, offset: schedAllThreadsOffset))
-	__Raw.storeWord(scheduler, offset: schedAllThreadsOffset, value: context)
-	let machine = __Raw.wrappingAdd(__Raw.loadWord(scheduler, offset: schedMachinesOffset), right: 1)
-	__Raw.storeWord(scheduler, offset: schedMachinesOffset, value: machine)
+	listPush(scheduler, head: schedAllThreadsOffset, item: context, link: contextAllNextOffset)
+	let machine = addWord(scheduler, offset: schedMachinesOffset, change: 1)
 	__Raw.storeWord(threadBlockSwitch(context), offset: threadBlockMachineOffset, value: machine)
 	unlockScheduler(scheduler)
 end 'initThread'

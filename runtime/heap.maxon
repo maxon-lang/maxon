@@ -108,6 +108,9 @@ let largeKeptWasteShift = 2 as Count
 // remoteBatchBoxes is how many boxes of another heap a heap's batch gathers before it puts them on that heap's list.
 let remoteBatchBoxes = 64 as Count
 
+// remoteLinkOffset is the word of a box in a batch or on a list of remote frees that links it to the next.
+let remoteLinkOffset = 0 as Count
+
 // noSlot is no slot of a heap's kept large blocks: every slot's offset is past the start of the record.
 let noSlot = 0 as Count
 
@@ -276,7 +279,7 @@ function free(box Count)
 		freeOther(heap, box: box, header: header, counted: true)
 		return
 	end 'other'
-	addWord(heap, offset: heapFreesOffset, change: 1)
+	_ = addWord(heap, offset: heapFreesOffset, change: 1)
 	freeOwned(heap, key: header and heapKeyMask, box: box)
 end 'free'
 
@@ -313,7 +316,7 @@ end 'pushFreed'
 // free where counted says (free, and not freeUncounted).
 function freeOther(heap Count, box Count, header Count, counted bool)
 	let mine = heapMade(heap)
-	if counted then addWord(mine, offset: heapFreesOffset, change: 1)
+	if counted then _ = addWord(mine, offset: heapFreesOffset, change: 1)
 	if (header and heapKeyMask) == heapLargeKey 'large'
 		freeLarge(mine, box: box)
 		return
@@ -325,8 +328,7 @@ function freeOther(heap Count, box Count, header Count, counted bool)
 	end 'owner'
 	let count = __Raw.loadWord(mine, offset: heapBatchCountOffset)
 	if count == 0 then __Raw.storeWord(mine, offset: heapBatchLastOffset, value: box)
-	__Raw.storeWord(box, offset: 0, value: __Raw.loadWord(mine, offset: heapBatchOffset))
-	__Raw.storeWord(mine, offset: heapBatchOffset, value: box)
+	listPush(mine, head: heapBatchOffset, item: box, link: remoteLinkOffset)
 	__Raw.storeWord(mine, offset: heapBatchCountOffset, value: __Raw.wrappingAdd(count, right: 1))
 	if count == remoteBatchBoxes - 1 then flushBatch(mine)
 end 'freeOther'
@@ -340,7 +342,7 @@ function flushBatch(heap Count)
 	let last = __Raw.loadWord(heap, offset: heapBatchLastOffset)
 	var head = __Raw.loadWord(owner, offset: heapRemoteOffset)
 	while true 'push'
-		__Raw.storeWord(last, offset: 0, value: head)
+		__Raw.storeWord(last, offset: remoteLinkOffset, value: head)
 		let seen = __Raw.compareExchange(owner, offset: heapRemoteOffset, expected: head, desired: first)
 		if seen == head then break 'push'
 		head = seen
@@ -355,7 +357,7 @@ function takeRemote(heap Count) returns bool
 	if __Raw.loadWord(heap, offset: heapRemoteOffset) == noBox then return false
 	var box = __Raw.atomicExchange(heap, offset: heapRemoteOffset, value: noBox)
 	while box != noBox 'each'
-		let next = __Raw.loadWord(box, offset: 0)
+		let next = __Raw.loadWord(box, offset: remoteLinkOffset)
 		freeUncounted(box)
 		box = next
 	end 'each'
@@ -423,7 +425,7 @@ function heapLive(heap Count) returns Count
 	var box = __Raw.loadWord(heap, offset: heapRemoteOffset)
 	while box != noBox 'remote'
 		live = __Raw.wrappingSub(live, right: 1)
-		box = __Raw.loadWord(box, offset: 0)
+		box = __Raw.loadWord(box, offset: remoteLinkOffset)
 	end 'remote'
 	return __Raw.wrappingSub(live, right: __Raw.loadWord(heap, offset: heapBatchCountOffset))
 end 'heapLive'
@@ -434,15 +436,84 @@ end 'heapLive'
 
 // countAlloc counts an allocation of a number of bytes in a heap.
 function countAlloc(heap Count, bytes Count)
-	addWord(heap, offset: heapAllocsOffset, change: 1)
-	addWord(heap, offset: heapAllocBytesOffset, change: bytes)
+	_ = addWord(heap, offset: heapAllocsOffset, change: 1)
+	_ = addWord(heap, offset: heapAllocBytesOffset, change: bytes)
 end 'countAlloc'
 
-// addWord adds a number, which wraps to subtract, to a word of a record by a plain load and store: the caller is the
-// word's one writer while it runs (a record of its own thread's, or one under the record's lock).
-function addWord(record Count, offset Count, change Count)
-	__Raw.storeWord(record, offset: offset, value: __Raw.wrappingAdd(__Raw.loadWord(record, offset: offset), right: change))
+// addWord adds a number, which wraps to subtract, to a word of a record by a plain load and store, and gives the sum: the
+// caller is the word's one writer while it runs (a record of its own thread's, or one under the record's lock).
+function addWord(record Count, offset Count, change Count) returns Count
+	let sum = __Raw.wrappingAdd(__Raw.loadWord(record, offset: offset), right: change)
+	__Raw.storeWord(record, offset: offset, value: sum)
+	return sum
 end 'addWord'
+
+// The runtime's intrusive lists: a word of a record holds a list's first item, and a word of each item, at the same offset
+// in every item, its successor. The caller is the list's one writer while it runs, by a lock or by owning the record.
+
+// listEnd is the first of an empty list and the successor of its last item; each list's own name for it (noGreen,
+// noStack, noEntry, noThread, noProc and the like) is the same 0.
+let listEnd = 0 as Count
+
+// listPush makes an item the first of the list whose first the word at head of holder holds, linked through its word at link.
+function listPush(holder Count, head Count, item Count, link Count)
+	__Raw.storeWord(item, offset: link, value: __Raw.loadWord(holder, offset: head))
+	__Raw.storeWord(holder, offset: head, value: item)
+end 'listPush'
+
+// listPop takes the first item off a list and gives it, or gives listEnd when the list is empty. A caller whose next step
+// tests what it gives reads the head itself and calls listUnlinkFirst where it found one: the optimizer does not decide a
+// test from the same test just above it, so listPop there would test twice.
+function listPop(holder Count, head Count, link Count) returns Count
+	let item = __Raw.loadWord(holder, offset: head)
+	if item != listEnd then listUnlinkFirst(holder, head: head, first: item, link: link)
+	return item
+end 'listPop'
+
+// listUnlinkFirst takes the first item of a list, which the caller read from its head, off it.
+function listUnlinkFirst(holder Count, head Count, first Count, link Count)
+	__Raw.storeWord(holder, offset: head, value: __Raw.loadWord(first, offset: link))
+end 'listUnlinkFirst'
+
+// listRemove takes an item out of a list wherever it is in it, and says whether the list held it.
+function listRemove(holder Count, head Count, item Count, link Count) returns bool
+	var before = listEnd
+	var at = __Raw.loadWord(holder, offset: head)
+	while at != item 'find'
+		if at == listEnd then return false
+		before = at
+		at = __Raw.loadWord(at, offset: link)
+	end 'find'
+	let next = __Raw.loadWord(item, offset: link)
+	if before == listEnd 'first'
+		__Raw.storeWord(holder, offset: head, value: next)
+	end 'first' else 'inner'
+		__Raw.storeWord(before, offset: link, value: next)
+	end 'inner'
+	return true
+end 'listRemove'
+
+// fifoAppend puts a chain of items, first to last, whose last links to nothing, at the tail of a queue that two words of
+// holder hold, its first item at head and its last at tail, both listEnd when it is empty.
+function fifoAppend(holder Count, head Count, tail Count, first Count, last Count, link Count)
+	let at = __Raw.loadWord(holder, offset: tail)
+	if at == listEnd 'empty'
+		__Raw.storeWord(holder, offset: head, value: first)
+	end 'empty' else 'after'
+		__Raw.storeWord(at, offset: link, value: first)
+	end 'after'
+	__Raw.storeWord(holder, offset: tail, value: last)
+end 'fifoAppend'
+
+// fifoTake takes the first item off a queue that fifoAppend fills and gives it, or gives listEnd when the queue is empty.
+function fifoTake(holder Count, head Count, tail Count, link Count) returns Count
+	let first = __Raw.loadWord(holder, offset: head)
+	if first == listEnd then return listEnd
+	let next = __Raw.loadWord(first, offset: link)
+	__Raw.storeWord(holder, offset: head, value: next)
+	if next == listEnd then __Raw.storeWord(holder, offset: tail, value: listEnd)
+	return first
+end 'fifoTake'
 
 // threadHeapCount is a counter of the running thread's heap, 0 before its first allocation.
 function threadHeapCount(offset Count) returns Count
@@ -592,7 +663,7 @@ function allocFresh(heap Count, key Count, bytes Count) returns Count
 	end 'chunk'
 	__Raw.storeWord(heap, offset: heapNextOffset, value: __Raw.wrappingAdd(slot, right: slotBytes))
 	__Raw.storeWord(slot, offset: 0, value: __Raw.wrappingAdd(heap, right: key))
-	addWord(heap, offset: heapOutOffset, change: 1)
+	_ = addWord(heap, offset: heapOutOffset, change: 1)
 	return __Raw.wrappingAdd(slot, right: boxHeaderBytes)
 end 'allocFresh'
 
@@ -632,7 +703,7 @@ end 'growStack'
 // freeLarge takes a large box out of the count of heap, the freeing thread's, and keeps its run in heap for a large box to
 // come.
 function freeLarge(heap Count, box Count)
-	addWord(heap, offset: heapOutOffset, change: stepDown)
+	_ = addWord(heap, offset: heapOutOffset, change: stepDown)
 	let block = __Raw.wrappingSub(box, right: largeBoxPadBytes)
 	keepLarge(heap, block: block, length: __Raw.loadWord(block, offset: largeBoxLengthOffset))
 end 'freeLarge'
@@ -654,7 +725,7 @@ end 'boxCapacity'
 // pages that were written, with the header before the box. The run's first word holds its length, which boxCapacity reads
 // and giving it back takes.
 function allocLarge(heap Count, bytes LargeBoxBytes, zeroed bool) returns Count
-	addWord(heap, offset: heapOutOffset, change: 1)
+	_ = addWord(heap, offset: heapOutOffset, change: 1)
 	let length = largeBlockBytes(bytes as Count)
 	var block = takeKept(heap, length: length)
 	if block != noBox 'kept'
@@ -704,7 +775,7 @@ function takeKept(heap Count, length Count) returns Count
 	if best == noSlot then return noBox
 	let block = __Raw.loadWord(heap, offset: best)
 	__Raw.storeWord(heap, offset: best, value: noBox)
-	addWord(heap, offset: heapLargeKeptOffset, change: __Raw.wrappingSub(0, right: bestLength))
+	_ = addWord(heap, offset: heapLargeKeptOffset, change: __Raw.wrappingSub(0, right: bestLength))
 	return block
 end 'takeKept'
 
@@ -729,7 +800,7 @@ function keepLarge(heap Count, block Count, length Count)
 		end 'giveBack'
 	end 'room'
 	__Raw.storeWord(heap, offset: free, value: block)
-	addWord(heap, offset: heapLargeKeptOffset, change: length)
+	_ = addWord(heap, offset: heapLargeKeptOffset, change: length)
 end 'keepLarge'
 
 // releaseKept gives every run that a thread's heap keeps back to the page heap: the thread stops for want of work, and an
@@ -748,7 +819,7 @@ function giveBackKept(heap Count, slot Count)
 	let block = __Raw.loadWord(heap, offset: slot)
 	let length = __Raw.loadWord(block, offset: largeBoxLengthOffset)
 	__Raw.storeWord(heap, offset: slot, value: noBox)
-	addWord(heap, offset: heapLargeKeptOffset, change: __Raw.wrappingSub(0, right: length))
+	_ = addWord(heap, offset: heapLargeKeptOffset, change: __Raw.wrappingSub(0, right: length))
 	pageFree(heapPages(heap), run: block, count: length shr pageShift)
 end 'giveBackKept'
 

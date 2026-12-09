@@ -113,6 +113,9 @@
 
 	let groupBytes = 32 as Count
 
+	// noGroup ends the lists of groups (those with room, the spare ones) and is the neighbour of a group that has none.
+	let noGroup = 0 as Count
+
 	let afdGroupSockets = 32 as Count
 
 	let afdGroupLastRoom = (afdGroupSockets - 1) as Count
@@ -157,7 +160,7 @@
 		let base = baseHandle(socket)
 		if base == 0 then return noEntry
 		let group = groupAcquire()
-		if group == 0 then return noEntry
+		if group == noGroup then return noEntry
 		let scheduler = schedulerOf(__Raw.threadContext())
 		let entry = entryTake(scheduler, kind: entryKindSocket, handle: socket)
 		__Raw.storeWord(entry, offset: pollBaseOffset, value: base)
@@ -338,7 +341,7 @@
 		return told
 	end 'pollNext'
 
-	// groupAcquire is the group of AFD handles that a new socket joins, whose count of sockets it raises, or 0 where a handle cannot
+	// groupAcquire is the group of AFD handles that a new socket joins, whose count of sockets it raises, or noGroup where a handle cannot
 	// be opened.
 	function groupAcquire() returns Count
 		let scheduler = schedulerOf(__Raw.threadContext())
@@ -346,33 +349,28 @@
 		while true 'acquire'
 			lockScheduler(scheduler)
 			let group = __Raw.loadWord(table, offset: winsockGroupsOffset)
-			if group != 0 'room'
-				let count = __Raw.wrappingAdd(__Raw.loadWord(group, offset: groupCountOffset), right: 1)
-				__Raw.storeWord(group, offset: groupCountOffset, value: count)
+			if group != noGroup 'room'
+				let count = addWord(group, offset: groupCountOffset, change: 1)
 				if count == afdGroupSockets then groupUnlink(table, group: group)
 				unlockScheduler(scheduler)
 				return group
 			end 'room'
 			unlockScheduler(scheduler)
-			if not groupMake(scheduler, table: table) then return 0
+			if not groupMake(scheduler, table: table) then return noGroup
 		end 'acquire'
-		return 0
+		panic("runtime: a socket's group of AFD handles left the loop that only a group or a refusal leaves")
 	end 'groupAcquire'
 
 	// groupMake opens an AFD handle and adds a group of it, with no sockets, to those with room, and says whether it could.
 	function groupMake(scheduler Count, table Count) returns bool
 		lockScheduler(scheduler)
-		var group = __Raw.loadWord(table, offset: winsockSpareGroupsOffset)
-		if group != 0 'spare'
-			__Raw.storeWord(table, offset: winsockSpareGroupsOffset, value: __Raw.loadWord(group, offset: groupNextOffset))
-		end 'spare'
+		var group = listPop(table, head: winsockSpareGroupsOffset, link: groupNextOffset)
 		unlockScheduler(scheduler)
-		if group == 0 then group = carve(scheduler, bytes: groupBytes)
+		if group == noGroup then group = carve(scheduler, bytes: groupBytes)
 		let handle = afdOpen(scheduler)
 		lockScheduler(scheduler)
 		if handle == 0 'refused'
-			__Raw.storeWord(group, offset: groupNextOffset, value: __Raw.loadWord(table, offset: winsockSpareGroupsOffset))
-			__Raw.storeWord(table, offset: winsockSpareGroupsOffset, value: group)
+			listPush(table, head: winsockSpareGroupsOffset, item: group, link: groupNextOffset)
 			unlockScheduler(scheduler)
 			return false
 		end 'refused'
@@ -386,9 +384,9 @@
 	// groupPush makes a group the first of those with room, under the scheduler's lock.
 	function groupPush(table Count, group Count)
 		let first = __Raw.loadWord(table, offset: winsockGroupsOffset)
-		__Raw.storeWord(group, offset: groupPreviousOffset, value: 0)
+		__Raw.storeWord(group, offset: groupPreviousOffset, value: noGroup)
 		__Raw.storeWord(group, offset: groupNextOffset, value: first)
-		if first != 0 then __Raw.storeWord(first, offset: groupPreviousOffset, value: group)
+		if first != noGroup then __Raw.storeWord(first, offset: groupPreviousOffset, value: group)
 		__Raw.storeWord(table, offset: winsockGroupsOffset, value: group)
 	end 'groupPush'
 
@@ -396,14 +394,14 @@
 	function groupUnlink(table Count, group Count)
 		let previous = __Raw.loadWord(group, offset: groupPreviousOffset)
 		let next = __Raw.loadWord(group, offset: groupNextOffset)
-		if previous != 0 'middle'
+		if previous != noGroup 'middle'
 			__Raw.storeWord(previous, offset: groupNextOffset, value: next)
 		end 'middle' else 'first'
 			__Raw.storeWord(table, offset: winsockGroupsOffset, value: next)
 		end 'first'
-		if next != 0 then __Raw.storeWord(next, offset: groupPreviousOffset, value: previous)
-		__Raw.storeWord(group, offset: groupPreviousOffset, value: 0)
-		__Raw.storeWord(group, offset: groupNextOffset, value: 0)
+		if next != noGroup then __Raw.storeWord(next, offset: groupPreviousOffset, value: previous)
+		__Raw.storeWord(group, offset: groupPreviousOffset, value: noGroup)
+		__Raw.storeWord(group, offset: groupNextOffset, value: noGroup)
 	end 'groupUnlink'
 
 	// groupRelease lowers the count of sockets of a group whose socket was closed. A group that was full has room again and is the
@@ -414,16 +412,14 @@
 		let table = winsockTable()
 		var handle = 0 as Count
 		lockScheduler(scheduler)
-		let count = __Raw.wrappingSub(__Raw.loadWord(group, offset: groupCountOffset), right: 1)
-		__Raw.storeWord(group, offset: groupCountOffset, value: count)
+		let count = addWord(group, offset: groupCountOffset, change: stepDown)
 		if count == afdGroupLastRoom 'wasFull'
 			groupPush(table, group: group)
 		end 'wasFull' else 'room'
-			if count == 0 and (__Raw.loadWord(group, offset: groupPreviousOffset) != 0 or __Raw.loadWord(group, offset: groupNextOffset) != 0) 'empty'
+			if count == 0 and (__Raw.loadWord(group, offset: groupPreviousOffset) != noGroup or __Raw.loadWord(group, offset: groupNextOffset) != noGroup) 'empty'
 				groupUnlink(table, group: group)
 				handle = __Raw.loadWord(group, offset: groupHandleOffset)
-				__Raw.storeWord(group, offset: groupNextOffset, value: __Raw.loadWord(table, offset: winsockSpareGroupsOffset))
-				__Raw.storeWord(table, offset: winsockSpareGroupsOffset, value: group)
+				listPush(table, head: winsockSpareGroupsOffset, item: group, link: groupNextOffset)
 			end 'empty'
 		end 'room'
 		unlockScheduler(scheduler)

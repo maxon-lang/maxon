@@ -370,7 +370,7 @@ function switchToScheduler(context Count, intent Count)
 	let left = threadCpuTime(context)
 	switchStacks(context, from: from, onto: threadBlockSwitch(context))
 	let gap = __Raw.wrappingSub(left, right: threadCpuTime(__Raw.threadContext()))
-	addWord(g, offset: greenCpuClockOffset, change: gap)
+	_ = addWord(g, offset: greenCpuClockOffset, change: gap)
 end 'switchToScheduler'
 
 // setGreenClockAside and takeGreenClockBack keep the scheduler's own work that runs on a green thread's stack out of its
@@ -433,7 +433,7 @@ function execute(context Count, entry Count, inherit bool)
 	if inherit 'inherit'
 		asked = __Raw.loadWord(proc, offset: procSliceAskedOffset)
 	end 'inherit' else 'own'
-		addWord(proc, offset: procSchedTickOffset, change: 1)
+		_ = addWord(proc, offset: procSchedTickOffset, change: 1)
 	end 'own'
 	__Raw.storeWord(proc, offset: procSliceAskedOffset, value: unset)
 	if __Raw.atomicExchange(g, offset: greenStatusOffset, value: greenRunning) == greenNotified 'permit'
@@ -690,8 +690,8 @@ function takeFreeGreen(scheduler Count, proc Count) returns Count
 	if proc != noProc 'own'
 		let g = __Raw.loadWord(proc, offset: procFreeGreensOffset)
 		if g != noGreen 'kept'
-			__Raw.storeWord(proc, offset: procFreeGreensOffset, value: __Raw.loadWord(g, offset: greenLinkOffset))
-			addWord(proc, offset: procFreeGreenCountOffset, change: stepDown)
+			listUnlinkFirst(proc, head: procFreeGreensOffset, first: g, link: greenLinkOffset)
+			_ = addWord(proc, offset: procFreeGreenCountOffset, change: stepDown)
 			stepCount(proc, offset: procRecycledOffset)
 			return g
 		end 'kept'
@@ -699,7 +699,7 @@ function takeFreeGreen(scheduler Count, proc Count) returns Count
 	lockScheduler(scheduler)
 	let g = __Raw.loadWord(scheduler, offset: schedFreeGreensOffset)
 	if g != noGreen 'shared'
-		__Raw.storeWord(scheduler, offset: schedFreeGreensOffset, value: __Raw.loadWord(g, offset: greenLinkOffset))
+		listUnlinkFirst(scheduler, head: schedFreeGreensOffset, first: g, link: greenLinkOffset)
 		stepCount(scheduler, offset: schedRecycledOffset)
 	end 'shared'
 	unlockScheduler(scheduler)
@@ -713,22 +713,18 @@ end 'takeFreeGreen'
 function putFreeGreen(scheduler Count, proc Count, g Count)
 	if proc == noProc 'shared'
 		lockScheduler(scheduler)
-		__Raw.storeWord(g, offset: greenLinkOffset, value: __Raw.loadWord(scheduler, offset: schedFreeGreensOffset))
-		__Raw.storeWord(scheduler, offset: schedFreeGreensOffset, value: g)
+		listPush(scheduler, head: schedFreeGreensOffset, item: g, link: greenLinkOffset)
 		unlockScheduler(scheduler)
 		return
 	end 'shared'
-	__Raw.storeWord(g, offset: greenLinkOffset, value: __Raw.loadWord(proc, offset: procFreeGreensOffset))
-	__Raw.storeWord(proc, offset: procFreeGreensOffset, value: g)
-	let kept = __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procFreeGreenCountOffset), right: 1)
-	__Raw.storeWord(proc, offset: procFreeGreenCountOffset, value: kept)
+	listPush(proc, head: procFreeGreensOffset, item: g, link: greenLinkOffset)
+	let kept = addWord(proc, offset: procFreeGreenCountOffset, change: 1)
 	if kept <= freeGreensKept then return
 	lockScheduler(scheduler)
 	for i in 0 upto freeGreensKept / 2 'spill'
 		let spilled = __Raw.loadWord(proc, offset: procFreeGreensOffset)
-		__Raw.storeWord(proc, offset: procFreeGreensOffset, value: __Raw.loadWord(spilled, offset: greenLinkOffset))
-		__Raw.storeWord(spilled, offset: greenLinkOffset, value: __Raw.loadWord(scheduler, offset: schedFreeGreensOffset))
-		__Raw.storeWord(scheduler, offset: schedFreeGreensOffset, value: spilled)
+		listUnlinkFirst(proc, head: procFreeGreensOffset, first: spilled, link: greenLinkOffset)
+		listPush(scheduler, head: schedFreeGreensOffset, item: spilled, link: greenLinkOffset)
 	end 'spill'
 	unlockScheduler(scheduler)
 	__Raw.storeWord(proc, offset: procFreeGreenCountOffset, value: __Raw.wrappingSub(kept, right: freeGreensKept / 2))
@@ -738,15 +734,15 @@ end 'putFreeGreen'
 function takeFreeStack(scheduler Count, proc Count) returns Count
 	let kept = __Raw.loadWord(proc, offset: procFreeStacksOffset)
 	if kept != noStack 'kept'
-		__Raw.storeWord(proc, offset: procFreeStacksOffset, value: __Raw.loadWord(kept, offset: pooledStackNextOffset))
-		addWord(proc, offset: procFreeStackCountOffset, change: stepDown)
+		listUnlinkFirst(proc, head: procFreeStacksOffset, first: kept, link: pooledStackNextOffset)
+		_ = addWord(proc, offset: procFreeStackCountOffset, change: stepDown)
 		return kept
 	end 'kept'
 	lockScheduler(scheduler)
 	let shared = __Raw.loadWord(scheduler, offset: schedFreeStacksOffset)
 	if shared != noStack 'shared'
-		__Raw.storeWord(scheduler, offset: schedFreeStacksOffset, value: __Raw.loadWord(shared, offset: pooledStackNextOffset))
-		addWord(scheduler, offset: schedFreeStackCountOffset, change: stepDown)
+		listUnlinkFirst(scheduler, head: schedFreeStacksOffset, first: shared, link: pooledStackNextOffset)
+		_ = addWord(scheduler, offset: schedFreeStackCountOffset, change: stepDown)
 	end 'shared'
 	unlockScheduler(scheduler)
 	if shared != noStack then return shared
@@ -761,20 +757,17 @@ function putFreeStack(scheduler Count, proc Count, stack Count)
 		releaseStack(stack)
 		return
 	end 'grew'
-	__Raw.storeWord(stack, offset: pooledStackNextOffset, value: __Raw.loadWord(proc, offset: procFreeStacksOffset))
-	__Raw.storeWord(proc, offset: procFreeStacksOffset, value: stack)
-	let kept = __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procFreeStackCountOffset), right: 1)
-	__Raw.storeWord(proc, offset: procFreeStackCountOffset, value: kept)
+	listPush(proc, head: procFreeStacksOffset, item: stack, link: pooledStackNextOffset)
+	let kept = addWord(proc, offset: procFreeStackCountOffset, change: 1)
 	if kept <= freeStacksKept then return
 	var released = noStack
 	lockScheduler(scheduler)
 	for i in 0 upto freeStacksKept / 2 'spill'
 		let spilled = __Raw.loadWord(proc, offset: procFreeStacksOffset)
-		__Raw.storeWord(proc, offset: procFreeStacksOffset, value: __Raw.loadWord(spilled, offset: pooledStackNextOffset))
+		listUnlinkFirst(proc, head: procFreeStacksOffset, first: spilled, link: pooledStackNextOffset)
 		let shared = __Raw.loadWord(scheduler, offset: schedFreeStackCountOffset)
 		if shared < schedStacksKept 'room'
-			__Raw.storeWord(spilled, offset: pooledStackNextOffset, value: __Raw.loadWord(scheduler, offset: schedFreeStacksOffset))
-			__Raw.storeWord(scheduler, offset: schedFreeStacksOffset, value: spilled)
+			listPush(scheduler, head: schedFreeStacksOffset, item: spilled, link: pooledStackNextOffset)
 			__Raw.storeWord(scheduler, offset: schedFreeStackCountOffset, value: __Raw.wrappingAdd(shared, right: 1))
 		end 'room' else 'full'
 			__Raw.storeWord(spilled, offset: pooledStackNextOffset, value: released)
@@ -804,7 +797,7 @@ function enterBlocking()
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
 	__Raw.storeWord(context, offset: contextSyscallOffset, value: set)
 	stepCount(proc, offset: procSyscallsOffset)
-	addWord(proc, offset: procSyscallTickOffset, change: 1)
+	_ = addWord(proc, offset: procSyscallTickOffset, change: 1)
 	__Raw.storeRelease(proc, offset: procThreadOffset, value: noThread)
 	_ = __Raw.atomicExchange(proc, offset: procStatusOffset, value: procSyscall)
 end 'enterBlocking'

@@ -169,18 +169,11 @@ function semAcquire(m Count, lifo bool)
 		end 'taken'
 		held = __Raw.loadAcquire(m, offset: mutexCountOffset)
 	end 'unit'
-	let head = __Raw.loadWord(m, offset: mutexHeadOffset)
-	if head == noGreen 'empty'
-		__Raw.storeWord(g, offset: greenMutexNextOffset, value: noGreen)
-		__Raw.storeWord(m, offset: mutexHeadOffset, value: g)
-		__Raw.storeWord(m, offset: mutexTailOffset, value: g)
-	end 'empty' else if lifo 'front'
-		__Raw.storeWord(g, offset: greenMutexNextOffset, value: head)
-		__Raw.storeWord(m, offset: mutexHeadOffset, value: g)
+	if lifo and __Raw.loadWord(m, offset: mutexHeadOffset) != noGreen 'front'
+		listPush(m, head: mutexHeadOffset, item: g, link: greenMutexNextOffset)
 	end 'front' else 'back'
 		__Raw.storeWord(g, offset: greenMutexNextOffset, value: noGreen)
-		__Raw.storeWord(__Raw.loadWord(m, offset: mutexTailOffset), offset: greenMutexNextOffset, value: g)
-		__Raw.storeWord(m, offset: mutexTailOffset, value: g)
+		fifoAppend(m, head: mutexHeadOffset, tail: mutexTailOffset, first: g, last: g, link: greenMutexNextOffset)
 	end 'back'
 	spinUnlock(m, offset: mutexQueueLockOffset)
 	// A release that dequeued this green thread readies it; one that comes before the park leaves a permit the park takes.
