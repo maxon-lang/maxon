@@ -30,32 +30,34 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 env:
-  # fetch-seed.sh downloads the seed-* pre-release that tools/scripts/seed-tag pins with gh.
+  # fetch-seed.sh downloads the seed-* pre-release that tools/scripts/seed-tag pins with gh, and `prepare` reads its run with it.
   GH_TOKEN: ${{ github.token }}
   SEEDS_PER_NIGHT: "20000"
   # 2026-01-01 in days since 1970-01-01.
   EPOCH_DAY: "20454"
 
 jobs:
-  # The range, decided once so that both hosts run the same seeds, and the arm64 Linux compiler, which only a compiler built
-  # from a seed can build, as arm64 Linux has no seed: the macOS seed (fetched) builds maxon-bin/, and that compiler builds itself for
-  # arm64-linux, as the arm64-compiler job of ci.yml does.
+  # The range, decided once so that both hosts run the same seeds.
   prepare:
-    runs-on: macos-latest
-    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       start: ${{ steps.range.outputs.start }}
       count: ${{ steps.range.outputs.count }}
     steps:
+      # The night is the day the run was created, not the clock's, so that a re-run after midnight UTC fuzzes the seeds its first
+      # attempt did.
       - name: Range
         id: range
         env:
           START: ${{ inputs.start }}
           COUNT: ${{ inputs.count }}
         run: |
-          day=$(( $(date -u +%s) / 86400 - EPOCH_DAY ))
+          created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.created_at | fromdateiso8601 / 86400 | floor')
+          day=$(( created - EPOCH_DAY ))
           start=${START:-$(( day * SEEDS_PER_NIGHT ))}
           count=${COUNT:-$SEEDS_PER_NIGHT}
           case "$start$count" in
@@ -66,78 +68,87 @@ jobs:
           echo "start=$start" >> "$GITHUB_OUTPUT"
           echo "count=$count" >> "$GITHUB_OUTPUT"
           echo "Seeds **$start** to **$(( start + count - 1 ))** ($count seeds), commit \`$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/checkout@v4
-      - name: Build the compiler from the seed
-        run: |
-          mkdir -p bin
-          ./tools/scripts/fetch-seed.sh
-          ./.bootstrap/maxon build --hash-env maxon-bin --output=bin/maxon
-      - name: Cross-build the compiler for arm64 Linux
-        env:
-          MAXON_RUN_CACHE_ROOT: "off"
-        run: ./bin/maxon build --hash-env maxon-bin --target=arm64-linux --output=bin/maxon-arm64-linux
-      - uses: actions/upload-artifact@v4
-        with:
-          name: maxon-arm64-linux
-          path: bin/maxon-arm64-linux
-          if-no-files-found: error
-          retention-days: 1
+
+  # The arm64 Linux compiler, which the x64 Linux seed builds, as arm64 Linux has no seed.
+  arm64-compiler:
+    uses: ./.github/workflows/arm64-compiler.yml
 
   macos-arm64:
     needs: prepare
     runs-on: macos-latest
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build the compiler from the seed
-        run: |
-          mkdir -p bin
-          ./tools/scripts/fetch-seed.sh
-          ./.bootstrap/maxon build --hash-env maxon-bin --output=bin/maxon
+        run: ./tools/gate.sh compiler
       - name: Fuzz
         env:
           START: ${{ needs.prepare.outputs.start }}
           COUNT: ${{ needs.prepare.outputs.count }}
           FUZZ_OUT: ${{ runner.temp }}/fuzz
         run: |
-          ./bin/maxon build tools/fuzzshards --output=bin/fuzzshards
-          ./bin/fuzzshards bin/maxon "$START" "$COUNT" --native
-      - uses: actions/upload-artifact@v4
+          ./maxon-bin/.maxon/maxon build tools/fuzzshards --output=bin/fuzzshards
+          ./bin/fuzzshards maxon-bin/.maxon/maxon "$START" "$COUNT" --native
+      - uses: actions/upload-artifact@v6
         if: failure()
         with:
           name: fuzz-failures-macos-arm64
           path: ${{ runner.temp }}/fuzz/failures
           if-no-files-found: ignore
           retention-days: 30
+          overwrite: true
 
   linux-arm64:
-    needs: prepare
+    needs: [prepare, arm64-compiler]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
         with:
           name: maxon-arm64-linux
           path: bin
-      # An artifact keeps no file mode. The compiler takes the name it has on every other host, so that the reproduction command
-      # is the same; it finds runtime/ and stdlib/ by walking up from bin/.
+      # An artifact keeps no file mode. The compiler takes the place it has on every other host, so that the reproduction command
+      # is the same; it finds runtime/ and stdlib/ by walking up from it.
       - name: Make the compiler executable
         run: |
-          mv bin/maxon-arm64-linux bin/maxon
-          chmod +x bin/maxon
+          mkdir -p maxon-bin/.maxon
+          mv bin/maxon-arm64-linux maxon-bin/.maxon/maxon
+          chmod +x maxon-bin/.maxon/maxon
       - name: Fuzz
         env:
           START: ${{ needs.prepare.outputs.start }}
           COUNT: ${{ needs.prepare.outputs.count }}
           FUZZ_OUT: ${{ runner.temp }}/fuzz
         run: |
-          ./bin/maxon build tools/fuzzshards --output=bin/fuzzshards
-          ./bin/fuzzshards bin/maxon "$START" "$COUNT" --native
-      - uses: actions/upload-artifact@v4
+          ./maxon-bin/.maxon/maxon build tools/fuzzshards --output=bin/fuzzshards
+          ./bin/fuzzshards maxon-bin/.maxon/maxon "$START" "$COUNT" --native
+      - uses: actions/upload-artifact@v6
         if: failure()
         with:
           name: fuzz-failures-linux-arm64
           path: ${{ runner.temp }}/fuzz/failures
           if-no-files-found: ignore
           retention-days: 30
+          overwrite: true
+
+  verdict:
+    if: always()
+    needs: [prepare, arm64-compiler, macos-arm64, linux-arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: tools/scripts/ci-verdict.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Verdict
+        id: verdict
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/scripts/ci-verdict.sh report "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"

@@ -1,8 +1,11 @@
-# The bounded re-run of ci.yml's jobs that GitHub never gave a runner: its arm64 macOS pool cancels a job it could not place
-# after about fifteen minutes, which says nothing about the code. tools/scripts/ci-verdict.sh decides, by the rule ci.yml's
-# job `verdict` published the attempt's status with: re-run only an attempt whose every gap is such a job, at most three
-# times, and never when a newer run of the branch exists, which a re-run would displace from the branch's concurrency group
-# (docs/COMPILER.md, "Continuous integration").
+# The bounded re-run of the jobs GitHub never gave a runner, for every workflow of the repository: its arm64 macOS pool cancels
+# a job it could not place after about fifteen minutes, which says nothing about the code. tools/scripts/ci-verdict.sh decides,
+# by the rule each workflow's job `verdict` reported the attempt with: re-run only an attempt of this repository's own commits
+# whose every gap is such a job, at most three times, and never when a newer run of the branch or a newer attempt exists, which
+# a re-run would displace from the branch's concurrency group (docs/COMPILER.md, "Continuous integration").
+#
+# `workflows` names every workflow but this one and a workflow that only another calls (workflow_call): test-workflows.sh fails
+# when one is missing. This one has no job `verdict`, as nothing re-runs it and its own failure is the red signal.
 #
 # A workflow_run workflow runs with this repository's token whatever ran before it, so it takes nothing from the run but
 # two numbers, through the environment, and runs only the helper of its own commit on the default branch.
@@ -10,20 +13,19 @@ name: ci-rerun
 
 on:
   workflow_run:
-    workflows: [ci]
+    workflows: [ci, docker, homebrew, install-script, nightly-fuzz, release, scale-rows, vscode-extension, website]
     types: [completed]
-    branches: [main, "release/**"]
 
 permissions:
   actions: write
 
 jobs:
   rerun:
-    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository
+    if: github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ github.sha }}
           sparse-checkout: tools/scripts/ci-verdict.sh

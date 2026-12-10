@@ -1,0 +1,31 @@
+# The compiler for an arm64 Linux job, which has no seed, kept as the artifact maxon-arm64-linux: the x64 Linux seed builds the
+# compiler of this commit (what `gate check` does first), and that compiler builds itself for arm64 Linux. The job that takes it
+# finds runtime/ and stdlib/ in its own checkout, as the compiler finds them by walking up from its executable. ci.yml and
+# nightly-fuzz.yml call it, so both build it one way; it has no run of its own, so no job `verdict` and no place in ci-rerun.yml.
+name: arm64-compiler
+
+on:
+  workflow_call:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # fetch-seed.sh downloads the pinned seed-* pre-release with gh.
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the compiler from the seed
+        run: ./tools/gate.sh compiler
+      - name: Cross-build the compiler for arm64 Linux
+        env:
+          MAXON_RUN_CACHE_ROOT: "off"
+        run: ./maxon-bin/.maxon/maxon build --hash-env maxon-bin --target=arm64-linux --output=bin/maxon-arm64-linux
+      - uses: actions/upload-artifact@v6
+        with:
+          name: maxon-arm64-linux
+          path: bin/maxon-arm64-linux
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true

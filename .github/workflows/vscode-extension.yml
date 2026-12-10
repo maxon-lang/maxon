@@ -16,7 +16,7 @@
 
 name: vscode-extension
 
-# Off until the extension starts `maxon lsp` (it still starts `lsp-server`): it runs only when started by hand, and every job is skipped.
+# Off until the extension starts `maxon lsp` (it still starts `lsp-server`): it runs only when started by hand, and every job but `verdict` is skipped.
 on:
   workflow_dispatch:
 
@@ -72,6 +72,7 @@ jobs:
         with:
           name: vsix
           path: vscode-extension/extension.vsix
+          overwrite: true
 
       - name: Publish to the VS Code Marketplace
         if: steps.gate.outputs.decision == 'publish'
@@ -100,3 +101,24 @@ jobs:
             exit 1
           fi
           npx ovsx publish extension.vsix -p "$OVSX_PAT"
+
+  verdict:
+    if: always()
+    needs: [publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: tools/scripts/ci-verdict.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Verdict
+        id: verdict
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/scripts/ci-verdict.sh report "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"

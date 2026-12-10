@@ -36,12 +36,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - name: Archive, seed slot, CI verdict and bench helper tests
+      - uses: actions/checkout@v5
+      - name: Archive, seed slot, CI verdict, workflow and bench helper tests
         run: |
           bash tools/scripts/test-archive.sh
           bash tools/scripts/test-seed-slot.sh
           bash tools/scripts/test-ci-verdict.sh
+          bash tools/scripts/test-workflows.sh
           python3 -I tools/scripts/test-bench-common.py
       - name: Gate, the part main
         run: ./tools/gate.sh check --part=main
@@ -102,7 +103,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Gate, the part fuzz
         run: ./tools/gate.sh check --part=fuzz
 
@@ -111,38 +112,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Gate, the part cross
         run: ./tools/gate.sh check --part=cross
 
-  # The compiler for the arm64 job, which has no seed: the seed builds the compiler of this commit (what `gate check` does first),
-  # and that compiler builds itself for arm64 Linux. The arm64 job runs it, and finds runtime/ and stdlib/ in its own checkout, as
-  # the compiler finds them by walking up from its executable. It does not wait for the gate: the workflow fails if the gate does.
+  # The compiler for the arm64 job, which has no seed. It does not wait for the gate: the workflow fails if the gate does.
   arm64-compiler:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build the compiler from the seed
-        run: ./tools/gate.sh compiler
-      - name: Cross-build the compiler for arm64 Linux
-        env:
-          MAXON_RUN_CACHE_ROOT: "off"
-        run: ./maxon-bin/.maxon/maxon build --hash-env maxon-bin --target=arm64-linux --output=bin/maxon-arm64-linux
-      - uses: actions/upload-artifact@v4
-        with:
-          name: maxon-arm64-linux
-          path: bin/maxon-arm64-linux
-          if-no-files-found: error
-          retention-days: 7
+    uses: ./.github/workflows/arm64-compiler.yml
 
   linux-arm64:
     needs: arm64-compiler
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
         with:
           name: maxon-arm64-linux
           path: bin
@@ -163,7 +147,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       # macOS gives a process the task of another (task_for_pid, which a test that samples its child asks for) only where
       # developer mode lets the developer tools debug: every program a runner builds carries get-task-allow, and the machine
       # must allow it, as maxon's lane does.
@@ -183,7 +167,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       # macOS gives a process the task of another (task_for_pid, which a test that samples its child asks for) only where
       # developer mode lets the developer tools debug: every program a runner builds carries get-task-allow, and the machine
       # must allow it, as maxon's lane does.
@@ -206,7 +190,7 @@ jobs:
         run: |
           git config --global core.autocrlf false
           git config --global core.longpaths true
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       # With the bash tools/gate.ps1 runs the scripts with, as its seed fetch unpacks with them.
       - name: Archive tests
         run: '& (.\tools\scripts\git-bash.ps1) tools/scripts/test-archive.sh'
@@ -226,24 +210,22 @@ jobs:
         run: |
           git config --global core.autocrlf false
           git config --global core.longpaths true
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       # The compiles for x64-linux, arm64-linux and arm64-macos.
       - name: Gate, the part cross
         run: .\tools\gate.ps1 check --host-only --part=cross
 
-  # The verdict of this attempt, from its jobs' records (tools/scripts/ci-verdict.sh): red when a lane failed or was cancelled
-  # after a runner took it, undecided when the only gaps are lanes GitHub never gave a runner, green otherwise. It is the commit
-  # status ci/main-verdict of the run's commit, which every reader of CI's verdict reads (docs/COMPILER.md, "Continuous
-  # integration"); `needs.*.result` cannot give it, as it reads a lane that never got a runner as neither failed nor cancelled.
-  # ci-rerun.yml re-runs an undecided attempt by the same rule, and this job is re-run with it. The script leaves this job out of
-  # the lanes by its name, VerdictJob.
+  # The verdict of this attempt, as every workflow's job `verdict` reports it (tools/scripts/ci-verdict.sh; docs/COMPILER.md,
+  # "Continuous integration"), and here also the commit status ci/main-verdict of the run's commit, which every reader of CI's
+  # verdict reads; a pull request's run tests a merge, not the commit, and posts none. `needs.*.result` cannot give it, as it reads
+  # a lane that never got a runner as neither failed nor cancelled.
   #
   # One issue stands for a red main, so that a run of failures notifies once when main breaks and once when it is green again: a
   # red verdict opens the issue when none is open and a green one closes it. Runs of main go one after another (the concurrency
   # group above) and a run covers every commit since the last decided one, which its summary and the issue it opens name. A run
   # that was replaced while it waited ran no job, this one included, and an undecided one says nothing about main.
   verdict:
-    if: always() && github.event_name != 'pull_request'
+    if: always()
     needs: [linux-x64, linux-x64-fuzz, linux-x64-cross, arm64-compiler, linux-arm64, macos-arm64, macos-arm64-cross, windows-x64, windows-x64-cross]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -253,20 +235,17 @@ jobs:
       issues: write
       statuses: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           sparse-checkout: tools/scripts/ci-verdict.sh
           sparse-checkout-cone-mode: false
-      - name: Publish the verdict
+          persist-credentials: false
+      - name: Verdict
         id: verdict
+        working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          state=$(bash tools/scripts/ci-verdict.sh publish "$GH_REPO" "$RUN_ID" "$RUN_ATTEMPT")
-          echo "state=$state" >> "$GITHUB_OUTPUT"
+        run: bash tools/scripts/ci-verdict.sh publish "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
       - name: Open or close the issue of a red main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
