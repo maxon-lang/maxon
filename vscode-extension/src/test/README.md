@@ -4,9 +4,10 @@ This directory contains tests for the Maxon VS Code extension.
 
 ## Test Structure
 
-- `runTest.ts` - Entry point for running tests using @vscode/test-electron. It opens the checkout
-  root as the workspace, and pins the language server to the compiler `MAXON_E2E_COMPILER` names. The
+- `runTest.ts` - Entry point for running tests using @vscode/test-electron. It opens a workspace of
+  two folders, the checkout root and the fixtures directory, and pins the language server to the compiler `MAXON_E2E_COMPILER` names. The
   suite refuses to run when it is unset or names no file.
+- `fixturesDirectory.ts` - where the fixture projects are staged, which `runTest.ts` opens as a folder
 - `processTree.ts` - Lists the running processes and holds `runTest.ts` until none of those using the
   temporary user-data directory is left
 - `suite/index.ts` - Mocha test suite configuration and test file discovery
@@ -17,6 +18,11 @@ This directory contains tests for the Maxon VS Code extension.
   `maxon/compiler` through the extension's one wrapper of it
 - `suite/old-compiler.test.ts` - a compiler that refuses `maxon lsp` (a program built to exit at once),
   named in the extension's one message while the server stays stopped
+- `suite/test-explorer.test.ts` - the Test Explorer and the spec suite driven through their run
+  profiles: the fixtures folder listed by `maxon test <folder> --list --json`, each root it reports run
+  from that root (a project with a nested project directory, two roots, a refused root, and a failure
+  shown at its `failedAt`), and a spec file of the checkout listed with its `feature` by
+  `spec-test --list --json`, run through its filter and read from its `--save-results` file
 - `unit/` - Tests of modules that do not import `vscode`, run under plain mocha by `npm run test:unit`
 
 ## Running Tests
@@ -37,7 +43,7 @@ This will:
 The end-to-end tests need a built compiler, because the compiler *is* the language server:
 `tools/gate.sh build` (`tools\gate.ps1 build` on Windows) builds `maxon-bin/.maxon/maxon`. Name the
 executable under test, under any file name, in `MAXON_E2E_COMPILER`; nothing is searched for. `runTest.ts`
-pins it by setting `maxon.serverPath` in a temporary `--user-data-dir`. The workspace is the checkout, so
+pins it by setting `maxon.serverPath` in a temporary `--user-data-dir`. The workspace's first folder is the checkout, so
 the compiler named passes the session to the checkout's own build where it is not that build itself
 (see "Serving a checkout" in `docs/CLI_REFERENCE.md`). `MAXON_E2E_GREP` limits the run to the
 cases whose full title matches that regular expression, for example `MAXON_E2E_GREP="Go to Definition" npm test`;
@@ -55,7 +61,8 @@ working directory.
 Each end-to-end case stages its own project under `<checkout>/temp/vscode-e2e/<case>/`, written to
 disk rather than edited into an unsaved buffer — a cross-file answer is read from disk. `temp/` is
 gitignored and carries a `.maxonignore`, so a fixture is in neither the repository nor any project
-walk rooted above it; the server roots the project at the fixture's own `build.maxon`, which is also
+walk rooted above it. The runner opens the directory as the workspace's second folder, which the Test
+Explorer lists by name, while its listing of the checkout skips it. The server roots the project at the fixture's own `build.maxon`, which is also
 what keeps it from climbing to the checkout root and indexing the whole tree.
 
 ## Test Coverage

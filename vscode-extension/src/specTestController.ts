@@ -1,43 +1,55 @@
-import { spawn, ChildProcessWithoutNullStreams } from 'child_process';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { NoCompilerMessage } from './compilerLocator';
 import { log } from './logger';
 import { SessionCompilerSource } from './sessionCompiler';
 import {
-	parseSpecContent,
-	parseSpecDirectory,
-	SpecFile,
-	SpecTestMarker
-} from './specParser';
-import { appendRunOutput, childList, pipeLines } from './testItems';
+	ListedSpecTest,
+	parseSpecListDocument,
+	parseSpecResults,
+	SpecFileSelection,
+	specFilters,
+	SpecListDocument,
+	SpecResult
+} from './specTestModel';
+import { appendRunOutput, childList, compilerSaid, runCompiler } from './testItems';
 import { untrustedRefusal } from './workspaceTrust';
+
+const SpecTestCommand = 'spec-test';
+const ListFlag = '--list';
+const JsonFlag = '--json';
+const OnlyFlag = '--only=';
+const FilterFlag = '--filter=';
+const SaveResultsFlag = '--save-results=';
+const CommandEchoPrefix = '> ';
+const SpecFileGlob = '*.md';
+const ResultsFileName = 'results.txt';
+const ScratchPrefix = 'maxon-spec-results-';
 
 interface SpecRunCompiler {
 	binary: string;
 	cwd: string;
 }
 
-// `spec-test` prints one verdict line per selected test on stdout — `PASS <spec>/<test>`,
-// `FAIL <spec>/<test>: <reason>`, `SKIP <spec>/<test>` or `NOTRUN <spec>/<test>` (`verdictLine` in
-// maxon-bin/Main.maxon) — then `<n> passed, <m> failed`. A failure's reason continues on the lines
-// after its verdict until the next verdict or the summary, and may be empty on the verdict line itself.
-const PASS_LINE_RE = /^PASS (\S+)$/;
-const FAIL_LINE_RE = /^FAIL (\S+):(?: (.*))?$/;
-const NOT_RUN_LINE_RE = /^(?:SKIP|NOTRUN) (\S+)$/;
-const SUMMARY_RE = /^\d+ passed, \d+ failed$/;
+export interface SpecTestController {
+	controller: vscode.TestController;
+	runProfile: vscode.TestRunProfile;
+	/** Lists the suite again; resolves once the tree holds the listing. */
+	discover(): Promise<void>;
+}
 
-/** The language spec suite of the checkout `maxon/compiler` names, run by the compiler it names. */
-export function registerSpecTestController(checkout: string, sessionCompiler: SessionCompilerSource): vscode.Disposable {
-	const specDir = path.join(checkout, 'specs');
+/** The language spec suite of the checkout `maxon/compiler` names, listed and run by the compiler it names. */
+export function registerSpecTestController(checkout: string, sessionCompiler: SessionCompilerSource): SpecTestController & { registration: vscode.Disposable; } {
 	const controller = vscode.tests.createTestController('maxonSpecTests', 'Maxon Spec Suite');
 
-	const specItems = new Map<string, vscode.TestItem>();
-	const testItemById = new Map<string, vscode.TestItem>();
-	const specByName = new Map<string, SpecFile>();
+	const fileItems = new Map<string, vscode.TestItem>();
+	const listedById = new Map<string, ListedSpecTest>();
+	let watcher: vscode.FileSystemWatcher | undefined;
+	let watchedRoot: string | undefined;
 
-	controller.createRunProfile('Maxon Compiler', vscode.TestRunProfileKind.Run, (req, tok) => runHandler(req, tok), true);
+	const runProfile = controller.createRunProfile('Maxon Compiler', vscode.TestRunProfileKind.Run, (req, tok) => runHandler(req, tok), true);
 
 	async function specRunCompiler(): Promise<SpecRunCompiler> {
 		const session = await sessionCompiler();
@@ -52,383 +64,267 @@ export function registerSpecTestController(checkout: string, sessionCompiler: Se
 		return { binary: session.path, cwd: checkout };
 	}
 
-	// Sync a single spec's tree node and child test items. Returns the count of
-	// child tests so the caller can produce a discovery summary.
-	function syncSpec(spec: SpecFile): number {
-		specByName.set(spec.specName, spec);
-		const specUri = vscode.Uri.file(spec.filePath);
+	async function listSuite(compiler: SpecRunCompiler, only: string[]): Promise<SpecListDocument> {
+		const args = [SpecTestCommand, ...only.map(file => `${OnlyFlag}${file}`), ListFlag, JsonFlag];
+		const outcome = await runCompiler({ compiler: compiler.binary, args, cwd: compiler.cwd });
+		if (outcome.kind === 'failedToStart') throw new Error(`Could not run ${compiler.binary}: ${outcome.error}`);
+		if (outcome.kind === 'cancelled') throw new Error('listSuite: a listing has no cancellation');
+		if (outcome.code !== 0) throw new Error(`spec-test could not list the suite (exit code ${outcome.code})${compilerSaid(outcome)}`);
 
-		let specItem = specItems.get(spec.specName);
-		if (!specItem) {
-			specItem = controller.createTestItem(spec.specName, spec.specName, specUri);
-			controller.items.add(specItem);
-			specItems.set(spec.specName, specItem);
-		}
-		specItem.description = spec.feature;
-
-		const childIds = new Set<string>();
-		for (const test of spec.tests) {
-			const id = `${spec.specName}/${test.name}`;
-			childIds.add(id);
-			let item = testItemById.get(id);
-			if (!item) {
-				item = controller.createTestItem(id, test.name, specUri);
-				testItemById.set(id, item);
-				specItem.children.add(item);
-			}
-			item.range = markerRange(test);
-		}
-		for (const child of childList(specItem)) {
-			if (!childIds.has(child.id)) {
-				specItem.children.delete(child.id);
-				testItemById.delete(child.id);
-			}
-		}
-		return spec.tests.length;
+		return parseSpecListDocument(outcome.stdout);
 	}
 
-	function refreshFromDisk(): void {
-		const specs = parseSpecDirectory(specDir);
-		const seenSpecs = new Set<string>();
-		let testCount = 0;
-
-		for (const spec of specs) {
-			seenSpecs.add(spec.specName);
-			testCount += syncSpec(spec);
+	/** Shows the listed tests, file by file; a file of `only` the listing does not name leaves the tree. */
+	function showListing(document: SpecListDocument, only: string[] | undefined): void {
+		const byFile = new Map<string, ListedSpecTest[]>();
+		for (const test of document.tests) {
+			const tests = byFile.get(test.file) ?? [];
+			tests.push(test);
+			byFile.set(test.file, tests);
 		}
 
-		for (const [name, item] of [...specItems]) {
-			if (!seenSpecs.has(name)) {
-				controller.items.delete(item.id);
-				specItems.delete(name);
-				specByName.delete(name);
-			}
+		const replaced = only ?? [...fileItems.keys()];
+		for (const file of replaced) {
+			if (!byFile.has(file)) removeFile(file);
 		}
-		log(`Discovered ${testCount} spec test(s) across ${seenSpecs.size} spec file(s)`);
+
+		for (const [file, tests] of byFile) showFile(document.root, file, tests);
+		watchRoot(document.root);
 	}
 
-	refreshFromDisk();
-	controller.refreshHandler = async () => { refreshFromDisk(); };
+	function showFile(root: string, file: string, tests: ListedSpecTest[]): void {
+		const uri = vscode.Uri.file(path.join(root, file));
+		let fileItem = fileItems.get(file);
+		if (!fileItem) {
+			fileItem = controller.createTestItem(file, file, uri);
+			controller.items.add(fileItem);
+			fileItems.set(file, fileItem);
+		}
+		fileItem.description = tests[0].feature;
 
-	const watcher = vscode.workspace.createFileSystemWatcher(
-		new vscode.RelativePattern(specDir, '*.md')
-	);
-	watcher.onDidChange(uri => refreshSingle(uri));
-	watcher.onDidCreate(uri => refreshSingle(uri));
-	watcher.onDidDelete(uri => removeSingle(uri));
+		for (const child of childList(fileItem)) listedById.delete(child.id);
 
-	function refreshSingle(uri: vscode.Uri): void {
+		const children = tests.map(test => {
+			const item = fileItem.children.get(test.key) ?? controller.createTestItem(test.key, test.name, uri);
+			const position = new vscode.Position(test.line - 1, 0);
+			item.range = new vscode.Range(position, position);
+			item.description = test.leftOut;
+			listedById.set(test.key, test);
+			return item;
+		});
+		fileItem.children.replace(children);
+	}
+
+	function removeFile(file: string): void {
+		const fileItem = fileItems.get(file);
+		if (!fileItem) return;
+
+		for (const child of childList(fileItem)) listedById.delete(child.id);
+		controller.items.delete(fileItem.id);
+		fileItems.delete(file);
+	}
+
+	// The listing names the spec directory, so the watcher follows its `root`.
+	function watchRoot(root: string): void {
+		if (watchedRoot === root) return;
+
+		watcher?.dispose();
+		watchedRoot = root;
+		watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, SpecFileGlob));
+		watcher.onDidChange(uri => void relist(uri));
+		watcher.onDidCreate(uri => void relist(uri));
+		watcher.onDidDelete(uri => removeFile(path.basename(uri.fsPath)));
+	}
+
+	async function relist(uri: vscode.Uri): Promise<void> {
+		const file = path.basename(uri.fsPath);
 		try {
-			const content = fs.readFileSync(uri.fsPath, 'utf8');
-			syncSpec(parseSpecContent(uri.fsPath, content));
+			showListing(await listSuite(await specRunCompiler(), [file]), [file]);
 		} catch (err) {
-			log(`Failed to refresh ${uri.fsPath}: ${err}`);
+			log(`Could not list the spec tests of ${uri.fsPath}: ${err instanceof Error ? err.message : err}`);
 		}
 	}
 
-	function removeSingle(uri: vscode.Uri): void {
-		const specName = path.basename(uri.fsPath, '.md');
-		const item = specItems.get(specName);
-		if (!item) return;
-		for (const child of childList(item)) testItemById.delete(child.id);
-		controller.items.delete(item.id);
-		specItems.delete(specName);
-		specByName.delete(specName);
+	async function discover(): Promise<void> {
+		try {
+			const document = await listSuite(await specRunCompiler(), []);
+			showListing(document, undefined);
+			log(`Listed ${document.tests.length} spec test(s) across ${fileItems.size} spec file(s)`);
+		} catch (err) {
+			log(`Could not list the spec suite: ${err instanceof Error ? err.message : err}`);
+		}
 	}
 
-	async function runHandler(
-		request: vscode.TestRunRequest,
-		token: vscode.CancellationToken
-	): Promise<void> {
+	controller.refreshHandler = () => discover();
+	void discover();
+
+	async function runHandler(request: vscode.TestRunRequest, token: vscode.CancellationToken): Promise<void> {
 		const run = controller.createTestRun(request);
-		const requested = collectRequested(request, controller, testItemById, specItems);
+		const requested = collectRequested(request);
 
-		const refusal = untrustedRefusal(vscode.workspace.isTrusted);
-		if (refusal) {
-			failAllRequested(run, requested, refusal);
-			run.end();
-			return;
-		}
-
-		let compiler: SpecRunCompiler;
 		try {
-			compiler = await specRunCompiler();
+			if (requested.items.length === 0) return;
+
+			const refusal = untrustedRefusal(vscode.workspace.isTrusted);
+			if (refusal) {
+				erroredAll(run, requested.items, refusal);
+				return;
+			}
+
+			let compiler: SpecRunCompiler;
+			try {
+				compiler = await specRunCompiler();
+			} catch (err) {
+				erroredAll(run, requested.items, `Could not learn which compiler runs the spec suite: ${err instanceof Error ? err.message : err}`);
+				return;
+			}
+
+			for (const item of requested.items) run.enqueued(item);
+			await runSelection(compiler, requested, run, token);
 		} catch (err) {
-			failAllRequested(run, requested, `Could not learn which compiler runs the spec suite: ${err instanceof Error ? err.message : err}`);
-			run.end();
-			return;
-		}
-
-		if (!fs.existsSync(compiler.binary)) {
-			const msg = `Compiler binary not found: ${compiler.binary}`;
-			log(msg);
-			vscode.window.showErrorMessage(msg);
-			run.end();
-			return;
-		}
-
-		if (requested.items.length === 0) {
-			run.end();
-			return;
-		}
-
-		for (const item of requested.items) run.enqueued(item);
-
-		const filters = buildFilters(requested, specByName);
-		try {
-			await runWithFilters(compiler, filters, requested, run, token);
-		} catch (err) {
-			log(`Test run failed: ${err}`);
+			log(`Spec run failed: ${err}`);
+			run.appendOutput(`Spec run failed: ${err}\r\n`);
 		} finally {
 			run.end();
 		}
 	}
 
-	return new vscode.Disposable(() => {
-		watcher.dispose();
-		controller.dispose();
-	});
-}
-
-function markerRange(test: SpecTestMarker): vscode.Range {
-	const pos = new vscode.Position(test.line, test.column);
-	return new vscode.Range(pos, pos);
-}
-
-interface RequestedTests {
-	items: vscode.TestItem[];
-	itemById: Map<string, vscode.TestItem>;
-	bySpec: Map<string, { all: boolean; tests: vscode.TestItem[]; }>;
-}
-
-function collectRequested(
-	request: vscode.TestRunRequest,
-	controller: vscode.TestController,
-	testItemById: Map<string, vscode.TestItem>,
-	specItems: Map<string, vscode.TestItem>
-): RequestedTests {
-	const exclude = new Set<string>();
-	for (const ex of request.exclude ?? []) exclude.add(ex.id);
-
-	const items: vscode.TestItem[] = [];
-	const itemById = new Map<string, vscode.TestItem>();
-	const bySpec = new Map<string, { all: boolean; tests: vscode.TestItem[]; }>();
-
-	const seedItems: vscode.TestItem[] = [];
-	if (request.include) {
-		seedItems.push(...request.include);
-	} else {
-		controller.items.forEach(i => seedItems.push(i));
+	interface RequestedTests {
+		items: vscode.TestItem[];
+		files: SpecFileSelection[];
+		wholeSuite: boolean;
 	}
 
-	for (const seed of seedItems) {
-		if (exclude.has(seed.id)) continue;
-		if (specItems.has(seed.id)) {
-			// Whole-spec selection
-			const specName = seed.id;
-			const tests: vscode.TestItem[] = [];
-			seed.children.forEach(child => {
-				if (!exclude.has(child.id)) tests.push(child);
-			});
-			if (tests.length === 0) continue;
-			items.push(...tests);
-			for (const t of tests) itemById.set(t.id, t);
-			bySpec.set(specName, { all: tests.length === seed.children.size, tests });
-		} else if (testItemById.has(seed.id)) {
-			const slash = seed.id.indexOf('/');
-			if (slash < 0) continue;
-			const specName = seed.id.slice(0, slash);
-			const entry = bySpec.get(specName) ?? { all: false, tests: [] };
-			entry.tests.push(seed);
-			bySpec.set(specName, entry);
-			items.push(seed);
-			itemById.set(seed.id, seed);
-		}
-	}
-
-	return { items, itemById, bySpec };
-}
-
-function buildFilters(
-	requested: RequestedTests,
-	specByName: Map<string, SpecFile>
-): string[] {
-	const coversEverySpec = specByName.size > 0
-		&& specByName.size === requested.bySpec.size
-		&& [...specByName.keys()].every(specName => requested.bySpec.get(specName)?.all === true);
-	if (coversEverySpec) {
-		return [];
-	}
-
-	const out: string[] = [];
-	for (const [specName, entry] of requested.bySpec) {
-		if (entry.all) {
-			out.push(`${specName}/`);
+	function collectRequested(request: vscode.TestRunRequest): RequestedTests {
+		const excluded = new Set((request.exclude ?? []).map(item => item.id));
+		const seeds: vscode.TestItem[] = [];
+		if (request.include) {
+			seeds.push(...request.include);
 		} else {
-			for (const test of entry.tests) out.push(test.id);
+			controller.items.forEach(item => seeds.push(item));
 		}
-	}
-	return out;
-}
 
-interface PendingFailure {
-	item: vscode.TestItem;
-	detail: string[];
-}
+		const byFile = new Map<string, Map<string, vscode.TestItem>>();
+		for (const seed of seeds) {
+			if (excluded.has(seed.id)) continue;
 
-interface ActiveRun {
-	requested: RequestedTests;
-	run: vscode.TestRun;
-	// A failure is reported when the process closes, because its reason may continue on later lines.
-	pendingFailures: Map<string, PendingFailure>;
-	failureDetailFor?: string;
-	reported: Set<string>;
-	// Without the summary the runner stopped early, so a test it printed no verdict for was not excluded:
-	// it is unaccounted for.
-	sawSummary: boolean;
-	stderr: string[];
-}
-
-async function runWithFilters(
-	compiler: SpecRunCompiler,
-	filters: string[],
-	requested: RequestedTests,
-	run: vscode.TestRun,
-	token: vscode.CancellationToken
-): Promise<void> {
-	const args = ['spec-test', ...filters.map(filter => `--filter=${filter}`)];
-	log(`Spawning ${compiler.binary} ${args.join(' ')}`);
-	run.appendOutput(`> ${compiler.binary} ${args.join(' ')}\r\n`);
-
-	let child: ChildProcessWithoutNullStreams;
-	try {
-		child = spawn(compiler.binary, args, { cwd: compiler.cwd });
-	} catch (err) {
-		log(`Failed to spawn: ${err}`);
-		failAllRequested(run, requested, `Failed to spawn compiler: ${err}`);
-		return;
-	}
-
-	const cancelSub = token.onCancellationRequested(() => {
-		try { child.kill(); } catch { /* ignore */ }
-	});
-
-	const active: ActiveRun = {
-		requested,
-		run,
-		pendingFailures: new Map(),
-		reported: new Set(),
-		sawSummary: false,
-		stderr: []
-	};
-
-	// Verdicts are on stdout only; stderr is shown, never parsed, so a note there cannot land inside a
-	// failure's reason.
-	pipeLines(child.stdout, makeVerdictLineHandler(active));
-	pipeLines(child.stderr, line => {
-		appendRunOutput(run, line);
-		active.stderr.push(line.trimEnd());
-	});
-
-	await new Promise<void>(resolve => {
-		child.on('close', code => {
-			cancelSub.dispose();
-			flushPendingDetails(active);
-			if (code !== 0 && code !== null && !token.isCancellationRequested) {
-				run.appendOutput(`\r\nProcess exited with code ${code}\r\n`);
+			const tests = listedById.has(seed.id) ? [seed] : childList(seed).filter(child => !excluded.has(child.id));
+			for (const item of tests) {
+				const file = listedTest(item).file;
+				const chosen = byFile.get(file) ?? new Map<string, vscode.TestItem>();
+				chosen.set(item.id, item);
+				byFile.set(file, chosen);
 			}
-			if (!token.isCancellationRequested) settleUnreported(active, code);
-			resolve();
-		});
-		child.on('error', err => {
-			cancelSub.dispose();
-			log(`Process error: ${err}`);
-			failAllRequested(run, requested, `Process error: ${err}`);
-			resolve();
-		});
-	});
-}
-
-function makeVerdictLineHandler(active: ActiveRun) {
-	const { requested, run } = active;
-	const verdictFor = (id: string): vscode.TestItem | undefined => {
-		active.failureDetailFor = undefined;
-		const item = requested.itemById.get(id);
-		if (item) active.reported.add(id);
-		return item;
-	};
-	return (line: string) => {
-		appendRunOutput(run, line);
-		const text = line.trimEnd();
-
-		const pass = PASS_LINE_RE.exec(text);
-		if (pass) {
-			const item = verdictFor(pass[1]);
-			if (item) run.passed(item);
-			return;
 		}
 
-		const fail = FAIL_LINE_RE.exec(text);
-		if (fail) {
-			const item = verdictFor(fail[1]);
-			if (item) {
-				active.pendingFailures.set(fail[1], { item, detail: fail[2] ? [fail[2]] : [] });
-				active.failureDetailFor = fail[1];
+		const files: SpecFileSelection[] = [];
+		const items: vscode.TestItem[] = [];
+		for (const [file, chosen] of byFile) {
+			const fileItem = fileItems.get(file);
+			if (!fileItem) throw new Error(`collectRequested: '${file}' is no listed spec file`);
+
+			files.push({ whole: chosen.size === fileItem.children.size, tests: [...chosen.values()].map(listedTest) });
+			items.push(...chosen.values());
+		}
+
+		const wholeSuite = byFile.size === fileItems.size && files.every(file => file.whole);
+		return { items, files, wholeSuite };
+	}
+
+	function listedTest(item: vscode.TestItem): ListedSpecTest {
+		const test = listedById.get(item.id);
+		if (!test) throw new Error(`The spec test item '${item.label}' is not a listed test`);
+		return test;
+	}
+
+	async function runSelection(compiler: SpecRunCompiler, requested: RequestedTests, run: vscode.TestRun, token: vscode.CancellationToken): Promise<void> {
+		const scratch = fs.mkdtempSync(path.join(os.tmpdir(), ScratchPrefix));
+		try {
+			const resultsFile = path.join(scratch, ResultsFileName);
+			const args = [
+				SpecTestCommand,
+				...specFilters(requested.files, requested.wholeSuite).map(filter => `${FilterFlag}${filter}`),
+				`${SaveResultsFlag}${resultsFile}`
+			];
+			log(`Running ${compiler.binary} ${args.join(' ')} in ${compiler.cwd}`);
+			run.appendOutput(`${CommandEchoPrefix}${compiler.binary} ${args.join(' ')}\r\n`);
+
+			for (const item of requested.items) run.started(item);
+
+			const output = (line: string) => appendRunOutput(run, line);
+			const outcome = await runCompiler({ compiler: compiler.binary, args, cwd: compiler.cwd, token, onStdoutLine: output, onStderrLine: output });
+			switch (outcome.kind) {
+				case 'cancelled':
+					return;
+				case 'failedToStart':
+					erroredAll(run, requested.items, `Could not run ${compiler.binary}: ${outcome.error}`);
+					return;
+				case 'exited':
+					break;
+				default:
+					throw new Error(`runSelection: unhandled compiler outcome ${JSON.stringify(outcome)}`);
 			}
-			return;
-		}
 
-		const notRun = NOT_RUN_LINE_RE.exec(text);
-		if (notRun) {
-			const item = verdictFor(notRun[1]);
-			if (item) run.skipped(item);
-			return;
-		}
+			let results: SpecResult[];
+			try {
+				results = parseSpecResults(fs.readFileSync(resultsFile, 'utf8'), resultsFile);
+			} catch (err) {
+				const reason = err instanceof Error ? err.message : String(err);
+				erroredAll(run, requested.items, `spec-test exited with code ${outcome.code} without results this extension could read (${reason})${compilerSaid(outcome)}`);
+				return;
+			}
 
-		if (SUMMARY_RE.test(text)) {
-			active.failureDetailFor = undefined;
-			active.sawSummary = true;
-			return;
+			reportResults(results, requested.items, run);
+		} finally {
+			fs.rmSync(scratch, { recursive: true, force: true });
 		}
+	}
 
-		if (active.failureDetailFor && text.trim().length > 0) {
-			active.pendingFailures.get(active.failureDetailFor)?.detail.push(text);
+	function reportResults(results: SpecResult[], items: vscode.TestItem[], run: vscode.TestRun): void {
+		const byKey = new Map(results.map(result => [result.key, result]));
+
+		for (const item of items) {
+			const result = byKey.get(item.id);
+			if (!result) {
+				run.errored(item, new vscode.TestMessage('spec-test saved no result for this test.'));
+				continue;
+			}
+
+			switch (result.outcome) {
+				case 'passed':
+					run.passed(item);
+					break;
+				case 'failed': {
+					const message = new vscode.TestMessage(result.detail || 'Test failed');
+					if (item.uri && item.range) message.location = new vscode.Location(item.uri, item.range);
+					run.failed(item, message);
+					break;
+				}
+				case 'skipped':
+					run.skipped(item);
+					break;
+				case 'manual':
+					appendRunOutput(run, `${item.id}: run by hand, so spec-test left it out`);
+					run.skipped(item);
+					break;
+				default:
+					throw new Error(`reportResults: unhandled spec outcome ${JSON.stringify(result.outcome)}`);
+			}
 		}
+	}
+
+	return {
+		controller,
+		runProfile,
+		discover,
+		registration: new vscode.Disposable(() => {
+			watcher?.dispose();
+			controller.dispose();
+		})
 	};
 }
 
-function flushPendingDetails(active: ActiveRun) {
-	for (const [, pf] of active.pendingFailures) {
-		const message = new vscode.TestMessage(
-			pf.detail.length > 0 ? pf.detail.join('\n') : 'Test failed'
-		);
-		if (pf.item.uri && pf.item.range) {
-			message.location = new vscode.Location(pf.item.uri, pf.item.range);
-		}
-		active.run.failed(pf.item, message);
-	}
-	active.pendingFailures.clear();
-}
-
-// A requested test with no verdict in a run that reached its summary was passed over on this host, so it is
-// skipped. A run the runner refused — a filter that selected nothing here among them — never reaches its
-// summary, and each unreported test is errored with the runner's stderr. Which tests this host passes over
-// is left to the runner: a copy of its markers here would drift from it.
-function settleUnreported(active: ActiveRun, code: number | null): void {
-	const said = active.stderr.filter(line => line.length > 0).join('\n');
-	const unreported = `spec-test exited with code ${code} before reporting this test`;
-	const reason = said.length > 0 ? `${unreported}:\n${said}` : `${unreported}; its output is in the run log.`;
-	for (const item of active.requested.items) {
-		if (active.reported.has(item.id)) continue;
-
-		if (active.sawSummary) {
-			active.run.skipped(item);
-		} else {
-			active.run.errored(item, new vscode.TestMessage(reason));
-		}
-	}
-}
-
-function failAllRequested(run: vscode.TestRun, requested: RequestedTests, message: string): void {
-	for (const item of requested.items) run.errored(item, new vscode.TestMessage(message));
+function erroredAll(run: vscode.TestRun, items: vscode.TestItem[], text: string): void {
+	const message = new vscode.TestMessage(text);
+	for (const item of items) run.errored(item, message);
 }

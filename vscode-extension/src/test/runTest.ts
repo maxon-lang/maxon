@@ -2,11 +2,13 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { runTests } from '@vscode/test-electron';
+import { fixturesDirectory } from './fixturesDirectory';
 import { removeWhenReleased } from './processTree';
 
 const PinnedCompilerVariable = 'MAXON_E2E_COMPILER';
 const ServerPathSetting = 'maxon.serverPath';
 const VsCodeCacheDirectory = '.vscode-test';
+const WorkspaceFileName = 'maxon-e2e.code-workspace';
 
 async function main() {
     try {
@@ -47,6 +49,12 @@ async function main() {
         fs.mkdirSync(path.join(userDataDir, 'User'));
         fs.writeFileSync(path.join(userDataDir, 'User', 'settings.json'), JSON.stringify({ [ServerPathSetting]: compiler }));
 
+        // The checkout is the first folder, which the language server routes the session by. The fixtures
+        // are a second, because the Test Explorer lists each folder through the compiler, and the checkout's
+        // listing skips them.
+        const workspaceFile = path.join(userDataDir, WorkspaceFileName);
+        fs.writeFileSync(workspaceFile, JSON.stringify({ folders: [{ path: workspacePath }, { path: fixturesDirectory(workspacePath) }] }));
+
         let runFailure: unknown;
         try {
             await runTests({
@@ -57,7 +65,7 @@ async function main() {
                 extensionTestsPath,
                 extensionTestsEnv: inheritedEditorEnv,
                 launchArgs: [
-                    workspacePath,
+                    workspaceFile,
                     '--disable-extensions',
                     `--user-data-dir=${userDataDir}`
                 ]

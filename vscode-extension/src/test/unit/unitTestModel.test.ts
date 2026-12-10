@@ -1,135 +1,240 @@
 import * as assert from 'assert';
-import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import {
-	fileStamp,
-	isIgnoredDirectory,
-	isProgramSource,
-	isTestFileName,
-	isUnchangedSince,
-	listedTestFor,
-	parseTestDeclarations,
+	ListedRoot,
+	listsWholeRoot,
 	parseTestListDocument,
 	parseTestRunDocument,
-	pathKey,
+	printedDocument,
+	reportedPath,
 	resultKey,
 	TestResult,
-	testBuildDirectory,
 	testFilterFor,
 	testKey,
-	testRunTarget,
 	verdictFor
 } from '../../unitTestModel';
 
-// `tests/test-fixtures/json-face/expected.txt`: what `maxon test --json` printed for a real run.
-const JSON_FACE_DOCUMENT = '{"total":2,"passed":1,"failed":1,"files":1,"results":[{"file":"tests/test-fixtures/json-face/parity.maxtest","name":"halving four gives two","symbol":"__test_halving_four_gives_two","line":14,"state":"passed"},{"file":"tests/test-fixtures/json-face/parity.maxtest","name":"halving five gives three","symbol":"__test_halving_five_gives_three","line":19,"state":"failed","output":"FAIL parity.maxtest:20: Expect.equal\\n  expected: 3\\n  received: 2"}]}\n';
+// The documents below are what `maxon test` printed for real runs, in a workspace folder of four
+// projects, with that folder written for this host in place of WORKSPACE:
+// - `bad/bad.maxproj` does not compile;
+// - `one/` holds `calc/calc.maxtest` and, below a nested project file `sub/sub.maxproj` that is no project's,
+//   `sub/inner.maxtest`;
+// - `three/m/m.maxtest` does not parse;
+// - `two/lib/lib.maxtest` holds a test that `#if` leaves out of every target.
+const WORKSPACE = path.resolve('/workspace');
+const ONE = path.join(WORKSPACE, 'one');
+const CALC = path.join(ONE, 'calc', 'calc.maxtest');
 
-const TEST_LIST_DOCUMENT = '{"binary":"C:\\\\workspace\\\\probe\\\\.maxon\\\\test\\\\maxon-test.exe","tests":[{"file":"probe/lib.maxtest","name":"doubling passes","symbol":"__test_doubling_passes","line":1,"select":"|0|"},{"file":"probe/lib.maxtest","name":"doubling fails","symbol":"__test_doubling_fails","line":5,"select":"|1|"}]}\n';
+function written(document: string, workspace: string): string {
+	return document.split('WORKSPACE').join(JSON.stringify(workspace).slice(1, -1));
+}
+
+// `maxon test WORKSPACE --list --json`, run in WORKSPACE.
+const WORKSPACE_LISTING = '{"root":"WORKSPACE","tests":[],"roots":['
+	+ '{"root":"WORKSPACE/bad","refused":"error E3005: WORKSPACE/bad/bad.maxproj:6:2: Cannot return \'String\' from function declared to return \'ExitCode\'\\n'
+	+ 'error: bad.maxproj could not be built — the reason is above\\n"},'
+	+ '{"root":"WORKSPACE/one","tests":['
+	+ '{"file":"one/calc/calc.maxtest","name":"doubles two","symbol":"__test_doubles_two","line":5,"select":"|0|"},'
+	+ '{"file":"one/calc/calc.maxtest","name":"helper fails","symbol":"__test_helper_fails","line":9,"select":"|1|"},'
+	+ '{"file":"one/calc/calc.maxtest","name":"another error is thrown","symbol":"__test_another_error_is_thrown","line":22,"select":"|2|"},'
+	+ '{"file":"one/sub/inner.maxtest","name":"inner one","symbol":"__test_inner_one","line":1,"select":"|3|"}]},'
+	+ '{"root":"WORKSPACE/three","refused":"error E2004: WORKSPACE/three/m/m.maxtest:2:29: Expected expression but got \'\\\\n\'\\n"},'
+	+ '{"root":"WORKSPACE/two","tests":['
+	+ '{"file":"two/lib/lib.maxtest","name":"two is two","symbol":"__test_two_is_two","line":1,"select":"|0|"},'
+	+ '{"file":"two/lib/lib.maxtest","name":"no target builds this","symbol":"__test_no_target_builds_this","line":7,"leftOut":true}]}]}\n';
+
+// `maxon test WORKSPACE/one/calc --list --json`, run in that directory, below its root.
+const BELOW_ROOT_LISTING = '{"root":"WORKSPACE/one","tests":['
+	+ '{"file":"calc.maxtest","name":"doubles two","symbol":"__test_doubles_two","line":5,"select":"|0|"},'
+	+ '{"file":"calc.maxtest","name":"helper fails","symbol":"__test_helper_fails","line":9,"select":"|1|"}],'
+	+ '"roots":[{"root":"WORKSPACE/one","tests":['
+	+ '{"file":"calc.maxtest","name":"doubles two","symbol":"__test_doubles_two","line":5,"select":"|0|"},'
+	+ '{"file":"calc.maxtest","name":"helper fails","symbol":"__test_helper_fails","line":9,"select":"|1|"}]}]}\n';
+
+// `maxon test WORKSPACE/one --list --json` of an empty directory, which exits 1.
+const EMPTY_LISTING = '{"root":"WORKSPACE","tests":[],"roots":[]}\n';
+
+// `maxon test WORKSPACE/one --json`, run in that root. The helper's assertion is on line 2, and the test's
+// call of the helper on line 11; `refuse()` throws on line 19 and is called on line 23.
+const REPORT = '{"root":"WORKSPACE/one","total":4,"passed":2,"failed":2,"files":2,"compiled":true,"compileMs":69,"runMs":5,"results":['
+	+ '{"file":"calc/calc.maxtest","name":"doubles two","symbol":"__test_doubles_two","line":5,"state":"passed","nanos":83},'
+	+ '{"file":"calc/calc.maxtest","name":"helper fails","symbol":"__test_helper_fails","line":9,"state":"failed","nanos":1542,'
+	+ '"failedAt":{"file":"calc/calc.maxtest","line":11},"output":"FAIL calc/calc.maxtest:2: Expect.equal\\n  expected: 5\\n  received: 4",'
+	+ '"hashSeed":"3e2e450ae8ae45d4","hashTier":"aes"},'
+	+ '{"file":"calc/calc.maxtest","name":"another error is thrown","symbol":"__test_another_error_is_thrown","line":22,"state":"failed","nanos":542,'
+	+ '"threw":{"errorType":"Refusal","errorCase":"refused","file":"calc/calc.maxtest","line":23},"failedAt":{"file":"calc/calc.maxtest","line":23},'
+	+ '"hashSeed":"3e2e450ae8ae45d4","hashTier":"aes"},'
+	+ '{"file":"sub/inner.maxtest","name":"inner one","symbol":"__test_inner_one","line":1,"state":"passed","nanos":42}]}\n';
+
+// `maxon test WORKSPACE/one --json --filter=nothing-matches`, which exits 1.
+const NOTHING_RAN = '{"root":"WORKSPACE/one","reason":"no test matched \'nothing-matches\'","total":0,"passed":0,"failed":0,"files":0,'
+	+ '"compiled":true,"compileMs":0,"runMs":0,"results":[]}\n';
 
 function result(fields: Partial<TestResult>): TestResult {
-	return { file: 'a.maxtest', name: 'a test', symbol: '__test_a_test', line: 1, state: 'passed', ...fields };
+	return { file: 'a.maxtest', name: 'a test', line: 1, state: 'passed', ...fields };
 }
 
-function withTree(files: string[], body: (root: string) => void): void {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maxon-unit-test-model-'));
-	try {
-		for (const file of files) {
-			const full = path.join(root, file);
-			fs.mkdirSync(path.dirname(full), { recursive: true });
-			fs.writeFileSync(full, '');
-		}
-		body(root);
-	} finally {
-		fs.rmSync(root, { recursive: true, force: true });
-	}
+function listed(roots: ListedRoot[], root: string): ListedRoot {
+	const found = roots.find(one => path.resolve(one.root) === root);
+	assert.ok(found, `no root ${root} among ${roots.map(one => one.root).join(', ')}`);
+	return found;
 }
 
-suite('parseTestDeclarations', () => {
-	test('finds each declaration with its zero-based position', () => {
-		const source = [
-			'function halve(n Tally) returns Tally',
-			'\treturn n / 2',
-			"end 'halve'",
-			'',
-			"test 'halving four gives two'",
-			'\ttry Expect.equal(halve(4) as AssertedInt, expected: 2)',
-			"end 'halving four gives two'",
-			'',
-			"  test 'indented, with a comma'",
-			"end 'indented, with a comma'"
-		].join('\r\n');
+suite('parseTestListDocument', () => {
+	test('reads each root of a workspace folder: the tests of each, and why the others were refused', () => {
+		const roots = parseTestListDocument(written(WORKSPACE_LISTING, WORKSPACE), WORKSPACE);
 
-		assert.deepStrictEqual(parseTestDeclarations(source), [
-			{ name: 'halving four gives two', line: 4, column: 0 },
-			{ name: 'indented, with a comma', line: 8, column: 2 }
+		assert.deepStrictEqual(roots.map(one => [path.resolve(one.root), one.kind]), [
+			[path.join(WORKSPACE, 'bad'), 'refused'],
+			[ONE, 'listed'],
+			[path.join(WORKSPACE, 'three'), 'refused'],
+			[path.join(WORKSPACE, 'two'), 'listed']
+		]);
+
+		const bad = listed(roots, path.join(WORKSPACE, 'bad'));
+		assert.match(bad.kind === 'refused' ? bad.problem : '', /^error E3005: .*bad\.maxproj could not be built/s);
+		const three = listed(roots, path.join(WORKSPACE, 'three'));
+		assert.match(three.kind === 'refused' ? three.problem : '', /^error E2004: .*m\.maxtest:2:29: Expected expression/);
+	});
+
+	test('a test is named by its absolute file, its name and its line, and the nested project\'s tests are the outer root\'s', () => {
+		const one = listed(parseTestListDocument(written(WORKSPACE_LISTING, WORKSPACE), WORKSPACE), ONE);
+
+		assert.deepStrictEqual(one.kind === 'listed' && one.tests, [
+			{ file: CALC, name: 'doubles two', line: 5, leftOut: false },
+			{ file: CALC, name: 'helper fails', line: 9, leftOut: false },
+			{ file: CALC, name: 'another error is thrown', line: 22, leftOut: false },
+			{ file: path.join(ONE, 'sub', 'inner.maxtest'), name: 'inner one', line: 1, leftOut: false }
 		]);
 	});
 
-	test('skips comments, empty names and repeats', () => {
-		const source = [
-			"// test 'in a line comment'",
-			"/* test 'on the comment line'",
-			"test 'inside a block comment'",
-			"*/ test 'after the comment closes mid-line'",
-			"let s = \"/*\"",
-			"test ''",
-			"test 'real'",
-			"test 'real'",
-			"let test = 1"
-		].join('\n');
+	test('marks the test #if leaves out', () => {
+		const two = listed(parseTestListDocument(written(WORKSPACE_LISTING, WORKSPACE), WORKSPACE), path.join(WORKSPACE, 'two'));
+		assert.deepStrictEqual(two.kind === 'listed' && two.tests.map(test => [test.name, test.leftOut]), [['two is two', false], ['no target builds this', true]]);
+	});
 
-		assert.deepStrictEqual(parseTestDeclarations(source), [{ name: 'real', line: 6, column: 0 }]);
+	test('reads the paths of a listing made below its root as below the directory it was made in', () => {
+		const roots = parseTestListDocument(written(BELOW_ROOT_LISTING, WORKSPACE), path.join(ONE, 'calc'));
+		const one = listed(roots, ONE);
+		assert.deepStrictEqual(one.kind === 'listed' && one.tests.map(test => test.file), [CALC, CALC]);
+	});
+
+	test('reads the listing of a directory that holds no test', () => {
+		assert.deepStrictEqual(parseTestListDocument(written(EMPTY_LISTING, WORKSPACE), WORKSPACE), []);
+	});
+
+	test('refuses a listing without roots, or a root without an absolute path, its tests or why it was refused', () => {
+		assert.throws(() => parseTestListDocument('{"root":"/w","tests":[]}', WORKSPACE), /"roots"/);
+		assert.throws(() => parseTestListDocument('{"roots":[{"root":"one","tests":[]}]}', WORKSPACE), /absolute "root"/);
+		const root = JSON.stringify(ONE);
+		assert.throws(() => parseTestListDocument(`{"roots":[{"root":${root}}]}`, WORKSPACE), /neither its "tests" nor why/);
+		assert.throws(() => parseTestListDocument(`{"roots":[{"root":${root},"tests":[],"refused":"x"}]}`, WORKSPACE), /neither its "tests" nor why/);
+	});
+
+	test('refuses a test that is neither selectable nor left out, or is both', () => {
+		const rootOf = (test: string) => `{"roots":[{"root":${JSON.stringify(ONE)},"tests":[${test}]}]}`;
+		assert.throws(() => parseTestListDocument(rootOf('{"file":"a.maxtest","name":"a","line":1}'), WORKSPACE), /neither selectable nor left out/);
+		assert.throws(() => parseTestListDocument(rootOf('{"file":"a.maxtest","name":"a","line":1,"select":"|0|","leftOut":true}'), WORKSPACE), /neither selectable nor left out/);
+		assert.throws(() => parseTestListDocument(rootOf('{"file":"a.maxtest","name":"a","select":"|0|"}'), WORKSPACE), /file, name and line/);
+	});
+
+	test('refuses text that is not the document', () => {
+		assert.throws(() => parseTestListDocument('error E2001: a.maxtest:2:27: trailing whitespace; remove it', WORKSPACE));
+	});
+});
+
+suite('listsWholeRoot', () => {
+	test('a listing made at or above a root names all of its tests, and one made below it does not', () => {
+		assert.strictEqual(listsWholeRoot(WORKSPACE, ONE), true);
+		assert.strictEqual(listsWholeRoot(ONE, ONE), true);
+		assert.strictEqual(listsWholeRoot(path.join(ONE, 'calc'), ONE), false);
+		assert.strictEqual(listsWholeRoot(path.join(WORKSPACE, 'two'), ONE), false);
+		assert.strictEqual(listsWholeRoot(ONE, path.join(WORKSPACE, '..one')), false);
+	});
+});
+
+suite('reportedPath', () => {
+	test('is the file below the root with forward slashes, as a run of the root reports it', () => {
+		const report = parseTestRunDocument(written(REPORT, WORKSPACE));
+		assert.strictEqual(reportedPath(CALC, ONE), report.results[0].file);
+		assert.strictEqual(reportedPath(path.join(ONE, 'sub', 'inner.maxtest'), ONE), report.results[3].file);
 	});
 });
 
 suite('parseTestRunDocument', () => {
-	test('reads a real report', () => {
-		const document = parseTestRunDocument(JSON_FACE_DOCUMENT);
-		assert.strictEqual(document.total, 2);
-		assert.deepStrictEqual(document.results.map(r => [r.name, r.state]), [
-			['halving four gives two', 'passed'],
-			['halving five gives three', 'failed']
+	test('reads a real report, with the root it compiled the tests from', () => {
+		const document = parseTestRunDocument(written(REPORT, WORKSPACE));
+
+		assert.strictEqual(path.resolve(document.root), ONE);
+		assert.strictEqual(document.reason, undefined);
+		assert.deepStrictEqual(document.results.map(r => [r.file, r.name, r.state, r.failedAt?.line]), [
+			['calc/calc.maxtest', 'doubles two', 'passed', undefined],
+			['calc/calc.maxtest', 'helper fails', 'failed', 11],
+			['calc/calc.maxtest', 'another error is thrown', 'failed', 23],
+			['sub/inner.maxtest', 'inner one', 'passed', undefined]
 		]);
 	});
 
-	test('reads the report of a run that found nothing', () => {
-		const document = parseTestRunDocument('{"reason":"no test matched \'x\'","total":0,"passed":0,"failed":0,"files":0,"results":[]}');
-		assert.strictEqual(document.reason, "no test matched 'x'");
+	test('reads the report of a run that ran nothing', () => {
+		assert.strictEqual(parseTestRunDocument(written(NOTHING_RAN, WORKSPACE)).reason, "no test matched 'nothing-matches'");
 	});
 
 	test('refuses an unknown state', () => {
-		assert.throws(() => parseTestRunDocument('{"results":[{"file":"a","name":"b","state":"exploded"}]}'), /unknown state 'exploded'/);
+		assert.throws(() => parseTestRunDocument(`{"root":${JSON.stringify(ONE)},"results":[{"file":"a","name":"b","line":1,"state":"exploded"}]}`), /unknown state 'exploded'/);
 	});
 
-	test('refuses a document without results', () => {
-		assert.throws(() => parseTestRunDocument('{"total":0}'), /"results"/);
+	test('refuses a document without results or without its root', () => {
+		assert.throws(() => parseTestRunDocument(`{"root":${JSON.stringify(ONE)},"total":0}`), /"results"/);
+		assert.throws(() => parseTestRunDocument('{"results":[]}'), /"root"/);
 		assert.throws(() => parseTestRunDocument('compile failed'));
+	});
+
+	test('refuses a thrown error, or a failedAt, that does not say where', () => {
+		const resultWith = (field: string) => `{"root":${JSON.stringify(ONE)},"results":[{"file":"a","name":"b","line":1,"state":"failed",${field}}]}`;
+		assert.throws(() => parseTestRunDocument(resultWith('"threw":{"errorType":"E","errorCase":"c"}')), /thrown error/);
+		assert.throws(() => parseTestRunDocument(resultWith('"failedAt":{"file":"a"}')), /"failedAt"/);
+		assert.throws(() => parseTestRunDocument(resultWith('"failedAt":{"file":"a","line":0}')), /"failedAt"/);
+	});
+});
+
+suite('printedDocument', () => {
+	test('exit codes 0 and 1 print a document, and any other none', () => {
+		assert.strictEqual(printedDocument(0), true);
+		assert.strictEqual(printedDocument(1), true);
+		assert.strictEqual(printedDocument(2), false);
+		assert.strictEqual(printedDocument(null), false);
 	});
 });
 
 suite('verdictFor', () => {
-	const cwd = path.resolve('/workspace');
-	const testFile = path.join(cwd, 'tests', 'parity.maxtest');
+	const results = () => parseTestRunDocument(written(REPORT, WORKSPACE)).results;
 
 	test('a pass carries its duration in milliseconds', () => {
-		assert.deepStrictEqual(verdictFor(result({ nanos: 2_500_000 }), testFile, cwd), { kind: 'passed', durationMs: 2.5 });
-		assert.deepStrictEqual(verdictFor(result({}), testFile, cwd), { kind: 'passed', durationMs: undefined });
+		assert.deepStrictEqual(verdictFor(results()[0], ONE), { kind: 'passed', durationMs: 0.000083 });
+		assert.deepStrictEqual(verdictFor(result({}), ONE), { kind: 'passed', durationMs: undefined });
 	});
 
-	test('a failed assertion points at the assertion line', () => {
-		const failed = parseTestRunDocument(JSON_FACE_DOCUMENT).results[1];
-		assert.deepStrictEqual(verdictFor(failed, testFile, cwd), {
+	test('a failure in a helper is located at the test\'s call of the helper, and says what the test printed', () => {
+		assert.deepStrictEqual(verdictFor(results()[1], ONE), {
 			kind: 'failed',
-			message: 'FAIL parity.maxtest:20: Expect.equal\n  expected: 3\n  received: 2',
-			durationMs: undefined,
-			location: { file: testFile, line: 19 }
+			message: 'FAIL calc/calc.maxtest:2: Expect.equal\n  expected: 5\n  received: 4',
+			durationMs: 0.001542,
+			location: { file: CALC, line: 10 }
 		});
 	});
 
-	test('an assertion in another file does not move the location', () => {
-		const verdict = verdictFor(result({ state: 'failed', output: 'FAIL helpers.maxon:3: Expect.equal' }), testFile, cwd);
-		assert.strictEqual(verdict.kind === 'failed' && verdict.location, undefined);
+	test('an uncaught error is named, and located at the call that raised it', () => {
+		assert.deepStrictEqual(verdictFor(results()[2], ONE), {
+			kind: 'failed',
+			message: 'Threw Refusal.refused at calc/calc.maxtest:23',
+			durationMs: 0.000542,
+			location: { file: CALC, line: 22 }
+		});
+	});
+
+	test('a failure without failedAt has no location of its own, so it is shown at the test', () => {
+		const verdict = verdictFor(result({ state: 'failed', output: 'the program said this' }), ONE);
+		assert.deepStrictEqual(verdict, { kind: 'failed', message: 'the program said this', durationMs: undefined, location: undefined });
 	});
 
 	test('each state that is not a pass says what happened', () => {
@@ -142,231 +247,43 @@ suite('verdictFor', () => {
 		];
 
 		for (const [state, kind, message] of expectations) {
-			const verdict = verdictFor(result({ state }), testFile, cwd);
+			const verdict = verdictFor(result({ state }), ONE);
 			assert.strictEqual(verdict.kind, kind, state);
 			assert.match(verdict.kind === 'passed' ? '' : verdict.message, message, state);
 		}
 	});
-
-	test('an uncaught error is named, and located when its file exists', () => {
-		withTree(['src/pricing.maxon'], root => {
-			const thrown = result({
-				state: 'failed',
-				output: 'the program said this',
-				threw: { errorType: 'PriceError', errorCase: 'negative', file: 'src/pricing.maxon', line: 7 }
-			});
-
-			assert.deepStrictEqual(verdictFor(thrown, path.join(root, 'pricing.maxtest'), root), {
-				kind: 'failed',
-				message: 'Threw PriceError.negative at src/pricing.maxon:7\nthe program said this',
-				durationMs: undefined,
-				location: { file: path.join(root, 'src', 'pricing.maxon'), line: 6 }
-			});
-		});
-	});
 });
 
-suite('matching results to tests', () => {
-	test('a reported path is relative to where maxon test ran', () => {
-		const cwd = path.resolve('/workspace');
+suite('matching results to listed tests', () => {
+	test('a test listed from a workspace folder and reported by a run from its root share a key', () => {
+		const one = listed(parseTestListDocument(written(WORKSPACE_LISTING, WORKSPACE), WORKSPACE), ONE);
+		const report = parseTestRunDocument(written(REPORT, WORKSPACE));
+		assert.ok(one.kind === 'listed');
+
+		assert.deepStrictEqual(
+			one.tests.map(test => testKey(test.file, test.name)),
+			report.results.map(reported => resultKey(reported, ONE))
+		);
+	});
+
+	test('the same name in another file is another test', () => {
 		const reported = result({ file: 'tests/cli/help.maxtest', name: 'help lists commands' });
-		assert.strictEqual(resultKey(reported, cwd), testKey(path.join(cwd, 'tests', 'cli', 'help.maxtest'), 'help lists commands'));
-		assert.notStrictEqual(resultKey(reported, cwd), testKey(path.join(cwd, 'tests', 'cli', 'help.maxtest'), 'help lists'));
-	});
-});
-
-suite('parseTestListDocument', () => {
-	const cwd = path.resolve('/workspace');
-	const listed = parseTestListDocument(TEST_LIST_DOCUMENT);
-
-	test('reads the built binary and each listed test', () => {
-		assert.strictEqual(listed.binary, 'C:\\workspace\\probe\\.maxon\\test\\maxon-test.exe');
-		assert.deepStrictEqual(listed.tests.map(one => [one.name, one.select]), [['doubling passes', '|0|'], ['doubling fails', '|1|']]);
-	});
-
-	test('refuses a listing without the binary', () => {
-		assert.throws(() => parseTestListDocument('{"tests":[]}'), /"binary"/);
-	});
-
-	test('refuses a listed test without a selection', () => {
-		assert.throws(() => parseTestListDocument('{"binary":"b","tests":[{"file":"a.maxtest","name":"a"}]}'), /select/);
-	});
-
-	test('a test is found by its file and name, never by its position', () => {
-		const file = path.join(cwd, 'probe', 'lib.maxtest');
-		assert.strictEqual(listedTestFor(listed, file, 'doubling fails', cwd)?.select, '|1|');
-		assert.strictEqual(listedTestFor(listed, file, 'doubling', cwd), undefined);
-		assert.strictEqual(listedTestFor(listed, path.join(cwd, 'other.maxtest'), 'doubling fails', cwd), undefined);
+		assert.notStrictEqual(resultKey(reported, ONE), testKey(path.join(ONE, 'tests', 'cli', 'other.maxtest'), 'help lists commands'));
+		assert.notStrictEqual(resultKey(reported, ONE), testKey(path.join(ONE, 'tests', 'cli', 'help.maxtest'), 'help lists'));
 	});
 });
 
 suite('testFilterFor', () => {
-	const cwd = path.resolve('/workspace');
-
-	test('a whole project runs unfiltered', () => {
-		assert.strictEqual(testFilterFor({ wholeFiles: [], testNames: ['x'] }, cwd, true), undefined);
+	test('a whole root runs unfiltered', () => {
+		assert.strictEqual(testFilterFor({ wholeFiles: [], testNames: ['x'] }, true), undefined);
 	});
 
-	test('whole files by reported path, then single tests by name', () => {
-		const filter = testFilterFor({
-			wholeFiles: [path.join(cwd, 'src', 'a.maxtest')],
-			testNames: ['adds, then subtracts']
-		}, cwd, false);
-		assert.strictEqual(filter, 'src/a.maxtest,adds, then subtracts');
+	test('whole files as a run of the root reports them, then single tests by name', () => {
+		const filter = testFilterFor({ wholeFiles: [reportedPath(CALC, ONE)], testNames: ['adds, then subtracts'] }, false);
+		assert.strictEqual(filter, 'calc/calc.maxtest,adds, then subtracts');
 	});
 
 	test('a partial run selecting nothing is refused', () => {
-		assert.throws(() => testFilterFor({ wholeFiles: [], testNames: [] }, cwd, false));
-	});
-});
-
-suite('isTestFileName', () => {
-	test('a .maxtest file is a test file, and an old *.test.maxon file is an ordinary source', () => {
-		assert.strictEqual(isTestFileName(path.join('src', 'pricing.maxtest')), true);
-		assert.strictEqual(isTestFileName(path.join('src', 'pricing.test.maxon')), false);
-		assert.strictEqual(isTestFileName(path.join('src', 'pricing.maxon')), false);
-	});
-
-	test('the extension is matched as the compiler matches it, case and all', () => {
-		assert.strictEqual(isTestFileName(path.join('src', 'pricing.MAXTEST')), false);
-	});
-});
-
-suite('testRunTarget', () => {
-	test('a test file with no .maxproj above it runs alone, even where parent directories hold sources', () => {
-		withTree(['tests/README.md', 'tests/Shared.maxon', 'tests/cli/Harness.maxon', 'tests/cli/help.maxtest'], root => {
-			const file = path.join(root, 'tests', 'cli', 'help.maxtest');
-			assert.strictEqual(testRunTarget(file, root), file);
-		});
-	});
-
-	test('the nearest directory holding a .maxproj is the project, past a directory holding no source', () => {
-		withTree(['app.maxproj', 'main.maxon', 'src/README.md', 'src/pricing/pricing.maxon', 'src/pricing/pricing.maxtest'], root => {
-			assert.strictEqual(testRunTarget(path.join(root, 'src', 'pricing', 'pricing.maxtest'), root), root);
-		});
-	});
-
-	test('a .maxproj beside the test file makes its own directory the project', () => {
-		withTree(['app.maxproj', 'main.maxon', 'app.maxtest'], root => {
-			assert.strictEqual(testRunTarget(path.join(root, 'app.maxtest'), root), root);
-		});
-	});
-
-	test('a .maxproj above the workspace folder is not consulted', () => {
-		withTree(['app.maxproj', 'workspace/README.md', 'workspace/cli/help.maxtest'], root => {
-			const workspace = path.join(root, 'workspace');
-			const file = path.join(workspace, 'cli', 'help.maxtest');
-			assert.strictEqual(testRunTarget(file, workspace), file);
-		});
-	});
-
-	test('a test beside sources and no .maxproj runs alone, without the sources it tests', () => {
-		withTree(['main.maxon', 'lib/math.maxon', 'lib/math.maxtest'], root => {
-			const file = path.join(root, 'lib', 'math.maxtest');
-			assert.strictEqual(testRunTarget(file, root), file);
-		});
-	});
-
-	test('a test file directly in the workspace folder with no .maxproj runs alone', () => {
-		withTree(['outer.maxon', 'workspace/main.maxon', 'workspace/main.maxtest'], root => {
-			const workspace = path.join(root, 'workspace');
-			const file = path.join(workspace, 'main.maxtest');
-			assert.strictEqual(testRunTarget(file, workspace), file);
-		});
-	});
-
-	test('a relative test file path is resolved before it is answered', () => {
-		withTree(['lib/math.maxtest'], root => {
-			const relative = path.relative(process.cwd(), path.join(root, 'lib', 'math.maxtest'));
-			assert.strictEqual(testRunTarget(relative, root), path.join(root, 'lib', 'math.maxtest'));
-		});
-	});
-});
-
-suite('testBuildDirectory', () => {
-	test('a project directory is where its test build lives', () => {
-		withTree(['app.maxproj', 'main.maxon'], root => {
-			assert.strictEqual(testBuildDirectory(root), root);
-		});
-	});
-
-	test('a test file builds in the directory holding it', () => {
-		withTree(['lib/math.maxtest'], root => {
-			const file = path.join(root, 'lib', 'math.maxtest');
-			assert.strictEqual(testBuildDirectory(file), path.join(root, 'lib'));
-		});
-	});
-});
-
-suite('isUnchangedSince', () => {
-	const version = { size: 120, mtimeMs: 1762000000123.5 };
-
-	test('a file with the recorded size and modification time is unchanged', () => {
-		assert.strictEqual(isUnchangedSince(fileStamp(version), { ...version }), true);
-	});
-
-	test('a file never recorded is not unchanged', () => {
-		assert.strictEqual(isUnchangedSince(undefined, version), false);
-	});
-
-	test('a different size or a different modification time is a change', () => {
-		const recorded = fileStamp(version);
-
-		assert.strictEqual(isUnchangedSince(recorded, { ...version, size: version.size + 1 }), false);
-		assert.strictEqual(isUnchangedSince(recorded, { ...version, mtimeMs: version.mtimeMs + 1 }), false);
-	});
-
-	test('a size and a time that run together the same way are not mistaken for each other', () => {
-		assert.strictEqual(isUnchangedSince(fileStamp({ size: 1, mtimeMs: 23 }), { size: 12, mtimeMs: 3 }), false);
-	});
-});
-
-suite('isIgnoredDirectory', () => {
-	test('a marker excludes its directory and everything beneath it', () => {
-		withTree(['fixtures/.maxonignore', 'fixtures/deep/a.maxtest', 'src/a.maxtest'], root => {
-			assert.strictEqual(isIgnoredDirectory(path.join(root, 'fixtures')), true);
-			assert.strictEqual(isIgnoredDirectory(path.join(root, 'fixtures', 'deep')), true);
-			assert.strictEqual(isIgnoredDirectory(path.join(root, 'src')), false);
-		});
-	});
-
-	test('a memo shared by many questions answers each as the unshared question does, and remembers every directory it walked', () => {
-		withTree(['fixtures/.maxonignore', 'fixtures/deep/a.maxtest', 'src/a.maxtest'], root => {
-			const known = new Map<string, boolean>();
-			const directories = [path.join(root, 'fixtures', 'deep'), path.join(root, 'src'), path.join(root, 'fixtures')];
-
-			for (const directory of directories) {
-				assert.strictEqual(isIgnoredDirectory(directory, known), isIgnoredDirectory(directory));
-			}
-
-			assert.strictEqual(known.get(path.resolve(path.join(root, 'fixtures', 'deep'))), true);
-			assert.strictEqual(known.get(path.resolve(path.join(root, 'src'))), false);
-			assert.strictEqual(known.get(path.resolve(root)), false);
-		});
-	});
-
-	test('a memo that has seen a directory does not look at the disk for it again', () => {
-		withTree(['src/a.maxtest'], root => {
-			const known = new Map<string, boolean>();
-			const src = path.join(root, 'src');
-
-			assert.strictEqual(isIgnoredDirectory(src, known), false);
-			fs.writeFileSync(path.join(src, '.maxonignore'), '');
-
-			assert.strictEqual(isIgnoredDirectory(src, known), false);
-			assert.strictEqual(isIgnoredDirectory(src), true);
-		});
-	});
-});
-
-suite('isProgramSource', () => {
-	test('a program is a .maxon file, and a test or driver file has an extension of its own', () => {
-		assert.strictEqual(isProgramSource(path.join('app', 'main.maxon')), true);
-		assert.strictEqual(isProgramSource(path.join('app', 'main.test.maxon')), true);
-		assert.strictEqual(isProgramSource(path.join('app', 'project.maxon')), true);
-		assert.strictEqual(isProgramSource(path.join('app', 'main.maxtest')), false);
-		assert.strictEqual(isProgramSource(path.join('app', 'app.maxproj')), false);
-		assert.strictEqual(isProgramSource(path.join('app', 'dev.maxtasks')), false);
-		assert.strictEqual(isProgramSource(path.join('app', 'notes.txt')), false);
+		assert.throws(() => testFilterFor({ wholeFiles: [], testNames: [] }, false));
 	});
 });
