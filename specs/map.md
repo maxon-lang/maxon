@@ -718,7 +718,7 @@ function build(n Val) returns Val
 	end 'fill'
 	var seen = 0 as Val
 	for i in 0 upto n 'read'
-		seen = try seen + (try m.get(Point.create(i, y: i * 3)) otherwise -1) otherwise panic("out of range")
+		seen = try seen + (try m.get(Point.create(i, y: try i * 3 otherwise panic("out of range"))) otherwise -1) otherwise panic("out of range")
 	end 'read'
 	if seen != (try (n * (n - 1)) / 2 otherwise panic("out of range")) 'sum'
 		return -1

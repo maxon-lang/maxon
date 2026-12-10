@@ -174,7 +174,7 @@ function stamp(mutates arr WordArray, seed Word) returns bool
 	let first = try arr.slice(0, endIndex: 3).toArray() otherwise panic("slice: 0..3 of a three-element array")
 	try arr.set(0, value: 0x123456789ABCDEF0) otherwise panic("set: index 0 of a three-element array")
 	let second = try arr.slice(0, endIndex: 3).toArray() otherwise panic("slice: 0..3 of a three-element array")
-	try arr.set(1, value: seed * 3) otherwise panic("set: index 1 of a three-element array")
+	try arr.set(1, value: try seed * 3 otherwise panic("out of range")) otherwise panic("set: index 1 of a three-element array")
 	let third = try arr.slice(0, endIndex: 3).toArray() otherwise panic("slice: 0..3 of a three-element array")
 	try arr.set(2, value: -1) otherwise panic("set: index 2 of a three-element array")
 	let first0 = try first.get(0) otherwise panic("get: index 0 of a three-element view")

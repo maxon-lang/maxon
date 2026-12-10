@@ -116,7 +116,7 @@ function grid(a WordArray, rows Word, width Word) returns Word
 	for r in 0 upto rows 'row'
 		var line = 0 as Word
 		for c in 0 upto width 'col'
-			line = try line + (try a.get((r * width + c) as ElementIndex) otherwise 100) otherwise panic("out of range")
+			line = try line + (try a.get(try (r * width + c) as ElementIndex otherwise panic("out of range")) otherwise 100) otherwise panic("out of range")
 		end 'col'
 		t = try t + line * (r + 1) otherwise panic("out of range")
 	end 'row'

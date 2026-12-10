@@ -100,9 +100,10 @@ typealias WordArray = Array with Word
 function flips(mutates p WordArray) returns Word
 	var count = 1 as Word
 	var first = try p.get(0) otherwise panic("flips: p is not empty")
-	while (try p.get(first as ElementIndex) otherwise panic("flips: first is an element, so an index into p")) > 0 'flip'
-		let next = try p.get(first as ElementIndex) otherwise panic("flips: first < p.count()")
-		try p.set(first as ElementIndex, value: first) otherwise panic("flips: first < p.count()")
+	while (try p.get(try first as ElementIndex otherwise panic("out of range")) otherwise panic("flips: first is an element, so an index into p")) > 0 'flip'
+		let at = try first as ElementIndex otherwise panic("out of range")
+		let next = try p.get(at) otherwise panic("flips: first < p.count()")
+		try p.set(at, value: first) otherwise panic("flips: first < p.count()")
 		if first > 2 'reverseMiddle'
 			var low = 1 as Word
 			var high = first - 1
@@ -161,7 +162,7 @@ function double(mutates a WordArray, n Count) returns Word
 	var t = 0 as Word
 	for i in 0 upto n 'each'
 		let v = try a.get(i) otherwise panic("double: i < n <= a.count()")
-		try a.set(i, value: v * 2) otherwise panic("double: i < n <= a.count()")
+		try a.set(i, value: try v * 2 otherwise panic("out of range")) otherwise panic("double: i < n <= a.count()")
 		t = try t + (try a.get(i) otherwise panic("double: i < n <= a.count()")) otherwise panic("out of range")
 	end 'each'
 	return t

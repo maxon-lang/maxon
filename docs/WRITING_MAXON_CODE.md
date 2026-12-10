@@ -230,7 +230,10 @@ end 'firstOrZero'
 
 A function that `throws`, an interface method that throws, and an integer operation that can fail (`+`, `-`, `*`, `shl`,
 unary `-`, `/`, `mod`, and an `as` whose value may leave the target's range) need `try` (E3057). A `try` that covers
-nothing that can fail is **E3944**: the code says a failure is possible where it is not.
+nothing that can fail is **E3944**: the code says a failure is possible where it is not. A `try` expression covers failures
+of **one** error type, whatever its handler: `try parse(s) as Byte otherwise panic("out of range")` mixes `parse`'s error with
+the cast's `ArithmeticError` and is **E3991**. Bind the call (`let n = try parse(s)`), then `try n as Byte otherwise …`; or give
+the call its own `try (try parse(s) otherwise 0) as Byte otherwise …`.
 
 ```maxon
 function readNumber(text String) returns Count throws ParseError

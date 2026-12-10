@@ -941,7 +941,7 @@ type Cursor
 	end 'create'
 
 	function current() returns Integer
-		return try self.items.get(self.pos as ElementIndex) otherwise panic("oob")
+		return try self.items.get(try self.pos as ElementIndex otherwise panic("out of range")) otherwise panic("oob")
 	end 'current'
 
 	function advance(mutates self) throws IterationError

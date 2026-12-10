@@ -564,7 +564,8 @@ function divisor() returns Tally
 end 'divisor'
 
 test 'divides a counted value'
-	let share = try (count(true) / divisor()) otherwise 0
+	let counted = try count(true)
+	let share = try (counted / divisor()) otherwise 0
 	Expect.equal(share, expected: 3)
 end 'divides a counted value'
 

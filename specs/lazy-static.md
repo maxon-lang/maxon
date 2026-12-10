@@ -113,7 +113,7 @@ type Lookup
 	static let values = IntArray from [10, 20, 30]
 
 	static function get(index Integer) returns Integer
-		return try Lookup.values.get(index as ElementIndex) otherwise -1
+		return try Lookup.values.get(try index as ElementIndex otherwise return -1) otherwise -1
 	end 'get'
 end 'Lookup'
 

@@ -516,7 +516,7 @@ function rsaPssMatches(block ByteArray, hash sha2.HashAlgorithm, message ByteArr
 	end 'malformed'
 	let dataEnd = try block.count() - digestBytes - 1 otherwise panic("out of range")
 	let maskedData = try block.slice(start, endIndex: dataEnd) otherwise panic("the data block lies inside the encoded message")
-	let seed = try block.slice(dataEnd, endIndex: block.count() - 1) otherwise panic("the seed lies inside the encoded message")
+	let seed = try block.slice(dataEnd, endIndex: try block.count() - 1 otherwise panic("the seed lies inside the encoded message")) otherwise panic("the seed lies inside the encoded message")
 	let data = rsaMaskBlock(hash, seed: seed, block: maskedData, topBits: topBits)
 	let paddingLength = try encodedLength - 2 * digestBytes - rsaPssFramingBytes otherwise panic("out of range")
 	for (iter, byte) in data.enumerated() 'eachPaddingByte'
@@ -526,7 +526,7 @@ function rsaPssMatches(block ByteArray, hash sha2.HashAlgorithm, message ByteArr
 		end 'separator'
 		if byte != 0 then return false
 	end 'eachPaddingByte'
-	let salt = try data.slice(data.count() - digestBytes, endIndex: data.count()) otherwise panic("the salt lies inside the data block")
+	let salt = try data.slice(try data.count() - digestBytes otherwise panic("the salt lies inside the data block"), endIndex: data.count()) otherwise panic("the salt lies inside the data block")
 	return sha2.constantTimeEqual(seed, b: rsaPssDigest(hash, message: message, salt: salt))
 end 'rsaPssMatches'
 
@@ -575,7 +575,8 @@ export type RsaPublicKey
 
 	function blinding() returns (curves.WorkspaceLimbs, curves.WorkspaceLimbs)
 		while true 'eachDraw'
-			let drawn = try random.Random.bytes((modulusBytes() + rsaBlindingExtraBytes) as random.RandomByteCount) otherwise panic("the operating system refused random bytes for RSA blinding")
+			let drawnCount = try (modulusBytes() + rsaBlindingExtraBytes) as random.RandomByteCount otherwise panic("RSA blinding draws more bytes than one draw gives")
+			let drawn = try random.Random.bytes(drawnCount) otherwise panic("the operating system refused random bytes for RSA blinding")
 			let factor = rsaReduce(rsaValueLimbs(drawn), modulus: modulus)
 			let inverse = try montgomery.invert(factor) otherwise continue
 			return (montgomery.publicPower(factor, exponent: exponent), inverse)

@@ -299,7 +299,7 @@ function run(args Array with String) returns ExitCode
 	// (a) arms toward far deadlines, from every worker at once: the heap grows to n.
 	var arms = Took.create(0)
 	for w in 0 upto k 'arm'
-		arms.push(try ws.get(w).armFar(share(n, w: w, k: k)) otherwise panic("a send to a service that runs"))
+		arms.push(try (try ws.get(w) otherwise panic("timers: no worker {w}")).armFar(share(n, w: w, k: k)) otherwise panic("a send to a service that runs"))
 	end 'arm'
 	let armNs = slowest(arms)
 	print("result arm count={n} workers={k} ns={perEach(armNs, n: n)}\n")
@@ -309,7 +309,7 @@ function run(args Array with String) returns ExitCode
 		let stormStart = Clock.nowNanos()
 		let until = try stormStart + stormMs * 1000000 otherwise stormStart
 		for w in 0 upto k 'send'
-			storms.push(try ws.get(w).storm(until) otherwise panic("a send to a service that runs"))
+			storms.push(try (try ws.get(w) otherwise panic("timers: no worker {w}")).storm(until) otherwise panic("a send to a service that runs"))
 		end 'send'
 		var resets = 0 as Count
 		for p in storms.drain() 'await'
@@ -326,7 +326,7 @@ function run(args Array with String) returns ExitCode
 	let at = try Clock.nowMs() + margin otherwise Clock.nowMs()
 	var fireArms = Took.create(0)
 	for w in 0 upto k 'arm'
-		fireArms.push(try ws.get(w).armAt(share(n, w: w, k: k), at: at) otherwise panic("a send to a service that runs"))
+		fireArms.push(try (try ws.get(w) otherwise panic("timers: no worker {w}")).armAt(share(n, w: w, k: k), at: at) otherwise panic("a send to a service that runs"))
 	end 'arm'
 	_ = slowest(fireArms)
 	let armedBy = Clock.nowMs()
@@ -342,7 +342,7 @@ function run(args Array with String) returns ExitCode
 	// timer on the heap of the processor that ran the worker that armed it, mostly another processor than its own.
 	var handed = Counts.create(0)
 	for w in 0 upto k 'hand'
-		handed.push(try ws.get(w).armHanded(share(n, w: w, k: k), to: ws.get((w + 1) mod k).handle) otherwise panic("a send to a service that runs"))
+		handed.push(try (try ws.get(w) otherwise panic("timers: no worker {w}")).armHanded(share(n, w: w, k: k), to: (try ws.get((w + 1) mod k) otherwise panic("timers: no worker after {w}")).handle) otherwise panic("a send to a service that runs"))
 	end 'hand'
 	for p in handed.drain() 'await'
 		_ = await p
@@ -357,7 +357,7 @@ function run(args Array with String) returns ExitCode
 		let until = try from + churnMs * 1000000 otherwise 0
 		var started = Counts.create(0)
 		for w in 0 upto churnServices 'start'
-			started.push(try cs.get(w).churnStart(churnTimers, ms: 1, from: from, until: until) otherwise panic("a send to a service that runs"))
+			started.push(try (try cs.get(w) otherwise panic("timers: no worker {w}")).churnStart(churnTimers, ms: 1, from: from, until: until) otherwise panic("a send to a service that runs"))
 		end 'start'
 		for p in started.drain() 'await'
 			_ = await p
@@ -365,7 +365,7 @@ function run(args Array with String) returns ExitCode
 		sleep(try (churnMs as Milliseconds) + 400 otherwise 400)
 		var rates = Counts.create(0)
 		for w in 0 upto churnServices 'ask'
-			rates.push(try cs.get(w).churnRate() otherwise panic("a send to a service that runs"))
+			rates.push(try (try cs.get(w) otherwise panic("timers: no worker {w}")).churnRate() otherwise panic("a send to a service that runs"))
 		end 'ask'
 		var rate = 0 as Count
 		for p in rates.drain() 'sum'

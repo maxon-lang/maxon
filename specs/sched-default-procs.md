@@ -195,7 +195,7 @@ function main() returns ExitCode
 	var aggregate = 0 as Integer
 	var n = 0 as Integer
 	while n < serviceCount 'collect'
-		let h = (try hs.get(n as Count) otherwise panic("hs.get OOB at {n} — the loop is bounded by the count the pushes above filled")).handle
+		let h = (try hs.get(try n as Count otherwise panic("out of range")) otherwise panic("hs.get OOB at {n} — the loop is bounded by the count the pushes above filled")).handle
 		aggregate = try aggregate + (try await h.total() otherwise 0) otherwise panic("out of range")
 		n = n + 1
 	end 'collect'
@@ -279,7 +279,7 @@ function main() returns ExitCode
 	var aggregate = 0 as Integer
 	var n = 0 as Integer
 	while n < serviceCount 'collect'
-		let h = (try hs.get(n as Count) otherwise panic("hs.get OOB at {n} — the loop is bounded by the count the pushes above filled")).handle
+		let h = (try hs.get(try n as Count otherwise panic("out of range")) otherwise panic("hs.get OOB at {n} — the loop is bounded by the count the pushes above filled")).handle
 		aggregate = try aggregate + (try await h.total() otherwise 0) otherwise panic("out of range")
 		n = n + 1
 	end 'collect'
@@ -361,7 +361,7 @@ function main() returns ExitCode
 	var aggregate = 0 as Integer
 	var n = 0 as Integer
 	while n < serviceCount 'collect'
-		let h = (try hs.get(n as Count) otherwise panic("hs.get OOB at {n} — the loop is bounded by the count the pushes above filled")).handle
+		let h = (try hs.get(try n as Count otherwise panic("out of range")) otherwise panic("hs.get OOB at {n} — the loop is bounded by the count the pushes above filled")).handle
 		aggregate = try aggregate + (try await h.total() otherwise 0) otherwise panic("out of range")
 		n = n + 1
 	end 'collect'
@@ -437,7 +437,7 @@ function main() returns ExitCode
 	var aggregate = 0 as Integer
 	var n = 0 as Integer
 	while n < serviceCount 'collect'
-		let h = (try hs.get(n as Count) otherwise panic("hs.get OOB at {n} — the loop is bounded by the count the pushes above filled")).handle
+		let h = (try hs.get(try n as Count otherwise panic("out of range")) otherwise panic("hs.get OOB at {n} — the loop is bounded by the count the pushes above filled")).handle
 		aggregate = try aggregate + (try await h.total() otherwise 0) otherwise panic("out of range")
 		n = n + 1
 	end 'collect'

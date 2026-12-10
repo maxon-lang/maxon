@@ -123,7 +123,7 @@ function inner(mutates a IntArray, n Integer) returns Integer
 	var sum = 0 as Integer
 	for i in 0 upto n 'each'
 		let v = try a.get(i as ElementIndex) otherwise panic("inner: i < n = a.count()")
-		try a.set(i as ElementIndex, value: v * 2) otherwise panic("inner: i < n = a.count()")
+		try a.set(i as ElementIndex, value: try v * 2 otherwise panic("out of range")) otherwise panic("inner: i < n = a.count()")
 		sum = try sum + v otherwise panic("out of range")
 	end 'each'
 	return sum
@@ -134,7 +134,7 @@ function outer(mutates a IntArray, n Integer) returns Integer
 		try a.set(i as ElementIndex, value: i + 1) otherwise panic("outer: i < n = a.count()")
 	end 'fill'
 	let before = inner(a, n: n)
-	let last = try a.get((n - 1) as ElementIndex) otherwise panic("outer: n >= 1")
+	let last = try a.get(try (n - 1) as ElementIndex otherwise panic("out of range")) otherwise panic("outer: n >= 1")
 	return try before + last otherwise panic("out of range")
 end 'outer'
 
@@ -478,7 +478,7 @@ function fillChecked(mutates a IntArray, n Integer) returns Integer throws FillE
 	end 'short'
 	var total = 0 as Integer
 	for i in 0 upto n 'each'
-		try a.set(i as ElementIndex, value: i * 3) otherwise panic("fillChecked: i < n <= a.count()")
+		try a.set(i as ElementIndex, value: try i * 3 otherwise panic("out of range")) otherwise panic("fillChecked: i < n <= a.count()")
 		total = try total + i * 3 otherwise panic("out of range")
 	end 'each'
 	return total
@@ -525,7 +525,7 @@ typealias IntArray = Array with Integer
 function bumpAll(mutates a IntArray, n Integer, mutates bumps Integer) returns Integer
 	for i in 0 upto n 'each'
 		let v = try a.get(i as ElementIndex) otherwise panic("bumpAll: i < n = a.count()")
-		try a.set(i as ElementIndex, value: v + 1) otherwise panic("bumpAll: i < n = a.count()")
+		try a.set(i as ElementIndex, value: try v + 1 otherwise panic("out of range")) otherwise panic("bumpAll: i < n = a.count()")
 		bumps = try bumps + 1 otherwise panic("out of range")
 	end 'each'
 	return bumps
@@ -594,7 +594,7 @@ typealias IntArray = Array with Integer
 
 function fillSquares(mutates a IntArray, n Integer)
 	for i in 0 upto n 'each'
-		try a.set(i as ElementIndex, value: i * i) otherwise panic("fillSquares: i < n = a.count()")
+		try a.set(i as ElementIndex, value: try i * i otherwise panic("out of range")) otherwise panic("fillSquares: i < n = a.count()")
 	end 'each'
 end 'fillSquares'
 

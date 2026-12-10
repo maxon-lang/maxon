@@ -46,7 +46,7 @@ type List
 	function walk()
 		var current = self.head
 		while current != -1 'w'
-			let node = try self.nodes.get(current as ElementIndex) otherwise Node.create(0, next: -1)
+			let node = try self.nodes.get(try current as ElementIndex otherwise panic("out of range")) otherwise Node.create(0, next: -1)
 			current = node.next
 		end 'w'
 	end 'walk'

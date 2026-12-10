@@ -445,14 +445,14 @@ function holdsWord(list String, word String) returns bool
 	return false
 end 'holdsWord'
 
-// arithmeticParent is the operation or the cast that takes e as an operand, or the spawn that e is the call of, or 0 when e
-// is none of them: a failure of e is covered by a try around the whole arithmetic expression it is part of, as a person
-// writes one, and a spawn's call by a try around the spawn, since a try cannot be the call that a spawn names. The parser
-// makes a binary operation or a cast once its left operand is made, and a negation, a spawn or a binary operation before
-// its right operand, so the parent is next to the operand's subtree, before or after it: the walk goes out from e both
-// ways, and the climb of outermostArithmetic up a long chain of operations takes a step for each, where a walk from the
-// start of the tree took the whole tree for each.
-export function arithmeticParent(t Tree, e NodeID) returns NodeID
+// coveringParent is the spawn that e is the call of, or, with arithmetic, the operation or the cast that takes e as an
+// operand, or 0 when e is none of them: an arithmetic failure of e is covered by a try around the whole arithmetic
+// expression it is part of, as a person writes one, since every failure in it is an ArithmeticError, and a spawn's call by
+// a try around the spawn, since a try cannot be the call that a spawn names. The parser makes a binary operation or a cast
+// once its left operand is made, and a negation, a spawn or a binary operation before its right operand, so the parent is
+// next to the operand's subtree, before or after it: the walk goes out from e both ways, and the climb of coveredByTry up
+// a long chain of operations takes a step for each, where a walk from the start of the tree took the whole tree for each.
+function coveringParent(t Tree, e NodeID, arithmetic bool) returns NodeID
 	let n = t.records.count()
 	var before = e as Count
 	var after = e as Count
@@ -460,21 +460,23 @@ export function arithmeticParent(t Tree, e NodeID) returns NodeID
 		if before > 1 'down'
 			before = before - 1
 			let node = try before as NodeID otherwise panic("extents: more nodes than a NodeID holds")
-			if takesOperand(t, node: node, e: e) then return node
+			if takesOperand(t, node: node, e: e, arithmetic: arithmetic) then return node
 		end 'down'
 		if table.successor(after) < n 'up'
 			after = table.successor(after)
 			let node = try after as NodeID otherwise panic("extents: more nodes than a NodeID holds")
-			if takesOperand(t, node: node, e: e) then return node
+			if takesOperand(t, node: node, e: e, arithmetic: arithmetic) then return node
 		end 'up'
 	end 'out'
 	return 0 as NodeID
-end 'arithmeticParent'
+end 'coveringParent'
 
-// takesOperand is whether node is an arithmetic operation or a cast that takes e as an operand, or a spawn whose call e is.
-function takesOperand(t Tree, node NodeID, e NodeID) returns bool
+// takesOperand is whether node is a spawn whose call e is or, with arithmetic, an arithmetic operation or a cast that takes e
+// as an operand.
+function takesOperand(t Tree, node NodeID, e NodeID, arithmetic bool) returns bool
 	let k = t.kindOf(node)
 	if k == NodeKind.spawnExpr then return spawnExprCall(t, id: node) == e
+	if not arithmetic then return false
 	if k == NodeKind.binaryExpr 'binary'
 		return (binaryExprL(t, id: node) == e or binaryExprR(t, id: node) == e) and isArithmetic(binaryExprOp(t, id: node))
 	end 'binary'
@@ -486,16 +488,17 @@ function isArithmetic(op String) returns bool
 	return op == "+" or op == "-" or op == "*" or op == "/" or op == "mod" or op == "shl" or op == "shr"
 end 'isArithmetic'
 
-// outermostArithmetic is the whole arithmetic expression that e is part of, with the spawn around it if e is a spawn's call.
-export function outermostArithmetic(t Tree, e NodeID) returns NodeID
+// coveredByTry is what a try that covers a failure of e goes around: with arithmetic, the whole arithmetic expression that e
+// is part of, and the spawn around that if it is a spawn's call.
+export function coveredByTry(t Tree, e NodeID, arithmetic bool) returns NodeID
 	var at = e
-	var parent = arithmeticParent(t, e: at)
+	var parent = coveringParent(t, e: at, arithmetic: arithmetic)
 	while parent != 0 'climb'
 		at = parent
-		parent = arithmeticParent(t, e: at)
+		parent = coveringParent(t, e: at, arithmetic: arithmetic)
 	end 'climb'
 	return at
-end 'outermostArithmetic'
+end 'coveredByTry'
 
 // BoundForm is how a bound on a type parameter is written into the header of a function: a where clause of its own, a
 // constraint after the others of the where clause, or one more bound of the parameter's own constraint.

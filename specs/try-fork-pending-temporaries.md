@@ -312,7 +312,7 @@ function run(limit Integer) returns Integer
 	var seen = 0 as Integer
 	var i = 0 as Integer
 	while i < limit 'loop'
-		try consume(["x", "y"], n: i * 400) otherwise 'h'
+		try consume(["x", "y"], n: try i * 400 otherwise panic("out of range")) otherwise 'h'
 			if i > 1 'deep'
 				break
 			end 'deep'

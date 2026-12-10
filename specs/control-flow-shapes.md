@@ -318,7 +318,7 @@ function sumChecked(count Integer) returns Integer
 	var total = 0 as Integer
 	var i = -3 as Integer
 	while i < count 'loop'
-		let v = try check(i * 7) otherwise -1
+		let v = try check(try i * 7 otherwise panic("out of range")) otherwise -1
 		if v < 0 'bad'
 			total = try total - 1 otherwise panic("out of range")
 			i = i + 1

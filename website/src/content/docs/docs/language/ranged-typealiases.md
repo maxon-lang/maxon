@@ -82,7 +82,8 @@ end 'main'
 ```
 
 - `as` converts in both directions. A widening cast (the source range fits the target) emits no check;
-  a narrowing cast can fail, so it is covered by a `try` (`try x as Age otherwise ...`) or proven by the range analysis.
+  a narrowing cast can fail with `ArithmeticError`, so it is covered by a `try` (`try x as Age otherwise ...`) or
+  proven by the range analysis, and shares that `try` only with failures of the same error type.
 - A value with **no** alias fits any alias of its kind whose range admits it, checked at compile time at
   each use: a literal, a plain `let` constant, a loop counter between two literal bounds, and a value
   computed from them (see [Variables](/docs/language/variables/)). A named value also fits an unnamed slot. Two

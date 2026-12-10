@@ -103,7 +103,7 @@ function carry(mutates count WordArray, n ElementIndex) returns Word
 	for i in 1 upto n 'each'
 		let digit = try count.get(i) otherwise panic("carry: i < n = count.count()")
 		carried = try carried + digit + 1 otherwise panic("out of range")
-		try count.set(i, value: digit + 1) otherwise panic("carry: i < n = count.count()")
+		try count.set(i, value: try digit + 1 otherwise panic("out of range")) otherwise panic("carry: i < n = count.count()")
 	end 'each'
 	return carried
 end 'carry'

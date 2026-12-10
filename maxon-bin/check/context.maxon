@@ -143,15 +143,37 @@ export type ClosureFrame
 	end 'capturedOuterAt'
 end 'ClosureFrame'
 
+// Caught is the errors that what a try covers fails with, each once, and the first node that fails with each, at the same index.
+export type Caught
+	export var errors as ast.TypeIDList
+	export var sources as ast.NodeIDList
+
+	export static function make() returns Caught
+		return Caught{errors: ast.TypeIDList.create(0), sources: ast.NodeIDList.create(0)}
+	end 'make'
+
+	export function add(mutates self, e ast.TypeID, source ast.NodeID)
+		for error in errors 'seen'
+			if error == e then return
+		end 'seen'
+		errors.push(e)
+		sources.push(source)
+	end 'add'
+
+	export function sourceAt(at Count) returns ast.NodeID
+		return try sources.get(at) otherwise panic("Caught.sources: an index past the end")
+	end 'sourceAt'
+end 'Caught'
+
 // A TryFrame is a try whose covered code is being checked, which collects the errors of what can fail in it: the handler
 // of a try block names that error. certain are the errors of what fails whatever the range analysis later proves: an access
 // whose precondition it may prove (a get at an index) adds its error to errors alone.
 export type TryFrame
-	export var errors as ast.TypeIDList
-	export var certain as ast.TypeIDList
+	export var errors as Caught
+	export var certain as Caught
 
 	export static function make() returns TryFrame
-		return TryFrame{errors: ast.TypeIDList.create(0), certain: ast.TypeIDList.create(0)}
+		return TryFrame{errors: Caught.make(), certain: Caught.make()}
 	end 'make'
 end 'TryFrame'
 
@@ -994,9 +1016,9 @@ end 'castName'
 
 // integerReturnFix writes the conversion of e to the integer type target as a cast that a try covers, named as castName
 // names it, and nothing where the target has no spelling (castNameable).
-function integerReturnFix(p ast.Project, ms ast.ModuleState, e ast.NodeID, target ast.TypeID) returns diag.Fix
+function integerReturnFix(typing ast.Typing, p ast.Project, ms ast.ModuleState, e ast.NodeID, target ast.TypeID) returns diag.Fix
 	if not castNameable(p, ms: ms, target: target) then return diag.Fix.none()
-	return returnFix(ms.tree(), e: e, target: castName(p, ms: ms, target: target))
+	return returnFix(ms.tree(), e: e, target: castName(p, ms: ms, target: target), throwing: throwingCalls(typing, p: p, ms: ms))
 end 'integerReturnFix'
 
 // offendingBound is the end of the range of src that target does not hold: the lowest value when that is below the target, else the highest.

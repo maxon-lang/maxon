@@ -397,7 +397,7 @@ function checkIfTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'notCall'
 	beginCatching(c)
 	let t = checkExpr(c, p: p, ms: ms, e: call, errs: errs)
-	let errors = endCatching(c)
+	let caught = endCatching(c)
 	if t == ast.noType then return
 	let hasValue = t != p.builtins.voidTy and t != p.builtins.neverTy
 	let at = ifTryKeywordOffset(ms.tree(), call: call)
@@ -416,10 +416,10 @@ function checkIfTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	checkStmts(c, p: p, ms: ms, body: ast.ifTryStmtThenRef(ms.tree(), id: s), errs: errs)
 	popScope(c)
 	let failed = ast.ifTryStmtErrName(ms.tree(), id: s).clone()
-	if failed == "" then requireErrorsEnded(c, p: p, ms: ms, node: call, errors: errors, errs: errs)
+	if failed == "" then requireErrorsEnded(c, p: p, ms: ms, node: call, errors: caught.errors, errs: errs)
 	if not ast.ifTryStmtHasElse(ms.tree(), id: s) then return
 	let handler = ast.ifTryStmtElseRef(ms.tree(), id: s)
-	checkHandlerScope(c, p: p, ms: ms, s: call, binding: failed, errors: errors, body: handler, errs: errs)
+	checkHandlerScope(c, p: p, ms: ms, s: call, binding: failed, caught: caught, body: handler, errs: errs)
 end 'checkIfTryStmt'
 
 // ifTryTargetText names what a conditional try tests, as maxon's tryTargetNoun: the callee as the call writes it, or the
@@ -1139,7 +1139,7 @@ function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		var fix = diag.Fix.none()
 		let alias = operandAlias(c, p: p, ms: ms, e: initNode)
 		if typeIsAnonInt(ms.types, reads: p.types, t: t) and alias != ast.noType 'named'
-			fix = integerReturnFix(p, ms: ms, e: initNode, target: alias)
+			fix = integerReturnFix(c.typing, p: p, ms: ms, e: initNode, target: alias)
 		end 'named'
 		checkFailFixed(c.modID, off: exprOffset(c, p: p, ms: ms, node: initNode), code: diag.errExpressionError, msg: diag.varStartsFromBareNumber(), fix: fix, errs: errs)
 		bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.noType, isVar: isVar, off: off, errs: errs)
@@ -1585,7 +1585,7 @@ function checkThrow(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		failAt(c, p: p, ms: ms, node: s, code: diag.errTypeMismatch, msg: diag.thrownValueNotAnErrorEnum(), errs: errs)
 		return
 	end 'notError'
-	recordFailure(c, e: e)
+	recordFailure(c, e: e, source: s)
 end 'checkThrow'
 
 function checkJump(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, isBreak bool, mutates errs diag.ErrorList)
@@ -1653,32 +1653,25 @@ end 'beginCatching'
 // endCatching gives the errors the try's handler takes. Where one error is certain, the others come only from accesses the
 // range analysis may prove, which cannot fail then: the handler takes the certain one, and the analysis refuses each access
 // it does not prove whose error is another (rangeFallible).
-function endCatching(mutates c Checker) returns ast.TypeIDList
+function endCatching(mutates c Checker) returns Caught
 	let frame = try c.tries.pop() otherwise panic("a try ended that was never begun")
-	if frame.errors.count() > 1 and frame.certain.count() == 1 then return frame.certain.clone()
+	if frame.errors.errors.count() > 1 and frame.certain.errors.count() == 1 then return frame.certain.clone()
 	return frame.errors.clone()
 end 'endCatching'
 
-// recordFailure notes that the code being checked can fail with the error e, for the try that catches it.
-function recordFailure(mutates c Checker, e ast.TypeID)
+// recordFailure notes that the node source can fail with the error e, for the try that catches it.
+function recordFailure(mutates c Checker, e ast.TypeID, source ast.NodeID)
 	if c.tries.count() == 0 then return
 	let last = c.tries.count() - 1
-	addError(c.tries.get(last).errors, e: e)
-	addError(c.tries.get(last).certain, e: e)
+	c.tries.get(last).errors.add(e, source: source)
+	c.tries.get(last).certain.add(e, source: source)
 end 'recordFailure'
 
-// recordAccessFailure notes the error e of an access whose precondition the range analysis may prove.
-function recordAccessFailure(mutates c Checker, e ast.TypeID)
+// recordAccessFailure notes the error e of the access source, whose precondition the range analysis may prove.
+function recordAccessFailure(mutates c Checker, e ast.TypeID, source ast.NodeID)
 	if c.tries.count() == 0 then return
-	addError(c.tries.get(c.tries.count() - 1).errors, e: e)
+	c.tries.get(c.tries.count() - 1).errors.add(e, source: source)
 end 'recordAccessFailure'
-
-function addError(mutates errors ast.TypeIDList, e ast.TypeID)
-	for error in errors 'seen'
-		if error == e then return
-	end 'seen'
-	errors.push(e)
-end 'addError'
 
 // requireErrorsEnded is E3919 for a try that does not name the error it catches where that error cannot be dropped: the error of a
 // send of a message that takes a value that cannot be dropped holds the arguments the send gave back (docs/SUBSET.md, "Services"), so
@@ -1703,26 +1696,26 @@ function checkTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	end 'plain'
 	beginCatching(c)
 	checkBlock(c, p: p, ms: ms, body: body, errs: errs)
-	let errors = endCatching(c)
+	let caught = endCatching(c)
 	let handler = ast.tryStmtHandlerRef(ms.tree(), id: s)
 	let binding = ast.tryStmtBinding(ms.tree(), id: s).clone()
 	pushScope(c)
 	if binding == "" 'anonymous'
-		requireErrorsEnded(c, p: p, ms: ms, node: s, errors: errors, errs: errs)
+		requireErrorsEnded(c, p: p, ms: ms, node: s, errors: caught.errors, errs: errs)
 		checkStmts(c, p: p, ms: ms, body: handler, errs: errs)
 		popScope(c)
 		return
 	end 'anonymous'
 	// maxon's terminal handler, `otherwise (e) panic(...)` or `otherwise (e) throws ...`, is one statement that reads the error or not.
 	let isBlock = ast.tryStmtHandlerLabelRef(ms.tree(), id: s) != 0
-	checkHandlerBinding(c, p: p, ms: ms, s: s, binding: binding, errors: errors, body: handler, requireMatch: isBlock, errs: errs)
+	checkHandlerBinding(c, p: p, ms: ms, s: s, binding: binding, caught: caught, body: handler, requireMatch: isBlock, errs: errs)
 	popScope(c)
 end 'checkTryStmt'
 
 // checkHandlerBinding types the body of a handler that names the error, which a try block's handler must match on and a
 // try expression's need not.
-function checkHandlerBinding(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, binding String, errors ast.TypeIDList, body diag.U32, requireMatch bool, mutates errs diag.ErrorList)
-	let handled = handlerError(c, p: p, ms: ms, s: s, binding: binding, errors: errors, errs: errs)
+function checkHandlerBinding(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, binding String, caught Caught, body diag.U32, requireMatch bool, mutates errs diag.ErrorList)
+	let handled = handlerError(c, p: p, ms: ms, s: s, binding: binding, caught: caught, errs: errs)
 	if handled == ast.noType then return
 	let local = declareLocal(c, p: p, ms: ms, name: binding, t: handled, isVar: false, definedAt: s, off: offsetOf(c, p: p, ms: ms, node: s), errs: errs)
 	if local == ast.noLocal then return
@@ -1736,26 +1729,46 @@ function checkHandlerBinding(mutates c Checker, p ast.Project, mutates ms ast.Mo
 end 'checkHandlerBinding'
 
 // checkHandlerScope types the body of a handler in a scope of its own, which names the error where binding is not empty.
-function checkHandlerScope(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, binding String, errors ast.TypeIDList, body diag.U32, mutates errs diag.ErrorList)
+function checkHandlerScope(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, binding String, caught Caught, body diag.U32, mutates errs diag.ErrorList)
 	pushScope(c)
 	if binding == "" 'anonymous'
 		checkStmts(c, p: p, ms: ms, body: body, errs: errs)
 	end 'anonymous' else 'named'
-		checkHandlerBinding(c, p: p, ms: ms, s: s, binding: binding, errors: errors, body: body, requireMatch: false, errs: errs)
+		checkHandlerBinding(c, p: p, ms: ms, s: s, binding: binding, caught: caught, body: body, requireMatch: false, errs: errs)
 	end 'named'
 	popScope(c)
 end 'checkHandlerScope'
 
-// handlerError is the error that a try block's handler names: the one error its body's calls and throws fail with, or with
-// none of those ArithmeticError, the error of an integer operation, which is all that is left to fail.
-function handlerError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, binding String, errors ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeID
-	if errors.count() == 0 then return p.builtins.arithmeticErrorTy
-	if errors.count() == 1 then return errors.get(0)
-	let merged = mergedAwaitError(c, p: p, ms: ms, s: s, errors: errors)
+// handlerError is the error that the handler of the try s names: the one error what s covers fails with, or with none of
+// those ArithmeticError, the error of an integer operation, which is all that is left to fail. Two errors are refused here,
+// before the handler is typed, so that its match on the error is not refused case by case; rangeFallible refuses those
+// only the range analysis finds.
+function handlerError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, binding String, caught Caught, mutates errs diag.ErrorList) returns ast.TypeID
+	if caught.errors.count() == 0 then return p.builtins.arithmeticErrorTy
+	if caught.errors.count() == 1 then return caught.errors.get(0)
+	let merged = mergedAwaitError(c, p: p, ms: ms, s: s, errors: caught.errors)
 	if merged != ast.noType then return merged
-	failAt(c, p: p, ms: ms, node: s, code: diag.errErrorTypeMismatch, msg: "the block fails with '{nameOfType(p, ms: ms, t: errors.get(0))}' and with '{nameOfType(p, ms: ms, t: errors.get(1))}', and '({binding})' names one error: give the calls of one of them a 'try ... otherwise' of their own, or drop '({binding})'", errs: errs)
+	let first = caughtText(p, ms: ms, source: caught.sourceAt(0), err: caught.errors.get(0))
+	let second = caughtText(p, ms: ms, source: caught.sourceAt(1), err: caught.errors.get(1))
+	let droppable = binding.clone() if ms.tree().kindOf(s) == ast.NodeKind.tryStmt else ""
+	failAt(c, p: p, ms: ms, node: caught.sourceAt(1), code: diag.errTryCoversTwoErrors, msg: twoErrorsText(first, second: second, droppable: droppable), errs: errs)
 	return ast.noType
 end 'handlerError'
+
+// twoErrorsText is the refusal of a try that covers failures of two error types, first and second. droppable is the error
+// that the handler of a try block names, which it can drop to take every error, or "" for any other try.
+function twoErrorsText(first String, second String, droppable String) returns String
+	var drop = ""
+	if droppable != "" then drop = ", or drop '({droppable})', since a 'try' block whose handler names no error takes every error"
+	return diag.tryCoversTwoErrors(first, second: second, drop: drop)
+end 'twoErrorsText'
+
+// caughtText names a failure that a try covers: the node that fails, as the source writes it, and its error.
+function caughtText(p ast.Project, ms ast.ModuleState, source ast.NodeID, err ast.TypeID) returns String
+	let t = ms.tree()
+	let text = "throw {exprText(t, e: ast.throwStmtValue(t, id: source))}" if t.kindOf(source) == ast.NodeKind.throwStmt else exprText(t, e: source)
+	return "'{text}' fails with '{nameOfType(p, ms: ms, t: err)}'"
+end 'caughtText'
 
 // mergedAwaitError is the error that the handler of the try expression s binds where s covers one awaited send of a message
 // whose reply fails with an enum, and errors are the send's error, SendError or a policy's SendBusyError, and that enum: their
@@ -1806,14 +1819,6 @@ function mergedAwaitError(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	e.conforms.push(p.builtins.errorTy)
 	return ast.allocType(ms.types, module: c.modID, e: e)
 end 'mergedAwaitError'
-
-// mergesAwait is whether the handler of the try s binds the merged error of the awaited send it covers (mergedAwaitError),
-// which takes both of its failures.
-function mergesAwait(typing ast.Typing, ms ast.ModuleState, s ast.NodeID) returns bool
-	if s == 0 then return false
-	let send = coveredSend(ms, s: s)
-	return send.isSome() and typing.mergedStops.has(send.unwrap() as Count)
-end 'mergesAwait'
 
 // coveredSend is the send that the await covered by the try expression s waits for, or none where s is no try over an await.
 function coveredSend(ms ast.ModuleState, s ast.NodeID) returns Option with ast.NodeID

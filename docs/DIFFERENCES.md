@@ -808,11 +808,11 @@
   The interpreter schedules behaviours too, and fails a program that leaks a value. A native program that is not built with `--count-allocations` cannot
   tell that it leaked, and a program that panics or traps does not free what it holds.
 - Errors (see "Errors of the program" in SUBSET.md): a `try` block's handler names
-  one error, not the combined error of several (refused with `E3059`), with one exception, as maxon's: the handler of a
+  one error, not the combined error of several (refused with `E3991`), with one exception, as maxon's: the handler of a
   `try` expression over one awaited send of a message whose reply throws an enum, `try await h.divide(10, by: 0) otherwise (e)`,
   binds the merged error, an enum of the reply's cases and then `SendError`'s `serviceStopped`, which a
   `match` takes by the cases' names; a reply enum that has a `serviceStopped` or a `busy` of its own is not merged, since maxon refuses
-  the bare name of two cases (`E3085`), so its handler names one error (`E3059`). A send through an interface handle merges as
+  the bare name of two cases (`E3085`), so it fails with two error types (`E3991`). A send through an interface handle merges as
   one through the type's own handle does, and so does a send of a kind with a policy, whose `SendBusyError` adds `busy` after
   `serviceStopped`; the cases the compiler adds to the await (`busy` of a policy that sheds, `serviceStopped` of a type that
   implements `StopsNow`) are the send's cases of those names. A try block's handler may be maxon's terminal
@@ -823,10 +823,12 @@
   (see "Checked arithmetic" in SUBSET.md). Maxon's `E3161` (a handler of a union error must match it exactly once) is not raised: the
   handler owns the error as a local and a `try` block's handler still has to `match` it (`E3084`). A `throw` moves its
   value as a `return` does, where maxon shares it, so `throw holder.fault` takes the field out of `holder`.
-- **An explicit `try … otherwise` covers every throwing call of its expression.** As a `try` covers its whole expression
+- **An explicit `try … otherwise` covers every throwing call of its expression, of one error type.** As a `try` covers its whole expression
   (see "Errors of the program" in SUBSET.md), `try outer(inner(x)) otherwise 0` inside a `try` block takes the failure of `inner` as well
   as that of `outer`, where maxon's explicit `try` covers only its own call and sends a throwing call in that call's
-  arguments to the handler of the enclosing `try` block. maxon's spec tests that route such a failure to the block's
+  arguments to the handler of the enclosing `try` block. When `inner` and `outer` throw different errors, or the expression
+  also holds a cast or an operation that fails with another error type, it is refused with `E3991`, which maxon never
+  raises, since its `try` covers one call. maxon's spec tests that route such a failure to the block's
   handler are skipped with this reason.
 - **An assignment drops what a union variable holds by its type.** `var m = Maybe.nothing` then `m = Maybe.some(r)`, where
   a case of `Maybe` carries a value that cannot be dropped (a linear value), is `E3919`, whichever case `m` holds: the old

@@ -451,7 +451,7 @@ service Mixer
 		var i = 0 as Integer
 		while (try Clock.elapsedMs(start) as Integer otherwise panic("out of range")) < ms or Scheduler.counters().preempts <= 1 'innerChurn'
 			let k = i mod variants
-			let want = try expected.get(k as ElementIndex) otherwise panic("expected.get out of range at {k}: bounded by variants")
+			let want = try expected.get(try k as ElementIndex otherwise panic("out of range")) otherwise panic("expected.get out of range at {k}: bounded by variants")
 			if mix(k, b: try 2 + self.shift otherwise panic("out of range"), c: 3, d: try 4 + self.shift otherwise panic("out of range"), e: 5, f: try 6 + self.shift otherwise panic("out of range"), g: 7, h: try 8 + self.shift otherwise panic("out of range"), p: 1.5 * self.scale, q: 2.25, r: 3.125 * self.scale, s: 4.0625, t: 5.5 * self.scale, u: 6.75, v: 7.875 * self.scale, w: 8.5, depth: 7) != want 'differs'
 				wrong = try wrong + 1 otherwise panic("out of range")
 			end 'differs'

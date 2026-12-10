@@ -516,9 +516,9 @@ function nthPerm4(k Integer) returns IntArray
 		// Every `divs` entry is >= 1, so `d` is a proven divisor and these divides cannot throw.
 		let idx = trunc(remaining / d)
 		remaining = remaining mod d
-		let v = try pool.get(idx as ElementIndex) otherwise panic("pool OOB")
+		let v = try pool.get(try idx as ElementIndex otherwise panic("out of range")) otherwise panic("pool OOB")
 		result.push(v)
-		try pool.remove(idx as ElementIndex) otherwise panic("pool.remove OOB")
+		try pool.remove(try idx as ElementIndex otherwise panic("out of range")) otherwise panic("pool.remove OOB")
 	end 'pick'
 	return result
 end 'nthPerm4'
@@ -1627,11 +1627,11 @@ type Adversary
 	end 'create'
 
 	function valueOf(item Integer) returns Integer
-		return try self.values.get(item as ElementIndex) otherwise panic("Adversary.valueOf: every item the sort holds is one this adversary numbered")
+		return try self.values.get(try item as ElementIndex otherwise panic("out of range")) otherwise panic("Adversary.valueOf: every item the sort holds is one this adversary numbered")
 	end 'valueOf'
 
 	function freeze(mutates self, item Integer)
-		try self.values.set(item as ElementIndex, value: self.solid) otherwise panic("Adversary.freeze: every item the sort holds is one this adversary numbered")
+		try self.values.set(try item as ElementIndex otherwise panic("out of range"), value: self.solid) otherwise panic("Adversary.freeze: every item the sort holds is one this adversary numbered")
 		self.solid = try self.solid + 1 otherwise panic("out of range")
 	end 'freeze'
 

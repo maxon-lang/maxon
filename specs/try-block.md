@@ -2802,7 +2802,7 @@ end 'main'
 ```
 
 <!-- test: implied-try-block-argument-of-explicit-try -->
-<!-- skip: language difference: an explicit try … otherwise covers every throwing call of its expression, those in its call's arguments included, where maxon's covers only its own call and sends a throwing call in its arguments to the enclosing try block's handler, so the block's handler has no error of that call to match (docs/DIFFERENCES.md: An explicit try … otherwise covers every throwing call of its expression) -->
+<!-- skip: language difference: an explicit try … otherwise covers every throwing call of its expression, those in its call's arguments included, and of one error type, where maxon's covers only its own call and sends a throwing call in its arguments to the enclosing try block's handler, so the block's handler has no error of that call to match (docs/DIFFERENCES.md: An explicit try … otherwise covers every throwing call of its expression, of one error type) -->
 An explicit `try … otherwise` inside a try block covers its own target call only. The throwing call in
 that target's ARGUMENT list routes to the block's handler, so the answer is the handler's 42, not the
 explicit `otherwise`'s 0 and not the success path's 5.
@@ -2849,7 +2849,7 @@ end 'main'
 ```
 
 <!-- test: implied-try-block-explicit-try-of-a-rebranded-call -->
-<!-- skip: language difference: an explicit try … otherwise covers every throwing call of its expression, those in its call's arguments included, where maxon's covers only its own call and sends a throwing call in its arguments to the enclosing try block's handler, so the block's handler has no error of that call to match (docs/DIFFERENCES.md: An explicit try … otherwise covers every throwing call of its expression) -->
+<!-- skip: language difference: a let is a read-only place, so the push in items onto its let found is refused, and a try block handles one error type, so its handler, which takes OtherError, does not cover the cast in the block that fails with ArithmeticError (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 An explicit `try … otherwise` on a parenthesized call renamed to another brand of the same instance, inside
 a try block, keeps its own error: the rebrand emits no op, so the author's `otherwise` owns the call. The
 answer is the fallback's empty count plus 7, not the block handler's 55.

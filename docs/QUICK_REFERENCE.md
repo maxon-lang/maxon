@@ -1287,7 +1287,11 @@ end 'main'
 An error type is an enum or a union that implements `Error` (a `throws` clause naming anything else is E3113). A call that can
 fail is made under a `try`, which passes the failure to the caller (a function that throws that error) or handles it with
 `otherwise`; `main` cannot throw (E3054). Integer arithmetic that can fail throws an `ArithmeticError` the same way (see
-Operators). A `try` that covers nothing that can fail is E3944. The `(e)` of a handler names the one error its block
+Operators). A `try` expression and an `if try` cover the failures of one error type, whatever their handler: a call's `throws`,
+`ArithmeticError` for arithmetic and a narrowing cast, `ArrayError` for an unproven access. Several operations of one type are
+fine (`try a * b + c as Port otherwise 0`); a second type is E3991, so `try parse(s) as Byte otherwise 0` is refused: write
+`let n = try parse(s)` and then `try n as Byte otherwise 0`, or `try (try parse(s) otherwise 0) as Byte otherwise 0`. A `try`
+block whose handler names no error takes every error. A `try` that covers nothing that can fail is E3944. The `(e)` of a handler names the one error its block
 fails with and must be matched (E3084), unless the handler is terminal (`otherwise (e) panic(...)`). A `match` arm names a
 case bare, `notFound`, not `FileError.notFound` (E3075). `panic("message")` and `panic("expected {a}, got {b}")` end the
 program with the message and its source location and are unrecoverable.

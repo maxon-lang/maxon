@@ -543,7 +543,7 @@ service Oracle
 
 	export function ask(mutates self, back Asker.handle, question Tally)
 		self.asked = try self.asked + 1 otherwise panic("out of range")
-		try back.answer(question * 2) otherwise ignore
+		try back.answer(try question * 2 otherwise panic("out of range")) otherwise ignore
 	end 'ask'
 end 'Oracle'
 
