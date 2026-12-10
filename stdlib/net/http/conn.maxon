@@ -92,6 +92,8 @@ export service Conn implements services.Ends
 	// Whether the request being read began in this message and its head deadline is not armed yet: it is armed only where the
 	// head is not whole in what has come, so a request read whole in the message its first byte came in moves no timer.
 	var headDue as bool
+	// What each request's head is read into, so that their room is made once a connection.
+	var headFields as HeadFields
 
 	// create is the connection of an accepted client, armed for its first request and its head deadline: the factory runs as
 	// the service's first behaviour, so what the arms post runs once its state is stored.
@@ -102,7 +104,7 @@ export service Conn implements services.Ends
 			plain then refused = false
 			secure(settings) then link = tlsLinkOf(settings, refused: refused)
 		end 'security'
-		var state = Self{socket: WireSlot.held(Wire.over(client, link: link)), handler: handler.clone(), config: config.clone(), arrived: ByteArray.create(0), consumed: 0, phase: ConnPhase.readingHead, pending: PendingHead.none, timer: ConnTimer.none, stopping: false, lingered: 0, waiting: Waiting.none, idleRestMs: 0, headDue: false}
+		var state = Self{socket: WireSlot.held(Wire.over(client, link: link)), handler: handler.clone(), config: config.clone(), arrived: ByteArray.create(0), consumed: 0, phase: ConnPhase.readingHead, pending: PendingHead.none, timer: ConnTimer.none, stopping: false, lingered: 0, waiting: Waiting.none, idleRestMs: 0, headDue: false, headFields: HeadFields.create()}
 		var me = OwnHandle.held(self.handle)
 		// A connection whose TLS could not begin (no entropy) closes at once: its first behaviour is the timer's, as soon as can be.
 		if refused 'refused'
@@ -283,7 +285,7 @@ export service Conn implements services.Ends
 	// head was whole: the request it begins may have been answered already.
 	function parseHead(mutates self, mutates me OwnHandle) returns bool
 		var whole = true
-		match consumes parseRequestHead(self.arrived, from: self.consumed, maxHead: self.config.maxHeadBytes as Count, maxLine: self.config.maxRequestLineBytes as Count, maxFields: self.config.maxHeaderCount) 'parse'
+		match consumes parseRequestHead(self.arrived, from: self.consumed, maxHead: self.config.maxHeadBytes as Count, maxLine: self.config.maxRequestLineBytes as Count, maxFields: self.config.maxHeaderCount, fields: self.headFields) 'parse'
 			parsed(head, through) then self.headParsed(head, through: through, me: me)
 			needsMore then whole = false
 			refused(status) then self.refuse(status, me: me)

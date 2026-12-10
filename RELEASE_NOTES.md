@@ -116,6 +116,10 @@ release's version as its heading when the release is cut.
   that process starts, as on Linux and macOS. A detached start leads a job object of its own, named `Local\maxon-tree-<pid>`,
   which every end of a tree leaves.
   Fix: end it by its id (`Process.open(pid)`, then `kill()` or `killTree()`).
+- `parseRequestHead` takes the `HeadFields` it reads the field lines into, `mutates fields HeadFields`, after `maxFields`, so a
+  caller that parses one request after another reuses their room, as the server's connection does.
+  Fix: make one with `var fields = HeadFields.create()` and pass it to each call, `parseRequestHead(bytes, from: 0,
+  maxHead: 32768, maxLine: 8192, maxFields: 100, fields: fields)`.
 
 ### Fixed
 

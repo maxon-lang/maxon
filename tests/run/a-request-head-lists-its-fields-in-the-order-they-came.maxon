@@ -2,7 +2,8 @@
 // each name and value made when it is asked for as the HttpFieldName and HttpFieldValue an answer is built of: a name that
 // spells a common one in any case is its case, written in its usual spelling, any other is custom with its text as it was
 // sent, and a value is given without the whitespace around it. A field of two lines gives each at its own index. Walking the
-// indices allocates nothing; the names and values of a head can be added to an answer's fields as they are.
+// indices allocates nothing; the names and values of a head can be added to an answer's fields as they are. A head keeps its
+// own fields: the next request read into the same HeadFields, as a connection reads each, leaves them as they were.
 //> 5 fields, the walk allocated nothing: true
 //> 0 Host: [example.com]
 //> 1 X-Trace: [first]
@@ -10,13 +11,20 @@
 //> 3 x-trace: [second]
 //> 4 Empty: []
 //> added to an answer's fields: 5
+//> the next head: 1 field, Host: [b.example]
 function main() returns ExitCode
-	let raw = "GET /items HTTP/1.1\r\nHost: example.com\r\nX-Trace:  first \r\naccept:text/plain\r\nx-trace: second\r\nEmpty:\r\n\r\n".toByteArray()
-	let head = match consumes parseRequestHead(raw, from: 0, maxHead: 32768, maxLine: 8192, maxFields: 100) 'head'
-		parsed(head, through) gives head
+	let raw = "GET /items HTTP/1.1\r\nHost: example.com\r\nX-Trace:  first \r\naccept:text/plain\r\nx-trace: second\r\nEmpty:\r\n\r\nGET /next HTTP/1.1\r\nHost: b.example\r\n\r\n".toByteArray()
+	var read = HeadFields.create()
+	let (head, through) = match consumes parseRequestHead(raw, from: 0, maxHead: 32768, maxLine: 8192, maxFields: 100, fields: read) 'head'
+		parsed(head, through) gives (head, through)
 		needsMore or
 		refused panic("the request parses")
 	end 'head'
+	let next = match consumes parseRequestHead(raw, from: through, maxHead: 32768, maxLine: 8192, maxFields: 100, fields: read) 'next'
+		parsed(head, through) gives head
+		needsMore or
+		refused panic("the next request parses")
+	end 'next'
 	let before = HeapStats.threadAllocations()
 	var walked = 0 as Count
 	for i in 0 upto head.fieldCount() 'walk'
@@ -34,5 +42,6 @@ function main() returns ExitCode
 		added = added + 1
 	end 'each'
 	print("added to an answer's fields: {added}\n")
+	print("the next head: {next.fieldCount()} field, {next.fieldName(0).name()}: [{next.fieldValue(0).value()}]\n")
 	return 0
 end 'main'

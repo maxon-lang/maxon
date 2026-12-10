@@ -39,7 +39,7 @@ let MostLeadingEmptyLines = 4 as Count
 // The words a field takes in the head's list of fields: where its name starts and ends, where its value starts and ends.
 let FieldWords = 4 as Count
 
-// The field lines whose ranges a head's list holds in the one allocation it is made with: the runtime makes an array's box
+// The field lines whose ranges a HeadFields holds in the one allocation it is made with: the runtime makes an array's box
 // and its room one allocation only where the room is at most arrayInlineBytes (232 bytes); a room past it is a second.
 let FieldLinesInPlace = 7 as Count
 
@@ -191,14 +191,16 @@ type FieldFacts
 	end 'none'
 end 'FieldFacts'
 
-// A head's fields as the parser reads them: their ranges, and what those the connection acts on say.
-type HeadFields implements FieldSink
+/// The fields of a request's head as `parseRequestHead` reads them, kept from one request to the next: a connection holds one,
+/// so their room is made once, and each head read into it keeps a copy of its own.
+public type HeadFields implements FieldSink
 	var ranges as FieldRanges
 	var facts as FieldFacts
 
-	static function none() returns HeadFields
+	/// None yet, with room for a few field lines.
+	public static function create() returns HeadFields
 		return HeadFields{ranges: FieldRanges.create(FieldWords * FieldLinesInPlace, zeroed: false), facts: FieldFacts.none()}
-	end 'none'
+	end 'create'
 
 	// keep keeps a field line's ranges and notes what it says, where it is one the connection acts on.
 	function keep(mutates self, bytes ByteArray, line Count, nameEnd Count, valueStart Count, valueEnd Count)
@@ -216,8 +218,9 @@ end 'HeadFields'
 
 /// Read a request's head out of `bytes`, from `from`, where the bytes before it are those of requests already read (a
 /// connection's pipelined requests are read in place, one after another): at most `maxHead` bytes of head, `maxLine` of
-/// request line and `maxFields` field lines, each past it a 431. `through` is where the head ends in `bytes`.
-public function parseRequestHead(bytes ByteArray, from Count, maxHead Count, maxLine Count, maxFields Count) returns HeadParse
+/// request line and `maxFields` field lines, each past it a 431. `through` is where the head ends in `bytes`. The field
+/// lines are read into `fields`, whose room every parse into it reuses.
+public function parseRequestHead(bytes ByteArray, from Count, maxHead Count, maxLine Count, maxFields Count, mutates fields HeadFields) returns HeadParse
 	var start = from
 	var skipped = 0 as Count
 	while skipped < MostLeadingEmptyLines and isCrlfAt(bytes, at: start) 'leading'
@@ -237,7 +240,7 @@ public function parseRequestHead(bytes ByteArray, from Count, maxHead Count, max
 	if (try lineStop - start otherwise panic("out of range")) > maxLine 'longLine'
 		return HeadParse.refused(StatusCode.headerFieldsTooLarge)
 	end 'longLine'
-	if isRunMalformed(bytes, runStart: start, at: methodEnd, stop: lineStop, delimiter: Space) 'badMethod'
+	if not isRunEndedBy(bytes, runStart: start, at: methodEnd, stop: lineStop, delimiter: Space) 'badMethod'
 		return HeadParse.refused(StatusCode.badRequest)
 	end 'badMethod'
 	// The target, visible bytes up to one space.
@@ -246,7 +249,7 @@ public function parseRequestHead(bytes ByteArray, from Count, maxHead Count, max
 	while at < lineStop and isTargetByte(try bytes.get(at) otherwise panic("bytes: index out of range")) 'target'
 		at = at + 1
 	end 'target'
-	if isRunMalformed(bytes, runStart: targetStart, at: at, stop: lineStop, delimiter: Space) 'badTarget'
+	if not isRunEndedBy(bytes, runStart: targetStart, at: at, stop: lineStop, delimiter: Space) 'badTarget'
 		return HeadParse.refused(StatusCode.badRequest)
 	end 'badTarget'
 	let targetEnd = at
@@ -267,8 +270,9 @@ public function parseRequestHead(bytes ByteArray, from Count, maxHead Count, max
 	if not targetFits(bytes, start: targetStart, upTo: targetEnd, method: method) 'targetForm'
 		return HeadParse.refused(StatusCode.badRequest)
 	end 'targetForm'
-	// The field lines, up to the empty line.
-	var fields = HeadFields.none()
+	// The field lines, up to the empty line, read into room kept from the head before.
+	fields.ranges.clear()
+	fields.facts = FieldFacts.none()
 	var through = try lineEnd + 1 otherwise panic("out of range")
 	let section = readFieldSection(bytes, line: through, capFrom: start, maxHead: maxHead, maxFields: maxFields, fields: fields)
 	if section != RequestPart.whole then return unfinishedHead(section)
@@ -292,15 +296,17 @@ public function parseRequestHead(bytes ByteArray, from Count, maxHead Count, max
 	if chunked then framing = BodyFraming.chunked
 	let closes = fields.facts.closes or (minor == 0 and not fields.facts.keepsAlive)
 	let kept = try bytes.slice(from as ElementIndex, endIndex: through as ElementIndex).toArray() otherwise panic("parseRequestHead: the head lies in what has come")
-	// The head keeps its own bytes, so its ranges are taken from where it starts.
+	// The head keeps its own bytes and its own copy of its fields' ranges, taken from where it starts. The ranges are copied
+	// through a view, whose copy leaves its room unzeroed, where clone() zeroes the room it then writes over.
+	var ranges = fields.ranges.slice(0, endIndex: fields.ranges.count()).toArray()
 	if from > 0 'rebased'
-		for i in 0 upto fields.ranges.count() 'each'
-			fields.ranges.set(i, value: try fields.ranges.get(i) - from otherwise panic("parseRequestHead: a field lies in the head"))
+		for i in 0 upto ranges.count() 'each'
+			ranges.set(i, value: try ranges.get(i) - from otherwise panic("parseRequestHead: a field lies in the head"))
 		end 'each'
 	end 'rebased'
 	let shiftedStart = try targetStart - from otherwise panic("parseRequestHead: the target lies in the head")
 	let shiftedEnd = try targetEnd - from otherwise panic("parseRequestHead: the target lies in the head")
-	let head = RequestHead.over(kept, method: method, minorVersion: 1 if minor > 0 else 0, framing: framing, closes: closes, expectsContinue: fields.facts.expectsContinue and minor > 0, targetStart: shiftedStart, targetEnd: shiftedEnd, fields: fields.ranges)
+	let head = RequestHead.over(kept, method: method, minorVersion: 1 if minor > 0 else 0, framing: framing, closes: closes, expectsContinue: fields.facts.expectsContinue and minor > 0, targetStart: shiftedStart, targetEnd: shiftedEnd, fields: ranges)
 	return HeadParse.parsed(head, through: through)
 end 'parseRequestHead'
 
@@ -396,11 +402,11 @@ function tokenEnd(bytes ByteArray, start Count, upTo Count) returns Count
 	return at
 end 'tokenEnd'
 
-// isRunMalformed is whether the run from `runStart`, which a scan ended at `at`, at most `stop`, is empty or is not ended by
-// `delimiter` before `stop`. It is the refusal's side of the test, so a caller branches on it with no `not` between.
-function isRunMalformed(bytes ByteArray, runStart Count, at Count, stop Count, delimiter Byte) returns bool
-	return at == runStart or at == stop or (try bytes.get(at) otherwise panic("bytes: index out of range")) != delimiter
-end 'isRunMalformed'
+// isRunEndedBy is whether the run from `runStart`, which a scan ended at `at`, at most `stop`, is not empty and is ended by
+// `delimiter` before `stop`.
+function isRunEndedBy(bytes ByteArray, runStart Count, at Count, stop Count, delimiter Byte) returns bool
+	return at != runStart and at != stop and (try bytes.get(at) otherwise panic("bytes: index out of range")) == delimiter
+end 'isRunEndedBy'
 
 // A field line read in place: where its name ends and its value starts and ends, its whitespace left out, or that it is
 // malformed.
@@ -415,7 +421,7 @@ end 'FieldLine'
 function fieldLineOf(bytes ByteArray, line Count, lineEnd Count) returns FieldLine
 	let stop = try lineEnd - 1 otherwise panic("out of range")
 	let nameEnd = tokenEnd(bytes, start: line, upTo: stop)
-	if isRunMalformed(bytes, runStart: line, at: nameEnd, stop: stop, delimiter: Colon) then return FieldLine.malformed
+	if not isRunEndedBy(bytes, runStart: line, at: nameEnd, stop: stop, delimiter: Colon) then return FieldLine.malformed
 	var valueStart = try (nameEnd + 1) as Count otherwise panic("out of range")
 	while valueStart < stop and isWhitespace(try bytes.get(valueStart) otherwise panic("bytes: index out of range")) 'leadingSpace'
 		valueStart = valueStart + 1

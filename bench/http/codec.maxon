@@ -32,9 +32,10 @@ function postRequest(body String) returns String
 	return "POST /api/v1/upload HTTP/1.1\r\nHost: example.com\r\nUser-Agent: bench/1.0\r\nContent-Type: application/octet-stream\r\nContent-Length: {body.byteLength()}\r\n\r\n{body}"
 end 'postRequest'
 
-// parsed parses a request's head out of raw, as the bytes that have come, and gives a count of what it found.
-function parsed(raw ByteArray, withBody bool) returns Count
-	let head = match consumes parseRequestHead(raw, from: 0, maxHead: 32768, maxLine: 8192, maxFields: 100) 'head'
+// parsed parses a request's head out of raw, as the bytes that have come, into the fields a connection keeps from one request
+// to the next, and gives a count of what it found.
+function parsed(raw ByteArray, withBody bool, mutates fields HeadFields) returns Count
+	let head = match consumes parseRequestHead(raw, from: 0, maxHead: 32768, maxLine: 8192, maxFields: 100, fields: fields) 'head'
 		parsed(head, through) gives (head, through)
 		needsMore or
 		refused panic("bench: the request parses")
@@ -90,16 +91,17 @@ function main() returns ExitCode
 	let get = getRequest().toByteArray()
 	let large = filler(bodyBytes)
 	let post = postRequest(large).toByteArray()
+	var fields = HeadFields.create()
 	var sum = 0 as Count
 	var started = Clock.nowNanos()
 	for i in 0 upto rounds as Count 'get'
-		sum = try sum + parsed(get, withBody: false) otherwise 0
+		sum = try sum + parsed(get, withBody: false, fields: fields) otherwise 0
 	end 'get'
 	lane("parse-get", rounds: rounds, started: started, sum: sum)
 	sum = 0
 	started = Clock.nowNanos()
 	for i in 0 upto rounds as Count 'post'
-		sum = try sum + parsed(post, withBody: true) otherwise 0
+		sum = try sum + parsed(post, withBody: true, fields: fields) otherwise 0
 	end 'post'
 	lane("parse-post-64k", rounds: rounds, started: started, sum: sum)
 	sum = 0

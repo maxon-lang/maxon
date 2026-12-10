@@ -2425,7 +2425,9 @@
   at each arm, the queue's link of each message, and the timer's lock at each reset. `ServerConfig` holds the limits and deadlines, sized for clients that misbehave by
   bug, not for attackers. A request's head is parsed in place over the bytes that have come (`requestHead.maxon`,
   `parseRequestHead`, giving a `RequestHead`): its fields are ranges of one copy of the head, their names matched without regard
-  to case against the bytes, and a target or a value becomes a String when it is asked for. A handler lists the fields in the order they
+  to case against the bytes, and a target or a value becomes a String when it is asked for. The ranges are read into a
+  `HeadFields` that the connection keeps from one request to the next, so their room is made once a connection, and each head
+  keeps a copy of its own. A handler lists the fields in the order they
   came by index, `fieldCount()`, `fieldName(i)` and `fieldValue(i)`, each name and value an `HttpFieldName` and an
   `HttpFieldValue`, as an answer's fields are, made when it is asked for: the common case the name spells in any case (so a
   handler matches on `head.fieldName(i)`), or `custom` with its text as it came, and the common case the value is exactly, or
