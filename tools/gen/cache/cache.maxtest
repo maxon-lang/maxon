@@ -133,10 +133,6 @@ function digested(src String, rows String) returns String
 	end 'refused'
 end 'digested'
 
-function expectHolds(got String, text String)
-	if not got.contains(text) then panic("the digest does not write {output.quoted(text)}: {got}")
-end 'expectHolds'
-
 test 'a position in a digest is refused, naming its record and field'
 	let src = "typealias NodeID = int(0 to 4294967295)\ntype Facts\n\tvar diverges as bool\n\tvar node as NodeID\nend 'Facts'"
 	expectDigestRefusal(src, rows: "digest\tast\tFacts", says: "maxon-bin/ast/test.maxon:4: ast.Facts.node: the type NodeID is a position")
@@ -147,30 +143,30 @@ end 'a position in a digest is refused, naming its record and field'
 test 'a basis writes a position as its store does, which a digest of the same record refuses'
 	let src = "typealias NodeID = int(0 to 4294967295)\ntype Facts\n\tvar diverges as bool\n\tvar node as NodeID\nend 'Facts'"
 	let got = digested(src, rows: "basis\tast\tFacts")
-	expectHolds(got, text: "export function basisFacts(v Facts) returns table.Digest\n\tvar w = table.CacheWriter.new()\n\tw.flag(v.diverges)\n\tw.word32(v.node as Word64)\n")
-	expectHolds(got, text: "\th.addBytes(w.finish())\n\treturn h.digest()\nend 'basisFacts'")
+	Expect.contains(got, needle: "export function basisFacts(v Facts) returns table.Digest\n\tvar w = table.CacheWriter.new()\n\tw.flag(v.diverges)\n\tw.word32(v.node as Word64)\n")
+	Expect.contains(got, needle: "\th.addBytes(w.finish())\n\treturn h.digest()\nend 'basisFacts'")
 	expectDigestRefusal(src, rows: "digest\tast\tFacts", says: "maxon-bin/ast/test.maxon:4: ast.Facts.node: the type NodeID is a position")
 	expectDigestRefusal("union U\n\tone\nend 'U'", rows: "basis\tast\tU", says: "the basis U is no record")
 end 'a basis writes a position as its store does, which a digest of the same record refuses'
 
 test 'a field added to a digest root is in its digest'
 	let before = digested("type Facts\n\tvar diverges as bool\nend 'Facts'", rows: "digest\tast\tFacts")
-	expectHolds(before, text: "export function digestFacts(mutates h table.Hasher, v Facts)")
-	expectHolds(before, text: "h.addBool(v.diverges)")
+	Expect.contains(before, needle: "export function digestFacts(mutates h table.Hasher, v Facts)")
+	Expect.contains(before, needle: "h.addBool(v.diverges)")
 	let after = digested("type Facts\n\tvar diverges as bool\n\tvar calls as Count\nend 'Facts'", rows: "digest\tast\tFacts")
-	expectHolds(after, text: "h.addBool(v.diverges)\n\th.addCount(v.calls)\n")
+	Expect.contains(after, needle: "h.addBool(v.diverges)\n\th.addCount(v.calls)\n")
 	let words = digested("type Facts\n\tvar small as int(0 to 9)\n\tvar signed as FullRangeInt\nend 'Facts'", rows: "digest\tast\tFacts")
-	expectHolds(words, text: "h.addCount(v.small as Count)\n\th.addText(\"\{v.signed\}\")\n")
+	Expect.contains(words, needle: "h.addCount(v.small as Count)\n\th.addText(\"\{v.signed\}\")\n")
 	let masked = digested("typealias Flags = bits(64)\nlet low = 1 as Flags\ntype Spec\n\tvar name as String\n\tvar flags as Flags\nend 'Spec'", rows: "digest\tast\tSpec\nonly\tast.Spec.flags\tlow")
-	expectHolds(masked, text: "export function digestSpec(mutates h table.Hasher, v Spec)\n\th.addCount((v.flags and low) as Count)\nend 'digestSpec'")
+	Expect.contains(masked, needle: "export function digestSpec(mutates h table.Hasher, v Spec)\n\th.addCount((v.flags and low) as Count)\nend 'digestSpec'")
 end 'a field added to a digest root is in its digest'
 
 test 'a map in a digest says what its keys are, and is written in the order of their link names'
 	let src = "typealias FuncID = int(0 to 9223372036854775807)\ntype Facts\n\tvar unseen as table.IntMap with bool\nend 'Facts'"
 	expectDigestRefusal(src, rows: "digest\tast\tFacts", says: "maxon-bin/ast/test.maxon:3: ast.Facts.unseen: the map table.IntMap with bool has no keys row")
 	let got = digested(src, rows: "digest\tast\tFacts\nkeys\tast.Facts.unseen\tFuncID")
-	expectHolds(got, text: "export function digestFacts(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v Facts)")
-	expectHolds(got, text: "for key in names.inLinkOrder(p, ms: ms, fids: heldFuncs(v)) 'keys'\n\t\taddFuncLinkName(h, p: p, ms: ms, names: names, fid: key)\n\t\th.addBool(v.expect(key as Count")
+	Expect.contains(got, needle: "export function digestFacts(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v Facts)")
+	Expect.contains(got, needle: "for key in names.inLinkOrder(p, ms: ms, fids: heldFuncs(v)) 'keys'\n\t\taddFuncLinkName(h, p: p, ms: ms, names: names, fid: key)\n\t\th.addBool(v.expect(key as Count")
 end 'a map in a digest says what its keys are, and is written in the order of their link names'
 
 test 'a stored record is written with its fields and its load at a place'

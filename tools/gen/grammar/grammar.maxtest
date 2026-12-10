@@ -7,10 +7,7 @@ function generated(src String, path String) returns String
 	let outs = try generate("tiny.g4", src: src) otherwise (error) 'refused'
 		panic("the grammar is refused: {error.text()}")
 	end 'refused'
-	for o in outs 'outs'
-		if o.path == path then return o.code.clone()
-	end 'outs'
-	panic("no output {path}")
+	return fixture.outputCode(outs, path: path)
 end 'generated'
 
 // expectHolds panics naming each of wants that text lacks.
@@ -32,11 +29,6 @@ function problemOf(src String) returns String
 	end 'refused'
 	return ""
 end 'problemOf'
-
-function expectProblem(src String, want String)
-	let got = problemOf(src)
-	if got != want then panic("{output.quoted(src)}: got {output.quoted(got)}, want {output.quoted(want)}")
-end 'expectProblem'
 
 test 'nodes take their fields from labels'
 	var wants = StringArray.create(0)
@@ -96,9 +88,9 @@ test 'a field names the conversion its token takes'
 	wants.push("\tlet v2 = try smallV(p, t: v1)\n\tast.setLargeV(p.tree, id: n, value: v2)\n")
 	let src = "grammar T;\nsmall : 'small' v=Integer ;\nlarge : 'large' v=Integer ;\n@ast::Small \{\n\tV I128\n\}\n@ast::Large \{\n\tV I128 by smallV\n\}\nInteger : [0-9]+ ;\n"
 	expectHoldsOnly(generated(src, path: parserOutput), wants: wants, unwanted: "largeV(", what: "parser")
-	expectProblem("grammar G;\na : 'p' x=Name ;\n@ast::A \{\n\tX string by f\n\}\nName : [a-z]+ ;\n", want: "g.g4:4: field X names the conversion f, but no label converts a token into it")
-	expectProblem("grammar G;\na : 'p' ;\n@ast::A \{\n\tX Word by f\n\}\n", want: "g.g4:4: field X names the conversion f, but no label converts a token into it")
-	expectProblem("grammar G;\na : 'p' ;\n@ast::A \{\n\tX Word to f\n\}\n", want: "g.g4:4: a field is 'Name Type', 'Name Type = initial' or 'Name Type by conversion'")
+	Expect.equal(problemOf("grammar G;\na : 'p' x=Name ;\n@ast::A \{\n\tX string by f\n\}\nName : [a-z]+ ;\n"), expected: "g.g4:4: field X names the conversion f, but no label converts a token into it")
+	Expect.equal(problemOf("grammar G;\na : 'p' ;\n@ast::A \{\n\tX Word by f\n\}\n"), expected: "g.g4:4: field X names the conversion f, but no label converts a token into it")
+	Expect.equal(problemOf("grammar G;\na : 'p' ;\n@ast::A \{\n\tX Word to f\n\}\n"), expected: "g.g4:4: a field is 'Name Type', 'Name Type = initial' or 'Name Type by conversion'")
 end 'a field names the conversion its token takes'
 
 test 'joins come from token commands and carets'
@@ -149,29 +141,29 @@ test 'each list of a record has a stack of its own'
 end 'each list of a record has a stack of its own'
 
 test 'a grammar problem names its line'
-	expectProblem("grammar G;\na : b ;\n", want: "g.g4:2: rule 'b' is not declared")
-	expectProblem("grammar G;\na : 'x' ;\na : 'y' ;\n", want: "g.g4:3: rule 'a' is declared twice")
-	expectProblem("grammar G;\na : '$' ;\n", want: "g.g4:2: '$' is neither a keyword nor the text of a token")
-	expectProblem("grammar G;\na : x='p' | x=b ;\nb : 'q' ;\n", want: "g.g4:2: label 'x' of A is B here and bool elsewhere; give its type in @ast::A")
-	expectProblem("grammar G;\na : 'p' | 'p' ;\n", want: "g.g4:2: alternative 2 can never be chosen: every way it can start, an earlier alternative starts")
-	expectProblem("grammar G;\na : x=a 'p' ;\n", want: "g.g4:2: only a set rule may be left-recursive, and 'a' is not one")
-	expectProblem("grammar G;\na : 'p' ;\n@ast::Nothing \{\n\}\n", want: "g.g4:3: @ast::Nothing names no node and no set base")
-	expectProblem("grammar G;\na : 'p' ;\n@ast::A \{\n\tX Slot[]\n\}\n", want: "g.g4:4: the type of field X is Slot[]; a slot is written Slot[Counter]")
-	expectProblem("grammar G;\nh returns [string v] : w='p' ;\n", want: "g.g4:2: helper rule 'h' returns 'v'; label 'w' names nothing")
-	expectProblem("grammar G;\nA : 'x' ;\nB : 'x' ;\n", want: "g.g4:3: token 'B' can never be matched: an earlier token always wins")
-	expectProblem("grammar G;\nA : 'x'* ;\n", want: "g.g4:2: token 'A' matches the empty string, so the lexer would never move on")
-	expectProblem("grammar G;\nA : 'x' .*? 'y' ;\n", want: "g.g4:2: the DFA lexer takes the longest match; a non-greedy loop cannot be compiled")
-	expectProblem("grammar G;\na : W ;\nW : ' ' -> skip ;\n", want: "g.g4:2: token 'W' is skipped, so no rule can use it")
-	expectProblem("grammar G;\na : b^ ;\nb : 'x' ;\n", want: "g.g4:2: ^ joins a token to its neighbour; put it on a literal or a token")
-	expectProblem("grammar G;\na : \{ok\}? 'p' ;\n", want: "g.g4:2: a predicate \{ok\}? belongs at the start of the only alternative of an optional group, or of an alternative of a set rule or of several")
-	expectProblem("grammar G;\nA : 'x' -> more ;\n", want: "g.g4:2: token 'A' has the command 'more'; a token takes skip, scan, noSpaceBefore, noSpaceAfter or noSpace")
+	Expect.equal(problemOf("grammar G;\na : b ;\n"), expected: "g.g4:2: rule 'b' is not declared")
+	Expect.equal(problemOf("grammar G;\na : 'x' ;\na : 'y' ;\n"), expected: "g.g4:3: rule 'a' is declared twice")
+	Expect.equal(problemOf("grammar G;\na : '$' ;\n"), expected: "g.g4:2: '$' is neither a keyword nor the text of a token")
+	Expect.equal(problemOf("grammar G;\na : x='p' | x=b ;\nb : 'q' ;\n"), expected: "g.g4:2: label 'x' of A is B here and bool elsewhere; give its type in @ast::A")
+	Expect.equal(problemOf("grammar G;\na : 'p' | 'p' ;\n"), expected: "g.g4:2: alternative 2 can never be chosen: every way it can start, an earlier alternative starts")
+	Expect.equal(problemOf("grammar G;\na : x=a 'p' ;\n"), expected: "g.g4:2: only a set rule may be left-recursive, and 'a' is not one")
+	Expect.equal(problemOf("grammar G;\na : 'p' ;\n@ast::Nothing \{\n\}\n"), expected: "g.g4:3: @ast::Nothing names no node and no set base")
+	Expect.equal(problemOf("grammar G;\na : 'p' ;\n@ast::A \{\n\tX Slot[]\n\}\n"), expected: "g.g4:4: the type of field X is Slot[]; a slot is written Slot[Counter]")
+	Expect.equal(problemOf("grammar G;\nh returns [string v] : w='p' ;\n"), expected: "g.g4:2: helper rule 'h' returns 'v'; label 'w' names nothing")
+	Expect.equal(problemOf("grammar G;\nA : 'x' ;\nB : 'x' ;\n"), expected: "g.g4:3: token 'B' can never be matched: an earlier token always wins")
+	Expect.equal(problemOf("grammar G;\nA : 'x'* ;\n"), expected: "g.g4:2: token 'A' matches the empty string, so the lexer would never move on")
+	Expect.equal(problemOf("grammar G;\nA : 'x' .*? 'y' ;\n"), expected: "g.g4:2: the DFA lexer takes the longest match; a non-greedy loop cannot be compiled")
+	Expect.equal(problemOf("grammar G;\na : W ;\nW : ' ' -> skip ;\n"), expected: "g.g4:2: token 'W' is skipped, so no rule can use it")
+	Expect.equal(problemOf("grammar G;\na : b^ ;\nb : 'x' ;\n"), expected: "g.g4:2: ^ joins a token to its neighbour; put it on a literal or a token")
+	Expect.equal(problemOf("grammar G;\na : \{ok\}? 'p' ;\n"), expected: "g.g4:2: a predicate \{ok\}? belongs at the start of the only alternative of an optional group, or of an alternative of a set rule or of several")
+	Expect.equal(problemOf("grammar G;\nA : 'x' -> more ;\n"), expected: "g.g4:2: token 'A' has the command 'more'; a token takes skip, scan, noSpaceBefore, noSpaceAfter or noSpace")
 end 'a grammar problem names its line'
 
 test 'a record holds only what a record can'
-	expectProblem("grammar G;\na : 'p' x=Digits ;\nDigits : [0-9]+ ;\n", want: "g.g4:2: record A: field X is text made of the token Digits; only a Name, an Integer or a Label can be read back from the module's text")
-	expectProblem("grammar G;\na : 'p' ;\n@ast::A \{\n\tX Go = 1\n\}\n", want: "g.g4:4: record A: field X has an initial value, which a record cannot hold")
-	expectProblem("grammar G;\n@ast::Structs \{ B \}\na : 'p' b=b ;\nb : 'q' ;\n", want: "g.g4:3: record A: field B has the type *B, which a record cannot hold: it holds flags, texts, integers, nodes and lists of nodes")
-	expectProblem("grammar G;\n@ast::Structs \{ Nothing \}\na : 'p' ;\n", want: "g.g4:0: @ast::Structs names 'Nothing', which is no node")
+	Expect.equal(problemOf("grammar G;\na : 'p' x=Digits ;\nDigits : [0-9]+ ;\n"), expected: "g.g4:2: record A: field X is text made of the token Digits; only a Name, an Integer or a Label can be read back from the module's text")
+	Expect.equal(problemOf("grammar G;\na : 'p' ;\n@ast::A \{\n\tX Go = 1\n\}\n"), expected: "g.g4:4: record A: field X has an initial value, which a record cannot hold")
+	Expect.equal(problemOf("grammar G;\n@ast::Structs \{ B \}\na : 'p' b=b ;\nb : 'q' ;\n"), expected: "g.g4:3: record A: field B has the type *B, which a record cannot hold: it holds flags, texts, integers, nodes and lists of nodes")
+	Expect.equal(problemOf("grammar G;\n@ast::Structs \{ Nothing \}\na : 'p' ;\n"), expected: "g.g4:0: @ast::Structs names 'Nothing', which is no node")
 end 'a record holds only what a record can'
 
 // lexed is how the DFA matches the longest token at the start of text, the way the generated lexer does: the accepted token's

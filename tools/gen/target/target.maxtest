@@ -24,24 +24,10 @@ function tableProblem(src String) returns String
 	return ""
 end 'tableProblem'
 
-function expectProblem(src String, want String, what String)
-	let got = tableProblem(src)
-	if want == "" and got != "" then panic("{what}: {got}")
-	if want != "" and not got.contains(want) then panic("{what}: problem {output.quoted(got)}, want one naming {output.quoted(want)}")
-end 'expectProblem'
-
-// regsOf is the declarations generated for the toy target of the table.
-function regsOf(src String) returns String
-	let outs = try generate(src) otherwise panic("a good table was refused: {tableProblem(src)}")
-	for o in outs 'outs'
-		if o.path == "maxon-bin/backend/regs_toy_gen.maxon" then return o.code.clone()
-	end 'outs'
-	panic("no declarations of the toy target")
-end 'regsOf'
-
 test 'a small table generates its target model and its declarations'
-	expectProblem(smallTable(), want: "", what: "the small table")
-	let regs = regsOf(smallTable())
+	Expect.equal(tableProblem(smallTable()), expected: "", message: "the small table")
+	let outs = try generate(smallTable()) otherwise panic("the small table is refused: {tableProblem(smallTable())}")
+	let regs = fixture.outputCode(outs, path: "maxon-bin/backend/regs_toy_gen.maxon")
 	if not regs.contains("export let toyFirstVector = 4\n") then panic("first vector: {regs}")
 	if not regs.contains("export function toyInternalCalleeSaved() returns RegMask\n\treturn 0x24\n") then panic("a list's registers: {regs}")
 	if not regs.contains("\t\tlinux gives toyLinuxSyscallNumber\n") then panic("the system call's number by system: {regs}")
@@ -49,18 +35,18 @@ test 'a small table generates its target model and its declarations'
 end 'a small table generates its target model and its declarations'
 
 test 'a row the table cannot read is refused at its line'
-	expectProblem("{smallTable()}frob\tx\n", want: ":10: \"frob\" is no kind of row", what: "an unknown kind")
-	expectProblem("{smallTable()}system\ttoy\tlinux\n", want: "a system row has 5 tab-separated columns, found 3", what: "a short row")
-	expectProblem("{smallTable()}registers\tnone\tgeneral\tx\n", want: "none is no target", what: "a row of no target")
-	expectProblem("{smallOs}{smallTarget}{smallInternal}{smallHost}", want: "toy has no system row of linux", what: "a convention of a system the target does not run")
-	expectProblem("{smallOs}{smallTarget}{smallSystem}{smallHost}{smallSyscall}", want: "toy has no internal convention", what: "no internal convention")
-	expectProblem("{smallOs}{smallTarget}{smallInternal.replace("@kept", with: "@lost")}{smallSystem}{smallHost}{smallSyscall}", want: "@lost is no list", what: "an unknown list")
-	expectProblem("{smallOs}{smallOs}{smallTarget}", want: "the os linux is declared twice", what: "a system twice")
+	Expect.contains(tableProblem("{smallTable()}frob\tx\n"), needle: ":10: \"frob\" is no kind of row", message: "an unknown kind")
+	Expect.contains(tableProblem("{smallTable()}system\ttoy\tlinux\n"), needle: "a system row has 5 tab-separated columns, found 3", message: "a short row")
+	Expect.contains(tableProblem("{smallTable()}registers\tnone\tgeneral\tx\n"), needle: "none is no target", message: "a row of no target")
+	Expect.contains(tableProblem("{smallOs}{smallTarget}{smallInternal}{smallHost}"), needle: "toy has no system row of linux", message: "a convention of a system the target does not run")
+	Expect.contains(tableProblem("{smallOs}{smallTarget}{smallSystem}{smallHost}{smallSyscall}"), needle: "toy has no internal convention", message: "no internal convention")
+	Expect.contains(tableProblem("{smallOs}{smallTarget}{smallInternal.replace("@kept", with: "@lost")}{smallSystem}{smallHost}{smallSyscall}"), needle: "@lost is no list", message: "an unknown list")
+	Expect.contains(tableProblem("{smallOs}{smallOs}{smallTarget}"), needle: "the os linux is declared twice", message: "a system twice")
 end 'a row the table cannot read is refused at its line'
 
 test 'a target whose table contradicts itself is refused in the words of the generator'
-	expectProblem("{smallOs}{smallTarget}{smallInternal}{smallSystem}{smallHost}", want: "toy on Linux: a system has a system call convention exactly when its programs reach it by system calls", what: "no system call convention")
-	expectProblem(smallTable().replace("@kept\ta b v0\tthe toy's own", with: "@kept\ta v0\tthe toy's own"), want: "toy toyInternal: the callee-saved, caller-saved and reserved registers do not split the register file", what: "a register of no set")
-	expectProblem(smallTable().replace("\tfsWord\t", with: "\t-\t"), want: "toy on Linux: no ThreadContext", what: "no thread context")
-	expectProblem(smallTable().replace("internal\ta\tv0\tb", with: "internal\ta\tv0\tz"), want: "toy: z is no register", what: "an unknown register")
+	Expect.contains(tableProblem("{smallOs}{smallTarget}{smallInternal}{smallSystem}{smallHost}"), needle: "toy on Linux: a system has a system call convention exactly when its programs reach it by system calls", message: "no system call convention")
+	Expect.contains(tableProblem(smallTable().replace("@kept\ta b v0\tthe toy's own", with: "@kept\ta v0\tthe toy's own")), needle: "toy toyInternal: the callee-saved, caller-saved and reserved registers do not split the register file", message: "a register of no set")
+	Expect.contains(tableProblem(smallTable().replace("\tfsWord\t", with: "\t-\t")), needle: "toy on Linux: no ThreadContext", message: "no thread context")
+	Expect.contains(tableProblem(smallTable().replace("internal\ta\tv0\tb", with: "internal\ta\tv0\tz")), needle: "toy: z is no register", message: "an unknown register")
 end 'a target whose table contradicts itself is refused in the words of the generator'

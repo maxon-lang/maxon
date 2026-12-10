@@ -23,6 +23,7 @@ The generators of the repository's `*_gen.maxon` files. One program, a module pe
 | `tsv/` | reading a table: its rows with their line numbers, empty lines, comments and carriage returns left out, a cell's words (`fields`, Go's `strings.Fields`, with `isSpace`, which `grammar/` shares; `words`, none for `-`), text without the white space at its ends (`trimmed`, Go's `strings.TrimSpace` over ASCII, which `rule/`, `cache/`, `unicode/` and `builtin/` share), and a cell's integer (`integer`, decimal or `0x` hex) or 64-bit pattern (`pattern`), which `x64/` and `arm64/` share |
 | `ascii/` | the classification of ASCII over bytes (`isDigit`, `isUpper`, `isLower`) |
 | `output/` | `Output` (a `.maxon` one goes through the library's `writeLineIfs`), `written` (writes only a file whose text changes) and `quoted` (Go's `%q` for ASCII) |
+| `fixture/` | what the tests (`*.maxtest`) share and no generator uses: `replacedOnce` (a table's text with its first place of a word replaced, panicking where it is absent) and `outputCode` (the text of the output at a path, panicking where there is none) |
 
 Every generator runs from the repository's root and names its files from there.
 
