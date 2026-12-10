@@ -24,11 +24,18 @@ let cgroupPathBytes = 4096 as Count
 // cgroupFileNameRoom is the room after a directory's path for the name of a file in it.
 let cgroupFileNameRoom = 32 as Count
 
-// noPath is the length of a path that is not there, or whose text is not whole: a path of the files read here has a byte.
-let noPath = 0 as Count
+// CgroupMountError is why the mount list gives no directory for a group: no mount of its version reaches it, or a line of
+// the list is not whole.
+enum CgroupMountError implements Error
+	unreached
+	malformed
+end 'CgroupMountError'
 
-// noRoom is the room of a file that could not be read.
-let noRoom = 0 as Count
+// CgroupFileError is why a file of the control groups gives no content: the system refused its open, or a read of it.
+enum CgroupFileError implements Error
+	unopened
+	unread
+end 'CgroupFileError'
 
 let cgroupLineFeed = 0x0A as Byte
 
@@ -149,10 +156,14 @@ function hasPathPrefix(path Count, pathLength Count, prefix Count, prefixLength 
 	return pathLength == prefixLength or __Raw.loadByte(path, offset: prefixLength) == cgroupSlash
 end 'hasPathPrefix'
 
-// unescapePath writes to out the length bytes of a path of the mount list at an address, with each escape (a backslash and three
-// octal digits, which the kernel writes for a space, a tab, a line feed and a backslash) as the byte it stands for, and gives how
-// many bytes it wrote, or noPath for an escape that is not whole. out has room for length bytes.
-function unescapePath(path Count, length Count, out Count) returns Count
+// unescapeField writes to out the path in the bytes of the mount list from from to until, with each escape (a backslash and
+// three octal digits, which the kernel writes for a space, a tab, a line feed and a backslash) as the byte it stands for, and
+// gives how many bytes it wrote. A field longer than cgroupPathBytes, the room of out, or an escape that is not whole, is
+// malformed.
+function unescapeField(text Count, from Count, until Count, out Count) returns Count throws CgroupMountError
+	let length = __Raw.wrappingSub(until, right: from)
+	if length > cgroupPathBytes then throw CgroupMountError.malformed
+	let path = __Raw.wrappingAdd(text, right: from)
 	var read = 0 as Count
 	var written = 0 as Count
 	while read < length 'bytes'
@@ -163,28 +174,29 @@ function unescapePath(path Count, length Count, out Count) returns Count
 			read = __Raw.wrappingAdd(read, right: 1)
 			continue 'bytes'
 		end 'plain'
-		if __Raw.wrappingAdd(read, right: escapeDigits) >= length then return noPath
+		if __Raw.wrappingAdd(read, right: escapeDigits) >= length then throw CgroupMountError.malformed
 		var value = 0 as Count
 		for digit in 0 upto escapeDigits 'digits'
 			let octal = __Raw.loadByte(path, offset: __Raw.wrappingAdd(read, right: __Raw.wrappingAdd(digit, right: 1)))
-			if octal < digitZero or octal > cgroupDigitSeven then return noPath
-			value = try value * octalBase + ((octal - digitZero) as Count) otherwise return noPath
+			if octal < digitZero or octal > cgroupDigitSeven then throw CgroupMountError.malformed
+			value = try value * octalBase + ((octal - digitZero) as Count) otherwise throw CgroupMountError.malformed
 		end 'digits'
-		let escaped = try value as Byte otherwise return noPath
+		let escaped = try value as Byte otherwise throw CgroupMountError.malformed
 		__Raw.storeByte(out, offset: written, value: escaped)
 		written = __Raw.wrappingAdd(written, right: 1)
 		read = __Raw.wrappingAdd(read, right: escapeBytes)
 	end 'bytes'
 	return written
-end 'unescapePath'
+end 'unescapeField'
 
 // cgroupDirectory composes in out the path of the directory of a group from the text of /proc/self/mountinfo, whose lines are
 //   id parent device root mountpoint options [optional fields] - type source superoptions
 // the first mount of the group's version (second: type cgroup2; first: type cgroup with cpu among its super options) whose root
-// holds the group's path, as the mount point and what of the path is below the root. It gives the length of the path, or noPath
-// where no mount reaches the group, a group outside the mount's namespace (a path that goes up) included, or a line is not whole.
+// holds the group's path, as the mount point and what of the path is below the root. It gives the length of the path. A group that no
+// mount reaches, one outside the mount's namespace (a path that goes up) included, is unreached, and a line that is not whole
+// is malformed.
 // out has room for two paths, and scratch for one.
-function cgroupDirectory(mounts Count, mountsLength Count, version Count, cgroup Count, cgroupLength Count, out Count, scratch Count) returns Count
+function cgroupDirectory(mounts Count, mountsLength Count, version Count, cgroup Count, cgroupLength Count, out Count, scratch Count) returns Count throws CgroupMountError
 	var nextRow = 0 as Count
 	while nextRow < mountsLength 'rows'
 		let rowStart = nextRow
@@ -193,22 +205,22 @@ function cgroupDirectory(mounts Count, mountsLength Count, version Count, cgroup
 		var at = rowStart
 		for _ in 0 upto mountSkippedFields 'skipped'
 			let fieldEnd = byteIndex(mounts, from: at, until: rowEnd, byte: cgroupSpace)
-			if fieldEnd == rowEnd then return noPath
+			if fieldEnd == rowEnd then throw CgroupMountError.malformed
 			at = __Raw.wrappingAdd(fieldEnd, right: 1)
 		end 'skipped'
 		let rootStart = at
 		let rootEnd = byteIndex(mounts, from: rootStart, until: rowEnd, byte: cgroupSpace)
-		if rootEnd == rowEnd or rootEnd == rootStart then return noPath
-		if __Raw.loadByte(mounts, offset: rootStart) != cgroupSlash then return noPath
+		if rootEnd == rowEnd or rootEnd == rootStart then throw CgroupMountError.malformed
+		if __Raw.loadByte(mounts, offset: rootStart) != cgroupSlash then throw CgroupMountError.malformed
 		let mountStart = __Raw.wrappingAdd(rootEnd, right: 1)
 		let mountEnd = byteIndex(mounts, from: mountStart, until: rowEnd, byte: cgroupSpace)
-		if mountEnd == rowEnd then return noPath
+		if mountEnd == rowEnd then throw CgroupMountError.malformed
 		at = __Raw.wrappingAdd(mountEnd, right: 1)
 		var separated = false
 		while not separated 'optional'
 			let spaceAt = byteIndex(mounts, from: at, until: rowEnd, byte: cgroupSpace)
 			let separatorEnd = __Raw.wrappingAdd(spaceAt, right: __Raw.stringLength(mountSeparator))
-			if spaceAt == rowEnd or separatorEnd >= rowEnd then return noPath
+			if spaceAt == rowEnd or separatorEnd >= rowEnd then throw CgroupMountError.malformed
 			if spanIs(mounts, from: spaceAt, until: separatorEnd, word: mountSeparator) 'found'
 				at = separatorEnd
 				separated = true
@@ -217,35 +229,29 @@ function cgroupDirectory(mounts Count, mountsLength Count, version Count, cgroup
 			end 'next'
 		end 'optional'
 		let typeEnd = byteIndex(mounts, from: at, until: rowEnd, byte: cgroupSpace)
-		if typeEnd == rowEnd then return noPath
+		if typeEnd == rowEnd then throw CgroupMountError.malformed
 		if version == cgroupVersionOne 'one'
 			if not spanIs(mounts, from: at, until: typeEnd, word: cgroupFileSystemOne) then continue 'rows'
 			let sourceEnd = byteIndex(mounts, from: __Raw.wrappingAdd(typeEnd, right: 1), until: rowEnd, byte: cgroupSpace)
-			if sourceEnd == rowEnd then return noPath
+			if sourceEnd == rowEnd then throw CgroupMountError.malformed
 			if not namesCpuController(mounts, from: __Raw.wrappingAdd(sourceEnd, right: 1), until: rowEnd) then continue 'rows'
 		end 'one' else if version == cgroupVersionTwo 'two'
 			if not spanIs(mounts, from: at, until: typeEnd, word: cgroupFileSystemTwo) then continue 'rows'
 		end 'two' else 'other'
 			panic("a control group of a version that is none")
 		end 'other'
-		let rootBytes = __Raw.wrappingSub(rootEnd, right: rootStart)
-		if rootBytes > cgroupPathBytes then return noPath
-		let rootLength = unescapePath(__Raw.wrappingAdd(mounts, right: rootStart), length: rootBytes, out: scratch)
-		if rootLength == noPath then return noPath
+		let rootLength = try unescapeField(mounts, from: rootStart, until: rootEnd, out: scratch)
 		if not hasPathPrefix(cgroup, pathLength: cgroupLength, prefix: scratch, prefixLength: rootLength) then continue 'rows'
 		var below = rootLength
 		if rootLength == 1 and cgroupLength > 1 then below = 0
 		let belowLength = __Raw.wrappingSub(cgroupLength, right: below)
 		let belowPath = __Raw.wrappingAdd(cgroup, right: below)
 		if hasPathPrefix(belowPath, pathLength: belowLength, prefix: __Raw.stringBytes(cgroupParentPrefix), prefixLength: __Raw.stringLength(cgroupParentPrefix)) then continue 'rows'
-		let mountBytes = __Raw.wrappingSub(mountEnd, right: mountStart)
-		if mountBytes > cgroupPathBytes then return noPath
-		let mountLength = unescapePath(__Raw.wrappingAdd(mounts, right: mountStart), length: mountBytes, out: out)
-		if mountLength == noPath then return noPath
+		let mountLength = try unescapeField(mounts, from: mountStart, until: mountEnd, out: out)
 		if belowLength != 0 then copyBytes(belowPath, target: __Raw.wrappingAdd(out, right: mountLength), count: belowLength)
 		return __Raw.wrappingAdd(mountLength, right: belowLength)
 	end 'rows'
-	return noPath
+	throw CgroupMountError.unreached
 end 'cgroupDirectory'
 
 // cgroupNumber stores at an address the number of the decimal digits of the text from from to until, and says whether they were
@@ -305,61 +311,61 @@ function versionOneLimit(quotaText Count, quotaLength Count, periodText Count, p
 end 'versionOneLimit'
 
 #if os(Linux)
-	// cgroupFileRoom is the whole content of the file at a path, in a room the caller frees, with its length stored at an address,
-	// or noRoom when it cannot be read.
-	function cgroupFileRoom(path Count, pathLength Count, lengthAddress Count) returns Count
+	// cgroupFileRoom is the whole content of the file at a path, in a room the caller frees with freeUncounted, with its length
+	// stored at an address.
+	function cgroupFileRoom(path Count, pathLength Count, lengthAddress Count) returns Count throws CgroupFileError
 		let fd = openPathBytes(path, length: pathLength, flags: linuxOpenReadOnly, mode: 0)
-		if failed(fd) then return noRoom
+		if failed(fd) then throw CgroupFileError.unopened
 		var failure = 0 as Count
-		let room = readRoomToEnd(fd, size: 0, lengthAddress: lengthAddress, errorAddress: __Raw.addressOf(failure))
+		let room = readRoomToEnd(fd, size: 0, owned: false, lengthAddress: lengthAddress, errorAddress: __Raw.addressOf(failure))
 		closeFd(fd)
-		if failure != 0 then return noRoom
+		if failure != 0 then throw CgroupFileError.unread
 		return room
 	end 'cgroupFileRoom'
 
 	// cgroupLimitFile is the content of the file called name in the directory whose path is at an address, which has room for the
 	// name after it, as cgroupFileRoom gives it.
-	function cgroupLimitFile(directory Count, directoryLength Count, name String, lengthAddress Count) returns Count
+	function cgroupLimitFile(directory Count, directoryLength Count, name String, lengthAddress Count) returns Count throws CgroupFileError
 		let nameLength = __Raw.stringLength(name)
 		copyBytes(__Raw.stringBytes(name), target: __Raw.wrappingAdd(directory, right: directoryLength), count: nameLength)
-		return cgroupFileRoom(directory, pathLength: __Raw.wrappingAdd(directoryLength, right: nameLength), lengthAddress: lengthAddress)
+		return try cgroupFileRoom(directory, pathLength: __Raw.wrappingAdd(directoryLength, right: nameLength), lengthAddress: lengthAddress)
 	end 'cgroupLimitFile'
 
 	// directoryLimit is the limit of the group whose directory is at an address, from the files of its version, or
 	// noProcessorLimit where they cannot be read.
 	function directoryLimit(directory Count, directoryLength Count, version Count) returns Count
-		var limit = noProcessorLimit
 		var quotaLength = 0 as Count
 		if version == cgroupVersionTwo 'two'
-			let room = cgroupLimitFile(directory, directoryLength: directoryLength, name: versionTwoLimitFile, lengthAddress: __Raw.addressOf(quotaLength))
-			if room != noRoom 'read'
-				limit = versionTwoLimit(room, length: quotaLength)
-				free(room)
-			end 'read'
-		end 'two' else if version == cgroupVersionOne 'one'
-			var periodLength = 0 as Count
-			let quota = cgroupLimitFile(directory, directoryLength: directoryLength, name: versionOneQuotaFile, lengthAddress: __Raw.addressOf(quotaLength))
+			let room = try cgroupLimitFile(directory, directoryLength: directoryLength, name: versionTwoLimitFile, lengthAddress: __Raw.addressOf(quotaLength)) otherwise return noProcessorLimit
+			let limit = versionTwoLimit(room, length: quotaLength)
+			freeUncounted(room)
+			return limit
+		end 'two'
+		if version != cgroupVersionOne then panic("a control group of a version that is none")
+		var periodLength = 0 as Count
+		let quota = try cgroupLimitFile(directory, directoryLength: directoryLength, name: versionOneQuotaFile, lengthAddress: __Raw.addressOf(quotaLength)) otherwise return noProcessorLimit
+		var limit = noProcessorLimit
+		try 'period'
 			let period = cgroupLimitFile(directory, directoryLength: directoryLength, name: versionOnePeriodFile, lengthAddress: __Raw.addressOf(periodLength))
-			if quota != noRoom and period != noRoom then limit = versionOneLimit(quota, quotaLength: quotaLength, periodText: period, periodLength: periodLength)
-			if quota != noRoom then free(quota)
-			if period != noRoom then free(period)
-		end 'one' else 'other'
-			panic("a control group of a version that is none")
-		end 'other'
+			limit = versionOneLimit(quota, quotaLength: quotaLength, periodText: period, periodLength: periodLength)
+			freeUncounted(period)
+		end 'period' otherwise 'unread'
+			freeUncounted(quota)
+			return noProcessorLimit
+		end 'unread'
+		freeUncounted(quota)
 		return limit
 	end 'directoryLimit'
 
 	// groupLimit is the limit of the group of the CPU controller, which is at an address with its length, by the mount list.
 	function groupLimit(cgroup Count, cgroupLength Count, version Count) returns Count
 		var mountsLength = 0 as Count
-		let mounts = cgroupFileRoom(__Raw.stringBytes(mountListFile), pathLength: __Raw.stringLength(mountListFile), lengthAddress: __Raw.addressOf(mountsLength))
-		if mounts == noRoom then return noProcessorLimit
+		let mounts = try cgroupFileRoom(__Raw.stringBytes(mountListFile), pathLength: __Raw.stringLength(mountListFile), lengthAddress: __Raw.addressOf(mountsLength)) otherwise return noProcessorLimit
 		let directoryBytes = 2 * cgroupPathBytes + cgroupFileNameRoom
 		let buffer = allocUncounted(directoryBytes + cgroupPathBytes)
-		let directoryLength = cgroupDirectory(mounts, mountsLength: mountsLength, version: version, cgroup: cgroup, cgroupLength: cgroupLength, out: buffer, scratch: __Raw.wrappingAdd(buffer, right: directoryBytes))
-		free(mounts)
-		var limit = noProcessorLimit
-		if directoryLength != noPath then limit = directoryLimit(buffer, directoryLength: directoryLength, version: version)
+		let scratch = __Raw.wrappingAdd(buffer, right: directoryBytes)
+		let limit = try directoryLimit(buffer, directoryLength: cgroupDirectory(mounts, mountsLength: mountsLength, version: version, cgroup: cgroup, cgroupLength: cgroupLength, out: buffer, scratch: scratch), version: version) otherwise noProcessorLimit
+		freeUncounted(mounts)
 		freeUncounted(buffer)
 		return limit
 	end 'groupLimit'
@@ -368,14 +374,13 @@ end 'versionOneLimit'
 	// the process is in none or the group has no quota (or any file is not as it is read).
 	function cgroupProcessorLimit() returns Count
 		var length = 0 as Count
-		let groups = cgroupFileRoom(__Raw.stringBytes(cgroupListFile), pathLength: __Raw.stringLength(cgroupListFile), lengthAddress: __Raw.addressOf(length))
-		if groups == noRoom then return noProcessorLimit
+		let groups = try cgroupFileRoom(__Raw.stringBytes(cgroupListFile), pathLength: __Raw.stringLength(cgroupListFile), lengthAddress: __Raw.addressOf(length)) otherwise return noProcessorLimit
 		var pathStart = 0 as Count
 		var pathEnd = 0 as Count
 		let version = findCpuCgroup(groups, length: length, startAddress: __Raw.addressOf(pathStart), endAddress: __Raw.addressOf(pathEnd))
 		var limit = noProcessorLimit
 		if version != noCgroup then limit = groupLimit(__Raw.wrappingAdd(groups, right: pathStart), cgroupLength: __Raw.wrappingSub(pathEnd, right: pathStart), version: version)
-		free(groups)
+		freeUncounted(groups)
 		return limit
 	end 'cgroupProcessorLimit'
 #endif

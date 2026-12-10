@@ -85,6 +85,14 @@ let logTableDirectoryOffset = 24 as Count
 
 let logTableBytes = 32 as Count
 
+// The table is one kept block, its record, its directory and the directory's first segment, which holds the standard streams'
+// records, so that keptOnce gives back the whole of a table that lost the race.
+let logDirectoryAt = logTableBytes
+
+let logFirstSegmentAt = (logTableBytes + logSegments * wordBytes) as Count
+
+let logTableBlockBytes = (logFirstSegmentAt + logSegmentRecords * logRecordBytes) as Count
+
 // The records of the standard streams, by the number of the stream, and the bit of each in schedLoggedStreamsOffset.
 let logStreamCount = 2 as Count
 
@@ -94,22 +102,25 @@ let loggedErrorBit = 2 as Count
 
 let noLogRecord = 0 as Count
 
-// logTable is the table of the sinks, made by the first call that asks: one compare-and-swap decides which thread's table it is,
-// and a table that loses is kept for the life of the process, as every block of the table is.
+// logTable is the table of the sinks, made by the first call that asks (keptOnce) and kept for the life of the process.
 function logTable() returns Count
-	let scheduler = schedulerOf(__Raw.threadContext())
-	let table = __Raw.loadAcquire(scheduler, offset: schedLogTableOffset)
+	let table = __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedLogTableOffset)
 	if table != 0 then return table
-	let made = keep(logTableBytes)
-	__Raw.storeWord(made, offset: logTableDirectoryOffset, value: keep(logSegments * wordBytes))
+	return keptOnce(schedLogTableOffset, made: logTableMake(), bytes: logTableBlockBytes)
+end 'logTable'
+
+// logTableMake is a table of the sinks whose first records are the standard streams', by the number of the stream.
+function logTableMake() returns Count
+	let made = keep(logTableBlockBytes)
+	let directory = __Raw.wrappingAdd(made, right: logDirectoryAt)
+	__Raw.storeWord(made, offset: logTableDirectoryOffset, value: directory)
+	__Raw.storeWord(directory, offset: 0, value: __Raw.wrappingAdd(made, right: logFirstSegmentAt))
 	for stream in 0 upto logStreamCount 'streams'
 		let record = carveLogRecord(made, kind: logKindStream)
 		__Raw.storeWord(record, offset: logHandleOffset, value: standardHandle(stream))
 	end 'streams'
-	let seen = __Raw.compareExchange(scheduler, offset: schedLogTableOffset, expected: 0, desired: made)
-	if seen != 0 then return seen
 	return made
-end 'logTable'
+end 'logTableMake'
 
 // standardHandle is the system's handle of standard output (0) or standard error (1).
 function standardHandle(stream Count) returns Count
@@ -229,17 +240,17 @@ end 'logStandardWrite'
 function logOpenFile(path Count, errorAddress Count) returns Count
 	let handle = openLogFileOf(path, errorAddress: errorAddress)
 	if handle == noLogRecord then return 0
-	let identity = alloc(logIdentityBytes)
+	let identity = allocUncounted(logIdentityBytes)
 	let osError = logFileIdentity(handle, identity: identity)
 	if osError != 0 'unidentified'
-		free(identity)
+		freeUncounted(identity)
 		_ = closeFileHandle(handle, writes: false)
 		endWithError(errorAddress, osError: osError, table: openFailures())
 		return 0
 	end 'unidentified'
 	let first = __Raw.loadWord(identity, offset: 0)
 	let second = __Raw.loadWord(identity, offset: wordBytes)
-	free(identity)
+	freeUncounted(identity)
 	let table = logTable()
 	spinLock(table, offset: logTableLockOffset)
 	var record = __Raw.loadWord(table, offset: logTableSharedOffset)
@@ -322,7 +333,7 @@ function logEnd(id Count, errorAddress Count)
 	__Raw.storeRelease(record, offset: logIdOffset, value: __Raw.wrappingAdd(id, right: logGenerationUnit))
 	let handle = __Raw.loadWord(record, offset: logHandleOffset)
 	mutexUnlock(record, offset: logMutexOffset)
-	endWithError(errorAddress, osError: closeFileHandle(handle, writes: false), table: closeFailures())
+	endWithCase(errorAddress, osError: closeFileHandle(handle, writes: false), errorCase: managedFileWriteFailed)
 end 'logEnd'
 
 // logOpen is the id of a new sink of a custom writer, whose box it keeps until logTake gives it back.

@@ -111,23 +111,12 @@ function fileOpen(path Count, how Count, errorAddress Count) returns Count
 	return box
 end 'fileOpen'
 
-// fileReadFailures and fileWriteFailures are the tables of a read, and of a write and a sync: whatever the system reports, the
-// transfer did not happen as it was asked for.
-function fileReadFailures() returns Count
-	return failureCases(managedFileReadFailed, accessDenied: managedFileReadFailed, busy: managedFileReadFailed, alreadyExists: managedFileReadFailed, other: managedFileReadFailed)
-end 'fileReadFailures'
-
-function fileWriteFailures() returns Count
-	return failureCases(managedFileWriteFailed, accessDenied: managedFileWriteFailed, busy: managedFileWriteFailed, alreadyExists: managedFileWriteFailed, other: managedFileWriteFailed)
-end 'fileWriteFailures'
-
 // fileReadAppending reads up to most bytes of the file into a byte array after its length, which grows by what it read, and
 // gives the count, 0 at the end of the file. Bytes that would run past the array's capacity fail readFailed and read nothing,
 // as maxon's readAppending does; so does a read the system refuses.
 function fileReadAppending(handle Count, buffer Count, most Count, errorAddress Count) returns Count
 	let length = collectionLength(buffer)
-	let capacity = __Raw.loadWord(buffer, offset: arrayCapacityOffset)
-	if most > capacity or length > capacity - most 'past'
+	if not spanWithin(length, count: most, bound: __Raw.loadWord(buffer, offset: arrayCapacityOffset)) 'past'
 		failWith(errorAddress, errorCase: managedFileReadFailed)
 		return 0
 	end 'past'
@@ -138,7 +127,7 @@ function fileReadAppending(handle Count, buffer Count, most Count, errorAddress 
 		var osError = 0 as Count
 		got = readFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), buffer: room, length: most, osErrorAddress: __Raw.addressOf(osError))
 		if osError != 0 'refused'
-			endWithError(errorAddress, osError: osError, table: fileReadFailures())
+			endWithCase(errorAddress, osError: osError, errorCase: managedFileReadFailed)
 			return 0
 		end 'refused'
 	end 'plain' else 'waits'
@@ -162,7 +151,7 @@ function fileWrite(handle Count, buffer Count, errorAddress Count) returns Count
 	if entry == noEntry 'plain'
 		let osError = writeFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), buffer: data, length: length)
 		if osError != 0 'refused'
-			endWithError(errorAddress, osError: osError, table: fileWriteFailures())
+			endWithCase(errorAddress, osError: osError, errorCase: managedFileWriteFailed)
 			return 0
 		end 'refused'
 		succeed(errorAddress)
@@ -183,7 +172,7 @@ end 'fileWrite'
 // the sync fails. The sync is one bracketed call into the kernel, which a file system may hold, and never parks the green thread.
 function fileSync(handle Count, errorAddress Count)
 	let osError = syncFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset))
-	endWithError(errorAddress, osError: osError, table: fileWriteFailures())
+	endWithCase(errorAddress, osError: osError, errorCase: managedFileWriteFailed)
 end 'fileSync'
 
 // fileSize is the size of the file whose box is the handle's word (sizeOfFileHandle), and sets the error word with readFailed
@@ -191,7 +180,7 @@ end 'fileSync'
 function fileSize(handle Count, errorAddress Count) returns Count
 	var size = 0 as Count
 	let osError = sizeOfFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), sizeAddress: __Raw.addressOf(size))
-	endWithError(errorAddress, osError: osError, table: fileReadFailures())
+	endWithCase(errorAddress, osError: osError, errorCase: managedFileReadFailed)
 	return size
 end 'fileSize'
 
@@ -200,7 +189,7 @@ end 'fileSize'
 function filePosition(handle Count, errorAddress Count) returns Count
 	var position = 0 as Count
 	let osError = positionOfFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), positionAddress: __Raw.addressOf(position))
-	endWithError(errorAddress, osError: osError, table: fileReadFailures())
+	endWithCase(errorAddress, osError: osError, errorCase: managedFileReadFailed)
 	return position
 end 'filePosition'
 
@@ -221,7 +210,7 @@ function fileLock(handle Count, exclusive Count, wait Count, errorAddress Count)
 		succeed(errorAddress)
 		return 0
 	end 'held'
-	endWithError(errorAddress, osError: osError, table: fileWriteFailures())
+	endWithCase(errorAddress, osError: osError, errorCase: managedFileWriteFailed)
 	return 0
 end 'fileLock'
 
@@ -229,13 +218,8 @@ end 'fileLock'
 // writeFailed with what the system reports. The handle stays open, and its close would give the lock up all the same.
 function fileUnlock(handle Count, errorAddress Count)
 	let osError = unlockFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset))
-	endWithError(errorAddress, osError: osError, table: fileWriteFailures())
+	endWithCase(errorAddress, osError: osError, errorCase: managedFileWriteFailed)
 end 'fileUnlock'
-
-// closeFailures is the table of a close: whatever the system's close reports, the bytes written may not be in the file.
-function closeFailures() returns Count
-	return failureCases(managedFileWriteFailed, accessDenied: managedFileWriteFailed, busy: managedFileWriteFailed, alreadyExists: managedFileWriteFailed, other: managedFileWriteFailed)
-end 'closeFailures'
 
 // fileClose closes the handle whose box is the handle's word and frees the box, and sets the error word with what the system's
 // close reports. A handle that waits on the event queue gives its entry back first (eventRelease): no wait is in progress, since
@@ -245,5 +229,5 @@ function fileClose(handle Count, errorAddress Count)
 	if entry != noEntry then eventRelease(entry)
 	let osError = closeFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), writes: __Raw.loadWord(handle, offset: fileWritesOffset) != 0)
 	free(handle)
-	endWithError(errorAddress, osError: osError, table: closeFailures())
+	endWithCase(errorAddress, osError: osError, errorCase: managedFileWriteFailed)
 end 'fileClose'

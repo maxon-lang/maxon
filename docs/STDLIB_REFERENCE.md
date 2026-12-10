@@ -4670,6 +4670,9 @@ Every field is a `SchedulerEventCount` (`int(0 to u64.max)`) summed over every p
 `HeapStats` reads the allocator's own counters. It is a namespace with no fields. `thread()` and
 `process()` answer heap records. The scalar readings (`threadAllocations()` and its five siblings)
 allocate nothing, so two of them bracket a stretch of code without counting the reads themselves.
+Every total counts the program's own boxes alone, those it allocates and those the runtime gives it to
+own: the runtime's scratch for a call (a system call's buffers, a float's formatting, a hash's words) is
+not counted.
 
 | Method | Returns | Description |
 |--------|---------|-------------|

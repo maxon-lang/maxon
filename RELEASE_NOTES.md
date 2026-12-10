@@ -127,7 +127,11 @@ release's version as its heading when the release is cut.
   UTF-16 text (an environment variable, shared memory, a child's command line, a directory's resolved path). On Linux the
   details freed the C copy of each `/proc` path they read through the counted free, so `HeapStats.allocationsLive()` fell by
   three at every call, and on Linux and macOS a search for a program on the path (`Subprocess.run` of a bare name) freed the
-  path it found the same way, so the count fell by one.
+  path it found the same way, so the count fell by one. The rest of the runtime's scratch is kept out the same way, so every
+  total `HeapStats` gives (`allocationsMade()`, `allocationsLive()`, `bytesAllocated()`, the thread's and the process's
+  allocations, frees and bytes, `thread()` and `process()`) counts only the program's own boxes: formatting a float, hashing,
+  spawning a process or running one, a socket's calls, the TLS trust store's verification, logging, debugging a process and
+  reading the control group's CPU quota each counted scratch of their own.
 - A program that keeps more services live at once than the service table holds (about 67 million) ends with `fatal error:
   more services live at once than the service table holds` and exit code 70, as one with more log sinks than their table holds
   does. It ended with that text as a `panic:` and exit code 1.

@@ -1,0 +1,27 @@
+// A thread that loses the race to make the table of the log sinks gives its table back whole: the table, its directory and the
+// segment of the standard streams' records are one kept block, and keptOnce gives the late one's pages back to the page heap.
+//> the first table is kept: 1
+//> the late table is one block: 1
+//> its pages are given back: 1
+function main() returns ExitCode
+	let first = logTable()
+	let late = logTableMake()
+	let directory = __Raw.loadWord(late, offset: logTableDirectoryOffset)
+	let segment = __Raw.loadWord(directory, offset: 0)
+	let blockEnd = __Raw.wrappingAdd(late, right: logTableBlockBytes)
+	let oneBlock = directory > late and segment > directory and segment < blockEnd
+	let kept = keptOnce(schedLogTableOffset, made: late, bytes: logTableBlockBytes)
+	let pages = runningPages()
+	let arena = arenaOf(pages, address: late)
+	let used = countBits(arena, bitmap: bitmapUsed, first: pageIndex(arena, address: late), count: pagesFor(logTableBlockBytes))
+	testWrite("the first table is kept: ", held: kept == first and logTable() == first)
+	testWrite("the late table is one block: ", held: oneBlock)
+	testWrite("its pages are given back: ", held: used == 0)
+	return 0
+end 'main'
+
+function testWrite(text String, held bool)
+	let out = __Raw.loadWord(__Raw.stdoutAddress(), offset: 0)
+	write(out, text: text)
+	write(out, text: "1\n" if held else "0\n")
+end 'testWrite'

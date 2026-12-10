@@ -602,15 +602,22 @@ function failWith(errorAddress Count, errorCase Count)
 	__Raw.storeWord(errorAddress, offset: 0, value: __Raw.wrappingAdd(errorCase, right: 1))
 end 'failWith'
 
-// endWithError ends an entry that did one call of the system: it did not fail when the system's error, a Win32 error or
-// an errno, is 0, and otherwise it fails with the case that the failure of the error has in a table.
+// endWithError ends an entry that did one call of the system with the case that the failure of the system's error has in a
+// table (endWithCase).
 function endWithError(errorAddress Count, osError Count, table Count)
+	endWithCase(errorAddress, osError: osError, errorCase: (table shr (failureOf(osError) * caseBits)) and caseMask)
+end 'endWithError'
+
+// endWithCase ends an entry that did one call of the system: it did not fail when the system's error, a Win32 error or an
+// errno, is 0, and otherwise it fails with a case. A read, a write, a sync and a close of a file fail with one case whatever
+// the system reports, since the transfer did not happen as it was asked for.
+function endWithCase(errorAddress Count, osError Count, errorCase Count)
 	if osError == 0 'none'
 		succeed(errorAddress)
 		return
 	end 'none'
-	failWith(errorAddress, errorCase: (table shr (failureOf(osError) * caseBits)) and caseMask)
-end 'endWithError'
+	failWith(errorAddress, errorCase: errorCase)
+end 'endWithCase'
 
 // noString is what an entry that returns a string gives when it failed: a literal, which nothing frees.
 function noString() returns String
@@ -1275,7 +1282,6 @@ let nanosPerFileTimeStep = 100 as Count
 		if exclusive then flags = flags or lockfileExclusiveLock
 		if not wait then flags = flags or lockfileFailImmediately
 		let overlapped = allocUncounted(overlappedBytes)
-		zeroRange(overlapped, from: 0, count: overlappedBytes as ZeroedBytes)
 		var win32 = 0 as Count
 		enterBlocking()
 		if dword(__Raw.callImport6("LockFileEx", arg1: file, arg2: flags, arg3: 0, arg4: lockEveryByte, arg5: lockEveryByte, arg6: overlapped)) == 0 then win32 = win32Error()
@@ -1292,7 +1298,6 @@ let nanosPerFileTimeStep = 100 as Count
 	// unlockFileHandle is UnlockFileEx of the range lockFileHandle locks, as Go's filelock gives the lock up: its Win32 error or 0.
 	function unlockFileHandle(file Count) returns Count
 		let overlapped = allocUncounted(overlappedBytes)
-		zeroRange(overlapped, from: 0, count: overlappedBytes as ZeroedBytes)
 		var win32 = 0 as Count
 		enterBlocking()
 		if dword(__Raw.callImport5("UnlockFileEx", arg1: file, arg2: 0, arg3: lockEveryByte, arg4: lockEveryByte, arg5: overlapped)) == 0 then win32 = win32Error()
@@ -1350,7 +1355,7 @@ let nanosPerFileTimeStep = 100 as Count
 			endWithError(errorAddress, osError: sizeError, table: fileAccessFailures())
 			return 0
 		end 'sized'
-		let room = readRoomToEnd(file, size: size, lengthAddress: lengthAddress, errorAddress: errorAddress)
+		let room = readRoomToEnd(file, size: size, owned: true, lengthAddress: lengthAddress, errorAddress: errorAddress)
 		closeHandle(file)
 		return room
 	end 'readFileRoom'
@@ -1428,9 +1433,11 @@ end 'osWriteBinaryModeSpan'
 // readRoomToEnd is the content of an open file from where it stands to its end, in a string room that the caller owns, as
 // readFileRoom gives it. The size the system reports is only where the room starts: a file of /proc reports 0 and still
 // holds text, and a file may grow while it is read, so the reads go on, the room growing as it fills, until one reads
-// nothing. The room starts a byte past the size, so a file that holds what it reports ends with no growth.
-function readRoomToEnd(handle Count, size Count, lengthAddress Count, errorAddress Count) returns Count
-	var room = allocUnzeroed(try size + 1 otherwise panic("file size overflows"))
+// nothing. The room starts a byte past the size, so a file that holds what it reports ends with no growth. A room the program
+// is not given (owned false) takes the uncounted doors, so the caller frees it with freeUncounted.
+function readRoomToEnd(handle Count, size Count, owned bool, lengthAddress Count, errorAddress Count) returns Count
+	let first = try size + 1 otherwise panic("file size overflows")
+	var room = allocUnzeroed(first) if owned else allocUncounted(first)
 	var capacity = boxCapacity(room)
 	var done = 0 as Count
 	var osError = 0 as Count
@@ -1438,9 +1445,16 @@ function readRoomToEnd(handle Count, size Count, lengthAddress Count, errorAddre
 	while reading 'read'
 		if done == capacity 'full'
 			let grown = grownCapacity(capacity, required: try capacity + 1 otherwise panic("file size overflows"))
-			let moved = grownBox(room, held: capacity, kept: done, bytes: grown)
-			if moved != room then free(room)
-			room = moved
+			if owned 'counted'
+				let moved = grownBox(room, held: capacity, kept: done, bytes: grown)
+				if moved != room then free(room)
+				room = moved
+			end 'counted' else 'uncounted'
+				let moved = allocUncounted(grown)
+				copyBytes(room, target: moved, count: done)
+				freeUncounted(room)
+				room = moved
+			end 'uncounted'
 			capacity = boxCapacity(room)
 		end 'full'
 		let chunk = readFileHandle(handle, buffer: __Raw.wrappingAdd(room, right: done), length: __Raw.wrappingSub(capacity, right: done), osErrorAddress: __Raw.addressOf(osError))
@@ -1451,7 +1465,11 @@ function readRoomToEnd(handle Count, size Count, lengthAddress Count, errorAddre
 		end 'more'
 	end 'read'
 	if osError != 0 'failed'
-		free(room)
+		if owned 'counted'
+			free(room)
+		end 'counted' else 'uncounted'
+			freeUncounted(room)
+		end 'uncounted'
 		endWithError(errorAddress, osError: osError, table: fileAccessFailures())
 		return 0
 	end 'failed'

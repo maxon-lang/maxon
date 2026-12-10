@@ -253,13 +253,13 @@ end 'traceRequest'
 // to the word at a4: 1 where it copied them all, else 0 with 0 written.
 function traceeRead(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count) returns Count
 	#if os(Linux)
-		let iovecs = alloc(32)
+		let iovecs = allocUncounted(32)
 		__Raw.storeWord(iovecs, offset: 0, value: a2)
 		__Raw.storeWord(iovecs, offset: 8, value: a3)
 		__Raw.storeWord(iovecs, offset: 16, value: a1)
 		__Raw.storeWord(iovecs, offset: 24, value: a3)
 		let moved = __Raw.syscall6(linuxSysProcessVmReadv, arg1: a0, arg2: iovecs, arg3: 1, arg4: __Raw.wrappingAdd(iovecs, right: 16), arg5: 1, arg6: 0)
-		free(iovecs)
+		freeUncounted(iovecs)
 		if moved != a3 'short'
 			__Raw.storeWord(a4, offset: 0, value: 0)
 			return 0
@@ -442,12 +442,12 @@ function profileMachSample(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count, a5 
 		let own = machResult(__Raw.callImport0("mach_thread_self"))
 		_ = __Raw.callImport2("mach_port_deallocate", arg1: machResult(__Raw.callImport0("mach_task_self")), arg2: own)
 		if thread == own then return sampleCallingThread
-		let scratch = alloc(24)
+		let scratch = allocUncounted(24)
 		let countAddress = scratch
 		let sizeAddress = __Raw.wrappingAdd(scratch, right: 8)
 		let contextAddress = __Raw.wrappingAdd(scratch, right: 16)
 		if machResult(__Raw.callImport1("thread_suspend", arg1: thread)) != machSuccessCode 'refused'
-			free(scratch)
+			freeUncounted(scratch)
 			return sampleThreadGone
 		end 'refused'
 		var result = sampleNoRegisters
@@ -481,7 +481,7 @@ function profileMachSample(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count, a5 
 		__Raw.storeWord(countAddress, offset: 0, value: machThreadBasicInfoWords)
 		_ = __Raw.callImport4("thread_info", arg1: thread, arg2: machThreadBasicInfo, arg3: info, arg4: countAddress)
 		_ = __Raw.callImport1("thread_resume", arg1: thread)
-		free(scratch)
+		freeUncounted(scratch)
 		return result
 	#else
 		panic("a Mach call was asked of a system that has none")
@@ -640,11 +640,11 @@ end 'profileOpenTarget'
 // or 0 at the end of the walk and on any failure.
 function profileNextThread(a0 Count, a1 Count) returns Count
 	#if os(Windows)
-		let out = alloc(8)
+		let out = allocUncounted(8)
 		__Raw.storeWord(out, offset: 0, value: 0)
 		let status = __Raw.callHost6(ntdllFunction("NtGetNextThread"), arg1: a0, arg2: a1, arg3: profileThreadAccess, arg4: 0, arg5: 0, arg6: out)
 		let handle = __Raw.loadWord(out, offset: 0)
-		free(out)
+		freeUncounted(out)
 		if not ntSuccess(status) then return 0
 		return handle
 	#else
@@ -663,11 +663,11 @@ end 'profileThreadId'
 // profileThreadCycles is the thread's cycle count (QueryThreadCycleTime), 0 for a thread that is gone.
 function profileThreadCycles(a0 Count) returns Count
 	#if os(Windows)
-		let out = alloc(8)
+		let out = allocUncounted(8)
 		__Raw.storeWord(out, offset: 0, value: 0)
 		_ = __Raw.callImport2("QueryThreadCycleTime", arg1: a0, arg2: out)
 		let cycles = __Raw.loadWord(out, offset: 0)
-		free(out)
+		freeUncounted(out)
 		return cycles
 	#else
 		panic("a Win32 cycle count was asked of a system that has none")
@@ -688,12 +688,12 @@ function profileSample(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count, a5 Coun
 		let record = a3
 		let window = a4
 		let capacity = a5
-		let scratch = alloc(8)
+		let scratch = allocUncounted(8)
 		__Raw.storeWord(record, offset: regionAllocationBaseAt, value: 0)
 		__Raw.storeWord(record, offset: savedCopyAt, value: 0)
 		__Raw.storeWord(record, offset: savedWindowBytesAt, value: 0)
 		if dword(__Raw.callImport1("SuspendThread", arg1: thread)) == profileSuspendFailed 'refused'
-			free(scratch)
+			freeUncounted(scratch)
 			return sampleThreadGone
 		end 'refused'
 		var result = sampleNoRegisters
@@ -706,7 +706,7 @@ function profileSample(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count, a5 Coun
 		end 'registers'
 		_ = __Raw.callImport2("QueryThreadCycleTime", arg1: thread, arg2: __Raw.wrappingAdd(record, right: regionSuspendedCyclesAt))
 		_ = __Raw.callImport1("ResumeThread", arg1: thread)
-		free(scratch)
+		freeUncounted(scratch)
 		return result
 	#else
 		panic("a Win32 sample was asked of a system that has none")
@@ -835,7 +835,7 @@ end 'profileSeizedKill'
 	// the tracees stopped. A detach is refused while a tracee runs, so a refused one is interrupted, awaited and asked again,
 	// and a thread that still refuses and is still there has its process killed.
 	function seizedRelease(base Count)
-		let status = alloc(8)
+		let status = allocUncounted(8)
 		var remaining = __Raw.loadWord(base, offset: seizedCountOffset)
 		while remaining != 0 and __Raw.loadWord(base, offset: seizedKilledOffset) == 0 'eachSeized'
 			remaining = __Raw.wrappingSub(remaining, right: 1)
@@ -848,7 +848,7 @@ end 'profileSeizedKill'
 			let pid = __Raw.loadWord(base, offset: seizedPidOffset)
 			if traceThreadSignal(pid, a1: thread, a2: 0) != 0 then profileSeizedKill(base, a1: thread)
 		end 'eachSeized'
-		free(status)
+		freeUncounted(status)
 		seizedUnpin(__Raw.loadWord(base, offset: seizedPinOffset))
 		pagesRelease(base, bytes: seizedTableBytes)
 	end 'seizedRelease'

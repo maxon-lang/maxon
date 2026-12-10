@@ -76,19 +76,11 @@
 
 	let trustPlistTableAt = 17 as Count
 
-	// trustTable is the table of the functions, which the first verification makes. A thread late with its own makes the same
-	// table, and its copy is given back.
+	// trustTable is the table of the functions, which the first verification makes (keptOnce).
 	function trustTable() returns Count
-		let scheduler = schedulerOf(__Raw.threadContext())
-		let made = __Raw.loadAcquire(scheduler, offset: schedTrustOffset)
+		let made = __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedTrustOffset)
 		if made != 0 then return made
-		let table = trustMake()
-		let first = __Raw.compareExchange(scheduler, offset: schedTrustOffset, expected: 0, desired: table)
-		if first != 0 'lost'
-			unkeep(table, bytes: trustTableBytes)
-			return first
-		end 'lost'
-		return table
+		return keptOnce(schedTrustOffset, made: trustMake(), bytes: trustTableBytes)
 	end 'trustTable'
 
 	// trustMake opens the frameworks and finds their functions; the table says whether every one was found, and a
@@ -242,8 +234,8 @@
 		let count = __Raw.callHost1(__Raw.loadWord(table, offset: trustArrayCountSlot), arg1: built)
 		// trust.maxon's output: the best chain's code, 0 here, where the platform judges one chain alone, then the chain, its
 		// count of certificates first.
-		__Raw.storeWord(collectionExtend(output, count: wordBytes, elementBytes: byteBytes), offset: 0, value: 0)
-		__Raw.storeWord(collectionExtend(output, count: wordBytes, elementBytes: byteBytes), offset: 0, value: count)
+		trustOutputWord(output, value: 0)
+		trustOutputWord(output, value: count)
 		var index = 0 as Count
 		while index < count 'certificates'
 			let certificate = __Raw.callHost2(__Raw.loadWord(table, offset: trustArrayValueSlot), arg1: built, arg2: index)
@@ -254,8 +246,7 @@
 			end 'unread'
 			let size = __Raw.callHost1(__Raw.loadWord(table, offset: trustDataLengthSlot), arg1: data)
 			let source = __Raw.callHost1(__Raw.loadWord(table, offset: trustDataBytesSlot), arg1: data)
-			__Raw.storeWord(collectionExtend(output, count: wordBytes, elementBytes: byteBytes), offset: 0, value: size)
-			if size != 0 then copyBytes(source, target: collectionExtend(output, count: size, elementBytes: byteBytes), count: size)
+			trustOutputCertificate(output, der: source, length: size)
 			trustRelease(table, object: data)
 			index = __Raw.wrappingAdd(index, right: 1)
 		end 'certificates'
@@ -265,8 +256,7 @@
 
 	// trustDate is the CFDate of the Unix time at, read from a binary property list of it, or 0.
 	function trustDate(table Count, at Count) returns Count
-		let plist = alloc(trustPlistBytes)
-		zeroRange(plist, from: 0, count: trustPlistBytes as ZeroedBytes)
+		let plist = allocUncounted(trustPlistBytes)
 		let magic = "bplist00"
 		copyBytes(__Raw.stringBytes(magic), target: plist, count: __Raw.stringLength(magic))
 		__Raw.storeByte(plist, offset: trustPlistDateAt, value: 0x33)
@@ -282,7 +272,7 @@
 		__Raw.storeByte(plist, offset: 33, value: 1)
 		__Raw.storeByte(plist, offset: 49, value: trustPlistTableAt as Byte)
 		let data = __Raw.callHost3(__Raw.loadWord(table, offset: trustDataCreateSlot), arg1: 0, arg2: plist, arg3: trustPlistBytes)
-		free(plist)
+		freeUncounted(plist)
 		if data == 0 then return 0
 		let date = __Raw.callHost5(__Raw.loadWord(table, offset: trustPropertyListSlot), arg1: 0, arg2: data, arg3: 0, arg4: 0, arg5: 0)
 		trustRelease(table, object: data)

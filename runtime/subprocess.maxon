@@ -333,15 +333,12 @@ let readChunkBytes = 4096
 
 let readMostBytes = 0x100000
 
-// waitNew makes a run's wait with no entries, so that a run whose pipes are not all made holds only what it has.
-function waitNew(wait Count)
-	zeroRange(wait, from: 0, count: waitBytes as ZeroedBytes)
-end 'waitNew'
-
 // A run's record, one allocation on every system: the ends of the pipes of the child's standard streams as eventChildPipe makes them
 // (the read end then the write end, a word each), a pipeEndBytes each in the order of the streams' numbers; the handles that a start
 // opens for the streams (openStreamHandles); the run's wait; and from runLaunchOffset what the system's start keeps, which each
-// system's runRecordBytes ends.
+// system's runRecordBytes ends. A new box of runRecordBytes, zeroed, is a run whose wait has no entries, so that a run whose pipes
+// are not all made holds only what it has. A spawn's run is kept by the child record that a Subprocess's handle names, so it is
+// counted, and a blocking call's run is uncounted.
 let runPipesOffset = 0 as Count
 
 let runStreamHandlesOffset = (runPipesOffset + standardStreams * pipeEndBytes) as Count
@@ -349,13 +346,6 @@ let runStreamHandlesOffset = (runPipesOffset + standardStreams * pipeEndBytes) a
 let runWaitOffset = (runStreamHandlesOffset + streamHandlesBytes) as Count
 
 let runLaunchOffset = (runWaitOffset + waitBytes) as Count
-
-// newRun is a new run: a record whose wait has no entries.
-function newRun() returns Count
-	let run = alloc(runRecordBytes)
-	waitNew(waitOf(run))
-	return run
-end 'newRun'
 
 // waitOf is the wait of a run, which awaitChild serves.
 function waitOf(run Count) returns Count
@@ -814,7 +804,7 @@ function runChild(executable String, arguments Count, directory String, hasInput
 	let request = newRequest(blob, argc: __Raw.wrappingAdd(wordAt(arguments, offset: osArrayLengthOffset), right: 1), inputKind: inputKind, outputKind: spawnOutputCollect, outputLimit: noLimit, errorKind: spawnOutputCollect, errorLimit: noLimit, flags: 0)
 	storeText(request, offset: requestDirectoryOffset, bytes: __Raw.stringBytes(directory), length: __Raw.stringLength(directory))
 	if hasInput then storeText(request, offset: requestInputOffset, bytes: __Raw.stringBytes(input), length: __Raw.stringLength(input))
-	let run = newRun()
+	let run = allocUncounted(runRecordBytes)
 	let failure = runRequest(request, blob: blob, run: run, deadlineMs: deadlineMs)
 	if failure != 0 'failed'
 		reportRunFailure(errorAddress, failure: failure)
@@ -824,7 +814,7 @@ function runChild(executable String, arguments Count, directory String, hasInput
 	if runExpired(run) 'late'
 		freeStreams(run)
 		let survived = wordAt(wait, offset: waitSurvivedOffset) != 0
-		free(run)
+		freeUncounted(run)
 		failWith(errorAddress, errorCase: treeNotEnded if survived else timedOut)
 		return 0
 	end 'late'
@@ -839,7 +829,7 @@ function startRequest(request Count, run Count) returns Count
 	let held = descendantsBeforeStart()
 	let failure = startChild(request, run: run)
 	descendantsAfterStart(held, pid: wordAt(waitOf(run), offset: waitPidOffset), started: failure == 0)
-	free(request)
+	freeUncounted(request)
 	return failure
 end 'startRequest'
 
@@ -848,9 +838,9 @@ end 'startRequest'
 // of the start with the run freed.
 function runRequest(request Count, blob Count, run Count, deadlineMs Count) returns Count
 	let failure = startRequest(request, run: run)
-	free(blob)
+	freeUncounted(blob)
 	if failure != 0 'failed'
-		free(run)
+		freeUncounted(run)
 		return failure
 	end 'failed'
 	_ = awaitChild(waitOf(run), deadlineMs: deadlineMs)
@@ -873,7 +863,7 @@ end 'freeStreams'
 // succeeded.
 function runExitCode(run Count, errorAddress Count) returns Count
 	let code = exitCodeOf(wordAt(waitOf(run), offset: waitStatusOffset))
-	free(run)
+	freeUncounted(run)
 	succeed(errorAddress)
 	return code
 end 'runExitCode'
@@ -912,7 +902,7 @@ end 'osRunInput'
 	// commandLineBlob is a new blob of the one token of a line, as it stands.
 	function commandLineBlob(line String) returns Count
 		let lineBytes = __Raw.stringLength(line)
-		let blob = alloc(__Raw.wrappingAdd(lineBytes, right: 1))
+		let blob = allocUncounted(__Raw.wrappingAdd(lineBytes, right: 1))
 		if lineBytes != 0 then copyBytes(__Raw.stringBytes(line), target: blob, count: lineBytes)
 		_ = storeNextByte(blob, offset: lineBytes, value: 0)
 		return blob
@@ -931,7 +921,7 @@ end 'osRunInput'
 		let shellBytes = __Raw.stringLength(commandShell)
 		let flagBytes = __Raw.stringLength(commandShellFlag)
 		let lineBytes = __Raw.stringLength(line)
-		let blob = alloc(__Raw.wrappingAdd(__Raw.wrappingAdd(shellBytes, right: flagBytes), right: __Raw.wrappingAdd(lineBytes, right: 3)))
+		let blob = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(shellBytes, right: flagBytes), right: __Raw.wrappingAdd(lineBytes, right: 3)))
 		copyBytes(__Raw.stringBytes(commandShell), target: blob, count: shellBytes)
 		var at = storeNextByte(blob, offset: shellBytes, value: 0)
 		copyBytes(__Raw.stringBytes(commandShellFlag), target: __Raw.wrappingAdd(blob, right: at), count: flagBytes)
@@ -960,7 +950,7 @@ function osRunCommandLine(line String, errorAddress Count) returns Count
 	end 'nul'
 	let blob = commandLineBlob(line)
 	let request = newRequest(blob, argc: commandLineArgc, inputKind: spawnStdinInherit, outputKind: spawnOutputInherit, outputLimit: noLimit, errorKind: spawnOutputInherit, errorLimit: noLimit, flags: commandLineFlags)
-	let run = newRun()
+	let run = allocUncounted(runRecordBytes)
 	let failure = runRequest(request, blob: blob, run: run, deadlineMs: noDeadline)
 	if failure != 0 'failed'
 		failWith(errorAddress, errorCase: runProcessSpawnFailed)
@@ -969,7 +959,7 @@ function osRunCommandLine(line String, errorAddress Count) returns Count
 	// The streams are this process's, so they hold no text: their rooms go as an expired run's do.
 	freeStreams(run)
 	if runExpired(run) 'lost'
-		free(run)
+		freeUncounted(run)
 		failWith(errorAddress, errorCase: runProcessStatusLost)
 		return 0
 	end 'lost'
@@ -1023,7 +1013,7 @@ end 'osRunCommandLine'
 	function commandLineOf(executable String, arguments Count) returns Count
 		let blob = argvBlob(executable, arguments: arguments)
 		let line = commandLineOfBlob(blob, argc: __Raw.wrappingAdd(wordAt(arguments, offset: osArrayLengthOffset), right: 1))
-		free(blob)
+		freeUncounted(blob)
 		return line
 	end 'commandLineOf'
 
@@ -1120,10 +1110,10 @@ end 'osRunCommandLine'
 	function endTree(wait Count) returns Count
 		let job = wordAt(wordAt(wait, offset: waitProcessOffset), offset: entryHandleOffset)
 		let log = wordAt(wordAt(wait, offset: waitProcessOffset), offset: processLogWordOffset)
-		let times = alloc(processTimesBytes)
+		let times = allocUncounted(processTimesBytes)
 		var created = 0 as Count
 		if readProcessTimes(wordAt(wait, offset: waitChildOffset), times: times) then created = __Raw.loadWord(times, offset: 0)
-		free(times)
+		freeUncounted(times)
 		var survived = 0 as Count
 		let refused = sweepEnd(job, log: log, rootPid: wordAt(wait, offset: waitPidOffset), rootCreated: created, survivedAddress: __Raw.addressOf(survived))
 		__Raw.storeWord(wait, offset: waitSweptOffset, value: survived)
@@ -1132,12 +1122,12 @@ end 'osRunCommandLine'
 
 	// jobActiveProcesses is how many processes of a job are running: the child and the tree it started.
 	function jobActiveProcesses(job Count) returns Count
-		let accounting = alloc(jobAccountingBytes)
+		let accounting = allocUncounted(jobAccountingBytes)
 		if dword(__Raw.callImport5("QueryInformationJobObject", arg1: job, arg2: jobBasicAccountingInformation, arg3: accounting, arg4: jobAccountingBytes, arg5: noReturnSize)) == 0 'refused'
 			panic("cannot read the accounting of a child's job")
 		end 'refused'
 		let active = __Raw.loadWord32(accounting, offset: jobActiveProcessesOffset)
-		free(accounting)
+		freeUncounted(accounting)
 		return active
 	end 'jobActiveProcesses'
 
@@ -1176,15 +1166,15 @@ end 'osRunCommandLine'
 	// each where the call that gives it did. The handle is open until the run is finished, which is when the process's figures are
 	// still to be had.
 	function noteChildUsage(usage Count, child Count)
-		let times = alloc(processTimesBytes)
+		let times = allocUncounted(processTimesBytes)
 		if readProcessTimes(child, times: times) then noteUsageTicks(usage, userTicks: __Raw.loadWord(times, offset: processTimesUserOffset), systemTicks: __Raw.loadWord(times, offset: processTimesKernelOffset))
-		free(times)
-		let counters = alloc(windowsProcessMemoryCountersBytes)
+		freeUncounted(times)
+		let counters = allocUncounted(windowsProcessMemoryCountersBytes)
 		if readMemoryCounters(child, counters: counters) 'memory'
 			noteUsageMemory(usage, bytes: __Raw.loadWord(counters, offset: windowsProcessMemoryCountersPeakWorkingSetOffset))
 			noteUsageCommit(usage, bytes: __Raw.loadWord(counters, offset: windowsProcessMemoryCountersPeakPagefileOffset))
 		end 'memory'
-		free(counters)
+		freeUncounted(counters)
 	end 'noteChildUsage'
 
 	// readProcessTimes has GetProcessTimes write the four FILETIMEs of a process (processTimesBytes of room) and says whether it
@@ -1278,8 +1268,7 @@ end 'osRunCommandLine'
 
 	// inheritableSecurity is a new SECURITY_ATTRIBUTES whose handle a child inherits, which the caller frees.
 	function inheritableSecurity() returns Count
-		let security = alloc(securityBytes)
-		zeroRange(security, from: 0, count: securityBytes as ZeroedBytes)
+		let security = allocUncounted(securityBytes)
 		__Raw.storeWord32(security, offset: securityLengthOffset, value: securityBytes)
 		__Raw.storeWord32(security, offset: securityInheritOffset, value: 1)
 		return security
@@ -1291,7 +1280,7 @@ end 'osRunCommandLine'
 		let name = wideOf(nullDeviceName)
 		let handle = __Raw.callImport7("CreateFileW", arg1: name, arg2: genericRead or genericWrite, arg3: fileShareAll, arg4: security, arg5: openExisting, arg6: fileAttributeNormal, arg7: noTemplate)
 		freeUncounted(name)
-		free(security)
+		freeUncounted(security)
 		return handle
 	end 'openNullDevice'
 
@@ -1308,7 +1297,7 @@ end 'osRunCommandLine'
 		end 'write'
 		let handle = __Raw.callImport7("CreateFileW", arg1: name, arg2: access, arg3: fileShareAll, arg4: security, arg5: disposition, arg6: fileAttributeNormal, arg7: noTemplate)
 		freeUncounted(name)
-		free(security)
+		freeUncounted(security)
 		return handle
 	end 'openStreamFile'
 
@@ -1344,11 +1333,10 @@ end 'osRunCommandLine'
 	// the creation of a detached child fail with access denied: a directory or a file that is not a program fails with it too, so the
 	// job's limits say which it was.
 	function jobForbidsBreakaway() returns bool
-		let record = alloc(jobRecordBytes)
-		zeroRange(record, from: 0, count: jobRecordBytes as ZeroedBytes)
+		let record = allocUncounted(jobRecordBytes)
 		let known = dword(__Raw.callImport5("QueryInformationJobObject", arg1: 0, arg2: jobExtendedLimitInformation, arg3: record, arg4: jobRecordBytes, arg5: noReturnSize)) != 0
 		let limits = __Raw.loadWord32(record, offset: jobLimitFlagsOffset)
-		free(record)
+		freeUncounted(record)
 		return known and (limits and (jobBreakawayOk or jobSilentBreakawayOk)) == 0
 	end 'jobForbidsBreakaway'
 

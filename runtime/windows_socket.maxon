@@ -211,18 +211,11 @@
 	let winsockTableBytes = 256 as Count
 
 	// winsockTable is the table of the process's sockets, which the first call makes: ws2_32 loaded and started, and the functions
-	// the sockets call found. A thread that is late with its own makes the same table, and its copy is given back.
+	// the sockets call found (keptOnce).
 	function winsockTable() returns Count
-		let scheduler = schedulerOf(__Raw.threadContext())
-		let made = __Raw.loadAcquire(scheduler, offset: schedWinsockOffset)
+		let made = __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedWinsockOffset)
 		if made != 0 then return made
-		let table = winsockMake()
-		let first = __Raw.compareExchange(scheduler, offset: schedWinsockOffset, expected: 0, desired: table)
-		if first != 0 'lost'
-			unkeep(table, bytes: winsockTableBytes)
-			return first
-		end 'lost'
-		return table
+		return keptOnce(schedWinsockOffset, made: winsockMake(), bytes: winsockTableBytes)
 	end 'winsockTable'
 
 	// winsockMake loads ws2_32 and mswsock, starts Winsock and finds the functions of them, of ntdll and of kernel32 that the
@@ -266,7 +259,6 @@
 		__Raw.storeWord(table, offset: ntAssociateWaitPacketSlot, value: libraryFunction(native, name: "NtAssociateWaitCompletionPacket"))
 		__Raw.storeWord(table, offset: ntCancelWaitPacketSlot, value: libraryFunction(native, name: "NtCancelWaitCompletionPacket"))
 		let data = allocUncounted(winsockDataBytes)
-		zeroRange(data, from: 0, count: winsockDataBytes as ZeroedBytes)
 		let started = dword(__Raw.callHost2(__Raw.loadWord(table, offset: wsaStartupSlot), arg1: winsockVersion, arg2: data))
 		freeUncounted(data)
 		if started != 0 then panic("the operating system has no sockets: WSAStartup failed")
@@ -436,7 +428,6 @@
 	function connectCall(fd Count, name Count, length Count, attempt Count) returns Count
 		if isLoopbackName(name, length: length) then failFastOnLoopback(fd)
 		let local = allocUncounted(sockaddrRoomBytes)
-		zeroRange(local, from: 0, count: sockaddrRoomBytes as ZeroedBytes)
 		__Raw.storeWord16(local, offset: 0, value: __Raw.loadWord16(name, offset: 0))
 		let bound = intResult(__Raw.callHost3(winsockFunction(bindSlot), arg1: fd, arg2: local, arg3: length))
 		freeUncounted(local)
@@ -454,9 +445,7 @@
 	// connectAttemptMake is the OVERLAPPED of a connect, zeroed, which says no call is going until connectCall makes one: no event,
 	// since the socket's poll says when the call may have ended.
 	function connectAttemptMake() returns Count
-		let attempt = allocUncounted(overlappedBytes)
-		zeroRange(attempt, from: 0, count: overlappedBytes as ZeroedBytes)
-		return attempt
+		return allocUncounted(overlappedBytes)
 	end 'connectAttemptMake'
 
 	// connectOutcome is how a ConnectEx went, by the status its OVERLAPPED holds: 0 where it connected, which then gives the socket
@@ -687,7 +676,6 @@
 		end 'unpacketed'
 		let entry = eventUserNew()
 		let overlapped = allocUncounted(overlappedBytes)
-		zeroRange(overlapped, from: 0, count: overlappedBytes as ZeroedBytes)
 		__Raw.storeWord(overlapped, offset: overlappedOffsetOffset, value: from)
 		__Raw.storeWord(overlapped, offset: overlappedEventOffset, value: event)
 		let port = __Raw.loadWord(schedulerOf(__Raw.threadContext()), offset: schedEventQueueOffset)

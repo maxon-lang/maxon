@@ -105,19 +105,11 @@
 
 	let windowsElementContextOffset = 8 as Count
 
-	// windowsTrustTable is the table of crypt32's functions, which the first verification makes; a thread late with its own
-	// gives its copy back.
+	// windowsTrustTable is the table of crypt32's functions, which the first verification makes (keptOnce).
 	function windowsTrustTable() returns Count
-		let scheduler = schedulerOf(__Raw.threadContext())
-		let made = __Raw.loadAcquire(scheduler, offset: schedTrustOffset)
+		let made = __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedTrustOffset)
 		if made != 0 then return made
-		let table = windowsTrustMake()
-		let first = __Raw.compareExchange(scheduler, offset: schedTrustOffset, expected: 0, desired: table)
-		if first != 0 'lost'
-			unkeep(table, bytes: windowsTrustTableBytes)
-			return first
-		end 'lost'
-		return table
+		return keptOnce(schedTrustOffset, made: windowsTrustMake(), bytes: windowsTrustTableBytes)
 	end 'windowsTrustTable'
 
 	function windowsTrustMake() returns Count
@@ -196,7 +188,6 @@
 		let usages = allocUncounted(wordBytes)
 		__Raw.storeWord(usages, offset: 0, value: usage)
 		let para = allocUncounted(windowsChainParaBytes)
-		zeroRange(para, from: 0, count: windowsChainParaBytes as ZeroedBytes)
 		__Raw.storeWord32(para, offset: 0, value: windowsChainParaBytes)
 		__Raw.storeWord32(para, offset: 8, value: windowsUsageMatchOr)
 		__Raw.storeWord32(para, offset: 16, value: 1)
@@ -215,7 +206,7 @@
 		// that passed here, as Go's topErr; then every chain that passes, the best first.
 		let name = windowsTrustServerName(host)
 		let top = windowsTrustJudge(table, context: context, name: name)
-		__Raw.storeWord(collectionExtend(output, count: wordBytes, elementBytes: byteBytes), offset: 0, value: top)
+		trustOutputWord(output, value: top)
 		var passed = 0 as Count
 		if top == 0 'best'
 			windowsTrustCopyChain(output, context: context)
@@ -233,7 +224,7 @@
 			index = __Raw.wrappingAdd(index, right: 1)
 		end 'chains'
 		let status = 0 if passed != 0 else top
-		if name != 0 then free(name)
+		if name != 0 then freeUncounted(name)
 		_ = __Raw.callHost1(windowsTrustCall(table, slot: windowsTrustFreeChainSlot), arg1: context)
 		return status
 	end 'windowsTrustOfLeaf'
@@ -244,23 +235,20 @@
 		let errorStatus = __Raw.loadWord32(context, offset: windowsChainErrorStatusOffset) as Count
 		if errorStatus != 0 then return __Raw.wrappingAdd(windowsTrustStatusTag, right: errorStatus)
 		if name != 0 'named'
-			let ssl = alloc(windowsSslParaBytes)
-			zeroRange(ssl, from: 0, count: windowsSslParaBytes as ZeroedBytes)
+			let ssl = allocUncounted(windowsSslParaBytes)
 			__Raw.storeWord32(ssl, offset: 0, value: windowsSslParaBytes)
 			__Raw.storeWord32(ssl, offset: 4, value: windowsAuthServer)
 			__Raw.storeWord(ssl, offset: 16, value: name)
-			let policy = alloc(windowsPolicyParaBytes)
-			zeroRange(policy, from: 0, count: windowsPolicyParaBytes as ZeroedBytes)
+			let policy = allocUncounted(windowsPolicyParaBytes)
 			__Raw.storeWord32(policy, offset: 0, value: windowsPolicyParaBytes)
 			__Raw.storeWord(policy, offset: 8, value: ssl)
-			let result = alloc(windowsPolicyStatusBytes)
-			zeroRange(result, from: 0, count: windowsPolicyStatusBytes as ZeroedBytes)
+			let result = allocUncounted(windowsPolicyStatusBytes)
 			__Raw.storeWord32(result, offset: 0, value: windowsPolicyStatusBytes)
 			let asked = __Raw.callHost4(windowsTrustCall(table, slot: windowsTrustVerifyPolicySlot), arg1: windowsPolicySsl, arg2: context, arg3: policy, arg4: result)
 			let failure = __Raw.loadWord32(result, offset: 4) as Count
-			free(result)
-			free(policy)
-			free(ssl)
+			freeUncounted(result)
+			freeUncounted(policy)
+			freeUncounted(ssl)
 			if dword(asked) == 0 then return trustCannotAsk
 			if failure != 0 then return __Raw.wrappingAdd(windowsPolicyTag, right: failure)
 		end 'named'
@@ -273,21 +261,20 @@
 	function windowsTrustCopyChain(output Count, context Count)
 		let count = __Raw.loadWord32(context, offset: windowsChainCountOffset) as Count
 		if count == 0 'none'
-			__Raw.storeWord(collectionExtend(output, count: wordBytes, elementBytes: byteBytes), offset: 0, value: 0)
+			trustOutputWord(output, value: 0)
 			return
 		end 'none'
 		let chains = __Raw.loadWord(context, offset: windowsChainsOffset)
 		let simple = __Raw.loadWord(chains, offset: windowsTrustWords(__Raw.wrappingSub(count, right: 1)))
 		let elements = __Raw.loadWord32(simple, offset: windowsSimpleElementCountOffset) as Count
-		__Raw.storeWord(collectionExtend(output, count: wordBytes, elementBytes: byteBytes), offset: 0, value: elements)
+		trustOutputWord(output, value: elements)
 		let list = __Raw.loadWord(simple, offset: windowsSimpleElementsOffset)
 		var index = 0 as Count
 		while index < elements 'elements'
 			let element = __Raw.loadWord(list, offset: windowsTrustWords(index))
 			let certificate = __Raw.loadWord(element, offset: windowsElementContextOffset)
 			let size = __Raw.loadWord32(certificate, offset: windowsContextLengthOffset) as Count
-			__Raw.storeWord(collectionExtend(output, count: wordBytes, elementBytes: byteBytes), offset: 0, value: size)
-			if size != 0 then copyBytes(__Raw.loadWord(certificate, offset: windowsContextEncodedOffset), target: collectionExtend(output, count: size, elementBytes: byteBytes), count: size)
+			trustOutputCertificate(output, der: __Raw.loadWord(certificate, offset: windowsContextEncodedOffset), length: size)
 			index = __Raw.wrappingAdd(index, right: 1)
 		end 'elements'
 	end 'windowsTrustCopyChain'
@@ -297,7 +284,7 @@
 	function windowsTrustServerName(host Count) returns Count
 		let length = collectionLength(host)
 		if length == 0 then return 0
-		let name = alloc(__Raw.wrappingAdd(__Raw.wrappingAdd(length, right: length), right: 2))
+		let name = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(length, right: length), right: 2))
 		let bytes = collectionData(host)
 		var index = 0 as Count
 		while index < length 'units'

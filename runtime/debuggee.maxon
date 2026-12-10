@@ -46,7 +46,7 @@ let debuggeeOutOfBounds = 2
 	// its standard input is the caller's, and its output and error the caller's own or, with outputToError, both the
 	// caller's error. It gives the child's process id; its handles come with its first debug event.
 	function debugLaunch(executable String, arguments Count, outputToError bool, errorAddress Count) returns Count
-		let run = alloc(runRecordBytes)
+		let run = allocUncounted(runRecordBytes)
 		let command = commandLineOf(executable, arguments: arguments)
 		let startup = fieldAt(run, offset: runStartupOffset)
 		let errors = inheritedHandle(errorStream)
@@ -56,7 +56,7 @@ let debuggeeOutOfBounds = 2
 		let win32 = createChild(command, run: run, flags: extendedStartupInfoPresent or debugOnlyThisProcess, directory: noCurrentDirectory, environment: noEnvironment)
 		freeUncounted(command)
 		if win32 != 0 'spawn'
-			free(run)
+			freeUncounted(run)
 			endWithError(errorAddress, osError: win32, table: spawnFailures())
 			return 0
 		end 'spawn'
@@ -64,7 +64,7 @@ let debuggeeOutOfBounds = 2
 		closeHandle(wordAt(process, offset: processThreadOffset))
 		closeHandle(wordAt(process, offset: processHandleOffset))
 		let id = __Raw.loadWord32(process, offset: processIdOffset)
-		free(run)
+		freeUncounted(run)
 		succeed(errorAddress)
 		return id
 	end 'debugLaunch'
@@ -92,11 +92,11 @@ let debuggeeOutOfBounds = 2
 	// debugReadMemory is a new byte array of count bytes of the process's memory from address, which fails unreadable when
 	// any of them cannot be read.
 	function debugReadMemory(process Count, address Count, count Count, errorAddress Count) returns Count
-		let room = alloc(count)
+		let room = allocUncounted(count)
 		var moved = 0 as Count
 		let read = dword(__Raw.callImport5("ReadProcessMemory", arg1: process, arg2: address, arg3: room, arg4: count, arg5: __Raw.addressOf(moved))) != 0
 		if not read or moved != count 'short'
-			free(room)
+			freeUncounted(room)
 			failWith(errorAddress, errorCase: debuggeeUnreadable)
 			return 0
 		end 'short'
@@ -104,7 +104,7 @@ let debuggeeOutOfBounds = 2
 		if count > 0 'some'
 			copyBytes(room, target: collectionExtend(bytes, count: count, elementBytes: byteBytes), count: count)
 		end 'some'
-		free(room)
+		freeUncounted(room)
 		succeed(errorAddress)
 		return bytes
 	end 'debugReadMemory'
@@ -135,7 +135,7 @@ let debuggeeOutOfBounds = 2
 
 	// contextRoom is room for a CONTEXT and its alignment, and contextIn the aligned record in it.
 	function contextRoom() returns Count
-		return alloc(contextRecordBytes + contextAlignment)
+		return allocUncounted(contextRecordBytes + contextAlignment)
 	end 'contextRoom'
 
 	function contextIn(room Count) returns Count
@@ -148,13 +148,13 @@ let debuggeeOutOfBounds = 2
 		let record = contextIn(room)
 		__Raw.storeWord32(record, offset: contextFlagsAt, value: contextFamilies)
 		if dword(__Raw.callImport2("GetThreadContext", arg1: thread, arg2: record)) == 0 'unread'
-			free(room)
+			freeUncounted(room)
 			failWith(errorAddress, errorCase: debuggeeUnreadable)
 			return 0
 		end 'unread'
 		let bytes = bytesNew()
 		copyBytes(record, target: collectionExtend(bytes, count: contextRecordBytes, elementBytes: byteBytes), count: contextRecordBytes)
-		free(room)
+		freeUncounted(room)
 		succeed(errorAddress)
 		return bytes
 	end 'debugReadContext'
@@ -170,7 +170,7 @@ let debuggeeOutOfBounds = 2
 		let record = contextIn(room)
 		copyBytes(collectionData(context), target: record, count: contextRecordBytes)
 		let written = dword(__Raw.callImport2("SetThreadContext", arg1: thread, arg2: record)) != 0
-		free(room)
+		freeUncounted(room)
 		if not written 'refused'
 			failWith(errorAddress, errorCase: debuggeeUnwritable)
 			return

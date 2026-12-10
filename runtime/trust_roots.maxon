@@ -68,17 +68,24 @@ end 'systemRootsStatus'
 // systemRootsLoad is __Builtins.systemRootsLoad: the certificates of der indexed and kept for the process, or the failure
 // where none is (rootsNone for none, where the failure is 0), unless a load was kept already; the status of the load kept.
 function systemRootsLoad(der Count, failure Count) returns Count
-	let scheduler = schedulerOf(__Raw.threadContext())
-	let made = __Raw.loadAcquire(scheduler, offset: schedSystemRootsOffset)
-	if made != 0 then return __Raw.loadWord(made, offset: rootsStatusOffset)
-	let block = rootsBuild(der, failure: failure)
-	let first = __Raw.compareExchange(scheduler, offset: schedSystemRootsOffset, expected: 0, desired: block)
-	if first != 0 'lost'
-		unkeep(block, bytes: __Raw.loadWord(block, offset: rootsBytesOffset))
-		return __Raw.loadWord(first, offset: rootsStatusOffset)
-	end 'lost'
+	var block = __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedSystemRootsOffset)
+	if block == 0 'build'
+		let made = rootsBuild(der, failure: failure)
+		block = keptOnce(schedSystemRootsOffset, made: made, bytes: __Raw.loadWord(made, offset: rootsBytesOffset))
+	end 'build'
 	return __Raw.loadWord(block, offset: rootsStatusOffset)
 end 'systemRootsLoad'
+
+// trustOutputWord appends a word to the output of a verification or a find of roots, the byte array the library reads back.
+function trustOutputWord(output Count, value Count)
+	__Raw.storeWord(collectionExtend(output, count: wordBytes, elementBytes: byteBytes), offset: 0, value: value)
+end 'trustOutputWord'
+
+// trustOutputCertificate appends a certificate to the output: its 8-byte length and its DER.
+function trustOutputCertificate(output Count, der Count, length Count)
+	trustOutputWord(output, value: length)
+	if length != 0 then copyBytes(der, target: collectionExtend(output, count: length, elementBytes: byteBytes), count: length)
+end 'trustOutputCertificate'
 
 // systemRootsFind is __Builtins.systemRootsFind: every kept root whose raw subject is the bytes of subject, appended to the
 // output, each an 8-byte length and its DER, found by the hash and then compared byte for byte; how many there were.
@@ -106,8 +113,7 @@ function systemRootsFind(output Count, subject Count) returns Count
 		let subjectAt = rootsEntryWord(block, index: index, field: rootsEntrySubjectAt)
 		if rootsEntryWord(block, index: index, field: rootsEntrySubjectLength) == length and bytesEqual(__Raw.wrappingAdd(block, right: subjectAt), other: bytes, count: length) 'match'
 			let derLength = rootsEntryWord(block, index: index, field: rootsEntryDerLength)
-			__Raw.storeWord(collectionExtend(output, count: wordBytes, elementBytes: byteBytes), offset: 0, value: derLength)
-			copyBytes(__Raw.wrappingAdd(block, right: rootsEntryWord(block, index: index, field: rootsEntryDerAt)), target: collectionExtend(output, count: derLength, elementBytes: byteBytes), count: derLength)
+			trustOutputCertificate(output, der: __Raw.wrappingAdd(block, right: rootsEntryWord(block, index: index, field: rootsEntryDerAt)), length: derLength)
 			found = __Raw.wrappingAdd(found, right: 1)
 		end 'match'
 		index = __Raw.wrappingAdd(index, right: 1)
