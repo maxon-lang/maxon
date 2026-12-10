@@ -52,7 +52,7 @@ suite('TextMate Grammar Validation', () => {
 		const declarationPattern = keywordsRepo.patterns.find((p: any) => p.name === 'keyword.other.maxon');
 		assert.ok(declarationPattern, 'Declaration keyword pattern should exist');
 
-		const declarationKeywords = ['var', 'function', 'let', 'export', 'public', 'type', 'union', 'enum', 'interface', 'typealias', 'extension', 'static'];
+		const declarationKeywords = ['var', 'function', 'let', 'type', 'union', 'enum', 'interface', 'typealias', 'extension', 'service'];
 		for (const kw of declarationKeywords) {
 			assert.ok(declarationPattern.match.includes(kw), `Declaration pattern should include ${kw}`);
 		}
@@ -70,13 +70,56 @@ suite('TextMate Grammar Validation', () => {
 	// most, and nothing else in the grammar would colour them as anything but ordinary identifiers.
 	test('Keywords pattern includes the word operators', () => {
 		const keywordsRepo = grammar.repository.keywords;
-		const operatorPattern = keywordsRepo.patterns.find((p: any) => p.name === 'keyword.operator.logical.maxon');
+		const operatorPattern = keywordsRepo.patterns.find((p: any) => p.name === 'keyword.operator.word.maxon');
 		assert.ok(operatorPattern, 'Word operator pattern should exist');
 
-		const wordOperators = ['mod', 'and', 'or', 'not', 'as', 'is', 'shl', 'shr', 'xor'];
+		const wordOperators = ['mod', 'and', 'or', 'not', 'as', 'is', 'shl', 'shr', 'xor', 'to', 'upto', 'from', 'sizeof', 'countof'];
 		for (const operator of wordOperators) {
 			assert.ok(operatorPattern.match.includes(operator), `Word operator pattern should include ${operator}`);
 		}
+	});
+
+	// The keyword patterns are generated from Maxon.g4 and maxon-bin/syntax/keywords.tsv, each class under its own scope.
+	test('Keyword classes the editor holds have their scopes', () => {
+		const patterns = grammar.repository.keywords.patterns;
+		const classes: [string, string[]][] = [
+			['storage.modifier.maxon', ['export', 'public', 'static', 'noncopyable']],
+			['storage.modifier.convention.maxon', ['mutates', 'consumes', 'sets', 'destructs']],
+			['keyword.control.clause.maxon', ['requires']],
+			['keyword.control.concurrency.maxon', ['async', 'await', 'parallel']],
+			['entity.name.type.maxon', ['int', 'Self']],
+		];
+		for (const [scope, words] of classes) {
+			const pattern = patterns.find((p: any) => p.name === scope);
+			assert.ok(pattern, `A keyword pattern should have the scope ${scope}`);
+			for (const word of words) {
+				assert.ok(new RegExp(pattern.match).test(word), `${scope} should match ${word}`);
+			}
+		}
+	});
+
+	test('Contextual words are coloured only between their neighbours', () => {
+		const patterns = grammar.repository.keywords.patterns.filter((p: any) => p.captures);
+		const scopeOf = (line: string, word: string): string | undefined => {
+			for (const p of patterns) {
+				const m = new RegExp(p.match).exec(line);
+				if (m && m[1] === word) {
+					return p.captures['1'].name;
+				}
+			}
+			return undefined;
+		};
+		assert.strictEqual(scopeOf('let f = frozen with Box', 'frozen'), 'storage.modifier.capability.maxon');
+		assert.strictEqual(scopeOf('let frozen = 1', 'frozen'), undefined);
+		assert.strictEqual(scopeOf('\t__Raw.avx2Level()', 'avx2Level'), 'keyword.control.clause.maxon');
+		assert.strictEqual(scopeOf("test 'a case'", 'test'), 'keyword.other.maxon');
+		assert.strictEqual(scopeOf('for test in tests', 'test'), undefined);
+	});
+
+	test('Attributes have their pattern', () => {
+		const attribute = grammar.repository.attributes.patterns.find((p: any) => p.captures?.['1']?.name === 'entity.other.attribute-name.maxon');
+		assert.ok(attribute, 'Attribute pattern should exist');
+		assert.ok(new RegExp(attribute.match).test('\t@workers 4'), 'Attribute pattern should match @workers');
 	});
 
 	// ⚠ THE BUILT-IN TYPES ARE PAINTED AS TYPES AND THE STDLIB'S TYPES UNDER THEIR OWN SCOPE, which is why
@@ -86,10 +129,10 @@ suite('TextMate Grammar Validation', () => {
 		const typesRepo = grammar.repository.types;
 		assert.ok(typesRepo, 'Types repository should exist');
 
-		const typePattern = typesRepo.patterns.find((p: any) => p.name === 'entity.name.type.maxon' && p.match.includes('int'));
+		const typePattern = typesRepo.patterns.find((p: any) => p.name === 'entity.name.type.maxon' && p.match.includes('bool'));
 		assert.ok(typePattern, 'Built-in type pattern should exist');
 
-		for (const type of ['int', 'bool', 'float', 'cstring', 'byte']) {
+		for (const type of ['bool', 'float', 'cstring', 'byte']) {
 			assert.ok(typePattern.match.includes(type), `Type pattern should include ${type}`);
 		}
 

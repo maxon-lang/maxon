@@ -4,8 +4,8 @@ The website for the [Maxon programming language](https://maxon.dev) — a market
 page plus full documentation, examples, and install instructions.
 
 Built with **Astro** + **Starlight** + **Tailwind**, output as a static site. Maxon code is
-syntax-highlighted at build time using the language's own TextMate grammar (`src/grammars/maxon.tmLanguage.json`,
-written from the keywords of `maxon-bin/syntax/Maxon.g4`).
+syntax-highlighted at build time using the language's own TextMate grammar (`vscode-extension/syntaxes/maxon.tmLanguage.json`, read in place,
+generated from the compiler's syntax).
 
 ## Local development
 
@@ -40,8 +40,6 @@ src/
     language/  stdlib/   Generated from ../docs/ by scripts/sync-docs.mjs — never hand-edited
     cli/  best-practices/  spec/   Generated likewise (cli/error-codes.md from the error-code registry)
   content/docs/blog/     Blog posts (starlight-blog plugin) — served at /blog/
-  grammars/
-    maxon.tmLanguage.json  Maxon TextMate grammar (copied from the compiler repo)
   examples/              Real .maxon programs (copied from the compiler repo)
   assets/
   styles/
@@ -65,8 +63,7 @@ page's front matter is written here, and the few pages of `cli/` that no documen
 written here whole ([MAINTAINING.md](MAINTAINING.md) names them). The sync also checks the link of every page,
 generated or not, against the pages and headings the site has.
 
-The example programs are imported from the repository's `examples/`. The syntax grammar
-(`src/grammars/maxon.tmLanguage.json`) is copied by hand, and the `getting-started/`, `contributing` and `about` pages are
+The example programs are imported from the repository's `examples/`, and the `getting-started/`, `contributing` and `about` pages are
 written for this site; the `release-notes` page is written from `RELEASE_NOTES.md` by `tools/scripts/announce.sh` when a release is cut.
 
 [MAINTAINING.md](MAINTAINING.md#content-sync--the-reference-pages-are-generated) has the source map (what

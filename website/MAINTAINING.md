@@ -84,8 +84,8 @@ project layout; this doc covers running and evolving the site.
   button on every fenced block and on `<Code>`; a command worth copying belongs in one, not inline in
   prose. zsh does not treat `#` as a comment at an interactive prompt, so a block a reader is meant to
   paste and run (installing, building from source) holds commands only; explain them in prose.
-- **Syntax highlighting:** the Maxon TextMate grammar (`src/grammars/maxon.tmLanguage.json`) is
-  copied from the compiler repo's VS Code extension and registered with Shiki / Expressive
+- **Syntax highlighting:** the Maxon TextMate grammar (`vscode-extension/syntaxes/maxon.tmLanguage.json`, read in place) is
+  the VS Code extension's own and registered with Shiki / Expressive
   Code. ` ```maxon ` fenced blocks highlight at build time, matching the editor exactly.
 
 ## Content sync — the reference pages are generated
@@ -163,11 +163,11 @@ This is the one map of where the site's documentation comes from.
 | MCP server behaviour (a tool, an argument, an answer, the framing) | `docs/CLI_REFERENCE.md`, Commands › The MCP server, and `website/src/content/docs/docs/cli/mcp-server.md`, which is written by hand, and `later-releases.md` for the tools not served yet |
 | A change that breaks an existing project, script or workflow | `RELEASE_NOTES.md`: an entry under `## Unreleased` › `### Breaking changes`, with the `Fix:` line that follows it. `tools/scripts/announce.sh` writes the site's release notes page from the same file when a release is cut |
 | The install scripts | `public/install.sh` / `public/install.ps1`, and the pages listed under [Install and build instructions](#install-and-build-instructions-follow-the-scripts-and-the-repository) |
-| The syntax grammar | `src/grammars/maxon.tmLanguage.json`, by hand, from the keywords of `maxon-bin/syntax/Maxon.g4` |
+| The syntax grammar | `vscode-extension/syntaxes/maxon.tmLanguage.json`, which the site reads in place and which is generated from the syntax in `maxon-bin/syntax/` (the site has no copy) |
 | How the compiler is built, gated and landed | `website/src/content/docs/docs/cli/compiler-development.md`, from `docs/COMPILER.md`, `docs/RELEASING.md` and `CONTRIBUTING.md` |
 | An example program | `examples/*.maxon`, which the Examples page and the tour import directly — re-range the tour's `TourStep`s when `examples/wc.maxon`'s lines move |
 
-The grammar is a manual copy: nothing checks it against its source. The `getting-started/`, `contributing` and `about` pages are written for this site
+The `getting-started/`, `contributing` and `about` pages are written for this site
 and have no upstream source. The `release-notes` page is written from `RELEASE_NOTES.md` by `tools/scripts/announce.sh` when a release is cut.
 
 **The samples of the documents are compiled by the gate** (the step `samples`, `tools/gate/suites/samples.maxon`): every ` ```maxon ` block of

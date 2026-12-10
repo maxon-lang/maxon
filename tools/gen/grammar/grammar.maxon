@@ -1,5 +1,6 @@
 // The generator of the syntax: from maxon-bin/syntax/Maxon.g4, the parser, the token kinds and the lexer's DFA, the AST nodes and
-// the keywords of maxon-bin/, and the keywords the converter (tools/convert/) reserves.
+// the keywords of maxon-bin/, the keywords the converter (tools/convert/) reserves, and with maxon-bin/syntax/keywords.tsv the
+// editor's grammar (textmate.maxon).
 
 let grammarPath = "maxon-bin/syntax/Maxon.g4"
 
@@ -13,6 +14,7 @@ export union GrammarError implements Error
 	argument(text String)
 	unread(path String)
 	grammar(file String, problem Problem)
+	keywords(problem KeywordProblem)
 	output(error output.OutputError)
 
 	export function text() returns String
@@ -20,6 +22,7 @@ export union GrammarError implements Error
 			argument(text) gives "unknown argument {output.quoted(text)}; the generator takes none"
 			unread(path) gives "cannot read {path}"
 			grammar(file, problem) gives "{file}:{problem.text()}"
+			keywords(problem) gives problem.text()
 			output(error) gives error.text()
 		end 'error'
 	end 'text'
@@ -30,13 +33,19 @@ export function run(args StringArray) throws GrammarError
 	for arg in args 'args'
 		throw GrammarError.argument(arg.clone())
 	end 'args'
-	let path = try FilePath.from(grammarPath) otherwise throw GrammarError.unread(grammarPath)
-	let src = try File.readText(path) otherwise throw GrammarError.unread(grammarPath)
-	let outs = try generate(grammarName, src: src)
+	let src = try sourceText(grammarPath)
+	var outs = try generate(grammarName, src: src)
+	outs.push(try editorGrammar(src, table: try sourceText(keywordTablePath), template: try sourceText(editorTemplatePath)))
 	try output.written(outs) otherwise (error) 'unwritten'
 		throw GrammarError.output(error)
 	end 'unwritten'
 end 'run'
+
+// sourceText is the text of an input of the generator, at its path from the repository's root.
+function sourceText(at String) returns String throws GrammarError
+	let path = try FilePath.from(at) otherwise throw GrammarError.unread(at.clone())
+	return try File.readText(path) otherwise throw GrammarError.unread(at.clone())
+end 'sourceText'
 
 // generate is every output of the grammar src, which file names in a problem.
 export function generate(file String, src String) returns output.Outputs throws GrammarError
