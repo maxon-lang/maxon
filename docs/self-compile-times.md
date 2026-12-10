@@ -769,6 +769,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-09 | 02b22b38 | The optimizer makes an element's address again at each access instead of merging it or moving it out of a loop | 229449 | 2803 | 2864 | 2847 | 10186858 | 957.6 | 992.8 | desky x64-windows |  | 1935 |
 | 2026-12-09 | 494f32ea | AES-GCM runs one octet routine for its counter mode, one GHASH loop that closes with the tag, and one core for both forms | 229449 | 2824 | 2904 | 2800 | 10186282 | 959.6 | 992.7 | desky x64-windows |  | 1831 |
 | 2026-12-09 | 3e2ca9cb | The inliner counts a loop of a known short count as no level of a nest, and decides once whether a function is straight | 229642 | 2821 | 3148 | 2906 | 10196010 | 954.9 | 988.9 | desky x64-windows |  | 1888 |
+| 2026-12-09 | 1299b785 | The focused gate runs the cases that reach a changed library module, and runs host-skipped cases where the host can | 229908 | 3863 | 3904 | 3893 | 10210538 | 951.2 | 985.2 | eric-pc x64-windows | C2 +6.1%, Cached +3.6% | 2578 |
 | 2026-12-10 | 5aaf8f1a | spec-test --list lists the tests a run selects; test's JSON names the project root | 229776 | 4245 | 4307 | 4077 | 10195522 | 905.8 | — | vm x64-linux |  | 2489 |
 
 ## Self-build A/B and the run-time checks in the compiler
