@@ -1,9 +1,9 @@
 // The pacing rule of `fleet.mjs budget`, as pure functions of what the fleet issue holds. Importing this file reads and
 // writes nothing: the fleet-panel mod imports it from the session's checkout, so it imports only Node's built-ins.
 
-export const TARGET_PERCENT = 95;
-export const START_BELOW_PERCENT = 85;
-export const STOP_PERCENT = 99;
+export const LIMIT_PERCENT = 99;
+// The orchestrator's own session spends from the account it runs on, so its workers keep below this there.
+export const ORCHESTRATOR_LIMIT_PERCENT = 95;
 export const LIVE_HEARTBEAT_MINUTES = 30;
 export const MIN_RATE_SPAN_MINUTES = 20;
 export const HISTORY_HOURS = 12;
@@ -12,7 +12,7 @@ export const SAME_WINDOW_TOLERANCE_SECONDS = 120;
 export const SCOPE_SEPARATOR = ':';
 export const PAUSE_ACTION = 'pause';
 export const STOP_ACTION = 'stop';
-export const PACE = { start: 'start', hold: 'hold', pause: 'pause' };
+export const PACE = { start: 'start', pause: 'pause' };
 export const ORCHESTRATOR_ID = 'orchestrator';
 export const STATE = { working: 'working', idle: 'idle', paused: 'paused' };
 
@@ -49,27 +49,24 @@ function burnRate(history, key, current, now) {
   return (last.limits[key].used - first.limits[key].used) / spanHours;
 }
 
-function windowPace(current, rate, now) {
-  if (current.used >= TARGET_PERCENT) return { pace: PACE.pause, projected: current.used, why: `at ${current.used}%` };
+function windowPace(current, rate, now, limit) {
+  if (current.used >= limit) return { pace: PACE.pause, projected: current.used, why: `at ${current.used}%` };
   if (rate === null) return { pace: PACE.start, projected: null, why: 'burn rate not yet measured' };
 
   const hoursLeft = (current.resetsAt - now) / SECONDS_PER_HOUR;
   const projected = current.used + rate * hoursLeft;
   const why = `${rate.toFixed(2)}%/h, ${hoursLeft.toFixed(1)} h left, ${Math.round(projected)}% at the reset`;
 
-  if (projected > TARGET_PERCENT) return { pace: PACE.pause, projected, why };
-  return { pace: projected <= START_BELOW_PERCENT ? PACE.start : PACE.hold, projected, why };
+  return { pace: projected > limit ? PACE.pause : PACE.start, projected, why };
 }
 
 function paceAction(pace, working, spent) {
   if (spent) return working > 0 ? `${STOP_ACTION} ${working}` : STOP_ACTION;
-  if (working === 0 || pace === PACE.start) return 'start 1';
-  return pace === PACE.hold ? 'hold' : `${PAUSE_ACTION} 1`;
+  return working === 0 || pace === PACE.start ? 'start 1' : `${PAUSE_ACTION} 1`;
 }
 
 function slowest(paces) {
-  if (paces.includes(PACE.pause)) return PACE.pause;
-  return paces.includes(PACE.hold) ? PACE.hold : PACE.start;
+  return paces.includes(PACE.pause) ? PACE.pause : PACE.start;
 }
 
 // `heartbeats` are the heartbeat rows; `histories` and `usages` are `{ key: account, data }` entries as `fleet.mjs` reads them
@@ -79,11 +76,13 @@ export function planBudget({ heartbeats, histories, usages, names, now }) {
   const ageMinutes = at => (now - at) / SECONDS_PER_MINUTE;
   const live = heartbeats.filter(row => ageMinutes(row.at) < LIVE_HEARTBEAT_MINUTES);
   const heard = heartbeats.flatMap(row => row.usage ? [row.account, usageAccount(row)] : [row.account]);
+  const orchestratorAccount = heartbeats.filter(row => row.id === ORCHESTRATOR_ID && row.account).sort((a, b) => b.at - a.at)[0]?.account ?? null;
   const accounts = [...new Set([...heard, ...usages.map(entry => entry.key), ...histories.map(entry => entry.key), ...names.keys()])].sort();
   const plan = [];
   const changed = [];
 
   for (const acct of accounts) {
+    const limit = acct === orchestratorAccount ? ORCHESTRATOR_LIMIT_PERCENT : LIMIT_PERCENT;
     const workers = live.filter(row => row.account === acct && row.id !== ORCHESTRATOR_ID);
     const working = workers.filter(row => row.state === STATE.working).length;
     const available = workers.length;
@@ -113,7 +112,7 @@ export function planBudget({ heartbeats, histories, usages, names, now }) {
 
     const windows = Object.entries(limits).map(([key, current]) => {
       const rate = burnRate(history, key, current, now);
-      const paced = windowPace(current, rate, now);
+      const paced = windowPace(current, rate, now, limit);
       return {
         key,
         used: current.used,
@@ -127,11 +126,11 @@ export function planBudget({ heartbeats, histories, usages, names, now }) {
 
     const paced = !sample ? 'hold (no usage sample)'
       : windows.length === 0 ? 'hold (no open account-wide window)'
-        : paceAction(slowest(windows.map(window => window.pace)), working, windows.some(window => window.used >= STOP_PERCENT));
+        : paceAction(slowest(windows.map(window => window.pace)), working, windows.some(window => window.used >= limit));
     const sampleAgeMinutes = sample ? Math.round(ageMinutes(sample.at)) : null;
     const action = sample && !liveSample ? `${paced} (last sample ${sampleAgeMinutes} min old)` : paced;
 
-    plan.push({ account: acct, name: names.get(acct) ?? null, working, available, pace: paced, action, hasLiveSample: Boolean(liveSample), sampleSource: liveSample?.source ?? null, sampleAgeMinutes, windows, scoped });
+    plan.push({ account: acct, name: names.get(acct) ?? null, working, available, limit, pace: paced, action, hasLiveSample: Boolean(liveSample), sampleSource: liveSample?.source ?? null, sampleAgeMinutes, windows, scoped });
   }
 
   return { plan, changed };

@@ -116,7 +116,7 @@ on the other account. Your fleet id is `orchestrator`.
   its start and every 10 minutes), so the account has a usage sample even when the poller (see `poll`, below) is down. It exits with a digest, one line per finding under the check that found
   it: `message` (an unread message, with its id and body), or, new since it started, `main-red` (main's
   last decided CI verdict, the commit status `ci/main-verdict`, is red), `silent` (the heartbeat of a session holding a task is over 60 minutes old), `budget` (an
-  account's action changed to `start` or `stop`; a change to `pause` or `hold` asks nothing of you and
+  account's action changed to `start` or `stop`; a change to `pause` asks nothing of you and
   wakes no one), `unprioritized` (an open Roadmap issue without a priority), `release` (a
   parked task with nothing open left to wait on) and `metrics` (the self-compile table, per Host cell:
   against the median of that host's five rows before, C2 ms or C2 ms per 1000 lines more than 3% over
@@ -215,9 +215,10 @@ with `node .claude/fleet/fleet.mjs land --task <n> --branch <branch>`:
 
 ## Sizing the fleet to the plans
 
-**The user's budget is the whole of every plan**: each account keeps at least one worker on a task until
-one of its usage windows reaches 99%, and further workers are paced so that the window is spent to ~95%
-by the time it resets. Both accounts are on Ultra plans, which have no 5-hour window,
+**The user's budget is the whole of every plan**: each account has a limit, 99%, except the account the
+orchestrator's own heartbeat names, whose limit is 95% so that the rest is kept for the orchestrator (the
+budget row's `limit`). Each account keeps at least one worker on a task until one of its usage windows
+reaches its limit, and further workers are paced so that the window is spent up to the limit by the time it resets. Both accounts are on Ultra plans, which have no 5-hour window,
 so the binding window is each account's weekly one — and the two reset on different days. An account
 whose reset is near can carry more workers, because what it does not spend by then is lost; `budget`
 already weighs that, since each account is paced against its own reset. `budget` reads each account's newest usage
@@ -229,13 +230,13 @@ the action; model-scoped windows (`weekly_scoped:<model>`) are listed in the out
 account. Nothing is tracked per worker or per model.
 
 - **`start 1`** — the account has no worker on a task, or the projection at the reset is at or under
-  85%, or no burn rate is measured yet: assign a task to one of that account's idle or paused workers.
+  the account's limit, or no burn rate is measured yet: assign a task to one of that account's idle or paused workers.
   `budget` proposes one worker per wake, so the rate it measures keeps up with the change; ramp over
   several wakes. An account with no session to take the task is a question to the user.
-- **`pause 1`** — the projection passes 95%, or a window is at 95%, and a worker is on a task. Start
+- **`pause 1`** — the projection passes the limit, and a worker is on a task. Start
   no new worker and assign no new task on it; a worker already on a task finishes it and gets the next
   one, since the account keeps one working.
-- **`stop <n>`** or **`stop`** — a window is at 99%. Send every working session on the
+- **`stop <n>`** or **`stop`** — a window is at the account's limit. Send every working session on the
   account a `PAUSE` whose body says `handover`: at its next step boundary, never inside its §8 gates or
   its push, the worker commits its work to `wip/<task>`, pushes that branch, and answers with a
   `PROGRESS` that gives the branch's commit, what is done and what is next. Put that `PROGRESS` on the
@@ -243,8 +244,7 @@ account. Nothing is tracked per worker or per model.
   session once the window has reset, or, when another account reads `start` first, an `ASSIGN` of the
   same task to a worker there that names the branch and the handover comment, after a `STOP` to the
   paused session.
-- **`hold`** — the projection lies between 85% and 95%: change nothing. `hold (no usage sample)` means
-  no live session or poll has reported usage for that account yet, and `hold (no open account-wide window)` that
+- **`hold (no usage sample)`** means no live session or poll has reported usage for that account yet, and `hold (no open account-wide window)` that
   the sample lists none; neither is a licence to start workers there.
 
 A heartbeat names the account its session runs on, and its usage sample is recorded under the account
@@ -256,7 +256,7 @@ recorded sample and says how old it is: the poll has then failed for that accoun
 on the polling machine, which prints the account and the fix (an expired token means the usage widget is not running, or
 Claude Code has not been opened with that login).
 
-A window at 99% takes no work on that account until it resets; the other accounts carry
+A window at its limit takes no work on that account until it resets; the other accounts carry
 the work meanwhile. When the weekly window is the binding one, prefer Sonnet workers for contained work
 on that account. The fleet can only grow into sessions the user has started: when `budget` wants more
 workers than an account has, ask the user once whether to start more sessions on it.
