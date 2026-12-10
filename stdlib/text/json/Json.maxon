@@ -91,22 +91,22 @@ public type JsonNode
 		return Self{kind: JsonKind.jsonNumber, numberValue: value}
 	end 'numberNode'
 
-	public static function stringNode(value String) returns JsonNode
-		return Self{kind: JsonKind.jsonString, stringValue: value.clone()}
+	public static function stringNode(consumes value String) returns JsonNode
+		return Self{kind: JsonKind.jsonString, stringValue: value}
 	end 'stringNode'
 
-	public static function arrayNode(children JsonNodeIdArray) returns JsonNode
-		return Self{kind: JsonKind.jsonArray, children: children.clone()}
+	public static function arrayNode(consumes children JsonNodeIdArray) returns JsonNode
+		return Self{kind: JsonKind.jsonArray, children: children}
 	end 'arrayNode'
 
-	public static function objectNode(keys StringArray, children JsonNodeIdArray) returns JsonNode
-		return Self{kind: JsonKind.jsonObject, keys: keys.clone(), children: children.clone()}
+	public static function objectNode(consumes keys StringArray, consumes children JsonNodeIdArray) returns JsonNode
+		return Self{kind: JsonKind.jsonObject, keys: keys, children: children}
 	end 'objectNode'
 end 'JsonNode'
 
 typealias JsonNodeArray = Array with JsonNode
 
-/// Owns the parsed JSON tree. Passed and assigned by reference, so every holder shares one tree.
+/// Owns the parsed JSON tree.
 // `JsonDoc` is `public` so callers in other files can hold one (returned
 // from `Json.parse`) and pass it to other entry points. Methods on it
 // (other than `create`/`add`/`get`/`rootKind`, which the parser needs) are
@@ -119,17 +119,16 @@ public type JsonDoc
 		return Self{}
 	end 'create'
 
-	/// Allocate a new node and return its id.
-	public function add(mutates self, node JsonNode) returns JsonNodeId
+	/// Move `node` into the arena and return its id.
+	public function add(mutates self, consumes node JsonNode) returns JsonNodeId
 		let id = nodes.count()
-		nodes.push(node.clone())
+		nodes.push(node)
 		return id
 	end 'add'
 
-	public function get(id JsonNodeId) returns JsonNode
-		return try nodes.get(id).clone() otherwise 'getErr'
-			panic("JsonDoc.get: id {id} out of arena bounds (count={nodes.count()})")
-		end 'getErr'
+	/// The node at `id`, lent in place.
+	public function get(id JsonNodeId) returns borrowed JsonNode
+		return try nodes.get(id) otherwise panic("JsonDoc.get: an id past the arena")
 	end 'get'
 
 	public function rootKind() returns JsonKind
@@ -157,7 +156,7 @@ public type JsonDoc
 		let childId = try getChild(parent, key: key)
 		let child = get(childId)
 		match child.kind 'k'
-			jsonString then return child.stringValue
+			jsonString then return child.stringValue.clone()
 			default throws JsonAccessError.wrongType
 		end 'k'
 	end 'getString'
@@ -280,8 +279,8 @@ type JsonParser
 	export var pos = 0 as BytePos
 	public var doc as JsonDoc
 
-	export static function create(bytes ByteArray, doc JsonDoc) returns JsonParser
-		return Self{bytes: bytes.clone(), doc: doc.clone()}
+	export static function create(consumes bytes ByteArray, consumes doc JsonDoc) returns JsonParser
+		return Self{bytes: bytes, doc: doc}
 	end 'create'
 
 	function commitRoot(mutates self, rootId JsonNodeId)
