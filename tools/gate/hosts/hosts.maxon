@@ -46,6 +46,32 @@ export function seedPath(target String) returns String throws sys.Failure
 	return sys.joined(seedDirectory, rel: try seedName(target))
 end 'seedPath'
 
+#if os(Windows)
+	let gitBashPath = "bin/bash.exe"
+#else
+	let bashName = "bash"
+#endif
+
+// bashProgram is the bash that runs the repository's shell scripts. On Windows it is Git for Windows' own, found above the
+// installation that git runs from, as tools/scripts/git-bash.ps1 finds it for the launcher: the bash that PATH finds first may be
+// WSL's, which would run them as Linux.
+export function bashProgram() returns String throws sys.Failure
+	#if os(Windows)
+		var args = StringArray.create(0)
+		args.push("--exec-path")
+		let out = try sys.ran("", env: sys.noEnvironment(), name: "git", args: args)
+		if not out.succeeded then throw sys.fail("gate: git --exec-path: {out.ending}\n{out.output}")
+		let gitDir = out.standardOutput.trim().clone()
+		var dir = gitDir.clone()
+		while not File.exists(try sys.pathOf(sys.joined(dir, rel: gitBashPath))) 'above'
+			dir = try sys.directoryOf(dir) otherwise throw sys.fail("gate: git runs from {gitDir}, and no {gitBashPath} is above it: install Git for Windows, whose bash runs the repository's shell scripts")
+		end 'above'
+		return sys.joined(dir, rel: gitBashPath)
+	#else
+		return bashName.clone()
+	#endif
+end 'bashProgram'
+
 // executableSuffix ends the name of an executable of the host.
 export function executableSuffix() returns String
 	#if os(Windows)

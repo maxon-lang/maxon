@@ -126,6 +126,66 @@ test 'a tree with no pin at the path of tools is refused'
 	if not said.contains("--base-compiler") then panic("the refusal does not name the fix: {said}")
 end 'a tree with no pin at the path of tools is refused'
 
+// StagedFetch stands for tools/scripts/fetch-seed.sh in a staged tree: it writes a seed of the release that the tree pins, with its
+// record, and counts its fetches.
+type StagedFetch implements SeedFetcher
+	var fetches as Count
+
+	static function make() returns StagedFetch
+		return StagedFetch{fetches: 0}
+	end 'make'
+
+	function fetch(mutates self, tree String) throws sys.Failure
+		fetches = try fetches + 1 otherwise panic("the fetches overflow their count")
+		let pin = (try sys.readText(sys.joined(tree, rel: seedPinFile))).trim().clone()
+		_ = try seedWithRecord(sys.joined(tree, rel: try hosts.seedPath(stagedTarget)), record: recordOf(pin))
+	end 'fetch'
+end 'StagedFetch'
+
+// pinnedSeedOf is the staged tree's seed, which must be its own, after the fetches the fetcher counts; it leaves the tree for the test.
+function pinnedSeedOf(staged Staged, mutates fetcher StagedFetch, fetches Count)
+	let given = try pinnedSeed(staged.tree, target: stagedTarget, fetcher: fetcher) otherwise (error) 'refused'
+		staged.remove()
+		panic("the tree was refused: {error.text()}")
+	end 'refused'
+	let want = try sys.absolute(staged.own) otherwise panic("no absolute path")
+	let record = try sys.readText("{staged.own}{seedRecordSuffix}") otherwise ""
+	let pin = (try sys.readText(sys.joined(staged.tree, rel: seedPinFile)) otherwise "").trim().clone()
+	if given == want and fetcher.fetches == fetches and record == recordOf(pin) then return
+	staged.remove()
+	panic("the seed is {given} after {fetcher.fetches} fetches, recorded as {record}; want {want} after {fetches}, recorded as {recordOf(pin)}")
+end 'pinnedSeedOf'
+
+test 'a seed of another release than the pin names is fetched before it is given'
+	let staged = Staged.make(seedPinFile, rootRecord: recordOf(pinnedRelease), ownRecord: recordOf("seed-old"))
+	var fetcher = StagedFetch.make()
+	pinnedSeedOf(staged, fetcher: fetcher, fetches: 1)
+	staged.remove()
+end 'a seed of another release than the pin names is fetched before it is given'
+
+test 'a missing seed is fetched before it is given'
+	let staged = Staged.make(seedPinFile, rootRecord: recordOf(pinnedRelease), ownRecord: "")
+	var fetcher = StagedFetch.make()
+	pinnedSeedOf(staged, fetcher: fetcher, fetches: 1)
+	staged.remove()
+end 'a missing seed is fetched before it is given'
+
+test 'a seed of the pinned release is given without a fetch'
+	let staged = Staged.make(seedPinFile, rootRecord: recordOf("seed-b"), ownRecord: recordOf(pinnedRelease))
+	var fetcher = StagedFetch.make()
+	pinnedSeedOf(staged, fetcher: fetcher, fetches: 0)
+	staged.remove()
+end 'a seed of the pinned release is given without a fetch'
+
+test 'a pin moved after the seed was given, as by a rebase, is read again and its release fetched'
+	let staged = Staged.make(seedPinFile, rootRecord: recordOf(pinnedRelease), ownRecord: recordOf(pinnedRelease))
+	var fetcher = StagedFetch.make()
+	pinnedSeedOf(staged, fetcher: fetcher, fetches: 0)
+	try sys.writeText(sys.joined(staged.tree, rel: seedPinFile), text: "seed-b\n") otherwise panic("the pin was not moved")
+	pinnedSeedOf(staged, fetcher: fetcher, fetches: 1)
+	staged.remove()
+end 'a pin moved after the seed was given, as by a rebase, is read again and its release fetched'
+
 // noSeedRefusal is what the host is told for a target that has no seed.
 function noSeedRefusal(target String) returns String
 	_ = try hosts.seedPath(target) otherwise (error) 'refused'

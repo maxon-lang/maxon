@@ -22,7 +22,9 @@ x64 Windows, x64 Linux and arm64 macOS (and arm64 Linux, which the gate does not
 `<tag> <target>` beside the binary in `<seed>.tag` (refusing a non-host target without `--output=PATH`), and
 `tools/scripts/fetch-seed.sh --print-record` prints that record (or `none`) without fetching. `tools/gate.ps1` and `tools/gate.sh` run
 `tools/scripts/fetch-seed.sh --if-stale` (with an authenticated `gh`) on every start so absent or stale seeds are replaced, and on
-a failed build of `tools/gate/` report `build tools/gate failed (exit N, seed TAG TARGET)` (or `seed none`). Build-only scripts
+a failed build of `tools/gate/` report `build tools/gate failed (exit N, seed TAG TARGET)` (or `seed none`). The gate checks the
+record again against the pin as it is before each run of the seed, and runs `tools/scripts/fetch-seed.sh` when they differ, so a
+seed the pin moved past under a running gate (the rebase of `gate land`) is replaced before it builds anything. Build-only scripts
 (`tools/scripts/build-from-seed.sh`, `tools/scripts/cross-target-gate.sh`) refuse a missing, unrecorded or mismatched seed naming the
 pinned tag and target, the recorded one or `none`, and `tools/scripts/fetch-seed.sh`. `tools/seed.ps1` (`tools/seed.sh` on Linux and macOS) freezes and publishes a new seed
 (`maxon-bin/AGENTS.md`, "Building and testing"). No binary is committed. The day-to-day compiler is built from the host's
