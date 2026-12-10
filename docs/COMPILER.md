@@ -3847,7 +3847,9 @@ into an x64 Linux executable and not run.
   the convention table).
 - **Tiers**, each one placement and no search: (1) a loop over its class's whole pool sends out the values it holds idle
   (live across it, neither defined nor read on its hot path), farthest next use first, outermost loop first, so a value
-  that only an outer loop reads leaves the inner loop and is reloaded in the outer one; (2) constants over a hot point
+  that only an outer loop reads leaves the inner loop and is reloaded in the outer one, each loop measured as the splits
+  for the loops before it left the function (a value a sibling loop sent out that this one reads is reloaded in its
+  preheader, and still counts); (2) constants over a hot point
   are made again before their uses, but one the next instruction reads, which would be made again at the same point;
   (3) on a hot path, the values live across a call past the registers of their class its convention keeps are spilled
   at the call, or at a point over the whole pool before the call where their next use is past it (a later call in the

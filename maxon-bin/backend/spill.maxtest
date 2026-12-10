@@ -448,17 +448,7 @@ function mirNested(symbol String) returns MirFunction
 	mirCmpImm(fn, value: j, imm: outerIterations)
 	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
 	let into = mirListFrom(mirArgs1(mirConst(fn, value: 0)), rest: outerAcc, start: 0)
-	let innerHead = CountedEntry.enter(fn, target: inner, args: into)
-	mirSplitOnImm(fn, value: innerHead.counter, imm: spillIterations, cond: MCond.greaterEqual, target: latch, other: body)
-	var current = innerHead.accs.clone()
-	for k in 0 upto nestedAccs 'update'
-		let half = mirSar(fn, src: try current.get(nextAcc(k, accs: nestedAccs)) otherwise panic("current: index out of range"))
-		try current.set(k, value: mirAdd(fn, left: try current.get(k) otherwise panic("current: index out of range"), right: half)) otherwise panic("current: index out of range")
-	end 'update'
-	try current.set(0, value: mirAdd(fn, left: try current.get(0) otherwise panic("current: index out of range"), right: j)) otherwise panic("current: index out of range")
-	let back = mirListFrom(mirArgs1(mirAddImm(fn, left: innerHead.counter, imm: 1)), rest: current, start: 0)
-	mirJump(fn, target: inner, args: back)
-	_ = fn.startBlock()
+	let innerHead = mirMixingLoop(fn, header: inner, body: body, exit: latch, args: into, adds: mirArgs1(j))
 	let nextW = mirAdd(fn, left: w, right: j)
 	let round = mirListFrom(mirArgs2(mirAddImm(fn, left: j, imm: 1), b: nextW), rest: innerHead.accs, start: 0)
 	mirJump(fn, target: outer, args: round)
@@ -491,6 +481,127 @@ function testSpillNested(mutates p ast.Project)
 	expectSpillCode("nested", fn: fn, spills: 1, reloads: 1, hotSpills: 1, hotReloads: 1, restores: 0)
 	runSpilledMir(p, fns: oneMir(fn), entry: entry, name: "minimaxon_spill_nested.exe", expectedCode: nestedExpected())
 end 'testSpillNested'
+
+// mirMixingLoop is a counted loop entered at header with args, the counter first, and its body: each iteration is
+// mixRound on the accumulators and addToFirst of each of adds, and after spillIterations it leaves for exit. It starts the
+// block after the body and gives the header's registers.
+function mirMixingLoop(mutates fn MirFunction, header MBlockID, body MBlockID, exit MBlockID, args MRegList, adds MRegList) returns CountedEntry
+	let entered = CountedEntry.enter(fn, target: header, args: args)
+	mirSplitOnImm(fn, value: entered.counter, imm: spillIterations, cond: MCond.greaterEqual, target: exit, other: body)
+	var current = entered.accs.clone()
+	for k in 0 upto current.count() 'update'
+		let half = mirSar(fn, src: try current.get(nextAcc(k, accs: current.count())) otherwise panic("current: index out of range"))
+		current.set(k, value: mirAdd(fn, left: current.get(k), right: half))
+	end 'update'
+	for value in adds 'adds'
+		try current.set(0, value: mirAdd(fn, left: try current.get(0) otherwise panic("current: index out of range"), right: value)) otherwise panic("current: index out of range")
+	end 'adds'
+	mirStepBack(fn, header: header, counter: entered.counter, carried: current)
+	return entered
+end 'mirMixingLoop'
+
+// The siblings test: an outer loop runs loop A, then loop B. The values only B reads are idle in A, which takes some of
+// them out; their reloads stand in B's preheader, so they hold registers through B as before. B then needs as many of its
+// own idle values out as its excess with them counted, and the values it reads, lengthened ones, stay in registers.
+// With the counters, the halves in flight and the values idle across both loops, each loop is a few values over x64's 14.
+let siblingReads = 4
+
+let siblingAccsA = 9
+
+let siblingAccsB = 7
+
+// siblingLater is how many values the code between the loops defines for the code after B.
+let siblingLater = 3
+
+let siblingHeadB = 5
+
+let siblingBodyB = 6
+
+// mirCountedStart is a counter at 0 and accs accumulators at their starts.
+function mirCountedStart(mutates fn MirFunction, accs Count) returns MRegList
+	let zero = mirConst(fn, value: 0)
+	return accStartArgs(fn, first: mirArgs1(zero), count: accs)
+end 'mirCountedStart'
+
+function mirSiblings(symbol String) returns MirFunction
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
+	let outer = 1 as MBlockID
+	let headA = 2 as MBlockID
+	let bodyA = 3 as MBlockID
+	let headB = siblingHeadB as MBlockID
+	let bodyB = siblingBodyB as MBlockID
+	let between = 4 as MBlockID
+	let latch = 7 as MBlockID
+	let exit = 8 as MBlockID
+	let reads = mirIdleValues(fn, count: siblingReads)
+	let zero = mirConst(fn, value: 0)
+	let startSum = mirValue(fn, n: 0)
+	let outerParams = mirEnter(fn, target: outer, args: mirArgs2(zero, b: startSum))
+	let j = table.itemAt(outerParams, at: 0)
+	let sum = table.itemAt(outerParams, at: 1)
+	mirCmpImm(fn, value: j, imm: outerIterations)
+	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
+	let startA = mirCountedStart(fn, accs: siblingAccsA)
+	let loopA = mirMixingLoop(fn, header: headA, body: bodyA, exit: between, args: startA, adds: mirArgs1(j))
+	let sumA = mirSum(fn, first: loopA.counter, values: loopA.accs)
+	var later = MRegList.create(0)
+	for m in 0 upto siblingLater 'later'
+		later.push(mirAddImm(fn, left: sumA, imm: (m + 1) as Imm32))
+	end 'later'
+	let startB = mirCountedStart(fn, accs: siblingAccsB)
+	let loopB = mirMixingLoop(fn, header: headB, body: bodyB, exit: latch, args: startB, adds: reads)
+	let sumB = mirSum(fn, first: sum, values: loopB.accs)
+	let next = mirSum(fn, first: sumB, values: later)
+	let nextJ = mirAddImm(fn, left: j, imm: 1)
+	mirJump(fn, target: outer, args: mirArgs2(nextJ, b: next))
+	_ = fn.startBlock()
+	mirReturnMasked(fn, value: sum)
+	fn.endBlock()
+	fn.lengthened = BoolList.create(fn.vregCount())
+	for r in reads 'lengthened'
+		try fn.lengthened.set(vregIndex(r), value: true) otherwise panic("lengthened: index out of range")
+	end 'lengthened'
+	return fn
+end 'mirSiblings'
+
+function siblingsExpected() returns ExitCode
+	var sum = 0 as FullRangeInt
+	for j in 0 upto outerIterations 'outer'
+		var a = accStarts(siblingAccsA)
+		for _ in 0 upto spillIterations 'loopA'
+			mixRound(a)
+			addToFirst(a, b: j as FullRangeInt)
+		end 'loopA'
+		let sumA = sumFrom(spillIterations as FullRangeInt, a: a)
+		var b = accStarts(siblingAccsB)
+		for _ in 0 upto spillIterations 'loopB'
+			mixRound(b)
+			addToFirst(b, b: idleTotal(siblingReads))
+		end 'loopB'
+		sum = sumFrom(sum, a: b)
+		for m in 0 upto siblingLater 'later'
+			sum = wrapAdd(sum, b: wrapAdd(sumA, b: (m + 1) as FullRangeInt))
+		end 'later'
+	end 'outer'
+	return exitOf(sum)
+end 'siblingsExpected'
+
+function reloadsIn(fn MirFunction, b Count) returns Count
+	var reloads = 0 as Count
+	for k in fn.blockAt(b).first upto fn.blockAt(b).endAt 'instrs'
+		if fn.instrAt(k).kind == MKind.reload then reloads = table.successor(reloads)
+	end 'instrs'
+	return reloads
+end 'reloadsIn'
+
+test 'a loop takes out its own idle values when a sibling loop took out values it reads'
+	var p = ir.irProject()
+	let entry = addFunction(p, name: "main", errTy: ast.noType)
+	var fn = mirSiblings(ast.funcLinkName(p, fid: entry))
+	_ = spillOf("siblings", fn: fn)
+	expectCount("siblings", what: "reloads in loop B", got: addCounts(reloadsIn(fn, b: siblingHeadB), b: reloadsIn(fn, b: siblingBodyB)), want: 0)
+	runSpilledMir(p, fns: oneMir(fn), entry: entry, name: "minimaxon_spill_siblings.exe", expectedCode: siblingsExpected())
+end 'a loop takes out its own idle values when a sibling loop took out values it reads'
 
 // twoSlotsStep is what the loop of the two-slots test adds to its value in each iteration.
 let twoSlotsStep = 3
