@@ -191,14 +191,14 @@ end 'enumAt'
 // the count where there is none.
 function flagAt(o ir.Op, suffix String) returns Count
 	for (i, x) in o.operands.enumerated() 'operands'
-		if x.flag != "" and output.lowerFirst(x.flag) == suffix then return i
+		if x.flag.isSome() and output.lowerFirst(x.required(ir.OperandCell.flag)) == suffix then return i
 	end 'operands'
 	return o.operands.count()
 end 'flagAt'
 
 // optional is whether an operand may be absent, as ir/ says.
 function optional(x ir.Operand) returns bool
-	return x.kind == ir.Kind.routine or x.kind == ir.Kind.errorReg or (x.kind == ir.Kind.fail and x.flag != "")
+	return x.kind == ir.Kind.routine or x.kind == ir.Kind.errorReg or (x.kind == ir.Kind.fail and x.flag.isSome())
 end 'optional'
 
 function isList(x ir.Operand) returns bool
@@ -227,8 +227,9 @@ function resolveOp(r Rule, given Term, tables Tables) returns Term throws Proble
 		let fi = flagAt(o, suffix: name)
 		if fi < o.operands.count() 'flag'
 			let x = operandAt(o.operands, i: fi)
-			if t.hasFlag(x.flag) then throw r.fail("{t.name} names the flag {name} twice")
-			t.setFlag(x.flag, set: not negated)
+			let flag = x.required(ir.OperandCell.flag)
+			if t.hasFlag(flag) then throw r.fail("{t.name} names the flag {name} twice")
+			t.setFlag(flag, set: not negated)
 			continue 'suffixes'
 		end 'flag'
 		let ei = enumAt(o)
@@ -316,7 +317,7 @@ function checkMatch(r Rule, t Term, mutates vars Vars, root bool, tg Target, tab
 				if not isNumeric(x.kind) then throw r.fail("{out.name}'s operand {x.name} is no number")
 			end 'number' else 'bound'
 				try checkVariable(r, name: a.text)
-				if x.kind == ir.Kind.fail and x.flag != "" and not out.flag(x.flag) then throw r.fail("only a {out.name} with .{output.lowerFirst(x.flag)} has the block {output.lowerFirst(x.name)}, which the pattern binds")
+				if x.kind == ir.Kind.fail and x.flag.isSome() and not out.flag(x.required(ir.OperandCell.flag)) then throw r.fail("only a {out.name} with .{output.lowerFirst(x.required(ir.OperandCell.flag))} has the block {output.lowerFirst(x.name)}, which the pattern binds")
 				try declare(r, vars: vars, name: a.text, reg: false)
 				let vi = vars.at(a.text)
 				var b = vars.get(a.text)
@@ -621,13 +622,14 @@ function wholes(oi Count, tables Tables) returns Terms
 		out.push(base)
 	end 'plain'
 	for x in o.operands 'operands'
-		if x.flag == "" then continue 'operands'
+		if not x.flag.isSome() then continue 'operands'
+		let flag = x.required(ir.OperandCell.flag)
 		var next = Terms.create(0)
 		for t in out 'terms'
 			for set in [false, true] 'values'
 				var n = t.clone()
-				n.setFlag(x.flag, set: set)
-				let suffix = output.lowerFirst(x.flag)
+				n.setFlag(flag, set: set)
+				let suffix = output.lowerFirst(flag)
 				n.suffixes.push(suffix if set else "!{suffix}")
 				next.push(n)
 			end 'values'

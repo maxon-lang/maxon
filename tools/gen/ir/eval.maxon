@@ -48,15 +48,15 @@ function evalParamsOf(o Op) returns EvalParams throws Problem
 	var flags = EvalParams.create(0)
 	let letters = ["a", "b"]
 	for x in o.operands 'operands'
-		if x.kind == Kind.enum and x.name == o.eval.of 'enum'
+		if x.kind == Kind.enum and isCasesOperand(o, name: x.name) 'enum'
 			enumOp.push(EvalParam.make(output.lowerFirst(x.name), typ: x.enumName.clone(), kind: x.kind))
 		end 'enum' else if x.kind == Kind.reg 'reg'
 			if regs.count() == letters.count() then throw Problem.moreRegisters(x.line, op: o.name.clone())
 			regs.push(EvalParam.make((try letters.get(regs.count()) otherwise panic("ir: a register past a and b")).clone(), typ: "Word", kind: x.kind))
 		end 'reg' else if x.kind == Kind.word 'word'
 			words.push(EvalParam.make(output.lowerFirst(x.name), typ: "Word", kind: x.kind))
-		end 'word' else if x.kind == Kind.flag or (x.kind == Kind.fail and x.flag != "") 'flag'
-			flags.push(EvalParam.make(output.lowerFirst(x.flag), typ: "bool", kind: x.kind))
+		end 'word' else if x.kind == Kind.flag or (x.kind == Kind.fail and x.flag.isSome()) 'flag'
+			flags.push(EvalParam.make(output.lowerFirst(try flagOf(o, x: x)), typ: "bool", kind: x.kind))
 		end 'flag' else if x.kind != Kind.fail 'other'
 			throw Problem.notComputed(x.line, op: o.name.clone(), x: x.name.clone())
 		end 'other'
@@ -67,6 +67,15 @@ function evalParamsOf(o Op) returns EvalParams throws Problem
 	return enumOp
 end 'evalParamsOf'
 
+// isCasesOperand is whether the operand named name is the enum whose case says what o computes.
+function isCasesOperand(o Op, name String) returns bool
+	return match o.eval 'eval'
+		byCase(of, _) gives of == name
+		none or
+		call gives false
+	end 'eval'
+end 'isCasesOperand'
+
 function hasParam(ps EvalParams, name String) returns bool
 	for p in ps 'params'
 		if p.name == name then return true
@@ -74,46 +83,66 @@ function hasParam(ps EvalParams, name String) returns bool
 	return false
 end 'hasParam'
 
-// casesOf are the cases of the enum operand an operation computes by.
-function casesOf(t Table, o Op) returns borrowed EnumCases throws Problem
-	return enumOf(t, name: (try operandOf(o, name: o.eval.of)).enumName).cases
+// casesOf are the cases of the enum operand of that an operation computes by.
+function casesOf(t Table, o Op, of String) returns borrowed EnumCases throws Problem
+	return enumOf(t, name: (try operandOf(o, name: of)).enumName).cases
 end 'casesOf'
 
 // shapeOf is what the evaluator of an operation gives.
 function shapeOf(t Table, o Op) returns Shape throws Problem
-	if o.eval.form == EvalForm.call 'call'
-		if o.eval.fits != "" then return Shape.outcome
-		if isCheck(o) then return Shape.flag
-		return Shape.word
-	end 'call'
-	let cases = try casesOf(t, o: o)
-	let form = (try cases.get(0) otherwise throw Problem.casesComputeNothing(o.line, op: o.name.clone(), of: o.eval.of.clone())).eval.form
-	return match form 'form'
+	return match o.eval 'eval'
+		none panic("ir: {o.name} computes nothing from its words, so it has no evaluator")
+		call(_, fits) gives callShape(o, fits: fits)
+		byCase(of, _) gives try casesShape(t, o: o, of: of)
+	end 'eval'
+end 'shapeOf'
+
+// callShape is what the evaluator of an operation that a function computes gives.
+function callShape(o Op, fits Option with String) returns Shape
+	if fits.isSome() then return Shape.outcome
+	if isCheck(o) then return Shape.flag
+	return Shape.word
+end 'callShape'
+
+// casesShape is what the evaluator of an operation that the cases of its enum operand of compute gives: what its first
+// case gives, which the check holds the others to.
+function casesShape(t Table, o Op, of String) returns Shape throws Problem
+	let cases = try casesOf(t, o: o, of: of)
+	let first = try cases.get(0) otherwise throw Problem.casesComputeNothing(o.line, op: o.name.clone(), of: of.clone())
+	return match consumes caseShape(first.eval) 'shape'
+		some(s) gives s
+		none throws Problem.casesComputeNothing(o.line, op: o.name.clone(), of: of.clone())
+	end 'shape'
+end 'casesShape'
+
+// caseShape is what an evaluator gives whose cases compute as ev does, none for a case that computes nothing.
+function caseShape(ev CaseEval) returns Option with Shape
+	return match ev 'eval'
+		none gives Option.none
 		wrap or
 		divide or
 		bitwise or
 		shift or
-		high gives Shape.outcome
+		high gives Option.some(Shape.outcome)
 		order or
-		range gives Shape.flag
-		double gives Shape.word
-		none throws Problem.casesComputeNothing(o.line, op: o.name.clone(), of: o.eval.of.clone())
-	end 'form'
-end 'shapeOf'
+		range gives Option.some(Shape.flag)
+		double gives Option.some(Shape.word)
+	end 'eval'
+end 'caseShape'
 
 // isCheck is whether an operation is a check: it gives no value and always has a failure block, so what it computes is
 // whether it passes.
 function isCheck(o Op) returns bool
 	if o.result.isSome() then return false
 	for x in o.operands 'operands'
-		if x.kind == Kind.fail and x.flag == "" then return true
+		if x.kind == Kind.fail and not x.flag.isSome() then return true
 	end 'operands'
 	return false
 end 'isCheck'
 
 function hasCheckedFail(o Op) returns bool
 	for x in o.operands 'operands'
-		if x.kind == Kind.fail and x.flag == checkedFlag then return true
+		if x.kind == Kind.fail and x.flag.isSome() and x.required(OperandCell.flag) == checkedFlag then return true
 	end 'operands'
 	return false
 end 'hasCheckedFail'
@@ -122,85 +151,104 @@ end 'hasCheckedFail'
 function checkEval(t Table) throws Problem
 	var dispatched = StringArray.create(0)
 	for o in t.ops 'ops'
-		if o.eval.form == EvalForm.unset then throw Problem.evalUnset(o.line, op: o.name.clone())
-		if o.eval.form == EvalForm.call 'call'
-			if o.eval.func == "" then throw Problem.unnamedFunction(o.line, op: o.name.clone())
-			if (o.eval.fits != "") != hasCheckedFail(o) then throw Problem.fitsIffChecked(o.line, op: o.name.clone())
-			_ = try evalParamsOf(o)
-		end 'call'
-		if o.eval.form == EvalForm.byCase 'byCase'
-			let x = try operandOf(o, name: o.eval.of)
-			if x.kind != Kind.enum then throw Problem.casesNoEnum(o.line, op: o.name.clone(), of: o.eval.of.clone())
-			dispatched.push(x.enumName.clone())
-			_ = try evalParamsOf(o)
-			try checkCases(t, o: o, want: try shapeOf(t, o: o))
-		end 'byCase'
+		match o.eval 'eval'
+			none then continue 'ops'
+			call(_, fits) then try checkCall(o, fits: fits)
+			byCase(of, over) then dispatched.push(try checkByCase(t, o: o, of: of, over: over))
+		end 'eval'
 	end 'ops'
 	for e in t.enums 'enums'
 		if dispatched.contains(e.name) then continue 'enums'
 		for c in e.cases 'cases'
-			if c.eval.form != CaseForm.none then throw Problem.undispatched(c.line, enumName: e.name.clone(), name: c.name.clone())
+			if caseShape(c.eval).isSome() then throw Problem.undispatched(c.line, enumName: e.name.clone(), name: c.name.clone())
 		end 'cases'
 	end 'enums'
 end 'checkEval'
 
-// checkCases refuses a case that does not compute what its operation gives or reads what the operation does not have.
-function checkCases(t Table, o Op, want Shape) throws Problem
+// checkCall refuses an operation that a function computes whose fits function and Checked flag disagree.
+function checkCall(o Op, fits Option with String) throws Problem
+	if fits.isSome() != hasCheckedFail(o) then throw Problem.fitsIffChecked(o.line, op: o.name.clone())
+	_ = try evalParamsOf(o)
+end 'checkCall'
+
+// checkByCase refuses an operation that the cases of its operand of compute where they say it inconsistently, and is the
+// enum of those cases.
+function checkByCase(t Table, o Op, of String, over Domain) returns String throws Problem
+	let x = try operandOf(o, name: of)
+	if x.kind != Kind.enum then throw Problem.casesNoEnum(o.line, op: o.name.clone(), of: of.clone())
 	let params = try evalParamsOf(o)
-	for c in try casesOf(t, o: o) 'cases'
+	try checkCases(t, o: o, of: of, over: over, params: params, want: try casesShape(t, o: o, of: of))
+	return x.enumName.clone()
+end 'checkByCase'
+
+// checkCases refuses a case that does not compute what its operation gives or reads what the operation does not have.
+function checkCases(t Table, o Op, of String, over Domain, params EvalParams, want Shape) throws Problem
+	for c in try casesOf(t, o: o, of: of) 'cases'
 		let name = "{o.name}.{c.name}"
-		let ev = c.eval.clone()
-		if ev.form == CaseForm.none then throw Problem.caseNothing(c.line, name: name, op: o.name.clone())
-		let got = match ev.form 'form'
+		let got = match consumes caseShape(c.eval) 'shape'
+			some(s) gives s
+			none throws Problem.caseNothing(c.line, name: name.clone(), op: o.name.clone())
+		end 'shape'
+		if got == Shape.outcome and (not hasParam(params, name: "unsigned") or not hasParam(params, name: "checked")) then throw Problem.caseFlags(c.line, name: name)
+		if got == Shape.word and not over.isDoubles() then throw Problem.caseNotDoubles(c.line, name: name)
+		if got != want then throw Problem.caseShape(c.line, name: name, of: of.clone())
+		match c.eval 'orders'
+			order(holds) then try checkHolds(holds, line: c.line, name: name, o: o, over: over)
+			range(zero, unsigned, holds) then try checkRange(c.line, name: name, o: o, over: over, params: params, zero: zero, unsigned: unsigned, holds: holds)
+			none or
 			wrap or
 			divide or
 			bitwise or
 			shift or
-			high gives Shape.outcome
-			order or
-			range gives Shape.flag
 			double or
-			none gives Shape.word
-		end 'form'
-		if got == Shape.outcome and (not hasParam(params, name: "unsigned") or not hasParam(params, name: "checked")) then throw Problem.caseFlags(c.line, name: name)
-		if ev.form == CaseForm.double and o.eval.over != Domain.doubles then throw Problem.caseNotDoubles(c.line, name: name)
-		if got != want then throw Problem.caseShape(c.line, name: name, of: o.eval.of.clone())
-		if ev.form == CaseForm.wrap and (ev.wrap == "" or ev.fitsUnsigned == "" or ev.fitsSigned == "") then throw Problem.noWrap(c.line, name: name)
-		if (ev.form == CaseForm.double or ev.form == CaseForm.high) and ev.func == "" then throw Problem.noFunction(c.line, name: name)
-		if ev.form == CaseForm.order or ev.form == CaseForm.range 'orders'
-			if ev.holds.count() == 0 then throw Problem.noOrder(c.line, name: name)
-			var operator as String
-			if o.eval.over == Domain.words and not comparisonOperator(ev.holds, operator: operator) then throw Problem.noOperator(c.line, name: name)
-			if o.eval.over == Domain.doubles and o.eval.func == "" then throw Problem.doublesNoFunction(o.line, op: o.name.clone())
+			high then continue 'cases'
 		end 'orders'
-		if ev.form == CaseForm.range and ev.zero and ev.unsigned then throw Problem.unsignedZero(c.line, name: name)
 	end 'cases'
 end 'checkCases'
 
-// comparisonOperator sets operator to the Maxon operator that says a number is in one of the orders, and is false where
-// none says it; an order that two integers cannot be in, unordered, is no part of it.
-function comparisonOperator(holds Orders, sets operator String) returns bool
+// checkHolds refuses the orders of a case that no test of its operation's operands says.
+function checkHolds(holds Orders, line Count, name String, o Op, over Domain) throws Problem
+	if holds.count() == 0 then throw Problem.noOrder(line, name: name.clone())
+	if over.isDoubles() 'doubles'
+		if not over.orderFunction().isSome() then throw Problem.doublesNoFunction(o.line, op: o.name.clone())
+	end 'doubles' else 'words'
+		if not comparisonOperator(holds).isSome() then throw Problem.noOperator(line, name: name.clone())
+	end 'words'
+end 'checkHolds'
+
+// checkRange refuses a range case that compares other than a word to 0 or to the operation's word Bound.
+function checkRange(line Count, name String, o Op, over Domain, params EvalParams, zero bool, unsigned bool, holds Orders) throws Problem
+	try checkHolds(holds, line: line, name: name, o: o, over: over)
+	if over.isDoubles() then throw Problem.rangeOfDoubles(line, name: name.clone())
+	if zero and unsigned then throw Problem.unsignedZero(line, name: name.clone())
+	if not zero and not hasParam(params, name: boundParam) then throw Problem.rangeNoBound(line, name: name.clone())
+end 'checkRange'
+
+// boundParam is the word a range case that is not of 0 compares to.
+let boundParam = "bound"
+
+// comparisonOperator is the Maxon operator that says a number is in one of the orders, none where none says it; an order
+// that two integers cannot be in, unordered, is no part of it.
+function comparisonOperator(holds Orders) returns Option with String
 	let less = holds.contains(Order.less)
 	let equal = holds.contains(Order.equal)
 	let greater = holds.contains(Order.greater)
-	operator = ""
-	if equal and not less and not greater 'eq'
-		operator = "=="
-	end 'eq' else if less and greater and not equal 'ne'
-		operator = "!="
-	end 'ne' else if less and not equal and not greater 'lt'
-		operator = "<"
-	end 'lt' else if less and equal and not greater 'le'
-		operator = "<="
-	end 'le' else if greater and not less and not equal 'gt'
-		operator = ">"
-	end 'gt' else if greater and equal and not less 'ge'
-		operator = ">="
-	end 'ge' else 'none'
-		return false
-	end 'none'
-	return true
+	if equal and not less and not greater then return Option.some("==")
+	if less and greater and not equal then return Option.some("!=")
+	if less and not equal and not greater then return Option.some("<")
+	if less and equal and not greater then return Option.some("<=")
+	if greater and not less and not equal then return Option.some(">")
+	if greater and equal and not less then return Option.some(">=")
+	return Option.none
 end 'comparisonOperator'
+
+// operatorOf is the comparison operator of orders the check found one says.
+function operatorOf(holds Orders) returns String
+	return match consumes comparisonOperator(holds) 'operator'
+		some(operator) gives operator
+		none panic("ir: orders that no comparison operator says")
+	end 'operator'
+end 'operatorOf'
 
 function floatOrderCase(o Order) returns String
 	return match o 'order'
@@ -239,10 +287,19 @@ function emitEval(t Table) returns String throws Problem
 	var w = header.clone()
 	w = "{w}// What each operation of the IR table computes, from the semantics of its row. The algorithms those name are in\n// evaluate.maxon.\n\n"
 	for o in t.ops 'ops'
-		if o.eval.form == EvalForm.byCase or o.eval.form == EvalForm.call then try emitEvaluator(w, t: t, o: o)
+		if hasEvaluator(o) then try emitEvaluator(w, t: t, o: o)
 	end 'ops'
 	return "{w.trimEnd(CharacterSet.newlines)}\n"
 end 'emitEval'
+
+// hasEvaluator is whether an operation computes something from its operand words.
+function hasEvaluator(o Op) returns bool
+	return match o.eval 'eval'
+		none gives false
+		call or
+		byCase gives true
+	end 'eval'
+end 'hasEvaluator'
 
 function emitEvaluator(mutates w String, t Table, o Op) throws Problem
 	let params = try evalParamsOf(o)
@@ -259,19 +316,23 @@ function emitEvaluator(mutates w String, t Table, o Op) throws Problem
 		answer = "bool"
 	end 'flag'
 	let name = "eval{o.name}"
-	if o.eval.form == EvalForm.call 'callDoc'
-		w = "{w}// {name} is what the operation {o.name} computes, by {o.eval.func}.\n"
-	end 'callDoc' else 'caseDoc'
-		w = "{w}// {name} is what the operation {o.name} computes: the case of its {o.eval.of} says how.\n"
-	end 'caseDoc'
-	w = "{w}export function {name}({sig}) returns {answer}\n"
-	if o.eval.form == EvalForm.call 'call'
-		emitCallBody(w, o: o, params: params)
-	end 'call' else 'cases'
-		try emitCaseBody(w, t: t, o: o, params: params)
-	end 'cases'
+	w = "{w}{evaluatorDoc(o, name: name)}export function {name}({sig}) returns {answer}\n"
+	match o.eval 'body'
+		none then panic("ir: {o.name} computes nothing from its words, so it has no evaluator")
+		call(func, fits) then emitCallBody(w, func: func, fits: fits, params: params)
+		byCase(of, over) then try emitCaseBody(w, t: t, o: o, of: of, over: over, params: params, sh: sh)
+	end 'body'
 	w = "{w}end '{name}'\n\n"
 end 'emitEvaluator'
+
+// evaluatorDoc is the comment of the evaluator name of an operation.
+function evaluatorDoc(o Op, name String) returns String
+	return match o.eval 'eval'
+		none panic("ir: {o.name} computes nothing from its words, so it has no evaluator")
+		call(func, _) gives "// {name} is what the operation {o.name} computes, by {func}.\n"
+		byCase(of, _) gives "// {name} is what the operation {o.name} computes: the case of its {of} says how.\n"
+	end 'eval'
+end 'evaluatorDoc'
 
 // callArgs are the arguments that pass the operation's words and flags to a function: the first plain, the others named.
 function callArgs(params EvalParams) returns String
@@ -283,59 +344,62 @@ function callArgs(params EvalParams) returns String
 	return args
 end 'callArgs'
 
-function emitCallBody(mutates w String, o Op, params EvalParams)
+function emitCallBody(mutates w String, func String, fits Option with String, params EvalParams)
 	let args = callArgs(params)
-	if o.eval.fits == "" 'plain'
-		w = "{w}\treturn {o.eval.func}({args})\n"
-		return
-	end 'plain'
-	w = "{w}\tvalue = {o.eval.func}({args})\n"
-	w = "{w}\tif checked and not {o.eval.fits}({args}) 'failed'\n\t\treturn {outcomeFails}\n\tend 'failed'\n\treturn {outcomeValue}\n"
+	match fits 'fits'
+		none then w = "{w}\treturn {func}({args})\n"
+		some(f) then w = "{w}\tvalue = {func}({args})\n\tif checked and not {f}({args}) 'failed'\n\t\treturn {outcomeFails}\n\tend 'failed'\n\treturn {outcomeValue}\n"
+	end 'fits'
 end 'emitCallBody'
 
-function emitCaseBody(mutates w String, t Table, o Op, params EvalParams) throws Problem
-	let enumOp = try operandOf(o, name: o.eval.of)
+function emitCaseBody(mutates w String, t Table, o Op, of String, over Domain, params EvalParams, sh Shape) throws Problem
+	let enumOp = try operandOf(o, name: of)
 	let e = enumOf(t, name: enumOp.enumName)
 	let sel = output.lowerFirst(enumOp.name)
-	let sh = try shapeOf(t, o: o)
-	if sh == Shape.outcome 'outcome'
-		for c in e.cases 'cases'
-			let label = output.lowerFirst(c.name)
-			w = "{w}\tif {sel} == {e.name}.{maxonEnumCase(e, c: c)} '{label}'\n"
-			emitOutcomeCase(w, c: c)
-			w = "{w}\tend '{label}'\n"
-		end 'cases'
-		w = "{w}\tpanic(\"ir: no meaning for a {e.name}\")\n"
-	end 'outcome' else if sh == Shape.flag 'flag'
-		try emitFlagCases(w, o: o, e: e, sel: sel, params: params)
-	end 'flag' else 'word'
-		emitDoubleCases(w, e: e, sel: sel, params: params)
-	end 'word'
+	match sh 'shape'
+		outcome then emitOutcomeCases(w, e: e, sel: sel)
+		flag then try emitFlagCases(w, o: o, e: e, sel: sel, over: over, params: params)
+		word then emitDoubleCases(w, e: e, sel: sel, params: params)
+	end 'shape'
 end 'emitCaseBody'
+
+// emitOutcomeCases writes what each case computes, a test of the selector for each.
+function emitOutcomeCases(mutates w String, e Enum, sel String)
+	for c in e.cases 'cases'
+		let label = output.lowerFirst(c.name)
+		w = "{w}\tif {sel} == {e.name}.{maxonEnumCase(e, c: c)} '{label}'\n"
+		emitOutcomeCase(w, c: c)
+		w = "{w}\tend '{label}'\n"
+	end 'cases'
+	w = "{w}\tpanic(\"ir: no meaning for a {e.name}\")\n"
+end 'emitOutcomeCases'
 
 // emitOutcomeCase writes what one case computes, which sets value before it returns; the check leaves no other case to
 // write.
 function emitOutcomeCase(mutates w String, c EnumCase)
-	let ev = c.eval.clone()
-	if ev.form == CaseForm.wrap 'wrap'
-		w = "{w}\t\tvalue = wordOfBits({ev.wrap}(bitsOfWord(a), b: bitsOfWord(b)))\n"
-		w = "{w}\t\tif checked 'checked'\n"
-		w = "{w}\t\t\tlet fits = {ev.fitsUnsigned}(a, b: b, result: value) if unsigned else {ev.fitsSigned}(a, b: b, result: value)\n"
-		w = "{w}\t\t\tif not fits 'failed'\n\t\t\t\treturn {outcomeFails}\n\t\t\tend 'failed'\n"
-		w = "{w}\t\tend 'checked'\n"
-		w = "{w}\t\treturn {outcomeValue}\n"
-	end 'wrap' else if ev.form == CaseForm.divide 'divide'
-		emitDivide(w, remainder: ev.remainder)
-	end 'divide' else if ev.form == CaseForm.bitwise 'bitwise'
-		w = "{w}\t\tvalue = wordOfBits(bitsOfWord(a) {bitKeyword(ev.bits)} bitsOfWord(b))\n\t\treturn {outcomeValue}\n"
-	end 'bitwise' else if ev.form == CaseForm.shift 'shift'
-		emitShift(w, left: ev.left)
-	end 'shift' else if ev.form == CaseForm.high 'high'
-		w = "{w}\t\tvalue = {caseCall(ev, args: highArguments)}\n\t\treturn {outcomeValue}\n"
-	end 'high' else 'other'
-		panic("ir: {c.name} is not a case that gives an outcome")
-	end 'other'
+	match c.eval 'eval'
+		wrap(fn, fitsUnsigned, fitsSigned) then emitWrap(w, fn: fn, fitsUnsigned: fitsUnsigned, fitsSigned: fitsSigned)
+		divide(remainder) then emitDivide(w, remainder: remainder)
+		bitwise(bits) then w = "{w}\t\tvalue = wordOfBits(bitsOfWord(a) {bitKeyword(bits)} bitsOfWord(b))\n\t\treturn {outcomeValue}\n"
+		shift(left) then emitShift(w, left: left)
+		high(call) then w = "{w}\t\tvalue = {caseCall(call, args: highArguments)}\n\t\treturn {outcomeValue}\n"
+		none or
+		order or
+		double or
+		range then panic("ir: {c.name} is not a case that gives an outcome")
+	end 'eval'
 end 'emitOutcomeCase'
+
+// emitWrap writes a result modulo 2^64 by the function fn, which a checked operation fails where the exact result does not
+// fit, as the fits functions say.
+function emitWrap(mutates w String, fn String, fitsUnsigned String, fitsSigned String)
+	w = "{w}\t\tvalue = wordOfBits({fn}(bitsOfWord(a), b: bitsOfWord(b)))\n"
+	w = "{w}\t\tif checked 'checked'\n"
+	w = "{w}\t\t\tlet fits = {fitsUnsigned}(a, b: b, result: value) if unsigned else {fitsSigned}(a, b: b, result: value)\n"
+	w = "{w}\t\t\tif not fits 'failed'\n\t\t\t\treturn {outcomeFails}\n\t\t\tend 'failed'\n"
+	w = "{w}\t\tend 'checked'\n"
+	w = "{w}\t\treturn {outcomeValue}\n"
+end 'emitWrap'
 
 // emitDivide writes a quotient or a remainder, truncated toward zero. A division by 0 and an unchecked i64.min / -1 have
 // no meaning, and a checked one fails.
@@ -379,49 +443,77 @@ function emitShift(mutates w String, left bool)
 	w = "{w}\t\treturn {outcomeValue}\n"
 end 'emitShift'
 
-// Test is how a case of a flag match tests what it holds for.
+// Test is how an order case of a flag match compares: the order of two doubles, or two words, signed or unsigned. A range
+// case says itself how it compares.
 enum Test
 	doubleOrder
 	word
 	unsignedWord
-	range
 end 'Test'
 
 // emitFlagCases writes whether the operation holds, a match on its cases.
-function emitFlagCases(mutates w String, o Op, e Enum, sel String, params EvalParams) throws Problem
-	if o.eval.over == Domain.doubles 'doubles'
-		w = "{w}\tlet order = {o.eval.func}(bitsOfWord(a), b: bitsOfWord(b))\n"
+function emitFlagCases(mutates w String, o Op, e Enum, sel String, over Domain, params EvalParams) throws Problem
+	if over.isDoubles() 'doubles'
+		let order = match consumes over.orderFunction() 'order'
+			some(f) gives f
+			none panic("ir: doubles that no function orders")
+		end 'order'
+		w = "{w}\tlet order = {order}(bitsOfWord(a), b: bitsOfWord(b))\n"
 		emitFlagMatch(w, e: e, sel: sel, indent: "", test: Test.doubleOrder)
 		return
 	end 'doubles'
-	if (try e.cases.get(0) otherwise panic("ir: an enum of no cases")).eval.form == CaseForm.order 'order'
+	if e.cases.containsWhere(function(c EnumCase) gives isOrderCase(c.eval)) 'order'
 		if not hasParam(params, name: "unsigned") then throw Problem.integersNoUnsigned(o.line, op: o.name.clone())
 		w = "{w}\tif unsigned 'unsigned'\n\t\tlet x = bitsOfWord(a)\n\t\tlet y = bitsOfWord(b)\n"
 		emitFlagMatch(w, e: e, sel: sel, indent: "\t", test: Test.unsignedWord)
 		w = "{w}\tend 'unsigned'\n"
-		emitFlagMatch(w, e: e, sel: sel, indent: "", test: Test.word)
-		return
 	end 'order'
-	emitFlagMatch(w, e: e, sel: sel, indent: "", test: Test.range)
+	emitFlagMatch(w, e: e, sel: sel, indent: "", test: Test.word)
 end 'emitFlagCases'
+
+function isOrderCase(ev CaseEval) returns bool
+	return match ev 'eval'
+		order gives true
+		none or
+		wrap or
+		divide or
+		bitwise or
+		shift or
+		double or
+		range or
+		high gives false
+	end 'eval'
+end 'isOrderCase'
 
 // caseTest is the test of one case of a flag match.
 function caseTest(c EnumCase, test Test) returns String
-	var operator as String
-	_ = comparisonOperator(c.eval.holds, operator: operator)
-	return match test 'test'
-		doubleOrder gives doubleOrderTest(c.eval.holds)
-		word gives "a {operator} b"
-		unsignedWord gives "x {operator} y"
-		range gives rangeTest(c, operator: operator)
-	end 'test'
+	return match c.eval 'eval'
+		order(holds) gives orderTest(holds, test: test)
+		range(zero, unsigned, holds) gives rangeTest(zero, unsigned: unsigned, operator: operatorOf(holds))
+		none or
+		wrap or
+		divide or
+		bitwise or
+		shift or
+		double or
+		high panic("ir: {c.name} tests nothing")
+	end 'eval'
 end 'caseTest'
 
-// rangeTest is whether a is in the range the case says, of its bound, or of 0.
-function rangeTest(c EnumCase, operator String) returns String
-	if c.eval.unsigned then return "bitsOfWord(a) {operator} bitsOfWord(bound)"
-	if c.eval.zero then return "a {operator} 0"
-	return "a {operator} bound"
+// orderTest is whether a and b are in one of the orders.
+function orderTest(holds Orders, test Test) returns String
+	return match test 'test'
+		doubleOrder gives doubleOrderTest(holds)
+		word gives "a {operatorOf(holds)} b"
+		unsignedWord gives "x {operatorOf(holds)} y"
+	end 'test'
+end 'orderTest'
+
+// rangeTest is whether a is in the range of its bound, or of 0.
+function rangeTest(zero bool, unsigned bool, operator String) returns String
+	if unsigned then return "bitsOfWord(a) {operator} bitsOfWord({boundParam})"
+	if zero then return "a {operator} 0"
+	return "a {operator} {boundParam}"
 end 'rangeTest'
 
 // emitFlagMatch writes the match on the cases of an enum that gives a bool, as the statement `return`, one block in when
@@ -435,9 +527,11 @@ function emitFlagMatch(mutates w String, e Enum, sel String, indent String, test
 end 'emitFlagMatch'
 
 // caseCall is the call of the function a case names, on args, then the constant argument the case gives it.
-function caseCall(ev CaseEval, args String) returns String
-	if ev.argName == "" then return "{ev.func}({args})"
-	return "{ev.func}({args}, {ev.argName}: {ev.argValue})"
+function caseCall(call CaseCall, args String) returns String
+	return match call.argument 'argument'
+		some(a) gives "{call.func}({args}, {a.name}: {a.value})"
+		none gives "{call.func}({args})"
+	end 'argument'
 end 'caseCall'
 
 // emitDoubleCases writes the doubles that an operation of doubles gives, as the word of their bits.
@@ -450,7 +544,18 @@ function emitDoubleCases(mutates w String, e Enum, sel String, params EvalParams
 	end 'b'
 	w = "{w}\tlet r = match {sel} 'op'\n"
 	for c in e.cases 'cases'
-		w = "{w}\t\t{maxonEnumCase(e, c: c)} gives {caseCall(c.eval, args: args)}\n"
+		let call = match c.eval 'eval'
+			double(call) gives caseCall(call, args: args)
+			none or
+			wrap or
+			divide or
+			bitwise or
+			shift or
+			order or
+			range or
+			high panic("ir: {c.name} is no function of doubles")
+		end 'eval'
+		w = "{w}\t\t{maxonEnumCase(e, c: c)} gives {call}\n"
 	end 'cases'
 	w = "{w}\tend 'op'\n\treturn wordOfBits(r)\n"
 end 'emitDoubleCases'
