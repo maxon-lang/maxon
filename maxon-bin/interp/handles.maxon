@@ -34,17 +34,33 @@ function haltHandleRow(mutates vm Vm, row String) returns Halt
 	return unmodelled(vm, what: "{row} is not run by the interpreter, which holds no file open to read or to replace: mark the program native-only")
 end 'haltHandleRow'
 
-function entryFileOpenRead(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	throw haltHandleRow(vm, row: "__Builtins.fileOpenRead")
-end 'entryFileOpenRead'
+// entryFileOpen is the one entry of every open, given the way after the path: the exclusive open and the append open are
+// modelled, and every other way stops at the row of its open.
+function entryFileOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let how = argNum(vm, f: f, x: x, i: openHowIndex)
+	if how == ir.fileOpenToCreateNew 'create'
+		try openCreateNew(vm, f: f, x: x)
+		return
+	end 'create'
+	if how == ir.fileOpenToAppend 'append'
+		let opened = try openAppend(vm, f: f, x: x)
+		if opened.isSome() then giveOpened(vm, x: x, path: opened.unwrap())
+		return
+	end 'append'
+	throw haltHandleRow(vm, row: unmodelledOpenRow(how))
+end 'entryFileOpen'
 
-function entryFileOpenWrite(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	throw haltHandleRow(vm, row: "__Builtins.fileOpenWrite")
-end 'entryFileOpenWrite'
+// openHowIndex is the argument of the entry FileOpen that says the way it opens, after the path.
+let openHowIndex = 1 as Count
 
-function entryFileOpenWriteExecutable(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	throw haltHandleRow(vm, row: "__Builtins.fileOpenWriteExecutable")
-end 'entryFileOpenWriteExecutable'
+// unmodelledOpenRow is the row of an open whose way the interpreter does not model.
+function unmodelledOpenRow(how ir.Word) returns String
+	if how == ir.fileOpenToRead then return "__Builtins.fileOpenRead"
+	if how == ir.fileOpenToWrite then return "__Builtins.fileOpenWrite"
+	if how == ir.fileOpenToWriteExecutable then return "__Builtins.fileOpenWriteExecutable"
+	if how == ir.fileOpenToLock then return "__Builtins.fileOpenLock"
+	panic("interp: the entry FileOpen given the way {how}, which no row of an unmodelled open says")
+end 'unmodelledOpenRow'
 
 // createEmpty makes an empty file at a path where none is, in the interpreter's own file layer, as one step: the interpreter
 // runs one function of the program at a time, so nothing of the program runs between the check that no file is at the path and
@@ -67,14 +83,14 @@ function createEmpty(path FilePath) returns ir.Word
 	return 0
 end 'createEmpty'
 
-// entryFileOpenCreateNew makes the file at the path that the call names, which must not be there, empty, and gives the word of
-// the handle that holds it open.
-function entryFileOpenCreateNew(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+// openCreateNew makes the file at the path that the call names, which must not be there, empty, and gives the word of the
+// handle that holds it open.
+function openCreateNew(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let path = try bytesPath(vm, f: f, x: x, index: 0)
 	let word = createEmpty(path)
 	try errorWord(vm, f: f, x: x, word: word)
 	if word == 0 then giveOpened(vm, x: x, path: path.toString())
-end 'entryFileOpenCreateNew'
+end 'openCreateNew'
 
 // giveOpened keeps the path in a new row of the open files and gives the word of the handle that holds it open.
 function giveOpened(mutates vm Vm, x ir.Instr, path String)
@@ -92,13 +108,6 @@ function openAppend(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Option w
 	if word != 0 then return Option.none
 	return Option.some(path.toString())
 end 'openAppend'
-
-// entryFileOpenAppend gives the word of the handle that holds the file open to append: a write adds to what the file holds, as
-// every write of the interpreter's does.
-function entryFileOpenAppend(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let opened = try openAppend(vm, f: f, x: x)
-	if opened.isSome() then giveOpened(vm, x: x, path: opened.unwrap())
-end 'entryFileOpenAppend'
 
 // entryDirectoryResolve is the resolve of a path to its physical spelling, which asks an open handle of the system for the path
 // it names: the interpreter's file layer has no handle and no way to follow a link, so it stops at the operation.
@@ -139,10 +148,6 @@ end 'entryFileWrite'
 function entryFileSync(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	throw haltHandleRow(vm, row: "__Builtins.fileSync")
 end 'entryFileSync'
-
-function entryFileOpenLock(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	throw haltHandleRow(vm, row: "__Builtins.fileOpenLock")
-end 'entryFileOpenLock'
 
 function entryFileLock(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	throw haltHandleRow(vm, row: "__Builtins.fileLock")

@@ -40,7 +40,7 @@ function chacha20XorSpans(output Count, outputAt Count, key Count, keyAt Count, 
 		return
 	end 'sizes'
 	let bytes = dataCount
-	aesRequireSpan(output, at: outputAt, bytes: bytes)
+	cryptoRequireSpan(output, at: outputAt, bytes: bytes)
 	if bytes == 0 then return
 	let blocks = __Raw.wrappingAdd(bytes, right: 63) shr chachaBlockShift
 	if counter > chachaWordMask or blocks > chachaCounterLimit - counter 'wraps'
@@ -48,12 +48,12 @@ function chacha20XorSpans(output Count, outputAt Count, key Count, keyAt Count, 
 		return
 	end 'wraps'
 	let target = collectionPlace(output, index: outputAt, elementBytes: byteBytes)
-	let source = aesSpanData(data, at: dataAt, bytes: dataCount)
-	if not aesRegionsApart(target, regionBytes: bytes, source: source, sourceBytes: bytes) 'overlap'
+	let source = cryptoSpanData(data, at: dataAt, bytes: dataCount)
+	if not cryptoRegionsApart(target, regionBytes: bytes, source: source, sourceBytes: bytes) 'overlap'
 		runtimeFatal(chachaWrongSize)
 		return
 	end 'overlap'
-	chachaStream(target, source: source, bytes: bytes, key: aesSpanData(key, at: keyAt, bytes: keyCount), nonce: aesSpanData(nonce, at: nonceAt, bytes: nonceCount), counter: counter)
+	chachaStream(target, source: source, bytes: bytes, key: cryptoSpanData(key, at: keyAt, bytes: keyCount), nonce: cryptoSpanData(nonce, at: nonceAt, bytes: nonceCount), counter: counter)
 end 'chacha20XorSpans'
 
 // chacha20XorRangeSpans is __Builtins.chacha20XorRange: the bytes of the buffer from from to until XORed where they are with
@@ -72,7 +72,7 @@ function chacha20XorRangeSpans(buffer Count, from Count, until Count, key Count,
 		return
 	end 'wraps'
 	let region = collectionPlace(buffer, index: from, elementBytes: byteBytes)
-	chachaStream(region, source: region, bytes: bytes, key: aesSpanData(key, at: keyAt, bytes: keyCount), nonce: aesSpanData(nonce, at: nonceAt, bytes: nonceCount), counter: counter)
+	chachaStream(region, source: region, bytes: bytes, key: cryptoSpanData(key, at: keyAt, bytes: keyCount), nonce: cryptoSpanData(nonce, at: nonceAt, bytes: nonceCount), counter: counter)
 end 'chacha20XorRangeSpans'
 
 #if arch(x64)
@@ -82,7 +82,7 @@ end 'chacha20XorRangeSpans'
 		let rotate16 = __Raw.vectorOfWords(0x0504070601000302, high: 0x0D0C0F0E09080B0A)
 		let rotate8 = __Raw.vectorOfWords(0x0605040702010003, high: 0x0E0D0C0F0A09080B)
 		let row0 = __Raw.vectorOfWords(0x3320646E61707865, high: 0x6B20657479622D32)
-		let nonceFirst = ((__Raw.loadWord32(nonce, offset: 0) as AesBits) shl 32) as Count
+		let nonceFirst = ((__Raw.loadWord32(nonce, offset: 0) as CryptoBits) shl 32) as Count
 		let nonceRest = __Raw.loadWord(__Raw.wrappingAdd(nonce, right: 4), offset: 0)
 		var block = counter
 		var done = 0 as Count
@@ -220,11 +220,7 @@ end 'chacha20XorRangeSpans'
 			block = __Raw.wrappingAdd(block, right: 2)
 		end 'groups'
 		if partAt < bytes 'part'
-			let partBytes = bytes - partAt
-			var low = 0 as Count
-			var high = 0 as Count
-			aesLoadTail(__Raw.wrappingAdd(source, right: partAt), bytes: partBytes, low: low, high: high)
-			aesStoreTail(__Raw.wrappingAdd(target, right: partAt), bytes: partBytes, low: low xor partLow, high: high xor partHigh)
+			cryptoXorTail(__Raw.wrappingAdd(source, right: partAt), target: __Raw.wrappingAdd(target, right: partAt), bytes: bytes - partAt, streamLow: partLow, streamHigh: partHigh)
 		end 'part'
 	end 'chachaStream'
 #else
@@ -234,7 +230,7 @@ end 'chacha20XorRangeSpans'
 		let rotate16 = __Raw.vectorOfWords(0x0504070601000302, high: 0x0D0C0F0E09080B0A)
 		let rotate8 = __Raw.vectorOfWords(0x0605040702010003, high: 0x0E0D0C0F0A09080B)
 		let row0 = __Raw.vectorOfWords(0x3320646E61707865, high: 0x6B20657479622D32)
-		let nonceFirst = ((__Raw.loadWord32(nonce, offset: 0) as AesBits) shl 32) as Count
+		let nonceFirst = ((__Raw.loadWord32(nonce, offset: 0) as CryptoBits) shl 32) as Count
 		let nonceRest = __Raw.loadWord(__Raw.wrappingAdd(nonce, right: 4), offset: 0)
 		var block = counter
 		var done = 0 as Count
@@ -496,11 +492,7 @@ end 'chacha20XorRangeSpans'
 			block = __Raw.wrappingAdd(block, right: 4)
 		end 'groups'
 		if partAt < bytes 'part'
-			let partBytes = bytes - partAt
-			var low = 0 as Count
-			var high = 0 as Count
-			aesLoadTail(__Raw.wrappingAdd(source, right: partAt), bytes: partBytes, low: low, high: high)
-			aesStoreTail(__Raw.wrappingAdd(target, right: partAt), bytes: partBytes, low: low xor partLow, high: high xor partHigh)
+			cryptoXorTail(__Raw.wrappingAdd(source, right: partAt), target: __Raw.wrappingAdd(target, right: partAt), bytes: bytes - partAt, streamLow: partLow, streamHigh: partHigh)
 		end 'part'
 	end 'chachaStream'
 #endif

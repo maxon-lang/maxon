@@ -2643,7 +2643,7 @@
   same file in one process is kept out as another process's is, and the system gives a lock up when its handle is closed,
   however the process ends, so a killed holder leaves no stale lock, which is why it is a lock of a file and not a named mutex.
   It holds a `__ManagedFileLock` (`managedFileLock.maxon` beside it, of the library tiers), over the rows
-  `__Builtins.fileOpenLock`, `fileLock` and `fileUnlock` (`rt.file.openLock`, `rt.file.lock`, `rt.file.unlock`), a module of its
+  `__Builtins.fileOpenLock`, `fileLock` and `fileUnlock` (`rt.file.open`, `rt.file.lock`, `rt.file.unlock`), a module of its
   own so that a program that locks nothing compiles none of it; the interpreter stops at the rows, so a program that locks a
   file is native-only.
   A program that must know its bytes are on the device asks for it, as it asks for the bytes to reach the file by its close. The
