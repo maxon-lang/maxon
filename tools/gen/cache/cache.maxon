@@ -24,9 +24,6 @@ enum RowKind
 	keys = tsv.Shape.of(3)
 end 'RowKind'
 
-// noMask is the mask cell of an only row whose field a digest writes whole.
-let noMask = "-"
-
 // Problem is what the generator refuses: a row of the table, a declaration of the source, or a type of a stored value, at
 // the place it names.
 export union Problem implements Error
@@ -89,7 +86,8 @@ export union Problem implements Error
 	end 'text'
 end 'Problem'
 
-// CacheError is what stopped the generator: a problem, the problems of the functions, sorted, or an output.
+// CacheError is what stopped the generator, or the functions of one type: a problem, several (those of every type's functions
+// sorted, where they stopped the generator), or an output.
 export union CacheError implements Error
 	problem(problem Problem)
 	problems(texts StringArray)
@@ -102,6 +100,15 @@ export union CacheError implements Error
 			file(error) gives error.text()
 		end 'error'
 	end 'text'
+
+	// lines are the texts of its problems, one each.
+	function lines() returns StringArray
+		return match self 'error'
+			problems(texts) gives texts.clone()
+			problem(problem) gives [problem.text()]
+			file(error) gives [error.text()]
+		end 'error'
+	end 'lines'
 end 'CacheError'
 
 // Root is a type the cache stores, with the line of the table that names it.
@@ -136,6 +143,11 @@ type FieldRow
 	function record() returns String
 		return "{part(0)}.{part(1)}"
 	end 'record'
+
+	// mask is what an only row takes its field's bits by, none where a digest writes the field whole.
+	function mask() returns Option with String
+		return tsv.optionalCell(value)
+	end 'mask'
 end 'FieldRow'
 
 typealias FieldRowList = Array with FieldRow
@@ -248,8 +260,12 @@ extension Gen
 		end 'layers'
 		var next = 0 as Count
 		while next < specs.count() 'queue'
-			_ = body(next)
+			let at = next
 			next = next + 1
+			_ = try body(at) otherwise (error) 'refused'
+				errs.append(error.lines())
+				continue 'queue'
+			end 'refused'
 		end 'queue'
 		if errs.count() > 0 'refused'
 			var sorted = errs.clone()
@@ -273,7 +289,9 @@ extension Gen
 			names.sort()
 			var b = "// {header}\n"
 			for name in names 'names'
-				b = "{b}\n{body(try places.get(name) otherwise panic("cache: a spec with no place"))}"
+				let at = try places.get(name) otherwise panic("cache: a spec with no place")
+				let functions = try body(at) otherwise panic("cache: the functions of a spec are refused, which the queue wrote")
+				b = "{b}\n{functions}"
 			end 'names'
 			files.push(b)
 		end 'layers'
@@ -306,7 +324,7 @@ extension Gen
 		for row in onlyRows 'only'
 			let t = try rowField(row)
 			let unsigned = ty(t).kind == Kind.scalarKind and ty(t).link() == Link.byValue and (ty(t).read == ReadMode.wordRead or ty(t).read == ReadMode.checkedRead)
-			if row.value != noMask and not unsigned then throw Problem.notWord(row.line, field: row.field.clone())
+			if row.mask().isSome() and not unsigned then throw Problem.notWord(row.line, field: row.field.clone())
 			only.upsert(row.record(), value: row.clone())
 		end 'only'
 		let keyRows = table.keys.clone()

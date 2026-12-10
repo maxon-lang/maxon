@@ -148,15 +148,15 @@ function addsRegister(f Form) returns bool
 	return f.core.reuses()
 end 'addsRegister'
 
-// vexTwinName is the name of the twin of a legacy form, empty where it has none: the mnemonic in the VEX spelling, a register
+// vexTwinName is the name of the twin of a legacy form, none where it has none: the mnemonic in the VEX spelling, a register
 // more where the twin takes the old destination as an operand.
-function vexTwinName(f Form) returns String throws insn.Problem
-	if not hasTwin(f) then return ""
+function vexTwinName(f Form) returns Option with String throws insn.Problem
+	if not hasTwin(f) then return Option.none
 	let name = "V{output.lowerFirst(f.core.name)}"
-	if not addsRegister(f) then return name
+	if not addsRegister(f) then return Option.some(name)
 	let at = try name.findFirst(regText) otherwise throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} has no register to name its twin's after")
 	let cut = try at.bytePos() + regText.byteLength() otherwise panic("x64: a name past a word")
-	return "{name.sliceBytes(0, endPos: cut)}{regText}{name.sliceBytes(cut, endPos: name.byteLength())}"
+	return Option.some("{name.sliceBytes(0, endPos: cut)}{regText}{name.sliceBytes(cut, endPos: name.byteLength())}")
 end 'vexTwinName'
 
 // vexTwins are the twins of the forms that have one, in their order.
@@ -180,7 +180,11 @@ end 'prefixText'
 
 // vexTwin is the VEX form of a legacy xmm form, which has one.
 function vexTwin(f Form, long bool) returns Form throws insn.Problem
-	let name = try vexTwinName(f)
+	let twin = try vexTwinName(f)
+	let name = match consumes twin 'twin'
+		some(n) gives n
+		none panic("x64: {f.core.name} has no VEX twin")
+	end 'twin'
 	var t = f.clone()
 	var prefix as VexPrefix
 	if f.prefix.count() == 0 'none'
@@ -263,14 +267,15 @@ function twinOperands(f Form) returns Operands throws insn.Problem
 	return out
 end 'twinOperands'
 
-// wideTwinName is the name of the 256-bit counterpart of the twin of a legacy form, empty where it has none: the twin's name
+// wideTwinName is the name of the 256-bit counterpart of the twin of a legacy form, none where it has none: the twin's name
 // with Ymm after its mnemonic.
-function wideTwinName(f Form, wide StringArray) returns String throws insn.Problem
-	let name = try vexTwinName(f)
-	if name == "" or not wide.contains(f.core.name) then return ""
+function wideTwinName(f Form, wide StringArray) returns Option with String throws insn.Problem
+	let twin = try vexTwinName(f)
+	if not twin.isSome() or not wide.contains(f.core.name) then return Option.none
+	let name = twin.unwrap()
 	let mnemonic = output.upperFirst("v{f.mnemonic}")
 	if not name.startsWith(mnemonic) then throw insn.Problem.at(arch, line: f.core.line, what: "the twin {name} of {f.core.name} does not start with its mnemonic {mnemonic}")
-	return "{mnemonic}Ymm{tsv.withoutPrefix(name, prefix: mnemonic)}"
+	return Option.some("{mnemonic}Ymm{tsv.withoutPrefix(name, prefix: mnemonic)}")
 end 'wideTwinName'
 
 // wideTwins are the 256-bit counterparts of the twins of the forms that have one, in their order.
@@ -278,9 +283,9 @@ function wideTwins(fs Forms, wide StringArray, wideLines Counts) returns Forms t
 	var out = Forms.create(0)
 	for f in fs 'forms'
 		let name = try wideTwinName(f, wide: wide)
-		if name == "" then continue 'forms'
+		if not name.isSome() then continue 'forms'
 		var t = try vexTwin(f, long: true)
-		t.core.name = name
+		t.core.name = name.unwrap()
 		out.push(t)
 	end 'forms'
 	for (i, name) in wide.enumerated() 'wide'

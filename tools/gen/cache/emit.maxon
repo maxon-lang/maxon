@@ -420,17 +420,25 @@ export type Gen
 		return m
 	end 'substOf'
 
-	// body writes the functions of the spec at s, or nothing place a type of its parts is refused, which errs then holds.
-	function body(mutates self, s Count) returns String
+	// body writes the functions of the spec at s, and refuses them where it refuses a type of their parts.
+	function body(mutates self, s Count) returns String throws CacheError
 		let spec = (try specs.get(s) otherwise panic("cache: no spec at {s}")).clone()
 		let home = spec.host.clone()
 		let t = spec.t
-		let rt = ty(t)
 		let typeText = render(t, home: home)
 		let name = mangle(t, home: home)
 		let exp = "export " if exported.contains(specKey(home, name: name, kind: spec.kind)) else ""
-		if spec.kind == SpecKind.digest then return digestBody(t, home: home, typeText: typeText, exp: exp, name: specName(name, kind: spec.kind))
-		if spec.kind == SpecKind.basis then return basisBody(t, home: home, typeText: typeText, exp: exp, name: specName(name, kind: spec.kind))
+		if spec.kind == SpecKind.digest then return try digestBody(t, home: home, typeText: typeText, exp: exp, name: specName(name, kind: spec.kind))
+		let stored = try storedBody(t, kind: spec.kind, home: home, typeText: typeText, exp: exp, name: name) otherwise (problem) 'refused'
+			throw CacheError.problem(problem)
+		end 'refused'
+		return stored
+	end 'body'
+
+	// storedBody writes the basis of t, or its store and load, named for name, in module home.
+	function storedBody(mutates self, t Count, kind SpecKind, home String, typeText String, exp String, name String) returns String throws Problem
+		let rt = ty(t)
+		if kind == SpecKind.basis then return try basisBody(t, home: home, typeText: typeText, exp: exp, name: specName(name, kind: kind))
 		let writer = "{qual("table", home: home)}CacheWriter"
 		let reader = "{qual("table", home: home)}CacheReader"
 		let store = "store{name}"
@@ -438,10 +446,10 @@ export type Gen
 		if rt.kind == Kind.recordKind then load = recordLoad.clone()
 		if rt.kind == Kind.arrayKind then return arrayBody(rt, home: home, typeText: typeText, exp: exp, store: store, load: load, writer: writer, reader: reader)
 		if rt.kind == Kind.intMapKind or rt.kind == Kind.stringMapKind then return mapBody(rt, home: home, typeText: typeText, exp: exp, store: store, load: load, writer: writer, reader: reader)
-		if rt.kind == Kind.recordKind then return recordBody(t, home: home, typeText: typeText, exp: exp, store: store, load: load, writer: writer, reader: reader)
-		if rt.kind == Kind.unionKind then return unionBody(rt, home: home, typeText: typeText, exp: exp, store: store, load: load, writer: writer, reader: reader)
+		if rt.kind == Kind.recordKind then return try recordBody(t, home: home, typeText: typeText, exp: exp, store: store, load: load, writer: writer, reader: reader)
+		if rt.kind == Kind.unionKind then return try unionBody(rt, home: home, typeText: typeText, exp: exp, store: store, load: load, writer: writer, reader: reader)
 		panic("cache: functions of a type that has none")
-	end 'body'
+	end 'storedBody'
 
 	function arrayBody(mutates self, rt RType, home String, typeText String, exp String, store String, load String, writer String, reader String) returns String
 		var b = "{exp}function {store}(mutates w {writer}, v {typeText})\n"
@@ -512,14 +520,11 @@ export type Gen
 		return b
 	end 'fieldStores'
 
-	function recordBody(mutates self, t Count, home String, typeText String, exp String, store String, load String, writer String, reader String) returns String
+	function recordBody(mutates self, t Count, home String, typeText String, exp String, store String, load String, writer String, reader String) returns String throws Problem
 		let rt = ty(t)
 		let d = w.at(rt.declaration())
 		var fields = FieldTypes.create(0)
-		let stores = try fieldStores(t, home: home, fields: fields) otherwise (problem) 'refused'
-			errs.push(problem.text())
-			return ""
-		end 'refused'
+		let stores = try fieldStores(t, home: home, fields: fields)
 		var b = "{exp}function {store}(mutates w {writer}, v {typeText})\n{stores}end '{store}'\n\n"
 		b = "{b}extension {rt.name}\n\t{exp}static function {load}(mutates r {reader}) returns {typeText}\n"
 		var inits = StringArray.create(0)
@@ -550,22 +555,16 @@ export type Gen
 
 	// basisBody writes the basis of the record t, named name: the digest of what its store writes, which writes positions as
 	// the words they are, as a basis is compared only at one module's own places.
-	function basisBody(mutates self, t Count, home String, typeText String, exp String, name String) returns String
+	function basisBody(mutates self, t Count, home String, typeText String, exp String, name String) returns String throws Problem
 		let tableQual = qual("table", home: home)
-		if ty(t).kind != Kind.recordKind 'unrecorded'
-			errs.push(Problem.basisRecord(typeText.clone()).text())
-			return ""
-		end 'unrecorded'
+		if ty(t).kind != Kind.recordKind then throw Problem.basisRecord(typeText.clone())
 		var fields = FieldTypes.create(0)
-		let stores = try fieldStores(t, home: home, fields: fields) otherwise (problem) 'refused'
-			errs.push(problem.text())
-			return ""
-		end 'refused'
+		let stores = try fieldStores(t, home: home, fields: fields)
 		var b = "{exp}function {name}(v {typeText}) returns {tableQual}Digest\n\tvar w = {tableQual}CacheWriter.new()\n{stores}"
 		return "{b}\tvar h = {tableQual}Hasher.new()\n\th.addBytes(w.finish())\n\treturn h.digest()\nend '{name}'\n"
 	end 'basisBody'
 
-	function unionBody(mutates self, rt RType, home String, typeText String, exp String, store String, load String, writer String, reader String) returns String
+	function unionBody(mutates self, rt RType, home String, typeText String, exp String, store String, load String, writer String, reader String) returns String throws Problem
 		let d = w.at(rt.declaration())
 		let subst = substOf(rt, d: d)
 		// cases holds the types of every case's payload, one after another, and firsts place each case's start.
@@ -575,10 +574,7 @@ export type Gen
 			firsts.push(cases.count())
 			for p in c.payload 'payload'
 				let place = "{d.file}:{p.line}: {d.module}.{d.name}.{c.name}.{p.name}"
-				let pt = try resolve(d.module, text: p.ty, subst: subst, place: place) otherwise (problem) 'refused'
-					errs.push(problem.text())
-					return ""
-				end 'refused'
+				let pt = try resolve(d.module, text: p.ty, subst: subst, place: place)
 				cases.push(pt)
 			end 'payload'
 		end 'cases'
