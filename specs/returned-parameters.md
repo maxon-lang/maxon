@@ -29,7 +29,7 @@ typealias Tally = int(0 to u64.max)
 typealias TallyArray = Array with Tally
 
 function touch(mutates cells TallyArray) returns TallyArray
-	try cells.set(0, value: (try cells.get(0) otherwise panic("get")) + 1) otherwise panic("set")
+	try cells.set(0, value: try (try cells.get(0) otherwise panic("get")) + 1 otherwise panic("out of range")) otherwise panic("set")
 	return cells.clone()
 end 'touch'
 

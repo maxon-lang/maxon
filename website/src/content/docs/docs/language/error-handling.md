@@ -204,6 +204,47 @@ end 'failed'
 
 If the kind of error does not matter, use the plain block form.
 
+### One Error Type per `try`
+
+A `try` expression and an `if try` cover the failures of **one** error type, whatever their handler is:
+`otherwise <value>`, `panic`, `ignore`, `return`, `break`, `continue`, `throw`, or a block with or without
+`(e)`, and `if try` with or without `else (e)`. A handler answers an error type, and one that named no error
+would otherwise take a failure it was never written for. Every failure a `try` covers has a type:
+
+- a call's or an `await`'s declared `throws` (an awaited send and its reply count as one failure);
+- `ArithmeticError` for arithmetic and a narrowing numeric cast;
+- `ArrayError` and the like for an access the range analysis does not prove;
+- `CastError` for an interface recovery;
+- the type of the value, for a `throw`.
+
+Several operations that fail with one type are legal under one `try`: in
+`try total * 10 + d as Number otherwise panic("overflow")` the multiplication, the addition and the cast all fail with
+`ArithmeticError`. So is a call of a function that `throws ArithmeticError` followed by a cast.
+
+A failure of a second type is **E3991**, reported at the second source and naming both expressions with their
+error types:
+
+```maxon fragment
+let byte = try parseDigit(text) as Byte otherwise panic("out of range") // E3991: ParseError and ArithmeticError
+```
+
+Handle each type on its own. Bind the call, which passes its error on, and then convert under a second `try`:
+
+```maxon fragment
+let digit = try parseDigit(text) // a ParseError propagates to our caller
+let byte = try digit as Byte otherwise panic("out of range")
+```
+
+or give the call a handler of its own:
+
+```maxon fragment
+let byte = try (try parseDigit(text) otherwise 0) as Byte otherwise panic("out of range")
+```
+
+`try (try parseDigit(text)) as Byte otherwise panic("out of range")` is still **E3991**: the inner `try` passes
+its error to the outer handler, so the outer `try` covers both types. A [`try` block](#try-blocks) whose handler
+names no error still takes every error; that is what the block is for.
+
 ## Error Propagation
 
 A bare `try` passes the error on to the caller. It is legal only in a function that declares `throws` with
@@ -277,12 +318,11 @@ end 'main'
   - **`otherwise [(e)] panic("message")`**, which panics if the block throws;
   - **`otherwise [(e)] throws ErrorType.case`**, which throws a fixed error to the caller — the binding
     can be wrapped as a payload: `otherwise (e) throws AppError.wrap(e)`.
-- When the block's calls throw one error type, `e` has that type and arms use bare case names. When they
-  throw several, `e` is a combined error: arms name `ErrorType.case`, and a bare case name is accepted only
-  when it is unique across the types (an error otherwise). The match is exhaustive over every pair unless
-  it has a `default` arm. An arm may join cases with `or`, including cases of different types; an arm that
-  names more than one type binds no payloads (**E3129**).
-- When one of those types is a union with payloads, every path through the handler must match `e` exactly
+- A handler that names the error, `otherwise (e)`, takes one error type, and `e` has that type: arms use bare
+  case names. A failure of a second type in the block is **E3991** (see
+  [One Error Type per `try`](#one-error-type-per-try)): give it a `try … otherwise` of its own, or drop `(e)`, since a
+  handler that names no error takes every error.
+- When that type is a union with payloads, every path through the handler must match `e` exactly
   once (an error): not twice, not inside a loop the handler opens (its `while` condition included), and not
   on only some paths — a `return`, `throw`, `break`, `continue` or propagated error before the match is
   refused, as is a match on one branch of an `if`, on the right of `and`/`or`, or in an arm another arm falls
@@ -291,8 +331,9 @@ end 'main'
   once and bind what the rest of the handler needs in its arms.
 - A call inside the block with its own `try … otherwise` handles its own error, which does not reach the
   block's handler. Nested try blocks compose the same way: an error goes to the innermost block around it.
-- An explicit `try` covers only the operation that produces its value. A throwing argument, operand, method
-  receiver or range bound inside it — `h()` in `try g(h()) otherwise 0` — goes to the block's handler.
+- An explicit `try` covers its whole expression. A throwing argument, operand, method receiver or range bound
+  inside it — `h()` in `try g(h()) otherwise 0` — is handled by that `try`'s `otherwise`, not by the block's handler,
+  and fails with the same error type as `g` (a second type is **E3991**).
 
 ## Conditional Try (`if let … = try`)
 

@@ -68,7 +68,7 @@ function memoized(mutates cache MemoMap, n Count) returns Count
 		return hit
 	end 'hit'
 	let computed = n + 1
-	try cache.insert(key, value: computed as Count) otherwise ignore
+	try cache.insert(key, value: try computed as Count otherwise panic("out of range")) otherwise ignore
 	return try computed as Count otherwise panic("out of range")
 end 'memoized'
 

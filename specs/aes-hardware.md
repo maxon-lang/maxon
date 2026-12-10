@@ -1189,7 +1189,7 @@ function frameIntact(array ByteArray, bodyBytes Count) returns bool
 end 'frameIntact'
 
 function bodyOf(array ByteArray, bodyBytes Count) returns ByteArray
-	return try array.slice(3, endIndex: 3 + bodyBytes).toArray() otherwise panic("the body lies inside the frame")
+	return try array.slice(3, endIndex: try 3 + bodyBytes otherwise panic("out of range")).toArray() otherwise panic("the body lies inside the frame")
 end 'bodyOf'
 
 function flipped(bytes ByteArray, at Count) returns ByteArray

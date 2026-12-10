@@ -1548,6 +1548,14 @@ The writer of a custom log sink (\_\_LogSink with W) is not a record that declar
 
 A `for mutates` walks what it cannot lend writably: anything but an Array (or its enumerated()) that is a place the function may change; a range, a view, a String, a cursor, a table's keys and a drain lend no element to change (docs/DIFFERENCES.md, "Where it differs from Maxon").
 
+### E3991 — `tryCoversTwoErrors`
+
+A 'try' expression or an 'if try' covers failures of two error types, such as a call's error and a cast's or an operation's range, so its one handler would answer both. Handle one of them in a try of its own: bind the call's result with 'let v = try f()' and then cast or compute with 'try … otherwise', or give it its own 'try … otherwise'. A 'try' block whose handler names no error takes every error.
+
+The compiler reports it as:
+
+- `{first} and {second}, but a 'try' handles one error type: pass one on with 'let v = try f()' and then 'try v as T otherwise ...', or handle it on its own with 'try (try f() otherwise ...) as T otherwise ...'{drop}`
+
 ## IR (E4xxx)
 
 ### E4006 — `invalidFieldAccess`

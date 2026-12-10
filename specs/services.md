@@ -4105,7 +4105,7 @@ service Oracle
 	end 'create'
 
 	export function ask(back Asker.handle, question Integer)
-		try back.answer(question * 2) otherwise panic("an open mailbox with room takes the send")
+		try back.answer(try question * 2 otherwise panic("out of range")) otherwise panic("an open mailbox with room takes the send")
 	end 'ask'
 end 'Oracle'
 

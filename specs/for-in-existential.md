@@ -390,7 +390,7 @@ type IntCursor
 	end 'create'
 
 	function current() returns Integer
-		return try self.items.get(self.pos as ElementIndex) otherwise 0
+		return try self.items.get(try self.pos as ElementIndex otherwise return 0) otherwise 0
 	end 'current'
 
 	function advance(mutates self) throws IterationError

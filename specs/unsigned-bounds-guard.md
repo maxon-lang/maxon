@@ -204,7 +204,7 @@ typealias Int = int(i64.min to i64.max)
 typealias IntArray = Array with Int
 
 function readAt(a IntArray, i Int) returns Int
-	return try a.managed.get(i as ElementIndex) otherwise -7
+	return try a.managed.get(try i as ElementIndex otherwise return -7) otherwise -7
 end 'readAt'
 
 function main() returns ExitCode

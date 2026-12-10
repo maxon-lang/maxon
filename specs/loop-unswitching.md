@@ -69,7 +69,7 @@ typealias WordArray = Array with Word
 
 function fill(mutates a WordArray, n Count)
 	for i in 0 upto n 'each'
-		try a.set(i, value: (i * 3 + 1) as Word) otherwise panic("fill: i < n = a.count()")
+		try a.set(i, value: try (i * 3 + 1) as Word otherwise panic("out of range")) otherwise panic("fill: i < n = a.count()")
 	end 'each'
 end 'fill'
 
@@ -134,7 +134,7 @@ typealias WordArray = Array with Word
 
 function overwrite(mutates b WordArray, n Count)
 	for i in 0 upto n 'each'
-		try b.set(i, value: (100 + i) as Word) otherwise panic("overwrite: i < n = b.count()")
+		try b.set(i, value: try (100 + i) as Word otherwise panic("out of range")) otherwise panic("overwrite: i < n = b.count()")
 	end 'each'
 end 'overwrite'
 
@@ -217,7 +217,7 @@ function walk(mutates a WordArray, n Count) returns Word
 	var t = 0 as Word
 	for i in 0 upto n 'each'
 		t = try t + (try a.get(i) otherwise 99) otherwise panic("out of range")
-		try a.set(i, value: (i * 2) as Word) otherwise ignore
+		try a.set(i, value: try (i * 2) as Word otherwise panic("out of range")) otherwise ignore
 	end 'each'
 	return t
 end 'walk'
@@ -256,7 +256,7 @@ function lastDoubled(mutates a WordArray, n Count) returns Word
 	var last = -1 as Word
 	for i in 0 upto n 'each'
 		let v = try a.get(i) otherwise panic("lastDoubled: i < n = a.count()")
-		try a.set(i, value: v * 2) otherwise panic("lastDoubled: i < n = a.count()")
+		try a.set(i, value: try v * 2 otherwise panic("out of range")) otherwise panic("lastDoubled: i < n = a.count()")
 		last = try v * 2 otherwise panic("out of range")
 	end 'each'
 	return last
@@ -297,7 +297,7 @@ function firstBigRow(mutates rows WordArray, width Count, limit Word) returns Wo
 		rows.push(try r * 10 otherwise panic("out of range"))
 		for c in 0 upto width 'inner'
 			let v = try rows.get(c) otherwise panic("firstBigRow: c < width <= rows.count()")
-			try rows.set(c, value: v + 1) otherwise panic("firstBigRow: c < width <= rows.count()")
+			try rows.set(c, value: try v + 1 otherwise panic("out of range")) otherwise panic("firstBigRow: c < width <= rows.count()")
 			if v > 25 'hit'
 				found = try r * 100 + (c as Word) otherwise panic("out of range")
 				break 'outer'

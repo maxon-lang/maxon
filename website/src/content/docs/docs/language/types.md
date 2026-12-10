@@ -262,7 +262,7 @@ end 'main'
 
 | Cast | Result |
 |------|--------|
-| integer alias → integer alias | legal; widening needs no check, narrowing can fail and needs a `try` unless the range analysis proves it fits |
+| integer alias → integer alias | legal; widening needs no check, narrowing can fail and needs a `try` unless the range analysis proves it fits. A narrowing cast fails with `ArithmeticError`, so under one `try` with a call that throws another error it is two error types (**E3991**, see [One Error Type per `try`](/docs/language/error-handling/#one-error-type-per-try)) |
 | integer alias or literal → float alias | legal; a value of an unsigned alias converts as the unsigned value, and the converted value is checked against the target's range (a constant out of range is **E3005**) |
 | float alias → float alias | legal; the value is checked against the target's range |
 | integer alias ↔ `bits(n)` | legal (see [Bit Patterns](#bit-patterns--bitsn)) |

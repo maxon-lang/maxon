@@ -234,7 +234,7 @@ end 'main'
 ```
 
 <!-- test: error.a-counter-reaching-past-the-size-requires-try -->
-<!-- skip: language difference: it tests one missing try in a program that has two, the addition around the access, which maxon checks at run time, and the try that the addition needs covers the access too (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- skip: language difference: it tests one missing try in a program that has two, the addition around the access, which maxon checks at run time, and the addition's is reported as well (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- positions: moved -->
 `0 to 4` reaches index 4 of a `FixedArray with 4`, so its counter is not proven and a bare access is
 refused.
@@ -662,7 +662,7 @@ typealias Int = int(i64.min to i64.max)
 typealias Vec3 = FixedArray with 3 Int
 
 function slotOf(v Vec3, at Int) returns Int
-	return try v.get(at as ElementIndex) otherwise -1
+	return try v.get(try at as ElementIndex otherwise return -1) otherwise -1
 end 'slotOf'
 
 function main() returns ExitCode
@@ -688,8 +688,8 @@ end 'whichSlot'
 
 function main() returns ExitCode
 	var v = Vec3.create()
-	try v.set(whichSlot() as ElementIndex, value: 18) otherwise panic("test invariant: set OOB")
-	return try (try v.get(whichSlot() as ElementIndex) otherwise 0) as ExitCode otherwise panic("out of range")
+	try v.set(try whichSlot() as ElementIndex otherwise panic("out of range"), value: 18) otherwise panic("test invariant: set OOB")
+	return try (try v.get(try whichSlot() as ElementIndex otherwise panic("out of range")) otherwise 0) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

@@ -594,7 +594,7 @@ the slot holds only `movRegReg rcx, r12`.
 ```maxon
 function detachAndRead(n Integer) returns Integer
 	var a = b"hi".clone()
-	try a.set(0, value: n as Byte) otherwise panic("test invariant: index 0 is in bounds")
+	try a.set(0, value: try n as Byte otherwise panic("out of range")) otherwise panic("test invariant: index 0 is in bounds")
 	return try a.get(0) otherwise 0
 end 'detachAndRead'
 

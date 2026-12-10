@@ -85,7 +85,7 @@ function rotateAll(mutates current WordArray, mutates count WordArray, n Count) 
 	var t = 0 as Word
 	for i in 1 upto n 'each'
 		let c = try count.get(i) otherwise panic("rotateAll: i < n <= count.count()")
-		try count.set(i, value: c + 1) otherwise panic("rotateAll: i < n <= count.count()")
+		try count.set(i, value: try c + 1 otherwise panic("out of range")) otherwise panic("rotateAll: i < n <= count.count()")
 		let v = try current.get(i - 1) otherwise panic("rotateAll: i - 1 < n <= current.count()")
 		try current.set(i, value: v) otherwise panic("rotateAll: i < n <= current.count()")
 		t = try t + v + c otherwise panic("out of range")
@@ -260,7 +260,7 @@ typealias Word = int(i64.min to i64.max)
 typealias WordArray = Array with Word
 
 function weigh(a WordArray, i Word) returns Word
-	let v = try a.get(i as ElementIndex) otherwise 0
+	let v = try a.get(try i as ElementIndex otherwise panic("out of range")) otherwise 0
 	if v > 2 'heavy'
 		print("")
 	end 'heavy'

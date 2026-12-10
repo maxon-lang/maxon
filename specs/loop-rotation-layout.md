@@ -153,7 +153,7 @@ function grid(a WordArray, rows Word, width Word) returns Word
 	for r in 0 upto rows 'row'
 		var line = 0 as Word
 		for c in 0 upto width 'col'
-			line = try line + (try a.get((r * width + c) as ElementIndex) otherwise panic("grid: r * width + c < rows * width = a.count()")) otherwise panic("out of range")
+			line = try line + (try a.get(try (r * width + c) as ElementIndex otherwise panic("out of range")) otherwise panic("grid: r * width + c < rows * width = a.count()")) otherwise panic("out of range")
 		end 'col'
 		t = try t + line * (r + 1) otherwise panic("out of range")
 	end 'row'
@@ -354,8 +354,8 @@ typealias WordArray = Array with Word
 function sumUntilZero(a WordArray) returns Word
 	var i = 0 as Word
 	var t = 0 as Word
-	while (try a.get(i as ElementIndex) otherwise panic("sumUntilZero: a ends with a 0")) > 0 'scan'
-		t = try t + (try a.get(i as ElementIndex) otherwise panic("sumUntilZero: i < a.count()")) otherwise panic("out of range")
+	while (try a.get(try i as ElementIndex otherwise panic("out of range")) otherwise panic("sumUntilZero: a ends with a 0")) > 0 'scan'
+		t = try t + (try a.get(try i as ElementIndex otherwise panic("out of range")) otherwise panic("sumUntilZero: i < a.count()")) otherwise panic("out of range")
 		i = try i + 1 otherwise panic("out of range")
 	end 'scan'
 	return t

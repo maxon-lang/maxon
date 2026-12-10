@@ -141,9 +141,18 @@ release's version as its heading when the release is cut.
   is refused.
   Fix: rename `FileReadError`, `FileDeleteError` and `FileInfoError` to `FileAccessError`; a `match` over two of them merges
   into one.
+- A `try … otherwise` or `if try` whose expression can fail with two error types (a call's error and a cast's or an
+  operation's range, or the errors of two calls) is refused with `E3991`, which names both. Its one handler answered both, so
+  `try parse(s) as Byte otherwise panic("out of range")` panicked on `parse`'s own error. A `try` block whose handler names
+  no error still takes every error.
+  Fix: bind the call first, `let n = try parse(s)`, then `try n as Byte otherwise …`; or handle it on its own,
+  `try (try parse(s) otherwise 0) as Byte otherwise …`.
 
 ### Fixed
 
+- A DER length whose octets run out throws `DerError`, an X.509 name whose hex digit is malformed throws
+  `X509Malformation`, and the resolver passes on the error of reading an answer's name, where each panicked with an
+  overflow message, since one handler covered the call and the arithmetic around it.
 - A call that asks the system about a path or an open file keeps its scratch (the system's status record, a C or UTF-16
   copy of the path, a link's target, a signal's action) out of `HeapStats`' counts, as every record of the runtime's that the
   program never owns is kept out: `File.exists`, `File.info`, `File.modeWord`, `File.readLink`, `File.setTimes`,

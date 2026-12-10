@@ -3,9 +3,12 @@
 type RangeHandler
 	export var propagates as bool
 	export var entry as Count
-	// takes is the one error the handler names, which every failure it catches must be, or none for a handler that names
-	// none and so catches any.
+	// takes is the one error type that every failure the handler catches must have: the error its handler names, or for
+	// one that adopts, the error of the first failure walked; none for a try block's handler that names none, and a test's,
+	// which catch any. first is the first failure walked of that type, or 0 where none is yet.
 	export var takes as ast.TypeID
+	export var adopts as bool
+	export var first as ast.NodeID
 	// site is the try, or 0 for the handler a test's body has.
 	export var site as ast.NodeID
 	// failures is how many operations the try covers that can fail, and proofs how many accesses it covers that the analysis
@@ -14,8 +17,8 @@ type RangeHandler
 	export var proofs as Count
 	export var proven as ast.NodeID
 
-	static function make(propagates bool, takes ast.TypeID, site ast.NodeID) returns RangeHandler
-		return RangeHandler{propagates: propagates, entry: deadState, takes: takes, site: site, failures: 0 as Count, proofs: 0 as Count, proven: 0 as ast.NodeID}
+	static function make(propagates bool, takes ast.TypeID, adopts bool, site ast.NodeID) returns RangeHandler
+		return RangeHandler{propagates: propagates, entry: deadState, takes: takes, adopts: adopts, first: 0 as ast.NodeID, site: site, failures: 0 as Count, proofs: 0 as Count, proven: 0 as ast.NodeID}
 	end 'make'
 end 'RangeHandler'
 
@@ -259,7 +262,7 @@ function rangeFunction(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid 
 	let outerWide = exchange(r.wide, value: r.states.listAt(r.st).spans.clone())
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isTest 'test'
 		// A test handles every error its body raises: the failure of any call, of any error type, ends the test.
-		r.handlers.push(RangeHandler.make(false, takes: ast.noType, site: 0 as ast.NodeID))
+		r.handlers.push(RangeHandler.make(false, takes: ast.noType, adopts: false, site: 0 as ast.NodeID))
 	end 'test'
 	rangeAssumeRequires(r, p: p, ms: ms, fid: fid)
 	rangeBlock(r, p: p, ms: ms, body: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).bodyRef)
@@ -1015,17 +1018,20 @@ end 'rangeRelateStart'
 
 // rangeEnterTry starts a try. One with a handler catches what it covers, and takes only the error of the local that the node
 // binder declares, where it declares one; one without passes it to the try around it, and with none around it to the
-// caller, which only a function that throws has.
+// caller, which only a function that throws has. The handler of a try expression or an 'if try' that names no error takes
+// the error of the first failure it catches, so it catches one error type as a named handler does; only a try block's
+// handler that names none catches every error.
 function rangeEnterTry(mutates r Ranges, p ast.Project, ms ast.ModuleState, site ast.NodeID, handles bool, binder ast.NodeID) returns RangeTry
 	let takes = match consumes nodeLocalOf(r, node: binder) 'local'
 		some(id) gives r.typing.localType(id)
 		none gives ast.noType
 	end 'local'
+	let adopts = handles and takes == ast.noType and ms.tree().kindOf(site) != ast.NodeKind.tryStmt
 	var added = false
 	if handles or r.handlers.count() == 0 'own'
 		if not handles then rangeRequirePropagates(r, p: p, ms: ms, site: site)
 		if handles or not r.failed 'allowed'
-			r.handlers.push(RangeHandler.make(not handles, takes: takes, site: site))
+			r.handlers.push(RangeHandler.make(not handles, takes: takes, adopts: adopts, site: site))
 			added = true
 		end 'allowed'
 	end 'own'

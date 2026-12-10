@@ -105,9 +105,10 @@ typealias Word = int(i64.min to i64.max)
 typealias WordArray = Array with Word
 
 function bump(mutates a WordArray, i Word) returns Word
-	let before = try a.get(i as ElementIndex) otherwise panic("bump: i is in range")
-	try a.set(i as ElementIndex, value: before + 1) otherwise panic("bump: i is in range")
-	return try a.get(i as ElementIndex) otherwise panic("bump: i is in range")
+	let at = try i as ElementIndex otherwise panic("bump: i is in range")
+	let before = try a.get(at) otherwise panic("bump: i is in range")
+	try a.set(at, value: try before + 1 otherwise panic("out of range")) otherwise panic("bump: i is in range")
+	return try a.get(at) otherwise panic("bump: i is in range")
 end 'bump'
 
 function main() returns ExitCode

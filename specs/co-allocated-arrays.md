@@ -146,7 +146,7 @@ typealias Cells = FixedArray with Word
 function dirty(count ElementIndex) returns Word
 	var cells = Cells.create(count)
 	try cells.set(0, value: 0xFFFF) otherwise panic("set")
-	try cells.set(count - 1, value: 0xEEEE) otherwise panic("set")
+	try cells.set(try count - 1 otherwise panic("out of range"), value: 0xEEEE) otherwise panic("set")
 	return try cells.get(0) otherwise panic("get")
 end 'dirty'
 

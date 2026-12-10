@@ -78,7 +78,7 @@ type IntList implements HasItems with Integer
 	var idx as Integer
 
 	function current() returns Integer
-		return try data.get(idx as ElementIndex) otherwise panic("IntList.current: idx out of bounds")
+		return try data.get(try idx as ElementIndex otherwise panic("out of range")) otherwise panic("IntList.current: idx out of bounds")
 	end 'current'
 
 	function advance(mutates self) throws IterationError
@@ -259,7 +259,7 @@ type HashBucket implements Bucket with HashItem
 	var idx as Integer
 
 	function current() returns HashItem
-		return try items.get(idx as ElementIndex).clone() otherwise panic("HashBucket.current: idx out of bounds")
+		return try items.get(try idx as ElementIndex otherwise panic("out of range")).clone() otherwise panic("HashBucket.current: idx out of bounds")
 	end 'current'
 
 	function advance(mutates self) throws IterationError
@@ -337,7 +337,7 @@ type NotEqSeq implements Seq with NotEq
 	var idx as Integer
 
 	function current() returns NotEq
-		return try items.get(idx as ElementIndex).clone() otherwise panic("NotEqSeq.current: idx out of bounds")
+		return try items.get(try idx as ElementIndex otherwise panic("out of range")).clone() otherwise panic("NotEqSeq.current: idx out of bounds")
 	end 'current'
 
 	function advance(mutates self) throws IterationError

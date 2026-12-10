@@ -1507,19 +1507,21 @@ function namesHandleSurface(t ast.Tree, e ast.NodeID) returns bool
 	return name == "__ManagedFile" or name == "__ManagedDirectory" or name == "__ManagedSocket" or name == "__ManagedPages" or name == "__ManagedHandle" or name == "__ManagedPin" or name == "__ManagedMemory"
 end 'namesHandleSurface'
 
-// uncheckedFix is the change the error for why names: a try around the operation, or around the conversion that a return
-// makes, which no fix writes to a range that no alias names.
-function uncheckedFix(p ast.Project, ms ast.ModuleState, t ast.Tree, why Unchecked, site ast.NodeID) returns diag.Fix
+// uncheckedFix is the change the error for why names: a try around the operation that passes the failure on (passes) or
+// panics, or a cast that a try covers around the conversion that a return makes, which no fix writes to a range that no
+// alias names.
+function uncheckedFix(typing ast.Typing, p ast.Project, ms ast.ModuleState, t ast.Tree, why Unchecked, site ast.NodeID, passes bool) returns diag.Fix
+	let throwing = throwingCalls(typing, p: p, ms: ms)
 	return match why 'why'
-		returned(ty, value) gives integerReturnFix(p, ms: ms, e: value, target: ty)
-		call(_) gives tryFix(t, e: site)
-		index(_, _) gives tryFix(t, e: site)
-		access(_, _, _, _, _) gives tryFix(t, e: site)
-		run(_, _, _, _, _, _) gives tryFix(t, e: site)
-		operation(_, _, _, _) gives tryFix(t, e: site)
-		cast(_) gives tryFix(t, e: site)
-		recovered(_, _) gives tryFix(t, e: site)
-		thrown gives tryFix(t, e: site)
+		returned(ty, value) gives integerReturnFix(typing, p: p, ms: ms, e: value, target: ty)
+		operation(_, _, _, _) gives tryFix(t, e: site, arithmetic: true, passes: passes, throwing: throwing)
+		cast(_) gives tryFix(t, e: site, arithmetic: true, passes: passes, throwing: throwing)
+		call(_) gives tryFix(t, e: site, arithmetic: false, passes: passes, throwing: throwing)
+		index(_, _) gives tryFix(t, e: site, arithmetic: false, passes: passes, throwing: throwing)
+		access(_, _, _, _, _) gives tryFix(t, e: site, arithmetic: false, passes: passes, throwing: throwing)
+		run(_, _, _, _, _, _) gives tryFix(t, e: site, arithmetic: false, passes: passes, throwing: throwing)
+		recovered(_, _) gives tryFix(t, e: site, arithmetic: false, passes: passes, throwing: throwing)
+		thrown gives tryFix(t, e: site, arithmetic: false, passes: passes, throwing: throwing)
 	end 'why'
 end 'uncheckedFix'
 
@@ -1527,7 +1529,7 @@ end 'uncheckedFix'
 // caller where the function throws err itself, as the program would write, and else the try that panics (uncheckedFix). A
 // conversion that a return makes is covered as uncheckedFix covers it.
 function coveringFix(r Ranges, p ast.Project, ms ast.ModuleState, why Unchecked, site ast.NodeID, err ast.TypeID) returns diag.Fix
-	let passes = match why 'why'
+	let passable = match why 'why'
 		returned(_, _) gives false
 		thrown gives false
 		call(_) gives true
@@ -1538,41 +1540,41 @@ function coveringFix(r Ranges, p ast.Project, ms ast.ModuleState, why Unchecked,
 		cast(_) gives true
 		recovered(_, _) gives true
 	end 'why'
-	if passes and fnErrorType(r, p: p, ms: ms) == err then return passingTryFix(ms.tree(), e: site)
-	if r.unfitArms.count() > 0 'arms'
+	let passes = passable and fnErrorType(r, p: p, ms: ms) == err
+	if not passes and r.unfitArms.count() > 0 'arms'
 		// The arms are known only while the conversion that a return makes of a match is checked.
-		return armsReturnFix(p, ms: ms, arms: r.unfitArms, ty: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).retTy)
+		return armsReturnFix(r.typing, p: p, ms: ms, arms: r.unfitArms, ty: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).retTy)
 	end 'arms'
-	return uncheckedFix(p, ms: ms, t: ms.tree(), why: why, site: site)
+	return uncheckedFix(r.typing, p: p, ms: ms, t: ms.tree(), why: why, site: site, passes: passes)
 end 'coveringFix'
 
 // armsReturnFix converts each of the values of a match's arms that may not fit the type ty that a return converts the match
 // to, as returnFix converts the value of a return.
-function armsReturnFix(p ast.Project, ms ast.ModuleState, arms ast.U32List, ty ast.TypeID) returns diag.Fix
+function armsReturnFix(typing ast.Typing, p ast.Project, ms ast.ModuleState, arms ast.U32List, ty ast.TypeID) returns diag.Fix
 	var edits = diag.FixEdits.create(0)
 	for i in 0 upto arms.count() 'arms'
-		let one = integerReturnFix(p, ms: ms, e: arms.get(i) as ast.NodeID, target: ty)
+		let one = integerReturnFix(typing, p: p, ms: ms, e: arms.get(i) as ast.NodeID, target: ty)
 		if not one.isSome() then return diag.Fix.none()
 		edits.append(one.edits)
 	end 'arms'
 	return diag.Fix.make(fixKindTry, edits: edits, standing: diag.FixStanding.onlyChange)
 end 'armsReturnFix'
 
-// ownTryFix is the change for an operation that fails where the try around it passes the failure to a caller, or to a
-// handler, that takes another error: a try of its own that panics, as one that no try covers gets. Only a failure of the
+// ownTryFix is the change for an operation that fails where the try around it passes the failure to a caller
+// that takes another error: a try of its own that panics, as one that no try covers gets. Only a failure of the
 // operation's range is such a fault of the program, as maxon's check of a value at a parameter or a cast panics; a
 // call's error, or a throw, is the program's to handle, so it gets no fix.
-function ownTryFix(p ast.Project, ms ast.ModuleState, why Unchecked, site ast.NodeID) returns diag.Fix
+function ownTryFix(typing ast.Typing, p ast.Project, ms ast.ModuleState, why Unchecked, site ast.NodeID) returns diag.Fix
 	return match why 'why'
 		call(_) gives diag.Fix.none()
 		thrown gives diag.Fix.none()
-		index(_, _) gives uncheckedFix(p, ms: ms, t: ms.tree(), why: why, site: site)
-		access(_, _, _, _, _) gives uncheckedFix(p, ms: ms, t: ms.tree(), why: why, site: site)
-		run(_, _, _, _, _, _) gives uncheckedFix(p, ms: ms, t: ms.tree(), why: why, site: site)
-		operation(_, _, _, _) gives uncheckedFix(p, ms: ms, t: ms.tree(), why: why, site: site)
-		cast(_) gives uncheckedFix(p, ms: ms, t: ms.tree(), why: why, site: site)
-		recovered(_, _) gives uncheckedFix(p, ms: ms, t: ms.tree(), why: why, site: site)
-		returned(_, _) gives uncheckedFix(p, ms: ms, t: ms.tree(), why: why, site: site)
+		index(_, _) gives uncheckedFix(typing, p: p, ms: ms, t: ms.tree(), why: why, site: site, passes: false)
+		access(_, _, _, _, _) gives uncheckedFix(typing, p: p, ms: ms, t: ms.tree(), why: why, site: site, passes: false)
+		run(_, _, _, _, _, _) gives uncheckedFix(typing, p: p, ms: ms, t: ms.tree(), why: why, site: site, passes: false)
+		operation(_, _, _, _) gives uncheckedFix(typing, p: p, ms: ms, t: ms.tree(), why: why, site: site, passes: false)
+		cast(_) gives uncheckedFix(typing, p: p, ms: ms, t: ms.tree(), why: why, site: site, passes: false)
+		recovered(_, _) gives uncheckedFix(typing, p: p, ms: ms, t: ms.tree(), why: why, site: site, passes: false)
+		returned(_, _) gives uncheckedFix(typing, p: p, ms: ms, t: ms.tree(), why: why, site: site, passes: false)
 	end 'why'
 end 'ownTryFix'
 
@@ -1700,19 +1702,15 @@ function rangeFallible(mutates r Ranges, p ast.Project, ms ast.ModuleState, site
 	let last = r.handlers.count() - 1
 	r.handlers.get(last).failures = table.successor(r.handlers.get(last).failures)
 	let propagates = r.handlers.get(last).propagates
-	let takes = r.handlers.get(last).takes
 	// A failure that the try passes on to a caller that takes another error is refused at the try, as maxon places it.
 	let tryNode = r.handlers.get(last).site if r.handlers.get(last).site != 0 else site
 	if not r.probing 'judged'
 		let thrown = fnErrorType(r, p: p, ms: ms)
 		if propagates and thrown != err 'otherError'
-			rangeRaiseFixed(r, p: p, ms: ms, node: tryNode, code: diag.errErrorTypeMismatch, msg: diag.propagateMismatch(nameOfType(p, ms: ms, t: err), enclosing: nameOfType(p, ms: ms, t: thrown)), fix: ownTryFix(p, ms: ms, why: why, site: site))
+			rangeRaiseFixed(r, p: p, ms: ms, node: tryNode, code: diag.errErrorTypeMismatch, msg: diag.propagateMismatch(nameOfType(p, ms: ms, t: err), enclosing: nameOfType(p, ms: ms, t: thrown)), fix: ownTryFix(r.typing, p: p, ms: ms, why: why, site: site))
 			return
 		end 'otherError'
-		if takes != ast.noType and takes != err and not mergesAwait(r.typing, ms: ms, s: r.handlers.get(last).site) 'otherHandler'
-			rangeRaiseFixed(r, p: p, ms: ms, node: site, code: diag.errErrorTypeMismatch, msg: "this fails with '{nameOfType(p, ms: ms, t: err)}', but the handler of the try around it names a '{nameOfType(p, ms: ms, t: takes)}': give it a 'try ... otherwise' of its own", fix: ownTryFix(p, ms: ms, why: why, site: site))
-			return
-		end 'otherHandler'
+		if not propagates and not rangeOneError(r, p: p, ms: ms, at: last, site: site, err: err) then return
 	end 'judged'
 	if not propagates and not isDead(r, s: r.st) 'caught'
 		let kept = rangeKeep(r)
@@ -1721,6 +1719,47 @@ function rangeFallible(mutates r Ranges, p ast.Project, ms ast.ModuleState, site
 		(try r.handlers.get(last) otherwise panic("ranges: no element {last} in handlers")).entry = joined
 	end 'caught'
 end 'rangeFallible'
+
+// rangeOneError holds the failures that the handler at 'at' catches to one error type, and says whether site, which fails
+// with err, is caught. The handler's type is fixed before this failure, by its binder or by the first failure it adopted, so
+// the refusal is at the second failure. A handler that binds the merged error of an awaited send takes both of its errors.
+function rangeOneError(mutates r Ranges, p ast.Project, ms ast.ModuleState, at Count, site ast.NodeID, err ast.TypeID) returns bool
+	let handlerSite = r.handlerAt(at).site
+	if oneWithSend(r, ms: ms, at: at, site: site) then return true
+	if r.handlerAt(at).adopts and r.handlerAt(at).takes == ast.noType then (try r.handlers.get(at) otherwise panic("ranges: no element {at} in handlers")).takes = err
+	let takes = r.handlerAt(at).takes
+	if takes == ast.noType then return true
+	let first = r.handlerAt(at).first
+	if takes == err 'same'
+		if first == 0 then (try r.handlers.get(at) otherwise panic("ranges: no element {at} in handlers")).first = site
+		return true
+	end 'same'
+	let t = ms.tree()
+	let named = "the handler's '({handlerBinding(t, site: handlerSite)})' takes '{nameOfType(p, ms: ms, t: takes)}'"
+	let firstText = caughtText(p, ms: ms, source: first, err: takes) if first != 0 else named
+	let droppable = ast.tryStmtBinding(t, id: handlerSite).clone() if t.kindOf(handlerSite) == ast.NodeKind.tryStmt else ""
+	rangeRaise(r, p: p, ms: ms, node: site, code: diag.errTryCoversTwoErrors, msg: twoErrorsText(firstText, second: caughtText(p, ms: ms, source: site, err: err), droppable: droppable))
+	return false
+end 'rangeOneError'
+
+// oneWithSend is whether the failure at site is one side of an awaited send that the handler at 'at' takes as one failure
+// with the other: the send and its await fail with the send's error or the reply's, which a handler that names the error
+// binds merged (mergedAwaitError, typing.mergedStops), and which a handler that adopts takes once it took the send's.
+function oneWithSend(r Ranges, ms ast.ModuleState, at Count, site ast.NodeID) returns bool
+	let t = ms.tree()
+	let send = ast.through(t, e: ast.awaitExprE(t, id: site)) if t.kindOf(site) == ast.NodeKind.awaitExpr else site
+	if r.typing.mergedStops.has(send as Count) then return true
+	return send != site and r.handlerAt(at).first == send
+end 'oneWithSend'
+
+// handlerBinding is the name that the handler of the try site gives the error.
+function handlerBinding(t ast.Tree, site ast.NodeID) returns String
+	let k = t.kindOf(site)
+	if k == ast.NodeKind.tryExpr then return ast.tryBinding(t, e: site).clone()
+	if k == ast.NodeKind.tryStmt then return ast.tryStmtBinding(t, id: site).clone()
+	if k == ast.NodeKind.ifTryStmt then return ast.ifTryStmtErrName(t, id: site).clone()
+	panic("ranges: node {site} is no try with a handler")
+end 'handlerBinding'
 
 function rangeUnaryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
 	let operand = ast.unaryExprE(ms.tree(), id: e)

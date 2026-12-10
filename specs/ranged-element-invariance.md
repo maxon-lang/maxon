@@ -109,7 +109,7 @@ typealias SmallCol = Array with Small
 
 function bump(mutates col SmallCol, by Small)
 	let old = try col.get(0) otherwise panic("get")
-	try col.set(0, value: old + by) otherwise panic("set")
+	try col.set(0, value: try old + by otherwise panic("out of range")) otherwise panic("set")
 end 'bump'
 
 function main() returns ExitCode

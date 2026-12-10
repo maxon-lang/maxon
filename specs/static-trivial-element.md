@@ -118,7 +118,7 @@ typealias WordArray = Array with Word
 
 function fill(mutates a WordArray, n Word)
 	for i in 0 upto n 'each'
-		try a.set(i as ElementIndex, value: i * 3 + 1) otherwise panic("set: index out of range")
+		try a.set(i as ElementIndex, value: try i * 3 + 1 otherwise panic("out of range")) otherwise panic("set: index out of range")
 	end 'each'
 end 'fill'
 

@@ -89,8 +89,8 @@ try (total / count) otherwise (e) 'handle'
 end 'handle'
 ```
 
-- **`try` applies to the division itself.** `try (10 + a / b)` is **E2015** (`try must be applied to a
-  call`); compute the quotient first, then use it.
+- **`try` covers the whole expression it is written on.** `try 10 + a / b otherwise 0` covers the division and
+  the addition, which both fail with `ArithmeticError`, so one handler answers both.
 - **Float division** throws on a zero divisor too, including `-0.0`. `inf` and `NaN` produced any other way
   are ordinary IEEE values. There is no float `mod`.
 - `i64.min mod -1` is `0` on every target. `i64.min / -1` has no representable quotient: it fails with

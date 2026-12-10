@@ -3732,7 +3732,7 @@ function join(first ByteArray, second ByteArray) returns ByteArray
 end 'join'
 
 function lastBytes(der ByteArray, count Count) returns ByteArray
-	return try der.slice(der.count() - count, endIndex: der.count()).toArray() otherwise panic("the key is longer than its scalar")
+	return try der.slice(try der.count() - count otherwise panic("out of range"), endIndex: der.count()).toArray() otherwise panic("the key is longer than its scalar")
 end 'lastBytes'
 
 function otherScalar(scalar ByteArray) returns ByteArray

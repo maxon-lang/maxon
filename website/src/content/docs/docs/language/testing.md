@@ -146,8 +146,8 @@ The error is named as the test's file would write it, so a library error whose n
 declares is reported as `stdlib.ParseError.invalidFormat`.
 
 - A bare `try` means the same thing, and an `otherwise` clause you write always takes precedence. An
-  explicit `try` covers only the operation that produces its value; a throwing argument or operand inside it
-  is handled by the test. A [`try` block](/docs/language/error-handling/#try-blocks) inside the test handles its own body's errors first.
+  explicit `try` covers its whole expression, a throwing argument or operand inside it included, and a failure
+  outside any `try` is handled by the test. A [`try` block](/docs/language/error-handling/#try-blocks) inside the test handles its own body's errors first.
 - The rule applies to the test body only. In an ordinary function a throwing call without `try` is still
   **E3057** and a bare `try` on another error type is still **E3059**, and a closure written inside a test
   is an ordinary function.

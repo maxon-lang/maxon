@@ -1070,7 +1070,7 @@ function main() returns ExitCode
 	var ran = 0 as Integer
 	var n = 0 as Integer
 	while n < 300 'collect'
-		let sink = (try sinks.get(n as Count) otherwise panic("sinks.get OOB at {n} — the loop is bounded by the count the pushes above filled")).handle
+		let sink = (try sinks.get(try n as Count otherwise panic("out of range")) otherwise panic("sinks.get OOB at {n} — the loop is bounded by the count the pushes above filled")).handle
 		ran = try ran + (try await sink.total() otherwise 0) otherwise panic("out of range")
 		n = n + 1
 	end 'collect'
@@ -1263,7 +1263,7 @@ service Leaf
 	end 'hello'
 
 	export function go(sink Tally.handle)
-		try sink.note(self.id, slice: Scheduler.counters().slices as Integer) otherwise panic("the collector's mailbox holds every leaf's note")
+		try sink.note(self.id, slice: try Scheduler.counters().slices as Integer otherwise panic("out of range")) otherwise panic("the collector's mailbox holds every leaf's note")
 	end 'go'
 end 'Leaf'
 
@@ -1279,7 +1279,7 @@ function main() returns ExitCode
 	// Each leaf has replied and run on to its park on an empty mailbox, so the burst below is what publishes them.
 	var h = 0 as Integer
 	while h < leafCount 'helloEach'
-		let leaf = (try leaves.get(h as Count) otherwise panic("leaves.get OOB at {h} — the loop is bounded by the count the pushes above filled")).handle
+		let leaf = (try leaves.get(try h as Count otherwise panic("out of range")) otherwise panic("leaves.get OOB at {h} — the loop is bounded by the count the pushes above filled")).handle
 		_ = try await leaf.hello() otherwise panic("a leaf answers while its handle is held")
 		h = h + 1
 	end 'helloEach'
@@ -1537,7 +1537,7 @@ function main() returns ExitCode
 	var done = 0 as Integer
 	var n = 0 as Integer
 	while n < 12 'collect'
-		let worker = (try workers.get(n as Count) otherwise panic("workers.get OOB at {n} — the loop is bounded by the count the pushes above filled")).handle
+		let worker = (try workers.get(try n as Count otherwise panic("out of range")) otherwise panic("workers.get OOB at {n} — the loop is bounded by the count the pushes above filled")).handle
 		done = try done + (try await worker.total() otherwise 0) otherwise panic("out of range")
 		n = n + 1
 	end 'collect'

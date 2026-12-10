@@ -267,6 +267,49 @@ function rewriteToStringCalls(toks Tokens) returns Tokens
 	return out
 end 'rewriteToStringCalls'
 
+// inlineHandlerEnd is past the inline handler that follows the `otherwise` at other: it ends at the bracket that closes the
+// expression's own, at a comma, or at the label or `then` that ends the statement.
+function inlineHandlerEnd(toks Tokens, other Count) returns Count
+	var depth = 0 as Count
+	var k = try other + 1 otherwise panic("out of range")
+	while k < toks.count() 'scan'
+		let text = textAt(toks, at: k)
+		if depth == 0 and (isCloseBracket(text) or text == "," or text == "then" or kindAt(toks, at: k) == TokKind.label) then return k
+		depth = stepBracketDepth(depth, text: text)
+		k = k + 1
+	end 'scan'
+	return toks.count()
+end 'inlineHandlerEnd'
+
+// rewriteTryCasts writes maxon's `try f() as T otherwise h`, whose `try` covers the call and whose cast is checked on its
+// own, as `(try f() otherwise h) as T`: here a `try` covers its whole expression, so the original would send the cast's
+// failure to `h` as well and be refused when the call throws another error type (E3991). A block handler is left as it is.
+function rewriteTryCasts(toks Tokens) returns Tokens
+	var out = Tokens.create(0)
+	var i = 0 as Count
+	while i < toks.count() 'each'
+		if isBareWordAt(toks, at: i, word: "try") and kindAt(toks, at: i + 1) == TokKind.ident 'try'
+			let operandEnd = parsePostfixEnd(toks, from: i + 1)
+			let other = otherwiseAt(toks, start: operandEnd, stop: toks.count())
+			let call = operandEnd > 0 and textAt(toks, at: operandEnd - 1) == ")" and not isBareWordAt(toks, at: i + 1, word: "try") and not isBareWordAt(toks, at: i + 1, word: "await")
+			if call and isWordAt(toks, at: operandEnd, word: "as") and other.found and not handlerLabelIndex(toks, idx: other.at).found 'cast'
+				let handlerEnd = inlineHandlerEnd(toks, other: other.at)
+				out.push(punct("("))
+				out.append(sliceBetween(toks, start: i, stop: operandEnd))
+				out.push(ident("otherwise"))
+				out.append(sliceBetween(toks, start: try other.at + 1 otherwise panic("out of range"), stop: handlerEnd))
+				out.push(punct(")"))
+				out.append(sliceBetween(toks, start: operandEnd, stop: other.at))
+				i = handlerEnd
+				continue 'each'
+			end 'cast'
+		end 'try'
+		out.push(toks.get(i).clone())
+		i = i + 1
+	end 'each'
+	return out
+end 'rewriteTryCasts'
+
 function parenthesizedTokens(toks Tokens, start ElementIndex, stop ElementIndex) returns Tokens
 	var wrapped = Tokens.create(0)
 	wrapped.push(punct("("))

@@ -229,24 +229,32 @@ function isCompound(t ast.Tree, e ast.NodeID) returns bool
 	return k == ast.NodeKind.binaryExpr or k == ast.NodeKind.unaryExpr or k == ast.NodeKind.condExpr or k == ast.NodeKind.rangeExpr or k == ast.NodeKind.tryExpr or k == ast.NodeKind.castExpr or k == ast.NodeKind.asyncExpr or k == ast.NodeKind.awaitExpr or k == ast.NodeKind.spawnExpr
 end 'isCompound'
 
-// tryFix covers the failure of e with a try around the whole arithmetic expression it is part of, which panics: what
-// "handle the failure with 'try'" asks for, where the program had no handling of its own.
-export function tryFix(t ast.Tree, e ast.NodeID) returns diag.Fix
-	return coverFix(t, kind: fixKindTry, e: ast.outermostArithmetic(t, e: e), before: "try ", after: panicClause(), castsAfter: false)
+// tryFix covers the failure of e with a try: what "handle the failure with 'try'" asks for, where the program had no
+// handling of its own. The try passes the failure to the caller where the function throws its error itself (passes), and
+// panics otherwise. An arithmetic failure goes under a try around the whole arithmetic expression e is part of, every
+// failure of which is an ArithmeticError too; any other failure has an error of its own, and its try goes around e alone.
+export function tryFix(t ast.Tree, e ast.NodeID, arithmetic bool, passes bool, throwing ast.NodeList) returns diag.Fix
+	var others = ast.NodeList.create(0)
+	for call in throwing 'calls'
+		if call != e then others.push(call)
+	end 'calls'
+	let after = "" if passes else panicClause()
+	return coverFix(t, kind: fixKindTry, e: ast.coveredByTry(t, e: e, arithmetic: arithmetic), before: "try ", after: after, castsAfter: false, throwing: others)
 end 'tryFix'
 
-// coverFix writes before and after around the expression e as wrapFix does, where they cover it with an otherwise of their
-// own. A try inside e that passes its failure on (one with no otherwise of its own) would pass it to that otherwise, which
-// would then stand for it, so each such try, the outermost ones, is first bound to a new let on the line before e's
+// coverFix writes before and after around the expression e as wrapFix does, where they cover it with a try of their own. A
+// try inside e that passes its failure on (one with no otherwise of its own) would pass it to that try, which would then
+// cover it as well, so each such try, the outermost ones, is first bound to a new let on the line before e's
 // statement, at its indentation, and its name written where it was: `return (try f()) as Byte` becomes
 // `let tried4 = try f()` and `return try tried4 as Byte otherwise panic("out of range")`. A line that cannot take a binding
 // before it (a loop's condition, an else if, an arm of a match) and a try that its line computes on some runs only (after
 // 'and' or 'or', in a branch of a conditional, in a fallback) have no fix, and the diagnostic stays. Where after starts
 // with a cast (castsAfter), a compound e is written in parentheses before it.
-function coverFix(t ast.Tree, consumes kind String, e ast.NodeID, before String, after String, castsAfter bool) returns diag.Fix
+function coverFix(t ast.Tree, consumes kind String, e ast.NodeID, before String, after String, castsAfter bool, throwing ast.NodeList) returns diag.Fix
 	let found = ast.exprExtent(t, e: e)
 	if not found.isSome() then return diag.Fix.none()
 	let extent = found.unwrap()
+	if coversThrowingCall(t, extent: extent, throwing: throwing) then return diag.Fix.none()
 	let passing = passingTriesIn(t, extent: extent)
 	let compound = castsAfter and isCompound(t, e: e)
 	if passing.count() == 0 'covered'
@@ -293,23 +301,69 @@ function coverFix(t ast.Tree, consumes kind String, e ast.NodeID, before String,
 	return bindingFix(t, kind: kind, extent: extent, start: start, prefix: bindings, replacement: "{open}{written}{close}")
 end 'coverFix'
 
+// coversThrowingCall is whether a call of throwing inside extent is outside every try inside extent, so that the try
+// coverFix writes around extent would cover the call's error and the failure's it was written for, which E3991 refuses:
+// such a fix is left out. A passing try covers its call here because coverFix hoists it out of extent.
+function coversThrowingCall(t ast.Tree, extent ast.Extent, throwing ast.NodeList) returns bool
+	let tries = triesIn(t, extent: extent)
+	for call in throwing 'calls'
+		let found = ast.exprExtent(t, e: call)
+		if not found.isSome() then continue 'calls'
+		let span = found.unwrap()
+		if spanHolds(extent, inner: span) and not insideAnother(t, node: call, span: span, among: tries) then return true
+	end 'calls'
+	return false
+end 'coversThrowingCall'
+
+// throwingCalls are the calls and awaits of the module that fail with an error of their own, as typing records them: a
+// function's throws, an await's. An access that the range analysis has proven runs the twin that does not throw, and is not
+// among them; one it has not walked yet is, and a fix that would cover it is left out.
+export function throwingCalls(typing ast.Typing, p ast.Project, ms ast.ModuleState) returns ast.NodeList
+	var found = ast.NodeList.create(0)
+	let t = ms.tree()
+	for i in 1 upto t.records.count() 'nodes'
+		let node = try i as ast.NodeID otherwise panic("fixes: more nodes than a NodeID holds")
+		if failsOnItsOwn(typing, p: p, ms: ms, node: node) then found.push(node)
+	end 'nodes'
+	return found
+end 'throwingCalls'
+
+function failsOnItsOwn(typing ast.Typing, p ast.Project, ms ast.ModuleState, node ast.NodeID) returns bool
+	let t = ms.tree()
+	let k = t.kindOf(node)
+	if k == ast.NodeKind.awaitExpr 'await'
+		let promise = ast.nodeType(typing, node: ast.awaitExprE(t, id: node))
+		return ast.hasTypeKind(ms.types, reads: p.types, t: promise, kind: ast.TypeKind.builtinPromise) and ast.promiseError(ms.types, reads: p.types, t: promise) != ast.noType
+	end 'await'
+	if k != ast.NodeKind.callExpr then return false
+	var slot as Count
+	if not typing.calls.find(node as Count, slot: slot) then return false
+	return callErrorType(p, ms: ms, info: typing.calls.valueAt(slot)) != ast.noType
+end 'failsOnItsOwn'
+
+function triesIn(t ast.Tree, extent ast.Extent) returns ast.NodeList
+	var tries = ast.NodeList.create(0)
+	for i in 1 upto t.records.count() 'nodes'
+		let node = try i as ast.NodeID otherwise panic("fixes: more nodes than a NodeID holds")
+		if t.kindOf(node) != ast.NodeKind.tryExpr then continue 'nodes'
+		let found = ast.exprExtent(t, e: node)
+		if found.isSome() and spanHolds(extent, inner: found.unwrap()) then tries.push(node)
+	end 'nodes'
+	return tries
+end 'triesIn'
+
 // passingTriesIn are the tries inside extent that pass their failure on, in the order of the text: the outermost ones, and
 // none that a try inside extent with an otherwise of its own covers, whose failure goes to that otherwise.
 function passingTriesIn(t ast.Tree, extent ast.Extent) returns ast.NodeList
 	var passing = ast.NodeList.create(0)
 	var handled = ast.NodeList.create(0)
-	let n = t.records.count()
-	for i in 1 upto n 'nodes'
-		let node = try i as ast.NodeID otherwise panic("fixes: more nodes than a NodeID holds")
-		if t.kindOf(node) != ast.NodeKind.tryExpr then continue 'nodes'
-		let found = ast.exprExtent(t, e: node)
-		if not found.isSome() or not spanHolds(extent, inner: found.unwrap()) then continue 'nodes'
+	for node in triesIn(t, extent: extent) 'tries'
 		if ast.tryFailure(t, e: node).handles() 'handles'
 			handled.push(node)
 		end 'handles' else 'passes'
 			passing.push(node)
 		end 'passes'
-	end 'nodes'
+	end 'tries'
 	var ordered = ast.NodeList.create(0)
 	var after = 0 as Count
 	var more = true
@@ -638,15 +692,9 @@ function leavingEnd(t ast.Tree, s ast.NodeID, value ast.NodeID) returns Option w
 	return wrappedEnd(t, begin: ast.wordEnd(t.text, at: t.startOf(s) as Count), e: value)
 end 'leavingEnd'
 
-// passingTryFix covers the failure of e with a try that passes it to the caller, around the whole arithmetic expression it is
-// part of, where the function throws the failure's error itself.
-export function passingTryFix(t ast.Tree, e ast.NodeID) returns diag.Fix
-	return wrapFix(t, kind: fixKindTry, e: ast.outermostArithmetic(t, e: e), before: "try ", after: "")
-end 'passingTryFix'
-
 // returnFix writes the conversion that a return makes to the integer type named target as a cast that a try covers.
-export function returnFix(t ast.Tree, e ast.NodeID, target String) returns diag.Fix
-	return coverFix(t, kind: fixKindTry, e: e, before: "try ", after: " as {target}{panicClause()}", castsAfter: true)
+export function returnFix(t ast.Tree, e ast.NodeID, target String, throwing ast.NodeList) returns diag.Fix
+	return coverFix(t, kind: fixKindTry, e: e, before: "try ", after: " as {target}{panicClause()}", castsAfter: true, throwing: throwing)
 end 'returnFix'
 
 // castFix converts the value of e to the integer type named target, as a cast to it is written. A cast already there is

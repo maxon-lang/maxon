@@ -172,12 +172,9 @@ end 'loadConfig'
 
 ```maxon fragment
 // panic: invariant; this is a bug if it fires.
-function getCurrentDef(stack ValueIdArray) returns ValueId
-	if stack.count() == 0 'empty'
-		return 0 // undefined use — a separate case, not an invariant violation
-	end 'empty'
-	return try stack.get(stack.count() - 1) otherwise panic("getCurrentDef: non-empty stack check just succeeded but get(count-1) failed")
-end 'getCurrentDef'
+function definitionOf(defs ValueIdArray, slot ElementIndex) returns ValueId
+	return try defs.get(slot) otherwise panic("definitionOf: the renamer gives every slot it hands out a definition")
+end 'definitionOf'
 
 // throw: the caller can decide what to do.
 function findUser(name String) returns User throws LookupError

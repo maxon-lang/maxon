@@ -1168,6 +1168,7 @@ function castOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		if toFunction then return target
 		return ast.noType
 	end 'refused'
+	if ast.castForm(ms.types, reads: p.types, src: src, target: target).recovers() then recordFailure(c, e: p.builtins.castErrorTy, source: cast if cast != noCast else operand)
 	let placed = not toInt and not toFloat and not ofFamily and not toFunction and not typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.interfaceTy) and not ast.isInterfaceHandle(ms.types, reads: p.types, t: target)
 	// A rebrand of a value that has a place keeps the operand's place.
 	if placed and cast != noCast and ast.retags(ms.types, reads: p.types, a: src, b: target) then c.typing.rebrands.insert(cast as Count, value: true)
@@ -1496,10 +1497,10 @@ function checkTry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		refuseDeferredThrow(c, p: p, ms: ms, node: e, errs: errs)
 		return ast.noType
 	end 'deferred'
-	var errors = ast.TypeIDList.create(0)
+	var caught = Caught.make()
 	if not propagates then beginCatching(c)
 	let result = checkExpecting(c, p: p, ms: ms, e: guarded, want: want, errs: errs)
-	if not propagates then errors = endCatching(c)
+	if not propagates then caught = endCatching(c)
 	if result == ast.noType then return ast.noType
 	let unnamed = match failure 'unnamed'
 		passes or
@@ -1512,9 +1513,9 @@ function checkTry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		continues or
 		throws gives true
 	end 'unnamed'
-	if unnamed then requireErrorsEnded(c, p: p, ms: ms, node: e, errors: errors, errs: errs)
+	if unnamed then requireErrorsEnded(c, p: p, ms: ms, node: e, errors: caught.errors, errs: errs)
 	match failure 'failure'
-		handler(block) then return checkTryHandler(c, p: p, ms: ms, e: e, handler: block, result: result, errors: errors, alone: alone, errs: errs)
+		handler(block) then return checkTryHandler(c, p: p, ms: ms, e: e, handler: block, result: result, caught: caught, alone: alone, errs: errs)
 		ignores then return valuelessTry(c, p: p, ms: ms, e: e, alone: alone, errs: errs)
 		value(fallback) then return checkTryFallback(c, p: p, ms: ms, e: e, fallback: fallback, result: result, want: want, errs: errs)
 		panics(call) then return checkTryFallback(c, p: p, ms: ms, e: e, fallback: call, result: result, want: want, errs: errs)
@@ -1575,7 +1576,7 @@ end 'impliesFallbackLocal'
 
 // checkTryHandler types the block handler of a try: it runs on a failure, binding the error when it names it. A handler that
 // leaves gives the try its expression's value; one that runs off its end gives none, so the try stands alone as a statement.
-function checkTryHandler(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, handler ast.NodeID, result ast.TypeID, errors ast.TypeIDList, alone bool, mutates errs diag.ErrorList) returns ast.TypeID
+function checkTryHandler(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, handler ast.NodeID, result ast.TypeID, caught Caught, alone bool, mutates errs diag.ErrorList) returns ast.TypeID
 	if c.fn == ast.noFunc 'noFunction'
 		failAt(c, p: p, ms: ms, node: e, code: diag.errUnexpectedToken, msg: "a constant or a default is in no function to run a handler block in: give 'otherwise' the value to use", errs: errs)
 		return ast.noType
@@ -1584,7 +1585,7 @@ function checkTryHandler(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let statement = c.statement
 	let body = ast.handlerBlockBodyRef(ms.tree(), id: handler)
 	let binding = ast.tryBinding(ms.tree(), e: e)
-	checkHandlerScope(c, p: p, ms: ms, s: e, binding: binding, errors: errors, body: body, errs: errs)
+	checkHandlerScope(c, p: p, ms: ms, s: e, binding: binding, caught: caught, body: body, errs: errs)
 	c.statement = statement
 	c.expect = want
 	// Asked once the handler is checked, which knows which of its calls never come back.

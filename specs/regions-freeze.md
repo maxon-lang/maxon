@@ -2693,7 +2693,7 @@ end 'stepper'
 
 function spawnDoor()
 	let h = spawn Door.create()
-	try h.look(Plain.create().n + stepper().step(1)) otherwise panic("look")
+	try h.look(try Plain.create().n + stepper().step(1) otherwise panic("out of range")) otherwise panic("look")
 	h.handle.shutdown()
 	h.wait()
 end 'spawnDoor'
@@ -2800,7 +2800,7 @@ end 'stepper'
 
 function spawnDoor()
 	let h = spawn Door.create()
-	try h.look(Holder.create(Wrap.create(Plain.create())).shape.area() + stepper().step(1)) otherwise panic("look")
+	try h.look(try Holder.create(Wrap.create(Plain.create())).shape.area() + stepper().step(1) otherwise panic("out of range")) otherwise panic("look")
 	h.handle.shutdown()
 	h.wait()
 end 'spawnDoor'
@@ -2907,7 +2907,7 @@ end 'stepper'
 
 function spawnDoor()
 	let h = spawn Door.create()
-	try h.look(Holder.create(Wrap.create(Plain.create())).shape.area() + stepper().step(1)) otherwise panic("look")
+	try h.look(try Holder.create(Wrap.create(Plain.create())).shape.area() + stepper().step(1) otherwise panic("out of range")) otherwise panic("look")
 	h.handle.shutdown()
 	h.wait()
 end 'spawnDoor'

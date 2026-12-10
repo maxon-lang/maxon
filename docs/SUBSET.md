@@ -412,8 +412,9 @@ end 'forms'
   fails so is an operation's range (an arithmetic, a cast, an index, a conversion at a return), `fix` gives the
   operation a `try ... otherwise panic(...)` of its own, as it does where no `try` covers one. A handler
   that names the error (`(e)`) takes the one error its block's calls and throws fail with, must `match` on it (`E3084`) unless it is the terminal `otherwise (e) panic(...)` or `otherwise (e) throws ...`,
-  and refuses anything else that fails in the block (`E3059`), which a `try ... otherwise` of its own handles instead. A
-  handler without a name catches every error.
+  and refuses anything else that fails in the block (`E3991`), which a `try ... otherwise` of its own handles instead. A
+  `try` block's handler without a name catches every error; a `try` expression and an `if try` cover one error type
+  whatever their handler (see "Errors of the program").
 - A conditional try, `if let x = try call() 'label'` (`if var x` for a binding that may be assigned) and `if try call() 'label'` for a
   call that returns nothing, runs its block only when the call succeeds, with the result bound there. An `else (e) 'label'`
   block, whose `(e)` is optional, runs when it fails, and `e` has the one error the call fails with, which need not be
@@ -424,8 +425,7 @@ end 'forms'
   maxon: the promise's failure goes to the `else`.
 - A block handler, `otherwise (e) 'label'` or `otherwise 'label'` with the block on the lines after it, ends with `end
   'label'` and stands as a statement, as the value of a `let` or a `var`, on the right of an assignment, and after a
-  `return`. The `e` it binds has the one error the `try` covers (as in a `try` block's handler, so a second error is
-  `E3059`), and need not be matched. A handler that leaves (a `return`, `throw`, `break`, `continue` or `panic`
+  `return`. The `e` it binds has the one error the `try` covers (a second error type is `E3991`), and need not be matched. A handler that leaves (a `return`, `throw`, `break`, `continue` or `panic`
   on every path) gives the `try` its expression's value; one that runs off its end gives none, so the `try` is a
   statement of its own (`E3059`, as for `otherwise ignore`). A block handler inside brackets, as in an argument, and
   in a constant, is not supported.
@@ -487,11 +487,23 @@ end 'sums'
 
 - A `try` covers every operation in its expression, and a `try` block every operation in its body, except what a `try`
   inside covers with an `otherwise` of its own. A call of a function that throws can fail too.
+- **A `try` expression and an `if try` cover the failures of one error type**, whatever the handler (`otherwise <value>`,
+  `panic`, `ignore`, `return`, `break`, `continue`, `throw`, a block with or without `(e)`; `if try` with or without
+  `else (e)`). A failure has the type of its source: a call's or an await's declared `throws` (an awaited send and its reply
+  are one failure), `ArithmeticError` for arithmetic and a narrowing numeric cast, `ArrayError` and the like for an access
+  the range analysis does not prove, `CastError` for an interface recovery, and the thrown value's type for a `throw`.
+  Several operations of one type are one `try` (`try total * 10 + d as Number otherwise panic("overflow")`, or a function that
+  `throws ArithmeticError` followed by a cast). A failure of a second type is `E3991`, at the second source, naming both
+  expressions with their types: bind the call with `let v = try f()` and then `try v as T otherwise ...`, or handle it on its
+  own with `try (try f() otherwise ...) as T otherwise ...`. `try (try f()) as T otherwise h` is still `E3991`, since the inner
+  `try` passes its error to the outer handler. The refusal depends only on the failures the range analysis leaves, so a sharper
+  analysis can turn an `E3991` into an accepted program and never the reverse. A `try` block whose handler names no error takes
+  every error. `E3059` keeps its own meaning: an error passed to the caller, or thrown, that the function does not throw.
 - A `try` with no `otherwise`, and a `try` block with no handler, pass a failure to the `try` around them, or with none
   to the caller: only a function that throws the failure's error has one (`E3059` otherwise, and in a constant, a field's
   default and a behaviour's body), so an operation that can fail in a function that throws another error is covered by a
   `try ... otherwise`, as `try a / b otherwise throw AppError.badInput`. A handler that names a program's error refuses an
-  operation that can fail with `ArithmeticError` (`E3059`); the handler of a `try` block whose body fails only by its
+  operation that can fail with `ArithmeticError` (`E3991`); the handler of a `try` block whose body fails only by its
   operations names the `ArithmeticError`. `main` cannot throw, and neither can a function with a `sets` parameter, which
   a failure would leave set or not (`E3924`); a method throws exactly when the interface's signature does (`E3016`).
 - **A `try` that covers nothing that can fail is `E3944`**, whatever it covers: an operation the range analysis proves
