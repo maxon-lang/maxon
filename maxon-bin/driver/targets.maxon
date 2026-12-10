@@ -40,8 +40,19 @@ end 'TargetRunner'
 
 let wslCommand = "wsl.exe"
 
-// wslExecFlag has WSL run the executable itself, with no shell between.
+// wslExecFlag has WSL run the program that follows with no shell of its own between; that program is wslShell, which is given
+// the command line as one argument, so that the arguments of the executable, an empty one included, never pass wsl.exe.
 let wslExecFlag = "--exec"
+
+let wslShell = "/bin/sh"
+
+let shellCommandFlag = "-c"
+
+let shellExec = "exec "
+
+let escapedSingleQuote = "'\\''"
+
+let singleQuoteByte = 0x27 as Byte
 
 let wslMountRoot = "/mnt/"
 
@@ -85,11 +96,12 @@ function runnerExecutable(runner TargetRunner, exe FilePath) returns Executable
 	end 'runner'
 end 'runnerExecutable'
 
-// runnerArguments are the arguments of what a run of the executable at exe with none of its own starts.
-function runnerArguments(runner TargetRunner, exe String) returns StringArray
+// runnerArguments are the arguments of what a run of the executable at exe with its own arguments starts: the one place a
+// run's whole argument vector is built, so that no caller appends to it.
+function runnerArguments(runner TargetRunner, exe String, arguments StringArray) returns StringArray
 	return match runner 'runner'
-		native gives StringArray.create(0)
-		wsl gives wslArguments(exe)
+		native gives arguments.clone()
+		wsl gives wslArguments(exe, arguments: arguments)
 	end 'runner'
 end 'runnerArguments'
 
@@ -139,13 +151,40 @@ function executableText(consumes started Executable) returns String
 	end 'started'
 end 'executableText'
 
-// wslArguments are the arguments of a run of WSL that executes the executable at exe.
-function wslArguments(exe String) returns StringArray
-	var arguments = StringArray.create(0)
-	arguments.push(wslExecFlag)
-	arguments.push(wslPath(exe))
-	return arguments
+// wslArguments are the arguments of a run of WSL that executes the executable at exe with the arguments. The whole command
+// line is one quoted string for the shell, since wsl.exe refuses an empty argument; `exec` leaves no shell in the process tree.
+function wslArguments(exe String, arguments StringArray) returns StringArray
+	var line = ByteArray.create(0)
+	line.append(shellExec.toByteArray())
+	line.append(posixQuoted(wslPath(exe)).toByteArray())
+	for argument in arguments 'arguments'
+		line.push(spaceByte)
+		line.append(posixQuoted(argument).toByteArray())
+	end 'arguments'
+	var wsl = StringArray.create(0)
+	wsl.push(wslExecFlag)
+	wsl.push(wslShell)
+	wsl.push(shellCommandFlag)
+	wsl.push(String.from(line))
+	return wsl
 end 'wslArguments'
+
+// posixQuoted is text as one word of a POSIX shell: in single quotes, which take every byte but the single quote literally,
+// that one written as '\'' (the quote closed, an escaped one, the quote opened again). Empty text is ''.
+function posixQuoted(text String) returns String
+	var out = ByteArray.create(0)
+	out.push(singleQuoteByte)
+	for i in 0 upto text.byteLength() 'bytes'
+		let c = text.byteAt(i)
+		if c == singleQuoteByte 'quote'
+			out.append(escapedSingleQuote.toByteArray())
+		end 'quote' else 'plain'
+			out.push(c)
+		end 'plain'
+	end 'bytes'
+	out.push(singleQuoteByte)
+	return String.from(out)
+end 'posixQuoted'
 
 // wslPath is the path in WSL of a Windows path with a drive, C:\dir\file as /mnt/c/dir/file.
 function wslPath(path String) returns String
