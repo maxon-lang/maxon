@@ -755,6 +755,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-09 | 6bb52edc | The WSL runner hands a program its whole command line to /bin/sh as one quoted string | 229064 | 2899 | 2904 | 2891 | 10319018 | 968.8 | 1004.5 | desky x64-windows | Cached +3.9% | 1974 |
 | 2026-12-09 | d200cdcc | A detached start leads a tree of its own on Windows, and no end of another tree reaches it | 229064 | 2980 | 3055 | 2999 | 10319850 | 955.3 | 989.8 | desky x64-windows | C2 +3.8%, ms per 1000 lines +3.8% | 1917 |
 | 2026-12-09 | c9f67566 | Every in-place result is written to an area its caller gives, async calls included | 229054 | 2931 | 2954 | 2822 | 10219370 | 955.8 | 990.7 | desky x64-windows |  | 1861 |
+| 2026-12-09 | 1de618dd | Process.maxon reads a stat of /proc through one reader, and the runtime's scratch for a process or a system's text is uncounted | 229054 | 2850 | 2889 | 2841 | 10219306 | 943.9 | 976.3 | desky x64-windows |  | 1887 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
