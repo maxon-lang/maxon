@@ -44,6 +44,11 @@ let SchemeSeparator = "://"
 
 let SlashSeparator = "/"
 
+let ExtensionDotByte = 46
+
+// A dot at the first byte opens a hidden file's name (`.gitignore`), not an extension.
+let FirstExtensionDotPos = 1
+
 typealias PathComponentArray = Array with String
 
 export enum ParentComponentRule
@@ -183,69 +188,35 @@ extension FilePath
 	end 'isRelative'
 
 	// --- Component extraction ---
-	/// Scan backwards for the last path separator.
-	/// Returns the byte index + 1, or 0 if none found.
-	function lastSepPlusOne() returns BytePos
-		let len = path.byteLength()
-		if len == 0 then return 0
-		var i = path.byteLength()
-		while i > 0 'scan'
-			i = i - 1
-			if path.byteAtOrPanic(i) == pathSeparatorByte then return i + 1
-		end 'scan'
-		return 0
-	end 'lastSepPlusOne'
-
 	/// Get the filename (last path component). Returns the full path if no separator.
 	public function filename() returns String
-		let sepPlusOne = lastSepPlusOne()
-		if sepPlusOne == 0 then return path.clone()
-		let len = path.byteLength()
-		let nameManaged = try path.addressableBytes().slice(sepPlusOne, len) otherwise 'nameSliceErr'
-			panic("FilePath.filename: slice — sepPlusOne from lastSepPlusOne, always <= len")
-		end 'nameSliceErr'
-		return String.init(nameManaged)
+		let len = path.byteLength() as BytePos
+		let nameStart = urlsyntax.urlAfterLastByte(path, from: 0, until: len, byte: pathSeparatorByte)
+		if nameStart == 0 then return path.clone()
+		return urlsyntax.urlByteRange(path, from: nameStart, until: len)
 	end 'filename'
 
 	/// Get the file extension including the dot, or empty string if none.
 	/// Leading dots are not treated as extension separators (e.g. ".gitignore" has no extension).
 	public function fileExtension() returns String
 		let name = filename()
-		let nameLen = name.byteLength()
-		if nameLen <= 1 then return ""
-		// Scan backwards for '.', but skip position 0 (leading dot)
-		let nameBytes = name.addressableBytes()
-		var i = name.byteLength()
-		while i > 1 'scan'
-			i = i - 1
-			if name.byteAtOrPanic(i) == 46 'isDot'
-				let extManaged = try nameBytes.slice(i, nameLen) otherwise 'extSliceErr'
-					panic("FilePath.fileExtension: slice — i from backwards scan, always <= nameLen")
-				end 'extSliceErr'
-				return String.init(extManaged)
-			end 'isDot'
-		end 'scan'
-		return ""
+		return urlsyntax.urlByteRange(name, from: extensionStart(name), until: name.byteLength() as BytePos)
 	end 'fileExtension'
 
 	/// Get the filename without extension (stem).
 	public function stem() returns String
 		let name = filename()
-		let nameLen = name.byteLength()
-		if nameLen <= 1 then return name
-		let nameBytes = name.addressableBytes()
-		var i = name.byteLength()
-		while i > 1 'scan'
-			i = i - 1
-			if name.byteAtOrPanic(i) == 46 'isDot'
-				let stemManaged = try nameBytes.slice(0, i) otherwise 'stemSliceErr'
-					panic("FilePath.stem: slice — i from backwards scan, always < nameLen")
-				end 'stemSliceErr'
-				return String.init(stemManaged)
-			end 'isDot'
-		end 'scan'
-		return name
+		let stemEnd = extensionStart(name)
+		if stemEnd == name.byteLength() then return name
+		return urlsyntax.urlByteRange(name, from: 0, until: stemEnd)
 	end 'stem'
+
+	/// Where `name`'s extension starts: its last dot after the first byte, or its end, where the empty extension is.
+	static function extensionStart(name String) returns BytePos
+		let nameLen = name.byteLength() as BytePos
+		let afterDot = urlsyntax.urlAfterLastByte(name, from: FirstExtensionDotPos, until: nameLen, byte: ExtensionDotByte)
+		return nameLen if afterDot == FirstExtensionDotPos else (try afterDot - 1 otherwise panic("FilePath.extensionStart: a dot was found"))
+	end 'extensionStart'
 
 	/// The containing directory. A path directly under a root gives that root, spelled as one
 	/// (`/foo` -> `/`, `C:\foo` -> `C:\`, `\\server\share\foo` -> `\\server\share\`), so a walk upwards
@@ -254,18 +225,15 @@ extension FilePath
 	/// A root has no parent, and neither does a relative path with no separator; both throw
 	/// `FilePathError.noParent`, which is what ends such a walk.
 	public function parent() returns FilePath throws FilePathError
-		let sepPlusOne = lastSepPlusOne()
+		let nameStart = urlsyntax.urlAfterLastByte(path, from: 0, until: path.byteLength() as BytePos, byte: pathSeparatorByte)
 		// Asked before the root reckoning below, which counts a drive-relative `C:` as a root: `C:foo` names
 		// the drive's working directory, not the drive, so it has no parent to answer.
-		if sepPlusOne == 0 then throw FilePathError.noParent
+		if nameStart == 0 then throw FilePathError.noParent
 		let rootLength = rootByteLength()
 		if path.byteLength() == rootLength then throw FilePathError.noParent
-		if sepPlusOne <= rootLength then return FilePath{path: rootSpelling(rootLength)}
-		let parentManaged = try path.addressableBytes().slice(0, sepPlusOne - 1) otherwise 'parentSliceErr'
-			panic("FilePath.parent: slice — sepPlusOne > 0 guaranteed, so sepPlusOne-1 >= 0")
-		end 'parentSliceErr'
-		let parentStr = String.init(parentManaged)
-		return FilePath{path: parentStr}
+		if nameStart <= rootLength then return FilePath{path: rootSpelling(rootLength)}
+		let parentBytes = try path.addressableBytes().slice(0, nameStart - 1) otherwise panic("FilePath.parent: the separator lies within the path")
+		return FilePath{path: String.init(parentBytes)}
 	end 'parent'
 
 	// --- Manipulation ---
@@ -287,42 +255,9 @@ extension FilePath
 	/// Replace the file extension. newExt should include the dot (e.g. ".exe").
 	/// If no extension exists, the new extension is appended.
 	public function changeExtension(newExt String) returns FilePath
-		let sepPlusOne = lastSepPlusOne()
 		let name = filename()
-		let nameLen = name.byteLength()
-		let nameBytes = name.addressableBytes()
-		// Find dot in filename (skip leading dot)
-		var dotPos = 0 as BytePos
-		var foundDot = false
-		if nameLen > 1 'canScan'
-			var i = name.byteLength()
-			while i > 1 'scan'
-				i = i - 1
-				if name.byteAtOrPanic(i) == 46 'isDot'
-					dotPos = i as BytePos
-					foundDot = true
-					break
-				end 'isDot'
-			end 'scan'
-		end 'canScan'
-		if foundDot 'hasDot'
-			let stemManaged = try nameBytes.slice(0, dotPos) otherwise 'stemSliceErr2'
-				panic("FilePath.changeExtension: stem slice — dotPos from backwards scan, always < nameLen")
-			end 'stemSliceErr2'
-			let stemStr = String.init(stemManaged)
-			if sepPlusOne == 0 then return FilePath{path: "{stemStr}{newExt}"}
-			let parentManaged = try path.addressableBytes().slice(0, sepPlusOne) otherwise 'parentSliceErr2'
-				panic("FilePath.changeExtension: parent slice — sepPlusOne from lastSepPlusOne, always <= len")
-			end 'parentSliceErr2'
-			let parentStr = String.init(parentManaged)
-			return FilePath{path: "{parentStr}{stemStr}{newExt}"}
-		end 'hasDot'
-		if sepPlusOne == 0 then return FilePath{path: "{name}{newExt}"}
-		let parentManaged = try path.addressableBytes().slice(0, sepPlusOne) otherwise 'parentSliceErr3'
-			panic("FilePath.changeExtension: parent slice — sepPlusOne from lastSepPlusOne, always <= len")
-		end 'parentSliceErr3'
-		let parentStr = String.init(parentManaged)
-		return FilePath{path: "{parentStr}{name}{newExt}"}
+		let stemEnd = try path.byteLength() - name.byteLength() + extensionStart(name) otherwise panic("FilePath.changeExtension: the name is the path's last bytes")
+		return FilePath{path: "{urlsyntax.urlByteRange(path, from: 0, until: stemEnd)}{newExt}"}
 	end 'changeExtension'
 
 	/// The path folded lexically, without asking the filesystem: `.` components are removed, each `..`

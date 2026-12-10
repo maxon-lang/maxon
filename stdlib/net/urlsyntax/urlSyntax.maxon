@@ -48,8 +48,6 @@ export function urlPartsOf(input String) returns UrlParts throws UrlSyntaxError
 	var userinfo = UrlOptionalPart.none
 	var host = UrlOptionalPart.none
 	var port = UrlOptionalPort.none
-	var query = UrlOptionalPart.none
-	var fragment = UrlOptionalPart.none
 	// 4. Extract scheme
 	// For the slices alone; the scans read `trimmed` directly. Asked once per parse rather than once
 	// per cut, because asking a string for its bytes allocates and copies.
@@ -111,25 +109,21 @@ export function urlPartsOf(input String) returns UrlParts throws UrlSyntaxError
 		path = String.init(pathSlice)
 	end 'hasPath'
 	// 7. Parse query
-	if pos < len 'checkQuery'
-		if trimmed.byteAtOrPanic(pos as Count) == QueryMarkByte 'questionMark'
-			pos = pos + 1
-			let queryStart = pos
-			pos = urlFirstOfBytes(trimmed, from: pos, until: len as BytePos, bytes: QueryEndBytes)
-			let querySlice = try urlBytes.slice(queryStart, pos) otherwise panic("URL.parse: query slice — queryStart and pos within len")
-			query = UrlOptionalPart.some(String.init(querySlice))
-		end 'questionMark'
-	end 'checkQuery'
+	let query = urlMarkedPart(trimmed, bytes: urlBytes, at: pos, len: len as BytePos, mark: QueryMarkByte, ends: QueryEndBytes)
 	// 8. Parse fragment
-	if pos < len 'checkFragment'
-		if trimmed.byteAtOrPanic(pos as Count) == FragmentMarkByte 'hashMark'
-			pos = pos + 1
-			let fragSlice = try urlBytes.slice(pos, len) otherwise panic("URL.parse: fragment slice — pos within len")
-			fragment = UrlOptionalPart.some(String.init(fragSlice))
-		end 'hashMark'
-	end 'checkFragment'
+	let fragment = urlMarkedPart(trimmed, bytes: urlBytes, at: pos, len: len as BytePos, mark: FragmentMarkByte, ends: FragmentEndBytes)
 	return UrlParts.make(scheme, path: path, userinfo: userinfo, host: host, port: port, query: query, fragment: fragment)
 end 'urlPartsOf'
+
+// The part after the `mark` at `at`, up to the first of `ends`, with `at` moved to its end; none, and `at` kept, when
+// `mark` is not there. `bytes` are `text`'s, asked for once per parse.
+function urlMarkedPart(text String, bytes UrlTextBytes, mutates at BytePos, len BytePos, mark Byte, ends String) returns UrlOptionalPart
+	if at >= len or text.byteAtOrPanic(at as Count) != mark then return UrlOptionalPart.none
+	let partStart = at + 1
+	at = urlFirstOfBytes(text, from: partStart, until: len, bytes: ends)
+	let part = try bytes.slice(partStart, at) otherwise panic("urlPartsOf: a marked part lies within the text")
+	return UrlOptionalPart.some(String.init(part))
+end 'urlMarkedPart'
 
 /// The bytes that `encoded` spells with each percent escape decoded, for text that `urlPartsOf` gave, which refuses a malformed
 /// escape.
@@ -168,6 +162,10 @@ export let AuthorityEndBytes = "/?#"
 let PathEndBytes = "?#"
 
 let QueryEndBytes = "#"
+
+let FragmentEndBytes = ""
+
+typealias UrlTextBytes = __ManagedMemory with Byte
 
 let UserinfoEndBytes = "@"
 

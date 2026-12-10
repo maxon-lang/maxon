@@ -24,6 +24,24 @@ let UrlMinusByte = 45
 
 let UrlSegmentEndBytes = "/"
 
+// The inputs of RFC 3986's dot-segment rules. A rule that replaces a prefix with "/" consumes the prefix up to its last
+// slash, which is `UrlSlashCurrent` or `UrlSlashParent`.
+let UrlParentPrefix = "../"
+
+let UrlCurrentPrefix = "./"
+
+let UrlSlashCurrentPrefix = "/./"
+
+let UrlSlashCurrent = "/."
+
+let UrlSlashParentPrefix = "/../"
+
+let UrlSlashParent = "/.."
+
+let UrlCurrentSegment = "."
+
+let UrlParentSegment = ".."
+
 let UrlDecimalBase = 10
 
 let UrlDecimalNineByte = 57
@@ -95,6 +113,25 @@ export function urlFirstOfBytes(text String, from BytePos, until BytePos, bytes 
 	return until
 end 'urlFirstOfBytes'
 
+/// The position after the last byte in `[from, until)` that is `byte`, or `from` when none is.
+export function urlAfterLastByte(text String, from BytePos, until BytePos, byte Byte) returns BytePos
+	var at = until
+	while at > from 'eachByte'
+		at = at - 1
+		if text.byteAtOrPanic(at as Count) == byte then return at + 1
+	end 'eachByte'
+	return from
+end 'urlAfterLastByte'
+
+function urlStartsWithAt(text String, at BytePos, prefix String) returns bool
+	let prefixEnd = try at + prefix.byteLength() otherwise panic("out of range")
+	if prefixEnd > text.byteLength() then return false
+	for pos in at upto prefixEnd 'eachByte'
+		if text.byteAtOrPanic(pos as Count) != prefix.byteAtOrPanic(pos - at) then return false
+	end 'eachByte'
+	return true
+end 'urlStartsWithAt'
+
 /// Valid scheme characters after the first: ALPHA / DIGIT / "+" / "-" / "."
 export function urlIsSchemeChar(b Byte) returns bool
 	if urlIsAlpha(b) then return true
@@ -161,88 +198,39 @@ export function urlRemoveDotSegments(path String) returns String
 	while pos < len 'loop'
 		let remaining = len - pos
 		// A: If input starts with "../" remove it
-		if remaining >= 3 'checkDotDotSlash'
-			if path.byteAtOrPanic(pos as Count) == UrlDotByte 'dot1'
-				if path.byteAtOrPanic(pos + 1) == UrlDotByte 'dot2'
-					if path.byteAtOrPanic(pos + 2) == UrlSlashByte 'slash'
-						pos = pos + 3
-						continue
-					end 'slash'
-				end 'dot2'
-			end 'dot1'
-		end 'checkDotDotSlash'
+		if urlStartsWithAt(path, at: pos, prefix: UrlParentPrefix) 'parentPrefix'
+			pos = pos + UrlParentPrefix.byteLength()
+			continue
+		end 'parentPrefix'
 		// A: If input starts with "./" remove it
-		if remaining >= 2 'checkDotSlash'
-			if path.byteAtOrPanic(pos as Count) == UrlDotByte 'dot1b'
-				if path.byteAtOrPanic(pos + 1) == UrlSlashByte 'slash1b'
-					pos = pos + 2
-					continue
-				end 'slash1b'
-			end 'dot1b'
-		end 'checkDotSlash'
+		if urlStartsWithAt(path, at: pos, prefix: UrlCurrentPrefix) 'currentPrefix'
+			pos = pos + UrlCurrentPrefix.byteLength()
+			continue
+		end 'currentPrefix'
 		// B: If input starts with "/./" replace with "/"
-		if remaining >= 3 'checkSlashDotSlash'
-			if path.byteAtOrPanic(pos as Count) == UrlSlashByte 'sl1'
-				if path.byteAtOrPanic(pos + 1) == UrlDotByte 'dt1'
-					if path.byteAtOrPanic(pos + 2) == UrlSlashByte 'sl2'
-						pos = pos + 2
-						continue
-					end 'sl2'
-				end 'dt1'
-			end 'sl1'
-		end 'checkSlashDotSlash'
+		if urlStartsWithAt(path, at: pos, prefix: UrlSlashCurrentPrefix) 'slashCurrentPrefix'
+			pos = pos + UrlSlashCurrent.byteLength()
+			continue
+		end 'slashCurrentPrefix'
 		// B: If input is exactly "/." replace with "/"
-		if remaining == 2 'checkSlashDot'
-			if path.byteAtOrPanic(pos as Count) == UrlSlashByte 'sl1c'
-				if path.byteAtOrPanic(pos + 1) == UrlDotByte 'dt1c'
-					output = "{output}/"
-					pos = len as BytePos
-					continue
-				end 'dt1c'
-			end 'sl1c'
-		end 'checkSlashDot'
+		if remaining == UrlSlashCurrent.byteLength() and urlStartsWithAt(path, at: pos, prefix: UrlSlashCurrent) 'slashCurrent'
+			output = "{output}/"
+			break
+		end 'slashCurrent'
 		// C: If input starts with "/../" replace with "/" and remove last segment from output
-		if remaining >= 4 'checkSlashDotDotSlash'
-			if path.byteAtOrPanic(pos as Count) == UrlSlashByte 'sl1d'
-				if path.byteAtOrPanic(pos + 1) == UrlDotByte 'dt1d'
-					if path.byteAtOrPanic(pos + 2) == UrlDotByte 'dt2d'
-						if path.byteAtOrPanic(pos + 3) == UrlSlashByte 'sl2d'
-							output = urlRemoveLastSegment(output)
-							pos = pos + 3
-							continue
-						end 'sl2d'
-					end 'dt2d'
-				end 'dt1d'
-			end 'sl1d'
-		end 'checkSlashDotDotSlash'
+		if urlStartsWithAt(path, at: pos, prefix: UrlSlashParentPrefix) 'slashParentPrefix'
+			output = urlRemoveLastSegment(output)
+			pos = pos + UrlSlashParent.byteLength()
+			continue
+		end 'slashParentPrefix'
 		// C: If input is exactly "/.." replace with "/" and remove last segment from output
-		if remaining == 3 'checkSlashDotDot'
-			if path.byteAtOrPanic(pos as Count) == UrlSlashByte 'sl1e'
-				if path.byteAtOrPanic(pos + 1) == UrlDotByte 'dt1e'
-					if path.byteAtOrPanic(pos + 2) == UrlDotByte 'dt2e'
-						output = urlRemoveLastSegment(output)
-						output = "{output}/"
-						pos = len as BytePos
-						continue
-					end 'dt2e'
-				end 'dt1e'
-			end 'sl1e'
-		end 'checkSlashDotDot'
+		if remaining == UrlSlashParent.byteLength() and urlStartsWithAt(path, at: pos, prefix: UrlSlashParent) 'slashParent'
+			output = "{urlRemoveLastSegment(output)}/"
+			break
+		end 'slashParent'
 		// D: If input is exactly "." or ".." remove it
-		if remaining == 1 'checkLoneDot'
-			if path.byteAtOrPanic(pos as Count) == UrlDotByte 'isDot'
-				pos = len as BytePos
-				continue
-			end 'isDot'
-		end 'checkLoneDot'
-		if remaining == 2 'checkLoneDotDot'
-			if path.byteAtOrPanic(pos as Count) == UrlDotByte 'isDot1'
-				if path.byteAtOrPanic(pos + 1) == UrlDotByte 'isDot2'
-					pos = len as BytePos
-					continue
-				end 'isDot2'
-			end 'isDot1'
-		end 'checkLoneDotDot'
+		if remaining == UrlCurrentSegment.byteLength() and urlStartsWithAt(path, at: pos, prefix: UrlCurrentSegment) then break
+		if remaining == UrlParentSegment.byteLength() and urlStartsWithAt(path, at: pos, prefix: UrlParentSegment) then break
 		// E: Move first path segment (including initial "/" if any) to output
 		var segEnd = pos
 		if path.byteAtOrPanic(segEnd as Count) == UrlSlashByte then segEnd = segEnd + 1
@@ -260,39 +248,14 @@ end 'urlRemoveDotSegments'
 
 /// Remove the last path segment from output (everything after and including the last "/").
 export function urlRemoveLastSegment(output String) returns String
-	let len = output.byteLength()
-	if len == 0 then return ""
-	// For the SLICE alone; the byte reads below go through `byteAtOrPanic`.
-	let outputBytes = output.addressableBytes()
-	var i = output.byteLength()
-	while i > 0 'scan'
-		i = i - 1
-		if output.byteAtOrPanic(i) == UrlSlashByte 'foundSlash'
-			if i == 0 then return ""
-			let sliced = try outputBytes.slice(0, i) otherwise 'sliceErr2'
-				panic("urlRemoveLastSegment: slice OOB — i < len guaranteed")
-			end 'sliceErr2'
-			return String.init(sliced)
-		end 'foundSlash'
-	end 'scan'
-	return ""
+	let afterSlash = urlAfterLastByte(output, from: 0, until: output.byteLength() as BytePos, byte: UrlSlashByte)
+	if afterSlash == 0 then return ""
+	return urlByteRange(output, from: 0, until: afterSlash - 1)
 end 'urlRemoveLastSegment'
 
 /// Merge base path with reference path per RFC 3986 Section 5.2.3.
 export function urlMergeBasePath(basePath String, hasAuthority bool, refPath String) returns String
 	if hasAuthority and basePath.isEmpty() then return "/{refPath}"
-	// Find last "/" in basePath. `baseBytes` is for the SLICE alone; the scan uses `byteAtOrPanic`.
-	let baseBytes = basePath.addressableBytes()
-	var i = basePath.byteLength()
-	while i > 0 'scan'
-		i = i - 1
-		if basePath.byteAtOrPanic(i) == UrlSlashByte 'foundSlash'
-			let prefix = try baseBytes.slice(0, i + 1) otherwise 'sliceErr3'
-				panic("urlMergeBasePath: slice OOB — i < len guaranteed")
-			end 'sliceErr3'
-			let prefixStr = String.init(prefix)
-			return "{prefixStr}{refPath}"
-		end 'foundSlash'
-	end 'scan'
-	return refPath.clone()
+	let directory = urlByteRange(basePath, from: 0, until: urlAfterLastByte(basePath, from: 0, until: basePath.byteLength() as BytePos, byte: UrlSlashByte))
+	return "{directory}{refPath}"
 end 'urlMergeBasePath'
