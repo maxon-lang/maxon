@@ -230,7 +230,9 @@ A directory given to `maxon test`, and a file of tests (`.maxtest`) given to `ma
 `maxon qualify` or `maxon rename`, is part of a project, and is compiled from that project's root, so its tests name the
 project's modules as the project's build names them. The compiler finds the root the same way for each of them:
 
-- It climbs from the path (from the directory that holds it, for a file) to the nearest directory that holds a `.maxproj` file.
+- It climbs from the path (from the directory that holds it, for a file) to the outermost directory that holds a `.maxproj` file.
+  Projects do not nest (see "One project per tree"), so a project file below another is no project's, and a path below both is
+  part of the outer project.
 - It runs that project file's targets, in the order they are declared, as far as each describes its sources, and the root is
   the first source root they describe that holds the path. A project file that declares no target has its own directory as
   the root.
@@ -247,6 +249,10 @@ project's modules as the project's build names them. The compiler finds the root
 So in a project whose `app.maxproj` builds `src`, `maxon test src/lib` is compiled from the root `src`, where its directory is
 the module `lib`, and `maxon test tools` is refused. `maxon test <target>` tests the root that its target describes, and `build`, `check`,
 `execute`, `fix` and `qualify` of a directory compile the directory as the root.
+
+Each file of tests below a directory given to `maxon test` is part of the project its own directory is in, found the same way. A
+file of another project than the directory's compiles from that project's root, never from the directory's: a run of the directory
+is refused, naming those roots, and `--list` lists each project's tests under its own root (`roots` with `--json`).
 
 ## Ignoring directories
 

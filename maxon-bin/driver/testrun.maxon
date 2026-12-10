@@ -326,10 +326,11 @@ type Discovery
 	end 'new'
 end 'Discovery'
 
-// DiscoveryError is a file of tests that could not be read or parsed, whose diagnostics discovery printed.
-enum DiscoveryError implements Error
-	unparsed
-end 'DiscoveryError'
+// Discovered is what discovery found in the files of a run, or the diagnostics of the files that could not be read or parsed.
+union Discovered
+	found(discovery Discovery)
+	unparsed(errs diag.ErrorList)
+end 'Discovered'
 
 // DeclaredTest is a test that a parse of a file of tests holds: its name and its line.
 type DeclaredTest
@@ -349,8 +350,8 @@ let discoveredModule = 0 as diag.ModuleID
 // discoverTests are the tests of the files as the build for the target sees them, from the target's parse of each file, and
 // those a branch of a directive leaves out of it, from a parse of every branch. A test is known by its file and its line, since
 // one name may be declared in an `#if` and in its `#else`. A file that cannot be read or parsed stops discovery, with its
-// diagnostics printed: what the build would see is never guessed.
-function discoverTests(files ast.StringList, target ast.Target, debugStream bool) returns Discovery throws DiscoveryError
+// diagnostics: what the build would see is never guessed.
+function discoverTests(files ast.StringList, target ast.Target, debugStream bool) returns Discovered
 	var discovery = Discovery.new()
 	var errs = diag.ErrorList.create(0)
 	var index = 0 as Count
@@ -379,12 +380,67 @@ function discoverTests(files ast.StringList, target ast.Target, debugStream bool
 		end 'every'
 		if group.tests.count() > 0 then discovery.groups.push(group)
 	end 'files'
-	if errs.count() > 0 'unparsed'
-		_ = report(errs)
-		throw DiscoveryError.unparsed
-	end 'unparsed'
-	return discovery
+	if errs.count() > 0 then return Discovered.unparsed(errs)
+	return Discovered.found(discovery)
 end 'discoverTests'
+
+// Chosen is what the lowered patterns of a run select of a discovery: the tests the target builds and those `#if` leaves out,
+// each by its index in its list, and how many of each list every pattern matched.
+type Chosen
+	var selected as Selection
+	var leftSelected as Selection
+	var activeMatches as Indices
+	var leftOutMatches as Indices
+
+	static function of(discovery Discovery, lowered ast.StringList) returns Chosen
+		var chosen = Chosen{selected: Selection.create(0), leftSelected: Selection.create(0), activeMatches: Indices.create(0), leftOutMatches: Indices.create(0)}
+		for _ in lowered 'patterns'
+			chosen.activeMatches.push(0)
+			chosen.leftOutMatches.push(0)
+		end 'patterns'
+		for group in discovery.groups 'groups'
+			for test in group.tests 'tests'
+				chosen.selected.push(admitted(test.name, display: group.display, lowered: lowered, counts: chosen.activeMatches))
+			end 'tests'
+		end 'groups'
+		for test in discovery.leftOut 'leftOut'
+			chosen.leftSelected.push(admitted(test.name, display: test.display, lowered: lowered, counts: chosen.leftOutMatches))
+		end 'leftOut'
+		return chosen
+	end 'of'
+end 'Chosen'
+
+// unparsedExit is how a run ends whose files of tests could not be read or parsed: their diagnostics printed.
+function unparsedExit(consumes errs diag.ErrorList) returns ExitCode
+	var held = errs
+	_ = report(held)
+	return usageExitCode
+end 'unparsedExit'
+
+// ownTests are the files of tests of the subject that its root holds: its file, or those of the projects below its directory
+// (testsByProject) that its root is, with the other projects' files in others.
+function ownTests(subject TestSubject, walked ast.StringList, home ast.Home, mutates others ProjectTestsList) returns ast.StringList
+	if subject.isFile() then return walked.clone()
+	var own = ast.StringList.create(0)
+	for group in testsByProject(walked, home: home) 'projects'
+		if group.isRootedAt(subject.root) 'own'
+			own = group.rootedFiles()
+		end 'own' else 'other'
+			others.push(group.clone())
+		end 'other'
+	end 'projects'
+	return own
+end 'ownTests'
+
+// refuseOtherProjects refuses a run of a directory below which other projects hold files of tests, which compile from their
+// own roots and never from the subject's.
+function refuseOtherProjects(subject TestSubject, others ProjectTestsList) returns ExitCode
+	var named = ast.StringList.create(0)
+	for other in others 'others'
+		named.push(reportPathDisplay(other.place()))
+	end 'others'
+	return refuseTestRun("{reportPathDisplay(subject.dir)} holds files of tests of other projects, which compile from their own roots: {named.joined(separator: ", ")}; run `maxon test` on each of them, which `maxon test {reportPathDisplay(subject.dir)} --list --json` lists as `roots`")
+end 'refuseOtherProjects'
 
 // declaredTests are the tests of a parse of a file of tests, in source order; a parse that found errors adds them and holds none.
 function declaredTests(consumes parsed syntax.ParseResult, mutates errs diag.ErrorList) returns DeclaredTests
@@ -455,36 +511,30 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 		end 'parts'
 		if not named then return refuseTestRun("`--filter={value}` names no pattern")
 	end 'values'
-	let files = subject.testFiles(flags.includesManual or flags.compilesOnly)
-	let discovery = try discoverTests(files, target: options.target, debugStream: options.debugStream) otherwise return usageExitCode
+	var others = ProjectTestsList.create(0)
+	let files = ownTests(subject, walked: subject.testFiles(flags.includesManual or flags.compilesOnly), home: options.home, others: others)
+	if others.count() > 0 and not flags.listOnly then return refuseOtherProjects(subject, others: others)
+	var discovery as Discovery
+	match consumes discoverTests(files, target: options.target, debugStream: options.debugStream) 'discovered'
+		found(found) then discovery = found
+		unparsed(errs) then return unparsedExit(errs)
+	end 'discovered'
 	let total = testCount(discovery.groups)
 	var lowered = ast.StringList.create(0)
-	var activeMatches = Indices.create(0)
-	var leftOutMatches = Indices.create(0)
 	for pattern in patterns 'lowered'
 		lowered.push(pattern.toLower())
-		activeMatches.push(0)
-		leftOutMatches.push(0)
 	end 'lowered'
-	var selected = Selection.create(0)
-	for group in discovery.groups 'groups'
-		for test in group.tests 'tests'
-			selected.push(admitted(test.name, display: group.display, lowered: lowered, counts: activeMatches))
-		end 'tests'
-	end 'groups'
-	var leftSelected = Selection.create(0)
-	for test in discovery.leftOut 'leftOut'
-		leftSelected.push(admitted(test.name, display: test.display, lowered: lowered, counts: leftOutMatches))
-	end 'leftOut'
-	let leftOut = chosenCount(leftSelected)
+	let chosen = Chosen.of(discovery, lowered: lowered)
+	let selected = chosen.selected.clone()
+	let leftOut = chosenCount(chosen.leftSelected)
 	let color = colorEnabled(flags.color)
-	if flags.listOnly then return listTests(subject, discovery: discovery, selected: selected, leftSelected: leftSelected, options: options, flags: flags, color: color)
+	if flags.listOnly then return listTests(subject, discovery: discovery, chosen: chosen, others: others, lowered: lowered, options: options, flags: flags, color: color)
 	if total == 0 and discovery.leftOut.count() == 0 then return reportNothingToRun(noTestsFoundReason(subject), root: subject.root, flags: flags, color: color, exit: 1, leftOut: 0)
 	var unmatched = ast.StringList.create(0)
 	var notices = ast.StringList.create(0)
 	for k in 0 upto patterns.count() 'patterns'
-		let active = try activeMatches.get(k) otherwise panic("test: a pattern past the run's")
-		let left = try leftOutMatches.get(k) otherwise panic("test: a pattern past the run's")
+		let active = try chosen.activeMatches.get(k) otherwise panic("test: a pattern past the run's")
+		let left = try chosen.leftOutMatches.get(k) otherwise panic("test: a pattern past the run's")
 		if active == 0 and left == 0 then unmatched.push("'{patterns.get(k)}'")
 		if active == 0 and left > 0 then notices.push(leftOutNotice(left, matching: " matching '{patterns.get(k)}'", target: options.target))
 	end 'patterns'
@@ -692,58 +742,158 @@ end 'mergedByLine'
 
 // listTests is --list: the selected tests by file, those `#if` leaves out marked so, and with --build the executable built for
 // them. It fails when it lists no test in any branch.
-function listTests(subject TestSubject, discovery Discovery, selected Selection, leftSelected Selection, options Options, flags TestFlags, color bool) returns ExitCode
-	let chosen = chosenCount(selected)
-	let leftOut = chosenCount(leftSelected)
+function listTests(subject TestSubject, discovery Discovery, chosen Chosen, others ProjectTestsList, lowered ast.StringList, options Options, flags TestFlags, color bool) returns ExitCode
 	var binary = ""
-	if flags.build and chosen > 0 'build'
+	if flags.build and chosenCount(chosen.selected) > 0 'build'
 		binary = match consumes buildTestBinary(subject, groups: discovery.groups, options: options, flags: flags) 'built'
 			some(path) gives path
 			none gives ""
 		end 'built'
 		if binary == "" then return usageExitCode
 	end 'build'
-	let files = listedFiles(discovery, selected: selected, leftSelected: leftSelected)
+	let files = listedFiles(discovery, selected: chosen.selected, leftSelected: chosen.leftSelected)
+	var listed = ListedProjects.create(0)
+	if files.count() > 0 then listed.push(ListedProject.listed(subject.root.clone(), files: files.clone()))
+	for other in others 'others'
+		listed.push(listedProject(other, lowered: lowered, options: options))
+	end 'others'
 	if flags.json 'json'
 		var doc = JsonDoc.create()
-		var listed = JsonNodeIdArray.create(0)
-		for file in files 'files'
-			for test in file.tests 'tests'
-				var fields = JsonFields.new()
-				fields.text(doc, key: "file", value: file.display)
-				fields.text(doc, key: "name", value: test.name)
-				fields.text(doc, key: "symbol", value: test.symbol)
-				fields.number(doc, key: "line", value: test.line)
-				match test.index 'index'
-					some(index) then fields.text(doc, key: "select", value: "{testSelectBracket}{index}{testSelectBracket}")
-					none then fields.flag(doc, key: "leftOut", value: true)
-				end 'index'
-				listed.push(fields.object(doc))
-			end 'tests'
-		end 'files'
+		var roots = JsonNodeIdArray.create(0)
+		for project in listed 'projects'
+			roots.push(project.json(doc))
+		end 'projects'
 		var fields = JsonFields.new()
 		fields.text(doc, key: "root", value: subject.root)
 		if binary != "" then fields.text(doc, key: "binary", value: binary)
-		fields.array(doc, key: "tests", items: listed)
+		let tests = listedJson(doc, files: files)
+		fields.array(doc, key: "tests", items: tests)
+		fields.array(doc, key: "roots", items: roots)
 		print("{fields.root(doc)}\n")
 	end 'json' else 'text'
-		var listing = ""
-		var counted = 0 as Count
-		for file in files 'files'
-			listing = "{listing}{painted(file.display, code: sgrBold, color: color)}:\n"
-			for test in file.tests 'tests'
-				let mark = "" if test.index.isSome() else " {painted("({leftOutMark})", code: sgrDim, color: color)}"
-				listing = "{listing}{reportIndent}{test.name}{mark}\n"
-			end 'tests'
-			if listsBuiltTest(file) then counted = table.successor(counted)
-		end 'files'
-		listing = "{listing}\n{testCountLine(chosen, files: counted, leftOut: leftOut, mark: leftOutMark)}\n"
+		var listing = listingText(files, color: color)
 		if binary != "" then listing = "{listing} binary: {reportPathDisplay(binary)}\n"
+		let first = 1 if files.count() > 0 else 0
+		for i in first upto listed.count() 'others'
+			listing = "{listing}\n{listed.get(i).text(color)}"
+		end 'others'
 		print(listing)
 	end 'text'
-	if chosen == 0 and leftOut == 0 then return 1
-	return 0
+	for project in listed 'projects'
+		if project.listsATest() then return 0
+	end 'projects'
+	return 1
 end 'listTests'
+
+// ListedProject is a project whose tests --list names: its root and its listed files, or the root, or the directory of the
+// project file that refused it, with the text of why its tests could not be listed.
+union ListedProject
+	listed(root String, files ListedFiles)
+	refused(root String, text String)
+
+	// listsATest is whether the project lists a test in any branch.
+	function listsATest() returns bool
+		return match self 'project'
+			listed(_, files) gives files.count() > 0
+			refused(_, _) gives false
+		end 'project'
+	end 'listsATest'
+
+	function place() returns String
+		return match self 'project'
+			listed(root, _) gives root.clone()
+			refused(root, _) gives root.clone()
+		end 'project'
+	end 'place'
+
+	// json is the node of the project's entry of `roots`: its root, with its tests or with refused, the text of why not.
+	function json(mutates doc JsonDoc) returns JsonNodeId
+		var fields = JsonFields.new()
+		fields.text(doc, key: "root", value: self.place())
+		match self 'project'
+			listed(_, files) then fields.node("tests", value: listedArray(doc, files: files))
+			refused(_, text) then fields.text(doc, key: "refused", value: text)
+		end 'project'
+		return fields.object(doc)
+	end 'json'
+
+	// text is how a listing names another project below the directory: its root and its listing, or why it has none.
+	function text(color bool) returns String
+		let named = painted(reportPathDisplay(self.place()), code: sgrBold, color: color)
+		return match self 'project'
+			listed(_, files) gives "{named} is another project's root:\n{listingText(files, color: color)}"
+			refused(_, text) gives "{named} is another project, whose tests could not be listed:\n{text}"
+		end 'project'
+	end 'text'
+end 'ListedProject'
+
+typealias ListedProjects = Array with ListedProject
+
+// listedProject is the listing of another project's tests that the lowered patterns select, as `maxon test <root> --list` gives
+// it.
+function listedProject(other ProjectTests, lowered ast.StringList, options Options) returns ListedProject
+	return match other 'other'
+		rooted(root, held) gives listedRoot(root, files: held, lowered: lowered, options: options)
+		refused(dir, refusal) gives ListedProject.refused(dir.clone(), text: refusalText(refusal))
+	end 'other'
+end 'listedProject'
+
+function listedRoot(root String, files ast.StringList, lowered ast.StringList, options Options) returns ListedProject
+	return match consumes discoverTests(files, target: options.target, debugStream: options.debugStream) 'discovered'
+		found(discovery) gives ListedProject.listed(root.clone(), files: selectedListing(discovery, lowered: lowered))
+		unparsed(errs) gives ListedProject.refused(root.clone(), text: refusalText(projectfile.Refusal.coded(errs, text: "")))
+	end 'discovered'
+end 'listedRoot'
+
+function selectedListing(discovery Discovery, lowered ast.StringList) returns ListedFiles
+	let chosen = Chosen.of(discovery, lowered: lowered)
+	return listedFiles(discovery, selected: chosen.selected, leftSelected: chosen.leftSelected)
+end 'selectedListing'
+
+// listedJson are the nodes of the tests of the files, as `tests` of a listing holds them.
+function listedJson(mutates doc JsonDoc, files ListedFiles) returns JsonNodeIdArray
+	var listed = JsonNodeIdArray.create(0)
+	for file in files 'files'
+		for test in file.tests 'tests'
+			var fields = JsonFields.new()
+			fields.text(doc, key: "file", value: file.display)
+			fields.text(doc, key: "name", value: test.name)
+			fields.text(doc, key: "symbol", value: test.symbol)
+			fields.number(doc, key: "line", value: test.line)
+			match test.index 'index'
+				some(index) then fields.text(doc, key: "select", value: "{testSelectBracket}{index}{testSelectBracket}")
+				none then fields.flag(doc, key: "leftOut", value: true)
+			end 'index'
+			listed.push(fields.object(doc))
+		end 'tests'
+	end 'files'
+	return listed
+end 'listedJson'
+
+// listedArray is the node of the array of the tests of the files.
+function listedArray(mutates doc JsonDoc, files ListedFiles) returns JsonNodeId
+	let tests = listedJson(doc, files: files)
+	return doc.add(JsonNode.arrayNode(tests))
+end 'listedArray'
+
+// listingText is the text of --list of the files: each file and its tests, those `#if` leaves out marked so, and the count line.
+function listingText(files ListedFiles, color bool) returns String
+	var listing = ""
+	var counted = 0 as Count
+	var chosen = 0 as Count
+	var leftOut = 0 as Count
+	for file in files 'files'
+		listing = "{listing}{painted(file.display, code: sgrBold, color: color)}:\n"
+		for test in file.tests 'tests'
+			let mark = "" if test.index.isSome() else " {painted("({leftOutMark})", code: sgrDim, color: color)}"
+			listing = "{listing}{reportIndent}{test.name}{mark}\n"
+			if test.index.isSome() then chosen = table.successor(chosen)
+			if not test.index.isSome() then leftOut = table.successor(leftOut)
+		end 'tests'
+		if listsBuiltTest(file) then counted = table.successor(counted)
+	end 'files'
+	return "{listing}\n{testCountLine(chosen, files: counted, leftOut: leftOut, mark: leftOutMark)}\n"
+end 'listingText'
 
 function listsBuiltTest(file ListedFile) returns bool
 	for test in file.tests 'tests'

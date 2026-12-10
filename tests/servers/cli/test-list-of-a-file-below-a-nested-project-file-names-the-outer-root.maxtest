@@ -1,0 +1,30 @@
+let NestedCaseDirName = "cli-test-list-of-a-file-below-a-nested-project-file-names-the-outer-root"
+
+let NestedProgramSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let NestedTestsSource = "test 'inner passes'\n\tlet n = 1\n\tif n != 1 then panic(\"one is not one\")\nend 'inner passes'\n"
+
+let InnerTestName = "inner passes"
+
+// stagedNestedProject stages a project whose directory holds a project file declaring no target, and below it a directory that
+// holds a project file of its own and a module of tests, and is the outer directory and the file of tests.
+function stagedNestedProject() returns (FilePath, FilePath)
+	let outer = harness.freshOutsideCheckoutDir(NestedCaseDirName)
+	harness.writeStagedFile(outer.join("main.maxon"), content: NestedProgramSource)
+	harness.writeStagedFile(outer.join("outer.maxproj"), content: "")
+	let inner = harness.stagingDir("{outer.join("inner")}")
+	harness.writeStagedFile(inner.join("inner.maxproj"), content: "")
+	let tested = harness.stagingDir("{inner.join("tested")}")
+	let file = tested.join("tested.maxtest")
+	harness.writeStagedFile(file, content: NestedTestsSource)
+	return (outer, file)
+end 'stagedNestedProject'
+
+test 'test --list --json of a file below a nested project file lists it from the root the outer listing gives it'
+	let (outer, file) = stagedNestedProject()
+	let own = jsonReport([TestCommandName, "{file}", ListFlag, JsonFlag], dir: outer)
+	let whole = jsonReport([TestCommandName, "{outer}", ListFlag, JsonFlag], dir: outer)
+	harness.discardStagedDir(outer)
+	try Expect.equal(reportedRoot(own), expected: reportedRoot(whole), message: "the file is listed from the root the listing of {outer} gives it")
+	try Expect.equal(harness.joined(listedTexts(own, entry: own.root, field: NameKey), separator: ", "), expected: InnerTestName, message: "the listing of the file names its test")
+end 'test --list --json of a file below a nested project file lists it from the root the outer listing gives it'

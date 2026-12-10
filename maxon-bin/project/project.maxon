@@ -444,15 +444,14 @@ end 'isLeftOutDirectory'
 // holdsIgnoreMarker is whether a directory on disk holds the ignore marker, which keeps it and what is below it out of what
 // discovers a program, and out of what a command walks below the path it is given.
 function holdsIgnoreMarker(dir String) returns bool
-	return DiskListing.of(dir).ignored
+	return DirectoryListing.of(dir).ignored
 end 'holdsIgnoreMarker'
 
-// listDirectory sorts what a directory holds into the paths of its source files, the paths of its project files and the names
-// of the directories that may be modules, each in order. It is whether the directory holds an ignore marker.
-function listDirectory(dir String, memory SourceFiles, mutates files ast.StringList, mutates projectFiles ast.StringList, mutates dirs ast.StringList) returns bool
-	match memory.mode 'mode'
-		whole then return listMemory(dir, memory: memory.files, files: files, dirs: dirs)
-		overDisk then return listOverDisk(dir, memory: memory.files, files: files, projectFiles: projectFiles, dirs: dirs)
+// listDirectory is what a directory of the project read with memory holds.
+function listDirectory(dir String, memory SourceFiles) returns DirectoryListing
+	return match memory.mode 'mode'
+		whole gives listMemory(dir, memory: memory.files)
+		overDisk gives listOverDisk(dir, memory: memory.files)
 	end 'mode'
 end 'listDirectory'
 
@@ -460,66 +459,89 @@ end 'listDirectory'
 // files held in memory there and the directories below it that hold one, each once. A held file is the disk file at its path,
 // so it is sorted by the disk's rule: a held file of tests is no source file, and only a compile of tests adds it
 // (testFilesOf).
-function listOverDisk(dir String, memory SourceFileList, mutates files ast.StringList, mutates projectFiles ast.StringList, mutates dirs ast.StringList) returns bool
-	var ignored = listDisk(dir, files: files, projectFiles: projectFiles, dirs: dirs)
-	if memory.isEmpty() then return ignored
-	var heldFiles = ast.StringList.create(0)
-	var heldDirs = ast.StringList.create(0)
-	ignored = listMemory(dir, memory: memory, files: heldFiles, dirs: heldDirs) or ignored
-	for path in heldFiles 'files'
-		if endsWithMaxon(path) and not files.contains(path) then files.push(path.clone())
+function listOverDisk(dir String, memory SourceFileList) returns DirectoryListing
+	var listing = DirectoryListing.of(dir)
+	if memory.isEmpty() then return listing
+	let held = listMemory(dir, memory: memory)
+	for path in held.files 'files'
+		if endsWithMaxon(path) 'source'
+			if not listing.files.contains(path) then listing.files.push(path.clone())
+		end 'source' else if not listing.tests.contains(path) 'tests'
+			listing.tests.push(path.clone())
+		end 'tests'
 	end 'files'
-	for name in heldDirs 'dirs'
-		if not dirs.contains(name) then dirs.push(name.clone())
+	for name in held.dirs 'dirs'
+		if not listing.dirs.contains(name) then listing.dirs.push(name.clone())
 	end 'dirs'
-	files.sort()
-	dirs.sort()
-	return ignored
+	listing.ignored = listing.ignored or held.ignored
+	listing.sort()
+	return listing
 end 'listOverDisk'
 
-// listDisk is listDirectory of what the directory holds on disk.
-function listDisk(dir String, mutates files ast.StringList, mutates projectFiles ast.StringList, mutates dirs ast.StringList) returns bool
-	var ignored = false
-	let dirPath = try FilePath.from(dir) otherwise return false
-	let listed = try Directory.list(dirPath) otherwise FilePathArray.create(0)
-	for i in 0 upto listed.count() 'split'
-		let name = lastComponent(listed.get(i).toString()).clone()
-		let full = joinPath(dir, name: name)
-		if isDirectoryPath(full) 'd'
-			if not isLeftOutDirectoryName(name) then dirs.push(name)
-		end 'd' else if endsWithMaxon(name) 'f'
-			files.push(full)
-		end 'f' else if name.endsWith(projectFileExtension) 'p'
-			projectFiles.push(full)
-		end 'p' else if name == ignoreMarkerName 'i'
-			ignored = true
-		end 'i'
-	end 'split'
-	files.sort()
-	projectFiles.sort()
-	dirs.sort()
-	return ignored
-end 'listDisk'
-
-// DiskListing is what a directory holds on disk, sorted as listDirectory sorts it (listDisk).
-type DiskListing
+// DirectoryListing is what a directory holds, each list in order: the paths of its source files, of its files of tests and of
+// its project files, the names of the directories below it that may be modules, and whether it holds an ignore marker.
+type DirectoryListing
 	var files as ast.StringList
+	var tests as ast.StringList
 	var projectFiles as ast.StringList
 	var dirs as ast.StringList
 	var ignored as bool
 
-	static function of(dir String) returns DiskListing
-		var files = ast.StringList.create(0)
-		var projectFiles = ast.StringList.create(0)
-		var dirs = ast.StringList.create(0)
-		let ignored = listDisk(dir, files: files, projectFiles: projectFiles, dirs: dirs)
-		return DiskListing{files: files, projectFiles: projectFiles, dirs: dirs, ignored: ignored}
+	static function empty() returns DirectoryListing
+		return DirectoryListing{files: ast.StringList.create(0), tests: ast.StringList.create(0), projectFiles: ast.StringList.create(0), dirs: ast.StringList.create(0), ignored: false}
+	end 'empty'
+
+	// of is what the directory holds on disk.
+	static function of(dir String) returns DirectoryListing
+		var listing = DirectoryListing.empty()
+		let dirPath = try FilePath.from(dir) otherwise return listing
+		let listed = try Directory.list(dirPath) otherwise FilePathArray.create(0)
+		for i in 0 upto listed.count() 'split'
+			let name = lastComponent(listed.get(i).toString()).clone()
+			let full = joinPath(dir, name: name)
+			if isDirectoryPath(full) 'd'
+				if not isLeftOutDirectoryName(name) then listing.dirs.push(name)
+			end 'd' else if endsWithMaxon(name) 'f'
+				listing.files.push(full)
+			end 'f' else if endsWithMaxtest(name) 't'
+				listing.tests.push(full)
+			end 't' else if name.endsWith(projectFileExtension) 'p'
+				listing.projectFiles.push(full)
+			end 'p' else if name == ignoreMarkerName 'i'
+				listing.ignored = true
+			end 'i'
+		end 'split'
+		listing.sort()
+		return listing
 	end 'of'
 
-	function sameAs(other DiskListing) returns bool
-		return ignored == other.ignored and sameStrings(files, b: other.files) and sameStrings(projectFiles, b: other.projectFiles) and sameStrings(dirs, b: other.dirs)
+	function sort(mutates self)
+		files.sort()
+		tests.sort()
+		projectFiles.sort()
+		dirs.sort()
+	end 'sort'
+
+	// holdsModuleFiles is whether the directory holds a file of source or of tests, either of which makes it a module of its
+	// project: a compile of tests adds the files of tests to the modules discovery found, so a directory of tests alone is one.
+	function holdsModuleFiles() returns bool
+		return files.count() > 0 or tests.count() > 0
+	end 'holdsModuleFiles'
+
+	// testFiles are the files of tests, those that are run by hand only when includesManual.
+	function testFiles(includesManual bool) returns ast.StringList
+		var found = ast.StringList.create(0)
+		for file in tests 'tests'
+			if includesManual or not isManualTestFile(file) then found.push(file.clone())
+		end 'tests'
+		return found
+	end 'testFiles'
+
+	function sameAs(other DirectoryListing) returns bool
+		let sameFiles = sameStrings(files, b: other.files) and sameStrings(tests, b: other.tests)
+		return ignored == other.ignored and sameFiles and sameStrings(projectFiles, b: other.projectFiles) and sameStrings(dirs, b: other.dirs)
 	end 'sameAs'
-end 'DiskListing'
+end 'DirectoryListing'
 
 // sameStrings is whether a and b hold the same texts in the same order.
 export function sameStrings(a ast.StringList, b ast.StringList) returns bool
@@ -533,15 +555,15 @@ end 'sameStrings'
 // ListedDirectory is a directory at or under a project's root as the walk of its discovery listed it on disk.
 export type ListedDirectory
 	export var path as String
-	var listing as DiskListing
+	var listing as DirectoryListing
 
-	static function make(consumes path String, consumes listing DiskListing) returns ListedDirectory
+	static function make(consumes path String, consumes listing DirectoryListing) returns ListedDirectory
 		return ListedDirectory{path: path, listing: listing}
 	end 'make'
 
 	// listsTheSameNow is whether the directory lists on disk what it listed then: no file or directory below it came or went.
 	export function listsTheSameNow() returns bool
-		return listing.sameAs(DiskListing.of(path))
+		return listing.sameAs(DirectoryListing.of(path))
 	end 'listsTheSameNow'
 end 'ListedDirectory'
 
@@ -556,7 +578,7 @@ export function listedUnder(dir String) returns ListedDirectories
 end 'listedUnder'
 
 function addListedUnder(dir String, mutates found ListedDirectories)
-	let listing = DiskListing.of(dir)
+	let listing = DirectoryListing.of(dir)
 	let ignored = listing.ignored
 	let below = listing.dirs.clone()
 	found.push(ListedDirectory.make(dir.clone(), listing: listing))
@@ -678,12 +700,10 @@ export function isWithinPath(path String, root String) returns bool
 	return pathBelow(path, dir: root).isSome()
 end 'isWithinPath'
 
-// listMemory is listDirectory for the files that are held in memory, which a program names itself, and so a file of
-// tests too: the paths of the source files in dir, and the names of
-// the directories below it that hold a file, each in order. It is whether dir holds an ignore marker. A project held in
-// memory is the one project, so it has no project files.
-function listMemory(dir String, memory SourceFileList, mutates files ast.StringList, mutates dirs ast.StringList) returns bool
-	var ignored = false
+// listMemory is listDirectory for the files that are held in memory, which a program names itself, and so its files of
+// tests are among its source files. A project held in memory is the one project, so it has no project files.
+function listMemory(dir String, memory SourceFileList) returns DirectoryListing
+	var listing = DirectoryListing.empty()
 	let base = absolutePath(dir)
 	for i in 0 upto memory.count() 'each'
 		let path = memory.get(i).path.clone()
@@ -694,16 +714,15 @@ function listMemory(dir String, memory SourceFileList, mutates files ast.StringL
 		let names = rest.split(ast.hostSeparator())
 		let name = try names.first() otherwise panic("project: a path below a directory with no name")
 		if names.count() > 1 'below'
-			if not dirs.contains(name) then dirs.push(name.clone())
+			if not listing.dirs.contains(name) then listing.dirs.push(name.clone())
 		end 'below' else if isSourceFile(path) 'source'
-			files.push(path)
+			listing.files.push(path)
 		end 'source' else if name == ignoreMarkerName 'marker'
-			ignored = true
+			listing.ignored = true
 		end 'marker'
 	end 'each'
-	files.sort()
-	dirs.sort()
-	return ignored
+	listing.sort()
+	return listing
 end 'listMemory'
 
 // holdsPath is whether list names the place that path names, however either spells it (samePath).
@@ -725,19 +744,17 @@ end 'holdsDirectory'
 
 function scanDirectory(mutates nodes DiscDirList, consumes dir String, consumes modPath String, isRoot bool, memory SourceFiles, mutates errs diag.ErrorList) returns Option with Count
 	if not holdsDirectory(memory, dir: dir) then return Option.none
-	var rawFiles = ast.StringList.create(0)
-	var rawProjects = ast.StringList.create(0)
-	var rawDirs = ast.StringList.create(0)
-	let ignored = listDirectory(dir, memory: memory, files: rawFiles, projectFiles: rawProjects, dirs: rawDirs)
-	if ignored and not isRoot then return Option.none
+	var listing = listDirectory(dir, memory: memory)
+	if listing.ignored and not isRoot then return Option.none
+	let holdsModuleFiles = listing.holdsModuleFiles()
 	let myIdx = nodes.count()
 	nodes.push(DiscoveredDir.make(modPath.clone(), dir: dir.clone()))
-	nodes.get(myIdx).filePaths = rawFiles
-	nodes.get(myIdx).projectFiles = rawProjects
+	nodes.get(myIdx).filePaths = exchange(listing.files, value: ast.StringList.create(0))
+	nodes.get(myIdx).projectFiles = exchange(listing.projectFiles, value: ast.StringList.create(0))
 	var childNames = ast.StringList.create(0)
 	var childIdxs = CountList.create(0)
-	for i in 0 upto rawDirs.count() 'eachSub'
-		let subName = rawDirs.get(i).clone()
+	for i in 0 upto listing.dirs.count() 'eachSub'
+		let subName = listing.dirs.get(i).clone()
 		var childModPath = subName.clone()
 		if modPath != "" then childModPath = "{modPath}.{subName}"
 		let childDir = joinPath(dir, name: subName)
@@ -746,7 +763,7 @@ function scanDirectory(mutates nodes DiscDirList, consumes dir String, consumes 
 			none then break
 		end 'res'
 	end 'eachSub'
-	let emptyMod = (not isRoot) and (try nodes.get(myIdx) otherwise panic("nodes: index out of range")).filePaths.count() == 0 and childIdxs.count() == 0
+	let emptyMod = (not isRoot) and not holdsModuleFiles and childIdxs.count() == 0
 	(try nodes.get(myIdx) otherwise panic("nodes: index out of range")).subNames = childNames
 	(try nodes.get(myIdx) otherwise panic("nodes: index out of range")).children = childIdxs
 	if emptyMod then return Option.none
@@ -816,6 +833,25 @@ export function nearestProjectFile(dir String) returns Option with String
 	end 'up'
 	return Option.none
 end 'nearestProjectFile'
+
+// governingProjectFile is the project file of the outermost directory, from the absolute path dir upward, that holds one: projects
+// do not nest, so a project file below another is no project's, and a path below both is part of the outer project.
+export function governingProjectFile(dir String) returns Option with String
+	var at = dir.clone()
+	var governing = ""
+	while true 'outward'
+		match consumes nearestProjectFile(at) 'here'
+			some(file) then governing = file
+			none then break 'outward'
+		end 'here'
+		match consumes enclosingDirectory(parentDir(governing)) 'above'
+			some(parent) then at = parent
+			none then break 'outward'
+		end 'above'
+	end 'outward'
+	if governing == "" then return Option.none
+	return Option.some(governing)
+end 'governingProjectFile'
 
 // pushNestedProject reports the project file nested, which lies below the project of the project file outer.
 function pushNestedProject(mutates errs diag.ErrorList, consumes nested String, outer String)
@@ -1346,47 +1382,11 @@ export function discoverRuntime(mutates p ast.Project)
 	var m = ast.Module.new(0 as diag.ModuleID, path: ast.runtimeQualifier, text: "", files: ast.FileSpanList.create(0))
 	m.dir = dir.clone()
 	m.tier.isRuntime = true
-	var listing = DiskListing.of(dir)
+	var listing = DirectoryListing.of(dir)
 	m.filePaths = exchange(listing.files, value: ast.StringList.create(0))
 	let mid = ast.addModule(p, m: m)
 	p.rootModule = mid
 end 'discoverRuntime'
-
-// holdsSource is whether the directory dir holds a file of source, which makes it a module of a project.
-function holdsSource(dir String) returns bool
-	return DiskListing.of(dir).files.count() > 0
-end 'holdsSource'
-
-// testFilesIn are the files of tests that the directory dir holds, in order, those that are run by hand only when
-// includesManual.
-function testFilesIn(dir String, includesManual bool) returns ast.StringList
-	var found = ast.StringList.create(0)
-	let dirPath = try FilePath.from(dir) otherwise return found
-	let listed = try Directory.list(dirPath) otherwise FilePathArray.create(0)
-	for i in 0 upto listed.count() 'each'
-		let name = lastComponent(listed.get(i).toString()).clone()
-		if endsWithMaxtest(name) and (includesManual or not isManualTestFile(name)) 'test'
-			found.push(joinPath(dir, name: name))
-		end 'test'
-	end 'each'
-	found.sort()
-	return found
-end 'testFilesIn'
-
-// holdsModuleTests is whether the directory at path is a module (it holds source) of which it or a module under it holds a
-// file of tests: what `test` runs the tests of, where a directory of the corpus holds programs and no file of tests.
-export function holdsModuleTests(path String) returns bool
-	return isDirectoryPath(path) and holdsSource(path) and testsBelow(path)
-end 'holdsModuleTests'
-
-function testsBelow(dir String) returns bool
-	if testFilesIn(dir, includesManual: true).count() > 0 then return true
-	let listing = DiskListing.of(dir)
-	for name in listing.dirs 'below'
-		if testsBelow(joinPath(dir, name: name)) then return true
-	end 'below'
-	return false
-end 'testsBelow'
 
 // sourceFilesUnder are the paths of the source files of the modules at and under dir, in the order discovery walks them: a
 // directory's own files, then each directory below it that may be a module, by name, none under an ignore marker.
@@ -1408,7 +1408,7 @@ function addFilesUnder(dir String, tests bool, includesManual bool, mutates foun
 	for listed in listedUnder(dir) 'listed'
 		if listed.listing.ignored then continue 'listed'
 		if tests 'tests'
-			found.append(testFilesIn(listed.path, includesManual: includesManual))
+			found.append(listed.listing.testFiles(includesManual))
 		end 'tests' else 'sources'
 			found.append(listed.listing.files.clone())
 		end 'sources'
@@ -1416,12 +1416,12 @@ function addFilesUnder(dir String, tests bool, includesManual bool, mutates foun
 end 'addFilesUnder'
 
 // sourceRootOf is the root of the project that the module at dir is part of where no project file names it: the directory
-// above which no directory holds source, as the modules of a project are the directories under its root that do, or the
-// directory that holds a project file, so that the source beside a project is never part of it.
+// above which no directory holds source or tests, as the modules of a project are the directories under its root that do, or
+// the directory that holds a project file, so that the source beside a project is never part of it.
 export function sourceRootOf(dir String) returns String
 	var root = dir.clone()
 	var above = parentDir(root)
-	while above != root and above != "." and projectFilesIn(root).count() == 0 and holdsSource(above) 'up'
+	while above != root and above != "." and projectFilesIn(root).count() == 0 and DirectoryListing.of(above).holdsModuleFiles() 'up'
 		root = above
 		above = parentDir(root)
 	end 'up'
@@ -1471,16 +1471,13 @@ export function mayChangeFile(root String, path String) returns bool
 	return samePath(path, b: root)
 end 'mayChangeFile'
 
-// manualTestFilesUnder are the files of tests that are run by hand in the directory dir and in the directories below it, in order.
+// manualTestFilesUnder are the files of tests that are run by hand of the modules at and under dir, in the order discovery
+// walks them (testFilesUnder).
 export function manualTestFilesUnder(dir String) returns ast.StringList
 	var found = ast.StringList.create(0)
-	for file in testFilesIn(dir, includesManual: true) 'files'
+	for file in testFilesUnder(dir, includesManual: true) 'files'
 		if isManualTestFile(file) then found.push(file.clone())
 	end 'files'
-	let listing = DiskListing.of(dir)
-	for below in listing.dirs 'below'
-		found.append(manualTestFilesUnder(joinPath(dir, name: below)))
-	end 'below'
 	return found
 end 'manualTestFilesUnder'
 
@@ -1539,7 +1536,7 @@ function testFilesOf(dir String, files SourceFiles, includesManual bool) returns
 end 'testFilesOf'
 
 function testFilesOverDisk(dir String, memory SourceFileList, includesManual bool) returns ast.StringList
-	var found = testFilesIn(dir, includesManual: includesManual)
+	var found = DirectoryListing.of(dir).testFiles(includesManual)
 	for held in memory 'held'
 		let tested = endsWithMaxtest(held.path) and (includesManual or not isManualTestFile(held.path))
 		if tested and samePath(parentDir(held.path), b: dir) and not holdsPath(found, path: held.path) then found.push(held.path.clone())

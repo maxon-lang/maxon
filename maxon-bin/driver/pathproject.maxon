@@ -2,53 +2,205 @@
 // a file of tests given to `test`, `check`, `fix`, `qualify` or `rename`. A project file is a program, so the source root it names
 // is learned by running its targets, as `test <target>` does.
 
-// PathProject is the project a path is part of: the absolute root it is read from, or the refusal of the project file above it.
+// PathProject is the project a path is part of: the absolute root it is read from, or the refusal of the project file above it,
+// with that project file's directory.
 union PathProject
 	rooted(root String)
-	refused(refusal projectfile.Refusal)
+	refused(refusal projectfile.Refusal, dir String)
+
+	// isSameProject is whether other is the project of the same root, or the refusal of the project file of the same directory.
+	function isSameProject(other PathProject) returns bool
+		return match self 'own'
+			rooted(root) gives other.isRootedAt(root)
+			refused(_, dir) gives other.isRefusedAt(dir)
+		end 'own'
+	end 'isSameProject'
+
+	function isRootedAt(at String) returns bool
+		return match self 'placed'
+			rooted(root) gives project.samePath(root, b: at)
+			refused(_, _) gives false
+		end 'placed'
+	end 'isRootedAt'
+
+	function isRefusedAt(at String) returns bool
+		return match self 'placed'
+			rooted(_) gives false
+			refused(_, dir) gives project.samePath(dir, b: at)
+		end 'placed'
+	end 'isRefusedAt'
 end 'PathProject'
 
-// projectOfPath is the one decision of the project a path is part of. Below the nearest directory at or above it that holds a
-// project file, it is the first source root, in the order the targets are declared, that holds the path, or that directory
-// where the project file declares no target; with no project file above, it is the directories above the path that hold
-// source (project.sourceRootOf).
+// ProjectRoots is what a project file decides for every path below it: the roots its targets describe, in the order they are
+// declared (its own directory where it declares no target), or its refusal.
+union ProjectRoots
+	described(projectFile String, roots ast.StringList)
+	refused(refusal projectfile.Refusal)
+end 'ProjectRoots'
+
+typealias ProjectRootsList = Array with ProjectRoots
+
+// RootDecisions decides the projects of many paths, running each project file once: what each project file decided, by its
+// directory.
+type RootDecisions
+	var home as ast.Home
+	var decided as ProjectRootsList
+	var byDir as table.StringMap with Count
+
+	static function make(home ast.Home) returns RootDecisions
+		return RootDecisions{home: home.clone(), decided: ProjectRootsList.create(0), byDir: table.StringMap.new()}
+	end 'make'
+
+	// projectOf is the one decision of the project a path is part of. Below the outermost directory at or above it that holds a
+	// project file (project.governingProjectFile), it is the first source root, in the order the targets are declared, that
+	// holds the path, or that directory where the project file declares no target; with no project file above, it is the
+	// directories above the path that hold source (project.sourceRootOf).
+	function projectOf(mutates self, path String) returns PathProject
+		let full = project.absolutePath(path)
+		let start = full.clone() if project.isDirectoryPath(full) else project.parentDir(full)
+		return match consumes project.governingProjectFile(start) 'marked'
+			some(file) gives self.placedBelow(path, dir: project.parentDir(file))
+			none gives PathProject.rooted(project.sourceRootOf(start))
+		end 'marked'
+	end 'projectOf'
+
+	function placedBelow(mutates self, path String, dir String) returns PathProject
+		var at as Count
+		var index = decided.count()
+		if byDir.find(dir, slot: at) 'known'
+			index = byDir.valueAt(at)
+		end 'known' else 'decided'
+			decided.push(projectRootsIn(dir, home: home))
+			byDir.insert(dir.clone(), value: index)
+		end 'decided'
+		return rootOfPath(path, roots: try decided.get(index) otherwise panic("projectOfPath: a decision past the list"), dir: dir)
+	end 'placedBelow'
+end 'RootDecisions'
+
+// projectOfPath is the project of one path (RootDecisions.projectOf).
 function projectOfPath(path String, home ast.Home) returns PathProject
-	let full = project.absolutePath(path)
-	let start = full.clone() if project.isDirectoryPath(full) else project.parentDir(full)
-	return match consumes project.nearestProjectFile(start) 'marked'
-		some(file) gives describedProjectOf(path, dir: project.parentDir(file), home: home)
-		none gives PathProject.rooted(project.sourceRootOf(start))
-	end 'marked'
+	var decisions = RootDecisions.make(home)
+	return decisions.projectOf(path)
 end 'projectOfPath'
 
-// describedProjectOf is the project of path below the project file of dir.
-function describedProjectOf(path String, dir String, home ast.Home) returns PathProject
+// projectRootsIn is what the project file of dir decides: it runs the sources step of each target, in their order.
+function projectRootsIn(dir String, home ast.Home) returns ProjectRoots
 	return match consumes projectfile.rosterIn(dir, extension: project.projectFileExtension) 'roster'
-		declared(projectFile, targets) gives rootAmongTargets(path, projectFile: projectFile, targets: targets, home: home)
-		refused(refusal) gives PathProject.refused(refusal)
+		declared(projectFile, targets) gives describedRoots(projectFile, targets: targets, home: home)
+		refused(refusal) gives ProjectRoots.refused(refusal)
 		noProjectFile panic("projectOfPath: {dir} holds no project file, where the climb found one")
 	end 'roster'
-end 'describedProjectOf'
+end 'projectRootsIn'
 
-// rootAmongTargets runs the sources step of each target of the project file, in their order, and is the first root they
-// describe that holds path.
-function rootAmongTargets(path String, projectFile String, targets projectfile.DeclaredTargets, home ast.Home) returns PathProject
+function describedRoots(projectFile String, targets projectfile.DeclaredTargets, home ast.Home) returns ProjectRoots
 	let dir = project.parentDir(projectFile)
-	if targets.isEmpty() then return PathProject.rooted(dir.clone())
 	var roots = ast.StringList.create(0)
+	if targets.isEmpty() then roots.push(dir.clone())
 	for target in targets 'targets'
 		match consumes describedThroughSteps(projectfile.sourcesStep(projectFile, target: target.name, dir: dir), home: home, streams: forwardedStreams(), hold: Option.none) 'step'
 			resolved(described) then roots.push(project.absolutePath(projectfile.sourceOf(described)))
-			refused(refusal, _) then return PathProject.refused(refusal)
+			refused(refusal, _) then return ProjectRoots.refused(refusal)
 			ended(_) then panic("projectOfPath: the runs of a build's sources describe a build or are refused, and never end as a task does")
 			stopped then panic("projectOfPath: a command-line build is never stopped")
 		end 'step'
 	end 'targets'
+	return ProjectRoots.described(projectFile.clone(), roots: roots)
+end 'describedRoots'
+
+// rootOfPath is the first of the roots that holds path, which lies below the project file of dir.
+function rootOfPath(path String, roots ProjectRoots, dir String) returns PathProject
+	return match roots 'roots'
+		described(projectFile, held) gives rootAmong(path, projectFile: projectFile, roots: held, dir: dir)
+		refused(refusal) gives PathProject.refused(refusal.clone(), dir: dir.clone())
+	end 'roots'
+end 'rootOfPath'
+
+function rootAmong(path String, projectFile String, roots ast.StringList, dir String) returns PathProject
 	return match consumes projectfile.firstRootHolding(roots, path: path) 'holder'
 		some(root) gives PathProject.rooted(root)
-		none gives PathProject.refused(projectfile.outsideRoots(path, projectFile: projectFile, roots: roots))
+		none gives PathProject.refused(projectfile.outsideRoots(path, projectFile: projectFile, roots: roots), dir: dir.clone())
 	end 'holder'
-end 'rootAmongTargets'
+end 'rootAmong'
+
+// ProjectTests are the files of tests below a directory that one project holds: the files of a root, or the refusal of the
+// project file of dir, which roots none of them.
+union ProjectTests
+	rooted(root String, files ast.StringList)
+	refused(dir String, refusal projectfile.Refusal)
+
+	function isRootedAt(at String) returns bool
+		return match self 'tests'
+			rooted(root, _) gives project.samePath(root, b: at)
+			refused(_, _) gives false
+		end 'tests'
+	end 'isRootedAt'
+
+	// rootedFiles are the files of a root's tests; a refusal holds none.
+	function rootedFiles() returns ast.StringList
+		return match self 'tests'
+			rooted(_, files) gives files.clone()
+			refused(dir, _) panic("test: the project file of {dir} refused its tests, which no root holds")
+		end 'tests'
+	end 'rootedFiles'
+
+	// place is the root of the tests, or the directory of the project file that refused them.
+	function place() returns String
+		return match self 'tests'
+			rooted(root, _) gives root.clone()
+			refused(dir, _) gives dir.clone()
+		end 'tests'
+	end 'place'
+end 'ProjectTests'
+
+typealias ProjectTestsList = Array with ProjectTests
+
+typealias PathProjects = Array with PathProject
+
+typealias GroupOfDir = table.StringMap with Count
+
+// testsByProject are the files of tests grouped by the project each is part of (RootDecisions.projectOf of its directory), in
+// the order the files first meet each project, and each project's files in their order.
+function testsByProject(files ast.StringList, home ast.Home) returns ProjectTestsList
+	var decisions = RootDecisions.make(home)
+	var projects = PathProjects.create(0)
+	var groupOfDir = GroupOfDir.new()
+	var groupOfFile = Indices.create(0)
+	for file in files 'files'
+		let dir = project.parentDir(file)
+		var slot as Count
+		if groupOfDir.find(dir, slot: slot) 'known'
+			groupOfFile.push(groupOfDir.valueAt(slot))
+		end 'known' else 'decided'
+			let at = indexOfProject(projects, placed: decisions.projectOf(dir))
+			groupOfDir.insert(dir.clone(), value: at)
+			groupOfFile.push(at)
+		end 'decided'
+	end 'files'
+	var groups = ProjectTestsList.create(0)
+	var at = 0 as Count
+	for placed in projects 'projects'
+		var held = ast.StringList.create(0)
+		for i in 0 upto files.count() 'files'
+			if (try groupOfFile.get(i) otherwise panic("test: a file past the run's")) == at then held.push(files.get(i).clone())
+		end 'files'
+		match placed 'placed'
+			rooted(root) then groups.push(ProjectTests.rooted(root.clone(), files: held))
+			refused(refusal, dir) then groups.push(ProjectTests.refused(dir.clone(), refusal: refusal.clone()))
+		end 'placed'
+		at = table.successor(at)
+	end 'projects'
+	return groups
+end 'testsByProject'
+
+// indexOfProject is the index of the project placed among projects, where it is added when they hold none that is the same:
+// the same root, or a refusal by the project file of the same directory.
+function indexOfProject(mutates projects PathProjects, consumes placed PathProject) returns Count
+	for i in 0 upto projects.count() 'projects'
+		if projects.get(i).isSameProject(placed) then return i
+	end 'projects'
+	projects.push(placed)
+	return projects.count() - 1
+end 'indexOfProject'
 
 // TestsRootOfPath is where a command that loads the program at a path reads a file of tests from: the root of the project it is
 // part of (projectOfPath), none for any other path, which is its program's own root, or the refusal that stops the command.
@@ -61,7 +213,7 @@ function testsRootOfPath(path String, home ast.Home) returns TestsRootOfPath
 	if not project.endsWithMaxtest(path) then return TestsRootOfPath.found(Option.none)
 	return match consumes projectOfPath(path, home: home) 'project'
 		rooted(root) gives TestsRootOfPath.found(Option.some(root))
-		refused(refusal) gives TestsRootOfPath.refused(refusal)
+		refused(refusal, _) gives TestsRootOfPath.refused(refusal)
 	end 'project'
 end 'testsRootOfPath'
 

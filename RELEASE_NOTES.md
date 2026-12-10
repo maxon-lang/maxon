@@ -34,12 +34,15 @@ release's version as its heading when the release is cut.
   Fix: match `busy` where a program matched `accessDenied` for an executable it ran, or delete it with
   `Directory.removeTree(path, waitForBusy: WaitDeadline.within(ms))`.
 - A directory given to `maxon test`, and a `.maxtest` file given to `test`, `check`, `fix`, `qualify` or `rename`, is compiled
-  from the first source root that a target of the nearest `.maxproj` file above it describes and that holds it, so its tests
-  name the project's modules as its build does. `test src/lib`, in a project whose `app.maxproj` builds `src` and whose
-  directory holds source beside `src`, was compiled from the project file's directory, where the module is `src.lib`; it is now
-  compiled from `src`, where it is `lib`. A path that no target's root holds is refused with `E1905`, which names the roots,
-  and a project file that does not compile refuses the run.
-  Fix: qualify names from the root the target builds.
+  from the first source root that a target of the outermost `.maxproj` file above it describes and that holds it (a project
+  file below another is no project's), so its tests name the project's modules as its build does. `test src/lib`, in a
+  project whose `app.maxproj` builds `src` and whose directory holds source beside `src`, was compiled from the project file's
+  directory, where the module is `src.lib`; it is now compiled from `src`, where it is `lib`. A path that no target's root
+  holds is refused with `E1905`, which names the roots, and a project file that does not compile refuses the run. A run of a
+  directory below which other projects hold files of tests compiled them all from the directory's root; it is now refused
+  (exit 2), naming those projects' roots.
+  Fix: qualify names from the root the target builds, and run `maxon test` on each root the refusal names
+  (`maxon test <dir> --list --json` lists them as `roots`).
 - `SampleTimer.wait()` parks the calling green thread until its deadline, as `sleep` does, where it blocked the thread, so
   the other coroutines of its strand run between the samples (a drain of the sampled child's output started with `async`,
   which a child that writes more than a pipe holds needs to end). Its deadlines are on the clock of `Clock.nowNanos()` on

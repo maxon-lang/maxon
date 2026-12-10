@@ -1,0 +1,52 @@
+let ProjectsCaseDirName = "cli-test-of-a-directory-of-projects-names-each-root"
+
+let ProjectProgramSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let ProjectNames = ["alpha", "bravo"]
+
+// ToolDirName is a directory that every walk below a path leaves out, as it leaves out what `maxon test` stages.
+let ToolDirName = ".maxon"
+
+let CopiedProjectName = "copied"
+
+// stagedProjects stages a directory that holds no source and two projects, each a project file declaring no target, a program
+// and a file of one test named for the project, and below `.maxon` a third, and is the directory.
+function stagedProjects() returns FilePath
+	let dir = harness.freshOutsideCheckoutDir(ProjectsCaseDirName)
+	for name in ProjectNames 'projects'
+		stageProject(dir.join(name), name: name)
+	end 'projects'
+	stageProject(harness.stagingDir("{dir.join(ToolDirName)}").join(CopiedProjectName), name: CopiedProjectName)
+	return dir
+end 'stagedProjects'
+
+function stageProject(at FilePath, name String)
+	let root = harness.stagingDir("{at}")
+	harness.writeStagedFile(root.join("{name}.maxproj"), content: "")
+	harness.writeStagedFile(root.join("main.maxon"), content: ProjectProgramSource)
+	harness.writeStagedFile(root.join("{name}.maxtest"), content: "test '{testNameOf(name)}'\n\tlet n = 1\n\tif n != 1 then panic(\"one is not one\")\nend '{testNameOf(name)}'\n")
+end 'stageProject'
+
+function testNameOf(project String) returns String
+	return "{project} passes"
+end 'testNameOf'
+
+test 'test --list --json of a directory of projects names each root with its tests, and none below .maxon'
+	let dir = stagedProjects()
+	let listing = jsonReport([TestCommandName, "{dir}", ListFlag, JsonFlag], dir: dir)
+	harness.discardStagedDir(dir)
+	var expected = StringArray.create(0)
+	for name in ProjectNames 'projects'
+		expected.push("{dir.join(name)}: {testNameOf(name)}")
+	end 'projects'
+	try Expect.equal(harness.joined(listedRoots(listing), separator: "; "), expected: harness.joined(expected, separator: "; "), message: "the listing of {dir} names the root of each project below it and its test")
+	try Expect.equal(listedTexts(listing, entry: listing.root, field: NameKey).count(), expected: 0, message: "{dir}, which holds no source, lists no test of its own")
+end 'test --list --json of a directory of projects names each root with its tests, and none below .maxon'
+
+test 'a run of a directory of projects is refused, naming their roots'
+	let dir = stagedProjects()
+	let ran = harness.spawnCompiler([TestCommandName, "{dir}"], staged: dir)
+	harness.discardStagedDir(dir)
+	try Expect.equal(ran.exitCode(), expected: RefusedExitCode, message: "the run of {dir} is refused: {ran.stdout}{ran.stderr}")
+	try Expect.isTrue(ran.stderr.contains(": {harness.joined(ProjectNames, separator: ", ")};"), message: "the refusal names the roots of the projects: {ran.stderr}")
+end 'a run of a directory of projects is refused, naming their roots'

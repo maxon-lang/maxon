@@ -35,6 +35,14 @@ let positionsMoved = "moved"
 
 let fenceMark = "```"
 
+// frontMatterFence opens a spec file's front matter on its first line and closes it, and featureKey names the feature the file
+// specifies there.
+let frontMatterFence = "---"
+
+let featureKey = "feature"
+
+let frontMatterSeparator = ":"
+
 let sourceFence = "maxon"
 
 let exitFence = "exitcode"
@@ -425,6 +433,32 @@ function parseSpec(text String) returns SpecParse
 	if reading then tests.push(current)
 	return SpecParse.ok(tests)
 end 'parseSpec'
+
+// frontMatterField is the value of the field key of the front matter that opens text: the `key: value` lines between a first
+// line of frontMatterFence and the next one.
+function frontMatterField(text String, key String) returns Option with String
+	let n = text.byteLength()
+	let prefix = "{key}{frontMatterSeparator}"
+	var lineStart = 0 as Count
+	var opened = false
+	while lineStart < n 'lines'
+		var lineEnd = lineStart
+		while lineEnd < n and text.byteAt(lineEnd) != newlineByte 'scan'
+			lineEnd = offsetBy(lineEnd, by: 1)
+		end 'scan'
+		let line = text.sliceBytes(lineStart, endPos: lineEnd).trimEnd()
+		if line == frontMatterFence 'fence'
+			if opened then return Option.none
+			opened = true
+		end 'fence' else if not opened 'noFrontMatter'
+			return Option.none
+		end 'noFrontMatter' else if line.startsWith(prefix) 'field'
+			return Option.some(trimSpace(line.sliceBytes(prefix.byteLength(), endPos: line.byteLength())).clone())
+		end 'field'
+		lineStart = offsetBy(lineEnd, by: 1)
+	end 'lines'
+	return Option.none
+end 'frontMatterField'
 
 function specRefusalReason(path String, line Option with Count, reason String) returns String
 	return match line 'at'
@@ -1739,7 +1773,7 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 		let refusal = replayRefusal(jobs, kept: kept)
 		if refusal.isSome() then return refusedReplay(refusal.unwrap())
 	end 'replayed'
-	if options.lists then return listSpecs(specsDirectory(root), jobs: jobs, tally: tally)
+	if options.lists then return listSpecs(specsDirectory(root), jobs: jobs, files: files, tally: tally)
 	if leavesNoneToRun(jobs) then return takenWithoutRun(tally, jobs: jobs)
 	let directory = specRunDirectory(root)
 	let made = try FilePath.from(directory) otherwise panic("test: the run's directory {directory} is not a path")
@@ -1970,16 +2004,17 @@ function refusedListing(flags ast.StringList) returns ExitCode
 end 'refusedListing'
 
 // ListedSpec is a test that --list of a run of the spec files names: its spec file, its marker's line, its key in a file of
-// kept results, and why the run leaves it out, or none where the run runs it.
+// kept results, the feature its spec file's front matter names, and why the run leaves it out, or none where the run runs it.
 type ListedSpec
 	var file as String
 	var name as String
 	var line as Count
 	var key as String
+	var feature as Option with String
 	var leftOut as Option with String
 
-	static function make(job SpecJob, consumes leftOut Option with String) returns ListedSpec
-		return ListedSpec{file: keyFile(job.key), name: job.test.name.clone(), line: job.test.line, key: job.key.clone(), leftOut: leftOut}
+	static function make(job SpecJob, consumes feature Option with String, consumes leftOut Option with String) returns ListedSpec
+		return ListedSpec{file: keyFile(job.key), name: job.test.name.clone(), line: job.test.line, key: job.key.clone(), feature: feature, leftOut: leftOut}
 	end 'make'
 end 'ListedSpec'
 
@@ -1991,12 +2026,12 @@ let specLeftOutMark = "left out"
 
 // listSpecs is --list of a run of the spec files of the directory specs: each test that the run selects, in the run's order,
 // marked with the reason where the run leaves it out.
-function listSpecs(specs String, jobs Jobs, tally SpecRun) returns ExitCode
+function listSpecs(specs String, jobs Jobs, files SpecFiles, tally SpecRun) returns ExitCode
 	var listed = ListedSpecs.create(0)
 	for job in jobs 'each'
 		match job 'job'
 			corpus(_) then panic("test: a program of the corpus in a listing of the spec files")
-			spec(value) then listed.push(ListedSpec.make(value, leftOut: listedLeftOut(tally, job: value)))
+			spec(value) then listed.push(ListedSpec.make(value, feature: (try files.get(value.file) otherwise panic("test: a listed test of no spec file")).feature.clone(), leftOut: listedLeftOut(tally, job: value)))
 		end 'job'
 	end 'each'
 	if tally.options.json 'json'
@@ -2024,6 +2059,10 @@ function listedSpecsJson(specs String, listed ListedSpecs) returns String
 		fields.number(doc, key: "line", value: test.line)
 		fields.text(doc, key: "key", value: test.key)
 		fields.text(doc, key: "label", value: specLabel(fileStem(test.file), test: test.name))
+		match test.feature 'feature'
+			some(feature) then fields.text(doc, key: "feature", value: feature)
+			none then break
+		end 'feature'
 		match test.leftOut 'leftOut'
 			some(reason) then fields.text(doc, key: "leftOut", value: reason)
 			none then break
