@@ -65,10 +65,10 @@ Run it in the worktree of the branch to land, with the work committed (a changed
       conflict in a file a tool merges is resolved by it (`specs/passed.txt` and `skips.tsv`: the union of the rows, none that
       a side deleted, the scopes of a row both sides hold united; the self compile times: the rows of both sides; a
       `*_gen.*` file: main's copy, written again);
-   2. takes the **landing lock**, the branch `land-lock` of origin, whose commit says `<machine> <branch> <UTC time>`. A lock
-      held by another is waited for (the holder is printed every 15 s, for at most `--wait`, 20 minutes, then it exits 1);
-      one older than 15 minutes is stale and is broken, saying whose it was. If origin refuses to create the branch (the
-      cloud agent may push only its own), it says so and lands without the lock;
+   2. takes the **landing lock**, the branch `land-lock` of origin ("The landing lock" below). A lock held by another is
+      waited for (the holder is printed every 15 s, for at most `--wait`, 20 minutes, then it exits 1, saying to land again
+      later); one older than 15 minutes is stale and is broken, saying whose it was. If origin refuses to move the branch at
+      all (an agent that may push only its own branches), it says so and lands without the lock;
    3. fetches. If main is where 2.1 rebased onto, or gained only rows of the self compile times since, it rebases over them
       and pushes, `git push origin HEAD:main`, fast-forward only. If main gained anything else, or main refuses the push, it
       lets the lock go and starts the next round;
@@ -114,16 +114,28 @@ after a touch (the Cached column) is more than 3% over the median of the machine
 quote it in the report and say what in the landing could cause it (a code generator change, a larger table), or that nothing
 does. `WATCH, possibly perturbed` is a WATCH on a timing that the machine did not settle before (its row is marked `unsettled`):
 quote it as possibly perturbed, not as a regression. `settled N s` says how long the timing waited for the machine. `self compile time NOT recorded` or `its row is committed here and NOT on main` means
-the landing happened and the row did not: say so, and run `.\tools\gate.ps1 selftime`, then commit and land the row. A main
+the landing happened and the row did not (the clause says the row's outcome alone; the lock's release has a clause of its
+own, above): say so, and run `.\tools\gate.ps1 selftime`, then commit and land the row. A main
 that gained only rows of that table is no change for the checks (tier `none`), and a conflict in the table is resolved by tool
 to the rows of both sides.
 
-The lock replaces the old "landing in 1 minute" message: it is what tells another agent to wait.
+The lock is what tells another agent to wait: no message announces a landing.
+
+**The landing lock** is a chain of commits on `land-lock` that only grows. A lock's commit, on main's tree, says `<machine> <branch>
+<UTC time>`; its release is a child that says `released <machine> <branch> <UTC time>` (`--who` may not be `released`). **Every move
+is a fast-forward**: taking it, refreshing it (every 5 minutes of a landing's checks), releasing it and breaking a stale one each push
+a new child of the tip just read with a plain `git push origin <sha>:refs/heads/land-lock`, which git and origin refuse when it is no
+fast-forward, so of two landings that move one tip only one succeeds. The lock is **free** when the branch is absent, its tip is a
+release, its tip is stale (older than 15 minutes), or its tip is the lock this landing could not release; any other tip, an older
+gate's lock commit on main included, is held. **No session deletes the branch**, and nobody deletes it by hand: an origin may refuse a
+delete (the cloud's does), and a lock whose holder died goes stale after 15 minutes, when the next landing breaks it. A release fails
+no step: one that origin refuses because the tip moved past it means that another broke the lock as stale (said as lost); one refused
+otherwise leaves the lock to go stale, the same landing's next take (the row's) takes it again without waiting, and the `Landed:` line
+says `; the lock is NOT released: <why> (stale after 15m0s)`.
 
 `--squash --message-file=<path>` makes your commits since the merge base with `origin/main` one commit with that message,
 `--dry-run` does everything but the push to main, the lock included, and
-`--who=<name>` names the holder when the hostname is no good name. Never delete `land-lock` by hand while its holder's
-command runs (a lock whose command died is stale after 15 minutes), and never push to `main` around it.
+`--who=<name>` names the holder when the hostname is no good name. Never push to `main` around it.
 
 ## The focused gate
 
@@ -208,7 +220,7 @@ cross and other-target lane. A change whose break only those show is fixed forwa
 paths or cases that called for them, then each step's time, then `gate time: total X min; slowest: ...`. The self-build
 comparison (`gate selfab`) is not a step either: run it by hand when a layout, a lock or a hot path of the back end, the IR or
 the runtime moved.
-Main's last decided CI verdict (the newest commit of main whose status `ci/main-verdict` is green or red: an undecided one, whose lanes GitHub never gave a runner, says nothing and gets a NOTE of its own) is printed as a NOTE when it is red, which does not stop the landing.
+Main's last decided CI verdict (the newest commit of main whose status `ci/main-verdict` is green or red: an undecided one, whose lanes GitHub never gave a runner, says nothing and gets a NOTE of its own; read with `gh api`, main's newest 30 commits and then each one's status, newest first, up to the first that decides, and none among them is not known) is printed as a NOTE when it is red, which does not stop the landing.
 
 **A compiler change that fixes tests in spec files the diff does not touch** records them with
 `.\tools\gate.ps1 specs --record <file.md>...` (the rows of those files alone, every other row as it was) and commits the list;

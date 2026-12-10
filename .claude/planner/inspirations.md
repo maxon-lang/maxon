@@ -63,7 +63,7 @@ marketing, not design evidence; where they disagree with a design page, the desi
 | Testing | Go's `testing` package (`t.TempDir`, subtests); Rust's test harness |
 | Test discovery and reports | Go's `loadTestFuncs` and `go test -json`; Rust's libtest |
 | Project files | Zig's `build.zig` and `build.zig.zon` |
-| Landing gate | Go's `cmd/dist test`; Bors |
+| Landing gate | Go's `cmd/dist test`; Bors; git ref update compare-and-swap (the landing lock's fast-forward pushes) |
 | Running a child process | Go's `os/exec` (a nil `Stdin` is the null device; one handle when `Stdout` is `Stderr`); Swift's `Subprocess` |
 | Maps (open addressing) | Go's Swiss-table `map` (Go 1.24); Abseil's Swiss tables; Rust's hashbrown |
 

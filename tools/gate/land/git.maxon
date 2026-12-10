@@ -30,11 +30,11 @@ let mainStage = "2"
 
 let landingStage = "3"
 
-// Holder is who holds the lock, as its commit says.
+// Holder is the tip of the lock, as its commit says.
 export type Holder
-	// sha is the commit that the lock's ref pointed at when it was read, the lease for breaking it.
+	// sha is the commit that the lock's ref pointed at when it was read: the parent of the commit that moves the lock next.
 	export var sha as String
-	// text is its message, "<machine> <branch> <UTC time>".
+	// text is its message, "<machine> <branch> <UTC time>", which "released " begins once its holder let it go.
 	export var text as String
 	// at is its time in seconds since 1970, which says when the holder last refreshed it.
 	export var at as Count
@@ -270,8 +270,9 @@ export type Repo
 		return Holder.of(sha, text: lines.get(1).clone(), at: seconds)
 	end 'fetchLock'
 
-	// newLockCommit makes a commit on main's tree with the message, dated at (seconds since 1970), without touching the checkout.
-	export function newLockCommit(who String, at Count, message String) returns String throws sys.Failure
+	// newLockCommit makes every commit of the lock: one on main's tree, a child of parent, with the message, dated at (seconds since
+	// 1970), without touching the checkout.
+	export function newLockCommit(parent String, who String, at Count, message String) returns String throws sys.Failure
 		let stamp = utcText(at)
 		var env = EnvMap.create()
 		for role in ["AUTHOR", "COMMITTER"] 'roles'
@@ -280,28 +281,20 @@ export type Repo
 			env.upsert("GIT_{role}_DATE", value: stamp.clone())
 		end 'roles'
 		var args = StringArray.create(0)
-		args.append(["commit-tree", "{main}^\{tree\}", "-p", main.clone(), "-m", message.clone()])
+		args.append(["commit-tree", "{main}^\{tree\}", "-p", parent.clone(), "-m", message.clone()])
 		let out = try self.ran(args, env: env)
 		if not out.succeeded then throw sys.fail("git commit-tree: {out.ending}: {out.output.trim()}")
 		return out.standardOutput.trim().clone()
 	end 'newLockCommit'
 
-	// pushLock sets the lock's ref on origin to sha if it points at lease, and when lease is "" only if the ref is absent; the server
-	// decides the lease, so that two landings never both succeed.
-	export function pushLock(lease String, sha String) throws sys.Failure
-		try self.pushLockRef(lease, refspec: "{sha}:{lockRefName}")
-	end 'pushLock'
-
-	// deleteLock deletes the lock's ref on origin if it points at lease.
-	export function deleteLock(lease String) throws sys.Failure
-		try self.pushLockRef(lease, refspec: ":{lockRefName}")
-	end 'deleteLock'
-
-	function pushLockRef(lease String, refspec String) throws sys.Failure
+	// pushLock moves the lock's ref on origin to sha, a child of the tip that was read, or creates it. It is a plain push, which git
+	// and origin refuse when it is no fast-forward of the ref as origin holds it then: of two landings that move one tip, one
+	// succeeds.
+	export function pushLock(sha String) throws sys.Failure
 		var args = StringArray.create(0)
-		args.append(["push", "--quiet", "--force-with-lease={lockRefName}:{lease}", remote.clone(), refspec.clone()])
+		args.append(["push", "--quiet", remote.clone(), "{sha}:{lockRefName}"])
 		_ = try self.out(args)
-	end 'pushLockRef'
+	end 'pushLock'
 end 'Repo'
 
 // words are the words of the text, then one more, which may hold spaces.

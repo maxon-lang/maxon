@@ -43,19 +43,41 @@ test 'a duration is read as Go writes one'
 	panic("a number without a unit is read")
 end 'a duration is read as Go writes one'
 
-test 'the arguments of a landing are read, and a squash needs its message'
+function parses(arg String) returns bool
+	var args = StringArray.create(0)
+	args.push(arg.clone())
+	_ = try Options.parse(args, hostname: "desky") otherwise return false
+	return true
+end 'parses'
+
+test 'the arguments of a landing are read, a squash needs its message, and the lock a name its release does not begin with'
 	var args = StringArray.create(0)
 	args.append(["--who=local", "--rounds=2", "--wait=5m", "--gated"])
 	let o = try Options.parse(args, hostname: "Desky") otherwise panic("refused")
 	if o.who != "local" or o.rounds != 2 or o.wait != 300 or not o.gated then panic("misread")
-	var squash = StringArray.create(0)
-	squash.push("--squash")
-	_ = try Options.parse(squash, hostname: "desky") otherwise return
-	panic("a squash without its message is taken")
-end 'the arguments of a landing are read, and a squash needs its message'
+	if parses("--squash") then panic("a squash without its message is taken")
+	if parses("--who=released") then panic("a lock named as one released is taken")
+end 'the arguments of a landing are read, a squash needs its message, and the lock a name its release does not begin with'
 
 test 'the rows of two sides of a table are united, each where it was'
 	let merged = rows.union("a\nb\n", ours: "a\nb\nmain\n", theirs: "a\nlanding\nb\n")
 	if merged != "a\nlanding\nb\nmain\n" then panic("merged as {merged}")
 	if rows.union("a\nb\n", ours: "b\n", theirs: "a\nb\nc\n") != "b\nc\n" then panic("a deleted row came back")
 end 'the rows of two sides of a table are united, each where it was'
+
+function expectLanded(row Row, released Released, want String)
+	let got = landedLine("s", tipName: "abc", gate: "1m", tier: Tier.none, row: row, released: released, stale: 900)
+	if got != want then panic("the Landed line is \"{got}\", want \"{want}\"")
+end 'expectLanded'
+
+// Each step after the push has a clause of its own on the Landed line: the row says how the row ended, and the lock how its release
+// ended, whatever the other did.
+test 'the Landed line says how each step after the push ended'
+	let head = "Landed: s at abc (gate 1m; tier none"
+	expectLanded(Row.untimed, released: Released.released, want: "{head})")
+	expectLanded(Row.onMain("; self compile C2 5 ms"), released: Released.kept("refused\nby origin", sha: "0123"), want: "{head}; self compile C2 5 ms; its row is on main; the lock is NOT released: refused (stale after 15m0s))")
+	expectLanded(Row.unpushed("; self compile C2 5 ms", why: "main moved"), released: Released.released, want: "{head}; self compile C2 5 ms; its row is committed here and NOT on main: main moved)")
+	expectLanded(Row.unrecorded("no build"), released: Released.lost, want: "{head}; self compile time NOT recorded: no build; the lock was broken as stale before its release)")
+	expectLanded(Row.unwritten("no table"), released: Released.released, want: "{head}; self compile time NOT recorded, the table is not written: no table)")
+	expectLanded(Row.uncommitted("; w", why: "no commit"), released: Released.released, want: "{head}; w; its row is NOT committed: no commit)")
+end 'the Landed line says how each step after the push ended'

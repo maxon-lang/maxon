@@ -16,6 +16,10 @@ type Repos
 		let work = sys.joined(dir, rel: "work")
 		let other = sys.joined(dir, rel: "other")
 		git(Repo.at(dir), args: ["init", "--quiet", "--bare", "-b", "main", origin.clone()])
+		// Origin refuses what the cloud session's proxy refuses: a ref deleted, or one moved by more than a fast-forward.
+		let bare = Repo.at(origin)
+		git(bare, args: ["config", "receive.denyDeletes", "true"])
+		git(bare, args: ["config", "receive.denyNonFastForwards", "true"])
 		try sys.makeDirectories(work) otherwise panic("no work")
 		let w = Repo.at(work)
 		git(w, args: ["init", "--quiet", "-b", "main"])
@@ -44,10 +48,32 @@ type Repos
 		return try work.out(args(["ls-remote", origin.clone(), "refs/heads/main"])) otherwise panic("no main")
 	end 'mainOfOrigin'
 
-	// lockOfOrigin is what the lock's ref of origin is, "" when there is none.
-	function lockOfOrigin() returns String
-		return try work.out(args(["ls-remote", origin.clone(), lockRefName.clone()])) otherwise panic("no ls-remote")
-	end 'lockOfOrigin'
+	// lockFree is whether the lock of origin is free, as a landing that left no lock of its own reads it.
+	function lockFree() returns bool
+		let k = lockOf(work, who: "observer", timing: timing())
+		let tip = try k.read() otherwise (error) 'unread'
+			panic("the lock of origin is not read: {error.text()}")
+		end 'unread'
+		return k.free(tip)
+	end 'lockFree'
+
+	// lockTip is the commit that the lock's ref of origin points at.
+	function lockTip() returns String
+		return try Repo.at(origin).git("rev-parse {lockRefName}") otherwise panic("origin has no lock")
+	end 'lockTip'
+
+	// expectLockCommit fails unless the commit of origin's lock is a child of parent whose message begins with prefix.
+	function expectLockCommit(sha String, parent String, prefix String)
+		let said = sys.lines(try Repo.at(origin).out(args(["log", "-1", "--format=%P%n%s", sha.clone()])) otherwise panic("no commit {sha}"))
+		if said.count() != 2 or said.get(0) != parent or not said.get(1).startsWith(prefix) then panic("the lock's commit {sha} says \"{said.joined(separator: " / ")}\", want a child of {parent} saying \"{prefix}...\"")
+	end 'expectLockCommit'
+
+	// refuseReleases has origin refuse every commit of the lock that releases it, as the hook of an origin that refuses one would.
+	function refuseReleases()
+		let hook = sys.joined(sys.joined(origin, rel: "hooks"), rel: "update")
+		try sys.writeText(hook, text: refusingReleaseHook) otherwise panic("cannot write the hook")
+		makeRunnable(hook)
+	end 'refuseReleases'
 
 	// pushOther commits the file on the other checkout and pushes it to main.
 	function pushOther(path String, text String)
@@ -71,6 +97,8 @@ function configure(repo Repo)
 	git(repo, args: ["config", "user.email", "land@test.invalid"])
 	git(repo, args: ["config", "user.name", "land test"])
 	git(repo, args: ["config", "core.autocrlf", "false"])
+	// The cloud session's git negotiates every push, under which a push that only deletes fails before it reaches origin.
+	git(repo, args: ["config", "push.negotiate", "true"])
 end 'configure'
 
 function commitFile(repo Repo, path String, text String, message String)
@@ -144,7 +172,7 @@ function expectLands(r Repos, mutates l Landing, ran String)
 	end 'failed'
 	let pushed = r.mainOfOrigin()
 	if not pushed.startsWith(tipOf(r.work)) then panic("main of origin is {pushed}, not the tip {tipOf(r.work)}")
-	if r.lockOfOrigin() != "" then panic("the lock is left on origin: {r.lockOfOrigin()}")
+	if not r.lockFree() then panic("the lock is left on origin: {r.lockTip()}")
 	if l.ran.joined(separator: ", ") != ran then panic("the checks ran {l.ran.joined(separator: ", ")}, want {ran}")
 end 'expectLands'
 
@@ -163,11 +191,11 @@ end 'expectLandsOverMain'
 // expectStops runs the landing, and fails unless it stops saying so, with main where it was and the lock of origin as it found it.
 function expectStops(r Repos, mutates l Landing, saying String)
 	let main = r.mainOfOrigin()
-	let lock = r.lockOfOrigin()
+	let free = r.lockFree()
 	try l.run() otherwise (error) 'stopped'
 		if not error.text().contains(saying) then panic("the landing failed otherwise: {error.text()}")
 		if r.mainOfOrigin() != main then panic("main moved")
-		if r.lockOfOrigin() != lock then panic("the lock of origin is {r.lockOfOrigin()}, not {lock} as the landing found it")
+		if r.lockFree() != free then panic("the lock of origin is free: {r.lockFree()}, not {free} as the landing found it")
 		return
 	end 'stopped'
 	panic("the landing went on, where it should stop saying {saying}")
@@ -265,12 +293,11 @@ test 'a lock that another holds stops a landing that waits no longer, and nothin
 	let r = branch()
 	recordPassed(r)
 	git(r.other, args: ["fetch", "--quiet", "origin"])
-	var held = Lock.make(r.other, who: "elsewhere", branch: "theirs", timing: Timing.standard())
-	var clock = WorkClock.start()
-	_ = try held.acquire(clock) otherwise panic("the other's lock is not taken")
+	var held = lockOf(r.other, who: "elsewhere", timing: Timing.standard())
+	expectTaken(take(held))
 	var l = landing(r, gated: true, failing: "")
 	expectStops(r, l: l, saying: "the lock is held by \"elsewhere theirs")
-	try held.release() otherwise panic("the other's lock is not released")
+	expectReleased(held.release())
 	r.remove()
 end 'a lock that another holds stops a landing that waits no longer, and nothing is pushed'
 
@@ -307,3 +334,194 @@ test 'a git that hangs is ended at its deadline, and the landing stops with the 
 	expectStops(r, l: l, saying: "timed out")
 	r.remove()
 end 'a git that hangs is ended at its deadline, and the landing stops with the lock let go'
+
+// refusingReleaseHook is an update hook of origin that refuses a commit of the lock whose message says it releases it.
+let refusingReleaseHook = "#!/bin/sh\nif [ \"$1\" = refs/heads/land-lock ] && git log -1 --format=%s \"$3\" | grep -q '^released '; then\n\techo \"origin refuses to release the lock\" >&2\n\texit 1\nfi\nexit 0\n"
+
+// lockOf is a lock of the checkout, on the branch "theirs", that left none before.
+function lockOf(repo Repo, who String, timing Timing) returns Lock
+	return Lock.make(repo, who: who, branch: "theirs", timing: timing, left: Option.none as Option with String)
+end 'lockOf'
+
+// take takes the lock, and fails the test when it cannot be had.
+function take(mutates k Lock) returns Taken
+	var clock = WorkClock.start()
+	return try k.acquire(clock) otherwise (error) 'untaken'
+		panic("the lock is not taken: {error.text()}")
+	end 'untaken'
+end 'take'
+
+function expectTaken(taken Taken)
+	match taken 'taken'
+		taken then return
+		broke(line) then panic("the lock was broken, where it was free: {line}")
+		refused(reason) then panic("origin refused the lock: {reason}")
+	end 'taken'
+end 'expectTaken'
+
+function expectReleased(released Released)
+	match released 'released'
+		released then return
+		lost then panic("the lock was lost before its release")
+		kept(why, sha) then panic("the lock {sha} is not released: {why}")
+	end 'released'
+end 'expectReleased'
+
+function expectBroke(taken Taken, prefix String)
+	let said = match taken 'taken'
+		broke(line) gives line.clone()
+		taken gives "taken without saying so"
+		refused(reason) gives "refused by origin: {reason}"
+	end 'taken'
+	if not said.startsWith("Broke the lock of \"{prefix}") then panic("the stale lock of \"{prefix}...\" is not broken saying whose it was: {said}")
+end 'expectBroke'
+
+// expectHeld fails unless the lock, which waits for none, is held by the holder whose message begins with prefix.
+function expectHeld(mutates k Lock, prefix String)
+	var clock = WorkClock.start()
+	_ = try k.acquire(clock) otherwise (error) 'held'
+		if not error.text().contains("the lock is held by \"{prefix}") then panic("the lock is not taken otherwise: {error.text()}")
+		return
+	end 'held'
+	panic("the lock held by \"{prefix}...\" is taken")
+end 'expectHeld'
+
+test 'a released lock is taken by a commit on top of its release'
+	let r = Repos.make()
+	var first = lockOf(r.work, who: "first", timing: timing())
+	expectTaken(take(first))
+	let held = r.lockTip()
+	r.expectLockCommit(held, parent: try r.work.git("rev-parse {main}") otherwise panic("no main"), prefix: "first theirs ")
+	expectReleased(first.release())
+	let released = r.lockTip()
+	r.expectLockCommit(released, parent: held, prefix: "{releasedMarker}first theirs ")
+	if not r.lockFree() then panic("a released lock is not free")
+	var second = lockOf(r.other, who: "second", timing: timing())
+	expectTaken(take(second))
+	r.expectLockCommit(r.lockTip(), parent: released, prefix: "second theirs ")
+	r.remove()
+end 'a released lock is taken by a commit on top of its release'
+
+test 'a stale lock is broken by a commit on top of it, which names whose it was, and its holder has lost it'
+	let r = Repos.make()
+	var first = lockOf(r.work, who: "first", timing: timing())
+	expectTaken(take(first))
+	let held = r.lockTip()
+	var second = lockOf(r.other, who: "second", timing: Timing.of(0, refresh: 300, poll: 1, wait: 0))
+	expectBroke(take(second), prefix: "first theirs ")
+	let broken = r.lockTip()
+	r.expectLockCommit(broken, parent: held, prefix: "second theirs ")
+	let lostIt = match first.release() 'released'
+		lost gives true
+		released gives false
+		kept(why, sha) gives false
+	end 'released'
+	if not lostIt then panic("the release of a lock broken as stale is not read as lost")
+	if r.lockTip() != broken then panic("the release of a lost lock moved it")
+	r.remove()
+end 'a stale lock is broken by a commit on top of it, which names whose it was, and its holder has lost it'
+
+// expectOlderLock pushes the lock as an older gate made one, a commit on main taken at the time, and gives its commit.
+function expectOlderLock(r Repos, at Count) returns String
+	let older = try r.work.newLockCommit(main, who: "older", at: at, message: "older theirs {utcText(at)}") otherwise panic("no lock commit")
+	git(r.work, args: ["push", "--quiet", "origin", "{older}:{lockRefName}"])
+	return older
+end 'expectOlderLock'
+
+test 'the lock of an older gate, a commit on main, is held while fresh and broken once stale'
+	let fresh = Repos.make()
+	_ = expectOlderLock(fresh, at: nowSeconds())
+	var waiting = lockOf(fresh.other, who: "second", timing: timing())
+	expectHeld(waiting, prefix: "older theirs ")
+	fresh.remove()
+	let stale = Repos.make()
+	let older = expectOlderLock(stale, at: try nowSeconds() - 3600 otherwise panic("no time"))
+	var breaking = lockOf(stale.other, who: "second", timing: timing())
+	expectBroke(take(breaking), prefix: "older theirs ")
+	stale.expectLockCommit(stale.lockTip(), parent: older, prefix: "second theirs ")
+	stale.remove()
+end 'the lock of an older gate, a commit on main, is held while fresh and broken once stale'
+
+// expectOneWins has the two checkouts each push a commit of the lock on top of parent, as two landings that read one tip do, and
+// fails unless the first is the lock and the second is refused.
+function expectOneWins(r Repos, parent String)
+	let at = nowSeconds()
+	let mine = try r.work.newLockCommit(parent, who: "first", at: at, message: "first theirs {utcText(at)}") otherwise panic("no lock commit")
+	let theirs = try r.other.newLockCommit(parent, who: "second", at: at, message: "second theirs {utcText(at)}") otherwise panic("no lock commit")
+	try r.work.pushLock(mine) otherwise (error) 'refused'
+		panic("the first push of the lock is refused: {error.text()}")
+	end 'refused'
+	var won = true
+	try r.other.pushLock(theirs) otherwise 'lost'
+		won = false
+	end 'lost'
+	if won then panic("both landings moved the lock from {parent}")
+	if r.lockTip() != mine then panic("the lock is {r.lockTip()}, not the first landing's {mine}")
+end 'expectOneWins'
+
+test 'of two landings that move one tip of the lock, only one succeeds'
+	let r = Repos.make()
+	expectOneWins(r, parent: main)
+	var first = lockOf(r.work, who: "first", timing: timing())
+	first.sha = r.lockTip()
+	expectReleased(first.release())
+	let released = r.lockTip()
+	git(r.other, args: ["fetch", "--quiet", "origin", "+{lockRefName}:refs/remotes/origin/land-lock"])
+	expectOneWins(r, parent: released)
+	r.remove()
+end 'of two landings that move one tip of the lock, only one succeeds'
+
+test 'a refresh moves the lock by a commit on top of it'
+	let r = Repos.make()
+	var first = lockOf(r.work, who: "first", timing: Timing.of(900, refresh: 0, poll: 1, wait: 0))
+	expectTaken(take(first))
+	let held = r.lockTip()
+	first.refreshIfDue()
+	if first.lost != "" then panic("the refresh lost the lock: {first.lost}")
+	let renewed = r.lockTip()
+	if renewed == held then panic("the refresh did not move the lock")
+	r.expectLockCommit(renewed, parent: held, prefix: "first theirs ")
+	try first.stillHeld() otherwise (error) 'lost'
+		panic("the refreshed lock is not held: {error.text()}")
+	end 'lost'
+	expectReleased(first.release())
+	r.remove()
+end 'a refresh moves the lock by a commit on top of it'
+
+test 'a lock that origin refused to release is taken again by its landing without waiting, and by nobody else'
+	let r = Repos.make()
+	r.refuseReleases()
+	var first = lockOf(r.work, who: "first", timing: timing())
+	expectTaken(take(first))
+	let held = r.lockTip()
+	var left = ""
+	match first.release() 'released'
+		kept(why, sha) then left = sha.clone()
+		released then panic("origin released the lock that its hook refuses to")
+		lost then panic("the lock was lost before its release")
+	end 'released'
+	if left != held then panic("the lock kept is {left}, not {held}")
+	if r.lockFree() then panic("a lock that was not released reads as free")
+	var other = lockOf(r.other, who: "second", timing: timing())
+	expectHeld(other, prefix: "first theirs ")
+	var again = Lock.make(r.work, who: "first", branch: "theirs", timing: timing(), left: Option.some(left))
+	expectTaken(take(again))
+	r.expectLockCommit(r.lockTip(), parent: held, prefix: "first theirs ")
+	r.remove()
+end 'a lock that origin refused to release is taken again by its landing without waiting, and by nobody else'
+
+test 'a landing whose lock origin refuses to release says that it landed and that the lock is not released'
+	let r = branch()
+	r.refuseReleases()
+	recordPassed(r)
+	var l = landing(r, gated: true, failing: "")
+	try l.run() otherwise (error) 'failed'
+		panic("the landing failed: {error.text()}")
+	end 'failed'
+	if not r.mainOfOrigin().startsWith(tipOf(r.work)) then panic("main of origin is {r.mainOfOrigin()}, not the tip {tipOf(r.work)}")
+	if not l.landedText.isSome() then panic("the landing said no Landed line")
+	let line = l.landedText.unwrap()
+	if not line.startsWith("Landed: the landing at ") or not line.contains("; the lock is NOT released: ") or not line.endsWith(" (stale after 15m0s))") then panic("the Landed line is \"{line}\"")
+	if r.lockFree() then panic("a lock that was not released reads as free")
+	r.remove()
+end 'a landing whose lock origin refuses to release says that it landed and that the lock is not released'

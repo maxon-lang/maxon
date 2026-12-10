@@ -395,41 +395,97 @@ function focusedFailure(args StringArray) returns String throws sys.Failure
 	return failure
 end 'focusedFailure'
 
-// mainVerdictsRead is how many of main's newest commits are looked through for a decided CI verdict: CI batches pushes, so most
-// commits have none.
-let mainVerdictsRead = 100
+// mainVerdictsRead is how many of main's newest commits are looked through for a decided CI verdict, a call of GitHub's each: CI
+// batches pushes, so most commits have none. A verdict further back is not known.
+let mainVerdictsRead = 30
 
-// mainVerdictsQuery asks for the commit status ci/main-verdict of main's newest commits, which ci.yml publishes for each run
-// (tools/scripts/ci-verdict.sh).
-let mainVerdictsQuery = "query($owner: String!, $name: String!, $depth: Int!) \{ repository(owner: $owner, name: $name) \{ ref(qualifiedName: \"main\") \{ target \{ ... on Commit \{ history(first: $depth) \{ nodes \{ oid status \{ context(name: \"ci/main-verdict\") \{ state targetUrl \} \} \} \} \} \} \} \} \}"
+// verdictContext is the commit status that ci.yml publishes for each run (tools/scripts/ci-verdict.sh).
+let verdictContext = "ci/main-verdict"
 
-// The states of a commit status as GraphQL spells them, and the word for a commit with no verdict. Green and red decide; every
-// other state is undecided.
-let verdictGreen = "SUCCESS"
+// The states of a commit status as GitHub's REST API spells them, and the word for a commit with no verdict. Green and red decide
+// (decided); every other state is undecided.
+let verdictGreen = "success"
 
-let verdictRed = "FAILURE"
+let verdictRed = "failure"
 
-let verdictPending = "PENDING"
+let verdictPending = "pending"
 
-let verdictError = "ERROR"
+let verdictError = "error"
 
-let verdictNone = "NONE"
+let verdictNone = "none"
+
+// StatusSource is where the verdict of a commit of main is asked: GitHub, through gh, or, for a test, the lines "<sha>\t<state>\t<url>"
+// that it holds.
+export union StatusSource
+	github
+	listed(lines StringArray)
+end 'StatusSource'
 
 // mainCINote prints main's last decided CI verdict, and for a red one that it is a note and not a stop: a landing goes ahead on a
 // red main whose red has a known cause and an owner. A failure to ask is a note too.
 export function mainCINote()
-	var args = StringArray.create(0)
-	args.append(["api", "graphql", "-F", "owner=\{owner\}", "-F", "name=\{repo\}", "-F", "depth={mainVerdictsRead}", "-f", "query={mainVerdictsQuery}", "--jq", ".data.repository.ref.target.history.nodes[] | [.oid, (.status.context.state // \"{verdictNone}\"), (.status.context.targetUrl // \"\")] | join(\"\\t\")"])
-	let out = try sys.ran("", env: sys.noEnvironment(), name: "gh", args: args) otherwise (error) 'unasked'
-		print("NOTE: main's last decided CI verdict is not known (gh api graphql: {error.text()}): look it up before the report\n")
+	let commits = try gitHub("repos/\{owner\}/\{repo\}/commits?sha=main&per_page={mainVerdictsRead}", jq: ".[].sha") otherwise (error) 'unlisted'
+		print(unknownVerdictNote(error.text()))
+		return
+	end 'unlisted'
+	let read = try mainVerdicts(sys.lines(commits), source: StatusSource.github) otherwise (error) 'unasked'
+		print(unknownVerdictNote(error.text()))
 		return
 	end 'unasked'
-	if not out.succeeded 'failed'
-		print("NOTE: main's last decided CI verdict is not known (gh api graphql: {out.ending}: {out.output.trim()}): look it up before the report\n")
-		return
-	end 'failed'
-	print(mainVerdictNote(sys.lines(out.standardOutput)))
+	print(mainVerdictNote(read))
 end 'mainCINote'
+
+function unknownVerdictNote(why String) returns String
+	return "NOTE: main's last decided CI verdict is not known ({why}): look it up before the report\n"
+end 'unknownVerdictNote'
+
+// gitHub is what `gh api` gives for the path, filtered by the jq expression; gh fills in the owner and the name of the checkout's
+// repository.
+function gitHub(path String, jq String) returns String throws sys.Failure
+	var args = StringArray.create(0)
+	args.append(["api", path.clone(), "--jq", jq.clone()])
+	let out = try sys.ran("", env: sys.noEnvironment(), name: "gh", args: args)
+	if not out.succeeded then throw sys.fail("gh api {path}: {out.ending}: {out.output.trim()}")
+	return out.standardOutput.clone()
+end 'gitHub'
+
+// mainVerdicts asks the verdict of main's commits, newest first, and stops at the first that decides: it gives the lines read,
+// "<sha>\t<state>\t<url>", the state none for a commit without one.
+export function mainVerdicts(commits StringArray, source StatusSource) returns StringArray throws sys.Failure
+	var read = StringArray.create(0)
+	for sha in commits 'commits'
+		let line = try verdictOf(sha, source: source)
+		read.push(line.clone())
+		let fields = line.split("\t")
+		if fields.count() > 1 and decided(fields.get(1).trim()) then return read
+	end 'commits'
+	return read
+end 'mainVerdicts'
+
+function verdictOf(sha String, source StatusSource) returns String throws sys.Failure
+	return match source 'source'
+		github gives try verdictOnGitHub(sha)
+		listed(lines) gives try listedVerdict(sha, lines: lines)
+	end 'source'
+end 'verdictOf'
+
+function verdictOnGitHub(sha String) returns String throws sys.Failure
+	let status = (try gitHub("repos/\{owner\}/\{repo\}/commits/{sha}/status", jq: ".statuses[] | select(.context == \"{verdictContext}\") | [.state, (.target_url // \"\")] | join(\"\\t\")")).trim().clone()
+	if status == "" then return "{sha}\t{verdictNone}\t"
+	return "{sha}\t{status}"
+end 'verdictOnGitHub'
+
+function listedVerdict(sha String, lines StringArray) returns String throws sys.Failure
+	for line in lines 'lines'
+		if line.startsWith("{sha}\t") then return line.clone()
+	end 'lines'
+	throw sys.fail("no verdict is listed for {sha}")
+end 'listedVerdict'
+
+// decided is whether a state of the verdict decides it, green or red.
+function decided(state String) returns bool
+	return state == verdictGreen or state == verdictRed
+end 'decided'
 
 // mainVerdictNote reads main's newest commits, newest first, each "<sha>\t<state>\t<url>": the newest green or red one is main's
 // last decided verdict, and an undecided one newer than it gets a NOTE of its own, as it is neither green nor red and the next
@@ -438,22 +494,24 @@ export function mainVerdictNote(commits StringArray) returns String
 	var undecided = ""
 	for line in commits 'commits'
 		let fields = line.split("\t")
-		if fields.count() < 2 'malformed'
-			return "NOTE: main's last decided CI verdict is not known (gh api graphql gave the line \"{line}\"): look it up before the report\n"
-		end 'malformed'
+		if fields.count() < 2 then return unknownVerdictNote("gh api gave the line \"{line}\"")
 		let state = fields.get(1).trim()
 		if state == verdictNone then continue 'commits'
 		let short = shortRevision(fields.get(0).trim())
 		var url = ""
 		if fields.count() > 2 then url = fields.get(2).trim().clone()
-		if state == verdictGreen then return "main's last decided CI verdict: {short} green ({url})\n{undecided}"
-		if state == verdictRed 'red'
-			return "NOTE: main is red: its last decided CI verdict is {short} red ({url}); a red main with a known owner does not stop a landing: name what is red and who has it in the report, and hold only if nobody owns it or this change touches what fails\n{undecided}"
-		end 'red'
+		if decided(state) then return "{decidedNote(short, state: state, url: url)}{undecided}"
 		if undecided == "" then undecided = undecidedNote(short, state: state, url: url)
 	end 'commits'
-	return "NOTE: main's last decided CI verdict is not known (none of main's last {commits.count()} commits has a green or red ci/main-verdict): look it up before the report\n{undecided}"
+	return "{unknownVerdictNote("none of main's last {commits.count()} commits has a green or red {verdictContext}")}{undecided}"
 end 'mainVerdictNote'
+
+// decidedNote is the line of main's last decided verdict.
+function decidedNote(short String, state String, url String) returns String
+	if state == verdictGreen then return "main's last decided CI verdict: {short} green ({url})\n"
+	if state == verdictRed then return "NOTE: main is red: its last decided CI verdict is {short} red ({url}); a red main with a known owner does not stop a landing: name what is red and who has it in the report, and hold only if nobody owns it or this change touches what fails\n"
+	panic("focused: {state} is no decided state of the CI verdict")
+end 'decidedNote'
 
 // undecidedNote is the NOTE of a commit of main whose CI verdict is neither green nor red.
 function undecidedNote(short String, state String, url String) returns String

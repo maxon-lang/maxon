@@ -426,7 +426,9 @@ change outside those paths, the
 converter, the fuzz, bench and nightly fuzz runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, the cache, `stdlib compiles for
 <target>`, and every cross and other-target lane. The run prints the steps it chose and the paths or cases that called for each,
 prints each step's time, ends with `gate time: total X min; slowest: ...` and the time of every step, prints main's last decided CI
-verdict (the newest commit of main whose `ci/main-verdict` is green or red, "Continuous integration"), as a NOTE when it is red (a
+verdict (the newest commit of main whose `ci/main-verdict` is green or red, "Continuous integration"; read through GitHub's REST API with
+`gh api`: main's newest 30 commits in one call, then each one's commit status, newest first, up to the first that decides, and none
+among the 30 is not known), as a NOTE when it is red (a
 red main with a known owner does not stop a landing), and a NOTE of a newer commit whose verdict is undecided, and exits 1 at the
 first step that fails. A focused gate that passes on a working tree that holds `HEAD`'s commit and nothing else, and leaves it so, records
 the pass for `HEAD`'s tree and the revision its paths were changed since (the merge base with `origin/main`, or `--since`), in
@@ -454,6 +456,9 @@ for the whole of a step, so no other gate runs beside one (a landing lets it go 
 tool, which slows a step (the gate runs at low priority and yields to it) and shows in no line. A failing step in any round releases the lock, pushes nothing and ends the command with the step named
 (exit 1), and the rebase is aborted when it conflicts in a file that no tool merges (below), naming the files. On success it prints `Landed: <subject> at <sha>
 (gate <total>, slowest <two steps>; tier none|rebased)`, a line to paste to the coordinator, with the highest tier of any round, and, for a landing that changed the compiler, the self compile time and its watch (below); taking the lock prints a `Landing:` line.
+Each step after the push has a clause of its own on that line, which says how that step ended and nothing of another (`landedLine` in
+`tools/gate/land/land.maxon`): the row of the self compile time (below), and the lock, `; the lock is NOT released: <why> (stale after <t>)`
+when origin refused its release, or `; the lock was broken as stale before its release`.
 `--squash` makes the branch's commits since its merge base with `origin/main` one commit with the message of `--message-file` (the two go together) before (a);
 `--dry-run` does everything but the push to main, the lock included, once. A relative path of the arguments is relative to the directory the command was started
 in. The machine's lock of the heavy commands (`tools/gate/sys/machinelock.maxon`) is held only while a step runs, never while the command waits for the landing lock.
@@ -466,9 +471,8 @@ once, and not carried by the next landing's tip, because the next landing may be
 makes the table conflict in every one; a conflict of the table when two landings add rows at once is resolved by tool to the rows of both sides, in the order of the dates of their commits,
 one row for each commit and machine (`gate selftime union`, `tools/gate/land/git.maxon`), and a main that gained only rows of the table is no change for the checks (tier `none`: the rebase, no
 gate). The timing never fails the landing, which has happened: when it or its row fails, the `Landed:` line says `self compile time NOT recorded` or that the row is committed
-here and not on main, with the reason. A landing that is pushed always prints its `Landed:` line, after the timing, which waits for the machine's lock and builds five times, so it comes
-minutes after the push: `Landing time:` is followed by `Timing the build of maxon-bin/ ...`, which says that the `Landed:` line follows. A timing that panics, or that an interrupt finds, is said on that line
-(`self compile time NOT recorded: the timing panicked: ...`, `... the landing was interrupted during the timing: ...`), and a tip that cannot be read after the push is `an unknown commit (...)` there. The `Landed:` line carries the time (`; self compile C2 <ms> ms on <machine> <target> (<ms> ms per 1000 lines of maxon-bin/); its row is on main`) and,
+here and not on main, with the reason, which is the row's own: a lock that is not released after the row's push is the lock's clause. A landing that is pushed always prints its `Landed:` line, after the timing, which waits for the machine's lock and builds five times, so it comes
+minutes after the push: `Landing time:` is followed by `Timing the build of maxon-bin/ ...`, which says that the `Landed:` line follows. A tip that cannot be read after the push is `an unknown commit (<why>)` there. The `Landed:` line carries the time (`; self compile C2 <ms> ms on <machine> <target> (<ms> ms per 1000 lines of maxon-bin/); its row is on main`) and,
 when it is marked, the watch in words: **a row is marked, and the line says `WATCH: ...`, when C2's time on this host is more than 3% over the median of this host's last five
 rows, or C2's time per thousand lines of `maxon-bin/` is** (at least three rows are needed; the medians are of the machine's own rows, the whole Host cell, since the times of two machines are not comparable).
 The time per thousand lines is compared only with those of the last five rows whose line count is within 3% of the new row's (`watchLinesPercent`), and only when at least three are (`watchMinLineRows`): after
@@ -500,16 +504,28 @@ name the busiest (from `Process.list`), and the row is compared with nothing. Ne
 (or `coordinator <target>`). The watch's medians and the one row of a commit are by the whole Host cell, machine and target. The row replaces an earlier row of the same commit and host, and goes where its date puts it
 in the table. The gate lowers its own priority class, as it does for every command, and the build inherits it.
 
-- **The lock** is the branch `land-lock` of origin (`lockRefName` in `tools/gate/land/git.maxon`; no CI run starts for it), pointing at a commit made with
-  `git commit-tree` on main's tree, so the checkout does not change, with the message `<machine> <branch> <UTC time>` (the hostname, or `--who`). It is taken
-  with `git push --force-with-lease=refs/heads/land-lock: origin <sha>:refs/heads/land-lock`, whose empty lease means only if the branch is absent, which the
-  server decides, so two landings never both hold it. A landing that finds it held prints the holder every 15 s (`Timing` in `tools/gate/land/lock.maxon`) and waits at most `--wait` (default
-  20 minutes), then exits 1. A lock whose time is older than 15 minutes is stale and anyone may break it, by deleting it with a lease on the
-  commit they saw, saying whose it was; a landing that holds the lock gives it a new time between the steps of its checks once it is 5 minutes old, so the last round, whose checks
-  run longer, is not broken, and a crash is covered by the staleness. A landing takes the lock once in each round, and releases it with a lease on its own commit,
-  always: when the round ends or the command fails (a landing that is interrupted leaves it to go stale). Before the push the landing asks origin if the lock is still its own when it was
-  stopped for longer than the staleness. Where origin refuses to create the branch (an agent that may push only its own branches), the landing says so and goes
-  on without the lock; a push that main refuses is then rebased over and tried again in the next round.
+- **The lock** is the branch `land-lock` of origin (`lockRefName` in `tools/gate/land/git.maxon`; no CI run starts for it), a chain of commits
+  that only grows. `newLockCommit` makes every one of them with `git commit-tree` on main's tree, so the checkout does not change, as a child of
+  the tip it follows (of `origin/main` when the branch is absent). A lock's commit says `<machine> <branch> <UTC time>` (the hostname, or
+  `--who`, which may not be `released`), and its release is a child that says `released <machine> <branch> <UTC time>`. **Every move of the
+  lock is a fast-forward**: taking it, refreshing it, releasing it and breaking a stale one each push a new child of the tip just read,
+  with a plain `git push origin <sha>:refs/heads/land-lock`. Git and origin refuse a push that is no fast-forward, and origin moves the
+  ref only from the value it checked, so of two landings that move one tip one succeeds and the other reads the new tip. No landing
+  deletes the branch, which an origin may refuse (the cloud session's does), and the gate overrides none of the pusher's git
+  configuration. **The lock is free** (`free` in `tools/gate/land/lock.maxon`) when the branch is absent, its tip is a release, its
+  tip's time is older than 15 minutes (stale), or its tip is the lock this landing could not release; any other tip is held, the lock
+  of an older gate (a commit on main) included. A landing that finds it held prints the holder every 15 s (`Timing`) and waits at
+  most `--wait` (default 20 minutes), then exits 1, saying to land again later. A stale lock is broken by taking it, a child of the
+  stale tip, and the landing says whose it was (`Broke the lock of "..."`). A landing that holds the lock gives it a new time, a child
+  of its own commit, between the steps of its checks once it is 5 minutes old, so the last round, whose checks run longer, is not
+  broken, and a crash is covered by the staleness. A landing takes the lock once in each round and releases it always: when the round
+  ends or the command fails (a landing that is interrupted leaves it to go stale). A release is no step and fails none: one that is
+  refused because the tip moved past the landing's commit means that another broke the lock as stale, and is said as the lock lost;
+  one refused otherwise keeps its reason and its commit, which the landing's next take (the row of the self compile time) takes as
+  free without waiting, and the `Landed:` line says that the lock is NOT released. Before the push the landing asks origin if the lock
+  is still its own when it was stopped for longer than the staleness. Where origin refuses to move the branch at all (an agent that may
+  push only its own branches), the landing says so and goes on without the lock; a push that main refuses is then rebased over and
+  tried again in the next round.
 - **The tier** is what (b) repeats, from the files of the commits main gained since the landing's merge base with it (`classify` in
   `tools/gate/land/tier.maxon`), and the landing prints it and why. **none**: main has not moved since the tip was checked, or gained
   only rows of `docs/self-compile-times.md`: the rebase, no check. **rebased**: anything else. The generated files are written again
@@ -532,7 +548,12 @@ in the table. The gate lowers its own priority class, as it does for every comma
 - **The tests** of the landing's choices (the tier, when a rebase regenerates, the resolutions, the arguments) are `tools/gate/land/land.maxtest`, and `tools/gate/land/landing.manual.maxtest` runs whole
   landings with real git on a bare repository as origin, a checkout that lands and another that pushes to main meanwhile, the checks scripted: a clean
   landing, a main moved by a row of the self compile times (tier none), by the compiler (the focused gate on the rebased tip over the landing's own paths) and by a generator's input (written again first), a conflict in a generated file written again, a lock that
-  another holds, and a failing step that pushes nothing and lets the lock go. The gate's step `real git tests` runs that file in every full gate and in CI,
+  another holds, and a failing step that pushes nothing and lets the lock go; and the lock's chain: a released lock taken by a child of its
+  release, a stale one broken by a child of it (its holder's release then lost), an older gate's lock held while fresh and broken once stale,
+  two landings that move one tip (one wins), a refresh, a lock whose release origin refuses taken again by its landing alone, and a landing
+  whose `Landed:` line then says that the lock is NOT released. Their origin refuses what the cloud session's does, a deleted ref and a move
+  that is no fast-forward, and their checkouts negotiate every push (`push.negotiate`), as the cloud session's git does; a lock left
+  behind is asked of `free`. The gate's step `real git tests` runs that file in every full gate and in CI,
   and in the focused gate when a source of `tools/gate/land/` or of what it merges and regenerates by changed, or the file itself (a case of `test files`).
 
 The suites (`tools/gate/suites`) group their steps in lanes that share nothing but the compiler and the checkout: `checks` (`selftest`, `check runtime`

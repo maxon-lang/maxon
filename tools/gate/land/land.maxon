@@ -65,6 +65,7 @@ export type Options
 			end 'unknown'
 		end 'args'
 		if o.who == "" or sys.fields(o.who).count() != 1 or o.who.contains(" ") then throw sys.fail("land: \"{o.who}\" is no name for the lock, which reads its message by the spaces in it: name it with {whoFlag}<name>")
+		if "{o.who} ".startsWith(releasedMarker) then throw sys.fail("land: \"{o.who}\" is no name for the lock, whose message would read as one released: name it with {whoFlag}<name>")
 		if o.squash != (o.messageFile != "") then throw sys.fail("land: {squashFlag} and {messageFileFlag} go together: the one commit that the branch is squashed to needs its message")
 		return o
 	end 'parse'
@@ -162,13 +163,17 @@ export type Landing
 	var lock as Locks
 	// gated is the key of the tip that this landing gated itself, or took as gated (requireGated, markGated).
 	var gated as Option with check.GateKey
+	// released is how the landing last let the lock go; a lock it kept is the one its next take takes again without waiting.
+	var released as Released
 	// ran says what the checks ran, in order: what the tests of a scripted landing read.
 	export var ran as StringArray
+	// landedText is the Landed line, once the landing pushed.
+	export var landedText as Option with String
 
 	export static function make(repo Repo, opts Options, consumes checks Checks, timing Timing) returns Landing
 		let clock = WorkClock.start()
 		let began = clock.mark()
-		return Landing{repo: repo.clone(), opts: opts.clone(), checks: checks, timing: timing.clone(), branch: "", landed: StringArray.create(0), tier: Tier.none, clock: clock, began: began, times: suites.Times.create(), lock: Locks.create(0), gated: Option.none, ran: StringArray.create(0)}
+		return Landing{repo: repo.clone(), opts: opts.clone(), checks: checks, timing: timing.clone(), branch: "", landed: StringArray.create(0), tier: Tier.none, clock: clock, began: began, times: suites.Times.create(), lock: Locks.create(0), gated: Option.none, released: Released.released, ran: StringArray.create(0), landedText: Option.none}
 	end 'make'
 
 	// run lands the branch, and fails saying why it did not.
@@ -240,14 +245,22 @@ export type Landing
 	// finish says that the commits are on main: whatever fails from here on is said on the Landed line, which a landing that is pushed
 	// always prints, and never ends the command before it, as a caller would take the landing for one that did not happen.
 	function finish(mutates self, subject String)
-		var sha = "an unknown commit"
-		let tip = try repo.tip() otherwise StringArray.create(0)
-		if tip.count() > 0 then sha = tip.get(0).clone()
+		let sha = self.pushedName()
 		print("{self.landingTime()}\n")
 		// The timing comes after the push, so that it holds up no landing, and is told on the landing's line.
-		let selfTime = self.timeSelfBuild(subject)
-		print("Landed: {subject} at {sha} (gate {self.gateTimes()}; tier {tier.name()}{selfTime})\n")
+		let row = self.timeSelfBuild(subject)
+		let line = landedLine(subject, tipName: sha, gate: self.gateTimes(), tier: tier, row: row, released: released, stale: timing.stale)
+		print("{line}\n")
+		landedText = Option.some(line)
 	end 'finish'
+
+	// pushedName is the abbreviated hash of the tip that was pushed, or why it cannot be read.
+	function pushedName() returns String
+		let tip = try repo.tip() otherwise (error) 'unread'
+			return "an unknown commit ({firstLine(error.text())})"
+		end 'unread'
+		return (try tip.get(0) otherwise panic("land: git log says no tip")).clone()
+	end 'pushedName'
 
 	// landingTime says how long the landing took: the time it worked, the waits that were left out of it, and the wall time from the
 	// start to the push.
@@ -267,15 +280,11 @@ export type Landing
 		var r = Round.make(n, total: opts.rounds)
 		let result = try self.roundSteps(r, last: last, subject: subject) otherwise (error) 'failed'
 			r.ended = "stopped"
-			try self.releaseLock(r) otherwise (releaseError) 'unreleased'
-				print("{releaseError.text()}\n")
-			end 'unreleased'
+			self.releaseLock(r)
 			print("{r.line()}\n")
 			throw error
 		end 'failed'
-		try self.releaseLock(r) otherwise (releaseError) 'unreleased'
-			print("{releaseError.text()}\n")
-		end 'unreleased'
+		self.releaseLock(r)
 		print("{r.line()}\n")
 		return result
 	end 'round'
@@ -289,25 +298,41 @@ export type Landing
 
 	// takeLock takes the landing lock, waiting for its holder.
 	function takeLock(mutates self, mutates r Round, subject String) throws sys.Failure
-		var k = Lock.make(repo, who: opts.who, branch: branch, timing: timing)
+		let left = match released 'left'
+			kept(why, sha) gives Option.some(sha.clone())
+			released gives Option.none as Option with String
+			lost gives Option.none as Option with String
+		end 'left'
+		var k = Lock.make(repo, who: opts.who, branch: branch, timing: timing, left: left)
 		let taken = try k.acquire(clock) otherwise (error) 'untaken'
 			throw sys.fail("landing stopped at taking the lock: {error.text()}")
 		end 'untaken'
+		let holding = "Landing: {subject} ({branch}) holds {lockRefName} on {remote} as {opts.who}\n"
 		match taken 'taken'
-			taken then print("Landing: {subject} ({branch}) holds {lockRefName} on {remote} as {opts.who}\n")
+			taken then print(holding)
+			broke(line) then print("{line}\n{holding}")
 			refused(reason) then print("Landing WITHOUT the lock: {reason}\nanother landing may push meanwhile: a push that main refuses is rebased and tried once more\n")
 		end 'taken'
+		// A lock that the landing kept is below the one it holds now, whose release decides the lock's state.
+		if k.holds() then released = Released.released
 		r.lockless = not k.holds()
 		r.held = sys.now()
 		lock.push(k)
 	end 'takeLock'
 
-	// releaseLock lets the lock go, if a round holds it, and notes in the round how long it was held.
-	function releaseLock(mutates self, mutates r Round) throws sys.Failure
+	// releaseLock lets the lock go, if a round holds it, notes in the round how long it was held, and keeps how the release ended for
+	// the Landed line and the next take: it never fails a step, as what the landing pushed is on main whether or not the lock goes.
+	function releaseLock(mutates self, mutates r Round)
 		if lock.count() == 0 then return
 		var k = lock.pop()
 		if not r.lockless then r.held = sys.since(r.held)
-		try k.release()
+		if not k.holds() then return
+		released = k.release()
+		match released 'released'
+			kept(why, sha) then print("The lock is NOT released, and goes stale after {secondsText(timing.stale)} (its commit {check.shortRevision(sha)}, which this landing takes again without waiting): {why}\n")
+			lost then print("The lock was lost before its release: another landing broke it as stale\n")
+			released then return
+		end 'released'
 	end 'releaseLock'
 
 	// refreshLock refreshes the lock between steps, when one is held and due.
@@ -618,36 +643,35 @@ export type Landing
 	end 'scripted'
 
 	// timeSelfBuild times the build of maxon-bin/ on the commit that was pushed, if the push calls for it, and puts the row on main by a
-	// commit of its own that changes only the table. It gives the words that the landing's line adds, which are empty when nothing
-	// was timed. A failure is said in those words and fails nothing: the landing has happened. The build runs under the machine's
-	// lock of the heavy commands and not under the landing lock, so no other machine waits for it, and the row's commit takes the
-	// landing lock for a fetch, a rebase over what main gained since, and a push.
-	function timeSelfBuild(mutates self, subject String) returns String
-		if not selftime.callsForTiming(landed) then return ""
+	// commit of its own that changes only the table. It gives how the row ended, which fails nothing: the landing has happened. The
+	// build runs under the machine's lock of the heavy commands and not under the landing lock, so no other machine waits for it, and
+	// the row's commit takes the landing lock for a fetch, a rebase over what main gained since, and a push.
+	function timeSelfBuild(mutates self, subject String) returns Row
+		if not selftime.callsForTiming(landed) then return Row.untimed
 		if checks.isScripted() 'scripted'
 			ran.push("selftime")
-			return ""
+			return Row.untimed
 		end 'scripted'
 		print("Timing the build of maxon-bin/ on the pushed commit: the Landed line follows, with the row or why there is none\n")
 		let held = try self.underMachine() otherwise (error) 'unlocked'
-			return "; self compile time NOT recorded: {firstLine(error.text())}"
+			return Row.unrecorded(firstLine(error.text()))
 		end 'unlocked'
 		var record = try selftime.measure(selftime.Options.defaults(), log: selftime.Log.printed) otherwise (error) 'unmeasured'
 			sys.releaseMachineLock(held)
-			return "; self compile time NOT recorded: {firstLine(error.text())}"
+			return Row.unrecorded(firstLine(error.text()))
 		end 'unmeasured'
 		sys.releaseMachineLock(held)
 		let watch = try selftime.recordRow(selftime.tablePath, record: record) otherwise (error) 'unrecorded'
-			return "; self compile time NOT recorded, the table is not written: {firstLine(error.text())}"
+			return Row.unwritten(firstLine(error.text()))
 		end 'unrecorded'
 		let words = selftime.landingWords(record, watch: watch)
 		try repo.commitSelfTimes(selftime.commitMessage(record)) otherwise (error) 'uncommitted'
-			return "{words}; its row is NOT committed: {firstLine(error.text())}"
+			return Row.uncommitted(words, why: firstLine(error.text()))
 		end 'uncommitted'
 		try self.pushSelfTimeRow(subject) otherwise (error) 'unpushed'
-			return "{words}; its row is committed here and NOT on main: {firstLine(error.text())}"
+			return Row.unpushed(words, why: firstLine(error.text()))
 		end 'unpushed'
-		return "{words}; its row is on main"
+		return Row.onMain(words)
 	end 'timeSelfBuild'
 
 	// pushSelfTimeRow pushes the row's commit, under the landing lock for the fetch, the rebase and the push alone. A conflict in the
@@ -656,12 +680,10 @@ export type Landing
 		var r = Round.make(0, total: 0)
 		try self.takeLock(r, subject: subject)
 		try self.rowPushes() otherwise (error) 'failed'
-			try self.releaseLock(r) otherwise 'unreleased'
-				print("the lock could not be released: it goes stale\n")
-			end 'unreleased'
+			self.releaseLock(r)
 			throw error
 		end 'failed'
-		try self.releaseLock(r)
+		self.releaseLock(r)
 	end 'pushSelfTimeRow'
 
 	function rowPushes(mutates self) throws sys.Failure
@@ -683,6 +705,36 @@ export type Landing
 		end 'attempts'
 	end 'rowPushes'
 end 'Landing'
+
+// Row is how the row of the self compile time ended: none was called for, or how far it got, with the measurement's words once
+// there is one.
+export union Row
+	untimed
+	unrecorded(why String)
+	unwritten(why String)
+	uncommitted(words String, why String)
+	unpushed(words String, why String)
+	onMain(words String)
+end 'Row'
+
+// landedLine is the line that ends a landing that pushed, with a clause of its own for how each step after the push ended: the row
+// of the self compile time, and the release of the lock.
+export function landedLine(subject String, tipName String, gate String, tier Tier, row Row, released Released, stale Count) returns String
+	let rowWords = match row 'row'
+		untimed gives ""
+		unrecorded(why) gives "; self compile time NOT recorded: {why}"
+		unwritten(why) gives "; self compile time NOT recorded, the table is not written: {why}"
+		uncommitted(words, why) gives "{words}; its row is NOT committed: {why}"
+		unpushed(words, why) gives "{words}; its row is committed here and NOT on main: {why}"
+		onMain(words) gives "{words}; its row is on main"
+	end 'row'
+	let lockWords = match released 'released'
+		released gives ""
+		lost gives "; the lock was broken as stale before its release"
+		kept(why, sha) gives "; the lock is NOT released: {firstLine(why).trim()} (stale after {secondsText(stale)})"
+	end 'released'
+	return "Landed: {subject} at {tipName} (gate {gate}; tier {tier.name()}{rowWords}{lockWords})"
+end 'landedLine'
 
 // movedPrefix begins the reason of a push that main refused for having moved.
 let movedPrefix = "main moved: "

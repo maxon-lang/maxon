@@ -268,13 +268,35 @@ end 'expectNote'
 // decided one and named in a NOTE of its own, never read as green or red.
 test 'the note of main CI passes over undecided commits'
 	let red = "; a red main with a known owner does not stop a landing: name what is red and who has it in the report, and hold only if nobody owns it or this change touches what fails\n"
-	expectNote("c1\tSUCCESS\tu1", want: "main's last decided CI verdict: c1 green (u1)\n")
-	expectNote("c3\tNONE\t|c2\tERROR\tu2|c1\tSUCCESS\tu1", want: "main's last decided CI verdict: c1 green (u1)\nNOTE: main is undecided at c2: a lane got no runner and no re-run will follow; re-run the failed jobs or push again (u2)\n")
-	expectNote("c2\tPENDING\tu2|c1\tFAILURE\tu1", want: "NOTE: main is red: its last decided CI verdict is c1 red (u1){red}NOTE: main is undecided at c2: a lane got no runner, and its re-run is due (u2)\n")
-	expectNote("c3\tERROR\tu3|c2\tPENDING\tu2|c1\tFAILURE\tu1", want: "NOTE: main is red: its last decided CI verdict is c1 red (u1){red}NOTE: main is undecided at c3: a lane got no runner and no re-run will follow; re-run the failed jobs or push again (u3)\n")
-	expectNote("c2\tERROR\tu2|c1\tNONE", want: "NOTE: main's last decided CI verdict is not known (none of main's last 2 commits has a green or red ci/main-verdict): look it up before the report\nNOTE: main is undecided at c2: a lane got no runner and no re-run will follow; re-run the failed jobs or push again (u2)\n")
-	expectNote("0123456789abcdef\tSUCCESS\tu1", want: "main's last decided CI verdict: 01234567 green (u1)\n")
+	expectNote("c1\tsuccess\tu1", want: "main's last decided CI verdict: c1 green (u1)\n")
+	expectNote("c3\tnone\t|c2\terror\tu2|c1\tsuccess\tu1", want: "main's last decided CI verdict: c1 green (u1)\nNOTE: main is undecided at c2: a lane got no runner and no re-run will follow; re-run the failed jobs or push again (u2)\n")
+	expectNote("c2\tpending\tu2|c1\tfailure\tu1", want: "NOTE: main is red: its last decided CI verdict is c1 red (u1){red}NOTE: main is undecided at c2: a lane got no runner, and its re-run is due (u2)\n")
+	expectNote("c3\terror\tu3|c2\tpending\tu2|c1\tfailure\tu1", want: "NOTE: main is red: its last decided CI verdict is c1 red (u1){red}NOTE: main is undecided at c3: a lane got no runner and no re-run will follow; re-run the failed jobs or push again (u3)\n")
+	expectNote("c2\terror\tu2|c1\tnone", want: "NOTE: main's last decided CI verdict is not known (none of main's last 2 commits has a green or red ci/main-verdict): look it up before the report\nNOTE: main is undecided at c2: a lane got no runner and no re-run will follow; re-run the failed jobs or push again (u2)\n")
+	expectNote("0123456789abcdef\tsuccess\tu1", want: "main's last decided CI verdict: 01234567 green (u1)\n")
 end 'the note of main CI passes over undecided commits'
+
+function linesOf(text String) returns StringArray
+	var lines = StringArray.create(0)
+	for each in text.split("|") 'lines'
+		lines.push(each.clone())
+	end 'lines'
+	return lines
+end 'linesOf'
+
+// Each commit's verdict is a call of GitHub's, so the reader asks no commit older than the newest that decides: c0 has no verdict
+// listed, and asking it fails.
+test 'the verdicts of main are read newest first up to the first that decides'
+	let listed = StatusSource.listed(linesOf("c3\tnone\t|c2\terror\tu2|c1\tfailure\tu1"))
+	let read = try mainVerdicts(linesOf("c3|c2|c1|c0"), source: listed) otherwise (error) 'unread'
+		panic("the reader went past the first decided verdict: {error.text()}")
+	end 'unread'
+	if read.joined(separator: "|") != "c3\tnone\t|c2\terror\tu2|c1\tfailure\tu1" then panic("the reader read \"{read.joined(separator: "|")}\"")
+	let undecided = try mainVerdicts(linesOf("c3|c2"), source: StatusSource.listed(linesOf("c3\tnone\t|c2\tpending\tu2"))) otherwise (error) 'none'
+		panic("the reader failed: {error.text()}")
+	end 'none'
+	if undecided.count() != 2 then panic("the reader read {undecided.count()} of two undecided commits")
+end 'the verdicts of main are read newest first up to the first that decides'
 
 test 'the targets of a step are generalized'
 	let general = generalized(suites.words("corpus"))
