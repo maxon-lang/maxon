@@ -759,6 +759,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-09 | adf7ed67 | The language server answers maxon/compiler from the session's one route | 229119 | 2124 | 2127 | 2157 | 10006252 | 950.2 | — | joyces-macbook-pro.local arm64-macos | unsettled, C2 +9.4%, ms per 1000 lines +8.9% | 1212 |
 | 2026-12-09 | bad37a75 | The runtime's kept tables, one-case failures and socket transfers fold, and its scratch records are uncounted | 229119 | 2843 | 2836 | 2811 | 10207082 | 952.7 | 987.5 | desky x64-windows |  | 1876 |
 | 2026-12-09 | 19557223 | Every file open calls one runtime entry with its way, and the crypto entries share their checks and partial-block XOR | 228934 | 3002 | 2994 | 2834 | 10204330 | 956.5 | 988.1 | desky x64-windows |  | 1939 |
+| 2026-12-09 | 44f2c7e5 | The optimizer keeps only the frame boxes that a function's instructions name | 229074 | 5057 | 6668 | 2981 | 10172394 | 952.9 | 986.7 | desky x64-windows | C2 +5.2%, ms per 1000 lines +5.1% | 1915 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
