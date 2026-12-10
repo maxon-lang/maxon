@@ -275,6 +275,14 @@ function intrinsicNamed(b Built, name String) returns Intrinsic
 	panic("no intrinsic {name}")
 end 'intrinsicNamed'
 
+function entryCallOf(i Intrinsic) returns EntryCall
+	return match i.lowering 'lowering'
+		entry(_, call) gives call.clone()
+		handler or
+		family panic("{i.name} calls no entry")
+	end 'lowering'
+end 'entryCallOf'
+
 test 'the twins and the columns of the table'
 	let b = Tables.read().loaded()
 	let twins = [["Array.get", "ArrayGetProven"], ["Array.set", "ArraySetProven"], ["FixedArray.get", "FixedArrayGetProven"], ["FixedArray.set", "FixedArraySetProven"], ["Array.pop", "ArrayPopProven"], ["Array.remove", "ArrayRemoveProven"], ["Array.swapRemove", "ArraySwapRemoveProven"], ["Array.first", "ArrayFirstProven"], ["Array.last", "ArrayLastProven"], ["Array.slice", "ArrayMakeViewProven"]]
@@ -398,26 +406,27 @@ end 'expectParseRefused'
 test 'a row that is one call of its entry says how the lowering calls it'
 	let b = Tables.read().loaded()
 	let read = intrinsicNamed(b, name: "FileReadText")
-	if not tsv.holds(read.entry, text: "OsReadText") or not read.call.hasResult or read.call.givesPath or read.call.paths != 1 or read.call.receives or not read.call.fails then panic("File.readText's call of its entry")
-	if entryLowering(read) != "rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtOsReadText, recv: noReg, args: args, result: EntryResult.entryResultWord, paths: 1, spans: 0, fails: true)" then panic("{entryLowering(read)}")
-	if entryLowering(intrinsicNamed(b, name: "FileRename")) != "rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtOsRename, recv: noReg, args: args, result: EntryResult.entryResultNone, paths: 3, spans: 0, fails: true)" then panic("File.rename's call of its entry")
-	if not intrinsicNamed(b, name: "FilePathFrom").call.givesPath or not intrinsicNamed(b, name: "DirectoryCurrentPath").call.givesPath then panic("a FilePath result")
-	if entryLowering(intrinsicNamed(b, name: "PromiseIsComplete")) != "rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtAsyncComplete, recv: recv, args: args, result: EntryResult.entryResultWord, paths: 0, spans: 0, fails: false)" then panic("Promise.isComplete's receiver")
-	if entryLowering(intrinsicNamed(b, name: "AesGcmOpen")) != "rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtAesGcmOpenSpans, recv: noReg, args: args, result: EntryResult.entryResultWord, paths: 0, spans: spanReads(Rt.rtAesGcmOpenSpans), fails: false)" then panic("aesGcmOpen's spans")
+	let call = entryCallOf(read)
+	if not call.hasResult or call.givesPath or call.paths != 1 or call.receives or not call.fails then panic("File.readText's call of its entry")
+	if loweringText(read) != "rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtOsReadText, recv: noReg, args: args, result: EntryResult.entryResultWord, paths: 1, spans: 0, fails: true)" then panic("{loweringText(read)}")
+	if loweringText(intrinsicNamed(b, name: "FileRename")) != "rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtOsRename, recv: noReg, args: args, result: EntryResult.entryResultNone, paths: 3, spans: 0, fails: true)" then panic("File.rename's call of its entry")
+	if not entryCallOf(intrinsicNamed(b, name: "FilePathFrom")).givesPath or not entryCallOf(intrinsicNamed(b, name: "DirectoryCurrentPath")).givesPath then panic("a FilePath result")
+	if loweringText(intrinsicNamed(b, name: "PromiseIsComplete")) != "rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtAsyncComplete, recv: recv, args: args, result: EntryResult.entryResultWord, paths: 0, spans: 0, fails: false)" then panic("Promise.isComplete's receiver")
+	if loweringText(intrinsicNamed(b, name: "AesGcmOpen")) != "rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtAesGcmOpenSpans, recv: noReg, args: args, result: EntryResult.entryResultWord, paths: 0, spans: spanReads(Rt.rtAesGcmOpenSpans), fails: false)" then panic("aesGcmOpen's spans")
 	changed("String", name: "from", column: "spans", value: "AesGcmInitSpans").expectRefused("a row that is one call of its span entry names it in both")
 	changed("", name: "exchange", column: "entry", value: "ArrayLen").expectRefused("Entry is a call of the entry with the arguments the lowering is given, and the row owns its operands")
 	changed("Promise", name: "isComplete", column: "receiver", value: "mutates").expectRefused("Entry gives the entry the receiver as a word, which a row that takes it mutates does not have")
 	changed("Directory", name: "exists", column: "params", value: "path String").expectRefused("the rows of intrinsic DirectoryIsDirectory disagree on how it is checked or lowered")
 	changed("File", name: "delete", column: "entry", value: "OsDeleted").expectRefused("Entry names OsDeleted, which is no entry the IR calls")
 	// An entry of the runtime's own unit is called as a primitive's is.
-	if entryLowering(intrinsicNamed(b, name: "StringByteLength")) != "rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtStrLen, recv: recv, args: args, result: EntryResult.entryResultWord, paths: 0, spans: 0, fails: false)" then panic("String.byteLength's entry of the runtime's unit")
+	if loweringText(intrinsicNamed(b, name: "StringByteLength")) != "rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtStrLen, recv: recv, args: args, result: EntryResult.entryResultWord, paths: 0, spans: 0, fails: false)" then panic("String.byteLength's entry of the runtime's unit")
 	changed("String", name: "byteLength", column: "entry", value: "Alloc").expectRefused("Entry names Alloc, which is no entry the IR calls")
 end 'a row that is one call of its entry says how the lowering calls it'
 
 test 'a row of a family is lowered by the handler of the family, given the words of its parameters'
 	let b = Tables.read().loaded()
 	let proven = intrinsicNamed(b, name: "StringReadWord64Proven")
-	if not tsv.holds(proven.lower, text: "WordRead") or proven.lowerArgs != ", bytes: 8, of: Collection.collectionString, errorCase: ast.errorStringInvalidIndex, access: Access.accessProven" then panic("{proven.lowerArgs}")
+	if loweringText(proven) != "lowerWordRead(l, p: p, ms: ms, c: c, recv: recv, args: args, bytes: 8, of: Collection.collectionString, errorCase: ast.errorStringInvalidIndex, access: Access.accessProven)" then panic("{loweringText(proven)}")
 	let dispatch = intrinsicsText(b)
 	if not dispatch.contains("\t\treturn lowerWordRead(l, p: p, ms: ms, c: c, recv: recv, args: args, bytes: 8, of: Collection.collectionString, errorCase: ast.errorStringInvalidIndex, access: Access.accessChecked)\n") then panic("the dispatch of a family's row")
 	if not dispatch.contains("\treturn lowerVectorStore(l, p: p, ms: ms, c: c, recv: recv, args: args)\n") then panic("the dispatch of a family of no parameter")

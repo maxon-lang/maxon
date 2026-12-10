@@ -132,10 +132,6 @@ export type EntryCall
 	export var receives as bool
 	export var fails as bool
 
-	static function none() returns EntryCall
-		return EntryCall{hasResult: false, givesPath: false, paths: 0, receives: false, fails: false}
-	end 'none'
-
 	static function ofRow(r Fn) returns EntryCall
 		var paths = 0 as Count
 		for (i, p) in r.params.enumerated() 'params'
@@ -150,11 +146,30 @@ export type EntryCall
 	end 'same'
 end 'EntryCall'
 
+// Lowering is how a call of an intrinsic lowers: by the function the lowerer defines for it (handler), as one call of the
+// runtime entry its rows name, or by the handler of the family its rows name, given the words of the family's parameters.
+export union Lowering
+	handler
+	entry(name String, call EntryCall)
+	family(name String, args String)
+
+	// of is the lowering of the intrinsic of row r, whose family's arguments are args.
+	static function of(r Fn, consumes args String) returns Lowering
+		match r.row.entry 'entry'
+			some(name) then return Lowering.entry(name.clone(), call: EntryCall.ofRow(r))
+			none then break
+		end 'entry'
+		return match r.row.lower 'lower'
+			some(name) gives Lowering.family(name.clone(), args: args)
+			none gives Lowering.handler
+		end 'lower'
+	end 'of'
+end 'Lowering'
+
 // Intrinsic is a value of the Intrinsic enum, with what every row that lowers to it says about it: requirement, count, measure
 // and width are what its rows say (Said), or the default where none says it; changesSelf is whether a row of it mutates or
-// consumes its receiver; entry is the runtime entry that a call of it is, none where its rows name none, with how its rows call
-// it (EntryCall); spans is the span entry its rows name, none where none does; lower is the family whose handler lowers it,
-// none where its rows name none.
+// consumes its receiver; spans is the span entry its rows name, none where none does; lowering is how a call of
+// it lowers.
 export type Intrinsic
 	export var name as String
 	export var checked as bool
@@ -167,12 +182,9 @@ export type Intrinsic
 	export var measure as String
 	export var width as FullRangeInt
 	export var changesSelf as bool
-	export var entry as Option with String
-	export var call as EntryCall
 	export var spans as Option with String
-	export var lower as Option with String
+	export var lowering as Lowering
 	export var familyFacts as StringArray
-	export var lowerArgs as String
 
 	// ofRows is the intrinsic of its first row, with what all its rows say.
 	static function ofRows(first Fn, said Said, consumes lowerArgs String) returns Intrinsic throws FnError
@@ -180,11 +192,11 @@ export type Intrinsic
 		let count = try said.countEffect(f.intrinsic)
 		var width = defaultWidth
 		if said.width.isSome() then width = said.width.clone().unwrap()
-		return Intrinsic{name: f.intrinsic.clone(), checked: f.checked, ownsOperands: f.ownsOperands, runtimeOnly: f.runtimeOnly, mayOverlap: f.mayOverlap, needsAvx2: f.needsAvx2, requirement: textOr(said.requirement, fallback: requiresNone), count: count, measure: textOr(said.measure, fallback: measureNone), width: width, changesSelf: said.changesSelf, entry: f.entry.clone(), call: EntryCall.ofRow(first), spans: said.spans.clone(), lower: f.lower.clone(), familyFacts: sortedFacts(f), lowerArgs: lowerArgs}
+		return Intrinsic{name: f.intrinsic.clone(), checked: f.checked, ownsOperands: f.ownsOperands, runtimeOnly: f.runtimeOnly, mayOverlap: f.mayOverlap, needsAvx2: f.needsAvx2, requirement: textOr(said.requirement, fallback: requiresNone), count: count, measure: textOr(said.measure, fallback: measureNone), width: width, changesSelf: said.changesSelf, spans: said.spans.clone(), lowering: Lowering.of(first, args: lowerArgs), familyFacts: sortedFacts(f)}
 	end 'ofRows'
 
 	static function synthesized(consumes name String) returns Intrinsic
-		return Intrinsic{name: name, checked: false, ownsOperands: false, runtimeOnly: false, mayOverlap: false, needsAvx2: false, requirement: requiresNone.clone(), count: countKeep.clone(), measure: measureNone.clone(), width: defaultWidth, changesSelf: false, entry: Option.none, call: EntryCall.none(), spans: Option.none, lower: Option.none, familyFacts: StringArray.create(0), lowerArgs: ""}
+		return Intrinsic{name: name, checked: false, ownsOperands: false, runtimeOnly: false, mayOverlap: false, needsAvx2: false, requirement: requiresNone.clone(), count: countKeep.clone(), measure: measureNone.clone(), width: defaultWidth, changesSelf: false, spans: Option.none, lowering: Lowering.handler, familyFacts: StringArray.create(0)}
 	end 'synthesized'
 end 'Intrinsic'
 

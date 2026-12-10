@@ -63,10 +63,26 @@ function readField(cell String, line Count) returns Option with Field throws tsv
 	return Option.some(try Field.fromName(cell) otherwise throw tsv.CellError.notWord(line, word: cell.clone(), words: Field.allCaseNames))
 end 'readField'
 
-// ModRm says what a form's ModRM byte is.
-enum ModRm
+// ModRm says what a form's ModRM byte is: an operand in its reg field and one in r/m, or a digit in reg that extends the
+// opcode and an operand in r/m.
+union ModRm
 	operands
-	digit
+	digit(n Count)
+
+	function isDigit() returns bool
+		return match self 'kind'
+			operands gives false
+			digit gives true
+		end 'kind'
+	end 'isDigit'
+
+	// written is the byte as the manuals write it after the opcode.
+	function written() returns String
+		return match self 'kind'
+			operands gives " /r"
+			digit(n) gives " /{n}"
+		end 'kind'
+	end 'written'
 end 'ModRm'
 
 // FormFlag is a word of a form row's flags cell.
@@ -208,13 +224,12 @@ type Form
 	var mergesDest as bool
 	var opcode as Bytes
 	var modrm as Option with ModRm
-	var digit as Count
 	var merges as bool
 	var legacyOnly as bool
 	var commutes as bool
 
 	static function named(consumes name String, consumes mnemonic String, line Count) returns Form
-		return Form{core: insn.Form.named(name, line: line), mnemonic: mnemonic, operands: Operands.create(0), prefix: Bytes.create(0), rexW: false, vex: Option.none, mergesDest: false, opcode: Bytes.create(0), modrm: Option.none, digit: 0, merges: false, legacyOnly: false, commutes: false}
+		return Form{core: insn.Form.named(name, line: line), mnemonic: mnemonic, operands: Operands.create(0), prefix: Bytes.create(0), rexW: false, vex: Option.none, mergesDest: false, opcode: Bytes.create(0), modrm: Option.none, merges: false, legacyOnly: false, commutes: false}
 	end 'named'
 
 	// addOperand adds an operand, and the registers its encoder takes: a register, or a memory operand's base and index.
@@ -245,13 +260,13 @@ type Form
 		end 'vex'
 	end 'vexOf'
 
-	// hasModRm is whether the form's ModRM byte is given.
-	function hasModRm(given ModRm) returns bool
+	// hasDigit is whether the form's ModRM byte holds a digit.
+	function hasDigit() returns bool
 		return match modrm 'modrm'
-			some(m) gives m == given
+			some(m) gives m.isDigit()
 			none gives false
 		end 'modrm'
-	end 'hasModRm'
+	end 'hasDigit'
 
 	// readFlags reads a form row's flags, effects and allocation columns.
 	function readFlags(mutates self, row tsv.Row) throws tsv.CellError
@@ -493,8 +508,7 @@ function readForm(row tsv.Row) returns Form throws insn.Problem
 	if m == "/r" 'operands'
 		f.modrm = Option.some(ModRm.operands)
 	end 'operands' else if m.byteLength() == 2 and m.byteAt(0) == slashByte and ascii.isDigit(m.byteAt(1)) 'digit'
-		f.modrm = Option.some(ModRm.digit)
-		f.digit = try ascii.valueOf(m.sliceBytes(1, endPos: 2), base: ascii.decimalBase) otherwise panic("x64: a digit that is none")
+		f.modrm = Option.some(ModRm.digit(try ascii.valueOf(m.sliceBytes(1, endPos: 2), base: ascii.decimalBase) otherwise panic("x64: a digit that is none")))
 	end 'digit' else if m != tsv.noneCell 'unknown'
 		throw insn.Problem.at(arch, line: row.line, what: "{m} is no ModRM byte")
 	end 'unknown'
