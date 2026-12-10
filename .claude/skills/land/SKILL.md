@@ -179,7 +179,7 @@ targets` compiles, for each target but the host, every corpus case the change se
 runs (`x64-linux` under WSL on Windows: a Windows machine without WSL fails the step), and each selected unit by its row's command (`selftest --compile-only --verify-ir`, `check runtime`,
 `check stdlib --codegen --verify-ir`, `test <dir> --compile-only`, `check <dir> --codegen --verify-ir`), so a `#if os` branch
 meets every target before main; a change of `maxon-bin/` adds about 6 s a target, a change of `runtime/` about 75 s and one of
-`stdlib/` about 50 s with their tiers, a change of documents alone nothing; the cases by reach add, on all four targets with the run under WSL, about 2 min for a change of `net/http` (48 cases) and about 6 min for one of `system/stream` (632). `spec cases` is one `spec-test specs --only=<file.md>... --require-passed --record-passed
+`stdlib/` about 50 s with their tiers, a change of documents alone nothing; the cases by reach add, on all four targets with the run under WSL, about 2 min for a change of `net/http` (48 cases), and a change of `system/stream` selects 188. `spec cases` is one `spec-test specs --only=<file.md>... --require-passed --record-passed
 --interpret --no-shared-library` (on Windows the Linux record runs with the same `--only=` set): it is held to the listed rows
 of its files that are unscoped or name the host, records what passes (amended into the tip), and drops the rows of a deleted
 file; every other row is written back as it was. `test files` is one `test <directory> --filter=<file>...` for each directory

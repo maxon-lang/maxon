@@ -213,15 +213,11 @@ function bareLookup(r Resolver, p ast.Project, name String) returns LookupResult
 	if r.members.find(name, slot: memberSlot) then return LookupResult.hit(r.members.valueAt(memberSlot).clone())
 	var fileSlot as Count
 	if r.fileAliases.find(name, slot: fileSlot) then return LookupResult.hit(r.fileAliases.valueAt(fileSlot).clone())
-	let ownIdx = ast.modIndex(r.modID)
-	var ownSlot as Count
-	if p.moduleAt(ownIdx).names.find(name, slot: ownSlot) 'own'
-		return LookupResult.hit(ast.DeclRef.make(r.modID, ordinal: p.moduleAt(ownIdx).names.valueAt(ownSlot)))
+	match consumes declaredBare(p, module: r.modID, name: name) 'own'
+		some(ref) then return LookupResult.hit(ref)
+		none then break
 	end 'own'
-	var fileScopeSlot as Count
-	if p.moduleAt(ownIdx).fileScopeMembers.find(name, slot: fileScopeSlot) 'fileScope'
-		return LookupResult.hit(ast.DeclRef.make(r.modID, ordinal: p.moduleAt(ownIdx).fileScopeMembers.valueAt(fileScopeSlot)))
-	end 'fileScope'
+	let ownIdx = ast.modIndex(r.modID)
 	var stdSlot as Count
 	if p.stdlib.names.find(name, slot: stdSlot) 'std'
 		if not p.moduleAt(ownIdx).tier.isLibrary and programDeclares(r, p: p, name: name) then return LookupResult.miss()
@@ -237,6 +233,22 @@ function bareLookup(r Resolver, p ast.Project, name String) returns LookupResult
 	end 'extension'
 	return libraryLookup(r, p: p, name: name)
 end 'bareLookup'
+
+// declaredBare is the declaration that a name written bare in module finds among the module's own: a top-level one, or a
+// typealias that the body of a type declares for the module's files (ast.indexFileScopeMembers).
+function declaredBare(p ast.Project, module diag.ModuleID, name String) returns Option with ast.DeclRef
+	let own = declRefIn(module, ordinal: ast.declaredIn(p, module: module, name: name))
+	if own.isSome() then return own
+	return declRefIn(module, ordinal: p.moduleAt(ast.modIndex(module)).fileScopeMembers.copied(name))
+end 'declaredBare'
+
+// declRefIn is the declaration of module at ordinal, where a lookup found one.
+function declRefIn(module diag.ModuleID, consumes ordinal Option with ast.DeclOrdinal) returns Option with ast.DeclRef
+	return match consumes ordinal 'found'
+		some(o) gives Option.some(ast.DeclRef.make(module, ordinal: o))
+		none gives Option.none
+	end 'found'
+end 'declRefIn'
 
 // libraryLookup is the public declaration named name of a module of the standard library, for a module of the program: the
 // library's modules are layers that name each other qualified, as any modules do, and a program sees all of their public
@@ -1082,7 +1094,7 @@ end 'staticConstOf'
 
 function resolveMemberExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState, id ast.NodeID, mutates errs diag.ErrorList)
 	let written = ast.memberExprName(r.tree, id: id).clone()
-	noteLibraryMember(r, p: p, name: written, receiver: ast.memberExprObj(r.tree, id: id))
+	noteLibraryMember(r, p: p, ms: ms, name: written, receiver: ast.memberExprObj(r.tree, id: id))
 	var revSegs = SegmentList.create(0)
 	var cur = id
 	while r.tree.kindOf(cur) == ast.NodeKind.memberExpr 'collect'
@@ -2079,15 +2091,17 @@ end 'refuseCollision'
 // library, and a bound that a library type states is met by the conformances that the extensions of that module give, which
 // the calling module must see. A module pays for the library modules whose members it writes and for nothing else of the
 // library: a method by its name after any receiver, and a static member of another type than its module's only after a name
-// of that type (ast.memberReach). A receiver that the resolve cannot tell is a value or a type of its own name (a
-// typealias, `Self`, a type parameter, a qualified name) takes every static member of the name, so the dependencies stay a
-// superset of what the check resolves.
+// of that type (ast.memberReach): a qualified name of a type is that type's last name, and a typealias's name is one of the
+// type it stands for (receiverOf). A receiver that the resolve cannot tell is a value or a type of a name (`Self`, a type
+// parameter, a name qualified by a type, or a typealias whose target is one of them) takes every static member of the name, so
+// the dependencies stay a superset of what the check resolves.
 //
 // A module of the library reaches another one's static members of a type that neither declares (`Clock.elapsedNanos`,
-// `Process.isAlive`) the same way, after the type's name, as maxon's library, one program, does: the name of the type is no
-// name of the module that declares the member, which nothing else names. Its methods are seen only through the modules it
-// names (check.libraryNamingFix), so that a method name any type has does not make the library's modules a cycle.
-function noteLibraryMember(mutates r Resolver, p ast.Project, name String, receiver ast.NodeID)
+// `Process.isAlive`) the same way, after the type's name written bare, typealias or not, as maxon's library, one program, does
+// and as the scan of its text reaches them (project.staticWord): the name of the type is no name of the module that declares
+// the member, which nothing else names. Its methods are seen only through the modules it names (check.libraryNamingFix), so
+// that a method name any type has does not make the library's modules a cycle.
+function noteLibraryMember(mutates r Resolver, p ast.Project, ms ast.ModuleState, name String, receiver ast.NodeID)
 	let own = ast.modIndex(r.modID)
 	let ofLibrary = p.moduleAt(own).tier.isLibrary
 	if not r.libraryRead 'unread'
@@ -2095,18 +2109,19 @@ function noteLibraryMember(mutates r Resolver, p ast.Project, name String, recei
 		if p.library.isSome() and not p.moduleAt(own).tier.isRuntime then r.libraryMembers = libraryMembersOf(p, besides: own)
 	end 'unread'
 	if ofLibrary 'library'
-		match consumes receiverOf(r, p: p, receiver: receiver) 'receiver'
-			typeNamed(owner) then noteForeignStatic(r, p: p, name: name, owner: owner)
+		if r.tree.kindOf(receiver) != ast.NodeKind.nameExpr then return
+		match consumes receiverOf(r, p: p, ms: ms, receiver: receiver) 'receiver'
+			typeNamed(written, _) then noteForeignStatic(r, p: p, name: name, owner: written)
 			value then return
 			qualifier then return
 			unknown then return
 		end 'receiver'
 		return
 	end 'library'
-	match consumes receiverOf(r, p: p, receiver: receiver) 'receiver'
+	match consumes receiverOf(r, p: p, ms: ms, receiver: receiver) 'receiver'
 		value then noteMethod(r, p: p, name: name)
 		qualifier then return
-		typeNamed(owner) then noteTypeMember(r, p: p, name: name, owner: owner)
+		typeNamed(written, through) then noteTypeMember(r, p: p, name: name, written: written, through: through)
 		unknown then noteAnyStatic(r, p: p, name: name)
 	end 'receiver'
 end 'noteLibraryMember'
@@ -2116,13 +2131,18 @@ function noteMethod(mutates r Resolver, p ast.Project, name String)
 	addLibraryDeps(r, p: p, found: found)
 end 'noteMethod'
 
-function noteTypeMember(mutates r Resolver, p ast.Project, name String, owner String)
+// noteTypeMember notes the member of the name written after a type: by its name, and as a static member after each name the
+// receiver gives the type.
+function noteTypeMember(mutates r Resolver, p ast.Project, name String, written String, through ast.StringList)
 	noteMethod(r, p: p, name: name)
-	let found = r.libraryMembers.afterType.remove(ast.nestedAliasName(owner, name: name))
-	addLibraryDeps(r, p: p, found: found)
+	noteForeignStatic(r, p: p, name: name, owner: written)
+	for owner in through 'through'
+		noteForeignStatic(r, p: p, name: name, owner: owner)
+	end 'through'
 end 'noteTypeMember'
 
-// noteForeignStatic is noteTypeMember of a module of the library: the static member of a type another module extends.
+// noteForeignStatic notes the static member of the name written after the type owner, which another module's extension may
+// add to it.
 function noteForeignStatic(mutates r Resolver, p ast.Project, name String, owner String)
 	let found = r.libraryMembers.afterType.remove(ast.nestedAliasName(owner, name: name))
 	addLibraryDeps(r, p: p, found: found)
@@ -2142,52 +2162,224 @@ function addLibraryDeps(mutates r Resolver, p ast.Project, consumes found Option
 end 'addLibraryDeps'
 
 // A Receiver is what the resolve tells of what a member is written after: a value, a module that qualifies a name of its
-// own, a type that a declaration or a built-in names (by that name), or what it cannot tell.
+// own, a type that a declaration or a built-in names, or what it cannot tell. A type is named written, as the receiver writes
+// it, and, where that is a typealias, by the name of each type that the chain of its targets names, in order (through).
 union Receiver
 	value
 	qualifier
-	typeNamed(owner String)
+	typeNamed(written String, through ast.StringList)
 	unknown
 end 'Receiver'
 
-function receiverOf(r Resolver, p ast.Project, receiver ast.NodeID) returns Receiver
+function receiverOf(r Resolver, p ast.Project, ms ast.ModuleState, receiver ast.NodeID) returns Receiver
 	let k = r.tree.kindOf(receiver)
-	if k == ast.NodeKind.memberExpr then return chainReceiver(r, receiver: receiver)
+	if k == ast.NodeKind.memberExpr then return chainReceiver(r, p: p, ms: ms, receiver: receiver)
 	if k != ast.NodeKind.nameExpr then return Receiver.value
 	let head = ast.nameExprName(r.tree, id: receiver).clone()
 	if isNameBound(r, name: head) then return Receiver.value
 	if head == "Self" or r.typeParams.has(head) then return Receiver.unknown
 	let bare = bareLookup(r, p: p, name: head)
-	if bare.found then return declReceiver(p, ref: bare.decl)
+	if bare.found then return declReceiver(r, p: p, ms: ms, ref: bare.decl, written: head)
 	if isModuleRoot(p, module: r.modID, name: head) then return Receiver.qualifier
-	return Receiver.typeNamed(head)
+	return Receiver.typeNamed(head, through: ast.StringList.create(0))
 end 'receiverOf'
 
-// chainReceiver is the receiver `a.b...`, a value where its head is one and possibly a qualified type otherwise.
-function chainReceiver(r Resolver, receiver ast.NodeID) returns Receiver
+// chainReceiver is the receiver `a.b...`: a value where its head is one, the declaration that a qualified name finds, by its
+// last name (`lib.Peer`), and what the resolve cannot tell otherwise.
+function chainReceiver(r Resolver, p ast.Project, ms ast.ModuleState, receiver ast.NodeID) returns Receiver
 	var cur = receiver
 	while r.tree.kindOf(cur) == ast.NodeKind.memberExpr 'head'
 		cur = ast.memberExprObj(r.tree, id: cur)
 	end 'head'
 	if r.tree.kindOf(cur) != ast.NodeKind.nameExpr then return Receiver.value
-	if isNameBound(r, name: ast.nameExprName(r.tree, id: cur)) then return Receiver.value
-	return Receiver.unknown
+	let head = ast.nameExprName(r.tree, id: cur)
+	if isNameBound(r, name: head) then return Receiver.value
+	if not isModuleRoot(p, module: r.modID, name: head) then return Receiver.unknown
+	var rest = ast.StringList.create(0)
+	pushChainNames(r.tree, at: receiver, names: rest)
+	match consumes qualifiedDeclRef(p, module: r.modID, head: head, rest: rest) 'declared'
+		some(ref) then return declReceiver(r, p: p, ms: ms, ref: ref, written: ast.memberExprName(r.tree, id: receiver))
+		none then return Receiver.unknown
+	end 'declared'
 end 'chainReceiver'
 
-// declReceiver is the receiver that a name finds the declaration at ref for: a type by its name, a typealias, whose target the
-// resolve does not know yet, as unknown, and a value otherwise.
-function declReceiver(p ast.Project, ref ast.DeclRef) returns Receiver
+// pushChainNames adds to names the names that the chain ending at the member expression at writes after its head, in order.
+function pushChainNames(t ast.Tree, at ast.NodeID, mutates names ast.StringList)
+	let obj = ast.memberExprObj(t, id: at)
+	if t.kindOf(obj) == ast.NodeKind.memberExpr then pushChainNames(t, at: obj, names: names)
+	names.push(ast.memberExprName(t, id: at).clone())
+end 'pushChainNames'
+
+// declReceiver is the receiver that the name written finds the declaration at ref for: a type, a typealias with the types
+// along the chain of its targets (aliasReceiver), and a value otherwise.
+function declReceiver(r Resolver, p ast.Project, ms ast.ModuleState, ref ast.DeclRef, written String) returns Receiver
 	return match ast.moduleDecl(p, ref: ref) 'd'
-		typeDecl(v) gives Receiver.typeNamed(v.name.clone())
-		enumDecl(v) gives Receiver.typeNamed(v.name.clone())
-		unionDecl(v) gives Receiver.typeNamed(v.name.clone())
-		interfaceDecl(v) gives Receiver.typeNamed(v.name.clone())
-		aliasDecl(_) gives Receiver.unknown
+		typeDecl(_) gives Receiver.typeNamed(written.clone(), through: ast.StringList.create(0))
+		enumDecl(_) gives Receiver.typeNamed(written.clone(), through: ast.StringList.create(0))
+		unionDecl(_) gives Receiver.typeNamed(written.clone(), through: ast.StringList.create(0))
+		interfaceDecl(_) gives Receiver.typeNamed(written.clone(), through: ast.StringList.create(0))
+		aliasDecl(_) gives aliasReceiver(r, p: p, ms: ms, ref: ref, written: written)
 		funcDecl(_) gives Receiver.value
 		constDecl(_) gives Receiver.value
-		extensionDecl(_) gives Receiver.unknown
+		extensionDecl(_) gives panic("a name found an extension, which declares no name")
 	end 'd'
 end 'declReceiver'
+
+// aliasReceiver is the receiver that the name written finds the typealias at ref for: the types that the chain of its targets
+// names, read from the declarations, since a typealias of the program gets its type only after every resolve (the stage of the
+// aliases). A chain that comes back to a typealias on it stops there, a cycle that the check refuses.
+function aliasReceiver(r Resolver, p ast.Project, ms ast.ModuleState, ref ast.DeclRef, written String) returns Receiver
+	var through = ast.StringList.create(0)
+	var visited = ast.DeclRefList.create(0)
+	var cur = ref.clone()
+	while not holdsDeclRef(visited, ref: cur) 'chain'
+		visited.push(cur.clone())
+		match consumes aliasStep(r, p: p, ms: ms, ref: cur) 'step'
+			names(spelling, next) then cur = throughStep(through, written: written, spelling: spelling, next: next)
+			ends then break 'chain'
+			unknown then return Receiver.unknown
+		end 'step'
+	end 'chain'
+	return Receiver.typeNamed(written.clone(), through: through)
+end 'aliasReceiver'
+
+// throughStep adds the name spelling of the next declaration on a chain of typealiases to through, unless the receiver has
+// given it already, and gives that declaration.
+function throughStep(mutates through ast.StringList, written String, consumes spelling String, consumes next ast.DeclRef) returns ast.DeclRef
+	if spelling != written and not through.contains(spelling) then through.push(spelling)
+	return next
+end 'throughStep'
+
+function holdsDeclRef(refs ast.DeclRefList, ref ast.DeclRef) returns bool
+	for held in refs 'refs'
+		if held.module == ref.module and held.ordinal == ref.ordinal then return true
+	end 'refs'
+	return false
+end 'holdsDeclRef'
+
+// An AliasStep is where a declaration on a chain of typealiases leads: to the declaration that a typealias's target names,
+// written spelling; to the chain's end, at a type or at a typealias whose target names no type of its own (a range, a tuple, a
+// function type); or to what the declarations do not tell, a type parameter, `Self` or a name its module's scope does not find.
+union AliasStep
+	names(spelling String, ref ast.DeclRef)
+	ends
+	unknown
+end 'AliasStep'
+
+function aliasStep(r Resolver, p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns AliasStep
+	return match ast.moduleDecl(p, ref: ref) 'd'
+		aliasDecl(ad) gives aliasTargetStep(r, p: p, ms: ms, ref: ref, ad: ad)
+		typeDecl(_) gives AliasStep.ends
+		enumDecl(_) gives AliasStep.ends
+		unionDecl(_) gives AliasStep.ends
+		interfaceDecl(_) gives AliasStep.ends
+		funcDecl(_) gives AliasStep.ends
+		constDecl(_) gives AliasStep.ends
+		extensionDecl(_) gives panic("a typealias's target names an extension, which declares no name")
+	end 'd'
+end 'aliasStep'
+
+// aliasTargetStep is the step of the typealias ad at ref. A typealias of another module is read only where that is a module of
+// the library and the resolve one of the program's, which the library's resolves wait for, so that its tree is in place: a
+// module of the program may be resolving, its tree out of the project, and so may a module of the library in the library's
+// own compile.
+function aliasTargetStep(r Resolver, p ast.Project, ms ast.ModuleState, ref ast.DeclRef, ad ast.AliasDecl) returns AliasStep
+	if ref.module == diag.stdlibID then return builtinAliasStep(p, ms: ms, ref: ref)
+	if ref.module == r.modID then return writtenAliasStep(r, p: p, tree: r.tree, ref: ref, ad: ad)
+	let declaring = ast.modIndex(ref.module)
+	if not p.moduleAt(declaring).tier.isLibrary or p.moduleAt(ast.modIndex(r.modID)).tier.isLibrary then return AliasStep.unknown
+	return writtenAliasStep(r, p: p, tree: p.moduleAt(declaring).tree, ref: ref, ad: ad)
+end 'aliasTargetStep'
+
+// builtinAliasStep is the step of a built-in typealias, whose type the standard library's entries give before every resolve:
+// the declaration of the type it stands for, or of the origin of that instance, and the end at a type that is the typealias's
+// own or that no declaration names, as a range is.
+function builtinAliasStep(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns AliasStep
+	let t = match consumes stdlibEntry(p, ms: ms, ref: ref) 'entry'
+		some(tid) gives tid
+		none panic("the built-in typealias '{ast.declName(p, ref: ref)}' has no type")
+	end 'entry'
+	let origin = ast.originDecl(p, ms: ms, t: t)
+	if not origin.isSome() then return AliasStep.ends
+	let decl = origin.unwrap()
+	if decl.module == ref.module and decl.ordinal == ref.ordinal then return AliasStep.ends
+	return AliasStep.names(ast.declName(p, ref: decl), ref: decl)
+end 'builtinAliasStep'
+
+// writtenAliasStep is the step of the typealias ad at ref, read from the target that its declaration writes in tree.
+function writtenAliasStep(r Resolver, p ast.Project, tree ast.Tree, ref ast.DeclRef, ad ast.AliasDecl) returns AliasStep
+	if ad.instance == 0 or ast.typeRefIsTuple(tree, id: ad.instance) then return AliasStep.ends
+	let spelling = ast.typeRefName(tree, id: ad.instance).clone()
+	let qualRef = ast.typeRefQualifierRef(tree, id: ad.instance)
+	if tree.listLen(qualRef) > 0 then return qualifiedAliasStep(p, tree: tree, module: ref.module, qualRef: qualRef, spelling: spelling)
+	match consumes ast.nestedAliasOwner(ad.name) 'nested'
+		some(owner) then return nestedAliasStep(r, p: p, module: ref.module, owner: owner, spelling: spelling)
+		none then break
+	end 'nested'
+	return scopeAliasStep(r, p: p, module: ref.module, spelling: spelling)
+end 'writtenAliasStep'
+
+// qualifiedAliasStep is the step of a target that module writes as the qualifiers at qualRef in tree, then spelling.
+function qualifiedAliasStep(p ast.Project, tree ast.Tree, module diag.ModuleID, qualRef diag.U32, consumes spelling String) returns AliasStep
+	var rest = ast.StringList.create(0)
+	for i in 1 upto tree.listLen(qualRef) 'qualifiers'
+		rest.push(tree.nameAt(tree.listAt(qualRef, index: i)).clone())
+	end 'qualifiers'
+	rest.push(spelling.clone())
+	return stepTo(spelling, found: qualifiedDeclRef(p, module: module, head: tree.nameAt(tree.listAt(qualRef, index: 0)), rest: rest))
+end 'qualifiedAliasStep'
+
+// nestedAliasStep is the step of a typealias that the body of the type owner, or an extension of it, declares in module: its
+// target may name the owner's type parameters and the owner's other typealiases, which only the owner's declaration tells, so
+// the target of one of an extension of another module's type is not told.
+function nestedAliasStep(r Resolver, p ast.Project, module diag.ModuleID, owner String, consumes spelling String) returns AliasStep
+	let ownerOrdinal = ast.declaredIn(p, module: module, name: owner)
+	if not ownerOrdinal.isSome() then return AliasStep.unknown
+	if declaresTypeParam(ast.moduleDecl(p, ref: ast.DeclRef.make(module, ordinal: ownerOrdinal.unwrap())), name: spelling) then return AliasStep.unknown
+	let sibling = declRefIn(module, ordinal: ast.declaredIn(p, module: module, name: ast.nestedAliasName(owner, name: spelling)))
+	if sibling.isSome() then return stepTo(spelling, found: sibling)
+	return scopeAliasStep(r, p: p, module: module, spelling: spelling)
+end 'nestedAliasStep'
+
+function declaresTypeParam(d ast.Decl, name String) returns bool
+	return match d 'k'
+		typeDecl(td) gives namesTypeParam(td.typeParams, name: name)
+		unionDecl(ud) gives namesTypeParam(ud.typeParams, name: name)
+		interfaceDecl(ifd) gives namesTypeParam(ifd.typeParams, name: name)
+		enumDecl(_) gives false
+		funcDecl(_) gives false
+		constDecl(_) gives false
+		aliasDecl(_) gives false
+		extensionDecl(_) gives false
+	end 'k'
+end 'declaresTypeParam'
+
+function namesTypeParam(params ast.TypeParamList, name String) returns bool
+	for param in params 'params'
+		if param.name == name then return true
+	end 'params'
+	return false
+end 'namesTypeParam'
+
+// scopeAliasStep is the step of a target that module writes as the bare name spelling: a declaration of the module, a built-in,
+// or, from a module of the program, a declaration of the library.
+function scopeAliasStep(r Resolver, p ast.Project, module diag.ModuleID, consumes spelling String) returns AliasStep
+	var found = declaredBare(p, module: module, name: spelling)
+	if not found.isSome() then found = declRefIn(diag.stdlibID, ordinal: ast.declaredIn(p, module: diag.stdlibID, name: spelling))
+	if not found.isSome() and not p.moduleAt(ast.modIndex(module)).tier.isLibrary 'library'
+		let hit = libraryLookup(r, p: p, name: spelling)
+		if hit.found then found = Option.some(hit.decl.clone())
+	end 'library'
+	return stepTo(spelling, found: found)
+end 'scopeAliasStep'
+
+// stepTo is the step to the declaration that a target written spelling names, where the declarations found one.
+function stepTo(consumes spelling String, consumes found Option with ast.DeclRef) returns AliasStep
+	return match consumes found 'found'
+		some(ref) gives AliasStep.names(spelling, ref: ref)
+		none gives AliasStep.unknown
+	end 'found'
+end 'stepTo'
 
 function addModuleDeps(mutates r Resolver, p ast.Project, modules ast.ModuleIndexes)
 	for i in 0 upto modules.count() 'modules'
@@ -2274,8 +2466,8 @@ function addOwnMethod(mutates members LibraryMemberMap, m Count, member String, 
 end 'addOwnMethod'
 
 // addForeignStatic files a static member of another module's type by that type's name with its own, and by its own name for a receiver the
-// resolve cannot tell. One of a type that a typealias of the library names is filed as a method too, since a program writes it
-// after a name of the type that the resolve does not see.
+// resolve cannot tell. One of a type that a typealias of the library names is filed as a method too, since a program may write
+// it after another name of the typealias's type, its target or another typealias of it, which no chain of targets leads from.
 function addForeignStatic(mutates members LibraryMembers, p ast.Project, m Count, typeName String, member String)
 	addMember(members.afterType, name: ast.nestedAliasName(typeName, name: member), m: m)
 	addMember(members.staticsByName, name: member, m: m)
@@ -2292,18 +2484,21 @@ function addMember(mutates members LibraryMemberMap, name String, m Count)
 	members.insert(name.clone(), value: modules)
 end 'addMember'
 
-// namesLibraryAlias is whether a module of the library declares a typealias of the name.
+// namesLibraryAlias is whether the built-ins or a module of the library declare a typealias of the name.
 function namesLibraryAlias(p ast.Project, name String) returns bool
+	if declaresAlias(p.stdlib, name: name) then return true
 	for m in 0 upto p.modules.count() 'modules'
-		if not p.modules.get(m).tier.isLibrary then continue 'modules'
-		let isAlias = match p.modules.get(m).names.copied(name) 'declared'
-			some(ordinal) gives p.modules.get(m).declAt(ordinal as Count).kind() == ast.DeclKind.aliasDecl
-			none gives false
-		end 'declared'
-		if isAlias then return true
+		if p.modules.get(m).tier.isLibrary and declaresAlias(p.modules.get(m), name: name) then return true
 	end 'modules'
 	return false
 end 'namesLibraryAlias'
+
+function declaresAlias(m ast.Module, name String) returns bool
+	return match m.names.copied(name) 'declared'
+		some(ordinal) gives m.declAt(ordinal as Count).kind() == ast.DeclKind.aliasDecl
+		none gives false
+	end 'declared'
+end 'declaresAlias'
 
 // givesConformance is whether an extension of the module says that a type implements an interface, which a bound met by it
 // sees only from a module that names this one.

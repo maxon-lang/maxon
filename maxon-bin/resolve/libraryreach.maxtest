@@ -1,0 +1,52 @@
+// resolvedProgram is the project of the program whose text is given, with the library beside it, every module resolved.
+function resolvedProgram(text String) returns ast.Project
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new("alias-receiver.maxon", home: project.homeFrom(Directory.currentPath().toString()))
+	project.loadSourceInto(p, path: "alias-receiver.maxon", text: text, errs: errs)
+	if errs.count() > 0 then panic("load error: {errs.get(0).format()}")
+	if not p.library.isSome() then panic("the program was loaded without the library")
+	resolveProject(p, errs: errs)
+	if errs.count() > 0 then panic("resolve error: {errs.get(0).format()}")
+	return p
+end 'resolvedProgram'
+
+// programDependsOn is whether the program, the project's first module, depends on the library module of the last name given.
+function programDependsOn(p ast.Project, module String) returns bool
+	let id = match consumes ast.libraryModuleNamed(p, name: module) 'named'
+		some(m) gives m
+		none panic("the library has no module called {module}")
+	end 'named'
+	for dep in p.resolutionAt(0).deps 'deps'
+		if dep.module == id then return true
+	end 'deps'
+	return false
+end 'programDependsOn'
+
+// expectNoCreateReach fails when the program depends on a library module that gives a type of its own a static create, which
+// the receiver of its call of create names none of.
+function expectNoCreateReach(p ast.Project, receiver String)
+	for module in ["file", "clock", "filepath"] 'others'
+		if programDependsOn(p, module: module) then panic("{receiver}.create reaches the {module} module, which gives another type a static create")
+	end 'others'
+end 'expectNoCreateReach'
+
+let aliasReceiverProgram = "typealias Names = Array with String\n\nfunction main() returns ExitCode\n\tvar bytes = ByteArray.create(0)\n\tbytes.push(1)\n\tlet names = Names.from([\"a\"])\n\tlet more = ByteArray.from([1 as Byte])\n\treturn (bytes.count() + names.count() + more.count()) as ExitCode\nend 'main'\n"
+
+// A static member written after a typealias, the library's or the program's own, reaches the modules that give the type it
+// stands for that member (`from`, which the array module adds to Array), and no module that gives another type a static of
+// that name (`create`, which the file, clock and filepath modules give their own types).
+test 'a static call on a typealias reaches the modules of its target type alone'
+	let p = resolvedProgram(aliasReceiverProgram)
+	if not programDependsOn(p, module: "array") then panic("Names.from and ByteArray.from do not reach the array module, which adds from to Array")
+	expectNoCreateReach(p, receiver: "ByteArray")
+end 'a static call on a typealias reaches the modules of its target type alone'
+
+let qualifiedReceiverProgram = "function main() returns ExitCode\n\tlet bound = stdlib.Range.create(1, finish: 4)\n\treturn bound.count() as ExitCode\nend 'main'\n"
+
+// A static member written after a qualified name of a type reaches the module of that type, and no module that gives another
+// type a static of that name.
+test 'a static call on a qualified type reaches the modules of that type alone'
+	let p = resolvedProgram(qualifiedReceiverProgram)
+	if not programDependsOn(p, module: "range") then panic("stdlib.Range.create does not reach the range module, which declares Range")
+	expectNoCreateReach(p, receiver: "stdlib.Range")
+end 'a static call on a qualified type reaches the modules of that type alone'
