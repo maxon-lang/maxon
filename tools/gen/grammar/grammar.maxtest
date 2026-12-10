@@ -163,8 +163,26 @@ test 'a record holds only what a record can'
 	Expect.equal(problemOf("grammar G;\na : 'p' x=Digits ;\nDigits : [0-9]+ ;\n"), expected: "g.g4:2: record A: field X is text made of the token Digits; only a Name, an Integer or a Label can be read back from the module's text")
 	Expect.equal(problemOf("grammar G;\na : 'p' ;\n@ast::A \{\n\tX Go = 1\n\}\n"), expected: "g.g4:4: record A: field X has an initial value, which a record cannot hold")
 	Expect.equal(problemOf("grammar G;\n@ast::Structs \{ B \}\na : 'p' b=b ;\nb : 'q' ;\n"), expected: "g.g4:3: record A: field B has the type *B, which a record cannot hold: it holds flags, texts, integers, nodes and lists of nodes")
-	Expect.equal(problemOf("grammar G;\n@ast::Structs \{ Nothing \}\na : 'p' ;\n"), expected: "g.g4:0: @ast::Structs names 'Nothing', which is no node")
+	Expect.equal(problemOf("grammar G;\na\n    : 'p'\n      x=Digits\n    ;\nDigits : [0-9]+ ;\n"), expected: "g.g4:4: record A: field X is text made of the token Digits; only a Name, an Integer or a Label can be read back from the module's text")
 end 'a record holds only what a record can'
+
+test 'a problem of a name, a field or a type names the line that wrote it'
+	Expect.equal(problemOf("grammar G;\n@ast::Structs \{ Nothing \}\na : 'p' ;\n"), expected: "g.g4:2: @ast::Structs names 'Nothing', which is no node")
+	Expect.equal(problemOf("grammar G;\n@ast::Structs \{\n\tA\n\tNothing\n\}\na : 'p' ;\n"), expected: "g.g4:4: @ast::Structs names 'Nothing', which is no node")
+	Expect.equal(problemOf("grammar G;\n@ast::Structs \{ A \}\na : 'p' x=Name ;\n@ast::A \{\n\tX Go\n\}\nName : [a-z]+ ;\n"), expected: "g.g4:5: field X of A has the type Go, which has no Maxon type")
+	Expect.equal(problemOf("grammar G;\na : 'p' h ;\nh returns [Go v] : v='q' ;\n"), expected: "g.g4:3: the type Go has no Maxon type")
+end 'a problem of a name, a field or a type names the line that wrote it'
+
+test 'a problem of the whole grammar names no line'
+	var entries = Ids.create(0)
+	entries.push(tableLimit)
+	let refusal = try tableText("transitions", entries: entries) otherwise (problem) 'refused'
+		Expect.equal(problem.text(), expected: "the lexer's transitions holds 1024, which a table entry of 2 digits in base 32 cannot")
+		Expect.equal(GrammarError.grammar("g.g4", problem: problem).text(), expected: "g.g4: the lexer's transitions holds 1024, which a table entry of 2 digits in base 32 cannot")
+		return
+	end 'refused'
+	panic("the table took {refusal}, where a test expects a refusal")
+end 'a problem of the whole grammar names no line'
 
 // lexed is how the DFA matches the longest token at the start of text, the way the generated lexer does: the accepted token's
 // name and length, or the length and the incomplete message of the state the match stopped in.
