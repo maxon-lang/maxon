@@ -982,7 +982,8 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   `stdinWatch`, `pushQueuedStdin`) are as it left them. The group `net/` has graduated but for
   `http/HttpClient.maxon`: `urlsyntax/urlHelpers.maxon` (maxon's `helpers/url/urlHelpers.maxon`), `url/URL.maxon` (whose parse, hosts and origin forms are in `urlsyntax/urlSyntax.maxon`, which throws its own `UrlSyntaxError` that `URL` throws as the `URLError` of the same name),
   `net/TcpClient.maxon`, `net/TcpListener.maxon` and `http/httpHelpers.maxon` (maxon's `helpers/http/httpHelpers.maxon`),
-  5 files, each with every name of maxon's file. `httpHelpers.maxon` is the HTTP codec: its `public` names that nothing
+  5 files, each with every name of maxon's file but `httpHelpers.maxon`'s `TokenMarkBytes`, whose bytes are those of the server
+  parser's `isTokenByte`, which `isToken` calls. `httpHelpers.maxon` is the HTTP codec: its `public` names that nothing
   outside the library names are `export`, as the conversion made them, and the parsers and what they give that a program
   calls (`HttpUrlScheme`, `HttpConnectTarget`, `HttpRequestHead`, `HttpResponseStatus`, `httpConnectTargetOf`,
   `httpBuildRequest`, `httpResponseStatusOf`, `httpParseRequestHead`, `httpDeclaredBodyLength` and `httpBuildResponseHead`,

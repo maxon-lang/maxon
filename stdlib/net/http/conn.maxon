@@ -362,10 +362,13 @@ export service Conn implements services.Ends
 	// malformed or past a cap, and waits for more otherwise.
 	function decode(mutates self, consumes head RequestHead, consumes body ChunkedBody, mutates me OwnHandle)
 		var decoding = body
-		match decodeChunks(self.arrived, body: decoding, maxBody: self.config.maxBodyBytes as Count, maxHead: self.config.maxHeadBytes as Count, maxFields: self.config.maxHeaderCount) 'step'
-			whole(through) then self.answer(head, bodyStart: decoding.decodedStart, bodyEnd: decoding.decodedEnd, requestEnd: through, me: me)
+		let step = decodeChunks(self.arrived, body: decoding, maxBody: self.config.maxBodyBytes as Count, maxHead: self.config.maxHeadBytes as Count, maxFields: self.config.maxHeaderCount)
+		match step 'step'
+			whole then self.answer(head, bodyStart: decoding.decodedStart, bodyEnd: decoding.decodedEnd, requestEnd: decoding.next, me: me)
 			needsMore then self.pending = PendingHead.chunked(head, body: decoding)
-			refused(status) then self.refuse(status, me: me)
+			malformed or
+			headTooLarge or
+			bodyTooLarge then self.refuse(step.refusal(), me: me)
 		end 'step'
 	end 'decode'
 

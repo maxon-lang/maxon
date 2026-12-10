@@ -50,13 +50,22 @@ type ChunkedBody
 	end 'from'
 end 'ChunkedBody'
 
-// What decoding the bytes that have come found: the whole body, with where the next request starts, more to wait for, or a
-// request to refuse with a status.
-union ChunkedStep
-	whole(through Count)
-	needsMore
-	refused(status StatusCode)
-end 'ChunkedStep'
+// A chunked body's trailer lines as their reader keeps them: counted, under the head's cap on lines, and dropped.
+type TrailerLines implements FieldSink
+	var count as Count
+
+	static function none() returns TrailerLines
+		return TrailerLines{count: 0}
+	end 'none'
+
+	function keep(mutates self, bytes ByteArray, line Count, nameEnd Count, valueStart Count, valueEnd Count)
+		self.count = try self.count + 1 otherwise panic("TrailerLines: more lines than a count holds")
+	end 'keep'
+
+	function lines() returns Count
+		return self.count
+	end 'lines'
+end 'TrailerLines'
 
 // What reading a size line found: the chunk's size and where its data starts, more to wait for, or a malformed line.
 union SizeLine
@@ -66,22 +75,25 @@ union SizeLine
 end 'SizeLine'
 
 // decodeChunks decodes what has come of a chunked body, in place in `bytes`, as far as it is whole, under the body's cap
-// and, for the trailers, the head's caps.
-function decodeChunks(mutates bytes ByteArray, mutates body ChunkedBody, maxBody Count, maxHead Count, maxFields Count) returns ChunkedStep
+// and, for the trailers, the head's caps. Once it is whole, `body.next` is where the next request starts.
+function decodeChunks(mutates bytes ByteArray, mutates body ChunkedBody, maxBody Count, maxHead Count, maxFields Count) returns RequestPart
 	while true 'parts'
 		let count = bytes.count()
 		if body.part == ChunkPart.trailers 'trailers'
-			return trailersAt(bytes, at: body.next, maxHead: maxHead, maxFields: maxFields)
+			// The trailer section (RFC 9112 §7.1.2) is read as a head's fields are, its caps measured from where it starts.
+			var trailers = TrailerLines.none()
+			let trailersStart = body.next
+			return readFieldSection(bytes, line: body.next, capFrom: trailersStart, maxHead: maxHead, maxFields: maxFields, fields: trailers)
 		end 'trailers'
 		if body.part == ChunkPart.sizeLine 'sizeLine'
 			var size = 0 as Count
 			match sizeLineAt(bytes, at: body.next) 'line'
 				size(chunkBytes, dataStart) then size = sizeTaken(body, size: chunkBytes, dataStart: dataStart)
 				needsMore then break 'parts'
-				malformed then return ChunkedStep.refused(StatusCode.badRequest)
+				malformed then return RequestPart.malformed
 			end 'line'
 			let decoded = try body.decodedEnd - body.decodedStart otherwise panic("decodeChunks: the body ends after it starts")
-			if size > (try maxBody - decoded otherwise 0) then return ChunkedStep.refused(StatusCode.payloadTooLarge)
+			if size > (try maxBody - decoded otherwise 0) then return RequestPart.bodyTooLarge
 		end 'sizeLine'
 		if body.part == ChunkPart.data 'data'
 			let come = try count - body.next otherwise panic("decodeChunks: the next byte lies in what has come")
@@ -95,17 +107,17 @@ function decodeChunks(mutates bytes ByteArray, mutates body ChunkedBody, maxBody
 		end 'data'
 		if body.part == ChunkPart.dataEnd 'dataEnd'
 			if body.next < count and (try bytes.get(body.next) otherwise panic("bytes: index out of range")) != CarriageReturn 'notCr'
-				return ChunkedStep.refused(StatusCode.badRequest)
+				return RequestPart.malformed
 			end 'notCr'
 			let after = try body.next + 1 otherwise panic("out of range")
 			if after >= count then break 'parts'
-			if (try bytes.get(after) otherwise panic("bytes: index out of range")) != LineFeed then return ChunkedStep.refused(StatusCode.badRequest)
+			if (try bytes.get(after) otherwise panic("bytes: index out of range")) != LineFeed then return RequestPart.malformed
 			body.next = after + 1
 			body.part = ChunkPart.sizeLine
 		end 'dataEnd'
 	end 'parts'
 	dropFraming(bytes, body: body)
-	return ChunkedStep.needsMore
+	return RequestPart.needsMore
 end 'decodeChunks'
 
 // sizeTaken goes on past a size line, whose chunk's data starts at dataStart, to that data, or to the trailers after the last
@@ -156,8 +168,8 @@ function sizeLineAt(bytes ByteArray, at Count) returns SizeLine
 		let gap = pastWhitespace(bytes, at: i)
 		if gap == count then break 'extensions'
 		if (try bytes.get(gap) otherwise panic("bytes: index out of range")) == Semicolon 'extension'
-			i = extensionEnd(bytes, at: try gap + 1 otherwise panic("out of range"))
-			if i == 0 then return SizeLine.malformed
+			i = try gap + 1 otherwise panic("out of range")
+			if not skipExtension(bytes, at: i) then return SizeLine.malformed
 		end 'extension' else 'end'
 			if gap != i or bytes.get(i) != CarriageReturn then return SizeLine.malformed
 			let after = i + 1
@@ -170,79 +182,61 @@ function sizeLineAt(bytes ByteArray, at Count) returns SizeLine
 	return SizeLine.malformed if (try count - at otherwise panic("out of range")) > MostChunkLineBytes else SizeLine.needsMore
 end 'sizeLineAt'
 
-// extensionEnd is where the extension whose name starts at `at`, past the semicolon and whitespace may come first, ends: past
-// its name and its optional `=` and value. A malformed one gives 0, which no extension ends at since a size line comes before
-// it; one cut short by the bytes that have come ends where they do.
-function extensionEnd(bytes ByteArray, at Count) returns Count
+// skipExtension moves `at`, where an extension's name starts past the semicolon and whitespace may come first, past the
+// extension: its name and its optional `=` and value, or as far as the bytes that have come where it is cut short. It returns
+// whether the extension is well formed.
+function skipExtension(bytes ByteArray, mutates at Count) returns bool
 	let count = bytes.count()
 	let nameStart = pastWhitespace(bytes, at: at)
-	var i = nameStart
-	while i < count and isTokenByte(bytes.get(i)) 'name'
-		i = i + 1
-	end 'name'
-	if i == count then return i
-	if i == nameStart then return 0
-	let equals = pastWhitespace(bytes, at: i)
-	if equals == count then return equals
-	if (try bytes.get(equals) otherwise panic("bytes: index out of range")) != EqualsSign then return i
+	let nameEnd = tokenEnd(bytes, start: nameStart, upTo: count)
+	if nameEnd == nameStart and nameEnd < count then return false
+	let equals = pastWhitespace(bytes, at: nameEnd)
+	if equals == count 'cutBeforeValue'
+		at = equals
+		return true
+	end 'cutBeforeValue'
+	if (try bytes.get(equals) otherwise panic("bytes: index out of range")) != EqualsSign 'noValue'
+		at = nameEnd
+		return true
+	end 'noValue'
 	let valueStart = pastWhitespace(bytes, at: try equals + 1 otherwise panic("out of range"))
-	if valueStart == count then return valueStart
+	if valueStart == count 'cut'
+		at = valueStart
+		return true
+	end 'cut'
 	if (try bytes.get(valueStart) otherwise panic("bytes: index out of range")) == QuotationMark 'quoted'
-		return quotedEnd(bytes, at: try valueStart + 1 otherwise panic("out of range"))
+		at = try valueStart + 1 otherwise panic("out of range")
+		return skipQuoted(bytes, at: at)
 	end 'quoted'
-	i = valueStart
-	while i < count and isTokenByte(bytes.get(i)) 'value'
-		i = i + 1
-	end 'value'
-	return 0 if i == valueStart else i
-end 'extensionEnd'
+	at = tokenEnd(bytes, start: valueStart, upTo: count)
+	return at != valueStart
+end 'skipExtension'
 
-// quotedEnd is where a quoted string whose first byte past its opening quote is at `at` ends, past its closing quote (RFC 9110
-// §5.6.4): 0 where it holds a byte that no quoted string does, and the end of what has come where it is cut short.
-function quotedEnd(bytes ByteArray, at Count) returns Count
+// skipQuoted moves `at`, the first byte of a quoted string past its opening quote, past its closing quote (RFC 9110 §5.6.4),
+// or to the end of what has come where it is cut short. It returns whether the string holds only bytes that a quoted string
+// does.
+function skipQuoted(bytes ByteArray, mutates at Count) returns bool
 	let count = bytes.count()
 	var i = at
 	while i < count 'text'
 		let b = bytes.get(i)
-		if b == QuotationMark then return i + 1
+		if b == QuotationMark 'closed'
+			at = i + 1
+			return true
+		end 'closed'
 		if b == Backslash 'pair'
 			i = i + 1
 			if i < count and not isQuotedByte(bytes.get(i)) and bytes.get(i) != QuotationMark and bytes.get(i) != Backslash 'badPair'
-				return 0
+				return false
 			end 'badPair'
 		end 'pair' else 'plain'
-			if not isQuotedByte(b) then return 0
+			if not isQuotedByte(b) then return false
 		end 'plain'
 		i = i + 1
 	end 'text'
-	return count
-end 'quotedEnd'
-
-// trailersAt reads the trailer section at `at`, after the last chunk (RFC 9112 §7.1.2): field lines, each read as a head's
-// field is, up to the empty line, under the head's caps. They are dropped: the request is whole past them.
-function trailersAt(bytes ByteArray, at Count, maxHead Count, maxFields Count) returns ChunkedStep
-	let count = bytes.count()
-	var line = at
-	var fields = 0 as Count
-	while true 'fields'
-		if (try line + 1 otherwise panic("out of range")) < count and (try bytes.get(line) otherwise panic("bytes: index out of range")) == CarriageReturn and (try bytes.get(try line + 1 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) == LineFeed 'last'
-			return ChunkedStep.whole(try line + 2 otherwise panic("out of range"))
-		end 'last'
-		let lineEnd = lineEndFrom(bytes, at: line)
-		if lineEnd == count 'more'
-			return ChunkedStep.refused(StatusCode.headerFieldsTooLarge) if (try count - at otherwise panic("out of range")) > maxHead else ChunkedStep.needsMore
-		end 'more'
-		if not endsInCrlf(bytes, line: line, lineEnd: lineEnd) then return ChunkedStep.refused(StatusCode.badRequest)
-		if (try lineEnd - at otherwise panic("out of range")) > maxHead or fields >= maxFields 'tooLarge'
-			return ChunkedStep.refused(StatusCode.headerFieldsTooLarge)
-		end 'tooLarge'
-		match fieldLineOf(bytes, line: line, lineEnd: lineEnd) 'read'
-			field(_, _, _) then fields = fields + 1
-			malformed then return ChunkedStep.refused(StatusCode.badRequest)
-		end 'read'
-		line = try lineEnd + 1 otherwise panic("out of range")
-	end 'fields'
-end 'trailersAt'
+	at = count
+	return true
+end 'skipQuoted'
 
 // pastWhitespace is the first index at or after `at` that holds no space or tab, or the count.
 function pastWhitespace(bytes ByteArray, at Count) returns Count
@@ -267,5 +261,5 @@ end 'hexValue'
 // isQuotedByte is whether a byte may stand in a quoted string as it is (qdtext, RFC 9110 §5.6.4): a tab, a space, a visible
 // byte but the quote and the backslash, or obs-text.
 function isQuotedByte(b Byte) returns bool
-	return b == Tab or b == Space or b == 33 or (b >= 35 and b <= 91) or (b >= 93 and b <= 126) or b >= 128
+	return b == HorizontalTab or b == Space or b == 33 or (b >= 35 and b <= 91) or (b >= 93 and b <= 126) or b >= 128
 end 'isQuotedByte'
