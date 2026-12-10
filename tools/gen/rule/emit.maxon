@@ -117,11 +117,7 @@ function emitMayRaise(mutates b String, groups RuleSets, tables Tables)
 			let t = c.rule.pattern.clone()
 			let o = opAt(tables, i: t.op)
 			var test = "x.op == ir.Opcode.op{o.name}"
-			if t.cas != "" 'case'
-				let x = operandAt(o.operands, i: enumAt(o))
-				let en = enumOf(tables, name: x.enumName)
-				test = "{test} and {getter(o, x: x)}(x) == ir.{en.name}.{output.lowerFirst(en.prefix)}{t.cas}"
-			end 'case'
+			if t.cas != "" then test = "{test} and {caseTest(tables, t: t, instr: "x", equal: true)}"
 			if seen.contains(test) then continue 'rules'
 			seen.push(test.clone())
 			n = plusOne(n)
@@ -180,7 +176,6 @@ function emitRule(mutates b String, s RuleSet, c Checked, i Count, v Term, table
 	if i > 0 then b = "{b}// with the operands swapped: {v.written()}\n"
 	b = "{b}function {fn}({ruleParams}) returns bool\n"
 	var e = Emitter.make(r, tg: Target.generic())
-	_ = try checkMatch(r, t: v, vars: e.vars, root: true, tg: e.tg, tables: tables)
 	line(b, text: "let {rootInstr} = {instrAt("at")}")
 	try matchRoot(b, e: e, v: v, instr: rootInstr, tables: tables)
 	b = "{b}\tout.pre.clear()\n"
@@ -237,9 +232,20 @@ function getter(o ir.Op, x ir.Operand) returns String
 	return "ir.{output.lowerFirst(o.name)}{x.name}"
 end 'getter'
 
-// matchRoot matches the instruction instr, whose opcode is already the pattern's, against the rest of the pattern and the
-// rule's condition.
+// caseTest is the test that the instruction instr has the case of t, whose operation has one, or unless equal that it has
+// another.
+function caseTest(tables Tables, t Term, instr String, equal bool) returns String
+	let o = opAt(tables, i: t.op)
+	let x = operandAt(o.operands, i: enumAt(o))
+	let en = enumOf(tables, name: x.enumName)
+	let compare = "==" if equal else "!="
+	return "{getter(o, x: x)}({instr}) {compare} ir.{en.name}.{output.lowerFirst(en.prefix)}{t.cas}"
+end 'caseTest'
+
+// matchRoot checks the variant v against e's rule, which binds its variables in e, then matches the instruction instr,
+// whose opcode is already the pattern's, against the rest of the pattern and the rule's condition.
 function matchRoot(mutates b String, mutates e Emitter, v Term, instr String, tables Tables) throws Problem
+	_ = try checkMatch(e.r, t: v, vars: e.vars, root: true, tg: e.tg, tables: tables)
 	if v.bind != "" then bindOrCompare(b, e: e, name: v.bind, expr: "{instr}.dst")
 	matchOp(b, e: e, t: v, instr: instr, tables: tables)
 	if e.r.cond != "" then reject(b, e: e, cond: "not ({try rewriteExpr(e.r, expr: e.r.cond, vars: e.vars, locals: true, open: e.tg.selects)})")
@@ -248,11 +254,7 @@ end 'matchRoot'
 // matchOp matches the instruction instr, whose opcode is already t's, against the rest of t.
 function matchOp(mutates b String, mutates e Emitter, t Term, instr String, tables Tables)
 	let o = opAt(tables, i: t.op)
-	if t.cas != "" 'case'
-		let x = operandAt(o.operands, i: enumAt(o))
-		let en = enumOf(tables, name: x.enumName)
-		reject(b, e: e, cond: "{getter(o, x: x)}({instr}) != ir.{en.name}.{output.lowerFirst(en.prefix)}{t.cas}")
-	end 'case'
+	if t.cas != "" then reject(b, e: e, cond: caseTest(tables, t: t, instr: instr, equal: false))
 	for x in o.operands 'flags'
 		if x.flag == "" or not t.hasFlag(x.flag) then continue 'flags'
 		var has = "{getter(o, x: x)}({instr})"

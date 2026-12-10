@@ -26,7 +26,7 @@ let heldValue = "v.expect(key as Count, what: \"a key the map holds\")"
 extension Gen
 	// recordParts are the fields a digest of the record rt writes: the one its only row names, or every field.
 	function recordParts(mutates self, rt RType) returns Parts throws Problem
-		let d = w.at(rt.decl)
+		let d = w.at(rt.declaration())
 		let subst = substOf(rt, d: d)
 		let record = "{d.module}.{d.name}"
 		let restricted = only.contains(record)
@@ -45,7 +45,7 @@ extension Gen
 
 	// maskOf is the mask that the only row of the record rt takes its field's bits by, or noMask.
 	function maskOf(rt RType) returns String
-		let d = w.at(rt.decl)
+		let d = w.at(rt.declaration())
 		let record = "{d.module}.{d.name}"
 		if not only.contains(record) then return noMask
 		return (try only.get(record) otherwise panic("cache: an only row the map holds is not there")).value.clone()
@@ -59,7 +59,7 @@ extension Gen
 			all.push(try recordParts(rt))
 			return all
 		end 'record'
-		let d = w.at(rt.decl)
+		let d = w.at(rt.declaration())
 		let subst = substOf(rt, d: d)
 		for c in d.cases 'cases'
 			var parts = Parts.create(0)
@@ -92,7 +92,7 @@ extension Gen
 			arrayKind or
 			frozenKind or
 			stringMapKind gives reachesLink(rt.elem, seen: seen)
-			intMapKind gives rt.keys != notFound or reachesLink(rt.elem, seen: seen)
+			intMapKind gives rt.keys.isSome() or reachesLink(rt.elem, seen: seen)
 			recordKind or
 			unionKind gives partsReachLink(t, seen: seen)
 		end 'kind'
@@ -127,7 +127,7 @@ extension Gen
 			unionKind gives true
 			arrayKind or
 			frozenKind gives digestible(rt.elem, place: place, home: home)
-			intMapKind gives (rt.keys != notFound or refused(Problem.noKeys(place.clone(), ty: render(t, home: home)))) and digestible(rt.elem, place: place, home: home)
+			intMapKind gives (rt.keys.isSome() or refused(Problem.noKeys(place.clone(), ty: render(t, home: home)))) and digestible(rt.elem, place: place, home: home)
 			stringMapKind gives refused(Problem.undigestable(place.clone(), ty: render(t, home: home)))
 		end 'kind'
 	end 'digestible'
@@ -206,10 +206,13 @@ extension Gen
 
 	// keyedDigest writes a map whose keys are functions, in the order of their link names, which no two of them share.
 	function keyedDigest(mutates self, rt RType, home String, head String, name String) returns String
-		if rt.keys == notFound then panic("cache: a digest of a map with no keys, which digestible refuses")
+		let keys = match rt.keys 'keys'
+			some(k) gives k
+			none panic("cache: a digest of a map with no keys, which digestible refuses")
+		end 'keys'
 		var b = "{head}\th.addCount(v.count())\n"
 		b = "{b}\tfor key in names.inLinkOrder(p, ms: ms, fids: {qual(linkModule, home: home)}heldFuncs(v)) 'keys'\n"
-		b = "{b}\t\t{digestStmt(rt.keys, e: "key", home: home)}\n\t\t{digestStmt(rt.elem, e: heldValue, home: home)}\n"
+		b = "{b}\t\t{digestStmt(keys, e: "key", home: home)}\n\t\t{digestStmt(rt.elem, e: heldValue, home: home)}\n"
 		return "{b}\tend 'keys'\nend '{name}'\n"
 	end 'keyedDigest'
 
@@ -252,7 +255,7 @@ extension Gen
 			errs.push(problem.text())
 			return ""
 		end 'refused'
-		let d = w.at(ty(t).decl)
+		let d = w.at(ty(t).declaration())
 		let params = linkParams(t, home: home)
 		let args = linkArgs(t)
 		var b = "{head}\tmatch v 'v'\n"

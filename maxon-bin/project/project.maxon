@@ -203,13 +203,31 @@ export function samePath(a String, b String) returns bool
 	end 'same'
 end 'samePath'
 
-// isHomeDirectory is whether path is the directory found, where one was.
+// isHomeDirectory is whether path is the directory found, where one was. A home is found from the executable's physical path,
+// and path is spelled as its caller was given it, through any link, so the two are one place when the file system names them
+// alike, as well as when they are spelled alike.
 function isHomeDirectory(path String, found Option with String) returns bool
 	return match found 'found'
-		some(dir) gives samePath(path, b: dir)
+		some(dir) gives samePath(path, b: dir) or samePhysicalPlace(path, b: dir)
 		none gives false
 	end 'found'
 end 'isHomeDirectory'
+
+// samePhysicalPlace is whether the file system names paths a and b alike, every link along them followed. A path it cannot name,
+// such as the root of a project held in memory alone, is no place on it.
+function samePhysicalPlace(a String, b String) returns bool
+	let physicalA = physicalSpelling(a)
+	let physicalB = physicalSpelling(b)
+	if not physicalA.isSome() or not physicalB.isSome() then return false
+	return samePath(physicalA.unwrap(), b: physicalB.unwrap())
+end 'samePhysicalPlace'
+
+// physicalSpelling is the path the file system names path by, or none where it names nothing there.
+function physicalSpelling(path String) returns Option with String
+	let given = try FilePath.from(path) otherwise return Option.none
+	let physical = try given.resolvedPhysically() otherwise return Option.none
+	return Option.some(physical.toString())
+end 'physicalSpelling'
 
 // isRuntimeDirectory is whether a project's directory is the runtime's source of home, which is then checked as the runtime: it
 // may call the __Raw intrinsics, and it is a library with no main.

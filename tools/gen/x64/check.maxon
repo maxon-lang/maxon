@@ -95,7 +95,7 @@ function checkVex(f Form, inVvvv bool, inOpcode bool) throws insn.Problem
 	if f.prefix.count() != 0 or f.opcode.count() != 1 then throw insn.Problem.at(arch, line: line, what: "{f.core.name} is a VEX form: its prefix and escape are the VEX prefix's, and its opcode is one byte")
 	if inOpcode then throw insn.Problem.at(arch, line: line, what: "{f.core.name} is a VEX form with a register in its opcode")
 	if f.mergesDest and (inVvvv or not hasField(f, field: Field.reg)) then throw insn.Problem.at(arch, line: line, what: "{f.core.name} merges into its destination: its vvvv field is the register of its reg field, and it has no vvvv operand")
-	if hasKind(f, kind: Kind.cond) then throw insn.Problem.at(arch, line: line, what: "{f.core.name} is a VEX form with a condition in its opcode")
+	if f.operands.containsWhere(function(o Operand) gives o.kind == Kind.cond) then throw insn.Problem.at(arch, line: line, what: "{f.core.name} is a VEX form with a condition in its opcode")
 end 'checkVex'
 
 // checkAlloc refuses a form whose allocation columns contradict its operands or one another.
@@ -133,6 +133,31 @@ function immediateKind(t Table, c Choice) returns Kind throws insn.Problem
 	end 'alternatives'
 	return widest
 end 'immediateKind'
+
+// ChoiceHead is what a choice's parameters are made of: its first alternative's, with the immediate as wide as the widest
+// alternative's.
+type ChoiceHead
+	var first as Form
+	var wide as String
+
+	static function of(t Table, c Choice) returns ChoiceHead throws insn.Problem
+		let name = try c.alternatives.get(0) otherwise panic("x64: a choice of no alternative")
+		let first = try formByName(t.forms, name: name, line: c.line)
+		return ChoiceHead{first: first, wide: Immediate.of(try immediateKind(t, c: c)).ty.clone()}
+	end 'of'
+
+	function params() returns insn.Params
+		var ps = insn.Params.create(0)
+		for p in paramsOf(self.first.operands) 'each'
+			if p.name == "imm" 'imm'
+				ps.push(insn.Param.make(p.name.clone(), ty: self.wide.clone()))
+			end 'imm' else 'other'
+				ps.push(p.clone())
+			end 'other'
+		end 'each'
+		return ps
+	end 'params'
+end 'ChoiceHead'
 
 function withoutImmediate(ops Operands) returns Operands
 	var out = Operands.create(0)
@@ -211,6 +236,6 @@ function checkWide(t Table) throws insn.Problem
 		let line = try t.wideLines.get(i) otherwise panic("x64: a wide row with no line")
 		let f = try formByName(t.forms, name: name, line: line)
 		if not hasTwin(f) then throw insn.Problem.at(arch, line: line, what: "{name} is named by wideLegacy and has no twin to have a 256-bit counterpart of")
-		if hasKind(f, kind: Kind.rip) then throw insn.Problem.at(arch, line: line, what: "{name} is named by wideLegacy and reads the read-only data, whose vectors are 16 bytes")
+		if f.operands.containsWhere(function(o Operand) gives o.kind == Kind.rip) then throw insn.Problem.at(arch, line: line, what: "{name} is named by wideLegacy and reads the read-only data, whose vectors are 16 bytes")
 	end 'wide'
 end 'checkWide'

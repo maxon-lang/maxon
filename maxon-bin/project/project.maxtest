@@ -164,6 +164,71 @@ function requireModulesFound(root String, app String, util String)
 	if not found.contains("app") or not found.contains("util") then panic("the project at {root} held {app} and {util} and found {found.count()} modules")
 end 'requireModulesFound'
 
+#if os(Windows)
+	let linkToolName = "cmd"
+
+	let linkToolArguments = ["/c", "mklink", "/J"]
+#else
+	let linkToolName = "ln"
+
+	let linkToolArguments = ["-s"]
+#endif
+
+// plantedLink makes link name the directory target: a junction on Windows, which needs no elevation, and a symbolic link elsewhere.
+function plantedLink(link FilePath, target FilePath)
+	var arguments = linkToolArguments.clone()
+	#if os(Windows)
+		arguments.push(link.toString())
+		arguments.push(target.toString())
+	#else
+		arguments.push(target.toString())
+		arguments.push(link.toString())
+	#endif
+	let made = try Subprocess.run(Executable.name(linkToolName), arguments: arguments) otherwise panic("{linkToolName} could not be run to link {link} to {target}")
+	if not made.succeeded() then panic("{linkToolName} could not link {link} to {target}: {made.stderr}")
+end 'plantedLink'
+
+// removedLink removes the link that plantedLink made, and not what it names.
+function removedLink(link FilePath)
+	#if os(Windows)
+		try Directory.delete(link) otherwise panic("the junction {link} cannot be removed")
+	#else
+		try File.delete(link) otherwise panic("the link {link} cannot be removed")
+	#endif
+end 'removedLink'
+
+test 'a home directory reached through a link is the home: the compiler loaded through one is the compiler tier'
+	let base = try FilePath.from(ast.temporaryPath("project-{Process.id()}-home-link")) otherwise panic("the scratch path is not a path")
+	_ = Directory.removeTree(base)
+	let real = base.join("real")
+	if not Directory.create(real) then panic("the directory {real} cannot be made")
+	try File.writeText(real.join("Main.maxon"), content: "function main() returns ExitCode\n\treturn 0\nend 'main'\n") otherwise panic("the source in {real} cannot be written")
+	let link = base.join("link")
+	plantedLink(link, target: real)
+	let home = ast.Home.make(Option.some(real.toString()), library: Option.some(real.toString()), compiler: Option.some(real.toString()), specs: Option.none, tests: Option.none)
+	let elsewhere = base.toString()
+	let runtimeThroughLink = isRuntimeDirectory(home, path: link.toString()) and not isRuntimeDirectory(home, path: elsewhere)
+	let libraryThroughLink = isLibraryDirectory(home, path: link.toString()) and not isLibraryDirectory(home, path: elsewhere)
+	let compilerThroughLink = isCompilerDirectory(home, path: link.toString()) and not isCompilerDirectory(home, path: elsewhere)
+	let compilerHome = ast.Home.make(Option.none, library: Option.none, compiler: Option.some(real.toString()), specs: Option.none, tests: Option.none)
+	var errs = diag.ErrorList.create(0)
+	let loaded = loadProject(link.toString(), home: compilerHome, errs: errs)
+	removedLink(link)
+	_ = Directory.removeTree(base)
+	if not runtimeThroughLink then panic("the runtime's directory is not the runtime through {link}")
+	if not libraryThroughLink then panic("the library's directory is not the library through {link}")
+	if not compilerThroughLink then panic("the compiler's directory is not the compiler through {link}")
+	let p = match consumes loaded 'loaded'
+		some(pv) gives pv
+		none panic("the project through {link} was not loaded")
+	end 'loaded'
+	if errs.count() > 0 then panic("the project through {link} reported {errs.get(0).format()}")
+	if p.modules.count() == 0 then panic("the project through {link} has no module")
+	for m in 0 upto p.modules.count() 'modules'
+		if not p.modules.get(m).tier.isLibrary and not p.modules.get(m).tier.isCompiler then panic("module {p.modules.get(m).path} loaded through {link} is not the compiler's")
+	end 'modules'
+end 'a home directory reached through a link is the home: the compiler loaded through one is the compiler tier'
+
 test 'a name joined to a root stays under the root'
 	table.assertEqStr(joinPath("/", name: "stdlib"), expected: "/stdlib", label: "joinPath(\"/\")")
 	table.assertEqStr(joinPath("C:\\", name: "stdlib"), expected: "C:\\stdlib", label: "joinPath(\"C:\\\\\")")

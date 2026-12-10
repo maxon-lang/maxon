@@ -82,12 +82,12 @@ function maxonConv(conv String) returns String
 	return "Convention.conv{output.upperFirst(conv)}"
 end 'maxonConv'
 
-// primMaxon is the Maxon expression of a prim of the table, or empty for a name that is no prim.
-function primMaxon(t Types, name String) returns String
+// primMaxon is the Maxon expression of a prim of the table, none for a name that is no prim.
+function primMaxon(t Types, name String) returns Option with String
 	for p in t.prims 'prims'
-		if p.key == name then return p.maxon.clone()
+		if p.key == name then return Option.some(p.maxon.clone())
 	end 'prims'
-	return ""
+	return Option.none
 end 'primMaxon'
 
 // Scope is what a type in a row's signature may name besides the table's types: the owner's parameters and Self, the row's
@@ -121,8 +121,10 @@ function tyOf(mutates m Body, t Types, scope Scope, ty TypeExpr) returns String
 	for (i, p) in ownerParams(t, name: scope.owner).enumerated() 'params'
 		if p == ty.name then return ownerParam(m, t: t, owner: scope.owner, i: i as Count)
 	end 'params'
-	let prim = primMaxon(t, name: ty.name)
-	if prim != "" then return prim
+	match consumes primMaxon(t, name: ty.name) 'prim'
+		some(prim) then return prim
+		none then break
+	end 'prim'
 	if ty.args.count() == 1 'one'
 		let arg = tyOf(m, t: t, scope: scope, ty: ty.args.first())
 		let v = m.fresh("ty")
@@ -149,7 +151,7 @@ end 'tyOf'
 // heldOrder is the type arguments of an instance of the type name in the order its instance holds them: a keyed table's
 // element before its key, which a program writes first.
 function heldOrder(t Types, name String, args TypeExprs) returns TypeExprs
-	if keyedParam(t, owner: name) == "" or args.count() != 2 then return args.clone()
+	if not keyedParam(t, owner: name).isSome() or args.count() != 2 then return args.clone()
 	var out = TypeExprs.create(0)
 	out.push(args.last().clone())
 	out.push(args.first().clone())
@@ -231,20 +233,31 @@ end 'groupFunction'
 // declareFunction writes the declaration of a row.
 function declareFunction(mutates m Body, t Types, f Fn)
 	let row = f.row.clone()
+	var generic = ""
+	if f.generic != "" then generic = typeParam(m, f: f)
+	let scope = Scope.make(row.owner.clone(), fnGeneric: f.generic.clone(), generic: generic.clone())
+	let ret = tyOf(m, t: t, scope: scope, ty: f.result)
+	let ps = paramsOf(m, t: t, f: f, scope: scope)
 	let op = "Intrinsic.intr{row.intrinsic}"
-	if row.owner != "" and not isPrimOwner(row.owner) 'method'
-		var generic = ""
-		if f.generic != "" then generic = typeParam(m, f: f)
-		let scope = Scope.make(row.owner.clone(), fnGeneric: f.generic.clone(), generic: generic.clone())
-		let ret = tyOf(m, t: t, scope: scope, ty: f.result)
-		let ps = paramsOf(m, t: t, f: f, scope: scope)
-		let call = "registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: {maxonOwner(t, key: row.owner)}, op: {op}, name: {output.quoted(row.name)}, isStatic: {row.isStatic}, selfConv: {maxonConv(row.receiver)}, ret: {ret}, params: {ps}, listed: {row.field == ""})"
-		if f.bounds.count() == 0 and row.field == "" and row.proven == "" and not marksEntry(f) and generic == "" 'plain'
-			m.line("_ = {call}")
-			return
-		end 'plain'
-		let id = m.fresh("f")
-		m.line("let {id} = {call}")
+	let method = row.owner != "" and not isPrimOwner(row.owner)
+	var call as String
+	var plain as bool
+	if method 'method'
+		call = "registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: {maxonOwner(t, key: row.owner)}, op: {op}, name: {output.quoted(row.name)}, isStatic: {row.isStatic}, selfConv: {maxonConv(row.receiver)}, ret: {ret}, params: {ps}, listed: {row.field == ""})"
+		plain = f.bounds.count() == 0 and row.field == "" and row.proven == "" and not marksEntry(f) and generic == ""
+	end 'method' else 'function'
+		let generics = "oneArgList({generic})" if generic != "" else "TypeIDList.create(0)"
+		let declared = row.owner == "" and row.field == ""
+		call = "registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: {op}, name: {output.quoted(row.name)}, generics: {generics}, ret: {ret}, params: {ps}, declareInStd: {declared})"
+		plain = declared and f.gbound == "" and not marksEntry(f)
+	end 'function'
+	if plain 'plain'
+		m.line("_ = {call}")
+		return
+	end 'plain'
+	let id = m.fresh("f")
+	m.line("let {id} = {call}")
+	if method 'methodMarks'
 		if generic != "" 'generic'
 			markFunc(m, id: id, mark: "methodGeneric({generic})")
 			if f.gbound != "" then markFunc(m, id: id, mark: boundMark(generic, iface: f.gbound))
@@ -258,36 +271,17 @@ function declareFunction(mutates m Body, t Types, f Fn)
 				break 'params'
 			end 'params'
 		end 'bounds'
-		if row.field != "" then m.line("b.{output.lowerFirst(row.field)}Func = {id}")
-		if row.proven != "" then m.line("b.{output.lowerFirst(f.provenCheckedField())}Func = {id}")
-		return
-	end 'method'
-	var generics = "TypeIDList.create(0)"
-	var generic = ""
-	if f.generic != "" 'generic'
-		generic = typeParam(m, f: f)
-		generics = "oneArgList({generic})"
-	end 'generic'
-	let scope = Scope.make(row.owner.clone(), fnGeneric: f.generic.clone(), generic: generic.clone())
-	let ret = tyOf(m, t: t, scope: scope, ty: f.result)
-	let ps = paramsOf(m, t: t, f: f, scope: scope)
-	let declared = row.owner == "" and row.field == ""
-	let call = "registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: {op}, name: {output.quoted(row.name)}, generics: {generics}, ret: {ret}, params: {ps}, declareInStd: {declared})"
-	if declared and f.gbound == "" and not marksEntry(f) 'plain'
-		m.line("_ = {call}")
-		return
-	end 'plain'
-	let id = m.fresh("f")
-	m.line("let {id} = {call}")
-	rowMarks(m, f: f, id: id)
-	if f.gbound != "" then markFunc(m, id: id, mark: boundMark(generic, iface: f.gbound))
-	if isPrimOwner(row.owner) 'prim'
-		let prefix = output.lowerFirst(row.owner)
-		markFunc(m, id: id, mark: "owner(b.{prefix}Ty, staticMember: {row.isStatic})")
-		if row.receiver != "" then markFunc(m, id: id, mark: "receiverConv({maxonConv(row.receiver)})")
-		// A twin is chosen by the checker for a call of the row it stands in for, so a call of the name finds the row that has it.
-		if row.field == "" then m.line("b.{prefix}Methods.insert({output.quoted(row.name)}, value: {id})")
-	end 'prim'
+	end 'methodMarks' else 'functionMarks'
+		rowMarks(m, f: f, id: id)
+		if f.gbound != "" then markFunc(m, id: id, mark: boundMark(generic, iface: f.gbound))
+		if isPrimOwner(row.owner) 'prim'
+			let prefix = output.lowerFirst(row.owner)
+			markFunc(m, id: id, mark: "owner(b.{prefix}Ty, staticMember: {row.isStatic})")
+			if row.receiver != "" then markFunc(m, id: id, mark: "receiverConv({maxonConv(row.receiver)})")
+			// A twin is chosen by the checker for a call of the row it stands in for, so a call of the name finds the row that has it.
+			if row.field == "" then m.line("b.{prefix}Methods.insert({output.quoted(row.name)}, value: {id})")
+		end 'prim'
+	end 'functionMarks'
 	if row.field != "" then m.line("b.{output.lowerFirst(row.field)}Func = {id}")
 	if row.proven != "" then m.line("b.{output.lowerFirst(f.provenCheckedField())}Func = {id}")
 end 'declareFunction'

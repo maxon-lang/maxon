@@ -3,8 +3,6 @@
 // table of code pairs that `fix specs` skips from maxon-bin/driver/skips.tsv, which names codes of the first. With --maxon <maxon repository> it writes nothing and checks the code table against maxon's
 // ErrorCodeRegistry.maxon instead.
 
-let maxonFlag = "--maxon="
-
 // Tables are the three tables read and checked against each other.
 type Tables
 	var codes as CodeRows
@@ -18,7 +16,6 @@ end 'Tables'
 
 // DiagError is what stopped the generator.
 export union DiagError implements Error
-	argument(text String)
 	codes(error CodeError)
 	messages(error MessageError)
 	skips(error SkipError)
@@ -27,7 +24,6 @@ export union DiagError implements Error
 
 	export function text() returns String
 		return match self 'error'
-			argument(text) gives "unknown argument {output.quoted(text)}; the one argument is {maxonFlag}<maxon repository>"
 			codes(error) gives error.text()
 			messages(error) gives error.text()
 			skips(error) gives error.text()
@@ -37,27 +33,19 @@ export union DiagError implements Error
 	end 'text'
 end 'DiagError'
 
-// run is the generator with its arguments.
-export function run(args StringArray) throws DiagError
-	var maxonRepo = ""
-	for arg in args 'args'
-		if not arg.startsWith(maxonFlag) then throw DiagError.argument(arg.clone())
-		maxonRepo = arg.sliceBytes(maxonFlag.byteLength(), endPos: arg.byteLength()).clone()
-	end 'args'
+// run is every output of the three tables, or, given a maxon repository, none: the code table is then checked against
+// the repository's registry.
+export function run(consumes maxon Option with String) returns output.Outputs throws DiagError
 	let tables = try readTables()
-	if maxonRepo == "" 'write'
-		try output.written(generate(tables)) otherwise (error) 'unwritten'
-			throw DiagError.file(error)
-		end 'unwritten'
-		return
-	end 'write'
-	let registryFile = "{maxonRepo}/{registryPath}"
+	if not maxon.isSome() then return generate(tables)
+	let registryFile = "{maxon.unwrap()}/{registryPath}"
 	let registry = try output.readText(registryFile) otherwise (error) 'unread'
 		throw DiagError.file(error)
 	end 'unread'
 	try checkRegistry(tables.codes, registry: registry) otherwise (error) 'disagrees'
 		throw DiagError.registry(error)
 	end 'disagrees'
+	return output.Outputs.create(0)
 end 'run'
 
 // readTables reads the three tables from the repository's root.
