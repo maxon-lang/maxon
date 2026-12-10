@@ -62,7 +62,7 @@ function windowPace(current, rate, now) {
 }
 
 function paceAction(pace, working, spent) {
-  if (spent) return working > 0 ? `${STOP_ACTION} ${working}` : `${STOP_ACTION} (start nothing)`;
+  if (spent) return working > 0 ? `${STOP_ACTION} ${working}` : STOP_ACTION;
   if (working === 0 || pace === PACE.start) return 'start 1';
   return pace === PACE.hold ? 'hold' : `${PAUSE_ACTION} 1`;
 }
