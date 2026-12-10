@@ -3084,8 +3084,8 @@ holds that 0 as one object of its own (`kindNone`, which a comparison sees as 0)
 no value there. Where that one payload is held as a String's two words (a String, a Character or a cstring, whose words are
 those of the String it was made of), as in `Option with String`, the union is those two words, with the String niche for the
 other case (`ast.UnionForm.unionString`, `ast.Niche.nicheString`): a first word of 0 and a second of
-`ast.stringNicheWord`, the bit at `stringInlineShift`, a count of 0 and the lowest bit of the bytes after the eighth, which
-no String's word is (the one row `stringNicheRest` of `abi.tsv`, its invariant stated in `runtime/inline.maxon`: a String of
+`ast.stringNiche`, the bit at `stringInlineShift`, a count of 0 and the lowest bit of the bytes after the eighth, which
+no String's word is (the one row `stringNiche` of `abi.tsv`, its invariant stated in `runtime/inline.maxon`: a String of
 no bytes holds none in its words, and the scratch word a join builds a short String in has no byte set). Its owned and view
 bits are clear, so the union drops and copies as its payload, with the String's own routines and no routine of its own
 (`RoutineSet.symbol`), is passed, held, stored and counted exactly as a String is (`ast.valueForm` gives it `formString`),
