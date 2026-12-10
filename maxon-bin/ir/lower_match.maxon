@@ -93,12 +93,6 @@ function payloadAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	return payloadOffset(ms.types, reads: p.types, owner: applied, caseIndex: caseIndex, index: index)
 end 'payloadAt'
 
-// heldAsWord is whether the subject of a match, of type st, is a union held as a word, whose payload is the word itself.
-function heldAsWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, st ast.TypeID) returns bool
-	let applied = applyType(l, p: p, ms: ms, t: st)
-	return ast.typeKind(ms.types, reads: p.types, t: applied) == ast.TypeKind.unionTy and ast.unionForm(ms.types, reads: p.types, t: applied) != ast.UnionForm.unionBoxed
-end 'heldAsWord'
-
 // borrowPayloads binds the payload an arm names to a borrow of the subject's box.
 function borrowPayloads(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, arm ast.NodeID, subject Reg, st ast.TypeID)
 	let patternsRef = ast.matchArmPatternsRef(p.moduleAt(l.mi).tree, id: arm)
@@ -122,7 +116,7 @@ end 'borrowPayloads'
 // drops the payloads the arm does not name.
 function takeApart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, arm ast.NodeID, subject Reg, st ast.TypeID)
 	let patternsRef = ast.matchArmPatternsRef(p.moduleAt(l.mi).tree, id: arm)
-	// A union held as its payload's address is that payload, which a binding takes whole, leaving nothing to drop.
+	// A union held as its payload is that payload, which a binding takes whole, leaving nothing to drop.
 	var taken = false
 	for i in 0 upto p.moduleAt(l.mi).tree.listLen(patternsRef) 'patterns'
 		let pat = p.moduleAt(l.mi).tree.listAt(patternsRef, index: i) as ast.NodeID
@@ -131,12 +125,13 @@ function takeApart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 			if info.bindings.get(j) != ast.noLocal 'named'
 				let local = localEntry(p, module: l.fnModule, id: info.bindings.get(j))
 				let kind = kindOf(l, p: p, ms: ms, t: local.ty)
-				if heldAsWord(l, p: p, ms: ms, st: st) 'word'
+				let applied = applyType(l, p: p, ms: ms, t: st)
+				if ast.heldAsPayload(ms.types, reads: p.types, t: applied) 'whole'
 					emit(l, i: newStoreSlot(slotOf(local), src: subject, borrow: false))
 					ownLocal(l, p: p, ms: ms, slot: slotOf(local), t: local.ty)
 					taken = owning(kind)
 					continue 'bindings'
-				end 'word'
+				end 'whole'
 				let offset = payloadAt(l, p: p, ms: ms, st: st, caseIndex: info.caseIdx, index: j)
 				let d = takeField(l, box: subject, offset: offset, kind: kind)
 				emit(l, i: newStoreSlot(slotOf(local), src: d, borrow: false))

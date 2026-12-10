@@ -229,13 +229,13 @@ type DebugTypes
 		end 'fields'
 	end 'describeRecord'
 
-	// describeCases is an enum, a word, or a union, a box as big as its largest case's: each case a field at its case index,
-	// typed by its payload.
+	// describeCases is an enum, a word, a union's String words, or a union, a box as big as its largest case's: each case a
+	// field at its case index, typed by its payload.
 	function describeCases(mutates self, p ast.Project, mutates ms ast.ModuleState, ref Count, name String, kind mxdbg.MxdbgIndex)
 		let t = typeOfRef(ref)
 		let origin = ast.originOf(ms.types, reads: p.types, t: t)
 		let cases = ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count()
-		var size = wordSize
+		var size = ir.stringValueBytes if kind == mxdbg.MxdbgTypeKindUnionString else wordSize
 		var payloads = project.CountList.create(0)
 		for c in 0 upto cases 'cases'
 			let count = ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(c).payload.count()
@@ -327,25 +327,39 @@ function sortByName(mutates order project.CountList, mutates scratch project.Cou
 	end 'copy'
 end 'sortByName'
 
-// unionKind is the debug kind of the union t: a box, or a word where the union is held as one (ast.UnionForm).
+// unionKind is the debug kind of the union t: a box, a word where the union is held as one, or String words (ast.UnionForm).
 function unionKind(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns mxdbg.MxdbgIndex
-	if ast.unionForm(ms.types, reads: p.types, t: t) == ast.UnionForm.unionBoxed then return mxdbg.MxdbgTypeKindUnion
-	return mxdbg.MxdbgTypeKindUnionWord
+	return match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
+		unionBoxed gives mxdbg.MxdbgTypeKindUnion
+		unionCases or
+		unionNiche or
+		unionNull gives mxdbg.MxdbgTypeKindUnionWord
+		unionString gives mxdbg.MxdbgTypeKindUnionString
+	end 'form'
 end 'unionKind'
 
-// wordOffsetBits is how many bits a field's offset has, which the word that stands for a case is truncated to.
+// wordOffsetModulus is the modulus of a field's 32-bit offset, which the word that stands for a case is truncated to.
 let wordOffsetModulus = 4294967296 as ir.Word
 
-// caseWord is the offset the debug info gives the case caseIndex of t: its case index, except in a union held in the niche
-// form, whose case with no payload is at its niche, truncated to the 32 bits of an offset (an immediate reaches it).
+// caseWord is the offset the debug info gives the case caseIndex of t: its case index, except in a union held as its
+// payload's word, whose case with no payload is at its empty marker (markerOffset). One held as String words is told by the
+// String niche.
 function caseWord(p ast.Project, ms ast.ModuleState, t ast.TypeID, kind mxdbg.MxdbgIndex, caseIndex Count) returns Count
 	if kind != mxdbg.MxdbgTypeKindUnionWord or caseIndex != ir.emptyCase(ms.types, reads: p.types, t: t) 'index'
 		return caseIndex
 	end 'index'
-	let form = ast.unionForm(ms.types, reads: p.types, t: t)
-	if form == ast.UnionForm.unionNull then return 0
-	if form != ast.UnionForm.unionNiche then return caseIndex
-	let niche = ir.unionNicheWord(ms.types, reads: p.types, t: t)
-	if niche < 0 then return try (niche + wordOffsetModulus) as Count otherwise panic("backend: a niche past an offset")
-	return niche as Count
+	return match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
+		unionNiche or
+		unionNull gives markerOffset(ir.emptyMarker(ms.types, reads: p.types, t: t))
+		unionBoxed or
+		unionCases or
+		unionString gives caseIndex
+	end 'form'
 end 'caseWord'
+
+// markerOffset is the offset the debug info gives the word that stands for an empty case: the word truncated to the 32 bits
+// of an offset, which an immediate reaches.
+function markerOffset(marker ir.Word) returns Count
+	if marker < 0 then return try (marker + wordOffsetModulus) as Count otherwise panic("backend: a niche past an offset")
+	return marker as Count
+end 'markerOffset'
