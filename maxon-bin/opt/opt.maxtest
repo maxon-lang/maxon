@@ -33,6 +33,11 @@ function emitNeg(mutates f ir.IrFunction, src ir.Reg, fail ir.BlockID) returns C
 	return emitTo(f, x: ir.newNeg(dst, src: src, fail: fail))
 end 'emitNeg'
 
+function emitNot(mutates f ir.IrFunction, src ir.Reg) returns Count
+	let dst = f.newReg(ir.IrKind.kindScalar)
+	return emitTo(f, x: ir.newNot(dst, src: src))
+end 'emitNot'
+
 // loadedParam loads the parameter param of f into a new register of kind.
 function loadedParam(mutates f ir.IrFunction, param Count, kind ir.IrKind) returns ir.Reg
 	let reg = f.newReg(kind)
@@ -160,8 +165,8 @@ function expectTested(mutates f ir.IrFunction, defs ir.Defs, at Count, rewrites 
 	if rewrites and (out.kind != RewriteKind.rewriteToReg or out.reg != want) then panic("{label}: it is not rewritten to the comparison")
 end 'expectTested'
 
-// A test of the 0 or 1 that a comparison gives is the comparison, or its opposite where one holds exactly where it fails: a
-// float comparison that orders has none, since it and its opposite both fail on a NaN.
+// A test of the 0 or 1 that a comparison or a negation gives is that truth, or the opposite comparison where one holds exactly
+// where the comparison fails: a float comparison that orders has none, since it and its opposite both fail on a NaN.
 test 'a test of a comparison is the comparison or its opposite'
 	var f = operandFunction("tests", low: 0, high: 1)
 	let x = operandFirst
@@ -183,19 +188,71 @@ test 'a test of a comparison is the comparison or its opposite'
 	let lessIsOne = emitCompare(f, op: ir.CmpOp.cmpEq, x: less, y: one, floats: false)
 	let floatLessIsZero = emitCompare(f, op: ir.CmpOp.cmpEq, x: floatLess, y: zero, floats: false)
 	let lessBelowOne = emitCompare(f, op: ir.CmpOp.cmpLt, x: less, y: one, floats: false)
+	let notOfLess = emitNot(f, src: less)
+	let notOfX = emitNot(f, src: x)
+	let negatedX = f.instrAt(notOfX).dst
+	let negatedXIsNotZero = emitCompare(f, op: ir.CmpOp.cmpNe, x: negatedX, y: zero, floats: false)
+	let negatedXXorOne = emitBin(f, op: ir.BinOp.binXor, left: negatedX, right: one, unsigned: false, fail: ir.noBlock)
 	let flow = oneBlockFlow(f, ret: x)
 	expectOpposite(f, defs: flow.defs, at: notLess, op: ir.CmpOp.cmpGe, x: x, y: y, floats: false, label: "not (x < y)")
 	expectOpposite(f, defs: flow.defs, at: oneXorSame, op: ir.CmpOp.cmpNe, x: x, y: y, floats: false, label: "1 xor (x == y)")
 	expectOpposite(f, defs: flow.defs, at: lessIsZero, op: ir.CmpOp.cmpGe, x: x, y: y, floats: false, label: "(x < y) == 0")
 	expectOpposite(f, defs: flow.defs, at: oneIsNotLess, op: ir.CmpOp.cmpGe, x: x, y: y, floats: false, label: "1 != (x < y)")
 	expectOpposite(f, defs: flow.defs, at: notFloatSame, op: ir.CmpOp.cmpNe, x: x, y: y, floats: true, label: "not (a == b) of floats")
+	expectOpposite(f, defs: flow.defs, at: notOfLess, op: ir.CmpOp.cmpGe, x: x, y: y, floats: false, label: "the Not of x < y")
 	expectTested(f, defs: flow.defs, at: lessIsNotZero, rewrites: true, want: less, label: "(x < y) != 0")
 	expectTested(f, defs: flow.defs, at: lessIsOne, rewrites: true, want: less, label: "(x < y) == 1")
 	expectTested(f, defs: flow.defs, at: notFloatLess, rewrites: false, want: ir.noReg, label: "not (a < b) of floats, which a NaN would answer wrong")
 	expectTested(f, defs: flow.defs, at: floatLessIsZero, rewrites: false, want: ir.noReg, label: "(a < b) == 0 of floats, which a NaN would answer wrong")
 	expectTested(f, defs: flow.defs, at: notX, rewrites: false, want: ir.noReg, label: "x xor 1, whose x is no comparison")
 	expectTested(f, defs: flow.defs, at: lessBelowOne, rewrites: false, want: ir.noReg, label: "(x < y) < 1, which is no test of equality")
+	expectTested(f, defs: flow.defs, at: negatedXIsNotZero, rewrites: true, want: negatedX, label: "(not x) != 0, whose not is a truth")
+	expectTested(f, defs: flow.defs, at: notOfX, rewrites: false, want: ir.noReg, label: "not x, whose x is no comparison")
+	expectTested(f, defs: flow.defs, at: negatedXXorOne, rewrites: false, want: ir.noReg, label: "(not x) xor 1, whose not has no opposite comparison")
 end 'a test of a comparison is the comparison or its opposite'
+
+// negationOfParam loads the parameter of the function b builds in block into param and gives the negation of it.
+function negationOfParam(mutates b ir.BpFn, block ir.BlockID, sets param ir.Reg) returns ir.Reg
+	param = b.loadedParam(block, param: 0)
+	let negated = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(block, i: ir.newNot(negated, src: param))
+	return negated
+end 'negationOfParam'
+
+// A branch on the negation of a bool that only it reads branches on the bool with its sides swapped, each passing what it
+// passed; where another instruction reads the negation too, the branch is kept, since the swap would hold the bool beside it.
+test 'a branch on a negation that only it reads branches on the bool with its sides swapped'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	let entry = b.block()
+	let join = b.block()
+	var x as ir.Reg
+	let negated = negationOfParam(b, block: entry, param: x)
+	let ten = b.konst(entry, value: 10)
+	let twenty = b.konst(entry, value: 20)
+	let t = b.b.branchWith(negated, ifTrue: join, trueArgs: ir.regs1(ten), ifFalse: join, falseArgs: ir.regs1(twenty))
+	b.b.terminate(entry, t: t)
+	let got = b.param(join)
+	b.b.terminate(join, t: ir.newRet(got))
+	let f = foldedBlocks(p, f: b.b.finish(), count: 2, label: "only reader")
+	let swapped = f.blockAt(0).term.clone()
+	if ir.branchCond(swapped) != x then panic("only reader: the branch is on %{ir.branchCond(swapped)}, not %{x}")
+	if f.argAt(ir.branchTrueArgsStart(swapped)) != twenty or f.argAt(ir.branchFalseArgsStart(swapped)) != ten then panic("only reader: the sides do not pass what they passed")
+	expectOps(f, op: ir.Opcode.opNot, count: 0, label: "only reader")
+	var q = ir.irProject()
+	var c = ir.BpFn.new(q)
+	let start = c.block()
+	let onTrue = c.block()
+	let onFalse = c.block()
+	var y as ir.Reg
+	let read = negationOfParam(c, block: start, param: y)
+	c.b.terminate(start, t: ir.newBranch(read, ifTrue: onTrue, ifFalse: onFalse))
+	c.b.terminate(onTrue, t: ir.newRet(read))
+	c.returnsConstant(onFalse, value: 2)
+	let g = foldedBlocks(q, f: c.b.finish(), count: 3, label: "another reader")
+	if ir.branchCond(g.blockAt(0).term) != read or ir.branchIfTrue(g.blockAt(0).term) != onTrue then panic("another reader: the branch on the negation is not kept")
+	expectOps(g, op: ir.Opcode.opNot, count: 1, label: "another reader")
+end 'a branch on a negation that only it reads branches on the bool with its sides swapped'
 
 // expectDisplaced runs the rules on the access at and says that it is rewritten to an access of the same operation with the
 // same data, the index of the sum or difference it read, the same scale and the displacement want.

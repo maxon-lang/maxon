@@ -26,54 +26,78 @@ export type Rewrite
 	end 'preAt'
 end 'Rewrite'
 
-// rewriteCompareTest rewrites a test of the 0 or 1 that a comparison c gives, a rule that generic.rules cannot state since a
-// rule names the case of what it makes: `c xor 1`, `c == 0` and `c != 1` are the opposite comparison where c has an exact
-// one (invertsExactly), and `c != 0` and `c == 1` are c. The opposite is made where c has another use too, as one comparison
-// costs less than its negation.
+// rewriteCompareTest rewrites a test of a truth c (truthTest): its negation is the opposite comparison where c is a
+// comparison that has an exact one (invertsExactly), and a test that c holds is c. The opposite is made where c has another
+// use too, as one comparison costs less than its negation.
 function rewriteCompareTest(fn ir.IrFunction, at Count, defs ir.Defs, mutates out Rewrite) returns bool
-	let root = fn.instrAt(at)
-	var compare as ir.Reg
-	var constant as ir.Reg
-	if root.op == ir.Opcode.opBin and ir.binOp(root) == ir.BinOp.binXor 'xor'
-		compare = ir.binLeft(root)
-		constant = ir.binRight(root)
-	end 'xor' else if root.op == ir.Opcode.opCmp and (ir.cmpOp(root) == ir.CmpOp.cmpEq or ir.cmpOp(root) == ir.CmpOp.cmpNe) 'equality'
-		compare = ir.cmpLeft(root)
-		constant = ir.cmpRight(root)
-	end 'equality' else 'other'
-		return false
-	end 'other'
-	if not isCompare(fn, defs: defs, r: compare) 'swapped'
-		let other = compare
-		compare = constant
-		constant = other
-	end 'swapped'
-	if not isCompare(fn, defs: defs, r: compare) or not definedBy(fn, defs: defs, r: constant, op: ir.Opcode.opConst) then return false
-	let value = ir.constValue(fn.instrAt(defOf(defs, r: constant)))
-	if value != 0 and value != 1 then return false
-	let isEq = root.op == ir.Opcode.opCmp and ir.cmpOp(root) == ir.CmpOp.cmpEq
-	if (value == 1) == isEq 'same'
-		out.reg = compare
+	var negated as bool
+	let tested = truthTest(fn, defs: defs, x: fn.instrAt(at), negated: negated)
+	if not tested.isSome() then return false
+	let truth = tested.unwrap()
+	if not negated 'same'
+		out.reg = truth
 		out.kind = RewriteKind.rewriteToReg
 		return true
 	end 'same'
-	let tested = fn.instrAt(defOf(defs, r: compare))
-	if not invertsExactly(tested) then return false
+	if not hasDef(defs, r: truth) or not invertsExactly(fn.instrAt(defOf(defs, r: truth))) then return false
 	out.pre.clear()
-	out.instr = invertedCompare(tested, dst: root.dst)
+	out.instr = invertedCompare(fn.instrAt(defOf(defs, r: truth)), dst: fn.instrAt(at).dst)
 	out.kind = RewriteKind.rewriteToInstr
 	return true
 end 'rewriteCompareTest'
 
-// isCompare is whether a comparison, which gives 0 or 1, defines the register r.
-function isCompare(f ir.IrFunction, defs ir.Defs, r ir.Reg) returns bool
-	return definedBy(f, defs: defs, r: r, op: ir.Opcode.opCmp) or definedBy(f, defs: defs, r: r, op: ir.Opcode.opFCmp)
-end 'isCompare'
+// truthTest is the truth c, a register that holds 0 or 1, that x tests, with negated set where x is its negation: `not c`
+// is, and `c xor k`, `c == k` and `c != k` of a constant k of 0 or 1 are c or its negation where c is a truth (isTruth).
+function truthTest(fn ir.IrFunction, defs ir.Defs, x ir.Instr, sets negated bool) returns Option with ir.Reg
+	negated = true
+	if x.op == ir.Opcode.opNot then return Option.some(ir.notSrc(x))
+	var truth as ir.Reg
+	var constant as ir.Reg
+	if x.op == ir.Opcode.opBin and ir.binOp(x) == ir.BinOp.binXor 'xor'
+		truth = ir.binLeft(x)
+		constant = ir.binRight(x)
+	end 'xor' else if x.op == ir.Opcode.opCmp and (ir.cmpOp(x) == ir.CmpOp.cmpEq or ir.cmpOp(x) == ir.CmpOp.cmpNe) 'equality'
+		truth = ir.cmpLeft(x)
+		constant = ir.cmpRight(x)
+	end 'equality' else 'other'
+		return Option.none
+	end 'other'
+	if not isTruth(fn, defs: defs, r: truth) 'swapped'
+		let other = truth
+		truth = constant
+		constant = other
+	end 'swapped'
+	if not isTruth(fn, defs: defs, r: truth) or not definedBy(fn, defs: defs, r: constant, op: ir.Opcode.opConst) then return Option.none
+	let value = ir.constValue(fn.instrAt(defOf(defs, r: constant)))
+	if value != 0 and value != 1 then return Option.none
+	let isEq = x.op == ir.Opcode.opCmp and ir.cmpOp(x) == ir.CmpOp.cmpEq
+	negated = (value == 1) != isEq
+	return Option.some(truth)
+end 'truthTest'
+
+// negationOf is c where r is the negation of a truth c: the one test of a negation that every fold makes.
+function negationOf(fn ir.IrFunction, defs ir.Defs, r ir.Reg) returns Option with ir.Reg
+	if not hasDef(defs, r: r) then return Option.none
+	var negated as bool
+	let tested = truthTest(fn, defs: defs, x: fn.instrAt(defOf(defs, r: r)), negated: negated)
+	if not negated then return Option.none
+	return tested
+end 'negationOf'
+
+// isTruth is whether r holds 0 or 1 by the operation that defines it: a comparison or a negation.
+function isTruth(f ir.IrFunction, defs ir.Defs, r ir.Reg) returns bool
+	return definedBy(f, defs: defs, r: r, op: ir.Opcode.opCmp) or definedBy(f, defs: defs, r: r, op: ir.Opcode.opFCmp) or definedBy(f, defs: defs, r: r, op: ir.Opcode.opNot)
+end 'isTruth'
+
+// hasDef is whether an instruction defines the register r.
+function hasDef(defs ir.Defs, r ir.Reg) returns bool
+	let i = ir.regIndex(r)
+	return defs.definedAt(i) and defs.instrAt(i) != ir.noDef
+end 'hasDef'
 
 // definedBy is whether an instruction of the opcode op defines the register r.
 export function definedBy(f ir.IrFunction, defs ir.Defs, r ir.Reg, op ir.Opcode) returns bool
-	let i = ir.regIndex(r)
-	if not defs.definedAt(i) or defs.instrAt(i) == ir.noDef then return false
+	if not hasDef(defs, r: r) then return false
 	return f.instrAt(defOf(defs, r: r)).op == op
 end 'definedBy'
 

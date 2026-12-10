@@ -379,22 +379,29 @@ export type Fold
 	end 'find'
 
 	function renameInstr(mutates self, mutates f ir.IrFunction, k Count)
-		regs.clear()
-		ir.instrReads(f, x: f.instrAt(k), out: regs)
-		for i in 0 upto regs.count() 'reads'
-			let operand = try regs.get(i) otherwise panic("regs: index out of range")
-			_ = self.find(operand)
-		end 'reads'
+		self.findReads(f, k: k)
 		f.renameReadsAt(k, names: repl)
 	end 'renameInstr'
+
+	// findReads leaves in regs the registers that the instruction k reads, each as what it is read as (find).
+	function findReads(mutates self, f ir.IrFunction, k Count)
+		regs.clear()
+		ir.instrReads(f, x: f.instrAt(k), out: regs)
+		self.findRegs()
+	end 'findReads'
+
+	function findRegs(mutates self)
+		for i in 0 upto regs.count() 'reads'
+			let operand = try regs.get(i) otherwise panic("regs: index out of range")
+			let found = self.find(operand)
+			try regs.set(i, value: found) otherwise panic("regs: index out of range")
+		end 'reads'
+	end 'findRegs'
 
 	function renameTerm(mutates self, mutates f ir.IrFunction, b Count)
 		regs.clear()
 		ir.termReads(f, t: f.blockAt(b).term, out: regs)
-		for i in 0 upto regs.count() 'reads'
-			let operand = try regs.get(i) otherwise panic("regs: index out of range")
-			_ = self.find(operand)
-		end 'reads'
+		self.findRegs()
 		ir.renameTermReads((try f.blocks.get(b) otherwise panic("IrFunction.blocks: an index past the end")).term, args: f.args, cases: f.cases, names: repl)
 	end 'renameTerm'
 
@@ -436,11 +443,17 @@ export type Fold
 	end 'copyOf'
 
 	function visitInstr(mutates self, mutates f ir.IrFunction, k Count)
-		if (try dead.get(k) otherwise panic("dead: index out of range")) or (try blockDead.get(try instrBlock.get(k) otherwise panic("instrBlock: index out of range")) otherwise panic("blockDead: index out of range")) then return
+		if self.instrGone(k) then return
 		self.renameInstr(f, k: k)
 		if self.evaluate(f, k: k) then return
 		self.applyRules(f, k: k)
 	end 'visitInstr'
+
+	// instrGone is whether the instruction k is dead, or in a block that is.
+	function instrGone(k Count) returns bool
+		if (try dead.get(k) otherwise panic("dead: index out of range")) then return true
+		return try blockDead.get(try instrBlock.get(k) otherwise panic("instrBlock: index out of range")) otherwise panic("blockDead: index out of range")
+	end 'instrGone'
 
 	// evaluate folds the instruction k where its operands are known, and says whether it did.
 	function evaluate(mutates self, mutates f ir.IrFunction, k Count) returns bool
@@ -455,6 +468,7 @@ export type Fold
 			opCallRuntime gives self.evaluateRuntimeCall(f, k: k)
 			opDrop gives self.evaluateDrop(f, k: k)
 			opCmp gives self.evaluatePair(f, k: k, l: ir.cmpLeft(f.instrAt(k)), r: ir.cmpRight(f.instrAt(k)))
+			opComplement gives self.evaluateUnary(f, k: k, src: ir.complementSrc(f.instrAt(k)))
 			opNot gives self.evaluateUnary(f, k: k, src: ir.notSrc(f.instrAt(k)))
 			opFBin gives self.evaluatePair(f, k: k, l: ir.fBinLeft(f.instrAt(k)), r: ir.fBinRight(f.instrAt(k)))
 			opFCmp gives self.evaluatePair(f, k: k, l: ir.fCmpLeft(f.instrAt(k)), r: ir.fCmpRight(f.instrAt(k)))
@@ -806,7 +820,9 @@ export type Fold
 				self.replaceTerm(f, b: b, t: takenSide(t, holds: said == Decided.holds))
 			end 'known' else if ir.branchIfTrue(t) == ir.branchIfFalse(t) and sameEdgeArgs(f, a: ir.branchTrueArgsStart(t), b: ir.branchFalseArgsStart(t), count: ir.branchTrueArgsCount(t)) 'same'
 				self.replaceTerm(f, b: b, t: takenSide(t, holds: true))
-			end 'same'
+			end 'same' else 'negated'
+				self.swapNegatedBranch(f, b: b, t: t)
+			end 'negated'
 		end 'branch' else if kind == ir.TermKind.termSwitch 'switch'
 			let t = f.blockAt(b).term.clone()
 			let v = ir.switchValue(t)
@@ -833,6 +849,69 @@ export type Fold
 			self.queueParams(f, b: ir.blockIndex(successors.outAt(e)))
 		end 'edges'
 	end 'visitTerm'
+
+	// swapNegatedBranch makes the branch t that ends block b, on the negation of a truth c, the branch on c with its sides
+	// swapped, where the branch is the negation's only reader: c then takes over the negation's live range, so no
+	// instruction holds more values at once, which a fold before the source form may not make one do.
+	function swapNegatedBranch(mutates self, mutates f ir.IrFunction, b Count, t ir.Term)
+		let cond = ir.branchCond(t)
+		let negated = negationOf(f, defs: defs, r: cond)
+		if not negated.isSome() or not self.readOnlyByBranch(f, r: cond, b: b) then return
+		let truth = self.find(negated.unwrap())
+		let swapped = swappedBranch(f, t: t, cond: truth)
+		self.replaceTerm(f, b: b, t: swapped)
+		self.addUse(truth, item: item(b, kind: itemTerm))
+		branchesFolded = table.successor(branchesFolded)
+		self.push(item(b, kind: itemTerm))
+	end 'swapNegatedBranch'
+
+	// readOnlyByBranch is whether the branch that ends block b is the one reader of r and reads it once, as its condition.
+	// The use list of r keeps the items that read it no more: a dead instruction or block, an instruction a rule rewrote,
+	// a terminator replaced. Each is read again, so only a live reader counts.
+	function readOnlyByBranch(mutates self, f ir.IrFunction, r ir.Reg, b Count) returns bool
+		var link = try useHead.get(ir.regIndex(r)) otherwise panic("useHead: index out of range")
+		while link != noChain 'uses'
+			let at = link - 1
+			let it = try useItem.get(at) otherwise panic("useItem: index out of range")
+			let index = it / itemKinds
+			let kind = it mod itemKinds
+			if kind == itemInstr 'instr'
+				if not self.instrGone(index) and self.instrReadsOf(f, k: index, r: r) > 0 then return false
+			end 'instr' else if kind == itemTerm 'term'
+				if not (try blockDead.get(index) otherwise panic("blockDead: index out of range")) and self.termReadsOf(f, b: index, r: r) > (1 if index == b else 0) then return false
+			end 'term' else 'param'
+				panic("opt: a block parameter is on a use list")
+			end 'param'
+			link = try useNext.get(at) otherwise panic("useNext: index out of range")
+		end 'uses'
+		return true
+	end 'readOnlyByBranch'
+
+	// instrReadsOf is how many operands of the instruction k are read as r.
+	function instrReadsOf(mutates self, f ir.IrFunction, k Count, r ir.Reg) returns Count
+		self.findReads(f, k: k)
+		var reads = 0 as Count
+		for i in 0 upto regs.count() 'regs'
+			if regs.get(i) == r then reads = table.successor(reads)
+		end 'regs'
+		return reads
+	end 'instrReadsOf'
+
+	// termReadsOf is how many times the terminator of block b reads r as its value, or as an argument that an edge passes to a
+	// parameter that is not gone: the argument of a parameter the pass removed is read by nothing, as markLive finds.
+	function termReadsOf(mutates self, f ir.IrFunction, b Count, r ir.Reg) returns Count
+		var reads = 0 as Count
+		if readsValue(f.blockAt(b).term) and self.find(f.blockAt(b).term.value) == r then reads = 1
+		ir.visitBlock(successors, f: f, b: b)
+		for e in 0 upto successors.out.count() 'edges'
+			let first = f.blockAt(ir.blockIndex(successors.outAt(e))).params
+			for i in 0 upto successors.argsCountAt(e) 'args'
+				if (try paramGone.get(sum(first, b: i)) otherwise panic("paramGone: index out of range")) then continue 'args'
+				if self.find(f.argAt(sum(successors.argsStartAt(e), b: i))) == r then reads = table.successor(reads)
+			end 'args'
+		end 'edges'
+		return reads
+	end 'termReadsOf'
 
 	// decideBranch is what the fold knows of the condition of a branch on r: that it holds or fails where r is a constant.
 	function decideBranch(mutates self, r ir.Reg) returns Decided
@@ -964,10 +1043,7 @@ export type Fold
 				let k = try order.get(i) otherwise panic("order: index out of range")
 				if not (try dead.get(k) otherwise panic("dead: index out of range")) and not removable(f.instrAt(k)) then self.markInstr(f, k: k)
 			end 'instrs'
-			let kind = f.blockAt(b).term.kind
-			if kind == ir.TermKind.termBranch or kind == ir.TermKind.termSwitch or kind == ir.TermKind.termRet or kind == ir.TermKind.termThrow 'value'
-				markOnce(regLive, stack: marks, top: marksTop, i: ir.regIndex(f.blockAt(b).term.value))
-			end 'value'
+			if readsValue(f.blockAt(b).term) then markOnce(regLive, stack: marks, top: marksTop, i: ir.regIndex(f.blockAt(b).term.value))
 		end 'blocks'
 		while marksTop > 0 'marks'
 			marksTop = marksTop - 1
@@ -1185,6 +1261,20 @@ function removable(x ir.Instr) returns bool
 	return (ir.opEffects(x.op) or ir.effectFails) == ir.effectFails and not ir.instrCanFail(x)
 end 'removable'
 
+// readsValue is whether the terminator t reads its value: a branch's condition, a switch's value, what a return gives or a throw
+// throws.
+function readsValue(t ir.Term) returns bool
+	return match t.kind 'kind'
+		termBranch or
+		termSwitch or
+		termRet or
+		termThrow gives true
+		termJump or
+		termTrap gives false
+		termNone gives panic("opt: a block has no terminator")
+	end 'kind'
+end 'readsValue'
+
 function sum(a Count, b Count) returns Count
 	return try a + b otherwise panic("opt: an index past memory")
 end 'sum'
@@ -1199,6 +1289,7 @@ end 'pairValue'
 
 // unaryValue is what x, an operation of one operand that cannot fail, gives on the value a of its operand.
 function unaryValue(x ir.Instr, a ir.Word) returns ir.Word
+	if x.op == ir.Opcode.opComplement then return ir.evalComplement(a)
 	if x.op == ir.Opcode.opNot then return ir.evalNot(a)
 	if x.op == ir.Opcode.opFUnary then return ir.evalFUnary(ir.fUnaryOp(x), a: a)
 	if x.op == ir.Opcode.opIntToFloat then return ir.evalIntToFloat(a, unsigned: ir.intToFloatUnsigned(x))

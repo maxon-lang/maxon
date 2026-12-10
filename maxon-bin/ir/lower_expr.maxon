@@ -2045,7 +2045,7 @@ function lowerOperator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	if arith.operand == p.builtins.stringTy 'string'
 		let b = lowerExpr(l, p: p, ms: ms, e: right)
 		let eq = runtime(l, symbol: Rt.rtStreq, kind: IrKind.kindScalar, args: argsOf2(left, b: b))
-		if op == "!=" then return binConst(l, op: BinOp.binXor, a: eq, value: 1 as Word, unsigned: false)
+		if op == "!=" then return negatedTruth(l, v: eq)
 		return eq
 	end 'string'
 	if arith.operand == p.builtins.characterTy 'character'
@@ -2053,7 +2053,7 @@ function lowerOperator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		if op == "==" then return characterEquals(l, left: left, right: other)
 		if op == "!=" 'ne'
 			let eq = characterEquals(l, left: left, right: other)
-			return binConst(l, op: BinOp.binXor, a: eq, value: 1 as Word, unsigned: false)
+			return negatedTruth(l, v: eq)
 		end 'ne'
 		return characterOrder(l, op: cmpOpOfText(op), left: left, right: other)
 	end 'character'
@@ -2124,14 +2124,14 @@ function visitUnaryExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let operand = ast.unaryExprE(p.moduleAt(l.mi).tree, id: e)
 	let v = lowerExpr(l, p: p, ms: ms, e: operand)
 	let ty = exprType(p, module: l.module, node: e)
-	if op == "not" and ty == p.builtins.boolTy then return binConst(l, op: BinOp.binXor, a: v, value: 1 as Word, unsigned: false)
+	if op == "not" and ty == p.builtins.boolTy then return negatedTruth(l, v: v)
 	// The sign bit flips as IEEE-754 negates: -(0.0) is -0.0 and a NaN keeps its payload.
 	if ast.isFloatType(ms.types, reads: p.types, t: ty) then return binConst(l, op: BinOp.binXor, a: v, value: floatWord(ast.floatSignBit), unsigned: false)
 	let fails = arithInfoAt(p, module: l.module, node: e).fails
 	let overflow = overflowTo(l, p: p, ms: ms, fails: fails)
 	let d = newReg(l, kind: IrKind.kindScalar)
 	if op == "not" 'not'
-		emit(l, i: newNot(d, src: v))
+		emit(l, i: newComplement(d, src: v))
 	end 'not' else 'neg'
 		var wordFail = noBlock
 		if hasFail(fails, flag: ast.failOverflow) then wordFail = overflow
@@ -2141,6 +2141,14 @@ function visitUnaryExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	rangeCheck(l, p: p, ms: ms, v: d, t: ty, unsigned: op == "not" and ast.isUnsignedInt(ms.types, reads: p.types, t: exprType(p, module: l.module, node: operand)), fails: fails, fail: overflow)
 	return cutToPattern(l, p: p, ms: ms, v: d, pattern: arithInfoAt(p, module: l.module, node: e).operand)
 end 'visitUnaryExpr'
+
+// negatedTruth is the negation of the bool v. It is a Not and never an xor with 1, so that a fold knows from the operation
+// alone that v is 0 or 1 (opt's negationOf).
+function negatedTruth(mutates l Lowerer, v Reg) returns Reg
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newNot(d, src: v))
+	return d
+end 'negatedTruth'
 
 // rangeCheck checks that a result computed in a word, unsigned or signed, is in its type's range, where fails says it may
 // not be. The word is the operands', which the type of the result need not share.
