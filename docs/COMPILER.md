@@ -4146,9 +4146,11 @@ installed one the one installed beside it. A project whose root is that director
 (`ast.ModuleTier.isRuntime`): `maxon check runtime` checks it as a library, with no `main`, and `build` and `execute` refuse
 it as a program with no `main` (`E3001`). The runtime's link path is `runtime` wherever it is compiled, so its functions
 are `runtime::alloc` and the like; `runtime` is a reserved top-level module name (`E3182`), so no module of a program
-takes it. The compiler finds it from `Process.executablePath()` and compares a project's absolute path, made with
-`Directory.currentPath()`, as the host compares paths (`FilePath.canonicalForCompare`: without case on Windows, exactly elsewhere;
-`project.isRuntimeDirectory`), so a compiler must sit in or below the directory that
+takes it. The compiler finds it from `Process.executablePath()`, and a project's directory is that one when their absolute
+paths, made with `Directory.currentPath()`, are equal as the host compares paths (`FilePath.canonicalForCompare`: without case
+on Windows, exactly elsewhere), or when the file system names both alike, every link along them followed
+(`FilePath.resolvedPhysically`), so a project named through a symbolic link or a junction is still the runtime; the library and
+the compiler's own source are recognised the same way (`project.isHomeDirectory`). A compiler must sit in or below the directory that
 holds `runtime/`. A `build` or `execute` first loads the runtime as module 0 (`project.addRuntime`, from `prepareRuntime` in
 `maxon-bin/driver/compile.maxon`) and takes it through resolve, check, lowering and emit alone, and the program's modules are
 added after it; no module is its parent, so no program names it. The compile holds it to the table
