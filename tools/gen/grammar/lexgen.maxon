@@ -179,21 +179,25 @@ end 'first'
 
 // The NFA, built by Thompson's construction: each state has epsilon edges and at most one byte-set edge.
 
-// noAccept is the token of a state that accepts none.
-let noAccept = 4294967295 as Count
+// SetEdge is a state's edge on a byte set: the index of the set in Nfa.byteSets, and the state it goes to.
+type SetEdge
+	var set as Count
+	var next as Count
+
+	static function make(set Count, next Count) returns SetEdge
+		return SetEdge{set: set, next: next}
+	end 'make'
+end 'SetEdge'
 
 type NfaState
 	var eps as Ids
-	// set is the index of the state's byte set in Nfa.sets, where hasSet says it has an edge.
-	var hasSet as bool
-	var set as Count
-	var next as Count
-	// token is the lexToken index this state accepts, or noAccept; owner the lexToken whose rule the state belongs to.
-	var token as Count
+	var edge as Option with SetEdge
+	// token is the lexToken index this state accepts, if it accepts one; owner the lexToken whose rule the state belongs to.
+	var token as Option with Count
 	var owner as Count
 
 	static function make(owner Count) returns NfaState
-		return NfaState{eps: Ids.create(0), hasSet: false, set: 0, next: 0, token: noAccept, owner: owner}
+		return NfaState{eps: Ids.create(0), edge: Option.none, token: Option.none, owner: owner}
 	end 'make'
 end 'NfaState'
 
@@ -231,9 +235,7 @@ type Nfa
 			exit = add()
 			byteSets.push(x.set.clone())
 			let set = byteSets.count() - 1
-			(try states.get(entry) otherwise panic("grammargen: no NFA state {entry}")).hasSet = true
-			(try states.get(entry) otherwise panic("grammargen: no NFA state {entry}")).set = set
-			(try states.get(entry) otherwise panic("grammargen: no NFA state {entry}")).next = exit
+			(try states.get(entry) otherwise panic("grammargen: no NFA state {entry}")).edge = Option.some(SetEdge.make(set, next: exit))
 			return entry
 		end 'bytes'
 		if x.kind == RxKind.seq 'seq'
@@ -275,14 +277,13 @@ end 'Nfa'
 
 // LexToken is one thing the DFA matches: a keyword, or a token rule. Earlier entries win a tie.
 type LexToken
-	// name is the token constant; def the token rule, where hasDef says it has one.
+	// name is the token constant; def the token rule, where it has one.
 	var name as String
-	var hasDef as bool
-	var def as Count
+	var def as Option with Count
 	var re as Count
 
-	static function make(consumes name String, hasDef bool, def Count, re Count) returns LexToken
-		return LexToken{name: name, hasDef: hasDef, def: def, re: re}
+	static function make(consumes name String, consumes def Option with Count, re Count) returns LexToken
+		return LexToken{name: name, def: def, re: re}
 	end 'make'
 end 'LexToken'
 
@@ -294,22 +295,27 @@ typealias Rows = Array with Ids
 type Dfa
 	var classes as Ids
 	var numClasses as Count
-	// next is per state, per class; accept per state, the lexToken it accepts, or noAccept.
+	// next is per state, per class; accept per state, the lexToken it accepts if it accepts one; incomplete per state, the
+	// message of input that stops there unfinished, where it is one.
 	var next as Rows
-	var accept as Ids
-	var incomplete as StringArray
+	var accept as AcceptedTokens
+	var incomplete as Unfinished
 	var tokens as LexTokens
 
 	static function make(consumes tokens LexTokens) returns Dfa
-		return Dfa{classes: Ids.create(0), numClasses: 0, next: Rows.create(0), accept: Ids.create(0), incomplete: StringArray.create(0), tokens: tokens}
+		return Dfa{classes: Ids.create(0), numClasses: 0, next: Rows.create(0), accept: AcceptedTokens.create(0), incomplete: Unfinished.create(0), tokens: tokens}
 	end 'make'
 end 'Dfa'
+
+typealias AcceptedTokens = Array with Option with Count
+
+typealias Unfinished = Array with Option with String
 
 function lexTokens(mutates g Grammar, keywords StringArray) returns LexTokens throws Problem
 	var toks = LexTokens.create(0)
 	for k in keywords 'keywords'
 		let re = literalRx(g, text: k)
-		toks.push(LexToken.make(keywordConst(k), hasDef: false, def: 0, re: re))
+		toks.push(LexToken.make(keywordConst(k), def: Option.none, re: re))
 	end 'keywords'
 	for i in 0 upto g.tokens.count() 'tokens'
 		let t = g.token(i)
@@ -319,7 +325,7 @@ function lexTokens(mutates g Grammar, keywords StringArray) returns LexTokens th
 		if nullable(g, r: body) then throw Problem.matchesEmpty(t.line, token: t.name.clone())
 		var re = body
 		if t.scan then re = scanStart(g, body: body)
-		toks.push(LexToken.make(name, hasDef: true, def: i, re: re))
+		toks.push(LexToken.make(name, def: Option.some(i as Count), re: re))
 	end 'tokens'
 	return toks
 end 'lexTokens'
@@ -412,7 +418,7 @@ function buildDfa(mutates g Grammar, keywords StringArray) returns Dfa throws Pr
 		n.owner = i as Count
 		var out as Count
 		let entry = n.build(g, r: t.re, exit: out)
-		(try n.states.get(out) otherwise panic("grammargen: no NFA state {out}")).token = i as Count
+		(try n.states.get(out) otherwise panic("grammargen: no NFA state {out}")).token = Option.some(i as Count)
 		n.epsilon(start, to: entry)
 	end 'tokens'
 	// Subset construction, with transitions on every byte; byte classes are found afterwards.
@@ -433,7 +439,9 @@ function buildDfa(mutates g Grammar, keywords StringArray) returns Dfa throws Pr
 			var moved = Ids.create(0)
 			for s in from 'members'
 				let st = n.state(s)
-				if st.hasSet and (try (try n.byteSets.get(st.set) otherwise panic("grammargen: no set")).get(b) otherwise panic("grammargen: a byte past its set")) then moved.push(st.next)
+				if not st.edge.isSome() then continue 'members'
+				let e = st.edge.clone().unwrap()
+				if (try (try n.byteSets.get(e.set) otherwise panic("grammargen: no set")).get(b) otherwise panic("grammargen: a byte past its set")) then moved.push(e.next)
 			end 'members'
 			if moved.count() == 0 then continue 'bytes'
 			let c = closure(n, set: moved)
@@ -454,28 +462,33 @@ function buildDfa(mutates g Grammar, keywords StringArray) returns Dfa throws Pr
 	var a = Dfa.make(toks)
 	var accepted = Flags.create(a.tokens.count())
 	for (d, set) in subsets.enumerated() 'accept'
-		var accept = noAccept
-		var alive = noAccept
+		var accept as Option with Count
+		accept = Option.none
+		var alive as Option with Count
+		alive = Option.none
 		for s in set 'members'
 			let st = n.state(s)
-			if st.token != noAccept and (accept == noAccept or st.token < accept) then accept = st.token
+			if st.token.isSome() then accept = Option.some(lesser(accept, b: st.token.clone().unwrap()))
 			let owner = try a.tokens.get(st.owner) otherwise panic("grammargen: no token {st.owner}")
-			let described = owner.hasDef and g.token(owner.def).desc != ""
-			if s != start and described and (alive == noAccept or st.owner < alive) then alive = st.owner
+			let described = owner.def.isSome() and g.token(owner.def.clone().unwrap()).desc != ""
+			if s != start and described then alive = Option.some(lesser(alive, b: st.owner))
 		end 'members'
-		a.accept.push(accept)
-		var incomplete = ""
-		if accept != noAccept 'accepted'
-			try accepted.set(accept, value: true) otherwise panic("grammargen: no token {accept}")
-		end 'accepted' else if alive != noAccept and d > 1 'alive'
-			let owner = try a.tokens.get(alive) otherwise panic("grammargen: no token {alive}")
-			incomplete = "incomplete {noun(g.token(owner.def).desc)}"
+		var incomplete as Option with String
+		incomplete = Option.none
+		if accept.isSome() 'accepted'
+			let t = accept.clone().unwrap()
+			try accepted.set(t, value: true) otherwise panic("grammargen: no token {t}")
+		end 'accepted' else if alive.isSome() and d > 1 'alive'
+			let living = alive.clone().unwrap()
+			let owner = try a.tokens.get(living) otherwise panic("grammargen: no token {living}")
+			incomplete = Option.some("incomplete {noun(g.token(owner.def.clone().unwrap()).desc)}")
 		end 'alive'
+		a.accept.push(accept)
 		a.incomplete.push(incomplete)
 	end 'accept'
 	for (i, t) in a.tokens.enumerated() 'tokens'
 		if (try accepted.get(i) otherwise panic("grammargen: no token {i}")) then continue 'tokens'
-		if t.hasDef then throw Problem.neverMatched(g.token(t.def).line, token: g.token(t.def).name.clone())
+		if t.def.isSome() then throw Problem.neverMatched(g.token(t.def.clone().unwrap()).line, token: g.token(t.def.clone().unwrap()).name.clone())
 		throw Problem.neverMatched(0, token: t.name.clone())
 	end 'tokens'
 	// Bytes that every state treats alike share a class.
@@ -528,6 +541,14 @@ function skippedKinds(g Grammar) returns StringArray
 	end 'tokens'
 	return skipped
 end 'skippedKinds'
+
+// lesser is the lesser of b and what a holds, b where a holds nothing.
+function lesser(a Option with Count, b Count) returns Count
+	return match a 'a'
+		some(x) gives x if x < b else b
+		none gives b
+	end 'a'
+end 'lesser'
 
 // noTokenConst is what a DFA state that accepts no token accepts.
 let noTokenConst = "noToken"
