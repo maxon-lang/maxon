@@ -107,29 +107,14 @@ public type Math
 		// requires of every odd function. (cos needs no such care: it is even, and cos(-0.0) is 1.0.)
 		if x == 0.0 then return x
 		let angle = Math.reduceToPiRange(x)
-		// Taylor series for sin(x):
-		// sin(x) = x - x^3/3! + x^5/5! - x^7/7! + ...
-		// Term n: (-1)^n * x^(2n+1) / (2n+1)!
-		let x_squared = angle * angle
-		var term = angle // First term is angle
-		var sum = angle
-		var n = 1.0 as FullRangeFloat
+		// Term n is (-1)^n x^(2n+1)/(2n+1)!, the one before times -x^2/((2n)(2n+1)).
+		//
 		// Exclusive bound: `n` runs 1…11, so 11 correction terms follow the leading `angle`. Term n
 		// is x^(2n+1)/(2n+1)!, so at the worst reduced argument |x| = π the first omitted term is
 		// π^25/25! ≈ 1.7e-13. Here the SERIES, not rounding, sets the accuracy — raising this bound
 		// would tighten sin, and would move every committed result that depends on it.
-		let sin_series_term_limit = 12.0
-		while n < sin_series_term_limit 'series'
-			// Next term: multiply by -x^2 / ((2n)(2n+1))
-			let two_n = 2.0 * n
-			// `n >= 1`, so `two_n >= 2` and the divisor `(2n)(2n+1) >= 6`. Float `/` is fallible at
-			// the type level with no float ranged type to express "always positive", so the guaranteed-
-			// safe divide rides `try`; the `otherwise` is unreachable.
-			term = (term * (-x_squared) / (two_n * (two_n + 1.0)))
-			sum = sum + term
-			n = n + 1.0
-		end 'series'
-		return sum
+		let sin_series_term_limit = 12
+		return Math.alternatingSeries(angle, xSquared: angle * angle, denominatorShift: 1.0, termLimit: sin_series_term_limit)
 	end 'sin'
 
 	/// Calculate the cosine of an angle (in radians)
@@ -138,28 +123,27 @@ public type Math
 		// Handle zero case
 		if x == 0.0 then return 1.0
 		let angle = Math.reduceToPiRange(x)
-		// Taylor series for cos(x):
-		// cos(x) = 1 - x^2/2! + x^4/4! - x^6/6! + ...
-		// Term n: (-1)^n * x^(2n) / (2n)!
-		let x_squared = angle * angle
-		var term = 1.0 as FullRangeFloat // First term is 1
-		var sum = 1.0 as FullRangeFloat
-		var n = 1.0 as FullRangeFloat
+		// Term n is (-1)^n x^(2n)/(2n)!, the one before times -x^2/((2n)(2n-1)).
+		//
 		// Exclusive bound: `n` runs 1…11, so 11 correction terms follow the leading 1. Term n is
 		// x^(2n)/(2n)!, so at the worst reduced argument |x| = π the first omitted term is
 		// π^24/24! ≈ 1.3e-12 — as in `sin`, the series is the accuracy limit, not rounding.
-		let cos_series_term_limit = 12.0
-		while n < cos_series_term_limit 'series'
-			// Next term: multiply by -x^2 / ((2n-1)(2n))
-			let two_n = 2.0 * n
-			// `n >= 1`, so `two_n >= 2` and the divisor `(2n-1)(2n) >= 2`. Guaranteed-safe divide with
-			// no ranged type to prove it, so it rides `try`; the `otherwise` is unreachable.
-			term = (term * (-x_squared) / ((two_n - 1.0) * two_n))
+		let cos_series_term_limit = 12
+		return Math.alternatingSeries(1.0, xSquared: angle * angle, denominatorShift: -1.0, termLimit: cos_series_term_limit)
+	end 'cos'
+
+	/// The alternating series whose leading term is `first` and whose term n is the one before times
+	/// -x^2/((2n)(2n + denominatorShift)), for n from 1 below `termLimit`: sin's with the angle and 1, cos's with 1 and -1.
+	static function alternatingSeries(first FullRangeFloat, xSquared FullRangeFloat, denominatorShift FullRangeFloat, termLimit SeriesTermLimit) returns FullRangeFloat
+		var term = first
+		var sum = first
+		for k in 1 upto (termLimit as ElementIndex) 'series'
+			let two_n = 2.0 * (k as FullRangeFloat)
+			term = term * (-xSquared) / (two_n * (two_n + denominatorShift))
 			sum = sum + term
-			n = n + 1.0
 		end 'series'
 		return sum
-	end 'cos'
+	end 'alternatingSeries'
 
 	/// Calculate e^x where e is Euler's number
 	/// Uses Taylor series: e^x = 1 + x + x^2/2! + x^3/3! + ...
@@ -246,6 +230,23 @@ public type Math
 		return 2.0 * sum
 	end 'lnBySeries'
 
+	/// `x` as y·2^n with y in [low, 2·low), by exact halvings and doublings, so a power of two comes back as `low`
+	/// exactly: `log` takes y in [0.5, 1.0) and `log2` in [1.0, 2.0). `x` is positive and finite.
+	static function binaryNormalized(x FullRangeFloat, low FullRangeFloat) returns (FullRangeFloat, FullRangeInt)
+		let high = 2.0 * low
+		var n = 0 as FullRangeInt
+		var y = x
+		while y >= high 'normalize_down'
+			y = y / 2.0
+			n = try n + 1 otherwise panic("out of range")
+		end 'normalize_down'
+		while y < low 'normalize_up'
+			y = y * 2.0
+			n = try n - 1 otherwise panic("out of range")
+		end 'normalize_up'
+		return (y, n)
+	end 'binaryNormalized'
+
 	// ⭐ THE NON-FINITE AND SIGN VOCABULARY, DECLARED ONCE. `log`, `log2`, `exp`, `pow` and `atan2`
 	// all have to NAME an infinity or a NaN, or ask which side of zero a value sits on — and Maxon
 	// can spell none of those, so every such site would otherwise carry its own
@@ -329,7 +330,7 @@ public type Math
 		// ⭐ NOT a sentinel 0.0, which `log(1.0)` also returns — a caller could then not tell a valid
 		// answer from an invalid argument. IEEE 754's answers collide with nothing.
 		if x <= 0.0 then return Math.nonPositiveLogResult(x)
-		// IEEE 754: log(+inf) is +inf. LOAD-BEARING, not a courtesy — `normalize_down` below halves x
+		// IEEE 754: log(+inf) is +inf. LOAD-BEARING, not a courtesy — `binaryNormalized` below halves x
 		// until it drops under 1.0, and inf/2.0 is inf, so an infinity never leaves that loop. Deleting
 		// this guard does not print a wrong number, it HANGS. And the argument is reachable in one
 		// line now that this module answers `-inf`: `0.0 - Math.log(0.0)` is `+inf`.
@@ -344,17 +345,7 @@ public type Math
 		if x == 1.0 then return 0.0
 		// For values far from 1, use log(x) = log(x/2^n) + n*log(2)
 		// to bring x closer to 1 where Taylor series converges faster
-		var n = 0 as FullRangeInt
-		var y = x
-		// Normalize to range [0.5, 1.0)
-		while y >= 1.0 'normalize_down'
-			y = y / 2.0
-			n = try n + 1 otherwise panic("out of range")
-		end 'normalize_down'
-		while y < 0.5 'normalize_up'
-			y = y * 2.0
-			n = try n - 1 otherwise panic("out of range")
-		end 'normalize_up'
+		let (y, n) = Math.binaryNormalized(x, low: 0.5)
 		// `upto` is exclusive, so `k` runs 1…19: 19 correction terms past the leading z. The
 		// normalization above leaves y in [0.5, 1), i.e. |z| <= 1/3, where the first omitted term
 		// 2·(1/3)^41/41 ≈ 1.4e-21 is far under the rounding floor.
@@ -390,11 +381,11 @@ public type Math
 	public static function log2(x FullRangeFloat) returns FullRangeFloat
 		// Not delegated to `log`: the normalization below is by exact halvings, which is what makes
 		// every power of two come back an exact integer. But the two share the special-case answer —
-		// and the guard is load-bearing here for a second reason: `normalize_up` below multiplies by
+		// and the guard is load-bearing here for a second reason: `binaryNormalized` below multiplies by
 		// 2.0 until y reaches 1.0, which a zero or a negative never does.
 		if x <= 0.0 then return Math.nonPositiveLogResult(x)
 		// IEEE 754: log2(+inf) is +inf — and the same non-termination `log` has, for the same reason:
-		// `normalize_down` below halves x until it drops under 2.0, and inf/2.0 is inf. Deleting this
+		// `binaryNormalized` below halves x until it drops under 2.0, and inf/2.0 is inf. Deleting this
 		// guard HANGS. NaN needs no guard and gets none: every comparison with one is false, so both
 		// normalization loops are skipped and the series propagates it (see `log`'s note).
 		if Math.isPositiveInfinity(x) then return x
@@ -402,16 +393,7 @@ public type Math
 		// Powers of 2 normalize to y=1.0 exactly, giving exact integer results. That is also why the
 		// there is no `x == 1.0` shortcut here: y stays 1.0, z is 0, the series is 0 and
 		// `n` is 0, so the general path already answers exactly 0.0.
-		var n = 0 as FullRangeInt
-		var y = x
-		while y >= 2.0 'normalize_down'
-			y = y / 2.0
-			n = try n + 1 otherwise panic("out of range")
-		end 'normalize_down'
-		while y < 1.0 'normalize_up'
-			y = y * 2.0
-			n = try n - 1 otherwise panic("out of range")
-		end 'normalize_up'
+		let (y, n) = Math.binaryNormalized(x, low: 1.0)
 		// Now y is in [1.0, 2.0), so log2(y) = ln(y) / ln(2).
 		// For y=1.0 (powers of 2), z=0 and the series gives exactly 0.0.
 		//
