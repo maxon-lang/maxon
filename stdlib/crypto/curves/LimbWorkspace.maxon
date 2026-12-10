@@ -48,7 +48,7 @@ let montgomerySquaredSlot = 3
 
 export let montgomeryUnitSlot = 4
 
-let montgomeryDoubledSlot = 5
+let montgomeryScratchSlot = 5
 
 export let montgomeryModulusSlot = 6
 
@@ -308,8 +308,9 @@ export type LimbSlots
 end 'LimbSlots'
 
 // A modulus in Montgomery form over a workspace whose first slots it owns: the product, the remainder, the residues of 1
-// and of R^2, plain 1, a scratch for triple and the modulus itself; its users' slots start at montgomeryFirstFreeSlot. An
-// inversion is Fermat's, the power by the modulus minus 2, so the modulus is prime wherever invert is called.
+// and of R^2, plain 1, a scratch for triple and power, and the modulus itself; its users' slots start at
+// montgomeryFirstFreeSlot. An inversion is Fermat's, the power by the modulus minus 2, so the modulus is prime wherever
+// invert is called.
 export type MontgomeryModulus implements SlotField
 	export let limbs as WorkspaceLimbs
 	export let inverse as WorkspaceLimb
@@ -389,8 +390,8 @@ export type MontgomeryModulus implements SlotField
 	end 'add'
 
 	export function triple(mutates ws WorkspaceLimbs, dst Count, a Count)
-		add(ws, dst: montgomeryDoubledSlot, a: a, b: a)
-		add(ws, dst: dst, a: montgomeryDoubledSlot, b: a)
+		add(ws, dst: montgomeryScratchSlot, a: a, b: a)
+		add(ws, dst: dst, a: montgomeryScratchSlot, b: a)
 	end 'triple'
 
 	export function subtract(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
@@ -440,14 +441,18 @@ export type MontgomeryModulus implements SlotField
 		multiply(ws, dst: slot, a: slot, b: montgomerySquaredSlot)
 	end 'loadMontgomery'
 
-	// The exponent is public: each of its bits decides whether a multiplication runs.
+	// The exponent is public: each of its bits decides whether a multiplication runs. The base is copied out first, so
+	// dst may be a.
 	export function power(mutates ws WorkspaceLimbs, dst Count, a Count, exponent WorkspaceLimbs)
+		self.slots.copy(ws, dst: montgomeryScratchSlot, src: a)
 		self.slots.copy(ws, dst: dst, src: montgomeryOneSlot)
 		for step in 0 upto exponent.count() 'eachLimb'
 			let limb = workspaceLimbAt(exponent, index: try exponent.count() - 1 - step otherwise panic("out of range"))
 			for offset in 1 to limbWordBits 'eachBit'
 				multiply(ws, dst: dst, a: dst, b: dst)
-				if ((limb shr (limbWordBits - offset)) and limbOne) == limbOne then multiply(ws, dst: dst, a: dst, b: a)
+				if ((limb shr (limbWordBits - offset)) and limbOne) == limbOne 'set'
+					multiply(ws, dst: dst, a: dst, b: montgomeryScratchSlot)
+				end 'set'
 			end 'eachBit'
 		end 'eachLimb'
 	end 'power'

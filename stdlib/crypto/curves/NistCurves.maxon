@@ -26,6 +26,8 @@ let nistTableSlot = nistLookedSlot + nistCoordinates
 
 let nistFieldSlots = 16
 
+let nistOrderInverseSlot = montgomeryFirstFreeSlot
+
 let nistUncompressedTag = 0x04 as Byte
 
 let nistDerSequenceTag = 0x30
@@ -414,58 +416,57 @@ type NistCurve implements CombPoints
 			if atInfinity then return false
 			return limbsEqual(self.scalarField.reduceOnce(point.0), b: r)
 		end 'own'
-		let order = self.scalarField.clone()
-		var orderWs = order.workspace(nistFieldSlots, squared: self.orderSquared)
-		let sMontgomery = montgomeryFirstFreeSlot
-		let sInverse = montgomeryFirstFreeSlot + 1
-		let first = montgomeryFirstFreeSlot + 2
-		let second = montgomeryFirstFreeSlot + 3
-		order.loadMontgomery(orderWs, slot: sMontgomery, value: s)
-		order.invert(orderWs, dst: sInverse, a: sMontgomery)
-		order.loadMontgomery(orderWs, slot: first, value: hashed)
-		order.multiply(orderWs, dst: first, a: first, b: sInverse)
-		order.multiply(orderWs, dst: first, a: first, b: montgomeryUnitSlot)
-		order.loadMontgomery(orderWs, slot: second, value: r)
-		order.multiply(orderWs, dst: second, a: second, b: sInverse)
-		order.multiply(orderWs, dst: second, a: second, b: montgomeryUnitSlot)
+		var orderWs = orderInverseWorkspace(s)
+		let first = nistOrderInverseSlot + 1
+		let second = nistOrderInverseSlot + 2
+		self.scalarField.loadMontgomery(orderWs, slot: first, value: hashed)
+		self.scalarField.multiply(orderWs, dst: first, a: first, b: nistOrderInverseSlot)
+		self.scalarField.multiply(orderWs, dst: first, a: first, b: montgomeryUnitSlot)
+		self.scalarField.loadMontgomery(orderWs, slot: second, value: r)
+		self.scalarField.multiply(orderWs, dst: second, a: second, b: nistOrderInverseSlot)
+		self.scalarField.multiply(orderWs, dst: second, a: second, b: montgomeryUnitSlot)
 		var ws = workspace(2)
 		loadPoint(ws, slot: nistPointBSlot, point: self.generator)
 		loadPoint(ws, slot: nistPointCSlot, point: q)
 		self.comb.buildTable(ws, points: self, table: tableAt(0), base: nistPointBSlot)
 		self.comb.buildTable(ws, points: self, table: tableAt(1), base: nistPointCSlot)
-		self.comb.multiply(ws, points: self, table: tableAt(0), scalars: CombScalars from [order.slots.read(orderWs, slot: first), order.slots.read(orderWs, slot: second)], looked: nistLookedSlot, result: nistPointASlot)
+		self.comb.multiply(ws, points: self, table: tableAt(0), scalars: CombScalars from [self.scalarField.slots.read(orderWs, slot: first), self.scalarField.slots.read(orderWs, slot: second)], looked: nistLookedSlot, result: nistPointASlot)
 		if limbsAreZero(self.primeField.slots.read(ws, slot: nistPointASlot + 2)) then return false
 		let (x, _) = affine(ws, point: nistPointASlot)
-		return limbsEqual(order.reduceOnce(x), b: r)
+		return limbsEqual(self.scalarField.reduceOnce(x), b: r)
 	end 'verifiesDigest'
+
+	// orderInverseWorkspace is a workspace of n's operations holding 1/k mod n at nistOrderInverseSlot, for a scalar k that
+	// is not 0.
+	function orderInverseWorkspace(scalar WorkspaceLimbs) returns WorkspaceLimbs
+		var ws = self.scalarField.workspace(nistFieldSlots, squared: self.orderSquared)
+		self.scalarField.loadMontgomery(ws, slot: nistOrderInverseSlot, value: scalar)
+		self.scalarField.invert(ws, dst: nistOrderInverseSlot, a: nistOrderInverseSlot)
+		return ws
+	end 'orderInverseWorkspace'
 
 	export function signature(nonce WorkspaceLimbs, key WorkspaceLimbs, hashed WorkspaceLimbs) returns ByteArray throws NistRefusal
 		let k = try scalar(nonce) otherwise throw NistRefusal.rejectedNonce
-		let order = self.scalarField.clone()
 		let (x, _) = multiplyGenerator(k)
-		let r = order.reduceOnce(x)
+		let r = self.scalarField.reduceOnce(x)
 		if limbsAreZero(r) then throw NistRefusal.rejectedNonce
 		if self.ownArithmetic 'own'
 			let s = p256SignatureS(k, key: key, r: r, hashed: hashed)
 			if limbsAreZero(s) then throw NistRefusal.rejectedNonce
 			return nistSignatureEncoding(r, s: s)
 		end 'own'
-		var ws = order.workspace(nistFieldSlots, squared: self.orderSquared)
-		let kMontgomery = montgomeryFirstFreeSlot
-		let kInverse = montgomeryFirstFreeSlot + 1
-		let keyMontgomery = montgomeryFirstFreeSlot + 2
-		let rMontgomery = montgomeryFirstFreeSlot + 3
-		let hashMontgomery = montgomeryFirstFreeSlot + 4
-		order.loadMontgomery(ws, slot: kMontgomery, value: k)
-		order.invert(ws, dst: kInverse, a: kMontgomery)
-		order.loadMontgomery(ws, slot: keyMontgomery, value: key)
-		order.loadMontgomery(ws, slot: rMontgomery, value: r)
-		order.loadMontgomery(ws, slot: hashMontgomery, value: hashed)
-		order.multiply(ws, dst: keyMontgomery, a: keyMontgomery, b: rMontgomery)
-		order.add(ws, dst: hashMontgomery, a: hashMontgomery, b: keyMontgomery)
-		order.multiply(ws, dst: hashMontgomery, a: kInverse, b: hashMontgomery)
-		order.multiply(ws, dst: hashMontgomery, a: hashMontgomery, b: montgomeryUnitSlot)
-		let s = order.slots.read(ws, slot: hashMontgomery)
+		var ws = orderInverseWorkspace(k)
+		let keyMontgomery = nistOrderInverseSlot + 1
+		let rMontgomery = nistOrderInverseSlot + 2
+		let hashMontgomery = nistOrderInverseSlot + 3
+		self.scalarField.loadMontgomery(ws, slot: keyMontgomery, value: key)
+		self.scalarField.loadMontgomery(ws, slot: rMontgomery, value: r)
+		self.scalarField.loadMontgomery(ws, slot: hashMontgomery, value: hashed)
+		self.scalarField.multiply(ws, dst: keyMontgomery, a: keyMontgomery, b: rMontgomery)
+		self.scalarField.add(ws, dst: hashMontgomery, a: hashMontgomery, b: keyMontgomery)
+		self.scalarField.multiply(ws, dst: hashMontgomery, a: nistOrderInverseSlot, b: hashMontgomery)
+		self.scalarField.multiply(ws, dst: hashMontgomery, a: hashMontgomery, b: montgomeryUnitSlot)
+		let s = self.scalarField.slots.read(ws, slot: hashMontgomery)
 		if limbsAreZero(s) then throw NistRefusal.rejectedNonce
 		return nistSignatureEncoding(r, s: s)
 	end 'signature'
