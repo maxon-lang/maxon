@@ -132,6 +132,13 @@ end 'utf8SequenceWidth'
 // Payload is what a continuation byte carries: its low 6 bits.
 typealias Payload = int(0 to 63)
 
+// ContinuationShift is how far a code point is shifted down to the payload of one of its continuation bytes, which a sequence
+// of four bytes has three of.
+typealias ContinuationShift = int(0 to 12)
+
+// Continuations is how many continuation bytes follow the lead byte of a sequence of more than one byte.
+typealias Continuations = int(1 to 3)
+
 function payloadAt(source Count, index Count, ahead Count) returns Payload
 	return byteAt(source, offset: __Raw.wrappingAdd(index, right: ahead)) mod (continuationPayloadMask + 1)
 end 'payloadAt'
@@ -170,22 +177,27 @@ end 'storeNextByte'
 // storeUtf8 writes the bytes of a code point at an offset and gives the offset after them. Each byte is taken mod its
 // range, so that the stored value is known to fit a byte.
 function storeUtf8(dst Count, offset Count, codepoint Count) returns Count
-	var at = offset
-	if codepoint < asciiLimit then return storeNextByte(dst, offset: at, value: codepoint mod asciiLimit)
-	if codepoint < twoByteCeiling 'twoByte'
-		at = storeNextByte(dst, offset: at, value: twoByteLead + (codepoint shr continuationPayloadBits) mod (twoByteLeadMask + 1))
-		return storeNextByte(dst, offset: at, value: continuationFloor + codepoint mod (continuationPayloadMask + 1))
-	end 'twoByte'
-	if codepoint < basicPlaneCeiling 'threeByte'
-		at = storeNextByte(dst, offset: at, value: threeByteLead + (codepoint shr (continuationPayloadBits * 2)) mod (threeByteLeadMask + 1))
-		at = storeNextByte(dst, offset: at, value: continuationFloor + (codepoint shr continuationPayloadBits) mod (continuationPayloadMask + 1))
-		return storeNextByte(dst, offset: at, value: continuationFloor + codepoint mod (continuationPayloadMask + 1))
-	end 'threeByte'
-	at = storeNextByte(dst, offset: at, value: fourByteLead + (codepoint shr (continuationPayloadBits * 3)) mod (fourByteLeadMask + 1))
-	at = storeNextByte(dst, offset: at, value: continuationFloor + (codepoint shr (continuationPayloadBits * 2)) mod (continuationPayloadMask + 1))
-	at = storeNextByte(dst, offset: at, value: continuationFloor + (codepoint shr continuationPayloadBits) mod (continuationPayloadMask + 1))
-	return storeNextByte(dst, offset: at, value: continuationFloor + codepoint mod (continuationPayloadMask + 1))
+	if codepoint < asciiLimit then return storeNextByte(dst, offset: offset, value: codepoint mod asciiLimit)
+	if codepoint < twoByteCeiling then return storeSequence(dst, offset: offset, codepoint: codepoint, lead: twoByteLead, count: 1)
+	if codepoint < basicPlaneCeiling then return storeSequence(dst, offset: offset, codepoint: codepoint, lead: threeByteLead, count: 2)
+	return storeSequence(dst, offset: offset, codepoint: codepoint, lead: fourByteLead, count: 3)
 end 'storeUtf8'
+
+// storeSequence writes a code point as a lead byte, lead with the payload above its count continuation bytes in its low bits,
+// then those continuation bytes, the highest payload first, and gives the offset after them.
+function storeSequence(dst Count, offset Count, codepoint Count, lead Byte, count Continuations) returns Count
+	let payload = ((codepoint shr (continuationPayloadBits * count)) and ((continuationPayloadMask as Count) shr count)) as Byte
+	var at = storeNextByte(dst, offset: offset, value: lead or payload)
+	if count == 3 then at = storeContinuation(dst, offset: at, codepoint: codepoint, shift: continuationPayloadBits * 2)
+	if count >= 2 then at = storeContinuation(dst, offset: at, codepoint: codepoint, shift: continuationPayloadBits)
+	return storeContinuation(dst, offset: at, codepoint: codepoint, shift: 0)
+end 'storeSequence'
+
+// storeContinuation writes the continuation byte of the payload of a code point shifted down by shift bits at an offset and
+// gives the offset after it.
+function storeContinuation(dst Count, offset Count, codepoint Count, shift ContinuationShift) returns Count
+	return storeNextByte(dst, offset: offset, value: continuationFloor + (codepoint shr shift) mod (continuationPayloadMask + 1))
+end 'storeContinuation'
 
 // utf16FromUtf8 writes the UTF-16 units of a UTF-8 text at dst, then a zero unit, and gives the number of units before it.
 // Each byte that starts no well-formed sequence is U+FFFD. No sequence gives more units than it has bytes, so a buffer of

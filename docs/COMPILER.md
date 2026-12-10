@@ -487,7 +487,8 @@ default). The seed and C1 build once, and the time of C2 is the faster of two bu
 times of the seed, C1 and C2, the size in bytes of C2's code (`.text` of the PE file on Windows, `__text` of the Mach-O file on macOS, the first segment after the headers on Linux), the peaks
 of C2's memory, the host, which is the machine's name and its target (`eric-pc x64-windows`, `coordinator x64-windows`, `cloud x64-linux`), the mark of the watch, and the
 cached rebuild: C2 rebuilding `maxon-bin/` with a warm build cache after a comment line is added to a source file of `check`, the fastest of its rebuilds, which are counted as C2's builds are, in a copy of the tree with a cache of its own
-(`tools/gate/selftouch`, which `gate selfab` times its touches with too), which the watch does not read. The machine's name is the
+(`tools/gate/selftouch`, which `gate selfab` times its touches with too), which the watch does not read. Every timed build runs a fresh copy
+of its compiler beside it (`FreshCopy`), since Windows keeps one placement of the code for each executable file. The machine's name is the
 lowercased hostname (`Process.hostname`), or the value of `MAXON_SELFTIME_MACHINE` when that variable is set, which is how a cloud container, whose hostname changes, records as `cloud`. **Per OS:** the memory is the child's peak resident memory as the reap that took it measured it (`MxCollectedOutput.usage`: the peak working set on Windows, the maximum resident set on Linux and macOS); the library gives no peak commit, so that cell is `—`; the times are not comparable between machines, not even of one target. A timing is of a quiet
 machine (`tools/gate/selftime/quiet.maxon`). Its one reading of the machine is `Process.machineCpu` (each OS's own figure: `GetSystemTimes`,
 `/proc/stat`, `host_processor_info`), whose busy time counts every process, those the system denies a listing of and those that start and end
@@ -738,7 +739,8 @@ as a `work ns` line. `.\tools\bench.ps1 [-Compiler maxon-bin\.maxon\maxon.exe] [
 the compiler and prints a table of the executable's code size (`.text` bytes, read from the PE section header, or the ELF
 code segment, by `tools/textsize.ps1`), the best time of its work and of its process over the runs, each with the spread of the
 runs, and reports a program whose output is not its checksum; it is how a change to the code generator is measured. The
-process is started with `CreateProcessW`, its output going to a file, and for `x64-linux` from a copy in WSL's `/tmp` by a
+process is started with `CreateProcessW` from a fresh copy of the program for each run (`tools/freshcopy.ps1`, as `gate selfab`
+and `gate selftime` run a fresh copy of the compiler), its output going to a file, and for `x64-linux` from a copy in WSL's `/tmp` by a
 shell there, so neither PowerShell nor the start of WSL is in the time. `.\tools\gate.ps1 selftime` records the `.text` bytes of the compiler it built in `docs/self-compile-times.md`.
 
 Each program also prints the time of its phases as `<phase> ns <nanoseconds>` lines before its `work ns` line, and has a Go counterpart in `tests/bench/go/<name>/main.go` that does the same work and prints the same lines. `tools/benchrun/`, a Maxon program (`bin\benchrun.exe`, which the gate builds), builds both for any target into a batch that a script runs, on arm64 hardware too, the Go counterparts with the `go` command where Go is installed, and reports minimaxon against Go as Markdown tables (`benchrun report --cpu=<name>` names the CPU of a results file that has none, as a Linux VM on a Mac writes it); `docs/benchmarks.md` has how to run it and the latest tables.

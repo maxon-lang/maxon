@@ -281,17 +281,7 @@ end 'pendingBox'
 
 // serviceTryReserve is serviceReserve while the service is not behind; while it is, it takes no place and gives sendBehind.
 function serviceTryReserve(given Count) returns Count
-	let handle = serviceRecord(given)
-	if not serviceLive(handle, given: given) then return sendStopped
-	var gate = __Raw.loadAcquire(handle, offset: serviceGateOffset)
-	while true 'gate'
-		if gate >= serviceClosed then return sendStopped
-		if (gate and serviceSlowing) >= turnBehaviours then return sendBehind
-		let seen = __Raw.compareExchange(handle, offset: serviceGateOffset, expected: gate, desired: __Raw.wrappingAdd(gate, right: 1))
-		if seen == gate then return sendAccepted
-		gate = seen
-	end 'gate'
-	panic("a send's exchange of the gate ended without a place or a refusal")
+	return servicePlace(given, refuseBehind: true)
 end 'serviceTryReserve'
 
 function serviceQueuedCount(given Count) returns Count
@@ -303,14 +293,16 @@ function serviceTurn() returns Count
 	return turnBehaviours
 end 'serviceTurn'
 
-// servicePlace takes a place for the behaviour of a pending word, unless the service is shut down, and never slows the
-// sender: the message replaces any other of its kind that waits.
-function servicePlace(given Count) returns Count
+// servicePlace takes a place unless the service is shut down, or, where it refuses one behind, is behind (sendBehind), and
+// never slows the sender. A pending word's behaviour takes one where the service is behind: its message replaces any other of
+// its kind that waits.
+function servicePlace(given Count, refuseBehind bool) returns Count
 	let handle = serviceRecord(given)
 	if not serviceLive(handle, given: given) then return sendStopped
 	var gate = __Raw.loadAcquire(handle, offset: serviceGateOffset)
 	while true 'gate'
 		if gate >= serviceClosed then return sendStopped
+		if refuseBehind and (gate and serviceSlowing) >= turnBehaviours then return sendBehind
 		let seen = __Raw.compareExchange(handle, offset: serviceGateOffset, expected: gate, desired: __Raw.wrappingAdd(gate, right: 1))
 		if seen == gate then return sendAccepted
 		gate = seen
@@ -343,7 +335,7 @@ function servicePutPending(given Count, slot Count, box Count) returns Count
 		end 'claimed' else 'open'
 			if held == 0 'empty'
 				if __Raw.compareExchange(words, offset: offset, expected: 0, desired: pendingPlacing) == 0 'claim'
-					if servicePlace(given) != sendAccepted 'refused'
+					if servicePlace(given, refuseBehind: false) != sendAccepted 'refused'
 						__Raw.storeRelease(words, offset: offset, value: 0)
 						return box
 					end 'refused'

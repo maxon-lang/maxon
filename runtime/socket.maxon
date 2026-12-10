@@ -321,7 +321,7 @@ function connectEnded(socket Count, deadline Count, attempt Count) returns Count
 			return __Raw.wrappingAdd(socketConnectFailed, right: 1)
 		end 'refused'
 	end 'wait'
-	return __Raw.wrappingAdd(socketConnectFailed, right: 1)
+	panic("connectEnded's loop left without a return")
 end 'connectEnded'
 
 // socketReadAppending reads up to most bytes of a socket into a byte array after its length, which grows by what it read,
@@ -329,12 +329,9 @@ end 'connectEnded'
 // deadline. Bytes that would run past the array's capacity fail bufferOutOfBounds and read nothing.
 function socketReadAppending(socket Count, buffer Count, most Count, errorAddress Count) returns Count
 	__Raw.storeWord(socket, offset: socketTimedOutOffset, value: unset)
-	let length = collectionLength(buffer)
-	if not transferWanted(length, count: most, bound: __Raw.loadWord(buffer, offset: arrayCapacityOffset), errorAddress: errorAddress) then return 0
-	let room = __Raw.wrappingAdd(collectionData(buffer), right: length)
-	let got = transferOutcome(socketTransfer(socket, mode: eventRead, buffer: room, length: most, deadlineOffset: socketReadDeadlineOffset), asked: most, failure: socketRecvFailed, errorAddress: errorAddress)
-	__Raw.storeWord(buffer, offset: arrayLengthOffset, value: __Raw.wrappingAdd(length, right: got))
-	return got
+	if not transferWanted(0, count: most, bound: spareBytes(buffer), errorAddress: errorAddress) then return 0
+	let got = socketTransfer(socket, mode: eventRead, buffer: spareRoom(buffer), length: most, deadlineOffset: socketReadDeadlineOffset)
+	return grownBy(buffer, count: transferOutcome(got, asked: most, failure: socketRecvFailed, errorAddress: errorAddress))
 end 'socketReadAppending'
 
 // transferWanted is whether a socket entry asked for count bytes from at, of a byte array whose length or capacity is bound,
@@ -424,7 +421,7 @@ function socketTransferBy(socket Count, mode Count, call Count, buffer Count, le
 			return transferOf(status)
 		end 'ended'
 	end 'attempt'
-	return transferFailed
+	panic("socketTransferBy's loop left without a return")
 end 'socketTransferBy'
 
 // socketSendPair sends the bytes of a first byte array from an index, which lies in its length, and then the whole of a
@@ -738,17 +735,13 @@ end 'socketAwait'
 // socketTryRead reads up to most bytes of a socket into a byte array after its length, never waiting: the count, 0 once the
 // peer has ended its sending, or socketWouldBlock where nothing has come.
 function socketTryRead(socket Count, buffer Count, most Count, errorAddress Count) returns Count
-	let length = collectionLength(buffer)
-	if not transferWanted(length, count: most, bound: __Raw.loadWord(buffer, offset: arrayCapacityOffset), errorAddress: errorAddress) then return 0
-	let room = __Raw.wrappingAdd(collectionData(buffer), right: length)
-	let result = socketTryCall(socket, mode: eventRead, buffer: room, length: most)
+	if not transferWanted(0, count: most, bound: spareBytes(buffer), errorAddress: errorAddress) then return 0
+	let result = socketTryCall(socket, mode: eventRead, buffer: spareRoom(buffer), length: most)
 	if result == socketWouldBlock 'none'
 		succeed(errorAddress)
 		return socketWouldBlock
 	end 'none'
-	let got = transferOutcome(result, asked: most, failure: socketRecvFailed, errorAddress: errorAddress)
-	__Raw.storeWord(buffer, offset: arrayLengthOffset, value: __Raw.wrappingAdd(length, right: got))
-	return got
+	return grownBy(buffer, count: transferOutcome(result, asked: most, failure: socketRecvFailed, errorAddress: errorAddress))
 end 'socketTryRead'
 
 // socketTrySend sends up to count bytes of a byte array from an index, never waiting, and gives what the system took, 0
@@ -777,7 +770,7 @@ function socketTryCall(socket Count, mode Count, buffer Count, length Count) ret
 		if errno == eagain then return socketWouldBlock
 		return transferFailed
 	end 'attempt'
-	return transferFailed
+	panic("socketTryCall's loop left without a return")
 end 'socketTryCall'
 
 // socketTryAccept is the next connection to a listening socket, registered with the event queue, never waiting: 0 where

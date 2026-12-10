@@ -214,7 +214,8 @@ function schedulerOf(context Count) returns Count
 	return makeScheduler(context)
 end 'schedulerOf'
 
-// schedDrain is called by no stub; it stays while the seed's table names it (runtime/README.md).
+// schedDrain is in no table of this compiler's; it stays while the seed's table names it, which refuses a runtime without it
+// (runtime/README.md).
 function schedDrain(code Count) returns Count
 	let context = __Raw.threadContext()
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
@@ -996,7 +997,7 @@ function runqGet(proc Count) returns Count
 			return g
 		end 'taken'
 	end 'take'
-	return noGreen
+	panic("runqGet's loop left without a return")
 end 'runqGet'
 
 // runqEmpty is whether a processor has nothing queued.
@@ -1052,7 +1053,7 @@ function runqGrab(victim Count, into Count, at Count, takesNext bool) returns Co
 			return n
 		end 'claimed'
 	end 'grab'
-	return 0
+	panic("runqGrab's loop left without a return")
 end 'runqGrab'
 
 // runNextBackoff is Go's pause before a thief takes the runnext of a processor that is running: the green thread there
@@ -1338,13 +1339,9 @@ function carve(scheduler Count, bytes Count) returns Count
 	spinLock(scheduler, offset: schedLockOffset)
 	var next = __Raw.loadWord(scheduler, offset: schedCarveNextOffset)
 	if __Raw.wrappingAdd(next, right: bytes) > __Raw.loadWord(scheduler, offset: schedCarveEndOffset) or next == 0 'block'
-		var block = __Raw.loadWord(scheduler, offset: schedCarveBytesOffset)
-		if block == 0 then block = firstCarveBlockBytes
+		let block = nextBlockBytes(scheduler, offset: schedCarveBytesOffset, first: firstCarveBlockBytes, most: carveBlockBytes)
 		next = keep(block)
 		__Raw.storeWord(scheduler, offset: schedCarveEndOffset, value: __Raw.wrappingAdd(next, right: block))
-		if block < carveBlockBytes 'grow'
-			__Raw.storeWord(scheduler, offset: schedCarveBytesOffset, value: __Raw.wrappingAdd(block, right: block))
-		end 'grow'
 	end 'block'
 	__Raw.storeWord(scheduler, offset: schedCarveNextOffset, value: __Raw.wrappingAdd(next, right: bytes))
 	spinUnlock(scheduler, offset: schedLockOffset)

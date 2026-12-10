@@ -19,15 +19,51 @@ export type Timed
 	end 'make'
 end 'Timed'
 
-// timedBuild runs the compiler in dir with the root of its caches at cache, or with no build cache when cache is cacheOff, and
-// times it. The caller judges how the run ended.
+// timedBuild runs a fresh copy of the compiler (FreshCopy) in dir with the root of its caches at cache, or with no build cache
+// when cache is cacheOff, and times it. The caller judges how the run ended. Every timer of the gate that runs a compiler again
+// and again runs it here.
 export function timedBuild(dir String, cache String, compiler String, args StringArray) returns Timed throws sys.Failure
 	var env = EnvMap.create()
 	env.upsert(cacheVariable.clone(), value: cache.clone())
+	let fresh = try FreshCopy.of(compiler)
 	let start = sys.now()
-	let out = try sys.ran(dir, env: env, name: compiler, args: args)
-	return Timed.make(sys.since(start), out: out)
+	let out = try sys.ran(dir, env: env, name: fresh.executable, args: args) otherwise (error) 'refused'
+		fresh.remove()
+		throw error
+	end 'refused'
+	let elapsed = sys.since(start)
+	fresh.remove()
+	return Timed.make(elapsed, out: out)
 end 'timedBuild'
+
+// freshPrefix starts the name of the directory beside a compiler that holds the copy of it that one timed run executes.
+export let freshPrefix = "fresh-"
+
+// FreshCopy is a copy of an executable for one run, alone in a new directory beside it, under the executable's own file name.
+// Windows keeps one load address and one set of cached pages for each executable file, so runs of one file all execute its
+// code at one placement: a constant bias of up to ~8% between two compilers, which interleaving their runs cannot cancel. A
+// new file for each run draws a new placement each time, which the runs then average out. The directory lies beside the
+// executable, so the copy finds the runtime/ and stdlib/ that the executable finds by walking up from its place.
+export type FreshCopy
+	export var dir as String
+	export var executable as String
+
+	export static function of(executable String) returns FreshCopy throws sys.Failure
+		let path = try sys.pathOf(executable)
+		let dir = try sys.temporaryDirectoryIn(try sys.directoryOf(executable), prefix: freshPrefix)
+		let copy = sys.joined(dir, rel: path.filename())
+		try sys.copyFile(executable, to: copy) otherwise (error) 'refused'
+			sys.removeTree(dir)
+			throw error
+		end 'refused'
+		return FreshCopy{dir: dir, executable: copy}
+	end 'of'
+
+	// remove deletes the copy and its directory.
+	export function remove()
+		sys.removeTree(dir)
+	end 'remove'
+end 'FreshCopy'
 
 // moduleCacheIn is the directory of the build cache under the root of maxon's caches named root.
 export function moduleCacheIn(root String) returns String

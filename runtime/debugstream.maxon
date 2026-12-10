@@ -95,12 +95,13 @@ let dsEntryAlignBias = 7 as Count
 
 let dsEntryAlignMask = 0xFFFFFFFFFFFFFFF8 as Count
 
-let dsNanosPerMilli = 1000000 as Count
+// What the scheduler's word holds before the first thread attaches, while the thread that claimed it attaches; then the
+// stream's state, a kept block.
+let dsUnattached = 0 as Count
 
-// What the scheduler's word holds while the thread that claimed it attaches; then the stream's state, a kept block.
 let dsAttaching = 1 as Count
 
-// The stream's state: the segment's base (0 for a dark producer) and the lock of the ring.
+// The stream's state: the segment's base (dsDark for a dark producer) and the lock of the ring.
 let dsStateBase = 0 as Count
 
 let dsStateLock = 8 as Count
@@ -112,32 +113,28 @@ let dsVariable = "MAXON_DEBUGSTREAM"
 
 let dsNameRoom = 256 as Count
 
+// dsDark is the base of a producer that no monitor reads, and dsNoEntry an entry that the stream did not take.
+let dsDark = 0 as Count
+
+let dsNoEntry = 0 as Count
+
 // debugStreamEnabled is whether a monitor reads the stream, enabled() of a build given --debugstream: 1 or 0.
 function debugStreamEnabled() returns Count
-	if dsBase() == 0 then return 0
+	if dsBase() == dsDark then return 0
 	return 1
 end 'debugStreamEnabled'
 
 // debugStreamPhase writes a phase's begin or end, by its code (maxon's 0x60 or 0x61): its name's id in the low 16 bits of the
 // fields and the unit in the high 32.
 function debugStreamPhase(code Count, nameId Count, unitId Count)
-	let base = dsBase()
-	if base == 0 then return
-	let entry = dsReserve(base, eventType: code, size: dsLogPhaseEntryBytes)
-	if entry == 0 then return
-	dsWriteIdentity(entry)
-	__Raw.storeWord(entry, offset: dsLogOffFields, value: (nameId and dsLowHalf) or dsUnitField(unitId))
-	dsCommit(entry)
+	let entry = dsOpenEntry(code, size: dsLogPhaseEntryBytes, fields: (nameId and dsLowHalf) or dsUnitField(unitId))
+	if entry != dsNoEntry then dsCommit(entry)
 end 'debugStreamPhase'
 
 // debugStreamEvent writes an event: its name's id, its category and level, its unit and its two arguments.
 function debugStreamEvent(nameId Count, category Count, level Count, unitId Count, first Count, second Count)
-	let base = dsBase()
-	if base == 0 then return
-	let entry = dsReserve(base, eventType: dsEvLogEvent, size: dsLogEventEntryBytes)
-	if entry == 0 then return
-	dsWriteIdentity(entry)
-	__Raw.storeWord(entry, offset: dsLogOffFields, value: dsPackedFields(category, level: level, field: nameId, unitId: unitId))
+	let entry = dsOpenEntry(dsEvLogEvent, size: dsLogEventEntryBytes, fields: dsPackedFields(category, level: level, field: nameId, unitId: unitId))
+	if entry == dsNoEntry then return
 	__Raw.storeWord(entry, offset: dsLogOffArg0, value: first)
 	__Raw.storeWord(entry, offset: dsLogOffArg1, value: second)
 	dsCommit(entry)
@@ -146,18 +143,26 @@ end 'debugStreamEvent'
 // debugStreamText writes a text: its category, level and unit and the message's bytes, which it copies and does not own, cut to
 // dsLogTextMaxBytes.
 function debugStreamText(category Count, level Count, unitId Count, message String)
-	let base = dsBase()
-	if base == 0 then return
 	var length = __Raw.stringLength(message)
 	if length > dsLogTextMaxBytes then length = dsLogTextMaxBytes
 	let size = __Raw.wrappingAdd(dsLogTextFixedBytes, right: __Raw.wrappingAdd(length, right: dsEntryAlignBias) and dsEntryAlignMask)
-	let entry = dsReserve(base, eventType: dsEvLogText, size: size)
-	if entry == 0 then return
-	dsWriteIdentity(entry)
-	__Raw.storeWord(entry, offset: dsLogOffFields, value: dsPackedFields(category, level: level, field: length, unitId: unitId))
+	let entry = dsOpenEntry(dsEvLogText, size: size, fields: dsPackedFields(category, level: level, field: length, unitId: unitId))
+	if entry == dsNoEntry then return
 	if length != 0 then copyBytes(__Raw.stringBytes(message), target: __Raw.wrappingAdd(entry, right: dsLogOffArg0), count: length)
 	dsCommit(entry)
 end 'debugStreamText'
+
+// dsOpenEntry reserves an entry of a type and a size and writes its identity and its fields, and gives it uncommitted, or
+// dsNoEntry where the producer is dark or the ring has no room for it.
+function dsOpenEntry(eventType Count, size Count, fields Count) returns Count
+	let base = dsBase()
+	if base == dsDark then return dsNoEntry
+	let entry = dsReserve(base, eventType: eventType, size: size)
+	if entry == dsNoEntry then return dsNoEntry
+	dsWriteIdentity(entry)
+	__Raw.storeWord(entry, offset: dsLogOffFields, value: fields)
+	return entry
+end 'dsOpenEntry'
 
 // dsUnitField is a unit's 32 bits in the high half of the fields.
 function dsUnitField(unitId Count) returns Count
@@ -187,12 +192,12 @@ function dsWriteIdentity(entry Count)
 	__Raw.storeWord(entry, offset: dsLogOffPid, value: processor)
 end 'dsWriteIdentity'
 
-// dsBase is the base of the segment the producer writes, or 0 for a dark one; the first call attaches.
+// dsBase is the base of the segment the producer writes, or dsDark; the first call attaches.
 function dsBase() returns Count
 	let scheduler = schedulerOf(__Raw.threadContext())
 	var state = __Raw.loadAcquire(scheduler, offset: schedDebugStreamOffset)
-	if state == 0 'unattached'
-		if __Raw.compareExchange(scheduler, offset: schedDebugStreamOffset, expected: 0, desired: dsAttaching) == 0 'claimed'
+	if state == dsUnattached 'unattached'
+		if __Raw.compareExchange(scheduler, offset: schedDebugStreamOffset, expected: dsUnattached, desired: dsAttaching) == dsUnattached 'claimed'
 			let made = keep(dsStateBytes)
 			__Raw.storeWord(made, offset: dsStateBase, value: dsAttach())
 			__Raw.storeRelease(scheduler, offset: schedDebugStreamOffset, value: made)
@@ -213,33 +218,40 @@ function dsState() returns Count
 	return __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedDebugStreamOffset)
 end 'dsState'
 
-// dsAttach maps the segment MAXON_DEBUGSTREAM names and claims it, and gives its base, or 0 where the producer stays dark.
+// dsAttach maps the segment MAXON_DEBUGSTREAM names and claims it, and gives its base, or dsDark where the producer stays
+// dark.
 function dsAttach() returns Count
 	let room = allocUncounted(dsNameRoom)
 	let length = osEnvironmentBytes(dsVariable, room: room, capacity: dsNameRoom)
 	if length == 0 'unset'
 		freeUncounted(room)
-		return 0
+		return dsDark
 	end 'unset'
 	let name = stringOfBytes(room, length: length)
 	freeUncounted(room)
 	let handle = shmAdopt(name, bytes: dsSegmentBytes)
-	if handle == 0 or handle == shmAnswer(shmNameTakenMagnitude) or handle == shmAnswer(shmNotYetPublishedMagnitude) then return 0
+	if handle == 0 or handle == shmAnswer(shmNameTakenMagnitude) or handle == shmAnswer(shmNotYetPublishedMagnitude) then return dsDark
 	let base = shmMap(handle, bytes: dsSegmentBytes)
 	// The view keeps the section, so the handle has done its work.
 	shmCloseHandle(handle)
-	if base == 0 then return 0
-	if __Raw.loadAcquire(base, offset: dsOffMagic) != dsMagic then return 0
+	if base == 0 then return dsDark
+	if __Raw.loadAcquire(base, offset: dsOffMagic) != dsMagic then return dsRefused(base)
 	// The schema is announced before the monitor's is checked, so a monitor of another sees what this one speaks.
 	__Raw.storeRelease(base, offset: dsOffProducerVersion, value: dsSchemaVersion)
-	if __Raw.loadAcquire(base, offset: dsOffVersion) != dsSchemaVersion then return 0
-	if __Raw.compareExchange(base, offset: dsOffProducerClaim, expected: 0, desired: 1) != 0 then return 0
+	if __Raw.loadAcquire(base, offset: dsOffVersion) != dsSchemaVersion then return dsRefused(base)
+	if __Raw.compareExchange(base, offset: dsOffProducerClaim, expected: 0, desired: 1) != 0 then return dsRefused(base)
 	__Raw.storeRelease(base, offset: dsOffFlags, value: dsProducerAlive)
 	return base
 end 'dsAttach'
 
-// dsReserve places the header of an entry of a type and a size, uncommitted, and gives the entry's address, or 0 where the ring
-// has no room, which drops the event and counts it.
+// dsRefused gives back the view of a segment that the producer may not write, which stays dark.
+function dsRefused(base Count) returns Count
+	shmUnmap(base, bytes: dsSegmentBytes)
+	return dsDark
+end 'dsRefused'
+
+// dsReserve places the header of an entry of a type and a size, uncommitted, and gives the entry's address, or dsNoEntry where the
+// ring has no room, which drops the event and counts it.
 function dsReserve(base Count, eventType Count, size Count) returns Count
 	let lock = dsState()
 	spinLock(lock, offset: dsStateLock)
@@ -262,7 +274,7 @@ function dsReserve(base Count, eventType Count, size Count) returns Count
 		position = 0
 	end 'wraps'
 	let entry = __Raw.wrappingAdd(base, right: __Raw.wrappingAdd(dsHeaderBytes, right: position))
-	let elapsed = __Raw.wrappingSub(monotonicNanos() / dsNanosPerMilli, right: __Raw.loadWord(base, offset: dsOffStartTimestamp))
+	let elapsed = __Raw.wrappingSub(monotonicNanos() / nanosPerMilli, right: __Raw.loadWord(base, offset: dsOffStartTimestamp))
 	let sizeBits = (size as WordBits) shl (dsEntrySizeShift as WordBits)
 	let timeBits = ((elapsed and dsLowWord32) as WordBits) shl (dsEntryTimestampShift as WordBits)
 	let header = eventType or (sizeBits or timeBits) as Count
@@ -277,7 +289,7 @@ end 'dsReserve'
 function dsDropped(base Count, lock Count) returns Count
 	_ = addWord(base, offset: dsOffDroppedEvents, change: 1)
 	spinUnlock(lock, offset: dsStateLock)
-	return 0
+	return dsNoEntry
 end 'dsDropped'
 
 // dsCommit sets the committed bit of an entry whose payload is written, with a release store: the entry is readable now.
