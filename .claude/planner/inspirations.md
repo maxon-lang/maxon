@@ -39,6 +39,7 @@ reading. Cite them as references, never as decisions already made.
 | Debugger front ends | Delve; gdb/MI; LLDB | the terminal, the batch and the tool front ends are clients of one debugger service (Delve); every answer ends with a prompt line and the program's output arrives as records in the same stream (gdb/MI, as `ready` and `output`) | #407 |
 | MCP server | the MCP specification; gopls `mcp`; the Go MCP SDK | the protocol and its transports; tools as a table over the compiler's own commands | #407 |
 | Context parameters (proposed) | Dagger | compile-time wiring as the comparison point | wiki `Design-context-parameters`; #33 |
+| Box slots (scalar replacement) | LLVM SROA; LLVM StackColoring; HotSpot C2 reduce-allocation-merges; Boissinot et al. 2009 (value-based interference) with Sreedhar's phi-congruence classes | adopted: StackColoring's merge of allocations whose lifetimes are disjoint, then mem2reg (SROA) of the merged slots; phi-congruence classes over block arguments with value-based SSA interference. Rejected: C2's per-predecessor code at an allocation merge | `docs/COMPILER.md`, "Boxes made slots"; #603 |
 
 The website's slogans ("the safety of Rust, the concurrency of Go, the ease of C#, Swift's errors") are
 marketing, not design evidence; where they disagree with a design page, the design page wins.

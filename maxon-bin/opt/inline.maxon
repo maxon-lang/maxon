@@ -733,6 +733,8 @@ export type InlinePlan
 	var readsFound as bool
 	// addrObj is, for each register that a fieldaddr defines, the register plus 1 whose field's address it is, or noAddr.
 	var addrObj as Array with Count
+	// classState is the readState of each class of the optimizer's BoxJoins, found with readState.
+	var classState as Array with Count
 	// straight is whether f held no loop when it entered inlining, decided before its first round and kept through the rest
 	// (chooseStraight).
 	var straight as bool
@@ -772,7 +774,7 @@ export type InlinePlan
 	var treeKnown as KnownWords
 
 	export static function new() returns InlinePlan
-		return InlinePlan{copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), walked: KnownWords.new(), prunedCalls: false, decided: 0, forwardable: false, args: KnownWords.new(), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), straight: false, callerHead: Array.create(0), callerNext: Array.create(0), callerOf: Array.create(0), analyzed: Marks.create(0), queried: Leaves.empty(), calledFromLoop: Leaves.empty(), callersFound: false, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0), loopCopied: Marks.create(0), blockGraph: ir.Graph.new(), blockLoops: ir.GraphLoops.new(), blockDepths: Array.create(0), loopLevels: Array.create(0), inLoop: Marks.create(0), defOf: Array.create(0), counter: TripCounter.new(), treeKnown: KnownWords.new()}
+		return InlinePlan{copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), walked: KnownWords.new(), prunedCalls: false, decided: 0, forwardable: false, args: KnownWords.new(), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), classState: Array.create(0), straight: false, callerHead: Array.create(0), callerNext: Array.create(0), callerOf: Array.create(0), analyzed: Marks.create(0), queried: Leaves.empty(), calledFromLoop: Leaves.empty(), callersFound: false, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0), loopCopied: Marks.create(0), blockGraph: ir.Graph.new(), blockLoops: ir.GraphLoops.new(), blockDepths: Array.create(0), loopLevels: Array.create(0), inLoop: Marks.create(0), defOf: Array.create(0), counter: TripCounter.new(), treeKnown: KnownWords.new()}
 	end 'new'
 
 	function addrObjAt(at Count) returns borrowed Count
@@ -893,7 +895,7 @@ function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns i
 					any = true
 					continue 'instrs'
 				end 'straight'
-				any = chooseBody(o, f: f, k: k, callee: callee, looped: looped, flattened: flattened, copied: copied) or any
+				any = chooseBody(o, f: f, k: k, callee: callee, looped: looped, flattened: flattened, copied: copied, own: own, ownFns: ownFns, named: named) or any
 				if o.plan.forwardable then any = chooseForwarded(o, f: f, k: k, callee: callee, copied: copied, own: own, ownFns: ownFns, named: named) or any
 			end 'body'
 		end 'instrs'
@@ -910,14 +912,14 @@ end 'planInlining'
 // (isThin), at any call. A thin body's copy keeps its calls, which the next round copies only where a loop holds the call or it
 // passes a constant, since a round of every function that copied a wrapper costs more than the copies save. The bodies are
 // found before their own calls are copied, which may grow one past a body's size.
-function chooseBody(mutates o Optimizer, f ir.IrFunction, k Count, callee ir.IrFunction, looped bool, flattened bool, mutates copied Count) returns bool
+function chooseBody(mutates o Optimizer, f ir.IrFunction, k Count, callee ir.IrFunction, looped bool, flattened bool, mutates copied Count, own Leaves, ownFns ir.IrFunctionList, named NamedModules) returns bool
 	o.plan.forwardable = false
 	if flattened then return takeWhole(o, k: k, callee: callee, limit: maxCopiedOps, copied: copied)
 	var full as Count
 	var cold as Count
 	var calls as bool
 	if not measure(callee, hot: full, cold: cold, calls: calls) then return false
-	if unboxesResult(o.plan, f: f, k: k, callee: callee) 'unboxes'
+	if unboxesResult(o.plan, joins: o.joins, f: f, k: k, callee: callee, own: own, ownFns: ownFns, named: named) 'unboxes'
 		let cost = prunedCost(o.plan, f: f, call: f.instrAt(k), callee: callee)
 		if cost > siteOps then return false
 		return takeCopy(o, k: k, cost: cost, limit: maxCopiedOps, calls: calls, copied: copied)
@@ -1084,11 +1086,24 @@ function callArg(f ir.IrFunction, call ir.Instr, at Count) returns ir.Reg
 	return f.argAt(try ir.callArgsStart(call) + at otherwise panic("opt: an argument past memory"))
 end 'callArg'
 
-// unboxesResult is whether the call k of f is of a callee that returns only boxes it allocates, of which f only reads the
-// fields and drops the box: once the callee is copied, the box is made slots (boxes.maxon), and the call's allocation goes.
-function unboxesResult(mutates plan InlinePlan, f ir.IrFunction, k Count, callee ir.IrFunction) returns bool
+// unboxesResult is whether the call k of f is of a callee that returns only boxes it allocates (returnsFresh), of which f
+// only reads the fields and drops the box, through the block parameters it is passed to as well: once the callee is copied,
+// the box is made slots (boxes.maxon), and the call's allocation goes. The box's class of BoxJoins is held to what
+// BoxSlots holds it to, so that the copy is made only where the slots follow: every definition in it is fresh (an
+// allocation, or a call of a callee that returnsFresh, which a copy makes one), and no two of its values are live at once.
+function unboxesResult(mutates plan InlinePlan, mutates joins BoxJoins, f ir.IrFunction, k Count, callee ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules) returns bool
 	let result = f.instrAt(k).dst
-	if result == ir.noReg then return false
+	if result == ir.noReg or not returnsFresh(callee) then return false
+	if not plan.readsFound then findResultReads(plan, joins: joins, f: f, own: own, ownFns: ownFns, named: named)
+	let c = joins.classOf(ir.regIndex(result))
+	if not joins.allFresh(c) or joins.interferes(c) then return false
+	let state = table.itemAt(plan.classState, at: c)
+	if state == readByCopy then plan.unboxesNext = true
+	return state == readAsBox
+end 'unboxesResult'
+
+// returnsFresh is whether every return of callee, of which it has one, returns a box that callee allocates.
+function returnsFresh(callee ir.IrFunction) returns bool
 	var returned = false
 	for b in 0 upto callee.blocks.count() 'rets'
 		if callee.blocks.get(b).term.kind == ir.TermKind.termRet 'ret'
@@ -1096,13 +1111,8 @@ function unboxesResult(mutates plan InlinePlan, f ir.IrFunction, k Count, callee
 			returned = true
 		end 'ret'
 	end 'rets'
-	if not returned then return false
-	if not plan.readsFound then findResultReads(plan, f: f)
-	let state = plan.readStateAt(ir.regIndex(result))
-	if state == readByCopy then plan.unboxesNext = true
-	if state != readAsBox then return false
-	return true
-end 'unboxesResult'
+	return returned
+end 'returnsFresh'
 
 // The states of a register in InlinePlan.readState: f reads it only as a box whose fields it reads, moves out (a moveat of
 // a field's address) or that it drops; also as an argument of a call that the round copies, which may read it as a box once
@@ -1116,16 +1126,20 @@ let readOtherwise = 2 as Count
 // noAddr is what InlinePlan.addrObj holds for a register that is no field's address: 0, what its reset gives.
 let noAddr = 0 as Count
 
-// findResultReads finds the readState of each register of f, by what the instructions and terminators of f read it as. A
-// read of a field's address as anything but the address a moveat moves from is a read of its box.
-function findResultReads(mutates plan InlinePlan, f ir.IrFunction)
+// findResultReads finds the readState of each register of f, by what the instructions and terminators of f read it as, and
+// of each class of BoxJoins, the most of its registers': an edge's argument is read as its parameter is, which is its
+// class's. A read of a field's address as anything but the address a moveat moves from is a read of its box.
+function findResultReads(mutates plan InlinePlan, mutates joins BoxJoins, f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules)
 	plan.readsFound = true
 	ir.resetCounts(plan.readState, n: f.regs.count())
 	ir.resetCounts(plan.addrObj, n: f.regs.count())
+	ir.resetFlags(joins.fresh, n: f.regs.count())
 	for j in 0 upto f.instrs.count() 'addresses'
 		if f.instrs.get(j).op == ir.Opcode.opFieldAddr 'field'
 			try plan.addrObj.set(ir.regIndex(f.instrs.get(j).dst), value: table.successor(ir.regIndex(ir.fieldAddrObj(f.instrs.get(j))))) otherwise panic("InlinePlan.addrObj: an index past the end")
-		end 'field'
+		end 'field' else if f.instrs.get(j).op == ir.Opcode.opAlloc or makesFresh(f, x: f.instrAt(j), own: own, ownFns: ownFns, named: named) 'fresh'
+			table.setItemAt(joins.fresh, at: ir.regIndex(f.instrs.get(j).dst), value: true)
+		end 'fresh'
 	end 'addresses'
 	for j in 0 upto f.instrs.count() 'instrs'
 		let x = f.instrs.get(j).clone()
@@ -1141,13 +1155,36 @@ function findResultReads(mutates plan InlinePlan, f ir.IrFunction)
 		end 'reads'
 	end 'instrs'
 	for b in 0 upto f.blocks.count() 'terms'
-		plan.scratch.clear()
-		ir.termReads(f, t: f.blocks.get(b).term, out: plan.scratch)
-		for i in 0 upto plan.scratch.count() 'reads'
-			readAs(plan, r: ir.regIndex(plan.scratchAt(i)), how: readOtherwise)
-		end 'reads'
+		let kind = f.blocks.get(b).term.kind
+		if kind == ir.TermKind.termBranch 'branch'
+			readAs(plan, r: ir.regIndex(ir.branchCond(f.blocks.get(b).term)), how: readOtherwise)
+		end 'branch' else if kind == ir.TermKind.termSwitch 'switch'
+			readAs(plan, r: ir.regIndex(ir.switchValue(f.blocks.get(b).term)), how: readOtherwise)
+		end 'switch' else if kind != ir.TermKind.termJump 'leaves'
+			plan.scratch.clear()
+			ir.termReads(f, t: f.blocks.get(b).term, out: plan.scratch)
+			for i in 0 upto plan.scratch.count() 'reads'
+				readAs(plan, r: ir.regIndex(plan.scratchAt(i)), how: readOtherwise)
+			end 'reads'
+		end 'leaves'
 	end 'terms'
+	joins.find(f)
+	ir.resetCounts(plan.classState, n: joins.classCount())
+	for r in 0 upto f.regs.count() 'classes'
+		let c = joins.classOf(r)
+		if table.itemAt(plan.classState, at: c) < plan.readStateAt(r) then table.setItemAt(plan.classState, at: c, value: plan.readStateAt(r))
+	end 'classes'
 end 'findResultReads'
+
+// makesFresh is whether x, an instruction of f, is a call of a function that returnsFresh, which a copy makes an allocation.
+function makesFresh(f ir.IrFunction, x ir.Instr, own Leaves, ownFns ir.IrFunctionList, named NamedModules) returns bool
+	if x.dst == ir.noReg then return false
+	var fromOwn as bool
+	var list as Count
+	var place as Count
+	if findInlinee(x, f: f, own: own, named: named, fromOwn: fromOwn, list: list, place: place) == InlineKind.neither then return false
+	return returnsFresh(inlineeOf(ownFns, named: named, fromOwn: fromOwn, list: list, place: place))
+end 'makesFresh'
 
 // readAs records that the register r is read as how, and so is the box whose field's address it is.
 function readAs(mutates plan InlinePlan, r Count, how Count)
@@ -1301,11 +1338,10 @@ function findPlanFacts(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns 
 	o.plan.forgetRound()
 	// The walks of the copied trees below read the constants of f, as the first level of treeKnown.
 	ir.resetCounts(o.plan.constAt, n: f.regs.count())
-	ir.resetFlags(o.plan.areaAt, n: f.regs.count())
 	for k in 0 upto f.instrs.count() 'instrs'
 		if f.instrs.get(k).op == ir.Opcode.opConst then try o.plan.constAt.set(ir.regIndex(f.instrs.get(k).dst), value: table.successor(k)) otherwise panic("InlinePlan.constAt: an index past the end")
-		if f.instrs.get(k).op == ir.Opcode.opFrameArea then table.setItemAt(o.plan.areaAt, at: ir.regIndex(f.instrs.get(k).dst), value: true)
 	end 'instrs'
+	_ = ir.markDefs(o.plan.areaAt, f: f, op: ir.Opcode.opFrameArea)
 	o.plan.treeKnown.truncate(0)
 	o.plan.args.truncate(0)
 	let ownBase = o.plan.treeKnown.open(f.regs.count())
@@ -1730,7 +1766,7 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 			changed = inlineInto(o, f: f, own: ownPreemptible, ownFns: fns, named: named)
 		end 'preemptibleOnly'
 		o.lap(OptPhase.inlining)
-		if f.refusals.count() == 0 and o.boxes.promote(f, tt: tt, reads: types, b: b) 'boxes'
+		if f.refusals.count() == 0 and o.boxes.promote(f, joins: o.joins, tt: tt, reads: types, b: b) 'boxes'
 			o.lap(OptPhase.inlining)
 			o.ssa.construct(f)
 			o.lap(OptPhase.ssa)

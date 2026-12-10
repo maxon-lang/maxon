@@ -2627,7 +2627,10 @@ what a later pass such as reference counting or an optimization changes.
   body's blocks, not only after an edge back, which `mayLoop` takes for a sign of one, and the walk of the callee with the
   constants that the walk of the body knows of the arguments of that call decides at least `minDispatchTests` branches and
   leaves at most `maxDispatchOps`), so that the next round copies that call, within `siteOps`. A call is copied too where the body returns only boxes it allocates and the caller
-  only reads the fields of what it gives, or moves them out, and drops it, within `siteOps`: the copy's box is then made slots (below). A
+  only reads the fields of what it gives, or moves them out, and drops it, within `siteOps`: the copy's box is then made slots (below).
+  The inliner follows the result through the block arguments it is passed as (`opt.BoxJoins`): the result's class must hold
+  only fresh boxes (allocations, 0, or calls of bodies that return only boxes they allocate), none live where another is
+  made, and be read only as a box, as boxes made slots requires, so a select of two factories' results is copied at both calls. A
   function is planned and copied into again after each fold while its copies bring calls, up to
   `maxInlineRounds` (4) times, and its copies of bodies add at most `maxCopiedOps` (2000). A *thin* body is copied at every call
   outside a cold block, in a loop or not and whatever the arguments: a body with at most `thinBodyOps` (24) on its hot path and
@@ -2686,8 +2689,13 @@ what a later pass such as reference counting or an optimization changes.
 - **Boxes made slots** (`maxon-bin/opt/boxes.maxon`): after the copies into a function, each box it allocates (a record's,
   once the copy of its factory is in the caller) that nothing but reads, writes and moves out of its fields (a `moveat` of a
   `fieldaddr` that nothing else reads, which becomes a `moveslot`) and its drops names,
-  directly or through a block's parameter that every edge passes that box or 0 (the join after the copy of a function
-  that throws), becomes a slot for each field, and each drop becomes the drop of each field that holds something to drop,
+  directly or through the block parameters that edges pass it to, becomes a slot for each field. The boxes that edges join
+  are one class (`maxon-bin/opt/boxjoins.maxon`: a union over each edge's argument and parameter, as out-of-SSA joins a phi's
+  operands; an argument that is 0, the join after the copy of a function that throws, joins any class), made slots or kept
+  together: one set of slots, where every definition in the class is an allocation of the function and no value of it is
+  live, by SSA liveness over `ir.Flow`, where another of its boxes is made, so the two arms of a select share one set; a loop
+  whose old box is read or dropped after its next one is made keeps its box
+  (`tests/ir/a-record-chosen-between-two-fresh-records-has-no-box.maxon`, `tests/ir/a-record-chosen-between-two-records-both-live-keeps-their-boxes.maxon`). Each drop becomes the drop of each field that holds something to drop,
   as the record's drop routine does (`ir.recordDrops`: no destructor, no promise, no field that is an instance over the
   record's parameters); SSA construction runs again and makes the slots registers. A caller of a factory that throws
   (`Label.checked("abc")`, `tests/ir/a-record-a-caller-only-reads-has-no-box.maxon`) that reads the record allocates

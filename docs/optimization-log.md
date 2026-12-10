@@ -3162,3 +3162,32 @@ C's `resolve` is at or below A's time in every case. A relative one, and one of 
 The compiler's own allocations, `maxon build maxon-bin` with each tree's compiler built from its own `maxon-bin/`, the build cache off, the process total read before the process exits (`HeapStats.processAllocations()` printed by a build of the compiler in each tree with the same one-line change): B 83,500,559 / 83,500,605 / 83,500,590, C 83,493,412 / 83,493,390 / 83,493,492 in three runs each, 7.2 thousand fewer (0.009%) for a `maxon-bin/` that holds the two commits' code more.
 
 `gate selfab --base=origin/main` (`origin/main` against the working tree at this change), 11 runs each, interleaved: the cached rebuild after touching a leaf module (driver) is 2174.4 ms against 2106.5 ms (B/A 0.9688), after touching a low one (diag) 907.6 ms against 876.8 ms (0.9660); the build with the cache off 4451.8 ms against 4538.3 ms (1.0194, the pairs from 0.9569 to 1.1070, the ranges overlapping). The IR of the compiler each makes of `maxon-bin/` holds 15,527 bounds tests and 188 empty-slot reads (`origin/main`) against 15,540 and 188 (this change).
+
+### Result — 2026-12-10, boxes joined at a block parameter share one set of slots, and the inliner follows them (#603)
+
+x64-linux, a 4-core container, the method of the entry above: A = `29bbeb7f93^`'s executable of that bench, B = `origin/main` and C = this change, each built by its own tree's compiler (B's executable is byte-identical from `3590708` to `09ec931`, C's before and after this change's rebases), 21 rounds interleaved A, B, C with the order rotated, a fresh copy of each executable per run: the median `resolve` time of the 21 (and the minimum), and the rounds where C's time is at or below A's. Instructions are I refs per `resolve` from cachegrind over the whole program: 200,000 timed laps and 1,000 warm-up, the start-up's three base parses included. Own allocations are those of `resolve(base, ref)` less those of `parse(ref)`. #603's "2 allocations" had no recorded method: no bench, log entry or comment defines it, and no shape of `resolve` reachable from a String gives 2. The owed figure is `resolve`'s allocations and time at or below A's.
+
+| `resolve`, URL | A: ns (min), own allocations, instructions | B | C | C <= A |
+|---|---|---|---|---|
+| authority, short | 1431 (1388), 9, 23,220 | 1383 (1347), 8, 22,756 | 1395 (1338), 7, 22,541 | 16 of 21 |
+| relative, short | 904 (894), 17, 14,847 | 924 (887), 18, 15,067 | 896 (876), 17, 14,879 | 14 of 21 |
+| authority, long | 2452 (2414), 13, 40,772 | 2407 (2325), 14, 40,242 | 2415 (2352), 13, 40,027 | 14 of 21 |
+| relative, long | 1302 (1280), 21, 21,101 | 1299 (1269), 22, 21,568 | 1261 (1234), 21, 21,380 | 18 of 21 |
+| authority, rfc | 329 (326), 1, 5,448 | 307 (303), 2, 5,210 | 314 (299), 1, 4,995 | 19 of 21 |
+| relative, rfc | 480 (469), 13, 8,048 | 472 (459), 14, 8,132 | 458 (446), 13, 7,944 | 19 of 21 |
+
+The owed figure holds in all six rows: C's own allocations and its median `resolve` time are at or below A's. `URL.resolve`'s `let r = URL.withNoParts() if reference.isEmpty() else (try URL.parse(reference))` now copies `URL.parse` in (`resolve` calls it in B, not in C), and `r`'s `alloc 104` goes.
+
+C's instructions are below B's in every row (188 to 215 fewer) and below A's in the four authority and rfc rows. In the two relative rows they are over A's: 32 more (short) and 279 (long). All of the excess is in `urlRemoveDotSegments`, which the library's `c0fce27` rewrote around `urlStartsWithAt`: copied in, each check of a constant prefix is a loop that reads the prefix's bytes with a bounds test per byte, where A's compared against constant bytes. Per function (callgrind, through `--emit-map`), `urlRemoveDotSegments` is 390 and 594 instructions over A's, and every other function nets below A. C with A's `urlRemoveDotSegments` put back runs 14,489 and 20,786 instructions, below A's.
+
+`resolve` less `parse` ("own" time and instructions) is not used for the time: `URL.parse`'s build of a URL from its parts got cheaper (it moves where it cloned), and `resolve` never runs that build, so the subtraction charges `resolve` with a saving it never had. In the long authority row the own count is 229 instructions over A's, while the whole is 745 below.
+
+The compiler's own allocations, building `maxon-bin/` with the cache off, counted before `finishCompile`'s `Process.exit`, three runs each (within 130 of each other): B 83,519.4k, C 83,610.6k (+91.2k, +0.11%). C's compiler on B's tree makes 16.2k more than B's, and B's compiler on C's tree 75.0k more (the compile of the added code). The compiler's own part was 28.4k while the inliner's plan and `BoxSlots` each held a `BoxJoins`. Each `Optimizer` is made per module, so the arrays of each `BoxJoins`, and of its `ir.Flow`, grew again in every module. The `Optimizer` now holds one, which both find again for the function they are given, and the compiler that C makes is byte-identical to the one it made before.
+
+`gate selfab --base=origin/main` (`09ec931` against the working tree), 11 runs each, interleaved:
+
+- **Cached rebuild after touching a leaf module (driver):** 2372.7 ms against 2328.6 ms (B/A 1.0189, pairs 0.9152 to 1.1289).
+- **Cached rebuild after touching a low module (diag):** 792.9 ms against 828.0 ms (0.9576, pairs 0.8511 to 1.1123).
+- **Build with the cache off (`--full`):** 4808.5 ms against 4813.7 ms (0.9989, pairs 0.9270 to 1.0951).
+
+The ranges overlap. The IR of the compiler each makes of `maxon-bin/` holds 15,628 bounds tests and 188 empty-slot reads (`origin/main`) against 15,698 and 188 (this change). All 70 are in the code this change adds or rewrites, 65 of them in `BoxJoins`: both compilers make 15,628 of `origin/main`'s tree. The timings were taken before `ir.markDefs` took the marking of `BoxSlots.findBoxes` and the inliner's `findPlanFacts`, after which the compiler C makes of `origin/main`'s tree is byte-identical.

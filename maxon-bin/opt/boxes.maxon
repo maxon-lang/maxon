@@ -6,33 +6,32 @@
 // makes registers, and each drop becomes the drop of each field that holds something to drop, as the record's drop
 // routine does before it gives the box back (ir.recordDrops).
 //
-// A block's parameter that every edge into its block passes the box or 0, as the join after the copy of a function that
-// throws is passed (0 where it threw), is the box too: where it is 0, nothing reads a field of it, and its drop drops
-// slots that the last drop left empty.
+// The boxes that edges join, the allocations on the two arms of a select and the block parameter after them, or a loop's
+// parameter and the boxes its edges pass it, are one class (BoxJoins), made slots or kept together: one set of slots, where
+// every definition in the class is an allocation of the function and no two of its values are live at once. An edge that
+// passes 0 instead, as the join after the copy of a function that throws is passed where it threw, joins any class: nothing
+// reads a field of it, and its drop drops slots that the last drop left empty.
 //
-// A box is kept when its address goes anywhere else (a call, a store, another block's argument, a return), when a field is
+// A box is kept when its address goes anywhere else (a call, a store, a return), when a field is
 // written as a borrow, when a field is read or written as two kinds, as a vector or across another, or when a drop of it
 // is of a type whose drop does more (a destructor, a promise to cancel). The slots start empty, as the frame zeroes them,
-// and each drop of a field leaves its slot empty, so a box made again in a loop sees no value the last pass left.
+// and each drop of a field leaves its slot empty, so a box made again in a loop sees no value the last pass left. An
+// allocation writes every field before any read, so a class's next box never reads what its last one left.
 
 // noBox is what boxOfReg holds for a register that is no allocation's box.
 let noBox = 0 as Count
 
 export type BoxSlots
-	// The boxes found, by the instruction that allocates each, and whether each is kept on the heap.
-	var boxAlloc as Array with Count
+	// By class of BoxJoins: whether its boxes are kept on the heap.
 	var kept as Array with bool
-	// By register: the box, plus 1, whose address it is, or noBox; whether a const defines it as 0; and, for a block's
-	// parameter, whether an edge passes it what is neither a box nor 0, or two boxes, which makes it no box's.
+	// By register: the class, plus 1, of the boxes whose address it is, or noBox.
 	var boxOfReg as Array with Count
-	var isZero as Array with bool
-	var mixed as Array with bool
-	// By register: the box, plus 1, of whose field a fieldaddr gives the address, or noBox, and that field's offset; such an
-	// address that only moveats read is a move out of the field.
+	// By register: the class, plus 1, of whose field a fieldaddr gives the address, or noBox, and that field's offset; such
+	// an address that only moveats read is a move out of the field.
 	var addrBox as Array with Count
 	var addrOffset as Array with Count
 	var edges as ir.SuccessorVisitor
-	// The fields of the boxes that are read, written or dropped: their box, where each sits, its kind and the slot it
+	// The fields of the classes that are read, written or dropped: their class, where each sits, its kind and the slot it
 	// becomes.
 	var partBox as Array with Count
 	var partOffset as Array with Count
@@ -45,21 +44,21 @@ export type BoxSlots
 	var editor as Editor
 
 	export static function new() returns BoxSlots
-		return BoxSlots{boxAlloc: Array.create(0), kept: Array.create(0), boxOfReg: Array.create(0), isZero: Array.create(0), mixed: Array.create(0), addrBox: Array.create(0), addrOffset: Array.create(0), edges: ir.SuccessorVisitor.new(), partBox: Array.create(0), partOffset: Array.create(0), partKind: ir.IrKindList.create(0), partSlot: Array.create(0), dropOffsets: Array.create(0), dropTypes: ast.TypeIDList.create(0), scratch: ir.RegList.create(0), editor: Editor.new()}
+		return BoxSlots{kept: Array.create(0), boxOfReg: Array.create(0), addrBox: Array.create(0), addrOffset: Array.create(0), edges: ir.SuccessorVisitor.new(), partBox: Array.create(0), partOffset: Array.create(0), partKind: ir.IrKindList.create(0), partSlot: Array.create(0), dropOffsets: Array.create(0), dropTypes: ast.TypeIDList.create(0), scratch: ir.RegList.create(0), editor: Editor.new()}
 	end 'new'
 
-	// promote makes slots of the fields of each box that f allocates and that nothing but the reads and writes of its fields
-	// and its drops names, the types of f read through tt and reads, and gives whether it made any.
-	export function promote(mutates self, mutates f ir.IrFunction, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins) returns bool
-		if not self.findBoxes(f) then return false
-		self.findParams(f)
+	// promote makes slots of the fields of each class of boxes that f allocates and that nothing but the reads and writes of
+	// their fields and their drops names, the types of f read through tt and reads, and gives whether it made any.
+	export function promote(mutates self, mutates f ir.IrFunction, mutates joins BoxJoins, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins) returns bool
+		if not self.findBoxes(f, joins: joins) then return false
 		self.findAddresses(f)
 		self.findUses(f, tt: tt, reads: reads, b: b)
 		self.keepOverlaps()
 		var any = false
-		for x in 0 upto boxAlloc.count() 'boxes'
-			any = any or not (try kept.get(x) otherwise panic("kept: index out of range"))
-		end 'boxes'
+		for c in 0 upto kept.count() 'classes'
+			if joins.allFresh(c) and joins.interferes(c) then table.setItemAt(kept, at: c, value: true)
+			any = any or not table.itemAt(kept, at: c)
+		end 'classes'
 		if not any then return false
 		for i in 0 upto partBox.count() 'slots'
 			if not (try kept.get(partBox.get(i)) otherwise panic("kept: index out of range")) then try partSlot.set(i, value: f.newSlot(try partKind.get(i) otherwise panic("partKind: index out of range"))) otherwise panic("partSlot: index out of range")
@@ -69,7 +68,7 @@ export type BoxSlots
 			let x = f.instrAt(k).clone()
 			if x.op == ir.Opcode.opAlloc 'alloc'
 				if self.promoted(x.dst) 'promoted'
-					// What the box was passed to, a block's parameter that is the box or 0, now passes 0 and is read by nothing.
+					// What the box was passed to, a block's parameter of its class, now passes 0 and is read by nothing.
 					_ = exchange(f.instrAt(k), value: ir.newConst(x.dst, value: 0))
 				end 'promoted'
 			end 'alloc' else if x.op == ir.Opcode.opLoadField 'load'
@@ -97,32 +96,28 @@ export type BoxSlots
 		return true
 	end 'promote'
 
-	// findBoxes records the boxes that f allocates, and gives whether it has any.
-	function findBoxes(mutates self, f ir.IrFunction) returns bool
-		boxAlloc.clear()
-		kept.clear()
-		boxOfReg.clear()
+	// findBoxes finds the classes of the boxes that f allocates (BoxJoins), and gives whether it allocates any. A class
+	// with a definition that is no allocation of f is kept, and its registers are no class's here.
+	function findBoxes(mutates self, f ir.IrFunction, mutates joins BoxJoins) returns bool
+		if not ir.markDefs(joins.fresh, f: f, op: ir.Opcode.opAlloc) then return false
 		partBox.clear()
 		partOffset.clear()
 		partKind.clear()
 		partSlot.clear()
-		for k in 0 upto f.instrs.count() 'scan'
-			if f.instrs.get(k).op == ir.Opcode.opAlloc 'alloc'
-				boxAlloc.push(k)
-				kept.push(false)
-			end 'alloc'
-		end 'scan'
-		if boxAlloc.count() == 0 then return false
+		joins.find(f)
+		kept.clear()
+		for c in 0 upto joins.classCount() 'classes'
+			kept.push(not joins.allFresh(c))
+		end 'classes'
+		boxOfReg.clear()
 		addrBox.clear()
 		addrOffset.clear()
-		for _ in 0 upto f.regs.count() 'regs'
-			boxOfReg.push(noBox)
+		for r in 0 upto f.regs.count() 'regs'
+			let c = joins.classOf(r)
+			boxOfReg.push(table.successor(c) if joins.allFresh(c) else noBox)
 			addrBox.push(noBox)
 			addrOffset.push(0)
 		end 'regs'
-		for x in 0 upto boxAlloc.count() 'boxes'
-			try boxOfReg.set(ir.regIndex(f.instrAt(boxAlloc.get(x)).dst), value: table.successor(x)) otherwise panic("boxOfReg: index out of range")
-		end 'boxes'
 		return true
 	end 'findBoxes'
 
@@ -177,53 +172,13 @@ export type BoxSlots
 			end 'leaves'
 			ir.visitBlock(edges, f: f, b: bl)
 			for e in 0 upto edges.out.count() 'edges'
-				let target = ir.blockIndex(edges.out.get(e))
 				for j in 0 upto edges.argsCountAt(e) 'args'
 					let arg = edges.argAt(f, e: e, j: j)
-					let param = f.blockParamAt(try f.blockAt(target).params + j otherwise panic("opt: a parameter past memory"))
-					let box = try boxOfReg.get(ir.regIndex(arg)) otherwise panic("boxOfReg: index out of range")
-					if box != noBox and (try boxOfReg.get(ir.regIndex(param)) otherwise panic("boxOfReg: index out of range")) != box then try kept.set(box - 1, value: true) otherwise panic("kept: index out of range")
 					keepNumbered(kept, number: table.itemAt(addrBox, at: ir.regIndex(arg)), none: noBox)
 				end 'args'
 			end 'edges'
 		end 'terms'
 	end 'findUses'
-
-	// findParams makes a block's parameter the address of a box where every edge into its block passes it that box's
-	// address or 0, as the join after the copy of a function that throws does: 0 where it threw.
-	function findParams(mutates self, f ir.IrFunction)
-		ir.resetFlags(isZero, n: f.regs.count())
-		ir.resetFlags(mixed, n: f.regs.count())
-		for k in 0 upto f.instrs.count() 'zeros'
-			if f.instrs.get(k).op == ir.Opcode.opConst and ir.constValue(f.instrs.get(k)) == 0 'zero'
-				try isZero.set(ir.regIndex(f.instrs.get(k).dst), value: true) otherwise panic("isZero: index out of range")
-			end 'zero'
-		end 'zeros'
-		var changed = true
-		while changed 'rounds'
-			changed = false
-			for bl in 0 upto f.blocks.count() 'blocks'
-				ir.visitBlock(edges, f: f, b: bl)
-				for e in 0 upto edges.out.count() 'edges'
-					let target = ir.blockIndex(edges.out.get(e))
-					for j in 0 upto edges.argsCountAt(e) 'args'
-						let arg = ir.regIndex(edges.argAt(f, e: e, j: j))
-						let param = ir.regIndex(f.blockParamAt(try f.blockAt(target).params + j otherwise panic("opt: a parameter past memory")))
-						if (try mixed.get(param) otherwise panic("mixed: index out of range")) or (try isZero.get(arg) otherwise panic("isZero: index out of range")) or ((try boxOfReg.get(arg) otherwise panic("boxOfReg: index out of range")) != noBox and (try boxOfReg.get(arg) otherwise panic("boxOfReg: index out of range")) == (try boxOfReg.get(param) otherwise panic("boxOfReg: index out of range"))) 'same'
-							continue 'args'
-						end 'same'
-						if (try boxOfReg.get(arg) otherwise panic("boxOfReg: index out of range")) != noBox and (try boxOfReg.get(param) otherwise panic("boxOfReg: index out of range")) == noBox 'joins'
-							try boxOfReg.set(param, value: try boxOfReg.get(arg) otherwise panic("boxOfReg: index out of range")) otherwise panic("boxOfReg: index out of range")
-						end 'joins' else 'mixes'
-							try mixed.set(param, value: true) otherwise panic("mixed: index out of range")
-							try boxOfReg.set(param, value: noBox) otherwise panic("boxOfReg: index out of range")
-						end 'mixes'
-						changed = true
-					end 'args'
-				end 'edges'
-			end 'blocks'
-		end 'rounds'
-	end 'findParams'
 
 	// useDrop records the fields that a drop of the box obj, of the type ty, drops, or keeps the box where that drop does
 	// more than drop its fields and give the box back.
