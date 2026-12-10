@@ -34,9 +34,7 @@ let typePrefixes = ["public ", "export "]
 // CheckError is a table of the built-in types that a check refuses.
 export union CheckError implements Error
 	typeCell(error TypeError)
-	selfWithoutOwner(name String)
-	argumentCount(name String, ty String, given Count, takes Count)
-	unknownType(name String, ty String)
+	type(name String, problem TypeProblem)
 	view(owner String, name String)
 	unreadable(name String, error output.FileError)
 	members(file String, declared StringArray, members StringArray)
@@ -48,9 +46,7 @@ export union CheckError implements Error
 	export function text() returns String
 		return match self 'error'
 			typeCell(error) gives error.text()
-			selfWithoutOwner(name) gives "{name} names Self, and has no owner of its own"
-			argumentCount(name, ty, given, takes) gives "{name} writes {ty} with {given} argument(s); it takes {takes}"
-			unknownType(name, ty) gives "{name} names the type {ty}, which the table does not have"
+			type(name, problem) gives "{name} {problem.text()}"
 			view(owner, name) gives "view {owner}.{name}: a view is of a generic built-in type, as another built-in type of as many parameters (asType) or as a prim of the table (promiseHandle)"
 			unreadable(name, error) gives "the library file of {name}: {error.text()}"
 			members(file, declared, members) gives "{file} declares the functions {listed(declared)}, where the table names {listed(members)}"
@@ -73,7 +69,9 @@ export function checkTypes(t Types) throws CheckError
 		let ty = try parseType(a.ty, aliases: t.aliases) otherwise (error) 'cell'
 			throw CheckError.typeCell(error)
 		end 'cell'
-		try checkType(t, name: a.name, ty: ty)
+		try checkTypeExpr(t, ty: ty, owner: "", fnGeneric: "") otherwise (problem) 'type'
+			throw CheckError.type(a.name.clone(), problem: problem)
+		end 'type'
 	end 'aliases'
 	for v in t.views 'views'
 		if not isViewOf(t, view: v) then throw CheckError.view(v.owner.clone(), name: v.name.clone())
@@ -86,7 +84,7 @@ export function checkTypes(t Types) throws CheckError
 		if not declaresType(try libraryText(r.file, name: r.name), name: r.name) then throw CheckError.notDeclared(r.file.clone(), name: r.name.clone())
 	end 'threadBounds'
 	for d in t.nativeDrops 'drops'
-		if not isLibraryType(t, name: d.name) then throw CheckError.dropOfNoLibraryType(d.name.clone())
+		if not t.libraries.containsWhere(function(r LibraryType) gives r.name == d.name) then throw CheckError.dropOfNoLibraryType(d.name.clone())
 	end 'drops'
 	var named = NameSet.create()
 	for key in t.hostFailures 'hostFailures'
@@ -96,32 +94,39 @@ export function checkTypes(t Types) throws CheckError
 	end 'hostFailures'
 end 'checkTypes'
 
-function isLibraryType(t Types, name String) returns bool
-	for r in t.libraries 'libraries'
-		if r.name == name then return true
-	end 'libraries'
-	return false
-end 'isLibraryType'
+// TypeProblem is a type that a typealias or a function row of the table writes, which the table cannot give it.
+export union TypeProblem implements Error
+	selfWithoutOwner
+	argumentCount(ty String, given Count, takes Count)
+	unknownType(ty String)
 
-// checkType refuses a type that a typealias of the table names, written by its name, that names a type the table does not have
-// or a generic type with other than its count of arguments.
-function checkType(t Types, name String, ty TypeExpr) throws CheckError
-	if ty.name == selfName then throw CheckError.selfWithoutOwner(name.clone())
-	if not isPrim(t, name: ty.name) 'declared'
-		if not isOwner(t, name: ty.name) then throw CheckError.unknownType(name.clone(), ty: ty.name.clone())
+	export function text() returns String
+		return match self 'problem'
+			selfWithoutOwner gives "names Self, and has no owner of its own"
+			argumentCount(ty, given, takes) gives "writes {ty} with {given} argument(s); it takes {takes}"
+			unknownType(ty) gives "names the type {ty}, which the table does not have"
+		end 'problem'
+	end 'text'
+end 'TypeProblem'
+
+// checkTypeExpr refuses a type that names Self where owner is no type of the table, names a type that is neither the table's
+// nor a parameter of owner nor fnGeneric, or writes a generic type of the table with other than its count of arguments. A
+// typealias sees no owner and no parameter: both are empty.
+function checkTypeExpr(t Types, ty TypeExpr, owner String, fnGeneric String) throws TypeProblem
+	if ty.name == selfName 'self'
+		if owner == "" or isPrimOwner(owner) then throw TypeProblem.selfWithoutOwner
+	end 'self' else if ty.name != fnGeneric and not isOwnerParam(t, owner: owner, name: ty.name) and not isPrim(t, name: ty.name) 'named'
+		if not isOwner(t, name: ty.name) then throw TypeProblem.unknownType(ty.name.clone())
 		let takes = ownerParams(t, name: ty.name).count()
-		if ty.args.count() != takes then throw CheckError.argumentCount(name.clone(), ty: ty.name.clone(), given: ty.args.count(), takes: takes)
-	end 'declared'
+		if ty.args.count() != takes then throw TypeProblem.argumentCount(ty.name.clone(), given: ty.args.count(), takes: takes)
+	end 'named'
 	for a in ty.args 'args'
-		try checkType(t, name: name, ty: a)
+		try checkTypeExpr(t, ty: a, owner: owner, fnGeneric: fnGeneric)
 	end 'args'
-end 'checkType'
+end 'checkTypeExpr'
 
 function isPrim(t Types, name String) returns bool
-	for p in t.prims 'prims'
-		if p.key == name then return true
-	end 'prims'
-	return false
+	return t.prims.containsWhere(function(p Prim) gives p.key == name)
 end 'isPrim'
 
 // isOwner is whether name is a type the table declares and a method may belong to.
@@ -215,29 +220,35 @@ end 'wordThenSpaces'
 function declaredFunctions(text String) returns StringArray
 	var out = StringArray.create(0)
 	for line in text.split("\n") 'lines'
-		let name = declaredFunction(line)
-		if name != "" then out.push(name)
+		match consumes declaredFunction(line) 'name'
+			some(name) then out.push(name)
+			none then continue 'lines'
+		end 'name'
 	end 'lines'
 	return out
 end 'declaredFunctions'
 
-// declaredFunction is the name of the function that an indented line declares, `[public|export] [static] function name(`,
-// or empty.
-function declaredFunction(line String) returns String
+// declaredFunction is the name of the function that an indented line declares, `[public|export] [static] function name(`.
+function declaredFunction(line String) returns Option with String
 	var at = spacesAfter(line, at: 0)
-	if at == 0 then return ""
+	if at == 0 then return Option.none
 	let afterPublic = wordThenSpaces(line, at: at, word: publicWord)
 	at = afterPublic if afterPublic != at else wordThenSpaces(line, at: at, word: exportWord)
 	at = wordThenSpaces(line, at: at, word: staticWord)
 	let afterFunction = wordThenSpaces(line, at: at, word: functionWord)
-	if afterFunction == at then return ""
-	var stop = afterFunction
+	if afterFunction == at then return Option.none
+	return nameBeforeParen(line, from: afterFunction)
+end 'declaredFunction'
+
+// nameBeforeParen is the word of a line that starts at from and that `(` follows.
+function nameBeforeParen(line String, from Count) returns Option with String
+	var stop = from
 	while stop < line.byteLength() and isWordByte(line.byteAt(stop)) 'name'
 		stop = stop + 1
 	end 'name'
-	if stop == afterFunction or stop >= line.byteLength() or line.byteAt(stop) != openParenByte then return ""
-	return line.sliceBytes(afterFunction, endPos: stop).clone()
-end 'declaredFunction'
+	if stop == from or stop >= line.byteLength() or line.byteAt(stop) != openParenByte then return Option.none
+	return Option.some(line.sliceBytes(from, endPos: stop).clone())
+end 'nameBeforeParen'
 
 // declaresType is whether a line of a library file declares the type name, `[public |export ]type name`.
 function declaresType(text String, name String) returns bool

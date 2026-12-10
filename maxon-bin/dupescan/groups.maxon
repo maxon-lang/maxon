@@ -182,6 +182,12 @@ export type Verified
 		if regionWithin(p, of: a) and regionWithin(q, of: b) and pairsInto(c, matches: matches, onA: true, p: p, q: q) and pairsInto(c, matches: matches, onA: false, p: q, q: p) then return true
 		return regionWithin(p, of: b) and regionWithin(q, of: a) and pairsInto(c, matches: matches, onA: false, p: p, q: q) and pairsInto(c, matches: matches, onA: true, p: q, q: p)
 	end 'mapsOnto'
+
+	// overlaps is whether each end of the copy shares a token that is not layout with the same end of the other, their ends
+	// in the same order.
+	function overlaps(c Corpus, other Verified) returns bool
+		return significantPart(c, region: a).overlap(significantPart(c, region: other.a)) > 0 and significantPart(c, region: b).overlap(significantPart(c, region: other.b)) > 0
+	end 'overlaps'
 end 'Verified'
 
 // pairsInto is whether the matches pair a token of p that is not layout, on their first side when onA and else their
@@ -969,8 +975,9 @@ type Arcs
 end 'Arcs'
 
 // groupsOf is the groups of the verified runs and the families of whole callables, the largest saving first, then by the
-// files and lines of their places: each kept copy whole, the groups of three or more of the copies' sites, and the
-// families, each one isReported passes, one of those with the same places, but a group another such holds place by place.
+// files and lines of their places: each kept copy whole, those of one pair of units that overlap at both ends joined
+// (wholeCopies), the groups of three or more of the copies' sites, and the families, each one isReported passes, one of
+// those with the same places, but a group another such holds place by place.
 function groupsOf(c Corpus, periodic Periodic, verified Verifieds, consumes families PlaceSets, options Options, spread Spread) returns Groups
 	let copies = maximalCopies(c, copies: copiesOf(verified))
 	let sites = sitesOf(c, copies: copies, least: options.minTokens)
@@ -979,16 +986,17 @@ function groupsOf(c Corpus, periodic Periodic, verified Verifieds, consumes fami
 	search.run()
 	// A group is measured before dominance: one under the size must not hide the smaller groups it holds.
 	var measured = sizedSiteSets(c, periodic: periodic, sites: sites, copies: copies, links: links, cliques: search.cliques, options: options)
-	for k in 0 upto copies.count() 'copies'
+	var scratch = Scratch.new()
+	let whole = wholeCopies(c, copies: copies, similarity: options.similarity, scratch: scratch)
+	for k in 0 upto whole.count() 'copies'
 		var places = Regions.create(0)
-		places.push(significantPart(c, region: copies.get(k).a))
-		places.push(significantPart(c, region: copies.get(k).b))
+		places.push(significantPart(c, region: whole.get(k).a))
+		places.push(significantPart(c, region: whole.get(k).b))
 		var alignments = Alignments.create(0)
-		alignments.push(restricted(c, copies: copies, copy: k, onA: true, p: regionAt(places, at: 0), q: regionAt(places, at: 1)))
+		alignments.push(restricted(c, copies: whole, copy: k, onA: true, p: regionAt(places, at: 0), q: regionAt(places, at: 1)))
 		let group = groupOf(c, periodic: periodic, regions: places, alignments: alignments, family: false)
 		if isReported(group, family: false, options: options) then measured.add(places, group: group, family: false)
 	end 'copies'
-	var scratch = Scratch.new()
 	for whole in families 'families'
 		var places = Regions.create(0)
 		for r in whole 'places'
@@ -1571,29 +1579,16 @@ end 'copiesOf'
 // Holding, of two copies of the same ends the first holding the other, is a partial order, so the copies kept are its
 // maximal ones whatever order the copies come in.
 function maximalCopies(c Corpus, copies Verifieds) returns Verifieds
-	var order = Links.create(0)
-	for i in 0 upto copies.count() 'order'
-		order.push(i)
-	end 'order'
-	order.sortBy(function(x Count, y Count) gives unitsOrder(try copies.get(x) otherwise panic("dupescan: a copy past its list"), y: try copies.get(y) otherwise panic("dupescan: a copy past its list")))
 	var held = Flags.create(copies.count())
-	var from = 0 as Count
-	while from < order.count() 'units'
-		var until = forward(from, by: 1)
-		while until < order.count() and unitsOrder(try copies.get(table.itemAt(order, at: from)) otherwise panic("dupescan: a copy past its list"), y: try copies.get(table.itemAt(order, at: until)) otherwise panic("dupescan: a copy past its list")) == Ordering.equalTo 'same'
-			until = forward(until, by: 1)
-		end 'same'
-		for i in from upto until 'copies'
-			let copy = table.itemAt(order, at: i)
-			for j in from upto until 'holders'
-				let holder = table.itemAt(order, at: j)
+	for set in unitSets(copies) 'units'
+		for copy in set 'copies'
+			for holder in set 'holders'
 				if holder == copy or not copyHolds(c, copies: copies, holder: holder, copy: copy) then continue 'holders'
 				if copy < holder and copyHolds(c, copies: copies, holder: copy, copy: holder) then continue 'holders'
 				table.setItemAt(held, at: copy, value: true)
 				break 'holders'
 			end 'holders'
 		end 'copies'
-		from = until
 	end 'units'
 	var kept = Verifieds.create(0)
 	for i in 0 upto copies.count() 'kept'
@@ -1602,9 +1597,125 @@ function maximalCopies(c Corpus, copies Verifieds) returns Verifieds
 	return kept
 end 'maximalCopies'
 
+// unitSets is the numbers of the copies by their two units, each set in order.
+function unitSets(copies Verifieds) returns Vertices
+	var order = Links.create(0)
+	for i in 0 upto copies.count() 'order'
+		order.push(i)
+	end 'order'
+	order.sortBy(function(x Count, y Count) gives numberedUnitsOrder(copies, x: x, y: y))
+	var found = Vertices.create(0)
+	var from = 0 as Count
+	while from < order.count() 'units'
+		var set = Links.create(0)
+		set.push(table.itemAt(order, at: from))
+		var until = forward(from, by: 1)
+		while until < order.count() and unitsOrder(table.itemAt(copies, at: table.itemAt(order, at: from)), y: table.itemAt(copies, at: table.itemAt(order, at: until))) == Ordering.equalTo 'same'
+			set.push(table.itemAt(order, at: until))
+			until = forward(until, by: 1)
+		end 'same'
+		found.push(set)
+		from = until
+	end 'units'
+	return found
+end 'unitSets'
+
+function numberedUnitsOrder(copies Verifieds, x Count, y Count) returns Ordering
+	let byUnits = unitsOrder(table.itemAt(copies, at: x), y: table.itemAt(copies, at: y))
+	if byUnits != Ordering.equalTo then return byUnits
+	return table.countOrder(x, b: y)
+end 'numberedUnitsOrder'
+
+// wholeCopies is the copies a group of two reports whole, in their order: of each pair of units, each set of copies that
+// overlap at both ends, one with another, joined (joinedCopies). Such copies are one stretch aligned more than one way,
+// which a group of each would report once for each; the sites take the copies as they are, each a link by its own
+// correspondence.
+function wholeCopies(c Corpus, copies Verifieds, similarity Count, mutates scratch Scratch) returns Verifieds
+	var whole = Verifieds.create(0)
+	for set in unitSets(copies) 'units'
+		var unit = Verifieds.create(0)
+		for k in set 'copies'
+			unit.push(table.itemAt(copies, at: k).clone())
+		end 'copies'
+		whole.append(joinedCopies(c, copies: unit, similarity: similarity, scratch: scratch))
+	end 'units'
+	whole.sortBy(copyOrder)
+	return whole
+end 'wholeCopies'
+
+// joinedCopies is the copies of one pair of units, in their order, each set that overlap as one copy: its ends span the
+// set's, and its correspondence is the set's first copy's with those ends, or else their alignment. A set whose ends would
+// share a token stays as it is: places that overlap are a stretch that repeats. The spanned ends may overlap a copy that no
+// copy of the set did, so joining repeats until no set joins.
+function joinedCopies(c Corpus, consumes copies Verifieds, similarity Count, mutates scratch Scratch) returns Verifieds
+	var current = copies
+	var joined = true
+	while joined 'rounds'
+		joined = false
+		var next = Verifieds.create(0)
+		for set in overlappingSets(c, copies: current) 'sets'
+			let one = joinedSet(c, copies: current, set: set, similarity: similarity, scratch: scratch)
+			if one.isSome() 'join'
+				next.push(one.unwrap())
+				if set.count() > 1 then joined = true
+				continue 'sets'
+			end 'join'
+			for k in set 'members'
+				next.push(table.itemAt(current, at: k).clone())
+			end 'members'
+		end 'sets'
+		next.sortBy(copyOrder)
+		current = next
+	end 'rounds'
+	return current
+end 'joinedCopies'
+
+// overlappingSets is the copies' sets, each in order: a copy and every copy that overlaps one of its set.
+function overlappingSets(c Corpus, copies Verifieds) returns Vertices
+	var placed = Flags.create(copies.count())
+	var found = Vertices.create(0)
+	for first in 0 upto copies.count() 'firsts'
+		if table.itemAt(placed, at: first) then continue 'firsts'
+		table.setItemAt(placed, at: first, value: true)
+		var set = Links.create(0)
+		set.push(first)
+		var at = 0 as Count
+		while at < set.count() 'reach'
+			let member = table.itemAt(set, at: at)
+			for other in 0 upto copies.count() 'others'
+				if table.itemAt(placed, at: other) or not table.itemAt(copies, at: member).overlaps(c, other: table.itemAt(copies, at: other)) then continue 'others'
+				table.setItemAt(placed, at: other, value: true)
+				set.push(other)
+			end 'others'
+			at = forward(at, by: 1)
+		end 'reach'
+		set.sortBy(function(x Count, y Count) gives table.countOrder(x, b: y))
+		found.push(set)
+	end 'firsts'
+	return found
+end 'overlappingSets'
+
+// joinedSet is the one copy of the set (joinedCopies), none when its ends would share a token.
+function joinedSet(c Corpus, copies Verifieds, set Links, similarity Count, mutates scratch Scratch) returns Option with Verified
+	let first = table.itemAt(copies, at: table.itemAt(set, at: 0))
+	var a = first.a.clone()
+	var b = first.b.clone()
+	for k in set 'span'
+		a = a.hull(table.itemAt(copies, at: k).a)
+		b = b.hull(table.itemAt(copies, at: k).b)
+	end 'span'
+	if a.overlap(b) > 0 then return Option.none
+	for k in set 'whole'
+		let v = table.itemAt(copies, at: k)
+		if regionOrder(v.a, y: a) == Ordering.equalTo and regionOrder(v.b, y: b) == Ordering.equalTo then return Option.some(v.clone())
+	end 'whole'
+	let matches = align(c, a: a, b: b, threshold: similarity, scratch: scratch).matches.clone()
+	return Option.some(Verified.make(a, b: b, unitA: first.unitA, unitB: first.unitB, matches: matches))
+end 'joinedSet'
+
 function copyHolds(c Corpus, copies Verifieds, holder Count, copy Count) returns bool
-	let held = try copies.get(copy) otherwise panic("dupescan: a copy past its list")
-	return (try copies.get(holder) otherwise panic("dupescan: a copy past its list")).mapsOnto(c, p: held.a, q: held.b)
+	let held = table.itemAt(copies, at: copy)
+	return table.itemAt(copies, at: holder).mapsOnto(c, p: held.a, q: held.b)
 end 'copyHolds'
 
 function unitsOrder(x Verified, y Verified) returns Ordering

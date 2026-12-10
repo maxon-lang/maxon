@@ -229,9 +229,7 @@ export union FnError implements Error
 	ownGeneric(key String)
 	noCapability(key String, bound String)
 	bound(text String, capabilities StringArray)
-	selfWithoutOwner(name String)
-	argumentCount(name String, ty String, given Count, takes Count)
-	unknownType(name String, ty String)
+	type(name String, problem TypeProblem)
 	boundsNoParam(name String, param String, owner String)
 	defaultNotEnum(name String, param String)
 	defaultNoCase(name String, param String, defaultCase String, enumName String)
@@ -288,9 +286,7 @@ export union FnError implements Error
 			ownGeneric(key) gives "{key} has a type parameter of its own; only a free function and a method of a built-in generic type do"
 			noCapability(key, bound) gives "{key}: {bound} is no capability"
 			bound(text, capabilities) gives "bound {output.quoted(text)} is not 'Param Capability' with a capability of {listed(capabilities)}"
-			selfWithoutOwner(name) gives "{name} names Self, and has no owner of its own"
-			argumentCount(name, ty, given, takes) gives "{name} writes {ty} with {given} argument(s); it takes {takes}"
-			unknownType(name, ty) gives "{name} names the type {ty}, which the table does not have"
+			type(name, problem) gives "{name} {problem.text()}"
 			boundsNoParam(name, param, owner) gives "{name} bounds {param}, which is no parameter of {owner}"
 			defaultNotEnum(name, param) gives "{name}: the parameter {param} has a default, which only a let parameter of an enum row of the table may"
 			defaultNoCase(name, param, defaultCase, enumName) gives "{name}: the default of {param} is {defaultCase}, which is no case of {enumName}"
@@ -352,10 +348,7 @@ end 'isPrimOwner'
 
 // isEnumRow is whether key is an enum row's.
 function isEnumRow(t Types, key String) returns bool
-	for e in t.enums 'enums'
-		if e.key == key then return true
-	end 'enums'
-	return false
+	return t.enums.containsWhere(function(e EnumType) gives e.key == key)
 end 'isEnumRow'
 
 // enumCasesOf are the names of the cases of the enum row of the key, which the caller knows to be one.
@@ -378,20 +371,12 @@ function enumNameOf(t Types, key String) returns String
 	panic("builtin: {key} is no enum row")
 end 'enumNameOf'
 
-// isBuiltinType is whether key is a builtin row's.
-function isBuiltinType(t Types, key String) returns bool
-	for b in t.builtins 'builtins'
-		if b.key == key then return true
-	end 'builtins'
-	return false
-end 'isBuiltinType'
-
-// keyedParam is the parameter whose values index the type of the table owner, or empty for one that an ElementIndex indexes.
-function keyedParam(t Types, owner String) returns String
+// keyedParam is the parameter whose values index the type of the table owner, none for one that an ElementIndex indexes.
+function keyedParam(t Types, owner String) returns Option with String
 	for b in t.builtins 'builtins'
 		if b.key == owner then return b.keyed.clone()
 	end 'builtins'
-	return ""
+	return Option.none
 end 'keyedParam'
 
 // rawCalls is whether owner is a record of the table whose static functions are raw intrinsics.
@@ -490,7 +475,7 @@ function loadRow(types Types, f FunctionRow, mutates names NameSet, runtime Runt
 	end 'result'
 	var r = Fn.make(f, params: params, result: result)
 	if f.generic != "" 'generic'
-		if f.owner != "" and (f.isStatic or isPrimOwner(f.owner) or not isBuiltinType(types, key: f.owner)) then throw FnError.ownGeneric(key)
+		if f.owner != "" and (f.isStatic or isPrimOwner(f.owner) or not types.builtins.containsWhere(function(b BuiltinType) gives b.key == f.owner)) then throw FnError.ownGeneric(key)
 		let parts = Cut.of(f.generic, separator: wordSeparator)
 		r.generic = parts.before.clone()
 		r.gbound = parts.after.clone()
@@ -510,14 +495,22 @@ end 'loadRow'
 // checkSignature refuses a signature that names a type the row cannot see.
 function checkSignature(types Types, f Fn) throws FnError
 	for p in f.params 'params'
-		try checkFnType(types, f: f, ty: p.ty)
+		try checkRowType(types, f: f, ty: p.ty)
 		if p.defaultCase != "" then try checkDefault(types, f: f, p: p)
 	end 'params'
-	try checkFnType(types, f: f, ty: f.result)
+	try checkRowType(types, f: f, ty: f.result)
 	for b in f.bounds 'bounds'
 		if not isOwnerParam(types, owner: f.row.owner, name: b.param) then throw FnError.boundsNoParam(f.row.name.clone(), param: b.param.clone(), owner: f.row.owner.clone())
 	end 'bounds'
 end 'checkSignature'
+
+// checkRowType refuses a type of a row's signature that the row cannot see: Self and the parameters of its owner, its own
+// type parameter and the table's types.
+function checkRowType(types Types, f Fn, ty TypeExpr) throws FnError
+	try checkTypeExpr(types, ty: ty, owner: f.row.owner, fnGeneric: f.generic) otherwise (problem) 'type'
+		throw FnError.type(f.row.name.clone(), problem: problem)
+	end 'type'
+end 'checkRowType'
 
 // checkDefault holds a default to a case of an enum row that the parameter takes by let.
 function checkDefault(types Types, f Fn, p Param) throws FnError
@@ -533,24 +526,13 @@ function defaultIndex(types Types, p Param) returns Count
 	panic("builtin: the default {p.defaultCase} is no case of {p.ty.name}")
 end 'defaultIndex'
 
-// checkFnType refuses a type of a row's signature that the row cannot see.
-function checkFnType(types Types, f Fn, ty TypeExpr) throws FnError
-	if ty.name == selfName 'self'
-		if f.row.owner == "" or isPrimOwner(f.row.owner) then throw FnError.selfWithoutOwner(f.row.name.clone())
-	end 'self' else if ty.name != f.generic and not isOwnerParam(types, owner: f.row.owner, name: ty.name) and not isPrim(types, name: ty.name) and isOwner(types, name: ty.name) 'owner'
-		let takes = ownerParams(types, name: ty.name).count()
-		if ty.args.count() != takes then throw FnError.argumentCount(f.row.name.clone(), ty: ty.name.clone(), given: ty.args.count(), takes: takes)
-	end 'owner' else if ty.name != f.generic and not isOwnerParam(types, owner: f.row.owner, name: ty.name) and not isPrim(types, name: ty.name) 'unknown'
-		throw FnError.unknownType(f.row.name.clone(), ty: ty.name.clone())
-	end 'unknown'
-	for a in ty.args 'args'
-		try checkFnType(types, f: f, ty: a)
-	end 'args'
-end 'checkFnType'
-
 // indexes is whether the parameter p of the row is a position in its receiver: an ElementIndex, or the key of a table.
 function indexes(types Types, f Fn, p Param) returns bool
-	return p.ty.name == elementIndexName or (p.ty.name == keyedParam(types, owner: f.row.owner) and p.ty.name != "")
+	if p.ty.name == elementIndexName then return true
+	return match keyedParam(types, owner: f.row.owner) 'keyed'
+		some(keyed) gives keyed == p.ty.name
+		none gives false
+	end 'keyed'
 end 'indexes'
 
 // checkColumns refuses a value that is no value of its column, and a column on a row that has nothing for it to describe.
@@ -609,14 +591,16 @@ function isWhole(row FunctionRow, i Count) returns bool
 	return false
 end 'isWhole'
 
-// spanReads are the let array parameters of a row, which take a view where the row has spans.
-function spanReads(f Fn) returns Count
-	var n = 0 as Count
+typealias ParamIndices = Array with Count
+
+// viewIndices are the indices of the parameters of a row that take a view, its let arrays where the row has spans.
+function viewIndices(f Fn) returns ParamIndices
+	var out = ParamIndices.create(0)
 	for (i, p) in f.params.enumerated() 'params'
-		if takesView(f, i: i as Count, p: p) then n = try n + 1 otherwise panic("builtin: more parameters than a Count")
+		if takesView(f, i: i as Count, p: p) then out.push(i as Count)
 	end 'params'
-	return n
-end 'spanReads'
+	return out
+end 'viewIndices'
 
 // checkSpans holds a row's spans to a let array parameter and to an entry the IR calls whose function takes each such
 // argument as three words, the span's array, start and count.
@@ -631,14 +615,14 @@ function checkSpans(f Fn, key String, runtime RuntimeTable) throws FnError
 		let p = try f.params.get(i as Count) otherwise panic("builtin: a whole argument past the parameters")
 		if not isLetArray(p) then throw FnError.wholeArgument(key.clone(), index: i)
 	end 'whole'
-	let reads = spanReads(f)
+	let reads = viewIndices(f).count()
 	if reads == 0 then throw FnError.spansNoArray(key.clone())
 	if row.spans == spansInline then return
 	if not isCallEntry(runtime, name: row.spans) then throw FnError.spansNoEntry(key.clone(), spans: row.spans.clone())
 	for r in runtime.functions 'functions'
 		if r.entry != row.spans then continue 'functions'
 		let list = Cut.of(Cut.of(r.signature, separator: signatureOpen).after, separator: signatureClose).before.clone()
-		if list.split(argumentSeparator).count() < (try 3 * reads otherwise panic("builtin: more parameters than a Count")) then throw FnError.spansFewWords(key.clone(), spans: row.spans.clone(), reads: reads)
+		if list.split(argumentSeparator).count() < 3 * reads then throw FnError.spansFewWords(key.clone(), spans: row.spans.clone(), reads: reads)
 		return
 	end 'functions'
 	throw FnError.spansNoFunction(key.clone(), spans: row.spans.clone())

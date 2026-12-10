@@ -4,7 +4,7 @@ function codesProblem(src String) returns String
 	_ = try parseCodes(src) otherwise (error) 'refused'
 		return error.text()
 	end 'refused'
-	return ""
+	panic("the codes was accepted, where a test expects a refusal")
 end 'codesProblem'
 
 function goodCodes(src String) returns CodeRows
@@ -15,14 +15,14 @@ function messagesProblem(src String) returns String
 	_ = try parseMessages(src, codes: oneCode()) otherwise (error) 'refused'
 		return error.text()
 	end 'refused'
-	return ""
+	panic("the messages was accepted, where a test expects a refusal")
 end 'messagesProblem'
 
 function skipsProblem(src String) returns String
 	_ = try parseSkips(src, codes: twoCodes()) otherwise (error) 'refused'
 		return error.text()
 	end 'refused'
-	return ""
+	panic("the skips was accepted, where a test expects a refusal")
 end 'skipsProblem'
 
 function code(constant String, number String, maxon String) returns CodeRow
@@ -54,9 +54,9 @@ test 'the code table refuses a bad row and reads a good one'
 	Expect.contains(codesProblem("ErrA\tE2002\t-\thalts\tm\nErrB\tE2001\t-\thalts\tm\n"), needle: "ascending order", message: "order")
 	Expect.contains(codesProblem("ErrA\tE2001\t-\thalts\tm\nErrB\tE2001\t-\thalts\tm\n"), needle: "ascending order", message: "same code")
 	Expect.contains(codesProblem("# only a comment\n"), needle: "no rows", message: "empty")
-	Expect.equal(codesProblem("ErrA\tE2001\t-\thalts\tm\r\nErrB\tE2002\t-\thalts\tm\r\n"), expected: "", message: "crlf")
-	Expect.equal(codesProblem("# note\n\nErrA\tE2001\t-\thalts\tm\n"), expected: "", message: "commentary")
-	Expect.equal(codesProblem("ErrA\tE2001\t-\thalts\tm\n"), expected: "", message: "one row")
+	_ = goodCodes("ErrA\tE2001\t-\thalts\tm\r\nErrB\tE2002\t-\thalts\tm\r\n")
+	_ = goodCodes("# note\n\nErrA\tE2001\t-\thalts\tm\n")
+	_ = goodCodes("ErrA\tE2001\t-\thalts\tm\n")
 end 'the code table refuses a bad row and reads a good one'
 
 test 'a row of the code table that goes on is left out of codeHalts'
@@ -84,7 +84,9 @@ test 'the message table refuses a bad row and reads a good one'
 	Expect.contains(messagesProblem("f\tErrA\tuse \{x\} and \{\n"), needle: "not part of a \{placeholder\}", message: "brace")
 	Expect.contains(messagesProblem("f\tErrA\tuse \{x\} and \}\n"), needle: "not part of a \{placeholder\}", message: "closing brace")
 	Expect.contains(messagesProblem("# only a comment\n"), needle: "no rows", message: "empty")
-	Expect.equal(messagesProblem("f\tErrA\t'\{a\}' and \{b\} and \{a\}\n"), expected: "", message: "ok")
+	_ = try parseMessages("f\tErrA\t'\{a\}' and \{b\} and \{a\}\n", codes: oneCode()) otherwise (error) 'refused'
+		panic("ok: {error.text()}")
+	end 'refused'
 end 'the message table refuses a bad row and reads a good one'
 
 test 'a message function takes each placeholder once, in the order of first use'
@@ -105,14 +107,16 @@ function registryProblemOf(rows CodeRows, registry String) returns String
 	try checkRegistry(rows, registry: registry) otherwise (error) 'refused'
 		return error.text()
 	end 'refused'
-	return ""
+	panic("the registry was accepted, where a test expects a refusal")
 end 'registryProblemOf'
 
 test 'the code table is held to maxon registry'
 	var agrees = CodeRows.create(0)
 	agrees.push(code("ErrA", number: "E2001", maxon: "parserUnexpectedToken"))
 	agrees.push(code("ErrB", number: "E3900", maxon: noMaxonName))
-	Expect.equal(registryProblemOf(agrees, registry: registry), expected: "", message: "agrees")
+	try checkRegistry(agrees, registry: registry) otherwise (error) 'refused'
+		panic("agrees: {error.text()}")
+	end 'refused'
 	Expect.contains(registryProblem("ErrA", number: "E2002", maxon: "parserUnexpectedToken"), needle: "is E2001, not E2002", message: "wrong number")
 	Expect.contains(registryProblem("ErrA", number: "E2001", maxon: "parserNothing"), needle: "maxon has no parserNothing", message: "unknown name")
 	Expect.contains(registryProblem("ErrA", number: "E1002", maxon: noMaxonName), needle: "is maxon's lexerUnterminatedString", message: "number is used")
@@ -147,20 +151,11 @@ test 'the skip table refuses a bad row and reads a good one'
 	Expect.contains(skipsProblem("native\ta.md\t*\tr\nnative\ta.md\t*\ts\n"), needle: "named twice", message: "native twice")
 	Expect.contains(skipsProblem("manual\ta.md\t*\tr\n"), needle: "only a native or deadline row", message: "manual every")
 	Expect.contains(skipsProblem("deadline\ta.md\t*\tr\ndeadline\ta.md\t*\ts\n"), needle: "named twice", message: "deadline twice")
-	Expect.equal(skipsProblem("{declared}skip\tErrA,E3223\tErrB\tr\n"), expected: "", message: "ok")
-	Expect.equal(skipsProblem("{declared}expect\tErrA,E3223\tr\n"), expected: "", message: "expect ok")
-	Expect.equal(skipsProblem("run\tErrB\tr\n"), expected: "", message: "run ok")
-	Expect.equal(skipsProblem("first\tErrB\tr\n"), expected: "", message: "first ok")
-	Expect.equal(skipsProblem("cause\tnoMain\tr\n"), expected: "", message: "cause ok")
-	Expect.equal(skipsProblem("test\ta.md\tone-test\tr\n"), expected: "", message: "test ok")
-	Expect.equal(skipsProblem("manual\ta.md\tone-test\tr\n"), expected: "", message: "manual ok")
-	Expect.equal(skipsProblem("test\ta.md\tone-test\tr\nmanual\ta.md\tone-test\ts\n"), expected: "", message: "manual and a skip")
-	Expect.equal(skipsProblem("native\ta.md\tone-test\tr\n"), expected: "", message: "native ok")
-	Expect.equal(skipsProblem("native\ta.md\t*\tr\n"), expected: "", message: "native every")
-	Expect.equal(skipsProblem("manual\ta.md\tone-test\tr\nnative\ta.md\tone-test\ts\n"), expected: "", message: "native and manual")
-	Expect.equal(skipsProblem("deadline\ta.md\tone-test\tr\n"), expected: "", message: "deadline ok")
-	Expect.equal(skipsProblem("deadline\ta.md\t*\tr\n"), expected: "", message: "deadline every")
-	Expect.equal(skipsProblem("native\ta.md\t*\tr\ndeadline\ta.md\t*\ts\n"), expected: "", message: "deadline and native")
+	for text in ["{declared}skip\tErrA,E3223\tErrB\tr\n", "{declared}expect\tErrA,E3223\tr\n", "run\tErrB\tr\n", "first\tErrB\tr\n", "cause\tnoMain\tr\n", "test\ta.md\tone-test\tr\n", "manual\ta.md\tone-test\tr\n", "test\ta.md\tone-test\tr\nmanual\ta.md\tone-test\ts\n", "native\ta.md\tone-test\tr\n", "native\ta.md\t*\tr\n", "manual\ta.md\tone-test\tr\nnative\ta.md\tone-test\ts\n", "deadline\ta.md\tone-test\tr\n", "deadline\ta.md\t*\tr\n", "native\ta.md\t*\tr\ndeadline\ta.md\t*\ts\n"] 'accepted'
+		_ = try parseSkips(text, codes: twoCodes()) otherwise (error) 'refused'
+			panic("{output.quoted(text)} is refused: {error.text()}")
+		end 'refused'
+	end 'accepted'
 end 'the skip table refuses a bad row and reads a good one'
 
 test 'the skip table pairs every expected code with every reported one'

@@ -104,6 +104,35 @@ typealias FactorGroups = Array with FactorGroup
 
 typealias StringLists = Array with StringArray
 
+typealias Predicates = Array with (Option with String)
+
+// Arms are the alternatives of a choice: the lookahead of each, and its predicate, none where it has none.
+type Arms
+	var las as Rows
+	var preds as Predicates
+
+	static function empty() returns Arms
+		return Arms{las: Rows.create(0), preds: Predicates.create(0)}
+	end 'empty'
+
+	// add adds an arm of the lookahead la, entered only where its predicate pred holds, if it has one.
+	function add(mutates self, consumes la Ids, consumes pred Option with String)
+		las.push(la)
+		preds.push(pred)
+	end 'add'
+end 'Arms'
+
+// Labelled is the node that a labelled alternative builds, where it stores what it parses, and the lists it collects.
+type Labelled
+	var node as Count
+	var tg as Target
+	var pending as PendingLists
+
+	static function make(node Count, consumes tg Target, consumes pending PendingLists) returns Labelled
+		return Labelled{node: node, tg: tg, pending: pending}
+	end 'make'
+end 'Labelled'
+
 type Pgen
 	var m as Model
 	var a as Analysis
@@ -221,28 +250,41 @@ type Pgen
 		return joinOr(describeTerminals(m, ids: names(a.firstTerminals(all))))
 	end 'describe'
 
-	// choiceStart begins a decision between alternatives with the given lookahead sets, the alternative i entered only where
-	// the predicate preds[i] holds, if it has one; an alternative with a predicate may start as a later one does, and does not
-	// shadow it. It is the description of what the choice expects. choiceArm then opens each alternative in turn, and
-	// choiceEnd refuses what none starts.
-	function choiceStart(las Rows, preds StringArray, line Count, desc String) returns String throws Problem
+	// arms are the lookahead and the predicate of each of alts, for a choice between them.
+	function arms(alts Ids, c Cont) returns Arms
+		var out = Arms.empty()
+		for alt in alts 'alts'
+			addArm(out, alt: alt, c: c)
+		end 'alts'
+		return out
+	end 'arms'
+
+	// addArm adds the alternative alt, followed by c, to a choice's arms.
+	function addArm(mutates arms Arms, alt Count, c Cont)
+		arms.add(a.lookahead(m, elems: m.g.alt(alt).elems, c: c), pred: predicateAt(m.g, alt: alt, at: leadPredicate))
+	end 'addArm'
+
+	// choiceStart begins a decision between arms, the arm i entered only where its predicate holds, if it has one; an arm
+	// with a predicate may start as a later one does, and does not shadow it. It is the description of what the choice
+	// expects. choiceArm then opens each arm in turn, and choiceEnd refuses what none starts.
+	function choiceStart(arms Arms, line Count, desc String) returns String throws Problem
 		var unconditional = Rows.create(0)
-		for (i, l) in las.enumerated() 'shadows'
+		for (i, l) in arms.las.enumerated() 'shadows'
 			var shadowed = l.count() > 0
 			for s in l 'strings'
 				shadowed = shadowed and covered(s, earlier: unconditional)
 			end 'strings'
 			if shadowed then throw Problem.shadowed(line, alternative: plusOne(i as Count))
-			if not predicated(preds, i: i as Count) then unconditional.push(l.clone())
+			if not predicated(arms.preds, i: i as Count) then unconditional.push(l.clone())
 		end 'shadows'
-		if desc == "" then return describe(las)
+		if desc == "" then return describe(arms.las)
 		return desc.clone()
 	end 'choiceStart'
 
-	function choiceArm(mutates self, las Rows, preds StringArray, i Count)
-		let rest = try las.slice(plusOne(i), endIndex: las.count()).toArray() otherwise panic("grammargen: no alternative {i}")
-		var test = test(try las.get(i) otherwise panic("grammargen: no alternative {i}"), later: rest)
-		if predicated(preds, i: i) then test = and(test, b: predicate(try preds.get(i) otherwise panic("grammargen: no predicate {i}")))
+	function choiceArm(mutates self, arms Arms, i Count)
+		let rest = try arms.las.slice(plusOne(i), endIndex: arms.las.count()).toArray() otherwise panic("grammargen: no alternative {i}")
+		var test = test(try arms.las.get(i) otherwise panic("grammargen: no alternative {i}"), later: rest)
+		test = guarded(test, pred: try arms.preds.get(i) otherwise panic("grammargen: no predicate {i}"))
 		if i == 0 'first'
 			ifOpen(test)
 		end 'first' else 'later'
@@ -288,8 +330,7 @@ type Pgen
 		let entered = test(enter, later: exits)
 		let el = m.g.elem(e).copy()
 		if el.kind == ElemKind.group and el.group.count() == 1 'onePredicate'
-			let only = m.g.elem(try m.g.alt(el.group.get(0)).elems.get(0) otherwise panic("grammargen: an alternative of nothing"))
-			if only.kind == ElemKind.predicate then return and(entered, b: predicate(only.text))
+			return guarded(entered, pred: predicateAt(m.g, alt: el.group.get(0), at: leadPredicate))
 		end 'onePredicate'
 		if el.kind == ElemKind.group and el.group.count() > 1 and anyPredicate(m.g, alts: el.group) 'predicated'
 			// The group is entered where one of its alternatives would be: an alternative that starts with a predicate only
@@ -299,8 +340,7 @@ type Pgen
 				let elems = m.g.alt(alt).elems.clone()
 				let starred = starOf(e)
 				var t = test(a.lookahead(m, elems: elems, c: c.withRest(starred)), later: exits)
-				let p = predicateOf(m.g, alt: alt)
-				if p != "" then t = and(t, b: predicate(p))
+				t = guarded(t, pred: predicateAt(m.g, alt: alt, at: leadPredicate))
 				parts.push(Cond.make(t, compound: true))
 			end 'alts'
 			return joinConds(parts, op: " or ")
@@ -372,15 +412,10 @@ type Pgen
 			try seq(m.g.alt(el.group.get(0)).elems.clone(), c: c, tg: tg)
 			return
 		end 'one'
-		var las = Rows.create(0)
-		var preds = StringArray.create(0)
-		for alt in el.group 'alts'
-			las.push(a.lookahead(m, elems: m.g.alt(alt).elems, c: c))
-			preds.push(predicateOf(m.g, alt: alt))
-		end 'alts'
-		let desc = try choiceStart(las, preds: preds, line: el.line, desc: "")
+		let arms = arms(el.group, c: c)
+		let desc = try choiceStart(arms, line: el.line, desc: "")
 		for (i, alt) in el.group.enumerated() 'arms'
-			choiceArm(las, preds: preds, i: i as Count)
+			choiceArm(arms, i: i as Count)
 			if el.label != "" 'labelled'
 				var inner = m.g.elem(try m.g.alt(alt).elems.get(0) otherwise panic("grammargen: an alternative of nothing")).copy()
 				inner.label = el.label.clone()
@@ -511,8 +546,7 @@ type Pgen
 			end 'assign'
 			return
 		end 'helper'
-		if tg.node == noID then throw Problem.labelHasNoNode(el.line, label: el.label.clone())
-		let f = try fieldOf(m, node: tg.node, label: el.label, line: el.line)
+		let f = try labelField(tg, el: el)
 		let typ = m.field(f).typ.clone()
 		if not m.node(tg.node).record 'struct'
 			let elemType = typ.sliceBytes(listPrefix.byteLength(), endPos: typ.byteLength()).clone() if typ.startsWith(listPrefix) else typ.clone()
@@ -611,8 +645,7 @@ type Pgen
 			end 'assign'
 			return
 		end 'helper'
-		if tg.node == noID then throw Problem.labelHasNoNode(el.line, label: el.label.clone())
-		let f = try fieldOf(m, node: tg.node, label: el.label, line: el.line)
+		let f = try labelField(tg, el: el)
 		let typ = m.field(f).typ.clone()
 		value = convert(value, src: src, dst: elemName(typ))
 		if el.appendTo 'push'
@@ -623,6 +656,12 @@ type Pgen
 		end 'push'
 		line(try setField(tg, f: f, value: value))
 	end 'assignValue'
+
+	// labelField is the field of the target's node that a labelled element stores into; a label needs a node.
+	function labelField(tg Target, el Elem) returns Count throws Problem
+		if tg.node == noID then throw Problem.labelHasNoNode(el.line, label: el.label.clone())
+		return try fieldOf(m, node: tg.node, label: el.label, line: el.line)
+	end 'labelField'
 
 	function pushed(typ String, value String) returns String
 		if isRecordType(m, typ: typ) then return "{value} as {u32Type}"
@@ -771,15 +810,10 @@ type Pgen
 			try seq(m.g.alt(alts.get(0)).elems.clone(), c: c, tg: tg)
 			return
 		end 'one'
-		var las = Rows.create(0)
-		var preds = StringArray.create(0)
-		for alt in alts 'alts'
-			las.push(a.lookahead(m, elems: m.g.alt(alt).elems, c: c))
-			preds.push(predicateOf(m.g, alt: alt))
-		end 'alts'
-		let described = try choiceStart(las, preds: preds, line: line, desc: desc)
+		let arms = arms(alts, c: c)
+		let described = try choiceStart(arms, line: line, desc: desc)
 		for (i, alt) in alts.enumerated() 'arms'
-			choiceArm(las, preds: preds, i: i as Count)
+			choiceArm(arms, i: i as Count)
 			try seq(m.g.alt(alt).elems.clone(), c: c, tg: tg)
 		end 'arms'
 		choiceEnd(described)
@@ -854,16 +888,14 @@ type Pgen
 			end 'members'
 		end 'groups'
 		var options = SetOptions.create(0)
-		var las = Rows.create(0)
-		var preds = StringArray.create(0)
+		var arms = Arms.empty()
 		var needT = groups.count() > 0
 		for (i, alt) in alts.enumerated() 'alts'
 			let g = try groupOf.get(i) otherwise panic("grammargen: no alternative {i}")
 			if g != noID and (try (try groups.get(g) otherwise panic("grammargen: no group {g}")).members.get(0) otherwise panic("grammargen: a group of nothing")) != i then continue 'alts'
 			options.push(SetOption.make(alt, isGroup: g != noID, group: g))
 			if g == noID 'single'
-				las.push(a.lookahead(m, elems: m.g.alt(alt).elems, c: c))
-				preds.push(predicateOf(m.g, alt: alt))
+				addArm(arms, alt: alt, c: c)
 				needT = needT or m.g.alt(alt).label != ""
 				continue 'alts'
 			end 'single'
@@ -871,44 +903,37 @@ type Pgen
 			for member in (try groups.get(g) otherwise panic("grammargen: no group {g}")).members 'members'
 				la = union(la, b: a.lookahead(m, elems: m.g.alt(try alts.get(member) otherwise panic("grammargen: no alternative {member}")).elems, c: c))
 			end 'members'
-			las.push(la)
-			preds.push("")
+			arms.add(la, pred: Option.none)
 		end 'alts'
 		let setName = m.set(s).name.clone()
 		funcOpen(parseFunc(m.g, rule: r), params: StringArray.create(0), ret: setType(s))
 		if needT then startVar()
-		let desc = try choiceStart(las, preds: preds, line: m.g.rule(r).line, desc: m.g.rule(r).desc)
+		let desc = try choiceStart(arms, line: m.g.rule(r).line, desc: m.g.rule(r).desc)
 		for (i, o) in options.enumerated() 'arms'
-			choiceArm(las, preds: preds, i: i as Count)
+			choiceArm(arms, i: i as Count)
 			if o.isGroup 'group'
 				let members = (try groups.get(o.group) otherwise panic("grammargen: no group {o.group}")).members.clone()
 				let lead = (try groups.get(o.group) otherwise panic("grammargen: no group {o.group}")).lead
 				line("let first = {callOf(lead)}")
-				var rest = Rows.create(0)
+				var rest = Arms.empty()
 				for member in members 'rest'
 					let ref = passThroughRule(m, alt: try alts.get(member) otherwise panic("grammargen: no alternative {member}"))
 					let elems = m.g.alt(try m.g.rule(ref).alts.get(0) otherwise panic("grammargen: a rule of no alternatives")).elems.clone()
-					rest.push(a.lookahead(m, elems: (try elems.slice(1, endIndex: elems.count()) otherwise panic("grammargen: a node of nothing")).toArray(), c: Cont.of(ref)))
+					rest.add(a.lookahead(m, elems: (try elems.slice(1, endIndex: elems.count()) otherwise panic("grammargen: a node of nothing")).toArray(), c: Cont.of(ref)), pred: Option.none)
 				end 'rest'
-				let noPreds = StringArray.create(0)
-				let restDesc = try choiceStart(rest, preds: noPreds, line: m.g.rule(r).line, desc: "")
+				let restDesc = try choiceStart(rest, line: m.g.rule(r).line, desc: "")
 				for (k, member) in members.enumerated() 'restArms'
-					choiceArm(rest, preds: noPreds, i: k as Count)
+					choiceArm(rest, i: k as Count)
 					let ref = passThroughRule(m, alt: try alts.get(member) otherwise panic("grammargen: no alternative {member}"))
 					let v = bind("try {parseFunc(m.g, rule: ref)}After(p, t: t, first: first)")
 					ret(convert(v, src: ref, dst: setName))
 				end 'restArms'
 				choiceEnd(restDesc)
 			end 'group' else if m.g.alt(o.alt).label != "" 'labelled'
-				let n = m.nodeNamed(m.g.alt(o.alt).label)
-				newNode(n, start: "t")
-				var only = Ids.create(0)
-				only.push(o.alt)
-				let tg = Target.ofNode(n)
-				let pending = try pendingLists(tg, alts: only)
-				try seq(m.g.alt(o.alt).elems.clone(), c: c, tg: tg)
-				try finishLists(tg, pending: pending)
-				ret(asSet(n, value: "n"))
+				let node = try labelledNode(o.alt, start: "t")
+				try seq(m.g.alt(o.alt).elems.clone(), c: c, tg: node.tg)
+				try finishLists(node.tg, pending: node.pending)
+				ret(asSet(node.node, value: "n"))
 			end 'labelled' else if m.g.alt(o.alt).elems.count() == 1 'single'
 				let ref = passThroughRule(m, alt: o.alt)
 				let v = bind(callOf(ref))
@@ -964,33 +989,21 @@ type Pgen
 		end 'needT'
 		if needT then startVar()
 		setVar("left", set: s)
-		var las = Rows.create(0)
-		var preds = StringArray.create(0)
-		for alt in operands 'operands'
-			las.push(a.lookahead(m, elems: m.g.alt(alt).elems, c: c))
-			preds.push(predicateOf(m.g, alt: alt))
-		end 'operands'
-		let desc = try choiceStart(las, preds: preds, line: m.g.rule(r).line, desc: m.g.rule(r).desc)
+		let arms = arms(operands, c: c)
+		let desc = try choiceStart(arms, line: m.g.rule(r).line, desc: m.g.rule(r).desc)
 		for (i, alt) in operands.enumerated() 'arms'
-			choiceArm(las, preds: preds, i: i as Count)
+			choiceArm(arms, i: i as Count)
 			let elems = m.g.alt(alt).elems.clone()
 			if m.g.alt(alt).label != "" 'labelled'
-				let n = m.nodeNamed(m.g.alt(alt).label)
-				let tg = Target.ofNode(n)
-				newNode(n, start: "t")
-				var only = Ids.create(0)
-				only.push(alt)
-				let pending = try pendingLists(tg, alts: only)
-				let last = try elems.count() - 1 otherwise panic("grammargen: an operand of nothing")
+				let node = try labelledNode(alt, start: "t")
 				let prec = precOf(ops, alt: alt)
 				if prec > 0 'prefix'
-					try seq((try elems.slice(0, endIndex: last) otherwise panic("grammargen: an operand of nothing")).toArray(), c: c.withRest((try elems.slice(last, endIndex: elems.count()) otherwise panic("grammargen: an operand of nothing")).toArray()), tg: tg)
-					try assignValue(tg, e: try elems.get(last) otherwise panic("grammargen: no element {last}"), call: "try {precFunc}(p, minPrec: {prec})")
+					try operandTail(elems, from: 0, precFunc: precFunc, minPrec: prec, c: c, tg: node.tg)
 				end 'prefix' else 'plain'
-					try seq(elems, c: c, tg: tg)
+					try seq(elems, c: c, tg: node.tg)
 				end 'plain'
-				try finishLists(tg, pending: pending)
-				assign("left", value: asSet(n, value: "n"))
+				try finishLists(node.tg, pending: node.pending)
+				assign("left", value: asSet(node.node, value: "n"))
 			end 'labelled' else if elems.count() == 1 'single'
 				let ref = passThroughRule(m, alt: alt)
 				let v = bind(callOf(ref))
@@ -1023,9 +1036,9 @@ type Pgen
 		for (i, alt) in tails.enumerated() 'tests'
 			let terms = try tailTerms.get(i) otherwise panic("grammargen: no tail {i}")
 			var test = atAny(terms)
-			let guard = guardOf(m.g, alt: alt)
-			if guard != "" 'guarded'
-				test = and(test, b: predicate(guard))
+			let guard = predicateAt(m.g, alt: alt, at: tailGuard)
+			if guard.isSome() 'guarded'
+				test = guarded(test, pred: guard)
 				loopParts.push(Cond.make(test.clone(), compound: true))
 			end 'guarded' else 'free'
 				free.append(terms.clone())
@@ -1039,8 +1052,6 @@ type Pgen
 		whileOpen(joinConds(loopParts, op: " or "))
 		for (i, alt) in tails.enumerated() 'tails'
 			let elems = m.g.alt(alt).elems.clone()
-			let n = m.nodeNamed(m.g.alt(alt).label)
-			let tg = Target.ofNode(n)
 			let test = try tailTests.get(i) otherwise panic("grammargen: no tail {i}")
 			if i == 0 'first'
 				ifOpen(test)
@@ -1052,28 +1063,44 @@ type Pgen
 			ret("left")
 			close()
 			let start = bind("p.curStart()")
-			newNode(n, start: start)
-			var only = Ids.create(0)
-			only.push(alt)
-			let pending = try pendingLists(tg, alts: only)
-			try assignValue(tg, e: try elems.get(0) otherwise panic("grammargen: a tail of nothing"), call: "left")
-			let last = try elems.count() - 1 otherwise panic("grammargen: a tail of nothing")
-			if isSelf(r, e: try elems.get(last) otherwise panic("grammargen: no element {last}")) 'right'
+			let node = try labelledNode(alt, start: start)
+			try assignValue(node.tg, e: try elems.get(0) otherwise panic("grammargen: a tail of nothing"), call: "left")
+			if isSelf(r, e: try elems.last() otherwise panic("grammargen: a tail of nothing")) 'right'
 				var right = try prec + 1 otherwise panic("grammargen: a precedence past a Count")
 				if m.g.alt(alt).assocRight then right = prec
-				try seq((try elems.slice(1, endIndex: last) otherwise panic("grammargen: a tail of nothing")).toArray(), c: c.withRest((try elems.slice(last, endIndex: elems.count()) otherwise panic("grammargen: a tail of nothing")).toArray()), tg: tg)
-				try assignValue(tg, e: try elems.get(last) otherwise panic("grammargen: no element {last}"), call: "try {precFunc}(p, minPrec: {right})")
+				try operandTail(elems, from: 1, precFunc: precFunc, minPrec: right, c: c, tg: node.tg)
 			end 'right' else 'rest'
-				try seq((try elems.slice(1, endIndex: elems.count()) otherwise panic("grammargen: a tail of nothing")).toArray(), c: c, tg: tg)
+				try seq((try elems.slice(1, endIndex: elems.count()) otherwise panic("grammargen: a tail of nothing")).toArray(), c: c, tg: node.tg)
 			end 'rest'
-			try finishLists(tg, pending: pending)
-			assign("left", value: asSet(n, value: "n"))
+			try finishLists(node.tg, pending: node.pending)
+			assign("left", value: asSet(node.node, value: "n"))
 		end 'tails'
 		close()
 		close()
 		ret("left")
 		funcClose()
 	end 'operatorRule'
+
+	// labelledNode starts the node of a labelled alternative at start, and the lists it collects.
+	function labelledNode(mutates self, alt Count, start String) returns Labelled throws Problem
+		let n = m.nodeNamed(m.g.alt(alt).label)
+		newNode(n, start: start)
+		var only = Ids.create(0)
+		only.push(alt)
+		let tg = Target.ofNode(n)
+		let pending = try pendingLists(tg, alts: only)
+		return Labelled.make(n, tg: tg, pending: pending)
+	end 'labelledNode'
+
+	// operandTail parses elems from from on, the last of them an operand that binds at least as tightly as minPrec, which the
+	// precedence function precFunc parses.
+	function operandTail(mutates self, elems Ids, from Count, precFunc String, minPrec Count, c Cont, tg Target) throws Problem
+		let last = try elems.count() - 1 otherwise panic("grammargen: an operator of no operand")
+		let leading = (try elems.slice(from, endIndex: last) otherwise panic("grammargen: an operator of no operand")).toArray()
+		let operand = (try elems.slice(last, endIndex: elems.count()) otherwise panic("grammargen: an operator of no operand")).toArray()
+		try seq(leading, c: c.withRest(operand), tg: tg)
+		try assignValue(tg, e: try elems.get(last) otherwise panic("grammargen: no element {last}"), call: "try {precFunc}(p, minPrec: {minPrec})")
+	end 'operandTail'
 
 	function isSelf(r Count, e Count) returns bool
 		let el = m.g.elem(e)
@@ -1326,9 +1353,17 @@ function predicate(name String) returns String
 	return "p.{name}()"
 end 'predicate'
 
-function predicated(preds StringArray, i Count) returns bool
-	return i < preds.count() and preds.get(i) != ""
+function predicated(preds Predicates, i Count) returns bool
+	return (try preds.get(i) otherwise panic("grammargen: no predicate {i}")).isSome()
 end 'predicated'
+
+// guarded is test, and the predicate pred where there is one.
+function guarded(test String, pred Option with String) returns String
+	return match pred 'pred'
+		some(p) gives and(test, b: predicate(p))
+		none gives test.clone()
+	end 'pred'
+end 'guarded'
 
 // joinConds joins conditions with op, parenthesizing each that joins two tests when there is more than one.
 function joinConds(parts Conds, op String) returns String
@@ -1358,23 +1393,22 @@ function precOf(ops Ids, alt Count) returns Count
 	return 0
 end 'precOf'
 
-// guardOf is the predicate that follows the operator of a tail, which the tail is entered only where it holds, or "".
-function guardOf(g Grammar, alt Count) returns String
-	let elems = g.alt(alt).elems.clone()
-	if elems.count() > 2 and g.elem(elems.get(2)).kind == ElemKind.predicate then return g.elem(elems.get(2)).text.clone()
-	return ""
-end 'guardOf'
+// leadPredicate is where an alternative's hand-written predicate stands, which decides it where the tokens cannot.
+let leadPredicate = 0 as Count
 
-// predicateOf is the hand-written predicate that an alternative starts with, which decides it where the tokens cannot, or "".
-function predicateOf(g Grammar, alt Count) returns String
+// tailGuard is where a tail's guard stands, after its left operand and its operator: the tail is entered only where it holds.
+let tailGuard = 2 as Count
+
+// predicateAt is the hand-written predicate at the element at of an alternative, none where it has none.
+function predicateAt(g Grammar, alt Count, at Count) returns Option with String
 	let elems = g.alt(alt).elems.clone()
-	if elems.count() > 0 and g.elem(elems.get(0)).kind == ElemKind.predicate then return g.elem(elems.get(0)).text.clone()
-	return ""
-end 'predicateOf'
+	if elems.count() > at and g.elem(elems.get(at)).kind == ElemKind.predicate then return Option.some(g.elem(elems.get(at)).text.clone())
+	return Option.none
+end 'predicateAt'
 
 function anyPredicate(g Grammar, alts Ids) returns bool
 	for alt in alts 'alts'
-		if predicateOf(g, alt: alt) != "" then return true
+		if predicateAt(g, alt: alt, at: leadPredicate).isSome() then return true
 	end 'alts'
 	return false
 end 'anyPredicate'

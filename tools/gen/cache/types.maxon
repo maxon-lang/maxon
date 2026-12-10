@@ -29,11 +29,14 @@ end 'ReadMode'
 // Count is a type of the generator's arena.
 typealias TypeIDs = Array with Count
 
+// FieldTypes are the types of a record's fields, none for a field a derived row leaves out.
+typealias FieldTypes = Array with (Option with Count)
+
 // RType is a type as the generator stores it: module and name name a scalar's alias (or the built-in, with no module), a
 // record, a union or an enum; width is a scalar's or an enum's tag's bytes, and read how a scalar is read back; elem is an
 // array's, a frozen value's or a map's element, args an instance's type arguments, and decl a record's, a union's or an enum's
-// declaration. keys is, for an IntMap a digest writes, the type of its keys (a keys row of the table), and notFound for any
-// other type.
+// declaration. keys is, for an IntMap a digest writes, the type of its keys (a keys row of the table), and none for any other
+// type.
 type RType
 	var kind as Kind
 	var module as String
@@ -42,23 +45,19 @@ type RType
 	var read as ReadMode
 	var elem as Count
 	var args as TypeIDs
-	var decl as Count
-	var keys as Count
-
-	static function make(kind Kind) returns RType
-		return RType{kind: kind, module: "", name: "", width: 0, read: ReadMode.wordRead, elem: 0, args: TypeIDs.create(0), decl: notFound, keys: notFound}
-	end 'make'
+	var decl as Option with Count
+	var keys as Option with Count
 
 	static function scalar(consumes name String, width Width, read ReadMode) returns RType
-		return RType{kind: Kind.scalarKind, module: "", name: name, width: width, read: read, elem: 0, args: TypeIDs.create(0), decl: notFound, keys: notFound}
+		return RType{kind: Kind.scalarKind, module: "", name: name, width: width, read: read, elem: 0, args: TypeIDs.create(0), decl: Option.none, keys: Option.none}
 	end 'scalar'
 
 	static function of(kind Kind, elem Count) returns RType
-		return RType{kind: kind, module: "", name: "", width: 0, read: ReadMode.wordRead, elem: elem, args: TypeIDs.create(0), decl: notFound, keys: notFound}
+		return RType{kind: kind, module: "", name: "", width: 0, read: ReadMode.wordRead, elem: elem, args: TypeIDs.create(0), decl: Option.none, keys: Option.none}
 	end 'of'
 
 	static function named(kind Kind, consumes module String, consumes name String, consumes args TypeIDs, decl Count, width Width) returns RType
-		return RType{kind: kind, module: module, name: name, width: width, read: ReadMode.wordRead, elem: 0, args: args, decl: decl, keys: notFound}
+		return RType{kind: kind, module: module, name: name, width: width, read: ReadMode.wordRead, elem: 0, args: args, decl: Option.some(decl), keys: Option.none}
 	end 'named'
 
 	// renamed is a scalar named by an alias.
@@ -69,10 +68,18 @@ type RType
 		return r
 	end 'renamed'
 
+	// declaration is the place of the declaration of a record, a union or an enum, which each of them has.
+	function declaration() returns Count
+		return match decl 'decl'
+			some(d) gives d
+			none panic("cache: a type of kind {kind.name} has no declaration")
+		end 'decl'
+	end 'declaration'
+
 	// keyedBy is the map with its keys of type key.
 	function keyedBy(key Count) returns RType
 		var r = self.clone()
-		r.keys = key
+		r.keys = Option.some(key)
 		return r
 	end 'keyedBy'
 

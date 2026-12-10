@@ -100,21 +100,6 @@ export union Problem implements Error
 	end 'text'
 end 'Problem'
 
-// UnicodeError is what stopped the generator.
-export union UnicodeError implements Error
-	argument(text String)
-	problem(problem Problem)
-	file(error output.FileError)
-
-	export function text() returns String
-		return match self 'error'
-			argument(text) gives "unknown argument {output.quoted(text)}; unicode takes none"
-			problem(problem) gives problem.text()
-			file(error) gives error.text()
-		end 'error'
-	end 'text'
-end 'UnicodeError'
-
 // Class is a grapheme cluster class, by its name in the generated enum and its property in the data files (none for Other).
 type Class
 	var name as String
@@ -154,21 +139,8 @@ type Table
 	end 'categoryOf'
 end 'Table'
 
-// run is the generator, which takes no arguments.
-export function run(args StringArray) throws UnicodeError
-	for arg in args 'args'
-		throw UnicodeError.argument(arg.clone())
-	end 'args'
-	let outs = try generate() otherwise (problem) 'refused'
-		throw UnicodeError.problem(problem)
-	end 'refused'
-	try output.written(outs) otherwise (error) 'unwritten'
-		throw UnicodeError.file(error)
-	end 'unwritten'
-end 'run'
-
-// generate is every output: the grapheme table's files, then the category tables'.
-function generate() returns output.Outputs throws Problem
+// run is every output: the grapheme table's files, then the category tables'.
+export function run() returns output.Outputs throws Problem
 	let src = try output.readText(tablePath) otherwise (error) 'unread'
 		throw Problem.file(error)
 	end 'unread'
@@ -183,7 +155,7 @@ function generate() returns output.Outputs throws Problem
 		outs.push(output.Output.make(path.clone(), code: text.clone()))
 	end 'grapheme'
 	return outs
-end 'generate'
+end 'run'
 
 // readTable reads the classes and the categories from the table's text.
 function readTable(src String) returns Table throws Problem
@@ -286,14 +258,17 @@ function spanOne(cp Count) returns Span
 	return Span.make(cp < codePointCount, first: cp, last: cp)
 end 'spanOne'
 
-// fill gives each code point of a span the value v.
-function fill(mutates values ByteArray, span Span, v Byte)
+// fillLine gives each code point of a data line of the file at path the value v.
+function fillLine(mutates values ByteArray, path String, d DataLine, v Count) throws Problem
+	let span = spanOf(d.points)
+	if not span.ok then throw Problem.notCodePoints(path.clone(), line: d.line, text: d.points.clone())
+	let b = try v as Byte otherwise panic("unicode: a value past a byte")
 	var cp = span.first
 	while cp <= span.last 'points'
-		try values.set(cp, value: v) otherwise panic("unicode: a code point past the table")
+		try values.set(cp, value: b) otherwise panic("unicode: a code point past the table")
 		cp = try cp + 1 otherwise panic("unicode: a code point past a word")
 	end 'points'
-end 'fill'
+end 'fillLine'
 
 // readProperties sets the class of each code point that a data file gives a property of a class, in the order of the file.
 function readProperties(file String, table Table, mutates class ByteArray) throws Problem
@@ -301,9 +276,7 @@ function readProperties(file String, table Table, mutates class ByteArray) throw
 	for d in try dataFile(path) 'lines'
 		let c = table.classOf(d.value)
 		if c >= table.classes.count() then continue 'lines'
-		let span = spanOf(d.points)
-		if not span.ok then throw Problem.notCodePoints(path.clone(), line: d.line, text: d.points.clone())
-		fill(class, span: span, v: try c as Byte otherwise panic("unicode: a class past a byte"))
+		try fillLine(class, path: path, d: d, v: c)
 	end 'lines'
 end 'readProperties'
 
@@ -390,9 +363,7 @@ function ucdText(table Table) returns String throws Problem
 	for d in try dataFile(path) 'lines'
 		let n = table.categoryOf(d.value)
 		if n >= table.categories.count() then throw Problem.unknownCategory(path.clone(), line: d.line, name: d.value.clone())
-		let span = spanOf(d.points)
-		if not span.ok then throw Problem.notCodePoints(path.clone(), line: d.line, text: d.points.clone())
-		fill(category, span: span, v: try n as Byte otherwise panic("unicode: a category past a byte"))
+		try fillLine(category, path: path, d: d, v: n)
 	end 'lines'
 	if digit(try table.categories.count() - 1 otherwise 0) as Count >= digitEscape then throw Problem.categoryTooWide
 	var bmp = ByteArray.create(0)
