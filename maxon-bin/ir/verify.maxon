@@ -39,20 +39,70 @@ end 'verifyInto'
 // executable's data. The frame's addresses are those of its slots and boxes, which only the compiler makes; a frame area is
 // also what __Raw.frameBuffer gives the program, whose address the program may give on as any number of raw memory's. The
 // data's are those of the datums (a module constant) and what a use projects out of one.
-enum Derivation
+export enum Derivation
 	ofFrame
 	ofCaller
 	ofData
 end 'Derivation'
 
+// ParamJoin is when derivedRegs flags a block's parameter: when any value an edge passes it is flagged, which says what the
+// parameter may hold, or when every one is, which says what it must hold.
+export enum ParamJoin
+	any
+	every
+end 'ParamJoin'
+
 // derivedRegs flags each register of f whose value is an address that from says, or one past it: what an offset, an element
 // address or a block's parameter makes of one. A caller's address leads on to what is loaded from it. Where from is the data,
-// calls answers what each use does to an operand (reads is the scratch it reads the registers of an instruction into).
-function derivedRegs(f IrFunction, from Derivation, calls CallUses) returns Array with bool
+// calls answers what each use does to an operand. Joining any value is the least fixed point, from no parameter flagged.
+// Joining every value is the greatest, from every parameter flagged, so that a loop's parameter that takes itself back from
+// the latch stays flagged when its other values are; a parameter that loses its flag takes what was derived from it along.
+export function derivedRegs(f IrFunction, from Derivation, calls CallUses, join ParamJoin) returns Array with bool
 	var flags as Array with bool
 	flags = Array.create(f.regs.count())
+	if join == ParamJoin.every 'optimistic'
+		for b in 0 upto f.blocks.count() 'blocks'
+			for i in 0 upto f.blocks.get(b).paramCount 'params'
+				setRegFlag(flags, r: f.blockParam(b, i: i))
+			end 'params'
+		end 'blocks'
+	end 'optimistic'
 	var reads = RegList.create(0)
 	var edges = SuccessorVisitor.new()
+	var changed = true
+	while changed 'fixpoint'
+		changed = false
+		if join == ParamJoin.every then clearDefined(f, flags: flags)
+		deriveDefined(f, from: from, flags: flags, calls: calls, reads: reads)
+		for b in 0 upto f.blocks.count() 'blocks'
+			visitBlock(edges, f: f, b: b)
+			for e in 0 upto edges.out.count() 'edges'
+				let target = blockIndex(edges.out.get(e))
+				let start = try edges.argsStart.get(e) otherwise panic("ir: an edge without its arguments")
+				let count = try edges.argsCount.get(e) otherwise panic("ir: an edge without its arguments")
+				for i in 0 upto count 'args'
+					let param = f.blockParam(target, i: i)
+					let flagged = regFlag(flags, r: param)
+					if not flips(join, param: flagged, arg: regFlag(flags, r: f.argAt(try start + i otherwise panic("ir: an edge's arguments past memory")))) then continue 'args'
+					try flags.set(regIndex(param), value: not flagged) otherwise panic("ir: a register past the function's")
+					changed = true
+				end 'args'
+			end 'edges'
+		end 'blocks'
+	end 'fixpoint'
+	return flags
+end 'derivedRegs'
+
+// flips is whether an edge that passes a value flagged as arg to a parameter flagged as param changes the parameter's flag.
+function flips(join ParamJoin, param bool, arg bool) returns bool
+	return match join 'join'
+		any gives arg and not param
+		every gives param and not arg
+	end 'join'
+end 'flips'
+
+// deriveDefined flags, to a fixed point, the result of each instruction of f that derives what from says from what flags holds.
+function deriveDefined(f IrFunction, from Derivation, mutates flags Array with bool, calls CallUses, mutates reads RegList)
 	var changed = true
 	while changed 'fixpoint'
 		changed = false
@@ -65,22 +115,19 @@ function derivedRegs(f IrFunction, from Derivation, calls CallUses) returns Arra
 					changed = true
 				end 'derived'
 			end 'instrs'
-			visitBlock(edges, f: f, b: b)
-			for e in 0 upto edges.out.count() 'edges'
-				let target = blockIndex(edges.out.get(e))
-				let start = try edges.argsStart.get(e) otherwise panic("ir: an edge without its arguments")
-				let count = try edges.argsCount.get(e) otherwise panic("ir: an edge without its arguments")
-				for i in 0 upto count 'args'
-					let param = f.blockParam(target, i: i)
-					if regFlag(flags, r: param) or not regFlag(flags, r: f.argAt(try start + i otherwise panic("ir: an edge's arguments past memory"))) then continue 'args'
-					setRegFlag(flags, r: param)
-					changed = true
-				end 'args'
-			end 'edges'
 		end 'blocks'
 	end 'fixpoint'
-	return flags
-end 'derivedRegs'
+end 'deriveDefined'
+
+// clearDefined takes the flag of every instruction's result, keeping the parameters'.
+function clearDefined(f IrFunction, mutates flags Array with bool)
+	for b in 0 upto f.blocks.count() 'blocks'
+		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+			let dst = f.instrAt(k).dst
+			if dst != noReg then try flags.set(regIndex(dst), value: false) otherwise panic("ir: a register past the function's")
+		end 'instrs'
+	end 'blocks'
+end 'clearDefined'
 
 // derives is whether the instruction x of f gives an address that from says, given the registers flags already holds as such.
 function derives(f IrFunction, x Instr, from Derivation, flags Array with bool, calls CallUses, mutates reads RegList) returns bool
@@ -217,8 +264,8 @@ type Verifier
 	// saves below the stack pointer. A word returned by a function that lends nothing is a number to the program, which raw
 	// memory's code (__Raw.addressOf) may make of a slot of its own.
 	function frameStaysHome(mutates self, f IrFunction, lends bool)
-		let inFrame = derivedRegs(f, from: Derivation.ofFrame, calls: calls)
-		let callers = derivedRegs(f, from: Derivation.ofCaller, calls: calls)
+		let inFrame = derivedRegs(f, from: Derivation.ofFrame, calls: calls, join: ParamJoin.any)
+		let callers = derivedRegs(f, from: Derivation.ofCaller, calls: calls, join: ParamJoin.any)
 		for b in 0 upto f.blocks.count() 'blocks'
 			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 				let x = f.instrAt(k)
@@ -233,7 +280,7 @@ type Verifier
 		end 'blocks'
 	end 'frameStaysHome'
 
-	// datumsStayFrozen checks that no use of a datum (datumRegs) writes into it, changes what it reaches or takes it, and that a
+	// datumsStayFrozen checks that no use of a datum (derivedRegs of the data) writes into it, changes what it reaches or takes it, and that a
 	// function that lends nothing does not return one: a copy of a constant that an optimization took for the constant itself
 	// is lent only to what reads it. A terminator's read, but a return, is out of sight.
 	function datumsStayFrozen(mutates self, f IrFunction, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, lends bool)
@@ -243,7 +290,7 @@ type Verifier
 		end 'find'
 		if not any then return
 		calls.prepare(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
-		let datums = derivedRegs(f, from: Derivation.ofData, calls: calls)
+		let datums = derivedRegs(f, from: Derivation.ofData, calls: calls, join: ParamJoin.any)
 		for blk in 0 upto f.blocks.count() 'blocks'
 			for k in f.blocks.get(blk).first upto f.blocks.get(blk).endAt 'instrs'
 				let x = f.instrAt(k)

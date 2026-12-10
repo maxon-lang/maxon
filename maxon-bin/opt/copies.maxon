@@ -8,6 +8,13 @@
 // it and its drops there is no clobber (motion.maxon) and no drop but of a copy made on the way, whose boxes are new. Then
 // the copied value is alive and unchanged wherever the copy was, and is read in its place.
 //
+// A copy of frozen data, a module constant or what is projected out of one (ir.derivedRegs of the data, a parameter being
+// data when every value it takes is), is decided with its web as one value: the copies and block parameters it reaches
+// through edges, and every value those parameters take. Where each of those is a copy of data or a parameter of the web,
+// and the web is only lent, dropped or passed on to its own parameters, the copies are the data, which nothing writes or
+// frees, and the drops go. Each read of a copy is one its definition dominates and the data never changes, so the reads
+// alone decide, across clobbers and loops.
+//
 // A copy of a field becomes the field's value where, later in the same block, the field is dropped and stored again, and
 // from the read of the field on nothing reads the field's value but to lend it and nothing changes memory but the stores
 // and drops of other fields of the same box, which own other values. The value then has one owner, the copy, and the
@@ -16,10 +23,6 @@
 // maxLentWindow is the most instructions a lent copy's paths to its drops may hold, so the pass stays linear.
 let maxLentWindow = 256 as Count
 
-// maxDatumWindow is the most instructions a copy of a datum's paths to its drops may hold: they cross loops, whose bodies
-// the walk reads once each.
-let maxDatumWindow = 4096 as Count
-
 // noField is what fieldOf gives for an address that is not one of the base's fields.
 let noField = 0 as Count
 
@@ -27,14 +30,27 @@ export type Copies
 	// elided is how many copies the pass removed, over every function it was given.
 	export var elided as Count
 	var editor as Editor
-	// By block: how many edges enter it. By register: how many times it is read, the instruction plus 1 that defines it,
-	// whether an elision already involved it, and the register it is read as.
+	// By block: how many edges enter it. By register: the instruction plus 1 that defines it, whether an elision already
+	// involved it, the register it is read as, and of a block's parameter, its block plus 1 and its place there.
 	var preds as Array with Count
-	var reads as Array with Count
 	var defAt as Array with Count
 	var involved as Array with bool
 	var repl as ir.RegList
 	var replaced as bool
+	var paramBlock as Array with Count
+	var paramIndex as Array with Count
+	// Each read of a register: the register, where it is read and its place among the reads there, and readers, the
+	// reads of each register. A read by the terminator of block b is at f.instrs.count() + b.
+	var readRegs as Array with Count
+	var readSites as Array with Count
+	var readOperands as Array with Count
+	var readers as ir.Csr
+	// The blocks with an edge into each block, once for each such edge, from the edges' targets and sources, and where
+	// the arguments of the edges from one of them start.
+	var incoming as ir.Csr
+	var edgeTargets as Array with Count
+	var edgeSources as Array with Count
+	var starts as Array with Count
 	// The walk of one copy: the stamp of each block it entered, the blocks left to walk with the instruction to start at,
 	// the drops of the copy it found and the copies made on the way.
 	var visited as Array with Count
@@ -46,18 +62,30 @@ export type Copies
 	var blockOf as Array with Count
 	var regs as ir.RegList
 	var successors as ir.SuccessorVisitor
+	// The web of one copy of data: the registers that are data, its members, and the stamp of each register that joined it.
+	var data as Array with bool
+	var web as Array with Count
+	var inWeb as Array with Count
+	var webStamp as Count
 	// derived is the registers that a copy's insides were projected into, which projectionsOnlyRead follows.
 	var derived as ir.RegList
 	var calls as ir.CallUses
 
 	export static function new() returns Copies
-		return Copies{elided: 0, editor: Editor.new(), preds: Array.create(0), reads: Array.create(0), defAt: Array.create(0), involved: Array.create(0), repl: ir.RegList.create(0), replaced: false, visited: Array.create(0), stamp: 0, pendingBlock: Array.create(0), pendingFrom: Array.create(0), drops: Array.create(0), made: ir.RegList.create(0), blockOf: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), derived: ir.RegList.create(0), calls: ir.CallUses.new()}
+		return Copies{elided: 0, editor: Editor.new(), preds: Array.create(0), defAt: Array.create(0), involved: Array.create(0), repl: ir.RegList.create(0), replaced: false, paramBlock: Array.create(0), paramIndex: Array.create(0), readRegs: Array.create(0), readSites: Array.create(0), readOperands: Array.create(0), readers: ir.Csr.new(), incoming: ir.Csr.new(), edgeTargets: Array.create(0), edgeSources: Array.create(0), starts: Array.create(0), visited: Array.create(0), stamp: 0, pendingBlock: Array.create(0), pendingFrom: Array.create(0), drops: Array.create(0), made: ir.RegList.create(0), blockOf: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), data: Array.create(0), web: Array.create(0), inWeb: Array.create(0), webStamp: 0, derived: ir.RegList.create(0), calls: ir.CallUses.new()}
 	end 'new'
 
-	// elide removes the copies of f that are lent or moved, and gives whether it removed any. f is in SSA form.
+	// elide removes the copies of f that are of data, lent or moved, and gives whether it removed any. f is in SSA form.
 	export function elide(mutates self, mutates f ir.IrFunction, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable) returns bool
-		if not holdsCopy(f) then return false
+		if not holdsOp(f, op: ir.Opcode.opCopy) then return false
 		calls.prepare(f, tt: tt, reads: types, b: b, ft: ft, funcReads: funcReads)
+		var changed = false
+		// The parameters of a web whose copies went are data, and a copy of one, or of what it projects, is a copy of data.
+		if holdsOp(f, op: ir.Opcode.opDatum) 'data'
+			while self.elideData(f) 'rounds'
+				changed = true
+			end 'rounds'
+		end 'data'
 		self.count(f)
 		editor.begin(f)
 		for b in 0 upto f.blocks.count() 'blocks'
@@ -65,19 +93,39 @@ export type Copies
 				if f.instrAt(k).op == ir.Opcode.opCopy and not editor.isRemoved(k) 'copy'
 					let c = ir.regIndex(f.instrAt(k).dst)
 					let x = ir.regIndex(ir.copySrc(f.instrAt(k)))
-					if not (try involved.get(c) otherwise panic("involved: index out of range")) and not (try involved.get(x) otherwise panic("involved: index out of range")) 'free'
-						if self.lent(f, k: k) or self.moved(f, k: k) or self.datumLent(f, k: k) 'gone'
-							editor.remove(k)
-							try repl.set(c, value: ir.regOf(x)) otherwise panic("repl: index out of range")
-							try involved.set(c, value: true) otherwise panic("involved: index out of range")
-							try involved.set(x, value: true) otherwise panic("involved: index out of range")
-							replaced = true
-							elided = table.successor(elided)
-						end 'gone'
-					end 'free'
+					if not table.itemAt(involved, at: c) and not table.itemAt(involved, at: x) and (self.lent(f, k: k) or self.moved(f, k: k)) then self.replace(f, k: k)
 				end 'copy'
 			end 'instrs'
 		end 'blocks'
+		return self.apply(f) or changed
+	end 'elide'
+
+	// elideData removes every copy of data whose web is one value that is only lent (dataWeb), with the web's drops, and
+	// gives whether it removed any.
+	function elideData(mutates self, mutates f ir.IrFunction) returns bool
+		self.count(f)
+		data = ir.derivedRegs(f, from: ir.Derivation.ofData, calls: calls, join: ir.ParamJoin.every)
+		editor.begin(f)
+		for k in 0 upto f.instrs.count() 'instrs'
+			if f.instrAt(k).op == ir.Opcode.opCopy and self.dataWeb(f, k: k) then self.removeWeb(f)
+		end 'instrs'
+		return self.apply(f)
+	end 'elideData'
+
+	// replace removes the copy k, whose reads read what it copied.
+	function replace(mutates self, f ir.IrFunction, k Count)
+		let c = ir.regIndex(f.instrAt(k).dst)
+		let x = ir.regIndex(ir.copySrc(f.instrAt(k)))
+		editor.remove(k)
+		try repl.set(c, value: ir.regOf(x)) otherwise panic("repl: index out of range")
+		try involved.set(c, value: true) otherwise panic("involved: index out of range")
+		try involved.set(x, value: true) otherwise panic("involved: index out of range")
+		replaced = true
+		elided = table.successor(elided)
+	end 'replace'
+
+	// apply renames the reads of the removed copies and writes the edits into f, and gives whether there were any.
+	function apply(mutates self, mutates f ir.IrFunction) returns bool
 		if not editor.changed then return false
 		if replaced 'rename'
 			for k in 0 upto f.instrs.count() 'instrs'
@@ -90,19 +138,27 @@ export type Copies
 		end 'rename'
 		editor.finish(f)
 		return true
-	end 'elide'
+	end 'apply'
 
-	// count finds how many edges enter each block, how many times each register is read and where it is defined.
+	// count finds how many edges enter each block and where their arguments start, where each register is defined and read,
+	// and each block parameter's place.
 	function count(mutates self, f ir.IrFunction)
 		let blocks = f.blocks.count()
 		let nRegs = f.regs.count()
 		ir.resetCounts(preds, n: blocks)
 		ir.resetCounts(visited, n: blocks)
 		stamp = 0
-		ir.resetCounts(reads, n: nRegs)
 		ir.resetCounts(defAt, n: nRegs)
 		ir.resetFlags(involved, n: nRegs)
+		f.placeParams(paramBlock, placeOf: paramIndex)
+		ir.resetCounts(inWeb, n: nRegs)
+		webStamp = 0
 		ir.resetCounts(blockOf, n: f.instrs.count())
+		readRegs.clear()
+		readSites.clear()
+		readOperands.clear()
+		edgeTargets.clear()
+		edgeSources.clear()
 		repl.clear()
 		for r in 0 upto nRegs 'regs'
 			repl.push(ir.regOf(r))
@@ -111,7 +167,9 @@ export type Copies
 		for b in 0 upto blocks 'blocks'
 			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 				try blockOf.set(k, value: b) otherwise panic("blockOf: index out of range")
-				self.countReads(f, x: f.instrAt(k))
+				regs.clear()
+				ir.instrReads(f, x: f.instrAt(k), out: regs)
+				self.noteReads(k)
 				regs.clear()
 				ir.instrWrites(f.instrAt(k), out: regs)
 				for w in 0 upto regs.count() 'writes'
@@ -125,26 +183,27 @@ export type Copies
 			end 'instrs'
 			regs.clear()
 			ir.termReads(f, t: f.blocks.get(b).term, out: regs)
-			for i in 0 upto regs.count() 'termReads'
-				let r = ir.regIndex(regs.get(i))
-				table.countUp(reads, at: r)
-			end 'termReads'
+			self.noteReads(f.instrs.count() + b)
 			ir.visitBlock(successors, f: f, b: b)
 			for e in 0 upto successors.out.count() 'edges'
 				let t = ir.blockIndex(successors.out.get(e))
 				table.countUp(preds, at: t)
+				edgeTargets.push(t)
+				edgeSources.push(b)
 			end 'edges'
 		end 'blocks'
+		readers.buildIndexes(readRegs, nodes: nRegs)
+		incoming.build(edgeTargets, targets: edgeSources, nodes: blocks)
 	end 'count'
 
-	function countReads(mutates self, f ir.IrFunction, x ir.Instr)
-		regs.clear()
-		ir.instrReads(f, x: x, out: regs)
+	// noteReads records the reads in regs as made at site.
+	function noteReads(mutates self, site Count)
 		for i in 0 upto regs.count() 'reads'
-			let r = ir.regIndex(regs.get(i))
-			table.countUp(reads, at: r)
+			readRegs.push(ir.regIndex(regs.get(i)))
+			readSites.push(site)
+			readOperands.push(i)
 		end 'reads'
-	end 'countReads'
+	end 'noteReads'
 
 	// readsOf is how many times the instruction x reads the register r.
 	function readsOf(mutates self, f ir.IrFunction, x ir.Instr, r Count) returns Count
@@ -212,65 +271,123 @@ export type Copies
 				end 'edges'
 			end 'onward'
 		end 'paths'
-		if seen != (try reads.get(c) otherwise panic("reads: index out of range")) or drops.count() == 0 then return false
+		if seen != readers.rowLength(c) or drops.count() == 0 then return false
 		for i in 0 upto drops.count() 'drops'
 			editor.remove(drops.get(i))
 		end 'drops'
 		return true
 	end 'lent'
 
-	// datumLent is whether the copy k copies a datum, the frozen words of a module constant, which nothing writes or frees,
-	// and every use of it on every path to its drops only reads or projects it, as a call whose parameter only reads it does:
-	// then it is the datum, wherever it is read, across clobbers and loops, as a `let` bound to a function that returns a
-	// module constant is. Where it is, its drops are removed.
-	function datumLent(mutates self, f ir.IrFunction, k Count) returns bool
-		let copy = f.instrAt(k)
-		let x = ir.regIndex(ir.copySrc(copy))
-		let at = table.itemAt(defAt, at: x)
-		if at == 0 or f.instrAt(at - 1).op != ir.Opcode.opDatum then return false
-		let c = ir.regIndex(copy.dst)
-		self.startWalk(k)
-		var seen = 0 as Count
-		var budget = maxDatumWindow
-		while pendingBlock.count() > 0 'paths'
-			let b = pendingBlock.pop()
-			let from = try pendingFrom.pop() otherwise panic("opt: an empty walk")
-			let block = f.blockAt(b)
-			var dropped = false
-			for j in from upto block.endAt 'instrs'
-				if editor.isRemoved(j) then continue 'instrs'
-				if budget == 0 or j == k then return false
-				budget = budget - 1
-				let y = f.instrAt(j)
-				let n = self.readsOf(f, x: y, r: c)
-				if n > 0 'reads'
-					seen = try seen + n otherwise panic("opt: a count past memory")
-					if y.op == ir.Opcode.opDrop 'drop'
-						drops.push(j)
-						dropped = true
-						break 'instrs'
-					end 'drop'
-					if not self.lendsAll(f, x: y, r: c) then return false
-				end 'reads'
-				let fail = ir.failTarget(y)
-				if fail != ir.noBlock then self.enterAny(f, t: ir.blockIndex(fail))
-			end 'instrs'
-			if not dropped 'onward'
-				if not self.goesOn(f, b: b, c: c) then return false
-				ir.visitBlock(successors, f: f, b: b)
-				let targets = successors.out.clone()
-				for t in targets 'edges'
-					self.enterAny(f, t: ir.blockIndex(t))
-				end 'edges'
-			end 'onward'
-		end 'paths'
-		if seen != table.itemAt(reads, at: c) or drops.count() == 0 then return false
-		if not self.projectionsOnlyRead(f, c: c) then return false
-		for d in drops 'drops'
-			editor.remove(d)
-		end 'drops'
+	// dataWeb is whether the copy k is a copy of data whose web is one value that is only lent: every value a parameter of the
+	// web takes is a copy of data or a parameter of the web, every read of a member lends it, drops it or passes it on an
+	// edge, and what is projected out of a member is only read. web holds the members.
+	function dataWeb(mutates self, f ir.IrFunction, k Count) returns bool
+		webStamp = table.successor(webStamp)
+		web.clear()
+		let c = ir.regIndex(f.instrAt(k).dst)
+		if not self.copiesData(f, r: c) or not self.joinWeb(c) then return false
+		var at = 0 as Count
+		while at < web.count() 'members'
+			let m = web.get(at)
+			at = at + 1
+			if not self.lendsWhole(f, m: m) then return false
+			let home = table.itemAt(paramBlock, at: m)
+			if home != 0 and not self.takesWeb(f, b: home - 1, i: table.itemAt(paramIndex, at: m)) then return false
+		end 'members'
+		for w in 0 upto web.count() 'projections'
+			if not self.projectionsOnlyRead(f, c: try web.get(w) otherwise panic("web: index out of range")) then return false
+		end 'projections'
 		return true
-	end 'datumLent'
+	end 'dataWeb'
+
+	// copiesData is whether the register r is defined by a copy, not removed, of a register that is data and that no
+	// elision involved.
+	function copiesData(f ir.IrFunction, r Count) returns bool
+		let at = table.itemAt(defAt, at: r)
+		if at == 0 then return false
+		let k = at - 1
+		if f.instrAt(k).op != ir.Opcode.opCopy or editor.isRemoved(k) then return false
+		let x = ir.regIndex(ir.copySrc(f.instrAt(k)))
+		return table.itemAt(data, at: x) and not table.itemAt(involved, at: x)
+	end 'copiesData'
+
+	// joinWeb adds the register r to the web, once, and gives whether it may join: one that an elision involved may not.
+	function joinWeb(mutates self, r Count) returns bool
+		if table.itemAt(inWeb, at: r) == webStamp then return true
+		if table.itemAt(involved, at: r) then return false
+		table.setItemAt(inWeb, at: r, value: webStamp)
+		web.push(r)
+		return true
+	end 'joinWeb'
+
+	// lendsWhole is whether every read of the member m lends it, drops it, or passes it on an edge, whose parameter joins the
+	// web.
+	function lendsWhole(mutates self, f ir.IrFunction, m Count) returns bool
+		let instrs = f.instrs.count()
+		for e in readers.rowStart(m) upto readers.rowEnd(m) 'reads'
+			let i = readers.entryAt(e)
+			let site = table.itemAt(readSites, at: i)
+			if site >= instrs 'term'
+				if not self.passesOn(f, b: site - instrs, m: m) then return false
+				continue 'reads'
+			end 'term'
+			if editor.isRemoved(site) or f.instrAt(site).op == ir.Opcode.opDrop then continue 'reads'
+			if not lendsTo(ir.operandUse(f, x: f.instrAt(site), operand: ir.Operand.read(table.itemAt(readOperands, at: i)), calls: calls)) then return false
+		end 'reads'
+		return true
+	end 'lendsWhole'
+
+	// passesOn is whether the terminator of block b reads the member m only as the argument of an edge, and the parameter
+	// it is passed to joins the web.
+	function passesOn(mutates self, f ir.IrFunction, b Count, m Count) returns bool
+		let r = ir.regOf(m)
+		let decides = match f.blockAt(b).term.kind 'kind'
+			termNone gives panic("opt: a block of {f.name} has no terminator")
+			termJump or
+			termTrap gives false
+			termBranch gives ir.branchCond(f.blockAt(b).term) == r
+			termSwitch gives ir.switchValue(f.blockAt(b).term) == r
+			termRet or
+			termThrow gives true
+		end 'kind'
+		if decides then return false
+		ir.visitBlock(successors, f: f, b: b)
+		for e in 0 upto successors.out.count() 'edges'
+			let target = ir.blockIndex(successors.outAt(e))
+			for j in 0 upto successors.argsCountAt(e) 'args'
+				if successors.argAt(f, e: e, j: j) == r and not self.joinWeb(ir.regIndex(f.blockParam(target, i: j))) then return false
+			end 'args'
+		end 'edges'
+		return true
+	end 'passesOn'
+
+	// takesWeb is whether every edge into block b passes its parameter i a copy of data or a parameter, which joins the web.
+	function takesWeb(mutates self, f ir.IrFunction, b Count, i Count) returns bool
+		starts.clear()
+		for e in incoming.rowStart(b) upto incoming.rowEnd(b) 'sources'
+			ir.argsInto(successors, f: f, from: incoming.entryAt(e), into: b, starts: starts)
+		end 'sources'
+		for k in 0 upto starts.count() 'edges'
+			let s = try starts.get(k) otherwise panic("starts: index out of range")
+			let arg = ir.regIndex(f.argAt(try s + i otherwise panic("opt: an edge's arguments past memory")))
+			if table.itemAt(paramBlock, at: arg) == 0 and not self.copiesData(f, r: arg) then return false
+			if not self.joinWeb(arg) then return false
+		end 'edges'
+		return true
+	end 'takesWeb'
+
+	// removeWeb removes the copies of the web, whose reads read the data each copied, and the drops of its members.
+	function removeWeb(mutates self, f ir.IrFunction)
+		let instrs = f.instrs.count()
+		for w in 0 upto web.count() 'members'
+			let m = try web.get(w) otherwise panic("web: index out of range")
+			for e in readers.rowStart(m) upto readers.rowEnd(m) 'reads'
+				let site = table.itemAt(readSites, at: readers.entryAt(e))
+				if site < instrs and not editor.isRemoved(site) and f.instrAt(site).op == ir.Opcode.opDrop then editor.remove(site)
+			end 'reads'
+			if table.itemAt(paramBlock, at: m) == 0 then self.replace(f, k: table.predecessor(table.itemAt(defAt, at: m)))
+		end 'members'
+	end 'removeWeb'
 
 	// projectionsOnlyRead is whether every value that a use projects out of register c (ir.OperandUse.projects), and out of
 	// those in turn, is only read or projected again: never written through, given to what changes or keeps it, or passed
@@ -278,35 +395,30 @@ export type Copies
 	// only projects it: `var mine = CONST` and then `mine.names.push(x)` reads the copy only to project its array, which the
 	// push changes.
 	function projectionsOnlyRead(mutates self, f ir.IrFunction, c Count) returns bool
+		let instrs = f.instrs.count()
 		derived.clear()
 		derived.push(ir.regOf(c))
 		var at = 0 as Count
 		while at < derived.count() 'regs'
-			let r = derived.get(at)
+			let r = ir.regIndex(derived.get(at))
 			let inner = at > 0
 			at = at + 1
-			for k in 0 upto f.instrs.count() 'instrs'
-				if editor.isRemoved(k) then continue 'instrs'
-				let y = f.instrAt(k)
-				regs.clear()
-				ir.instrReads(f, x: y, out: regs)
-				for i in 0 upto regs.count() 'places'
-					if regs.get(i) != r then continue 'places'
-					let use = ir.operandUse(f, x: y, operand: ir.Operand.read(i), calls: calls)
-					if use == ir.OperandUse.projects 'projects'
-						if y.dst != ir.noReg and not derived.contains(y.dst) then derived.push(y.dst)
-					end 'projects' else if inner and use != ir.OperandUse.reads 'other'
-						return false
-					end 'other'
-				end 'places'
-			end 'instrs'
-			if inner 'ends'
-				for b in 0 upto f.blocks.count() 'blocks'
-					regs.clear()
-					ir.termReads(f, t: f.blocks.get(b).term, out: regs)
-					if regs.contains(r) then return false
-				end 'blocks'
-			end 'ends'
+			for e in readers.rowStart(r) upto readers.rowEnd(r) 'reads'
+				let i = readers.entryAt(e)
+				let site = table.itemAt(readSites, at: i)
+				if site >= instrs 'term'
+					if inner then return false
+					continue 'reads'
+				end 'term'
+				if editor.isRemoved(site) then continue 'reads'
+				let y = f.instrAt(site)
+				let use = ir.operandUse(f, x: y, operand: ir.Operand.read(table.itemAt(readOperands, at: i)), calls: calls)
+				if use == ir.OperandUse.projects 'projects'
+					if y.dst != ir.noReg and not derived.contains(y.dst) then derived.push(y.dst)
+				end 'projects' else if inner and use != ir.OperandUse.reads 'other'
+					return false
+				end 'other'
+			end 'reads'
 		end 'regs'
 		return true
 	end 'projectionsOnlyRead'
@@ -333,14 +445,6 @@ export type Copies
 		let kind = f.blockAt(b).term.kind
 		return kind != ir.TermKind.termRet and kind != ir.TermKind.termThrow
 	end 'goesOn'
-
-	// enterAny queues block t on the walk of a copy of a datum, once, by whichever edge reaches it first.
-	function enterAny(mutates self, f ir.IrFunction, t Count)
-		if table.itemAt(visited, at: t) == stamp then return
-		try visited.set(t, value: stamp) otherwise panic("opt: a block past the function's")
-		pendingBlock.push(t)
-		pendingFrom.push(f.blockAt(t).first)
-	end 'enterAny'
 
 	// enter queues block t on the walk of a lent copy, which only the walk's own edge may enter.
 	function enter(mutates self, f ir.IrFunction, t Count) returns bool
@@ -428,10 +532,10 @@ function lendsTo(use ir.OperandUse) returns bool
 	return use == ir.OperandUse.reads or use == ir.OperandUse.projects
 end 'lendsTo'
 
-// holdsCopy is whether f copies anything.
-function holdsCopy(f ir.IrFunction) returns bool
+// holdsOp is whether an instruction of f is an op.
+function holdsOp(f ir.IrFunction, op ir.Opcode) returns bool
 	for k in 0 upto f.instrs.count() 'instrs'
-		if f.instrs.get(k).op == ir.Opcode.opCopy then return true
+		if f.instrs.get(k).op == op then return true
 	end 'instrs'
 	return false
-end 'holdsCopy'
+end 'holdsOp'

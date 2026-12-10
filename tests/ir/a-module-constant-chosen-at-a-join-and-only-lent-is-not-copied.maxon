@@ -1,0 +1,86 @@
+// A module constant chosen at a join, by an if, a match or a loop that chooses again, reaches the join as a copy from each
+// arm. Where every value the join takes is such a copy and the joined value is only lent and dropped, the copies and the
+// join are one value, the constants' frozen data itself, as the curves and their generator tables are chosen by name. A
+// join that also takes a value built at run time, or a value that is changed, keeps its copies, and the constant stays
+// as it was.
+// expect-ir: leftOf has no copy
+// expect-ir: leftOf has some datum
+// expect-ir: loopOf has no copy
+// expect-ir: pickThree has no copy
+// expect-ir: mixedOf has some copy
+// expect-ir: pushedOf has some copy
+
+typealias Words = Array with Count
+
+type Pair
+	export var left as Count
+	export var names as Words
+
+	static function create(left Count, consumes names Words) returns Pair
+		return Pair{left: left, names: names}
+	end 'create'
+end 'Pair'
+
+enum Which
+	one
+	two
+	three
+end 'Which'
+
+let first = Pair.create(3, names: Words from [1, 2])
+
+let second = Pair.create(5, names: Words from [7])
+
+let third = Pair.create(11, names: Words from [4, 4, 4])
+
+function pick(which bool) returns Pair
+	if which then return first
+	return second
+end 'pick'
+
+function leftOf(which bool) returns Count
+	let p = pick(which)
+	return p.left
+end 'leftOf'
+
+function loopOf(which bool, n Count) returns Count
+	var p = pick(which)
+	var sum = 0 as Count
+	for i in 0 upto n 'each'
+		sum = try sum + p.left otherwise 0
+		if i == 3 then p = pick(not which)
+	end 'each'
+	return sum
+end 'loopOf'
+
+function pickThree(w Which) returns Count
+	let p = match w 'which'
+		one gives first
+		two gives second
+		three gives third
+	end 'which'
+	return try p.left + p.names.count() otherwise 0
+end 'pickThree'
+
+function mixedOf(which bool, left Count) returns Count
+	var p as Pair
+	if which 'constant'
+		p = first
+	end 'constant' else 'built'
+		p = Pair.create(left, names: Words from [left])
+	end 'built'
+	return try p.left + p.names.count() otherwise 0
+end 'mixedOf'
+
+function pushedOf(which bool) returns Count
+	var p = pick(which)
+	p.names.push(1)
+	return p.names.count()
+end 'pushedOf'
+
+function main() returns ExitCode
+	print("{leftOf(true)} {leftOf(false)} {loopOf(true, n: 6)} {pickThree(Which.one)} {pickThree(Which.three)} {mixedOf(true, left: 2)} {mixedOf(false, left: 2)} {pushedOf(true)} {pushedOf(true)}\n")
+	return 0
+end 'main'
+
+//> 3 5 22 5 14 5 3 3 3
