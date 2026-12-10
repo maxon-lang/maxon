@@ -147,7 +147,7 @@ lane but the two others, `linux-x64-fuzz` runs `./tools/gate.sh check --part=fuz
 every unit of the table of every target ("Tests") for `x64-windows`, `arm64-linux` and `arm64-macos` (`compiles for ...`, the `cross` lane), which are about
 a third of the whole gate's time on this runner. A part other than `main` leaves out the steps before the suites (the generators and the library's regeneration), names each step it leaves
 out, and builds the compiler from the seed. One job of the whole gate took 26 to 30 minutes and timed out at 30; the parts are expected to take about 11, 6 and 13, and `linux-x64` keeps the timeout of 40 that was set with the split until the runs show them. `arm64-compiler`
-(`ubuntu-latest`) builds the compiler from the seed (`./tools/gate.sh compiler`), has it build itself for `arm64-linux`, and keeps that executable as an artifact; it
+(`ubuntu-latest`, the workflow `.github/workflows/arm64-compiler.yml`, which `nightly-fuzz.yml` calls too) builds the compiler from the seed (`./tools/gate.sh compiler`), has it build itself for `arm64-linux`, and keeps that executable as an artifact; it
 does not wait for the gate, since the workflow fails if the gate does. `linux-arm64` (`ubuntu-24.04-arm`,
 GitHub's native arm64 Linux runner) starts when it has ended, and runs that compiler natively with
 `./tools/gate.sh suites bin/maxon-arm64-linux`, which builds `tools/gate/` with that compiler: arm64 Linux has no seed, so `gate check`, `build`, `compiler` and every other command but `suites` refuse there,
@@ -175,23 +175,39 @@ arm64 Linux has no seed to hold. The runner's Defender has real-time
 protection off, so nothing scans the executables the gate builds; its git converts line endings and the job turns that off first. The jobs are
 expected to take about 21 and 14 minutes on the runner's 2 cores, the spec tests a fifth of the first (timeouts 40 and 30). A job fails on the step that fails, with the gate's own output.
 
-CI's verdict on a commit is not GitHub's conclusion of the run: the job `verdict`, which runs last in every run but a pull
-request's, reads the record of each job of the attempt (`tools/scripts/ci-verdict.sh`) and publishes the commit status
-`ci/main-verdict` on the run's commit. The verdict is:
+A run's verdict is not GitHub's conclusion of it. Every workflow but `ci-rerun.yml` (below) ends in the job `verdict`, the same
+lines in each: it runs last whatever ran before it (`if: always()`, `needs:` every other job, `ubuntu-latest`), reads the record
+of each job of the attempt (`tools/scripts/ci-verdict.sh report`) and writes the verdict as one annotation on the run. The verdict is:
 
-- **red** (`failure`) when a lane failed, timed out, or was cancelled after a runner took it;
+- **red** (`failure`) when a lane failed, timed out, or was cancelled after a runner took it: the annotation `Red` names those lanes;
 - **undecided** when the only gaps are lanes GitHub never gave a runner: a job cancelled with no runner and no step. Its arm64
-  macOS pool gives up on a job it could not place after about fifteen minutes, and GitHub's conclusion counts that run as failed;
+  macOS pool gives up on a job it could not place after about fifteen minutes, and GitHub's conclusion counts that run as failed.
+  The annotation `Never placed` names the lanes and the re-run that is due, or why none follows;
 - **green** (`success`) otherwise.
 
+The job `verdict` exits 0 whatever the verdict, since the lanes' own conclusions already make the run red. While it runs it is no
+lane of its own attempt; once it has ended it is one like any other, so a run whose job `verdict` GitHub never placed is undecided.
+In `ci.yml` the job also publishes the verdict as the commit status `ci/main-verdict` on the run's commit (`publish`, which is
+`report` and the status), but not for a pull request's run, which tests a merge rather than the commit; that status and the issue
+of a red main (below) are `ci.yml`'s alone. A workflow that only another calls (`arm64-compiler.yml`, `on: workflow_call`) runs
+inside its caller's run, and has neither the job nor a place in `ci-rerun.yml`'s list. `tools/scripts/test-workflows.sh`, in
+`linux-x64`'s helper tests, holds every workflow to this: it fails when a workflow lacks the job `verdict` or has another shape of
+it, when one is missing from `ci-rerun.yml`'s list, when a second `workflow_run` workflow appears, when an action is pinned at two
+versions (every workflow pins `actions/checkout@v5`, `actions/upload-artifact@v6` and `actions/download-artifact@v7`, the Node 24
+releases), and when an `upload-artifact` step does not overwrite, as a re-run of its job meets the artifact its first attempt kept.
+
 An undecided verdict is `pending` while `.github/workflows/ci-rerun.yml` will still re-run its lanes, and `error` once it will not.
-`ci-rerun.yml` starts when a run of a push to `main` or `release/**` ends, and re-runs the failed jobs of an attempt whose verdict is
-undecided: at most three times, so the fourth attempt is final, and never while a newer run of the branch exists, since a re-run
-joins the branch's concurrency group and would replace that run. It decides by the same script as the status, so a `pending`
-status is one a re-run follows; a newer run that appears between the two leaves the status `pending`, and `ci-green.sh` asks
-the script again once the run has ended. An attempt cancelled before GitHub created any of its jobs is **unstarted**: on
-`main` it is a run that a newer push replaced while it waited, or a re-run replaced the same way, which ran nothing, the job
-`verdict` included, so it publishes no status. It gives no verdict and has nothing to re-run: `ci-rerun.yml` ends without a
+`ci-rerun.yml` starts when a run of any other workflow ends (`workflow_run`, whose list names each), and re-runs the failed jobs of
+an attempt whose verdict is undecided: for a run of this repository's own commits, whatever the event (a push to any branch, a
+schedule, `workflow_dispatch`, a release, a pull request from a branch of this repository), and never for a fork's; at most three
+times, so the fourth attempt is final; and never while a newer run of the branch or a newer attempt exists, since a re-run joins
+the branch's concurrency group and would replace that run. A scheduled night that a newer night follows is therefore reported as
+never placed, not re-run. `ci-rerun.yml` has no job `verdict`: nothing re-runs it, and its own failure is the red signal. It
+decides by the same script as the verdict, so a `pending` verdict is one a re-run follows; a newer run that appears between the
+two leaves `ci/main-verdict` `pending`, and `ci-green.sh` asks the script again once the run has ended. An attempt cancelled
+before GitHub created any of its jobs is **unstarted**: it is a run that its concurrency group replaced while it waited, on
+`main` a run that a newer push replaced, or a re-run replaced the same way, which ran nothing, the job `verdict` included, so it
+reports nothing. It gives no verdict and has nothing to re-run: `ci-rerun.yml` ends without a
 re-run, and the script reads its state as `error`, since the run that replaced it decides. An attempt with no lane that was
 not cancelled is refused, and fails the workflow that asked.
 
@@ -203,9 +219,11 @@ waits on `pending` and fails at once on `error`, which re-running the failed job
 
 `.github/workflows/nightly-fuzz.yml` runs `fuzz --native` every night, and on demand over a range given as `start` and `count`, on
 arm64 macOS and arm64 Linux. By default a night runs 20,000 seeds from the days since 2026-01-01 times 20,000, so no two nights
-run the same seeds. Its `prepare` job (`macos-latest`) decides the range, which it prints in its log and summary, and builds the
-arm64 Linux compiler as `arm64-compiler` does in `ci.yml`. Then `macos-arm64` builds its compiler from the seed and `linux-arm64` takes
-that one, and each builds `tools/fuzzshards/` with it and runs `bin/fuzzshards maxon-bin/.maxon/maxon <start> <count> --native`. The program splits the range into one
+run the same seeds. Its `prepare` job (`ubuntu-latest`) decides the range, which it prints in its log and summary, from the day
+GitHub created the run rather than the clock's, so that a re-run after midnight UTC fuzzes the same seeds; its `arm64-compiler`
+job builds the arm64 Linux compiler by `arm64-compiler.yml`, as `ci.yml` does. Then `macos-arm64` builds its compiler from the seed
+(`./tools/gate.sh compiler`) and `linux-arm64` takes the cross-built one in the same place, and each builds `tools/fuzzshards/`
+with it and runs `bin/fuzzshards maxon-bin/.maxon/maxon <start> <count> --native`. The program splits the range into one
 `fuzz --seed=S --count=M --keep=DIR` process per core (`FUZZ_SHARDS`, `FUZZ_OUT`) and waits for all of them. It fails when one
 does, and names the lowest failing seed and the command that reproduces it in the job's summary. The job keeps the failing
 programs as an artifact. The workflow reads the repository and writes nothing to it, and it runs the same locally, as in

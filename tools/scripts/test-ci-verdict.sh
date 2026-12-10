@@ -70,6 +70,12 @@ unplaced_both="$(jobs_file unplaced-both.json "$(never_acquired macos-arm64)" "$
 unplaced_and_failed="$(jobs_file unplaced-and-failed.json "$(never_acquired macos-arm64)" "$(lane linux-x64 failure 1000023739 6)" "$(verdict_running)")"
 unplaced_dependency="$(jobs_file unplaced-dependency.json "$(never_acquired arm64-compiler)" "$(lane linux-arm64 skipped null 0)" "$(verdict_running)")"
 unplaced_verdict_done="$(jobs_file unplaced-verdict-done.json "$(never_acquired macos-arm64)" "$(lane verdict success 1000023750 3)")"
+verdict_unplaced="$(jobs_file verdict-unplaced.json "$(lane linux-x64 success 1000023739 6)" "$(lane macos-arm64 success 1000023559 6)" "$(never_acquired verdict)")"
+verdict_failed="$(jobs_file verdict-failed.json "$(lane linux-x64 success 1000023739 6)" "$(lane verdict failure 1000023750 3)")"
+no_verdict_job="$(jobs_file no-verdict-job.json "$(lane linux-x64 success 1000023739 6)" "$(lane linux-arm64 skipped null 0)")"
+# The jobs of nightly-fuzz's first attempts of Dec 7, 9 and 10 (runs 47832141700, 48354358054 and 48615218196): GitHub never
+# placed `prepare`, both lanes were skipped for it, and the workflow had no job `verdict`.
+nightly="$(jobs_file nightly.json "$(never_acquired prepare)" "$(lane linux-arm64 skipped null 0)" "$(lane macos-arm64 skipped null 0)")"
 unfinished="$(jobs_file unfinished.json "$(job linux-x64 in_progress null 1000023739 2)" "$(verdict_running)")"
 unhandled="$(jobs_file unhandled.json "$(lane linux-x64 action_required 0 0)" "$(verdict_running)")"
 only_verdict="$(jobs_file only-verdict.json "$(verdict_running)")"
@@ -86,7 +92,11 @@ assert_eq "$(classified "$unplaced")" "undecided	macos-arm64" "a lane GitHub nev
 assert_eq "$(classified "$unplaced_both")" "undecided	macos-arm64, macos-arm64-cross" "two lanes GitHub never placed"
 assert_eq "$(classified "$unplaced_and_failed")" "red	linux-x64" "a lane never placed beside a failed one"
 assert_eq "$(classified "$unplaced_dependency")" "undecided	arm64-compiler" "a lane skipped because its dependency was never placed"
-assert_eq "$(classified "$unplaced_verdict_done")" "undecided	macos-arm64" "the verdict job is no lane once it has finished"
+assert_eq "$(classified "$unplaced_verdict_done")" "undecided	macos-arm64" "a finished verdict job that passed changes nothing"
+assert_eq "$(classified "$verdict_unplaced" failure)" "undecided	verdict" "a completed run whose verdict job was never placed has a gap"
+assert_eq "$(classified "$verdict_failed" failure)" "red	verdict" "a finished verdict job that failed is a red lane"
+assert_eq "$(classified "$no_verdict_job" success)" "green	" "a run with no verdict job is classified by its lanes"
+assert_eq "$(classified "$nightly" failure)" "undecided	prepare" "a nightly whose prepare was never placed"
 assert_eq "$(classified "$no_job" cancelled)" "unstarted	" "an attempt cancelled before any job was created"
 assert_eq "$(classified "$unplaced" cancelled)" "undecided	macos-arm64" "a cancelled attempt that has jobs is classified by them"
 
@@ -120,11 +130,11 @@ for refused in "amber 1 yes no" "green x yes no" "green 1 maybe no" "green 1 yes
 	fi
 done
 
-assert_eq "$(rerun_eligible push main true)" yes "a push to main"
-assert_eq "$(rerun_eligible push release/0.3.0 true)" yes "a push to a release branch"
-assert_eq "$(rerun_eligible push cloud/x true)" no "a push to a cloud branch"
-assert_eq "$(rerun_eligible workflow_dispatch main true)" no "a dispatched run"
-assert_eq "$(rerun_eligible push main false)" no "a push of another repository"
+assert_eq "$(rerun_eligible true)" yes "a run of this repository's commits"
+assert_eq "$(rerun_eligible false)" no "a fork's run"
+if (rerun_eligible maybe) >/dev/null 2>&1; then
+	fail "rerun_eligible maybe must be refused"
+fi
 
 # GitHub, from fixtures, first on PATH so that ci-green.sh's calls reach it too: a GET answers with its endpoint's fixture
 # through the caller's jq, a POST is recorded. gh's own jq ends a line with a bare newline, which jq on Windows does not.
@@ -197,19 +207,50 @@ stage_run push main 3 o/r no
 expect_state 3 pending "never placed, third attempt"
 stage_run push main 4 o/r no
 expect_state 4 error "never placed, fourth attempt"
-assert_eq "$Description" "undecided: macos-arm64 got no runner; re-run the failed jobs or push again" "the description of a final undecided attempt"
+assert_eq "$Description" "undecided: macos-arm64 got no runner after 3 re-runs; re-run the failed jobs" "the description of an attempt past the bound"
 stage_run push main 1 o/r yes
 expect_state 1 error "never placed, a newer run on the branch"
+assert_eq "$Description" "undecided: macos-arm64 got no runner; a newer run or attempt decides, so no re-run follows" "the description of a superseded attempt"
 stage_run push main 2 o/r no
 expect_state 1 error "never placed, a newer attempt of the run"
 stage_run push release/0.3.0 1 o/r no
 expect_state 1 pending "never placed on a release branch"
 stage_run push cloud/x 1 o/r no
-expect_state 1 error "never placed on a branch ci-rerun.yml does not re-run"
+expect_state 1 pending "never placed in a push to a cloud branch"
+stage_run schedule main 1 o/r no
+expect_state 1 pending "never placed in a scheduled run"
 stage_run workflow_dispatch main 1 o/r no
-expect_state 1 error "never placed in a dispatched run"
+expect_state 1 pending "never placed in a dispatched run"
+stage_run release v0.3.0 1 o/r no
+expect_state 1 pending "never placed in a release's run"
+stage_run pull_request cloud/x 1 o/r no
+expect_state 1 pending "never placed in a pull request from a branch of this repository"
+stage_run pull_request patch-1 1 fork/r no
+expect_state 1 error "never placed in a fork's pull request"
+assert_eq "$Description" "undecided: macos-arm64 got no runner; a fork's run is not re-run: re-run the failed jobs" "the description of a fork's undecided attempt"
 stage_run push main 1 fork/r no
 expect_state 1 error "never placed in another repository's push"
+
+export STUB_JOBS="$nightly"
+stage_run schedule main 1 o/r no completed
+stage_attempt '"failure"'
+expect_state 1 pending "a nightly whose prepare was never placed, first attempt"
+assert_eq "$Description" "undecided: prepare got no runner; re-run 1 of 3 is due" "the description of the nightly's first attempt"
+stage_run schedule main 3 o/r no completed
+stage_attempt '"failure"'
+expect_state 3 pending "the nightly's third attempt"
+stage_run schedule main 4 o/r no completed
+stage_attempt '"failure"'
+expect_state 4 error "the nightly's fourth attempt"
+stage_run schedule main 1 o/r yes completed
+stage_attempt '"failure"'
+expect_state 1 error "a nightly that a newer night supersedes"
+rerun o/r 7 1 >/dev/null
+assert_eq "$(cat "$calls")" "" "a superseded nightly is not re-run"
+stage_run schedule main 1 o/r no completed
+stage_attempt '"failure"'
+rerun o/r 7 1 >/dev/null
+assert_eq "$(cat "$calls")" "POST repos/o/r/actions/runs/7/rerun-failed-jobs" "a nightly whose prepare was never placed is re-run"
 
 export STUB_JOBS="$unplaced_and_failed"
 stage_run push main 1 o/r no
@@ -220,10 +261,40 @@ stage_run push main 1 o/r no
 expect_state 1 success "green"
 assert_eq "$Description" "green" "the description of a green attempt"
 
+outputs="$work/outputs"
+
+# The annotation `report` writes and the step output it leaves.
+expect_report() {
+	local attempt="$1" want="$2" state="$3" label="$4"
+	: >"$outputs"
+	assert_eq "$(GITHUB_OUTPUT="$outputs" bash tools/scripts/ci-verdict.sh report o/r 7 "$attempt")" "$want" "$label"
+	assert_eq "$(cat "$outputs")" "state=$state" "$label: the step output"
+	assert_eq "$(cat "$calls")" "" "$label: report posts nothing"
+}
+
+export STUB_JOBS="$unplaced_and_failed"
+stage_run push main 1 o/r no
+expect_report 1 "::error title=Red::red: linux-x64" failure "report of a red attempt"
 export STUB_JOBS="$unplaced"
 stage_run push main 1 o/r no
-assert_eq "$(publish o/r 7 1 2>/dev/null)" pending "publish prints the state"
+expect_report 1 "::warning title=Never placed::undecided: macos-arm64 got no runner; re-run 1 of 3 is due" pending "report of an attempt whose re-run is due"
+stage_run push main 4 o/r no
+expect_report 4 "::error title=Never placed::undecided: macos-arm64 got no runner after 3 re-runs; re-run the failed jobs" error "report of an attempt past the bound"
+export STUB_JOBS="$green"
+stage_run push main 1 o/r no
+expect_report 1 "::notice title=Green::green" success "report of a green attempt"
+stage_run push main 1 o/r no
+assert_eq "$(env -u GITHUB_OUTPUT bash tools/scripts/ci-verdict.sh report o/r 7 1)" "::notice title=Green::green" "report outside Actions"
+
+export STUB_JOBS="$unplaced"
+stage_run push main 1 o/r no
+: >"$outputs"
+assert_eq "$(GITHUB_OUTPUT="$outputs" bash tools/scripts/ci-verdict.sh publish o/r 7 1 2>/dev/null)" "::warning title=Never placed::undecided: macos-arm64 got no runner; re-run 1 of 3 is due" "publish reports"
+assert_eq "$(cat "$outputs")" "state=pending" "publish leaves the step output"
 assert_eq "$(cat "$calls")" "POST repos/o/r/statuses/abc123 state=pending context=ci/main-verdict target_url=https://github.com/o/r/actions/runs/7 description=undecided: macos-arm64 got no runner; re-run 1 of 3 is due" "publish posts the status"
+stage_run pull_request cloud/x 1 o/r no
+assert_eq "$(publish o/r 7 1 2>/dev/null)" "::warning title=Never placed::undecided: macos-arm64 got no runner; re-run 1 of 3 is due" "publish reports a pull request's run"
+assert_eq "$(cat "$calls")" "" "publish posts no status for a pull request's run"
 
 stage_run push main 1 o/r no
 rerun o/r 7 1 >/dev/null
@@ -243,7 +314,7 @@ export STUB_JOBS="$no_job"
 stage_run push main 1 o/r yes completed
 stage_attempt '"cancelled"'
 expect_state 1 error "an attempt a newer push replaced before any job ran"
-assert_eq "$Description" "no verdict: cancelled before any job ran (a newer push replaced it, or it was cancelled by hand)" "the description of an unstarted attempt"
+assert_eq "$Description" "no verdict: cancelled before any job ran (a newer run replaced it, or it was cancelled by hand)" "the description of an unstarted attempt"
 rerun o/r 7 1 >/dev/null
 assert_eq "$(cat "$calls")" "" "an unstarted attempt is not re-run"
 stage_run push main 1 o/r no completed

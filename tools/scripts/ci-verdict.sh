@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
-# The verdict of an attempt of a ci.yml run, read from its jobs, and whether the bounded re-run of the jobs that never got a
-# runner is due. ci.yml's job `verdict` publishes it as the commit status ci/main-verdict (`publish`) and ci-rerun.yml re-runs
-# by it (`rerun`): one decision, so a status that says a re-run is coming and the workflow that makes it never disagree.
-# docs/COMPILER.md, "Continuous integration".
+# The verdict of an attempt of any workflow's run, read from its jobs, and whether the bounded re-run of the jobs that never got
+# a runner is due. Every workflow's job `verdict` reports it (`report`; ci.yml's publishes it as the commit status ci/main-verdict
+# too, `publish`) and ci-rerun.yml re-runs by it (`rerun`): one decision, so a verdict that says a re-run is coming and the
+# workflow that makes it never disagree. docs/COMPILER.md, "Continuous integration".
 #
 # Usage:
 #   ci-verdict.sh classify <jobs.json> <conclusion>        green, red, undecided or unstarted, a tab, and the lanes that decide
@@ -11,7 +11,10 @@
 #   ci-verdict.sh decide <verdict> <attempt> <eligible> <superseded>
 #                                                          the state of the status: success, failure, pending or error
 #   ci-verdict.sh state <owner/repo> <run id> <attempt>    that attempt's state, a tab, and its description
-#   ci-verdict.sh publish <owner/repo> <run id> <attempt>  posts the state as ci/main-verdict on the run's commit, prints the state
+#   ci-verdict.sh report <owner/repo> <run id> <attempt>   the state as one workflow annotation, and as the step output `state`
+#                                                          when GITHUB_OUTPUT is set; exits 0 whatever the verdict
+#   ci-verdict.sh publish <owner/repo> <run id> <attempt>  report, then posts the state as ci/main-verdict on the run's commit,
+#                                                          but for a pull request's run, which tests a merge, not the commit
 #   ci-verdict.sh rerun <owner/repo> <run id> <attempt>    re-runs the attempt's failed jobs when its state is pending
 #   ci-verdict.sh status <owner/repo> <commit>             the commit's ci/main-verdict as "<state> <url>", or nothing
 #   ci-verdict.sh last-decided <owner/repo> <commit>       the newest commit before <commit> whose verdict is decided, as "<sha> <state>"
@@ -23,7 +26,8 @@
 set -euo pipefail
 
 VerdictContext="ci/main-verdict"
-# The job of ci.yml that runs `publish`: it is still running when it classifies its own attempt, and it is not a lane.
+# The job of every workflow that runs `report`. While it runs it classifies its own attempt and is no lane; once it has ended
+# it is a lane like any other, so that a run whose verdict job never got a runner is undecided, not green.
 VerdictJob="verdict"
 # Three re-runs after the first attempt, and then an undecided verdict is final, so that no reader waits on it forever.
 MaxAttempts=4
@@ -43,13 +47,13 @@ need_number() {
 
 # A job that is cancelled with no runner and no step was never acquired: GitHub's hosted-runner broker gave up on it.
 # A job cancelled after a runner took it ran out of time or was stopped by hand, which is red.
-# An attempt cancelled before GitHub created any job, the job `verdict` included, ran nothing: main's concurrency group replaced
+# An attempt cancelled before GitHub created any job, the job `verdict` included, ran nothing: its concurrency group replaced
 # it while it waited, or it was cancelled by hand. It is unstarted; any other attempt with no lane is refused.
 classify_jobs() {
 	local conclusion="$1"
 	jq -r --arg verdict "$VerdictJob" --arg conclusion "$conclusion" '
 		def never_acquired: .conclusion == "cancelled" and (.runner_id // 0) == 0 and ((.steps // []) | length) == 0;
-		[.jobs[] | select(.name != $verdict)] as $lanes
+		[.jobs[] | select(.name != $verdict or .status == "completed")] as $lanes
 		| ($lanes | map(select(.status != "completed")) | map(.name)) as $open
 		| ($lanes | map(select(.status == "completed" and (.conclusion | IN("success", "skipped", "neutral", "failure", "timed_out", "cancelled") | not))) | map("\(.name) (\(.conclusion))")) as $unhandled
 		| if (.jobs | length) == 0 and $conclusion == "cancelled" then "unstarted\t"
@@ -89,39 +93,55 @@ decide() {
 	esac
 }
 
-# ci-rerun.yml runs only for a push to main or release/** of this repository's own branches.
+# Whatever the event, a run of this repository's own commits gets the bounded re-run and a fork's never does: ci-rerun.yml's job
+# runs by the same test.
 rerun_eligible() {
-	local event="$1" branch="$2" same_repository="$3"
-	if [ "$event" = push ] && [ "$same_repository" = true ] && { [ "$branch" = main ] || [[ "$branch" == release/* ]]; }; then
-		echo yes
-	else
-		echo no
-	fi
+	local same_repository="$1"
+	case "$same_repository" in
+		true) echo yes ;;
+		false) echo no ;;
+		*) die "same repository must be true or false, not '$same_repository'" ;;
+	esac
 }
 
-description_of() {
-	local verdict="$1" state="$2" lanes="$3" attempt="$4" text
+# Sets Description, the commit status's text, and Level and Title, its workflow annotation's. A final undecided attempt names
+# why no re-run follows, as each reason has its own fix.
+describe() {
+	local verdict="$1" state="$2" lanes="$3" attempt="$4" eligible="$5" superseded="$6" text
 	case "$verdict/$state" in
-		green/success) text="green" ;;
-		red/failure) text="red: $lanes" ;;
-		undecided/pending) text="undecided: $lanes got no runner; re-run $attempt of $((MaxAttempts - 1)) is due" ;;
-		undecided/error) text="undecided: $lanes got no runner; re-run the failed jobs or push again" ;;
-		unstarted/error) text="no verdict: cancelled before any job ran (a newer push replaced it, or it was cancelled by hand)" ;;
+		green/success)
+			Level=notice Title="Green" text="green" ;;
+		red/failure)
+			Level=error Title="Red" text="red: $lanes" ;;
+		undecided/pending)
+			Level=warning Title="Never placed" text="undecided: $lanes got no runner; re-run $attempt of $((MaxAttempts - 1)) is due" ;;
+		undecided/error)
+			Level=error Title="Never placed"
+			if [ "$superseded" = yes ]; then
+				text="undecided: $lanes got no runner; a newer run or attempt decides, so no re-run follows"
+			elif [ "$eligible" = no ]; then
+				text="undecided: $lanes got no runner; a fork's run is not re-run: re-run the failed jobs"
+			else
+				text="undecided: $lanes got no runner after $((MaxAttempts - 1)) re-runs; re-run the failed jobs"
+			fi ;;
+		unstarted/error)
+			Level=notice Title="No verdict" text="no verdict: cancelled before any job ran (a newer run replaced it, or it was cancelled by hand)" ;;
 		*) die "no description for the verdict '$verdict' in the state '$state'" ;;
 	esac
-	printf '%s' "${text:0:$DescriptionLimit}"
+	Description="${text:0:$DescriptionLimit}"
 }
 
-# Sets State, Description, Sha and RunUrl for the attempt. A newer run on the run's branch would be displaced by a re-run, which
-# joins the branch's concurrency group, and a newer attempt has already re-run it: either makes an undecided attempt final.
+# Sets State, Description, Level, Title, Event, Sha and RunUrl for the attempt. A newer run on the run's branch would be
+# displaced by a re-run, which joins the branch's concurrency group, and a newer attempt has already re-run it: either makes an
+# undecided attempt final.
 attempt_state() {
-	local repo="$1" id="$2" attempt="$3" run event branch number latest workflow same conclusion classified newer verdict lanes superseded
+	local repo="$1" id="$2" attempt="$3" run branch number latest workflow same conclusion classified newer verdict lanes superseded eligible
 	need_number "$id" "the run id"
 	need_number "$attempt" "the attempt"
 
 	run="$(gh api "repos/$repo/actions/runs/$id" \
 		--jq '[.event, .head_branch, .run_number, .run_attempt, .workflow_id, .head_sha, .html_url, (.head_repository.full_name == .repository.full_name)] | @tsv')"
-	IFS=$'\t' read -r event branch number latest workflow Sha RunUrl same <<<"$run"
+	IFS=$'\t' read -r Event branch number latest workflow Sha RunUrl same <<<"$run"
 	need_number "$number" "the run number"
 	need_number "$latest" "the run's attempt"
 	need_number "$workflow" "the workflow id"
@@ -137,17 +157,30 @@ attempt_state() {
 		superseded=yes
 	fi
 
-	State="$(decide "$verdict" "$attempt" "$(rerun_eligible "$event" "$branch" "$same")" "$superseded")"
-	Description="$(description_of "$verdict" "$State" "$lanes" "$attempt")"
+	eligible="$(rerun_eligible "$same")"
+	State="$(decide "$verdict" "$attempt" "$eligible" "$superseded")"
+	describe "$verdict" "$State" "$lanes" "$attempt" "$eligible" "$superseded"
+}
+
+# The lanes' own conclusions already make the run red, so a red verdict fails no step of its own.
+report() {
+	attempt_state "$@"
+	printf '::%s title=%s::%s\n' "$Level" "$Title" "$Description"
+	if [ -n "${GITHUB_OUTPUT:-}" ]; then
+		echo "state=$State" >>"$GITHUB_OUTPUT"
+	fi
 }
 
 publish() {
-	local repo="$1" id="$2" attempt="$3"
-	attempt_state "$repo" "$id" "$attempt"
+	local repo="$1"
+	report "$@"
+	if [ "$Event" = pull_request ]; then
+		echo "No $VerdictContext for a pull request's run" >&2
+		return
+	fi
 	gh api -X POST "repos/$repo/statuses/$Sha" -f state="$State" -f context="$VerdictContext" \
 		-f target_url="$RunUrl" -f description="$Description" --silent
 	echo "$VerdictContext of $Sha: $State ($Description)" >&2
-	echo "$State"
 }
 
 rerun() {
@@ -208,6 +241,9 @@ main() {
 			[ $# -eq 3 ] || die "usage: ci-verdict.sh state <owner/repo> <run id> <attempt>"
 			attempt_state "$@"
 			printf '%s\t%s\n' "$State" "$Description" ;;
+		report)
+			[ $# -eq 3 ] || die "usage: ci-verdict.sh report <owner/repo> <run id> <attempt>"
+			report "$@" ;;
 		publish)
 			[ $# -eq 3 ] || die "usage: ci-verdict.sh publish <owner/repo> <run id> <attempt>"
 			publish "$@" ;;
