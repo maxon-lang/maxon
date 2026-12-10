@@ -774,6 +774,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-09 | 442a0f5e | resolve names the type a typealias or a qualified name stands for as the receiver of a static call | 230245 | 3975 | 3947 | 3876 | 10224938 | 964.7 | 997.7 | eric-pc x64-windows |  | 2591 |
 | 2026-12-10 | 5aaf8f1a | spec-test --list lists the tests a run selects; test's JSON names the project root | 229776 | 4245 | 4307 | 4077 | 10195522 | 905.8 | — | vm x64-linux |  | 2489 |
 | 2026-12-10 | b17264be | A command case names the directory it runs in as <case-json>, and test-json pins its root | 229916 | 4582 | 4980 | 4475 | 10204674 | 907.0 | — | vm x64-linux |  | 2516 |
+| 2026-12-10 | 7c766e1b | A bool's not is the IR operation Not, and a branch on a not that only it reads branches on the bool with its sides swapped | 230481 | 2803 | 2870 | 2805 | 10183082 | 963.3 | 998.6 | desky x64-windows | Cached +3.7% | 1941 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
