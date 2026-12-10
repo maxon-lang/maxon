@@ -218,3 +218,92 @@ test 'the DFA takes the longest match and never backs off'
 		if got != want then panic("{output.quoted(try parts.get(0) otherwise panic("no input"))}: got {output.quoted(got)}, want {output.quoted(want)}")
 	end 'cases'
 end 'the DFA takes the longest match and never backs off'
+
+// The keyword table of tiny, on its lines 1 to 7, and a template of the editor's grammar.
+let tinyClasses = "class\tcontrol\tkeyword.control.maxon\nclass\tother\tkeyword.other.maxon\n"
+
+let tinyKeywords = "keyword\tsquare\tcontrol\nkeyword\tcircle\tcontrol\nkeyword\tnamed\tother\nkeyword\tbig\tother\nkeyword\tsmall\tother\n"
+
+let tinyTemplate = "\{\n  \"repository\": \{\n    \"keywords\": \"@keywords\"\n  \}\n\}\n"
+
+// keywordProblemOf is what the editor's grammar of tiny is refused for with table and template, or "" where it is not.
+function keywordProblemOf(table String, template String) returns String
+	_ = try editorGrammar(tiny, table: table, template: template) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	return ""
+end 'keywordProblemOf'
+
+function expectKeywordProblem(table String, want String)
+	let got = keywordProblemOf(table, template: tinyTemplate)
+	if got != want then panic("{output.quoted(table)}: got {output.quoted(got)}, want {output.quoted(want)}")
+end 'expectKeywordProblem'
+
+test 'the editor grammar colours each keyword by its class and a contextual word between its neighbours'
+	let table = "{tinyClasses}{tinyKeywords}contextual\tarea\tother\tcircle.radius\tcircle\tname\ncontextual\tsize\tother\tsquare\tlineStart\tquoted\n"
+	let out = try editorGrammar(tiny, table: table, template: tinyTemplate) otherwise (error) 'refused'
+		panic("the table is refused: {error.text()}")
+	end 'refused'
+	var wants = StringArray.create(0)
+	wants.push("    \"keywords\": \{\n      \"patterns\": [\n        \{\n")
+	wants.push("\"match\": \"(?<=\\\\bcircle )(area)\\\\b(?=[ \\\\t]+[A-Za-z_])\",\n")
+	wants.push("\"match\": \"^[ \\\\t]*(size)[ \\\\t]+('[^']*')\",\n")
+	wants.push("            \"2\": \{\n              \"name\": \"entity.name.function.maxon\"\n")
+	wants.push("          \"name\": \"keyword.control.maxon\",\n          \"match\": \"\\\\b(square|circle)\\\\b\"\n")
+	wants.push("          \"name\": \"keyword.other.maxon\",\n          \"match\": \"\\\\b(named|big|small)\\\\b\"\n")
+	expectHoldsOnly(out.code, wants: wants, unwanted: "@keywords", what: "the editor grammar")
+	if out.path != editorGrammarOutput then panic("the editor grammar is written to {out.path}")
+end 'the editor grammar colours each keyword by its class and a contextual word between its neighbours'
+
+test 'the keyword table refuses a row of no kind or of the wrong columns'
+	expectKeywordProblem("{tinyClasses}{tinyKeywords}word\tbig\tother\n", want: "maxon-bin/syntax/keywords.tsv:8: \"word\" is no kind of row: write class, keyword or contextual")
+	expectKeywordProblem("{tinyClasses}{tinyKeywords}keyword\tbig\n", want: "maxon-bin/syntax/keywords.tsv:8: a keyword row has 3 tab-separated columns, found 2")
+end 'the keyword table refuses a row of no kind or of the wrong columns'
+
+test 'the keyword table refuses a class declared twice'
+	expectKeywordProblem("{tinyClasses}class\tother\tkeyword.maxon\n{tinyKeywords}", want: "maxon-bin/syntax/keywords.tsv:3: the class \"other\" has a row already")
+end 'the keyword table refuses a class declared twice'
+
+test 'the keyword table refuses a class that no row declares'
+	expectKeywordProblem("{tinyClasses}keyword\tsquare\tloud\n", want: "maxon-bin/syntax/keywords.tsv:3: \"square\" is of the class \"loud\", which no class row declares")
+end 'the keyword table refuses a class that no row declares'
+
+test 'the keyword table refuses a word with two rows'
+	expectKeywordProblem("{tinyClasses}{tinyKeywords}keyword\tbig\tcontrol\n", want: "maxon-bin/syntax/keywords.tsv:8: \"big\" has a row already")
+end 'the keyword table refuses a word with two rows'
+
+test 'the keyword table refuses a keyword the grammar does not have'
+	expectKeywordProblem("{tinyClasses}{tinyKeywords}keyword\tround\tother\n", want: "maxon-bin/syntax/keywords.tsv:8: \"round\" is no keyword of Maxon.g4: a name that is a word only in a place of it is a contextual row")
+end 'the keyword table refuses a keyword the grammar does not have'
+
+test 'the keyword table refuses a keyword of the grammar written as a contextual word'
+	expectKeywordProblem("{tinyClasses}contextual\tbig\tother\tcircle.radius\t-\t-\n", want: "maxon-bin/syntax/keywords.tsv:3: \"big\" is a keyword of Maxon.g4, a word wherever it stands: write a keyword row")
+end 'the keyword table refuses a keyword of the grammar written as a contextual word'
+
+test 'the keyword table refuses a contextual word that is no name'
+	expectKeywordProblem("{tinyClasses}{tinyKeywords}contextual\tare-a\tother\tcircle.radius\t-\t-\n", want: "maxon-bin/syntax/keywords.tsv:8: the contextual word \"are-a\" is no name")
+end 'the keyword table refuses a contextual word that is no name'
+
+test 'the keyword table refuses a contextual word at a place the grammar does not have'
+	expectKeywordProblem("{tinyClasses}{tinyKeywords}contextual\tarea\tother\tcircle.diameter\t-\t-\n", want: "maxon-bin/syntax/keywords.tsv:8: Maxon.g4 has no place \"circle.diameter\" that reads \"area\": name the rule and the label that read it")
+	expectKeywordProblem("{tinyClasses}{tinyKeywords}contextual\tarea\tother\toval\t-\t-\n", want: "maxon-bin/syntax/keywords.tsv:8: Maxon.g4 has no place \"oval\" that reads \"area\": name the rule and the label that read it")
+end 'the keyword table refuses a contextual word at a place the grammar does not have'
+
+test 'the keyword table refuses a neighbour that is no token of the grammar nor a condition of its column'
+	expectKeywordProblem("{tinyClasses}{tinyKeywords}contextual\tarea\tother\tcircle.radius\tround\t-\n", want: "maxon-bin/syntax/keywords.tsv:8: \"round\" beside \"area\" is no keyword or punctuation of Maxon.g4, nor a condition of its column")
+	expectKeywordProblem("{tinyClasses}{tinyKeywords}contextual\tarea\tother\tcircle.radius\tname\t-\n", want: "maxon-bin/syntax/keywords.tsv:8: \"name\" beside \"area\" is no keyword or punctuation of Maxon.g4, nor a condition of its column")
+end 'the keyword table refuses a neighbour that is no token of the grammar nor a condition of its column'
+
+test 'the keyword table refuses a condition beside other neighbours'
+	expectKeywordProblem("{tinyClasses}{tinyKeywords}contextual\tarea\tother\tcircle.radius\t-\tname +\n", want: "maxon-bin/syntax/keywords.tsv:8: \"name\" beside \"area\" is the only word of its cell")
+end 'the keyword table refuses a condition beside other neighbours'
+
+test 'the keyword table refuses to leave a keyword of the grammar unclassified'
+	expectKeywordProblem("{tinyClasses}keyword\tsquare\tcontrol\nkeyword\tcircle\tcontrol\nkeyword\tnamed\tother\nkeyword\tbig\tother\n", want: "maxon-bin/syntax/keywords.tsv: the keyword \"small\" of Maxon.g4 has no row: add a keyword row that gives its class")
+end 'the keyword table refuses to leave a keyword of the grammar unclassified'
+
+test 'the template holds the place of the keyword patterns once'
+	let got = keywordProblemOf("{tinyClasses}{tinyKeywords}", template: "\{\n\}\n")
+	let want = "tools/gen/grammar/maxon.tmLanguage.template.json: the template holds \"@keywords\" 0 times, where the keyword patterns go once"
+	if got != want then panic("got {output.quoted(got)}, want {output.quoted(want)}")
+end 'the template holds the place of the keyword patterns once'

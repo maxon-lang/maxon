@@ -10,12 +10,12 @@ import { SHARED_DOCS, sharedDocsLinks } from './src/shared-docs.ts';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-// The Maxon TextMate grammar is copied verbatim from the compiler repo's VS Code
-// extension (src/grammars/maxon.tmLanguage.json, scope `source.maxon`). Registering
-// it with Expressive Code / Shiki gives ```maxon fenced blocks the exact same
+// The Maxon TextMate grammar is the compiler repo's VS Code extension's own file
+// (vscode-extension/syntaxes/maxon.tmLanguage.json, scope `source.maxon`), read in place.
+// Registering it with Expressive Code / Shiki gives ```maxon fenced blocks the exact same
 // highlighting as the editor, resolved at build time (zero client JS).
 const maxonGrammar = JSON.parse(
-  readFileSync(fileURLToPath(new URL('./src/grammars/maxon.tmLanguage.json', import.meta.url)), 'utf-8'),
+  readFileSync(fileURLToPath(new URL('../vscode-extension/syntaxes/maxon.tmLanguage.json', import.meta.url)), 'utf-8'),
 );
 // Shiki matches fenced-block languages against the grammar's lowercase `name`.
 maxonGrammar.name = 'maxon';

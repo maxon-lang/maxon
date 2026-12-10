@@ -89,7 +89,7 @@ The commands run from the terminal, or from a task or save hook of an editor, an
 reports.
 
 - **Syntax highlighting.** This site highlights Maxon with the grammar of the current syntax, and an editor that reads a TextMate
-  grammar can read [the same file](https://github.com/maxon-lang/maxon/blob/main/website/src/grammars/maxon.tmLanguage.json).
+  grammar can read [the same file](https://github.com/maxon-lang/maxon/blob/main/vscode-extension/syntaxes/maxon.tmLanguage.json).
 - **Formatting.** `maxon fmt <path>` formats Maxon source from the command line, and `maxon fmt --check <path>` reports what would change.
 - **Checking.** `maxon check <file|dir>` reports every diagnostic without producing code, and is fast enough to run on save. Its
   diagnostics carry the file, line and column.

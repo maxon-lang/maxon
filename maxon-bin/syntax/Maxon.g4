@@ -1,6 +1,7 @@
 // The syntax of the language minimaxon compiles, and the AST it parses into. tools/gen/grammar turns this file
 // into the parser (parser_gen.maxon), the token kinds and the lexer's DFA (tokens_gen.maxon), the AST nodes and
-// keywords (maxon-bin/ast/nodes_gen.maxon), and the keywords the converter (tools/convert/) reserves. Regenerate with `.\tools\gate.ps1 generate`
+// keywords (maxon-bin/ast/nodes_gen.maxon), the keywords the converter (tools/convert/) reserves, and with keywords.tsv, the class
+// of each keyword in an editor, the editor's grammar (vscode-extension/syntaxes/maxon.tmLanguage.json). Regenerate with `.\tools\gate.ps1 generate`
 // after editing it.
 //
 // The notation is a subset of ANTLR 4. What each construct means here:

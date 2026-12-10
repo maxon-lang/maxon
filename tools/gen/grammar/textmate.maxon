@@ -1,0 +1,333 @@
+// The editor's grammar, vscode-extension/syntaxes/maxon.tmLanguage.json: its template beside this generator, with the keyword
+// patterns that maxon-bin/syntax/keywords.tsv gives the words of Maxon.g4 in place of the template's placeholder.
+
+let editorGrammarOutput = "vscode-extension/syntaxes/maxon.tmLanguage.json"
+
+let editorTemplatePath = "tools/gen/grammar/maxon.tmLanguage.template.json"
+
+let keywordTablePath = "maxon-bin/syntax/keywords.tsv"
+
+// keywordsPlaceholder is the value of the template's entry `keywords`, which the keyword patterns replace. The template holds it
+// at the indent keywordsIndent, the depth of a repository entry, which the generated object continues from.
+let keywordsPlaceholder = "\"@keywords\""
+
+let keywordsIndent = "    "
+
+let jsonIndent = "  "
+
+let classRow = "class"
+
+let keywordRow = "keyword"
+
+let contextualRow = "contextual"
+
+let classColumns = 3 as Count
+
+let keywordColumns = 3 as Count
+
+let contextualColumns = 6 as Count
+
+// The conditions of a contextual word's neighbours that are not tokens of Maxon.g4, each the only word of its cell.
+let lineStartCondition = "lineStart"
+
+let nameCondition = "name"
+
+let typeCondition = "type"
+
+let quotedCondition = "quoted"
+
+// declaredNameScope is the scope of the quoted name that a word before it declares, as `test 'name'`.
+let declaredNameScope = "entity.name.function.maxon"
+
+// placeSeparator parts a place's rule from its label.
+let placeSeparator = "."
+
+let wordBoundary = "\\b"
+
+let lineStartRegex = "^[ \\t]*"
+
+let spacesRegex = "[ \\t]+"
+
+let optionalSpacesRegex = "[ \\t]*"
+
+let nameStartRegex = "[A-Za-z_]"
+
+let typeStartRegex = "[A-Za-z_(]"
+
+let quotedNameRegex = "('[^']*')"
+
+let regexSpecials = "\\.^$|?*+()[]\{\}"
+
+// KeywordProblem is a mistake in the keyword table or the template, against the grammar.
+export union KeywordProblem implements Error
+	shape(error tsv.ShapeError)
+	classTwice(line Count, name String)
+	unknownClass(line Count, word String, name String)
+	wordTwice(line Count, word String)
+	notKeyword(line Count, word String)
+	contextualKeyword(line Count, word String)
+	notName(line Count, word String)
+	noPlace(line Count, word String, place String)
+	neighbour(line Count, word String, token String)
+	conditionAlone(line Count, word String, condition String)
+	unclassified(word String)
+	placeholder(found Count)
+
+	export function text() returns String
+		return match self 'problem'
+			shape(error) gives "{keywordTablePath}:{error.text()}"
+			classTwice(line, name) gives "{keywordTablePath}:{line}: the class {output.quoted(name)} has a row already"
+			unknownClass(line, word, name) gives "{keywordTablePath}:{line}: {output.quoted(word)} is of the class {output.quoted(name)}, which no class row declares"
+			wordTwice(line, word) gives "{keywordTablePath}:{line}: {output.quoted(word)} has a row already"
+			notKeyword(line, word) gives "{keywordTablePath}:{line}: {output.quoted(word)} is no keyword of {grammarName}: a name that is a word only in a place of it is a contextual row"
+			contextualKeyword(line, word) gives "{keywordTablePath}:{line}: {output.quoted(word)} is a keyword of {grammarName}, a word wherever it stands: write a keyword row"
+			notName(line, word) gives "{keywordTablePath}:{line}: the contextual word {output.quoted(word)} is no name"
+			noPlace(line, word, place) gives "{keywordTablePath}:{line}: {grammarName} has no place {output.quoted(place)} that reads {output.quoted(word)}: name the rule and the label that read it"
+			neighbour(line, word, token) gives "{keywordTablePath}:{line}: {output.quoted(token)} beside {output.quoted(word)} is no keyword or punctuation of {grammarName}, nor a condition of its column"
+			conditionAlone(line, word, condition) gives "{keywordTablePath}:{line}: {output.quoted(condition)} beside {output.quoted(word)} is the only word of its cell"
+			unclassified(word) gives "{keywordTablePath}: the keyword {output.quoted(word)} of {grammarName} has no row: add a keyword row that gives its class"
+			placeholder(found) gives "{editorTemplatePath}: the template holds {keywordsPlaceholder} {found} times, where the keyword patterns go once"
+		end 'problem'
+	end 'text'
+end 'KeywordProblem'
+
+// WordClass is a class of words and the scope they take.
+type WordClass
+	var name as String
+	var scope as String
+
+	static function make(consumes name String, consumes scope String) returns WordClass
+		return WordClass{name: name, scope: scope}
+	end 'make'
+end 'WordClass'
+
+typealias WordClasses = Array with WordClass
+
+// ContextualWord is a name that is a word only between its neighbours, with the scope of its class.
+type ContextualWord
+	var word as String
+	var scope as String
+	var before as StringArray
+	var after as StringArray
+
+	static function make(consumes word String, consumes scope String, consumes before StringArray, consumes after StringArray) returns ContextualWord
+		return ContextualWord{word: word, scope: scope, before: before, after: after}
+	end 'make'
+end 'ContextualWord'
+
+typealias ContextualWords = Array with ContextualWord
+
+// editorGrammar is the editor's grammar: template, with the keyword patterns that table gives the words of the grammar src.
+function editorGrammar(src String, table String, template String) returns output.Output throws GrammarError
+	let m = try buildModel(try parseGrammar(src)) otherwise (problem) 'grammar'
+		throw GrammarError.grammar(grammarName.clone(), problem: problem)
+	end 'grammar'
+	let patterns = try keywordPatterns(m, table: table) otherwise (problem) 'table'
+		throw GrammarError.keywords(problem)
+	end 'table'
+	let parts = template.split(keywordsPlaceholder)
+	if parts.count() != 2 then throw GrammarError.keywords(KeywordProblem.placeholder(try parts.count() - 1 otherwise panic("a split gives one part at least")))
+	return output.Output.make(editorGrammarOutput.clone(), code: "{parts.get(0)}{patterns}{parts.get(1)}")
+end 'editorGrammar'
+
+function keywordShapes() returns tsv.Shapes
+	var shapes = tsv.Shapes.create(0)
+	shapes.push(tsv.Shape.make(classRow, columns: classColumns))
+	shapes.push(tsv.Shape.make(keywordRow, columns: keywordColumns))
+	shapes.push(tsv.Shape.make(contextualRow, columns: contextualColumns))
+	return shapes
+end 'keywordShapes'
+
+// keywordPatterns is the object of the template's entry `keywords`: a pattern for each contextual word, then one for each
+// class of keywords, in the table's order.
+function keywordPatterns(m Model, table String) returns String throws KeywordProblem
+	let shapes = keywordShapes()
+	var classes = WordClasses.create(0)
+	var keywords = StringArray.create(0)
+	var keywordClasses = Ids.create(0)
+	var contextual = ContextualWords.create(0)
+	var seen = Names.create()
+	for row in tsv.rows(table) 'rows'
+		let kind = try tsv.kindOf(row, shapes: shapes) otherwise (error) 'shape'
+			throw KeywordProblem.shape(error)
+		end 'shape'
+		if kind == classRow 'class'
+			let name = row.column(1)
+			for c in classes 'classes'
+				if c.name == name then throw KeywordProblem.classTwice(row.line, name: name)
+			end 'classes'
+			classes.push(WordClass.make(name, scope: row.column(2)))
+			continue 'rows'
+		end 'class'
+		let word = row.column(1)
+		if seen.contains(word) then throw KeywordProblem.wordTwice(row.line, word: word)
+		seen.insert(word.clone())
+		let at = try classOf(classes, row: row)
+		if kind == keywordRow 'keyword'
+			if not m.keywords.contains(word) then throw KeywordProblem.notKeyword(row.line, word: word)
+			keywords.push(word)
+			keywordClasses.push(at)
+			continue 'rows'
+		end 'keyword'
+		if kind != contextualRow then panic("keywords: a kind of row that keywordShapes does not have")
+		if m.keywords.contains(word) then throw KeywordProblem.contextualKeyword(row.line, word: word)
+		if not isName(word) then throw KeywordProblem.notName(row.line, word: word)
+		let place = row.column(3)
+		if not hasPlace(m, place: place) then throw KeywordProblem.noPlace(row.line, word: word, place: place)
+		let before = try neighbours(m, row: row, word: word, cell: row.column(4), conditions: [lineStartCondition])
+		let after = try neighbours(m, row: row, word: word, cell: row.column(5), conditions: [nameCondition, typeCondition, quotedCondition])
+		contextual.push(ContextualWord.make(word, scope: (try classes.get(at) otherwise panic("classOf gives a place among the classes")).scope.clone(), before: before, after: after))
+	end 'rows'
+	for k in m.keywords 'keywords'
+		if not seen.contains(k) then throw KeywordProblem.unclassified(k.clone())
+	end 'keywords'
+	var objects = StringArray.create(0)
+	for c in contextual 'contextual'
+		objects.push(contextualPattern(c))
+	end 'contextual'
+	for (i, c) in classes.enumerated() 'classes'
+		var words = StringArray.create(0)
+		for (j, k) in keywords.enumerated() 'words'
+			if (try keywordClasses.get(j) otherwise panic("a keyword without its class")) == i then words.push(k.clone())
+		end 'words'
+		if words.count() > 0 then objects.push(classPattern(c.scope, words: words))
+	end 'classes'
+	let inner = "{keywordsIndent}{jsonIndent}"
+	return "\{\n{inner}\"patterns\": [\n{objects.joined(separator: ",\n")}\n{inner}]\n{keywordsIndent}\}"
+end 'keywordPatterns'
+
+// classOf is the place among classes of the class the row names in its third column.
+function classOf(classes WordClasses, row tsv.Row) returns Count throws KeywordProblem
+	let name = row.column(2)
+	for (i, c) in classes.enumerated() 'classes'
+		if c.name == name then return i
+	end 'classes'
+	throw KeywordProblem.unknownClass(row.line, word: row.column(1), name: name)
+end 'classOf'
+
+// isName is whether word is a name, as the grammar's Name token reads one.
+function isName(word String) returns bool
+	if word == "" or not isIdentStart(word.byteAt(0)) then return false
+	for i in 1 upto word.byteLength() 'bytes'
+		if not isIdentPart(word.byteAt(i)) then return false
+	end 'bytes'
+	return true
+end 'isName'
+
+// hasPlace is whether the grammar has the place: a rule, or a rule and a label of an element under it.
+function hasPlace(m Model, place String) returns bool
+	let parts = place.split(placeSeparator)
+	let rule = try parts.get(0) otherwise panic("a split gives one part at least")
+	if parts.count() > 2 or not m.ruleByName.contains(rule) then return false
+	if parts.count() == 1 then return true
+	let label = try parts.get(1) otherwise panic("a place of two parts has a label")
+	for id in elemsUnder(m.g, alts: m.g.rule(m.ruleNamed(rule)).alts) 'elems'
+		if m.g.elem(id).label == label then return true
+	end 'elems'
+	return false
+end 'hasPlace'
+
+// neighbours are the words of a contextual word's cell of neighbours: one of conditions alone, or keywords and punctuation of
+// the grammar.
+function neighbours(m Model, row tsv.Row, word String, cell String, conditions StringArray) returns StringArray throws KeywordProblem
+	let tokens = tsv.words(cell)
+	for token in tokens 'tokens'
+		if conditions.contains(token) 'condition'
+			if tokens.count() != 1 then throw KeywordProblem.conditionAlone(row.line, word: word.clone(), condition: token.clone())
+			continue 'tokens'
+		end 'condition'
+		if not m.keywords.contains(token) and not m.punctuation.contains(token) then throw KeywordProblem.neighbour(row.line, word: word.clone(), token: token.clone())
+	end 'tokens'
+	return tokens
+end 'neighbours'
+
+// contextualPattern is the pattern of a contextual word, which matches it only between its neighbours.
+function contextualPattern(c ContextualWord) returns String
+	var regex = "{beforeRegex(c.before)}({c.word})"
+	var declares = false
+	if c.after.contains(quotedCondition) 'quoted'
+		regex = "{regex}{spacesRegex}{quotedNameRegex}"
+		declares = true
+	end 'quoted' else 'other'
+		regex = "{regex}{wordBoundary}{afterRegex(c.after)}"
+	end 'other'
+	let field = "{keywordsIndent}{jsonIndent}{jsonIndent}{jsonIndent}"
+	let capture = "{field}{jsonIndent}"
+	var w = "{keywordsIndent}{jsonIndent}{jsonIndent}\{\n"
+	w = "{w}{field}\"match\": {jsonString(regex)},\n"
+	w = "{w}{field}\"captures\": \{\n"
+	w = "{w}{captureEntry(capture, number: "1", scope: c.scope)}"
+	if declares then w = "{w},\n{captureEntry(capture, number: "2", scope: declaredNameScope)}"
+	return "{w}\n{field}\}\n{keywordsIndent}{jsonIndent}{jsonIndent}\}"
+end 'contextualPattern'
+
+function captureEntry(indent String, number String, scope String) returns String
+	return "{indent}\"{number}\": \{\n{indent}{jsonIndent}\"name\": {jsonString(scope)}\n{indent}\}"
+end 'captureEntry'
+
+// classPattern is the pattern of a class's keywords, each a whole word.
+function classPattern(scope String, words StringArray) returns String
+	let field = "{keywordsIndent}{jsonIndent}{jsonIndent}{jsonIndent}"
+	let regex = "{wordBoundary}({words.joined(separator: "|")}){wordBoundary}"
+	return "{keywordsIndent}{jsonIndent}{jsonIndent}\{\n{field}\"name\": {jsonString(scope)},\n{field}\"match\": {jsonString(regex)}\n{keywordsIndent}{jsonIndent}{jsonIndent}\}"
+end 'classPattern'
+
+// beforeRegex is what a contextual word follows: the start of a line, or a lookbehind of its tokens, a keyword with a space
+// after it and a punctuation with or without one, since the layout joins some punctuation to the word after it.
+function beforeRegex(before StringArray) returns String
+	if before.count() == 0 then return wordBoundary
+	if before.contains(lineStartCondition) then return lineStartRegex
+	var alternatives = StringArray.create(0)
+	for token in before 'tokens'
+		if isName(token) 'keyword'
+			alternatives.push("{wordBoundary}{token} ")
+		end 'keyword' else 'punctuation'
+			alternatives.push(regexEscaped(token))
+			alternatives.push("{regexEscaped(token)} ")
+		end 'punctuation'
+	end 'tokens'
+	return "(?<={alternatives.joined(separator: "|")})"
+end 'beforeRegex'
+
+// afterRegex is a lookahead of what follows a contextual word: a name, the start of a type, a keyword after spaces or a
+// punctuation after any.
+function afterRegex(after StringArray) returns String
+	if after.count() == 0 then return ""
+	if after.contains(nameCondition) then return "(?={spacesRegex}{nameStartRegex})"
+	if after.contains(typeCondition) then return "(?={spacesRegex}{typeStartRegex})"
+	var alternatives = StringArray.create(0)
+	for token in after 'tokens'
+		if isName(token) 'keyword'
+			alternatives.push("{spacesRegex}{token}{wordBoundary}")
+		end 'keyword' else 'punctuation'
+			alternatives.push("{optionalSpacesRegex}{regexEscaped(token)}")
+		end 'punctuation'
+	end 'tokens'
+	return "(?={alternatives.joined(separator: "|")})"
+end 'afterRegex'
+
+// regexEscaped is a punctuation as a regular expression matches it.
+function regexEscaped(token String) returns String
+	var out = ""
+	for c in token 'characters'
+		if regexSpecials.contains(c) 'special'
+			out = "{out}\\{c}"
+		end 'special' else 'plain'
+			out = "{out}{c}"
+		end 'plain'
+	end 'characters'
+	return out
+end 'regexEscaped'
+
+// jsonString is text as a JSON string; the patterns hold no character JSON escapes but the backslash and the quote.
+function jsonString(text String) returns String
+	var out = ""
+	for c in text 'characters'
+		if c == "\\" or c == "\"" 'escaped'
+			out = "{out}\\{c}"
+		end 'escaped' else 'plain'
+			out = "{out}{c}"
+		end 'plain'
+	end 'characters'
+	return "\"{out}\""
+end 'jsonString'
