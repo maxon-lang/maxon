@@ -187,7 +187,6 @@ function constantObject(mutates vm Vm, d ir.Datum) returns Count
 			try vm.h.cellR.set(c, value: ref) otherwise panic("Heap.cellR: an index past the end")
 		end 'words'
 	end 'fill'
-	if d.shared then vm.h.sharedBoxes.push(try objects.get(d.root) otherwise panic("objects: index out of range"))
 	vm.h.constants.insert(d.symbol.clone(), value: try objects.get(d.root) otherwise panic("objects: index out of range"))
 	return try objects.get(d.root) otherwise panic("objects: index out of range")
 end 'constantObject'
@@ -196,20 +195,18 @@ end 'constantObject'
 function constantWordNum(word ir.DatumWord) returns ir.Word
 	return match word.part 'part'
 		scalar gives word.value
-		text or
-		box or
-		stringNiche gives 0 as ir.Word
+		text gives 0 as ir.Word
+		box gives 0 as ir.Word
 	end 'part'
 end 'constantWordNum'
 
-// constantWordRef is the object a cell of a constant holds: a string literal, another box of the constant, the object of
-// kindNone for the String niche, or 0 for a scalar.
+// constantWordRef is the object a cell of a constant holds: a string literal, another box of the constant, or 0 for a
+// scalar.
 function constantWordRef(mutates vm Vm, d ir.Datum, word ir.DatumWord, objects project.CountList) returns ir.Word
 	let o = match word.part 'part'
 		scalar gives 0 as Count
 		text gives literal(vm, text: d.textAt(try word.value as Count otherwise panic("interp: a string of a constant that is not one")))
 		box gives (try objects.get(try word.value as Count otherwise panic("interp: a box of a constant that is not one")) otherwise panic("objects: index out of range"))
-		stringNiche gives noneObject(vm)
 	end 'part'
 	return handleWord(o)
 end 'constantWordRef'
@@ -232,14 +229,9 @@ end 'noneObject'
 
 // nullOf is the handle a comparison sees of the object o: 0 for the empty case, which native code holds as 0.
 function nullOf(vm Vm, o Count) returns Count
-	if isNone(vm, o: o) then return 0
+	if o != 0 and o == vm.h.none then return 0
 	return o
 end 'nullOf'
-
-// isNone is whether o is the object of kindNone.
-function isNone(vm Vm, o Count) returns bool
-	return o != 0 and o == vm.h.none
-end 'isNone'
 
 // requireWritable refuses a write to, or a move out of, a place of a constant.
 function requireWritable(mutates vm Vm, c Count, what String) throws Halt
@@ -325,16 +317,9 @@ function release(mutates vm Vm, c Count, what String) returns Count throws Halt
 	return o
 end 'release'
 
-// isSharedBox is whether o is the box of a shared constant (ir.Datum.shared), which every value of it is, as native code holds
-// it: its copy is itself, and its drop frees nothing.
-function isSharedBox(vm Vm, o Count) returns bool
-	return vm.h.sharedBoxes.contains(o)
-end 'isSharedBox'
-
 // drop frees an object and everything it owns, or lowers the count of a shared one by the one owner that is dropping it. The
 // object must be in flight: its owner has given it up.
 function drop(mutates vm Vm, o Count) throws Halt
-	if isSharedBox(vm, o: o) then return
 	if isConstant(vm, o: o) 'constant'
 		throw violation(vm, kind: ownership, message: "{objectText(vm, o: o)} is a constant of the executable, which is never dropped")
 	end 'constant'

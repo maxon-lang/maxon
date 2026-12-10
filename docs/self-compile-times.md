@@ -788,7 +788,6 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-10 | 4e5067ec | dupescan: every match arm is its own statement, and a destructuring pattern names its case | 231574 | 2002 | 1963 | 1970 | 10160492 | 964.7 | — | joyces-macbook-pro.local arm64-macos |  | 1175 |
 | 2026-12-10 | ebd49152 | tools/gen returns none or panics where it returned an empty text, -1 or u64.max to mean absent | 231701 | 2040 | 2031 | 2042 | 10161516 | 973.8 | — | joyces-macbook-pro.local arm64-macos | C2 +3.3%, ms per 1000 lines +3.2% | 1213 |
 | 2026-12-10 | be1c341f | The built-in types include FileAccessError, the one error of a file's read, delete and info | 231712 | 4215 | 4116 | 4152 | 10351722 | 956.7 | 987.6 | eric-pc x64-windows | C2 +6.7%, ms per 1000 lines +4.4%, Cached +5.4% | 2731 |
-| 2026-12-10 | 96e5f89f | ast, ir, backend: an Option of a String is the String's two words, its none the String niche | 232409 | 5034 | 5061 | 5304 | 10369218 | 917.3 | — | vm x64-linux | C2 +22.7%, ms per 1000 lines +22.2%, Cached +10.0% | 2737 |
 
 ## Self-build A/B and the run-time checks in the compiler
 

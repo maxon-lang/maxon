@@ -246,7 +246,7 @@ end 'consume'
 // copiedOnConsume is whether consuming a value of type t copies it, leaving the place it was read from as it was: a
 // scalar, or a frozen value or a service, whose copy is another owner.
 function copiedOnConsume(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
-	return not ast.isManagedType(ms.types, reads: p.types, t: t) or ast.sharesOnCopy(ms.types, reads: p.types, t: t)
+	return not isManagedOwn(p, ms: ms, t: t) or ast.sharesOnCopy(ms.types, reads: p.types, t: t)
 end 'copiedOnConsume'
 
 // copiedAt is whether consuming the value of e copies it, leaving the place it was read from as it was: a value of a type
@@ -310,7 +310,7 @@ function changesProjection(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 	if lendsWritably(o, p: p, ms: ms, call: call) then return true
 	let name = projectionName(o, p: p, ms: ms, call: call)
 	let receiver = ast.callReceiver(ms.tree(), e: call, kind: ownCall(o, node: call).kind)
-	if receiver != 0 and (ast.heldAsString(ms.types, reads: p.types, t: ownType(o, node: receiver)) or not ast.isManagedType(ms.types, reads: p.types, t: ownType(o, node: receiver))) 'registers'
+	if receiver != 0 and (ast.isStringType(ms.types, reads: p.types, t: ownType(o, node: receiver)) or not isManagedOwn(p, ms: ms, t: ownType(o, node: receiver))) 'registers'
 		fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "'{name}' lends from a receiver passed in registers, a copy of the caller's value, so what it gives is no place to change and cannot be {what}; change the value itself")
 		return true
 	end 'registers'
@@ -350,7 +350,7 @@ function mayChangeReceiver(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 	let call = projectionOf(o, ms: ms, e: receiver)
 	if call != 0 then return not readsLentTry(o, ms: ms, e: receiver) and lendsWritably(o, p: p, ms: ms, call: call)
 	let path = pathOf(o, p: p, ms: ms, e: receiver)
-	if not path.isPlace() or not ast.isManagedType(ms.types, reads: p.types, t: ownType(o, node: receiver)) then return false
+	if not path.isPlace() or not isManagedOwn(p, ms: ms, t: ownType(o, node: receiver)) then return false
 	let was = o.probing
 	o.probing = true
 	let ok = requireMutable(o, p: p, ms: ms, site: 0 as diag.U32, path: path, call: ast.noType)
@@ -1407,7 +1407,7 @@ end 'isCapturedReceiver'
 // found only when something in the rest changes or moves a place.
 function hold(mutates o Ownership, p ast.Project, ms ast.ModuleState, place ast.NodeID, kind OwnProjectionKind, byAddress bool)
 	let t = ownType(o, node: place)
-	if not byAddress and not ast.isManagedType(ms.types, reads: p.types, t: t) then return
+	if not byAddress and not isManagedOwn(p, ms: ms, t: t) then return
 	if projectionOf(o, ms: ms, e: place) != 0 'lent'
 		let lent = lentPaths(o, p: p, ms: ms, e: place)
 		for i in 0 upto lent.count() 'each'
@@ -1474,7 +1474,7 @@ function closureCaptures(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 			end 'refused'
 			out = consume(o, p: p, ms: ms, e: ref, dest: dest, s: out)
 			let t = ownType(o, node: ref)
-			if not bound and ast.isManagedType(ms.types, reads: p.types, t: t) and lacksDroppable(o, p: p, ms: ms, t: t) and not ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinPromise) 'obliged'
+			if not bound and isManagedOwn(p, ms: ms, t: t) and lacksDroppable(o, p: p, ms: ms, t: t) and not ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinPromise) 'obliged'
 				fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: ref), code: diag.errNotDroppable, msg: "'{info.captures.get(i).name}' has a destructor, so it must be ended by one, and a closure drops what it owns; end it before the closure, or pass it to the closure's call as an argument")
 			end 'obliged'
 		end 'moved' else if conv == ast.Convention.convMutates 'changed'
@@ -1615,7 +1615,7 @@ end 'requireExclusive'
 // lend ends the lend.
 function readsScalar(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
 	let t = ownType(o, node: e)
-	return t != ast.noType and not ast.isManagedType(ms.types, reads: p.types, t: t) and not isArrayView(p, ms: ms, t: t)
+	return t != ast.noType and not isManagedOwn(p, ms: ms, t: t) and not isArrayView(p, ms: ms, t: t)
 end 'readsScalar'
 
 // requireApartFromClosure refuses a closure written as an argument that borrows a place an earlier argument passes

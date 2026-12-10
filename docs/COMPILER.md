@@ -2344,9 +2344,7 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
   fields, cases and elements, numbered in the order of their names: a value is a word and a String two in place (`stringValueBytes`,
   kind `string`, no fields: a reader takes its words by the layout's constants), a record, a union held in a box and an array the address of a box (`struct` with its fields at their
   offsets, `union` with a field per case at its case index typed by its payload, `array` with its element type), a union held as a word
-  that word (`unionWord`, its cases without a payload at the word that stands for each: the case index, or the niche), a union
-  held as its payload's String words those words (`unionString`, minimaxon's, its cases at their case indexes, which a reader
-  tells apart by the String niche), an enum
+  that word (`unionWord`, its cases without a payload at the word that stands for each: the case index, or the niche), an enum
   its case index (its cases' offsets), an integer alias 8 bytes and signed when its range is, a bool one byte. **The layout
   table is the source of how every holder keeps a value, for the code generator and for the debug info alike**: the type
   table asks `ir.holding` (`maxon-bin/ir/layouts.maxon`) for a value of a type in a holder (`ir.Holder`: a variable, a field, an
@@ -3064,7 +3062,7 @@ of a box lie: a value's form (a word of nothing to drop, a managed word whose 0 
 words; `ast.valueForm`, `ast.unionForm` and `ast.heldInPlace` in `maxon-bin/ast/holding.maxon`, below the checker, with
 the count of an async call's argument words that the back end places, `ast.coroutineWords`), how many words it takes, whether its all-zero value is no value of the type (so an empty slot can be told), its
 niche (a bit pattern no value has: a managed word's 0, a ranged integer's word below its least value, an enum's past its
-last case, a bool's past true, a String's String niche), and the size of a record's or a union case's box and the offset of each field and payload.
+last case, a bool's past true), and the size of a record's or a union case's box and the offset of each field and payload.
 Lowering, the drop and copy routines, the datums, a map's groups, the register kinds and the debug info all ask it, and it
 computes each answer from the declarations without allocating, so a change of layout is a change of its answers.
 
@@ -3077,43 +3075,17 @@ record, an array, an interface value, a closure, a frozen value, a cursor, a map
 whose sender's dropped reply is a word that is no cell and not 0; not a union, whose own form may give its 0 a meaning, nor
 an unbound type parameter), as in `Option with Place`, an Option of an array, `union Slot` of `held(thing Thing)` and
 `lent`, or a union of `plain` and `secure(link Channel)`, as the payload's address, with 0 for the other case (the null
-form, `ast.UnionForm.unionNull`): it is a managed word that
+form, `ir.heldAsNull`): it is a managed word that
 drops as its payload, whose drop skips 0, and copies as it (`copyNullUnion`, which keeps 0), so `Option.some` of a box is
 the box and `Option.none` is 0, and taking such a union out of a field and putting it back allocates nothing; the interpreter
 holds that 0 as one object of its own (`kindNone`, which a comparison sees as 0), since a managed register that holds 0 holds
-no value there. Where that one payload is held as a String's two words (a String, a Character or a cstring, whose words are
-those of the String it was made of), as in `Option with String`, the union is those two words, with the String niche for the
-other case (`ast.UnionForm.unionString`, `ast.Niche.nicheString`): a first word of 0 and a second of
-`ast.stringNicheWord`, the bit at `stringInlineShift`, a count of 0 and the lowest bit of the bytes after the eighth, which
-no String's word is (the one row `stringNicheRest` of `abi.tsv`, its invariant stated in `runtime/inline.maxon`: a String of
-no bytes holds none in its words, and the scratch word a join builds a short String in has no byte set). Its owned and view
-bits are clear, so the union drops and copies as its payload, with the String's own routines and no routine of its own
-(`RoutineSet.symbol`), is passed, held, stored and counted exactly as a String is (`ast.valueForm` gives it `formString`),
-and `Option.some` of a String is the String and `Option.none` allocates nothing; an array's or a map's empty place stays 0
-and 0, which is no value of it. The IR makes the niche with `strniche` and tests it with `isstrniche`, one compare of the
-second word, as the interpreter, whose String is an object and no pair of words, cannot see it through a String's words: it
-holds the niche as the object of `kindNone`, and a constant of the data holds it as the datum part `stringNiche`. A branch
-on `isstrniche`, or on its comparison with 0, is selected as that one compare and a conditional jump on its flags.
-Thrown, a union in the null form or in the String form is held in a box of its own (`ir.errorWrapped`, the box a
-one-element tuple of the union), since the error channel's 0 says no failure and a word is all it hands on: the throw makes
-it, and the handler that names the error takes the union out and frees it. The case without a payload of either form, a
-constant (the null form's 0, the String niche), is thrown in the one box of the data that holds it (`ir.emptyErrorDatum`,
-the datums `error null` and `error niche`): the throw tests for that case and copies the box, whose copy is itself and whose
-drop frees nothing (the error box's routines compare its address with the datum's, `ir.staticErrorBox`), and the handler
-makes the case anew rather than move it out, so the throw allocates nothing. Otherwise a union is held as a box: a payload
-that is a union or an unbound type parameter has no niche, so an `Option with Option with String` is a box. A union held as a word holds nothing to drop, so it is a
+no value there. Thrown, a union in the null form is held in a box of one word of its own (`ir.errorWrapped`, the box a
+one-element tuple of the union), since the error channel's 0 says no failure: the throw makes it, and the handler that names
+the error takes the union out and frees it. Otherwise a union is held as a box. A union held as a word holds nothing to drop, so it is a
 scalar of the IR: `Option.none` and an Option of a number allocate nothing, an array of them is an array of words, and a
 match reads the case from the word. A thrown error of such a union is its word plus a bias that makes it nonzero, as an
 enum's case plus 1 is (`ir.errorBias`), and the debug info gives it the kind `unionWord`, each case without a payload at
 the word that stands for it.
-
-Code that depends on a union's form matches on every member of `ast.UnionForm`, with no default arm, or asks the one
-predicate of its question: `ast.heldAsBox` (a box of its case index and payload), `ast.heldAsPayload` (its payload's own
-value, which a match binds whole and which drops as the payload), `ir.emptyMarker` (the word of its empty case, which the
-String form has not) and
-`ir.errorWrapped` (a thrown error in a box of its own), so a new form fails the build wherever it is not yet decided. A
-question of how a value is held asks its form (`ast.valueForm`, `ast.heldAsString` for a String's two words), never what its
-type is (`ast.isStringType`).
 
 A case without a payload of a union held in a box is the one immortal box of its case index in the executable's data, the
 case index and the word of padding a box of no payload has (`ir.staticCase`, the datum `ir.caseBoxDatum`, named `case`
@@ -3124,11 +3096,7 @@ the case allocates nothing, and a union whose cases hold nothing to drop but has
 the free alone. Its case is read with the one load of any box's, and a match, a comparison and the debug info read it as
 they read any box. Every place that makes a case of such a union makes it through one function (`caseBox`: a literal and
 the error of a send that gives its arguments back), since a box of a payload-free case on the heap would never be freed. The
-datum is shared (`ir.Datum.shared`, as is a thrown error's case without a payload, `ir.emptyErrorDatum`), and the
-interpreter holds it as native code does: its copy of the datum's object is that object and its drop frees nothing
-(`isSharedBox`); and its HeapStats counts only the objects that stand for boxes of the heap (`standsForBox`), not a frame
-area, which native code keeps in its frame, nor an immortal object (a literal, a constant of the data, the empty case),
-which it keeps in its image or holds as no box, so its counts are the native heap's.
+interpreter's copy of the datum is an object of its own, so the interpreter's counts of objects are no native heap's.
 
 A record with no destructor whose every field is a word of nothing to drop or a record held in place, and a tuple whose
 every element is a word of nothing to drop, is held in place (`ast.heldInPlace`, `maxon-bin/ir/inplace.maxon`), so a function
@@ -3516,9 +3484,7 @@ nothing.
   the address plus the start, and the length, the ASCII bit and the view bit), whose copy owns its bytes. A view needs its
   bit because a copy is made where nothing says whether the String is a literal, whose copy may share bytes that outlive
   every copy, or a view, whose copy may not: a `let` parameter is given either. The length is the word shifted right, with no access to memory. `strptr`, `strword` and
-  `strmake` take a String apart and make one of its two words, which only the runtime's String intrinsics write. `strniche`
-  and `isstrniche` make and test the String niche, two words that no String has, which a union held as its payload's String
-  words stands its empty case for (see the layout table under "The IR").
+  `strmake` take a String apart and make one of its two words, which only the runtime's String intrinsics write.
 - **A String of 1 to 15 bytes holds them in its two words** (`stringInlineBytes`, `runtime/inline.maxon`): the first eight
   in the first word, the lowest first, the rest in the second between `stringLengthShift` and `stringCountShift`, their count
   in the four bits above, and its top bit (`stringInlineShift`) set, which no length reaches, so the word is negative. Neither

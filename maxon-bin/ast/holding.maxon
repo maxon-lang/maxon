@@ -11,38 +11,30 @@ end 'ValueForm'
 
 // Niche is the spare bit pattern of a value's form that no value of the type has, which a layout may give a meaning of its
 // own: the 0 of a managed word, a ranged integer's word below its least value, an enum's word past its last case, a bool's
-// word past true, and the String words of a first word of 0 and a second word of stringNicheWord.
+// word past true.
 export enum Niche
 	nicheNone
 	nicheNull
 	nicheBelow
 	nicheEnum
 	nicheBool
-	nicheString
 end 'Niche'
 
 // UnionForm is how a value of a union is held: the address of a box of its case index and its payload; its case index
 // alone, where no case carries a payload; where one case carries one integer, enum or bool that has a niche and the only
-// other case carries nothing, that payload, with the niche standing for the other case; where that one payload is a
-// managed word whose 0 no value of it is (nicheOf), the payload's address, with 0 standing for the other case; or, where
-// that one payload is held as a String's two words, those words, with the String niche standing for the other case. The two
-// word forms hold nothing to drop, and the null and the String form drop as their payload, so Option.none and an Option of
-// a number, of a box or of a String allocate nothing.
+// other case carries nothing, that payload, with the niche standing for the other case; or, where that one payload is a
+// managed word whose 0 no value of it is (nicheOf), the payload's address, with 0 standing for the other case. The two word
+// forms hold nothing to drop, and the null form drops and copies as its payload, so Option.none and an Option of a number
+// or of a box allocate nothing.
 export enum UnionForm
 	unionBoxed
 	unionCases
 	unionNiche
 	unionNull
-	unionString
 end 'UnionForm'
 
 // stringWords is how many words a String takes where it is held.
 let stringWords = stringValueBytes / wordBytes
-
-// stringNicheWord is the second word of the String niche (nicheString), whose first word is 0.
-export function stringNicheWord() returns Count
-	return ((1 as Count) shl stringInlineShift) or (stringNicheRest shl stringLengthShift)
-end 'stringNicheWord'
 
 // isServiceWord is whether the type is a service's handle or owner, a word that holds nothing (runtime/servicetable.maxon):
 // copied as it is and dropped by nothing, though the checker keeps an owner linear. An interface handle is an interface
@@ -55,64 +47,23 @@ end 'isServiceWord'
 // valueForm is how a value of the type is held.
 export function valueForm(tt TypeSlot, reads TypeTable, t TypeID) returns ValueForm
 	if isStringType(tt, reads: reads, t: t) then return ValueForm.formString
-	if typeKind(tt, reads: reads, t: t) == TypeKind.unionTy 'union'
-		return match unionForm(tt, reads: reads, t: t) 'form'
-			unionCases or
-			unionNiche gives ValueForm.formScalar
-			unionString gives ValueForm.formString
-			unionBoxed or
-			unionNull gives ValueForm.formManaged
-		end 'form'
-	end 'union'
+	if typeKind(tt, reads: reads, t: t) == TypeKind.unionTy and heldAsScalar(unionForm(tt, reads: reads, t: t)) 'word'
+		return ValueForm.formScalar
+	end 'word'
 	if isServiceWord(tt, reads: reads, t: t) then return ValueForm.formScalar
 	if isManagedType(tt, reads: reads, t: t) then return ValueForm.formManaged
 	return ValueForm.formScalar
 end 'valueForm'
 
-// heldAsString is whether a value of the type t is held as a String's two words, so that it is passed, stored, dropped and
-// copied as a String is. A function's result of noType is held as nothing.
-export function heldAsString(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	if t == noType then return false
-	return match valueForm(tt, reads: reads, t: t) 'form'
-		formString gives true
-		formScalar or
-		formManaged gives false
+// heldAsScalar is whether a union of the form is held as a word of nothing to drop.
+export function heldAsScalar(form UnionForm) returns bool
+	return match form 'form'
+		unionBoxed gives false
+		unionCases gives true
+		unionNiche gives true
+		unionNull gives false
 	end 'form'
-end 'heldAsString'
-
-// holdsManaged is whether a value of the type holds something to drop and to copy: a managed word or a String.
-export function holdsManaged(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	return match valueForm(tt, reads: reads, t: t) 'form'
-		formManaged or
-		formString gives true
-		formScalar gives false
-	end 'form'
-end 'holdsManaged'
-
-// heldAsBox is whether t is a union held as the address of a box of its case index and its payload.
-export function heldAsBox(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	if typeKind(tt, reads: reads, t: t) != TypeKind.unionTy then return false
-	return match unionForm(tt, reads: reads, t: t) 'form'
-		unionBoxed gives true
-		unionCases or
-		unionNiche or
-		unionNull or
-		unionString gives false
-	end 'form'
-end 'heldAsBox'
-
-// heldAsPayload is whether t is a union held as its one payload's own value, with a niche of that value standing for its
-// other case: a match binds the payload as the value itself, and the value drops as its payload.
-export function heldAsPayload(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	if typeKind(tt, reads: reads, t: t) != TypeKind.unionTy then return false
-	return match unionForm(tt, reads: reads, t: t) 'form'
-		unionNiche or
-		unionNull or
-		unionString gives true
-		unionBoxed or
-		unionCases gives false
-	end 'form'
-end 'heldAsPayload'
+end 'heldAsScalar'
 
 // heldInPlace is whether a value of the type t is held in place where a function holds it: a record with no destructor
 // whose every field is a word of nothing to drop or a record held in place, whose words its own words hold. Its value in a
@@ -151,7 +102,7 @@ function fieldsWithin(tt TypeSlot, reads TypeTable, t TypeID, depth Count) retur
 	let origin = originOf(tt, reads: reads, t: t)
 	for fieldItem in typeEntry(tt, reads: reads, t: origin).fields 'fields'
 		let field = boundType(tt, reads: reads, owner: t, declared: fieldItem.ty)
-		if not holdsManaged(tt, reads: reads, t: field) then continue 'fields'
+		if valueForm(tt, reads: reads, t: field) == ValueForm.formScalar then continue 'fields'
 		if depth == 0 or not inPlaceWithin(tt, reads: reads, t: field, depth: depth - 1) then return false
 	end 'fields'
 	return true
@@ -211,22 +162,20 @@ export function unionForm(tt TypeSlot, reads TypeTable, t TypeID) returns UnionF
 		nicheBelow or
 		nicheEnum or
 		nicheBool gives UnionForm.unionNiche
-		nicheString gives UnionForm.unionString
 		nicheNone gives UnionForm.unionBoxed
 	end 'niche'
 end 'unionForm'
 
 // nicheOf is the niche of a value of the type t that a union whose one payload it is may stand its other case for: a
-// managed word's 0, which no box, closure, interface value, frozen value, cursor, promise or deferred reply is, a scalar's
-// niche, and the String niche of a String, a Character or a cstring, whose words are those of the String it was made of
-// (String.cstr). A union has none here, as its form may give its 0 a meaning, and asking that form would ask a union that
-// holds itself again; a type parameter has none until it is bound.
+// managed word's 0, which no box, closure, interface value, frozen value, cursor, promise or deferred reply is, and a
+// scalar's niche. A union has none here, as its form may give its 0 a meaning, and asking that form would ask a union
+// that holds itself again; a type parameter has none until it is bound.
 export function nicheOf(tt TypeSlot, reads TypeTable, t TypeID) returns Niche
 	let kind = typeKind(tt, reads: reads, t: t)
 	if kind == TypeKind.unionTy or kind == TypeKind.typeParam then return Niche.nicheNone
 	return match valueForm(tt, reads: reads, t: t) 'form'
 		formManaged gives Niche.nicheNull
-		formString gives Niche.nicheString
+		formString gives Niche.nicheNone
 		formScalar gives scalarNiche(tt, reads: reads, t: t)
 	end 'form'
 end 'nicheOf'
@@ -250,7 +199,7 @@ end 'boundType'
 // passesString is whether a value of type t passed by the convention conv is a String's two words: one passed by the
 // address of the caller's place is a word.
 export function passesString(tt TypeSlot, reads TypeTable, conv Convention, t TypeID) returns bool
-	return not isByAddress(conv) and heldAsString(tt, reads: reads, t: t)
+	return not isByAddress(conv) and isStringType(tt, reads: reads, t: t)
 end 'passesString'
 
 // resultInPlace is whether a function that gives a result of the type t by the convention result writes it to an area its

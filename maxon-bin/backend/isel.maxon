@@ -67,9 +67,9 @@ export type Selector
 	// second is the virtual register of the second word of each String register of the function being selected, its word,
 	// and noMReg for every other register: a String is two words, and the IR register's own is its first.
 	var second as MRegList
-	// stringPlaces are the types the function drops in a place that are held as a String's two words (ast.heldAsString), of
-	// which a drop of the place reads both.
-	var stringPlaces as project.CountList
+	// stringTy is the type String, whose values are two words, and characterTy the type Character, laid out as a String.
+	var stringTy as ast.TypeID
+	var characterTy as ast.TypeID
 	var args as MRegList
 	// callArgs are the arguments of the call being selected, in the order the convention passes them, and callFloats
 	// which of them are floats; places is where the convention puts them (placeArgs).
@@ -148,14 +148,15 @@ export type Selector
 	var zeroing as SlotZeroing
 
 	static function new(verifies bool, target ast.Target) returns Selector
-		return Selector{u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: TableSet.new(), due: ir.WitnessTableList.create(0), thunks: TableSet.new(), dueThunks: ast.FuncIDList.create(0), asyncWords: CoroutineWordCounts.new(), typeNames: TableSet.new(), typeSymbols: CalleeSymbols.new(), datums: TableSet.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, dead: DeadCode.new(), layout: BlockLayout.new(), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(), sharedWords: WordSharing.new(), spareInstrs: MInstrList.create(0), functionStart: functionAlignment, zeroing: SlotZeroing.new()}
+		return Selector{u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), defs: DefAtList.create(0), second: MRegList.create(0), stringTy: ast.noType, characterTy: ast.noType, args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: TableSet.new(), due: ir.WitnessTableList.create(0), thunks: TableSet.new(), dueThunks: ast.FuncIDList.create(0), asyncWords: CoroutineWordCounts.new(), typeNames: TableSet.new(), typeSymbols: CalleeSymbols.new(), datums: TableSet.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, dead: DeadCode.new(), layout: BlockLayout.new(), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(), sharedWords: WordSharing.new(), spareInstrs: MInstrList.create(0), functionStart: functionAlignment, zeroing: SlotZeroing.new()}
 	end 'new'
 
 	// prepare names what the function's instructions ask for by handle: the symbols of its callees, and the drop and copy
 	// routines of its types, which are asked for in the order the code does.
 	function prepare(mutates self, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction)
 		canThrow = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f.decl).errTy != ast.noType
-		stringPlaces.clear()
+		stringTy = p.builtins.stringTy
+		characterTy = p.builtins.characterTy
 		floatResult = f.floatResult
 		level = f.level
 		calleeSymbols = CalleeSymbols.new()
@@ -182,9 +183,7 @@ export type Selector
 				try defs.set(ir.regIndex(dst), value: try k as DefAt otherwise panic("backend: more instructions than a register names")) otherwise panic("defs: index out of range")
 			end 'defines'
 			if op == ir.Opcode.opDrop or op == ir.Opcode.opDropSlot or op == ir.Opcode.opDropAt 'drop'
-				let dropped = droppedTy(f, x: f.instrs.get(k))
-				_ = u.needed.symbol(p, ms: ms, kind: RoutineKind.dropRoutine, ty: dropped)
-				if ast.heldAsString(ms.types, reads: p.types, t: dropped) and not stringPlaces.contains(dropped as Count) then stringPlaces.push(dropped as Count)
+				_ = u.needed.symbol(p, ms: ms, kind: RoutineKind.dropRoutine, ty: droppedTy(f, x: f.instrs.get(k)))
 			end 'drop' else if op == ir.Opcode.opAsync 'async'
 				let started = ir.asyncCallee(f, x: f.instrs.get(k))
 				let thunk = asyncThunkSymbol(self.calleeSymbol(started))
@@ -207,26 +206,16 @@ export type Selector
 	// writes the flags or memory and no operand of the definition lives longer. The definition is still selected at its
 	// place; the dead code removal leaves it out.
 	function fuses(f ir.IrFunction, r ir.Reg) returns bool
-		return self.fusesBefore(f, r: r, at: irAt)
-	end 'fuses'
-
-	// fusesInto is fuses for the instruction that defines reader, itself fused into the one being selected, as a test of a
-	// String's words that a comparison with 0 reads and a branch reads that comparison.
-	function fusesInto(f ir.IrFunction, r ir.Reg, reader ir.Reg) returns bool
-		return self.fusesBefore(f, r: r, at: self.defOf(reader))
-	end 'fusesInto'
-
-	function fusesBefore(f ir.IrFunction, r ir.Reg, at Count) returns bool
 		let d = try defs.get(ir.regIndex(r)) otherwise panic("defs: index out of range")
 		if d == noDefAt or (try readCount.get(ir.regIndex(r)) otherwise panic("readCount: index out of range")) != 1 then return false
-		var k = at
+		var k = irAt
 		while k > f.blockAt(irBlock).first 'back'
 			k = k - 1
 			if k == (d as Count) then return true
 			if f.instrAt(k).op != ir.Opcode.opConst then return false
 		end 'back'
 		return false
-	end 'fusesBefore'
+	end 'fuses'
 
 	// knownLength is whether the IR register index holds the length of the array in the IR register box at the instruction
 	// being selected: a length of it earlier in the same block defines index, and nothing between writes memory or calls
@@ -1803,7 +1792,7 @@ end 'asyncThunkSymbol'
 // A String that owns no bytes, a literal, a view or one that holds its bytes in its words, has nothing to drop, which its
 // word says in place, so its drop routine is called only for one that owns them.
 function emitDropValue(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	if isStringReg(fn, r: ir.dropSrc(ins)) 'string'
+	if ir.dropTy(fn, x: ins) == sel.stringTy 'string'
 		let done = sel.mir.addBlock()
 		let owned = sel.newTemp()
 		sel.maskInto(owned, src: sel.secondOf(ir.dropSrc(ins)), mask: stringOwnedBit)
