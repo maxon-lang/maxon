@@ -483,8 +483,8 @@ type DebugInfoCheck implements sys.DirectoryWork
 		let functions = try sys.ranInto("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", selfExe.clone(), "functions"]), path: functionsDump)
 		if not functions.succeeded then throw sys.fail("debug info: the functions of the sidecar of self cannot be walked: {functions.ending}\n{firstBytes(functions.output, count: 400)}")
 		try describedParameters(try sys.readText(functionsDump), what: "self", held: false)
-		let walked = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", selfExe, "types"]))
-		if not walked.succeeded or not walkedTypes(walked.output) then throw sys.fail("debug info: the types of the sidecar of self cannot be walked: {firstBytes(walked.output, count: 400)}")
+		let walked = try dumpedPart(suite, exe: selfExe, parts: ["types"])
+		if not walkedTypes(walked) then throw sys.fail("debug info: the types of the sidecar of self cannot be walked: {firstBytes(walked, count: 400)}")
 		for t in targets() 'targets'
 			for p in programs 'programs'
 				let base = try sys.baseName(p)
@@ -493,16 +493,10 @@ type DebugInfoCheck implements sys.DirectoryWork
 				flags.push("--target={t}")
 				try sameExecutable(suite, root: root, source: p, flags: flags, name: name)
 			end 'programs'
-			let dump = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", sys.joined(root, rel: "locals-{t}.exe"), "functions", "types"]))
-			for expected in localsExpected() 'locals'
-				if not expected.holds(dump.output) then throw sys.fail("debug info: the locals of the program built for {t} do not match {expected.text()}")
-			end 'locals'
+			try requireDumpHolds(suite, exe: sys.joined(root, rel: "locals-{t}.exe"), expected: localsExpected(), what: "the locals of the program built for {t}")
 			try paramsHeld(suite, exe: sys.joined(root, rel: "params-{t}.exe"), t: t)
 			try imageOffsetsSymbolize(suite, exe: sys.joined(root, rel: "overflow-{t}.exe"))
-			let held = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", sys.joined(root, rel: "holdings-{t}.exe"), "functions", "types"]))
-			for expected in holdingsExpected() 'holdings'
-				if not expected.holds(held.output) then throw sys.fail("debug info: the holdings of the program built for {t} do not match {expected.text()}")
-			end 'holdings'
+			try requireDumpHolds(suite, exe: sys.joined(root, rel: "holdings-{t}.exe"), expected: holdingsExpected(), what: "the holdings of the program built for {t}")
 		end 'targets'
 		if suite.host.windows() 'session'
 			try debuggerSession(suite, session: sys.joined(root, rel: "locals-x64-windows.exe"))
@@ -741,10 +735,10 @@ let paramsLoop = "runEnd"
 // breakpoint on its function stops, and on arm64, whose branches the step decodes, no branch of paramsLoop goes there, so
 // that its breakpoint stops once per call; on x64 Windows a session holds it to that (paramsEvents).
 function paramsHeld(suite Suite, exe String, t String) throws sys.Failure
-	let dump = try dumpedPart(suite, exe: exe, part: "functions")
+	let dump = try dumpedPart(suite, exe: exe, parts: ["functions"])
 	try describedParameters(dump, what: "the params program built for {t}", held: true)
 	if not t.startsWith("arm64-") then return
-	let layout = try dumpedPart(suite, exe: exe, part: "layout")
+	let layout = try dumpedPart(suite, exe: exe, parts: ["layout"])
 	let rva = textRva(layout)
 	if not rva.isSome() then throw sys.fail("debug info: the layout of {exe} gives no ImageTextRva: {firstBytes(layout, count: 200)}")
 	let name = "export::{paramsLoop}"
@@ -1176,14 +1170,24 @@ function leafSessions(suite Suite, root String) throws sys.Failure
 	try batchEvents(suite, session: exe, commands: commands, expected: events)
 end 'leafSessions'
 
-function dumpedPart(suite Suite, exe String, part String) returns String throws sys.Failure
-	let dump = try debugRan(suite, rest: ["--dump-info", exe.clone(), part.clone()], input: "")
-	if not dump.succeeded then throw sys.fail("debug info: --dump-info {part} of {exe} fails: {firstBytes(dump.output, count: 400)}")
+function dumpedPart(suite Suite, exe String, parts Array with String) returns String throws sys.Failure
+	var rest = ["--dump-info", exe.clone()]
+	rest.append(parts.clone())
+	let dump = try debugRan(suite, rest: rest, input: "")
+	if not dump.succeeded then throw sys.fail("debug info: --dump-info {parts.joined(separator: " ")} of {exe} fails: {firstBytes(dump.output, count: 400)}")
 	return dump.output.clone()
 end 'dumpedPart'
 
+// requireDumpHolds fails where the dump of the functions and types of exe does not hold what is expected, or cannot be made.
+function requireDumpHolds(suite Suite, exe String, expected Expects, what String) throws sys.Failure
+	let dump = try dumpedPart(suite, exe: exe, parts: ["functions", "types"])
+	for e in expected 'expected'
+		if not e.holds(dump) then throw sys.fail("debug info: {what} do not match {e.text()}")
+	end 'expected'
+end 'requireDumpHolds'
+
 function startIn(suite Suite, exe String, name String) returns Count throws sys.Failure
-	let dump = try dumpedPart(suite, exe: exe, part: "functions")
+	let dump = try dumpedPart(suite, exe: exe, parts: ["functions"])
 	let start = functionStart(dump, name: name)
 	if not start.isSome() then throw sys.fail("debug info: the dump of {exe} gives no start of {name}: {firstBytes(dump, count: 400)}")
 	return start.unwrap()
@@ -1307,7 +1311,7 @@ end 'pinnedImage'
 // imageOffsetsSymbolize holds --symbolize's image= form to its code offsets: an offset from the image's start, as macOS's
 // sample prints one, names what the code offset that the place of the code takes off it names, on every target.
 function imageOffsetsSymbolize(suite Suite, exe String) throws sys.Failure
-	let layout = try dumpedPart(suite, exe: exe, part: "layout")
+	let layout = try dumpedPart(suite, exe: exe, parts: ["layout"])
 	let rva = textRva(layout)
 	if not rva.isSome() then throw sys.fail("debug info: the layout of {exe} gives no ImageTextRva: {firstBytes(layout, count: 200)}")
 	let offset = 16 as Count

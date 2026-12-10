@@ -13,9 +13,7 @@ let scopeSeparator = ","
 // recordingHosts are the targets whose gates write the list, in the order that a scope names them. arm64-linux runs the spec tests
 // in CI alone and never records, so it holds the unscoped rows only.
 export function recordingHosts() returns StringArray
-	var hosts = StringArray.create(0)
-	hosts.append(["x64-windows", "x64-linux", "arm64-macos"])
-	return hosts
+	return ["x64-windows", "x64-linux", "arm64-macos"]
 end 'recordingHosts'
 
 // Row is a row of the list: the test, and the targets that hold it, none for a row that every target holds.
@@ -103,7 +101,7 @@ function withOneRowToATest(rows Rows) returns Rows
 			try united.set(at, value: Row.make(row.key.clone(), scope: merged)) otherwise panic("gate: a place past the rows")
 		end 'repeated' else 'first'
 			places.upsert(row.key.clone(), value: united.count())
-			united.push(Row.make(row.key.clone(), scope: row.scope.clone()))
+			united.push(row.clone())
 		end 'first'
 	end 'rows'
 	return united
@@ -129,6 +127,13 @@ function keysOf(rows Rows) returns Places
 	return keys
 end 'keysOf'
 
+// keptRows adds to kept the rows of a side that its merge keeps: a test that base lacked, or that the other side holds too.
+function keptRows(side Rows, base Places, other Places, mutates kept Rows)
+	for row in side 'rows'
+		if not base.contains(row.key) or other.contains(row.key) then kept.push(row.clone())
+	end 'rows'
+end 'keptRows'
+
 // union merges the two sides of the list that both changed from base: every test that either side added, and none that a side
 // deleted, as the landing's union of rows does for any list of rows, and for a test both sides hold the union of their scopes (a
 // side that holds it for every target wins). The rows are sorted by test, as the spec runner writes them. A side that is not a
@@ -147,12 +152,8 @@ export function union(base String, ours String, theirs String) returns String th
 	let inOurs = keysOf(ourRows)
 	let inTheirs = keysOf(theirRows)
 	var kept = Rows.create(0)
-	for row in ourRows 'ours'
-		if not inBase.contains(row.key) or inTheirs.contains(row.key) then kept.push(Row.make(row.key.clone(), scope: row.scope.clone()))
-	end 'ours'
-	for row in theirRows 'theirs'
-		if not inBase.contains(row.key) or inOurs.contains(row.key) then kept.push(Row.make(row.key.clone(), scope: row.scope.clone()))
-	end 'theirs'
+	keptRows(ourRows, base: inBase, other: inTheirs, kept: kept)
+	keptRows(theirRows, base: inBase, other: inOurs, kept: kept)
 	let united = withOneRowToATest(kept)
 	var keys = StringArray.create(0)
 	var places = Places.create()
@@ -174,7 +175,7 @@ end 'union'
 export function scoped(rows Rows) returns Rows
 	var out = Rows.create(0)
 	for row in rows 'rows'
-		if row.scope.count() > 0 then out.push(Row.make(row.key.clone(), scope: row.scope.clone()))
+		if row.scope.count() > 0 then out.push(row.clone())
 	end 'rows'
 	return out
 end 'scoped'
@@ -210,7 +211,7 @@ end 'read'
 export function scopedWithout(rows Rows, target String) returns Rows
 	var out = Rows.create(0)
 	for row in rows 'rows'
-		if not row.holds(target) then out.push(Row.make(row.key.clone(), scope: row.scope.clone()))
+		if not row.holds(target) then out.push(row.clone())
 	end 'rows'
 	return out
 end 'scopedWithout'

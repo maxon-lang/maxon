@@ -192,7 +192,8 @@ end 'directoryOf'
 export function makeDirectories(path String) throws Failure
 	let dir = try pathOf(path)
 	if Directory.isDirectory(dir) then return
-	let parent = try dir.parent() otherwise throw fail("cannot create {path}")
+	// A root and a relative path of one name have no parent, and nothing above them to create.
+	let parent = try dir.parent() otherwise dir.clone()
 	if parent.toString() != "" and parent.toString() != path then try makeDirectories(parent.toString())
 	_ = Directory.create(dir)
 	if not Directory.isDirectory(dir) then throw fail("cannot create {path}")
@@ -234,6 +235,36 @@ export function copyTree(from String, to String) throws Failure
 		end 'file'
 	end 'each'
 end 'copyTree'
+
+// sortedNames are the names of the directory's entries, sorted.
+export function sortedNames(dir String) returns StringArray throws Failure
+	let listed = try Directory.list(try pathOf(dir)) otherwise throw fail("cannot list {dir}")
+	var names = StringArray.create(0)
+	for entry in listed 'entries'
+		names.push(entry.filename())
+	end 'entries'
+	names.sort()
+	return names
+end 'sortedNames'
+
+// filesBelow are the paths of the files below the directory, each directory's entries taken by name, but none below a directory
+// that a source walk leaves out (isLeftOutDirectoryName), such as `.maxon/`, where `maxon test` stages a copy of the sources it tests.
+export function filesBelow(dir String) returns StringArray throws Failure
+	var files = StringArray.create(0)
+	try addFilesBelow(dir, files: files)
+	return files
+end 'filesBelow'
+
+function addFilesBelow(dir String, mutates files StringArray) throws Failure
+	for name in try sortedNames(dir) 'names'
+		let path = joined(dir, rel: name)
+		if Directory.isDirectory(try pathOf(path)) 'directory'
+			if not isLeftOutDirectoryName(name) then try addFilesBelow(path, files: files)
+		end 'directory' else 'file'
+			files.push(path)
+		end 'file'
+	end 'names'
+end 'addFilesBelow'
 
 // removeTree removes the directory and everything below it, as far as it can.
 export function removeTree(path String)

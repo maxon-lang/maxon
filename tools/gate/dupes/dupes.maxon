@@ -26,12 +26,18 @@ let compilerRoot = "maxon-bin/"
 
 let areaTableName = "areaTable in tools/gate/dupes/dupes.maxon"
 
-// scannedRoots are scanned from the repository's root, so the report's paths are the repository's, as the area table names them.
-let scannedRoots = "maxon-bin runtime stdlib tools"
-
 let scanCommand = "dupescan"
 
 let jsonFlag = "--json"
+
+// scanArgs are the scan's command, its flags and the source trees, scanned from the repository's root, so the report's paths are the
+// repository's, as the area table names them.
+function scanArgs(consumes flags StringArray) returns StringArray
+	var args = [scanCommand]
+	args.append(flags)
+	args.append(compilers.sourceTrees())
+	return args
+end 'scanArgs'
 
 // Area is a part of the trees that one ledger file holds: the paths below its prefixes. A cross area has none, and holds the
 // groups whose places are in more than one area.
@@ -184,24 +190,18 @@ typealias LedgerFiles = Array with LedgerFile
 // are the paths the change touched, where the run has them (a focused gate's), which name what moved an area the change did not
 // touch.
 export function check(compiler String, env EnvMap, changed Option with StringArray) throws sys.Failure
-	let args = "{scanCommand} {jsonFlag} {scannedRoots}".split(" ")
+	let args = scanArgs([jsonFlag])
 	let out = try sys.ran("", env: env, name: compiler, args: args)
 	if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(compiler, args: args)}: {out.ending}")
-	let listing = sys.commandText(compiler, args: "{scanCommand} {scannedRoots}".split(" "))
+	let listing = sys.commandText(compiler, args: scanArgs(StringArray.create(0)))
 	let found = try problems(out.standardOutput, files: try ledgerFiles(), scan: listing, changed: changed)
 	if found.count() == 0 then return
 	throw sys.fail("the duplication ledger ({ledgerDirectory}/) does not hold what the scan found: a change that takes part in a group folds it, or, where the area is audited, adds its row with the reason it stays\n\n{found.joined(separator: "\n\n")}")
 end 'check'
 
 function ledgerFiles() returns LedgerFiles throws sys.Failure
-	let listed = try Directory.list(try sys.pathOf(ledgerDirectory)) otherwise throw sys.fail("cannot list {ledgerDirectory}")
-	var names = StringArray.create(0)
-	for entry in listed 'entries'
-		names.push(entry.filename())
-	end 'entries'
-	names.sort()
 	var files = LedgerFiles.create(0)
-	for name in names 'names'
+	for name in try sys.sortedNames(ledgerDirectory) 'names'
 		files.push(LedgerFile.of(name, text: try sys.readText("{ledgerDirectory}/{name}")))
 	end 'names'
 	return files

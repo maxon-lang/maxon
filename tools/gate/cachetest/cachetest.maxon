@@ -273,6 +273,12 @@ type Step
 	static function make(what String, consumes edits Edits) returns Step
 		return Step{what: what.clone(), edits: edits}
 	end 'make'
+
+	static function of(what String, consumes edit Edit) returns Step
+		var edits = Edits.create(0)
+		edits.push(edit)
+		return Step.make(what, edits: edits)
+	end 'of'
 end 'Step'
 
 typealias Steps = Array with Step
@@ -311,16 +317,10 @@ function grownLine(file String, line String, copies Count) returns Edit
 	return Edit.make(file, before: line, after: lines)
 end 'grownLine'
 
-function oneEdit(what String, file String, before String, after String) returns Step
-	var edits = Edits.create(0)
-	edits.push(Edit.make(file, before: before, after: after))
-	return Step.make(what, edits: edits)
-end 'oneEdit'
-
 // factCase is a project whose lib module's body, grown by the line, is edited once.
 function factCase(label String, project String, line String, copies Count, before String, after String) returns EditCase
 	var steps = Steps.create(0)
-	steps.push(oneEdit("the edit of lib's body", file: moduleFile(libModule), before: before, after: after))
+	steps.push(Step.of("the edit of lib's body", edit: Edit.make(moduleFile(libModule), before: before, after: after)))
 	return EditCase.make(label, project: project, grown: grownLine(moduleFile(libModule), line: line, copies: copies), steps: steps)
 end 'factCase'
 
@@ -334,10 +334,6 @@ let noteLine = "\tnote()\n"
 
 let methodNoteLine = "\t\tnote()\n"
 
-function editOfMain(before String, after String) returns Edit
-	return Edit.make(mainFile, before: before, after: after)
-end 'editOfMain'
-
 // leafNodesMoved adds statements to a body of leaf above its defaulted function, which moves that function's nodes and no line
 // of leaf's public text.
 function leafNodesMoved() returns Edit
@@ -347,13 +343,11 @@ end 'leafNodesMoved'
 let firstMainEdit = "\tprint(\"one\")\n\treturn 0\n"
 
 function firstEditOfMain() returns Step
-	var edits = Edits.create(0)
-	edits.push(editOfMain("\treturn 0\n", after: firstMainEdit))
-	return Step.make("the first edit of main", edits: edits)
+	return Step.of("the first edit of main", edit: Edit.make(mainFile, before: "\treturn 0\n", after: firstMainEdit))
 end 'firstEditOfMain'
 
 function secondEditOfMain() returns Edit
-	return editOfMain("print(\"one\")", after: "print(\"two\")")
+	return Edit.make(mainFile, before: "print(\"one\")", after: "print(\"two\")")
 end 'secondEditOfMain'
 
 function restoredCase(label String, consumes steps Steps) returns EditCase
@@ -383,19 +377,13 @@ function editCases() returns EditCases
 	cases.push(restoredCase("restored", steps: together))
 	var apart = Steps.create(0)
 	apart.push(firstEditOfMain())
-	var leafAlone = Edits.create(0)
-	leafAlone.push(leafNodesMoved())
-	apart.push(Step.make("the edit of leaf's body", edits: leafAlone))
-	var mainAlone = Edits.create(0)
-	mainAlone.push(secondEditOfMain())
-	apart.push(Step.make("the edit of main after leaf's", edits: mainAlone))
+	apart.push(Step.of("the edit of leaf's body", edit: leafNodesMoved()))
+	apart.push(Step.of("the edit of main after leaf's", edit: secondEditOfMain()))
 	cases.push(restoredCase("restored-after-leaf", steps: apart))
 	// The second edit of main restores leaf, whose grown body the cache keeps no IR of, in a compile that verifies the IR.
 	var twice = Steps.create(0)
 	twice.push(firstEditOfMain())
-	var mainAgain = Edits.create(0)
-	mainAgain.push(secondEditOfMain())
-	twice.push(Step.make("the second edit of main", edits: mainAgain))
+	twice.push(Step.of("the second edit of main", edit: secondEditOfMain()))
 	var verified = restoredCase("restored-verified", steps: twice)
 	verified.flags.push(compilers.verifyIrFlag)
 	cases.push(verified)
@@ -423,9 +411,7 @@ function runEditCases(root String, compiler String, env EnvMap, uncachedEnv EnvM
 end 'runEditCases'
 
 function verifyCacheFlags() returns StringArray
-	var flags = StringArray.create(0)
-	flags.push("--verify-cache")
-	return flags
+	return ["--verify-cache"]
 end 'verifyCacheFlags'
 
 // cacheUnder gives a case a cache of its own: the cases share files of one text under one path in their projects, whose
@@ -458,7 +444,7 @@ function runMovedModules(root String, compiler String, env EnvMap, uncachedEnv E
 	let second = Run.make(compiler, root: secondRoot, project: sys.joined(secondRoot, rel: projectDirectory), env: shared, uncachedEnv: uncachedEnv.clone())
 	try sys.copyTree(casePath(movedProject), to: second.project)
 	try writeModule(second.project, module: earlyModule, text: earlyModuleText)
-	try editOfMain("\treturn 0\n", after: "\t_ = {earlyModule}.first()\n\treturn 0\n").apply(second.project)
+	try Edit.make(mainFile, before: "\treturn 0\n", after: "\t_ = {earlyModule}.first()\n\treturn 0\n").apply(second.project)
 	_ = try second.built(second.env, name: cachedName, flags: verifyCacheFlags())
 	if (try sys.readBytes(second.exeOf(cachedName))) != (try second.uncached(uncachedName)) then throw sys.fail("the build with --verify-cache of the project with a module before the others differs from its uncached build")
 end 'runMovedModules'
