@@ -51,6 +51,7 @@ export union Problem implements Error
 	badPattern(place String, ty String)
 	badRange(place String, ty String)
 	badBound(place String, ty String, error source.IntegerError)
+	unnamedPart(place String, ty String, whole String)
 	unnamable(from String, ty String, host String)
 	basisRecord(ty String)
 
@@ -80,6 +81,7 @@ export union Problem implements Error
 			badPattern(place, ty) gives "{place}: the pattern {ty}"
 			badRange(place, ty) gives "{place}: the range {ty}"
 			badBound(place, ty, error) gives "{place}: a bound of {ty}: {error.text()}"
+			unnamedPart(place, ty, whole) gives "{place}: {whole} holds the range {ty}, which no typealias names, and the functions of a type are named by the names of its parts: name the range with a typealias"
 			unnamable(from, ty, host) gives "module {from} needs the functions of {ty}, which only {host} may name"
 			basisRecord(ty) gives "{tablePath}: the basis {ty} is no record, the one kind of type a basis row names"
 		end 'problem'
@@ -326,16 +328,37 @@ extension Gen
 		let onlyRows = table.only.clone()
 		for row in onlyRows 'only'
 			let t = try rowField(row)
-			let unsigned = ty(t).kind == Kind.scalarKind and ty(t).link() == Link.byValue and (ty(t).read == ReadMode.wordRead or ty(t).read == ReadMode.checkedRead)
+			let unsigned = match ty(t).scalarOf() 'scalar'
+				some(s) gives s.name.link() == Link.byValue and (s.read == ReadMode.wordRead or s.read == ReadMode.checkedRead)
+				none gives false
+			end 'scalar'
 			if row.mask().isSome() and not unsigned then throw Problem.notWord(row.line, field: row.field.clone())
 			only.upsert(row.record(), value: row.clone())
 		end 'only'
 		let keyRows = table.keys.clone()
 		for row in keyRows 'keys'
 			let t = try rowField(row)
-			if ty(t).kind != Kind.intMapKind then throw Problem.notMap(row.line, field: row.field.clone())
+			let rt = ty(t)
+			let intMap = match rt 'kind'
+				intMap gives true
+				scalar or
+				flag or
+				text or
+				bytes or
+				array or
+				frozen or
+				record or
+				union or
+				enum or
+				stringMap gives false
+			end 'kind'
+			if not intMap then throw Problem.notMap(row.line, field: row.field.clone())
 			let k = try resolve(row.part(0), text: row.value, subst: Subst.create(), place: "{tablePath}:{row.line}: the keys of {row.field}")
-			if ty(k).link() != Link.byFunctionName then throw Problem.badKeys(row.line, field: row.field.clone(), ty: row.value.clone())
+			let functions = match ty(k).scalarOf() 'keyType'
+				some(s) gives s.name.link() == Link.byFunctionName
+				none gives false
+			end 'keyType'
+			if not functions then throw Problem.badKeys(row.line, field: row.field.clone(), ty: row.value.clone())
 			keyTypes.upsert(row.field.clone(), value: k)
 		end 'keys'
 	end 'readFieldRows'

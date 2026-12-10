@@ -370,13 +370,12 @@ typealias Counts = Array with Count
 // whether an operand row adds to the last form or to the last sequence.
 type Reading
 	var base as Forms
-	var twinsAt as Count
-	var hasTwins as bool
+	var twinsAt as Option with Count
 	var ownerForm as bool
 	var ownerSequence as bool
 
 	static function start() returns Reading
-		return Reading{base: Forms.create(0), twinsAt: 0, hasTwins: false, ownerForm: false, ownerSequence: false}
+		return Reading{base: Forms.create(0), twinsAt: Option.none, ownerForm: false, ownerSequence: false}
 	end 'start'
 
 	function addForm(mutates self, row tsv.Row) throws insn.Problem
@@ -413,9 +412,8 @@ type Reading
 	end 'addOperand'
 
 	function addTwins(mutates self, row tsv.Row) throws insn.Problem
-		if hasTwins then throw insn.Problem.at(arch, line: row.line, what: "a second twins row")
-		hasTwins = true
-		twinsAt = base.count()
+		if twinsAt.isSome() then throw insn.Problem.at(arch, line: row.line, what: "a second twins row")
+		twinsAt = Option.some(base.count())
 		ownerForm = false
 	end 'addTwins'
 
@@ -462,13 +460,14 @@ function readTable(src String, file target.RegisterFile) returns Table throws in
 		end 'kind'
 	end 'rows'
 	var base = exchange(r.base, value: Forms.create(0))
-	if not r.hasTwins 'plain'
+	if not r.twinsAt.isSome() 'plain'
 		t.forms = base
 		return t
 	end 'plain'
+	let twinsAt = r.twinsAt.unwrap()
 	var fs = Forms.create(0)
 	for (i, f) in base.enumerated() 'before'
-		if i < r.twinsAt then fs.push(f.clone())
+		if i < twinsAt then fs.push(f.clone())
 	end 'before'
 	let twins = try vexTwins(fs)
 	for tw in twins 'twins'
@@ -479,7 +478,7 @@ function readTable(src String, file target.RegisterFile) returns Table throws in
 		fs.push(w.clone())
 	end 'wides'
 	for (i, f) in base.enumerated() 'after'
-		if i >= r.twinsAt then fs.push(f.clone())
+		if i >= twinsAt then fs.push(f.clone())
 	end 'after'
 	t.forms = fs
 	return t
