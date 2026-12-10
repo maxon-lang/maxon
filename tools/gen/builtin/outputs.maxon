@@ -357,25 +357,20 @@ end 'checkText'
 // throwingEntries says, for each entry function of the interpreter, whether it declares throws: a call of one that does
 // needs a try, and a try on a call of one that does not is an error. The interpreter's files are read in the order of their
 // names, and a later declaration of a name is the one that counts.
-function throwingEntries() returns ThrowingEntries
+function throwingEntries() returns ThrowingEntries throws EmitError
 	var throwing = ThrowingEntries.create()
-	var names = StringArray.create(0)
-	let dir = try FilePath.from(interpDir) otherwise panic("builtin: {interpDir} is not a path")
-	let listed = try Directory.list(dir) otherwise return throwing
-	for entry in listed 'files'
-		let name = entry.filename()
-		if name.startsWith(".") then continue 'files' // .maxon/, where `maxon test` stages its copy, which the suffix matches
-		if name.endsWith(".maxon") then names.push(name)
-	end 'files'
-	names.sort()
-	for name in names 'read'
-		let path = try FilePath.from("{interpDir}/{name}") otherwise panic("builtin: {name} is not a path")
-		let src = try File.readText(path) otherwise panic("the interpreter's source: cannot read {interpDir}/{name}")
+	let names = try output.maxonFiles(interpDir) otherwise (error) 'unlisted'
+		throw EmitError.interpreter(error)
+	end 'unlisted'
+	for name in names 'files'
+		let src = try output.readText("{interpDir}/{name}") otherwise (error) 'unread'
+			throw EmitError.interpreter(error)
+		end 'unread'
 		for line in src.split("\n") 'lines'
 			let entry = entryDeclared(line)
 			if entry != "" then throwing.upsert(entry, value: line.contains(throwsMark))
 		end 'lines'
-	end 'read'
+	end 'files'
 	return throwing
 end 'throwingEntries'
 
@@ -395,7 +390,7 @@ end 'entryDeclared'
 function interpText(runtime RuntimeTable) returns String throws EmitError
 	var sb = "{header(entriesPath)}// runtimeEntry runs a call of a runtime entry.\nfunction runtimeEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt\n\tlet symbol = ir.callRuntimeSymbol(x)\n"
 	var others = StringArray.create(0)
-	let throwing = throwingEntries()
+	let throwing = try throwingEntries()
 	for e in runtime.entries 'entries'
 		if e.role != callRole 'other'
 			others.push("symbol == ir.Rt.rt{e.name}")

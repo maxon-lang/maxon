@@ -22,9 +22,8 @@ export union DiagError implements Error
 	codes(error CodeError)
 	messages(error MessageError)
 	skips(error SkipError)
-	registryUnread(path String)
 	registry(error RegistryError)
-	output(error output.OutputError)
+	file(error output.FileError)
 
 	export function text() returns String
 		return match self 'error'
@@ -32,9 +31,8 @@ export union DiagError implements Error
 			codes(error) gives error.text()
 			messages(error) gives error.text()
 			skips(error) gives error.text()
-			registryUnread(path) gives "cannot read {path}"
 			registry(error) gives error.text()
-			output(error) gives error.text()
+			file(error) gives error.text()
 		end 'error'
 	end 'text'
 end 'DiagError'
@@ -49,13 +47,14 @@ export function run(args StringArray) throws DiagError
 	let tables = try readTables()
 	if maxonRepo == "" 'write'
 		try output.written(generate(tables)) otherwise (error) 'unwritten'
-			throw DiagError.output(error)
+			throw DiagError.file(error)
 		end 'unwritten'
 		return
 	end 'write'
 	let registryFile = "{maxonRepo}/{registryPath}"
-	let registry = readText(registryFile)
-	if registry == "" then throw DiagError.registryUnread(registryFile)
+	let registry = try output.readText(registryFile) otherwise (error) 'unread'
+		throw DiagError.file(error)
+	end 'unread'
 	try checkRegistry(tables.codes, registry: registry) otherwise (error) 'disagrees'
 		throw DiagError.registry(error)
 	end 'disagrees'
@@ -63,23 +62,26 @@ end 'run'
 
 // readTables reads the three tables from the repository's root.
 function readTables() returns Tables throws DiagError
-	let codes = try parseCodes(readText(codesPath)) otherwise (error) 'codes'
+	let codesText = try output.readText(codesPath) otherwise (error) 'codesUnread'
+		throw DiagError.file(error)
+	end 'codesUnread'
+	let codes = try parseCodes(codesText) otherwise (error) 'codes'
 		throw DiagError.codes(error)
 	end 'codes'
-	let messages = try parseMessages(readText(messagesPath), codes: codes) otherwise (error) 'messages'
+	let messagesText = try output.readText(messagesPath) otherwise (error) 'messagesUnread'
+		throw DiagError.file(error)
+	end 'messagesUnread'
+	let messages = try parseMessages(messagesText, codes: codes) otherwise (error) 'messages'
 		throw DiagError.messages(error)
 	end 'messages'
-	let skips = try parseSkips(readText(skipsPath), codes: codes) otherwise (error) 'skips'
+	let skipsText = try output.readText(skipsPath) otherwise (error) 'skipsUnread'
+		throw DiagError.file(error)
+	end 'skipsUnread'
+	let skips = try parseSkips(skipsText, codes: codes) otherwise (error) 'skips'
 		throw DiagError.skips(error)
 	end 'skips'
 	return Tables.make(codes, messages: messages, skips: skips)
 end 'readTables'
-
-// readText is the text of a table, empty where it cannot be read, which the table's check refuses as having no rows.
-function readText(path String) returns String
-	let at = try FilePath.from(path) otherwise return ""
-	return try File.readText(at) otherwise ""
-end 'readText'
 
 // generate is every output of the tables.
 function generate(tables Tables) returns output.Outputs

@@ -25,7 +25,7 @@ export union ListingError implements Error
 	noModule(line String)
 	rootModule(line String)
 	tooManyWords(line String)
-	output(error output.OutputError)
+	file(error output.FileError)
 
 	export function text() returns String
 		return match self 'error'
@@ -33,7 +33,7 @@ export union ListingError implements Error
 			noModule(line) gives "{listingPath}: '{line}' names no module: write the module's directory after the file"
 			rootModule(line) gives "{listingPath}: '{line}' is a file of the library's root, which holds none: name its module"
 			tooManyWords(line) gives "{listingPath}: '{line}' has more than a file, a module, a name and {graduatedWord}"
-			output(error) gives error.text()
+			file(error) gives error.text()
 		end 'error'
 	end 'text'
 end 'ListingError'
@@ -70,20 +70,16 @@ export function run(args StringArray) throws ListingError
 	for arg in args 'args'
 		throw ListingError.argument(arg.clone())
 	end 'args'
-	let text = readText(listingPath)
+	let text = try output.readText(listingPath) otherwise (error) 'unread'
+		throw ListingError.file(error)
+	end 'unread'
 	let code = try generate(text)
 	var outs = output.Outputs.create(0)
 	outs.push(output.Output.make(libraryOutput.clone(), code: code))
 	try output.written(outs) otherwise (error) 'unwritten'
-		throw ListingError.output(error)
+		throw ListingError.file(error)
 	end 'unwritten'
 end 'run'
-
-// readText is the text of the listing, empty where it cannot be read.
-function readText(path String) returns String
-	let at = try FilePath.from(path) otherwise return ""
-	return try File.readText(at) otherwise ""
-end 'readText'
 
 // parseListing reads the lines of the listing that name a file.
 function parseListing(text String) returns Entries throws ListingError

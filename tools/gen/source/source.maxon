@@ -1,0 +1,139 @@
+// What the generators read of Maxon source as Go's generators read it: an integer and where a bracket closes.
+
+let plusByte = 43 as Byte
+
+let minusByte = 45 as Byte
+
+let zeroByte = 48 as Byte
+
+let underscoreByte = 95 as Byte
+
+let maxCount = 18446744073709551615 as Count
+
+// Prefix is a base's prefix of an integer, which either case spells.
+type Prefix
+	var lower as String
+	var base as ascii.DigitBase
+
+	static function make(consumes lower String, base ascii.DigitBase) returns Prefix
+		return Prefix{lower: lower, base: base}
+	end 'make'
+
+	function starts(text String) returns bool
+		return text.startsWith(lower) or text.startsWith(lower.toUpper())
+	end 'starts'
+end 'Prefix'
+
+typealias Prefixes = Array with Prefix
+
+function prefixes() returns Prefixes
+	return [Prefix.make("0x", base: 16), Prefix.make("0b", base: 2), Prefix.make("0o", base: 8)]
+end 'prefixes'
+
+// Bound is an integer of the source: its sign and its magnitude, and whether that is past 64 bits, where its magnitude is
+// not kept.
+export type Bound
+	export var negative as bool
+	export var magnitude as Count
+	export var huge as bool
+
+	export static function make(negative bool, magnitude Count, huge bool) returns Bound
+		return Bound{negative: negative and (huge or magnitude != 0), magnitude: magnitude, huge: huge}
+	end 'make'
+
+	// isExactly is whether the bound is the integer of the sign and magnitude.
+	export function isExactly(minus bool, value Count) returns bool
+		return not huge and negative == minus and magnitude == value
+	end 'isExactly'
+
+	// atMost is whether the bound is at most other.
+	export function atMost(other Bound) returns bool
+		if negative != other.negative then return negative
+		if huge and other.huge then panic("source: two bounds past 64 bits, which keep no magnitude to order them by")
+		if negative then return huge or not other.huge and magnitude >= other.magnitude
+		return other.huge or not huge and magnitude <= other.magnitude
+	end 'atMost'
+end 'Bound'
+
+// IntegerError is text that integerOf does not read as an integer.
+export union IntegerError implements Error
+	noDigits(text String)
+	notDigit(text String, base ascii.DigitBase)
+	underscore(text String)
+
+	export function text() returns String
+		return match self 'error'
+			noDigits(text) gives "{output.quoted(text)} is no integer: it has no digits"
+			notDigit(text, base) gives "{output.quoted(text)} is no integer: it holds a character that is no digit of base {base}"
+			underscore(text) gives "{output.quoted(text)} is no integer: an underscore stands only between digits or after a base's prefix"
+		end 'error'
+	end 'text'
+end 'IntegerError'
+
+// integerOf is an integer as Go's big.Int SetString reads it in base 0: a sign, then decimal, or binary, octal or hex after
+// 0b, 0o or 0x, or octal after a leading 0, with an underscore only between digits or after the prefix.
+export function integerOf(s String) returns Bound throws IntegerError
+	var negative = false
+	var rest = s.clone()
+	if s.byteLength() > 0 and (s.byteAt(0) == plusByte or s.byteAt(0) == minusByte) 'sign'
+		negative = s.byteAt(0) == minusByte
+		rest = s.sliceBytes(1, endPos: s.byteLength()).clone()
+	end 'sign'
+	var base = 10 as ascii.DigitBase
+	var skip = 0 as Count
+	for p in prefixes() 'prefixes'
+		if not p.starts(rest) then continue 'prefixes'
+		base = p.base
+		skip = p.lower.byteLength()
+		break 'prefixes'
+	end 'prefixes'
+	if skip == 0 and rest.byteLength() > 1 and rest.byteAt(0) == zeroByte 'leadingZero'
+		base = 8
+		skip = 1
+	end 'leadingZero'
+	let prefixed = skip > 0
+	let radix = base as Count
+	var digits = 0 as Count
+	var afterDigit = prefixed
+	var magnitude = 0 as Count
+	var huge = false
+	for i in skip upto rest.byteLength() 'digits'
+		let c = rest.byteAt(i)
+		if c == underscoreByte 'separator'
+			if not afterDigit then throw IntegerError.underscore(s.clone())
+			afterDigit = false
+			continue 'digits'
+		end 'separator'
+		var d as Count
+		match ascii.digitOf(c, base: base) 'digit'
+			some(v) then d = v
+			none then throw IntegerError.notDigit(s.clone(), base: base)
+		end 'digit'
+		digits = digits + 1
+		afterDigit = true
+		if huge then continue 'digits'
+		if magnitude > (maxCount - d) / radix 'over'
+			huge = true
+			continue 'digits'
+		end 'over'
+		magnitude = try magnitude * radix + d otherwise panic("source: an integer past the check of its size")
+	end 'digits'
+	if digits == 0 then throw IntegerError.noDigits(s.clone())
+	if not afterDigit then throw IntegerError.underscore(s.clone())
+	return Bound.make(negative, magnitude: magnitude, huge: huge)
+end 'integerOf'
+
+// closingAt is where the bracket that opens text at from closes, or none where it does not close.
+export function closingAt(text String, from Count, open Byte, close Byte) returns Option with Count
+	var depth = 0 as FullRangeInt
+	for i in from upto text.byteLength() 'bytes'
+		let c = text.byteAt(i)
+		if c == open 'open'
+			depth = try depth + 1 otherwise panic("source: brackets past a word")
+		end 'open' else if c == close 'close'
+			depth = try depth - 1 otherwise panic("source: brackets past a word")
+			if depth == 0 then return Option.some(i)
+		end 'close'
+	end 'bytes'
+	return Option.none
+end 'closingAt'

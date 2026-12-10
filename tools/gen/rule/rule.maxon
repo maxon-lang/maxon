@@ -49,24 +49,22 @@ end 'Problem'
 // RuleError is what stopped the generator.
 export union RuleError implements Error
 	argument(text String)
-	unread(path String)
 	ir(problem ir.Problem)
 	target(error target.TargetError)
 	x64(problem x64.Problem)
 	arm64(problem arm64.Problem)
 	rule(problem Problem)
-	output(error output.OutputError)
+	file(error output.FileError)
 
 	export function text() returns String
 		return match self 'error'
 			argument(text) gives "unknown argument {output.quoted(text)}; rule takes none"
-			unread(path) gives "cannot read {path}"
 			ir(problem) gives "{ir.tablePath}:{problem.text()}"
 			target(error) gives error.text()
 			x64(problem) gives problem.text()
 			arm64(problem) gives problem.text()
 			rule(problem) gives problem.text()
-			output(error) gives error.text()
+			file(error) gives error.text()
 		end 'error'
 	end 'text'
 end 'RuleError'
@@ -78,15 +76,9 @@ export function run(args StringArray) throws RuleError
 	end 'args'
 	let outs = try generate()
 	try output.written(outs) otherwise (error) 'unwritten'
-		throw RuleError.output(error)
+		throw RuleError.file(error)
 	end 'unwritten'
 end 'run'
-
-// readText is the text of a file, from the repository's root.
-function readText(path String) returns String throws RuleError
-	let at = try FilePath.from(path) otherwise throw RuleError.unread(path.clone())
-	return try File.readText(at) otherwise throw RuleError.unread(path.clone())
-end 'readText'
 
 // fileOf is the register file of the target of a name, which the target table has.
 function fileOf(targets target.MachineTargets, name String) returns target.RegisterFile
@@ -112,8 +104,14 @@ function generate() returns output.Outputs throws RuleError
 		throw RuleError.x64(problem)
 	end 'x64'
 	var sources = RuleSources.create(0)
-	sources.push(RuleSource.make(genericRules.clone(), src: try readText("{genericDir}{genericRules}"), raises: false))
-	sources.push(RuleSource.make(pressureRules.clone(), src: try readText("{genericDir}{pressureRules}"), raises: true))
+	let genericSrc = try output.readText("{genericDir}{genericRules}") otherwise (error) 'genericUnread'
+		throw RuleError.file(error)
+	end 'genericUnread'
+	sources.push(RuleSource.make(genericRules.clone(), src: genericSrc, raises: false))
+	let pressureSrc = try output.readText("{genericDir}{pressureRules}") otherwise (error) 'pressureUnread'
+		throw RuleError.file(error)
+	end 'pressureUnread'
+	sources.push(RuleSource.make(pressureRules.clone(), src: pressureSrc, raises: true))
 	var outs = output.Outputs.create(0)
 	let code = try generateRuleSets(sources, tables: tables) otherwise (problem) 'generic'
 		throw RuleError.rule(problem)
@@ -124,7 +122,9 @@ function generate() returns output.Outputs throws RuleError
 	machines.push(a)
 	for m in machines 'machines'
 		let file = machineRules(m.name)
-		let src = try readText("{machineDir}{file}")
+		let src = try output.readText("{machineDir}{file}") otherwise (error) 'unread'
+			throw RuleError.file(error)
+		end 'unread'
 		let selection = try generateMachine(file, src: src, m: m, tables: tables) otherwise (problem) 'machine'
 			throw RuleError.rule(problem)
 		end 'machine'
@@ -151,15 +151,19 @@ end 'readMachine'
 // readTables are the tables at the repository's root that every file of rules is checked against: the IR's, the commutative
 // cases and the backend's source.
 function readTables() returns Tables throws RuleError
-	let irText = try readText(ir.tablePath)
+	let irText = try output.readText(ir.tablePath) otherwise (error) 'irUnread'
+		throw RuleError.file(error)
+	end 'irUnread'
 	let table = try ir.parseTable(irText) otherwise (problem) 'ir'
 		throw RuleError.ir(problem)
 	end 'ir'
-	let commutativeText = try readText(commutativePath)
+	let commutativeText = try output.readText(commutativePath) otherwise (error) 'commutativeUnread'
+		throw RuleError.file(error)
+	end 'commutativeUnread'
 	let commutative = try readCommutative(commutativeText) otherwise (problem) 'commutative'
 		throw RuleError.rule(problem)
 	end 'commutative'
-	return Tables.make(table, commutative: commutative, support: readSupport())
+	return Tables.make(table, commutative: commutative, support: try readSupport())
 end 'readTables'
 
 // RuleSource is a file of generic rules: its name, its text, and whether its rules may raise register pressure, which the

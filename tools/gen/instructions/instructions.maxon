@@ -22,18 +22,16 @@ let lineFeed = "\n"
 // InstructionsError is what stopped the generator.
 export union InstructionsError implements Error
 	argument(text String)
-	unread
 	noTitle
 	noPreamble
-	output(error output.OutputError)
+	file(error output.FileError)
 
 	export function text() returns String
 		return match self 'error'
 			argument(text) gives "unknown argument {output.quoted(text)}; instructions takes none"
-			unread gives "cannot read {sourcePath}"
 			noTitle gives "{sourcePath} has no line that starts with {output.quoted(titlePrefix)}, its title"
 			noPreamble gives "{sourcePath} has no text between its title and its first line that starts with {output.quoted(sectionPrefix)}"
-			output(error) gives error.text()
+			file(error) gives error.text()
 		end 'error'
 	end 'text'
 end 'InstructionsError'
@@ -43,20 +41,15 @@ export function run(args StringArray) throws InstructionsError
 	for arg in args 'args'
 		throw InstructionsError.argument(arg.clone())
 	end 'args'
-	let src = readText(sourcePath)
-	if src == "" then throw InstructionsError.unread
+	let src = try output.readText(sourcePath) otherwise (error) 'unread'
+		throw InstructionsError.file(error)
+	end 'unread'
 	var outs = output.Outputs.create(0)
 	outs.push(output.Output.make(instructionsOutput.clone(), code: emitInstructions(try preambleOf(src))))
 	try output.written(outs) otherwise (error) 'unwritten'
-		throw InstructionsError.output(error)
+		throw InstructionsError.file(error)
 	end 'unwritten'
 end 'run'
-
-// readText is the text of the document, empty where it cannot be read.
-function readText(path String) returns String
-	let at = try FilePath.from(path) otherwise return ""
-	return try File.readText(at) otherwise ""
-end 'readText'
 
 // preambleOf is the text of the document after its title and before its first section heading, a line of a fenced block
 // being no heading, without the white space at its ends and the break that closes it.

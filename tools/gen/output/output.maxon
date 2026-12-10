@@ -1,4 +1,4 @@
-// The files a generator writes, and the text it writes them with.
+// The files a generator reads and writes, and the text it writes them with.
 
 let maxonExtension = ".maxon"
 
@@ -16,27 +16,49 @@ end 'Output'
 
 export typealias Outputs = Array with Output
 
-// OutputError is a generated file that could not be written.
-export union OutputError implements Error
+// FileError is a file of the generators that could not be read or written: an input, a directory of them, or an output.
+export union FileError implements Error
 	notPath(path String)
+	unreadable(path String)
 	unwritable(path String)
 
 	export function text() returns String
 		return match self 'error'
 			notPath(path) gives "{path} is not a path"
+			unreadable(path) gives "cannot read {path}"
 			unwritable(path) gives "cannot write {path}"
 		end 'error'
 	end 'text'
-end 'OutputError'
+end 'FileError'
+
+// readText is the text of an input, at its path from the repository's root.
+export function readText(path String) returns String throws FileError
+	let at = try FilePath.from(path) otherwise throw FileError.notPath(path.clone())
+	return try File.readText(at) otherwise throw FileError.unreadable(path.clone())
+end 'readText'
+
+// maxonFiles are the names of the Maxon files of a directory, in order. A name that starts with a dot is left out: `.maxon/`,
+// where `maxon test` stages its copy, ends in the suffix.
+export function maxonFiles(dir String) returns StringArray throws FileError
+	let at = try FilePath.from(dir) otherwise throw FileError.notPath(dir.clone())
+	let listed = try Directory.list(at) otherwise throw FileError.unreadable(dir.clone())
+	var names = StringArray.create(0)
+	for entry in listed 'entries'
+		let name = entry.filename()
+		if name.endsWith(maxonExtension) and not name.startsWith(".") then names.push(name)
+	end 'entries'
+	names.sort()
+	return names
+end 'maxonFiles'
 
 // written writes each output whose file does not already hold its text. A file that holds its text is left alone, so that
 // its time does not change and a build that reads it is not redone.
-export function written(outputs Outputs) throws OutputError
+export function written(outputs Outputs) throws FileError
 	for o in outputs 'each'
-		let path = try FilePath.from(o.path) otherwise throw OutputError.notPath(o.path.clone())
+		let path = try FilePath.from(o.path) otherwise throw FileError.notPath(o.path.clone())
 		let current = try File.readText(path) otherwise ""
 		if current == o.code then continue 'each'
-		try File.writeText(path, content: o.code) otherwise throw OutputError.unwritable(o.path.clone())
+		try File.writeText(path, content: o.code) otherwise throw FileError.unwritable(o.path.clone())
 	end 'each'
 end 'written'
 
