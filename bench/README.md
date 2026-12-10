@@ -619,8 +619,8 @@ The "before" figures of the transfer had two causes, each about half the gap (1 
   the transfer again. The 64 MB rows are the table's, Go's taken in the same runs.
 
 The records are 16 KiB whole (4,096 a way for 64 MB, 16,406 bytes on the wire; the server reads 2,087 chunks of 32 KiB), so
-`aesGhash`'s octet loop proper folds only the last octet and the tail of a record, 9 of its 1,025 blocks; its samples are
-the stitched GHASH of `aesCtrOctets`, which a `--debug-info` build's lines give to `aesGhash`'s. The preemption counts
+`aesGhash` folds only the last octet of a record and the block of the lengths, 9 of its 1,025 blocks; the rest is the
+stitched GHASH of `aesCtr`, which hashes each octet as it writes the next. The preemption counts
 (the scheduler's asks and signals, schedPreemptAsksOffset and schedPreemptStopsOffset, read by a probe that is not committed),
 1 GiB with the coroutine: 348 asks and 590 signals in 1.09 s, about 3.2 asks a 10 ms slice where the design is one; with the
 service: 21 asks and 209 signals in 0.57 s, most of them asks again of a thread that has not yet taken its stop.

@@ -1,6 +1,6 @@
 # Benchmarks against Go
 
-`tests/bench/` holds thirteen Maxon programs; `tests/bench/go/<name>/main.go` holds the Go counterpart of each, which does the
+`tests/bench/` holds fourteen Maxon programs; `tests/bench/go/<name>/main.go` holds the Go counterpart of each, which does the
 same work (the same sizes, keys and scrambling) and prints the same checksum. Both print the time of each phase of the work
 as a `<phase> ns <nanoseconds>` line, and the time of the whole program last as `work ns <nanoseconds>`; the Go programs
 share `tests/bench/go/phase` for that. `tools/benchrun/`, a Maxon program, builds both for a target, runs them, and writes the comparison as the

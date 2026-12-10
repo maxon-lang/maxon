@@ -1,0 +1,109 @@
+// An AES-GCM open whose tag does not match leaves no plain text where it wrote: the array form (aesGcmOpenSpans,
+// __Builtins.aesGcmOpen's entry) zeroes the output it decrypted into, as the range form (aesGcmOpenRangeSpans) zeroes the
+// range it decrypted in place, at a length of whole octets and a rest; the same opens of the untouched seal give the text.
+//> array open 1
+//> array refused 1
+//> array zeroed 1
+//> range open 1
+//> range refused 1
+//> range zeroed 1
+
+let testKeyBytes = 16 as Count
+
+let testScheduleBytes = 352 as Count
+
+let testTextBytes = 200 as Count
+
+let testAdditionalBytes = 20 as Count
+
+let testTagBytes = 16 as Count
+
+function main() returns ExitCode
+	let key = testBox(testKeyBytes, seed: 1)
+	let schedule = testBox(testScheduleBytes, seed: 0)
+	aesExpandKey(schedule, key: key)
+	let keyBlock = testBox(aesGcmTableBytes + testScheduleBytes / 2, seed: 0)
+	aesGcmInitSpans(keyBlock, schedule: schedule, scheduleAt: 0, scheduleCount: testScheduleBytes)
+	let nonce = testBox(aesGcmNonceBytes, seed: 7)
+	let additional = testBox(testAdditionalBytes, seed: 11)
+	let text = testBox(testTextBytes, seed: 3)
+	let sealed = testBox(testTextBytes + testTagBytes, seed: 0)
+	aesGcmSealSpans(sealed, outputAt: 0, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes, plaintext: text, plaintextAt: 0, plaintextCount: testTextBytes)
+	let output = testBox(testTextBytes, seed: 0)
+	let opened = aesGcmOpenSpans(output, outputAt: 0, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes, sealed: sealed, sealedAt: 0, sealedCount: testTextBytes + testTagBytes)
+	report("array open", ok: opened and testSame(output, other: text, bytes: testTextBytes))
+	testFlipTag(sealed)
+	let refused = aesGcmOpenSpans(output, outputAt: 0, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes, sealed: sealed, sealedAt: 0, sealedCount: testTextBytes + testTagBytes)
+	report("array refused", ok: not refused)
+	report("array zeroed", ok: testZero(output, bytes: testTextBytes))
+	testFlipTag(sealed)
+	let region = testBox(testTextBytes + testTagBytes, seed: 0)
+	testCopy(region, from: sealed, bytes: testTextBytes + testTagBytes)
+	let rangeOpened = aesGcmOpenRangeSpans(region, from: 0, until: testTextBytes + testTagBytes, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes)
+	report("range open", ok: rangeOpened and testSame(region, other: text, bytes: testTextBytes))
+	testCopy(region, from: sealed, bytes: testTextBytes + testTagBytes)
+	testFlipTag(region)
+	let rangeRefused = aesGcmOpenRangeSpans(region, from: 0, until: testTextBytes + testTagBytes, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes)
+	report("range refused", ok: not rangeRefused)
+	report("range zeroed", ok: testZero(region, bytes: testTextBytes))
+	free(region)
+	free(output)
+	free(sealed)
+	free(text)
+	free(additional)
+	free(nonce)
+	free(keyBlock)
+	free(schedule)
+	free(key)
+	return 0
+end 'main'
+
+// testFlipTag flips the low bit of the last byte of a sealed box, which is its tag's.
+function testFlipTag(box Count)
+	let data = collectionData(box)
+	let last = testTextBytes + testTagBytes - 1
+	__Raw.storeByte(data, offset: last, value: (__Raw.loadByte(data, offset: last) xor 1) as Byte)
+end 'testFlipTag'
+
+function testCopy(box Count, from Count, bytes Count)
+	for i in 0 upto bytes 'bytes'
+		__Raw.storeByte(collectionData(box), offset: i, value: __Raw.loadByte(collectionData(from), offset: i) as Byte)
+	end 'bytes'
+end 'testCopy'
+
+function testSame(box Count, other Count, bytes Count) returns bool
+	for i in 0 upto bytes 'bytes'
+		if __Raw.loadByte(collectionData(box), offset: i) != __Raw.loadByte(collectionData(other), offset: i) then return false
+	end 'bytes'
+	return true
+end 'testSame'
+
+function testZero(box Count, bytes Count) returns bool
+	for i in 0 upto bytes 'bytes'
+		if __Raw.loadByte(collectionData(box), offset: i) != 0 then return false
+	end 'bytes'
+	return true
+end 'testZero'
+
+// testBox is a byte array's box of a length, whose bytes count up from seed (all zero for seed 0).
+function testBox(bytes Count, seed Count) returns Count
+	let box = alloc(__Raw.wrappingAdd(arrayDataOffset + wordBytes, right: bytes))
+	__Raw.storeWord(box, offset: arrayLengthOffset, value: bytes)
+	__Raw.storeWord(box, offset: arrayCapacityOffset, value: bytes)
+	let data = __Raw.wrappingAdd(box, right: arrayDataOffset + wordBytes)
+	__Raw.storeWord(box, offset: arrayDataOffset, value: data)
+	for i in 0 upto bytes 'bytes'
+		var value = 0 as Count
+		if seed != 0 then value = __Raw.wrappingAdd(seed, right: i) and 0xFF
+		__Raw.storeByte(data, offset: i, value: value as Byte)
+	end 'bytes'
+	return box
+end 'testBox'
+
+function report(name String, ok bool)
+	if ok 'ok'
+		print("{name} 1\n")
+	end 'ok' else 'wrong'
+		print("{name} 0\n")
+	end 'wrong'
+end 'report'

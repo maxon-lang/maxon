@@ -1,0 +1,87 @@
+// AES-128-GCM with one key and nonce: seals of a message whose first byte changes each time, then opens of the last one, as
+// many times, at three sizes: 16 MiB (throughput), 1500 bytes (a network packet) and 64 bytes (a call's fixed cost).
+
+let keyBytes = 16 as Count
+
+let nonceBytes = 12 as Count
+
+let keyFill = 7 as Byte
+
+let nonceFill = 9 as Byte
+
+let messageFill = 42 as Byte
+
+let byteValues = 256 as Count
+
+let largeBytes = 16777216 as Count
+
+let largeCount = 16 as Count
+
+let packetBytes = 1500 as Count
+
+let packetCount = 100000 as Count
+
+let smallBytes = 64 as Count
+
+let smallCount = 500000 as Count
+
+function filled(length Count, value Byte) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for _ in 0 upto length 'fill'
+		bytes.push(value)
+	end 'fill'
+	return bytes
+end 'filled'
+
+// lap prints the time of the phase that began at since, which tools/bench.ps1 and tools/benchrun/ read from the line, and gives the
+// time the next one begins.
+function lap(phase String, since InstantNanos) returns InstantNanos
+	let now = Clock.nowNanos()
+	let elapsed = try (now - since) otherwise panic("the clock went backwards")
+	print("{phase} ns {elapsed}\n")
+	return now
+end 'lap'
+
+// sealsAndOpens times count seals and count opens of a message of size bytes, and gives the sum of each seal's first byte
+// and each open's length.
+function sealsAndOpens(cipher AesGcm, size Count, count Count, since InstantNanos) returns (Count, InstantNanos)
+	let nonce = filled(nonceBytes, value: nonceFill)
+	let additional = ByteArray.create(0)
+	var message = filled(size, value: messageFill)
+	var sealed = ByteArray.create(0)
+	var check = 0 as Count
+	var started = since
+	for i in 0 upto count 'seal'
+		try message.set(0, value: (i mod byteValues) as Byte) otherwise panic("an empty message")
+		sealed = try cipher.seal(nonce, plaintext: message, additionalData: additional) otherwise panic("the seal was refused")
+		check = try check + ((try sealed.get(0) otherwise panic("an empty seal")) as Count) otherwise panic("check overflowed")
+	end 'seal'
+	started = lap("seal-{size}B", since: started)
+	for _ in 0 upto count 'open'
+		let opened = try cipher.open(nonce, sealed: sealed, additionalData: additional) otherwise panic("the open was refused")
+		check = try check + opened.count() otherwise panic("check overflowed")
+	end 'open'
+	started = lap("open-{size}B", since: started)
+	return (check, started)
+end 'sealsAndOpens'
+
+function work() returns ExitCode
+	var started = Clock.nowNanos()
+	let cipher = try AesGcm.create(filled(keyBytes, value: keyFill)) otherwise panic("the key was refused")
+	let (large, afterLarge) = sealsAndOpens(cipher, size: largeBytes, count: largeCount, since: started)
+	let (packet, afterPacket) = sealsAndOpens(cipher, size: packetBytes, count: packetCount, since: afterLarge)
+	let (small, _) = sealsAndOpens(cipher, size: smallBytes, count: smallCount, since: afterPacket)
+	print("check {large} {packet} {small}\n")
+	return 0
+end 'work'
+
+// main times the work, which tools/bench.ps1 reads from the line it prints after the result.
+function main() returns ExitCode
+	let started = Clock.nowNanos()
+	let code = work()
+	let elapsed = try Clock.nowNanos() - started otherwise panic("the clock went backwards")
+	print("work ns {elapsed}\n")
+	return code
+end 'main'
+
+//> check 268438136 162755632 95751536
