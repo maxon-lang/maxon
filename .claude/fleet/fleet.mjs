@@ -3,13 +3,15 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, existsSync, readdirSync, statSync, openSync, readSync, closeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir, hostname } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { unprioritizedIssues } from '../roadmap/unprioritized.mjs';
 import { REPEAT, GhError, gh, api, runGh, ghOutcome, sleep } from '../lib/gh.mjs';
 
 const TARGET_PERCENT = 95;
 const START_BELOW_PERCENT = 85;
-const STATUS_LINE_LIMIT_KINDS = { five_hour: 'session', seven_day: 'weekly_all' };
+const SESSION_KEY = 'session';
+const STATUS_LINE_LIMIT_KINDS = { five_hour: SESSION_KEY, seven_day: 'weekly_all' };
 const USAGE_COMMAND = '/usage';
 const LIVE_HEARTBEAT_MINUTES = 30;
 const SILENT_HEARTBEAT_MINUTES = 60;
@@ -103,6 +105,9 @@ function apiAll(path) {
   return JSON.parse(gh(['api', '--paginate', '--slurp', path], { repeat: REPEAT.safe })).flat();
 }
 
+const DRY_RUN_OPTION = 'dry-run';
+const SWITCH_OPTIONS = [`--${DRY_RUN_OPTION}`];
+
 function parseArgs(argv) {
   const options = {};
   const positional = [];
@@ -110,7 +115,9 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
 
-    if (arg.startsWith('--')) {
+    if (SWITCH_OPTIONS.includes(arg)) {
+      options[arg.slice(2)] = true;
+    } else if (arg.startsWith('--')) {
       const value = argv[i + 1];
       if (value === undefined || value.startsWith('--')) fail(`${arg} needs a value`);
       options[arg.slice(2)] = value;
@@ -272,7 +279,7 @@ function readFleet() {
     .filter(comment => comment.body.startsWith(`<!-- fleet-${kind}:`))
     .map(comment => ({ comment, key: /^<!-- fleet-\w+:(.*?) -->/.exec(comment.body)[1], data: parseJsonBody(comment.body) }));
   const names = new Map(pick(ACCOUNT_NAME_KIND).map(entry => [entry.key, entry.data.name]));
-  return { issue, heartbeats: pick('heartbeat'), histories: pick('history'), baselines: pick(BASELINE_KIND), gates: pick(GATE_KIND), names };
+  return { issue, heartbeats: pick('heartbeat'), histories: pick('history'), baselines: pick(BASELINE_KIND), gates: pick(GATE_KIND), usages: pick(USAGE_KIND), names };
 }
 
 function configDir() {
@@ -329,6 +336,8 @@ const PROVIDERS = Object.values(PROVIDER);
 const AGY_USAGE_COMMAND = 'agy usage --json';
 const AGY_PACED_GROUP = 'Gemini Models';
 const AGY_WINDOW_KINDS = { weekly: 'weekly_all', '5h': 'session' };
+// `agy usage` gives a bucket whose window has not started no reset time, or the epoch's.
+const AGY_WINDOW_STARTED_AFTER_MS = Date.UTC(2000, 0, 1);
 const ACCOUNT_OPTION_HINT = `pass --account <label> or set ${ACCOUNT_ENV}, the account's label as \`fleet.mjs status\` shows it`;
 
 function accountLabel(orgId) {
@@ -407,8 +416,8 @@ function statusLineUsage() {
   };
 }
 
-function agyUsage() {
-  const result = spawnSync(AGY_USAGE_COMMAND, { encoding: 'utf8', shell: true });
+function agyUsage(env = process.env) {
+  const result = spawnSync(AGY_USAGE_COMMAND, { encoding: 'utf8', shell: true, env });
   if (result.status !== 0) throw new Error(`${AGY_USAGE_COMMAND} exited ${result.status}`);
 
   const groups = JSON.parse(result.stdout).command?.data?.groups;
@@ -419,10 +428,13 @@ function agyUsage() {
     for (const bucket of group.buckets) {
       const kind = AGY_WINDOW_KINDS[bucket.window];
       if (kind === undefined) throw new Error(`${AGY_USAGE_COMMAND} names a window this tool does not know: ${bucket.window}`);
+
+      const resetsAtMs = Date.parse(bucket.reset_time);
+      if (!(resetsAtMs >= AGY_WINDOW_STARTED_AFTER_MS)) continue;
       limits.push({
         key: group.name === AGY_PACED_GROUP ? kind : `${kind}${SCOPE_SEPARATOR}${group.name}`,
         used: Math.round((1 - bucket.remaining_fraction) * 100),
-        resetsAt: Math.round(Date.parse(bucket.reset_time) / 1000),
+        resetsAt: Math.round(resetsAtMs / 1000),
       });
     }
   }
@@ -443,6 +455,226 @@ async function usageSample(session, sampled, from) {
 
 function usageAccount(row) {
   return row.usage.account ?? row.account;
+}
+
+const USAGE_KIND = 'usage';
+const POLL_SOURCE = 'poll';
+// Usage windows last five hours or a week, so ten minutes loses nothing the pacing can use. It costs each account ~12 requests
+// an hour (a usage and a profile call per poll), against ~30 from the usage widget's own refresh, which reads the same
+// endpoint every two minutes. Three polls span the MIN_RATE_SPAN_MINUTES that `budget`'s burn rate needs.
+const POLL_INTERVAL_MINUTES = 10;
+const POLL_MISSED_TOLERATED = 2;
+const POLL_LIVE_MINUTES = POLL_INTERVAL_MINUTES * (POLL_MISSED_TOLERATED + 1);
+const POLL_TASK_NAME = 'MaxonFleetUsagePoll';
+const POLL_HEADLESS_HOST = ['conhost.exe', '--headless'];
+const WINDOWS_PLATFORM = 'win32';
+const OAUTH_API_BASE = 'https://api.anthropic.com';
+const OAUTH_USAGE_PATH = '/api/oauth/usage';
+const OAUTH_PROFILE_PATH = '/api/oauth/profile';
+const OAUTH_BETA = 'oauth-2025-04-20';
+const POLL_USER_AGENT = 'maxon-fleet-poller/1.0';
+const POLL_HTTP_TIMEOUT_MS = 20000;
+const MS_PER_SECOND = 1000;
+const SECONDS_PER_MINUTE = 60;
+const TOKEN_EXPIRY_MARGIN_SECONDS = 60;
+const HTTP_REJECTED = [401, 403];
+const CREDENTIALS_FILE = '.credentials.json';
+const WIDGET_PROVIDER = { claude: 'claude', gemini: 'gemini' };
+const WIDGET_ACCOUNTS_FILE = join(homedir(), 'Dev', 'ClaudeUsageWidget', 'accounts.json');
+const DEFAULT_LOGIN_DIR = join(homedir(), '.claude');
+const REPOSITORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const FLEET_SCRIPT = fileURLToPath(import.meta.url);
+const LEGACY_USAGE_WINDOWS = {
+  ...STATUS_LINE_LIMIT_KINDS,
+  seven_day_opus: `weekly_scoped${SCOPE_SEPARATOR}Opus`,
+  seven_day_sonnet: `weekly_scoped${SCOPE_SEPARATOR}Sonnet`,
+};
+const SCHEMA_CHANGED_FIX = 'the endpoint changed shape; update `windowLimit` and `usageLimits` in .claude/fleet/fleet.mjs';
+const NEVER_REFRESH_REASON = 'this tool never refreshes a token: refresh tokens are single-use, and a second refresher racing the widget and Claude Code can get the login revoked';
+
+class PollError extends Error {
+  constructor(message, fix) {
+    super(message);
+    this.fix = fix;
+  }
+}
+
+function claudeCommand(dir) {
+  return dir === DEFAULT_LOGIN_DIR ? 'claude' : `CLAUDE_CONFIG_DIR=${dir} claude`;
+}
+
+function readAccessToken(dir) {
+  const path = join(dir, CREDENTIALS_FILE);
+  const relogin = `log in again with \`${claudeCommand(dir)} auth login\` (or the usage widget's Re-login account)`;
+  if (!existsSync(path)) throw new PollError(`${path} does not exist`, relogin);
+
+  let oauth;
+  try {
+    oauth = JSON.parse(readFileSync(path, 'utf8')).claudeAiOauth;
+  } catch {
+    throw new PollError(`${path} is not readable JSON`, 'nothing, when the widget or Claude Code was writing it: the next poll reads it again');
+  }
+  if (!oauth?.accessToken) throw new PollError(`${path} holds no claudeAiOauth access token`, relogin);
+
+  const secondsLeft = oauth.expiresAt / MS_PER_SECOND - nowSeconds();
+  if (secondsLeft < TOKEN_EXPIRY_MARGIN_SECONDS) {
+    const when = secondsLeft <= 0 ? `expired ${Math.round(-secondsLeft / SECONDS_PER_MINUTE)} min ago` : 'expires within a minute';
+    throw new PollError(`its access token ${when}, so this account's sample is stale`, `keep the usage widget running, or open \`${claudeCommand(dir)}\`, so one of them refreshes ${path}; ${NEVER_REFRESH_REASON}`);
+  }
+  return oauth.accessToken;
+}
+
+async function oauthGet(base, path, token, rejectedFix) {
+  let response;
+  try {
+    response = await fetch(`${base}${path}`, {
+      headers: { Authorization: `Bearer ${token}`, 'anthropic-beta': OAUTH_BETA, 'User-Agent': POLL_USER_AGENT },
+      signal: AbortSignal.timeout(POLL_HTTP_TIMEOUT_MS),
+    });
+  } catch (error) {
+    throw new PollError(`${path} was not reached (${error.cause?.code ?? error.cause?.errors?.[0]?.code ?? error.name})`, `check the network; the next poll tries again`);
+  }
+
+  if (HTTP_REJECTED.includes(response.status)) throw new PollError(`${path} rejected its token (HTTP ${response.status})`, rejectedFix);
+  if (!response.ok) throw new PollError(`${path} answered HTTP ${response.status}`, 'the next poll tries again; if it keeps failing the endpoint changed');
+  return response.json();
+}
+
+function windowLimit(key, percent, resetsAt, active) {
+  const resetsAtMs = Date.parse(resetsAt);
+  if (typeof percent !== 'number' || !Number.isFinite(resetsAtMs)) {
+    throw new PollError(`${OAUTH_USAGE_PATH} gave an unreadable ${key} window (percent ${percent}, resets_at ${resetsAt})`, SCHEMA_CHANGED_FIX);
+  }
+  return { key, used: percent, resetsAt: Math.round(resetsAtMs / MS_PER_SECOND), active };
+}
+
+// The usage widget's `parse_usage`: `limits` where the response has them, the older named windows for what they do not list.
+function usageLimits(body) {
+  const listed = Array.isArray(body.limits) ? body.limits : [];
+  if (!Array.isArray(body.limits) && !Object.keys(LEGACY_USAGE_WINDOWS).some(name => name in body)) {
+    throw new PollError(`${OAUTH_USAGE_PATH} answered with neither \`limits\` nor a named window`, SCHEMA_CHANGED_FIX);
+  }
+
+  const limits = listed
+    .filter(limit => limit.resets_at)
+    .map(limit => windowLimit(limitKey(limit), limit.percent, limit.resets_at, limit.is_active));
+
+  for (const [name, key] of Object.entries(LEGACY_USAGE_WINDOWS)) {
+    const window = body[name];
+    const wanted = listed.length === 0 || (key === SESSION_KEY && !limits.some(limit => limit.key === key));
+    if (wanted && window?.resets_at && window.utilization != null) limits.push(windowLimit(key, window.utilization, window.resets_at, true));
+  }
+  return limits;
+}
+
+async function claudeUsage(dir, base) {
+  const rejectedFix = `log in again with \`${claudeCommand(dir)} auth login\` (or the usage widget's Re-login account)`;
+  const fromRoot = relative(REPOSITORY_ROOT, resolve(dir));
+  if (!fromRoot.startsWith('..') && !isAbsolute(fromRoot)) {
+    throw new PollError(`${dir} is inside the repository`, 'keep a login directory outside the checkout, where no commit can pick its credentials up');
+  }
+
+  const token = readAccessToken(dir);
+  const orgId = (await oauthGet(base, OAUTH_PROFILE_PATH, token, rejectedFix)).organization?.uuid;
+  if (!orgId) throw new PollError(`${OAUTH_PROFILE_PATH} names no organization`, SCHEMA_CHANGED_FIX);
+
+  const account = accountLabel(orgId);
+  const limits = usageLimits(await oauthGet(base, OAUTH_USAGE_PATH, token, rejectedFix));
+  return { account, usage: { at: Math.round(nowSeconds()), source: POLL_SOURCE, account, limits } };
+}
+
+function geminiUsage(geminiDir) {
+  const env = geminiDir ? { ...process.env, ANTIGRAVITY_GEMINI_DIR: geminiDir, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' } : process.env;
+  const account = accountLabel(PROVIDER.agy);
+
+  try {
+    return { account, usage: { ...agyUsage(env), source: POLL_SOURCE, account } };
+  } catch (error) {
+    throw new PollError(error.message, `run \`${AGY_USAGE_COMMAND}\` in a terminal to see why, and sign in to agy there if it asks`);
+  }
+}
+
+function expandPath(text) {
+  return text.replace(/^~(?=$|[\\/])/, homedir()).replace(/%([^%]+)%/g, (whole, name) => process.env[name] ?? whole);
+}
+
+// The accounts are the usage widget's own list, plus this machine's default login.
+function pollTargets(options) {
+  const file = options.accounts ?? WIDGET_ACCOUNTS_FILE;
+  if (!existsSync(file)) fail(`the usage widget's account list ${file} does not exist; \`poll\` reads its accounts from it`);
+
+  const listed = JSON.parse(readFileSync(file, 'utf8')).accounts;
+  if (!Array.isArray(listed)) fail(`${file} has no "accounts" list`);
+
+  const targets = [{ title: 'the default login', dir: DEFAULT_LOGIN_DIR }];
+  for (const entry of listed) {
+    const kind = entry.provider ?? WIDGET_PROVIDER.claude;
+    if (kind === WIDGET_PROVIDER.gemini) targets.push({ title: entry.name, geminiDir: entry.gemini_dir && expandPath(entry.gemini_dir) });
+    else if (kind === WIDGET_PROVIDER.claude && entry.config_dir) targets.push({ title: entry.name, dir: expandPath(entry.config_dir) });
+    else fail(`${file}: the account ${entry.name} has neither a config_dir nor provider "${WIDGET_PROVIDER.gemini}"`);
+  }
+
+  const seen = new Set();
+  return targets.filter(target => {
+    const dir = target.dir && resolve(target.dir).toLowerCase();
+    if (dir && seen.has(dir)) return false;
+    if (dir) seen.add(dir);
+    return true;
+  });
+}
+
+function describeLimits(usage) {
+  if (usage.limits.length === 0) return 'no open window';
+  return usage.limits.map(limit => `${limit.key} ${limit.used}% resets ${new Date(limit.resetsAt * MS_PER_SECOND).toISOString()}`).join('; ');
+}
+
+async function commandPoll(options) {
+  const base = options['api-url'] ?? OAUTH_API_BASE;
+  const polled = [];
+  const failures = [];
+
+  for (const target of pollTargets(options)) {
+    try {
+      const result = 'geminiDir' in target ? geminiUsage(target.geminiDir) : await claudeUsage(target.dir, base);
+      const twin = polled.find(other => other.account === result.account);
+      if (twin) throw new PollError(`it reads the same account, ${result.account}, as ${twin.target.title}`, 'remove one of the two from the account list');
+      polled.push({ target, ...result });
+    } catch (error) {
+      failures.push(error instanceof PollError ? `${target.title}: ${error.message}. Fix: ${error.fix}` : `${target.title}: ${error.stack}`);
+    }
+  }
+
+  const dry = options[DRY_RUN_OPTION] === true;
+  if (!dry && polled.length > 0) {
+    const { issue, usages } = readFleet();
+    for (const { account, usage } of polled) upsertComment(issue, usages.find(entry => entry.key === account)?.comment, USAGE_KIND, account, usage);
+  }
+
+  for (const { target, account, usage } of polled) console.log(`${dry ? 'would record' : 'recorded'} ${account} ${target.title}: ${describeLimits(usage)}`);
+  for (const failure of failures) console.error(`fleet: poll: ${failure}`);
+  if (failures.length > 0) process.exit(1);
+}
+
+function schtasksArguments() {
+  const action = [...POLL_HEADLESS_HOST, `"${process.execPath}"`, `"${FLEET_SCRIPT}"`, 'poll'].join(' ');
+  return ['/Create', '/TN', POLL_TASK_NAME, '/SC', 'MINUTE', '/MO', String(POLL_INTERVAL_MINUTES), '/TR', action, '/F'];
+}
+
+// `/F` replaces a task of the same name, so running this again re-points it at this checkout. With no `/RU` the task runs as the
+// current user and only while that user is logged on.
+function commandInstallPoller(options) {
+  if (process.platform !== WINDOWS_PLATFORM) fail('install-poller registers a Windows Task Scheduler entry; the poll machine is Windows');
+
+  const args = schtasksArguments();
+  const shown = args.map(arg => (/[\s"]/.test(arg) ? `"${arg.replaceAll('"', '\\"')}"` : arg)).join(' ');
+  if (options[DRY_RUN_OPTION] === true) {
+    console.log(`would run: schtasks ${shown}`);
+    return;
+  }
+
+  const result = spawnSync('schtasks', args, { encoding: 'utf8' });
+  if (result.status !== 0) fail(`schtasks ${shown} exited ${result.status}: ${(result.stderr || result.stdout).trim()}`);
+  console.log(`${POLL_TASK_NAME} runs \`fleet.mjs poll\` every ${POLL_INTERVAL_MINUTES} minutes, while this user is logged on`);
 }
 
 function commandInit() {
@@ -657,19 +889,23 @@ function slowest(paces) {
 }
 
 function budgetPlan(fleet = readFleet()) {
-  const { issue, heartbeats, histories, names } = fleet;
+  const { issue, heartbeats, histories, usages, names } = fleet;
   const now = nowSeconds();
   const rows = heartbeats.map(entry => entry.data);
   const live = rows.filter(row => ageMinutes(row.at) < LIVE_HEARTBEAT_MINUTES);
   const heard = rows.flatMap(row => row.usage ? [row.account, usageAccount(row)] : [row.account]);
-  const accounts = [...new Set([...heard, ...histories.map(entry => entry.key), ...names.keys()])].sort();
+  const accounts = [...new Set([...heard, ...usages.map(entry => entry.key), ...histories.map(entry => entry.key), ...names.keys()])].sort();
   const plan = [];
 
   for (const acct of accounts) {
     const workers = live.filter(row => row.account === acct && row.id !== ORCHESTRATOR_ID);
     const working = workers.filter(row => row.state === STATE.working).length;
     const available = workers.length;
-    const liveSample = live.filter(row => row.usage && usageAccount(row) === acct).map(row => row.usage).sort((a, b) => b.at - a.at)[0] ?? null;
+    const polled = usages.find(entry => entry.key === acct)?.data;
+    const liveSample = [
+      ...live.filter(row => row.usage && usageAccount(row) === acct).map(row => row.usage),
+      ...(polled && ageMinutes(polled.at) < POLL_LIVE_MINUTES ? [polled] : []),
+    ].sort((a, b) => b.at - a.at)[0] ?? null;
 
     const stored = histories.find(entry => entry.key === acct);
     const recorded = JSON.stringify(stored?.data ?? []);
@@ -709,7 +945,7 @@ function budgetPlan(fleet = readFleet()) {
     const sampleAgeMinutes = sample ? Math.round(ageMinutes(sample.at)) : null;
     const action = sample && !liveSample ? `${paced} (last sample ${sampleAgeMinutes} min old)` : paced;
 
-    plan.push({ account: acct, name: names.get(acct) ?? null, working, available, pace: paced, action, hasLiveSample: Boolean(liveSample), sampleAgeMinutes, windows, scoped });
+    plan.push({ account: acct, name: names.get(acct) ?? null, working, available, pace: paced, action, hasLiveSample: Boolean(liveSample), sampleSource: liveSample?.source ?? null, sampleAgeMinutes, windows, scoped });
   }
 
   return plan;
@@ -1170,6 +1406,8 @@ const COMMANDS = {
   budget: commandBudget,
   baseline: commandBaseline,
   gate: commandGate,
+  poll: commandPoll,
+  'install-poller': commandInstallPoller,
 };
 
 const [name, ...rest] = process.argv.slice(2);

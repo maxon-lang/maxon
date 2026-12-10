@@ -113,8 +113,7 @@ on the other account. Your fleet id is `orchestrator`.
 
 - **Waiting:** run `node .claude/fleet/fleet.mjs wake --as orchestrator --model <your model id>` with
   `run_in_background`. It polls GitHub, not you, so waiting costs no usage, and it heartbeats for you (at
-  its start and every 10 minutes), so the account has a usage sample even when none
-  of its workers can report one. It exits with a digest, one line per finding under the check that found
+  its start and every 10 minutes), so the account has a usage sample even when the poller (see `poll`, below) is down. It exits with a digest, one line per finding under the check that found
   it: `message` (an unread message, with its id and body), or, new since it started, `main-red` (main's
   last decided CI verdict, the commit status `ci/main-verdict`, is red), `silent` (the heartbeat of a session holding a task is over 60 minutes old), `budget` (an
   account's action changed to `start` or `stop`; a change to `pause` or `hold` asks nothing of you and
@@ -138,6 +137,15 @@ on the other account. Your fleet id is `orchestrator`.
 - `… baseline [--host "<Host cell>"]` — pins a host's (every host's, without `--host`) current medians as
   its drift baseline, kept in the fleet repository. `… gate --machine <worker's machine> --commit <sha>
   --seconds <working seconds>` — records one landing gate's working time, waiting for locks excluded.
+- `… poll [--dry-run]` — reads every account's usage with no session needed, and records it as that account's
+  `fleet-usage:<account>` comment on the fleet issue (`--dry-run` prints it instead). The accounts are the
+  usage widget's list (`accounts.json` in the widget's directory, one Claude Code config directory each, and
+  Gemini through `agy usage --json`) and this machine's default login. It reads each login's OAuth access token
+  from its `.credentials.json` and asks `GET /api/oauth/usage`, as the widget does; it never refreshes a
+  token, because the widget and Claude Code refresh these files and a second refresher can get a login
+  revoked. An account it cannot read is named on stderr with its fix and the command exits 1. Only Desky runs
+  it: `… install-poller [--dry-run]` registers the Task Scheduler entry that runs it every 10 minutes while
+  the user is logged on (running it again re-points the entry at the current checkout).
 
 ## The loop
 
@@ -211,7 +219,8 @@ one of its usage windows reaches 99%, and further workers are paced so that the 
 by the time it resets. Both accounts are on Ultra plans, which have no 5-hour window,
 so the binding window is each account's weekly one — and the two reset on different days. An account
 whose reset is near can carry more workers, because what it does not spend by then is lost; `budget`
-already weighs that, since each account is paced against its own reset. `budget` reads every heartbeat's usage sample, keeps
+already weighs that, since each account is paced against its own reset. `budget` reads each account's newest usage
+sample, from the live heartbeats and the poller's `fleet-usage` comment alike, keeps
 each account's history in the fleet issue, measures for each open usage window how fast the account's
 own usage burns down (percent per hour over that window's stored history), projects it linearly to the
 window's reset, and prints for each account an `action`. Only account-wide windows (`weekly_all`) decide
@@ -234,13 +243,17 @@ account. Nothing is tracked per worker or per model.
   same task to a worker there that names the branch and the handover comment, after a `STOP` to the
   paused session.
 - **`hold`** — the projection lies between 85% and 95%: change nothing. `hold (no usage sample)` means
-  no live session on that account has reported usage yet, and `hold (no open account-wide window)` that
+  no live session or poll has reported usage for that account yet, and `hold (no open account-wide window)` that
   the sample lists none; neither is a licence to start workers there.
 
 A heartbeat names the account its session runs on, and its usage sample is recorded under the account
-the machine's `claude` login reads, which can be the other account; cloud sessions report none. With no
-live sampler, `budget` paces on the account's last recorded sample and says how old it is. Ask the user
-to keep one desktop session on each account when its sample grows stale.
+the machine's `claude` login reads, which can be the other account; cloud sessions report none. Desky's
+poller (`poll`, above) samples every account whether or not it has a worker; its sample counts as live for
+30 minutes, and each budget row's `sampleSource` says whether the sample came from a heartbeat (`sdk`,
+`status-line`, `agy`) or the poll (`poll`). With neither live, `budget` paces on the account's last
+recorded sample and says how old it is: the poll has then failed for that account, so run `poll --dry-run`
+on Desky, which prints the account and the fix (an expired token means the usage widget is not running, or
+Claude Code has not been opened with that login).
 
 A window at 99% takes no work on that account until it resets; the other accounts carry
 the work meanwhile. When the weekly window is the binding one, prefer Sonnet workers for contained work
