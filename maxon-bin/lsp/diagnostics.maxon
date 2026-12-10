@@ -59,13 +59,13 @@ end 'addFinding'
 // at the byte it is shown at, and its compiler diagnostics that lie in the file at theirs; and, where the workspace is
 // untrusted and the project file would run a target, the note that its source list waits for trust. Each is added to
 // findings unless the check of the file found it already.
-export function addProjectFileFindings(mutates findings Findings, refusals PlacedRefusals, untrustedRunner bool, document Document)
+export function addProjectFileFindings(mutates findings Findings, refusals PlacedRefusals, untrustedRunner bool, document Document, mutates places project.Places)
 	let lines = document.lines()
 	let lexed = lexedTokens(document.text)
 	for placed in refusals 'refusals'
 		if not placed.refusal.text.isEmpty() then addFinding(findings, finding: Finding.uncoded(placed.at, until: tokenEndAt(document.text, lexed: lexed, at: placed.at), message: placed.refusal.text, severity: ErrorSeverity))
 		for error in placed.refusal.diagnostics 'diagnostics'
-			match consumes shownFinding(error, document: document, lines: lines, lexed: lexed, textless: false) 'shown'
+			match consumes shownFinding(error, document: document, lines: lines, lexed: lexed, textless: false, places: places) 'shown'
 				some(finding) then addFinding(findings, finding: finding)
 				none then continue 'diagnostics'
 			end 'shown'
@@ -76,26 +76,26 @@ end 'addProjectFileFindings'
 
 // outsideFilesOf are the files, none of them open, that the snapshot's diagnostics lie in, and the sources the check read below a
 // directory one lies at, each once, in the snapshot's order.
-export function outsideFilesOf(snapshot Snapshot, documents Documents) returns Folders
-	var files = Folders.create(0)
+export function outsideFilesOf(snapshot Snapshot, documents Documents, mutates places project.Places) returns ast.StringList
+	var files = ast.StringList.create(0)
 	for error in snapshot.errors 'errors'
 		if not error.placed or not error.located or error.consequence then continue 'errors'
 		if project.endsWithMaxon(error.file) or project.isProjectFilePath(error.file) 'file'
-			addOutsideFile(files, path: error.file, documents: documents)
+			addOutsideFile(files, path: error.file, documents: documents, places: places)
 			continue 'errors'
 		end 'file'
 		if not snapshot.holdsSource(error.file) then continue 'errors'
 		for module in snapshot.project.modules 'modules'
 			for file in module.files 'files'
-				if project.pathBelow(file.path, dir: error.file).isSome() then addOutsideFile(files, path: file.path, documents: documents)
+				if project.pathBelow(file.path, dir: error.file).isSome() then addOutsideFile(files, path: file.path, documents: documents, places: places)
 			end 'files'
 		end 'modules'
 	end 'errors'
 	return files
 end 'outsideFilesOf'
 
-function addOutsideFile(mutates files Folders, path String, documents Documents)
-	if isOpenPath(documents, path: path) or project.holdsPlace(files, path: path) then return
+function addOutsideFile(mutates files ast.StringList, path String, documents Documents, mutates places project.Places)
+	if isOpenPath(documents, path: path, places: places) or places.holdsPlace(files, path: path) then return
 	files.push(path.clone())
 end 'addOutsideFile'
 
@@ -110,24 +110,26 @@ end 'isTextless'
 // unreadFindingsOf are the snapshot's findings on the file at path, which its check read no text of. Only discovery finds an
 // error there (a nested project file, an unreadable source, a library group's file, a path in no root), at its first line and
 // column, so each is shown at the file's start with an empty range, and the file is not read.
-function unreadFindingsOf(snapshot Snapshot, path String) returns Findings
-	return findingsOf(snapshot, document: Document.opened(uriOfPath(path), text: "", version: 0))
+function unreadFindingsOf(snapshot Snapshot, path String, mutates places project.Places) returns Findings
+	return findingsOf(snapshot, document: Document.opened(uriOfPath(path), text: "", version: 0), places: places)
 end 'unreadFindingsOf'
 
-function isOpenPath(documents Documents, path String) returns bool
+// isOpenPath is whether a document is open at the place of path, under any spelling.
+export function isOpenPath(documents Documents, path String, mutates places project.Places) returns bool
 	for document in documents 'documents'
-		if project.samePlace(document.path, b: path) then return true
+		if places.samePlace(document.path, b: path) then return true
 	end 'documents'
 	return false
 end 'isOpenPath'
 
-// findingsOf are the diagnostics of the snapshot that are in the document's file, in the snapshot's order.
-export function findingsOf(snapshot Snapshot, document Document) returns Findings
+// findingsOf are the diagnostics of the snapshot that are in the document's file, in the snapshot's order: those of its place,
+// whatever spelling the document was opened under.
+export function findingsOf(snapshot Snapshot, document Document, mutates places project.Places) returns Findings
 	var findings = Findings.create(0)
 	let lines = document.lines()
 	let lexed = lexedTokens(document.text)
 	for error in snapshot.errors 'errors'
-		match consumes shownFinding(error, document: document, lines: lines, lexed: lexed, textless: isTextless(snapshot, error: error)) 'shown'
+		match consumes shownFinding(error, document: document, lines: lines, lexed: lexed, textless: isTextless(snapshot, error: error), places: places) 'shown'
 			some(finding) then findings.push(finding)
 			none then continue 'errors'
 		end 'shown'
@@ -136,8 +138,8 @@ export function findingsOf(snapshot Snapshot, document Document) returns Finding
 end 'findingsOf'
 
 // shownFinding is the finding of error on the document, where it is shown there (shownAt): lines and lexed are the document's.
-function shownFinding(error diag.CompileError, document Document, lines LineIndex, lexed LexedTokens, textless bool) returns Option with Finding
-	return match shownAt(error, document: document, lines: lines, textless: textless) 'placed'
+function shownFinding(error diag.CompileError, document Document, lines LineIndex, lexed LexedTokens, textless bool, mutates places project.Places) returns Option with Finding
+	return match shownAt(error, document: document, lines: lines, textless: textless, places: places) 'placed'
 		some(begin) gives Option.some(Finding.make(begin, until: tokenEndAt(document.text, lexed: lexed, at: begin), error: error))
 		none gives Option.none
 	end 'placed'
@@ -146,15 +148,15 @@ end 'shownFinding'
 // shownAt is the byte of the document's text the error is shown at, where it is shown on the document. A source that cannot be
 // read is no document's text, so every document of the project shows it at its start, as it does a textless error
 // (isTextless); a finding of a directory, as a module's name is, shows at the start of every document below that directory.
-function shownAt(error diag.CompileError, document Document, lines LineIndex, textless bool) returns Option with Count
+function shownAt(error diag.CompileError, document Document, lines LineIndex, textless bool, mutates places project.Places) returns Option with Count
 	if leavesUnloadable(error) then return Option.some(0)
 	if not error.placed or not error.located or error.consequence then return Option.none
-	if project.samePlace(error.file, b: document.path) 'inFile'
+	if places.samePlace(error.file, b: document.path) 'inFile'
 		let line = (error.line - 1) if error.line > 0 else 0
 		let column = (error.col - 1) if error.col > 0 else 0
 		return Option.some(lines.placeOf(line, column: column))
 	end 'inFile'
-	if textless or project.placeBelow(document.path, dir: error.file).isSome() then return Option.some(0)
+	if textless or places.placeBelow(document.path, dir: error.file).isSome() then return Option.some(0)
 	return Option.none
 end 'shownAt'
 

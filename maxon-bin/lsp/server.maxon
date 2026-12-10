@@ -221,10 +221,10 @@ type ProjectEntry
 	var version as Count
 	var load as FirstLoad
 	// outside are the files, none of them open, that the last publish of its snapshot published diagnostics on.
-	var outside as Folders
+	var outside as ast.StringList
 
 	static function make(ident ProjectIdent, root ProjectRoot, consumes checker Checker) returns ProjectEntry
-		return ProjectEntry{ident: ident, root: root.clone(), checker: Option.some(checker), stop: Option.none, snapshot: Option.none, due: false, version: 0, load: FirstLoad.notBegun, outside: Folders.create(0)}
+		return ProjectEntry{ident: ident, root: root.clone(), checker: Option.some(checker), stop: Option.none, snapshot: Option.none, due: false, version: 0, load: FirstLoad.notBegun, outside: ast.StringList.create(0)}
 	end 'make'
 
 	function checking() returns bool
@@ -409,41 +409,43 @@ end 'resolvedEvent'
 // ranEnd is the end of a run of the project file at path that was not stopped: the stamps of what each outcome rested on are
 // taken as soon as it ended, a file the baseline stamped keeping the stamp taken before the run read it.
 function ranEnd(path String, outcomes TargetOutcomes, baseline RunBaseline) returns RunEnd
+	// A run's end is no event of the session's, which it ends beside: it reads the identities afresh, once for its whole end.
+	var places = project.Places.new()
 	var paths = ast.StringList.create(0)
-	addPath(paths, path: path)
+	addPath(paths, path: path, places: places)
 	for outcome in outcomes 'outcomes'
 		let basis = match outcome.resolution 'basis'
 			described(_, rested) gives rested.clone()
 			refused(_, rested) gives rested.clone()
 		end 'basis'
 		for input in basis.projectFiles 'projectFiles'
-			addPath(paths, path: input)
+			addPath(paths, path: input, places: places)
 		end 'projectFiles'
 		for input in basis.inputs 'inputs'
-			addPath(paths, path: input)
+			addPath(paths, path: input, places: places)
 		end 'inputs'
 	end 'outcomes'
 	var unstamped = ast.StringList.create(0)
 	for input in paths 'unstamped'
-		if not stampIn(baseline.stamps, path: input).isSome() then unstamped.push(input.clone())
+		if not stampIn(baseline.stamps, path: input, places: places).isSome() then unstamped.push(input.clone())
 	end 'unstamped'
 	let stampedNow = stampsNow(unstamped)
 	var stamps = InputStamps.create(0)
 	for input in paths 'stamps'
-		let stamp = match consumes stampIn(baseline.stamps, path: input) 'before'
+		let stamp = match consumes stampIn(baseline.stamps, path: input, places: places) 'before'
 			some(before) gives before
-			none gives match consumes stampIn(stampedNow, path: input) 'now'
+			none gives match consumes stampIn(stampedNow, path: input, places: places) 'now'
 				some(now) gives now
 				none panic("ranEnd: every path the baseline holds no stamp of was stamped now")
 			end 'now'
 		end 'before'
 		stamps.push(stamp)
 	end 'stamps'
-	let moved = anyMoved(freeze(stamps.clone())) or baseline.learnedMoved(stamps)
-	var roots = Folders.create(0)
+	let moved = anyMoved(freeze(stamps.clone())) or baseline.learnedMoved(stamps, places: places)
+	var roots = ast.StringList.create(0)
 	var refusals = PlacedRefusals.create(0)
 	for outcome in outcomes 'settled'
-		addOutcome(outcome, roots: roots, refusals: refusals)
+		addOutcome(outcome, roots: roots, refusals: refusals, places: places)
 	end 'settled'
 	return RunEnd.ran(Settlement.make(roots, refusals: refusals, stamps: stamps), moved: moved)
 end 'ranEnd'
@@ -485,9 +487,12 @@ export type Session
 	var projectFiles as ProjectFiles
 	var loads as Loads
 	var route as SessionRoute
+	// places holds the identities read while the session takes one event (takeEvent), so a link retargeted between two events
+	// is seen at the second.
+	var places as project.Places
 
 	static function make(consumes compiler Compiler, consumes capabilities String) returns Session
-		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted}
+		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted, places: project.Places.new()}
 	end 'make'
 
 	function newIdent(mutates self) returns ProjectIdent
@@ -496,28 +501,25 @@ export type Session
 		return ident
 	end 'newIdent'
 
-	function placementAt(i Count) returns Placement
-		return placementOf(try documents.get(i) otherwise panic("Session.placementAt: no document is at the place"), folders: folders, files: projectFiles, trusted: trusted)
+	function placementAt(mutates self, i Count) returns Placement
+		if i >= documents.count() then panic("Session.placementAt: no document is at the place")
+		return placementOf(documents.get(i), folders: folders, files: projectFiles, trusted: trusted, places: places)
 	end 'placementAt'
 
-	// rootIn is the root of the project the document is checked in, where it is checked in one.
-	function rootIn(document Document) returns Option with ProjectRoot
-		return placementOf(document, folders: folders, files: projectFiles, trusted: trusted).root()
-	end 'rootIn'
-
-	function isIn(document Document, root ProjectRoot) returns bool
-		return match rootIn(document) 'root'
-			some(held) gives held.sameAs(root)
+	// isInAt is whether the document at i is checked in the project of root.
+	function isInAt(mutates self, i Count, root ProjectRoot) returns bool
+		return match consumes self.placementAt(i).root() 'root'
+			some(held) gives held.sameAs(root, places: places)
 			none gives false
 		end 'root'
-	end 'isIn'
+	end 'isInAt'
 
 	// ensureRunOf runs the project file the document lies under, or is, where the workspace is trusted and it has not run.
 	function ensureRunOf(mutates self, i Count)
 		if not trusted then return
-		let document = try documents.get(i) otherwise panic("Session.ensureRunOf: no document is at the place")
-		if not document.isFile then return
-		match consumes climbOf(document, folders: folders) 'climb'
+		if i >= documents.count() then panic("Session.ensureRunOf: no document is at the place")
+		if not documents.get(i).isFile then return
+		match consumes climbOf(documents.get(i), folders: folders, places: places) 'climb'
 			projectFile(_, path) then self.ensureRun(path)
 			tier or
 			unrooted then return
@@ -525,7 +527,7 @@ export type Session
 	end 'ensureRunOf'
 
 	function ensureRun(mutates self, path String)
-		match projectFileAt(projectFiles, path: path) 'held'
+		match projectFileAt(projectFiles, path: path, places: places) 'held'
 			some(_) then return
 			none then break 'held'
 		end 'held'
@@ -580,7 +582,7 @@ export type Session
 		end 'refusal'
 		var stamps = InputStamps.create(0)
 		stamps.push(InputStamp.now(path))
-		self.settleProjectFile(at, settled: Option.some(Settlement.make(Folders.create(0), refusals: refusals, stamps: stamps)), again: false)
+		self.settleProjectFile(at, settled: Option.some(Settlement.make(ast.StringList.create(0), refusals: refusals, stamps: stamps)), again: false)
 	end 'settleRefused'
 
 	function beginRun(mutates self, at Count, consumes targets projectfile.DeclaredTargets, ident ProjectIdent, built bool)
@@ -594,7 +596,7 @@ export type Session
 			self.settleRefused(at, refusal: Option.none)
 			return
 		end 'unbuilt'
-		let baseline = baselineOf(path, settled: projectFiles.get(at).settled)
+		let baseline = baselineOf(path, settled: projectFiles.get(at).settled, places: places)
 		let request = spawn projectfile.StopRequest.create()
 		projectFiles.get(at).run = Option.some(ProjectFileRun.make(ident as Count, stop: request.handle))
 		events.push(async resolvedEvent(PendingRun.make(ident, path: path.clone(), targets: targets, resolver: compiler.resolver(), baseline: baseline, stop: request)))
@@ -607,7 +609,7 @@ export type Session
 	// awaits, or one that was stopped, settles nothing.
 	function runEnded(mutates self, ident ProjectIdent, projectFile String, consumes ending RunEnd)
 		var at = 0 as Count
-		match projectFileAt(projectFiles, path: projectFile) 'held'
+		match projectFileAt(projectFiles, path: projectFile, places: places) 'held'
 			some(found) then at = found
 			none then return
 		end 'held'
@@ -635,11 +637,12 @@ export type Session
 	// projectFileSettled places again every open document under the project file, or that is it: one now in a project is checked
 	// there, and one in none has its diagnostics cleared. The project file, where it is not open, is published its refusals.
 	function projectFileSettled(mutates self, path String)
-		if not projectFileAt(projectFiles, path: path).isSome() then panic("Session.projectFileSettled: the session holds no such project file")
+		if not projectFileAt(projectFiles, path: path, places: places).isSome() then panic("Session.projectFileSettled: the session holds no such project file")
 		var open = false
 		for i in 0 upto documents.count() 'documents'
 			if not self.liesUnder(i, projectFile: path) then continue 'documents'
-			if project.samePlace((try documents.get(i) otherwise panic("Session.projectFileSettled: no document is at the place")).path, b: path) then open = true
+			if i >= documents.count() then panic("Session.projectFileSettled: no document is at the place")
+			if places.samePlace(documents.get(i).path, b: path) then open = true
 			self.arrived(i)
 		end 'documents'
 		// Announced once the documents are placed again, so that the first check of the project the run described keeps the run's
@@ -649,11 +652,11 @@ export type Session
 	end 'projectFileSettled'
 
 	// liesUnder is whether the document at i is the project file, or one whose climb ends at it.
-	function liesUnder(i Count, projectFile String) returns bool
-		let document = try documents.get(i) otherwise panic("Session.liesUnder: no document is at the place")
-		if not document.isFile then return false
-		return match consumes climbOf(document, folders: folders) 'climb'
-			projectFile(_, found) gives project.samePlace(found, b: projectFile)
+	function liesUnder(mutates self, i Count, projectFile String) returns bool
+		if i >= documents.count() then panic("Session.liesUnder: no document is at the place")
+		if not documents.get(i).isFile then return false
+		return match consumes climbOf(documents.get(i), folders: folders, places: places) 'climb'
+			projectFile(_, found) gives places.samePlace(found, b: projectFile)
 			tier or
 			unrooted gives false
 		end 'climb'
@@ -668,7 +671,7 @@ export type Session
 	// publishProjectFileAlone publishes, on a project file no document holds, what the store's last check of it and the server's
 	// runs of it found, placed in the text that check read. Where no check of it ran (its roster was refused, or declares no
 	// target), only the runs' findings are published, placed in the file as it is.
-	function publishProjectFileAlone(path String)
+	function publishProjectFileAlone(mutates self, path String)
 		match self.projectFileSnapshot(path) 'snapshot'
 			some(snapshot) then self.publishCheckedFile(snapshot, path: path)
 			none then self.publishRunsAlone(path)
@@ -676,10 +679,10 @@ export type Session
 	end 'publishProjectFileAlone'
 
 	// projectFileSnapshot is the snapshot of the store's last check of the project file at path, where one ran.
-	function projectFileSnapshot(path String) returns Option with frozen with Snapshot
+	function projectFileSnapshot(mutates self, path String) returns Option with frozen with Snapshot
 		let root = ProjectRoot.single(path.clone())
 		for entry in projects 'projects'
-			if not entry.root.sameAs(root) then continue 'projects'
+			if not entry.root.sameAs(root, places: places) then continue 'projects'
 			return match entry.snapshot 'snapshot'
 				some(held) gives Option.some(share(held))
 				none gives Option.none
@@ -689,7 +692,7 @@ export type Session
 	end 'projectFileSnapshot'
 
 	// publishRunsAlone publishes, on the project file at path, which no check ran on, what the server's runs of it found.
-	function publishRunsAlone(path String)
+	function publishRunsAlone(mutates self, path String)
 		let text = match consumes project.readTextFile(path) 'read'
 			some(read) gives read
 			none gives ""
@@ -702,20 +705,20 @@ export type Session
 
 	// publishCheckedFile publishes the snapshot's findings on the file at path, which no document holds, placed in the text its
 	// check read, or at the file's start where it read none (unreadFindingsOf).
-	function publishCheckedFile(snapshot Snapshot, path String)
+	function publishCheckedFile(mutates self, snapshot Snapshot, path String)
 		match consumes checkedTextIn(snapshot, path: path) 'checked'
 			some(text) then self.publishOn(snapshot, document: Document.opened(uriOfPath(path), text: text, version: 0))
-			none then publishFindings(uriOfPath(path), findings: unreadFindingsOf(snapshot, path: path), lines: LineIndex.of(""))
+			none then publishFindings(uriOfPath(path), findings: unreadFindingsOf(snapshot, path: path, places: places), lines: LineIndex.of(""))
 		end 'checked'
 	end 'publishCheckedFile'
 
-	function publishOn(snapshot Snapshot, document Document)
+	function publishOn(mutates self, snapshot Snapshot, document Document)
 		publishFindings(document.uri, findings: self.findingsFor(snapshot, document: document), lines: document.lines())
 	end 'publishOn'
 
-	function refusalsOf(path String) returns PlacedRefusals
+	function refusalsOf(mutates self, path String) returns PlacedRefusals
 		var at = 0 as Count
-		match projectFileAt(projectFiles, path: path) 'held'
+		match projectFileAt(projectFiles, path: path, places: places) 'held'
 			some(found) then at = found
 			none then return PlacedRefusals.create(0)
 		end 'held'
@@ -728,18 +731,18 @@ export type Session
 
 	// findingsFor are the findings published on the document: its snapshot's, and, on a project file, what the server's runs of
 	// it found (addRunFindings).
-	function findingsFor(snapshot Snapshot, document Document) returns Findings
-		var findings = findingsOf(snapshot, document: document)
+	function findingsFor(mutates self, snapshot Snapshot, document Document) returns Findings
+		var findings = findingsOf(snapshot, document: document, places: places)
 		if document.isFile and project.isProjectFilePath(document.path) then self.addRunFindings(findings, document: document)
 		return findings
 	end 'findingsFor'
 
 	// addRunFindings adds, on the project file document, the refusals of the server's runs of it, or, where the workspace is
 	// untrusted, the note that its source list waits for trust.
-	function addRunFindings(mutates findings Findings, document Document)
+	function addRunFindings(mutates self, mutates findings Findings, document Document)
 		let untrustedRunner = not trusted and runsTargets(projectfile.rosterOf(document.path))
 		let refusals = self.refusalsOf(document.path) if trusted else PlacedRefusals.create(0)
-		addProjectFileFindings(findings, refusals: refusals, untrustedRunner: untrustedRunner, document: document)
+		addProjectFileFindings(findings, refusals: refusals, untrustedRunner: untrustedRunner, document: document, places: places)
 	end 'addRunFindings'
 
 	// refreshProjectFiles runs again each settled project file that something its resolution rested on moved under.
@@ -785,7 +788,7 @@ export type Session
 	end 'awaitProject'
 
 	function awaitProjectFile(mutates self, path String)
-		match projectFileAt(projectFiles, path: path) 'held'
+		match projectFileAt(projectFiles, path: path, places: places) 'held'
 			some(at) then self.awaitRunAt(at)
 			none then self.ensureRun(path)
 		end 'held'
@@ -829,7 +832,9 @@ export type Session
 	function takeEvent(mutates self, at Count) returns SessionEvent
 		_ = try sources.remove(at) otherwise panic("Session.takeEvent: an event past the session's")
 		let pending = try events.remove(at) otherwise panic("Session.takeEvent: an event past the session's")
-		return await pending
+		let event = await pending
+		places = project.Places.new()
+		return event
 	end 'takeEvent'
 
 	// startDue begins a check of every project a document of which changed since its last check began, beside the session,
@@ -838,7 +843,9 @@ export type Session
 		for at in 0 upto projects.count() 'projects'
 			if at >= projects.count() then panic("Session.startDue: a check's start dropped a project")
 			if not projects.get(at).due or projects.get(at).checking() then continue 'projects'
-			self.startCheck(at, buffers: buffersOf(projects.get(at).root))
+			let root = projects.get(at).root.clone()
+			let buffers = self.buffersOf(root)
+			self.startCheck(at, buffers: buffers)
 		end 'projects'
 	end 'startDue'
 
@@ -857,7 +864,7 @@ export type Session
 	// check found is of the texts as they are; a project the session no longer holds drops the checker.
 	function endCheck(mutates self, ident ProjectIdent, consumes checker Checker) returns Option with Count
 		var at = 0 as Count
-		match self.placeOf(SessionKey.project(ProjectKey.ident(ident))) 'held'
+		match self.projectPlace(ProjectKey.ident(ident)) 'held'
 			some(found) then at = found
 			none then return Option.none
 		end 'held'
@@ -880,22 +887,26 @@ export type Session
 	// the first check of the project its resolution describes has ended, and any other project of a directory around its first
 	// check.
 	function announceLoads(mutates self)
-		var loading = Folders.create(0)
+		var loading = ast.StringList.create(0)
 		for entry in projectFiles 'files'
-			if entry.run.isSome() then addRoot(loading, root: project.parentDir(entry.path))
+			if entry.run.isSome() then addRoot(loading, root: project.parentDir(entry.path), places: places)
 		end 'files'
-		for entry in projects 'projects'
-			if entry.loads() then addRoot(loading, root: self.loadPathOf(entry.root))
+		for at in 0 upto projects.count() 'projects'
+			if at >= projects.count() then panic("Session.announceLoads: a load's path dropped a project")
+			if not projects.get(at).loads() then continue 'projects'
+			let root = projects.get(at).root.clone()
+			let path = self.loadPathOf(root)
+			addRoot(loading, root: path, places: places)
 		end 'projects'
-		loads.announce(loading)
+		loads.announce(loading, places: places)
 	end 'announceLoads'
 
 	// loadPathOf is the path the load of the project of root is announced at: the directory of the project file whose resolution
 	// describes it, so that its run and its first check are one load, or its own.
-	function loadPathOf(root ProjectRoot) returns String
+	function loadPathOf(mutates self, root ProjectRoot) returns String
 		let path = root.path()
 		for entry in projectFiles 'files'
-			if entry.describes(path) then return project.parentDir(entry.path)
+			if entry.describes(path, places: places) then return project.parentDir(entry.path)
 		end 'files'
 		return path
 	end 'loadPathOf'
@@ -911,9 +922,16 @@ export type Session
 		if at >= projects.count() then panic("Session.checkEnded: no project is at the place")
 		projects.get(at).snapshot = Option.some(share(snapshot))
 		let root = projects.get(at).root.clone()
+		// Every open document of the project's places is published, each under its own uri, whatever spelling it was opened under.
 		var shown = Array.create(0) as Array with Option with Findings
-		for (i, document) in documents.enumerated() 'shown'
-			shown.push(Option.some(self.findingsFor(snapshot, document: document)) if self.isIn(document, root: root) and not self.awaitsRun(i as Count) else Option.none)
+		for i in 0 upto documents.count() 'shown'
+			if not self.isInAt(i, root: root) or self.awaitsRun(i) 'unshown'
+				shown.push(Option.none)
+				continue 'shown'
+			end 'unshown'
+			if i >= documents.count() then panic("Session.checkEnded: a placement dropped a document")
+			let document = documents.get(i).clone()
+			shown.push(Option.some(self.findingsFor(snapshot, document: document)))
 		end 'shown'
 		let unloadable = isUnloadable(snapshot)
 		var n = 0 as Count
@@ -931,12 +949,14 @@ export type Session
 	// its check read, and clears those of the files its last publish reached that they no longer lie in.
 	function publishOutside(mutates self, at Count, snapshot Snapshot)
 		if at >= projects.count() then panic("Session.publishOutside: no project is at the place")
-		let outside = outsideFilesOf(snapshot, documents: documents)
+		let outside = outsideFilesOf(snapshot, documents: documents, places: places)
 		for path in outside 'outside'
 			self.publishCheckedFile(snapshot, path: path)
 		end 'outside'
-		for path in projects.get(at).outside 'previous'
-			if not project.holdsPlace(outside, path: path) and not self.holdsOpenPath(path) then publishCleared(uriOfPath(path))
+		if at >= projects.count() then panic("Session.publishOutside: a publish dropped the project")
+		let previous = projects.get(at).outside.clone()
+		for path in previous 'previous'
+			if not places.holdsPlace(outside, path: path) and not isOpenPath(documents, path: path, places: places) then publishCleared(uriOfPath(path))
 		end 'previous'
 		projects.get(at).outside = outside
 	end 'publishOutside'
@@ -944,20 +964,17 @@ export type Session
 	// awaitsRun is whether the document at i is, or lies under, a project file whose run is in progress or whose first run has
 	// not settled: it is checked and published once the run settles, since a check before would read a source list the run may
 	// change. A request on it is answered meanwhile from the last resolution (awaitPlaced).
-	function awaitsRun(i Count) returns bool
-		for entry in projectFiles 'files'
+	function awaitsRun(mutates self, i Count) returns bool
+		for at in 0 upto projectFiles.count() 'files'
+			if at >= projectFiles.count() then panic("Session.awaitsRun: a climb dropped a project file")
+			let entry = projectFiles.get(at)
 			let awaited = entry.run.isSome() or (not entry.settled.isSome() and runsTargets(entry.roster))
-			if awaited and self.liesUnder(i, projectFile: entry.path) then return true
+			if not awaited then continue 'files'
+			let path = entry.path.clone()
+			if self.liesUnder(i, projectFile: path) then return true
 		end 'files'
 		return false
 	end 'awaitsRun'
-
-	function holdsOpenPath(path String) returns bool
-		for document in documents 'documents'
-			if project.samePlace(document.path, b: path) then return true
-		end 'documents'
-		return false
-	end 'holdsOpenPath'
 
 	// checkStopped takes back the checker of the project ident from a check that was stopped, which only a change, leaving the
 	// project due, or the end of its project or of the session asks for.
@@ -967,7 +984,6 @@ export type Session
 
 	function placeOf(key SessionKey) returns Option with Count
 		let count = match key 'key'
-			project(_) gives projects.count()
 			document(_) gives documents.count()
 			event(_) gives sources.count()
 		end 'key'
@@ -977,9 +993,17 @@ export type Session
 		return Option.none
 	end 'placeOf'
 
+	// projectPlace is the place of the project names names, which a root names by its place: one project is held per place,
+	// under the spelling it was first held under.
+	function projectPlace(mutates self, names ProjectKey) returns Option with Count
+		for at in 0 upto projects.count() 'projects'
+			if names.names(projects.get(at), places: places) then return Option.some(at)
+		end 'projects'
+		return Option.none
+	end 'projectPlace'
+
 	function keyIs(key SessionKey, at Count) returns bool
 		return match key 'key'
-			project(names) gives names.names(try projects.get(at) otherwise panic("Session.keyIs: a project past the end"))
 			document(uri) gives (try documents.get(at) otherwise panic("Session.keyIs: a document past the end")).uri == uri
 			event(ident) gives (try sources.get(at) otherwise panic("Session.keyIs: an event past the end")).isOf(ident)
 		end 'key'
@@ -993,7 +1017,9 @@ export type Session
 		if projects.get(at).checking() then self.awaitEventOf(ident)
 		if at >= projects.count() then panic("Session.settle: no project is at the place")
 		if not projects.get(at).due and projects.get(at).snapshot.isSome() and not projects.get(at).readFilesMoved() then return
-		self.startCheck(at, buffers: buffersOf(projects.get(at).root))
+		let root = projects.get(at).root.clone()
+		let buffers = self.buffersOf(root)
+		self.startCheck(at, buffers: buffers)
 		self.awaitEventOf(ident)
 	end 'settle'
 
@@ -1081,7 +1107,7 @@ export type Session
 
 	// projectAtRoot is the place of the project of root, held from now on where it was not.
 	function projectAtRoot(mutates self, root ProjectRoot) returns Count
-		match self.placeOf(SessionKey.project(ProjectKey.root(root.clone()))) 'held'
+		match self.projectPlace(ProjectKey.root(root.clone())) 'held'
 			some(at) then return at
 			none then break 'held'
 		end 'held'
@@ -1130,7 +1156,7 @@ export type Session
 	// supersedeReaders supersedes every project that reads the documents of root (ProjectRoot.reads).
 	function supersedeReaders(mutates self, root ProjectRoot)
 		for at in 0 upto projects.count() 'projects'
-			if projects.get(at).root.reads(root) then projects.get(at).supersede()
+			if projects.get(at).root.reads(root, places: places) then projects.get(at).supersede()
 		end 'projects'
 	end 'supersedeReaders'
 
@@ -1141,18 +1167,30 @@ export type Session
 		end 'projects'
 	end 'settleAll'
 
-	// buffersOf are the texts of the open documents of the project at root, which a check reads in place of their files.
-	function buffersOf(root ProjectRoot) returns project.SourceFileList
+	// buffersOf are the texts of the open documents of the project at root, which a check reads in place of their files, each at
+	// its path spelled under the root's spelling (spelledUnder), whatever spelling the client opened it under.
+	function buffersOf(mutates self, root ProjectRoot) returns project.SourceFileList
 		var files = project.SourceFileList.create(0)
-		for document in documents 'buffers'
-			let read = match rootIn(document) 'root'
-				some(held) gives root.reads(held)
+		for i in 0 upto documents.count() 'buffers'
+			let read = match consumes self.placementAt(i).root() 'root'
+				some(held) gives root.reads(held, places: places)
 				none gives false
 			end 'root'
-			if read then files.push(project.SourceFile.make(document.path.clone(), text: document.text.clone()))
+			if not read then continue 'buffers'
+			if i >= documents.count() then panic("Session.buffersOf: a placement dropped a document")
+			let path = spelledUnder(documents.get(i).path, root: root, places: places)
+			files.push(project.SourceFile.make(path, text: documents.get(i).text.clone()))
 		end 'buffers'
 		return files
 	end 'buffersOf'
+
+	// checkedPathAt is the path of the document at i as the check of its project reads it, spelled under the project's root.
+	function checkedPathAt(mutates self, i Count) returns String
+		let at = self.projectOf(i)
+		if at >= projects.count() or i >= documents.count() then panic("Session.checkedPathAt: the document and its project were just found")
+		let root = projects.get(at).root.clone()
+		return spelledUnder(documents.get(i).path, root: root, places: places)
+	end 'checkedPathAt'
 
 	// snapshotOf is the snapshot of the project of the document at i, as of its current text.
 	function snapshotOf(mutates self, i Count) returns frozen with Snapshot
@@ -1187,7 +1225,7 @@ export type Session
 			some(held) then root = held
 			none then return
 		end 'placed'
-		match self.placeOf(SessionKey.project(ProjectKey.root(root.clone()))) 'held'
+		match self.projectPlace(ProjectKey.root(root.clone())) 'held'
 			some(at) then self.dropUnheld(at)
 			none then break 'held'
 		end 'held'
@@ -1196,7 +1234,9 @@ export type Session
 
 	function dropUnheld(mutates self, at Count)
 		if at >= projects.count() then panic("Session.dropUnheld: no project is at the place")
-		if holdsDocumentOf(projects.get(at).root) then return
+		let root = projects.get(at).root.clone()
+		if self.holdsDocumentOf(root) then return
+		if at >= projects.count() then panic("Session.dropUnheld: a placement dropped the project")
 		projects.get(at).supersede()
 		_ = projects.remove(at)
 	end 'dropUnheld'
@@ -1226,12 +1266,35 @@ export type Session
 	end 'dropProjects'
 
 	// holdsDocumentOf is whether an open document is checked in the project at root or belongs to it.
-	function holdsDocumentOf(root ProjectRoot) returns bool
-		for document in documents 'documents'
-			if placementOf(document, folders: folders, files: projectFiles, trusted: trusted).holds(root) then return true
+	function holdsDocumentOf(mutates self, root ProjectRoot) returns bool
+		for i in 0 upto documents.count() 'documents'
+			if self.placementAt(i).holds(root, places: places) then return true
 		end 'documents'
 		return false
 	end 'holdsDocumentOf'
+
+	// dropOutsideFolders drops every project whose root lies in no workspace folder still held under any spelling, and forgets
+	// the last publish of each document now in no project the session holds, whose next check publishes it.
+	function dropOutsideFolders(mutates self)
+		var at = 0 as Count
+		while at < projects.count() 'projects'
+			let root = projects.get(at).root.path()
+			if inSomeFolder(folders, path: root, places: places) 'held'
+				at = table.successor(at)
+				continue 'projects'
+			end 'held'
+			projects.get(at).supersede()
+			_ = projects.remove(at)
+		end 'projects'
+		for i in 0 upto documents.count() 'documents'
+			let held = match consumes self.placementAt(i).root() 'root'
+				some(root) gives self.projectPlace(ProjectKey.root(root)).isSome()
+				none gives false
+			end 'root'
+			if i >= documents.count() then panic("Session.dropOutsideFolders: a placement dropped a document")
+			if not held then documents.get(i).published = Option.none
+		end 'documents'
+	end 'dropOutsideFolders'
 
 	// requestedDocument is the place of the open document a request's `textDocument` names.
 	function requestedDocument(call jsonrpc.Call) returns Option with Count
@@ -1242,9 +1305,9 @@ end 'Session'
 
 // addOutcome adds what the run of one target gave to its project file's settlement: the root it describes, once, or its
 // refusal.
-function addOutcome(outcome TargetOutcome, mutates roots Folders, mutates refusals PlacedRefusals)
+function addOutcome(outcome TargetOutcome, mutates roots ast.StringList, mutates refusals PlacedRefusals, mutates places project.Places)
 	match outcome.resolution 'resolution'
-		described(source, _) then addRoot(roots, root: source)
+		described(source, _) then addRoot(roots, root: source, places: places)
 		refused(refusal, _) then refusals.push(PlacedRefusal.make(outcome.at, refusal: refusal.clone()))
 	end 'resolution'
 end 'addOutcome'
@@ -1252,21 +1315,21 @@ end 'addOutcome'
 // baselineOf is the baseline, taken now, of a run about to begin of the project file at path: the moment, then the stamps of
 // the project file and of what its last resolution rested on. The moment is taken first, so that a file modified while the
 // stamps are taken is read as moved.
-function baselineOf(path String, settled Option with Settlement) returns RunBaseline
+function baselineOf(path String, settled Option with Settlement, mutates places project.Places) returns RunBaseline
 	let began = Timestamp.fromUnixNanos(WallClock.nowUnixNanos())
 	var paths = ast.StringList.create(0)
 	paths.push(path.clone())
 	match settled 'settled'
-		some(held) then addStampedPaths(paths, stamps: held.stamps)
+		some(held) then addStampedPaths(paths, stamps: held.stamps, places: places)
 		none then break 'settled'
 	end 'settled'
 	return RunBaseline.make(began, stamps: stampsNow(paths))
 end 'baselineOf'
 
 // addStampedPaths adds to paths the path of each of stamps, once.
-function addStampedPaths(mutates paths ast.StringList, stamps InputStamps)
+function addStampedPaths(mutates paths ast.StringList, stamps InputStamps, mutates places project.Places)
 	for stamp in stamps 'stamps'
-		addPath(paths, path: stamp.path)
+		addPath(paths, path: stamp.path, places: places)
 	end 'stamps'
 end 'addStampedPaths'
 
@@ -1277,16 +1340,13 @@ function askToStop(run ProjectFileRun, mutates runs Array with Count)
 end 'askToStop'
 
 // addRoot adds root to roots, once: targets that describe one root share one project.
-function addRoot(mutates roots Folders, root String)
-	if not project.holdsPlace(roots, path: root) then roots.push(root.clone())
+function addRoot(mutates roots ast.StringList, root String, mutates places project.Places)
+	if not places.holdsPlace(roots, path: root) then roots.push(root.clone())
 end 'addRoot'
 
 // addPath adds path to paths, once: a file several outcomes rest on is stamped once.
-function addPath(mutates paths ast.StringList, path String)
-	for held in paths 'paths'
-		if project.samePlace(held, b: path) then return
-	end 'paths'
-	paths.push(path.clone())
+function addPath(mutates paths ast.StringList, path String, mutates places project.Places)
+	addRoot(paths, root: path, places: places)
 end 'addPath'
 
 // publishFindings sends the findings as the diagnostics of the file uri names, which no open document need hold.
@@ -1359,7 +1419,14 @@ function publishCleared(uri String)
 end 'publishCleared'
 
 function answerInitialize(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
-	session.folders = foldersOf(clientRootUris(call.doc, params: call.params))
+	var folders = Folders.create(0)
+	for uri in clientRootUris(call.doc, params: call.params) 'folders'
+		match consumes folderPathOf(uri) 'folder'
+			some(path) then folderOpened(folders, path: path, places: session.places)
+			none then continue 'folders'
+		end 'folder'
+	end 'folders'
+	session.folders = folders
 	session.trusted = isTrusted(call.doc)
 	var doc = JsonDoc.create()
 	let parsed = try Json.parse(session.capabilities) otherwise panic("Session: the capabilities are the registry's own JSON")
@@ -1374,17 +1441,6 @@ function answerInitialize(mutates session Session, call jsonrpc.Call) returns js
 	let resultNode = result.finish(doc)
 	return jsonrpc.Reply.answered(doc, result: resultNode)
 end 'answerInitialize'
-
-function foldersOf(uris StringArray) returns Folders
-	var folders = Folders.create(0)
-	for uri in uris 'folders'
-		match consumes folderPathOf(uri) 'folder'
-			some(path) then folders.push(path)
-			none then continue 'folders'
-		end 'folder'
-	end 'folders'
-	return folders
-end 'foldersOf'
 
 function answerShutdown(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
 	session.shutdownRequested = true
@@ -1433,19 +1489,21 @@ end 'noticeClosed'
 
 function noticeFoldersChanged(mutates session Session, call jsonrpc.Call)
 	let event = try call.doc.getChild(call.params, key: EventKey) otherwise return
-	let added = foldersOf(folderUrisAt(call.doc, of: event, key: AddedKey))
-	let removed = foldersOf(folderUrisAt(call.doc, of: event, key: RemovedKey))
-	var kept = Folders.create(0)
-	for folder in session.folders 'kept'
-		if not project.holdsPlace(removed, path: folder) then kept.push(folder.clone())
-	end 'kept'
-	for folder in added 'added'
-		if not project.holdsPlace(kept, path: folder) then kept.push(folder.clone())
+	for uri in folderUrisAt(call.doc, of: event, key: RemovedKey) 'removed'
+		match consumes folderPathOf(uri) 'folder'
+			some(path) then folderClosed(session.folders, path: path)
+			none then continue 'removed'
+		end 'folder'
+	end 'removed'
+	for uri in folderUrisAt(call.doc, of: event, key: AddedKey) 'added'
+		match consumes folderPathOf(uri) 'folder'
+			some(path) then folderOpened(session.folders, path: path, places: session.places)
+			none then continue 'added'
+		end 'folder'
 	end 'added'
-	session.folders = kept
-	// A project built under a folder the client closed is dropped, not built again: a document's next change builds the
-	// project it now belongs to.
-	session.dropProjects()
+	// A project whose root no held folder holds is dropped, not built again: a document's next change builds the project it
+	// now belongs to.
+	session.dropOutsideFolders()
 	session.announceLoads()
 end 'noticeFoldersChanged'
 
@@ -1479,6 +1537,7 @@ function answerListProjects(mutates session Session, call jsonrpc.Call) returns 
 	var entries = JsonNodeIdArray.create(0)
 	var listed = ProjectRoots.create(0)
 	for i in 0 upto session.documents.count() 'documents'
+		if i >= session.documents.count() then panic("answerListProjects: a placement dropped a document")
 		if not session.documents.get(i).isFile then continue 'documents'
 		match consumes session.placementAt(i).project() 'placed'
 			some(root) then listProject(session, root: root, listed: listed, entries: entries, doc: doc)
@@ -1489,41 +1548,46 @@ function answerListProjects(mutates session Session, call jsonrpc.Call) returns 
 	return keyedReply(doc, key: ProjectsKey, node: projects)
 end 'answerListProjects'
 
-// listProject adds the entry of the project of root to entries, where listed does not hold it.
-function listProject(session Session, consumes root ProjectRoot, mutates listed ProjectRoots, mutates entries JsonNodeIdArray, mutates doc JsonDoc)
-	if holdsRoot(listed, root: root) then return
-	let count = match session.placeOf(SessionKey.project(ProjectKey.root(root.clone()))) 'held'
-		some(at) gives fileCountOf(try session.projects.get(at) otherwise panic("listProject: a held project past the end"))
-		none gives 0
+// listProject adds the entry of the project of root to entries, where listed does not hold it: a held project is named under
+// the spelling it is held under.
+function listProject(mutates session Session, consumes root ProjectRoot, mutates listed ProjectRoots, mutates entries JsonNodeIdArray, mutates doc JsonDoc)
+	if holdsRoot(listed, root: root, places: session.places) then return
+	var path = root.path()
+	var count = 0 as Count
+	let held = session.projectPlace(ProjectKey.root(root.clone()))
+	if held.isSome() 'held'
+		let entry = try session.projects.get(held.unwrap()) otherwise panic("listProject: a held project past the end")
+		path = entry.root.path()
+		count = fileCountOf(entry, places: session.places)
 	end 'held'
 	var item = jsonrpc.ObjectBuilder.create()
-	item.putText(doc, key: RootPathKey, text: root.path())
+	item.putText(doc, key: RootPathKey, text: path)
 	item.putBool(doc, key: IsSingleFileKey, flag: root.isSingleFile())
 	item.putNumber(doc, key: FileCountKey, number: jsonCount(count))
 	entries.push(item.finish(doc))
 	listed.push(root)
 end 'listProject'
 
-function holdsRoot(roots ProjectRoots, root ProjectRoot) returns bool
+function holdsRoot(roots ProjectRoots, root ProjectRoot, mutates places project.Places) returns bool
 	for held in roots 'roots'
-		if held.sameAs(root) then return true
+		if held.sameAs(root, places: places) then return true
 	end 'roots'
 	return false
 end 'holdsRoot'
 
 // fileCountOf is how many source files the project's last check read below its root that a build compiles: no file of tests.
-function fileCountOf(entry ProjectEntry) returns Count
+function fileCountOf(entry ProjectEntry, mutates places project.Places) returns Count
 	return match entry.snapshot 'snapshot'
-		some(held) gives filesBelow(share(held), root: entry.root.path())
+		some(held) gives filesBelow(share(held), root: entry.root.path(), places: places)
 		none gives 0
 	end 'snapshot'
 end 'fileCountOf'
 
-function filesBelow(snapshot frozen with Snapshot, root String) returns Count
+function filesBelow(snapshot frozen with Snapshot, root String, mutates places project.Places) returns Count
 	var found = 0 as Count
 	for module in snapshot.project.modules 'modules'
 		for path in module.filePaths 'files'
-			if project.placeBelow(path, dir: root).isSome() and not project.endsWithMaxtest(path) then found = table.successor(found)
+			if places.placeBelow(path, dir: root).isSome() and not project.endsWithMaxtest(path) then found = table.successor(found)
 		end 'files'
 	end 'modules'
 	return found
@@ -1598,18 +1662,17 @@ union ProjectKey
 	ident(ident ProjectIdent)
 	root(root ProjectRoot)
 
-	function names(entry ProjectEntry) returns bool
+	function names(entry ProjectEntry, mutates places project.Places) returns bool
 		return match self 'key'
 			ident(ident) gives entry.ident == ident
-			root(root) gives entry.root.sameAs(root)
+			root(root) gives entry.root.sameAs(root, places: places)
 		end 'key'
 	end 'names'
 end 'ProjectKey'
 
-// SessionKey names one element of a list the session holds: a project, an open document by its uri, or the awaited end of a
-// check or a run.
+// SessionKey names one element of a list the session holds: an open document by the uri the client named it with, or the
+// awaited end of a check or a run.
 union SessionKey
-	project(names ProjectKey)
 	document(uri String)
 	event(ident ProjectIdent)
 end 'SessionKey'

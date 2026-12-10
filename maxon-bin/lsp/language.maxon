@@ -72,10 +72,21 @@ end 'readAnswerOf'
 type Asked
 	var document as Document
 	var snapshot as frozen with Snapshot
+	// checkedPath is the document's path as the check read it, spelled under its project's root.
+	var checkedPath as String
+	var spelling as AnswerSpelling
 
-	static function of(consumes document Document, consumes snapshot frozen with Snapshot) returns Asked
-		return Asked{document: document, snapshot: snapshot}
+	static function of(consumes document Document, consumes snapshot frozen with Snapshot, consumes checkedPath String, consumes spelling AnswerSpelling) returns Asked
+		return Asked{document: document, snapshot: snapshot, checkedPath: checkedPath, spelling: spelling}
 	end 'of'
+
+	// uriOf is the uri that names the file at path, spelled as the check read it, to the document that asked: its own uri for
+	// its own file, and the file under the asker's spelling of the project's root otherwise.
+	function uriOf(path String) returns Option with String
+		if project.sameSpelling(path, b: checkedPath) then return Option.some(document.uri.clone())
+		let spelled = try FilePath.from(spelling.spelled(path)) otherwise return Option.none
+		return Option.some(fileUriOf(spelled))
+	end 'uriOf'
 end 'Asked'
 
 extension Session
@@ -89,7 +100,13 @@ extension Session
 
 	function askedAt(mutates self, at Count) returns Asked
 		let snapshot = snapshotOf(at)
-		return Asked.of(openedAt(at), snapshot: snapshot)
+		let held = self.projectOf(at)
+		if held >= projects.count() then panic("Session.askedAt: the project was just checked")
+		let root = projects.get(held).root.clone()
+		let document = openedAt(at)
+		let checked = spelledUnder(document.path, root: root, places: places)
+		let spelling = AnswerSpelling.of(root, path: document.path, checked: checked)
+		return Asked.of(document, snapshot: snapshot, checkedPath: checked, spelling: spelling)
 	end 'askedAt'
 
 	// opened is the open document the request names, as it stands, for a request its text answers without a check.

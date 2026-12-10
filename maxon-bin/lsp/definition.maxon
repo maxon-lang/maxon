@@ -85,11 +85,11 @@ type ModuleFile
 	end 'byteOf'
 end 'ModuleFile'
 
-// moduleFileOf is the module file of the snapshot that the document's path is, where the check read it.
+// moduleFileOf is the module file of the snapshot at path, spelled as the check read it, where the check read it.
 function moduleFileOf(snapshot Snapshot, path String) returns Option with ModuleFile
 	for (m, module) in snapshot.project.modules.enumerated() 'modules'
 		for file in module.files 'files'
-			if project.samePlace(file.path, b: path) then return Option.some(ModuleFile.of(m as Count, start: file.start as Count, finish: file.endOff as Count))
+			if project.sameSpelling(file.path, b: path) then return Option.some(ModuleFile.of(m as Count, start: file.start as Count, finish: file.endOff as Count))
 		end 'files'
 	end 'modules'
 	return Option.none
@@ -109,7 +109,7 @@ end 'ReadAt'
 // a syntax error refused, or inside a declaration that one abandoned, so there is no byte to answer about there.
 function readAt(asked Asked, position TextPosition) returns Option with ReadAt
 	var file as ModuleFile
-	match consumes moduleFileOf(asked.snapshot, path: asked.document.path) 'file'
+	match consumes moduleFileOf(asked.snapshot, path: asked.checkedPath) 'file'
 		some(found) then file = found
 		none then return Option.none
 	end 'file'
@@ -523,9 +523,8 @@ type Located
 	end 'of'
 end 'Located'
 
-// locatedOf is the place in the document that holds it: the open document of its file where one is open, so that a client
-// meets the uri it named, and its file otherwise.
-function locatedOf(session Session, p ast.Project, place Place) returns Option with Located
+// locatedOf is the place in the document that holds it, named for the document that asked (Asked.uriOf).
+function locatedOf(asked Asked, p ast.Project, place Place) returns Option with Located
 	let m = moduleOf(p, id: place.module)
 	let fileIndex = ast.findFileIndex(m.files, offset: try place.at as diag.U32 otherwise panic("locatedOf: a place past the protocol's offsets"))
 	if fileIndex >= m.files.count() then return Option.none
@@ -536,10 +535,10 @@ function locatedOf(session Session, p ast.Project, place Place) returns Option w
 	let at = try place.at - start otherwise panic("locatedOf: a place before its file")
 	let until = ast.wordEnd(text, at: at)
 	let span = lines.spanOf(at, until: until)
-	for document in session.documents 'documents'
-		if project.samePlace(document.path, b: file.path) then return Option.some(Located.of(document.uri.clone(), span: span))
-	end 'documents'
-	return Option.some(Located.of(fileUriOf(try FilePath.from(file.path) otherwise return Option.none), span: span))
+	return match consumes asked.uriOf(file.path) 'uri'
+		some(uri) gives Option.some(Located.of(uri, span: span))
+		none gives Option.none
+	end 'uri'
 end 'locatedOf'
 
 // PositionAnswer answers a request about the position of an open document, from the snapshot of its project.
@@ -565,18 +564,18 @@ end 'answerDefinition'
 
 function definitionAt(session Session, asked Asked, position TextPosition) returns jsonrpc.Reply
 	match consumes referentAt(asked, position: position) 'referent'
-		some(referent) then return definitionOf(session, p: asked.snapshot.project, referent: referent)
+		some(referent) then return definitionOf(asked, p: asked.snapshot.project, referent: referent)
 		none then return jsonrpc.Reply.nothing()
 	end 'referent'
 end 'definitionAt'
 
-function definitionOf(session Session, p ast.Project, referent Referent) returns jsonrpc.Reply
+function definitionOf(asked Asked, p ast.Project, referent Referent) returns jsonrpc.Reply
 	var place as Place
 	match consumes placeOf(p, referent: referent) 'place'
 		some(found) then place = found
 		none then return jsonrpc.Reply.nothing()
 	end 'place'
-	match consumes locatedOf(session, p: p, place: place) 'located'
+	match consumes locatedOf(asked, p: p, place: place) 'located'
 		some(located) then return locationReply(located)
 		none then return jsonrpc.Reply.nothing()
 	end 'located'
