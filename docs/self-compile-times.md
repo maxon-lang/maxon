@@ -751,6 +751,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-09 | f9e71e29 | The AES hash's classes share lanes, rounds and finish, and one function picks a span's tier | 229034 | 3096 | 3243 | 3028 | 10305962 | 962.7 | 996.1 | desky x64-windows | C2 +6.4%, ms per 1000 lines +6.4%, Cached +4.1% | 1964 |
 | 2026-12-09 | dea21971 | macOS kqueue changes go through one submission, written apart from a take's events | 229034 | 2900 | 2907 | 2855 | 10305834 | 960.6 | 994.9 | desky x64-windows |  | 1874 |
 | 2026-12-09 | 14798cbf | Linux and macOS share one POSIX file layer, errno predicates and signal action, and a system call's scratch is uncounted | 229034 | 2867 | 2914 | 2897 | 10306602 | 963.6 | 996.4 | desky x64-windows |  | 1900 |
+| 2026-12-09 | 19b2d588 | The three systems start a child through one stream table and one run record, and Linux and macOS through one startChild | 229034 | 3040 | 3041 | 3034 | 10317994 | 969.7 | 1002.2 | desky x64-windows | busy machine | 2007 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
