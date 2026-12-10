@@ -778,6 +778,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-10 | 5d260e2b | A span names an origin, its module and inline site, so no count of either has a ceiling | 230566 | 2851 | 2976 | 2860 | 10187626 | 956.9 | 987.5 | desky x64-windows |  | 1892 |
 | 2026-12-10 | c0fa9ee3 | A leaf is measured in the form its copy takes: expanded, its accesses split and displaced, and merged | 230597 | 2930 | 3028 | 2908 | 10316138 | 952.8 | 986.3 | desky x64-windows | C2 +3.6%, ms per 1000 lines +3.4% | 1884 |
 | 2026-12-10 | 515a6dc3 | ChaCha has one stream for both architectures, a built-in row says when a call never returns, and --explain-inline and --emit-ir cover the runtime | 230824 | 2798 | 2925 | 2899 | 10320682 | 962.6 | 996.8 | desky x64-windows |  | 1886 |
+| 2026-12-10 | 728fc2fe | test and spec-test list what each project and spec file is; a run of a directory of other projects' tests is refused | 231144 | 1986 | 2073 | 1989 | 10145004 | 960.8 | — | joyces-macbook-pro.local arm64-macos |  | 1210 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
