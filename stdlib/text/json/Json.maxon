@@ -225,7 +225,7 @@ public type Json
 	/// Non-finite numbers (NaN, Infinity) are emitted as `null` to stay valid JSON.
 	public static function stringify(doc JsonDoc) returns String
 		var out = ByteArray.create(0)
-		writeNode(doc, id: doc.root, out: out)
+		writeNode(doc, id: doc.root, layout: JsonLayout.compact, depth: 0, out: out)
 		return String.from(out)
 	end 'stringify'
 
@@ -249,7 +249,7 @@ public type Json
 	/// it into a doc of its own.
 	public static function stringifyPrettyNode(doc JsonDoc, root JsonNodeId) returns String
 		var out = ByteArray.create(0)
-		writeNodePretty(doc, id: root, depth: 0, out: out)
+		writeNode(doc, id: root, layout: JsonLayout.pretty, depth: 0, out: out)
 		return String.from(out)
 	end 'stringifyPrettyNode'
 end 'Json'
@@ -310,7 +310,7 @@ type JsonParser
 			let b = try bytes.get(pos) otherwise 'getErr'
 				panic("JsonParser.skipWhitespace: pos < len just checked")
 			end 'getErr'
-			if b == 0x20 or b == 0x09 or b == 0x0A or b == 0x0D 'isWs'
+			if b == JsonByte.space or b == JsonByte.tab or b == JsonByte.newline or b == JsonByte.carriageReturn 'isWs'
 				pos = pos + 1
 			end 'isWs' else 'notWs'
 				return
@@ -327,125 +327,105 @@ type JsonParser
 	function parseValue(mutates self) returns JsonNodeId throws JsonError
 		skipWhitespace()
 		let b = try peek()
-		if b == 0x7B then return try parseObject()
-		if b == 0x5B then return try parseArray()
-		if b == 0x22 'quote'
+		if b == JsonByte.lBrace then return try parseObject()
+		if b == JsonByte.lBracket then return try parseArray()
+		if b == JsonByte.quote 'quote'
 			let s = try parseString()
 			return doc.add(JsonNode.stringNode(s))
 		end 'quote'
-		if b == 0x74 'true_'
-			try matchLiteral(trueBytes())
+		if b == JsonByte.lowerT 'true_'
+			try matchLiteral(trueLiteral)
 			return doc.add(JsonNode.boolNode(true))
 		end 'true_'
-		if b == 0x66 'false_'
-			try matchLiteral(falseBytes())
+		if b == JsonByte.lowerF 'false_'
+			try matchLiteral(falseLiteral)
 			return doc.add(JsonNode.boolNode(false))
 		end 'false_'
-		if b == 0x6E 'null_'
-			try matchLiteral(nullBytes())
+		if b == JsonByte.lowerN 'null_'
+			try matchLiteral(nullLiteral)
 			return doc.add(JsonNode.nullNode())
 		end 'null_'
-		if b == 0x2D 'minus'
+		if b == JsonByte.minus or isDigit(b) 'number'
 			let n = try parseNumber()
 			return doc.add(JsonNode.numberNode(n))
-		end 'minus'
-		if b >= 0x30 and b <= 0x39 'digit'
-			let n = try parseNumber()
-			return doc.add(JsonNode.numberNode(n))
-		end 'digit'
+		end 'number'
 		throw JsonError.unexpectedChar
 	end 'parseValue'
 
-	function matchLiteral(mutates self, expected ByteArray) throws JsonError
-		let n = expected.count()
-		for i in 0 upto n 'cmp'
-			let want = expected.get(i)
+	function matchLiteral(mutates self, expected String) throws JsonError
+		for want in expected.bytes() 'cmp'
 			let got = try peek()
 			if got != want then throw JsonError.unexpectedChar
 			try advance()
 		end 'cmp'
 	end 'matchLiteral'
 
-	function parseArray(mutates self) returns JsonNodeId throws JsonError
-		try expect(0x5B)
-		var children = JsonNodeIdArray.create(0)
+	// listOpened reads the byte that opens an array or an object and the whitespace after it, and closes the list where
+	// it is empty.
+	function listOpened(mutates self, open JsonByte, close JsonByte) returns JsonListStep throws JsonError
+		try expect(open)
 		skipWhitespace()
-		let b = try peek()
-		if b == 0x5D 'empty'
+		if (try peek()) != close then return JsonListStep.more
+		try advance()
+		return JsonListStep.closed
+	end 'listOpened'
+
+	// afterElement reads what follows an element of a list: a comma and the whitespace up to the next element, which may
+	// not be the close, or the close.
+	function afterElement(mutates self, close JsonByte) returns JsonListStep throws JsonError
+		skipWhitespace()
+		let separator = try peek()
+		if separator == JsonByte.comma 'comma'
 			try advance()
-			return doc.add(JsonNode.arrayNode(children))
-		end 'empty'
-		while true 'loop'
-			let childId = try parseValue()
-			children.push(childId)
 			skipWhitespace()
-			let sep = try peek()
-			if sep == 0x2C 'comma'
-				try advance()
-				skipWhitespace()
-				let next = try peek()
-				if next == 0x5D then throw JsonError.unexpectedChar
-			end 'comma' else 'notComma'
-				if sep == 0x5D 'close'
-					try advance()
-					return doc.add(JsonNode.arrayNode(children))
-				end 'close'
-				throw JsonError.unexpectedChar
-			end 'notComma'
-		end 'loop'
+			if (try peek()) == close then throw JsonError.unexpectedChar
+			return JsonListStep.more
+		end 'comma'
+		if separator != close then throw JsonError.unexpectedChar
+		try advance()
+		return JsonListStep.closed
+	end 'afterElement'
+
+	function parseArray(mutates self) returns JsonNodeId throws JsonError
+		var children = JsonNodeIdArray.create(0)
+		var step = try listOpened(JsonByte.lBracket, close: JsonByte.rBracket)
+		while step == JsonListStep.more 'elements'
+			children.push(try parseValue())
+			step = try afterElement(JsonByte.rBracket)
+		end 'elements'
+		return doc.add(JsonNode.arrayNode(children))
 	end 'parseArray'
 
 	function parseObject(mutates self) returns JsonNodeId throws JsonError
-		try expect(0x7B)
 		var keys = StringArray.create(0)
 		var children = JsonNodeIdArray.create(0)
-		skipWhitespace()
-		let b = try peek()
-		if b == 0x7D 'empty'
-			try advance()
-			return doc.add(JsonNode.objectNode(keys, children: children))
-		end 'empty'
-		while true 'loop'
-			skipWhitespace()
-			let qb = try peek()
-			if qb != 0x22 then throw JsonError.unexpectedChar
+		var step = try listOpened(JsonByte.lBrace, close: JsonByte.rBrace)
+		while step == JsonListStep.more 'members'
 			let key = try parseString()
 			skipWhitespace()
-			try expect(0x3A)
+			try expect(JsonByte.colon)
 			let valueId = try parseValue()
 			keys.push(key)
 			children.push(valueId)
-			skipWhitespace()
-			let sep = try peek()
-			if sep == 0x2C 'comma'
-				try advance()
-				skipWhitespace()
-				let next = try peek()
-				if next == 0x7D then throw JsonError.unexpectedChar
-			end 'comma' else 'notComma'
-				if sep == 0x7D 'close'
-					try advance()
-					return doc.add(JsonNode.objectNode(keys, children: children))
-				end 'close'
-				throw JsonError.unexpectedChar
-			end 'notComma'
-		end 'loop'
+			step = try afterElement(JsonByte.rBrace)
+		end 'members'
+		return doc.add(JsonNode.objectNode(keys, children: children))
 	end 'parseObject'
 
 	function parseString(mutates self) returns String throws JsonError
-		try expect(0x22)
+		try expect(JsonByte.quote)
 		var out = ByteArray.create(0)
 		while true 'scan'
 			let b = try peek()
-			if b == 0x22 'closeQuote'
+			if b == JsonByte.quote 'closeQuote'
 				try advance()
 				return String.from(out)
 			end 'closeQuote'
-			if b == 0x5C 'backslash'
+			if b == JsonByte.backslash 'backslash'
 				try advance()
 				try decodeEscape(out)
 			end 'backslash' else 'literalByte'
-				if b < 0x20 then throw JsonError.unexpectedChar
+				if b < firstPrintableByte then throw JsonError.unexpectedChar
 				out.push(b)
 				try advance()
 			end 'literalByte'
@@ -455,39 +435,39 @@ type JsonParser
 	function decodeEscape(mutates self, mutates out ByteArray) throws JsonError
 		let b = try peek()
 		try advance()
-		if b == 0x22 'esc_quote'
-			out.push(0x22)
+		if b == JsonByte.quote 'esc_quote'
+			out.push(JsonByte.quote)
 			return
 		end 'esc_quote'
-		if b == 0x5C 'esc_bs'
-			out.push(0x5C)
+		if b == JsonByte.backslash 'esc_bs'
+			out.push(JsonByte.backslash)
 			return
 		end 'esc_bs'
-		if b == 0x2F 'esc_slash'
-			out.push(0x2F)
+		if b == JsonByte.slash 'esc_slash'
+			out.push(JsonByte.slash)
 			return
 		end 'esc_slash'
-		if b == 0x62 'esc_b'
-			out.push(0x08)
+		if b == JsonByte.lowerB 'esc_b'
+			out.push(JsonByte.backspace)
 			return
 		end 'esc_b'
-		if b == 0x66 'esc_f'
-			out.push(0x0C)
+		if b == JsonByte.lowerF 'esc_f'
+			out.push(JsonByte.formFeed)
 			return
 		end 'esc_f'
-		if b == 0x6E 'esc_n'
-			out.push(0x0A)
+		if b == JsonByte.lowerN 'esc_n'
+			out.push(JsonByte.newline)
 			return
 		end 'esc_n'
-		if b == 0x72 'esc_r'
-			out.push(0x0D)
+		if b == JsonByte.lowerR 'esc_r'
+			out.push(JsonByte.carriageReturn)
 			return
 		end 'esc_r'
-		if b == 0x74 'esc_t'
-			out.push(0x09)
+		if b == JsonByte.lowerT 'esc_t'
+			out.push(JsonByte.tab)
 			return
 		end 'esc_t'
-		if b == 0x75 'esc_u'
+		if b == JsonByte.lowerU 'esc_u'
 			try decodeUnicodeEscape(out)
 			return
 		end 'esc_u'
@@ -495,15 +475,15 @@ type JsonParser
 	end 'decodeEscape'
 
 	function decodeUnicodeEscape(mutates self, mutates out ByteArray) throws JsonError
-		let cu = try parseHex4() as CodeUnit16 otherwise panic("out of range")
+		let cu = try parseHex4()
 		if utf16IsLeadSurrogate(cu) 'high'
 			let nextSlash = try peek()
-			if nextSlash != 0x5C then throw JsonError.invalidSurrogate
+			if nextSlash != JsonByte.backslash then throw JsonError.invalidSurrogate
 			try advance()
 			let nextU = try peek()
-			if nextU != 0x75 then throw JsonError.invalidSurrogate
+			if nextU != JsonByte.lowerU then throw JsonError.invalidSurrogate
 			try advance()
-			let low = try parseHex4() as CodeUnit16 otherwise panic("out of range")
+			let low = try parseHex4()
 			if not utf16IsTrailSurrogate(low) then throw JsonError.invalidSurrogate
 			utf8AppendCodepoint(utf16DecodeSurrogates(cu, low: low), out: out)
 			return
@@ -514,72 +494,66 @@ type JsonParser
 		utf8AppendCodepoint(cu as Codepoint, out: out)
 	end 'decodeUnicodeEscape'
 
-	function parseHex4(mutates self) returns JsonInt throws JsonError
+	function parseHex4(mutates self) returns CodeUnit16 throws JsonError
 		var value = 0 as JsonInt
-		for _ in 0 upto 4 'loop'
+		for _ in 0 upto unicodeEscapeDigits 'loop'
 			let b = try peek()
 			try advance()
 			let digit = try hexDigit(b)
-			value = try value * 16 + digit otherwise panic("out of range")
+			value = try value * hexBase + digit otherwise panic("out of range")
 		end 'loop'
-		return value
+		return try value as CodeUnit16 otherwise panic("JsonParser.parseHex4: four hex digits are a UTF-16 code unit")
 	end 'parseHex4'
+
+	function digitRun(mutates self) returns Count throws JsonError
+		let start = pos
+		while not atEnd() 'digits'
+			if not isDigit(try peek()) then break
+			try advance()
+		end 'digits'
+		return try pos - start otherwise panic("JsonParser.digitRun: pos only moves forward")
+	end 'digitRun'
 
 	function parseNumber(mutates self) returns JsonFloat throws JsonError
 		let start = pos
-		let first = try peek()
-		if first == 0x2D then try advance()
-		let intStart = pos
+		if (try peek()) == JsonByte.minus then try advance()
 		let firstDigit = try peek()
-		if firstDigit == 0x30 'zero'
-			try advance()
-		end 'zero' else 'nonzero'
-			if firstDigit < 0x31 or firstDigit > 0x39 then throw JsonError.invalidNumber
-			try advance()
-			while not atEnd() 'intDigits'
-				let d = try peek()
-				if d < 0x30 or d > 0x39 then break
-				try advance()
-			end 'intDigits'
-		end 'nonzero'
-		if pos == intStart then throw JsonError.invalidNumber
+		if not isDigit(firstDigit) then throw JsonError.invalidNumber
+		try advance()
+		if firstDigit != JsonByte.digitZero then _ = try digitRun()
 		if not atEnd() 'maybeFrac'
-			let d = try peek()
-			if d == 0x2E 'dot'
+			if (try peek()) == JsonByte.decimalPoint 'dot'
 				try advance()
-				let fracStart = pos
-				while not atEnd() 'fracDigits'
-					let fd = try peek()
-					if fd < 0x30 or fd > 0x39 then break
-					try advance()
-				end 'fracDigits'
-				if pos == fracStart then throw JsonError.invalidNumber
+				if (try digitRun()) == 0 then throw JsonError.invalidNumber
 			end 'dot'
 		end 'maybeFrac'
 		if not atEnd() 'maybeExp'
 			let d = try peek()
-			if d == 0x65 or d == 0x45 'e'
+			if d == JsonByte.lowerE or d == JsonByte.upperE 'e'
 				try advance()
 				if not atEnd() 'maybeExpSign'
 					let s = try peek()
-					if s == 0x2B or s == 0x2D then try advance()
+					if s == JsonByte.plus or s == JsonByte.minus then try advance()
 				end 'maybeExpSign'
-				let expStart = pos
-				while not atEnd() 'expDigits'
-					let ed = try peek()
-					if ed < 0x30 or ed > 0x39 then break
-					try advance()
-				end 'expDigits'
-				if pos == expStart then throw JsonError.invalidNumber
+				if (try digitRun()) == 0 then throw JsonError.invalidNumber
 			end 'e'
 		end 'maybeExp'
 		return try numberFromBytes(bytes, start: start, endPos: pos)
 	end 'parseNumber'
 end 'JsonParser'
 
+enum JsonListStep
+	more
+	closed
+end 'JsonListStep'
+
 // =============================================================================
 // Number helpers
 // =============================================================================
+
+function isDigit(b Byte) returns bool
+	return b >= JsonByte.digitZero and b <= JsonByte.digitNine
+end 'isDigit'
 
 function numberFromBytes(bytes ByteArray, start BytePos, endPos BytePos) returns JsonFloat throws JsonError
 	let slice = try bytes.slice(start, endIndex: endPos) otherwise throw JsonError.invalidNumber
@@ -595,160 +569,133 @@ function hexDigit(b Byte) returns JsonInt throws JsonError
 end 'hexDigit'
 
 // =============================================================================
-// Stringify
+// The grammar's bytes and literals
 // =============================================================================
 
-// ASCII bytes the serializers emit as structural framing, escapes, and
-// whitespace, plus the input bytes `writeStringByte` tests for escaping. Named
-// so the writers read as JSON punctuation rather than a wall of hex. The raw
-// values ARE the ASCII codepoints, so each case coerces straight to a `Byte`
-// in a numeric context — a `Byte`-typed value compares directly against a case
-// (`b == JsonByte.quote`) and a case emits via `out.push(JsonByte.quote)`, with
-// no `.rawValue` at the call site (see the byte-enum-comparison spec). (The
-// lexer/parser/number paths above keep their inline hex because there they
-// participate in range comparisons like `b >= 0x30`, where a named boundary
-// reads worse than the digit it stands for.)
+// The bytes of JSON's grammar that the parser reads and the writers write. Each raw value is the byte's ASCII code, so a
+// case is a `Byte` where a number is expected (`b == JsonByte.quote`, `out.push(JsonByte.quote)`), as the
+// byte-enum-comparison spec holds.
 enum JsonByte
-	quote = 0x22
-	backslash = 0x5C
-	lBracket = 0x5B
-	rBracket = 0x5D
-	lBrace = 0x7B
-	rBrace = 0x7D
-	comma = 0x2C
-	colon = 0x3A
-	space = 0x20
-	newline = 0x0A
 	backspace = 0x08
+	tab = 0x09
+	newline = 0x0A
 	formFeed = 0x0C
 	carriageReturn = 0x0D
-	tab = 0x09
-	escB = 0x62
-	escF = 0x66
-	escN = 0x6E
-	escR = 0x72
-	escT = 0x74
-	escU = 0x75
+	space = 0x20
+	quote = 0x22
+	plus = 0x2B
+	comma = 0x2C
+	minus = 0x2D
+	decimalPoint = 0x2E
+	slash = 0x2F
+	digitZero = 0x30
+	digitNine = 0x39
+	colon = 0x3A
+	upperE = 0x45
+	lBracket = 0x5B
+	backslash = 0x5C
+	rBracket = 0x5D
+	lowerA = 0x61
+	lowerB = 0x62
+	lowerE = 0x65
+	lowerF = 0x66
+	lowerN = 0x6E
+	lowerR = 0x72
+	lowerT = 0x74
+	lowerU = 0x75
+	lBrace = 0x7B
+	rBrace = 0x7D
 end 'JsonByte'
 
 // Bytes below this codepoint are JSON control characters that must be
 // `\uXXXX`-escaped rather than emitted literally.
 let firstPrintableByte = 0x20
 
-function writeNode(doc JsonDoc, id JsonNodeId, mutates out ByteArray)
+let nullLiteral = "null"
+
+let trueLiteral = "true"
+
+let falseLiteral = "false"
+
+let unicodeEscapeDigits = 4
+
+let hexBase = 16
+
+let hexDigitBits = 4
+
+let hexDigitMask = 0xF
+
+let decimalDigits = 10
+
+// =============================================================================
+// Stringify
+// =============================================================================
+
+enum JsonLayout
+	compact
+	pretty
+end 'JsonLayout'
+
+function writeNode(doc JsonDoc, id JsonNodeId, layout JsonLayout, depth IndentDepth, mutates out ByteArray)
 	let node = doc.get(id)
 	match node.kind 'k'
-		jsonNull then writeBytes(out, src: nullBytes())
+		jsonNull then writeText(out, text: nullLiteral)
 		jsonBool then writeBool(node.boolValue, out: out)
 		jsonNumber then writeNumber(node.numberValue, out: out)
 		jsonString then writeJsonString(node.stringValue, out: out)
-		jsonArray then writeArray(doc, ids: node.children, out: out)
-		jsonObject then writeObject(doc, keys: node.keys, ids: node.children, out: out)
+		jsonArray or
+		jsonObject then writeContainer(doc, node: node, layout: layout, depth: depth, out: out)
 	end 'k'
 end 'writeNode'
 
 function writeBool(b bool, mutates out ByteArray)
 	if b 'true_'
-		writeBytes(out, src: trueBytes())
+		writeText(out, text: trueLiteral)
 	end 'true_' else 'false_'
-		writeBytes(out, src: falseBytes())
+		writeText(out, text: falseLiteral)
 	end 'false_'
 end 'writeBool'
 
-// Pretty-printing shares the scalar writers (`writeBool`, `writeNumber`,
-// `writeJsonString`, `nullBytes`) with the compact path; only arrays and
-// objects gain newlines and indentation.
-function writeNodePretty(doc JsonDoc, id JsonNodeId, depth IndentDepth, mutates out ByteArray)
-	let node = doc.get(id)
-	match node.kind 'k'
-		jsonNull then writeBytes(out, src: nullBytes())
-		jsonBool then writeBool(node.boolValue, out: out)
-		jsonNumber then writeNumber(node.numberValue, out: out)
-		jsonString then writeJsonString(node.stringValue, out: out)
-		jsonArray then writeArrayPretty(doc, ids: node.children, depth: depth, out: out)
-		jsonObject then writeObjectPretty(doc, keys: node.keys, ids: node.children, depth: depth, out: out)
-	end 'k'
-end 'writeNodePretty'
+// containerBrackets is the byte that opens and the byte that closes an array or an object.
+function containerBrackets(kind JsonKind) returns (JsonByte, JsonByte)
+	return match kind 'brackets'
+		jsonArray gives (JsonByte.lBracket, JsonByte.rBracket)
+		jsonObject gives (JsonByte.lBrace, JsonByte.rBrace)
+		jsonNull or
+		jsonBool or
+		jsonNumber or
+		jsonString panic("containerBrackets: a scalar node has no brackets")
+	end 'brackets'
+end 'containerBrackets'
 
-function writeArrayPretty(doc JsonDoc, ids JsonNodeIdArray, depth IndentDepth, mutates out ByteArray)
-	let n = ids.count()
-	if n == 0 'empty'
-		out.push(JsonByte.lBracket)
-		out.push(JsonByte.rBracket)
-		return
-	end 'empty'
-	out.push(JsonByte.lBracket)
-	out.push(JsonByte.newline)
+function writeContainer(doc JsonDoc, node JsonNode, layout JsonLayout, depth IndentDepth, mutates out ByteArray)
+	let (open, close) = containerBrackets(node.kind)
+	let isObject = node.kind == JsonKind.jsonObject
+	let pretty = layout == JsonLayout.pretty
+	let n = node.children.count()
+	let inner = try depth + 1 otherwise panic("out of range")
+	out.push(open)
 	for i in 0 upto n 'each'
-		writeIndent(try depth + 1 otherwise panic("out of range"), out: out)
-		let childId = ids.get(i)
-		writeNodePretty(doc, id: childId, depth: try depth + 1 otherwise panic("out of range"), out: out)
-		if i + 1 < n then out.push(JsonByte.comma)
-		out.push(JsonByte.newline)
+		if i > 0 then out.push(JsonByte.comma)
+		if pretty then writeLineStart(inner, out: out)
+		if isObject 'key'
+			writeJsonString(try node.keys.get(i) otherwise panic("writeContainer: keys and children are parallel"), out: out)
+			out.push(JsonByte.colon)
+			if pretty then out.push(JsonByte.space)
+		end 'key'
+		writeNode(doc, id: node.children.get(i), layout: layout, depth: inner, out: out)
 	end 'each'
-	writeIndent(depth, out: out)
-	out.push(JsonByte.rBracket)
-end 'writeArrayPretty'
+	if pretty and n > 0 then writeLineStart(depth, out: out)
+	out.push(close)
+end 'writeContainer'
 
-function writeObjectPretty(doc JsonDoc, keys StringArray, ids JsonNodeIdArray, depth IndentDepth, mutates out ByteArray)
-	let n = ids.count()
-	if n == 0 'empty'
-		out.push(JsonByte.lBrace)
-		out.push(JsonByte.rBrace)
-		return
-	end 'empty'
-	out.push(JsonByte.lBrace)
+function writeLineStart(depth IndentDepth, mutates out ByteArray)
 	out.push(JsonByte.newline)
-	for i in 0 upto n 'each'
-		writeIndent(try depth + 1 otherwise panic("out of range"), out: out)
-		let key = try keys.get(i) otherwise 'kErr'
-			panic("writeObjectPretty: keys.get OOB — parallel arrays out of sync")
-		end 'kErr'
-		writeJsonString(key, out: out)
-		out.push(JsonByte.colon)
-		out.push(JsonByte.space)
-		let childId = ids.get(i)
-		writeNodePretty(doc, id: childId, depth: try depth + 1 otherwise panic("out of range"), out: out)
-		if i + 1 < n then out.push(JsonByte.comma)
-		out.push(JsonByte.newline)
-	end 'each'
-	writeIndent(depth, out: out)
-	out.push(JsonByte.rBrace)
-end 'writeObjectPretty'
-
-function writeIndent(depth IndentDepth, mutates out ByteArray)
 	for _ in 0 upto depth 'level'
 		out.push(JsonByte.space)
 		out.push(JsonByte.space)
 	end 'level'
-end 'writeIndent'
-
-function writeArray(doc JsonDoc, ids JsonNodeIdArray, mutates out ByteArray)
-	out.push(JsonByte.lBracket)
-	let n = ids.count()
-	for i in 0 upto n 'each'
-		if i > 0 then out.push(JsonByte.comma)
-		let childId = ids.get(i)
-		writeNode(doc, id: childId, out: out)
-	end 'each'
-	out.push(JsonByte.rBracket)
-end 'writeArray'
-
-function writeObject(doc JsonDoc, keys StringArray, ids JsonNodeIdArray, mutates out ByteArray)
-	out.push(JsonByte.lBrace)
-	let n = ids.count()
-	for i in 0 upto n 'each'
-		if i > 0 then out.push(JsonByte.comma)
-		let key = try keys.get(i) otherwise 'kErr'
-			panic("writeObject: keys.get OOB — parallel arrays out of sync")
-		end 'kErr'
-		writeJsonString(key, out: out)
-		out.push(JsonByte.colon)
-		let childId = ids.get(i)
-		writeNode(doc, id: childId, out: out)
-	end 'each'
-	out.push(JsonByte.rBrace)
-end 'writeObject'
+end 'writeLineStart'
 
 function writeJsonString(s String, mutates out ByteArray)
 	out.push(JsonByte.quote)
@@ -768,23 +715,23 @@ function writeStringByte(b Byte, mutates out ByteArray)
 		return
 	end 'backslash'
 	if b == JsonByte.backspace 'bs'
-		writeShortEscape(JsonByte.escB, out: out)
+		writeShortEscape(JsonByte.lowerB, out: out)
 		return
 	end 'bs'
 	if b == JsonByte.formFeed 'ff'
-		writeShortEscape(JsonByte.escF, out: out)
+		writeShortEscape(JsonByte.lowerF, out: out)
 		return
 	end 'ff'
 	if b == JsonByte.newline 'nl'
-		writeShortEscape(JsonByte.escN, out: out)
+		writeShortEscape(JsonByte.lowerN, out: out)
 		return
 	end 'nl'
 	if b == JsonByte.carriageReturn 'cr'
-		writeShortEscape(JsonByte.escR, out: out)
+		writeShortEscape(JsonByte.lowerR, out: out)
 		return
 	end 'cr'
 	if b == JsonByte.tab 'tab'
-		writeShortEscape(JsonByte.escT, out: out)
+		writeShortEscape(JsonByte.lowerT, out: out)
 		return
 	end 'tab'
 	if b < firstPrintableByte 'ctl'
@@ -801,33 +748,26 @@ function writeShortEscape(escChar JsonByte, mutates out ByteArray)
 end 'writeShortEscape'
 
 function writeUnicodeEscape(value JsonInt, mutates out ByteArray)
-	out.push(JsonByte.backslash)
-	out.push(JsonByte.escU)
-	out.push(hexNybble((value / 0x1000) and 0xF))
-	out.push(hexNybble((value / 0x100) and 0xF))
-	out.push(hexNybble((value / 0x10) and 0xF))
-	out.push(hexNybble(value and 0xF))
+	writeShortEscape(JsonByte.lowerU, out: out)
+	for digit in 1 to unicodeEscapeDigits 'digits'
+		out.push(hexNybble((value shr ((unicodeEscapeDigits - digit) * hexDigitBits)) and hexDigitMask))
+	end 'digits'
 end 'writeUnicodeEscape'
 
 function hexNybble(value JsonInt) returns Byte
-	if value < 0 or value > 15 then panic("hexNybble: value outside 0..15")
-	if value < 10 then return 0x30 + value
-	let letterOffset = value - 10
-	return (0x61 + letterOffset) as Byte
+	if value < 0 or value >= hexBase then panic("hexNybble: value outside 0..15")
+	if value < decimalDigits then return JsonByte.digitZero + value
+	return (JsonByte.lowerA + (value - decimalDigits)) as Byte
 end 'hexNybble'
 
 function writeNumber(n JsonFloat, mutates out ByteArray)
-	// NaN: a number that's unequal to itself. Emit `null` because RFC 8259
-	// has no encoding for non-finite floats.
-	if n != n 'nan'
-		writeBytes(out, src: nullBytes())
-		return
-	end 'nan'
+	// n - n is a NaN, unequal to itself, exactly where n is a NaN or an infinity. RFC 8259 has no encoding for either, so
+	// both are written as `null`.
 	let diff = n - n
-	if diff != diff 'inf'
-		writeBytes(out, src: nullBytes())
+	if diff != diff 'nonFinite'
+		writeText(out, text: nullLiteral)
 		return
-	end 'inf'
+	end 'nonFinite'
 	let intMax = 9223372036854775807.0
 	let intMin = -9223372036854775808.0
 	if n >= intMin and n <= intMax 'intRange'
@@ -838,58 +778,21 @@ function writeNumber(n JsonFloat, mutates out ByteArray)
 			// losing what `numberFromBytes` just preserved for `-0`. RFC 8259's grammar admits `-0`
 			// (`[ minus ] int`), so the sign is written back as the one character it is.
 			if asInt == 0 and math.Math.hasNegativeSignBit(n as FullRangeFloat) 'negativeZero'
-				writeBytes(out, src: "-0".toByteArray())
+				writeText(out, text: "-0")
 				return
 			end 'negativeZero'
-			let s = "{asInt}"
-			writeBytes(out, src: s.toByteArray())
+			writeText(out, text: "{asInt}")
 			return
 		end 'isInt'
 	end 'intRange'
-	let s = "{n}"
-	writeBytes(out, src: s.toByteArray())
+	writeText(out, text: "{n}")
 end 'writeNumber'
 
-function writeBytes(mutates out ByteArray, src ByteArray)
-	let n = src.count()
-	for i in 0 upto n 'each'
-		let b = src.get(i)
+function writeText(mutates out ByteArray, text String)
+	for b in text.bytes() 'each'
 		out.push(b)
 	end 'each'
-end 'writeBytes'
-
-// =============================================================================
-// Literal byte tables. Built per-call rather than as top-level constants
-// because top-level Array literals don't have a stable storage model.
-// =============================================================================
-
-function nullBytes() returns ByteArray
-	var b = ByteArray.create(0)
-	b.push(0x6E)
-	b.push(0x75)
-	b.push(0x6C)
-	b.push(0x6C)
-	return b
-end 'nullBytes'
-
-function trueBytes() returns ByteArray
-	var b = ByteArray.create(0)
-	b.push(0x74)
-	b.push(0x72)
-	b.push(0x75)
-	b.push(0x65)
-	return b
-end 'trueBytes'
-
-function falseBytes() returns ByteArray
-	var b = ByteArray.create(0)
-	b.push(0x66)
-	b.push(0x61)
-	b.push(0x6C)
-	b.push(0x73)
-	b.push(0x65)
-	return b
-end 'falseBytes'
+end 'writeText'
 
 function parsableAnchor(anchored parsable.ParseError)
 end 'parsableAnchor'
