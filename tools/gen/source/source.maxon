@@ -30,28 +30,49 @@ function prefixes() returns Prefixes
 	return [Prefix.make("0x", base: ascii.hexBase), Prefix.make("0b", base: ascii.binaryBase), Prefix.make("0o", base: ascii.octalBase)]
 end 'prefixes'
 
-// Bound is an integer of the source: its sign and its magnitude, and whether that is past 64 bits, where its magnitude is
-// not kept.
-export type Bound
-	export var negative as bool
-	export var magnitude as Count
-	export var huge as bool
+// Bound is an integer of the source: its sign and its magnitude, or past 64 bits its sign alone.
+export union Bound
+	exact(negative bool, magnitude Count)
+	huge(negative bool)
 
-	export static function make(negative bool, magnitude Count, huge bool) returns Bound
-		return Bound{negative: negative and (huge or magnitude != 0), magnitude: magnitude, huge: huge}
-	end 'make'
+	// isNegative is whether the bound is below zero, which -0 is not.
+	export function isNegative() returns bool
+		return match self 'kind'
+			exact(negative, magnitude) gives negative and magnitude != 0
+			huge(negative) gives negative
+		end 'kind'
+	end 'isNegative'
+
+	// isHuge is whether the bound is past 64 bits.
+	export function isHuge() returns bool
+		return match self 'kind'
+			exact gives false
+			huge gives true
+		end 'kind'
+	end 'isHuge'
 
 	// isExactly is whether the bound is the integer of the sign and magnitude.
 	export function isExactly(minus bool, value Count) returns bool
-		return not huge and negative == minus and magnitude == value
+		return match self 'kind'
+			exact(_, magnitude) gives isNegative() == minus and magnitude == value
+			huge gives false
+		end 'kind'
 	end 'isExactly'
 
 	// atMost is whether the bound is at most other.
 	export function atMost(other Bound) returns bool
-		if negative != other.negative then return negative
-		if huge and other.huge then panic("source: two bounds past 64 bits, which keep no magnitude to order them by")
-		if negative then return huge or not other.huge and magnitude >= other.magnitude
-		return other.huge or not huge and magnitude <= other.magnitude
+		let minus = isNegative()
+		if minus != other.isNegative() then return minus
+		return match self 'kind'
+			exact(_, magnitude) gives match other 'other'
+				exact(_, otherMagnitude) gives magnitude >= otherMagnitude if minus else magnitude <= otherMagnitude
+				huge gives not minus
+			end 'other'
+			huge gives match other 'other'
+				exact gives minus
+				huge panic("source: two bounds past 64 bits, which keep no magnitude to order them by")
+			end 'other'
+		end 'kind'
 	end 'atMost'
 end 'Bound'
 
@@ -94,10 +115,10 @@ export function integerOf(s String) returns Bound throws IntegerError
 	let magnitude = try ascii.valueOf(body.replace(underscore, with: ""), base: base) otherwise (error) 'digits'
 		if not error.isPastWord() then throw IntegerError.digits(s.clone(), error: error.clone())
 		if not separated then throw IntegerError.underscore(s.clone())
-		return Bound.make(negative, magnitude: 0, huge: true)
+		return Bound.huge(negative)
 	end 'digits'
 	if not separated then throw IntegerError.underscore(s.clone())
-	return Bound.make(negative, magnitude: magnitude, huge: false)
+	return Bound.exact(negative, magnitude: magnitude)
 end 'integerOf'
 
 // separatorsPlaced is whether each underscore of the digits stands after a digit, or after the prefix where there is one,

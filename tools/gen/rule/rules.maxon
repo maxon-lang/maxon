@@ -4,52 +4,111 @@ typealias Counts = Array with Count
 
 typealias Bools = Array with bool
 
-// TermKind is what a node of a pattern or a result is.
-enum TermKind
-	// wild is _: anything.
+// Term is a node of a pattern or a result: _, anything (wild); anything, and what the rest of the rule names it by, again
+// only that value (variable); an operation (op); or [text], an operand that is no register, in a pattern _, a variable or
+// a number and in a result an expression (aux).
+union Term
 	wild
-	// variable is anything, and what the rest of the rule names it by; again, only that value.
-	variable
-	// op is (op.suffix... operand...): an operation.
-	op
-	// aux is [text]: an operand that is no register: in a pattern _, a variable or a number, in a result an expression.
-	aux
-end 'TermKind'
+	variable(name String)
+	aux(text String)
+	op(o OpTerm)
 
-// Term is a node of a pattern or a result: the operation of an op and the variable of a variable (name), the variable that
-// the register an op defines is bound to, written name:(op ...) (bind), an op's enum case and flags (.add, .unsigned,
-// .!checked), its operands, and what an aux holds (text). The check of an op of the IR sets the operation (op, an index of
-// the table's operations), the case of its enum operand by its name in the table (cas), and the flags it
-// names by the table's name, each with whether it is set.
-type Term
-	var kind as TermKind
+	// isRegisterTerm is whether the term is written as an operand that is a register is: a variable, _ or an operation.
+	function isRegisterTerm() returns bool
+		return match self 'term'
+			wild or
+			variable or
+			op gives true
+			aux gives false
+		end 'term'
+	end 'isRegisterTerm'
+
+	// variableName is the name of a variable, which the check has found the term to be, and auxText the text of an aux.
+	function variableName() returns String
+		return match self 'term'
+			variable(name) gives name.clone()
+			wild or
+			aux or
+			op panic("rule: {written()} is no variable")
+		end 'term'
+	end 'variableName'
+
+	function auxText() returns String
+		return match self 'term'
+			aux(text) gives text.clone()
+			wild or
+			variable or
+			op panic("rule: {written()} is no [value]")
+		end 'term'
+	end 'auxText'
+
+	// written is the term as a rule writes it.
+	function written() returns String
+		return match self 'term'
+			wild gives "_"
+			variable(name) gives name.clone()
+			aux(text) gives "[{text}]"
+			op(o) gives o.written()
+		end 'term'
+	end 'written'
+end 'Term'
+
+typealias Terms = Array with Term
+
+// OpTerm is an operation of a pattern or a result: its name, the variable that the register it defines is bound to,
+// written name:(op ...) (bind), its enum case and flags (.add, .unsigned, .!checked), its operands, and, once the check
+// has found it an operation of the IR, that operation (ir). A form of an instruction set and a helper are no operation of
+// the IR.
+type OpTerm
 	var name as String
 	var bind as Option with String
 	var suffixes as StringArray
 	var args as Terms
-	var text as String
-	var op as Count
+	var ir as Option with IrOp
+
+	// make is an op of a name, bound to bind, with its suffixes and no operands yet.
+	static function make(consumes name String, consumes bind Option with String, consumes suffixes StringArray) returns OpTerm
+		return OpTerm{name: name, bind: bind, suffixes: suffixes, args: Terms.create(0), ir: Option.none}
+	end 'make'
+
+	// irOp is the operation of the IR that the check resolved the op to.
+	function irOp() returns IrOp
+		return match ir 'ir'
+			some(o) gives o.clone()
+			none panic("rule: {name} is no operation of the IR that the check resolved")
+		end 'ir'
+	end 'irOp'
+
+	function written() returns String
+		var b = ""
+		if bind.isSome() then b = "{tsv.held(bind, what: "binding")}:"
+		b = "{b}({name}"
+		for s in suffixes 'suffixes'
+			b = "{b}.{s}"
+		end 'suffixes'
+		for a in args 'args'
+			b = "{b} {a.written()}"
+		end 'args'
+		return "{b})"
+	end 'written'
+end 'OpTerm'
+
+typealias OpTerms = Array with OpTerm
+
+// IrOp is an operation of the IR that an op names: its index among the table's operations, the case of its enum operand by
+// its name in the table (cas), and the flags it names by the table's name, each with whether it is set.
+type IrOp
+	var index as Count
 	var cas as Option with String
 	var flagNames as StringArray
 	var flagSets as Bools
 
-	static function of(kind TermKind, consumes name String, consumes text String) returns Term
-		return Term{kind: kind, name: name, bind: Option.none, suffixes: StringArray.create(0), args: Terms.create(0), text: text, op: 0, cas: Option.none, flagNames: StringArray.create(0), flagSets: Bools.create(0)}
+	// of is the operation at index, with no case and no flags named.
+	static function of(index Count) returns IrOp
+		return IrOp{index: index, cas: Option.none, flagNames: StringArray.create(0), flagSets: Bools.create(0)}
 	end 'of'
 
-	static function wildcard() returns Term
-		return Term.of(TermKind.wild, name: "", text: "")
-	end 'wildcard'
-
-	// operation is an op of a name, bound to bind, with its suffixes and no operands yet.
-	static function operation(consumes name String, consumes bind Option with String, consumes suffixes StringArray) returns Term
-		var t = Term.of(TermKind.op, name: name, text: "")
-		t.bind = bind
-		t.suffixes = suffixes
-		return t
-	end 'operation'
-
-	// hasFlag is whether the term names a flag, and flag whether it names it set.
+	// hasFlag is whether the op names a flag, and flag whether it names it set.
 	function hasFlag(flagName String) returns bool
 		return flagNames.contains(flagName)
 	end 'hasFlag'
@@ -61,7 +120,7 @@ type Term
 		return false
 	end 'flag'
 
-	// setFlag names a flag set or clear, in place of what the term named it before.
+	// setFlag names a flag set or clear, in place of what the op named it before.
 	function setFlag(mutates self, flagName String, set bool)
 		for (i, f) in flagNames.enumerated() 'flags'
 			if f == flagName 'found'
@@ -72,52 +131,37 @@ type Term
 		flagNames.push(flagName.clone())
 		flagSets.push(set)
 	end 'setFlag'
+end 'IrOp'
 
-	// text is the term as a rule writes it.
-	function written() returns String
-		return match kind 'kind'
-			wild gives "_"
-			variable gives name.clone()
-			aux gives "[{text}]"
-			op gives opWritten(self)
-		end 'kind'
-	end 'written'
-end 'Term'
-
-typealias Terms = Array with Term
-
-function opWritten(t Term) returns String
-	var b = ""
-	if t.bind.isSome() then b = "{tsv.held(t.bind, what: "binding")}:"
-	b = "{b}({t.name}"
-	for s in t.suffixes 'suffixes'
-		b = "{b}.{s}"
-	end 'suffixes'
-	for a in t.args 'args'
-		b = "{b} {a.written()}"
-	end 'args'
-	return "{b})"
-end 'opWritten'
-
-// Rule is one rewrite rule: a pattern over an operation and the instructions that define its registers, a condition, and
-// what the operation is rewritten to; its file and line, and its text as written, on one line, for the errors and the
-// comment of its code. cond is a Maxon expression over the rule's variables, or none.
-type Rule
+// RuleLine is where a rule is written: its file and line, and its text as written, on one line, for the errors and the
+// comment of its code.
+type RuleLine
 	var file as String
 	var line as Count
 	var text as String
-	var pattern as Term
-	var cond as Option with String
-	var results as Terms
 
-	static function make(consumes file String, line Count, consumes text String) returns Rule
-		return Rule{file: file, line: line, text: text, pattern: Term.wildcard(), cond: Option.none, results: Terms.create(0)}
+	static function make(consumes file String, line Count, consumes text String) returns RuleLine
+		return RuleLine{file: file, line: line, text: text}
 	end 'make'
 
 	// fail is the problem of the rule.
 	function fail(what String) returns Problem
 		return Problem.at(file.clone(), line: line, rule: text.clone(), what: what.clone())
 	end 'fail'
+end 'RuleLine'
+
+// Rule is one rewrite rule: where it is written, a pattern over an operation and the instructions that define its
+// registers, a condition, and what the operation is rewritten to. cond is a Maxon expression over the rule's variables, or
+// none.
+type Rule
+	var at as RuleLine
+	var pattern as OpTerm
+	var cond as Option with String
+	var results as Terms
+
+	static function make(consumes at RuleLine, consumes pattern OpTerm, consumes cond Option with String, consumes results Terms) returns Rule
+		return Rule{at: at, pattern: pattern, cond: cond, results: results}
+	end 'make'
 end 'Rule'
 
 typealias Rules = Array with Rule
@@ -219,32 +263,43 @@ function parseRules(file String, src String) returns Rules throws Problem
 end 'parseRules'
 
 function parseRule(file String, line Count, text String) returns Rule throws Problem
-	var r = Rule.make(file.clone(), line: line, text: text.clone())
+	let src = RuleLine.make(file.clone(), line: line, text: text.clone())
 	let found = indexOf(text, sep: arrow)
-	if not found.isSome() then throw r.fail("a rule is a pattern, {arrow} and what it is rewritten to")
+	if not found.isSome() then throw src.fail("a rule is a pattern, {arrow} and what it is rewritten to")
 	let at = found.unwrap()
 	let lhs = text.sliceBytes(0, endPos: at).clone()
 	let rhs = text.sliceBytes(try at + arrow.byteLength() otherwise panic("rule: a place past a Count"), endPos: text.byteLength()).clone()
-	var pattern = lhs.clone()
-	match indexOf(lhs, sep: andMark) 'cond'
-		some(andAt) then pattern = try conditioned(r, lhs: lhs, andAt: andAt)
+	let andAt = indexOf(lhs, sep: andMark)
+	var cond as Option with String
+	cond = Option.none
+	match andAt 'cond'
+		some(c) then cond = Option.some(try conditionOf(src, lhs: lhs, andAt: c))
 		none then break
 	end 'cond'
-	var matches = try parseTerms(r, s: pattern)
-	if matches.count() != 1 then throw r.fail("a rule matches one operation, and this pattern is {matches.count()} terms")
-	r.pattern = matches.pop()
-	r.results = try parseTerms(r, s: rhs)
-	if r.results.count() == 0 then throw r.fail("{arrow} is followed by nothing to rewrite to")
-	return r
+	let pattern = match andAt 'pattern'
+		some(c) gives lhs.sliceBytes(0, endPos: c).clone()
+		none gives lhs.clone()
+	end 'pattern'
+	var matches = try parseTerms(src, s: pattern)
+	if matches.count() != 1 then throw src.fail("a rule matches one operation, and this pattern is {matches.count()} terms")
+	let first = matches.pop()
+	let root = match first 'root'
+		op(o) gives o.clone()
+		wild or
+		variable or
+		aux throws src.fail("a rule matches one operation, and this pattern is {first.written()}")
+	end 'root'
+	let results = try parseTerms(src, s: rhs)
+	if results.count() == 0 then throw src.fail("{arrow} is followed by nothing to rewrite to")
+	return Rule.make(src, pattern: root, cond: cond, results: results)
 end 'parseRule'
 
-// conditioned is the pattern of a rule's left side lhs, whose condition after the && at andAt it gives r.
-function conditioned(mutates r Rule, lhs String, andAt Count) returns String throws Problem
+// conditionOf is the condition of a rule's left side lhs, after the && at andAt.
+function conditionOf(src RuleLine, lhs String, andAt Count) returns String throws Problem
 	let cond = tsv.trimmed(lhs.sliceBytes(try andAt + andMark.byteLength() otherwise panic("rule: a place past a Count"), endPos: lhs.byteLength()))
-	if cond == "" then throw r.fail("{andMark} is followed by no condition")
-	r.cond = Option.some(cond)
-	return lhs.sliceBytes(0, endPos: andAt).clone()
-end 'conditioned'
+	if cond == "" then throw src.fail("{andMark} is followed by no condition")
+	return cond
+end 'conditionOf'
 
 // TokenKind is what a piece of a pattern is: one of ( ) : as itself, a word, or a bracket and what it holds.
 enum TokenKind
@@ -270,7 +325,7 @@ function isWordByte(c Byte) returns bool
 	return c == underscoreByte or c == dotByte or c == bangByte or ascii.isDigit(c) or isLetter(c)
 end 'isWordByte'
 
-function tokenize(r Rule, s String) returns Tokens throws Problem
+function tokenize(r RuleLine, s String) returns Tokens throws Problem
 	var out = Tokens.create(0)
 	let n = s.byteLength()
 	var i = 0 as Count
@@ -327,7 +382,7 @@ function quotedByte(c Byte) returns String
 	return "'{String.from(bytes)}'"
 end 'quotedByte'
 
-function parseTerms(r Rule, s String) returns Terms throws Problem
+function parseTerms(r RuleLine, s String) returns Terms throws Problem
 	var p = TermParser.make(try tokenize(r, s: s))
 	var out = Terms.create(0)
 	while p.at < p.toks.count() 'terms'
@@ -350,32 +405,32 @@ type TermParser
 	end 'peek'
 end 'TermParser'
 
-function nextToken(r Rule, mutates p TermParser) returns Token throws Problem
+function nextToken(r RuleLine, mutates p TermParser) returns Token throws Problem
 	if p.at >= p.toks.count() then throw r.fail("the rule ends inside a term")
 	let t = (p.toks.get(p.at)).clone()
 	p.at = p.at + 1
 	return t
 end 'nextToken'
 
-function parseTerm(r Rule, mutates p TermParser) returns Term throws Problem
+function parseTerm(r RuleLine, mutates p TermParser) returns Term throws Problem
 	let t = try nextToken(r, p: p)
 	if t.kind == TokenKind.open then return try parseOp(r, p: p, bind: Option.none)
-	if t.kind == TokenKind.bracket then return Term.of(TermKind.aux, name: "", text: t.text.clone())
+	if t.kind == TokenKind.bracket then return Term.aux(t.text.clone())
 	if t.kind == TokenKind.word 'word'
-		if t.text == "_" then return Term.wildcard()
+		if t.text == "_" then return Term.wild
 		try checkVariable(r, name: t.text)
 		if p.peek(TokenKind.colon) 'binds'
 			p.at = plusOne(p.at)
 			if (try nextToken(r, p: p)).kind != TokenKind.open then throw r.fail("{t.text}: binds an operation, and an operation is in parentheses")
 			return try parseOp(r, p: p, bind: Option.some(t.text.clone()))
 		end 'binds'
-		return Term.of(TermKind.variable, name: t.text.clone(), text: "")
+		return Term.variable(t.text.clone())
 	end 'word'
 	throw r.fail("{output.quoted(t.text)} cannot start a term")
 end 'parseTerm'
 
 // checkVariable refuses a name that is not a variable's: a lowercase letter and then letters and digits.
-function checkVariable(r Rule, name String) throws Problem
+function checkVariable(r RuleLine, name String) throws Problem
 	var bad = name == "" or not ascii.isLower(name.byteAt(0))
 	for i in 0 upto name.byteLength() 'bytes'
 		let c = name.byteAt(i)
@@ -384,7 +439,7 @@ function checkVariable(r Rule, name String) throws Problem
 	if bad then throw r.fail("{name} is no variable: a variable is a lowercase letter and then letters and digits")
 end 'checkVariable'
 
-function parseOp(r Rule, mutates p TermParser, bind Option with String) returns Term throws Problem
+function parseOp(r RuleLine, mutates p TermParser, bind Option with String) returns Term throws Problem
 	let head = try nextToken(r, p: p)
 	if head.kind != TokenKind.word then throw r.fail("an operation starts with its name")
 	var parts = splitBytes(head.text, sep: dotByte)
@@ -392,12 +447,12 @@ function parseOp(r Rule, mutates p TermParser, bind Option with String) returns 
 	for (i, s) in parts.enumerated() 'parts'
 		if i > 0 then suffixes.push(s.clone())
 	end 'parts'
-	var t = Term.operation((try parts.get(0) otherwise panic("rule: a split with no pieces")).clone(), bind: bind.clone(), suffixes: suffixes)
+	var t = OpTerm.make((try parts.get(0) otherwise panic("rule: a split with no pieces")).clone(), bind: bind.clone(), suffixes: suffixes)
 	while not p.peek(TokenKind.close) 'args'
 		t.args.push(try parseTerm(r, p: p))
 	end 'args'
 	p.at = plusOne(p.at)
-	return t
+	return Term.op(t)
 end 'parseOp'
 
 // plusOne is i + 1, and plusN i + n, for counts of a text or a table that a word holds.

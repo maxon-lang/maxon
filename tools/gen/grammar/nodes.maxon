@@ -227,78 +227,103 @@ function emitMaxonRecord(m Model, node Count) returns String
 		let fname = m.field(fp.f).name.clone()
 		let getter = "{prefix}{fname}"
 		let setter = "set{name}{fname}"
-		if fp.st == Storage.flag 'flag'
-			let mask = try (1 as Count) shl fp.bit otherwise panic("grammargen: a flag past a Count")
-			w = "{w}\nexport function {getter}(t Tree, id NodeID) returns bool\n"
-			w = "{w}\treturn ({maxonRecord}.flags and ({mask} as Byte)) != 0\n"
-			w = "{w}end '{getter}'\n"
-			w = "{w}\nexport function {setter}(mutates t Tree, id NodeID)\n"
-			w = "{w}\t{maxonRecord}.flags = {maxonRecord}.flags or ({mask} as Byte)\n"
-			w = "{w}end '{setter}'\n"
-		end 'flag' else if fp.st == Storage.choice 'choice'
-			let shift = try fp.lane * 8 otherwise panic("grammargen: a lane past a Count")
-			w = "{w}\nexport function {getter}(t Tree, id NodeID) returns String\n"
-			if shift == 0 'low'
-				w = "{w}\tlet code = ({maxonRecord}.aux and (255 as U16)) as Count\n"
-			end 'low' else 'high'
-				w = "{w}\tlet code = (({maxonRecord}.aux shr {shift}) and (255 as U16)) as Count\n"
-			end 'high'
-			w = "{w}\treturn match code 'lit'\n"
-			for (i, l) in fp.lits.enumerated() 'lits'
-				w = "{w}\t\t{plusOne(i as Count)} gives {output.quoted(l)}\n"
-			end 'lits'
-			w = "{w}\t\tdefault gives \"\"\n"
-			w = "{w}\tend 'lit'\n"
-			w = "{w}end '{getter}'\n"
-			w = "{w}\nexport function {setter}(mutates t Tree, id NodeID, text String)\n"
-			w = "{w}\tlet code = match text 'lit'\n"
-			for (i, l) in fp.lits.enumerated() 'codes'
-				w = "{w}\t\t{output.quoted(l)} gives {plusOne(i as Count)} as U16\n"
-			end 'codes'
-			w = "{w}\t\tdefault panic(\"invalid enum text\")\n"
-			w = "{w}\tend 'lit'\n"
-			if shift == 0 'low'
-				w = "{w}\t{maxonRecord}.aux = ({maxonRecord}.aux and (65280 as U16)) or code\n"
-			end 'low' else 'high'
-				w = "{w}\t{maxonRecord}.aux = ({maxonRecord}.aux and (255 as U16)) or (try code shl {shift} otherwise 0 as U16)\n"
-			end 'high'
-			w = "{w}end '{setter}'\n"
-		end 'choice' else if fp.st == Storage.text or fp.st == Storage.label 'text'
-			let readFn = "labelAt" if fp.st == Storage.label else "nameAt"
-			w = "{w}\nexport function {getter}(t Tree, id NodeID) returns borrowed String\n"
-			w = "{w}\treturn t.{readFn}({maxonWordRead(p, word: fp.word)})\n"
-			w = "{w}end '{getter}'\n"
-			w = "{w}{refAccessors(p, fp: fp, getter: getter, setter: setter)}"
-		end 'text' else if fp.st == Storage.node 'node'
-			w = "{w}\nexport function {getter}(t Tree, id NodeID) returns NodeID\n"
-			w = "{w}\treturn {maxonWordRead(p, word: fp.word)} as NodeID\n"
-			w = "{w}end '{getter}'\n"
-			w = "{w}\nexport function {setter}(mutates t Tree, id NodeID, value NodeID)\n"
-			w = "{w}\t{maxonWordWrite(p, word: fp.word, value: "value as diag.U32")}\n"
-			w = "{w}end '{setter}'\n"
-		end 'node' else if fp.st == Storage.list or fp.st == Storage.texts or fp.st == Storage.word 'ref'
-			w = "{w}{refAccessors(p, fp: fp, getter: getter, setter: setter)}"
-		end 'ref' else if fp.st == Storage.i128 'i128'
-			w = "{w}\nexport function {getter}(t Tree, id NodeID) returns I128\n"
-			w = "{w}\tlet lo = {maxonWordRead(p, word: fp.word)} as Count\n"
-			w = "{w}\tlet hi = {maxonWordRead(p, word: plusOne(fp.word))} as Count\n"
-			w = "{w}\treturn I128.fromCount(lo or (hi shl 32))\n"
-			w = "{w}end '{getter}'\n"
-			w = "{w}\nexport function {setter}(mutates t Tree, id NodeID, value I128)\n"
-			w = "{w}\t{maxonWordWrite(p, word: fp.word, value: "(value.lo and (4294967295 as Count)) as diag.U32")}\n"
-			w = "{w}\t{maxonWordWrite(p, word: plusOne(fp.word), value: "((value.lo shr 32) and (4294967295 as Count)) as diag.U32")}\n"
-			w = "{w}end '{setter}'\n"
-		end 'i128'
+		w = "{w}{fieldAccessors(p, place: fp.place, getter: getter, setter: setter)}"
 	end 'fields'
 	return w
 end 'emitMaxonRecord'
 
+// fieldAccessors read and write a field of a record where it is kept.
+function fieldAccessors(p Plan, place FieldPlace, getter String, setter String) returns String
+	return match place 'place'
+		flag(bit) gives flagAccessors(bit, getter: getter, setter: setter)
+		choice(lane, lits) gives choiceAccessors(lane, lits: lits, getter: getter, setter: setter)
+		words(storage, first) gives match storage 'storage'
+			text gives textAccessors(p, word: first, readFn: "nameAt", getter: getter, setter: setter)
+			label gives textAccessors(p, word: first, readFn: "labelAt", getter: getter, setter: setter)
+			node gives nodeAccessors(p, word: first, getter: getter, setter: setter)
+			list or
+			texts or
+			word gives refAccessors(p, word: first, getter: getter, setter: setter)
+			i128 gives i128Accessors(p, word: first, getter: getter, setter: setter)
+		end 'storage'
+	end 'place'
+end 'fieldAccessors'
+
+function flagAccessors(bit Count, getter String, setter String) returns String
+	let mask = try (1 as Count) shl bit otherwise panic("grammargen: a flag past a Count")
+	var w = "\nexport function {getter}(t Tree, id NodeID) returns bool\n"
+	w = "{w}\treturn ({maxonRecord}.flags and ({mask} as Byte)) != 0\n"
+	w = "{w}end '{getter}'\n"
+	w = "{w}\nexport function {setter}(mutates t Tree, id NodeID)\n"
+	w = "{w}\t{maxonRecord}.flags = {maxonRecord}.flags or ({mask} as Byte)\n"
+	return "{w}end '{setter}'\n"
+end 'flagAccessors'
+
+function choiceAccessors(lane Count, lits StringArray, getter String, setter String) returns String
+	let shift = try lane * 8 otherwise panic("grammargen: a lane past a Count")
+	var w = "\nexport function {getter}(t Tree, id NodeID) returns String\n"
+	if shift == 0 'low'
+		w = "{w}\tlet code = ({maxonRecord}.aux and (255 as U16)) as Count\n"
+	end 'low' else 'high'
+		w = "{w}\tlet code = (({maxonRecord}.aux shr {shift}) and (255 as U16)) as Count\n"
+	end 'high'
+	w = "{w}\treturn match code 'lit'\n"
+	for (i, l) in lits.enumerated() 'lits'
+		w = "{w}\t\t{plusOne(i as Count)} gives {output.quoted(l)}\n"
+	end 'lits'
+	w = "{w}\t\tdefault gives \"\"\n"
+	w = "{w}\tend 'lit'\n"
+	w = "{w}end '{getter}'\n"
+	w = "{w}\nexport function {setter}(mutates t Tree, id NodeID, text String)\n"
+	w = "{w}\tlet code = match text 'lit'\n"
+	for (i, l) in lits.enumerated() 'codes'
+		w = "{w}\t\t{output.quoted(l)} gives {plusOne(i as Count)} as U16\n"
+	end 'codes'
+	w = "{w}\t\tdefault panic(\"invalid enum text\")\n"
+	w = "{w}\tend 'lit'\n"
+	if shift == 0 'low'
+		w = "{w}\t{maxonRecord}.aux = ({maxonRecord}.aux and (65280 as U16)) or code\n"
+	end 'low' else 'high'
+		w = "{w}\t{maxonRecord}.aux = ({maxonRecord}.aux and (255 as U16)) or (try code shl {shift} otherwise 0 as U16)\n"
+	end 'high'
+	return "{w}end '{setter}'\n"
+end 'choiceAccessors'
+
+// textAccessors read a field's text by its reference, with readFn of the tree, and read and write the reference.
+function textAccessors(p Plan, word Count, readFn String, getter String, setter String) returns String
+	var w = "\nexport function {getter}(t Tree, id NodeID) returns borrowed String\n"
+	w = "{w}\treturn t.{readFn}({maxonWordRead(p, word: word)})\n"
+	w = "{w}end '{getter}'\n"
+	return "{w}{refAccessors(p, word: word, getter: getter, setter: setter)}"
+end 'textAccessors'
+
+function nodeAccessors(p Plan, word Count, getter String, setter String) returns String
+	var w = "\nexport function {getter}(t Tree, id NodeID) returns NodeID\n"
+	w = "{w}\treturn {maxonWordRead(p, word: word)} as NodeID\n"
+	w = "{w}end '{getter}'\n"
+	w = "{w}\nexport function {setter}(mutates t Tree, id NodeID, value NodeID)\n"
+	w = "{w}\t{maxonWordWrite(p, word: word, value: "value as diag.U32")}\n"
+	return "{w}end '{setter}'\n"
+end 'nodeAccessors'
+
+function i128Accessors(p Plan, word Count, getter String, setter String) returns String
+	var w = "\nexport function {getter}(t Tree, id NodeID) returns I128\n"
+	w = "{w}\tlet lo = {maxonWordRead(p, word: word)} as Count\n"
+	w = "{w}\tlet hi = {maxonWordRead(p, word: plusOne(word))} as Count\n"
+	w = "{w}\treturn I128.fromCount(lo or (hi shl 32))\n"
+	w = "{w}end '{getter}'\n"
+	w = "{w}\nexport function {setter}(mutates t Tree, id NodeID, value I128)\n"
+	w = "{w}\t{maxonWordWrite(p, word: word, value: "(value.lo and (4294967295 as Count)) as diag.U32")}\n"
+	w = "{w}\t{maxonWordWrite(p, word: plusOne(word), value: "((value.lo shr 32) and (4294967295 as Count)) as diag.U32")}\n"
+	return "{w}end '{setter}'\n"
+end 'i128Accessors'
+
 // refAccessors read and write the word of a field that holds a reference: of a text, a list or a word.
-function refAccessors(p Plan, fp FieldPlan, getter String, setter String) returns String
+function refAccessors(p Plan, word Count, getter String, setter String) returns String
 	var w = "\nexport function {getter}Ref(t Tree, id NodeID) returns diag.U32\n"
-	w = "{w}\treturn {maxonWordRead(p, word: fp.word)}\n"
+	w = "{w}\treturn {maxonWordRead(p, word: word)}\n"
 	w = "{w}end '{getter}Ref'\n"
 	w = "{w}\nexport function {setter}Ref(mutates t Tree, id NodeID, ref diag.U32)\n"
-	w = "{w}\t{maxonWordWrite(p, word: fp.word, value: "ref")}\n"
+	w = "{w}\t{maxonWordWrite(p, word: word, value: "ref")}\n"
 	return "{w}end '{setter}Ref'\n"
 end 'refAccessors'

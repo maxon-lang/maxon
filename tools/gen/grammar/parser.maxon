@@ -524,31 +524,32 @@ type Pgen
 		line("p.joinNext = p.joinNext or {joins}")
 	end 'textGroup'
 
-	// fieldStorage is how the record field f of n is kept.
-	function fieldStorage(n Count, f Count) returns Storage
+	// fieldPlace is where the record field f of n is kept.
+	function fieldPlace(n Count, f Count) returns FieldPlace
 		for fp in (try m.plans.get(n) otherwise panic("grammargen: no plan of node {n}")).fields 'fields'
-			if fp.f == f then return fp.st
+			if fp.f == f then return fp.place.clone()
 		end 'fields'
 		panic("grammargen: {m.node(n).name} has no plan for field {m.field(f).name}")
-	end 'fieldStorage'
+	end 'fieldPlace'
 
 	// setField is the statement that stores value in a field of a record or a struct.
 	function setField(mutates self, tg Target, f Count, value String) returns String throws Problem
 		if not m.node(tg.nodeId()).record then return "n.{try maxonField(m, field: f)} = {value}"
 		let v = bind(value)
-		let st = fieldStorage(tg.nodeId(), f: f)
 		let setter = "ast.set{m.node(tg.nodeId()).name}{m.field(f).name}"
-		return match st 'storage'
-			text gives "{setter}Ref(p.tree, id: n, ref: {v})"
-			label gives "{setter}Ref(p.tree, id: n, ref: {v})"
-			word gives "{setter}Ref(p.tree, id: n, ref: {v})"
-			list gives "{setter}Ref(p.tree, id: n, ref: {v})"
-			texts gives "{setter}Ref(p.tree, id: n, ref: {v})"
-			node gives "{setter}(p.tree, id: n, value: {v})"
-			i128 gives "{setter}(p.tree, id: n, value: {v})"
-			choice gives "{setter}(p.tree, id: n, text: {v})"
+		return match fieldPlace(tg.nodeId(), f: f) 'place'
 			flag panic("grammargen: field {m.field(f).name} of {m.node(tg.nodeId()).name} takes no value")
-		end 'storage'
+			choice gives "{setter}(p.tree, id: n, text: {v})"
+			words(storage, _) gives match storage 'storage'
+				text or
+				label or
+				word or
+				list or
+				texts gives "{setter}Ref(p.tree, id: n, ref: {v})"
+				node or
+				i128 gives "{setter}(p.tree, id: n, value: {v})"
+			end 'storage'
+		end 'place'
 	end 'setField'
 
 	// convert is the value of the rule's node as the set dst, when the node is a member of it and the set is what a field, a
@@ -606,32 +607,55 @@ type Pgen
 			end 'converted'
 			return
 		end 'struct'
-		let st = fieldStorage(tg.nodeId(), f: f)
-		if st == Storage.flag 'flag'
-			if el.kind() != ElemKind.literal or el.appendTo then throw Problem.boolField(el.line)
-			passToken(e)
-			line("ast.set{m.node(tg.nodeId()).name}{m.field(f).name}(p.tree, id: n)")
-		end 'flag' else if st == Storage.choice 'choice'
-			let tok = bind(value)
-			let text = bind("p.text({tok})")
-			line(try setField(tg, f: f, value: text))
-		end 'choice' else if st == Storage.text or st == Storage.label 'text'
-			let tok = bind(value)
-			let ref = bind("p.textRef({tok})")
-			line(try setField(tg, f: f, value: ref))
-		end 'text' else if st == Storage.texts 'texts'
-			if not el.appendTo then throw Problem.textsAppend(el.line)
-			let stack = try stackFor(tg, owner: ListOwner.field(f), typ: typ, line: el.line)
-			let tok = bind(value)
-			let ref = bind("p.textRef({tok})")
-			push(stack, value: ref)
-		end 'texts' else if st == Storage.i128 or st == Storage.word 'converted'
-			let converted = convertToken(tg.nodeId(), f: f, value: value)
-			line(try setField(tg, f: f, value: converted))
-		end 'converted' else 'nodes'
-			throw Problem.tokenInNodeField(el.line, field: m.field(f).name.clone(), node: m.node(tg.nodeId()).name.clone())
-		end 'nodes'
+		match fieldPlace(tg.nodeId(), f: f) 'place'
+			flag then try assignFlag(tg, e: e, el: el, f: f)
+			choice then try assignRead(tg, f: f, value: value, read: "p.text")
+			words(storage, _) then try assignWords(tg, storage: storage, el: el, f: f, value: value)
+		end 'place'
 	end 'assignToken'
+
+	// assignFlag sets the flag of a record's bool field, which only a literal of the grammar sets.
+	function assignFlag(mutates self, tg Target, e Count, el Elem, f Count) throws Problem
+		if el.kind() != ElemKind.literal or el.appendTo then throw Problem.boolField(el.line)
+		passToken(e)
+		line("ast.set{m.node(tg.nodeId()).name}{m.field(f).name}(p.tree, id: n)")
+	end 'assignFlag'
+
+	// assignRead stores in a record's field what read makes of the token of value.
+	function assignRead(mutates self, tg Target, f Count, value String, read String) throws Problem
+		let tok = bind(value)
+		let held = bind("{read}({tok})")
+		line(try setField(tg, f: f, value: held))
+	end 'assignRead'
+
+	// assignWords stores the token of value in a record's field kept in words.
+	function assignWords(mutates self, tg Target, storage WordStorage, el Elem, f Count, value String) throws Problem
+		match storage 'storage'
+			text or
+			label then try assignRead(tg, f: f, value: value, read: "p.textRef")
+			texts then try pushText(tg, el: el, f: f, value: value)
+			i128 or
+			word then try assignConverted(tg, f: f, value: value)
+			node or
+			list then throw Problem.tokenInNodeField(el.line, field: m.field(f).name.clone(), node: m.node(tg.nodeId()).name.clone())
+		end 'storage'
+	end 'assignWords'
+
+	// pushText pushes the token of value on the list of a record's field of texts, which only an appending label fills.
+	function pushText(mutates self, tg Target, el Elem, f Count, value String) throws Problem
+		if not el.appendTo then throw Problem.textsAppend(el.line)
+		let typ = m.field(f).typ.clone()
+		let stack = try stackFor(tg, owner: ListOwner.field(f), typ: typ, line: el.line)
+		let tok = bind(value)
+		let ref = bind("p.textRef({tok})")
+		push(stack, value: ref)
+	end 'pushText'
+
+	// assignConverted stores in a record's field the token of value converted to the field's type.
+	function assignConverted(mutates self, tg Target, f Count, value String) throws Problem
+		let converted = convertToken(tg.nodeId(), f: f, value: value)
+		line(try setField(tg, f: f, value: converted))
+	end 'assignConverted'
 
 	function convertToken(mutates self, n Count, f Count, value String) returns String
 		let tok = bind(value)

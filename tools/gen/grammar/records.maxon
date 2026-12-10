@@ -58,9 +58,8 @@ let listPrefix = "[]"
 
 let pointerPrefix = "*"
 
-enum Storage
-	flag
-	choice
+// WordStorage is what a field kept in words holds there.
+enum WordStorage
 	text
 	label
 	node
@@ -68,21 +67,39 @@ enum Storage
 	texts
 	i128
 	word
-end 'Storage'
+end 'WordStorage'
 
-// FieldPlan is where a field of a record is kept.
+// FieldPlace is where a field of a record is kept: a bool in a flag (bit), a choice in a byte of Aux (lane), with the texts
+// it can be (lits), whose value is the index plus one and 0 none, and any other field in words, from the first it holds.
+union FieldPlace
+	flag(bit Count)
+	choice(lane Count, lits StringArray)
+	words(storage WordStorage, first Count)
+
+	// wordsHeld is how many words of the record the field takes.
+	function wordsHeld() returns Count
+		return match self 'place'
+			flag or
+			choice gives 0
+			words(storage, _) gives match storage 'storage'
+				i128 gives 2
+				text or
+				label or
+				node or
+				list or
+				texts or
+				word gives 1
+			end 'storage'
+		end 'place'
+	end 'wordsHeld'
+end 'FieldPlace'
+
 type FieldPlan
 	var f as Count
-	var st as Storage
-	// bit is the flag of a bool, lane the byte of Aux a choice is in, and word the first of the words a field holds.
-	var bit as Count
-	var lane as Count
-	var word as Count
-	// lits are the texts a choice can be; its value is the index plus one, and 0 is none.
-	var lits as StringArray
+	var place as FieldPlace
 
-	static function make(f Count) returns FieldPlan
-		return FieldPlan{f: f, st: Storage.flag, bit: 0, lane: 0, word: 0, lits: StringArray.create(0)}
+	static function make(f Count, consumes place FieldPlace) returns FieldPlan
+		return FieldPlan{f: f, place: place}
 	end 'make'
 end 'FieldPlan'
 
@@ -167,24 +184,18 @@ function planOf(m Model, node Count) returns Plan throws Problem
 			continue 'fields'
 		end 'slot'
 		if field.init.isSome() then throw fieldProblem(m, node: node, field: f, line: at, problem: FieldProblem.initialValue)
-		var fp = FieldPlan.make(f)
-		var words = 1 as Count
+		var place as FieldPlace
 		if field.typ == "bool" 'bool'
-			fp.st = Storage.flag
-			fp.bit = flags
+			place = FieldPlace.flag(flags)
 			flags = try flags + 1 otherwise panic("grammargen: more flags than a Count")
-			words = 0
 		end 'bool' else if field.typ == "string" 'string'
 			var literals = StringArray.create(0)
 			let tokens = textKinds(m, field: f, literals: literals)
 			if tokens.count() == 0 and literals.count() > 0 'choice'
-				fp.st = Storage.choice
-				fp.lane = lanes
-				fp.lits = literals
+				place = FieldPlace.choice(lanes, lits: literals)
 				lanes = try lanes + 1 otherwise panic("grammargen: more lanes than a Count")
-				words = 0
 			end 'choice' else if tokens.count() > 0 and allLabels(tokens) and literals.count() == 0 'label'
-				fp.st = Storage.label
+				place = FieldPlace.words(WordStorage.label, first: p.words)
 			end 'label' else 'text'
 				for t in tokens 'tokens'
 					if t != "Name" and t != "Integer" then throw fieldProblem(m, node: node, field: f, line: at, problem: FieldProblem.textToken(t.clone()))
@@ -192,25 +203,23 @@ function planOf(m Model, node Count) returns Plan throws Problem
 				for l in literals 'literals'
 					if not isWord(l) then throw fieldProblem(m, node: node, field: f, line: at, problem: FieldProblem.textLiteral(l.clone()))
 				end 'literals'
-				fp.st = Storage.text
+				place = FieldPlace.words(WordStorage.text, first: p.words)
 			end 'text'
 		end 'string' else if field.typ == "[]string" 'texts'
-			fp.st = Storage.texts
+			place = FieldPlace.words(WordStorage.texts, first: p.words)
 		end 'texts' else if field.typ == "I128" 'i128'
-			fp.st = Storage.i128
-			words = 2
+			place = FieldPlace.words(WordStorage.i128, first: p.words)
 		end 'i128' else if field.typ == "Word" 'word'
-			fp.st = Storage.word
+			place = FieldPlace.words(WordStorage.word, first: p.words)
 		end 'word' else 'other'
 			var isList as bool
 			if not refersToRecord(m, typ: field.typ, isList: isList) then throw fieldProblem(m, node: node, field: f, line: at, problem: FieldProblem.unheld(field.typ.clone()))
-			fp.st = Storage.list if isList else Storage.node
+			place = FieldPlace.words(WordStorage.list if isList else WordStorage.node, first: p.words)
 		end 'other'
 		if flags > maxFlags then throw fieldProblem(m, node: node, field: f, line: at, problem: FieldProblem.flags(flags))
 		if lanes > maxLanes then throw fieldProblem(m, node: node, field: f, line: at, problem: FieldProblem.lanes(lanes))
-		fp.word = p.words
-		p.words = try p.words + words otherwise panic("grammargen: more words than a Count")
-		p.fields.push(fp)
+		p.words = try p.words + place.wordsHeld() otherwise panic("grammargen: more words than a Count")
+		p.fields.push(FieldPlan.make(f, place: place))
 	end 'fields'
 	if p.words > maxBlock + 1 then throw Problem.recordTooLarge(m.node(node).line, node: m.node(node).name.clone(), words: p.words)
 	return p
