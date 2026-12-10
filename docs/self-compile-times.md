@@ -782,6 +782,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-10 | 693a318f | The runtime has one exitProcess, so its panics and fatal errors never come back by inference | 231140 | 2994 | 2822 | 2832 | 10332074 | 963.8 | 995.7 | desky x64-windows |  | 1875 |
 | 2026-12-10 | a1712d18 | test --json names failedAt, the operation of a test's body whose failure ended the test | 231186 | 2003 | 1986 | 2001 | 10145900 | 962.6 | — | joyces-macbook-pro.local arm64-macos |  | 1211 |
 | 2026-12-10 | da6f5d9d | A duplicate member is reported, not a panic; test walks, runs and roots its named path | 231276 | 1964 | 1990 | 1973 | 10148332 | 949.7 | — | joyces-macbook-pro.local arm64-macos |  | 1214 |
+| 2026-12-10 | a733d243 | The runtime's duplication ledger is audited, and every timed run executes a fresh copy of its program | 231262 | 2884 | 2906 | 2840 | 10335338 | 970.8 | 1006.1 | desky x64-windows |  | 1921 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
