@@ -36,7 +36,7 @@ end 'ucdOutputPaths'
 
 let codePointCount = 0x110000 as Count
 
-let hexBase = 16
+let codePointDigits = 6
 
 let hangulFirst = 0xAC00 as Count
 
@@ -86,6 +86,7 @@ export union Problem implements Error
 	hangul(codePoint Count)
 	categoryTooWide
 	suppTooWide(digits Count)
+	noRows(kind String)
 
 	export function text() returns String
 		return match self 'problem'
@@ -96,6 +97,7 @@ export union Problem implements Error
 			hangul(codePoint) gives "U+{hex4(codePoint)} is not the Hangul syllable class that its position gives"
 			categoryTooWide gives "a category is not one character of the BMP table"
 			suppTooWide(digits) gives "a supplementary entry does not fit {digits} digits"
+			noRows(kind) gives "{tablePath} has no {kind} row"
 		end 'problem'
 	end 'text'
 end 'Problem'
@@ -103,9 +105,9 @@ end 'Problem'
 // Class is a grapheme cluster class, by its name in the generated enum and its property in the data files (none for Other).
 type Class
 	var name as String
-	var property as String
+	var property as Option with String
 
-	static function make(consumes name String, consumes property String) returns Class
+	static function make(consumes name String, consumes property Option with String) returns Class
 		return Class{name: name, property: property}
 	end 'make'
 end 'Class'
@@ -121,21 +123,20 @@ type Table
 		return Table{classes: classes, categories: categories}
 	end 'make'
 
-	// classOf is the number of a property's class, or the count of the classes for none.
-	function classOf(property String) returns Count
-		if property == "" then return classes.count()
+	// classOf is the number of a property's class, none where no class has the property.
+	function classOf(property String) returns Option with Count
 		for (i, c) in classes.enumerated() 'classes'
-			if c.property == property then return i as Count
+			if tsv.holds(c.property, text: property) then return Option.some(i as Count)
 		end 'classes'
-		return classes.count()
+		return Option.none
 	end 'classOf'
 
-	// categoryOf is the number of a General_Category value, or the count of the categories for none.
-	function categoryOf(name String) returns Count
+	// categoryOf is the number of a General_Category value, none for a value of no category.
+	function categoryOf(name String) returns Option with Count
 		for (i, c) in categories.enumerated() 'categories'
-			if c == name then return i as Count
+			if c == name then return Option.some(i as Count)
 		end 'categories'
-		return categories.count()
+		return Option.none
 	end 'categoryOf'
 end 'Table'
 
@@ -167,10 +168,12 @@ function readTable(src String) returns Table throws Problem
 			throw Problem.cell(error)
 		end 'shape'
 		match kind 'kind'
-			class then classes.push(Class.make(row.column(1), property: row.text(2)))
+			class then classes.push(Class.make(row.column(1), property: row.optional(2)))
 			category then categories.push(row.column(1))
 		end 'kind'
 	end 'rows'
+	if classes.count() == 0 then throw Problem.noRows(RowKind.class.name)
+	if categories.count() == 0 then throw Problem.noRows(RowKind.category.name)
 	return Table.make(classes, categories: categories)
 end 'readTable'
 
@@ -223,45 +226,43 @@ end 'dataLines'
 
 // Span is a range of code points, first to last.
 type Span
-	var ok as bool
 	var first as Count
 	var last as Count
 
-	static function make(ok bool, first Count, last Count) returns Span
-		return Span{ok: ok, first: first, last: last}
+	static function make(first Count, last Count) returns Span
+		return Span{first: first, last: last}
 	end 'make'
 end 'Span'
 
-// codePoint is the value of one to six hexadecimal digits, or codePointCount where text is none or past the last code point.
-function codePoint(text String) returns Count
-	let n = text.byteLength()
-	if n > 6 then return codePointCount
-	var v as Count
-	match ascii.valueOf(text, base: hexBase) 'digits'
-		some(value) then v = value
-		none then return codePointCount
-	end 'digits'
-	if v >= codePointCount then return codePointCount
-	return v
+// codePoint is the code point that one to six hexadecimal digits spell, none where they spell none.
+function codePoint(text String) returns Option with Count
+	if text.byteLength() > codePointDigits then return Option.none
+	let v = try ascii.valueOf(text, base: ascii.hexBase) otherwise return Option.none
+	if v >= codePointCount then return Option.none
+	return Option.some(v)
 end 'codePoint'
 
-// spanOf is the code points of a line's text: one, or first..last.
-function spanOf(text String) returns Span
-	let dots = try text.findFirst("..") otherwise return spanOne(codePoint(text))
+// spanOf is the code points of a line's text: one, or first..last; none where either is no code point.
+function spanOf(text String) returns Option with Span
+	let dots = try text.findFirst("..") otherwise return spanFrom(text, lastText: text)
 	let at = dots.bytePos()
-	let first = codePoint(text.sliceBytes(0, endPos: at))
-	let last = codePoint(text.sliceBytes(try at + 2 otherwise panic("unicode: a place past a word"), endPos: text.byteLength()))
-	return Span.make(first < codePointCount and last < codePointCount, first: first, last: last)
+	return spanFrom(text.sliceBytes(0, endPos: at), lastText: text.sliceBytes(try at + 2 otherwise panic("unicode: a place past a word"), endPos: text.byteLength()))
 end 'spanOf'
 
-function spanOne(cp Count) returns Span
-	return Span.make(cp < codePointCount, first: cp, last: cp)
-end 'spanOne'
+// spanFrom is the code points from the one firstText spells to the one lastText does, none where either spells none.
+function spanFrom(firstText String, lastText String) returns Option with Span
+	let first = codePoint(firstText)
+	let last = codePoint(lastText)
+	if not first.isSome() or not last.isSome() then return Option.none
+	return Option.some(Span.make(first.unwrap(), last: last.unwrap()))
+end 'spanFrom'
 
 // fillLine gives each code point of a data line of the file at path the value v.
 function fillLine(mutates values ByteArray, path String, d DataLine, v Count) throws Problem
-	let span = spanOf(d.points)
-	if not span.ok then throw Problem.notCodePoints(path.clone(), line: d.line, text: d.points.clone())
+	let span = match consumes spanOf(d.points) 'span'
+		some(s) gives s
+		none throws Problem.notCodePoints(path.clone(), line: d.line, text: d.points.clone())
+	end 'span'
 	let b = try v as Byte otherwise panic("unicode: a value past a byte")
 	var cp = span.first
 	while cp <= span.last 'points'
@@ -275,17 +276,18 @@ function readProperties(file String, table Table, mutates class ByteArray) throw
 	let path = "{ucdDir}{file}"
 	for d in try dataFile(path) 'lines'
 		let c = table.classOf(d.value)
-		if c >= table.classes.count() then continue 'lines'
-		try fillLine(class, path: path, d: d, v: c)
+		if not c.isSome() then continue 'lines'
+		try fillLine(class, path: path, d: d, v: c.clone().unwrap())
 	end 'lines'
 end 'readProperties'
 
 // hangulClass is the class of a Hangul syllable, which the table leaves out: Other where the table has no such class.
 function hangulClass(cp Count, table Table) returns Count
 	let name = "LV" if (try cp - hangulFirst otherwise panic("unicode: a syllable before the block")) mod hangulTailCount == 0 else "LVT"
-	let c = table.classOf(name)
-	if c >= table.classes.count() then return 0
-	return c
+	return match table.classOf(name) 'class'
+		some(c) gives c
+		none gives 0
+	end 'class'
 end 'hangulClass'
 
 // digit is the character of the value v of a digit.
@@ -362,10 +364,10 @@ function ucdText(table Table) returns String throws Problem
 	var category = ByteArray.create(codePointCount)
 	for d in try dataFile(path) 'lines'
 		let n = table.categoryOf(d.value)
-		if n >= table.categories.count() then throw Problem.unknownCategory(path.clone(), line: d.line, name: d.value.clone())
-		try fillLine(category, path: path, d: d, v: n)
+		if not n.isSome() then throw Problem.unknownCategory(path.clone(), line: d.line, name: d.value.clone())
+		try fillLine(category, path: path, d: d, v: n.clone().unwrap())
 	end 'lines'
-	if digit(try table.categories.count() - 1 otherwise 0) as Count >= digitEscape then throw Problem.categoryTooWide
+	if digit(try table.categories.count() - 1 otherwise panic("unicode: a table of no categories")) as Count >= digitEscape then throw Problem.categoryTooWide
 	var bmp = ByteArray.create(0)
 	for cp in 0 upto bmpSize 'bmp'
 		bmp.push(digit((try category.get(cp) otherwise panic("unicode: a code point past the table")) as Count))

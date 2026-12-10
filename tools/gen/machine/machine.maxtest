@@ -2,7 +2,7 @@
 
 function smallTarget(name String) returns target.MachineTarget
 	let file = target.RegisterFile.make(StringArray from ["r0", "r1", "r2", "sp"], vector: StringArray from ["v0", "v1"], reserved: StringArray from ["sp"])
-	return target.MachineTarget.make(name.clone(), file: file, result: "r0", secondResult: "r1", floatResult: "v0", error: "r2")
+	return target.MachineTarget.make(name.clone(), file: file, result: "r0", secondResult: Option.some("r1"), floatResult: Option.some("v0"), error: Option.some("r2"))
 end 'smallTarget'
 
 function smallTargets() returns target.MachineTargets
@@ -25,7 +25,7 @@ function smallSet(name String, formBase Count) returns isa.InstructionSet
 	exclusive.reuses = true
 	exclusive.commutes = true
 	exclusive.setsFlags = true
-	exclusive.vexTwin = "vxor"
+	exclusive.vexTwin = Option.some("vxor")
 	forms.push(exclusive)
 	var vxor = isa.Form.named("vxor")
 	vxor.operands = 3
@@ -95,7 +95,7 @@ test 'instruction given that do not fit the machine IR are refused'
 	named.operands = 10
 	Expect.equal(problem(withForm(0, form: named)), expected: "machineOperandCount of jump is 10, which no digit is")
 	var twin = isa.Form.named("jump")
-	twin.vexTwin = "vjump"
+	twin.vexTwin = Option.some("vjump")
 	Expect.equal(problem(withForm(0, form: twin)), expected: "x64: vjump, the VEX twin of jump, is no form of its")
 	Expect.equal(problem(withForm(1, form: isa.Form.named("stop"))), expected: "x64: trap is no form of its")
 	var unnamed = InstructionSets.create(0)
@@ -116,3 +116,16 @@ test 'instruction given that do not fit the machine IR are refused'
 	one.push(smallSet("x64", formBase: 0))
 	Expect.equal(problem(one), expected: "2 targets and 1 instruction sets")
 end 'instruction given that do not fit the machine IR are refused'
+
+test 'an internal register that its convention does not name is refused'
+	var bare = smallTarget("x64")
+	bare.error = Option.none
+	var targets = target.MachineTargets.create(0)
+	targets.push(bare)
+	targets.push(smallTarget("arm64"))
+	_ = try generateFrom(targets, machines: smallSets()) otherwise (error) 'refused'
+		Expect.equal(error.text(), expected: "x64: the internal convention names no register for internalErrorOf")
+		return
+	end 'refused'
+	panic("a target with no error flag was accepted")
+end 'an internal register that its convention does not name is refused'

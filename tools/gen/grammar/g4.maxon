@@ -209,12 +209,11 @@ typealias Byte256 = Array with bool
 type TokenDef
 	var name as String
 	// literal is the token's text when its rule is a single literal; a literal in a parser rule names it.
-	var literal as String
-	var desc as String
+	var literal as Option with String
+	var desc as Description
 	var line as Count
-	// body is the rule's regular expression, where hasBody says the token has a rule.
-	var hasBody as bool
-	var body as Count
+	// body is the rule's regular expression, where the token has a rule.
+	var body as MaybeId
 	// skip drops what the rule matches; scan has the DFA only start the token and lexer.scan<Name> finish it.
 	var skip as bool
 	var scan as bool
@@ -222,40 +221,65 @@ type TokenDef
 	var noSpaceBefore as bool
 	var noSpaceAfter as bool
 
-	static function make(consumes name String, consumes desc String, line Count) returns TokenDef
-		return TokenDef{name: name, literal: "", desc: desc, line: line, hasBody: false, body: 0, skip: false, scan: false, noSpaceBefore: false, noSpaceAfter: false}
+	static function make(consumes name String, consumes desc Description, line Count) returns TokenDef
+		return TokenDef{name: name, literal: Option.none, desc: desc, line: line, body: Option.none, skip: false, scan: false, noSpaceBefore: false, noSpaceAfter: false}
 	end 'make'
 end 'TokenDef'
 
 typealias TokenDefs = Array with TokenDef
 
+// Description is the text a /** comment */ gives a token or a rule, which a syntax error names it by, where it has one.
+typealias Description = Option with String
+
+// Returned is what a helper rule returns, written [typ name].
+type Returned
+	var typ as String
+	var name as String
+
+	static function make(consumes typ String, consumes name String) returns Returned
+		return Returned{typ: typ, name: name}
+	end 'make'
+end 'Returned'
+
 type Rule
 	var name as String
-	var desc as String
+	var desc as Description
 	var line as Count
-	// A helper rule returns [returnsType returnsName].
-	var hasReturns as bool
-	var returnsName as String
-	var returnsType as String
+	// returned is what the rule returns, where it is a helper.
+	var returned as Option with Returned
 	// builds names the node another rule defines, when this rule is a second way to write that node.
-	var builds as String
+	var builds as Option with String
 	var alts as Ids
 
-	static function make(consumes name String, consumes desc String, line Count) returns Rule
-		return Rule{name: name, desc: desc, line: line, hasReturns: false, returnsName: "", returnsType: "", builds: "", alts: Ids.create(0)}
+	static function make(consumes name String, consumes desc Description, line Count) returns Rule
+		return Rule{name: name, desc: desc, line: line, returned: Option.none, builds: Option.none, alts: Ids.create(0)}
 	end 'make'
+
+	function returnsName() returns String
+		return match returned 'returned'
+			some(r) gives r.name.clone()
+			none gives panic("grammargen: rule {name} returns nothing")
+		end 'returned'
+	end 'returnsName'
+
+	function returnsType() returns String
+		return match returned 'returned'
+			some(r) gives r.typ.clone()
+			none gives panic("grammargen: rule {name} returns nothing")
+		end 'returned'
+	end 'returnsType'
 end 'Rule'
 
 typealias Rules = Array with Rule
 
 type Alt
 	var elems as Ids
-	var label as String
+	var label as Option with String
 	var assocRight as bool
 	var line as Count
 
 	static function make(consumes elems Ids, line Count) returns Alt
-		return Alt{elems: elems, label: "", assocRight: false, line: line}
+		return Alt{elems: elems, label: Option.none, assocRight: false, line: line}
 	end 'make'
 end 'Alt'
 
@@ -274,12 +298,20 @@ end 'ElemKind'
 // noSuffix is the suffix of an element that has none of ? * +.
 let noSuffix = 0 as Byte
 
+// Item is what an element matches: a literal's text, a token or a rule by its name, a group of alternatives, or a
+// predicate by the parser method that decides it.
+union Item
+	literal(text String)
+	token(name String)
+	rule(name String)
+	group(alts Ids)
+	predicate(name String)
+end 'Item'
+
 type Elem
-	var kind as ElemKind
-	var label as String
+	var item as Item
+	var label as Option with String
 	var appendTo as bool
-	var text as String
-	var group as Ids
 	var suffix as Byte
 	var line as Count
 	// joinBefore (written ^x) and joinAfter (x^) put no space between the token and the one before or after it.
@@ -294,14 +326,45 @@ type Elem
 	var fromKeywordSet as bool
 	// action (written elem{name}) is the hand-written parser method that takes the token a token element consumed, before
 	// a label stores it, or that is called with nothing once a rule element is parsed; it may refuse what it was given.
-	var action as String
+	var action as Option with String
 
-	static function make(kind ElemKind, line Count) returns Elem
-		return Elem{kind: kind, label: "", appendTo: false, text: "", group: Ids.create(0), suffix: noSuffix, line: line, joinBefore: false, joinAfter: false, anyKeyword: false, excluded: false, fromKeywordSet: false, action: ""}
+	static function make(consumes item Item, line Count) returns Elem
+		return Elem{item: item, label: Option.none, appendTo: false, suffix: noSuffix, line: line, joinBefore: false, joinAfter: false, anyKeyword: false, excluded: false, fromKeywordSet: false, action: Option.none}
 	end 'make'
 
+	function kind() returns ElemKind
+		return match item 'item'
+			literal(text) gives ElemKind.literal
+			token(name) gives ElemKind.token
+			rule(name) gives ElemKind.rule
+			group(alts) gives ElemKind.group
+			predicate(name) gives ElemKind.predicate
+		end 'item'
+	end 'kind'
+
+	// text is a literal's text, or the name of a token, a rule or a predicate.
+	function text() returns String
+		return match item 'item'
+			literal(text) gives text.clone()
+			token(name) gives name.clone()
+			rule(name) gives name.clone()
+			group(alts) gives panic("grammargen: a group has no text")
+			predicate(name) gives name.clone()
+		end 'item'
+	end 'text'
+
+	function alts() returns Ids
+		return match item 'item'
+			literal(text) gives panic("grammargen: a literal has no alternatives")
+			token(name) gives panic("grammargen: a token has no alternatives")
+			rule(name) gives panic("grammargen: a rule has no alternatives")
+			group(alts) gives alts.clone()
+			predicate(name) gives panic("grammargen: a predicate has no alternatives")
+		end 'item'
+	end 'alts'
+
 	function copy() returns Elem
-		return Elem{kind: kind, label: label.clone(), appendTo: appendTo, text: text.clone(), group: group.clone(), suffix: suffix, line: line, joinBefore: joinBefore, joinAfter: joinAfter, anyKeyword: anyKeyword, excluded: excluded, fromKeywordSet: fromKeywordSet, action: action.clone()}
+		return Elem{item: item.clone(), label: label.clone(), appendTo: appendTo, suffix: suffix, line: line, joinBefore: joinBefore, joinAfter: joinAfter, anyKeyword: anyKeyword, excluded: excluded, fromKeywordSet: fromKeywordSet, action: action.clone()}
 	end 'copy'
 end 'Elem'
 
@@ -310,14 +373,14 @@ typealias Elems = Array with Elem
 type AstField
 	var name as String
 	var typ as String
-	var init as String
+	var init as Option with String
 	// conversion (written `Name Type by conversion`) is the hand-written parser method that converts the field's token.
-	var conversion as String
+	var conversion as Option with String
 	var gap as bool
 	var line as Count
 
-	static function make(gap bool, line Count) returns AstField
-		return AstField{name: "", typ: "", init: "", conversion: "", gap: gap, line: line}
+	static function make(consumes name String, consumes typ String, consumes init Option with String, consumes conversion Option with String, gap bool, line Count) returns AstField
+		return AstField{name: name, typ: typ, init: init, conversion: conversion, gap: gap, line: line}
 	end 'make'
 end 'AstField'
 
@@ -334,6 +397,18 @@ type AstBlock
 end 'AstBlock'
 
 typealias AstBlocks = Array with AstBlock
+
+// StructName is a node that @ast::Structs names, at the line that names it.
+type StructName
+	var name as String
+	var line as Count
+
+	static function make(consumes name String, line Count) returns StructName
+		return StructName{name: name, line: line}
+	end 'make'
+end 'StructName'
+
+typealias StructNames = Array with StructName
 
 enum RxKind
 	// bytes is one byte from the set.
@@ -359,21 +434,27 @@ end 'Rx'
 typealias Rxs = Array with Rx
 
 type Grammar
-	var name as String
 	var tokens as TokenDefs
 	var rules as Rules
 	var astBlocks as AstBlocks
 	// structs names the nodes that are structs: the declarations, which later phases fill in and other modules read.
 	// Every other node is a record in the module's tree.
-	var structs as StringArray
+	var structs as StructNames
 	// alts, elems and rxs hold every alternative, element and regular expression, which the rest name by their index.
 	var alts as Alts
 	var elems as Elems
 	var rxs as Rxs
 
 	static function new() returns Grammar
-		return Grammar{name: "", tokens: TokenDefs.create(0), rules: Rules.create(0), astBlocks: AstBlocks.create(0), structs: StringArray.create(0), alts: Alts.create(0), elems: Elems.create(0), rxs: Rxs.create(0)}
+		return Grammar{tokens: TokenDefs.create(0), rules: Rules.create(0), astBlocks: AstBlocks.create(0), structs: StructNames.create(0), alts: Alts.create(0), elems: Elems.create(0), rxs: Rxs.create(0)}
 	end 'new'
+
+	function isStruct(node String) returns bool
+		for s in structs 'structs'
+			if s.name == node then return true
+		end 'structs'
+		return false
+	end 'isStruct'
 
 	function rule(id Count) returns borrowed Rule
 		return try rules.get(id) otherwise panic("grammargen: no rule {id}")
@@ -410,7 +491,7 @@ type Grammar
 				some(e) then sole = e
 				none then continue 'alts'
 			end 'sole'
-			if elem(sole).kind == ElemKind.literal then words.insert(elem(sole).text.clone())
+			if elem(sole).kind() == ElemKind.literal then words.insert(elem(sole).text())
 		end 'alts'
 		return words
 	end 'soleLiterals'
@@ -434,11 +515,11 @@ end 'Grammar'
 type GrammarParser
 	var toks as GToks
 	var pos as Count
-	var doc as String
+	var doc as Description
 	var g as Grammar
 
 	static function make(consumes toks GToks) returns GrammarParser
-		return GrammarParser{toks: toks, pos: 0, doc: "", g: Grammar.new()}
+		return GrammarParser{toks: toks, pos: 0, doc: Option.none, g: Grammar.new()}
 	end 'make'
 
 	function cur() returns borrowed GTok
@@ -487,8 +568,8 @@ type GrammarParser
 		return next().text.clone()
 	end 'ident'
 
-	function takeDoc(mutates self) returns String
-		return exchange(doc, value: "")
+	function takeDoc(mutates self) returns Description
+		return exchange(doc, value: Description.none)
 	end 'takeDoc'
 
 	// isStructsBlock is whether `@ast::Structs { Name Name ... }` comes next.
@@ -500,11 +581,18 @@ type GrammarParser
 	end 'isStructsBlock'
 
 	// structsBlock reads `@ast::Structs { Name Name ... }`.
-	function structsBlock(mutates self) returns StringArray throws Problem
+	function structsBlock(mutates self) returns StructNames throws Problem
 		pos = try pos + 4 otherwise panic("grammargen: a token past the end")
 		let body = try expect(TokKind.brace)
 		_ = takeDoc()
-		return tsv.fields(body.text)
+		var names = StructNames.create(0)
+		for (i, text) in body.text.split("\n").enumerated() 'lines'
+			let line = try body.line + i otherwise panic("grammargen: a grammar of more lines than a Count")
+			for name in tsv.fields(text) 'names'
+				names.push(StructName.make(name.clone(), line: line))
+			end 'names'
+		end 'lines'
+		return names
 	end 'structsBlock'
 
 	function astBlock(mutates self) returns AstBlock throws Problem
@@ -522,23 +610,24 @@ type GrammarParser
 				gap = b.fields.count() > 0
 				continue 'lines'
 			end 'blank'
-			var f = AstField.make(gap, line: line)
-			gap = false
+			var init as Option with String
+			init = Option.none
 			if text.contains("=") 'init'
 				let eq = (try text.findFirst("=") otherwise panic("grammargen: no = in a text that holds one")).bytePos()
-				f.init = text.sliceBytes(plusOne(eq), endPos: text.byteLength()).trim().clone()
+				init = Option.some(text.sliceBytes(plusOne(eq), endPos: text.byteLength()).trim().clone())
 				text = text.sliceBytes(0, endPos: eq).trim().clone()
 			end 'init'
 			let words = tsv.fields(text)
 			if words.count() < plainFieldWords then throw Problem.fieldShape(line)
-			f.name = words.get(0).clone()
-			f.typ = words.get(1).clone()
+			var conversion as Option with String
+			conversion = Option.none
 			if words.count() == convertedFieldWords and words.get(2) == conversionWord 'converted'
-				f.conversion = words.get(3).clone()
+				conversion = Option.some(words.get(3).clone())
 			end 'converted' else if words.count() != plainFieldWords 'shape'
 				throw Problem.fieldShape(line)
 			end 'shape'
-			b.fields.push(f)
+			b.fields.push(AstField.make(words.get(0).clone(), typ: words.get(1).clone(), init: init, conversion: conversion, gap: gap, line: line))
+			gap = false
 		end 'lines'
 		_ = takeDoc()
 		return b
@@ -549,13 +638,12 @@ end 'GrammarParser'
 function parseGrammar(src String) returns Grammar throws Problem
 	var p = GrammarParser.make(try lexGrammar(src))
 	try p.expectIdent("grammar")
-	let name = try p.ident()
-	p.g.name = name
+	_ = try p.ident()
 	try p.expectPunct(";")
 	while p.cur().kind != TokKind.eof 'decls'
 		if p.cur().kind == TokKind.doc 'doc'
 			let doc = p.next().text.clone()
-			p.doc = doc
+			p.doc = Option.some(doc)
 			continue 'decls'
 		end 'doc'
 		if p.isIdent("tokens") 'tokens'
@@ -564,21 +652,21 @@ function parseGrammar(src String) returns Grammar throws Problem
 			// Each entry is a name, after an optional /** description */.
 			for raw in body.text.split(",") 'entries'
 				var entry = raw.trim().clone()
-				var desc = ""
+				var desc as Description
+				desc = Option.none
 				if entry.startsWith(docStart) 'described'
 					let rest = entry.sliceBytes(docStart.byteLength(), endPos: entry.byteLength()).clone()
 					if not rest.contains(commentEnd) then throw Problem.unterminatedDescription(body.line)
 					let stop = (try rest.findFirst(commentEnd) otherwise panic("grammargen: no */ in a text that holds one")).bytePos()
-					desc = rest.sliceBytes(0, endPos: stop).trim().clone()
+					desc = Option.some(rest.sliceBytes(0, endPos: stop).trim().clone())
 					entry = rest.sliceBytes(try stop + commentEnd.byteLength() otherwise panic("grammargen: a description past its text"), endPos: rest.byteLength()).trim().clone()
 				end 'described'
 				if entry != "" then p.g.tokens.push(TokenDef.make(entry, desc: desc, line: body.line))
 			end 'entries'
 		end 'tokens' else if p.isPunct("@") 'ast'
 			if p.isStructsBlock() 'structs'
-				for name in try p.structsBlock() 'names'
-					p.g.structs.push(name.clone())
-				end 'names'
+				let names = try p.structsBlock()
+				p.g.structs.append(names)
 				continue 'decls'
 			end 'structs'
 			let b = try p.astBlock()
@@ -601,9 +689,8 @@ function lexerRule(mutates p GrammarParser) returns TokenDef throws Problem
 	let name = try p.ident()
 	var t = TokenDef.make(name, desc: p.takeDoc(), line: line)
 	try p.expectPunct(":")
-	if p.cur().kind == TokKind.literal and p.peek().kind == TokKind.punct and (p.peek().text == ";" or p.peek().text == "->") then t.literal = p.cur().text.clone()
-	t.body = try lexAlts(p, token: t.name, line: t.line)
-	t.hasBody = true
+	if p.cur().kind == TokKind.literal and p.peek().kind == TokKind.punct and (p.peek().text == ";" or p.peek().text == "->") then t.literal = Option.some(p.cur().text.clone())
+	t.body = Option.some(try lexAlts(p, token: t.name, line: t.line))
 	if p.isPunct("->") 'commands'
 		_ = p.next()
 		while true 'each'
@@ -636,7 +723,7 @@ function parserRule(mutates p GrammarParser) returns Rule throws Problem
 	var r = Rule.make(name, desc: p.takeDoc(), line: line)
 	if p.isIdent("builds") 'builds'
 		_ = p.next()
-		r.builds = try p.ident()
+		r.builds = Option.some(try p.ident())
 	end 'builds'
 	if p.isIdent("returns") 'returns'
 		_ = p.next()
@@ -649,9 +736,7 @@ function parserRule(mutates p GrammarParser) returns Rule throws Problem
 			found = text.byteAt(sp) == spaceByte or text.byteAt(sp) == tabByte
 		end 'space'
 		if not found then throw Problem.returnsShape(body.line)
-		r.hasReturns = true
-		r.returnsName = text.sliceBytes(plusOne(sp), endPos: text.byteLength()).trim().clone()
-		r.returnsType = text.sliceBytes(0, endPos: sp).trim().clone()
+		r.returned = Option.some(Returned.make(text.sliceBytes(0, endPos: sp).trim().clone(), name: text.sliceBytes(plusOne(sp), endPos: text.byteLength()).trim().clone()))
 	end 'returns'
 	try p.expectPunct(":")
 	r.alts = try parseAlts(p)
@@ -684,7 +769,7 @@ function parseAlt(mutates p GrammarParser) returns Count throws Problem
 	end 'elems'
 	if p.isPunct("#") 'label'
 		_ = p.next()
-		a.label = try p.ident()
+		a.label = Option.some(try p.ident())
 	end 'label'
 	return p.g.addAlt(a)
 end 'parseAlt'
@@ -694,39 +779,47 @@ let suffixes = "*+?"
 let joinFollowers = "|);?*+#"
 
 function parseElem(mutates p GrammarParser) returns Count throws Problem
-	var e = Elem.make(ElemKind.literal, line: p.cur().line)
+	let line = p.cur().line
+	var label as Option with String
+	label = Option.none
+	var appendTo = false
 	if p.cur().kind == TokKind.ident and p.peek().kind == TokKind.punct and (p.peek().text == "=" or p.peek().text == "+=") 'label'
-		e.label = p.next().text.clone()
-		e.appendTo = p.next().text == "+="
+		label = Option.some(p.next().text.clone())
+		appendTo = p.next().text == "+="
 	end 'label'
+	var joinBefore = false
 	if p.isPunct("^") 'join'
 		_ = p.next()
-		e.joinBefore = true
+		joinBefore = true
 	end 'join'
+	var excluded = false
+	var item as Item
 	let t = p.next()
 	if t.kind == TokKind.literal 'literal'
-		e.text = t.text.clone()
+		item = Item.literal(t.text.clone())
 	end 'literal' else if t.kind == TokKind.punct and t.text == "~" and p.cur().kind == TokKind.literal 'excluded'
-		e.text = p.next().text.clone()
-		e.excluded = true
+		item = Item.literal(p.next().text.clone())
+		excluded = true
 	end 'excluded' else if t.kind == TokKind.ident and isUpper(t.text) 'token'
-		e.kind = ElemKind.token
-		e.text = t.text.clone()
+		item = Item.token(t.text.clone())
 	end 'token' else if t.kind == TokKind.ident 'rule'
-		e.kind = ElemKind.rule
-		e.text = t.text.clone()
+		item = Item.rule(t.text.clone())
 	end 'rule' else if t.kind == TokKind.punct and t.text == "(" 'group'
-		e.kind = ElemKind.group
-		e.group = try parseAlts(p)
+		item = Item.group(try parseAlts(p))
 		try p.expectPunct(")")
 	end 'group' else if t.kind == TokKind.brace 'predicate'
-		e.kind = ElemKind.predicate
-		e.text = t.text.trim().clone()
+		let name = t.text.trim().clone()
 		try p.expectPunct("?")
-		if e.label != "" or e.joinBefore or (p.cur().kind == TokKind.punct and suffixes.contains(p.cur().text)) then throw Problem.predicateDecorated(t.line, name: e.text.clone())
+		if label.isSome() or joinBefore or (p.cur().kind == TokKind.punct and suffixes.contains(p.cur().text)) then throw Problem.predicateDecorated(t.line, name: name)
+		item = Item.predicate(name)
 	end 'predicate' else 'other'
 		throw Problem.unexpected(t.line, found: t.text.clone())
 	end 'other'
+	var e = Elem.make(item, line: line)
+	e.label = label
+	e.appendTo = appendTo
+	e.joinBefore = joinBefore
+	e.excluded = excluded
 	// A ^ between two elements joins the second to the first; it is the first's x^ only where no element follows.
 	let nextKind = p.peek().kind
 	let nextJoins = joinFollowers.contains(p.peek().text)
@@ -734,12 +827,12 @@ function parseElem(mutates p GrammarParser) returns Count throws Problem
 		_ = p.next()
 		e.joinAfter = true
 	end 'joinAfter'
-	if (e.joinBefore or e.joinAfter) and e.kind != ElemKind.literal and e.kind != ElemKind.token then throw Problem.joinNotToken(e.line)
+	if (e.joinBefore or e.joinAfter) and e.kind() != ElemKind.literal and e.kind() != ElemKind.token then throw Problem.joinNotToken(e.line)
 	// A brace after an element is its action; one followed by ? is the predicate that starts the next element.
 	if p.cur().kind == TokKind.brace and not (p.peek().kind == TokKind.punct and p.peek().text == "?") 'action'
 		let a = p.next()
-		if e.kind == ElemKind.predicate or (e.kind == ElemKind.group and e.label == "") then throw Problem.actionPlace(a.line, name: a.text.trim().clone())
-		e.action = a.text.trim().clone()
+		if e.kind() == ElemKind.predicate or (e.kind() == ElemKind.group and not e.label.isSome()) then throw Problem.actionPlace(a.line, name: a.text.trim().clone())
+		e.action = Option.some(a.text.trim().clone())
 	end 'action'
 	if p.cur().kind == TokKind.punct and (p.cur().text == "?" or p.cur().text == "*" or p.cur().text == "+") then e.suffix = p.next().text.byteAt(0)
 	return p.g.addElem(e)

@@ -2,8 +2,6 @@
 // the conditions, the forms with their operands, where the VEX twins go, the forms whose twins are also 256-bit, the
 // choices and the sequences. The registers are x64's of the target table.
 
-let hexBase = 16
-
 // Kind is what an operand is.
 enum Kind
 	reg
@@ -42,11 +40,11 @@ enum Field
 	vvvv
 end 'Field'
 
-// fieldNumber is the number of an operand's field, as a message names it, 0 for none.
+// fieldNumber is the number of an operand's field, as a message names it, of an operand the check has put in one.
 function fieldNumber(field Option with Field) returns Count
 	return match field 'field'
 		some(given) gives numberOf(given)
-		none gives 0
+		none gives panic("x64: the field number of an operand in no field")
 	end 'field'
 end 'fieldNumber'
 
@@ -149,11 +147,11 @@ type Operand
 	var byteReg as bool
 	var vector as bool
 	var access as Option with insn.Access
-	var scale as FullRangeInt
+	var scale as Option with FullRangeInt
 
 	// xmm is an xmm register operand.
 	static function xmm(consumes name String, field Field, access insn.Access) returns Operand
-		return Operand{name: name, kind: Kind.reg, field: Option.some(field), byteReg: false, vector: true, access: Option.some(access), scale: 0}
+		return Operand{name: name, kind: Kind.reg, field: Option.some(field), byteReg: false, vector: true, access: Option.some(access), scale: Option.none}
 	end 'xmm'
 
 	// read is an operand row.
@@ -174,9 +172,7 @@ type Operand
 			rel32 gives Kind.rel32
 			cond gives Kind.cond
 		end 'kind'
-		var scale = 0 as FullRangeInt
-		let sc = row.column(6)
-		if sc != tsv.noneCell then scale = try tsv.integer(sc, line: row.line)
+		let scale = try tsv.optionalInteger(row.column(6), line: row.line)
 		return Operand{name: row.column(2), kind: kind, field: try readField(row.column(4), line: row.line), byteReg: kindWord == KindWord.byteReg, vector: kindWord == KindWord.xmm, access: try insn.readAccess(row.column(5), line: row.line), scale: scale}
 	end 'read'
 
@@ -499,7 +495,7 @@ function readForm(row tsv.Row) returns Form throws insn.Problem
 		f.modrm = Option.some(ModRm.operands)
 	end 'operands' else if m.byteLength() == 2 and m.byteAt(0) == slashByte and ascii.isDigit(m.byteAt(1)) 'digit'
 		f.modrm = Option.some(ModRm.digit)
-		f.digit = try (m.byteAt(1) - zeroByte) as Count otherwise panic("x64: a digit below 0")
+		f.digit = try ascii.valueOf(m.sliceBytes(1, endPos: 2), base: ascii.decimalBase) otherwise panic("x64: a digit that is none")
 	end 'digit' else if m != tsv.noneCell 'unknown'
 		throw insn.Problem.at(arch, line: row.line, what: "{m} is no ModRM byte")
 	end 'unknown'
@@ -529,17 +525,12 @@ end 'readVex'
 
 let slashByte = 47 as Byte
 
-let zeroByte = 48 as Byte
-
 // hexBytes are a cell's bytes, each two hexadecimal digits, none where it is tsv.noneCell.
 function hexBytes(cell String, line Count) returns Bytes throws insn.Problem
 	var out = Bytes.create(0)
 	for w in tsv.words(cell) 'words'
 		if w.byteLength() != 2 then throw insn.Problem.at(arch, line: line, what: "{w} is no byte")
-		match ascii.valueOf(w, base: hexBase) 'byte'
-			some(value) then out.push(value)
-			none then throw insn.Problem.at(arch, line: line, what: "{w} is no byte")
-		end 'byte'
+		out.push(try ascii.valueOf(w, base: ascii.hexBase) otherwise throw insn.Problem.at(arch, line: line, what: "{w} is no byte"))
 	end 'words'
 	return out
 end 'hexBytes'

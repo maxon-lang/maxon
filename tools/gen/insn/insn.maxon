@@ -14,29 +14,25 @@ export function tablePath(arch Arch) returns String
 	return "maxon-bin/backend/{arch.name}.tsv"
 end 'tablePath'
 
-// Problem is what stopped an instruction table's generator: a row of the table that it cannot make code of, at its line,
-// or 0 for the table as a whole; a cell of a row; a file; or the target table.
+// Problem is what stopped an instruction table's generator: a row of the table that it cannot make code of, at its line;
+// the table as a whole; a cell of a row; a file; or the target table.
 export union Problem implements Error
 	at(arch Arch, line Count, what String)
+	whole(arch Arch, what String)
 	cell(arch Arch, error tsv.CellError)
 	file(error output.FileError)
 	target(error target.TargetError)
 
 	export function text() returns String
 		return match self 'problem'
-			at(arch, line, what) gives "{tablePath(arch)}{lineText(line)}: {what}"
+			at(arch, line, what) gives "{tablePath(arch)}:{line}: {what}"
+			whole(arch, what) gives "{tablePath(arch)}: {what}"
 			cell(arch, error) gives "{tablePath(arch)}:{error.text()}"
 			file(error) gives error.text()
 			target(error) gives error.text()
 		end 'problem'
 	end 'text'
 end 'Problem'
-
-// lineText is the line a message names after the table, none for 0.
-function lineText(line Count) returns String
-	if line == 0 then return ""
-	return ":{line}"
-end 'lineText'
 
 // Generated is what an architecture's generator makes of its table's text: its outputs, or the problem that refuses it.
 export union Generated
@@ -180,7 +176,7 @@ export type EffectsSeen
 	// check refuses a table in which no form has an effect or every form does, which says that a column is wrong.
 	export function check(arch Arch) throws Problem
 		for effect in Effect.allCases 'effects'
-			if not anyForm.has(effect) or everyForm.has(effect) then throw Problem.at(arch, line: 0, what: "{effect.name} is true of no form or of every form")
+			if not anyForm.has(effect) or everyForm.has(effect) then throw Problem.whole(arch, what: "{effect.name} is true of no form or of every form")
 		end 'effects'
 	end 'check'
 end 'EffectsSeen'
@@ -305,9 +301,9 @@ export type Form
 	export function registerParam(register String, access Option with Access, vector bool) returns isa.ShapeParam
 		match access 'access'
 			some(given) then return match given 'given'
-				read gives isa.ShapeParam.make(register.clone(), role: isa.Role.use, letter: useLetter(register), vector: vector, ty: "")
-				write gives isa.ShapeParam.make(register.clone(), role: isa.Role.def, letter: "a", vector: vector, ty: "")
-				readWrite gives isa.ShapeParam.make(register.clone(), role: isa.Role.reuse, letter: "b", vector: vector, ty: "")
+				read gives isa.ShapeParam.register(register.clone(), role: isa.Role.use, letter: useLetter(register), vector: vector)
+				write gives isa.ShapeParam.register(register.clone(), role: isa.Role.def, letter: "a", vector: vector)
+				readWrite gives isa.ShapeParam.register(register.clone(), role: isa.Role.reuse, letter: "b", vector: vector)
 			end 'given'
 			none then panic("{name}: register {register} with no access")
 		end 'access'
@@ -320,14 +316,14 @@ export type Form
 	end 'rematerializable'
 
 	// checkAlloc refuses a form of the machine IR whose allocation columns contradict its operands or one another; remedy
-	// is what the refusal of a form no machine instruction holds says to do.
-	export function checkAlloc(arch Arch, file target.RegisterFile, remedy String) throws Problem
+	// is what the refusal of a form no machine instruction holds says to do, where the table has a way.
+	export function checkAlloc(arch Arch, file target.RegisterFile, remedy Option with String) throws Problem
 		var defs = 0 as Count
 		for r in registers 'registers'
 			if writes(r.access) then defs = try defs + 1 otherwise panic("insn: a count past a word")
 		end 'registers'
-		if defs > 1 then throw Problem.at(arch, line: line, what: "{name} writes two register operands, and a machine instruction defines one{remedy}")
-		if machineOperands() > maxMachineOperands then throw Problem.at(arch, line: line, what: "{name} has more register operands than a machine instruction holds{remedy}")
+		if defs > 1 then throw Problem.at(arch, line: line, what: remedied("{name} writes two register operands, and a machine instruction defines one", remedy: remedy))
+		if machineOperands() > maxMachineOperands then throw Problem.at(arch, line: line, what: remedied("{name} has more register operands than a machine instruction holds", remedy: remedy))
 		if call and ret then throw Problem.at(arch, line: line, what: "{name} is both a call and a return")
 		try checkFixed(arch, file: file, set: fixedUses)
 		try checkFixed(arch, file: file, set: fixedDefs)
@@ -385,6 +381,14 @@ export type Form
 	end 'machineForm'
 end 'Form'
 
+// remedied is a refusal followed by its remedy, where it has one.
+function remedied(what String, remedy Option with String) returns String
+	return match remedy 'remedy'
+		some(r) gives "{what}{r}"
+		none gives what.clone()
+	end 'remedy'
+end 'remedied'
+
 // Condition is a condition of the machine IR and the code of the architecture that tests it, at its line.
 export type Condition
 	export var name as String
@@ -401,7 +405,7 @@ export typealias Conditions = Array with Condition
 
 // checkConditionNames refuses a table whose conditions are not the machine IR's in order.
 export function checkConditionNames(arch Arch, conditions Conditions) throws Problem
-	if conditions.count() != isa.conditionNames.count() then throw Problem.at(arch, line: 0, what: "the table has {conditions.count()} conditions and the machine IR {isa.conditionNames.count()}")
+	if conditions.count() != isa.conditionNames.count() then throw Problem.whole(arch, what: "the table has {conditions.count()} conditions and the machine IR {isa.conditionNames.count()}")
 	for (i, c) in conditions.enumerated() 'conditions'
 		let name = try isa.conditionNames.get(i) otherwise panic("insn: a condition past the machine IR's")
 		if c.name != name then throw Problem.at(arch, line: c.line, what: "condition {i} is {c.name}, and MCond's case {i} is {name}")

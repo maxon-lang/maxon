@@ -159,14 +159,14 @@ type Analysis
 	function elemFirst(m Model, elem Count) returns Ids
 		let e = m.g.elem(elem)
 		var f = Ids.create(0)
-		if e.kind == ElemKind.literal or e.kind == ElemKind.token 'terminal'
+		if e.kind() == ElemKind.literal or e.kind() == ElemKind.token 'terminal'
 			f.push(one(term(terminal(m, elem: elem))))
-		end 'terminal' else if e.kind == ElemKind.rule 'rule'
-			f = ruleFirst(m.ruleNamed(e.text)).clone()
-		end 'rule' else if e.kind == ElemKind.predicate 'predicate'
+		end 'terminal' else if e.kind() == ElemKind.rule 'rule'
+			f = ruleFirst(m.ruleNamed(e.text())).clone()
+		end 'rule' else if e.kind() == ElemKind.predicate 'predicate'
 			f.push(0)
-		end 'predicate' else if e.kind == ElemKind.group 'group'
-			for a in e.group 'alts'
+		end 'predicate' else if e.kind() == ElemKind.group 'group'
+			for a in e.alts() 'alts'
 				f = union(f, b: seqFirst(m, elems: m.g.alt(a).elems))
 			end 'alts'
 		end 'group'
@@ -199,8 +199,8 @@ type Analysis
 				var loopNullable as bool
 				inner = union(firstOne(m, elem: e, nullable: loopNullable), b: cur)
 			end 'loop'
-			if el.kind == ElemKind.rule 'rule'
-				let r = m.ruleNamed(el.text)
+			if el.kind() == ElemKind.rule 'rule'
+				let r = m.ruleNamed(el.text())
 				for t in inner 'terms'
 					let at = try r * width + t otherwise panic("grammargen: a follow past a Count")
 					if not (try follow.get(at) otherwise panic("grammargen: no follow of rule {r}")) 'add'
@@ -208,8 +208,8 @@ type Analysis
 						changed = true
 					end 'add'
 				end 'terms'
-			end 'rule' else if el.kind == ElemKind.group 'group'
-				for a in el.group.clone() 'alts'
+			end 'rule' else if el.kind() == ElemKind.group 'group'
+				for a in el.alts() 'alts'
 					changed = walkFollow(m, elems: m.g.alt(a).elems, after: inner) or changed
 				end 'alts'
 			end 'group'
@@ -297,7 +297,7 @@ function analyze(mutates m Model) returns Analysis
 	for (r, rule) in m.g.rules.enumerated() 'rules'
 		for id in elemsUnder(m.g, alts: rule.alts) 'elems'
 			let e = m.g.elem(id)
-			if e.kind == ElemKind.rule and e.text != rule.name then try referenced.set(m.ruleNamed(e.text), value: true) otherwise panic("grammargen: no rule {e.text}")
+			if e.kind() == ElemKind.rule and e.text() != rule.name then try referenced.set(m.ruleNamed(e.text()), value: true) otherwise panic("grammargen: no rule {e.text()}")
 		end 'elems'
 	end 'rules'
 	// A rule no other rule references is where hand-written code starts parsing; the grammar cannot say what follows it
@@ -332,19 +332,18 @@ function leftRecursiveBody(mutates m Model, rule Count) returns Ids
 	for x in m.g.rule(rule).alts.clone() 'alts'
 		if isLeftRecursive(m.g, rule: rule, alt: x) 'tail'
 			let rest = try m.g.alt(x).elems.slice(1, endIndex: m.g.alt(x).elems.count()).toArray() otherwise panic("grammargen: a left recursion of nothing")
-			tails.push(m.g.addAlt(Alt.make(rest, line: 0)))
+			tails.push(m.g.addAlt(Alt.make(rest, line: m.g.alt(x).line)))
 		end 'tail' else 'operand'
 			operands.push(x)
 		end 'operand'
 	end 'alts'
-	var operandGroup = Elem.make(ElemKind.group, line: 0)
-	operandGroup.group = operands
-	var tailGroup = Elem.make(ElemKind.group, line: 0)
-	tailGroup.group = tails
+	let line = m.g.rule(rule).line
+	let operandGroup = Elem.make(Item.group(operands), line: line)
+	var tailGroup = Elem.make(Item.group(tails), line: line)
 	tailGroup.suffix = starByte
 	var elems = Ids.create(0)
 	elems.push(m.g.addElem(operandGroup))
 	elems.push(m.g.addElem(tailGroup))
-	b.push(m.g.addAlt(Alt.make(elems, line: 0)))
+	b.push(m.g.addAlt(Alt.make(elems, line: line)))
 	return b
 end 'leftRecursiveBody'

@@ -48,7 +48,7 @@ function emitTypes(consumes b String, t Table) returns String
 	var widths = Ints.create(0)
 	for f in t.forms 'forms'
 		for o in f.operands 'ops'
-			if o.kind == Kind.imm and not widths.contains(o.width) then widths.push(o.width)
+			if o.kind == Kind.imm and not widths.contains(o.bits().width) then widths.push(o.bits().width)
 		end 'ops'
 	end 'forms'
 	var w = b
@@ -82,11 +82,10 @@ end 'sorted'
 function emitConstants(consumes b String, t Table) returns String
 	var w = b
 	for c in t.constants 'constants'
-		if c.pattern 'pattern'
-			w = "{w}let {c.name} = 0x{c.bitsValue:X} as Arm64Bits\n\n"
-		end 'pattern' else 'integer'
-			w = "{w}let {c.name} = {c.value}\n\n"
-		end 'integer'
+		match c.value 'value'
+			integer(value) then w = "{w}let {c.name} = {value}\n\n"
+			bitPattern(bits) then w = "{w}let {c.name} = 0x{bits:X} as Arm64Bits\n\n"
+		end 'value'
 	end 'constants'
 	return w
 end 'emitConstants'
@@ -104,7 +103,7 @@ end 'emitConditions'
 // paramOf is the parameter of an operand.
 function paramOf(o Operand) returns insn.Param
 	if o.kind == Kind.reg then return insn.Param.make(o.name.clone(), ty: typeRegister.clone())
-	if o.kind == Kind.imm then return insn.Param.make(o.name.clone(), ty: immType(o.width))
+	if o.kind == Kind.imm then return insn.Param.make(o.name.clone(), ty: immType(o.bits().width))
 	if o.kind == Kind.mask or o.kind == Kind.word then return insn.Param.make(o.name.clone(), ty: insn.typeWide.clone())
 	if o.kind == Kind.cond then return insn.Param.make(o.name.clone(), ty: insn.typeCondition.clone())
 	return insn.Param.make(o.name.clone(), ty: insn.typeDisp.clone())
@@ -135,13 +134,13 @@ end 'call'
 
 // unitLow and unitHigh are the units a field of an operand holds: from 0 for an unsigned one, around 0 for a signed one.
 function unitLow(o Operand) returns FullRangeInt
-	if o.signed then return try 0 - power(try o.width - 1 otherwise panic("arm64: a field of no bits")) otherwise panic("arm64: a field past a word")
+	if o.signed then return try 0 - power(try o.bits().width - 1 otherwise panic("arm64: a field of no bits")) otherwise panic("arm64: a field past a word")
 	return 0
 end 'unitLow'
 
 function unitHigh(o Operand) returns FullRangeInt
-	if o.signed then return try power(try o.width - 1 otherwise panic("arm64: a field of no bits")) - 1 otherwise panic("arm64: a field past a word")
-	return try power(o.width) - 1 otherwise panic("arm64: a field past a word")
+	if o.signed then return try power(try o.bits().width - 1 otherwise panic("arm64: a field of no bits")) - 1 otherwise panic("arm64: a field past a word")
+	return try power(o.bits().width) - 1 otherwise panic("arm64: a field past a word")
 end 'unitHigh'
 
 // operandText is how a comment shows an operand.
@@ -152,12 +151,12 @@ end 'operandText'
 
 // fieldExpr is the Maxon of an operand's field, in place in the word.
 function fieldExpr(o Operand) returns String
-	if o.kind == Kind.reg then return "arm64RegisterField({o.name}, at: {o.at})"
-	if o.kind == Kind.imm then return "(({o.name} as Arm64Bits) shl {o.at})"
-	if o.kind == Kind.disp or o.kind == Kind.rel or o.kind == Kind.pageOffset then return "arm64UnitsField({o.name} as FullRangeInt, scale: {o.scale}, low: {unitLow(o)}, high: {unitHigh(o)}, bits: {o.width}, at: {o.at})"
-	if o.kind == Kind.mask then return "arm64LogicalField({o.name}, at: {o.at})"
-	if o.kind == Kind.cond and o.invert then return "((arm64ConditionCode({o.name}) xor arm64OppositeCondition) shl {o.at})"
-	if o.kind == Kind.cond then return "(arm64ConditionCode({o.name}) shl {o.at})"
+	if o.kind == Kind.reg then return "arm64RegisterField({o.name}, at: {o.bits().at})"
+	if o.kind == Kind.imm then return "(({o.name} as Arm64Bits) shl {o.bits().at})"
+	if o.kind == Kind.disp or o.kind == Kind.rel or o.kind == Kind.pageOffset then return "arm64UnitsField({o.name} as FullRangeInt, scale: {o.unitScale()}, low: {unitLow(o)}, high: {unitHigh(o)}, bits: {o.bits().width}, at: {o.bits().at})"
+	if o.kind == Kind.mask then return "arm64LogicalField({o.name}, at: {o.bits().at})"
+	if o.kind == Kind.cond and o.invert then return "((arm64ConditionCode({o.name}) xor arm64OppositeCondition) shl {o.bits().at})"
+	if o.kind == Kind.cond then return "(arm64ConditionCode({o.name}) shl {o.bits().at})"
 	if o.kind == Kind.address then return "arm64AddressField({o.name})"
 	panic("arm64: a word has no field")
 end 'fieldExpr'
@@ -212,7 +211,7 @@ function emitHolds(consumes b String, f Form) returns String
 		let name = "arm64{f.core.name}Holds"
 		var w = "{b}// {name} is whether the offset of {f.core.name} holds disp.\n"
 		w = "{w}export function {name}(disp FullRangeInt) returns bool\n"
-		return "{w}\treturn arm64HoldsUnits(disp, scale: {o.scale}, low: {unitLow(o)}, high: {unitHigh(o)})\nend '{name}'\n\n"
+		return "{w}\treturn arm64HoldsUnits(disp, scale: {o.unitScale()}, low: {unitLow(o)}, high: {unitHigh(o)})\nend '{name}'\n\n"
 	end 'ops'
 	return b
 end 'emitHolds'
@@ -248,7 +247,7 @@ function machineArgs(f Form) returns StringArray
 			var field = "imm"
 			if immediates > 0 then field = "aux"
 			immediates = try immediates + 1 otherwise panic("arm64: a count past a word")
-			args.push("try {field} as {immType(o.width)} otherwise panic(\"backend: the immediate of {f.core.name} does not fit it\")")
+			args.push("try {field} as {immType(o.bits().width)} otherwise panic(\"backend: the immediate of {f.core.name} does not fit it\")")
 		end 'imm' else if o.kind == Kind.cond 'cond'
 			args.push("cond")
 		end 'cond' else 'patched'
@@ -287,7 +286,7 @@ function emitFixups(consumes b String, t Table) returns String
 	var w = "{b}// arm64FixupKindOf is the kind of the fixup of the field a reference patches of a form.\n"
 	w = "{w}export function arm64FixupKindOf(form FormID) returns FixupKind\n\treturn match form 'form'\n"
 	for (i, f) in machineForms(t).enumerated() 'forms'
-		if f.fixup != "" then w = "{w}\t\t{try formBase + i otherwise panic("arm64: a FormID past a word")} gives FixupKind.{f.fixup}\n"
+		if f.fixup.isSome() then w = "{w}\t\t{try formBase + i otherwise panic("arm64: a FormID past a word")} gives FixupKind.{tsv.held(f.fixup, what: "fixup")}\n"
 	end 'forms'
 	w = "{w}\t\tdefault panic(\"backend: an arm64 form with no field a reference patches\")\n"
 	return "{w}\tend 'form'\nend 'arm64FixupKindOf'\n"

@@ -66,22 +66,37 @@ enum Dest
 end 'Dest'
 
 // Arm64 is how the arm64 kernel has a row of x64's: the same, with a value of its own, or not at all.
-enum Arm64
+union Arm64
 	same
-	differs
+	differs(value Count)
 	lacks
+
+	function isSame() returns bool
+		return match self 'arm64'
+			same gives true
+			differs(value) gives false
+			lacks gives false
+		end 'arm64'
+	end 'isSame'
+
+	// differing is the arm64 kernel's own value, none where it has the same or none.
+	function differing() returns Option with Count
+		return match self 'arm64'
+			differs(value) gives Option.some(value)
+			same or
+			lacks gives Option.none
+		end 'arm64'
+	end 'differing'
 end 'Arm64'
 
 // Const is a named number (a const or an arm64 row): its value, in words unless plain, the files it is written to, and its
 // value on the arm64 kernel.
 type Const
-	var line as Count
 	var name as String
 	var value as Count
 	var plain as bool
 	var to as Dests
 	var arm64 as Arm64
-	var arm64Value as Count
 	var doc as String
 
 	// fromRow reads a const row.
@@ -91,14 +106,12 @@ type Const
 		let to = try Dests.fromRow(row, at: 4)
 		let arm64Cell = row.column(5)
 		var arm64 = Arm64.same
-		var arm64Value = 0 as Count
 		if arm64Cell == lacksWord 'lacks'
 			arm64 = Arm64.lacks
 		end 'lacks' else if arm64Cell != tsv.noneCell 'differs'
-			arm64 = Arm64.differs
-			arm64Value = try row.number(5)
+			arm64 = Arm64.differs(try row.number(5))
 		end 'differs'
-		return Const{line: row.line, name: row.column(1), value: value, plain: plain, to: to, arm64: arm64, arm64Value: arm64Value, doc: row.column(6)}
+		return Const{name: row.column(1), value: value, plain: plain, to: to, arm64: arm64, doc: row.column(6)}
 	end 'fromRow'
 
 	// fromArm64Row reads an arm64 row, a number that only the arm64 kernel has.
@@ -106,17 +119,17 @@ type Const
 		let value = try row.number(2)
 		let plain = try row.choice(3, first: plainWord, second: wordsWord)
 		let to = try Dests.fromRow(row, at: 4)
-		return Const{line: row.line, name: row.column(1), value: value, plain: plain, to: to, arm64: Arm64.same, arm64Value: 0, doc: row.column(5)}
+		return Const{name: row.column(1), value: value, plain: plain, to: to, arm64: Arm64.same, doc: row.column(5)}
 	end 'fromArm64Row'
 
 	// made is a row of the event entry's layout as the runtime's file writes it.
 	static function made(consumes name String, words Count, consumes doc String) returns Const
-		return Const{line: 0, name: name, value: words, plain: false, to: Dests.runtimeOnly(), arm64: Arm64.same, arm64Value: 0, doc: doc}
+		return Const{name: name, value: words, plain: false, to: Dests.runtimeOnly(), arm64: Arm64.same, doc: doc}
 	end 'made'
 
 	// renamed is a row under another name, as plain or not, with another value and doc.
 	static function renamed(c Const, consumes name String, value Count, plain bool, consumes doc String) returns Const
-		return Const{line: c.line, name: name, value: value, plain: plain, to: c.to.clone(), arm64: c.arm64, arm64Value: c.arm64Value, doc: doc}
+		return Const{name: name, value: value, plain: plain, to: c.to.clone(), arm64: c.arm64.clone(), doc: doc}
 	end 'renamed'
 
 	// bytes is the value in bytes.
@@ -133,39 +146,34 @@ typealias Consts = Array with Const
 type EntryRow
 	var line as Count
 	var name as String
-	var windowsHas as bool
-	var windows as Count
-	var elsewhereHas as bool
-	var elsewhere as Count
+	var windows as Option with Count
+	var elsewhere as Option with Count
 	var doc as String
 
 	static function fromRow(row tsv.Row) returns EntryRow throws tsv.CellError
-		let windowsHas = row.column(2) != tsv.noneCell
-		let elsewhereHas = row.column(3) != tsv.noneCell
-		var windows = 0 as Count
-		if windowsHas then windows = try row.number(2)
-		var elsewhere = 0 as Count
-		if elsewhereHas then elsewhere = try row.number(3)
-		return EntryRow{line: row.line, name: row.column(1), windowsHas: windowsHas, windows: windows, elsewhereHas: elsewhereHas, elsewhere: elsewhere, doc: row.column(4)}
+		return EntryRow{line: row.line, name: row.column(1), windows: try placeOf(row, at: 2), elsewhere: try placeOf(row, at: 3), doc: row.column(4)}
 	end 'fromRow'
 
 	// same is whether the row has one place on every system.
 	function same() returns bool
-		return windowsHas == elsewhereHas and windows == elsewhere
+		return match windows 'windows'
+			some(w) gives elsewhere.isSome() and elsewhere.clone().unwrap() == w
+			none gives not elsewhere.isSome()
+		end 'windows'
 	end 'same'
 
-	// has is whether a system's entry has the field.
-	function has(windowsSystem bool) returns bool
-		return windowsHas if windowsSystem else elsewhereHas
-	end 'has'
-
-	// words is the row's place on a system that has it.
-	function words(windowsSystem bool) returns Count
-		return windows if windowsSystem else elsewhere
-	end 'words'
+	// place is the row's place on a system, none where its entry lacks the field.
+	function place(windowsSystem bool) returns Option with Count
+		return windows.clone() if windowsSystem else elsewhere.clone()
+	end 'place'
 end 'EntryRow'
 
 typealias EntryRows = Array with EntryRow
+
+function placeOf(row tsv.Row, at Count) returns Option with Count throws tsv.CellError
+	if row.column(at) == tsv.noneCell then return Option.none
+	return Option.some(try row.number(at))
+end 'placeOf'
 
 // Import is a libSystem function, and for a variadic one the words it takes in registers.
 type Import
@@ -190,11 +198,15 @@ type Table
 	var arm64Only as Consts
 	var entry as EntryRows
 	var imports as Imports
-	var wordBytes as Count
 
 	static function empty() returns Table
-		return Table{consts: Consts.create(0), arm64Only: Consts.create(0), entry: EntryRows.create(0), imports: Imports.create(0), wordBytes: 0}
+		return Table{consts: Consts.create(0), arm64Only: Consts.create(0), entry: EntryRows.create(0), imports: Imports.create(0)}
 	end 'empty'
+
+	// wordBytes is the size of a word, which parseTable has found.
+	function wordBytes() returns Count
+		return try wordBytesOf(consts) otherwise panic("abi: a table with no size of a word")
+	end 'wordBytes'
 
 	// add reads a row of a kind the table has into the rows of its kind.
 	function add(mutates self, row tsv.Row, kind RowKind) throws tsv.CellError
@@ -212,12 +224,14 @@ export union TableError implements Error
 	cell(error tsv.CellError)
 	twice(line Count, name String)
 	noWordBytes
+	zeroWordBytes
 
 	export function text() returns String
 		return match self 'error'
 			cell(error) gives "{tablePath}:{error.text()}"
 			twice(line, name) gives "{tablePath}:{line}: {name} is declared twice"
 			noWordBytes gives "{tablePath} has no plain const row {wordBytesName}, which the words of the others are counted in"
+			zeroWordBytes gives "{tablePath}: the plain const row {wordBytesName} is 0, and a word is at least one byte"
 		end 'error'
 	end 'text'
 end 'TableError'
@@ -237,14 +251,18 @@ function parseTable(src String) returns Table throws TableError
 			throw TableError.cell(error)
 		end 'cell'
 	end 'rows'
-	var wordBytes = 0 as Count
-	for c in table.consts 'word'
-		if c.name == wordBytesName and c.plain then wordBytes = c.value
-	end 'word'
-	if wordBytes == 0 then throw TableError.noWordBytes
-	table.wordBytes = wordBytes
+	_ = try wordBytesOf(table.consts)
 	return table
 end 'parseTable'
+
+function wordBytesOf(consts Consts) returns Count throws TableError
+	for c in consts 'word'
+		if c.name != wordBytesName or not c.plain then continue 'word'
+		if c.value == 0 then throw TableError.zeroWordBytes
+		return c.value
+	end 'word'
+	throw TableError.noWordBytes
+end 'wordBytesOf'
 
 typealias NameSet = Set with String
 

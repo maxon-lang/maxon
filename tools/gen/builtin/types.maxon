@@ -39,14 +39,14 @@ let byteBufferAs = "ByteArray"
 
 // TypeExpr is a type as a cell writes it: a name, given arguments when the name is generic. A typealias of the table that has
 // a brand is written by its name and read as its type, which is where the row wears its brand: brand is the field of
-// Builtins that holds it, or empty.
+// Builtins that holds it, none for a type of no brand.
 export type TypeExpr
 	export var name as String
 	export var args as TypeExprs
-	export var brand as String
+	export var brand as Option with String
 
 	static function named(consumes name String) returns TypeExpr
-		return TypeExpr{name: name, args: TypeExprs.create(0), brand: ""}
+		return TypeExpr{name: name, args: TypeExprs.create(0), brand: Option.none}
 	end 'named'
 end 'TypeExpr'
 
@@ -55,19 +55,20 @@ export typealias TypeExprs = Array with TypeExpr
 // Param is a parameter of a built-in: its convention, its name and its type. labelled is a parameter that a call names with
 // its label even where it is the first, written `name:`; mayOmitLabel one after the first that a call may name by its place
 // too, written `name?`. defaultCase is the case of an enum parameter that a call leaving the argument out gives, written
-// `= case`, or empty. byteBuffer and anyArray are parameters written byteBufferType and anyArrayType.
+// `= case`, none for a parameter a call always gives. byteBuffer and anyArray are parameters written byteBufferType and
+// anyArrayType.
 export type Param
 	export var conv as String
 	export var name as String
 	export var ty as TypeExpr
 	export var labelled as bool
 	export var mayOmitLabel as bool
-	export var defaultCase as String
+	export var defaultCase as Option with String
 	export var byteBuffer as bool
 	export var anyArray as bool
 
 	static function make(consumes conv String, consumes name String, consumes ty TypeExpr, labelled bool, mayOmitLabel bool, byteBuffer bool, anyArray bool) returns Param
-		return Param{conv: conv, name: name, ty: ty, labelled: labelled, mayOmitLabel: mayOmitLabel, defaultCase: "", byteBuffer: byteBuffer, anyArray: anyArray}
+		return Param{conv: conv, name: name, ty: ty, labelled: labelled, mayOmitLabel: mayOmitLabel, defaultCase: Option.none, byteBuffer: byteBuffer, anyArray: anyArray}
 	end 'make'
 end 'Param'
 
@@ -94,30 +95,45 @@ export union TypeError implements Error
 	end 'text'
 end 'TypeError'
 
-// Cut is a text split at the first place a separator is, as Go's strings.Cut: before and after it, or the whole text before
+// Cut is a text split at the first place a separator is: before it, the whole text where it is not found, and after it, none
 // where it is not found.
 type Cut
 	var before as String
-	var after as String
-	var found as bool
+	var after as Option with String
 
 	static function of(text String, separator String) returns Cut
 		let n = text.byteLength()
 		for at in 0 upto n 'places'
 			let rest = text.sliceBytes(at, endPos: n)
-			if rest.startsWith(separator) then return Cut{before: text.sliceBytes(0, endPos: at).clone(), after: tsv.withoutPrefix(rest, prefix: separator), found: true}
+			if rest.startsWith(separator) then return Cut{before: text.sliceBytes(0, endPos: at).clone(), after: Option.some(tsv.withoutPrefix(rest, prefix: separator))}
 		end 'places'
-		return Cut{before: text.clone(), after: "", found: false}
+		return Cut{before: text.clone(), after: Option.none}
 	end 'of'
+
+	// rest is the text after the separator, which the caller knows the text has.
+	function rest() returns String
+		return match after 'after'
+			some(text) gives text.clone()
+			none gives panic("builtin: {output.quoted(before)} has no separator to cut at")
+		end 'after'
+	end 'rest'
 end 'Cut'
+
+// filled is whether an option holds a text that is not empty.
+function filled(o Option with String) returns bool
+	return match o 'o'
+		some(text) gives text != ""
+		none gives false
+	end 'o'
+end 'filled'
 
 // parseType reads a type cell, a typealias of the aliases that has a brand read as its type.
 export function parseType(text String, aliases TypeAliases) returns TypeExpr throws TypeError
 	let parts = Cut.of(tsv.trimmed(text), separator: withSeparator)
 	if parts.before == "" or parts.before.contains(wordSeparator) then throw TypeError.notName(text.clone())
-	if not parts.found 'plain'
+	if not parts.after.isSome() 'plain'
 		for a in aliases 'aliases'
-			if a.name != parts.before or a.brand == "" then continue 'aliases'
+			if a.name != parts.before or not a.brand.isSome() then continue 'aliases'
 			var branded = try parseType(a.ty, aliases: aliases)
 			branded.brand = a.brand.clone()
 			return branded
@@ -125,11 +141,12 @@ export function parseType(text String, aliases TypeAliases) returns TypeExpr thr
 		return TypeExpr.named(parts.before.clone())
 	end 'plain'
 	var t = TypeExpr.named(parts.before.clone())
-	if not parts.after.startsWith(argumentsOpen) 'one'
-		t.args.push(try parseType(parts.after, aliases: aliases))
+	let after = parts.rest()
+	if not after.startsWith(argumentsOpen) 'one'
+		t.args.push(try parseType(after, aliases: aliases))
 		return t
 	end 'one'
-	let inner = tsv.withoutPrefix(parts.after, prefix: argumentsOpen)
+	let inner = tsv.withoutPrefix(after, prefix: argumentsOpen)
 	if not inner.endsWith(argumentsClose) then throw TypeError.unclosed(text.clone())
 	for a in tsv.withoutSuffix(inner, suffix: argumentsClose).split(argumentSeparator) 'args'
 		t.args.push(try parseType(a, aliases: aliases))
@@ -140,7 +157,7 @@ end 'parseType'
 // parseParam reads a parameter cell: a signature, and the case it defaults to after defaultSeparator.
 export function parseParam(text String, aliases TypeAliases) returns Param throws TypeError
 	let parts = Cut.of(text, separator: defaultSeparator)
-	if parts.found and parts.after == "" then throw TypeError.noDefault(parts.before.clone())
+	if tsv.holds(parts.after, text: "") then throw TypeError.noDefault(parts.before.clone())
 	var p = try parseSignature(parts.before, aliases: aliases)
 	p.defaultCase = parts.after.clone()
 	return p
@@ -149,15 +166,15 @@ end 'parseParam'
 // parseSignature reads `convention name Type`, the convention left out where it is let.
 export function parseSignature(text String, aliases TypeAliases) returns Param throws TypeError
 	let first = Cut.of(text, separator: wordSeparator)
-	if not first.found then throw TypeError.notParam(text.clone())
+	if not first.after.isSome() then throw TypeError.notParam(text.clone())
 	var conv = letConvention.clone()
 	var label = first.before.clone()
-	var tyText = first.after.clone()
-	let second = Cut.of(first.after, separator: wordSeparator)
-	if second.found and conventions.contains(first.before) 'convention'
+	var tyText = first.rest()
+	let second = Cut.of(tyText, separator: wordSeparator)
+	if second.after.isSome() and conventions.contains(first.before) 'convention'
 		conv = first.before.clone()
 		label = second.before.clone()
-		tyText = second.after.clone()
+		tyText = second.rest()
 	end 'convention'
 	let labelled = label.endsWith(labelledSuffix)
 	var name = tsv.withoutSuffix(label, suffix: labelledSuffix)

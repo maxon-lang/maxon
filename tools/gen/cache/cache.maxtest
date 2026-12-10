@@ -35,7 +35,7 @@ function generated(src String, roots String) returns String
 	let files = try g.run() otherwise (error) 'refused'
 		panic("{output.quoted(src)} is refused: {error.text()}")
 	end 'refused'
-	return (try files.get(layerOf("ast")) otherwise panic("no file of ast")).clone()
+	return tsv.held(try files.get(layerOf("ast")) otherwise panic("no layer of ast"), what: "file of ast")
 end 'generated'
 
 function expectRefusal(src String, roots String, says String)
@@ -59,23 +59,23 @@ test 'a declaration is refused at its line'
 end 'a declaration is refused at its line'
 
 test 'the scans read a line as the regular expressions did'
-	let t = typeHeader("export union U uses A, B implements Error")
-	if not t.matched or t.kind != DeclKind.unionDecl or t.name != "U" or t.rest != "A, B" then panic("the uses of a union that implements are not read")
+	let t = typeHeader("export union U uses A, B implements Error").unwrap()
+	if t.kind != DeclKind.unionDecl or t.name != "U" or t.rest != "A, B" then panic("the uses of a union that implements are not read")
 	// implements with no space after it is no clause: the parameters run to the line's end.
-	if typeHeader("type T uses A implements").rest != "A implements" then panic("implements with no space after it ends the parameters")
-	if typeHeader("type T(").matched then panic("a name followed by no clause is taken")
-	if not typeHeader("enum E").matched then panic("a bare enum is not read")
-	let a = aliasHeader("typealias N = int(0 to 9)")
-	if not a.matched or a.name != "N" or a.rest != "int(0 to 9)" then panic("an alias is not read")
-	if aliasHeader("typealias N = ").matched then panic("an alias of nothing is taken")
-	let f = fieldLine("\texport var x as Array with (Count)")
-	if not f.matched or f.name != "x" or f.rest != "Array with (Count)" then panic("a field is not read")
-	if fieldLine("\t\tvar x as Count").matched then panic("a local is taken as a field")
-	let c = caseLine("\tpair(a A, b (B)) = 3")
-	if not c.matched or c.name != "pair" or c.rest != "a A, b (B)" or not c.raw then panic("a case's payload ends at the wrong parenthesis: {c.rest}")
-	let greedy = caseLine("\tone(a) = (b)")
+	if typeHeader("type T uses A implements").unwrap().rest != "A implements" then panic("implements with no space after it ends the parameters")
+	if typeHeader("type T(").isSome() then panic("a name followed by no clause is taken")
+	if not typeHeader("enum E").isSome() then panic("a bare enum is not read")
+	let a = aliasHeader("typealias N = int(0 to 9)").unwrap()
+	if a.name != "N" or a.rest != "int(0 to 9)" then panic("an alias is not read")
+	if aliasHeader("typealias N = ").isSome() then panic("an alias of nothing is taken")
+	let f = fieldLine("\texport var x as Array with (Count)").unwrap()
+	if f.name != "x" or f.rest != "Array with (Count)" then panic("a field is not read")
+	if fieldLine("\t\tvar x as Count").isSome() then panic("a local is taken as a field")
+	let c = caseLine("\tpair(a A, b (B)) = 3").unwrap()
+	if c.name != "pair" or c.rest != "a A, b (B)" or not c.raw then panic("a case's payload ends at the wrong parenthesis: {c.rest}")
+	let greedy = caseLine("\tone(a) = (b)").unwrap()
 	if greedy.rest != "a) = (b" or greedy.raw then panic("the payload is not the longest that the line's end follows: {greedy.rest}")
-	if caseLine("\tone(a) junk").matched then panic("a case with text after its payload is taken")
+	if caseLine("\tone(a) junk").isSome() then panic("a case with text after its payload is taken")
 	let parts = splitTop("a (B, C), d E")
 	if parts.count() != 2 then panic("a comma inside parentheses splits a payload")
 end 'the scans read a line as the regular expressions did'
@@ -100,7 +100,7 @@ function digestRun(src String, rows String) returns String throws CacheError
 	end 'table'
 	var g = Gen.make(w, table: table)
 	let files = try g.run()
-	return (try files.get(layerOf("ast")) otherwise panic("no file of ast")).clone()
+	return tsv.held(try files.get(layerOf("ast")) otherwise panic("no layer of ast"), what: "file of ast")
 end 'digestRun'
 
 function expectDigestRefusal(src String, rows String, says String)

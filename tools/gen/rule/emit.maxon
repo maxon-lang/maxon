@@ -117,7 +117,7 @@ function emitMayRaise(mutates b String, groups RuleSets, tables Tables)
 			let t = c.rule.pattern.clone()
 			let o = opAt(tables, i: t.op)
 			var test = "x.op == ir.Opcode.op{o.name}"
-			if t.cas != "" then test = "{test} and {caseTest(tables, t: t, instr: "x", equal: true)}"
+			if t.cas.isSome() then test = "{test} and {caseTest(tables, t: t, instr: "x", equal: true)}"
 			if seen.contains(test) then continue 'rules'
 			seen.push(test.clone())
 			n = plusOne(n)
@@ -184,10 +184,11 @@ function emitRule(mutates b String, s RuleSet, c Checked, i Count, v Term, table
 		b = "{b}\tout.kind = RewriteKind.rewriteToReg\n"
 		b = "{b}\tout.reg = {local(res.name)}\n"
 	end 'register' else if res.kind == TermKind.op 'instruction'
-		var dst = ""
+		var dst as Option with String
+		dst = Option.none
 		if opAt(tables, i: res.op).result.isSome() 'dst'
 			line(b, text: "let dst = {rootInstr}.dst")
-			dst = "dst"
+			dst = Option.some("dst")
 		end 'dst'
 		let ctor = try build(b, e: e, t: res, dst: dst, tables: tables)
 		b = "{b}\tout.instr = {ctor}\n"
@@ -236,30 +237,32 @@ end 'getter'
 // another.
 function caseTest(tables Tables, t Term, instr String, equal bool) returns String
 	let o = opAt(tables, i: t.op)
-	let x = operandAt(o.operands, i: enumAt(o))
-	let en = enumOf(tables, name: x.enumName)
+	let ei = enumAt(o)
+	if not ei.isSome() then panic("rule: {o.name} has no case to test")
+	let x = operandAt(o.operands, i: ei.unwrap())
+	let en = enumOf(tables, name: x.required(ir.OperandCell.enumName))
 	let compare = "==" if equal else "!="
-	return "{getter(o, x: x)}({instr}) {compare} ir.{en.name}.{output.lowerFirst(en.prefix)}{t.cas}"
+	return "{getter(o, x: x)}({instr}) {compare} ir.{en.name}.{output.lowerFirst(en.prefix)}{tsv.held(t.cas, what: "case")}"
 end 'caseTest'
 
 // matchRoot checks the variant v against e's rule, which binds its variables in e, then matches the instruction instr,
 // whose opcode is already the pattern's, against the rest of the pattern and the rule's condition.
 function matchRoot(mutates b String, mutates e Emitter, v Term, instr String, tables Tables) throws Problem
 	_ = try checkMatch(e.r, t: v, vars: e.vars, root: true, tg: e.tg, tables: tables)
-	if v.bind != "" then bindOrCompare(b, e: e, name: v.bind, expr: "{instr}.dst")
+	if v.bind.isSome() then bindOrCompare(b, e: e, name: tsv.held(v.bind, what: "binding"), expr: "{instr}.dst")
 	matchOp(b, e: e, t: v, instr: instr, tables: tables)
-	if e.r.cond != "" then reject(b, e: e, cond: "not ({try rewriteExpr(e.r, expr: e.r.cond, vars: e.vars, locals: true, open: e.tg.selects)})")
+	if e.r.cond.isSome() then reject(b, e: e, cond: "not ({try rewriteExpr(e.r, expr: tsv.held(e.r.cond, what: "condition"), vars: e.vars, locals: true, open: e.tg.selects)})")
 end 'matchRoot'
 
 // matchOp matches the instruction instr, whose opcode is already t's, against the rest of t.
 function matchOp(mutates b String, mutates e Emitter, t Term, instr String, tables Tables)
 	let o = opAt(tables, i: t.op)
-	if t.cas != "" then reject(b, e: e, cond: caseTest(tables, t: t, instr: instr, equal: false))
+	if t.cas.isSome() then reject(b, e: e, cond: caseTest(tables, t: t, instr: instr, equal: false))
 	for x in o.operands 'flags'
-		if x.flag == "" or not t.hasFlag(x.flag) then continue 'flags'
+		if not x.flag.isSome() or not t.hasFlag(x.required(ir.OperandCell.flag)) then continue 'flags'
 		var has = "{getter(o, x: x)}({instr})"
 		if x.kind != ir.Kind.flag then has = "ir.{output.lowerFirst(o.name)}Has{x.name}({instr})"
-		if t.flag(x.flag) then has = "not {has}"
+		if t.flag(x.required(ir.OperandCell.flag)) then has = "not {has}"
 		reject(b, e: e, cond: has)
 	end 'flags'
 	let pos = positionals(o)
@@ -286,7 +289,7 @@ function matchReg(mutates b String, mutates e Emitter, a Term, expr String, tabl
 	if a.kind == TermKind.aux then panic("rule: a register matched by {a.written()}")
 	let reg = e.temp("reg")
 	line(b, text: "let {reg} = {expr}")
-	if a.bind != "" then bindOrCompare(b, e: e, name: a.bind, expr: reg)
+	if a.bind.isSome() then bindOrCompare(b, e: e, name: tsv.held(a.bind, what: "binding"), expr: reg)
 	let def = e.temp("def")
 	let opName = opAt(tables, i: a.op).name.clone()
 	if e.tg.selects 'selects'
@@ -315,8 +318,8 @@ end 'matchAux'
 function auxRead(o ir.Op, x ir.Operand, instr String) returns String
 	let k = x.kind
 	if k == ir.Kind.int or k == ir.Kind.slot or k == ir.Kind.word or k == ir.Kind.symbol or k == ir.Kind.body or k == ir.Kind.datum or k == ir.Kind.frameBox or k == ir.Kind.block then return "{getter(o, x: x)}({instr})"
-	if k == ir.Kind.fail then return "{instr}.{x.field} as ir.BlockID"
-	if k == ir.Kind.text or k == ir.Kind.type or k == ir.Kind.callee or k == ir.Kind.table then return "{instr}.{x.field}"
+	if k == ir.Kind.fail then return "{instr}.{x.required(ir.OperandCell.field)} as ir.BlockID"
+	if k == ir.Kind.text or k == ir.Kind.type or k == ir.Kind.callee or k == ir.Kind.table then return "{instr}.{x.required(ir.OperandCell.field)}"
 	panic("rule: no pattern reads the operand {x.name}")
 end 'auxRead'
 
@@ -330,11 +333,11 @@ end 'absent'
 
 // build is the constructor call of a result's operation, after the instructions of its nested operations, each of which
 // defines a new register, are pushed to out.pre.
-function build(mutates b String, mutates e Emitter, t Term, dst String, tables Tables) returns String throws Problem
+function build(mutates b String, mutates e Emitter, t Term, dst Option with String, tables Tables) returns String throws Problem
 	let o = opAt(tables, i: t.op)
 	let pos = positionals(o)
 	var args = StringArray.create(0)
-	if dst != "" then args.push(dst.clone())
+	if dst.isSome() then args.push(tsv.held(dst, what: "destination"))
 	var at = 0 as Count
 	for x in o.operands 'operands'
 		var v = ""
@@ -344,10 +347,10 @@ function build(mutates b String, mutates e Emitter, t Term, dst String, tables T
 		end 'edges' else if k == ir.Kind.floats or k == ir.Kind.failure 'pools'
 			panic("rule: a result builds the call {o.name}, whose float signature or failure its function's pool holds")
 		end 'pools' else if k == ir.Kind.enum 'enum'
-			let en = enumOf(tables, name: x.enumName)
-			v = "ir.{en.name}.{output.lowerFirst(en.prefix)}{t.cas}"
+			let en = enumOf(tables, name: x.required(ir.OperandCell.enumName))
+			v = "ir.{en.name}.{output.lowerFirst(en.prefix)}{tsv.held(t.cas, what: "case")}"
 		end 'enum' else if k == ir.Kind.flag 'flag'
-			v = "true" if t.flag(x.flag) else "false"
+			v = "true" if t.flag(x.required(ir.OperandCell.flag)) else "false"
 		end 'flag' else 'positional'
 			if operandAt(pos, i: at).name != x.name then panic("rule: the positional operands are out of step at {x.name}")
 			if at >= t.args.count() 'absent'
@@ -377,11 +380,11 @@ function buildReg(mutates b String, mutates e Emitter, a Term, tables Tables) re
 	end 'variable'
 	if a.kind != TermKind.op then panic("rule: a register built from {a.written()}")
 	let n = e.temp("new")
-	let ctor = try build(b, e: e, t: a, dst: n, tables: tables)
+	let ctor = try build(b, e: e, t: a, dst: Option.some(n.clone()), tables: tables)
 	line(b, text: "let {n} = fn.newReg(ir.IrKind.kindScalar)")
 	line(b, text: "out.pre.push({ctor})")
-	if a.bind != "" 'binds'
-		e.madeNames.push(a.bind.clone())
+	if a.bind.isSome() 'binds'
+		e.madeNames.push(tsv.held(a.bind, what: "binding"))
 		e.madeLocals.push(n.clone())
 	end 'binds'
 	return n

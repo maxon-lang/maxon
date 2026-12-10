@@ -92,21 +92,21 @@ enum Role
 end 'Role'
 
 // Convention is how a call passes its arguments and results, and what it keeps (the header's convention row): of its
-// target, and of its system by name, empty for the internal one. Its optional registers are empty where the row has none.
+// target, and of its system by name, none for the internal one. Its optional registers are none where the row has none.
 type Convention
 	var target as String
 	var role as Role
-	var system as String
+	var system as Option with String
 	var prefix as String
 	var title as String
 	var doc as String
 	var args as StringArray
 	var floatArgs as StringArray
 	var result as String
-	var floatResult as String
-	var secondResult as String
-	var error as String
-	var number as String
+	var floatResult as Option with String
+	var secondResult as Option with String
+	var error as Option with String
+	var number as Option with String
 	var shadowBytes as Count
 	var variadicOnStack as bool
 	var calleeSaved as StringArray
@@ -115,14 +115,15 @@ type Convention
 	// fromRow reads a convention row, whose system is one its target runs among the systems read before it.
 	static function fromRow(row tsv.Row, systems Systems, lists NamedLists) returns Convention throws TableError
 		let target = row.column(1)
-		let system = row.text(2)
+		let system = row.optional(2)
 		let role = try Role.fromName(row.column(3)) otherwise throw TableError.cell(row.notWord(3, words: Role.allCaseNames))
 		let rolePrefix = role.rawValue
 		var prefix = rolePrefix.clone()
 		var title = rolePrefix.toLower()
-		if role == Role.internal and system != "" then throw TableError.internalSystem(row.line, system: system)
+		if role == Role.internal and system.isSome() then throw TableError.internalSystem(row.line, system: row.column(2))
 		if role != Role.internal 'system'
-			let display = try displayOfSystem(systems, target: target, system: system, line: row.line)
+			if not system.isSome() then throw TableError.systemUnnamed(row.line, role: role.name)
+			let display = try displayOfSystem(systems, target: target, system: row.column(2), line: row.line)
 			title = "{display} {rolePrefix.toLower()}"
 			prefix = "{display}{rolePrefix}"
 		end 'system'
@@ -136,7 +137,7 @@ type Convention
 		let floatArgs = try registerList(row, at: 5, target: target, lists: lists)
 		let calleeSaved = try registerList(row, at: 13, target: target, lists: lists)
 		let callerSaved = try registerList(row, at: 14, target: target, lists: lists)
-		return Convention{target: target.clone(), role: role, system: system, prefix: "{target}{prefix}", title: title, doc: row.column(15), args: args, floatArgs: floatArgs, result: row.text(6), floatResult: row.text(7), secondResult: row.text(8), error: row.text(9), number: row.text(10), shadowBytes: shadow, variadicOnStack: variadic, calleeSaved: calleeSaved, callerSaved: callerSaved}
+		return Convention{target: target.clone(), role: role, system: system, prefix: "{target}{prefix}", title: title, doc: row.column(15), args: args, floatArgs: floatArgs, result: row.column(6), floatResult: row.optional(7), secondResult: row.optional(8), error: row.optional(9), number: row.optional(10), shadowBytes: shadow, variadicOnStack: variadic, calleeSaved: calleeSaved, callerSaved: callerSaved}
 	end 'fromRow'
 end 'Convention'
 
@@ -146,7 +147,7 @@ typealias Conventions = Array with Convention
 type System
 	var target as String
 	var os as Os
-	var threadContext as String
+	var threadContext as Option with String
 	var compiled as bool
 
 	// fromRow reads a system row, whose system is among the oses.
@@ -155,7 +156,7 @@ type System
 		let compiled = try row.choice(4, first: yesWord, second: noWord) otherwise (error) 'compiled'
 			throw TableError.cell(error)
 		end 'compiled'
-		return System{target: row.column(1), os: os, threadContext: row.text(3), compiled: compiled}
+		return System{target: row.column(1), os: os, threadContext: row.optional(3), compiled: compiled}
 	end 'fromRow'
 end 'System'
 
@@ -202,11 +203,11 @@ type Target
 		for s in rows.systems 'systems'
 			if s.target == name then out.systems.push(s.clone())
 		end 'systems'
-		out.conventions.push(try conventionOf(rows.conventions, target: name, role: Role.internal, system: "", what: Role.internal.name))
+		out.conventions.push(try conventionOf(rows.conventions, target: name, role: Role.internal, system: Option.none, what: Role.internal.name))
 		for s in out.systems.clone() 'each'
-			out.conventions.push(try conventionOf(rows.conventions, target: name, role: Role.host, system: s.os.name, what: "{s.os.display} {Role.host.name}"))
+			out.conventions.push(try conventionOf(rows.conventions, target: name, role: Role.host, system: Option.some(s.os.name.clone()), what: "{s.os.display} {Role.host.name}"))
 			for c in rows.conventions 'syscall'
-				if c.target == name and c.role == Role.syscall and c.system == s.os.name then out.conventions.push(c.clone())
+				if c.target == name and c.role == Role.syscall and tsv.holds(c.system, text: s.os.name) then out.conventions.push(c.clone())
 			end 'syscall'
 		end 'each'
 		return out
@@ -216,9 +217,9 @@ end 'Target'
 typealias Targets = Array with Target
 
 // conventionOf is a target's convention of a role on a system, which it must have.
-function conventionOf(conventions Conventions, target String, role Role, system String, what String) returns Convention throws TableError
+function conventionOf(conventions Conventions, target String, role Role, system Option with String, what String) returns Convention throws TableError
 	for c in conventions 'conventions'
-		if c.target == target and c.role == role and c.system == system then return c.clone()
+		if c.target == target and c.role == role and tsv.sameText(c.system, b: system) then return c.clone()
 	end 'conventions'
 	throw TableError.noConvention(target.clone(), what: what.clone())
 end 'conventionOf'
@@ -238,6 +239,7 @@ end 'Table'
 export union TableError implements Error
 	cell(error tsv.CellError)
 	internalSystem(line Count, system String)
+	systemUnnamed(line Count, role String)
 	twice(line Count, kind String, name String)
 	noTarget(line Count, name String)
 	noSystem(line Count, name String)
@@ -250,6 +252,7 @@ export union TableError implements Error
 		return match self 'error'
 			cell(error) gives "{tablePath}:{error.text()}"
 			internalSystem(line, system) gives "{tablePath}:{line}: an internal convention runs on no system, but names {system}: write {tsv.noneCell}"
+			systemUnnamed(line, role) gives "{tablePath}:{line}: a {role} convention runs on a system: name its os"
 			twice(line, kind, name) gives "{tablePath}:{line}: the {kind} {name} is declared twice"
 			noTarget(line, name) gives "{tablePath}:{line}: {name} is no target of a target row above"
 			noSystem(line, name) gives "{tablePath}:{line}: {name} is no system of an os row above"

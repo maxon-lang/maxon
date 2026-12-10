@@ -5,8 +5,8 @@
 // classifyNodes decides which nodes are records, checks that a record holds only what a record can, and keeps where each
 // record's fields are.
 function classifyNodes(mutates m Model) throws Problem
-	for name in m.g.structs 'structs'
-		if not m.nodeByName.contains(name) then throw Problem.structNamesNothing(0, name: name.clone())
+	for s in m.g.structs 'structs'
+		if not m.nodeByName.contains(s.name) then throw Problem.structNamesNothing(s.line, name: s.name.clone())
 	end 'structs'
 	for s in m.ruleSets 'sets'
 		var records = 0 as Count
@@ -39,24 +39,19 @@ function isRecordNode(m Model, name String) returns bool
 end 'isRecordNode'
 
 // refersToRecord is whether a field type "*Node", "Set", or the element of "[]*Node" and "[]Set", is a record or a set of
-// records; name is its name and isList whether the type is a list of them.
-function refersToRecord(m Model, typ String, sets name String, sets isList bool) returns bool
+// records; isList is whether the type is a list of them.
+function refersToRecord(m Model, typ String, sets isList bool) returns bool
 	isList = typ.startsWith(listPrefix)
 	var elem = typ.sliceBytes(listPrefix.byteLength() if isList else 0, endPos: typ.byteLength())
 	if elem.startsWith(pointerPrefix) then elem = elem.sliceBytes(pointerPrefix.byteLength(), endPos: elem.byteLength())
-	name = ""
-	if isRecordNode(m, name: elem) or isRecordSet(m, name: elem) 'record'
-		name = elem.clone()
-		return true
-	end 'record'
+	if isRecordNode(m, name: elem) or isRecordSet(m, name: elem) then return true
 	isList = false
 	return false
 end 'refersToRecord'
 
 function isRecordType(m Model, typ String) returns bool
-	var name as String
 	var isList as bool
-	return refersToRecord(m, typ: typ, name: name, isList: isList)
+	return refersToRecord(m, typ: typ, isList: isList)
 end 'isRecordType'
 
 let listPrefix = "[]"
@@ -85,11 +80,9 @@ type FieldPlan
 	var word as Count
 	// lits are the texts a choice can be; its value is the index plus one, and 0 is none.
 	var lits as StringArray
-	// elem is the record type a node or a list of nodes holds.
-	var elem as String
 
 	static function make(f Count) returns FieldPlan
-		return FieldPlan{f: f, st: Storage.flag, bit: 0, lane: 0, word: 0, lits: StringArray.create(0), elem: ""}
+		return FieldPlan{f: f, st: Storage.flag, bit: 0, lane: 0, word: 0, lits: StringArray.create(0)}
 	end 'make'
 end 'FieldPlan'
 
@@ -123,10 +116,8 @@ let maxBlock = 16 as Count
 // allFields are the fields of a node: those of its sets' bases, outermost first, then its own.
 function allFields(m Model, node Count) returns Ids
 	var chain = Ids.create(0)
-	var s = m.node(node).set
-	while s != noID 'sets'
+	for s in setsOf(m, node: node) 'sets'
 		chain.insert(0, value: s)
-		s = m.set(s).parent
 	end 'sets'
 	var fields = Ids.create(0)
 	for c in chain 'chain'
@@ -147,12 +138,12 @@ end 'textKinds'
 
 function addTextKinds(g Grammar, elem Count, mutates tokens StringArray, mutates literals StringArray)
 	let e = g.elem(elem)
-	if e.kind == ElemKind.token 'token'
-		if not tokens.contains(e.text) then tokens.push(e.text.clone())
-	end 'token' else if e.kind == ElemKind.literal 'literal'
-		if not literals.contains(e.text) then literals.push(e.text.clone())
-	end 'literal' else if e.kind == ElemKind.group 'group'
-		for a in e.group 'alts'
+	if e.kind() == ElemKind.token 'token'
+		if not tokens.contains(e.text()) then tokens.push(e.text())
+	end 'token' else if e.kind() == ElemKind.literal 'literal'
+		if not literals.contains(e.text()) then literals.push(e.text())
+	end 'literal' else if e.kind() == ElemKind.group 'group'
+		for a in e.alts() 'alts'
 			for inner in g.alt(a).elems 'elems'
 				addTextKinds(g, elem: inner, tokens: tokens, literals: literals)
 			end 'elems'
@@ -170,12 +161,12 @@ function planOf(m Model, node Count) returns Plan throws Problem
 	for f in allFields(m, node: node) 'fields'
 		let field = m.field(f)
 		let at = field.line if field.line > nodeLine else nodeLine
-		if field.slot != "" 'slot'
+		if field.slot.isSome() 'slot'
 			slots = try slots + 1 otherwise panic("grammargen: more slots than a Count")
 			if slots > 1 then throw fieldProblem(m, node: node, field: f, line: at, problem: FieldProblem.secondSlot)
 			continue 'fields'
 		end 'slot'
-		if field.init != "" then throw fieldProblem(m, node: node, field: f, line: at, problem: FieldProblem.initialValue)
+		if field.init.isSome() then throw fieldProblem(m, node: node, field: f, line: at, problem: FieldProblem.initialValue)
 		var fp = FieldPlan.make(f)
 		var words = 1 as Count
 		if field.typ == "bool" 'bool'
@@ -211,10 +202,8 @@ function planOf(m Model, node Count) returns Plan throws Problem
 		end 'i128' else if field.typ == "Word" 'word'
 			fp.st = Storage.word
 		end 'word' else 'other'
-			var name as String
 			var isList as bool
-			if not refersToRecord(m, typ: field.typ, name: name, isList: isList) then throw fieldProblem(m, node: node, field: f, line: at, problem: FieldProblem.unheld(field.typ.clone()))
-			fp.elem = name
+			if not refersToRecord(m, typ: field.typ, isList: isList) then throw fieldProblem(m, node: node, field: f, line: at, problem: FieldProblem.unheld(field.typ.clone()))
 			fp.st = Storage.list if isList else Storage.node
 		end 'other'
 		if flags > maxFlags then throw fieldProblem(m, node: node, field: f, line: at, problem: FieldProblem.flags(flags))

@@ -9,17 +9,18 @@ export function instructionSet(file target.RegisterFile) returns isa.Instruction
 	var wides = StringArray.create(0)
 	for f in t.forms 'wide'
 		let wide = try wideTwinName(f, wide: t.wide)
-		if wide == "" then continue 'wide'
-		twins.push(try vexTwinName(f))
-		wides.push(output.lowerFirst(wide))
+		if not wide.isSome() then continue 'wide'
+		twins.push((try vexTwinName(f)).unwrap())
+		wides.push(output.lowerFirst(wide.unwrap()))
 	end 'wide'
 	var forms = isa.Forms.create(0)
 	for f in t.forms 'forms'
 		var m = try f.core.machineForm(arch, file: t.file, patchField: hasPatchField(f))
 		m.commutes = f.commutes
-		m.vexTwin = output.lowerFirst(try vexTwinName(f))
+		let vex = try vexTwinName(f)
+		if vex.isSome() then m.vexTwin = Option.some(output.lowerFirst(vex.unwrap()))
 		for (i, twin) in twins.enumerated() 'twins'
-			if twin == f.core.name then m.wideTwin = (try wides.get(i) otherwise panic("x64: a twin with no counterpart")).clone()
+			if twin == f.core.name then m.wideTwin = Option.some((try wides.get(i) otherwise panic("x64: a twin with no counterpart")).clone())
 		end 'twins'
 		forms.push(m)
 	end 'forms'
@@ -42,7 +43,7 @@ function shapes(t Table) returns isa.Shapes throws insn.Problem
 		var ps = isa.ShapeParams.create(0)
 		for p in shapeParams(head.first) 'params'
 			var q = p.clone()
-			if q.role == isa.Role.imm then q.ty = head.wide.clone()
+			if q.role == isa.Role.imm then q.ty = Option.some(head.wide.clone())
 			ps.push(q)
 		end 'params'
 		out.push(isa.Shape.make(c.name.clone(), form: c.name.clone(), choice: true, params: ps))
@@ -58,17 +59,17 @@ function shapeParams(f Form) returns isa.ShapeParams
 		if o.kind == Kind.reg 'reg'
 			out.push(f.core.registerParam(o.name, access: o.access, vector: o.vector))
 		end 'reg' else if o.kind == Kind.mem or o.kind == Kind.memIndex 'mem'
-			out.push(isa.ShapeParam.make("base", role: isa.Role.use, letter: f.core.useLetter("base"), vector: false, ty: ""))
-			if o.kind == Kind.memIndex then out.push(isa.ShapeParam.make("index", role: isa.Role.use, letter: f.core.useLetter("index"), vector: false, ty: ""))
-			out.push(isa.ShapeParam.make("disp", role: isa.Role.disp, letter: "", vector: false, ty: insn.typeDisp.clone()))
+			out.push(isa.ShapeParam.register("base", role: isa.Role.use, letter: f.core.useLetter("base"), vector: false))
+			if o.kind == Kind.memIndex then out.push(isa.ShapeParam.register("index", role: isa.Role.use, letter: f.core.useLetter("index"), vector: false))
+			out.push(isa.ShapeParam.typed("disp", role: isa.Role.disp, ty: insn.typeDisp.clone()))
 		end 'mem' else if o.kind == Kind.rip 'rip'
-			out.push(isa.ShapeParam.make(o.name.clone(), role: isa.Role.rip, letter: "", vector: false, ty: ""))
+			out.push(isa.ShapeParam.untyped(o.name.clone(), role: isa.Role.rip))
 		end 'rip' else if o.kind == Kind.rel32 'rel'
-			out.push(isa.ShapeParam.make(o.name.clone(), role: isa.Role.rel, letter: "", vector: false, ty: ""))
+			out.push(isa.ShapeParam.untyped(o.name.clone(), role: isa.Role.rel))
 		end 'rel' else if o.kind == Kind.cond 'cond'
-			out.push(isa.ShapeParam.make(o.name.clone(), role: isa.Role.cond, letter: "", vector: false, ty: ""))
+			out.push(isa.ShapeParam.untyped(o.name.clone(), role: isa.Role.cond))
 		end 'cond' else 'immediate'
-			out.push(isa.ShapeParam.make(o.name.clone(), role: isa.Role.imm, letter: "", vector: false, ty: Immediate.of(o.kind).ty.clone()))
+			out.push(isa.ShapeParam.typed(o.name.clone(), role: isa.Role.imm, ty: Immediate.of(o.kind).ty.clone()))
 		end 'immediate'
 	end 'ops'
 	return out

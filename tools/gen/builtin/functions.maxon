@@ -61,51 +61,52 @@ let entryFact = "entry"
 
 let lowerFact = "lower"
 
-// FunctionRow is a function row: the cells of a built-in function or method, a list's words apart, with its raw row's.
+// FunctionRow is a function row: the cells of a built-in function or method, a list's words apart, with its raw row's. A cell
+// or a fact that the row leaves out is none.
 export type FunctionRow
-	export var owner as String
+	export var owner as Option with String
 	export var name as String
 	export var isStatic as bool
-	export var receiver as String
+	export var receiver as Option with String
 	export var params as StringArray
-	export var result as String
-	export var generic as String
+	export var result as Option with String
+	export var generic as Option with String
 	export var bounds as StringArray
-	export var thrown as String
+	export var thrown as Option with String
 	export var intrinsic as String
 	export var lends as bool
 	export var place as bool
-	export var field as String
+	export var field as Option with String
 	export var checked as bool
 	export var ownsOperands as bool
 	export var mayOverlap as bool
 	export var runtimeOnly as bool
 	export var diverges as bool
 	export var needsAvx2 as bool
-	export var instead as String
+	export var instead as Option with String
 	export var raw as bool
-	export var rawSurface as Surface
+	export var rawSurface as Option with Surface
 	export var rawHidden as bool
-	export var requirement as String
-	export var count as String
-	export var measure as String
-	export var width as FullRangeInt
-	export var proven as String
-	export var spans as String
+	export var requirement as Option with String
+	export var count as Option with String
+	export var measure as Option with String
+	export var width as Option with FullRangeInt
+	export var proven as Option with String
+	export var spans as Option with String
 	export var whole as Ints
-	export var entry as String
-	export var lower as String
+	export var entry as Option with String
+	export var lower as Option with String
 	export var familyFacts as StringArray
 
 	static function fromRow(row tsv.Row, path String) returns FunctionRow throws FunctionError
-		var f = FunctionRow{owner: row.text(1), name: row.column(2), isStatic: false, receiver: "", params: paramList(row.column(4)), result: row.text(5), generic: "", bounds: StringArray.create(0), thrown: row.text(6), intrinsic: row.column(7), lends: false, place: false, field: "", checked: false, ownsOperands: false, mayOverlap: false, runtimeOnly: false, diverges: false, needsAvx2: false, instead: row.text(9), raw: false, rawSurface: Surface.none(), rawHidden: false, requirement: "", count: "", measure: "", width: 0, proven: "", spans: "", whole: Ints.create(0), entry: "", lower: "", familyFacts: StringArray.create(0)}
+		var f = FunctionRow{owner: row.optional(1), name: row.column(2), isStatic: false, receiver: Option.none, params: paramList(row.column(4)), result: row.optional(5), generic: Option.none, bounds: StringArray.create(0), thrown: row.optional(6), intrinsic: row.column(7), lends: false, place: false, field: Option.none, checked: false, ownsOperands: false, mayOverlap: false, runtimeOnly: false, diverges: false, needsAvx2: false, instead: row.optional(9), raw: false, rawSurface: Option.none, rawHidden: false, requirement: Option.none, count: Option.none, measure: Option.none, width: Option.none, proven: Option.none, spans: Option.none, whole: Ints.create(0), entry: Option.none, lower: Option.none, familyFacts: StringArray.create(0)}
 		let receiverCell = row.column(3)
 		if receiverCell != tsv.noneCell 'receiver'
 			let receiver = try Receiver.fromRawValue(receiverCell) otherwise throw FunctionError.cell(path.clone(), error: row.notWord(3, words: receiverWords()))
 			match receiver 'taken'
 				ofType then f.isStatic = true
 				mutates or
-				consumes then f.receiver = receiver.rawValue
+				consumes then f.receiver = Option.some(receiver.rawValue.clone())
 			end 'taken'
 		end 'receiver'
 		for w in tsv.words(row.column(8)) 'facts'
@@ -114,42 +115,75 @@ export type FunctionRow
 		return f
 	end 'fromRow'
 
-	// readFact reads a word of the facts cell. A word key=value whose key is no fact of a row says a parameter of the row's
-	// family (Lower), which loading holds to the family's parameter rows.
+	// readFact reads a word of the facts cell: a flag, or key=value. A word key=value whose key is no fact of a row says a
+	// parameter of the row's family (Lower), which loading holds to the family's parameter rows.
 	function readFact(mutates self, w String, row tsv.Row, path String) throws FunctionError
 		let fact = Cut.of(w, separator: factSeparator)
-		let key = fact.before
-		let value = fact.after
-		if key == checkedFact then checked = true
-		if key == ownsOperandsFact then ownsOperands = true
-		if key == mayOverlapFact then mayOverlap = true
-		if key == runtimeOnlyFact then runtimeOnly = true
-		if key == divergesFact then diverges = true
-		if key == needsAvx2Fact then needsAvx2 = true
-		if key == lendsFact then lends = true
-		if key == placeFact then place = true
-		if key == genericFact then generic = value.replace(boundSeparator, with: wordSeparator)
+		let key = fact.before.clone()
+		if not fact.after.isSome() 'flag'
+			if key == checkedFact then checked = true
+			if key == ownsOperandsFact then ownsOperands = true
+			if key == mayOverlapFact then mayOverlap = true
+			if key == runtimeOnlyFact then runtimeOnly = true
+			if key == divergesFact then diverges = true
+			if key == needsAvx2Fact then needsAvx2 = true
+			if key == lendsFact then lends = true
+			if key == placeFact then place = true
+			if flagFacts.contains(key) then return
+			throw FunctionError.fact(path.clone(), line: row.line, word: w.clone())
+		end 'flag'
+		if not filled(fact.after) then throw FunctionError.fact(path.clone(), line: row.line, word: w.clone())
+		let value = fact.rest()
+		if key == genericFact then generic = Option.some(value.replace(boundSeparator, with: wordSeparator))
 		if key == boundFact then bounds.push(value.replace(boundSeparator, with: wordSeparator))
-		if key == fieldFact then field = value.clone()
-		if key == requiresFact then requirement = value.clone()
-		if key == countFact then count = value.clone()
-		if key == measureFact then measure = value.clone()
-		if key == provenFact then proven = value.clone()
-		if key == spansFact then spans = value.clone()
-		if key == entryFact then entry = value.clone()
-		if key == lowerFact then lower = value.clone()
+		if key == fieldFact then field = Option.some(value.clone())
+		if key == requiresFact then requirement = Option.some(value.clone())
+		if key == countFact then count = Option.some(value.clone())
+		if key == measureFact then measure = Option.some(value.clone())
+		if key == provenFact then proven = Option.some(value.clone())
+		if key == spansFact then spans = Option.some(value.clone())
+		if key == entryFact then entry = Option.some(value.clone())
+		if key == lowerFact then lower = Option.some(value.clone())
 		if key == widthFact or key == wholeFact 'number'
 			let n = try tsv.integer(value, line: row.line) otherwise (error) 'integer'
 				throw FunctionError.cell(path.clone(), error: error)
 			end 'integer'
-			if key == widthFact then width = n
+			if key == widthFact then width = Option.some(n)
 			if key == wholeFact then whole.push(n)
 			return
 		end 'number'
-		if facts.contains(key) then return
-		if value == "" then throw FunctionError.fact(path.clone(), line: row.line, word: w.clone())
+		if valueFacts.contains(key) then return
 		familyFacts.push(w.clone())
 	end 'readFact'
+
+	// key is how a message names the row: its owner and its name, a free function's name after the dot alone.
+	export function key() returns String
+		return match owner 'owner'
+			some(ownerKey) gives "{ownerKey}.{name}"
+			none gives ".{name}"
+		end 'owner'
+	end 'key'
+
+	// methodOwner is the owner of a row that the caller knows is a method.
+	function methodOwner() returns String
+		return match owner 'owner'
+			some(ownerKey) gives ownerKey.clone()
+			none gives panic("builtin: {name} is a free function, where a method is wanted")
+		end 'owner'
+	end 'methodOwner'
+
+	// receiverConvention is how a method takes its receiver: let, where its receiver cell names no other convention.
+	function receiverConvention() returns String
+		return match receiver 'receiver'
+			some(conv) gives conv.clone()
+			none gives letConvention.clone()
+		end 'receiver'
+	end 'receiverConvention'
+
+	// changesSelf is whether the row mutates or consumes its receiver.
+	function changesSelf() returns bool
+		return tsv.holds(receiver, text: mutatesConvention) or tsv.holds(receiver, text: consumesConvention)
+	end 'changesSelf'
 end 'FunctionRow'
 
 export typealias Functions = Array with FunctionRow
@@ -195,12 +229,12 @@ export type FamilyParam
 
 	static function fromRow(row tsv.Row, path String) returns FamilyParam throws FunctionError
 		var p = FamilyParam{name: row.column(1), maxonType: row.column(2), choices: StringArray.create(0), expressions: StringArray.create(0)}
-		if facts.contains(p.name) then throw FunctionError.parameterFact(path.clone(), line: row.line, name: p.name.clone())
+		if flagFacts.contains(p.name) or valueFacts.contains(p.name) then throw FunctionError.parameterFact(path.clone(), line: row.line, name: p.name.clone())
 		for w in tsv.words(row.column(3)) 'values'
 			let value = Cut.of(w, separator: factSeparator)
-			if value.before == "" or value.after == "" or p.choices.contains(value.before) then throw FunctionError.parameterValue(path.clone(), line: row.line, word: w.clone())
+			if value.before == "" or not filled(value.after) or p.choices.contains(value.before) then throw FunctionError.parameterValue(path.clone(), line: row.line, word: w.clone())
 			p.choices.push(value.before.clone())
-			p.expressions.push(value.after.clone())
+			p.expressions.push(value.rest())
 		end 'values'
 		if p.choices.count() == 0 then throw FunctionError.parameterValue(path.clone(), line: row.line, word: row.column(3))
 		return p
@@ -221,8 +255,10 @@ end 'FunctionTables'
 
 export typealias Ints = Array with FullRangeInt
 
-// facts are the words a function row's facts may say, each before its value where it has one.
-let facts = [checkedFact, ownsOperandsFact, mayOverlapFact, runtimeOnlyFact, divergesFact, needsAvx2Fact, lendsFact, placeFact, genericFact, boundFact, fieldFact, requiresFact, countFact, measureFact, widthFact, provenFact, spansFact, wholeFact, entryFact, lowerFact]
+// flagFacts are the words a function row's facts may say alone, and valueFacts the ones they say before a value.
+let flagFacts = [checkedFact, ownsOperandsFact, mayOverlapFact, runtimeOnlyFact, divergesFact, needsAvx2Fact, lendsFact, placeFact]
+
+let valueFacts = [genericFact, boundFact, fieldFact, requiresFact, countFact, measureFact, widthFact, provenFact, spansFact, wholeFact, entryFact, lowerFact]
 
 // paramList is a cell of parameters apart by paramSeparator, a type's arguments in parentheses among them, none for tsv.noneCell.
 function paramList(text String) returns StringArray
@@ -328,7 +364,7 @@ function addRaw(mutates fs Functions, row tsv.Row, path String) throws FunctionE
 	end 'hidden'
 	var f = fs.pop()
 	f.raw = true
-	f.rawSurface = Surface.fromRow(row, at: 1)
+	f.rawSurface = Surface.ofRow(row, at: 1)
 	f.rawHidden = hidden
 	fs.push(f)
 end 'addRaw'

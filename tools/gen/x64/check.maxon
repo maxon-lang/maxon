@@ -67,7 +67,7 @@ function checkForm(f Form) throws insn.Problem
 		if o.kind != Kind.reg and o.field.isSome() and o.kind != Kind.mem and o.kind != Kind.memIndex and o.kind != Kind.rip then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: operand {o.name} is not a register and is in a field")
 		if o.kind == Kind.memIndex 'index'
 			_ = try scaleBits(o.scale, line: line)
-		end 'index' else if o.scale != 0 'scale'
+		end 'index' else if o.scale.isSome() 'scale'
 			throw insn.Problem.at(arch, line: line, what: "{f.core.name}: operand {o.name} has a scale and no index")
 		end 'scale'
 		if o.vector and (o.kind != Kind.reg or o.byteReg or o.isIn(Field.opcode)) then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: an xmm register is a register in the reg or r/m field, and never a byte register")
@@ -106,7 +106,7 @@ function checkAlloc(t Table, f Form) throws insn.Problem
 		if o.kind == Kind.reg and not o.access.isSome() then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: register {o.name} says nothing of whether it is read or written")
 		if o.kind != Kind.reg and o.access.isSome() then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: {o.name} is no register and has an access")
 	end 'ops'
-	try f.core.checkAlloc(arch, file: t.file, remedy: "")
+	try f.core.checkAlloc(arch, file: t.file, remedy: Option.none)
 	if hasPatchField(f) 'patched'
 		for o in f.operands 'ops'
 			if isImmediate(o.kind) then throw insn.Problem.at(arch, line: line, what: "{f.core.name} has an immediate after the field a reference patches")
@@ -177,7 +177,9 @@ function checkChoice(t Table, c Choice) throws insn.Problem
 		let f = try formByName(t.forms, name: name, line: line)
 		if not sameParams(paramsOf(withoutImmediate(f.operands)), b: firstParams) then throw insn.Problem.at(arch, line: line, what: "choice {c.name}: {name} takes other operands than {first.core.name}")
 		let k = try immediateKindOf(f, line: line)
-		if i == c.alternatives.count() - 1 and k != want then throw insn.Problem.at(arch, line: line, what: "choice {c.name}: its last alternative {name} does not hold every value of the choice")
+		let isLast = i == c.alternatives.count() - 1
+		if isLast and k != want then throw insn.Problem.at(arch, line: line, what: "choice {c.name}: its last alternative {name} does not hold every value of the choice")
+		if not isLast and not Immediate.of(k).bounds.isSome() then throw insn.Problem.at(arch, line: line, what: "choice {c.name}: {name} holds every value, and only its last alternative may")
 	end 'alternatives'
 end 'checkChoice'
 
@@ -209,8 +211,9 @@ end 'checkSequence'
 // checkTwins refuses a twin that does not stand where its legacy form does.
 function checkTwins(t Table) throws insn.Problem
 	for f in t.forms 'forms'
-		let name = try vexTwinName(f)
-		if name == "" then continue 'forms'
+		let twin = try vexTwinName(f)
+		if not twin.isSome() then continue 'forms'
+		let name = twin.unwrap()
 		let tw = try formByName(t.forms, name: name, line: f.core.line)
 		if f.core.machineOperands() != tw.core.machineOperands() or f.core.vectorMask() != tw.core.vectorMask() then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} and its twin {name} have other register operands")
 		if not f.core.effects.same(tw.core.effects) or f.core.fixedUses != tw.core.fixedUses or f.core.fixedDefs != tw.core.fixedDefs or f.core.clobbers != tw.core.clobbers then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} and its twin {name} have other effects")

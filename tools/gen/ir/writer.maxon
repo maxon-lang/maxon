@@ -72,15 +72,12 @@ function indented(text String) returns String
 	return out
 end 'indented'
 
-// failOperand is the operand of o that is its failure block, if it has one.
-function failOperand(o Op, sets at Count) returns bool
+// failOperand is the place among the operands of o of its failure block, none where it has none.
+function failOperand(o Op) returns Option with Count
 	for (i, x) in o.operands.enumerated() 'operands'
-		if x.kind != Kind.fail then continue 'operands'
-		at = i as Count
-		return true
+		if x.kind == Kind.fail then return Option.some(i as Count)
 	end 'operands'
-	at = 0
-	return false
+	return Option.none
 end 'failOperand'
 
 function operandAt(o Op, i Count) returns borrowed Operand
@@ -129,18 +126,25 @@ function defArm(o Op) returns String
 end 'defArm'
 
 function failArm(o Op) returns String
-	var at as Count
-	var body = "\t\treturn Option.none\n"
-	if failOperand(o, at: at) 'fails'
-		let x = operandAt(o, i: at)
-		body = "\t\treturn {maxonGetter(o, x: x)}(x)\n" if optional(x) else "\t\treturn Option.some({maxonGetter(o, x: x)}(x))\n"
+	let body = match consumes failOperand(o) 'fails'
+		some(at) gives failBody(o, x: operandAt(o, i: at))
+		none gives "\t\treturn Option.none\n"
 	end 'fails'
 	return "\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n{body}\tend '{maxonCase(o)}'\n"
 end 'failArm'
 
+// failBody is what the arm of failArm gives for the failure block x.
+function failBody(o Op, x Operand) returns String
+	if optional(x) then return "\t\treturn {maxonGetter(o, x: x)}(x)\n"
+	return "\t\treturn Option.some({maxonGetter(o, x: x)}(x))\n"
+end 'failBody'
+
+// canFailArm is the arm of an operation that has a failure block, which instrCanFail asks only those of.
 function canFailArm(o Op) returns String
-	var at as Count
-	_ = failOperand(o, at: at)
+	let at = match consumes failOperand(o) 'fails'
+		some(at) gives at
+		none panic("ir: {o.name} has no failure block, and is asked whether it can fail")
+	end 'fails'
 	let x = operandAt(o, i: at)
 	let body = "\t\treturn {maxonHas(o, x: x)}(x)\n" if optional(x) else "\t\treturn true\n"
 	return "\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n{body}\tend '{maxonCase(o)}'\n"
@@ -161,7 +165,7 @@ function regsArm(o Op, v String, work RegWork) returns String
 		let span = "{g}Start({v}), count: {g}Count({v})"
 		let line = match regClass(x) 'class'
 			none gives ""
-			one gives "\t\tout.push({g}({v}))\n" if reads else "\t\t{v}.{x.field} = renamedReg(names, r: {v}.{x.field})\n"
+			one gives "\t\tout.push({g}({v}))\n" if reads else "\t\t{v}.{x.required(OperandCell.field)} = renamedReg(names, r: {v}.{x.required(OperandCell.field)})\n"
 			run gives "\t\tf.regsInto({span}, out: out)\n" if reads else "\t\trenameRegs(args, start: {span}, names: names)\n"
 			cases gives "\t\tf.caseArgsInto({span}, out: out)\n" if reads else "\t\trenameCaseArgs(args, cases: cases, start: {span}, names: names)\n"
 		end 'class'

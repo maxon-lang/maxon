@@ -49,10 +49,11 @@ test 'a row the table cannot read is refused at its line'
 	Expect.contains(tableProblem("{smallTable()}import\tread\n"), needle: "an import row has 3 tab-separated columns, found 2", message: "a short row")
 	Expect.contains(tableProblem("{smallTable()}{smallArm64}"), needle: ":11: linuxSysMkdirat is declared twice", message: "a name twice")
 	Expect.contains(tableProblem(smallTable().replace("\tplain\truntime ir backend\t", with: "\twords\truntime ir backend\t")), needle: "has no plain const row wordBytes", message: "no word size")
+	Expect.equal(tableProblem(smallTable().replace("const\twordBytes\t8\t", with: "const\twordBytes\t0\t")), expected: "maxon-bin/backend/abi.tsv: the plain const row wordBytes is 0, and a word is at least one byte")
 end 'a row the table cannot read is refused at its line'
 
 // cellRefusals are cells of the small table, each written over by another that its column does not hold, and the refusal.
-let cellRefusals = [["\t2\twords\t", "\t0x\twords\t", ":2: \"0x\" is no number"], ["\tir backend ast\t", "\tir front\t", ":2: \"front\" is none of its column's words: write runtime, ir, backend or ast"], ["\t2\twords\t", "\t2\tword\t", ":2: \"word\" is none of its column's words: write plain or words"], ["\t63\t", "\tsixty\t", ":3: \"sixty\" is no number"], ["entryOverlappedOffset\t1\t", "entryOverlappedOffset\t-1\t", ":7: \"-1\" is no number"], ["import\topen\t2", "import\topen\ttwo", ":10: \"two\" is no number"]]
+let cellRefusals = [["\t2\twords\t", "\t0x\twords\t", ":2: \"0x\" is no number"], ["\tir backend ast\t", "\tir front\t", ":2: \"front\" is none of its column's words: write runtime, ir, backend or ast"], ["\t2\twords\t", "\t2\tword\t", ":2: \"word\" is none of its column's words: write plain or words"], ["\t63\t", "\tsixty\t", ":3: \"sixty\" is no number"], ["entryOverlappedOffset\t1\t", "entryOverlappedOffset\t-1\t", ":7: \"-1\" is past the integers of its column: write one from 0 to 18446744073709551615"], ["import\topen\t2", "import\topen\ttwo", ":10: \"two\" is no number"]]
 
 test 'a cell that its column does not hold is refused at its line'
 	for c in cellRefusals 'cells'
@@ -63,8 +64,19 @@ test 'a cell that its column does not hold is refused at its line'
 	end 'cells'
 end 'a cell that its column does not hold is refused at its line'
 
+test 'a row may hold any value a word holds, its top bit set'
+	let words = "{smallTable()}const\ttopBit\t0x8000000000000000\tplain\truntime\t-\tthe top bit.\nconst\tallBits\t0xFFFFFFFFFFFFFFFF\tplain\truntime\t-\tevery bit.\nconst\tmostCount\t18446744073709551615\tplain\truntime\t-\tthe most.\n"
+	let outs = try generate(words) otherwise panic("a table of whole words is refused: {tableProblem(words)}")
+	let runtimeCode = fixture.outputCode(outs, path: runtimeOutput)
+	Expect.contains(runtimeCode, needle: "let topBit = 9223372036854775808 as Count\n", message: "the top bit")
+	Expect.contains(runtimeCode, needle: "let allBits = 18446744073709551615 as Count\n", message: "every bit, in hex")
+	Expect.contains(runtimeCode, needle: "let mostCount = 18446744073709551615 as Count\n", message: "every bit, in decimal")
+	Expect.contains(tableProblem("{smallTable()}const\tpast\t0x10000000000000000\tplain\truntime\t-\tpast a word.\n"), needle: ":11: \"0x10000000000000000\" is past the integers of its column: write one from 0 to 18446744073709551615", message: "past a word")
+end 'a row may hold any value a word holds, its top bit set'
+
 test 'the event entry is whole lines and its fields do not overlap'
 	Expect.contains(tableProblem(smallTable().replace("eventEntryBytes\t8\t8", with: "eventEntryBytes\t8\t9")), needle: "windows=false: an event entry of 9 words is not a whole number of 64-byte lines", message: "an entry of part of a line")
+	Expect.contains(tableProblem(smallTable().replace("eventEntryBytes\t8\t8", with: "eventEntryBytes\t-\t8")), needle: "maxon-bin/backend/abi.tsv: windows=true: no eventEntryBytes row gives the event entry's size", message: "an entry of no size")
 	Expect.contains(tableProblem(smallTable().replace("entryStateOffset\t0\t0", with: "entryStateOffset\t0\t8")), needle: ":6: windows=false: entryStateOffset is past the end of the entry", message: "a field past the end")
 	Expect.contains(tableProblem(smallTable().replace("entryStateOffset\t0\t0", with: "entryStateOffset\t4\t0")), needle: ":7: windows=true: entryOverlappedOffset overlaps entryStateOffset at word 4", message: "an OVERLAPPED over a word")
 end 'the event entry is whole lines and its fields do not overlap'

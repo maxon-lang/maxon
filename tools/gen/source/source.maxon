@@ -8,7 +8,7 @@ let zeroByte = 48 as Byte
 
 let underscoreByte = 95 as Byte
 
-let maxCount = 18446744073709551615 as Count
+let underscore = "_"
 
 // Prefix is a base's prefix of an integer, which either case spells.
 type Prefix
@@ -27,7 +27,7 @@ end 'Prefix'
 typealias Prefixes = Array with Prefix
 
 function prefixes() returns Prefixes
-	return [Prefix.make("0x", base: 16), Prefix.make("0b", base: 2), Prefix.make("0o", base: 8)]
+	return [Prefix.make("0x", base: ascii.hexBase), Prefix.make("0b", base: ascii.binaryBase), Prefix.make("0o", base: ascii.octalBase)]
 end 'prefixes'
 
 // Bound is an integer of the source: its sign and its magnitude, and whether that is past 64 bits, where its magnitude is
@@ -57,14 +57,12 @@ end 'Bound'
 
 // IntegerError is text that integerOf does not read as an integer.
 export union IntegerError implements Error
-	noDigits(text String)
-	notDigit(text String, base ascii.DigitBase)
+	digits(text String, error ascii.DigitsError)
 	underscore(text String)
 
 	export function text() returns String
 		return match self 'error'
-			noDigits(text) gives "{output.quoted(text)} is no integer: it has no digits"
-			notDigit(text, base) gives "{output.quoted(text)} is no integer: it holds a character that is no digit of base {base}"
+			digits(text, error) gives "{output.quoted(text)} is no integer: {error.text()}"
 			underscore(text) gives "{output.quoted(text)} is no integer: an underscore stands only between digits or after a base's prefix"
 		end 'error'
 	end 'text'
@@ -79,7 +77,7 @@ export function integerOf(s String) returns Bound throws IntegerError
 		negative = s.byteAt(0) == minusByte
 		rest = s.sliceBytes(1, endPos: s.byteLength()).clone()
 	end 'sign'
-	var base = 10 as ascii.DigitBase
+	var base = ascii.decimalBase
 	var skip = 0 as Count
 	for p in prefixes() 'prefixes'
 		if not p.starts(rest) then continue 'prefixes'
@@ -88,40 +86,31 @@ export function integerOf(s String) returns Bound throws IntegerError
 		break 'prefixes'
 	end 'prefixes'
 	if skip == 0 and rest.byteLength() > 1 and rest.byteAt(0) == zeroByte 'leadingZero'
-		base = 8
+		base = ascii.octalBase
 		skip = 1
 	end 'leadingZero'
-	let prefixed = skip > 0
-	let radix = base as Count
-	var digits = 0 as Count
-	var afterDigit = prefixed
-	var magnitude = 0 as Count
-	var huge = false
-	for i in skip upto rest.byteLength() 'digits'
-		let c = rest.byteAt(i)
-		if c == underscoreByte 'separator'
-			if not afterDigit then throw IntegerError.underscore(s.clone())
-			afterDigit = false
-			continue 'digits'
-		end 'separator'
-		var d as Count
-		match ascii.digitOf(c, base: base) 'digit'
-			some(v) then d = v
-			none then throw IntegerError.notDigit(s.clone(), base: base)
-		end 'digit'
-		digits = digits + 1
-		afterDigit = true
-		if huge then continue 'digits'
-		if magnitude > (maxCount - d) / radix 'over'
-			huge = true
-			continue 'digits'
-		end 'over'
-		magnitude = try magnitude * radix + d otherwise panic("source: an integer past the check of its size")
+	let body = rest.sliceBytes(skip, endPos: rest.byteLength())
+	let separated = separatorsPlaced(body, prefixed: skip > 0)
+	let magnitude = try ascii.valueOf(body.replace(underscore, with: ""), base: base) otherwise (error) 'digits'
+		if not error.isPastWord() then throw IntegerError.digits(s.clone(), error: error.clone())
+		if not separated then throw IntegerError.underscore(s.clone())
+		return Bound.make(negative, magnitude: 0, huge: true)
 	end 'digits'
-	if digits == 0 then throw IntegerError.noDigits(s.clone())
-	if not afterDigit then throw IntegerError.underscore(s.clone())
-	return Bound.make(negative, magnitude: magnitude, huge: huge)
+	if not separated then throw IntegerError.underscore(s.clone())
+	return Bound.make(negative, magnitude: magnitude, huge: false)
 end 'integerOf'
+
+// separatorsPlaced is whether each underscore of the digits stands after a digit, or after the prefix where there is one,
+// and before a digit.
+function separatorsPlaced(digits String, prefixed bool) returns bool
+	var afterDigit = prefixed
+	for i in 0 upto digits.byteLength() 'separators'
+		let separator = digits.byteAt(i) == underscoreByte
+		if separator and not afterDigit then return false
+		afterDigit = not separator
+	end 'separators'
+	return afterDigit
+end 'separatorsPlaced'
 
 // closingAt is where the bracket that opens text at from closes, or none where it does not close.
 export function closingAt(text String, from Count, open Byte, close Byte) returns Option with Count

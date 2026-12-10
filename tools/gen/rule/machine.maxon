@@ -100,7 +100,7 @@ function findFinal(mutates e Emitter, v Term, tables Tables) throws Problem
 		let sh = try shapeOf(e.tg, r: e.r, res: res)
 		for (i, a) in res.args.enumerated() 'args'
 			let p = paramAt(sh, i: i as Count)
-			if (p.role == isa.Role.def or p.role == isa.Role.reuse) and not e.tg.isRegister(a.name) and (v.bind == "" or a.name == v.bind) 'final'
+			if (p.role == isa.Role.def or p.role == isa.Role.reuse) and not e.tg.isRegister(a.name) and (not v.bind.isSome() or tsv.holds(v.bind, text: a.name)) 'final'
 				e.hasFinal = true
 				e.finalForm = k as Count
 				e.finalName = a.name.clone()
@@ -147,11 +147,12 @@ function define(mutates b String, mutates e Emitter, k Count, name String, vecto
 end 'define'
 
 // value is the Maxon of an expression of the rule, converted to ty when it is given.
-function value(e Emitter, text String, ty String, tables Tables) returns String throws Problem
+function value(e Emitter, text String, ty Option with String, tables Tables) returns String throws Problem
 	let expr = try rewriteExpr(e.r, expr: text, vars: e.vars, locals: true, open: true)
-	if ty == "" or isNumber(expr) then return expr
-	if fitsType(text, ty: ty, vars: e.vars, s: tables.support) then return "({expr}) as {ty}"
-	return "try ({expr}) as {ty} otherwise panic(\"backend: a value of {e.r.file}:{e.r.line} does not fit {ty}\")"
+	if not ty.isSome() or isNumber(expr) then return expr
+	let to = tsv.held(ty, what: "type")
+	if fitsType(text, ty: to, vars: e.vars, s: tables.support) then return "({expr}) as {to}"
+	return "try ({expr}) as {to} otherwise panic(\"backend: a value of {e.r.file}:{e.r.line} does not fit {to}\")"
 end 'value'
 
 // emitForm writes result k: a copy, or a form with its fields.
@@ -162,8 +163,10 @@ function emitForm(mutates b String, mutates e Emitter, k Count, res Term, tables
 	var lc = "noMReg"
 	var aux = "0"
 	var imm = "0"
-	var cond = ""
-	var ref = ""
+	var cond as Option with String
+	cond = Option.none
+	var ref as Option with String
+	ref = Option.none
 	var form = "{e.tg.typeName("Form")}.{sh.form}"
 	var defs = StringArray.create(0)
 	var vector = Bools.create(0)
@@ -171,9 +174,9 @@ function emitForm(mutates b String, mutates e Emitter, k Count, res Term, tables
 		let p = paramAt(sh, i: i as Count)
 		if p.role == isa.Role.use 'use'
 			let found = reg(e, name: a.name)
-			if p.letter == "a" then la = found.clone()
-			if p.letter == "b" then lb = found.clone()
-			if p.letter == "c" then lc = found.clone()
+			if tsv.holds(p.letter, text: "a") then la = found.clone()
+			if tsv.holds(p.letter, text: "b") then lb = found.clone()
+			if tsv.holds(p.letter, text: "c") then lc = found.clone()
 		end 'use' else if p.role == isa.Role.reuse 'reuse'
 			lb = reg(e, name: a.name)
 			if e.tg.isRegister(a.name) 'fixed'
@@ -190,29 +193,29 @@ function emitForm(mutates b String, mutates e Emitter, k Count, res Term, tables
 				vector.push(p.vector)
 			end 'defines'
 		end 'def' else if p.role == isa.Role.disp 'disp'
-			aux = try value(e, text: a.text, ty: p.ty, tables: tables)
+			aux = try value(e, text: a.text, ty: p.ty.clone(), tables: tables)
 			// A second immediate, which a form of arm64 holds in aux, is of a narrower type than aux's.
-			if p.ty != dispType 'narrow'
+			if not tsv.holds(p.ty, text: dispType) 'narrow'
 				let x = e.temp("x")
 				line(b, text: "let {x} = {aux}")
 				aux = "{x} as {dispType}"
 			end 'narrow'
 		end 'disp' else if p.role == isa.Role.imm 'imm'
 			let x = e.temp("i")
-			line(b, text: "let {x} = {try value(e, text: a.text, ty: p.ty, tables: tables)}")
+			line(b, text: "let {x} = {try value(e, text: a.text, ty: p.ty.clone(), tables: tables)}")
 			imm = x.clone()
-			if p.ty != fullRange then imm = "{x} as {fullRange}"
+			if not tsv.holds(p.ty, text: fullRange) then imm = "{x} as {fullRange}"
 			if sh.choice then form = "choose{sh.form}({x})"
 		end 'imm' else if p.role == isa.Role.cond 'cond'
-			cond = try value(e, text: a.text, ty: "", tables: tables)
+			cond = Option.some(try value(e, text: a.text, ty: Option.none, tables: tables))
 		end 'cond' else if p.role == isa.Role.rel 'rel'
 			if isEdgeVar(e.vars, name: a.text) 'edge'
-				ref = edge(b, e: e, name: a.text, tables: tables)
+				ref = Option.some(edge(b, e: e, name: a.text, tables: tables))
 			end 'edge' else 'referent'
-				ref = try referent(b, e: e, text: a.text, tables: tables)
+				ref = Option.some(try referent(b, e: e, text: a.text, tables: tables))
 			end 'referent'
 		end 'rel' else 'rip'
-			ref = try referent(b, e: e, text: a.text, tables: tables)
+			ref = Option.some(try referent(b, e: e, text: a.text, tables: tables))
 		end 'rip'
 	end 'args'
 	// The registers a form reads are named before the ones it defines, so a two-address form reads the register its variable
@@ -226,10 +229,11 @@ function emitForm(mutates b String, mutates e Emitter, k Count, res Term, tables
 	end 'copy'
 	let m = e.temp("mi")
 	line(b, text: "var {m} = new{e.tg.typeName("Target")}({form}, a: {la}, b: {lb}, c: {lc}, aux: {aux}, imm: {imm})")
-	if cond != "" then line(b, text: "{m}.cond = {cond}")
-	if ref != "" 'ref'
-		line(b, text: "{m}.ref = {ref}.ref")
-		line(b, text: "{m}.aux = {ref}.aux")
+	if cond.isSome() then line(b, text: "{m}.cond = {tsv.held(cond, what: "condition")}")
+	if ref.isSome() 'ref'
+		let referred = tsv.held(ref, what: "referent")
+		line(b, text: "{m}.ref = {referred}.ref")
+		line(b, text: "{m}.aux = {referred}.aux")
 	end 'ref'
 	line(b, text: "sel.emit({m})")
 end 'emitForm'
@@ -237,7 +241,7 @@ end 'emitForm'
 // referent is a local that holds what an expression of the rule refers to: a symbol, data or an import.
 function referent(mutates b String, mutates e Emitter, text String, tables Tables) returns String throws Problem
 	let v = e.temp("r")
-	line(b, text: "let {v} = {try value(e, text: text, ty: "", tables: tables)}")
+	line(b, text: "let {v} = {try value(e, text: text, ty: Option.none, tables: tables)}")
 	return v
 end 'referent'
 
@@ -249,17 +253,20 @@ function edge(mutates b String, mutates e Emitter, name String, tables Tables) r
 	var count = "0"
 	if bound.kind == ir.Kind.block 'block'
 		let o = opAt(tables, i: e.r.pattern.op)
-		var at = o.operands.count()
+		let operand = tsv.held(bound.operand, what: "operand")
+		var at as Option with Count
+		at = Option.none
 		for (i, x) in o.operands.enumerated() 'operands'
-			if x.name == bound.operand 'found'
-				at = i as Count
+			if x.name == operand 'found'
+				at = Option.some(i as Count)
 				break 'operands'
 			end 'found'
 		end 'operands'
-		let nextAt = plusOne(at)
-		if nextAt >= o.operands.count() then panic("rule: the block {bound.operand} of {o.name} is followed by no edge arguments")
+		if not at.isSome() then panic("rule: {o.name} has no operand {operand}")
+		let nextAt = plusOne(at.unwrap())
+		if nextAt >= o.operands.count() then panic("rule: the block {operand} of {o.name} is followed by no edge arguments")
 		let next = operandAt(o.operands, i: nextAt)
-		if next.kind != ir.Kind.edgeArgs and next.kind != ir.Kind.moreEdgeArgs then panic("rule: the block {bound.operand} of {o.name} is followed by no edge arguments")
+		if next.kind != ir.Kind.edgeArgs and next.kind != ir.Kind.moreEdgeArgs then panic("rule: the block {operand} of {o.name} is followed by no edge arguments")
 		let args = getter(o, x: next)
 		start = "{args}Start(ins)"
 		count = "{args}Count(ins)"

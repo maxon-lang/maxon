@@ -30,7 +30,7 @@ test 'a cell that does not hold what its column does is refused at its line'
 		panic("a choice: {error.text()}")
 	end 'choice'
 	Expect.equal(refusal(Row.make(3, cols: ["k", "1x", "yes"])), expected: "3: \"1x\" is no number", message: "a bad number")
-	Expect.equal(refusal(Row.make(4, cols: ["k", "-2", "yes"])), expected: "4: \"-2\" is no number", message: "a negative number")
+	Expect.equal(refusal(Row.make(4, cols: ["k", "-2", "yes"])), expected: "4: \"-2\" is past the integers of its column: write one from 0 to 18446744073709551615", message: "a negative number")
 	Expect.equal(refusal(Row.make(5, cols: ["k", "2", "maybe"])), expected: "5: \"maybe\" is none of its column's words: write yes or no", message: "an unknown word")
 	_ = try pattern("12", line: 6) otherwise (error) 'refused'
 		Expect.equal(error.text(), expected: "6: \"12\" is no pattern", message: "a pattern without 0x")
@@ -38,3 +38,52 @@ test 'a cell that does not hold what its column does is refused at its line'
 	end 'refused'
 	panic("12 is taken as a pattern")
 end 'a cell that does not hold what its column does is refused at its line'
+
+// wordRefusal is the refusal of a number cell of a word that a test expects refused, and patternRefusal of a pattern cell.
+function wordRefusal(cell String) returns String
+	_ = try unsigned(cell, line: 7) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	panic("{cell} is taken")
+end 'wordRefusal'
+
+function patternRefusal(cell String) returns String
+	_ = try pattern(cell, line: 7) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	panic("{cell} is taken as a pattern")
+end 'patternRefusal'
+
+test 'a number cell holds every integer of a word in decimal and in hex, and none past it'
+	let values = [ascii.maxWord, ascii.signBit]
+	let decimals = StringArray from ["18446744073709551615", "9223372036854775808"]
+	let hexes = StringArray from ["0xffffffffffffffff", "0x8000000000000000"]
+	for (i, value) in values.enumerated() 'whole'
+		let decimal = (try decimals.get(i) otherwise panic("a value with no decimal")).clone()
+		let hex = (try hexes.get(i) otherwise panic("a value with no hex")).clone()
+		let upper = "0x{withoutPrefix(hex, prefix: "0x").toUpper()}"
+		Expect.equal(try unsigned(decimal, line: 7) otherwise panic("{decimal} is refused"), expected: value, message: decimal)
+		Expect.equal(try unsigned(hex, line: 7) otherwise panic("{hex} is refused"), expected: value, message: hex)
+		Expect.equal(try unsigned(upper, line: 7) otherwise panic("{upper} is refused"), expected: value, message: upper)
+		Expect.equal((try pattern(hex, line: 7) otherwise panic("{hex} as a pattern is refused")) as Count, expected: value, message: hex)
+	end 'whole'
+	let past = "is past the integers of its column: write one from 0 to 18446744073709551615"
+	Expect.equal(wordRefusal("18446744073709551616"), expected: "7: \"18446744073709551616\" {past}", message: "one past a word, decimal")
+	Expect.equal(wordRefusal("0x10000000000000000"), expected: "7: \"0x10000000000000000\" {past}", message: "one past a word, hex")
+	Expect.equal(patternRefusal("0x10000000000000000"), expected: "7: \"0x10000000000000000\" is no pattern", message: "a pattern past 64 bits")
+end 'a number cell holds every integer of a word in decimal and in hex, and none past it'
+
+test 'a signed number cell holds every integer of a signed word, and none past it'
+	let least = 0 - (ascii.maxSigned as FullRangeInt) - 1
+	Expect.equal(try integer("-9223372036854775808", line: 8) otherwise panic("the least is refused"), expected: least, message: "the least, decimal")
+	Expect.equal(try integer("-0x8000000000000000", line: 8) otherwise panic("the least is refused"), expected: least, message: "the least, hex")
+	Expect.equal(try integer("0x7fffffffffffffff", line: 8) otherwise panic("the most is refused"), expected: ascii.maxSigned as FullRangeInt, message: "the most, hex")
+	let past = "is past the integers of its column: write one from -9223372036854775808 to 9223372036854775807"
+	for cell in StringArray from ["9223372036854775808", "0x8000000000000000", "-9223372036854775809", "18446744073709551616"] 'past'
+		_ = try integer(cell, line: 8) otherwise (error) 'refused'
+			Expect.equal(error.text(), expected: "8: \"{cell}\" {past}", message: cell)
+			continue 'past'
+		end 'refused'
+		panic("{cell} is taken")
+	end 'past'
+end 'a signed number cell holds every integer of a signed word, and none past it'

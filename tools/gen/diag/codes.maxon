@@ -1,5 +1,5 @@
 // The code table, maxon-bin/diag/codes.tsv: a row a diagnostic code, with its constant, the case of maxon's ErrorCodeRegistry
-// that has its number (or noMaxonName for a code of minimaxon's own), whether it halts the check and what it refuses.
+// that has its number (none for a code of minimaxon's own), whether it halts the check and what it refuses.
 
 let codesPath = "maxon-bin/diag/codes.tsv"
 
@@ -14,8 +14,6 @@ let descriptionSeparator = "\t"
 
 let codeColumns = 5 as Count
 
-let noMaxonName = "-"
-
 let haltsWord = "halts"
 
 let goesOnWord = "goes-on"
@@ -29,11 +27,11 @@ let codeDigits = 4 as Count
 type CodeRow
 	var constant as String
 	var code as String
-	var maxon as String
+	var maxon as Option with String
 	var halts as bool
 	var meaning as String
 
-	static function make(consumes constant String, consumes code String, consumes maxon String, halts bool, consumes meaning String) returns CodeRow
+	static function make(consumes constant String, consumes code String, consumes maxon Option with String, halts bool, consumes meaning String) returns CodeRow
 		return CodeRow{constant: constant, code: code, maxon: maxon, halts: halts, meaning: meaning}
 	end 'make'
 end 'CodeRow'
@@ -60,7 +58,7 @@ export union CodeError implements Error
 			cell(error) gives "{codesPath}:{error.text()}"
 			constant(line, name) gives "{codesPath}:{line}: {output.quoted(name)} is not a constant name: it starts with Err and a capital"
 			code(line, text) gives "{codesPath}:{line}: {output.quoted(text)} is not a code: write E and four digits"
-			maxonName(line, name) gives "{codesPath}:{line}: {output.quoted(name)} is neither a case name of maxon's registry nor {noMaxonName}"
+			maxonName(line, name) gives "{codesPath}:{line}: {output.quoted(name)} is neither a case name of maxon's registry nor {tsv.noneCell}"
 			noMeaning(line, constant) gives "{codesPath}:{line}: {constant} has no meaning"
 			twice(line, constant) gives "{codesPath}:{line}: {constant} is declared twice"
 			order(line, code) gives "{codesPath}:{line}: {code} is not above the code before it; keep the codes in ascending order, each once"
@@ -80,10 +78,10 @@ function parseCodes(src String) returns CodeRows throws CodeError
 		let halts = try line.choice(3, first: haltsWord, second: goesOnWord) otherwise (error) 'halts'
 			throw CodeError.cell(error)
 		end 'halts'
-		let r = CodeRow.make(line.column(0), code: line.column(1), maxon: line.column(2), halts: halts, meaning: line.column(4))
+		let r = CodeRow.make(line.column(0), code: line.column(1), maxon: line.optional(2), halts: halts, meaning: line.column(4))
 		if not isConstantName(r.constant) then throw CodeError.constant(at, name: r.constant.clone())
 		if not isCode(r.code) then throw CodeError.code(at, text: r.code.clone())
-		if r.maxon != noMaxonName and not isLowerName(r.maxon) then throw CodeError.maxonName(at, name: r.maxon.clone())
+		if r.maxon.isSome() and not isLowerName(tsv.held(r.maxon, what: "maxon name")) then throw CodeError.maxonName(at, name: line.column(2))
 		if r.meaning == "" then throw CodeError.noMeaning(at, constant: r.constant.clone())
 		if constants.contains(r.constant) then throw CodeError.twice(at, constant: r.constant.clone())
 		if rows.count() > 0 'order'

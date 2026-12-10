@@ -39,7 +39,7 @@ typealias FieldTypes = Array with (Option with Count)
 // type.
 type RType
 	var kind as Kind
-	var module as String
+	var module as Option with String
 	var name as String
 	var width as Width
 	var read as ReadMode
@@ -49,24 +49,32 @@ type RType
 	var keys as Option with Count
 
 	static function scalar(consumes name String, width Width, read ReadMode) returns RType
-		return RType{kind: Kind.scalarKind, module: "", name: name, width: width, read: read, elem: 0, args: TypeIDs.create(0), decl: Option.none, keys: Option.none}
+		return RType{kind: Kind.scalarKind, module: Option.none, name: name, width: width, read: read, elem: 0, args: TypeIDs.create(0), decl: Option.none, keys: Option.none}
 	end 'scalar'
 
 	static function of(kind Kind, elem Count) returns RType
-		return RType{kind: kind, module: "", name: "", width: 0, read: ReadMode.wordRead, elem: elem, args: TypeIDs.create(0), decl: Option.none, keys: Option.none}
+		return RType{kind: kind, module: Option.none, name: "", width: 0, read: ReadMode.wordRead, elem: elem, args: TypeIDs.create(0), decl: Option.none, keys: Option.none}
 	end 'of'
 
 	static function named(kind Kind, consumes module String, consumes name String, consumes args TypeIDs, decl Count, width Width) returns RType
-		return RType{kind: kind, module: module, name: name, width: width, read: ReadMode.wordRead, elem: 0, args: args, decl: Option.some(decl), keys: Option.none}
+		return RType{kind: kind, module: Option.some(module), name: name, width: width, read: ReadMode.wordRead, elem: 0, args: args, decl: Option.some(decl), keys: Option.none}
 	end 'named'
 
 	// renamed is a scalar named by an alias.
-	function renamed(owner String, label String) returns RType
+	function renamed(owner Option with String, label String) returns RType
 		var r = self.clone()
 		r.module = owner.clone()
 		r.name = label.clone()
 		return r
 	end 'renamed'
+
+	// qualifier is how module home names the type's module, empty for a type of no module.
+	function qualifier(home String) returns String
+		return match module 'module'
+			some(m) gives qual(m, home: home)
+			none gives ""
+		end 'module'
+	end 'qualifier'
 
 	// declaration is the place of the declaration of a record, a union or an enum, which each of them has.
 	function declaration() returns Count
@@ -85,7 +93,7 @@ type RType
 
 	// link is how a digest names a value of the type: a FuncID or a TypeID of ast by its link name, anything else by itself.
 	function link() returns Link
-		if kind != Kind.scalarKind or module != linkModule then return Link.byValue
+		if kind != Kind.scalarKind or not tsv.holds(module, text: linkModule) then return Link.byValue
 		if name == "FuncID" then return Link.byFunctionName
 		if name == "TypeID" then return Link.byTypeName
 		return Link.byValue
@@ -126,17 +134,11 @@ function isLayer(module String) returns bool
 	return layers().contains(module)
 end 'isLayer'
 
-let maxCount = 18446744073709551615 as Count
-
-let signBit = 9223372036854775808 as Count
-
-let maxSigned = 9223372036854775807 as Count
-
 // bound is the value of one end of a range as the source writes it, which the caller has trimmed, or a bad bound.
 function bound(s String) returns source.Bound throws source.IntegerError
-	if s == "i64.min" then return source.Bound.make(true, magnitude: signBit, huge: false)
-	if s == "i64.max" then return source.Bound.make(false, magnitude: maxSigned, huge: false)
-	if s == "u64.max" then return source.Bound.make(false, magnitude: maxCount, huge: false)
+	if s == "i64.min" then return source.Bound.make(true, magnitude: ascii.signBit, huge: false)
+	if s == "i64.max" then return source.Bound.make(false, magnitude: ascii.maxSigned, huge: false)
+	if s == "u64.max" then return source.Bound.make(false, magnitude: ascii.maxWord, huge: false)
 	if s == "i32.max" then return source.Bound.make(false, magnitude: 2147483647, huge: false)
 	if s == "u32.max" then return source.Bound.make(false, magnitude: 4294967295, huge: false)
 	return try source.integerOf(s)
@@ -151,47 +153,35 @@ function widthOf(lo source.Bound, hi source.Bound) returns Width
 	return 8
 end 'widthOf'
 
-// scanDecimal is what Go's fmt.Sscanf reads of text with %d: spaces, a sign and decimal digits, the rest left; ok is whether
-// it read digits that a word holds.
-type Scanned
-	var ok as bool
-	var negative as bool
-	var value as Count
-
-	static function make(ok bool, negative bool, value Count) returns Scanned
-		return Scanned{ok: ok, negative: negative, value: value}
-	end 'make'
-end 'Scanned'
-
-function scanDecimal(text String) returns Scanned
+// scanDecimal is what Go's fmt.Sscanf reads of text with %d: spaces, a sign and decimal digits, the rest left; none where
+// there are no digits or a signed word does not hold them.
+function scanDecimal(text String) returns Option with FullRangeInt
 	let n = text.byteLength()
 	var at = 0 as Count
-	while at < n and (text.byteAt(at) == spaceByte or text.byteAt(at) == 9) 'spaces'
+	while at < n and (text.byteAt(at) == spaceByte or text.byteAt(at) == tabByte) 'spaces'
 		at = at + 1
 	end 'spaces'
 	var negative = false
-	if at < n and (text.byteAt(at) == 43 or text.byteAt(at) == 45) 'sign'
-		negative = text.byteAt(at) == 45
+	if at < n and (text.byteAt(at) == plusByte or text.byteAt(at) == minusByte) 'sign'
+		negative = text.byteAt(at) == minusByte
 		at = at + 1
 	end 'sign'
 	let start = at
-	var v = 0 as Count
 	while at < n and ascii.isDigit(text.byteAt(at)) 'digits'
-		v = try v * 10 + ((text.byteAt(at) - 48) as Count) otherwise return Scanned.make(false, negative: negative, value: 0)
 		at = at + 1
 	end 'digits'
-	if at == start then return Scanned.make(false, negative: negative, value: 0)
-	if v > maxSigned and not (negative and v == signBit) then return Scanned.make(false, negative: negative, value: 0)
-	return Scanned.make(true, negative: negative, value: v)
+	let magnitude = try ascii.valueOf(text.sliceBytes(start, endPos: at), base: ascii.decimalBase) otherwise return Option.none
+	return ascii.signedOf(negative, magnitude: magnitude)
 end 'scanDecimal'
 
 // rangeType is the scalar of an `int(lo to hi)` or a `bits(n)`.
 function rangeType(text String, place String) returns RType throws Problem
 	if text.startsWith("bits(") 'bits'
-		let scanned = scanDecimal(tsv.withoutSuffix(tail(text, at: 5), suffix: ")"))
-		if not scanned.ok then throw Problem.badPattern(place.clone(), ty: text.clone())
-		if scanned.negative and scanned.value != 0 then panic("cache: a pattern of {text} bits")
-		let bits = scanned.value
+		let scanned = match consumes scanDecimal(tsv.withoutSuffix(tail(text, at: 5), suffix: ")")) 'scanned'
+			some(v) gives v
+			none throws Problem.badPattern(place.clone(), ty: text.clone())
+		end 'scanned'
+		let bits = try scanned as Count otherwise panic("cache: a pattern of {text} bits")
 		var width = 8 as Width
 		if bits <= 8 'byte'
 			width = 1
@@ -201,7 +191,7 @@ function rangeType(text String, place String) returns RType throws Problem
 			width = 4
 		end 'word'
 		var read = ReadMode.checkedRead
-		if bits == 64 and not scanned.negative then read = ReadMode.wordRead
+		if bits == 64 then read = ReadMode.wordRead
 		return RType.scalar("", width: width, read: read)
 	end 'bits'
 	let inner = tsv.withoutSuffix(tsv.withoutPrefix(text, prefix: "int("), suffix: ")")
@@ -216,11 +206,11 @@ function rangeType(text String, place String) returns RType throws Problem
 		throw Problem.badBound(place.clone(), ty: text.clone(), error: error)
 	end 'hi'
 	var read = ReadMode.checkedRead
-	if lo.negative and lo.isExactly(true, value: signBit) and hi.isExactly(false, value: maxSigned) 'signed'
+	if lo.negative and lo.isExactly(true, value: ascii.signBit) and hi.isExactly(false, value: ascii.maxSigned) 'signed'
 		read = ReadMode.signedRead
 	end 'signed' else if lo.negative 'signedChecked'
 		read = ReadMode.signedCheckedRead
-	end 'signedChecked' else if lo.isExactly(false, value: 0) and hi.isExactly(false, value: maxCount) 'word'
+	end 'signedChecked' else if lo.isExactly(false, value: 0) and hi.isExactly(false, value: ascii.maxWord) 'word'
 		read = ReadMode.wordRead
 	end 'word'
 	return RType.scalar("", width: widthOf(lo, hi: hi), read: read)

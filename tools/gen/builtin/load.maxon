@@ -82,29 +82,40 @@ end 'Bound'
 
 export typealias Bounds = Array with Bound
 
-// Fn is a function row with its signature parsed: generic is the name of its own type parameter and gbound the capability that
-// parameter must have, empty where it has none.
+// OwnParam is the type parameter of a row's own, and the capability it must have, none where it needs none.
+export type OwnParam
+	export var name as String
+	export var bound as Option with String
+
+	static function make(consumes name String, consumes bound Option with String) returns OwnParam
+		return OwnParam{name: name, bound: bound}
+	end 'make'
+end 'OwnParam'
+
+// namesOwn is whether name is the row's own type parameter, none where the row has none.
+function namesOwn(own Option with OwnParam, name String) returns bool
+	return match own 'own'
+		some(param) gives param.name == name
+		none gives false
+	end 'own'
+end 'namesOwn'
+
+// Fn is a function row with its signature parsed, and its own type parameter, none where it has none.
 export type Fn
 	export var row as FunctionRow
 	export var params as Params
 	export var result as TypeExpr
-	export var generic as String
-	export var gbound as String
+	export var generic as Option with OwnParam
 	export var bounds as Bounds
 
 	static function make(row FunctionRow, consumes params Params, consumes result TypeExpr) returns Fn
-		return Fn{row: row.clone(), params: params, result: result, generic: "", gbound: "", bounds: Bounds.create(0)}
+		return Fn{row: row.clone(), params: params, result: result, generic: Option.none, bounds: Bounds.create(0)}
 	end 'make'
 
-	// key is how a message names the row: its owner and its name.
-	export function key() returns String
-		return "{row.owner}.{row.name}"
-	end 'key'
-
 	// provenCheckedField is the field of the Builtins record that holds a row that has a twin, which provenTwin looks it up by,
-	// as field is for the twin.
+	// as field is for the twin. Only a method has a twin.
 	export function provenCheckedField() returns String
-		return "{row.owner}{output.upperFirst(row.name)}"
+		return "{row.methodOwner()}{output.upperFirst(row.name)}"
 	end 'provenCheckedField'
 end 'Fn'
 
@@ -130,8 +141,8 @@ export type EntryCall
 		for (i, p) in r.params.enumerated() 'params'
 			if p.ty.name == filePathName then paths = try paths + ((1 as Count) shl (i as Count)) otherwise panic("builtin: more parameters than the bits of a Count")
 		end 'params'
-		let path = r.result.name == filePathName or (r.result.name == selfName and r.row.owner == filePathName)
-		return EntryCall{hasResult: r.row.result != "", givesPath: path, paths: paths, receives: r.row.owner != "" and not r.row.isStatic, fails: r.row.thrown != ""}
+		let path = r.result.name == filePathName or (r.result.name == selfName and tsv.holds(r.row.owner, text: filePathName))
+		return EntryCall{hasResult: r.row.result.isSome(), givesPath: path, paths: paths, receives: r.row.owner.isSome() and not r.row.isStatic, fails: r.row.thrown.isSome()}
 	end 'ofRow'
 
 	function same(other EntryCall) returns bool
@@ -140,9 +151,10 @@ export type EntryCall
 end 'EntryCall'
 
 // Intrinsic is a value of the Intrinsic enum, with what every row that lowers to it says about it: requirement, count, measure
-// and width are given by its rows and, once they are all read, the default where none gave one; changesSelf is whether a row of
-// it mutates or consumes its receiver, which decides the default of count; entry is the runtime entry that a call of it is,
-// where its rows name one, with how its rows call it (EntryCall); spans is the span entry its rows name, where one does.
+// and width are what its rows say (Said), or the default where none says it; changesSelf is whether a row of it mutates or
+// consumes its receiver; entry is the runtime entry that a call of it is, none where its rows name none, with how its rows call
+// it (EntryCall); spans is the span entry its rows name, none where none does; lower is the family whose handler lowers it,
+// none where its rows name none.
 export type Intrinsic
 	export var name as String
 	export var checked as bool
@@ -155,49 +167,84 @@ export type Intrinsic
 	export var measure as String
 	export var width as FullRangeInt
 	export var changesSelf as bool
-	export var entry as String
+	export var entry as Option with String
 	export var call as EntryCall
-	export var spans as String
-	export var lower as String
+	export var spans as Option with String
+	export var lower as Option with String
 	export var familyFacts as StringArray
 	export var lowerArgs as String
 
-	static function ofRow(r Fn) returns Intrinsic
-		let f = r.row.clone()
-		return Intrinsic{name: f.intrinsic.clone(), checked: f.checked, ownsOperands: f.ownsOperands, runtimeOnly: f.runtimeOnly, mayOverlap: f.mayOverlap, needsAvx2: f.needsAvx2, requirement: f.requirement.clone(), count: f.count.clone(), measure: f.measure.clone(), width: f.width, changesSelf: changesSelf(f), entry: f.entry.clone(), call: EntryCall.ofRow(r), spans: f.spans.clone(), lower: f.lower.clone(), familyFacts: sortedFacts(f), lowerArgs: ""}
-	end 'ofRow'
+	// ofRows is the intrinsic of its first row, with what all its rows say.
+	static function ofRows(first Fn, said Said, consumes lowerArgs String) returns Intrinsic throws FnError
+		let f = first.row.clone()
+		let count = try said.countEffect(f.intrinsic)
+		var width = defaultWidth
+		if said.width.isSome() then width = said.width.clone().unwrap()
+		return Intrinsic{name: f.intrinsic.clone(), checked: f.checked, ownsOperands: f.ownsOperands, runtimeOnly: f.runtimeOnly, mayOverlap: f.mayOverlap, needsAvx2: f.needsAvx2, requirement: textOr(said.requirement, fallback: requiresNone), count: count, measure: textOr(said.measure, fallback: measureNone), width: width, changesSelf: said.changesSelf, entry: f.entry.clone(), call: EntryCall.ofRow(first), spans: said.spans.clone(), lower: f.lower.clone(), familyFacts: sortedFacts(f), lowerArgs: lowerArgs}
+	end 'ofRows'
 
 	static function synthesized(consumes name String) returns Intrinsic
-		return Intrinsic{name: name, checked: false, ownsOperands: false, runtimeOnly: false, mayOverlap: false, needsAvx2: false, requirement: requiresNone.clone(), count: countKeep.clone(), measure: measureNone.clone(), width: defaultWidth, changesSelf: false, entry: "", call: EntryCall.none(), spans: "", lower: "", familyFacts: StringArray.create(0), lowerArgs: ""}
+		return Intrinsic{name: name, checked: false, ownsOperands: false, runtimeOnly: false, mayOverlap: false, needsAvx2: false, requirement: requiresNone.clone(), count: countKeep.clone(), measure: measureNone.clone(), width: defaultWidth, changesSelf: false, entry: Option.none, call: EntryCall.none(), spans: Option.none, lower: Option.none, familyFacts: StringArray.create(0), lowerArgs: ""}
 	end 'synthesized'
-
-	// sameLowering is whether a row of the intrinsic says what it does of how it is checked or lowered, or where it may be called.
-	// One lowering calls an entry for every row, so the rows of one call it alike.
-	function sameLowering(r Fn) returns bool
-		let f = r.row.clone()
-		let sameEntry = entry == f.entry and (entry == "" or call.same(EntryCall.ofRow(r)))
-		return sameEntry and lower == f.lower and familyFacts.joined(separator: wordSeparator) == sortedFacts(f).joined(separator: wordSeparator) and checked == f.checked and ownsOperands == f.ownsOperands and runtimeOnly == f.runtimeOnly and mayOverlap == f.mayOverlap and needsAvx2 == f.needsAvx2
-	end 'sameLowering'
-
-	// resolveColumns gives a column that no row of the intrinsic said its default, and refuses a count effect on an intrinsic
-	// that no row calls on a receiver it may change.
-	function resolveColumns(mutates self) throws FnError
-		if requirement == "" then requirement = requiresNone.clone()
-		if measure == "" then measure = measureNone.clone()
-		if width == 0 then width = defaultWidth
-		if count == "" and changesSelf 'change'
-			count = countChange.clone()
-			return
-		end 'change'
-		if count == "" 'keep'
-			count = countKeep.clone()
-			return
-		end 'keep'
-		if count != countKeep and not changesSelf then throw FnError.countUnchanged(name.clone(), count: count.clone())
-	end 'resolveColumns'
 end 'Intrinsic'
 
 export typealias Intrinsics = Array with Intrinsic
+
+// textOr is the text an option holds, or the column's default where it holds none.
+function textOr(o Option with String, fallback String) returns String
+	return match o 'o'
+		some(text) gives text.clone()
+		none gives fallback.clone()
+	end 'o'
+end 'textOr'
+
+// sameLowering is whether two rows of an intrinsic say alike how it is checked or lowered, and where it may be called. One
+// lowering calls an entry for every row, so the rows of one call it alike.
+function sameLowering(a Fn, b Fn) returns bool
+	let f = a.row.clone()
+	let g = b.row.clone()
+	let sameEntry = tsv.sameText(f.entry, b: g.entry) and (not f.entry.isSome() or EntryCall.ofRow(a).same(EntryCall.ofRow(b)))
+	return sameEntry and tsv.sameText(f.lower, b: g.lower) and sortedFacts(f).joined(separator: wordSeparator) == sortedFacts(g).joined(separator: wordSeparator) and f.checked == g.checked and f.ownsOperands == g.ownsOperands and f.runtimeOnly == g.runtimeOnly and f.mayOverlap == g.mayOverlap and f.needsAvx2 == g.needsAvx2
+end 'sameLowering'
+
+// Said is what the rows of an intrinsic read so far say of its columns, a column none where none of them says it, and whether
+// one of them changes its receiver.
+type Said
+	var requirement as Option with String
+	var count as Option with String
+	var measure as Option with String
+	var width as Option with FullRangeInt
+	var spans as Option with String
+	var changesSelf as bool
+
+	static function ofRow(f FunctionRow) returns Said
+		return Said{requirement: f.requirement.clone(), count: f.count.clone(), measure: f.measure.clone(), width: f.width.clone(), spans: f.spans.clone(), changesSelf: f.changesSelf()}
+	end 'ofRow'
+
+	// merge adds what one more row of the intrinsic says: the rows that say a column say the same.
+	function merge(mutates self, f FunctionRow) throws FnError
+		spans = try mergeColumn(f.intrinsic, column: "Spans", have: spans, row: f.spans)
+		requirement = try mergeColumn(f.intrinsic, column: "Requires", have: requirement, row: f.requirement)
+		count = try mergeColumn(f.intrinsic, column: "Count", have: count, row: f.count)
+		measure = try mergeColumn(f.intrinsic, column: "Measure", have: measure, row: f.measure)
+		width = try mergeWidth(f.intrinsic, have: width, row: f.width)
+		changesSelf = changesSelf or f.changesSelf()
+	end 'merge'
+
+	// countEffect is the count effect the rows say, which only an intrinsic that changes its receiver may say is other than
+	// keep, or where they say none, change for one that changes it and keep for one that does not.
+	function countEffect(intrinsic String) returns String throws FnError
+		if count.isSome() 'said'
+			let said = count.clone().unwrap()
+			if said != countKeep and not changesSelf then throw FnError.countUnchanged(intrinsic.clone(), count: said)
+			return said
+		end 'said'
+		if changesSelf then return countChange.clone()
+		return countKeep.clone()
+	end 'countEffect'
+end 'Said'
+
+typealias Saids = Array with Said
 
 // Built is what the outputs are written from: the rows parsed, the intrinsics in the order of their first rows and then the
 // synthesized ones, and the functions of the runtime's source in the order of the entries they define.
@@ -230,7 +277,7 @@ export union FnError implements Error
 	noCapability(key String, bound String)
 	bound(text String, capabilities StringArray)
 	type(name String, problem TypeProblem)
-	boundsNoParam(name String, param String, owner String)
+	boundsNoParam(name String, param String, owner Option with String)
 	defaultNotEnum(name String, param String)
 	defaultNoCase(name String, param String, defaultCase String, enumName String)
 	instead(key String)
@@ -287,7 +334,7 @@ export union FnError implements Error
 			noCapability(key, bound) gives "{key}: {bound} is no capability"
 			bound(text, capabilities) gives "bound {output.quoted(text)} is not 'Param Capability' with a capability of {listed(capabilities)}"
 			type(name, problem) gives "{name} {problem.text()}"
-			boundsNoParam(name, param, owner) gives "{name} bounds {param}, which is no parameter of {owner}"
+			boundsNoParam(name, param, owner) gives boundsNoParamText(name, param: param, owner: owner)
 			defaultNotEnum(name, param) gives "{name}: the parameter {param} has a default, which only a let parameter of an enum row of the table may"
 			defaultNoCase(name, param, defaultCase, enumName) gives "{name}: the default of {param} is {defaultCase}, which is no case of {enumName}"
 			instead(key) gives "{key}: a row names what a program calls instead exactly where it is a static function of a record whose calls are raw"
@@ -336,14 +383,19 @@ export union FnError implements Error
 	end 'text'
 end 'FnError'
 
-// changesSelf is whether a row mutates or consumes its receiver.
-function changesSelf(f FunctionRow) returns bool
-	return f.receiver == mutatesConvention or f.receiver == consumesConvention
-end 'changesSelf'
+function boundsNoParamText(name String, param String, owner Option with String) returns String
+	return match owner 'owner'
+		some(ownerKey) gives "{name} bounds {param}, which is no parameter of {ownerKey}"
+		none gives "{name} bounds {param}, and is a free function, which has no owner whose parameter it could be"
+	end 'owner'
+end 'boundsNoParamText'
 
-// isPrimOwner is whether owner is a primitive's.
-function isPrimOwner(owner String) returns bool
-	return primOwners.contains(owner)
+// isPrimOwner is whether owner is a primitive's, none for a free function.
+function isPrimOwner(owner Option with String) returns bool
+	return match owner 'owner'
+		some(ownerKey) gives primOwners.contains(ownerKey)
+		none gives false
+	end 'owner'
 end 'isPrimOwner'
 
 // isEnumRow is whether key is an enum row's.
@@ -379,10 +431,10 @@ function keyedParam(t Types, owner String) returns Option with String
 	return Option.none
 end 'keyedParam'
 
-// rawCalls is whether owner is a record of the table whose static functions are raw intrinsics.
-function rawCalls(t Types, owner String) returns bool
+// rawCalls is whether owner is a record of the table whose static functions are raw intrinsics, never for a free function.
+function rawCalls(t Types, owner Option with String) returns bool
 	for r in t.records 'records'
-		if r.key == owner then return r.rawCalls
+		if tsv.holds(owner, text: r.key) then return r.rawCalls
 	end 'records'
 	return false
 end 'rawCalls'
@@ -394,8 +446,12 @@ function paramIndexOf(params StringArray, name String) returns Option with Count
 	return Option.none
 end 'paramIndexOf'
 
-function isOwnerParam(t Types, owner String, name String) returns bool
-	return paramIndexOf(ownerParams(t, name: owner), name: name).isSome()
+// isOwnerParam is whether name is a type parameter of owner, never of a free function's.
+function isOwnerParam(t Types, owner Option with String, name String) returns bool
+	return match owner 'owner'
+		some(ownerKey) gives paramIndexOf(ownerParams(t, name: ownerKey), name: name).isSome()
+		none gives false
+	end 'owner'
 end 'isOwnerParam'
 
 // loadAll is the rows parsed and checked, with the intrinsics and the runtime's functions, in a fixed order, which the outputs keep.
@@ -419,33 +475,34 @@ end 'loadAll'
 // intrinsic or are each other's twins.
 function loadFunctions(types Types, rows Functions, families Families, runtime RuntimeTable) returns Built throws FnError
 	var fns = Fns.create(0)
-	var intrinsics = Intrinsics.create(0)
+	var firsts = Fns.create(0)
+	var saids = Saids.create(0)
+	var lowerArgs = StringArray.create(0)
 	var seen = IndexOfName.create()
 	var names = NameSet.create()
 	for f in rows 'rows'
 		let r = try loadRow(types, f: f, names: names, runtime: runtime)
 		fns.push(r.clone())
 		if not seen.contains(f.intrinsic) 'first'
-			seen.upsert(f.intrinsic.clone(), value: intrinsics.count())
-			var first = Intrinsic.ofRow(r)
-			first.lowerArgs = try familyArguments(f, families: families)
-			intrinsics.push(first)
+			seen.upsert(f.intrinsic.clone(), value: firsts.count())
+			firsts.push(r.clone())
+			saids.push(Said.ofRow(f))
+			lowerArgs.push(try familyArguments(f, families: families))
 			continue 'rows'
 		end 'first'
 		let at = try seen.get(f.intrinsic) otherwise panic("builtin: an intrinsic the map holds has no place")
-		var merged = (try intrinsics.get(at) otherwise panic("builtin: an intrinsic's place is past the intrinsics")).clone()
-		if not merged.sameLowering(r) then throw FnError.disagree(f.intrinsic.clone())
-		merged.spans = try mergeColumn(f.intrinsic, column: "Spans", have: merged.spans, row: f.spans)
-		merged.requirement = try mergeColumn(f.intrinsic, column: "Requires", have: merged.requirement, row: f.requirement)
-		merged.count = try mergeColumn(f.intrinsic, column: "Count", have: merged.count, row: f.count)
-		merged.measure = try mergeColumn(f.intrinsic, column: "Measure", have: merged.measure, row: f.measure)
-		merged.width = try mergeWidth(f.intrinsic, have: merged.width, row: f.width)
-		merged.changesSelf = merged.changesSelf or changesSelf(f)
-		try intrinsics.set(at, value: merged.clone()) otherwise panic("builtin: an intrinsic's place is past the intrinsics")
+		let first = try firsts.get(at) otherwise panic("builtin: an intrinsic's place is past the intrinsics")
+		if not sameLowering(first, b: r) then throw FnError.disagree(f.intrinsic.clone())
+		var said = (try saids.get(at) otherwise panic("builtin: an intrinsic's place is past the intrinsics")).clone()
+		try said.merge(f)
+		try saids.set(at, value: said) otherwise panic("builtin: an intrinsic's place is past the intrinsics")
 		try checkSharedFailure(types, fns: fns, f: f)
 	end 'rows'
-	for mutates each in intrinsics 'resolve'
-		try each.resolveColumns()
+	var intrinsics = Intrinsics.create(0)
+	for (i, first) in firsts.enumerated() 'resolve'
+		let said = try saids.get(i as Count) otherwise panic("builtin: an intrinsic has no columns")
+		let args = try lowerArgs.get(i as Count) otherwise panic("builtin: an intrinsic has no arguments of its family")
+		intrinsics.push(try Intrinsic.ofRows(first, said: said, lowerArgs: args.clone()))
 	end 'resolve'
 	let built = Built.make(fns, intrinsics: intrinsics, rtFuncs: RtFuncs.create(0))
 	try checkTwins(built)
@@ -455,11 +512,19 @@ end 'loadFunctions'
 
 // loadRow is a row with its signature parsed, refused where a check of the row alone refuses it.
 function loadRow(types Types, f FunctionRow, mutates names NameSet, runtime RuntimeTable) returns Fn throws FnError
-	if f.thrown != "" and not isEnumRow(types, key: f.thrown) then throw FnError.throwsNoEnum(f.name.clone(), thrown: f.thrown.clone())
-	if f.owner != "" and not isPrimOwner(f.owner) and not isOwner(types, name: f.owner) then throw FnError.noOwner(f.name.clone(), owner: f.owner.clone())
-	let key = "{f.owner}.{f.name}"
-	if (f.receiver != "" and (f.owner == "" or f.isStatic)) or (f.isStatic and f.owner == "") then throw FnError.receiver(key, receiver: f.receiver.clone())
-	if names.contains(key) and f.field == "" then throw FnError.twice(key)
+	if f.thrown.isSome() 'thrown'
+		let thrown = f.thrown.clone().unwrap()
+		if not isEnumRow(types, key: thrown) then throw FnError.throwsNoEnum(f.name.clone(), thrown: thrown)
+	end 'thrown'
+	if f.owner.isSome() 'owner'
+		let owner = f.owner.clone().unwrap()
+		if not isPrimOwner(f.owner) and not isOwner(types, name: owner) then throw FnError.noOwner(f.name.clone(), owner: owner)
+	end 'owner'
+	let key = f.key()
+	let method = f.owner.isSome()
+	if f.isStatic and not method then throw FnError.receiver(key, receiver: Receiver.ofType.rawValue.clone())
+	if f.receiver.isSome() and (not method or f.isStatic) then throw FnError.receiver(key, receiver: f.receiverConvention())
+	if names.contains(key) and not f.field.isSome() then throw FnError.twice(key)
 	names.insert(key.clone())
 	var params = Params.create(0)
 	for p in f.params 'params'
@@ -468,26 +533,23 @@ function loadRow(types Types, f FunctionRow, mutates names NameSet, runtime Runt
 		end 'cell'
 		params.push(param)
 	end 'params'
-	var resultText = f.result.clone()
-	if resultText == "" then resultText = voidName.clone()
-	let result = try parseType(resultText, aliases: types.aliases) otherwise (error) 'result'
+	let result = try parseType(textOr(f.result, fallback: voidName), aliases: types.aliases) otherwise (error) 'result'
 		throw FnError.typeCell(error)
 	end 'result'
 	var r = Fn.make(f, params: params, result: result)
-	if f.generic != "" 'generic'
-		if f.owner != "" and (f.isStatic or isPrimOwner(f.owner) or not types.builtins.containsWhere(function(b BuiltinType) gives b.key == f.owner)) then throw FnError.ownGeneric(key)
-		let parts = Cut.of(f.generic, separator: wordSeparator)
-		r.generic = parts.before.clone()
-		r.gbound = parts.after.clone()
-		if r.gbound != "" and not types.capabilities.contains(r.gbound) then throw FnError.noCapability(key, bound: r.gbound.clone())
+	if f.generic.isSome() 'generic'
+		if method and (f.isStatic or isPrimOwner(f.owner) or not types.builtins.containsWhere(function(b BuiltinType) gives tsv.holds(f.owner, text: b.key))) then throw FnError.ownGeneric(key)
+		let parts = Cut.of(f.generic.clone().unwrap(), separator: wordSeparator)
+		if parts.after.isSome() and not types.capabilities.contains(parts.rest()) then throw FnError.noCapability(key, bound: parts.rest())
+		r.generic = Option.some(OwnParam.make(parts.before.clone(), bound: parts.after.clone()))
 	end 'generic'
 	for b in f.bounds 'bounds'
 		let parts = Cut.of(b, separator: wordSeparator)
-		if not parts.found or not types.capabilities.contains(parts.after) then throw FnError.bound(b.clone(), capabilities: types.capabilities.clone())
-		r.bounds.push(Bound.make(parts.before.clone(), iface: parts.after.clone()))
+		if not parts.after.isSome() or not types.capabilities.contains(parts.rest()) then throw FnError.bound(b.clone(), capabilities: types.capabilities.clone())
+		r.bounds.push(Bound.make(parts.before.clone(), iface: parts.rest()))
 	end 'bounds'
 	try checkSignature(types, f: r)
-	if rawCalls(types, owner: f.owner) != (f.instead != "") or (f.instead != "" and not f.isStatic) then throw FnError.instead(key)
+	if rawCalls(types, owner: f.owner) != f.instead.isSome() or (f.instead.isSome() and not f.isStatic) then throw FnError.instead(key)
 	try checkColumns(types, f: r, runtime: runtime)
 	return r
 end 'loadRow'
@@ -496,7 +558,7 @@ end 'loadRow'
 function checkSignature(types Types, f Fn) throws FnError
 	for p in f.params 'params'
 		try checkRowType(types, f: f, ty: p.ty)
-		if p.defaultCase != "" then try checkDefault(types, f: f, p: p)
+		if p.defaultCase.isSome() then try checkDefault(types, f: f, p: p, defaultCase: p.defaultCase.clone().unwrap())
 	end 'params'
 	try checkRowType(types, f: f, ty: f.result)
 	for b in f.bounds 'bounds'
@@ -512,24 +574,24 @@ function checkRowType(types Types, f Fn, ty TypeExpr) throws FnError
 	end 'type'
 end 'checkRowType'
 
-// checkDefault holds a default to a case of an enum row that the parameter takes by let.
-function checkDefault(types Types, f Fn, p Param) throws FnError
+// checkDefault holds the default of a parameter to a case of an enum row that the parameter takes by let.
+function checkDefault(types Types, f Fn, p Param, defaultCase String) throws FnError
 	if not isEnumRow(types, key: p.ty.name) or p.ty.args.count() > 0 or p.conv != letConvention then throw FnError.defaultNotEnum(f.row.name.clone(), param: p.name.clone())
-	if not enumCasesOf(types, key: p.ty.name).contains(p.defaultCase) then throw FnError.defaultNoCase(f.row.name.clone(), param: p.name.clone(), defaultCase: p.defaultCase.clone(), enumName: enumNameOf(types, key: p.ty.name))
+	if not enumCasesOf(types, key: p.ty.name).contains(defaultCase) then throw FnError.defaultNoCase(f.row.name.clone(), param: p.name.clone(), defaultCase: defaultCase.clone(), enumName: enumNameOf(types, key: p.ty.name))
 end 'checkDefault'
 
 // defaultIndex is the index of the case a parameter's default names in its enum row.
-function defaultIndex(types Types, p Param) returns Count
+function defaultIndex(types Types, p Param, defaultCase String) returns Count
 	for (i, c) in enumCasesOf(types, key: p.ty.name).enumerated() 'cases'
-		if c == p.defaultCase then return i
+		if c == defaultCase then return i
 	end 'cases'
-	panic("builtin: the default {p.defaultCase} is no case of {p.ty.name}")
+	panic("builtin: the default {defaultCase} is no case of {p.ty.name}")
 end 'defaultIndex'
 
 // indexes is whether the parameter p of the row is a position in its receiver: an ElementIndex, or the key of a table.
 function indexes(types Types, f Fn, p Param) returns bool
 	if p.ty.name == elementIndexName then return true
-	return match keyedParam(types, owner: f.row.owner) 'keyed'
+	return match keyedParam(types, owner: f.row.methodOwner()) 'keyed'
 		some(keyed) gives keyed == p.ty.name
 		none gives false
 	end 'keyed'
@@ -537,40 +599,49 @@ end 'indexes'
 
 // checkColumns refuses a value that is no value of its column, and a column on a row that has nothing for it to describe.
 function checkColumns(types Types, f Fn, runtime RuntimeTable) throws FnError
-	let key = f.key()
+	let key = f.row.key()
 	let row = f.row.clone()
-	if row.requirement != "" and not requirements.contains(row.requirement) then throw FnError.columnValue(key, column: "Requires", value: row.requirement.clone(), values: requirements.clone())
-	if row.count != "" and not countEffects.contains(row.count) then throw FnError.columnValue(key, column: "Count", value: row.count.clone(), values: countEffects.clone())
-	if row.measure != "" and not measures.contains(row.measure) then throw FnError.columnValue(key, column: "Measure", value: row.measure.clone(), values: measures.clone())
-	let hasReceiver = row.owner != "" and not row.isStatic
-	let describesReceiver = row.requirement != "" or row.count != "" or row.measure != "" or row.proven != "" or row.width != 0
+	try checkColumnValue(key, column: "Requires", value: row.requirement, values: requirements)
+	try checkColumnValue(key, column: "Count", value: row.count, values: countEffects)
+	try checkColumnValue(key, column: "Measure", value: row.measure, values: measures)
+	let hasReceiver = row.owner.isSome() and not row.isStatic
+	let describesReceiver = row.requirement.isSome() or row.count.isSome() or row.measure.isSome() or row.proven.isSome() or row.width.isSome()
 	if describesReceiver and not hasReceiver then throw FnError.receiverColumns(key)
-	if row.width < 0 or (row.width != 0 and row.requirement != requiresRoom) then throw FnError.width(key)
+	let requirement = textOr(row.requirement, fallback: requiresNone)
+	let measure = textOr(row.measure, fallback: measureNone)
+	if row.width.isSome() and (row.width.clone().unwrap() < defaultWidth or requirement != requiresRoom) then throw FnError.width(key)
 	let params = f.params.count()
-	if row.requirement == requiresIndexBelow 'indexBelow'
-		let first = try f.params.first() otherwise throw FnError.indexBelow(key, requirement: row.requirement.clone())
-		if not indexes(types, f: f, p: first) then throw FnError.indexBelow(key, requirement: row.requirement.clone())
+	if requirement == requiresIndexBelow 'indexBelow'
+		let first = try f.params.first() otherwise throw FnError.indexBelow(key, requirement: requirement.clone())
+		if not indexes(types, f: f, p: first) then throw FnError.indexBelow(key, requirement: requirement.clone())
 	end 'indexBelow'
-	if row.requirement == requiresRoom 'room'
-		let first = try f.params.first() otherwise throw FnError.room(key, requirement: row.requirement.clone())
-		if first.ty.name != elementIndexName and first.ty.name != countName then throw FnError.room(key, requirement: row.requirement.clone())
-		if row.width == 0 then throw FnError.roomWidth(key, requirement: row.requirement.clone())
+	if requirement == requiresRoom 'room'
+		let first = try f.params.first() otherwise throw FnError.room(key, requirement: requirement.clone())
+		if first.ty.name != elementIndexName and first.ty.name != countName then throw FnError.room(key, requirement: requirement.clone())
+		if not row.width.isSome() then throw FnError.roomWidth(key, requirement: requirement.clone())
 	end 'room'
-	if row.requirement == requiresRange 'range'
-		let first = try f.params.get(0) otherwise throw FnError.range(key, requirement: row.requirement.clone())
-		let second = try f.params.get(1) otherwise throw FnError.range(key, requirement: row.requirement.clone())
-		if not indexes(types, f: f, p: first) or not indexes(types, f: f, p: second) then throw FnError.range(key, requirement: row.requirement.clone())
+	if requirement == requiresRange 'range'
+		let first = try f.params.get(0) otherwise throw FnError.range(key, requirement: requirement.clone())
+		let second = try f.params.get(1) otherwise throw FnError.range(key, requirement: requirement.clone())
+		if not indexes(types, f: f, p: first) or not indexes(types, f: f, p: second) then throw FnError.range(key, requirement: requirement.clone())
 	end 'range'
-	if row.measure == measureCount or row.measure == measureLength 'count'
-		if params != 0 or f.result.name != countName then throw FnError.measureCount(key, measure: row.measure.clone())
+	if measure == measureCount or measure == measureLength 'count'
+		if params != 0 or f.result.name != countName then throw FnError.measureCount(key, measure: measure.clone())
 	end 'count'
-	if row.measure == measureIsEmpty 'isEmpty'
-		if params != 0 or f.result.name != boolName then throw FnError.measureBool(key, measure: row.measure.clone())
+	if measure == measureIsEmpty 'isEmpty'
+		if params != 0 or f.result.name != boolName then throw FnError.measureBool(key, measure: measure.clone())
 	end 'isEmpty'
-	if row.proven != "" and row.thrown == "" then throw FnError.provenThrows(key)
+	if row.proven.isSome() and not row.thrown.isSome() then throw FnError.provenThrows(key)
 	try checkSpans(f, key: key, runtime: runtime)
 	try checkEntry(f, key: key, runtime: runtime)
 end 'checkColumns'
+
+// checkColumnValue refuses a value of a column that is none of the column's values.
+function checkColumnValue(key String, column String, value Option with String, values StringArray) throws FnError
+	if not value.isSome() then return
+	let said = value.clone().unwrap()
+	if not values.contains(said) then throw FnError.columnValue(key.clone(), column: column.clone(), value: said, values: values.clone())
+end 'checkColumnValue'
 
 // isLetArray is whether a parameter is an array taken by let.
 function isLetArray(p Param) returns bool
@@ -580,7 +651,7 @@ end 'isLetArray'
 // takesView is whether parameter i of a row with spans takes a view: a let parameter of an array, a byte buffer among them,
 // that the row does not read whole.
 function takesView(f Fn, i Count, p Param) returns bool
-	return f.row.spans != "" and isLetArray(p) and not isWhole(f.row, i: i)
+	return f.row.spans.isSome() and isLetArray(p) and not isWhole(f.row, i: i)
 end 'takesView'
 
 // isWhole is whether a row reads its argument i whole.
@@ -606,10 +677,11 @@ end 'viewIndices'
 // argument as three words, the span's array, start and count.
 function checkSpans(f Fn, key String, runtime RuntimeTable) throws FnError
 	let row = f.row.clone()
-	if row.spans == "" 'none'
+	if not row.spans.isSome() 'none'
 		if row.whole.count() != 0 then throw FnError.wholeNoSpans(key.clone())
 		return
 	end 'none'
+	let spans = row.spans.clone().unwrap()
 	for i in row.whole 'whole'
 		if i < 0 or i >= f.params.count() as FullRangeInt then throw FnError.wholeArgument(key.clone(), index: i)
 		let p = try f.params.get(i as Count) otherwise panic("builtin: a whole argument past the parameters")
@@ -617,26 +689,27 @@ function checkSpans(f Fn, key String, runtime RuntimeTable) throws FnError
 	end 'whole'
 	let reads = viewIndices(f).count()
 	if reads == 0 then throw FnError.spansNoArray(key.clone())
-	if row.spans == spansInline then return
-	if not isCallEntry(runtime, name: row.spans) then throw FnError.spansNoEntry(key.clone(), spans: row.spans.clone())
+	if spans == spansInline then return
+	if not isCallEntry(runtime, name: spans) then throw FnError.spansNoEntry(key.clone(), spans: spans)
 	for r in runtime.functions 'functions'
-		if r.entry != row.spans then continue 'functions'
-		let list = Cut.of(Cut.of(r.signature, separator: signatureOpen).after, separator: signatureClose).before.clone()
-		if list.split(argumentSeparator).count() < 3 * reads then throw FnError.spansFewWords(key.clone(), spans: row.spans.clone(), reads: reads)
+		if r.entry != spans then continue 'functions'
+		let list = Cut.of(Cut.of(r.signature, separator: signatureOpen).rest(), separator: signatureClose).before.clone()
+		if list.split(argumentSeparator).count() < 3 * reads then throw FnError.spansFewWords(key.clone(), spans: spans, reads: reads)
 		return
 	end 'functions'
-	throw FnError.spansNoFunction(key.clone(), spans: row.spans.clone())
+	throw FnError.spansNoFunction(key.clone(), spans: spans)
 end 'checkSpans'
 
 // checkEntry holds a row's entry to an entry the IR calls, given the arguments as the lowering evaluates them for any call.
 function checkEntry(f Fn, key String, runtime RuntimeTable) throws FnError
 	let row = f.row.clone()
-	if row.lower != "" and row.entry != "" then throw FnError.lowerEntry(key.clone(), lower: row.lower.clone())
-	if row.entry == "" then return
+	if not row.entry.isSome() then return
+	let entry = row.entry.clone().unwrap()
+	if row.lower.isSome() then throw FnError.lowerEntry(key.clone(), lower: row.lower.clone().unwrap())
 	if row.ownsOperands then throw FnError.entryLowering(key.clone())
-	if row.spans != "" and row.spans != row.entry then throw FnError.entrySpans(key.clone(), entry: row.entry.clone(), spans: row.spans.clone())
-	if row.receiver != "" then throw FnError.entryReceiver(key.clone(), receiver: row.receiver.clone())
-	if not isCallEntry(runtime, name: row.entry) then throw FnError.entryNoEntry(key.clone(), entry: row.entry.clone())
+	if row.spans.isSome() and not tsv.holds(row.spans, text: entry) then throw FnError.entrySpans(key.clone(), entry: entry.clone(), spans: row.spans.clone().unwrap())
+	if row.receiver.isSome() then throw FnError.entryReceiver(key.clone(), receiver: row.receiver.clone().unwrap())
+	if not isCallEntry(runtime, name: entry) then throw FnError.entryNoEntry(key.clone(), entry: entry)
 end 'checkEntry'
 
 // sortedFacts are a row's facts of its family's parameters in one order, which the rows of an intrinsic say alike.
@@ -649,15 +722,16 @@ end 'sortedFacts'
 // familyArguments are the arguments the dispatch passes the handler of the row's family after the call's own, `, name:
 // expression` for each parameter of the family in its order, of the row's fact of it.
 function familyArguments(f FunctionRow, families Families) returns String throws FnError
-	let key = "{f.owner}.{f.name}"
-	if f.lower == "" 'none'
+	let key = f.key()
+	if not f.lower.isSome() 'none'
 		if f.familyFacts.count() > 0 then throw FnError.familyNone(key, fact: f.familyFacts.first().clone())
 		return ""
 	end 'none'
+	let lower = f.lower.clone().unwrap()
 	for family in families 'families'
-		if family.name == f.lower then return try argumentsOf(family, f: f, key: key)
+		if family.name == lower then return try argumentsOf(family, f: f, key: key)
 	end 'families'
-	throw FnError.familyUnknown(key, family: f.lower.clone())
+	throw FnError.familyUnknown(key, family: lower)
 end 'familyArguments'
 
 // argumentsOf are familyArguments of the row's family, which refuses a fact of no parameter of it or of one twice.
@@ -686,10 +760,11 @@ function expressionOf(param FamilyParam, f FunctionRow, key String, family Strin
 	for fact in f.familyFacts 'facts'
 		let cut = Cut.of(fact, separator: factSeparator)
 		if cut.before != param.name then continue 'facts'
+		let value = cut.rest()
 		for (i, choice) in param.choices.enumerated() 'choices'
-			if choice == cut.after then return (try param.expressions.get(i as Count) otherwise panic("builtin: a word of a parameter has no expression")).clone()
+			if choice == value then return (try param.expressions.get(i as Count) otherwise panic("builtin: a word of a parameter has no expression")).clone()
 		end 'choices'
-		throw FnError.familyValue(key.clone(), parameter: param.name.clone(), value: cut.after.clone(), family: family.clone(), choices: param.choices.joined(separator: wordSeparator))
+		throw FnError.familyValue(key.clone(), parameter: param.name.clone(), value: value, family: family.clone(), choices: param.choices.joined(separator: wordSeparator))
 	end 'facts'
 	throw FnError.familyMissing(key.clone(), family: family.clone(), parameter: param.name.clone(), choices: param.choices.joined(separator: wordSeparator))
 end 'expressionOf'
@@ -704,9 +779,9 @@ let accessCheckedFact = "access=checked"
 function checkFamilyAccess(built Built) throws FnError
 	var twins = StringArray.create(0)
 	for f in built.fns 'twins'
-		if f.row.field == "" then continue 'twins'
+		if not f.row.field.isSome() then continue 'twins'
 		for checked in built.fns 'checked'
-			if checked.row.proven == f.row.field and not twins.contains(f.row.intrinsic) then twins.push(f.row.intrinsic.clone())
+			if tsv.sameText(checked.row.proven, b: f.row.field) and not twins.contains(f.row.intrinsic) then twins.push(f.row.intrinsic.clone())
 		end 'checked'
 	end 'twins'
 	for each in built.intrinsics 'intrinsics'
@@ -730,33 +805,37 @@ function isCallEntry(runtime RuntimeTable, name String) returns bool
 	return false
 end 'isCallEntry'
 
-// mergeColumn is the value of a column of an intrinsic after one more of its rows: the rows that say it say the same.
-function mergeColumn(intrinsic String, column String, have String, row String) returns String throws FnError
-	if row == "" then return have.clone()
-	if have == "" or have == row then return row.clone()
-	throw FnError.disagreeColumn(intrinsic.clone(), column: column.clone(), have: have.clone(), row: row.clone())
+// mergeColumn is what the rows of an intrinsic say of a column after one more of them: the rows that say it say the same.
+function mergeColumn(intrinsic String, column String, have Option with String, row Option with String) returns Option with String throws FnError
+	if not row.isSome() or tsv.sameText(have, b: row) then return have.clone()
+	if not have.isSome() then return row.clone()
+	throw FnError.disagreeColumn(intrinsic.clone(), column: column.clone(), have: have.clone().unwrap(), row: row.clone().unwrap())
 end 'mergeColumn'
 
-// mergeWidth is the width of an intrinsic after one more of its rows: 0, which a row that leaves the fact out has, says
-// nothing, and the rows that say it say the same.
-function mergeWidth(intrinsic String, have FullRangeInt, row FullRangeInt) returns FullRangeInt throws FnError
-	if row == 0 then return have
-	if have == 0 or have == row then return row
-	throw FnError.disagreeWidth(intrinsic.clone(), have: have, row: row)
+// mergeWidth is the width the rows of an intrinsic say after one more of them: the rows that say it say the same.
+function mergeWidth(intrinsic String, have Option with FullRangeInt, row Option with FullRangeInt) returns Option with FullRangeInt throws FnError
+	if not row.isSome() then return have.clone()
+	if not have.isSome() then return row.clone()
+	let had = have.clone().unwrap()
+	let says = row.clone().unwrap()
+	if had != says then throw FnError.disagreeWidth(intrinsic.clone(), have: had, row: says)
+	return have.clone()
 end 'mergeWidth'
 
 // checkSharedFailure holds the rows that lower to one intrinsic and throw different enums to enums whose shared cases have
 // the same indexes, since the lowering fails with a case's index and knows nothing of the row.
 function checkSharedFailure(types Types, fns Fns, f FunctionRow) throws FnError
 	for other in fns 'others'
-		if other.row.intrinsic != f.intrinsic or other.row.thrown == f.thrown then continue 'others'
-		if not isEnumRow(types, key: f.thrown) or not isEnumRow(types, key: other.row.thrown) then throw FnError.disagreeThrows(f.intrinsic.clone())
-		let thrown = enumCasesOf(types, key: f.thrown)
-		let was = enumCasesOf(types, key: other.row.thrown)
+		if other.row.intrinsic != f.intrinsic or tsv.sameText(other.row.thrown, b: f.thrown) then continue 'others'
+		if not f.thrown.isSome() or not other.row.thrown.isSome() then throw FnError.disagreeThrows(f.intrinsic.clone())
+		let thrownKey = f.thrown.clone().unwrap()
+		let otherKey = other.row.thrown.clone().unwrap()
+		let thrown = enumCasesOf(types, key: thrownKey)
+		let was = enumCasesOf(types, key: otherKey)
 		for (i, name) in thrown.enumerated() 'cases'
 			if i >= was.count() then break 'cases'
 			let wasName = was.get(i)
-			if name != wasName then throw FnError.sharedCase(f.intrinsic.clone(), thrown: f.thrown.clone(), other: other.row.thrown.clone(), index: i as Count)
+			if name != wasName then throw FnError.sharedCase(f.intrinsic.clone(), thrown: thrownKey.clone(), other: otherKey.clone(), index: i as Count)
 		end 'cases'
 	end 'others'
 end 'checkSharedFailure'
@@ -771,25 +850,25 @@ end 'refinesCount'
 // taking and giving the same, that cannot fail, and the same fact needed and the same effect on the count.
 function checkTwins(t Built) throws FnError
 	for checked in t.fns 'checked'
-		if checked.row.proven == "" then continue 'checked'
-		let key = checked.key()
-		var twins = 0 as Count
-		var twinAt = 0 as Count
+		if not checked.row.proven.isSome() then continue 'checked'
+		let proven = checked.row.proven.clone().unwrap()
+		let key = checked.row.key()
+		var twinAt as Option with Count
+		twinAt = Option.none
 		for (i, other) in t.fns.enumerated() 'twins'
-			if other.row.field != checked.row.proven then continue 'twins'
-			if twins > 0 then throw FnError.twinTwice(key, proven: checked.row.proven.clone())
-			twins = 1
-			twinAt = i as Count
+			if not tsv.holds(other.row.field, text: proven) then continue 'twins'
+			if twinAt.isSome() then throw FnError.twinTwice(key, proven: proven.clone())
+			twinAt = Option.some(i as Count)
 		end 'twins'
-		if twins == 0 then throw FnError.twinNone(key, proven: checked.row.proven.clone())
-		let twin = (try t.fns.get(twinAt) otherwise panic("builtin: a twin's place is past the rows")).row.clone()
+		if not twinAt.isSome() then throw FnError.twinNone(key, proven: proven.clone())
+		let twin = (try t.fns.get(twinAt.clone().unwrap()) otherwise panic("builtin: a twin's place is past the rows")).row.clone()
 		let c = checked.row.clone()
-		let same = twin.owner == c.owner and twin.name == c.name and twin.receiver == c.receiver and twin.isStatic == c.isStatic and twin.params == c.params and twin.result == c.result and twin.bounds == c.bounds
-		if not same then throw FnError.twinDiffers(key, proven: c.proven.clone())
-		if twin.thrown != "" then throw FnError.twinThrows(key, proven: c.proven.clone())
+		let same = twin.key() == c.key() and tsv.sameText(twin.receiver, b: c.receiver) and twin.isStatic == c.isStatic and twin.params == c.params and tsv.sameText(twin.result, b: c.result) and twin.bounds == c.bounds
+		if not same then throw FnError.twinDiffers(key, proven: proven.clone())
+		if twin.thrown.isSome() then throw FnError.twinThrows(key, proven: proven.clone())
 		let want = t.intrinsicOf(c.intrinsic)
 		let got = t.intrinsicOf(twin.intrinsic)
 		if want.requirement == requiresNone then throw FnError.twinNothing(key)
-		if want.requirement != got.requirement or want.width != got.width or not refinesCount(got.count, checked: want.count) then throw FnError.twinColumns(key, proven: c.proven.clone(), gotRequirement: got.requirement.clone(), gotWidth: got.width, gotCount: got.count.clone(), wantRequirement: want.requirement.clone(), wantWidth: want.width, wantCount: want.count.clone())
+		if want.requirement != got.requirement or want.width != got.width or not refinesCount(got.count, checked: want.count) then throw FnError.twinColumns(key, proven: proven.clone(), gotRequirement: got.requirement.clone(), gotWidth: got.width, gotCount: got.count.clone(), wantRequirement: want.requirement.clone(), wantWidth: want.width, wantCount: want.count.clone())
 	end 'checked'
 end 'checkTwins'

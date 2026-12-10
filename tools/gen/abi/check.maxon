@@ -14,6 +14,7 @@ let overlappedWords = 4 as Count
 
 // CheckError is a table that contradicts itself, at the row it is found at.
 export union CheckError implements Error
+	noSize(windows bool)
 	notLines(line Count, windows bool, words Count)
 	pastEnd(line Count, windows bool, name String)
 	overlaps(line Count, windows bool, name String, other String, word Count)
@@ -21,6 +22,7 @@ export union CheckError implements Error
 
 	export function text() returns String
 		return match self 'error'
+			noSize(windows) gives "{tablePath}: windows={windows}: no {entrySizeName} row gives the event entry's size"
 			notLines(line, windows, words) gives "{at(line)}windows={windows}: an event entry of {words} words is not a whole number of {entryLineBytes}-byte lines"
 			pastEnd(line, windows, name) gives "{at(line)}windows={windows}: {name} is past the end of the entry"
 			overlaps(line, windows, name, other, word) gives "{at(line)}windows={windows}: {name} overlaps {other} at word {word}"
@@ -29,9 +31,8 @@ export union CheckError implements Error
 	end 'text'
 end 'CheckError'
 
-// at is where a problem is, the table's line, or the table where no row holds it.
+// at is where a problem is, the table's line.
 function at(line Count) returns String
-	if line == 0 then return "{tablePath}: "
 	return "{tablePath}:{line}: "
 end 'at'
 
@@ -49,30 +50,36 @@ end 'checkTable'
 // checkEntry refuses a system's event entry that is not a whole number of lines, or that has a field past its end or two
 // fields in one word.
 function checkEntry(table Table, windows bool) throws CheckError
-	var size = 0 as Count
-	var sizeLine = 0 as Count
-	for r in table.entry 'size'
-		if r.name == entrySizeName and r.has(windows) 'found'
-			size = r.words(windows)
-			sizeLine = r.line
-		end 'found'
-	end 'size'
-	let sizeBytes = try size * table.wordBytes otherwise panic("abi: an event entry past a Count in bytes")
-	if size == 0 or sizeBytes mod entryLineBytes != 0 then throw CheckError.notLines(sizeLine, windows: windows, words: size)
-	var taken = StringArray.create(0)
+	let size = try entrySize(table, windows: windows)
+	var taken = Array.create(0) as Array with Option with String
 	for _ in 0 upto size 'words'
-		taken.push("")
+		taken.push(Option.none)
 	end 'words'
 	for r in table.entry 'fields'
-		if r.name == entrySizeName or not r.has(windows) then continue 'fields'
-		let first = r.words(windows)
+		if r.name == entrySizeName then continue 'fields'
+		let place = r.place(windows)
+		if not place.isSome() then continue 'fields'
+		let first = place.clone().unwrap()
 		let width = overlappedWords if r.name.endsWith(overlappedSuffix) else 1
 		let last = try first + width otherwise panic("abi: an entry's field past a Count")
 		for w in first upto last 'each'
 			if w >= size then throw CheckError.pastEnd(r.line, windows: windows, name: r.name.clone())
 			let other = try taken.get(w) otherwise panic("abi: a word below the entry's size is taken or not")
-			if other != "" then throw CheckError.overlaps(r.line, windows: windows, name: r.name.clone(), other: other.clone(), word: w)
-			try taken.set(w, value: r.name.clone()) otherwise panic("abi: a word below the entry's size is taken or not")
+			if other.isSome() then throw CheckError.overlaps(r.line, windows: windows, name: r.name.clone(), other: tsv.held(other, what: "field at a taken word"), word: w)
+			try taken.set(w, value: Option.some(r.name.clone())) otherwise panic("abi: a word below the entry's size is taken or not")
 		end 'each'
 	end 'fields'
 end 'checkEntry'
+
+// entrySize is the words of a system's event entry, the place of its entrySizeName row, which is a whole number of lines.
+function entrySize(table Table, windows bool) returns Count throws CheckError
+	for r in table.entry 'size'
+		let place = r.place(windows)
+		if r.name != entrySizeName or not place.isSome() then continue 'size'
+		let size = place.clone().unwrap()
+		let bytes = try size * table.wordBytes() otherwise panic("abi: an event entry past a Count in bytes")
+		if size == 0 or bytes mod entryLineBytes != 0 then throw CheckError.notLines(r.line, windows: windows, words: size)
+		return size
+	end 'size'
+	throw CheckError.noSize(windows)
+end 'entrySize'

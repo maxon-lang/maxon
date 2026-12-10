@@ -9,8 +9,6 @@ let supportDir = "maxon-bin/backend"
 // generatedPrefix starts the name of the files this generator itself writes, which are no source of types.
 let generatedPrefix = "lower_"
 
-let hexBase = 16
-
 // Range is the values of an integer type.
 type Range
 	var lo as source.Bound
@@ -45,13 +43,13 @@ type Support
 		var types = RangeByName.create()
 		types.upsert("FullRangeInt", value: i64Range())
 		types.upsert("Word", value: i64Range())
-		types.upsert("Count", value: Range.make(source.Bound.make(false, magnitude: 0, huge: false), hi: source.Bound.make(false, magnitude: 18446744073709551615, huge: false)))
+		types.upsert("Count", value: Range.make(source.Bound.make(false, magnitude: 0, huge: false), hi: source.Bound.make(false, magnitude: ascii.maxWord, huge: false)))
 		return Support{types: types, constants: RangeByName.create(), functions: TypeByName.create()}
 	end 'empty'
 end 'Support'
 
 function i64Range() returns Range
-	return Range.make(source.Bound.make(true, magnitude: 9223372036854775808, huge: false), hi: source.Bound.make(false, magnitude: 9223372036854775807, huge: false))
+	return Range.make(source.Bound.make(true, magnitude: ascii.signBit, huge: false), hi: source.Bound.make(false, magnitude: ascii.maxSigned, huge: false))
 end 'i64Range'
 
 // SupportLine is a line of the backend's source, with its file and its number there, which a refusal names.
@@ -141,17 +139,19 @@ type Scan
 		return true
 	end 'literal'
 
-	// run is the bytes from where the scan is that a predicate holds for, which it takes.
-	function word(mutates self, qualified bool) returns String
+	// word is the name from where the scan is, of word bytes or of those and dots where qualified, which it takes, none where
+	// no such byte is there.
+	function word(mutates self, qualified bool) returns Option with String
 		let start = at
 		while at < text.byteLength() and (isQualified(text.byteAt(at)) if qualified else isWord(text.byteAt(at))) 'bytes'
 			at = at + 1
 		end 'bytes'
-		return text.sliceBytes(start, endPos: at).clone()
+		if at == start then return Option.none
+		return Option.some(text.sliceBytes(start, endPos: at).clone())
 	end 'word'
 
-	// decimal is an optional minus and digits, or empty where there are no digits.
-	function decimal(mutates self) returns String
+	// decimal is an optional minus and digits, none where there are no digits.
+	function decimal(mutates self) returns Option with String
 		let start = at
 		_ = literal("-")
 		let digits = at
@@ -160,9 +160,9 @@ type Scan
 		end 'digits'
 		if at == digits 'none'
 			at = start
-			return ""
+			return Option.none
 		end 'none'
-		return text.sliceBytes(start, endPos: at).clone()
+		return Option.some(text.sliceBytes(start, endPos: at).clone())
 	end 'decimal'
 
 	function done() returns bool
@@ -176,12 +176,12 @@ function readType(mutates s Support, line SupportLine) throws Problem
 	_ = sc.literal("export ")
 	if not sc.literal("typealias ") then return
 	let name = sc.word(false)
-	if name == "" or not sc.literal(" = int(") then return
+	if not name.isSome() or not sc.literal(" = int(") then return
 	let lo = sc.decimal()
-	if lo == "" or not sc.literal(" to ") then return
+	if not lo.isSome() or not sc.literal(" to ") then return
 	let hi = sc.decimal()
-	if hi == "" or not sc.literal(")") then return
-	s.types.upsert(name, value: Range.make(try supportBound(lo, line: line), hi: try supportBound(hi, line: line)))
+	if not hi.isSome() or not sc.literal(")") then return
+	s.types.upsert(name.unwrap(), value: Range.make(try supportBound(lo.unwrap(), line: line), hi: try supportBound(hi.unwrap(), line: line)))
 end 'readType'
 
 // readDeclaration takes in one line of source that declares a function, with the type it returns, or a constant of a
@@ -192,10 +192,10 @@ function readDeclaration(mutates s Support, line SupportLine) throws Problem
 	let start = sc.at
 	if sc.literal("function ") 'function'
 		let name = sc.word(false)
-		if name != "" and sc.literal("(") 'params'
+		if name.isSome() and sc.literal("(") 'params'
 			let returned = returnedType(line.text, from: sc.at)
-			if returned != "" 'returns'
-				s.functions.upsert(name, value: returned)
+			if returned.isSome() 'returns'
+				s.functions.upsert(name.unwrap(), value: returned.unwrap())
 				return
 			end 'returns'
 		end 'params'
@@ -203,45 +203,47 @@ function readDeclaration(mutates s Support, line SupportLine) throws Problem
 	sc.at = start
 	if not sc.literal("let ") then return
 	let name = sc.word(false)
-	if name == "" or not sc.literal(" = ") then return
+	if not name.isSome() or not sc.literal(" = ") then return
 	let value = literalText(sc)
-	if value == "" then return
-	var named = ""
+	if not value.isSome() then return
+	var named as Option with String
+	named = Option.none
 	if sc.literal(" as ") 'as'
 		named = sc.word(true)
-		if named == "" then return
+		if not named.isSome() then return
 	end 'as'
 	if not sc.done() then return
-	var v = Range.exactly(try supportBound(value, line: line))
-	if named != "" 'named'
-		let key = tsv.withoutPrefix(named, prefix: "ir.")
+	var v = Range.exactly(try supportBound(value.unwrap(), line: line))
+	if named.isSome() 'named'
+		let key = tsv.withoutPrefix(named.unwrap(), prefix: "ir.")
 		if not s.types.contains(key) then return
 		v = (try s.types.get(key) otherwise panic("rule: a type the map holds has no range")).clone()
 	end 'named'
-	s.constants.upsert(name, value: v)
+	s.constants.upsert(name.unwrap(), value: v)
 end 'readDeclaration'
 
 // returnedType is what `.*\) returns ([\w.]+)` takes of a line from where its parameters open: the type after the last ")
-// returns " that a type follows, or empty.
-function returnedType(line String, from Count) returns String
+// returns " that a type follows, none where there is none.
+function returnedType(line String, from Count) returns Option with String
 	let marker = ") returns "
 	let m = marker.byteLength()
-	var found = ""
+	var found as Option with String
+	found = Option.none
 	var i = from
 	while m <= line.byteLength() and i <= line.byteLength() - m 'places'
 		if line.sliceBytes(i, endPos: plusN(i, n: m)) == marker 'marker'
 			var sc = Scan.of(line)
 			sc.at = plusN(i, n: m)
 			let ty = sc.word(true)
-			if ty != "" then found = ty
+			if ty.isSome() then found = ty
 		end 'marker'
 		i = plusOne(i)
 	end 'places'
 	return found
 end 'returnedType'
 
-// literalText is the integer literal where the scan is, `-?(?:0x[0-9a-fA-F_]+|\d+)`, which it takes, or empty.
-function literalText(mutates sc Scan) returns String
+// literalText is the integer literal where the scan is, `-?(?:0x[0-9a-fA-F_]+|\d+)`, which it takes, or none.
+function literalText(mutates sc Scan) returns Option with String
 	let start = sc.at
 	_ = sc.literal("-")
 	let digits = sc.at
@@ -250,7 +252,7 @@ function literalText(mutates sc Scan) returns String
 		while sc.at < sc.text.byteLength() and isHexOrUnderscore(sc.text.byteAt(sc.at)) 'hexDigits'
 			sc.at = sc.at + 1
 		end 'hexDigits'
-		if sc.at > hexStart and (sc.done() or sc.text.byteAt(sc.at) == spaceByte) then return sc.text.sliceBytes(start, endPos: sc.at).clone()
+		if sc.at > hexStart and (sc.done() or sc.text.byteAt(sc.at) == spaceByte) then return Option.some(sc.text.sliceBytes(start, endPos: sc.at).clone())
 		sc.at = digits
 	end 'hex'
 	while sc.at < sc.text.byteLength() and ascii.isDigit(sc.text.byteAt(sc.at)) 'digits'
@@ -258,14 +260,14 @@ function literalText(mutates sc Scan) returns String
 	end 'digits'
 	if sc.at == digits 'none'
 		sc.at = start
-		return ""
+		return Option.none
 	end 'none'
-	return sc.text.sliceBytes(start, endPos: sc.at).clone()
+	return Option.some(sc.text.sliceBytes(start, endPos: sc.at).clone())
 end 'literalText'
 
 // isHexOrUnderscore is whether c is of [0-9a-fA-F_], the text of a hex literal after its 0x.
 function isHexOrUnderscore(c Byte) returns bool
-	return c == underscoreByte or ascii.digitOf(c, base: hexBase).isSome()
+	return c == underscoreByte or ascii.digitOf(c, base: ascii.hexBase).isSome()
 end 'isHexOrUnderscore'
 
 // fitsType is whether the expression a rule writes is always a value of the type ty: a constant inside it, a call of a
@@ -286,8 +288,10 @@ function fitsType(text String, ty String, vars Vars, s Support) returns bool
 		return (try s.constants.get(t) otherwise panic("rule: a constant the map holds has no range")).within(target)
 	end 'name'
 	var sc = Scan.of(t)
-	let name = sc.word(false)
-	if name == "" or not sc.literal("(") or not t.endsWith(")") or not balanced(t.sliceBytes(name.byteLength(), endPos: t.byteLength())) then return false
+	let word = sc.word(false)
+	if not word.isSome() then return false
+	let name = word.unwrap()
+	if not sc.literal("(") or not t.endsWith(")") or not balanced(t.sliceBytes(name.byteLength(), endPos: t.byteLength())) then return false
 	if not s.functions.contains(name) then return false
 	let returned = tsv.withoutPrefix(try s.functions.get(name) otherwise panic("rule: a function the map holds has no type"), prefix: "ir.")
 	if not s.types.contains(returned) then return false

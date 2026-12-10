@@ -106,7 +106,10 @@ function formIDs(machines InstructionSets) returns MachineForms throws MachineEr
 			if not hasForm(m, name: name) then throw MachineError.refused("{m.name}: {name} is no form of its")
 		end 'roles'
 		for (j, f) in m.forms.enumerated() 'forms'
-			if f.vexTwin != "" and not hasForm(m, name: f.vexTwin) then throw MachineError.refused("{m.name}: {f.vexTwin}, the VEX twin of {f.name}, is no form of its")
+			if f.vexTwin.isSome() 'twin'
+				let twin = f.vexTwin.clone().unwrap()
+				if not hasForm(m, name: twin) then throw MachineError.refused("{m.name}: {twin}, the VEX twin of {f.name}, is no form of its")
+			end 'twin'
 			out.push(MachineForm.make(try base + j otherwise panic("machine: a FormID past a word"), form: f, named: m.named))
 		end 'forms'
 		past = try base + n otherwise panic("machine: a FormID past a word")
@@ -164,8 +167,8 @@ function columnOf(i Count, f isa.Form, n isa.Named) returns Count
 	if i == 14 then return flag(n.names(isa.NamedRole.tableJump, given: f.name))
 	if i == 15 then return flag(n.names(isa.NamedRole.kernel, given: f.name))
 	if i == 16 then return flag(n.names(isa.NamedRole.xorGeneral, given: f.name) or n.names(isa.NamedRole.xorVector, given: f.name) or n.names(isa.NamedRole.xorVectorVex, given: f.name) or n.names(isa.NamedRole.xorVectorWide, given: f.name))
-	if i == 17 then return flag(f.vexTwin != "")
-	if i == 18 then return flag(f.wideTwin != "")
+	if i == 17 then return flag(f.vexTwin.isSome())
+	if i == 18 then return flag(f.wideTwin.isSome())
 	return f.vectorOperands
 end 'columnOf'
 
@@ -209,10 +212,11 @@ function twinFunction(consumes b String, forms MachineForms, wide bool) returns 
 	for f in forms 'forms'
 		var twin = f.form.vexTwin.clone()
 		if wide then twin = f.form.wideTwin.clone()
-		if twin == "" then continue 'forms'
+		if not twin.isSome() then continue 'forms'
+		let twinName = twin.unwrap()
 		let base = try f.id - f.id mod isa.formRange otherwise panic("machine: a FormID below its range")
 		for t in forms 'find'
-			if t.id >= base and t.id - base < isa.formRange and t.form.name == twin 'found'
+			if t.id >= base and t.id - base < isa.formRange and t.form.name == twinName 'found'
 				w = "{w}\t\t{f.id} gives {t.id}\n"
 				break 'find'
 			end 'found'
@@ -351,16 +355,29 @@ function generateFrom(targets target.MachineTargets, machines InstructionSets) r
 		b = archStart(b, name: name, doc: try internalDocs.get(q) otherwise panic("machine: a question with no doc"), params: "", ty: "RegNum")
 		for m in machines 'machines'
 			let t = targetOf(targets, name: m.name)
-			var reg = t.error.clone()
-			if q == 0 then reg = t.result.clone()
-			if q == 1 then reg = t.secondResult.clone()
-			if q == 2 then reg = t.floatResult.clone()
+			let reg = try internalRegister(t, question: q, name: name)
 			b = "{b}\t\t{m.name} gives {try number(t.file, name: reg, target: m.name)} as RegNum\n"
 		end 'machines'
 		b = archEnd(b, name: name)
 	end 'internal'
 	return "{b.trimEnd(CharacterSet.newlines)}\n"
 end 'generateFrom'
+
+// internalRegister is the register a target's internal convention names for the question of generateFrom's internalNames
+// at question, which name is.
+function internalRegister(t target.MachineTarget, question ElementIndex, name String) returns String throws MachineError
+	let named = match question 'question'
+		0 gives Option.some(t.result.clone())
+		1 gives t.secondResult.clone()
+		2 gives t.floatResult.clone()
+		3 gives t.error.clone()
+		default gives panic("machine: no internal register question {question}")
+	end 'question'
+	return match named 'named'
+		some(reg) gives reg.clone()
+		none throws MachineError.refused("{t.name}: the internal convention names no register for {name}")
+	end 'named'
+end 'internalRegister'
 
 // archStart and archEnd write a function of every architecture, whose arms the caller writes between them.
 function archStart(consumes b String, name String, doc String, params String, ty String) returns String

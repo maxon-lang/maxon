@@ -66,7 +66,7 @@ function layoutText(table Table, dest Dest) returns String
 	for c in table.consts 'rows'
 		if c.to.has(dest) then rows.push(c.clone())
 	end 'rows'
-	let w = table.wordBytes
+	let w = table.wordBytes()
 	return match dest 'dest'
 		runtime gives runtimeText(table, rows: rows)
 		ir or
@@ -76,17 +76,20 @@ function layoutText(table Table, dest Dest) returns String
 end 'layoutText'
 
 function runtimeText(table Table, rows Consts) returns String
-	let w = table.wordBytes
+	let w = table.wordBytes()
 	var shared = Consts.create(0)
 	var differing = Consts.create(0)
 	var arm64 = Consts.create(0)
 	for c in rows 'rows'
-		if c.arm64 == Arm64.same 'shared'
+		if c.arm64.isSame() 'shared'
 			shared.push(c.clone())
 			continue 'rows'
 		end 'shared'
 		differing.push(c.clone())
-		if c.arm64 == Arm64.differs then arm64.push(Const.renamed(c, name: c.name.clone(), value: c.arm64Value, plain: c.plain, doc: c.doc.clone()))
+		match c.arm64.differing() 'arm64'
+			some(value) then arm64.push(Const.renamed(c, name: c.name.clone(), value: value, plain: c.plain, doc: c.doc.clone()))
+			none then continue 'rows'
+		end 'arm64'
 	end 'rows'
 	for c in table.arm64Only 'extra'
 		if c.to.runtime then arm64.push(c.clone())
@@ -105,14 +108,16 @@ end 'runtimeText'
 function backendText(table Table, rows Consts) returns String
 	var arm64 = Consts.create(0)
 	for c in rows 'rows'
-		if c.arm64 != Arm64.differs then continue 'rows'
 		let doc = tsv.withoutSuffix(c.doc, suffix: ".")
-		arm64.push(Const.renamed(c, name: arm64Name(c.name), value: c.arm64Value, plain: true, doc: "{doc}{arm64DocEnd}"))
+		match c.arm64.differing() 'arm64'
+			some(value) then arm64.push(Const.renamed(c, name: arm64Name(c.name), value: value, plain: true, doc: "{doc}{arm64DocEnd}"))
+			none then continue 'rows'
+		end 'arm64'
 	end 'rows'
 	for c in table.arm64Only 'extra'
 		if c.to.backend then arm64.push(Const.renamed(c, name: arm64Name(c.name), value: c.value, plain: c.plain, doc: c.doc.clone()))
 	end 'extra'
-	let w = table.wordBytes
+	let w = table.wordBytes()
 	return "{layoutFile(rows, wordBytes: w, exported: true, count: false)}{withoutHeader(layoutFile(arm64, wordBytes: w, exported: true, count: false))}"
 end 'backendText'
 
@@ -126,7 +131,11 @@ end 'arm64Name'
 function entryConsts(table Table, windows bool, same bool) returns Consts
 	var out = Consts.create(0)
 	for r in table.entry 'rows'
-		if r.same() == same and r.has(windows) then out.push(Const.made(r.name.clone(), words: r.words(windows), doc: r.doc.clone()))
+		if r.same() != same then continue 'rows'
+		match r.place(windows) 'place'
+			some(words) then out.push(Const.made(r.name.clone(), words: words, doc: r.doc.clone()))
+			none then continue 'rows'
+		end 'place'
 	end 'rows'
 	return out
 end 'entryConsts'
