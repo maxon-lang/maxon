@@ -13,15 +13,16 @@ File I/O operations using the `File` type. All File methods take a `FilePath` pa
 
 ### Error Types
 
-File operations use function-specific error types:
+Reading, deleting and inspecting a file throw one error type, `FileAccessError`; writing and
+renaming throw types of their own:
 
 ```maxon
-enum FileReadError implements Error
+enum FileAccessError implements Error
 	notFound
 	accessDenied
 	busy
 	failed
-end 'FileReadError'
+end 'FileAccessError'
 
 enum FileWriteError implements Error
 	failed
@@ -32,13 +33,6 @@ enum FileWriteError implements Error
 	partialFileLeft
 end 'FileWriteError'
 
-enum FileDeleteError implements Error
-	notFound
-	accessDenied
-	busy
-	failed
-end 'FileDeleteError'
-
 enum FileRenameError implements Error
 	failed
 	notFound
@@ -46,13 +40,6 @@ enum FileRenameError implements Error
 	busy
 	alreadyExists
 end 'FileRenameError'
-
-enum FileInfoError implements Error
-	notFound
-	accessDenied
-	busy
-	failed
-end 'FileInfoError'
 
 enum FileFailure
 	notFound
@@ -72,14 +59,14 @@ error in one place. `busy` is a file another process holds open in a way that bl
 Read the entire contents of a text file as a UTF-8 encoded string. It reads to the end of the file,
 whatever size the file reports.
 
-**Signature:** `static function readText(path FilePath) returns String throws FileReadError`
+**Signature:** `static function readText(path FilePath) returns String throws FileAccessError`
 
 **Parameters:**
 - `path`: File path
 
 **Returns:** File contents as a string
 
-**Throws:** `FileReadError` — `notFound`, `accessDenied`, `busy` or `failed`
+**Throws:** `FileAccessError` — `notFound`, `accessDenied`, `busy` or `failed`
 
 **Example:**
 
@@ -131,7 +118,7 @@ it created and throws the write's error; when that delete fails too it throws
 Read the entire contents of a file as raw bytes. It reads to the end of the file, whatever size the
 file reports.
 
-**Signature:** `static function readBinary(path FilePath) returns ByteArray throws FileReadError`
+**Signature:** `static function readBinary(path FilePath) returns ByteArray throws FileAccessError`
 
 where `type ByteArray implements Array with Byte`
 
@@ -140,7 +127,7 @@ where `type ByteArray implements Array with Byte`
 
 **Returns:** File contents as a byte array
 
-**Throws:** `FileReadError` — `notFound`, `accessDenied`, `busy` or `failed`
+**Throws:** `FileAccessError` — `notFound`, `accessDenied`, `busy` or `failed`
 
 **Example:**
 
@@ -197,12 +184,12 @@ end 'main'
 
 Delete a file at the given path.
 
-**Signature:** `static function delete(path FilePath) throws FileDeleteError`
+**Signature:** `static function delete(path FilePath) throws FileAccessError`
 
 **Parameters:**
 - `path`: File path
 
-**Throws:** `FileDeleteError` — `notFound`, `accessDenied`, `busy` or `failed`
+**Throws:** `FileAccessError` — `notFound`, `accessDenied`, `busy` or `failed`
 
 **Example:**
 
@@ -454,7 +441,7 @@ end 'endedCleanly'
 function deleteTheCopy(copy FilePath) returns bool
 	while true 'eachAttempt'
 		try File.delete(copy) otherwise (e) 'refused'
-			if e == FileDeleteError.notFound 'nothingToDelete'
+			if e == FileAccessError.notFound 'nothingToDelete'
 				return true
 			end 'nothingToDelete'
 			if not CopyDeleteWaitsForTheImage 'noWaitingHere'
@@ -472,11 +459,11 @@ end 'deleteTheCopy'
 ```
 
 <!-- test: read-text-of-a-missing-file-throws-not-found -->
-A file that is not there is `FileReadError.notFound`, distinct from a read that failed for another reason.
+A file that is not there is `FileAccessError.notFound`, distinct from a read that failed for another reason.
 ```maxon
 function main() returns ExitCode
 	let text = try File.readText(FilePath from "test_missing_read_text.txt") otherwise (e) 'unread'
-		return 42 if e == FileReadError.notFound else 1
+		return 42 if e == FileAccessError.notFound else 1
 	end 'unread'
 	return try text.count() as ExitCode otherwise panic("out of range")
 end 'main'

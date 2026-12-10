@@ -1,7 +1,7 @@
 /// File reading, writing, and manipulation operations.
 /// @category System
-/// Error for file read operations
-extension FileReadError
+/// Error for reading, deleting and inspecting a file
+extension FileAccessError
 	public function failure() returns FileFailure
 		return match self 'cause'
 			notFound gives FileFailure.notFound
@@ -10,7 +10,7 @@ extension FileReadError
 			failed gives FileFailure.failed
 		end 'cause'
 	end 'failure'
-end 'FileReadError'
+end 'FileAccessError'
 
 /// Error for file write operations
 extension FileWriteError
@@ -26,18 +26,6 @@ extension FileWriteError
 	end 'failure'
 end 'FileWriteError'
 
-/// Error for file delete operations
-extension FileDeleteError
-	public function failure() returns FileFailure
-		return match self 'cause'
-			notFound gives FileFailure.notFound
-			accessDenied gives FileFailure.accessDenied
-			busy gives FileFailure.busy
-			failed gives FileFailure.failed
-		end 'cause'
-	end 'failure'
-end 'FileDeleteError'
-
 /// Error for file rename operations
 extension FileRenameError
 	public function failure() returns FileFailure
@@ -50,18 +38,6 @@ extension FileRenameError
 		end 'cause'
 	end 'failure'
 end 'FileRenameError'
-
-/// Error for file info operations
-extension FileInfoError
-	public function failure() returns FileFailure
-		return match self 'cause'
-			notFound gives FileFailure.notFound
-			accessDenied gives FileFailure.accessDenied
-			busy gives FileFailure.busy
-			failed gives FileFailure.failed
-		end 'cause'
-	end 'failure'
-end 'FileInfoError'
 
 /// Metadata about a file
 extension FileInfo
@@ -125,8 +101,17 @@ let ModeNoPermissionsFlag = 0x10000
 
 let ModePermissionMask = 0xFFF
 
-// modeOfWord is the FileMode of a word of File.modeWord.
-function modeOfWord(word Count) returns FileMode
+// modeAt is the FileMode of the word File.modeWord gives for the path.
+function modeAt(path FilePath, followLinks bool) returns FileMode throws FileAccessError
+	// The seed's rows throw the per-operation file errors.
+	let word = try File.modeWord(path, followLinks: followLinks) otherwise (e) 'seedRow'
+		throw match e 'cause'
+			notFound gives FileAccessError.notFound
+			accessDenied gives FileAccessError.accessDenied
+			busy gives FileAccessError.busy
+			failed gives FileAccessError.failed
+		end 'cause'
+	end 'seedRow'
 	let kind = match (word shr ModeKindShift) and ModeKindMask 'kind'
 		0 gives FileKind.regular
 		1 gives FileKind.directory
@@ -141,16 +126,16 @@ function modeOfWord(word Count) returns FileMode
 	if (word and ModeNoPermissionsFlag) != 0 then return FileMode.make(kind, permissions: FilePermissions.notReported)
 	let bits = (word and ModePermissionMask) as PermissionBits
 	return FileMode.make(kind, permissions: FilePermissions.bits(bits))
-end 'modeOfWord'
+end 'modeAt'
 
 let FileReadFailedReason = "reading the file failed"
 
 public type FileSource implements stream.ByteSource
 	export var file as __ManagedFile
 
-	export static function open(path String) returns FileSource throws FileReadError
+	export static function open(path String) returns FileSource throws FileAccessError
 		let result = try __ManagedFile.openRead(path.addressableBytes()) otherwise (e) 'openFailed'
-			throw readFailureOf(e)
+			throw accessFailureOf(e)
 		end 'openFailed'
 		return FileSource{file: result}
 	end 'open'
@@ -166,9 +151,9 @@ public type FileSource implements stream.ByteSource
 		return ByteArray.init(managed)
 	end 'readSome'
 
-	public function close(destructs self) throws FileReadError
+	public function close(destructs self) throws FileAccessError
 		try file.close() otherwise (e) 'unclosed'
-			throw readFailureOf(e)
+			throw accessFailureOf(e)
 		end 'unclosed'
 	end 'close'
 end 'FileSource'
@@ -183,20 +168,20 @@ end 'openForWriting'
 /// Static file operations.
 extension File
 	/// Open a file for reading as a `FileStreamReader`: lines, exact byte counts and the rest of the file.
-	public static function openRead(path FilePath) returns FileStreamReader throws FileReadError
+	public static function openRead(path FilePath) returns FileStreamReader throws FileAccessError
 		return stream.StreamReader.over(try FileSource.open(path.path))
 	end 'openRead'
 
 	/// The kind and the permissions of the file at `path`, of what a symbolic link names where `path` is one, as Go's
 	/// `os.Stat` reads them.
-	public static function mode(path FilePath) returns FileMode throws FileInfoError
-		return modeOfWord(try File.modeWord(path, followLinks: true))
+	public static function mode(path FilePath) returns FileMode throws FileAccessError
+		return try modeAt(path, followLinks: true)
 	end 'mode'
 
 	/// The kind and the permissions of the file at `path`, of a symbolic link itself where `path` is one, as Go's
 	/// `os.Lstat` reads them.
-	public static function linkMode(path FilePath) returns FileMode throws FileInfoError
-		return modeOfWord(try File.modeWord(path, followLinks: false))
+	public static function linkMode(path FilePath) returns FileMode throws FileAccessError
+		return try modeAt(path, followLinks: false)
 	end 'linkMode'
 
 	/// Create a new file holding `content`. Throws `alreadyExists` when the path is already there. A
@@ -205,8 +190,15 @@ extension File
 	public static function createText(path FilePath, content String) throws FileWriteError
 		let writer = try FileWriter.openNew(path)
 		try writer.writeAllText(content) otherwise (e) 'unwritten'
-			try File.delete(path) otherwise (cleanup) 'kept'
-				if cleanup == FileDeleteError.notFound then throw e
+			try File.delete(path) otherwise (refused) 'kept'
+				// The seed's rows throw the per-operation file errors.
+				let cleanup = match refused 'cause'
+					notFound gives FileAccessError.notFound
+					accessDenied gives FileAccessError.accessDenied
+					busy gives FileAccessError.busy
+					failed gives FileAccessError.failed
+				end 'cause'
+				if cleanup == FileAccessError.notFound then throw e
 				throw FileWriteError.partialFileLeft
 			end 'kept'
 			throw e
@@ -242,15 +234,15 @@ function fileFailureOf(cause __ManagedFileError) returns FileFailure
 	end 'cause'
 end 'fileFailureOf'
 
-function readFailureOf(cause __ManagedFileError) returns FileReadError
+function accessFailureOf(cause __ManagedFileError) returns FileAccessError
 	return match fileFailureOf(cause) 'failure'
-		notFound gives FileReadError.notFound
-		accessDenied gives FileReadError.accessDenied
-		busy gives FileReadError.busy
+		notFound gives FileAccessError.notFound
+		accessDenied gives FileAccessError.accessDenied
+		busy gives FileAccessError.busy
 		alreadyExists or
-		failed gives FileReadError.failed
+		failed gives FileAccessError.failed
 	end 'failure'
-end 'readFailureOf'
+end 'accessFailureOf'
 
 export function writeFailureOf(cause __ManagedFileError) returns FileWriteError
 	return match fileFailureOf(cause) 'failure'
@@ -261,33 +253,3 @@ export function writeFailureOf(cause __ManagedFileError) returns FileWriteError
 		failed gives FileWriteError.failed
 	end 'failure'
 end 'writeFailureOf'
-
-function deleteFailureOf(cause __ManagedFileError) returns FileDeleteError
-	return match fileFailureOf(cause) 'failure'
-		notFound gives FileDeleteError.notFound
-		accessDenied gives FileDeleteError.accessDenied
-		busy gives FileDeleteError.busy
-		alreadyExists or
-		failed gives FileDeleteError.failed
-	end 'failure'
-end 'deleteFailureOf'
-
-function renameFailureOf(cause __ManagedFileError) returns FileRenameError
-	return match fileFailureOf(cause) 'failure'
-		notFound gives FileRenameError.notFound
-		accessDenied gives FileRenameError.accessDenied
-		busy gives FileRenameError.busy
-		alreadyExists gives FileRenameError.alreadyExists
-		failed gives FileRenameError.failed
-	end 'failure'
-end 'renameFailureOf'
-
-function infoFailureOf(cause __ManagedFileError) returns FileInfoError
-	return match fileFailureOf(cause) 'failure'
-		notFound gives FileInfoError.notFound
-		accessDenied gives FileInfoError.accessDenied
-		busy gives FileInfoError.busy
-		alreadyExists or
-		failed gives FileInfoError.failed
-	end 'failure'
-end 'infoFailureOf'

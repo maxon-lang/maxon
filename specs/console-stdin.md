@@ -467,7 +467,7 @@ error E3104: <fragment>:23:10: 'zLoud' lowers to the runtime entry '__con_read_s
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 The user's function answers a `FileStreamReader`, whose source is host-bound file IO, as element 0 of a tuple, and the caller reads a line from that element. The program is refused with `E3104` on wasm32-wasi at the host-bound `File.openRead`, never a panic from inside the wasm backend.
 ```maxon
-function openPair(path FilePath) returns (FileStreamReader, Count) throws FileReadError
+function openPair(path FilePath) returns (FileStreamReader, Count) throws FileAccessError
 	let reader = try File.openRead(path)
 	return (reader, 1)
 end 'openPair'

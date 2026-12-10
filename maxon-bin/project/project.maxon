@@ -516,7 +516,7 @@ export type DirectoryListing
 	// of is what the directory holds on disk, or why it cannot be listed (listEntries).
 	static function of(dir String) returns DirectoryListed
 		var entries as Entries
-		match consumes listEntries(dir) 'entries'
+		match consumes listEntries(dir, names: EntryNames.every) 'entries'
 			listed(found) then entries = found
 			unlistable(refusal) then return DirectoryListed.unlistable(refusal)
 		end 'entries'
@@ -653,12 +653,28 @@ union EntriesListed
 	unlistable(refusal Unlistable)
 end 'EntriesListed'
 
-// listEntries is the entries of the directory dir on disk, the one listing every walk of a project's directories reads. An
-// entry's name is tested first, then its own kind is read (File.linkMode), and only an entry that may name another place
-// (mayNameAnotherPlace) and whose name the walk does not leave out is followed: its kind and identity are what it names. A link
-// that cannot be followed refuses the listing at its own spelling, whatever its name, as a directory that cannot be listed does at
-// its: the walk would otherwise compile less than the directory holds.
-function listEntries(dir String) returns EntriesListed
+// EntryNames is which entries of a directory a listing reads: every one, as a walk of a project's directories does, or those
+// whose names end in a suffix, as the search for a project file in the directories above a project does. Those directories
+// are any on the path to the drive's root, the system's temporary directory among them, so a read of each entry's kind there
+// costs a call per entry of a directory that may hold thousands, and refuses the listing for an entry that goes meanwhile.
+union EntryNames
+	every
+	endingIn(suffix String)
+
+	function admits(name String) returns bool
+		return match self 'names'
+			every gives true
+			endingIn(suffix) gives name.endsWith(suffix)
+		end 'names'
+	end 'admits'
+end 'EntryNames'
+
+// listEntries is the entries of the directory dir on disk that names admits, the one listing every walk of a project's
+// directories reads. An entry's name is tested first, then its own kind is read (File.linkMode), and only an entry that may
+// name another place (mayNameAnotherPlace) and whose name the walk does not leave out is followed: its kind and identity are
+// what it names. A link that cannot be followed refuses the listing at its own spelling, as a directory that cannot be listed
+// does at its: the walk would otherwise compile less than the directory holds.
+function listEntries(dir String, names EntryNames) returns EntriesListed
 	let dirPath = try FilePath.from(dir) otherwise panic("project: the walk's directory {dir} is not a path")
 	let listed = try Directory.list(dirPath) otherwise (e) 'refused'
 		return EntriesListed.unlistable(Unlistable.make(dir.clone(), reason: listFailureOfListing(e)))
@@ -666,6 +682,7 @@ function listEntries(dir String) returns EntriesListed
 	var entries = Entries.create(0)
 	for i in 0 upto listed.count() 'entries'
 		let name = lastComponent(listed.get(i).toString()).clone()
+		if not names.admits(name) then continue 'entries'
 		let full = joinPath(dir, name: name)
 		let followable = not isLeftOutDirectoryName(name)
 		let entryPath = try FilePath.from(full) otherwise panic("project: the entry {full} that Directory.list gave is not a path")
@@ -712,7 +729,7 @@ function listFailureOfListing(e DirectoryListError) returns ListingFailure
 	end 'cause'
 end 'listFailureOfListing'
 
-function listFailureOfInfo(e FileInfoError) returns ListingFailure
+function listFailureOfInfo(e FileAccessError) returns ListingFailure
 	return match e 'cause'
 		notFound gives ListingFailure.notFound
 		accessDenied gives ListingFailure.accessDenied
@@ -1057,8 +1074,8 @@ end 'projectFilesIn'
 export function filesEndingIn(dir String, suffix String) returns ast.StringList
 	var found = ast.StringList.create(0)
 	if not isDirectoryPath(dir) then return found
-	match consumes listEntries(dir) 'listed'
-		listed(entries) then found = filesOf(entries, suffix: suffix)
+	match consumes listEntries(dir, names: EntryNames.endingIn(suffix.clone())) 'listed'
+		listed(entries) then found = filesOf(entries)
 		unlistable then break
 	end 'listed'
 	return found
@@ -1074,11 +1091,11 @@ export function filesListedIn(dir String, suffix String, mutates errs diag.Error
 	return found
 end 'filesListedIn'
 
-// filesOf are the paths of the entries that are not directories whose names end in suffix, in order.
-function filesOf(entries Entries, suffix String) returns ast.StringList
+// filesOf are the paths of the entries that are not directories, in order.
+function filesOf(entries Entries) returns ast.StringList
 	var found = ast.StringList.create(0)
 	for entry in entries 'each'
-		if entry.name.endsWith(suffix) and not entry.isDirectory then found.push(entry.path.clone())
+		if not entry.isDirectory then found.push(entry.path.clone())
 	end 'each'
 	found.sort()
 	return found

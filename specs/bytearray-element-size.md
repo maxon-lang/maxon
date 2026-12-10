@@ -1242,8 +1242,8 @@ function owned() returns __ManagedMemory with Byte
 	return try ByteMemory.create(4, 1) otherwise panic("owned: create")
 end 'owned'
 
-function alwaysFails() returns __ManagedMemory with Byte throws FileReadError
-	throw FileReadError.notFound
+function alwaysFails() returns __ManagedMemory with Byte throws FileAccessError
+	throw FileAccessError.notFound
 end 'alwaysFails'
 
 function sizeOf(m __ManagedMemory with Byte) returns Integer

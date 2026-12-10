@@ -3310,8 +3310,8 @@ runtime each implement the entries. The element is always visible in the call:
   `FilePath` or an `Executable` and makes the `FilePath`s and the `CollectedOutput` from what the entry gives, so no entry knows
   the layout of a record. An entry that can fail takes last the address of a word, a slot of the caller's, which it sets to the
   case plus 1 of the operation's error or to 0, and lowering branches on it as on the error of a throwing call. The runtime
-  tells a failure from the Win32 error under it (`ir.failureOfWin32`: not found, access denied, busy, already exists, or
-  another), and each operation names the case of its own error that each failure is (`ir.failureCase`).
+  tells a failure from the system's error under it (not found, access denied, busy, already exists, or another), and each
+  operation names the case of its own error that each failure is (the runtime's `failureCases`).
 - `clone()` is one instruction, `%r = copy %s T` (see "Drops"), whatever `T` is: a record, a union, a string or a primitive.
   What it does to each part is code that depends on the type, so it is a routine of its own for each type that the backend makes
   (below) and the interpreter does by the shape of the value; a copy of an array copies every element by its own type.

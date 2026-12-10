@@ -104,9 +104,29 @@ function coroutineFunction(t Types, f Fn, owner String) returns String
 	if f.row.thrown.isSome() then signature = "{signature} throws {enumNameOf(t, key: f.row.thrown.clone().unwrap())}"
 	var call = "{sourceNameOf(t, key: owner)}.{f.row.name}({coroutineArgs(f)})"
 	if f.row.thrown.isSome() then call = "try {call}"
+	let bridged = tsv.holds(f.row.thrown, text: bridgedError)
+	if bridged then call = "{call}{seedBridge(t, key: bridgedError)}"
 	if hasResult then call = "return {call}"
+	if bridged then call = "{seedBridgeComment}\n\t\t{call}"
 	return "{signature}\n\t\t{call}\n\tend '{name}'\n"
 end 'coroutineFunction'
+
+// The seed's rows throw the per-operation file errors, which have bridgedError's cases, so the coroutine of a row that throws it
+// takes the error case by case: under the seed the case of the same name, under a compiler of these tables the same value.
+let bridgedError = "FileAccessError"
+
+let seedBridgeComment = "// The seed's rows throw the per-operation file errors."
+
+// seedBridge is what the try of a row of bridgedError takes after its call: each case of the error the call throws, by name,
+// thrown as the row's error of that case.
+function seedBridge(t Types, key String) returns String
+	let name = enumNameOf(t, key: key)
+	var sb = " otherwise (e) 'seedRow'\n\t\t\tthrow match e 'cause'\n"
+	for c in enumCasesOf(t, key: key) 'cases'
+		sb = "{sb}\t\t\t\t{c} gives {name}.{c}\n"
+	end 'cases'
+	return "{sb}\t\t\tend 'cause'\n\t\tend 'seedRow'"
+end 'seedBridge'
 
 // coroutinesText is the core's file of the functions that the async calls of the built-ins start, an extension of each owner
 // in the order of its first f.row.

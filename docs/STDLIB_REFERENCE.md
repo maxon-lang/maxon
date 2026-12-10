@@ -1217,18 +1217,20 @@ Output: `EUR 250 | USD 250 | true greaterThan 1`.
 
 | Method | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `File.readText(path FilePath)` | `String` | `FileReadError` | The whole file as text, read to its end — bytes appended while it is read are included. |
-| `File.readBinary(path FilePath)` | `ByteArray` | `FileReadError` | The whole file as bytes, read the same way. |
-| `File.openRead(path FilePath)` | `FileStreamReader` | `FileReadError` | Open the file for reading through a [StreamReader](#stream): lines, exact byte counts and the rest of the file. A read that fails throws `StreamError.failed`. `reader.source.close()` closes the file early. |
+| `File.readText(path FilePath)` | `String` | `FileAccessError` | The whole file as text, read to its end — bytes appended while it is read are included. |
+| `File.readBinary(path FilePath)` | `ByteArray` | `FileAccessError` | The whole file as bytes, read the same way. |
+| `File.openRead(path FilePath)` | `FileStreamReader` | `FileAccessError` | Open the file for reading through a [StreamReader](#stream): lines, exact byte counts and the rest of the file. A read that fails throws `StreamError.failed`. `reader.source.close()` closes the file early. |
 | `File.writeText(path FilePath, content String, mode FilePermission = .normal)` | — | `FileWriteError` | Create or truncate, then write. |
 | `File.createText(path FilePath, content String)` | — | `FileWriteError` | Create a file that must not exist yet, then write. An existing file is `alreadyExists` and is left as it was. A failed write deletes the new file and throws the write's error; when that delete fails too, it throws `partialFileLeft`. |
 | `File.writeBinary(path FilePath, content ByteArray, mode FilePermission = .normal)` | — | `FileWriteError` | Create or truncate, then write. |
 | `File.exists(path FilePath)` | `bool` | — | True when a file exists at `path`. |
-| `File.delete(path FilePath)` | — | `FileDeleteError` | Delete a file. On Windows an executable that a process runs, or ran a moment ago, is `busy`: Windows releases an ended process's image a moment after the process's end, with no signal of it, so `Directory.removeTree(path, waitForBusy:)` removes one that has just run. |
+| `File.delete(path FilePath)` | — | `FileAccessError` | Delete a file. On Windows an executable that a process runs, or ran a moment ago, is `busy`: Windows releases an ended process's image a moment after the process's end, with no signal of it, so `Directory.removeTree(path, waitForBusy:)` removes one that has just run. |
 | `File.rename(from FilePath, to FilePath)` | — | `FileRenameError` | Move a file, replacing any existing destination in one step, so a reader of `to` never sees a partly written file. |
 | `File.renameNew(from FilePath, to FilePath)` | — | `FileRenameError` | Move a file to a destination that must not exist. An existing `to` is `alreadyExists` and is left as it was; the check and the move are one step, so of several processes renaming onto one path exactly one succeeds. |
-| `File.info(path FilePath)` | `FileInfo` | `FileInfoError` | Size, timestamps and attributes, from one OS call. |
-| `File.setTimes(path FilePath, accessedTime: Timestamp, modifiedTime: Timestamp)` | — | `FileInfoError` | Set the times the file was last read and last written, to the file system's resolution, as Go's `os.Chtimes`. |
+| `File.info(path FilePath)` | `FileInfo` | `FileAccessError` | Size, timestamps and attributes, from one OS call. |
+| `File.mode(path FilePath)` | `FileMode` | `FileAccessError` | The kind (a `FileKind`) and the permission bits (`FilePermissions`) of the file, of what a symbolic link names, as Go's `os.Stat` reads them. |
+| `File.linkMode(path FilePath)` | `FileMode` | `FileAccessError` | The same, of a symbolic link itself, as Go's `os.Lstat` reads them. |
+| `File.setTimes(path FilePath, accessedTime: Timestamp, modifiedTime: Timestamp)` | — | `FileAccessError` | Set the times the file was last read and last written, to the file system's resolution, as Go's `os.Chtimes`. |
 
 ### Types
 
@@ -1237,6 +1239,7 @@ Output: `EUR 250 | USD 250 | true greaterThan 1`.
 | `FileSize` | `int(0 to u64.max)` — bytes |
 | `Timestamp` | a record of `seconds` (`UnixSeconds`, negative before 1970) and `nanos` (`NanosOfSecond`): a moment on the file system's clock |
 | `FileCreatedTime` | a union: `time(stamp Timestamp)`, or `notReported` where the system records no birth time |
+| `FileStamp` | a union: `absent`, or `present(size FileSize, modifiedTime Timestamp, createdTime FileCreatedTime)`; `FileStamp.of(path)` reads it with `File.info`, a missing file or a directory `absent`, and throws `FileAccessError`; `exists()` is whether it is `present`, `changedSince(read)` whether it differs from an earlier stamp |
 | `ByteArray` | `Array with Byte` |
 
 `FileInfo` has read-only fields and a factory, `FileInfo.create(size, modifiedTime:, createdTime:,
@@ -1259,7 +1262,7 @@ about 292 years from 1970.
 
 `FilePermission` is `normal` (0666) or `executable` (0755 on Unix).
 
-Each operation throws its own error enum. They share these cases:
+Reading, deleting and inspecting a file throw `FileAccessError`; writing and renaming throw enums of their own. They share these cases:
 
 | Case | Thrown when |
 |------|-------------|
@@ -1273,11 +1276,9 @@ file that is not there, and the file named by the bytes before the NUL is left a
 
 | Error enum | Cases |
 |------------|-------|
-| `FileReadError` | `notFound`, `accessDenied`, `busy`, `failed` |
+| `FileAccessError` | `notFound`, `accessDenied`, `busy`, `failed` |
 | `FileWriteError` | `failed`, `notFound`, `accessDenied`, `alreadyExists`, `busy`, `partialFileLeft` |
-| `FileDeleteError` | `notFound`, `accessDenied`, `busy`, `failed` |
 | `FileRenameError` | `failed`, `notFound`, `accessDenied`, `busy`, `alreadyExists` |
-| `FileInfoError` | `notFound`, `accessDenied`, `busy`, `failed` |
 
 `alreadyExists` comes only from `File.createText` and `File.renameNew`, and `partialFileLeft` only from
 `File.createText`. Every one of these enums has

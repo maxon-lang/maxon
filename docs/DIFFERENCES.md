@@ -2601,10 +2601,14 @@
 - **There is no TEST-NET-1 short-circuit.** minimaxon has no TEST-NET-1 short-circuit; a connect dials as Go's does and the OS's timeout applies, where maxon's runtime refuses `192.0.2.0/24` without dialling (its two spec tests that connect there with no deadline are skipped with this reason).
 - **A file's close throws.** maxon's `close()` throws nothing and its drop discards what the system's close reports. Here,
   as Go's `Close` does, `close()` throws it, `__ManagedFileError.writeFailed`, which `FileWriter.close` throws as
-  `FileWriteError.failed` and `FileSource.close` as `FileReadError.failed` (`FileFailure.failed`), so a program that must know
+  `FileWriteError.failed` and `FileSource.close` as `FileAccessError.failed` (`FileFailure.failed`), so a program that must know
   its bytes reached the file learns it from the close as well as from the write. The file is closed whether or not the close
   throws, and a close is never made again (Linux's `EINTR` is reported, as Go reports it). A call of a close is written with
   `try`, which `maxon fix` writes in maxon's code.
+- **A read, a delete and a look at a file throw one error, `FileAccessError`.** maxon has an enum for each of the three, all
+  of the same four cases. Here `File.readText`, `readBinary`, `openRead`, `delete`, `info`, `mode`, `linkMode` and `setTimes`,
+  `FileSource.open` and `close`, and `FileStamp.of` throw `FileAccessError` (`notFound`, `accessDenied`, `busy`, `failed`), as
+  Go has one `*PathError` for every operation on a path; a write and a rename keep enums of their own, whose cases differ.
 - **`Timestamp` is a record of seconds and nanoseconds, not a count of whole seconds.** maxon's is `int(0 to u64.max)`, whole
   Unix seconds. Here, as Go's `time.Time` holds a moment, it is `Timestamp{seconds, nanos}`: `seconds` a signed `UnixSeconds`
   (a time before 1970 is kept, where maxon's runtime reads it as 0 on Windows) and `nanos` a `NanosOfSecond`, 0 to 999,999,999,
