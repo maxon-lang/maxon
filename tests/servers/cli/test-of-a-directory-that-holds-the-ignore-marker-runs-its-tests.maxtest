@@ -1,0 +1,73 @@
+let MarkedCaseDirName = "cli-test-of-a-directory-that-holds-the-ignore-marker-runs-its-tests"
+
+// IgnoreMarkerName is the file that keeps a directory a walk discovers out of it, and never the path the command was given.
+let IgnoreMarkerName = ".maxonignore"
+
+let MarkedModuleName = "marked"
+
+let MarkedProgramSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let MarkedModuleSource = "export function one() returns Count\n\treturn 1\nend 'one'\n"
+
+let MarkedTestName = "one is one"
+
+let MarkedTestsSource = "test 'one is one'\n\tif one() != 1 then panic(\"one is not one\")\nend 'one is one'\n"
+
+// stageMarkedModule stages at dir the ignore marker, a source file and a file of tests whose test calls that source, and is the
+// file of tests.
+function stageMarkedModule(dir FilePath) returns FilePath
+	harness.writeStagedFile(dir.join(IgnoreMarkerName), content: "")
+	harness.writeStagedFile(dir.join("{MarkedModuleName}.maxon"), content: MarkedModuleSource)
+	let tests = dir.join("{MarkedModuleName}.maxtest")
+	harness.writeStagedFile(tests, content: MarkedTestsSource)
+	return tests
+end 'stageMarkedModule'
+
+// stagedMarkedProject stages a project whose project file declares no target, whose root holds the program and whose module
+// `marked` holds the ignore marker (stageMarkedModule), and is the root, the module's directory and its file of tests.
+function stagedMarkedProject() returns (FilePath, FilePath, FilePath)
+	let root = harness.freshOutsideCheckoutDir(MarkedCaseDirName)
+	harness.writeStagedFile(root.join("app.maxproj"), content: "")
+	harness.writeStagedFile(root.join("main.maxon"), content: MarkedProgramSource)
+	let marked = harness.stagingDir("{root.join(MarkedModuleName)}")
+	let tests = stageMarkedModule(marked)
+	return (root, marked, tests)
+end 'stagedMarkedProject'
+
+test 'test --list --json of a directory that holds the ignore marker lists its tests'
+	let dir = harness.freshOutsideCheckoutDir(MarkedCaseDirName)
+	_ = stageMarkedModule(dir)
+	let listing = jsonReport([TestCommandName, "{dir}", ListFlag, JsonFlag], dir: dir)
+	harness.discardStagedDir(dir)
+	try Expect.equal(harness.joined(listedTexts(listing, entry: listing.root, field: NameKey), separator: ", "), expected: MarkedTestName, message: "the listing of {dir}, which holds the marker, names its test")
+end 'test --list --json of a directory that holds the ignore marker lists its tests'
+
+test 'test --json of a directory that holds the ignore marker runs its tests'
+	let dir = harness.freshOutsideCheckoutDir(MarkedCaseDirName)
+	_ = stageMarkedModule(dir)
+	let report = jsonReport([TestCommandName, "{dir}", JsonFlag], dir: dir)
+	harness.discardStagedDir(dir)
+	try Expect.equal(passedCount(report), expected: 1, message: "the run of {dir}, which holds the marker, ran its test")
+end 'test --json of a directory that holds the ignore marker runs its tests'
+
+test 'test --json of a module that holds the ignore marker runs its tests with its source'
+	let (root, marked, _) = stagedMarkedProject()
+	let report = jsonReport([TestCommandName, "{marked}", JsonFlag], dir: root)
+	harness.discardStagedDir(root)
+	try Expect.equal(passedCount(report), expected: 1, message: "the run of {marked}, a module of {root} that holds the marker, compiled its source and ran its test")
+end 'test --json of a module that holds the ignore marker runs its tests with its source'
+
+test 'test --json of a file of tests in a module that holds the ignore marker runs it with the module source'
+	let (root, _, tests) = stagedMarkedProject()
+	let report = jsonReport([TestCommandName, "{tests}", JsonFlag], dir: root)
+	harness.discardStagedDir(root)
+	try Expect.equal(passedCount(report), expected: 1, message: "the run of {tests} compiled the source of its module, which holds the marker, and ran its test")
+end 'test --json of a file of tests in a module that holds the ignore marker runs it with the module source'
+
+test 'test --list --json of a root leaves out the tests of a module below it that holds the ignore marker'
+	let (root, _, _) = stagedMarkedProject()
+	let ran = harness.spawnCompiler([TestCommandName, "{root}", ListFlag, JsonFlag], staged: root)
+	harness.discardStagedDir(root)
+	let listing = try Json.parse(ran.stdout) otherwise panic("`maxon test {root} --list --json` wrote no JSON document: {ran.stdout}{ran.stderr}")
+	try Expect.equal(listedTexts(listing, entry: listing.root, field: NameKey).count(), expected: 0, message: "the listing of {root} leaves out the module below it that holds the marker")
+end 'test --list --json of a root leaves out the tests of a module below it that holds the ignore marker'

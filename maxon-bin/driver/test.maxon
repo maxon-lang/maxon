@@ -443,7 +443,7 @@ end 'holdsProjectFile'
 function ownRole(dir String, root String) returns DirectoryRole
 	if dir == project.joinPath(root, name: modulesDir) then return DirectoryRole.projects
 	if dir == project.joinPath(root, name: benchDir) then return DirectoryRole.benchmarks
-	if project.isLeftOutDirectory(dir) then return DirectoryRole.leftOut
+	if not project.isWalked(dir, isGiven: false) then return DirectoryRole.leftOut
 	if holdsProjectFile(dir) then return DirectoryRole.ownProject
 	return DirectoryRole.programs
 end 'ownRole'
@@ -490,7 +490,7 @@ function collectProjects(modulesRoot String, mutates files ast.StringList)
 	let listed = try Directory.list(dirPath) otherwise panic("test: cannot read {modulesRoot}")
 	for i in 0 upto listed.count() 'entries'
 		let full = project.joinPath(modulesRoot, name: project.lastComponent(listed.get(i).toString()))
-		if project.isDirectoryPath(full) and not project.isLeftOutDirectory(full) then files.push(full)
+		if project.isDirectoryPath(full) and project.isWalked(full, isGiven: false) then files.push(full)
 	end 'entries'
 end 'collectProjects'
 
@@ -685,7 +685,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			let fault = validateSpecName(path, display: project.lastComponent(path))
 			if fault.isSome() then return refusedSpec(fault.unwrap())
 		end 'specName'
-		if testPathMissing(path) 'missing'
+		if not project.isOnDisk(path) 'missing'
 			printError("{command}: no such file or directory: {path}\n")
 			return usageExitCode
 		end 'missing'
@@ -778,14 +778,6 @@ function refusedExtraArgument(extra String, usage String) returns ExitCode
 	printError("error: unexpected extra argument: {extra}\nUsage: {usage}\n")
 	return usageExitCode
 end 'refusedExtraArgument'
-
-// testPathMissing is whether a path of tests given to a command names no file or directory: the command refuses it before it runs
-// anything, as it refuses any other word it cannot take.
-function testPathMissing(path String) returns bool
-	if project.isDirectoryPath(path) then return false
-	let at = try FilePath.from(path) otherwise return true
-	return not File.exists(at)
-end 'testPathMissing'
 
 // corpusRootOf is the directory of tests that holds the program at file, the nearest one up from it.
 function corpusRootOf(file String) returns Option with String

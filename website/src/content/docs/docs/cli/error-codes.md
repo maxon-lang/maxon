@@ -584,6 +584,7 @@ The compiler reports it as:
 - `'{member}' is declared twice in type '{typeName}': {declaredBy} declares it too; give the static let a name of its own`
 - `Duplicate requirement '{member}' in interface '{interfaceName}'`
 - `local '{name}' shadows self field '{typeName}.{name}' — rename the local to avoid silent type confusion at every read/write keyed on the name`
+- `Duplicate {noun} '{name}': '{qualified}' is already {taken}; give the {noun} a name of its own`
 - `duplicate definition of '{name}' — already declared as '{keyword} {name}'`
 
 ### E3008 — `symbolNotExported`

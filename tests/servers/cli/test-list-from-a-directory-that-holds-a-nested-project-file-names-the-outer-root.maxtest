@@ -1,0 +1,44 @@
+let InnerCwdCaseDirName = "cli-test-list-from-a-directory-that-holds-a-nested-project-file-names-the-outer-root"
+
+let InnerCwdProgramSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let InnerCwdTestName = "inner passes"
+
+let InnerCwdTestsSource = "test 'inner passes'\n\tlet n = 1\n\tif n != 1 then panic(\"one is not one\")\nend 'inner passes'\n"
+
+let InnerCwdTestsFileName = "inner.maxtest"
+
+// stagedInnerProject stages a project whose directory holds a project file declaring no target and the program, and below it a
+// directory that holds a project file of its own, which projects not nesting makes no project's, and a file of tests, and is
+// the outer directory and the inner one.
+function stagedInnerProject() returns (FilePath, FilePath)
+	let outer = harness.freshOutsideCheckoutDir(InnerCwdCaseDirName)
+	harness.writeStagedFile(outer.join("outer.maxproj"), content: "")
+	harness.writeStagedFile(outer.join("main.maxon"), content: InnerCwdProgramSource)
+	let inner = harness.stagingDir("{outer.join("inner")}")
+	harness.writeStagedFile(inner.join("inner.maxproj"), content: "")
+	harness.writeStagedFile(inner.join(InnerCwdTestsFileName), content: InnerCwdTestsSource)
+	return (outer, inner)
+end 'stagedInnerProject'
+
+test 'test --list --json run in a directory that holds a nested project file lists from the outer root however the path is spelled'
+	let (outer, inner) = stagedInnerProject()
+	var spellings = StringArray.create(0)
+	spellings.push(InnerCwdTestsFileName)
+	spellings.push("{inner.join(InnerCwdTestsFileName)}")
+	spellings.push(".")
+	spellings.push("{inner}")
+	var listings = StringArray.create(0)
+	for spelled in spellings 'spellings'
+		let listing = jsonReport([TestCommandName, spelled.clone(), ListFlag, JsonFlag], dir: inner)
+		listings.push("{spelled}: {reportedRoot(listing)}: {harness.joined(listedTexts(listing, entry: listing.root, field: NameKey), separator: ", ")}")
+	end 'spellings'
+	let bare = jsonReport([TestCommandName, ListFlag, JsonFlag], dir: inner)
+	harness.discardStagedDir(outer)
+	var expected = StringArray.create(0)
+	for spelled in spellings 'spellings'
+		expected.push("{spelled}: {outer}: {InnerCwdTestName}")
+	end 'spellings'
+	try Expect.equal(harness.joined(listings, separator: "; "), expected: harness.joined(expected, separator: "; "), message: "each spelling of the path, run in {inner}, lists its test from the outer root")
+	try Expect.equal(reportedRoot(bare), expected: "{outer}", message: "the listing with no path, run in {inner}, names the outer root")
+end 'test --list --json run in a directory that holds a nested project file lists from the outer root however the path is spelled'

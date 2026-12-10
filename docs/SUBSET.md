@@ -1659,7 +1659,11 @@ extension of an interface is `E2015`: there would have to be one for each type t
 static function there. An extension declares no field or destructor. Its typealiases are scoped as its methods are (see "Typealiases of an extension" under "Generics"). A method of an extension is called as one of
 the type's, and is `E3006` if the type's body or another extension of the same module declares the name; a static let of an
 extension is `E3006` where the type's body declares a member of its name (a method, a field, a case or a static let), or the
-module's extensions a method or another static let of it.
+module's extensions a method or another static let of it. A static let and another static let or a typealias of one type,
+in its body or the module's extensions, may not share a name either, nor may one take a name the type is given (a union's
+`unionCases`, a type's `Message`): `E3006` at the later of the two, at the extension's where the other is in the body, and at
+the written one where the type is given the other. A type declared twice is one `E3006`, at its second declaration, and its
+members are not reported again.
 
 An extension's declarations belong to the module that writes it, never to the extended type's module, so each module's
 stages stay independent. A module of a program that writes a member which a module of the library declares, by an extension, or on one of its types where an extension of that module gives a conformance
