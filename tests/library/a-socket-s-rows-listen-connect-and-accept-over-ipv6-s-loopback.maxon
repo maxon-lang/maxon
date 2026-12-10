@@ -1,0 +1,84 @@
+// The socket rows under the library's __ManagedSocket (runtime/socket.maxon) over IPv6's loopback, ::1, called as the library
+// calls them: a listener on port 0 takes a port of the system's, a client connects to it without a coroutine, since the connect
+// ends before the accept, and a word goes across. A kernel without IPv6 refuses the listen, so the program runs only on a host
+// that has it.
+// host: ipv6
+// native-only
+//> over ::1: six
+typealias Bytes = __ManagedMemory with Byte
+
+let pieceBytes = 64 as Count
+
+function loopback6() returns ByteArray
+	var address = ByteArray.create(0)
+	for _ in 0 upto 15 'zeros'
+		address.push(0)
+	end 'zeros'
+	address.push(1)
+	return address
+end 'loopback6'
+
+function socketFailure(e __ManagedSocketError) returns String
+	return match e 'kind'
+		bufferOutOfBounds gives "bufferOutOfBounds"
+		resolveFailed gives "resolveFailed"
+		connectFailed gives "connectFailed"
+		sendFailed gives "sendFailed"
+		recvFailed gives "recvFailed"
+		connectionClosed gives "connectionClosed"
+		closed gives "closed"
+		timedOut gives "timedOut"
+	end 'kind'
+end 'socketFailure'
+
+function listenerFailure(e __ManagedListenerError) returns String
+	return match e 'kind'
+		resolveFailed gives "resolveFailed"
+		bindFailed gives "bindFailed"
+		acceptFailed gives "acceptFailed"
+		addressFailed gives "addressFailed"
+		closed gives "closed"
+		acceptRetriable gives "acceptRetriable"
+	end 'kind'
+end 'listenerFailure'
+
+// sendAll sends the bytes of a text, as many sends as the socket takes.
+function sendAll(socket Count, text String) returns String
+	let bytes = text.toByteArray()
+	var done = 0 as Count
+	while done < bytes.count() 'rest'
+		let sent = try __Builtins.socketSendFrom(socket, bytes.managed, done, bytes.count() - done) otherwise (e) 'unsent'
+			return "a send failed: {socketFailure(e)}"
+		end 'unsent'
+		done = try done + sent otherwise bytes.count()
+	end 'rest'
+	return ""
+end 'sendAll'
+
+// readText reads what one read of a socket gives, as text, or the failure's name.
+function readText(socket Count) returns String
+	var buffer = try Bytes.create(pieceBytes, elementSize: 1) otherwise return "no buffer"
+	_ = try __Builtins.socketReadAppending(socket, buffer, pieceBytes) otherwise (e) 'unread'
+		return socketFailure(e)
+	end 'unread'
+	return String.from(ByteArray.init(buffer))
+end 'readText'
+
+function main() returns ExitCode
+	let listener = try __Builtins.socketListen(loopback6().managed, 0) otherwise (e) 'unbound'
+		print("the listen on ::1 failed: {listenerFailure(e)}\n")
+		return 1
+	end 'unbound'
+	let port = try __Builtins.socketBoundPort(listener) otherwise return 2
+	let socket = try __Builtins.socketConnect(loopback6().managed, port, 5000) otherwise (e) 'unconnected'
+		print("the connect to ::1 failed: {socketFailure(e)}\n")
+		return 3
+	end 'unconnected'
+	let connection = try __Builtins.socketAccept(listener) otherwise return 4
+	let unsent = sendAll(socket, text: "six")
+	print("over ::1: {readText(connection)}{unsent}\n")
+	try __Builtins.socketClose(connection) otherwise return 5
+	try __Builtins.socketClose(socket) otherwise return 6
+	try __Builtins.socketClose(listener) otherwise return 7
+	return 0
+end 'main'

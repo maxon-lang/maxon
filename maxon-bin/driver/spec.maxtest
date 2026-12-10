@@ -62,3 +62,129 @@ test 'the cleanup of a run that cannot remove an entry names it and removes the 
 		panic("the cleanup left {root.toString()} when what held {stuck.toString()} was released")
 	end 'left'
 end 'the cleanup of a run that cannot remove an entry names it and removes the rest'
+
+let ipv6Lacked = "needs a host with IPv6 (host: ipv6), which this host lacks"
+
+// honouring is a run that honours the capabilities present and no flag.
+function honouring(present HostCapabilities) returns RunHonours
+	return RunHonours.make(false, includesNetwork: false, present: present.clone())
+end 'honouring'
+
+function skipText(reason Option with String) returns String
+	return match reason 'reason'
+		some(value) gives value.clone()
+		none gives "none"
+	end 'reason'
+end 'skipText'
+
+function requireSkip(got Option with String, want String, what String)
+	let text = skipText(got)
+	if text != want then panic("{what} is \"{text}\", want \"{want}\"")
+end 'requireSkip'
+
+function directed(directive String) returns SpecTest
+	var test = SpecTest.make("t")
+	test.directives.push(directive.clone())
+	return test
+end 'directed'
+
+// unsupportedTake has the run take the test with this key as the runner stages it for x64-linux: unsupported for the reason
+// skipReasonFor gives.
+function unsupportedTake(mutates tally SpecRun, key String, test SpecTest)
+	let target = targetNamed("x64-linux")
+	if not target.isSome() then panic("x64-linux is no target of the compiler")
+	let reason = skipReasonFor(test, text: "", target: target.unwrap(), honours: tally.honours)
+	tally.take(SpecJob.make(0, key: key.clone(), test: test.clone(), listed: false, byHand: false, replayed: Option.none), result: TestResult.unsupported(skipText(reason)))
+end 'unsupportedTake'
+
+test 'a spec test that names a capability of the host is skipped where the host lacks it and runs where it has it'
+	let test = directed("host: ipv6")
+	requireSkip(skipReasonFor(test, text: "", target: hostTarget(), honours: honouring(HostCapabilities.create(0))), want: ipv6Lacked, what: "the skip on a host without IPv6")
+	requireSkip(skipReasonFor(test, text: "", target: hostTarget(), honours: honouring([HostCapability.ipv6])), want: "none", what: "the skip on a host with IPv6")
+end 'a spec test that names a capability of the host is skipped where the host lacks it and runs where it has it'
+
+test 'a host directive that names no capability is a skip of its own, on any host'
+	let test = directed("host: ipv7")
+	requireSkip(skipReasonFor(test, text: "", target: hostTarget(), honours: honouring(HostCapability.allCases)), want: "unknown value of host: ipv7", what: "the skip of an unknown capability")
+	if hostNeeds(test).count() != 0 then panic("an unknown value of host is a need")
+end 'a host directive that names no capability is a skip of its own, on any host'
+
+test 'a held row skipped for a capability the host lacks is kept, and one that network: live leaves out is lost'
+	var options = SpecOptions.new()
+	options.requirePassed = true
+	let list = "s.md: s.v6\ns.md: s.net\ns.md: s.v7\n"
+	let before = match consumes passedRowsOf(list) 'rows'
+		rows(value) gives value
+		refused(reason) panic("the list is refused: {reason}")
+	end 'rows'
+	var run = SpecRun.make(options.clone(), before: before, listPath: "", includesManual: false, slowest: 0, host: "x64-linux", honours: honouring(HostCapabilities.create(0)))
+	unsupportedTake(run, key: "s.md: s.v6", test: directed("host: ipv6"))
+	if run.lost != 0 then panic("a row skipped for a capability the host lacks is lost")
+	unsupportedTake(run, key: "s.md: s.net", test: directed("network: live"))
+	if run.lost != 1 then panic("a row that network: live leaves out is kept: {run.lost} lost")
+	unsupportedTake(run, key: "s.md: s.v7", test: directed("host: ipv7"))
+	if run.lost != 2 then panic("a row whose host directive names no capability is kept: {run.lost} lost")
+	if run.keptKeys.joined(separator: ",") != "s.md: s.v6,s.md: s.net,s.md: s.v7" then panic("the next list drops a row: {run.keptKeys.joined(separator: ",")}")
+end 'a held row skipped for a capability the host lacks is kept, and one that network: live leaves out is lost'
+
+// corpusExpectation is what a program of the corpus whose one line is line expects.
+function corpusExpectation(line String) returns Expectation
+	var expect = Expectation.new()
+	var stdout = ByteArray.create(0)
+	var stdin = ByteArray.create(0)
+	applyDirective(expect, stdout: stdout, stdin: stdin, line: line, file: "p.maxon")
+	return expect
+end 'corpusExpectation'
+
+function corpusJob(consumes expect Expectation) returns CorpusJob
+	return CorpusJob.make("p.maxon", name: "p", expect: expect, leftOut: false, byHand: false, copying: Copies.single())
+end 'corpusJob'
+
+test 'a program of the corpus that names a capability of the host is skipped for the host where it lacks it, apart from the target'
+	let needs = corpusExpectation("// host: ipv6")
+	requireSkip(honouring(HostCapabilities.create(0)).hostSkipOf(needs.hosts), want: ipv6Lacked, what: "the program's skip on a host without IPv6")
+	requireSkip(honouring([HostCapability.ipv6]).hostSkipOf(needs.hosts), want: "none", what: "the program's skip on a host with IPv6")
+	if hostCapabilityNamed("ipv7").isSome() then panic("a host line may name ipv7, which is no capability")
+	var tally = CorpusTally.make(2, slowest: 0, copies: 1, honours: honouring(HostCapabilities.create(0)))
+	tally.take(corpusJob(needs.clone()), result: TestResult.unsupported(ipv6Lacked))
+	tally.take(corpusJob(corpusExpectation("// unsupported-targets: x64-linux")), result: TestResult.unsupported("unsupported on x64-linux"))
+	if tally.unsupported != 1 or tally.forHost.joined(separator: ", ") != "p ({ipv6Lacked})" 'counts'
+		panic("the tally counts {tally.unsupported} unsupported on the target and names {tally.forHost.joined(separator: ", ")} skipped for the host")
+	end 'counts'
+end 'a program of the corpus that names a capability of the host is skipped for the host where it lacks it, apart from the target'
+
+function bindsIpv6Loopback() returns bool
+	var listener = try TcpListener.bind("::1", port: 0) otherwise return false
+	try listener.close() otherwise panic("a listener bound on ::1 does not close")
+	return true
+end 'bindsIpv6Loopback'
+
+function probeVerdictText(consumes verdict ProbeVerdict) returns String
+	return match consumes verdict 'verdict'
+		present gives "present"
+		absent gives "absent"
+		failed(reason) gives "failed: {reason}"
+	end 'verdict'
+end 'probeVerdictText'
+
+test 'the probe of ipv6 through the host runner finds IPv6 exactly where this process binds ::1'
+	let shared = prepareSharedRuntime(hostTarget(), home: project.findHome())
+	let found = probedCapabilities([HostCapability.ipv6], compilesOnly: false, shared: shared, runner: TargetRunner.native, target: hostTarget())
+	let binds = bindsIpv6Loopback()
+	if found.contains(HostCapability.ipv6) != binds then panic("the probe found IPv6: {found.contains(HostCapability.ipv6)}, and a bind of ::1 here succeeds: {binds}")
+end 'the probe of ipv6 through the host runner finds IPv6 exactly where this process binds ::1'
+
+test 'a probe that ends other than present or absent fails the run, and is never read as absent'
+	requireSkip(Option.some(probeVerdictText(exitVerdict(probePresentExit, what: "the probe", stderr: ""))), want: "present", what: "the verdict of exit 0")
+	requireSkip(Option.some(probeVerdictText(exitVerdict(probeAbsentExit, what: "the probe", stderr: ""))), want: "absent", what: "the verdict of exit 1")
+	requireSkip(Option.some(probeVerdictText(exitVerdict(probeFailedExit, what: "the probe", stderr: "boom"))), want: "failed: the probe exited 2, which is neither 0 (present) nor 1 (absent); stderr: boom", what: "the verdict of exit 2")
+	let unstarted = probeVerdictText(probeVerdictOf(HostCapability.ipv6, runner: TargetRunner.wsl, ran: ExecutableRun.cannotStart("no wsl.exe")))
+	requireSkip(Option.some(unstarted), want: "failed: the probe of host: ipv6 through WSL did not start: no wsl.exe", what: "the verdict of a probe that did not start")
+	let late = probeVerdictText(probeVerdictOf(HostCapability.ipv6, runner: TargetRunner.native, ran: ExecutableRun.timedOut("hung")))
+	requireSkip(Option.some(late), want: "failed: the probe of host: ipv6 through the host's own runner timed out: hung", what: "the verdict of a probe that timed out")
+end 'a probe that ends other than present or absent fails the run, and is never read as absent'
+
+test 'a run that only compiles compiles no probe and holds every capability present'
+	let found = probedCapabilities([HostCapability.ipv6], compilesOnly: true, shared: SharedRuntime.none(), runner: TargetRunner.native, target: hostTarget())
+	if found.count() != HostCapability.allCases.count() then panic("a run that only compiles holds {found.count()} capabilities present")
+end 'a run that only compiles compiles no probe and holds every capability present'

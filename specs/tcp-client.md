@@ -163,6 +163,7 @@ refused resolveFailed
 
 <!-- test: tcp-client.an-ipv6-literal-binds-connects-and-echoes-in-every-spelling -->
 <!-- procs: 1 -->
+<!-- host: ipv6 -->
 A bare IPv6 literal is an address, not a name: `TcpListener.bind` and `TcpClient.connect` take it as `::1` and talk
 over an `AF_INET6` socket, whatever way the address is written. Every spelling below is the loopback address, so
 each client reaches the one listener and its echo comes back; `port()` reads the kernel's choice back off the

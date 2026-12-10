@@ -881,6 +881,9 @@ test), and a run for that target prints it as `SKIP` and counts it as not suppor
 `file-permission-on-linux` Linux's (which macOS runs too, its paths and programs being POSIX's), as
 `children-started-at-once-each-read-their-own-output-on-posix` is the twin of the cmd.exe one that WSL runs too, and the two
 programs that E5001 refuses for x64's register count are not arm64's, which has more registers.
+A program that needs a capability of the machine it runs on says so with `// host: ipv6` (a spec test's `<!-- host: ipv6 -->`): the
+runner probes the host once, and only when a program it runs names one, and on a host without IPv6 it prints the program as `SKIP`
+and names it at the end, with why, as skipped for this host, apart from the programs not supported on the target.
 The two programs that listen on IPv6's wildcard, `::`, are `unsupported-targets: x64-windows`, since Windows Firewall asks the
 user to allow a program that listens on a non-loopback address, once for each executable path, and each test executable has a path
 of its own: no gate run raises a prompt. Every other listener of the corpus, the benchmark and the spec tests binds a loopback

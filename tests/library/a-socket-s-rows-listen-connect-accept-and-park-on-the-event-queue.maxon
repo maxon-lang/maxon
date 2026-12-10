@@ -4,7 +4,7 @@
 // until the bytes come; the echo goes back the other way. A read whose deadline of 50 ms passes on a silent peer throws timedOut
 // and timedOut says so, and the socket reads again once the deadline is cleared, parking until the peer writes. The client's
 // shutdown of its sending is the server's read of 0, every socket is closed, and a connect to a port whose listener has closed
-// throws connectFailed. The same over IPv6's loopback, ::1, without a coroutine: the connect ends before the accept.
+// throws connectFailed.
 // native-only
 //> listened on a port of the system's
 //> accepted a connection
@@ -14,7 +14,6 @@
 //> a read past its deadline: timedOut, timed out: true
 //> the socket read again: more
 //> a connect to a closed port: connectFailed
-//> over ::1: six
 typealias Bytes = __ManagedMemory with Byte
 
 let pieceBytes = 64 as Count
@@ -27,15 +26,6 @@ function loopback() returns ByteArray
 	address.push(1)
 	return address
 end 'loopback'
-
-function loopback6() returns ByteArray
-	var address = ByteArray.create(0)
-	for _ in 0 upto 15 'zeros'
-		address.push(0)
-	end 'zeros'
-	address.push(1)
-	return address
-end 'loopback6'
 
 function socketFailure(e __ManagedSocketError) returns String
 	return match e 'kind'
@@ -156,29 +146,9 @@ function main() returns ExitCode
 	try __Builtins.socketClose(closed) otherwise return 10
 	let refused = try __Builtins.socketConnect(loopback().managed, closedPort, 5000) otherwise (e) 'refused'
 		print("a connect to a closed port: {socketFailure(e)}\n")
-		return six()
+		return 0
 	end 'refused'
 	try __Builtins.socketClose(refused) otherwise return 11
 	print("a connect to a closed port connected\n")
 	return 12
 end 'main'
-
-// six sends a word over a connection on IPv6's loopback.
-function six() returns ExitCode
-	let listener = try __Builtins.socketListen(loopback6().managed, 0) otherwise (e) 'unbound'
-		print("the listen on ::1 failed: {listenerFailure(e)}\n")
-		return 13
-	end 'unbound'
-	let port = try __Builtins.socketBoundPort(listener) otherwise return 14
-	let socket = try __Builtins.socketConnect(loopback6().managed, port, 5000) otherwise (e) 'unconnected'
-		print("the connect to ::1 failed: {socketFailure(e)}\n")
-		return 15
-	end 'unconnected'
-	let connection = try __Builtins.socketAccept(listener) otherwise return 16
-	let unsent = sendAll(socket, text: "six")
-	print("over ::1: {readText(connection)}{unsent}\n")
-	try __Builtins.socketClose(connection) otherwise return 17
-	try __Builtins.socketClose(socket) otherwise return 18
-	try __Builtins.socketClose(listener) otherwise return 19
-	return 0
-end 'six'

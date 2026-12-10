@@ -145,6 +145,7 @@ URL. The `Host` header arrives bracketed, so the handler's `request.url()` carri
 <!-- test: http-server.an-ipv6-loopback-server-answers-a-bracketed-url -->
 <!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (docs/DIFFERENCES.md: the HTTP server) -->
 <!-- procs: 1 -->
+<!-- host: ipv6 -->
 ```maxon
 typealias Served = int(0 to 9)
 
