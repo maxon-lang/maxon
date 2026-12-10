@@ -3075,7 +3075,7 @@ record, an array, an interface value, a closure, a frozen value, a cursor, a map
 whose sender's dropped reply is a word that is no cell and not 0; not a union, whose own form may give its 0 a meaning, nor
 an unbound type parameter), as in `Option with Place`, an Option of an array, `union Slot` of `held(thing Thing)` and
 `lent`, or a union of `plain` and `secure(link Channel)`, as the payload's address, with 0 for the other case (the null
-form, `ir.heldAsNull`): it is a managed word that
+form, `ast.UnionForm.unionNull`): it is a managed word that
 drops as its payload, whose drop skips 0, and copies as it (`copyNullUnion`, which keeps 0), so `Option.some` of a box is
 the box and `Option.none` is 0, and taking such a union out of a field and putting it back allocates nothing; the interpreter
 holds that 0 as one object of its own (`kindNone`, which a comparison sees as 0), since a managed register that holds 0 holds
@@ -3086,6 +3086,13 @@ scalar of the IR: `Option.none` and an Option of a number allocate nothing, an a
 match reads the case from the word. A thrown error of such a union is its word plus a bias that makes it nonzero, as an
 enum's case plus 1 is (`ir.errorBias`), and the debug info gives it the kind `unionWord`, each case without a payload at
 the word that stands for it.
+
+Code that depends on a union's form matches on every member of `ast.UnionForm`, with no default arm, or asks the one
+predicate of its question: `ast.heldAsBox` (a box of its case index and payload), `ast.heldAsPayload` (its payload's own
+value, which a match binds whole and which drops as the payload), `ir.emptyMarker` (the word of its empty case) and
+`ir.errorWrapped` (a thrown error in a box of its own), so a new form fails the build wherever it is not yet decided. A
+question of how a value is held asks its form (`ast.valueForm`, `ast.heldAsString` for a String's two words), never what its
+type is (`ast.isStringType`).
 
 A case without a payload of a union held in a box is the one immortal box of its case index in the executable's data, the
 case index and the word of padding a box of no payload has (`ir.staticCase`, the datum `ir.caseBoxDatum`, named `case`

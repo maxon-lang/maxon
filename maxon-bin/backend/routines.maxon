@@ -120,13 +120,13 @@ export type RoutineSet
 			self.remember(kind, ty: ty, symbol: free)
 			return free
 		end 'frees'
-		if kind == RoutineKind.dropRoutine and ir.heldAsNull(ms.types, reads: p.types, t: ty) 'null'
-			// A union held in the null form is its payload, whose drop skips the 0 of the other case.
+		if kind == RoutineKind.dropRoutine and ast.heldAsPayload(ms.types, reads: p.types, t: ty) 'payload'
+			// A union held as its payload drops as it: a managed payload's drop skips the 0 of the null form's other case.
 			let payloadTy = nullPayload(ms, p: p, ty: ty)
 			let payload = self.symbol(p, ms: ms, kind: kind, ty: payloadTy)
 			self.remember(kind, ty: ty, symbol: payload)
 			return payload
-		end 'null'
+		end 'payload'
 		let name = routineSymbol(kind, typeLinkName: ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: ty))
 		self.remember(kind, ty: ty, symbol: name)
 		list.push(TypeRoutine.make(kind, ty: ty, symbol: name.clone()))
@@ -142,7 +142,7 @@ end 'elementType'
 function anyManagedPayload(mutates tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, caseIndex Count) returns bool
 	for j in 0 upto ir.payloadsOf(tt, reads: reads, owner: owner, caseIndex: caseIndex) 'each'
 		let payloadTy = ast.payloadType(tt, reads: reads, owner: owner, caseIndex: caseIndex, index: j)
-		if ir.holdsManaged(tt, reads: reads, t: payloadTy) then return true
+		if ast.holdsManaged(tt, reads: reads, t: payloadTy) then return true
 	end 'each'
 	return false
 end 'anyManagedPayload'
@@ -368,8 +368,14 @@ function routineShapeOf(p ast.Project, ms ast.ModuleState, kind RoutineKind, ty 
 	if typeKind == ast.TypeKind.primCString then return RoutineShape.cstring
 	if typeKind == ast.TypeKind.record and ast.hasNativeDrop(ms.types, reads: p.types, t: ty) then return RoutineShape.nativeRecord
 	if typeKind == ast.TypeKind.record then return RoutineShape.record
-	if typeKind == ast.TypeKind.unionTy and ir.heldAsNull(ms.types, reads: p.types, t: ty) then return RoutineShape.nullUnion
-	if typeKind == ast.TypeKind.unionTy then return RoutineShape.boxedUnion
+	if typeKind == ast.TypeKind.unionTy 'union'
+		return match ast.unionForm(ms.types, reads: p.types, t: ty) 'form'
+			unionBoxed gives RoutineShape.boxedUnion
+			unionNull gives RoutineShape.nullUnion
+			unionCases or
+			unionNiche gives panic("routines: a union held as a word has no {kind.symbolPrefix()} routine")
+		end 'form'
+	end 'union'
 	if typeKind == ast.TypeKind.builtinArray then return RoutineShape.array
 	if typeKind == ast.TypeKind.builtinGroups then return RoutineShape.groups
 	if typeKind == ast.TypeKind.funcTy then return RoutineShape.closure
@@ -454,7 +460,7 @@ function dropPromise(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutate
 	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAsyncCancel)
 	let result = ast.promiseResult(ms.types, reads: p.types, t: ty)
 	let errTy = ast.promiseError(ms.types, reads: p.types, t: ty)
-	let managed = ir.holdsManaged(ms.types, reads: p.types, t: result)
+	let managed = ast.holdsManaged(ms.types, reads: p.types, t: result)
 	rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineArg)
 	if errTy == ast.noType 'plain'
 		callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAsyncAwait)
@@ -528,7 +534,7 @@ end 'callStringRoutine'
 
 // dropValueAt drops the managed value at an offset of the address in base, which may be rWork or rSecond.
 function dropValueAt(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, base RoutineReg, offset Count, ty ast.TypeID)
-	if ast.isStringType(ms.types, reads: p.types, t: ty) 'string'
+	if ast.heldAsString(ms.types, reads: p.types, t: ty) 'string'
 		callStringRoutine(u, a: a, p: p, ms: ms, kind: RoutineKind.dropRoutine, base: base, offset: offset, ty: ty)
 		return
 	end 'string'
@@ -539,13 +545,13 @@ end 'dropValueAt'
 // copyValueInto copies the value at an offset of the address in rSecond, by the routine of its type where it is managed,
 // and leaves the copy in rWork, and a String's word in rResultWord.
 function copyValueInto(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, offset Count, ty ast.TypeID)
-	if ast.isStringType(ms.types, reads: p.types, t: ty) 'string'
+	if ast.heldAsString(ms.types, reads: p.types, t: ty) 'string'
 		callStringRoutine(u, a: a, p: p, ms: ms, kind: RoutineKind.copyRoutine, base: rSecond, offset: offset, ty: ty)
 		takeResult(u, a: a)
 		return
 	end 'string'
 	rLoad(u, a: a, dst: rWork, base: rSecond, disp: imm32Of(offset))
-	if ir.holdsManaged(ms.types, reads: p.types, t: ty) 'managed'
+	if ast.holdsManaged(ms.types, reads: p.types, t: ty) 'managed'
 		routineCall(u, a: a, p: p, ms: ms, kind: RoutineKind.copyRoutine, ty: ty)
 	end 'managed'
 end 'copyValueInto'
@@ -553,7 +559,7 @@ end 'copyValueInto'
 // storeCopy stores the copy copyValueInto left at an offset of the address in rSecond.
 function storeCopy(mutates u CodeUnit, a ast.TargetArch, p ast.Project, ms ast.ModuleState, offset Count, ty ast.TypeID)
 	rStore(u, a: a, base: rSecond, disp: imm32Of(offset), src: rWork)
-	if ast.isStringType(ms.types, reads: p.types, t: ty) 'string'
+	if ast.heldAsString(ms.types, reads: p.types, t: ty) 'string'
 		rStore(u, a: a, base: rSecond, disp: imm32Of(wordOf(offset)), src: rResultWord)
 	end 'string'
 end 'storeCopy'
@@ -623,7 +629,7 @@ function dropUnion(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates 
 		branchOnCase(u, a: a, caseIndex: i, cond: MCond.notEqual, label: next)
 		for j in 0 upto ir.payloadsOf(ms.types, reads: p.types, owner: ty, caseIndex: i) 'payload'
 			let payloadTy = ast.payloadType(ms.types, reads: p.types, owner: ty, caseIndex: i, index: j)
-			if ir.holdsManaged(ms.types, reads: p.types, t: payloadTy) 'managed'
+			if ast.holdsManaged(ms.types, reads: p.types, t: payloadTy) 'managed'
 				let offset = ir.payloadOffset(ms.types, reads: p.types, owner: ty, caseIndex: i, index: j)
 				dropWord(u, a: a, p: p, ms: ms, offset: offset, ty: payloadTy)
 			end 'managed'
@@ -675,7 +681,7 @@ end 'elementWay'
 
 function anyManagedColumn(tt ast.TypeSlot, reads ast.TypeTable, columns ast.TypeIDList) returns bool
 	for j in 0 upto columns.count() 'each'
-		if ir.holdsManaged(tt, reads: reads, t: columns.get(j)) then return true
+		if ast.holdsManaged(tt, reads: reads, t: columns.get(j)) then return true
 	end 'each'
 	return false
 end 'anyManagedColumn'
@@ -849,7 +855,7 @@ function dropArray(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates 
 		let out = u.asm.newLabel()
 		let top = beginIndexLoop(u, a: a, indexDisp: routineLocal0, perLength: lengthWords(ms.types, reads: p.types, ty: ty, stride: columns.stride), out: out)
 		for j in 0 upto columns.types.count() 'columns'
-			if ir.holdsManaged(ms.types, reads: p.types, t: columns.types.get(j)) 'owning'
+			if ast.holdsManaged(ms.types, reads: p.types, t: columns.types.get(j)) 'owning'
 				wordAddress(u, a: a, boxDisp: routineArg, indexDisp: routineLocal0, offset: columns.startOf(j))
 				dropValueAt(u, a: a, p: p, ms: ms, base: rSecond, offset: 0, ty: columns.types.get(j))
 			end 'owning'
@@ -932,7 +938,7 @@ end 'dropKept'
 // something to drop, and returns, as the routine does from done.
 function dropKeptAndReturn(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, done LabelID)
 	let held = heldType(ms.types, reads: p.types, owner: owner)
-	if ir.holdsManaged(ms.types, reads: p.types, t: held) then dropKept(u, a: a, p: p, ms: ms, ty: held)
+	if ast.holdsManaged(ms.types, reads: p.types, t: held) then dropKept(u, a: a, p: p, ms: ms, ty: held)
 	u.asm.bind(done)
 	rEpilogue(u, a: a)
 end 'dropKeptAndReturn'
@@ -1037,7 +1043,7 @@ export function emitTable(mutates u CodeUnit, p ast.Project, mutates ms ast.Modu
 	let a = p.target.arch
 	u.beginSection()
 	u.defineFunction(t.symbol, instance: true)
-	let managed = ir.holdsManaged(ms.types, reads: p.types, t: t.concrete)
+	let managed = ast.holdsManaged(ms.types, reads: p.types, t: t.concrete)
 	var start = u.asm.pos()
 	if managed 'drop'
 		let drop = u.needed.symbol(p, ms: ms, kind: RoutineKind.dropRoutine, ty: t.concrete)
@@ -1570,7 +1576,7 @@ end 'freeUnreturnedBox'
 
 // dropResult drops what a coroutine gave, which is in the work register: a String in the box it was kept in, or a value.
 function dropResult(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
-	if not ast.isStringType(ms.types, reads: p.types, t: ty) 'value'
+	if not ast.heldAsString(ms.types, reads: p.types, t: ty) 'value'
 		routineCall(u, a: a, p: p, ms: ms, kind: RoutineKind.dropRoutine, ty: ty)
 		return
 	end 'value'
@@ -1597,7 +1603,7 @@ function dropOwnedArguments(mutates u CodeUnit, a ast.TargetArch, p ast.Project,
 		let i = place - first
 		let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).paramAt(i).conv
 		let ty = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).paramTypeAt(i)
-		if (conv == ast.Convention.convConsumes or conv == ast.Convention.convDestructs) and ir.holdsManaged(ms.types, reads: p.types, t: ty) 'owned'
+		if (conv == ast.Convention.convConsumes or conv == ast.Convention.convDestructs) and ast.holdsManaged(ms.types, reads: p.types, t: ty) 'owned'
 			loadArgsBase(u, a: a, args: args, dst: rThunkBase)
 			dropValueAt(u, a: a, p: p, ms: ms, base: rThunkBase, offset: args.wordAt(word), ty: ty)
 		end 'owned'
@@ -1778,7 +1784,7 @@ end 'branchOnCase'
 function copiesPayloads(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, caseIndex Count) returns bool
 	for j in 0 upto ir.payloadsOf(ms.types, reads: p.types, owner: ty, caseIndex: caseIndex) 'payloads'
 		let payloadTy = ast.payloadType(ms.types, reads: p.types, owner: ty, caseIndex: caseIndex, index: j)
-		if not ir.holdsManaged(ms.types, reads: p.types, t: payloadTy) then continue 'payloads'
+		if not ast.holdsManaged(ms.types, reads: p.types, t: payloadTy) then continue 'payloads'
 		match routineShapeOf(p, ms: ms, kind: RoutineKind.copyRoutine, ty: payloadTy) 'shape'
 			serviceRecord or
 			promise or
@@ -1854,11 +1860,11 @@ function copyArray(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates 
 		wordAddress(u, a: a, boxDisp: routineArg, indexDisp: index, offset: columns.startOf(j))
 		// An empty slot of a managed element, 0, stays empty in the copy (ir.SlotRead), as a String's 0 and 0 does.
 		let empty = u.asm.newLabel()
-		if ast.isStringType(ms.types, reads: p.types, t: columns.types.get(j)) 'string'
+		if ast.heldAsString(ms.types, reads: p.types, t: columns.types.get(j)) 'string'
 			copyValueInto(u, a: a, p: p, ms: ms, offset: 0, ty: columns.types.get(j))
 		end 'string' else 'word'
 			rLoad(u, a: a, dst: rWork, base: rSecond, disp: 0)
-			if ir.holdsManaged(ms.types, reads: p.types, t: columns.types.get(j)) 'managed'
+			if ast.holdsManaged(ms.types, reads: p.types, t: columns.types.get(j)) 'managed'
 				rBranchOnZero(u, a: a, reg: rWork, cond: MCond.equal, label: empty)
 				routineCall(u, a: a, p: p, ms: ms, kind: RoutineKind.copyRoutine, ty: columns.types.get(j))
 			end 'managed'
@@ -1869,7 +1875,7 @@ function copyArray(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates 
 		wordAddress(u, a: a, boxDisp: header, indexDisp: index, offset: columns.startOf(j))
 		rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineLocal4)
 		rStore(u, a: a, base: rSecond, disp: 0, src: rWork)
-		if ast.isStringType(ms.types, reads: p.types, t: columns.types.get(j)) 'second'
+		if ast.heldAsString(ms.types, reads: p.types, t: columns.types.get(j)) 'second'
 			rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineLocal5)
 			rStore(u, a: a, base: rSecond, disp: imm32Of(stringWordOffset), src: rWork)
 		end 'second'

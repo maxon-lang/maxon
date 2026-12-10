@@ -7,7 +7,8 @@
 // A value is held wherever a value is (a register, a slot, a field, an element, a payload, a capture) in its form: a word
 // of nothing to drop, a managed word (the address of a box it owns or counts, where 0 is the empty place a move leaves), or
 // a String's two words. A record is a managed word: the address of its box of values, one after another, each in its form.
-// A union is held as its ast.UnionForm says: a box of its case index and payload, or a word of nothing to drop.
+// A union is held as its ast.UnionForm says: a box of its case index and payload, its payload's own value, or a word of
+// nothing to drop.
 
 // inPlaceWords is how many words a value held in place takes: its fields', and one for a record of none, as its box.
 function inPlaceWords(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Count
@@ -142,14 +143,9 @@ export function plainElementBytes(tt ast.TypeSlot, reads ast.TypeTable, b ast.Bu
 	end 'way'
 end 'plainElementBytes'
 
-// holdsManaged is whether a value of the type holds something to drop and to copy: a managed word or a String.
-export function holdsManaged(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
-	return ast.valueForm(tt, reads: reads, t: t) != ast.ValueForm.formScalar
-end 'holdsManaged'
-
 // valueWords is how many words a value of the type takes where it is held.
 export function valueWords(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Count
-	if ast.valueForm(tt, reads: reads, t: t) == ast.ValueForm.formString then return stringValueBytes / wordBytes
+	if ast.heldAsString(tt, reads: reads, t: t) then return stringValueBytes / wordBytes
 	return 1
 end 'valueWords'
 
@@ -157,20 +153,21 @@ end 'valueWords'
 // is zeroed, can be told from a filled one: true of a managed word and a String, false of a scalar, whose 0 is a value, and
 // of a union in the null form, whose 0 is its case without a payload.
 export function zeroIsEmpty(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
-	return holdsManaged(tt, reads: reads, t: t) and not heldAsNull(tt, reads: reads, t: t)
+	if ast.typeKind(tt, reads: reads, t: t) != ast.TypeKind.unionTy then return ast.holdsManaged(tt, reads: reads, t: t)
+	return match ast.unionForm(tt, reads: reads, t: t) 'form'
+		unionBoxed gives true
+		unionCases or
+		unionNiche or
+		unionNull gives false
+	end 'form'
 end 'zeroIsEmpty'
-
-// heldAsNull is whether t is a union held in the null form.
-export function heldAsNull(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
-	return ast.typeKind(tt, reads: reads, t: t) == ast.TypeKind.unionTy and ast.unionForm(tt, reads: reads, t: t) == ast.UnionForm.unionNull
-end 'heldAsNull'
 
 // staticCase is whether the case caseIndex of the union owner is held as the one immortal box of its case index in the
 // executable's data (caseBoxDatum): a case without a payload of a union held in a box, but a message union's, whose box is
 // the queued message. Every value of such a case is that box, so its copy is the box itself and its drop frees nothing;
 // a box of it on the heap would never be freed.
 export function staticCase(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, caseIndex Count) returns bool
-	if ast.unionForm(tt, reads: reads, t: owner) != ast.UnionForm.unionBoxed then return false
+	if not ast.heldAsBox(tt, reads: reads, t: owner) then return false
 	if ast.isMessageUnion(ast.typeEntry(tt, reads: reads, t: ast.originOf(tt, reads: reads, t: owner)).name) then return false
 	return payloadsOf(tt, reads: reads, owner: owner, caseIndex: caseIndex) == 0
 end 'staticCase'
@@ -215,23 +212,36 @@ export function unionNicheWord(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeI
 	return nicheWord(tt, reads: reads, t: nichePayload(tt, reads: reads, owner: t, caseIndex: payloadCase(tt, reads: reads, t: t)))
 end 'unionNicheWord'
 
+// emptyMarker is the word that stands for the empty case of a union held as its payload (ast.heldAsPayload): its payload's
+// niche, or 0 in the null form.
+export function emptyMarker(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Word
+	return match ast.unionForm(tt, reads: reads, t: t) 'form'
+		unionNiche gives unionNicheWord(tt, reads: reads, t: t)
+		unionNull gives 0 as Word
+		unionBoxed or
+		unionCases gives panic("ir: a union not held as its payload has no empty marker")
+	end 'form'
+end 'emptyMarker'
+
 // errorInBox is whether a thrown error of the type t is the address of a box, which the failure hands to its caller to own:
-// a union held in a box, or the box of one word that holds a union in the null form, whose 0 would say no failure
-// (errorWrapped). Any other error is a word plus its errorBias.
+// a union held in a box, or the box of one word that holds a union whose 0 would say no failure (errorWrapped). Any other
+// error is a word plus its errorBias.
 export function errorInBox(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
 	if not ast.isUnionError(tt, reads: reads, t: t) then return false
-	return match ast.unionForm(tt, reads: reads, t: t) 'form'
-		unionBoxed gives true
-		unionCases gives false
-		unionNiche gives false
-		unionNull gives true
-	end 'form'
+	return ast.heldAsBox(tt, reads: reads, t: t) or errorWrapped(tt, reads: reads, t: t)
 end 'errorInBox'
 
 // errorWrapped is whether a thrown error of the type t is held in a box of its own: a one-element tuple of a union in the
-// null form, which the throw makes and the handler that binds the error takes apart.
+// null form, which the throw makes and the handler that binds the error takes apart. Every throw, handler and error type
+// that wraps an error asks it.
 export function errorWrapped(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
-	return ast.isUnionError(tt, reads: reads, t: t) and heldAsNull(tt, reads: reads, t: t)
+	if not ast.isUnionError(tt, reads: reads, t: t) then return false
+	return match ast.unionForm(tt, reads: reads, t: t) 'form'
+		unionNull gives true
+		unionBoxed or
+		unionCases or
+		unionNiche gives false
+	end 'form'
 end 'errorWrapped'
 
 // errorBias is what a thrown error of the union or enum t adds to its word, so that the word a failure hands on is never 0,

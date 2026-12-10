@@ -158,20 +158,21 @@ end 'thrownCaseText'
 
 // unionTag is tagReg of a union type t that is already applied.
 function unionTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
-	let form = ast.unionForm(ms.types, reads: p.types, t: t)
-	if form == ast.UnionForm.unionCases then return v
-	if form == ast.UnionForm.unionNiche or form == ast.UnionForm.unionNull 'marker'
-		// A union of two cases held as a marker: its tag is the empty case where v is the marker, and the other where not.
-		var marker = 0 as Word
-		if form == ast.UnionForm.unionNiche then marker = unionNicheWord(ms.types, reads: p.types, t: t)
-		var test = CmpOp.cmpNe
-		if emptyCase(ms.types, reads: p.types, t: t) == 1 then test = CmpOp.cmpEq
-		return compareWith(l, op: test, a: v, value: marker, unsigned: false)
-	end 'marker'
-	let d = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newLoadField(d, obj: v, offset: tagOffset))
-	return d
+	return match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
+		unionCases gives v
+		unionNiche or
+		unionNull gives markerTag(l, p: p, ms: ms, t: t, v: v)
+		unionBoxed gives readField(l, obj: v, offset: tagOffset, kind: IrKind.kindScalar)
+	end 'form'
 end 'unionTag'
+
+// markerTag is the tag of v, a union of two cases held as its payload: the empty case where v is its empty marker, and the
+// other where not.
+function markerTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
+	var test = CmpOp.cmpNe
+	if emptyCase(ms.types, reads: p.types, t: t) == 1 then test = CmpOp.cmpEq
+	return compareWith(l, op: test, a: v, value: emptyMarker(ms.types, reads: p.types, t: t), unsigned: false)
+end 'markerTag'
 
 // dropPending drops the values in flight from index from to index to, newest first.
 function dropPending(mutates l Lowerer, first Count, past Count)

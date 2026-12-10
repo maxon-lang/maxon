@@ -934,11 +934,6 @@ function fieldHolderOf(o Ownership, p ast.Project, ms ast.ModuleState, name ast.
 	return selfLocalOf(o, p: p, ms: ms)
 end 'fieldHolderOf'
 
-// isManagedOwn is whether a value of type t is managed: it is owned, moved and dropped.
-function isManagedOwn(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
-	return ast.isManagedType(ms.types, reads: p.types, t: t)
-end 'isManagedOwn'
-
 // lacksDroppable is whether a value of type t cannot be dropped.
 function lacksDroppable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
 	return lacksCap(o.c, p: p, ms: ms, wantCopy: false, t: t).missing
@@ -966,14 +961,14 @@ end 'failCopyAdvised'
 // oblige records a local that owns a value of a type that cannot be dropped.
 function oblige(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, l ast.LocalID, site diag.U32)
 	let t = o.c.typing.localAt(l as Count).ty
-	if isManagedOwn(p, ms: ms, t: t) and lacksDroppable(o, p: p, ms: ms, t: t) 'obliged'
+	if ast.isManagedType(ms.types, reads: p.types, t: t) and lacksDroppable(o, p: p, ms: ms, t: t) 'obliged'
 		o.obliged.push(OwnObliged.make(l, site: site, destroys: false))
 	end 'obliged'
 end 'oblige'
 
 // requireDroppable is E3919: a value of type t is dropped implicitly, which only a type with Droppable allows.
 function requireDroppable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, t ast.TypeID, d OwnDrop)
-	if not isManagedOwn(p, ms: ms, t: t) then return
+	if not ast.isManagedType(ms.types, reads: p.types, t: t) then return
 	if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinPromise) 'promise'
 		promiseDropped(o, p: p, ms: ms, site: site, holder: ast.noLocal, name: d.name, d: d, s: OwnState.clean())
 		return
@@ -1100,7 +1095,7 @@ function endingOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	var partType = ast.noType
 	for f in ast.typeEntry(ms.types, reads: p.types, t: orig).fields.clone() 'fields'
 		let fTy = ast.fieldType(ms.types, reads: p.types, owner: t, index: f.index)
-		if isManagedOwn(p, ms: ms, t: fTy) and lacksCap(c, p: p, ms: ms, wantCopy: false, t: fTy).missing 'linear'
+		if ast.isManagedType(ms.types, reads: p.types, t: fTy) and lacksCap(c, p: p, ms: ms, wantCopy: false, t: fTy).missing 'linear'
 			parts.push(f.name.clone())
 			partType = fTy
 		end 'linear'
@@ -1119,7 +1114,7 @@ end 'endingOf'
 // at site, and of any other value at the value.
 function requireTemporaryDroppable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, s OwnState, kind OwnDropKind)
 	let t = ownType(o, node: e)
-	if not s.dead and isManagedOwn(p, ms: ms, t: t) and not ast.isStorage(ms.tree(), typing: o.c.typing, node: e) 'fresh'
+	if not s.dead and ast.isManagedType(ms.types, reads: p.types, t: t) and not ast.isStorage(ms.tree(), typing: o.c.typing, node: e) 'fresh'
 		if kind == OwnDropKind.dropDiscard and ms.tree().kindOf(e) == ast.NodeKind.spawnExpr 'oneShot'
 			spawnDiscarded(o, p: p, ms: ms, e: e)
 			return

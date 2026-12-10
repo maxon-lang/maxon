@@ -65,6 +65,49 @@ export function heldAsScalar(form UnionForm) returns bool
 	end 'form'
 end 'heldAsScalar'
 
+// heldAsString is whether a value of the type t is held as a String's two words, so that it is passed, stored, dropped and
+// copied as a String is. A function's result of noType is held as nothing.
+export function heldAsString(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	if t == noType then return false
+	return match valueForm(tt, reads: reads, t: t) 'form'
+		formString gives true
+		formScalar or
+		formManaged gives false
+	end 'form'
+end 'heldAsString'
+
+// holdsManaged is whether a value of the type holds something to drop and to copy: a managed word or a String.
+export function holdsManaged(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return match valueForm(tt, reads: reads, t: t) 'form'
+		formManaged or
+		formString gives true
+		formScalar gives false
+	end 'form'
+end 'holdsManaged'
+
+// heldAsBox is whether t is a union held as the address of a box of its case index and its payload.
+export function heldAsBox(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	if typeKind(tt, reads: reads, t: t) != TypeKind.unionTy then return false
+	return match unionForm(tt, reads: reads, t: t) 'form'
+		unionBoxed gives true
+		unionCases or
+		unionNiche or
+		unionNull gives false
+	end 'form'
+end 'heldAsBox'
+
+// heldAsPayload is whether t is a union held as its one payload's own value, with a niche of that value standing for its
+// other case: a match binds the payload as the value itself, and the value drops as its payload.
+export function heldAsPayload(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	if typeKind(tt, reads: reads, t: t) != TypeKind.unionTy then return false
+	return match unionForm(tt, reads: reads, t: t) 'form'
+		unionNiche or
+		unionNull gives true
+		unionBoxed or
+		unionCases gives false
+	end 'form'
+end 'heldAsPayload'
+
 // heldInPlace is whether a value of the type t is held in place where a function holds it: a record with no destructor
 // whose every field is a word of nothing to drop or a record held in place, whose words its own words hold. Its value in a
 // register is the address of its words, which drops nothing: a frame area of the function that made it, the caller's place
@@ -102,7 +145,7 @@ function fieldsWithin(tt TypeSlot, reads TypeTable, t TypeID, depth Count) retur
 	let origin = originOf(tt, reads: reads, t: t)
 	for fieldItem in typeEntry(tt, reads: reads, t: origin).fields 'fields'
 		let field = boundType(tt, reads: reads, owner: t, declared: fieldItem.ty)
-		if valueForm(tt, reads: reads, t: field) == ValueForm.formScalar then continue 'fields'
+		if not holdsManaged(tt, reads: reads, t: field) then continue 'fields'
 		if depth == 0 or not inPlaceWithin(tt, reads: reads, t: field, depth: depth - 1) then return false
 	end 'fields'
 	return true
@@ -199,7 +242,7 @@ end 'boundType'
 // passesString is whether a value of type t passed by the convention conv is a String's two words: one passed by the
 // address of the caller's place is a word.
 export function passesString(tt TypeSlot, reads TypeTable, conv Convention, t TypeID) returns bool
-	return not isByAddress(conv) and isStringType(tt, reads: reads, t: t)
+	return not isByAddress(conv) and heldAsString(tt, reads: reads, t: t)
 end 'passesString'
 
 // resultInPlace is whether a function that gives a result of the type t by the convention result writes it to an area its
