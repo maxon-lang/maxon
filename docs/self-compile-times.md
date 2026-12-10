@@ -754,6 +754,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-09 | 19b2d588 | The three systems start a child through one stream table and one run record, and Linux and macOS through one startChild | 229034 | 3040 | 3041 | 3034 | 10317994 | 969.7 | 1002.2 | desky x64-windows | busy machine | 2007 |
 | 2026-12-09 | 6bb52edc | The WSL runner hands a program its whole command line to /bin/sh as one quoted string | 229064 | 2899 | 2904 | 2891 | 10319018 | 968.8 | 1004.5 | desky x64-windows | Cached +3.9% | 1974 |
 | 2026-12-09 | d200cdcc | A detached start leads a tree of its own on Windows, and no end of another tree reaches it | 229064 | 2980 | 3055 | 2999 | 10319850 | 955.3 | 989.8 | desky x64-windows | C2 +3.8%, ms per 1000 lines +3.8% | 1917 |
+| 2026-12-09 | c9f67566 | Every in-place result is written to an area its caller gives, async calls included | 229054 | 2931 | 2954 | 2822 | 10219370 | 955.8 | 990.7 | desky x64-windows |  | 1861 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
