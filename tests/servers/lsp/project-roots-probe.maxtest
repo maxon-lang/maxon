@@ -45,6 +45,7 @@ union ProjectRootsSession
 	atFolders(folders WorkspaceFolderRootArray)
 	atFoldersThenRemoved(folders WorkspaceFolderRootArray)
 	atFoldersThenSomeRemoved(folders WorkspaceFolderRootArray, removed WorkspaceFolderRootArray)
+	atFoldersThenAdded(folders WorkspaceFolderRootArray, added WorkspaceFolderRootArray)
 	unrooted
 end 'ProjectRootsSession'
 
@@ -187,7 +188,7 @@ function listedProjectsSession(mutates client LspClient, session ProjectRootsSes
 		try client.openDocument(document.uri, content: document.content)
 		try followUpTheOpen(client, document: document)
 	end 'eachDocument'
-	try removeTheSessionsFolders(client, session: session)
+	try changeTheSessionsFolders(client, session: session)
 	// Asked before the stash is read: its reply follows every notice the opens sent, and a stash
 	// read first can miss them, which a test expecting no load reads as a pass.
 	let projects = try client.listProjects()
@@ -200,18 +201,20 @@ function openProjectRootsSession(mutates client LspClient, session ProjectRootsS
 		atFolders(folders) then _ = try client.initializeAtWorkspaceFolders(folders)
 		atFoldersThenRemoved(folders) then _ = try client.initializeAtWorkspaceFolders(folders)
 		atFoldersThenSomeRemoved(folders, _) then _ = try client.initializeAtWorkspaceFolders(folders)
+		atFoldersThenAdded(folders, _) then _ = try client.initializeAtWorkspaceFolders(folders)
 		unrooted then _ = try client.initialize()
 	end 'session'
 end 'openProjectRootsSession'
 
-function removeTheSessionsFolders(client LspClient, session ProjectRootsSession) throws LspClientError
+function changeTheSessionsFolders(client LspClient, session ProjectRootsSession) throws LspClientError
 	match session 'session'
 		atFoldersThenRemoved(folders) then try client.changeWorkspaceFolders(WorkspaceFolderRootArray.create(0), removed: folders)
 		atFoldersThenSomeRemoved(_, removed) then try client.changeWorkspaceFolders(WorkspaceFolderRootArray.create(0), removed: removed)
+		atFoldersThenAdded(_, added) then try client.changeWorkspaceFolders(added, removed: WorkspaceFolderRootArray.create(0))
 		atFolders or
 		unrooted then return
 	end 'session'
-end 'removeTheSessionsFolders'
+end 'changeTheSessionsFolders'
 
 function followUpTheOpen(mutates client LspClient, document WorkspaceFolderDocument) throws LspClientError
 	match document.followUp 'followUp'

@@ -1,0 +1,56 @@
+let ProjectSiblingLinkDirName = "diagnostics-project-sibling-link"
+
+let ProjectSiblingLinkLibraryDirName = "lib"
+
+let ProjectSiblingLinkName = "mirror"
+
+let ProjectSiblingLinkMainFileName = "main.maxon"
+
+let ProjectSiblingLinkLibraryFileName = "Answer.maxon"
+
+let ProjectSiblingLinkMainSource = "function main() returns ExitCode\n\treturn lib.answer()\nend 'main'\n"
+
+let ProjectSiblingLinkLibrarySource = "export function answer() returns ExitCode\n\treturn 0\nend 'answer'\n"
+
+let ProjectSiblingLinkRefusal = "E1907@0"
+
+type SiblingLinkSession
+	let main as PublishedDiagnosticArray
+	let mirror as PublishedDiagnosticArray
+
+	static function of(main PublishedDiagnosticArray, mirror PublishedDiagnosticArray) returns SiblingLinkSession
+		return Self{main: main.clone(), mirror: mirror.clone()}
+	end 'of'
+end 'SiblingLinkSession'
+
+test 'a link to a sibling directory is refused once, at the link, as maxon build refuses it'
+	let root = stagedProjectDiagnosticsRoot(ProjectSiblingLinkDirName)
+	let library = harness.stagingDir("{root.join(ProjectSiblingLinkLibraryDirName)}")
+	harness.writeCorpusFile(root, fileName: ProjectSiblingLinkMainFileName, content: ProjectSiblingLinkMainSource)
+	harness.writeCorpusFile(library, fileName: ProjectSiblingLinkLibraryFileName, content: ProjectSiblingLinkLibrarySource)
+	let link = root.join(ProjectSiblingLinkName)
+	harness.plantedDirectoryLink(link, target: ProjectSiblingLinkLibraryDirName)
+	var client = LspClient.start()
+	if let session = try siblingLinkSession(client, root: root, link: link) 'observed'
+		client.release()
+		harness.removedDirectoryLink(link)
+		harness.discardStagedDir(root)
+		try Expect.equal(session.main.count(), expected: 0, message: "`{ProjectSiblingLinkMainFileName}` is clean, and `{ProjectSiblingLinkName}`'s refusal is no finding of it; the server published {session.main.count()}.")
+		try Expect.equal(projectDiagnosticCodesAndLines(session.mirror), expected: ProjectSiblingLinkRefusal, message: "`{ProjectSiblingLinkName}` is a link to `{ProjectSiblingLinkLibraryDirName}`, which the project already holds, and a `maxon build` of the staged project refuses it once, at the link, with E1907: a document below the link shows it once, at its start.")
+	end 'observed' else (e) 'failed'
+		harness.removedDirectoryLink(link)
+		abandonedStagedSession(client, staged: root, failure: e, doing: "the session did not complete")
+	end 'failed'
+end 'a link to a sibling directory is refused once, at the link, as maxon build refuses it'
+
+function siblingLinkSession(mutates client LspClient, root FilePath, link FilePath) returns SiblingLinkSession throws LspClientError
+	let mainUri = fileUriOf(root.join(ProjectSiblingLinkMainFileName))
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	try client.openDocument(mainUri, content: ProjectSiblingLinkMainSource)
+	let main = try client.awaitSettledProjectCheckSet(mainUri)
+	let mirrorUri = fileUriOf(link.join(ProjectSiblingLinkLibraryFileName))
+	try client.openDocument(mirrorUri, content: ProjectSiblingLinkLibrarySource)
+	let mirror = try client.awaitSettledProjectCheckSet(mirrorUri)
+	return SiblingLinkSession.of(main.items, mirror: mirror.items)
+end 'siblingLinkSession'

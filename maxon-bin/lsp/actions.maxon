@@ -41,7 +41,7 @@ function pushActions(mutates session Session, at Count, start TextPosition, fini
 	let lines = asked.document.lines()
 	let begin = lines.byteOf(start)
 	let until = lines.byteOf(finish)
-	let findings = findingsOf(asked.snapshot, document: asked.document)
+	let findings = findingsOf(asked.snapshot, document: asked.document, places: session.places)
 	var whole = Findings.create(0)
 	for finding in findings 'findings'
 		if not finding.fix.isSome() then continue 'findings'
@@ -110,28 +110,33 @@ typealias TakenSpans = Array with diag.FixEdit
 
 function overlapsTaken(taken TakenSpans, edit diag.FixEdit) returns bool
 	for held in taken 'taken'
-		if project.samePlace(held.file, b: edit.file) and edit.fileBegin < held.fileUntil and held.fileBegin < edit.fileUntil then return true
+		if project.sameSpelling(held.file, b: edit.file) and edit.fileBegin < held.fileUntil and held.fileBegin < edit.fileUntil then return true
 	end 'taken'
 	return false
 end 'overlapsTaken'
 
-// fileEditsAt is the place among files of the edits of the file at path, added where it is not yet: the open document of the
-// file names it, and the file on disk where none is open.
+// fileEditsAt is the place among files of the edits of the file at path, spelled as the check read it, added where it is not
+// yet: named for the document that asked (Asked.uriOf), in the text of the open document of that spelling, and of the file the
+// check read where none is open.
 function fileEditsAt(session Session, asked Asked, path String, mutates into FileEditsList) returns Count
 	for (i, file) in into.enumerated() 'files'
-		if project.samePlace(file.path, b: path) then return i as Count
+		if project.sameSpelling(file.path, b: path) then return i as Count
 	end 'files'
 	into.push(newFileEdits(session, asked: asked, path: path))
 	return into.count() - 1
 end 'fileEditsAt'
 
 function newFileEdits(session Session, asked Asked, path String) returns FileEdits
-	if project.samePlace(asked.document.path, b: path) then return FileEdits.of(path.clone(), uri: asked.document.uri.clone(), lines: asked.document.lines())
+	if project.sameSpelling(asked.checkedPath, b: path) then return FileEdits.of(path.clone(), uri: asked.document.uri.clone(), lines: asked.document.lines())
+	var uri = ""
+	match consumes asked.uriOf(path) 'uri'
+		some(named) then uri = named
+		none then panic("fileEditsAt: a fix edits a file whose path is no path")
+	end 'uri'
 	for open in session.documents 'documents'
-		if project.samePlace(open.path, b: path) then return FileEdits.of(path.clone(), uri: open.uri.clone(), lines: open.lines())
+		if open.uri == uri then return FileEdits.of(path.clone(), uri: uri.clone(), lines: open.lines())
 	end 'documents'
-	let filePath = try FilePath.from(path) otherwise panic("fileEditsAt: a fix edits a file whose path is no path")
-	return FileEdits.of(path.clone(), uri: fileUriOf(filePath), lines: LineIndex.of(checkedTextOf(asked.snapshot, path: path)))
+	return FileEdits.of(path.clone(), uri: uri.clone(), lines: LineIndex.of(checkedTextOf(asked.snapshot, path: path)))
 end 'newFileEdits'
 
 // checkedTextOf is the text of the file at path as the snapshot's check read it.

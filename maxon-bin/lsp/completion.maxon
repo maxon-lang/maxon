@@ -53,11 +53,13 @@ extension Session
 		let at = projectOf(i)
 		self.settle(at)
 		if at >= projects.count() or i >= documents.count() then panic("Session.speculated: the document and its project were just found")
-		let path = documents.get(i).path.clone()
+		let root = projects.get(at).root.clone()
+		let path = spelledUnder(documents.get(i).path, root: root, places: places)
 		var files = project.SourceFileList.create(0)
-		for file in buffersOf(projects.get(at).root) 'buffers'
-			files.push(project.SourceFile.make(path.clone(), text: text.clone()) if project.samePlace(file.path, b: path) else file.clone())
+		for file in self.buffersOf(root) 'buffers'
+			files.push(project.SourceFile.make(path.clone(), text: text.clone()) if project.sameSpelling(file.path, b: path) else file.clone())
 		end 'buffers'
+		if at >= projects.count() then panic("Session.speculated: reading the buffers dropped the project")
 		let ident = projects.get(at).ident
 		self.startCheck(at, buffers: files)
 		// Due only once the check began, whose start clears it: the check then ends as one a change superseded.
@@ -98,10 +100,13 @@ end 'answerCompletion'
 
 function offeredAt(mutates session Session, at Count, position TextPosition) returns OfferedList
 	let document = session.openedAt(at)
-	return match consumes speculativeTextOf(document.text, at: document.lines().byteOf(position)) 'speculative'
-		some(text) gives membersOffered(session.speculated(at, text: text), document: document)
-		none gives OfferedList.create(0)
+	var text = ""
+	match consumes speculativeTextOf(document.text, at: document.lines().byteOf(position)) 'speculative'
+		some(found) then text = found
+		none then return OfferedList.create(0)
 	end 'speculative'
+	let snapshot = session.speculated(at, text: text)
+	return membersOffered(snapshot, path: session.checkedPathAt(at))
 end 'offeredAt'
 
 // speculativeTextOf is the text with the line of the byte at written as the placeholder read of the receiver before the dot
@@ -147,11 +152,12 @@ function receiverStart(text String, dot Count) returns Count
 	return at
 end 'receiverStart'
 
-// membersOffered are the members of the receiver of the placeholder read that the document's module reaches.
-function membersOffered(snapshot Snapshot, document Document) returns OfferedList
+// membersOffered are the members of the receiver of the placeholder read that the module of the document the check read at path
+// reaches.
+function membersOffered(snapshot Snapshot, path String) returns OfferedList
 	var offered = OfferedList.create(0)
 	var file as ModuleFile
-	match consumes moduleFileOf(snapshot, path: document.path) 'file'
+	match consumes moduleFileOf(snapshot, path: path) 'file'
 		some(found) then file = found
 		none then return offered
 	end 'file'

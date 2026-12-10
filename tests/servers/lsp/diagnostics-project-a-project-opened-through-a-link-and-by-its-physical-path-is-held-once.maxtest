@@ -1,0 +1,154 @@
+let TwoSpellingsDirName = "diagnostics-project-two-spellings"
+
+let TwoSpellingsLinkDirName = "diagnostics-project-two-spellings-link"
+
+let TwoSpellingsFileName = "main.maxon"
+
+let TwoSpellingsSource = "function main() returns ExitCode\n\tlet leftover = missingOne\n\treturn 0\nend 'main'\n"
+
+let TwoSpellingsEditedSource = "function main() returns ExitCode\n\tlet leftover = missingTwo\n\treturn 0\nend 'main'\n"
+
+let TwoSpellingsFirstEdit = 2
+
+let UnheldSpellingDirName = "diagnostics-project-unheld-spelling"
+
+let UnheldSpellingLinkDirName = "diagnostics-project-unheld-spelling-link"
+
+let UnheldSpellingInnerDirName = "diagnostics-project-unheld-spelling-inner"
+
+let UnheldSpellingInnerLinkName = "inner"
+
+let UnheldSpellingMainFileName = "main.maxon"
+
+let UnheldSpellingOtherFileName = "other.maxon"
+
+let UnheldSpellingMainSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let UnheldSpellingOnDisk = "function other() returns ExitCode\n\treturn 0\nend 'other'\n"
+
+let UnheldSpellingInBuffer = "function other() returns ExitCode\n\treturn missingInBuffer\nend 'other'\n"
+
+let UnheldSpellingBufferErrors = 1
+
+type TwoSpellingsSession
+	let linkedItems as PublishedDiagnosticArray
+	let physicalItems as PublishedDiagnosticArray
+	let firstOpen as ProjectLoadingNoticeArray
+	let laterNotices as ProjectLoadingNoticeArray
+	let projects as ProjectEntryArray
+
+	static function of(linkedItems PublishedDiagnosticArray, physicalItems PublishedDiagnosticArray, firstOpen ProjectLoadingNoticeArray, laterNotices ProjectLoadingNoticeArray, projects ProjectEntryArray) returns TwoSpellingsSession
+		return Self{linkedItems: linkedItems.clone(), physicalItems: physicalItems.clone(), firstOpen: firstOpen.clone(), laterNotices: laterNotices.clone(), projects: projects.clone()}
+	end 'of'
+end 'TwoSpellingsSession'
+
+test 'project diagnostics: one project opened through a symbolic link and by its physical path is held once, and each document is answered under its own uri'
+	let root = stagedProjectDiagnosticsRoot(TwoSpellingsDirName)
+	harness.writeCorpusFile(root, fileName: TwoSpellingsFileName, content: TwoSpellingsSource)
+	let link = harness.testScratchDir().join(TwoSpellingsLinkDirName)
+	harness.plantedDirectoryLink(link, target: "{root}")
+	var client = LspClient.start()
+	if let session = try twoSpellingsSession(client, root: root, link: link) 'observed'
+		client.release()
+		harness.removedDirectoryLink(link)
+		harness.discardStagedDir(root)
+		try requireEachSpellingAnswered(session)
+		try requireHeldOnce(session)
+	end 'observed' else (e) 'failed'
+		harness.removedDirectoryLink(link)
+		abandonedStagedSession(client, staged: root, failure: e, doing: "the session did not complete")
+	end 'failed'
+end 'project diagnostics: one project opened through a symbolic link and by its physical path is held once, and each document is answered under its own uri'
+
+test 'project diagnostics: the buffer of a document opened by a spelling of the project other than the held one reaches the check'
+	let root = stagedProjectDiagnosticsRoot(UnheldSpellingDirName)
+	harness.writeCorpusFile(root, fileName: UnheldSpellingMainFileName, content: UnheldSpellingMainSource)
+	harness.writeCorpusFile(root, fileName: UnheldSpellingOtherFileName, content: UnheldSpellingOnDisk)
+	let link = harness.testScratchDir().join(UnheldSpellingLinkDirName)
+	harness.plantedDirectoryLink(link, target: "{root}")
+	var client = LspClient.start()
+	if let published = try bufferOfAnUnheldSpelling(client, held: link, other: root.join(UnheldSpellingOtherFileName)) 'observed'
+		client.release()
+		harness.removedDirectoryLink(link)
+		harness.discardStagedDir(root)
+		try requireTheBufferChecked(published, note: "The project is held under the link's spelling, and the document was opened by its physical path.")
+	end 'observed' else (e) 'failed'
+		harness.removedDirectoryLink(link)
+		abandonedStagedSession(client, staged: root, failure: e, doing: "the session did not complete")
+	end 'failed'
+end 'project diagnostics: the buffer of a document opened by a spelling of the project other than the held one reaches the check'
+
+test 'project diagnostics: the buffer of a document below a link inside the project, opened by a spelling other than the held one, reaches the check'
+	let root = stagedProjectDiagnosticsRoot(UnheldSpellingDirName)
+	harness.writeCorpusFile(root, fileName: UnheldSpellingMainFileName, content: UnheldSpellingMainSource)
+	let inner = harness.freshOutsideCheckoutDir(UnheldSpellingInnerDirName)
+	harness.writeCorpusFile(inner, fileName: UnheldSpellingOtherFileName, content: UnheldSpellingOnDisk)
+	let innerLink = root.join(UnheldSpellingInnerLinkName)
+	harness.plantedDirectoryLink(innerLink, target: "{inner}")
+	let link = harness.testScratchDir().join(UnheldSpellingLinkDirName)
+	harness.plantedDirectoryLink(link, target: "{root}")
+	var client = LspClient.start()
+	if let published = try bufferOfAnUnheldSpelling(client, held: link, other: innerLink.join(UnheldSpellingOtherFileName)) 'observed'
+		client.release()
+		harness.removedDirectoryLink(link)
+		harness.removedDirectoryLink(innerLink)
+		harness.discardStagedDir(inner)
+		harness.discardStagedDir(root)
+		try requireTheBufferChecked(published, note: "The project is held under the spelling of a link to it, and the document, below a link inside the project to a directory outside it, was opened through the project's physical path.")
+	end 'observed' else (e) 'failed'
+		harness.removedDirectoryLink(link)
+		harness.removedDirectoryLink(innerLink)
+		harness.discardStagedDir(inner)
+		abandonedStagedSession(client, staged: root, failure: e, doing: "the session did not complete")
+	end 'failed'
+end 'project diagnostics: the buffer of a document below a link inside the project, opened by a spelling other than the held one, reaches the check'
+
+function twoSpellingsSession(mutates client LspClient, root FilePath, link FilePath) returns TwoSpellingsSession throws LspClientError
+	let linkedUri = fileUriOf(link.join(TwoSpellingsFileName))
+	let physicalUri = fileUriOf(root.join(TwoSpellingsFileName))
+	_ = try client.initializeAtRoot(link)
+	try client.initialized()
+	try client.openDocument(linkedUri, content: TwoSpellingsSource)
+	let linked = try client.awaitSettledProjectCheckSet(linkedUri)
+	let firstOpen = try client.takeProjectLoadingNotices()
+	try client.openDocument(physicalUri, content: TwoSpellingsSource)
+	let physical = try client.awaitSettledProjectCheckSet(physicalUri)
+	try client.changeDocument(linkedUri, content: TwoSpellingsEditedSource, version: TwoSpellingsFirstEdit)
+	_ = try client.awaitSettledProjectCheckSet(linkedUri)
+	try client.changeDocument(physicalUri, content: TwoSpellingsEditedSource, version: TwoSpellingsFirstEdit)
+	_ = try client.awaitSettledProjectCheckSet(physicalUri)
+	let laterNotices = try client.takeProjectLoadingNotices()
+	let listed = try client.listProjects()
+	return TwoSpellingsSession.of(linked.items, physicalItems: physical.items, firstOpen: firstOpen, laterNotices: laterNotices, projects: listed.projects)
+end 'twoSpellingsSession'
+
+// bufferOfAnUnheldSpelling holds the project under the spelling held, then opens other, a file of the project whose disk text is
+// clean, with a buffer that is not: what is published for other is what the check read for it.
+function bufferOfAnUnheldSpelling(mutates client LspClient, held FilePath, other FilePath) returns PublishedDiagnostics throws LspClientError
+	let heldUri = fileUriOf(held.join(UnheldSpellingMainFileName))
+	let otherUri = fileUriOf(other)
+	_ = try client.initializeAtRoot(held)
+	try client.initialized()
+	try client.openDocument(heldUri, content: UnheldSpellingMainSource)
+	_ = try client.awaitSettledProjectCheckSet(heldUri)
+	try client.openDocument(otherUri, content: UnheldSpellingInBuffer)
+	return try client.awaitSettledProjectCheckSet(otherUri)
+end 'bufferOfAnUnheldSpelling'
+
+function requireEachSpellingAnswered(session TwoSpellingsSession) throws TestFailure
+	try Expect.greaterThan(session.linkedItems.count(), than: 0, message: "the document opened through the link carried no diagnostic for the undeclared `missingOne`, which `maxon build` reports.")
+	try Expect.greaterThan(session.physicalItems.count(), than: 0, message: "the same file opened by its physical path carried no diagnostic for the undeclared `missingOne`: the answer was filed under the other spelling, or dropped.")
+	try Expect.equal(session.physicalItems.count(), expected: session.linkedItems.count(), message: "one file opened under two spellings must be answered the same under each.")
+end 'requireEachSpellingAnswered'
+
+function requireHeldOnce(session TwoSpellingsSession) throws TestFailure
+	try requireOneAnnouncedLoad(session.firstOpen, expectedTail: TwoSpellingsLinkDirName, note: "A document of the project was opened through a symbolic link to it, and nothing else was asked.")
+	try requireNoAnnouncedLoad(session.laterNotices, note: "The same file was opened by its physical path and then both documents were edited in turn: the project they sit in is the one already held, so nothing is rebuilt.")
+	try Expect.equal(session.projects.count(), expected: 1, message: "one project reached under two spellings is listed once.")
+	let listed = try session.projects.get(0) otherwise panic("the count was just held to one")
+	try Expect.isTrue(foldedRootPath(listed.rootPath).endsWith(TwoSpellingsLinkDirName), message: "the listed project names the root under the spelling the editor opened it with first, and the root listed was {listed.rootPath}.")
+end 'requireHeldOnce'
+
+function requireTheBufferChecked(published PublishedDiagnostics, note String) throws TestFailure
+	try Expect.equal(published.items.count(), expected: UnheldSpellingBufferErrors, message: "{note} Its file on disk is clean and its buffer reads the undeclared `missingInBuffer`, so the check of its buffer publishes {UnheldSpellingBufferErrors} diagnostic under its own uri; {published.items.count()} were published for {published.uri}.")
+end 'requireTheBufferChecked'

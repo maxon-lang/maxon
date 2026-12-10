@@ -166,6 +166,14 @@ for all of its open documents.
   (the `runtime/` or `stdlib/` of a checkout of the compiler, which are read as `maxon check` reads them) or that holds a `.maxproj`
   file. A client that names no folder gets the climb to the volume root; a folder added or removed with
   `workspace/didChangeWorkspaceFolders` changes where the climb stops, and the projects held are checked again.
+- A file, a folder and a project reached by two spellings (through a symbolic link or a junction) are one place, as they are to
+  `maxon build`. A workspace folder opened under two spellings stays open until the last of them is removed, and a change of folders
+  drops only the projects whose root lies in no folder still open. A project is held once for its root, under the spelling it was
+  first reached by, which `maxon/listProjects` names. A document lies in a project when one of the directories above it, as its uri
+  spells them, is the project's root, so a file below a link inside the project to a directory outside it belongs to the project
+  under the link's name. Documents are known by their uri: an open buffer reaches the check whatever spelling it was opened under,
+  the diagnostics of a file are published for every open document of it, each under its own uri, and an answer that names a file
+  (a definition, a quick fix's edit) spells it as the asking document spells its project.
 - A document that no such directory roots is a program of its own, as `maxon check <file>` reads it.
 - A `.maxtest` file is checked in the project of its directory with the files of tests it names, as `maxon check --tests` reads it.
 - A project file (`<name>.maxproj`) belongs to the project it describes: opening one on its own lists and loads that project (the

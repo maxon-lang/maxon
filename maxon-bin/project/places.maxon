@@ -22,7 +22,10 @@ export type Places
 	end 'samePlace'
 
 	// placeBelow is what of path lies below the directory dir, its names apart by the native separator, where path is dir or lies
-	// below it by spelling or by identity: so a path is re-spelled under another spelling of its root, as joinPath(dir, rest).
+	// below it by spelling or through a lexical ancestor that is the same place as dir, as the walk reaches a file below a link
+	// under the link's name. The rest is path's own spelling below that ancestor, so a path is re-spelled under another spelling
+	// of its root as joinPath(dir, rest). A path that enters dir through a link from outside it is deliberately not below dir,
+	// although its identity is: the rest is never spelled physically.
 	export function placeBelow(mutates self, path String, dir String) returns Option with String
 		let full = absolutePath(path)
 		let base = absolutePath(dir)
@@ -30,7 +33,16 @@ export type Places
 			some(rest) then return Option.some(rest)
 			none then break
 		end 'spelled'
-		return belowAbsolute(self.identityOf(full), base: self.identityOf(base))
+		let baseIdentity = self.identityOf(base)
+		var ancestor = full.clone()
+		while true 'ancestors'
+			if sameSpelling(self.identityOf(ancestor), b: baseIdentity) then return belowAbsolute(full, base: ancestor)
+			let above = parentDir(ancestor)
+			// A drive's bare name, which parentDir gives above its root, names the drive's working directory, no ancestor.
+			if above == ancestor or not isAbsolutePath(above) then break 'ancestors'
+			ancestor = above
+		end 'ancestors'
+		return Option.none
 	end 'placeBelow'
 
 	// holdsPlace is whether list names the place that path names, however either spells it.
@@ -55,7 +67,15 @@ export type Places
 	// identity.
 	function readIdentity(mutates self, full String) returns String
 		let given = try FilePath.from(full) otherwise return full.clone()
-		let physical = try given.resolvedPhysically() otherwise return self.identityBelowAncestor(full)
+		// Only a path that names nothing takes its ancestor's identity: one that exists and cannot be resolved, refused or a link
+		// loop, is known by its spelling alone, and is never taken for a path not yet made.
+		let physical = try given.resolvedPhysically() otherwise (e) 'unresolved'
+			match e 'reason'
+				notFound then return self.identityBelowAncestor(full)
+				accessDenied or
+				failed then return full.clone()
+			end 'reason'
+		end 'unresolved'
 		return absolutePath(physical.toString())
 	end 'readIdentity'
 
@@ -63,13 +83,15 @@ export type Places
 	// parent's identity with its last name, and at the root its spelling.
 	function identityBelowAncestor(mutates self, full String) returns String
 		let parent = parentDir(full)
+		// "." is what parentDir gives above a drive's bare name on Windows ("C:").
 		if parent == full or parent == "." then return full.clone()
 		return joinPath(self.identityOf(parent), name: lastComponent(full))
 	end 'identityBelowAncestor'
 end 'Places'
 
-// sameSpelling is whether the absolute paths a and b are spelled alike by the host's rule.
-function sameSpelling(a String, b String) returns bool
+// sameSpelling is whether the absolute paths a and b are spelled alike by the host's rule: within one load's spelling, or among
+// the spellings a client named, where identity would merge two spellings that must stay apart.
+export function sameSpelling(a String, b String) returns bool
 	return FilePath.canonicalForCompare(a) == FilePath.canonicalForCompare(b)
 end 'sameSpelling'
 
