@@ -14,10 +14,12 @@ over the texts of the open buffers. The debug adapter (`maxon dap-server`) retur
 
 An editor starts `maxon lsp` as a language server for `.maxon`, `.maxproj`, `.maxtasks` and `.maxtest` files and speaks to it on
 the process's standard input and output. It needs no option. Claude Code starts it through the `maxon-lsp` plugin of this
-repository's marketplace (`claude-code-plugin/`, which runs `maxon lsp` for Maxon's file types). The VS Code extension's
-language-server features need the extension to start `maxon lsp` (#406); its syntax highlighting does not need the server.
+repository's marketplace (`claude-code-plugin/`, which runs `maxon lsp` for Maxon's file types). The VS Code extension in
+this repository starts `maxon lsp` from the compiler its `maxon.serverPath` setting names, else from `PATH`, else from the
+install directory (`~/.maxon/bin`), and a compiler that has no `maxon lsp` is named in one message offering Install; the
+published extension starts `lsp-server` until its next release (#406). Its syntax highlighting does not need the server.
 
-`maxon` must be on the `PATH` of the editor. When the server is started for a checkout of the compiler (a workspace folder
+Any other editor needs `maxon` on its `PATH`. When the server is started for a checkout of the compiler (a workspace folder
 that holds `stdlib/`, `runtime/` and `maxon-bin/`) by any compiler but that checkout's own build, it passes the session to
 `maxon-bin/.maxon/maxon lsp` and replays it whenever that binary is replaced, so a rebuilt compiler is the one that answers.
 
@@ -33,7 +35,7 @@ that holds `stdlib/`, `runtime/` and `maxon-bin/`) by any compiler but that chec
   outline and the folds are read from a parse that recovers.
 
 [The CLI reference](/docs/cli/#the-language-server) lists every request, the capabilities and the messages the server adds
-(`maxon/listProjects`, `maxon/projectLoading`, `maxon/workspaceTrust` and `maxon/generateIR`).
+(`maxon/listProjects`, `maxon/projectLoading`, `maxon/workspaceTrust`, `maxon/compiler` and `maxon/generateIR`).
 
 ## Which project a file is in
 

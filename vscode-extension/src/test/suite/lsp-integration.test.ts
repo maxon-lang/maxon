@@ -1,6 +1,10 @@
 import * as assert from 'assert';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import type { LanguageClient } from 'vscode-languageclient/node';
+import { compilerBinaryName } from '../../compilerLocator';
+import { requestSessionCompiler } from '../../sessionCompiler';
+import { pathKey } from '../../unitTestModel';
 import {
     activateMaxonExtension,
     closeAllEditors,
@@ -58,6 +62,23 @@ suite('Language Server Integration', () => {
         }
     });
 
+    test('maxon/compiler names the checkout the workspace is and that checkout\'s own build', async function () {
+        this.timeout(serverDeadlineMs);
+
+        const folder = vscode.workspace.workspaceFolders?.[0];
+        assert.ok(folder, 'the test host opened no workspace folder');
+        assert.ok(vscode.workspace.isTrusted, 'the workspace is untrusted, so the server routes the session for no checkout');
+
+        const answer = await requestSessionCompiler(client);
+
+        assert.ok(answer.checkout !== null, `the session is routed for no checkout: ${JSON.stringify(answer)}`);
+        assert.strictEqual(pathKey(answer.checkout), pathKey(folder.uri.fsPath));
+        assert.strictEqual(
+            pathKey(answer.path),
+            pathKey(path.join(folder.uri.fsPath, 'maxon-bin', '.maxon', compilerBinaryName))
+        );
+    });
+
     test('a call to a name that exists nowhere is reported as a diagnostic', async function () {
         this.timeout(serverDeadlineMs);
 
@@ -106,25 +127,29 @@ suite('Language Server Integration', () => {
         );
     });
 
-    test('formatting answers with the edits that re-indent a file', async function () {
+    test('formatting answers with maxon fmt\'s layout, whatever indentation the editor asks for', async function () {
         this.timeout(serverDeadlineMs);
 
         const dir = stageProject('lsp-formatting', {
-            'main.maxon': "function main() returns ExitCode\n        return 0\nend 'main'\n"
+            'main.maxon': "function main() returns ExitCode\n\treturn   0\nend 'main'\n"
         });
         const doc = await openFixture(dir, 'main.maxon');
 
         const edits = await vscode.commands.executeCommand<vscode.TextEdit[]>(
             'vscode.executeFormatDocumentProvider',
             doc.uri,
-            { insertSpaces: false, tabSize: 2 }
+            { insertSpaces: true, tabSize: 4 }
         );
 
-        assert.ok(edits && edits.length > 0, 'the server answered no edits for an over-indented file');
-        assert.ok(
-            edits.some(one => one.newText.includes('\t')),
-            `no edit indents with a tab: ${JSON.stringify(edits.map(one => one.newText))}`
-        );
+        assert.ok(edits && edits.length > 0, 'the server answered no edits for a file maxon fmt lays out differently');
+
+        // The editor narrows the server's one whole-document edit to the characters that differ.
+        let formatted = doc.getText();
+        for (const edit of [...edits].sort((a, b) => doc.offsetAt(b.range.start) - doc.offsetAt(a.range.start))) {
+            formatted = formatted.slice(0, doc.offsetAt(edit.range.start)) + edit.newText + formatted.slice(doc.offsetAt(edit.range.end));
+        }
+
+        assert.strictEqual(formatted, "function main() returns ExitCode\n\treturn 0\nend 'main'\n", 'the edits do not make maxon fmt\'s layout');
     });
 
     test('document symbols list what a file declares', async function () {

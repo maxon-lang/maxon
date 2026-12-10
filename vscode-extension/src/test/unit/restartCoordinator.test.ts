@@ -1,37 +1,5 @@
 import * as assert from 'assert';
-import { RestartCoordinator, Timers } from '../../restartCoordinator';
-
-const DELAY_MS = 1000;
-
-class FakeClock implements Timers {
-	private now = 0;
-	private nextHandle = 1;
-	private scheduled = new Map<number, { due: number; callback: () => void; }>();
-
-	setTimeout(callback: () => void, delayMs: number): number {
-		const handle = this.nextHandle++;
-		this.scheduled.set(handle, { due: this.now + delayMs, callback });
-		return handle;
-	}
-
-	clearTimeout(handle: number): void {
-		this.scheduled.delete(handle);
-	}
-
-	advance(milliseconds: number): void {
-		this.now += milliseconds;
-		for (const [handle, entry] of [...this.scheduled]) {
-			if (entry.due <= this.now) {
-				this.scheduled.delete(handle);
-				entry.callback();
-			}
-		}
-	}
-
-	get pendingCount(): number {
-		return this.scheduled.size;
-	}
-}
+import { RestartCoordinator } from '../../restartCoordinator';
 
 interface Run {
 	index: number;
@@ -70,14 +38,10 @@ async function settle(): Promise<void> {
 	}
 }
 
-function coordinatorFor(restart: ControlledRestart, clock: FakeClock, failures: unknown[] = []): RestartCoordinator {
-	return new RestartCoordinator(restart.run, DELAY_MS, clock, error => failures.push(error));
-}
-
 suite('RestartCoordinator.request', () => {
 	test('a request made as the running restart settles joins the queued follow-up instead of starting a second run', async () => {
 		const restart = new ControlledRestart();
-		const coordinator = coordinatorFor(restart, new FakeClock());
+		const coordinator = new RestartCoordinator(restart.run);
 
 		const first = coordinator.request();
 		const queued = coordinator.request();
@@ -98,7 +62,7 @@ suite('RestartCoordinator.request', () => {
 
 	test('a request with nothing running starts a restart at once', async () => {
 		const restart = new ControlledRestart();
-		const coordinator = coordinatorFor(restart, new FakeClock());
+		const coordinator = new RestartCoordinator(restart.run);
 
 		const done = coordinator.request();
 		assert.strictEqual(restart.started.length, 1);
@@ -109,7 +73,7 @@ suite('RestartCoordinator.request', () => {
 
 	test('requests after a restart finished each start their own', async () => {
 		const restart = new ControlledRestart();
-		const coordinator = coordinatorFor(restart, new FakeClock());
+		const coordinator = new RestartCoordinator(restart.run);
 
 		const first = coordinator.request();
 		restart.started[0].finish();
@@ -123,7 +87,7 @@ suite('RestartCoordinator.request', () => {
 
 	test('requests that arrive during a restart coalesce into exactly one follow-up', async () => {
 		const restart = new ControlledRestart();
-		const coordinator = coordinatorFor(restart, new FakeClock());
+		const coordinator = new RestartCoordinator(restart.run);
 
 		const first = coordinator.request();
 		const second = coordinator.request();
@@ -148,7 +112,7 @@ suite('RestartCoordinator.request', () => {
 
 	test('a request that arrives during the follow-up schedules one more', async () => {
 		const restart = new ControlledRestart();
-		const coordinator = coordinatorFor(restart, new FakeClock());
+		const coordinator = new RestartCoordinator(restart.run);
 
 		const first = coordinator.request();
 		const second = coordinator.request();
@@ -173,7 +137,7 @@ suite('RestartCoordinator.request', () => {
 
 	test('a failed restart rejects its own request and does not stop the follow-up', async () => {
 		const restart = new ControlledRestart();
-		const coordinator = coordinatorFor(restart, new FakeClock());
+		const coordinator = new RestartCoordinator(restart.run);
 
 		const first = coordinator.request();
 		const second = coordinator.request();
@@ -186,98 +150,5 @@ suite('RestartCoordinator.request', () => {
 		assert.strictEqual(restart.started.length, 2);
 		restart.started[1].finish();
 		await second;
-	});
-});
-
-suite('RestartCoordinator.changed', () => {
-	test('a burst of changes restarts once, after the delay from the last', async () => {
-		const restart = new ControlledRestart();
-		const clock = new FakeClock();
-		const coordinator = coordinatorFor(restart, clock);
-
-		coordinator.changed();
-		clock.advance(DELAY_MS - 1);
-		coordinator.changed();
-		clock.advance(DELAY_MS - 1);
-		assert.strictEqual(restart.started.length, 0);
-
-		clock.advance(1);
-		assert.strictEqual(restart.started.length, 1);
-		restart.started[0].finish();
-		await settle();
-	});
-
-	test('a pending change survives an unrelated request and still restarts afterwards', async () => {
-		const restart = new ControlledRestart();
-		const clock = new FakeClock();
-		const coordinator = coordinatorFor(restart, clock);
-
-		coordinator.changed();
-		const unrelated = coordinator.request();
-		restart.started[0].finish();
-		await unrelated;
-
-		assert.strictEqual(clock.pendingCount, 1, 'the pending change is still armed');
-
-		clock.advance(DELAY_MS);
-		assert.strictEqual(restart.started.length, 2);
-		restart.started[1].finish();
-		await settle();
-	});
-
-	test('a change that fires during a restart queues a single follow-up', async () => {
-		const restart = new ControlledRestart();
-		const clock = new FakeClock();
-		const coordinator = coordinatorFor(restart, clock);
-
-		const first = coordinator.request();
-		coordinator.changed();
-		clock.advance(DELAY_MS);
-		await settle();
-		assert.strictEqual(restart.started.length, 1);
-
-		restart.started[0].finish();
-		await first;
-		await settle();
-
-		assert.strictEqual(restart.started.length, 2);
-		restart.started[1].finish();
-		await settle();
-		assert.strictEqual(restart.mostActive, 1);
-	});
-
-	test('a restart the change started that fails is reported, not thrown', async () => {
-		const restart = new ControlledRestart();
-		const clock = new FakeClock();
-		const failures: unknown[] = [];
-		const coordinator = coordinatorFor(restart, clock, failures);
-
-		coordinator.changed();
-		clock.advance(DELAY_MS);
-		restart.started[0].fail(new Error('boom'));
-		await settle();
-
-		assert.strictEqual(failures.length, 1);
-		assert.match(String(failures[0]), /boom/);
-	});
-
-	test('dispose cancels a pending change, and the coordinator can be armed again', async () => {
-		const restart = new ControlledRestart();
-		const clock = new FakeClock();
-		const coordinator = coordinatorFor(restart, clock);
-
-		coordinator.changed();
-		coordinator.dispose();
-		assert.strictEqual(clock.pendingCount, 0);
-
-		clock.advance(DELAY_MS);
-		assert.strictEqual(restart.started.length, 0);
-
-		coordinator.changed();
-		assert.strictEqual(clock.pendingCount, 1);
-		clock.advance(DELAY_MS);
-		assert.strictEqual(restart.started.length, 1);
-		restart.started[0].finish();
-		await settle();
 	});
 });

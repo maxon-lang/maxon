@@ -45,6 +45,57 @@ jobs:
           python3 -I tools/scripts/test-bench-common.py
       - name: Gate, the part main
         run: ./tools/gate.sh check --part=main
+      # The VS Code extension's end-to-end suite runs against the compiler the gate just built, on the lanes whose row of
+      # tools/scripts/targets/targets.tsv has the role `vscode-suite`. Each step runs after a gate failure too, so one red step cannot
+      # hide the other's result.
+      - &extension-role
+        name: Does this lane run the VS Code extension suite
+        id: extension
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          . tools/scripts/lib/host-binaries.sh
+          target="$(maxon_host_target)"
+          lanes="$(./tools/scripts/targets/matrix.sh list target native roles=vscode-suite)"
+
+          if printf '%s\n' "$lanes" | grep -qx "$target"; then
+            echo "runs=yes" >> "$GITHUB_OUTPUT"
+            echo "compiler=$(maxon_compiler_path "$GITHUB_WORKSPACE")" >> "$GITHUB_OUTPUT"
+          else
+            echo "runs=no" >> "$GITHUB_OUTPUT"
+          fi
+      - &extension-node
+        name: Node for the VS Code extension suite
+        if: ${{ !cancelled() && steps.extension.outputs.runs == 'yes' }}
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: vscode-extension/package-lock.json
+      - &extension-suite
+        name: VS Code extension suite
+        if: ${{ !cancelled() && steps.extension.outputs.runs == 'yes' }}
+        shell: bash
+        working-directory: vscode-extension
+        env:
+          MAXON_E2E_COMPILER: ${{ steps.extension.outputs.compiler }}
+        run: |
+          set -euo pipefail
+          npm ci
+
+          case "$RUNNER_OS" in
+            Linux)
+              xvfb-run -a npm test
+              ;;
+            Windows|macOS)
+              npm test
+              ;;
+            *)
+              echo "::error::no VS Code extension suite launcher for $RUNNER_OS"
+              exit 1
+              ;;
+          esac
 
   # The fuzz steps.
   linux-x64-fuzz:
@@ -124,6 +175,9 @@ jobs:
         run: bash tools/scripts/test-archive.sh
       - name: Gate, the parts main and fuzz
         run: ./tools/gate.sh check --part=main,fuzz
+      - *extension-role
+      - *extension-node
+      - *extension-suite
 
   macos-arm64-cross:
     runs-on: macos-latest
@@ -160,6 +214,9 @@ jobs:
       # still compiles for the other targets (tools/gate/suites, ownLanes).
       - name: Gate, the parts main and fuzz
         run: .\tools\gate.ps1 check --host-only --part=main,fuzz
+      - *extension-role
+      - *extension-node
+      - *extension-suite
 
   windows-x64-cross:
     runs-on: windows-latest
@@ -222,6 +279,7 @@ jobs:
           base=$(bash tools/scripts/ci-verdict.sh last-decided "$GH_REPO" "$GITHUB_SHA" | cut -d' ' -f1)
           covered="- \`$GITHUB_SHA\`"
           if [ -n "$base" ]; then
+            # shellcheck disable=SC2016
             covered=$(gh api "repos/$GH_REPO/compare/$base...$GITHUB_SHA" \
               --jq '.commits | reverse | .[] | "- `\(.sha[0:10])` \(.commit.message | split("\n")[0])"')
           fi

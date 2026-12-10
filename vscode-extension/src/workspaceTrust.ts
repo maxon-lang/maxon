@@ -2,7 +2,7 @@
 // checks the two agree: a mismatch leaves a granted workspace untrusted until the server restarts.
 export const WorkspaceTrustNotificationMethod = 'maxon/workspaceTrust';
 
-export const UntrustedWorkspaceRefusal = 'Maxon runs tests and debug sessions only in a trusted workspace: they compile the workspace\'s code and run it, and its .maxproj files with it. Trust this workspace to enable them.';
+export const UntrustedWorkspaceRefusal = 'Maxon runs tests only in a trusted workspace: they compile the workspace\'s code and run it, and its .maxproj files with it. Trust this workspace to enable them.';
 
 export interface TrustInitializationOptions {
 	trustedWorkspace: boolean;

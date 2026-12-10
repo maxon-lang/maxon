@@ -47,12 +47,10 @@ suite('Registration Test Suite', () => {
 				'registering a feature the running extension already registered escaped activation'
 			);
 
-			for (const feature of ['the Test Explorer', 'the debugger']) {
-				assert.ok(
-					logged.some(line => line.includes(`Failed to register ${feature}`)),
-					`the failure to register ${feature} was not reported. The log said:\n${logged.join('\n')}`
-				);
-			}
+			assert.ok(
+				logged.some(line => line.includes('Failed to register the Test Explorer')),
+				`the failure to register the Test Explorer was not reported. The log said:\n${logged.join('\n')}`
+			);
 		} finally {
 			ctx.subscriptions.forEach(registration => registration.dispose());
 		}

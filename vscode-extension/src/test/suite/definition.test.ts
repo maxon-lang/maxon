@@ -42,23 +42,23 @@ suite('Go to Definition', () => {
         this.timeout(corpusDeadlineMs);
 
         const dir = stageProject('definition-stdlib', {
-            'main.maxon': "function main() returns ExitCode\n\tprint(\"42\\n\")\n\treturn 0\nend 'main'\n"
+            'main.maxon': "function main() returns ExitCode\n\tif aesHardwareAvailable() then return 1\n\treturn 0\nend 'main'\n"
         });
         const doc = await openFixture(dir, 'main.maxon');
-        const onPrint = new vscode.Position(1, 3);
+        const onCall = new vscode.Position(1, 6);
 
-        const waited = await warmUpDefinitions(doc, onPrint, corpusDeadlineMs / 2);
-        const found = await definitionsAt(doc, onPrint);
+        const waited = await warmUpDefinitions(doc, onCall, corpusDeadlineMs / 2);
+        const found = await definitionsAt(doc, onCall);
 
-        assert.ok(found.length > 0, `no definition for the stdlib call \`print\` after ${waited} ms`);
+        assert.ok(found.length > 0, `no definition for the stdlib call \`aesHardwareAvailable\` after ${waited} ms`);
         assert.ok(
-            slashed(found[0].uri.fsPath).endsWith('stdlib/Print.maxon'),
-            `\`print\` should resolve into stdlib/Print.maxon, got: ${found[0].uri.fsPath}`
+            slashed(found[0].uri.fsPath).endsWith('stdlib/crypto/aes/Aes.maxon'),
+            `\`aesHardwareAvailable\` should resolve into stdlib/crypto/aes/Aes.maxon, got: ${found[0].uri.fsPath}`
         );
         assert.match(
             lineOfFile(found[0].uri.fsPath, found[0].range.start.line),
-            /function print\b/,
-            `the jump landed on line ${found[0].range.start.line} of ${found[0].uri.fsPath}, which does not declare \`print\``
+            /function aesHardwareAvailable\b/,
+            `the jump landed on line ${found[0].range.start.line} of ${found[0].uri.fsPath}, which does not declare \`aesHardwareAvailable\``
         );
     });
 
@@ -87,7 +87,7 @@ suite('Go to Definition', () => {
         this.timeout(corpusDeadlineMs);
 
         const dir = stageProject('definition-local', {
-            'main.maxon': "function main() returns ExitCode\n\tvar counter = 0\n\tcounter = counter + 1\n\tprint(\"{counter}\\n\")\n\treturn 0\nend 'main'\n"
+            'main.maxon': "function main() returns ExitCode\n\tvar counter = 0 as Count\n\tcounter = counter + 1\n\tprint(\"{counter}\\n\")\n\treturn 0\nend 'main'\n"
         });
         const doc = await openFixture(dir, 'main.maxon');
         const onAssignment = new vscode.Position(2, 2);

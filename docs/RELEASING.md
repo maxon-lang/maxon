@@ -173,20 +173,18 @@ empty cell, and a cell that holds several values is a comma list. Readers find a
 | Column | Holds |
 |---|---|
 | `target` | `<cpu>-<os>`, as `--target=` spells it |
-| `runner` | the GitHub runner that builds and suite-tests it natively. `-` makes it a cross target, whose suite runs on the `cross-suite` lane |
+| `runner` | the GitHub runner that runs it natively, as `runs-on` of the workflows that matrix over its row. `-` makes it a cross target, which the `native` selector of `matrix.sh` leaves out |
 | `executable` | the extension of its executables |
 | `archive` | the extension of its release archive |
 | `channels` | where a release ships it: `release`, `homebrew`, `install-sh`, `install-ps1`, `docker` |
 | `docker` | its Docker platform architecture |
 | `shell` | the login shell `install-script.yml` runs `install.sh` under |
-| `roles` | the single-lane CI work it hosts: the steps `cpu-probe`, `codecs`, `targets-gate` and `vscode-suite` (the VS Code extension suite, in its `corpora` job), and the `cross-suite` job |
-| `suite-shards` | how many jobs `ci.yml` splits that lane's spec suite into; on a `cross-suite` row, the cross-target suites too. The counts keep one run's test jobs within what GitHub Free runs at once (20 jobs, 5 of them on macOS) at similar lengths: a job past the limit waits for a runner, and the run lasts as long as its longest job |
+| `roles` | the single-lane CI work it hosts. `ci.yml` reads one, `vscode-suite`: the steps after the gate of `linux-x64`, `macos-arm64` and `windows-x64` ask `matrix.sh list target native roles=vscode-suite` whether the lane they run on has it, and the lane that does runs the VS Code extension suite (on Node 22, `npm test` in `vscode-extension/`, under `xvfb-run` on Linux) with `MAXON_E2E_COMPILER` set to the compiler its gate built. `cpu-probe`, `codecs`, `targets-gate` and `cross-suite` are read by no workflow or script |
+| `suite-shards` | how many shards a matrix built with `--count shard=suite-shards` gives that lane's spec suite. No workflow builds one: `ci.yml` splits the gate by its parts |
 
 Workflows build their matrices with `tools/scripts/targets/matrix.sh`, which selects rows by `native`, `cross`
 or `COLUMN=VALUE`. `--with NAME=A,B` crosses every row with a list, and `--count NAME=COLUMN` expands each
-row into `NAME=1,…,N` with N read from that row's `COLUMN`. `ci.yml` builds each lane's compiler once, in
-its `build` job, and that lane's test jobs download it; its suite jobs come from
-`--count shard=suite-shards`.
+row into `NAME=1,…,N` with N read from that row's `COLUMN`.
 
 ### Adding a target
 

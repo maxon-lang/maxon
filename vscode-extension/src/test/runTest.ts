@@ -2,7 +2,6 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { runTests } from '@vscode/test-electron';
-import { compilerBinaryName, slotCompilerOf } from '../compilerLocator';
 import { removeWhenReleased } from './processTree';
 
 const PinnedCompilerVariable = 'MAXON_E2E_COMPILER';
@@ -17,16 +16,17 @@ async function main() {
 
         const workspacePath = path.resolve(__dirname, '../../../');
 
-        // Only `maxon.serverPath` outranks the workspace checkout's own build, so the compiler
-        // under test, `MAXON_E2E_COMPILER` or else this checkout's build, is pinned through that
-        // setting in a throwaway user-data directory.
+        // The compiler under test is named, never searched for, and pinned through `maxon.serverPath`
+        // in a throwaway user-data directory, which outranks `PATH` and the install directory.
         const pinnedCompiler = process.env[PinnedCompilerVariable];
-        const compiler = pinnedCompiler
-            ? path.resolve(pinnedCompiler)
-            : slotCompilerOf(workspacePath, compilerBinaryName);
+        if (!pinnedCompiler) {
+            console.error(`${PinnedCompilerVariable} is not set. The end-to-end suite drives the language server, which IS the compiler: set it to the compiler under test, such as this checkout's maxon-bin/.maxon/maxon (tools/gate.sh build or tools\\gate.ps1 build builds it).`);
+            process.exit(1);
+        }
 
+        const compiler = path.resolve(pinnedCompiler);
         if (!fs.existsSync(compiler)) {
-            console.error(`No compiler at ${compiler}. The end-to-end suite drives the language server, which IS the compiler; build it first (tools/scripts/build-from-seed.sh, or \`maxon build maxon-bin\`).`);
+            console.error(`${PinnedCompilerVariable} names ${compiler}, which does not exist.`);
             process.exit(1);
         }
 

@@ -2,32 +2,22 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { isMaxonCheckout } from './compilerLocator';
-import { debugToExit, NoCompilerMessage } from './debugAdapter';
+import { NoCompilerMessage } from './compilerLocator';
 import { log } from './logger';
-import { registerAll } from './registration';
-import { registerSpecTestController } from './specTestController';
+import { SessionCompiler, SessionCompilerSource } from './sessionCompiler';
 import { appendRunOutput, childList, pipeLines } from './testItems';
 import {
-	debuggedTestVerdict,
 	fileStamp,
 	isIgnoredDirectory,
 	isTestFileName,
 	isUnchangedSince,
-	listedTestFor,
 	parseTestDeclarations,
-	parseTestListDocument,
 	parseTestRunDocument,
 	pathKey,
-	removeStagedTestBinary,
 	resultKey,
-	StagedTestBinary,
-	stageTestBinary,
 	testBuildDirectory,
 	TestFileGlob,
 	testFilterFor,
-	TestListDocument,
-	TestListExitCode,
 	testKey,
 	TestProjectExitCode,
 	testRunTarget,
@@ -41,11 +31,7 @@ const IGNORE_MARKER_GLOB = '**/.maxonignore';
 const COMMAND_ECHO_PREFIX = '> ';
 const JSON_FLAG = '--json';
 const FILTER_FLAG = '--filter=';
-const LIST_FLAG = '--list';
-const BUILD_FLAG = '--build';
-const SELECT_FLAG = '--select=';
 const DISCOVERY_CHUNK_FILES = 200;
-const NOT_LISTED_MESSAGE = 'maxon test did not list this test. It compiles the files as saved on disk, so a test that is unsaved or was renamed is not among them.';
 
 interface DiscoveryScan {
 	ignoredDirectories: Map<string, boolean>;
@@ -65,37 +51,15 @@ interface DeclaredTestItem {
 export interface UnitTestController {
 	controller: vscode.TestController;
 	runProfile: vscode.TestRunProfile;
-	debugProfile: vscode.TestRunProfile;
-}
-
-export interface RegisteredTestControllers {
-	registration: vscode.Disposable;
-	unitTests: UnitTestController;
 }
 
 /**
- * The Test Explorer: every `test` declaration in the workspace's `.maxtest` files, run by the compiler the
- * language server uses. The checkout's spec suite gets a controller of its own, only in the checkout.
+ * The Test Explorer: every `test` declaration in the workspace's `.maxtest` files, run by the compiler
+ * `maxon/compiler` names.
  *
- * `compilerExecutable` is asked at run time, because the compiler is found (or installed) after activation
- * registers this.
+ * `sessionCompiler` is asked at run time, because the language server starts after activation registers this.
  */
-export function registerTestControllers(compilerExecutable: () => string | undefined): RegisteredTestControllers {
-	const unitTests = registerUnitTestController(compilerExecutable);
-	const checkouts = (vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath).filter(root => isMaxonCheckout(root));
-
-	const registration = registerAll([
-		() => unitTests.registration,
-		...checkouts.map(checkout => () => {
-			log(`${checkout} is the Maxon checkout; registering the spec suite`);
-			return registerSpecTestController(checkout);
-		})
-	]);
-
-	return { registration, unitTests };
-}
-
-function registerUnitTestController(compilerExecutable: () => string | undefined): UnitTestController & { registration: vscode.Disposable; } {
+export function registerUnitTestController(sessionCompiler: SessionCompilerSource): UnitTestController & { registration: vscode.Disposable; } {
 	const controller = vscode.tests.createTestController('maxonTests', 'Maxon Tests');
 	const fileItems = new Map<string, vscode.TestItem>();
 	const declared = new Map<string, DeclaredTestItem>();
@@ -225,12 +189,7 @@ function registerUnitTestController(compilerExecutable: () => string | undefined
 	ignoreMarkerWatcher.onDidDelete(rediscover);
 
 	const projectCommands = new Map<string, Promise<void>>();
-	const runProfile = createProjectRunProfile('Run', vscode.TestRunProfileKind.Run, runProject, true);
-	const debugProfile = createProjectRunProfile('Debug', vscode.TestRunProfileKind.Debug, debugProject, false);
-
-	function createProjectRunProfile(label: string, kind: vscode.TestRunProfileKind, perform: ProjectRunner, isDefault: boolean): vscode.TestRunProfile {
-		return controller.createRunProfile(label, kind, (request, token) => startTestRun(request, token, perform), isDefault);
-	}
+	const runProfile = controller.createRunProfile('Run', vscode.TestRunProfileKind.Run, (request, token) => startTestRun(request, token), true);
 
 	// Every `maxon test` aimed at one directory, a project or the files run alone in it, writes the same
 	// `.maxon/test/` tree, so two such commands run one after the other.
@@ -248,7 +207,7 @@ function registerUnitTestController(compilerExecutable: () => string | undefined
 		return result;
 	}
 
-	async function startTestRun(request: vscode.TestRunRequest, token: vscode.CancellationToken, perform: ProjectRunner): Promise<void> {
+	async function startTestRun(request: vscode.TestRunRequest, token: vscode.CancellationToken): Promise<void> {
 		const run = controller.createTestRun(request);
 
 		try {
@@ -261,8 +220,15 @@ function registerUnitTestController(compilerExecutable: () => string | undefined
 				return;
 			}
 
-			const compiler = compilerExecutable();
-			if (!compiler) {
+			let session: SessionCompiler | undefined;
+			try {
+				session = await sessionCompiler();
+			} catch (err) {
+				erroredAll(run, requested, `Could not learn which compiler runs the tests: ${err instanceof Error ? err.message : err}`);
+				return;
+			}
+
+			if (!session) {
 				erroredAll(run, requested, NoCompilerMessage);
 				return;
 			}
@@ -271,7 +237,7 @@ function registerUnitTestController(compilerExecutable: () => string | undefined
 
 			for (const project of groupByProject(requested)) {
 				if (token.isCancellationRequested) break;
-				await perform(compiler, project, run, token);
+				await runProject(session.path, project, run, token);
 			}
 		} catch (err) {
 			log(`Test run failed: ${err}`);
@@ -307,7 +273,6 @@ function registerUnitTestController(compilerExecutable: () => string | undefined
 	}
 
 	interface TestProject {
-		folder: vscode.WorkspaceFolder;
 		testTarget: string;
 		workingDirectory: string;
 	}
@@ -317,14 +282,11 @@ function registerUnitTestController(compilerExecutable: () => string | undefined
 		filter: string | undefined;
 	}
 
-	type ProjectRunner = (compiler: string, project: ProjectRun, run: vscode.TestRun, token: vscode.CancellationToken) => Promise<void>;
-
 	function projectOf(file: string): TestProject {
 		const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(file));
 		if (!folder) throw new Error(`${file} is in no workspace folder`);
 
 		return {
-			folder,
 			testTarget: testRunTarget(file, folder.uri.fsPath),
 			workingDirectory: folder.uri.fsPath
 		};
@@ -380,7 +342,6 @@ function registerUnitTestController(compilerExecutable: () => string | undefined
 			}
 
 			return {
-				folder: group.folder,
 				testTarget: group.testTarget,
 				workingDirectory: group.workingDirectory,
 				tests: group.tests,
@@ -441,86 +402,6 @@ function registerUnitTestController(compilerExecutable: () => string | undefined
 		reportResults(document, project, run);
 	}
 
-	interface DebuggableBuild {
-		document: TestListDocument;
-		binary: StagedTestBinary;
-	}
-
-	async function debugProject(compiler: string, project: ProjectRun, run: vscode.TestRun, token: vscode.CancellationToken): Promise<void> {
-		const build = await exclusivelyInBuildDirectory(project.testTarget, () => buildForDebugging(compiler, project, run, token));
-		if (!build) return;
-
-		try {
-			for (const item of project.tests) {
-				if (token.isCancellationRequested) return;
-				await debugListedTest(item, build, project, run, token);
-			}
-		} finally {
-			await removeStagedTestBinary(build.binary).catch(err => log(`Could not remove the debugged copy of the test binary in ${build.binary.directory}: ${err}`));
-		}
-	}
-
-	async function buildForDebugging(compiler: string, project: ProjectRun, run: vscode.TestRun, token: vscode.CancellationToken): Promise<DebuggableBuild | undefined> {
-		const outcome = await runTestCommand(compiler, testCommandArguments(project, [LIST_FLAG, BUILD_FLAG]), project, run, token);
-		if (!outcome) return undefined;
-
-		if (outcome.code === TestListExitCode.NoneListed) {
-			erroredAll(run, project.tests, NOT_LISTED_MESSAGE);
-			return undefined;
-		}
-
-		if (outcome.code !== TestListExitCode.Listed) {
-			erroredAll(run, project.tests, `maxon test could not build the tests for debugging (exit code ${outcome.code})${compilerSaid(outcome)}`);
-			return undefined;
-		}
-
-		let document: TestListDocument;
-		try {
-			document = parseTestListDocument(outcome.stdout);
-		} catch (err) {
-			erroredAll(run, project.tests, `maxon test built the tests without a listing this extension could read: ${err}\n${outcome.stdout.trim()}`);
-			return undefined;
-		}
-
-		try {
-			return { document, binary: stageTestBinary(document.binary) };
-		} catch (err) {
-			erroredAll(run, project.tests, `Could not copy the test binary ${document.binary} aside for debugging: ${err}`);
-			return undefined;
-		}
-	}
-
-	async function debugListedTest(item: vscode.TestItem, build: DebuggableBuild, project: ProjectRun, run: vscode.TestRun, token: vscode.CancellationToken): Promise<void> {
-		const test = declaredTest(item);
-		const listed = listedTestFor(build.document, test.file, test.name, project.workingDirectory);
-		if (!listed) {
-			run.errored(item, new vscode.TestMessage(NOT_LISTED_MESSAGE));
-			return;
-		}
-
-		run.started(item);
-
-		const ended = await debugToExit(project.folder, {
-			name: `Debug test: ${test.name}`,
-			program: build.binary.program,
-			args: [`${SELECT_FLAG}${listed.select}`],
-			cwd: project.workingDirectory
-		}, { testRun: run }, token);
-
-		switch (ended.kind) {
-			case 'cancelled':
-				return;
-			case 'ended':
-				run.errored(item, new vscode.TestMessage(ended.reason));
-				return;
-			case 'exited':
-				applyVerdict(run, item, debuggedTestVerdict(ended.code));
-				return;
-			default:
-				throw new Error(`debugListedTest: unhandled debug run outcome ${JSON.stringify(ended)}`);
-		}
-	}
-
 	function reportResults(document: TestRunDocument, project: ProjectRun, run: vscode.TestRun): void {
 		const byKey = new Map(project.tests.map(item => {
 			const test = declaredTest(item);
@@ -553,7 +434,7 @@ function registerUnitTestController(compilerExecutable: () => string | undefined
 	}
 
 	const disposables = [controller, testFileWatcher, ignoreMarkerWatcher];
-	return { controller, runProfile, debugProfile, registration: new vscode.Disposable(() => disposables.forEach(d => d.dispose())) };
+	return { controller, runProfile, registration: new vscode.Disposable(() => disposables.forEach(d => d.dispose())) };
 }
 
 function itemLocation(item: vscode.TestItem): vscode.Location | undefined {

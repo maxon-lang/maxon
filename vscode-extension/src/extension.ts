@@ -4,6 +4,8 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import {
+	CloseAction,
+	ErrorHandler,
 	LanguageClient,
 	LanguageClientOptions,
 	RevealOutputChannelOn,
@@ -16,31 +18,37 @@ import {
 	compilerBinaryName,
 	compilerToRestartOn,
 	isExecutableFile,
-	isMaxonCheckout,
 	locateCompiler,
 	LookupNotice,
-	watchedCompilers
+	noLanguageServerMessage
 } from './compilerLocator';
-import { claudePluginFlag, ClaudePluginChoice, ClaudePluginName, firstRunnable, installMessages, installRoot, installRootUnavailable, installedCompilerPath, parsePrintedRoot, printRootFlag } from './installerOptions';
+import { claudePluginFlag, ClaudePluginChoice, ClaudePluginName, firstRunnable, InstallMessages, installMessages, installRoot, installRootUnavailable, installedCompilerPath, parsePrintedRoot, printRootFlag } from './installerOptions';
 import { log, initLogger } from './logger';
-import { RestartCoordinator, systemTimers } from './restartCoordinator';
+import { RestartCoordinator } from './restartCoordinator';
 import { CompilerExplorerViewProvider } from './compilerExplorerPanel';
-import { registerTestControllers, UnitTestController } from './testController';
-import { registerDebugging } from './debugAdapter';
+import { requestSessionCompiler, SessionCompiler } from './sessionCompiler';
+import { registerSpecTestController } from './specTestController';
+import { registerUnitTestController, UnitTestController } from './testController';
 import { trustGrantedParams, trustInitializationOptions, WorkspaceTrustNotificationMethod } from './workspaceTrust';
 
 interface ExtensionState {
-	client: LanguageClient;
+	client: MaxonLanguageClient;
 	compilerExecutable: string;
 	clientOptions: LanguageClientOptions;
-	context: vscode.ExtensionContext;
+	// Why the language server is not running, when it could not be started.
+	serverProblem: string | undefined;
+}
+
+interface SpecSuite {
+	checkout: string;
+	registration: vscode.Disposable;
 }
 
 let state: ExtensionState | undefined;
 let statusBarItem: vscode.StatusBarItem | undefined;
 let clientSubscriptions: vscode.Disposable[] = [];
-let compilerWatchers: vscode.Disposable[] = [];
 let unitTests: UnitTestController | undefined;
+let specSuite: SpecSuite | undefined;
 
 const ProjectLoadingNotification = 'maxon/projectLoading';
 const RestartLanguageServerCommand = 'maxon.restartLanguageServer';
@@ -55,6 +63,7 @@ const loadingProjectRoots = new Set<string>();
 
 const isWindows = os.platform() === 'win32';
 const CompilerCommand = 'maxon';
+const LanguageServerCommand = 'lsp';
 const ClaudeCommand = 'claude';
 
 export function getClient(): LanguageClient | undefined {
@@ -143,6 +152,11 @@ function appendCompiler(md: vscode.MarkdownString) {
 	md.appendMarkdown('\n\nLocation: ');
 	md.appendText(state.compilerExecutable);
 	md.appendMarkdown('\n\n');
+
+	if (state.serverProblem !== undefined) {
+		md.appendText(state.serverProblem);
+		md.appendMarkdown('\n\n');
+	}
 }
 
 function appendProjects(md: vscode.MarkdownString) {
@@ -325,21 +339,65 @@ async function removeServerCopy(storageDir: string): Promise<void> {
 function serverOptionsFor(compilerExecutable: string): ServerOptions {
 	return {
 		command: compilerExecutable,
-		args: ['lsp-server']
+		args: [LanguageServerCommand]
 	};
 }
 
 // `revealOutputChannelOn: Never` quiets only the client's ordinary error notifications. A start
 // failure, a crash with no restart left and a failed restart pass `'force'`, which ignores that
 // setting.
-class QuietLanguageClient extends LanguageClient {
+//
+// A server whose connection ends before it answers `initialize` is a compiler without `maxon lsp`:
+// a release before it refuses the command and exits at once. That is told apart by the protocol
+// alone, never by what the compiler printed, and is not restarted.
+//
+// The connection ends in one of two orders, and both must be recorded before `start()` fails. When
+// the server exits before `initialize` is written, the write fails and rejects `initialize` at
+// once: its output's close is reported only after `start()` has failed.
+class MaxonLanguageClient extends LanguageClient {
+	private endedUnanswered = false;
+
 	public override error(message: string, data?: any, _showNotification?: boolean | 'force'): void {
 		super.error(message, data, false);
 	}
+
+	public override createDefaultErrorHandler(maxRestartCount?: number): ErrorHandler {
+		const fallback = super.createDefaultErrorHandler(maxRestartCount);
+		return {
+			error: (error, message, count) => {
+				// A message is passed only for a write that failed.
+				if (message !== undefined) {
+					this.recordEndIfUnanswered();
+				}
+
+				return fallback.error(error, message, count);
+			},
+			closed: () => {
+				if (!this.recordEndIfUnanswered()) {
+					return fallback.closed();
+				}
+
+				return { action: CloseAction.DoNotRestart, handled: true };
+			}
+		};
+	}
+
+	private recordEndIfUnanswered(): boolean {
+		if (this.initializeResult !== undefined) {
+			return false;
+		}
+
+		this.endedUnanswered = true;
+		return true;
+	}
+
+	get endedBeforeAnswering(): boolean {
+		return this.endedUnanswered;
+	}
 }
 
-function createClient(compilerExecutable: string, clientOptions: LanguageClientOptions): LanguageClient {
-	return new QuietLanguageClient(
+function createClient(compilerExecutable: string, clientOptions: LanguageClientOptions): MaxonLanguageClient {
+	return new MaxonLanguageClient(
 		'maxonLanguageServer',
 		'Maxon Language Server',
 		serverOptionsFor(compilerExecutable),
@@ -347,26 +405,18 @@ function createClient(compilerExecutable: string, clientOptions: LanguageClientO
 	);
 }
 
-function workspaceFolderPaths(): string[] {
-	return (vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath);
-}
-
-function searchFor(ctx: vscode.ExtensionContext): CompilerSearch {
+function searchFor(): CompilerSearch {
 	return {
 		configuredPath: vscode.workspace.getConfiguration('maxon').get<string>('serverPath')?.trim() ?? '',
-		workspaceFolders: workspaceFolderPaths(),
-		trustedWorkspace: vscode.workspace.isTrusted,
-		extensionCheckout: path.join(ctx.extensionPath, '..'),
 		installRoot: currentInstallRoot(),
 		binaryName: compilerBinaryName,
 		findOnPath: () => findOnPath(CompilerCommand),
-		isExecutable: isExecutableFile,
-		isCheckout: isMaxonCheckout
+		isExecutable: isExecutableFile
 	};
 }
 
-async function findCompiler(ctx: vscode.ExtensionContext): Promise<string> {
-	const lookup = await locateCompiler(searchFor(ctx));
+async function findCompiler(): Promise<string> {
+	const lookup = await locateCompiler(searchFor());
 
 	for (const notice of lookup.notices) {
 		reportLookupNotice(notice);
@@ -382,10 +432,8 @@ async function findCompiler(ctx: vscode.ExtensionContext): Promise<string> {
 
 const CompilerSourceDescriptions: Record<CompilerSource, string> = {
 	setting: 'maxon.serverPath',
-	checkout: 'the compiler built in this workspace',
 	path: 'compiler from PATH',
-	install: 'installed compiler',
-	extension: 'the compiler built beside this extension'
+	install: 'installed compiler'
 };
 
 function reportLookupNotice(notice: LookupNotice): void {
@@ -394,12 +442,6 @@ function reportLookupNotice(notice: LookupNotice): void {
 			// ⚠ A SETTING THAT POINTS AT NOTHING IS SAID OUT LOUD rather than skipped. Someone who set it
 			// meant it, and silently searching elsewhere hides a typo behind a working editor.
 			vscode.window.showWarningMessage(`maxon.serverPath points at nothing: ${notice.configured}`);
-			return;
-		case 'checkoutHasNoBuild':
-			log(`${notice.checkout} is a Maxon checkout with no compiler built at ${notice.slot}; build it with 'maxon run build'. Using another compiler meanwhile.`);
-			return;
-		case 'checkoutUntrusted':
-			log(`${notice.checkout} is a Maxon checkout, and its own compiler runs only in a trusted workspace. Using another compiler meanwhile.`);
 			return;
 		default:
 			throw new Error(`reportLookupNotice: unhandled notice ${JSON.stringify(notice)}`);
@@ -448,12 +490,8 @@ async function chooseClaudePlugin(): Promise<ClaudePluginChoice> {
  * warning.
  */
 async function offerToInstall(): Promise<string> {
-	const Install = 'Install';
 	const Locate = 'Locate…';
-	const asked = await vscode.window.withProgress(
-		{ location: vscode.ProgressLocation.Window, title: 'Asking the Maxon installer where it installs…' },
-		askInstallRoot
-	);
+	const asked = await askInstallRootShowingProgress();
 	const root = asked.root;
 	const existing = await compilerInstalledIn(root);
 	if (existing !== '') {
@@ -465,33 +503,12 @@ async function offerToInstall(): Promise<string> {
 	const choice = await vscode.window.showErrorMessage(
 		'Maxon compiler not found. The extension needs it for diagnostics, completion and formatting.',
 		{ modal: true, detail: asked.failure === undefined ? messages.prompt : installRootUnavailable(root, asked.failure) },
-		Install,
+		InstallChoice,
 		Locate
 	);
 
-	if (choice === Install) {
-		const claudePlugin = await chooseClaudePlugin();
-		log(messages.progress);
-		const run = await vscode.window.withProgress(
-			{ location: vscode.ProgressLocation.Notification, title: messages.progress },
-			() => runInstallScript([claudePluginFlag(isWindows, claudePlugin)])
-		);
-		const ok = run.code === 0;
-		const found = await compilerInstalledIn(root);
-		if (found !== '') {
-			if (ok) {
-				log(messages.installed);
-				vscode.window.showInformationMessage(messages.installed);
-			} else {
-				log(messages.installedWithErrors);
-				vscode.window.showWarningMessage(messages.installedWithErrors);
-			}
-			return found;
-		}
-		const failure = ok ? messages.finishedWithoutCompiler : messages.failed;
-		log(failure);
-		vscode.window.showErrorMessage(failure);
-		return '';
+	if (choice === InstallChoice) {
+		return installMaxon(root, messages);
 	}
 
 	if (choice === Locate) {
@@ -509,6 +526,59 @@ async function offerToInstall(): Promise<string> {
 	}
 
 	return '';
+}
+
+const InstallChoice = 'Install';
+
+/** The compiler the installer put in `root`, or '' when it put none there. */
+async function installMaxon(root: string, messages: InstallMessages): Promise<string> {
+	const claudePlugin = await chooseClaudePlugin();
+	log(messages.progress);
+	const run = await vscode.window.withProgress(
+		{ location: vscode.ProgressLocation.Notification, title: messages.progress },
+		() => runInstallScript([claudePluginFlag(isWindows, claudePlugin)])
+	);
+	const ok = run.code === 0;
+	const found = await compilerInstalledIn(root);
+	if (found !== '') {
+		if (ok) {
+			log(messages.installed);
+			vscode.window.showInformationMessage(messages.installed);
+		} else {
+			log(messages.installedWithErrors);
+			vscode.window.showWarningMessage(messages.installedWithErrors);
+		}
+		return found;
+	}
+
+	const failure = ok ? messages.finishedWithoutCompiler : messages.failed;
+	log(failure);
+	vscode.window.showErrorMessage(failure);
+	return '';
+}
+
+// Not awaited: the restart that met the compiler ends while the message waits for an answer.
+function offerInstallForNoLanguageServer(compiler: string): void {
+	const message = noLanguageServerMessage(compiler);
+	log(message);
+
+	void vscode.window.showErrorMessage(message, InstallChoice).then(async choice => {
+		if (choice !== InstallChoice) {
+			return;
+		}
+
+		const asked = await askInstallRootShowingProgress();
+		if (await installMaxon(asked.root, installMessages(asked.root)) !== '') {
+			await restartClient();
+		}
+	}).then(undefined, error => log(`The offer to install Maxon for the language server ended: ${error}`));
+}
+
+function askInstallRootShowingProgress(): Thenable<InstallRootAnswer> {
+	return vscode.window.withProgress(
+		{ location: vscode.ProgressLocation.Window, title: 'Asking the Maxon installer where it installs…' },
+		askInstallRoot
+	);
 }
 
 async function compilerInstalledIn(root: string): Promise<string> {
@@ -611,7 +681,7 @@ function runLogged(command: string, args: string[], stdin?: string): Promise<Scr
 }
 
 async function relocateCompiler(active: ExtensionState): Promise<void> {
-	const lookup = await locateCompiler(searchFor(active.context));
+	const lookup = await locateCompiler(searchFor());
 	if (state !== active) {
 		return;
 	}
@@ -622,37 +692,6 @@ async function relocateCompiler(active: ExtensionState): Promise<void> {
 		log(`The compiler changed: ${active.compilerExecutable} -> ${next}`);
 		active.compilerExecutable = next;
 	}
-
-	watchCompilers(active);
-}
-
-function disposeCompilerWatchers(): void {
-	for (const watcher of compilerWatchers) {
-		watcher.dispose();
-	}
-	compilerWatchers = [];
-}
-
-// A rebuilt compiler restarts the server: one still running from the renamed-away `.previous`
-// answers from the old compiler, and keeps that file on disk until it exits. Every checkout's slot is
-// watched, chosen or not, so building an empty slot moves the server onto it.
-function watchCompilers(active: ExtensionState): void {
-	disposeCompilerWatchers();
-
-	const executables = watchedCompilers(active.compilerExecutable, workspaceFolderPaths(), compilerBinaryName, isMaxonCheckout);
-	compilerWatchers = executables.map(executable => {
-		const watcher = vscode.workspace.createFileSystemWatcher(
-			new vscode.RelativePattern(path.dirname(executable), path.basename(executable))
-		);
-		watcher.onDidChange(onCompilerFileChanged);
-		watcher.onDidCreate(onCompilerFileChanged);
-		return watcher;
-	});
-}
-
-function onCompilerFileChanged(uri: vscode.Uri): void {
-	log(`${uri.fsPath} changed, restarting the language server...`);
-	restarts.changed();
 }
 
 async function reconsiderCompiler(): Promise<void> {
@@ -660,7 +699,7 @@ async function reconsiderCompiler(): Promise<void> {
 	if (!active) return;
 
 	try {
-		const lookup = await locateCompiler(searchFor(active.context));
+		const lookup = await locateCompiler(searchFor());
 		if (state !== active) {
 			return;
 		}
@@ -671,26 +710,23 @@ async function reconsiderCompiler(): Promise<void> {
 
 		if (compilerToRestartOn(active.compilerExecutable, lookup) !== active.compilerExecutable) {
 			await restartClient();
-			return;
 		}
-
-		watchCompilers(active);
 	} catch (error) {
 		log(`Re-locating the compiler failed: ${error}`);
 	}
 }
 
-const CompilerChangeDebounceMs = 1000;
-
-const restarts = new RestartCoordinator(
-	performRestart,
-	CompilerChangeDebounceMs,
-	systemTimers,
-	error => log(`LSP auto-restart failed: ${error}`)
-);
+const restarts = new RestartCoordinator(performRestart);
 
 export function restartClient(): Promise<void> {
 	return restarts.request();
+}
+
+// A client whose start failed refuses `stop()`, and has no server left to stop.
+async function stopClient(client: LanguageClient): Promise<void> {
+	if (client.state !== State.Stopped) {
+		await client.stop();
+	}
 }
 
 async function performRestart(): Promise<void> {
@@ -705,7 +741,7 @@ async function performRestart(): Promise<void> {
 
 	try {
 		log('Stopping existing LSP client');
-		await active.client.stop();
+		await stopClient(active.client);
 		log('LSP client stopped');
 	} catch (error) {
 		log(`Error stopping client: ${error}`);
@@ -719,24 +755,90 @@ async function performRestart(): Promise<void> {
 	active.client = createClient(active.compilerExecutable, active.clientOptions);
 	subscribeToClient(active.client);
 
+	await startClient(active);
+}
+
+// A start that fails because the compiler has no `maxon lsp` is said once, as a message offering
+// Install, and the server stays stopped: no other compiler is tried in its place.
+async function startClient(active: ExtensionState): Promise<void> {
+	const client = active.client;
+	active.serverProblem = undefined;
+
+	let failure: unknown;
 	try {
-		await active.client.start();
-		log('LSP client restarted successfully');
+		await client.start();
 	} catch (error) {
-		log(`LSP client restart failed: ${error}`);
-		throw error;
+		failure = error ?? new Error('the client refused to start');
 	}
+
+	// `start()` resolves when the connection closes during it: the client drops the promise it returns.
+	if (failure === undefined && client.state !== State.Running) {
+		failure = new Error(`the client is ${State[client.state]} after starting`);
+	}
+
+	if (failure !== undefined) {
+		if (state === active && active.client === client && client.endedBeforeAnswering) {
+			active.serverProblem = noLanguageServerMessage(active.compilerExecutable);
+			updateStatusBar();
+			offerInstallForNoLanguageServer(active.compilerExecutable);
+		}
+
+		log(`LSP client start failed: ${failure}`);
+		throw failure;
+	}
+
+	log('LSP client started successfully');
+	await registerSpecSuiteFor(active);
+}
+
+// The spec suite is shown for the checkout the session names, and only then.
+async function registerSpecSuiteFor(active: ExtensionState): Promise<void> {
+	let checkout: string | null;
+	try {
+		checkout = (await requestSessionCompiler(active.client)).checkout;
+	} catch (error) {
+		log(`Could not ask the language server which checkout its session is for: ${error}`);
+		return;
+	}
+
+	if (state !== active || specSuite?.checkout === checkout) {
+		return;
+	}
+
+	disposeSpecSuite();
+	if (checkout === null) {
+		return;
+	}
+
+	log(`The language server's session is for the Maxon checkout ${checkout}; registering its spec suite`);
+	specSuite = { checkout, registration: registerSpecTestController(checkout, sessionCompiler) };
+}
+
+function disposeSpecSuite(): void {
+	specSuite?.registration.dispose();
+	specSuite = undefined;
+}
+
+/** The compiler `maxon/compiler` names, or undefined when no compiler was found to start a server with. */
+async function sessionCompiler(): Promise<SessionCompiler | undefined> {
+	const active = state;
+	if (!active) {
+		return undefined;
+	}
+
+	// A request to a stopped client would start it again.
+	if (active.client.state !== State.Running) {
+		throw new Error(active.serverProblem ?? 'The Maxon language server is not running. See the Maxon Language Server output.');
+	}
+
+	return requestSessionCompiler(active.client);
 }
 
 export function registerCompilerIndependentFeatures(ctx: vscode.ExtensionContext): void {
 	registerGuarded('the Test Explorer', () => {
-		const registered = registerTestControllers(() => state?.compilerExecutable);
+		const registered = registerUnitTestController(sessionCompiler);
 		ctx.subscriptions.push(registered.registration);
-		unitTests = registered.unitTests;
-	});
-
-	registerGuarded('the debugger', () => {
-		ctx.subscriptions.push(registerDebugging(() => state?.compilerExecutable));
+		unitTests = registered;
 	});
 }
 
@@ -754,14 +856,14 @@ export async function activate(ctx: vscode.ExtensionContext) {
 	initLogger(outputChannel);
 	log('Maxon extension activating...');
 
-	// Registered before the compiler is looked for, so the Test Explorer and the debugger exist even
-	// when none is found and activation returns early; each asks for the compiler when it runs.
+	// Registered before the compiler is looked for, so the Test Explorer exists even when none is
+	// found and activation returns early; it asks for the compiler when it runs.
 	registerCompilerIndependentFeatures(ctx);
-	ctx.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(workspaceTrustGranted));
+	ctx.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(workspaceTrustGranted), { dispose: disposeSpecSuite });
 
 	await removeServerCopy(ctx.globalStorageUri.fsPath);
 
-	let compilerExecutable = await findCompiler(ctx);
+	let compilerExecutable = await findCompiler();
 
 	// Someone who installs this extension from the marketplace often has no compiler at all, and an
 	// error naming directories they have never heard of leaves them nothing to do. See
@@ -796,41 +898,18 @@ export async function activate(ctx: vscode.ExtensionContext) {
 		initializationFailedHandler: (error) => {
 			log(`Server initialization failed: ${error instanceof Error ? error.message : JSON.stringify(error)}`);
 			return false;
-		},
-		middleware: {
-			provideDocumentFormattingEdits: async (document, options, token, next) => {
-				log('Formatting requested for ' + document.uri.toString());
-
-				const config = vscode.workspace.getConfiguration('maxon.formatting');
-				const insertSpaces = config.get<boolean>('insertSpaces', false);
-				const tabSize = config.get<number>('tabSize', 2);
-
-				const maxonOptions = {
-					...options,
-					insertSpaces,
-					tabSize
-				};
-
-				log(`Formatting with insertSpaces=${insertSpaces}, tabSize=${tabSize}`);
-				const result = await next(document, maxonOptions, token);
-				const edits = result || [];
-				log(`Received ${edits.length} edits from server`);
-
-				// `TextEdit.setEndOfLine` would add a `newEol` property LSP does not carry; the formatter
-				// already writes LF line endings.
-				return edits;
-			}
 		}
 	};
 
 	const client = createClient(compilerExecutable, clientOptions);
 
-	state = {
+	const active: ExtensionState = {
 		client,
 		compilerExecutable,
 		clientOptions,
-		context: ctx
+		serverProblem: undefined
 	};
+	state = active;
 
 	statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
 	statusBarItem.show();
@@ -861,12 +940,9 @@ export async function activate(ctx: vscode.ExtensionContext) {
 		vscode.workspace.onDidCloseTextDocument(scheduleProjectRefresh)
 	);
 
-	try {
-		await client.start();
-		log('LSP client started successfully');
-	} catch (error) {
-		log(`LSP client start failed: ${error}`);
-	}
+	// `startClient` has logged a failure and said what it can; the extension stays active, so a restart
+	// can start the server later.
+	await startClient(active).catch(() => undefined);
 
 	const compilerExplorerProvider = new CompilerExplorerViewProvider(
 		ctx.extensionUri,
@@ -900,11 +976,7 @@ export async function activate(ctx: vscode.ExtensionContext) {
 	);
 	ctx.subscriptions.push(generateIRCommand);
 
-	watchCompilers(state);
 	ctx.subscriptions.push(
-		{ dispose: disposeCompilerWatchers },
-		{ dispose: () => restarts.dispose() },
-		vscode.workspace.onDidChangeWorkspaceFolders(() => void reconsiderCompiler()),
 		vscode.workspace.onDidChangeConfiguration(event => {
 			if (event.affectsConfiguration('maxon.serverPath')) {
 				void reconsiderCompiler();
@@ -914,7 +986,7 @@ export async function activate(ctx: vscode.ExtensionContext) {
 
 	log('Maxon extension activated successfully');
 
-	return { client, getClient, getUnitTests: () => unitTests };
+	return { client, getClient, getUnitTests: () => unitTests, serverProblem: () => state?.serverProblem };
 }
 
 export function deactivate(): Thenable<void> | undefined {
@@ -922,7 +994,7 @@ export function deactivate(): Thenable<void> | undefined {
 	if (!state) {
 		return undefined;
 	}
-	const stopPromise = state.client.stop();
+	const stopPromise = stopClient(state.client);
 	state = undefined;
 	return stopPromise;
 }

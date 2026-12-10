@@ -3,8 +3,6 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
-	DebugInfoSidecarSuffix,
-	debuggedTestVerdict,
 	fileStamp,
 	isIgnoredDirectory,
 	isProgramSource,
@@ -15,10 +13,7 @@ import {
 	parseTestListDocument,
 	parseTestRunDocument,
 	pathKey,
-	removeStagedTestBinary,
 	resultKey,
-	StagedTestBinaryDirectoryPrefix,
-	stageTestBinary,
 	TestResult,
 	testBuildDirectory,
 	testFilterFor,
@@ -205,21 +200,6 @@ suite('parseTestListDocument', () => {
 	});
 });
 
-suite('debuggedTestVerdict', () => {
-	test('the test binary exit code decides the outcome', () => {
-		assert.strictEqual(debuggedTestVerdict(0).kind, 'passed');
-		assert.strictEqual(debuggedTestVerdict(3).kind, 'failed');
-
-		const leaked = debuggedTestVerdict(101);
-		assert.ok(leaked.kind === 'failed', `a leak is a failure, not ${leaked.kind}`);
-		assert.match(leaked.message, /^Leaked/);
-
-		const crashed = debuggedTestVerdict(1);
-		assert.ok(crashed.kind === 'errored', `a panic's exit code is an error, not ${crashed.kind}`);
-		assert.match(crashed.message, /code 1/);
-	});
-});
-
 suite('testFilterFor', () => {
 	const cwd = path.resolve('/workspace');
 
@@ -377,70 +357,6 @@ suite('isIgnoredDirectory', () => {
 			assert.strictEqual(isIgnoredDirectory(src), true);
 		});
 	});
-});
-
-suite('stageTestBinary', () => {
-	const BinaryName = 'maxon-test.exe';
-	const TempDirectoryVariables = ['TMPDIR', 'TMP', 'TEMP'];
-
-	async function withBuiltBinary(files: Record<string, string>, body: (binary: string) => Promise<void>): Promise<void> {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maxon-unit-built-binary-'));
-
-		try {
-			for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(root, name), content);
-			await body(path.join(root, BinaryName));
-		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
-		}
-	}
-
-	test('copies the binary and its sidecar into a directory of their own, under the same name', () => withBuiltBinary(
-		{ [BinaryName]: 'code', [BinaryName + DebugInfoSidecarSuffix]: 'debug info' },
-		async binary => {
-			const staged = stageTestBinary(binary);
-
-			try {
-				assert.strictEqual(path.basename(staged.program), BinaryName);
-				assert.strictEqual(path.dirname(staged.program), staged.directory);
-				assert.notStrictEqual(pathKey(staged.directory), pathKey(path.dirname(binary)));
-				assert.strictEqual(fs.readFileSync(staged.program, 'utf8'), 'code');
-				assert.strictEqual(fs.readFileSync(staged.program + DebugInfoSidecarSuffix, 'utf8'), 'debug info');
-
-				fs.writeFileSync(binary, 'rebuilt');
-				assert.strictEqual(fs.readFileSync(staged.program, 'utf8'), 'code', 'a rebuild of the original reached the copy');
-			} finally {
-				await removeStagedTestBinary(staged);
-			}
-
-			assert.strictEqual(fs.existsSync(staged.directory), false);
-			assert.strictEqual(fs.existsSync(binary), true, 'removing the copy removed the original');
-		}
-	));
-
-	test('a binary with no sidecar is refused, and leaves no directory behind', () => withBuiltBinary(
-		{ [BinaryName]: 'code' },
-		async binary => {
-			const privateTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'maxon-unit-private-temp-'));
-			const inherited = TempDirectoryVariables.map(name => [name, process.env[name]] as const);
-
-			try {
-				for (const name of TempDirectoryVariables) process.env[name] = privateTemp;
-				assert.strictEqual(pathKey(os.tmpdir()), pathKey(privateTemp));
-
-				assert.throws(() => stageTestBinary(binary), /ENOENT/);
-				assert.deepStrictEqual(fs.readdirSync(privateTemp).filter(entry => entry.startsWith(StagedTestBinaryDirectoryPrefix)), []);
-			} finally {
-				for (const [name, value] of inherited) {
-					if (value === undefined) {
-						delete process.env[name];
-					} else {
-						process.env[name] = value;
-					}
-				}
-				fs.rmSync(privateTemp, { recursive: true, force: true });
-			}
-		}
-	));
 });
 
 suite('isProgramSource', () => {

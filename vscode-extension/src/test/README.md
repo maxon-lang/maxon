@@ -5,19 +5,18 @@ This directory contains tests for the Maxon VS Code extension.
 ## Test Structure
 
 - `runTest.ts` - Entry point for running tests using @vscode/test-electron. It opens the checkout
-  root as the workspace, and pins the language server and the debug adapter to one compiler: the one
-  `MAXON_E2E_COMPILER` names when it is set, otherwise this checkout's own at `maxon-bin/.maxon/`. The
-  suite refuses to run without it.
+  root as the workspace, and pins the language server to the compiler `MAXON_E2E_COMPILER` names. The
+  suite refuses to run when it is unset or names no file.
 - `processTree.ts` - Lists the running processes and holds `runTest.ts` until none of those using the
   temporary user-data directory is left
 - `suite/index.ts` - Mocha test suite configuration and test file discovery
 - `suite/fixtures.ts` - the extension id (derived from `package.json`), and staging for the fixture
   projects the end-to-end tests drive the server against
 - `suite/definition.test.ts` - go to definition, end to end, judged on the answer's URI
-- `suite/lsp-integration.test.ts` - the rest of the language features, each one a real request
-- `suite/debug.test.ts` - debugging, end to end through `maxon dap-server`, judged on the Debug Adapter
-  Protocol messages a tracker records. It debugs x64-windows programs only, so on any other host every
-  case skips and says why in its title
+- `suite/lsp-integration.test.ts` - the rest of the language features, each one a real request, and
+  `maxon/compiler` through the extension's one wrapper of it
+- `suite/old-compiler.test.ts` - a compiler that refuses `maxon lsp` (a program built to exit at once),
+  named in the extension's one message while the server stays stopped
 - `unit/` - Tests of modules that do not import `vscode`, run under plain mocha by `npm run test:unit`
 
 ## Running Tests
@@ -25,7 +24,7 @@ This directory contains tests for the Maxon VS Code extension.
 To run the tests:
 
 ```bash
-npm test
+MAXON_E2E_COMPILER=../maxon-bin/.maxon/maxon npm test
 ```
 
 This will:
@@ -35,11 +34,13 @@ This will:
 4. Launch VS Code and run the end-to-end suite
 5. Display test results in the console
 
-The end-to-end tests need a built compiler, because the compiler *is* the language server and the debug
-adapter: `tools/scripts/build-from-seed.sh`, or `maxon build maxon-bin`. To test another build, name its
-executable, under any file name, in `MAXON_E2E_COMPILER`. `runTest.ts` pins the compiler under test
-by setting `maxon.serverPath` in a temporary `--user-data-dir`. `MAXON_E2E_GREP` limits the run to the
-cases whose full title matches that regular expression, for example `MAXON_E2E_GREP=Debugging npm test`;
+The end-to-end tests need a built compiler, because the compiler *is* the language server:
+`tools/gate.sh build` (`tools\gate.ps1 build` on Windows) builds `maxon-bin/.maxon/maxon`. Name the
+executable under test, under any file name, in `MAXON_E2E_COMPILER`; nothing is searched for. `runTest.ts`
+pins it by setting `maxon.serverPath` in a temporary `--user-data-dir`. The workspace is the checkout, so
+the compiler named passes the session to the checkout's own build where it is not that build itself
+(see "Serving a checkout" in `docs/CLI_REFERENCE.md`). `MAXON_E2E_GREP` limits the run to the
+cases whose full title matches that regular expression, for example `MAXON_E2E_GREP="Go to Definition" npm test`;
 a pattern that is not a regular expression, or that selects no case, fails the run. `runTests` resolves
 when the process it launched exits, while the editor's helper processes can still hold files under that
 directory, so
@@ -62,16 +63,11 @@ what keeps it from climbing to the checkout root and indexing the whole tree.
 1. **Extension Activation** - presence, activation, language registration, manifest contributions
 2. **Go to definition** - into the stdlib, into a sibling file, and within the buffer being edited
 3. **Language server** - the handshake's advertised capabilities, diagnostics, hover, formatting and
-   document symbols, each driven through the editor's own provider commands
+   document symbols, each driven through the editor's own provider commands, and the `maxon/compiler`
+   answer for the checkout
 4. **Grammar** - the TextMate grammar's structure, and its snapshots (`npm run test:grammar`)
-5. **Debugging** - a gutter breakpoint stopping at its line, the stop's frames and locals, `continue` to
-   the program's own exit code; F5 without a `program` debugging the active editor's file; and the Test
-   Explorer's Debug profile reporting one passing and one failing test, building a project once for all
-   its tests, stopping a live session when the run is cancelled, and leaving the project free for a Run
-   while a session is live. That project is rooted by an empty `.maxproj`, because a test no `.maxproj`
-   marks runs as its file alone and cannot call the source beside it. It is staged under `vscode-extension/.maxon/e2e-fixtures/`, which
-   is gitignored and listed by the Test Explorer; `temp/` holds a `.maxonignore`, which hides a fixture
-   there from it
+5. **A compiler without a language server** - the one message naming it, a stopped server, and the
+   server running again once `maxon.serverPath` names a compiler that has one
 
 ## Prerequisites
 
@@ -109,6 +105,6 @@ suite('My Test Suite', () => {
 If tests fail to run:
 1. Ensure all dependencies are installed (`npm install`)
 2. Check that TypeScript compilation succeeds (`npm run compile`)
-3. Verify the compiler exists at `maxon-bin/.maxon/`, or where `MAXON_E2E_COMPILER` names —
+3. Verify `MAXON_E2E_COMPILER` is set and names a built compiler —
    `runTest.ts` says so and stops
 4. Check console output for specific error messages

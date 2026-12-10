@@ -162,7 +162,9 @@ cross part is its compiles for `x64-windows` (with every spec test), `x64-linux`
 `.\tools\gate.ps1 check --host-only --part=cross` (the compiles for `x64-linux`, `arm64-linux` and `arm64-macos`, about 14 minutes), each with the same settings of git, checkout and Go: the
 Windows gate on the lanes of x64 Windows alone, in two jobs at once (one job took 33 to 35 minutes). Before their gates, `linux-x64`, `macos-arm64` and `windows-x64`
 run `tools/scripts/test-archive.sh` (`windows-x64` with the bash `tools/gate.ps1` runs scripts with), which packs and unpacks every archive format and
-fetches a seed from a local directory with `zip` and `unzip` shadowed by commands that fail: a cold seed fetch may need no tool a host can lack. `--host-only` is a flag of the gate, not a second list of steps: the lanes of the other
+fetches a seed from a local directory with `zip` and `unzip` shadowed by commands that fail: a cold seed fetch may need no tool a host can lack. After its gate, each of those three jobs runs the VS Code extension's
+end-to-end suite (on Node 22, `npm ci`, then `npm test` in `vscode-extension/`, under `xvfb-run -a` on Linux) when the job's lane has the role `vscode-suite` in
+`tools/scripts/targets/targets.tsv` (`x64-linux`, `x64-windows` and `arm64-macos`); the step sets `MAXON_E2E_COMPILER` to the compiler the lane's gate built, and the steps run after a failed gate too. `--host-only` is a flag of the gate, not a second list of steps: the lanes of the other
 targets' executables (`x64-linux`'s corpus and behaviours under WSL, `arm64-macos`'s on the Mac) are left out, and the run
 names every step it leaves out, as `corpus on x64-linux: skipped on this host, --host-only: ...`, where a Windows machine without WSL
 fails those steps. The compiles for the other targets (`compiles for x64-linux` and the like) still run, in the cross part, and the job of the part `main` ends,

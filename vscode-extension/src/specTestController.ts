@@ -2,8 +2,9 @@ import { spawn, ChildProcessWithoutNullStreams } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { compilerBinaryName, slotCompilerOf } from './compilerLocator';
+import { NoCompilerMessage } from './compilerLocator';
 import { log } from './logger';
+import { SessionCompilerSource } from './sessionCompiler';
 import {
 	parseSpecContent,
 	parseSpecDirectory,
@@ -13,8 +14,7 @@ import {
 import { appendRunOutput, childList, pipeLines } from './testItems';
 import { untrustedRefusal } from './workspaceTrust';
 
-interface ProfileBinding {
-	profile: vscode.TestRunProfile;
+interface SpecRunCompiler {
 	binary: string;
 	cwd: string;
 }
@@ -28,27 +28,29 @@ const FAIL_LINE_RE = /^FAIL (\S+):(?: (.*))?$/;
 const NOT_RUN_LINE_RE = /^(?:SKIP|NOTRUN) (\S+)$/;
 const SUMMARY_RE = /^\d+ passed, \d+ failed$/;
 
-/** The checkout's language spec suite, run by the tree's own compiler build. */
-export function registerSpecTestController(workspaceRoot: string): vscode.Disposable {
-	const specDir = path.join(workspaceRoot, 'specs');
+/** The language spec suite of the checkout `maxon/compiler` names, run by the compiler it names. */
+export function registerSpecTestController(checkout: string, sessionCompiler: SessionCompilerSource): vscode.Disposable {
+	const specDir = path.join(checkout, 'specs');
 	const controller = vscode.tests.createTestController('maxonSpecTests', 'Maxon Spec Suite');
 
 	const specItems = new Map<string, vscode.TestItem>();
 	const testItemById = new Map<string, vscode.TestItem>();
 	const specByName = new Map<string, SpecFile>();
 
-	const compilerBinary = slotCompilerOf(workspaceRoot, compilerBinaryName);
+	controller.createRunProfile('Maxon Compiler', vscode.TestRunProfileKind.Run, (req, tok) => runHandler(req, tok), true);
 
-	const binding: ProfileBinding = {
-		profile: controller.createRunProfile(
-			'Maxon Compiler',
-			vscode.TestRunProfileKind.Run,
-			(req, tok) => runHandler(req, tok, binding),
-			true
-		),
-		binary: compilerBinary,
-		cwd: workspaceRoot
-	};
+	async function specRunCompiler(): Promise<SpecRunCompiler> {
+		const session = await sessionCompiler();
+		if (!session) {
+			throw new Error(NoCompilerMessage);
+		}
+
+		if (session.checkout !== checkout) {
+			throw new Error(`The language server's session is for ${session.checkout ?? 'no checkout'}, not ${checkout}.`);
+		}
+
+		return { binary: session.path, cwd: checkout };
+	}
 
 	// Sync a single spec's tree node and child test items. Returns the count of
 	// child tests so the caller can produce a discovery summary.
@@ -136,8 +138,7 @@ export function registerSpecTestController(workspaceRoot: string): vscode.Dispos
 
 	async function runHandler(
 		request: vscode.TestRunRequest,
-		token: vscode.CancellationToken,
-		binding: ProfileBinding
+		token: vscode.CancellationToken
 	): Promise<void> {
 		const run = controller.createTestRun(request);
 		const requested = collectRequested(request, controller, testItemById, specItems);
@@ -149,8 +150,17 @@ export function registerSpecTestController(workspaceRoot: string): vscode.Dispos
 			return;
 		}
 
-		if (!fs.existsSync(binding.binary)) {
-			const msg = `Compiler binary not found: ${binding.binary}`;
+		let compiler: SpecRunCompiler;
+		try {
+			compiler = await specRunCompiler();
+		} catch (err) {
+			failAllRequested(run, requested, `Could not learn which compiler runs the spec suite: ${err instanceof Error ? err.message : err}`);
+			run.end();
+			return;
+		}
+
+		if (!fs.existsSync(compiler.binary)) {
+			const msg = `Compiler binary not found: ${compiler.binary}`;
 			log(msg);
 			vscode.window.showErrorMessage(msg);
 			run.end();
@@ -166,7 +176,7 @@ export function registerSpecTestController(workspaceRoot: string): vscode.Dispos
 
 		const filters = buildFilters(requested, specByName);
 		try {
-			await runWithFilters(binding, filters, requested, run, token);
+			await runWithFilters(compiler, filters, requested, run, token);
 		} catch (err) {
 			log(`Test run failed: ${err}`);
 		} finally {
@@ -280,19 +290,19 @@ interface ActiveRun {
 }
 
 async function runWithFilters(
-	binding: ProfileBinding,
+	compiler: SpecRunCompiler,
 	filters: string[],
 	requested: RequestedTests,
 	run: vscode.TestRun,
 	token: vscode.CancellationToken
 ): Promise<void> {
 	const args = ['spec-test', ...filters.map(filter => `--filter=${filter}`)];
-	log(`Spawning ${binding.binary} ${args.join(' ')}`);
-	run.appendOutput(`> ${binding.binary} ${args.join(' ')}\r\n`);
+	log(`Spawning ${compiler.binary} ${args.join(' ')}`);
+	run.appendOutput(`> ${compiler.binary} ${args.join(' ')}\r\n`);
 
 	let child: ChildProcessWithoutNullStreams;
 	try {
-		child = spawn(binding.binary, args, { cwd: binding.cwd });
+		child = spawn(compiler.binary, args, { cwd: compiler.cwd });
 	} catch (err) {
 		log(`Failed to spawn: ${err}`);
 		failAllRequested(run, requested, `Failed to spawn compiler: ${err}`);

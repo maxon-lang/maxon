@@ -18,7 +18,7 @@ suite('workspace trust', () => {
 		assert.deepStrictEqual(trustGrantedParams(), { trusted: true });
 	});
 
-	test('an untrusted workspace refuses to run tests or debug, and says how to enable them', () => {
+	test('an untrusted workspace refuses to run tests, and says how to enable them', () => {
 		assert.strictEqual(untrustedRefusal(false), UntrustedWorkspaceRefusal);
 		assert.match(UntrustedWorkspaceRefusal, /trusted workspace/);
 		assert.match(UntrustedWorkspaceRefusal, /\.maxproj/);

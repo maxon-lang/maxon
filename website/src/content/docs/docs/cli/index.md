@@ -563,7 +563,7 @@ The old compiler had these; the compiler of `maxon-bin/` brings them back in a l
 flag is refused or absent.
 
 - `maxon lint` (#414) and `maxon check-scriptlib`, and scriptlib (`.maxon` scripts that import the compiler's script library) (#423).
-- The VS Code extension's features that need the language server (#406); `vscode-extension.yml` stays off until the extension starts `maxon lsp`.
+- The VS Code extension's release (#406): `vscode-extension.yml` stays off, so the published extension starts `lsp-server` and has none of the features that need the language server.
 - The MCP server's `breaking_changes` tool (#413), `rebuild` (#419) and `run_scale_test` (#415).
 - The debugger on Linux and macOS (#408; `maxon debug` runs on x64 Windows; `--symbolize` and `--dump-info` work everywhere), its missing REPL commands (#409) and with them the MCP server's `debug_pause`, `debug_threads`, `debug_gt` and `debug_trace`, a `condition` of `debug_break` and a `trace` of `debug_start`, and `dap-server` (#411). The program's environment, with `env` and `maxProcs` of `debug_start` (#553).
 - WebAssembly output (#425), the sanitizer (#424), and coverage (#412).
