@@ -21,6 +21,12 @@ function findingsDocument() returns Document
 	return Document.opened("file:///findings/main.maxon", text: FindingsText, version: 0)
 end 'findingsDocument'
 
+// snapshotOfNoModule is the snapshot of a check that loaded no module and found errs, as the store makes it.
+function snapshotOfNoModule(consumes errs diag.ErrorList) returns Snapshot
+	let absent = absentPlacesOf(errs)
+	return Snapshot.make(0, project: freeze(ast.Project.new("", home: ast.Home.none())), errors: errs, rechecked: ast.SlotList.create(0), absent: absent)
+end 'snapshotOfNoModule'
+
 test 'every finding of one document ends where its token does'
 	let document = findingsDocument()
 	let ends = [FindingEnd.make("a name", line: 1, col: 5, until: 9), FindingEnd.make("a word at the end of its line", line: 1, col: 13, until: 16), FindingEnd.make("a punctuation", line: 2, col: 4, until: 21), FindingEnd.make("a string", line: 2, col: 5, until: 26), FindingEnd.make("a line feed", line: 3, col: 1, until: 29)]
@@ -28,7 +34,7 @@ test 'every finding of one document ends where its token does'
 	for placed in ends 'errors'
 		diag.pushLocatedError(errs, code: "E0001", message: placed.what.clone(), file: document.path.clone(), line: placed.line, col: placed.col)
 	end 'errors'
-	let snapshot = Snapshot.make(0, project: freeze(ast.Project.new("", home: ast.Home.none())), errors: errs, rechecked: ast.SlotList.create(0))
+	let snapshot = snapshotOfNoModule(errs)
 	let findings = findingsOf(snapshot, document: document)
 	if findings.count() != ends.count() then panic("expected {ends.count()} findings, got {findings.count()}")
 	for at in 0 upto ends.count() 'ends'
@@ -46,13 +52,30 @@ test 'a discovery error in a file the check read no text of is shown at its star
 	try File.writeText(path, content: UnreadProjectFileText) otherwise panic("{path.toString()} cannot be written")
 	var errs = diag.ErrorList.create(0)
 	diag.pushLocatedError(errs, code: "E2074", message: "a nested project file", file: path.toString(), line: 1, col: 1)
-	let snapshot = Snapshot.make(0, project: freeze(ast.Project.new("", home: ast.Home.none())), errors: errs, rechecked: ast.SlotList.create(0))
+	let snapshot = snapshotOfNoModule(errs)
 	let findings = unreadFindingsOf(snapshot, path: path.toString())
 	try File.delete(path) otherwise panic("{path.toString()} cannot be deleted")
 	if findings.count() != 1 then panic("expected the discovery error alone, got {findings.count()} findings")
 	let finding = findings.get(0)
 	if finding.begin != 0 or finding.until != 0 then panic("the discovery error is shown from {finding.begin} to {finding.until}, not at the file's start with an empty range: its bytes were read")
 end 'a discovery error in a file the check read no text of is shown at its start with an empty range, and the file is not read'
+
+test 'a finding at a place where nothing is on disk is shown at the start of every document, and leaves the project unloadable'
+	let document = findingsDocument()
+	var errs = diag.ErrorList.create(0)
+	diag.pushLocatedError(errs, code: diag.errDirectoryUnlistable, message: "a link the walk cannot follow", file: "/findings/link.maxon", line: 1, col: 1)
+	diag.pushLocatedError(errs, code: diag.errDirectoryUnlistable, message: "a directory the walk cannot list", file: "/findings/below", line: 1, col: 1)
+	diag.pushLocatedError(errs, code: diag.errNestedProjectFile, message: "a project file whose text the server reads", file: "/findings/inner/app.maxproj", line: 1, col: 1)
+	let onDisk = project.parentDir(ast.temporaryPath("lsp-on-disk"))
+	diag.pushLocatedError(errs, code: diag.errBadModuleName, message: "a directory on disk that holds no source the check read", file: onDisk, line: 1, col: 1)
+	let snapshot = snapshotOfNoModule(errs)
+	let findings = findingsOf(snapshot, document: document)
+	if findings.count() != 2 then panic("expected the link's and the directory's findings, and not the project file's or the directory's on disk, got {findings.count()} findings")
+	for at in 0 upto findings.count() 'shown'
+		if findings.get(at).begin != 0 then panic("finding {at} is shown at {findings.get(at).begin}, not at the document's start")
+	end 'shown'
+	if not isUnloadable(snapshot) then panic("a snapshot whose load gave no module is not reported unloadable")
+end 'a finding at a place where nothing is on disk is shown at the start of every document, and leaves the project unloadable'
 
 test 'a project file finding of no code ends where its token does'
 	let document = findingsDocument()

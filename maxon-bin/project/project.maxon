@@ -95,7 +95,7 @@ export function parentDir(path String) returns String
 	while i > 0 'back'
 		let prev = i - 1
 		let ch = path.byteAt(prev)
-		if ch == 47 or ch == 92 'sep'
+		if isSeparator(ch) 'sep'
 			if prev == 0 then return path.sliceBytes(0 as Count, endPos: 1 as Count).clone()
 			return path.sliceBytes(0 as Count, endPos: prev).clone()
 		end 'sep'
@@ -272,8 +272,7 @@ end 'getsLibrary'
 // files are the ones in memory when there are any, as a project's are.
 function addLibraryAt(mutates p ast.Project, dir String, memory SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns Option with diag.ModuleID
 	var nodes = DiscDirList.create(0)
-	let scanned = scanDirectory(nodes, reach: Reach.rootOf(dir, walk: walk), modPath: ast.stdlibQualifier, isRoot: true, memory: memory, walk: walk, errs: errs)
-	if not scanned.isSome() then return Option.none
+	if not scanRoot(nodes, dir: dir, modPath: ast.stdlibQualifier, memory: memory, walk: walk, errs: errs) then return Option.none
 	refuseLibraryGroupFiles(nodes, errs: errs)
 	let first = p.modules.count()
 	let root = collectModuleTree(nodes, nodeIdx: 0 as Count, p: p)
@@ -1001,9 +1000,14 @@ type Reach
 	end 'below'
 end 'Reach'
 
-function scanDirectory(mutates nodes DiscDirList, reach Reach, consumes modPath String, isRoot bool, memory SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns Option with Count
+// scanDirectory walks the directory reach reaches into nodes. errs takes what refuses the walk itself; misnamed takes the
+// directories no qualifier can name (E3182), a finding of the program that only a load of its modules reports, which a listing
+// of its files (sourceFiles) leaves to that load.
+function scanDirectory(mutates nodes DiscDirList, reach Reach, consumes modPath String, isRoot bool, memory SourceFiles, mutates walk Walk, mutates errs diag.ErrorList, mutates misnamed diag.ErrorList) returns Option with Count
 	let dir = reach.dir.clone()
-	if not holdsDirectory(memory, dir: dir) then return Option.none
+	// A walk's root is a directory its caller decided on, so it is a module unless its listing is refused: discoverDirectory's
+	// callers read a root with no module as that refusal.
+	if (not isRoot) and not holdsDirectory(memory, dir: dir) then return Option.none
 	var listing as DirectoryListing
 	match consumes listingOrRefused(listDirectory(dir, memory: memory), errs: errs) 'listed'
 		some(here) then listing = here
@@ -1025,8 +1029,8 @@ function scanDirectory(mutates nodes DiscDirList, reach Reach, consumes modPath 
 		if modPath != "" then childModPath = "{modPath}.{subName}"
 		let childDir = joinPath(dir, name: subName)
 		let childReach = reach.below(subName, listing: listing)
-		match scanDirectory(nodes, reach: childReach, modPath: childModPath, isRoot: false, memory: memory, walk: walk, errs: errs) 'res'
-			some(childIdx) then checkChildQualifier(isRoot, subName: subName, childDir: childDir, childIdx: childIdx, childNames: childNames, childIdxs: childIdxs, errs: errs)
+		match scanDirectory(nodes, reach: childReach, modPath: childModPath, isRoot: false, memory: memory, walk: walk, errs: errs, misnamed: misnamed) 'res'
+			some(childIdx) then checkChildQualifier(isRoot, subName: subName, childDir: childDir, childIdx: childIdx, childNames: childNames, childIdxs: childIdxs, errs: misnamed)
 			none then break
 		end 'res'
 	end 'eachSub'
@@ -1036,6 +1040,15 @@ function scanDirectory(mutates nodes DiscDirList, reach Reach, consumes modPath 
 	if emptyMod then return Option.none
 	return Option.some(myIdx)
 end 'scanDirectory'
+
+// scanRoot walks a module load's root at dir into nodes, its misnamed directories reported in errs after the walk's refusals, and
+// is whether the root is a module: it is not where its listing was refused.
+function scanRoot(mutates nodes DiscDirList, dir String, modPath String, memory SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns bool
+	var misnamed = diag.ErrorList.create(0)
+	let scanned = scanDirectory(nodes, reach: Reach.rootOf(dir, walk: walk), modPath: modPath.clone(), isRoot: true, memory: memory, walk: walk, errs: errs, misnamed: misnamed)
+	errs.append(misnamed)
+	return scanned.isSome()
+end 'scanRoot'
 
 // claimedFiles are the source files of listing, of the directory reach reaches, whose places the walk had not claimed: a file
 // reached a second time is refused at the spelling that passed through a link.
@@ -1588,11 +1601,12 @@ export function sourceDigest(path String, filePaths ast.StringList, fileTexts as
 end 'sourceDigest'
 
 // sourceFiles are the paths of the source files of the project at dir, directory by directory in the order of the walk, as the
-// project loads them; what its load would refuse is refused in errs.
+// project loads them; what refuses its walk is refused in errs, and a directory no qualifier names is left to the load's report.
 export function sourceFiles(dir String, mutates errs diag.ErrorList) returns ast.StringList
 	var nodes = DiscDirList.create(0)
 	var walk = Walk.new()
-	_ = scanDirectory(nodes, reach: Reach.rootOf(dir, walk: walk), modPath: "", isRoot: true, memory: SourceFiles.disk(), walk: walk, errs: errs)
+	var misnamed = diag.ErrorList.create(0)
+	_ = scanDirectory(nodes, reach: Reach.rootOf(dir, walk: walk), modPath: "", isRoot: true, memory: SourceFiles.disk(), walk: walk, errs: errs, misnamed: misnamed)
 	var files = ast.StringList.create(0)
 	for i in 0 upto nodes.count() 'directories'
 		for filePath in nodes.get(i).filePaths 'files'
@@ -1611,7 +1625,7 @@ end 'loadProject'
 
 // loadProjectInto adds the project at rootPath to p, whose modules stay as they are: the new modules come after them, so
 // that p can start as what many programs share, such as the runtime already checked. The root of the project becomes the
-// root module of p. It is false when the path names no file or directory.
+// root module of p. It is false when the path names no file or directory, or one that cannot be read (in errs).
 export function loadProjectInto(mutates p ast.Project, rootPath String, testsRoot Option with String, mutates errs diag.ErrorList) returns bool
 	let first = p.modules.count()
 	match consumes discoverProjectInto(p, rootPath: rootPath, testsRoot: testsRoot, files: SourceFiles.disk(), errs: errs) 'found'
@@ -1623,13 +1637,14 @@ end 'loadProjectInto'
 
 // discoverProjectInto is loadProjectInto short of parsing: it adds the modules of the project at rootPath to p, and gives the
 // files that parseModule reads their source from, which is none but the one file of a single-file project, or the files of
-// the project around a file of tests (testFileProject), or none at all when the path names no file or directory. The files
+// the project around a file of tests (testFileProject), or none at all when the path names no file or directory, or one that
+// cannot be read, which errs then refuses. The files
 // given lie over the disk, as the language server's open buffers do. The root of p stays the path named, which a compile that
 // is done again loads from. A file of tests is read in the project at testsRoot, which its command decides.
 export function discoverProjectInto(mutates p ast.Project, rootPath String, testsRoot Option with String, files SourceFiles, mutates errs diag.ErrorList) returns Option with SourceFiles
 	p.root = rootPath.clone()
 	if files.isDirectory(rootPath) 'dir'
-		discoverDirectory(p, rootPath: rootPath, memory: files, errs: errs)
+		if not discoverDirectory(p, rootPath: rootPath, memory: files, errs: errs) then return Option.none
 		return Option.some(files.clone())
 	end 'dir'
 	if endsWithMaxtest(rootPath) 'tests'
@@ -1640,7 +1655,7 @@ export function discoverProjectInto(mutates p ast.Project, rootPath String, test
 		let found = testFileProject(rootPath, root: root, errs: errs)
 		if not found.isSome() then return Option.none
 		var held = found.unwrap()
-		discoverFilesInto(p, rootPath: held.root, files: held.files, errs: errs)
+		if not discoverFilesInto(p, rootPath: held.root, files: held.files, errs: errs) then return Option.none
 		p.root = rootPath.clone()
 		return Option.some(exchange(held.files, value: SourceFiles.whole(SourceFileList.create(0))))
 	end 'tests'
@@ -1655,40 +1670,40 @@ end 'discoverProjectInto'
 // at the paths they name.
 export function loadFilesInto(mutates p ast.Project, rootPath String, files SourceFiles, mutates errs diag.ErrorList)
 	let first = p.modules.count()
-	discoverFilesInto(p, rootPath: rootPath, files: files, errs: errs)
-	parseModules(p, first: first, memory: files, errs: errs)
+	if discoverFilesInto(p, rootPath: rootPath, files: files, errs: errs) then parseModules(p, first: first, memory: files, errs: errs)
 end 'loadFilesInto'
 
-// discoverFilesInto is loadFilesInto short of parsing; parseModule reads the modules' source from files.
-export function discoverFilesInto(mutates p ast.Project, rootPath String, files SourceFiles, mutates errs diag.ErrorList)
+// discoverFilesInto is loadFilesInto short of parsing, and is whether the root became the root module of p (discoverDirectory);
+// parseModule reads the modules' source from files.
+export function discoverFilesInto(mutates p ast.Project, rootPath String, files SourceFiles, mutates errs diag.ErrorList) returns bool
 	p.root = rootPath.clone()
-	discoverDirectory(p, rootPath: rootPath, memory: files, errs: errs)
+	return discoverDirectory(p, rootPath: rootPath, memory: files, errs: errs)
 end 'discoverFilesInto'
 
 // discoverDirectory adds the modules of the directory at rootPath, the files of which are the ones in memory when there are
-// any.
-function discoverDirectory(mutates p ast.Project, rootPath String, memory SourceFiles, mutates errs diag.ErrorList)
+// any, and is whether its root became the root module of p: it is not where the root's listing was refused in errs, a refusal
+// that ends the compile, as no module of the project is there to compile.
+function discoverDirectory(mutates p ast.Project, rootPath String, memory SourceFiles, mutates errs diag.ErrorList) returns bool
 	var walk = Walk.new()
 	if isLibraryDirectory(p.home, path: rootPath) 'library'
 		match addLibraryAt(p, dir: rootPath, memory: memory, walk: walk, errs: errs) 'root'
 			some(root) then p.rootModule = root
-			none then break
+			none then return false
 		end 'root'
-		return
+		return true
 	end 'library'
 	var nodes = DiscDirList.create(0)
-	_ = scanDirectory(nodes, reach: Reach.rootOf(rootPath, walk: walk), modPath: "", isRoot: true, memory: memory, walk: walk, errs: errs)
+	if not scanRoot(nodes, dir: rootPath, modPath: "", memory: memory, walk: walk, errs: errs) then return false
 	match memory.mode 'mode'
 		whole then break
 		overDisk then reportNestedProject(nodes, errs: errs)
 	end 'mode'
-	if nodes.count() > 0 'collect'
-		let rootMid = collectModuleTree(nodes, nodeIdx: 0 as Count, p: p)
-		p.rootModule = rootMid
-		p.moduleAt(ast.modIndex(rootMid)).tier.isRuntime = isRuntimeDirectory(p.home, path: rootPath)
-		if isCompilerDirectory(p.home, path: rootPath) or (p.stagedFrom != "" and isCompilerDirectory(p.home, path: p.stagedFrom)) then markCompiler(p)
-		addLibrary(p, rootPath: rootPath, walk: walk, errs: errs)
-	end 'collect'
+	let rootMid = collectModuleTree(nodes, nodeIdx: 0 as Count, p: p)
+	p.rootModule = rootMid
+	p.moduleAt(ast.modIndex(rootMid)).tier.isRuntime = isRuntimeDirectory(p.home, path: rootPath)
+	if isCompilerDirectory(p.home, path: rootPath) or (p.stagedFrom != "" and isCompilerDirectory(p.home, path: p.stagedFrom)) then markCompiler(p)
+	addLibrary(p, rootPath: rootPath, walk: walk, errs: errs)
+	return true
 end 'discoverDirectory'
 
 // loadSourceInto adds a program that is the one file text, named path in diagnostics, to p, as loadProjectInto adds a

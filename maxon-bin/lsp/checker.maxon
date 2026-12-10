@@ -7,11 +7,64 @@ export type Snapshot
 	export var project as frozen with ast.Project
 	export var errors as diag.ErrorList
 	export var rechecked as ast.SlotList
+	var sources as SourcePlaces
+	var absent as AbsentPlaces
 
-	export static function make(version Count, consumes project frozen with ast.Project, consumes errors diag.ErrorList, consumes rechecked ast.SlotList) returns Snapshot
-		return Snapshot{version: version, project: project, errors: errors, rechecked: rechecked}
+	// absent is absentPlacesOf the load's errors, taken where the load ran: a snapshot is made on the session's strand, which
+	// touches no file.
+	export static function make(version Count, consumes project frozen with ast.Project, consumes errors diag.ErrorList, consumes rechecked ast.SlotList, consumes absent AbsentPlaces) returns Snapshot
+		let sources = sourcePlacesOf(project.modules)
+		return Snapshot{version: version, project: project, errors: errors, rechecked: rechecked, sources: sources, absent: absent}
 	end 'make'
+
+	// holdsSource is whether path is a source file the check read, or a directory around one, as the walk spells them.
+	export function holdsSource(path String) returns bool
+		return sources.has(path)
+	end 'holdsSource'
+
+	// liesNowhere is whether path is no source the check read and nothing was on disk there when it was loaded.
+	export function liesNowhere(path String) returns bool
+		return absent.has(path) and not sources.has(path)
+	end 'liesNowhere'
+
+	// loaded is whether the project's load gave a module: a load that its walk refused gives none.
+	export function loaded() returns bool
+		return not project.modules.isEmpty()
+	end 'loaded'
 end 'Snapshot'
+
+typealias SourcePlaces = table.StringMap with bool
+
+// AbsentPlaces are the places of a load's findings where nothing is on disk, a link that leads nowhere or back into itself among
+// them, which no document can place.
+export typealias AbsentPlaces = table.StringMap with bool
+
+// absentPlacesOf are the places of errors, none of them a project file's, where neither a file nor a directory is, links followed.
+export function absentPlacesOf(errors diag.ErrorList) returns AbsentPlaces
+	var absent = AbsentPlaces.new()
+	for error in errors 'errors'
+		if not error.placed or not error.located or error.consequence then continue 'errors'
+		if project.isProjectFilePath(error.file) or absent.has(error.file) or project.isOnDisk(error.file) then continue 'errors'
+		absent.insert(error.file.clone(), value: true)
+	end 'errors'
+	return absent
+end 'absentPlacesOf'
+
+function sourcePlacesOf(modules ast.ModuleList) returns SourcePlaces
+	var places = SourcePlaces.new()
+	for module in modules 'modules'
+		for file in module.files 'files'
+			var place = file.path.clone()
+			while not places.has(place) 'around'
+				places.insert(place.clone(), value: true)
+				let around = project.parentDir(place)
+				if around == place or around == "." then break 'around'
+				place = around
+			end 'around'
+		end 'files'
+	end 'modules'
+	return places
+end 'sourcePlacesOf'
 
 // CheckAnswer is what a check gives: the snapshot of the version it checked, or nothing, where it was stopped before it ended
 // whole.

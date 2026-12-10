@@ -323,9 +323,10 @@ type LoadLap
 	var stamps as ModuleStamps
 	var marks as Placed
 	var keeps as KeptChecks
+	var absent as lsp.AbsentPlaces
 
 	static function make(consumes root String, consumes options Options, consumes gates WorkGates, consumes files project.SourceFiles, consumes basis Basis, consumes added project.CountList, consumes stale project.CountList) returns LoadLap
-		return LoadLap{root: root, options: options, gates: gates, files: files, basis: basis, added: added, stale: stale, discovered: false, p: ast.Project.new("", home: ast.Home.none()), errs: diag.ErrorList.create(0), listed: project.ListedDirectories.create(0), paths: ast.StringList.create(0), sources: ModuleSources.create(0), stamps: ModuleStamps.create(0), marks: Placed.create(0), keeps: KeptChecks.none()}
+		return LoadLap{root: root, options: options, gates: gates, files: files, basis: basis, added: added, stale: stale, discovered: false, p: ast.Project.new("", home: ast.Home.none()), errs: diag.ErrorList.create(0), listed: project.ListedDirectories.create(0), paths: ast.StringList.create(0), sources: ModuleSources.create(0), stamps: ModuleStamps.create(0), marks: Placed.create(0), keeps: KeptChecks.none(), absent: lsp.AbsentPlaces.new()}
 	end 'make'
 
 	// stepped takes the lap's next step, and is whether the lap is loaded: the first step adds the reachers of the stale modules
@@ -356,9 +357,12 @@ type LoadLap
 		options.entry = projectfile.checkedEntryOf(root, files: files)
 		// Listed before discovery reads the directories, so a file that comes between the two is a moved listing. A root that is no
 		// directory on disk, a single file or a project held in memory alone, has no listing that can move.
-		if project.isDirectoryPath(root) then listed = project.listedUnder(root, given: root, errs: errs)
+		// Its refusals are dropped: each is reported once, by discovery, which walks the same directories, as `maxon check` does.
+		var dropped = diag.ErrorList.create(0)
+		if project.isDirectoryPath(root) then listed = project.listedUnder(root, given: root, errs: dropped)
 		p = projectFor(options)
 		_ = discoverChecked(p, rootPath: root, files: files, options: options, errs: errs)
+		absent = lsp.absentPlacesOf(errs)
 		paths = modulePaths(p)
 		if not basis.holdsModules(paths) then basis.trusted = false
 	end 'discover'
@@ -487,9 +491,10 @@ type CheckStore implements lsp.Checker
 			options.entry = load.options.entry.clone()
 			var p = exchange(load.p, value: ast.Project.new("", home: ast.Home.none()))
 			let errs = exchange(load.errs, value: diag.ErrorList.create(0))
+			let absent = exchange(load.absent, value: lsp.AbsentPlaces.new())
 			if p.modules.isEmpty() 'unloadable'
 				// A root that names no source, as `maxon check` of it does, stops at discovery's errors: there is no module to compile.
-				return lsp.CheckAnswer.checked(freeze(lsp.Snapshot.make(version, project: freeze(p), errors: errs, rechecked: ast.SlotList.create(0))))
+				return lsp.CheckAnswer.checked(freeze(lsp.Snapshot.make(version, project: freeze(p), errors: errs, rechecked: ast.SlotList.create(0), absent: absent)))
 			end 'unloadable'
 			var runOptions = options.clone()
 			runOptions.reachesAlso = reaches.clone()
@@ -521,7 +526,7 @@ type CheckStore implements lsp.Checker
 				let concluded = try work.conclude(load, checked: share(snapshotProject), kept: exchange(run.kept, value: KeptChecks.none())) otherwise panic("driver: the store's service ended before its check")
 				stored = Option.some(await concluded)
 			end 'keep'
-			return lsp.CheckAnswer.checked(freeze(lsp.Snapshot.make(version, project: snapshotProject, errors: exchange(run.errors, value: diag.ErrorList.create(0)), rechecked: rechecked)))
+			return lsp.CheckAnswer.checked(freeze(lsp.Snapshot.make(version, project: snapshotProject, errors: exchange(run.errors, value: diag.ErrorList.create(0)), rechecked: rechecked, absent: absent)))
 		end 'runs'
 		panic("driver: the store's checks ended without a snapshot")
 	end 'checkWith'
@@ -594,7 +599,7 @@ end 'moduleSource'
 
 // discoverChecked adds to p the project at rootPath as `maxon check` reads it, with files lying over the disk, and with every
 // module's files of tests where options check them (`check --tests`), and gives the files the parse reads, or none where the
-// path names no file or directory. Both `check` and the language server's store load a project through it.
+// path names no file or directory, or its root cannot be listed. Both `check` and the language server's store load a project through it.
 function discoverChecked(mutates p ast.Project, rootPath String, files project.SourceFiles, options Options, mutates errs diag.ErrorList) returns Option with project.SourceFiles
 	let first = p.modules.count()
 	let found = project.discoverProjectInto(p, rootPath: rootPath, testsRoot: testsRootOf(rootPath, decided: options.testsRoot), files: files, errs: errs)
