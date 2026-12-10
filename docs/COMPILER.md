@@ -2790,9 +2790,19 @@ what a later pass such as reference counting or an optimization changes.
     reaches the loop: `for i in 0 upto 4` that pushes the bytes of a word keeps no counter and shifts by constants. The
     count is found by running the test of the one block that goes back on the header's parameters that enter as constants;
     a copy whose test the fold cannot decide goes on, and the loop runs what is left, so nothing rests on the count but
-    the growth, at most `maxUnrolledInstrs` (384) operations a loop. A value the code after the loop reads goes through a
+    the growth, at most `maxUnrolledInstrs` (384) operations a loop. What is copied is the loop's region: its blocks and the
+    blocks outside it that only its failing instructions enter (a bounds check's failure block). A failure is the one way
+    into its block, so each copy gets its own copy of them, whose operations count toward the growth, and what they go on
+    to is shared. A value the code after the loop reads goes through a
     slot from each copy's definition, a block parameter's from the top of its block; a loop whose such value owns what it holds (a word or a vector does not), that holds a switch or a loop,
-    or that may fail to a block outside it (a failure is the one way into its block), is left as it is. At most `maxUnrolledLoops` (4) loops of a function are unrolled in full, since each is a round of the analyses over the whole function (`encodeArm64MachineForm`, a dispatch of 715 blocks whose cases each write their bytes in a loop of 4, took 32 rounds when nothing capped them, 1.5% of a build of `maxon-bin/`). The loops of a function that are split or peeled (below) add at most `maxRepeatedInstrs` (2048) operations in all, whatever their number: a loop whose copies would pass what is left is left as it is and a later one that adds less is still copied. (A cap of 4 on the loops of any kind left the round loops of SHA-1 as written in `hashBlocks`, where the other hash functions' loops, inlined beside them, had used it up: SHA-1 went from 104, 254 and 287 MB/s at 64 B, 1 KiB and 64 KiB to 121, 307 and 347 on an i7-8700, where Go's portable code runs 181, 369 and 395.)
+    or that may fail to a block that anything outside its region enters, is left as it is. Unrolling goes in rounds: a round decides
+    every innermost loop against one analysis of the function, in the order of the loops, and copies those it takes in one edit of
+    the function, after which SSA construction, the fold and the analyses run once; a loop whose rewrite would read or edit what the
+    rewrite of a loop the round already copies edits waits for the next round, and the rounds stop at one that copies nothing, so
+    their number goes with how deeply the loops nest. The loops of a function that are unrolled in full add at most
+    `maxUnrolledFunctionInstrs` (1536, four times `maxUnrolledInstrs`) operations in all, and those that are split or peeled (below)
+    at most `maxRepeatedInstrs` (2048), whatever their number: a loop whose copies would pass what is left is left as it is and a
+    later one that adds less is still copied. (A cap of 4 on the loops of any kind left the round loops of SHA-1 as written in `hashBlocks`, where the other hash functions' loops, inlined beside them, had used it up: SHA-1 went from 104, 254 and 287 MB/s at 64 B, 1 KiB and 64 KiB to 121, 307 and 347 on an i7-8700, where Go's portable code runs 181, 369 and 395.)
     A loop whose count is known (up to `maxCountedTrips`, 256) but too large to unroll, and whose header parameters move along (each takes
     the one before it on the way back, as the working words `b = a, c = b, ...` of a hash round do, which moves in registers every trip
     however they are coloured), has its body repeated in it instead (`splits`): by the length of the chains together where several chains each start with a

@@ -16,6 +16,10 @@
 // its block, for a block parameter) and loaded before each such read, so SSA construction joins the values of the copies
 // that may leave. A loop whose such value owns what it holds is not unrolled, nor one with a switch or a loop inside it.
 //
+// What is copied is the loop's region: its blocks and the blocks outside it that only its failing instructions enter (a
+// bounds check's failure block). A failure is the one way into its block, so each copy gets its own copy of them, and what
+// they go on to is shared. A loop that fails to a block that anything else enters is not copied.
+//
 // It runs after loop rotation, which leaves a loop's test in the block that goes back, and before loop-invariant code
 // motion and common subexpression elimination, which then see the copies.
 
@@ -25,10 +29,9 @@ let maxUnrolledTrips = 16 as Count
 // maxUnrolledInstrs is the most instructions the copies of one loop may add.
 let maxUnrolledInstrs = 384 as Count
 
-// maxUnrolledLoops is the most loops of one function that are unrolled in full. Each one is a round of the analyses over
-// the whole function, so a function that holds many small loops (a dispatch over every encoding, each case writing its
-// bytes in a loop) is left with all but these as written.
-let maxUnrolledLoops = 4 as Count
+// maxUnrolledFunctionInstrs is the most instructions the loops of one function that are unrolled in full may add in all: a
+// dispatch over every encoding, each case writing its bytes in a loop, has its later loops left as written.
+let maxUnrolledFunctionInstrs = maxUnrolledInstrs * 4
 
 // maxRepeatedInstrs is the most instructions the copies of the loops of one function that are split or peeled may add. What
 // they grow a function by is the bound, not how many of them it has, so the loops of one SHA-2 round function are not left
@@ -56,18 +59,20 @@ let noUnrollSlot = 0 as Count
 export type Unroller
 	// unrolled is how many loops the pass unrolled, over every function it was given.
 	export var unrolled as Count
-	// The function being optimized: how many loops were unrolled in full, and how many more instructions the copies of its
-	// splits and peels may add. Of the loop being decided: whether it is unrolled in full, and what it adds otherwise.
-	var fullLoops as Count
+	// The function being optimized: how many more instructions the copies of its full unrolls may add, and those of its
+	// splits and peels. Of the loop being decided: whether it is unrolled in full, and what its copies add.
+	var fullRoom as Count
 	var room as Count
 	var whole as bool
 	var grown as Count
 	var editor as Editor
-	// The loop being decided: by block, whether it is in it, and its blocks in reverse postorder; its header, the block
-	// that goes back to it, the block that enters it, the edge of the latch's branch that goes back and how many times it
-	// runs.
+	// The loop being decided: by block, whether it is in the loop and whether it is in its region; the region's blocks, the
+	// loop's in reverse postorder (the first loopSpan) and then the failure blocks; its header, the block that goes back
+	// to it, the block that enters it, the edge of the latch's branch that goes back and how many times it runs.
 	var inLoop as Array with bool
-	var loopBlocks as Array with Count
+	var inRegion as Array with bool
+	var regionBlocks as Array with Count
+	var loopSpan as Count
 	var head as Count
 	var latch as Count
 	var entering as Count
@@ -97,36 +102,61 @@ export type Unroller
 	var tables as Array with ir.Index
 	// fits is, by register, whether it is a block parameter that every edge gives a value below 2^32 (findLowWordParams).
 	var fits as Array with bool
+	// The round: how many blocks f had when it began, by instruction and by block whether a loop the round copies reads or
+	// edits it (a block's terminator), the instructions and terminators outside the loop being decided that its rewrite
+	// edits, and the loops it copies, each with its region's blocks and its values that code after it reads.
+	var roundBlocks as Count
+	var claimedInstrs as Array with bool
+	var claimedTerms as Array with bool
+	var editedInstrs as Array with Count
+	var editedTerms as Array with Count
+	var plans as Array with UnrollPlan
+	var planBlocks as Array with Count
+	var planOutside as ir.RegList
 
 	export static function new() returns Unroller
-		return Unroller{unrolled: 0, fullLoops: 0, room: 0, whole: false, grown: 0, editor: Editor.new(), inLoop: Array.create(0), loopBlocks: Array.create(0), head: 0, latch: 0, entering: 0, backOnTrue: false, trips: 0, counter: TripCounter.new(), nothingKnown: KnownWords.new(), copies: 0, chained: false, definedIn: Array.create(0), slotOf: Array.create(0), outside: ir.RegList.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), opened: Array.create(0), taken: Array.create(0), datums: Array.create(0), tables: Array.create(0), fits: Array.create(0)}
+		return Unroller{unrolled: 0, fullRoom: 0, room: 0, whole: false, grown: 0, editor: Editor.new(), inLoop: Array.create(0), inRegion: Array.create(0), regionBlocks: Array.create(0), loopSpan: 0, head: 0, latch: 0, entering: 0, backOnTrue: false, trips: 0, counter: TripCounter.new(), nothingKnown: KnownWords.new(), copies: 0, chained: false, definedIn: Array.create(0), slotOf: Array.create(0), outside: ir.RegList.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), opened: Array.create(0), taken: Array.create(0), datums: Array.create(0), tables: Array.create(0), fits: Array.create(0), roundBlocks: 0, claimedInstrs: Array.create(0), claimedTerms: Array.create(0), editedInstrs: Array.create(0), editedTerms: Array.create(0), plans: Array.create(0), planBlocks: Array.create(0), planOutside: ir.RegList.create(0)}
 	end 'new'
 
-	// unroll unrolls one loop of f that runs a constant number of times, if f has one, and gives whether it did. f is in SSA
-	// form and keeps the verifier's rules, and analysis and facts describe it. What it leaves needs SSA construction and the
-	// fold.
+	// unroll is one round of unrolling f, and gives whether it copied a loop. Every innermost loop is decided against
+	// analysis and facts, which describe f as the round begins, in the order of the loops, and those it copies are
+	// rewritten after the last is decided, in one edit of f. A loop whose copies do not fit what is left of the function's
+	// room is left as it is, and a later one may still fit; one whose rewrite would read or edit what the rewrite of a loop
+	// the round already copies edits waits for the next round. f is in SSA form and keeps the verifier's rules; what the
+	// round leaves needs SSA construction and the fold.
 	export function unroll(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts) returns bool
+		self.beginRound(f)
+		plans.clear()
+		planBlocks.clear()
+		planOutside.clear()
 		for l in 0 upto facts.loops.loopCount() 'loops'
-			if self.decide(f, l: l, analysis: analysis, facts: facts) 'unrolls'
-				editor.begin(f)
-				self.rewrite(f, defs: analysis.flow.defs)
-				editor.finish(f)
-				if whole then fullLoops = table.successor(fullLoops)
-				if not whole then room = try room - grown otherwise 0
-				unrolled = table.successor(unrolled)
-				return true
-			end 'unrolls'
+			if self.decide(f, l: l, analysis: analysis, facts: facts) and self.claim(f) 'copied'
+				if whole then fullRoom = try fullRoom - grown otherwise panic("opt: an unroll past the function's room")
+				if not whole then room = try room - grown otherwise panic("opt: a copy past the function's room")
+				plans.push(UnrollPlan.make(head, latch: latch, entering: entering, backOnTrue: backOnTrue, copies: copies, chained: chained, loopSpan: loopSpan, blocksAt: planBlocks.count(), blockCount: regionBlocks.count(), outsideAt: planOutside.count(), outsideCount: outside.count()))
+				planBlocks.append(regionBlocks.clone())
+				planOutside.append(outside.clone())
+			end 'copied'
 		end 'loops'
-		return false
+		if plans.count() == 0 then return false
+		editor.begin(f)
+		for p in 0 upto plans.count() 'rewrites'
+			self.restore(f, p: p)
+			self.rewrite(f, defs: analysis.flow.defs)
+			unrolled = table.successor(unrolled)
+		end 'rewrites'
+		editor.finish(f)
+		return true
 	end 'unroll'
 
 	// peel peels the first iteration of one loop of f, as unroll does for a loop it does not unroll (peels), if f has one,
 	// and gives whether it did: for the loops that a pass after unrolling leaves, such as the elements of an array kept in
 	// slots across a loop, whose words then enter it as parameters. What it leaves needs SSA construction and the fold.
 	export function peel(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts) returns bool
+		self.beginRound(f)
 		for l in 0 upto facts.loops.loopCount() 'loops'
 			var size as Count
-			if self.shape(f, l: l, analysis: analysis, facts: facts, size: size) and self.peels(f, size: size, defs: analysis.flow.defs) and self.findOutside(f, flow: analysis.flow) 'peels'
+			if self.shape(f, l: l, analysis: analysis, facts: facts, size: size) and self.peels(f, size: size, defs: analysis.flow.defs) and self.findOutside(f) 'peels'
 				self.copiesOnce()
 				editor.begin(f)
 				self.rewrite(f, defs: analysis.flow.defs)
@@ -138,16 +168,22 @@ export type Unroller
 		return false
 	end 'peel'
 
-	// beginFunction gives the next function its loops and room for copies.
+	// beginFunction gives the next function its room for copies.
 	export function beginFunction(mutates self)
-		fullLoops = 0
+		fullRoom = maxUnrolledFunctionInstrs
 		room = maxRepeatedInstrs
 	end 'beginFunction'
 
+	// beginRound starts the decisions of a round over f, nothing of it claimed yet.
+	function beginRound(mutates self, f ir.IrFunction)
+		roundBlocks = f.blocks.count()
+		ir.resetFlags(claimedInstrs, n: f.instrs.count())
+		ir.resetFlags(claimedTerms, n: roundBlocks)
+	end 'beginRound'
+
 	// decide finds whether loop l may be unrolled, and how many times it runs, or else whether its body is repeated in it
-	// (splits) or its first iteration is peeled (peels), which is one copy. A loop that is unrolled in full when the function
-	// has unrolled maxUnrolledLoops is left as it is. So is a split or peel whose copies add more than the function has room
-	// for, and a later one that adds less may still be copied.
+	// (splits) or its first iteration is peeled (peels), which is one copy. A loop whose copies add more than what is left
+	// of the function's room for its kind of copy is left as it is, and a later one that adds less may still be copied.
 	function decide(mutates self, f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts) returns bool
 		var size as Count
 		if not self.shape(f, l: l, analysis: analysis, facts: facts, size: size) then return false
@@ -157,7 +193,6 @@ export type Unroller
 		let counted = counter.count(f, defOf: analysis.flow.defs.instr, given: nothingKnown, base: 0, head: head, latch: latch, entering: entering, inLoop: inLoop, limit: maxCountedTrips, trips: counts)
 		trips = counts
 		if counted and trips <= maxUnrolledTrips and (try size * trips otherwise maxUnrolledInstrs + 1) <= maxUnrolledInstrs 'unrolled'
-			if fullLoops >= maxUnrolledLoops then return false
 			whole = true
 			copies = trips
 		end 'unrolled' else if counted and self.splits(f, size: size) 'split'
@@ -167,9 +202,62 @@ export type Unroller
 			self.copiesOnce()
 		end 'notUnrolled'
 		grown = try size * copies otherwise maxRepeatedInstrs + 1
-		if not whole and grown > room then return false
-		return self.findOutside(f, flow: analysis.flow)
+		if grown > (fullRoom if whole else room) then return false
+		return self.findOutside(f)
 	end 'decide'
+
+	// claim is whether the rewrite of the loop decide found reads and edits nothing that the rewrite of a loop the round
+	// already copies edits, or edits what it reads, and if so claims what it reads and edits: the instructions and
+	// terminators of its region, the terminator of the block that enters it where its copies go before it, and what
+	// findOutside found that code after it reads.
+	function claim(mutates self, f ir.IrFunction) returns bool
+		if not chained then editedTerms.push(entering)
+		for pass in 0 upto 2 'passes'
+			let claiming = pass == 1
+			for j in 0 upto regionBlocks.count() 'region'
+				let b = regionBlocks.get(j)
+				if not claimOne(claimedTerms, at: b, claiming: claiming) then return false
+				for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+					if not claimOne(claimedInstrs, at: k, claiming: claiming) then return false
+				end 'instrs'
+			end 'region'
+			for i in 0 upto editedInstrs.count() 'instrs'
+				if not claimOne(claimedInstrs, at: editedInstrs.get(i), claiming: claiming) then return false
+			end 'instrs'
+			for i in 0 upto editedTerms.count() 'terms'
+				if not claimOne(claimedTerms, at: editedTerms.get(i), claiming: claiming) then return false
+			end 'terms'
+		end 'passes'
+		return true
+	end 'claim'
+
+	// restore makes the loop of plan p the one being rewritten, as decide left it: its region, its blocks and edges, its
+	// copies, and its values that code after it reads.
+	function restore(mutates self, f ir.IrFunction, p Count)
+		let plan = table.itemAt(plans, at: p)
+		head = plan.head
+		latch = plan.latch
+		entering = plan.entering
+		backOnTrue = plan.backOnTrue
+		copies = plan.copies
+		chained = plan.chained
+		loopSpan = plan.loopSpan
+		regionBlocks.clear()
+		for j in plan.blocksAt upto sum(plan.blocksAt, b: plan.blockCount) 'blocks'
+			regionBlocks.push(table.itemAt(planBlocks, at: j))
+		end 'blocks'
+		let outsideAt = plan.outsideAt
+		let outsideEnd = sum(outsideAt, b: plan.outsideCount)
+		self.markRegion()
+		self.markDefined(f)
+		ir.resetCounts(slotOf, n: f.regs.count())
+		outside.clear()
+		for i in outsideAt upto outsideEnd 'outside'
+			let r = table.itemAt(planOutside, at: i)
+			outside.push(r)
+			table.setItemAt(slotOf, at: ir.regIndex(r), value: table.successor(noUnrollSlot))
+		end 'outside'
+	end 'restore'
 
 	// copiesOnce makes the rewrite one copy before the loop.
 	function copiesOnce(mutates self)
@@ -261,24 +349,27 @@ export type Unroller
 		return pc
 	end 'passedFrom'
 
-	// shape finds whether loop l is one that may be copied, and sets size to its instructions and the loop's blocks, header,
-	// latch, entering block and back edge: innermost, with no switch, one edge in, one block going back by a branch whose
-	// other edge leaves, and no failure to a block outside it.
+	// shape finds whether loop l is one that may be copied, and sets size to the instructions of its region and the loop's
+	// region, header, latch, entering block and back edge: innermost, with no switch, one edge in, one block going back by
+	// a branch whose other edge leaves, and no failure to a block that anything outside the region enters.
 	function shape(mutates self, f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts, sets size Count) returns bool
 		size = 0
 		if not facts.isInnermost(l) then return false
 		ir.resetFlags(inLoop, n: f.blocks.count())
-		loopBlocks.clear()
+		regionBlocks.clear()
 		for m in facts.members.rowStart(l) upto facts.members.rowEnd(l) 'members'
 			let b = analysis.flow.segBlockAt(facts.members.entryAt(m))
 			if not (try inLoop.get(b) otherwise panic("inLoop: index out of range")) 'new'
 				if f.blockAt(b).term.kind == ir.TermKind.termSwitch then return false
 				try inLoop.set(b, value: true) otherwise panic("inLoop: index out of range")
-				loopBlocks.push(b)
-				size = sum(size, b: table.successor(blockSize(f, b: b)))
+				regionBlocks.push(b)
 			end 'new'
 		end 'members'
-		if self.failsOut(f) then return false
+		loopSpan = regionBlocks.count()
+		if not self.findRegion(f, flow: analysis.flow) then return false
+		for j in 0 upto regionBlocks.count() 'sizes'
+			size = sum(size, b: table.successor(blockSize(f, b: regionBlocks.get(j))))
+		end 'sizes'
 		let hs = facts.loops.headerAt(l)
 		head = analysis.flow.segBlockAt(hs)
 		var entries = 0 as Count
@@ -311,8 +402,8 @@ export type Unroller
 	function peels(mutates self, f ir.IrFunction, size Count, defs ir.Defs) returns bool
 		if size > maxPeeledInstrs then return false
 		var shifts = false
-		for j in 0 upto loopBlocks.count() 'blocks'
-			for k in f.blockAt(loopBlocks.get(j)).first upto f.blockAt(loopBlocks.get(j)).endAt 'instrs'
+		for j in 0 upto loopSpan 'blocks'
+			for k in f.blockAt(table.itemAt(regionBlocks, at: j)).first upto f.blockAt(table.itemAt(regionBlocks, at: j)).endAt 'instrs'
 				shifts = shifts or shiftsRight(f.instrAt(k))
 			end 'instrs'
 		end 'blocks'
@@ -331,18 +422,63 @@ export type Unroller
 		return false
 	end 'peels'
 
-	// failsOut is whether an instruction of the loop fails to a block outside it, which that failure must be the one way
-	// into, so the copies cannot share it.
-	function failsOut(f ir.IrFunction) returns bool
-		for j in 0 upto loopBlocks.count() 'blocks'
-			let b = loopBlocks.get(j)
+	// findRegion adds to the loop's blocks the blocks outside it that only the failing instructions of the region enter, and
+	// gives whether every failure of the region goes to one of its blocks: a failure is the one way into its block, so the
+	// copies cannot share a failure block with the loop, and a block that something else enters too cannot be copied.
+	function findRegion(mutates self, f ir.IrFunction, flow ir.Flow) returns bool
+		self.markRegion()
+		var j = 0 as Count
+		while j < regionBlocks.count() 'blocks'
+			let b = regionBlocks.get(j)
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				let fail = ir.failTarget(f.instrAt(k))
-				if fail != ir.noBlock and not (try inLoop.get(ir.blockIndex(fail)) otherwise panic("inLoop: index out of range")) then return true
+				if fail != ir.noBlock and not table.itemAt(inRegion, at: ir.blockIndex(fail)) 'out'
+					let target = ir.blockIndex(fail)
+					if not self.onlyRegionEnters(target, flow: flow) then return false
+					table.setItemAt(inRegion, at: target, value: true)
+					regionBlocks.push(target)
+				end 'out'
+			end 'instrs'
+			j = table.successor(j)
+		end 'blocks'
+		return true
+	end 'findRegion'
+
+	// onlyRegionEnters is whether every reached edge into block b comes from a block of the region.
+	function onlyRegionEnters(b Count, flow ir.Flow) returns bool
+		let entry = flow.segBaseAt(b)
+		for e in flow.graph.pred.rowStart(entry) upto flow.graph.pred.rowEnd(entry) 'preds'
+			let p = flow.graph.pred.entryAt(e)
+			if flow.graph.reachedAt(p) and not table.itemAt(inRegion, at: flow.segBlockAt(p)) then return false
+		end 'preds'
+		return true
+	end 'onlyRegionEnters'
+
+	// markRegion makes inRegion mark the blocks of regionBlocks among the blocks f had when the round began.
+	function markRegion(mutates self)
+		ir.resetFlags(inRegion, n: roundBlocks)
+		for j in 0 upto regionBlocks.count() 'blocks'
+			table.setItemAt(inRegion, at: regionBlocks.get(j), value: true)
+		end 'blocks'
+	end 'markRegion'
+
+	// markDefined makes definedIn mark the registers that the region's blocks define, as parameters or by instructions.
+	function markDefined(mutates self, f ir.IrFunction)
+		ir.resetFlags(definedIn, n: f.regs.count())
+		for j in 0 upto regionBlocks.count() 'blocks'
+			let b = regionBlocks.get(j)
+			for i in 0 upto f.blockAt(b).paramCount 'params'
+				table.setItemAt(definedIn, at: ir.regIndex(f.blockParam(b, i: i)), value: true)
+			end 'params'
+			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+				reads.clear()
+				ir.instrWrites(f.instrAt(k), out: reads)
+				for w in 0 upto reads.count() 'writes'
+					table.setItemAt(definedIn, at: ir.regIndex(reads.get(w)), value: true)
+				end 'writes'
 			end 'instrs'
 		end 'blocks'
-		return false
-	end 'failsOut'
+	end 'markDefined'
 
 	// backStart is where the arguments start in f.args that the latch passes on its edge back to the header.
 	function backStart(f ir.IrFunction) returns Count
@@ -350,39 +486,45 @@ export type Unroller
 		return ir.branchFalseArgsStart(f.blockAt(latch).term)
 	end 'backStart'
 
-	// findOutside finds the registers the loop defines that code outside it reads, and gives whether each is a value that
-	// owns nothing, a word or a vector, that an instruction defines, which a slot may carry.
-	function findOutside(mutates self, f ir.IrFunction, flow ir.Flow) returns bool
-		let regs = f.regs.count()
-		ir.resetFlags(definedIn, n: regs)
-		ir.resetCounts(slotOf, n: regs)
+	// findOutside finds the registers the region defines that code outside it reads, and the instructions and terminators
+	// that read them, and gives whether each is a value that owns nothing, a word or a vector, which a slot may carry.
+	function findOutside(mutates self, f ir.IrFunction) returns bool
+		self.markDefined(f)
+		ir.resetCounts(slotOf, n: f.regs.count())
 		outside.clear()
-		for r in 0 upto regs 'regs'
-			try definedIn.set(r, value: flow.defs.definedAt(r) and (try inLoop.get(flow.segBlockAt(flow.defs.segAt(r))) otherwise panic("inLoop: index out of range"))) otherwise panic("definedIn: index out of range")
-		end 'regs'
-		for b in 0 upto f.blocks.count() 'blocks'
-			if (try inLoop.get(b) otherwise panic("inLoop: index out of range")) then continue 'blocks'
-			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+		editedInstrs.clear()
+		editedTerms.clear()
+		for b in 0 upto roundBlocks 'blocks'
+			if table.itemAt(inRegion, at: b) then continue 'blocks'
+			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				reads.clear()
 				ir.instrReads(f, x: f.instrAt(k), out: reads)
-				if not self.noteOutside(f, defs: flow.defs) then return false
+				var read as bool
+				if not self.noteOutside(f, read: read) then return false
+				if read then editedInstrs.push(k)
 			end 'instrs'
 			reads.clear()
-			ir.termReads(f, t: f.blocks.get(b).term, out: reads)
-			if not self.noteOutside(f, defs: flow.defs) then return false
+			ir.termReads(f, t: f.blockAt(b).term, out: reads)
+			var termRead as bool
+			if not self.noteOutside(f, read: termRead) then return false
+			if termRead then editedTerms.push(b)
 		end 'blocks'
 		return true
 	end 'findOutside'
 
-	// noteOutside records each register of reads, read outside the loop, that the loop defines, and gives whether a slot
-	// may carry it there.
-	function noteOutside(mutates self, f ir.IrFunction, defs ir.Defs) returns bool
+	// noteOutside records each register of reads, read outside the region, that the region defines, sets read to whether
+	// there is one, and gives whether a slot may carry each there.
+	function noteOutside(mutates self, f ir.IrFunction, sets read bool) returns bool
+		read = false
 		for i in 0 upto reads.count() 'reads'
 			let r = ir.regIndex(reads.get(i))
-			if (try definedIn.get(r) otherwise panic("definedIn: index out of range")) and (try slotOf.get(r) otherwise panic("slotOf: index out of range")) == noUnrollSlot 'defined'
-				if ir.owning(f.regAt(r)) then return false
-				outside.push(reads.get(i))
-				try slotOf.set(r, value: table.successor(0)) otherwise panic("slotOf: index out of range")
+			if (try definedIn.get(r) otherwise panic("definedIn: index out of range")) 'defined'
+				read = true
+				if (try slotOf.get(r) otherwise panic("slotOf: index out of range")) == noUnrollSlot 'first'
+					if ir.owning(f.regAt(r)) then return false
+					outside.push(reads.get(i))
+					try slotOf.set(r, value: table.successor(noUnrollSlot)) otherwise panic("slotOf: index out of range")
+				end 'first'
 			end 'defined'
 		end 'reads'
 		return true
@@ -406,10 +548,10 @@ export type Unroller
 			tables.push(ir.indexOf(i))
 		end 'tables'
 		let original = f.blocks.count()
-		let perCopy = loopBlocks.count()
+		let perCopy = regionBlocks.count()
 		var headAt = perCopy
 		for j in 0 upto perCopy 'head'
-			if loopBlocks.get(j) == head then headAt = j
+			if regionBlocks.get(j) == head then headAt = j
 		end 'head'
 		if headAt == perCopy then panic("opt: an unrolled loop whose header is not among its blocks")
 		let debugCount = f.debug.count()
@@ -429,15 +571,15 @@ export type Unroller
 			end 'blocks'
 			let base = sum(original, b: try c * perCopy otherwise panic("opt: more copies than memory"))
 			for j in 0 upto perCopy 'own'
-				try blocks.set(try loopBlocks.get(j) otherwise panic("loopBlocks: index out of range"), value: ir.blockOf(sum(base, b: j))) otherwise panic("blocks: index out of range")
+				try blocks.set(regionBlocks.get(j), value: ir.blockOf(sum(base, b: j))) otherwise panic("blocks: index out of range")
 			end 'own'
 			try blocks.set(head, value: ir.blockOf(head)) otherwise panic("blocks: index out of range")
 			let last = table.successor(c) == copies
 			if not last then try blocks.set(head, value: ir.blockOf(sum(sum(base, b: perCopy), b: headAt))) otherwise panic("blocks: index out of range")
 			let at = ir.Relocation.make(names.clone(), blocks: blocks, args: 0, cases: 0, slots: 0, bodies: 0, frameBoxes: 0, strings: 0, types: 0, callees: 0, datums: datums.clone(), tables: tables.clone())
 			for j in 0 upto perCopy 'copy'
-				let b = try loopBlocks.get(j) otherwise panic("loopBlocks: index out of range")
-				self.copyBlock(f, b: b, at: at, defs: defs, leaves: last or not chained)
+				let b = table.itemAt(regionBlocks, at: j)
+				self.copyBlock(f, b: b, before: head if j < loopSpan else b, at: at, defs: defs, leaves: last or not chained)
 			end 'copy'
 			if f.keepsSpans 'bound'
 				for i in 0 upto debugCount 'values'
@@ -459,15 +601,15 @@ export type Unroller
 		editor.retargetEdges(f, b: entering, from: ir.blockOf(head), to: first)
 	end 'rewrite'
 
-	// copyBlock adds a copy of the loop's block b, its registers and blocks moved by at, with a store into its slot of each
-	// value it defines that code after the loop reads. A copy that does not leave the loop, the latch's test of a chain of
-	// copies that is not its last, is a jump to the next.
-	function copyBlock(mutates self, mutates f ir.IrFunction, b Count, at ir.Relocation, defs ir.Defs, leaves bool)
+	// copyBlock adds a copy of the region's block b, laid out before block before, its registers and blocks moved by at,
+	// with a store into its slot of each value it defines that code after the loop reads. A copy that does not leave the
+	// loop, the latch's test of a chain of copies that is not its last, is a jump to the next.
+	function copyBlock(mutates self, mutates f ir.IrFunction, b Count, before Count, at ir.Relocation, defs ir.Defs, leaves bool)
 		params.clear()
 		for i in 0 upto f.blockAt(b).paramCount 'params'
 			params.push(ir.renamedReg(at.names, r: f.blockParam(b, i: i)))
 		end 'params'
-		let nb = editor.addBlock(f, before: head, params: params, start: 0, count: params.count(), t: ir.newTrap())
+		let nb = editor.addBlock(f, before: before, params: params, start: 0, count: params.count(), t: ir.newTrap())
 		for i in 0 upto f.blockAt(b).paramCount 'paramStores'
 			let r = f.blockParam(b, i: i)
 			if (try slotOf.get(ir.regIndex(r)) otherwise panic("slotOf: index out of range")) != noUnrollSlot 'carried'
@@ -538,8 +680,8 @@ export type Unroller
 	function carryOutside(mutates self, mutates f ir.IrFunction, regs Count, defs ir.Defs)
 		if outside.count() == 0 then return
 		opened.clear()
-		for j in 0 upto loopBlocks.count() 'blocks'
-			let b = loopBlocks.get(j)
+		for j in 0 upto regionBlocks.count() 'blocks'
+			let b = regionBlocks.get(j)
 			for i in 0 upto f.blockAt(b).paramCount 'params'
 				let r = f.blockParam(b, i: i)
 				if (try slotOf.get(ir.regIndex(r)) otherwise panic("slotOf: index out of range")) != noUnrollSlot 'carried'
@@ -572,9 +714,8 @@ export type Unroller
 		for r in 0 upto regs 'names'
 			names.push(ir.regOf(r))
 		end 'names'
-		for b in 0 upto f.blocks.count() 'blocks'
-			if b < inLoop.count() and inLoop.get(b) then continue 'blocks'
-			if b >= inLoop.count() then break 'blocks'
+		for b in 0 upto roundBlocks 'blocks'
+			if table.itemAt(inRegion, at: b) then continue 'blocks'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				reads.clear()
 				ir.instrReads(f, x: f.instrAt(k), out: reads)
@@ -625,6 +766,36 @@ export type Unroller
 		end 'reads'
 	end 'forget'
 end 'Unroller'
+
+// UnrollPlan is a loop a round copies, as decide left it: its header, the block that goes back to it, the block that enters
+// it, the edge of the latch's branch that goes back, how many copies and whether they are chained, how many of its region's
+// blocks are the loop's, and where its region's blocks and its values that code after it reads start in the round's lists.
+type UnrollPlan
+	export var head as Count
+	export var latch as Count
+	export var entering as Count
+	export var backOnTrue as bool
+	export var copies as Count
+	export var chained as bool
+	export var loopSpan as Count
+	export var blocksAt as Count
+	export var blockCount as Count
+	export var outsideAt as Count
+	export var outsideCount as Count
+
+	export static function make(head Count, latch Count, entering Count, backOnTrue bool, copies Count, chained bool, loopSpan Count, blocksAt Count, blockCount Count, outsideAt Count, outsideCount Count) returns UnrollPlan
+		return UnrollPlan{head: head, latch: latch, entering: entering, backOnTrue: backOnTrue, copies: copies, chained: chained, loopSpan: loopSpan, blocksAt: blocksAt, blockCount: blockCount, outsideAt: outsideAt, outsideCount: outsideCount}
+	end 'make'
+end 'UnrollPlan'
+
+// claimOne claims place at of claimed where claiming, and gives whether it was free otherwise.
+function claimOne(mutates claimed Array with bool, at Count, claiming bool) returns bool
+	if claiming 'claim'
+		table.setItemAt(claimed, at: at, value: true)
+		return true
+	end 'claim'
+	return not table.itemAt(claimed, at: at)
+end 'claimOne'
 
 // noInstr is the place of a block's terminator among its instructions, for loadCarried.
 let noInstr = 4294967295 as Count
