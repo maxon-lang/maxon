@@ -37,6 +37,10 @@
 // iteration. The length is defined above the block, so it is the same on every edge. A bounds check of a proven index
 // against its length cannot fail, and goes with its failure block.
 //
+// A checked sum of a register and a constant says, only past its check, that the sum does not wrap: a checked sum there of
+// the same register and a constant between 0 and that one cannot fail and loses its check, and a branch that says the sum
+// is at most a length proves the register below the length by the constant.
+//
 // The cost is linear: one analysis, one pass over the segments in reverse postorder, the walk with its table (open
 // addressing, its slots stamped by function so it is never cleared), and the copy of the function when something went.
 
@@ -120,9 +124,15 @@ export type Cse
 	var leastReg as ir.RegList
 	var leastBy as Array with Count
 	var leastMarks as Array with Count
+	// The sums of a register and a constant whose check passed on the path, as the register beside the constant and whether
+	// the sum is unsigned, which the walk forgets back to a mark as it leaves the segment after the check.
+	var passedBase as ir.RegList
+	var passedBy as Array with ir.Word
+	var passedUnsigned as Array with bool
+	var passedMarks as Array with Count
 
 	export static function new() returns Cse
-		return Cse{leastReg: ir.RegList.create(0), leastBy: Array.create(0), leastMarks: Array.create(0), provenSlack: Array.create(0), decided: 0, merged: 0, editor: Editor.new(), entry: Array.create(0), exit: Array.create(0), outsideEntry: Array.create(0), outsideExit: Array.create(0), versions: 0, repl: ir.RegList.create(0), replaced: false, slotInstr: Array.create(0), slotVersion: Array.create(0), slotStamp: Array.create(0), stamp: 0, mask: 0, filled: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), regs: ir.RegList.create(0), constant: Array.create(0), constantValue: Array.create(0), foldedAt: Array.create(0), reads: Array.create(0), known: Array.create(0), learned: ir.RegList.create(0), learnedMarks: Array.create(0), asked: Condition.new(), pathFact: Condition.new(), probe: ir.Instr.make(ir.Opcode.opCmp), provenIndex: ir.RegList.create(0), provenLength: ir.RegList.create(0), provenMarks: Array.create(0)}
+		return Cse{passedBase: ir.RegList.create(0), passedBy: Array.create(0), passedUnsigned: Array.create(0), passedMarks: Array.create(0), leastReg: ir.RegList.create(0), leastBy: Array.create(0), leastMarks: Array.create(0), provenSlack: Array.create(0), decided: 0, merged: 0, editor: Editor.new(), entry: Array.create(0), exit: Array.create(0), outsideEntry: Array.create(0), outsideExit: Array.create(0), versions: 0, repl: ir.RegList.create(0), replaced: false, slotInstr: Array.create(0), slotVersion: Array.create(0), slotStamp: Array.create(0), stamp: 0, mask: 0, filled: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), regs: ir.RegList.create(0), constant: Array.create(0), constantValue: Array.create(0), foldedAt: Array.create(0), reads: Array.create(0), known: Array.create(0), learned: ir.RegList.create(0), learnedMarks: Array.create(0), asked: Condition.new(), pathFact: Condition.new(), probe: ir.Instr.make(ir.Opcode.opCmp), provenIndex: ir.RegList.create(0), provenLength: ir.RegList.create(0), provenMarks: Array.create(0)}
 	end 'new'
 
 	// eliminate removes the redundant instructions of f, which is in SSA form and keeps the verifier's rules, and which
@@ -147,6 +157,10 @@ export type Cse
 		leastReg.clear()
 		leastBy.clear()
 		leastMarks.clear()
+		passedBase.clear()
+		passedBy.clear()
+		passedUnsigned.clear()
+		passedMarks.clear()
 		editor.begin(f)
 		self.walk(f, analysis: analysis, facts: facts)
 		if not editor.changed then return
@@ -353,6 +367,12 @@ export type Cse
 					_ = leastReg.pop()
 					_ = try leastBy.pop() otherwise panic("opt: an empty walk")
 				end 'unlearn'
+				let passedMark = try passedMarks.pop() otherwise panic("opt: an empty walk")
+				while passedBase.count() > passedMark 'unpass'
+					_ = passedBase.pop()
+					_ = try passedBy.pop() otherwise panic("opt: an empty walk")
+					_ = try passedUnsigned.pop() otherwise panic("opt: an empty walk")
+				end 'unpass'
 				_ = stack.pop()
 				_ = try cursor.pop() otherwise panic("opt: an empty walk")
 			end 'leave'
@@ -369,12 +389,16 @@ export type Cse
 		learnedMarks.push(learned.count())
 		provenMarks.push(provenIndex.count())
 		leastMarks.push(leastReg.count())
+		passedMarks.push(passedBase.count())
 		self.learnBranch(f, s: s, analysis: analysis)
 		self.learnParams(f, s: s, analysis: analysis)
 		if s != analysis.flow.segBaseAt(analysis.flow.segBlockAt(s)) 'afterCheck'
-			// The check that ended the segment before this one passed here.
+			// The check that ended the segment before this one passed here. One the walk unchecked was recorded where it is.
 			let k = table.predecessor(analysis.flow.segEndAt(table.predecessor(s)))
-			if not editor.isRemoved(k) and keyed(motionOf(f.instrAt(k))) then self.record(f, k: k, v: noVersion)
+			if not editor.isRemoved(k) and ir.instrCanFail(f.instrAt(k)) 'passed'
+				if keyed(motionOf(f.instrAt(k))) then self.record(f, k: k, v: noVersion)
+				self.learnPassed(f.instrAt(k))
+			end 'passed'
 		end 'afterCheck'
 		var v = try entry.get(s) otherwise panic("entry: index out of range")
 		var w = try outsideEntry.get(s) otherwise panic("outsideEntry: index out of range")
@@ -399,7 +423,11 @@ export type Cse
 			if not keyed(m) or self.isFolded(f.instrAt(k).dst) then continue 'instrs'
 			var seen = noVersion
 			if m == Motion.read then seen = w if readsBeyondElements(f, defs: analysis.flow.defs, x: f.instrAt(k)) else v
-			let earlier = self.lookup(f, x: f.instrAt(k), v: seen)
+			var earlier = self.lookup(f, x: f.instrAt(k), v: seen)
+			if earlier == noEntry and ir.instrCanFail(f.instrAt(k)) and self.passedCovers(f.instrAt(k)) 'cannotWrap'
+				editor.uncheck(f, k: k)
+				earlier = self.lookup(f, x: f.instrAt(k), v: seen)
+			end 'cannotWrap'
 			if earlier != noEntry 'redundant'
 				editor.remove(k)
 				merged = table.successor(merged)
@@ -441,10 +469,76 @@ export type Cse
 		learned.push(cond)
 		var index as ir.Reg
 		var length as ir.Reg
-		if self.orders(f, cond: cond, holds: holds, strict: true, analysis: analysis, low: index, high: length) then self.prove(index, length: length, slack: 1)
+		if self.orders(f, cond: cond, holds: holds, strict: true, analysis: analysis, low: index, high: length) 'below'
+			self.prove(index, length: length, slack: 1)
+			self.proveBase(f, sum: index, length: length, slack: 1, analysis: analysis)
+		end 'below'
+		// learnFits reads the least that learnLeast records of this very branch.
 		self.learnLeast(f, cond: cond, holds: holds, analysis: analysis)
-		self.learnFits(f, cond: cond, holds: holds, analysis: analysis)
+		var low as ir.Reg
+		var high as ir.Reg
+		if self.orders(f, cond: cond, holds: holds, strict: false, analysis: analysis, low: low, high: high) 'atMost'
+			self.learnFits(f, index: low, limit: high, analysis: analysis)
+			self.proveBase(f, sum: low, length: high, slack: 0, analysis: analysis)
+		end 'atMost'
 	end 'learnBranch'
+
+	// proveBase proves x below length by slack + c where sum is x + c, an unsigned sum of a constant that does not wrap, and
+	// the branch says sum is below length by slack, or at most length where slack is 0: x + (slack + c - 1) is below it.
+	function proveBase(mutates self, f ir.IrFunction, sum ir.Reg, length ir.Reg, slack Count, analysis Analysis)
+		let d = self.definedBy(f, r: sum, op: ir.Opcode.opBin, analysis: analysis)
+		if not d.isSome() then return
+		let x = d.unwrap()
+		var base as ir.Reg
+		var by as ir.Word
+		if not self.sumOf(x, base: base, by: by) or not ir.binUnsigned(x) or by <= 0 then return
+		// A checked sum that sum names passed its check, since its result is defined only past it.
+		if not ir.binHasFail(x) and not self.passedCovers(x) then return
+		let margin = try ir.bitsOfWord(by) + slack otherwise return
+		self.prove(base, length: self.canon(length), slack: margin)
+	end 'proveBase'
+
+	// learnPassed records the sum of a register and a constant that the check x makes, where x is one, as one that does not
+	// wrap on the path past it.
+	function learnPassed(mutates self, x ir.Instr)
+		var base as ir.Reg
+		var by as ir.Word
+		if not self.sumOf(x, base: base, by: by) then return
+		passedBase.push(base)
+		passedBy.push(by)
+		passedUnsigned.push(ir.binUnsigned(x))
+	end 'learnPassed'
+
+	// passedCovers is whether x adds to a register a constant between 0 and one that a sum of the same register and signedness
+	// that passed its check on the path added, so that x does not wrap either.
+	function passedCovers(x ir.Instr) returns bool
+		var base as ir.Reg
+		var by as ir.Word
+		if not self.sumOf(x, base: base, by: by) then return false
+		let unsigned = ir.binUnsigned(x)
+		for i in 0 upto passedBase.count() 'passed'
+			if table.itemAt(passedUnsigned, at: i) != unsigned or not self.sameOperand(self.canon(passedBase.get(i)), b: base) then continue 'passed'
+			if addsWithin(by, most: table.itemAt(passedBy, at: i), unsigned: unsigned) then return true
+		end 'passed'
+		return false
+	end 'passedCovers'
+
+	// sumOf sets base and by where x adds the constant by to the register base, on either side, and gives whether it does.
+	function sumOf(x ir.Instr, sets base ir.Reg, sets by ir.Word) returns bool
+		base = ir.noReg
+		by = 0
+		if x.op != ir.Opcode.opBin or ir.binOp(x) != ir.BinOp.binAdd then return false
+		var constantAt = ir.binRight(x)
+		var other = ir.binLeft(x)
+		if self.isConstant(other) 'swapped'
+			constantAt = ir.binLeft(x)
+			other = ir.binRight(x)
+		end 'swapped'
+		if not self.isConstant(constantAt) or self.isConstant(other) then return false
+		base = self.canon(other)
+		by = try constantValue.get(ir.regIndex(constantAt)) otherwise panic("constantValue: index out of range")
+		return true
+	end 'sumOf'
 
 	// learnLeast records the register that the branch on cond says is at least a number, where the comparison of it with a
 	// constant says so: a length that is not 0, is 1, or is not below 1 is at least 1, whatever the form of the test.
@@ -478,14 +572,11 @@ export type Cse
 		provenSlack.push(slack)
 	end 'prove'
 
-	// learnFits proves an index below a length by a constant where the branch on cond says that a word of that many bytes
-	// fits: the index is at most the length less the constant, and the length is at least the constant on the path, so the
+	// learnFits proves an index below a length by a constant where a branch says that a word of that many bytes fits: the
+	// index is at most limit, the length less the constant, and the length is at least the constant on the path, so the
 	// subtraction does not wrap and index + (constant - 1) is below the length, as the check of a read of a word at the
 	// index is.
-	function learnFits(mutates self, f ir.IrFunction, cond ir.Reg, holds bool, analysis Analysis)
-		var index as ir.Reg
-		var limit as ir.Reg
-		if not self.orders(f, cond: cond, holds: holds, strict: false, analysis: analysis, low: index, high: limit) then return
+	function learnFits(mutates self, f ir.IrFunction, index ir.Reg, limit ir.Reg, analysis Analysis)
 		let d = self.definedBy(f, r: limit, op: ir.Opcode.opBin, analysis: analysis)
 		if not d.isSome() then return
 		let s = d.unwrap()
@@ -729,10 +820,11 @@ export type Cse
 		let found = self.definedBy(f, r: named, op: ir.Opcode.opBin, analysis: analysis)
 		if found.isSome() 'defined'
 			let sum = found.unwrap()
-			let by = self.constantCount(ir.binRight(sum))
-			if ir.binOp(sum) == ir.BinOp.binAdd and ir.binUnsigned(sum) and not ir.binHasFail(sum) and by.isSome() 'added'
-				base = self.canon(ir.binLeft(sum))
-				amount = by.unwrap()
+			var added as ir.Reg
+			var by as ir.Word
+			if self.sumOf(sum, base: added, by: by) and ir.binUnsigned(sum) and by >= 0 'added'
+				base = added
+				amount = ir.bitsOfWord(by)
 			end 'added'
 		end 'defined'
 		for i in 0 upto provenIndex.count() 'pairs'
@@ -793,6 +885,14 @@ function leastWhere(op ir.CmpOp, n Count, unsigned bool) returns Option with Cou
 		cmpLe gives Option.none
 	end 'op'
 end 'leastWhere'
+
+// addsWithin is whether by lies between 0 and most, as unsigned words where unsigned says so: a value that most is added to
+// without wrapping has by added to it without wrapping too.
+function addsWithin(by ir.Word, most ir.Word, unsigned bool) returns bool
+	if unsigned then return ir.bitsOfWord(by) <= ir.bitsOfWord(most)
+	if most >= 0 then return by >= 0 and by <= most
+	return by <= 0 and by >= most
+end 'addsWithin'
 
 // leastNonZero is 1 where an unsigned test says a value is not n and n is 0.
 function leastNonZero(n Count, unsigned bool) returns Option with Count

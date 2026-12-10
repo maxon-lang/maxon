@@ -2838,7 +2838,12 @@ what a later pass such as reference counting or an optimization changes.
     counted loop's index is at its header (below the length at the guard and at each iteration's test); a bounds check
     of a proven index against its length goes with its failure block. A branch on `index <= length - n` (`n` a constant,
     no wrap) where the path also holds `length >= n` proves the index below the length by `n`, so `index + c` is below it for
-    each `c` under `n`; a branch that compares a value with a constant `n` of 0 or more and says it is at least `n` (`>=`, `>`
+    each `c` under `n`. A checked `x + C` (`C` a constant) that passed says that `x + C` does not wrap, everywhere the path
+    past its check dominates: a checked `x + c` of the same signedness there, with `c` from 0 to `C`, cannot fail either and
+    loses its check (a `c` past `C` keeps it), and a branch that says an unsigned `x + C` that does not wrap is at most a
+    length (`x + C <= length`, or `x + C > length` on its false side; `<` proves one more) proves `x` below the length by
+    `C`, as the subtraction's form does, so `if (try at + 3 otherwise return 0) > s.byteLength() then return` leaves the
+    reads at `at`, `at + 1` and `at + 2` with no check. A branch that compares a value with a constant `n` of 0 or more and says it is at least `n` (`>=`, `>`
     and `==`, `!=` with 0 where unsigned, each in either order and on either side of the branch) puts the value at least `n` on
     the path, whatever the test's form, so a constant index below `n` is proven below that value
     (`if needle.byteLength() == 0 then return 0` proves `needle.byteAt(0)`); an unsigned `<` of such an index and the length is decided, and a fold after the pass removes the
