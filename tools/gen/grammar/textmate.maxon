@@ -15,17 +15,12 @@ let keywordsIndent = "    "
 
 let jsonIndent = "  "
 
-let classRow = "class"
-
-let keywordRow = "keyword"
-
-let contextualRow = "contextual"
-
-let classColumns = 3 as Count
-
-let keywordColumns = 3 as Count
-
-let contextualColumns = 6 as Count
+// KeywordRowKind is a kind of row of the keyword table, with its shape.
+enum KeywordRowKind
+	class = tsv.Shape.of(3)
+	keyword = tsv.Shape.of(3)
+	contextual = tsv.Shape.of(6)
+end 'KeywordRowKind'
 
 // The conditions of a contextual word's neighbours that are not tokens of Maxon.g4, each the only word of its cell.
 let lineStartCondition = "lineStart"
@@ -60,7 +55,7 @@ let regexSpecials = "\\.^$|?*+()[]\{\}"
 
 // KeywordProblem is a mistake in the keyword table or the template, against the grammar.
 export union KeywordProblem implements Error
-	shape(error tsv.ShapeError)
+	cell(error tsv.CellError)
 	classTwice(line Count, name String)
 	unknownClass(line Count, word String, name String)
 	wordTwice(line Count, word String)
@@ -75,7 +70,7 @@ export union KeywordProblem implements Error
 
 	export function text() returns String
 		return match self 'problem'
-			shape(error) gives "{keywordTablePath}:{error.text()}"
+			cell(error) gives "{keywordTablePath}:{error.text()}"
 			classTwice(line, name) gives "{keywordTablePath}:{line}: the class {output.quoted(name)} has a row already"
 			unknownClass(line, word, name) gives "{keywordTablePath}:{line}: {output.quoted(word)} is of the class {output.quoted(name)}, which no class row declares"
 			wordTwice(line, word) gives "{keywordTablePath}:{line}: {output.quoted(word)} has a row already"
@@ -130,53 +125,61 @@ function editorGrammar(src String, table String, template String) returns output
 	return output.Output.make(editorGrammarOutput.clone(), code: "{parts.get(0)}{patterns}{parts.get(1)}")
 end 'editorGrammar'
 
-function keywordShapes() returns tsv.Shapes
-	var shapes = tsv.Shapes.create(0)
-	shapes.push(tsv.Shape.make(classRow, columns: classColumns))
-	shapes.push(tsv.Shape.make(keywordRow, columns: keywordColumns))
-	shapes.push(tsv.Shape.make(contextualRow, columns: contextualColumns))
-	return shapes
-end 'keywordShapes'
+// addClass adds a class row, whose name no class row above it has.
+function addClass(mutates classes WordClasses, row tsv.Row) throws KeywordProblem
+	let name = row.column(1)
+	for c in classes 'classes'
+		if c.name == name then throw KeywordProblem.classTwice(row.line, name: name)
+	end 'classes'
+	classes.push(WordClass.make(name, scope: row.column(2)))
+end 'addClass'
+
+// claimWord is the place among the classes of the class of a keyword or contextual row, whose word no row above it has.
+function claimWord(mutates seen Names, classes WordClasses, row tsv.Row) returns Count throws KeywordProblem
+	let word = row.column(1)
+	if seen.contains(word) then throw KeywordProblem.wordTwice(row.line, word: word)
+	seen.insert(word.clone())
+	return try classOf(classes, row: row)
+end 'claimWord'
+
+// addKeyword adds a keyword row, whose word the grammar has as a keyword, of the class at at.
+function addKeyword(m Model, mutates keywords StringArray, mutates keywordClasses Ids, row tsv.Row, at Count) throws KeywordProblem
+	let word = row.column(1)
+	if not m.keywords.contains(word) then throw KeywordProblem.notKeyword(row.line, word: word)
+	keywords.push(word)
+	keywordClasses.push(at)
+end 'addKeyword'
+
+// contextualWord is a contextual row, of the class at at: a name the grammar has as no keyword, at a place it has.
+function contextualWord(m Model, row tsv.Row, classes WordClasses, at Count) returns ContextualWord throws KeywordProblem
+	let word = row.column(1)
+	if m.keywords.contains(word) then throw KeywordProblem.contextualKeyword(row.line, word: word)
+	if not isName(word) then throw KeywordProblem.notName(row.line, word: word)
+	let place = row.column(3)
+	if not hasPlace(m, place: place) then throw KeywordProblem.noPlace(row.line, word: word, place: place)
+	let before = try neighbours(m, row: row, word: word, cell: row.column(4), conditions: [lineStartCondition])
+	let after = try neighbours(m, row: row, word: word, cell: row.column(5), conditions: [nameCondition, typeCondition, quotedCondition])
+	return ContextualWord.make(word, scope: (try classes.get(at) otherwise panic("classOf gives a place among the classes")).scope.clone(), before: before, after: after)
+end 'contextualWord'
 
 // keywordPatterns is the object of the template's entry `keywords`: a pattern for each contextual word, then one for each
 // class of keywords, in the table's order.
 function keywordPatterns(m Model, table String) returns String throws KeywordProblem
-	let shapes = keywordShapes()
 	var classes = WordClasses.create(0)
 	var keywords = StringArray.create(0)
 	var keywordClasses = Ids.create(0)
 	var contextual = ContextualWords.create(0)
 	var seen = Names.create()
 	for row in tsv.rows(table) 'rows'
-		let kind = try tsv.kindOf(row, shapes: shapes) otherwise (error) 'shape'
-			throw KeywordProblem.shape(error)
+		let kind = try KeywordRowKind.fromName(row.column(0)) otherwise throw KeywordProblem.cell(row.notWord(0, words: KeywordRowKind.allCaseNames))
+		try row.shaped(kind.rawValue) otherwise (error) 'shape'
+			throw KeywordProblem.cell(error)
 		end 'shape'
-		if kind == classRow 'class'
-			let name = row.column(1)
-			for c in classes 'classes'
-				if c.name == name then throw KeywordProblem.classTwice(row.line, name: name)
-			end 'classes'
-			classes.push(WordClass.make(name, scope: row.column(2)))
-			continue 'rows'
-		end 'class'
-		let word = row.column(1)
-		if seen.contains(word) then throw KeywordProblem.wordTwice(row.line, word: word)
-		seen.insert(word.clone())
-		let at = try classOf(classes, row: row)
-		if kind == keywordRow 'keyword'
-			if not m.keywords.contains(word) then throw KeywordProblem.notKeyword(row.line, word: word)
-			keywords.push(word)
-			keywordClasses.push(at)
-			continue 'rows'
-		end 'keyword'
-		if kind != contextualRow then panic("keywords: a kind of row that keywordShapes does not have")
-		if m.keywords.contains(word) then throw KeywordProblem.contextualKeyword(row.line, word: word)
-		if not isName(word) then throw KeywordProblem.notName(row.line, word: word)
-		let place = row.column(3)
-		if not hasPlace(m, place: place) then throw KeywordProblem.noPlace(row.line, word: word, place: place)
-		let before = try neighbours(m, row: row, word: word, cell: row.column(4), conditions: [lineStartCondition])
-		let after = try neighbours(m, row: row, word: word, cell: row.column(5), conditions: [nameCondition, typeCondition, quotedCondition])
-		contextual.push(ContextualWord.make(word, scope: (try classes.get(at) otherwise panic("classOf gives a place among the classes")).scope.clone(), before: before, after: after))
+		match kind 'kind'
+			class then try addClass(classes, row: row)
+			keyword then try addKeyword(m, keywords: keywords, keywordClasses: keywordClasses, row: row, at: try claimWord(seen, classes: classes, row: row))
+			contextual then contextual.push(try contextualWord(m, row: row, classes: classes, at: try claimWord(seen, classes: classes, row: row)))
+		end 'kind'
 	end 'rows'
 	for k in m.keywords 'keywords'
 		if not seen.contains(k) then throw KeywordProblem.unclassified(k.clone())

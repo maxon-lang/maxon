@@ -3,9 +3,6 @@
 
 let tablePath = "maxon-bin/backend/abi.tsv"
 
-// noneCell is a cell that holds nothing.
-let noneCell = "-"
-
 // lacksWord is the arm64 cell of a row that the arm64 kernel has no call or flag for.
 let lacksWord = "none"
 
@@ -13,32 +10,16 @@ let wordsWord = "words"
 
 let plainWord = "plain"
 
-let runtimeWord = "runtime"
-
-let irWord = "ir"
-
-let backendWord = "backend"
-
-let astWord = "ast"
-
 // wordBytesName is the row that every other row's words are counted in.
 let wordBytesName = "wordBytes"
 
-let constKind = "const"
-
-let arm64Kind = "arm64"
-
-let entryKind = "entry"
-
-let importKind = "import"
-
-let constColumns = 7 as Count
-
-let arm64Columns = 6 as Count
-
-let entryColumns = 5 as Count
-
-let importColumns = 3 as Count
+// RowKind is a kind of row of the table, with its shape.
+enum RowKind
+	const = tsv.Shape.of(7)
+	arm64 = tsv.Shape.of(6)
+	entry = tsv.Shape.of(5)
+	import = tsv.Shape.of(3)
+end 'RowKind'
 
 // Dests are the files a row is written to.
 type Dests
@@ -48,20 +29,16 @@ type Dests
 	var ast as bool
 
 	// fromRow reads the cell of a row that names its files.
-	static function fromRow(row tsv.Row, at Count) returns Dests throws TableError
+	static function fromRow(row tsv.Row, at Count) returns Dests throws tsv.CellError
 		var out = Dests{runtime: false, ir: false, backend: false, ast: false}
 		for word in row.column(at).splitOn() 'words'
-			if word == runtimeWord 'runtime'
-				out.runtime = true
-			end 'runtime' else if word == irWord 'ir'
-				out.ir = true
-			end 'ir' else if word == backendWord 'backend'
-				out.backend = true
-			end 'backend' else if word == astWord 'ast'
-				out.ast = true
-			end 'ast' else 'unknown'
-				throw TableError.word(row.line, word: word.clone(), want: "{runtimeWord}, {irWord}, {backendWord} nor {astWord}")
-			end 'unknown'
+			let dest = try Dest.fromName(word) otherwise throw tsv.CellError.notWord(row.line, word: word.clone(), words: Dest.allCaseNames)
+			match dest 'dest'
+				runtime then out.runtime = true
+				ir then out.ir = true
+				backend then out.backend = true
+				ast then out.ast = true
+			end 'dest'
 		end 'words'
 		return out
 	end 'fromRow'
@@ -108,26 +85,26 @@ type Const
 	var doc as String
 
 	// fromRow reads a const row.
-	static function fromRow(row tsv.Row) returns Const throws TableError
-		let value = try number(row, at: 2)
-		let plain = try choice(row, at: 3, first: plainWord, second: wordsWord)
+	static function fromRow(row tsv.Row) returns Const throws tsv.CellError
+		let value = try row.number(2)
+		let plain = try row.choice(3, first: plainWord, second: wordsWord)
 		let to = try Dests.fromRow(row, at: 4)
 		let arm64Cell = row.column(5)
 		var arm64 = Arm64.same
 		var arm64Value = 0 as Count
 		if arm64Cell == lacksWord 'lacks'
 			arm64 = Arm64.lacks
-		end 'lacks' else if arm64Cell != noneCell 'differs'
+		end 'lacks' else if arm64Cell != tsv.noneCell 'differs'
 			arm64 = Arm64.differs
-			arm64Value = try number(row, at: 5)
+			arm64Value = try row.number(5)
 		end 'differs'
 		return Const{line: row.line, name: row.column(1), value: value, plain: plain, to: to, arm64: arm64, arm64Value: arm64Value, doc: row.column(6)}
 	end 'fromRow'
 
 	// fromArm64Row reads an arm64 row, a number that only the arm64 kernel has.
-	static function fromArm64Row(row tsv.Row) returns Const throws TableError
-		let value = try number(row, at: 2)
-		let plain = try choice(row, at: 3, first: plainWord, second: wordsWord)
+	static function fromArm64Row(row tsv.Row) returns Const throws tsv.CellError
+		let value = try row.number(2)
+		let plain = try row.choice(3, first: plainWord, second: wordsWord)
 		let to = try Dests.fromRow(row, at: 4)
 		return Const{line: row.line, name: row.column(1), value: value, plain: plain, to: to, arm64: Arm64.same, arm64Value: 0, doc: row.column(5)}
 	end 'fromArm64Row'
@@ -162,13 +139,13 @@ type EntryRow
 	var elsewhere as Count
 	var doc as String
 
-	static function fromRow(row tsv.Row) returns EntryRow throws TableError
-		let windowsHas = row.column(2) != noneCell
-		let elsewhereHas = row.column(3) != noneCell
+	static function fromRow(row tsv.Row) returns EntryRow throws tsv.CellError
+		let windowsHas = row.column(2) != tsv.noneCell
+		let elsewhereHas = row.column(3) != tsv.noneCell
 		var windows = 0 as Count
-		if windowsHas then windows = try number(row, at: 2)
+		if windowsHas then windows = try row.number(2)
 		var elsewhere = 0 as Count
-		if elsewhereHas then elsewhere = try number(row, at: 3)
+		if elsewhereHas then elsewhere = try row.number(3)
 		return EntryRow{line: row.line, name: row.column(1), windowsHas: windowsHas, windows: windows, elsewhereHas: elsewhereHas, elsewhere: elsewhere, doc: row.column(4)}
 	end 'fromRow'
 
@@ -197,10 +174,10 @@ type Import
 	var variadic as bool
 	var fixed as Count
 
-	static function fromRow(row tsv.Row) returns Import throws TableError
-		let variadic = row.column(2) != noneCell
+	static function fromRow(row tsv.Row) returns Import throws tsv.CellError
+		let variadic = row.column(2) != tsv.noneCell
 		var fixed = 0 as Count
-		if variadic then fixed = try number(row, at: 2)
+		if variadic then fixed = try row.number(2)
 		return Import{line: row.line, name: row.column(1), variadic: variadic, fixed: fixed}
 	end 'fromRow'
 end 'Import'
@@ -215,80 +192,58 @@ type Table
 	var imports as Imports
 	var wordBytes as Count
 
-	static function make(consumes consts Consts, consumes arm64Only Consts, consumes entry EntryRows, consumes imports Imports, wordBytes Count) returns Table
-		return Table{consts: consts, arm64Only: arm64Only, entry: entry, imports: imports, wordBytes: wordBytes}
-	end 'make'
+	static function empty() returns Table
+		return Table{consts: Consts.create(0), arm64Only: Consts.create(0), entry: EntryRows.create(0), imports: Imports.create(0), wordBytes: 0}
+	end 'empty'
+
+	// add reads a row of a kind the table has into the rows of its kind.
+	function add(mutates self, row tsv.Row, kind RowKind) throws tsv.CellError
+		match kind 'kind'
+			const then consts.push(try Const.fromRow(row))
+			arm64 then arm64Only.push(try Const.fromArm64Row(row))
+			entry then self.entry.push(try EntryRow.fromRow(row))
+			import then imports.push(try Import.fromRow(row))
+		end 'kind'
+	end 'add'
 end 'Table'
 
 // TableError is a row of the table that it cannot read, at its line.
 export union TableError implements Error
-	shape(error tsv.ShapeError)
-	word(line Count, word String, want String)
-	number(line Count, text String)
+	cell(error tsv.CellError)
 	twice(line Count, name String)
 	noWordBytes
 
 	export function text() returns String
 		return match self 'error'
-			shape(error) gives "{tablePath}:{error.text()}"
-			word(line, word, want) gives "{tablePath}:{line}: {output.quoted(word)} is neither {want}"
-			number(line, text) gives "{tablePath}:{line}: {output.quoted(text)} is not a number"
+			cell(error) gives "{tablePath}:{error.text()}"
 			twice(line, name) gives "{tablePath}:{line}: {name} is declared twice"
 			noWordBytes gives "{tablePath} has no plain const row {wordBytesName}, which the words of the others are counted in"
 		end 'error'
 	end 'text'
 end 'TableError'
 
-// choice is whether a cell is the first of two words rather than the second.
-function choice(row tsv.Row, at Count, first String, second String) returns bool throws TableError
-	let text = row.column(at)
-	if text == first then return true
-	if text != second then throw TableError.word(row.line, word: text, want: "{first} nor {second}")
-	return false
-end 'choice'
-
-// number is a cell of decimal digits, or of hex ones after 0x, that is not negative.
-function number(row tsv.Row, at Count) returns Count throws TableError
-	let text = row.column(at)
-	let value = try tsv.integer(text) otherwise throw TableError.number(row.line, text: text)
-	return try value as Count otherwise throw TableError.number(row.line, text: text)
-end 'number'
-
 // parseTable reads the table's text. A name is declared once among the const, arm64 and entry rows, which are all
 // constants of the runtime's file, and once among the import rows.
 function parseTable(src String) returns Table throws TableError
-	var consts = Consts.create(0)
-	var arm64Only = Consts.create(0)
-	var entry = EntryRows.create(0)
-	var imports = Imports.create(0)
+	var table = Table.empty()
 	var names = NameSet.create()
-	let shapes = [tsv.Shape.make(constKind, columns: constColumns), tsv.Shape.make(arm64Kind, columns: arm64Columns), tsv.Shape.make(entryKind, columns: entryColumns), tsv.Shape.make(importKind, columns: importColumns)]
 	for row in tsv.rows(src) 'rows'
-		let kind = try tsv.kindOf(row, shapes: shapes) otherwise (error) 'shape'
-			throw TableError.shape(error)
+		let kind = try RowKind.fromName(row.column(0)) otherwise throw TableError.cell(row.notWord(0, words: RowKind.allCaseNames))
+		try row.shaped(kind.rawValue) otherwise (error) 'shape'
+			throw TableError.cell(error)
 		end 'shape'
-		if kind == constKind 'const'
-			let c = try Const.fromRow(row)
-			try declare(names, name: c.name, line: row.line)
-			consts.push(c)
-		end 'const' else if kind == arm64Kind 'arm64'
-			let c = try Const.fromArm64Row(row)
-			try declare(names, name: c.name, line: row.line)
-			arm64Only.push(c)
-		end 'arm64' else if kind == entryKind 'entry'
-			let e = try EntryRow.fromRow(row)
-			try declare(names, name: e.name, line: row.line)
-			entry.push(e)
-		end 'entry' else 'import'
-			imports.push(try Import.fromRow(row))
-		end 'import'
+		if kind != RowKind.import then try declare(names, name: row.column(1), line: row.line)
+		try table.add(row, kind: kind) otherwise (error) 'cell'
+			throw TableError.cell(error)
+		end 'cell'
 	end 'rows'
 	var wordBytes = 0 as Count
-	for c in consts 'word'
+	for c in table.consts 'word'
 		if c.name == wordBytesName and c.plain then wordBytes = c.value
 	end 'word'
 	if wordBytes == 0 then throw TableError.noWordBytes
-	return Table.make(consts, arm64Only: arm64Only, entry: entry, imports: imports, wordBytes: wordBytes)
+	table.wordBytes = wordBytes
+	return table
 end 'parseTable'
 
 typealias NameSet = Set with String

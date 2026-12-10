@@ -46,12 +46,17 @@ test 'a small table is read with its nested rows'
 end 'a small table is read with its nested rows'
 
 test 'a row the table cannot read is refused at its line'
-	Expect.equal(tableProblem(smallWith("capability\t", new: "capabilities\t")), expected: "{tablePath}:14: \"capabilities\" is no kind of row: write prim, rawPrim, library, threadBound, nativeDrop, absent, ranged, extraField, builtin, typealias, record, field, view, union, enum, case, payload, hostFailure, capability or marker", message: "a kind")
+	Expect.equal(tableProblem(smallWith("capability\t", new: "capabilities\t")), expected: "{tablePath}:14: \"capabilities\" is none of its column's words: write prim, rawPrim, library, threadBound, nativeDrop, absent, ranged, extraField, builtin, typealias, record, field, view, union, enum, case, payload, hostFailure, capability or marker", message: "a kind")
 	Expect.equal(tableProblem(smallWith("capability\tCopyable", new: "capability\tCopyable\tDroppable")), expected: "{tablePath}:14: a capability row has 2 tab-separated columns, found 3", message: "the columns")
 	Expect.equal(tableProblem(smallWith("field\tKeyRange", new: "field\tKeyRanges")), expected: "{tablePath}:6: a field of KeyRanges, which is not the record above it", message: "a field")
 	Expect.equal(tableProblem(smallWith("case\tCastError", new: "case\tWaitDeadline")), expected: "{tablePath}:12: a case of WaitDeadline, which is not the union or enum above it", message: "a case")
 	Expect.equal(tableProblem(smallWith("payload\tWaitDeadline\twithin", new: "payload\tWaitDeadline\tnone")), expected: "{tablePath}:10: a payload of WaitDeadline.none, which is not the union case above it", message: "a payload")
-	Expect.equal(tableProblem(smallWith("\tElement\t-\tmanaged\t", new: "\tElement\t-\tmanaged counted\t")), expected: "{tablePath}:2: \"counted\" is neither managed nor shared", message: "a flag")
+	Expect.equal(tableProblem(smallWith("\tElement\t-\tmanaged\t", new: "\tElement\t-\tmanaged counted\t")), expected: "{tablePath}:2: \"counted\" is none of its column's words: write managed or shared", message: "a flag")
+	Expect.equal(tableProblem(smallWith("record\tKeyRange\tKeyRange\tK\t-\t-", new: "record\tKeyRange\tKeyRange\tK\t-\tcalls")), expected: "{tablePath}:5: \"calls\" is none of its column's words: write rawCalls or -", message: "a record's raw calls")
+	Expect.equal(tableProblem("{smallTable}library\tL\tl.maxon\t-\thandle\t-\t-\n"), expected: "{tablePath}:15: \"handle\" is none of its column's words: write osHandle or -", message: "a library type's OS handle")
+	Expect.equal(tableProblem("{smallTable}ranged\tU8\tu8Ty\t0\t255\tfloats\t-\t-\n"), expected: "{tablePath}:15: \"floats\" is none of its column's words: write float or -", message: "a ranged alias's float")
+	Expect.equal(tableProblem("{smallTable}ranged\tU8\tu8Ty\t0\t255\t-\teight\t-\n"), expected: "{tablePath}:15: \"eight\" is no number", message: "a width of no number")
+	Expect.equal(tableProblem("{smallTable}ranged\tU8\tu8Ty\t0\t255\t-\t0\t-\n"), expected: "{tablePath}:15: \"0\" is no number", message: "a width of no bits")
 end 'a row the table cannot read is refused at its line'
 
 test 'a typealias names types of the table with their arguments'
@@ -88,7 +93,7 @@ end 'a view is of a generic built-in type as another of as many parameters'
 test 'a view that reads a promise handle gives a prim'
 	Expect.equal(tableProblem(smallWith(managedViewRow, new: "view\tArray\tinner\tpromiseHandle\tByte")), expected: "", message: "a handle of a prim")
 	Expect.equal(tableProblem(smallWith(managedViewRow, new: "view\tArray\tinner\tpromiseHandle\tManagedMemory")), expected: "view Array.inner: {viewRefusal}", message: "a handle of a type that is no prim")
-	Expect.equal(tableProblem(smallWith(managedViewRow, new: "view\tArray\tmanaged\tvalue\tManagedMemory")), expected: "{tablePath}:13: \"value\" is neither asType nor promiseHandle", message: "an unknown read")
+	Expect.equal(tableProblem(smallWith(managedViewRow, new: "view\tArray\tmanaged\tvalue\tManagedMemory")), expected: "{tablePath}:13: \"value\" is none of its column's words: write asType or promiseHandle", message: "an unknown read")
 end 'a view that reads a promise handle gives a prim'
 
 test 'a library file declares the functions and types its rows name'
@@ -172,7 +177,7 @@ test 'the runtime entries are read with their functions in the order of the entr
 end 'the runtime entries are read with their functions in the order of the entries'
 
 test 'a runtime entry or function the table cannot hold is refused'
-	expectEntriesProblem("unit\tRuntime", new: "units\tRuntime", want: "{entriesPath}:1: \"units\" is no kind of row: write unit, entry or function")
+	expectEntriesProblem("unit\tRuntime", new: "units\tRuntime", want: "{entriesPath}:1: \"units\" is none of its column's words: write unit, entry or function")
 	expectEntriesProblem("\t(handle, byte)", new: "", want: "{entriesPath}:3: an entry row has 7 tab-separated columns, found 6")
 	expectEntriesProblem("rt.alloc\tRuntime", new: "rt.alloc\tRuntimes", want: "entry Alloc is in unit Runtimes, which the table does not have")
 	expectEntriesProblem("\tcall\t", new: "\tcalled\t", want: "entry Write has the role \"called\"")
@@ -338,11 +343,11 @@ function changed(owner String, name String, column String, value String, field S
 		"params" then f.params = [value.clone()]
 		"lower" then f.lower = value.clone()
 		"family" then f.familyFacts = tsv.words(value)
-		"width" then f.width = try tsv.integer(value) otherwise panic("{value} is no width")
+		"width" then f.width = try tsv.integer(value, line: 0) otherwise panic("{value} is no width")
 		"thrown" then f.thrown = value.clone()
 		"result" then f.result = value.clone()
 		"proven" then f.proven = value.clone()
-		"whole" then f.whole.push(try tsv.integer(value) otherwise panic("{value} is no argument"))
+		"whole" then f.whole.push(try tsv.integer(value, line: 0) otherwise panic("{value} is no argument"))
 		default panic("changed has no column {column}")
 	end 'column'
 	t.put(i, f: f)
@@ -404,7 +409,7 @@ test 'a row of a family is lowered by the handler of the family, given the words
 		panic("{error.text()}")
 	end 'refused'
 	if fs.first().lower != "Swap" or fs.first().familyFacts != ["bytes=8"] or families.first().name != "Swap" or families.first().params.first().expressions != ["2", "8"] then panic("the family rows")
-	let refusals = [["parameter\tbytes\tCount\t2=2\n", "t.tsv:1: a parameter row with no family row above it"], ["family\tF\nfamily\tF\n", "t.tsv:2: the family F is declared twice"], ["family\tF\nparameter\tb\tCount\t2=2\nparameter\tb\tCount\t4=4\n", "t.tsv:3: the family above has the parameter b twice"], ["family\tF\nparameter\twidth\tCount\t2=2\n", "t.tsv:2: the parameter width is named as a fact of a row is, which a row could not say apart"], ["family\tF\nparameter\tb\tCount\t2\n", "t.tsv:2: \"2\" is neither a word=expression of a word of its own"]]
+	let refusals = [["parameter\tbytes\tCount\t2=2\n", "t.tsv:1: a parameter row with no family row above it"], ["family\tF\nfamily\tF\n", "t.tsv:2: the family F is declared twice"], ["family\tF\nparameter\tb\tCount\t2=2\nparameter\tb\tCount\t4=4\n", "t.tsv:3: the family above has the parameter b twice"], ["family\tF\nparameter\twidth\tCount\t2=2\n", "t.tsv:2: the parameter width is named as a fact of a row is, which a row could not say apart"], ["family\tF\nparameter\tb\tCount\t2\n", "t.tsv:2: \"2\" is no word=expression of a word of its own"], ["family\tF\nparameter\tb\tCount\t-\n", "t.tsv:2: \"-\" is no word=expression of a word of its own"]]
 	expectParseRefused(refusals)
 end 'a row of a family is lowered by the handler of the family, given the words of its parameters'
 
@@ -448,6 +453,6 @@ test 'a function row is read with its facts and its raw row'
 	let f = fs.first()
 	if f.params != ["index ElementIndex", "to: Table with (K, T)"] or not f.lends or f.requirement != "indexBelow" or f.bounds != ["T Copyable"] or f.width != 8 or f.whole.count() != 2 then panic("the function row")
 	if not f.raw or not f.rawHidden or f.rawSurface.instead != "use get" then panic("the raw row")
-	let refusals = [["raw\tx\ty\t-\n", "t.tsv:1: a raw row with no function row above it"], ["function\tA\tb\tstatics\t-\t-\t-\tX\t-\t-\n", "t.tsv:1: \"statics\" is neither static, mutates, consumes nor -"], ["function\tA\tb\t-\t-\t-\t-\tX\tshiny\t-\n", "t.tsv:1: \"shiny\" is no fact of a function row"], ["function\tA\tb\t-\t-\t-\t-\tX\twidth=eight\t-\n", "t.tsv:1: \"eight\" is not a number"], ["function\tA\n", "t.tsv:1: a function row has 10 tab-separated columns, found 2"]]
+	let refusals = [["raw\tx\ty\t-\n", "t.tsv:1: a raw row with no function row above it"], ["function\tA\tb\tstatics\t-\t-\t-\tX\t-\t-\n", "t.tsv:1: \"statics\" is none of its column's words: write static, mutates, consumes or -"], ["function\tA\tb\t-\t-\t-\t-\tX\tshiny\t-\n", "t.tsv:1: \"shiny\" is no fact of a function row"], ["function\tA\tb\t-\t-\t-\t-\tX\twidth=eight\t-\n", "t.tsv:1: \"eight\" is no number"], ["function\tA\tb\t-\t-\t-\t-\tX\t-\t-\nraw\tx\ty\tshown\n", "t.tsv:2: \"shown\" is none of its column's words: write hidden or -"], ["function\tA\n", "t.tsv:1: a function row has 10 tab-separated columns, found 2"], ["function\tA\tb\t-\t-\t-\t-\tX\t-\t-\nfunctions\tA\n", "t.tsv:2: \"functions\" is none of its column's words: write function, raw, family or parameter"]]
 	expectParseRefused(refusals)
 end 'a function row is read with its facts and its raw row'

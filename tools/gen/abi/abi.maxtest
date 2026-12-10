@@ -43,13 +43,23 @@ end 'a small table generates each file of layouts and the imports'
 
 test 'a row the table cannot read is refused at its line'
 	Expect.equal(tableProblem(smallTable()), expected: "", message: "the small table")
-	Expect.contains(tableProblem("{smallTable()}frob\tx\n"), needle: ":11: \"frob\" is no kind of row", message: "an unknown kind")
+	Expect.contains(tableProblem("{smallTable()}frob\tx\n"), needle: ":11: \"frob\" is none of its column's words", message: "an unknown kind")
 	Expect.contains(tableProblem("{smallTable()}import\tread\n"), needle: "an import row has 3 tab-separated columns, found 2", message: "a short row")
-	Expect.contains(tableProblem(smallTable().replace("\t2\twords\t", with: "\t0x\twords\t")), needle: "\"0x\" is not a number", message: "a hex number of no digits")
-	Expect.contains(tableProblem(smallTable().replace("\tir backend ast\t", with: "\tir front\t")), needle: "\"front\" is neither runtime, ir, backend nor ast", message: "an unknown file")
 	Expect.contains(tableProblem("{smallTable()}{smallArm64}"), needle: ":11: linuxSysMkdirat is declared twice", message: "a name twice")
 	Expect.contains(tableProblem(smallTable().replace("\tplain\truntime ir backend\t", with: "\twords\truntime ir backend\t")), needle: "has no plain const row wordBytes", message: "no word size")
 end 'a row the table cannot read is refused at its line'
+
+// cellRefusals are cells of the small table, each written over by another that its column does not hold, and the refusal.
+let cellRefusals = [["\t2\twords\t", "\t0x\twords\t", ":2: \"0x\" is no number"], ["\tir backend ast\t", "\tir front\t", ":2: \"front\" is none of its column's words: write runtime, ir, backend or ast"], ["\t2\twords\t", "\t2\tword\t", ":2: \"word\" is none of its column's words: write plain or words"], ["\t63\t", "\tsixty\t", ":3: \"sixty\" is no number"], ["entryOverlappedOffset\t1\t", "entryOverlappedOffset\t-1\t", ":7: \"-1\" is no number"], ["import\topen\t2", "import\topen\ttwo", ":10: \"two\" is no number"]]
+
+test 'a cell that its column does not hold is refused at its line'
+	for c in cellRefusals 'cells'
+		let cell = try c.get(0) otherwise panic("a cell refusal's cell")
+		let written = try c.get(1) otherwise panic("a cell refusal's cell")
+		let refusal = try c.get(2) otherwise panic("a cell refusal's refusal")
+		Expect.contains(tableProblem(fixture.replacedOnce(smallTable(), old: cell, new: written)), needle: refusal, message: written)
+	end 'cells'
+end 'a cell that its column does not hold is refused at its line'
 
 test 'the event entry is whole lines and its fields do not overlap'
 	Expect.contains(tableProblem(smallTable().replace("eventEntryBytes\t8\t8", with: "eventEntryBytes\t8\t9")), needle: "windows=false: an event entry of 9 words is not a whole number of 64-byte lines", message: "an entry of part of a line")

@@ -3,9 +3,6 @@
 
 export let tablePath = "maxon-bin/ir/ops.tsv"
 
-// noneCell is a cell that holds nothing.
-let noneCell = "-"
-
 // docBreak is how a doc cell writes a line break of the comment.
 let docBreak = "\\n"
 
@@ -13,21 +10,17 @@ let commentBreak = "\n// "
 
 let quoteMark = "\""
 
-let effectKind = "effect"
-
-let enumKind = "enum"
-
-let caseKind = "case"
-
-let flagKind = "flag"
-
-let termFlagKind = "termflag"
-
-let instrKind = "instr"
-
-let termKind = "term"
-
-let operandKind = "operand"
+// RowKind is a kind of row of the table, with its shape.
+enum RowKind
+	effect = tsv.Shape.of(2)
+	enum = tsv.Shape.of(4)
+	case = tsv.Shape.of(5)
+	flag = tsv.Shape.of(3)
+	termflag = tsv.Shape.of(3)
+	instr = tsv.Shape.of(7)
+	term = tsv.Shape.of(7)
+	operand = tsv.Shape.of(9)
+end 'RowKind'
 
 // Kind is what an operand is, which says how it is read, written, printed and encoded.
 export enum Kind
@@ -38,7 +31,7 @@ export enum Kind
 	int
 	word
 	symbol
-	enumValue
+	enum
 	flag
 	block
 	fail
@@ -58,18 +51,8 @@ export enum Kind
 	moreEdgeArgs
 end 'Kind'
 
-// kindWords are the kinds as the table names them, in the order of Kind.
-let kindWords = ["reg", "regs", "moreRegs", "slot", "int", "word", "symbol", "enum", "flag", "block", "fail", "text", "type", "callee", "routine", "errorReg", "body", "datum", "frameBox", "cases", "table", "floats", "failure", "edgeArgs", "moreEdgeArgs"]
-
-// kindAt is the kind of the word of kindWords at i.
-function kindAt(i Count) returns Kind
-	let kinds = [Kind.reg, Kind.regs, Kind.moreRegs, Kind.slot, Kind.int, Kind.word, Kind.symbol, Kind.enumValue, Kind.flag, Kind.block, Kind.fail, Kind.text, Kind.type, Kind.callee, Kind.routine, Kind.errorReg, Kind.body, Kind.datum, Kind.frameBox, Kind.cases, Kind.table, Kind.floats, Kind.failure, Kind.edgeArgs, Kind.moreEdgeArgs]
-	return try kinds.get(i) otherwise panic("ir: no kind {i}")
-end 'kindAt'
-
 // Result is what an operation gives.
 export enum Result
-	none
 	value
 	optional
 end 'Result'
@@ -176,16 +159,24 @@ export type Op
 	export var name as String
 	export var term as bool
 	var doc as String
-	export var result as Result
+	export var result as Option with Result
 	export var operands as Operands
 	var effects as StringArray
 	var text as String
 	var eval as Eval
 	var line as Count
 
-	static function make(consumes name String, term bool, result Result, consumes effects StringArray, consumes eval Eval, consumes text String, consumes doc String, line Count) returns Op
+	static function make(consumes name String, term bool, consumes result Option with Result, consumes effects StringArray, consumes eval Eval, consumes text String, consumes doc String, line Count) returns Op
 		return Op{name: name, term: term, doc: doc, result: result, operands: Operands.create(0), effects: effects, text: text, eval: eval, line: line}
 	end 'make'
+
+	// givesValue is whether the operation always gives a register's value.
+	export function givesValue() returns bool
+		return match result 'result'
+			some(r) gives r == Result.value
+			none gives false
+		end 'result'
+	end 'givesValue'
 end 'Op'
 
 export typealias Ops = Array with Op
@@ -247,83 +238,66 @@ end 'Table'
 // parseTable reads the table's text.
 export function parseTable(src String) returns Table throws Problem
 	var t = Table.make()
-	let shapes = [tsv.Shape.make(effectKind, columns: 2), tsv.Shape.make(enumKind, columns: 4), tsv.Shape.make(caseKind, columns: 5), tsv.Shape.make(flagKind, columns: 3), tsv.Shape.make(termFlagKind, columns: 3), tsv.Shape.make(instrKind, columns: 7), tsv.Shape.make(termKind, columns: 7), tsv.Shape.make(operandKind, columns: 9)]
 	for row in tsv.rows(src) 'rows'
-		let kind = try tsv.kindOf(row, shapes: shapes) otherwise (error) 'shape'
-			throw Problem.shape(error)
+		let kind = try RowKind.fromName(row.column(0)) otherwise throw Problem.cell(row.notWord(0, words: RowKind.allCaseNames))
+		try row.shaped(kind.rawValue) otherwise (error) 'shape'
+			throw Problem.cell(error)
 		end 'shape'
-		try readRow(t, row: row, kind: kind)
+		match kind 'kind'
+			effect then t.effects.push(row.column(1))
+			enum then t.enums.push(Enum.make(row.column(1), prefix: row.column(2), doc: doc(row.text(3)), line: row.line))
+			case then try readCase(t, row: row)
+			flag then t.flags.push(Flag.make(row.column(1), doc: doc(row.text(2))))
+			termflag then t.termFlags.push(Flag.make(row.column(1), doc: doc(row.text(2))))
+			instr then try readOp(t, row: row, term: false)
+			term then try readOp(t, row: row, term: true)
+			operand then try readOperand(t, row: row)
+		end 'kind'
 	end 'rows'
 	return t
 end 'parseTable'
 
-function readRow(mutates t Table, row tsv.Row, kind String) throws Problem
-	if kind == effectKind 'effect'
-		t.effects.push(row.column(1))
-		return
-	end 'effect'
-	if kind == enumKind 'enum'
-		t.enums.push(Enum.make(row.column(1), prefix: row.column(2), doc: doc(row.column(3)), line: row.line))
-		return
-	end 'enum'
-	if kind == caseKind 'case'
-		let enumName = row.column(1)
-		if t.enums.count() == 0 or t.enums.last().name != enumName then throw Problem.strayCase(row.line, enumName: enumName)
-		var ev as CaseEval
-		if not caseEval(row.column(4), ev: ev) then throw Problem.computes(row.line, cell: row.column(4))
-		t.enums.get(t.enums.count() - 1).cases.push(EnumCase.make(row.column(2), text: row.column(3), eval: ev, line: row.line))
-		return
-	end 'case'
-	if kind == flagKind 'flag'
-		t.flags.push(Flag.make(row.column(1), doc: doc(row.column(2))))
-		return
-	end 'flag'
-	if kind == termFlagKind 'termflag'
-		t.termFlags.push(Flag.make(row.column(1), doc: doc(row.column(2))))
-		return
-	end 'termflag'
-	if kind == instrKind or kind == termKind 'op'
-		let resultWord = row.column(2)
-		var result = Result.none
-		if resultWord == "value" 'value'
-			result = Result.value
-		end 'value' else if resultWord == "optional" 'optional'
-			result = Result.optional
-		end 'optional' else if resultWord != noneCell 'unknown'
-			throw Problem.result(row.line, word: resultWord)
-		end 'unknown'
-		var ev as Eval
-		if not opEval(row.column(4), ev: ev) then throw Problem.computes(row.line, cell: row.column(4))
-		t.ops.push(Op.make(row.column(1), term: kind == termKind, result: result, effects: tsv.fields(cell(row.column(3))), eval: ev, text: cell(row.column(5)), doc: doc(row.column(6)), line: row.line))
-		return
-	end 'op'
+// readCase adds a case row to the enum above it.
+function readCase(mutates t Table, row tsv.Row) throws Problem
+	let enumName = row.column(1)
+	if t.enums.count() == 0 or t.enums.last().name != enumName then throw Problem.strayCase(row.line, enumName: enumName)
+	var ev as CaseEval
+	if not caseEval(row.column(4), ev: ev) then throw Problem.computes(row.line, cell: row.column(4))
+	t.enums.get(t.enums.count() - 1).cases.push(EnumCase.make(row.column(2), text: row.column(3), eval: ev, line: row.line))
+end 'readCase'
+
+// readOp adds an instr or term row.
+function readOp(mutates t Table, row tsv.Row, term bool) throws Problem
+	let resultWord = row.column(2)
+	var result as Option with Result
+	if resultWord == tsv.noneCell 'none'
+		result = Option.none
+	end 'none' else 'some'
+		result = Option.some(try Result.fromName(resultWord) otherwise throw Problem.cell(row.notWord(2, words: Result.allCaseNames)))
+	end 'some'
+	var ev as Eval
+	if not opEval(row.column(4), ev: ev) then throw Problem.computes(row.line, cell: row.column(4))
+	t.ops.push(Op.make(row.column(1), term: term, result: result, effects: tsv.fields(row.text(3)), eval: ev, text: row.text(5), doc: doc(row.text(6)), line: row.line))
+end 'readOp'
+
+// readOperand adds an operand row to the operation above it.
+function readOperand(mutates t Table, row tsv.Row) throws Problem
 	let opName = row.column(1)
 	if t.ops.count() == 0 or t.ops.last().name != opName then throw Problem.strayOperand(row.line, op: opName)
-	let kindWord = row.column(3)
-	var at = kindWords.count()
-	for (i, w) in kindWords.enumerated() 'kinds'
-		if w == kindWord then at = i as Count
-	end 'kinds'
-	if at == kindWords.count() then throw Problem.operandKind(row.line, word: kindWord)
+	let kind = try Kind.fromName(row.column(3)) otherwise throw Problem.cell(row.notWord(3, words: Kind.allCaseNames))
 	let textCell = row.column(8)
 	var text = ""
-	if textCell != noneCell 'text'
+	if textCell != tsv.noneCell 'text'
 		if textCell.byteLength() < 2 or not textCell.startsWith(quoteMark) or not textCell.endsWith(quoteMark) then throw Problem.unquoted(row.line, cell: textCell)
 		text = textCell.sliceBytes(1, endPos: textCell.byteLength() - 1).clone()
 	end 'text'
-	let x = Operand.make(row.column(2), kind: kindAt(at), field: cell(row.column(4)), count: cell(row.column(5)), enumName: cell(row.column(6)), flag: cell(row.column(7)), text: text, line: row.line)
+	let x = Operand.make(row.column(2), kind: kind, field: row.text(4), count: row.text(5), enumName: row.text(6), flag: row.text(7), text: text, line: row.line)
 	t.ops.get(t.ops.count() - 1).operands.push(x)
-end 'readRow'
-
-// cell is a cell of the table, empty where it is -.
-function cell(text String) returns String
-	if text == noneCell then return ""
-	return text.clone()
-end 'cell'
+end 'readOperand'
 
 // doc is a doc cell as the comment of the generated code has it, whose line breaks start with //.
 function doc(text String) returns String
-	return cell(text).replace(docBreak, with: commentBreak)
+	return text.replace(docBreak, with: commentBreak)
 end 'doc'
 
 // opEval reads what an operation computes, and is false for a cell that says nothing the table knows.
@@ -333,7 +307,7 @@ function opEval(text String, sets ev Eval) returns bool
 	let n = w.count()
 	if n == 0 then return false
 	let head = word(w, at: 0)
-	if n == 1 and head == noneCell then return true
+	if n == 1 and head == tsv.noneCell then return true
 	if n == 1 and head == "none" 'none'
 		ev = Eval.make(EvalForm.none, of: "", over: Domain.words, func: "", fits: "")
 		return true
@@ -364,7 +338,7 @@ function caseEval(text String, sets ev CaseEval) returns bool
 	let n = w.count()
 	if n == 0 then return false
 	let head = word(w, at: 0)
-	if n == 1 and head == noneCell then return true
+	if n == 1 and head == tsv.noneCell then return true
 	if n == 4 and head == "wrap" 'wrap'
 		ev = CaseEval.make(CaseForm.wrap)
 		ev.wrap = word(w, at: 1)

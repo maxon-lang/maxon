@@ -1,11 +1,34 @@
 // A cell's integer and pattern.
 
 test 'a hexadecimal cell is read in either case'
-	Expect.equal(try integer("0xff") otherwise panic("0xff is refused"), expected: 255, message: "lower case")
-	Expect.equal(try integer("-0x1F") otherwise panic("-0x1F is refused"), expected: -31, message: "upper case")
-	Expect.equal(try integer("017") otherwise panic("017 is refused"), expected: 17, message: "a leading 0 is no octal")
-	let p = try pattern("0xaB") otherwise panic("0xaB is refused")
+	Expect.equal(try integer("0xff", line: 1) otherwise panic("0xff is refused"), expected: 255, message: "lower case")
+	Expect.equal(try integer("-0x1F", line: 1) otherwise panic("-0x1F is refused"), expected: -31, message: "upper case")
+	Expect.equal(try integer("017", line: 1) otherwise panic("017 is refused"), expected: 17, message: "a leading 0 is no octal")
+	let p = try pattern("0xaB", line: 1) otherwise panic("0xaB is refused")
 	if p != 0xAB then panic("0xaB is not 0xAB")
-	_ = try integer("1a") otherwise return
+	_ = try integer("1a", line: 1) otherwise return
 	panic("1a is taken")
 end 'a hexadecimal cell is read in either case'
+
+// refusal is the refusal of a cell, or empty where it is read.
+function refusal(row Row) returns String
+	_ = try row.number(1) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	_ = try row.choice(2, first: "yes", second: "no") otherwise (error) 'unchosen'
+		return error.text()
+	end 'unchosen'
+	return ""
+end 'refusal'
+
+test 'a cell that does not hold what its column does is refused at its line'
+	Expect.equal(refusal(Row.make(3, cols: ["k", "0x10", "yes"])), expected: "", message: "a hex number and a choice")
+	Expect.equal(refusal(Row.make(3, cols: ["k", "1x", "yes"])), expected: "3: \"1x\" is no number", message: "a bad number")
+	Expect.equal(refusal(Row.make(4, cols: ["k", "-2", "yes"])), expected: "4: \"-2\" is no number", message: "a negative number")
+	Expect.equal(refusal(Row.make(5, cols: ["k", "2", "maybe"])), expected: "5: \"maybe\" is none of its column's words: write yes or no", message: "an unknown word")
+	_ = try pattern("12", line: 6) otherwise (error) 'refused'
+		Expect.equal(error.text(), expected: "6: \"12\" is no pattern", message: "a pattern without 0x")
+		return
+	end 'refused'
+	panic("12 is taken as a pattern")
+end 'a cell that does not hold what its column does is refused at its line'

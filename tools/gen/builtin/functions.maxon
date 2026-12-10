@@ -5,11 +5,13 @@
 // functionPaths are the tables of the built-in functions, in the order of their rows.
 let functionPaths = ["maxon-bin/ast/builtins_functions.tsv", "maxon-bin/ast/builtins_library.tsv", "maxon-bin/ast/builtins_raw.tsv"]
 
-let rawKind = "raw"
-
-let familyKind = "family"
-
-let parameterKind = "parameter"
+// FunctionRowKind is a kind of row of a table of the built-in functions, with its shape.
+enum FunctionRowKind
+	function = tsv.Shape.of(10)
+	raw = tsv.Shape.of(4)
+	family = tsv.Shape.of(2)
+	parameter = tsv.Shape.of(4)
+end 'FunctionRowKind'
 
 let hiddenWord = "hidden"
 
@@ -96,16 +98,17 @@ export type FunctionRow
 	export var familyFacts as StringArray
 
 	static function fromRow(row tsv.Row, path String) returns FunctionRow throws FunctionError
-		var f = FunctionRow{owner: cell(row, at: 1), name: row.column(2), isStatic: false, receiver: "", params: paramList(row.column(4)), result: cell(row, at: 5), generic: "", bounds: StringArray.create(0), thrown: cell(row, at: 6), intrinsic: row.column(7), lends: false, place: false, field: "", checked: false, ownsOperands: false, mayOverlap: false, runtimeOnly: false, diverges: false, needsAvx2: false, instead: cell(row, at: 9), raw: false, rawSurface: Surface.none(), rawHidden: false, requirement: "", count: "", measure: "", width: 0, proven: "", spans: "", whole: Ints.create(0), entry: "", lower: "", familyFacts: StringArray.create(0)}
-		let receiver = row.column(3)
-		if receiver == staticWord 'static'
-			f.isStatic = true
-		end 'static' else if receiver == mutatesConvention or receiver == consumesConvention 'receiver'
-			f.receiver = receiver.clone()
-		end 'receiver' else if receiver != noneCell 'unknown'
-			throw FunctionError.word(path.clone(), line: row.line, word: receiver, want: "{staticWord}, {mutatesConvention}, {consumesConvention} nor {noneCell}")
-		end 'unknown'
-		for w in words(row, at: 8) 'facts'
+		var f = FunctionRow{owner: row.text(1), name: row.column(2), isStatic: false, receiver: "", params: paramList(row.column(4)), result: row.text(5), generic: "", bounds: StringArray.create(0), thrown: row.text(6), intrinsic: row.column(7), lends: false, place: false, field: "", checked: false, ownsOperands: false, mayOverlap: false, runtimeOnly: false, diverges: false, needsAvx2: false, instead: row.text(9), raw: false, rawSurface: Surface.none(), rawHidden: false, requirement: "", count: "", measure: "", width: 0, proven: "", spans: "", whole: Ints.create(0), entry: "", lower: "", familyFacts: StringArray.create(0)}
+		let receiverCell = row.column(3)
+		if receiverCell != tsv.noneCell 'receiver'
+			let receiver = try Receiver.fromRawValue(receiverCell) otherwise throw FunctionError.cell(path.clone(), error: row.notWord(3, words: receiverWords()))
+			match receiver 'taken'
+				ofType then f.isStatic = true
+				mutates or
+				consumes then f.receiver = receiver.rawValue
+			end 'taken'
+		end 'receiver'
+		for w in tsv.words(row.column(8)) 'facts'
 			try f.readFact(w, row: row, path: path)
 		end 'facts'
 		return f
@@ -136,7 +139,9 @@ export type FunctionRow
 		if key == entryFact then entry = value.clone()
 		if key == lowerFact then lower = value.clone()
 		if key == widthFact or key == wholeFact 'number'
-			let n = try tsv.integer(value) otherwise throw FunctionError.number(path.clone(), line: row.line, text: value.clone())
+			let n = try tsv.integer(value, line: row.line) otherwise (error) 'integer'
+				throw FunctionError.cell(path.clone(), error: error)
+			end 'integer'
 			if key == widthFact then width = n
 			if key == wholeFact then whole.push(n)
 			return
@@ -148,6 +153,24 @@ export type FunctionRow
 end 'FunctionRow'
 
 export typealias Functions = Array with FunctionRow
+
+// Receiver is how a function row's method takes its receiver, as the receiver cell spells it. A String-backed enum, since
+// `static` is a keyword and so names no case.
+enum Receiver
+	ofType = "static"
+	mutates = "mutates"
+	consumes = "consumes"
+end 'Receiver'
+
+// receiverWords are the words a receiver cell may hold: a Receiver's spelling, or none.
+function receiverWords() returns StringArray
+	var out = StringArray.create(0)
+	for r in Receiver.allCases 'receivers'
+		out.push(r.rawValue)
+	end 'receivers'
+	out.push(tsv.noneCell.clone())
+	return out
+end 'receiverWords'
 
 // Family is a family row, the handler ir.lower+name lowers every row of whose Lower names it, and the parameter rows below it:
 // what tells the family's rows apart, which each row says as a fact of each parameter and the dispatch passes the handler.
@@ -173,13 +196,13 @@ export type FamilyParam
 	static function fromRow(row tsv.Row, path String) returns FamilyParam throws FunctionError
 		var p = FamilyParam{name: row.column(1), maxonType: row.column(2), choices: StringArray.create(0), expressions: StringArray.create(0)}
 		if facts.contains(p.name) then throw FunctionError.parameterFact(path.clone(), line: row.line, name: p.name.clone())
-		for w in words(row, at: 3) 'values'
+		for w in tsv.words(row.column(3)) 'values'
 			let value = Cut.of(w, separator: factSeparator)
-			if value.before == "" or value.after == "" or p.choices.contains(value.before) then throw FunctionError.word(path.clone(), line: row.line, word: w.clone(), want: "a word=expression of a word of its own")
+			if value.before == "" or value.after == "" or p.choices.contains(value.before) then throw FunctionError.parameterValue(path.clone(), line: row.line, word: w.clone())
 			p.choices.push(value.before.clone())
 			p.expressions.push(value.after.clone())
 		end 'values'
-		if p.choices.count() == 0 then throw FunctionError.word(path.clone(), line: row.line, word: row.column(3), want: "a list of word=expression")
+		if p.choices.count() == 0 then throw FunctionError.parameterValue(path.clone(), line: row.line, word: row.column(3))
 		return p
 	end 'fromRow'
 end 'FamilyParam'
@@ -201,10 +224,10 @@ export typealias Ints = Array with FullRangeInt
 // facts are the words a function row's facts may say, each before its value where it has one.
 let facts = [checkedFact, ownsOperandsFact, mayOverlapFact, runtimeOnlyFact, divergesFact, needsAvx2Fact, lendsFact, placeFact, genericFact, boundFact, fieldFact, requiresFact, countFact, measureFact, widthFact, provenFact, spansFact, wholeFact, entryFact, lowerFact]
 
-// paramList is a cell of parameters apart by paramSeparator, a type's arguments in parentheses among them, none for noneCell.
+// paramList is a cell of parameters apart by paramSeparator, a type's arguments in parentheses among them, none for tsv.noneCell.
 function paramList(text String) returns StringArray
 	var out = StringArray.create(0)
-	if text == noneCell then return out
+	if text == tsv.noneCell then return out
 	var depth = 0 as Count
 	var start = 0 as Count
 	let n = text.byteLength()
@@ -224,9 +247,8 @@ end 'paramList'
 // FunctionError is a row of a table of the built-in functions that it cannot read, at its line.
 export union FunctionError implements Error
 	file(error output.FileError)
-	shape(path String, error tsv.ShapeError)
-	word(path String, line Count, word String, want String)
-	number(path String, line Count, text String)
+	cell(path String, error tsv.CellError)
+	parameterValue(path String, line Count, word String)
 	fact(path String, line Count, word String)
 	strayRaw(path String, line Count)
 	strayParameter(path String, line Count)
@@ -237,9 +259,8 @@ export union FunctionError implements Error
 	export function text() returns String
 		return match self 'error'
 			file(error) gives error.text()
-			shape(path, error) gives "{path}:{error.text()}"
-			word(path, line, word, want) gives "{path}:{line}: {output.quoted(word)} is neither {want}"
-			number(path, line, text) gives "{path}:{line}: {output.quoted(text)} is not a number"
+			cell(path, error) gives "{path}:{error.text()}"
+			parameterValue(path, line, word) gives "{path}:{line}: {output.quoted(word)} is no word=expression of a word of its own"
 			fact(path, line, word) gives "{path}:{line}: {output.quoted(word)} is no fact of a function row"
 			strayRaw(path, line) gives "{path}:{line}: a raw row with no function row above it"
 			strayParameter(path, line) gives "{path}:{line}: a parameter row with no family row above it"
@@ -263,44 +284,51 @@ function readFunctions() returns FunctionTables throws FunctionError
 	return FunctionTables.make(fs, families: families)
 end 'readFunctions'
 
-// functionShapes are the kinds of a row of a table of the built-in functions, with their columns.
-let functionShapes = [tsv.Shape.make(functionKind, columns: 10), tsv.Shape.make(rawKind, columns: 4), tsv.Shape.make(familyKind, columns: 2), tsv.Shape.make(parameterKind, columns: 4)]
-
 // parseFunctions adds the rows of a table's text to the rows read before it.
 export function parseFunctions(mutates fs Functions, mutates families Families, src String, path String) throws FunctionError
 	for row in tsv.rows(src) 'rows'
-		let kind = try tsv.kindOf(row, shapes: functionShapes) otherwise (error) 'shape'
-			throw FunctionError.shape(path.clone(), error: error)
+		let kind = try FunctionRowKind.fromName(row.column(0)) otherwise throw FunctionError.cell(path.clone(), error: row.notWord(0, words: FunctionRowKind.allCaseNames))
+		try row.shaped(kind.rawValue) otherwise (error) 'shape'
+			throw FunctionError.cell(path.clone(), error: error)
 		end 'shape'
-		if kind == functionKind 'function'
-			fs.push(try FunctionRow.fromRow(row, path: path))
-			continue 'rows'
-		end 'function'
-		if kind == familyKind 'family'
-			for each in families 'families'
-				if each.name == row.column(1) then throw FunctionError.familyTwice(path.clone(), line: row.line, name: row.column(1))
-			end 'families'
-			families.push(Family.fromRow(row))
-			continue 'rows'
-		end 'family'
-		if kind == parameterKind 'parameter'
-			if families.count() == 0 then throw FunctionError.strayParameter(path.clone(), line: row.line)
-			var family = families.pop()
-			let param = try FamilyParam.fromRow(row, path: path)
-			for each in family.params 'params'
-				if each.name == param.name then throw FunctionError.parameterTwice(path.clone(), line: row.line, name: param.name.clone())
-			end 'params'
-			family.params.push(param)
-			families.push(family)
-			continue 'rows'
-		end 'parameter'
-		if fs.count() == 0 or fs.last().raw then throw FunctionError.strayRaw(path.clone(), line: row.line)
-		let hidden = row.column(3)
-		if hidden != hiddenWord and hidden != noneCell then throw FunctionError.word(path.clone(), line: row.line, word: hidden, want: "{hiddenWord} nor {noneCell}")
-		var f = fs.pop()
-		f.raw = true
-		f.rawSurface = Surface.fromRow(row, at: 1)
-		f.rawHidden = hidden == hiddenWord
-		fs.push(f)
+		match kind 'kind'
+			function then fs.push(try FunctionRow.fromRow(row, path: path))
+			family then try addFamily(families, row: row, path: path)
+			parameter then try addParameter(families, row: row, path: path)
+			raw then try addRaw(fs, row: row, path: path)
+		end 'kind'
 	end 'rows'
 end 'parseFunctions'
+
+// addFamily adds a family row, whose name no family row above it has.
+function addFamily(mutates families Families, row tsv.Row, path String) throws FunctionError
+	for each in families 'families'
+		if each.name == row.column(1) then throw FunctionError.familyTwice(path.clone(), line: row.line, name: row.column(1))
+	end 'families'
+	families.push(Family.fromRow(row))
+end 'addFamily'
+
+// addParameter adds a parameter row to the family above it, which has no parameter of its name.
+function addParameter(mutates families Families, row tsv.Row, path String) throws FunctionError
+	if families.count() == 0 then throw FunctionError.strayParameter(path.clone(), line: row.line)
+	var family = families.pop()
+	let param = try FamilyParam.fromRow(row, path: path)
+	for each in family.params 'params'
+		if each.name == param.name then throw FunctionError.parameterTwice(path.clone(), line: row.line, name: param.name.clone())
+	end 'params'
+	family.params.push(param)
+	families.push(family)
+end 'addParameter'
+
+// addRaw adds a raw row to the function row above it, which has none.
+function addRaw(mutates fs Functions, row tsv.Row, path String) throws FunctionError
+	if fs.count() == 0 or fs.last().raw then throw FunctionError.strayRaw(path.clone(), line: row.line)
+	let hidden = try row.choice(3, first: hiddenWord, second: tsv.noneCell) otherwise (error) 'hidden'
+		throw FunctionError.cell(path.clone(), error: error)
+	end 'hidden'
+	var f = fs.pop()
+	f.raw = true
+	f.rawSurface = Surface.fromRow(row, at: 1)
+	f.rawHidden = hidden
+	fs.push(f)
+end 'addRaw'

@@ -6,8 +6,6 @@ let conditionNames = ["overflow", "noOverflow", "below", "aboveEqual", "equal", 
 // reservedRegisters are the stack and frame pointers, which no value is given and no form fixes.
 let reservedRegisters = ["rsp", "rbp"]
 
-let effectNames = ["setsFlags", "readsFlags", "readsMemory", "writesMemory"]
-
 // check refuses a table that has no encoding.
 function check(t Table) throws Problem
 	var seen = StringArray.create(0)
@@ -59,30 +57,30 @@ function checkForm(f Form) throws Problem
 	var conds = 0 as Count
 	var immediates = 0 as Count
 	for o in f.operands 'ops'
-		if o.field == Field.reg then inReg = try inReg + 1 otherwise panic("x64: a count past a word")
-		if o.field == Field.rm then inRM = try inRM + 1 otherwise panic("x64: a count past a word")
-		if o.field == Field.opcode then inOpcode = try inOpcode + 1 otherwise panic("x64: a count past a word")
-		if o.field == Field.vvvv then inVvvv = try inVvvv + 1 otherwise panic("x64: a count past a word")
-		if o.field == Field.vvvv and (o.kind != Kind.reg or o.byteReg) then throw Problem.at(line, what: "{f.name}: the vvvv field holds a register and nothing else")
+		if o.isIn(Field.reg) then inReg = try inReg + 1 otherwise panic("x64: a count past a word")
+		if o.isIn(Field.rm) then inRM = try inRM + 1 otherwise panic("x64: a count past a word")
+		if o.isIn(Field.opcode) then inOpcode = try inOpcode + 1 otherwise panic("x64: a count past a word")
+		if o.isIn(Field.vvvv) then inVvvv = try inVvvv + 1 otherwise panic("x64: a count past a word")
+		if o.isIn(Field.vvvv) and (o.kind != Kind.reg or o.byteReg) then throw Problem.at(line, what: "{f.name}: the vvvv field holds a register and nothing else")
 		if o.kind == Kind.cond 'cond'
 			conds = try conds + 1 otherwise panic("x64: a count past a word")
 		end 'cond' else if isImmediate(o.kind) or o.kind == Kind.rel32 'immediate'
 			immediates = try immediates + 1 otherwise panic("x64: a count past a word")
 		end 'immediate'
-		if o.kind == Kind.reg and o.field == Field.none then throw Problem.at(line, what: "{f.name}: register {o.name} is in no field")
-		if o.kind != Kind.reg and o.field != Field.none and o.kind != Kind.mem and o.kind != Kind.memIndex and o.kind != Kind.rip then throw Problem.at(line, what: "{f.name}: operand {o.name} is not a register and is in a field")
+		if o.kind == Kind.reg and not o.field.isSome() then throw Problem.at(line, what: "{f.name}: register {o.name} is in no field")
+		if o.kind != Kind.reg and o.field.isSome() and o.kind != Kind.mem and o.kind != Kind.memIndex and o.kind != Kind.rip then throw Problem.at(line, what: "{f.name}: operand {o.name} is not a register and is in a field")
 		if o.kind == Kind.memIndex 'index'
 			_ = try scaleBits(o.scale, line: line)
 		end 'index' else if o.scale != 0 'scale'
 			throw Problem.at(line, what: "{f.name}: operand {o.name} has a scale and no index")
 		end 'scale'
-		if o.vector and (o.kind != Kind.reg or o.byteReg or o.field == Field.opcode) then throw Problem.at(line, what: "{f.name}: an xmm register is a register in the reg or r/m field, and never a byte register")
+		if o.vector and (o.kind != Kind.reg or o.byteReg or o.isIn(Field.opcode)) then throw Problem.at(line, what: "{f.name}: an xmm register is a register in the reg or r/m field, and never a byte register")
 	end 'ops'
 	if inReg > 1 or inRM > 1 or inOpcode > 1 or inVvvv > 1 or conds > 1 or immediates > 1 then throw Problem.at(line, what: "{f.name} has two operands in one place")
 	try checkVex(f, inVvvv: inVvvv > 0, inOpcode: inOpcode > 0)
-	if f.modrm == ModRm.none and inReg + inRM > 0 then throw Problem.at(line, what: "{f.name} has no ModRM byte for its operands")
-	if f.modrm == ModRm.operands and (inReg != 1 or inRM != 1) then throw Problem.at(line, what: "{f.name} needs one operand in the reg field and one in r/m")
-	if f.modrm == ModRm.digit then try checkDigit(f, inReg: inReg, inRM: inRM)
+	if not f.modrm.isSome() and inReg + inRM > 0 then throw Problem.at(line, what: "{f.name} has no ModRM byte for its operands")
+	if f.hasModRm(ModRm.operands) and (inReg != 1 or inRM != 1) then throw Problem.at(line, what: "{f.name} needs one operand in the reg field and one in r/m")
+	if f.hasModRm(ModRm.digit) then try checkDigit(f, inReg: inReg, inRM: inRM)
 	if inOpcode + conds > 1 then throw Problem.at(line, what: "{f.name} adds two operands to its opcode")
 end 'checkForm'
 
@@ -94,7 +92,7 @@ end 'checkDigit'
 // checkVex refuses a VEX form that the prefix cannot say.
 function checkVex(f Form, inVvvv bool, inOpcode bool) throws Problem
 	let line = f.line
-	if not f.vexed 'legacy'
+	if not f.vex.isSome() 'legacy'
 		if inVvvv then throw Problem.at(line, what: "{f.name} has an operand in the vvvv field and no VEX prefix")
 		return
 	end 'legacy'
@@ -121,9 +119,9 @@ function checkAlloc(t Table, f Form) throws Problem
 	if f.commutes and (not reuses(f) or machineOperands(f) != maxMachineOperands) then throw Problem.at(line, what: "{f.name} commutes but is no two-address form with two uses")
 	var defs = 0 as Count
 	for o in f.operands 'ops'
-		if o.kind == Kind.reg and o.access == Access.none then throw Problem.at(line, what: "{f.name}: register {o.name} says nothing of whether it is read or written")
-		if o.kind != Kind.reg and o.access != Access.none then throw Problem.at(line, what: "{f.name}: {o.name} is no register and has an access")
-		if o.access == Access.write or o.access == Access.readWrite then defs = try defs + 1 otherwise panic("x64: a count past a word")
+		if o.kind == Kind.reg and not o.access.isSome() then throw Problem.at(line, what: "{f.name}: register {o.name} says nothing of whether it is read or written")
+		if o.kind != Kind.reg and o.access.isSome() then throw Problem.at(line, what: "{f.name}: {o.name} is no register and has an access")
+		if isa.writes(o.access) then defs = try defs + 1 otherwise panic("x64: a count past a word")
 	end 'ops'
 	if defs > 1 then throw Problem.at(line, what: "{f.name} writes two register operands, and a machine instruction defines one")
 	if machineOperands(f) > maxMachineOperands then throw Problem.at(line, what: "{f.name} has more register operands than a machine instruction holds")
@@ -218,26 +216,19 @@ function checkSequence(t Table, s Sequence) throws Problem
 	end 'steps'
 end 'checkSequence'
 
-function effectOf(f Form, i Count) returns bool
-	if i == 0 then return f.effects.setsFlags
-	if i == 1 then return f.effects.readsFlags
-	if i == 2 then return f.effects.readsMemory
-	return f.effects.writesMemory
-end 'effectOf'
-
 // checkEffects refuses a table in which no form has an effect or every form does, which says that a column is wrong.
 function checkEffects(t Table) throws Problem
-	for (i, name) in effectNames.enumerated() 'effects'
+	for effect in isa.Effect.allCases 'effects'
 		var any = false
 		var all = true
 		for f in t.forms 'forms'
-			if effectOf(f, i: i as Count) 'has'
+			if f.effects.has(effect) 'has'
 				any = true
 			end 'has' else 'lacks'
 				all = false
 			end 'lacks'
 		end 'forms'
-		if not any or all then throw Problem.at(0, what: "{name} is true of no form or of every form")
+		if not any or all then throw Problem.at(0, what: "{effect.name} is true of no form or of every form")
 	end 'effects'
 end 'checkEffects'
 
