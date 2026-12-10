@@ -780,6 +780,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-10 | 515a6dc3 | ChaCha has one stream for both architectures, a built-in row says when a call never returns, and --explain-inline and --emit-ir cover the runtime | 230824 | 2798 | 2925 | 2899 | 10320682 | 962.6 | 996.8 | desky x64-windows |  | 1886 |
 | 2026-12-10 | 728fc2fe | test and spec-test list what each project and spec file is; a run of a directory of other projects' tests is refused | 231144 | 1986 | 2073 | 1989 | 10145004 | 960.8 | — | joyces-macbook-pro.local arm64-macos |  | 1210 |
 | 2026-12-10 | 693a318f | The runtime has one exitProcess, so its panics and fatal errors never come back by inference | 231140 | 2994 | 2822 | 2832 | 10332074 | 963.8 | 995.7 | desky x64-windows |  | 1875 |
+| 2026-12-10 | a1712d18 | test --json names failedAt, the operation of a test's body whose failure ended the test | 231186 | 2003 | 1986 | 2001 | 10145900 | 962.6 | — | joyces-macbook-pro.local arm64-macos |  | 1211 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
