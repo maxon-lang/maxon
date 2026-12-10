@@ -153,6 +153,14 @@ release's version as its heading when the release is cut.
   no error still takes every error.
   Fix: bind the call first, `let n = try parse(s)`, then `try n as Byte otherwise …`; or handle it on its own,
   `try (try parse(s) otherwise 0) as Byte otherwise …`.
+- `Math.sin`, `Math.cos` and `Math.tan` compute as Go's `math` does: an argument past π/4 is reduced modulo π/4, by
+  Cody–Waite below 2^29 and Payne–Hanek above, and the remainder takes Go's polynomial kernels, where they subtracted 2π
+  once per turn and summed a Taylor series over [-π, π]. Their results differ in the last bits, most past π/4 (sin(π) is
+  1.2246467991473515e-16 where it was -1.7e-13), and come back in constant time at any magnitude. ±inf, and a finite
+  argument past about 2^55, never returned; ±inf and NaN now give NaN. `tan` gives the tangent of the double nearest an
+  odd multiple of π/2 where it gave ±1e9 for a cosine of 0.
+  Fix: update an expected output or a test that pinned the digits of a sine, cosine or tangent, and a test of `tan` that
+  expected ±1e9.
 
 ### Fixed
 

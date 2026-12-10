@@ -313,9 +313,9 @@ It prints a number from 0 to 5.
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `Math.sin(x FullRangeFloat)` | `FullRangeFloat` | Sine of radians. |
-| `Math.cos(x FullRangeFloat)` | `FullRangeFloat` | Cosine of radians. |
-| `Math.tan(x FullRangeFloat)` | `FullRangeFloat` | Tangent of radians. |
+| `Math.sin(x FullRangeFloat)` | `FullRangeFloat` | Sine of radians, as Go's `math.Sin` computes it: an argument past π/4 is reduced modulo π/4, by Cody–Waite below 2^29 and Payne–Hanek above, in constant time at any magnitude, and the remainder takes Go's polynomial kernels; ±inf and NaN give NaN. |
+| `Math.cos(x FullRangeFloat)` | `FullRangeFloat` | Cosine of radians, computed as `sin` is; ±inf and NaN give NaN. |
+| `Math.tan(x FullRangeFloat)` | `FullRangeFloat` | Tangent of radians, reduced as `sin` is, with Go's rational kernel of the remainder; ±inf and NaN give NaN. |
 | `Math.atan(z FullRangeFloat)` | `FullRangeFloat` | Arc tangent. |
 | `Math.atan2(y FullRangeFloat, x FullRangeFloat)` | `FullRangeFloat` | The angle of `(x, y)`, in `[-π, π]`. |
 | `Math.exp(x FullRangeFloat)` | `FullRangeFloat` | e raised to `x`. |
