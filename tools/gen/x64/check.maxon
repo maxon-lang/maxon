@@ -1,18 +1,14 @@
 // The check that refuses a table with no encoding.
 
-// conditionNames are the conditions of the machine IR, the cases of MCond in order.
-let conditionNames = ["overflow", "noOverflow", "below", "aboveEqual", "equal", "notEqual", "belowEqual", "above", "sign", "noSign", "parity", "noParity", "less", "greaterEqual", "lessEqual", "greater"]
-
-// reservedRegisters are the stack and frame pointers, which no value is given and no form fixes.
-let reservedRegisters = ["rsp", "rbp"]
-
 // check refuses a table that has no encoding.
-function check(t Table) throws Problem
+function check(t Table) throws insn.Problem
 	var seen = StringArray.create(0)
+	var effects = insn.EffectsSeen.start()
 	for f in t.forms 'forms'
-		try claim(seen, name: f.name, line: f.line)
+		try claim(seen, name: f.core.name, line: f.core.line)
 		try checkForm(f)
 		try checkAlloc(t, f: f)
+		effects.add(f.core.effects)
 	end 'forms'
 	for c in t.choices 'choices'
 		try claim(seen, name: c.name, line: c.line)
@@ -22,13 +18,13 @@ function check(t Table) throws Problem
 		try claim(seen, name: s.name, line: s.line)
 		try checkSequence(t, s: s)
 	end 'sequences'
-	try checkEffects(t)
+	try effects.check(arch)
 	try checkConditions(t)
 	try checkTwins(t)
 end 'check'
 
-function claim(mutates seen StringArray, name String, line Count) throws Problem
-	if seen.contains(name) then throw Problem.at(line, what: "{name} is declared twice")
+function claim(mutates seen StringArray, name String, line Count) throws insn.Problem
+	if seen.contains(name) then throw insn.Problem.at(arch, line: line, what: "{name} is declared twice")
 	seen.push(name.clone())
 end 'claim'
 
@@ -38,18 +34,18 @@ function hexText(v FullRangeInt) returns String
 	return "{v:X}"
 end 'hexText'
 
-// checkConditions refuses a table whose condition codes are not the machine IR's conditions in order.
-function checkConditions(t Table) throws Problem
-	if t.conditions.count() != conditionNames.count() then throw Problem.at(0, what: "the table has {t.conditions.count()} condition codes and the machine IR {conditionNames.count()} conditions")
+// checkConditions refuses a table whose conditions are not the machine IR's in order, or whose code of a condition is not
+// its case of MCond.
+function checkConditions(t Table) throws insn.Problem
+	try insn.checkConditionNames(arch, conditions: t.conditions)
 	for (i, c) in t.conditions.enumerated() 'conditions'
-		let name = try conditionNames.get(i) otherwise panic("x64: a condition past the machine IR's")
-		if c.name != name or c.code != (try i as FullRangeInt otherwise panic("x64: a condition past a word")) then throw Problem.at(c.line, what: "condition code {c.name} is 0x{hexText(c.code)}, and MCond's case {i} is {name}")
+		if c.code != (try i as FullRangeInt otherwise panic("x64: a condition past a word")) then throw insn.Problem.at(arch, line: c.line, what: "condition code {c.name} is 0x{hexText(c.code)}, and MCond's case {i} is {c.name}")
 	end 'conditions'
 end 'checkConditions'
 
-function checkForm(f Form) throws Problem
-	let line = f.line
-	if f.opcode.count() == 0 then throw Problem.at(line, what: "{f.name} has no opcode")
+function checkForm(f Form) throws insn.Problem
+	let line = f.core.line
+	if f.opcode.count() == 0 then throw insn.Problem.at(arch, line: line, what: "{f.core.name} has no opcode")
 	var inReg = 0 as Count
 	var inRM = 0 as Count
 	var inOpcode = 0 as Count
@@ -61,105 +57,74 @@ function checkForm(f Form) throws Problem
 		if o.isIn(Field.rm) then inRM = try inRM + 1 otherwise panic("x64: a count past a word")
 		if o.isIn(Field.opcode) then inOpcode = try inOpcode + 1 otherwise panic("x64: a count past a word")
 		if o.isIn(Field.vvvv) then inVvvv = try inVvvv + 1 otherwise panic("x64: a count past a word")
-		if o.isIn(Field.vvvv) and (o.kind != Kind.reg or o.byteReg) then throw Problem.at(line, what: "{f.name}: the vvvv field holds a register and nothing else")
+		if o.isIn(Field.vvvv) and (o.kind != Kind.reg or o.byteReg) then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: the vvvv field holds a register and nothing else")
 		if o.kind == Kind.cond 'cond'
 			conds = try conds + 1 otherwise panic("x64: a count past a word")
 		end 'cond' else if isImmediate(o.kind) or o.kind == Kind.rel32 'immediate'
 			immediates = try immediates + 1 otherwise panic("x64: a count past a word")
 		end 'immediate'
-		if o.kind == Kind.reg and not o.field.isSome() then throw Problem.at(line, what: "{f.name}: register {o.name} is in no field")
-		if o.kind != Kind.reg and o.field.isSome() and o.kind != Kind.mem and o.kind != Kind.memIndex and o.kind != Kind.rip then throw Problem.at(line, what: "{f.name}: operand {o.name} is not a register and is in a field")
+		if o.kind == Kind.reg and not o.field.isSome() then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: register {o.name} is in no field")
+		if o.kind != Kind.reg and o.field.isSome() and o.kind != Kind.mem and o.kind != Kind.memIndex and o.kind != Kind.rip then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: operand {o.name} is not a register and is in a field")
 		if o.kind == Kind.memIndex 'index'
 			_ = try scaleBits(o.scale, line: line)
 		end 'index' else if o.scale != 0 'scale'
-			throw Problem.at(line, what: "{f.name}: operand {o.name} has a scale and no index")
+			throw insn.Problem.at(arch, line: line, what: "{f.core.name}: operand {o.name} has a scale and no index")
 		end 'scale'
-		if o.vector and (o.kind != Kind.reg or o.byteReg or o.isIn(Field.opcode)) then throw Problem.at(line, what: "{f.name}: an xmm register is a register in the reg or r/m field, and never a byte register")
+		if o.vector and (o.kind != Kind.reg or o.byteReg or o.isIn(Field.opcode)) then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: an xmm register is a register in the reg or r/m field, and never a byte register")
 	end 'ops'
-	if inReg > 1 or inRM > 1 or inOpcode > 1 or inVvvv > 1 or conds > 1 or immediates > 1 then throw Problem.at(line, what: "{f.name} has two operands in one place")
+	if inReg > 1 or inRM > 1 or inOpcode > 1 or inVvvv > 1 or conds > 1 or immediates > 1 then throw insn.Problem.at(arch, line: line, what: "{f.core.name} has two operands in one place")
 	try checkVex(f, inVvvv: inVvvv > 0, inOpcode: inOpcode > 0)
-	if not f.modrm.isSome() and inReg + inRM > 0 then throw Problem.at(line, what: "{f.name} has no ModRM byte for its operands")
-	if f.hasModRm(ModRm.operands) and (inReg != 1 or inRM != 1) then throw Problem.at(line, what: "{f.name} needs one operand in the reg field and one in r/m")
+	if not f.modrm.isSome() and inReg + inRM > 0 then throw insn.Problem.at(arch, line: line, what: "{f.core.name} has no ModRM byte for its operands")
+	if f.hasModRm(ModRm.operands) and (inReg != 1 or inRM != 1) then throw insn.Problem.at(arch, line: line, what: "{f.core.name} needs one operand in the reg field and one in r/m")
 	if f.hasModRm(ModRm.digit) then try checkDigit(f, inReg: inReg, inRM: inRM)
-	if inOpcode + conds > 1 then throw Problem.at(line, what: "{f.name} adds two operands to its opcode")
+	if inOpcode + conds > 1 then throw insn.Problem.at(arch, line: line, what: "{f.core.name} adds two operands to its opcode")
 end 'checkForm'
 
-function checkDigit(f Form, inReg Count, inRM Count) throws Problem
-	if inReg != 0 or inRM != 1 then throw Problem.at(f.line, what: "{f.name} needs one operand in r/m and none in reg")
-	if f.digit >= lowRegisters then throw Problem.at(f.line, what: "{f.name} has the digit {f.digit}")
+function checkDigit(f Form, inReg Count, inRM Count) throws insn.Problem
+	if inReg != 0 or inRM != 1 then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} needs one operand in r/m and none in reg")
+	if f.digit >= lowRegisters then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} has the digit {f.digit}")
 end 'checkDigit'
 
 // checkVex refuses a VEX form that the prefix cannot say.
-function checkVex(f Form, inVvvv bool, inOpcode bool) throws Problem
-	let line = f.line
+function checkVex(f Form, inVvvv bool, inOpcode bool) throws insn.Problem
+	let line = f.core.line
 	if not f.vex.isSome() 'legacy'
-		if inVvvv then throw Problem.at(line, what: "{f.name} has an operand in the vvvv field and no VEX prefix")
+		if inVvvv then throw insn.Problem.at(arch, line: line, what: "{f.core.name} has an operand in the vvvv field and no VEX prefix")
 		return
 	end 'legacy'
-	if f.prefix.count() != 0 or f.opcode.count() != 1 then throw Problem.at(line, what: "{f.name} is a VEX form: its prefix and escape are the VEX prefix's, and its opcode is one byte")
-	if inOpcode then throw Problem.at(line, what: "{f.name} is a VEX form with a register in its opcode")
-	if f.mergesDest and (inVvvv or not hasField(f, field: Field.reg)) then throw Problem.at(line, what: "{f.name} merges into its destination: its vvvv field is the register of its reg field, and it has no vvvv operand")
-	if hasKind(f, kind: Kind.cond) then throw Problem.at(line, what: "{f.name} is a VEX form with a condition in its opcode")
+	if f.prefix.count() != 0 or f.opcode.count() != 1 then throw insn.Problem.at(arch, line: line, what: "{f.core.name} is a VEX form: its prefix and escape are the VEX prefix's, and its opcode is one byte")
+	if inOpcode then throw insn.Problem.at(arch, line: line, what: "{f.core.name} is a VEX form with a register in its opcode")
+	if f.mergesDest and (inVvvv or not hasField(f, field: Field.reg)) then throw insn.Problem.at(arch, line: line, what: "{f.core.name} merges into its destination: its vvvv field is the register of its reg field, and it has no vvvv operand")
+	if hasKind(f, kind: Kind.cond) then throw insn.Problem.at(arch, line: line, what: "{f.core.name} is a VEX form with a condition in its opcode")
 end 'checkVex'
 
-// registerNumber is a register's number in the allocator's register file: the general registers, then the xmm ones.
-function registerNumber(t Table, name String, line Count) returns Count throws Problem
-	for (i, r) in t.registers.enumerated() 'general'
-		if r == name then return i
-	end 'general'
-	for (i, r) in t.vectorRegisters.enumerated() 'vector'
-		if r == name then return try t.registers.count() + i otherwise panic("x64: a register past a word")
-	end 'vector'
-	throw Problem.at(line, what: "{name} is no register")
-end 'registerNumber'
-
 // checkAlloc refuses a form whose allocation columns contradict its operands or one another.
-function checkAlloc(t Table, f Form) throws Problem
-	let line = f.line
-	if f.commutes and (not reuses(f) or machineOperands(f) != maxMachineOperands) then throw Problem.at(line, what: "{f.name} commutes but is no two-address form with two uses")
-	var defs = 0 as Count
+function checkAlloc(t Table, f Form) throws insn.Problem
+	let line = f.core.line
+	if f.commutes and (not f.core.reuses() or f.core.machineOperands() != insn.maxMachineOperands) then throw insn.Problem.at(arch, line: line, what: "{f.core.name} commutes but is no two-address form with two uses")
 	for o in f.operands 'ops'
-		if o.kind == Kind.reg and not o.access.isSome() then throw Problem.at(line, what: "{f.name}: register {o.name} says nothing of whether it is read or written")
-		if o.kind != Kind.reg and o.access.isSome() then throw Problem.at(line, what: "{f.name}: {o.name} is no register and has an access")
-		if isa.writes(o.access) then defs = try defs + 1 otherwise panic("x64: a count past a word")
+		if o.kind == Kind.reg and not o.access.isSome() then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: register {o.name} says nothing of whether it is read or written")
+		if o.kind != Kind.reg and o.access.isSome() then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: {o.name} is no register and has an access")
 	end 'ops'
-	if defs > 1 then throw Problem.at(line, what: "{f.name} writes two register operands, and a machine instruction defines one")
-	if machineOperands(f) > maxMachineOperands then throw Problem.at(line, what: "{f.name} has more register operands than a machine instruction holds")
-	if f.call and f.ret then throw Problem.at(line, what: "{f.name} is both a call and a return")
-	try checkFixed(t, f: f, set: f.fixedUses)
-	try checkFixed(t, f: f, set: f.fixedDefs)
-	try checkFixed(t, f: f, set: f.clobbers)
-	for r in f.fixedDefs 'defs'
-		if f.clobbers.contains(r) then throw Problem.at(line, what: "{f.name} both gives a result in {r} and clobbers it")
-	end 'defs'
+	try f.core.checkAlloc(arch, file: t.file, remedy: "")
 	if hasPatchField(f) 'patched'
 		for o in f.operands 'ops'
-			if isImmediate(o.kind) then throw Problem.at(line, what: "{f.name} has an immediate after the field a reference patches")
+			if isImmediate(o.kind) then throw insn.Problem.at(arch, line: line, what: "{f.core.name} has an immediate after the field a reference patches")
 		end 'ops'
 	end 'patched'
 end 'checkAlloc'
 
-function checkFixed(t Table, f Form, set StringArray) throws Problem
-	var seen = StringArray.create(0)
-	for r in set 'regs'
-		_ = try registerNumber(t, name: r, line: f.line)
-		if reservedRegisters.contains(r) then throw Problem.at(f.line, what: "{f.name} fixes {r}, which holds the stack or the frame")
-		if seen.contains(r) then throw Problem.at(f.line, what: "{f.name} names {r} twice in one column")
-		seen.push(r.clone())
-	end 'regs'
-end 'checkFixed'
-
 // immediateKindOf is the kind of the one immediate of a form.
-function immediateKindOf(f Form, line Count) returns Kind throws Problem
+function immediateKindOf(f Form, line Count) returns Kind throws insn.Problem
 	for o in f.operands 'ops'
 		if isImmediate(o.kind) then return o.kind
 	end 'ops'
-	throw Problem.at(line, what: "form {f.name} has no immediate")
+	throw insn.Problem.at(arch, line: line, what: "form {f.core.name} has no immediate")
 end 'immediateKindOf'
 
 // immediateKind is the kind of the widest immediate of a choice's alternatives. An unsigned doubleword is not held by a
 // signed one, so it makes the choice take a quadword.
-function immediateKind(t Table, c Choice) returns Kind throws Problem
+function immediateKind(t Table, c Choice) returns Kind throws insn.Problem
 	var widest = Kind.imm8
 	for name in c.alternatives 'alternatives'
 		let k = try immediateKindOf(try formByName(t.forms, name: name, line: c.line), line: c.line)
@@ -177,31 +142,31 @@ function withoutImmediate(ops Operands) returns Operands
 	return out
 end 'withoutImmediate'
 
-function checkChoice(t Table, c Choice) throws Problem
+function checkChoice(t Table, c Choice) throws insn.Problem
 	let line = c.line
-	if c.alternatives.count() < 2 then throw Problem.at(line, what: "choice {c.name} has fewer than two alternatives")
+	if c.alternatives.count() < 2 then throw insn.Problem.at(arch, line: line, what: "choice {c.name} has fewer than two alternatives")
 	let first = try formByName(t.forms, name: c.alternatives.get(0), line: line)
 	let want = try immediateKind(t, c: c)
 	let firstParams = paramsOf(withoutImmediate(first.operands))
 	for (i, name) in c.alternatives.enumerated() 'alternatives'
 		let f = try formByName(t.forms, name: name, line: line)
-		if not sameParams(paramsOf(withoutImmediate(f.operands)), b: firstParams) then throw Problem.at(line, what: "choice {c.name}: {name} takes other operands than {first.name}")
+		if not sameParams(paramsOf(withoutImmediate(f.operands)), b: firstParams) then throw insn.Problem.at(arch, line: line, what: "choice {c.name}: {name} takes other operands than {first.core.name}")
 		let k = try immediateKindOf(f, line: line)
-		if i == c.alternatives.count() - 1 and k != want then throw Problem.at(line, what: "choice {c.name}: its last alternative {name} does not hold every value of the choice")
+		if i == c.alternatives.count() - 1 and k != want then throw insn.Problem.at(arch, line: line, what: "choice {c.name}: its last alternative {name} does not hold every value of the choice")
 	end 'alternatives'
 end 'checkChoice'
 
-function checkSequence(t Table, s Sequence) throws Problem
+function checkSequence(t Table, s Sequence) throws insn.Problem
 	let line = s.line
 	let own = paramsOf(s.operands)
 	for st in s.steps 'steps'
 		let f = try formByName(t.forms, name: st.form, line: line)
 		let ps = paramsOf(f.operands)
-		if ps.count() != st.args.count() then throw Problem.at(line, what: "sequence {s.name}: {st.form} takes {ps.count()} arguments, not {st.args.count()}")
+		if ps.count() != st.args.count() then throw insn.Problem.at(arch, line: line, what: "sequence {s.name}: {st.form} takes {ps.count()} arguments, not {st.args.count()}")
 		for (i, a) in st.args.enumerated() 'args'
 			let p = try ps.get(i) otherwise panic("x64: an argument past the parameters")
-			if t.registers.contains(a) 'register'
-				if p.ty != typeRegister then throw Problem.at(line, what: "sequence {s.name}: {a} is not a register argument of {st.form}")
+			if t.file.general.contains(a) 'register'
+				if p.ty != typeRegister then throw insn.Problem.at(arch, line: line, what: "sequence {s.name}: {a} is not a register argument of {st.form}")
 				continue 'args'
 			end 'register'
 			var found = false
@@ -211,57 +176,41 @@ function checkSequence(t Table, s Sequence) throws Problem
 					break 'own'
 				end 'named'
 			end 'own'
-			if not found then throw Problem.at(line, what: "sequence {s.name}: {a} is no parameter of the sequence of the type {p.ty}")
+			if not found then throw insn.Problem.at(arch, line: line, what: "sequence {s.name}: {a} is no parameter of the sequence of the type {p.ty}")
 		end 'args'
 	end 'steps'
 end 'checkSequence'
 
-// checkEffects refuses a table in which no form has an effect or every form does, which says that a column is wrong.
-function checkEffects(t Table) throws Problem
-	for effect in isa.Effect.allCases 'effects'
-		var any = false
-		var all = true
-		for f in t.forms 'forms'
-			if f.effects.has(effect) 'has'
-				any = true
-			end 'has' else 'lacks'
-				all = false
-			end 'lacks'
-		end 'forms'
-		if not any or all then throw Problem.at(0, what: "{effect.name} is true of no form or of every form")
-	end 'effects'
-end 'checkEffects'
-
 // checkTwins refuses a twin that does not stand where its legacy form does.
-function checkTwins(t Table) throws Problem
+function checkTwins(t Table) throws insn.Problem
 	for f in t.forms 'forms'
 		let name = try vexTwinName(f)
 		if name == "" then continue 'forms'
-		let tw = try formByName(t.forms, name: name, line: f.line)
-		if machineOperands(f) != machineOperands(tw) or vectorMask(f) != vectorMask(tw) then throw Problem.at(f.line, what: "{f.name} and its twin {name} have other register operands")
-		if not f.effects.same(tw.effects) or f.fixedUses != tw.fixedUses or f.fixedDefs != tw.fixedDefs or f.clobbers != tw.clobbers then throw Problem.at(f.line, what: "{f.name} and its twin {name} have other effects")
-		if reuses(tw) or tw.commutes then throw Problem.at(f.line, what: "the twin {name} of {f.name} reuses a register, which a VEX form has no need to")
-		if hasDef(f) != hasDef(tw) then throw Problem.at(f.line, what: "{f.name} and its twin {name} do not both define a register")
+		let tw = try formByName(t.forms, name: name, line: f.core.line)
+		if f.core.machineOperands() != tw.core.machineOperands() or f.core.vectorMask() != tw.core.vectorMask() then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} and its twin {name} have other register operands")
+		if not f.core.effects.same(tw.core.effects) or f.core.fixedUses != tw.core.fixedUses or f.core.fixedDefs != tw.core.fixedDefs or f.core.clobbers != tw.core.clobbers then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} and its twin {name} have other effects")
+		if tw.core.reuses() or tw.commutes then throw insn.Problem.at(arch, line: f.core.line, what: "the twin {name} of {f.core.name} reuses a register, which a VEX form has no need to")
+		if f.core.hasDef() != tw.core.hasDef() then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} and its twin {name} do not both define a register")
 	end 'forms'
 	try checkLegacyOnly(t)
 	try checkWide(t)
 end 'checkTwins'
 
 // checkLegacyOnly refuses a table whose xmm forms with no VEX encoding are other than the SHA extensions', which alone have none.
-function checkLegacyOnly(t Table) throws Problem
+function checkLegacyOnly(t Table) throws insn.Problem
 	for f in t.forms 'forms'
 		let isSha = f.mnemonic.startsWith("sha")
-		if f.legacyOnly and not isSha then throw Problem.at(f.line, what: "{f.name} is legacy only and is no SHA form")
-		if isSha and not f.legacyOnly then throw Problem.at(f.line, what: "{f.name} is a SHA form and has a twin")
+		if f.legacyOnly and not isSha then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} is legacy only and is no SHA form")
+		if isSha and not f.legacyOnly then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} is a SHA form and has a twin")
 	end 'forms'
 end 'checkLegacyOnly'
 
 // checkWide refuses a wide row that names a form with no twin, or one that reads the read-only data, whose vectors are 16 bytes.
-function checkWide(t Table) throws Problem
+function checkWide(t Table) throws insn.Problem
 	for (i, name) in t.wide.enumerated() 'wide'
 		let line = try t.wideLines.get(i) otherwise panic("x64: a wide row with no line")
 		let f = try formByName(t.forms, name: name, line: line)
-		if not hasTwin(f) then throw Problem.at(line, what: "{name} is named by wideLegacy and has no twin to have a 256-bit counterpart of")
-		if hasKind(f, kind: Kind.rip) then throw Problem.at(line, what: "{name} is named by wideLegacy and reads the read-only data, whose vectors are 16 bytes")
+		if not hasTwin(f) then throw insn.Problem.at(arch, line: line, what: "{name} is named by wideLegacy and has no twin to have a 256-bit counterpart of")
+		if hasKind(f, kind: Kind.rip) then throw insn.Problem.at(arch, line: line, what: "{name} is named by wideLegacy and reads the read-only data, whose vectors are 16 bytes")
 	end 'wide'
 end 'checkWide'

@@ -1446,7 +1446,7 @@ instruction set has, is 512 (arm64's range starts there).
 
 The allocation columns are what the machine IR asks of a form (see "The machine IR"), and the generator refuses a table in
 which they contradict the operands: a register operand with no access, two written operands, more than three register operands
-in machine order, a fixed `rsp` or `rbp`, a register both a result and a clobber, an immediate after a field a reference
+in machine order, a fixed register that `targets.tsv` reserves (`rsp` and `rbp`), a register both a result and a clobber, an immediate after a field a reference
 patches, or a form marked commutative that is not two-address with two uses. The table gives them to the other generators as
 an instruction set (`tools/gen/x64`'s `instructionSet`, an `isa.InstructionSet`): its forms' constraints, the shapes a selection rule names, and the forms
 the target-neutral passes write (its jump, its trap, its system call, the exclusive or of each class and the moves between

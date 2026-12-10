@@ -1,16 +1,13 @@
 // The check that refuses a table with no encoding.
 
-// conditionNames are the conditions of the machine IR, the cases of MCond in order.
-let conditionNames = ["overflow", "noOverflow", "below", "aboveEqual", "equal", "notEqual", "belowEqual", "above", "sign", "noSign", "parity", "noParity", "less", "greaterEqual", "lessEqual", "greater"]
-
 // alwaysCode is the first of the codes al and nv, which test nothing and have no opposite for cset to invert to.
 let alwaysCode = 0xE
 
-// formRange is how many FormIDs each instruction set has, and formBase the FormID of arm64's first form: its forms are
-// the range of FormIDs after x64's.
-let formRange = 512
-
+// formBase is the FormID of arm64's first form: its forms are the range of FormIDs after x64's.
 let formBase = 512
+
+// directRemedy is what the refusal of a form that no machine instruction holds says to do.
+let directRemedy = ": make it direct"
 
 // regBits is the width of a register's field.
 let regBits = 5
@@ -25,24 +22,23 @@ let immloBits = 2
 
 let immhiAt = 5
 
-// maxMachineOperands is how many register operands a machine instruction has room for (its a, b and c).
-let maxMachineOperands = 3
-
 let wordBits = 32
 
 // check refuses a table that has no encoding.
-function check(t Table) throws Problem
+function check(t Table) throws insn.Problem
 	var seen = StringArray.create(0)
+	var effects = insn.EffectsSeen.start()
 	for f in t.forms 'forms'
-		if seen.contains(f.name) then throw Problem.at(f.line, what: "{f.name} is declared twice")
-		seen.push(f.name.clone())
+		if seen.contains(f.core.name) then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} is declared twice")
+		seen.push(f.core.name.clone())
 		try checkForm(f)
 		try checkFixup(f)
-		if not f.direct then try checkAlloc(t, f: f)
+		if not f.direct then try f.core.checkAlloc(arch, file: t.file, remedy: directRemedy)
+		effects.add(f.core.effects)
 	end 'forms'
 	let n = machineForms(t).count()
-	if n > formRange then throw Problem.at(0, what: "arm64 has {n} forms, past the {formRange} FormIDs of an instruction set")
-	try checkEffects(t)
+	if n > isa.formRange then throw insn.Problem.at(arch, line: 0, what: "arm64 has {n} forms, past the {isa.formRange} FormIDs of an instruction set")
+	try effects.check(arch)
 	try checkConditions(t)
 end 'check'
 
@@ -56,18 +52,16 @@ function machineForms(t Table) returns Forms
 end 'machineForms'
 
 // checkConditions refuses a table whose conditions are not the machine IR's in order, or whose code cset cannot invert.
-function checkConditions(t Table) throws Problem
-	if t.conditions.count() != conditionNames.count() then throw Problem.at(0, what: "the table has {t.conditions.count()} conditions and the machine IR {conditionNames.count()}")
-	for (i, c) in t.conditions.enumerated() 'conditions'
-		let name = try conditionNames.get(i) otherwise panic("arm64: a condition past the machine IR's")
-		if c.name != name then throw Problem.at(c.line, what: "condition {i} is {c.name}, and MCond's case {i} is {name}")
-		if c.code < 0 or c.code >= alwaysCode then throw Problem.at(c.line, what: "condition {c.name} has the code {c.code}, which is always or never and has no opposite")
+function checkConditions(t Table) throws insn.Problem
+	try insn.checkConditionNames(arch, conditions: t.conditions)
+	for c in t.conditions 'conditions'
+		if c.code < 0 or c.code >= alwaysCode then throw insn.Problem.at(arch, line: c.line, what: "condition {c.name} has the code {c.code}, which is always or never and has no opposite")
 	end 'conditions'
 end 'checkConditions'
 
 // bitsAt is the mask of a field.
-function bitsAt(at FullRangeInt, width FullRangeInt, line Count) returns tsv.Pattern throws Problem
-	if at < 0 or width <= 0 or at > wordBits - width then throw Problem.at(line, what: "a field of {width} bits at {at} is not in a word")
+function bitsAt(at FullRangeInt, width FullRangeInt, line Count) returns tsv.Pattern throws insn.Problem
+	if at < 0 or width <= 0 or at > wordBits - width then throw insn.Problem.at(arch, line: line, what: "a field of {width} bits at {at} is not in a word")
 	return (((1 as tsv.Pattern) shl width) - 1) shl at
 end 'bitsAt'
 
@@ -82,10 +76,10 @@ function isUnits(k Kind) returns bool
 end 'isUnits'
 
 // fieldMask is the mask of an operand's field, none for a word, which only the ladder has.
-function fieldMask(f Form, o Operand) returns tsv.Pattern throws Problem
-	let line = f.line
+function fieldMask(f Form, o Operand) returns tsv.Pattern throws insn.Problem
+	let line = f.core.line
 	if o.kind == Kind.reg 'reg'
-		if o.width != regBits or not o.access.isSome() then throw Problem.at(line, what: "{f.name}: register {o.name} has no 5-bit field or no access")
+		if o.width != regBits or not o.access.isSome() then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: register {o.name} has no 5-bit field or no access")
 		return try bitsAt(o.at, width: o.width, line: line)
 	end 'reg'
 	if o.kind == Kind.address 'address'
@@ -93,45 +87,45 @@ function fieldMask(f Form, o Operand) returns tsv.Pattern throws Problem
 		return low or try bitsAt(immhiAt, width: try o.width - immloBits otherwise panic("arm64: a field past a word"), line: line)
 	end 'address'
 	if o.kind == Kind.word 'word'
-		if not isLadder(f) then throw Problem.at(line, what: "{f.name}: a word that no field holds in a form that is not the ladder")
+		if not isLadder(f) then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: a word that no field holds in a form that is not the ladder")
 		return 0
 	end 'word'
 	return try bitsAt(o.at, width: o.width, line: line)
 end 'fieldMask'
 
 // checkForm refuses a form whose fields overlap one another or its opcode's bits, or leave the word.
-function checkForm(f Form) throws Problem
-	let line = f.line
+function checkForm(f Form) throws insn.Problem
+	let line = f.core.line
 	var used = f.opcode
-	if f.name == "" or f.mnemonic == "" then throw Problem.at(line, what: "a form with no name or no mnemonic, opcode 0x{f.opcode:08X}")
+	if f.core.name == "" or f.mnemonic == "" then throw insn.Problem.at(arch, line: line, what: "a form with no name or no mnemonic, opcode 0x{f.opcode:08X}")
 	var patched = 0 as Count
 	var aux = 0 as Count
 	var imm = 0 as Count
 	let last = try f.operands.count() - 1 otherwise 0
 	for (i, o) in f.operands.enumerated() 'ops'
 		let m = try fieldMask(f, o: o)
-		if o.kind != Kind.reg and (o.access.isSome() or o.vector or o.stack) then throw Problem.at(line, what: "{f.name}: {o.name} is no register and has a register's access")
-		if isUnits(o.kind) != (o.scale > 0) then throw Problem.at(line, what: "{f.name}: {o.name} has a scale exactly when its field counts units")
-		if (used and m) != 0 then throw Problem.at(line, what: "{f.name}: the field of {o.name} overlaps the opcode or another field")
+		if o.kind != Kind.reg and (o.access.isSome() or o.vector or o.stack) then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: {o.name} is no register and has a register's access")
+		if isUnits(o.kind) != (o.scale > 0) then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: {o.name} has a scale exactly when its field counts units")
+		if (used and m) != 0 then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: the field of {o.name} overlaps the opcode or another field")
 		used = used or m
 		if isPatched(o.kind) 'patched'
 			patched = try patched + 1 otherwise panic("arm64: a count past a word")
-			if i != last then throw Problem.at(line, what: "{f.name}: the field a reference patches is not its last operand")
+			if i != last then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: the field a reference patches is not its last operand")
 		end 'patched'
 		if o.kind == Kind.disp then aux = try aux + 1 otherwise panic("arm64: a count past a word")
 		if o.kind == Kind.imm or o.kind == Kind.mask or o.kind == Kind.word then imm = try imm + 1 otherwise panic("arm64: a count past a word")
 	end 'ops'
-	if patched > 1 then throw Problem.at(line, what: "{f.name} has two fields a reference patches")
-	if imm > 2 or aux > 2 - imm or (aux > 0 and imm > 1) then throw Problem.at(line, what: "{f.name} has more immediates than the imm and aux of a machine instruction hold")
+	if patched > 1 then throw insn.Problem.at(arch, line: line, what: "{f.core.name} has two fields a reference patches")
+	if imm > 2 or aux > 2 - imm or (aux > 0 and imm > 1) then throw insn.Problem.at(arch, line: line, what: "{f.core.name} has more immediates than the imm and aux of a machine instruction hold")
 end 'checkForm'
 
 // checkFixup refuses a form of the machine IR with a field a reference patches and no fixup, or a fixup of a kind the
 // backend has not, and a fixup of a form that no machine instruction holds or that has no such field.
-function checkFixup(f Form) throws Problem
+function checkFixup(f Form) throws insn.Problem
 	let patched = hasPatchField(f) and not f.direct
-	if patched and f.fixup == "" then throw Problem.at(f.line, what: "{f.name} has a field a reference patches and no fixup row")
-	if not patched and f.fixup != "" then throw Problem.at(f.line, what: "{f.name} has a fixup row and no field a reference patches of a machine instruction")
-	if f.fixup != "" and not fixupKinds.contains(f.fixup) then throw Problem.at(f.line, what: "{f.fixup} is no fixup kind")
+	if patched and f.fixup == "" then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} has a field a reference patches and no fixup row")
+	if not patched and f.fixup != "" then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} has a fixup row and no field a reference patches of a machine instruction")
+	if f.fixup != "" and not fixupKinds.contains(f.fixup) then throw insn.Problem.at(arch, line: f.core.line, what: "{f.fixup} is no fixup kind")
 end 'checkFixup'
 
 // fixupKinds are the kinds of fixup an arm64 form's field takes, cases of the backend's FixupKind.
@@ -139,96 +133,5 @@ let fixupKinds = ["branch26", "branch19", "page21", "pageOffset12", "pageOffset1
 
 // isLadder is whether a form is the ladder: its words are its moves, not an opcode with fields.
 function isLadder(f Form) returns bool
-	return f.name == ladderName
+	return f.core.name == ladderName
 end 'isLadder'
-
-// registerNumber is a register's number in the allocator's register file: the general registers, then the d ones.
-function registerNumber(t Table, name String, line Count) returns Count throws Problem
-	for (i, r) in t.registers.enumerated() 'general'
-		if r == name then return i
-	end 'general'
-	for (i, r) in t.vectorRegisters.enumerated() 'vector'
-		if r == name then return try t.registers.count() + i otherwise panic("arm64: a register past a word")
-	end 'vector'
-	throw Problem.at(line, what: "{archName}: {name} is no register")
-end 'registerNumber'
-
-// checkAlloc refuses a form of the machine IR whose allocation columns contradict its operands or one another.
-function checkAlloc(t Table, f Form) throws Problem
-	let line = f.line
-	var defs = 0 as Count
-	for o in f.operands 'ops'
-		if isa.writes(o.access) then defs = try defs + 1 otherwise panic("arm64: a count past a word")
-	end 'ops'
-	if defs > 1 then throw Problem.at(line, what: "{f.name} writes two register operands, and a machine instruction defines one: make it direct")
-	if machineOperands(f) > maxMachineOperands then throw Problem.at(line, what: "{f.name} has more register operands than a machine instruction holds: make it direct")
-	if f.call and f.ret then throw Problem.at(line, what: "{f.name} is both a call and a return")
-	try checkFixed(t, f: f, set: f.fixedUses)
-	try checkFixed(t, f: f, set: f.fixedDefs)
-	try checkFixed(t, f: f, set: f.clobbers)
-	for r in f.fixedDefs 'defs'
-		if f.clobbers.contains(r) then throw Problem.at(line, what: "{f.name} both gives a result in {r} and clobbers it")
-	end 'defs'
-end 'checkAlloc'
-
-function checkFixed(t Table, f Form, set StringArray) throws Problem
-	var seen = StringArray.create(0)
-	for r in set 'regs'
-		_ = try registerNumber(t, name: r, line: f.line)
-		if t.reserved.contains(r) then throw Problem.at(f.line, what: "{f.name} fixes {r}, which is reserved")
-		if seen.contains(r) then throw Problem.at(f.line, what: "{f.name} names {r} twice in one column")
-		seen.push(r.clone())
-	end 'regs'
-end 'checkFixed'
-
-// checkEffects refuses a table in which no form has an effect or every form does, which says that a column is wrong.
-function checkEffects(t Table) throws Problem
-	for effect in isa.Effect.allCases 'effects'
-		var any = false
-		var all = true
-		for f in t.forms 'forms'
-			if f.effects.has(effect) 'has'
-				any = true
-			end 'has' else 'lacks'
-				all = false
-			end 'lacks'
-		end 'forms'
-		if not any or all then throw Problem.at(0, what: "{effect.name} is true of no form or of every form")
-	end 'effects'
-end 'checkEffects'
-
-// hasDef is whether a form writes a register operand, defOperand that operand, which checkAlloc has made sure there is at
-// most one of.
-function hasDef(f Form) returns bool
-	for o in f.operands 'ops'
-		if o.kind == Kind.reg and isa.writes(o.access) then return true
-	end 'ops'
-	return false
-end 'hasDef'
-
-function defOperand(f Form) returns Operand
-	for o in f.operands 'ops'
-		if o.kind == Kind.reg and isa.writes(o.access) then return o.clone()
-	end 'ops'
-	panic("arm64: a form that writes no register")
-end 'defOperand'
-
-// uses are the names of the registers a form reads in machine order: the reused one first, then the others in operand
-// order.
-function uses(f Form) returns StringArray
-	var out = StringArray.create(0)
-	if hasDef(f) 'def'
-		let d = defOperand(f)
-		if isa.isAccess(d.access, given: isa.Access.readWrite) then out.push(d.name.clone())
-	end 'def'
-	for o in f.operands 'ops'
-		if o.kind == Kind.reg and isa.isAccess(o.access, given: isa.Access.read) then out.push(o.name.clone())
-	end 'ops'
-	return out
-end 'uses'
-
-function machineOperands(f Form) returns Count
-	let n = uses(f).count()
-	if hasDef(f) then return n + 1
-	return n
-end 'machineOperands'

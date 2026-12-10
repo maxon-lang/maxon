@@ -1,5 +1,5 @@
-// What a form's operands say: its parameters, its definition and uses in machine order, and the VEX twins made of the
-// legacy xmm forms, derived from their rows so that the two cannot disagree.
+// What a form's operands say: its parameters, the operand it defines, and the VEX twins made of the legacy xmm forms,
+// derived from their rows so that the two cannot disagree.
 
 let opcodeHigh = 15 as Count
 
@@ -17,34 +17,9 @@ let escape0F3A = 58 as Count
 // lowRegisters is how many registers a 3-bit field names, and so the digits of a ModRM byte.
 let lowRegisters = 8 as Count
 
-// maxMachineOperands is how many register operands a machine instruction has room for (its a, b and c).
-let maxMachineOperands = 3 as Count
-
 let typeRegister = "X64Register"
 
-let typeCondition = "MCond"
-
-let typeDisp = "Imm32"
-
-let typeImm64 = "FullRangeInt"
-
 let regText = "Reg"
-
-// Param is a parameter of an encoder: its name and its Maxon type.
-type Param
-	var name as String
-	var ty as String
-
-	static function make(consumes name String, consumes ty String) returns Param
-		return Param{name: name, ty: ty}
-	end 'make'
-end 'Param'
-
-typealias Params = Array with Param
-
-typealias Bools = Array with bool
-
-typealias MaskBits = bits(64)
 
 // Immediate is what an immediate or displacement kind is in Maxon: its type, the constants that bound it, and the helper
 // that appends the field.
@@ -58,7 +33,7 @@ type Immediate
 		if k == Kind.imm8 then return Immediate{ty: "Imm8", lo: "imm8Min", hi: "imm8Max", writer: "writeImm8"}
 		if k == Kind.imm32 or k == Kind.rel32 then return Immediate{ty: "Imm32", lo: "imm32Min", hi: "imm32Max", writer: "writeImm32"}
 		if k == Kind.imm32U then return Immediate{ty: "Imm32U", lo: "0", hi: "imm32UMax", writer: "writeImm32U"}
-		if k == Kind.imm64 then return Immediate{ty: typeImm64, lo: "", hi: "", writer: "writeImm64"}
+		if k == Kind.imm64 then return Immediate{ty: insn.typeWide, lo: "", hi: "", writer: "writeImm64"}
 		panic("x64: a kind with no immediate")
 	end 'of'
 end 'Immediate'
@@ -68,40 +43,40 @@ function isImmediate(k Kind) returns bool
 end 'isImmediate'
 
 // scaleBits is the SIB byte's scale field for a scale: its power of two.
-function scaleBits(scale FullRangeInt, line Count) returns Count throws Problem
+function scaleBits(scale FullRangeInt, line Count) returns Count throws insn.Problem
 	if scale == 1 then return 0
 	if scale == 2 then return 1
 	if scale == 4 then return 2
 	if scale == 8 then return 3
-	throw Problem.at(line, what: "{scale} is no scale of an index")
+	throw insn.Problem.at(arch, line: line, what: "{scale} is no scale of an index")
 end 'scaleBits'
 
 // paramsOf are the parameters of operands.
-function paramsOf(ops Operands) returns Params
-	var ps = Params.create(0)
+function paramsOf(ops Operands) returns insn.Params
+	var ps = insn.Params.create(0)
 	for o in ops 'ops'
 		if o.kind == Kind.reg 'reg'
-			ps.push(Param.make(o.name.clone(), ty: typeRegister))
+			ps.push(insn.Param.make(o.name.clone(), ty: typeRegister))
 		end 'reg' else if o.kind == Kind.mem or o.kind == Kind.memIndex 'mem'
 			pushMem(ps, index: o.kind == Kind.memIndex)
 		end 'mem' else if o.kind == Kind.rip 'rip'
-			ps.push(Param.make("disp", ty: typeDisp))
+			ps.push(insn.Param.make("disp", ty: insn.typeDisp))
 		end 'rip' else if o.kind == Kind.cond 'cond'
-			ps.push(Param.make("cond", ty: typeCondition))
+			ps.push(insn.Param.make("cond", ty: insn.typeCondition))
 		end 'cond' else 'immediate'
-			ps.push(Param.make(o.name.clone(), ty: Immediate.of(o.kind).ty.clone()))
+			ps.push(insn.Param.make(o.name.clone(), ty: Immediate.of(o.kind).ty.clone()))
 		end 'immediate'
 	end 'ops'
 	return ps
 end 'paramsOf'
 
-function pushMem(mutates ps Params, index bool)
-	ps.push(Param.make("base", ty: typeRegister))
-	if index then ps.push(Param.make("index", ty: typeRegister))
-	ps.push(Param.make("disp", ty: typeDisp))
+function pushMem(mutates ps insn.Params, index bool)
+	ps.push(insn.Param.make("base", ty: typeRegister))
+	if index then ps.push(insn.Param.make("index", ty: typeRegister))
+	ps.push(insn.Param.make("disp", ty: insn.typeDisp))
 end 'pushMem'
 
-function sameParams(a Params, b Params) returns bool
+function sameParams(a insn.Params, b insn.Params) returns bool
 	if a.count() != b.count() then return false
 	for (i, p) in a.enumerated() 'params'
 		let q = try b.get(i) otherwise panic("x64: a parameter past the count")
@@ -141,88 +116,27 @@ end 'operandAt'
 // defAt is the index of the register operand a form writes, or the count where there is none.
 function defAt(f Form) returns Count
 	for (i, o) in f.operands.enumerated() 'ops'
-		if o.kind == Kind.reg and isa.writes(o.access) then return i
+		if o.kind == Kind.reg and insn.writes(o.access) then return i
 	end 'ops'
 	return f.operands.count()
 end 'defAt'
-
-function hasDef(f Form) returns bool
-	return defAt(f) < f.operands.count()
-end 'hasDef'
-
-function reuses(f Form) returns bool
-	return hasDef(f) and isa.isAccess(operandAt(f, i: defAt(f)).access, given: isa.Access.readWrite)
-end 'reuses'
-
-// uses are the names of the registers a form reads in machine order: the reused one first, then the others in operand
-// order, a memory operand's base among them.
-function uses(f Form) returns StringArray
-	var out = StringArray.create(0)
-	if reuses(f) then out.push(operandAt(f, i: defAt(f)).name.clone())
-	for o in f.operands 'ops'
-		if o.kind == Kind.reg and isa.isAccess(o.access, given: isa.Access.read) 'reg'
-			out.push(o.name.clone())
-		end 'reg' else if o.kind == Kind.mem 'mem'
-			out.push("base")
-		end 'mem' else if o.kind == Kind.memIndex 'memIndex'
-			out.push("base")
-			out.push("index")
-		end 'memIndex'
-	end 'ops'
-	return out
-end 'uses'
-
-function machineOperands(f Form) returns Count
-	let n = uses(f).count()
-	if hasDef(f) then return n + 1
-	return n
-end 'machineOperands'
-
-// vectorMask has bit i set where register operand i in machine order is an xmm register.
-function vectorMask(f Form) returns Count
-	var vector = Bools.create(0)
-	if hasDef(f) then vector.push(operandAt(f, i: defAt(f)).vector)
-	for name in uses(f) 'uses'
-		var v = false
-		for o in f.operands 'ops'
-			if o.kind == Kind.reg and o.name == name 'found'
-				v = o.vector
-				break 'ops'
-			end 'found'
-		end 'ops'
-		vector.push(v)
-	end 'uses'
-	var m = 0 as MaskBits
-	var bit = 1 as MaskBits
-	for v in vector 'bits'
-		if v then m = m or bit
-		bit = bit shl 1
-	end 'bits'
-	return m as Count
-end 'vectorMask'
 
 function hasPatchField(f Form) returns bool
 	return hasKind(f, kind: Kind.rip) or hasKind(f, kind: Kind.rel32)
 end 'hasPatchField'
 
-// rematerializable is whether a form makes its result from its immediate alone: it reads no register, no memory and no
-// flag, writes nothing but its result and refers to nothing.
-function rematerializable(f Form) returns bool
-	return hasDef(f) and isa.isAccess(operandAt(f, i: defAt(f)).access, given: isa.Access.write) and uses(f).count() == 0 and f.effects.isNone() and f.fixedUses.count() == 0 and f.fixedDefs.count() == 0 and f.clobbers.count() == 0 and not f.call and not f.ret and not hasPatchField(f)
-end 'rematerializable'
-
 // formAt is the index of the form of a name among forms, or the count where there is none.
 function formAt(forms Forms, name String) returns Count
 	for (i, f) in forms.enumerated() 'forms'
-		if f.name == name then return i
+		if f.core.name == name then return i
 	end 'forms'
 	return forms.count()
 end 'formAt'
 
 // formByName is the form of a name, which the table must have.
-function formByName(forms Forms, name String, line Count) returns Form throws Problem
+function formByName(forms Forms, name String, line Count) returns Form throws insn.Problem
 	let at = formAt(forms, name: name)
-	if at == forms.count() then throw Problem.at(line, what: "there is no form {name}")
+	if at == forms.count() then throw insn.Problem.at(arch, line: line, what: "there is no form {name}")
 	return (try forms.get(at) otherwise panic("x64: a form past the count")).clone()
 end 'formByName'
 
@@ -238,22 +152,22 @@ end 'hasTwin'
 // addsRegister is whether the twin of a legacy form has one more register operand than it: a form that reads and writes its
 // destination reads the old one as the twin's vvvv operand.
 function addsRegister(f Form) returns bool
-	return reuses(f)
+	return f.core.reuses()
 end 'addsRegister'
 
 // vexTwinName is the name of the twin of a legacy form, empty where it has none: the mnemonic in the VEX spelling, a register
 // more where the twin takes the old destination as an operand.
-function vexTwinName(f Form) returns String throws Problem
+function vexTwinName(f Form) returns String throws insn.Problem
 	if not hasTwin(f) then return ""
-	let name = "V{output.lowerFirst(f.name)}"
+	let name = "V{output.lowerFirst(f.core.name)}"
 	if not addsRegister(f) then return name
-	let at = try name.findFirst(regText) otherwise throw Problem.at(f.line, what: "{f.name} has no register to name its twin's after")
+	let at = try name.findFirst(regText) otherwise throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} has no register to name its twin's after")
 	let cut = try at.bytePos() + regText.byteLength() otherwise panic("x64: a name past a word")
 	return "{name.sliceBytes(0, endPos: cut)}{regText}{name.sliceBytes(cut, endPos: name.byteLength())}"
 end 'vexTwinName'
 
 // vexTwins are the twins of the forms that have one, in their order.
-function vexTwins(fs Forms) returns Forms throws Problem
+function vexTwins(fs Forms) returns Forms throws insn.Problem
 	var out = Forms.create(0)
 	for f in fs 'forms'
 		if hasTwin(f) then out.push(try vexTwin(f, long: false))
@@ -272,7 +186,7 @@ function prefixText(bytes Bytes) returns String
 end 'prefixText'
 
 // vexTwin is the VEX form of a legacy xmm form, which has one.
-function vexTwin(f Form, long bool) returns Form throws Problem
+function vexTwin(f Form, long bool) returns Form throws insn.Problem
 	let name = try vexTwinName(f)
 	var t = f.clone()
 	var prefix as VexPrefix
@@ -285,10 +199,10 @@ function vexTwin(f Form, long bool) returns Form throws Problem
 	end 'f3' else if f.prefix.count() == 1 and f.prefix.get(0) == scalarDoublePrefix 'f2'
 		prefix = VexPrefix.scalarDouble
 	end 'f2' else 'other'
-		throw Problem.at(f.line, what: "{f.name} has the prefix {prefixText(f.prefix)}, which no VEX prefix says")
+		throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} has the prefix {prefixText(f.prefix)}, which no VEX prefix says")
 	end 'other'
-	if f.opcode.count() == 0 then panic("x64: {f.name} is an xmm form with no opcode")
-	if f.opcode.get(0) != opcodeHigh then throw Problem.at(f.line, what: "{f.name} is an xmm form with no 0F escape")
+	if f.opcode.count() == 0 then panic("x64: {f.core.name} is an xmm form with no opcode")
+	if f.opcode.get(0) != opcodeHigh then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} is an xmm form with no 0F escape")
 	var opcode = Bytes.create(0)
 	for (i, b) in f.opcode.enumerated() 'escape'
 		if i > 0 then opcode.push(b)
@@ -301,14 +215,14 @@ function vexTwin(f Form, long bool) returns Form throws Problem
 		end 'map38' else if escapeByte == escape0F3A 'map3a'
 			escape = VexEscape.escape0F3A
 		end 'map3a' else 'other'
-			throw Problem.at(f.line, what: "{f.name} has the escape 0F {escapeByte:02X}, which no VEX map says")
+			throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} has the escape 0F {escapeByte:02X}, which no VEX map says")
 		end 'other'
 		let last = opcode.get(1)
 		opcode = Bytes.create(0)
 		opcode.push(last)
 	end 'escape'
-	if opcode.count() != 1 then throw Problem.at(f.line, what: "{f.name} has an opcode of {opcode.count()} bytes after its escape")
-	t.name = name
+	if opcode.count() != 1 then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} has an opcode of {opcode.count()} bytes after its escape")
+	t.core.name = name
 	t.mnemonic = "v{f.mnemonic}"
 	t.prefix = Bytes.create(0)
 	t.opcode = opcode
@@ -316,17 +230,17 @@ function vexTwin(f Form, long bool) returns Form throws Problem
 	t.mergesDest = f.merges
 	t.merges = false
 	t.commutes = false
-	t.operands = try twinOperands(f)
+	t.setOperands(try twinOperands(f))
 	return t
 end 'vexTwin'
 
 // twinOperands are the operands of a twin: those of its legacy form, with the destination of a two-address form written and
 // the register that it read beside it.
-function twinOperands(f Form) returns Operands throws Problem
+function twinOperands(f Form) returns Operands throws insn.Problem
 	if not addsRegister(f) then return f.operands.clone()
 	var at = f.operands.count()
 	for (i, o) in f.operands.enumerated() 'ops'
-		if isa.isAccess(o.access, given: isa.Access.readWrite) 'found'
+		if insn.isAccess(o.access, given: insn.Access.readWrite) 'found'
 			at = i as Count
 			break 'ops'
 		end 'found'
@@ -335,14 +249,14 @@ function twinOperands(f Form) returns Operands throws Problem
 	var first as Operand
 	var second as Operand
 	if dest.isIn(Field.reg) 'reg'
-		first = dest.withAccess(isa.Access.write)
-		second = Operand.xmm("left", field: Field.vvvv, access: isa.Access.read)
+		first = dest.withAccess(insn.Access.write)
+		second = Operand.xmm("left", field: Field.vvvv, access: insn.Access.read)
 	end 'reg' else if dest.isIn(Field.rm) 'rm'
-		if not f.hasModRm(ModRm.digit) then throw Problem.at(f.line, what: "{f.name} reads and writes an r/m operand and has no digit")
-		first = Operand.xmm("dest", field: Field.vvvv, access: isa.Access.write)
-		second = Operand.xmm("src", field: Field.rm, access: isa.Access.read)
+		if not f.hasModRm(ModRm.digit) then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} reads and writes an r/m operand and has no digit")
+		first = Operand.xmm("dest", field: Field.vvvv, access: insn.Access.write)
+		second = Operand.xmm("src", field: Field.rm, access: insn.Access.read)
 	end 'rm' else 'other'
-		throw Problem.at(f.line, what: "{f.name} reads and writes an operand of field {fieldNumber(dest.field)}")
+		throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} reads and writes an operand of field {fieldNumber(dest.field)}")
 	end 'other'
 	var out = Operands.create(0)
 	for (i, o) in f.operands.enumerated() 'ops'
@@ -358,27 +272,27 @@ end 'twinOperands'
 
 // wideTwinName is the name of the 256-bit counterpart of the twin of a legacy form, empty where it has none: the twin's name
 // with Ymm after its mnemonic.
-function wideTwinName(f Form, wide StringArray) returns String throws Problem
+function wideTwinName(f Form, wide StringArray) returns String throws insn.Problem
 	let name = try vexTwinName(f)
-	if name == "" or not wide.contains(f.name) then return ""
+	if name == "" or not wide.contains(f.core.name) then return ""
 	let mnemonic = output.upperFirst("v{f.mnemonic}")
-	if not name.startsWith(mnemonic) then throw Problem.at(f.line, what: "the twin {name} of {f.name} does not start with its mnemonic {mnemonic}")
+	if not name.startsWith(mnemonic) then throw insn.Problem.at(arch, line: f.core.line, what: "the twin {name} of {f.core.name} does not start with its mnemonic {mnemonic}")
 	return "{mnemonic}Ymm{tsv.withoutPrefix(name, prefix: mnemonic)}"
 end 'wideTwinName'
 
 // wideTwins are the 256-bit counterparts of the twins of the forms that have one, in their order.
-function wideTwins(fs Forms, wide StringArray, wideLines Counts) returns Forms throws Problem
+function wideTwins(fs Forms, wide StringArray, wideLines Counts) returns Forms throws insn.Problem
 	var out = Forms.create(0)
 	for f in fs 'forms'
 		let name = try wideTwinName(f, wide: wide)
 		if name == "" then continue 'forms'
 		var t = try vexTwin(f, long: true)
-		t.name = name
+		t.core.name = name
 		out.push(t)
 	end 'forms'
 	for (i, name) in wide.enumerated() 'wide'
 		let line = try wideLines.get(i) otherwise panic("x64: a wide row with no line")
-		if formAt(fs, name: name) == fs.count() then throw Problem.at(line, what: "{name} is named by wideLegacy and is no form")
+		if formAt(fs, name: name) == fs.count() then throw insn.Problem.at(arch, line: line, what: "{name} is named by wideLegacy and is no form")
 	end 'wide'
 	return out
 end 'wideTwins'
