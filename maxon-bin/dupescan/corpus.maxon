@@ -13,11 +13,11 @@ let kindCount = 256 as Count
 // textNumberLimit is past every number a token's text is given: a record holds it in 32 bits.
 let textNumberLimit = 4294967296 as Count
 
-// A trie step's code is a name's text number, below textNumberLimit; a token's kind past it; or, for a callee's name or
-// a label, its kind past those, a step that its text number follows.
+// A trie step's code is a name's text number, below textNumberLimit; a token's kind past it; or, for a name (Naming),
+// its kind past those, a step that its text number follows.
 let stepCodeLimit = textNumberLimit + kindCount + kindCount
 
-// trieRoot is the node of a statement that holds no callee's name and no label.
+// trieRoot is the node of a statement that holds no name (Naming).
 let trieRoot = 0 as Count
 
 // outsideStatements is the owner of a token that no statement holds.
@@ -82,7 +82,7 @@ end 'AddedFile'
 
 typealias AddedFiles = Array with AddedFile
 
-// Corpus holds, for each token, its kind and whether it is a callee's name or a label, which is what the scan compares,
+// Corpus holds, for each token, its kind and whether it is a name (Naming), which is what the scan compares,
 // and where it is: its file, its offset and length in that file's text, and its line; and the syntax table of its files.
 // A file's end and the module's end are not tokens of the corpus.
 export type Corpus
@@ -97,6 +97,9 @@ export type Corpus
 	var columns as Words
 	var fileOf as Words
 	var named as Flags
+	// owners is each token's statement by the alike rule, numbered across the files (SyntaxTable.owners).
+	var owners as Links
+	var ownerCount as Count
 	// significantBefore is, for each place and the corpus's end, how many tokens before it are not layout.
 	var significantBefore as Words
 	// texts is each token's text as a number, equal for two tokens exactly when they are written alike.
@@ -119,7 +122,7 @@ export type Corpus
 	export var skipped as diag.ErrorList
 
 	export static function new() returns Corpus
-		return Corpus{files: ScannedFiles.create(0), added: AddedFiles.create(0), laid: false, kinds: Kinds.create(0), starts: Words.create(0), lengths: Words.create(0), lines: Words.create(0), columns: Words.create(0), fileOf: Words.create(0), named: Flags.create(0), significantBefore: Words.create(0), texts: Words.create(0), alikeKeys: Words.create(0), textual: Flags.create(0), scopes: SyntaxTable.new(), byStart: Links.create(0), blockLimits: Links.create(0), blockParents: Links.create(0), heldBlocks: Flags.create(0), runEnds: RunEnds.new(), skipped: diag.ErrorList.create(0)}
+		return Corpus{files: ScannedFiles.create(0), added: AddedFiles.create(0), laid: false, kinds: Kinds.create(0), starts: Words.create(0), lengths: Words.create(0), lines: Words.create(0), columns: Words.create(0), fileOf: Words.create(0), named: Flags.create(0), owners: Links.create(0), ownerCount: 0, significantBefore: Words.create(0), texts: Words.create(0), alikeKeys: Words.create(0), textual: Flags.create(0), scopes: SyntaxTable.new(), byStart: Links.create(0), blockLimits: Links.create(0), blockParents: Links.create(0), heldBlocks: Flags.create(0), runEnds: RunEnds.new(), skipped: diag.ErrorList.create(0)}
 	end 'new'
 
 	export function count() returns Count
@@ -208,6 +211,7 @@ export type Corpus
 		var index = 0 as Count
 		for t in f.toks 'tokens'
 			let isNamed = try f.scopes.named.get(index) otherwise panic("dupescan: a token past its file's table")
+			let owner = try f.scopes.owners.get(index) otherwise panic("dupescan: a token past its file's table")
 			index = forward(index, by: 1)
 			if t.kind == syntax.TokenKind.fileEnd or t.kind == syntax.TokenKind.eof 'end'
 				ended = true
@@ -229,8 +233,14 @@ export type Corpus
 			if t.kind == syntax.TokenKind.newline then column = 0
 			fileOf.push(file)
 			named.push(isNamed)
+			if owner == outsideStatements 'outside'
+				owners.push(outsideStatements)
+			end 'outside' else 'held'
+				owners.push(forward(owner, by: ownerCount))
+			end 'held'
 			textual.push(false)
 		end 'tokens'
+		ownerCount = forward(ownerCount, by: f.scopes.ownerCount)
 		let firstStretch = scopes.stretches.count()
 		scopes.append(f.scopes, shift: first)
 		for st in firstStretch upto scopes.stretches.count() 'stretches'
@@ -329,12 +339,13 @@ export type Corpus
 		return table.itemAt(blockLimits, at: block)
 	end 'blockLimit'
 
-	// alike is whether two tokens are of one kind and, where either is a callee's name or a label, written alike, and lie in
-	// statements whose callees' names and labels are written alike, in order. A token's statement is the innermost statement
-	// that holds it, a compound statement's header, each of its other lines outside its blocks and its end each being one:
-	// two statements whose names differ share no alike token, as one inserted and one deleted would. So a copy that renames
-	// its values matches, and one that calls other functions or passes other labels matches only in its other statements.
-	// Every comparison of the scan asks it or compares alikeKey.
+	// alike is whether two tokens are of one kind and, where either is a name (a callee's, a label or the case a pattern
+	// destructures, Naming), written alike, and lie in statements whose names are written alike, in order. A token's
+	// statement is the innermost statement that holds it, a compound statement's header, each of its other lines outside
+	// its blocks, each arm of a match outside its blocks and its end each being one (alikeOwners): two statements whose
+	// names differ share no alike token, as one inserted and one deleted would. So a copy that renames its values matches,
+	// and one that calls other functions, passes other labels or destructures other cases matches only in its other
+	// statements. Every comparison of the scan asks it or compares alikeKey.
 	export function alike(a Count, b Count) returns bool
 		return self.alikeKey(a) == self.alikeKey(b)
 	end 'alike'
@@ -347,14 +358,6 @@ export type Corpus
 	// alikeKeyNumbers numbers each token's key as a node of a trie, reached from the node of its statement's names. A token
 	// outside every statement, of a callable's header or end or of the top level, is alike by its own key alone.
 	function alikeKeyNumbers() returns Words
-		var owners = Links.create(self.count())
-		// byStart puts a statement before the statements it holds, which take their tokens from it.
-		for s in byStart 'statements'
-			let st = scopes.statementAt(s)
-			for at in st.start upto st.limit 'tokens'
-				table.setItemAt(owners, at: at, value: forward(s, by: 1))
-			end 'tokens'
-		end 'statements'
 		var trie = KeyTrie.new()
 		var numbers = Words.create(0)
 		var at = 0 as Count

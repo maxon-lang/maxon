@@ -81,16 +81,21 @@ export type SyntaxTable
 	var statements as Statements
 	var stretches as Stretches
 	var blocks as Count
-	// named is, in a file's table, each token's being a callee's name or a label; a corpus keeps its own.
+	// named is, in a file's table, each token's being a name (namedTokens); a corpus keeps its own.
 	var named as Flags
+	// owners is, in a file's table, each token's statement by the alike rule (alikeOwners), numbered from 1 up to
+	// ownerCount, or outsideStatements; a corpus keeps its own.
+	var owners as Links
+	var ownerCount as Count
 
 	static function new() returns SyntaxTable
 		return SyntaxTable.unparsed(0)
 	end 'new'
 
-	// unparsed is the table of a file of the tokens that does not parse: no callable, and no token named.
+	// unparsed is the table of a file of the tokens that does not parse: no callable, no token named and none in a
+	// statement.
 	static function unparsed(tokens Count) returns SyntaxTable
-		return SyntaxTable{callables: Callables.create(0), statements: Statements.create(0), stretches: Stretches.create(0), blocks: 0, named: Flags.create(tokens)}
+		return SyntaxTable{callables: Callables.create(0), statements: Statements.create(0), stretches: Stretches.create(0), blocks: 0, named: Flags.create(tokens), owners: Links.create(tokens), ownerCount: 0}
 	end 'unparsed'
 
 	// append adds a file's table, its tokens shift places on.
@@ -190,8 +195,77 @@ function tableOf(m ast.ParsedModule, toks syntax.Tokens) returns SyntaxTable
 		let last = firstTokenFrom(toks, offset: m.tree.startOf(m.tree.listAt(d.body, index: backward(n, by: 1)) as ast.NodeID) as Count)
 		built.callables.push(Callable.make(firstTokenFrom(toks, offset: d.start), bodyFirst: first, bodyLimit: statementLimit(toks, start: last), endLimit: lineLimit(toks, at: firstTokenFrom(toks, offset: d.until)), scope: d.scope.clone(), firstStretch: firstStretch, stretchLimit: built.stretches.count()))
 	end 'callables'
+	alikeOwners(m.tree, toks: toks, into: built)
 	return built
 end 'tableOf'
+
+// alikeOwners numbers each token's statement by the alike rule (Corpus.alike): the innermost that holds it of the
+// statements of the blocks and the arms of the matches in them, an arm's part outside its blocks being one, as a compound
+// statement's header is. An arm outside every statement, of a constant's initializer, is none.
+function alikeOwners(tree ast.Tree, toks syntax.Tokens, mutates into SyntaxTable)
+	var units = Regions.create(0)
+	for s in into.statements 'statements'
+		units.push(Region.make(s.start, limit: s.limit))
+	end 'statements'
+	let firstArm = units.count()
+	addArms(tree, toks: toks, arms: units)
+	var firsts = Links.create(0)
+	var order = Links.create(0)
+	for (u, unit) in units.enumerated() 'order'
+		firsts.push(unit.start)
+		order.push(u as Count)
+	end 'order'
+	// A unit holds only units that start after it, so in this order each token ends with its innermost unit's number.
+	order.sortBy(function(a Count, b Count) gives table.countOrder(table.itemAt(firsts, at: a), b: table.itemAt(firsts, at: b)))
+	var owners = Links.create(toks.count())
+	var count = outsideStatements
+	for u in order 'units'
+		let unit = try units.get(u) otherwise panic("dupescan: a statement past the table")
+		if u >= firstArm and table.itemAt(owners, at: unit.start) == outsideStatements then continue 'units'
+		count = forward(count, by: 1)
+		for t in unit.start upto unit.limit 'tokens'
+			table.setItemAt(owners, at: t, value: count)
+		end 'tokens'
+	end 'units'
+	into.owners = owners
+	into.ownerCount = count
+end 'alikeOwners'
+
+// addArms adds the tokens of each arm of every match of the tree: from its first up to the next arm's first, or for the
+// last arm up to the dedent that closes the arms, since an arm's patterns may go on over lines after an `or`.
+function addArms(tree ast.Tree, toks syntax.Tokens, mutates arms Regions)
+	for at in 1 upto tree.records.count() 'records'
+		let id = try at as ast.NodeID otherwise panic("dupescan: a node past its handles")
+		if tree.kindOf(id) != ast.NodeKind.matchCore then continue 'records'
+		let ref = ast.matchCoreArmsRef(tree, id: id)
+		let n = tree.listLen(ref)
+		for i in 0 upto n 'arms'
+			let start = firstTokenFrom(toks, offset: tree.startOf(tree.listAt(ref, index: i) as ast.NodeID) as Count)
+			var limit = start
+			if forward(i, by: 1) < n 'next'
+				limit = firstTokenFrom(toks, offset: tree.startOf(tree.listAt(ref, index: forward(i, by: 1)) as ast.NodeID) as Count)
+			end 'next' else 'last'
+				limit = armsDedent(toks, from: start)
+			end 'last'
+			arms.push(Region.make(start, limit: limit))
+		end 'arms'
+	end 'records'
+end 'addArms'
+
+// armsDedent is the dedent that closes the block of arms the token at from is in.
+function armsDedent(toks syntax.Tokens, from Count) returns Count
+	var depth = 0 as Count
+	for t in from upto toks.count() 'tokens'
+		let kind = toks.get(t).kind
+		if kind == syntax.TokenKind.indent 'deeper'
+			depth = table.successor(depth)
+		end 'deeper' else if kind == syntax.TokenKind.dedent 'shallower'
+			if depth == 0 then return t
+			depth = table.predecessor(depth)
+		end 'shallower'
+	end 'tokens'
+	panic("dupescan: a match's arms with no dedent after them")
+end 'armsDedent'
 
 function blockStart(blocks BlockDrafts, at Count) returns Count
 	return (try blocks.get(at) otherwise panic("dupescan: a block past the drafts")).start
@@ -254,7 +328,7 @@ function shapeOf(toks syntax.Tokens, text String, named Flags, start Count, limi
 	return h
 end 'shapeOf'
 
-// mixKey is the hash with a token's key mixed in: its kind, and its text when it is a callee's name or a label. Two
+// mixKey is the hash with a token's key mixed in: its kind, and its text when it is a name (Naming). Two
 // statements whose tokens' keys are equal one for one are alike token for token (Corpus.alike).
 function mixKey(h Word64, kind Byte, named bool, text String, start Count, length Count) returns Word64
 	let mixed = (h xor (kind as Word64)) * fnvPrime
@@ -274,29 +348,49 @@ function mixBytes(h Word64, text String, start Count, length Count) returns Word
 	return (mixed xor (length as Word64)) * fnvPrime
 end 'mixBytes'
 
-// namedTokens is each token's being, by the parse, the name a call expression calls, bare or after `.`, or a label: an
-// argument's of a call, or a field's of a record literal. One inside a string's interpolation is part of the string's
-// token, which no other token is alike but by its text.
+// Naming is how a node of the parse names a token: as the name a call expression calls, bare or after `.`; as a label, an
+// argument's of a call or a field's of a record literal; as the case a pattern that binds the case's payload destructures,
+// which names it as its constructor's call does; or not at all. A pattern that binds nothing, an enum member, a case with
+// no payload or a literal, is a value, as an argument is.
+enum Naming
+	callee
+	label
+	destructured
+	unnamed
+end 'Naming'
+
+function namingOf(tree ast.Tree, id ast.NodeID) returns Naming
+	let kind = tree.kindOf(id)
+	if kind == ast.NodeKind.callExpr and isNamedCallee(tree, call: id) then return Naming.callee
+	if (kind == ast.NodeKind.arg and ast.argLabelRef(tree, id: id) != 0) or kind == ast.NodeKind.structField then return Naming.label
+	if kind == ast.NodeKind.pattern and ast.patternHasBindings(tree, id: id) then return Naming.destructured
+	return Naming.unnamed
+end 'namingOf'
+
+// namedTokens is each token's being a name by the parse (Naming). One inside a string's interpolation is part of the
+// string's token, which no other token is alike but by its text.
 function namedTokens(tree ast.Tree, toks syntax.Tokens) returns Flags
 	var named = Flags.create(toks.count())
 	for at in 1 upto tree.records.count() 'records'
 		let id = try at as ast.NodeID otherwise panic("dupescan: a node past its handles")
-		let kind = tree.kindOf(id)
-		let isCall = kind == ast.NodeKind.callExpr and isNamedCallee(tree, call: id)
-		let isLabel = (kind == ast.NodeKind.arg and ast.argLabelRef(tree, id: id) != 0) or kind == ast.NodeKind.structField
-		if not isCall and not isLabel then continue 'records'
+		let naming = namingOf(tree, id: id)
+		if naming == Naming.unnamed then continue 'records'
 		match tokenAt(toks, offset: tree.startOf(id) as Count) 'token'
-			some(t) then table.setItemAt(named, at: namedToken(tree, toks: toks, id: id, at: t, isCall: isCall), value: true)
+			some(t) then table.setItemAt(named, at: namedToken(tree, toks: toks, id: id, at: t, naming: naming), value: true)
 			none then continue 'records'
 		end 'token'
 	end 'records'
 	return named
 end 'namedTokens'
 
-// namedToken is the label at at, or the name the call that starts at at calls.
-function namedToken(tree ast.Tree, toks syntax.Tokens, id ast.NodeID, at Count, isCall bool) returns Count
-	if isCall then return calleeToken(tree, toks: toks, call: id, open: at)
-	return at
+// namedToken is the token the node that starts at at names.
+function namedToken(tree ast.Tree, toks syntax.Tokens, id ast.NodeID, at Count, naming Naming) returns Count
+	return match naming 'naming'
+		callee gives calleeToken(tree, toks: toks, call: id, open: at)
+		label gives at
+		destructured gives caseToken(tree, toks: toks, pattern: id, at: at)
+		unnamed gives panic("dupescan: a node that names no token")
+	end 'naming'
 end 'namedToken'
 
 function isNamedCallee(tree ast.Tree, call ast.NodeID) returns bool
@@ -318,10 +412,6 @@ end 'tokenAt'
 
 // calleeToken is the token of the name the call calls: the one before the `(` the call starts at.
 function calleeToken(tree ast.Tree, toks syntax.Tokens, call ast.NodeID, open Count) returns Count
-	if (try toks.get(open) otherwise panic("dupescan: a call past its tokens")).kind != syntax.TokenKind.lParen then panic("dupescan: a call that starts at no '('")
-	let at = backward(open, by: 1)
-	let tok = try toks.get(at) otherwise panic("dupescan: a call past its tokens")
-	let from = tok.start as Count
 	let callee = ast.callExprCallee(tree, id: call)
 	var name = ""
 	if tree.kindOf(callee) == ast.NodeKind.nameExpr 'bare'
@@ -329,9 +419,25 @@ function calleeToken(tree ast.Tree, toks syntax.Tokens, call ast.NodeID, open Co
 	end 'bare' else 'member'
 		name = ast.memberExprName(tree, id: callee).clone()
 	end 'member'
-	if tree.text.sliceBytes(from, endPos: forward(from, by: tok.length as Count)) != name then panic("dupescan: a call whose '(' does not follow its callee's name")
-	return at
+	return nameBefore(tree, toks: toks, open: open, name: name)
 end 'calleeToken'
+
+// caseToken is the token of the case the destructuring pattern that starts at at names: its name, or its member's after
+// `.`, the one before the `(` of its bindings.
+function caseToken(tree ast.Tree, toks syntax.Tokens, pattern ast.NodeID, at Count) returns Count
+	if ast.patternMemberRef(tree, id: pattern) == 0 then return nameBefore(tree, toks: toks, open: forward(at, by: 1), name: ast.patternCaseName(tree, id: pattern))
+	return nameBefore(tree, toks: toks, open: forward(at, by: 3), name: ast.patternMember(tree, id: pattern))
+end 'caseToken'
+
+// nameBefore is the token before the `(` at open, which the parse says is written name.
+function nameBefore(tree ast.Tree, toks syntax.Tokens, open Count, name String) returns Count
+	if (try toks.get(open) otherwise panic("dupescan: a name past its tokens")).kind != syntax.TokenKind.lParen then panic("dupescan: a call or a pattern with no '(' after its name")
+	let at = backward(open, by: 1)
+	let tok = try toks.get(at) otherwise panic("dupescan: a name past its tokens")
+	let from = tok.start as Count
+	if tree.text.sliceBytes(from, endPos: forward(from, by: tok.length as Count)) != name then panic("dupescan: a '(' that does not follow the name the parse gives it")
+	return at
+end 'nameBefore'
 
 // addStretches adds the stretches of the block whose statements are the table's from first on: from each statement, the
 // least period that repeats there, and the stretch it repeats over, which the next stretch starts after.
