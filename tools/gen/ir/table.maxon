@@ -137,10 +137,12 @@ union CaseEval
 	high(call CaseCall)
 end 'CaseEval'
 
-// OperandCell is a cell of an operand's row that only some operands have: the field of a list's count, the flag, and
-// the text the printer writes.
+// OperandCell is a cell of an operand's row that a row may leave none: the field that holds the operand, the field of a
+// list's count, the enum it is of, the flag, and the text the printer writes.
 export enum OperandCell
+	field
 	count
+	enumName
 	flag
 	text
 end 'OperandCell'
@@ -149,21 +151,23 @@ end 'OperandCell'
 export type Operand
 	export var name as String
 	export var kind as Kind
-	export var field as String
+	var field as Option with String
 	var count as Option with String
-	export var enumName as String
+	var enumName as Option with String
 	export var flag as Option with String
 	var text as Option with String
 	var line as Count
 
-	static function make(consumes name String, kind Kind, consumes field String, consumes count Option with String, consumes enumName String, consumes flag Option with String, consumes text Option with String, line Count) returns Operand
+	static function make(consumes name String, kind Kind, consumes field Option with String, consumes count Option with String, consumes enumName Option with String, consumes flag Option with String, consumes text Option with String, line Count) returns Operand
 		return Operand{name: name, kind: kind, field: field, count: count, enumName: enumName, flag: flag, text: text, line: line}
 	end 'make'
 
 	// required is the cell c of the operand, which the check holds it to have.
 	export function required(c OperandCell) returns String
 		let cell = match c 'cell'
+			field gives field.clone()
 			count gives count.clone()
+			enumName gives enumName.clone()
 			flag gives flag.clone()
 			text gives text.clone()
 		end 'cell'
@@ -257,7 +261,7 @@ export type Table
 	end 'make'
 end 'Table'
 
-// parseTable reads the table's text.
+// parseTable reads the table's text, and refuses a table that the generator cannot make consistent code of.
 export function parseTable(src String) returns Table throws Problem
 	var t = Table.make()
 	for row in tsv.rows(src) 'rows'
@@ -276,6 +280,7 @@ export function parseTable(src String) returns Table throws Problem
 			operand then try readOperand(t, row: row)
 		end 'kind'
 	end 'rows'
+	try check(t)
 	return t
 end 'parseTable'
 
@@ -321,7 +326,7 @@ function readOperand(mutates t Table, row tsv.Row) throws Problem
 		if textCell.byteLength() < 2 or not textCell.startsWith(quoteMark) or not textCell.endsWith(quoteMark) then throw Problem.unquoted(row.line, cell: textCell)
 		text = Option.some(textCell.sliceBytes(1, endPos: textCell.byteLength() - 1).clone())
 	end 'text'
-	let x = Operand.make(row.column(2), kind: kind, field: row.text(4), count: row.optional(5), enumName: row.text(6), flag: row.optional(7), text: text, line: row.line)
+	let x = Operand.make(row.column(2), kind: kind, field: row.optional(4), count: row.optional(5), enumName: row.optional(6), flag: row.optional(7), text: text, line: row.line)
 	t.ops.get(t.ops.count() - 1).operands.push(x)
 end 'readOperand'
 

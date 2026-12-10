@@ -36,7 +36,7 @@ end 'ucdOutputPaths'
 
 let codePointCount = 0x110000 as Count
 
-let hexBase = 16
+let codePointDigits = 6
 
 let hangulFirst = 0xAC00 as Count
 
@@ -223,45 +223,43 @@ end 'dataLines'
 
 // Span is a range of code points, first to last.
 type Span
-	var ok as bool
 	var first as Count
 	var last as Count
 
-	static function make(ok bool, first Count, last Count) returns Span
-		return Span{ok: ok, first: first, last: last}
+	static function make(first Count, last Count) returns Span
+		return Span{first: first, last: last}
 	end 'make'
 end 'Span'
 
-// codePoint is the value of one to six hexadecimal digits, or codePointCount where text is none or past the last code point.
-function codePoint(text String) returns Count
-	let n = text.byteLength()
-	if n > 6 then return codePointCount
-	var v as Count
-	match ascii.valueOf(text, base: hexBase) 'digits'
-		some(value) then v = value
-		none then return codePointCount
-	end 'digits'
-	if v >= codePointCount then return codePointCount
-	return v
+// codePoint is the code point that one to six hexadecimal digits spell, none where they spell none.
+function codePoint(text String) returns Option with Count
+	if text.byteLength() > codePointDigits then return Option.none
+	let v = try ascii.valueOf(text, base: ascii.hexBase) otherwise return Option.none
+	if v >= codePointCount then return Option.none
+	return Option.some(v)
 end 'codePoint'
 
-// spanOf is the code points of a line's text: one, or first..last.
-function spanOf(text String) returns Span
-	let dots = try text.findFirst("..") otherwise return spanOne(codePoint(text))
+// spanOf is the code points of a line's text: one, or first..last; none where either is no code point.
+function spanOf(text String) returns Option with Span
+	let dots = try text.findFirst("..") otherwise return spanFrom(text, lastText: text)
 	let at = dots.bytePos()
-	let first = codePoint(text.sliceBytes(0, endPos: at))
-	let last = codePoint(text.sliceBytes(try at + 2 otherwise panic("unicode: a place past a word"), endPos: text.byteLength()))
-	return Span.make(first < codePointCount and last < codePointCount, first: first, last: last)
+	return spanFrom(text.sliceBytes(0, endPos: at), lastText: text.sliceBytes(try at + 2 otherwise panic("unicode: a place past a word"), endPos: text.byteLength()))
 end 'spanOf'
 
-function spanOne(cp Count) returns Span
-	return Span.make(cp < codePointCount, first: cp, last: cp)
-end 'spanOne'
+// spanFrom is the code points from the one firstText spells to the one lastText does, none where either spells none.
+function spanFrom(firstText String, lastText String) returns Option with Span
+	let first = codePoint(firstText)
+	let last = codePoint(lastText)
+	if not first.isSome() or not last.isSome() then return Option.none
+	return Option.some(Span.make(first.unwrap(), last: last.unwrap()))
+end 'spanFrom'
 
 // fillLine gives each code point of a data line of the file at path the value v.
 function fillLine(mutates values ByteArray, path String, d DataLine, v Count) throws Problem
-	let span = spanOf(d.points)
-	if not span.ok then throw Problem.notCodePoints(path.clone(), line: d.line, text: d.points.clone())
+	let span = match consumes spanOf(d.points) 'span'
+		some(s) gives s
+		none throws Problem.notCodePoints(path.clone(), line: d.line, text: d.points.clone())
+	end 'span'
 	let b = try v as Byte otherwise panic("unicode: a value past a byte")
 	var cp = span.first
 	while cp <= span.last 'points'

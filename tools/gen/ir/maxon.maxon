@@ -93,7 +93,7 @@ function maxonType(x Operand) returns String
 		frameBox gives "Count"
 		word gives "Word"
 		symbol gives "Rt"
-		enum gives x.enumName.clone()
+		enum gives x.required(OperandCell.enumName)
 		flag gives "bool"
 		block or
 		fail gives "BlockID"
@@ -131,19 +131,19 @@ end 'whatOf'
 
 // maxonRead is the value of an operand that is no list, read from the record and, for a pool, the function f.
 function maxonRead(o Op, x Operand) returns String
-	let fld = "{maxonVar(o)}.{x.field}"
+	let fld = "{maxonVar(o)}.{x.required(OperandCell.field)}"
 	let what = whatOf(o, x: x)
 	return match x.kind 'kind'
 		reg or
 		block or
 		word gives fld.clone()
-		int gives "{fld} as Count" if x.field == fieldSub else toCount(fld, what: what)
+		int gives "{fld} as Count" if x.required(OperandCell.field) == fieldSub else toCount(fld, what: what)
 		slot or
 		body or
 		datum or
 		frameBox gives toCount(fld, what: what)
 		symbol gives "rtOf({toCount(fld, what: what)})"
-		enum gives "{output.lowerFirst(x.enumName)}Of({fld})"
+		enum gives "{output.lowerFirst(x.required(OperandCell.enumName))}Of({fld})"
 		flag gives "({fld} and {maxonFlag(x.required(OperandCell.flag))}) != 0"
 		fail gives "{fld} as BlockID"
 		text gives "f.stringAt({fld})"
@@ -165,8 +165,8 @@ end 'maxonRead'
 // maxonPresent is the condition under which an optional operand is there.
 function maxonPresent(o Op, x Operand) returns String
 	let v = maxonVar(o)
-	if x.kind == Kind.routine then return "{v}.{x.field} != noRoutine"
-	if x.kind == Kind.int then return "{v}.{x.field} != 0"
+	if x.kind == Kind.routine then return "{v}.{x.required(OperandCell.field)} != noRoutine"
+	if x.kind == Kind.int then return "{v}.{x.required(OperandCell.field)} != 0"
 	return "({v}.flags and {maxonFlag(x.required(OperandCell.flag))}) != 0"
 end 'maxonPresent'
 
@@ -344,22 +344,22 @@ function maxonSets(o Op, x Operand) returns String
 		type or
 		callee or
 		routine or
-		table gives "\tr.{x.field} = {n}\n"
+		table gives "\tr.{x.required(OperandCell.field)} = {n}\n"
 		regs or
-		edgeArgs gives "\tr.{x.field} = {n}Start\n\tr.{x.required(OperandCell.count)} = {n}Count\n"
-		cases gives "\tr.{x.field} = {n}First\n\tr.{x.required(OperandCell.count)} = {n}Count\n"
+		edgeArgs gives "\tr.{x.required(OperandCell.field)} = {n}Start\n\tr.{x.required(OperandCell.count)} = {n}Count\n"
+		cases gives "\tr.{x.required(OperandCell.field)} = {n}First\n\tr.{x.required(OperandCell.count)} = {n}Count\n"
 		moreRegs or
-		moreEdgeArgs gives "\tr.{x.field} = {n}Count\n"
+		moreEdgeArgs gives "\tr.{x.required(OperandCell.field)} = {n}Count\n"
 		slot or
 		int or
 		body or
 		datum or
-		frameBox gives "\tr.{x.field} = {toField(x.field, expr: n, what: what)}\n"
-		symbol gives "\tr.{x.field} = {toWord("rtCode({n})", what: what)}\n"
-		enum gives "\tr.{x.field} = {output.lowerFirst(x.enumName)}Code({n})\n"
+		frameBox gives "\tr.{x.required(OperandCell.field)} = {toField(x.required(OperandCell.field), expr: n, what: what)}\n"
+		symbol gives "\tr.{x.required(OperandCell.field)} = {toWord("rtCode({n})", what: what)}\n"
+		enum gives "\tr.{x.required(OperandCell.field)} = {output.lowerFirst(x.required(OperandCell.enumName))}Code({n})\n"
 		flag gives "\tif {n} '{n}'\n\t{setFlagLine(x)}\tend '{n}'\n"
-		fail gives "\tr.{x.field} = {n} as Index\n{failFlagLines(x, n: n)}"
-		errorReg gives "\tif {n} != noReg '{n}'\n\t{setFlagLine(x)}\t\tr.{x.field} = {n} as Word\n\tend '{n}'\n"
+		fail gives "\tr.{x.required(OperandCell.field)} = {n} as Index\n{failFlagLines(x, n: n)}"
+		errorReg gives "\tif {n} != noReg '{n}'\n\t{setFlagLine(x)}\t\tr.{x.required(OperandCell.field)} = {n} as Word\n\tend '{n}'\n"
 		floats or
 		failure gives ""
 	end 'kind'
@@ -419,8 +419,8 @@ function emitMaxonGetters(mutates w String, t Table)
 		for (i, x) in o.operands.enumerated() 'operands'
 			if isList(x) 'list'
 				let more = x.kind == Kind.moreRegs or x.kind == Kind.moreEdgeArgs
-				var start = "{v}.{x.field}"
-				var count = "{v}.{x.field}"
+				var start = "{v}.{x.required(OperandCell.field)}"
+				var count = "{v}.{x.required(OperandCell.field)}"
 				if more 'more'
 					let prev = maxonGetter(o, x: listBefore(o, at: i as Count))
 					start = "{prev}Start({v}) + {prev}Count({v})"
@@ -559,7 +559,7 @@ function crossOperand(mutates heads StringArray, t Table, o Op, name String) thr
 	let x = try operandOf(o, name: name)
 	if x.kind == Kind.enum 'enum'
 		var texts = StringArray.create(0)
-		for c in enumOf(t, name: x.enumName).cases 'cases'
+		for c in enumOf(t, of: x).cases 'cases'
 			texts.push(c.text.clone())
 		end 'cases'
 		cross(heads, options: texts)
@@ -704,7 +704,7 @@ function maxonText(o Op, x Operand, unwrap bool) returns String
 		datum or
 		frameBox gives "\{{get}\}"
 		symbol gives "\{rtText({get})\}"
-		enum gives "\{{output.lowerFirst(x.enumName)}Text({get})\}"
+		enum gives "\{{output.lowerFirst(x.required(OperandCell.enumName))}Text({get})\}"
 		block or
 		fail gives "b\{{get}\}"
 		text gives "\{quote({get})\}"
@@ -777,18 +777,18 @@ end 'relocatedResult'
 
 // relocated is how a relocation moves an operand.
 function relocated(o Op, x Operand, v String) returns String
-	let fld = "{v}.{x.field}"
+	let fld = "{v}.{x.required(OperandCell.field)}"
 	return match x.kind 'kind'
 		reg gives "\t\t{fld} = renamedReg(at.names, r: {fld})\n"
 		regs or
-		edgeArgs gives shifted(fld, field: x.field, pool: "args")
-		cases gives shifted(fld, field: x.field, pool: "cases")
-		slot gives shifted(fld, field: x.field, pool: "slots")
-		body gives shifted(fld, field: x.field, pool: "bodies")
-		frameBox gives shifted(fld, field: x.field, pool: "frameBoxes")
-		text gives shifted(fld, field: x.field, pool: "strings")
-		type gives shifted(fld, field: x.field, pool: "types")
-		callee gives shifted(fld, field: x.field, pool: "callees")
+		edgeArgs gives shifted(fld, field: x.required(OperandCell.field), pool: "args")
+		cases gives shifted(fld, field: x.required(OperandCell.field), pool: "cases")
+		slot gives shifted(fld, field: x.required(OperandCell.field), pool: "slots")
+		body gives shifted(fld, field: x.required(OperandCell.field), pool: "bodies")
+		frameBox gives shifted(fld, field: x.required(OperandCell.field), pool: "frameBoxes")
+		text gives shifted(fld, field: x.required(OperandCell.field), pool: "strings")
+		type gives shifted(fld, field: x.required(OperandCell.field), pool: "types")
+		callee gives shifted(fld, field: x.required(OperandCell.field), pool: "callees")
 		routine gives present(o, x: x, body: "\t\t{fld} = shiftedIndex({fld}, by: at.callees)\n")
 		datum gives "\t\t{fld} = remappedIndex(at.datums, i: {fld})\n"
 		table gives "\t\t{fld} = remappedIndex(at.tables, i: {fld})\n"
@@ -852,8 +852,8 @@ function emitMaxonPoolMoves(mutates w String, t Table)
 		var moves = ""
 		for x in o.operands 'operands'
 			if x.kind != Kind.regs and x.kind != Kind.edgeArgs then continue 'operands'
-			let fld = "x.{x.field}"
-			moves = "{moves}\t\t{fld} = {shiftOf(fieldType(x.field))}({fld}, by: by)\n"
+			let fld = "x.{x.required(OperandCell.field)}"
+			moves = "{moves}\t\t{fld} = {shiftOf(fieldType(x.required(OperandCell.field)))}({fld}, by: by)\n"
 		end 'operands'
 		if moves == "" then continue 'ops'
 		w = "{w}\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n{moves}\t\treturn\n\tend '{maxonCase(o)}'\n"
@@ -902,7 +902,7 @@ function emitMaxonOperandSets(mutates w String, t Table, kind Kind, fn String, p
 	for o in t.ops 'set'
 		if o.term then continue 'set'
 		for x in o.operands 'operands'
-			if x.kind == kind then w = "{w}\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n\t\tx.{x.field} = {toField(x.field, expr: param, what: whatOf(o, x: x))}\n\t\treturn\n\tend '{maxonCase(o)}'\n"
+			if x.kind == kind then w = "{w}\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n\t\tx.{x.required(OperandCell.field)} = {toField(x.required(OperandCell.field), expr: param, what: whatOf(o, x: x))}\n\t\treturn\n\tend '{maxonCase(o)}'\n"
 		end 'operands'
 	end 'set'
 	w = "{w}\tpanic(\"ir: an instruction that names no {named} is given one\")\nend '{fn}'\n\n"

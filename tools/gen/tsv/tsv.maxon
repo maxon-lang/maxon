@@ -33,9 +33,7 @@ export type Row
 
 	// number is the integer of the cell at at, which is not negative.
 	export function number(at Count) returns Count throws CellError
-		let cell = column(at)
-		let value = try integer(cell, line: line)
-		return try value as Count otherwise throw CellError.notNumber(line, cell: cell)
+		return try unsigned(column(at), line: line)
 	end 'number'
 
 	// choice is whether the cell at at is the first of two words rather than the second.
@@ -195,8 +193,7 @@ end 'words'
 // reads it.
 export union CellError implements Error
 	columns(line Count, kind String, want Count, found Count)
-	notNumber(line Count, cell String)
-	notPattern(line Count, cell String)
+	number(line Count, cell String, why NumberRefusal)
 	notWord(line Count, word String, words StringArray)
 
 	export function text() returns String
@@ -206,8 +203,7 @@ export union CellError implements Error
 	export function line() returns Count
 		return match self 'error'
 			columns(line, kind, want, found) gives line
-			notNumber(line, cell) gives line
-			notPattern(line, cell) gives line
+			number(line, cell, why) gives line
 			notWord(line, word, words) gives line
 		end 'error'
 	end 'line'
@@ -215,22 +211,32 @@ export union CellError implements Error
 	export function what() returns String
 		return match self 'error'
 			columns(line, kind, want, found) gives "{article(kind)} {kind} row has {want} tab-separated columns, found {found}"
-			notNumber(line, cell) gives "{output.quoted(cell)} is no number"
-			notPattern(line, cell) gives "{output.quoted(cell)} is no pattern"
+			number(line, cell, why) gives "{output.quoted(cell)} {why.text()}"
 			notWord(line, word, words) gives "{output.quoted(word)} is none of its column's words: write {alternatives(words)}"
 		end 'error'
 	end 'what'
 end 'CellError'
 
-let hexBase = 16
+// NumberRefusal is why a number or a pattern cell is refused.
+export union NumberRefusal
+	notNumber
+	outOfRange(holds Holds)
+	notPattern
 
-let decimalBase = 10
+	function text() returns String
+		return match self 'why'
+			notNumber gives "is no number"
+			outOfRange(holds) gives "is past the integers of its column: write one from {holds.rawValue}"
+			notPattern gives "is no pattern"
+		end 'why'
+	end 'text'
+end 'NumberRefusal'
 
-// maxDigits is the most digits an integer of a cell has, so that none overflows a word, and patternDigits the most a
-// pattern has, its 64 bits.
-let maxDigits = 15
-
-let patternDigits = 16
+// Holds is the integers a column of numbers holds, a word's or a signed word's, as its refusal names them.
+export enum Holds
+	word = "0 to 18446744073709551615"
+	signed = "-9223372036854775808 to 9223372036854775807"
+end 'Holds'
 
 let minus = "-"
 
@@ -239,36 +245,52 @@ let hexStart = "0x"
 // Pattern is the 64 bits of a pattern cell.
 export typealias Pattern = bits(64)
 
-// integer is the integer of a cell of the row at line: decimal, or hexadecimal after 0x, with an optional minus sign.
-export function integer(cell String, line Count) returns FullRangeInt throws CellError
+// CellNumber is the sign and the magnitude of a number cell.
+type CellNumber
+	var negative as bool
+	var magnitude as Count
+
+	static function make(negative bool, magnitude Count) returns CellNumber
+		return CellNumber{negative: negative, magnitude: magnitude}
+	end 'make'
+end 'CellNumber'
+
+// numberOf is the number cell of the row at line: a minus, then decimal, or hexadecimal after 0x in either case, each up to
+// a word. Every number cell is read by it.
+function numberOf(cell String, line Count, holds Holds) returns CellNumber throws CellError
 	var digits = cell.clone()
 	let negative = digits.startsWith(minus)
 	if negative then digits = withoutPrefix(digits, prefix: minus)
-	var base = decimalBase as ascii.DigitBase
+	var base = ascii.decimalBase
 	if digits.startsWith(hexStart) 'hex'
 		digits = withoutPrefix(digits, prefix: hexStart)
-		base = hexBase
+		base = ascii.hexBase
 	end 'hex'
-	let n = digits.byteLength()
-	if n > maxDigits then throw CellError.notNumber(line, cell: cell.clone())
-	var magnitude as Count
-	match ascii.valueOf(digits, base: base) 'digits'
-		some(value) then magnitude = value
-		none then throw CellError.notNumber(line, cell: cell.clone())
+	let magnitude = try ascii.valueOf(digits, base: base) otherwise (error) 'digits'
+		if error.isPastWord() then throw CellError.number(line, cell: cell.clone(), why: NumberRefusal.outOfRange(holds))
+		throw CellError.number(line, cell: cell.clone(), why: NumberRefusal.notNumber)
 	end 'digits'
-	let v = try magnitude as FullRangeInt otherwise panic("tsv: a number of the digits a word holds")
-	if negative then return 0 - v
-	return v
+	return CellNumber.make(negative, magnitude: magnitude)
+end 'numberOf'
+
+// unsigned is the integer of a cell of the row at line that is not negative.
+export function unsigned(cell String, line Count) returns Count throws CellError
+	let n = try numberOf(cell, line: line, holds: Holds.word)
+	if n.negative and n.magnitude != 0 then throw CellError.number(line, cell: cell.clone(), why: NumberRefusal.outOfRange(Holds.word))
+	return n.magnitude
+end 'unsigned'
+
+// integer is the integer of a cell of the row at line, which a signed word holds.
+export function integer(cell String, line Count) returns FullRangeInt throws CellError
+	let n = try numberOf(cell, line: line, holds: Holds.signed)
+	return match consumes ascii.signedOf(n.negative, magnitude: n.magnitude) 'signed'
+		some(v) gives v
+		none throws CellError.number(line, cell: cell.clone(), why: NumberRefusal.outOfRange(Holds.signed))
+	end 'signed'
 end 'integer'
 
-// pattern is the bit pattern of a cell of the row at line: 0x and up to 16 hexadecimal digits.
+// pattern is the bit pattern of a cell of the row at line: 0x and hexadecimal digits, up to its 64 bits.
 export function pattern(cell String, line Count) returns Pattern throws CellError
-	if not cell.startsWith(hexStart) then throw CellError.notPattern(line, cell: cell.clone())
-	let digits = withoutPrefix(cell, prefix: hexStart)
-	let n = digits.byteLength()
-	if n > patternDigits then throw CellError.notPattern(line, cell: cell.clone())
-	match ascii.valueOf(digits, base: hexBase) 'digits'
-		some(value) then return value as Pattern
-		none then throw CellError.notPattern(line, cell: cell.clone())
-	end 'digits'
+	if not cell.startsWith(hexStart) then throw CellError.number(line, cell: cell.clone(), why: NumberRefusal.notPattern)
+	return (try unsigned(cell, line: line) otherwise throw CellError.number(line, cell: cell.clone(), why: NumberRefusal.notPattern)) as Pattern
 end 'pattern'

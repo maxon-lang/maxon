@@ -53,6 +53,7 @@ end 'kindFields'
 
 // check refuses a table that the generator cannot make consistent code of.
 function check(t Table) throws Problem
+	try checkCells(t)
 	try checkEval(t)
 	var names = StringArray.create(0)
 	for o in t.ops 'ops'
@@ -67,18 +68,18 @@ function check(t Table) throws Problem
 			let i = e as Count
 			if operands.contains(x.name) then throw Problem.operandTwice(x.line, op: o.name.clone(), x: x.name.clone())
 			operands.push(x.name.clone())
-			if not kindFields(x.kind).contains(x.field) or not recordFields.contains(x.field) then throw Problem.field(x.line, op: o.name.clone(), x: x.name.clone(), field: x.field.clone())
-			if pooled(x) and not kindInFieldBefore(o, at: i, field: x.field, kind: Kind.regs) then throw Problem.poolAlone(x.line, op: o.name.clone(), x: x.name.clone())
+			let field = x.required(OperandCell.field)
+			if not kindFields(x.kind).contains(field) or not recordFields.contains(field) then throw Problem.field(x.line, op: o.name.clone(), x: x.name.clone(), field: field.clone())
+			if pooled(x) and not kindInFieldBefore(o, at: i, field: field, kind: Kind.regs) then throw Problem.poolAlone(x.line, op: o.name.clone(), x: x.name.clone())
 			for (j, f) in usedFields.enumerated() 'used'
-				if f != x.field or x.kind == Kind.flag or pooled(x) then continue 'used'
-				throw Problem.sharedField(x.line, op: o.name.clone(), x: x.name.clone(), prev: (try usedNames.get(j as Count) otherwise panic("ir: a used field with no name")).clone(), field: x.field.clone())
+				if f != field or x.kind == Kind.flag or pooled(x) then continue 'used'
+				throw Problem.sharedField(x.line, op: o.name.clone(), x: x.name.clone(), prev: (try usedNames.get(j as Count) otherwise panic("ir: a used field with no name")).clone(), field: field.clone())
 			end 'used'
-			setUsed(usedFields, names: usedNames, field: x.field, name: x.name)
+			setUsed(usedFields, names: usedNames, field: field, name: x.name)
 			try checkCount(o, x: x, at: i, usedFields: usedFields, usedNames: usedNames)
 			if x.kind == Kind.moreRegs and (i == 0 or kindBefore(o, at: i) != Kind.regs) then throw Problem.moreRegsAlone(x.line, op: o.name.clone(), x: x.name.clone())
 			if x.kind == Kind.moreEdgeArgs and not kindIsBefore(o, at: i, kind: Kind.edgeArgs) then throw Problem.moreEdgeArgsAlone(x.line, op: o.name.clone(), x: x.name.clone())
 			if isEdgeArgs(x) and (i == 0 or kindBefore(o, at: i) != Kind.block) then throw Problem.edgeNoBlock(x.line, op: o.name.clone(), x: x.name.clone())
-			if x.kind == Kind.enum and not t.enums.containsWhere(function(e Enum) gives e.name == x.enumName) then throw Problem.unknownEnum(x.line, op: o.name.clone(), x: x.name.clone(), enumName: x.enumName.clone())
 			try checkFlag(t, o: o, x: x)
 			if (optional(x) or x.kind == Kind.flag or pooled(x)) != x.text.isSome() then throw Problem.textRule(x.line, op: o.name.clone(), x: x.name.clone())
 			if not o.text.contains("\{{x.name}\}") then throw Problem.unprinted(x.line, op: o.name.clone(), x: x.name.clone())
@@ -92,6 +93,23 @@ function check(t Table) throws Problem
 		end 'effects'
 	end 'ops'
 end 'check'
+
+// checkCells refuses an operand that names no field, or an enum where it is of none or none where it is of one, before
+// anything reads those cells through Operand.required.
+function checkCells(t Table) throws Problem
+	for o in t.ops 'ops'
+		for x in o.operands 'operands'
+			if not x.field.isSome() then throw Problem.noField(x.line, op: o.name.clone(), x: x.name.clone())
+			let isEnum = x.kind == Kind.enum
+			if isEnum and not x.enumName.isSome() then throw Problem.noEnum(x.line, op: o.name.clone(), x: x.name.clone())
+			if not x.enumName.isSome() then continue 'operands'
+			let enumName = x.required(OperandCell.enumName)
+			if not isEnum then throw Problem.enumOfNoEnum(x.line, op: o.name.clone(), x: x.name.clone(), enumName: enumName)
+			let wanted = enumName.clone()
+			if not t.enums.containsWhere(function(e Enum) gives e.name == wanted) then throw Problem.unknownEnum(x.line, op: o.name.clone(), x: x.name.clone(), enumName: enumName)
+		end 'operands'
+	end 'ops'
+end 'checkCells'
 
 // checkCount refuses an operand at i whose count is no field a list or a frame box can have, or a list with none.
 function checkCount(o Op, x Operand, at Count, mutates usedFields StringArray, mutates usedNames StringArray) throws Problem
@@ -153,7 +171,7 @@ end 'kindIsBefore'
 function kindInFieldBefore(o Op, at Count, field String, kind Kind) returns bool
 	for (j, y) in o.operands.enumerated() 'before'
 		if j >= at then return false
-		if y.kind == kind and y.field == field then return true
+		if y.kind == kind and y.required(OperandCell.field) == field then return true
 	end 'before'
 	return false
 end 'kindInFieldBefore'
@@ -161,7 +179,7 @@ end 'kindInFieldBefore'
 // boxWordsOf is the int operand before a frameBox operand whose words it spans, which the check has found.
 function boxWordsOf(o Op, x Operand) returns borrowed Operand
 	for (j, y) in o.operands.enumerated() 'before'
-		if y.kind == Kind.int and y.field == x.required(OperandCell.count) then return try o.operands.get(j) otherwise panic("ir: an operand past its operation")
+		if y.kind == Kind.int and y.required(OperandCell.field) == x.required(OperandCell.count) then return try o.operands.get(j) otherwise panic("ir: an operand past its operation")
 	end 'before'
 	panic("ir: {o.name}.{x.name} spans the words of no operand")
 end 'boxWordsOf'
@@ -233,7 +251,8 @@ function regClass(x Operand) returns RegClass
 end 'regClass'
 
 // enumOf is the enum named name, which the check has found in the table.
-function enumOf(t Table, name String) returns borrowed Enum
+function enumOf(t Table, of Operand) returns borrowed Enum
+	let name = of.required(OperandCell.enumName)
 	for (i, e) in t.enums.enumerated() 'enums'
 		if e.name == name then return try t.enums.get(i) otherwise panic("ir: an enum past the table")
 	end 'enums'
