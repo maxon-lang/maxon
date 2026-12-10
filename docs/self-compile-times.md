@@ -763,6 +763,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-09 | cffda722 | Spilling measures each loop of a depth after the splits of the loops before it | 229068 | 5779 | 6414 | 2982 | 10172202 | 954.4 | 989.0 | desky x64-windows | C2 +5.2%, ms per 1000 lines +5.2% | 1932 |
 | 2026-12-09 | 28200c6e | The runtime keeps no fileOpen entry by mode and no cpuHasSha256 | 229068 | 3073 | 2941 | 3065 | 10172202 | 954.4 | 986.3 | desky x64-windows | busy machine | 1883 |
 | 2026-12-09 | 264ee38f | The gate fetches the seed the tree names before every use of it | 229068 | 2905 | 3034 | 2957 | 10172202 | 949.1 | 985.8 | desky x64-windows | C2 +4.1%, ms per 1000 lines +4.1% | 1855 |
+| 2026-12-09 | 0f9d60ad | A constant record that holds a record in place is laid out in the data with that record's words among its own | 229131 | 2933 | 2872 | 2828 | 10174954 | 948.3 | 981.4 | desky x64-windows |  | 1880 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
