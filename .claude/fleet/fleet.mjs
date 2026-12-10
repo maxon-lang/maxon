@@ -51,10 +51,14 @@ const FLEET_REPO_CONFIG_KEY = 'maxon.fleetRepo';
 
 let fleetRepo = null;
 
+function globalGitConfig(key) {
+  const result = spawnSync('git', ['config', '--global', '--get', key], { encoding: 'utf8' });
+  return result.status === 0 ? result.stdout.trim() : '';
+}
+
 function repo() {
   if (fleetRepo) return fleetRepo;
-  const result = spawnSync('git', ['config', '--global', '--get', FLEET_REPO_CONFIG_KEY], { encoding: 'utf8' });
-  const name = result.status === 0 ? result.stdout.trim() : '';
+  const name = globalGitConfig(FLEET_REPO_CONFIG_KEY);
   if (!name) fail(`git config --global ${FLEET_REPO_CONFIG_KEY} is not set; set it to the private fleet repository, owner/name`);
   fleetRepo = name;
   return fleetRepo;
@@ -457,7 +461,7 @@ const TOKEN_EXPIRY_MARGIN_SECONDS = 60;
 const HTTP_REJECTED = [401, 403];
 const CREDENTIALS_FILE = '.credentials.json';
 const WIDGET_PROVIDER = { claude: 'claude', gemini: 'gemini' };
-const WIDGET_ACCOUNTS_FILE = join(homedir(), 'Dev', 'ClaudeUsageWidget', 'accounts.json');
+const USAGE_ACCOUNTS_CONFIG_KEY = 'maxon.fleetUsageAccounts';
 const DEFAULT_LOGIN_DIR = join(homedir(), '.claude');
 const REPOSITORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const FLEET_SCRIPT = fileURLToPath(import.meta.url);
@@ -577,7 +581,8 @@ function expandPath(text) {
 
 // The accounts are the usage widget's own list, plus this machine's default login.
 function pollTargets(options) {
-  const file = options.accounts ?? WIDGET_ACCOUNTS_FILE;
+  const file = options.accounts ?? globalGitConfig(USAGE_ACCOUNTS_CONFIG_KEY);
+  if (!file) fail(`\`poll\` needs the usage widget's accounts file: pass --accounts <path>, or run \`git config --global ${USAGE_ACCOUNTS_CONFIG_KEY} <path to the usage widget's accounts.json>\``);
   if (!existsSync(file)) fail(`the usage widget's account list ${file} does not exist; \`poll\` reads its accounts from it`);
 
   const listed = JSON.parse(readFileSync(file, 'utf8')).accounts;
