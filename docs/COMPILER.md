@@ -2524,7 +2524,11 @@ what a later pass such as reference counting or an optimization changes.
   registers. The copies that flatten a loop bring each body whose copied tree is a loop nest into it at most once, counted
   over every copy down every call the loop makes (`bringsLoopOnce`). A tree is as deep as the larger of its body's own
   nest (the loop forest of its blocks, `ir.GraphLoops`, built where a cycle of its blocks is real) and, for each call it
-  copies, the loops of the body that hold the call plus that call's tree. A nest does a nest's work per call, so its call
+  copies, the loops of the body that hold the call plus that call's tree. A loop that the copy runs a known number of
+  times, at most the unroller's `maxUnrolledTrips` (16), is no level of it, since the unroller copies such a loop in full:
+  the count is the unroller's own (`TripCounter`, which finds the test at the header before rotation and at the latch
+  after it), run on the body's constants and those its call passes, down the tree (`seedKnown`, what `prunedCost` knows of
+  a body), so a body that copies each of a point's three coordinates in a loop is one loop deep. A nest does a nest's work per call, so its call
   costs little beside it and a second copy only doubles the loop's code: a loop that calls `MontgomeryModulus.power`'s `multiply` twice per
   bit is left calling it. A body one loop deep, whose loops are innermost, is copied at every call: its call, and the spills
   of the loop's values around it, are paid on every run of its loop, and the copies leave a nest that calls nothing. So a
@@ -2566,9 +2570,11 @@ what a later pass such as reference counting or an optimization changes.
   (`isCalledFromLoop`), where the copies leave nothing below the call: every call down the callee's tree is of a leaf or of
   a body in turn, down to the rounds that are left (`copiedCost`, the test of a loop's flattening), so the function calls
   nothing out of what the call brings, no body whose copied tree is a loop nest is one that another tree the round copies
-  into the function brings (`bringsLoopOnce`, the function counted as a loop's flattening counts the loop), and the copies
-  into it add at most `maxStraightOps` (8000). A copy of a body with a loop gives the function a loop, which ends these
-  copies into it. The function runs once
+  into the function brings or one whose call an earlier round copied into it (`bringsLoopOnce`, the function counted as a
+  loop's flattening counts the loop, and kept over its rounds), and the copies into it add at most `maxStraightOps` (8000).
+  Whether the function has no loop is decided on it as it entered inlining, and a call qualifies where no loop of the
+  function holds its block: a loop that one round's copy brings leaves the code around it straight, so the three copies of
+  a slot that a helper's copy brings after a product's copy are copied by the next round. The function runs once
   for each trip of that loop, so a kernel of field operations that passes slots as constants is the case: each slot's
   offset folds into the reads and writes of the copy. Which functions a loop calls is found when a function asks, from the
   loops (`Analysis` and `LoopFacts`) of the functions of its module that name it and of no others, since a call is copied

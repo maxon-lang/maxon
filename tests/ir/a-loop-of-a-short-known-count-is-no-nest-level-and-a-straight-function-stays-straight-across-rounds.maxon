@@ -1,0 +1,135 @@
+// A loop whose count the copy knows, from the callee's constants and the constants the call passes, and which the unroller
+// may copy in full, is no level of a copied tree's nest: copyPoint runs copy over coordinates, a constant, so its tree is
+// one loop deep, and pointDouble copies it at both of its calls, the identity's and the tail's. Whether a function is
+// straight is decided on the function as it entered inlining: threeTail has no loop, so the copies of copy that
+// copyThree's copy brings are copied the next round, although product's copy gave threeTail a loop.
+// expect-ir: pointDouble does not call Slots.copyPoint
+// expect-ir: tailOnly does not call Slots.copyPoint
+// expect-ir: threeTail does not call Slots.copy
+
+typealias Word = bits(64)
+
+typealias Words = Array with Word
+
+let coordinates = 3
+
+let wordCount = 4
+
+let temp = 12
+
+let halfMask = 0xFFFFFFFF as Word
+
+let halfBits = 32
+
+let slotsPerLimb = 16
+
+function wordAt(ws Words, at Count) returns Word
+	return try ws.get(at) otherwise panic("a slot past the workspace")
+end 'wordAt'
+
+function putWord(mutates ws Words, at Count, value Word)
+	try ws.set(at, value: value) otherwise panic("a slot past the workspace")
+end 'putWord'
+
+type Slots
+	let slotWidth as Count
+	let limbCount as Count
+
+	static function create(slotWidth Count, limbCount Count) returns Slots
+		return Self{slotWidth: slotWidth, limbCount: limbCount}
+	end 'create'
+
+	function offset(slot Count) returns Count
+		return try slot * self.slotWidth otherwise panic("out of range")
+	end 'offset'
+
+	function copy(mutates ws Words, dst Count, src Count)
+		let target = offset(dst)
+		let source = offset(src)
+		for index in 0 upto self.limbCount 'eachLimb'
+			putWord(ws, at: try target + index otherwise panic("out of range"), value: wordAt(ws, at: try source + index otherwise panic("out of range")))
+		end 'eachLimb'
+	end 'copy'
+
+	function copyPoint(mutates ws Words, dst Count, src Count, slotCount Count)
+		for slot in 0 upto slotCount 'eachSlot'
+			copy(ws, dst: try dst + slot otherwise panic("out of range"), src: try src + slot otherwise panic("out of range"))
+		end 'eachSlot'
+	end 'copyPoint'
+end 'Slots'
+
+function slots() returns Slots
+	return Slots.create(wordCount, limbCount: wordCount)
+end 'slots'
+
+// product's count is read at run time, so its rows and columns are a nest that its function's region takes once.
+function product(mutates ws Words, dst Count, a Count, b Count)
+	let limbs = ws.count() / slotsPerLimb
+	let base = slots().offset(dst)
+	let left = slots().offset(a)
+	let right = slots().offset(b)
+	for i in 0 upto limbs 'rows'
+		let word = wordAt(ws, at: try right + i otherwise panic("out of range"))
+		var carry = 0 as Word
+		for j in 0 upto limbs 'columns'
+			let at = try base + j otherwise panic("out of range")
+			let total = wordAt(ws, at: at) + wordAt(ws, at: try left + j otherwise panic("out of range")) * word + carry
+			putWord(ws, at: at, value: total and halfMask)
+			carry = total shr halfBits
+		end 'columns'
+	end 'rows'
+end 'product'
+
+function isZero(ws Words, slot Count) returns bool
+	let base = slots().offset(slot)
+	var any = 0 as Word
+	for index in 0 upto wordCount 'eachWord'
+		any = any or wordAt(ws, at: try base + index otherwise panic("out of range"))
+	end 'eachWord'
+	return any == 0
+end 'isZero'
+
+function pointDouble(mutates ws Words, result Count, p Count)
+	if isZero(ws, slot: try p + 2 otherwise panic("out of range")) 'identity'
+		slots().copyPoint(ws, dst: result, src: p, slotCount: coordinates)
+		return
+	end 'identity'
+	product(ws, dst: temp, a: p, b: p)
+	product(ws, dst: temp + 1, a: temp, b: p)
+	product(ws, dst: temp + 2, a: temp + 1, b: temp)
+	slots().copyPoint(ws, dst: result, src: temp, slotCount: coordinates)
+end 'pointDouble'
+
+function tailOnly(mutates ws Words, result Count, p Count)
+	product(ws, dst: temp, a: p, b: p)
+	product(ws, dst: temp + 1, a: temp, b: p)
+	product(ws, dst: temp + 2, a: temp + 1, b: temp)
+	slots().copyPoint(ws, dst: result, src: temp, slotCount: coordinates)
+end 'tailOnly'
+
+function copyThree(mutates ws Words, dst Count, src Count)
+	slots().copy(ws, dst: dst, src: src)
+	slots().copy(ws, dst: try dst + 1 otherwise panic("out of range"), src: try src + 1 otherwise panic("out of range"))
+	slots().copy(ws, dst: try dst + 2 otherwise panic("out of range"), src: try src + 2 otherwise panic("out of range"))
+end 'copyThree'
+
+function threeTail(mutates ws Words, result Count, p Count)
+	product(ws, dst: temp, a: p, b: p)
+	product(ws, dst: temp + 1, a: temp, b: p)
+	product(ws, dst: temp + 2, a: temp + 1, b: temp)
+	copyThree(ws, dst: result, src: temp)
+end 'threeTail'
+
+function main() returns ExitCode
+	var ws = Words.create(0)
+	for i in 0 upto 64 'fill'
+		ws.push((i * 1000003 + 7) as Word and halfMask)
+	end 'fill'
+	for _ in 0 upto 3 'steps'
+		pointDouble(ws, result: 0, p: 3)
+		tailOnly(ws, result: 3, p: 0)
+		threeTail(ws, result: 0, p: 3)
+	end 'steps'
+	print("{wordAt(ws, at: 0)} {wordAt(ws, at: 16)}\n")
+	return 0
+end 'main'

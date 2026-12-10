@@ -1,7 +1,7 @@
 // The copies that no constant justifies, those that flatten a loop and those that leave a function with no loop calling
 // nothing, bring a body whose copied tree is a loop nest into that loop or that function once: a nest does a nest's work
 // per call, so a second copy only doubles the code. A body one loop deep is copied at every call, since its call is paid on
-// every run of its loop. product's rows hold its columns, so power's loop of bits keeps both its calls, and in stepAll, a
+// every run of its loop. product's rows hold its columns, each over a count read at run time, so power's loop of bits keeps both its calls, and in stepAll, a
 // function with no loop that a loop calls with constant slots, the first copy gives stepAll a loop and the others stay
 // calls. powerOnce's one call is copied, and so is lookup's, with the probe loop its copy brings into sumAll's loop.
 // probe is one loop deep: sumPairs's two lookups are both copied with their probes, and so are sumWrapped's two thin
@@ -33,6 +33,8 @@ let scratch = 24
 
 let slotCount = 32
 
+let slotsPerLimb = 8
+
 let probeSlots = 8
 
 let halfMask = 0xFFFFFFFF as Word
@@ -48,21 +50,22 @@ function putWord(mutates ws Words, at Count, value Word)
 end 'putWord'
 
 function product(mutates ws Words, dst Count, a Count, b Count)
-	for i in 0 upto width * 2 'clear'
+	let limbs = ws.count() / slotsPerLimb
+	for i in 0 upto limbs * 2 'clear'
 		putWord(ws, at: scratch + i, value: 0)
 	end 'clear'
-	for i in 0 upto width 'rows'
+	for i in 0 upto limbs 'rows'
 		let word = wordAt(ws, at: try b + i otherwise panic("out of range"))
 		var carry = 0 as Word
-		for j in 0 upto width 'columns'
+		for j in 0 upto limbs 'columns'
 			let at = scratch + i + j
 			let total = wordAt(ws, at: at) + wordAt(ws, at: try a + j otherwise panic("out of range")) * word + carry
 			putWord(ws, at: at, value: total and halfMask)
 			carry = total shr halfBits
 		end 'columns'
-		putWord(ws, at: scratch + i + width, value: carry)
+		putWord(ws, at: scratch + i + limbs, value: carry)
 	end 'rows'
-	for i in 0 upto width 'copyOut'
+	for i in 0 upto limbs 'copyOut'
 		putWord(ws, at: try dst + i otherwise panic("out of range"), value: wordAt(ws, at: scratch + i))
 	end 'copyOut'
 end 'product'
