@@ -1,0 +1,59 @@
+let ListingCaseDirName = "cli-spec-test-lists-the-tests-a-run-takes"
+
+let ListedSpecNames = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"]
+
+let SkipReason = "staged"
+
+let SavedResultsName = "results.txt"
+
+// stagedSpecs stages a directory of spec files of two tests each, which every run skips, so that a run of them compiles nothing,
+// and is the case's directory and the spec files' directory.
+function stagedSpecs() returns (FilePath, FilePath)
+	let dir = harness.freshOutsideCheckoutDir(ListingCaseDirName)
+	let specs = harness.stagingDir("{dir.join("specs")}")
+	for name in ListedSpecNames 'specs'
+		_ = harness.stageSpecFile(specs, specName: name, cases: [harness.skippedSpecCase("{name}.one", reason: SkipReason), harness.skippedSpecCase("{name}.two", reason: SkipReason)])
+	end 'specs'
+	return (dir, specs)
+end 'stagedSpecs'
+
+function specListing(specs FilePath, dir FilePath, consumes narrowing StringArray) returns JsonDoc
+	var arguments = [SpecTestCommandName, "{specs}", ListFlag, JsonFlag]
+	arguments.append(narrowing)
+	return jsonReport(arguments, dir: dir)
+end 'specListing'
+
+test 'spec-test --list --json names the tests that --only and --filter select, by the key a file of results keeps'
+	let (dir, specs) = stagedSpecs()
+	let listing = specListing(specs, dir: dir, narrowing: ["{OnlyFlagPrefix}alpha.md", "{OnlyFlagPrefix}bravo.md", "{FilterFlagPrefix}.two", "{FilterFlagPrefix}alpha/"])
+	harness.discardStagedDir(dir)
+	try Expect.equal(reportedRoot(listing), expected: "{specs}", message: "the listing names the directory of the spec files")
+	let keys = harness.joined(listedKeys(listing), separator: ", ")
+	try Expect.equal(keys, expected: "alpha.md: alpha.one, alpha.md: alpha.two, bravo.md: bravo.two", message: "the listing holds the tests of the named files that a filter selects")
+end 'spec-test --list --json names the tests that --only and --filter select, by the key a file of results keeps'
+
+test 'spec-test --list prints the selected tests by file and counts them'
+	let (dir, specs) = stagedSpecs()
+	let listing = ranCommand([SpecTestCommandName, "{specs}", ListFlag, "{OnlyFlagPrefix}alpha.md"], dir: dir)
+	harness.discardStagedDir(dir)
+	try Expect.equal(harness.withoutCarriageReturns(listing.stdout), expected: "alpha.md:\n  alpha.one\n  alpha.two\n\n 2 tests across 1 file.\n", message: "the listing of alpha.md")
+end 'spec-test --list prints the selected tests by file and counts them'
+
+test 'spec-test --list of a shard names exactly the tests a run of that shard keeps the results of'
+	let (dir, specs) = stagedSpecs()
+	let whole = listedKeys(specListing(specs, dir: dir, narrowing: StringArray.create(0)))
+	var listedTotal = 0 as Count
+	for shard in ["1/2", "2/2"] 'shards'
+		let listed = listedKeys(specListing(specs, dir: dir, narrowing: ["{ShardFlagPrefix}{shard}"]))
+		let saved = dir.join(SavedResultsName)
+		_ = ranCommand([SpecTestCommandName, "{specs}", "{ShardFlagPrefix}{shard}", "{SaveResultsFlagPrefix}{saved}"], dir: dir)
+		let kept = harness.fileText(saved)
+		for key in whole 'keys'
+			let isListed = listed.contains(key)
+			try Expect.equal(kept.contains("\t{key}\t"), expected: isListed, message: "`--shard={shard}` lists {key}: {isListed}, and its run keeps the results: {kept}")
+		end 'keys'
+		listedTotal = listedTotal + listed.count()
+	end 'shards'
+	harness.discardStagedDir(dir)
+	try Expect.equal(listedTotal, expected: whole.count(), message: "the listings of the two shards add up to the whole listing")
+end 'spec-test --list of a shard names exactly the tests a run of that shard keeps the results of'

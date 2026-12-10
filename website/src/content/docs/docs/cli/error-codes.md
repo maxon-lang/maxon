@@ -83,6 +83,14 @@ The compiler reports it as:
 
 - `'{path}' lies in no source root of {projectFile}, whose targets build {roots}: name a path below one of them, or make a target build a root that holds it`
 
+### E1906 — `listWithResultsFlag`
+
+`spec-test --list` prints the tests a run would take and runs none, so it is refused with a flag that keeps, reads or judges the results of a run: `--record-passed`, `--require-passed`, `--save-results=` or `--replay-results=`. Give `--list` without the flag to list the tests, or leave out `--list` to run them with it.
+
+The compiler reports it as:
+
+- `--list runs no test, so it cannot be given with {flag}, which acts on the results of a run: leave out {flag} to list the tests, or leave out --list to run them`
+
 ## Parser (E2xxx)
 
 ### E2001 — `parserUnexpectedToken`

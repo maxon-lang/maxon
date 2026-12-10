@@ -1,0 +1,29 @@
+let RefusalCaseDirName = "cli-spec-test-list-refuses-the-flags-of-results"
+
+let ResultsFlagCode = "E1906"
+
+function refusedListing(flag String) returns MxCollectedOutput
+	let dir = harness.freshOutsideCheckoutDir(RefusalCaseDirName)
+	_ = harness.stageSpecFile(dir, specName: "alpha", cases: [harness.skippedSpecCase("alpha.one", reason: "staged")])
+	let ran = harness.spawnCompiler([SpecTestCommandName, "{dir}", ListFlag, flag.clone()], staged: dir)
+	harness.discardStagedDir(dir)
+	return ran
+end 'refusedListing'
+
+test 'spec-test --list is refused each flag that keeps, reads or judges the results of a run'
+	for flag in ["--record-passed", "--require-passed", "{SaveResultsFlagPrefix}saved.txt", "--replay-results=kept.txt"] 'flags'
+		let ran = refusedListing(flag)
+		try Expect.equal(ran.exitCode(), expected: RefusedExitCode, message: "`--list {flag}` exits {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+		try Expect.isTrue(ran.stderr.contains("error {ResultsFlagCode}: ") and ran.stderr.contains(flag), message: "`--list {flag}` is refused with {ResultsFlagCode} naming the flag: {ran.stderr}")
+		try Expect.isTrue(ran.stdout.isEmpty(), message: "`--list {flag}` lists nothing: {ran.stdout}")
+	end 'flags'
+end 'spec-test --list is refused each flag that keeps, reads or judges the results of a run'
+
+test 'spec-test --json is refused without --list'
+	let dir = harness.freshOutsideCheckoutDir(RefusalCaseDirName)
+	_ = harness.stageSpecFile(dir, specName: "alpha", cases: [harness.skippedSpecCase("alpha.one", reason: "staged")])
+	let ran = harness.spawnCompiler([SpecTestCommandName, "{dir}", JsonFlag], staged: dir)
+	harness.discardStagedDir(dir)
+	try Expect.equal(ran.exitCode(), expected: RefusedExitCode, message: "`--json` without `--list` exits {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+	try Expect.isTrue(ran.stderr.contains(ListFlag), message: "the refusal names {ListFlag}: {ran.stderr}")
+end 'spec-test --json is refused without --list'

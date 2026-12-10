@@ -1,0 +1,54 @@
+public let ListFlag = "--list"
+
+public let JsonFlag = "--json"
+
+public let OnlyFlagPrefix = "--only="
+
+public let FilterFlagPrefix = "--filter="
+
+public let ShardFlagPrefix = "--shard="
+
+public let SaveResultsFlagPrefix = "--save-results="
+
+public let SpecTestCommandName = "spec-test"
+
+public let TestCommandName = "test"
+
+public let RootKey = "root"
+
+let TestsKey = "tests"
+
+let KeyKey = "key"
+
+// The code a command line that the compiler refuses before it runs exits with.
+public let RefusedExitCode = 2
+
+// ranCommand runs the compiler under test with the arguments in dir and is what it wrote, which it fails the case for
+// unless the command exited 0.
+public function ranCommand(arguments StringArray, dir FilePath) returns MxCollectedOutput
+	let ran = harness.spawnCompiler(arguments, staged: dir)
+	if not ran.succeeded() then panic("`maxon {harness.joined(arguments, separator: " ")}` exited {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+	return ran
+end 'ranCommand'
+
+// jsonReport is the JSON document that the command wrote on its standard output.
+public function jsonReport(arguments StringArray, dir FilePath) returns JsonDoc
+	let ran = ranCommand(arguments, dir: dir)
+	return try Json.parse(ran.stdout) otherwise panic("`maxon {harness.joined(arguments, separator: " ")}` wrote no JSON document: {ran.stdout}")
+end 'jsonReport'
+
+public function reportedRoot(doc JsonDoc) returns String
+	return try doc.getString(doc.root, key: RootKey) otherwise panic("the report names no `{RootKey}`")
+end 'reportedRoot'
+
+// listedKeys are the keys of the tests of a spec-test listing, in its order.
+public function listedKeys(doc JsonDoc) returns StringArray
+	let tests = try doc.getChild(doc.root, key: TestsKey) otherwise panic("the listing has no `{TestsKey}`")
+	let count = try doc.arrayLength(tests) otherwise panic("the listing's `{TestsKey}` is no array")
+	var keys = StringArray.create(0)
+	for index in 0 upto count 'tests'
+		let test = try doc.arrayAt(tests, index: index) otherwise panic("a test of the listing below its length is missing")
+		keys.push(try doc.getString(test, key: KeyKey) otherwise panic("a test of the listing has no `{KeyKey}`"))
+	end 'tests'
+	return keys
+end 'listedKeys'

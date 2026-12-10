@@ -479,7 +479,7 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 	let leftOut = chosenCount(leftSelected)
 	let color = colorEnabled(flags.color)
 	if flags.listOnly then return listTests(subject, discovery: discovery, selected: selected, leftSelected: leftSelected, options: options, flags: flags, color: color)
-	if total == 0 and discovery.leftOut.count() == 0 then return reportNothingToRun(noTestsFoundReason(subject), flags: flags, color: color, exit: 1, leftOut: 0)
+	if total == 0 and discovery.leftOut.count() == 0 then return reportNothingToRun(noTestsFoundReason(subject), root: subject.root, flags: flags, color: color, exit: 1, leftOut: 0)
 	var unmatched = ast.StringList.create(0)
 	var notices = ast.StringList.create(0)
 	for k in 0 upto patterns.count() 'patterns'
@@ -488,9 +488,9 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 		if active == 0 and left == 0 then unmatched.push("'{patterns.get(k)}'")
 		if active == 0 and left > 0 then notices.push(leftOutNotice(left, matching: " matching '{patterns.get(k)}'", target: options.target))
 	end 'patterns'
-	if unmatched.count() > 0 then return reportNothingToRun("no test matched {unmatched.joined(separator: ", ")}", flags: flags, color: color, exit: 1, leftOut: leftOut)
+	if unmatched.count() > 0 then return reportNothingToRun("no test matched {unmatched.joined(separator: ", ")}", root: subject.root, flags: flags, color: color, exit: 1, leftOut: leftOut)
 	if patterns.count() == 0 and total == 0 then notices.push(leftOutNotice(leftOut, matching: "", target: options.target))
-	if chosenCount(selected) == 0 then return reportNothingToRun(notices.joined(separator: "\n"), flags: flags, color: color, exit: 0, leftOut: leftOut)
+	if chosenCount(selected) == 0 then return reportNothingToRun(notices.joined(separator: "\n"), root: subject.root, flags: flags, color: color, exit: 0, leftOut: leftOut)
 	if not flags.json 'notices'
 		for notice in notices 'each'
 			print("{painted(notice, code: sgrYellow, color: color)}\n")
@@ -506,7 +506,7 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 		print("ok: {total} tests of {subject.dir}{subject.file} compiled for {options.target.name()}\n")
 		return 0
 	end 'compileOnly'
-	return runBuiltTests(exe, groups: discovery.groups, selected: selected, leftOut: leftOut, flags: flags, color: color, compileMs: Clock.elapsedMs(compileStarted) as Count, manual: manualLeftOut(subject, includesManual: flags.includesManual), pins: HashPins.forRun())
+	return runBuiltTests(exe, root: subject.root, groups: discovery.groups, selected: selected, leftOut: leftOut, flags: flags, color: color, compileMs: Clock.elapsedMs(compileStarted) as Count, manual: manualLeftOut(subject, includesManual: flags.includesManual), pins: HashPins.forRun())
 end 'runSubject'
 
 // admitted is whether the lowered patterns select the test of the name in the file shown so, every test when there are none;
@@ -591,11 +591,11 @@ function isSelected(selected Selection, index Count) returns bool
 	return try selected.get(index) otherwise false
 end 'isSelected'
 
-// testCountLine is the line that counts a report's tests and their files, and the tests `#if` left out of it where there are any.
-function testCountLine(tests Count, files Count, leftOut Count) returns String
+// testCountLine is the line that counts a report's tests and their files, and those left out of it, called mark, where any are.
+function testCountLine(tests Count, files Count, leftOut Count, mark String) returns String
 	let testWord = "test" if tests == 1 else "tests"
 	let fileWord = "file" if files == 1 else "files"
-	let leftOutText = "" if leftOut == 0 else ", {leftOut} {leftOutMark}"
+	let leftOutText = "" if leftOut == 0 else ", {leftOut} {mark}"
 	return " {tests} {testWord} across {files} {fileWord}{leftOutText}."
 end 'testCountLine'
 
@@ -722,6 +722,7 @@ function listTests(subject TestSubject, discovery Discovery, selected Selection,
 			end 'tests'
 		end 'files'
 		var fields = JsonFields.new()
+		fields.text(doc, key: "root", value: subject.root)
 		if binary != "" then fields.text(doc, key: "binary", value: binary)
 		fields.array(doc, key: "tests", items: listed)
 		print("{fields.root(doc)}\n")
@@ -736,7 +737,7 @@ function listTests(subject TestSubject, discovery Discovery, selected Selection,
 			end 'tests'
 			if listsBuiltTest(file) then counted = table.successor(counted)
 		end 'files'
-		listing = "{listing}\n{testCountLine(chosen, files: counted, leftOut: leftOut)}\n"
+		listing = "{listing}\n{testCountLine(chosen, files: counted, leftOut: leftOut, mark: leftOutMark)}\n"
 		if binary != "" then listing = "{listing} binary: {reportPathDisplay(binary)}\n"
 		print(listing)
 	end 'text'
@@ -796,9 +797,9 @@ end 'JsonFields'
 
 // reportNothingToRun is a run that found nothing to run, which says why in the report's own voice, on stdout, and ends with the
 // exit: it fails unless what it selected is only tests that `#if` leaves out.
-function reportNothingToRun(reason String, flags TestFlags, color bool, exit ExitCode, leftOut Count) returns ExitCode
+function reportNothingToRun(reason String, root String, flags TestFlags, color bool, exit ExitCode, leftOut Count) returns ExitCode
 	if flags.json 'json'
-		print("{runJson(UnitResultFiles.create(0), flags: flags, reason: reason, compileMs: 0, runMs: 0, bailed: false, leftOut: leftOut, pins: HashPins.forRun())}\n")
+		print("{runJson(UnitResultFiles.create(0), root: root, flags: flags, reason: reason, compileMs: 0, runMs: 0, bailed: false, leftOut: leftOut, pins: HashPins.forRun())}\n")
 	end 'json' else 'text'
 		print("{painted(reason, code: sgrYellow, color: color)}\n")
 	end 'text'
@@ -1276,7 +1277,7 @@ function runLaunch(plan LaunchPlan, select String, token String, outside String,
 	overrides.upsert(trackDescendantsVariable.clone(), value: "{armedDescendantsMark}{token}")
 	overrides.upsert(TestScratch.outsideCheckoutVariable.clone(), value: outside.clone())
 	overrides.upsert(TestScratch.insideProjectVariable.clone(), value: inside.clone())
-	overrides.upsert(TestCompiler.variable.clone(), value: ownExecutable().toString())
+	overrides.upsert(TestCompiler.variable.clone(), value: checkout.runningImage().toString())
 	let exe = plan.exe.clone()
 	let path = try FilePath.from(exe) otherwise return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}{exe} is not a path")
 	var config = Configuration.create(MxExecutable.path(path))
@@ -1795,7 +1796,7 @@ end 'runShard'
 // processors the runtime has (Scheduler.processorCount), where maxon runs them one after another; a file that says it runs
 // alone (runsAloneLine) runs after the others, one process at a time. Each file's block is printed once every file before it
 // in report order has run, and then the summary, maxon's runBuiltTests.
-function runBuiltTests(exe String, groups TestGroups, selected Selection, leftOut Count, flags TestFlags, color bool, compileMs Count, manual String, pins HashPins) returns ExitCode
+function runBuiltTests(exe String, root String, groups TestGroups, selected Selection, leftOut Count, flags TestFlags, color bool, compileMs Count, manual String, pins HashPins) returns ExitCode
 	let runStarted = Clock.nowMs()
 	var shards = ShardList.create(0)
 	var shardGroup = Indices.create(0)
@@ -1844,7 +1845,7 @@ function runBuiltTests(exe String, groups TestGroups, selected Selection, leftOu
 	board.wait()
 	let runMs = Clock.elapsedMs(runStarted) as Count
 	if flags.json 'json'
-		print("{runJson(report.files, flags: flags, reason: "", compileMs: compileMs, runMs: runMs, bailed: report.bailed, leftOut: leftOut, pins: pins)}\n")
+		print("{runJson(report.files, root: root, flags: flags, reason: "", compileMs: compileMs, runMs: runMs, bailed: report.bailed, leftOut: leftOut, pins: pins)}\n")
 	end 'json' else 'text'
 		print(testRunSummary(report.files, color: color, showTiming: flags.showTiming, compileMs: compileMs, runMs: runMs, bailed: report.bailed, leftOut: leftOut, pins: pins))
 		if manual != "" then print("{manual}\n")
@@ -1912,7 +1913,7 @@ function testRunSummary(files UnitResultFiles, color bool, showTiming bool, comp
 	let failText = "{failed} fail" if failed == 0 else painted("{failed} fail", code: sgrRed, color: color)
 	summary = "{summary}\n {countFailing(files, failing: false)} pass\n {failText}\n"
 	if bailed then summary = "{summary} {painted(bailedNote, code: sgrYellow, color: color)}\n"
-	summary = "{summary}\n{testCountLine(total, files: files.count(), leftOut: leftOut)}"
+	summary = "{summary}\n{testCountLine(total, files: files.count(), leftOut: leftOut, mark: leftOutMark)}"
 	if showTiming then summary = "{summary}   compile {compileMs}ms, run {runMs}ms"
 	return "{summary}\n"
 end 'testRunSummary'
@@ -1952,9 +1953,10 @@ end 'failureDetail'
 
 // runJson is the report of a run as one JSON document, maxon's testRunJson; reason is why nothing ran, or empty, and leftOut the
 // selected tests that `#if` left out of the build, counted where there are any.
-function runJson(files UnitResultFiles, flags TestFlags, reason String, compileMs Count, runMs Count, bailed bool, leftOut Count, pins HashPins) returns String
+function runJson(files UnitResultFiles, root String, flags TestFlags, reason String, compileMs Count, runMs Count, bailed bool, leftOut Count, pins HashPins) returns String
 	var doc = JsonDoc.create()
 	var fields = JsonFields.new()
+	fields.text(doc, key: "root", value: root)
 	if reason != "" then fields.text(doc, key: "reason", value: reason)
 	fields.number(doc, key: "total", value: resultCount(files))
 	fields.number(doc, key: "passed", value: countFailing(files, failing: false))

@@ -185,11 +185,24 @@ type SpecOptions
 	// files the run takes (commandline.shardFlag).
 	var filters as ast.StringList
 	var shard as SpecShard
+	// lists has the run print the tests it selects and run none (commandline.testListFlag), as one JSON document with json.
+	var lists as bool
+	var json as bool
 
 	// new is a run that does what a bare `spec-test` does.
 	static function new() returns SpecOptions
-		return SpecOptions{verbose: false, record: false, skipPassed: false, requirePassed: false, savePath: "", replayPath: "", only: ast.StringList.create(0), onlyScopedElsewhere: false, unshared: false, onlyErrors: false, filters: ast.StringList.create(0), shard: SpecShard.whole()}
+		return SpecOptions{verbose: false, record: false, skipPassed: false, requirePassed: false, savePath: "", replayPath: "", only: ast.StringList.create(0), onlyScopedElsewhere: false, unshared: false, onlyErrors: false, filters: ast.StringList.create(0), shard: SpecShard.whole(), lists: false, json: false}
 	end 'new'
+
+	// resultFlags are the flags given that keep, read or judge the results of a run, which a listing runs no test to give.
+	function resultFlags() returns ast.StringList
+		var given = ast.StringList.create(0)
+		if record then given.push(commandline.recordPassedFlag.clone())
+		if requirePassed then given.push(commandline.requirePassedFlag.clone())
+		if saves() then given.push("{commandline.saveResultsFlag}{savePath}")
+		if replays() then given.push("{commandline.replayResultsFlag}{replayPath}")
+		return given
+	end 'resultFlags'
 
 	// sharesLibraryFor is whether a run of that many tests compiles the standard library once for all of them: the one place
 	// that decides it.
@@ -286,6 +299,7 @@ typealias SpecFenceList = Array with SpecFence
 // test that runs.
 type SpecTest
 	var name as String
+	var line as Count
 	// markerEnd is where the line after the test's marker starts.
 	var markerEnd as Count
 	// skips are the kinds of skip line that the conversion wrote, and directives the other comment lines.
@@ -306,7 +320,7 @@ type SpecTest
 	var facilities as ast.StringList
 
 	static function make(consumes name String) returns SpecTest
-		return SpecTest{name: name, markerEnd: 0, skips: ast.StringList.create(0), directives: ast.StringList.create(0), positionsMoved: false, manual: false, native: false, longDeadline: false, hasSource: false, sourceStart: 0, sourceFinish: 0, fences: SpecFenceList.create(0), facilities: ast.StringList.create(0)}
+		return SpecTest{name: name, line: 0, markerEnd: 0, skips: ast.StringList.create(0), directives: ast.StringList.create(0), positionsMoved: false, manual: false, native: false, longDeadline: false, hasSource: false, sourceStart: 0, sourceFinish: 0, fences: SpecFenceList.create(0), facilities: ast.StringList.create(0)}
 	end 'make'
 
 	function fenceAt(at Count) returns borrowed SpecFence
@@ -399,6 +413,7 @@ function parseSpec(text String) returns SpecParse
 				if problem.isSome() then return SpecParse.malformed(lineNumber, reason: problem.unwrap())
 				current = SpecTest.make(name)
 				current.markerEnd = minCount(offsetBy(lineEnd, by: 1), b: n)
+				current.line = lineNumber
 				reading = true
 			end 'marker' else if reading 'directive'
 				addComment(current, line: text.sliceBytes(offsetBy(lineStart, by: commentPrefix.byteLength()), endPos: contentEnd))
@@ -1423,9 +1438,14 @@ end 'finishSpecs'
 // of it. It is the run's own, named for its process, so two runs never share one, and it is made empty at the start of the
 // run and removed at its end.
 function specRunDirectory(root String) returns String
-	let specs = root.clone() if project.isDirectoryPath(root) else project.parentDir(root)
-	return project.joinPath(project.parentDir(specs), name: "{specRunPrefix}{Process.id()}")
+	return project.joinPath(project.parentDir(specsDirectory(root)), name: "{specRunPrefix}{Process.id()}")
 end 'specRunDirectory'
+
+// specsDirectory is the directory of the spec files at root: root, or the directory of the one file it is.
+function specsDirectory(root String) returns String
+	if project.isDirectoryPath(root) then return root.clone()
+	return project.parentDir(root)
+end 'specsDirectory'
 
 let specRunPrefix = ".spec-run-"
 
@@ -1719,6 +1739,7 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 		let refusal = replayRefusal(jobs, kept: kept)
 		if refusal.isSome() then return refusedReplay(refusal.unwrap())
 	end 'replayed'
+	if options.lists then return listSpecs(specsDirectory(root), jobs: jobs, tally: tally)
 	if leavesNoneToRun(jobs) then return takenWithoutRun(tally, jobs: jobs)
 	let directory = specRunDirectory(root)
 	let made = try FilePath.from(directory) otherwise panic("test: the run's directory {directory} is not a path")
@@ -1907,7 +1928,7 @@ end 'refusedShard'
 // chosenByFilters is whether a run with the filters runs the test of the spec file of the name stem: every test, with none.
 function chosenByFilters(filters ast.StringList, stem String, test String) returns bool
 	if filters.count() == 0 then return true
-	let label = "{stem}/{test}"
+	let label = specLabel(stem, test: test)
 	for pattern in filters 'patterns'
 		if findText(label, needle: pattern).isSome() then return true
 	end 'patterns'
@@ -1923,7 +1944,7 @@ function unmatchedFilters(specs LoadedSpecs, filters ast.StringList) returns ast
 		let stem = fileStem(spec.path)
 		for test in spec.tests 'tests'
 			for pattern in filters 'patterns'
-				if findText("{stem}/{test.name}", needle: pattern).isSome() then matched.push(pattern.clone())
+				if findText(specLabel(stem, test: test.name), needle: pattern).isSome() then matched.push(pattern.clone())
 			end 'patterns'
 		end 'tests'
 	end 'files'
@@ -1932,6 +1953,116 @@ function unmatchedFilters(specs LoadedSpecs, filters ast.StringList) returns ast
 	end 'patterns'
 	return unmatched
 end 'unmatchedFilters'
+
+// specLabel is the label of the test of the spec file of the name stem that commandline.filterFlag's patterns are matched in.
+function specLabel(stem String, test String) returns String
+	return "{stem}/{test}"
+end 'specLabel'
+
+// refusedListing refuses a listing given flags that act on the results of a run (SpecOptions.resultFlags), each named.
+function refusedListing(flags ast.StringList) returns ExitCode
+	var errs = diag.ErrorList.create(0)
+	for flag in flags 'each'
+		diag.pushUnplacedError(errs, code: diag.errListWithResultsFlag, message: diag.listWithResultsFlag(flag))
+	end 'each'
+	_ = report(errs)
+	return usageExitCode
+end 'refusedListing'
+
+// ListedSpec is a test that --list of a run of the spec files names: its spec file, its marker's line, its key in a file of
+// kept results, and why the run leaves it out, or none where the run runs it.
+type ListedSpec
+	var file as String
+	var name as String
+	var line as Count
+	var key as String
+	var leftOut as Option with String
+
+	static function make(job SpecJob, consumes leftOut Option with String) returns ListedSpec
+		return ListedSpec{file: keyFile(job.key), name: job.test.name.clone(), line: job.test.line, key: job.key.clone(), leftOut: leftOut}
+	end 'make'
+end 'ListedSpec'
+
+typealias ListedSpecs = Array with ListedSpec
+
+let byHandReason = "run by hand"
+
+let specLeftOutMark = "left out"
+
+// listSpecs is --list of a run of the spec files of the directory specs: each test that the run selects, in the run's order,
+// marked with the reason where the run leaves it out.
+function listSpecs(specs String, jobs Jobs, tally SpecRun) returns ExitCode
+	var listed = ListedSpecs.create(0)
+	for job in jobs 'each'
+		match job 'job'
+			corpus(_) then panic("test: a program of the corpus in a listing of the spec files")
+			spec(value) then listed.push(ListedSpec.make(value, leftOut: listedLeftOut(tally, job: value)))
+		end 'job'
+	end 'each'
+	if tally.options.json 'json'
+		print("{listedSpecsJson(specs, listed: listed)}\n")
+	end 'json' else 'text'
+		print(listedSpecsText(listed))
+	end 'text'
+	return 0
+end 'listSpecs'
+
+// listedLeftOut is why the run leaves the test of the job out, or none where it runs it.
+function listedLeftOut(tally SpecRun, job SpecJob) returns Option with String
+	if job.listed then return Option.some(tally.leftOutReason(job))
+	if job.byHand then return Option.some(byHandReason.clone())
+	return Option.none
+end 'listedLeftOut'
+
+function listedSpecsJson(specs String, listed ListedSpecs) returns String
+	var doc = JsonDoc.create()
+	var tests = JsonNodeIdArray.create(0)
+	for test in listed 'tests'
+		var fields = JsonFields.new()
+		fields.text(doc, key: "file", value: test.file)
+		fields.text(doc, key: "name", value: test.name)
+		fields.number(doc, key: "line", value: test.line)
+		fields.text(doc, key: "key", value: test.key)
+		fields.text(doc, key: "label", value: specLabel(fileStem(test.file), test: test.name))
+		match test.leftOut 'leftOut'
+			some(reason) then fields.text(doc, key: "leftOut", value: reason)
+			none then break
+		end 'leftOut'
+		tests.push(fields.object(doc))
+	end 'tests'
+	var fields = JsonFields.new()
+	fields.text(doc, key: "root", value: specs)
+	fields.array(doc, key: "tests", items: tests)
+	return fields.root(doc)
+end 'listedSpecsJson'
+
+function listedSpecsText(listed ListedSpecs) returns String
+	var listing = ""
+	var file = ""
+	var counted = ""
+	var running = 0 as Count
+	var files = 0 as Count
+	var leftOut = 0 as Count
+	for test in listed 'tests'
+		if test.file != file 'file'
+			listing = "{listing}{test.file}:\n"
+			file = test.file.clone()
+		end 'file'
+		let mark = match test.leftOut 'mark'
+			some(reason) gives " ({reason})"
+			none gives ""
+		end 'mark'
+		listing = "{listing}{reportIndent}{test.name}{mark}\n"
+		if test.leftOut.isSome() 'leftOut'
+			leftOut = table.successor(leftOut)
+		end 'leftOut' else 'runs'
+			running = table.successor(running)
+			if counted != file then files = table.successor(files)
+			counted = file.clone()
+		end 'runs'
+	end 'tests'
+	return "{listing}\n{testCountLine(running, files: files, leftOut: leftOut, mark: specLeftOutMark)}\n"
+end 'listedSpecsText'
 
 function readText(file String) returns String
 	let path = try FilePath.from(file) otherwise panic("test: {file} is not a path")

@@ -29,3 +29,51 @@ test 'a filter selects the tests whose label holds it'
 	if not chosenByFilters(filters, stem: "abs", test: "abs.float") then panic("specselect: the label abs/abs.float holds abs/abs.fl")
 	if chosenByFilters(filters, stem: "abs", test: "abs.negative") then panic("specselect: abs/abs.negative is selected")
 end 'a filter selects the tests whose label holds it'
+
+test 'a listing is refused each flag that acts on the results of a run, and no other'
+	var narrowed = SpecOptions.new()
+	narrowed.skipPassed = true
+	narrowed.onlyErrors = true
+	narrowed.onlyScopedElsewhere = true
+	narrowed.filters.push("abs")
+	narrowed.only.push("abs.md")
+	if narrowed.resultFlags().count() != 0 then panic("specselect: a flag that narrows the selection is refused a listing: {narrowed.resultFlags().joined(separator: " ")}")
+	var kept = SpecOptions.new()
+	kept.record = true
+	kept.requirePassed = true
+	kept.savePath = "saved.txt"
+	kept.replayPath = "kept.txt"
+	let refused = kept.resultFlags().joined(separator: " ")
+	if refused != "--record-passed --require-passed --save-results=saved.txt --replay-results=kept.txt" then panic("specselect: the flags refused a listing are {refused}")
+end 'a listing is refused each flag that acts on the results of a run, and no other'
+
+// listedSpecsOf are the tests of the spec file named name with the text, each listed as a run with options and no list of passes
+// selects and leaves it out.
+function listedSpecsOf(name String, text String, options SpecOptions) returns ListedSpecs
+	let tally = SpecRun.make(options.clone(), before: PassedRows.create(0), listPath: "", includesManual: false, slowest: 0, host: "x64-linux")
+	let tests = match consumes parseSpec(text) 'parsed'
+		ok(value) gives value
+		malformed(line, reason) panic("specselect: the staged spec is malformed at {line}: {reason}")
+	end 'parsed'
+	var listed = ListedSpecs.create(0)
+	for test in tests 'tests'
+		let job = SpecJob.make(0, key: specresults.keyOf(name, test: test.name), test: test.clone(), listed: tally.leaveOutCause(specresults.keyOf(name, test: test.name), test: test).isSome(), byHand: tally.leavesOut(test), replayed: Option.none)
+		listed.push(ListedSpec.make(job, leftOut: listedLeftOut(tally, job: job)))
+	end 'tests'
+	return listed
+end 'listedSpecsOf'
+
+let listedSpecText = "# Lists\n\n## Tests\n\n<!-- test: lists.runs -->\n\n```maxon\nfunction main()\nend 'main'\n```\n\n<!-- test: lists.by-hand -->\n<!-- manual: it waits for a person -->\n\n```maxon\nfunction main()\nend 'main'\n```\n"
+
+test 'a listing names each test the run selects, its line and its key, and why the run leaves one out'
+	let listed = listedSpecsOf("lists.md", text: listedSpecText, options: SpecOptions.new())
+	let text = listedSpecsText(listed)
+	if text != "lists.md:\n  lists.runs\n  lists.by-hand (run by hand)\n\n 1 test across 1 file, 1 left out.\n" then panic("specselect: the listing is {text}")
+	let json = listedSpecsJson("/specs", listed: listed)
+	let expected = "\{\"root\":\"/specs\",\"tests\":[\{\"file\":\"lists.md\",\"name\":\"lists.runs\",\"line\":5,\"key\":\"lists.md: lists.runs\",\"label\":\"lists/lists.runs\"\},\{\"file\":\"lists.md\",\"name\":\"lists.by-hand\",\"line\":12,\"key\":\"lists.md: lists.by-hand\",\"label\":\"lists/lists.by-hand\",\"leftOut\":\"run by hand\"\}]\}"
+	if json != expected then panic("specselect: the listing's JSON is {json}")
+	var errorsOnly = SpecOptions.new()
+	errorsOnly.onlyErrors = true
+	let narrowed = listedSpecsText(listedSpecsOf("lists.md", text: listedSpecText, options: errorsOnly))
+	if narrowed != "lists.md:\n  lists.runs (expects no compile error)\n  lists.by-hand (expects no compile error)\n\n 0 tests across 0 files, 2 left out.\n" then panic("specselect: the listing of --only-errors is {narrowed}")
+end 'a listing names each test the run selects, its line and its key, and why the run leaves one out'
