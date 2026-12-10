@@ -134,6 +134,13 @@ release's version as its heading when the release is cut.
   them, or used a value after passing it is refused (`E3900` or a use after a move).
   Fix: write `doc.get(id).clone()` where the copy is changed or kept, and pass `.clone()` of a value the caller borrows
   or uses again.
+- `FileReadError`, `FileDeleteError` and `FileInfoError`, which had the same four cases, are one enum, `FileAccessError`
+  (`notFound`, `accessDenied`, `busy`, `failed`), as Go has one `*PathError` for every operation on a path. `File.readText`,
+  `readBinary`, `openRead`, `delete`, `info`, `mode`, `linkMode` and `setTimes`, `FileSource.open` and `close`, and
+  `FileStamp.of` throw it, and its `failure()` gives the `FileFailure` theirs did. A program that names one of the three
+  is refused.
+  Fix: rename `FileReadError`, `FileDeleteError` and `FileInfoError` to `FileAccessError`; a `match` over two of them merges
+  into one.
 
 ### Fixed
 

@@ -1657,14 +1657,14 @@ function main() returns ExitCode
 	let bytes = try File.readBinary(path) otherwise ByteArray.create(0) // ByteArray
 	try File.writeBinary(path, content: bytes) otherwise ignore // bytes
 	let there = File.exists(path) // bool
-	let info = try File.info(path) otherwise panic("no file") // throws FileInfoError
+	let info = try File.info(path) otherwise panic("no file") // throws FileAccessError
 	let size = info.size // FileSize — bytes
 	let modified = info.modifiedTime // Timestamp: seconds and nanoseconds
 	let created = info.createdTime // a union: absent where the platform has none
 	let accessed = info.accessedTime
 	let dir = info.isDirectory // bool
 	let ro = info.isReadOnly // bool
-	try File.delete(path) otherwise ignore // throws FileDeleteError
+	try File.delete(path) otherwise ignore // throws FileAccessError
 	print("{text} {there} {size} {dir} {ro}\n")
 	return 0
 end 'main'

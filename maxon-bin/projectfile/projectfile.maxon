@@ -660,8 +660,15 @@ end 'afterRunnerExit'
 function leftBehind(path String) returns String
 	let file = try FilePath.from(path) otherwise panic("manifest: the temporary file {path} is no path")
 	if project.removeAfterRun(file).count() == 0 then return ""
-	try File.delete(file) otherwise (e) 'refused'
-		if e == FileDeleteError.notFound then return ""
+	try File.delete(file) otherwise (refused) 'refused'
+		// The seed's rows throw the per-operation file errors.
+		let e = match refused 'cause'
+			notFound gives FileAccessError.notFound
+			accessDenied gives FileAccessError.accessDenied
+			busy gives FileAccessError.busy
+			failed gives FileAccessError.failed
+		end 'cause'
+		if e == FileAccessError.notFound then return ""
 		return "error: cannot delete {path}: {ast.deleteRefusal(e)}\n"
 	end 'refused'
 	return ""

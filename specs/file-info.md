@@ -26,14 +26,14 @@ end 'FileInfo'
 
 ### File.info
 
-**Signature:** `static function info(path FilePath) returns FileInfo throws FileInfoError`
+**Signature:** `static function info(path FilePath) returns FileInfo throws FileAccessError`
 
 **Parameters:**
 - `path`: File path to query
 
 **Returns:** A `FileInfo` struct with file metadata
 
-**Throws:** `FileInfoError.notFound` if the file does not exist
+**Throws:** `FileAccessError.notFound` if the file does not exist
 
 **Example:**
 
