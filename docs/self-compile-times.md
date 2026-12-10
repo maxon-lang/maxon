@@ -767,6 +767,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-09 | 0aea3630 | The optimizer pairs a carry or borrow out with its word across blocks where one block dominates the other | 229249 | 2838 | 2889 | 2832 | 10180970 | 961.0 | 996.8 | desky x64-windows |  | 1903 |
 | 2026-12-09 | a081a2db | --explain-inline says why each function is a leaf or stays a call, and a copy keeps its callee's lengthened values | 229383 | 2812 | 2862 | 2765 | 10187626 | 954.8 | 990.3 | desky x64-windows |  | 1872 |
 | 2026-12-09 | 02b22b38 | The optimizer makes an element's address again at each access instead of merging it or moving it out of a loop | 229449 | 2803 | 2864 | 2847 | 10186858 | 957.6 | 992.8 | desky x64-windows |  | 1935 |
+| 2026-12-09 | 494f32ea | AES-GCM runs one octet routine for its counter mode, one GHASH loop that closes with the tag, and one core for both forms | 229449 | 2824 | 2904 | 2800 | 10186282 | 959.6 | 992.7 | desky x64-windows |  | 1831 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
