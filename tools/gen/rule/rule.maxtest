@@ -98,3 +98,39 @@ test 'instruction selection rules are checked against the instruction set'
 		if not got.contains(want) or got == "" then panic("case {i} is refused with {output.quoted(got)}, which does not say {output.quoted(want)}")
 	end 'cases'
 end 'instruction selection rules are checked against the instruction set'
+
+// readLine reads one line of the backend's source, at line 3 of a file of it.
+function readLine(mutates s Support, line String) throws Problem
+	let l = SupportLine.make("maxon-bin/backend/a.maxon", line: 3, text: line.clone())
+	try readType(s, line: l)
+	try readDeclaration(s, line: l)
+end 'readLine'
+
+function supportProblem(line String) returns String
+	var s = Support.empty()
+	try readLine(s, line: line) otherwise (problem) 'refused'
+		return problem.text()
+	end 'refused'
+	panic("{output.quoted(line)} is taken")
+end 'supportProblem'
+
+test 'an integer of the backend is read as Go reads one of base 0'
+	var s = Support.empty()
+	for line in StringArray from ["typealias Small = int(-010 to 255)", "let octal = 017", "let hex = 0x_F_F"] 'lines'
+		try readLine(s, line: line) otherwise (problem) 'refused'
+			panic("{problem.text()}")
+		end 'refused'
+	end 'lines'
+	let octal = try s.constants.get("octal") otherwise panic("017 is no constant")
+	if not octal.lo.isExactly(false, value: 15) then panic("017 is not 15")
+	let small = try s.types.get("Small") otherwise panic("Small is no type")
+	if not small.lo.isExactly(true, value: 8) then panic("-010 is not -8")
+	let hex = try s.constants.get("hex") otherwise panic("0x_F_F is no constant")
+	if not hex.hi.isExactly(false, value: 255) then panic("0x_F_F is not 255")
+end 'an integer of the backend is read as Go reads one of base 0'
+
+test 'an integer of the backend that no 64-bit type holds is refused at its line'
+	Expect.equal(supportProblem("typealias Odd = int(08 to 9)"), expected: "maxon-bin/backend/a.maxon:3: \"08\" is no integer: it holds a character that is no digit of base 8", message: "a digit of no base")
+	Expect.equal(supportProblem("let big = 99999999999999999999"), expected: "maxon-bin/backend/a.maxon:3: \"99999999999999999999\" is past 64 bits, which no integer type of the backend holds", message: "past 64 bits")
+	Expect.contains(supportProblem("let trailing = 0xF_"), needle: "an underscore stands only between digits", message: "a trailing underscore")
+end 'an integer of the backend that no 64-bit type holds is refused at its line'

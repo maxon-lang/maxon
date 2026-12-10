@@ -223,7 +223,7 @@ end 'paramList'
 
 // FunctionError is a row of a table of the built-in functions that it cannot read, at its line.
 export union FunctionError implements Error
-	unreadable(path String)
+	file(error output.FileError)
 	shape(path String, error tsv.ShapeError)
 	word(path String, line Count, word String, want String)
 	number(path String, line Count, text String)
@@ -236,7 +236,7 @@ export union FunctionError implements Error
 
 	export function text() returns String
 		return match self 'error'
-			unreadable(path) gives "{path} cannot be read"
+			file(error) gives error.text()
 			shape(path, error) gives "{path}:{error.text()}"
 			word(path, line, word, want) gives "{path}:{line}: {output.quoted(word)} is neither {want}"
 			number(path, line, text) gives "{path}:{line}: {output.quoted(text)} is not a number"
@@ -255,8 +255,9 @@ function readFunctions() returns FunctionTables throws FunctionError
 	var fs = Functions.create(0)
 	var families = Families.create(0)
 	for path in functionPaths 'tables'
-		let at = try FilePath.from(path) otherwise throw FunctionError.unreadable(path.clone())
-		let src = try File.readText(at) otherwise throw FunctionError.unreadable(path.clone())
+		let src = try output.readText(path) otherwise (error) 'unread'
+			throw FunctionError.file(error)
+		end 'unread'
 		try parseFunctions(fs, families: families, src: src, path: path)
 	end 'tables'
 	return FunctionTables.make(fs, families: families)

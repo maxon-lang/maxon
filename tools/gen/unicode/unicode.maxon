@@ -34,6 +34,8 @@ end 'ucdOutputPaths'
 
 let codePointCount = 0x110000 as Count
 
+let hexBase = 16
+
 let hangulFirst = 0xAC00 as Count
 
 let hangulLast = 0xD7A3 as Count
@@ -69,15 +71,13 @@ let unassignedCategory = 0 as Byte
 
 let hashByte = 35 as Byte
 
-let semicolonByte = 59 as Byte
-
 let returnByte = 13 as Byte
 
 let newlineByte = 10 as Byte
 
 // Problem is what the generator refuses: a row of the table, a line of a data file, or data that the tables cannot hold.
 export union Problem implements Error
-	unreadable(path String)
+	file(error output.FileError)
 	shape(error tsv.ShapeError)
 	notCodePoints(file String, line Count, text String)
 	unknownCategory(file String, line Count, name String)
@@ -87,7 +87,7 @@ export union Problem implements Error
 
 	export function text() returns String
 		return match self 'problem'
-			unreadable(path) gives "cannot read {path}"
+			file(error) gives error.text()
 			shape(error) gives "{tablePath}:{error.text()}"
 			notCodePoints(file, line, text) gives "{file}:{line}: {output.quoted(text)} is no code point or range of them"
 			unknownCategory(file, line, name) gives "{file}:{line}: unknown category {output.quoted(name)}"
@@ -102,13 +102,13 @@ end 'Problem'
 export union UnicodeError implements Error
 	argument(text String)
 	problem(problem Problem)
-	output(error output.OutputError)
+	file(error output.FileError)
 
 	export function text() returns String
 		return match self 'error'
 			argument(text) gives "unknown argument {output.quoted(text)}; unicode takes none"
 			problem(problem) gives problem.text()
-			output(error) gives error.text()
+			file(error) gives error.text()
 		end 'error'
 	end 'text'
 end 'UnicodeError'
@@ -161,13 +161,16 @@ export function run(args StringArray) throws UnicodeError
 		throw UnicodeError.problem(problem)
 	end 'refused'
 	try output.written(outs) otherwise (error) 'unwritten'
-		throw UnicodeError.output(error)
+		throw UnicodeError.file(error)
 	end 'unwritten'
 end 'run'
 
 // generate is every output: the grapheme table's files, then the category tables'.
 function generate() returns output.Outputs throws Problem
-	let table = try readTable(try readText(tablePath))
+	let src = try output.readText(tablePath) otherwise (error) 'unread'
+		throw Problem.file(error)
+	end 'unread'
+	let table = try readTable(src)
 	let text = try graphemeText(table)
 	let ucd = try ucdText(table)
 	var outs = output.Outputs.create(0)
@@ -179,12 +182,6 @@ function generate() returns output.Outputs throws Problem
 	end 'grapheme'
 	return outs
 end 'generate'
-
-// readText is the text of a file, from the repository's root.
-function readText(path String) returns String throws Problem
-	let at = try FilePath.from(path) otherwise throw Problem.unreadable(path.clone())
-	return try File.readText(at) otherwise throw Problem.unreadable(path.clone())
-end 'readText'
 
 // readTable reads the classes and the categories from the table's text.
 function readTable(src String) returns Table throws Problem
@@ -217,6 +214,14 @@ type DataLine
 end 'DataLine'
 
 typealias DataLines = Array with DataLine
+
+// dataFile is the data lines of the data file at path.
+function dataFile(path String) returns DataLines throws Problem
+	let src = try output.readText(path) otherwise (error) 'unread'
+		throw Problem.file(error)
+	end 'unread'
+	return dataLines(src)
+end 'dataFile'
 
 // dataLines are the lines of a data file that hold two fields apart by a semicolon before any comment, as bufio's lines
 // are: apart by newlines, each without the carriage return it ends in.
@@ -258,23 +263,15 @@ end 'Span'
 // codePoint is the value of one to six hexadecimal digits, or codePointCount where text is none or past the last code point.
 function codePoint(text String) returns Count
 	let n = text.byteLength()
-	if n == 0 or n > 6 then return codePointCount
-	var v = 0 as Count
-	for i in 0 upto n 'digits'
-		let d = hexValue(text.byteAt(i))
-		if d >= 16 then return codePointCount
-		v = try v * 16 + d otherwise panic("unicode: six digits past a word")
+	if n > 6 then return codePointCount
+	var v as Count
+	match ascii.valueOf(text, base: hexBase) 'digits'
+		some(value) then v = value
+		none then return codePointCount
 	end 'digits'
 	if v >= codePointCount then return codePointCount
 	return v
 end 'codePoint'
-
-function hexValue(c Byte) returns Count
-	if ascii.isDigit(c) then return try (c as Count) - 48 otherwise panic("unicode: a digit below 0")
-	if c >= 97 and c <= 102 then return (c - 87) as Count
-	if c >= 65 and c <= 70 then return (c - 55) as Count
-	return 16
-end 'hexValue'
 
 // spanOf is the code points of a line's text: one, or first..last.
 function spanOf(text String) returns Span
@@ -301,7 +298,7 @@ end 'fill'
 // readProperties sets the class of each code point that a data file gives a property of a class, in the order of the file.
 function readProperties(file String, table Table, mutates class ByteArray) throws Problem
 	let path = "{ucdDir}{file}"
-	for d in dataLines(try readText(path)) 'lines'
+	for d in try dataFile(path) 'lines'
 		let c = table.classOf(d.value)
 		if c >= table.classes.count() then continue 'lines'
 		let span = spanOf(d.points)
@@ -390,7 +387,7 @@ end 'graphemeText'
 function ucdText(table Table) returns String throws Problem
 	let path = "{ucdDir}{generalCategoryFile}"
 	var category = ByteArray.create(codePointCount)
-	for d in dataLines(try readText(path)) 'lines'
+	for d in try dataFile(path) 'lines'
 		let n = table.categoryOf(d.value)
 		if n >= table.categories.count() then throw Problem.unknownCategory(path.clone(), line: d.line, name: d.value.clone())
 		let span = spanOf(d.points)

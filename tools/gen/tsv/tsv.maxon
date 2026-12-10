@@ -201,8 +201,6 @@ export union CellError implements Error
 	end 'text'
 end 'CellError'
 
-let hexDigits = "0123456789ABCDEF"
-
 let hexBase = 16
 
 let decimalBase = 10
@@ -220,33 +218,25 @@ let hexStart = "0x"
 // Pattern is the 64 bits of a pattern cell.
 export typealias Pattern = bits(64)
 
-// hexDigit is the value of an upper-case hexadecimal digit, or base where it is none of the first base.
-export function hexDigit(c Byte, base Count) returns Count
-	for i in 0 upto base 'digits'
-		if hexDigits.byteAt(i) == c then return i
-	end 'digits'
-	return base
-end 'hexDigit'
-
 // integer is a cell's integer: decimal, or hexadecimal after 0x, with an optional minus sign.
 export function integer(cell String) returns FullRangeInt throws CellError
 	var digits = cell.clone()
 	let negative = digits.startsWith(minus)
 	if negative then digits = withoutPrefix(digits, prefix: minus)
-	var base = decimalBase as Count
+	var base = decimalBase as ascii.DigitBase
 	if digits.startsWith(hexStart) 'hex'
 		digits = withoutPrefix(digits, prefix: hexStart)
 		base = hexBase
 	end 'hex'
 	let n = digits.byteLength()
-	if n == 0 or n > maxDigits then throw CellError.notNumber(cell.clone())
-	var v = 0 as FullRangeInt
-	for i in 0 upto n 'digits'
-		let d = hexDigit(digits.byteAt(i), base: base)
-		if d >= base then throw CellError.notNumber(cell.clone())
-		v = try v * (base as FullRangeInt) + (d as FullRangeInt) otherwise panic("tsv: a number of the digits a word holds")
+	if n > maxDigits then throw CellError.notNumber(cell.clone())
+	var magnitude as Count
+	match ascii.valueOf(digits, base: base) 'digits'
+		some(value) then magnitude = value
+		none then throw CellError.notNumber(cell.clone())
 	end 'digits'
-	if negative then return try 0 - v otherwise panic("tsv: a number of the digits a word holds")
+	let v = try magnitude as FullRangeInt otherwise panic("tsv: a number of the digits a word holds")
+	if negative then return 0 - v
 	return v
 end 'integer'
 
@@ -255,12 +245,9 @@ export function pattern(cell String) returns Pattern throws CellError
 	if not cell.startsWith(hexStart) then throw CellError.notPattern(cell.clone())
 	let digits = withoutPrefix(cell, prefix: hexStart)
 	let n = digits.byteLength()
-	if n == 0 or n > patternDigits then throw CellError.notPattern(cell.clone())
-	var v = 0 as Pattern
-	for i in 0 upto n 'digits'
-		let d = hexDigit(digits.byteAt(i), base: hexBase)
-		if d >= hexBase then throw CellError.notPattern(cell.clone())
-		v = (v shl 4) or (d as Pattern)
+	if n > patternDigits then throw CellError.notPattern(cell.clone())
+	match ascii.valueOf(digits, base: hexBase) 'digits'
+		some(value) then return value as Pattern
+		none then throw CellError.notPattern(cell.clone())
 	end 'digits'
-	return v
 end 'pattern'

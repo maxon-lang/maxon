@@ -9,11 +9,13 @@ let outputPath = "maxon-bin/backend/arm64_gen.maxon"
 // Problem is a row of the table that the generator cannot make code of, at its line, or 0 for the table as a whole.
 export union Problem implements Error
 	at(line Count, what String)
+	file(error output.FileError)
 
 	// text is the table, the line and what is wrong there.
 	export function text() returns String
 		return match self 'problem'
 			at(line, what) gives "{tablePath}{lineText(line)}: {what}"
+			file(error) gives error.text()
 		end 'problem'
 	end 'text'
 end 'Problem'
@@ -29,14 +31,14 @@ export union Arm64Error implements Error
 	argument(text String)
 	problem(problem Problem)
 	target(error target.TargetError)
-	output(error output.OutputError)
+	file(error output.FileError)
 
 	export function text() returns String
 		return match self 'error'
 			argument(text) gives "unknown argument {output.quoted(text)}; arm64 takes none"
 			problem(problem) gives problem.text()
 			target(error) gives error.text()
-			output(error) gives error.text()
+			file(error) gives error.text()
 		end 'error'
 	end 'text'
 end 'Arm64Error'
@@ -49,7 +51,9 @@ export function run(args StringArray) throws Arm64Error
 	let file = try target.registerFile(archName) otherwise (error) 'registers'
 		throw Arm64Error.target(error)
 	end 'registers'
-	let src = readText(tablePath)
+	let src = try output.readText(tablePath) otherwise (error) 'unread'
+		throw Arm64Error.file(error)
+	end 'unread'
 	let code = try generate(src, file: file) otherwise (problem) 'refused'
 		throw Arm64Error.problem(problem)
 	end 'refused'
@@ -60,15 +64,9 @@ export function run(args StringArray) throws Arm64Error
 	outs.push(output.Output.make(outputPath.clone(), code: code))
 	outs.push(output.Output.make(goldenPath.clone(), code: golden))
 	try output.written(outs) otherwise (error) 'unwritten'
-		throw Arm64Error.output(error)
+		throw Arm64Error.file(error)
 	end 'unwritten'
 end 'run'
-
-// readText is the text of the table, empty where it cannot be read.
-function readText(path String) returns String
-	let at = try FilePath.from(path) otherwise return ""
-	return try File.readText(at) otherwise ""
-end 'readText'
 
 // generate is the encoder of the table's text, once the table is checked.
 function generate(src String, file target.RegisterFile) returns String throws Problem

@@ -8,14 +8,14 @@ export union AbiError implements Error
 	argument(text String)
 	table(error TableError)
 	check(error CheckError)
-	output(error output.OutputError)
+	file(error output.FileError)
 
 	export function text() returns String
 		return match self 'error'
 			argument(text) gives "unknown argument {output.quoted(text)}; abi takes none"
 			table(error) gives error.text()
 			check(error) gives error.text()
-			output(error) gives error.text()
+			file(error) gives error.text()
 		end 'error'
 	end 'text'
 end 'AbiError'
@@ -25,17 +25,14 @@ export function run(args StringArray) throws AbiError
 	for arg in args 'args'
 		throw AbiError.argument(arg.clone())
 	end 'args'
-	let outs = try generate(readText(tablePath))
+	let src = try output.readText(tablePath) otherwise (error) 'unread'
+		throw AbiError.file(error)
+	end 'unread'
+	let outs = try generate(src)
 	try output.written(outs) otherwise (error) 'unwritten'
-		throw AbiError.output(error)
+		throw AbiError.file(error)
 	end 'unwritten'
 end 'run'
-
-// readText is the text of the table, empty where it cannot be read, which the table refuses as having no wordBytes row.
-function readText(path String) returns String
-	let at = try FilePath.from(path) otherwise return ""
-	return try File.readText(at) otherwise ""
-end 'readText'
 
 // generate is every output of the table's text, once it is checked.
 function generate(src String) returns output.Outputs throws AbiError

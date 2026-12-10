@@ -32,7 +32,7 @@ let noMask = "-"
 // Problem is what the generator refuses: a row of the table, a declaration of the source, or a type of a stored value, at
 // the place it names.
 export union Problem implements Error
-	unreadable(path String)
+	file(error output.FileError)
 	shape(error tsv.ShapeError)
 	noLayer(line Count, module String)
 	notField(line Count, field String)
@@ -55,14 +55,13 @@ export union Problem implements Error
 	rawValue(place String, decl String, name String)
 	badPattern(place String, ty String)
 	badRange(place String, ty String)
-	notBound(bound String)
-	badBound(place String, bound String, ty String)
+	badBound(place String, ty String, error source.IntegerError)
 	unnamable(from String, ty String, host String)
 	basisRecord(ty String)
 
 	export function text() returns String
 		return match self 'problem'
-			unreadable(path) gives "cannot read {path}"
+			file(error) gives error.text()
 			shape(error) gives "{tablePath}:{error.text()}"
 			noLayer(line, module) gives "{tablePath}:{line}: {module} is no module the generator reads"
 			notField(line, field) gives "{tablePath}:{line}: {field} is no module.Type.field"
@@ -85,8 +84,7 @@ export union Problem implements Error
 			rawValue(place, decl, name) gives "{place}: {decl}.{name} writes a raw value, and the build cache loads an enum by its case's index with fromRawValue, which reads raw values"
 			badPattern(place, ty) gives "{place}: the pattern {ty}"
 			badRange(place, ty) gives "{place}: the range {ty}"
-			notBound(bound) gives "the bound {output.quoted(bound)}"
-			badBound(place, bound, ty) gives "{place}: the bound {output.quoted(bound)} in {ty}"
+			badBound(place, ty, error) gives "{place}: a bound of {ty}: {error.text()}"
 			unnamable(from, ty, host) gives "module {from} needs the functions of {ty}, which only {host} may name"
 			basisRecord(ty) gives "{tablePath}: the basis {ty} is no record, the one kind of type a basis row names"
 		end 'problem'
@@ -98,14 +96,14 @@ export union CacheError implements Error
 	argument(text String)
 	problem(problem Problem)
 	problems(texts StringArray)
-	output(error output.OutputError)
+	file(error output.FileError)
 
 	export function text() returns String
 		return match self 'error'
 			argument(text) gives "unknown argument {output.quoted(text)}; cache takes none"
 			problem(problem) gives problem.text()
 			problems(texts) gives output.joined(texts, separator: "\n")
-			output(error) gives error.text()
+			file(error) gives error.text()
 		end 'error'
 	end 'text'
 end 'CacheError'
@@ -168,8 +166,8 @@ export function run(args StringArray) throws CacheError
 	for arg in args 'args'
 		throw CacheError.argument(arg.clone())
 	end 'args'
-	let src = try readText(tablePath) otherwise (problem) 'unread'
-		throw CacheError.problem(problem)
+	let src = try output.readText(tablePath) otherwise (error) 'unread'
+		throw CacheError.file(error)
 	end 'unread'
 	let table = try readTable(src) otherwise (problem) 'table'
 		throw CacheError.problem(problem)
@@ -191,18 +189,12 @@ export function run(args StringArray) throws CacheError
 			continue 'layers'
 		end 'written'
 		let at = try FilePath.from(path) otherwise panic("cache: {path} is not a path")
-		if File.exists(at) then try File.delete(at) otherwise throw CacheError.output(output.OutputError.unwritable(path))
+		if File.exists(at) then try File.delete(at) otherwise throw CacheError.file(output.FileError.unwritable(path))
 	end 'layers'
 	try output.written(outs) otherwise (error) 'unwritten'
-		throw CacheError.output(error)
+		throw CacheError.file(error)
 	end 'unwritten'
 end 'run'
-
-// readText is the text of a file, from the repository's root.
-function readText(path String) returns String throws Problem
-	let at = try FilePath.from(path) otherwise throw Problem.unreadable(path.clone())
-	return try File.readText(at) otherwise throw Problem.unreadable(path.clone())
-end 'readText'
 
 // readTable reads the roots, the derived fields and the digests' rows from the table's text.
 function readTable(src String) returns Table throws Problem

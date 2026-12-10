@@ -1,0 +1,67 @@
+// What the generators read of Maxon source.
+
+function refusalOf(text String) returns String
+	_ = try integerOf(text) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	panic("{text} is taken")
+end 'refusalOf'
+
+test 'an integer is read as Go reads one of base 0'
+	let good = StringArray from ["0", "-0", "017", "0x_F", "0Xf", "0b1", "0B1", "0o7", "0O7", "1_000", "+5", "99999999999999999999999"]
+	for s in good 'good'
+		_ = try integerOf(s) otherwise panic("{s} is refused")
+	end 'good'
+	let octal = try integerOf("017") otherwise panic("017 is refused")
+	if octal.magnitude != 15 then panic("017 is not octal")
+	let binary = try integerOf("-0b101") otherwise panic("-0b101 is refused")
+	if not binary.isExactly(true, value: 5) then panic("-0b101 is not -5")
+	let separated = try integerOf("0x_ff_FF") otherwise panic("0x_ff_FF is refused")
+	if not separated.isExactly(false, value: 65535) then panic("0x_ff_FF is not 65535")
+	let huge = try integerOf("99999999999999999999999") otherwise panic("a huge integer is refused")
+	if not huge.huge or huge.atMost(Bound.make(false, magnitude: maxCount, huge: false)) then panic("an integer past 64 bits is not huge")
+end 'an integer is read as Go reads one of base 0'
+
+test 'text with no digits is no integer'
+	for s in StringArray from ["", "-", "+", "0x", "0b_"] 'empty'
+		Expect.contains(refusalOf(s), needle: "it has no digits", message: s)
+	end 'empty'
+end 'text with no digits is no integer'
+
+test 'a character that is no digit of the base is no integer'
+	Expect.equal(refusalOf("08"), expected: "\"08\" is no integer: it holds a character that is no digit of base 8", message: "a leading 0")
+	Expect.contains(refusalOf("0b2"), needle: "no digit of base 2", message: "binary")
+	Expect.contains(refusalOf("0o8"), needle: "no digit of base 8", message: "octal")
+	Expect.contains(refusalOf("0xg"), needle: "no digit of base 16", message: "hex")
+	Expect.contains(refusalOf("1x"), needle: "no digit of base 10", message: "decimal")
+	Expect.contains(refusalOf("--1"), needle: "no digit of base 10", message: "two signs")
+end 'a character that is no digit of the base is no integer'
+
+test 'an underscore stands only between digits or after a prefix'
+	for s in StringArray from ["_1", "1__0", "1_", "0x1_", "-_1"] 'misplaced'
+		Expect.contains(refusalOf(s), needle: "an underscore stands only between digits", message: s)
+	end 'misplaced'
+end 'an underscore stands only between digits or after a prefix'
+
+test 'a bound is ordered by its sign, then its magnitude, a huge one past every other'
+	let minusTwo = Bound.make(true, magnitude: 2, huge: false)
+	let one = Bound.make(false, magnitude: 1, huge: false)
+	let hugeUp = Bound.make(false, magnitude: 0, huge: true)
+	let hugeDown = Bound.make(true, magnitude: 0, huge: true)
+	if not minusTwo.atMost(one) or one.atMost(minusTwo) then panic("a negative bound is not below a positive one")
+	if not minusTwo.atMost(Bound.make(true, magnitude: 1, huge: false)) then panic("-2 is not at most -1")
+	if not one.atMost(hugeUp) or hugeUp.atMost(one) then panic("a huge bound is not above every other")
+	if not hugeDown.atMost(minusTwo) or minusTwo.atMost(hugeDown) then panic("a huge negative bound is not below every other")
+	if not Bound.make(true, magnitude: 0, huge: false).atMost(Bound.make(false, magnitude: 0, huge: false)) then panic("-0 is not 0")
+end 'a bound is ordered by its sign, then its magnitude, a huge one past every other'
+
+test 'a bracket closes where its depth comes back to none'
+	match closingAt("(a(b)c)d", from: 0, open: 40, close: 41) 'outer'
+		some(at) then Expect.equal(at, expected: 6, message: "the outer parenthesis")
+		none then panic("the outer parenthesis does not close")
+	end 'outer'
+	match closingAt("x[a[b]", from: 1, open: 91, close: 93) 'open'
+		some(at) then panic("an open bracket closes at {at}")
+		none then return
+	end 'open'
+end 'a bracket closes where its depth comes back to none'

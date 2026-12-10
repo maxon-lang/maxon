@@ -70,8 +70,6 @@ let arm64CallImportName = "arm64CallImport"
 
 let macosFilePrefix = "macos"
 
-let maxonExtension = ".maxon"
-
 // importCallers are the directories whose files may call a libSystem function.
 let importCallers = ["runtime", "maxon-bin/backend", "tests/runtime"]
 
@@ -168,18 +166,23 @@ test 'a call of a libSystem function by a literal is found and held to the table
 end 'a call of a libSystem function by a literal is found and held to the table'
 
 test 'every libSystem function the code calls by a literal is listed'
-	let table = try parseTable(readText(tablePath)) otherwise (error) 'refused'
+	let src = try output.readText(tablePath) otherwise (error) 'unread'
+		panic("{error.text()}")
+	end 'unread'
+	let table = try parseTable(src) otherwise (error) 'refused'
 		panic("{error.text()}")
 	end 'refused'
 	var problems = ""
 	for dir in importCallers 'dirs'
-		let at = try FilePath.from(dir) otherwise panic("{dir} is not a path")
-		let listed = try Directory.list(at) otherwise panic("cannot list {dir}: run the tests from the repository's root")
-		for entry in listed 'files'
-			let name = entry.filename()
-			if not name.endsWith(maxonExtension) or name.startsWith(".") then continue 'files'
+		let names = try output.maxonFiles(dir) otherwise (error) 'unlisted'
+			panic("{error.text()}: run the tests from the repository's root")
+		end 'unlisted'
+		for name in names 'files'
 			let path = "{dir}/{name}"
-			for p in importProblems(path, src: readText(path), imports: table.imports) 'problems'
+			let callerSrc = try output.readText(path) otherwise (error) 'callerUnread'
+				panic("{error.text()}")
+			end 'callerUnread'
+			for p in importProblems(path, src: callerSrc, imports: table.imports) 'problems'
 				problems = "{problems}{p}\n"
 			end 'problems'
 		end 'files'
