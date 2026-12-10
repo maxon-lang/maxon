@@ -85,52 +85,59 @@ function sameParams(a insn.Params, b insn.Params) returns bool
 	return true
 end 'sameParams'
 
-function hasField(f Form, field Field) returns bool
-	return f.operands.containsWhere(function(o Operand) gives o.isIn(field))
-end 'hasField'
-
-// inField is the operand of a form in a field, which the caller has found it to have.
-function inField(f Form, field Field) returns Operand
-	for o in f.operands 'ops'
-		if o.isIn(field) then return o.clone()
+// inField is the index of the operand of a form in a field, or the count where there is none.
+function inField(f Form, field Field) returns Count
+	for (i, o) in f.operands.enumerated() 'ops'
+		if o.isIn(field) then return i
 	end 'ops'
-	panic("x64: form {f.core.name} has no operand in a field it was found to have")
+	return f.operands.count()
 end 'inField'
 
-// withKind is the first operand of a form of a kind, where it has one.
-function withKind(f Form, kind Kind) returns Option with Operand
-	for o in f.operands 'ops'
-		if o.kind == kind then return Option.some(o.clone())
+function hasField(f Form, field Field) returns bool
+	return inField(f, field: field) < f.operands.count()
+end 'hasField'
+
+// withKind is the index of the first operand of a form of a kind, or the count where there is none.
+function withKind(f Form, kind Kind) returns Count
+	for (i, o) in f.operands.enumerated() 'ops'
+		if o.kind == kind then return i
 	end 'ops'
-	return Option.none
+	return f.operands.count()
 end 'withKind'
+
+function hasKind(f Form, kind Kind) returns bool
+	return withKind(f, kind: kind) < f.operands.count()
+end 'hasKind'
 
 function operandAt(f Form, i Count) returns Operand
 	return (try f.operands.get(i) otherwise panic("x64: an operand past the count")).clone()
 end 'operandAt'
 
-// defAt is the register operand a form writes, where it has one.
-function defAt(f Form) returns Option with Operand
-	for o in f.operands 'ops'
-		if o.kind == Kind.reg and insn.writes(o.access) then return Option.some(o.clone())
+// defAt is the index of the register operand a form writes, or the count where there is none.
+function defAt(f Form) returns Count
+	for (i, o) in f.operands.enumerated() 'ops'
+		if o.kind == Kind.reg and insn.writes(o.access) then return i
 	end 'ops'
-	return Option.none
+	return f.operands.count()
 end 'defAt'
 
 function hasPatchField(f Form) returns bool
-	return f.operands.containsWhere(function(o Operand) gives o.kind == Kind.rip or o.kind == Kind.rel32)
+	return hasKind(f, kind: Kind.rip) or hasKind(f, kind: Kind.rel32)
 end 'hasPatchField'
 
-function hasForm(forms Forms, name String) returns bool
-	return forms.containsWhere(function(f Form) gives f.core.name == name)
-end 'hasForm'
+// formAt is the index of the form of a name among forms, or the count where there is none.
+function formAt(forms Forms, name String) returns Count
+	for (i, f) in forms.enumerated() 'forms'
+		if f.core.name == name then return i
+	end 'forms'
+	return forms.count()
+end 'formAt'
 
 // formByName is the form of a name, which the table must have.
 function formByName(forms Forms, name String, line Count) returns Form throws insn.Problem
-	for f in forms 'forms'
-		if f.core.name == name then return f.clone()
-	end 'forms'
-	throw insn.Problem.at(arch, line: line, what: "there is no form {name}")
+	let at = formAt(forms, name: name)
+	if at == forms.count() then throw insn.Problem.at(arch, line: line, what: "there is no form {name}")
+	return (try forms.get(at) otherwise panic("x64: a form past the count")).clone()
 end 'formByName'
 
 // hasTwin is whether a form is a legacy xmm form that has a VEX encoding.
@@ -285,7 +292,7 @@ function wideTwins(fs Forms, wide StringArray, wideLines Counts) returns Forms t
 	end 'forms'
 	for (i, name) in wide.enumerated() 'wide'
 		let line = try wideLines.get(i) otherwise panic("x64: a wide row with no line")
-		if not hasForm(fs, name: name) then throw insn.Problem.at(arch, line: line, what: "{name} is named by wideLegacy and is no form")
+		if formAt(fs, name: name) == fs.count() then throw insn.Problem.at(arch, line: line, what: "{name} is named by wideLegacy and is no form")
 	end 'wide'
 	return out
 end 'wideTwins'

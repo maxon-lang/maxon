@@ -68,11 +68,11 @@ export type World
 		return World{decls: Decls.create(0), index: DeclIndex.create()}
 	end 'new'
 
-	// find is the place of the declaration of module named name, none where module declares no such name.
-	function find(module String, name String) returns Option with Count
+	// find is the place of the declaration of module named name, or notFound.
+	function find(module String, name String) returns Count
 		let key = "{module}.{name}"
-		if not index.contains(key) then return Option.none
-		return Option.some(try index.get(key) otherwise panic("cache: a declaration the index holds has no place"))
+		if not index.contains(key) then return notFound
+		return try index.get(key) otherwise panic("cache: a declaration the index holds has no place")
 	end 'find'
 
 	function at(d Count) returns Decl
@@ -81,14 +81,18 @@ export type World
 
 	// add adds a declaration, which its module must not declare already.
 	function add(mutates self, consumes d Decl) throws Problem
-		match find(d.module, name: d.name) 'twice'
-			some(prev) then throw Problem.declaredTwice(d.file.clone(), line: d.line, module: d.module.clone(), name: d.name.clone(), prevFile: at(prev).file.clone(), prevLine: at(prev).line)
-			none then break
+		let prev = find(d.module, name: d.name)
+		if prev != notFound 'twice'
+			let p = at(prev)
+			throw Problem.declaredTwice(d.file.clone(), line: d.line, module: d.module.clone(), name: d.name.clone(), prevFile: p.file.clone(), prevLine: p.line)
 		end 'twice'
 		index.upsert("{d.module}.{d.name}", value: decls.count())
 		decls.push(d)
 	end 'add'
 end 'World'
+
+// notFound is the place of no declaration.
+let notFound = 18446744073709551615 as Count
 
 let exportWord = "export "
 
@@ -240,17 +244,13 @@ function aliasHeader(line String) returns Header
 	let keyword = "typealias "
 	let start = afterExport(line, from: 0)
 	if not startsAt(line, s: keyword, at: start) then return Header.none()
-	return namedTail(line, nameAt: plus(start, b: keyword.byteLength()), separator: " = ", kind: DeclKind.aliasDecl)
-end 'aliasHeader'
-
-// namedTail is a declaration of kind whose name starts at nameAt and is followed by separator and a rest that is not empty.
-function namedTail(line String, nameAt Count, separator String, kind DeclKind) returns Header
+	let nameAt = plus(start, b: keyword.byteLength())
 	let nameEnd = wordEnd(line, at: nameAt)
-	if nameEnd == nameAt or not startsAt(line, s: separator, at: nameEnd) then return Header.none()
-	let rest = tail(line, at: plus(nameEnd, b: separator.byteLength()))
-	if rest == "" then return Header.none()
-	return Header.make(kind, name: line.sliceBytes(nameAt, endPos: nameEnd).clone(), rest: rest, raw: false)
-end 'namedTail'
+	if nameEnd == nameAt or not startsAt(line, s: " = ", at: nameEnd) then return Header.none()
+	let target = tail(line, at: plus(nameEnd, b: 3))
+	if target == "" then return Header.none()
+	return Header.make(DeclKind.aliasDecl, name: line.sliceBytes(nameAt, endPos: nameEnd).clone(), rest: target, raw: false)
+end 'aliasHeader'
 
 let implementsWord = " implements "
 
@@ -301,7 +301,12 @@ function fieldLine(line String) returns Header
 	if not line.startsWith("\t") then return Header.none()
 	let start = afterExport(line, from: 1)
 	if not startsAt(line, s: "var ", at: start) and not startsAt(line, s: "let ", at: start) then return Header.none()
-	return namedTail(line, nameAt: plus(start, b: 4), separator: " as ", kind: DeclKind.recordDecl)
+	let nameAt = plus(start, b: 4)
+	let nameEnd = wordEnd(line, at: nameAt)
+	if nameEnd == nameAt or not startsAt(line, s: " as ", at: nameEnd) then return Header.none()
+	let ty = tail(line, at: plus(nameEnd, b: 4))
+	if ty == "" then return Header.none()
+	return Header.make(DeclKind.recordDecl, name: line.sliceBytes(nameAt, endPos: nameEnd).clone(), rest: ty, raw: false)
 end 'fieldLine'
 
 // caseLine is `^\t(\w+)(?:\((.*)\))?( = .*)?$`: a case's name, its payload (between the parenthesis after the name and the

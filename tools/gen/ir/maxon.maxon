@@ -72,13 +72,8 @@ function shiftOf(typ String) returns String
 	if typ == "Reg" then return "shiftedReg"
 	if typ == "Index" then return "shiftedIndex"
 	if typ == "Word" then return "shiftedWord"
-	panic("ir: a field of type {typ}, which no helper shifts")
+	return ""
 end 'shiftOf'
-
-// shifted is the statement that moves the field fld, named field, by the length of the relocation's pool.
-function shifted(fld String, field String, pool String) returns String
-	return "\t\t{fld} = {shiftOf(fieldType(field))}({fld}, by: at.{pool})\n"
-end 'shifted'
 
 // maxonType is what a getter of an operand gives, and what its constructor takes, but for a list or a pool index; the
 // check leaves no other operand to ask.
@@ -727,17 +722,18 @@ end 'relocatedResult'
 // relocated is how a relocation moves an operand.
 function relocated(o Op, x Operand, v String) returns String
 	let fld = "{v}.{x.field}"
+	let shift = "\t\t{fld} = {shiftOf(fieldType(x.field))}({fld}, by: at."
 	return match x.kind 'kind'
 		reg gives "\t\t{fld} = renamedReg(at.names, r: {fld})\n"
 		regs or
-		edgeArgs gives shifted(fld, field: x.field, pool: "args")
-		cases gives shifted(fld, field: x.field, pool: "cases")
-		slot gives shifted(fld, field: x.field, pool: "slots")
-		body gives shifted(fld, field: x.field, pool: "bodies")
-		frameBox gives shifted(fld, field: x.field, pool: "frameBoxes")
-		text gives shifted(fld, field: x.field, pool: "strings")
-		type gives shifted(fld, field: x.field, pool: "types")
-		callee gives shifted(fld, field: x.field, pool: "callees")
+		edgeArgs gives "{shift}args)\n"
+		cases gives "{shift}cases)\n"
+		slot gives "{shift}slots)\n"
+		body gives "{shift}bodies)\n"
+		frameBox gives "{shift}frameBoxes)\n"
+		text gives "{shift}strings)\n"
+		type gives "{shift}types)\n"
+		callee gives "{shift}callees)\n"
 		routine gives present(o, x: x, body: "\t\t{fld} = shiftedIndex({fld}, by: at.callees)\n")
 		datum gives "\t\t{fld} = remappedIndex(at.datums, i: {fld})\n"
 		table gives "\t\t{fld} = remappedIndex(at.tables, i: {fld})\n"
@@ -773,15 +769,11 @@ function emitMaxonPools(mutates w String, t Table)
 		var first = ""
 		var last = ""
 		for x in o.operands 'operands'
-			let listed = match regClass(x) 'class'
-				none or
-				one gives false
-				run gives true
-				cases gives panic("ir: operand {x.name} of {o.name} is cases, which instrPool does not give")
-			end 'class'
-			if not listed then continue 'operands'
-			if first == "" then first = maxonGetter(o, x: x)
-			last = maxonGetter(o, x: x)
+			if x.kind == Kind.regs or x.kind == Kind.edgeArgs or x.kind == Kind.moreRegs or x.kind == Kind.moreEdgeArgs 'list'
+				if first == "" then first = maxonGetter(o, x: x)
+				last = maxonGetter(o, x: x)
+			end 'list'
+			if x.kind == Kind.cases then panic("ir: operand {x.name} of {o.name} is cases, which instrPool does not give")
 		end 'operands'
 		if first == "" then continue 'ops'
 		var count = "{first}Count(x)"

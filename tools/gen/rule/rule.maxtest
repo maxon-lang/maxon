@@ -7,16 +7,17 @@ function tables() returns Tables
 	end 'refused'
 end 'tables'
 
-// genericProblem is the refusal of a file of generic rules, which a test expects refused.
+// genericProblem is the refusal of a file of generic rules, or empty where it generates.
 function genericProblem(rules String, t Tables) returns String
 	_ = try generateGeneric("test.rules", src: rules, tables: t) otherwise (problem) 'refused'
 		return problem.text()
 	end 'refused'
-	panic("the rules was accepted, where a test expects a refusal")
+	return ""
 end 'genericProblem'
 
 function expectRefused(rules String, says String, t Tables)
 	let got = genericProblem(rules, t: t)
+	if got == "" then panic("{output.quoted(rules)} is not refused")
 	if not got.contains(says) then panic("{output.quoted(rules)} is refused with {output.quoted(got)}, which does not say {output.quoted(says)}")
 end 'expectRefused'
 
@@ -60,21 +61,16 @@ end 'a message names the file, the line and the rule'
 
 test 'a condition, a literal or a variable named twice narrows what an earlier rule matches'
 	let rules = "(bin.add x (const [c])) && c == 0 => x\n(bin.add x x) => x\n(bin.add x (const [1])) => x\n(bin.add.checked x (const [2]) [f]) => (neg x [f])\nd:(bin.or x (const [0])) => d\n(bin.add x y)\n  => y\n"
-	_ = try generateGeneric("test.rules", src: rules, tables: tables()) otherwise (problem) 'refused'
-		panic("refused with {output.quoted(problem.text())}")
-	end 'refused'
+	let got = genericProblem(rules, t: tables())
+	if got != "" then panic("refused with {output.quoted(got)}")
 end 'a condition, a literal or a variable named twice narrows what an earlier rule matches'
 
 // selectionRules are instruction selection rules: some that select by the operands, and then one per IR operation that
-// matches all of it (the rule of loadField already does), but the one of the operation left out, where one is.
-function selectionRules(leftOut Option with String, t Tables) returns String
+// matches all of it (the rule of loadField already does), but the one of leaveOut.
+function selectionRules(leaveOut String, t Tables) returns String
 	var b = "(bin.add x (const [c])) && fitsImm32(c) => (AddRegImm x [c])\n(branch (cmp.lt.unsigned x y) [yes] [no]) => (CmpRegReg x y) (JccRel32 [MCond.below] [yes]) (JmpRel32 [no])\nd:(loadField obj [off]) => (LoadRegBaseDisp d obj [off])\n(loadRaw.8 a) => (MovzxRegByteBaseDisp r a [0])\n(loadRaw a) => (LoadRegBaseDisp r a [0])\n"
 	for o in t.ir.ops 'ops'
-		let isLeftOut = match leftOut 'leftOut'
-			some(name) gives name == o.name
-			none gives false
-		end 'leftOut'
-		if not isLeftOut and o.name != "LoadField" and o.name != "LoadRaw" then b = "{b}({output.lowerFirst(o.name)}) => (helper)\n"
+		if o.name != leaveOut and o.name != "LoadField" and o.name != "LoadRaw" then b = "{b}({output.lowerFirst(o.name)}) => (helper)\n"
 	end 'ops'
 	return b
 end 'selectionRules'
@@ -83,7 +79,7 @@ function machineProblem(rules String, t Tables, m isa.InstructionSet) returns St
 	_ = try generateMachine("x64.rules", src: rules, m: m, tables: t) otherwise (problem) 'refused'
 		return problem.text()
 	end 'refused'
-	panic("the rules was accepted, where a test expects a refusal")
+	return ""
 end 'machineProblem'
 
 test 'instruction selection rules are checked against the instruction set'
@@ -91,16 +87,15 @@ test 'instruction selection rules are checked against the instruction set'
 	let m = try readMachine("x64") otherwise (error) 'x64'
 		panic("x64 is refused: {error.text()}")
 	end 'x64'
-	let all = selectionRules(Option.none, t: t)
-	_ = try generateMachine("x64.rules", src: all, m: m, tables: t) otherwise (problem) 'refused'
-		panic("refused with {output.quoted(problem.text())}")
-	end 'refused'
-	let cases = [selectionRules(Option.some("Bin"), t: t), "(bin.add x y) => (AddRegRegReg x y)\n{all}", "(bin.add x y) => (AddRegReg x)\n{all}", "(bin.add x y) => (AddRegReg x z)\n{all}", "(bin.add x y) => (AddRegReg.wide x y)\n{all}", "(cmp x y) => (CmpRegReg x y) (SetccRax [MCond.equal])\n{all}", "(bin x y) => (MovRegReg x y)\n{all}", "d:(bin x y) => (AddRegReg x y)\n{all}", "(bin x y) => (CmpRegReg x y)\n{all}", "(bin rax y) => (AddRegReg rax y)\n{all}", "(bin x y) => (helper) (Ud2)\n{all}", all.replaceFirst("(loadRaw a)", with: "(loadRaw.16 a)")]
+	let all = selectionRules("", t: t)
+	let ok = machineProblem(all, t: t, m: m)
+	if ok != "" then panic("refused with {output.quoted(ok)}")
+	let cases = [selectionRules("Bin", t: t), "(bin.add x y) => (AddRegRegReg x y)\n{all}", "(bin.add x y) => (AddRegReg x)\n{all}", "(bin.add x y) => (AddRegReg x z)\n{all}", "(bin.add x y) => (AddRegReg.wide x y)\n{all}", "(cmp x y) => (CmpRegReg x y) (SetccRax [MCond.equal])\n{all}", "(bin x y) => (MovRegReg x y)\n{all}", "d:(bin x y) => (AddRegReg x y)\n{all}", "(bin x y) => (CmpRegReg x y)\n{all}", "(bin rax y) => (AddRegReg rax y)\n{all}", "(bin x y) => (helper) (Ud2)\n{all}", all.replaceFirst("(loadRaw a)", with: "(loadRaw.16 a)")]
 	let says = ["x64.rules: no rule matches every bin", "there is no x64 form or choice AddRegRegReg", "AddRegReg takes 2 operands (dest src), and the rule gives it 1", "AddRegReg's src reads z, which nothing defines before it", "an x64 form has no binding and no suffixes", "there is no x64 form or choice SetccRax", "MovRegReg's dest defines x, a register of the pattern", "no form defines d, the result", "bin gives a register, and no form defines one", "rax is a register or a name of the selector's", "a helper is the only result of its rule", "no rule matches every loadRaw.32"]
 	for (i, rules) in cases.enumerated() 'cases'
 		let want = try says.get(i) otherwise panic("no message for case {i}")
 		let got = machineProblem(rules, t: t, m: m)
-		if not got.contains(want) then panic("case {i} is refused with {output.quoted(got)}, which does not say {output.quoted(want)}")
+		if not got.contains(want) or got == "" then panic("case {i} is refused with {output.quoted(got)}, which does not say {output.quoted(want)}")
 	end 'cases'
 end 'instruction selection rules are checked against the instruction set'
 

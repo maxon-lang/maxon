@@ -70,13 +70,15 @@ function encodingText(f Form) returns String
 		parts.push("{p:02X}")
 	end 'prefix'
 	if f.rexW then parts.push("REX.W")
+	let last = try f.opcode.count() - 1 otherwise panic("x64: a form with no opcode")
 	for (i, op) in f.opcode.enumerated() 'opcode'
-		let carry = match opcodeCarry(f, i: i) 'carry'
-			plain gives ""
-			register gives "+r"
-			condition gives "+cc"
-		end 'carry'
-		parts.push("{op:02X}{carry}")
+		var text = "{op:02X}"
+		if i == last and hasField(f, field: Field.opcode) 'register'
+			text = "{text}+r"
+		end 'register' else if i == last and hasKind(f, kind: Kind.cond) 'cond'
+			text = "{text}+cc"
+		end 'cond'
+		parts.push(text)
 	end 'opcode'
 	let joined = output.joined(parts, separator: " ")
 	return "{joined}{modrmText(f)}"
@@ -158,9 +160,9 @@ type FieldRegisters
 
 	static function of(f Form) returns FieldRegisters
 		var out = FieldRegisters{reg: rax.clone(), index: rax.clone(), rm: rax.clone()}
-		if hasField(f, field: Field.reg) then out.reg = inField(f, field: Field.reg).name.clone()
+		if hasField(f, field: Field.reg) then out.reg = operandAt(f, i: inField(f, field: Field.reg)).name.clone()
 		if hasField(f, field: Field.rm) 'rm'
-			let o = inField(f, field: Field.rm)
+			let o = operandAt(f, i: inField(f, field: Field.rm))
 			if o.kind == Kind.mem 'mem'
 				out.rm = "base"
 			end 'mem' else if o.kind == Kind.memIndex 'memIndex'
@@ -170,7 +172,7 @@ type FieldRegisters
 				out.rm = o.name.clone()
 			end 'reg'
 		end 'rm'
-		if hasField(f, field: Field.opcode) then out.rm = inField(f, field: Field.opcode).name.clone()
+		if hasField(f, field: Field.opcode) then out.rm = operandAt(f, i: inField(f, field: Field.opcode)).name.clone()
 		return out
 	end 'of'
 end 'FieldRegisters'
@@ -194,7 +196,7 @@ function emitVexCall(consumes b String, f Form) returns String
 	let fr = FieldRegisters.of(f)
 	var vvvv = rax.clone()
 	if hasField(f, field: Field.vvvv) 'operand'
-		vvvv = inField(f, field: Field.vvvv).name.clone()
+		vvvv = operandAt(f, i: inField(f, field: Field.vvvv)).name.clone()
 	end 'operand' else if f.mergesDest 'merges'
 		vvvv = fr.reg.clone()
 	end 'merges'
@@ -203,41 +205,27 @@ end 'emitVexCall'
 
 function emitOpcode(consumes b String, f Form) returns String
 	var w = b
+	let last = try f.opcode.count() - 1 otherwise panic("x64: a form with no opcode")
 	for (i, op) in f.opcode.enumerated() 'opcode'
-		let carry = match opcodeCarry(f, i: i) 'carry'
-			plain gives ""
-			register(name) gives " + regLow3({name})"
-			condition(name) gives " + conditionBits({name})"
-		end 'carry'
-		w = "{w}\tcode.push(0x{op:02X}{carry})\n"
+		if i < last 'early'
+			w = "{w}\tcode.push(0x{op:02X})\n"
+		end 'early' else if hasField(f, field: Field.opcode) 'register'
+			w = "{w}\tcode.push(0x{op:02X} + regLow3({operandAt(f, i: inField(f, field: Field.opcode)).name}))\n"
+		end 'register' else if hasKind(f, kind: Kind.cond) 'cond'
+			w = "{w}\tcode.push(0x{op:02X} + conditionBits({operandAt(f, i: withKind(f, kind: Kind.cond)).name}))\n"
+		end 'cond' else 'plain'
+			w = "{w}\tcode.push(0x{op:02X})\n"
+		end 'plain'
 	end 'opcode'
 	return w
 end 'emitOpcode'
 
-// OpcodeCarry is what an opcode byte adds to its value: only the last carries the register of the opcode field or, failing
-// that, the condition, each named by its operand.
-union OpcodeCarry
-	plain
-	register(name String)
-	condition(name String)
-end 'OpcodeCarry'
-
-function opcodeCarry(f Form, i ElementIndex) returns OpcodeCarry
-	let last = try f.opcode.count() - 1 otherwise panic("x64: a form with no opcode")
-	if i < last then return OpcodeCarry.plain
-	if hasField(f, field: Field.opcode) then return OpcodeCarry.register(inField(f, field: Field.opcode).name.clone())
-	return match withKind(f, kind: Kind.cond) 'cond'
-		some(o) gives OpcodeCarry.condition(o.name.clone())
-		none gives OpcodeCarry.plain
-	end 'cond'
-end 'opcodeCarry'
-
 function emitModRm(consumes b String, f Form) returns String throws insn.Problem
 	if not f.modrm.isSome() then return b
 	var regBits = "{f.digit}"
-	if hasField(f, field: Field.reg) then regBits = "regLow3({inField(f, field: Field.reg).name})"
+	if hasField(f, field: Field.reg) then regBits = "regLow3({operandAt(f, i: inField(f, field: Field.reg)).name})"
 	if not hasField(f, field: Field.rm) then panic("x64: form {f.core.name} has a ModRM byte and no r/m operand")
-	let rm = inField(f, field: Field.rm)
+	let rm = operandAt(f, i: inField(f, field: Field.rm))
 	if rm.kind == Kind.reg then return "{b}\twriteModRmReg(code, regBits: {regBits}, rm: {rm.name})\n"
 	if rm.kind == Kind.mem then return "{b}\twriteMem(code, regBits: {regBits}, base: base, disp: disp)\n"
 	if rm.kind == Kind.memIndex then return "{b}\twriteMemIndex(code, regBits: {regBits}, base: base, index: index, scaleBits: {try scaleBits(rm.scale, line: f.core.line)}, disp: disp)\n"
@@ -245,16 +233,32 @@ function emitModRm(consumes b String, f Form) returns String throws insn.Problem
 	panic("x64: form {f.core.name} has an r/m operand of no register or memory kind")
 end 'emitModRm'
 
+// choiceParams are the parameters of a choice: those of its first alternative, with the immediate as wide as the widest
+// alternative's.
+function choiceParams(t Table, c Choice) returns insn.Params throws insn.Problem
+	let first = try formByName(t.forms, name: try c.alternatives.get(0) otherwise panic("x64: a choice of no alternative"), line: c.line)
+	let wide = Immediate.of(try immediateKind(t, c: c)).ty.clone()
+	var ps = insn.Params.create(0)
+	for p in paramsOf(first.operands) 'params'
+		if p.name == "imm" 'imm'
+			ps.push(insn.Param.make(p.name.clone(), ty: wide.clone()))
+		end 'imm' else 'other'
+			ps.push(p.clone())
+		end 'other'
+	end 'params'
+	return ps
+end 'choiceParams'
+
 // guard is the test that the immediate holds the range of an alternative.
 function guard(imm Immediate) returns String
 	return "imm >= {imm.lo} and imm <= {imm.hi}"
 end 'guard'
 
 function emitChoice(consumes b String, t Table, c Choice) returns String throws insn.Problem
-	let head = try ChoiceHead.of(t, c: c)
-	let ps = head.params()
+	let ps = try choiceParams(t, c: c)
 	var w = "{b}// encode{c.name} is the first of {output.joined(c.alternatives, separator: ", ")} whose immediate holds the value.\n"
 	w = signature(w, name: c.name, ps: ps)
+	let wide = Immediate.of(try immediateKind(t, c: c)).ty.clone()
 	let last = try c.alternatives.count() - 1 otherwise panic("x64: a choice of no alternative")
 	for (i, name) in c.alternatives.enumerated() 'alternatives'
 		let f = try formByName(t.forms, name: name, line: c.line)
@@ -262,7 +266,7 @@ function emitChoice(consumes b String, t Table, c Choice) returns String throws 
 		let label = output.lowerFirst(name)
 		var args = StringArray.create(0)
 		for p in ps 'params'
-			if p.name == "imm" and imm.ty != head.wide 'narrow'
+			if p.name == "imm" and imm.ty != wide 'narrow'
 				args.push("imm as {imm.ty}")
 			end 'narrow' else 'plain'
 				args.push(p.name.clone())
@@ -333,8 +337,8 @@ end 'emitAlloc'
 
 // emitChooser writes the form a choice encodes for an immediate, for instruction selection to put in a machine instruction.
 function emitChooser(consumes b String, t Table, c Choice) returns String throws insn.Problem
-	let head = try ChoiceHead.of(t, c: c)
-	var w = "{b}// choose{c.name} is the first of {output.joined(c.alternatives, separator: ", ")} whose immediate holds the value.\nexport function choose{c.name}(imm {head.wide}) returns X64Form\n"
+	let wide = Immediate.of(try immediateKind(t, c: c)).ty.clone()
+	var w = "{b}// choose{c.name} is the first of {output.joined(c.alternatives, separator: ", ")} whose immediate holds the value.\nexport function choose{c.name}(imm {wide}) returns X64Form\n"
 	let last = try c.alternatives.count() - 1 otherwise panic("x64: a choice of no alternative")
 	for (i, name) in c.alternatives.enumerated() 'alternatives'
 		let f = try formByName(t.forms, name: name, line: c.line)

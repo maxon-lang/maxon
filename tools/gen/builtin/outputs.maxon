@@ -236,21 +236,13 @@ function spanReadsText(built Built) returns String
 	for f in built.fns 'fns'
 		if f.row.spans == "" or f.row.spans == spansInline then continue 'fns'
 		var mask = 0 as Count
-		for i in viewIndices(f) 'views'
-			mask = try mask + ((1 as Count) shl i) otherwise panic("builtin: more parameters than the bits of a Count")
-		end 'views'
+		for (i, p) in f.params.enumerated() 'params'
+			if takesView(f, i: i as Count, p: p) then mask = try mask + ((1 as Count) shl (i as Count)) otherwise panic("builtin: more parameters than the bits of a Count")
+		end 'params'
 		sb = "{sb}\tif r == Rt.rt{f.row.spans} then return {mask}\n"
 	end 'fns'
 	return "{sb}\tpanic(\"ir: \{rtText(r)\} is no span entry\")\nend 'spanReads'\n"
 end 'spanReadsText'
-
-// entryPrim is the Maxon expression of a type of a runtime entry's signature, which checkEntries holds to a prim.
-function entryPrim(t Types, name String) returns String
-	return match consumes primMaxon(t, name: name) 'prim'
-		some(maxon) gives maxon
-		none panic("builtin: {name}, a type of a runtime entry, is no prim, which checkEntries refuses")
-	end 'prim'
-end 'entryPrim'
 
 // rtFunctionsText is the functions of the runtime's source that define entries, with their signatures, which the driver holds
 // the runtime to.
@@ -268,9 +260,9 @@ function rtFunctionsText(t Types, runtime RuntimeTable, built Built) returns Str
 		let binding = "let" if r.params.count() == 0 else "var"
 		var row = "\t{binding} params{i} = RtParamList.create(0)\n"
 		for p in r.params 'params'
-			row = "{row}\tparams{i}.push(RtParam.make(ast.{maxonConv(p.conv)}, name: {output.quoted(p.name)}, ty: {entryPrim(t, name: p.ty.name)}))\n"
+			row = "{row}\tparams{i}.push(RtParam.make(ast.{maxonConv(p.conv)}, name: {output.quoted(p.name)}, ty: {primMaxon(t, name: p.ty.name)}))\n"
 		end 'params'
-		rows.push("{row}\tfns.push(RtFunction.make(Rt.rt{r.entry.name}, name: {output.quoted(r.name)}, params: params{i}, result: {entryPrim(t, name: r.result.name)}))\n")
+		rows.push("{row}\tfns.push(RtFunction.make(Rt.rt{r.entry.name}, name: {output.quoted(r.name)}, params: params{i}, result: {primMaxon(t, name: r.result.name)}))\n")
 	end 'functions'
 	let fnsSplit = splitRows("rtFunctions", params: "b ast.Builtins, mutates fns RtFunctionList", args: "b, fns: fns", rows: rows)
 	sb = "{sb}{fnsSplit.body}\treturn fns\nend 'rtFunctions'\n{fnsSplit.parts}"
@@ -375,19 +367,23 @@ function throwingEntries() returns ThrowingEntries throws EmitError
 			throw EmitError.interpreter(error)
 		end 'unread'
 		for line in src.split("\n") 'lines'
-			match consumes entryDeclared(line) 'entry'
-				some(entry) then throwing.upsert(entry, value: line.contains(throwsMark))
-				none then continue 'lines'
-			end 'entry'
+			let entry = entryDeclared(line)
+			if entry != "" then throwing.upsert(entry, value: line.contains(throwsMark))
 		end 'lines'
 	end 'files'
 	return throwing
 end 'throwingEntries'
 
-// entryDeclared is the name after "entry" of the function a line declares at its start, `function entryName(`.
-function entryDeclared(line String) returns Option with String
-	if not line.startsWith(entryDeclarationStart) then return Option.none
-	return nameBeforeParen(line, from: entryDeclarationStart.byteLength())
+// entryDeclared is the name after "entry" of the function a line declares at its start, `function entryName(`, or empty.
+function entryDeclared(line String) returns String
+	if not line.startsWith(entryDeclarationStart) then return ""
+	let start = entryDeclarationStart.byteLength()
+	var stop = start
+	while stop < line.byteLength() and isWordByte(line.byteAt(stop)) 'name'
+		stop = stop + 1
+	end 'name'
+	if stop == start or stop >= line.byteLength() or line.byteAt(stop) != openParenByte then return ""
+	return line.sliceBytes(start, endPos: stop).clone()
 end 'entryDeclared'
 
 // interpText is maxon-bin/interp's dispatch from a runtime entry to the function of the interpreter that runs it, entry+name.

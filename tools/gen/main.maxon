@@ -7,155 +7,131 @@ let exitFailed = 1 as ExitCode
 
 let exitUsage = 2 as ExitCode
 
-// Generator is a generator by the name `gen` runs it by, in the order `gen` runs every one.
-enum Generator
-	diag
-	grammar
-	ir
-	library
-	target
-	x64
-	arm64
-	machine
-	rule
-	abi
-	cache
-	unicode
-	builtin
-	instructions
-end 'Generator'
+let usage = "usage: gen [diag [--maxon=<maxon repository>] | grammar | ir | library | target | x64 | arm64 | machine | rule | abi | cache | unicode | builtin | instructions]"
 
-typealias Generators = Array with Generator
+let diagName = "diag"
 
-// repositoryTaker is the one generator that takes an argument, maxonFlag and a maxon repository, whose registry it checks
-// the code table against instead of writing.
-let repositoryTaker = Generator.diag
+let grammarName = "grammar"
 
-let maxonFlag = "--maxon="
+let irName = "ir"
 
-let repositoryWord = "<maxon repository>"
+let libraryName = "library"
 
-// GenError is what stopped a generator: a word after its name that it does not take, what it refused, or an output it
-// could not write.
-union GenError implements Error
-	argument(g Generator, text String)
-	refused(text String)
-	file(error output.FileError)
+let targetName = "target"
 
-	function text() returns String
-		return match self 'error'
-			argument(g, text) gives "unknown argument {output.quoted(text)}; {takes(g)}"
-			refused(text) gives text.clone()
-			file(error) gives error.text()
-		end 'error'
-	end 'text'
-end 'GenError'
+let x64Name = "x64"
 
-// takes is what a generator takes after its name.
-function takes(g Generator) returns String
-	if g == repositoryTaker then return "the one argument is {maxonFlag}{repositoryWord}"
-	return "{g.name} takes none"
-end 'takes'
+let arm64Name = "arm64"
 
-function usage() returns String
-	var names = StringArray.create(0)
-	for g in Generator.allCases 'generators'
-		if g == repositoryTaker 'taker'
-			names.push("{g.name} [{maxonFlag}{repositoryWord}]")
-		end 'taker' else 'none'
-			names.push(g.name.clone())
-		end 'none'
-	end 'generators'
-	return "usage: gen [{output.joined(names, separator: " | ")}]"
-end 'usage'
+let machineName = "machine"
 
-// repositoryOf is the maxon repository that the words after a generator's name give it, none where they give none.
-function repositoryOf(g Generator, words StringArray) returns Option with String throws GenError
-	for word in words 'words'
-		if g != repositoryTaker or not word.startsWith(maxonFlag) then throw GenError.argument(g, text: word.clone())
-	end 'words'
-	if words.count() == 0 then return Option.none
-	let last = words.get(words.count() - 1)
-	return Option.some(last.sliceBytes(maxonFlag.byteLength(), endPos: last.byteLength()).clone())
-end 'repositoryOf'
+let ruleName = "rule"
 
-// outputsOf is every output of a generator.
-function outputsOf(g Generator, consumes repository Option with String) returns output.Outputs throws GenError
-	return match g 'generator'
-		diag gives try diag.run(repository) otherwise (error) 'diag'
-			throw GenError.refused(error.text())
-		end 'diag'
-		grammar gives try grammar.run() otherwise (error) 'grammar'
-			throw GenError.refused(error.text())
-		end 'grammar'
-		ir gives try ir.run() otherwise (error) 'ir'
-			throw GenError.refused(error.text())
-		end 'ir'
-		library gives try library.run() otherwise (error) 'library'
-			throw GenError.refused(error.text())
-		end 'library'
-		target gives try target.run() otherwise (error) 'target'
-			throw GenError.refused(error.text())
-		end 'target'
-		x64 gives try insn.run(insn.Arch.x64, generate: x64.generate) otherwise (error) 'x64'
-			throw GenError.refused(error.text())
-		end 'x64'
-		arm64 gives try insn.run(insn.Arch.arm64, generate: arm64.generate) otherwise (error) 'arm64'
-			throw GenError.refused(error.text())
-		end 'arm64'
-		machine gives try machine.run() otherwise (error) 'machine'
-			throw GenError.refused(error.text())
-		end 'machine'
-		rule gives try rule.run() otherwise (error) 'rule'
-			throw GenError.refused(error.text())
-		end 'rule'
-		abi gives try abi.run() otherwise (error) 'abi'
-			throw GenError.refused(error.text())
-		end 'abi'
-		cache gives try cache.run() otherwise (error) 'cache'
-			throw GenError.refused(error.text())
-		end 'cache'
-		unicode gives try unicode.run() otherwise (error) 'unicode'
-			throw GenError.refused(error.text())
-		end 'unicode'
-		builtin gives try builtin.run() otherwise (error) 'builtin'
-			throw GenError.refused(error.text())
-		end 'builtin'
-		instructions gives try instructions.run() otherwise (error) 'instructions'
-			throw GenError.refused(error.text())
-		end 'instructions'
-	end 'generator'
-end 'outputsOf'
+let abiName = "abi"
 
-// generated runs a generator with the words after its name and writes its outputs.
-function generated(g Generator, words StringArray) throws GenError
-	let outs = try outputsOf(g, repository: try repositoryOf(g, words: words))
-	try output.written(outs) otherwise (error) 'unwritten'
-		throw GenError.file(error)
-	end 'unwritten'
-end 'generated'
+let cacheName = "cache"
+
+let unicodeName = "unicode"
+
+let builtinName = "builtin"
+
+let instructionsName = "instructions"
 
 function main() returns ExitCode
+	var rest = StringArray.create(0)
+	for (i, arg) in CommandLine.args().enumerated() 'args'
+		if i > 1 then rest.push(arg.clone())
+	end 'args'
 	let args = CommandLine.args()
-	var chosen = Generator.allCases
-	var words = StringArray.create(0)
-	if args.count() >= 2 'named'
-		let name = args.get(1)
-		let g = try Generator.fromName(name) otherwise 'unknown'
-			printError("gen: no generator {name}\n{usage()}\n")
-			return exitUsage
-		end 'unknown'
-		chosen = Generators.create(0)
-		chosen.push(g)
-		for (i, arg) in args.enumerated() 'words'
-			if i > 1 then words.push(arg.clone())
-		end 'words'
-	end 'named'
-	for g in chosen 'generators'
-		try generated(g, words: words) otherwise (error) 'failed'
-			printError("gen {g.name}: {error.text()}\n")
+	var only = ""
+	if args.count() >= 2 then only = args.get(1).clone()
+	if only != "" and only != diagName and only != grammarName and only != irName and only != libraryName and only != targetName and only != x64Name and only != arm64Name and only != machineName and only != ruleName and only != abiName and only != cacheName and only != unicodeName and only != builtinName and only != instructionsName 'unknown'
+		printError("gen: no generator {only}\n{usage}\n")
+		return exitUsage
+	end 'unknown'
+	if only == "" or only == diagName 'diag'
+		try diag.run(rest) otherwise (error) 'failed'
+			printError("gen {diagName}: {error.text()}\n")
 			return exitFailed
 		end 'failed'
-	end 'generators'
+	end 'diag'
+	if only == "" or only == grammarName 'grammar'
+		try grammar.run(rest) otherwise (error) 'failed'
+			printError("gen {grammarName}: {error.text()}\n")
+			return exitFailed
+		end 'failed'
+	end 'grammar'
+	if only == "" or only == irName 'ir'
+		try ir.run(rest) otherwise (error) 'failed'
+			printError("gen {irName}: {error.text()}\n")
+			return exitFailed
+		end 'failed'
+	end 'ir'
+	if only == "" or only == libraryName 'library'
+		try library.run(rest) otherwise (error) 'failed'
+			printError("gen {libraryName}: {error.text()}\n")
+			return exitFailed
+		end 'failed'
+	end 'library'
+	if only == "" or only == targetName 'target'
+		try target.run(rest) otherwise (error) 'failed'
+			printError("gen {targetName}: {error.text()}\n")
+			return exitFailed
+		end 'failed'
+	end 'target'
+	if only == "" or only == x64Name 'x64'
+		try insn.run(rest, arch: insn.Arch.x64, generate: x64.generate) otherwise (error) 'failed'
+			printError("gen {x64Name}: {error.text()}\n")
+			return exitFailed
+		end 'failed'
+	end 'x64'
+	if only == "" or only == arm64Name 'arm64'
+		try insn.run(rest, arch: insn.Arch.arm64, generate: arm64.generate) otherwise (error) 'failed'
+			printError("gen {arm64Name}: {error.text()}\n")
+			return exitFailed
+		end 'failed'
+	end 'arm64'
+	if only == "" or only == machineName 'machine'
+		try machine.run(rest) otherwise (error) 'failed'
+			printError("gen {machineName}: {error.text()}\n")
+			return exitFailed
+		end 'failed'
+	end 'machine'
+	if only == "" or only == ruleName 'rule'
+		try rule.run(rest) otherwise (error) 'failed'
+			printError("gen {ruleName}: {error.text()}\n")
+			return exitFailed
+		end 'failed'
+	end 'rule'
+	if only == "" or only == abiName 'abi'
+		try abi.run(rest) otherwise (error) 'failed'
+			printError("gen {abiName}: {error.text()}\n")
+			return exitFailed
+		end 'failed'
+	end 'abi'
+	if only == "" or only == cacheName 'cache'
+		try cache.run(rest) otherwise (error) 'failed'
+			printError("gen {cacheName}: {error.text()}\n")
+			return exitFailed
+		end 'failed'
+	end 'cache'
+	if only == "" or only == unicodeName 'unicode'
+		try unicode.run(rest) otherwise (error) 'failed'
+			printError("gen {unicodeName}: {error.text()}\n")
+			return exitFailed
+		end 'failed'
+	end 'unicode'
+	if only == "" or only == builtinName 'builtin'
+		try builtin.run(rest) otherwise (error) 'failed'
+			printError("gen {builtinName}: {error.text()}\n")
+			return exitFailed
+		end 'failed'
+	end 'builtin'
+	if only == "" or only == instructionsName 'instructions'
+		try instructions.run(rest) otherwise (error) 'failed'
+			printError("gen {instructionsName}: {error.text()}\n")
+			return exitFailed
+		end 'failed'
+	end 'instructions'
 	return exitOK
 end 'main'

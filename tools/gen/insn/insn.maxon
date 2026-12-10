@@ -15,12 +15,13 @@ export function tablePath(arch Arch) returns String
 end 'tablePath'
 
 // Problem is what stopped an instruction table's generator: a row of the table that it cannot make code of, at its line,
-// or 0 for the table as a whole; a cell of a row; a file; or the target table.
+// or 0 for the table as a whole; a cell of a row; a file; the target table; or an argument, which it takes none of.
 export union Problem implements Error
 	at(arch Arch, line Count, what String)
 	cell(arch Arch, error tsv.CellError)
 	file(error output.FileError)
 	target(error target.TargetError)
+	argument(arch Arch, text String)
 
 	export function text() returns String
 		return match self 'problem'
@@ -28,6 +29,7 @@ export union Problem implements Error
 			cell(arch, error) gives "{tablePath(arch)}:{error.text()}"
 			file(error) gives error.text()
 			target(error) gives error.text()
+			argument(arch, text) gives "unknown argument {output.quoted(text)}; {arch.name} takes none"
 		end 'problem'
 	end 'text'
 end 'Problem'
@@ -47,16 +49,22 @@ end 'Generated'
 // Generate is an architecture's generator: the outputs of its table's text, given its register file.
 export typealias Generate = function(String, target.RegisterFile) returns Generated
 
-// run is every output of an architecture's table.
-export function run(arch Arch, generate Generate) returns output.Outputs throws Problem
+// run is the generator of an architecture, which takes no arguments.
+export function run(args StringArray, arch Arch, generate Generate) throws Problem
+	for arg in args 'args'
+		throw Problem.argument(arch, text: arg.clone())
+	end 'args'
 	let file = try target.registerFile(arch.name) otherwise (error) 'registers'
 		throw Problem.target(error)
 	end 'registers'
 	let made = generate(try tableText(arch), file)
-	return match consumes made 'made'
+	let outs = match consumes made 'made'
 		made(outs) gives outs
 		refused(problem) throws problem
 	end 'made'
+	try output.written(outs) otherwise (error) 'unwritten'
+		throw Problem.file(error)
+	end 'unwritten'
 end 'run'
 
 // tableText is the text of an architecture's table at the repository's root.
@@ -230,35 +238,32 @@ export type Form
 		clobbers = tsv.words(row.column(try at + 3 otherwise panic("insn: a column past a word")))
 	end 'readColumns'
 
-	// defOf is the register the form writes, where it has one; checkAlloc has made sure there is at most one.
-	function defOf() returns Option with Register
-		for r in registers 'registers'
-			if writes(r.access) then return Option.some(r.clone())
+	// defAt is the index among the registers of the one the form writes, the count where there is none.
+	function defAt() returns Count
+		for (i, r) in registers.enumerated() 'registers'
+			if writes(r.access) then return i
 		end 'registers'
-		return Option.none
-	end 'defOf'
+		return registers.count()
+	end 'defAt'
 
+	// hasDef is whether the form writes a register, which checkAlloc has made sure there is at most one of.
 	export function hasDef() returns bool
-		return defOf().isSome()
+		return defAt() < registers.count()
 	end 'hasDef'
 
-	// defRegister is the register the form writes, which the caller has found it to have.
-	function defRegister() returns Register
-		return match defOf() 'def'
-			some(r) gives r.clone()
-			none gives panic("insn: {name} writes no register")
-		end 'def'
-	end 'defRegister'
+	function defAccess() returns Option with Access
+		return (try registers.get(defAt()) otherwise panic("insn: {name} writes no register")).access.clone()
+	end 'defAccess'
 
 	export function reuses() returns bool
-		return hasDef() and isAccess(defRegister().access, given: Access.readWrite)
+		return hasDef() and isAccess(defAccess(), given: Access.readWrite)
 	end 'reuses'
 
 	// uses are the names of the registers the form reads in machine order: the reused one first, then the others in
 	// operand order.
 	export function uses() returns StringArray
 		var out = StringArray.create(0)
-		if reuses() then out.push(defRegister().name.clone())
+		if reuses() then out.push((try registers.get(defAt()) otherwise panic("insn: {name} reuses no register")).name.clone())
 		for r in registers 'registers'
 			if isAccess(r.access, given: Access.read) then out.push(r.name.clone())
 		end 'registers'
@@ -276,7 +281,7 @@ export type Form
 		var m = 0 as isa.RegMask
 		var bit = 1 as isa.RegMask
 		if hasDef() 'def'
-			if defRegister().vector then m = bit
+			if (try registers.get(defAt()) otherwise panic("insn: {name} writes no register")).vector then m = bit
 			bit = bit shl 1
 		end 'def'
 		for use in uses() 'uses'
@@ -298,7 +303,7 @@ export type Form
 		for (i, u) in uses().enumerated() 'uses'
 			if u == register then return (try machineLetters.get(letter + i) otherwise panic("insn: a use past the machine operands")).clone()
 		end 'uses'
-		panic("insn: {register} is no register that {name} reads")
+		return ""
 	end 'useLetter'
 
 	// registerParam is the parameter of a register operand, lettered in machine order as machineArgs letters it.
@@ -316,7 +321,7 @@ export type Form
 	// rematerializable is whether the form makes its result from its immediates alone: it reads no register, no memory and
 	// no flag, writes nothing but its result and refers to nothing.
 	function rematerializable(patchField bool) returns bool
-		return hasDef() and isAccess(defRegister().access, given: Access.write) and uses().count() == 0 and effects.isNone() and fixedUses.count() == 0 and fixedDefs.count() == 0 and clobbers.count() == 0 and not call and not ret and not patchField
+		return hasDef() and isAccess(defAccess(), given: Access.write) and uses().count() == 0 and effects.isNone() and fixedUses.count() == 0 and fixedDefs.count() == 0 and clobbers.count() == 0 and not call and not ret and not patchField
 	end 'rematerializable'
 
 	// checkAlloc refuses a form of the machine IR whose allocation columns contradict its operands or one another; remedy

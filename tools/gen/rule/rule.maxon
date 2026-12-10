@@ -50,6 +50,7 @@ end 'Problem'
 
 // RuleError is what stopped the generator.
 export union RuleError implements Error
+	argument(text String)
 	ir(problem ir.Problem)
 	target(error target.TargetError)
 	table(problem insn.Problem)
@@ -58,6 +59,7 @@ export union RuleError implements Error
 
 	export function text() returns String
 		return match self 'error'
+			argument(text) gives "unknown argument {output.quoted(text)}; rule takes none"
 			ir(problem) gives "{ir.tablePath}:{problem.text()}"
 			target(error) gives error.text()
 			table(problem) gives problem.text()
@@ -66,6 +68,17 @@ export union RuleError implements Error
 		end 'error'
 	end 'text'
 end 'RuleError'
+
+// run is the generator, which takes no arguments.
+export function run(args StringArray) throws RuleError
+	for arg in args 'args'
+		throw RuleError.argument(arg.clone())
+	end 'args'
+	let outs = try generate()
+	try output.written(outs) otherwise (error) 'unwritten'
+		throw RuleError.file(error)
+	end 'unwritten'
+end 'run'
 
 // fileOf is the register file of the target of a name, which the target table has.
 function fileOf(targets target.MachineTargets, name String) returns target.RegisterFile
@@ -77,9 +90,9 @@ end 'fileOf'
 
 typealias InstructionSets = Array with isa.InstructionSet
 
-// run is every output: the tables first (the IR's, the commutative cases and the backend's source, then the targets',
+// generate is every output: the tables first (the IR's, the commutative cases and the backend's source, then the targets',
 // arm64's and x64's), then the generic rules, then each instruction set's.
-export function run() returns output.Outputs throws RuleError
+function generate() returns output.Outputs throws RuleError
 	let tables = try readTables()
 	let targets = try target.machineTargets() otherwise (error) 'targets'
 		throw RuleError.target(error)
@@ -118,7 +131,7 @@ export function run() returns output.Outputs throws RuleError
 		outs.push(output.Output.make(machineFile(m.name), code: selection))
 	end 'machines'
 	return outs
-end 'run'
+end 'generate'
 
 // readMachine is the instruction set of a target's name, of the tables at the repository's root.
 function readMachine(name String) returns isa.InstructionSet throws RuleError

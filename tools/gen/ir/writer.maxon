@@ -102,9 +102,9 @@ function emitArm(mutates w String, t Table, o Op, arm Arm)
 		fail gives failArm(o)
 		canFail gives canFailArm(o)
 		visit(v, sel) gives "\tif {v}.{sel} == {maxonConst(o)} '{maxonCase(o)}'\n\t\tvisitor.visit{o.name}(f, {v}: {v})\n\t\treturn\n\tend '{maxonCase(o)}'\n"
-		reads(v) gives regsArm(o, v: v, work: RegWork.read)
+		reads(v) gives readsArm(o, v: v)
 		writes gives writesArm(o)
-		renames(v) gives regsArm(o, v: v, work: RegWork.rename)
+		renames(v) gives renamesArm(o, v: v)
 	end 'arm'
 	w = "{w}{text}"
 end 'emitArm'
@@ -146,29 +146,20 @@ function canFailArm(o Op) returns String
 	return "\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n{body}\tend '{maxonCase(o)}'\n"
 end 'canFailArm'
 
-// RegWork is what the arm of reads or of renames does with each register that its instruction reads.
-enum RegWork
-	read
-	rename
-end 'RegWork'
-
-// regsArm is the arm for o that does work with each register that the instruction v reads.
-function regsArm(o Op, v String, work RegWork) returns String
-	let reads = work == RegWork.read
+function readsArm(o Op, v String) returns String
 	var w = "\tif {v}.{recordSelector(o)} == {maxonConst(o)} '{maxonCase(o)}'\n"
 	for x in o.operands 'operands'
 		let g = maxonGetter(o, x: x)
-		let span = "{g}Start({v}), count: {g}Count({v})"
-		let line = match regClass(x) 'class'
-			none gives ""
-			one gives "\t\tout.push({g}({v}))\n" if reads else "\t\t{v}.{x.field} = renamedReg(names, r: {v}.{x.field})\n"
-			run gives "\t\tf.regsInto({span}, out: out)\n" if reads else "\t\trenameRegs(args, start: {span}, names: names)\n"
-			cases gives "\t\tf.caseArgsInto({span}, out: out)\n" if reads else "\t\trenameCaseArgs(args, cases: cases, start: {span}, names: names)\n"
-		end 'class'
-		w = "{w}{line}"
+		if x.kind == Kind.reg 'reg'
+			w = "{w}\t\tout.push({g}({v}))\n"
+		end 'reg' else if x.kind == Kind.regs or x.kind == Kind.moreRegs or isEdgeArgs(x) 'regs'
+			w = "{w}\t\tf.regsInto({g}Start({v}), count: {g}Count({v}), out: out)\n"
+		end 'regs' else if x.kind == Kind.cases 'cases'
+			w = "{w}\t\tf.caseArgsInto({g}Start({v}), count: {g}Count({v}), out: out)\n"
+		end 'cases'
 	end 'operands'
 	return "{w}\t\treturn\n\tend '{maxonCase(o)}'\n"
-end 'regsArm'
+end 'readsArm'
 
 function writesArm(o Op) returns String
 	var w = "\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n"
@@ -185,3 +176,18 @@ function writesArm(o Op) returns String
 	end 'operands'
 	return "{w}\t\treturn\n\tend '{maxonCase(o)}'\n"
 end 'writesArm'
+
+function renamesArm(o Op, v String) returns String
+	var w = "\tif {v}.{recordSelector(o)} == {maxonConst(o)} '{maxonCase(o)}'\n"
+	for x in o.operands 'operands'
+		let g = maxonGetter(o, x: x)
+		if x.kind == Kind.reg 'reg'
+			w = "{w}\t\t{v}.{x.field} = renamedReg(names, r: {v}.{x.field})\n"
+		end 'reg' else if x.kind == Kind.regs or x.kind == Kind.moreRegs or isEdgeArgs(x) 'regs'
+			w = "{w}\t\trenameRegs(args, start: {g}Start({v}), count: {g}Count({v}), names: names)\n"
+		end 'regs' else if x.kind == Kind.cases 'cases'
+			w = "{w}\t\trenameCaseArgs(args, cases: cases, start: {g}Start({v}), count: {g}Count({v}), names: names)\n"
+		end 'cases'
+	end 'operands'
+	return "{w}\t\treturn\n\tend '{maxonCase(o)}'\n"
+end 'renamesArm'

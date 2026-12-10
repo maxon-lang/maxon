@@ -89,14 +89,16 @@ export union Problem implements Error
 	end 'text'
 end 'Problem'
 
-// CacheError is what stopped the generator: a problem, the problems of the functions, sorted, or an output.
+// CacheError is what stopped the generator: an argument, a problem, the problems of the functions, sorted, or an output.
 export union CacheError implements Error
+	argument(text String)
 	problem(problem Problem)
 	problems(texts StringArray)
 	file(error output.FileError)
 
 	export function text() returns String
 		return match self 'error'
+			argument(text) gives "unknown argument {output.quoted(text)}; cache takes none"
 			problem(problem) gives problem.text()
 			problems(texts) gives output.joined(texts, separator: "\n")
 			file(error) gives error.text()
@@ -157,8 +159,11 @@ type Table
 	end 'new'
 end 'Table'
 
-// run is the file of every layer that stores a type, once the file of each that stores none is deleted.
-export function run() returns output.Outputs throws CacheError
+// run is the generator, which takes no arguments.
+export function run(args StringArray) throws CacheError
+	for arg in args 'args'
+		throw CacheError.argument(arg.clone())
+	end 'args'
 	let src = try output.readText(tablePath) otherwise (error) 'unread'
 		throw CacheError.file(error)
 	end 'unread'
@@ -184,7 +189,9 @@ export function run() returns output.Outputs throws CacheError
 		let at = try FilePath.from(path) otherwise panic("cache: {path} is not a path")
 		if File.exists(at) then try File.delete(at) otherwise throw CacheError.file(output.FileError.unwritable(path))
 	end 'layers'
-	return outs
+	try output.written(outs) otherwise (error) 'unwritten'
+		throw CacheError.file(error)
+	end 'unwritten'
 end 'run'
 
 // readTable reads the roots, the derived fields and the digests' rows from the table's text.
@@ -289,9 +296,9 @@ extension Gen
 		end 'kind'
 		for r in roots 'roots'
 			if r.module != module then continue 'roots'
-			let found = w.find(module, name: r.name)
-			if not found.isSome() then throw CacheError.problem(Problem.rootUndeclared(r.line, module: module.clone(), name: r.name.clone()))
-			let t = try named(found.unwrap(), args: TypeIDs.create(0), place: "{tablePath}:{r.line}: {row} {module}.{r.name}") otherwise (problem) 'refused'
+			let d = w.find(module, name: r.name)
+			if d == notFound then throw CacheError.problem(Problem.rootUndeclared(r.line, module: module.clone(), name: r.name.clone()))
+			let t = try named(d, args: TypeIDs.create(0), place: "{tablePath}:{r.line}: {row} {module}.{r.name}") otherwise (problem) 'refused'
 				throw CacheError.problem(problem)
 			end 'refused'
 			_ = claim(t, from: module, kind: kind)
@@ -323,9 +330,9 @@ extension Gen
 	function rowField(mutates self, row FieldRow) returns Count throws Problem
 		let module = row.part(0)
 		if not isLayer(module) then throw Problem.noLayer(row.line, module: module)
-		let found = w.find(module, name: row.part(1))
-		if not found.isSome() then throw Problem.noField(row.line, field: row.field.clone())
-		let decl = w.at(found.unwrap())
+		let d = w.find(module, name: row.part(1))
+		if d == notFound then throw Problem.noField(row.line, field: row.field.clone())
+		let decl = w.at(d)
 		if decl.kind != DeclKind.recordDecl then throw Problem.noField(row.line, field: row.field.clone())
 		for f in decl.fields 'fields'
 			if f.name == row.part(2) then return try resolve(module, text: f.ty, subst: Subst.create(), place: fieldWhere(decl, f: f))
