@@ -552,6 +552,57 @@ test 'a copy whose one statement calls another function is a group'
 	requireScopes(scanned([first, second]), scopes: ["first", "second"])
 end 'a copy whose one statement calls another function is a group'
 
+// caseText is a function of a `return match`, as an error's text is: first, when given, is its first arm, a long one of a
+// case that binds its payload, and each of the patterns has an arm that gives what the callee makes of the path.
+function caseText(name String, first String, patterns StringArray, callee String) returns String
+	var arms = ""
+	if first != "" then arms = "\t\t{first}(path, line, column) gives reason(path, at: line + column * 2, width: column - 1, depth: line / 3, tail: measure(path, from: line, until: column + 4))\n"
+	for p in patterns 'patterns'
+		arms = "{arms}\t\t{p} gives {callee}(path)\n"
+	end 'patterns'
+	return "function {name}(e Problem, path String) returns String\n\treturn match e 'e'\n{arms}\tend 'e'\nend '{name}'\n"
+end 'caseText'
+
+// caseTexts is two caseText functions of one callee and no long arm, first of the first half of the patterns and second
+// of the rest.
+function caseTexts(patterns StringArray) returns StringArray
+	var first = StringArray.create(0)
+	var second = StringArray.create(0)
+	for (i, p) in patterns.enumerated() 'patterns'
+		if doubled(i as Count) < patterns.count() 'first'
+			first.push(p.clone())
+		end 'first' else 'second'
+			second.push(p.clone())
+		end 'second'
+	end 'patterns'
+	return [caseText("first", first: "", patterns: first, callee: "refused"), caseText("second", first: "", patterns: second, callee: "refused")]
+end 'caseTexts'
+
+test 'two matches whose arms differ only in the cases they destructure, bare or after their type, are no group'
+	let bare = ["badRow(path, line)", "badCell(path, line)", "missing(path, line)", "duplicate(path, line)", "tooWide(path, line)", "unread(path, line)", "noRows(path, line)", "notCode(path, line)", "unknown(path, line)", "tooLong(path, line)"]
+	var qualified = StringArray.create(0)
+	for p in bare 'bare'
+		qualified.push("Problem.{p}")
+	end 'bare'
+	for patterns in [bare, qualified] 'forms'
+		let groups = scanned(caseTexts(patterns))
+		if groups.count() != 0 then panic("dupescan: the groups are{shownGroups(groups)}")
+	end 'forms'
+end 'two matches whose arms differ only in the cases they destructure, bare or after their type, are no group'
+
+test 'two matches whose arms differ only in members, cases without payload or literals they compare are a group'
+	for patterns in [["badRow", "badCell", "missing", "duplicate", "tooWide", "unread", "noRows", "notCode", "unknown", "tooLong"], ["\"row\"", "\"cell\"", "\"missing\"", "\"twice\"", "\"wide\"", "\"unread\"", "\"rows\"", "\"code\"", "\"unknown\"", "\"long\""]] 'patterns'
+		requireScopes(scanned(caseTexts(patterns)), scopes: ["first", "second"])
+	end 'patterns'
+end 'two matches whose arms differ only in members, cases without payload or literals they compare are a group'
+
+// Each arm is a statement of its own: the other arm's callee leaves the copied arm alike.
+test 'an arm copied into two matches whose other arm calls another function is a group'
+	let first = caseText("first", first: "outOfRange", patterns: ["badRow(path, line)"], callee: "refused")
+	let second = caseText("second", first: "outOfRange", patterns: ["unread(path, line)"], callee: "unreadable")
+	requireScopes(scanned([first, second]), scopes: ["first", "second"])
+end 'an arm copied into two matches whose other arm calls another function is a group'
+
 // nestedCall is a function whose loop holds an if whose block calls the callee: only that call's statement is a changed
 // pair, so the loop and the if around it stay alike.
 function nestedCall(name String, callee String) returns String
