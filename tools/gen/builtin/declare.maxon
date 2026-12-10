@@ -231,20 +231,31 @@ end 'groupFunction'
 // declareFunction writes the declaration of a row.
 function declareFunction(mutates m Body, t Types, f Fn)
 	let row = f.row.clone()
+	var generic = ""
+	if f.generic != "" then generic = typeParam(m, f: f)
+	let scope = Scope.make(row.owner.clone(), fnGeneric: f.generic.clone(), generic: generic.clone())
+	let ret = tyOf(m, t: t, scope: scope, ty: f.result)
+	let ps = paramsOf(m, t: t, f: f, scope: scope)
 	let op = "Intrinsic.intr{row.intrinsic}"
-	if row.owner != "" and not isPrimOwner(row.owner) 'method'
-		var generic = ""
-		if f.generic != "" then generic = typeParam(m, f: f)
-		let scope = Scope.make(row.owner.clone(), fnGeneric: f.generic.clone(), generic: generic.clone())
-		let ret = tyOf(m, t: t, scope: scope, ty: f.result)
-		let ps = paramsOf(m, t: t, f: f, scope: scope)
-		let call = "registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: {maxonOwner(t, key: row.owner)}, op: {op}, name: {output.quoted(row.name)}, isStatic: {row.isStatic}, selfConv: {maxonConv(row.receiver)}, ret: {ret}, params: {ps}, listed: {row.field == ""})"
-		if f.bounds.count() == 0 and row.field == "" and row.proven == "" and not marksEntry(f) and generic == "" 'plain'
-			m.line("_ = {call}")
-			return
-		end 'plain'
-		let id = m.fresh("f")
-		m.line("let {id} = {call}")
+	let method = row.owner != "" and not isPrimOwner(row.owner)
+	var call as String
+	var plain as bool
+	if method 'method'
+		call = "registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: {maxonOwner(t, key: row.owner)}, op: {op}, name: {output.quoted(row.name)}, isStatic: {row.isStatic}, selfConv: {maxonConv(row.receiver)}, ret: {ret}, params: {ps}, listed: {row.field == ""})"
+		plain = f.bounds.count() == 0 and row.field == "" and row.proven == "" and not marksEntry(f) and generic == ""
+	end 'method' else 'function'
+		let generics = "oneArgList({generic})" if generic != "" else "TypeIDList.create(0)"
+		let declared = row.owner == "" and row.field == ""
+		call = "registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: {op}, name: {output.quoted(row.name)}, generics: {generics}, ret: {ret}, params: {ps}, declareInStd: {declared})"
+		plain = declared and f.gbound == "" and not marksEntry(f)
+	end 'function'
+	if plain 'plain'
+		m.line("_ = {call}")
+		return
+	end 'plain'
+	let id = m.fresh("f")
+	m.line("let {id} = {call}")
+	if method 'methodMarks'
 		if generic != "" 'generic'
 			markFunc(m, id: id, mark: "methodGeneric({generic})")
 			if f.gbound != "" then markFunc(m, id: id, mark: boundMark(generic, iface: f.gbound))
@@ -258,36 +269,17 @@ function declareFunction(mutates m Body, t Types, f Fn)
 				break 'params'
 			end 'params'
 		end 'bounds'
-		if row.field != "" then m.line("b.{output.lowerFirst(row.field)}Func = {id}")
-		if row.proven != "" then m.line("b.{output.lowerFirst(f.provenCheckedField())}Func = {id}")
-		return
-	end 'method'
-	var generics = "TypeIDList.create(0)"
-	var generic = ""
-	if f.generic != "" 'generic'
-		generic = typeParam(m, f: f)
-		generics = "oneArgList({generic})"
-	end 'generic'
-	let scope = Scope.make(row.owner.clone(), fnGeneric: f.generic.clone(), generic: generic.clone())
-	let ret = tyOf(m, t: t, scope: scope, ty: f.result)
-	let ps = paramsOf(m, t: t, f: f, scope: scope)
-	let declared = row.owner == "" and row.field == ""
-	let call = "registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: {op}, name: {output.quoted(row.name)}, generics: {generics}, ret: {ret}, params: {ps}, declareInStd: {declared})"
-	if declared and f.gbound == "" and not marksEntry(f) 'plain'
-		m.line("_ = {call}")
-		return
-	end 'plain'
-	let id = m.fresh("f")
-	m.line("let {id} = {call}")
-	rowMarks(m, f: f, id: id)
-	if f.gbound != "" then markFunc(m, id: id, mark: boundMark(generic, iface: f.gbound))
-	if isPrimOwner(row.owner) 'prim'
-		let prefix = output.lowerFirst(row.owner)
-		markFunc(m, id: id, mark: "owner(b.{prefix}Ty, staticMember: {row.isStatic})")
-		if row.receiver != "" then markFunc(m, id: id, mark: "receiverConv({maxonConv(row.receiver)})")
-		// A twin is chosen by the checker for a call of the row it stands in for, so a call of the name finds the row that has it.
-		if row.field == "" then m.line("b.{prefix}Methods.insert({output.quoted(row.name)}, value: {id})")
-	end 'prim'
+	end 'methodMarks' else 'functionMarks'
+		rowMarks(m, f: f, id: id)
+		if f.gbound != "" then markFunc(m, id: id, mark: boundMark(generic, iface: f.gbound))
+		if isPrimOwner(row.owner) 'prim'
+			let prefix = output.lowerFirst(row.owner)
+			markFunc(m, id: id, mark: "owner(b.{prefix}Ty, staticMember: {row.isStatic})")
+			if row.receiver != "" then markFunc(m, id: id, mark: "receiverConv({maxonConv(row.receiver)})")
+			// A twin is chosen by the checker for a call of the row it stands in for, so a call of the name finds the row that has it.
+			if row.field == "" then m.line("b.{prefix}Methods.insert({output.quoted(row.name)}, value: {id})")
+		end 'prim'
+	end 'functionMarks'
 	if row.field != "" then m.line("b.{output.lowerFirst(row.field)}Func = {id}")
 	if row.proven != "" then m.line("b.{output.lowerFirst(f.provenCheckedField())}Func = {id}")
 end 'declareFunction'

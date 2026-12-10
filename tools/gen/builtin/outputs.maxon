@@ -236,9 +236,9 @@ function spanReadsText(built Built) returns String
 	for f in built.fns 'fns'
 		if f.row.spans == "" or f.row.spans == spansInline then continue 'fns'
 		var mask = 0 as Count
-		for (i, p) in f.params.enumerated() 'params'
-			if takesView(f, i: i as Count, p: p) then mask = try mask + ((1 as Count) shl (i as Count)) otherwise panic("builtin: more parameters than the bits of a Count")
-		end 'params'
+		for i in viewIndices(f) 'views'
+			mask = try mask + ((1 as Count) shl i) otherwise panic("builtin: more parameters than the bits of a Count")
+		end 'views'
 		sb = "{sb}\tif r == Rt.rt{f.row.spans} then return {mask}\n"
 	end 'fns'
 	return "{sb}\tpanic(\"ir: \{rtText(r)\} is no span entry\")\nend 'spanReads'\n"
@@ -367,23 +367,19 @@ function throwingEntries() returns ThrowingEntries throws EmitError
 			throw EmitError.interpreter(error)
 		end 'unread'
 		for line in src.split("\n") 'lines'
-			let entry = entryDeclared(line)
-			if entry != "" then throwing.upsert(entry, value: line.contains(throwsMark))
+			match consumes entryDeclared(line) 'entry'
+				some(entry) then throwing.upsert(entry, value: line.contains(throwsMark))
+				none then continue 'lines'
+			end 'entry'
 		end 'lines'
 	end 'files'
 	return throwing
 end 'throwingEntries'
 
-// entryDeclared is the name after "entry" of the function a line declares at its start, `function entryName(`, or empty.
-function entryDeclared(line String) returns String
-	if not line.startsWith(entryDeclarationStart) then return ""
-	let start = entryDeclarationStart.byteLength()
-	var stop = start
-	while stop < line.byteLength() and isWordByte(line.byteAt(stop)) 'name'
-		stop = stop + 1
-	end 'name'
-	if stop == start or stop >= line.byteLength() or line.byteAt(stop) != openParenByte then return ""
-	return line.sliceBytes(start, endPos: stop).clone()
+// entryDeclared is the name after "entry" of the function a line declares at its start, `function entryName(`.
+function entryDeclared(line String) returns Option with String
+	if not line.startsWith(entryDeclarationStart) then return Option.none
+	return nameBeforeParen(line, from: entryDeclarationStart.byteLength())
 end 'entryDeclared'
 
 // interpText is maxon-bin/interp's dispatch from a runtime entry to the function of the interpreter that runs it, entry+name.

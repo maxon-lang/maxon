@@ -83,7 +83,7 @@ function check(t Table) throws Problem
 			if x.kind == Kind.moreRegs and (i == 0 or kindBefore(o, at: i) != Kind.regs) then throw Problem.moreRegsAlone(x.line, op: o.name.clone(), x: x.name.clone())
 			if x.kind == Kind.moreEdgeArgs and not kindIsBefore(o, at: i, kind: Kind.edgeArgs) then throw Problem.moreEdgeArgsAlone(x.line, op: o.name.clone(), x: x.name.clone())
 			if isEdgeArgs(x) and (i == 0 or kindBefore(o, at: i) != Kind.block) then throw Problem.edgeNoBlock(x.line, op: o.name.clone(), x: x.name.clone())
-			if x.kind == Kind.enum and not hasEnum(t, name: x.enumName) then throw Problem.unknownEnum(x.line, op: o.name.clone(), x: x.name.clone(), enumName: x.enumName.clone())
+			if x.kind == Kind.enum and not t.enums.containsWhere(function(e Enum) gives e.name == x.enumName) then throw Problem.unknownEnum(x.line, op: o.name.clone(), x: x.name.clone(), enumName: x.enumName.clone())
 			let needsFlag = x.kind == Kind.flag or x.kind == Kind.errorReg
 			let badFlag = (needsFlag and x.flag == "") or (x.flag != "" and not hasFlag(t, name: x.flag)) or (x.flag != "" and not needsFlag and x.kind != Kind.fail)
 			if badFlag then throw Problem.flag(x.line, op: o.name.clone(), x: x.name.clone(), flag: x.flag.clone())
@@ -165,15 +165,48 @@ function isEdgeArgs(x Operand) returns bool
 end 'isEdgeArgs'
 
 function isList(x Operand) returns bool
-	return x.kind == Kind.regs or x.kind == Kind.moreRegs or x.kind == Kind.cases or isEdgeArgs(x)
+	let c = regClass(x)
+	return c == RegClass.run or c == RegClass.cases
 end 'isList'
 
-function hasEnum(t Table, name String) returns bool
-	for e in t.enums 'enums'
-		if e.name == name then return true
-	end 'enums'
-	return false
-end 'hasEnum'
+// RegClass is how an operand holds the registers its instruction reads: none, one, a run of them in the function's args, or
+// the arguments of a switch's cases.
+enum RegClass
+	none
+	one
+	run
+	cases
+end 'RegClass'
+
+function regClass(x Operand) returns RegClass
+	return match x.kind 'kind'
+		reg gives RegClass.one
+		regs or
+		moreRegs or
+		edgeArgs or
+		moreEdgeArgs gives RegClass.run
+		cases gives RegClass.cases
+		slot or
+		int or
+		word or
+		symbol or
+		enum or
+		flag or
+		block or
+		fail or
+		text or
+		type or
+		callee or
+		routine or
+		errorReg or
+		body or
+		datum or
+		frameBox or
+		table or
+		floats or
+		failure gives RegClass.none
+	end 'kind'
+end 'regClass'
 
 // enumOf is the enum named name, which the check has found in the table.
 function enumOf(t Table, name String) returns borrowed Enum

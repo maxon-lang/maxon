@@ -71,6 +71,37 @@ let recordLoadAt = "cacheLoadAt"
 // notFixed is the size of a type whose values take no fixed size.
 let notFixed = -1 as FullRangeInt
 
+// ReadPlace is where a load reads a value: from the reader's stream, or offset bytes after the place that the local at
+// holds, where the reader found room for values of a fixed size.
+union ReadPlace
+	stream
+	at(offset FullRangeInt)
+
+	// call is the reader's call of method at this place.
+	function call(method String) returns String
+		return match self 'place'
+			stream gives "r.{method}()"
+			at(offset) gives "r.{method}At(at, offset: {offset})"
+		end 'place'
+	end 'call'
+
+	// recordCall is the call, at this place, of the static function that an extension of a record adds to load it.
+	function recordCall() returns String
+		return match self 'place'
+			stream gives "{recordLoad}(r)"
+			at(offset) gives "{recordLoadAt}(r, at: at)" if offset == 0 else "{recordLoadAt}(r, at: try at + {offset} otherwise panic(\"cache: a place past memory\"))"
+		end 'place'
+	end 'recordCall'
+
+	// holdsOnlyFixed is whether only a value of a fixed size can be read at this place.
+	function holdsOnlyFixed() returns bool
+		return match self 'place'
+			stream gives false
+			at(_) gives true
+		end 'place'
+	end 'holdsOnlyFixed'
+end 'ReadPlace'
+
 // Gen collects the functions of every module and writes them: the declarations, the arena of types, the specs in the order
 // they were first needed, which of them another module calls, the problems found, the table, its only rows by their record
 // (module.Type) and the keys of the maps its keys rows name, by the field.
@@ -326,25 +357,26 @@ export type Gen
 		end 'read'
 	end 'scalarRead'
 
-	// loadExpr is the expression that loads a value of type t in module home.
-	function loadExpr(mutates self, t Count, home String) returns String
+	// loadExpr is the expression that loads a value of type t in module home from the place from.
+	function loadExpr(mutates self, t Count, home String, from ReadPlace) returns String
 		let rt = ty(t)
 		let bits = 8 * rt.width
-		if rt.kind == Kind.scalarKind then return scalarRead(rt, name: render(t, home: home), read: "r.word{bits}()", signed: "r.int{bits}()")
-		if rt.kind == Kind.boolKind then return "r.flag()"
-		if rt.kind == Kind.stringKind then return "r.text()"
-		if rt.kind == Kind.bytesKind then return "r.run()"
+		if rt.kind == Kind.scalarKind then return scalarRead(rt, name: render(t, home: home), read: from.call("word{bits}"), signed: from.call("int{bits}"))
+		if rt.kind == Kind.boolKind then return from.call("flag")
 		if rt.kind == Kind.enumKind 'enum'
 			// An enum that writes no raw values (resolve refuses one that does) has its cases' indexes for raw values, so
 			// fromRawValue gives the case of a stored index, with one compare and no allocation.
 			let name = render(t, home: home)
-			return "try {name}.fromRawValue(r.word{bits}() as Count) otherwise panic(\"cache: a stored {name} is out of its range\")"
+			return "try {name}.fromRawValue({from.call("word{bits}")} as Count) otherwise panic(\"cache: a stored {name} is out of its range\")"
 		end 'enum'
-		if rt.kind == Kind.frozenKind then return "freeze({loadExpr(rt.elem, home: home)})"
 		if rt.kind == Kind.recordKind 'record'
 			_ = claim(t, from: home, kind: SpecKind.store)
-			return "{render(t, home: home)}.{recordLoad}(r)"
+			return "{render(t, home: home)}.{from.recordCall()}"
 		end 'record'
+		if from.holdsOnlyFixed() then panic("cache: a value of no fixed size loaded at a place")
+		if rt.kind == Kind.stringKind then return "r.text()"
+		if rt.kind == Kind.bytesKind then return "r.run()"
+		if rt.kind == Kind.frozenKind then return "freeze({loadExpr(rt.elem, home: home, from: ReadPlace.stream)})"
 		return "{claim(t, from: home, kind: SpecKind.store).with("load")}(r)"
 	end 'loadExpr'
 
@@ -368,26 +400,6 @@ export type Gen
 		end 'fields'
 		return size
 	end 'fixedSize'
-
-	// loadAtExpr is the expression that loads a value of t, whose size is fixed, from the bytes offset after the place that the
-	// local at holds, in module home, place the reader r found room for them.
-	function loadAtExpr(mutates self, t Count, home String, offset FullRangeInt) returns String
-		let place = "at, offset: {offset}"
-		let rt = ty(t)
-		let bits = 8 * rt.width
-		if rt.kind == Kind.scalarKind then return scalarRead(rt, name: render(t, home: home), read: "r.word{bits}At({place})", signed: "r.int{bits}At({place})")
-		if rt.kind == Kind.boolKind then return "r.flagAt({place})"
-		if rt.kind == Kind.enumKind 'enum'
-			let name = render(t, home: home)
-			return "try {name}.fromRawValue(r.word{bits}At({place}) as Count) otherwise panic(\"cache: a stored {name} is out of its range\")"
-		end 'enum'
-		if rt.kind == Kind.recordKind 'record'
-			_ = claim(t, from: home, kind: SpecKind.store)
-			if offset == 0 then return "{render(t, home: home)}.{recordLoadAt}(r, at: at)"
-			return "{render(t, home: home)}.{recordLoadAt}(r, at: try at + {offset} otherwise panic(\"cache: a place past memory\"))"
-		end 'record'
-		panic("cache: a value of no fixed size loaded at a place")
-	end 'loadAtExpr'
 
 	// substOf is what the type parameters of the declaration d of rt stand for.
 	function substOf(rt RType, d Decl) returns Subst
@@ -431,9 +443,9 @@ export type Gen
 		if size != notFixed 'fixed'
 			b = "{b}\tlet first = r.block({size}, count: n)\n\tif r.broken then return a\n"
 			b = "{b}\tfor i in 0 upto n 'items'\n\t\tlet at = try first + i * {size} otherwise panic(\"cache: a place past memory\")\n"
-			return "{b}\t\ta.push({loadAtExpr(rt.elem, home: home, offset: 0)})\n\tend 'items'\n\treturn a\nend '{load}'\n"
+			return "{b}\t\ta.push({loadExpr(rt.elem, home: home, from: ReadPlace.at(0))})\n\tend 'items'\n\treturn a\nend '{load}'\n"
 		end 'fixed'
-		return "{b}\tfor _ in 0 upto n 'items'\n\t\ta.push({loadExpr(rt.elem, home: home)})\n\tend 'items'\n\treturn a\nend '{load}'\n"
+		return "{b}\tfor _ in 0 upto n 'items'\n\t\ta.push({loadExpr(rt.elem, home: home, from: ReadPlace.stream)})\n\tend 'items'\n\treturn a\nend '{load}'\n"
 	end 'arrayBody'
 
 	function mapBody(mutates self, rt RType, home String, typeText String, exp String, store String, load String, writer String, reader String) returns String
@@ -461,11 +473,11 @@ export type Gen
 			b = "{b}\tlet first = r.block({entry}, count: length)\n\tif r.broken then return {mapType}.new()\n\tvar filled = 0 as Count\n"
 			b = "{b}\tfor state in states 'entries'\n\t\tif {occupied}(state as Count) and filled < length 'occupied'\n"
 			b = "{b}\t\t\tlet at = try first + filled * {entry} otherwise panic(\"cache: a place past memory\")\n"
-			b = "{b}\t\t\tkeys.push(r.word64At(at, offset: 0) as Count)\n\t\t\tvalues.push({loadAtExpr(rt.elem, home: home, offset: 8)})\n\t\t\tfilled = filled + 1\n"
+			b = "{b}\t\t\tkeys.push(r.word64At(at, offset: 0) as Count)\n\t\t\tvalues.push({loadExpr(rt.elem, home: home, from: ReadPlace.at(8))})\n\t\t\tfilled = filled + 1\n"
 			b = "{b}\t\tend 'occupied' else 'free'\n\t\t\tkeys.push({keyNone})\n\t\tend 'free'\n\tend 'entries'\n"
 			b = "{b}\tif filled != length then r.broken = true\n"
 		end 'fixed' else 'each'
-			b = "{b}\tfor state in states 'entries'\n\t\tif {occupied}(state as Count) 'occupied'\n\t\t\tkeys.push({keyLoad})\n\t\t\tvalues.push({loadExpr(rt.elem, home: home)})\n"
+			b = "{b}\tfor state in states 'entries'\n\t\tif {occupied}(state as Count) 'occupied'\n\t\t\tkeys.push({keyLoad})\n\t\t\tvalues.push({loadExpr(rt.elem, home: home, from: ReadPlace.stream)})\n"
 			b = "{b}\t\tend 'occupied' else 'free'\n\t\t\tkeys.push({keyNone})\n\t\tend 'free'\n\tend 'entries'\n"
 		end 'each'
 		return "{b}\treturn {mapType}.restored(states, keys: keys, values: values, length: length, used: used)\nend '{load}'\n"
@@ -506,7 +518,7 @@ export type Gen
 			if ft == notFound 'derived'
 				b = "{b}\t\tlet {localName(f.name)} = {try table.derived.get(derivedKey(d, f: f)) otherwise panic("cache: a derived field with no value")}\n"
 			end 'derived' else 'stored'
-				b = "{b}\t\tlet {localName(f.name)} = {loadExpr(ft, home: home)}\n"
+				b = "{b}\t\tlet {localName(f.name)} = {loadExpr(ft, home: home, from: ReadPlace.stream)}\n"
 			end 'stored'
 			inits.push("{f.name}: {localName(f.name)}")
 		end 'loads'
@@ -517,7 +529,7 @@ export type Gen
 			var offset = 0 as FullRangeInt
 			for (i, f) in d.fields.enumerated() 'fields'
 				let ft = try fields.get(i) otherwise panic("cache: a field with no type")
-				b = "{b}\t\tlet {localName(f.name)} = {loadAtExpr(ft, home: home, offset: offset)}\n"
+				b = "{b}\t\tlet {localName(f.name)} = {loadExpr(ft, home: home, from: ReadPlace.at(offset))}\n"
 				offset = try offset + fixedSize(ft) otherwise panic("cache: a record past a word")
 			end 'fields'
 			b = "{b}\t\treturn {typeText}\{{initText}\}\n\tend '{recordLoadAt}'\n"
@@ -600,7 +612,7 @@ export type Gen
 				var args = StringArray.create(0)
 				for (j, p) in c.payload.enumerated() 'parts'
 					let pt = try cases.get(first + j) otherwise panic("cache: a part with no type")
-					b = "{b}\t\tlet {localName(p.name)} = {loadExpr(pt, home: home)}\n"
+					b = "{b}\t\tlet {localName(p.name)} = {loadExpr(pt, home: home, from: ReadPlace.stream)}\n"
 					if j == 0 'first'
 						args.push(localName(p.name))
 					end 'first' else 'labelled'
