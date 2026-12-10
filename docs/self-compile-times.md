@@ -797,7 +797,6 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-10 | a0bba3da | A file's read, delete and info throw FileAccessError, the one enum of their four cases | 233044 | 4132 | 4104 | 4111 | 10405546 | 943.2 | 974.3 | eric-pc x64-windows | C2 +5.6%, ms per 1000 lines +4.2% | 2702 |
 | 2026-12-10 | 7c814c1e | project, lsp: a refused root ends the load, the server finds its project past a dangling link, and every finding reaches a document | 233130 | 3000 | 3059 | 2982 | 10407658 | 974.2 | 1006.1 | desky x64-windows |  | 1931 |
 | 2026-12-10 | db99ae56 | lsp: the language server's doors decide documents, folders, projects and answers by place identity | 233367 | 3115 | 2995 | 3035 | 10416554 | 967.5 | 1001.4 | desky x64-windows | C2 +4.7%, ms per 1000 lines +3.6% | 1948 |
-| 2026-12-10 | 062a87f0 | opt: a checked x + C that passed proves x + c does not wrap and, under a length test, x below the length by C | 233798 | 4553 | 5580 | 4792 | 10415932 | 919.4 | — | vm x64-linux | Cached +6.0% | 2654 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
