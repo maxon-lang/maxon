@@ -157,6 +157,8 @@ end 'nextGroup'
 // keep a slot from a probe's end, so both count against its load.
 export type MapTable uses Key, Value where Key implements core.Hashable and core.Equatable
 	typealias Groups = __GroupMemory with Key, Value
+	// NeededGroups marks the groups pruning leaves alone: each an entry's probe passes, and each with an empty slot.
+	typealias NeededGroups = Array with bool
 	var groups as Groups
 	// mask is one less than the number of groups, a power of two, so any bits `and` it are the index of a group.
 	var mask as GroupIndex
@@ -317,7 +319,7 @@ export type MapTable uses Key, Value where Key implements core.Hashable and core
 	function pruneTombstones(mutates self, seed MapHash)
 		let capacity = capacity()
 		if tombstones() * pruneShare < capacity then return
-		var needed = Array.filled(mask + 1, value: false)
+		var needed = NeededGroups.filled(mask + 1, value: false)
 		for g in 0 to mask 'groups'
 			let group = g as GroupIndex
 			var full = matchFull(control(group))
@@ -337,26 +339,29 @@ export type MapTable uses Key, Value where Key implements core.Hashable and core
 		end 'groups'
 		var freed = 0 as TableCount
 		for g in 0 to mask 'count'
-			if not (try needed.get(g) otherwise panic("needed: index out of range")) 'spare'
-				var deleted = matchEmptyOrDeleted(control(g))
-				while deleted != 0 'each'
-					freed = try freed + 1 otherwise panic("Map: a table past its slots")
-					deleted = withoutFirst(deleted)
-				end 'each'
-			end 'spare'
+			var spare = spareTombstones(needed, group: g)
+			while spare != 0 'each'
+				freed = try freed + 1 otherwise panic("Map: a table past its slots")
+				spare = withoutFirst(spare)
+			end 'each'
 		end 'count'
 		if freed * pruneShare < capacity then return
 		for g in 0 to mask 'prune'
-			if not (try needed.get(g) otherwise panic("needed: index out of range")) 'spare'
-				var deleted = matchEmptyOrDeleted(control(g))
-				while deleted != 0 'each'
-					setControl(g, word: withControl(control(g), slot: firstMatch(deleted), control: emptyControl))
-					growthLeft = try growthLeft + 1 otherwise panic("Map: a table past its slots")
-					deleted = withoutFirst(deleted)
-				end 'each'
-			end 'spare'
+			var spare = spareTombstones(needed, group: g)
+			while spare != 0 'each'
+				setControl(g, word: withControl(control(g), slot: firstMatch(spare), control: emptyControl))
+				growthLeft = try growthLeft + 1 otherwise panic("Map: a table past its slots")
+				spare = withoutFirst(spare)
+			end 'each'
 		end 'prune'
 	end 'pruneTombstones'
+
+	// spareTombstones is the tombstones of a group that pruning empties: every free slot of a group that needed does not
+	// mark, which has no empty slot, and none of a group it marks.
+	function spareTombstones(needed NeededGroups, group GroupIndex) returns ControlWord
+		if (try needed.get(group) otherwise panic("needed: index out of range")) then return 0
+		return matchEmptyOrDeleted(control(group))
+	end 'spareTombstones'
 
 	// fullFrom is the first slot at or after from that holds an entry, and throws exhausted where none does.
 	function fullFrom(from TableCount) returns TableSlot throws IterationError
