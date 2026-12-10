@@ -5,9 +5,10 @@
 # of the phases it times for tools/benchrun/; the rest of its output must be the lines of its `//>` directives: a result that
 # differs is reported as wrong and the program has no time.
 #
-# The process is timed by a launcher that adds next to nothing to it: on Windows CreateProcess, with the output going to a
-# file, and the wait for the process to end; for x64-linux a shell in WSL's default distribution, which runs a copy of the
-# program from the distribution's own /tmp, so neither the start of WSL nor its view of the Windows drives is timed.
+# The process is timed by a launcher that adds next to nothing to it: on Windows CreateProcess of a fresh copy of the program
+# (Copy-Fresh, made before the clock starts), with the output going to a file, and the wait for the process to end; for
+# x64-linux a shell in WSL's default distribution, which runs a copy of the program from the distribution's own /tmp, so
+# neither the start of WSL nor its view of the Windows drives is timed.
 #
 #   .\tools\bench.ps1
 #   .\tools\bench.ps1 -Compiler bin\c1.exe -Target x64-linux -Runs 11
@@ -18,6 +19,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\textsize.ps1"
+. "$PSScriptRoot\freshcopy.ps1"
 $repoRoot = Split-Path $PSScriptRoot
 $compilerExe = [System.IO.Path]::GetFullPath($Compiler, $repoRoot)
 $work = Join-Path ([System.IO.Path]::GetTempPath()) "minimaxon-bench-$PID"
@@ -113,11 +115,16 @@ function Split-Run([string[]]$lines) {
 	return @{ Result = ($result -join "`n"); Work = $workNanos }
 }
 
-# Invoke-WindowsRuns runs exe Runs times and gives each run's output lines and process time.
+# Invoke-WindowsRuns runs a fresh copy of exe Runs times and gives each run's output lines and process time.
 function Invoke-WindowsRuns([string]$exe) {
 	$outputPath = "$exe.out"
 	for ($run = 0; $run -lt $Runs; $run++) {
-		$timed = [BenchLauncher]::Run($exe, $outputPath)
+		$fresh = Copy-Fresh $exe
+		try {
+			$timed = [BenchLauncher]::Run($fresh, $outputPath)
+		} finally {
+			Remove-Fresh $fresh
+		}
 		@{ Lines = @(Get-Content $outputPath); Process = [double]$timed[0]; Code = $timed[1] }
 	}
 }

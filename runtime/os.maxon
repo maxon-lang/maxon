@@ -661,6 +661,8 @@ end 'pushBytes'
 // nanosPerSecond is what a count of whole seconds is scaled to.
 let nanosPerSecond = 1000000000 as Count
 
+let microsPerSecond = 1000000 as Count
+
 // osClockMillis is the monotonic clock in whole milliseconds.
 function osClockMillis() returns Count
 	return osClockNanos() / nanosPerMilli
@@ -1503,35 +1505,27 @@ end 'osReadBinary'
 #if os(Windows)
 	// osRename moves a file or a directory, and replaces what is at the destination.
 	function osRename(source String, destination String, errorAddress Count)
-		let wideSource = widePathOf(source)
-		let wideDestination = widePathOf(destination)
-		var win32 = 0 as Count
-		enterBlocking()
-		if dword(__Raw.callImport3("MoveFileExW", arg1: wideSource, arg2: wideDestination, arg3: moveFileReplaceExisting)) == 0 'failed'
-			win32 = win32Error()
-		end 'failed'
-		exitBlocking()
-		freeUncounted(wideSource)
-		freeUncounted(wideDestination)
-		endWithError(errorAddress, osError: win32, table: renameFailures())
+		moveFile(source, destination: destination, flags: moveFileReplaceExisting, errorAddress: errorAddress)
 	end 'osRename'
 
 	// osRenameNew moves a file or a directory to a destination that must not be there, the check and the move one step:
 	// MoveFileExW without MOVEFILE_REPLACE_EXISTING, which fails ERROR_ALREADY_EXISTS where it is there, written through, as
 	// maxon's runtime asks.
 	function osRenameNew(source String, destination String, errorAddress Count)
+		moveFile(source, destination: destination, flags: moveFileWriteThrough, errorAddress: errorAddress)
+	end 'osRenameNew'
+
+	function moveFile(source String, destination String, flags Count, errorAddress Count)
 		let wideSource = widePathOf(source)
 		let wideDestination = widePathOf(destination)
 		var win32 = 0 as Count
 		enterBlocking()
-		if dword(__Raw.callImport3("MoveFileExW", arg1: wideSource, arg2: wideDestination, arg3: moveFileWriteThrough)) == 0 'failed'
-			win32 = win32Error()
-		end 'failed'
+		if dword(__Raw.callImport3("MoveFileExW", arg1: wideSource, arg2: wideDestination, arg3: flags)) == 0 then win32 = win32Error()
 		exitBlocking()
 		freeUncounted(wideSource)
 		freeUncounted(wideDestination)
 		endWithError(errorAddress, osError: win32, table: renameFailures())
-	end 'osRenameNew'
+	end 'moveFile'
 
 	// directoryResolve is the physical path of the file that the bytes of a byte array name, as a new byte array of its UTF-8:
 	// the file opened for naming alone (no access asked, a directory opened as a file is) and its handle asked for its final
@@ -1628,18 +1622,8 @@ end 'osReadBinary'
 	// infoReadOnlyFlag) at the addresses given. A time before 1970 is a negative count of seconds, as Go keeps it. FindFirstFileW
 	// reads the directory's record of the file, as maxon does, so a file that another process holds open is no failure.
 	function osFileStat(path String, size Count, created Count, createdNanos Count, accessed Count, accessedNanos Count, modifiedNanos Count, attributes Count, errorAddress Count) returns Count
-		let widePath = widePathOf(path)
-		let findData = allocUncounted(findDataBytes)
-		var win32 = 0 as Count
-		let search = findFirst(widePath, findData: findData, win32Address: __Raw.addressOf(win32))
-		if search == invalidHandle 'missing'
-			freeUncounted(widePath)
-			freeUncounted(findData)
-			endWithError(errorAddress, osError: win32, table: fileAccessFailures())
-			return 0
-		end 'missing'
-		_ = __Raw.callImport1("FindClose", arg1: search)
-		freeUncounted(widePath)
+		var findData as Count
+		if not directoryRecord(path, errorAddress: errorAddress, findData: findData) then return 0
 		let high = dword(__Raw.loadWord(findData, offset: findDataSizeHighOffset))
 		let low = dword(__Raw.loadWord(findData, offset: findDataSizeLowOffset))
 		let highPart = try high shl dwordBits otherwise panic("a file's size is past a word")
@@ -1745,23 +1729,30 @@ end 'osReadBinary'
 	// linkModeOf is osFileMode of the directory's record of a path (FindFirstFileW, which follows no link), as Go's os.Lstat
 	// reads its attributes and reparse tag.
 	function linkModeOf(path String, errorAddress Count) returns Count
-		let widePath = widePathOf(path)
-		let findData = allocUncounted(findDataBytes)
-		var win32 = 0 as Count
-		let search = findFirst(widePath, findData: findData, win32Address: __Raw.addressOf(win32))
-		freeUncounted(widePath)
-		if search == invalidHandle 'missing'
-			freeUncounted(findData)
-			endWithError(errorAddress, osError: win32, table: fileAccessFailures())
-			return 0
-		end 'missing'
-		_ = __Raw.callImport1("FindClose", arg1: search)
+		var findData as Count
+		if not directoryRecord(path, errorAddress: errorAddress, findData: findData) then return 0
 		let attributes = dword(__Raw.loadWord(findData, offset: findDataAttributesOffset))
 		let tag = dword(__Raw.loadWord(findData, offset: findDataReserved0Offset))
 		freeUncounted(findData)
 		succeed(errorAddress)
 		return ((recordKind(attributes, tag: tag) as Count) shl modeKindShift) or modeNoPermissionsFlag
 	end 'linkModeOf'
+
+	// directoryRecord reads the directory's record of a path into a new block the caller frees, or ends with the error and frees it.
+	function directoryRecord(path String, errorAddress Count, sets findData Count) returns bool
+		let widePath = widePathOf(path)
+		findData = allocUncounted(findDataBytes)
+		var win32 = 0 as Count
+		let search = findFirst(widePath, findData: findData, win32Address: __Raw.addressOf(win32))
+		freeUncounted(widePath)
+		if search == invalidHandle 'missing'
+			freeUncounted(findData)
+			endWithError(errorAddress, osError: win32, table: fileAccessFailures())
+			return false
+		end 'missing'
+		_ = __Raw.callImport1("FindClose", arg1: search)
+		return true
+	end 'directoryRecord'
 
 	// recordKind is the kind of a file of the attributes and the reparse tag of its directory record.
 	function recordKind(attributes Count, tag Count) returns ModeKind

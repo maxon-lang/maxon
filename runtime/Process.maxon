@@ -1055,6 +1055,11 @@ function entriesBytes(count Count, each Count) returns Count
 	return try count * each otherwise panic("a table of the descendants past memory")
 end 'entriesBytes'
 
+// headedBytes is the bytes of a header and of a number of entries after it: also where the entry of that index starts.
+function headedBytes(header Count, count Count, each Count) returns Count
+	return __Raw.wrappingAdd(header, right: entriesBytes(count, each: each))
+end 'headedBytes'
+
 // grownEntries is a list of the runtime's own, which keeps its capacity at capacityOffset and its entries of each bytes from
 // entriesOffset, with room for one entry past count: the list itself, or one of twice its capacity that holds its words, for which
 // it is freed.
@@ -1062,8 +1067,8 @@ function grownEntries(list Count, count Count, capacityOffset Count, entriesOffs
 	let capacity = __Raw.loadWord(list, offset: capacityOffset)
 	if count < capacity then return list
 	let grown = __Raw.wrappingAdd(capacity, right: capacity)
-	let moved = allocUncounted(__Raw.wrappingAdd(entriesOffset, right: entriesBytes(grown, each: each)))
-	copyBytes(list, target: moved, count: __Raw.wrappingAdd(entriesOffset, right: entriesBytes(count, each: each)))
+	let moved = allocUncounted(headedBytes(entriesOffset, count: grown, each: each))
+	copyBytes(list, target: moved, count: headedBytes(entriesOffset, count: count, each: each))
 	__Raw.storeWord(moved, offset: capacityOffset, value: grown)
 	freeUncounted(list)
 	return moved
@@ -1071,7 +1076,7 @@ end 'grownEntries'
 
 // foundNew is an empty list of the descendants an end found, whose first entry is the process they descend from, with its record.
 function foundNew(root Count, record Count) returns Count
-	let found = allocUncounted(__Raw.wrappingAdd(foundEntriesOffset, right: entriesBytes(foundFirstCapacity, each: foundEntryBytes)))
+	let found = allocUncounted(headedBytes(foundEntriesOffset, count: foundFirstCapacity, each: foundEntryBytes))
 	__Raw.storeWord(found, offset: foundCountOffset, value: 0)
 	__Raw.storeWord(found, offset: foundCapacityOffset, value: foundFirstCapacity)
 	let list = foundPush(found, pid: root, name: 0, nameLength: 0)
@@ -1084,7 +1089,7 @@ function foundCount(found Count) returns Count
 end 'foundCount'
 
 function foundEntry(found Count, index Count) returns Count
-	return __Raw.wrappingAdd(found, right: __Raw.wrappingAdd(foundEntriesOffset, right: entriesBytes(index, each: foundEntryBytes)))
+	return __Raw.wrappingAdd(found, right: headedBytes(foundEntriesOffset, count: index, each: foundEntryBytes))
 end 'foundEntry'
 
 function foundPid(found Count, index Count) returns Count
@@ -2759,8 +2764,6 @@ end 'foundReport'
 
 	let hostListScratchBytes = hostListInfoBytes + wordBytes
 
-	let listMicrosPerSecond = 1000000 as Count
-
 	// The CPU times of PROC_PIDTASKINFO count mach ticks, which mach_timebase_info scales to nanoseconds as numer / denom, and
 	// whose frequency hw.tbfrequency gives as 1e9 * denom / numer ticks a second (24 MHz where the scale is 125 over 3). The
 	// frequency is read by sysctlbyname, a function the macOS imports have, so that the listing needs no import of its own.
@@ -2788,8 +2791,8 @@ end 'foundReport'
 
 	// startMicros stores a start time of seconds and microseconds since 1970 as microseconds at an address, and says whether it fits.
 	function startMicros(seconds Count, micros Count, startAddress Count) returns bool
-		if seconds < 0 or seconds > listSecondsMost or micros >= listMicrosPerSecond then return false
-		__Raw.storeWord(startAddress, offset: 0, value: seconds * listMicrosPerSecond + micros)
+		if seconds < 0 or seconds > listSecondsMost or micros >= microsPerSecond then return false
+		__Raw.storeWord(startAddress, offset: 0, value: seconds * microsPerSecond + micros)
 		return true
 	end 'startMicros'
 
@@ -3299,7 +3302,7 @@ end 'foundReport'
 	let predatingFirstCapacity = 64 as Count
 
 	function predatingBytes(capacity Count) returns Count
-		return __Raw.wrappingAdd(predatingEntriesOffset, right: entriesBytes(capacity, each: predatingEntryBytes))
+		return headedBytes(predatingEntriesOffset, count: capacity, each: predatingEntryBytes)
 	end 'predatingBytes'
 
 	// predatingNew is an empty table with room for twice a number of entries, kept rather than allocated: it outlives the end that
@@ -3324,7 +3327,7 @@ end 'foundReport'
 		let mask = __Raw.wrappingSub(capacity, right: 1)
 		var index = pid and mask
 		for _ in 0 upto capacity 'probes'
-			let entry = __Raw.wrappingAdd(table, right: __Raw.wrappingAdd(predatingEntriesOffset, right: entriesBytes(index, each: predatingEntryBytes)))
+			let entry = __Raw.wrappingAdd(table, right: headedBytes(predatingEntriesOffset, count: index, each: predatingEntryBytes))
 			let held = __Raw.loadWord(entry, offset: predatingPidOffset)
 			if held == pid or held == predatingEmpty then return entry
 			index = __Raw.wrappingAdd(index, right: 1) and mask
@@ -3555,7 +3558,7 @@ end 'foundReport'
 	function jobIds(job Count) returns Count
 		var ids = jobListFirstIds as Count
 		while true 'list'
-			let bytes = __Raw.wrappingAdd(jobIdsOffset, right: entriesBytes(ids, each: wordBytes))
+			let bytes = headedBytes(jobIdsOffset, count: ids, each: wordBytes)
 			let list = allocUncounted(bytes)
 			if dword(__Raw.callImport5("QueryInformationJobObject", arg1: job, arg2: jobBasicProcessIdList, arg3: list, arg4: bytes, arg5: noReturnSize)) != 0 'listed'
 				return list
@@ -3564,7 +3567,7 @@ end 'foundReport'
 			if win32Error() != errorMoreData then return 0
 			ids = __Raw.wrappingAdd(ids, right: ids)
 		end 'list'
-		return 0
+		panic("jobIds's loop left without a return")
 	end 'jobIds'
 
 	// imageName is the name of the executable of a process, the last part of its path, as UTF-8 in a block of imagePathUnits
@@ -3621,7 +3624,7 @@ end 'foundReport'
 			end 'unlisted'
 			var live = 0 as Count
 			for i in 0 upto __Raw.loadWord32(ids, offset: jobListedOffset) 'members'
-				let pid = __Raw.loadWord(ids, offset: __Raw.wrappingAdd(jobIdsOffset, right: entriesBytes(i, each: wordBytes)))
+				let pid = __Raw.loadWord(ids, offset: headedBytes(jobIdsOffset, count: i, each: wordBytes))
 				if pid == own then continue 'members'
 				let process = __Raw.callImport3("OpenProcess", arg1: processTerminate or processQueryLimited or processSynchronize, arg2: 0, arg3: pid)
 				if process == 0 then continue 'members'
@@ -3750,7 +3753,7 @@ end 'foundReport'
 			let needed = __Raw.wrappingAdd(reported, right: reported / processListSlackDivisor)
 			size = needed if needed > size else __Raw.wrappingAdd(size, right: ntGrowBytes)
 		end 'ask'
-		return 0
+		panic("systemProcessBlock's loop left without a return")
 	end 'systemProcessBlock'
 
 	// listFromSystem adds the processes to the listing with the system's block of them, and gives whether it answered.
@@ -4000,7 +4003,7 @@ end 'foundReport'
 	let noLog = 0 as Count
 
 	function sweepNew() returns Count
-		let members = allocUncounted(__Raw.wrappingAdd(sweepEntriesOffset, right: entriesBytes(sweepFirstCapacity, each: memberBytes)))
+		let members = allocUncounted(headedBytes(sweepEntriesOffset, count: sweepFirstCapacity, each: memberBytes))
 		__Raw.storeWord(members, offset: sweepCountOffset, value: 0)
 		__Raw.storeWord(members, offset: sweepCapacityOffset, value: sweepFirstCapacity)
 		return members
@@ -4011,7 +4014,7 @@ end 'foundReport'
 	end 'sweepCount'
 
 	function sweepAt(members Count, index Count) returns Count
-		return __Raw.wrappingAdd(members, right: __Raw.wrappingAdd(sweepEntriesOffset, right: entriesBytes(index, each: memberBytes)))
+		return __Raw.wrappingAdd(members, right: headedBytes(sweepEntriesOffset, count: index, each: memberBytes))
 	end 'sweepAt'
 
 	// sweepHas is whether the members hold a process of an id.
@@ -4178,7 +4181,7 @@ end 'foundReport'
 		let own = osProcessId()
 		var list = members
 		for i in 0 upto __Raw.loadWord32(ids, offset: jobListedOffset) 'ids'
-			let pid = __Raw.loadWord(ids, offset: __Raw.wrappingAdd(jobIdsOffset, right: entriesBytes(i, each: wordBytes)))
+			let pid = __Raw.loadWord(ids, offset: headedBytes(jobIdsOffset, count: i, each: wordBytes))
 			if pid != own and not sweepHas(list, pid: pid) then list = sweepPush(list, pid: pid, created: 0)
 		end 'ids'
 		freeUncounted(ids)

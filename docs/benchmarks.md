@@ -27,10 +27,10 @@ those, and for any machine the repository is not on, build a batch and run it th
 ```
 
 The batch directory holds `minimaxon/` and `go/` (an executable of each program, static, so nothing is installed on the
-other side), `manifest.txt` (the target, the toolchains, each program's expected output), `run.sh` and `run.ps1`. On the
-machine that has the hardware, in a Linux VM or container that mounts the directory (for Linux, a POSIX `sh`, `awk`, `date`,
-`cp`, `chmod`, `mktemp`, `wc`, `getconf` and, optionally, GNU `/usr/bin/time` for the peak memory, which is `apt install
-time` where it is missing):
+other side), `manifest.txt` (the target, the toolchains, each program's expected output), `run.sh`, `run.ps1` and
+`freshcopy.ps1`, which `run.ps1` dot-sources. On the machine that has the hardware, in a Linux VM or container that mounts
+the directory (for Linux, a POSIX `sh`, `awk`, `date`, `cp`, `chmod`, `mktemp`, `wc`, `getconf` and, optionally, GNU
+`/usr/bin/time` for the peak memory, which is `apt install time` where it is missing):
 
 ```sh
 cd <batch directory>
@@ -40,9 +40,11 @@ sh run.sh            # BENCH_ROUNDS=11 sh run.sh for more rounds; BENCH_RESULTS=
 `run.sh` copies the executables to a temporary directory (a share may not allow them to execute), runs every program once
 with each implementation in a round, the one that goes first alternating from round to round, seven rounds by default, and
 writes `../../out/bench-<target>.txt`, relative to the batch directory, which `benchrun report` reads. `run.ps1` does the same
-on Windows. Each run's phase times, exit code, wall time (where `date` has nanoseconds) and peak resident set are in the
-file, with `uname -a`, the CPU model, the core count and the toolchains. Copy the file back and run `benchrun report` on it
-with the other targets' to put the targets side by side.
+on Windows, each run of a fresh copy of the program in a directory of its own (`tools/freshcopy.ps1`): Windows keeps one
+placement of the code for each executable file, a bias of up to ~8% that more rounds cannot cancel. Each run's phase times,
+exit code, wall time (where `date` has nanoseconds) and peak resident set are in the file, with `uname -a`, the CPU model,
+the core count and the toolchains. Copy the file back and run `benchrun report` on it with the other targets' to put the
+targets side by side.
 A Linux VM on a Mac gives no CPU model, and its file has none: `benchrun report --cpu=<name>` names it for the files that lack one.
 
 ## What the numbers are

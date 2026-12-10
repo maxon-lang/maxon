@@ -110,18 +110,11 @@ function signalSetBit(signal Count) returns Count
 	return signalBit(signal) shr 1
 end 'signalSetBit'
 
-// pendingWordOffset is where the hub holds the word of a signal's number that the handler stores in.
-function pendingWordOffset(signal Count) returns Count
-	return __Raw.wrappingAdd(interruptPendingOffset, right: try signal * wordBytes otherwise panic("a signal's number past memory"))
-end 'pendingWordOffset'
-
-function signalCountOffset(signal Count) returns Count
-	return __Raw.wrappingAdd(hubCountsOffset, right: try signal * wordBytes otherwise panic("a signal's number past memory"))
-end 'signalCountOffset'
-
-function signalActionOffset(signal Count) returns Count
-	return __Raw.wrappingAdd(hubActionsOffset, right: try signal * hubActionBytes otherwise panic("a signal's number past memory"))
-end 'signalActionOffset'
+// signalSlot is where the hub holds a signal's slot of a table of slotBytes each from base: the word the handler stores in
+// (interruptPendingOffset), the count of its watches (hubCountsOffset) or its action (hubActionsOffset).
+function signalSlot(base Count, signal Count, slotBytes Count) returns Count
+	return __Raw.wrappingAdd(base, right: try signal * slotBytes otherwise panic("a signal's number past memory"))
+end 'signalSlot'
 
 // runtimeSignals is the set of the signals that are the runtime's own, which no watch may take: the library refuses them first.
 function runtimeSignals() returns Count
@@ -163,7 +156,7 @@ function hubMade() returns Count
 		end 'make'
 		greenYield()
 	end 'made'
-	return 0
+	panic("hubMade's loop left without a return")
 end 'hubMade'
 
 // hubMake makes the hub's record and its entry with what the handler wakes it by.
@@ -271,7 +264,7 @@ function actionsTaken(hub Count, mask Count) returns bool
 	#else
 		var signal = 1 as Count
 		while signal < interruptSignalLimit 'install'
-			if (mask and signalBit(signal)) != 0 and __Raw.loadWord(hub, offset: signalCountOffset(signal)) == 0 'first'
+			if (mask and signalBit(signal)) != 0 and __Raw.loadWord(hub, offset: signalSlot(hubCountsOffset, signal: signal, slotBytes: wordBytes)) == 0 'first'
 				if not actionTaken(hub, signal: signal) 'refused'
 					actionsGivenBack(hub, mask: mask and __Raw.wrappingSub(signalBit(signal), right: 1))
 					return false
@@ -280,14 +273,25 @@ function actionsTaken(hub Count, mask Count) returns bool
 			signal = signal + 1
 		end 'install'
 	#endif
-	var counted = 1 as Count
-	while counted < interruptSignalLimit 'count'
-		if (mask and signalBit(counted)) != 0 then __Raw.storeWord(hub, offset: signalCountOffset(counted), value: __Raw.wrappingAdd(__Raw.loadWord(hub, offset: signalCountOffset(counted)), right: 1))
-		counted = counted + 1
-	end 'count'
+	_ = stepWatchCounts(hub, mask: mask, change: 1)
 	__Raw.storeRelease(hub, offset: interruptWatchedOffset, value: __Raw.loadWord(hub, offset: interruptWatchedOffset) or mask)
 	return true
 end 'actionsTaken'
+
+// stepWatchCounts adds a change, which wraps to subtract, to the count of the watches of each signal of a set, under the hub's
+// lock, and gives the set of those that no watch has after it.
+function stepWatchCounts(hub Count, mask Count, change Count) returns Count
+	var unwatched = 0 as Count
+	var signal = 1 as Count
+	while signal < interruptSignalLimit 'counts'
+		if (mask and signalBit(signal)) != 0 'watched'
+			let count = addWord(hub, offset: signalSlot(hubCountsOffset, signal: signal, slotBytes: wordBytes), change: change)
+			if count == 0 then unwatched = unwatched or signalBit(signal)
+		end 'watched'
+		signal = signal + 1
+	end 'counts'
+	return unwatched
+end 'stepWatchCounts'
 
 // actionsGivenBack gives each signal of a set that no watch has the action found at its first watch, but keeps the handler of one
 // whose found action was the default and whose default is to ignore it (handlerKept).
@@ -297,7 +301,7 @@ function actionsGivenBack(hub Count, mask Count)
 	#else
 		var signal = 1 as Count
 		while signal < interruptSignalLimit 'restore'
-			if (mask and signalBit(signal)) != 0 and __Raw.loadWord(hub, offset: signalCountOffset(signal)) == 0 'unwatched'
+			if (mask and signalBit(signal)) != 0 and __Raw.loadWord(hub, offset: signalSlot(hubCountsOffset, signal: signal, slotBytes: wordBytes)) == 0 'unwatched'
 				if handlerKept(hub, signal: signal) 'kept'
 					__Raw.storeWord(hub, offset: hubKeptOffset, value: __Raw.loadWord(hub, offset: hubKeptOffset) or signalBit(signal))
 				end 'kept' else 'restored'
@@ -318,7 +322,7 @@ end 'actionsGivenBack'
 	// ignored, gets its action back, which a program that cancels its watch to be ended by the next Ctrl-C needs.
 	function handlerKept(hub Count, signal Count) returns bool
 		if (defaultIgnoredSignals() and signalBit(signal)) == 0 then return false
-		return foundDefault(__Raw.wrappingAdd(hub, right: signalActionOffset(signal)))
+		return foundDefault(__Raw.wrappingAdd(hub, right: signalSlot(hubActionsOffset, signal: signal, slotBytes: hubActionBytes)))
 	end 'handlerKept'
 
 	// handlerStillKept is whether the handler of a signal is its action still, which the last cancel kept (handlerKept); the first
@@ -335,10 +339,10 @@ end 'actionsGivenBack'
 	// process (Go's ensureSigM: one thread that takes it is enough for a signal sent to the process), as a thread that starts lets
 	// every watched signal through (setThreadIdentity).
 	function actionTaken(hub Count, signal Count) returns bool
-		__Raw.storeWord(hub, offset: pendingWordOffset(signal), value: 0)
+		__Raw.storeWord(hub, offset: signalSlot(interruptPendingOffset, signal: signal, slotBytes: wordBytes), value: 0)
 		if not handlerStillKept(hub, signal: signal) 'install'
 			let action = __Raw.wrappingAdd(hub, right: hubScratchOffset)
-			let found = __Raw.wrappingAdd(hub, right: signalActionOffset(signal))
+			let found = __Raw.wrappingAdd(hub, right: signalSlot(hubActionsOffset, signal: signal, slotBytes: hubActionBytes))
 			if not signalActionTaken(signal, handler: interruptHandlerAddress(), flags: preemptActionFlags, action: action, found: found) then return false
 		end 'install'
 		_ = unblockSignals(signalSetBit(signal))
@@ -358,7 +362,7 @@ end 'actionsGivenBack'
 	end 'foundDefault'
 
 	function actionGivenBack(hub Count, signal Count)
-		_ = __Raw.syscall4(linuxSysRtSigaction, arg1: signal, arg2: __Raw.wrappingAdd(hub, right: signalActionOffset(signal)), arg3: 0, arg4: linuxSignalMaskBytes)
+		_ = __Raw.syscall4(linuxSysRtSigaction, arg1: signal, arg2: __Raw.wrappingAdd(hub, right: signalSlot(hubActionsOffset, signal: signal, slotBytes: hubActionBytes)), arg3: 0, arg4: linuxSignalMaskBytes)
 	end 'actionGivenBack'
 #endif
 
@@ -374,7 +378,7 @@ end 'actionsGivenBack'
 	end 'foundDefault'
 
 	function actionGivenBack(hub Count, signal Count)
-		_ = __Raw.callImport3("sigaction", arg1: signal, arg2: __Raw.wrappingAdd(hub, right: signalActionOffset(signal)), arg3: noOldAction)
+		_ = __Raw.callImport3("sigaction", arg1: signal, arg2: __Raw.wrappingAdd(hub, right: signalSlot(hubActionsOffset, signal: signal, slotBytes: hubActionBytes)), arg3: noOldAction)
 	end 'actionGivenBack'
 #endif
 
@@ -425,7 +429,8 @@ function hubDelivers(hub Count)
 	var came = 0 as Count
 	var signal = 1 as Count
 	while signal < interruptSignalLimit 'words'
-		if __Raw.loadAcquire(hub, offset: pendingWordOffset(signal)) != 0 and __Raw.atomicExchange(hub, offset: pendingWordOffset(signal), value: 0) != 0 then came = came or signalBit(signal)
+		let pending = signalSlot(interruptPendingOffset, signal: signal, slotBytes: wordBytes)
+		if __Raw.loadAcquire(hub, offset: pending) != 0 and __Raw.atomicExchange(hub, offset: pending, value: 0) != 0 then came = came or signalBit(signal)
 		signal = signal + 1
 	end 'words'
 	if came == 0 then return
@@ -477,7 +482,7 @@ function osInterruptNext(watch Count, ms Count) returns Count
 		if status == eventCancelled then return interruptCancelled
 		if status == eventClosed then panic("a watch of interrupts was cancelled while a next waited on it")
 	end 'next'
-	return 0
+	panic("osInterruptNext's loop left without a return")
 end 'osInterruptNext'
 
 // lowestSignal is the number of the lowest signal of a set that is not empty.
@@ -536,15 +541,7 @@ function osInterruptCancel(watch Count)
 	let listed = listRemove(hub, head: hubWatchesOffset, item: watch, link: sigWatchNextOffset)
 	if not listed then panic("a watch of interrupts is cancelled that the hub does not hold")
 	let mask = __Raw.loadWord(watch, offset: sigWatchMaskOffset)
-	var unwatched = 0 as Count
-	var signal = 1 as Count
-	while signal < interruptSignalLimit 'counts'
-		if (mask and signalBit(signal)) != 0 'watched'
-			let count = addWord(hub, offset: signalCountOffset(signal), change: stepDown)
-			if count == 0 then unwatched = unwatched or signalBit(signal)
-		end 'watched'
-		signal = signal + 1
-	end 'counts'
+	let unwatched = stepWatchCounts(hub, mask: mask, change: stepDown)
 	__Raw.storeRelease(hub, offset: interruptWatchedOffset, value: __Raw.loadWord(hub, offset: interruptWatchedOffset) and not unwatched)
 	actionsGivenBack(hub, mask: unwatched)
 	let dropped = watchDropsRecord(watch)

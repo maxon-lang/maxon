@@ -27,14 +27,15 @@ let hashSeedRefusalPrefix = "MAXON_HASH_SEED="
 
 let hashSeedRefusalTail = " is not a hash seed: expected 16 hexadecimal digits\n"
 
-// hashSeedShownBytes is the most of a refused pin that the message shows, as maxon's buffer of 32 bytes, one its end, does.
-let hashSeedShownBytes = 31 as Count
+// hashRefusalShownBytes is the most of a refused variable's value that the message shows, as maxon's buffer of 32 bytes,
+// one its end, does.
+let hashRefusalShownBytes = 31 as Count
 
-// hashPinBytes is how much of a pin is read: the message shows hashSeedShownBytes of it, and one more tells a pin that is
+// hashPinBytes is how much of a pin is read: the message shows hashRefusalShownBytes of it, and one more tells a pin that is
 // longer than that.
 let hashPinBytes = 32 as Count
 
-let hashSeedRefusalExitCode = 1 as Count
+let hashRefusalExitCode = 1 as Count
 
 // hashSecretBytes is the size of a secret drawn from the system.
 let hashSecretBytes = 8 as Count
@@ -163,7 +164,7 @@ function makeHashState() returns Count
 		let low = __Raw.loadWord(room, offset: 0) as HashWord
 		let high = __Raw.loadWord(room, offset: wordBytes) as HashWord
 		if length != hashSecretDigits or not hashIsSecretWords(low, high: high) 'malformed'
-			refuseHashSeed(room, length: length)
+			refuseHashVariable(hashSeedRefusalPrefix, value: room, length: length, tail: hashSeedRefusalTail)
 		end 'malformed'
 		secret = hashSecretOfWords(low, high: high) as Count
 		__Raw.storeWord(state, offset: hashPinnedOffset, value: hashPinned)
@@ -189,22 +190,23 @@ function chooseHashTier(room Count, honoured bool) returns Count
 	if length == 0 then return best
 	if bytesAreText(room, length: length, text: hashTierSoftwareName) then return hashTierSoftware
 	if not bytesAreText(room, length: length, text: hashTierAesName) 'unknown'
-		refuseHashTier(room, length: length, tail: hashTierUnknownTail)
+		refuseHashVariable(hashTierRefusalPrefix, value: room, length: length, tail: hashTierUnknownTail)
 	end 'unknown'
-	if best != hashTierAes then refuseHashTier(room, length: length, tail: hashTierUnavailableTail)
+	if best != hashTierAes then refuseHashVariable(hashTierRefusalPrefix, value: room, length: length, tail: hashTierUnavailableTail)
 	return hashTierAes
 end 'chooseHashTier'
 
-// refuseHashTier ends the process over a MAXON_HASH_TIER of length bytes at an address, with maxon's message.
-function refuseHashTier(value Count, length Count, tail String)
+// refuseHashVariable ends the process over a hash variable's value of length bytes at an address, with maxon's message: the
+// prefix, the value cut to hashRefusalShownBytes, then the tail.
+function refuseHashVariable(prefix String, value Count, length Count, tail String)
 	let handle = standardError()
-	writeHandle(handle, text: hashTierRefusalPrefix)
+	writeHandle(handle, text: prefix)
 	var shown = length
-	if shown > hashSeedShownBytes then shown = hashSeedShownBytes
+	if shown > hashRefusalShownBytes then shown = hashRefusalShownBytes
 	writeHandle(handle, text: stringOfBytes(value, length: shown))
 	writeHandle(handle, text: tail)
-	exitProcess(hashSeedRefusalExitCode)
-end 'refuseHashTier'
+	exitProcess(hashRefusalExitCode)
+end 'refuseHashVariable'
 
 // hashTierIsAes is whether the process folds spans by the AES tier: the word of the processor's features, which cpuAtStart
 // stored before any hash could run, keeps the tier once a hash has looked, so a hash reads one word for it. Two threads that
@@ -234,17 +236,6 @@ function hashSpanByTier(input Count, count Count, seed Count, aes bool) returns 
 	if aes then return aesHashSpan(input, count: count, seed: seed)
 	return hashSpan(input as HashInput, count: count, seed: seed as HashWord) as Count
 end 'hashSpanByTier'
-
-// refuseHashSeed ends the process over a pin of length bytes at an address that is not a secret, with maxon's message.
-function refuseHashSeed(pin Count, length Count)
-	let handle = standardError()
-	writeHandle(handle, text: hashSeedRefusalPrefix)
-	var shown = length
-	if shown > hashSeedShownBytes then shown = hashSeedShownBytes
-	writeHandle(handle, text: stringOfBytes(pin, length: shown))
-	writeHandle(handle, text: hashSeedRefusalTail)
-	exitProcess(hashSeedRefusalExitCode)
-end 'refuseHashSeed'
 
 #if os(Windows)
 	// fillEntropy overwrites count bytes at an address with the system's entropy, from ProcessPrng, which is found by name and

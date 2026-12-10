@@ -341,6 +341,12 @@
 		return low
 	end 'intResult'
 
+	// boolResult is 0 where a BOOL-returning function of Winsock succeeded, or -error where it failed (FALSE).
+	function boolResult(result Count) returns Count
+		if dword(result) == 0 then return lastError()
+		return 0
+	end 'boolResult'
+
 	// socketResult is what a function of ws2_32 that gives a socket gave, or -error where it gave INVALID_SOCKET.
 	function socketResult(result Count) returns Count
 		if result == invalidSocket then return lastError()
@@ -433,10 +439,8 @@
 		freeUncounted(local)
 		if failed(bound) then return bound
 		__Raw.storeWord(attempt, offset: 0, value: statusPending)
-		if dword(__Raw.callHost7(winsockFunction(connectExSlot), arg1: fd, arg2: name, arg3: length, arg4: 0, arg5: 0, arg6: 0, arg7: attempt)) != 0 'connected'
-			return connectOutcome(fd, attempt: attempt)
-		end 'connected'
-		let started = lastError()
+		let started = boolResult(__Raw.callHost7(winsockFunction(connectExSlot), arg1: fd, arg2: name, arg3: length, arg4: 0, arg5: 0, arg6: 0, arg7: attempt))
+		if started == 0 then return connectOutcome(fd, attempt: attempt)
 		if errnoOf(started) == wsaIoPending then return __Raw.wrappingSub(0, right: einprogress)
 		__Raw.storeWord(attempt, offset: 0, value: statusSuccess)
 		return started
@@ -689,9 +693,7 @@
 		end 'tied'
 		if failure == 0 'completed'
 			var flags = 0 as Count
-			if dword(__Raw.callHost5(winsockFunction(wsaGetOverlappedResultSlot), arg1: fd, arg2: overlapped, arg3: __Raw.addressOf(moved), arg4: 0, arg5: __Raw.addressOf(flags))) == 0 'unfinished'
-				failure = lastError()
-			end 'unfinished'
+			failure = boolResult(__Raw.callHost5(winsockFunction(wsaGetOverlappedResultSlot), arg1: fd, arg2: overlapped, arg3: __Raw.addressOf(moved), arg4: 0, arg5: __Raw.addressOf(flags)))
 		end 'completed'
 		_ = __Raw.callHost2(cancel, arg1: packet, arg2: 1)
 		closeHandle(packet)
@@ -705,11 +707,8 @@
 	// transmitStarted makes the TransmitFile and parks until it completes or the deadline passes: 0 for a call that completed,
 	// which the OVERLAPPED tells the result of, transferExpired for a call that the deadline cancelled, or -error.
 	function transmitStarted(fd Count, file Count, count Count, overlapped Count, entry Count, deadline Count) returns Count
-		if dword(__Raw.callHost7(winsockFunction(transmitFileSlot), arg1: fd, arg2: file, arg3: count, arg4: 0, arg5: overlapped, arg6: 0, arg7: transmitWriteBehind)) != 0 'completed'
-			return 0
-		end 'completed'
-		let started = lastError()
-		if errnoOf(started) != wsaIoPending then return started
+		let started = boolResult(__Raw.callHost7(winsockFunction(transmitFileSlot), arg1: fd, arg2: file, arg3: count, arg4: 0, arg5: overlapped, arg6: 0, arg7: transmitWriteBehind))
+		if started == 0 or errnoOf(started) != wsaIoPending then return started
 		var status = eventReady
 		while status == eventReady and dword(__Raw.loadAcquire(overlapped, offset: 0)) == statusPending 'going'
 			status = eventWait(entry, mode: eventRead, deadline: deadline)

@@ -12,6 +12,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
+. (Join-Path $here 'freshcopy.ps1')
 $kilobyte = 1024
 $manifest = @(Get-Content (Join-Path $here 'manifest.txt') | ForEach-Object { , ($_ -split "`t") })
 $target = ($manifest | Where-Object { $_[0] -eq 'target' })[1]
@@ -66,18 +67,23 @@ foreach ($impl in 'minimaxon', 'go') {
 	}
 }
 
-# Invoke-One runs one executable and records what it measured.
+# Invoke-One runs a fresh copy of one executable and records what it measured.
 function Invoke-One([string]$impl, [string]$name, [int]$round) {
-	$info = New-Object System.Diagnostics.ProcessStartInfo (Join-Path $here "$impl\$name.exe")
-	$info.RedirectStandardOutput = $true
-	$info.UseShellExecute = $false
-	$clock = [System.Diagnostics.Stopwatch]::StartNew()
-	$process = [System.Diagnostics.Process]::Start($info)
-	$handle = $process.Handle
-	$output = $process.StandardOutput.ReadToEnd()
-	$process.WaitForExit()
-	$clock.Stop()
-	$rss = [int64]([ProcessMemory]::PeakBytes($handle) / $kilobyte)
+	$fresh = Copy-Fresh (Join-Path $here "$impl\$name.exe")
+	try {
+		$info = New-Object System.Diagnostics.ProcessStartInfo $fresh
+		$info.RedirectStandardOutput = $true
+		$info.UseShellExecute = $false
+		$clock = [System.Diagnostics.Stopwatch]::StartNew()
+		$process = [System.Diagnostics.Process]::Start($info)
+		$handle = $process.Handle
+		$output = $process.StandardOutput.ReadToEnd()
+		$process.WaitForExit()
+		$clock.Stop()
+		$rss = [int64]([ProcessMemory]::PeakBytes($handle) / $kilobyte)
+	} finally {
+		Remove-Fresh $fresh
+	}
 	Add-Line 'exit', $impl, $name, $round, $process.ExitCode
 	Add-Line 'wall', $impl, $name, $round, ([int64]($clock.ElapsedTicks * (1e9 / [System.Diagnostics.Stopwatch]::Frequency)))
 	Add-Line 'rss', $impl, $name, $round, $rss

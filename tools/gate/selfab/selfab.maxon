@@ -24,7 +24,7 @@ function usageText() returns String
 	lines.push("  by its seed. Each is then copied, with its C1, into a temporary directory with a build cache of its own, built once to")
 	lines.push("  warm the cache, and N times (default 11) one comment line is written to a source file of the leaf module (driver) or of a")
 	lines.push("  low one (diag) and the rebuild of maxon-bin/ is timed, on both, interleaved with the order alternating. That makes two ratios,")
-	lines.push("  one for each module. The checkout is not touched.")
+	lines.push("  one for each module. Each timed run executes a fresh copy of its compiler. The checkout is not touched.")
 	lines.push("  --full times a build of maxon-bin/ with the cache off (MAXON_RUN_CACHE_ROOT=off) instead, after one run of each that is not counted.")
 	lines.push("  --base-compiler uses an executable made of A's sources instead of building the revision; it finds runtime/ by its")
 	lines.push("  place, so it must lie in a checkout, and it builds the working tree's maxon-bin/. A relative path is from the repository's root.")
@@ -262,10 +262,10 @@ end 'checkoutRevision'
 
 // timeBuild is the wall time of the side's compiler building maxon-bin/ without the build cache.
 function timeBuild(s Side) returns sys.Nanos throws sys.Failure
-	let args = s.buildArgs(StringArray.create(0))
-	let start = sys.now()
-	try sys.execute(s.tree, env: compilers.cacheOffEnvironment(), name: s.compiler, args: args)
-	return sys.since(start)
+	let timed = try selftouch.timedBuild(s.tree, cache: selftouch.cacheOff, compiler: s.compiler, args: s.buildArgs(StringArray.create(0)))
+	printError(timed.out.output)
+	if not timed.out.succeeded then throw sys.fail("{s.compiler} build maxon-bin: {timed.out.ending}")
+	return timed.elapsed
 end 'timeBuild'
 
 // measureFullBuilds times builds of maxon-bin/ with the build cache off on both sides, interleaved.

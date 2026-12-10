@@ -7,11 +7,13 @@
 	// stackGuardBytes is the guard page at the bottom of a stack's reserve.
 	let stackGuardBytes = macosPageBytes
 
-	// noChanges and noEvents are kevent's lists that a call passes none of, and noTimeout the wait of one that waits until
-	// something comes.
+	// noChanges and noEvents are kevent's lists that a call passes none of, noKevents their count, and noTimeout the wait of
+	// one that waits until something comes.
 	let noChanges = 0 as Count
 
 	let noEvents = 0 as Count
+
+	let noKevents = 0 as Count
 
 	let noTimeout = 0 as Count
 
@@ -20,10 +22,11 @@
 
 	let bothFilters = 2 as Count
 
+	// oneEvent is the room of a wait that asks for one event.
+	let oneEvent = 1 as Count
+
 	// noFilterFlags is the fflags of a change that asks its filter for nothing of its own.
 	let noFilterFlags = 0 as Count
-
-	let microsPerSecond = 1000000 as Count
 
 	// stackGrew is false: the system commits a stack's pages as they are touched and does not say how many were, so a
 	// pooled stack keeps what its green threads touched, and only the cap on the pools bounds it.
@@ -119,7 +122,7 @@
 		if changes == bothFilters 'write'
 			fillKevent(__Raw.wrappingAdd(first, right: macosKeventBytes), ident: ident, filter: macosEvfiltWrite, flags: flags, fflags: fflags, key: key)
 		end 'write'
-		return checkedInt(__Raw.callImport6("kevent", arg1: queue, arg2: first, arg3: changes, arg4: noEvents, arg5: 0, arg6: noTimeout))
+		return checkedInt(__Raw.callImport6("kevent", arg1: queue, arg2: first, arg3: changes, arg4: noEvents, arg5: noKevents, arg6: noTimeout))
 	end 'submitChanges'
 
 	function fillKevent(change Count, ident Count, filter Count, flags Count, fflags Count, key Count)
@@ -145,7 +148,7 @@
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		let events = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
 		let timeout = eventWaitArgument(context, delay: delay)
-		let got = checkedInt(__Raw.callImport6("kevent", arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: noChanges, arg3: 0, arg4: events, arg5: eventSlots, arg6: timeout))
+		let got = checkedInt(__Raw.callImport6("kevent", arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: noChanges, arg3: noKevents, arg4: events, arg5: eventSlots, arg6: timeout))
 		if failed(got) 'failed'
 			if interrupted(got) then return noGreen
 			panic("the event queue's wait failed")
@@ -274,12 +277,12 @@
 		let context = __Raw.threadContext()
 		let events = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
 		while true 'poll'
-			let got = checkedInt(__Raw.callImport6("kevent", arg1: __Raw.loadWord(entry, offset: entryHandleOffset), arg2: noChanges, arg3: 0, arg4: events, arg5: 1, arg6: eventWaitArgument(context, delay: takeEventsNoWait)))
+			let got = checkedInt(__Raw.callImport6("kevent", arg1: __Raw.loadWord(entry, offset: entryHandleOffset), arg2: noChanges, arg3: noKevents, arg4: events, arg5: oneEvent, arg6: eventWaitArgument(context, delay: takeEventsNoWait)))
 			if interrupted(got) then continue 'poll'
 			if failed(got) then panic("the kqueue of an open process's exit cannot be read")
 			return got > 0
 		end 'poll'
-		return false
+		panic("exitWatchSeen's loop left without a return")
 	end 'exitWatchSeen'
 
 	// exitWatchFree takes the entry's kqueue off the event queue, closes it, which ends its filter, and gives the entry back.

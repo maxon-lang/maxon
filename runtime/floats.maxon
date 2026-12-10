@@ -9,6 +9,9 @@ typealias FloatDivisor = int(1 to 4294967295)
 
 typealias FloatShift = int(0 to 31)
 
+// FloatExponent is e of a finite double's m * 2^e, from a subnormal's to the largest normal's.
+typealias FloatExponent = int(-1074 to 971)
+
 let floatSignMask = 0x8000000000000000 as Count
 
 let floatMagnitudeBits = 0x7FFFFFFFFFFFFFFF as Count
@@ -22,6 +25,12 @@ let floatLeadingBit = 0x0010000000000000 as Count
 let floatFractionBits = 52 as Count
 
 let floatFieldMask = 0x7FF as Count
+
+// floatSubnormalExponent is e of a subnormal's m * 2^e, and floatExponentBias the exponent field's bias with the fraction's
+// bits counted in, so that a normal double's e is its field less floatExponentBias.
+let floatSubnormalExponent = -1074 as FloatExponent
+
+let floatExponentBias = 1075 as FullRangeInt
 
 let floatLimbMask = 0xFFFFFFFF as Count
 
@@ -136,7 +145,7 @@ function floatDivSmall(big Count, n Count, d FloatDivisor) returns FloatLimb
 end 'floatDivSmall'
 
 // floatExactDigits writes the decimal digits of m * 2^e, for an m that is not 0, the most significant first, to the
-// digits at out, and gives how many there are. The value is 0.digits * 10^floatScaleOf(count, e).
+// digits at out, and gives how many there are. The value is 0.digits * 10^scale, the scale floatDecimal sets.
 function floatExactDigits(scratch Count, m Count, e FullRangeInt, out Count) returns Count
 	let big = scratch
 	floatSetLimb(big, i: 0, v: m and floatLimbMask)
@@ -196,12 +205,28 @@ function floatSignificant(d Count, count Count) returns Count
 	return used
 end 'floatSignificant'
 
-// floatScaleOf is the scale of the exact decimal of count digits of m * 2^e: a negative e is that many places of 10.
-function floatScaleOf(count Count, e FullRangeInt) returns FullRangeInt
+// floatDecimal writes the exact decimal digits of m * 2^e to out, gives how many of them are significant and sets scale to
+// the decimal's scale: a negative e is that many places of 10.
+function floatDecimal(scratch Count, m Count, e FullRangeInt, out Count, sets scale FullRangeInt) returns Count
+	let count = floatExactDigits(scratch, m: m, e: e, out: out)
 	let digits = try count as FullRangeInt otherwise panic("runtime: a decimal past the word")
-	if e < 0 then return digits + e
-	return digits
-end 'floatScaleOf'
+	scale = digits
+	if e < 0 then scale = digits + e
+	return floatSignificant(out, count: count)
+end 'floatDecimal'
+
+// floatSignificand is m of a finite magnitude's m * 2^e, and floatExponent its e.
+function floatSignificand(magnitude Count) returns Count
+	let m = magnitude and floatFractionMask
+	if magnitude < floatLeadingBit then return m
+	return m + floatLeadingBit
+end 'floatSignificand'
+
+function floatExponent(magnitude Count) returns FloatExponent
+	let field = (magnitude shr floatFractionBits) and floatFieldMask
+	if field == 0 then return floatSubnormalExponent
+	return try ((field as FullRangeInt) - floatExponentBias) as FloatExponent otherwise panic("runtime: the exponent of a double that is not finite")
+end 'floatExponent'
 
 // floatCompareDecimals is -1, 0 or 1 as the decimal of the na digits at a with the scale sa is below, at or above the
 // one of the nb digits at b with the scale sb. Both are positive with no zero leading.
@@ -260,35 +285,27 @@ function ftoa(bits Count) returns String
 	if magnitude == floatInfinity then return floatTextOf(negative, digits: 0, count: 0, scale: 0, word: "inf")
 	if magnitude == 0 then return floatTextOf(negative, digits: 0, count: 0, scale: 0, word: "0.0")
 	let scratch = allocUncounted(floatScratchBytes)
-	let field = (magnitude shr floatFractionBits) and floatFieldMask
-	var m = magnitude and floatFractionMask
-	var e = -1074 as FullRangeInt
-	if field != 0 'normal'
-		m = m + floatLeadingBit
-		e = (field as FullRangeInt) - 1075
-	end 'normal'
+	let m = floatSignificand(magnitude)
+	let e = floatExponent(magnitude)
 	let exact = __Raw.wrappingAdd(scratch, right: floatExactOffset)
 	let low = __Raw.wrappingAdd(scratch, right: floatLowOffset)
 	let high = __Raw.wrappingAdd(scratch, right: floatHighOffset)
 	let cand = __Raw.wrappingAdd(scratch, right: floatCandidateOffset)
-	let exactAll = floatExactDigits(scratch, m: m, e: e, out: exact)
-	let exactScale = floatScaleOf(exactAll, e: e)
-	let exactCount = floatSignificant(exact, count: exactAll)
+	var exactScale as FullRangeInt
+	let exactCount = floatDecimal(scratch, m: m, e: e as FullRangeInt, out: exact, scale: exactScale)
 	// The midpoints to the neighbours are (2m - 1) and (2m + 1) times 2^(e - 1), and (4m - 1) times 2^(e - 2) below a
-	// power of two whose neighbour below is closer.
+	// power of two whose neighbour below is closer: one of a zero fraction above the smallest normal exponent.
 	let halfE = (e - 1) as FullRangeInt
 	var lowE = halfE as FullRangeInt
 	var lowM = __Raw.wrappingSub(__Raw.wrappingAdd(m, right: m), right: 1)
-	if (magnitude and floatFractionMask) == 0 and field > 1 'closerBelow'
+	if (magnitude and floatFractionMask) == 0 and e > floatSubnormalExponent 'closerBelow'
 		lowM = __Raw.wrappingAdd(lowM, right: __Raw.wrappingAdd(m, right: m))
 		lowE = e - 2
 	end 'closerBelow'
-	let lowAll = floatExactDigits(scratch, m: lowM, e: lowE, out: low)
-	let lowScale = floatScaleOf(lowAll, e: lowE)
-	let lowCount = floatSignificant(low, count: lowAll)
-	let highAll = floatExactDigits(scratch, m: __Raw.wrappingAdd(__Raw.wrappingAdd(m, right: m), right: 1), e: halfE, out: high)
-	let highScale = floatScaleOf(highAll, e: halfE)
-	let highCount = floatSignificant(high, count: highAll)
+	var lowScale as FullRangeInt
+	let lowCount = floatDecimal(scratch, m: lowM, e: lowE, out: low, scale: lowScale)
+	var highScale as FullRangeInt
+	let highCount = floatDecimal(scratch, m: __Raw.wrappingAdd(__Raw.wrappingAdd(m, right: m), right: 1), e: halfE, out: high, scale: highScale)
 	let inclusive = m mod 2 == 0
 	var longest = exactCount
 	if longest > floatRoundTripDigits then longest = floatRoundTripDigits
@@ -322,17 +339,9 @@ function ftoaExact(bits Count) returns String
 	if magnitude == floatInfinity then return "inf"
 	if magnitude == 0 then return "0.0"
 	let scratch = allocUncounted(floatScratchBytes)
-	let field = (magnitude shr floatFractionBits) and floatFieldMask
-	var m = magnitude and floatFractionMask
-	var e = -1074 as FullRangeInt
-	if field != 0 'normal'
-		m = m + floatLeadingBit
-		e = (field as FullRangeInt) - 1075
-	end 'normal'
 	let exact = __Raw.wrappingAdd(scratch, right: floatExactOffset)
-	let exactAll = floatExactDigits(scratch, m: m, e: e, out: exact)
-	let exactScale = floatScaleOf(exactAll, e: e)
-	let exactCount = floatSignificant(exact, count: exactAll)
+	var exactScale as FullRangeInt
+	let exactCount = floatDecimal(scratch, m: floatSignificand(magnitude), e: floatExponent(magnitude) as FullRangeInt, out: exact, scale: exactScale)
 	let text = floatTextOf(false, digits: exact, count: exactCount, scale: exactScale, word: "")
 	freeUncounted(scratch)
 	return text

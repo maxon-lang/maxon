@@ -665,15 +665,20 @@ end 'allocFresh'
 // newChunk gives heap a new chunk, which its classes carve from on, and gives its start: firstChunkBytes the first time and
 // twice the last up to chunkBytes, so a thread that allocates little holds little. Its slots start zeroed.
 function newChunk(heap Count) returns Count
-	var bytes = __Raw.loadWord(heap, offset: heapChunkBytesOffset)
-	if bytes == 0 then bytes = firstChunkBytes
+	let bytes = nextBlockBytes(heap, offset: heapChunkBytesOffset, first: firstChunkBytes, most: chunkBytes)
 	let chunk = pageAlloc(heapPages(heap), count: bytes shr pageShift, zeroFrom: 0, zeroTo: bytes)
 	__Raw.storeWord(heap, offset: heapEndOffset, value: __Raw.wrappingAdd(chunk, right: bytes))
-	if bytes < chunkBytes 'grow'
-		__Raw.storeWord(heap, offset: heapChunkBytesOffset, value: __Raw.wrappingAdd(bytes, right: bytes))
-	end 'grow'
 	return chunk
 end 'newChunk'
+
+// nextBlockBytes is the size of the block a record takes next, whose word at an offset holds it (0 for first), and steps that
+// word to twice it, up to most.
+function nextBlockBytes(record Count, offset Count, first Count, most Count) returns Count
+	var bytes = __Raw.loadWord(record, offset: offset)
+	if bytes == 0 then bytes = first
+	if bytes < most then __Raw.storeWord(record, offset: offset, value: __Raw.wrappingAdd(bytes, right: bytes))
+	return bytes
+end 'nextBlockBytes'
 
 // growStack gives a class whose stack is full one twice the size, or firstStackBytes in place of the empty one, holding
 // what the old one held, and gives the word above its top.
@@ -768,11 +773,16 @@ function takeKept(heap Count, length Count) returns Count
 		at = __Raw.wrappingAdd(at, right: wordBytes)
 	end 'slots'
 	if best == noSlot then return noBox
-	let block = __Raw.loadWord(heap, offset: best)
-	__Raw.storeWord(heap, offset: best, value: noBox)
-	_ = addWord(heap, offset: heapLargeKeptOffset, change: __Raw.wrappingSub(0, right: bestLength))
-	return block
+	return unkeptRun(heap, slot: best)
 end 'takeKept'
+
+// unkeptRun takes the run that a slot of heap's kept runs holds out of it, and gives it.
+function unkeptRun(heap Count, slot Count) returns Count
+	let block = __Raw.loadWord(heap, offset: slot)
+	__Raw.storeWord(heap, offset: slot, value: noBox)
+	_ = addWord(heap, offset: heapLargeKeptOffset, change: __Raw.wrappingSub(0, right: __Raw.loadWord(block, offset: largeBoxLengthOffset)))
+	return block
+end 'unkeptRun'
 
 // keepLarge keeps a freed run of length bytes in heap for a large box to come. A heap keeps a run in each of its slots and
 // at most largeKeptBytes in all: a longer run goes straight back to the page heap, and to make room the heap gives back the
@@ -811,10 +821,8 @@ end 'releaseKept'
 
 // giveBackKept gives the run that a slot of heap's kept runs holds back to the page heap.
 function giveBackKept(heap Count, slot Count)
-	let block = __Raw.loadWord(heap, offset: slot)
+	let block = unkeptRun(heap, slot: slot)
 	let length = __Raw.loadWord(block, offset: largeBoxLengthOffset)
-	__Raw.storeWord(heap, offset: slot, value: noBox)
-	_ = addWord(heap, offset: heapLargeKeptOffset, change: __Raw.wrappingSub(0, right: length))
 	pageFree(heapPages(heap), run: block, count: length shr pageShift)
 end 'giveBackKept'
 
