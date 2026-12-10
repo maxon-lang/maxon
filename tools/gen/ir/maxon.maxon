@@ -88,7 +88,7 @@ function maxonType(x Operand) returns String
 		frameBox gives "Count"
 		word gives "Word"
 		symbol gives "Rt"
-		enumValue gives x.enumName.clone()
+		enum gives x.enumName.clone()
 		flag gives "bool"
 		block or
 		fail gives "BlockID"
@@ -132,7 +132,7 @@ function maxonRead(o Op, x Operand) returns String
 		datum or
 		frameBox gives toCount(fld, what: what)
 		symbol gives "rtOf({toCount(fld, what: what)})"
-		enumValue gives "{output.lowerFirst(x.enumName)}Of({fld})"
+		enum gives "{output.lowerFirst(x.enumName)}Of({fld})"
 		flag gives "({fld} and {maxonFlag(x.flag)}) != 0"
 		fail gives "{fld} as BlockID"
 		text gives "f.stringAt({fld})"
@@ -304,7 +304,7 @@ function maxonParams(x Operand) returns StringArray
 		int or
 		word or
 		symbol or
-		enumValue or
+		enum or
 		flag or
 		block or
 		fail or
@@ -341,7 +341,7 @@ function maxonSets(o Op, x Operand) returns String
 		datum or
 		frameBox gives "\tr.{x.field} = {toField(x.field, expr: n, what: what)}\n"
 		symbol gives "\tr.{x.field} = {toWord("rtCode({n})", what: what)}\n"
-		enumValue gives "\tr.{x.field} = {output.lowerFirst(x.enumName)}Code({n})\n"
+		enum gives "\tr.{x.field} = {output.lowerFirst(x.enumName)}Code({n})\n"
 		flag gives "\tif {n} '{n}'\n\t{setFlag}\tend '{n}'\n"
 		fail gives "\tr.{x.field} = {n} as Index\n{failFlag}"
 		errorReg gives "\tif {n} != noReg '{n}'\n\t{setFlag}\t\tr.{x.field} = {n} as Word\n\tend '{n}'\n"
@@ -368,7 +368,7 @@ end 'emitMaxonCtors'
 
 function emitMaxonCtor(mutates w String, o Op, name String, withArgs bool)
 	var params = ""
-	if o.result != Result.none then params = "dst Reg"
+	if o.result.isSome() then params = "dst Reg"
 	for x in o.operands 'params'
 		if isEdgeArgs(x) and not withArgs then continue 'params'
 		for p in maxonParams(x) 'each'
@@ -378,7 +378,7 @@ function emitMaxonCtor(mutates w String, o Op, name String, withArgs bool)
 	var doc = o.doc.clone()
 	if hasEdgeArgs(o) and not withArgs then doc = "{doc} Its edges pass no arguments; new{o.name}With takes them."
 	w = "{w}// {doc}\nexport function {name}({params}) returns {maxonRecord(o)}\n\tvar r = {maxonRecord(o)}.make({maxonConst(o)})\n"
-	if o.result != Result.none then w = "{w}\tr.dst = dst\n"
+	if o.result.isSome() then w = "{w}\tr.dst = dst\n"
 	for x in o.operands 'sets'
 		if isEdgeArgs(x) and not withArgs then continue 'sets'
 		w = "{w}{maxonSets(o, x: x)}"
@@ -512,7 +512,7 @@ function printedHeads(t Table, o Op) returns StringArray throws Problem
 			continue 'parts'
 		end 'text'
 		let x = try operandOf(o, name: p.operand)
-		if x.kind == Kind.enumValue 'enum'
+		if x.kind == Kind.enum 'enum'
 			var texts = StringArray.create(0)
 			for c in enumOf(t, name: x.enumName).cases 'cases'
 				texts.push(c.text.clone())
@@ -591,7 +591,7 @@ let unquotableBytes = "\{\}\"\\"
 function maxonPrintOp(mutates w String, o Op) throws Problem
 	let v = maxonVar(o)
 	var pr = Printing.make()
-	if o.result != Result.none then pr.pending = "\{resultText({v}.dst)\}"
+	if o.result.isSome() then pr.pending = "\{resultText({v}.dst)\}"
 	for p in try templateParts(o.text, line: o.line) 'parts'
 		if p.operand == "" 'text'
 			for i in 0 upto p.text.byteLength() 'bytes'
@@ -650,7 +650,7 @@ function maxonText(o Op, x Operand, unwrap bool) returns String
 		datum or
 		frameBox gives "\{{get}\}"
 		symbol gives "\{rtText({get})\}"
-		enumValue gives "\{{output.lowerFirst(x.enumName)}Text({get})\}"
+		enum gives "\{{output.lowerFirst(x.enumName)}Text({get})\}"
 		block or
 		fail gives "b\{{get}\}"
 		text gives "\{quote({get})\}"
@@ -711,8 +711,10 @@ end 'emitMaxonRelocations'
 // relocatedResult is how a relocation renames the register an operation writes.
 function relocatedResult(o Op, v String) returns String
 	return match o.result 'result'
-		value gives "\t\t{v}.dst = renamedReg(at.names, r: {v}.dst)\n"
-		optional gives "\t\tif {v}.dst != noReg 'value'\n\t\t\t{v}.dst = renamedReg(at.names, r: {v}.dst)\n\t\tend 'value'\n"
+		some(result) gives match result 'some'
+			value gives "\t\t{v}.dst = renamedReg(at.names, r: {v}.dst)\n"
+			optional gives "\t\tif {v}.dst != noReg 'value'\n\t\t\t{v}.dst = renamedReg(at.names, r: {v}.dst)\n\t\tend 'value'\n"
+		end 'some'
 		none gives ""
 	end 'result'
 end 'relocatedResult'
@@ -744,7 +746,7 @@ function relocated(o Op, x Operand, v String) returns String
 		int or
 		word or
 		symbol or
-		enumValue or
+		enum or
 		flag or
 		floats or
 		failure gives ""

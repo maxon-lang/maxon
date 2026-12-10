@@ -45,7 +45,7 @@ typealias Names = Set with String
 // CodeError is a problem of a row of the code table, at its line.
 export union CodeError implements Error
 	columns(line Count, found Count)
-	halts(line Count, word String)
+	cell(error tsv.CellError)
 	constant(line Count, name String)
 	code(line Count, text String)
 	maxonName(line Count, name String)
@@ -57,7 +57,7 @@ export union CodeError implements Error
 	export function text() returns String
 		return match self 'error'
 			columns(line, found) gives "{codesPath}:{line}: want {codeColumns} tab-separated columns, found {found}"
-			halts(line, word) gives "{codesPath}:{line}: {output.quoted(word)} is neither {haltsWord} nor {goesOnWord}"
+			cell(error) gives "{codesPath}:{error.text()}"
 			constant(line, name) gives "{codesPath}:{line}: {output.quoted(name)} is not a constant name: it starts with Err and a capital"
 			code(line, text) gives "{codesPath}:{line}: {output.quoted(text)} is not a code: write E and four digits"
 			maxonName(line, name) gives "{codesPath}:{line}: {output.quoted(name)} is neither a case name of maxon's registry nor {noMaxonName}"
@@ -77,9 +77,10 @@ function parseCodes(src String) returns CodeRows throws CodeError
 	for line in tsv.rows(src) 'rows'
 		let at = line.line
 		if line.count() != codeColumns then throw CodeError.columns(at, found: line.count())
-		let haltsText = line.column(3)
-		if haltsText != haltsWord and haltsText != goesOnWord then throw CodeError.halts(at, word: haltsText)
-		let r = CodeRow.make(line.column(0), code: line.column(1), maxon: line.column(2), halts: haltsText == haltsWord, meaning: line.column(4))
+		let halts = try line.choice(3, first: haltsWord, second: goesOnWord) otherwise (error) 'halts'
+			throw CodeError.cell(error)
+		end 'halts'
+		let r = CodeRow.make(line.column(0), code: line.column(1), maxon: line.column(2), halts: halts, meaning: line.column(4))
 		if not isConstantName(r.constant) then throw CodeError.constant(at, name: r.constant.clone())
 		if not isCode(r.code) then throw CodeError.code(at, text: r.code.clone())
 		if r.maxon != noMaxonName and not isLowerName(r.maxon) then throw CodeError.maxonName(at, name: r.maxon.clone())

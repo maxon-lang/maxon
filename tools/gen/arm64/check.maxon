@@ -3,8 +3,6 @@
 // conditionNames are the conditions of the machine IR, the cases of MCond in order.
 let conditionNames = ["overflow", "noOverflow", "below", "aboveEqual", "equal", "notEqual", "belowEqual", "above", "sign", "noSign", "parity", "noParity", "less", "greaterEqual", "lessEqual", "greater"]
 
-let effectNames = ["setsFlags", "readsFlags", "readsMemory", "writesMemory"]
-
 // alwaysCode is the first of the codes al and nv, which test nothing and have no opposite for cset to invert to.
 let alwaysCode = 0xE
 
@@ -87,7 +85,7 @@ end 'isUnits'
 function fieldMask(f Form, o Operand) returns tsv.Pattern throws Problem
 	let line = f.line
 	if o.kind == Kind.reg 'reg'
-		if o.width != regBits or o.access == Access.none then throw Problem.at(line, what: "{f.name}: register {o.name} has no 5-bit field or no access")
+		if o.width != regBits or not o.access.isSome() then throw Problem.at(line, what: "{f.name}: register {o.name} has no 5-bit field or no access")
 		return try bitsAt(o.at, width: o.width, line: line)
 	end 'reg'
 	if o.kind == Kind.address 'address'
@@ -112,7 +110,7 @@ function checkForm(f Form) throws Problem
 	let last = try f.operands.count() - 1 otherwise 0
 	for (i, o) in f.operands.enumerated() 'ops'
 		let m = try fieldMask(f, o: o)
-		if o.kind != Kind.reg and (o.access != Access.none or o.vector or o.stack) then throw Problem.at(line, what: "{f.name}: {o.name} is no register and has a register's access")
+		if o.kind != Kind.reg and (o.access.isSome() or o.vector or o.stack) then throw Problem.at(line, what: "{f.name}: {o.name} is no register and has a register's access")
 		if isUnits(o.kind) != (o.scale > 0) then throw Problem.at(line, what: "{f.name}: {o.name} has a scale exactly when its field counts units")
 		if (used and m) != 0 then throw Problem.at(line, what: "{f.name}: the field of {o.name} overlaps the opcode or another field")
 		used = used or m
@@ -160,7 +158,7 @@ function checkAlloc(t Table, f Form) throws Problem
 	let line = f.line
 	var defs = 0 as Count
 	for o in f.operands 'ops'
-		if o.access == Access.write or o.access == Access.readWrite then defs = try defs + 1 otherwise panic("arm64: a count past a word")
+		if isa.writes(o.access) then defs = try defs + 1 otherwise panic("arm64: a count past a word")
 	end 'ops'
 	if defs > 1 then throw Problem.at(line, what: "{f.name} writes two register operands, and a machine instruction defines one: make it direct")
 	if machineOperands(f) > maxMachineOperands then throw Problem.at(line, what: "{f.name} has more register operands than a machine instruction holds: make it direct")
@@ -183,26 +181,19 @@ function checkFixed(t Table, f Form, set StringArray) throws Problem
 	end 'regs'
 end 'checkFixed'
 
-function effectOf(f Form, i Count) returns bool
-	if i == 0 then return f.effects.setsFlags
-	if i == 1 then return f.effects.readsFlags
-	if i == 2 then return f.effects.readsMemory
-	return f.effects.writesMemory
-end 'effectOf'
-
 // checkEffects refuses a table in which no form has an effect or every form does, which says that a column is wrong.
 function checkEffects(t Table) throws Problem
-	for (i, name) in effectNames.enumerated() 'effects'
+	for effect in isa.Effect.allCases 'effects'
 		var any = false
 		var all = true
 		for f in t.forms 'forms'
-			if effectOf(f, i: i as Count) 'has'
+			if f.effects.has(effect) 'has'
 				any = true
 			end 'has' else 'lacks'
 				all = false
 			end 'lacks'
 		end 'forms'
-		if not any or all then throw Problem.at(0, what: "{name} is true of no form or of every form")
+		if not any or all then throw Problem.at(0, what: "{effect.name} is true of no form or of every form")
 	end 'effects'
 end 'checkEffects'
 
@@ -210,14 +201,14 @@ end 'checkEffects'
 // most one of.
 function hasDef(f Form) returns bool
 	for o in f.operands 'ops'
-		if o.kind == Kind.reg and (o.access == Access.write or o.access == Access.readWrite) then return true
+		if o.kind == Kind.reg and isa.writes(o.access) then return true
 	end 'ops'
 	return false
 end 'hasDef'
 
 function defOperand(f Form) returns Operand
 	for o in f.operands 'ops'
-		if o.kind == Kind.reg and (o.access == Access.write or o.access == Access.readWrite) then return o.clone()
+		if o.kind == Kind.reg and isa.writes(o.access) then return o.clone()
 	end 'ops'
 	panic("arm64: a form that writes no register")
 end 'defOperand'
@@ -228,10 +219,10 @@ function uses(f Form) returns StringArray
 	var out = StringArray.create(0)
 	if hasDef(f) 'def'
 		let d = defOperand(f)
-		if d.access == Access.readWrite then out.push(d.name.clone())
+		if isa.isAccess(d.access, given: isa.Access.readWrite) then out.push(d.name.clone())
 	end 'def'
 	for o in f.operands 'ops'
-		if o.kind == Kind.reg and o.access == Access.read then out.push(o.name.clone())
+		if o.kind == Kind.reg and isa.isAccess(o.access, given: isa.Access.read) then out.push(o.name.clone())
 	end 'ops'
 	return out
 end 'uses'

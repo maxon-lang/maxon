@@ -3,58 +3,35 @@
 
 let tablePath = "maxon-bin/ast/builtins_types.tsv"
 
-// noneCell is a cell that holds nothing.
-let noneCell = "-"
-
-let primKind = "prim"
-
-let rawPrimKind = "rawPrim"
-
-let libraryKind = "library"
-
-let threadBoundKind = "threadBound"
-
-let nativeDropKind = "nativeDrop"
-
-let absentKind = "absent"
-
-let rangedKind = "ranged"
-
-let extraFieldKind = "extraField"
-
-let builtinKind = "builtin"
-
-let typealiasKind = "typealias"
-
-let recordKind = "record"
-
-let fieldKind = "field"
-
-let viewKind = "view"
-
-let unionKind = "union"
-
-let enumKind = "enum"
-
-let caseKind = "case"
-
-let payloadKind = "payload"
-
-let hostFailureKind = "hostFailure"
-
-let capabilityKind = "capability"
-
-let markerKind = "marker"
+// RowKind is a kind of row of the table, with its shape.
+enum RowKind
+	prim = tsv.Shape.of(3)
+	rawPrim = tsv.Shape.of(4)
+	library = tsv.Shape.of(7)
+	threadBound = tsv.Shape.of(4)
+	nativeDrop = tsv.Shape.of(3)
+	absent = tsv.Shape.of(4)
+	ranged = tsv.Shape.of(8)
+	extraField = tsv.Shape.of(4)
+	builtin = tsv.Shape.of(11)
+	typealias = tsv.Shape.of(4)
+	record = tsv.Shape.of(6)
+	field = tsv.Shape.of(3)
+	view = tsv.Shape.of(7)
+	union = tsv.Shape.of(4)
+	enum = tsv.Shape.of(3)
+	case = tsv.Shape.of(4)
+	payload = tsv.Shape.of(4)
+	hostFailure = tsv.Shape.of(2)
+	capability = tsv.Shape.of(2)
+	marker = tsv.Shape.of(2)
+end 'RowKind'
 
 let osHandleWord = "osHandle"
 
 let floatWord = "float"
 
 let rawCallsWord = "rawCalls"
-
-let managedWord = "managed"
-
-let sharedWord = "shared"
 
 // Surface is how a door of maxon's raw surface is refused outside the library tiers (E3185), in maxon's words: what it is or
 // reaches, and what a program uses instead; empty for a door that is open.
@@ -63,7 +40,7 @@ export type Surface
 	export var instead as String
 
 	static function fromRow(row tsv.Row, at Count) returns Surface
-		return Surface{what: cell(row, at: at), instead: cell(row, at: try at + 1 otherwise panic("builtin: a column past a Count"))}
+		return Surface{what: row.text(at), instead: row.text(try at + 1 otherwise panic("builtin: a column past a Count"))}
 	end 'fromRow'
 
 	static function none() returns Surface
@@ -104,9 +81,9 @@ export type LibraryType
 	export var osHandle as bool
 	export var named as Surface
 
-	static function fromRow(row tsv.Row) returns LibraryType throws TableError
-		let osHandle = try flag(row, at: 4, word: osHandleWord)
-		return LibraryType{line: row.line, name: row.column(1), file: row.column(2), members: words(row, at: 3), osHandle: osHandle, named: Surface.fromRow(row, at: 5)}
+	static function fromRow(row tsv.Row) returns LibraryType throws tsv.CellError
+		let osHandle = try row.choice(4, first: osHandleWord, second: tsv.noneCell)
+		return LibraryType{line: row.line, name: row.column(1), file: row.column(2), members: tsv.words(row.column(3)), osHandle: osHandle, named: Surface.fromRow(row, at: 5)}
 	end 'fromRow'
 end 'LibraryType'
 
@@ -160,15 +137,15 @@ export type RangedAlias
 	export var bits as Count
 	export var parent as String
 
-	static function fromRow(row tsv.Row) returns RangedAlias throws TableError
-		let float = try flag(row, at: 5, word: floatWord)
+	static function fromRow(row tsv.Row) returns RangedAlias throws tsv.CellError
+		let float = try row.choice(5, first: floatWord, second: tsv.noneCell)
 		var bits = 0 as Count
 		let bitsCell = row.column(6)
-		if bitsCell != noneCell 'bits'
-			bits = try Count.fromString(bitsCell) otherwise throw TableError.number(row.line, text: bitsCell)
-			if bits == 0 then throw TableError.number(row.line, text: bitsCell)
+		if bitsCell != tsv.noneCell 'bits'
+			bits = try row.number(6)
+			if bits == 0 then throw tsv.CellError.notNumber(row.line, cell: bitsCell)
 		end 'bits'
-		return RangedAlias{name: row.column(1), field: row.column(2), lo: cell(row, at: 3), hi: cell(row, at: 4), float: float, bits: bits, parent: cell(row, at: 7)}
+		return RangedAlias{name: row.column(1), field: row.column(2), lo: row.text(3), hi: row.text(4), float: float, bits: bits, parent: row.text(7)}
 	end 'fromRow'
 end 'RangedAlias'
 
@@ -201,23 +178,27 @@ export type BuiltinType
 	export var named as Surface
 	export var methods as Surface
 
-	static function fromRow(row tsv.Row) returns BuiltinType throws TableError
+	static function fromRow(row tsv.Row) returns BuiltinType throws tsv.CellError
 		var managed = false
 		var shared = false
-		for word in words(row, at: 5) 'flags'
-			if word == managedWord 'managed'
-				managed = true
-			end 'managed' else if word == sharedWord 'shared'
-				shared = true
-			end 'shared' else 'unknown'
-				throw TableError.word(row.line, word: word.clone(), want: "{managedWord} nor {sharedWord}")
-			end 'unknown'
+		for word in tsv.words(row.column(5)) 'flags'
+			let flag = try BuiltinFlag.fromName(word) otherwise throw tsv.CellError.notWord(row.line, word: word.clone(), words: BuiltinFlag.allCaseNames)
+			match flag 'flag'
+				managed then managed = true
+				shared then shared = true
+			end 'flag'
 		end 'flags'
-		return BuiltinType{key: row.column(1), name: row.column(2), params: words(row, at: 3), kind: cell(row, at: 4), managed: managed, shared: shared, keyed: cell(row, at: 6), raw: row.column(7) != noneCell, named: Surface.fromRow(row, at: 7), methods: Surface.fromRow(row, at: 9)}
+		return BuiltinType{key: row.column(1), name: row.column(2), params: tsv.words(row.column(3)), kind: row.text(4), managed: managed, shared: shared, keyed: row.text(6), raw: row.column(7) != tsv.noneCell, named: Surface.fromRow(row, at: 7), methods: Surface.fromRow(row, at: 9)}
 	end 'fromRow'
 end 'BuiltinType'
 
 export typealias BuiltinTypes = Array with BuiltinType
+
+// BuiltinFlag is a word of a builtin row's flags cell: what a BuiltinType is besides its kind.
+enum BuiltinFlag
+	managed
+	shared
+end 'BuiltinFlag'
 
 // TypeAlias is a built-in typealias of an instance, and the field of Builtins that holds its brand, or empty.
 export type TypeAlias
@@ -226,7 +207,7 @@ export type TypeAlias
 	export var brand as String
 
 	static function fromRow(row tsv.Row) returns TypeAlias
-		return TypeAlias{name: row.column(1), ty: row.column(2), brand: cell(row, at: 3)}
+		return TypeAlias{name: row.column(1), ty: row.column(2), brand: row.text(3)}
 	end 'fromRow'
 end 'TypeAlias'
 
@@ -241,20 +222,19 @@ export type RecordType
 	export var conforms as StringArray
 	export var rawCalls as bool
 
-	static function fromRow(row tsv.Row) returns RecordType throws TableError
-		let rawCalls = try flag(row, at: 5, word: rawCallsWord)
-		return RecordType{key: row.column(1), name: row.column(2), params: words(row, at: 3), fields: StringArray.create(0), conforms: words(row, at: 4), rawCalls: rawCalls}
+	static function fromRow(row tsv.Row) returns RecordType throws tsv.CellError
+		let rawCalls = try row.choice(5, first: rawCallsWord, second: tsv.noneCell)
+		return RecordType{key: row.column(1), name: row.column(2), params: tsv.words(row.column(3)), fields: StringArray.create(0), conforms: tsv.words(row.column(4)), rawCalls: rawCalls}
 	end 'fromRow'
 end 'RecordType'
 
 export typealias RecordTypes = Array with RecordType
 
-// viewAsTypeWord and viewPromiseHandleWord are the reads that a view row names, which are the cases of the generated ViewRead.
-let viewAsTypeWord = "asType"
-
-let viewPromiseHandleWord = "promiseHandle"
-
-let viewReads = [viewAsTypeWord, viewPromiseHandleWord]
+// ViewRead is what a view row reads, the cases of the generated ViewRead.
+export enum ViewRead
+	asType
+	promiseHandle
+end 'ViewRead'
 
 // View is a member of a built-in generic type, read without parentheses: the same value seen as an instance of another type
 // of the table, or a handle that the runtime reads out of the value.
@@ -262,18 +242,17 @@ export type View
 	export var line as Count
 	export var owner as String
 	export var name as String
-	export var read as String
+	export var read as ViewRead
 	export var ty as String
 	export var raw as Surface
 
-	static function fromRow(row tsv.Row) returns View throws TableError
-		let read = row.column(3)
-		if not viewReads.contains(read) then throw TableError.word(row.line, word: read, want: "{output.joined(viewReads, separator: " nor ")}")
+	static function fromRow(row tsv.Row) returns View throws tsv.CellError
+		let read = try ViewRead.fromName(row.column(3)) otherwise throw row.notWord(3, words: ViewRead.allCaseNames)
 		return View{line: row.line, owner: row.column(1), name: row.column(2), read: read, ty: row.column(4), raw: Surface.fromRow(row, at: 5)}
 	end 'fromRow'
 
 	export function readsAsType() returns bool
-		return read == viewAsTypeWord
+		return read == ViewRead.asType
 	end 'readsAsType'
 end 'View'
 
@@ -301,7 +280,7 @@ export type UnionType
 	export var cases as Cases
 
 	static function fromRow(row tsv.Row) returns UnionType
-		return UnionType{key: row.column(1), name: row.column(2), params: words(row, at: 3), cases: Cases.create(0)}
+		return UnionType{key: row.column(1), name: row.column(2), params: tsv.words(row.column(3)), cases: Cases.create(0)}
 	end 'fromRow'
 end 'UnionType'
 
@@ -350,22 +329,76 @@ export type Types
 	static function empty() returns Types
 		return Types{prims: Prims.create(0), rawPrims: RawPrims.create(0), libraries: LibraryTypes.create(0), threadBounds: ThreadBounds.create(0), nativeDrops: NativeDrops.create(0), absents: AbsentTypes.create(0), ranged: RangedAliases.create(0), extraFields: ExtraFields.create(0), builtins: BuiltinTypes.create(0), aliases: TypeAliases.create(0), records: RecordTypes.create(0), views: Views.create(0), unions: UnionTypes.create(0), enums: EnumTypes.create(0), hostFailures: StringArray.create(0), capabilities: StringArray.create(0), markers: StringArray.create(0)}
 	end 'empty'
+
+	// add reads a row of a kind that nests in no row above it into the rows of its kind.
+	function add(mutates self, row tsv.Row, kind RowKind) throws tsv.CellError
+		match kind 'kind'
+			prim then prims.push(Prim.fromRow(row))
+			rawPrim then rawPrims.push(RawPrim.fromRow(row))
+			library then libraries.push(try LibraryType.fromRow(row))
+			threadBound then threadBounds.push(ThreadBound.fromRow(row))
+			nativeDrop then nativeDrops.push(NativeDrop.fromRow(row))
+			absent then absents.push(AbsentType.fromRow(row))
+			ranged then self.ranged.push(try RangedAlias.fromRow(row))
+			extraField then extraFields.push(ExtraField.fromRow(row))
+			builtin then builtins.push(try BuiltinType.fromRow(row))
+			typealias then aliases.push(TypeAlias.fromRow(row))
+			record then records.push(try RecordType.fromRow(row))
+			view then views.push(try View.fromRow(row))
+			union then unions.push(UnionType.fromRow(row))
+			enum then enums.push(EnumType.fromRow(row))
+			hostFailure then hostFailures.push(row.column(1))
+			capability then capabilities.push(row.column(1))
+			marker then markers.push(row.column(1))
+			field or
+			case or
+			payload panic("builtin: a {kind.name} row nests in a row above it, where parseTypes adds it")
+		end 'kind'
+	end 'add'
+
+	// addField adds a field row to the record above it.
+	function addField(mutates self, row tsv.Row) throws TableError
+		let owner = row.column(1)
+		if records.count() == 0 or records.last().key != owner then throw TableError.strayField(row.line, record: owner)
+		records.get(records.count() - 1).fields.push(row.column(2))
+	end 'addField'
+
+	// addCase adds a case row to the union or enum above it, the one read last.
+	function addCase(mutates self, row tsv.Row, casesOf CasesOf) throws TableError
+		let owner = row.column(1)
+		if casesOf == CasesOf.union and unions.count() > 0 and unions.last().key == owner 'union'
+			unions.get(unions.count() - 1).cases.push(Case.fromRow(row))
+			return
+		end 'union'
+		if casesOf == CasesOf.enum and enums.count() > 0 and enums.last().key == owner 'enum'
+			enums.get(enums.count() - 1).cases.push(Case.fromRow(row))
+			return
+		end 'enum'
+		throw TableError.strayCase(row.line, owner: owner)
+	end 'addCase'
+
+	// addPayload adds a payload row to the last case of the union above it.
+	function addPayload(mutates self, row tsv.Row, casesOf CasesOf) throws TableError
+		let owner = row.column(1)
+		let name = row.column(2)
+		if casesOf != CasesOf.union or unions.count() == 0 or unions.last().key != owner then throw TableError.strayPayload(row.line, owner: owner, name: name)
+		var u = unions.pop()
+		if u.cases.count() == 0 or u.cases.last().name != name then throw TableError.strayPayload(row.line, owner: owner, name: name)
+		u.cases.get(u.cases.count() - 1).payload.push(row.column(3))
+		unions.push(u)
+	end 'addPayload'
 end 'Types'
 
 // TableError is a row of the table that it cannot read, at its line.
 export union TableError implements Error
-	shape(error tsv.ShapeError)
-	word(line Count, word String, want String)
-	number(line Count, text String)
+	cell(error tsv.CellError)
 	strayField(line Count, record String)
 	strayCase(line Count, owner String)
 	strayPayload(line Count, owner String, name String)
 
 	export function text() returns String
 		return match self 'error'
-			shape(error) gives "{tablePath}:{error.text()}"
-			word(line, word, want) gives "{tablePath}:{line}: {output.quoted(word)} is neither {want}"
-			number(line, text) gives "{tablePath}:{line}: {output.quoted(text)} is not a number"
+			cell(error) gives "{tablePath}:{error.text()}"
 			strayField(line, record) gives "{tablePath}:{line}: a field of {record}, which is not the record above it"
 			strayCase(line, owner) gives "{tablePath}:{line}: a case of {owner}, which is not the union or enum above it"
 			strayPayload(line, owner, name) gives "{tablePath}:{line}: a payload of {owner}.{name}, which is not the union case above it"
@@ -373,86 +406,46 @@ export union TableError implements Error
 	end 'text'
 end 'TableError'
 
-// cell is a cell of a row, empty where it is noneCell.
-function cell(row tsv.Row, at Count) returns String
-	let text = row.column(at)
-	if text == noneCell then return ""
-	return text
-end 'cell'
-
-// words are the words of a list cell of a row, none where it is noneCell.
-function words(row tsv.Row, at Count) returns StringArray
-	return tsv.words(row.column(at))
-end 'words'
-
-// flag is whether a cell is its word rather than noneCell.
-function flag(row tsv.Row, at Count, word String) returns bool throws TableError
-	let text = row.column(at)
-	if text == word then return true
-	if text != noneCell then throw TableError.word(row.line, word: text, want: "{word} nor {noneCell}")
-	return false
-end 'flag'
-
 // parseTypes reads the table's text.
 export function parseTypes(src String) returns Types throws TableError
 	var t = Types.empty()
 	var casesOf = CasesOf.none
-	let shapes = [tsv.Shape.make(primKind, columns: 3), tsv.Shape.make(rawPrimKind, columns: 4), tsv.Shape.make(libraryKind, columns: 7), tsv.Shape.make(threadBoundKind, columns: 4), tsv.Shape.make(nativeDropKind, columns: 3), tsv.Shape.make(absentKind, columns: 4), tsv.Shape.make(rangedKind, columns: 8), tsv.Shape.make(extraFieldKind, columns: 4), tsv.Shape.make(builtinKind, columns: 11), tsv.Shape.make(typealiasKind, columns: 4), tsv.Shape.make(recordKind, columns: 6), tsv.Shape.make(fieldKind, columns: 3), tsv.Shape.make(viewKind, columns: 7), tsv.Shape.make(unionKind, columns: 4), tsv.Shape.make(enumKind, columns: 3), tsv.Shape.make(caseKind, columns: 4), tsv.Shape.make(payloadKind, columns: 4), tsv.Shape.make(hostFailureKind, columns: 2), tsv.Shape.make(capabilityKind, columns: 2), tsv.Shape.make(markerKind, columns: 2)]
 	for row in tsv.rows(src) 'rows'
-		let kind = try tsv.kindOf(row, shapes: shapes) otherwise (error) 'shape'
-			throw TableError.shape(error)
+		let kind = try RowKind.fromName(row.column(0)) otherwise throw TableError.cell(row.notWord(0, words: RowKind.allCaseNames))
+		try row.shaped(kind.rawValue) otherwise (error) 'shape'
+			throw TableError.cell(error)
 		end 'shape'
-		if kind == unionKind then casesOf = CasesOf.union
-		if kind == enumKind then casesOf = CasesOf.enum
-		try readRow(t, row: row, casesOf: casesOf)
+		if kind == RowKind.union then casesOf = CasesOf.union
+		if kind == RowKind.enum then casesOf = CasesOf.enum
+		match kind 'kind'
+			field then try t.addField(row)
+			case then try t.addCase(row, casesOf: casesOf)
+			payload then try t.addPayload(row, casesOf: casesOf)
+			prim or
+			rawPrim or
+			library or
+			threadBound or
+			nativeDrop or
+			absent or
+			ranged or
+			extraField or
+			builtin or
+			typealias or
+			record or
+			view or
+			union or
+			enum or
+			hostFailure or
+			capability or
+			marker then try readRow(t, row: row, kind: kind)
+		end 'kind'
 	end 'rows'
 	return t
 end 'parseTypes'
 
-// readRow adds a row of a kind the table has, of the columns of its kind, to the rows read before it.
-function readRow(mutates t Types, row tsv.Row, casesOf CasesOf) throws TableError
-	let kind = row.column(0)
-	let owner = row.column(1)
-	if kind == fieldKind 'field'
-		if t.records.count() == 0 or t.records.last().key != owner then throw TableError.strayField(row.line, record: owner)
-		t.records.get(t.records.count() - 1).fields.push(row.column(2))
-		return
-	end 'field'
-	if kind == caseKind 'case'
-		if casesOf == CasesOf.union and t.unions.count() > 0 and t.unions.last().key == owner 'union'
-			t.unions.get(t.unions.count() - 1).cases.push(Case.fromRow(row))
-			return
-		end 'union'
-		if casesOf == CasesOf.enum and t.enums.count() > 0 and t.enums.last().key == owner 'enum'
-			t.enums.get(t.enums.count() - 1).cases.push(Case.fromRow(row))
-			return
-		end 'enum'
-		throw TableError.strayCase(row.line, owner: owner)
-	end 'case'
-	if kind == payloadKind 'payload'
-		let name = row.column(2)
-		if casesOf != CasesOf.union or t.unions.count() == 0 or t.unions.last().key != owner then throw TableError.strayPayload(row.line, owner: owner, name: name)
-		var u = t.unions.pop()
-		if u.cases.count() == 0 or u.cases.last().name != name then throw TableError.strayPayload(row.line, owner: owner, name: name)
-		u.cases.get(u.cases.count() - 1).payload.push(row.column(3))
-		t.unions.push(u)
-		return
-	end 'payload'
-	if kind == primKind then t.prims.push(Prim.fromRow(row))
-	if kind == rawPrimKind then t.rawPrims.push(RawPrim.fromRow(row))
-	if kind == libraryKind then t.libraries.push(try LibraryType.fromRow(row))
-	if kind == threadBoundKind then t.threadBounds.push(ThreadBound.fromRow(row))
-	if kind == nativeDropKind then t.nativeDrops.push(NativeDrop.fromRow(row))
-	if kind == absentKind then t.absents.push(AbsentType.fromRow(row))
-	if kind == rangedKind then t.ranged.push(try RangedAlias.fromRow(row))
-	if kind == extraFieldKind then t.extraFields.push(ExtraField.fromRow(row))
-	if kind == builtinKind then t.builtins.push(try BuiltinType.fromRow(row))
-	if kind == typealiasKind then t.aliases.push(TypeAlias.fromRow(row))
-	if kind == recordKind then t.records.push(try RecordType.fromRow(row))
-	if kind == viewKind then t.views.push(try View.fromRow(row))
-	if kind == unionKind then t.unions.push(UnionType.fromRow(row))
-	if kind == enumKind then t.enums.push(EnumType.fromRow(row))
-	if kind == hostFailureKind then t.hostFailures.push(owner.clone())
-	if kind == capabilityKind then t.capabilities.push(owner.clone())
-	if kind == markerKind then t.markers.push(owner.clone())
+// readRow adds a row of a kind that nests in no row above it, refusing a cell of it as the table's refusal.
+function readRow(mutates t Types, row tsv.Row, kind RowKind) throws TableError
+	try t.add(row, kind: kind) otherwise (error) 'cell'
+		throw TableError.cell(error)
+	end 'cell'
 end 'readRow'

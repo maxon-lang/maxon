@@ -18,60 +18,51 @@ export type Row
 	export function count() returns Count
 		return cols.count()
 	end 'count'
+
+	// text is the text of the cell at at, empty where it is noneCell.
+	export function text(at Count) returns String
+		let cell = column(at)
+		if cell == noneCell then return ""
+		return cell
+	end 'text'
+
+	// number is the integer of the cell at at, which is not negative.
+	export function number(at Count) returns Count throws CellError
+		let cell = column(at)
+		let value = try integer(cell, line: line)
+		return try value as Count otherwise throw CellError.notNumber(line, cell: cell)
+	end 'number'
+
+	// choice is whether the cell at at is the first of two words rather than the second.
+	export function choice(at Count, first String, second String) returns bool throws CellError
+		let cell = column(at)
+		if cell == first then return true
+		if cell != second then throw CellError.notWord(line, word: cell, words: [first.clone(), second.clone()])
+		return false
+	end 'choice'
+
+	// notWord refuses the cell at at, which is none of its column's words.
+	export function notWord(at Count, consumes words StringArray) returns CellError
+		return CellError.notWord(line, word: column(at), words: words)
+	end 'notWord'
+
+	// shaped refuses a row whose columns are not the shape's, the shape of the kind its first column names.
+	export function shaped(shape Shape) throws CellError
+		if count() != shape.columns then throw CellError.columns(line, kind: column(0), want: shape.columns, found: count())
+	end 'shaped'
 end 'Row'
 
 export typealias Rows = Array with Row
 
-// Shape is a kind of row of a table and the columns each of its rows has.
+// Shape is the columns each row of a kind has. A table's kinds of row are an enum read with fromName, each kind's raw
+// value its shape.
 export type Shape
-	export var kind as String
 	export var columns as Count
 
-	export static function make(kind String, columns Count) returns Shape
-		return Shape{kind: kind.clone(), columns: columns}
-	end 'make'
+	export static function of(columns Count) returns Shape
+		return Shape{columns: columns}
+	end 'of'
 end 'Shape'
-
-export typealias Shapes = Array with Shape
-
-// ShapeError is a row of no kind of its table, or of a kind whose columns it does not have, at its line.
-export union ShapeError implements Error
-	kind(line Count, kind String, kinds StringArray)
-	columns(line Count, kind String, want Count, found Count)
-
-	export function text() returns String
-		return "{line()}: {what()}"
-	end 'text'
-
-	export function line() returns Count
-		return match self 'error'
-			kind(line, kind, kinds) gives line
-			columns(line, kind, want, found) gives line
-		end 'error'
-	end 'line'
-
-	export function what() returns String
-		return match self 'error'
-			kind(line, kind, kinds) gives "{output.quoted(kind)} is no kind of row: write {alternatives(kinds)}"
-			columns(line, kind, want, found) gives "{article(kind)} {kind} row has {want} tab-separated columns, found {found}"
-		end 'error'
-	end 'what'
-end 'ShapeError'
-
-// kindOf is the kind of a row, refusing one whose kind no shape has and one without its shape's columns.
-export function kindOf(row Row, shapes Shapes) returns String throws ShapeError
-	let kind = row.column(0)
-	for s in shapes 'shapes'
-		if s.kind != kind then continue 'shapes'
-		if row.count() != s.columns then throw ShapeError.columns(row.line, kind: kind, want: s.columns, found: row.count())
-		return kind
-	end 'shapes'
-	var kinds = StringArray.create(0)
-	for s in shapes 'kinds'
-		kinds.push(s.kind.clone())
-	end 'kinds'
-	throw ShapeError.kind(row.line, kind: kind, kinds: kinds)
-end 'kindOf'
 
 let lastAlternative = " or "
 
@@ -188,17 +179,36 @@ export function words(cell String) returns StringArray
 	return fields(cell)
 end 'words'
 
-// CellError is a cell that does not hold what its column does.
+// CellError is a row that does not hold what its columns do, at its line: a row of other columns than its kind's, or a cell
+// of no word, number or pattern its column takes. A word of a closed vocabulary is refused with the words of the enum that
+// reads it.
 export union CellError implements Error
-	notNumber(cell String)
-	notPattern(cell String)
+	columns(line Count, kind String, want Count, found Count)
+	notNumber(line Count, cell String)
+	notPattern(line Count, cell String)
+	notWord(line Count, word String, words StringArray)
 
 	export function text() returns String
-		return match self 'error'
-			notNumber(cell) gives "{cell} is no number"
-			notPattern(cell) gives "{cell} is no pattern"
-		end 'error'
+		return "{line()}: {what()}"
 	end 'text'
+
+	export function line() returns Count
+		return match self 'error'
+			columns(line, kind, want, found) gives line
+			notNumber(line, cell) gives line
+			notPattern(line, cell) gives line
+			notWord(line, word, words) gives line
+		end 'error'
+	end 'line'
+
+	export function what() returns String
+		return match self 'error'
+			columns(line, kind, want, found) gives "{article(kind)} {kind} row has {want} tab-separated columns, found {found}"
+			notNumber(line, cell) gives "{output.quoted(cell)} is no number"
+			notPattern(line, cell) gives "{output.quoted(cell)} is no pattern"
+			notWord(line, word, words) gives "{output.quoted(word)} is none of its column's words: write {alternatives(words)}"
+		end 'error'
+	end 'what'
 end 'CellError'
 
 let hexBase = 16
@@ -218,8 +228,8 @@ let hexStart = "0x"
 // Pattern is the 64 bits of a pattern cell.
 export typealias Pattern = bits(64)
 
-// integer is a cell's integer: decimal, or hexadecimal after 0x, with an optional minus sign.
-export function integer(cell String) returns FullRangeInt throws CellError
+// integer is the integer of a cell of the row at line: decimal, or hexadecimal after 0x, with an optional minus sign.
+export function integer(cell String, line Count) returns FullRangeInt throws CellError
 	var digits = cell.clone()
 	let negative = digits.startsWith(minus)
 	if negative then digits = withoutPrefix(digits, prefix: minus)
@@ -229,25 +239,25 @@ export function integer(cell String) returns FullRangeInt throws CellError
 		base = hexBase
 	end 'hex'
 	let n = digits.byteLength()
-	if n > maxDigits then throw CellError.notNumber(cell.clone())
+	if n > maxDigits then throw CellError.notNumber(line, cell: cell.clone())
 	var magnitude as Count
 	match ascii.valueOf(digits, base: base) 'digits'
 		some(value) then magnitude = value
-		none then throw CellError.notNumber(cell.clone())
+		none then throw CellError.notNumber(line, cell: cell.clone())
 	end 'digits'
 	let v = try magnitude as FullRangeInt otherwise panic("tsv: a number of the digits a word holds")
 	if negative then return 0 - v
 	return v
 end 'integer'
 
-// pattern is a cell's bit pattern: 0x and up to 16 hexadecimal digits.
-export function pattern(cell String) returns Pattern throws CellError
-	if not cell.startsWith(hexStart) then throw CellError.notPattern(cell.clone())
+// pattern is the bit pattern of a cell of the row at line: 0x and up to 16 hexadecimal digits.
+export function pattern(cell String, line Count) returns Pattern throws CellError
+	if not cell.startsWith(hexStart) then throw CellError.notPattern(line, cell: cell.clone())
 	let digits = withoutPrefix(cell, prefix: hexStart)
 	let n = digits.byteLength()
-	if n > patternDigits then throw CellError.notPattern(cell.clone())
+	if n > patternDigits then throw CellError.notPattern(line, cell: cell.clone())
 	match ascii.valueOf(digits, base: hexBase) 'digits'
 		some(value) then return value as Pattern
-		none then throw CellError.notPattern(cell.clone())
+		none then throw CellError.notPattern(line, cell: cell.clone())
 	end 'digits'
 end 'pattern'

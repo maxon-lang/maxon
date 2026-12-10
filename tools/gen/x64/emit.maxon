@@ -60,14 +60,14 @@ function operandText(o Operand) returns String
 end 'operandText'
 
 function modrmText(f Form) returns String
-	if f.modrm == ModRm.operands then return " /r"
-	if f.modrm == ModRm.digit then return " /{f.digit}"
+	if f.hasModRm(ModRm.operands) then return " /r"
+	if f.hasModRm(ModRm.digit) then return " /{f.digit}"
 	return ""
 end 'modrmText'
 
 // encodingText is the bytes of a form as the manuals write them: prefix, REX.W, opcode and ModRM.
 function encodingText(f Form) returns String
-	if f.vexed then return vexEncodingText(f)
+	if f.vex.isSome() then return vexEncodingText(f)
 	var parts = StringArray.create(0)
 	for p in f.prefix 'prefix'
 		parts.push("{p:02X}")
@@ -89,8 +89,9 @@ end 'encodingText'
 
 // vexEncodingText is the bytes of a VEX form as the manuals write them: VEX.L.pp.map.W, the opcode and ModRM.
 function vexEncodingText(f Form) returns String
+	let vex = f.vexOf()
 	var length = "LZ"
-	if f.long 'long'
+	if vex.long 'long'
 		length = "256"
 	end 'long' else 'short'
 		for o in f.operands 'ops'
@@ -98,13 +99,8 @@ function vexEncodingText(f Form) returns String
 		end 'ops'
 	end 'short'
 	var pp = ""
-	if f.pp == vexPrefix66 then pp = ".66"
-	if f.pp == vexPrefixF3 then pp = ".F3"
-	if f.pp == vexPrefixF2 then pp = ".F2"
-	var escape = ""
-	if f.mmmmm == vexMap0F then escape = "0F"
-	if f.mmmmm == vexMap0F38 then escape = "0F38"
-	if f.mmmmm == vexMap0F3A then escape = "0F3A"
+	if vex.prefix != VexPrefix.noPrefix then pp = ".{vex.prefix.rawValue}"
+	let escape = vex.escape.rawValue
 	var w = "W0"
 	if f.rexW then w = "W1"
 	let op = try f.opcode.get(0) otherwise panic("x64: a VEX form with no opcode")
@@ -149,7 +145,7 @@ function emitForm(consumes b String, f Form) returns String throws Problem
 	for p in f.prefix 'prefix'
 		w = "{w}\tcode.push(0x{p:02X})\n"
 	end 'prefix'
-	if f.vexed 'vex'
+	if f.vex.isSome() 'vex'
 		w = emitVexCall(w, f: f)
 	end 'vex' else 'rex'
 		w = emitRexCall(w, f: f)
@@ -207,6 +203,7 @@ end 'emitRexCall'
 
 // emitVexCall writes the VEX prefix of a form, from its operands and its spec.
 function emitVexCall(consumes b String, f Form) returns String
+	let vex = f.vexOf()
 	let fr = FieldRegisters.of(f)
 	var vvvv = rax.clone()
 	if hasField(f, field: Field.vvvv) 'operand'
@@ -214,7 +211,7 @@ function emitVexCall(consumes b String, f Form) returns String
 	end 'operand' else if f.mergesDest 'merges'
 		vvvv = fr.reg.clone()
 	end 'merges'
-	return "{b}\temitVex(code, wide: {f.rexW}, escape: {f.mmmmm}, pp: {f.pp}, length256: {f.long}, regField: {fr.reg}, indexField: {fr.index}, rmField: {fr.rm}, vvvvField: {vvvv})\n"
+	return "{b}\temitVex(code, wide: {f.rexW}, escape: {vex.mapBits()}, pp: {vex.ppBits()}, length256: {vex.long}, regField: {fr.reg}, indexField: {fr.index}, rmField: {fr.rm}, vvvvField: {vvvv})\n"
 end 'emitVexCall'
 
 function emitOpcode(consumes b String, f Form) returns String
@@ -235,7 +232,7 @@ function emitOpcode(consumes b String, f Form) returns String
 end 'emitOpcode'
 
 function emitModRm(consumes b String, f Form) returns String throws Problem
-	if f.modrm == ModRm.none then return b
+	if not f.modrm.isSome() then return b
 	var regBits = "{f.digit}"
 	if hasField(f, field: Field.reg) then regBits = "regLow3({operandAt(f, i: inField(f, field: Field.reg)).name})"
 	if not hasField(f, field: Field.rm) then panic("x64: form {f.name} has a ModRM byte and no r/m operand")
@@ -393,7 +390,7 @@ end 'machineArgs'
 
 // machineArg is the argument that encodeMachineForm gives for an operand that is not a memory one.
 function machineArg(f Form, o Operand) returns String
-	if o.kind == Kind.reg and o.access == Access.read then return useLetter(f, name: o.name)
+	if o.kind == Kind.reg and isa.isAccess(o.access, given: isa.Access.read) then return useLetter(f, name: o.name)
 	if o.kind == Kind.reg then return "a"
 	if o.kind == Kind.rip or o.kind == Kind.rel32 then return "0"
 	if o.kind == Kind.cond then return "cond"

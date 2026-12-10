@@ -3,11 +3,12 @@
 
 let entriesPath = "maxon-bin/ir/runtime_entries.tsv"
 
-let unitKind = "unit"
-
-let entryKind = "entry"
-
-let functionKind = "function"
+// EntryRowKind is a kind of row of the table of the runtime's entries, with its shape.
+enum EntryRowKind
+	unit = tsv.Shape.of(3)
+	entry = tsv.Shape.of(7)
+	function = tsv.Shape.of(3)
+end 'EntryRowKind'
 
 let callRole = "call"
 
@@ -107,7 +108,7 @@ export typealias Params = Array with Param
 
 // EntriesError is a row of the table of the runtime's entries that it cannot read, at its line, or that a check refuses.
 export union EntriesError implements Error
-	shape(error tsv.ShapeError)
+	cell(error tsv.CellError)
 	typeCell(error TypeError)
 	unit(name String, unit String)
 	role(name String, role String)
@@ -122,7 +123,7 @@ export union EntriesError implements Error
 
 	export function text() returns String
 		return match self 'error'
-			shape(error) gives "{entriesPath}:{error.text()}"
+			cell(error) gives "{entriesPath}:{error.text()}"
 			typeCell(error) gives error.text()
 			unit(name, unit) gives "entry {name} is in unit {unit}, which the table does not have"
 			role(name, role) gives "entry {name} has the role {output.quoted(role)}"
@@ -141,14 +142,16 @@ end 'EntriesError'
 // parseEntries reads the table's text.
 export function parseEntries(src String) returns RuntimeTable throws EntriesError
 	var t = RuntimeTable.empty()
-	let shapes = [tsv.Shape.make(unitKind, columns: 3), tsv.Shape.make(entryKind, columns: 7), tsv.Shape.make(functionKind, columns: 3)]
 	for row in tsv.rows(src) 'rows'
-		let kind = try tsv.kindOf(row, shapes: shapes) otherwise (error) 'shape'
-			throw EntriesError.shape(error)
+		let kind = try EntryRowKind.fromName(row.column(0)) otherwise throw EntriesError.cell(row.notWord(0, words: EntryRowKind.allCaseNames))
+		try row.shaped(kind.rawValue) otherwise (error) 'shape'
+			throw EntriesError.cell(error)
 		end 'shape'
-		if kind == unitKind then t.units.push(Unit.fromRow(row))
-		if kind == entryKind then t.entries.push(Entry.fromRow(row))
-		if kind == functionKind then t.functions.push(RuntimeFunction.fromRow(row))
+		match kind 'kind'
+			unit then t.units.push(Unit.fromRow(row))
+			entry then t.entries.push(Entry.fromRow(row))
+			function then t.functions.push(RuntimeFunction.fromRow(row))
+		end 'kind'
 	end 'rows'
 	return t
 end 'parseEntries'

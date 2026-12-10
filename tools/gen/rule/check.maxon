@@ -163,7 +163,7 @@ function positionals(o ir.Op) returns ir.Operands
 	var out = ir.Operands.create(0)
 	for x in o.operands 'operands'
 		let k = x.kind
-		if k != ir.Kind.enumValue and k != ir.Kind.flag and k != ir.Kind.edgeArgs and k != ir.Kind.moreEdgeArgs and k != ir.Kind.floats and k != ir.Kind.failure then out.push(x.clone())
+		if k != ir.Kind.enum and k != ir.Kind.flag and k != ir.Kind.edgeArgs and k != ir.Kind.moreEdgeArgs and k != ir.Kind.floats and k != ir.Kind.failure then out.push(x.clone())
 	end 'operands'
 	return out
 end 'positionals'
@@ -182,7 +182,7 @@ end 'enumOf'
 // enumAt is the index of the enum operand of an operation, or the count where it has none.
 function enumAt(o ir.Op) returns Count
 	for (i, x) in o.operands.enumerated() 'operands'
-		if x.kind == ir.Kind.enumValue then return i
+		if x.kind == ir.Kind.enum then return i
 	end 'operands'
 	return o.operands.count()
 end 'enumAt'
@@ -294,7 +294,7 @@ function checkMatch(r Rule, t Term, mutates vars Vars, root bool, tg Target, tab
 	var out = try resolveOp(r, given: t, tables: tables)
 	let o = opAt(tables, i: out.op)
 	if root and o.term and not tg.selects then throw r.fail("a generic rule rewrites an instruction, and {out.name} is a terminator")
-	if (not root or out.bind != "") and o.result == ir.Result.none then throw r.fail("{out.name} gives no register for an operand to be")
+	if (not root or out.bind != "") and not o.result.isSome() then throw r.fail("{out.name} gives no register for an operand to be")
 	if out.bind != "" then try declare(r, vars: vars, name: out.bind, reg: true)
 	let pos = positionals(o)
 	var args = Terms.create(0)
@@ -339,7 +339,7 @@ function checkGenericResult(r Rule, vars Vars, tables Tables) returns Terms thro
 	if res.kind == TermKind.variable 'variable'
 		if not vars.has(res.name) then throw r.fail("{res.name} is no variable of the pattern")
 		if not vars.get(res.name).reg then throw r.fail("{res.name} is no register")
-		if matched.result == ir.Result.none then throw r.fail("{r.pattern.name} gives no register for {res.name} to replace")
+		if not matched.result.isSome() then throw r.fail("{r.pattern.name} gives no register for {res.name} to replace")
 	end 'variable' else if res.kind == TermKind.op 'op'
 		if res.bind != "" then throw r.fail("{res.bind}: binds the register of the rule's own instruction, which replaces the one it rewrites")
 		var made = Made.empty()
@@ -350,7 +350,7 @@ function checkGenericResult(r Rule, vars Vars, tables Tables) returns Terms thro
 			if unread == "" or before(made1, b: unread) then unread = made1.clone()
 		end 'made'
 		if unread != "" then throw r.fail("{unread}: binds a register in a result that nothing after it reads")
-		if (matched.result == ir.Result.none) != (opAt(tables, i: res.op).result == ir.Result.none) then throw r.fail("{r.pattern.name} and {res.name} do not both give a register")
+		if matched.result.isSome() != opAt(tables, i: res.op).result.isSome() then throw r.fail("{r.pattern.name} and {res.name} do not both give a register")
 	end 'op' else 'other'
 		throw r.fail("a generic rule rewrites to a register of the pattern or to an instruction")
 	end 'other'
@@ -408,7 +408,7 @@ function checkResult(r Rule, t Term, vars Vars, mutates made Made, root bool, ta
 	var out = try resolveOp(r, given: t, tables: tables)
 	let o = opAt(tables, i: out.op)
 	if o.term then throw r.fail("a generic rule rewrites to instructions, and {out.name} is a terminator")
-	if not root and o.result != ir.Result.value then throw r.fail("{out.name} gives no register for an operand to be")
+	if not root and not o.givesValue() then throw r.fail("{out.name} gives no register for an operand to be")
 	for s in out.suffixes 'suffixes'
 		if s.startsWith("!") then throw r.fail("a result leaves out the flags that are clear, and names {s}")
 		let fi = flagAt(o, suffix: s)
@@ -561,7 +561,7 @@ function checkMachineResults(r Rule, vars Vars, tg Target, tables Tables) throws
 			end 'value'
 		end 'args'
 	end 'results'
-	if opAt(tables, i: root.op).result != ir.Result.none and defs == 0 then throw r.fail("{root.name} gives a register, and no form defines one")
+	if opAt(tables, i: root.op).result.isSome() and defs == 0 then throw r.fail("{root.name} gives a register, and no form defines one")
 	if root.bind != "" and not defined.contains(root.bind) then throw r.fail("no form defines {root.bind}, the result")
 end 'checkMachineResults'
 

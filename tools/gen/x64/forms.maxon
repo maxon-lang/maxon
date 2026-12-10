@@ -1,20 +1,6 @@
 // What a form's operands say: its parameters, its definition and uses in machine order, and the VEX twins made of the
 // legacy xmm forms, derived from their rows so that the two cannot disagree.
 
-let vexPrefixNone = 0 as Count
-
-let vexPrefix66 = 1 as Count
-
-let vexPrefixF3 = 2 as Count
-
-let vexPrefixF2 = 3 as Count
-
-let vexMap0F = 1 as Count
-
-let vexMap0F38 = 2 as Count
-
-let vexMap0F3A = 3 as Count
-
 let opcodeHigh = 15 as Count
 
 let operandSizePrefix = 102 as Count
@@ -127,7 +113,7 @@ end 'sameParams'
 // inField is the index of the operand of a form in a field, or the count where there is none.
 function inField(f Form, field Field) returns Count
 	for (i, o) in f.operands.enumerated() 'ops'
-		if o.field == field then return i
+		if o.isIn(field) then return i
 	end 'ops'
 	return f.operands.count()
 end 'inField'
@@ -155,7 +141,7 @@ end 'operandAt'
 // defAt is the index of the register operand a form writes, or the count where there is none.
 function defAt(f Form) returns Count
 	for (i, o) in f.operands.enumerated() 'ops'
-		if o.kind == Kind.reg and (o.access == Access.write or o.access == Access.readWrite) then return i
+		if o.kind == Kind.reg and isa.writes(o.access) then return i
 	end 'ops'
 	return f.operands.count()
 end 'defAt'
@@ -165,7 +151,7 @@ function hasDef(f Form) returns bool
 end 'hasDef'
 
 function reuses(f Form) returns bool
-	return hasDef(f) and operandAt(f, i: defAt(f)).access == Access.readWrite
+	return hasDef(f) and isa.isAccess(operandAt(f, i: defAt(f)).access, given: isa.Access.readWrite)
 end 'reuses'
 
 // uses are the names of the registers a form reads in machine order: the reused one first, then the others in operand
@@ -174,7 +160,7 @@ function uses(f Form) returns StringArray
 	var out = StringArray.create(0)
 	if reuses(f) then out.push(operandAt(f, i: defAt(f)).name.clone())
 	for o in f.operands 'ops'
-		if o.kind == Kind.reg and o.access == Access.read 'reg'
+		if o.kind == Kind.reg and isa.isAccess(o.access, given: isa.Access.read) 'reg'
 			out.push(o.name.clone())
 		end 'reg' else if o.kind == Kind.mem 'mem'
 			out.push("base")
@@ -222,7 +208,7 @@ end 'hasPatchField'
 // rematerializable is whether a form makes its result from its immediate alone: it reads no register, no memory and no
 // flag, writes nothing but its result and refers to nothing.
 function rematerializable(f Form) returns bool
-	return hasDef(f) and operandAt(f, i: defAt(f)).access == Access.write and uses(f).count() == 0 and f.effects.isNone() and f.fixedUses.count() == 0 and f.fixedDefs.count() == 0 and f.clobbers.count() == 0 and not f.call and not f.ret and not hasPatchField(f)
+	return hasDef(f) and isa.isAccess(operandAt(f, i: defAt(f)).access, given: isa.Access.write) and uses(f).count() == 0 and f.effects.isNone() and f.fixedUses.count() == 0 and f.fixedDefs.count() == 0 and f.clobbers.count() == 0 and not f.call and not f.ret and not hasPatchField(f)
 end 'rematerializable'
 
 // formAt is the index of the form of a name among forms, or the count where there is none.
@@ -242,7 +228,7 @@ end 'formByName'
 
 // hasTwin is whether a form is a legacy xmm form that has a VEX encoding.
 function hasTwin(f Form) returns bool
-	if f.vexed or f.legacyOnly then return false
+	if f.vex.isSome() or f.legacyOnly then return false
 	for o in f.operands 'ops'
 		if o.vector then return true
 	end 'ops'
@@ -270,7 +256,7 @@ end 'vexTwinName'
 function vexTwins(fs Forms) returns Forms throws Problem
 	var out = Forms.create(0)
 	for f in fs 'forms'
-		if hasTwin(f) then out.push(try vexTwin(f))
+		if hasTwin(f) then out.push(try vexTwin(f, long: false))
 	end 'forms'
 	return out
 end 'vexTwins'
@@ -286,17 +272,18 @@ function prefixText(bytes Bytes) returns String
 end 'prefixText'
 
 // vexTwin is the VEX form of a legacy xmm form, which has one.
-function vexTwin(f Form) returns Form throws Problem
+function vexTwin(f Form, long bool) returns Form throws Problem
 	let name = try vexTwinName(f)
 	var t = f.clone()
+	var prefix as VexPrefix
 	if f.prefix.count() == 0 'none'
-		t.pp = vexPrefixNone
+		prefix = VexPrefix.noPrefix
 	end 'none' else if f.prefix.count() == 1 and f.prefix.get(0) == operandSizePrefix 'p66'
-		t.pp = vexPrefix66
+		prefix = VexPrefix.operandSize
 	end 'p66' else if f.prefix.count() == 1 and f.prefix.get(0) == repPrefix 'f3'
-		t.pp = vexPrefixF3
+		prefix = VexPrefix.rep
 	end 'f3' else if f.prefix.count() == 1 and f.prefix.get(0) == scalarDoublePrefix 'f2'
-		t.pp = vexPrefixF2
+		prefix = VexPrefix.scalarDouble
 	end 'f2' else 'other'
 		throw Problem.at(f.line, what: "{f.name} has the prefix {prefixText(f.prefix)}, which no VEX prefix says")
 	end 'other'
@@ -306,15 +293,15 @@ function vexTwin(f Form) returns Form throws Problem
 	for (i, b) in f.opcode.enumerated() 'escape'
 		if i > 0 then opcode.push(b)
 	end 'escape'
-	t.mmmmm = vexMap0F
+	var escape = VexEscape.escape0F
 	if opcode.count() == 2 'escape'
-		let escape = opcode.get(0)
-		if escape == escape0F38 'map38'
-			t.mmmmm = vexMap0F38
-		end 'map38' else if escape == escape0F3A 'map3a'
-			t.mmmmm = vexMap0F3A
+		let escapeByte = opcode.get(0)
+		if escapeByte == escape0F38 'map38'
+			escape = VexEscape.escape0F38
+		end 'map38' else if escapeByte == escape0F3A 'map3a'
+			escape = VexEscape.escape0F3A
 		end 'map3a' else 'other'
-			throw Problem.at(f.line, what: "{f.name} has the escape 0F {escape:02X}, which no VEX map says")
+			throw Problem.at(f.line, what: "{f.name} has the escape 0F {escapeByte:02X}, which no VEX map says")
 		end 'other'
 		let last = opcode.get(1)
 		opcode = Bytes.create(0)
@@ -325,8 +312,7 @@ function vexTwin(f Form) returns Form throws Problem
 	t.mnemonic = "v{f.mnemonic}"
 	t.prefix = Bytes.create(0)
 	t.opcode = opcode
-	t.vexed = true
-	t.long = false
+	t.vex = Option.some(Vex.make(prefix, escape: escape, long: long))
 	t.mergesDest = f.merges
 	t.merges = false
 	t.commutes = false
@@ -340,7 +326,7 @@ function twinOperands(f Form) returns Operands throws Problem
 	if not addsRegister(f) then return f.operands.clone()
 	var at = f.operands.count()
 	for (i, o) in f.operands.enumerated() 'ops'
-		if o.access == Access.readWrite 'found'
+		if isa.isAccess(o.access, given: isa.Access.readWrite) 'found'
 			at = i as Count
 			break 'ops'
 		end 'found'
@@ -348,13 +334,13 @@ function twinOperands(f Form) returns Operands throws Problem
 	let dest = operandAt(f, i: at)
 	var first as Operand
 	var second as Operand
-	if dest.field == Field.reg 'reg'
-		first = dest.withAccess(Access.write)
-		second = Operand.xmm("left", field: Field.vvvv, access: Access.read)
-	end 'reg' else if dest.field == Field.rm 'rm'
-		if f.modrm != ModRm.digit then throw Problem.at(f.line, what: "{f.name} reads and writes an r/m operand and has no digit")
-		first = Operand.xmm("dest", field: Field.vvvv, access: Access.write)
-		second = Operand.xmm("src", field: Field.rm, access: Access.read)
+	if dest.isIn(Field.reg) 'reg'
+		first = dest.withAccess(isa.Access.write)
+		second = Operand.xmm("left", field: Field.vvvv, access: isa.Access.read)
+	end 'reg' else if dest.isIn(Field.rm) 'rm'
+		if not f.hasModRm(ModRm.digit) then throw Problem.at(f.line, what: "{f.name} reads and writes an r/m operand and has no digit")
+		first = Operand.xmm("dest", field: Field.vvvv, access: isa.Access.write)
+		second = Operand.xmm("src", field: Field.rm, access: isa.Access.read)
 	end 'rm' else 'other'
 		throw Problem.at(f.line, what: "{f.name} reads and writes an operand of field {fieldNumber(dest.field)}")
 	end 'other'
@@ -386,9 +372,8 @@ function wideTwins(fs Forms, wide StringArray, wideLines Counts) returns Forms t
 	for f in fs 'forms'
 		let name = try wideTwinName(f, wide: wide)
 		if name == "" then continue 'forms'
-		var t = try vexTwin(f)
+		var t = try vexTwin(f, long: true)
 		t.name = name
-		t.long = true
 		out.push(t)
 	end 'forms'
 	for (i, name) in wide.enumerated() 'wide'
