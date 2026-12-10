@@ -1494,30 +1494,43 @@ function copyValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	return d
 end 'copyValue'
 
-// unionWord is a value of the union t that is held as a word (ast.UnionForm): the case's index, or the payload of the case
+// unionWord is a value of the union t that is held in no box (ast.UnionForm): the case's index, or the payload of the case
 // that carries one, or the niche for the case that does not.
 function unionWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList) returns Reg
 	return match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
 		unionCases gives konst(l, value: try caseIndex as Word otherwise panic("ir: a case index is out of range"))
 		unionNiche gives nicheCaseWord(l, p: p, ms: ms, t: t, caseIndex: caseIndex, values: values)
-		unionNull gives nullCaseWord(l, p: p, ms: ms, t: t, caseIndex: caseIndex, values: values)
+		unionNull or
+		unionString gives ownedCaseValue(l, p: p, ms: ms, t: t, caseIndex: caseIndex, values: values)
 		unionBoxed gives panic("ir: a boxed union is no word")
 	end 'form'
 end 'unionWord'
 
-// nullCaseWord is a value of the union t in the null form: the payload, which the value takes over from whatever would have
-// dropped it, or 0 for the case that carries none.
-function nullCaseWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList) returns Reg
+// ownedCaseValue is a value of the union t held as its payload's managed word or String words: the payload, which the value
+// takes over from whatever would have dropped it, or, for the case that carries none, the null form's 0 or the String niche.
+function ownedCaseValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList) returns Reg
 	if caseIndex == payloadCase(ms.types, reads: p.types, t: t) 'payload'
 		let mark = l.pending.count()
 		let v = heldIn(l, p: p, ms: ms, e: try values.get(0) otherwise panic("values: index out of range"), holder: t)
 		popPending(l, n: mark)
 		return v
 	end 'payload'
-	let d = newReg(l, kind: IrKind.kindManaged)
-	emit(l, i: newConst(d, value: 0 as Word))
+	return emptyCaseValue(l, p: p, ms: ms, t: t)
+end 'ownedCaseValue'
+
+// emptyCaseValue is the case without a payload of the union t held as its payload's managed word or String words: the null
+// form's 0 or the String niche, which owns nothing.
+function emptyCaseValue(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Reg
+	let d = newReg(l, kind: kindOfType(p, ms: ms, t: t))
+	match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
+		unionNull then emit(l, i: newConst(d, value: 0 as Word))
+		unionString then emit(l, i: newStrNiche(d))
+		unionBoxed or
+		unionCases or
+		unionNiche panic("ir: a union not held as its payload's managed word or String words")
+	end 'form'
 	return d
-end 'nullCaseWord'
+end 'emptyCaseValue'
 
 function nicheCaseWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList) returns Reg
 	if caseIndex == payloadCase(ms.types, reads: p.types, t: t) then return exprIn(l, p: p, ms: ms, e: try values.get(0) otherwise panic("values: index out of range"))

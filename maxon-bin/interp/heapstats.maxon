@@ -1,6 +1,6 @@
-// The counters of the heap that maxon's HeapStats reads, as the interpreter has them: its objects stand for the boxes, so
-// an allocation is an object made and a free one freed, on its one thread, and an object has no size in bytes and no page
-// to give back.
+// The counters of the heap that maxon's HeapStats reads, as the interpreter has them: the objects that stand for the boxes
+// (standsForBox), so an allocation is such an object made and a free one freed, on its one thread, and an object has no
+// size in bytes and no page to give back.
 
 function entryHeapThreadAllocs(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	giveNum(vm, x: x, n: ir.wordOfBits(objectsMade(vm)))
@@ -35,13 +35,24 @@ function entryHeapScavenge(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 end 'entryHeapScavenge'
 
 function objectsMade(vm Vm) returns Count
-	return vm.h.oKind.count()
+	var made = 0 as Count
+	for i in 0 upto vm.h.oKind.count() 'objects'
+		if standsForBox(vm, o: i) then made = made + 1
+	end 'objects'
+	return made
 end 'objectsMade'
 
 function objectsFreed(vm Vm) returns Count
 	var freed = 0 as Count
 	for i in 0 upto vm.h.oFreed.count() 'objects'
-		if vm.h.oFreed.get(i) then freed = freed + 1
+		if vm.h.oFreed.get(i) and standsForBox(vm, o: i) then freed = freed + 1
 	end 'objects'
 	return freed
 end 'objectsFreed'
+
+// standsForBox is whether the object o stands for a box of the heap, which an executable counts: neither a frame area, which
+// native code keeps in its frame, nor an immortal object (a literal, a constant of the data, the empty case), which it keeps
+// in its image or holds as no box at all.
+function standsForBox(vm Vm, o Count) returns bool
+	return not vm.h.oFrameAreaAt(o) and not vm.h.oImmortalAt(o)
+end 'standsForBox'

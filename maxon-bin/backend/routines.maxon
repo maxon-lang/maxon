@@ -120,9 +120,8 @@ export type RoutineSet
 			self.remember(kind, ty: ty, symbol: free)
 			return free
 		end 'frees'
-		if kind == RoutineKind.dropRoutine and ast.heldAsPayload(ms.types, reads: p.types, t: ty) 'payload'
-			// A union held as its payload drops as it: a managed payload's drop skips the 0 of the null form's other case.
-			let payloadTy = nullPayload(ms, p: p, ty: ty)
+		if routineOfPayload(p, ms: ms, kind: kind, ty: ty) 'payload'
+			let payloadTy = heldPayload(ms, p: p, ty: ty)
 			let payload = self.symbol(p, ms: ms, kind: kind, ty: payloadTy)
 			self.remember(kind, ty: ty, symbol: payload)
 			return payload
@@ -133,6 +132,17 @@ export type RoutineSet
 		return name
 	end 'symbol'
 end 'RoutineSet'
+
+// routineOfPayload is whether the routine of a kind of the type ty is its payload's: a union held as its payload drops as it,
+// a managed payload's drop skipping the 0 of the null form's other case, and one held as its payload's String words copies
+// as it too, a String's copy leaving the String niche as it is.
+function routineOfPayload(p ast.Project, ms ast.ModuleState, kind RoutineKind, ty ast.TypeID) returns bool
+	if not ast.heldAsPayload(ms.types, reads: p.types, t: ty) then return false
+	return match kind 'kind'
+		dropRoutine gives true
+		copyRoutine gives ast.heldAsString(ms.types, reads: p.types, t: ty)
+	end 'kind'
+end 'routineOfPayload'
 
 // elementType is the type of what an array holds.
 function elementType(tt ast.TypeSlot, reads ast.TypeTable, array ast.TypeID) returns ast.TypeID
@@ -360,8 +370,8 @@ enum RoutineShape
 	reply
 end 'RoutineShape'
 
-// routineShapeOf is the shape of the routines of the type ty; kind names the routine in the panic for a type that has
-// none.
+// routineShapeOf is the shape of the routines of the type ty, a union held as its payload's String words having its
+// payload's; kind names the routine in the panic for a type that has none.
 function routineShapeOf(p ast.Project, ms ast.ModuleState, kind RoutineKind, ty ast.TypeID) returns RoutineShape
 	let typeKind = ast.typeKind(ms.types, reads: p.types, t: ty)
 	if typeKind == ast.TypeKind.primString or typeKind == ast.TypeKind.primCharacter then return RoutineShape.stringValue
@@ -372,6 +382,7 @@ function routineShapeOf(p ast.Project, ms ast.ModuleState, kind RoutineKind, ty 
 		return match ast.unionForm(ms.types, reads: p.types, t: ty) 'form'
 			unionBoxed gives RoutineShape.boxedUnion
 			unionNull gives RoutineShape.nullUnion
+			unionString gives routineShapeOf(p, ms: ms, kind: kind, ty: ir.nichePayload(ms.types, reads: p.types, owner: ty, caseIndex: ir.payloadCase(ms.types, reads: p.types, t: ty)))
 			unionCases or
 			unionNiche gives panic("routines: a union held as a word has no {kind.symbolPrefix()} routine")
 		end 'form'
@@ -498,14 +509,14 @@ function dropDeferredReply(mutates u CodeUnit, a ast.TargetArch, p ast.Project, 
 	rEpilogue(u, a: a)
 end 'dropDeferredReply'
 
-// nullPayload is the type of the payload of the union ty held in the null form, which the value is.
-function nullPayload(mutates ms ast.ModuleState, p ast.Project, ty ast.TypeID) returns ast.TypeID
+// heldPayload is the type of the payload of the union ty held as its payload (ast.heldAsPayload), which the value is.
+function heldPayload(mutates ms ast.ModuleState, p ast.Project, ty ast.TypeID) returns ast.TypeID
 	return ast.payloadType(ms.types, reads: p.types, owner: ty, caseIndex: ir.payloadCase(ms.types, reads: p.types, t: ty), index: 0)
-end 'nullPayload'
+end 'heldPayload'
 
 // copyNullUnion copies a union held in the null form as its payload, and its 0 as 0.
 function copyNullUnion(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
-	let payload = nullPayload(ms, p: p, ty: ty)
+	let payload = heldPayload(ms, p: p, ty: ty)
 	let done = beginNonEmpty(u, a: a, locals: 0)
 	routineCall(u, a: a, p: p, ms: ms, kind: RoutineKind.copyRoutine, ty: payload)
 	u.asm.bind(done)
@@ -566,6 +577,7 @@ end 'storeCopy'
 
 function dropRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
 	let done = beginNonEmpty(u, a: a, locals: 0)
+	if ir.staticErrorBox(ms.types, reads: p.types, box: ty) then branchOnStaticErrorBox(u, a: a, p: p, ms: ms, box: ty, label: done)
 	// Each promise a field holds is cancelled before the drop of any of them waits, as an array's are (cancelElements).
 	for i in 0 upto ir.fieldsOf(ms.types, reads: p.types, owner: ty) 'promises'
 		let fieldTy = ast.fieldType(ms.types, reads: p.types, owner: ty, index: i)
@@ -1744,6 +1756,9 @@ end 'copyWord'
 function copyRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
 	let fields = ir.fieldsOf(ms.types, reads: p.types, owner: ty)
 	routinePrologue(u, a: a, locals: 1)
+	let shared = u.asm.newLabel()
+	let ofData = ir.staticErrorBox(ms.types, reads: p.types, box: ty)
+	if ofData then branchOnStaticErrorBox(u, a: a, p: p, ms: ms, box: ty, label: shared)
 	allocate(u, a: a, bytes: ir.recordBoxBytes(ms.types, reads: p.types, owner: ty))
 	rStore(u, a: a, base: rFrame, disp: routineLocal0, src: rWork)
 	for i in 0 upto fields 'fields'
@@ -1760,7 +1775,23 @@ function copyRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates
 	end 'fields'
 	rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineLocal0)
 	routineReturn(u, a: a)
+	if not ofData then return
+	u.asm.bind(shared)
+	rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineArg)
+	routineReturn(u, a: a)
 end 'copyRecord'
+
+// branchOnStaticErrorBox goes to label where the box that the argument is, of the type box, is the error box of the data
+// (ir.staticErrorBox), which the unit defines as every unit that reads a datum does.
+function branchOnStaticErrorBox(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, box ast.TypeID, label LabelID)
+	let datum = ir.emptyErrorDatum(ms.types, reads: p.types, t: ast.typeEntry(ms.types, reads: p.types, t: box).typeArgAt(0))
+	let symbol = datum.symbol.clone()
+	u.defineDatumOnce(datum)
+	rAddress(u, a: a, dst: rSecond, symbol: symbol)
+	rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineArg)
+	rCmp(u, a: a, left: rWork, right: rSecond)
+	rBranch(u, a: a, cond: MCond.equal, label: label)
+end 'branchOnStaticErrorBox'
 
 // copyInlineWords copies the words words of a record held in place at offset among a record's own, none of them to copy but
 // as a word.

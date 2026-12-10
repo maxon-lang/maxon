@@ -229,13 +229,13 @@ type DebugTypes
 		end 'fields'
 	end 'describeRecord'
 
-	// describeCases is an enum, a word, or a union, a box as big as its largest case's: each case a field at its case index,
-	// typed by its payload.
+	// describeCases is an enum, a word, a union's String words, or a union, a box as big as its largest case's: each case a
+	// field at its case index, typed by its payload.
 	function describeCases(mutates self, p ast.Project, mutates ms ast.ModuleState, ref Count, name String, kind mxdbg.MxdbgIndex)
 		let t = typeOfRef(ref)
 		let origin = ast.originOf(ms.types, reads: p.types, t: t)
 		let cases = ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count()
-		var size = wordSize
+		var size = ir.stringValueBytes if kind == mxdbg.MxdbgTypeKindUnionString else wordSize
 		var payloads = project.CountList.create(0)
 		for c in 0 upto cases 'cases'
 			let count = ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(c).payload.count()
@@ -327,13 +327,14 @@ function sortByName(mutates order project.CountList, mutates scratch project.Cou
 	end 'copy'
 end 'sortByName'
 
-// unionKind is the debug kind of the union t: a box, or a word where the union is held as one (ast.UnionForm).
+// unionKind is the debug kind of the union t: a box, a word where the union is held as one, or String words (ast.UnionForm).
 function unionKind(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns mxdbg.MxdbgIndex
 	return match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
 		unionBoxed gives mxdbg.MxdbgTypeKindUnion
 		unionCases or
 		unionNiche or
 		unionNull gives mxdbg.MxdbgTypeKindUnionWord
+		unionString gives mxdbg.MxdbgTypeKindUnionString
 	end 'form'
 end 'unionKind'
 
@@ -341,7 +342,8 @@ end 'unionKind'
 let wordOffsetModulus = 4294967296 as ir.Word
 
 // caseWord is the offset the debug info gives the case caseIndex of t: its case index, except in a union held as its
-// payload, whose case with no payload is at its empty marker (markerOffset).
+// payload's word, whose case with no payload is at its empty marker (markerOffset). One held as String words is told by the
+// String niche.
 function caseWord(p ast.Project, ms ast.ModuleState, t ast.TypeID, kind mxdbg.MxdbgIndex, caseIndex Count) returns Count
 	if kind != mxdbg.MxdbgTypeKindUnionWord or caseIndex != ir.emptyCase(ms.types, reads: p.types, t: t) 'index'
 		return caseIndex
@@ -350,7 +352,8 @@ function caseWord(p ast.Project, ms ast.ModuleState, t ast.TypeID, kind mxdbg.Mx
 		unionNiche or
 		unionNull gives markerOffset(ir.emptyMarker(ms.types, reads: p.types, t: t))
 		unionBoxed or
-		unionCases gives caseIndex
+		unionCases or
+		unionString gives caseIndex
 	end 'form'
 end 'caseWord'
 
