@@ -1186,9 +1186,10 @@ function p256JacobianDouble(mutates ws WorkspaceLimbs, result Count, p Count)
 	let alpha = formulaTemporarySlot + 3
 	let sum = formulaTemporarySlot + 4
 	let difference = formulaTemporarySlot + 5
+	// X3, Y3 and Z3 lie side by side (p256JacobianTail).
 	let x3 = formulaTemporarySlot + 6
-	let z3 = formulaTemporarySlot + 7
-	let work = formulaTemporarySlot + 8
+	let z3 = formulaTemporarySlot + 8
+	let work = formulaTemporarySlot + 9
 	P256Prime.modulus.square(ws, dst: delta, a: z)
 	P256Prime.modulus.square(ws, dst: gamma, a: y)
 	P256Prime.modulus.multiply(ws, dst: beta, a: p, b: gamma)
@@ -1210,11 +1211,16 @@ function p256JacobianDouble(mutates ws WorkspaceLimbs, result Count, p Count)
 	P256Prime.modulus.square(ws, dst: gamma, a: gamma)
 	P256Prime.modulus.add(ws, dst: gamma, a: gamma, b: gamma)
 	P256Prime.modulus.add(ws, dst: gamma, a: gamma, b: gamma)
-	P256Prime.modulus.add(ws, dst: gamma, a: gamma, b: gamma)
-	P256Prime.modulus.subtract(ws, dst: try result + 1 otherwise panic("out of range"), a: work, b: gamma)
-	p256Slots().copy(ws, dst: result, src: x3)
-	p256Slots().copy(ws, dst: try result + 2 otherwise panic("out of range"), src: z3)
+	p256JacobianTail(ws, result: result, x3: x3, work: work, half: gamma)
 end 'p256JacobianDouble'
+
+// p256JacobianTail ends a Jacobian formula whose Y3 is work less twice half: X3, Y3 and Z3 lie side by side from x3, and the
+// point is copied into result, which may be p, once it is whole.
+function p256JacobianTail(mutates ws WorkspaceLimbs, result Count, x3 Count, work Count, half Count)
+	P256Prime.modulus.add(ws, dst: half, a: half, b: half)
+	P256Prime.modulus.subtract(ws, dst: try x3 + 1 otherwise panic("out of range"), a: work, b: half)
+	p256Slots().copyPoint(ws, dst: result, src: x3, slotCount: p256Coordinates)
+end 'p256JacobianTail'
 
 // p256JacobianAdd is P + Q in Jacobian coordinates (add-2007-bl: 11 multiplications and 5 squarings), for a verification
 // only: the identity, P = Q and P = -Q take a branch of their own. result may be p.
@@ -1238,9 +1244,10 @@ function p256JacobianAdd(mutates ws WorkspaceLimbs, result Count, p Count, q Cou
 	let j = formulaTemporarySlot + 8
 	let r = formulaTemporarySlot + 9
 	let v = formulaTemporarySlot + 10
+	// X3, Y3 and Z3 lie side by side (p256JacobianTail).
 	let x3 = formulaTemporarySlot + 11
-	let z3 = formulaTemporarySlot + 12
-	let work = formulaTemporarySlot + 13
+	let z3 = formulaTemporarySlot + 13
+	let work = formulaTemporarySlot + 14
 	let pz = try p + 2 otherwise panic("out of range")
 	let qz = try q + 2 otherwise panic("out of range")
 	P256Prime.modulus.square(ws, dst: z1z1, a: pz)
@@ -1278,10 +1285,7 @@ function p256JacobianAdd(mutates ws WorkspaceLimbs, result Count, p Count, q Cou
 	P256Prime.modulus.subtract(ws, dst: work, a: v, b: x3)
 	P256Prime.modulus.multiply(ws, dst: work, a: r, b: work)
 	P256Prime.modulus.multiply(ws, dst: s1, a: s1, b: j)
-	P256Prime.modulus.add(ws, dst: s1, a: s1, b: s1)
-	P256Prime.modulus.subtract(ws, dst: try result + 1 otherwise panic("out of range"), a: work, b: s1)
-	p256Slots().copy(ws, dst: result, src: x3)
-	p256Slots().copy(ws, dst: try result + 2 otherwise panic("out of range"), src: z3)
+	p256JacobianTail(ws, result: result, x3: x3, work: work, half: s1)
 end 'p256JacobianAdd'
 
 // p256WindowDigits are a scalar's signed windows of p256VerifyWidth bits (its width-5 NAF), the lowest place first, one a
