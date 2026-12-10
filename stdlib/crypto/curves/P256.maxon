@@ -3,16 +3,13 @@
 // modulus), every product the 128 bits of a word's product and __Builtins.mulHigh. Both multiplications are fiat-crypto's
 // word-by-word rows, as Go's pure-Go P-256 has them: p's is its p256Mul, specialised to p's words, and n's the same rows
 // with n's words and -1/n mod 2^64. The points are
-// projective (X : Y : Z) with the complete formulas for a = -3 of Renes, Costello and Batina, which NistCurves.maxon's
-// generic curve uses too, and an inversion is Go's addition chain of the exponent p - 2 or n - 2. Nothing branches on a
+// projective (X : Y : Z) with the complete formulas for a = -3 of Renes, Costello and Batina, completeAdd and
+// completeDouble over P256Prime, which P-384's generic curve shares over its own field, and an inversion is Go's addition
+// chain of the exponent p - 2 or n - 2. Nothing branches on a
 // value. NistCurve keeps what the curves share (the encodings, the RFC 6979 nonce, the digest) and calls these for P-256,
 // whose scalars and coordinates it holds as eight 32-bit limbs; P-384 stays on the generic field.
 
 let p256WordCount = 4
-
-let p256WordBytes = 8
-
-let p256Bytes = 32
 
 let p256HalfBits = 32
 
@@ -49,53 +46,51 @@ let p256N3 = 0xFFFFFFFF00000000 as WorkspaceLimb
 // -1/n mod 2^64, which picks each reduction round's multiple of n. p's is 1.
 let p256NInverse = 0xCCD1C8AAEE00BC4F as WorkspaceLimb
 
-// The slots of a workspace, each four words: the constants of the field, an inversion's values, the points of a
-// multiplication and the temporaries of the point formulas, then a table of a point's multiples.
+// The slots of a workspace, each four words: the constants of the field and an inversion's values, which the two fields
+// own, then the formulas' b and temporaries, the points of a multiplication and a table of a point's multiples.
 let p256OneSlot = 0
 
 let p256UnitSlot = 1
 
 let p256SquaredSlot = 2
 
-let p256BSlot = 3
+let p256DoubledSlot = 3
 
-let p256DoubledSlot = 4
+let p256Inverse11 = 4
 
-let p256Inverse11 = 5
+let p256Inverse101 = 5
 
-let p256Inverse101 = 6
+let p256Inverse111 = 6
 
-let p256Inverse111 = 7
+let p256Inverse1111 = 7
 
-let p256Inverse1111 = 8
+let p256Inverse10101 = 8
 
-let p256Inverse10101 = 9
+let p256Inverse101111 = 9
 
-let p256Inverse101111 = 10
+let p256InverseWork = 10
 
-let p256InverseWork = 11
+let p256InverseOther = 11
 
-let p256InverseOther = 12
+let p256InverseRunning = 12
 
-let p256InverseRunning = 13
+let p256FieldSlots = p256InverseRunning + 1
 
-let p256FirstFreeSlot = 14
+let p256PointASlot = formulaFirstFreeSlot
 
-let p256PointASlot = 14
+let p256PointBSlot = p256PointASlot + p256Coordinates
 
-let p256PointBSlot = 17
+let p256PointCSlot = p256PointBSlot + p256Coordinates
 
-let p256PointCSlot = 20
+let p256LookedSlot = p256PointCSlot + p256Coordinates
 
-let p256LookedSlot = 23
+let p256TableSlot = p256LookedSlot + p256Coordinates
 
-let p256TemporarySlot = 26
+// A workspace of a field's operations alone, its values from p256FieldSlots: a signature's, a verification's scalars, a
+// test's or a bench's.
+let p256FieldWorkspaceSlots = 20
 
-let p256TemporarySlots = 18
-
-let p256TableSlot = p256TemporarySlot + p256TemporarySlots
-
-let p256OrderSlots = 20
+let p256OrderInverseSlot = p256FieldSlots
 
 // 2^256 mod p and mod n, a field's one in Montgomery form; 2^512 mod p and mod n, by which a value is taken into it.
 function p256FieldOne() returns WorkspaceLimbs
@@ -241,779 +236,784 @@ function p256SubtractModulo(mutates ws WorkspaceLimbs, dst Count, a Count, b Cou
 	workspaceLimbPut(ws, index: try dstBase + 3 otherwise panic("out of range"), value: sum15)
 end 'p256SubtractModulo'
 
-function p256FieldAdd(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
-	p256AddModulo(ws, dst: dst, a: a, b: b, q0: p256P0, q1: p256P1, q2: p256Zero, q3: p256P3)
-end 'p256FieldAdd'
+// The fields of p and of n are each a type of one case, so that the formulas' instance for one calls its operations
+// directly: an enum value of both would be a dispatch on every operation, and a record may be boxed.
+enum P256Prime implements SlotField
+	modulus
 
-function p256FieldSubtract(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
-	p256SubtractModulo(ws, dst: dst, a: a, b: b, q0: p256P0, q1: p256P1, q2: p256Zero, q3: p256P3)
-end 'p256FieldSubtract'
+	// The product is a b / 2^256 mod p, in the rows of Go's pure-Go P-256 (fiat-crypto's p256Mul, nistec/fiat/p256_fiat64.go,
+	// the names its own): for each word of a, its products with b's words added along the row, each carry into the next
+	// word's sum, then the multiple of p that clears the lowest word added the same way and the row shifted down a word; at the
+	// end p subtracted where that does not borrow. p's lowest word is all ones and its third 0, so each reduction row takes
+	// three products.
+	function multiply(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
+		let aBase = try a * p256WordCount otherwise panic("out of range")
+		let a0 = workspaceLimbAt(ws, index: aBase)
+		let a1 = workspaceLimbAt(ws, index: try aBase + 1 otherwise panic("out of range"))
+		let a2 = workspaceLimbAt(ws, index: try aBase + 2 otherwise panic("out of range"))
+		let a3 = workspaceLimbAt(ws, index: try aBase + 3 otherwise panic("out of range"))
+		let bBase = try b * p256WordCount otherwise panic("out of range")
+		let b0 = workspaceLimbAt(ws, index: bBase)
+		let b1 = workspaceLimbAt(ws, index: try bBase + 1 otherwise panic("out of range"))
+		let b2 = workspaceLimbAt(ws, index: try bBase + 2 otherwise panic("out of range"))
+		let b3 = workspaceLimbAt(ws, index: try bBase + 3 otherwise panic("out of range"))
+		let x5 = a0 * b3
+		let x6 = p256High(a0, b: b3)
+		let x7 = a0 * b2
+		let x8 = p256High(a0, b: b2)
+		let x9 = a0 * b1
+		let x10 = p256High(a0, b: b1)
+		let x11 = a0 * b0
+		let x12 = p256High(a0, b: b0)
+		let x13 = p256SumWithCarry(x12, b: x9, carry: p256Zero)
+		let x14 = p256CarryOut(x12, b: x9, carry: p256Zero)
+		let x15 = p256SumWithCarry(x10, b: x7, carry: x14)
+		let x16 = p256CarryOut(x10, b: x7, carry: x14)
+		let x17 = p256SumWithCarry(x8, b: x5, carry: x16)
+		let x18 = p256CarryOut(x8, b: x5, carry: x16)
+		let x19 = x18 + x6
+		let x20 = x11 * p256P3
+		let x21 = p256High(x11, b: p256P3)
+		let x22 = x11 * p256P1
+		let x23 = p256High(x11, b: p256P1)
+		let x24 = x11 * p256P0
+		let x25 = p256High(x11, b: p256P0)
+		let x26 = p256SumWithCarry(x25, b: x22, carry: p256Zero)
+		let x27 = p256CarryOut(x25, b: x22, carry: p256Zero)
+		let x28 = x27 + x23
+		let x30 = p256CarryOut(x11, b: x24, carry: p256Zero)
+		let x31 = p256SumWithCarry(x13, b: x26, carry: x30)
+		let x32 = p256CarryOut(x13, b: x26, carry: x30)
+		let x33 = p256SumWithCarry(x15, b: x28, carry: x32)
+		let x34 = p256CarryOut(x15, b: x28, carry: x32)
+		let x35 = p256SumWithCarry(x17, b: x20, carry: x34)
+		let x36 = p256CarryOut(x17, b: x20, carry: x34)
+		let x37 = p256SumWithCarry(x19, b: x21, carry: x36)
+		let x38 = p256CarryOut(x19, b: x21, carry: x36)
+		let x39 = a1 * b3
+		let x40 = p256High(a1, b: b3)
+		let x41 = a1 * b2
+		let x42 = p256High(a1, b: b2)
+		let x43 = a1 * b1
+		let x44 = p256High(a1, b: b1)
+		let x45 = a1 * b0
+		let x46 = p256High(a1, b: b0)
+		let x47 = p256SumWithCarry(x46, b: x43, carry: p256Zero)
+		let x48 = p256CarryOut(x46, b: x43, carry: p256Zero)
+		let x49 = p256SumWithCarry(x44, b: x41, carry: x48)
+		let x50 = p256CarryOut(x44, b: x41, carry: x48)
+		let x51 = p256SumWithCarry(x42, b: x39, carry: x50)
+		let x52 = p256CarryOut(x42, b: x39, carry: x50)
+		let x53 = x52 + x40
+		let x54 = p256SumWithCarry(x31, b: x45, carry: p256Zero)
+		let x55 = p256CarryOut(x31, b: x45, carry: p256Zero)
+		let x56 = p256SumWithCarry(x33, b: x47, carry: x55)
+		let x57 = p256CarryOut(x33, b: x47, carry: x55)
+		let x58 = p256SumWithCarry(x35, b: x49, carry: x57)
+		let x59 = p256CarryOut(x35, b: x49, carry: x57)
+		let x60 = p256SumWithCarry(x37, b: x51, carry: x59)
+		let x61 = p256CarryOut(x37, b: x51, carry: x59)
+		let x62 = p256SumWithCarry(x38, b: x53, carry: x61)
+		let x63 = p256CarryOut(x38, b: x53, carry: x61)
+		let x64 = x54 * p256P3
+		let x65 = p256High(x54, b: p256P3)
+		let x66 = x54 * p256P1
+		let x67 = p256High(x54, b: p256P1)
+		let x68 = x54 * p256P0
+		let x69 = p256High(x54, b: p256P0)
+		let x70 = p256SumWithCarry(x69, b: x66, carry: p256Zero)
+		let x71 = p256CarryOut(x69, b: x66, carry: p256Zero)
+		let x72 = x71 + x67
+		let x74 = p256CarryOut(x54, b: x68, carry: p256Zero)
+		let x75 = p256SumWithCarry(x56, b: x70, carry: x74)
+		let x76 = p256CarryOut(x56, b: x70, carry: x74)
+		let x77 = p256SumWithCarry(x58, b: x72, carry: x76)
+		let x78 = p256CarryOut(x58, b: x72, carry: x76)
+		let x79 = p256SumWithCarry(x60, b: x64, carry: x78)
+		let x80 = p256CarryOut(x60, b: x64, carry: x78)
+		let x81 = p256SumWithCarry(x62, b: x65, carry: x80)
+		let x82 = p256CarryOut(x62, b: x65, carry: x80)
+		let x83 = x82 + x63
+		let x84 = a2 * b3
+		let x85 = p256High(a2, b: b3)
+		let x86 = a2 * b2
+		let x87 = p256High(a2, b: b2)
+		let x88 = a2 * b1
+		let x89 = p256High(a2, b: b1)
+		let x90 = a2 * b0
+		let x91 = p256High(a2, b: b0)
+		let x92 = p256SumWithCarry(x91, b: x88, carry: p256Zero)
+		let x93 = p256CarryOut(x91, b: x88, carry: p256Zero)
+		let x94 = p256SumWithCarry(x89, b: x86, carry: x93)
+		let x95 = p256CarryOut(x89, b: x86, carry: x93)
+		let x96 = p256SumWithCarry(x87, b: x84, carry: x95)
+		let x97 = p256CarryOut(x87, b: x84, carry: x95)
+		let x98 = x97 + x85
+		let x99 = p256SumWithCarry(x75, b: x90, carry: p256Zero)
+		let x100 = p256CarryOut(x75, b: x90, carry: p256Zero)
+		let x101 = p256SumWithCarry(x77, b: x92, carry: x100)
+		let x102 = p256CarryOut(x77, b: x92, carry: x100)
+		let x103 = p256SumWithCarry(x79, b: x94, carry: x102)
+		let x104 = p256CarryOut(x79, b: x94, carry: x102)
+		let x105 = p256SumWithCarry(x81, b: x96, carry: x104)
+		let x106 = p256CarryOut(x81, b: x96, carry: x104)
+		let x107 = p256SumWithCarry(x83, b: x98, carry: x106)
+		let x108 = p256CarryOut(x83, b: x98, carry: x106)
+		let x109 = x99 * p256P3
+		let x110 = p256High(x99, b: p256P3)
+		let x111 = x99 * p256P1
+		let x112 = p256High(x99, b: p256P1)
+		let x113 = x99 * p256P0
+		let x114 = p256High(x99, b: p256P0)
+		let x115 = p256SumWithCarry(x114, b: x111, carry: p256Zero)
+		let x116 = p256CarryOut(x114, b: x111, carry: p256Zero)
+		let x117 = x116 + x112
+		let x119 = p256CarryOut(x99, b: x113, carry: p256Zero)
+		let x120 = p256SumWithCarry(x101, b: x115, carry: x119)
+		let x121 = p256CarryOut(x101, b: x115, carry: x119)
+		let x122 = p256SumWithCarry(x103, b: x117, carry: x121)
+		let x123 = p256CarryOut(x103, b: x117, carry: x121)
+		let x124 = p256SumWithCarry(x105, b: x109, carry: x123)
+		let x125 = p256CarryOut(x105, b: x109, carry: x123)
+		let x126 = p256SumWithCarry(x107, b: x110, carry: x125)
+		let x127 = p256CarryOut(x107, b: x110, carry: x125)
+		let x128 = x127 + x108
+		let x129 = a3 * b3
+		let x130 = p256High(a3, b: b3)
+		let x131 = a3 * b2
+		let x132 = p256High(a3, b: b2)
+		let x133 = a3 * b1
+		let x134 = p256High(a3, b: b1)
+		let x135 = a3 * b0
+		let x136 = p256High(a3, b: b0)
+		let x137 = p256SumWithCarry(x136, b: x133, carry: p256Zero)
+		let x138 = p256CarryOut(x136, b: x133, carry: p256Zero)
+		let x139 = p256SumWithCarry(x134, b: x131, carry: x138)
+		let x140 = p256CarryOut(x134, b: x131, carry: x138)
+		let x141 = p256SumWithCarry(x132, b: x129, carry: x140)
+		let x142 = p256CarryOut(x132, b: x129, carry: x140)
+		let x143 = x142 + x130
+		let x144 = p256SumWithCarry(x120, b: x135, carry: p256Zero)
+		let x145 = p256CarryOut(x120, b: x135, carry: p256Zero)
+		let x146 = p256SumWithCarry(x122, b: x137, carry: x145)
+		let x147 = p256CarryOut(x122, b: x137, carry: x145)
+		let x148 = p256SumWithCarry(x124, b: x139, carry: x147)
+		let x149 = p256CarryOut(x124, b: x139, carry: x147)
+		let x150 = p256SumWithCarry(x126, b: x141, carry: x149)
+		let x151 = p256CarryOut(x126, b: x141, carry: x149)
+		let x152 = p256SumWithCarry(x128, b: x143, carry: x151)
+		let x153 = p256CarryOut(x128, b: x143, carry: x151)
+		let x154 = x144 * p256P3
+		let x155 = p256High(x144, b: p256P3)
+		let x156 = x144 * p256P1
+		let x157 = p256High(x144, b: p256P1)
+		let x158 = x144 * p256P0
+		let x159 = p256High(x144, b: p256P0)
+		let x160 = p256SumWithCarry(x159, b: x156, carry: p256Zero)
+		let x161 = p256CarryOut(x159, b: x156, carry: p256Zero)
+		let x162 = x161 + x157
+		let x164 = p256CarryOut(x144, b: x158, carry: p256Zero)
+		let x165 = p256SumWithCarry(x146, b: x160, carry: x164)
+		let x166 = p256CarryOut(x146, b: x160, carry: x164)
+		let x167 = p256SumWithCarry(x148, b: x162, carry: x166)
+		let x168 = p256CarryOut(x148, b: x162, carry: x166)
+		let x169 = p256SumWithCarry(x150, b: x154, carry: x168)
+		let x170 = p256CarryOut(x150, b: x154, carry: x168)
+		let x171 = p256SumWithCarry(x152, b: x155, carry: x170)
+		let x172 = p256CarryOut(x152, b: x155, carry: x170)
+		let x173 = x172 + x153
+		let x174 = p256DifferenceWithBorrow(x165, b: p256P0, borrow: p256Zero)
+		let x175 = p256BorrowOut(x165, b: p256P0, borrow: p256Zero)
+		let x176 = p256DifferenceWithBorrow(x167, b: p256P1, borrow: x175)
+		let x177 = p256BorrowOut(x167, b: p256P1, borrow: x175)
+		let x178 = p256DifferenceWithBorrow(x169, b: p256Zero, borrow: x177)
+		let x179 = p256BorrowOut(x169, b: p256Zero, borrow: x177)
+		let x180 = p256DifferenceWithBorrow(x171, b: p256P3, borrow: x179)
+		let x181 = p256BorrowOut(x171, b: p256P3, borrow: x179)
+		let x183 = p256BorrowOut(x173, b: p256Zero, borrow: x181)
+		let x184 = selectByMask(x174, replacement: x165, mask: x183 * p256AllOnes)
+		let x185 = selectByMask(x176, replacement: x167, mask: x183 * p256AllOnes)
+		let x186 = selectByMask(x178, replacement: x169, mask: x183 * p256AllOnes)
+		let x187 = selectByMask(x180, replacement: x171, mask: x183 * p256AllOnes)
+		let dstBase = try dst * p256WordCount otherwise panic("out of range")
+		workspaceLimbPut(ws, index: dstBase, value: x184)
+		workspaceLimbPut(ws, index: try dstBase + 1 otherwise panic("out of range"), value: x185)
+		workspaceLimbPut(ws, index: try dstBase + 2 otherwise panic("out of range"), value: x186)
+		workspaceLimbPut(ws, index: try dstBase + 3 otherwise panic("out of range"), value: x187)
+	end 'multiply'
 
-function p256FieldTriple(mutates ws WorkspaceLimbs, dst Count, a Count)
-	p256FieldAdd(ws, dst: p256DoubledSlot, a: a, b: a)
-	p256FieldAdd(ws, dst: dst, a: p256DoubledSlot, b: a)
-end 'p256FieldTriple'
+	// The square is a a / 2^256 mod p: fiat-crypto's p256Square, p256Mul's rows with a for b. It is not the
+	// multiplication with b = a, as n's square is: reading a's four words once leaves their registers free, and a square of p
+	// takes ~9% less time (the manual field bench), the complete doubling ~3% less.
+	function square(mutates ws WorkspaceLimbs, dst Count, a Count)
+		let aBase = try a * p256WordCount otherwise panic("out of range")
+		let a0 = workspaceLimbAt(ws, index: aBase)
+		let a1 = workspaceLimbAt(ws, index: try aBase + 1 otherwise panic("out of range"))
+		let a2 = workspaceLimbAt(ws, index: try aBase + 2 otherwise panic("out of range"))
+		let a3 = workspaceLimbAt(ws, index: try aBase + 3 otherwise panic("out of range"))
+		let x5 = a0 * a3
+		let x6 = p256High(a0, b: a3)
+		let x7 = a0 * a2
+		let x8 = p256High(a0, b: a2)
+		let x9 = a0 * a1
+		let x10 = p256High(a0, b: a1)
+		let x11 = a0 * a0
+		let x12 = p256High(a0, b: a0)
+		let x13 = p256SumWithCarry(x12, b: x9, carry: p256Zero)
+		let x14 = p256CarryOut(x12, b: x9, carry: p256Zero)
+		let x15 = p256SumWithCarry(x10, b: x7, carry: x14)
+		let x16 = p256CarryOut(x10, b: x7, carry: x14)
+		let x17 = p256SumWithCarry(x8, b: x5, carry: x16)
+		let x18 = p256CarryOut(x8, b: x5, carry: x16)
+		let x19 = x18 + x6
+		let x20 = x11 * p256P3
+		let x21 = p256High(x11, b: p256P3)
+		let x22 = x11 * p256P1
+		let x23 = p256High(x11, b: p256P1)
+		let x24 = x11 * p256P0
+		let x25 = p256High(x11, b: p256P0)
+		let x26 = p256SumWithCarry(x25, b: x22, carry: p256Zero)
+		let x27 = p256CarryOut(x25, b: x22, carry: p256Zero)
+		let x28 = x27 + x23
+		let x30 = p256CarryOut(x11, b: x24, carry: p256Zero)
+		let x31 = p256SumWithCarry(x13, b: x26, carry: x30)
+		let x32 = p256CarryOut(x13, b: x26, carry: x30)
+		let x33 = p256SumWithCarry(x15, b: x28, carry: x32)
+		let x34 = p256CarryOut(x15, b: x28, carry: x32)
+		let x35 = p256SumWithCarry(x17, b: x20, carry: x34)
+		let x36 = p256CarryOut(x17, b: x20, carry: x34)
+		let x37 = p256SumWithCarry(x19, b: x21, carry: x36)
+		let x38 = p256CarryOut(x19, b: x21, carry: x36)
+		let x39 = a1 * a3
+		let x40 = p256High(a1, b: a3)
+		let x41 = a1 * a2
+		let x42 = p256High(a1, b: a2)
+		let x43 = a1 * a1
+		let x44 = p256High(a1, b: a1)
+		let x45 = a1 * a0
+		let x46 = p256High(a1, b: a0)
+		let x47 = p256SumWithCarry(x46, b: x43, carry: p256Zero)
+		let x48 = p256CarryOut(x46, b: x43, carry: p256Zero)
+		let x49 = p256SumWithCarry(x44, b: x41, carry: x48)
+		let x50 = p256CarryOut(x44, b: x41, carry: x48)
+		let x51 = p256SumWithCarry(x42, b: x39, carry: x50)
+		let x52 = p256CarryOut(x42, b: x39, carry: x50)
+		let x53 = x52 + x40
+		let x54 = p256SumWithCarry(x31, b: x45, carry: p256Zero)
+		let x55 = p256CarryOut(x31, b: x45, carry: p256Zero)
+		let x56 = p256SumWithCarry(x33, b: x47, carry: x55)
+		let x57 = p256CarryOut(x33, b: x47, carry: x55)
+		let x58 = p256SumWithCarry(x35, b: x49, carry: x57)
+		let x59 = p256CarryOut(x35, b: x49, carry: x57)
+		let x60 = p256SumWithCarry(x37, b: x51, carry: x59)
+		let x61 = p256CarryOut(x37, b: x51, carry: x59)
+		let x62 = p256SumWithCarry(x38, b: x53, carry: x61)
+		let x63 = p256CarryOut(x38, b: x53, carry: x61)
+		let x64 = x54 * p256P3
+		let x65 = p256High(x54, b: p256P3)
+		let x66 = x54 * p256P1
+		let x67 = p256High(x54, b: p256P1)
+		let x68 = x54 * p256P0
+		let x69 = p256High(x54, b: p256P0)
+		let x70 = p256SumWithCarry(x69, b: x66, carry: p256Zero)
+		let x71 = p256CarryOut(x69, b: x66, carry: p256Zero)
+		let x72 = x71 + x67
+		let x74 = p256CarryOut(x54, b: x68, carry: p256Zero)
+		let x75 = p256SumWithCarry(x56, b: x70, carry: x74)
+		let x76 = p256CarryOut(x56, b: x70, carry: x74)
+		let x77 = p256SumWithCarry(x58, b: x72, carry: x76)
+		let x78 = p256CarryOut(x58, b: x72, carry: x76)
+		let x79 = p256SumWithCarry(x60, b: x64, carry: x78)
+		let x80 = p256CarryOut(x60, b: x64, carry: x78)
+		let x81 = p256SumWithCarry(x62, b: x65, carry: x80)
+		let x82 = p256CarryOut(x62, b: x65, carry: x80)
+		let x83 = x82 + x63
+		let x84 = a2 * a3
+		let x85 = p256High(a2, b: a3)
+		let x86 = a2 * a2
+		let x87 = p256High(a2, b: a2)
+		let x88 = a2 * a1
+		let x89 = p256High(a2, b: a1)
+		let x90 = a2 * a0
+		let x91 = p256High(a2, b: a0)
+		let x92 = p256SumWithCarry(x91, b: x88, carry: p256Zero)
+		let x93 = p256CarryOut(x91, b: x88, carry: p256Zero)
+		let x94 = p256SumWithCarry(x89, b: x86, carry: x93)
+		let x95 = p256CarryOut(x89, b: x86, carry: x93)
+		let x96 = p256SumWithCarry(x87, b: x84, carry: x95)
+		let x97 = p256CarryOut(x87, b: x84, carry: x95)
+		let x98 = x97 + x85
+		let x99 = p256SumWithCarry(x75, b: x90, carry: p256Zero)
+		let x100 = p256CarryOut(x75, b: x90, carry: p256Zero)
+		let x101 = p256SumWithCarry(x77, b: x92, carry: x100)
+		let x102 = p256CarryOut(x77, b: x92, carry: x100)
+		let x103 = p256SumWithCarry(x79, b: x94, carry: x102)
+		let x104 = p256CarryOut(x79, b: x94, carry: x102)
+		let x105 = p256SumWithCarry(x81, b: x96, carry: x104)
+		let x106 = p256CarryOut(x81, b: x96, carry: x104)
+		let x107 = p256SumWithCarry(x83, b: x98, carry: x106)
+		let x108 = p256CarryOut(x83, b: x98, carry: x106)
+		let x109 = x99 * p256P3
+		let x110 = p256High(x99, b: p256P3)
+		let x111 = x99 * p256P1
+		let x112 = p256High(x99, b: p256P1)
+		let x113 = x99 * p256P0
+		let x114 = p256High(x99, b: p256P0)
+		let x115 = p256SumWithCarry(x114, b: x111, carry: p256Zero)
+		let x116 = p256CarryOut(x114, b: x111, carry: p256Zero)
+		let x117 = x116 + x112
+		let x119 = p256CarryOut(x99, b: x113, carry: p256Zero)
+		let x120 = p256SumWithCarry(x101, b: x115, carry: x119)
+		let x121 = p256CarryOut(x101, b: x115, carry: x119)
+		let x122 = p256SumWithCarry(x103, b: x117, carry: x121)
+		let x123 = p256CarryOut(x103, b: x117, carry: x121)
+		let x124 = p256SumWithCarry(x105, b: x109, carry: x123)
+		let x125 = p256CarryOut(x105, b: x109, carry: x123)
+		let x126 = p256SumWithCarry(x107, b: x110, carry: x125)
+		let x127 = p256CarryOut(x107, b: x110, carry: x125)
+		let x128 = x127 + x108
+		let x129 = a3 * a3
+		let x130 = p256High(a3, b: a3)
+		let x131 = a3 * a2
+		let x132 = p256High(a3, b: a2)
+		let x133 = a3 * a1
+		let x134 = p256High(a3, b: a1)
+		let x135 = a3 * a0
+		let x136 = p256High(a3, b: a0)
+		let x137 = p256SumWithCarry(x136, b: x133, carry: p256Zero)
+		let x138 = p256CarryOut(x136, b: x133, carry: p256Zero)
+		let x139 = p256SumWithCarry(x134, b: x131, carry: x138)
+		let x140 = p256CarryOut(x134, b: x131, carry: x138)
+		let x141 = p256SumWithCarry(x132, b: x129, carry: x140)
+		let x142 = p256CarryOut(x132, b: x129, carry: x140)
+		let x143 = x142 + x130
+		let x144 = p256SumWithCarry(x120, b: x135, carry: p256Zero)
+		let x145 = p256CarryOut(x120, b: x135, carry: p256Zero)
+		let x146 = p256SumWithCarry(x122, b: x137, carry: x145)
+		let x147 = p256CarryOut(x122, b: x137, carry: x145)
+		let x148 = p256SumWithCarry(x124, b: x139, carry: x147)
+		let x149 = p256CarryOut(x124, b: x139, carry: x147)
+		let x150 = p256SumWithCarry(x126, b: x141, carry: x149)
+		let x151 = p256CarryOut(x126, b: x141, carry: x149)
+		let x152 = p256SumWithCarry(x128, b: x143, carry: x151)
+		let x153 = p256CarryOut(x128, b: x143, carry: x151)
+		let x154 = x144 * p256P3
+		let x155 = p256High(x144, b: p256P3)
+		let x156 = x144 * p256P1
+		let x157 = p256High(x144, b: p256P1)
+		let x158 = x144 * p256P0
+		let x159 = p256High(x144, b: p256P0)
+		let x160 = p256SumWithCarry(x159, b: x156, carry: p256Zero)
+		let x161 = p256CarryOut(x159, b: x156, carry: p256Zero)
+		let x162 = x161 + x157
+		let x164 = p256CarryOut(x144, b: x158, carry: p256Zero)
+		let x165 = p256SumWithCarry(x146, b: x160, carry: x164)
+		let x166 = p256CarryOut(x146, b: x160, carry: x164)
+		let x167 = p256SumWithCarry(x148, b: x162, carry: x166)
+		let x168 = p256CarryOut(x148, b: x162, carry: x166)
+		let x169 = p256SumWithCarry(x150, b: x154, carry: x168)
+		let x170 = p256CarryOut(x150, b: x154, carry: x168)
+		let x171 = p256SumWithCarry(x152, b: x155, carry: x170)
+		let x172 = p256CarryOut(x152, b: x155, carry: x170)
+		let x173 = x172 + x153
+		let x174 = p256DifferenceWithBorrow(x165, b: p256P0, borrow: p256Zero)
+		let x175 = p256BorrowOut(x165, b: p256P0, borrow: p256Zero)
+		let x176 = p256DifferenceWithBorrow(x167, b: p256P1, borrow: x175)
+		let x177 = p256BorrowOut(x167, b: p256P1, borrow: x175)
+		let x178 = p256DifferenceWithBorrow(x169, b: p256Zero, borrow: x177)
+		let x179 = p256BorrowOut(x169, b: p256Zero, borrow: x177)
+		let x180 = p256DifferenceWithBorrow(x171, b: p256P3, borrow: x179)
+		let x181 = p256BorrowOut(x171, b: p256P3, borrow: x179)
+		let x183 = p256BorrowOut(x173, b: p256Zero, borrow: x181)
+		let x184 = selectByMask(x174, replacement: x165, mask: x183 * p256AllOnes)
+		let x185 = selectByMask(x176, replacement: x167, mask: x183 * p256AllOnes)
+		let x186 = selectByMask(x178, replacement: x169, mask: x183 * p256AllOnes)
+		let x187 = selectByMask(x180, replacement: x171, mask: x183 * p256AllOnes)
+		let dstBase = try dst * p256WordCount otherwise panic("out of range")
+		workspaceLimbPut(ws, index: dstBase, value: x184)
+		workspaceLimbPut(ws, index: try dstBase + 1 otherwise panic("out of range"), value: x185)
+		workspaceLimbPut(ws, index: try dstBase + 2 otherwise panic("out of range"), value: x186)
+		workspaceLimbPut(ws, index: try dstBase + 3 otherwise panic("out of range"), value: x187)
+	end 'square'
 
-function p256OrderAdd(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
-	p256AddModulo(ws, dst: dst, a: a, b: b, q0: p256N0, q1: p256N1, q2: p256N2, q3: p256N3)
-end 'p256OrderAdd'
+	function add(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
+		p256AddModulo(ws, dst: dst, a: a, b: b, q0: p256P0, q1: p256P1, q2: p256Zero, q3: p256P3)
+	end 'add'
 
-function p256OrderSubtract(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
-	p256SubtractModulo(ws, dst: dst, a: a, b: b, q0: p256N0, q1: p256N1, q2: p256N2, q3: p256N3)
-end 'p256OrderSubtract'
+	function subtract(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
+		p256SubtractModulo(ws, dst: dst, a: a, b: b, q0: p256P0, q1: p256P1, q2: p256Zero, q3: p256P3)
+	end 'subtract'
 
-// p256FieldMultiply is a b / 2^256 mod p, in the rows of Go's pure-Go P-256 (fiat-crypto's p256Mul, nistec/fiat/p256_fiat64.go,
-// the names its own): for each word of a, its products with b's words added along the row, each carry into the next
-// word's sum, then the multiple of p that clears the lowest word added the same way and the row shifted down a word; at the
-// end p subtracted where that does not borrow. p's lowest word is all ones and its third 0, so each reduction row takes
-// three products.
-function p256FieldMultiply(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
-	let aBase = try a * p256WordCount otherwise panic("out of range")
-	let a0 = workspaceLimbAt(ws, index: aBase)
-	let a1 = workspaceLimbAt(ws, index: try aBase + 1 otherwise panic("out of range"))
-	let a2 = workspaceLimbAt(ws, index: try aBase + 2 otherwise panic("out of range"))
-	let a3 = workspaceLimbAt(ws, index: try aBase + 3 otherwise panic("out of range"))
-	let bBase = try b * p256WordCount otherwise panic("out of range")
-	let b0 = workspaceLimbAt(ws, index: bBase)
-	let b1 = workspaceLimbAt(ws, index: try bBase + 1 otherwise panic("out of range"))
-	let b2 = workspaceLimbAt(ws, index: try bBase + 2 otherwise panic("out of range"))
-	let b3 = workspaceLimbAt(ws, index: try bBase + 3 otherwise panic("out of range"))
-	let x5 = a0 * b3
-	let x6 = p256High(a0, b: b3)
-	let x7 = a0 * b2
-	let x8 = p256High(a0, b: b2)
-	let x9 = a0 * b1
-	let x10 = p256High(a0, b: b1)
-	let x11 = a0 * b0
-	let x12 = p256High(a0, b: b0)
-	let x13 = p256SumWithCarry(x12, b: x9, carry: p256Zero)
-	let x14 = p256CarryOut(x12, b: x9, carry: p256Zero)
-	let x15 = p256SumWithCarry(x10, b: x7, carry: x14)
-	let x16 = p256CarryOut(x10, b: x7, carry: x14)
-	let x17 = p256SumWithCarry(x8, b: x5, carry: x16)
-	let x18 = p256CarryOut(x8, b: x5, carry: x16)
-	let x19 = x18 + x6
-	let x20 = x11 * p256P3
-	let x21 = p256High(x11, b: p256P3)
-	let x22 = x11 * p256P1
-	let x23 = p256High(x11, b: p256P1)
-	let x24 = x11 * p256P0
-	let x25 = p256High(x11, b: p256P0)
-	let x26 = p256SumWithCarry(x25, b: x22, carry: p256Zero)
-	let x27 = p256CarryOut(x25, b: x22, carry: p256Zero)
-	let x28 = x27 + x23
-	let x30 = p256CarryOut(x11, b: x24, carry: p256Zero)
-	let x31 = p256SumWithCarry(x13, b: x26, carry: x30)
-	let x32 = p256CarryOut(x13, b: x26, carry: x30)
-	let x33 = p256SumWithCarry(x15, b: x28, carry: x32)
-	let x34 = p256CarryOut(x15, b: x28, carry: x32)
-	let x35 = p256SumWithCarry(x17, b: x20, carry: x34)
-	let x36 = p256CarryOut(x17, b: x20, carry: x34)
-	let x37 = p256SumWithCarry(x19, b: x21, carry: x36)
-	let x38 = p256CarryOut(x19, b: x21, carry: x36)
-	let x39 = a1 * b3
-	let x40 = p256High(a1, b: b3)
-	let x41 = a1 * b2
-	let x42 = p256High(a1, b: b2)
-	let x43 = a1 * b1
-	let x44 = p256High(a1, b: b1)
-	let x45 = a1 * b0
-	let x46 = p256High(a1, b: b0)
-	let x47 = p256SumWithCarry(x46, b: x43, carry: p256Zero)
-	let x48 = p256CarryOut(x46, b: x43, carry: p256Zero)
-	let x49 = p256SumWithCarry(x44, b: x41, carry: x48)
-	let x50 = p256CarryOut(x44, b: x41, carry: x48)
-	let x51 = p256SumWithCarry(x42, b: x39, carry: x50)
-	let x52 = p256CarryOut(x42, b: x39, carry: x50)
-	let x53 = x52 + x40
-	let x54 = p256SumWithCarry(x31, b: x45, carry: p256Zero)
-	let x55 = p256CarryOut(x31, b: x45, carry: p256Zero)
-	let x56 = p256SumWithCarry(x33, b: x47, carry: x55)
-	let x57 = p256CarryOut(x33, b: x47, carry: x55)
-	let x58 = p256SumWithCarry(x35, b: x49, carry: x57)
-	let x59 = p256CarryOut(x35, b: x49, carry: x57)
-	let x60 = p256SumWithCarry(x37, b: x51, carry: x59)
-	let x61 = p256CarryOut(x37, b: x51, carry: x59)
-	let x62 = p256SumWithCarry(x38, b: x53, carry: x61)
-	let x63 = p256CarryOut(x38, b: x53, carry: x61)
-	let x64 = x54 * p256P3
-	let x65 = p256High(x54, b: p256P3)
-	let x66 = x54 * p256P1
-	let x67 = p256High(x54, b: p256P1)
-	let x68 = x54 * p256P0
-	let x69 = p256High(x54, b: p256P0)
-	let x70 = p256SumWithCarry(x69, b: x66, carry: p256Zero)
-	let x71 = p256CarryOut(x69, b: x66, carry: p256Zero)
-	let x72 = x71 + x67
-	let x74 = p256CarryOut(x54, b: x68, carry: p256Zero)
-	let x75 = p256SumWithCarry(x56, b: x70, carry: x74)
-	let x76 = p256CarryOut(x56, b: x70, carry: x74)
-	let x77 = p256SumWithCarry(x58, b: x72, carry: x76)
-	let x78 = p256CarryOut(x58, b: x72, carry: x76)
-	let x79 = p256SumWithCarry(x60, b: x64, carry: x78)
-	let x80 = p256CarryOut(x60, b: x64, carry: x78)
-	let x81 = p256SumWithCarry(x62, b: x65, carry: x80)
-	let x82 = p256CarryOut(x62, b: x65, carry: x80)
-	let x83 = x82 + x63
-	let x84 = a2 * b3
-	let x85 = p256High(a2, b: b3)
-	let x86 = a2 * b2
-	let x87 = p256High(a2, b: b2)
-	let x88 = a2 * b1
-	let x89 = p256High(a2, b: b1)
-	let x90 = a2 * b0
-	let x91 = p256High(a2, b: b0)
-	let x92 = p256SumWithCarry(x91, b: x88, carry: p256Zero)
-	let x93 = p256CarryOut(x91, b: x88, carry: p256Zero)
-	let x94 = p256SumWithCarry(x89, b: x86, carry: x93)
-	let x95 = p256CarryOut(x89, b: x86, carry: x93)
-	let x96 = p256SumWithCarry(x87, b: x84, carry: x95)
-	let x97 = p256CarryOut(x87, b: x84, carry: x95)
-	let x98 = x97 + x85
-	let x99 = p256SumWithCarry(x75, b: x90, carry: p256Zero)
-	let x100 = p256CarryOut(x75, b: x90, carry: p256Zero)
-	let x101 = p256SumWithCarry(x77, b: x92, carry: x100)
-	let x102 = p256CarryOut(x77, b: x92, carry: x100)
-	let x103 = p256SumWithCarry(x79, b: x94, carry: x102)
-	let x104 = p256CarryOut(x79, b: x94, carry: x102)
-	let x105 = p256SumWithCarry(x81, b: x96, carry: x104)
-	let x106 = p256CarryOut(x81, b: x96, carry: x104)
-	let x107 = p256SumWithCarry(x83, b: x98, carry: x106)
-	let x108 = p256CarryOut(x83, b: x98, carry: x106)
-	let x109 = x99 * p256P3
-	let x110 = p256High(x99, b: p256P3)
-	let x111 = x99 * p256P1
-	let x112 = p256High(x99, b: p256P1)
-	let x113 = x99 * p256P0
-	let x114 = p256High(x99, b: p256P0)
-	let x115 = p256SumWithCarry(x114, b: x111, carry: p256Zero)
-	let x116 = p256CarryOut(x114, b: x111, carry: p256Zero)
-	let x117 = x116 + x112
-	let x119 = p256CarryOut(x99, b: x113, carry: p256Zero)
-	let x120 = p256SumWithCarry(x101, b: x115, carry: x119)
-	let x121 = p256CarryOut(x101, b: x115, carry: x119)
-	let x122 = p256SumWithCarry(x103, b: x117, carry: x121)
-	let x123 = p256CarryOut(x103, b: x117, carry: x121)
-	let x124 = p256SumWithCarry(x105, b: x109, carry: x123)
-	let x125 = p256CarryOut(x105, b: x109, carry: x123)
-	let x126 = p256SumWithCarry(x107, b: x110, carry: x125)
-	let x127 = p256CarryOut(x107, b: x110, carry: x125)
-	let x128 = x127 + x108
-	let x129 = a3 * b3
-	let x130 = p256High(a3, b: b3)
-	let x131 = a3 * b2
-	let x132 = p256High(a3, b: b2)
-	let x133 = a3 * b1
-	let x134 = p256High(a3, b: b1)
-	let x135 = a3 * b0
-	let x136 = p256High(a3, b: b0)
-	let x137 = p256SumWithCarry(x136, b: x133, carry: p256Zero)
-	let x138 = p256CarryOut(x136, b: x133, carry: p256Zero)
-	let x139 = p256SumWithCarry(x134, b: x131, carry: x138)
-	let x140 = p256CarryOut(x134, b: x131, carry: x138)
-	let x141 = p256SumWithCarry(x132, b: x129, carry: x140)
-	let x142 = p256CarryOut(x132, b: x129, carry: x140)
-	let x143 = x142 + x130
-	let x144 = p256SumWithCarry(x120, b: x135, carry: p256Zero)
-	let x145 = p256CarryOut(x120, b: x135, carry: p256Zero)
-	let x146 = p256SumWithCarry(x122, b: x137, carry: x145)
-	let x147 = p256CarryOut(x122, b: x137, carry: x145)
-	let x148 = p256SumWithCarry(x124, b: x139, carry: x147)
-	let x149 = p256CarryOut(x124, b: x139, carry: x147)
-	let x150 = p256SumWithCarry(x126, b: x141, carry: x149)
-	let x151 = p256CarryOut(x126, b: x141, carry: x149)
-	let x152 = p256SumWithCarry(x128, b: x143, carry: x151)
-	let x153 = p256CarryOut(x128, b: x143, carry: x151)
-	let x154 = x144 * p256P3
-	let x155 = p256High(x144, b: p256P3)
-	let x156 = x144 * p256P1
-	let x157 = p256High(x144, b: p256P1)
-	let x158 = x144 * p256P0
-	let x159 = p256High(x144, b: p256P0)
-	let x160 = p256SumWithCarry(x159, b: x156, carry: p256Zero)
-	let x161 = p256CarryOut(x159, b: x156, carry: p256Zero)
-	let x162 = x161 + x157
-	let x164 = p256CarryOut(x144, b: x158, carry: p256Zero)
-	let x165 = p256SumWithCarry(x146, b: x160, carry: x164)
-	let x166 = p256CarryOut(x146, b: x160, carry: x164)
-	let x167 = p256SumWithCarry(x148, b: x162, carry: x166)
-	let x168 = p256CarryOut(x148, b: x162, carry: x166)
-	let x169 = p256SumWithCarry(x150, b: x154, carry: x168)
-	let x170 = p256CarryOut(x150, b: x154, carry: x168)
-	let x171 = p256SumWithCarry(x152, b: x155, carry: x170)
-	let x172 = p256CarryOut(x152, b: x155, carry: x170)
-	let x173 = x172 + x153
-	let x174 = p256DifferenceWithBorrow(x165, b: p256P0, borrow: p256Zero)
-	let x175 = p256BorrowOut(x165, b: p256P0, borrow: p256Zero)
-	let x176 = p256DifferenceWithBorrow(x167, b: p256P1, borrow: x175)
-	let x177 = p256BorrowOut(x167, b: p256P1, borrow: x175)
-	let x178 = p256DifferenceWithBorrow(x169, b: p256Zero, borrow: x177)
-	let x179 = p256BorrowOut(x169, b: p256Zero, borrow: x177)
-	let x180 = p256DifferenceWithBorrow(x171, b: p256P3, borrow: x179)
-	let x181 = p256BorrowOut(x171, b: p256P3, borrow: x179)
-	let x183 = p256BorrowOut(x173, b: p256Zero, borrow: x181)
-	let x184 = selectByMask(x174, replacement: x165, mask: x183 * p256AllOnes)
-	let x185 = selectByMask(x176, replacement: x167, mask: x183 * p256AllOnes)
-	let x186 = selectByMask(x178, replacement: x169, mask: x183 * p256AllOnes)
-	let x187 = selectByMask(x180, replacement: x171, mask: x183 * p256AllOnes)
-	let dstBase = try dst * p256WordCount otherwise panic("out of range")
-	workspaceLimbPut(ws, index: dstBase, value: x184)
-	workspaceLimbPut(ws, index: try dstBase + 1 otherwise panic("out of range"), value: x185)
-	workspaceLimbPut(ws, index: try dstBase + 2 otherwise panic("out of range"), value: x186)
-	workspaceLimbPut(ws, index: try dstBase + 3 otherwise panic("out of range"), value: x187)
-end 'p256FieldMultiply'
+	function triple(mutates ws WorkspaceLimbs, dst Count, a Count)
+		add(ws, dst: p256DoubledSlot, a: a, b: a)
+		add(ws, dst: dst, a: p256DoubledSlot, b: a)
+	end 'triple'
 
-// p256FieldSquare is a a / 2^256 mod p: fiat-crypto's p256Square, p256Mul's rows with a for b. It is not the
-// multiplication with b = a, as n's square is: reading a's four words once leaves their registers free, and a square of p
-// takes ~9% less time (the manual field bench), the complete doubling ~3% less.
-function p256FieldSquare(mutates ws WorkspaceLimbs, dst Count, a Count)
-	let aBase = try a * p256WordCount otherwise panic("out of range")
-	let a0 = workspaceLimbAt(ws, index: aBase)
-	let a1 = workspaceLimbAt(ws, index: try aBase + 1 otherwise panic("out of range"))
-	let a2 = workspaceLimbAt(ws, index: try aBase + 2 otherwise panic("out of range"))
-	let a3 = workspaceLimbAt(ws, index: try aBase + 3 otherwise panic("out of range"))
-	let x5 = a0 * a3
-	let x6 = p256High(a0, b: a3)
-	let x7 = a0 * a2
-	let x8 = p256High(a0, b: a2)
-	let x9 = a0 * a1
-	let x10 = p256High(a0, b: a1)
-	let x11 = a0 * a0
-	let x12 = p256High(a0, b: a0)
-	let x13 = p256SumWithCarry(x12, b: x9, carry: p256Zero)
-	let x14 = p256CarryOut(x12, b: x9, carry: p256Zero)
-	let x15 = p256SumWithCarry(x10, b: x7, carry: x14)
-	let x16 = p256CarryOut(x10, b: x7, carry: x14)
-	let x17 = p256SumWithCarry(x8, b: x5, carry: x16)
-	let x18 = p256CarryOut(x8, b: x5, carry: x16)
-	let x19 = x18 + x6
-	let x20 = x11 * p256P3
-	let x21 = p256High(x11, b: p256P3)
-	let x22 = x11 * p256P1
-	let x23 = p256High(x11, b: p256P1)
-	let x24 = x11 * p256P0
-	let x25 = p256High(x11, b: p256P0)
-	let x26 = p256SumWithCarry(x25, b: x22, carry: p256Zero)
-	let x27 = p256CarryOut(x25, b: x22, carry: p256Zero)
-	let x28 = x27 + x23
-	let x30 = p256CarryOut(x11, b: x24, carry: p256Zero)
-	let x31 = p256SumWithCarry(x13, b: x26, carry: x30)
-	let x32 = p256CarryOut(x13, b: x26, carry: x30)
-	let x33 = p256SumWithCarry(x15, b: x28, carry: x32)
-	let x34 = p256CarryOut(x15, b: x28, carry: x32)
-	let x35 = p256SumWithCarry(x17, b: x20, carry: x34)
-	let x36 = p256CarryOut(x17, b: x20, carry: x34)
-	let x37 = p256SumWithCarry(x19, b: x21, carry: x36)
-	let x38 = p256CarryOut(x19, b: x21, carry: x36)
-	let x39 = a1 * a3
-	let x40 = p256High(a1, b: a3)
-	let x41 = a1 * a2
-	let x42 = p256High(a1, b: a2)
-	let x43 = a1 * a1
-	let x44 = p256High(a1, b: a1)
-	let x45 = a1 * a0
-	let x46 = p256High(a1, b: a0)
-	let x47 = p256SumWithCarry(x46, b: x43, carry: p256Zero)
-	let x48 = p256CarryOut(x46, b: x43, carry: p256Zero)
-	let x49 = p256SumWithCarry(x44, b: x41, carry: x48)
-	let x50 = p256CarryOut(x44, b: x41, carry: x48)
-	let x51 = p256SumWithCarry(x42, b: x39, carry: x50)
-	let x52 = p256CarryOut(x42, b: x39, carry: x50)
-	let x53 = x52 + x40
-	let x54 = p256SumWithCarry(x31, b: x45, carry: p256Zero)
-	let x55 = p256CarryOut(x31, b: x45, carry: p256Zero)
-	let x56 = p256SumWithCarry(x33, b: x47, carry: x55)
-	let x57 = p256CarryOut(x33, b: x47, carry: x55)
-	let x58 = p256SumWithCarry(x35, b: x49, carry: x57)
-	let x59 = p256CarryOut(x35, b: x49, carry: x57)
-	let x60 = p256SumWithCarry(x37, b: x51, carry: x59)
-	let x61 = p256CarryOut(x37, b: x51, carry: x59)
-	let x62 = p256SumWithCarry(x38, b: x53, carry: x61)
-	let x63 = p256CarryOut(x38, b: x53, carry: x61)
-	let x64 = x54 * p256P3
-	let x65 = p256High(x54, b: p256P3)
-	let x66 = x54 * p256P1
-	let x67 = p256High(x54, b: p256P1)
-	let x68 = x54 * p256P0
-	let x69 = p256High(x54, b: p256P0)
-	let x70 = p256SumWithCarry(x69, b: x66, carry: p256Zero)
-	let x71 = p256CarryOut(x69, b: x66, carry: p256Zero)
-	let x72 = x71 + x67
-	let x74 = p256CarryOut(x54, b: x68, carry: p256Zero)
-	let x75 = p256SumWithCarry(x56, b: x70, carry: x74)
-	let x76 = p256CarryOut(x56, b: x70, carry: x74)
-	let x77 = p256SumWithCarry(x58, b: x72, carry: x76)
-	let x78 = p256CarryOut(x58, b: x72, carry: x76)
-	let x79 = p256SumWithCarry(x60, b: x64, carry: x78)
-	let x80 = p256CarryOut(x60, b: x64, carry: x78)
-	let x81 = p256SumWithCarry(x62, b: x65, carry: x80)
-	let x82 = p256CarryOut(x62, b: x65, carry: x80)
-	let x83 = x82 + x63
-	let x84 = a2 * a3
-	let x85 = p256High(a2, b: a3)
-	let x86 = a2 * a2
-	let x87 = p256High(a2, b: a2)
-	let x88 = a2 * a1
-	let x89 = p256High(a2, b: a1)
-	let x90 = a2 * a0
-	let x91 = p256High(a2, b: a0)
-	let x92 = p256SumWithCarry(x91, b: x88, carry: p256Zero)
-	let x93 = p256CarryOut(x91, b: x88, carry: p256Zero)
-	let x94 = p256SumWithCarry(x89, b: x86, carry: x93)
-	let x95 = p256CarryOut(x89, b: x86, carry: x93)
-	let x96 = p256SumWithCarry(x87, b: x84, carry: x95)
-	let x97 = p256CarryOut(x87, b: x84, carry: x95)
-	let x98 = x97 + x85
-	let x99 = p256SumWithCarry(x75, b: x90, carry: p256Zero)
-	let x100 = p256CarryOut(x75, b: x90, carry: p256Zero)
-	let x101 = p256SumWithCarry(x77, b: x92, carry: x100)
-	let x102 = p256CarryOut(x77, b: x92, carry: x100)
-	let x103 = p256SumWithCarry(x79, b: x94, carry: x102)
-	let x104 = p256CarryOut(x79, b: x94, carry: x102)
-	let x105 = p256SumWithCarry(x81, b: x96, carry: x104)
-	let x106 = p256CarryOut(x81, b: x96, carry: x104)
-	let x107 = p256SumWithCarry(x83, b: x98, carry: x106)
-	let x108 = p256CarryOut(x83, b: x98, carry: x106)
-	let x109 = x99 * p256P3
-	let x110 = p256High(x99, b: p256P3)
-	let x111 = x99 * p256P1
-	let x112 = p256High(x99, b: p256P1)
-	let x113 = x99 * p256P0
-	let x114 = p256High(x99, b: p256P0)
-	let x115 = p256SumWithCarry(x114, b: x111, carry: p256Zero)
-	let x116 = p256CarryOut(x114, b: x111, carry: p256Zero)
-	let x117 = x116 + x112
-	let x119 = p256CarryOut(x99, b: x113, carry: p256Zero)
-	let x120 = p256SumWithCarry(x101, b: x115, carry: x119)
-	let x121 = p256CarryOut(x101, b: x115, carry: x119)
-	let x122 = p256SumWithCarry(x103, b: x117, carry: x121)
-	let x123 = p256CarryOut(x103, b: x117, carry: x121)
-	let x124 = p256SumWithCarry(x105, b: x109, carry: x123)
-	let x125 = p256CarryOut(x105, b: x109, carry: x123)
-	let x126 = p256SumWithCarry(x107, b: x110, carry: x125)
-	let x127 = p256CarryOut(x107, b: x110, carry: x125)
-	let x128 = x127 + x108
-	let x129 = a3 * a3
-	let x130 = p256High(a3, b: a3)
-	let x131 = a3 * a2
-	let x132 = p256High(a3, b: a2)
-	let x133 = a3 * a1
-	let x134 = p256High(a3, b: a1)
-	let x135 = a3 * a0
-	let x136 = p256High(a3, b: a0)
-	let x137 = p256SumWithCarry(x136, b: x133, carry: p256Zero)
-	let x138 = p256CarryOut(x136, b: x133, carry: p256Zero)
-	let x139 = p256SumWithCarry(x134, b: x131, carry: x138)
-	let x140 = p256CarryOut(x134, b: x131, carry: x138)
-	let x141 = p256SumWithCarry(x132, b: x129, carry: x140)
-	let x142 = p256CarryOut(x132, b: x129, carry: x140)
-	let x143 = x142 + x130
-	let x144 = p256SumWithCarry(x120, b: x135, carry: p256Zero)
-	let x145 = p256CarryOut(x120, b: x135, carry: p256Zero)
-	let x146 = p256SumWithCarry(x122, b: x137, carry: x145)
-	let x147 = p256CarryOut(x122, b: x137, carry: x145)
-	let x148 = p256SumWithCarry(x124, b: x139, carry: x147)
-	let x149 = p256CarryOut(x124, b: x139, carry: x147)
-	let x150 = p256SumWithCarry(x126, b: x141, carry: x149)
-	let x151 = p256CarryOut(x126, b: x141, carry: x149)
-	let x152 = p256SumWithCarry(x128, b: x143, carry: x151)
-	let x153 = p256CarryOut(x128, b: x143, carry: x151)
-	let x154 = x144 * p256P3
-	let x155 = p256High(x144, b: p256P3)
-	let x156 = x144 * p256P1
-	let x157 = p256High(x144, b: p256P1)
-	let x158 = x144 * p256P0
-	let x159 = p256High(x144, b: p256P0)
-	let x160 = p256SumWithCarry(x159, b: x156, carry: p256Zero)
-	let x161 = p256CarryOut(x159, b: x156, carry: p256Zero)
-	let x162 = x161 + x157
-	let x164 = p256CarryOut(x144, b: x158, carry: p256Zero)
-	let x165 = p256SumWithCarry(x146, b: x160, carry: x164)
-	let x166 = p256CarryOut(x146, b: x160, carry: x164)
-	let x167 = p256SumWithCarry(x148, b: x162, carry: x166)
-	let x168 = p256CarryOut(x148, b: x162, carry: x166)
-	let x169 = p256SumWithCarry(x150, b: x154, carry: x168)
-	let x170 = p256CarryOut(x150, b: x154, carry: x168)
-	let x171 = p256SumWithCarry(x152, b: x155, carry: x170)
-	let x172 = p256CarryOut(x152, b: x155, carry: x170)
-	let x173 = x172 + x153
-	let x174 = p256DifferenceWithBorrow(x165, b: p256P0, borrow: p256Zero)
-	let x175 = p256BorrowOut(x165, b: p256P0, borrow: p256Zero)
-	let x176 = p256DifferenceWithBorrow(x167, b: p256P1, borrow: x175)
-	let x177 = p256BorrowOut(x167, b: p256P1, borrow: x175)
-	let x178 = p256DifferenceWithBorrow(x169, b: p256Zero, borrow: x177)
-	let x179 = p256BorrowOut(x169, b: p256Zero, borrow: x177)
-	let x180 = p256DifferenceWithBorrow(x171, b: p256P3, borrow: x179)
-	let x181 = p256BorrowOut(x171, b: p256P3, borrow: x179)
-	let x183 = p256BorrowOut(x173, b: p256Zero, borrow: x181)
-	let x184 = selectByMask(x174, replacement: x165, mask: x183 * p256AllOnes)
-	let x185 = selectByMask(x176, replacement: x167, mask: x183 * p256AllOnes)
-	let x186 = selectByMask(x178, replacement: x169, mask: x183 * p256AllOnes)
-	let x187 = selectByMask(x180, replacement: x171, mask: x183 * p256AllOnes)
-	let dstBase = try dst * p256WordCount otherwise panic("out of range")
-	workspaceLimbPut(ws, index: dstBase, value: x184)
-	workspaceLimbPut(ws, index: try dstBase + 1 otherwise panic("out of range"), value: x185)
-	workspaceLimbPut(ws, index: try dstBase + 2 otherwise panic("out of range"), value: x186)
-	workspaceLimbPut(ws, index: try dstBase + 3 otherwise panic("out of range"), value: x187)
-end 'p256FieldSquare'
+	// The inverse is a^(p - 2), 1/a for a not 0 and 0 for 0: Go's chain of 255 squarings and 12 multiplications.
+	function invert(mutates ws WorkspaceLimbs, dst Count, a Count)
+		let x11 = p256Inverse11
+		let x111 = p256Inverse111
+		let x111111 = p256Inverse1111
+		let x15 = p256Inverse10101
+		let x16 = p256Inverse101111
+		let running = p256InverseRunning
+		square(ws, dst: running, a: a)
+		multiply(ws, dst: x11, a: running, b: a)
+		square(ws, dst: running, a: x11)
+		multiply(ws, dst: x111, a: running, b: a)
+		squareTimes(ws, field: self, dst: running, a: x111, times: 3)
+		multiply(ws, dst: x111111, a: x111, b: running)
+		squareTimes(ws, field: self, dst: running, a: x111111, times: 6)
+		multiply(ws, dst: running, a: running, b: x111111)
+		squareTimes(ws, field: self, dst: running, a: running, times: 3)
+		multiply(ws, dst: x15, a: running, b: x111)
+		square(ws, dst: running, a: x15)
+		multiply(ws, dst: x16, a: running, b: a)
+		squareTimes(ws, field: self, dst: running, a: x16, times: 16)
+		multiply(ws, dst: running, a: running, b: x16)
+		squareTimes(ws, field: self, dst: running, a: running, times: 15)
+		multiply(ws, dst: x111111, a: x15, b: running)
+		squareTimes(ws, field: self, dst: running, a: running, times: 17)
+		multiply(ws, dst: running, a: running, b: a)
+		squareTimes(ws, field: self, dst: running, a: running, times: 143)
+		multiply(ws, dst: running, a: running, b: x111111)
+		squareTimes(ws, field: self, dst: running, a: running, times: 47)
+		multiply(ws, dst: running, a: x111111, b: running)
+		squareTimes(ws, field: self, dst: running, a: running, times: 2)
+		multiply(ws, dst: dst, a: running, b: a)
+	end 'invert'
+end 'P256Prime'
 
-// p256OrderMultiply is a b / 2^256 mod n, n the order of the group, in the same word-by-word rows as p256FieldMultiply
-// (Go has no fiat file for n): each row of a's word by b's words added along the row, then the multiple m n that clears
-// the lowest word, m that word times -1/n mod 2^64, its four products added the same way, and the row shifted down a
-// word; at the end n subtracted where that does not borrow. A square of n is this with b = a, as fiat-crypto's
-// p256Square is p256Mul: n's squares are an inversion's alone, where a square of its own saves no measurable time.
-function p256OrderMultiply(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
-	let aBase = try a * p256WordCount otherwise panic("out of range")
-	let a0 = workspaceLimbAt(ws, index: aBase)
-	let a1 = workspaceLimbAt(ws, index: try aBase + 1 otherwise panic("out of range"))
-	let a2 = workspaceLimbAt(ws, index: try aBase + 2 otherwise panic("out of range"))
-	let a3 = workspaceLimbAt(ws, index: try aBase + 3 otherwise panic("out of range"))
-	let bBase = try b * p256WordCount otherwise panic("out of range")
-	let b0 = workspaceLimbAt(ws, index: bBase)
-	let b1 = workspaceLimbAt(ws, index: try bBase + 1 otherwise panic("out of range"))
-	let b2 = workspaceLimbAt(ws, index: try bBase + 2 otherwise panic("out of range"))
-	let b3 = workspaceLimbAt(ws, index: try bBase + 3 otherwise panic("out of range"))
-	let x1 = a0 * b3
-	let x2 = p256High(a0, b: b3)
-	let x3 = a0 * b2
-	let x4 = p256High(a0, b: b2)
-	let x5 = a0 * b1
-	let x6 = p256High(a0, b: b1)
-	let x7 = a0 * b0
-	let x8 = p256High(a0, b: b0)
-	let x9 = p256SumWithCarry(x8, b: x5, carry: p256Zero)
-	let x10 = p256CarryOut(x8, b: x5, carry: p256Zero)
-	let x11 = p256SumWithCarry(x6, b: x3, carry: x10)
-	let x12 = p256CarryOut(x6, b: x3, carry: x10)
-	let x13 = p256SumWithCarry(x4, b: x1, carry: x12)
-	let x14 = p256CarryOut(x4, b: x1, carry: x12)
-	let x15 = x14 + x2
-	let x16 = x7 * p256NInverse
-	let x17 = x16 * p256N3
-	let x18 = p256High(x16, b: p256N3)
-	let x19 = x16 * p256N2
-	let x20 = p256High(x16, b: p256N2)
-	let x21 = x16 * p256N1
-	let x22 = p256High(x16, b: p256N1)
-	let x23 = x16 * p256N0
-	let x24 = p256High(x16, b: p256N0)
-	let x25 = p256SumWithCarry(x24, b: x21, carry: p256Zero)
-	let x26 = p256CarryOut(x24, b: x21, carry: p256Zero)
-	let x27 = p256SumWithCarry(x22, b: x19, carry: x26)
-	let x28 = p256CarryOut(x22, b: x19, carry: x26)
-	let x29 = p256SumWithCarry(x20, b: x17, carry: x28)
-	let x30 = p256CarryOut(x20, b: x17, carry: x28)
-	let x31 = x30 + x18
-	let x33 = p256CarryOut(x7, b: x23, carry: p256Zero)
-	let x34 = p256SumWithCarry(x9, b: x25, carry: x33)
-	let x35 = p256CarryOut(x9, b: x25, carry: x33)
-	let x36 = p256SumWithCarry(x11, b: x27, carry: x35)
-	let x37 = p256CarryOut(x11, b: x27, carry: x35)
-	let x38 = p256SumWithCarry(x13, b: x29, carry: x37)
-	let x39 = p256CarryOut(x13, b: x29, carry: x37)
-	let x40 = p256SumWithCarry(x15, b: x31, carry: x39)
-	let x41 = p256CarryOut(x15, b: x31, carry: x39)
-	let x42 = a1 * b3
-	let x43 = p256High(a1, b: b3)
-	let x44 = a1 * b2
-	let x45 = p256High(a1, b: b2)
-	let x46 = a1 * b1
-	let x47 = p256High(a1, b: b1)
-	let x48 = a1 * b0
-	let x49 = p256High(a1, b: b0)
-	let x50 = p256SumWithCarry(x49, b: x46, carry: p256Zero)
-	let x51 = p256CarryOut(x49, b: x46, carry: p256Zero)
-	let x52 = p256SumWithCarry(x47, b: x44, carry: x51)
-	let x53 = p256CarryOut(x47, b: x44, carry: x51)
-	let x54 = p256SumWithCarry(x45, b: x42, carry: x53)
-	let x55 = p256CarryOut(x45, b: x42, carry: x53)
-	let x56 = x55 + x43
-	let x57 = p256SumWithCarry(x34, b: x48, carry: p256Zero)
-	let x58 = p256CarryOut(x34, b: x48, carry: p256Zero)
-	let x59 = p256SumWithCarry(x36, b: x50, carry: x58)
-	let x60 = p256CarryOut(x36, b: x50, carry: x58)
-	let x61 = p256SumWithCarry(x38, b: x52, carry: x60)
-	let x62 = p256CarryOut(x38, b: x52, carry: x60)
-	let x63 = p256SumWithCarry(x40, b: x54, carry: x62)
-	let x64 = p256CarryOut(x40, b: x54, carry: x62)
-	let x65 = p256SumWithCarry(x41, b: x56, carry: x64)
-	let x66 = p256CarryOut(x41, b: x56, carry: x64)
-	let x67 = x57 * p256NInverse
-	let x68 = x67 * p256N3
-	let x69 = p256High(x67, b: p256N3)
-	let x70 = x67 * p256N2
-	let x71 = p256High(x67, b: p256N2)
-	let x72 = x67 * p256N1
-	let x73 = p256High(x67, b: p256N1)
-	let x74 = x67 * p256N0
-	let x75 = p256High(x67, b: p256N0)
-	let x76 = p256SumWithCarry(x75, b: x72, carry: p256Zero)
-	let x77 = p256CarryOut(x75, b: x72, carry: p256Zero)
-	let x78 = p256SumWithCarry(x73, b: x70, carry: x77)
-	let x79 = p256CarryOut(x73, b: x70, carry: x77)
-	let x80 = p256SumWithCarry(x71, b: x68, carry: x79)
-	let x81 = p256CarryOut(x71, b: x68, carry: x79)
-	let x82 = x81 + x69
-	let x84 = p256CarryOut(x57, b: x74, carry: p256Zero)
-	let x85 = p256SumWithCarry(x59, b: x76, carry: x84)
-	let x86 = p256CarryOut(x59, b: x76, carry: x84)
-	let x87 = p256SumWithCarry(x61, b: x78, carry: x86)
-	let x88 = p256CarryOut(x61, b: x78, carry: x86)
-	let x89 = p256SumWithCarry(x63, b: x80, carry: x88)
-	let x90 = p256CarryOut(x63, b: x80, carry: x88)
-	let x91 = p256SumWithCarry(x65, b: x82, carry: x90)
-	let x92 = p256CarryOut(x65, b: x82, carry: x90)
-	let x93 = x92 + x66
-	let x94 = a2 * b3
-	let x95 = p256High(a2, b: b3)
-	let x96 = a2 * b2
-	let x97 = p256High(a2, b: b2)
-	let x98 = a2 * b1
-	let x99 = p256High(a2, b: b1)
-	let x100 = a2 * b0
-	let x101 = p256High(a2, b: b0)
-	let x102 = p256SumWithCarry(x101, b: x98, carry: p256Zero)
-	let x103 = p256CarryOut(x101, b: x98, carry: p256Zero)
-	let x104 = p256SumWithCarry(x99, b: x96, carry: x103)
-	let x105 = p256CarryOut(x99, b: x96, carry: x103)
-	let x106 = p256SumWithCarry(x97, b: x94, carry: x105)
-	let x107 = p256CarryOut(x97, b: x94, carry: x105)
-	let x108 = x107 + x95
-	let x109 = p256SumWithCarry(x85, b: x100, carry: p256Zero)
-	let x110 = p256CarryOut(x85, b: x100, carry: p256Zero)
-	let x111 = p256SumWithCarry(x87, b: x102, carry: x110)
-	let x112 = p256CarryOut(x87, b: x102, carry: x110)
-	let x113 = p256SumWithCarry(x89, b: x104, carry: x112)
-	let x114 = p256CarryOut(x89, b: x104, carry: x112)
-	let x115 = p256SumWithCarry(x91, b: x106, carry: x114)
-	let x116 = p256CarryOut(x91, b: x106, carry: x114)
-	let x117 = p256SumWithCarry(x93, b: x108, carry: x116)
-	let x118 = p256CarryOut(x93, b: x108, carry: x116)
-	let x119 = x109 * p256NInverse
-	let x120 = x119 * p256N3
-	let x121 = p256High(x119, b: p256N3)
-	let x122 = x119 * p256N2
-	let x123 = p256High(x119, b: p256N2)
-	let x124 = x119 * p256N1
-	let x125 = p256High(x119, b: p256N1)
-	let x126 = x119 * p256N0
-	let x127 = p256High(x119, b: p256N0)
-	let x128 = p256SumWithCarry(x127, b: x124, carry: p256Zero)
-	let x129 = p256CarryOut(x127, b: x124, carry: p256Zero)
-	let x130 = p256SumWithCarry(x125, b: x122, carry: x129)
-	let x131 = p256CarryOut(x125, b: x122, carry: x129)
-	let x132 = p256SumWithCarry(x123, b: x120, carry: x131)
-	let x133 = p256CarryOut(x123, b: x120, carry: x131)
-	let x134 = x133 + x121
-	let x136 = p256CarryOut(x109, b: x126, carry: p256Zero)
-	let x137 = p256SumWithCarry(x111, b: x128, carry: x136)
-	let x138 = p256CarryOut(x111, b: x128, carry: x136)
-	let x139 = p256SumWithCarry(x113, b: x130, carry: x138)
-	let x140 = p256CarryOut(x113, b: x130, carry: x138)
-	let x141 = p256SumWithCarry(x115, b: x132, carry: x140)
-	let x142 = p256CarryOut(x115, b: x132, carry: x140)
-	let x143 = p256SumWithCarry(x117, b: x134, carry: x142)
-	let x144 = p256CarryOut(x117, b: x134, carry: x142)
-	let x145 = x144 + x118
-	let x146 = a3 * b3
-	let x147 = p256High(a3, b: b3)
-	let x148 = a3 * b2
-	let x149 = p256High(a3, b: b2)
-	let x150 = a3 * b1
-	let x151 = p256High(a3, b: b1)
-	let x152 = a3 * b0
-	let x153 = p256High(a3, b: b0)
-	let x154 = p256SumWithCarry(x153, b: x150, carry: p256Zero)
-	let x155 = p256CarryOut(x153, b: x150, carry: p256Zero)
-	let x156 = p256SumWithCarry(x151, b: x148, carry: x155)
-	let x157 = p256CarryOut(x151, b: x148, carry: x155)
-	let x158 = p256SumWithCarry(x149, b: x146, carry: x157)
-	let x159 = p256CarryOut(x149, b: x146, carry: x157)
-	let x160 = x159 + x147
-	let x161 = p256SumWithCarry(x137, b: x152, carry: p256Zero)
-	let x162 = p256CarryOut(x137, b: x152, carry: p256Zero)
-	let x163 = p256SumWithCarry(x139, b: x154, carry: x162)
-	let x164 = p256CarryOut(x139, b: x154, carry: x162)
-	let x165 = p256SumWithCarry(x141, b: x156, carry: x164)
-	let x166 = p256CarryOut(x141, b: x156, carry: x164)
-	let x167 = p256SumWithCarry(x143, b: x158, carry: x166)
-	let x168 = p256CarryOut(x143, b: x158, carry: x166)
-	let x169 = p256SumWithCarry(x145, b: x160, carry: x168)
-	let x170 = p256CarryOut(x145, b: x160, carry: x168)
-	let x171 = x161 * p256NInverse
-	let x172 = x171 * p256N3
-	let x173 = p256High(x171, b: p256N3)
-	let x174 = x171 * p256N2
-	let x175 = p256High(x171, b: p256N2)
-	let x176 = x171 * p256N1
-	let x177 = p256High(x171, b: p256N1)
-	let x178 = x171 * p256N0
-	let x179 = p256High(x171, b: p256N0)
-	let x180 = p256SumWithCarry(x179, b: x176, carry: p256Zero)
-	let x181 = p256CarryOut(x179, b: x176, carry: p256Zero)
-	let x182 = p256SumWithCarry(x177, b: x174, carry: x181)
-	let x183 = p256CarryOut(x177, b: x174, carry: x181)
-	let x184 = p256SumWithCarry(x175, b: x172, carry: x183)
-	let x185 = p256CarryOut(x175, b: x172, carry: x183)
-	let x186 = x185 + x173
-	let x188 = p256CarryOut(x161, b: x178, carry: p256Zero)
-	let x189 = p256SumWithCarry(x163, b: x180, carry: x188)
-	let x190 = p256CarryOut(x163, b: x180, carry: x188)
-	let x191 = p256SumWithCarry(x165, b: x182, carry: x190)
-	let x192 = p256CarryOut(x165, b: x182, carry: x190)
-	let x193 = p256SumWithCarry(x167, b: x184, carry: x192)
-	let x194 = p256CarryOut(x167, b: x184, carry: x192)
-	let x195 = p256SumWithCarry(x169, b: x186, carry: x194)
-	let x196 = p256CarryOut(x169, b: x186, carry: x194)
-	let x197 = x196 + x170
-	let x198 = p256DifferenceWithBorrow(x189, b: p256N0, borrow: p256Zero)
-	let x199 = p256BorrowOut(x189, b: p256N0, borrow: p256Zero)
-	let x200 = p256DifferenceWithBorrow(x191, b: p256N1, borrow: x199)
-	let x201 = p256BorrowOut(x191, b: p256N1, borrow: x199)
-	let x202 = p256DifferenceWithBorrow(x193, b: p256N2, borrow: x201)
-	let x203 = p256BorrowOut(x193, b: p256N2, borrow: x201)
-	let x204 = p256DifferenceWithBorrow(x195, b: p256N3, borrow: x203)
-	let x205 = p256BorrowOut(x195, b: p256N3, borrow: x203)
-	let x206 = p256BorrowOut(x197, b: p256Zero, borrow: x205)
-	let x207 = selectByMask(x198, replacement: x189, mask: x206 * p256AllOnes)
-	let x208 = selectByMask(x200, replacement: x191, mask: x206 * p256AllOnes)
-	let x209 = selectByMask(x202, replacement: x193, mask: x206 * p256AllOnes)
-	let x210 = selectByMask(x204, replacement: x195, mask: x206 * p256AllOnes)
-	let dstBase = try dst * p256WordCount otherwise panic("out of range")
-	workspaceLimbPut(ws, index: dstBase, value: x207)
-	workspaceLimbPut(ws, index: try dstBase + 1 otherwise panic("out of range"), value: x208)
-	workspaceLimbPut(ws, index: try dstBase + 2 otherwise panic("out of range"), value: x209)
-	workspaceLimbPut(ws, index: try dstBase + 3 otherwise panic("out of range"), value: x210)
-end 'p256OrderMultiply'
+enum P256Order implements SlotField
+	modulus
 
-function p256FieldSquareTimes(mutates ws WorkspaceLimbs, dst Count, a Count, times Count)
-	p256FieldSquare(ws, dst: dst, a: a)
-	for _ in 1 upto times 'eachSquaring'
-		p256FieldSquare(ws, dst: dst, a: dst)
-	end 'eachSquaring'
-end 'p256FieldSquareTimes'
+	// The product is a b / 2^256 mod n, n the order of the group, in the same word-by-word rows as P256Prime.multiply
+	// (Go has no fiat file for n): each row of a's word by b's words added along the row, then the multiple m n that clears
+	// the lowest word, m that word times -1/n mod 2^64, its four products added the same way, and the row shifted down a
+	// word; at the end n subtracted where that does not borrow. A square of n is this with b = a, as fiat-crypto's
+	// p256Square is p256Mul: n's squares are an inversion's alone, where a square of its own saves no measurable time.
+	function multiply(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
+		let aBase = try a * p256WordCount otherwise panic("out of range")
+		let a0 = workspaceLimbAt(ws, index: aBase)
+		let a1 = workspaceLimbAt(ws, index: try aBase + 1 otherwise panic("out of range"))
+		let a2 = workspaceLimbAt(ws, index: try aBase + 2 otherwise panic("out of range"))
+		let a3 = workspaceLimbAt(ws, index: try aBase + 3 otherwise panic("out of range"))
+		let bBase = try b * p256WordCount otherwise panic("out of range")
+		let b0 = workspaceLimbAt(ws, index: bBase)
+		let b1 = workspaceLimbAt(ws, index: try bBase + 1 otherwise panic("out of range"))
+		let b2 = workspaceLimbAt(ws, index: try bBase + 2 otherwise panic("out of range"))
+		let b3 = workspaceLimbAt(ws, index: try bBase + 3 otherwise panic("out of range"))
+		let x1 = a0 * b3
+		let x2 = p256High(a0, b: b3)
+		let x3 = a0 * b2
+		let x4 = p256High(a0, b: b2)
+		let x5 = a0 * b1
+		let x6 = p256High(a0, b: b1)
+		let x7 = a0 * b0
+		let x8 = p256High(a0, b: b0)
+		let x9 = p256SumWithCarry(x8, b: x5, carry: p256Zero)
+		let x10 = p256CarryOut(x8, b: x5, carry: p256Zero)
+		let x11 = p256SumWithCarry(x6, b: x3, carry: x10)
+		let x12 = p256CarryOut(x6, b: x3, carry: x10)
+		let x13 = p256SumWithCarry(x4, b: x1, carry: x12)
+		let x14 = p256CarryOut(x4, b: x1, carry: x12)
+		let x15 = x14 + x2
+		let x16 = x7 * p256NInverse
+		let x17 = x16 * p256N3
+		let x18 = p256High(x16, b: p256N3)
+		let x19 = x16 * p256N2
+		let x20 = p256High(x16, b: p256N2)
+		let x21 = x16 * p256N1
+		let x22 = p256High(x16, b: p256N1)
+		let x23 = x16 * p256N0
+		let x24 = p256High(x16, b: p256N0)
+		let x25 = p256SumWithCarry(x24, b: x21, carry: p256Zero)
+		let x26 = p256CarryOut(x24, b: x21, carry: p256Zero)
+		let x27 = p256SumWithCarry(x22, b: x19, carry: x26)
+		let x28 = p256CarryOut(x22, b: x19, carry: x26)
+		let x29 = p256SumWithCarry(x20, b: x17, carry: x28)
+		let x30 = p256CarryOut(x20, b: x17, carry: x28)
+		let x31 = x30 + x18
+		let x33 = p256CarryOut(x7, b: x23, carry: p256Zero)
+		let x34 = p256SumWithCarry(x9, b: x25, carry: x33)
+		let x35 = p256CarryOut(x9, b: x25, carry: x33)
+		let x36 = p256SumWithCarry(x11, b: x27, carry: x35)
+		let x37 = p256CarryOut(x11, b: x27, carry: x35)
+		let x38 = p256SumWithCarry(x13, b: x29, carry: x37)
+		let x39 = p256CarryOut(x13, b: x29, carry: x37)
+		let x40 = p256SumWithCarry(x15, b: x31, carry: x39)
+		let x41 = p256CarryOut(x15, b: x31, carry: x39)
+		let x42 = a1 * b3
+		let x43 = p256High(a1, b: b3)
+		let x44 = a1 * b2
+		let x45 = p256High(a1, b: b2)
+		let x46 = a1 * b1
+		let x47 = p256High(a1, b: b1)
+		let x48 = a1 * b0
+		let x49 = p256High(a1, b: b0)
+		let x50 = p256SumWithCarry(x49, b: x46, carry: p256Zero)
+		let x51 = p256CarryOut(x49, b: x46, carry: p256Zero)
+		let x52 = p256SumWithCarry(x47, b: x44, carry: x51)
+		let x53 = p256CarryOut(x47, b: x44, carry: x51)
+		let x54 = p256SumWithCarry(x45, b: x42, carry: x53)
+		let x55 = p256CarryOut(x45, b: x42, carry: x53)
+		let x56 = x55 + x43
+		let x57 = p256SumWithCarry(x34, b: x48, carry: p256Zero)
+		let x58 = p256CarryOut(x34, b: x48, carry: p256Zero)
+		let x59 = p256SumWithCarry(x36, b: x50, carry: x58)
+		let x60 = p256CarryOut(x36, b: x50, carry: x58)
+		let x61 = p256SumWithCarry(x38, b: x52, carry: x60)
+		let x62 = p256CarryOut(x38, b: x52, carry: x60)
+		let x63 = p256SumWithCarry(x40, b: x54, carry: x62)
+		let x64 = p256CarryOut(x40, b: x54, carry: x62)
+		let x65 = p256SumWithCarry(x41, b: x56, carry: x64)
+		let x66 = p256CarryOut(x41, b: x56, carry: x64)
+		let x67 = x57 * p256NInverse
+		let x68 = x67 * p256N3
+		let x69 = p256High(x67, b: p256N3)
+		let x70 = x67 * p256N2
+		let x71 = p256High(x67, b: p256N2)
+		let x72 = x67 * p256N1
+		let x73 = p256High(x67, b: p256N1)
+		let x74 = x67 * p256N0
+		let x75 = p256High(x67, b: p256N0)
+		let x76 = p256SumWithCarry(x75, b: x72, carry: p256Zero)
+		let x77 = p256CarryOut(x75, b: x72, carry: p256Zero)
+		let x78 = p256SumWithCarry(x73, b: x70, carry: x77)
+		let x79 = p256CarryOut(x73, b: x70, carry: x77)
+		let x80 = p256SumWithCarry(x71, b: x68, carry: x79)
+		let x81 = p256CarryOut(x71, b: x68, carry: x79)
+		let x82 = x81 + x69
+		let x84 = p256CarryOut(x57, b: x74, carry: p256Zero)
+		let x85 = p256SumWithCarry(x59, b: x76, carry: x84)
+		let x86 = p256CarryOut(x59, b: x76, carry: x84)
+		let x87 = p256SumWithCarry(x61, b: x78, carry: x86)
+		let x88 = p256CarryOut(x61, b: x78, carry: x86)
+		let x89 = p256SumWithCarry(x63, b: x80, carry: x88)
+		let x90 = p256CarryOut(x63, b: x80, carry: x88)
+		let x91 = p256SumWithCarry(x65, b: x82, carry: x90)
+		let x92 = p256CarryOut(x65, b: x82, carry: x90)
+		let x93 = x92 + x66
+		let x94 = a2 * b3
+		let x95 = p256High(a2, b: b3)
+		let x96 = a2 * b2
+		let x97 = p256High(a2, b: b2)
+		let x98 = a2 * b1
+		let x99 = p256High(a2, b: b1)
+		let x100 = a2 * b0
+		let x101 = p256High(a2, b: b0)
+		let x102 = p256SumWithCarry(x101, b: x98, carry: p256Zero)
+		let x103 = p256CarryOut(x101, b: x98, carry: p256Zero)
+		let x104 = p256SumWithCarry(x99, b: x96, carry: x103)
+		let x105 = p256CarryOut(x99, b: x96, carry: x103)
+		let x106 = p256SumWithCarry(x97, b: x94, carry: x105)
+		let x107 = p256CarryOut(x97, b: x94, carry: x105)
+		let x108 = x107 + x95
+		let x109 = p256SumWithCarry(x85, b: x100, carry: p256Zero)
+		let x110 = p256CarryOut(x85, b: x100, carry: p256Zero)
+		let x111 = p256SumWithCarry(x87, b: x102, carry: x110)
+		let x112 = p256CarryOut(x87, b: x102, carry: x110)
+		let x113 = p256SumWithCarry(x89, b: x104, carry: x112)
+		let x114 = p256CarryOut(x89, b: x104, carry: x112)
+		let x115 = p256SumWithCarry(x91, b: x106, carry: x114)
+		let x116 = p256CarryOut(x91, b: x106, carry: x114)
+		let x117 = p256SumWithCarry(x93, b: x108, carry: x116)
+		let x118 = p256CarryOut(x93, b: x108, carry: x116)
+		let x119 = x109 * p256NInverse
+		let x120 = x119 * p256N3
+		let x121 = p256High(x119, b: p256N3)
+		let x122 = x119 * p256N2
+		let x123 = p256High(x119, b: p256N2)
+		let x124 = x119 * p256N1
+		let x125 = p256High(x119, b: p256N1)
+		let x126 = x119 * p256N0
+		let x127 = p256High(x119, b: p256N0)
+		let x128 = p256SumWithCarry(x127, b: x124, carry: p256Zero)
+		let x129 = p256CarryOut(x127, b: x124, carry: p256Zero)
+		let x130 = p256SumWithCarry(x125, b: x122, carry: x129)
+		let x131 = p256CarryOut(x125, b: x122, carry: x129)
+		let x132 = p256SumWithCarry(x123, b: x120, carry: x131)
+		let x133 = p256CarryOut(x123, b: x120, carry: x131)
+		let x134 = x133 + x121
+		let x136 = p256CarryOut(x109, b: x126, carry: p256Zero)
+		let x137 = p256SumWithCarry(x111, b: x128, carry: x136)
+		let x138 = p256CarryOut(x111, b: x128, carry: x136)
+		let x139 = p256SumWithCarry(x113, b: x130, carry: x138)
+		let x140 = p256CarryOut(x113, b: x130, carry: x138)
+		let x141 = p256SumWithCarry(x115, b: x132, carry: x140)
+		let x142 = p256CarryOut(x115, b: x132, carry: x140)
+		let x143 = p256SumWithCarry(x117, b: x134, carry: x142)
+		let x144 = p256CarryOut(x117, b: x134, carry: x142)
+		let x145 = x144 + x118
+		let x146 = a3 * b3
+		let x147 = p256High(a3, b: b3)
+		let x148 = a3 * b2
+		let x149 = p256High(a3, b: b2)
+		let x150 = a3 * b1
+		let x151 = p256High(a3, b: b1)
+		let x152 = a3 * b0
+		let x153 = p256High(a3, b: b0)
+		let x154 = p256SumWithCarry(x153, b: x150, carry: p256Zero)
+		let x155 = p256CarryOut(x153, b: x150, carry: p256Zero)
+		let x156 = p256SumWithCarry(x151, b: x148, carry: x155)
+		let x157 = p256CarryOut(x151, b: x148, carry: x155)
+		let x158 = p256SumWithCarry(x149, b: x146, carry: x157)
+		let x159 = p256CarryOut(x149, b: x146, carry: x157)
+		let x160 = x159 + x147
+		let x161 = p256SumWithCarry(x137, b: x152, carry: p256Zero)
+		let x162 = p256CarryOut(x137, b: x152, carry: p256Zero)
+		let x163 = p256SumWithCarry(x139, b: x154, carry: x162)
+		let x164 = p256CarryOut(x139, b: x154, carry: x162)
+		let x165 = p256SumWithCarry(x141, b: x156, carry: x164)
+		let x166 = p256CarryOut(x141, b: x156, carry: x164)
+		let x167 = p256SumWithCarry(x143, b: x158, carry: x166)
+		let x168 = p256CarryOut(x143, b: x158, carry: x166)
+		let x169 = p256SumWithCarry(x145, b: x160, carry: x168)
+		let x170 = p256CarryOut(x145, b: x160, carry: x168)
+		let x171 = x161 * p256NInverse
+		let x172 = x171 * p256N3
+		let x173 = p256High(x171, b: p256N3)
+		let x174 = x171 * p256N2
+		let x175 = p256High(x171, b: p256N2)
+		let x176 = x171 * p256N1
+		let x177 = p256High(x171, b: p256N1)
+		let x178 = x171 * p256N0
+		let x179 = p256High(x171, b: p256N0)
+		let x180 = p256SumWithCarry(x179, b: x176, carry: p256Zero)
+		let x181 = p256CarryOut(x179, b: x176, carry: p256Zero)
+		let x182 = p256SumWithCarry(x177, b: x174, carry: x181)
+		let x183 = p256CarryOut(x177, b: x174, carry: x181)
+		let x184 = p256SumWithCarry(x175, b: x172, carry: x183)
+		let x185 = p256CarryOut(x175, b: x172, carry: x183)
+		let x186 = x185 + x173
+		let x188 = p256CarryOut(x161, b: x178, carry: p256Zero)
+		let x189 = p256SumWithCarry(x163, b: x180, carry: x188)
+		let x190 = p256CarryOut(x163, b: x180, carry: x188)
+		let x191 = p256SumWithCarry(x165, b: x182, carry: x190)
+		let x192 = p256CarryOut(x165, b: x182, carry: x190)
+		let x193 = p256SumWithCarry(x167, b: x184, carry: x192)
+		let x194 = p256CarryOut(x167, b: x184, carry: x192)
+		let x195 = p256SumWithCarry(x169, b: x186, carry: x194)
+		let x196 = p256CarryOut(x169, b: x186, carry: x194)
+		let x197 = x196 + x170
+		let x198 = p256DifferenceWithBorrow(x189, b: p256N0, borrow: p256Zero)
+		let x199 = p256BorrowOut(x189, b: p256N0, borrow: p256Zero)
+		let x200 = p256DifferenceWithBorrow(x191, b: p256N1, borrow: x199)
+		let x201 = p256BorrowOut(x191, b: p256N1, borrow: x199)
+		let x202 = p256DifferenceWithBorrow(x193, b: p256N2, borrow: x201)
+		let x203 = p256BorrowOut(x193, b: p256N2, borrow: x201)
+		let x204 = p256DifferenceWithBorrow(x195, b: p256N3, borrow: x203)
+		let x205 = p256BorrowOut(x195, b: p256N3, borrow: x203)
+		let x206 = p256BorrowOut(x197, b: p256Zero, borrow: x205)
+		let x207 = selectByMask(x198, replacement: x189, mask: x206 * p256AllOnes)
+		let x208 = selectByMask(x200, replacement: x191, mask: x206 * p256AllOnes)
+		let x209 = selectByMask(x202, replacement: x193, mask: x206 * p256AllOnes)
+		let x210 = selectByMask(x204, replacement: x195, mask: x206 * p256AllOnes)
+		let dstBase = try dst * p256WordCount otherwise panic("out of range")
+		workspaceLimbPut(ws, index: dstBase, value: x207)
+		workspaceLimbPut(ws, index: try dstBase + 1 otherwise panic("out of range"), value: x208)
+		workspaceLimbPut(ws, index: try dstBase + 2 otherwise panic("out of range"), value: x209)
+		workspaceLimbPut(ws, index: try dstBase + 3 otherwise panic("out of range"), value: x210)
+	end 'multiply'
 
-function p256OrderSquareTimes(mutates ws WorkspaceLimbs, dst Count, a Count, times Count)
-	p256OrderMultiply(ws, dst: dst, a: a, b: a)
-	for _ in 1 upto times 'eachSquaring'
-		p256OrderMultiply(ws, dst: dst, a: dst, b: dst)
-	end 'eachSquaring'
-end 'p256OrderSquareTimes'
+	function square(mutates ws WorkspaceLimbs, dst Count, a Count)
+		multiply(ws, dst: dst, a: a, b: a)
+	end 'square'
 
-// p256FieldInvert is a^(p - 2), 1/a for a not 0 and 0 for 0: Go's chain of 255 squarings and 12 multiplications.
-function p256FieldInvert(mutates ws WorkspaceLimbs, dst Count, a Count)
-	let x11 = p256Inverse11
-	let x111 = p256Inverse111
-	let x111111 = p256Inverse1111
-	let x15 = p256Inverse10101
-	let x16 = p256Inverse101111
-	let running = p256InverseRunning
-	p256FieldSquare(ws, dst: running, a: a)
-	p256FieldMultiply(ws, dst: x11, a: running, b: a)
-	p256FieldSquare(ws, dst: running, a: x11)
-	p256FieldMultiply(ws, dst: x111, a: running, b: a)
-	p256FieldSquareTimes(ws, dst: running, a: x111, times: 3)
-	p256FieldMultiply(ws, dst: x111111, a: x111, b: running)
-	p256FieldSquareTimes(ws, dst: running, a: x111111, times: 6)
-	p256FieldMultiply(ws, dst: running, a: running, b: x111111)
-	p256FieldSquareTimes(ws, dst: running, a: running, times: 3)
-	p256FieldMultiply(ws, dst: x15, a: running, b: x111)
-	p256FieldSquare(ws, dst: running, a: x15)
-	p256FieldMultiply(ws, dst: x16, a: running, b: a)
-	p256FieldSquareTimes(ws, dst: running, a: x16, times: 16)
-	p256FieldMultiply(ws, dst: running, a: running, b: x16)
-	p256FieldSquareTimes(ws, dst: running, a: running, times: 15)
-	p256FieldMultiply(ws, dst: x111111, a: x15, b: running)
-	p256FieldSquareTimes(ws, dst: running, a: running, times: 17)
-	p256FieldMultiply(ws, dst: running, a: running, b: a)
-	p256FieldSquareTimes(ws, dst: running, a: running, times: 143)
-	p256FieldMultiply(ws, dst: running, a: running, b: x111111)
-	p256FieldSquareTimes(ws, dst: running, a: running, times: 47)
-	p256FieldMultiply(ws, dst: running, a: x111111, b: running)
-	p256FieldSquareTimes(ws, dst: running, a: running, times: 2)
-	p256FieldMultiply(ws, dst: dst, a: running, b: a)
-end 'p256FieldInvert'
+	function add(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
+		p256AddModulo(ws, dst: dst, a: a, b: b, q0: p256N0, q1: p256N1, q2: p256N2, q3: p256N3)
+	end 'add'
 
-// p256OrderInvert is a^(n - 2), 1/a mod n for a not 0: Go's chain (Brian Smith's) of x^(2^32 - 1) for the top 128 bits of
-// n - 2, then 26 windows of the rest, 254 squarings and 38 multiplications.
-function p256OrderInvert(mutates ws WorkspaceLimbs, dst Count, a Count)
-	let work = p256InverseWork
-	let other = p256InverseOther
-	p256OrderMultiply(ws, dst: work, a: a, b: a)
-	p256OrderMultiply(ws, dst: p256Inverse11, a: work, b: a)
-	p256OrderMultiply(ws, dst: p256Inverse101, a: work, b: p256Inverse11)
-	p256OrderMultiply(ws, dst: p256Inverse111, a: work, b: p256Inverse101)
-	p256OrderMultiply(ws, dst: work, a: p256Inverse101, b: p256Inverse101)
-	p256OrderMultiply(ws, dst: p256Inverse1111, a: p256Inverse101, b: work)
-	p256OrderMultiply(ws, dst: other, a: work, b: work)
-	p256OrderMultiply(ws, dst: p256Inverse10101, a: other, b: a)
-	p256OrderMultiply(ws, dst: work, a: p256Inverse10101, b: p256Inverse10101)
-	p256OrderMultiply(ws, dst: p256Inverse101111, a: p256Inverse101, b: work)
-	p256OrderMultiply(ws, dst: other, a: p256Inverse10101, b: work)
-	p256OrderSquareTimes(ws, dst: work, a: other, times: 2)
-	p256OrderMultiply(ws, dst: work, a: work, b: p256Inverse11)
-	p256OrderSquareTimes(ws, dst: other, a: work, times: 8)
-	p256OrderMultiply(ws, dst: other, a: other, b: work)
-	p256OrderSquareTimes(ws, dst: work, a: other, times: 16)
-	p256OrderMultiply(ws, dst: work, a: work, b: other)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: work, times: 64)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: work)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 32)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: work)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 6)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse101111)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 5)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse111)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 4)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse11)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 5)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse1111)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 5)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse10101)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 4)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse101)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 3)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse101)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 3)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse101)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 5)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse111)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 9)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse101111)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 6)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse1111)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 2)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: a)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 5)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: a)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 6)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse1111)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 5)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse111)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 4)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse111)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 5)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse111)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 5)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse101)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 3)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse11)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 10)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse101111)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 2)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse11)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 5)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse11)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 5)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse11)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 3)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: a)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 7)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse10101)
-	p256OrderSquareTimes(ws, dst: p256InverseRunning, a: p256InverseRunning, times: 6)
-	p256OrderMultiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse1111)
-	p256Slots().copy(ws, dst: dst, src: p256InverseRunning)
-end 'p256OrderInvert'
+	function subtract(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
+		p256SubtractModulo(ws, dst: dst, a: a, b: b, q0: p256N0, q1: p256N1, q2: p256N2, q3: p256N3)
+	end 'subtract'
+
+	function triple(mutates ws WorkspaceLimbs, dst Count, a Count)
+		add(ws, dst: p256DoubledSlot, a: a, b: a)
+		add(ws, dst: dst, a: p256DoubledSlot, b: a)
+	end 'triple'
+
+	// The inverse is a^(n - 2), 1/a mod n for a not 0: Go's chain (Brian Smith's) of x^(2^32 - 1) for the top 128 bits of
+	// n - 2, then 26 windows of the rest, 254 squarings and 38 multiplications.
+	function invert(mutates ws WorkspaceLimbs, dst Count, a Count)
+		let work = p256InverseWork
+		let other = p256InverseOther
+		multiply(ws, dst: work, a: a, b: a)
+		multiply(ws, dst: p256Inverse11, a: work, b: a)
+		multiply(ws, dst: p256Inverse101, a: work, b: p256Inverse11)
+		multiply(ws, dst: p256Inverse111, a: work, b: p256Inverse101)
+		multiply(ws, dst: work, a: p256Inverse101, b: p256Inverse101)
+		multiply(ws, dst: p256Inverse1111, a: p256Inverse101, b: work)
+		multiply(ws, dst: other, a: work, b: work)
+		multiply(ws, dst: p256Inverse10101, a: other, b: a)
+		multiply(ws, dst: work, a: p256Inverse10101, b: p256Inverse10101)
+		multiply(ws, dst: p256Inverse101111, a: p256Inverse101, b: work)
+		multiply(ws, dst: other, a: p256Inverse10101, b: work)
+		squareTimes(ws, field: self, dst: work, a: other, times: 2)
+		multiply(ws, dst: work, a: work, b: p256Inverse11)
+		squareTimes(ws, field: self, dst: other, a: work, times: 8)
+		multiply(ws, dst: other, a: other, b: work)
+		squareTimes(ws, field: self, dst: work, a: other, times: 16)
+		multiply(ws, dst: work, a: work, b: other)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: work, times: 64)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: work)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 32)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: work)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 6)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse101111)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 5)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse111)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 4)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse11)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 5)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse1111)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 5)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse10101)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 4)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse101)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 3)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse101)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 3)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse101)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 5)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse111)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 9)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse101111)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 6)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse1111)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 2)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: a)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 5)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: a)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 6)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse1111)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 5)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse111)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 4)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse111)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 5)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse111)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 5)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse101)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 3)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse11)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 10)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse101111)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 2)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse11)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 5)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse11)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 5)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse11)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 3)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: a)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 7)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse10101)
+		squareTimes(ws, field: self, dst: p256InverseRunning, a: p256InverseRunning, times: 6)
+		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse1111)
+		p256Slots().copy(ws, dst: dst, src: p256InverseRunning)
+	end 'invert'
+end 'P256Order'
 
 // p256Words is the four words of eight 32-bit limbs, the lowest first, as NistCurve holds a P-256 value.
 function p256Words(limbs WorkspaceLimbs) returns WorkspaceLimbs
@@ -1035,48 +1035,37 @@ function p256Limbs(words WorkspaceLimbs) returns WorkspaceLimbs
 	return limbs
 end 'p256Limbs'
 
-function p256Workspace(slotCount Count) returns WorkspaceLimbs
+// p256FieldWorkspace is slotCount slots with the constants of the field of n with order, else of p, below p256FieldSlots:
+// its one, plain 1 and 2^512 mod its modulus.
+function p256FieldWorkspace(slotCount Count, order bool) returns WorkspaceLimbs
 	var ws = p256Slots().workspace(slotCount)
-	p256Slots().load(ws, slot: p256OneSlot, value: p256FieldOne())
+	p256Slots().load(ws, slot: p256OneSlot, value: p256OrderOne() if order else p256FieldOne())
 	p256Store(ws, slot: p256UnitSlot, w0: p256One, w1: p256Zero, w2: p256Zero, w3: p256Zero)
-	p256Slots().load(ws, slot: p256SquaredSlot, value: p256FieldSquared())
-	p256FieldLoad(ws, slot: p256BSlot, words: p256CurveB())
+	p256Slots().load(ws, slot: p256SquaredSlot, value: p256OrderSquared() if order else p256FieldSquared())
+	return ws
+end 'p256FieldWorkspace'
+
+function p256Workspace(slotCount Count) returns WorkspaceLimbs
+	var ws = p256FieldWorkspace(slotCount, order: false)
+	p256LoadMontgomery(ws, field: P256Prime.modulus, slot: formulaBSlot, words: p256CurveB())
 	return ws
 end 'p256Workspace'
 
-function p256OrderWorkspace() returns WorkspaceLimbs
-	var ws = p256Slots().workspace(p256OrderSlots)
-	p256Slots().load(ws, slot: p256OneSlot, value: p256OrderOne())
-	p256Store(ws, slot: p256UnitSlot, w0: p256One, w1: p256Zero, w2: p256Zero, w3: p256Zero)
-	p256Slots().load(ws, slot: p256SquaredSlot, value: p256OrderSquared())
-	return ws
-end 'p256OrderWorkspace'
-
-// p256FieldLoad stores a value below 2^256 in Montgomery form: its product with 2^512 mod p, reduced below p.
-function p256FieldLoad(mutates ws WorkspaceLimbs, slot Count, words WorkspaceLimbs)
+// p256LoadMontgomery stores a value below 2^256 in Montgomery form: its product with 2^512 mod the modulus, reduced below it.
+function p256LoadMontgomery(mutates ws WorkspaceLimbs, field F, slot Count, words WorkspaceLimbs) uses F where F implements SlotField
 	p256Slots().load(ws, slot: slot, value: words)
-	p256FieldMultiply(ws, dst: slot, a: slot, b: p256SquaredSlot)
-end 'p256FieldLoad'
+	field.multiply(ws, dst: slot, a: slot, b: p256SquaredSlot)
+end 'p256LoadMontgomery'
 
-function p256OrderLoad(mutates ws WorkspaceLimbs, slot Count, words WorkspaceLimbs)
-	p256Slots().load(ws, slot: slot, value: words)
-	p256OrderMultiply(ws, dst: slot, a: slot, b: p256SquaredSlot)
-end 'p256OrderLoad'
-
-// p256FieldRead is a slot's value out of Montgomery form: its product with 1.
-function p256FieldRead(mutates ws WorkspaceLimbs, slot Count) returns WorkspaceLimbs
-	p256FieldMultiply(ws, dst: slot, a: slot, b: p256UnitSlot)
+// p256ReadPlain is a slot's value out of Montgomery form: its product with 1.
+function p256ReadPlain(mutates ws WorkspaceLimbs, field F, slot Count) uses F returns WorkspaceLimbs where F implements SlotField
+	field.multiply(ws, dst: slot, a: slot, b: p256UnitSlot)
 	return p256Slots().read(ws, slot: slot)
-end 'p256FieldRead'
-
-function p256OrderRead(mutates ws WorkspaceLimbs, slot Count) returns WorkspaceLimbs
-	p256OrderMultiply(ws, dst: slot, a: slot, b: p256UnitSlot)
-	return p256Slots().read(ws, slot: slot)
-end 'p256OrderRead'
+end 'p256ReadPlain'
 
 function p256LoadPoint(mutates ws WorkspaceLimbs, slot Count, x WorkspaceLimbs, y WorkspaceLimbs)
-	p256FieldLoad(ws, slot: slot, words: x)
-	p256FieldLoad(ws, slot: try slot + 1 otherwise panic("out of range"), words: y)
+	p256LoadMontgomery(ws, field: P256Prime.modulus, slot: slot, words: x)
+	p256LoadMontgomery(ws, field: P256Prime.modulus, slot: try slot + 1 otherwise panic("out of range"), words: y)
 	p256Slots().copy(ws, dst: try slot + 2 otherwise panic("out of range"), src: p256OneSlot)
 end 'p256LoadPoint'
 
@@ -1086,126 +1075,17 @@ function p256LoadIdentity(mutates ws WorkspaceLimbs, slot Count)
 	p256Slots().clear(ws, slot: try slot + 2 otherwise panic("out of range"))
 end 'p256LoadIdentity'
 
-// p256AddPoints and p256DoublePoint are algorithms 4 and 6 of Renes, Costello and Batina for a = -3: complete, so the
-// identity and a doubling need no case of their own.
-function p256AddPoints(mutates ws WorkspaceLimbs, result Count, p Count, q Count)
-	let t0 = p256TemporarySlot
-	let t1 = p256TemporarySlot + 1
-	let t2 = p256TemporarySlot + 2
-	let t3 = p256TemporarySlot + 3
-	let t4 = p256TemporarySlot + 4
-	let sumLeft = p256TemporarySlot + 5
-	let sumRight = p256TemporarySlot + 6
-	let sumBoth = p256TemporarySlot + 7
-	let xz = p256TemporarySlot + 8
-	let y3a = p256TemporarySlot + 9
-	let scaled = p256TemporarySlot + 10
-	let x3a = p256TemporarySlot + 11
-	let z3a = p256TemporarySlot + 12
-	let x3b = p256TemporarySlot + 13
-	let t2b = p256TemporarySlot + 14
-	let y3b = p256TemporarySlot + 15
-	let t0b = p256TemporarySlot + 16
-	let other = p256TemporarySlot + 17
-	p256FieldMultiply(ws, dst: t0, a: p, b: q)
-	p256FieldMultiply(ws, dst: t1, a: try p + 1 otherwise panic("out of range"), b: try q + 1 otherwise panic("out of range"))
-	p256FieldMultiply(ws, dst: t2, a: try p + 2 otherwise panic("out of range"), b: try q + 2 otherwise panic("out of range"))
-	p256FieldAdd(ws, dst: sumLeft, a: p, b: try p + 1 otherwise panic("out of range"))
-	p256FieldAdd(ws, dst: sumRight, a: q, b: try q + 1 otherwise panic("out of range"))
-	p256FieldMultiply(ws, dst: t3, a: sumLeft, b: sumRight)
-	p256FieldAdd(ws, dst: sumBoth, a: t0, b: t1)
-	p256FieldSubtract(ws, dst: t3, a: t3, b: sumBoth)
-	p256FieldAdd(ws, dst: sumLeft, a: try p + 1 otherwise panic("out of range"), b: try p + 2 otherwise panic("out of range"))
-	p256FieldAdd(ws, dst: sumRight, a: try q + 1 otherwise panic("out of range"), b: try q + 2 otherwise panic("out of range"))
-	p256FieldMultiply(ws, dst: t4, a: sumLeft, b: sumRight)
-	p256FieldAdd(ws, dst: sumBoth, a: t1, b: t2)
-	p256FieldSubtract(ws, dst: t4, a: t4, b: sumBoth)
-	p256FieldAdd(ws, dst: sumLeft, a: p, b: try p + 2 otherwise panic("out of range"))
-	p256FieldAdd(ws, dst: sumRight, a: q, b: try q + 2 otherwise panic("out of range"))
-	p256FieldMultiply(ws, dst: xz, a: sumLeft, b: sumRight)
-	p256FieldAdd(ws, dst: sumBoth, a: t0, b: t2)
-	p256FieldSubtract(ws, dst: y3a, a: xz, b: sumBoth)
-	p256FieldMultiply(ws, dst: scaled, a: p256BSlot, b: t2)
-	p256FieldSubtract(ws, dst: x3a, a: y3a, b: scaled)
-	p256FieldTriple(ws, dst: x3a, a: x3a)
-	p256FieldSubtract(ws, dst: z3a, a: t1, b: x3a)
-	p256FieldAdd(ws, dst: x3b, a: t1, b: x3a)
-	p256FieldTriple(ws, dst: t2b, a: t2)
-	p256FieldMultiply(ws, dst: scaled, a: p256BSlot, b: y3a)
-	p256FieldSubtract(ws, dst: y3b, a: scaled, b: t2b)
-	p256FieldSubtract(ws, dst: y3b, a: y3b, b: t0)
-	p256FieldTriple(ws, dst: y3b, a: y3b)
-	p256FieldTriple(ws, dst: t0b, a: t0)
-	p256FieldSubtract(ws, dst: t0b, a: t0b, b: t2b)
-	p256FieldMultiply(ws, dst: scaled, a: x3b, b: z3a)
-	p256FieldMultiply(ws, dst: other, a: t0b, b: y3b)
-	p256FieldAdd(ws, dst: try result + 1 otherwise panic("out of range"), a: scaled, b: other)
-	p256FieldMultiply(ws, dst: scaled, a: t3, b: x3b)
-	p256FieldMultiply(ws, dst: other, a: t4, b: y3b)
-	p256FieldSubtract(ws, dst: result, a: scaled, b: other)
-	p256FieldMultiply(ws, dst: scaled, a: t4, b: z3a)
-	p256FieldMultiply(ws, dst: other, a: t3, b: t0b)
-	p256FieldAdd(ws, dst: try result + 2 otherwise panic("out of range"), a: scaled, b: other)
-end 'p256AddPoints'
-
-function p256DoublePoint(mutates ws WorkspaceLimbs, result Count, p Count)
-	let t0 = p256TemporarySlot
-	let t1 = p256TemporarySlot + 1
-	let t2 = p256TemporarySlot + 2
-	let t3 = p256TemporarySlot + 3
-	let z3a = p256TemporarySlot + 4
-	let y3a = p256TemporarySlot + 5
-	let x3a = p256TemporarySlot + 6
-	let y3b = p256TemporarySlot + 7
-	let x3b = p256TemporarySlot + 8
-	let t2b = p256TemporarySlot + 9
-	let z3b = p256TemporarySlot + 10
-	let t0b = p256TemporarySlot + 11
-	let scaled = p256TemporarySlot + 12
-	let other = p256TemporarySlot + 13
-	p256FieldSquare(ws, dst: t0, a: p)
-	p256FieldSquare(ws, dst: t1, a: try p + 1 otherwise panic("out of range"))
-	p256FieldSquare(ws, dst: t2, a: try p + 2 otherwise panic("out of range"))
-	p256FieldMultiply(ws, dst: other, a: p, b: try p + 1 otherwise panic("out of range"))
-	p256FieldAdd(ws, dst: t3, a: other, b: other)
-	p256FieldMultiply(ws, dst: other, a: p, b: try p + 2 otherwise panic("out of range"))
-	p256FieldAdd(ws, dst: z3a, a: other, b: other)
-	p256FieldMultiply(ws, dst: other, a: try p + 1 otherwise panic("out of range"), b: try p + 2 otherwise panic("out of range"))
-	p256FieldAdd(ws, dst: t0b, a: other, b: other)
-	p256FieldMultiply(ws, dst: scaled, a: p256BSlot, b: t2)
-	p256FieldSubtract(ws, dst: y3a, a: scaled, b: z3a)
-	p256FieldTriple(ws, dst: y3a, a: y3a)
-	p256FieldSubtract(ws, dst: x3a, a: t1, b: y3a)
-	p256FieldAdd(ws, dst: scaled, a: t1, b: y3a)
-	p256FieldMultiply(ws, dst: y3b, a: x3a, b: scaled)
-	p256FieldMultiply(ws, dst: x3b, a: x3a, b: t3)
-	p256FieldTriple(ws, dst: t2b, a: t2)
-	p256FieldMultiply(ws, dst: scaled, a: p256BSlot, b: z3a)
-	p256FieldSubtract(ws, dst: z3b, a: scaled, b: t2b)
-	p256FieldSubtract(ws, dst: z3b, a: z3b, b: t0)
-	p256FieldTriple(ws, dst: z3b, a: z3b)
-	p256FieldTriple(ws, dst: scaled, a: t0)
-	p256FieldSubtract(ws, dst: scaled, a: scaled, b: t2b)
-	p256FieldMultiply(ws, dst: other, a: scaled, b: z3b)
-	p256FieldAdd(ws, dst: try result + 1 otherwise panic("out of range"), a: y3b, b: other)
-	p256FieldMultiply(ws, dst: other, a: t0b, b: z3b)
-	p256FieldSubtract(ws, dst: result, a: x3b, b: other)
-	p256FieldMultiply(ws, dst: scaled, a: t0b, b: t1)
-	p256FieldAdd(ws, dst: other, a: scaled, b: scaled)
-	p256FieldAdd(ws, dst: try result + 2 otherwise panic("out of range"), a: other, b: other)
-end 'p256DoublePoint'
-
 type P256Points implements CombPoints
 	export static function create() returns P256Points
 		return Self{}
 	end 'create'
 
 	export function addPoints(mutates ws WorkspaceLimbs, result Count, p Count, q Count)
-		p256AddPoints(ws, result: result, p: p, q: q)
+		completeAdd(ws, field: P256Prime.modulus, result: result, p: p, q: q)
 	end 'addPoints'
 
 	export function doublePoint(mutates ws WorkspaceLimbs, result Count, p Count)
-		p256DoublePoint(ws, result: result, p: p)
+		completeDouble(ws, field: P256Prime.modulus, result: result, p: p)
 	end 'doublePoint'
 
 	export function loadIdentity(mutates ws WorkspaceLimbs, slot Count)
@@ -1215,18 +1095,18 @@ end 'P256Points'
 
 // p256Affine is a point's (x, y) as NistCurve holds them, and whether it was the identity (Z = 0, which gives (0, 0)).
 function p256Affine(mutates ws WorkspaceLimbs, point Count) returns (bool, NistAffinePoint)
-	let inverse = p256TemporarySlot
-	let x = p256TemporarySlot + 1
-	let y = p256TemporarySlot + 2
+	let inverse = formulaTemporarySlot
+	let x = formulaTemporarySlot + 1
+	let y = formulaTemporarySlot + 2
 	let z = try point + 2 otherwise panic("out of range")
 	var atInfinity = p256Zero
 	for word in p256Slots().read(ws, slot: z) 'eachWord'
 		atInfinity = atInfinity or word
 	end 'eachWord'
-	p256FieldInvert(ws, dst: inverse, a: z)
-	p256FieldMultiply(ws, dst: x, a: point, b: inverse)
-	p256FieldMultiply(ws, dst: y, a: try point + 1 otherwise panic("out of range"), b: inverse)
-	return (atInfinity == p256Zero, (p256Limbs(p256FieldRead(ws, slot: x)), p256Limbs(p256FieldRead(ws, slot: y))))
+	P256Prime.modulus.invert(ws, dst: inverse, a: z)
+	P256Prime.modulus.multiply(ws, dst: x, a: point, b: inverse)
+	P256Prime.modulus.multiply(ws, dst: y, a: try point + 1 otherwise panic("out of range"), b: inverse)
+	return (atInfinity == p256Zero, (p256Limbs(p256ReadPlain(ws, field: P256Prime.modulus, slot: x)), p256Limbs(p256ReadPlain(ws, field: P256Prime.modulus, slot: y))))
 end 'p256Affine'
 
 // The generator's window tables, Go's layout for P-256 without its assembly (nistec's p256.go): table w, for w from 0 to
@@ -1265,7 +1145,7 @@ function p256BuildGeneratorTable() returns WorkspaceLimbs
 			packed.append(p256Slots().read(ws, slot: try p256TableSlot + slot otherwise panic("out of range")))
 		end 'eachSlot'
 		for _ in 0 upto p256WindowBits 'eachDoubling'
-			p256DoublePoint(ws, result: p256PointBSlot, p: p256PointBSlot)
+			completeDouble(ws, field: P256Prime.modulus, result: p256PointBSlot, p: p256PointBSlot)
 		end 'eachDoubling'
 	end 'eachWindow'
 	return packed
@@ -1313,7 +1193,7 @@ function p256BaseMultiplyInto(mutates ws WorkspaceLimbs, scalar WorkspaceLimbs, 
 	p256LookupEntry(ws, dst: result, table: table, window: 0, digit: p256GeneratorDigit(scalar, window: 0))
 	for window in 1 upto p256WindowCount 'eachWindow'
 		p256LookupEntry(ws, dst: p256LookedSlot, table: table, window: window, digit: p256GeneratorDigit(scalar, window: window))
-		p256AddPoints(ws, result: result, p: result, q: p256LookedSlot)
+		completeAdd(ws, field: P256Prime.modulus, result: result, p: result, q: p256LookedSlot)
 	end 'eachWindow'
 end 'p256BaseMultiplyInto'
 
@@ -1326,7 +1206,7 @@ function p256BaseMultiplyPublicInto(mutates ws WorkspaceLimbs, scalar WorkspaceL
 		let digit = p256GeneratorDigit(scalar, window: window)
 		if digit == p256Zero then continue 'eachWindow'
 		p256CopyEntry(ws, dst: p256LookedSlot, table: table, window: window, digit: digit)
-		p256AddPoints(ws, result: result, p: result, q: p256LookedSlot)
+		completeAdd(ws, field: P256Prime.modulus, result: result, p: result, q: p256LookedSlot)
 	end 'eachWindow'
 end 'p256BaseMultiplyPublicInto'
 
@@ -1388,38 +1268,38 @@ function p256JacobianDouble(mutates ws WorkspaceLimbs, result Count, p Count)
 		p256Slots().copyPoint(ws, dst: result, src: p, slotCount: p256Coordinates)
 		return
 	end 'identity'
-	let delta = p256TemporarySlot
-	let gamma = p256TemporarySlot + 1
-	let beta = p256TemporarySlot + 2
-	let alpha = p256TemporarySlot + 3
-	let sum = p256TemporarySlot + 4
-	let difference = p256TemporarySlot + 5
-	let x3 = p256TemporarySlot + 6
-	let z3 = p256TemporarySlot + 7
-	let work = p256TemporarySlot + 8
-	p256FieldSquare(ws, dst: delta, a: z)
-	p256FieldSquare(ws, dst: gamma, a: y)
-	p256FieldMultiply(ws, dst: beta, a: p, b: gamma)
-	p256FieldSubtract(ws, dst: difference, a: p, b: delta)
-	p256FieldAdd(ws, dst: sum, a: p, b: delta)
-	p256FieldMultiply(ws, dst: alpha, a: difference, b: sum)
-	p256FieldTriple(ws, dst: alpha, a: alpha)
-	p256FieldAdd(ws, dst: work, a: beta, b: beta)
-	p256FieldAdd(ws, dst: work, a: work, b: work)
-	p256FieldAdd(ws, dst: difference, a: work, b: work)
-	p256FieldSquare(ws, dst: x3, a: alpha)
-	p256FieldSubtract(ws, dst: x3, a: x3, b: difference)
-	p256FieldAdd(ws, dst: sum, a: y, b: z)
-	p256FieldSquare(ws, dst: z3, a: sum)
-	p256FieldSubtract(ws, dst: z3, a: z3, b: gamma)
-	p256FieldSubtract(ws, dst: z3, a: z3, b: delta)
-	p256FieldSubtract(ws, dst: work, a: work, b: x3)
-	p256FieldMultiply(ws, dst: work, a: alpha, b: work)
-	p256FieldSquare(ws, dst: gamma, a: gamma)
-	p256FieldAdd(ws, dst: gamma, a: gamma, b: gamma)
-	p256FieldAdd(ws, dst: gamma, a: gamma, b: gamma)
-	p256FieldAdd(ws, dst: gamma, a: gamma, b: gamma)
-	p256FieldSubtract(ws, dst: try result + 1 otherwise panic("out of range"), a: work, b: gamma)
+	let delta = formulaTemporarySlot
+	let gamma = formulaTemporarySlot + 1
+	let beta = formulaTemporarySlot + 2
+	let alpha = formulaTemporarySlot + 3
+	let sum = formulaTemporarySlot + 4
+	let difference = formulaTemporarySlot + 5
+	let x3 = formulaTemporarySlot + 6
+	let z3 = formulaTemporarySlot + 7
+	let work = formulaTemporarySlot + 8
+	P256Prime.modulus.square(ws, dst: delta, a: z)
+	P256Prime.modulus.square(ws, dst: gamma, a: y)
+	P256Prime.modulus.multiply(ws, dst: beta, a: p, b: gamma)
+	P256Prime.modulus.subtract(ws, dst: difference, a: p, b: delta)
+	P256Prime.modulus.add(ws, dst: sum, a: p, b: delta)
+	P256Prime.modulus.multiply(ws, dst: alpha, a: difference, b: sum)
+	P256Prime.modulus.triple(ws, dst: alpha, a: alpha)
+	P256Prime.modulus.add(ws, dst: work, a: beta, b: beta)
+	P256Prime.modulus.add(ws, dst: work, a: work, b: work)
+	P256Prime.modulus.add(ws, dst: difference, a: work, b: work)
+	P256Prime.modulus.square(ws, dst: x3, a: alpha)
+	P256Prime.modulus.subtract(ws, dst: x3, a: x3, b: difference)
+	P256Prime.modulus.add(ws, dst: sum, a: y, b: z)
+	P256Prime.modulus.square(ws, dst: z3, a: sum)
+	P256Prime.modulus.subtract(ws, dst: z3, a: z3, b: gamma)
+	P256Prime.modulus.subtract(ws, dst: z3, a: z3, b: delta)
+	P256Prime.modulus.subtract(ws, dst: work, a: work, b: x3)
+	P256Prime.modulus.multiply(ws, dst: work, a: alpha, b: work)
+	P256Prime.modulus.square(ws, dst: gamma, a: gamma)
+	P256Prime.modulus.add(ws, dst: gamma, a: gamma, b: gamma)
+	P256Prime.modulus.add(ws, dst: gamma, a: gamma, b: gamma)
+	P256Prime.modulus.add(ws, dst: gamma, a: gamma, b: gamma)
+	P256Prime.modulus.subtract(ws, dst: try result + 1 otherwise panic("out of range"), a: work, b: gamma)
 	p256Slots().copy(ws, dst: result, src: x3)
 	p256Slots().copy(ws, dst: try result + 2 otherwise panic("out of range"), src: z3)
 end 'p256JacobianDouble'
@@ -1435,32 +1315,32 @@ function p256JacobianAdd(mutates ws WorkspaceLimbs, result Count, p Count, q Cou
 		p256Slots().copyPoint(ws, dst: result, src: p, slotCount: p256Coordinates)
 		return
 	end 'qIdentity'
-	let z1z1 = p256TemporarySlot
-	let z2z2 = p256TemporarySlot + 1
-	let u1 = p256TemporarySlot + 2
-	let u2 = p256TemporarySlot + 3
-	let s1 = p256TemporarySlot + 4
-	let s2 = p256TemporarySlot + 5
-	let h = p256TemporarySlot + 6
-	let i = p256TemporarySlot + 7
-	let j = p256TemporarySlot + 8
-	let r = p256TemporarySlot + 9
-	let v = p256TemporarySlot + 10
-	let x3 = p256TemporarySlot + 11
-	let z3 = p256TemporarySlot + 12
-	let work = p256TemporarySlot + 13
+	let z1z1 = formulaTemporarySlot
+	let z2z2 = formulaTemporarySlot + 1
+	let u1 = formulaTemporarySlot + 2
+	let u2 = formulaTemporarySlot + 3
+	let s1 = formulaTemporarySlot + 4
+	let s2 = formulaTemporarySlot + 5
+	let h = formulaTemporarySlot + 6
+	let i = formulaTemporarySlot + 7
+	let j = formulaTemporarySlot + 8
+	let r = formulaTemporarySlot + 9
+	let v = formulaTemporarySlot + 10
+	let x3 = formulaTemporarySlot + 11
+	let z3 = formulaTemporarySlot + 12
+	let work = formulaTemporarySlot + 13
 	let pz = try p + 2 otherwise panic("out of range")
 	let qz = try q + 2 otherwise panic("out of range")
-	p256FieldSquare(ws, dst: z1z1, a: pz)
-	p256FieldSquare(ws, dst: z2z2, a: qz)
-	p256FieldMultiply(ws, dst: u1, a: p, b: z2z2)
-	p256FieldMultiply(ws, dst: u2, a: q, b: z1z1)
-	p256FieldMultiply(ws, dst: s1, a: try p + 1 otherwise panic("out of range"), b: qz)
-	p256FieldMultiply(ws, dst: s1, a: s1, b: z2z2)
-	p256FieldMultiply(ws, dst: s2, a: try q + 1 otherwise panic("out of range"), b: pz)
-	p256FieldMultiply(ws, dst: s2, a: s2, b: z1z1)
-	p256FieldSubtract(ws, dst: h, a: u2, b: u1)
-	p256FieldSubtract(ws, dst: r, a: s2, b: s1)
+	P256Prime.modulus.square(ws, dst: z1z1, a: pz)
+	P256Prime.modulus.square(ws, dst: z2z2, a: qz)
+	P256Prime.modulus.multiply(ws, dst: u1, a: p, b: z2z2)
+	P256Prime.modulus.multiply(ws, dst: u2, a: q, b: z1z1)
+	P256Prime.modulus.multiply(ws, dst: s1, a: try p + 1 otherwise panic("out of range"), b: qz)
+	P256Prime.modulus.multiply(ws, dst: s1, a: s1, b: z2z2)
+	P256Prime.modulus.multiply(ws, dst: s2, a: try q + 1 otherwise panic("out of range"), b: pz)
+	P256Prime.modulus.multiply(ws, dst: s2, a: s2, b: z1z1)
+	P256Prime.modulus.subtract(ws, dst: h, a: u2, b: u1)
+	P256Prime.modulus.subtract(ws, dst: r, a: s2, b: s1)
 	if p256SlotIsZero(ws, slot: h) 'sameX'
 		if p256SlotIsZero(ws, slot: r) 'same'
 			p256JacobianDouble(ws, result: result, p: p)
@@ -1469,25 +1349,25 @@ function p256JacobianAdd(mutates ws WorkspaceLimbs, result Count, p Count, q Cou
 		end 'opposite'
 		return
 	end 'sameX'
-	p256FieldAdd(ws, dst: i, a: h, b: h)
-	p256FieldSquare(ws, dst: i, a: i)
-	p256FieldMultiply(ws, dst: j, a: h, b: i)
-	p256FieldAdd(ws, dst: r, a: r, b: r)
-	p256FieldMultiply(ws, dst: v, a: u1, b: i)
-	p256FieldSquare(ws, dst: x3, a: r)
-	p256FieldSubtract(ws, dst: x3, a: x3, b: j)
-	p256FieldAdd(ws, dst: work, a: v, b: v)
-	p256FieldSubtract(ws, dst: x3, a: x3, b: work)
-	p256FieldAdd(ws, dst: work, a: pz, b: qz)
-	p256FieldSquare(ws, dst: work, a: work)
-	p256FieldSubtract(ws, dst: work, a: work, b: z1z1)
-	p256FieldSubtract(ws, dst: work, a: work, b: z2z2)
-	p256FieldMultiply(ws, dst: z3, a: work, b: h)
-	p256FieldSubtract(ws, dst: work, a: v, b: x3)
-	p256FieldMultiply(ws, dst: work, a: r, b: work)
-	p256FieldMultiply(ws, dst: s1, a: s1, b: j)
-	p256FieldAdd(ws, dst: s1, a: s1, b: s1)
-	p256FieldSubtract(ws, dst: try result + 1 otherwise panic("out of range"), a: work, b: s1)
+	P256Prime.modulus.add(ws, dst: i, a: h, b: h)
+	P256Prime.modulus.square(ws, dst: i, a: i)
+	P256Prime.modulus.multiply(ws, dst: j, a: h, b: i)
+	P256Prime.modulus.add(ws, dst: r, a: r, b: r)
+	P256Prime.modulus.multiply(ws, dst: v, a: u1, b: i)
+	P256Prime.modulus.square(ws, dst: x3, a: r)
+	P256Prime.modulus.subtract(ws, dst: x3, a: x3, b: j)
+	P256Prime.modulus.add(ws, dst: work, a: v, b: v)
+	P256Prime.modulus.subtract(ws, dst: x3, a: x3, b: work)
+	P256Prime.modulus.add(ws, dst: work, a: pz, b: qz)
+	P256Prime.modulus.square(ws, dst: work, a: work)
+	P256Prime.modulus.subtract(ws, dst: work, a: work, b: z1z1)
+	P256Prime.modulus.subtract(ws, dst: work, a: work, b: z2z2)
+	P256Prime.modulus.multiply(ws, dst: z3, a: work, b: h)
+	P256Prime.modulus.subtract(ws, dst: work, a: v, b: x3)
+	P256Prime.modulus.multiply(ws, dst: work, a: r, b: work)
+	P256Prime.modulus.multiply(ws, dst: s1, a: s1, b: j)
+	P256Prime.modulus.add(ws, dst: s1, a: s1, b: s1)
+	P256Prime.modulus.subtract(ws, dst: try result + 1 otherwise panic("out of range"), a: work, b: s1)
 	p256Slots().copy(ws, dst: result, src: x3)
 	p256Slots().copy(ws, dst: try result + 2 otherwise panic("out of range"), src: z3)
 end 'p256JacobianAdd'
@@ -1539,10 +1419,10 @@ end 'p256WindowDigits'
 function p256DoubleMultiple(first WorkspaceLimbs, second WorkspaceLimbs, point NistAffinePoint) returns (bool, NistAffinePoint)
 	let points = P256Points.create()
 	let windowTable = p256TableSlot
-	let twice = try windowTable + p256VerifyEntries * p256Coordinates otherwise panic("out of range")
-	let negated = try twice + p256Coordinates otherwise panic("out of range")
-	let zero = try negated + p256Coordinates otherwise panic("out of range")
-	var ws = p256Workspace(try zero + 1 otherwise panic("out of range"))
+	let twice = windowTable + p256VerifyEntries * p256Coordinates
+	let negated = twice + p256Coordinates
+	let zero = negated + p256Coordinates
+	var ws = p256Workspace(zero + 1)
 	p256BaseMultiplyPublicInto(ws, scalar: first, result: p256PointASlot)
 	p256LoadPoint(ws, slot: windowTable, x: p256Words(point.0), y: p256Words(point.1))
 	p256JacobianDouble(ws, result: twice, p: windowTable)
@@ -1559,7 +1439,7 @@ function p256DoubleMultiple(first WorkspaceLimbs, second WorkspaceLimbs, point N
 		var entry = try windowTable + ((digit shr 2) as Count) * p256Coordinates otherwise panic("out of range")
 		if (digit and p256One) == p256One 'negative'
 			p256Slots().copyPoint(ws, dst: negated, src: entry, slotCount: p256Coordinates)
-			p256FieldSubtract(ws, dst: try negated + 1 otherwise panic("out of range"), a: zero, b: try entry + 1 otherwise panic("out of range"))
+			P256Prime.modulus.subtract(ws, dst: negated + 1, a: zero, b: try entry + 1 otherwise panic("out of range"))
 			entry = negated
 		end 'negative'
 		if started 'add'
@@ -1570,144 +1450,93 @@ function p256DoubleMultiple(first WorkspaceLimbs, second WorkspaceLimbs, point N
 		started = true
 	end 'eachPlace'
 	if started 'sum'
-		let z = try p256PointCSlot + 2 otherwise panic("out of range")
-		p256FieldMultiply(ws, dst: p256PointCSlot, a: p256PointCSlot, b: z)
-		p256FieldSquare(ws, dst: p256TemporarySlot, a: z)
-		p256FieldMultiply(ws, dst: z, a: p256TemporarySlot, b: z)
-		p256AddPoints(ws, result: p256PointASlot, p: p256PointASlot, q: p256PointCSlot)
+		let z = p256PointCSlot + 2
+		P256Prime.modulus.multiply(ws, dst: p256PointCSlot, a: p256PointCSlot, b: z)
+		P256Prime.modulus.square(ws, dst: formulaTemporarySlot, a: z)
+		P256Prime.modulus.multiply(ws, dst: z, a: formulaTemporarySlot, b: z)
+		completeAdd(ws, field: P256Prime.modulus, result: p256PointASlot, p: p256PointASlot, q: p256PointCSlot)
 	end 'sum'
 	return p256Affine(ws, point: p256PointASlot)
 end 'p256DoubleMultiple'
 
-// p256OnCurve is whether y^2 = x^3 - 3x + b for x and y below p.
-function p256OnCurve(x WorkspaceLimbs, y WorkspaceLimbs) returns bool
-	var ws = p256Workspace(p256TemporarySlot)
-	let xm = p256FirstFreeSlot
-	let ym = p256FirstFreeSlot + 1
-	let rightSide = p256FirstFreeSlot + 2
-	let leftSide = p256FirstFreeSlot + 3
-	p256FieldLoad(ws, slot: xm, words: p256Words(x))
-	p256FieldLoad(ws, slot: ym, words: p256Words(y))
-	p256FieldSquare(ws, dst: rightSide, a: xm)
-	p256FieldMultiply(ws, dst: rightSide, a: rightSide, b: xm)
-	p256FieldTriple(ws, dst: leftSide, a: xm)
-	p256FieldSubtract(ws, dst: rightSide, a: rightSide, b: leftSide)
-	p256FieldAdd(ws, dst: rightSide, a: rightSide, b: p256BSlot)
-	p256FieldSquare(ws, dst: leftSide, a: ym)
-	return limbsEqual(p256Slots().read(ws, slot: leftSide), b: p256Slots().read(ws, slot: rightSide))
-end 'p256OnCurve'
+// p256OrderInverseWorkspace is a workspace of n's operations holding 1/k mod n at p256OrderInverseSlot, for a scalar k of
+// eight 32-bit limbs that is not 0.
+function p256OrderInverseWorkspace(scalar WorkspaceLimbs) returns WorkspaceLimbs
+	var ws = p256FieldWorkspace(p256FieldWorkspaceSlots, order: true)
+	p256LoadMontgomery(ws, field: P256Order.modulus, slot: p256OrderInverseSlot, words: p256Words(scalar))
+	P256Order.modulus.invert(ws, dst: p256OrderInverseSlot, a: p256OrderInverseSlot)
+	return ws
+end 'p256OrderInverseWorkspace'
 
 // p256SignatureS is ECDSA's s = (e + r d) / k mod n for the nonce k, the key d, r and the digest e, each eight 32-bit limbs.
 function p256SignatureS(nonce WorkspaceLimbs, key WorkspaceLimbs, r WorkspaceLimbs, hashed WorkspaceLimbs) returns WorkspaceLimbs
-	var ws = p256OrderWorkspace()
-	let k = p256FirstFreeSlot
-	let kInverse = p256FirstFreeSlot + 1
-	let d = p256FirstFreeSlot + 2
-	let rm = p256FirstFreeSlot + 3
-	let e = p256FirstFreeSlot + 4
-	p256OrderLoad(ws, slot: k, words: p256Words(nonce))
-	p256OrderInvert(ws, dst: kInverse, a: k)
-	p256OrderLoad(ws, slot: d, words: p256Words(key))
-	p256OrderLoad(ws, slot: rm, words: p256Words(r))
-	p256OrderLoad(ws, slot: e, words: p256Words(hashed))
-	p256OrderMultiply(ws, dst: d, a: d, b: rm)
-	p256OrderAdd(ws, dst: e, a: e, b: d)
-	p256OrderMultiply(ws, dst: e, a: kInverse, b: e)
-	return p256Limbs(p256OrderRead(ws, slot: e))
+	var ws = p256OrderInverseWorkspace(nonce)
+	let d = p256OrderInverseSlot + 1
+	let rm = p256OrderInverseSlot + 2
+	let e = p256OrderInverseSlot + 3
+	p256LoadMontgomery(ws, field: P256Order.modulus, slot: d, words: p256Words(key))
+	p256LoadMontgomery(ws, field: P256Order.modulus, slot: rm, words: p256Words(r))
+	p256LoadMontgomery(ws, field: P256Order.modulus, slot: e, words: p256Words(hashed))
+	P256Order.modulus.multiply(ws, dst: d, a: d, b: rm)
+	P256Order.modulus.add(ws, dst: e, a: e, b: d)
+	P256Order.modulus.multiply(ws, dst: e, a: p256OrderInverseSlot, b: e)
+	return p256Limbs(p256ReadPlain(ws, field: P256Order.modulus, slot: e))
 end 'p256SignatureS'
 
 // p256VerifyScalars is ECDSA verification's u1 = e / s and u2 = r / s mod n.
 function p256VerifyScalars(s WorkspaceLimbs, hashed WorkspaceLimbs, r WorkspaceLimbs) returns (WorkspaceLimbs, WorkspaceLimbs)
-	var ws = p256OrderWorkspace()
-	let sm = p256FirstFreeSlot
-	let sInverse = p256FirstFreeSlot + 1
-	let first = p256FirstFreeSlot + 2
-	let second = p256FirstFreeSlot + 3
-	p256OrderLoad(ws, slot: sm, words: p256Words(s))
-	p256OrderInvert(ws, dst: sInverse, a: sm)
-	p256OrderLoad(ws, slot: first, words: p256Words(hashed))
-	p256OrderMultiply(ws, dst: first, a: first, b: sInverse)
-	p256OrderLoad(ws, slot: second, words: p256Words(r))
-	p256OrderMultiply(ws, dst: second, a: second, b: sInverse)
-	return (p256Limbs(p256OrderRead(ws, slot: first)), p256Limbs(p256OrderRead(ws, slot: second)))
+	var ws = p256OrderInverseWorkspace(s)
+	let first = p256OrderInverseSlot + 1
+	let second = p256OrderInverseSlot + 2
+	p256LoadMontgomery(ws, field: P256Order.modulus, slot: first, words: p256Words(hashed))
+	P256Order.modulus.multiply(ws, dst: first, a: first, b: p256OrderInverseSlot)
+	p256LoadMontgomery(ws, field: P256Order.modulus, slot: second, words: p256Words(r))
+	P256Order.modulus.multiply(ws, dst: second, a: second, b: p256OrderInverseSlot)
+	return (p256Limbs(p256ReadPlain(ws, field: P256Order.modulus, slot: first)), p256Limbs(p256ReadPlain(ws, field: P256Order.modulus, slot: second)))
 end 'p256VerifyScalars'
 
-function p256WordsFromBytes(bytes ByteArray) returns WorkspaceLimbs
-	var words = WorkspaceLimbs.create(p256WordCount, zeroed: false)
-	for index in 0 upto p256WordCount 'eachWord'
-		let first = p256Bytes - (index + 1) * p256WordBytes
-		words.push((try __Builtins.readBigEndian(bytes, first, p256WordBytes) otherwise panic("p256: a value is 32 bytes")) as WorkspaceLimb)
-	end 'eachWord'
-	return words
-end 'p256WordsFromBytes'
-
-function p256BytesFromWords(words WorkspaceLimbs) returns ByteArray
-	var bytes = ByteArray.create(p256Bytes, zeroed: false)
-	for step in 0 upto p256WordCount 'eachWord'
-		__Builtins.appendBigEndian(bytes, workspaceLimbAt(words, index: p256WordCount - 1 - step) as OrderedWord, p256WordBytes)
-	end 'eachWord'
-	return bytes
-end 'p256BytesFromWords'
-
 // p256FieldApply is one operation of the field of p, or of n with order, on two 32-byte big-endian values below 2^256,
-// each taken into Montgomery form, for the test that holds these fields to the generic one they replaced (tests/library):
-// 0 a product, 1 a's square, 2 a sum, 3 a difference, 4 a's inverse, 5 a chain of a product, a sum and a square.
-export function p256FieldApply(order bool, op Count, a ByteArray, b ByteArray) returns ByteArray
-	var ws = p256OrderWorkspace() if order else p256Workspace(p256TemporarySlot)
-	let x = p256FirstFreeSlot
-	let y = p256FirstFreeSlot + 1
-	let r = p256FirstFreeSlot + 2
-	if order 'orderField'
-		p256OrderLoad(ws, slot: x, words: p256WordsFromBytes(a))
-		p256OrderLoad(ws, slot: y, words: p256WordsFromBytes(b))
-		if op == 0 then p256OrderMultiply(ws, dst: r, a: x, b: y)
-		if op == 1 then p256OrderMultiply(ws, dst: r, a: x, b: x)
-		if op == 2 then p256OrderAdd(ws, dst: r, a: x, b: y)
-		if op == 3 then p256OrderSubtract(ws, dst: r, a: x, b: y)
-		if op == 4 then p256OrderInvert(ws, dst: r, a: x)
-		if op == 5 'chain'
-			p256OrderMultiply(ws, dst: r, a: x, b: y)
-			p256OrderAdd(ws, dst: r, a: r, b: x)
-			p256OrderMultiply(ws, dst: r, a: r, b: r)
-		end 'chain'
-		return p256BytesFromWords(p256OrderRead(ws, slot: r))
-	end 'orderField'
-	p256FieldLoad(ws, slot: x, words: p256WordsFromBytes(a))
-	p256FieldLoad(ws, slot: y, words: p256WordsFromBytes(b))
-	if op == 0 then p256FieldMultiply(ws, dst: r, a: x, b: y)
-	if op == 1 then p256FieldSquare(ws, dst: r, a: x)
-	if op == 2 then p256FieldAdd(ws, dst: r, a: x, b: y)
-	if op == 3 then p256FieldSubtract(ws, dst: r, a: x, b: y)
-	if op == 4 then p256FieldInvert(ws, dst: r, a: x)
-	if op == 5 'chain'
-		p256FieldMultiply(ws, dst: r, a: x, b: y)
-		p256FieldAdd(ws, dst: r, a: r, b: x)
-		p256FieldSquare(ws, dst: r, a: r)
-	end 'chain'
-	return p256BytesFromWords(p256FieldRead(ws, slot: r))
+// each taken into Montgomery form, for the test that holds these fields to the generic one they replaced (tests/library).
+export function p256FieldApply(order bool, op FieldApplyOp, a ByteArray, b ByteArray) returns ByteArray
+	var ws = p256FieldWorkspace(p256FieldWorkspaceSlots, order: order)
+	if order then return p256FieldApplied(ws, field: P256Order.modulus, op: op, a: a, b: b)
+	return p256FieldApplied(ws, field: P256Prime.modulus, op: op, a: a, b: b)
 end 'p256FieldApply'
+
+function p256FieldApplied(mutates ws WorkspaceLimbs, field F, op FieldApplyOp, a ByteArray, b ByteArray) uses F returns ByteArray where F implements SlotField
+	let x = p256FieldSlots
+	let y = p256FieldSlots + 1
+	let r = p256FieldSlots + 2
+	p256LoadMontgomery(ws, field: field, slot: x, words: p256Words(nistLimbsFromBytes(a, start: 0, count: p256ScalarBytes)))
+	p256LoadMontgomery(ws, field: field, slot: y, words: p256Words(nistLimbsFromBytes(b, start: 0, count: p256ScalarBytes)))
+	applyFieldOp(ws, field: field, op: op, result: r, x: x, y: y)
+	return nistBytesFromLimbs(p256Limbs(p256ReadPlain(ws, field: field, slot: r)))
+end 'p256FieldApplied'
 
 // p256FieldTimes is the nanoseconds of times multiplications and then times squarings in the field of p, or of n with
 // order, for the manual bench of the fields (tests/library).
 export function p256FieldTimes(order bool, times Count) returns (Count, Count)
-	var ws = p256OrderWorkspace() if order else p256Workspace(p256TemporarySlot)
-	let x = p256FirstFreeSlot
-	let y = p256FirstFreeSlot + 1
-	p256FieldLoad(ws, slot: x, words: p256GeneratorX())
-	p256FieldLoad(ws, slot: y, words: p256GeneratorY())
+	var ws = p256FieldWorkspace(p256FieldWorkspaceSlots, order: order)
+	if order then return p256FieldTimed(ws, field: P256Order.modulus, times: times)
+	return p256FieldTimed(ws, field: P256Prime.modulus, times: times)
+end 'p256FieldTimes'
+
+function p256FieldTimed(mutates ws WorkspaceLimbs, field F, times Count) uses F returns (Count, Count) where F implements SlotField
+	let x = p256FieldSlots
+	let y = p256FieldSlots + 1
+	p256LoadMontgomery(ws, field: field, slot: x, words: p256GeneratorX())
+	p256LoadMontgomery(ws, field: field, slot: y, words: p256GeneratorY())
 	let start = Clock.nowNanos()
 	for _ in 0 upto times 'multiplications'
-		if order then p256OrderMultiply(ws, dst: y, a: y, b: x)
-		if not order then p256FieldMultiply(ws, dst: y, a: y, b: x)
+		field.multiply(ws, dst: y, a: y, b: x)
 	end 'multiplications'
 	let middle = Clock.nowNanos()
 	for _ in 0 upto times 'squarings'
-		if order then p256OrderMultiply(ws, dst: y, a: y, b: y)
-		if not order then p256FieldSquare(ws, dst: y, a: y)
+		field.square(ws, dst: y, a: y)
 	end 'squarings'
 	let finish = Clock.nowNanos()
 	return (curveBenchNanos(start, finish: middle), curveBenchNanos(middle, finish: finish))
-end 'p256FieldTimes'
+end 'p256FieldTimed'
 
 // p256PointTimes is the nanoseconds of times complete additions and then times complete doublings, each on the result of
 // the one before, for the manual bench of the points (tests/library).
@@ -1717,11 +1546,11 @@ export function p256PointTimes(times Count) returns (Count, Count)
 	p256LoadPoint(ws, slot: p256PointBSlot, x: p256GeneratorX(), y: p256GeneratorY())
 	let start = Clock.nowNanos()
 	for _ in 0 upto times 'additions'
-		p256AddPoints(ws, result: p256PointASlot, p: p256PointASlot, q: p256PointBSlot)
+		completeAdd(ws, field: P256Prime.modulus, result: p256PointASlot, p: p256PointASlot, q: p256PointBSlot)
 	end 'additions'
 	let middle = Clock.nowNanos()
 	for _ in 0 upto times 'doublings'
-		p256DoublePoint(ws, result: p256PointASlot, p: p256PointASlot)
+		completeDouble(ws, field: P256Prime.modulus, result: p256PointASlot, p: p256PointASlot)
 	end 'doublings'
 	let finish = Clock.nowNanos()
 	return (curveBenchNanos(start, finish: middle), curveBenchNanos(middle, finish: finish))

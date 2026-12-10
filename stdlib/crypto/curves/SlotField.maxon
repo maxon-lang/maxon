@@ -1,0 +1,181 @@
+// A field whose values sit in the slots of a workspace. The formulas below are generic over its type, so each curve's
+// instance calls its field's operations directly; a requirement is an instance method, since a static one cannot be called
+// through a type parameter.
+export interface SlotField
+	function multiply(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
+	function square(mutates ws WorkspaceLimbs, dst Count, a Count)
+	function add(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
+	function subtract(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
+	function triple(mutates ws WorkspaceLimbs, dst Count, a Count)
+	function invert(mutates ws WorkspaceLimbs, dst Count, a Count)
+end 'SlotField'
+
+// Every field's own slots lie below formulaBSlot, so a workspace holds its field's constants, then the curve's b and the
+// formulas' temporaries, then the curve's points. The slots are constants, not parameters: a call that passes a constant
+// is what copies the field's additions into the formulas, their offsets folded.
+let formulaBSlot = (p256FieldSlots if p256FieldSlots > montgomeryFirstFreeSlot else montgomeryFirstFreeSlot) as Count
+
+let formulaTemporarySlot = formulaBSlot + 1
+
+let formulaTemporarySlots = 18
+
+let formulaFirstFreeSlot = formulaTemporarySlot + formulaTemporarySlots
+
+// completeAdd and completeDouble are algorithms 4 and 6 of Renes, Costello and Batina for a = -3, step for step: complete,
+// so the identity and a doubling need no case of their own.
+function completeAdd(mutates ws WorkspaceLimbs, field F, result Count, p Count, q Count) uses F where F implements SlotField
+	let t0 = formulaTemporarySlot
+	let t1 = formulaTemporarySlot + 1
+	let t2 = formulaTemporarySlot + 2
+	let t3 = formulaTemporarySlot + 3
+	let t4 = formulaTemporarySlot + 4
+	let sumLeft = formulaTemporarySlot + 5
+	let sumRight = formulaTemporarySlot + 6
+	let sumBoth = formulaTemporarySlot + 7
+	let xz = formulaTemporarySlot + 8
+	let y3a = formulaTemporarySlot + 9
+	let scaled = formulaTemporarySlot + 10
+	let x3a = formulaTemporarySlot + 11
+	let z3a = formulaTemporarySlot + 12
+	let x3b = formulaTemporarySlot + 13
+	let t2b = formulaTemporarySlot + 14
+	let y3b = formulaTemporarySlot + 15
+	let t0b = formulaTemporarySlot + 16
+	let other = formulaTemporarySlot + 17
+	field.multiply(ws, dst: t0, a: p, b: q)
+	field.multiply(ws, dst: t1, a: try p + 1 otherwise panic("out of range"), b: try q + 1 otherwise panic("out of range"))
+	field.multiply(ws, dst: t2, a: try p + 2 otherwise panic("out of range"), b: try q + 2 otherwise panic("out of range"))
+	field.add(ws, dst: sumLeft, a: p, b: try p + 1 otherwise panic("out of range"))
+	field.add(ws, dst: sumRight, a: q, b: try q + 1 otherwise panic("out of range"))
+	field.multiply(ws, dst: t3, a: sumLeft, b: sumRight)
+	field.add(ws, dst: sumBoth, a: t0, b: t1)
+	field.subtract(ws, dst: t3, a: t3, b: sumBoth)
+	field.add(ws, dst: sumLeft, a: try p + 1 otherwise panic("out of range"), b: try p + 2 otherwise panic("out of range"))
+	field.add(ws, dst: sumRight, a: try q + 1 otherwise panic("out of range"), b: try q + 2 otherwise panic("out of range"))
+	field.multiply(ws, dst: t4, a: sumLeft, b: sumRight)
+	field.add(ws, dst: sumBoth, a: t1, b: t2)
+	field.subtract(ws, dst: t4, a: t4, b: sumBoth)
+	field.add(ws, dst: sumLeft, a: p, b: try p + 2 otherwise panic("out of range"))
+	field.add(ws, dst: sumRight, a: q, b: try q + 2 otherwise panic("out of range"))
+	field.multiply(ws, dst: xz, a: sumLeft, b: sumRight)
+	field.add(ws, dst: sumBoth, a: t0, b: t2)
+	field.subtract(ws, dst: y3a, a: xz, b: sumBoth)
+	field.multiply(ws, dst: scaled, a: formulaBSlot, b: t2)
+	field.subtract(ws, dst: x3a, a: y3a, b: scaled)
+	field.triple(ws, dst: x3a, a: x3a)
+	field.subtract(ws, dst: z3a, a: t1, b: x3a)
+	field.add(ws, dst: x3b, a: t1, b: x3a)
+	field.triple(ws, dst: t2b, a: t2)
+	field.multiply(ws, dst: scaled, a: formulaBSlot, b: y3a)
+	field.subtract(ws, dst: y3b, a: scaled, b: t2b)
+	field.subtract(ws, dst: y3b, a: y3b, b: t0)
+	field.triple(ws, dst: y3b, a: y3b)
+	field.triple(ws, dst: t0b, a: t0)
+	field.subtract(ws, dst: t0b, a: t0b, b: t2b)
+	field.multiply(ws, dst: scaled, a: x3b, b: z3a)
+	field.multiply(ws, dst: other, a: t0b, b: y3b)
+	field.add(ws, dst: try result + 1 otherwise panic("out of range"), a: scaled, b: other)
+	field.multiply(ws, dst: scaled, a: t3, b: x3b)
+	field.multiply(ws, dst: other, a: t4, b: y3b)
+	field.subtract(ws, dst: result, a: scaled, b: other)
+	field.multiply(ws, dst: scaled, a: t4, b: z3a)
+	field.multiply(ws, dst: other, a: t3, b: t0b)
+	field.add(ws, dst: try result + 2 otherwise panic("out of range"), a: scaled, b: other)
+end 'completeAdd'
+
+function completeDouble(mutates ws WorkspaceLimbs, field F, result Count, p Count) uses F where F implements SlotField
+	let t0 = formulaTemporarySlot
+	let t1 = formulaTemporarySlot + 1
+	let t2 = formulaTemporarySlot + 2
+	let t3 = formulaTemporarySlot + 3
+	let z3a = formulaTemporarySlot + 4
+	let y3a = formulaTemporarySlot + 5
+	let x3a = formulaTemporarySlot + 6
+	let y3b = formulaTemporarySlot + 7
+	let x3b = formulaTemporarySlot + 8
+	let t2b = formulaTemporarySlot + 9
+	let z3b = formulaTemporarySlot + 10
+	let t0b = formulaTemporarySlot + 11
+	let scaled = formulaTemporarySlot + 12
+	let other = formulaTemporarySlot + 13
+	field.square(ws, dst: t0, a: p)
+	field.square(ws, dst: t1, a: try p + 1 otherwise panic("out of range"))
+	field.square(ws, dst: t2, a: try p + 2 otherwise panic("out of range"))
+	field.multiply(ws, dst: other, a: p, b: try p + 1 otherwise panic("out of range"))
+	field.add(ws, dst: t3, a: other, b: other)
+	field.multiply(ws, dst: other, a: p, b: try p + 2 otherwise panic("out of range"))
+	field.add(ws, dst: z3a, a: other, b: other)
+	field.multiply(ws, dst: other, a: try p + 1 otherwise panic("out of range"), b: try p + 2 otherwise panic("out of range"))
+	field.add(ws, dst: t0b, a: other, b: other)
+	field.multiply(ws, dst: scaled, a: formulaBSlot, b: t2)
+	field.subtract(ws, dst: y3a, a: scaled, b: z3a)
+	field.triple(ws, dst: y3a, a: y3a)
+	field.subtract(ws, dst: x3a, a: t1, b: y3a)
+	field.add(ws, dst: scaled, a: t1, b: y3a)
+	field.multiply(ws, dst: y3b, a: x3a, b: scaled)
+	field.multiply(ws, dst: x3b, a: x3a, b: t3)
+	field.triple(ws, dst: t2b, a: t2)
+	field.multiply(ws, dst: scaled, a: formulaBSlot, b: z3a)
+	field.subtract(ws, dst: z3b, a: scaled, b: t2b)
+	field.subtract(ws, dst: z3b, a: z3b, b: t0)
+	field.triple(ws, dst: z3b, a: z3b)
+	field.triple(ws, dst: scaled, a: t0)
+	field.subtract(ws, dst: scaled, a: scaled, b: t2b)
+	field.multiply(ws, dst: other, a: scaled, b: z3b)
+	field.add(ws, dst: try result + 1 otherwise panic("out of range"), a: y3b, b: other)
+	field.multiply(ws, dst: other, a: t0b, b: z3b)
+	field.subtract(ws, dst: result, a: x3b, b: other)
+	field.multiply(ws, dst: scaled, a: t0b, b: t1)
+	field.add(ws, dst: other, a: scaled, b: scaled)
+	field.add(ws, dst: try result + 2 otherwise panic("out of range"), a: other, b: other)
+end 'completeDouble'
+
+// onCurve leaves in result y^2 - (x^3 - 3x + b) for the affine point (x, y) at p, fully reduced, so it is 0 exactly when
+// the point is on the curve.
+function onCurve(mutates ws WorkspaceLimbs, field F, result Count, p Count) uses F where F implements SlotField
+	let y = try p + 1 otherwise panic("out of range")
+	let rightSide = formulaTemporarySlot
+	let leftSide = formulaTemporarySlot + 1
+	field.square(ws, dst: rightSide, a: p)
+	field.multiply(ws, dst: rightSide, a: rightSide, b: p)
+	field.triple(ws, dst: leftSide, a: p)
+	field.subtract(ws, dst: rightSide, a: rightSide, b: leftSide)
+	field.add(ws, dst: rightSide, a: rightSide, b: formulaBSlot)
+	field.square(ws, dst: leftSide, a: y)
+	field.subtract(ws, dst: result, a: leftSide, b: rightSide)
+end 'onCurve'
+
+function squareTimes(mutates ws WorkspaceLimbs, field F, dst Count, a Count, times Count) uses F where F implements SlotField
+	field.square(ws, dst: dst, a: a)
+	for _ in 1 upto times 'eachSquaring'
+		field.square(ws, dst: dst, a: dst)
+	end 'eachSquaring'
+end 'squareTimes'
+
+// One operation of a field for the test that holds P-256's own fields to the generic one (tests/library).
+export enum FieldApplyOp
+	product
+	square
+	sum
+	difference
+	inverse
+	chain
+end 'FieldApplyOp'
+
+function applyFieldOp(mutates ws WorkspaceLimbs, field F, op FieldApplyOp, result Count, x Count, y Count) uses F where F implements SlotField
+	match op 'operation'
+		product then field.multiply(ws, dst: result, a: x, b: y)
+		square then field.square(ws, dst: result, a: x)
+		sum then field.add(ws, dst: result, a: x, b: y)
+		difference then field.subtract(ws, dst: result, a: x, b: y)
+		inverse then field.invert(ws, dst: result, a: x)
+		chain then applyFieldChain(ws, field: field, result: result, x: x, y: y)
+	end 'operation'
+end 'applyFieldOp'
+
+// applyFieldChain is (x y + x)^2, a product, a sum and a square, each on the result of the one before.
+function applyFieldChain(mutates ws WorkspaceLimbs, field F, result Count, x Count, y Count) uses F where F implements SlotField
+	field.multiply(ws, dst: result, a: x, b: y)
+	field.add(ws, dst: result, a: result, b: x)
+	field.square(ws, dst: result, a: result)
+end 'applyFieldChain'
