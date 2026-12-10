@@ -53,8 +53,9 @@ jobs_file() {
 	echo "$path"
 }
 
+# An attempt's conclusion is empty while the job `verdict` classifies it from inside.
 classified() {
-	classify_jobs <"$1"
+	classify_jobs "${2:-}" <"$1"
 }
 
 green="$(jobs_file green.json "$(lane linux-x64 success 1000023739 6)" "$(lane macos-arm64 success 1000023559 6)" "$(lane linux-arm64 skipped null 0)" "$(verdict_running)")"
@@ -72,6 +73,8 @@ unplaced_verdict_done="$(jobs_file unplaced-verdict-done.json "$(never_acquired 
 unfinished="$(jobs_file unfinished.json "$(job linux-x64 in_progress null 1000023739 2)" "$(verdict_running)")"
 unhandled="$(jobs_file unhandled.json "$(lane linux-x64 action_required 0 0)" "$(verdict_running)")"
 only_verdict="$(jobs_file only-verdict.json "$(verdict_running)")"
+# The jobs of run 48441299331's first attempt, which a newer push to main replaced while it waited.
+no_job="$(jobs_file no-job.json)"
 
 assert_eq "$(classified "$green")" "green	" "every lane passed or was skipped"
 assert_eq "$(classified "$failed")" "red	linux-x64" "a failed lane"
@@ -84,12 +87,22 @@ assert_eq "$(classified "$unplaced_both")" "undecided	macos-arm64, macos-arm64-c
 assert_eq "$(classified "$unplaced_and_failed")" "red	linux-x64" "a lane never placed beside a failed one"
 assert_eq "$(classified "$unplaced_dependency")" "undecided	arm64-compiler" "a lane skipped because its dependency was never placed"
 assert_eq "$(classified "$unplaced_verdict_done")" "undecided	macos-arm64" "the verdict job is no lane once it has finished"
+assert_eq "$(classified "$no_job" cancelled)" "unstarted	" "an attempt cancelled before any job was created"
+assert_eq "$(classified "$unplaced" cancelled)" "undecided	macos-arm64" "a cancelled attempt that has jobs is classified by them"
 
-for refused in "$unfinished" "$unhandled" "$only_verdict"; do
+for refused in "$unfinished" "$unhandled" "$only_verdict" "$no_job"; do
 	if (classified "$refused") >/dev/null 2>&1; then
 		fail "$(basename "$refused") must be refused, not classified"
 	fi
 done
+for conclusion in startup_failure failure success; do
+	if (classified "$no_job" "$conclusion") >/dev/null 2>&1; then
+		fail "an attempt with no job that concluded $conclusion must be refused, not classified"
+	fi
+done
+if (classified "$only_verdict" cancelled) >/dev/null 2>&1; then
+	fail "a cancelled attempt whose only job is the verdict must be refused, not classified"
+fi
 
 assert_eq "$(decide green 1 yes no)" success "green"
 assert_eq "$(decide red 1 yes no)" failure "red"
@@ -99,6 +112,7 @@ assert_eq "$(decide undecided 3 yes no)" pending "undecided at the third attempt
 assert_eq "$(decide undecided 4 yes no)" error "undecided at the fourth attempt"
 assert_eq "$(decide undecided 1 yes yes)" error "undecided with a newer run"
 assert_eq "$(decide undecided 1 no no)" error "undecided where no re-run comes"
+assert_eq "$(decide unstarted 1 yes no)" error "unstarted, whatever the bound"
 for refused in "amber 1 yes no" "green x yes no" "green 1 maybe no" "green 1 yes maybe"; do
 	# shellcheck disable=SC2086
 	if (decide $refused) >/dev/null 2>&1; then
@@ -136,6 +150,7 @@ fi
 case "$endpoint" in
 	repos/o/r/actions/runs/7) fixture="$STUB_DIR/run.json" ;;
 	repos/o/r/actions/runs/7/attempts/*/jobs\?per_page=100) fixture="$STUB_JOBS" ;;
+	repos/o/r/actions/runs/7/attempts/*) fixture="$STUB_DIR/attempt.json" ;;
 	repos/o/r/actions/workflows/99/runs) fixture="$STUB_DIR/runs.json" ;;
 	repos/o/r/actions/workflows/ci.yml/runs\?head_sha=abc123\&per_page=100) fixture="$STUB_DIR/commit-runs.json" ;;
 	repos/o/r/commits/abc123/status\?per_page=100) fixture="$STUB_DIR/status.json" ;;
@@ -153,12 +168,18 @@ stage_run() {
 	local event="$1" branch="$2" latest="$3" head_repository="$4" newer="$5" status="${6:-in_progress}"
 	printf '{"event":"%s","head_branch":"%s","status":"%s","run_number":12,"run_attempt":%s,"workflow_id":99,"head_sha":"abc123","html_url":"https://github.com/o/r/actions/runs/7","head_repository":{"full_name":"%s"},"repository":{"full_name":"o/r"}}\n' \
 		"$event" "$branch" "$status" "$latest" "$head_repository" >"$work/run.json"
+	stage_attempt null
 	if [ "$newer" = yes ]; then
 		printf '{"workflow_runs":[{"run_number":13},{"run_number":12},{"run_number":11}]}\n' >"$work/runs.json"
 	else
 		printf '{"workflow_runs":[{"run_number":12},{"run_number":11}]}\n' >"$work/runs.json"
 	fi
 	: >"$calls"
+}
+
+# The conclusion of the attempt asked about, as JSON: null while it runs.
+stage_attempt() {
+	printf '{"conclusion":%s}\n' "$1" >"$work/attempt.json"
 }
 
 expect_state() {
@@ -218,6 +239,21 @@ stage_run push main 1 o/r no
 rerun o/r 7 1 >/dev/null
 assert_eq "$(cat "$calls")" "" "a red attempt is not re-run"
 
+export STUB_JOBS="$no_job"
+stage_run push main 1 o/r yes completed
+stage_attempt '"cancelled"'
+expect_state 1 error "an attempt a newer push replaced before any job ran"
+assert_eq "$Description" "no verdict: cancelled before any job ran (a newer push replaced it, or it was cancelled by hand)" "the description of an unstarted attempt"
+rerun o/r 7 1 >/dev/null
+assert_eq "$(cat "$calls")" "" "an unstarted attempt is not re-run"
+stage_run push main 1 o/r no completed
+stage_attempt '"cancelled"'
+expect_state 1 error "an attempt cancelled by hand before any job ran"
+stage_attempt '"startup_failure"'
+if (attempt_state o/r 7 1) >/dev/null 2>&1; then
+	fail "an attempt with no job that did not start must be refused, not given a state"
+fi
+
 assert_contains() {
 	local haystack="$1" needle="$2" label="$3"
 	case "$haystack" in
@@ -261,6 +297,11 @@ stage_run push main 1 o/r yes completed
 assert_contains "$(green_says)" "1 ::error title=CI is undecided" "ci-green.sh fails at once on a pending verdict a newer run made final"
 stage_run push main 1 o/r yes in_progress
 assert_contains "$(green_says)" "re-run of the lanes that got no runner is due" "ci-green.sh waits on a pending verdict while its run goes on"
+export STUB_JOBS="$no_job"
+stage_run push main 2 o/r no completed
+stage_attempt '"cancelled"'
+assert_contains "$(green_says)" "1 ::error title=CI is undecided" "ci-green.sh fails at once on a pending verdict whose re-run was cancelled before it started"
+export STUB_JOBS="$unplaced"
 stage_status ""
 stage_commit_runs ""
 assert_contains "$(green_says)" "no ci.yml run for abc123 yet" "ci-green.sh before any run"

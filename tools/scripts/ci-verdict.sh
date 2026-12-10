@@ -6,7 +6,8 @@
 # docs/COMPILER.md, "Continuous integration".
 #
 # Usage:
-#   ci-verdict.sh classify <jobs.json>                     green, red or undecided, a tab, and the lanes that decide it
+#   ci-verdict.sh classify <jobs.json> <conclusion>        green, red, undecided or unstarted, a tab, and the lanes that decide
+#                                                          it; <conclusion> is the attempt's, empty while it runs
 #   ci-verdict.sh decide <verdict> <attempt> <eligible> <superseded>
 #                                                          the state of the status: success, failure, pending or error
 #   ci-verdict.sh state <owner/repo> <run id> <attempt>    that attempt's state, a tab, and its description
@@ -42,13 +43,17 @@ need_number() {
 
 # A job that is cancelled with no runner and no step was never acquired: GitHub's hosted-runner broker gave up on it.
 # A job cancelled after a runner took it ran out of time or was stopped by hand, which is red.
+# An attempt cancelled before GitHub created any job, the job `verdict` included, ran nothing: main's concurrency group replaced
+# it while it waited, or it was cancelled by hand. It is unstarted; any other attempt with no lane is refused.
 classify_jobs() {
-	jq -r --arg verdict "$VerdictJob" '
+	local conclusion="$1"
+	jq -r --arg verdict "$VerdictJob" --arg conclusion "$conclusion" '
 		def never_acquired: .conclusion == "cancelled" and (.runner_id // 0) == 0 and ((.steps // []) | length) == 0;
 		[.jobs[] | select(.name != $verdict)] as $lanes
 		| ($lanes | map(select(.status != "completed")) | map(.name)) as $open
 		| ($lanes | map(select(.status == "completed" and (.conclusion | IN("success", "skipped", "neutral", "failure", "timed_out", "cancelled") | not))) | map("\(.name) (\(.conclusion))")) as $unhandled
-		| if ($lanes | length) == 0 then error("the attempt has no lane")
+		| if (.jobs | length) == 0 and $conclusion == "cancelled" then "unstarted\t"
+		elif ($lanes | length) == 0 then error("the attempt has no lane (its conclusion: \(if $conclusion == "" then "none yet" else $conclusion end))")
 		elif ($open | length) > 0 then error("lanes not finished: \($open | join(", "))")
 		elif ($unhandled | length) > 0 then error("conclusions no verdict is defined for: \($unhandled | join(", "))")
 		else
@@ -62,7 +67,8 @@ classify_jobs() {
 }
 
 # An undecided attempt is pending while ci-rerun.yml will still re-run it, and final (error) once it will not: a reader waits
-# on pending and never on error, so the two must follow the rule ci-rerun.yml re-runs by.
+# on pending and never on error, so the two must follow the rule ci-rerun.yml re-runs by. An unstarted attempt has nothing to
+# re-run and is final at once: the run that replaced it decides.
 decide() {
 	local verdict="$1" attempt="$2" eligible="$3" superseded="$4"
 	need_number "$attempt" "the attempt"
@@ -72,6 +78,7 @@ decide() {
 	case "$verdict" in
 		green) echo success ;;
 		red) echo failure ;;
+		unstarted) echo error ;;
 		undecided)
 			if [ "$eligible" = yes ] && [ "$attempt" -lt "$MaxAttempts" ] && [ "$superseded" = no ]; then
 				echo pending
@@ -93,13 +100,14 @@ rerun_eligible() {
 }
 
 description_of() {
-	local state="$1" lanes="$2" attempt="$3" text
-	case "$state" in
-		success) text="green" ;;
-		failure) text="red: $lanes" ;;
-		pending) text="undecided: $lanes got no runner; re-run $attempt of $((MaxAttempts - 1)) is due" ;;
-		error) text="undecided: $lanes got no runner; re-run the failed jobs or push again" ;;
-		*) die "no description for the state '$state'" ;;
+	local verdict="$1" state="$2" lanes="$3" attempt="$4" text
+	case "$verdict/$state" in
+		green/success) text="green" ;;
+		red/failure) text="red: $lanes" ;;
+		undecided/pending) text="undecided: $lanes got no runner; re-run $attempt of $((MaxAttempts - 1)) is due" ;;
+		undecided/error) text="undecided: $lanes got no runner; re-run the failed jobs or push again" ;;
+		unstarted/error) text="no verdict: cancelled before any job ran (a newer push replaced it, or it was cancelled by hand)" ;;
+		*) die "no description for the verdict '$verdict' in the state '$state'" ;;
 	esac
 	printf '%s' "${text:0:$DescriptionLimit}"
 }
@@ -107,7 +115,7 @@ description_of() {
 # Sets State, Description, Sha and RunUrl for the attempt. A newer run on the run's branch would be displaced by a re-run, which
 # joins the branch's concurrency group, and a newer attempt has already re-run it: either makes an undecided attempt final.
 attempt_state() {
-	local repo="$1" id="$2" attempt="$3" run event branch number latest workflow same classified newer verdict lanes superseded
+	local repo="$1" id="$2" attempt="$3" run event branch number latest workflow same conclusion classified newer verdict lanes superseded
 	need_number "$id" "the run id"
 	need_number "$attempt" "the attempt"
 
@@ -118,7 +126,8 @@ attempt_state() {
 	need_number "$latest" "the run's attempt"
 	need_number "$workflow" "the workflow id"
 
-	classified="$(gh api "repos/$repo/actions/runs/$id/attempts/$attempt/jobs?per_page=100" | classify_jobs)"
+	conclusion="$(gh api "repos/$repo/actions/runs/$id/attempts/$attempt" --jq '.conclusion // ""')"
+	classified="$(gh api "repos/$repo/actions/runs/$id/attempts/$attempt/jobs?per_page=100" | classify_jobs "$conclusion")"
 	IFS=$'\t' read -r verdict lanes <<<"$classified"
 
 	newer="$(gh api -X GET "repos/$repo/actions/workflows/$workflow/runs" -f branch="$branch" -F per_page=100 \
@@ -129,7 +138,7 @@ attempt_state() {
 	fi
 
 	State="$(decide "$verdict" "$attempt" "$(rerun_eligible "$event" "$branch" "$same")" "$superseded")"
-	Description="$(description_of "$State" "$lanes" "$attempt")"
+	Description="$(description_of "$verdict" "$State" "$lanes" "$attempt")"
 }
 
 publish() {
@@ -190,8 +199,8 @@ main() {
 	shift
 	case "$command" in
 		classify)
-			[ $# -eq 1 ] || die "usage: ci-verdict.sh classify <jobs.json>"
-			classify_jobs <"$1" ;;
+			[ $# -eq 2 ] || die "usage: ci-verdict.sh classify <jobs.json> <conclusion>"
+			classify_jobs "$2" <"$1" ;;
 		decide)
 			[ $# -eq 4 ] || die "usage: ci-verdict.sh decide <verdict> <attempt> <eligible> <superseded>"
 			decide "$@" ;;

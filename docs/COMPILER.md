@@ -185,7 +185,11 @@ An undecided verdict is `pending` while `.github/workflows/ci-rerun.yml` will st
 undecided: at most three times, so the fourth attempt is final, and never while a newer run of the branch exists, since a re-run
 joins the branch's concurrency group and would replace that run. It decides by the same script as the status, so a `pending`
 status is one a re-run follows; a newer run that appears between the two leaves the status `pending`, and `ci-green.sh` asks
-the script again once the run has ended.
+the script again once the run has ended. An attempt cancelled before GitHub created any of its jobs is **unstarted**: on
+`main` it is a run that a newer push replaced while it waited, or a re-run replaced the same way, which ran nothing, the job
+`verdict` included, so it publishes no status. It gives no verdict and has nothing to re-run: `ci-rerun.yml` ends without a
+re-run, and the script reads its state as `error`, since the run that replaced it decides. An attempt with no lane that was
+not cancelled is refused, and fails the workflow that asked.
 
 Undecided is never green and never red. Every reader of the verdict maps `success` to green, `failure` to red and any other state
 to undecided: the focused gate's note of main's CI, the release's `tools/scripts/ci-green.sh` and `release-preflight.sh`, and
