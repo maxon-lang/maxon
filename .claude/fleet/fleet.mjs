@@ -7,7 +7,7 @@ import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { unprioritizedIssues } from '../roadmap/unprioritized.mjs';
 import { REPEAT, GhError, gh, api, runGh, ghOutcome, sleep } from '../lib/gh.mjs';
-import { LIVE_HEARTBEAT_MINUTES, SCOPE_SEPARATOR, PAUSE_ACTION, STOP_ACTION, PACE, STATE, POLL_INTERVAL_MINUTES, planBudget } from './budget.mjs';
+import { LIVE_HEARTBEAT_MINUTES, SCOPE_SEPARATOR, STOP_ACTION, PACE, STATE, POLL_INTERVAL_MINUTES, planBudget } from './budget.mjs';
 
 const SESSION_KEY = 'session';
 const STATUS_LINE_LIMIT_KINDS = { five_hour: SESSION_KEY, seven_day: 'weekly_all' };
@@ -686,7 +686,7 @@ function recipient(to, options) {
 function requireBudgetRoom(to, options) {
   const acct = recipient(to, options);
   const entry = budgetPlan().find(row => row.account === acct);
-  if (!entry || !(entry.action.startsWith(PAUSE_ACTION) || entry.action.startsWith(STOP_ACTION))) return;
+  if (!entry || !entry.action.startsWith(STOP_ACTION)) return;
 
   const reason = `account ${acct} reads "${entry.action}"`;
   if (options[OVER_BUDGET_OPTION] === OVER_BUDGET_CONSENT) {
@@ -694,7 +694,7 @@ function requireBudgetRoom(to, options) {
     return;
   }
   const windows = entry.windows.map(window => `${window.key} ${window.used}% (${window.why})`).join('; ');
-  fail(`refusing ASSIGN to ${to}: ${reason} (${windows}). Such an account takes no new task; reply PAUSE instead. Only on the user's explicit word, pass --${OVER_BUDGET_OPTION} ${OVER_BUDGET_CONSENT}`);
+  fail(`refusing ASSIGN to ${to}: ${reason} (${windows}). An account at its limit takes no new task; reply PAUSE instead. Only on the user's explicit word, pass --${OVER_BUDGET_OPTION} ${OVER_BUDGET_CONSENT}`);
 }
 
 function commandSend(options) {
