@@ -1,0 +1,468 @@
+// What every instruction table says beyond its encoding, which x64/ and arm64/ read and check alike: the words of its
+// operand and form rows (Access, Effect), a form's register operands in machine order, its effects and allocation columns
+// (Form), the conditions and the named rows, the parameters of an encoder and the golden test's arguments, the problem
+// that refuses a table, and the driver that writes a table's two outputs. Each architecture holds only its encoding.
+
+// Arch is an architecture with an instruction table, the name of its target row.
+export enum Arch
+	x64
+	arm64
+end 'Arch'
+
+// tablePath is the instruction table of an architecture.
+export function tablePath(arch Arch) returns String
+	return "maxon-bin/backend/{arch.name}.tsv"
+end 'tablePath'
+
+// Problem is what stopped an instruction table's generator: a row of the table that it cannot make code of, at its line,
+// or 0 for the table as a whole; a cell of a row; a file; the target table; or an argument, which it takes none of.
+export union Problem implements Error
+	at(arch Arch, line Count, what String)
+	cell(arch Arch, error tsv.CellError)
+	file(error output.FileError)
+	target(error target.TargetError)
+	argument(arch Arch, text String)
+
+	export function text() returns String
+		return match self 'problem'
+			at(arch, line, what) gives "{tablePath(arch)}{lineText(line)}: {what}"
+			cell(arch, error) gives "{tablePath(arch)}:{error.text()}"
+			file(error) gives error.text()
+			target(error) gives error.text()
+			argument(arch, text) gives "unknown argument {output.quoted(text)}; {arch.name} takes none"
+		end 'problem'
+	end 'text'
+end 'Problem'
+
+// lineText is the line a message names after the table, none for 0.
+function lineText(line Count) returns String
+	if line == 0 then return ""
+	return ":{line}"
+end 'lineText'
+
+// Generated is what an architecture's generator makes of its table's text: its outputs, or the problem that refuses it.
+export union Generated
+	made(outputs output.Outputs)
+	refused(problem Problem)
+end 'Generated'
+
+// Generate is an architecture's generator: the outputs of its table's text, given its register file.
+export typealias Generate = function(String, target.RegisterFile) returns Generated
+
+// run is the generator of an architecture, which takes no arguments.
+export function run(args StringArray, arch Arch, generate Generate) throws Problem
+	for arg in args 'args'
+		throw Problem.argument(arch, text: arg.clone())
+	end 'args'
+	let file = try target.registerFile(arch.name) otherwise (error) 'registers'
+		throw Problem.target(error)
+	end 'registers'
+	let made = generate(try tableText(arch), file)
+	let outs = match consumes made 'made'
+		made(outs) gives outs
+		refused(problem) throws problem
+	end 'made'
+	try output.written(outs) otherwise (error) 'unwritten'
+		throw Problem.file(error)
+	end 'unwritten'
+end 'run'
+
+// tableText is the text of an architecture's table at the repository's root.
+export function tableText(arch Arch) returns String throws Problem
+	return try output.readText(tablePath(arch)) otherwise (error) 'unread'
+		throw Problem.file(error)
+	end 'unread'
+end 'tableText'
+
+// number is a cell's integer: decimal, or hexadecimal after 0x, with an optional minus sign.
+export function number(arch Arch, cell String, line Count) returns FullRangeInt throws Problem
+	return try tsv.integer(cell, line: line) otherwise (error) 'cell'
+		throw Problem.cell(arch, error: error)
+	end 'cell'
+end 'number'
+
+// Access is what an instruction does with a register operand, the word of an operand row's access cell.
+export enum Access
+	read
+	write
+	readWrite
+end 'Access'
+
+// readAccess is the access of an operand row's cell, none for an operand that is no register.
+export function readAccess(cell String, line Count) returns Option with Access throws tsv.CellError
+	if cell == tsv.noneCell then return Option.none
+	return Option.some(try Access.fromName(cell) otherwise throw tsv.CellError.notWord(line, word: cell.clone(), words: Access.allCaseNames))
+end 'readAccess'
+
+// isAccess is whether an operand's access is given, none being no access.
+export function isAccess(access Option with Access, given Access) returns bool
+	return match access 'access'
+		some(a) gives a == given
+		none gives false
+	end 'access'
+end 'isAccess'
+
+// writes is whether an operand's access writes its register.
+export function writes(access Option with Access) returns bool
+	return isAccess(access, given: Access.write) or isAccess(access, given: Access.readWrite)
+end 'writes'
+
+// Effect is what instruction selection asks of a form, a word of a form row's effects cell.
+export enum Effect
+	setsFlags
+	readsFlags
+	readsMemory
+	writesMemory
+end 'Effect'
+
+// Effects are the effects of a form, a set of Effect.
+export type Effects
+	export var setsFlags as bool
+	export var readsFlags as bool
+	export var readsMemory as bool
+	export var writesMemory as bool
+
+	export static function none() returns Effects
+		return Effects{setsFlags: false, readsFlags: false, readsMemory: false, writesMemory: false}
+	end 'none'
+
+	static function every() returns Effects
+		return Effects{setsFlags: true, readsFlags: true, readsMemory: true, writesMemory: true}
+	end 'every'
+
+	// read is the effects of a form row's cell.
+	static function read(cell String, line Count) returns Effects throws tsv.CellError
+		var out = Effects.none()
+		for word in tsv.words(cell) 'words'
+			out.set(try Effect.fromName(word) otherwise throw tsv.CellError.notWord(line, word: word.clone(), words: Effect.allCaseNames), on: true)
+		end 'words'
+		return out
+	end 'read'
+
+	function set(mutates self, effect Effect, on bool)
+		match effect 'effect'
+			setsFlags then setsFlags = on
+			readsFlags then readsFlags = on
+			readsMemory then readsMemory = on
+			writesMemory then writesMemory = on
+		end 'effect'
+	end 'set'
+
+	export function has(effect Effect) returns bool
+		return match effect 'effect'
+			setsFlags gives setsFlags
+			readsFlags gives readsFlags
+			readsMemory gives readsMemory
+			writesMemory gives writesMemory
+		end 'effect'
+	end 'has'
+
+	export function same(other Effects) returns bool
+		return setsFlags == other.setsFlags and readsFlags == other.readsFlags and readsMemory == other.readsMemory and writesMemory == other.writesMemory
+	end 'same'
+
+	export function isNone() returns bool
+		return not setsFlags and not readsFlags and not readsMemory and not writesMemory
+	end 'isNone'
+end 'Effects'
+
+// EffectsSeen are the effects of the forms a check has seen: those some form has, and those every form has.
+export type EffectsSeen
+	var anyForm as Effects
+	var everyForm as Effects
+
+	export static function start() returns EffectsSeen
+		return EffectsSeen{anyForm: Effects.none(), everyForm: Effects.every()}
+	end 'start'
+
+	export function add(mutates self, effects Effects)
+		for effect in Effect.allCases 'effects'
+			if effects.has(effect) 'has'
+				anyForm.set(effect, on: true)
+			end 'has' else 'lacks'
+				everyForm.set(effect, on: false)
+			end 'lacks'
+		end 'effects'
+	end 'add'
+
+	// check refuses a table in which no form has an effect or every form does, which says that a column is wrong.
+	export function check(arch Arch) throws Problem
+		for effect in Effect.allCases 'effects'
+			if not anyForm.has(effect) or everyForm.has(effect) then throw Problem.at(arch, line: 0, what: "{effect.name} is true of no form or of every form")
+		end 'effects'
+	end 'check'
+end 'EffectsSeen'
+
+// maxMachineOperands is how many register operands a machine instruction has room for (its a, b and c).
+export let maxMachineOperands = 3 as Count
+
+// machineLetters are the fields of a machine instruction that hold its register operands, in order.
+let machineLetters = ["a", "b", "c"]
+
+// Register is a register a form's encoder takes, its access none where its row gives none.
+export type Register
+	export var name as String
+	export var access as Option with Access
+	export var vector as bool
+
+	export static function make(consumes name String, access Option with Access, vector bool) returns Register
+		return Register{name: name, access: access.clone(), vector: vector}
+	end 'make'
+end 'Register'
+
+export typealias Registers = Array with Register
+
+// Form is what every instruction table says of a form beyond its encoding: its name and the line of its row, the
+// registers its encoder takes in operand order, its effects, the registers it fixes and clobbers, and whether it is a call or
+// a return.
+export type Form
+	export var name as String
+	export var line as Count
+	export var registers as Registers
+	export var effects as Effects
+	export var fixedUses as StringArray
+	export var fixedDefs as StringArray
+	export var clobbers as StringArray
+	export var call as bool
+	export var ret as bool
+
+	export static function named(consumes name String, line Count) returns Form
+		return Form{name: name, line: line, registers: Registers.create(0), effects: Effects.none(), fixedUses: StringArray.create(0), fixedDefs: StringArray.create(0), clobbers: StringArray.create(0), call: false, ret: false}
+	end 'named'
+
+	// readColumns reads a form row's effects cell at a column and the three allocation cells after it.
+	export function readColumns(mutates self, row tsv.Row, at Count) throws tsv.CellError
+		effects = try Effects.read(row.column(at), line: row.line)
+		fixedUses = tsv.words(row.column(try at + 1 otherwise panic("insn: a column past a word")))
+		fixedDefs = tsv.words(row.column(try at + 2 otherwise panic("insn: a column past a word")))
+		clobbers = tsv.words(row.column(try at + 3 otherwise panic("insn: a column past a word")))
+	end 'readColumns'
+
+	// defAt is the index among the registers of the one the form writes, the count where there is none.
+	function defAt() returns Count
+		for (i, r) in registers.enumerated() 'registers'
+			if writes(r.access) then return i
+		end 'registers'
+		return registers.count()
+	end 'defAt'
+
+	// hasDef is whether the form writes a register, which checkAlloc has made sure there is at most one of.
+	export function hasDef() returns bool
+		return defAt() < registers.count()
+	end 'hasDef'
+
+	function defAccess() returns Option with Access
+		return (try registers.get(defAt()) otherwise panic("insn: {name} writes no register")).access.clone()
+	end 'defAccess'
+
+	export function reuses() returns bool
+		return hasDef() and isAccess(defAccess(), given: Access.readWrite)
+	end 'reuses'
+
+	// uses are the names of the registers the form reads in machine order: the reused one first, then the others in
+	// operand order.
+	export function uses() returns StringArray
+		var out = StringArray.create(0)
+		if reuses() then out.push((try registers.get(defAt()) otherwise panic("insn: {name} reuses no register")).name.clone())
+		for r in registers 'registers'
+			if isAccess(r.access, given: Access.read) then out.push(r.name.clone())
+		end 'registers'
+		return out
+	end 'uses'
+
+	export function machineOperands() returns Count
+		let n = uses().count()
+		if hasDef() then return n + 1
+		return n
+	end 'machineOperands'
+
+	// vectorMask has bit i set where register operand i in machine order is a vector register.
+	export function vectorMask() returns Count
+		var m = 0 as isa.RegMask
+		var bit = 1 as isa.RegMask
+		if hasDef() 'def'
+			if (try registers.get(defAt()) otherwise panic("insn: {name} writes no register")).vector then m = bit
+			bit = bit shl 1
+		end 'def'
+		for use in uses() 'uses'
+			for r in registers 'registers'
+				if r.name == use 'found'
+					if r.vector then m = m or bit
+					break 'registers'
+				end 'found'
+			end 'registers'
+			bit = bit shl 1
+		end 'uses'
+		return m as Count
+	end 'vectorMask'
+
+	// useLetter is the letter of a register the form reads, in machine order after the definition's a where it has one.
+	export function useLetter(register String) returns String
+		var letter = 0 as Count
+		if hasDef() then letter = 1
+		for (i, u) in uses().enumerated() 'uses'
+			if u == register then return (try machineLetters.get(letter + i) otherwise panic("insn: a use past the machine operands")).clone()
+		end 'uses'
+		return ""
+	end 'useLetter'
+
+	// registerParam is the parameter of a register operand, lettered in machine order as machineArgs letters it.
+	export function registerParam(register String, access Option with Access, vector bool) returns isa.ShapeParam
+		match access 'access'
+			some(given) then return match given 'given'
+				read gives isa.ShapeParam.make(register.clone(), role: isa.Role.use, letter: useLetter(register), vector: vector, ty: "")
+				write gives isa.ShapeParam.make(register.clone(), role: isa.Role.def, letter: "a", vector: vector, ty: "")
+				readWrite gives isa.ShapeParam.make(register.clone(), role: isa.Role.reuse, letter: "b", vector: vector, ty: "")
+			end 'given'
+			none then panic("{name}: register {register} with no access")
+		end 'access'
+	end 'registerParam'
+
+	// rematerializable is whether the form makes its result from its immediates alone: it reads no register, no memory and
+	// no flag, writes nothing but its result and refers to nothing.
+	function rematerializable(patchField bool) returns bool
+		return hasDef() and isAccess(defAccess(), given: Access.write) and uses().count() == 0 and effects.isNone() and fixedUses.count() == 0 and fixedDefs.count() == 0 and clobbers.count() == 0 and not call and not ret and not patchField
+	end 'rematerializable'
+
+	// checkAlloc refuses a form of the machine IR whose allocation columns contradict its operands or one another; remedy
+	// is what the refusal of a form no machine instruction holds says to do.
+	export function checkAlloc(arch Arch, file target.RegisterFile, remedy String) throws Problem
+		var defs = 0 as Count
+		for r in registers 'registers'
+			if writes(r.access) then defs = try defs + 1 otherwise panic("insn: a count past a word")
+		end 'registers'
+		if defs > 1 then throw Problem.at(arch, line: line, what: "{name} writes two register operands, and a machine instruction defines one{remedy}")
+		if machineOperands() > maxMachineOperands then throw Problem.at(arch, line: line, what: "{name} has more register operands than a machine instruction holds{remedy}")
+		if call and ret then throw Problem.at(arch, line: line, what: "{name} is both a call and a return")
+		try checkFixed(arch, file: file, set: fixedUses)
+		try checkFixed(arch, file: file, set: fixedDefs)
+		try checkFixed(arch, file: file, set: clobbers)
+		for r in fixedDefs 'defs'
+			if clobbers.contains(r) then throw Problem.at(arch, line: line, what: "{name} both gives a result in {r} and clobbers it")
+		end 'defs'
+	end 'checkAlloc'
+
+	function checkFixed(arch Arch, file target.RegisterFile, set StringArray) throws Problem
+		var seen = StringArray.create(0)
+		for r in set 'regs'
+			_ = try registerNumber(arch, file: file, register: r)
+			if file.reserved.contains(r) then throw Problem.at(arch, line: line, what: "{name} fixes {r}, which is reserved")
+			if seen.contains(r) then throw Problem.at(arch, line: line, what: "{name} names {r} twice in one column")
+			seen.push(r.clone())
+		end 'regs'
+	end 'checkFixed'
+
+	function registerNumber(arch Arch, file target.RegisterFile, register String) returns Count throws Problem
+		return match file.number(register) 'number'
+			some(n) gives n
+			none throws Problem.at(arch, line: line, what: "{register} is no register")
+		end 'number'
+	end 'registerNumber'
+
+	// maskOf is the set of the named registers, which the check has found in the register file.
+	function maskOf(arch Arch, file target.RegisterFile, names StringArray) returns isa.RegMask throws Problem
+		var m = 0 as isa.RegMask
+		for r in names 'names'
+			m = m or ((1 as isa.RegMask) shl try registerNumber(arch, file: file, register: r))
+		end 'names'
+		return m
+	end 'maskOf'
+
+	// machineForm is what the machine IR asks of the form, which has a field a reference patches where patchField says so.
+	export function machineForm(arch Arch, file target.RegisterFile, patchField bool) returns isa.Form throws Problem
+		var m = isa.Form.named(output.lowerFirst(name))
+		m.operands = machineOperands()
+		m.vectorOperands = vectorMask()
+		m.defines = hasDef()
+		m.reuses = reuses()
+		m.call = call
+		m.ret = ret
+		m.patchField = patchField
+		m.rematerializable = rematerializable(patchField)
+		m.setsFlags = effects.setsFlags
+		m.readsFlags = effects.readsFlags
+		m.readsMemory = effects.readsMemory
+		m.writesMemory = effects.writesMemory
+		m.fixedUses = try maskOf(arch, file: file, names: fixedUses)
+		m.fixedDefs = try maskOf(arch, file: file, names: fixedDefs)
+		m.clobbers = try maskOf(arch, file: file, names: clobbers)
+		return m
+	end 'machineForm'
+end 'Form'
+
+// Condition is a condition of the machine IR and the code of the architecture that tests it, at its line.
+export type Condition
+	export var name as String
+	export var code as FullRangeInt
+	export var line as Count
+
+	// read is a cond row.
+	export static function read(arch Arch, row tsv.Row) returns Condition throws Problem
+		return Condition{name: row.column(1), code: try number(arch, cell: row.column(2), line: row.line), line: row.line}
+	end 'read'
+end 'Condition'
+
+export typealias Conditions = Array with Condition
+
+// checkConditionNames refuses a table whose conditions are not the machine IR's in order.
+export function checkConditionNames(arch Arch, conditions Conditions) throws Problem
+	if conditions.count() != isa.conditionNames.count() then throw Problem.at(arch, line: 0, what: "the table has {conditions.count()} conditions and the machine IR {isa.conditionNames.count()}")
+	for (i, c) in conditions.enumerated() 'conditions'
+		let name = try isa.conditionNames.get(i) otherwise panic("insn: a condition past the machine IR's")
+		if c.name != name then throw Problem.at(arch, line: c.line, what: "condition {i} is {c.name}, and MCond's case {i} is {name}")
+	end 'conditions'
+end 'checkConditionNames'
+
+// readNamed reads a named row: a form that the target-neutral passes write or recognize, by its role.
+export function readNamed(arch Arch, mutates named isa.Named, row tsv.Row) throws Problem
+	let word = row.column(1)
+	let role = try isa.NamedRole.fromName(word) otherwise throw Problem.cell(arch, error: tsv.CellError.notWord(row.line, word: word.clone(), words: isa.NamedRole.allCaseNames))
+	if named.has(role) then throw Problem.at(arch, line: row.line, what: "{word} is named twice")
+	named.add(role, form: row.column(2))
+end 'readNamed'
+
+export let typeCondition = "MCond"
+
+// typeDisp is the type of a displacement, an offset and a distance, the machine IR's aux.
+export let typeDisp = "Imm32"
+
+// typeWide is the type of an immediate as wide as the machine IR's imm.
+export let typeWide = "FullRangeInt"
+
+// Param is a parameter of an encoder: its name and its Maxon type.
+export type Param
+	export var name as String
+	export var ty as String
+
+	export static function make(consumes name String, consumes ty String) returns Param
+		return Param{name: name, ty: ty}
+	end 'make'
+end 'Param'
+
+export typealias Params = Array with Param
+
+export function paramList(ps Params) returns String
+	var parts = StringArray.create(0)
+	for p in ps 'params'
+		parts.push("{p.name} {p.ty}")
+	end 'params'
+	return output.joined(parts, separator: ", ")
+end 'paramList'
+
+// goldenArgs are the arguments that the golden test's encoder of a name gives an encoder: each value converted to its
+// parameter's type, a register of the register type read by the reader.
+export function goldenArgs(name String, ps Params, register String, reader String) returns StringArray
+	var args = StringArray.create(0)
+	for (i, p) in ps.enumerated() 'params'
+		if p.ty == register 'register'
+			args.push("{reader}(vals, at: {i})")
+		end 'register' else if p.ty == typeCondition 'condition'
+			args.push("goldenCondition(vals, at: {i})")
+		end 'condition' else if p.ty == typeWide 'wide'
+			args.push("goldenValue(vals, at: {i})")
+		end 'wide' else 'narrow'
+			args.push("try goldenValue(vals, at: {i}) as {p.ty} otherwise panic(\"golden: {name}'s {p.name} past {p.ty}\")")
+		end 'narrow'
+	end 'params'
+	return args
+end 'goldenArgs'

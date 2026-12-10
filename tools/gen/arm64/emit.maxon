@@ -9,29 +9,6 @@ let ladderName = "MovRegWord"
 
 let typeRegister = "Arm64Register"
 
-let typeCondition = "MCond"
-
-// typeDisp is the type of an offset and of a distance, the machine IR's aux.
-let typeDisp = "Imm32"
-
-// typeValue is the type of a logical immediate, the machine IR's imm.
-let typeValue = "FullRangeInt"
-
-// machineLetters are the fields of a machine instruction that hold its register operands, in order.
-let machineLetters = ["a", "b", "c"]
-
-// Param is a parameter of an encoder: its name and its Maxon type.
-type Param
-	var name as String
-	var ty as String
-
-	static function make(consumes name String, consumes ty String) returns Param
-		return Param{name: name, ty: ty}
-	end 'make'
-end 'Param'
-
-typealias Params = Array with Param
-
 typealias Ints = Array with FullRangeInt
 
 // emitMaxon is the whole of arm64_gen.maxon.
@@ -81,7 +58,7 @@ function emitTypes(consumes b String, t Table) returns String
 	w = "{w}// Arm64Bits is an instruction word as it is put together, and a word as a logical immediate reads it.\n"
 	w = "{w}typealias Arm64Bits = bits(64)\n\n"
 	w = "{w}export enum Arm64Register\n"
-	for r in t.registers 'registers'
+	for r in t.file.general 'registers'
 		w = "{w}\t{r}\n"
 	end 'registers'
 	return "{w}end 'Arm64Register'\n\n"
@@ -125,29 +102,21 @@ function emitConditions(consumes b String, t Table) returns String
 end 'emitConditions'
 
 // paramOf is the parameter of an operand.
-function paramOf(o Operand) returns Param
-	if o.kind == Kind.reg then return Param.make(o.name.clone(), ty: typeRegister.clone())
-	if o.kind == Kind.imm then return Param.make(o.name.clone(), ty: immType(o.width))
-	if o.kind == Kind.mask or o.kind == Kind.word then return Param.make(o.name.clone(), ty: typeValue.clone())
-	if o.kind == Kind.cond then return Param.make(o.name.clone(), ty: typeCondition.clone())
-	return Param.make(o.name.clone(), ty: typeDisp.clone())
+function paramOf(o Operand) returns insn.Param
+	if o.kind == Kind.reg then return insn.Param.make(o.name.clone(), ty: typeRegister.clone())
+	if o.kind == Kind.imm then return insn.Param.make(o.name.clone(), ty: immType(o.width))
+	if o.kind == Kind.mask or o.kind == Kind.word then return insn.Param.make(o.name.clone(), ty: insn.typeWide.clone())
+	if o.kind == Kind.cond then return insn.Param.make(o.name.clone(), ty: insn.typeCondition.clone())
+	return insn.Param.make(o.name.clone(), ty: insn.typeDisp.clone())
 end 'paramOf'
 
-function paramsOf(f Form) returns Params
-	var ps = Params.create(0)
+function paramsOf(f Form) returns insn.Params
+	var ps = insn.Params.create(0)
 	for o in f.operands 'ops'
 		ps.push(paramOf(o))
 	end 'ops'
 	return ps
 end 'paramsOf'
-
-function paramList(ps Params) returns String
-	var parts = StringArray.create(0)
-	for p in ps 'params'
-		parts.push("{p.name} {p.ty}")
-	end 'params'
-	return output.joined(parts, separator: ", ")
-end 'paramList'
 
 // encoderName is the name of a form's encoder.
 function encoderName(name String) returns String
@@ -155,7 +124,7 @@ function encoderName(name String) returns String
 end 'encoderName'
 
 // call is a call of an encoder with the given arguments, labelled by the parameter names.
-function call(name String, ps Params, args StringArray) returns String
+function call(name String, ps insn.Params, args StringArray) returns String
 	var text = "{encoderName(name)}(code"
 	for (i, p) in ps.enumerated() 'params'
 		let arg = try args.get(i) otherwise panic("arm64: a parameter with no argument")
@@ -231,8 +200,8 @@ function emitForm(consumes b String, f Form) returns String
 	end 'word'
 	var list = "mutates code ByteArray"
 	let ps = paramsOf(f)
-	if ps.count() > 0 then list = "{list}, {paramList(ps)}"
-	let name = encoderName(f.name)
+	if ps.count() > 0 then list = "{list}, {insn.paramList(ps)}"
+	let name = encoderName(f.core.name)
 	w = "{w}export function {name}({list})\n"
 	if isLadder(f) then return "{w}\tencodeArm64MovImm(code, dest: dest, value: imm)\nend '{name}'\n\n"
 	var word = "0x{f.opcode:08X}"
@@ -247,8 +216,8 @@ end 'emitForm'
 function emitHolds(consumes b String, f Form) returns String
 	for o in f.operands 'ops'
 		if o.kind != Kind.disp then continue 'ops'
-		let name = "arm64{f.name}Holds"
-		var w = "{b}// {name} is whether the offset of {f.name} holds disp.\n"
+		let name = "arm64{f.core.name}Holds"
+		var w = "{b}// {name} is whether the offset of {f.core.name} holds disp.\n"
 		w = "{w}export function {name}(disp FullRangeInt) returns bool\n"
 		return "{w}\treturn arm64HoldsUnits(disp, scale: {o.scale}, low: {unitLow(o)}, high: {unitHigh(o)})\nend '{name}'\n\n"
 	end 'ops'
@@ -261,21 +230,10 @@ function emitFormEnum(consumes b String, t Table) returns String
 	var w = "{b}// Arm64Form is every form of the table that a machine instruction holds, for the instruction selection to ask\n// about.\n"
 	w = "{w}export enum Arm64Form\n"
 	for f in machineForms(t) 'forms'
-		w = "{w}\t{output.lowerFirst(f.name)}\n"
+		w = "{w}\t{output.lowerFirst(f.core.name)}\n"
 	end 'forms'
 	return "{w}end 'Arm64Form'\n\n"
 end 'emitFormEnum'
-
-// useLetter is the letter of a register a form reads, in machine order after the definition's a where it has one.
-function useLetter(f Form, name String) returns String
-	var letter = 0 as Count
-	if hasDef(f) then letter = 1
-	var out = ""
-	for (i, u) in uses(f).enumerated() 'uses'
-		if u == name then out = (try machineLetters.get(try letter + i otherwise panic("arm64: a use past a word")) otherwise panic("arm64: a use past the machine operands")).clone()
-	end 'uses'
-	return out
-end 'useLetter'
 
 // machineArgs are the arguments that encodeArm64MachineForm gives a form's encoder, in the order of its parameters: the
 // registers by their letters, an offset from aux, the first immediate from imm and a second one from aux, and 0 for a
@@ -284,8 +242,8 @@ function machineArgs(f Form) returns StringArray
 	var args = StringArray.create(0)
 	var immediates = 0 as Count
 	for o in f.operands 'ops'
-		if o.kind == Kind.reg and isa.isAccess(o.access, given: isa.Access.read) 'use'
-			args.push(useLetter(f, name: o.name))
+		if o.kind == Kind.reg and insn.isAccess(o.access, given: insn.Access.read) 'use'
+			args.push(f.core.useLetter(o.name))
 		end 'use' else if o.kind == Kind.reg 'def'
 			args.push("a")
 		end 'def' else if o.kind == Kind.disp 'disp'
@@ -297,7 +255,7 @@ function machineArgs(f Form) returns StringArray
 			var field = "imm"
 			if immediates > 0 then field = "aux"
 			immediates = try immediates + 1 otherwise panic("arm64: a count past a word")
-			args.push("try {field} as {immType(o.width)} otherwise panic(\"backend: the immediate of {f.name} does not fit it\")")
+			args.push("try {field} as {immType(o.width)} otherwise panic(\"backend: the immediate of {f.core.name} does not fit it\")")
 		end 'imm' else if o.kind == Kind.cond 'cond'
 			args.push("cond")
 		end 'cond' else 'patched'
@@ -315,7 +273,7 @@ function emitAlloc(consumes b String, t Table) returns String
 	w = "{w}export function arm64FormID(form Arm64Form) returns FormID\n\treturn try (arm64FormBase + form.rawValue) as FormID otherwise panic(\"backend: an arm64 form past the FormIDs\")\nend 'arm64FormID'\n\n"
 	w = "{w}// arm64RegisterOf is the general register with a number of the register file.\n"
 	w = "{w}export function arm64RegisterOf(number RegNum) returns Arm64Register\n\treturn match number 'number'\n"
-	for (i, r) in t.registers.enumerated() 'registers'
+	for (i, r) in t.file.general.enumerated() 'registers'
 		w = "{w}\t\t{i} gives Arm64Register.{r}\n"
 	end 'registers'
 	w = "{w}\t\tdefault panic(\"backend: a register number that is no general register\")\n\tend 'number'\nend 'arm64RegisterOf'\n\n"
@@ -324,7 +282,7 @@ function emitAlloc(consumes b String, t Table) returns String
 	w = "{w}export function encodeArm64MachineForm(mutates code ByteArray, form FormID, a Arm64Register, b Arm64Register, c Arm64Register, aux Imm32, imm FullRangeInt, cond MCond)\n"
 	w = "{w}\tmatch form 'form'\n"
 	for (i, f) in machineForms(t).enumerated() 'forms'
-		w = "{w}\t\t{try formBase + i otherwise panic("arm64: a FormID past a word")} then {call(f.name, ps: paramsOf(f), args: machineArgs(f))}\n"
+		w = "{w}\t\t{try formBase + i otherwise panic("arm64: a FormID past a word")} then {call(f.core.name, ps: paramsOf(f), args: machineArgs(f))}\n"
 	end 'forms'
 	w = "{w}\t\tdefault then panic(\"backend: a machine instruction of a form of no arm64 form\")\n"
 	w = "{w}\tend 'form'\nend 'encodeArm64MachineForm'\n\n"

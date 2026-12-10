@@ -16,14 +16,15 @@ end 'registers'
 
 // tableProblem is the refusal of a table's text, or empty where it generates.
 function tableProblem(src String) returns String
-	_ = try generate(src, file: registers()) otherwise (error) 'refused'
+	_ = try outputs(src, file: registers()) otherwise (error) 'refused'
 		return error.text()
 	end 'refused'
 	return ""
 end 'tableProblem'
 
 test 'the small table generates its encoders, its twins, its choice and its sequence'
-	let code = try generate(smallTable(), file: registers()) otherwise panic("the small table is refused: {tableProblem(smallTable())}")
+	let outs = try outputs(smallTable(), file: registers()) otherwise panic("the small table is refused: {tableProblem(smallTable())}")
+	let code = fixture.outputCode(outs, path: outputPath)
 	Expect.contains(code, needle: "let rexBase = 0x40\n")
 	Expect.contains(code, needle: "// mov dest, src: REX.W 89 /r.\nexport function encodeMovRegReg(mutates code ByteArray, dest X64Register, src X64Register)\n")
 	Expect.contains(code, needle: "// vxorps dest, left, src: VEX.128.0F.W0 57 /r.\nexport function encodeVxorpsRegRegReg(")
@@ -31,7 +32,7 @@ test 'the small table generates its encoders, its twins, its choice and its sequ
 	Expect.contains(code, needle: "export function chooseAddRegImm(imm Imm32) returns X64Form\n")
 	Expect.contains(code, needle: "\tencodeSetccReg(code, cond: cond, dest: X64Register.rax)\n")
 	Expect.contains(code, needle: "\t\t0 then encodeMovRegReg(code, dest: a, src: b)\n")
-	let golden = try generateGolden(smallTable(), file: registers()) otherwise panic("the small table is refused: {tableProblem(smallTable())}")
+	let golden = fixture.outputCode(outs, path: goldenPath)
 	Expect.contains(golden, needle: "\t\t\"MovRegReg\" then encodeMovRegReg(code, dest: x64GoldenRegister(vals, at: 0), src: x64GoldenRegister(vals, at: 1))\n")
 	Expect.contains(golden, needle: "\tout.push(\"XorpsRegReg VxorpsRegRegReg dup\")\n")
 	Expect.contains(golden, needle: "\tout.push(\"VxorpsRegRegReg VxorpsYmmRegRegReg\")\n")
@@ -65,4 +66,8 @@ test 'a table that contradicts itself is refused at the row of the contradiction
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\t0F 57\t/r\t-\tcommutes", new: "\t0F 57\t/r\t-\tcommutes legacyOnly")), expected: "maxon-bin/backend/x64.tsv:33: XorpsRegReg is legacy only and is no SHA form")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\txorps\t", new: "\tsha1xorps\t").replaceFirst("wide\tXorpsRegReg\n", with: "")), expected: "maxon-bin/backend/x64.tsv:33: XorpsRegReg is a SHA form and has a twin")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "wide\tXorpsRegReg", new: "wide\tMovRegReg")), expected: "maxon-bin/backend/x64.tsv:37: MovRegReg is named by wideLegacy and has no twin to have a 256-bit counterpart of")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\twritesMemory\t-\t-\t-", new: "\twritesMemory\trsp\t-\t-")), expected: "maxon-bin/backend/x64.tsv:28: PushReg fixes rsp, which is reserved")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\twritesMemory\t-\t-\t-", new: "\twritesMemory\tr9\t-\t-")), expected: "maxon-bin/backend/x64.tsv:28: r9 is no register")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "cond\tless\t0xC", new: "cond\tlesser\t0xC")), expected: "maxon-bin/backend/x64.tsv:13: condition 12 is lesser, and MCond's case 12 is less")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "cond\tless\t0xC\n", new: "")), expected: "maxon-bin/backend/x64.tsv: the table has 15 conditions and the machine IR 16")
 end 'a table that contradicts itself is refused at the row of the contradiction'

@@ -16,14 +16,15 @@ end 'registers'
 
 // tableProblem is the refusal of a table's text, or empty where it generates.
 function tableProblem(src String) returns String
-	_ = try generate(src, file: registers()) otherwise (error) 'refused'
+	_ = try outputs(src, file: registers()) otherwise (error) 'refused'
 		return error.text()
 	end 'refused'
 	return ""
 end 'tableProblem'
 
 test 'the small table generates its constants, its encoders, its predicates and its machine encoder'
-	let code = try generate(smallTable(), file: registers()) otherwise panic("the small table is refused: {tableProblem(smallTable())}")
+	let outs = try outputs(smallTable(), file: registers()) otherwise panic("the small table is refused: {tableProblem(smallTable())}")
+	let code = fixture.outputCode(outs, path: outputPath)
 	Expect.contains(code, needle: "export typealias Arm64Imm12 = int(0 to 4095)\n")
 	Expect.contains(code, needle: "let arm64ByteMask = 0xFF as Arm64Bits\n\nlet arm64AddressLow = -1048576\n")
 	Expect.contains(code, needle: "\t\tless gives 0xB\n")
@@ -37,7 +38,7 @@ test 'the small table generates its constants, its encoders, its predicates and 
 	Expect.contains(code, needle: "\t\t517 then encodeArm64B(code, rel: 0)\n")
 	Expect.contains(code, needle: "\t\t3 gives Arm64Register.x18\n")
 	Expect.contains(code, needle: "export function arm64FixupKindOf(form FormID) returns FixupKind\n\treturn match form 'form'\n\t\t517 gives FixupKind.branch26\n\t\tdefault panic(")
-	let golden = try generateGolden(smallTable(), file: registers()) otherwise panic("the small table is refused: {tableProblem(smallTable())}")
+	let golden = fixture.outputCode(outs, path: goldenPath)
 	Expect.contains(golden, needle: "\t\t\"AddRegReg\" then encodeArm64AddRegReg(code, dest: arm64GoldenRegister(vals, at: 0), left: arm64GoldenRegister(vals, at: 1), right: arm64GoldenRegister(vals, at: 2))\n")
 	Expect.contains(golden, needle: "\tout.push(\"AddRegReg r r r\")\n")
 end 'the small table generates its constants, its encoders, its predicates and its machine encoder'
@@ -66,7 +67,7 @@ test 'a table that contradicts itself is refused at the row of the contradiction
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "operand\tB\trel\trel\t0\t26", new: "operand\tB\trel\trel\t10\t26")), expected: "maxon-bin/backend/arm64.tsv:42: a field of 26 bits at 10 is not in a word")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\tsigned\t4", new: "\tsigned\t-")), expected: "maxon-bin/backend/arm64.tsv:42: B: rel has a scale exactly when its field counts units")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\tx0\tx0\t-", new: "\tx18\tx0\t-")), expected: "maxon-bin/backend/arm64.tsv:45: CasalX0 fixes x18, which is reserved")
-	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\tx0\tx0\t-", new: "\tx9\tx0\t-")), expected: "maxon-bin/backend/arm64.tsv:45: arm64: x9 is no register")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\tx0\tx0\t-", new: "\tx9\tx0\t-")), expected: "maxon-bin/backend/arm64.tsv:45: x9 is no register")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\tx0\tx0\t-", new: "\tx0\tx0\tx0")), expected: "maxon-bin/backend/arm64.tsv:45: CasalX0 both gives a result in x0 and clobbers it")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "fixup\tB\tbranch26\n", new: "")), expected: "maxon-bin/backend/arm64.tsv:42: B has a field a reference patches and no fixup row")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "fixup\tB\tbranch26", new: "fixup\tB\tbranch27")), expected: "maxon-bin/backend/arm64.tsv:42: branch27 is no fixup kind")

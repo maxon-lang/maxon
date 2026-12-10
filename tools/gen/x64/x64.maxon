@@ -5,80 +5,22 @@
 
 let outputPath = "maxon-bin/backend/x64_gen.maxon"
 
-// Problem is a row of the table that the generator cannot make code of, at its line, or 0 for the table as a whole.
-export union Problem implements Error
-	at(line Count, what String)
-	cell(error tsv.CellError)
-	file(error output.FileError)
+let arch = insn.Arch.x64
 
-	// text is the table, the line and what is wrong there.
-	export function text() returns String
-		return match self 'problem'
-			at(line, what) gives "{tablePath}{lineText(line)}: {what}"
-			cell(error) gives "{tablePath}:{error.text()}"
-			file(error) gives error.text()
-		end 'problem'
-	end 'text'
-end 'Problem'
-
-// lineText is the line a message names after the table, none for 0.
-function lineText(line Count) returns String
-	if line == 0 then return ""
-	return ":{line}"
-end 'lineText'
-
-// X64Error is what stopped the generator.
-export union X64Error implements Error
-	argument(text String)
-	problem(problem Problem)
-	target(error target.TargetError)
-	file(error output.FileError)
-
-	export function text() returns String
-		return match self 'error'
-			argument(text) gives "unknown argument {output.quoted(text)}; x64 takes none"
-			problem(problem) gives problem.text()
-			target(error) gives error.text()
-			file(error) gives error.text()
-		end 'error'
-	end 'text'
-end 'X64Error'
-
-// run is the generator, which takes no arguments.
-export function run(args StringArray) throws X64Error
-	for arg in args 'args'
-		throw X64Error.argument(arg.clone())
-	end 'args'
-	let file = try target.registerFile(archName) otherwise (error) 'registers'
-		throw X64Error.target(error)
-	end 'registers'
-	let src = try output.readText(tablePath) otherwise (error) 'unread'
-		throw X64Error.file(error)
-	end 'unread'
-	let code = try generate(src, file: file) otherwise (problem) 'refused'
-		throw X64Error.problem(problem)
+// generate is the encoder and the golden test's part of the table's text, once the table is checked.
+export function generate(src String, file target.RegisterFile) returns insn.Generated
+	let outs = try outputs(src, file: file) otherwise (problem) 'refused'
+		return insn.Generated.refused(problem)
 	end 'refused'
-	let golden = try generateGolden(src, file: file) otherwise (problem) 'goldenRefused'
-		throw X64Error.problem(problem)
-	end 'goldenRefused'
-	var outs = output.Outputs.create(0)
-	outs.push(output.Output.make(outputPath.clone(), code: code))
-	outs.push(output.Output.make(goldenPath.clone(), code: golden))
-	try output.written(outs) otherwise (error) 'unwritten'
-		throw X64Error.file(error)
-	end 'unwritten'
-end 'run'
-
-// generate is the encoder of the table's text, once the table is checked.
-function generate(src String, file target.RegisterFile) returns String throws Problem
-	let t = try readTable(src, registers: file.general, vectorRegisters: file.vector)
-	try check(t)
-	return try emitMaxon(t)
+	return insn.Generated.made(outs)
 end 'generate'
 
-// generateGolden is the part of maxon-bin/backend's golden test that knows the table, once the table is checked.
-function generateGolden(src String, file target.RegisterFile) returns String throws Problem
-	let t = try readTable(src, registers: file.general, vectorRegisters: file.vector)
+// outputs are the encoder and the golden test's part of the table's text, once the table is checked.
+function outputs(src String, file target.RegisterFile) returns output.Outputs throws insn.Problem
+	let t = try readTable(src, file: file)
 	try check(t)
-	return try emitGolden(t)
-end 'generateGolden'
+	var outs = output.Outputs.create(0)
+	outs.push(output.Output.make(outputPath.clone(), code: try emitMaxon(t)))
+	outs.push(output.Output.make(goldenPath.clone(), code: try emitGolden(t)))
+	return outs
+end 'outputs'

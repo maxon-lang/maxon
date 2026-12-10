@@ -7,11 +7,8 @@ let rax = "X64Register.rax"
 
 let codeParam = "mutates code ByteArray"
 
-// machineLetters are the fields of a machine instruction that hold its register operands, in order.
-let machineLetters = ["a", "b", "c"]
-
 // emitMaxon is the whole of x64_gen.maxon.
-function emitMaxon(t Table) returns String throws Problem
+function emitMaxon(t Table) returns String throws insn.Problem
 	var b = header.clone()
 	b = emitTypes(b, t: t)
 	b = emitConstants(b, t: t)
@@ -33,7 +30,7 @@ end 'emitMaxon'
 function emitTypes(consumes b String, t Table) returns String
 	var w = "{b}export typealias Imm8 = int(-128 to 127)\n\nexport typealias Imm32 = int(-2147483648 to 2147483647)\n\nexport typealias Imm32U = int(0 to 4294967295)\n\n"
 	w = "{w}typealias Low3 = int(0 to 7)\n\ntypealias Nibble = int(0 to 15)\n\ntypealias ScaleBits = int(0 to 3)\n\nexport enum X64Register\n"
-	for r in t.registers 'registers'
+	for r in t.file.general 'registers'
 		w = "{w}\t{r}\n"
 	end 'registers'
 	return "{w}end 'X64Register'\n\n"
@@ -107,17 +104,9 @@ function vexEncodingText(f Form) returns String
 	return "VEX.{length}{pp}.{escape}.{w} {op:02X}{modrmText(f)}"
 end 'vexEncodingText'
 
-function paramList(ps Params) returns String
-	var parts = StringArray.create(0)
-	for p in ps 'params'
-		parts.push("{p.name} {p.ty}")
-	end 'params'
-	return output.joined(parts, separator: ", ")
-end 'paramList'
-
-function signature(consumes b String, name String, ps Params) returns String
+function signature(consumes b String, name String, ps insn.Params) returns String
 	var list = codeParam.clone()
-	if ps.count() > 0 then list = "{list}, {paramList(ps)}"
+	if ps.count() > 0 then list = "{list}, {insn.paramList(ps)}"
 	return "{b}export function encode{name}({list})\n"
 end 'signature'
 
@@ -126,7 +115,7 @@ function endFunction(consumes b String, name String) returns String
 end 'endFunction'
 
 // call is a call of an encoder with the given arguments, labelled by the parameter names.
-function call(name String, ps Params, args StringArray) returns String
+function call(name String, ps insn.Params, args StringArray) returns String
 	var text = "encode{name}(code"
 	for (i, p) in ps.enumerated() 'params'
 		let arg = try args.get(i) otherwise panic("x64: a parameter with no argument")
@@ -135,13 +124,13 @@ function call(name String, ps Params, args StringArray) returns String
 	return "{text})"
 end 'call'
 
-function emitForm(consumes b String, f Form) returns String throws Problem
+function emitForm(consumes b String, f Form) returns String throws insn.Problem
 	var texts = StringArray.create(0)
 	for o in f.operands 'ops'
 		texts.push(operandText(o))
 	end 'ops'
 	var w = "{b}// {f.mnemonic} {output.joined(texts, separator: ", ")}: {encodingText(f)}.\n"
-	w = signature(w, name: f.name, ps: paramsOf(f.operands))
+	w = signature(w, name: f.core.name, ps: paramsOf(f.operands))
 	for p in f.prefix 'prefix'
 		w = "{w}\tcode.push(0x{p:02X})\n"
 	end 'prefix'
@@ -159,7 +148,7 @@ function emitForm(consumes b String, f Form) returns String throws Problem
 			w = "{w}\twriteImm32(code, value: {o.name})\n"
 		end 'rel'
 	end 'ops'
-	return endFunction(w, name: f.name)
+	return endFunction(w, name: f.core.name)
 end 'emitForm'
 
 // FieldRegisters are the registers a form's operands put in the fields of a REX or a VEX prefix: those of the reg field,
@@ -231,28 +220,28 @@ function emitOpcode(consumes b String, f Form) returns String
 	return w
 end 'emitOpcode'
 
-function emitModRm(consumes b String, f Form) returns String throws Problem
+function emitModRm(consumes b String, f Form) returns String throws insn.Problem
 	if not f.modrm.isSome() then return b
 	var regBits = "{f.digit}"
 	if hasField(f, field: Field.reg) then regBits = "regLow3({operandAt(f, i: inField(f, field: Field.reg)).name})"
-	if not hasField(f, field: Field.rm) then panic("x64: form {f.name} has a ModRM byte and no r/m operand")
+	if not hasField(f, field: Field.rm) then panic("x64: form {f.core.name} has a ModRM byte and no r/m operand")
 	let rm = operandAt(f, i: inField(f, field: Field.rm))
 	if rm.kind == Kind.reg then return "{b}\twriteModRmReg(code, regBits: {regBits}, rm: {rm.name})\n"
 	if rm.kind == Kind.mem then return "{b}\twriteMem(code, regBits: {regBits}, base: base, disp: disp)\n"
-	if rm.kind == Kind.memIndex then return "{b}\twriteMemIndex(code, regBits: {regBits}, base: base, index: index, scaleBits: {try scaleBits(rm.scale, line: f.line)}, disp: disp)\n"
+	if rm.kind == Kind.memIndex then return "{b}\twriteMemIndex(code, regBits: {regBits}, base: base, index: index, scaleBits: {try scaleBits(rm.scale, line: f.core.line)}, disp: disp)\n"
 	if rm.kind == Kind.rip then return "{b}\twriteModRmRip(code, regBits: {regBits})\n\twriteImm32(code, value: disp)\n"
-	panic("x64: form {f.name} has an r/m operand of no register or memory kind")
+	panic("x64: form {f.core.name} has an r/m operand of no register or memory kind")
 end 'emitModRm'
 
 // choiceParams are the parameters of a choice: those of its first alternative, with the immediate as wide as the widest
 // alternative's.
-function choiceParams(t Table, c Choice) returns Params throws Problem
+function choiceParams(t Table, c Choice) returns insn.Params throws insn.Problem
 	let first = try formByName(t.forms, name: try c.alternatives.get(0) otherwise panic("x64: a choice of no alternative"), line: c.line)
 	let wide = Immediate.of(try immediateKind(t, c: c)).ty.clone()
-	var ps = Params.create(0)
+	var ps = insn.Params.create(0)
 	for p in paramsOf(first.operands) 'params'
 		if p.name == "imm" 'imm'
-			ps.push(Param.make(p.name.clone(), ty: wide.clone()))
+			ps.push(insn.Param.make(p.name.clone(), ty: wide.clone()))
 		end 'imm' else 'other'
 			ps.push(p.clone())
 		end 'other'
@@ -265,7 +254,7 @@ function guard(imm Immediate) returns String
 	return "imm >= {imm.lo} and imm <= {imm.hi}"
 end 'guard'
 
-function emitChoice(consumes b String, t Table, c Choice) returns String throws Problem
+function emitChoice(consumes b String, t Table, c Choice) returns String throws insn.Problem
 	let ps = try choiceParams(t, c: c)
 	var w = "{b}// encode{c.name} is the first of {output.joined(c.alternatives, separator: ", ")} whose immediate holds the value.\n"
 	w = signature(w, name: c.name, ps: ps)
@@ -295,7 +284,7 @@ function emitChoice(consumes b String, t Table, c Choice) returns String throws 
 	return endFunction(w, name: c.name)
 end 'emitChoice'
 
-function emitSequence(consumes b String, t Table, s Sequence) returns String throws Problem
+function emitSequence(consumes b String, t Table, s Sequence) returns String throws insn.Problem
 	var names = StringArray.create(0)
 	for st in s.steps 'steps'
 		names.push(st.form.clone())
@@ -306,7 +295,7 @@ function emitSequence(consumes b String, t Table, s Sequence) returns String thr
 		let f = try formByName(t.forms, name: st.form, line: s.line)
 		var args = StringArray.create(0)
 		for a in st.args 'args'
-			if t.registers.contains(a) 'register'
+			if t.file.general.contains(a) 'register'
 				args.push("X64Register.{a}")
 			end 'register' else 'param'
 				args.push(a.clone())
@@ -321,17 +310,17 @@ end 'emitSequence'
 function emitFormEnum(consumes b String, t Table) returns String
 	var w = "{b}// X64Form is every instruction form of the table, for the instruction selection to ask about.\nexport enum X64Form\n"
 	for f in t.forms 'forms'
-		w = "{w}\t{output.lowerFirst(f.name)}\n"
+		w = "{w}\t{output.lowerFirst(f.core.name)}\n"
 	end 'forms'
 	return "{w}end 'X64Form'\n\n"
 end 'emitFormEnum'
 
 // emitAlloc writes what the backend's x64 code asks of the forms and the registers by number: the FormID of a form, the
 // general register of a number, the form a choice picks, and the encoder of a machine instruction.
-function emitAlloc(consumes b String, t Table) returns String throws Problem
+function emitAlloc(consumes b String, t Table) returns String throws insn.Problem
 	var w = "{b}// x64FormID is the FormID of a form: x64's forms are the first FormIDs.\nexport function x64FormID(form X64Form) returns FormID\n\treturn try form.rawValue as FormID otherwise panic(\"backend: an x64 form past the FormIDs\")\nend 'x64FormID'\n\n"
 	w = "{w}// x64RegisterOf is the general register with a number of the register file.\nexport function x64RegisterOf(number RegNum) returns X64Register\n\treturn match number 'number'\n"
-	for (i, r) in t.registers.enumerated() 'registers'
+	for (i, r) in t.file.general.enumerated() 'registers'
 		w = "{w}\t\t{i} gives X64Register.{r}\n"
 	end 'registers'
 	w = "{w}\t\tdefault panic(\"backend: a register number that is no general register\")\n\tend 'number'\nend 'x64RegisterOf'\n\n"
@@ -341,20 +330,20 @@ function emitAlloc(consumes b String, t Table) returns String throws Problem
 	w = "{w}// encodeMachineForm encodes a form from the fields of a machine instruction: a defines, a reused register is\n// the same as a, and the registers a form does not have are not read.\n"
 	w = "{w}export function encodeMachineForm(mutates code ByteArray, form FormID, a X64Register, b X64Register, c X64Register, aux Imm32, imm FullRangeInt, cond MCond)\n\tmatch form 'form'\n"
 	for (i, f) in t.forms.enumerated() 'forms'
-		w = "{w}\t\t{i} then {call(f.name, ps: paramsOf(f.operands), args: machineArgs(f))}\n"
+		w = "{w}\t\t{i} then {call(f.core.name, ps: paramsOf(f.operands), args: machineArgs(f))}\n"
 	end 'forms'
 	return "{w}\t\tdefault then panic(\"backend: a machine instruction of a form of no x64 form\")\n\tend 'form'\nend 'encodeMachineForm'\n"
 end 'emitAlloc'
 
 // emitChooser writes the form a choice encodes for an immediate, for instruction selection to put in a machine instruction.
-function emitChooser(consumes b String, t Table, c Choice) returns String throws Problem
+function emitChooser(consumes b String, t Table, c Choice) returns String throws insn.Problem
 	let wide = Immediate.of(try immediateKind(t, c: c)).ty.clone()
 	var w = "{b}// choose{c.name} is the first of {output.joined(c.alternatives, separator: ", ")} whose immediate holds the value.\nexport function choose{c.name}(imm {wide}) returns X64Form\n"
 	let last = try c.alternatives.count() - 1 otherwise panic("x64: a choice of no alternative")
 	for (i, name) in c.alternatives.enumerated() 'alternatives'
 		let f = try formByName(t.forms, name: name, line: c.line)
 		if i == last 'last'
-			w = "{w}\treturn X64Form.{output.lowerFirst(f.name)}\n"
+			w = "{w}\treturn X64Form.{output.lowerFirst(f.core.name)}\n"
 		end 'last' else 'guarded'
 			let label = output.lowerFirst(name)
 			w = "{w}\tif {guard(Immediate.of(try immediateKindOf(f, line: c.line)))} '{label}'\n\t\treturn X64Form.{label}\n\tend '{label}'\n"
@@ -363,23 +352,13 @@ function emitChooser(consumes b String, t Table, c Choice) returns String throws
 	return "{w}end 'choose{c.name}'\n\n"
 end 'emitChooser'
 
-// useLetters are the letters of a form's uses in machine order, after the definition's a where it has one.
-function useLetter(f Form, name String) returns String
-	var letter = 0 as Count
-	if hasDef(f) then letter = 1
-	for (i, u) in uses(f).enumerated() 'uses'
-		if u == name then return (try machineLetters.get(letter + i) otherwise panic("x64: a use past the machine operands")).clone()
-	end 'uses'
-	return ""
-end 'useLetter'
-
 // machineArgs are the arguments that encodeMachineForm gives a form's encoder, in the order of its parameters.
 function machineArgs(f Form) returns StringArray
 	var args = StringArray.create(0)
 	for o in f.operands 'ops'
 		if o.kind == Kind.mem or o.kind == Kind.memIndex 'memory'
-			args.push(useLetter(f, name: "base"))
-			if o.kind == Kind.memIndex then args.push(useLetter(f, name: "index"))
+			args.push(f.core.useLetter("base"))
+			if o.kind == Kind.memIndex then args.push(f.core.useLetter("index"))
 			args.push("aux")
 		end 'memory' else 'other'
 			args.push(machineArg(f, o: o))
@@ -390,10 +369,10 @@ end 'machineArgs'
 
 // machineArg is the argument that encodeMachineForm gives for an operand that is not a memory one.
 function machineArg(f Form, o Operand) returns String
-	if o.kind == Kind.reg and isa.isAccess(o.access, given: isa.Access.read) then return useLetter(f, name: o.name)
+	if o.kind == Kind.reg and insn.isAccess(o.access, given: insn.Access.read) then return f.core.useLetter(o.name)
 	if o.kind == Kind.reg then return "a"
 	if o.kind == Kind.rip or o.kind == Kind.rel32 then return "0"
 	if o.kind == Kind.cond then return "cond"
 	if o.kind == Kind.imm64 then return "imm"
-	return "try imm as {Immediate.of(o.kind).ty} otherwise panic(\"backend: the immediate of {f.name} does not fit it\")"
+	return "try imm as {Immediate.of(o.kind).ty} otherwise panic(\"backend: the immediate of {f.core.name} does not fit it\")"
 end 'machineArg'
