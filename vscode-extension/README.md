@@ -35,7 +35,7 @@ Visual Studio Code extension that provides syntax highlighting and Language Serv
 - Language configuration: comment support, bracket pairing, and auto-closing pairs
 - **Code formatting**: the language server's formatter, applied on save by default
 - **Compiler Explorer**: View the Target IR the compiler lowers a program to
-- **Test Explorer**: Discover the `test` declarations in your `*.maxtest` files and run them with `maxon test`
+- **Test Explorer**: The tests of your `*.maxtest` files, listed and run by `maxon test`
 
 The language features come from the Maxon compiler itself, which serves the Language Server
 Protocol (`maxon lsp`). This extension is its client.
@@ -122,8 +122,8 @@ A test run and a project's `.maxproj` file each run the workspace's code, so in 
 
 - **The language server reads each project as its directory.** A `.maxproj` whose targets would be
   run carries one information diagnostic saying its source list applies once the workspace is trusted.
-- **A test the Test Explorer or the spec suite is asked to run** is marked with a refusal that names
-  trust.
+- **The Test Explorer lists no test**, since listing one runs its project's `.maxproj`, and **a test
+  it or the spec suite is asked to run** is marked with a refusal that names trust.
 - **The compiler comes from your user `maxon.serverPath`, `PATH` or the install.** A `maxon.serverPath`
   set in the workspace is passed over, and the language server passes no checkout's session to that
   checkout's own build.
@@ -199,77 +199,104 @@ Type or paste a whole program into the **Source** pane. The **Target IR** pane u
 
 ## Test Explorer
 
-The extension contributes a **Maxon Tests** controller to VS Code's Test Explorer. It lists every
-`test '<name>'` declaration in the workspace's `*.maxtest` files, one node per file with its tests
-beneath it, and runs them with [`maxon test`](https://maxon.dev/docs/cli/#maxon-test) — the compiler the
-language server names for its session (see [Finding the compiler](#finding-the-compiler)). The tests are
-listed even when no compiler is found; running them then reports that none was, or why the language
-server is not running.
+The extension contributes a **Maxon Tests** controller to VS Code's Test Explorer. It shows the tests of
+the workspace's `*.maxtest` files, one node per project root with its files of tests beneath it and their
+tests beneath each, as the compiler the language server names for its session lists them (see
+[Finding the compiler](#finding-the-compiler)), and runs them with
+[`maxon test`](https://maxon.dev/docs/cli/#maxon-test) of that compiler. The extension reads no test
+declaration and works out no project itself: which tests a file holds, and the root they are compiled
+from, are the compiler's answers. Nothing is listed until the language server runs, and nothing in an
+untrusted workspace.
 
 ### Discovery
 
-Test files are read from disk, and the tree follows them as they are created, saved and deleted. A file
-beneath a directory holding a `.maxonignore` is not listed, because no `maxon test` run compiles it. The
-refresh button in the Test Explorer re-reads every test file. A rescan that follows a `.maxonignore`
-being added or removed re-reads only the files whose size or modification time changed.
+Each workspace folder is listed by one process, run in the folder:
 
-### Which project a test runs in
+```text
+maxon test <folder> --list --json
+```
 
-A test file's project is the nearest directory holding a `.maxproj`, from the file's own directory up to
-the workspace folder, and the test runs as `maxon test <that directory>`, which compiles the project's
-sources together with their tests as one program: the `sources` its `.maxproj` target lists, or every
-`.maxon` file beneath the directory when the `.maxproj` declares no target. A project with several
-targets is refused there, listing them, because the run names none. A test file with no `.maxproj` there runs alone,
-as `maxon test <file>`: it is compiled with the library tiers and nothing else, as the language server
-checks it. So `lib/math.maxtest` runs with the whole project when an `app.maxproj` sits at the root, and
-by itself when nothing marks a project.
+Its `roots` name every project whose files of tests the folder holds, each by its absolute `root`
+(see [Which project a path is in](https://maxon.dev/docs/cli/project-structure/#which-project-a-path-is-in)):
+a project file below another is no project's, so its tests are listed under the outer project's root.
+Each root becomes a node, with each test it lists by `file`, `name` and `line`. A test that `#if`
+leaves out of this target's build (`"leftOut": true`) is not shown, since no run can select it. The
+compiler lists no file beneath a `.maxonignore` or in a `.maxon/` directory, so neither does the tree.
 
-The compiler runs in the workspace folder, so a relative path inside a test means what it means in a
-terminal opened there.
+A root the compiler refuses to list (a project file that does not compile, or a file of tests that does
+not parse) is a node with no tests that shows the compiler's message, its `refused` text, as its error.
+A folder the compiler cannot list at all shows its message on the folder's node.
+
+The tree follows the files of tests, `.maxproj` files and `.maxonignore` markers as they are created,
+saved and deleted, listing the folder that holds them again, and lists a folder added to the workspace.
+The refresh button lists every folder again.
 
 ### Running
 
-Each project, or lone test file, the selection touches is one invocation:
+Each root the selection touches is one invocation, run in that root:
 
 ```text
-maxon test <project or file> --json [--filter=<patterns>]
+maxon test <root> --json [--filter=<patterns>]
 ```
 
-Running every test of a project or file passes no filter. Otherwise the filter names each file whose tests are
-all selected by its path, and each other selected test by its name. The compiler matches a pattern as a
-case-insensitive substring, so the run may include more tests than you selected; only the selected
-ones are reported.
+A folder that holds other projects is never run itself, since the compiler refuses that run: only the roots
+its listing reports are. Running every test of a root passes no filter, when a folder at or above the
+root listed it, so that its listing named all of the root's tests. Otherwise the filter names each file whose
+tests are all selected by its path as a run of the root reports it (below the root, with forward slashes),
+and each other selected test by its name. The compiler matches a pattern as a case-insensitive substring, so
+the run may include more tests than you selected; only the selected ones are reported. Two runs of one root
+wait for each other, since both write its `.maxon/test/` directory.
 
 ### Results
 
-`--json` prints one report, which the extension matches to the tree by file and test name:
+`--json` prints one report, which names the root it compiled the tests from and is matched to the tree
+by file and test name:
 
 | `state` | Test Explorer |
 |---------|---------------|
 | `passed` | passed, with its duration |
-| `failed` | failed, with the assertion's output, located at the assertion's line |
+| `failed` | failed, with what the test printed |
 | `crashed`, `timedOut`, `leaked` | failed, saying which |
 | `didNotRun` | errored |
 
-A test that threw an error nothing caught names the error, and points at where it was thrown when that
-file exists. Anything a test printed goes to the run's output.
+A failure is shown where the report's `failedAt` puts it: the operation of the test's body whose failure
+ended the test, such as the body's call of a helper whose assertion failed, or the call that threw an
+error other than `TestFailure`. A failure without `failedAt` (a crash, a timeout, a panic) is shown at
+the test's declaration. A test that threw an error nothing caught names the error. Anything a test
+printed goes to the run's output.
 
-When `maxon test` exits with code 2 it could not run at all — a compile error, most often — and every
-test in that project is errored with what it printed. A selected test missing from the report is errored
-too, with the report's reason when it ran nothing: the compiler reads saved files, so a test that is not
-saved yet is not in it.
+When `maxon test` exits with a code other than 0 or 1 it printed no report — a compile error, most
+often — and every test of that root is errored with what it printed. A report whose root is not the
+root the tests were listed in errors them and lists the workspace again. A selected test missing from
+the report is errored too, with the report's reason when it ran nothing: the compiler reads saved
+files, so a test that is not saved yet is not in it.
 
 ### The spec suite
 
 When the language server's session is for a Maxon compiler checkout (`maxon/compiler` names one), a
-second controller, **Maxon Spec Suite**, lists the `<!-- test: name -->` markers in that checkout's
-`specs/*.md` under one node per spec, and runs them with `spec-test` of the compiler the server names,
-that checkout's own build, in one process per run. A run of every spec passes no filter; otherwise each whole spec adds `--filter=<spec>/`
-and each single test `--filter=<spec>/<test>`.
-Verdicts are read from the `PASS`, `FAIL`, `SKIP` and `NOTRUN` lines on stdout; a selected test with no
-verdict is skipped when the run reached its `<n> passed, <m> failed` summary, and errored with the
-runner's stderr when it did not. A filter that selects nothing on this host refuses the whole run, so
-every selected test is then errored with the runner's message.
+second controller, **Maxon Spec Suite**, shows that checkout's spec tests as its own build lists them,
+
+```text
+maxon spec-test --list --json
+```
+
+one node per spec file (`file`), described by the `feature` its front matter names, with its tests
+(`name`, at their marker's `line`) beneath it. A test a run leaves out is shown with the reason (`leftOut`, such as `run by hand`). The listing's `root`, the
+spec directory, is watched, and a spec file changed there is listed again with `--only=<file>`.
+
+A run is one process of `spec-test` of the compiler the server names, in the checkout:
+
+```text
+maxon spec-test [--filter=<pattern>]... --save-results=<scratch file>
+```
+
+A run of every spec passes no filter; otherwise each whole spec file adds `--filter=<spec>/`, the part of
+its tests' labels before the name, and each single test its label, `--filter=<spec>/<test>`. The results
+are read from the `--save-results` file, in the format the MCP server's `spec_test` reads, by each test's
+`key`: `P` passed, `F` failed with the reason the file records, `U` skipped, and `M` (run by hand)
+skipped with a line in the run's output. A selected test with no result in the file is errored; a file
+that is missing or not whole (a refused filter, or a run that did not end) errors every selected test
+with what `spec-test` printed. The run's output is shown, never read.
 
 ## License
 

@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { fixturesDirectory } from '../fixturesDirectory';
 
 /**
  * The manifest this extension is built from, read at runtime from `package.json`.
@@ -41,24 +42,18 @@ export async function activateMaxonExtension(): Promise<vscode.Extension<unknown
 export const FixtureProjectFileName = 'fixture.maxproj';
 
 /**
- * Where a staged fixture project goes:`<workspace>/temp/vscode-e2e/`.
+ * Where a staged fixture project goes: `<workspace>/temp/vscode-e2e/`, the runner's second workspace folder.
  *
  * `temp/` is gitignored and carries a `.maxonignore`, so a fixture written here is in neither the
  * repository nor any project walk rooted above it. The server's own sweep is rooted at the
  * fixture's `.maxproj` and reads `collectMaxonSources` from there, which never consults a marker
  * above its root — so the fixture is still a project to the server. `tests/servers/` stages the same way.
- *
- * The marker is written here too, so the fixture root excludes itself whatever `temp/` carries.
  */
 function fixturesRoot(): string {
     const folder = vscode.workspace.workspaceFolders?.[0];
     assert.ok(folder, 'the test host opened no workspace folder');
 
-    const root = path.join(folder.uri.fsPath, 'temp', 'vscode-e2e');
-    fs.mkdirSync(root, { recursive: true });
-    fs.writeFileSync(path.join(root, '.maxonignore'), '');
-
-    return root;
+    return fixturesDirectory(folder.uri.fsPath);
 }
 
 /**
@@ -77,7 +72,9 @@ export function stageProject(name: string, files: Record<string, string>): strin
     fs.writeFileSync(path.join(dir, FixtureProjectFileName), '');
 
     for (const [fileName, content] of Object.entries(files)) {
-        fs.writeFileSync(path.join(dir, fileName), content);
+        const file = path.join(dir, fileName);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, content);
     }
 
     return dir;

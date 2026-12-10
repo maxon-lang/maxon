@@ -27,7 +27,7 @@ import { log, initLogger } from './logger';
 import { RestartCoordinator } from './restartCoordinator';
 import { CompilerExplorerViewProvider } from './compilerExplorerPanel';
 import { requestSessionCompiler, SessionCompiler } from './sessionCompiler';
-import { registerSpecTestController } from './specTestController';
+import { registerSpecTestController, SpecTestController } from './specTestController';
 import { registerUnitTestController, UnitTestController } from './testController';
 import { trustGrantedParams, trustInitializationOptions, WorkspaceTrustNotificationMethod } from './workspaceTrust';
 
@@ -41,6 +41,7 @@ interface ExtensionState {
 
 interface SpecSuite {
 	checkout: string;
+	tests: SpecTestController;
 	registration: vscode.Disposable;
 }
 
@@ -78,6 +79,8 @@ function workspaceTrustGranted(): void {
 		);
 	}
 
+	// Listing a test runs its project's `.maxproj`, so an untrusted workspace has none listed yet.
+	void unitTests?.discover();
 	void reconsiderCompiler();
 }
 
@@ -789,6 +792,9 @@ async function startClient(active: ExtensionState): Promise<void> {
 
 	log('LSP client started successfully');
 	await registerSpecSuiteFor(active);
+
+	// The tests are listed by the compiler the session names, which is known only once the server runs.
+	void unitTests?.discover();
 }
 
 // The spec suite is shown for the checkout the session names, and only then.
@@ -811,7 +817,8 @@ async function registerSpecSuiteFor(active: ExtensionState): Promise<void> {
 	}
 
 	log(`The language server's session is for the Maxon checkout ${checkout}; registering its spec suite`);
-	specSuite = { checkout, registration: registerSpecTestController(checkout, sessionCompiler) };
+	const registered = registerSpecTestController(checkout, sessionCompiler);
+	specSuite = { checkout, tests: registered, registration: registered.registration };
 }
 
 function disposeSpecSuite(): void {
@@ -986,7 +993,7 @@ export async function activate(ctx: vscode.ExtensionContext) {
 
 	log('Maxon extension activated successfully');
 
-	return { client, getClient, getUnitTests: () => unitTests, serverProblem: () => state?.serverProblem };
+	return { client, getClient, getUnitTests: () => unitTests, getSpecTests: () => specSuite?.tests, serverProblem: () => state?.serverProblem };
 }
 
 export function deactivate(): Thenable<void> | undefined {
