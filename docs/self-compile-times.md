@@ -784,6 +784,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-10 | da6f5d9d | A duplicate member is reported, not a panic; test walks, runs and roots its named path | 231276 | 1964 | 1990 | 1973 | 10148332 | 949.7 | — | joyces-macbook-pro.local arm64-macos |  | 1214 |
 | 2026-12-10 | a733d243 | The runtime's duplication ledger is audited, and every timed run executes a fresh copy of its program | 231262 | 2884 | 2906 | 2840 | 10335338 | 970.8 | 1006.1 | desky x64-windows |  | 1921 |
 | 2026-12-10 | 46fe6819 | Cases that need IPv6 are gated on a host-capability probe | 231472 | 4404 | 4208 | 4325 | 10338754 | 914.8 | — | vm x64-linux |  | 2453 |
+| 2026-12-10 | e2ccd971 | The editor's grammar is generated from Maxon.g4 and a keyword table, and the website reads the extension's copy | 231472 | 1995 | 1973 | 1977 | 10156908 | 959.7 | — | joyces-macbook-pro.local arm64-macos |  | 1206 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
