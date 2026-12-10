@@ -235,7 +235,7 @@ account. Nothing is tracked per worker or per model.
 - **`pause 1`** — the projection passes 95%, or a window is at 95%, and a worker is on a task. Start
   no new worker and assign no new task on it; a worker already on a task finishes it and gets the next
   one, since the account keeps one working.
-- **`stop <n>`** or **`stop (start nothing)`** — a window is at 99%. Send every working session on the
+- **`stop <n>`** or **`stop`** — a window is at 99%. Send every working session on the
   account a `PAUSE` whose body says `handover`: at its next step boundary, never inside its §8 gates or
   its push, the worker commits its work to `wip/<task>`, pushes that branch, and answers with a
   `PROGRESS` that gives the branch's commit, what is done and what is next. Put that `PROGRESS` on the
