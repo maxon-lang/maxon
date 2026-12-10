@@ -798,6 +798,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-10 | 7c814c1e | project, lsp: a refused root ends the load, the server finds its project past a dangling link, and every finding reaches a document | 233130 | 3000 | 3059 | 2982 | 10407658 | 974.2 | 1006.1 | desky x64-windows |  | 1931 |
 | 2026-12-10 | db99ae56 | lsp: the language server's doors decide documents, folders, projects and answers by place identity | 233367 | 3115 | 2995 | 3035 | 10416554 | 967.5 | 1001.4 | desky x64-windows | C2 +4.7%, ms per 1000 lines +3.6% | 1948 |
 | 2026-12-10 | 062a87f0 | opt: a checked x + C that passed proves x + c does not wrap and, under a length test, x below the length by C | 233798 | 4553 | 5580 | 4792 | 10415932 | 919.4 | — | vm x64-linux | Cached +6.0% | 2654 |
+| 2026-12-10 | 07ebbcb9 | A try covers failures of one error type (E3991) | 233917 | 5192 | 5280 | 5274 | 10420668 | 920.9 | — | vm x64-linux | C2 +11.1%, ms per 1000 lines +10.3%, Cached +18.7% | 3094 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
