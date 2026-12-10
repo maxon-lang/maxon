@@ -1,10 +1,11 @@
 // Values read out of the stopped program by the sidecar's locals and types, maxon's DebugValue in minimaxon's layout
 // (docs/COMPILER.md, "Debug info"): a word is its value, a String two words in place (the address of its bytes, then its length
 // shifted past its flags), a record, a union and an array the address of a box (a union's first word its case index, its
-// payload after it; an array's length first and its buffer's address third), an enum its case index. A record held in place
-// among the words of a field or an element is its fields at that place, and a parameter taken by `mutates` or `sets` is
-// found at the address its location holds. How each is held is the layout table's (ir.holding); the sidecar's types and
-// local flags carry it here.
+// payload after it; an array's length first and its buffer's address third), an enum its case index. A union held as a word
+// is that word, and one held as its payload's String words those words, the String niche for its case with none. A record
+// held in place among the words of a field or an element is its fields at that place, and a parameter taken by `mutates` or
+// `sets` is found at the address its location holds. How each is held is the layout table's (ir.holding); the sidecar's
+// types and local flags carry it here.
 
 let optimizedOutReason = "optimized-out"
 
@@ -192,6 +193,9 @@ function renderTyped(mutates tree ValueTree, host WindowsHost, reader mxdbg.Mxdb
 	if kindWord == mxdbg.MxdbgTypeKindString 'string'
 		return renderString(tree, host: host, name: name, typeName: typeName, kind: kind, source: source)
 	end 'string'
+	if kindWord == mxdbg.MxdbgTypeKindUnionString 'unionString'
+		return renderUnionString(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, source: source)
+	end 'unionString'
 	if mxdbg.mxdbgTypeKindIsInPlace(kindWord) 'inPlace'
 		return renderInPlace(tree, host: host, reader: reader, name: name, typeId: typeId, source: source)
 	end 'inPlace'
@@ -331,20 +335,57 @@ function renderUnion(mutates tree ValueTree, host WindowsHost, reader mxdbg.Mxdb
 	if box == 0 then return rendered(tree, name: name, typeName: typeName, kind: kind, display: nullDisplay)
 	let read = host.readWord(box)
 	if not read.isSome() then return missing(tree, name: name, typeName: typeName, kind: kind, reason: readFailedReason)
-	let tag = read.unwrap()
+	return renderChosenCase(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, chosen: CaseChoice.atOffset(read.unwrap()), payload: Source.memory(plus(box, by: unionPayloadAt)))
+end 'renderUnion'
+
+// renderUnionString is the case a union held as its payload's String words holds (UnionString): the case with no payload
+// where the words are the String niche, and else the case that carries the String, which the words are.
+function renderUnionString(mutates tree ValueTree, host WindowsHost, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, source Source) returns Count
+	let typeName = reader.nameOf(reader.types, i: typeId)
+	let words = stringWords(host, source: source)
+	if not words.isSome() then return missing(tree, name: name, typeName: typeName, kind: kind, reason: readFailedReason)
+	let held = words.unwrap()
+	let niche = held.bytesAt == 0 and held.lengthWord == ast.stringNicheWord()
+	return renderChosenCase(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, chosen: CaseChoice.carrying(not niche), payload: Source.words(held.bytesAt, second: held.lengthWord))
+end 'renderUnionString'
+
+// CaseChoice is how a union's value names its case: by the offset the debug info gives the case (a box's case index), or by
+// whether the case carries a payload (a union held as its payload's String words).
+union CaseChoice
+	atOffset(word Count)
+	carrying(payload bool)
+
+	function chooses(reader mxdbg.MxdbgReader, field Count) returns bool
+		return match self 'choice'
+			atOffset(word) gives reader.word(reader.fields, i: field, field: mxdbg.MxdbgFieldOffset) as Count == word
+			carrying(payload) gives carriesPayload(reader, field: field) == payload
+		end 'choice'
+	end 'chooses'
+end 'CaseChoice'
+
+// renderChosenCase is the case of the union typeId that chosen names, with its payload, read from payload, as a child where
+// the debug info describes it (carriesPayload): an offset that no case has is shown as the tag it is.
+function renderChosenCase(mutates tree ValueTree, host WindowsHost, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, chosen CaseChoice, payload Source) returns Count
+	let typeName = reader.nameOf(reader.types, i: typeId)
 	let cases = reader.windowOf(reader.types, i: typeId, firstField: mxdbg.MxdbgTypeFieldFirst, countField: mxdbg.MxdbgTypeFieldCount)
 	for k in cases.first upto cases.stop 'cases'
-		if reader.word(reader.fields, i: k, field: mxdbg.MxdbgFieldOffset) as Count == tag 'case'
-			var children = project.CountList.create(0)
-			let payload = reader.word(reader.fields, i: k, field: mxdbg.MxdbgFieldTypeId) as Count
-			if reader.nameOf(reader.types, i: payload) != voidPayloadName and reader.word(reader.types, i: payload, field: mxdbg.MxdbgTypeKindWord) != mxdbg.MxdbgTypeKindManagedRecord 'payload'
-				children.push(renderTyped(tree, host: host, reader: reader, name: reader.nameOf(reader.fields, i: k), typeId: payload, source: Source.memory(plus(box, by: unionPayloadAt))))
-			end 'payload'
-			return withChildren(tree, name: name, typeName: typeName, kind: kind, display: reader.nameOf(reader.fields, i: k), children: children)
-		end 'case'
+		if not chosen.chooses(reader, field: k) then continue 'cases'
+		var children = project.CountList.create(0)
+		if carriesPayload(reader, field: k) then children.push(renderTyped(tree, host: host, reader: reader, name: reader.nameOf(reader.fields, i: k), typeId: reader.word(reader.fields, i: k, field: mxdbg.MxdbgFieldTypeId) as Count, source: payload))
+		return withChildren(tree, name: name, typeName: typeName, kind: kind, display: reader.nameOf(reader.fields, i: k), children: children)
 	end 'cases'
-	return rendered(tree, name: name, typeName: typeName, kind: kind, display: "<tag {tag}>")
-end 'renderUnion'
+	return match chosen 'choice'
+		atOffset(word) gives rendered(tree, name: name, typeName: typeName, kind: kind, display: "<tag {word}>")
+		carrying(_) gives missing(tree, name: name, typeName: typeName, kind: kind, reason: layoutNotDescribedReason)
+	end 'choice'
+end 'renderChosenCase'
+
+// carriesPayload is whether the case at the field of a union's type carries a payload the debug info describes: one that is
+// not void, and not a word that points at what it does not describe.
+function carriesPayload(reader mxdbg.MxdbgReader, field Count) returns bool
+	let payload = reader.word(reader.fields, i: field, field: mxdbg.MxdbgFieldTypeId) as Count
+	return reader.nameOf(reader.types, i: payload) != voidPayloadName and reader.word(reader.types, i: payload, field: mxdbg.MxdbgTypeKindWord) != mxdbg.MxdbgTypeKindManagedRecord
+end 'carriesPayload'
 
 // highOffsetBits is the high half of a word whose low half is an offset with its sign bit set: an offset is 32 bits, and
 // the word that stands for a case of a union held as a word may be negative.

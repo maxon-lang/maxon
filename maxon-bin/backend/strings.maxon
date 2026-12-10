@@ -162,7 +162,7 @@ extension Selector
 		let value = self.load(base, disp: disp)
 		self.storeImm(base, disp: disp, value: 0)
 		self.addArg(value, float: false)
-		if ty == stringTy or ty == characterTy 'string'
+		if stringPlaces.contains(ty as Count) 'string'
 			let word = self.load(base, disp: secondWordDisp(disp))
 			self.storeImm(base, disp: secondWordDisp(disp), value: 0)
 			self.addArg(word, float: false)
@@ -325,6 +325,51 @@ function emitStrMake(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.copy(vregOf(ins.dst), src: vregOf(ir.strMakeBytes(ins)))
 	sel.copy(sel.secondOf(ins.dst), src: vregOf(ir.strMakeWord(ins)))
 end 'emitStrMake'
+
+function emitStrNiche(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	sel.constantInto(vregOf(ins.dst), value: 0)
+	sel.constantInto(sel.secondOf(ins.dst), value: stringNicheSecond() as FullRangeInt)
+end 'emitStrNiche'
+
+function emitIsStrNiche(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	compareWithStrNiche(sel, test: ins)
+	sel.flagInto(ins.dst, cond: MCond.equal)
+end 'emitIsStrNiche'
+
+// emitBranchOnStrNiche is a branch on an isstrniche, or on its comparison with 0, fused into it: the compare of the second
+// word goes to the flags the branch goes by, with no flag put in a register to be tested again.
+function emitBranchOnStrNiche(mutates sel Selector, fn ir.IrFunction, ins ir.Term)
+	let cond = ir.branchCond(ins)
+	var taken = MCond.equal
+	if sel.definedBy(fn, r: cond, op: ir.Opcode.opIsStrNiche) 'direct'
+		compareWithStrNiche(sel, test: fn.instrAt(sel.defOf(cond)))
+	end 'direct' else 'compared'
+		let comparison = fn.instrAt(sel.defOf(cond))
+		let left = ir.cmpLeft(comparison)
+		let test = left if sel.definedBy(fn, r: left, op: ir.Opcode.opIsStrNiche) else ir.cmpRight(comparison)
+		compareWithStrNiche(sel, test: fn.instrAt(sel.defOf(test)))
+		// The comparison is with 0, so its eq holds where the words are not the niche.
+		let op = ir.cmpOp(comparison)
+		if op == ir.CmpOp.cmpEq 'eq'
+			taken = MCond.notEqual
+		end 'eq' else if op != ir.CmpOp.cmpNe 'ordering'
+			panic("backend: a branch on an ordering of a test of the String niche")
+		end 'ordering'
+	end 'compared'
+	let no = sel.edgeTo(fn, target: ir.branchIfFalse(ins), start: ir.branchFalseArgsStart(ins), count: ir.branchFalseArgsCount(ins))
+	sel.branchAlong(negated(taken), refers: no)
+	let yes = sel.edgeTo(fn, target: ir.branchIfTrue(ins), start: ir.branchTrueArgsStart(ins), count: ir.branchTrueArgsCount(ins))
+	sel.jumpAlong(yes)
+end 'emitBranchOnStrNiche'
+
+function compareWithStrNiche(mutates sel Selector, test ir.Instr)
+	sel.compareWith(sel.secondOf(ir.isStrNicheSrc(test)), value: stringNicheSecond())
+end 'compareWithStrNiche'
+
+// stringNicheSecond is the second word of the String niche as the signed word a constant is.
+function stringNicheSecond() returns ir.Word
+	return ir.wordOfBits(ast.stringNicheWord())
+end 'stringNicheSecond'
 
 function emitStringLoadSlot(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.loadString(ins.dst, base: sel.frameBase(), disp: sel.slotOffset(ir.loadSlotSlot(ins)))

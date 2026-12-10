@@ -1,0 +1,427 @@
+// An Option of a String or a Character is the payload's two words, its none the String niche, which no String's words
+// are: made in a loop, held in a field, copied and dropped, matched, passed through try, captured, passed to an async
+// call, held by an array and as a map's value, taken by a generic at String and laid out in a constant of the data,
+// it allocates nothing, some or none. A union of that form thrown as an error is wrapped in a box of its own, one a
+// throw of a String, and its case without one in the one box of the data, which allocates nothing, as a boxed union's
+// case without a payload does and the case without a payload of a union in the null form thrown does. An Option of an
+// Option of a String stays a box, one a some, and an Option of a FilePath, a box itself, costs only the FilePath.
+// Each part runs twice and counts the second run, so what a first use makes is made before, and the interpreter counts
+// the objects that stand for the executable's boxes.
+typealias Labels = Array with Option with String
+
+typealias Marks = Array with Option with Character
+
+typealias LabelsByKey = Map with (Count, Option with String)
+
+typealias Nested = Option with Option with String
+
+typealias Paths = Array with Option with FilePath
+
+typealias FilePaths = Array with FilePath
+
+typealias Readers = Array with Reader
+
+typealias Reader = function() returns Count
+
+typealias Pending = Array with Promise with Count
+
+let Rounds = 64 as Count
+
+// madeSince is how many allocations the thread made since it had made before.
+function madeSince(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("allocations went back")
+end 'madeSince'
+
+function since(madeBefore HeapCount, freedBefore HeapCount) returns String
+	let made = madeSince(madeBefore)
+	let freed = try HeapStats.threadFrees() - freedBefore otherwise panic("frees went back")
+	return "{made} {freed}"
+end 'since'
+
+type Tag
+	static let EMPTY = Self{label: Option.none, mark: Option.none}
+	static let FULL = Self{label: Option.some("full"), mark: Option.none}
+	export var label as Option with String
+	export var mark as Option with Character
+
+	static function make(consumes label Option with String, consumes mark Option with Character) returns Tag
+		return Self{label: label, mark: mark}
+	end 'make'
+end 'Tag'
+
+union Refusal implements Error
+	named(reason String)
+	unnamed
+
+	public function displayReason() returns String
+		return match self 'refusal'
+			named(reason) gives reason.clone()
+			unnamed gives "unnamed"
+		end 'refusal'
+	end 'displayReason'
+end 'Refusal'
+
+function labelOf(i Count) returns Option with String
+	if i mod 2 == 0 then return Option.none
+	return Option.some("odd")
+end 'labelOf'
+
+function markOf(i Count) returns Option with Character
+	if i mod 2 == 0 then return Option.none
+	return Option.some('o')
+end 'markOf'
+
+// lengthOf is the bytes of a label, 0 for none.
+function lengthOf(label Option with String) returns Count
+	return match label 'label'
+		some(text) gives text.byteLength()
+		none gives 0
+	end 'label'
+end 'lengthOf'
+
+function marked(mark Option with Character) returns Count
+	return match mark 'mark'
+		some(_) gives 1
+		none gives 0
+	end 'mark'
+end 'marked'
+
+// checked fails with a refusal of no reason, with one, or gives a label, by i.
+function checked(i Count) returns Option with String throws Refusal
+	if i mod 3 == 0 then throw Refusal.unnamed
+	if i mod 3 == 1 then throw Refusal.named("one")
+	return labelOf(i)
+end 'checked'
+
+// Verdict is held in a box, and its pass in the one box of the data that holds its case, which a value of it is.
+union Verdict
+	pass
+	fail
+	held(code Count)
+end 'Verdict'
+
+// passes is 1 for a verdict that passes, which every count does.
+function passes(i Count) returns Count
+	let verdict = Verdict.held(i) if i > Rounds else Verdict.pass
+	return match verdict 'verdict'
+		pass gives 1
+		fail gives 0
+		held(_) gives 0
+	end 'verdict'
+end 'passes'
+
+// Mislaid is held in the null form: its one payload is the box of a Tag, and 0 its case without one.
+union Mislaid implements Error
+	moved(tag Tag)
+	gone
+
+	public function displayReason() returns String
+		return "mislaid"
+	end 'displayReason'
+end 'Mislaid'
+
+function placed(i Count) returns Count throws Mislaid
+	if i mod 2 == 0 then throw Mislaid.gone
+	return i
+end 'placed'
+
+// mislaidOf is 1 where placed fails with gone, 2 where it fails with moved, and what it gives where it does not fail.
+function mislaidOf(i Count) returns Count
+	return try placed(i) otherwise (e) 'caught'
+		return match e 'mislaid'
+			moved(_) gives 2
+			gone gives 1
+		end 'mislaid'
+	end 'caught'
+end 'mislaidOf'
+
+// unnamedRefusal is what refusalOf gives for a refusal of no reason.
+let unnamedRefusal = 100 as Count
+
+// refusalOf is the bytes of the reason checked fails with, unnamedRefusal for none, or of the label it gives.
+function refusalOf(i Count) returns Count
+	let label = try checked(i) otherwise (e) 'caught'
+		return match e 'refusal'
+			named(reason) gives reason.byteLength()
+			unnamed gives unnamedRefusal
+		end 'refusal'
+	end 'caught'
+	return lengthOf(label)
+end 'refusalOf'
+
+function holds(value Option with T) uses T returns bool
+	return value.isSome()
+end 'holds'
+
+function taken(consumes label Option with String) returns Count
+	return lengthOf(label)
+end 'taken'
+
+function counted(n Count) returns Count
+	return n
+end 'counted'
+
+function made() returns String
+	var total = 0 as Count
+	let madeBefore = HeapStats.threadAllocations()
+	let freedBefore = HeapStats.threadFrees()
+	for i in 0 upto Rounds 'make'
+		total = try total + lengthOf(labelOf(i)) + marked(markOf(i)) otherwise panic("total")
+	end 'make'
+	return "{since(madeBefore, freedBefore: freedBefore)} {total}"
+end 'made'
+
+function fields() returns String
+	var tag = Tag.make(Option.none, mark: Option.none)
+	var total = 0 as Count
+	let madeBefore = HeapStats.threadAllocations()
+	let freedBefore = HeapStats.threadFrees()
+	for i in 0 upto Rounds 'field'
+		tag.label = labelOf(i)
+		tag.mark = markOf(i)
+		total = try total + lengthOf(tag.label) + marked(tag.mark) otherwise panic("total")
+	end 'field'
+	return "{since(madeBefore, freedBefore: freedBefore)} {total}"
+end 'fields'
+
+function copies() returns String
+	var total = 0 as Count
+	let madeBefore = HeapStats.threadAllocations()
+	let freedBefore = HeapStats.threadFrees()
+	for i in 0 upto Rounds 'copy'
+		let label = labelOf(i)
+		let mark = markOf(i)
+		let again = label.clone()
+		let markAgain = mark.clone()
+		total = try total + lengthOf(again) + lengthOf(label) + marked(markAgain) otherwise panic("total")
+	end 'copy'
+	return "{since(madeBefore, freedBefore: freedBefore)} {total}"
+end 'copies'
+
+function tried() returns String
+	var total = 0 as Count
+	let madeBefore = HeapStats.threadAllocations()
+	let freedBefore = HeapStats.threadFrees()
+	for i in 0 upto Rounds 'try'
+		let label = try checked(i * 3 + 2) otherwise Option.none
+		total = try total + lengthOf(label) otherwise panic("total")
+	end 'try'
+	return "{since(madeBefore, freedBefore: freedBefore)} {total}"
+end 'tried'
+
+function thrown() returns String
+	var refused = 0 as Count
+	let unnamedMade = HeapStats.threadAllocations()
+	let unnamedFreed = HeapStats.threadFrees()
+	for i in 0 upto Rounds 'unnamed'
+		refused = try refused + refusalOf(i * 3) otherwise panic("refused")
+	end 'unnamed'
+	let unnamed = since(unnamedMade, freedBefore: unnamedFreed)
+	let namedMade = HeapStats.threadAllocations()
+	let namedFreed = HeapStats.threadFrees()
+	for i in 0 upto Rounds 'named'
+		refused = try refused + refusalOf(i * 3 + 1) otherwise panic("refused")
+	end 'named'
+	let named = since(namedMade, freedBefore: namedFreed)
+	let goneMade = HeapStats.threadAllocations()
+	let goneFreed = HeapStats.threadFrees()
+	for i in 0 upto Rounds 'gone'
+		refused = try refused + mislaidOf(i * 2) otherwise panic("refused")
+	end 'gone'
+	let gone = since(goneMade, freedBefore: goneFreed)
+	let staticMade = HeapStats.threadAllocations()
+	let staticFreed = HeapStats.threadFrees()
+	for i in 0 upto Rounds 'static'
+		refused = try refused + passes(i) otherwise panic("refused")
+	end 'static'
+	let constant = since(staticMade, freedBefore: staticFreed)
+	return "named {named}, unnamed {unnamed}, the null form's {gone}, a static case {constant}, {refused}"
+end 'thrown'
+
+// captured is whether a closure that captures a label allocates what one that captures a count does.
+function captured() returns String
+	var readers = Readers.create(Rounds, zeroed: false)
+	var counts = Readers.create(Rounds, zeroed: false)
+	let labelsBefore = HeapStats.threadAllocations()
+	for i in 0 upto Rounds 'labels'
+		let label = labelOf(i)
+		readers.push(function() gives lengthOf(label))
+	end 'labels'
+	let labelsMade = madeSince(labelsBefore)
+	let plainBefore = HeapStats.threadAllocations()
+	for i in 0 upto Rounds 'counts'
+		counts.push(function() gives i)
+	end 'counts'
+	let plainMade = madeSince(plainBefore)
+	var total = 0 as Count
+	for read in readers 'read'
+		total = try total + read() otherwise panic("total")
+	end 'read'
+	return "{labelsMade == plainMade} {total}"
+end 'captured'
+
+// awaited is whether an async call given a label allocates what one given a count does.
+function awaited() returns String
+	var labelled = Pending.create(Rounds, zeroed: false)
+	var plain = Pending.create(Rounds, zeroed: false)
+	let labelsBefore = HeapStats.threadAllocations()
+	for i in 0 upto Rounds 'labels'
+		labelled.push(async taken(labelOf(i)))
+	end 'labels'
+	let labelsMade = madeSince(labelsBefore)
+	let countsBefore = HeapStats.threadAllocations()
+	for i in 0 upto Rounds 'counts'
+		plain.push(async counted(i))
+	end 'counts'
+	let countsMade = madeSince(countsBefore)
+	var total = 0 as Count
+	while labelled.count() > 0 'wait'
+		let promise = labelled.pop()
+		total = try total + (await promise) otherwise panic("total")
+	end 'wait'
+	while plain.count() > 0 'drain'
+		let promise = plain.pop()
+		_ = await promise
+	end 'drain'
+	return "{labelsMade == countsMade} {total}"
+end 'awaited'
+
+function elements() returns String
+	var labels = Labels.create(Rounds, zeroed: false)
+	var marks = Marks.create(Rounds, zeroed: false)
+	var total = 0 as Count
+	let madeBefore = HeapStats.threadAllocations()
+	let freedBefore = HeapStats.threadFrees()
+	for i in 0 upto Rounds 'push'
+		labels.push(labelOf(i))
+		marks.push(markOf(i))
+	end 'push'
+	for label in labels 'read'
+		total = try total + lengthOf(label) otherwise panic("total")
+	end 'read'
+	while labels.count() > 0 'pop'
+		total = try total + lengthOf(labels.pop()) + marked(try marks.pop() otherwise panic("pop")) otherwise panic("total")
+	end 'pop'
+	return "{since(madeBefore, freedBefore: freedBefore)} {total}"
+end 'elements'
+
+function mapped() returns String
+	var byKey = LabelsByKey.create()
+	for i in 0 upto Rounds 'fill'
+		byKey.upsert(i, value: Option.none)
+	end 'fill'
+	var total = 0 as Count
+	let madeBefore = HeapStats.threadAllocations()
+	let freedBefore = HeapStats.threadFrees()
+	for i in 0 upto Rounds 'map'
+		byKey.upsert(i, value: labelOf(i))
+		total = try total + lengthOf(try byKey.get(i) otherwise panic("get")) otherwise panic("total")
+	end 'map'
+	return "{since(madeBefore, freedBefore: freedBefore)} {total}"
+end 'mapped'
+
+function generic() returns String
+	var held = 0 as Count
+	let madeBefore = HeapStats.threadAllocations()
+	let freedBefore = HeapStats.threadFrees()
+	for i in 0 upto Rounds 'holds'
+		if holds(labelOf(i)) then held = try held + 1 otherwise panic("held")
+		if holds(markOf(i)) then held = try held + 1 otherwise panic("held")
+	end 'holds'
+	return "{since(madeBefore, freedBefore: freedBefore)} {held}"
+end 'generic'
+
+function constant() returns String
+	var total = 0 as Count
+	let madeBefore = HeapStats.threadAllocations()
+	let freedBefore = HeapStats.threadFrees()
+	for i in 0 upto Rounds 'read'
+		let empty = Tag.EMPTY
+		let full = Tag.FULL
+		total = try total + lengthOf(empty.label) + marked(empty.mark) + lengthOf(full.label) + marked(full.mark) otherwise panic("total")
+	end 'read'
+	return "{since(madeBefore, freedBefore: freedBefore)} {total}"
+end 'constant'
+
+// nested is an Option of an Option of a String, a box for each some.
+function nested() returns String
+	var total = 0 as Count
+	let madeBefore = HeapStats.threadAllocations()
+	let freedBefore = HeapStats.threadFrees()
+	for i in 0 upto Rounds 'nest'
+		let outer = Nested.some(labelOf(i))
+		match outer 'outer'
+			some(inner) then total = try total + 1 + lengthOf(inner) otherwise panic("total")
+			none then break
+		end 'outer'
+	end 'nest'
+	return "{since(madeBefore, freedBefore: freedBefore)} {total}"
+end 'nested'
+
+// paths is the count of an Option of no FilePath, and whether one of a FilePath allocates what the FilePath does.
+function paths() returns String
+	var kept = Paths.create(Rounds, zeroed: false)
+	let noneMade = HeapStats.threadAllocations()
+	let noneFreed = HeapStats.threadFrees()
+	for i in 0 upto Rounds 'none'
+		kept.push(Option.none)
+	end 'none'
+	let noneCount = since(noneMade, freedBefore: noneFreed)
+	kept.clear()
+	let someBefore = HeapStats.threadAllocations()
+	for i in 0 upto Rounds 'some'
+		kept.push(Option.some(FilePath from "a/b"))
+	end 'some'
+	let someMade = madeSince(someBefore)
+	kept.clear()
+	var bare = FilePaths.create(Rounds, zeroed: false)
+	let aloneBefore = HeapStats.threadAllocations()
+	for i in 0 upto Rounds 'alone'
+		bare.push(FilePath from "a/b")
+	end 'alone'
+	return "{noneCount} {someMade == madeSince(aloneBefore)}"
+end 'paths'
+
+function main() returns ExitCode
+	_ = made()
+	print("made {made()}\n")
+	_ = fields()
+	print("field {fields()}\n")
+	_ = copies()
+	print("copy {copies()}\n")
+	_ = tried()
+	print("try {tried()}\n")
+	_ = thrown()
+	print("thrown {thrown()}\n")
+	_ = captured()
+	print("captured as a count is {captured()}\n")
+	_ = awaited()
+	print("async as a count is {awaited()}\n")
+	_ = elements()
+	print("elements {elements()}\n")
+	_ = mapped()
+	print("map {mapped()}\n")
+	_ = generic()
+	print("generic {generic()}\n")
+	_ = constant()
+	print("constant {constant()}\n")
+	_ = nested()
+	print("nested {nested()}\n")
+	_ = paths()
+	print("path {paths()}\n")
+	return 0
+end 'main'
+
+//> made 0 0 128
+//> field 0 0 128
+//> copy 0 0 224
+//> try 0 0 96
+//> thrown named 64 64, unnamed 0 0, the null form's 0 0, a static case 0 0, 6720
+//> captured as a count is true 96
+//> async as a count is true 96
+//> elements 0 0 224
+//> map 0 0 96
+//> generic 0 0 64
+//> constant 0 0 256
+//> nested 64 64 160
+//> path 0 0 true

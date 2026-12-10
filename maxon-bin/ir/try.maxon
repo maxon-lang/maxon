@@ -158,20 +158,31 @@ end 'thrownCaseText'
 
 // unionTag is tagReg of a union type t that is already applied.
 function unionTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
-	let form = ast.unionForm(ms.types, reads: p.types, t: t)
-	if form == ast.UnionForm.unionCases then return v
-	if form == ast.UnionForm.unionNiche or form == ast.UnionForm.unionNull 'marker'
-		// A union of two cases held as a marker: its tag is the empty case where v is the marker, and the other where not.
-		var marker = 0 as Word
-		if form == ast.UnionForm.unionNiche then marker = unionNicheWord(ms.types, reads: p.types, t: t)
-		var test = CmpOp.cmpNe
-		if emptyCase(ms.types, reads: p.types, t: t) == 1 then test = CmpOp.cmpEq
-		return compareWith(l, op: test, a: v, value: marker, unsigned: false)
-	end 'marker'
-	let d = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newLoadField(d, obj: v, offset: tagOffset))
-	return d
+	return match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
+		unionCases gives v
+		unionNiche or
+		unionNull gives markerTag(l, p: p, ms: ms, t: t, v: v)
+		unionString gives nicheTag(l, p: p, ms: ms, t: t, v: v)
+		unionBoxed gives readField(l, obj: v, offset: tagOffset, kind: IrKind.kindScalar)
+	end 'form'
 end 'unionTag'
+
+// nicheTag is the tag of v, a union held as its payload's String words: the empty case where v is the String niche.
+function nicheTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
+	let niche = isEmptyCase(l, p: p, ms: ms, t: t, v: v)
+	if emptyCase(ms.types, reads: p.types, t: t) == 1 then return niche
+	let tag = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newNot(tag, src: niche))
+	return tag
+end 'nicheTag'
+
+// markerTag is the tag of v, a union of two cases held as its payload: the empty case where v is its empty marker, and the
+// other where not.
+function markerTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
+	var test = CmpOp.cmpNe
+	if emptyCase(ms.types, reads: p.types, t: t) == 1 then test = CmpOp.cmpEq
+	return compareWith(l, op: test, a: v, value: emptyMarker(ms.types, reads: p.types, t: t), unsigned: false)
+end 'markerTag'
 
 // dropPending drops the values in flight from index from to index to, newest first.
 function dropPending(mutates l Lowerer, first Count, past Count)
@@ -271,7 +282,7 @@ export function errorDropType(mutates l Lowerer, p ast.Project, mutates ms ast.M
 end 'errorDropType'
 
 // errorBoxType is the type of the box that a thrown error of the union t is: the union's own, or the one-element tuple that
-// holds a union in the null form (errorWrapped).
+// holds a union of no box of its own (errorWrapped).
 export function errorBoxType(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID) returns ast.TypeID
 	if not errorWrapped(ms.types, reads: p.types, t: t) then return t
 	var elems = ast.TypeIDList.create(0)
@@ -279,25 +290,85 @@ export function errorBoxType(mutates ms ast.ModuleState, p ast.Project, t ast.Ty
 	return ast.tupleType(ms.types, reads: p.types, elems: elems)
 end 'errorBoxType'
 
-// wrappedError is the error that a throw of value, of the union t, hands on: the value, or the box of one word that holds it
-// where its 0 would say no failure.
+// isEmptyCase is 1 where v, a value of the union t held as its payload's managed word or String words, is its case without a
+// payload, the null form's 0 or the String niche, and 0 where it is not.
+function isEmptyCase(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
+	match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
+		unionNull then return compareWith(l, op: CmpOp.cmpEq, a: v, value: 0 as Word, unsigned: false)
+		unionString then break
+		unionBoxed or
+		unionCases or
+		unionNiche panic("ir: a union not held as its payload's managed word or String words")
+	end 'form'
+	let niche = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newIsStrNiche(niche, src: v))
+	return niche
+end 'isEmptyCase'
+
+// wrappedError is the error that a throw of value, of the union t, hands on: the value, or, where it is no box of its own
+// (errorWrapped), the box that holds it: the one of the data where it is its case without a payload, a constant
+// (staticErrorBox), and a new one where it is not.
 function wrappedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, t ast.TypeID) returns Reg
 	if not errorWrapped(ms.types, reads: p.types, t: t) then return value
-	let box = untaggedBox(l, words: 1)
+	let boxes = l.b.f.newSlot(IrKind.kindManaged)
+	let paths = branchOnEmpty(l, p: p, ms: ms, t: t, v: value)
+	let constant = newReg(l, kind: IrKind.kindManaged)
+	let datum = datumReg(l, d: emptyErrorDatum(ms.types, reads: p.types, t: t))
+	emitCopy(l, dst: constant, src: datum, ty: errorBoxType(ms, p: p, t: t))
+	emit(l, i: newStoreSlot(boxes, src: constant, borrow: false))
+	goTo(l, target: paths.join)
+	l.cur = paths.other
+	let box = untaggedBox(l, words: valueWords(ms.types, reads: p.types, t: t))
 	emit(l, i: newStoreField(box, offset: fieldOffset(0, tagged: false), src: value, borrow: false))
-	return box
+	emit(l, i: newStoreSlot(boxes, src: box, borrow: false))
+	goTo(l, target: paths.join)
+	return fetch(l, slot: boxes)
 end 'wrappedError'
 
+// EmptyBranch is where branchOnEmpty goes on: other where the value is not its union's case without a payload, and join after
+// both.
+type EmptyBranch
+	var other as BlockID
+	var join as BlockID
+
+	static function make(other BlockID, join BlockID) returns EmptyBranch
+		return EmptyBranch{other: other, join: join}
+	end 'make'
+end 'EmptyBranch'
+
+// branchOnEmpty ends the block being lowered on whether v, a value of the union t, is its case without a payload (isEmptyCase),
+// and goes on in a new block where it is.
+function branchOnEmpty(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns EmptyBranch
+	let empty = isEmptyCase(l, p: p, ms: ms, t: t, v: v)
+	let held = l.b.newBlock()
+	let other = l.b.newBlock()
+	let join = l.b.newBlock()
+	branch(l, cond: empty, ifTrue: held, ifFalse: other, next: held)
+	return EmptyBranch.make(other, join: join)
+end 'branchOnEmpty'
+
 // unwrappedError is the value of the error err, whose box is of the type errDrop, that a handler binds: the union held in the
-// box of one word that wrappedError made, which is freed, or err itself.
+// box that wrappedError made, which is dropped, or err itself. The box of the data is never written: its case without a
+// payload is made anew, and the box's drop frees nothing of it.
 function unwrappedError(mutates l Lowerer, p ast.Project, ms ast.ModuleState, err Reg, errDrop ast.TypeID) returns Reg
 	if not ast.isTupleType(ms.types, reads: p.types, t: errDrop) then return err
+	let t = ast.typeEntry(ms.types, reads: p.types, t: errDrop).typeArgAt(0)
+	let kind = kindOfType(p, ms: ms, t: t)
+	let values = l.b.f.newSlot(kind)
+	let held = readField(l, obj: err, offset: fieldOffset(0, tagged: false), kind: kind)
+	let paths = branchOnEmpty(l, p: p, ms: ms, t: t, v: held)
+	let empty = emptyCaseValue(l, p: p, ms: ms, t: t)
+	emit(l, i: newStoreSlot(values, src: empty, borrow: false))
+	goTo(l, target: paths.join)
+	l.cur = paths.other
 	let addr = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newFieldAddr(addr, obj: err, offset: fieldOffset(0, tagged: false)))
-	let v = newReg(l, kind: IrKind.kindManaged)
-	emit(l, i: newMoveAt(v, addr: addr))
+	let moved = newReg(l, kind: kind)
+	emit(l, i: newMoveAt(moved, addr: addr))
+	emit(l, i: newStoreSlot(values, src: moved, borrow: false))
+	goTo(l, target: paths.join)
 	emitDropReg(l, src: err, ty: errDrop)
-	return v
+	return fetch(l, slot: values)
 end 'unwrappedError'
 
 // tryBindingSlot is the slot of the error that the handler of the try at node names, noSlot for one that names none.

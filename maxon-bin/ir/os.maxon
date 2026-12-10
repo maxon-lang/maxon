@@ -139,13 +139,6 @@ function slotAddr(mutates l Lowerer, slot Count) returns Reg
 	return d
 end 'slotAddr'
 
-// pathText is the String a FilePath holds, lent for as long as the path is.
-function pathText(mutates l Lowerer, path Reg) returns Reg
-	let d = newReg(l, kind: IrKind.kindString)
-	emit(l, i: newLoadField(d, obj: path, offset: fieldOffset(ast.filePathPathField, tagged: false)))
-	return d
-end 'pathText'
-
 // builtinRecord is a new value of a record of the table, whose fields are the values by index: a frame area of its own
 // for one held in place, and else a box.
 function builtinRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, values RegList) returns Reg
@@ -253,7 +246,7 @@ function lowerFilePathInit(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 end 'lowerFilePathInit'
 
 function lowerFilePathToString(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let text = pathText(l, path: recv)
+	let text = boxField(l, box: recv, field: ast.filePathPathField, kind: IrKind.kindString)
 	let string = p.builtins.stringTy
 	return copyValue(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), v: text, t: string)
 end 'lowerFilePathToString'
@@ -264,13 +257,13 @@ function isExecutable(mutates l Lowerer, mode Reg) returns Reg
 end 'isExecutable'
 
 function lowerFileWriteText(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let path = pathText(l, path: argAt(args, index: 0))
+	let path = boxField(l, box: argAt(args, index: 0), field: ast.filePathPathField, kind: IrKind.kindString)
 	let executable = isExecutable(l, mode: argAt(args, index: 2))
 	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsWriteTextMode, args: argsOf3(path, b: argAt(args, index: 1), c: executable))
 end 'lowerFileWriteText'
 
 function lowerFileWriteBinary(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let path = pathText(l, path: argAt(args, index: 0))
+	let path = boxField(l, box: argAt(args, index: 0), field: ast.filePathPathField, kind: IrKind.kindString)
 	let executable = isExecutable(l, mode: argAt(args, index: 2))
 	// The content (argument 1) is given to the span entry as a span: a view's array, start and count, or an array's box, 0 and its count.
 	var spanned = spannedArgs(l, p: p, ms: ms, c: c, args: argsOf2(path, b: argAt(args, index: 1)), reads: spanReads(Rt.rtOsWriteBinaryModeSpan))
@@ -282,9 +275,7 @@ end 'lowerFileWriteBinary'
 // from the words at the address stamp that a record held in place is.
 function timestampField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, stamp Reg, index Count) returns Reg
 	let t = applyType(l, p: p, ms: ms, t: p.builtins.timestampTy)
-	let word = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newLoadField(word, obj: stamp, offset: recordFieldOffset(ms.types, reads: p.types, owner: t, index: index)))
-	return word
+	return readField(l, obj: stamp, offset: recordFieldOffset(ms.types, reads: p.types, owner: t, index: index), kind: IrKind.kindScalar)
 end 'timestampField'
 
 // nanosPerSecond is what a Timestamp's seconds are scaled by to make the count of nanoseconds that unixNanos gives.
@@ -312,7 +303,7 @@ function lowerFileSetTimes(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 	requireUnixNanos(l, p: p, ms: ms, stamp: accessed, fails: refused)
 	requireUnixNanos(l, p: p, ms: ms, stamp: modified, fails: refused)
 	var all = RegList.create(0)
-	all.push(pathText(l, path: argAt(args, index: 0)))
+	all.push(boxField(l, box: argAt(args, index: 0), field: ast.filePathPathField, kind: IrKind.kindString))
 	all.push(timestampField(l, p: p, ms: ms, stamp: accessed, index: ast.timestampSecondsField))
 	all.push(timestampField(l, p: p, ms: ms, stamp: accessed, index: ast.timestampNanosField))
 	all.push(timestampField(l, p: p, ms: ms, stamp: modified, index: ast.timestampSecondsField))
@@ -351,7 +342,13 @@ end 'timestampOf'
 // which the attributes word flags.
 function fileCreatedTime(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, flags Reg, seconds Reg, nanos Reg) returns Reg
 	let t = applyType(l, p: p, ms: ms, t: p.builtins.fileCreatedTimeTy)
-	if ast.unionForm(ms.types, reads: p.types, t: t) != ast.UnionForm.unionNull then panic("lower: a FileCreatedTime is the box of a Timestamp or 0")
+	match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
+		unionNull then break
+		unionBoxed or
+		unionCases or
+		unionNiche or
+		unionString panic("lower: a FileCreatedTime is the box of a Timestamp or 0")
+	end 'form'
 	let created = l.b.f.newSlot(IrKind.kindManaged)
 	let notReported = attributeFlag(l, flags: flags, shift: fileInfoNotReportedShift)
 	let absent = l.b.newBlock()
@@ -383,7 +380,7 @@ function lowerFileInfo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let attributes = l.b.f.newSlot(IrKind.kindScalar)
 	let dst = newReg(l, kind: IrKind.kindScalar)
 	var all = RegList.create(0)
-	all.push(pathText(l, path: argAt(args, index: 0)))
+	all.push(boxField(l, box: argAt(args, index: 0), field: ast.filePathPathField, kind: IrKind.kindString))
 	all.push(slotAddr(l, slot: size))
 	all.push(slotAddr(l, slot: createdSeconds))
 	all.push(slotAddr(l, slot: createdNanos))
@@ -422,7 +419,7 @@ end 'lowerFileInfo'
 function lowerDirectoryList(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let site = siteOf(l, p: p, node: c.node)
 	let dst = newReg(l, kind: IrKind.kindManaged)
-	let path = pathText(l, path: argAt(args, index: 0))
+	let path = boxField(l, box: argAt(args, index: 0), field: ast.filePathPathField, kind: IrKind.kindString)
 	let paths = failing(l, p: p, ms: ms, site: site, dst: dst, symbol: Rt.rtOsList, args: argsOf1(path))
 	let listTy = boundContent(p, ms: ms, t: exprType(p, module: l.module, node: c.node), params: l.bindParams, args: l.bindArgs)
 	let pathTy = elementType(p, ms: ms, bt: listTy)
@@ -459,7 +456,7 @@ end 'lowerSubprocessRunWithDeadline'
 
 function lowerSubprocessRunInDirectory(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let millis = deadlineMs(l, p: p, ms: ms, deadline: argAt(args, index: 3))
-	let directory = pathText(l, path: argAt(args, index: 2))
+	let directory = boxField(l, box: argAt(args, index: 2), field: ast.filePathPathField, kind: IrKind.kindString)
 	return runSubprocess(l, p: p, ms: ms, c: c, args: args, directory: directory, input: noReg, deadlineMs: millis)
 end 'lowerSubprocessRunInDirectory'
 
@@ -531,7 +528,7 @@ function executableText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let name = l.b.newBlock()
 	let join = l.b.newBlock()
 	let filePath = payloadWhen(l, p: p, ms: ms, t: p.builtins.executableTy, v: exe, caseIndex: ast.executablePath, kind: IrKind.kindManaged, holds: path, other: name)
-	let pathString = pathText(l, path: filePath)
+	let pathString = boxField(l, box: filePath, field: ast.filePathPathField, kind: IrKind.kindString)
 	emit(l, i: newStoreSlot(text, src: pathString, borrow: true))
 	goTo(l, target: join)
 	l.cur = name
@@ -543,10 +540,8 @@ function executableText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 end 'executableText'
 
 function lowerCollectedOutputExitCode(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let d = newReg(l, kind: IrKind.kindScalar)
 	let offset = fieldAt(l, p: p, ms: ms, owner: exprType(p, module: l.module, node: c.receiver), index: ast.collectedOutputCodeField)
-	emit(l, i: newLoadField(d, obj: recv, offset: offset))
-	return d
+	return readField(l, obj: recv, offset: offset, kind: IrKind.kindScalar)
 end 'lowerCollectedOutputExitCode'
 
 function lowerCollectedOutputSucceeded(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
