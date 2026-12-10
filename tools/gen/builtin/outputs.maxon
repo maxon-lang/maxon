@@ -110,11 +110,11 @@ function builtinsFields(t Types, built Built) returns BuiltinsFields
 		out.addType(maxonField(c, generic: false))
 	end 'interfaces'
 	for a in t.aliases 'aliases'
-		if a.brand != "" then out.add(a.brand, ty: "Brand", zero: "noBrand")
+		if a.brand.isSome() then out.add(a.brand.clone().unwrap(), ty: "Brand", zero: "noBrand")
 	end 'aliases'
 	for f in built.fns 'fns'
-		if f.row.field != "" then out.add("{output.lowerFirst(f.row.field)}Func", ty: "FuncID", zero: "noFunc")
-		if f.row.proven != "" then out.add("{output.lowerFirst(f.provenCheckedField())}Func", ty: "FuncID", zero: "noFunc")
+		if f.row.field.isSome() then out.add("{output.lowerFirst(f.row.field.clone().unwrap())}Func", ty: "FuncID", zero: "noFunc")
+		if f.row.proven.isSome() then out.add("{output.lowerFirst(f.provenCheckedField())}Func", ty: "FuncID", zero: "noFunc")
 	end 'fns'
 	for f in t.extraFields 'others'
 		if f.ty != typeIDName then out.add(f.name, ty: f.ty, zero: f.zero)
@@ -234,12 +234,12 @@ end 'runtimeText'
 function spanReadsText(built Built) returns String
 	var sb = "\n// spanReads is, for the span entry of a built-in (the table's Spans), the arguments of a call that it takes as spans: bit i\n// for argument i.\nexport function spanReads(r Rt) returns Count\n"
 	for f in built.fns 'fns'
-		if f.row.spans == "" or f.row.spans == spansInline then continue 'fns'
+		if not f.row.spans.isSome() or holds(f.row.spans, text: spansInline) then continue 'fns'
 		var mask = 0 as Count
 		for i in viewIndices(f) 'views'
 			mask = try mask + ((1 as Count) shl i) otherwise panic("builtin: more parameters than the bits of a Count")
 		end 'views'
-		sb = "{sb}\tif r == Rt.rt{f.row.spans} then return {mask}\n"
+		sb = "{sb}\tif r == Rt.rt{f.row.spans.clone().unwrap()} then return {mask}\n"
 	end 'fns'
 	return "{sb}\tpanic(\"ir: \{rtText(r)\} is no span entry\")\nend 'spanReads'\n"
 end 'spanReadsText'
@@ -306,8 +306,8 @@ function intrinsicsText(built Built) returns String
 	sb = "{sb}export function intrinsicCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, op ast.Intrinsic, c CallSite, recv Reg, args RegList) returns Reg\n"
 	for each in built.intrinsics 'calls'
 		var lowering = "lower{each.name}(l, p: p, ms: ms, c: c, recv: recv, args: args)"
-		if each.entry != "" then lowering = entryLowering(each)
-		if each.lower != "" then lowering = "lower{each.lower}(l, p: p, ms: ms, c: c, recv: recv, args: args{each.lowerArgs})"
+		if each.entry.isSome() then lowering = entryLowering(each)
+		if each.lower.isSome() then lowering = "lower{each.lower.clone().unwrap()}(l, p: p, ms: ms, c: c, recv: recv, args: args{each.lowerArgs})"
 		sb = "{sb}\tif op == ast.Intrinsic.intr{each.name} 'intr{each.name}'\n\t\treturn {lowering}\n\tend 'intr{each.name}'\n"
 	end 'calls'
 	sb = "{sb}\tpanic(\"lower: a call names no intrinsic\")\nend 'intrinsicCall'\n\n"
@@ -325,8 +325,15 @@ function entryLowering(each Intrinsic) returns String
 	if each.call.hasResult then result = "entryResultWord"
 	if each.call.givesPath then result = "entryResultPath"
 	let recv = "recv" if each.call.receives else "noReg"
-	let spans = "spanReads(Rt.rt{each.spans})" if each.spans != "" else "0"
-	return "rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rt{each.entry}, recv: {recv}, args: args, result: EntryResult.{result}, paths: {each.call.paths}, spans: {spans}, fails: {each.call.fails})"
+	let spans = match each.spans 'spans'
+		some(entry) gives "spanReads(Rt.rt{entry})"
+		none gives "0"
+	end 'spans'
+	let entry = match each.entry 'entry'
+		some(name) gives name.clone()
+		none gives panic("builtin: intrinsic {each.name} is lowered as a call of the entry its rows do not name")
+	end 'entry'
+	return "rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rt{entry}, recv: {recv}, args: args, result: EntryResult.{result}, paths: {each.call.paths}, spans: {spans}, fails: {each.call.fails})"
 end 'entryLowering'
 
 // joinedIfs are conditions joined conditionsPerIf to an if, each if's label the prefix and its number and its body the text.
@@ -454,7 +461,7 @@ function builtinNames(t Types, built Built) returns StringArray
 		all.push(a.name.clone())
 	end 'aliases'
 	for f in built.fns 'fns'
-		if f.row.owner == "" then all.push(f.row.name.clone())
+		if not f.row.owner.isSome() then all.push(f.row.name.clone())
 	end 'fns'
 	for name in all 'names'
 		if seen.contains(name) then continue 'names'

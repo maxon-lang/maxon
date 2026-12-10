@@ -34,18 +34,21 @@ let floatWord = "float"
 let rawCallsWord = "rawCalls"
 
 // Surface is how a door of maxon's raw surface is refused outside the library tiers (E3185), in maxon's words: what it is or
-// reaches, and what a program uses instead; empty for a door that is open.
+// reaches, and what a program uses instead.
 export type Surface
 	export var what as String
 	export var instead as String
 
+	// fromRow is the door that the cells from at on write, which every row of its kind has.
 	static function fromRow(row tsv.Row, at Count) returns Surface
-		return Surface{what: row.text(at), instead: row.text(try at + 1 otherwise panic("builtin: a column past a Count"))}
+		return Surface{what: row.column(at), instead: row.column(try at + 1 otherwise panic("builtin: a column past a Count"))}
 	end 'fromRow'
 
-	static function none() returns Surface
-		return Surface{what: "", instead: ""}
-	end 'none'
+	// ofRow is the door that the cells from at on write, none for a door that is open.
+	static function ofRow(row tsv.Row, at Count) returns Option with Surface
+		if row.column(at) == tsv.noneCell then return Option.none
+		return Option.some(Surface.fromRow(row, at: at))
+	end 'ofRow'
 end 'Surface'
 
 // Prim is a type the rows name but other code declares, and the Maxon expression of it inside self's declaration code.
@@ -63,10 +66,10 @@ export typealias Prims = Array with Prim
 // RawPrim is a prim of maxon's raw surface, whose name only the library tiers may write.
 export type RawPrim
 	export var key as String
-	export var named as Surface
+	export var named as Option with Surface
 
 	static function fromRow(row tsv.Row) returns RawPrim
-		return RawPrim{key: row.column(1), named: Surface.fromRow(row, at: 2)}
+		return RawPrim{key: row.column(1), named: Surface.ofRow(row, at: 2)}
 	end 'fromRow'
 end 'RawPrim'
 
@@ -127,25 +130,29 @@ end 'AbsentType'
 
 export typealias AbsentTypes = Array with AbsentType
 
-// RangedAlias is a built-in ranged alias of maxon's stdlib: its bounds, or its width as a bit pattern where bits is not 0.
+// AliasRange is what a ranged alias holds: the values from lo to hi, of a float where float is, or a bit pattern of a width.
+export union AliasRange
+	bounds(lo String, hi String, float bool)
+	bits(width Count)
+end 'AliasRange'
+
+// RangedAlias is a built-in ranged alias of maxon's stdlib, and the alias whose values it narrows, none for one that narrows none.
 export type RangedAlias
 	export var name as String
 	export var field as String
-	export var lo as String
-	export var hi as String
-	export var float as bool
-	export var bits as Count
-	export var parent as String
+	export var range as AliasRange
+	export var parent as Option with String
 
 	static function fromRow(row tsv.Row) returns RangedAlias throws tsv.CellError
 		let float = try row.choice(5, first: floatWord, second: tsv.noneCell)
-		var bits = 0 as Count
+		var range = AliasRange.bounds(row.column(3), hi: row.column(4), float: float)
 		let bitsCell = row.column(6)
 		if bitsCell != tsv.noneCell 'bits'
-			bits = try row.number(6)
+			let bits = try row.number(6)
 			if bits == 0 then throw tsv.CellError.number(row.line, cell: bitsCell, why: tsv.NumberRefusal.notNumber)
+			range = AliasRange.bits(bits)
 		end 'bits'
-		return RangedAlias{name: row.column(1), field: row.column(2), lo: row.text(3), hi: row.text(4), float: float, bits: bits, parent: row.text(7)}
+		return RangedAlias{name: row.column(1), field: row.column(2), range: range, parent: row.optional(7)}
 	end 'fromRow'
 end 'RangedAlias'
 
@@ -164,19 +171,18 @@ end 'ExtraField'
 
 export typealias ExtraFields = Array with ExtraField
 
-// BuiltinType is a runtime primitive, an ast.BuiltinTy of its own BuiltinKind. raw is whether it is a type of the raw surface,
-// whose name and whose methods are refused as named and methods say.
+// BuiltinType is a runtime primitive, an ast.BuiltinTy of the BuiltinKind its kind names, or of its own where it names none. It
+// is a type of the raw surface where named is some, whose name and whose methods are refused as named and methods say.
 export type BuiltinType
 	export var key as String
 	export var name as String
 	export var params as StringArray
-	export var kind as String
+	export var kind as Option with String
 	export var managed as bool
 	export var shared as bool
 	export var keyed as Option with String
-	export var raw as bool
-	export var named as Surface
-	export var methods as Surface
+	export var named as Option with Surface
+	export var methods as Option with Surface
 
 	static function fromRow(row tsv.Row) returns BuiltinType throws tsv.CellError
 		var managed = false
@@ -188,7 +194,7 @@ export type BuiltinType
 				shared then shared = true
 			end 'flag'
 		end 'flags'
-		return BuiltinType{key: row.column(1), name: row.column(2), params: tsv.words(row.column(3)), kind: row.text(4), managed: managed, shared: shared, keyed: row.optional(6), raw: row.column(7) != tsv.noneCell, named: Surface.fromRow(row, at: 7), methods: Surface.fromRow(row, at: 9)}
+		return BuiltinType{key: row.column(1), name: row.column(2), params: tsv.words(row.column(3)), kind: row.optional(4), managed: managed, shared: shared, keyed: row.optional(6), named: Surface.ofRow(row, at: 7), methods: Surface.ofRow(row, at: 9)}
 	end 'fromRow'
 end 'BuiltinType'
 
@@ -200,14 +206,14 @@ enum BuiltinFlag
 	shared
 end 'BuiltinFlag'
 
-// TypeAlias is a built-in typealias of an instance, and the field of Builtins that holds its brand, or empty.
+// TypeAlias is a built-in typealias of an instance, and the field of Builtins that holds its brand, none for one of no brand.
 export type TypeAlias
 	export var name as String
 	export var ty as String
-	export var brand as String
+	export var brand as Option with String
 
 	static function fromRow(row tsv.Row) returns TypeAlias
-		return TypeAlias{name: row.column(1), ty: row.column(2), brand: row.text(3)}
+		return TypeAlias{name: row.column(1), ty: row.column(2), brand: row.optional(3)}
 	end 'fromRow'
 end 'TypeAlias'
 

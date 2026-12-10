@@ -19,16 +19,18 @@ let rawPrefix = "__"
 
 let consumesWord = "consumes"
 
-// startsCoroutine is whether an async call of the row starts a coroutine at a function this file writes.
-function startsCoroutine(t Types, f Fn) returns bool
-	if not f.row.isStatic or f.row.owner == "" or f.row.runtimeOnly or f.row.raw or f.row.lends or f.row.generic != "" then return false
-	if ownerParams(t, name: f.row.owner).count() > 0 then return false
-	if sourceNameOf(t, key: f.row.owner).startsWith(rawPrefix) then return false
+// coroutineOwner is the owner whose extension holds the function an async call of the row starts, none where the call starts
+// no coroutine at a function this file writes.
+function coroutineOwner(t Types, f Fn) returns Option with String
+	if not f.row.isStatic or not f.row.owner.isSome() or f.row.runtimeOnly or f.row.raw or f.row.lends or f.row.generic.isSome() then return Option.none
+	let owner = f.row.methodOwner()
+	if ownerParams(t, name: owner).count() > 0 then return Option.none
+	if sourceNameOf(t, key: owner).startsWith(rawPrefix) then return Option.none
 	for p in f.params 'params'
-		if p.byteBuffer or p.anyArray then return false
+		if p.byteBuffer or p.anyArray then return Option.none
 	end 'params'
-	return true
-end 'startsCoroutine'
+	return Option.some(owner)
+end 'coroutineOwner'
 
 // sourceNameOf is the name a program writes for a type of the tables, the key itself for one whose row names it alike.
 function sourceNameOf(t Types, key String) returns String
@@ -51,9 +53,9 @@ end 'sourceNameOf'
 // sourceType is a type of a row as a program writes it: a branded instance by the name of its typealias, which wears the
 // brand, Self by the owner's name, and an instance with its arguments in the order the cell writes them.
 function sourceType(t Types, owner String, ty TypeExpr) returns String
-	if ty.brand != "" 'branded'
+	if ty.brand.isSome() 'branded'
 		for a in t.aliases 'aliases'
-			if a.brand == ty.brand then return a.name.clone()
+			if sameText(a.brand, b: ty.brand) then return a.name.clone()
 		end 'aliases'
 	end 'branded'
 	if ty.name == selfName then return sourceNameOf(t, key: owner)
@@ -71,8 +73,8 @@ end 'sourceType'
 // stays let, and one that the row takes otherwise than let.
 function coroutineParam(t Types, owner String, p Param) returns String
 	let ty = sourceType(t, owner: owner, ty: p.ty)
-	if p.defaultCase != "" then return "{p.name} {ty} = {ty}.{p.defaultCase}"
-	if p.conv != "" and p.conv != letWord and p.conv != consumesWord then return "{p.conv} {p.name} {ty}"
+	if p.defaultCase.isSome() then return "{p.name} {ty} = {ty}.{p.defaultCase.clone().unwrap()}"
+	if p.conv != letWord and p.conv != consumesWord then return "{p.conv} {p.name} {ty}"
 	return "{consumesWord} {p.name} {ty}"
 end 'coroutineParam'
 
@@ -90,18 +92,18 @@ function coroutineArgs(f Fn) returns String
 end 'coroutineArgs'
 
 // coroutineFunction is the static function that an async call of the row starts.
-function coroutineFunction(t Types, f Fn) returns String
+function coroutineFunction(t Types, f Fn, owner String) returns String
 	var params = StringArray.create(0)
 	for p in f.params 'params'
-		params.push(coroutineParam(t, owner: f.row.owner, p: p))
+		params.push(coroutineParam(t, owner: owner, p: p))
 	end 'params'
 	let name = "{f.row.name}{coroutineSuffix}"
 	var signature = "\texport static function {name}({output.joined(params, separator: ", ")})"
 	let hasResult = f.result.name != voidName
-	if hasResult then signature = "{signature} returns {sourceType(t, owner: f.row.owner, ty: f.result)}"
-	if f.row.thrown != "" then signature = "{signature} throws {enumNameOf(t, key: f.row.thrown)}"
-	var call = "{sourceNameOf(t, key: f.row.owner)}.{f.row.name}({coroutineArgs(f)})"
-	if f.row.thrown != "" then call = "try {call}"
+	if hasResult then signature = "{signature} returns {sourceType(t, owner: owner, ty: f.result)}"
+	if f.row.thrown.isSome() then signature = "{signature} throws {enumNameOf(t, key: f.row.thrown.clone().unwrap())}"
+	var call = "{sourceNameOf(t, key: owner)}.{f.row.name}({coroutineArgs(f)})"
+	if f.row.thrown.isSome() then call = "try {call}"
 	if hasResult then call = "return {call}"
 	return "{signature}\n\t\t{call}\n\tend '{name}'\n"
 end 'coroutineFunction'
@@ -111,7 +113,8 @@ end 'coroutineFunction'
 function coroutinesText(t Types, built Built) returns String
 	var owners = StringArray.create(0)
 	for f in built.fns 'owners'
-		if startsCoroutine(t, f: f) and not owners.contains(f.row.owner) then owners.push(f.row.owner.clone())
+		let owner = coroutineOwner(t, f: f)
+		if owner.isSome() and not owners.contains(owner.clone().unwrap()) then owners.push(owner.clone().unwrap())
 	end 'owners'
 	var sb = "{header(builtinTables)}"
 	for (i, owner) in owners.enumerated() 'extensions'
@@ -120,10 +123,10 @@ function coroutinesText(t Types, built Built) returns String
 		sb = "{sb}extension {name}\n"
 		var first = true
 		for f in built.fns 'fns'
-			if f.row.owner != owner or not startsCoroutine(t, f: f) then continue 'fns'
+			if not holds(coroutineOwner(t, f: f), text: owner) then continue 'fns'
 			if not first then sb = "{sb}\n"
 			first = false
-			sb = "{sb}{coroutineFunction(t, f: f)}"
+			sb = "{sb}{coroutineFunction(t, f: f, owner: owner)}"
 		end 'fns'
 		sb = "{sb}end '{name}'\n"
 	end 'extensions'
