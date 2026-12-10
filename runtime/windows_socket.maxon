@@ -265,10 +265,10 @@
 		__Raw.storeWord(table, offset: ntCreateWaitPacketSlot, value: libraryFunction(native, name: "NtCreateWaitCompletionPacket"))
 		__Raw.storeWord(table, offset: ntAssociateWaitPacketSlot, value: libraryFunction(native, name: "NtAssociateWaitCompletionPacket"))
 		__Raw.storeWord(table, offset: ntCancelWaitPacketSlot, value: libraryFunction(native, name: "NtCancelWaitCompletionPacket"))
-		let data = alloc(winsockDataBytes)
+		let data = allocUncounted(winsockDataBytes)
 		zeroRange(data, from: 0, count: winsockDataBytes as ZeroedBytes)
 		let started = dword(__Raw.callHost2(__Raw.loadWord(table, offset: wsaStartupSlot), arg1: winsockVersion, arg2: data))
-		free(data)
+		freeUncounted(data)
 		if started != 0 then panic("the operating system has no sockets: WSAStartup failed")
 		connectExFind(table)
 		return table
@@ -279,13 +279,13 @@
 	function connectExFind(table Count)
 		let probe = __Raw.callHost6(__Raw.loadWord(table, offset: wsaSocketSlot), arg1: afInet, arg2: sockStream, arg3: ipprotoTcp, arg4: 0, arg5: 0, arg6: socketCreateFlags)
 		if probe == invalidSocket then panic("the operating system's sockets cannot open a socket to find ConnectEx")
-		let guid = alloc(guidBytes)
+		let guid = allocUncounted(guidBytes)
 		__Raw.storeWord(guid, offset: 0, value: connectExGuidLow)
 		__Raw.storeWord(guid, offset: wordBytes, value: connectExGuidHigh)
 		var address = 0 as Count
 		var returned = 0 as Count
 		let asked = dword(__Raw.callHost9(__Raw.loadWord(table, offset: wsaIoctlSlot), arg1: probe, arg2: sioGetExtensionFunctionPointer, arg3: guid, arg4: guidBytes, arg5: __Raw.addressOf(address), arg6: wordBytes, arg7: __Raw.addressOf(returned), arg8: 0, arg9: 0))
-		free(guid)
+		freeUncounted(guid)
 		_ = __Raw.callHost1(__Raw.loadWord(table, offset: closesocketSlot), arg1: probe)
 		if asked != 0 or address == 0 then panic("the operating system's sockets lack the function ConnectEx")
 		__Raw.storeWord(table, offset: connectExSlot, value: address)
@@ -435,11 +435,11 @@
 	// where a ConnectEx's outcome is in its OVERLAPPED when the socket polls writable.
 	function connectCall(fd Count, name Count, length Count, attempt Count) returns Count
 		if isLoopbackName(name, length: length) then failFastOnLoopback(fd)
-		let local = alloc(sockaddrRoomBytes)
+		let local = allocUncounted(sockaddrRoomBytes)
 		zeroRange(local, from: 0, count: sockaddrRoomBytes as ZeroedBytes)
 		__Raw.storeWord16(local, offset: 0, value: __Raw.loadWord16(name, offset: 0))
 		let bound = intResult(__Raw.callHost3(winsockFunction(bindSlot), arg1: fd, arg2: local, arg3: length))
-		free(local)
+		freeUncounted(local)
 		if failed(bound) then return bound
 		__Raw.storeWord(attempt, offset: 0, value: statusPending)
 		if dword(__Raw.callHost7(winsockFunction(connectExSlot), arg1: fd, arg2: name, arg3: length, arg4: 0, arg5: 0, arg6: 0, arg7: attempt)) != 0 'connected'
@@ -454,7 +454,7 @@
 	// connectAttemptMake is the OVERLAPPED of a connect, zeroed, which says no call is going until connectCall makes one: no event,
 	// since the socket's poll says when the call may have ended.
 	function connectAttemptMake() returns Count
-		let attempt = alloc(overlappedBytes)
+		let attempt = allocUncounted(overlappedBytes)
 		zeroRange(attempt, from: 0, count: overlappedBytes as ZeroedBytes)
 		return attempt
 	end 'connectAttemptMake'
@@ -481,7 +481,7 @@
 			_ = __Raw.callHost5(winsockFunction(wsaGetOverlappedResultSlot), arg1: fd, arg2: attempt, arg3: __Raw.addressOf(moved), arg4: 1, arg5: __Raw.addressOf(flags))
 			exitBlocking()
 		end 'going'
-		free(attempt)
+		freeUncounted(attempt)
 	end 'connectAttemptEnd'
 
 	// isLoopbackName is whether a sockaddr names the loopback: an IPv4 address that starts with 127, or ::1.
@@ -686,7 +686,7 @@
 			return __Raw.wrappingSub(0, right: einval)
 		end 'unpacketed'
 		let entry = eventUserNew()
-		let overlapped = alloc(overlappedBytes)
+		let overlapped = allocUncounted(overlappedBytes)
 		zeroRange(overlapped, from: 0, count: overlappedBytes as ZeroedBytes)
 		__Raw.storeWord(overlapped, offset: overlappedOffsetOffset, value: from)
 		__Raw.storeWord(overlapped, offset: overlappedEventOffset, value: event)
@@ -709,7 +709,7 @@
 		closeHandle(packet)
 		closeHandle(event)
 		eventUserFree(entry)
-		free(overlapped)
+		freeUncounted(overlapped)
 		if failure != 0 then return failure
 		return dword(moved)
 	end 'transmitOverlapped'

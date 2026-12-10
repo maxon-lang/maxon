@@ -271,7 +271,7 @@ end 'descendantsAtExit'
 // that a child writing to the same stream cannot split it; the exit code is the program's. It runs on the thread that ends the process
 // once main has returned, whatever else runs, so it waits by the thread's own sleep.
 function descendantsGate(tracking Count) returns Count
-	let report = alloc(gateReportBytes)
+	let report = allocUncounted(gateReportBytes)
 	var unended = 0 as Count
 	let needed = hostEndDescendants(tracking, report: report, capacity: gateReportBytes, greenThread: false, unendedAddress: __Raw.addressOf(unended))
 	if needed == endFailed 'failed'
@@ -288,7 +288,7 @@ function descendantsGate(tracking Count) returns Count
 			lineStart = __Raw.wrappingAdd(at, right: 1)
 		end 'line'
 	end 'bytes'
-	free(report)
+	freeUncounted(report)
 	return 0
 end 'descendantsGate'
 
@@ -336,7 +336,7 @@ let listNameMost = 4096 as Count
 
 // listerNew is a lister for a buffer of an address and the room that holds, with a scratch of scratchBytes after its header.
 function listerNew(data Count, room Count, scratchBytes Count) returns Count
-	let lister = alloc(__Raw.wrappingAdd(listerHeaderBytes, right: scratchBytes))
+	let lister = allocUncounted(__Raw.wrappingAdd(listerHeaderBytes, right: scratchBytes))
 	__Raw.storeWord(lister, offset: listerDataOffset, value: data)
 	__Raw.storeWord(lister, offset: listerRoomOffset, value: room)
 	__Raw.storeWord(lister, offset: listerNeededOffset, value: processListHeaderBytes)
@@ -412,7 +412,7 @@ function osProcessList(buffer Count, capacity Count) returns Count
 	let lister = listerNew(collectionData(buffer), room: room, scratchBytes: hostListScratchBytes)
 	let listed = hostList(lister)
 	let needed = listerFinish(lister, startTickNanos: hostStartTickNanos())
-	free(lister)
+	freeUncounted(lister)
 	if listed then __Raw.storeRelease(scheduler, offset: schedProcessListBytesOffset, value: needed)
 	return needed if listed else processListFailed
 end 'osProcessList'
@@ -830,7 +830,7 @@ let processNotifyDroppedAnswer = 1 as Count
 
 // notifyNew makes a watch of a state, a record and a number of holds.
 function notifyNew(state Count, record Count, holds Count) returns Count
-	let watch = alloc(notifyBytes)
+	let watch = allocUncounted(notifyBytes)
 	zeroRange(watch, from: 0, count: notifyBytes as ZeroedBytes)
 	__Raw.storeWord(watch, offset: notifyRefsOffset, value: holds)
 	__Raw.storeWord(watch, offset: notifyStateOffset, value: state)
@@ -840,7 +840,7 @@ end 'notifyNew'
 
 // notifyRelease gives back one hold of a watch, and frees it with the last.
 function notifyRelease(watch Count)
-	if __Raw.atomicAdd(watch, offset: notifyRefsOffset, value: stepDown) == 1 then free(watch)
+	if __Raw.atomicAdd(watch, offset: notifyRefsOffset, value: stepDown) == 1 then freeUncounted(watch)
 end 'notifyRelease'
 
 // notifyPostedNow posts the record of a notify of a process that has ended already, as a record whose event came before its arm is, and
@@ -1018,7 +1018,7 @@ end 'detailsOwnerAt'
 function osProcessDetails(handle Count, buffer Count, capacity Count) returns Count
 	let record = handleFind(handle, kind: processKind, remove: false)
 	if record == 0 then return processDetailsNoProcess
-	let work = alloc(__Raw.wrappingAdd(__Raw.wrappingAdd(processDetailsFixedBytes, right: detailsPathRoomBytes), right: detailsOwnerRoomBytes))
+	let work = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(processDetailsFixedBytes, right: detailsPathRoomBytes), right: detailsOwnerRoomBytes))
 	zeroRange(work, from: 0, count: processDetailsFixedBytes as ZeroedBytes)
 	hostDetails(record, work: work)
 	if __Raw.loadAcquire(record, offset: openEndedOffset) != unset then detailsEnd(work)
@@ -1039,7 +1039,7 @@ function osProcessDetails(handle Count, buffer Count, capacity Count) returns Co
 		if pathLength != 0 then copyBytes(detailsPathAt(work), target: pathAt, count: pathLength)
 		if ownerLength != 0 then copyBytes(detailsOwnerAt(work), target: ownerAt, count: ownerLength)
 	end 'whole'
-	free(work)
+	freeUncounted(work)
 	return needed
 end 'osProcessDetails'
 
@@ -1058,12 +1058,28 @@ function entriesBytes(count Count, each Count) returns Count
 	return try count * each otherwise panic("a table of the descendants past memory")
 end 'entriesBytes'
 
-// foundNew is an empty list of the descendants an end found, whose first entry is the process they descend from.
-function foundNew(root Count) returns Count
-	let found = alloc(__Raw.wrappingAdd(foundEntriesOffset, right: entriesBytes(foundFirstCapacity, each: foundEntryBytes)))
+// grownEntries is a list of the runtime's own, which keeps its capacity at capacityOffset and its entries of each bytes from
+// entriesOffset, with room for one entry past count: the list itself, or one of twice its capacity that holds its words, for which
+// it is freed.
+function grownEntries(list Count, count Count, capacityOffset Count, entriesOffset Count, each Count) returns Count
+	let capacity = __Raw.loadWord(list, offset: capacityOffset)
+	if count < capacity then return list
+	let grown = __Raw.wrappingAdd(capacity, right: capacity)
+	let moved = allocUncounted(__Raw.wrappingAdd(entriesOffset, right: entriesBytes(grown, each: each)))
+	copyBytes(list, target: moved, count: __Raw.wrappingAdd(entriesOffset, right: entriesBytes(count, each: each)))
+	__Raw.storeWord(moved, offset: capacityOffset, value: grown)
+	freeUncounted(list)
+	return moved
+end 'grownEntries'
+
+// foundNew is an empty list of the descendants an end found, whose first entry is the process they descend from, with its record.
+function foundNew(root Count, record Count) returns Count
+	let found = allocUncounted(__Raw.wrappingAdd(foundEntriesOffset, right: entriesBytes(foundFirstCapacity, each: foundEntryBytes)))
 	__Raw.storeWord(found, offset: foundCountOffset, value: 0)
 	__Raw.storeWord(found, offset: foundCapacityOffset, value: foundFirstCapacity)
-	return foundPush(found, pid: root, name: 0, nameLength: 0)
+	let list = foundPush(found, pid: root, name: 0, nameLength: 0)
+	foundRecordSet(list, index: 0, record: record)
+	return list
 end 'foundNew'
 
 function foundCount(found Count) returns Count
@@ -1096,16 +1112,8 @@ end 'foundHas'
 
 // foundPush adds a process with its name, sanitized, to the list, and gives the list, moved where it grew.
 function foundPush(found Count, pid Count, name Count, nameLength Count) returns Count
-	var list = found
 	let count = foundCount(found)
-	let capacity = __Raw.loadWord(found, offset: foundCapacityOffset)
-	if count == capacity 'full'
-		let grown = __Raw.wrappingAdd(capacity, right: capacity)
-		list = alloc(__Raw.wrappingAdd(foundEntriesOffset, right: entriesBytes(grown, each: foundEntryBytes)))
-		copyBytes(found, target: list, count: __Raw.wrappingAdd(foundEntriesOffset, right: entriesBytes(count, each: foundEntryBytes)))
-		__Raw.storeWord(list, offset: foundCapacityOffset, value: grown)
-		free(found)
-	end 'full'
+	let list = grownEntries(found, count: count, capacityOffset: foundCapacityOffset, entriesOffset: foundEntriesOffset, each: foundEntryBytes)
 	let entry = foundEntry(list, index: count)
 	let kept = nameLength if nameLength < foundNameBytes else foundNameBytes
 	__Raw.storeWord(entry, offset: foundPidOffset, value: pid)
@@ -1186,7 +1194,7 @@ end 'foundReport'
 		var count = 0 as Count
 		let table = hostListProcesses(__Raw.addressOf(count))
 		if table == 0 then return
-		let marks = alloc(__Raw.wrappingAdd(count, right: 1))
+		let marks = allocUncounted(__Raw.wrappingAdd(count, right: 1))
 		for i in 0 upto count 'seed'
 			let member = __Raw.loadWord(listedAt(table, index: i), offset: listedGroupOffset) == group
 			__Raw.storeByte(marks, offset: i, value: 1 if member else 0)
@@ -1214,8 +1222,8 @@ end 'foundReport'
 				end 'alone'
 			end 'outside'
 		end 'end'
-		free(marks)
-		free(table)
+		freeUncounted(marks)
+		freeUncounted(table)
 	end 'endOwnGroupsBelow'
 
 	// listedMarked is whether the process of an id is one the walk has marked.
@@ -1248,8 +1256,7 @@ end 'foundReport'
 		var opened = 0 as Count
 		let own = memberOpen(osProcessId(), answerAddress: __Raw.addressOf(opened))
 		if own == noMember then return endFailed
-		var found = foundNew(osProcessId())
-		foundRecordSet(found, index: 0, record: own)
+		var found = foundNew(osProcessId(), record: own)
 		var complete = true
 		var listing = true
 		while listing 'rounds'
@@ -1281,7 +1288,6 @@ end 'foundReport'
 		let needed = foundReport(found, report: report, capacity: capacity)
 		foundRelease(found)
 		memberRelease(own)
-		free(found)
 		return needed if complete else endFailed
 	end 'hostEndDescendants'
 
@@ -1338,18 +1344,28 @@ end 'foundReport'
 		return noMember
 	end 'foundRecordOfPid'
 
+	// startedHere is whether the tracking's list of the children the process started holds an entry (hostStartedEntry). The caller
+	// holds the list's lock.
+	function startedHere(tracking Count, entry Count) returns bool
+		let children = __Raw.loadWord(tracking, offset: trackHostOffset)
+		for i in 0 upto __Raw.loadWord(tracking, offset: trackHostCountOffset) 'children'
+			if __Raw.loadWord(children, offset: entriesBytes(i, each: wordBytes)) == entry then return true
+		end 'children'
+		return false
+	end 'startedHere'
+
 	// memberOpen opens the process of an id as a member of an end: a record of the kind of an open process's, outside the handle table,
 	// which the host's open fills with the identity of the process (a pidfd and its start time on Linux, the unique id on macOS), so that
 	// every act on the member afterwards is on that process. It gives noMember where the process is gone or the host refused the open,
 	// and stores what the host's open answered (processOpenNotFound for a process that is gone) at an address.
 	function memberOpen(pid Count, answerAddress Count) returns Count
-		let record = alloc(openBytes)
+		let record = allocUncounted(openBytes)
 		zeroRange(record, from: 0, count: openBytes as ZeroedBytes)
 		__Raw.storeWord(record, offset: openPidOffset, value: pid)
 		let answer = hostMemberOpen(record)
 		__Raw.storeWord(answerAddress, offset: 0, value: answer)
 		if answer != 0 'refused'
-			free(record)
+			freeUncounted(record)
 			return noMember
 		end 'refused'
 		return record
@@ -1357,15 +1373,17 @@ end 'foundReport'
 
 	function memberRelease(record Count)
 		hostCloseOpen(record)
-		free(record)
+		freeUncounted(record)
 	end 'memberRelease'
 
-	// foundRelease gives back the records of the members of a list, every entry but the first, whose record is the caller's.
+	// foundRelease gives back the records of the members of a list, every entry but the first, whose record is the caller's, and the
+	// list.
 	function foundRelease(found Count)
 		for i in 1 upto foundCount(found) 'members'
 			let record = foundRecord(found, index: i)
 			if record != noMember then memberRelease(record)
 		end 'members'
+		freeUncounted(found)
 	end 'foundRelease'
 
 	// memberOf is whether the open process of a record is a child of the open process of another that is alive: the host says by the
@@ -1414,14 +1432,12 @@ end 'foundReport'
 		var opened = 0 as Count
 		let own = memberOpen(osProcessId(), answerAddress: __Raw.addressOf(opened))
 		if own == noMember then return debugNotAdopted
-		var found = foundNew(osProcessId())
-		foundRecordSet(found, index: 0, record: own)
+		var found = foundNew(osProcessId(), record: own)
 		var unlisted = 0 as Count
 		found = adoptChild(found, pid: pid, parent: own, name: 0, nameLength: 0, greenThread: true, unlistedAddress: __Raw.addressOf(unlisted))
 		let adopted = foundCount(found) > 1
 		foundRelease(found)
 		memberRelease(own)
-		free(found)
 		return debugAdopted if adopted else debugNotAdopted
 	end 'hostDebugAdopt'
 
@@ -1458,7 +1474,7 @@ end 'foundReport'
 				if foundCount(list) != before then grew = true
 			end 'processes'
 		end 'walk'
-		free(table)
+		freeUncounted(table)
 		return list
 	end 'stopRound'
 
@@ -1474,7 +1490,7 @@ end 'foundReport'
 			let listed = listedAt(table, index: i)
 			if __Raw.loadWord(listed, offset: listedPidOffset) == pid then leads = __Raw.loadWord(listed, offset: listedGroupOffset) == pid
 		end 'processes'
-		free(table)
+		freeUncounted(table)
 		return leads and not hostEnded(record)
 	end 'leadsGroup'
 
@@ -1515,8 +1531,7 @@ end 'foundReport'
 			if stopped != 0 then return stopped
 			confirmStopped(record, greenThread: true)
 		end 'stopping'
-		var found = foundNew(root)
-		foundRecordSet(found, index: 0, record: record)
+		var found = foundNew(root, record: record)
 		var complete = true
 		var listing = true
 		while listing 'rounds'
@@ -1548,7 +1563,6 @@ end 'foundReport'
 			end 'again'
 		end 'ends'
 		foundRelease(found)
-		free(found)
 		if complete then return 0
 		setLastError(systemFailure(failureStepProgram, code: codeGeneralFailure))
 		return processEndTreeSurvived
@@ -1579,18 +1593,24 @@ end 'foundReport'
 
 	let newlineByte = 0x0A as Byte
 
+	// readSmallFile reads the first room bytes of a file into a buffer and gives the bytes read, or -errno.
+	function readSmallFile(path String, buffer Count, room Count) returns Count
+		let cPath = cStringOf(path)
+		let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: cPath, arg3: linuxOpenCloseOnExec, arg4: 0)
+		freeUncounted(cPath)
+		if failed(fd) then return fd
+		let length = __Raw.syscall3(linuxSysRead, arg1: fd, arg2: buffer, arg3: room)
+		closeFd(fd)
+		return length
+	end 'readSmallFile'
+
 	// hostMachineCpu reads the processors' times since the machine started from the first line of /proc/stat: the idle time is
 	// its idle and iowait, and the busy time the rest of its first eight fields.
 	function hostMachineCpu(times Count) returns bool
 		let tickNanos = listTickNanos()
 		if tickNanos == 0 then return false
 		let buffer = __Raw.frameBuffer(machineStatBytes)
-		let path = cStringOf(machineStatPath)
-		let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: linuxOpenCloseOnExec, arg4: 0)
-		freeUncounted(path)
-		if failed(fd) then return false
-		let length = __Raw.syscall3(linuxSysRead, arg1: fd, arg2: buffer, arg3: machineStatBytes)
-		closeFd(fd)
+		let length = readSmallFile(machineStatPath, buffer: buffer, room: machineStatBytes)
 		if failed(length) then return false
 		var at = 0 as Count
 		while at < length and __Raw.loadByte(buffer, offset: at) != spaceByte 'label'
@@ -1628,12 +1648,6 @@ end 'foundReport'
 
 	let procDirectory = "/proc"
 
-	// The bytes of /proc/<pid>/stat that an end reads: the id, the name in parentheses, the state and the parent's id are in its
-	// first ones, since the name is at most 16 bytes.
-	let statBytes = 256 as Count
-
-	let statPathBytes = 32 as Count
-
 	let closeParenByte = 0x29 as Byte
 
 	let zeroDigit = 0x30 as Byte
@@ -1651,64 +1665,38 @@ end 'foundReport'
 		return __Raw.syscall2(linuxSysKill, arg1: pid, arg2: signal)
 	end 'signalProcess'
 
-	// unreadState is what readStat gives for a process whose stat it could not read.
+	// unreadState is what statState gives for a stat whose state was not read.
 	let unreadState = 0 as Byte
 
 	let openParenByte = 0x28 as Byte
 
-	// readStat reads the stat of a process into a buffer of statBytes and gives its state, with its parent's id, its group's and
-	// its session's, and where its name is in the buffer and how long, or unreadState.
-	function readStat(pid Count, buffer Count, parentAddress Count, groupAddress Count, sessionAddress Count, nameStartAddress Count, nameLengthAddress Count) returns Byte
-		let path = cStringOf("/proc/{pid}/stat")
-		let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: linuxOpenCloseOnExec, arg4: 0)
-		freeUncounted(path)
-		if failed(fd) then return unreadState
-		let length = __Raw.syscall3(linuxSysRead, arg1: fd, arg2: buffer, arg3: statBytes)
-		closeFd(fd)
-		if failed(length) or length == 0 then return unreadState
-		var close = length
-		while close > 0 'paren'
-			close = close - 1
-			if __Raw.loadByte(buffer, offset: close) == closeParenByte then break 'paren'
-		end 'paren'
+	// statRead reads the stat of a process into a scratch of statScratchBytes, its bytes and after them their numbers (statParse), and
+	// gives the bits of the fields it read, or -errno where the file could not be read.
+	function statRead(pid Count, scratch Count) returns Count
+		let length = readSmallFile("/proc/{pid}/stat", buffer: scratch, room: detailsStatBytes)
+		if failed(length) then return length
+		return statParse(scratch, length: length, numbers: fieldAt(scratch, offset: detailsStatBytes))
+	end 'statRead'
+
+	// statHas is whether a stat that was read (statRead's bits, or -errno) holds every field of the wanted bits.
+	function statHas(read Count, wanted Count) returns bool
+		return not failed(read) and (read and wanted) == wanted
+	end 'statHas'
+
+	// statState is the state letter of a stat that was read, or unreadState where it has none.
+	function statState(numbers Count, read Count) returns Byte
+		if not statHas(read, wanted: statBitState) then return unreadState
+		return __Raw.loadByte(numbers, offset: statStateOffset)
+	end 'statState'
+
+	// statNameStart is where the name of a stat starts: after its first opening parenthesis, which is before close, its last closing one.
+	function statNameStart(buffer Count, close Count) returns Count
 		var open = 0 as Count
 		while open < close and __Raw.loadByte(buffer, offset: open) != openParenByte 'open'
 			open = open + 1
 		end 'open'
-		let stateAt = __Raw.wrappingAdd(close, right: 2)
-		if close == 0 or stateAt >= length then return unreadState
-		var parent = 0 as Count
-		var at = __Raw.wrappingAdd(stateAt, right: 2)
-		var digits = 0 as Count
-		while at < length and digits < decimalDigitsMax and isDigit(__Raw.loadByte(buffer, offset: at)) 'digits'
-			parent = decimalStep(parent, digit: __Raw.loadByte(buffer, offset: at))
-			at = at + 1
-			digits = digits + 1
-		end 'digits'
-		var group = 0 as Count
-		at = __Raw.wrappingAdd(at, right: 1)
-		digits = 0
-		while at < length and digits < decimalDigitsMax and isDigit(__Raw.loadByte(buffer, offset: at)) 'group'
-			group = decimalStep(group, digit: __Raw.loadByte(buffer, offset: at))
-			at = at + 1
-			digits = digits + 1
-		end 'group'
-		var session = 0 as Count
-		at = __Raw.wrappingAdd(at, right: 1)
-		digits = 0
-		while at < length and digits < decimalDigitsMax and isDigit(__Raw.loadByte(buffer, offset: at)) 'session'
-			session = decimalStep(session, digit: __Raw.loadByte(buffer, offset: at))
-			at = at + 1
-			digits = digits + 1
-		end 'session'
-		let nameStart = __Raw.wrappingAdd(open, right: 1)
-		__Raw.storeWord(parentAddress, offset: 0, value: parent)
-		__Raw.storeWord(groupAddress, offset: 0, value: group)
-		__Raw.storeWord(sessionAddress, offset: 0, value: session)
-		__Raw.storeWord(nameStartAddress, offset: 0, value: nameStart)
-		__Raw.storeWord(nameLengthAddress, offset: 0, value: __Raw.wrappingSub(close, right: nameStart))
-		return __Raw.loadByte(buffer, offset: stateAt)
-	end 'readStat'
+		return __Raw.wrappingAdd(open, right: 1)
+	end 'statNameStart'
 
 	function isDigit(byte Byte) returns bool
 		return byte >= zeroDigit and byte <= nineDigit
@@ -1725,15 +1713,10 @@ end 'foundReport'
 
 	// processEnded is whether the process of an id is one that has ended and that its parent has not waited for.
 	function processEnded(pid Count) returns bool
-		let buffer = alloc(statBytes)
-		var parent = 0 as Count
-		var group = 0 as Count
-		var session = 0 as Count
-		var nameStart = 0 as Count
-		var nameLength = 0 as Count
-		let state = readStat(pid, buffer: buffer, parentAddress: __Raw.addressOf(parent), groupAddress: __Raw.addressOf(group), sessionAddress: __Raw.addressOf(session), nameStartAddress: __Raw.addressOf(nameStart), nameLengthAddress: __Raw.addressOf(nameLength))
-		free(buffer)
-		return state != unreadState and endedState(state)
+		let scratch = allocUncounted(statScratchBytes)
+		let ended = endedState(statState(fieldAt(scratch, offset: detailsStatBytes), read: statRead(pid, scratch: scratch)))
+		freeUncounted(scratch)
+		return ended
 	end 'processEnded'
 
 	let startedFirstCapacity = 64 as Count
@@ -1756,15 +1739,6 @@ end 'foundReport'
 		return pid
 	end 'hostStartedEntry'
 
-	// startedHere is whether the tracking's list of the children the process started holds an id.
-	function startedHere(tracking Count, pid Count) returns bool
-		let children = __Raw.loadWord(tracking, offset: trackHostOffset)
-		for i in 0 upto __Raw.loadWord(tracking, offset: trackHostCountOffset) 'children'
-			if __Raw.loadWord(children, offset: entriesBytes(i, each: wordBytes)) == pid then return true
-		end 'children'
-		return false
-	end 'startedHere'
-
 	// reapAdoptedOrphans waits for each child of a subreaper that has ended and that it did not start: an orphan of a descendant,
 	// which the kernel made its child, and which nothing else waits for. A zombie stays in its process group until it is waited
 	// for, so a tree end that waits for a group to empty would wait for it forever. A child the process started is its run's or
@@ -1786,8 +1760,8 @@ end 'foundReport'
 		let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: directory, arg3: linuxOpenDirectory or linuxOpenCloseOnExec, arg4: 0)
 		freeUncounted(directory)
 		if not failed(fd) 'opened'
-			let buffer = alloc(directoryBufferBytes)
-			let statBuffer = alloc(statBytes)
+			let buffer = allocUncounted(directoryBufferBytes)
+			let statBuffer = allocUncounted(statScratchBytes)
 			var listing = true
 			while listing 'batches'
 				let filled = __Raw.syscall3(linuxSysGetdents64, arg1: fd, arg2: buffer, arg3: directoryBufferBytes)
@@ -1800,21 +1774,17 @@ end 'foundReport'
 					let record = __Raw.wrappingAdd(buffer, right: at)
 					let pid = pidOfName(__Raw.wrappingAdd(record, right: linuxDirentNameOffset))
 					if pid != 0 'process'
-						var parent = 0 as Count
-						var group = 0 as Count
-						var session = 0 as Count
-						var nameStart = 0 as Count
-						var nameLength = 0 as Count
-						let state = readStat(pid, buffer: statBuffer, parentAddress: __Raw.addressOf(parent), groupAddress: __Raw.addressOf(group), sessionAddress: __Raw.addressOf(session), nameStartAddress: __Raw.addressOf(nameStart), nameLengthAddress: __Raw.addressOf(nameLength))
-						if parent == own and endedState(state) and not startedHere(tracking, pid: pid) 'orphan'
+						let read = statRead(pid, scratch: statBuffer)
+						let numbers = fieldAt(statBuffer, offset: detailsStatBytes)
+						if statHas(read, wanted: statBitParent) and __Raw.loadWord(numbers, offset: statParentOffset) == own and endedState(statState(numbers, read: read)) and not startedHere(tracking, entry: pid) 'orphan'
 							_ = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: 0, arg3: waitNoHang, arg4: noUsage)
 						end 'orphan'
 					end 'process'
 					at = __Raw.wrappingAdd(at, right: __Raw.loadWord16(record, offset: linuxDirentLengthOffset))
 				end 'records'
 			end 'batches'
-			free(statBuffer)
-			free(buffer)
+			freeUncounted(statBuffer)
+			freeUncounted(buffer)
 			closeFd(fd)
 		end 'opened'
 		spinUnlock(tracking, offset: trackHostLockOffset)
@@ -1849,8 +1819,8 @@ end 'foundReport'
 			return found
 		end 'unopened'
 		var list = found
-		let buffer = alloc(directoryBufferBytes)
-		let statBuffer = alloc(statBytes)
+		let buffer = allocUncounted(directoryBufferBytes)
+		let statBuffer = allocUncounted(statScratchBytes)
 		var listing = true
 		var listed = true
 		while listing 'batches'
@@ -1866,23 +1836,21 @@ end 'foundReport'
 					let record = __Raw.wrappingAdd(buffer, right: at)
 					let pid = pidOfName(__Raw.wrappingAdd(record, right: linuxDirentNameOffset))
 					if pid != 0 and not foundHas(list, pid: pid) 'candidate'
-						var parent = 0 as Count
-						var group = 0 as Count
-						var session = 0 as Count
-						var nameStart = 0 as Count
-						var nameLength = 0 as Count
-						let state = readStat(pid, buffer: statBuffer, parentAddress: __Raw.addressOf(parent), groupAddress: __Raw.addressOf(group), sessionAddress: __Raw.addressOf(session), nameStartAddress: __Raw.addressOf(nameStart), nameLengthAddress: __Raw.addressOf(nameLength))
-						let parentRecord = foundRecordOfPid(list, pid: parent)
-						if state != unreadState and not endedState(state) and parentRecord != noMember 'descendant'
-							list = adoptChild(list, pid: pid, parent: parentRecord, name: __Raw.wrappingAdd(statBuffer, right: nameStart), nameLength: nameLength, greenThread: greenThread, unlistedAddress: unlistedAddress)
+						let read = statRead(pid, scratch: statBuffer)
+						let numbers = fieldAt(statBuffer, offset: detailsStatBytes)
+						let parentRecord = foundRecordOfPid(list, pid: __Raw.loadWord(numbers, offset: statParentOffset))
+						if statHas(read, wanted: statBitParent or statBitState) and not endedState(statState(numbers, read: read)) and parentRecord != noMember 'descendant'
+							let close = __Raw.loadWord(numbers, offset: statCloseOffset)
+							let nameStart = statNameStart(statBuffer, close: close)
+							list = adoptChild(list, pid: pid, parent: parentRecord, name: __Raw.wrappingAdd(statBuffer, right: nameStart), nameLength: __Raw.wrappingSub(close, right: nameStart), greenThread: greenThread, unlistedAddress: unlistedAddress)
 						end 'descendant'
 					end 'candidate'
 					at = __Raw.wrappingAdd(at, right: __Raw.loadWord16(record, offset: linuxDirentLengthOffset))
 				end 'records'
 			end 'batch'
 		end 'batches'
-		free(statBuffer)
-		free(buffer)
+		freeUncounted(statBuffer)
+		freeUncounted(buffer)
 		closeFd(fd)
 		if not listed then __Raw.storeWord(unlistedAddress, offset: 0, value: set)
 		return list
@@ -1898,10 +1866,10 @@ end 'foundReport'
 		freeUncounted(directory)
 		if failed(fd) then return 0
 		var capacity = listedFirstCapacity
-		var table = alloc(entriesBytes(capacity, each: listedBytes))
+		var table = allocUncounted(entriesBytes(capacity, each: listedBytes))
 		var count = 0 as Count
-		let buffer = alloc(directoryBufferBytes)
-		let statBuffer = alloc(statBytes)
+		let buffer = allocUncounted(directoryBufferBytes)
+		let statBuffer = allocUncounted(statScratchBytes)
 		var listing = true
 		var listed = true
 		while listing 'batches'
@@ -1917,22 +1885,18 @@ end 'foundReport'
 					let record = __Raw.wrappingAdd(buffer, right: at)
 					let pid = pidOfName(__Raw.wrappingAdd(record, right: linuxDirentNameOffset))
 					if pid != 0 'process'
-						var parent = 0 as Count
-						var group = 0 as Count
-						var session = 0 as Count
-						var nameStart = 0 as Count
-						var nameLength = 0 as Count
-						let state = readStat(pid, buffer: statBuffer, parentAddress: __Raw.addressOf(parent), groupAddress: __Raw.addressOf(group), sessionAddress: __Raw.addressOf(session), nameStartAddress: __Raw.addressOf(nameStart), nameLengthAddress: __Raw.addressOf(nameLength))
-						if state != unreadState 'read'
+						let read = statRead(pid, scratch: statBuffer)
+						let numbers = fieldAt(statBuffer, offset: detailsStatBytes)
+						if statHas(read, wanted: statBitParent or statBitGroup or statBitSession or statBitState) 'read'
 							if count == capacity 'full'
 								let grown = __Raw.wrappingAdd(capacity, right: capacity)
-								let room = alloc(entriesBytes(grown, each: listedBytes))
+								let room = allocUncounted(entriesBytes(grown, each: listedBytes))
 								copyBytes(table, target: room, count: entriesBytes(capacity, each: listedBytes))
-								free(table)
+								freeUncounted(table)
 								table = room
 								capacity = grown
 							end 'full'
-							listedPut(table, index: count, pid: pid, parent: parent, group: group, ended: endedState(state), leader: session == pid)
+							listedPut(table, index: count, pid: pid, parent: __Raw.loadWord(numbers, offset: statParentOffset), group: __Raw.loadWord(numbers, offset: statGroupOffset), ended: endedState(statState(numbers, read: read)), leader: __Raw.loadWord(numbers, offset: statSessionOffset) == pid)
 							count = __Raw.wrappingAdd(count, right: 1)
 						end 'read'
 					end 'process'
@@ -1940,11 +1904,11 @@ end 'foundReport'
 				end 'records'
 			end 'batch'
 		end 'batches'
-		free(statBuffer)
-		free(buffer)
+		freeUncounted(statBuffer)
+		freeUncounted(buffer)
 		closeFd(fd)
 		if not listed 'unlisted'
-			free(table)
+			freeUncounted(table)
 			return 0
 		end 'unlisted'
 		__Raw.storeWord(countAddress, offset: 0, value: count)
@@ -1956,7 +1920,7 @@ end 'foundReport'
 	// parentheses may hold any byte, and its fields are counted as proc(5) numbers them: field 3 is the state, which follows the name.
 	let statListBytes = 512 as Count
 
-	let statNumbersBytes = 48 as Count
+	let statNumbersBytes = 80 as Count
 
 	let listPathBytes = 32 as Count
 
@@ -1968,6 +1932,10 @@ end 'foundReport'
 
 	let statFieldParent = 4 as Count
 
+	let statFieldGroup = 5 as Count
+
+	let statFieldSession = 6 as Count
+
 	let statFieldUserTime = 14 as Count
 
 	let statFieldSystemTime = 15 as Count
@@ -1978,7 +1946,8 @@ end 'foundReport'
 
 	let statFieldResident = 24 as Count
 
-	// The numbers of a stat that the listing keeps are six words in this order, and a bit of the bits it gives says that one was read.
+	// The numbers of a stat that are kept are words in this order, then its state letter and the end of its name, and a bit of the bits
+	// statNumbers gives says that one was read.
 	let statBitParent = 1 as Count
 
 	let statBitUserTime = 2 as Count
@@ -1991,6 +1960,12 @@ end 'foundReport'
 
 	let statBitResident = 32 as Count
 
+	let statBitGroup = 64 as Count
+
+	let statBitSession = 128 as Count
+
+	let statBitState = 256 as Count
+
 	let statParentOffset = 0 as Count
 
 	let statUserTimeOffset = 8 as Count
@@ -2002,6 +1977,14 @@ end 'foundReport'
 	let statStartOffset = 32 as Count
 
 	let statResidentOffset = 40 as Count
+
+	let statGroupOffset = 48 as Count
+
+	let statSessionOffset = 56 as Count
+
+	let statStateOffset = 64 as Count
+
+	let statCloseOffset = 72 as Count
 
 	// What a figure of a stat may be for its conversion to fit a word: a count of clock ticks of at most listTicksMost, with a tick of
 	// at most nanosPerSecond nanoseconds, is under 2^63 nanoseconds, a count of pages of at most listPagesMost of at most
@@ -2050,12 +2033,14 @@ end 'foundReport'
 	end 'digitsValue'
 
 	function statWanted(field Count) returns bool
-		return field == statFieldParent or field == statFieldUserTime or field == statFieldSystemTime or field == statFieldThreads or field == statFieldStart or field == statFieldResident
+		return field == statFieldParent or field == statFieldGroup or field == statFieldSession or field == statFieldUserTime or field == statFieldSystemTime or field == statFieldThreads or field == statFieldStart or field == statFieldResident
 	end 'statWanted'
 
 	// statBitOf is the bit that says a wanted field was read, and statOffsetOf the place of its number.
 	function statBitOf(field Count) returns Count
 		if field == statFieldParent then return statBitParent
+		if field == statFieldGroup then return statBitGroup
+		if field == statFieldSession then return statBitSession
 		if field == statFieldUserTime then return statBitUserTime
 		if field == statFieldSystemTime then return statBitSystemTime
 		if field == statFieldThreads then return statBitThreads
@@ -2066,6 +2051,8 @@ end 'foundReport'
 
 	function statOffsetOf(field Count) returns Count
 		if field == statFieldParent then return statParentOffset
+		if field == statFieldGroup then return statGroupOffset
+		if field == statFieldSession then return statSessionOffset
 		if field == statFieldUserTime then return statUserTimeOffset
 		if field == statFieldSystemTime then return statSystemTimeOffset
 		if field == statFieldThreads then return statThreadsOffset
@@ -2074,11 +2061,15 @@ end 'foundReport'
 		panic("a field of a stat that the listing does not read")
 	end 'statOffsetOf'
 
-	// statNumbers reads the fields the listing keeps of a stat of a length, whose name ends at the byte close: it stores each
-	// number at its place in numbers, and gives the bits of the ones it read. A field that is not a number is not read.
+	// statNumbers reads the state letter and the fields that are kept of a stat of a length, whose name ends at the byte close: it
+	// stores each at its place in numbers, and gives the bits of the ones it read. A field that is not a number is not read.
 	function statNumbers(buffer Count, length Count, close Count, numbers Count) returns Count
 		var read = 0 as Count
 		var at = __Raw.wrappingAdd(close, right: 2)
+		if at < length 'state'
+			__Raw.storeByte(numbers, offset: statStateOffset, value: __Raw.loadByte(buffer, offset: at))
+			read = statBitState
+		end 'state'
 		var field = 3 as Count
 		while field <= statFieldResident and at < length 'fields'
 			var tokenEnd = at
@@ -2104,6 +2095,15 @@ end 'foundReport'
 		end 'paren'
 		return close
 	end 'closeParenOf'
+
+	// statParse reads the numbers of a stat of a length as statNumbers does, after the end of its name, which it keeps with them, and
+	// gives the bits of the ones it read: none for a stat with no closing parenthesis.
+	function statParse(buffer Count, length Count, numbers Count) returns Count
+		let close = closeParenOf(buffer, length: length)
+		if close == 0 then return 0
+		__Raw.storeWord(numbers, offset: statCloseOffset, value: close)
+		return statNumbers(buffer, length: length, close: close, numbers: numbers)
+	end 'statParse'
 
 	// statTimes converts the CPU times that the numbers of a stat hold, from clock ticks to nanoseconds, into the words at the
 	// addresses, and gives processKnownTimes where they were read and fit.
@@ -2137,13 +2137,7 @@ end 'foundReport'
 	// give: its parent, its start time in ticks, its CPU times and resident memory converted, and its threads. A stat that holds no
 	// parent is not a process's.
 	function addListed(lister Count, pid Count, buffer Count, length Count, numbers Count, tickNanos Count, pageBytes Count)
-		let close = closeParenOf(buffer, length: length)
-		var open = 0 as Count
-		while open < close and __Raw.loadByte(buffer, offset: open) != openParenByte 'open'
-			open = open + 1
-		end 'open'
-		if close == 0 then return
-		let read = statNumbers(buffer, length: length, close: close, numbers: numbers)
+		let read = statParse(buffer, length: length, numbers: numbers)
 		if (read and statBitParent) == 0 then return
 		var known = 0 as Count
 		var start = 0 as Count
@@ -2161,7 +2155,8 @@ end 'foundReport'
 			threads = __Raw.loadWord(numbers, offset: statThreadsOffset)
 			known = known or processKnownThreads
 		end 'threaded'
-		let nameStart = __Raw.wrappingAdd(open, right: 1)
+		let close = __Raw.loadWord(numbers, offset: statCloseOffset)
+		let nameStart = statNameStart(buffer, close: close)
 		listerAdd(lister, pid: pid, parent: __Raw.loadWord(numbers, offset: statParentOffset), start: start, known: known, userNanos: userNanos, systemNanos: systemNanos, resident: resident, threads: threads, name: __Raw.wrappingAdd(buffer, right: nameStart), nameLength: __Raw.wrappingSub(close, right: nameStart))
 	end 'addListed'
 
@@ -2224,6 +2219,8 @@ end 'foundReport'
 
 	let detailsStatusBytes = 4096 as Count
 
+	let statScratchBytes = detailsStatBytes + statNumbersBytes
+
 	let exePathMost = 4096 as Count
 
 	let detailsPathRoomBytes = exePathMost
@@ -2260,27 +2257,13 @@ end 'foundReport'
 		return processOpenFailed
 	end 'openFailureOf'
 
-	// readProcFile reads the first room bytes of a file of /proc/<pid>/ into a buffer and gives the bytes read, or -errno.
-	function readProcFile(pid Count, file String, buffer Count, room Count) returns Count
-		let path = cStringOf("/proc/{pid}/{file}")
-		let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: linuxOpenCloseOnExec, arg4: 0)
-		free(path)
-		if failed(fd) then return fd
-		let length = __Raw.syscall3(linuxSysRead, arg1: fd, arg2: buffer, arg3: room)
-		closeFd(fd)
-		return length
-	end 'readProcFile'
-
-	// statStartOf reads the stat of a process into the scratch of the details (detailsStatBytes of it, then room for the numbers),
-	// stores its start time, in clock ticks since the boot, at an address, and gives 0, or what an open answers where it could not.
+	// statStartOf reads the stat of a process into a scratch of statScratchBytes (statRead), stores its start time, in clock ticks since
+	// the boot, at an address, and gives 0, or what an open answers where it could not.
 	function statStartOf(scratch Count, pid Count, startAddress Count) returns Count
-		let length = readProcFile(pid, file: "stat", buffer: scratch, room: detailsStatBytes)
-		if failed(length) then return openFailureOf(errnoOf(length))
-		let close = closeParenOf(scratch, length: length)
-		if close == 0 then return processOpenFailed
-		let numbers = fieldAt(scratch, offset: detailsStatBytes)
-		if (statNumbers(scratch, length: length, close: close, numbers: numbers) and statBitStart) == 0 then return processOpenFailed
-		__Raw.storeWord(startAddress, offset: 0, value: __Raw.loadWord(numbers, offset: statStartOffset))
+		let read = statRead(pid, scratch: scratch)
+		if failed(read) then return openFailureOf(errnoOf(read))
+		if not statHas(read, wanted: statBitStart) then return processOpenFailed
+		__Raw.storeWord(startAddress, offset: 0, value: __Raw.loadWord(fieldAt(scratch, offset: detailsStatBytes), offset: statStartOffset))
 		return 0
 	end 'statStartOf'
 
@@ -2289,7 +2272,7 @@ end 'foundReport'
 	// id taken by another process between the entry and the open is refused), or the one it has when the open reads it.
 	function hostOpen(record Count, start Count, check bool) returns Count
 		let pid = wordAt(record, offset: openPidOffset)
-		let scratch = alloc(__Raw.wrappingAdd(detailsStatBytes, right: statNumbersBytes))
+		let scratch = allocUncounted(statScratchBytes)
 		var before = start
 		var failure = 0 as Count
 		if not check then failure = statStartOf(scratch, pid: pid, startAddress: __Raw.addressOf(before))
@@ -2307,7 +2290,7 @@ end 'foundReport'
 		var after = 0 as Count
 		if failure == 0 then failure = statStartOf(scratch, pid: pid, startAddress: __Raw.addressOf(after))
 		if failure == 0 and after != before then failure = processOpenNotFound
-		free(scratch)
+		freeUncounted(scratch)
 		if failure != 0 'failed'
 			if host != noPidfd then closeFd(host)
 			return failure
@@ -2329,22 +2312,16 @@ end 'foundReport'
 	// the file is gone, it names another process (the start time is not the one the open kept) or its state is that of an ended one. A
 	// stat that the system refuses to this user says nothing, and the process is taken to run.
 	function statEnded(record Count) returns bool
-		let scratch = alloc(__Raw.wrappingAdd(detailsStatBytes, right: statNumbersBytes))
-		let length = readProcFile(wordAt(record, offset: openPidOffset), file: "stat", buffer: scratch, room: detailsStatBytes)
+		let scratch = allocUncounted(statScratchBytes)
+		let read = statRead(wordAt(record, offset: openPidOffset), scratch: scratch)
+		let numbers = fieldAt(scratch, offset: detailsStatBytes)
 		var ended = false
-		if failed(length) 'unread'
-			ended = errnoOf(length) != linuxEacces and errnoOf(length) != linuxEperm
+		if failed(read) 'unread'
+			ended = errnoOf(read) != linuxEacces and errnoOf(read) != linuxEperm
 		end 'unread' else 'read'
-			let close = closeParenOf(scratch, length: length)
-			let numbers = fieldAt(scratch, offset: detailsStatBytes)
-			let read = statNumbers(scratch, length: length, close: close, numbers: numbers) if close != 0 else 0
-			if statIsOther(record, numbers: numbers, read: read) 'other'
-				ended = true
-			end 'other' else 'same'
-				ended = statStateEnded(scratch, length: length, close: close)
-			end 'same'
+			ended = statIsOther(record, numbers: numbers, read: read) or endedState(statState(numbers, read: read))
 		end 'read'
-		free(scratch)
+		freeUncounted(scratch)
 		return ended
 	end 'statEnded'
 
@@ -2354,13 +2331,13 @@ end 'foundReport'
 	function hostEnded(record Count) returns bool
 		let host = wordAt(record, offset: openHostOffset)
 		if host == noPidfd then return statEnded(record)
-		let block = alloc(pollProbeBytes)
+		let block = allocUncounted(pollProbeBytes)
 		zeroRange(block, from: 0, count: pollProbeBytes as ZeroedBytes)
 		__Raw.storeWord32(block, offset: 0, value: host)
 		__Raw.storeWord16(block, offset: linuxPollFdEventsOffset, value: linuxPollIn)
 		let ready = __Raw.syscall5(linuxSysPpoll, arg1: block, arg2: 1, arg3: fieldAt(block, offset: linuxPollFdBytes), arg4: 0, arg5: linuxSignalMaskBytes)
 		let ended = not failed(ready) and ready > 0 and __Raw.loadWord16(block, offset: linuxPollFdReventsOffset) != 0
-		free(block)
+		freeUncounted(block)
 		return ended
 	end 'hostEnded'
 
@@ -2397,10 +2374,10 @@ end 'foundReport'
 		let host = wordAt(record, offset: openHostOffset)
 		if host != noPidfd then return signalAnswerOf(__Raw.syscall4(linuxSysPidfdSendSignal, arg1: host, arg2: number, arg3: noSignalInfo, arg4: noSignalFlags))
 		let pid = wordAt(record, offset: openPidOffset)
-		let scratch = alloc(__Raw.wrappingAdd(detailsStatBytes, right: statNumbersBytes))
+		let scratch = allocUncounted(statScratchBytes)
 		var start = 0 as Count
 		let failure = statStartOf(scratch, pid: pid, startAddress: __Raw.addressOf(start))
-		free(scratch)
+		freeUncounted(scratch)
 		if failure == processOpenNotFound then return processSignalNotFound
 		if failure == processOpenNotPermitted then return processSignalNotPermitted
 		if failure != 0 'unread'
@@ -2423,17 +2400,11 @@ end 'foundReport'
 	// time alone is the identity), no earlier than the parent's own. memberOf asks after it whether the parent has ended, which no later
 	// read can reach back to.
 	function hostChildOf(child Count, parent Count) returns bool
-		let scratch = alloc(__Raw.wrappingAdd(detailsStatBytes, right: statNumbersBytes))
-		let length = readProcFile(wordAt(child, offset: openPidOffset), file: "stat", buffer: scratch, room: detailsStatBytes)
-		var linked = false
-		if not failed(length) 'read'
-			let close = closeParenOf(scratch, length: length)
-			let numbers = fieldAt(scratch, offset: detailsStatBytes)
-			let read = statNumbers(scratch, length: length, close: close, numbers: numbers) if close != 0 else 0
-			let wanted = statBitParent or statBitStart
-			linked = (read and wanted) == wanted and __Raw.loadWord(numbers, offset: statParentOffset) == wordAt(parent, offset: openPidOffset) and __Raw.loadWord(numbers, offset: statStartOffset) == wordAt(child, offset: openStartOffset) and wordAt(child, offset: openStartOffset) >= wordAt(parent, offset: openStartOffset)
-		end 'read'
-		free(scratch)
+		let scratch = allocUncounted(statScratchBytes)
+		let read = statRead(wordAt(child, offset: openPidOffset), scratch: scratch)
+		let numbers = fieldAt(scratch, offset: detailsStatBytes)
+		let linked = statHas(read, wanted: statBitParent or statBitStart) and __Raw.loadWord(numbers, offset: statParentOffset) == wordAt(parent, offset: openPidOffset) and __Raw.loadWord(numbers, offset: statStartOffset) == wordAt(child, offset: openStartOffset) and wordAt(child, offset: openStartOffset) >= wordAt(parent, offset: openStartOffset)
+		freeUncounted(scratch)
 		return linked
 	end 'hostChildOf'
 
@@ -2484,7 +2455,7 @@ end 'foundReport'
 	// space (a kernel thread and a process that has ended have no Vm lines, and those figures, the resident memory too, are then
 	// absent).
 	function detailsFromStatus(work Count, pid Count, status Count)
-		let length = readProcFile(pid, file: "status", buffer: status, room: detailsStatusBytes)
+		let length = readSmallFile("/proc/{pid}/status", buffer: status, room: detailsStatusBytes)
 		if failed(length) 'unread'
 			if errnoOf(length) == linuxEacces or errnoOf(length) == linuxEperm then detailsDeny(work, figure: detailsReadFigures)
 			return
@@ -2505,7 +2476,7 @@ end 'foundReport'
 	function detailsPathOf(work Count, pid Count)
 		let link = cStringOf("/proc/{pid}/exe")
 		let length = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: link, arg3: detailsPathAt(work), arg4: exePathMost)
-		free(link)
+		freeUncounted(link)
 		if not failed(length) 'read'
 			__Raw.storeWord(work, offset: processDetailsPathLengthOffset, value: length)
 			detailsKnow(work, figure: processDetailPath)
@@ -2517,28 +2488,19 @@ end 'foundReport'
 	// statIsOther is whether a stat that was read (statNumbers' bits) is not the open process's: it has no start time, or one that is not
 	// the one the open kept, so that it is the id's new process.
 	function statIsOther(record Count, numbers Count, read Count) returns bool
-		return (read and statBitStart) == 0 or __Raw.loadWord(numbers, offset: statStartOffset) != wordAt(record, offset: openStartOffset)
+		return not statHas(read, wanted: statBitStart) or __Raw.loadWord(numbers, offset: statStartOffset) != wordAt(record, offset: openStartOffset)
 	end 'statIsOther'
 
-	// statStateEnded is whether the state letter after the command's closing parenthesis of a stat of length bytes is that of a
-	// process that has ended.
-	function statStateEnded(scratch Count, length Count, close Count) returns bool
-		let stateAt = __Raw.wrappingAdd(close, right: 2)
-		return stateAt < length and endedState(__Raw.loadByte(scratch, offset: stateAt))
-	end 'statStateEnded'
-
-	// detailsFromStat notes what the stat of the process says (length bytes of it are in the scratch): its CPU times, and whether it
-	// has ended. A stat whose start time is not the one the open kept is another process's, the id's new
-	// one, which says nothing of this one but that it has ended.
-	function detailsFromStat(work Count, record Count, scratch Count, length Count) returns bool
-		let close = closeParenOf(scratch, length: length)
+	// detailsFromStat notes what the stat of the process says (statRead's bits of the scratch): its CPU times, and whether it has
+	// ended. A stat whose start time is not the one the open kept is another process's, the id's new one, which says nothing of this
+	// one but that it has ended.
+	function detailsFromStat(work Count, record Count, scratch Count, read Count) returns bool
 		let numbers = fieldAt(scratch, offset: detailsStatBytes)
-		let read = statNumbers(scratch, length: length, close: close, numbers: numbers) if close != 0 else 0
 		if statIsOther(record, numbers: numbers, read: read) 'other'
 			detailsEnd(work)
 			return false
 		end 'other'
-		if statStateEnded(scratch, length: length, close: close) then detailsEnd(work)
+		if endedState(statState(numbers, read: read)) then detailsEnd(work)
 		let known = statTimes(numbers, read: read, tickNanos: listTickNanos(), userAddress: fieldAt(work, offset: processDetailsUserNanosOffset), systemAddress: fieldAt(work, offset: processDetailsSystemNanosOffset))
 		if (known and processKnownTimes) != 0 then detailsKnow(work, figure: processDetailTimes)
 		return true
@@ -2553,21 +2515,21 @@ end 'foundReport'
 		__Raw.storeWord(work, offset: processDetailsStartTickNanosOffset, value: listTickNanos())
 		__Raw.storeWord(work, offset: processDetailsStartOffset, value: wordAt(record, offset: openStartOffset))
 		detailsKnow(work, figure: processDetailStart)
-		let scratch = alloc(__Raw.wrappingAdd(__Raw.wrappingAdd(detailsStatBytes, right: statNumbersBytes), right: detailsStatusBytes))
-		let length = readProcFile(pid, file: "stat", buffer: scratch, room: detailsStatBytes)
-		if failed(length) 'unread'
-			if errnoOf(length) == linuxEacces or errnoOf(length) == linuxEperm 'refused'
+		let scratch = allocUncounted(__Raw.wrappingAdd(statScratchBytes, right: detailsStatusBytes))
+		let read = statRead(pid, scratch: scratch)
+		if failed(read) 'unread'
+			if errnoOf(read) == linuxEacces or errnoOf(read) == linuxEperm 'refused'
 				detailsDeny(work, figure: detailsReadFigures)
 			end 'refused' else 'gone'
 				detailsEnd(work)
 			end 'gone'
 		end 'unread' else 'read'
-			if detailsFromStat(work, record: record, scratch: scratch, length: length) 'same'
-				detailsFromStatus(work, pid: pid, status: fieldAt(fieldAt(scratch, offset: detailsStatBytes), offset: statNumbersBytes))
+			if detailsFromStat(work, record: record, scratch: scratch, read: read) 'same'
+				detailsFromStatus(work, pid: pid, status: fieldAt(scratch, offset: statScratchBytes))
 				detailsPathOf(work, pid: pid)
 			end 'same'
 		end 'read'
-		free(scratch)
+		freeUncounted(scratch)
 	end 'hostDetails'
 
 	let pidNamespaceLink = "/proc/self/ns/pid"
@@ -2576,11 +2538,11 @@ end 'foundReport'
 	function osProcessNamespace() returns Count
 		let bytes = bytesNew()
 		let link = cStringOf(pidNamespaceLink)
-		let buffer = alloc(linuxPathBytes)
+		let buffer = allocUncounted(linuxPathBytes)
 		let length = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: link, arg3: buffer, arg4: linuxPathBytes)
 		freeUncounted(link)
 		if not failed(length) and length < linuxPathBytes then appendBytesOf(bytes, address: buffer, length: length)
-		free(buffer)
+		freeUncounted(buffer)
 		return bytes
 	end 'osProcessNamespace'
 
@@ -2595,30 +2557,22 @@ end 'foundReport'
 	// empty and short enough to be whole, and else the first read of /proc/sys/kernel/hostname with its line feed dropped.
 	function osHostname() returns Count
 		let bytes = bytesNew()
-		let room = alloc(hostnameRoomBytes)
+		let room = allocUncounted(hostnameRoomBytes)
 		let answered = __Raw.syscall1(linuxSysUname, arg1: room)
 		let nodename = __Raw.wrappingAdd(room, right: linuxUtsnameNodenameOffset)
 		let nodenameLength = cLengthWithin(nodename, most: linuxUtsnameLengthMost + 1)
 		if not failed(answered) and nodenameLength != 0 and nodenameLength < linuxUtsnameLengthMost 'whole'
 			appendBytesOf(bytes, address: nodename, length: nodenameLength)
-			free(room)
+			freeUncounted(room)
 			return bytes
 		end 'whole'
-		let path = cStringOf(hostnameFile)
-		let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: linuxOpenCloseOnExec, arg4: 0)
-		freeUncounted(path)
-		if failed(fd) 'unopened'
-			free(room)
-			return bytes
-		end 'unopened'
-		let got = __Raw.syscall3(linuxSysRead, arg1: fd, arg2: room, arg3: hostnameRoomBytes)
-		closeFd(fd)
+		let got = readSmallFile(hostnameFile, buffer: room, room: hostnameRoomBytes)
 		if not failed(got) and got != 0 'read'
 			let last = got - 1
 			let length = last if __Raw.loadByte(room, offset: last) == hostnameLineFeed else got
 			appendBytesOf(bytes, address: room, length: length)
 		end 'read'
-		free(room)
+		freeUncounted(room)
 		return bytes
 	end 'osHostname'
 #endif
@@ -2734,9 +2688,9 @@ end 'foundReport'
 		if intResult(__Raw.callImport5("sysctlbyname", arg1: name, arg2: 0, arg3: __Raw.addressOf(size), arg4: 0, arg5: 0)) == 0 'sized'
 			let room = __Raw.wrappingAdd(size, right: entriesBytes(processSlack, each: kinfoProcBytes))
 			size = room
-			block = alloc(room)
+			block = allocUncounted(room)
 			if intResult(__Raw.callImport5("sysctlbyname", arg1: name, arg2: block, arg3: __Raw.addressOf(size), arg4: 0, arg5: 0)) != 0 'unread'
-				free(block)
+				freeUncounted(block)
 				block = 0
 			end 'unread'
 		end 'sized'
@@ -2776,9 +2730,9 @@ end 'foundReport'
 
 	// stateOf is the state of the process of an id, or 0 where no process has it, for a caller that asks once.
 	function stateOf(pid Count) returns Byte
-		let info = alloc(shortInfoBytes)
+		let info = allocUncounted(shortInfoBytes)
 		let state = stateIn(pid, info: info)
-		free(info)
+		freeUncounted(info)
 		return state
 	end 'stateOf'
 
@@ -2898,7 +2852,7 @@ end 'foundReport'
 			let name = __Raw.wrappingAdd(info, right: kinfoCommOffset)
 			listerAdd(lister, pid: pid, parent: __Raw.loadWord32(info, offset: kinfoParentOffset), start: start, known: known, userNanos: userNanos, systemNanos: systemNanos, resident: resident, threads: threads, name: name, nameLength: cLengthWithin(name, most: kinfoCommBytes))
 		end 'processes'
-		free(block)
+		freeUncounted(block)
 		return true
 	end 'hostList'
 
@@ -2908,12 +2862,12 @@ end 'foundReport'
 		var count = 0 as Count
 		let block = allProcesses(__Raw.addressOf(count))
 		if block == 0 then return 0
-		let table = alloc(entriesBytes(__Raw.wrappingAdd(count, right: 1), each: listedBytes))
+		let table = allocUncounted(entriesBytes(__Raw.wrappingAdd(count, right: 1), each: listedBytes))
 		for i in 0 upto count 'processes'
 			let info = kinfoAt(block, index: i)
 			listedPut(table, index: i, pid: kinfoPid(info), parent: __Raw.loadWord32(info, offset: kinfoParentOffset), group: __Raw.loadWord32(info, offset: kinfoGroupOffset), ended: __Raw.loadByte(info, offset: kinfoStateOffset) == stateZombie, leader: (__Raw.loadWord32(info, offset: kinfoFlagOffset) and sessionLeaderFlag) != 0)
 		end 'processes'
-		free(block)
+		freeUncounted(block)
 		__Raw.storeWord(countAddress, offset: 0, value: count)
 		return table
 	end 'hostListProcesses'
@@ -2952,15 +2906,23 @@ end 'foundReport'
 
 	// uniqueIdOf reads the unique id of a process and its parent's into two words, and is whether it could.
 	function uniqueIdOf(pid Count, uniqueAddress Count, parentAddress Count) returns bool
-		let info = alloc(uniqueInfoBytes)
+		let info = allocUncounted(uniqueInfoBytes)
 		let read = intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: uniqueInfoFlavor, arg3: includeZombies, arg4: info, arg5: uniqueInfoBytes)) == uniqueInfoBytes
 		if read 'read'
 			__Raw.storeWord(uniqueAddress, offset: 0, value: __Raw.loadWord(info, offset: uniqueIdOffset))
 			__Raw.storeWord(parentAddress, offset: 0, value: __Raw.loadWord(info, offset: parentUniqueIdOffset))
 		end 'read'
-		free(info)
+		freeUncounted(info)
 		return read
 	end 'uniqueIdOf'
+
+	// sameUnique is whether the process of a record's id is the record's, by the unique id that the open kept, and stores the unique
+	// id of its parent at an address where it could read them.
+	function sameUnique(record Count, parentAddress Count) returns bool
+		var unique = 0 as Count
+		if not uniqueIdOf(wordAt(record, offset: openPidOffset), uniqueAddress: __Raw.addressOf(unique), parentAddress: parentAddress) then return false
+		return unique == wordAt(record, offset: openIdentityOffset)
+	end 'sameUnique'
 
 	// An open process has no pidfd on macOS: it is the process's unique id, which no other process of the boot has (uniqueIdOf), kept
 	// by the open, and every read of the details compares the id's unique id now with it, so a process whose id another process has
@@ -3004,26 +2966,26 @@ end 'foundReport'
 	// kinfoStartOf stores the start of the process of an id, as kern.proc.pid gives it, as microseconds since 1970, and says whether it
 	// could: the record must be the one process's, of that id.
 	function kinfoStartOf(pid Count, startAddress Count) returns bool
-		let mib = alloc(procPidMibWords * 4)
+		let mib = allocUncounted(procPidMibWords * 4)
 		__Raw.storeWord32(mib, offset: 0, value: ctlKern)
 		__Raw.storeWord32(mib, offset: 4, value: kernProc)
 		__Raw.storeWord32(mib, offset: 8, value: kernProcPid)
 		__Raw.storeWord32(mib, offset: 12, value: pid)
-		let info = alloc(kinfoProcBytes)
+		let info = allocUncounted(kinfoProcBytes)
 		var size = kinfoProcBytes
 		var read = intResult(__Raw.callImport6("sysctl", arg1: mib, arg2: procPidMibWords, arg3: info, arg4: __Raw.addressOf(size), arg5: 0, arg6: 0)) == 0 and size == kinfoProcBytes and kinfoPid(info) == pid
 		if read then read = kinfoStart(info, startAddress: startAddress)
-		free(info)
-		free(mib)
+		freeUncounted(info)
+		freeUncounted(mib)
 		return read
 	end 'kinfoStartOf'
 
 	// startOf stores the start of the process of an id at an address and says whether it could: proc_bsdinfo's, where the system gives it
 	// to this user, and else kern.proc.pid's, one sysctl that the system gives for every process. The two are the kernel's one p_start.
 	function startOf(pid Count, startAddress Count) returns bool
-		let info = alloc(macosProcBsdInfoBytes)
+		let info = allocUncounted(macosProcBsdInfoBytes)
 		let read = bsdInfoOf(pid, info: info) and bsdStart(info, startAddress: startAddress)
-		free(info)
+		freeUncounted(info)
 		return read or kinfoStartOf(pid, startAddress: startAddress)
 	end 'startOf'
 
@@ -3070,17 +3032,16 @@ end 'foundReport'
 	// that to this user, as it does for a setuid process).
 	function hostEnded(record Count) returns bool
 		let pid = wordAt(record, offset: openPidOffset)
-		var unique = 0 as Count
 		var parent = 0 as Count
-		if not uniqueIdOf(pid, uniqueAddress: __Raw.addressOf(unique), parentAddress: __Raw.addressOf(parent)) or unique != wordAt(record, offset: openIdentityOffset) then return true
-		let info = alloc(macosProcBsdInfoBytes)
+		if not sameUnique(record, parentAddress: __Raw.addressOf(parent)) then return true
+		let info = allocUncounted(macosProcBsdInfoBytes)
 		var zombie = false
 		if bsdInfoOf(pid, info: info) 'read'
 			zombie = __Raw.loadWord32(info, offset: macosBsdInfoStatusOffset) == (stateZombie as Count)
 		end 'read' else 'refused'
 			zombie = processEnded(pid)
 		end 'refused'
-		free(info)
+		freeUncounted(info)
 		return zombie
 	end 'hostEnded'
 
@@ -3185,13 +3146,12 @@ end 'foundReport'
 		__Raw.storeWord(work, offset: processDetailsStartTickNanosOffset, value: nanosPerMicro)
 		__Raw.storeWord(work, offset: processDetailsStartOffset, value: wordAt(record, offset: openStartOffset))
 		detailsKnow(work, figure: processDetailStart)
-		var unique = 0 as Count
 		var parent = 0 as Count
-		if not uniqueIdOf(pid, uniqueAddress: __Raw.addressOf(unique), parentAddress: __Raw.addressOf(parent)) or unique != wordAt(record, offset: openIdentityOffset) 'other'
+		if not sameUnique(record, parentAddress: __Raw.addressOf(parent)) 'other'
 			detailsEnd(work)
 			return
 		end 'other'
-		let scratch = alloc(__Raw.wrappingAdd(__Raw.wrappingAdd(macosProcBsdInfoBytes, right: macosProcTaskInfoBytes), right: wordBytes))
+		let scratch = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(macosProcBsdInfoBytes, right: macosProcTaskInfoBytes), right: wordBytes))
 		if bsdInfoOf(pid, info: scratch) 'owned'
 			__Raw.storeWord(work, offset: processDetailsOwnerIdOffset, value: __Raw.loadWord32(scratch, offset: macosBsdInfoUidOffset))
 			detailsKnow(work, figure: processDetailOwnerId)
@@ -3203,7 +3163,7 @@ end 'foundReport'
 			detailsFromTask(work, pid: pid, taskInfo: fieldAt(scratch, offset: macosProcBsdInfoBytes))
 			detailsPathOf(work, pid: pid)
 		end 'running'
-		free(scratch)
+		freeUncounted(scratch)
 	end 'hostDetails'
 
 	// hostStartedEntry is what the list of started children holds of one: its unique id, by which an end knows its orphans
@@ -3221,20 +3181,10 @@ end 'foundReport'
 	// its parent's unique id (the one the kernel recorded when it started, which its parent's end does not change). The unique id that
 	// is read must be the record's: one that is not names a process that took the id, which is no one's descendant by this.
 	function orphanOfStarted(tracking Count, member Count) returns bool
-		var unique = 0 as Count
 		var parent = 0 as Count
-		if not uniqueIdOf(wordAt(member, offset: openPidOffset), uniqueAddress: __Raw.addressOf(unique), parentAddress: __Raw.addressOf(parent)) or unique != wordAt(member, offset: openIdentityOffset) or parent == 0 'unread'
-			return false
-		end 'unread'
+		if not sameUnique(member, parentAddress: __Raw.addressOf(parent)) or parent == 0 then return false
 		spinLock(tracking, offset: trackHostLockOffset)
-		let children = __Raw.loadWord(tracking, offset: trackHostOffset)
-		var started = false
-		for i in 0 upto __Raw.loadWord(tracking, offset: trackHostCountOffset) 'children'
-			if __Raw.loadWord(children, offset: entriesBytes(i, each: wordBytes)) == parent 'started'
-				started = true
-				break 'children'
-			end 'started'
-		end 'children'
+		let started = startedHere(tracking, entry: parent)
 		spinUnlock(tracking, offset: trackHostLockOffset)
 		return started
 	end 'orphanOfStarted'
@@ -3290,13 +3240,13 @@ end 'foundReport'
 	// procArgsOf reads the KERN_PROCARGS2 of a process into a buffer of procArgsBytes and gives how many bytes it read, or 0
 	// where the system did not give them.
 	function procArgsOf(pid Count, buffer Count) returns Count
-		let mib = alloc(procArgsMibWords * 4)
+		let mib = allocUncounted(procArgsMibWords * 4)
 		__Raw.storeWord32(mib, offset: 0, value: ctlKern)
 		__Raw.storeWord32(mib, offset: 4, value: kernProcArgs2)
 		__Raw.storeWord32(mib, offset: 8, value: pid)
 		var size = procArgsBytes
 		let read = intResult(__Raw.callImport6("sysctl", arg1: mib, arg2: procArgsMibWords, arg3: buffer, arg4: __Raw.addressOf(size), arg5: 0, arg6: 0)) == 0
-		free(mib)
+		freeUncounted(mib)
 		if not read then return 0
 		return size
 	end 'procArgsOf'
@@ -3308,16 +3258,16 @@ end 'foundReport'
 	// confirmation ends.
 	function confirmStopped(record Count, greenThread bool)
 		let pid = wordAt(record, offset: openPidOffset)
-		let info = alloc(shortInfoBytes)
+		let info = allocUncounted(shortInfoBytes)
 		for _ in 0 upto stopConfirmRounds 'looks'
 			let state = stateIn(pid, info: info)
 			if state == 0 or state == stateStopped or state == stateZombie or signalOpen(record, number: stopSignal) == processSignalNotFound 'settled'
-				free(info)
+				freeUncounted(info)
 				return
 			end 'settled'
 			descendantPause(greenThread)
 		end 'looks'
-		free(info)
+		freeUncounted(info)
 	end 'confirmStopped'
 
 	// adoptOrphan adds to the list, as memberAdopted does, a process whose parent is launchd where it is one that the process's
@@ -3440,7 +3390,7 @@ end 'foundReport'
 		end 'unlisted'
 		let predating = predatingTake(tracking)
 		let kept = predatingNew(count)
-		let args = alloc(procArgsBytes)
+		let args = allocUncounted(procArgsBytes)
 		var list = found
 		for i in 0 upto count 'processes'
 			let info = kinfoAt(block, index: i)
@@ -3463,8 +3413,8 @@ end 'foundReport'
 				end 'candidate'
 			end 'orphan'
 		end 'processes'
-		free(args)
-		free(block)
+		freeUncounted(args)
+		freeUncounted(block)
 		predatingRelease(predating)
 		predatingGive(tracking, table: kept)
 		return list
@@ -3479,12 +3429,12 @@ end 'foundReport'
 	function osProcessNamespace() returns Count
 		let bytes = bytesNew()
 		let name = cStringOf(bootSessionName)
-		let room = alloc(uuidRoomBytes)
+		let room = allocUncounted(uuidRoomBytes)
 		var size = uuidRoomBytes as Count
 		let result = intResult(__Raw.callImport5("sysctlbyname", arg1: name, arg2: room, arg3: __Raw.addressOf(size), arg4: 0, arg5: 0))
 		freeUncounted(name)
 		if result == 0 then appendBytesOf(bytes, address: room, length: cLengthWithin(room, most: size))
-		free(room)
+		freeUncounted(room)
 		return bytes
 	end 'osProcessNamespace'
 
@@ -3497,11 +3447,11 @@ end 'foundReport'
 		let name = cStringOf(hostnameSysctlName)
 		var size = 0 as Count
 		if intResult(__Raw.callImport5("sysctlbyname", arg1: name, arg2: 0, arg3: __Raw.addressOf(size), arg4: 0, arg5: 0)) == 0 and size != 0 'sized'
-			let room = alloc(size)
+			let room = allocUncounted(size)
 			if intResult(__Raw.callImport5("sysctlbyname", arg1: name, arg2: room, arg3: __Raw.addressOf(size), arg4: 0, arg5: 0)) == 0 'read'
 				appendBytesOf(bytes, address: room, length: cLengthWithin(room, most: size))
 			end 'read'
-			free(room)
+			freeUncounted(room)
 		end 'sized'
 		freeUncounted(name)
 		return bytes
@@ -3611,11 +3561,11 @@ end 'foundReport'
 		var ids = jobListFirstIds as Count
 		while true 'list'
 			let bytes = __Raw.wrappingAdd(jobIdsOffset, right: entriesBytes(ids, each: wordBytes))
-			let list = alloc(bytes)
+			let list = allocUncounted(bytes)
 			if dword(__Raw.callImport5("QueryInformationJobObject", arg1: job, arg2: jobBasicProcessIdList, arg3: list, arg4: bytes, arg5: noReturnSize)) != 0 'listed'
 				return list
 			end 'listed'
-			free(list)
+			freeUncounted(list)
 			if win32Error() != errorMoreData then return 0
 			ids = __Raw.wrappingAdd(ids, right: ids)
 		end 'list'
@@ -3662,10 +3612,10 @@ end 'foundReport'
 	function hostEndDescendants(tracking Count, report Count, capacity Count, greenThread bool, unendedAddress Count) returns Count
 		let job = __Raw.loadWord(tracking, offset: trackHostOffset)
 		let own = osProcessId()
-		var found = foundNew(own)
+		var found = foundNew(own, record: noMember)
 		var complete = true
 		var first = true
-		let room = alloc(imagePathUnits * (wideUnitBytes + maxUtf8BytesPerUnit))
+		let room = allocUncounted(imagePathUnits * (wideUnitBytes + maxUtf8BytesPerUnit))
 		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: descendantEndBoundMs * nanosPerMilli)
 		var listing = true
 		while listing 'rounds'
@@ -3696,14 +3646,14 @@ end 'foundReport'
 				end 'running'
 				closeHandle(process)
 			end 'members'
-			free(ids)
+			freeUncounted(ids)
 			first = false
 			listing = live != 0 and complete
 			if listing then descendantPause(greenThread)
 		end 'rounds'
-		free(room)
+		freeUncounted(room)
 		let needed = foundReport(found, report: report, capacity: capacity)
-		free(found)
+		freeUncounted(found)
 		return needed if complete else endFailed
 	end 'hostEndDescendants'
 
@@ -3791,7 +3741,7 @@ end 'foundReport'
 		let scheduler = schedulerOf(__Raw.threadContext())
 		var size = kernelRoom(scheduler)
 		while true 'ask'
-			let block = alloc(size)
+			let block = allocUncounted(size)
 			var returned = 0 as Count
 			let status = dword(__Raw.callHost4(query, arg1: windowsSystemProcessInformation, arg2: block, arg3: size, arg4: __Raw.addressOf(returned)))
 			if status == statusSuccess 'answered'
@@ -3799,7 +3749,7 @@ end 'foundReport'
 				__Raw.storeWord(bytesAddress, offset: 0, value: dword(returned))
 				return block
 			end 'answered'
-			free(block)
+			freeUncounted(block)
 			if status != windowsStatusInfoLengthMismatch then return 0
 			let reported = dword(returned)
 			let needed = __Raw.wrappingAdd(reported, right: reported / processListSlackDivisor)
@@ -3814,7 +3764,7 @@ end 'foundReport'
 		let block = systemProcessBlock(query, bytesAddress: __Raw.addressOf(bytes))
 		if block == 0 then return false
 		addListedBlock(lister, block: block)
-		free(block)
+		freeUncounted(block)
 		return true
 	end 'listFromSystem'
 
@@ -3880,6 +3830,15 @@ end 'foundReport'
 
 	let sidDash = 0x2D as Byte
 
+	// creationTimeOf stores the creation time of an open process at an address, and is whether the system gave it.
+	function creationTimeOf(process Count, createdAddress Count) returns bool
+		let times = allocUncounted(processTimesBytes)
+		let timed = readProcessTimes(process, times: times)
+		__Raw.storeWord(createdAddress, offset: 0, value: __Raw.loadWord(times, offset: 0))
+		freeUncounted(times)
+		return timed
+	end 'creationTimeOf'
+
 	// hostOpen opens the process of the record's id for the details, and keeps its creation time as the start, which a check refuses
 	// to be other than the start asked for.
 	function hostOpen(record Count, start Count, check bool) returns Count
@@ -3892,10 +3851,8 @@ end 'foundReport'
 			if error == errorAccessDenied then return processOpenNotPermitted
 			return processOpenFailed
 		end 'unopened'
-		let times = alloc(processTimesBytes)
-		let timed = readProcessTimes(process, times: times)
-		let created = __Raw.loadWord(times, offset: 0)
-		free(times)
+		var created = 0 as Count
+		let timed = creationTimeOf(process, createdAddress: __Raw.addressOf(created))
 		if not timed 'untimed'
 			closeHandle(process)
 			return processOpenFailed
@@ -3963,10 +3920,8 @@ end 'foundReport'
 			setLastError(systemFailure(failureStepProgram, code: error))
 			return processSignalFailed
 		end 'unopened'
-		let times = alloc(processTimesBytes)
-		let timed = readProcessTimes(process, times: times)
-		let created = __Raw.loadWord(times, offset: 0)
-		free(times)
+		var created = 0 as Count
+		let timed = creationTimeOf(process, createdAddress: __Raw.addressOf(created))
 		var answer = 0 as Count
 		if not timed or created != wordAt(record, offset: openStartOffset) 'other'
 			answer = processSignalNotFound
@@ -4050,7 +4005,7 @@ end 'foundReport'
 	let noLog = 0 as Count
 
 	function sweepNew() returns Count
-		let members = alloc(__Raw.wrappingAdd(sweepEntriesOffset, right: entriesBytes(sweepFirstCapacity, each: memberBytes)))
+		let members = allocUncounted(__Raw.wrappingAdd(sweepEntriesOffset, right: entriesBytes(sweepFirstCapacity, each: memberBytes)))
 		__Raw.storeWord(members, offset: sweepCountOffset, value: 0)
 		__Raw.storeWord(members, offset: sweepCapacityOffset, value: sweepFirstCapacity)
 		return members
@@ -4074,16 +4029,8 @@ end 'foundReport'
 
 	// sweepPush adds a listed process to the members, and gives them, moved where they grew.
 	function sweepPush(members Count, pid Count, created Count) returns Count
-		var list = members
 		let count = sweepCount(members)
-		let capacity = __Raw.loadWord(members, offset: sweepCapacityOffset)
-		if count == capacity 'full'
-			let grown = __Raw.wrappingAdd(capacity, right: capacity)
-			list = alloc(__Raw.wrappingAdd(sweepEntriesOffset, right: entriesBytes(grown, each: memberBytes)))
-			copyBytes(members, target: list, count: __Raw.wrappingAdd(sweepEntriesOffset, right: entriesBytes(count, each: memberBytes)))
-			__Raw.storeWord(list, offset: sweepCapacityOffset, value: grown)
-			free(members)
-		end 'full'
+		let list = grownEntries(members, count: count, capacityOffset: sweepCapacityOffset, entriesOffset: sweepEntriesOffset, each: memberBytes)
 		let member = sweepAt(list, index: count)
 		__Raw.storeWord(member, offset: memberPidOffset, value: pid)
 		__Raw.storeWord(member, offset: memberCreatedOffset, value: created)
@@ -4112,7 +4059,7 @@ end 'foundReport'
 		var bytes = 0 as Count
 		let block = systemProcessBlock(query, bytesAddress: __Raw.addressOf(bytes))
 		if block == 0 then return 0
-		let table = alloc(bytes)
+		let table = allocUncounted(bytes)
 		var count = 0 as Count
 		var at = block
 		var more = true
@@ -4129,7 +4076,7 @@ end 'foundReport'
 				at = __Raw.wrappingAdd(at, right: next)
 			end 'following'
 		end 'processes'
-		free(block)
+		freeUncounted(block)
 		__Raw.storeWord(countAddress, offset: 0, value: count)
 		return table
 	end 'sweepListing'
@@ -4191,7 +4138,7 @@ end 'foundReport'
 	function leadsOwnTree(pid Count) returns bool
 		let name = treeJobName(pid)
 		let job = __Raw.callImport3("OpenJobObjectW", arg1: jobObjectQuery, arg2: 0, arg3: name)
-		free(name)
+		freeUncounted(name)
 		if job == 0 then return false
 		var leads = false
 		let process = __Raw.callImport3("OpenProcess", arg1: processQueryLimited, arg2: 0, arg3: pid)
@@ -4239,7 +4186,7 @@ end 'foundReport'
 			let pid = __Raw.loadWord(ids, offset: __Raw.wrappingAdd(jobIdsOffset, right: entriesBytes(i, each: wordBytes)))
 			if pid != own and not sweepHas(list, pid: pid) then list = sweepPush(list, pid: pid, created: 0)
 		end 'ids'
-		free(ids)
+		freeUncounted(ids)
 		return list
 	end 'sweepJob'
 
@@ -4257,10 +4204,8 @@ end 'foundReport'
 			__Raw.storeWord(member, offset: memberStateOffset, value: memberRunning)
 			return error
 		end 'unopened'
-		let times = alloc(processTimesBytes)
-		let timed = readProcessTimes(process, times: times)
-		let created = __Raw.loadWord(times, offset: 0)
-		free(times)
+		var created = 0 as Count
+		let timed = creationTimeOf(process, createdAddress: __Raw.addressOf(created))
 		let listed = __Raw.loadWord(member, offset: memberCreatedOffset)
 		var same = false
 		if timed and listed != 0 'ofTime'
@@ -4318,7 +4263,7 @@ end 'foundReport'
 		var members = sweepPush(sweepNew(), pid: rootPid, created: rootCreated)
 		let denied = sweepOpen(sweepAt(members, index: 0), job: job)
 		if denied != 0 'denied'
-			free(members)
+			freeUncounted(members)
 			__Raw.storeWord(survivedAddress, offset: 0, value: 0)
 			return denied
 		end 'denied'
@@ -4335,7 +4280,7 @@ end 'foundReport'
 				listable = false
 			end 'unlisted' else 'listed'
 				members = sweepExtend(members, table: table, count: count, log: log)
-				free(table)
+				freeUncounted(table)
 			end 'listed'
 			if rounds == 0 then members = sweepJob(members, job: job)
 			for i in processed upto sweepCount(members) 'open'
@@ -4358,7 +4303,7 @@ end 'foundReport'
 			let process = __Raw.loadWord(member, offset: memberHandleOffset)
 			if process != 0 then closeHandle(process)
 		end 'ends'
-		free(members)
+		freeUncounted(members)
 		__Raw.storeWord(survivedAddress, offset: 0, value: running)
 		return refused
 	end 'sweepEnd'
@@ -4370,10 +4315,8 @@ end 'foundReport'
 	function hostRootStands(record Count) returns bool
 		let process = __Raw.callImport3("OpenProcess", arg1: processQueryLimited, arg2: 0, arg3: wordAt(record, offset: openPidOffset))
 		if process == 0 then return false
-		let times = alloc(processTimesBytes)
-		let timed = readProcessTimes(process, times: times)
-		let created = __Raw.loadWord(times, offset: 0)
-		free(times)
+		var created = 0 as Count
+		let timed = creationTimeOf(process, createdAddress: __Raw.addressOf(created))
 		closeHandle(process)
 		return timed and created == wordAt(record, offset: openStartOffset)
 	end 'hostRootStands'
@@ -4441,7 +4384,7 @@ end 'foundReport'
 			if win32Error() == errorAccessDenied then detailsDeny(work, figure: processDetailOwnerText)
 			return
 		end 'unopened'
-		let user = alloc(windowsTokenUserBytes)
+		let user = allocUncounted(windowsTokenUserBytes)
 		var returned = 0 as Count
 		if dword(__Raw.callHost5(queryToken, arg1: token, arg2: windowsTokenUser, arg3: user, arg4: windowsTokenUserBytes, arg5: __Raw.addressOf(returned))) != 0 'read'
 			let length = sidText(__Raw.loadWord(user, offset: 0), text: detailsOwnerAt(work))
@@ -4450,13 +4393,13 @@ end 'foundReport'
 				detailsKnow(work, figure: processDetailOwnerText)
 			end 'named'
 		end 'read'
-		free(user)
+		freeUncounted(user)
 		closeHandle(token)
 	end 'detailsOwnerOf'
 
 	// detailsPathOf notes the full path of the process's executable as UTF-8, or that the system refused it.
 	function detailsPathOf(work Count, process Count)
-		let units = alloc(imageFullPathUnits * wideUnitBytes)
+		let units = allocUncounted(imageFullPathUnits * wideUnitBytes)
 		var size = imageFullPathUnits as Count
 		if dword(__Raw.callImport4("QueryFullProcessImageNameW", arg1: process, arg2: 0, arg3: units, arg4: __Raw.addressOf(size))) != 0 'read'
 			__Raw.storeWord(work, offset: processDetailsPathLengthOffset, value: utf8FromUtf16(units, units: dword(size), dst: detailsPathAt(work)))
@@ -4464,7 +4407,7 @@ end 'foundReport'
 		end 'read' else if win32Error() == errorAccessDenied 'refused'
 			detailsDeny(work, figure: processDetailPath)
 		end 'refused'
-		free(units)
+		freeUncounted(units)
 	end 'detailsPathOf'
 
 	// hostDetails writes what Windows says of the open process into a work block. The handle keeps the process object, so its times and
@@ -4475,7 +4418,7 @@ end 'foundReport'
 		__Raw.storeWord(work, offset: processDetailsStartTickNanosOffset, value: windowsFiletimeNanos)
 		__Raw.storeWord(work, offset: processDetailsStartOffset, value: wordAt(record, offset: openStartOffset))
 		detailsKnow(work, figure: processDetailStart)
-		let times = alloc(processTimesBytes)
+		let times = allocUncounted(processTimesBytes)
 		if readProcessTimes(process, times: times) 'times'
 			let userTicks = __Raw.loadWord(times, offset: processTimesUserOffset)
 			let systemTicks = __Raw.loadWord(times, offset: processTimesKernelOffset)
@@ -4485,8 +4428,8 @@ end 'foundReport'
 				detailsKnow(work, figure: processDetailTimes)
 			end 'timed'
 		end 'times'
-		free(times)
-		let counters = alloc(windowsProcessMemoryCountersBytes)
+		freeUncounted(times)
+		let counters = allocUncounted(windowsProcessMemoryCountersBytes)
 		if readMemoryCounters(process, counters: counters) 'memory'
 			let resident = __Raw.loadWord(counters, offset: windowsProcessMemoryCountersWorkingSetOffset)
 			let peakResident = __Raw.loadWord(counters, offset: windowsProcessMemoryCountersPeakWorkingSetOffset)
@@ -4504,7 +4447,7 @@ end 'foundReport'
 				detailsKnow(work, figure: processDetailPeakCommit)
 			end 'peakCommit'
 		end 'memory'
-		free(counters)
+		freeUncounted(counters)
 		detailsPathOf(work, process: process)
 		detailsOwnerOf(work, process: process)
 	end 'hostDetails'
@@ -4527,7 +4470,7 @@ end 'foundReport'
 		let bytes = bytesNew()
 		let key = wideOf(machineGuidKey)
 		let value = wideOf(machineGuidValue)
-		let room = alloc(machineGuidUnits * (wideUnitBytes + maxUtf8BytesPerUnit))
+		let room = allocUncounted(machineGuidUnits * (wideUnitBytes + maxUtf8BytesPerUnit))
 		var size = (machineGuidUnits * wideUnitBytes) as Count
 		let result = dword(__Raw.callImport7("RegGetValueW", arg1: hkeyLocalMachine, arg2: key, arg3: value, arg4: registryStringFlags, arg5: 0, arg6: room, arg7: __Raw.addressOf(size)))
 		if result == 0 'read'
@@ -4535,9 +4478,9 @@ end 'foundReport'
 			let narrow = __Raw.wrappingAdd(room, right: machineGuidUnits * wideUnitBytes)
 			appendBytesOf(bytes, address: narrow, length: utf8FromUtf16(room, units: units, dst: narrow))
 		end 'read'
-		free(room)
-		free(value)
-		free(key)
+		freeUncounted(room)
+		freeUncounted(value)
+		freeUncounted(key)
 		return bytes
 	end 'osProcessNamespace'
 
@@ -4547,7 +4490,7 @@ end 'foundReport'
 
 	// hostnameRoom is a block for a name of units UTF-16 units, and after them the room for the same units as UTF-8.
 	function hostnameRoom(units Count) returns Count
-		return alloc(entriesBytes(units, each: wideUnitBytes + maxUtf8BytesPerUnit))
+		return allocUncounted(entriesBytes(units, each: wideUnitBytes + maxUtf8BytesPerUnit))
 	end 'hostnameRoom'
 
 	// hostnameAsk asks GetComputerNameExW for the machine's physical DNS host name into room, which holds units units: it
@@ -4565,7 +4508,7 @@ end 'foundReport'
 		var room = hostnameRoom(units)
 		var named = hostnameAsk(room, unitsAddress: __Raw.addressOf(units))
 		if not named and win32Error() == errorMoreData 'larger'
-			free(room)
+			freeUncounted(room)
 			units = dword(units)
 			room = hostnameRoom(units)
 			named = hostnameAsk(room, unitsAddress: __Raw.addressOf(units))
@@ -4575,7 +4518,7 @@ end 'foundReport'
 			let narrow = __Raw.wrappingAdd(room, right: entriesBytes(count, each: wideUnitBytes))
 			appendBytesOf(bytes, address: narrow, length: utf8FromUtf16(room, units: count, dst: narrow))
 		end 'read'
-		free(room)
+		freeUncounted(room)
 		return bytes
 	end 'osHostname'
 #endif

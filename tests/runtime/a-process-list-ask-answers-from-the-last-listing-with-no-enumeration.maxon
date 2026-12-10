@@ -1,0 +1,62 @@
+// A listing asked with a capacity of 0 answers from the word the last listing left in the scheduler and enumerates nothing: it
+// only reads that word, where every listing writes the bytes it needed. So an ask after a word planted below what any listing
+// needs answers from the planted word, leaves it, and writes nothing in its buffer, where an enumeration would write the word.
+// native-only
+//> the first ask is the starting room 1
+//> an ask answers from the planted word 1
+//> an ask leaves the word 1
+//> an ask writes nothing in its buffer 1
+//> a listing writes the word 1
+
+// testPlantedBytes is below processListHeaderBytes, the least any listing needs, so no listing leaves it in the word.
+let testPlantedBytes = 8 as Count
+
+let testAskBufferBytes = 64 as Count
+
+let testMarker = 0xA5 as Byte
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let saved = __Raw.loadAcquire(scheduler, offset: schedProcessListBytesOffset)
+	let empty = testBuffer(0)
+	__Raw.storeRelease(scheduler, offset: schedProcessListBytesOffset, value: 0)
+	report("the first ask is the starting room", ok: osProcessList(empty, capacity: 0) == processListFirstBytes)
+	free(empty)
+	let marked = testBuffer(testAskBufferBytes)
+	__Raw.storeRelease(scheduler, offset: schedProcessListBytesOffset, value: testPlantedBytes)
+	let asked = osProcessList(marked, capacity: 0)
+	report("an ask answers from the planted word", ok: asked == __Raw.wrappingAdd(testPlantedBytes, right: testPlantedBytes / processListSlackDivisor))
+	report("an ask leaves the word", ok: __Raw.loadAcquire(scheduler, offset: schedProcessListBytesOffset) == testPlantedBytes)
+	report("an ask writes nothing in its buffer", ok: testAllMarked(marked))
+	free(marked)
+	let room = testBuffer(processListFirstBytes)
+	let listed = osProcessList(room, capacity: processListFirstBytes)
+	let written = __Raw.loadAcquire(scheduler, offset: schedProcessListBytesOffset)
+	report("a listing writes the word", ok: listed != processListFailed and written >= __Raw.wrappingAdd(processListHeaderBytes, right: processRecordFixedBytes))
+	free(room)
+	__Raw.storeRelease(scheduler, offset: schedProcessListBytesOffset, value: saved)
+	return 0
+end 'main'
+
+function report(what String, ok bool)
+	print("{what} {1 if ok else 0}\n")
+end 'report'
+
+// testBuffer is a byte array's box of a length, its buffer the room after its words, every byte of it the marker.
+function testBuffer(bytes Count) returns Count
+	let box = alloc(__Raw.wrappingAdd(arrayHeaderBytes, right: bytes))
+	let data = __Raw.wrappingAdd(box, right: arrayHeaderBytes)
+	__Raw.storeWord(box, offset: arrayLengthOffset, value: bytes)
+	__Raw.storeWord(box, offset: arrayCapacityOffset, value: bytes)
+	__Raw.storeWord(box, offset: arrayDataOffset, value: data)
+	fillBytes(data, count: bytes, value: testMarker)
+	return box
+end 'testBuffer'
+
+function testAllMarked(box Count) returns bool
+	let data = collectionData(box)
+	for i in 0 upto collectionLength(box) 'bytes'
+		if __Raw.loadByte(data, offset: i) != testMarker then return false
+	end 'bytes'
+	return true
+end 'testAllMarked'

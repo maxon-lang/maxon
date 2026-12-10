@@ -983,8 +983,9 @@ end 'osRunCommandLine'
 	end 'tokenLengthAt'
 
 	// commandLineOfBlob is a new zero-terminated UTF-16 command line of the argc tokens of a blob, each quoted by the rules that
-	// maxon's runtime quotes them by (quoteArgument), with a space between them. CreateProcessW may write in it.
-	function commandLineOfBlob(blob Count, argc Count, uncounted bool) returns Count
+	// maxon's runtime quotes them by (quoteArgument), with a space between them, which the caller frees with freeUncounted.
+	// CreateProcessW may write in it.
+	function commandLineOfBlob(blob Count, argc Count) returns Count
 		var capacity = 1 as Count
 		var offset = 0 as Count
 		for _ in 0 upto argc 'size'
@@ -992,7 +993,7 @@ end 'osRunCommandLine'
 			capacity = __Raw.wrappingAdd(capacity, right: __Raw.wrappingAdd(quotedBound(length), right: 1))
 			offset = __Raw.wrappingAdd(offset, right: __Raw.wrappingAdd(length, right: 1))
 		end 'size'
-		let line = alloc(capacity)
+		let line = allocUncounted(capacity)
 		var written = 0 as Count
 		offset = 0
 		for i in 0 upto argc 'write'
@@ -1002,28 +1003,26 @@ end 'osRunCommandLine'
 			offset = __Raw.wrappingAdd(offset, right: __Raw.wrappingAdd(length, right: 1))
 		end 'write'
 		if written >= textUnitLimit then panic("command line too long to convert")
-		let wideBytes = (written + 1) * wideUnitBytes
-		let wide = allocUncounted(wideBytes) if uncounted else alloc(wideBytes)
+		let wide = allocUncounted((written + 1) * wideUnitBytes)
 		_ = utf16FromUtf8(line, byteLength: written, dst: wide)
-		free(line)
+		freeUncounted(line)
 		return wide
 	end 'commandLineOfBlob'
 
-	// commandLineOfRequest is the new zero-terminated UTF-16 command line that a request starts its child with, uncounted
-	// because startChild frees it after createChild's exitBlocking: the one token of a request that has spawnFlagRawLine, as
-	// it stands, and for any other the tokens of its blob quoted.
+	// commandLineOfRequest is the new zero-terminated UTF-16 command line that a request starts its child with: the one token of a
+	// request that has spawnFlagRawLine, as it stands, and for any other the tokens of its blob quoted.
 	function commandLineOfRequest(request Count) returns Count
 		let blob = wordAt(request, offset: requestArgvOffset)
 		if (wordAt(request, offset: requestFlagsOffset) and spawnFlagRawLine) != 0 'raw'
-			return wideOfBytes(blob, length: tokenLengthAt(blob, offset: 0), uncounted: true)
+			return wideOfBytes(blob, length: tokenLengthAt(blob, offset: 0))
 		end 'raw'
-		return commandLineOfBlob(blob, argc: wordAt(request, offset: requestArgcOffset), uncounted: true)
+		return commandLineOfBlob(blob, argc: wordAt(request, offset: requestArgcOffset))
 	end 'commandLineOfRequest'
 
 	// commandLineOf is the command line of an executable and the arguments of an array of strings.
 	function commandLineOf(executable String, arguments Count) returns Count
 		let blob = argvBlob(executable, arguments: arguments)
-		let line = commandLineOfBlob(blob, argc: __Raw.wrappingAdd(wordAt(arguments, offset: osArrayLengthOffset), right: 1), uncounted: false)
+		let line = commandLineOfBlob(blob, argc: __Raw.wrappingAdd(wordAt(arguments, offset: osArrayLengthOffset), right: 1))
 		free(blob)
 		return line
 	end 'commandLineOf'
@@ -1291,7 +1290,7 @@ end 'osRunCommandLine'
 		let security = inheritableSecurity()
 		let name = wideOf(nullDeviceName)
 		let handle = __Raw.callImport7("CreateFileW", arg1: name, arg2: genericRead or genericWrite, arg3: fileShareAll, arg4: security, arg5: openExisting, arg6: fileAttributeNormal, arg7: noTemplate)
-		free(name)
+		freeUncounted(name)
 		free(security)
 		return handle
 	end 'openNullDevice'
@@ -1360,7 +1359,7 @@ end 'osRunCommandLine'
 	function leadOwnTree(child Count, pid Count) returns bool
 		let name = treeJobName(pid)
 		let job = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: name)
-		free(name)
+		freeUncounted(name)
 		if job == 0 then return false
 		var held = jobLimitsSet(job, flags: jobBreakawayOk) and dword(__Raw.callImport2("AssignProcessToJobObject", arg1: job, arg2: child)) != 0
 		var given = 0 as Count
@@ -1412,7 +1411,7 @@ end 'osRunCommandLine'
 		var wideDirectory = noCurrentDirectory as Count
 		let directoryLength = wordAt(request, offset: requestDirectoryLengthOffset)
 		if directoryLength != 0 'directory'
-			wideDirectory = wideOfBytes(wordAt(request, offset: requestDirectoryOffset), length: directoryLength, uncounted: true)
+			wideDirectory = wideOfBytes(wordAt(request, offset: requestDirectoryOffset), length: directoryLength)
 		end 'directory'
 		let detached = isDetached(request)
 		var creation = (extendedStartupInfoPresent or createSuspended) as Count
@@ -1503,11 +1502,7 @@ end 'osRunCommandLine'
 	function fullPathOf(wide Count) returns Count
 		let buffer = fullWidePath(wide, slack: 0)
 		if buffer == 0 then return 0
-		let units = wideLength(buffer)
-		if units >= textUnitLimit then panic("text too long to convert")
-		let path = alloc(units * maxUtf8BytesPerUnit + 1)
-		let length = utf8FromUtf16(buffer, units: units, dst: path)
-		__Raw.storeByte(path, offset: length, value: 0)
+		let path = utf8TerminatedOf(buffer, units: wideLength(buffer))
 		freeUncounted(buffer)
 		return path
 	end 'fullPathOf'
@@ -1520,7 +1515,7 @@ end 'osRunCommandLine'
 			total = __Raw.wrappingAdd(total, right: __Raw.wrappingAdd(directoryLength, right: 1))
 		end 'separated'
 		if total >= textUnitLimit then return 0
-		let text = alloc(__Raw.wrappingAdd(total, right: 1))
+		let text = allocUncounted(__Raw.wrappingAdd(total, right: 1))
 		var at = 0 as Count
 		if directoryLength != 0 'directory'
 			copyBytes(directory, target: text, count: directoryLength)
@@ -1533,14 +1528,14 @@ end 'osRunCommandLine'
 		if extensionLength != 0 'extension'
 			copyBytes(extension, target: __Raw.wrappingAdd(text, right: at), count: extensionLength)
 		end 'extension'
-		let wide = wideOfBytes(text, length: total, uncounted: false)
-		free(text)
+		let wide = wideOfBytes(text, length: total)
+		freeUncounted(text)
 		let attributes = dword(__Raw.callImport1("GetFileAttributesW", arg1: wide))
 		var found = 0 as Count
 		if attributes != invalidFileAttributes and (attributes and fileAttributeDirectory) == 0 'file'
 			found = fullPathOf(wide)
 		end 'file'
-		free(wide)
+		freeUncounted(wide)
 		return found
 	end 'programIn'
 
@@ -1569,7 +1564,7 @@ end 'osRunCommandLine'
 	// windowsDirectory is a new zero-terminated UTF-8 path of the system directory, or where system is not set of the Windows
 	// directory, or 0 when Windows gives none.
 	function windowsDirectory(system bool) returns Count
-		let wide = alloc(longPathUnits * wideUnitBytes)
+		let wide = allocUncounted(longPathUnits * wideUnitBytes)
 		var units = 0 as Count
 		if system 'system'
 			units = dword(__Raw.callImport2("GetSystemDirectoryW", arg1: wide, arg2: longPathUnits))
@@ -1577,12 +1572,8 @@ end 'osRunCommandLine'
 			units = dword(__Raw.callImport2("GetWindowsDirectoryW", arg1: wide, arg2: longPathUnits))
 		end 'windows'
 		var path = 0 as Count
-		if units != 0 and units < longPathUnits 'read'
-			path = alloc(units * maxUtf8BytesPerUnit + 1)
-			let length = utf8FromUtf16(wide, units: units, dst: path)
-			__Raw.storeByte(path, offset: length, value: 0)
-		end 'read'
-		free(wide)
+		if units != 0 and units < longPathUnits then path = utf8TerminatedOf(wide, units: units)
+		freeUncounted(wide)
 		return path
 	end 'windowsDirectory'
 
@@ -1590,7 +1581,7 @@ end 'osRunCommandLine'
 	function foundInSystem(directory Count, name Count, nameLength Count, asGiven bool, extensions Count, extensionsLength Count) returns Count
 		if directory == 0 then return 0
 		let found = foundIn(directory, directoryLength: terminatedLength(directory), name: name, nameLength: nameLength, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
-		free(directory)
+		freeUncounted(directory)
 		return found
 	end 'foundInSystem'
 
@@ -1600,7 +1591,7 @@ end 'osRunCommandLine'
 		if windows == 0 then return 0
 		let windowsLength = terminatedLength(windows)
 		let subdirectoryLength = __Raw.stringLength(legacySystemSubdirectory)
-		let legacy = alloc(__Raw.wrappingAdd(__Raw.wrappingAdd(windowsLength, right: subdirectoryLength), right: 2))
+		let legacy = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(windowsLength, right: subdirectoryLength), right: 2))
 		copyBytes(windows, target: legacy, count: windowsLength)
 		var at = storeNextByte(legacy, offset: windowsLength, value: backslashByte)
 		copyBytes(__Raw.stringBytes(legacySystemSubdirectory), target: __Raw.wrappingAdd(legacy, right: at), count: subdirectoryLength)
@@ -1680,7 +1671,7 @@ end 'osRunCommandLine'
 		let windows = windowsDirectory(false)
 		let legacy = foundInLegacySystem(windows, name: name, nameLength: length, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
 		if legacy != 0 'legacy'
-			if windows != 0 then free(windows)
+			if windows != 0 then freeUncounted(windows)
 			return legacy
 		end 'legacy'
 		let inWindows = foundInSystem(windows, name: name, nameLength: length, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)

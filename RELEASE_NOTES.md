@@ -121,7 +121,13 @@ release's version as its heading when the release is cut.
   program never owns is kept out: `File.exists`, `File.info`, `File.modeWord`, `File.readLink`, `File.setTimes`,
   `Directory.isDirectory`, `Directory.exists`, a file's size, and on Windows every call that takes a path. Each counted
   an allocation or two, on Linux and macOS a status record and on Windows its path, and since the call can resume on another
-  thread, the thread that freed the scratch was not always the one that counted it.
+  thread, the thread that freed the scratch was not always the one that counted it. The calls on a process keep theirs out
+  too: `ProcessHandle.details()`, `hasEnded()`, a signal, an open, a listing of the processes, the end of a tree, the search
+  for a program on the path, an `InterruptWatch`, and on Windows the program's arguments and every call that passes or reads a
+  UTF-16 text (an environment variable, shared memory, a child's command line, a directory's resolved path). On Linux the
+  details freed the C copy of each `/proc` path they read through the counted free, so `HeapStats.allocationsLive()` fell by
+  three at every call, and on Linux and macOS a search for a program on the path (`Subprocess.run` of a bare name) freed the
+  path it found the same way, so the count fell by one.
 - A program that keeps more services live at once than the service table holds (about 67 million) ends with `fatal error:
   more services live at once than the service table holds` and exit code 70, as one with more log sinks than their table holds
   does. It ended with that text as a `panic:` and exit code 1.

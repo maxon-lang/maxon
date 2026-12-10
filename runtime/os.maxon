@@ -672,14 +672,14 @@ let nanosPerFileTimeStep = 100 as Count
 
 #if os(Windows)
 	// processCommandLine is a new UTF-8 copy of the process's command line, its length set, and sets a new scratch that
-	// scanArgument can write any argument of it into. The caller frees both.
+	// scanArgument can write any argument of it into. The caller frees both with freeUncounted.
 	function processCommandLine(sets length Count, sets scratch Count) returns Count
 		let wideLine = __Raw.callImport0("GetCommandLineW")
 		let units = wideLength(wideLine)
 		if units >= textUnitLimit then panic("command line too long to split")
-		let line = alloc(units * maxUtf8BytesPerUnit + 1)
-		length = utf8FromUtf16(wideLine, units: units, dst: line)
-		scratch = alloc(__Raw.wrappingAdd(length, right: wordBytes))
+		let line = utf8TerminatedOf(wideLine, units: units)
+		length = terminatedLength(line)
+		scratch = allocUncounted(__Raw.wrappingAdd(length, right: wordBytes))
 		return line
 	end 'processCommandLine'
 
@@ -694,8 +694,8 @@ let nanosPerFileTimeStep = 100 as Count
 			position = nextArgument(line, length: length, position: position, scratch: scratch)
 			pushBytes(args, address: __Raw.wrappingAdd(scratch, right: wordBytes), length: __Raw.loadWord(scratch, offset: 0))
 		end 'each'
-		free(scratch)
-		free(line)
+		freeUncounted(scratch)
+		freeUncounted(line)
 		return args
 	end 'osArgs'
 
@@ -711,20 +711,20 @@ let nanosPerFileTimeStep = 100 as Count
 		var reads = 0 as Count
 		while capacity != 0 and reads < maxEnvironmentReads 'read'
 			if capacity >= textUnitLimit then panic("environment variable too long to read")
-			let value = alloc(capacity * wideUnitBytes)
+			let value = allocUncounted(capacity * wideUnitBytes)
 			let units = dword(__Raw.callImport3("GetEnvironmentVariableW", arg1: wideName, arg2: value, arg3: capacity))
 			if units < capacity 'fits'
 				let text = stringOfUnits(value, units: units)
-				free(value)
-				free(wideName)
+				freeUncounted(value)
+				freeUncounted(wideName)
 				succeed(errorAddress)
 				return text
 			end 'fits'
-			free(value)
+			freeUncounted(value)
 			capacity = units
 			reads = reads + 1
 		end 'read'
-		free(wideName)
+		freeUncounted(wideName)
 		failWith(errorAddress, errorCase: variableUnset)
 		return noString()
 	end 'osEnvironmentVariable'
@@ -769,8 +769,8 @@ let nanosPerFileTimeStep = 100 as Count
 		let wideName = wideOf(name)
 		let wideValue = wideOf(value)
 		let changed = dword(__Raw.callImport2("SetEnvironmentVariableW", arg1: wideName, arg2: wideValue)) != 0
-		free(wideValue)
-		free(wideName)
+		freeUncounted(wideValue)
+		freeUncounted(wideName)
 		return changed
 	end 'osSetEnvironmentVariable'
 
@@ -778,7 +778,7 @@ let nanosPerFileTimeStep = 100 as Count
 	function osRemoveEnvironmentVariable(name String) returns bool
 		let wideName = wideOf(name)
 		let changed = dword(__Raw.callImport2("SetEnvironmentVariableW", arg1: wideName, arg2: noBytes)) != 0 or win32Error() == win32EnvvarNotFound
-		free(wideName)
+		freeUncounted(wideName)
 		return changed
 	end 'osRemoveEnvironmentVariable'
 
@@ -1051,7 +1051,7 @@ let nanosPerFileTimeStep = 100 as Count
 	// takes (above), which the caller frees with freeUncounted: scratch of a system call. A path that holds a NUL is the empty path (`pathExtentOf`). A path that Windows
 	// cannot resolve goes as it is, for the call that uses it to report its own error.
 	function widePathOfBytes(source Count, length Count) returns Count
-		let wide = wideOfBytes(source, length: pathExtentOf(source, length: length), uncounted: true)
+		let wide = wideOfBytes(source, length: pathExtentOf(source, length: length))
 		let units = wideLength(wide)
 		let root = widePathRootOf(wide, units: units)
 		if root == widePathDevice or (units < extendedPathThresholdUnits and root != widePathRelative) then return wide
@@ -1538,12 +1538,9 @@ end 'osReadBinary'
 			failWith(errorAddress, errorCase: managedDirectoryResolveFailed)
 			return 0
 		end 'unnamed'
-		let room = alloc(units * maxUtf8BytesPerUnit)
-		let length = utf8FromUtf16(buffer, units: units, dst: room)
-		freeUncounted(buffer)
 		let bytes = bytesNew()
-		appendBytesOf(bytes, address: room, length: length)
-		free(room)
+		appendUtf8Of(bytes, source: buffer, units: units)
+		freeUncounted(buffer)
 		succeed(errorAddress)
 		return bytes
 	end 'directoryResolve'

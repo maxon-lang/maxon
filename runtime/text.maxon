@@ -243,17 +243,16 @@ function wideLength(address Count) returns Count
 	return index
 end 'wideLength'
 
-// wideOf is a new zero-terminated UTF-16 copy of a string, which the caller frees.
+// wideOf is a new zero-terminated UTF-16 copy of a string, which the caller frees with freeUncounted.
 function wideOf(text String) returns Count
-	return wideOfBytes(__Raw.stringBytes(text), length: __Raw.stringLength(text), uncounted: false)
+	return wideOfBytes(__Raw.stringBytes(text), length: __Raw.stringLength(text))
 end 'wideOf'
 
-// wideOfBytes is a new zero-terminated UTF-16 copy of the length bytes of UTF-8 text at an address, which the caller frees
-// with freeUncounted when uncounted and free otherwise.
-function wideOfBytes(source Count, length Count, uncounted bool) returns Count
+// wideOfBytes is a new zero-terminated UTF-16 copy of the length bytes of UTF-8 text at an address, which the caller frees with
+// freeUncounted: scratch that a system call reads and the program never owns (cStringOfBytes).
+function wideOfBytes(source Count, length Count) returns Count
 	if length >= textUnitLimit then panic("text too long to convert")
-	let bytes = (length + 1) * wideUnitBytes
-	let wide = allocUncounted(bytes) if uncounted else alloc(bytes)
+	let wide = allocUncounted((length + 1) * wideUnitBytes)
 	_ = utf16FromUtf8(source, byteLength: length, dst: wide)
 	return wide
 end 'wideOfBytes'
@@ -265,3 +264,20 @@ function stringOfUnits(source Count, units Count) returns String
 	let written = utf8FromUtf16(source, units: units, dst: room)
 	return stringOfRoom(room, length: written)
 end 'stringOfUnits'
+
+// utf8TerminatedOf is a new zero-terminated UTF-8 copy of a UTF-16 text, which the caller frees with freeUncounted.
+function utf8TerminatedOf(source Count, units Count) returns Count
+	if units >= textUnitLimit then panic("text too long to convert")
+	let text = allocUncounted(units * maxUtf8BytesPerUnit + 1)
+	let length = utf8FromUtf16(source, units: units, dst: text)
+	__Raw.storeByte(text, offset: length, value: 0)
+	return text
+end 'utf8TerminatedOf'
+
+// appendUtf8Of adds the UTF-8 form of a UTF-16 text to a byte array.
+function appendUtf8Of(bytes Count, source Count, units Count)
+	if units >= textUnitLimit then panic("text too long to convert")
+	let room = allocUncounted(units * maxUtf8BytesPerUnit)
+	appendBytesOf(bytes, address: room, length: utf8FromUtf16(source, units: units, dst: room))
+	freeUncounted(room)
+end 'appendUtf8Of'
