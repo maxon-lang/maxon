@@ -1,0 +1,72 @@
+// reachCorpus is a directory of tests, made empty, that holds the files, each a path below it followed by the file's text.
+function reachCorpus(test String, files Array with String) returns String
+	let tests = project.joinPath(emptyTemporaryDirectory("corpus-reach", of: test).toString(), name: project.testsDirName)
+	for i in 0 upto files.count() / 2 'files'
+		let file = project.joinPath(tests, name: try files.get(2 * i) otherwise panic("corpus: a path past the files"))
+		if not makeDirectories(project.parentDir(file)) then panic("corpus: the directory of {file} cannot be made")
+		writeFixed(file, text: try files.get(2 * i + 1) otherwise panic("corpus: a path with no text"))
+	end 'files'
+	return tests
+end 'reachCorpus'
+
+// reachingNames are the cases below tests that reach the modules, each as its path below tests with slashes.
+function reachingNames(tests String, modules String) returns String
+	var paths = ast.StringList.create(0)
+	paths.push(tests.clone())
+	let below = "{FilePath.toSlash(tests)}/"
+	var named = ast.StringList.create(0)
+	for module in modules.split(",") 'modules'
+		named.push(module.clone())
+	end 'modules'
+	let names = match consumes casesReaching(paths, modules: named, options: Options.new(project.findHome())) 'listing'
+		listed(cases) gives cases
+		refused(reason) panic("corpus: --reaching={modules} is refused: {reason}")
+	end 'listing'
+	var out = ast.StringList.create(0)
+	for name in names 'names'
+		if not name.startsWith(below) then panic("corpus: {name} is listed outside {below}")
+		out.push(name.sliceBytes(below.byteLength(), endPos: name.byteLength()).clone())
+	end 'names'
+	return out.joined(separator: ", ")
+end 'reachingNames'
+
+let servingProgram = "function serve(server HttpServer)\nend 'serve'\n\nfunction main()\nend 'main'\n"
+
+let plainProgram = "function main()\nend 'main'\n"
+
+let brokenProgram = "function serve(server HttpServer)\n\tlet = \nend 'serve'\n"
+
+// A program that names HttpServer reaches net/http and, through it, net/net; a program that names neither, or does not parse,
+// reaches neither. A project is listed by its directory and a fix case by its .fix file.
+test 'corpus --list lists the cases whose resolved graph reaches a named module'
+	let tests = reachCorpus("serving", files: ["run/serving.maxon", servingProgram, "run/plain.maxon", plainProgram, "run/broken.maxon", brokenProgram, "modules/a-case/main.maxon", servingProgram, "fix/a-case.fix", servingProgram])
+	let want = "fix/a-case.fix, modules/a-case, run/serving.maxon"
+	for module in ["net/http", "net/net", "net/http,net/net"] 'modules'
+		let got = reachingNames(tests, modules: module)
+		if got != want then panic("corpus: --reaching={module} lists \"{got}\", want \"{want}\"")
+	end 'modules'
+	removeTree(project.parentDir(tests))
+end 'corpus --list lists the cases whose resolved graph reaches a named module'
+
+// expectReachRefused holds a listing that names the module to being refused with a reason that mentions what.
+function expectReachRefused(tests String, module String, mentions String)
+	var paths = ast.StringList.create(0)
+	paths.push(tests.clone())
+	var modules = ast.StringList.create(0)
+	modules.push(module.clone())
+	let reason = match consumes casesReaching(paths, modules: modules, options: Options.new(project.findHome())) 'listing'
+		listed(_) panic("corpus: --reaching={module} is not refused")
+		refused(why) gives why
+	end 'listing'
+	if not reason.contains(mentions) then panic("corpus: --reaching={module} is refused with \"{reason}\", which does not mention {mentions}")
+end 'expectReachRefused'
+
+// A name that is no module of the library is refused, naming it; the library's base, which every module depends on, is refused
+// with that reason.
+test 'corpus --list refuses an unknown module and the library base'
+	let tests = reachCorpus("refused", files: ["run/plain.maxon", plainProgram])
+	expectReachRefused(tests, module: "net/no-such", mentions: "net/no-such")
+	expectReachRefused(tests, module: "core", mentions: "tests/library")
+	expectReachRefused(tests, module: "_helpers", mentions: "tests/library")
+	removeTree(project.parentDir(tests))
+end 'corpus --list refuses an unknown module and the library base'

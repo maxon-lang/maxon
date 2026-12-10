@@ -1,0 +1,134 @@
+// `corpus --list --reaching=<module>[,<module>...] [path...]`: the cases of the corpus whose module graph after resolve holds a
+// named module of the standard library, directly or through the library's own edges. Maxon has no imports, so the resolved graph
+// is the one record of what a program uses of the library: the gate selects by it the cases a change of a library module reaches.
+// The library's base, which every module depends on, is no module to name.
+
+// ReachListing is the cases a listing found, each as its path, or why the listing was refused.
+union ReachListing
+	listed(cases ast.StringList)
+	refused(reason String)
+end 'ReachListing'
+
+// corpusListCommand is `corpus --list`, which runs nothing: it prints each case that reaches a named module, one a line, in the
+// order of the corpus.
+function corpusListCommand(rest StringArray, given Options) returns ExitCode
+	var modules = ast.StringList.create(0)
+	var paths = ast.StringList.create(0)
+	for i in 1 upto rest.count() 'arguments'
+		let arg = rest.get(i)
+		if arg == commandline.testListFlag then continue 'arguments'
+		if hasPrefix(arg, prefix: commandline.reachingFlag) 'reaching'
+			for name in afterPrefix(arg, prefix: commandline.reachingFlag).split(commaText) 'names'
+				if name != "" and not modules.contains(name) then modules.push(name.clone())
+			end 'names'
+		end 'reaching' else if hasPrefix(arg, prefix: optionPrefix) 'other'
+			printError("{commandline.corpusCommandName}: {commandline.testListFlag} takes {commandline.reachingFlag}<module>,... and the paths of the corpus, not {arg}\n")
+			return usageExitCode
+		end 'other' else 'path'
+			paths.push(arg.clone())
+		end 'path'
+	end 'arguments'
+	if modules.count() == 0 'unnamed'
+		printError("{commandline.corpusCommandName}: {commandline.testListFlag} lists the cases that reach the library modules {commandline.reachingFlag} names, as {commandline.reachingFlag}net/http\n")
+		return usageExitCode
+	end 'unnamed'
+	if paths.count() == 0 'nearest'
+		let nearest = given.home.tests.clone()
+		if not nearest.isSome() 'none'
+			printError("{commandline.corpusCommandName}: no directory of tests: name one, or run the compiler from a checkout that has tests\n")
+			return usageExitCode
+		end 'none'
+		paths.push(nearest.unwrap())
+	end 'nearest'
+	match consumes casesReaching(paths, modules: modules, options: given) 'listing'
+		listed(cases) then printCases(cases)
+		refused(reason) then return refusedCorpus(reason)
+	end 'listing'
+	return 0
+end 'corpusListCommand'
+
+let optionPrefix = "--"
+
+function printCases(cases ast.StringList)
+	var out = ByteArray.create(0)
+	for path in cases 'cases'
+		out.append(path.toByteArray())
+		out.push(newlineByte)
+	end 'cases'
+	print(String.from(out))
+end 'printCases'
+
+// casesReaching is the cases that the paths take (corpusEntriesOf) whose resolved module graph holds one of the modules, each
+// named by its directory below the library's root (`net/http`). The library is parsed and resolved once, and each case is added to
+// a copy of it and resolved, and compiled no further. A case that does not parse reaches nothing, and neither does a program of the
+// runtime's tier, which is compiled without the library.
+function casesReaching(paths ast.StringList, modules ast.StringList, options Options) returns ReachListing
+	let dir = match consumes options.home.library.clone() 'library'
+		some(found) gives found
+		none gives ""
+	end 'library'
+	if dir == "" then return ReachListing.refused("{commandline.testListFlag}: no standard library beside the compiler, whose modules {commandline.reachingFlag} names")
+	var errs = diag.ErrorList.create(0)
+	var base = projectFor(options)
+	_ = project.loadProjectInto(base, rootPath: dir, testsRoot: Option.none, errs: errs)
+	resolve.resolveFrom(base, first: 0, errs: errs)
+	if errs.count() > 0 then return ReachListing.refused("{commandline.testListFlag}: the library does not resolve: {joinErrors(errs)}")
+	var targets = ast.SlotList.create(0)
+	for name in modules 'modules'
+		if name == ast.libraryCoreModule or name == ast.libraryHelpersModule then return ReachListing.refused("{commandline.reachingFlag}{name}: every module of the library depends on its base, {ast.libraryCoreModule} and {ast.libraryHelpersModule}, so a change of it is held by the library's tier of the corpus (tests/library), not by the cases that reach it")
+		match consumes libraryModuleNamed(base, name: name) 'module'
+			some(m) then targets.push(m)
+			none then return ReachListing.refused("{commandline.reachingFlag}{name}: no module of the standard library has the directory {name} below {dir}; a module is named by its directory below the library's root, as net/http")
+		end 'module'
+	end 'modules'
+	var taken as CorpusEntries
+	match consumes corpusEntriesOf(paths) 'read'
+		entries(value) then taken = value
+		refused(reason) then return ReachListing.refused(reason)
+	end 'read'
+	let frozenBase = freeze(base)
+	var cases = ast.StringList.create(0)
+	for entry in taken 'cases'
+		if hasPrefix(entry.file, prefix: tierPrefix(entry.root, tier: runtimeTierDir)) then continue 'cases'
+		if caseReaches(frozenBase, entry: entry, targets: targets) then cases.push(casePath(entry.file))
+	end 'cases'
+	return ReachListing.listed(cases)
+end 'casesReaching'
+
+// libraryModuleNamed is the place of the library module whose directory below the library's root is name, with slashes.
+function libraryModuleNamed(p ast.Project, name String) returns Option with Count
+	for m in 0 upto p.modules.count() 'modules'
+		let module = p.moduleAt(m)
+		if module.tier.isLibrary and not module.isQualifierRoot() and ast.libraryPathOf(module).replace(".", with: "/") == name then return Option.some(m)
+	end 'modules'
+	return Option.none
+end 'libraryModuleNamed'
+
+// caseReaches is whether the case, added to a copy of the resolved library and resolved, names one of the targets, directly or
+// through the modules it names. A program of the library's tier is staged in the library, as the corpus compiles it.
+function caseReaches(base ast.Project, entry CorpusEntry, targets ast.SlotList) returns bool
+	var p = copyOfProject(base)
+	let first = p.modules.count()
+	var errs = diag.ErrorList.create(0)
+	if not project.loadProjectInto(p, rootPath: entry.file, testsRoot: Option.none, errs: errs) or errs.count() > 0 then return false
+	if hasPrefix(entry.file, prefix: tierPrefix(entry.root, tier: libraryTierDir)) then stageInLibrary(p, first: first, module: "")
+	resolve.resolveFrom(p, first: first, errs: errs)
+	var reached = Placed.filled(p.modules.count(), value: false)
+	var pending = ast.SlotList.create(0)
+	for m in first upto p.modules.count() 'program'
+		pending.push(m)
+	end 'program'
+	ast.closeReach(p, reached: reached, pending: pending)
+	for m in targets 'targets'
+		if (try reached.get(m) otherwise panic("corpus: a module of the library past the project's")) then return true
+	end 'targets'
+	return false
+end 'caseReaches'
+
+// casePath is the path of a case as the gate names it: below the working directory with slashes, where it lies below it.
+function casePath(file String) returns String
+	return match consumes project.pathBelow(file, dir: Directory.currentPath().toString()) 'below'
+		some(rel) gives FilePath.toSlash(rel)
+		none gives FilePath.toSlash(file)
+	end 'below'
+end 'casePath'
