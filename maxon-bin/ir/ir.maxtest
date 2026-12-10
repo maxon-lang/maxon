@@ -398,3 +398,21 @@ test 'the access of the closure a mutating closure takes'
 	entry.facts.mutatesCaptures = true
 	expectAccesses(p, entry: entry, want: ParamAccessList from [ParamAccess.changes, ParamAccess.reads], wantParams: ast.StringList from ["-", "0"])
 end 'the access of the closure a mutating closure takes'
+
+// A copy of a function holds the values that a pass made live longer in it as long, under their names in the copy, since
+// spilling reloads only such a value in a loop that has no room for it.
+test 'a copy keeps the values its function lengthened'
+	var from = IrFunction.new(ast.noFunc, name: "from", paramCount: 0 as Count)
+	let short = from.newReg(IrKind.kindScalar)
+	let long = from.newReg(IrKind.kindScalar)
+	from.lengthen(long)
+	var dest = IrFunction.new(ast.noFunc, name: "dest", paramCount: 0 as Count)
+	let before = dest.newReg(IrKind.kindScalar)
+	var names = RegList.create(0)
+	names.push(dest.newReg(IrKind.kindScalar))
+	names.push(dest.newReg(IrKind.kindScalar))
+	_ = relocationInto(dest, from: from, names: names.clone(), blocks: BlockIDList.create(0))
+	let copied = renamedReg(names, r: long)
+	if not dest.isLengthened(regIndex(copied)) then panic("the copy of %{long} is %{copied}, which is not lengthened")
+	if dest.isLengthened(regIndex(renamedReg(names, r: short))) or dest.isLengthened(regIndex(before)) then panic("a value no pass lengthened is lengthened in the copy")
+end 'a copy keeps the values its function lengthened'

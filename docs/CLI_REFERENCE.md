@@ -76,6 +76,16 @@ define compiles the module again, and every module that names it, and a module o
 as `<out>.map`: a line per function and routine the link kept, in address order, with its RVA and size in hexadecimal
 and its symbol, which `tools/sampler/` reads. A profile of `maxon-bin/` is three commands:
 `.\maxon-bin\.maxon\maxon.exe build sample --output=bin\sample.exe`, `.\maxon-bin\.maxon\maxon.exe build maxon-bin --output=bin\prof.exe --emit-map`, then `.\bin\sample.exe bin\prof.exe check maxon-bin`.
+`--explain-inline` (on `build` and `run`, development only, after Go's `-gcflags=-m`) prints on standard error, once the
+modules are optimized, a line for each function of the program's modules and the library's that the build compiles, in module
+order, saying why leaf inlining makes it a leaf or leaves its calls standing, as it decided last (see "Leaf inlining" in
+COMPILER.md): `<file>:<line>: <symbol>: <verdict>` (with no place for a function that has no declaration of its own, such as
+a routine the compiler made), where the verdict is `leaf (hot H of B, cold C of 12)` (the sizes of its hot path and its cold
+blocks and their budgets), `stays a call: hot H over B` or `stays a call: cold C over B` (a leaf's budget, or a body's past
+which no copy is made), `calls <callee>` or `calls through <operation>` (it calls code of the program on its hot path),
+`linked` (a link may replace it), `elevated` (it is above the baseline CPU level) or `a shape no copy may have`. A function
+that is no leaf may still be copied where its call makes the copy cheap. The build uses no build cache, so every module is
+compiled and explained.
 `--verify-ir` checks the IR of every function with the IR verifier (see "The IR" in COMPILER.md) as lowered and again in SSA form, before code is made, and holds
 the register allocation of every function to its invariants (spilling's to `verifyPressure`, colouring's to `checkColouring`), and stops the compile
 with an internal error naming the rules the first broken function breaks. `--timings` (on `build`, `run`, `execute` and `check`) prints on standard error, once the stages have run, a table with one line for

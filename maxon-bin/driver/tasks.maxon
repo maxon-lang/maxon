@@ -100,7 +100,8 @@ type ModuleWork
 	// lowered are the module's functions as lowered, for a compile that makes no code, or as the passes of its lower left them
 	// for its inline, and kept those as lowered, before the optimizer changed them, for a compile that keeps them; code are the
 	// functions that the emit compiles and that the inline of a module that names this one reads, frozen when the inline
-	// ended, and leaves those of them that a call may be replaced by.
+	// ended, and leaves those of them that a call may be replaced by, and verdicts why each is one or not, where the compile
+	// explains its inlining.
 	var lowered as ir.IrFunctionList
 	var kept as ir.IrFunctionList
 	// copies are the expanded functions that the module calls, as its lower expanded them, which a function lowered again from
@@ -108,6 +109,7 @@ type ModuleWork
 	var copies as ir.IrFunctionList
 	var code as frozen with ir.IrFunctionList
 	var leaves as frozen with opt.Leaves
+	var verdicts as frozen with opt.InlineVerdicts
 	var unit as backend.CodeUnit
 	// reach is how far the module's stages run, which the order decides.
 	var reach as Reach
@@ -157,7 +159,7 @@ type ModuleWork
 
 	static function make(consumes home ast.ModuleHome) returns ModuleWork
 		let module = home.module
-		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), key: table.Digest.none(), found: FoundEntry.none, speculated: false, mispredicted: false, checkedState: ByteArray.create(0), checkedKey: table.Digest.none(), checkedFound: FoundChecked.none, restored: Restored.none(), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none()}
+		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), key: table.Digest.none(), found: FoundEntry.none, speculated: false, mispredicted: false, checkedState: ByteArray.create(0), checkedKey: table.Digest.none(), checkedFound: FoundChecked.none, restored: Restored.none(), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none()}
 	end 'make'
 
 	// startCheck starts the module's check as the order decided it (start).
@@ -191,7 +193,7 @@ type ModuleWork
 
 	// product is what the module's stages made, up to the first segments, which a task that waits on the last of them reads.
 	function product(segments Count) returns frozen with Product
-		return freeze(Product.make(freeze(ast.publish(home, segments: segments)), code: share(code), restored: reach == Reach.restored, leaves: share(leaves), entry: checked.entry, tests: checked.tests.clone(), digests: digests.clone(), mispredicted: mispredicted, named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone()))
+		return freeze(Product.make(freeze(ast.publish(home, segments: segments)), code: share(code), restored: reach == Reach.restored, leaves: share(leaves), verdicts: share(verdicts), entry: checked.entry, tests: checked.tests.clone(), digests: digests.clone(), mispredicted: mispredicted, named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone()))
 	end 'product'
 end 'ModuleWork'
 
@@ -297,6 +299,7 @@ type Product
 	// and of no other function, which stands as an empty function in its place. Its emit links the unit the cache holds.
 	var restored as bool
 	var leaves as frozen with opt.Leaves
+	var verdicts as frozen with opt.InlineVerdicts
 	var entry as ast.FuncID
 	// tests are the module's tests in a compile of tests, once its check ended.
 	var tests as ast.FuncIDList
@@ -309,8 +312,8 @@ type Product
 	var statics as ast.StringList
 	var claims as DefineClaims
 
-	static function make(consumes model frozen with ast.ModuleProducts, consumes code frozen with ir.IrFunctionList, restored bool, consumes leaves frozen with opt.Leaves, entry ast.FuncID, consumes tests ast.FuncIDList, consumes digests ModuleDigests, mispredicted bool, consumes named project.CountList, namesRead bool, consumes words ast.StringList, consumes qualifiers ast.StringList, consumes statics ast.StringList, consumes claims DefineClaims) returns Product
-		return Product{model: model, code: code, restored: restored, leaves: leaves, entry: entry, tests: tests, digests: digests, mispredicted: mispredicted, named: named, namesRead: namesRead, words: words, qualifiers: qualifiers, statics: statics, claims: claims}
+	static function make(consumes model frozen with ast.ModuleProducts, consumes code frozen with ir.IrFunctionList, restored bool, consumes leaves frozen with opt.Leaves, consumes verdicts frozen with opt.InlineVerdicts, entry ast.FuncID, consumes tests ast.FuncIDList, consumes digests ModuleDigests, mispredicted bool, consumes named project.CountList, namesRead bool, consumes words ast.StringList, consumes qualifiers ast.StringList, consumes statics ast.StringList, consumes claims DefineClaims) returns Product
+		return Product{model: model, code: code, restored: restored, leaves: leaves, verdicts: verdicts, entry: entry, tests: tests, digests: digests, mispredicted: mispredicted, named: named, namesRead: namesRead, words: words, qualifiers: qualifiers, statics: statics, claims: claims}
 	end 'make'
 
 	function segments() returns Count
@@ -1022,8 +1025,8 @@ end 'keepsChecked'
 // for, and whose code and leaves it knows.
 function inlineModule(c Compile, mutates work ModuleWork, p ast.Project, ms ast.ModuleState, m Count, known Known, mutates fns ir.IrFunctionList, mutates optimizer opt.Optimizer, mutates timing TaskTiming)
 	let preemptible = preemptibleFunctions(p, ms: ms, m: m, fns: fns)
-	var leaves = opt.findLeaves(fns, slot: ast.moduleSlot(work.home.module), preemptible: preemptible, preemptibleOnly: false)
-	var ownPreemptible = opt.findLeaves(fns, slot: ast.moduleSlot(work.home.module), preemptible: preemptible, preemptibleOnly: true)
+	var leaves = opt.Leaves.of(ast.moduleSlot(work.home.module))
+	var verdicts = opt.InlineVerdicts.of(c.options.explainsInline)
 	var reached = Placed.create(0)
 	var pending = TaskIDs.create(0)
 	for _ in 0 upto known.count() 'none'
@@ -1046,8 +1049,9 @@ function inlineModule(c Compile, mutates work ModuleWork, p ast.Project, ms ast.
 	end 'modules'
 	let named = opt.NamedModules.make(lowered, leaves: theirLeaves, reads: reads, compiled: c.compiled.clone())
 	let before = optimizer.inliner.sites
-	opt.inlineModule(optimizer, fns: fns, own: leaves, ownPreemptible: ownPreemptible, preemptible: preemptible, named: named, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs)
+	opt.inlineModule(optimizer, fns: fns, own: leaves, preemptible: preemptible, named: named, verdicts: verdicts, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs)
 	work.leaves = freeze(leaves)
+	work.verdicts = freeze(verdicts)
 	timing.inlined = try timing.inlined + (optimizer.inliner.sites - before) otherwise panic("driver: more calls inlined than memory")
 end 'inlineModule'
 
@@ -1433,6 +1437,7 @@ function holdProgram(c Compile, p ast.Project, known Known, mutates errs diag.Er
 	end 'modules'
 	var irText = ""
 	if c.goal == Goal.executable and c.options.emitIr then writeIr(p, lowered: lowered, path: "{c.output}{irExtension}")
+	if c.goal == Goal.executable and c.options.explainsInline then explainInlining(p, known: known)
 	if c.goal == Goal.executable and c.options.keepsIrText then irText = programIrText(p, lowered: lowered)
 	if makesCode(c.goal) and c.options.verifyIr 'verifyIr'
 		verifyIr(p, lowered: lowered)

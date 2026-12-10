@@ -793,6 +793,60 @@ function writeIr(p ast.Project, lowered opt.LoweredLists, path String)
 	ast.writeOutputText(path, content: programIrText(p, lowered: lowered))
 end 'writeIr'
 
+// explainInlining writes on standard error a line for each function that the inline of a module of known classified, in
+// module order and the module's order, saying why it is a leaf or not, as --explain-inline asks:
+// `<file>:<line>: <symbol>: <verdict>`, without the place for a function with no declaration of its own.
+function explainInlining(p ast.Project, known Known)
+	var text = ByteArray.create(0)
+	for k in 0 upto known.count() 'modules'
+		let product = known.get(k)
+		for place in 0 upto product.verdicts.byPlace.count() 'functions'
+			let fid = (try product.code.get(place) otherwise panic("driver: a verdict on a function past the module's")).decl
+			match product.verdicts.byPlace.get(place) 'verdict'
+				some(verdict) then text.append(explainedLine(p, fid: fid, verdict: verdict).toByteArray())
+				none then continue 'functions'
+			end 'verdict'
+		end 'functions'
+	end 'modules'
+	printError(String.from(text))
+end 'explainInlining'
+
+// explainedLine is the line of explainInlining for the function fid, which classify gave verdict.
+function explainedLine(p ast.Project, fid ast.FuncID, verdict opt.InlineVerdict) returns String
+	let line = "{ir.funcSymbol(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, fid: fid)}: {verdictText(p, verdict: verdict)}\n"
+	return match consumes declaredPlace(p, fid: fid) 'place'
+		some(at) gives "{at}: {line}"
+		none gives line
+	end 'place'
+end 'explainedLine'
+
+// verdictText is what --explain-inline says of a function that classify gave verdict (opt.InlineVerdict).
+function verdictText(p ast.Project, verdict opt.InlineVerdict) returns String
+	return match verdict 'verdict'
+		leaf(hot, budget, cold, coldBudget) gives "leaf (hot {hot} of {budget}, cold {cold} of {coldBudget})"
+		overHot(hot, budget) gives "stays a call: hot {hot} over {budget}"
+		overCold(cold, budget) gives "stays a call: cold {cold} over {budget}"
+		calls(callee) gives "calls {ir.funcSymbol(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, fid: callee)}"
+		callsThrough(op) gives "calls through {ir.opcodeName(op)}"
+		linked gives "linked"
+		elevated gives "elevated"
+		refusedShape gives "a shape no copy may have"
+	end 'verdict'
+end 'verdictText'
+
+// declaredPlace is the file and line of the declaration of the function fid, an instance's generic's, where it has one.
+function declaredPlace(p ast.Project, fid ast.FuncID) returns Option with String
+	var origin = fid
+	let generic = ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: fid).genericOrigin
+	if generic != ast.noFunc then origin = generic
+	let module = ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: origin).module
+	let node = ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: origin).nodeID
+	if module < 0 or node == 0 or p.moduleAt(ast.modIndex(module)).files.count() == 0 then return Option.none
+	let m = ast.modIndex(module)
+	let at = ast.locateModuleOffset(p.moduleAt(m), offset: p.moduleAt(m).tree.startOf(node))
+	return Option.some("{at.file}:{at.line}")
+end 'declaredPlace'
+
 // reportRefusals reports the places in a module's functions where a program needs something that the lowering could not make,
 // or that the backend cannot run yet, such as a map, a list or a slot map, which only the interpreter runs: the first of each
 // function, and one that errs holds already, of an instance that several modules lowered, not again.

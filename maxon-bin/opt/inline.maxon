@@ -136,7 +136,7 @@ export type Leaves
 		return Leaves{slot: 0, places: PlaceLists.create(0), bodies: PlaceLists.create(0), unshared: PlaceLists.create(0), framed: PlaceLists.create(0)}
 	end 'empty'
 
-	static function of(slot Count) returns Leaves
+	export static function of(slot Count) returns Leaves
 		return Leaves{slot: slot, places: PlaceLists.create(0), bodies: PlaceLists.create(0), unshared: PlaceLists.create(0), framed: PlaceLists.create(0)}
 	end 'of'
 
@@ -197,31 +197,13 @@ export type Leaves
 		putPlace(bodies, f: f, value: noPlace)
 	end 'dropBody'
 
-	// classify makes the function f, at place in its module's list, a leaf, a body or neither by what it is now.
-	function classify(mutates self, f ir.IrFunction, place Count)
-		var hot as Count
-		var cold as Count
-		var calls as bool
-		// A function a link may replace, or whose reach decides a link's choice, stays one call, so that the link finds it
-		// and its choice of the form holds at every call (ir.isLinkReplaced).
-		if f.linkReplaced 'linked'
-			self.dropBody(f.decl)
-			return
-		end 'linked'
-		// A function above the baseline level is never copied: into a function below its level the copy would run its
-		// instructions on a processor that may lack them (as a leaf of the runtime is never copied into a preemptible one,
-		// Preemptible), and none is needed yet into one of its own, so it stays one call.
-		if f.level != ast.CpuLevel.baseline 'elevated'
-			self.dropBody(f.decl)
-			return
-		end 'elevated'
-		if not measure(f, hot: hot, cold: cold, calls: calls) 'neither'
-			self.dropBody(f.decl)
-		end 'neither' else if isLeafSize(hot, cold: cold, calls: calls) 'leaf'
-			self.add(f.decl, place: place)
-		end 'leaf' else 'body'
-			self.addBody(f.decl, place: place, shared: namesStableCallees(f))
-		end 'body'
+	// classify makes the function f, at place in its module's list, what judge found it to be.
+	function classify(mutates self, f ir.IrFunction, place Count, kind InlineKind)
+		match kind 'kind'
+			leaf then self.add(f.decl, place: place)
+			body then self.addBody(f.decl, place: place, shared: namesStableCallees(f))
+			neither then self.dropBody(f.decl)
+		end 'kind'
 	end 'classify'
 end 'Leaves'
 
@@ -255,6 +237,40 @@ enum InlineKind
 	body
 	neither
 end 'InlineKind'
+
+// InlineVerdict is why classify made a function a leaf, a body or neither, which --explain-inline prints: a leaf, with its
+// sizes and their budgets; over a budget, a leaf's or a body's; calling code of the program on its hot path, a function or
+// through an operation that calls; or a function no copy may be made of, whatever its size.
+export union InlineVerdict
+	leaf(hot Count, budget Count, cold Count, coldBudget Count)
+	overHot(hot Count, budget Count)
+	overCold(cold Count, budget Count)
+	calls(callee ast.FuncID)
+	callsThrough(op ir.Opcode)
+	linked
+	elevated
+	refusedShape
+end 'InlineVerdict'
+
+// InlineVerdicts are, where a compile explains its inlining, the last verdict of classify on each function of a module, by
+// the function's place in the module's list, and nothing otherwise.
+export type InlineVerdicts
+	export var explains as bool
+	export var byPlace as Array with Option with InlineVerdict
+
+	export static function of(explains bool) returns InlineVerdicts
+		return InlineVerdicts{explains: explains, byPlace: Array.create(0)}
+	end 'of'
+
+	// record makes verdict the last of the function at place, where the compile explains its inlining.
+	function record(mutates self, place Count, consumes verdict InlineVerdict)
+		if not explains then return
+		while byPlace.count() <= place 'grow'
+			byPlace.push(Option.none)
+		end 'grow'
+		byPlace.set(place, value: Option.some(verdict))
+	end 'record'
+end 'InlineVerdicts'
 
 export typealias LeavesList = Array with frozen with Leaves
 
@@ -320,18 +336,51 @@ export type NamedModules
 	end 'leavesAt'
 end 'NamedModules'
 
-// findLeaves finds the leaves among fns, the functions of the module whose entries the slot slot of the function table
-// holds, once the optimizer has run on them; with preemptibleOnly, only those that preemptible marks (Preemptible), the
-// ones a preemptible function may copy.
-export function findLeaves(fns ir.IrFunctionList, slot Count, preemptible Preemptible, preemptibleOnly bool) returns Leaves
-	var leaves = Leaves.of(slot)
-	for i in 0 upto fns.count() 'functions'
-		if ast.funcSlotOf(fns.get(i).decl) == slot and (not preemptibleOnly or preemptible.holds(i)) 'own'
-			leaves.classify(fns.get(i), place: i)
-		end 'own'
-	end 'functions'
-	return leaves
-end 'findLeaves'
+// classifyAt classifies f, the function at place in its module's list, among own's leaves and bodies, and among
+// ownPreemptible's where preemptible marks it (Preemptible), as judge finds it. A function of another slot is no leaf of
+// the module's.
+function classifyAt(mutates o Optimizer, f ir.IrFunction, place Count, mutates own Leaves, mutates ownPreemptible Leaves, preemptible Preemptible, mutates verdicts InlineVerdicts)
+	if ast.funcSlotOf(f.decl) != own.slot then return
+	var kind as InlineKind
+	let verdict = judge(f, kind: kind)
+	own.classify(f, place: place, kind: kind)
+	if not preemptible.all() and preemptible.holds(place) then ownPreemptible.classify(f, place: place, kind: kind)
+	verdicts.record(place, verdict: verdict)
+	o.lap(OptPhase.inlining)
+end 'classifyAt'
+
+// judge is why f is a leaf, a body or neither as it is (measure), and sets kind to which.
+function judge(f ir.IrFunction, sets kind InlineKind) returns InlineVerdict
+	// A function a link may replace, or whose reach decides a link's choice, stays one call, so that the link finds it and
+	// its choice of the form holds at every call (ir.isLinkReplaced).
+	if f.linkReplaced 'linked'
+		kind = InlineKind.neither
+		return InlineVerdict.linked
+	end 'linked'
+	// A function above the baseline level is never copied: into a function below its level the copy would run its
+	// instructions on a processor that may lack them (as a leaf of the runtime is never copied into a preemptible one,
+	// Preemptible), and none is needed yet into one of its own, so it stays one call.
+	if f.level != ast.CpuLevel.baseline 'elevated'
+		kind = InlineKind.neither
+		return InlineVerdict.elevated
+	end 'elevated'
+	var hot as Count
+	var cold as Count
+	var calls as bool
+	if not measure(f, hot: hot, cold: cold, calls: calls) 'neither'
+		kind = InlineKind.neither
+		return refusalOf(hot, cold: cold)
+	end 'neither'
+	if isLeafSize(hot, cold: cold, calls: calls) 'leaf'
+		kind = InlineKind.leaf
+		return InlineVerdict.leaf(hot, budget: leafBudget(cold), cold: cold, coldBudget: maxLeafColdOps)
+	end 'leaf'
+	kind = InlineKind.body
+	if calls then return firstCallOut(f)
+	if hot > leafBudget(cold) then return InlineVerdict.overHot(hot, budget: leafBudget(cold))
+	if cold > maxLeafColdOps then return InlineVerdict.overCold(cold, budget: maxLeafColdOps)
+	panic("opt: a body of {f.name} is of a leaf's size")
+end 'judge'
 
 // calleesFirst is the order to inline into the functions fns, of the module of the slot slot, in: each after the ones of
 // the module it calls, so that a function whose calls were all of leaves is a leaf by the time its callers are copied
@@ -400,12 +449,39 @@ let doneFunction = 2 as Count
 // isLeafSize is whether a function whose hot path and cold blocks are hot and cold long, and which calls code of the program
 // on its hot path where calls says so, is a leaf (see the top of this file).
 function isLeafSize(hot Count, cold Count, calls bool) returns bool
-	return not calls and (hot <= maxLeafOps or (cold > 0 and hot <= maxColdArmLeafOps)) and cold <= maxLeafColdOps
+	return not calls and hot <= leafBudget(cold) and cold <= maxLeafColdOps
 end 'isLeafSize'
 
-// measure sets hot and cold to the size of f's hot path and of its cold blocks, each block's instructions and terminator
-// with a parameter's read aside and a call of code of the program on the hot path counted callOps more, and calls to
-// whether it has such a call; it gives false where f has a shape no copy may have or is bigger than a body.
+// leafBudget is the most the hot path of a leaf whose cold blocks are cold long has.
+function leafBudget(cold Count) returns Count
+	return maxColdArmLeafOps if cold > 0 else maxLeafOps
+end 'leafBudget'
+
+// refusalOf is why measure refused a function whose hot path and cold blocks it measured hot and cold long: it stops at
+// the first block that takes either over a body's size, so where neither is, the function has a shape no copy may have.
+function refusalOf(hot Count, cold Count) returns InlineVerdict
+	if hot > maxBodyOps then return InlineVerdict.overHot(hot, budget: maxBodyOps)
+	if cold > maxBodyColdOps then return InlineVerdict.overCold(cold, budget: maxBodyColdOps)
+	return InlineVerdict.refusedShape
+end 'refusalOf'
+
+// firstCallOut is the first call of code of the program on f's hot path (callsOut): the function it calls, or the operation.
+function firstCallOut(f ir.IrFunction) returns InlineVerdict
+	for b in 0 upto f.blocks.count() 'blocks'
+		if isColdBlock(f, b: b) then continue 'blocks'
+		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+			let x = f.instrAt(k)
+			if not callsOut(x) then continue 'instrs'
+			if x.op == ir.Opcode.opCall then return InlineVerdict.calls(ir.callCallee(f, x: x))
+			return InlineVerdict.callsThrough(x.op)
+		end 'instrs'
+	end 'blocks'
+	panic("opt: {f.name} calls no code of the program on its hot path")
+end 'firstCallOut'
+
+// measure sets hot and cold to the size of f's hot path and of its cold blocks, each block's instructions and terminator as
+// instrOps counts them, and calls to whether it has a call of code of the program on the hot path; it gives false where f has
+// a shape no copy may have or is bigger than a body.
 function measure(f ir.IrFunction, sets hot Count, sets cold Count, sets calls bool) returns bool
 	hot = 0
 	cold = 0
@@ -416,25 +492,26 @@ function measure(f ir.IrFunction, sets hot Count, sets cold Count, sets calls bo
 		let inCold = isColdBlock(f, b: b)
 		var ops = 1 as Count
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
-			if f.instrAt(k).op == ir.Opcode.opLoadParam then continue 'instrs'
+			let x = f.instrAt(k)
 			// The depth of the stack its calls take is the function's own, which a copy would make its caller's.
-			if f.instrAt(k).op == ir.Opcode.opCalleeStackDepth then return false
-			if not inCold and callsOut(f.instrAt(k)) then calls = true
-			ops = sum(ops, b: instrOps(f.instrAt(k), inCold: inCold))
+			if x.op == ir.Opcode.opCalleeStackDepth then return false
+			if not inCold and callsOut(x) then calls = true
+			ops = sum(ops, b: instrOps(x, inCold: inCold))
 		end 'instrs'
 		if inCold 'cold'
-			cold = try cold + ops otherwise panic("opt: a function with more instructions than memory")
+			cold = sum(cold, b: ops)
 		end 'cold' else 'hot'
-			hot = try hot + ops otherwise panic("opt: a function with more instructions than memory")
+			hot = sum(hot, b: ops)
 		end 'hot'
 		if hot > maxBodyOps or cold > maxBodyColdOps then return false
 	end 'blocks'
 	return true
 end 'measure'
 
-// instrOps is what an instruction other than a parameter's read adds to the size of its block, cold where inCold says so: 1,
-// and callOps more for a call of code of the program on the hot path.
+// instrOps is what an instruction adds to the size of its block, cold where inCold says so: nothing for a parameter's read,
+// which becomes the call's argument; 1 for any other, and callOps more for a call of code of the program on the hot path.
 function instrOps(x ir.Instr, inCold bool) returns Count
+	if x.op == ir.Opcode.opLoadParam then return 0
 	if not inCold and callsOut(x) then return table.successor(callOps)
 	return 1
 end 'instrOps'
@@ -1090,7 +1167,6 @@ function prunedWalk(mutates plan InlinePlan, callee ir.IrFunction) returns Count
 		let inCold = isColdBlock(callee, b: b)
 		var ops = 1 as Count
 		for k in callee.blockAt(b).first upto callee.blockAt(b).endAt 'instrs'
-			if callee.instrAt(k).op == ir.Opcode.opLoadParam then continue 'instrs'
 			if callee.instrAt(k).op == ir.Opcode.opCmp and plan.knownAt(ir.regIndex(ir.cmpLeft(callee.instrAt(k)))) and plan.knownAt(ir.regIndex(ir.cmpRight(callee.instrAt(k)))) 'decided'
 				try plan.known.set(ir.regIndex(callee.instrAt(k).dst), value: true) otherwise panic("InlinePlan.known: an index past the end")
 				try plan.values.set(ir.regIndex(callee.instrAt(k).dst), value: truth(ir.evalCmp(ir.cmpOp(callee.instrAt(k)), a: plan.valueAt(ir.regIndex(ir.cmpLeft(callee.instrAt(k)))), b: plan.valueAt(ir.regIndex(ir.cmpRight(callee.instrAt(k)))), unsigned: ir.cmpUnsigned(callee.instrAt(k))))) otherwise panic("InlinePlan.values: an index past the end")
@@ -1502,10 +1578,15 @@ end 'inlineRound'
 // has run on them: it expands their primitives (expand.maxon) and folds with the rules that may raise register pressure,
 // then replaces their calls of leaves, folds again each function that got a copy, and runs the passes after inlining; a
 // function's source form is the IR it had before all of them (sourceOf), since each can make a loop need more
-// registers. Every function is expanded and folded before any is copied, so every copy of a leaf is the
-// same body. own are the module's leaves, and ownPreemptible those that a function preemptible marks may copy; named are
-// the modules it may read. The types the functions name are read through tt and types, the module's view of the type table.
-export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList, mutates own Leaves, mutates ownPreemptible Leaves, preemptible Preemptible, named NamedModules, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
+// registers. Every function is classified as the fold left it, then expanded and folded, before any is copied, so every
+// copy of a leaf is the same body. own, empty, becomes the module's leaves, and those that a function preemptible marks may
+// copy are classified apart; named are the modules it may read, and verdicts takes why each function is or is not a leaf
+// where it explains. The types the functions name are read through tt and types, the module's view of the type table.
+export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList, mutates own Leaves, preemptible Preemptible, named NamedModules, mutates verdicts InlineVerdicts, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
+	var ownPreemptible = Leaves.of(own.slot)
+	for i in 0 upto fns.count() 'classify'
+		classifyAt(o, f: fns.get(i), place: i, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts)
+	end 'classify'
 	for i in 0 upto fns.count() 'expand'
 		_ = o.expander.expandFunction(fns.get(i))
 		o.lap(OptPhase.expansion)
@@ -1539,11 +1620,7 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 			o.lap(OptPhase.inlining)
 			changed = true
 		end 'arrays'
-		if changed and ast.funcSlotOf(f.decl) == own.slot 'changed'
-			own.classify(f, place: i)
-			if not preemptible.all() and preemptible.holds(i) then ownPreemptible.classify(f, place: i)
-			o.lap(OptPhase.inlining)
-		end 'changed'
+		if changed then classifyAt(o, f: f, place: i, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts)
 		try fns.set(i, value: f) otherwise panic("fns: index out of range")
 	end 'functions'
 	for i in 0 upto fns.count() 'refine'
