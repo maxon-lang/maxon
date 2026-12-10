@@ -26,8 +26,8 @@ refers to its children by `JsonNodeId`. Walk a document through the `JsonDoc` ac
 | `JsonDoc.create()` | `JsonDoc` | — | An empty document. |
 | `nodes` | field, `Array with JsonNode` | — | The arena. |
 | `root` | field, `JsonNodeId` | — | The top-level node's id, set by a parse. For an array or object it is the last node added, because children are added before their parent. Assign it when building. |
-| `add(node JsonNode)` | `JsonNodeId` | — | Append a node and return its id. |
-| `get(id JsonNodeId)` | `JsonNode` | — | The node; an id outside the arena panics. |
+| `add(consumes node JsonNode)` | `JsonNodeId` | — | Move the node into the arena and return its id. |
+| `get(id JsonNodeId)` | `borrowed JsonNode` | — | The node, lent in place (`clone()` it to keep a copy); an id outside the arena panics. |
 | `rootKind()` | `JsonKind` | — | The kind of the root node. |
 | `getChild(parent JsonNodeId, key String)` | `JsonNodeId` | `JsonAccessError` | An object member's id: `notObject` or `missingKey`. |
 | `hasChild(parent JsonNodeId, key String)` | `bool` | — | Whether `parent` is an object holding `key`; `false` for any other kind of node. |
@@ -50,9 +50,9 @@ refers to its children by `JsonNodeId`. Walk a document through the `JsonDoc` ac
 | `JsonNode.nullNode()` | A `null` |
 | `JsonNode.boolNode(value bool)` | A boolean |
 | `JsonNode.numberNode(value JsonFloat)` | A number |
-| `JsonNode.stringNode(value String)` | A string |
-| `JsonNode.arrayNode(children JsonNodeIdArray)` | An array of already-added nodes |
-| `JsonNode.objectNode(keys StringArray, children JsonNodeIdArray)` | An object; the key at index `i` names the child at index `i` |
+| `JsonNode.stringNode(consumes value String)` | A string |
+| `JsonNode.arrayNode(consumes children JsonNodeIdArray)` | An array of already-added nodes |
+| `JsonNode.objectNode(consumes keys StringArray, consumes children JsonNodeIdArray)` | An object; the key at index `i` names the child at index `i` |
 
 ### Kinds and errors
 

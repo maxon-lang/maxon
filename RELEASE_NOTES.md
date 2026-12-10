@@ -120,6 +120,12 @@ release's version as its heading when the release is cut.
   caller that parses one request after another reuses their room, as the server's connection does.
   Fix: make one with `var fields = HeadFields.create()` and pass it to each call, `parseRequestHead(bytes, from: 0,
   maxHead: 32768, maxLine: 8192, maxFields: 100, fields: fields)`.
+- `JsonDoc.get(id)` lends the node in place (`returns borrowed JsonNode`) where it returned a copy, and `JsonDoc.add`,
+  `JsonNode.stringNode`, `JsonNode.arrayNode` and `JsonNode.objectNode` take their arguments `consumes`, moving them into
+  the document where they copied them. A program that changed the node `get` gave it, passed a borrowed value to one of
+  them, or used a value after passing it is refused (`E3900` or a use after a move).
+  Fix: write `doc.get(id).clone()` where the copy is changed or kept, and pass `.clone()` of a value the caller borrows
+  or uses again.
 
 ### Fixed
 
