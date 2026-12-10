@@ -233,9 +233,9 @@ account. Nothing is tracked per worker or per model.
   the account's limit, or no burn rate is measured yet: assign a task to one of that account's idle or paused workers.
   `budget` proposes one worker per wake, so the rate it measures keeps up with the change; ramp over
   several wakes. An account with no session to take the task is a question to the user.
-- **`pause 1`** — the projection passes the limit, and a worker is on a task. Start no new worker
-  session on it (no new cloud session, no request to the user for one); the account's existing workers
-  are never paused for pace, and each takes its next task as it finishes one.
+- **`pause 1`** — the projection passes the limit, and a worker is on a task. Start
+  no new worker and assign no new task on it; a worker already on a task finishes it and gets the next
+  one, since the account keeps one working.
 - **`stop <n>`** or **`stop`** — a window is at the account's limit. Send every working session on the
   account a `PAUSE` whose body says `handover`: at its next step boundary, never inside its §8 gates or
   its push, the worker commits its work to `wip/<task>`, pushes that branch, and answers with a
