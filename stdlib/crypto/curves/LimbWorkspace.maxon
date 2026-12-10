@@ -56,6 +56,8 @@ export let montgomeryFirstFreeSlot = 7
 
 export let montgomeryHeadroomLimbs = 2
 
+let montgomeryTopLimbs = montgomeryHeadroomLimbs + 1
+
 let montgomeryInverseRefinements = 4
 
 let montgomeryTwo = 2 as WorkspaceLimb
@@ -409,21 +411,24 @@ export type MontgomeryModulus implements SlotField
 		let factor = self.inverse
 		let first = workspaceLimbAt(ws, index: modulus)
 		let reductionCount = try width - 1 otherwise panic("out of range")
-		for index in 0 upto try width + 2 otherwise panic("out of range") 'eachClear'
+		let high = try accumulator + reductionCount otherwise panic("out of range")
+		for index in 0 upto try width + montgomeryHeadroomLimbs otherwise panic("out of range") 'eachClear'
 			workspaceLimbPut(ws, index: try accumulator + index otherwise panic("out of range"), value: limbNone)
 		end 'eachClear'
 		for step in 0 upto width 'eachWord'
 			let word = workspaceLimbAt(ws, index: try right + step otherwise panic("out of range"))
 			let carry = limbMultiplyAccumulate(ws, dstBase: accumulator, accBase: accumulator, srcBase: left, word: word, carry: limbNone, count: width)
-			let top = workspaceLimbAt(ws, index: try accumulator + width otherwise panic("out of range")) + carry
-			workspaceLimbPut(ws, index: try accumulator + width otherwise panic("out of range"), value: top and limbWordMask)
-			workspaceLimbPut(ws, index: try accumulator + width + 1 otherwise panic("out of range"), value: top shr limbWordBits)
+			if ws.count() < montgomeryTopLimbs or high > ws.count() - montgomeryTopLimbs then panic("limb workspace: index past the operand")
+			let top = ws.get(high + 1) + carry
+			ws.set(high + 1, value: top and limbWordMask)
+			ws.set(high + 2, value: top shr limbWordBits)
 			let low = workspaceLimbAt(ws, index: accumulator)
 			let quotient = (low * factor) and limbWordMask
 			let shifted = limbMultiplyAccumulate(ws, dstBase: accumulator, accBase: try accumulator + 1 otherwise panic("out of range"), srcBase: try modulus + 1 otherwise panic("out of range"), word: quotient, carry: (low + quotient * first) shr limbWordBits, count: reductionCount)
-			let reducedTop = workspaceLimbAt(ws, index: try accumulator + width otherwise panic("out of range")) + shifted
-			workspaceLimbPut(ws, index: try accumulator + width - 1 otherwise panic("out of range"), value: reducedTop and limbWordMask)
-			workspaceLimbPut(ws, index: try accumulator + width otherwise panic("out of range"), value: workspaceLimbAt(ws, index: try accumulator + width + 1 otherwise panic("out of range")) + (reducedTop shr limbWordBits))
+			if ws.count() < montgomeryTopLimbs or high > ws.count() - montgomeryTopLimbs then panic("limb workspace: index past the operand")
+			let reducedTop = ws.get(high + 1) + shifted
+			ws.set(high, value: reducedTop and limbWordMask)
+			ws.set(high + 1, value: ws.get(high + 2) + (reducedTop shr limbWordBits))
 		end 'eachWord'
 		settle(ws, dst: dst)
 	end 'multiply'
