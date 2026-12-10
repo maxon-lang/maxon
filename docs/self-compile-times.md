@@ -791,6 +791,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-10 | 96e5f89f | ast, ir, backend: an Option of a String is the String's two words, its none the String niche | 232409 | 5034 | 5061 | 5304 | 10369218 | 917.3 | — | vm x64-linux | C2 +22.7%, ms per 1000 lines +22.2%, Cached +10.0% | 2737 |
 | 2026-12-10 | 1295c6fa | JsonDoc.get lends a node in place, and add and the node constructors move their arguments into the document | 232409 | 3937 | 3913 | 3875 | 10378282 | 952.1 | 985.6 | eric-pc x64-windows |  | 2625 |
 | 2026-12-10 | dd47ee68 | debugger: a local held as a union's String words reads its second word; the debug info step names what differed | 232414 | 4800 | 5170 | 4749 | 10371266 | 922.2 | — | vm x64-linux | C2 +7.9%, ms per 1000 lines +7.1% | 2503 |
+| 2026-12-10 | 29756ba9 | The String niche word is one abi.tsv row, stringNiche | 232406 | 4636 | 4510 | 4356 | 10371266 | 918.6 | — | vm x64-linux |  | 2334 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
