@@ -5,9 +5,9 @@
 // of its own, which SSA construction (ssa.maxon) then makes registers, so the tuple's elements stay in registers.
 //
 // An area is kept when its address goes anywhere else (a call, a store, a block's argument, a return), when one of its
-// words is read or written as two kinds or as a vector, or when its frame boxes are shared with another area or with a
-// frame box that a string's bytes or an interface value use. Each FrameArea instruction is left as it is, with no reader,
-// for the fold to remove.
+// words is read or written as two kinds or as a vector, or when its frame boxes are shared with another area or with an
+// instruction of another kind that names them: a string's bytes, an interface value or the wipe of a frame buffer. Each
+// FrameArea instruction is left as it is, with no reader, for the fold to remove, and frameboxes.maxon drops its boxes.
 
 // noArea is what areaOfReg holds for a register that is no frame area's address.
 let noArea = 0 as Count
@@ -94,15 +94,17 @@ export type FrameAreas
 			boxForeign.push(false)
 		end 'boxes'
 		for k in 0 upto f.instrs.count() 'instrs'
-			let x = f.instrs.get(k).clone()
-			if x.op == ir.Opcode.opStrBytes 'bytes'
-				try boxForeign.set(ir.strBytesBox(x), value: true) otherwise panic("boxForeign: index out of range")
-			end 'bytes' else if x.op == ir.Opcode.opFrameBox 'iface'
-				try boxForeign.set(ir.frameBoxBox(x), value: true) otherwise panic("boxForeign: index out of range")
-			end 'iface' else if x.op == ir.Opcode.opFrameArea 'area'
+			let x = f.instrAt(k)
+			var first as Count
+			var count as Count
+			if x.op == ir.Opcode.opFrameArea 'area'
 				let area = self.areaOf(ir.frameAreaBox(x), words: ir.frameAreaWords(x))
 				try areaOfReg.set(ir.regIndex(x.dst), value: table.successor(area)) otherwise panic("areaOfReg: index out of range")
-			end 'area'
+			end 'area' else if ir.instrFrameBoxes(x, first: first, count: count) 'foreign'
+				for b in first upto areaSum(first, b: count) 'boxes'
+					try boxForeign.set(b, value: true) otherwise panic("boxForeign: index out of range")
+				end 'boxes'
+			end 'foreign'
 		end 'instrs'
 		for a in 0 upto areaBox.count() 'claims'
 			let first = areaBox.get(a)

@@ -8,13 +8,16 @@
 //	// expect-ir: <function> has <N> <op>
 //	// expect-ir: <function> calls <symbol>
 //	// expect-ir: <function> does not call <symbol>
+//	// expect-ir: <function> has no frame boxes
+//	// expect-ir: <function> has <N> frame boxes
 //
 // <function> is the symbol the IR text gives the function (`sum`, `Counter.bump`, `first[Count]`), <op> the name of an IR
 // operation as the text prints it (`bounds`, `length.array`, `add.u`), and <symbol> a function of the program or a runtime
-// entry (`rt.panicEmptySlot`). An op written without its dotted ending (`add`, `length`) is every op that starts so. A claim
-// reads only the names of operations and symbols, never a register, a block or the order of the lines, so that a change of how
-// code is generated that keeps what a test is about does not fail it. A test says `has no`, `has some`, `calls` or `does not
-// call` where it can, and an exact count only where the number is the property, which its comment says.
+// entry (`rt.panicEmptySlot`). An op written without its dotted ending (`add`, `length`) is every op that starts so. The frame
+// boxes are the count the function's header gives, the boxes its frame holds. A claim reads only the names of operations and
+// symbols and that count, never a register, a block or the order of the lines, so that a change of how code is generated that
+// keeps what a test is about does not fail it. A test says `has no`, `has some`, `calls` or `does not call` where it can, and
+// an exact count only where the number is the property, which its comment says.
 
 let expectIrPrefix = "// expect-ir:"
 
@@ -33,6 +36,12 @@ let doesNotCallWord = " does not call "
 let functionHeaderWord = "function "
 
 let paramsWord = " params "
+
+// What a claim names in place of an operation for the frame boxes, and the words before their count in a function's header
+// (ir.printIr).
+let frameBoxesWord = "frame boxes"
+
+let headerFrameBoxesWord = " frame boxes "
 
 // The words between a register and the operation that makes its value.
 let resultWord = " = "
@@ -53,6 +62,8 @@ enum IrClaimKind
 	calls
 	// doesNotCall: the function does not call the symbol.
 	doesNotCall
+	// frameBoxes: the function's frame holds exactly times frame boxes.
+	frameBoxes
 end 'IrClaimKind'
 
 // IrClaim is one expect-ir directive: what it says of the function it names.
@@ -73,14 +84,15 @@ union IrClaimParse
 	malformed(reason String)
 end 'IrClaimParse'
 
-// IrFunctionText is a function of the IR text: its name and its lines, up to the header of the next function. The bodies of
-// a function's closures and behaviours are functions of their own in the text.
+// IrFunctionText is a function of the IR text: its name, the frame boxes its header gives and its lines, up to the header
+// of the next function. The bodies of a function's closures and behaviours are functions of their own in the text.
 type IrFunctionText
 	var name as String
+	var frameBoxes as Count
 	var lines as StringArray
 
-	static function make(consumes name String) returns IrFunctionText
-		return IrFunctionText{name: name, lines: StringArray.create(0)}
+	static function make(consumes name String, frameBoxes Count) returns IrFunctionText
+		return IrFunctionText{name: name, frameBoxes: frameBoxes, lines: StringArray.create(0)}
 	end 'make'
 end 'IrFunctionText'
 
@@ -148,6 +160,10 @@ end 'countClaim'
 
 function opClaim(subject String, kind IrClaimKind, times Count, op String) returns IrClaimParse
 	let name = trimSpace(op)
+	if name == frameBoxesWord 'frameBoxes'
+		if kind == IrClaimKind.present then return IrClaimParse.malformed("write `has no {frameBoxesWord}` or `has <N> {frameBoxesWord}` after {subject}")
+		return IrClaimParse.parsed(IrClaim.make(subject.clone(), kind: IrClaimKind.frameBoxes, times: times, name: name.clone()))
+	end 'frameBoxes'
 	if name.byteLength() == 0 or findText(name, needle: " ").isSome() 'malformed'
 		return IrClaimParse.malformed("name one IR operation after `has` for {subject}")
 	end 'malformed'
@@ -157,12 +173,12 @@ end 'opClaim'
 // irFunctionTexts cuts the IR text at the headers of its functions.
 function irFunctionTexts(irText String) returns IrFunctionTexts
 	var functions = IrFunctionTexts.create(0)
-	var current = IrFunctionText.make("")
+	var current = IrFunctionText.make("", frameBoxes: 0)
 	var open = false
 	let lines = irText.split(newlineText)
 	for line in lines 'lines'
 		if hasPrefix(line, prefix: functionHeaderWord) 'header'
-			let fresh = IrFunctionText.make(headerName(line).clone())
+			let fresh = IrFunctionText.make(headerName(line).clone(), frameBoxes: headerFrameBoxes(line))
 			if open 'previous'
 				functions.push(exchange(current, value: fresh))
 			end 'previous' else 'first'
@@ -184,6 +200,16 @@ function headerName(line String) returns borrowed String
 	if not stop.isSome() then panic("test: the IR text has a function header with no params: {line}")
 	return line.sliceBytes(start, endPos: stop.unwrap())
 end 'headerName'
+
+// headerFrameBoxes is the count of frame boxes a header line of the IR text gives, which it leaves out when it is 0.
+function headerFrameBoxes(line String) returns Count
+	let found = findText(line, needle: headerFrameBoxesWord)
+	if not found.isSome() then return 0
+	let start = try found.unwrap() + headerFrameBoxesWord.byteLength() otherwise panic("test: a line of the IR text is too long")
+	let count = parseCount(line.sliceBytes(start, endPos: wordEnd(line, start: start)))
+	if not count.isSome() then panic("test: the IR text has a header whose frame boxes are no count: {line}")
+	return count.unwrap()
+end 'headerFrameBoxes'
 
 // opStart is where the operation of an instruction's line starts: after the register that holds its value, when it has one.
 function opStart(line String) returns Count
@@ -310,6 +336,10 @@ end 'checkIrClaim'
 
 // checkIrClaimOf is whether a claim holds of f, the function it names.
 function checkIrClaimOf(claim IrClaim, f IrFunctionText, text String, functions IrFunctionTexts) returns TestResult
+	if claim.kind == IrClaimKind.frameBoxes 'frameBoxes'
+		if f.frameBoxes != claim.times then return TestResult.failed("{expectIrPrefix} {text}: {claim.subject} has {f.frameBoxes} {frameBoxesWord}")
+		return TestResult.of(TestOutcome.testPassed)
+	end 'frameBoxes'
 	if claim.kind == IrClaimKind.absent or claim.kind == IrClaimKind.present or claim.kind == IrClaimKind.counted 'ops'
 		if not ir.printedOpNames().contains(claim.name) 'unknownOp'
 			return TestResult.failed("{expectIrPrefix} {text}: {claim.name} is no operation of the IR")

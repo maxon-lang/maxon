@@ -647,9 +647,11 @@ since fix fixes each test again as its fixes left it until a pass changes nothin
 A program under `tests/ir/` holds the optimized IR of its functions to claims, so that a regression in generated code fails the
 gate (`maxon-bin/driver/irexpect.maxon`). It must compile clean and is never run. Its `// expect-ir:` directives each name a function by
 the symbol the IR text gives it (`sum`, `Counter.bump`, `first[Count]`) and say one of `<function> has no <op>`, `<function> has some <op>`,
-`<function> has <N> <op>`, `<function> calls <symbol>` or `<function> does not call <symbol>`, where `<op>` is an IR operation as
+`<function> has <N> <op>`, `<function> calls <symbol>`, `<function> does not call <symbol>`, `<function> has no frame boxes` or
+`<function> has <N> frame boxes`, where `<op>` is an IR operation as
 `--emit-ir` prints it after the optimizer (`bounds`, `length.array`, `add.u`; written without its dotted ending, as `add` or `cmp`, it
-is every operation that begins so) and `<symbol>` a function of the program or a runtime entry (`rt.array.elem`). The runner reads the text
+is every operation that begins so), `<symbol>` a function of the program or a runtime entry (`rt.array.elem`), and the frame boxes the
+count that the function's header gives (`frame boxes N`, left out when it is 0). The runner reads the text
 of the IR that the program's own compile made, in memory (`Options.keepsIrText`, `ir.moduleIrText`), with no file written, and always
 for the host's target, so that no result depends on the target: a run for another target leaves these programs out as unsupported on this target.
 A directive that names a function that the IR does not have, an operation that the printer has no name for (`ir.printedOpNames`,
@@ -2574,8 +2576,9 @@ what a later pass such as reference counting or an optimization changes.
   (8,161,280 to 8,082,944 bytes). A kernel that a loop of another module calls keeps its calls, and bodies over `maxBodyOps` stay calls (#439).
 - **Frame areas made slots** (`maxon-bin/opt/frameareas.maxon`): after the copies into a function, each frame area (the
   words a caller lends a function that returns a tuple in place) that nothing but reads and writes of its words names,
-  whose words are each of one kind and no vector, and whose frame boxes no other area, string bytes or interface value
-  share, becomes a slot for each word, and SSA construction runs again and makes them registers; so the elements of a
+  whose words are each of one kind and no vector, and whose frame boxes no other area and no instruction of another kind
+  (string bytes, an interface value, a frame buffer's wipe: `ir.instrFrameBoxes`) names, becomes a slot for each word, and
+  SSA construction runs again and makes them registers; so the elements of a
   tuple that a copy returns are registers, not a store and a load each. ChaCha20's block loop, whose quarter round returns
   four words, goes from 9.8 to 5.9 ns/B at 64 KiB.
 - **Slot addresses made slots** (`maxon-bin/opt/slotaddrs.maxon`): after the copies into a function, each scalar slot whose
@@ -2735,7 +2738,14 @@ what a later pass such as reference counting or an optimization changes.
     rounds. Each element is read or written in a segment that runs on every iteration before any way out, so the read
     before the loop reads an address the first iteration reads anyway; at most maxPromotedElements (32) per loop.
 
-  - **Carry pairs** (`maxon-bin/opt/carries.maxon`) run after copy elision, last: each carry or borrow out is put just after its
+  - **Frame boxes laid out again** (`maxon-bin/opt/frameboxes.maxon`) run last, after carry pairs, on each function and on the
+    bodies of its closures and behaviours: the frame keeps the boxes that its instructions name (`ir.instrFrameBoxes`,
+    generated from the `frameBox` operands of the IR table, a `framewipe` among them), in their order, so a run that one
+    instruction names or that two share stays one run, and drops the rest: the boxes of the frame areas made slots and of
+    every instruction the passes before deleted, which each copy and each area still counted. P-256's `completeAdd` goes
+    from 232 frame boxes and a frame of 0x1698 bytes, which probed the stack twice in its prologue, to none and 0xd8 bytes
+    on x64 Windows.
+  - **Carry pairs** (`maxon-bin/opt/carries.maxon`) run after copy elision: each carry or borrow out is put just after its
     word, the carry instruction of the same three words or, for an in of 0, an add (either order) or a subtract of its two
     words that cannot fail, which becomes the word; the later of the two moves beside the earlier and reads its words. Then
     what stands between the links of a chain (a constant, or a pure operation that is no carry instruction) goes above the
@@ -2858,7 +2868,8 @@ what a later pass such as reference counting or an optimization changes.
   the threading never moves an edge past a loop's header for this); each register is defined once; every definition
   dominates its uses; an edge passes as many arguments as its target has parameters, each of the parameter's
   kind, and the entry has none; an edge that leaves its block before its end (an `else`) passes no arguments and is the
-  only edge into its target; and no address in the function's own frame (a slot's, `slotaddr`, or a frame box's, and what an
+  only edge into its target; every frame box an instruction names is one the function's frame holds
+  (`Verifier.frameBoxesInFrame`); and no address in the function's own frame (a slot's, `slotaddr`, or a frame box's, and what an
   offset, an element address or a block parameter makes of one) leaves with the return: none is returned by a function that
   lends its result or as a value that holds it, and none is stored through an address its caller gave (a parameter or what one
   leads to), such as the area a result held in place is written to (`Verifier.frameStaysHome`). A frame area is left out, being

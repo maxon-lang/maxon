@@ -816,13 +816,7 @@ function emitMaxonRenames(mutates w String, t Table)
 		w = "{w}\tpanic(\"ir: {what}\")\nend '{fn}'\n\n"
 	end 'records'
 	w = "{w}// setInstrSlot makes an instruction that names a slot name the slot slot instead.\nexport function setInstrSlot(mutates x Instr, slot Count)\n"
-	for o in t.ops 'set'
-		if o.term then continue 'set'
-		for x in o.operands 'operands'
-			if x.kind == Kind.slot then w = "{w}\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n\t\tx.{x.field} = {toField(x.field, expr: "slot", what: whatOf(o, x: x))}\n\t\treturn\n\tend '{maxonCase(o)}'\n"
-		end 'operands'
-	end 'set'
-	w = "{w}\tpanic(\"ir: an instruction that names no slot is given one\")\nend 'setInstrSlot'\n\n"
+	emitMaxonOperandSets(w, t: t, kind: Kind.slot, fn: "setInstrSlot", param: "slot", named: "slot")
 	w = "{w}// instrNamesSlot is whether an instruction names a slot, which instrSlot gives.\nexport function instrNamesSlot(x Instr) returns bool\n"
 	for o in t.ops 'names'
 		if o.term then continue 'names'
@@ -839,4 +833,34 @@ function emitMaxonRenames(mutates w String, t Table)
 		end 'operands'
 	end 'slots'
 	w = "{w}\tpanic(\"ir: an instruction that names no slot is asked for one\")\nend 'instrSlot'\n\n"
+	emitMaxonFrameBoxes(w, t: t)
 end 'emitMaxonRenames'
+
+// emitMaxonOperandSets writes the body of fn, which makes an instruction that has an operand of the kind hold param in its
+// place.
+function emitMaxonOperandSets(mutates w String, t Table, kind Kind, fn String, param String, named String)
+	for o in t.ops 'set'
+		if o.term then continue 'set'
+		for x in o.operands 'operands'
+			if x.kind == kind then w = "{w}\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n\t\tx.{x.field} = {toField(x.field, expr: param, what: whatOf(o, x: x))}\n\t\treturn\n\tend '{maxonCase(o)}'\n"
+		end 'operands'
+	end 'set'
+	w = "{w}\tpanic(\"ir: an instruction that names no {named} is given one\")\nend '{fn}'\n\n"
+end 'emitMaxonOperandSets'
+
+// emitMaxonFrameBoxes writes what a pass that lays out the frame boxes again asks of each operation: the boxes it names,
+// one or as many as the words of the operand its count names fill, and their first box replaced.
+function emitMaxonFrameBoxes(mutates w String, t Table)
+	w = "{w}// instrFrameBoxes sets first and count to the frame boxes an instruction names, from its box on, and gives whether it\n// names any.\nexport function instrFrameBoxes(x Instr, sets first Count, sets count Count) returns bool\n\tfirst = 0\n\tcount = 0\n"
+	for o in t.ops 'ops'
+		if o.term then continue 'ops'
+		for x in o.operands 'operands'
+			if x.kind != Kind.frameBox then continue 'operands'
+			let count = "1" if x.count == "" else "frameAreaBoxes({maxonGetter(o, x: boxWordsOf(o, x: x))}(x))"
+			w = "{w}\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n\t\tfirst = {maxonGetter(o, x: x)}(x)\n\t\tcount = {count}\n\t\treturn true\n\tend '{maxonCase(o)}'\n"
+		end 'operands'
+	end 'ops'
+	w = "{w}\treturn false\nend 'instrFrameBoxes'\n\n"
+	w = "{w}// setInstrFrameBox makes an instruction that names frame boxes (instrFrameBoxes) name them from the box first instead.\nexport function setInstrFrameBox(mutates x Instr, first Count)\n"
+	emitMaxonOperandSets(w, t: t, kind: Kind.frameBox, fn: "setInstrFrameBox", param: "first", named: "frame box")
+end 'emitMaxonFrameBoxes'

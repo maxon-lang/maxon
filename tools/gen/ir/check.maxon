@@ -70,13 +70,15 @@ function check(t Table) throws Problem
 			if operands.contains(x.name) then throw Problem.operandTwice(x.line, op: o.name.clone(), x: x.name.clone())
 			operands.push(x.name.clone())
 			if not kindFields(x.kind).contains(x.field) or not recordFields.contains(x.field) then throw Problem.field(x.line, op: o.name.clone(), x: x.name.clone(), field: x.field.clone())
-			if pooled(x) and not listInFieldBefore(o, at: i, field: x.field) then throw Problem.poolAlone(x.line, op: o.name.clone(), x: x.name.clone())
+			if pooled(x) and not kindInFieldBefore(o, at: i, field: x.field, kind: Kind.regs) then throw Problem.poolAlone(x.line, op: o.name.clone(), x: x.name.clone())
 			for (j, f) in usedFields.enumerated() 'used'
 				if f != x.field or x.kind == Kind.flag or pooled(x) then continue 'used'
 				throw Problem.sharedField(x.line, op: o.name.clone(), x: x.name.clone(), prev: (try usedNames.get(j as Count) otherwise panic("ir: a used field with no name")).clone(), field: x.field.clone())
 			end 'used'
 			setUsed(usedFields, names: usedNames, field: x.field, name: x.name)
-			if x.count != "" 'count'
+			if x.count != "" and x.kind == Kind.frameBox 'words'
+				if not kindInFieldBefore(o, at: i, field: x.count, kind: Kind.int) then throw Problem.boxWordsAlone(x.line, op: o.name.clone(), x: x.name.clone(), field: x.count.clone())
+			end 'words' else if x.count != "" 'count'
 				if x.kind != Kind.regs and x.kind != Kind.cases and x.kind != Kind.edgeArgs then throw Problem.countNoList(x.line, op: o.name.clone(), x: x.name.clone())
 				setUsed(usedFields, names: usedNames, field: x.count, name: x.name)
 			end 'count'
@@ -125,14 +127,22 @@ function kindIsBefore(o Op, at Count, kind Kind) returns bool
 	return false
 end 'kindIsBefore'
 
-// listInFieldBefore is whether a list of registers in the field is before the operand at i.
-function listInFieldBefore(o Op, at Count, field String) returns bool
+// kindInFieldBefore is whether an operand of the kind in the field is before the operand at i.
+function kindInFieldBefore(o Op, at Count, field String, kind Kind) returns bool
 	for (j, y) in o.operands.enumerated() 'before'
 		if j >= at then return false
-		if y.kind == Kind.regs and y.field == field then return true
+		if y.kind == kind and y.field == field then return true
 	end 'before'
 	return false
-end 'listInFieldBefore'
+end 'kindInFieldBefore'
+
+// boxWordsOf is the int operand before a frameBox operand whose words it spans, which the check has found.
+function boxWordsOf(o Op, x Operand) returns borrowed Operand
+	for (j, y) in o.operands.enumerated() 'before'
+		if y.kind == Kind.int and y.field == x.count then return try o.operands.get(j) otherwise panic("ir: an operand past its operation")
+	end 'before'
+	panic("ir: {o.name}.{x.name} spans the words of no operand")
+end 'boxWordsOf'
 
 // optional is whether an operand may be absent from an instruction.
 function optional(x Operand) returns bool

@@ -1,0 +1,49 @@
+// The frame boxes laid out again. A function's frame holds every box it was given: the builder's, each copy's, and those of
+// the frame areas that frameareas.maxon made slots. Where the instructions that named a box are gone, it is still counted,
+// and costs the frame two words. The boxes that the instructions name stay, in their order, and the rest go, so a run of
+// boxes that one instruction names, or that two instructions share, stays one run.
+
+export type FrameLayout
+	// By frame box: whether an instruction names it, and how many named boxes are before it, which is where it is laid out.
+	// placed has one more, the count of them all, where an instruction that names no word of the frame starts.
+	var named as Array with bool
+	var placed as Array with Count
+
+	export static function new() returns FrameLayout
+		return FrameLayout{named: Array.create(0), placed: Array.create(0)}
+	end 'new'
+
+	// lay keeps the frame boxes of f that its instructions name.
+	export function lay(mutates self, mutates f ir.IrFunction)
+		if f.frameBoxes == 0 then return
+		named.clear()
+		placed.clear()
+		for _ in 0 upto f.frameBoxes 'boxes'
+			named.push(false)
+		end 'boxes'
+		for k in 0 upto f.instrs.count() 'names'
+			var first as Count
+			var count as Count
+			if not ir.instrFrameBoxes(f.instrAt(k), first: first, count: count) then continue 'names'
+			let past = try first + count otherwise panic("opt: a frame box past memory")
+			if past > f.frameBoxes then panic("opt: an instruction names {count} frame boxes from box {first}, past a frame of {f.frameBoxes}")
+			for b in first upto past 'named'
+				try named.set(b, value: true) otherwise panic("named: index out of range")
+			end 'named'
+		end 'names'
+		var kept = 0 as Count
+		for b in 0 upto f.frameBoxes 'place'
+			placed.push(kept)
+			if (try named.get(b) otherwise panic("named: index out of range")) then kept = table.successor(kept)
+		end 'place'
+		placed.push(kept)
+		if kept == f.frameBoxes then return
+		for k in 0 upto f.instrs.count() 'moves'
+			var first as Count
+			var count as Count
+			if not ir.instrFrameBoxes(f.instrAt(k), first: first, count: count) then continue 'moves'
+			ir.setInstrFrameBox(f.instrAt(k), first: try placed.get(first) otherwise panic("placed: index out of range"))
+		end 'moves'
+		f.frameBoxes = kept
+	end 'lay'
+end 'FrameLayout'
