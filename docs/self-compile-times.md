@@ -786,6 +786,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-10 | 46fe6819 | Cases that need IPv6 are gated on a host-capability probe | 231472 | 4404 | 4208 | 4325 | 10338754 | 914.8 | — | vm x64-linux |  | 2453 |
 | 2026-12-10 | e2ccd971 | The editor's grammar is generated from Maxon.g4 and a keyword table, and the website reads the extension's copy | 231472 | 1995 | 1973 | 1977 | 10156908 | 959.7 | — | joyces-macbook-pro.local arm64-macos |  | 1206 |
 | 2026-12-10 | 4e5067ec | dupescan: every match arm is its own statement, and a destructuring pattern names its case | 231574 | 2002 | 1963 | 1970 | 10160492 | 964.7 | — | joyces-macbook-pro.local arm64-macos |  | 1175 |
+| 2026-12-10 | ebd49152 | tools/gen returns none or panics where it returned an empty text, -1 or u64.max to mean absent | 231701 | 2040 | 2031 | 2042 | 10161516 | 973.8 | — | joyces-macbook-pro.local arm64-macos | C2 +3.3%, ms per 1000 lines +3.2% | 1213 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
