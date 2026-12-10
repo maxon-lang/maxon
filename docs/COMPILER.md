@@ -2644,7 +2644,10 @@ what a later pass such as reference counting or an optimization changes.
   `tests/ir/an-array-lent-as-a-view-to-a-call-that-keeps-it-in-a-record-stays-on-the-heap.maxon`).
 - **The passes after inlining** run on each function of a module once every call of a leaf in it is replaced, in this
   order. What each may do with an operation is decided in one place, `opt.motionOf` (`maxon-bin/opt/motion.maxon`), which names
-  every operation: a constant, a pure operation, a division (pure but faulting on 0), a check, a read of memory that only
+  every operation: a constant, an element's address (`elemaddrat`: like a constant never merged or moved, since every target
+  folds it into the memory operand of the access that reads it and a register kept for a second access costs more than
+  making it again; `opt.foldsIntoAccess`, which follows instruction selection's `Selector.fuses`, also holds for a sum of a
+  register and a constant that only the access right after it reads), a pure operation, a division (pure but faulting on 0), a check, a read of memory that only
   the function's own writes and calls change, a read of memory another thread may write (a runtime global, a raw word, the
   thread's context: never merged or moved), an operation that changes nothing a read sees (an allocation, a copy, a box, a
   closure, a drop of a register, whose boxes unique ownership gives to the dropped value alone), and a clobber (a store, a
@@ -2713,7 +2716,7 @@ what a later pass such as reference counting or an optimization changes.
     condition the loop does not change whose other edge only fails (the check of 	ry a.get(0) otherwise panic(...)),
     moves too: the preheader becomes a chain of blocks, each ending in a guard, what moved before a guard in the block
     before it and the rest after it, and the loop goes on by a jump. Loops are taken innermost first, so a value leaves a
-    whole nest; a constant is copied, not moved.
+    whole nest; a constant is copied, not moved, and so is an element's address whose operands the loop does not change.
   - **Common subexpression elimination** (`maxon-bin/opt/cse.maxon`, maxon's `CommonSubexpressionElimination`) walks the
     dominator tree with a scoped hash table: an operation that computes what an operation dominating it computed goes, a
     check that an identical dominating one passed goes with its failure block, and a read is merged only with one that
@@ -2721,8 +2724,9 @@ what a later pass such as reference counting or an optimization changes.
     header of a loop that holds a clobber, so no read is merged across a write on any path; the memory outside the
     elements of arrays has versions of its own, which a store of an element does not change, and a read of no element is
     keyed by those. An operand that a constant
-    gives is keyed by its number, since constants are never merged and two uses of one number read two registers. A
-    block that only one side of a branch enters knows the branch's condition everywhere it dominates, so a branch below it
+    gives is keyed by its number, since constants are never merged and two uses of one number read two registers, and an
+    operand that an address folding into its access gives is keyed by the address's computation, since such an address is
+    never merged either: the reads through two equal addresses are one. A block that only one side of a branch enters knows the branch's condition everywhere it dominates, so a branch below it
     on the same condition becomes a jump to the side it takes, and the blocks only the other side reached go. What the
     walk knows also proves an index below a length, as unsigned words: a branch's comparison on the side that says so,
     and a block parameter that every edge into it gives a value so proven below one length defined above the block, as a

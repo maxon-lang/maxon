@@ -30,8 +30,9 @@
 //   chain, and the loop goes on by a jump. What moved before it in the prefix goes to the block before it, and what moved
 //   after it, or from anywhere else in the loop, to the blocks after it, since a read there may depend on it.
 //
-// A constant is never moved: a reader that leaves takes a copy of the constant along, and the one in the loop stays for
-// its other readers. A loop entered from one block whose only edge is to the header has that block as its preheader;
+// A constant and an element's address are never moved, nor is a sum that folds into its access (motion.maxon,
+// foldsIntoAccess): a reader that leaves takes a copy of the constant or the address along, the address only where its
+// operands are defined outside the loop or are constants, and the one in the loop stays for its other readers. A loop entered from one block whose only edge is to the header has that block as its preheader;
 // otherwise one is made on the edges into the header from outside the loop, laid out right before it.
 //
 // The cost is linear in the instructions and the sum of the loops' sizes: one analysis, one decision per instruction of
@@ -179,7 +180,7 @@ export type Licm
 						let m = motionOf(f.instrAt(k))
 						if m == Motion.clobber and storesElement(f, defs: analysis.flow.defs, x: f.instrAt(k)) 'element'
 							stored = true
-						end 'element' else if m != Motion.constant and m != Motion.pure and m != Motion.read 'seen'
+						end 'element' else if m != Motion.constant and m != Motion.address and m != Motion.pure and m != Motion.read 'seen'
 							prefix = false
 						end 'seen'
 					end 'stays'
@@ -313,7 +314,8 @@ export type Licm
 	function consider(mutates self, f ir.IrFunction, x ir.Instr, k Count, l Count, inPrefix bool, stored bool, analysis Analysis, facts LoopFacts) returns bool
 		let m = motionOf(x)
 		let movable = match m 'motion'
-			constant gives false
+			constant or
+			address gives false
 			pure gives true
 			divides gives inPrefix
 			check gives inPrefix and self.failStaysOut(f, x: x, l: l, analysis: analysis, facts: facts) and (not stored or self.onlyFails(f, b: ir.failTarget(x), l: l, analysis: analysis, facts: facts))
@@ -322,7 +324,7 @@ export type Licm
 			quiet or
 			clobber gives false
 		end 'motion'
-		if not movable or self.foldsIntoAccess(f, x: x, k: k, analysis: analysis, facts: facts) or not self.invariant(f, x: x, l: l, analysis: analysis, facts: facts) 'stays'
+		if not movable or foldsIntoAccess(f, flow: analysis.flow, reads: readCount, k: k) or not self.invariant(f, x: x, l: l, analysis: analysis, facts: facts) 'stays'
 			return false
 		end 'stays'
 		let mark = table.successor(l)
@@ -351,45 +353,28 @@ export type Licm
 		return x.op == ir.Opcode.opBuffer and (try witness.get(ir.regIndex(ir.bufferSrc(x))) otherwise panic("witness: index out of range")) == table.successor(l)
 	end 'witnessed'
 
-	// foldsIntoAccess is whether x, at k, is a sum of a register and a constant that only the access right after it reads,
-	// as its address: instruction selection makes such a sum the access's own displacement (isel.maxon, Selector.fuses), so
-	// in the loop it costs nothing, and moved out of it it would hold a register through the whole loop.
-	function foldsIntoAccess(f ir.IrFunction, x ir.Instr, k Count, analysis Analysis, facts LoopFacts) returns bool
-		if x.op != ir.Opcode.opBin or ir.binOp(x) != ir.BinOp.binAdd or ir.binHasFail(x) then return false
-		if not self.isConstant(f, r: ir.binRight(x), analysis: analysis, facts: facts) and not self.isConstant(f, r: ir.binLeft(x), analysis: analysis, facts: facts) 'variable'
-			return false
-		end 'variable'
-		let next = table.successor(k)
-		if next >= f.instrs.count() or (try readCount.get(ir.regIndex(x.dst)) otherwise panic("readCount: index out of range")) != 1 or not analysis.flow.defs.definedAt(ir.regIndex(x.dst)) or next >= analysis.flow.segEndAt(analysis.flow.defs.segAt(ir.regIndex(x.dst))) 'apart'
-			return false
-		end 'apart'
-		let op = f.instrs.get(next).op
-		if op == ir.Opcode.opVecLoad then return ir.vecLoadAddr(f.instrs.get(next)) == x.dst
-		if op == ir.Opcode.opVecStore then return ir.vecStoreAddr(f.instrs.get(next)) == x.dst
-		if op == ir.Opcode.opLoadAt then return ir.loadAtAddr(f.instrs.get(next)) == x.dst
-		if op == ir.Opcode.opStoreAt then return ir.storeAtAddr(f.instrs.get(next)) == x.dst
-		return false
-	end 'foldsIntoAccess'
-
-	// invariant is whether every operand of x is defined outside loop l, or is a constant, which a copy serves.
+	// invariant is whether every operand of x is defined outside loop l, or travels with x (travels).
 	function invariant(mutates self, f ir.IrFunction, x ir.Instr, l Count, analysis Analysis, facts LoopFacts) returns bool
 		regs.clear()
 		ir.instrReads(f, x: x, out: regs)
 		for i in 0 upto regs.count() 'reads'
-			let r = regs.get(i)
-			if facts.loops.holds(l, node: try home.get(ir.regIndex(r)) otherwise panic("home: index out of range")) and not self.isConstant(f, r: r, analysis: analysis, facts: facts) 'varies'
-				return false
-			end 'varies'
+			if not self.travels(f, r: regs.get(i), l: l, analysis: analysis, facts: facts) then return false
 		end 'reads'
 		return true
 	end 'invariant'
 
-	// isConstant is whether an instruction that motion.maxon calls constant defines r.
-	function isConstant(f ir.IrFunction, r ir.Reg, analysis Analysis, facts LoopFacts) returns bool
+	// travels is whether a reader of r that leaves loop l finds r outside it, or takes a copy of r's definition along
+	// (copyAlong): a constant, or an element's address whose operands travel too.
+	function travels(f ir.IrFunction, r ir.Reg, l Count, analysis Analysis, facts LoopFacts) returns bool
+		if not facts.loops.holds(l, node: try home.get(ir.regIndex(r)) otherwise panic("home: index out of range")) then return true
 		let at = analysis.flow.defs.instrAt(ir.regIndex(r))
 		if at == ir.noDef then return false
-		return motionOf(f.instrAt(at as Count)) == Motion.constant
-	end 'isConstant'
+		let x = f.instrAt(at as Count)
+		let m = motionOf(x)
+		if m == Motion.constant then return true
+		if m != Motion.address then return false
+		return self.travels(f, r: ir.elemAddrAtData(x), l: l, analysis: analysis, facts: facts) and self.travels(f, r: ir.elemAddrAtIndex(x), l: l, analysis: analysis, facts: facts)
+	end 'travels'
 
 	// failStaysOut is whether the failure block of the check x is outside loop l and what it dominates reads only what is
 	// defined outside l, within maxFailPathSegments segments.
@@ -485,27 +470,14 @@ export type Licm
 		editor.remove(k)
 	end 'move'
 
-	// appendToPreheader writes x, which leaves loop l, in the block into of its preheader chain, after a copy of each constant it reads from inside
-	// l: invariant lets such a read leave, and the constant's own definition stays where it is. Each keeps the span of what
-	// it moves or copies: x's is span.
+	// appendToPreheader writes x, which leaves loop l, in the block into of its preheader chain, after a copy of each
+	// definition it reads from inside l (copyAlong). Each keeps the span of what it moves or copies: x's is span.
 	function appendToPreheader(mutates self, mutates f ir.IrFunction, consumes x ir.Instr, span ir.Word, l Count, into Count, analysis Analysis, facts LoopFacts)
-		let ph = into
 		regs.clear()
 		ir.instrReads(f, x: x, out: regs)
 		params.clear()
 		for i in 0 upto regs.count() 'reads'
-			let r = regs.get(i)
-			if facts.loops.holds(l, node: try home.get(ir.regIndex(r)) otherwise panic("home: index out of range")) and (try names.get(ir.regIndex(r)) otherwise panic("names: index out of range")) == r 'constant'
-				let def = try analysis.flow.defs.instrAt(ir.regIndex(r)) as Count otherwise panic("opt: a constant with no definition")
-				let kind = f.regAt(ir.regIndex(r))
-				let copy = f.newReg(kind)
-				names.push(copy)
-				var c = f.instrAt(def).clone()
-				c.dst = copy
-				editor.append(ph, x: c, span: ir.spanAt(f, k: def))
-				try names.set(ir.regIndex(r), value: copy) otherwise panic("names: index out of range")
-				params.push(r)
-			end 'constant'
+			self.copyAlong(f, r: try regs.get(i) otherwise panic("regs: index out of range"), l: l, into: into, analysis: analysis, facts: facts)
 		end 'reads'
 		var moved = x
 		if params.count() > 0 'renamed'
@@ -515,8 +487,30 @@ export type Licm
 				try names.set(ir.regIndex(r), value: r) otherwise panic("names: index out of range")
 			end 'reset'
 		end 'renamed'
-		editor.append(ph, x: moved, span: span)
+		editor.append(into, x: moved, span: span)
 	end 'appendToPreheader'
+
+	// copyAlong writes in the block into a copy of the definition of r where a reader leaving loop l reads r from inside it,
+	// which travels says it may, after copies of what that definition reads from inside l; r is named by its copy until
+	// appendToPreheader has written the reader. The definition itself stays in the loop for its other readers.
+	function copyAlong(mutates self, mutates f ir.IrFunction, r ir.Reg, l Count, into Count, analysis Analysis, facts LoopFacts)
+		if not facts.loops.holds(l, node: try home.get(ir.regIndex(r)) otherwise panic("home: index out of range")) or (try names.get(ir.regIndex(r)) otherwise panic("names: index out of range")) != r 'found'
+			return
+		end 'found'
+		let def = try analysis.flow.defs.instrAt(ir.regIndex(r)) as Count otherwise panic("opt: a value that travels with no definition")
+		var c = f.instrAt(def).clone()
+		if c.op == ir.Opcode.opElemAddrAt 'address'
+			self.copyAlong(f, r: ir.elemAddrAtData(c), l: l, into: into, analysis: analysis, facts: facts)
+			self.copyAlong(f, r: ir.elemAddrAtIndex(c), l: l, into: into, analysis: analysis, facts: facts)
+			ir.renameInstrReads(c, args: f.args, names: names)
+		end 'address'
+		let copy = f.newReg(f.regAt(ir.regIndex(r)))
+		names.push(copy)
+		c.dst = copy
+		editor.append(into, x: c, span: ir.spanAt(f, k: def))
+		try names.set(ir.regIndex(r), value: copy) otherwise panic("names: index out of range")
+		params.push(r)
+	end 'copyAlong'
 
 	// preheaderOf is the block before the header of loop l that runs once each time the loop is entered: the one block
 	// that enters it, when its only edge is to the header, or a block made for it on the edges that enter it.

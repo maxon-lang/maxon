@@ -6,7 +6,10 @@
 // What is merged is what motion.maxon calls keyed: a pure operation, a division, a check and a read, each by its operation,
 // its operands (read through the replacements found so far, so a chain collapses in one walk) and its immediates. An
 // operand that a constant gives is keyed by its number, not by its register: constants are never merged (motion.maxon), so
-// two uses of one number read two registers, which are one operand. A check
+// two uses of one number read two registers, which are one operand. An address that folds into its access (motion.maxon,
+// foldsIntoAccess) is neither merged nor recorded, since merged it would be a register held from one access to the next,
+// and an operand it gives is keyed by its computation in the same way, so the reads through two equal addresses are still
+// one. A check
 // that an identical one dominates cannot fail, since the earlier one passed: a redundant bounds check of the same index
 // against the same length goes, with its failure block. A check's entry is made at the start of the segment after it,
 // which is where it is known to have passed and where its value is defined; its failure block does not see it.
@@ -91,6 +94,10 @@ export type Cse
 	// By register: whether a constant gives it, and the number it gives.
 	var constant as Array with bool
 	var constantValue as Array with ir.Word
+	// By register: the instruction plus 1 that gives it and folds into its access, or noEntry; and how many times the
+	// function reads it, which that fold asks.
+	var foldedAt as Array with Count
+	var reads as Array with Count
 	// By register: what the branches on the path to the segment being walked say of it as a condition; learned lists the
 	// registers they decided, which the walk forgets back to a mark as it leaves the segment that learned them.
 	var known as Array with Decided
@@ -115,7 +122,7 @@ export type Cse
 	var leastMarks as Array with Count
 
 	export static function new() returns Cse
-		return Cse{leastReg: ir.RegList.create(0), leastBy: Array.create(0), leastMarks: Array.create(0), provenSlack: Array.create(0), decided: 0, merged: 0, editor: Editor.new(), entry: Array.create(0), exit: Array.create(0), outsideEntry: Array.create(0), outsideExit: Array.create(0), versions: 0, repl: ir.RegList.create(0), replaced: false, slotInstr: Array.create(0), slotVersion: Array.create(0), slotStamp: Array.create(0), stamp: 0, mask: 0, filled: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), regs: ir.RegList.create(0), constant: Array.create(0), constantValue: Array.create(0), known: Array.create(0), learned: ir.RegList.create(0), learnedMarks: Array.create(0), asked: Condition.new(), pathFact: Condition.new(), probe: ir.Instr.make(ir.Opcode.opCmp), provenIndex: ir.RegList.create(0), provenLength: ir.RegList.create(0), provenMarks: Array.create(0)}
+		return Cse{leastReg: ir.RegList.create(0), leastBy: Array.create(0), leastMarks: Array.create(0), provenSlack: Array.create(0), decided: 0, merged: 0, editor: Editor.new(), entry: Array.create(0), exit: Array.create(0), outsideEntry: Array.create(0), outsideExit: Array.create(0), versions: 0, repl: ir.RegList.create(0), replaced: false, slotInstr: Array.create(0), slotVersion: Array.create(0), slotStamp: Array.create(0), stamp: 0, mask: 0, filled: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), regs: ir.RegList.create(0), constant: Array.create(0), constantValue: Array.create(0), foldedAt: Array.create(0), reads: Array.create(0), known: Array.create(0), learned: ir.RegList.create(0), learnedMarks: Array.create(0), asked: Condition.new(), pathFact: Condition.new(), probe: ir.Instr.make(ir.Opcode.opCmp), provenIndex: ir.RegList.create(0), provenLength: ir.RegList.create(0), provenMarks: Array.create(0)}
 	end 'new'
 
 	// eliminate removes the redundant instructions of f, which is in SSA form and keeps the verifier's rules, and which
@@ -129,6 +136,7 @@ export type Cse
 		end 'regs'
 		replaced = false
 		self.findConstants(f)
+		self.findFolded(f, analysis: analysis)
 		resetDecided(known, n: f.regs.count())
 		learned.clear()
 		learnedMarks.clear()
@@ -158,6 +166,16 @@ export type Cse
 		end 'instrs'
 	end 'findConstants'
 
+	// findFolded records which registers of f an instruction that folds into its access gives (motion.maxon,
+	// foldsIntoAccess).
+	function findFolded(mutates self, f ir.IrFunction, analysis Analysis)
+		ir.countReads(f, counts: reads, scratch: regs)
+		ir.resetCounts(foldedAt, n: f.regs.count())
+		for k in 0 upto f.instrs.count() 'instrs'
+			if foldsIntoAccess(f, flow: analysis.flow, reads: reads, k: k) then table.setItemAt(foldedAt, at: ir.regIndex(f.instrAt(k).dst), value: table.successor(k))
+		end 'instrs'
+	end 'findFolded'
+
 	// isConstant is whether a constant gives the register of an operand field, which may hold no register.
 	function isConstant(r ir.Reg) returns bool
 		return r != ir.noReg and ir.regIndex(r) < constant.count() and (try constant.get(ir.regIndex(r)) otherwise panic("constant: index out of range"))
@@ -174,14 +192,32 @@ export type Cse
 		return self.isConstant(a) and self.isConstant(b) and (try constantValue.get(ir.regIndex(a)) otherwise panic("constantValue: index out of range")) == (try constantValue.get(ir.regIndex(b)) otherwise panic("constantValue: index out of range"))
 	end 'sameOperand'
 
-	// operandPart is the bits of an operand field that its key hashes: its constant's number, or its register.
-	function operandPart(r ir.Reg) returns Count
+	// operandPart is the bits of an operand field of f that its key hashes: its constant's number, the computation of the
+	// address that folds into its access, or its register.
+	function operandPart(f ir.IrFunction, r ir.Reg) returns Count
 		if self.isConstant(r) 'constant'
 			let bits = ir.bitsOfWord(try constantValue.get(ir.regIndex(r)) otherwise panic("constantValue: index out of range"))
 			return (bits xor (bits shr cseHalfShift) xor cseConstantTag) and cseLow32Mask
 		end 'constant'
+		if self.isFolded(r) then return self.computationHash(f, x: f.instrAt(table.predecessor(table.itemAt(foldedAt, at: ir.regIndex(r))))) and cseLow32Mask
 		return regPart(r)
 	end 'operandPart'
+
+	// isFolded is whether an instruction that folds into its access gives the register of an operand field, which may hold no
+	// register.
+	function isFolded(r ir.Reg) returns bool
+		return r != ir.noReg and ir.regIndex(r) < foldedAt.count() and table.itemAt(foldedAt, at: ir.regIndex(r)) != noEntry
+	end 'isFolded'
+
+	// sameKeyOperand is whether two operand fields of f are one operand of a key: sameOperand, or two addresses that fold into
+	// their accesses and compute the same thing.
+	function sameKeyOperand(f ir.IrFunction, a ir.Reg, b ir.Reg) returns bool
+		if self.sameOperand(a, b: b) then return true
+		if not self.isFolded(a) or not self.isFolded(b) then return false
+		let x = f.instrAt(table.predecessor(table.itemAt(foldedAt, at: ir.regIndex(a))))
+		let y = f.instrAt(table.predecessor(table.itemAt(foldedAt, at: ir.regIndex(b))))
+		return self.sameComputation(f, a: x, b: y)
+	end 'sameKeyOperand'
 
 	// sameVectorWidth is false for the results of two instructions of which one is a 256-bit vector and the other a 128-bit one:
 	// a load of the same address is one operation of the IR at both widths (the width is the result's kind), so the operands and
@@ -203,14 +239,14 @@ export type Cse
 		var aStart as Count
 		var aCount as Count
 		if not ir.instrPool(a, start: aStart, count: aCount) 'fields'
-			return self.sameOperand(a.a, b: b.a) and self.sameOperand(a.b, b: b.b)
+			return self.sameKeyOperand(f, a: a.a, b: b.a) and self.sameKeyOperand(f, a: a.b, b: b.b)
 		end 'fields'
 		var bStart as Count
 		var bCount as Count
 		_ = ir.instrPool(b, start: bStart, count: bCount)
 		if aCount != bCount then return false
 		for i in 0 upto aCount 'pooled'
-			if not self.sameOperand(f.argAt(sum(aStart, b: i)), b: f.argAt(sum(bStart, b: i))) then return false
+			if not self.sameKeyOperand(f, a: f.argAt(sum(aStart, b: i)), b: f.argAt(sum(bStart, b: i))) then return false
 		end 'pooled'
 		return true
 	end 'sameComputation'
@@ -218,6 +254,11 @@ export type Cse
 	// hashOf is the slot a keyed instruction that sees memory at version v starts its probe at, before the mask: 32-bit
 	// FNV-1a over its parts, each cut to 32 bits so that no product overflows.
 	function hashOf(f ir.IrFunction, x ir.Instr, v Count) returns Count
+		return mixHash(self.computationHash(f, x: x), part: v and cseLow32Mask)
+	end 'hashOf'
+
+	// computationHash is the hash of what the instruction x of f computes: its operation, its operands and its immediates.
+	function computationHash(f ir.IrFunction, x ir.Instr) returns Count
 		let bits = ir.bitsOfWord(x.imm)
 		var h = cseFnvOffset
 		h = mixHash(h, part: x.op.ordinal)
@@ -227,16 +268,15 @@ export type Cse
 		var count as Count
 		if ir.instrPool(x, start: start, count: count) 'pooled'
 			for i in 0 upto count 'args'
-				h = mixHash(h, part: self.operandPart(f.argAt(sum(start, b: i))))
+				h = mixHash(h, part: self.operandPart(f, r: f.argAt(sum(start, b: i))))
 			end 'args'
 		end 'pooled' else 'fields'
-			h = mixHash(h, part: self.operandPart(x.a))
-			h = mixHash(h, part: self.operandPart(x.b))
+			h = mixHash(h, part: self.operandPart(f, r: x.a))
+			h = mixHash(h, part: self.operandPart(f, r: x.b))
 		end 'fields'
 		h = mixHash(h, part: bits and cseLow32Mask)
-		h = mixHash(h, part: bits shr cseHalfShift)
-		return mixHash(h, part: v and cseLow32Mask)
-	end 'hashOf'
+		return mixHash(h, part: bits shr cseHalfShift)
+	end 'computationHash'
 
 	// version gives each segment the version of memory it starts and ends with, and of the memory outside the elements of
 	// arrays, which only the writes that are not stores of elements change.
@@ -356,7 +396,7 @@ export type Cse
 				end 'outside'
 				continue 'instrs'
 			end 'clobber'
-			if not keyed(m) then continue 'instrs'
+			if not keyed(m) or self.isFolded(f.instrAt(k).dst) then continue 'instrs'
 			var seen = noVersion
 			if m == Motion.read then seen = w if readsBeyondElements(f, defs: analysis.flow.defs, x: f.instrAt(k)) else v
 			let earlier = self.lookup(f, x: f.instrAt(k), v: seen)

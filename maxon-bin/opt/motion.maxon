@@ -48,6 +48,12 @@ export enum Motion
 	// places). It is never merged or moved: writing it again costs less than a register held across a loop, and the backend
 	// reads a constant operand as an immediate. A reader that leaves a loop takes a copy of it along.
 	constant
+	// address gives the address of an element from its operands, which every target folds into the memory operand of the
+	// access that reads it (foldsIntoAccess). Like a constant it is never merged or moved: kept for a second access, it is a
+	// register held across what runs between, while made again at each access it costs nothing. A reader that leaves a loop
+	// takes a copy of it along where its operands do not change in the loop, and a read through it is keyed by its
+	// computation (cse.maxon).
+	address
 	// pure gives a value from its operands alone, and cannot fail or fault.
 	pure
 	// divides is pure but faults on a divisor of 0, which a guard before it rules out.
@@ -78,6 +84,7 @@ export function motionOf(x ir.Instr) returns Motion
 		opGlobalAddr or
 		opCodeAddress gives Motion.constant
 		opBodyAddress gives Motion.constant
+		opElemAddrAt gives Motion.address
 		opLoadParam or
 		opFieldAddr or
 		opCmp or
@@ -91,7 +98,6 @@ export function motionOf(x ir.Instr) returns Motion
 		opStrBytes or
 		opStrWord or
 		opStrMake or
-		opElemAddrAt or
 		opTrailingZeros or
 		opByteSwap or
 		opRotateLeft or
@@ -244,6 +250,37 @@ end 'definingOp'
 export function keyed(m Motion) returns bool
 	return m == Motion.pure or m == Motion.divides or m == Motion.check or m == Motion.read
 end 'keyed'
+
+// foldsIntoAccess is whether instruction k of f is an address that instruction selection folds into the memory operand of
+// the access that reads it: an element's address, or a sum of a register and a constant that only the access right after
+// it reads, which the access takes as its displacement. Made again at each access it costs nothing, and merged or moved it
+// holds a register across what runs between. It follows isel.maxon's Selector.fuses, which decides the fold: a change to
+// either changes both. flow describes f, and reads is how many times f reads each register.
+export function foldsIntoAccess(f ir.IrFunction, flow ir.Flow, reads Array with Count, k Count) returns bool
+	let x = f.instrAt(k)
+	if x.op == ir.Opcode.opElemAddrAt then return true
+	if x.op != ir.Opcode.opBin or ir.binOp(x) != ir.BinOp.binAdd or ir.binHasFail(x) then return false
+	if not definedByConstant(f, defs: flow.defs, r: ir.binRight(x)) and not definedByConstant(f, defs: flow.defs, r: ir.binLeft(x)) 'variable'
+		return false
+	end 'variable'
+	let dst = ir.regIndex(x.dst)
+	let next = table.successor(k)
+	if table.itemAt(reads, at: dst) != 1 or not flow.defs.definedAt(dst) or next >= flow.segEndAt(flow.defs.segAt(dst)) then return false
+	let access = f.instrAt(next)
+	if access.op == ir.Opcode.opVecLoad then return ir.vecLoadAddr(access) == x.dst
+	if access.op == ir.Opcode.opVecStore then return ir.vecStoreAddr(access) == x.dst
+	if access.op == ir.Opcode.opLoadAt then return ir.loadAtAddr(access) == x.dst
+	if access.op == ir.Opcode.opStoreAt then return ir.storeAtAddr(access) == x.dst
+	return false
+end 'foldsIntoAccess'
+
+// definedByConstant is whether an instruction of f whose motion is constant defines r. defs is where f defines each
+// register.
+function definedByConstant(f ir.IrFunction, defs ir.Defs, r ir.Reg) returns bool
+	let at = defs.instrAt(ir.regIndex(r))
+	if at == ir.noDef then return false
+	return motionOf(f.instrAt(at as Count)) == Motion.constant
+end 'definedByConstant'
 
 // boxWritePlace is, for x, a clobber of f, that writes only the box of the array it is given and its buffer (a word
 // written, a push, an insert, a reservation of room), the place that box was read from; or noReg, for any other x or a box
