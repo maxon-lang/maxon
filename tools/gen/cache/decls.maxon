@@ -68,11 +68,11 @@ export type World
 		return World{decls: Decls.create(0), index: DeclIndex.create()}
 	end 'new'
 
-	// find is the place of the declaration of module named name, or notFound.
-	function find(module String, name String) returns Count
+	// find is the place of the declaration of module named name, none where module declares no such name.
+	function find(module String, name String) returns Option with Count
 		let key = "{module}.{name}"
-		if not index.contains(key) then return notFound
-		return try index.get(key) otherwise panic("cache: a declaration the index holds has no place")
+		if not index.contains(key) then return Option.none
+		return Option.some(try index.get(key) otherwise panic("cache: a declaration the index holds has no place"))
 	end 'find'
 
 	function at(d Count) returns Decl
@@ -81,18 +81,14 @@ export type World
 
 	// add adds a declaration, which its module must not declare already.
 	function add(mutates self, consumes d Decl) throws Problem
-		let prev = find(d.module, name: d.name)
-		if prev != notFound 'twice'
-			let p = at(prev)
-			throw Problem.declaredTwice(d.file.clone(), line: d.line, module: d.module.clone(), name: d.name.clone(), prevFile: p.file.clone(), prevLine: p.line)
+		match find(d.module, name: d.name) 'twice'
+			some(prev) then throw Problem.declaredTwice(d.file.clone(), line: d.line, module: d.module.clone(), name: d.name.clone(), prevFile: at(prev).file.clone(), prevLine: at(prev).line)
+			none then break
 		end 'twice'
 		index.upsert("{d.module}.{d.name}", value: decls.count())
 		decls.push(d)
 	end 'add'
 end 'World'
-
-// notFound is the place of no declaration.
-let notFound = 18446744073709551615 as Count
 
 let exportWord = "export "
 

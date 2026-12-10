@@ -156,10 +156,10 @@ function isLetter(c Byte) returns bool
 	return ascii.isLower(c) or ascii.isUpper(c)
 end 'isLetter'
 
-// indexOf is where the first sep is in text, or -1.
-function indexOf(text String, sep String) returns FullRangeInt
-	let at = try text.findFirst(sep) otherwise return -1
-	return try at.bytePos() as FullRangeInt otherwise panic("rule: a text past a word")
+// indexOf is where the first sep is in text, none where text holds none.
+function indexOf(text String, sep String) returns Option with Count
+	let at = try text.findFirst(sep) otherwise return Option.none
+	return Option.some(at.bytePos())
 end 'indexOf'
 
 // splitBytes are the pieces of text that sep, one byte, separates, as Go's strings.Split gives them.
@@ -196,8 +196,10 @@ function parseRules(file String, src String) returns Rules throws Problem
 	var line = 0 as Count
 	for (i, raw) in splitBytes(src.replace("\r\n", with: "\n"), sep: 10 as Byte).enumerated() 'lines'
 		var l = raw.clone()
-		let c = indexOf(l, sep: commentMark)
-		if c >= 0 then l = l.sliceBytes(0, endPos: c as Count).clone()
+		match indexOf(l, sep: commentMark) 'comment'
+			some(c) then l = l.sliceBytes(0, endPos: c).clone()
+			none then break
+		end 'comment'
 		l = tsv.trimmed(l)
 		if l == "" then continue 'lines'
 		if l.startsWith(andMark) or l.startsWith(arrow) 'goesOn'
@@ -215,16 +217,15 @@ end 'parseRules'
 
 function parseRule(file String, line Count, text String) returns Rule throws Problem
 	var r = Rule.make(file.clone(), line: line, text: text.clone())
-	let at = indexOf(text, sep: arrow)
-	if at < 0 then throw r.fail("a rule is a pattern, {arrow} and what it is rewritten to")
-	let lhs = text.sliceBytes(0, endPos: at as Count).clone()
-	let rhs = text.sliceBytes(at as Count + arrow.byteLength(), endPos: text.byteLength()).clone()
+	let found = indexOf(text, sep: arrow)
+	if not found.isSome() then throw r.fail("a rule is a pattern, {arrow} and what it is rewritten to")
+	let at = found.unwrap()
+	let lhs = text.sliceBytes(0, endPos: at).clone()
+	let rhs = text.sliceBytes(try at + arrow.byteLength() otherwise panic("rule: a place past a Count"), endPos: text.byteLength()).clone()
 	var pattern = lhs.clone()
-	let andAt = indexOf(lhs, sep: andMark)
-	if andAt >= 0 'cond'
-		pattern = lhs.sliceBytes(0, endPos: andAt as Count).clone()
-		r.cond = tsv.trimmed(lhs.sliceBytes(andAt as Count + andMark.byteLength(), endPos: lhs.byteLength()))
-		if r.cond == "" then throw r.fail("{andMark} is followed by no condition")
+	match indexOf(lhs, sep: andMark) 'cond'
+		some(andAt) then pattern = try conditioned(r, lhs: lhs, andAt: andAt)
+		none then break
 	end 'cond'
 	var matches = try parseTerms(r, s: pattern)
 	if matches.count() != 1 then throw r.fail("a rule matches one operation, and this pattern is {matches.count()} terms")
@@ -233,6 +234,13 @@ function parseRule(file String, line Count, text String) returns Rule throws Pro
 	if r.results.count() == 0 then throw r.fail("{arrow} is followed by nothing to rewrite to")
 	return r
 end 'parseRule'
+
+// conditioned is the pattern of a rule's left side lhs, whose condition after the && at andAt it gives r.
+function conditioned(mutates r Rule, lhs String, andAt Count) returns String throws Problem
+	r.cond = tsv.trimmed(lhs.sliceBytes(try andAt + andMark.byteLength() otherwise panic("rule: a place past a Count"), endPos: lhs.byteLength()))
+	if r.cond == "" then throw r.fail("{andMark} is followed by no condition")
+	return lhs.sliceBytes(0, endPos: andAt).clone()
+end 'conditioned'
 
 // TokenKind is what a piece of a pattern is: one of ( ) : as itself, a word, or a bracket and what it holds.
 enum TokenKind

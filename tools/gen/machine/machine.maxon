@@ -97,8 +97,13 @@ function formIDs(machines InstructionSets) returns MachineForms throws MachineEr
 		if i > 0 and base / isa.formRange <= lastRange then throw MachineError.refused("{m.name}: the instruction sets are not in the order of their FormIDs")
 		lastRange = base / isa.formRange
 		for role in isa.NamedRole.allCases 'roles'
-			let name = m.named.form(role)
-			if (isa.isRequired(role) or name != "") and not hasForm(m, name: name) then throw MachineError.refused("{m.name}: {name} is no form of its")
+			let named = m.named.form(role)
+			if not named.isSome() 'unnamed'
+				if isa.isRequired(role) then throw MachineError.refused("{m.name}: its named rows name no form for {role.name}")
+				continue 'roles'
+			end 'unnamed'
+			let name = named.unwrap()
+			if not hasForm(m, name: name) then throw MachineError.refused("{m.name}: {name} is no form of its")
 		end 'roles'
 		for (j, f) in m.forms.enumerated() 'forms'
 			if f.vexTwin != "" and not hasForm(m, name: f.vexTwin) then throw MachineError.refused("{m.name}: {f.vexTwin}, the VEX twin of {f.name}, is no form of its")
@@ -126,6 +131,14 @@ function formID(m isa.InstructionSet, name String) returns Count
 	panic("machine: {name} is no form of {m.name}")
 end 'formID'
 
+// requiredForm is the form of a role that every instruction set names, which formIDs holds each to.
+function requiredForm(n isa.Named, role isa.NamedRole) returns String
+	return match consumes n.form(role) 'named'
+		some(f) gives f
+		none panic("machine: no form for the required role {role.name}, which formIDs refuses")
+	end 'named'
+end 'requiredForm'
+
 // flag is a yes or no as a digit.
 function flag(b bool) returns Count
 	if b then return 1
@@ -146,11 +159,11 @@ function columnOf(i Count, f isa.Form, n isa.Named) returns Count
 	if i == 9 then return flag(f.readsFlags)
 	if i == 10 then return flag(f.readsMemory)
 	if i == 11 then return flag(f.writesMemory)
-	if i == 12 then return flag(f.name == n.form(isa.NamedRole.jump))
-	if i == 13 then return flag(f.name == n.form(isa.NamedRole.trap))
-	if i == 14 then return flag(f.name == n.form(isa.NamedRole.tableJump))
-	if i == 15 then return flag(f.name == n.form(isa.NamedRole.kernel))
-	if i == 16 then return flag(f.name == n.form(isa.NamedRole.xorGeneral) or f.name == n.form(isa.NamedRole.xorVector) or (n.form(isa.NamedRole.xorVectorVex) != "" and f.name == n.form(isa.NamedRole.xorVectorVex)) or (n.form(isa.NamedRole.xorVectorWide) != "" and f.name == n.form(isa.NamedRole.xorVectorWide)))
+	if i == 12 then return flag(n.names(isa.NamedRole.jump, given: f.name))
+	if i == 13 then return flag(n.names(isa.NamedRole.trap, given: f.name))
+	if i == 14 then return flag(n.names(isa.NamedRole.tableJump, given: f.name))
+	if i == 15 then return flag(n.names(isa.NamedRole.kernel, given: f.name))
+	if i == 16 then return flag(n.names(isa.NamedRole.xorGeneral, given: f.name) or n.names(isa.NamedRole.xorVector, given: f.name) or n.names(isa.NamedRole.xorVectorVex, given: f.name) or n.names(isa.NamedRole.xorVectorWide, given: f.name))
 	if i == 17 then return flag(f.vexTwin != "")
 	if i == 18 then return flag(f.wideTwin != "")
 	return f.vectorOperands
@@ -296,17 +309,17 @@ function generateFrom(targets target.MachineTargets, machines InstructionSets) r
 	b = "{b}function classForm(class RegClass, general FormID, vector FormID) returns FormID\n\treturn match class 'class'\n\t\tgpr gives general\n\t\txmm gives vector\n\tend 'class'\nend 'classForm'\n\n"
 	b = archStart(b, name: "jumpForm", doc: "the form of an architecture that goes along an edge unconditionally", params: "", ty: "FormID")
 	for m in machines 'jump'
-		b = "{b}\t\t{m.name} gives {formID(m, name: m.named.form(isa.NamedRole.jump))}\n"
+		b = "{b}\t\t{m.name} gives {formID(m, name: requiredForm(m.named, role: isa.NamedRole.jump))}\n"
 	end 'jump'
 	b = archEnd(b, name: "jumpForm")
 	b = archStart(b, name: "exclusiveOrForm", doc: "the exclusive or of two registers of a class of an architecture, three of which exchange two registers", params: ", class RegClass", ty: "FormID")
 	for m in machines 'xor'
-		b = "{b}\t\t{m.name} gives classForm(class, general: {formID(m, name: m.named.form(isa.NamedRole.xorGeneral))}, vector: {formID(m, name: m.named.form(isa.NamedRole.xorVector))})\n"
+		b = "{b}\t\t{m.name} gives classForm(class, general: {formID(m, name: requiredForm(m.named, role: isa.NamedRole.xorGeneral))}, vector: {formID(m, name: requiredForm(m.named, role: isa.NamedRole.xorVector))})\n"
 	end 'xor'
 	b = archEnd(b, name: "exclusiveOrForm")
 	b = archStart(b, name: "classMoveForm", doc: "the form of an architecture that moves the bits of a word into a register of the class into from one of the other", params: ", into RegClass", ty: "FormID")
 	for m in machines 'move'
-		b = "{b}\t\t{m.name} gives classForm(into, general: {formID(m, name: m.named.form(isa.NamedRole.toGeneral))}, vector: {formID(m, name: m.named.form(isa.NamedRole.toVector))})\n"
+		b = "{b}\t\t{m.name} gives classForm(into, general: {formID(m, name: requiredForm(m.named, role: isa.NamedRole.toGeneral))}, vector: {formID(m, name: requiredForm(m.named, role: isa.NamedRole.toVector))})\n"
 	end 'move'
 	b = archEnd(b, name: "classMoveForm")
 	b = archStart(b, name: "firstVectorOf", doc: "the number in an architecture's register file of its first vector register, after the general ones", params: "", ty: "Count")

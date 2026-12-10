@@ -82,12 +82,12 @@ function maxonConv(conv String) returns String
 	return "Convention.conv{output.upperFirst(conv)}"
 end 'maxonConv'
 
-// primMaxon is the Maxon expression of a prim of the table, or empty for a name that is no prim.
-function primMaxon(t Types, name String) returns String
+// primMaxon is the Maxon expression of a prim of the table, none for a name that is no prim.
+function primMaxon(t Types, name String) returns Option with String
 	for p in t.prims 'prims'
-		if p.key == name then return p.maxon.clone()
+		if p.key == name then return Option.some(p.maxon.clone())
 	end 'prims'
-	return ""
+	return Option.none
 end 'primMaxon'
 
 // Scope is what a type in a row's signature may name besides the table's types: the owner's parameters and Self, the row's
@@ -121,8 +121,10 @@ function tyOf(mutates m Body, t Types, scope Scope, ty TypeExpr) returns String
 	for (i, p) in ownerParams(t, name: scope.owner).enumerated() 'params'
 		if p == ty.name then return ownerParam(m, t: t, owner: scope.owner, i: i as Count)
 	end 'params'
-	let prim = primMaxon(t, name: ty.name)
-	if prim != "" then return prim
+	match consumes primMaxon(t, name: ty.name) 'prim'
+		some(prim) then return prim
+		none then break
+	end 'prim'
 	if ty.args.count() == 1 'one'
 		let arg = tyOf(m, t: t, scope: scope, ty: ty.args.first())
 		let v = m.fresh("ty")
@@ -149,7 +151,7 @@ end 'tyOf'
 // heldOrder is the type arguments of an instance of the type name in the order its instance holds them: a keyed table's
 // element before its key, which a program writes first.
 function heldOrder(t Types, name String, args TypeExprs) returns TypeExprs
-	if keyedParam(t, owner: name) == "" or args.count() != 2 then return args.clone()
+	if not keyedParam(t, owner: name).isSome() or args.count() != 2 then return args.clone()
 	var out = TypeExprs.create(0)
 	out.push(args.last().clone())
 	out.push(args.first().clone())

@@ -104,14 +104,22 @@ typealias FactorGroups = Array with FactorGroup
 
 typealias StringLists = Array with StringArray
 
-// Arms are the alternatives of a choice: the lookahead of each, and its predicate, empty where it has none.
+typealias Predicates = Array with (Option with String)
+
+// Arms are the alternatives of a choice: the lookahead of each, and its predicate, none where it has none.
 type Arms
 	var las as Rows
-	var preds as StringArray
+	var preds as Predicates
 
 	static function empty() returns Arms
-		return Arms{las: Rows.create(0), preds: StringArray.create(0)}
+		return Arms{las: Rows.create(0), preds: Predicates.create(0)}
 	end 'empty'
+
+	// add adds an arm of the lookahead la, entered only where its predicate pred holds, if it has one.
+	function add(mutates self, consumes la Ids, consumes pred Option with String)
+		las.push(la)
+		preds.push(pred)
+	end 'add'
 end 'Arms'
 
 // Labelled is the node that a labelled alternative builds, where it stores what it parses, and the lists it collects.
@@ -253,8 +261,7 @@ type Pgen
 
 	// addArm adds the alternative alt, followed by c, to a choice's arms.
 	function addArm(mutates arms Arms, alt Count, c Cont)
-		arms.las.push(a.lookahead(m, elems: m.g.alt(alt).elems, c: c))
-		arms.preds.push(predicateAt(m.g, alt: alt, at: leadPredicate))
+		arms.add(a.lookahead(m, elems: m.g.alt(alt).elems, c: c), pred: predicateAt(m.g, alt: alt, at: leadPredicate))
 	end 'addArm'
 
 	// choiceStart begins a decision between arms, the arm i entered only where its predicate holds, if it has one; an arm
@@ -277,7 +284,7 @@ type Pgen
 	function choiceArm(mutates self, arms Arms, i Count)
 		let rest = try arms.las.slice(plusOne(i), endIndex: arms.las.count()).toArray() otherwise panic("grammargen: no alternative {i}")
 		var test = test(try arms.las.get(i) otherwise panic("grammargen: no alternative {i}"), later: rest)
-		if predicated(arms.preds, i: i) then test = and(test, b: predicate(try arms.preds.get(i) otherwise panic("grammargen: no predicate {i}")))
+		test = guarded(test, pred: try arms.preds.get(i) otherwise panic("grammargen: no predicate {i}"))
 		if i == 0 'first'
 			ifOpen(test)
 		end 'first' else 'later'
@@ -323,8 +330,7 @@ type Pgen
 		let entered = test(enter, later: exits)
 		let el = m.g.elem(e).copy()
 		if el.kind == ElemKind.group and el.group.count() == 1 'onePredicate'
-			let p = predicateAt(m.g, alt: el.group.get(0), at: leadPredicate)
-			if p != "" then return and(entered, b: predicate(p))
+			return guarded(entered, pred: predicateAt(m.g, alt: el.group.get(0), at: leadPredicate))
 		end 'onePredicate'
 		if el.kind == ElemKind.group and el.group.count() > 1 and anyPredicate(m.g, alts: el.group) 'predicated'
 			// The group is entered where one of its alternatives would be: an alternative that starts with a predicate only
@@ -334,8 +340,7 @@ type Pgen
 				let elems = m.g.alt(alt).elems.clone()
 				let starred = starOf(e)
 				var t = test(a.lookahead(m, elems: elems, c: c.withRest(starred)), later: exits)
-				let p = predicateAt(m.g, alt: alt, at: leadPredicate)
-				if p != "" then t = and(t, b: predicate(p))
+				t = guarded(t, pred: predicateAt(m.g, alt: alt, at: leadPredicate))
 				parts.push(Cond.make(t, compound: true))
 			end 'alts'
 			return joinConds(parts, op: " or ")
@@ -898,8 +903,7 @@ type Pgen
 			for member in (try groups.get(g) otherwise panic("grammargen: no group {g}")).members 'members'
 				la = union(la, b: a.lookahead(m, elems: m.g.alt(try alts.get(member) otherwise panic("grammargen: no alternative {member}")).elems, c: c))
 			end 'members'
-			arms.las.push(la)
-			arms.preds.push("")
+			arms.add(la, pred: Option.none)
 		end 'alts'
 		let setName = m.set(s).name.clone()
 		funcOpen(parseFunc(m.g, rule: r), params: StringArray.create(0), ret: setType(s))
@@ -915,7 +919,7 @@ type Pgen
 				for member in members 'rest'
 					let ref = passThroughRule(m, alt: try alts.get(member) otherwise panic("grammargen: no alternative {member}"))
 					let elems = m.g.alt(try m.g.rule(ref).alts.get(0) otherwise panic("grammargen: a rule of no alternatives")).elems.clone()
-					rest.las.push(a.lookahead(m, elems: (try elems.slice(1, endIndex: elems.count()) otherwise panic("grammargen: a node of nothing")).toArray(), c: Cont.of(ref)))
+					rest.add(a.lookahead(m, elems: (try elems.slice(1, endIndex: elems.count()) otherwise panic("grammargen: a node of nothing")).toArray(), c: Cont.of(ref)), pred: Option.none)
 				end 'rest'
 				let restDesc = try choiceStart(rest, line: m.g.rule(r).line, desc: "")
 				for (k, member) in members.enumerated() 'restArms'
@@ -1033,8 +1037,8 @@ type Pgen
 			let terms = try tailTerms.get(i) otherwise panic("grammargen: no tail {i}")
 			var test = atAny(terms)
 			let guard = predicateAt(m.g, alt: alt, at: tailGuard)
-			if guard != "" 'guarded'
-				test = and(test, b: predicate(guard))
+			if guard.isSome() 'guarded'
+				test = guarded(test, pred: guard)
 				loopParts.push(Cond.make(test.clone(), compound: true))
 			end 'guarded' else 'free'
 				free.append(terms.clone())
@@ -1349,9 +1353,17 @@ function predicate(name String) returns String
 	return "p.{name}()"
 end 'predicate'
 
-function predicated(preds StringArray, i Count) returns bool
-	return i < preds.count() and preds.get(i) != ""
+function predicated(preds Predicates, i Count) returns bool
+	return (try preds.get(i) otherwise panic("grammargen: no predicate {i}")).isSome()
 end 'predicated'
+
+// guarded is test, and the predicate pred where there is one.
+function guarded(test String, pred Option with String) returns String
+	return match pred 'pred'
+		some(p) gives and(test, b: predicate(p))
+		none gives test.clone()
+	end 'pred'
+end 'guarded'
 
 // joinConds joins conditions with op, parenthesizing each that joins two tests when there is more than one.
 function joinConds(parts Conds, op String) returns String
@@ -1387,16 +1399,16 @@ let leadPredicate = 0 as Count
 // tailGuard is where a tail's guard stands, after its left operand and its operator: the tail is entered only where it holds.
 let tailGuard = 2 as Count
 
-// predicateAt is the hand-written predicate at the element at of an alternative, or "", the parser's test of no predicate.
-function predicateAt(g Grammar, alt Count, at Count) returns String
+// predicateAt is the hand-written predicate at the element at of an alternative, none where it has none.
+function predicateAt(g Grammar, alt Count, at Count) returns Option with String
 	let elems = g.alt(alt).elems.clone()
-	if elems.count() > at and g.elem(elems.get(at)).kind == ElemKind.predicate then return g.elem(elems.get(at)).text.clone()
-	return ""
+	if elems.count() > at and g.elem(elems.get(at)).kind == ElemKind.predicate then return Option.some(g.elem(elems.get(at)).text.clone())
+	return Option.none
 end 'predicateAt'
 
 function anyPredicate(g Grammar, alts Ids) returns bool
 	for alt in alts 'alts'
-		if predicateAt(g, alt: alt, at: leadPredicate) != "" then return true
+		if predicateAt(g, alt: alt, at: leadPredicate).isSome() then return true
 	end 'alts'
 	return false
 end 'anyPredicate'
