@@ -28,9 +28,11 @@ function endsInEndlessLoop(c Checker, tree ast.Tree, body diag.U32) returns bool
 end 'endsInEndlessLoop'
 
 // keywordTerminator is the word that ends a block by being written as a statement: no statement after it runs, whatever
-// follows. A call of a function that never returns, or a statement that ends on every path, does not count: those are not
-// named by a keyword at the start of the statement.
-function keywordTerminator(tree ast.Tree, s ast.NodeID) returns Option with String
+// follows. A call of a built-in row that never comes back counts, written `Owner.name`. A call of a function that never
+// returns, or a statement that ends on every path, does not count: those are not named by a keyword at the start of the
+// statement.
+function keywordTerminator(p ast.Project, ms ast.ModuleState, s ast.NodeID) returns Option with String
+	let tree = ms.tree()
 	let k = tree.kindOf(s)
 	if k == ast.NodeKind.returnStmt then return Option.some("return")
 	if k == ast.NodeKind.throwStmt then return Option.some("throw")
@@ -39,16 +41,19 @@ function keywordTerminator(tree ast.Tree, s ast.NodeID) returns Option with Stri
 	if k == ast.NodeKind.exprStmt and tree.kindOf(ast.exprStmtE(tree, id: s)) == ast.NodeKind.panicExpr 'panic'
 		return Option.some("panic")
 	end 'panic'
-	if k == ast.NodeKind.exprStmt and ast.exitsProcess(tree, e: ast.exprStmtE(tree, id: s)) 'exit'
-		return Option.some("Process.exit")
-	end 'exit'
-	return Option.none
+	if k != ast.NodeKind.exprStmt then return Option.none
+	let callee = ast.memberCallee(tree, call: ast.exprStmtE(tree, id: s))
+	if not callee.isSome() then return Option.none
+	let member = callee.unwrap()
+	let row = builtinStatic(p, ms: ms, member: member)
+	if row == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: row).facts.diverges then return Option.none
+	return Option.some("{ast.nameExprName(tree, id: ast.memberExprObj(tree, id: member))}.{ast.memberExprName(tree, id: member)}")
 end 'keywordTerminator'
 
 // failUnreachable reports the statement that follows a keyword terminator, where the code after it starts.
-function failUnreachable(mutates c Checker, tree ast.Tree, body diag.U32, index Count, mutates errs diag.ErrorList)
-	match consumes keywordTerminator(tree, s: tree.listAt(body, index: index) as ast.NodeID) 'terminator'
-		some(word) then failAfter(c, tree: tree, next: tree.listAt(body, index: table.successor(index)) as ast.NodeID, word: word, errs: errs)
+function failUnreachable(mutates c Checker, p ast.Project, ms ast.ModuleState, body diag.U32, index Count, mutates errs diag.ErrorList)
+	match consumes keywordTerminator(p, ms: ms, s: ms.tree().listAt(body, index: index) as ast.NodeID) 'terminator'
+		some(word) then failAfter(c, tree: ms.tree(), next: ms.tree().listAt(body, index: table.successor(index)) as ast.NodeID, word: word, errs: errs)
 		none then break
 	end 'terminator'
 end 'failUnreachable'
@@ -76,7 +81,7 @@ function checkStmts(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 			if haltsBody(c, errs: errs, mark: seen) then break 'each'
 			seen = errs.count()
 		end 'failed'
-		if (i + 1) < count then failUnreachable(c, tree: ms.tree(), body: body, index: i, errs: errs)
+		if (i + 1) < count then failUnreachable(c, p: p, ms: ms, body: body, index: i, errs: errs)
 		c.dead = outer or i >= live
 		c.soleStatement = count == 1 and body != c.functionBody
 		let s = ms.tree().listAt(body, index: i) as ast.NodeID

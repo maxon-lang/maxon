@@ -1087,22 +1087,55 @@ end 'requireSystemReach'
 function emitSyscall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	requireSystemReach(sel.system, fn: fn, ins: ins, call: HostCall.kernel)
 	let start = ir.syscallArgsStart(ins)
-	let count = ir.syscallArgsCount(ins)
-	let words = table.predecessor(count)
+	emitKernelCall(sel, fn: fn, ins: ins, number: argAt(fn, start: start, index: 0), first: table.successor(start), words: table.predecessor(ir.syscallArgsCount(ins)))
+end 'emitSyscall'
+
+// emitExitProcess ends the process with the code by the system's exit (systemExit), the entry stub's exit.
+function emitExitProcess(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let start = ir.exitProcessCodeStart(ins)
+	let count = ir.exitProcessCodeCount(ins)
+	match systemExit(sel.arch, system: sel.system) 'exit'
+		imported(name) then emitImportCall(sel, fn: fn, ins: ins, name: name, start: start, count: count)
+		kernel(number) then emitKernelExit(sel, fn: fn, ins: ins, number: number, start: start, count: count)
+	end 'exit'
+end 'emitExitProcess'
+
+// emitCallImport calls the library function that the runtime names, with its words.
+function emitCallImport(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	requireSystemReach(sel.system, fn: fn, ins: ins, call: HostCall.byName)
+	emitImportCall(sel, fn: fn, ins: ins, name: ir.callImportName(fn, x: ins), start: ir.callImportArgsStart(ins), count: ir.callImportArgsCount(ins))
+end 'emitCallImport'
+
+// emitImportCall calls the library function of a name with the count words of the pool from start, by the host convention.
+function emitImportCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, name String, start Count, count Count)
+	let slot = sel.mir.addSymbol(name)
+	match sel.arch 'arch'
+		x64 then emitHostCall(sel, fn: fn, ins: ins, start: start, count: count, form: X64Form.callRip, code: noMReg, ref: MRef.importSlot, aux: slot)
+		arm64 then emitArm64ImportCall(sel, fn: fn, ins: ins, name: name, slot: slot, start: start, count: count)
+	end 'arch'
+end 'emitImportCall'
+
+// emitKernelExit makes the system call of a constant number with the count words of the pool from start.
+function emitKernelExit(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, number FullRangeInt, start Count, count Count)
+	let word = sel.constant(number)
+	emitKernelCall(sel, fn: fn, ins: ins, number: word, first: start, words: count)
+end 'emitKernelExit'
+
+// emitKernelCall makes the system call of the number with the words of the pool from first, and gives its result.
+function emitKernelCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, number MReg, first Count, words Count)
 	if words > conventionArgCount(sel.arch, kind: ConventionKind.syscall, system: sel.system) 'many'
 		panic("backend: a system call of more words than the system call convention has registers for")
 	end 'many'
-	let first = table.successor(start)
 	for i in 0 upto words 'registers'
 		sel.copy(physOfCount(conventionArg(sel.arch, kind: ConventionKind.syscall, system: sel.system, index: i) as Count), src: argAt(fn, start: first, index: i))
 	end 'registers'
-	let number = syscallNumber(sel.arch, system: sel.system)
-	sel.copy(physOfCount(number as Count), src: argAt(fn, start: start, index: 0))
-	let reads = wordArgRegs(sel.arch, kind: ConventionKind.syscall, system: sel.system, count: words) or regBit(number)
+	let numberReg = syscallNumber(sel.arch, system: sel.system)
+	sel.copy(physOfCount(numberReg as Count), src: number)
+	let reads = wordArgRegs(sel.arch, kind: ConventionKind.syscall, system: sel.system, count: words) or regBit(numberReg)
 	sel.emit(newMachineCall(kernelCallForm(sel.arch), a: noMReg, ref: MRef.none, aux: 0, argRegs: reads))
 	let result = physOfCount(conventionResult(sel.arch, kind: ConventionKind.syscall, system: sel.system) as Count)
 	if ins.dst != ir.noReg then sel.copy(vregOf(ins.dst), src: result)
-end 'emitSyscall'
+end 'emitKernelCall'
 
 // emitShift shifts by a count that is not negative. A count past the word gives what every bit leaving gives: 0, or the
 // sign for a signed right shift. A checked left shift goes to its failure block when a bit that is not 0, or the sign,

@@ -210,17 +210,51 @@ end 'compileProject'
 // runtimeFor puts the runtime in p and gives its code, checked and compiled, for a compile of the project at path that makes an
 // executable at output, or code that is linked with nothing (Options.generatesCode); a compile that makes neither, or that is
 // of the runtime's own directory, has nothing to link with.
-function runtimeFor(mutates p ast.Project, path String, output String, options Options, mutates errs diag.ErrorList) returns frozen with backend.UnitList
+function runtimeFor(mutates p ast.Project, path String, output String, options Options, mutates errs diag.ErrorList) returns frozen with Ready
 	if (output != "" or options.generatesCode) and not project.isRuntimeDirectory(p.home, path: path) 'runtime'
 		return freeze(prepareRuntime(p, options: options, errs: errs))
 	end 'runtime'
-	return noReadyUnits()
+	return Ready.none()
 end 'runtimeFor'
 
-// noReadyUnits is what a compile that links with nothing made before is given to link with.
+// Ready is what a compile takes from the compiles before it: the units it links with, and the runtime's products where the
+// runtime's compile made the reports of every function (freshReports), which the program's reports write first.
+type Ready
+	var units as frozen with backend.UnitList
+	var reported as Known
+
+	static function make(consumes units frozen with backend.UnitList, consumes reported Known) returns Ready
+		return Ready{units: units, reported: reported}
+	end 'make'
+
+	// linking is what a compile that reports none of the earlier compiles' functions links with.
+	static function linking(consumes units frozen with backend.UnitList) returns frozen with Ready
+		return freeze(Ready.make(units, reported: Known.create(0)))
+	end 'linking'
+
+	// none is what a compile that links with nothing made before is given.
+	static function none() returns frozen with Ready
+		return Ready.linking(noReadyUnits())
+	end 'none'
+end 'Ready'
+
+// noReadyUnits are the units of a compile that links with nothing made before.
 function noReadyUnits() returns frozen with backend.UnitList
 	return freeze(backend.UnitList.create(0))
 end 'noReadyUnits'
+
+// freshReports are whether options ask for a report of every function, --emit-ir or --explain-inline, which only a module
+// compiled in this run gives: no module of the run, the runtime's and the library's included, comes from the build cache.
+function freshReports(options Options) returns bool
+	return options.emitIr or options.explainsInline
+end 'freshReports'
+
+// carryFreshReports gives into, the options of the runtime's or the library's compile, the reports of every function that
+// from asks (freshReports).
+function carryFreshReports(mutates into Options, from Options)
+	into.emitIr = from.emitIr
+	into.explainsInline = from.explainsInline
+end 'carryFreshReports'
 
 // SharedRuntime is the runtime of a run of many compiles: its project alone, checked, and its code, made once and frozen, so
 // that compiles at once read them and none waits for another. Each compile adds its program to a copy of the project and
@@ -257,10 +291,11 @@ type SharedRuntime
 	// the library's IR where options.keepsLowered does too.
 	static function prepare(options Options, mutates errs diag.ErrorList) returns SharedRuntime
 		var p = projectFor(options)
-		let ready = prepareRuntime(p, options: options, errs: errs)
+		let prepared = prepareRuntime(p, options: options, errs: errs)
+		let ready = share(prepared.units)
 		ast.dropBody(p, module: runtimeModule)
 		var library = copyOfProject(p)
-		var libraryReady = ready.clone()
+		var libraryReady = thaw(ready)
 		var libraryFunctions = backend.FunctionLists.create(0)
 		let shares = options.sharesLibrary and errs.count() == 0 and prepareLibrary(library, ready: libraryReady, functions: libraryFunctions, options: options)
 		if not shares 'unshared'
@@ -268,7 +303,7 @@ type SharedRuntime
 			libraryReady = backend.UnitList.create(0)
 			libraryFunctions = backend.FunctionLists.create(0)
 		end 'unshared'
-		return SharedRuntime{p: freeze(p), ready: freeze(ready), cacheDir: options.cacheDir.clone(), compiler: options.compiler.clone(), library: freeze(library), libraryReady: freeze(libraryReady), libraryFunctions: freeze(libraryFunctions), sharesLibrary: shares, keepsLibraryFunctions: shares and options.keepsLowered, verifiesIr: options.verifyIr}
+		return SharedRuntime{p: freeze(p), ready: ready, cacheDir: options.cacheDir.clone(), compiler: options.compiler.clone(), library: freeze(library), libraryReady: freeze(libraryReady), libraryFunctions: freeze(libraryFunctions), sharesLibrary: shares, keepsLibraryFunctions: shares and options.keepsLowered, verifiesIr: options.verifyIr}
 	end 'prepare'
 
 	// none is the runtime of a run that compiles no executable: nothing is loaded or checked.
@@ -300,9 +335,9 @@ type SharedRuntime
 	end 'projectForProgram'
 
 	// readyFor is the code that a program compiled on projectForProgram(options) is linked with.
-	function readyFor(options Options) returns frozen with backend.UnitList
-		if options.sharesLibrary then return share(libraryReady)
-		return share(ready)
+	function readyFor(options Options) returns frozen with Ready
+		if options.sharesLibrary then return Ready.linking(share(libraryReady))
+		return Ready.linking(share(ready))
 	end 'readyFor'
 
 	// withLibraryFunctions is compiled with the IR of the library's modules before its own, as the interpreter runs a program
@@ -337,7 +372,7 @@ function prepareLibrary(mutates p ast.Project, mutates ready backend.UnitList, m
 		some(found) gives found
 		none gives project.SourceFiles.disk()
 	end 'discovered'
-	var run = runStages(p, from: Stage.parse, memory: memory, compiled: ast.CompiledSet.from(first, count: p.modules.count()), goal: Goal.units, makesProgram: false, output: "", options: libraryOptionsOf(options), ready: freeze(ready.clone()), errs: errs)
+	var run = runStages(p, from: Stage.parse, memory: memory, compiled: ast.CompiledSet.from(first, count: p.modules.count()), goal: Goal.units, makesProgram: false, output: "", options: libraryOptionsOf(options), ready: Ready.linking(freeze(ready.clone())), errs: errs)
 	if errs.count() > 0 then return false
 	let generated = run.generated()
 	if options.keepsLowered then functions = generated.modules.clone()
@@ -359,6 +394,7 @@ function libraryOptionsOf(options Options) returns Options
 	libraryOptions.debugStream = options.debugStream
 	libraryOptions.keepsLowered = options.keepsLowered
 	libraryOptions.verifyIr = options.verifyIr
+	carryFreshReports(libraryOptions, from: options)
 	return libraryOptions
 end 'libraryOptionsOf'
 
@@ -391,7 +427,7 @@ end 'SharedLibrary'
 // goes.
 function compileLibrary(mutates p ast.Project, dir String, options Options, mutates errs diag.ErrorList) returns Generated
 	match consumes project.discoverProjectInto(p, rootPath: dir, testsRoot: Option.none, files: project.SourceFiles.disk(), errs: errs) 'found'
-		some(memory) then return compileDiscovered(p, memory: memory, first: 0, ready: noReadyUnits(), output: "", options: options, errs: errs)
+		some(memory) then return compileDiscovered(p, memory: memory, first: 0, ready: Ready.none(), output: "", options: options, errs: errs)
 		none then return Generated.nothing()
 	end 'found'
 end 'compileLibrary'
@@ -503,20 +539,20 @@ function compileRuntimeTest(file String, output String, options Options, mutates
 	var p = projectFor(options)
 	project.discoverRuntime(p)
 	p.moduleAt(ast.modIndex(p.rootModule)).filePaths.push(file.clone())
-	let generated = compileDiscovered(p, memory: project.SourceFiles.disk(), first: 0, ready: noReadyUnits(), output: output, options: options, errs: errs)
+	let generated = compileDiscovered(p, memory: project.SourceFiles.disk(), first: 0, ready: Ready.none(), output: output, options: options, errs: errs)
 	return CompiledProgram.make(p, generated: generated)
 end 'compileRuntimeTest'
 
 // prepareRuntime makes p the project of the runtime alone, checked, and gives the runtime's code, so that a program is
 // compiled by adding it to a copy of p and linking it with that code, which is the same for every program: the runtime's own
 // source is then loaded, checked and lowered once however many programs are compiled.
-function prepareRuntime(mutates p ast.Project, options Options, mutates errs diag.ErrorList) returns backend.UnitList
+function prepareRuntime(mutates p ast.Project, options Options, mutates errs diag.ErrorList) returns Ready
 	let first = p.modules.count()
 	project.discoverRuntime(p)
 	let runtimeOptions = runtimeOptionsOf(options)
 	if usesBuildCache(runtimeOptions) and not runtimeOptions.verifiesCache 'probe'
 		match consumes loadedRuntime(p, runtimeOptions: runtimeOptions) 'cached'
-			some(units) then return units
+			some(units) then return Ready.make(freeze(units), reported: Known.create(0))
 			none then break
 		end 'cached'
 	end 'probe'
@@ -560,20 +596,22 @@ function runtimeOptionsOf(options Options) returns Options
 	runtimeOptions.debugStream = options.debugStream
 	runtimeOptions.debugInfo = options.debugInfo
 	runtimeOptions.verifyIr = options.verifyIr
+	carryFreshReports(runtimeOptions, from: options)
 	return runtimeOptions
 end 'runtimeOptionsOf'
 
-// runtimeUnits is prepareRuntime's compile of the runtime, which discoverRuntime put in p as the module at first, from its parse.
-function runtimeUnits(mutates p ast.Project, first Count, options Options, mutates errs diag.ErrorList) returns backend.UnitList
-	var run = runStages(p, from: Stage.parse, memory: project.SourceFiles.disk(), compiled: ast.CompiledSet.from(first, count: p.modules.count()), goal: Goal.units, makesProgram: false, output: "", options: runtimeOptionsOf(options), ready: noReadyUnits(), errs: errs)
+// runtimeUnits is prepareRuntime's compile of the runtime, which discoverRuntime put in p as the module at first, from its parse,
+// with its products where the options ask for the reports of every function.
+function runtimeUnits(mutates p ast.Project, first Count, options Options, mutates errs diag.ErrorList) returns Ready
+	var run = runStages(p, from: Stage.parse, memory: project.SourceFiles.disk(), compiled: ast.CompiledSet.from(first, count: p.modules.count()), goal: Goal.units, makesProgram: false, output: "", options: runtimeOptionsOf(options), ready: Ready.none(), errs: errs)
 	if errs.count() > 0 then ast.locateAllErrors(p.modules, errs: errs)
-	return exchange(run.made, value: backend.UnitList.create(0))
+	return Ready.make(freeze(exchange(run.made, value: backend.UnitList.create(0))), reported: exchange(run.reported, value: Known.create(0)))
 end 'runtimeUnits'
 
 // compileDiscovered compiles the modules of p from the one at index first on, which a project discovered after the modules
 // that p started with, from their parse, and gives back what the generate stage lowered. memory holds the files that the
 // parse reads from memory rather than disk; ready are the units the program is linked with.
-function compileDiscovered(mutates p ast.Project, memory project.SourceFiles, first Count, ready frozen with backend.UnitList, output String, options Options, mutates errs diag.ErrorList) returns Generated
+function compileDiscovered(mutates p ast.Project, memory project.SourceFiles, first Count, ready frozen with Ready, output String, options Options, mutates errs diag.ErrorList) returns Generated
 	return compileFrom(p, from: Stage.parse, memory: memory, first: first, ready: ready, output: output, options: options, errs: errs)
 end 'compileDiscovered'
 
@@ -586,7 +624,7 @@ function stageInLibrary(mutates p ast.Project, first Count, module String)
 end 'stageInLibrary'
 
 // compileLoaded is compileDiscovered for modules that are parsed already.
-function compileLoaded(mutates p ast.Project, first Count, ready frozen with backend.UnitList, output String, options Options, mutates errs diag.ErrorList)
+function compileLoaded(mutates p ast.Project, first Count, ready frozen with Ready, output String, options Options, mutates errs diag.ErrorList)
 	_ = compileFrom(p, from: Stage.resolve, memory: project.SourceFiles.disk(), first: first, ready: ready, output: output, options: options, errs: errs)
 end 'compileLoaded'
 
@@ -594,7 +632,7 @@ end 'compileLoaded'
 // as far as the diagnostics, which it locates. With options.stagesInLibrary the program's modules are in the library tier.
 // A compile that mispredicted a summary linked nothing, and is done again from the project as it was, taking no summary
 // before it is made, as buildPath does a build.
-function compileFrom(mutates p ast.Project, from Stage, memory project.SourceFiles, first Count, ready frozen with backend.UnitList, output String, options Options, mutates errs diag.ErrorList) returns Generated
+function compileFrom(mutates p ast.Project, from Stage, memory project.SourceFiles, first Count, ready frozen with Ready, output String, options Options, mutates errs diag.ErrorList) returns Generated
 	if options.stagesInLibrary then stageInLibrary(p, first: first, module: options.stagedModule)
 	// A compile from the parse that fails may be compiled once more, from the project as it was (hiddenModules).
 	let retries = from == Stage.parse and options.reachesAlso.isEmpty() and errs.count() == 0
@@ -741,7 +779,7 @@ end 'checkLoaded'
 
 // stagesOfLoaded runs the stages of every module of p, which are parsed, from their resolve, as far as goal.
 function stagesOfLoaded(mutates p ast.Project, goal Goal, makesProgram bool, mutates errs diag.ErrorList) returns Run
-	return runStages(p, from: Stage.resolve, memory: project.SourceFiles.disk(), compiled: ast.CompiledSet.from(0, count: p.modules.count()), goal: goal, makesProgram: makesProgram, output: "", options: Options.new(p.home.clone()), ready: noReadyUnits(), errs: errs)
+	return runStages(p, from: Stage.resolve, memory: project.SourceFiles.disk(), compiled: ast.CompiledSet.from(0, count: p.modules.count()), goal: goal, makesProgram: makesProgram, output: "", options: Options.new(p.home.clone()), ready: Ready.none(), errs: errs)
 end 'stagesOfLoaded'
 
 // lowerLoaded checks the modules of p, which are parsed, and lowers their functions, which is nothing when an error stopped

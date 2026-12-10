@@ -400,10 +400,13 @@ type Run
 	var scheduled as bool
 	// irText is the text of the IR that the program stage kept, when the options keep it (Options.keepsIrText).
 	var irText as String
+	// reported are the products of a compile whose goal is the units and whose options ask for the reports of every function
+	// (freshReports), which the program compiled after it reports first (Ready).
+	var reported as Known
 
 	static function make(consumes compile Compile, modules Count) returns Run
 		let plan = check.EntryPlan.none(compile.makesProgram)
-		return Run{compile: compile, graph: TaskGraph.new(modules), work: Array.create(0), homesOut: false, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), made: backend.UnitList.create(0), scheduled: false, irText: ""}
+		return Run{compile: compile, graph: TaskGraph.new(modules), work: Array.create(0), homesOut: false, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), made: backend.UnitList.create(0), scheduled: false, irText: "", reported: Known.create(0)}
 	end 'make'
 
 	// mispredicted is whether a module of the run took a summary that its lower then did not make (mispredicted), so that the
@@ -508,7 +511,7 @@ end 'startGraph'
 // parsed already) as far as goal, one task after another (execute). memory holds the files that parse reads from memory
 // rather than disk. The errors are those of the earliest phase that has any, which the error list also holds when it is
 // not empty at the start.
-function runStages(mutates p ast.Project, from Stage, memory project.SourceFiles, compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, ready frozen with backend.UnitList, mutates errs diag.ErrorList) returns Run
+function runStages(mutates p ast.Project, from Stage, memory project.SourceFiles, compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, ready frozen with Ready, mutates errs diag.ErrorList) returns Run
 	var run = Run.make(compileOf(p, from: from, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, recheck: Option.none), modules: p.modules.count())
 	takeHomes(run, p: p)
 	run.started = Outcome.start(startedKnown(run.compile, works: run.work), earlier: errs)
@@ -567,7 +570,7 @@ end 'chargeTask'
 
 // execute runs the tasks in order, the ones that a task adds as well, each when every task it waits on has run: a task is
 // skipped when its inputs say it must be (Outcome.opens).
-function execute(mutates run Run, mutates p ast.Project, memory project.SourceFiles, ready frozen with backend.UnitList, mutates errs diag.ErrorList)
+function execute(mutates run Run, mutates p ast.Project, memory project.SourceFiles, ready frozen with Ready, mutates errs diag.ErrorList)
 	var t = 0 as Count
 	while t < run.graph.tasks.count() 'tasks'
 		var outcome = outcomeBefore(run, task: t)
@@ -603,7 +606,7 @@ function outcomeBefore(run Run, task Count) returns Outcome
 end 'outcomeBefore'
 
 // runTask runs one task, whose inputs gave it outcome, which a task of a module adds its product to.
-function runTask(mutates run Run, mutates p ast.Project, task Count, mutates outcome Outcome, memory project.SourceFiles, mutates timing TaskTiming, ready frozen with backend.UnitList, mutates errs diag.ErrorList)
+function runTask(mutates run Run, mutates p ast.Project, task Count, mutates outcome Outcome, memory project.SourceFiles, mutates timing TaskTiming, ready frozen with Ready, mutates errs diag.ErrorList)
 	let stage = run.graph.taskAt(task).stage
 	let m = run.graph.taskAt(task).module
 	if isModuleStage(stage) and not run.compile.compiled.compiles(m) then panic("driver: a run asks no recheck, so it has no task of a module it keeps")
@@ -617,7 +620,7 @@ function runTask(mutates run Run, mutates p ast.Project, task Count, mutates out
 		order then orderModules(run, known: outcome.known, refused: outcome.recovered, errs: errs)
 		entry then check.projectEntry(run.entryPlan, errs: errs)
 		endCheck then run.generates = true
-		program then programTask(run, p: p, known: outcome.known, errs: errs)
+		program then programTask(run, p: p, known: outcome.known, reported: ready.reported, errs: errs)
 		link then linkTask(run, p: p, known: outcome.known, ready: ready)
 	end 's'
 end 'runTask'
@@ -678,15 +681,16 @@ function startChecks(mutates run Run, consumes ordered Ordered)
 end 'startChecks'
 
 // programTask is holdProgram on the project, which holds the modules' homes while it runs.
-function programTask(mutates run Run, mutates p ast.Project, known Known, mutates errs diag.ErrorList)
+function programTask(mutates run Run, mutates p ast.Project, known Known, reported Known, mutates errs diag.ErrorList)
 	putHomes(run, p: p)
-	run.irText = holdProgram(run.compile, p: p, known: known, errs: errs)
+	run.irText = holdProgram(run.compile, p: p, known: known, reported: reported, errs: errs)
+	if run.compile.goal == Goal.units and freshReports(run.compile.options) then run.reported = known.clone()
 	if run.compile.goal != Goal.instances then takeHomes(run, p: p)
 end 'programTask'
 
 // linkTask is linkUnits on the project, which holds the modules' homes from then on, with each module's unit; a compile whose
 // goal is the units keeps them instead (made).
-function linkTask(mutates run Run, mutates p ast.Project, known Known, ready frozen with backend.UnitList)
+function linkTask(mutates run Run, mutates p ast.Project, known Known, ready frozen with Ready)
 	putHomes(run, p: p)
 	var units = backend.UnitList.create(0)
 	for slot in 0 upto run.work.count() 'modules'
@@ -696,7 +700,7 @@ function linkTask(mutates run Run, mutates p ast.Project, known Known, ready fro
 		run.made = units
 		return
 	end 'units'
-	run.scheduled = linkUnits(run.compile, p: p, units: units, ready: ready, known: known).scheduled
+	run.scheduled = linkUnits(run.compile, p: p, units: units, ready: ready.units, known: known).scheduled
 end 'linkTask'
 
 // endCheck takes in, in module order, what each compiled module's check made, which the generate stage reads; a kept

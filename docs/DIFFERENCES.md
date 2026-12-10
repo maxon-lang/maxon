@@ -1997,7 +1997,7 @@
   library has none.
 - **A function that never comes back is inferred from its whole body.** maxon infers it only of a body whose last
   statement is a `panic`, and a call of one ends its block only when written with a bare name. Here every path may end in
-  a `panic`, a `Process.exit` (which maxon's library has none of) or a call of another such function, of the module or of
+  a `panic`, a call of a built-in whose row says `diverges`, as `Process.exit` (which maxon's library has none of), or a call of another such function, of the module or of
   another, a call in any form ends its block, and such a call can be an `otherwise`'s value, where maxon has no spelling
   for a fallback that ends the process (see "Calls that never come back" in SUBSET.md).
 - **A length lies below a buffer's real limit.** A count or a length that a built-in door gives (`count()`, `byteLength()`,

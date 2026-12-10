@@ -136,7 +136,7 @@ end 'Station'
 // what became of every task and the errors it found.
 service ProjectStation
 	var p as ast.Project
-	var ready as frozen with backend.UnitList
+	var ready as frozen with Ready
 	// errs are the errors found before the compile began (earlier of them), and the compile's when it ends.
 	var errs as diag.ErrorList
 	var earlier as Count
@@ -159,7 +159,7 @@ service ProjectStation
 	// stopped is whether the compile was asked to stop (stop).
 	var stopped as bool
 
-	static function create(consumes p ast.Project, consumes ready frozen with backend.UnitList, consumes errs diag.ErrorList, makesProgram bool, modules Count, consumes timings Timings, consumes trace Trace) returns Self
+	static function create(consumes p ast.Project, consumes ready frozen with Ready, consumes errs diag.ErrorList, makesProgram bool, modules Count, consumes timings Timings, consumes trace Trace) returns Self
 		var units = backend.UnitList.create(0)
 		for _ in 0 upto modules 'modules'
 			units.push(backend.CodeUnit.new())
@@ -324,7 +324,7 @@ service ProjectStation
 			order then panic("driver: the order is run by orderProject")
 			entry then check.projectEntry(entryPlan, errs: found)
 			endCheck then return
-			program then _ = holdProgram(ctx.compile, p: p, known: known, errs: found)
+			program then _ = holdProgram(ctx.compile, p: p, known: known, reported: ready.reported, errs: found)
 			link then self.linkOrDrop(ctx.compile, known: known)
 		end 's'
 	end 'projectTask'
@@ -334,7 +334,7 @@ service ProjectStation
 	function linkOrDrop(mutates self, c Compile, known Known)
 		let made = exchange(units, value: backend.UnitList.create(0))
 		if c.goal == Goal.units then return
-		_ = linkUnits(c, p: p, units: made, ready: ready, known: known)
+		_ = linkUnits(c, p: p, units: made, ready: ready.units, known: known)
 	end 'linkOrDrop'
 
 	// finishCompile ends the compile in its last task, a task of the project, before which every task reported: it keeps the
@@ -503,13 +503,13 @@ type PreparedCompile
 	var works as Array with ModuleWork
 	var known as Known
 	var memory as project.SourceFiles
-	var ready as frozen with backend.UnitList
+	var ready as frozen with Ready
 	var errs as diag.ErrorList
 	var trace as Trace
 	var makesProgram as bool
 	var stop as Option with projectfile.StopRequest.handle
 
-	static function make(consumes p ast.Project, consumes c Compile, consumes graph TaskGraph, consumes works Array with ModuleWork, consumes known Known, consumes memory project.SourceFiles, consumes ready frozen with backend.UnitList, consumes errs diag.ErrorList, consumes trace Trace, makesProgram bool, consumes stop Option with projectfile.StopRequest.handle) returns PreparedCompile
+	static function make(consumes p ast.Project, consumes c Compile, consumes graph TaskGraph, consumes works Array with ModuleWork, consumes known Known, consumes memory project.SourceFiles, consumes ready frozen with Ready, consumes errs diag.ErrorList, consumes trace Trace, makesProgram bool, consumes stop Option with projectfile.StopRequest.handle) returns PreparedCompile
 		return PreparedCompile{p: p, c: c, graph: graph, works: works, known: known, memory: memory, ready: ready, errs: errs, trace: trace, makesProgram: makesProgram, stop: stop}
 	end 'make'
 
@@ -561,7 +561,7 @@ end 'PreparedCompile'
 // units the program is linked with, errs the errors found before, trace the timeline that --trace writes when the compile ends,
 // and recheck, for a check of the store, what the kept modules' tasks found when they last ran, which the compile's end
 // answers with the checked state.
-function prepareCompile(consumes p ast.Project, consumes memory project.SourceFiles, consumes compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, consumes ready frozen with backend.UnitList, consumes errs diag.ErrorList, consumes trace Trace, consumes recheck Option with Recheck) returns PreparedCompile
+function prepareCompile(consumes p ast.Project, consumes memory project.SourceFiles, consumes compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, consumes ready frozen with Ready, consumes errs diag.ErrorList, consumes trace Trace, consumes recheck Option with Recheck) returns PreparedCompile
 	if goal != Goal.instances and goal != Goal.units and goal != Goal.executable 'goal'
 		panic("driver: a compile of services ends in a task of the project, which the goal {goal} has none of at its end")
 	end 'goal'

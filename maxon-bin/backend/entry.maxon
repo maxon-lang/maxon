@@ -217,13 +217,34 @@ function x64SystemArg(system ast.TargetSystem, index Count) returns X64Register
 	end 'system'
 end 'x64SystemArg'
 
+// SystemExit is how a process ends itself with a code on a system: a function of its libraries, or a system call.
+union SystemExit
+	imported(name String)
+	kernel(number FullRangeInt)
+end 'SystemExit'
+
+// systemExit is the one place that maps a target to its exit, for the entry stubs and for the IR's ExitProcess.
+function systemExit(arch ast.TargetArch, system ast.TargetSystem) returns SystemExit
+	return match system 'system'
+		windows gives SystemExit.imported("ExitProcess")
+		macos gives SystemExit.imported("_exit")
+		linux gives SystemExit.kernel(linuxExitGroup(arch))
+	end 'system'
+end 'systemExit'
+
+function linuxExitGroup(arch ast.TargetArch) returns FullRangeInt
+	return match arch 'arch'
+		x64 gives linuxSysExitGroup
+		arm64 gives arm64LinuxSysExitGroup
+	end 'arch'
+end 'linuxExitGroup'
+
 // emitExit ends the process with the exit code in the first word of the system's call.
 function emitExit(mutates u CodeUnit, system ast.TargetSystem)
-	match system 'system'
-		windows then u.asm.callImport("ExitProcess")
-		linux then stubSyscall(u, number: linuxSysExitGroup)
-		macos then panic("backend: x64 has no entry stub for macOS")
-	end 'system'
+	match systemExit(ast.TargetArch.x64, system: system) 'exit'
+		imported(name) then u.asm.callImport(name)
+		kernel(number) then stubSyscall(u, number: number)
+	end 'exit'
 end 'emitExit'
 
 // emitStubPanic writes, at a label, the panic of a step of the entry that failed.

@@ -196,21 +196,20 @@ function boundMark(param String, iface String) returns String
 	return "bound(ParamBound.make({param}, ifaceTy: b.{maxonField(iface, generic: false)}))"
 end 'boundMark'
 
-// retBrand gives the function id the brand of its result, when the row writes the result with a typealias that has one.
-function retBrand(mutates m Body, f Fn, id String)
-	if f.result.brand != "" then markFunc(m, id: id, mark: "retBrand(b.{f.result.brand})")
-end 'retBrand'
-
-// lends makes the function id lend a place, or a view, rather than give a value, when its row says so.
-function lends(mutates m Body, f Fn, id String)
+// rowMarks writes on the function id what its row states of its entry: the error it throws, the place or view it lends
+// in place of a value, the brand of its result and whether a call never comes back.
+function rowMarks(mutates m Body, f Fn, id String)
+	if f.row.thrown != "" then markFunc(m, id: id, mark: "errorType(b.{maxonField(f.row.thrown, generic: false)})")
 	if f.row.lends then markFunc(m, id: id, mark: "lendsResult")
 	if f.row.place then markFunc(m, id: id, mark: "lendsPlace")
-end 'lends'
+	if f.result.brand != "" then markFunc(m, id: id, mark: "retBrand(b.{f.result.brand})")
+	if f.row.diverges then markFunc(m, id: id, mark: "diverges")
+end 'rowMarks'
 
-// errorType sets the error that the function id throws, when it throws one.
-function errorType(mutates m Body, f Fn, id String)
-	if f.row.thrown != "" then markFunc(m, id: id, mark: "errorType(b.{maxonField(f.row.thrown, generic: false)})")
-end 'errorType'
+// marksEntry is whether rowMarks writes anything for the row.
+function marksEntry(f Fn) returns bool
+	return f.row.thrown != "" or f.row.lends or f.row.place or f.result.brand != "" or f.row.diverges
+end 'marksEntry'
 
 // typeParam declares the type parameter of a function of its own, with its bound, and gives the expression of it.
 function typeParam(mutates m Body, f Fn) returns String
@@ -238,7 +237,7 @@ function declareFunction(mutates m Body, t Types, f Fn)
 		let ret = tyOf(m, t: t, scope: scope, ty: f.result)
 		let ps = paramsOf(m, t: t, f: f, scope: scope)
 		let call = "registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: {maxonOwner(t, key: row.owner)}, op: {op}, name: {output.quoted(row.name)}, isStatic: {row.isStatic}, selfConv: {maxonConv(row.receiver)}, ret: {ret}, params: {ps}, listed: {row.field == ""})"
-		if f.bounds.count() == 0 and row.thrown == "" and row.field == "" and row.proven == "" and not row.lends and f.result.brand == "" and generic == "" 'plain'
+		if f.bounds.count() == 0 and row.field == "" and row.proven == "" and not marksEntry(f) and generic == "" 'plain'
 			m.line("_ = {call}")
 			return
 		end 'plain'
@@ -248,8 +247,7 @@ function declareFunction(mutates m Body, t Types, f Fn)
 			markFunc(m, id: id, mark: "methodGeneric({generic})")
 			if f.gbound != "" then markFunc(m, id: id, mark: boundMark(generic, iface: f.gbound))
 		end 'generic'
-		lends(m, f: f, id: id)
-		retBrand(m, f: f, id: id)
+		rowMarks(m, f: f, id: id)
 		for bd in f.bounds 'bounds'
 			for (i, name) in ownerParams(t, name: row.owner).enumerated() 'params'
 				if name != bd.param then continue 'params'
@@ -258,7 +256,6 @@ function declareFunction(mutates m Body, t Types, f Fn)
 				break 'params'
 			end 'params'
 		end 'bounds'
-		errorType(m, f: f, id: id)
 		if row.field != "" then m.line("b.{output.lowerFirst(row.field)}Func = {id}")
 		if row.proven != "" then m.line("b.{output.lowerFirst(f.provenCheckedField())}Func = {id}")
 		return
@@ -274,15 +271,13 @@ function declareFunction(mutates m Body, t Types, f Fn)
 	let ps = paramsOf(m, t: t, f: f, scope: scope)
 	let declared = row.owner == "" and row.field == ""
 	let call = "registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: {op}, name: {output.quoted(row.name)}, generics: {generics}, ret: {ret}, params: {ps}, declareInStd: {declared})"
-	if declared and f.gbound == "" and row.thrown == "" and f.result.brand == "" 'plain'
+	if declared and f.gbound == "" and not marksEntry(f) 'plain'
 		m.line("_ = {call}")
 		return
 	end 'plain'
 	let id = m.fresh("f")
 	m.line("let {id} = {call}")
-	errorType(m, f: f, id: id)
-	lends(m, f: f, id: id)
-	retBrand(m, f: f, id: id)
+	rowMarks(m, f: f, id: id)
 	if f.gbound != "" then markFunc(m, id: id, mark: boundMark(generic, iface: f.gbound))
 	if isPrimOwner(row.owner) 'prim'
 		let prefix = output.lowerFirst(row.owner)

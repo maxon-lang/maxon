@@ -1,6 +1,7 @@
-// A function never comes back when every path through its body ends in a panic, in Process.exit, or in a call of another
-// function that never comes back (docs/DIFFERENCES.md, "Where it differs from Maxon": maxon asks the last statement to be a panic). The
-// first two are written in the body (ast.bodyDiverges); the third needs the functions its calls name, which inferDiverging
+// A function never comes back when every path through its body ends in a panic or in a call of another function that never
+// comes back (docs/DIFFERENCES.md, "Where it differs from Maxon": maxon asks the last statement to be a panic). A built-in
+// row says it of itself (its fact diverges: Process.exit, __Raw.exitProcess), so the runtime's exits are inferred as any other
+// function is. The panic is written in the body (ast.bodyDiverges); a call needs the function it names, which inferDiverging
 // finds once the module's functions are declared, in the stage that completes their entries, so that every call of such a function, wherever it stands in the module, ends its
 // block as a panic does. Its fact travels to the modules that call it in the function's entry (FuncFacts.diverges).
 
@@ -62,7 +63,7 @@ function markDivergingCalls(mutates c Checker, p ast.Project, ms ast.ModuleState
 	end 'nodes'
 end 'markDivergingCalls'
 
-// pathsEnd is whether every path through the statement s ends in a panic, Process.exit or a call kept in
+// pathsEnd is whether every path through the statement s ends in a panic or a call kept in
 // Checker.divergingCalls: ast.terminates with those calls, of the statements a function that cannot return or throw ends with.
 // Any other statement is taken to come back, which proves nothing.
 function pathsEnd(c Checker, t ast.Tree, s ast.NodeID) returns bool
@@ -70,7 +71,7 @@ function pathsEnd(c Checker, t ast.Tree, s ast.NodeID) returns bool
 	let k = t.kindOf(s)
 	if k == ast.NodeKind.exprStmt 'expr'
 		let e = ast.exprStmtE(t, id: s)
-		return t.kindOf(e) == ast.NodeKind.panicExpr or ast.exitsProcess(t, e: e) or c.divergingCalls.has(s as Count)
+		return t.kindOf(e) == ast.NodeKind.panicExpr or c.divergingCalls.has(s as Count)
 	end 'expr'
 	if k == ast.NodeKind.ifStmt 'if'
 		return ast.ifStmtHasElse(t, id: s) and bodyPathsEnd(c, t: t, ref: ast.ifStmtThenRef(t, id: s)) and bodyPathsEnd(c, t: t, ref: ast.ifStmtElseRef(t, id: s))
@@ -94,12 +95,17 @@ function bodyPathsEnd(c Checker, t ast.Tree, ref diag.U32) returns bool
 end 'bodyPathsEnd'
 
 // namedCallee is the function a callee names before the body is typed: the declaration its name is bound to, bare or
-// after a module's name, or none. A bare name in a method of a type that has, or may have, a method of that name is
-// none, since the check calls the method (siblingMethod), as is a callee of any other form. A name after a module's is still
-// the member it is written as (moduleBodies makes it a name), bound to the declaration all the same.
+// after a module's name, the row of a built-in type's static (builtinStatic), or none. A bare name in a method of a type
+// that has, or may have, a method of that name is none, since the check calls the method (siblingMethod), as is a callee
+// of any other form. A name after a module's is still the member it is written as (moduleBodies makes it a name), bound
+// to the declaration all the same.
 function namedCallee(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID, owner ast.TypeID) returns ast.FuncID
 	let k = ms.tree().kindOf(callee)
 	if k != ast.NodeKind.nameExpr and k != ast.NodeKind.memberExpr then return ast.noFunc
+	if k == ast.NodeKind.memberExpr 'onType'
+		let row = builtinStatic(p, ms: ms, member: callee)
+		if row != ast.noFunc then return row
+	end 'onType'
 	if k == ast.NodeKind.nameExpr and owner != ast.noType and not isQualifiedName(c, p: p, ms: ms, e: callee) 'sibling'
 		if ast.familyOfSelf(ms.types, reads: p.types, t: owner) != ast.noType then return ast.noFunc
 		if typeHasKind(p, ms: ms, t: owner, kind: ast.TypeKind.typeParam) then return ast.noFunc
@@ -110,3 +116,21 @@ function namedCallee(c Checker, p ast.Project, ms ast.ModuleState, callee ast.No
 		none then return ast.noFunc
 	end 'bound'
 end 'namedCallee'
+
+// builtinStatic is the built-in row that a static call of a built-in type names, `Owner.name(...)` with Owner bound to a
+// type whose static of that name lowers to an intrinsic, or none. The binding is known before the body is typed, so the
+// rows' facts reach a call wherever it stands.
+function builtinStatic(p ast.Project, ms ast.ModuleState, member ast.NodeID) returns ast.FuncID
+	let head = ast.namedObject(ms.tree(), member: member)
+	if not head.isSome() then return ast.noFunc
+	let owner = match consumes ast.nodeDecl(p, ms: ms, node: head.unwrap() as Count) 'bound'
+		some(ref) gives nominalTypeOf(p, ms: ms, ref: ref)
+		none gives ast.noType
+	end 'bound'
+	if owner == ast.noType then return ast.noFunc
+	let fid = methodNamed(p, ms: ms, t: owner, name: ast.memberExprName(ms.tree(), id: member))
+	if fid == ast.noFunc then return ast.noFunc
+	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isStatic then return ast.noFunc
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).intrinsic == ast.Intrinsic.intrNone then return ast.noFunc
+	return fid
+end 'builtinStatic'

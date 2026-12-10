@@ -26,7 +26,6 @@ let stubReserve = Arm64Register.x19
 // call on Linux, a libSystem function on macOS, whose host convention passes its first words in those registers too.
 enum Arm64StubCall
 	stubWrite
-	stubExit
 	stubMap
 	stubProtect
 	stubSignalStack
@@ -43,10 +42,19 @@ function emitArm64StubCall(mutates u CodeUnit, system ast.TargetSystem, call Arm
 	end 'system'
 end 'emitArm64StubCall'
 
+// emitArm64Exit ends the process with the code in x0 by the system's exit (systemExit).
+function emitArm64Exit(mutates u CodeUnit, system ast.TargetSystem)
+	requireArm64StubConventions(system)
+	if system == ast.TargetSystem.windows then panic("backend: arm64 has no entry stub for Windows, which the target table runs no arm64 on")
+	match systemExit(ast.TargetArch.arm64, system: system) 'exit'
+		imported(name) then u.asm.arm64CallImport(name)
+		kernel(number) then arm64StubSyscall(u, number: number)
+	end 'exit'
+end 'emitArm64Exit'
+
 function arm64LinuxStubNumber(call Arm64StubCall) returns FullRangeInt
 	return match call 'call'
 		stubWrite gives arm64LinuxSysWrite
-		stubExit gives arm64LinuxSysExitGroup
 		stubMap gives arm64LinuxSysMmap
 		stubProtect gives arm64LinuxSysMprotect
 		stubSignalStack gives arm64LinuxSysSigaltstack
@@ -157,7 +165,7 @@ end 'emitArm64LinuxEntry'
 function emitArm64RunMainAndExit(mutates u CodeUnit, system ast.TargetSystem, count bool)
 	u.asm.arm64CallSymbol(runMainSymbol)
 	if count then u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtCheckLeaks))
-	emitArm64StubCall(u, system: system, call: Arm64StubCall.stubExit)
+	emitArm64Exit(u, system: system)
 end 'emitArm64RunMainAndExit'
 
 // emitArm64StubPanic writes, at a label, the panic of a step of the entry that failed.
@@ -366,7 +374,7 @@ function emitArm64FaultHandler(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.arm64MovImm(arm64StubArg(2), value: addressDigits + 1)
 	emitArm64StderrWrite(u, system: system)
 	u.asm.arm64MovImm(arm64StubArg(0), value: faultExitCode)
-	emitArm64StubCall(u, system: system, call: Arm64StubCall.stubExit)
+	emitArm64Exit(u, system: system)
 end 'emitArm64FaultHandler'
 
 // emitArm64BesideGuard goes to overflow when the faulting stack pointer in stubThird is within stackFaultReach of the guard

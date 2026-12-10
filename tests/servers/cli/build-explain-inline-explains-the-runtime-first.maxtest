@@ -1,0 +1,31 @@
+let ExplainCaseDirName = "cli-build-explain-inline-explains-the-runtime-first"
+
+let ExplainedProgramSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let ExplainInlineFlag = "--explain-inline"
+
+// The runtime's span helpers of the crypto routines, and the program's entry, as --explain-inline names them.
+let RuntimeHelperSymbols = ["cryptoRequireSpan: ", "cryptoSpanData: "]
+
+let ProgramMainPlace = "explained.maxon:1: "
+
+// lineHolding is the index of the first line of lines that holds text.
+function lineHolding(lines StringArray, text String) returns Count
+	for (index, line) in lines.enumerated() 'lines'
+		if line.contains(text) then return index
+	end 'lines'
+	panic("--explain-inline wrote no line that holds `{text}`:\n{harness.joined(lines, separator: "\n")}")
+end 'lineHolding'
+
+test 'build --explain-inline explains the runtime functions before the program'
+	let root = harness.freshOutsideCheckoutDir(ExplainCaseDirName)
+	harness.writeStagedFile(root.join("explained.maxon"), content: ExplainedProgramSource)
+	let ran = ranCommand(["build", "{root.join("explained.maxon")}", "--output={root.join("explained")}", ExplainInlineFlag], dir: root)
+	harness.discardStagedDir(root)
+	let lines = ran.stderr.split("\n")
+	let programLine = lineHolding(lines, text: ProgramMainPlace)
+	for symbol in RuntimeHelperSymbols 'helpers'
+		let helperLine = lineHolding(lines, text: symbol)
+		if helperLine > programLine then panic("the runtime's `{symbol}` is explained after the program's main (`{ProgramMainPlace}`)")
+	end 'helpers'
+end 'build --explain-inline explains the runtime functions before the program'

@@ -1421,23 +1421,22 @@ end 'modulesMarked'
 // the runtime and of a shared library are linked into programs that never see their IR. It reads the project whole, which holds the modules' homes while it
 // runs, and the code of each module, which it knows, but a restored module's: its emit links the unit the cache holds, made
 // and verified with its code, which the cache keeps the leaves of alone. It gives the text of the IR when the options keep it
-// (keepsIrText), and nothing otherwise.
-function holdProgram(c Compile, p ast.Project, known Known, mutates errs diag.ErrorList) returns String
+// (keepsIrText), and nothing otherwise. The reports of every function (freshReports) write reported, the runtime's products
+// (Ready), before the program's.
+function holdProgram(c Compile, p ast.Project, known Known, reported Known, mutates errs diag.ErrorList) returns String
 	let mark = errs.count()
 	checkRuntimeFunctions(p, compiled: c.compiled, errs: errs)
 	if c.goal == Goal.instances or errs.count() > mark then return ""
-	var lowered as opt.LoweredLists
-	lowered = Array.create(0)
-	for k in 0 upto known.count() 'modules'
-		if known.get(k).restored 'restored'
-			lowered.push(freeze(ir.IrFunctionList.create(0)))
-		end 'restored' else 'made'
-			lowered.push(share(known.get(k).code))
-		end 'made'
-	end 'modules'
+	let lowered = madeCode(known)
 	var irText = ""
-	if c.goal == Goal.executable and c.options.emitIr then writeIr(p, lowered: lowered, path: "{c.output}{irExtension}")
-	if c.goal == Goal.executable and c.options.explainsInline then explainInlining(p, known: known)
+	if c.goal == Goal.executable and freshReports(c.options) 'reports'
+		var reports = reported.clone()
+		for k in 0 upto known.count() 'modules'
+			reports.push(share(known.get(k)))
+		end 'modules'
+		if c.options.emitIr then writeIr(p, lowered: madeCode(reports), path: "{c.output}{irExtension}")
+		if c.options.explainsInline then explainInlining(p, known: reports)
+	end 'reports'
 	if c.goal == Goal.executable and c.options.keepsIrText then irText = programIrText(p, lowered: lowered)
 	if makesCode(c.goal) and c.options.verifyIr 'verifyIr'
 		verifyIr(p, lowered: lowered)
@@ -1448,6 +1447,21 @@ function holdProgram(c Compile, p ast.Project, known Known, mutates errs diag.Er
 	end 'refused'
 	return irText
 end 'holdProgram'
+
+// madeCode is the code of each module of known, in order, and nothing for a module restored from the build cache, whose unit
+// the cache holds without its code.
+function madeCode(known Known) returns opt.LoweredLists
+	var lowered as opt.LoweredLists
+	lowered = Array.create(0)
+	for k in 0 upto known.count() 'modules'
+		if known.get(k).restored 'restored'
+			lowered.push(freeze(ir.IrFunctionList.create(0)))
+		end 'restored' else 'made'
+			lowered.push(share(known.get(k).code))
+		end 'made'
+	end 'modules'
+	return lowered
+end 'madeCode'
 
 // debugStreamNamesOf is the names of the calls of __DebugStream.nameId of every module of p, by their ids from 1, in the order
 // nameIdsOf numbers them.
