@@ -210,7 +210,10 @@ its standard output dropped and its standard error retained for the refusal, and
 and severity Error, and is placed at the place `maxon check` names, to the end of the token there; the untrusted-workspace note
 above has severity Information and no code, and a refusal of a project file has none. A diagnostic that lies in a file no document
 holds is published for that file, placed in the text the check read of it; a refusal in a file the check read no text of (a
-project file below the project) is placed at the file's start with an empty range. The `version` of the publish is the document's last.
+project file below the project) is placed at the file's start with an empty range. A diagnostic of a directory is shown at the start
+of each source below it, published for it when no document holds it. A diagnostic at a place where nothing is on disk (a link
+whose target is gone, a link that leads back into itself) is shown at the start of every document of the project, as no document
+can place it, and so is one of a source that cannot be read. The `version` of the publish is the document's last.
 
 Checks run beside the session, one at a time for each project and side by side for different projects: a check that reads its
 files or compiles holds up neither a request on another project nor that project's check. A change to a document
@@ -218,8 +221,9 @@ supersedes the check of its project that is running: that check stops, what it f
 the texts as they are. A check compiles again only the modules whose own text, or the text of a module they reach, changed, and
 the diagnostics are the same as a fresh `maxon check` of the same texts would print. Each check that covers a version sends one
 `window/logMessage` (`type` 4), `maxon: project check <uri> version <version> <outcome>`, where `<outcome>` is `published` (the
-version the check covers last, its diagnostics published), `unloadable` (a source of the project could not be read, which every
-document of the project shows at its start) or `abandoned` (an earlier version a later one's check covers).
+version the check covers last, its diagnostics published), `unloadable` (a source of the project could not be read, or the walk
+of the project refused its root, so no module of it was loaded; every document of the project shows why at its start) or
+`abandoned` (an earlier version a later one's check covers).
 
 **Quick fixes.** A diagnostic that names a fix has it offered by `textDocument/codeAction`: `initialize` advertises
 `codeActionKinds` of `["quickfix"]`. The fix is the one `maxon fix` makes, computed with the diagnostic against the text the editor last

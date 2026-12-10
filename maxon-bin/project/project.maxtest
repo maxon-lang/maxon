@@ -123,7 +123,7 @@ test 'a source file of a module that cannot be read when the module is parsed is
 	files.push(SourceFile.make(joinPath("<project>", name: "gone.maxon"), text: "function main() returns ExitCode\n\treturn 0\nend 'main'\n"))
 	var errs = diag.ErrorList.create(0)
 	var p = ast.Project.new("<project>", home: ast.Home.none())
-	discoverFilesInto(p, rootPath: "<project>", files: SourceFiles.whole(files), errs: errs)
+	if not discoverFilesInto(p, rootPath: "<project>", files: SourceFiles.whole(files), errs: errs) then panic("the project held in memory has no root module")
 	parseModules(p, first: 0, memory: SourceFiles.whole(SourceFileList.create(0)), errs: errs)
 	requireUnreadable(errs, name: "gone.maxon")
 end 'a source file of a module that cannot be read when the module is parsed is refused as a source that cannot be read'
@@ -156,7 +156,7 @@ function requireModulesFound(root String, app String, util String)
 	files.push(SourceFile.make(util.clone(), text: "export function zero() returns ExitCode\n\treturn 0\nend 'zero'\n"))
 	var errs = diag.ErrorList.create(0)
 	var p = ast.Project.new(root.clone(), home: ast.Home.none())
-	discoverFilesInto(p, rootPath: root, files: SourceFiles.whole(files), errs: errs)
+	if not discoverFilesInto(p, rootPath: root, files: SourceFiles.whole(files), errs: errs) then panic("the project at {root} has no root module")
 	var found = ast.StringList.create(0)
 	for m in 0 upto p.modules.count() 'modules'
 		found.push(p.modules.get(m).path.clone())
@@ -318,7 +318,7 @@ function discoveredLinked(scratch String, beside Array with String, gone Array w
 	let base = linkedProject(scratch, beside: beside, gone: gone, links: links)
 	let root = base.join(projectDirName)
 	var p = ast.Project.new(root.toString(), home: ast.Home.none())
-	discoverFilesInto(p, rootPath: root.toString(), files: SourceFiles.disk(), errs: errs)
+	_ = discoverFilesInto(p, rootPath: root.toString(), files: SourceFiles.disk(), errs: errs)
 	linksRemoved(base, links: links)
 	return p
 end 'discoveredLinked'
@@ -427,6 +427,16 @@ test 'a link whose directory is gone is refused at the link, and builds no modul
 	requireOneError(errs, code: "E1908", at: "dangling")
 	requireModules(p, expected: noNames())
 end 'a link whose directory is gone is refused at the link, and builds no module'
+
+test 'a project whose root holds a link whose directory is gone is refused at the link, and is not loaded'
+	let links = [LinkPlan.make("dangling", to: "gone")]
+	let base = linkedProject("dangling-root", beside: noNames(), gone: ["gone"], links: links)
+	var errs = diag.ErrorList.create(0)
+	let loaded = loadProject(base.join(projectDirName).toString(), home: ast.Home.none(), errs: errs)
+	linksRemoved(base, links: links)
+	requireOneError(errs, code: "E1908", at: "dangling")
+	if loaded.isSome() then panic("a project whose root cannot be listed was loaded, with no root module to compile")
+end 'a project whose root holds a link whose directory is gone is refused at the link, and is not loaded'
 
 test 'the source files of a project refuse a link whose directory is gone, as its load does'
 	let links = [LinkPlan.make("dangling", to: "gone")]
