@@ -814,7 +814,9 @@ and reads a file of tests (`check --tests`, `fix`, a check of a `.maxtest` file)
   path runs (see "Project files"). A directory of the walk,
   the root included, that holds a `.maxproj` file is `E2074` when the directory above it, or one higher, holds another
   `.maxproj` file, whichever of the two projects is built; it is reported at the nested file with maxon's message. A directory
-  that holds a `.maxonignore` file is left out of the walk, with everything below it, unless it is the root of the compile. A
+  that holds a `.maxonignore` file is left out of the walk, with everything below it, unless it is the root of the compile or on
+  the way from the root to the path the command named, as `maxon test` of a directory or a file of tests below its root names
+  one (`DirectoryListing.isWalked`). A
   project held in memory (the spec runner) has no `.maxproj`: its files are the project. The compiler finds `runtime/` and
   `stdlib/` from its own executable, so none of this changes where they are looked for.
 
@@ -859,10 +861,11 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   [dir|file.maxtest]` reads the project file of the directory as maxon's `projectInputs` does: with no word, a directory with
   no project file, or one whose project file declares no target, has the tests of its modules run; one target is run (silently)
   and the tests under the source root it describes are run; several are listed and refused. A lone word that names a target of
-  the working directory's project file is that target, any other is a path; a target word with a `.maxtest` file, a path that
+  the working directory's project file is that target, any other is a path (a project file below another project's directory names
+  no target, so there a word that names a file or a directory is a path, and any other is refused with its `E2074`); a target word with a `.maxtest` file, a path that
   is neither a directory nor a `.maxtest` file, and a third word are refused with exit 2, and a `.maxtest` file runs its own
   tests alone. A directory or a `.maxtest` file named as the path is compiled from the first source root, among those the
-  targets of the nearest project file above it describe in their order, that holds it (the project file's directory where it
+  targets of the outermost project file above it describe in their order, that holds it (the project file's directory where it
   declares no target, and the directories above it that hold source where there is no project file); a path that no root
   holds is refused with `E1905`, which names them, and a project file that fails refuses the run with its own error. `check <file>.maxproj` checks the project file as a build of its first target compiles it (that target
   the entry, every other exported function held to the shape of one: `projectfile.checkedEntryOf`), so a project file that

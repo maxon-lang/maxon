@@ -393,6 +393,12 @@ export function isDirectoryPath(text String) returns bool
 	return Directory.isDirectory(path)
 end 'isDirectoryPath'
 
+// isOnDisk is whether a file or a directory is at the path that text names; a text that is no path names none.
+export function isOnDisk(text String) returns bool
+	let path = try FilePath.from(text) otherwise return false
+	return Directory.isDirectory(path) or File.exists(path)
+end 'isOnDisk'
+
 // readTextFile is the text of the file that text names, or none when it names no file that can be read.
 export function readTextFile(text String) returns Option with String
 	let path = try FilePath.from(text) otherwise return Option.none
@@ -437,15 +443,13 @@ export function isLeftOutDirectoryName(name String) returns bool
 	return startsDot or name == "bin" or name == "obj"
 end 'isLeftOutDirectoryName'
 
-export function isLeftOutDirectory(dir String) returns bool
-	return isLeftOutDirectoryName(lastComponent(dir)) or holdsIgnoreMarker(dir)
-end 'isLeftOutDirectory'
-
-// holdsIgnoreMarker is whether a directory on disk holds the ignore marker, which keeps it and what is below it out of what
-// discovers a program, and out of what a command walks below the path it is given.
-function holdsIgnoreMarker(dir String) returns bool
-	return DirectoryListing.of(dir).ignored
-end 'holdsIgnoreMarker'
+// isWalked is whether a walk goes into the directory dir on disk: always where isGiven, the command having been given dir or a
+// path below it, whatever its name or what it holds, and otherwise unless its name is one discovery leaves out or it holds the
+// ignore marker (DirectoryListing.isWalked).
+export function isWalked(dir String, isGiven bool) returns bool
+	if isGiven then return true
+	return not isLeftOutDirectoryName(lastComponent(dir)) and DirectoryListing.of(dir).isWalked(false)
+end 'isWalked'
 
 // listDirectory is what a directory of the project read with memory holds.
 function listDirectory(dir String, memory SourceFiles) returns DirectoryListing
@@ -515,6 +519,12 @@ type DirectoryListing
 		return listing
 	end 'of'
 
+	// isWalked is whether a walk goes into what the directory holds: always where isGiven, the command having been given it or a
+	// path below it, as the ignore marker excludes only a directory that a walk discovers, and otherwise unless it holds the marker.
+	function isWalked(isGiven bool) returns bool
+		return isGiven or not ignored
+	end 'isWalked'
+
 	function sort(mutates self)
 		files.sort()
 		tests.sort()
@@ -552,13 +562,15 @@ export function sameStrings(a ast.StringList, b ast.StringList) returns bool
 	return true
 end 'sameStrings'
 
-// ListedDirectory is a directory at or under a project's root as the walk of its discovery listed it on disk.
+// ListedDirectory is a directory at or under a project's root as the walk of its discovery listed it on disk, and whether the
+// walk went into it (DirectoryListing.isWalked).
 export type ListedDirectory
 	export var path as String
 	var listing as DirectoryListing
+	var walked as bool
 
-	static function make(consumes path String, consumes listing DirectoryListing) returns ListedDirectory
-		return ListedDirectory{path: path, listing: listing}
+	static function make(consumes path String, consumes listing DirectoryListing, walked bool) returns ListedDirectory
+		return ListedDirectory{path: path, listing: listing, walked: walked}
 	end 'make'
 
 	// listsTheSameNow is whether the directory lists on disk what it listed then: no file or directory below it came or went.
@@ -570,21 +582,22 @@ end 'ListedDirectory'
 export typealias ListedDirectories = Array with ListedDirectory
 
 // listedUnder are the directories at and under dir in the order discovery walks them, each as listed on disk: a directory, then
-// each directory below it that may be a module, by name, and none below an ignore marker.
-export function listedUnder(dir String) returns ListedDirectories
+// each directory below it that may be a module, by name, and none below one the walk does not go into, given being the path at
+// or below dir that the command was given (DirectoryListing.isWalked).
+export function listedUnder(dir String, given String) returns ListedDirectories
 	var found = ListedDirectories.create(0)
-	if isDirectoryPath(dir) then addListedUnder(dir, found: found)
+	if isDirectoryPath(dir) then addListedUnder(dir, given: given, found: found)
 	return found
 end 'listedUnder'
 
-function addListedUnder(dir String, mutates found ListedDirectories)
+function addListedUnder(dir String, given String, mutates found ListedDirectories)
 	let listing = DirectoryListing.of(dir)
-	let ignored = listing.ignored
+	let walked = listing.isWalked(isWithinPath(given, root: dir))
 	let below = listing.dirs.clone()
-	found.push(ListedDirectory.make(dir.clone(), listing: listing))
-	if ignored then return
+	found.push(ListedDirectory.make(dir.clone(), listing: listing, walked: walked))
+	if not walked then return
 	for name in below 'below'
-		addListedUnder(joinPath(dir, name: name), found: found)
+		addListedUnder(joinPath(dir, name: name), given: given, found: found)
 	end 'below'
 end 'addListedUnder'
 
@@ -745,7 +758,7 @@ end 'holdsDirectory'
 function scanDirectory(mutates nodes DiscDirList, consumes dir String, consumes modPath String, isRoot bool, memory SourceFiles, mutates errs diag.ErrorList) returns Option with Count
 	if not holdsDirectory(memory, dir: dir) then return Option.none
 	var listing = listDirectory(dir, memory: memory)
-	if listing.ignored and not isRoot then return Option.none
+	if not listing.isWalked(isRoot) then return Option.none
 	let holdsModuleFiles = listing.holdsModuleFiles()
 	let myIdx = nodes.count()
 	nodes.push(DiscoveredDir.make(modPath.clone(), dir: dir.clone()))
@@ -852,6 +865,17 @@ export function governingProjectFile(dir String) returns Option with String
 	if governing == "" then return Option.none
 	return Option.some(governing)
 end 'governingProjectFile'
+
+// governsDirectory is whether the project file that governs dir (governingProjectFile) is the one dir holds, so that dir is that
+// project's directory; a directory whose project file lies below another's is part of the outer project, and that project file
+// is no project's.
+export function governsDirectory(dir String) returns bool
+	let full = absolutePath(dir)
+	return match consumes governingProjectFile(full) 'governing'
+		some(file) gives samePath(parentDir(file), b: full)
+		none gives false
+	end 'governing'
+end 'governsDirectory'
 
 // pushNestedProject reports the project file nested, which lies below the project of the project file outer.
 function pushNestedProject(mutates errs diag.ErrorList, consumes nested String, outer String)
@@ -974,13 +998,14 @@ end 'interfaceEntry'
 function buildModuleTable(mutates ms ast.ModuleState, p ast.Project, modID diag.ModuleID, mutates errs diag.ErrorList)
 	let count = ms.parsed.decls.count()
 	var owners = ast.StringList.create(0)
+	var refused = ast.OrdinalList.create(0)
 	for i in 0 upto count 'each'
 		let ord = try i as ast.DeclOrdinal otherwise panic("too many decls")
 		createShellType(ms, p: p, modID: modID, ord: ord, errs: errs)
 		let dName = ms.parsed.declAt(i).name()
 		let dOff = ms.parsed.declAt(i).offset(ms.parsed.tree)
 		match ms.parsed.indexDecl(ord) 'dup'
-			some(prevOrd) then refuseDuplicate(ms.parsed, dName: dName, dOff: dOff, ord: ord, prevOrd: prevOrd, modID: modID, owners: owners, errs: errs)
+			some(prevOrd) then refuseDuplicate(ms.parsed, dName: dName, dOff: dOff, ord: ord, prevOrd: prevOrd, modID: modID, owners: owners, refused: refused, errs: errs)
 			none then noteNestedAlias(ms.parsed, dName: dName, ord: ord)
 		end 'dup'
 	end 'each'
@@ -1020,17 +1045,29 @@ end 'refuseDeclType'
 
 // refuseDuplicate reports the declaration at ord, whose name the one at prevOrd took first, and marks it refused, so that the
 // check goes on past both, each standing by its name alone: the error is recovered from (diag.CompileError.recovered). The
-// type that owns a nested typealias declared twice is noted in owners.
-function refuseDuplicate(mutates m ast.ParsedModule, consumes dName String, dOff diag.U32, ord ast.DeclOrdinal, prevOrd ast.DeclOrdinal, modID diag.ModuleID, mutates owners ast.StringList, mutates errs diag.ErrorList)
-	match ast.nestedAliasOwner(dName) 'owner'
-		some(owner) then owners.push(owner.clone())
-		none then break
+// type that owns a member declared twice is noted in owners, and a declaration of the module's top level refused so in refused.
+// A member that a refused declaration gives its type is refused unreported, as that declaration's duplicate is the error: a
+// member follows the declaration that gives it among the module's declarations (syntax's pushDecl), so that one is refused first.
+function refuseDuplicate(mutates m ast.ParsedModule, consumes dName String, dOff diag.U32, ord ast.DeclOrdinal, prevOrd ast.DeclOrdinal, modID diag.ModuleID, mutates owners ast.StringList, mutates refused ast.OrdinalList, mutates errs diag.ErrorList)
+	if not ast.isNestedAlias(dName) or not givenByRefused(m, refused: refused, ord: ord) 'reported'
+		pushDuplicateDecl(m, dName: dName, dOff: dOff, ord: ord, prevOrd: prevOrd, modID: modID, errs: errs)
+		(try errs.get(try errs.count() - 1 otherwise panic("the duplicate was reported")) otherwise panic("errs: index out of range")).recovered = true
+	end 'reported'
+	match consumes ast.nestedAliasOwner(dName) 'owner'
+		some(owner) then owners.push(owner)
+		none then refused.push(ord)
 	end 'owner'
-	pushDuplicateDecl(m, dName: dName, dOff: dOff, ord: ord, prevOrd: prevOrd, modID: modID, errs: errs)
-	(try errs.get(try errs.count() - 1 otherwise panic("the duplicate was reported")) otherwise panic("errs: index out of range")).recovered = true
 	abandonDecl(m, ord: prevOrd)
 	abandonDecl(m, ord: ord)
 end 'refuseDuplicate'
+
+// givenByRefused is whether one of the refused declarations gives its type the member at ord.
+function givenByRefused(m ast.ParsedModule, refused ast.OrdinalList, ord ast.DeclOrdinal) returns bool
+	for r in refused 'each'
+		if ast.givesMember(m.declAt(r as Count), member: m.declAt(ord as Count)) then return true
+	end 'each'
+	return false
+end 'givenByRefused'
 
 function abandonDecl(mutates m ast.ParsedModule, ord ast.DeclOrdinal)
 	match try m.decls.get(ord as Count) otherwise panic("ParsedModule.decls: an index past the end") 'decl'
@@ -1054,7 +1091,7 @@ function noteNestedAlias(mutates m ast.ParsedModule, dName String, ord ast.DeclO
 	end 'owner'
 end 'noteNestedAlias'
 
-function pushDuplicateDecl(m ast.ParsedModule, consumes dName String, dOff diag.U32, ord ast.DeclOrdinal, prevOrd ast.DeclOrdinal, modID diag.ModuleID, mutates errs diag.ErrorList)
+function pushDuplicateDecl(m ast.ParsedModule, dName String, dOff diag.U32, ord ast.DeclOrdinal, prevOrd ast.DeclOrdinal, modID diag.ModuleID, mutates errs diag.ErrorList)
 	let testName = m.declAt(ord as Count).testName()
 	if testName != "" 'tests'
 		// Two tests that compile to one symbol are two names that differ only where a character is no letter, digit or underscore.
@@ -1062,61 +1099,115 @@ function pushDuplicateDecl(m ast.ParsedModule, consumes dName String, dOff diag.
 		diag.pushSiteError(errs, code: diag.errDuplicateTestName, message: diag.duplicateTestName(m.declAt(prevOrd as Count).testName(), second: testName, symbol: dName), module: modID, offset: at)
 		return
 	end 'tests'
-	if ast.isNestedAlias(dName) 'nested'
-		pushDuplicateNestedAlias(m, dName: dName, dOff: dOff, ord: ord, prevOrd: prevOrd, modID: modID, errs: errs)
-		return
-	end 'nested'
+	match consumes ast.nestedAliasOwner(dName) 'owner'
+		some(owner) then pushDuplicateMember(m, owner: owner, dName: dName, dOff: dOff, ord: ord, prevOrd: prevOrd, modID: modID, errs: errs)
+		none then pushDuplicateName(m, dName: dName, dOff: dOff, ord: ord, prevOrd: prevOrd, modID: modID, errs: errs)
+	end 'owner'
+end 'pushDuplicateDecl'
+
+function pushDuplicateName(m ast.ParsedModule, dName String, dOff diag.U32, ord ast.DeclOrdinal, prevOrd ast.DeclOrdinal, modID diag.ModuleID, mutates errs diag.ErrorList)
 	let aliasKeyword = "typealias"
 	if m.declAt(ord as Count).keyword() == aliasKeyword and m.declAt(prevOrd as Count).keyword() == aliasKeyword 'aliases'
 		diag.pushSiteError(errs, code: diag.errDuplicateTypeAlias, message: diag.duplicateAlias(dName), module: modID, offset: dOff)
-		// Each file's typealias is its own type to the file's code (resolve's Resolver.fileAliases), so the check goes on.
-		let prevFile = ast.findFileIndex(m.files, offset: m.declAt(prevOrd as Count).offset(m.tree))
-		if ast.findFileIndex(m.files, offset: dOff) != prevFile then (try errs.get(try errs.count() - 1 otherwise panic("the typealias was reported")) otherwise panic("errs: index out of range")).recovered = true
 		return
 	end 'aliases'
 	diag.pushSiteError(errs, code: diag.errDuplicateDefinition, message: diag.duplicateDefinition(dName, keyword: m.declAt(prevOrd as Count).keyword()), module: modID, offset: dOff)
-end 'pushDuplicateDecl'
+end 'pushDuplicateName'
 
-// pushDuplicateNestedAlias reports a typealias that the body of its type, or an extension of it, declares a second time. A
-// typealias that an extension declares is the one at fault where the other is in the body of the type, as it is the one that
-// adds a name that is taken; otherwise the later of the two is.
-function pushDuplicateNestedAlias(m ast.ParsedModule, dName String, dOff diag.U32, ord ast.DeclOrdinal, prevOrd ast.DeclOrdinal, modID diag.ModuleID, mutates errs diag.ErrorList)
-	match consumes ast.nestedAliasOwner(dName) 'owner'
-		some(owner) then pushDuplicateMember(m, owner: owner, dName: dName, dOff: dOff, ord: ord, prevOrd: prevOrd, modID: modID, errs: errs)
-		none then panic("'{dName}' is not a nested typealias")
-	end 'owner'
-end 'pushDuplicateNestedAlias'
+// MemberKind is what a member of a type that the module declares is: one written in the body of the type or an extension of it,
+// or one the parser gives the type (syntax's unionCasesDecl and messageUnionDecl).
+enum MemberKind
+	memberTypealias
+	memberStaticLet
+	memberUnionCases
+	memberMessageUnion
+end 'MemberKind'
 
+// MemberDecl is one of the two declarations of a member of a type that takes one name twice.
+type MemberDecl
+	var ord as ast.DeclOrdinal
+	var kind as MemberKind
+	var inBody as bool
+
+	static function at(m ast.ParsedModule, owner String, ord ast.DeclOrdinal) returns Self
+		let kind = memberKind(m, owner: owner, ord: ord)
+		return Self{ord: ord, kind: kind, inBody: isGivenMember(kind) or declaredByBody(m, owner: owner, ord: ord)}
+	end 'at'
+end 'MemberDecl'
+
+function memberKind(m ast.ParsedModule, owner String, ord ast.DeclOrdinal) returns MemberKind
+	match m.declAt(ord as Count).clone() 'k'
+		aliasDecl(_) then return MemberKind.memberTypealias
+		constDecl(_) then return MemberKind.memberStaticLet
+		enumDecl(_) then return MemberKind.memberUnionCases
+		unionDecl(_) then return MemberKind.memberMessageUnion
+		funcDecl(_) then panic("'{owner}' has a function among its members")
+		typeDecl(_) then panic("'{owner}' has a type among its members")
+		interfaceDecl(_) then panic("'{owner}' has an interface among its members")
+		extensionDecl(_) then panic("'{owner}' has an extension among its members")
+	end 'k'
+end 'memberKind'
+
+function isGivenMember(kind MemberKind) returns bool
+	return match kind 'k'
+		memberTypealias gives false
+		memberStaticLet gives false
+		memberUnionCases gives true
+		memberMessageUnion gives true
+	end 'k'
+end 'isGivenMember'
+
+// pushDuplicateMember reports a member of the type owner that the module declares twice. A written member is the one at fault
+// where the other is one the parser gives the type, and an extension's where the other is in the body of the type, as it is
+// the one that adds a name that is taken; otherwise the later of the two is.
 function pushDuplicateMember(m ast.ParsedModule, owner String, dName String, dOff diag.U32, ord ast.DeclOrdinal, prevOrd ast.DeclOrdinal, modID diag.ModuleID, mutates errs diag.ErrorList)
-	let inBody = declaredByBody(m, owner: owner, ord: ord)
-	let prevInBody = declaredByBody(m, owner: owner, ord: prevOrd)
+	let later = MemberDecl.at(m, owner: owner, ord: ord)
+	let earlier = MemberDecl.at(m, owner: owner, ord: prevOrd)
+	if isGivenMember(later.kind) and isGivenMember(earlier.kind) then panic("'{dName}' is given twice to one declaration of '{owner}'")
+	var fault = later.clone()
+	var other = earlier.clone()
 	var at = dOff
-	var declaredBy = "by an `extension` in {fileNameAt(m, offset: m.declAt(prevOrd as Count).offset(m.tree))}"
-	if inBody and prevInBody 'bodies'
-		declaredBy = "earlier in the body of `{owner}`"
-	end 'bodies' else if inBody or prevInBody 'mixed'
-		declaredBy = "in the body of `{owner}`"
-		if inBody then at = m.declAt(prevOrd as Count).offset(m.tree)
-	end 'mixed'
-	diag.pushSiteError(errs, code: diag.errDuplicateTypeAlias, message: diag.duplicateTypeAlias(ast.nestedAliasMember(dName), qualified: dName, declaredBy: declaredBy), module: modID, offset: at)
+	if isGivenMember(later.kind) or (later.inBody and not earlier.inBody) 'earlierAtFault'
+		fault = earlier.clone()
+		other = later.clone()
+		at = m.declAt(prevOrd as Count).offset(m.tree)
+	end 'earlierAtFault'
+	let declaredBy = declaredWhere(m, owner: owner, other: other, fault: fault)
+	let member = ast.nestedAliasMember(dName)
+	if fault.kind == MemberKind.memberTypealias and other.kind == MemberKind.memberTypealias 'aliases'
+		diag.pushSiteError(errs, code: diag.errDuplicateTypeAlias, message: diag.duplicateTypeAlias(member, qualified: dName, declaredBy: declaredBy), module: modID, offset: at)
+		return
+	end 'aliases'
+	let noun = writtenMemberNoun(fault.kind)
+	let taken = match other.kind 'other'
+		memberTypealias gives "a typealias declared {declaredBy}"
+		memberStaticLet gives "a static let declared {declaredBy}"
+		memberUnionCases gives "the enum of the cases of `{owner}`"
+		memberMessageUnion gives "the message union of `{owner}`"
+	end 'other'
+	diag.pushSiteError(errs, code: diag.errDuplicateDefinition, message: diag.duplicateMember(noun, name: member, qualified: dName, taken: taken), module: modID, offset: at)
 end 'pushDuplicateMember'
 
-// declaredByBody is whether the typealias at ord is one that the body of the type owner declares, and not one of its
-// extensions.
-function declaredByBody(m ast.ParsedModule, owner String, ord ast.DeclOrdinal) returns bool
-	var id = 0 as ast.NodeID
-	match m.declAt(ord as Count).clone() 'k'
-		aliasDecl(a) then id = a.id
-		funcDecl(_) then panic("'{owner}' declares a function where a typealias was declared")
-		constDecl(_) then panic("'{owner}' declares a constant where a typealias was declared")
-		typeDecl(_) then panic("'{owner}' declares a type where a typealias was declared")
-		enumDecl(_) then panic("'{owner}' declares an enum where a typealias was declared")
-		unionDecl(_) then panic("'{owner}' declares a union where a typealias was declared")
-		interfaceDecl(_) then panic("'{owner}' declares an interface where a typealias was declared")
-		extensionDecl(_) then panic("'{owner}' declares an extension where a typealias was declared")
+function writtenMemberNoun(kind MemberKind) returns String
+	return match kind 'k'
+		memberTypealias gives "typealias"
+		memberStaticLet gives "static let"
+		memberUnionCases gives panic("the enum of a union's cases is never the member at fault")
+		memberMessageUnion gives panic("a message union is never the member at fault")
 	end 'k'
+end 'writtenMemberNoun'
+
+// declaredWhere is where the member other, which took the name that fault declares again, is declared.
+function declaredWhere(m ast.ParsedModule, owner String, other MemberDecl, fault MemberDecl) returns String
+	if other.inBody and fault.inBody then return "earlier in the body of `{owner}`"
+	if other.inBody then return "in the body of `{owner}`"
+	return "by an `extension` in {fileNameAt(m, offset: m.declAt(other.ord as Count).offset(m.tree))}"
+end 'declaredWhere'
+
+// declaredByBody is whether the member at ord is one that the body of the type owner declares, and not one of its extensions.
+function declaredByBody(m ast.ParsedModule, owner String, ord ast.DeclOrdinal) returns bool
 	let typeOrd = try m.names.get(owner) otherwise return false
-	return ast.declaresAliasNode(m.declAt(typeOrd as Count), id: id)
+	return ast.givesMember(m.declAt(typeOrd as Count), member: m.declAt(ord as Count))
 end 'declaredByBody'
 
 // fileNameAt is the name of the file of the module that holds the offset, without its directory.
@@ -1389,24 +1480,25 @@ export function discoverRuntime(mutates p ast.Project)
 end 'discoverRuntime'
 
 // sourceFilesUnder are the paths of the source files of the modules at and under dir, in the order discovery walks them: a
-// directory's own files, then each directory below it that may be a module, by name, none under an ignore marker.
-export function sourceFilesUnder(dir String) returns ast.StringList
+// directory's own files, then each directory below it that may be a module, by name, none where the walk does not go, given
+// being the path at or below dir that the command was given (listedUnder).
+export function sourceFilesUnder(dir String, given String) returns ast.StringList
 	var found = ast.StringList.create(0)
-	addFilesUnder(dir, tests: false, includesManual: false, found: found)
+	addFilesUnder(dir, given: given, tests: false, includesManual: false, found: found)
 	return found
 end 'sourceFilesUnder'
 
-// testFilesUnder are the files of tests of the modules at and under dir, in the order discovery walks them, those that are
-// run by hand only when includesManual.
+// testFilesUnder are the files of tests of the modules at and under dir, the directory the command was given, in the order
+// discovery walks them, those that are run by hand only when includesManual.
 export function testFilesUnder(dir String, includesManual bool) returns ast.StringList
 	var found = ast.StringList.create(0)
-	addFilesUnder(dir, tests: true, includesManual: includesManual, found: found)
+	addFilesUnder(dir, given: dir, tests: true, includesManual: includesManual, found: found)
 	return found
 end 'testFilesUnder'
 
-function addFilesUnder(dir String, tests bool, includesManual bool, mutates found ast.StringList)
-	for listed in listedUnder(dir) 'listed'
-		if listed.listing.ignored then continue 'listed'
+function addFilesUnder(dir String, given String, tests bool, includesManual bool, mutates found ast.StringList)
+	for listed in listedUnder(dir, given: given) 'listed'
+		if not listed.walked then continue 'listed'
 		if tests 'tests'
 			found.append(listed.listing.testFiles(includesManual))
 		end 'tests' else 'sources'
@@ -1445,7 +1537,7 @@ end 'TestFileProject'
 export function testFileProject(path String, root String, mutates errs diag.ErrorList) returns Option with TestFileProject
 	let file = absolutePath(path)
 	var files = SourceFileList.create(0)
-	for source in sourceFilesUnder(root) 'sources'
+	for source in sourceFilesUnder(root, given: file) 'sources'
 		match consumes readTextFile(source) 'source'
 			some(text) then files.push(SourceFile.make(source.clone(), text: text))
 			none then return refuseTestFileProject(errs, unread: source)

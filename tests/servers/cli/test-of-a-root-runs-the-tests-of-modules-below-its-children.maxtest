@@ -1,0 +1,40 @@
+let DeepCaseDirName = "cli-test-of-a-root-runs-the-tests-of-modules-below-its-children"
+
+let DeepProgramSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// DeepModulePaths are the directories, from the root, of the modules that hold a file of tests: two and three levels deep, so
+// that a run of the root and a run of `a` each call a runner from above the module whose export would reach that call.
+let DeepModulePaths = ["a/b", "a/b/c"]
+
+// stagedDeepProject stages a project whose project file declares no target, whose root holds the program and each of whose
+// modules of DeepModulePaths holds a source file and a file of one test that calls it, and is the root.
+function stagedDeepProject() returns FilePath
+	let root = harness.freshOutsideCheckoutDir(DeepCaseDirName)
+	harness.writeStagedFile(root.join("deep.maxproj"), content: "")
+	harness.writeStagedFile(root.join("main.maxon"), content: DeepProgramSource)
+	for path in DeepModulePaths 'modules'
+		var dir = root.clone()
+		for name in path.split("/") 'names'
+			dir = harness.stagingDir("{dir.join(name)}")
+		end 'names'
+		let name = path.replace("/", with: "")
+		harness.writeStagedFile(dir.join("{name}.maxon"), content: "export function {name}One() returns Count\n\treturn 1\nend '{name}One'\n")
+		harness.writeStagedFile(dir.join("{name}.maxtest"), content: "test '{name} passes'\n\tif {name}One() != 1 then panic(\"one is not one\")\nend '{name} passes'\n")
+	end 'modules'
+	return root
+end 'stagedDeepProject'
+
+test 'test --json of a root runs the tests of modules two and three levels below it'
+	let root = stagedDeepProject()
+	let report = jsonReport([TestCommandName, "{root}", JsonFlag], dir: root)
+	harness.discardStagedDir(root)
+	try Expect.equal(passedCount(report), expected: DeepModulePaths.count() as JsonInt, message: "the run of {root} ran the test of each module below it")
+end 'test --json of a root runs the tests of modules two and three levels below it'
+
+test 'test --json of a module runs the tests of modules two levels below it'
+	let root = stagedDeepProject()
+	let module = root.join("a")
+	let report = jsonReport([TestCommandName, "{module}", JsonFlag], dir: root)
+	harness.discardStagedDir(root)
+	try Expect.equal(passedCount(report), expected: DeepModulePaths.count() as JsonInt, message: "the run of {module} ran the test of each module below it")
+end 'test --json of a module runs the tests of modules two levels below it'

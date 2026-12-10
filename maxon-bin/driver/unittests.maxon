@@ -81,7 +81,7 @@ end 'testPlaceOf'
 function testLocation(spelled String) returns TestPlace
 	_ = try FilePath.from(spelled) otherwise return TestPlace.refused("'{spelled}' is not a valid path")
 	if project.isDirectoryPath(spelled) then return TestPlace.directory(spelled.clone(), target: "")
-	if testPathMissing(spelled) then return TestPlace.refused("no such directory or `.maxtest` file: {spelled}")
+	if not project.isOnDisk(spelled) then return TestPlace.refused("no such directory or `.maxtest` file: {spelled}")
 	if not project.endsWithMaxtest(spelled) then return TestPlace.refused("not a directory or a `.maxtest` file: {spelled}")
 	return TestPlace.file(spelled.clone())
 end 'testLocation'
@@ -90,24 +90,13 @@ end 'testLocation'
 // project file that target names, or of its one target where target is "" (projectfile.testPlan). A project file that gives no
 // sources runs nothing.
 function directoryTests(dir String, target String, options Options, flags TestFlags) returns ExitCode
-	if target == "" and not governsDirectory(dir) then return placedTests(dir, options: options, flags: flags)
+	if target == "" and not project.governsDirectory(dir) then return placedTests(dir, options: options, flags: flags)
 	return match consumes projectfile.testPlan(dir, word: target) 'plan'
 		walk gives placedTests(dir, options: options, flags: flags)
 		sources(step) gives describedTests(step, options: options, flags: flags)
 		refused(refusal) gives refusedTests(refusal)
 	end 'plan'
 end 'directoryTests'
-
-// governsDirectory is whether the project file that governs dir (project.governingProjectFile) is the one dir holds, so that dir
-// is that project's directory; a directory whose project file lies below another's is part of the outer project, as a file of
-// tests there is (projectOfPath).
-function governsDirectory(dir String) returns bool
-	let full = project.absolutePath(dir)
-	return match consumes project.governingProjectFile(full) 'governing'
-		some(file) gives project.samePath(project.parentDir(file), b: full)
-		none gives false
-	end 'governing'
-end 'governsDirectory'
 
 // describedTests runs the tests under the source root that the step's target describes, which is their project's root.
 function describedTests(consumes step projectfile.Step, options Options, flags TestFlags) returns ExitCode
@@ -140,7 +129,7 @@ function selftestCommand(rest StringArray, given Options) returns ExitCode
 			return usageExitCode
 		end 'unknown'
 	end 'arguments'
-	if testPathMissing(selfDirectory) 'elsewhere'
+	if not project.isOnDisk(selfDirectory) 'elsewhere'
 		printError("selftest: no directory {selfDirectory} here: run it in the repository's root\n")
 		return usageExitCode
 	end 'elsewhere'

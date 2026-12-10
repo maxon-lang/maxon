@@ -250,6 +250,12 @@ So in a project whose `app.maxproj` builds `src`, `maxon test src/lib` is compil
 the module `lib`, and `maxon test tools` is refused. `maxon test <target>` tests the root that its target describes, and `build`, `check`,
 `execute`, `fix` and `qualify` of a directory compile the directory as the root.
 
+The root is decided from the path, never from how it is spelled: a relative path, the same path from the root of the drive, `.`
+and no path at all are one decision. A lone word given to `maxon test` or `maxon build` names a target of the working directory's
+project file where it declares one; a project file below another project's directory is no project's and names no target, so in
+its directory a word that names a file or a directory is that path, part of the outer project, and any other word is refused
+with that project file's `E2074`.
+
 Each file of tests below a directory given to `maxon test` is part of the project its own directory is in, found the same way. A
 file of another project than the directory's compiles from that project's root, never from the directory's: a run of the directory
 is refused, naming those roots, and `--list` lists each project's tests under its own root (`roots` with `--json`).
@@ -262,7 +268,10 @@ that holds a `.maxonignore` file, with everything beneath it. The file is a flag
 The marker means "do not sweep me into somebody else's program", not "this may not be compiled":
 **it excludes a directory the walk discovers, and never a path you named**. `maxon build
 fixtures/sample.maxon` compiles that file, and so does `maxon build fixtures` where `fixtures/` holds the marker itself. Only a
-marker *below* the path you named can exclude anything. `maxon corpus`, `maxon fmt`, `maxon fix`, `maxon rewrite` (both its file and program walks) and `maxon dupescan` walk a directory they are given by the same rule: they skip these
+marker *below* the path you named can exclude anything. `maxon test` of a directory or a file of tests below its project's root
+compiles the source of the walk from the root, which goes into each directory from the root to the path named whatever it holds,
+so `maxon test app/fixtures` runs the tests of `fixtures/` with its source where it holds the marker, which keeps it out of
+`maxon test app`. `maxon corpus`, `maxon fmt`, `maxon fix`, `maxon rewrite` (both its file and program walks) and `maxon dupescan` walk a directory they are given by the same rule: they skip these
 directories below it, so the staged sources of a `.maxon/` products directory and a checkout kept under a dot directory are
 read by none of them, and they read a file or a directory they are given whatever its name.
 
