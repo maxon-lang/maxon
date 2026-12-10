@@ -75,14 +75,28 @@ function checkForm(f Form) throws insn.Problem
 	if inReg > 1 or inRM > 1 or inOpcode > 1 or inVvvv > 1 or conds > 1 or immediates > 1 then throw insn.Problem.at(arch, line: line, what: "{f.core.name} has two operands in one place")
 	try checkVex(f, inVvvv: inVvvv > 0, inOpcode: inOpcode > 0)
 	if not f.modrm.isSome() and inReg + inRM > 0 then throw insn.Problem.at(arch, line: line, what: "{f.core.name} has no ModRM byte for its operands")
-	if f.hasModRm(ModRm.operands) and (inReg != 1 or inRM != 1) then throw insn.Problem.at(arch, line: line, what: "{f.core.name} needs one operand in the reg field and one in r/m")
-	if f.hasModRm(ModRm.digit) then try checkDigit(f, inReg: inReg, inRM: inRM)
+	match f.modrm 'modrm'
+		some(m) then try checkModRm(f, m: m, inReg: inReg, inRM: inRM)
+		none then break
+	end 'modrm'
 	if inOpcode + conds > 1 then throw insn.Problem.at(arch, line: line, what: "{f.core.name} adds two operands to its opcode")
 end 'checkForm'
 
-function checkDigit(f Form, inReg Count, inRM Count) throws insn.Problem
+// checkModRm refuses operands that the form's ModRM byte m cannot hold, and a digit past its reg field.
+function checkModRm(f Form, m ModRm, inReg Count, inRM Count) throws insn.Problem
+	match m 'kind'
+		operands then try checkRegOperand(f, inReg: inReg, inRM: inRM)
+		digit(n) then try checkDigit(f, digit: n, inReg: inReg, inRM: inRM)
+	end 'kind'
+end 'checkModRm'
+
+function checkRegOperand(f Form, inReg Count, inRM Count) throws insn.Problem
+	if inReg != 1 or inRM != 1 then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} needs one operand in the reg field and one in r/m")
+end 'checkRegOperand'
+
+function checkDigit(f Form, digit Count, inReg Count, inRM Count) throws insn.Problem
 	if inReg != 0 or inRM != 1 then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} needs one operand in r/m and none in reg")
-	if f.digit >= lowRegisters then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} has the digit {f.digit}")
+	if digit >= lowRegisters then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} has the digit {digit}")
 end 'checkDigit'
 
 // checkVex refuses a VEX form that the prefix cannot say.

@@ -1,20 +1,5 @@
 // The types of the stored values, resolved through every alias to what they are made of, and how the cache stores each.
 
-// Kind is how the build cache stores a value of a type.
-enum Kind
-	scalarKind
-	boolKind
-	stringKind
-	bytesKind
-	arrayKind
-	frozenKind
-	recordKind
-	unionKind
-	enumKind
-	intMapKind
-	stringMapKind
-end 'Kind'
-
 // ReadMode is how a word read back becomes an integer of its type: wordRead for a type that holds every word (Count and the
 // 64-bit patterns), signedRead for FullRangeInt, which a word is cast to by its bits, checkedRead for a narrower unsigned
 // range, which the word is cast to with a check, and signedCheckedRead for a range with negative values, cast by its bits
@@ -32,72 +17,152 @@ typealias TypeIDs = Array with Count
 // FieldTypes are the types of a record's fields, none for a field a derived row leaves out.
 typealias FieldTypes = Array with (Option with Count)
 
-// RType is a type as the generator stores it: module and name name a scalar's alias (or the built-in, with no module), a
-// record, a union or an enum; width is a scalar's or an enum's tag's bytes, and read how a scalar is read back; elem is an
-// array's, a frozen value's or a map's element, args an instance's type arguments, and decl a record's, a union's or an enum's
-// declaration. keys is, for an IntMap a digest writes, the type of its keys (a keys row of the table), and none for any other
-// type.
-type RType
-	var kind as Kind
-	var module as Option with String
-	var name as String
+// ScalarName is how the source names a scalar: a built-in, an alias a module declares, or a range no typealias names, by its
+// text.
+union ScalarName
+	builtin(name String)
+	alias(module String, name String)
+	range(text String)
+
+	// text is how module home writes the scalar's type.
+	function text(home String) returns String
+		return match self 'name'
+			builtin(name) gives name.clone()
+			alias(module, name) gives "{qual(module, home: home)}{name}"
+			range(text) gives text.clone()
+		end 'name'
+	end 'text'
+
+	// mangled is the scalar's part of the names of functions, in module home. A range has no name, and resolve refuses it as a
+	// part of a type whose functions are named.
+	function mangled(home String) returns String
+		return match self 'name'
+			builtin(name) gives output.upperFirst(name)
+			alias(module, name) gives "{qualified(qual(module, home: home))}{output.upperFirst(name)}"
+			range(text) panic("cache: the range {text} names a function, which resolve refuses")
+		end 'name'
+	end 'mangled'
+
+	// module is the module that declares the scalar's alias, none for a built-in or a range, which every module names.
+	function module() returns Option with String
+		return match self 'name'
+			alias(module, _) gives Option.some(module.clone())
+			builtin or
+			range gives Option.none
+		end 'name'
+	end 'module'
+
+	function isBuiltin(label String) returns bool
+		return match self 'name'
+			builtin(name) gives name == label
+			alias or
+			range gives false
+		end 'name'
+	end 'isBuiltin'
+
+	// rangeText is the text of a range no typealias names, none for a scalar that has a name.
+	function rangeText() returns Option with String
+		return match self 'name'
+			range(text) gives Option.some(text.clone())
+			builtin or
+			alias gives Option.none
+		end 'name'
+	end 'rangeText'
+
+	// link is how a digest names a value of the scalar: a FuncID or a TypeID of ast by its link name, anything else by itself.
+	function link() returns Link
+		return match self 'name'
+			alias(module, name) gives aliasLink(module, name: name)
+			builtin or
+			range gives Link.byValue
+		end 'name'
+	end 'link'
+end 'ScalarName'
+
+function aliasLink(module String, name String) returns Link
+	if module != linkModule then return Link.byValue
+	if name == "FuncID" then return Link.byFunctionName
+	if name == "TypeID" then return Link.byTypeName
+	return Link.byValue
+end 'aliasLink'
+
+// Scalar is a stored integer: how the source names its type, the bytes it takes, and how it is read back.
+type Scalar
+	var name as ScalarName
 	var width as Width
 	var read as ReadMode
-	var elem as Count
-	var args as TypeIDs
-	var decl as Option with Count
-	var keys as Option with Count
 
-	static function scalar(consumes name String, width Width, read ReadMode) returns RType
-		return RType{kind: Kind.scalarKind, module: Option.none, name: name, width: width, read: read, elem: 0, args: TypeIDs.create(0), decl: Option.none, keys: Option.none}
-	end 'scalar'
+	static function make(consumes name ScalarName, width Width, read ReadMode) returns Scalar
+		return Scalar{name: name, width: width, read: read}
+	end 'make'
 
-	static function of(kind Kind, elem Count) returns RType
-		return RType{kind: kind, module: Option.none, name: "", width: 0, read: ReadMode.wordRead, elem: elem, args: TypeIDs.create(0), decl: Option.none, keys: Option.none}
-	end 'of'
-
-	static function named(kind Kind, consumes module String, consumes name String, consumes args TypeIDs, decl Count, width Width) returns RType
-		return RType{kind: kind, module: Option.some(module), name: name, width: width, read: ReadMode.wordRead, elem: 0, args: args, decl: Option.some(decl), keys: Option.none}
-	end 'named'
-
-	// renamed is a scalar named by an alias.
-	function renamed(owner Option with String, label String) returns RType
-		var r = self.clone()
-		r.module = owner.clone()
-		r.name = label.clone()
-		return r
+	// renamed is the scalar named by the alias label of module.
+	function renamed(module String, label String) returns Scalar
+		return Scalar.make(ScalarName.alias(module.clone(), name: label.clone()), width: width, read: read)
 	end 'renamed'
+end 'Scalar'
 
-	// qualifier is how module home names the type's module, empty for a type of no module.
-	function qualifier(home String) returns String
-		return match module 'module'
-			some(m) gives qual(m, home: home)
-			none gives ""
-		end 'module'
-	end 'qualifier'
+// Named is a record, a union or an enum: the module that declares it, its name, an instance's type arguments, and the place of
+// its declaration.
+type Named
+	var module as String
+	var name as String
+	var args as TypeIDs
+	var decl as Count
 
-	// declaration is the place of the declaration of a record, a union or an enum, which each of them has.
-	function declaration() returns Count
-		return match decl 'decl'
-			some(d) gives d
-			none panic("cache: a type of kind {kind.name} has no declaration")
-		end 'decl'
-	end 'declaration'
+	static function make(consumes module String, consumes name String, consumes args TypeIDs, decl Count) returns Named
+		return Named{module: module, name: name, args: args, decl: decl}
+	end 'make'
+end 'Named'
 
-	// keyedBy is the map with its keys of type key.
+// RType is a type as the generator stores it, each kind with what it holds: an array's, a frozen value's or a map's element,
+// an enum's tag's bytes, and for an IntMap a digest writes the type of its keys (a keys row of the table), none for any other.
+union RType
+	scalar(s Scalar)
+	flag
+	text
+	bytes
+	array(elem Count)
+	frozen(elem Count)
+	record(n Named)
+	union(n Named)
+	enum(n Named, width Width)
+	intMap(elem Count, keys Option with Count)
+	stringMap(elem Count)
+
+	// scalarOf is the scalar the type is, none for a type of another kind.
+	function scalarOf() returns Option with Scalar
+		return match self 'kind'
+			scalar(s) gives Option.some(s.clone())
+			flag or
+			text or
+			bytes or
+			array or
+			frozen or
+			record or
+			union or
+			enum or
+			intMap or
+			stringMap gives Option.none
+		end 'kind'
+	end 'scalarOf'
+
+	// keyedBy is the map with its keys of type key, which a keys row names only of an IntMap.
 	function keyedBy(key Count) returns RType
-		var r = self.clone()
-		r.keys = Option.some(key)
-		return r
+		return match self 'kind'
+			intMap(elem, _) gives RType.intMap(elem, keys: Option.some(key))
+			scalar or
+			flag or
+			text or
+			bytes or
+			array or
+			frozen or
+			record or
+			union or
+			enum or
+			stringMap panic("cache: keys of a type that is no IntMap")
+		end 'kind'
 	end 'keyedBy'
-
-	// link is how a digest names a value of the type: a FuncID or a TypeID of ast by its link name, anything else by itself.
-	function link() returns Link
-		if kind != Kind.scalarKind or not tsv.holds(module, text: linkModule) then return Link.byValue
-		if name == "FuncID" then return Link.byFunctionName
-		if name == "TypeID" then return Link.byTypeName
-		return Link.byValue
-	end 'link'
 end 'RType'
 
 // Link is how a digest names a value: by itself, or a function or a type of the compile by its link name, which names it
@@ -114,7 +179,7 @@ let linkModule = "ast"
 typealias RTypes = Array with RType
 
 // Width is the bytes a stored scalar or an enum's tag takes.
-typealias Width = int(0 to 8)
+typealias Width = int(1 to 8)
 
 typealias Subst = Map with String, Count
 
@@ -136,20 +201,20 @@ end 'isLayer'
 
 // bound is the value of one end of a range as the source writes it, which the caller has trimmed, or a bad bound.
 function bound(s String) returns source.Bound throws source.IntegerError
-	if s == "i64.min" then return source.Bound.make(true, magnitude: ascii.signBit, huge: false)
-	if s == "i64.max" then return source.Bound.make(false, magnitude: ascii.maxSigned, huge: false)
-	if s == "u64.max" then return source.Bound.make(false, magnitude: ascii.maxWord, huge: false)
-	if s == "i32.max" then return source.Bound.make(false, magnitude: 2147483647, huge: false)
-	if s == "u32.max" then return source.Bound.make(false, magnitude: 4294967295, huge: false)
+	if s == "i64.min" then return source.Bound.exact(true, magnitude: ascii.signBit)
+	if s == "i64.max" then return source.Bound.exact(false, magnitude: ascii.maxSigned)
+	if s == "u64.max" then return source.Bound.exact(false, magnitude: ascii.maxWord)
+	if s == "i32.max" then return source.Bound.exact(false, magnitude: 2147483647)
+	if s == "u32.max" then return source.Bound.exact(false, magnitude: 4294967295)
 	return try source.integerOf(s)
 end 'bound'
 
 // widthOf is how many bytes a value of the range lo to hi takes: a signed range takes a word, written by its bits.
 function widthOf(lo source.Bound, hi source.Bound) returns Width
-	if lo.negative then return 8
-	if hi.atMost(source.Bound.make(false, magnitude: 255, huge: false)) then return 1
-	if hi.atMost(source.Bound.make(false, magnitude: 65535, huge: false)) then return 2
-	if hi.atMost(source.Bound.make(false, magnitude: 4294967295, huge: false)) then return 4
+	if lo.isNegative() then return 8
+	if hi.atMost(source.Bound.exact(false, magnitude: 255)) then return 1
+	if hi.atMost(source.Bound.exact(false, magnitude: 65535)) then return 2
+	if hi.atMost(source.Bound.exact(false, magnitude: 4294967295)) then return 4
 	return 8
 end 'widthOf'
 
@@ -174,8 +239,8 @@ function scanDecimal(text String) returns Option with FullRangeInt
 	return ascii.signedOf(negative, magnitude: magnitude)
 end 'scanDecimal'
 
-// rangeType is the scalar of an `int(lo to hi)` or a `bits(n)`.
-function rangeType(text String, place String) returns RType throws Problem
+// rangeType is the scalar of an `int(lo to hi)` or a `bits(n)`, which the source names name.
+function rangeType(text String, place String, consumes name ScalarName) returns Scalar throws Problem
 	if text.startsWith("bits(") 'bits'
 		let scanned = match consumes scanDecimal(tsv.withoutSuffix(tail(text, at: 5), suffix: ")")) 'scanned'
 			some(v) gives v
@@ -192,7 +257,7 @@ function rangeType(text String, place String) returns RType throws Problem
 		end 'word'
 		var read = ReadMode.checkedRead
 		if bits == 64 then read = ReadMode.wordRead
-		return RType.scalar("", width: width, read: read)
+		return Scalar.make(name, width: width, read: read)
 	end 'bits'
 	let inner = tsv.withoutSuffix(tsv.withoutPrefix(text, prefix: "int("), suffix: ")")
 	let to = try inner.findFirst(" to ") otherwise throw Problem.badRange(place.clone(), ty: text.clone())
@@ -206,12 +271,12 @@ function rangeType(text String, place String) returns RType throws Problem
 		throw Problem.badBound(place.clone(), ty: text.clone(), error: error)
 	end 'hi'
 	var read = ReadMode.checkedRead
-	if lo.negative and lo.isExactly(true, value: ascii.signBit) and hi.isExactly(false, value: ascii.maxSigned) 'signed'
+	if lo.isExactly(true, value: ascii.signBit) and hi.isExactly(false, value: ascii.maxSigned) 'signed'
 		read = ReadMode.signedRead
-	end 'signed' else if lo.negative 'signedChecked'
+	end 'signed' else if lo.isNegative() 'signedChecked'
 		read = ReadMode.signedCheckedRead
 	end 'signedChecked' else if lo.isExactly(false, value: 0) and hi.isExactly(false, value: ascii.maxWord) 'word'
 		read = ReadMode.wordRead
 	end 'word'
-	return RType.scalar("", width: widthOf(lo, hi: hi), read: read)
+	return Scalar.make(name, width: widthOf(lo, hi: hi), read: read)
 end 'rangeType'

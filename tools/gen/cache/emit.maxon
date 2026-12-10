@@ -90,13 +90,13 @@ union ReadPlace
 		end 'place'
 	end 'recordCall'
 
-	// holdsOnlyFixed is whether only a value of a fixed size can be read at this place.
-	function holdsOnlyFixed() returns bool
+	// streamed is load, which reads a value of no fixed size from the reader's stream, the one place that holds one.
+	function streamed(consumes load String) returns String
 		return match self 'place'
-			stream gives false
-			at(_) gives true
+			stream gives load
+			at(_) panic("cache: a value of no fixed size loaded at a place")
 		end 'place'
-	end 'holdsOnlyFixed'
+	end 'streamed'
 end 'ReadPlace'
 
 // Gen collects the functions of every module and writes them: the declarations, the arena of types, the specs in the order
@@ -140,16 +140,19 @@ export type Gen
 		let frozenWith = "frozen with "
 		if t.startsWith(frozenWith) 'frozen'
 			let e = try resolve(module, text: tail(t, at: frozenWith.byteLength()), subst: subst, place: place)
-			return add(RType.of(Kind.frozenKind, elem: e))
+			return add(RType.frozen(e))
 		end 'frozen'
 		let arrayWith = "Array with "
 		if t.startsWith(arrayWith) 'array'
 			let e = try resolve(module, text: tail(t, at: arrayWith.byteLength()), subst: subst, place: place)
-			let et = ty(e)
-			if et.kind == Kind.scalarKind and not et.module.isSome() and et.name == "Byte" then return add(RType.of(Kind.bytesKind, elem: 0))
-			return add(RType.of(Kind.arrayKind, elem: e))
+			let byte = match ty(e).scalarOf() 'element'
+				some(s) gives s.name.isBuiltin("Byte")
+				none gives false
+			end 'element'
+			if byte then return add(RType.bytes)
+			return add(RType.array(try partOf(e, whole: t, place: place)))
 		end 'array'
-		if t.startsWith("int(") or t.startsWith("bits(") then return add(try rangeType(t, place: place))
+		if t.startsWith("int(") or t.startsWith("bits(") then return add(RType.scalar(try rangeType(t, place: place, name: ScalarName.range(t.clone()))))
 		var name = t.clone()
 		var args = TypeIDs.create(0)
 		var generic = false
@@ -159,7 +162,8 @@ export type Gen
 			let at = (try t.findFirst(withWord) otherwise panic("cache: a type that holds with has none")).bytePos()
 			name = t.sliceBytes(0, endPos: at).clone()
 			for a in splitTop(tail(t, at: plus(at, b: withWord.byteLength()))) 'args'
-				args.push(try resolve(module, text: a, subst: subst, place: place))
+				let arg = try resolve(module, text: a, subst: subst, place: place)
+				args.push(try partOf(arg, whole: t, place: place))
 			end 'args'
 		end 'generic'
 		if not name.contains(".") 'local'
@@ -168,14 +172,14 @@ export type Gen
 				some(d) then return try named(d, args: args, place: place)
 				none then break
 			end 'declared'
-			if name == "bool" or name == "Bool" then return add(RType.of(Kind.boolKind, elem: 0))
-			if name == "String" then return add(RType.of(Kind.stringKind, elem: 0))
-			if name == "ByteArray" then return add(RType.of(Kind.bytesKind, elem: 0))
-			if name == "Count" then return add(RType.scalar("Count", width: 8, read: ReadMode.wordRead))
-			if name == "FullRangeInt" then return add(RType.scalar("FullRangeInt", width: 8, read: ReadMode.signedRead))
-			if name == "Byte" then return add(RType.scalar("Byte", width: 1, read: ReadMode.checkedRead))
+			if name == "bool" or name == "Bool" then return add(RType.flag)
+			if name == "String" then return add(RType.text)
+			if name == "ByteArray" then return add(RType.bytes)
+			if name == "Count" then return add(builtinScalar(name, width: 8, read: ReadMode.wordRead))
+			if name == "FullRangeInt" then return add(builtinScalar(name, width: 8, read: ReadMode.signedRead))
+			if name == "Byte" then return add(builtinScalar(name, width: 1, read: ReadMode.checkedRead))
 			match builtinWordPattern(name) 'word'
-				some(pattern) then return add((try rangeType(pattern, place: place)).renamed(Option.none, label: name))
+				some(pattern) then return add(RType.scalar(try rangeType(pattern, place: place, name: ScalarName.builtin(name.clone()))))
 				none then break
 			end 'word'
 			throw Problem.unstorable(place.clone(), ty: t.clone())
@@ -193,110 +197,137 @@ export type Gen
 	function named(mutates self, d Count, args TypeIDs, place String) returns Count throws Problem
 		let decl = w.at(d)
 		if args.count() != decl.params.count() then throw Problem.typeArguments(place.clone(), decl: "{decl.module}.{decl.name}", want: decl.params.count(), got: args.count())
-		if decl.kind == DeclKind.aliasDecl 'alias'
-			let t = try resolve(decl.module, text: tsv.held(decl.target, what: "typealias target"), subst: Subst.create(), place: "{place} (typealias {decl.module}.{decl.name})")
-			let rt = ty(t)
-			if rt.kind == Kind.scalarKind then return add(rt.renamed(Option.some(decl.module.clone()), label: decl.name))
-			return t
-		end 'alias'
-		if decl.kind == DeclKind.recordDecl 'record'
-			if decl.module == "table" and (decl.name == "IntMap" or decl.name == "StringMap") 'map'
-				let elem = try args.get(0) otherwise panic("cache: a map with no type argument")
-				if decl.name == "StringMap" then return add(RType.of(Kind.stringMapKind, elem: elem))
-				return add(RType.of(Kind.intMapKind, elem: elem))
-			end 'map'
-			return add(RType.named(Kind.recordKind, module: decl.module.clone(), name: decl.name.clone(), args: args.clone(), decl: d, width: 0))
-		end 'record'
-		if decl.kind == DeclKind.unionDecl then return add(RType.named(Kind.unionKind, module: decl.module.clone(), name: decl.name.clone(), args: args.clone(), decl: d, width: 0))
-		for c in decl.cases 'cases'
-			if c.writesRaw then throw Problem.rawValue(place.clone(), decl: decl.name.clone(), name: c.name.clone())
-		end 'cases'
-		var width = 1 as Width
-		if decl.cases.count() > 256 then width = 2
-		return add(RType.named(Kind.enumKind, module: decl.module.clone(), name: decl.name.clone(), args: args.clone(), decl: d, width: width))
+		let n = Named.make(decl.module.clone(), name: decl.name.clone(), args: args.clone(), decl: d)
+		return match decl.kind 'kind'
+			aliasDecl gives try aliasType(decl, place: place)
+			recordDecl gives add(recordType(n))
+			unionDecl gives add(RType.union(n))
+			enumDecl gives add(try enumType(n, decl: decl, place: place))
+		end 'kind'
 	end 'named'
+
+	// aliasType is the type the typealias decl names: its target's, and a scalar's by the alias's own name.
+	function aliasType(mutates self, decl Decl, place String) returns Count throws Problem
+		let t = try resolve(decl.module, text: tsv.held(decl.target, what: "typealias target"), subst: Subst.create(), place: "{place} (typealias {decl.module}.{decl.name})")
+		return match ty(t).scalarOf() 'scalar'
+			some(s) gives add(RType.scalar(s.renamed(decl.module, label: decl.name)))
+			none gives t
+		end 'scalar'
+	end 'aliasType'
 
 	// render is the type t as module home writes it.
 	function render(t Count, home String) returns String
 		let rt = ty(t)
-		return match rt.kind 'kind'
-			scalarKind gives renderScalar(rt, home: home)
-			boolKind gives "bool"
-			stringKind gives "String"
-			bytesKind gives "ByteArray"
-			arrayKind gives "Array with {paren(render(rt.elem, home: home))}"
-			frozenKind gives "frozen with {paren(render(rt.elem, home: home))}"
-			recordKind or
-			unionKind or
-			enumKind gives renderNamed(rt, home: home)
-			intMapKind gives "{qual("table", home: home)}IntMap with {paren(render(rt.elem, home: home))}"
-			stringMapKind gives "{qual("table", home: home)}StringMap with {paren(render(rt.elem, home: home))}"
+		return match rt 'kind'
+			scalar(s) gives s.name.text(home)
+			flag gives "bool"
+			text gives "String"
+			bytes gives "ByteArray"
+			array(elem) gives "Array with {paren(render(elem, home: home))}"
+			frozen(elem) gives "frozen with {paren(render(elem, home: home))}"
+			record(n) gives renderNamed(n, home: home)
+			union(n) gives renderNamed(n, home: home)
+			enum(n, _) gives renderNamed(n, home: home)
+			intMap(elem, _) gives "{qual("table", home: home)}IntMap with {paren(render(elem, home: home))}"
+			stringMap(elem) gives "{qual("table", home: home)}StringMap with {paren(render(elem, home: home))}"
 		end 'kind'
 	end 'render'
 
-	function renderNamed(rt RType, home String) returns String
-		var s = "{rt.qualifier(home)}{rt.name}"
-		if rt.args.count() == 0 then return s
+	function renderNamed(n Named, home String) returns String
+		var s = "{qual(n.module, home: home)}{n.name}"
+		if n.args.count() == 0 then return s
 		var parts = StringArray.create(0)
-		for a in rt.args 'args'
+		for a in n.args 'args'
 			parts.push(paren(render(a, home: home)))
 		end 'args'
 		return "{s} with {output.joined(parts, separator: ", ")}"
 	end 'renderNamed'
 
-	function renderScalar(rt RType, home String) returns String
-		if rt.name == "" then panic("cache: a range with no name has no text")
-		return "{rt.qualifier(home)}{rt.name}"
-	end 'renderScalar'
-
 	// mangle is the part of the names of t's functions after store, load and digest, in module home.
 	function mangle(t Count, home String) returns String
 		let rt = ty(t)
-		return match rt.kind 'kind'
-			scalarKind gives "{qualified(rt, home: home)}{output.upperFirst(rt.name)}"
-			boolKind gives "Bool"
-			stringKind gives "String"
-			bytesKind gives "Bytes"
-			arrayKind gives "ArrayOf{mangle(rt.elem, home: home)}"
-			frozenKind gives "Frozen{mangle(rt.elem, home: home)}"
-			recordKind or
-			unionKind or
-			enumKind gives mangleNamed(rt, home: home)
-			intMapKind gives "IntMap{mangleKeys(rt, home: home)}Of{mangle(rt.elem, home: home)}"
-			stringMapKind gives "StringMapOf{mangle(rt.elem, home: home)}"
+		return match rt 'kind'
+			scalar(s) gives s.name.mangled(home)
+			flag gives "Bool"
+			text gives "String"
+			bytes gives "Bytes"
+			array(elem) gives "ArrayOf{mangle(elem, home: home)}"
+			frozen(elem) gives "Frozen{mangle(elem, home: home)}"
+			record(n) gives mangleNamed(n, home: home)
+			union(n) gives mangleNamed(n, home: home)
+			enum(n, _) gives mangleNamed(n, home: home)
+			intMap(elem, keys) gives "IntMap{mangleKeys(keys, home: home)}Of{mangle(elem, home: home)}"
+			stringMap(elem) gives "StringMapOf{mangle(elem, home: home)}"
 		end 'kind'
 	end 'mangle'
 
 	// mangleKeys names the keys of a map a digest writes, which order it, and is empty for a map whose keys say nothing.
-	function mangleKeys(rt RType, home String) returns String
-		return match rt.keys 'keys'
-			some(keys) gives "By{mangle(keys, home: home)}"
+	function mangleKeys(keys Option with Count, home String) returns String
+		return match keys 'keys'
+			some(k) gives "By{mangle(k, home: home)}"
 			none gives ""
 		end 'keys'
 	end 'mangleKeys'
 
-	function mangleNamed(rt RType, home String) returns String
-		var s = "{qualified(rt, home: home)}{rt.name}"
-		for (i, a) in rt.args.enumerated() 'args'
+	function mangleNamed(n Named, home String) returns String
+		var s = "{qualified(qual(n.module, home: home))}{n.name}"
+		for (i, a) in n.args.enumerated() 'args'
 			let joiner = "Of" if i == 0 else "And"
 			s = "{s}{joiner}{mangle(a, home: home)}"
 		end 'args'
 		return s
 	end 'mangleNamed'
 
+	// partOf is t as a part of the array, the map or the instance whole, whose functions are named by its parts' names: a range
+	// no typealias names has none, itself or frozen, and is refused there.
+	function partOf(t Count, whole String, place String) returns Count throws Problem
+		return match unnamedRange(t) 'range'
+			some(range) throws Problem.unnamedPart(place.clone(), ty: range.clone(), whole: whole.clone())
+			none gives t
+		end 'range'
+	end 'partOf'
+
+	// unnamedRange is the text of the range no typealias names that t is, itself or frozen, none for a t that has a name.
+	function unnamedRange(t Count) returns Option with String
+		let rt = ty(t)
+		return match rt 'kind'
+			scalar(s) gives s.name.rangeText()
+			frozen(elem) gives unnamedRange(elem)
+			flag or
+			text or
+			bytes or
+			array or
+			record or
+			union or
+			enum or
+			intMap or
+			stringMap gives Option.none
+		end 'kind'
+	end 'unnamedRange'
+
 	// host is the module whose generated file holds the functions of t, place from needs them: a record's, a union's or an
 	// enum's own, which alone may write their private fields, and for an instance the highest module that may name all its
 	// parts; an array's or a map's, which another module may store as well, the one that needs it.
 	function host(t Count, from String) returns String
 		let rt = ty(t)
-		if rt.kind == Kind.recordKind or rt.kind == Kind.unionKind then return ownHost(rt)
-		if rt.kind == Kind.arrayKind or rt.kind == Kind.intMapKind or rt.kind == Kind.stringMapKind then return from.clone()
-		panic("cache: a type with no functions of its own")
+		return match rt 'kind'
+			record(n) gives ownHost(n)
+			union(n) gives ownHost(n)
+			array or
+			intMap or
+			stringMap gives from.clone()
+			scalar or
+			flag or
+			text or
+			bytes or
+			frozen or
+			enum panic("cache: a type with no functions of its own")
+		end 'kind'
 	end 'host'
 
-	function ownHost(rt RType) returns String
-		var h = tsv.held(rt.module, what: "module of a record or a union")
-		for a in rt.args 'args'
+	function ownHost(n Named) returns String
+		var h = n.module.clone()
+		for a in n.args 'args'
 			let part = partHost(a)
 			if not part.isSome() then continue 'args'
 			let ah = tsv.held(part, what: "host of a part")
@@ -308,18 +339,18 @@ export type Gen
 	// partHost is the module a part of an instance belongs to, or none for a part every module may name.
 	function partHost(t Count) returns Option with String
 		let rt = ty(t)
-		return match rt.kind 'kind'
-			scalarKind or
-			enumKind gives rt.module.clone()
-			boolKind or
-			stringKind or
-			bytesKind gives Option.none
-			arrayKind or
-			frozenKind or
-			intMapKind or
-			stringMapKind gives partHost(rt.elem)
-			recordKind or
-			unionKind gives Option.some(ownHost(rt))
+		return match rt 'kind'
+			scalar(s) gives s.name.module()
+			enum(n, _) gives Option.some(n.module.clone())
+			flag or
+			text or
+			bytes gives Option.none
+			array(elem) gives partHost(elem)
+			frozen(elem) gives partHost(elem)
+			intMap(elem, _) gives partHost(elem)
+			stringMap(elem) gives partHost(elem)
+			record(n) gives Option.some(ownHost(n))
+			union(n) gives Option.some(ownHost(n))
 		end 'kind'
 	end 'partHost'
 
@@ -342,59 +373,79 @@ export type Gen
 	// storeStmt is the statement that stores the value at e, of type t, in module home.
 	function storeStmt(mutates self, t Count, e String, home String) returns String
 		let rt = ty(t)
-		if rt.kind == Kind.scalarKind then return "w.word{8 * rt.width}({e} as {wordType})"
-		if rt.kind == Kind.boolKind then return "w.flag({e})"
-		if rt.kind == Kind.stringKind then return "w.text({e})"
-		if rt.kind == Kind.bytesKind then return "w.run({e})"
-		if rt.kind == Kind.enumKind then return "w.word{8 * rt.width}({e}.ordinal as {wordType})"
-		if rt.kind == Kind.frozenKind then return storeStmt(rt.elem, e: e, home: home)
-		return "{claim(t, from: home, kind: SpecKind.store).with("store")}(w, v: {e})"
+		return match rt 'kind'
+			scalar(s) gives "w.word{8 * s.width}({e} as {wordType})"
+			flag gives "w.flag({e})"
+			text gives "w.text({e})"
+			bytes gives "w.run({e})"
+			enum(_, width) gives "w.word{8 * width}({e}.ordinal as {wordType})"
+			frozen(elem) gives storeStmt(elem, e: e, home: home)
+			array or
+			record or
+			union or
+			intMap or
+			stringMap gives "{claim(t, from: home, kind: SpecKind.store).with("store")}(w, v: {e})"
+		end 'kind'
 	end 'storeStmt'
 
-	// scalarRead is how a scalar of t is read back by read (a reader's call that gives a word) or, for a range with negative
-	// values, by signed (the call that gives it by its bits).
-	function scalarRead(rt RType, name String, read String, signed String) returns String
-		return match rt.read 'read'
-			wordRead gives "{read} as Count" if rt.name == "Count" and not rt.module.isSome() else "{read} as {name}"
+	// scalarRead is how the scalar s, which module home writes name, is read back from the place from.
+	function scalarRead(s Scalar, name String, from ReadPlace) returns String
+		let read = from.call("word{8 * s.width}")
+		return match s.read 'read'
+			wordRead gives "{read} as Count" if s.name.isBuiltin("Count") else "{read} as {name}"
 			signedRead gives "{read} as {name}"
 			checkedRead gives "try ({read} as {name}) otherwise panic(\"cache: a stored {name} is out of its range\")"
-			signedCheckedRead gives "try ({signed} as {name}) otherwise panic(\"cache: a stored {name} is out of its range\")"
+			signedCheckedRead gives "try ({from.call("int{8 * s.width}")} as {name}) otherwise panic(\"cache: a stored {name} is out of its range\")"
 		end 'read'
 	end 'scalarRead'
 
 	// loadExpr is the expression that loads a value of type t in module home from the place from.
 	function loadExpr(mutates self, t Count, home String, from ReadPlace) returns String
 		let rt = ty(t)
-		let bits = 8 * rt.width
-		if rt.kind == Kind.scalarKind then return scalarRead(rt, name: render(t, home: home), read: from.call("word{bits}"), signed: from.call("int{bits}"))
-		if rt.kind == Kind.boolKind then return from.call("flag")
-		if rt.kind == Kind.enumKind 'enum'
-			// An enum that writes no raw values (resolve refuses one that does) has its cases' indexes for raw values, so
-			// fromRawValue gives the case of a stored index, with one compare and no allocation.
-			let name = render(t, home: home)
-			return "try {name}.fromRawValue({from.call("word{bits}")} as Count) otherwise panic(\"cache: a stored {name} is out of its range\")"
-		end 'enum'
-		if rt.kind == Kind.recordKind 'record'
-			_ = claim(t, from: home, kind: SpecKind.store)
-			return "{render(t, home: home)}.{from.recordCall()}"
-		end 'record'
-		if from.holdsOnlyFixed() then panic("cache: a value of no fixed size loaded at a place")
-		if rt.kind == Kind.stringKind then return "r.text()"
-		if rt.kind == Kind.bytesKind then return "r.run()"
-		if rt.kind == Kind.frozenKind then return "freeze({loadExpr(rt.elem, home: home, from: ReadPlace.stream)})"
-		return "{claim(t, from: home, kind: SpecKind.store).with("load")}(r)"
+		return match rt 'kind'
+			scalar(s) gives scalarRead(s, name: render(t, home: home), from: from)
+			flag gives from.call("flag")
+			enum(_, width) gives enumLoad(render(t, home: home), word: from.call("word{8 * width}"))
+			record gives recordLoadExpr(t, home: home, from: from)
+			text gives from.streamed("r.text()")
+			bytes gives from.streamed("r.run()")
+			frozen(elem) gives from.streamed("freeze({loadExpr(elem, home: home, from: ReadPlace.stream)})")
+			array or
+			union or
+			intMap or
+			stringMap gives from.streamed("{claim(t, from: home, kind: SpecKind.store).with("load")}(r)")
+		end 'kind'
 	end 'loadExpr'
+
+	// recordLoadExpr loads the record t by the load its store's spec writes.
+	function recordLoadExpr(mutates self, t Count, home String, from ReadPlace) returns String
+		_ = claim(t, from: home, kind: SpecKind.store)
+		return "{render(t, home: home)}.{from.recordCall()}"
+	end 'recordLoadExpr'
 
 	// fixedSize is the bytes a stored value of t takes place every value of its type takes the same: a scalar's, a flag's and
 	// an enum's, and a record's whose every field is stored and of a fixed size; none otherwise. An array of such values is
 	// stored as its count and the values one after another, which its load reads as one block, each value at its place.
 	function fixedSize(mutates self, t Count) returns Option with FullRangeInt
 		let rt = ty(t)
-		if rt.kind == Kind.scalarKind or rt.kind == Kind.enumKind then return Option.some(rt.width as FullRangeInt)
-		if rt.kind == Kind.boolKind then return Option.some(1 as FullRangeInt)
-		if rt.kind != Kind.recordKind then return Option.none
-		let d = w.at(rt.declaration())
-		let subst = substOf(rt, d: d)
+		return match rt 'kind'
+			scalar(s) gives Option.some(s.width as FullRangeInt)
+			enum(_, width) gives Option.some(width as FullRangeInt)
+			flag gives Option.some(1 as FullRangeInt)
+			record(n) gives recordSize(n)
+			text or
+			bytes or
+			array or
+			frozen or
+			union or
+			intMap or
+			stringMap gives Option.none
+		end 'kind'
+	end 'fixedSize'
+
+	function recordSize(mutates self, n Named) returns Option with FullRangeInt
+		let d = w.at(n.decl)
+		let subst = substOf(n, d: d)
 		var size = 0 as FullRangeInt
 		for f in d.fields 'fields'
 			if table.derived.contains(derivedKey(d, f: f)) then return Option.none
@@ -405,7 +456,7 @@ export type Gen
 			end 'field'
 		end 'fields'
 		return Option.some(size)
-	end 'fixedSize'
+	end 'recordSize'
 
 	// knownSize is the fixed size of t, which the caller has found to have one.
 	function knownSize(mutates self, t Count) returns FullRangeInt
@@ -415,11 +466,11 @@ export type Gen
 		end 'size'
 	end 'knownSize'
 
-	// substOf is what the type parameters of the declaration d of rt stand for.
-	function substOf(rt RType, d Decl) returns Subst
+	// substOf is what the type parameters of the declaration d of n stand for.
+	function substOf(n Named, d Decl) returns Subst
 		var m = Subst.create()
 		for (i, p) in d.params.enumerated() 'params'
-			m.upsert(p.clone(), value: try rt.args.get(i) otherwise panic("cache: an instance of fewer arguments than parameters"))
+			m.upsert(p.clone(), value: try n.args.get(i) otherwise panic("cache: an instance of fewer arguments than parameters"))
 		end 'params'
 		return m
 	end 'substOf'
@@ -441,37 +492,43 @@ export type Gen
 
 	// storedBody writes the basis of t, or its store and load, named for name, in module home.
 	function storedBody(mutates self, t Count, kind SpecKind, home String, typeText String, exp String, name String) returns String throws Problem
-		let rt = ty(t)
 		if kind == SpecKind.basis then return try basisBody(t, home: home, typeText: typeText, exp: exp, name: specName(name, kind: kind))
 		let writer = "{qual("table", home: home)}CacheWriter"
 		let reader = "{qual("table", home: home)}CacheReader"
 		let store = "store{name}"
-		var load = "load{name}"
-		if rt.kind == Kind.recordKind then load = recordLoad.clone()
-		if rt.kind == Kind.arrayKind then return arrayBody(rt, home: home, typeText: typeText, exp: exp, store: store, load: load, writer: writer, reader: reader)
-		if rt.kind == Kind.intMapKind or rt.kind == Kind.stringMapKind then return mapBody(rt, home: home, typeText: typeText, exp: exp, store: store, load: load, writer: writer, reader: reader)
-		if rt.kind == Kind.recordKind then return try recordBody(t, home: home, typeText: typeText, exp: exp, store: store, load: load, writer: writer, reader: reader)
-		if rt.kind == Kind.unionKind then return try unionBody(rt, home: home, typeText: typeText, exp: exp, store: store, load: load, writer: writer, reader: reader)
-		panic("cache: functions of a type that has none")
+		let load = "load{name}"
+		let rt = ty(t)
+		return match rt 'kind'
+			array(elem) gives arrayBody(elem, home: home, typeText: typeText, exp: exp, store: store, load: load, writer: writer, reader: reader)
+			intMap(elem, _) gives mapBody(elem, strings: false, home: home, typeText: typeText, exp: exp, store: store, load: load, writer: writer, reader: reader)
+			stringMap(elem) gives mapBody(elem, strings: true, home: home, typeText: typeText, exp: exp, store: store, load: load, writer: writer, reader: reader)
+			record(n) gives try recordBody(t, n: n, home: home, typeText: typeText, exp: exp, store: store, load: recordLoad, writer: writer, reader: reader)
+			union(n) gives try unionBody(n, home: home, typeText: typeText, exp: exp, store: store, load: load, writer: writer, reader: reader)
+			scalar or
+			flag or
+			text or
+			bytes or
+			frozen or
+			enum panic("cache: functions of a type that has none")
+		end 'kind'
 	end 'storedBody'
 
-	function arrayBody(mutates self, rt RType, home String, typeText String, exp String, store String, load String, writer String, reader String) returns String
+	function arrayBody(mutates self, elem Count, home String, typeText String, exp String, store String, load String, writer String, reader String) returns String
 		var b = "{exp}function {store}(mutates w {writer}, v {typeText})\n"
 		b = "{b}\tw.word64(v.count() as {wordType})\n"
-		b = "{b}\tfor item in v 'items'\n\t\t{storeStmt(rt.elem, e: "item", home: home)}\n\tend 'items'\nend '{store}'\n\n"
+		b = "{b}\tfor item in v 'items'\n\t\t{storeStmt(elem, e: "item", home: home)}\n\tend 'items'\nend '{store}'\n\n"
 		b = "{b}{exp}function {load}(mutates r {reader}) returns {typeText}\n"
 		b = "{b}\tlet n = r.items()\n\tvar a as {typeText}\n\ta = Array.create(0)\n\ta.reserve(n)\n"
-		if fixedSize(rt.elem).isSome() 'fixed'
-			let size = knownSize(rt.elem)
+		if fixedSize(elem).isSome() 'fixed'
+			let size = knownSize(elem)
 			b = "{b}\tlet first = r.block({size}, count: n)\n\tif r.broken then return a\n"
 			b = "{b}\tfor i in 0 upto n 'items'\n\t\tlet at = try first + i * {size} otherwise panic(\"cache: a place past memory\")\n"
-			return "{b}\t\ta.push({loadExpr(rt.elem, home: home, from: ReadPlace.at(0))})\n\tend 'items'\n\treturn a\nend '{load}'\n"
+			return "{b}\t\ta.push({loadExpr(elem, home: home, from: ReadPlace.at(0))})\n\tend 'items'\n\treturn a\nend '{load}'\n"
 		end 'fixed'
-		return "{b}\tfor _ in 0 upto n 'items'\n\t\ta.push({loadExpr(rt.elem, home: home, from: ReadPlace.stream)})\n\tend 'items'\n\treturn a\nend '{load}'\n"
+		return "{b}\tfor _ in 0 upto n 'items'\n\t\ta.push({loadExpr(elem, home: home, from: ReadPlace.stream)})\n\tend 'items'\n\treturn a\nend '{load}'\n"
 	end 'arrayBody'
 
-	function mapBody(mutates self, rt RType, home String, typeText String, exp String, store String, load String, writer String, reader String) returns String
-		let strings = rt.kind == Kind.stringMapKind
+	function mapBody(mutates self, elem Count, strings bool, home String, typeText String, exp String, store String, load String, writer String, reader String) returns String
 		let keyStore = "w.text(v.keyAt(i))" if strings else "w.word64(v.keyAt(i) as {wordType})"
 		let keyLoad = "r.text()" if strings else "r.word64() as Count"
 		let keyNone = "\"\"" if strings else "0"
@@ -482,35 +539,34 @@ export type Gen
 		b = "{b}\tlet slots = v.capacity()\n\tw.word64(slots as {wordType})\n"
 		b = "{b}\tfor i in 0 upto slots 'states'\n\t\tw.word8(v.stateAt(i) as {wordType})\n\tend 'states'\n"
 		b = "{b}\tw.word64(v.count() as {wordType})\n\tw.word64(v.usedSlots() as {wordType})\n"
-		b = "{b}\tfor i in 0 upto slots 'entries'\n\t\tif {occupied}(v.stateAt(i)) 'occupied'\n\t\t\t{keyStore}\n\t\t\t{storeStmt(rt.elem, e: "v.valueAt(i)", home: home)}\n\t\tend 'occupied'\n\tend 'entries'\nend '{store}'\n\n"
+		b = "{b}\tfor i in 0 upto slots 'entries'\n\t\tif {occupied}(v.stateAt(i)) 'occupied'\n\t\t\t{keyStore}\n\t\t\t{storeStmt(elem, e: "v.valueAt(i)", home: home)}\n\t\tend 'occupied'\n\tend 'entries'\nend '{store}'\n\n"
 		b = "{b}{exp}function {load}(mutates r {reader}) returns {typeText}\n"
 		b = "{b}\tlet slots = r.items()\n\tlet states = r.bytes(slots)\n"
 		b = "{b}\tlet length = r.items()\n\tlet used = r.word64() as Count\n"
 		b = "{b}\tvar keys as {keys}\n\tkeys = Array.create(0)\n\tkeys.reserve(slots)\n"
-		b = "{b}\tvar values as Array with {paren(render(rt.elem, home: home))}\n\tvalues = Array.create(0)\n\tvalues.reserve(length)\n"
-		if fixedSize(rt.elem).isSome() and not strings 'fixed'
-			let size = knownSize(rt.elem)
+		b = "{b}\tvar values as Array with {paren(render(elem, home: home))}\n\tvalues = Array.create(0)\n\tvalues.reserve(length)\n"
+		if fixedSize(elem).isSome() and not strings 'fixed'
+			let size = knownSize(elem)
 			// An entry of a map of values of a fixed size is its key's word and its value, so the entries are one block.
 			let entry = try 8 + size otherwise panic("cache: an entry past a word")
 			b = "{b}\tlet first = r.block({entry}, count: length)\n\tif r.broken then return {mapType}.new()\n\tvar filled = 0 as Count\n"
 			b = "{b}\tfor state in states 'entries'\n\t\tif {occupied}(state as Count) and filled < length 'occupied'\n"
 			b = "{b}\t\t\tlet at = try first + filled * {entry} otherwise panic(\"cache: a place past memory\")\n"
-			b = "{b}\t\t\tkeys.push(r.word64At(at, offset: 0) as Count)\n\t\t\tvalues.push({loadExpr(rt.elem, home: home, from: ReadPlace.at(8))})\n\t\t\tfilled = filled + 1\n"
+			b = "{b}\t\t\tkeys.push(r.word64At(at, offset: 0) as Count)\n\t\t\tvalues.push({loadExpr(elem, home: home, from: ReadPlace.at(8))})\n\t\t\tfilled = filled + 1\n"
 			b = "{b}\t\tend 'occupied' else 'free'\n\t\t\tkeys.push({keyNone})\n\t\tend 'free'\n\tend 'entries'\n"
 			b = "{b}\tif filled != length then r.broken = true\n"
 		end 'fixed' else 'each'
-			b = "{b}\tfor state in states 'entries'\n\t\tif {occupied}(state as Count) 'occupied'\n\t\t\tkeys.push({keyLoad})\n\t\t\tvalues.push({loadExpr(rt.elem, home: home, from: ReadPlace.stream)})\n"
+			b = "{b}\tfor state in states 'entries'\n\t\tif {occupied}(state as Count) 'occupied'\n\t\t\tkeys.push({keyLoad})\n\t\t\tvalues.push({loadExpr(elem, home: home, from: ReadPlace.stream)})\n"
 			b = "{b}\t\tend 'occupied' else 'free'\n\t\t\tkeys.push({keyNone})\n\t\tend 'free'\n\tend 'entries'\n"
 		end 'each'
 		return "{b}\treturn {mapType}.restored(states, keys: keys, values: values, length: length, used: used)\nend '{load}'\n"
 	end 'mapBody'
 
-	// fieldStores are the statements that store the fields of the record t, in module home, and its fields' types in fields,
+	// fieldStores are the statements that store the fields of the record n, in module home, and its fields' types in fields,
 	// none for a field a derived row leaves out.
-	function fieldStores(mutates self, t Count, home String, mutates fields FieldTypes) returns String throws Problem
-		let rt = ty(t)
-		let d = w.at(rt.declaration())
-		let subst = substOf(rt, d: d)
+	function fieldStores(mutates self, n Named, home String, mutates fields FieldTypes) returns String throws Problem
+		let d = w.at(n.decl)
+		let subst = substOf(n, d: d)
 		var b = ""
 		for f in d.fields 'fields'
 			if table.derived.contains(derivedKey(d, f: f)) 'derived'
@@ -524,13 +580,12 @@ export type Gen
 		return b
 	end 'fieldStores'
 
-	function recordBody(mutates self, t Count, home String, typeText String, exp String, store String, load String, writer String, reader String) returns String throws Problem
-		let rt = ty(t)
-		let d = w.at(rt.declaration())
+	function recordBody(mutates self, t Count, n Named, home String, typeText String, exp String, store String, load String, writer String, reader String) returns String throws Problem
+		let d = w.at(n.decl)
 		var fields = FieldTypes.create(0)
-		let stores = try fieldStores(t, home: home, fields: fields)
+		let stores = try fieldStores(n, home: home, fields: fields)
 		var b = "{exp}function {store}(mutates w {writer}, v {typeText})\n{stores}end '{store}'\n\n"
-		b = "{b}extension {rt.name}\n\t{exp}static function {load}(mutates r {reader}) returns {typeText}\n"
+		b = "{b}extension {n.name}\n\t{exp}static function {load}(mutates r {reader}) returns {typeText}\n"
 		var inits = StringArray.create(0)
 		for (i, f) in d.fields.enumerated() 'loads'
 			match try fields.get(i) otherwise panic("cache: a field with no type") 'field'
@@ -554,23 +609,36 @@ export type Gen
 			end 'fields'
 			b = "{b}\t\treturn {typeText}\{{initText}\}\n\tend '{recordLoadAt}'\n"
 		end 'fixed'
-		return "{b}end '{rt.name}'\n"
+		return "{b}end '{n.name}'\n"
 	end 'recordBody'
 
 	// basisBody writes the basis of the record t, named name: the digest of what its store writes, which writes positions as
 	// the words they are, as a basis is compared only at one module's own places.
 	function basisBody(mutates self, t Count, home String, typeText String, exp String, name String) returns String throws Problem
 		let tableQual = qual("table", home: home)
-		if ty(t).kind != Kind.recordKind then throw Problem.basisRecord(typeText.clone())
+		let rt = ty(t)
+		let n = match rt 'kind'
+			record(r) gives r.clone()
+			scalar or
+			flag or
+			text or
+			bytes or
+			array or
+			frozen or
+			union or
+			enum or
+			intMap or
+			stringMap throws Problem.basisRecord(typeText.clone())
+		end 'kind'
 		var fields = FieldTypes.create(0)
-		let stores = try fieldStores(t, home: home, fields: fields)
+		let stores = try fieldStores(n, home: home, fields: fields)
 		var b = "{exp}function {name}(v {typeText}) returns {tableQual}Digest\n\tvar w = {tableQual}CacheWriter.new()\n{stores}"
 		return "{b}\tvar h = {tableQual}Hasher.new()\n\th.addBytes(w.finish())\n\treturn h.digest()\nend '{name}'\n"
 	end 'basisBody'
 
-	function unionBody(mutates self, rt RType, home String, typeText String, exp String, store String, load String, writer String, reader String) returns String throws Problem
-		let d = w.at(rt.declaration())
-		let subst = substOf(rt, d: d)
+	function unionBody(mutates self, n Named, home String, typeText String, exp String, store String, load String, writer String, reader String) returns String throws Problem
+		let d = w.at(n.decl)
+		let subst = substOf(n, d: d)
 		// cases holds the types of every case's payload, one after another, and firsts place each case's start.
 		var cases = TypeIDs.create(0)
 		var firsts = TypeIDs.create(0)
@@ -582,7 +650,7 @@ export type Gen
 				cases.push(pt)
 			end 'payload'
 		end 'cases'
-		let tagBits = 16 if d.cases.count() > 256 else 8
+		let tagBits = 8 * tagWidth(d.cases.count())
 		var b = "{exp}function {store}(mutates w {writer}, v {typeText})\n\tmatch v 'v'\n"
 		for (i, c) in d.cases.enumerated() 'stores'
 			if c.payload.count() == 0 'bare'
@@ -613,7 +681,7 @@ export type Gen
 			b = "{b}end '{caseStore}'\n\n"
 		end 'caseStores'
 		b = "{b}{exp}function {load}(mutates r {reader}) returns {typeText}\n\tlet tag = r.word{tagBits}()\n"
-		let cons = "{rt.qualifier(home)}{rt.name}"
+		let cons = "{qual(n.module, home: home)}{n.name}"
 		for (i, c) in d.cases.enumerated() 'loads'
 			b = "{b}\tif tag == {i} '{c.name}'\n"
 			if c.payload.count() == 0 'bare'
@@ -634,7 +702,7 @@ export type Gen
 			end 'payload'
 			b = "{b}\tend '{c.name}'\n"
 		end 'loads'
-		return "{b}\tpanic(\"cache: a stored {rt.name} has no case \{tag\}\")\nend '{load}'\n"
+		return "{b}\tpanic(\"cache: a stored {n.name} has no case \{tag\}\")\nend '{load}'\n"
 	end 'unionBody'
 end 'Gen'
 
@@ -650,6 +718,41 @@ function builtinWordPattern(name String) returns Option with String
 	return Option.none
 end 'builtinWordPattern'
 
+function builtinScalar(name String, width Width, read ReadMode) returns RType
+	return RType.scalar(Scalar.make(ScalarName.builtin(name.clone()), width: width, read: read))
+end 'builtinScalar'
+
+// recordType is the type of the record n: a map for table's IntMap and StringMap, which the cache stores by their slots.
+function recordType(n Named) returns RType
+	if n.module != "table" or (n.name != "IntMap" and n.name != "StringMap") then return RType.record(n.clone())
+	let elem = try n.args.get(0) otherwise panic("cache: a map with no type argument")
+	if n.name == "StringMap" then return RType.stringMap(elem)
+	return RType.intMap(elem, keys: Option.none)
+end 'recordType'
+
+// enumType is the enum n that decl declares, at place.
+function enumType(consumes n Named, decl Decl, place String) returns RType throws Problem
+	for c in decl.cases 'cases'
+		if c.writesRaw then throw Problem.rawValue(place.clone(), decl: decl.name.clone(), name: c.name.clone())
+	end 'cases'
+	return RType.enum(n, width: tagWidth(decl.cases.count()))
+end 'enumType'
+
+// byteTags is how many cases a tag of one byte tells apart.
+let byteTags = 256
+
+// tagWidth is the bytes of the stored tag of an enum or a union of cases cases.
+function tagWidth(cases Count) returns Width
+	if cases > byteTags then return 2
+	return 1
+end 'tagWidth'
+
+// enumLoad loads the enum name from word, its stored index. An enum that writes no raw values (resolve refuses one that does)
+// has its cases' indexes for raw values, so fromRawValue gives the case of a stored index, with one compare and no allocation.
+function enumLoad(name String, word String) returns String
+	return "try {name}.fromRawValue({word} as Count) otherwise panic(\"cache: a stored {name} is out of its range\")"
+end 'enumLoad'
+
 // qual is how module home names a declaration of module.
 function qual(module String, home String) returns String
 	if module == home then return ""
@@ -657,8 +760,8 @@ function qual(module String, home String) returns String
 end 'qual'
 
 // qualified is a type's qualifier as a part of a function's name: its module's name with its first letter upper case.
-function qualified(rt RType, home String) returns String
-	return output.upperFirst(rt.qualifier(home).replace(".", with: ""))
+function qualified(qualifier String) returns String
+	return output.upperFirst(qualifier.replace(".", with: ""))
 end 'qualified'
 
 // paren wraps a type that is an instance, so that it can stand as the argument of another.
@@ -672,12 +775,12 @@ function localName(name String) returns String
 	return "the{output.upperFirst(name)}"
 end 'localName'
 
-// fieldWhere names a field of a record at its line, for a message.
 // derivedKey is how a derived row names the field f of the record d (module.Type.field).
 function derivedKey(d Decl, f Field) returns String
 	return "{d.module}.{d.name}.{f.name}"
 end 'derivedKey'
 
+// fieldWhere names a field of a record at its line, for a message.
 function fieldWhere(d Decl, f Field) returns String
 	return "{d.file}:{f.line}: {d.module}.{d.name}.{f.name}"
 end 'fieldWhere'

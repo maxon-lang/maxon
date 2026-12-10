@@ -60,9 +60,10 @@ function operandText(o Operand) returns String
 end 'operandText'
 
 function modrmText(f Form) returns String
-	if f.hasModRm(ModRm.operands) then return " /r"
-	if f.hasModRm(ModRm.digit) then return " /{f.digit}"
-	return ""
+	return match f.modrm 'modrm'
+		some(m) gives m.written()
+		none gives ""
+	end 'modrm'
 end 'modrmText'
 
 // encodingText is the bytes of a form as the manuals write them: prefix, REX.W, opcode and ModRM.
@@ -236,9 +237,11 @@ function opcodeCarry(f Form, i ElementIndex) returns OpcodeCarry
 end 'opcodeCarry'
 
 function emitModRm(consumes b String, f Form) returns String throws insn.Problem
-	if not f.modrm.isSome() then return b
-	var regBits = "{f.digit}"
-	if hasField(f, field: Field.reg) then regBits = "regLow3({inField(f, field: Field.reg).name})"
+	var regBits as String
+	match f.modrm 'modrm'
+		some(m) then regBits = regBitsOf(f, m: m)
+		none then return b
+	end 'modrm'
 	if not hasField(f, field: Field.rm) then panic("x64: form {f.core.name} has a ModRM byte and no r/m operand")
 	let rm = inField(f, field: Field.rm)
 	if rm.kind == Kind.reg then return "{b}\twriteModRmReg(code, regBits: {regBits}, rm: {rm.name})\n"
@@ -247,6 +250,14 @@ function emitModRm(consumes b String, f Form) returns String throws insn.Problem
 	if rm.kind == Kind.rip then return "{b}\twriteModRmRip(code, regBits: {regBits})\n\twriteImm32(code, value: disp)\n"
 	panic("x64: form {f.core.name} has an r/m operand of no register or memory kind")
 end 'emitModRm'
+
+// regBitsOf is the Maxon of the reg field of f's ModRM byte m: its operand's register, or its digit.
+function regBitsOf(f Form, m ModRm) returns String
+	return match m 'kind'
+		operands gives "regLow3({inField(f, field: Field.reg).name})"
+		digit(n) gives "{n}"
+	end 'kind'
+end 'regBitsOf'
 
 // guard is the test that the immediate holds the range of an alternative.
 function guard(imm Immediate) returns String
