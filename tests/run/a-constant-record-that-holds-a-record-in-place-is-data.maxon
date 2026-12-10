@@ -1,0 +1,72 @@
+// A constant record whose field is a record held in place is laid out in the data with that record's words among its own,
+// however the field's value is written: a literal, a literal factory's parameter, a clone or another constant's name, one
+// level deep or two. Reading it, a field after the one held in place and a let bound to it allocates nothing.
+// (The interpreter makes a datum at its first read, so the constants are read once before the count.)
+type Span
+	static let UNIT = Self{low: 1, high: 2}
+	export var low as Count
+	export var high as Count
+
+	static function make(low Count, high Count) returns Span
+		return Self{low: low, high: high}
+	end 'make'
+end 'Span'
+
+type Frame
+	static let FIRST = Self{span: Span.UNIT, pair: (5, 6), weight: 4}
+	static let CLONED = Frame.copied(BASE, weight: 14)
+	export var span as Span
+	export var pair as (Count, Count)
+	export var weight as Count
+
+	static function make(consumes span Span, weight Count) returns Frame
+		return Self{span: span, pair: (weight, 2), weight: weight}
+	end 'make'
+
+	static function copied(span Span, weight Count) returns Frame
+		return Self{span: span.clone(), pair: (0, 1), weight: weight}
+	end 'copied'
+end 'Frame'
+
+type Shape
+	static let LITERAL = Self{name: "literal", frame: Frame.FIRST, sizes: [10, 20], last: 9}
+	export var name as String
+	export var frame as Frame
+	export var sizes as Array with Count
+	export var last as Count
+
+	static function make(consumes name String, consumes frame Frame, consumes sizes Array with Count, last Count) returns Shape
+		return Self{name: name, frame: frame, sizes: sizes, last: last}
+	end 'make'
+end 'Shape'
+
+let BASE = Span.make(3, high: 7)
+
+let MADE = Frame.make(Span.make(11, high: 12), weight: 13)
+
+let NAMED = Shape.make("named", frame: MADE, sizes: [30], last: 15)
+
+function sum() returns Count
+	let shape = Shape.LITERAL
+	let named = NAMED
+	return try shape.frame.span.low + shape.frame.span.high + shape.frame.pair.0 + shape.frame.pair.1 + shape.frame.weight + shape.sizes.count() + shape.last + shape.name.byteLength() + MADE.span.low + MADE.span.high + MADE.pair.0 + MADE.weight + Frame.CLONED.span.low + Frame.CLONED.span.high + Frame.CLONED.weight + named.frame.span.high + named.frame.weight + named.last + BASE.high otherwise 0
+end 'sum'
+
+function main() returns ExitCode
+	let first = sum()
+	let before = HeapStats.threadAllocations()
+	let again = sum()
+	let after = HeapStats.threadAllocations()
+	print("{after == before} {first} {again}\n")
+	print("{Shape.LITERAL.frame.span.low} {Shape.LITERAL.frame.span.high} {Shape.LITERAL.frame.pair.0} {Shape.LITERAL.frame.pair.1} {Shape.LITERAL.frame.weight} {Shape.LITERAL.last} {Shape.LITERAL.name}\n")
+	print("{MADE.span.low} {MADE.span.high} {MADE.pair.0} {MADE.pair.1} {MADE.weight}\n")
+	print("{Frame.CLONED.span.low} {Frame.CLONED.span.high} {Frame.CLONED.pair.1} {Frame.CLONED.weight}\n")
+	print("{NAMED.frame.span.low} {NAMED.frame.span.high} {NAMED.frame.weight} {NAMED.sizes.count()} {NAMED.last} {NAMED.name}\n")
+	return 0
+end 'main'
+
+//> true 156 156
+//> 1 2 5 6 4 9 literal
+//> 11 12 13 2 13
+//> 3 7 1 14
+//> 11 12 13 1 15 named

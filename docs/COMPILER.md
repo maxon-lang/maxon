@@ -3047,7 +3047,8 @@ A record of any kind but a tuple keeps the words of a field held in place among 
 declaration order (`ir.inlineFieldWords`; `recordFieldOffset` counts them), so records nest at any depth up to
 `deepestInline`: a field read is the address of the field's words (`fieldaddr`, a borrow of the record), an assignment
 and a literal copy the words in, the field's place is a slot that holds their address, the record's drop routine skips
-them and its copy routine copies them as words, and a constant record with such a field is built where it is read. A field
+them and its copy routine copies them as words, and a constant record with such a field is laid out with the field's words
+among its own (see "Constants in the data section"). A field
 declared as an instance over its record's type parameters (`Wrapper with T`) is a box in every instance. `ir.holding`
 (`Holder`, `Holding`) answers, in one place built from these predicates, how a holder keeps a value of a type, and the debug
 info takes every one of its answers from it by matching on all of them; the lowering still asks `ast.heldInPlace`,
@@ -3066,7 +3067,7 @@ A constant whose value is a box built only of what is known before the program r
 raw value of an enum or a union whose raw values are records) is laid out once, at compile time, in the executable's data,
 and read from there (`ir.Datum`, the `datum` instruction). `ir.datumOf` (`maxon-bin/ir/datums.maxon`) is the one place that decides
 it: it lays out integers and floats that the checker knows, `bool`s, enum cases, plain strings, records and tuples (with
-their fields' defaults), cases of a union with no payload, array literals (a packed one as bytes), `.clone()` of these, the
+their fields' defaults, and a field held in place as its words among the record's, at any depth), cases of a union with no payload, array literals (a packed one as bytes), `.clone()` of these, the
 other constants they name (laid out again inside this one) and calls of a literal factory, whose body is read with its
 parameters bound to the arguments. An empty or fixed-length array that a module-level or `static let` makes with `create` of an
 `Array` or a `FixedArray` (`Names.create(0)`, `Nums.create(3)`, `Buf.create(4)`, `Buf.create(3, value: 7)`), or with an empty
@@ -3083,8 +3084,8 @@ A module-level or `static let` that calls `create` of a `Set`, a `Map` or a `Lis
 initializer is (`specs/static-variables.md`); one made from a literal (`Names from ["a"]` of a `Set`) is built where it is read.
 
 A datum is one piece of the data, its boxes laid out as lowering would build them on the heap (a record's words padded as
-`boxBytes` pads them, an array's header and buffer) followed by its strings, named `const <module>::<name>` or
-`raw <type>.<case>`; every unit that reads it defines it and the link keeps one, as it does an instance. The words that hold an
+`boxBytes` pads them, a field held in place among them, an array's header and buffer) followed by its strings, named
+`const <module>::<name>` or `raw <type>.<case>`. It holds only the boxes its value reaches. Every unit that reads it defines it and the link keeps one, as it does an instance. The words that hold an
 address of the piece are written by the link and listed in the image's base relocations (`.reloc`, `IMAGE_REL_BASED_DIR64`
 entries in blocks of a page, in address order), so the loader moves them with the image. The data section stays writable and a
 constant has no count and no marker: the checker refuses writing a constant or moving a part out of it (`E2013`, `E3901`), a

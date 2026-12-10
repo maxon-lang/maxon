@@ -166,9 +166,64 @@ function datumOf(p ast.Project, ms ast.ModuleState, consumes symbol String, e Ex
 		// A number is a constant of the code, and a string a literal, which the executable holds already.
 		return Option.none
 	end 'notBox'
-	b.d.root = try w.value as Count otherwise panic("ir: a constant's box that is not one")
-	return Option.some(b.d)
+	b.d.root = boxIndex(w)
+	return Option.some(reachedOf(b.d))
 end 'datumOf'
+
+typealias BoxesReached = Array with bool
+
+typealias BoxIndexes = Array with Count
+
+// reachedOf is d with only the boxes its root reaches, in their order, its words renumbered to them: a box whose words were
+// put among its owner's (pushInPlace) or a factory's argument that its body never names is reached by no word, and the
+// executable would hold it for nothing.
+function reachedOf(consumes d Datum) returns Datum
+	var out = d
+	var reached = BoxesReached.create(out.boxes.count(), zeroed: true)
+	var pending = BoxIndexes.create(0)
+	try reached.set(out.root, value: true) otherwise panic("ir: a datum's root past its boxes")
+	pending.push(out.root)
+	while pending.count() > 0 'walk'
+		let box = try out.boxes.get(pending.pop()) otherwise panic("Datum.boxes: an index past the end")
+		for i in box.first upto try box.first + box.count otherwise panic("ir: a datum past memory") 'each'
+			if out.wordAt(i).part != DatumPart.box then continue 'each'
+			let to = boxIndex(out.wordAt(i))
+			if (try reached.get(to) otherwise panic("ir: a datum's word past its boxes")) then continue 'each'
+			try reached.set(to, value: true) otherwise panic("ir: a datum's word past its boxes")
+			pending.push(to)
+		end 'each'
+	end 'walk'
+	var kept = 0 as Count
+	var index = BoxIndexes.create(out.boxes.count(), zeroed: true)
+	for i in 0 upto reached.count() 'number'
+		if not reached.get(i) then continue 'number'
+		try index.set(i, value: kept) otherwise panic("ir: a box past its datum")
+		kept = try kept + 1 otherwise panic("ir: a datum past memory")
+	end 'number'
+	if kept == out.boxes.count() then return out
+	let boxes = exchange(out.boxes, value: DatumBoxList.create(0))
+	let words = exchange(out.words, value: DatumWordList.create(0))
+	out.root = try index.get(out.root) otherwise panic("ir: a datum's root past its boxes")
+	for i in 0 upto reached.count() 'keep'
+		if not reached.get(i) then continue 'keep'
+		var box = (try boxes.get(i) otherwise panic("Datum.boxes: an index past the end")).clone()
+		let first = box.first
+		box.first = out.words.count()
+		for j in first upto try first + box.count otherwise panic("ir: a datum past memory") 'each'
+			var word = (try words.get(j) otherwise panic("ir: a box past its datum's words")).clone()
+			if word.part == DatumPart.box then word.value = wordAt(try index.get(boxIndex(word)) otherwise panic("ir: a datum's word past its boxes"))
+			out.words.push(word)
+		end 'each'
+		out.boxes.push(box)
+	end 'keep'
+	return out
+end 'reachedOf'
+
+// boxIndex is the box of its datum that a word of the part box addresses.
+function boxIndex(w DatumWord) returns Count
+	if w.part != DatumPart.box then panic("ir: a word that addresses no box read as a box")
+	return try w.value as Count otherwise panic("ir: a box index past a count")
+end 'boxIndex'
 
 function wordAt(v Count) returns Word
 	return try v as Word otherwise panic("ir: an index of a datum past a word")
@@ -333,8 +388,9 @@ function datumCall(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, modu
 	return known
 end 'datumCall'
 
-// datumRecord lays out a box of words of the type t: the case index first when tag is one, then a word for each value,
-// padded to the size lowering gives the box. A union held as a word is that word (ast.UnionForm).
+// datumRecord lays out a box of words of the type t: the case index first when tag is one, then a word for each value (the
+// words of a field held in place), padded to the size lowering gives the box. A union held as a word is that word
+// (ast.UnionForm).
 function datumRecord(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, t ast.TypeID, tag Index, module diag.ModuleID, values ExprRefList, mutates w DatumWord) returns bool
 	let tagged = tag != noTag
 	if tagged and ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.unionTy 'union'
@@ -360,32 +416,44 @@ function datumRecord(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, t 
 			// Its empty case is the word 0, which the data does not hold as a value; it is built where it is read.
 			return false
 		end 'null'
-	end 'union' else if not tagged 'record'
-		// A record whose field's words are its own is built where it is read: the data lays a value out as a word or a box.
-		for i in 0 upto fieldsOf(ms.types, reads: p.types, owner: t) 'fields'
-			let field = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).fieldAt(i).ty
-			match holding(ms.types, reads: p.types, b: p.builtins, t: field, holder: Holder.inField(t, index: i)) 'field'
-				heldInline(_) then return false
-				heldWord or
-				heldString or
-				heldBox then continue 'fields'
-				heldAddress(_) panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
-				heldPacked panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
-			end 'field'
-		end 'fields'
-	end 'record'
+	end 'union'
 	let at = reserveBox(b.d)
 	var parts = DatumWordList.create(0)
 	if tagged then parts.push(DatumWord.make(DatumPart.scalar, value: tag as Word))
 	for i in 0 upto values.count() 'each'
 		var v = DatumWord.make(DatumPart.scalar, value: 0 as Word)
 		if not datumWord(b, p: p, ms: ms, module: values.get(i).module, e: values.get(i).node, w: v) then return false
-		parts.push(v)
+		if tagged 'payload'
+			parts.push(v)
+			continue 'each'
+		end 'payload'
+		let field = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).fieldAt(i).ty
+		match holding(ms.types, reads: p.types, b: p.builtins, t: field, holder: Holder.inField(t, index: i)) 'field'
+			heldInline(words) then pushInPlace(b.d, w: v, words: words, parts: parts)
+			heldWord or
+			heldString or
+			heldBox then parts.push(v)
+			heldAddress(_) panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
+			heldPacked panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
+		end 'field'
 	end 'each'
 	finishWordsBox(b.d, at: at, parts: parts, tagged: tagged)
 	w = DatumWord.make(DatumPart.box, value: wordAt(at))
 	return true
 end 'datumRecord'
+
+// pushInPlace adds to parts the words of the box that w addresses, a record held in place, which its owner keeps among its
+// own words: the box is padded as boxBytes pads a record of words alone, which is the inPlaceWords its owner gives it. The
+// box itself stays in the datum until datumOf drops the boxes that no word reaches.
+function pushInPlace(d Datum, w DatumWord, words Count, mutates parts DatumWordList)
+	let box = try d.boxes.get(boxIndex(w)) otherwise panic("Datum.boxes: an index past the end")
+	if box.shape != DatumShape.words or datumWordsOf(d.words, first: box.first, count: box.count) != words 'shape'
+		panic("ir: a record held in place whose box is not the words its owner keeps of it")
+	end 'shape'
+	for i in box.first upto try box.first + box.count otherwise panic("ir: a datum past memory") 'each'
+		parts.push(d.wordAt(i).clone())
+	end 'each'
+end 'pushInPlace'
 
 // caseBoxDatum is the box of the case caseIndex of every union that holds it as a static case (staticCase): datumRecord's
 // box of that case with no values. It names no type, so the executable holds one for each case index.
