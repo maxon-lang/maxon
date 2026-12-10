@@ -764,6 +764,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-09 | 28200c6e | The runtime keeps no fileOpen entry by mode and no cpuHasSha256 | 229068 | 3073 | 2941 | 3065 | 10172202 | 954.4 | 986.3 | desky x64-windows | busy machine | 1883 |
 | 2026-12-09 | 264ee38f | The gate fetches the seed the tree names before every use of it | 229068 | 2905 | 3034 | 2957 | 10172202 | 949.1 | 985.8 | desky x64-windows | C2 +4.1%, ms per 1000 lines +4.1% | 1855 |
 | 2026-12-09 | 0f9d60ad | A constant record that holds a record in place is laid out in the data with that record's words among its own | 229131 | 2933 | 2872 | 2828 | 10174954 | 948.3 | 981.4 | desky x64-windows |  | 1880 |
+| 2026-12-09 | 0aea3630 | The optimizer pairs a carry or borrow out with its word across blocks where one block dominates the other | 229249 | 2838 | 2889 | 2832 | 10180970 | 961.0 | 996.8 | desky x64-windows |  | 1903 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
