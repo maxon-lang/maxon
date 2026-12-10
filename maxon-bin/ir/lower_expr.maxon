@@ -1359,45 +1359,106 @@ function recordAlloc(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	return box
 end 'recordAlloc'
 
-// placedRecord is a new value of the record t, held in place in words words, in a frame area of its own: values are the
-// expression of each field, every one a word of nothing to drop or a record held in place.
+// placedRecord is a new value of the record t, held in place in words words, in a frame area of its own (placedRecordAt).
 function placedRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, words Count, values ExprRefList) returns Reg
 	let area = newArea(l, words: words)
-	for i in 0 upto values.count() 'each'
-		storeNewField(l, p: p, ms: ms, record: area, t: t, index: i, value: values.get(i), holder: t)
-	end 'each'
+	placedRecordAt(l, p: p, ms: ms, area: area, t: t, values: values)
 	return area
 end 'placedRecord'
 
+// placedRecordAt writes a new value of the record t, held in place, to the words at area: values are the expression of each
+// field, every one a word of nothing to drop or a record held in place. Every word is read before any is stored, so that
+// no field reads area after a store to it, and so that no store ends a read the optimizer could share between the fields
+// (motion.maxon), as one of the elements' buffer.
+function placedRecordAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, area Reg, t ast.TypeID, values ExprRefList)
+	var words = FieldWords.empty()
+	for i in 0 upto values.count() 'each'
+		newFieldWords(l, p: p, ms: ms, t: t, index: i, value: values.get(i), holder: t, words: words)
+	end 'each'
+	words.storeTo(l, record: area)
+end 'placedRecordAt'
+
+// placesLiteral is whether e is a struct or tuple literal of a record held in place that no cast converts, one that
+// placedRecordAt can write.
+function placesLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
+	let k = p.moduleAt(l.mi).tree.kindOf(e)
+	if k != ast.NodeKind.structLitExpr and k != ast.NodeKind.tupleExpr then return false
+	if p.typingAt(l.mi).castLiterals.has(e as Count) then return false
+	let t = appliedTypeOf(l, p: p, ms: ms, node: e)
+	return match heldAs(p, ms: ms, t: t) 'holding'
+		heldAddress(_) gives true
+		heldWord or
+		heldString or
+		heldBox gives false
+		heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+		heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+	end 'holding'
+end 'placesLiteral'
+
+// writeLiteral writes the literal e, one that placesLiteral holds of, to the words at area.
+function writeLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, area Reg)
+	let lit = structLitInfoAt(p, module: l.module, node: e)
+	let t = appliedTypeOf(l, p: p, ms: ms, node: e)
+	placedRecordAt(l, p: p, ms: ms, area: area, t: t, values: literalValues(p, ms: ms, lit: lit, module: l.module))
+end 'writeLiteral'
+
 // storeNewField gives the field at index of the new record of the type t, whose box or words are at record, the value of
-// the expression value: a copy of its words where they are the record's own, and otherwise the value as the record holds it.
+// the expression value (newFieldWords).
 function storeNewField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, record Reg, t ast.TypeID, index Count, value ExprRef, holder ast.TypeID)
+	var words = FieldWords.empty()
+	newFieldWords(l, p: p, ms: ms, t: t, index: index, value: value, holder: holder, words: words)
+	words.storeTo(l, record: record)
+end 'storeNewField'
+
+// newFieldWords reads into words what the field at index of a new record of the type t holds of the value of the expression
+// value: each of its words where they are the record's own, and otherwise the value as the record of the type holder holds it.
+function newFieldWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, index Count, value ExprRef, holder ast.TypeID, mutates words FieldWords)
 	let offset = recordFieldOffset(ms.types, reads: p.types, owner: t, index: index)
 	let named = exprRefType(l, p: p, ms: ms, e: value)
 	let given = applyType(l, p: p, ms: ms, t: named)
 	match holding(ms.types, reads: p.types, b: p.builtins, t: given, holder: Holder.inField(t, index: index)) 'holding'
-		heldInline(words) then storeNewWords(l, p: p, ms: ms, record: record, offset: offset, value: value, words: words)
+		heldInline(count) then readNewWords(l, p: p, ms: ms, value: value, at: offset, count: count, words: words)
 		heldWord or
 		heldString or
-		heldBox then storeNewHeld(l, p: p, ms: ms, record: record, offset: offset, value: value, holder: holder)
+		heldBox then words.push(heldIn(l, p: p, ms: ms, e: value, holder: holder), at: offset)
 		heldAddress(_) panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 		heldPacked panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'
-end 'storeNewField'
+end 'newFieldWords'
 
-// storeNewWords copies the words words of the value of the expression value to the bytes at offset of the new record at
-// record, a field whose words are the record's own.
-function storeNewWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, record Reg, offset Count, value ExprRef, words Count)
-	let v = exprIn(l, p: p, ms: ms, e: value)
-	copyWordsAt(l, dst: record, at: offset, src: v, words: words)
-end 'storeNewWords'
+// readNewWords loads into words the count words of the value of the expression value, which go to the offsets from at on.
+function readNewWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value ExprRef, at Count, count Count, mutates words FieldWords)
+	let src = exprIn(l, p: p, ms: ms, e: value)
+	for i in 0 upto count 'words'
+		let w = newReg(l, kind: IrKind.kindScalar)
+		emit(l, i: newLoadField(w, obj: src, offset: wordOffset(i)))
+		words.push(w, at: fieldWordOffset(at, i: i))
+	end 'words'
+end 'readNewWords'
 
-// storeNewHeld gives the field at offset of the new record at record the value of the expression value, as the record of
-// the type holder holds it.
-function storeNewHeld(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, record Reg, offset Count, value ExprRef, holder ast.TypeID)
-	let v = heldIn(l, p: p, ms: ms, e: value, holder: holder)
-	emit(l, i: newStoreField(record, offset: offset, src: v, borrow: false))
-end 'storeNewHeld'
+// FieldWords are the words of the fields of a new record that are read and not yet stored, each with the offset it is
+// stored at.
+type FieldWords
+	var values as RegList
+	var offsets as Array with Count
+
+	static function empty() returns FieldWords
+		return FieldWords{values: RegList.create(0), offsets: Array.create(0)}
+	end 'empty'
+
+	// push adds the word v, which goes to the offset at.
+	function push(mutates self, v Reg, at Count)
+		values.push(v)
+		offsets.push(at)
+	end 'push'
+
+	// storeTo stores each word to its offset of the record at record.
+	function storeTo(mutates l Lowerer, record Reg)
+		for i in 0 upto values.count() 'words'
+			emit(l, i: newStoreField(record, offset: try offsets.get(i) otherwise panic("FieldWords.offsets: an index past the end"), src: values.get(i), borrow: false))
+		end 'words'
+	end 'storeTo'
+end 'FieldWords'
 
 // exprRefType is the type of the value that lowering the expression e gives, in the module it is in: the interface it is
 // boxed to, where it is (lowerExpr), and its own type otherwise.

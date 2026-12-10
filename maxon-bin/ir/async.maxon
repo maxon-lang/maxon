@@ -18,10 +18,11 @@ function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		panic("lower: an async call passes an element by address, which the ownership pass lends only from a local")
 	end 'writeBack'
 	var args = argsSince(l, base: base)
-	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target)
-	if ast.resultInPlace(ms.types, reads: p.types, result: entry.result, t: entry.retTy) 'inPlace'
-		// No area: the function gives the coroutine a box of the result, which the promise owns (returnPlaced).
-		args.push(konst(l, value: 0 as Word))
+	let words = resultWords(ms.types, reads: p.types, b: p.builtins, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target))
+	if words > 0 'inPlace'
+		// The area is a box of the call's, which the function writes and returns and the promise then owns: the coroutine
+		// frees it where the function throws or never starts (backend.emitAsyncThunk).
+		args.push(unfilledBox(l, words: words))
 	end 'inPlace'
 	let promise = newReg(l, kind: IrKind.kindManaged)
 	let instr = l.b.asyncInstr(promise, target: target, args: args)

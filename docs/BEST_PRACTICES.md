@@ -130,7 +130,7 @@ let bp = try infixBindingPower(opToken.kind) otherwise 0
 
 ### Promote Invariant-Hiders to Panic
 
-Where the compiler can prove the access safe from a bounds check, loop guard or just-executed push, write no `try` at all: a `try` there is E3944. Where you know the `otherwise` path is unreachable but the checker cannot prove it (the guard lives in another function, or in data it cannot follow), use `otherwise panic("...")` — not a literal default. A silent default turns a latent bug into data corruption; a panic surfaces it immediately with a stack trace. The panic message should name the invariant that must have broken.
+Where the compiler can prove the access safe from a bounds check, loop guard or just-executed push, write no `try` at all: a `try` there is E3944. Where you know the `otherwise` path is unreachable but the checker cannot prove it (the guard lives in another function, or in data it cannot follow), use `otherwise panic("...")` — not a literal default. A silent default turns a latent bug into data corruption; a panic surfaces it immediately, with its source location. The panic message should name the invariant that must have broken.
 
 ```maxon fragment
 // A bounds check the checker cannot follow — panic makes the invariant explicit.
@@ -169,7 +169,7 @@ end 'loadConfig'
 
 ### `panic` for Invariants, `throw` for Expected Failures
 
-`panic` terminates the program with a stack trace. Use it for invariant violations — cases that cannot legitimately occur and which a caller cannot reasonably handle. Use `throw` for failures the caller might want to recover from.
+`panic` terminates the program with its message and source location. Use it for invariant violations — cases that cannot legitimately occur and which a caller cannot reasonably handle. Use `throw` for failures the caller might want to recover from.
 
 ```maxon fragment
 // panic: invariant; this is a bug if it fires.

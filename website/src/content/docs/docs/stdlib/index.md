@@ -232,7 +232,7 @@ These are free functions and compiler builtins available everywhere.
 | `print(value String)` | Write `value` to standard output. No newline is added. |
 | `printError(value String)` | Write `value` to standard error. |
 | `sleep(milliseconds int(0 to u64.max))` | Suspend the current green thread; other green threads run meanwhile. On `wasm32-wasi` the whole program waits. |
-| `panic(message String)` | Stop the program: prints `panic at <file>:<line>: <message>` and a stack trace to stderr, exits with code 1. |
+| `panic(message String)` | Stop the program: prints `panic at <file>:<line>: <message>` to stderr, exits with code 1. |
 
 To print something that is not a `String`, interpolate it: `print("{count}\n")`.
 

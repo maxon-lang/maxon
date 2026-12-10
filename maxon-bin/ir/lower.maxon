@@ -526,7 +526,10 @@ function visitReturnStmt(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 			heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 			heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 		end 'holding'
-	end 'changing' else 'some'
+	end 'changing' else if l.resultWords > 0 'inPlace'
+		returnPlaced(l, p: p, ms: ms, s: s, value: value)
+		return
+	end 'inPlace' else 'some'
 		v = lowerExpr(l, p: p, ms: ms, e: value)
 		if l.b.f.lendsResult 'lent'
 			let have = appliedTypeOf(l, p: p, ms: ms, node: value)
@@ -537,34 +540,27 @@ function visitReturnStmt(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		if convertsAtReturn(p, module: l.module, node: s) 'converts'
 			v = convertReturned(l, p: p, ms: ms, s: s, value: value, v: v)
 		end 'converts'
-		if l.resultWords > 0 'inPlace'
-			returnPlaced(l, p: p, ms: ms, v: v)
-			return
-		end 'inPlace'
 	end 'some'
 	unwind(l, p: p, ms: ms, depth: 0 as Count)
 	seal(l, t: newRet(v))
 end 'visitReturnStmt'
 
-// returnPlaced returns the value v of a function whose result is held in place (resultWords): its words go to the area
-// the caller passed, which the function returns, or, where the caller passed 0, to a box of their own, which the caller
-// owns: an async call's coroutine hands the box to its promise, since no frame of the caller's outlives it. The words are
-// taken before the scopes end, whose drops may free the box they are read from.
-function returnPlaced(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg)
+// returnPlaced returns value, what the return s gives, from a function whose result is held in place (resultWords): its
+// words go to the area the caller passed, every caller passing one, and the function returns the area. A literal of the
+// record writes its words there itself (placedRecordAt); any other value is made where lowering makes it and copied. The
+// words are written before the scopes end, whose drops may free the box they are read from.
+function returnPlaced(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID)
 	let area = paramReg(l, index: table.predecessor(l.b.f.paramCount), kind: IrKind.kindScalar)
-	let given = compareWith(l, op: CmpOp.cmpNe, a: area, value: 0 as Word, unsigned: false)
-	let copied = l.b.newBlock()
-	let owned = l.b.newBlock()
-	branch(l, cond: given, ifTrue: copied, ifFalse: owned, next: copied)
-	let words = l.resultWords
-	copyWords(l, dst: area, src: v, words: words)
+	let converts = convertsAtReturn(p, module: l.module, node: s)
+	if not converts and placesLiteral(l, p: p, ms: ms, e: value) 'literal'
+		writeLiteral(l, p: p, ms: ms, e: value, area: area)
+	end 'literal' else 'made'
+		var v = lowerExpr(l, p: p, ms: ms, e: value)
+		if converts then v = convertReturned(l, p: p, ms: ms, s: s, value: value, v: v)
+		copyWords(l, dst: area, src: v, words: l.resultWords)
+	end 'made'
 	unwind(l, p: p, ms: ms, depth: 0 as Count)
-	l.b.terminate(l.cur, t: newRet(area))
-	l.cur = owned
-	let result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy
-	let box = boxed(l, p: p, ms: ms, v: v, t: result)
-	unwind(l, p: p, ms: ms, depth: 0 as Count)
-	seal(l, t: newRet(box))
+	seal(l, t: newRet(area))
 end 'returnPlaced'
 
 // lentTuple writes the tuple that a function lends into the frame area its caller passed, a borrow of each element, and

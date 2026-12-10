@@ -260,7 +260,7 @@ Nothing in Maxon is undefined behaviour. An operation that can fail is covered b
 
 | Event | Behavior |
 |-------|----------|
-| `panic("…")` | the program prints `panic at <file>:<line>: <message>` and a stack trace to stderr and exits with code **1** |
+| `panic("…")` | the program prints `panic at <file>:<line>: <message>` to stderr and exits with code **1** |
 | a green-thread stack past 1 GiB, or a recursion that overflows an OS stack | a panic: `stack overflow` |
 | an index that may be past the end of a collection | `get`/`set` throw `ArrayError.indexOutOfBounds`, handled with `try`; an index the compiler proves inside needs no `try` |
 | division or `mod` by zero, an integer result outside its range | throws `ArithmeticError`, handled with `try` |

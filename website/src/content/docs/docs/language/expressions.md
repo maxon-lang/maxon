@@ -93,9 +93,8 @@ end 'handle'
   call`); compute the quotient first, then use it.
 - **Float division** throws on a zero divisor too, including `-0.0`. `inf` and `NaN` produced any other way
   are ordinary IEEE values. There is no float `mod`.
-- `i64.min mod -1` is `0` on every target. `i64.min / -1` has no representable quotient, and a `try`
-  cannot catch it: on every target the program stops with `panic: integer overflow`, a stack trace and
-  exit code 1.
+- `i64.min mod -1` is `0` on every target. `i64.min / -1` has no representable quotient: it fails with
+  `overflow`, which the division's `try` handles, so `try (i64.min / -1) otherwise 77` gives 77.
 
 ## Comparison Operators
 

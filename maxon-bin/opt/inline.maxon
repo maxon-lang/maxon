@@ -600,12 +600,10 @@ export type InlinePlan
 	var loopOps as Array with Count
 	var constAt as Array with Count
 	var areaAt as Marks
-	// The scratch of prunedCost: for each register of the callee whether its value is known and that value, whether it is
-	// an address in the caller's frame, which is never 0, and the blocks its walk reached and has still to walk; and whether
-	// the walk reached a call of code of the program.
+	// The scratch of prunedCost: for each register of the callee whether its value is known and that value, and the blocks
+	// its walk reached and has still to walk; and whether the walk reached a call of code of the program.
 	var known as Marks
 	var values as ir.WordList
-	var inFrame as Marks
 	var prunedCalls as bool
 	// decided is how many branches and switches of the callee the walk took the side of that its constants decide.
 	var decided as Count
@@ -658,7 +656,7 @@ export type InlinePlan
 	var blockDepths as Array with Count
 
 	export static function new() returns InlinePlan
-		return InlinePlan{copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), known: Marks.create(0), values: ir.WordList.create(0), inFrame: Marks.create(0), prunedCalls: false, decided: 0, forwardable: false, argKnown: Marks.create(0), argValue: ir.WordList.create(0), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), loopFree: false, callerHead: Array.create(0), callerNext: Array.create(0), callerOf: Array.create(0), analyzed: Marks.create(0), queried: Leaves.empty(), calledFromLoop: Leaves.empty(), callersFound: false, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0), blockGraph: ir.Graph.new(), blockLoops: ir.GraphLoops.new(), blockDepths: Array.create(0)}
+		return InlinePlan{copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), known: Marks.create(0), values: ir.WordList.create(0), prunedCalls: false, decided: 0, forwardable: false, argKnown: Marks.create(0), argValue: ir.WordList.create(0), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), loopFree: false, callerHead: Array.create(0), callerNext: Array.create(0), callerOf: Array.create(0), analyzed: Marks.create(0), queried: Leaves.empty(), calledFromLoop: Leaves.empty(), callersFound: false, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0), blockGraph: ir.Graph.new(), blockLoops: ir.GraphLoops.new(), blockDepths: Array.create(0)}
 	end 'new'
 
 	function addrObjAt(at Count) returns borrowed Count
@@ -926,8 +924,9 @@ function chooseForwarded(mutates o Optimizer, f ir.IrFunction, k Count, callee i
 	return takeCopy(o, k: k, cost: cost, limit: maxCopiedOps, calls: calls, copied: copied)
 end 'chooseForwarded'
 
-// passesFrameAddress is whether call passes an address in f's frame: the area that a callee which returns a tuple in place
-// is lent, whose fallback for a caller that lends none (a box of its own) the call never takes.
+// passesFrameAddress is whether call passes an address in f's frame: the area a callee that returns its result in place
+// writes to, which stays in memory while the call does and which a copy lets the frame areas made slots (frameareas.maxon)
+// keep in registers.
 function passesFrameAddress(plan InlinePlan, f ir.IrFunction, call ir.Instr) returns bool
 	for i in 0 upto ir.callArgsCount(call) 'args'
 		if table.itemAt(plan.areaAt, at: ir.regIndex(callArg(f, call: call, at: i))) then return true
@@ -1028,7 +1027,6 @@ function prunedCost(mutates plan InlinePlan, f ir.IrFunction, call ir.Instr, cal
 		if callee.instrs.get(k).op == ir.Opcode.opLoadParam 'param'
 			let arg = ir.regIndex(callArg(f, call: call, at: ir.loadParamParam(callee.instrs.get(k))))
 			let at = plan.constAtAt(arg)
-			if table.itemAt(plan.areaAt, at: arg) then table.setItemAt(plan.inFrame, at: ir.regIndex(callee.instrs.get(k).dst), value: true)
 			if at != noPlace 'constant'
 				try plan.known.set(ir.regIndex(callee.instrs.get(k).dst), value: true) otherwise panic("InlinePlan.known: an index past the end")
 				try plan.values.set(ir.regIndex(callee.instrs.get(k).dst), value: ir.constValue(f.instrAt(at - 1))) otherwise panic("InlinePlan.values: an index past the end")
@@ -1044,7 +1042,6 @@ end 'prunedCost'
 // resetPruned makes plan hold nothing known of the registers of callee, which prunedCost's walk then learns.
 function resetPruned(mutates plan InlinePlan, callee ir.IrFunction)
 	ir.resetFlags(plan.known, n: callee.regs.count())
-	ir.resetFlags(plan.inFrame, n: callee.regs.count())
 	ir.resetWords(plan.values, n: callee.regs.count())
 	plan.prunedCalls = false
 	plan.decided = 0
@@ -1097,10 +1094,7 @@ function prunedWalk(mutates plan InlinePlan, callee ir.IrFunction) returns Count
 			if callee.instrAt(k).op == ir.Opcode.opCmp and plan.knownAt(ir.regIndex(ir.cmpLeft(callee.instrAt(k)))) and plan.knownAt(ir.regIndex(ir.cmpRight(callee.instrAt(k)))) 'decided'
 				try plan.known.set(ir.regIndex(callee.instrAt(k).dst), value: true) otherwise panic("InlinePlan.known: an index past the end")
 				try plan.values.set(ir.regIndex(callee.instrAt(k).dst), value: truth(ir.evalCmp(ir.cmpOp(callee.instrAt(k)), a: plan.valueAt(ir.regIndex(ir.cmpLeft(callee.instrAt(k)))), b: plan.valueAt(ir.regIndex(ir.cmpRight(callee.instrAt(k)))), unsigned: ir.cmpUnsigned(callee.instrAt(k))))) otherwise panic("InlinePlan.values: an index past the end")
-			end 'decided' else if callee.instrAt(k).op == ir.Opcode.opCmp and frameTest(plan, x: callee.instrAt(k)).isSome() 'frame'
-				try plan.known.set(ir.regIndex(callee.instrAt(k).dst), value: true) otherwise panic("InlinePlan.known: an index past the end")
-				try plan.values.set(ir.regIndex(callee.instrAt(k).dst), value: frameTest(plan, x: callee.instrAt(k)).unwrap()) otherwise panic("InlinePlan.values: an index past the end")
-			end 'frame'
+			end 'decided'
 			if not inCold and callsOut(callee.instrAt(k)) then plan.prunedCalls = true
 			ops = sum(ops, b: instrOps(callee.instrAt(k), inCold: inCold))
 			let fail = ir.failTarget(callee.instrAt(k))
@@ -1111,19 +1105,6 @@ function prunedWalk(mutates plan InlinePlan, callee ir.IrFunction) returns Count
 	end 'walk'
 	return cost
 end 'prunedWalk'
-
-// frameTest is what the comparison x gives where it compares an address in the caller's frame (plan.inFrame) with the
-// constant 0, which such an address never is: 1 for `ne`, 0 for `eq`, and nothing for any other comparison.
-function frameTest(plan InlinePlan, x ir.Instr) returns Option with ir.Word
-	let op = ir.cmpOp(x)
-	if op != ir.CmpOp.cmpEq and op != ir.CmpOp.cmpNe then return Option.none
-	let left = ir.regIndex(ir.cmpLeft(x))
-	let right = ir.regIndex(ir.cmpRight(x))
-	let leftZero = table.itemAt(plan.known, at: left) and table.itemAt(plan.values, at: left) == 0
-	let rightZero = table.itemAt(plan.known, at: right) and table.itemAt(plan.values, at: right) == 0
-	if not ((table.itemAt(plan.inFrame, at: left) and rightZero) or (table.itemAt(plan.inFrame, at: right) and leftZero)) then return Option.none
-	return Option.some(truth(op == ir.CmpOp.cmpNe))
-end 'frameTest'
 
 // reachTargets reaches the blocks the terminator t of callee may go to, by what plan knows of its registers.
 function reachTargets(mutates plan InlinePlan, callee ir.IrFunction, t ir.Term)
@@ -1176,8 +1157,8 @@ end 'reachBlock'
 // whose copied tree is a loop nest into the loop twice (bringsLoopOnce), and nothing in
 // it or them calls a runtime entry or drops (callsRuntime): a loop that calls nothing keeps its values in registers across
 // what it called and lets the passes after inlining see all of it, which a loop that still calls something gains little
-// of. An allocation is let pass: a copy of a function that returns a tuple in place boxes it only where its caller lends
-// no area, which a caller's frame area rules out once the copy is folded.
+// of. An allocation is let pass: once the copies are made, a box that the loop only reads is made slots (boxes.maxon) and
+// its allocation goes.
 function findPlanFacts(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count)
 	o.plan.loopOf.clear()
 	o.plan.flattens.clear()

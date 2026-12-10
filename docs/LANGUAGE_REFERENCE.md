@@ -3586,9 +3586,8 @@ end 'handle'
   call`); compute the quotient first, then use it.
 - **Float division** throws on a zero divisor too, including `-0.0`. `inf` and `NaN` produced any other way
   are ordinary IEEE values. There is no float `mod`.
-- `i64.min mod -1` is `0` on every target. `i64.min / -1` has no representable quotient, and a `try`
-  cannot catch it: on every target the program stops with `panic: integer overflow`, a stack trace and
-  exit code 1.
+- `i64.min mod -1` is `0` on every target. `i64.min / -1` has no representable quotient: it fails with
+  `overflow`, which the division's `try` handles, so `try (i64.min / -1) otherwise 77` gives 77.
 
 ### Comparison Operators
 
@@ -4333,7 +4332,7 @@ Maxon has two kinds of failure:
   `throws`, and every caller handles it with `try`. There are no exceptions that unwind silently, no null
   values and no optional types.
 - **Panics** are bugs — a broken invariant, an out-of-range value reaching a checked place. A panic stops
-  the program with a message and a stack trace, and cannot be caught.
+  the program with a message and its source location, and cannot be caught.
 
 ### Defining Error Types
 
@@ -4400,7 +4399,7 @@ requirement keeps the clause the requirement fixes (**E3016**).
 ### Panic
 
 `panic("message")` stops the program. The message may be interpolated. The program writes the message with
-its source location and a stack trace to stderr and exits with code **1**:
+its source location to stderr and exits with code **1**:
 
 ```maxon
 typealias Amount = int(i64.min to i64.max)
@@ -4420,14 +4419,10 @@ end 'main'
 
 ```text
 panic at main.maxon:5: processValue: negative input, got -3
-Stack trace:
-  in processValue
-  in main
-  in mrt_start
 ```
 
-The trace lists the call chain innermost first, up to 100 frames. A recursion that outgrows its thread's stack stops with
-`panic: stack overflow` and the same trace on every native target. A range failure, a negative shift count and
+The line is all the program prints: there is no trace of the calls. A recursion that outgrows its thread's stack stops
+with `panic: stack overflow at rip=0x<address>` and exit code 1 on every native target. A range failure, a negative shift count and
 `i64.min / -1` are not panics: they are `ArithmeticError` failures covered by `try` (see [Range Checks](#range-checks)).
 
 Use `panic` for invariant violations and unreachable paths; use `throw` for conditions a caller should
@@ -6897,7 +6892,7 @@ Nothing in Maxon is undefined behaviour. An operation that can fail is covered b
 
 | Event | Behavior |
 |-------|----------|
-| `panic("…")` | the program prints `panic at <file>:<line>: <message>` and a stack trace to stderr and exits with code **1** |
+| `panic("…")` | the program prints `panic at <file>:<line>: <message>` to stderr and exits with code **1** |
 | a green-thread stack past 1 GiB, or a recursion that overflows an OS stack | a panic: `stack overflow` |
 | an index that may be past the end of a collection | `get`/`set` throw `ArrayError.indexOutOfBounds`, handled with `try`; an index the compiler proves inside needs no `try` |
 | division or `mod` by zero, an integer result outside its range | throws `ArithmeticError`, handled with `try` |

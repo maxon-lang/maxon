@@ -2506,8 +2506,8 @@ what a later pass such as reference counting or an optimization changes.
   keeps the IR of the leaves and those bodies and restores them naming the functions they named; any other body is copied
   by its own module's code alone. A call of a body is copied where a loop holds it and the copies *flatten* the loop: every call that the
   loop's own blocks make outside a cold block is of a leaf or of a body whose calls are in turn, down to the rounds that are
-  left, the copies add at most `maxLoopOps` (1600), and nothing in it calls a runtime entry or drops (an allocation, which
-  a copy whose caller lends its frame's area folds away, aside), so the loop calls nothing and its values stay in
+  left, the copies add at most `maxLoopOps` (1600), and nothing in it calls a runtime entry or drops (an allocation, whose
+  box the copies leave to be made slots, aside), so the loop calls nothing and its values stay in
   registers. The copies that flatten a loop bring each body whose copied tree is a loop nest into it at most once, counted
   over every copy down every call the loop makes (`bringsLoopOnce`). A tree is as deep as the larger of its body's own
   nest (the loop forest of its blocks, `ir.GraphLoops`, built where a cycle of its blocks is real) and, for each call it
@@ -3000,9 +3000,12 @@ the words in a frame area of its own, which every store to it copies into (`Lowe
 the copy, `storeLocal`), and the slot holds the area's address; a local that borrows (a binding of a part, a `let` of a lent
 result) holds the lender's address. A `let` parameter is the address of the caller's words, and a `mutates` or `sets` one
 the address of the caller's place, which holds the address of the words, so an assignment through it copies into them. A
-function whose result is held in place, and which does not lend it, takes the address of an area of its caller's frame
-after its arguments, copies the result there before its scopes end and returns the address (`resultWords`,
-`returnPlaced`); given 0, as an async call's coroutine gives it, it returns a box of the result, which its promise owns.
+function whose result is held in place, and which does not lend it, takes the address of an area after its arguments,
+writes the result there before its scopes end and returns the address (`resultWords`, `returnPlaced`); every caller passes
+one, so the function has no other way out and costs what its reads do. A returned literal is written straight into the
+area, each word read before any is stored (`placedRecordAt`); any other result is copied there. A call passes an area of
+its frame; an async call passes a box it makes (`unfilledBox`), which the promise owns once the function returns it, and
+which the coroutine frees where the function throws or never starts (`emitAsyncThunk`).
 An array keeps the words of each element in its buffer, the element's size apart (`arrayInPlace`, the `rt.recs` entries,
 which take that size): an element read is the address of its words, an insert opens a zeroed room and copies the words in,
 a remove copies them out to a frame area and closes the room, a swap, a store and an `exchange` copy words, and the

@@ -1309,7 +1309,7 @@ function main() returns ExitCode
 end 'main'
 ```
 
-`print` writes to stdout, `printError` to stderr, `panic` terminates with a stack trace (unrecoverable), and `sleep(ms)`
+`print` writes to stdout, `printError` to stderr, `panic` terminates with its message and source location (unrecoverable), and `sleep(ms)`
 sleeps the current green thread.
 
 ### Math Library (`Math.*`)

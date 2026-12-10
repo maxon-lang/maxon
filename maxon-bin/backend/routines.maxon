@@ -1463,8 +1463,9 @@ export function emitAsyncThunk(mutates u CodeUnit, p ast.Project, mutates ms ast
 	for i in 0 upto signaturePlaces(p, ms: ms, fid: callee) 'floats'
 		pushPlaceWords(floats, args: sig.args, strings: sig.strings, place: i)
 	end 'floats'
-	// The area of a result held in place, which the async call gives as 0, so the function returns a box of it.
-	if ast.resultInPlace(ms.types, reads: p.types, result: entry.result, t: entry.retTy) then floats.push(false)
+	// The area of a result held in place, the box the async call made for it.
+	let placed = ast.resultInPlace(ms.types, reads: p.types, result: entry.result, t: entry.retTy)
+	if placed then floats.push(false)
 	let words = floats.count()
 	if words != asyncCallWords(p, ms: ms, callee: callee) 'counted'
 		panic("backend: the thunk of {calleeSymbol} passes other words than its async call writes")
@@ -1507,6 +1508,7 @@ export function emitAsyncThunk(mutates u CodeUnit, p ast.Project, mutates ms ast
 		boxResultString(u, a: a)
 	end 'emptyString'
 	u.asm.bind(join)
+	if placed then freeUnreturnedBox(u, a: a, args: args)
 	// Both paths have read the image for the last time here, and the call or the drops left their results to keep.
 	if args.imaged then freeArgImage(u, a: a, args: args)
 	if fails 'fails'
@@ -1536,16 +1538,35 @@ function keepResults(mutates u CodeUnit, a ast.TargetArch)
 	rStore(u, a: a, base: rFrame, disp: routineLocal2, src: rError)
 end 'keepResults'
 
+// restoreResults gives a thunk's result words and its error back from where keepResults kept them.
+function restoreResults(mutates u CodeUnit, a ast.TargetArch)
+	rLoad(u, a: a, dst: rResult, base: rFrame, disp: routineLocal0)
+	rLoad(u, a: a, dst: rResultWord, base: rFrame, disp: routineLocal1)
+	rLoad(u, a: a, dst: rError, base: rFrame, disp: routineLocal2)
+end 'restoreResults'
+
 // freeArgImage frees a coroutine's argument image through the uncounted door its async call allocated it by (emitAsync),
 // keeping what the thunk gives back.
 function freeArgImage(mutates u CodeUnit, a ast.TargetArch, args CoroutineArgs)
 	keepResults(u, a: a)
 	loadArgsBase(u, a: a, args: args, dst: rWork)
 	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtFreeUncounted)
-	rLoad(u, a: a, dst: rResult, base: rFrame, disp: routineLocal0)
-	rLoad(u, a: a, dst: rResultWord, base: rFrame, disp: routineLocal1)
-	rLoad(u, a: a, dst: rError, base: rFrame, disp: routineLocal2)
+	restoreResults(u, a: a)
 end 'freeArgImage'
+
+// freeUnreturnedBox frees the box that a coroutine's async call made for the result its function writes in place, its last
+// argument word, where the function did not return it: a function that throws, and one that never starts, give 0 (emitThrow),
+// and one that returns gives the box, which its promise then owns. It keeps what the thunk gives back.
+function freeUnreturnedBox(mutates u CodeUnit, a ast.TargetArch, args CoroutineArgs)
+	let returned = u.asm.newLabel()
+	rBranchOnZero(u, a: a, reg: rResult, cond: MCond.notEqual, label: returned)
+	keepResults(u, a: a)
+	loadArgsBase(u, a: a, args: args, dst: rWork)
+	rLoad(u, a: a, dst: rWork, base: rWork, disp: imm32Of(args.wordAt(table.predecessor(args.words))))
+	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtFree)
+	restoreResults(u, a: a)
+	u.asm.bind(returned)
+end 'freeUnreturnedBox'
 
 // dropResult drops what a coroutine gave, which is in the work register: a String in the box it was kept in, or a value.
 function dropResult(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)

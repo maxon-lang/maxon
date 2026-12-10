@@ -1290,7 +1290,7 @@ fail is made under a `try`, which passes the failure to the caller (a function t
 Operators). A `try` that covers nothing that can fail is E3944. The `(e)` of a handler names the one error its block
 fails with and must be matched (E3084), unless the handler is terminal (`otherwise (e) panic(...)`). A `match` arm names a
 case bare, `notFound`, not `FileError.notFound` (E3075). `panic("message")` and `panic("expected {a}, got {b}")` end the
-program with a stack trace and are unrecoverable.
+program with the message and its source location and are unrecoverable.
 
 ## Frozen Values
 
@@ -1575,7 +1575,7 @@ function main() returns ExitCode
 	print("hello\n") // print to stdout
 	printError("fail\n") // print to stderr
 	sleep(100) // sleep current green thread (milliseconds)
-	panic("invariant violated") // terminate with stack trace (unrecoverable)
+	panic("invariant violated") // terminate with the message and its location (unrecoverable)
 end 'main'
 ```
 

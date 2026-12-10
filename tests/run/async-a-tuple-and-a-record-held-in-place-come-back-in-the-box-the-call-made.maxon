@@ -1,0 +1,68 @@
+// An async call of a function whose result is held in place gives it the box the call made for the result, which the
+// function writes and the await reads: a tuple of four words and a record. A function that throws, and a coroutine that
+// is cancelled before it starts, leave the box to be freed, so the run ends with nothing live.
+//> 3 5 7 11
+//> 40 2
+//> refused
+//> 30 3
+//> cancelled
+typealias Limb = bits(64)
+
+typealias Int = int(i64.min to i64.max)
+
+typealias Start = int(0 to 1000)
+
+enum Refusal implements Error
+	tooShort
+end 'Refusal'
+
+type Span
+	var start as Int
+	var length as Int
+
+	static function make(start Int, length Int) returns Self
+		return Self{start: start, length: length}
+	end 'make'
+end 'Span'
+
+function primes(seed Limb) returns (Limb, Limb, Limb, Limb)
+	sleep(1)
+	return (seed + 2, seed + 4, seed + 6, seed + 10)
+end 'primes'
+
+function spanOf(start Start, length Int) returns Span
+	sleep(1)
+	return Span.make(start * 10, length: length)
+end 'spanOf'
+
+function checkedSpan(start Start, length Int) returns Span throws Refusal
+	sleep(1)
+	if length < 3 then throw Refusal.tooShort
+	return Span.make(start * 10, length: length)
+end 'checkedSpan'
+
+function printChecked(start Start, length Int)
+	let q = async checkedSpan(start, length: length)
+	let span = try await q otherwise (err) 'refused'
+		print("refused\n")
+		return
+	end 'refused'
+	print("{span.start} {span.length}\n")
+end 'printChecked'
+
+function main() returns ExitCode
+	let p = async primes(1)
+	let s = async spanOf(4, length: 2)
+	let (a, b, c, d) = await p
+	print("{a} {b} {c} {d}\n")
+	let span = await s
+	print("{span.start} {span.length}\n")
+	printChecked(2, length: 1)
+	printChecked(3, length: 3)
+	let never = async primes(7)
+	never.cancel()
+	let neverSpan = async spanOf(1, length: 1)
+	neverSpan.cancel()
+	print("cancelled\n")
+	return 0
+end 'main'

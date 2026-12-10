@@ -95,7 +95,7 @@ C:\Users\test
 C:/Users/test
 ```
 
-Runtime stderr (e.g., panic messages with stack traces) can be verified with a `stderr` block:
+Runtime stderr (e.g., a panic's message) can be verified with a `stderr` block:
 
 ```maxon
 function dangerous(value Count) returns ExitCode
