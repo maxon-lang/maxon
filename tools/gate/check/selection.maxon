@@ -1,9 +1,12 @@
 // The change's own cases: every changed path is classified by one closed table (PathKind), and the focused gate's case steps run
 // what it selects, each kind in one run however many cases it has (the files of tests in one for each directory). Nothing is
-// inferred from a source file to the tests that mention it: the build and the chain hold a change of the compiler, its runtime or
-// its library on the host, and the step `other targets` compiles the unit of the table of every target (suites.targetUnits) that
-// holds a changed path for each other target. A selected unit's corpus tier (suites.TargetUnit.tier), whose programs are compiled
-// inside its module, is a case of the corpus.
+// inferred from a source file's text: the build and the chain hold a change of the compiler, its runtime or its library on the
+// host, and the step `other targets` compiles the unit of the table of every target (suites.targetUnits) that holds a changed path
+// for each other target. A selected unit's corpus tier (suites.TargetUnit.tier), whose programs are compiled inside its module, is
+// a case of the corpus. A changed module of the library (reachedModule) selects the cases whose module graph after resolve reaches
+// it, which the changed compiler lists once it is built (addReached): Maxon has no imports, and that graph is the record of what a
+// program uses of the library. The compiler and the runtime select nothing that way, nor does the library's base, which every
+// module depends on and tests/library holds.
 
 let debugInfoPrefix = "tests/check/debug-info-"
 
@@ -20,6 +23,13 @@ let specExtension = ".md"
 let fixExtension = ".fix"
 
 let fixedExtension = ".fixed"
+
+let libraryDirectory = "stdlib/"
+
+// libraryCoreModule and libraryHelpersModule are the library's base, the directories of the modules every other module depends on.
+let libraryCoreModule = "core"
+
+let libraryHelpersModule = "_helpers"
 
 // PathKind is what a changed path is to the focused gate. A path is of the first kind whose row holds it, in the order of the
 // members.
@@ -91,6 +101,20 @@ function programCase(path String) returns String
 	return path.clone()
 end 'programCase'
 
+// reachedModule is the module of the library, by its directory below stdlib/, of a changed .maxon file of it while that directory
+// is there, a deleted file's included; a file of the library's base, any other file of stdlib/ and any other path have none.
+export function reachedModule(path String) returns Option with String
+	if not path.startsWith(libraryDirectory) or not path.endsWith(programExtension) then return Option.none
+	var parts = path.sliceBytes(libraryDirectory.byteLength(), endPos: path.byteLength()).split("/")
+	_ = try parts.pop() otherwise panic("gate: a path of stdlib/ with no name")
+	if parts.count() == 0 then return Option.none
+	let base = parts.get(0)
+	if base == libraryCoreModule or base == libraryHelpersModule then return Option.none
+	let module = parts.joined(separator: "/")
+	if not present("{libraryDirectory}{module}") then return Option.none
+	return Option.some(module)
+end 'reachedModule'
+
 // Selection is the cases of a change, each list in the order of the changed paths, each case once.
 export type Selection
 	// corpus are the programs, projects and tiers of selected units run on the host, each run again under each worker count when the
@@ -105,12 +129,14 @@ export type Selection
 	export var specFiles as StringArray
 	// units are the units of the table of every target that hold a changed path, whatever its kind.
 	export var units as suites.TargetUnits
+	// reaching are the modules of the library that changed (reachedModule), each once, whose reach addReached adds.
+	export var reaching as StringArray
 	export var host as String
 
 	// of is the selection of the changed paths on the host; the list of passes as it was at the change's base and as it is now
 	// give the rows that changed, read only when the list is a changed path.
 	export static function of(changed StringArray, host String, passedBefore String, passedAfter String) returns Selection throws sys.Failure
-		var s = Selection{corpus: StringArray.create(0), hostSkipped: StringArray.create(0), benchmarks: StringArray.create(0), testFiles: StringArray.create(0), specFiles: StringArray.create(0), units: suites.TargetUnits.create(0), host: host.clone()}
+		var s = Selection{corpus: StringArray.create(0), hostSkipped: StringArray.create(0), benchmarks: StringArray.create(0), testFiles: StringArray.create(0), specFiles: StringArray.create(0), units: suites.TargetUnits.create(0), reaching: StringArray.create(0), host: host.clone()}
 		for path in changed 'paths'
 			try s.add(path, passedBefore: passedBefore, passedAfter: passedAfter)
 		end 'paths'
@@ -130,6 +156,10 @@ export type Selection
 
 	function add(mutates self, path String, passedBefore String, passedAfter String) throws sys.Failure
 		self.addUnitOf(path)
+		match reachedModule(path) 'module'
+			some(m) then once(reaching, path: m)
+			none then break
+		end 'module'
 		match classify(path) 'kind'
 			debugInfo then try self.addDebugInfo(path)
 			project then try self.addProgram(projectOf(path))
@@ -180,6 +210,14 @@ export type Selection
 	function addDebugInfo(mutates self, path String) throws sys.Failure
 		if path.startsWith(debugInfoPrefix) and path.endsWith(programExtension) and present(path) then try self.addProgram(path)
 	end 'addDebugInfo'
+
+	// addReached adds each case of a listing of the cases that reach a changed module of the library (`maxon corpus --list
+	// --reaching`) as a case of the change's own.
+	export function addReached(mutates self, listing StringArray) throws sys.Failure
+		for unit in listing 'cases'
+			try self.addProgram(unit)
+		end 'cases'
+	end 'addReached'
 
 	// addProgram adds a program or a project of the corpus: on the host, or for the other targets when it names the host among those it
 	// does not run on. A case below a selected tier is run and compiled as part of it.

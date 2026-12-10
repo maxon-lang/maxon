@@ -338,7 +338,7 @@ group that held a changed file's place before the change. A run without them (th
 `--focused` (`.\tools\gate.ps1 check --focused [--since=<rev>]`, or `tools/gate.ps1 check --focused`,
 `tools/gate.sh check --focused`) is the gate of a landing, the one every machine and script calls: CI runs the full gate on main and
 its red is fixed forward, and a landing runs what no later run can fix forward and the change's own cases. It is no list of steps of
-its own: `ruleOf` in `tools/gate/check/focused.maxon` gives each step of the gate's lists, and each of its five case steps, a rule by
+its own: `ruleOf` in `tools/gate/check/focused.maxon` gives each step of the gate's lists, and each of its six case steps, a rule by
 its name (always, by path, or none: CI's), and a test holds every rule to a step that exists. Always: the compiler from the seed,
 `envrun`, `fmt --check maxon-bin runtime tests stdlib docs`, the programs of `tools/` and `tools/scripts`, `examples` and `bench`, `rewrite --single-line-if --check maxon-bin runtime stdlib`, the case steps
 and the proof that the compiler reproduces itself (C2 and C3 are the same bytes), which is the floor for a change of the compiler, its
@@ -346,7 +346,7 @@ runtime or its library: C2 is built by the changed back end, linked with the cha
 
 The paths are those changed since `--since` (the merge base with `origin/main` unless given) and in the working tree. **The change's own
 cases** are chosen by one closed table (`Selection` and `classify` in `tools/gate/check/selection.maxon`), a path being of the first
-row that holds it, and nothing is inferred from a source file to the tests that mention it:
+row that holds it, and nothing is inferred from a source file's text (a module of the library selects by its resolved graph, below):
 
 | Changed path | Runs |
 |---|---|
@@ -367,11 +367,24 @@ documents selects neither. A changed program below a selected tier is run as par
 `other targets` alone: the runner skips a program that lists the host in `// unsupported-targets:` file by file. A `.maxon` file of
 `runtime/` or `stdlib/`, or one of the four documents its MCP cases read, also runs the step `server tests` (below).
 
-Each case step runs its cases in one run however many there are (`test files` in one for each directory): `corpus cases` is `corpus <cases> --verify-ir` on the host, then
+A changed `.maxon` file below `stdlib/<module>/`, a deleted one too while its directory is there, names its library module (`net/http`
+for `stdlib/net/http/conn.maxon`), and the change selects every corpus case whose module graph after resolve holds one of those modules,
+directly or through the library: the step `cases by reach` runs `corpus --list --reaching=<module> tests` with the changed compiler,
+after the build and before the other case steps, for each module, prints `by reach of <module>: N cases`, and adds them as the change's
+own cases (a case below a selected tier dropped, each once, one that lists the host in `// unsupported-targets:` left to `other
+targets`). Maxon has no imports: a program sees the whole library bare, so the resolved graph is the record of what it uses, a property
+of the program and not a search of its text, which a new program meets the day it is written. `stdlib/core/` and `stdlib/_helpers/`,
+the library's base, name no module, since every module depends on them: like `runtime/`, a change of them is held by `tests/library`,
+the chain, the server tests and CI. Another file of `stdlib/` (`files.txt`, a document), `maxon-bin/` and `runtime/` select nothing
+this way.
+
+Each case step runs its cases in one run however many there are (`test files` in one for each directory, and a run of the corpus split only where its paths would pass a command line's length on Windows): `corpus cases` is `corpus <cases> --verify-ir` on the host, then
 `corpus <cases> --behaviours --worker-counts=1,2,4` (the runner takes those that schedule), a program or project that lists the
 host in `// unsupported-targets:` being left to `other targets`; `other targets` compiles, for each target but the host, every
 program and project of the corpus that the change selects (`corpus <cases> --compile-only --target=<target> --verify-ir`) and then
-each selected unit by its command; `spec cases` is
+each selected unit by its command, but that on a target whose executables the host runs (`x64-linux` under WSL on Windows) it runs
+the cases the host skips, as `corpus cases` runs the host's (`--target=<target> --verify-ir`, then `--behaviours`), so that a case
+unsupported on the host is run before main and not only compiled; `spec cases` is
 `spec-test specs --only=<file.md>... --require-passed --record-passed --interpret --no-shared-library`, and on Windows the record of
 the rows scoped without `x64-linux` runs under WSL with the same `--only=` set ("Tests", scoped rows); `test files` is one
 `test <directory> --filter=<file>...` for each directory that holds a case (`tools/gate/suites/testfiles.maxon`), with `--manual`

@@ -139,9 +139,9 @@ It is built from the gate's own step list (`tools/gate/check`), each step having
 a step added to the gate is either left out of the landing or given its rule there, never listed a second time. It holds a
 change to what no later run can fix forward, and runs the change's own cases; everything else is CI's, fixed forward.
 
-**Always:** build from the seed, `envrun`, `layout` (`fmt --check`), `single-line ifs`, the five case steps below and the chain
+**Always:** build from the seed, `envrun`, `layout` (`fmt --check`), `single-line ifs`, the six case steps below and the chain
 (C2 identical to C3). For a change to `maxon-bin/`, `runtime/` or `stdlib/` the build and the chain are the floor: C2 is built by
-the changed back end, linked with the changed runtime, and builds a byte-identical C3. No test is inferred from a source file.
+the changed back end, linked with the changed runtime, and builds a byte-identical C3. Nothing is inferred from a source file's text; a library module's change selects the cases whose resolved graph reaches it (below), and `maxon-bin/` and `runtime/` select nothing that way.
 
 **The change's own cases** (`Selection`, `tools/gate/check/selection.maxon`: one closed table, each path of the first row that holds it):
 
@@ -164,13 +164,22 @@ corpus case: `runtime/` selects `tests/runtime` and `stdlib/` selects `tests/lib
 `maxon-bin/` and documents select neither. A changed case below a selected tier is dropped, as the tier runs it. A `.maxon` file of
 `runtime/` or `stdlib/`, or one of the four documents its MCP cases read, also runs the step `server tests` (below).
 
-`corpus cases` is one `corpus <cases> --verify-ir` on the host and one `corpus <cases> --behaviours --worker-counts=1,2,4` (the
+**By reach:** a changed `.maxon` file below `stdlib/<module>/` (a deleted one too, while its directory is there) names its library
+module, `net/http` for `stdlib/net/http/conn.maxon`, and the step `cases by reach`, after the build, runs `corpus --list
+--reaching=<module> tests` with the changed compiler for each, prints `by reach of <module>: N cases`, and adds them as the change's
+own cases (below a selected tier dropped, each once, a host-skipped one to `other targets`). Maxon has no imports, so the resolved
+module graph is the record of what a program uses of the library. `stdlib/core/` and `stdlib/_helpers/`, the library's base, name no
+module, since every module depends on them: like `runtime/`, a change of them is held by `tests/library`, the chain, the server
+tests and CI. Other files of `stdlib/` (`files.txt`, a document) name none.
+
+`corpus cases` is one `corpus <cases> --verify-ir` on the host (split where its paths would pass a command line's length on Windows) and one `corpus <cases> --behaviours --worker-counts=1,2,4` (the
 runner takes those that schedule), a program that names the host in `// unsupported-targets:` left to `other targets`. `other
 targets` compiles, for each target but the host, every corpus case the change selects (`corpus <cases> --compile-only
---target=<t> --verify-ir`) and each selected unit by its row's command (`selftest --compile-only --verify-ir`, `check runtime`,
+--target=<t> --verify-ir`), but runs the host-skipped ones, as `corpus cases` runs the host's, on a target whose executables the host
+runs (`x64-linux` under WSL on Windows: a Windows machine without WSL fails the step), and each selected unit by its row's command (`selftest --compile-only --verify-ir`, `check runtime`,
 `check stdlib --codegen --verify-ir`, `test <dir> --compile-only`, `check <dir> --codegen --verify-ir`), so a `#if os` branch
 meets every target before main; a change of `maxon-bin/` adds about 6 s a target, a change of `runtime/` about 75 s and one of
-`stdlib/` about 50 s with their tiers, a change of documents alone nothing. `spec cases` is one `spec-test specs --only=<file.md>... --require-passed --record-passed
+`stdlib/` about 50 s with their tiers, a change of documents alone nothing; the cases by reach add, on all four targets with the run under WSL, about 2 min for a change of `net/http` (48 cases) and about 6 min for one of `system/stream` (632). `spec cases` is one `spec-test specs --only=<file.md>... --require-passed --record-passed
 --interpret --no-shared-library` (on Windows the Linux record runs with the same `--only=` set): it is held to the listed rows
 of its files that are unscoped or name the host, records what passes (amended into the tip), and drops the rows of a deleted
 file; every other row is written back as it was. `test files` is one `test <directory> --filter=<file>...` for each directory

@@ -48,7 +48,7 @@ function expectCases(changed String, host String, want String)
 	if got != want then panic("{changed} on {host} selected \"{got}\", want \"{want}\"")
 end 'expectCases'
 
-let coreSteps = "compiler from the seed, envrun, layout, single-line ifs, corpus cases, benchmark cases, test files, spec cases, other targets, compiler reproduces itself"
+let coreSteps = "compiler from the seed, envrun, layout, single-line ifs, cases by reach, corpus cases, benchmark cases, test files, spec cases, other targets, compiler reproduces itself"
 
 // Every rule names a step of the gate: a step that is renamed does not leave its rule behind to match nothing.
 test 'every rule names a step'
@@ -60,7 +60,7 @@ test 'every rule names a step'
 		if not names.contains(name) then panic("no step {name}")
 	end 'names'
 	if not names.contains("{suites.stdlibCompilesStep}{hosts.target()}") then panic("no step {suites.stdlibCompilesStep}{hosts.target()}")
-	for name in ["real git tests", compilerFromSeedStep, "single-line ifs", "nightly fuzz runner", "bench runner", "generators' tests", "gate's tests", "benchmarks compile", suites.examplesStep, "specs unshared", chainStep().name.clone(), "debug info", curveTablesStep, suites.samplesStep, suites.sitePagesStep, suites.duplicationLedgerStep, suites.serverTestsStep, "corpus cases", "benchmark cases", "test files", "spec cases", "other targets"] 'named'
+	for name in ["real git tests", compilerFromSeedStep, "single-line ifs", "nightly fuzz runner", "bench runner", "generators' tests", "gate's tests", "benchmarks compile", suites.examplesStep, "specs unshared", chainStep().name.clone(), "debug info", curveTablesStep, suites.samplesStep, suites.sitePagesStep, suites.duplicationLedgerStep, suites.serverTestsStep, "cases by reach", "corpus cases", "benchmark cases", "test files", "spec cases", "other targets"] 'named'
 		if not names.contains(name) then panic("no step {name}")
 	end 'named'
 end 'every rule names a step'
@@ -72,11 +72,12 @@ test 'the focused gate always runs the build, the chain, the layout and the case
 end 'the focused gate always runs the build, the chain, the layout and the case steps'
 
 // A source of the compiler is held by the build and the chain on the host, by the compiler's tests, and by its unit's compile for the
-// other targets: no case is inferred from it, and only the tiers of the corpus that join a unit's module come with it.
+// other targets: no case is inferred from its text, and only the tiers of the corpus that join a unit's module come with it; a module
+// of the library brings the cases that reach it once the changed compiler lists them (a change of the library selects its modules).
 test 'a change of the compiler alone selects its units and their tiers'
 	expectCases("maxon-bin/check/access.maxon maxon-bin/ir/lower.maxon runtime/sched.maxon stdlib/bytes/bytes.maxon", host: "x64-windows", want: "corpus tests/runtime; corpus tests/library; unit maxon-bin; unit runtime; unit stdlib")
 	let got = chosen("maxon-bin/check/access.maxon").joined(separator: ", ")
-	if got != "compiler from the seed, envrun, selftest, layout, single-line ifs, duplication ledger, corpus cases, benchmark cases, test files, spec cases, other targets, compiler reproduces itself" then panic("a change of the checker chose {got}")
+	if got != "compiler from the seed, envrun, selftest, layout, single-line ifs, duplication ledger, cases by reach, corpus cases, benchmark cases, test files, spec cases, other targets, compiler reproduces itself" then panic("a change of the checker chose {got}")
 end 'a change of the compiler alone selects its units and their tiers'
 
 // The compiler's tests load and check its own source with the library, which its build and the chain do not test: any path of
@@ -283,3 +284,56 @@ test 'the targets of a step are generalized'
 	names.push("corpus on arm64-macos")
 	if generalized(names).joined(separator: ",") != "corpus on <target>" then panic("{generalized(names).joined(separator: ",")}")
 end 'the targets of a step are generalized'
+
+// reachingOf are the modules of the library that a change of the paths, separated by spaces, has the gate list the reach of.
+function reachingOf(changed String) returns String
+	let selection = try Selection.of(changedOf(changed), host: "x64-windows", passedBefore: "", passedAfter: "") otherwise panic("no selection")
+	return selection.reaching.joined(separator: ", ")
+end 'reachingOf'
+
+// A changed .maxon file of the library names its module, by its directory below stdlib/, a deleted file of a module that is there
+// included; a module that is gone, the library's base, which every module depends on, and any other file or path name none.
+test 'a changed module of the library is listed by its directory'
+	let got = reachingOf("stdlib/net/http/conn.maxon stdlib/net/http/no-such-file.maxon stdlib/system/stream/Stream.maxon stdlib/net/no-such-module/a.maxon stdlib/core/Option.maxon stdlib/_helpers/ByteOrder.maxon stdlib/files.txt stdlib/net/http/NOTES.md maxon-bin/check/access.maxon runtime/sched.maxon")
+	if got != "net/http, system/stream" then panic("the changed modules are \"{got}\"")
+end 'a changed module of the library is listed by its directory'
+
+// expectReached holds the cases of a change of the paths on the host, once the listing (separated by spaces) is added, to want.
+function expectReached(changed String, host String, listing String, want String)
+	var selection = try Selection.of(changedOf(changed), host: host, passedBefore: "", passedAfter: "") otherwise panic("no selection")
+	try selection.addReached(changedOf(listing)) otherwise (error) 'refused'
+		panic("{listing}: {error.text()}")
+	end 'refused'
+	let got = selection.lines().joined(separator: "; ")
+	if got != want then panic("{changed} with {listing} on {host} selected \"{got}\", want \"{want}\"")
+end 'expectReached'
+
+// The cases a listing gives are the change's own: a case the host skips is the other targets', a case below a selected tier is
+// dropped as the tier runs it, and a changed case that the listing names too is a case once.
+test 'the cases that reach a changed module are cases of the change'
+	let program = "tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon"
+	let notOnWindows = "tests/errors/a-sampled-process-on-linux-is-not-an-async-argument.maxon"
+	let ofLibrary = "tests/library/a-block-if-inside-a-byte-string-or-a-block-comment-is-not-written-on-one-line.maxon"
+	expectReached("stdlib/net/http/conn.maxon", host: "x64-windows", listing: "{program} {notOnWindows} {ofLibrary}", want: "corpus tests/library; corpus {program}; corpus but the host {notOnWindows}; unit stdlib")
+	expectReached("{program} stdlib/net/http/conn.maxon", host: "x64-windows", listing: program, want: "corpus {program}; corpus tests/library; unit stdlib")
+end 'the cases that reach a changed module are cases of the change'
+
+// The reach of a library module is hundreds of cases, more than one command line holds on Windows: the corpus is run over them in
+// runs that each stay within the budget, every case once and in order.
+test 'many cases are run in runs that each fit a command line'
+	var units = StringArray.create(0)
+	for i in 0 upto 800 'units'
+		units.push("tests/run/a-case-whose-name-is-about-as-long-as-the-names-of-the-corpus-{i}.maxon")
+	end 'units'
+	let runs = corpusRuns(units, flags: suites.words("--verify-ir"))
+	if runs.count() < 2 then panic("800 cases made {runs.count()} runs")
+	var seen = StringArray.create(0)
+	for run in runs 'runs'
+		if run.joined(separator: " ").byteLength() > commandLineBudget + 100 then panic("a run is {run.joined(separator: " ").byteLength()} bytes")
+		if run.get(0) != "corpus" or run.get(run.count() - 1) != "--verify-ir" then panic("a run is \"{run.get(0)} ... {run.get(run.count() - 1)}\"")
+		for k in 1 upto run.count() - 1 'cases'
+			seen.push(run.get(k).clone())
+		end 'cases'
+	end 'runs'
+	if seen.joined(separator: " ") != units.joined(separator: " ") then panic("the runs do not hold every case once, in order")
+end 'many cases are run in runs that each fit a command line'

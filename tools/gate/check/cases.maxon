@@ -3,16 +3,20 @@
 // there are none.
 
 export enum CaseStep
+	// reach adds to the selection the cases that reach a changed module of the library, as the changed compiler lists them: it runs
+	// after the build and before the steps that run the corpus's cases.
+	reach
 	corpus
 	benchmarks
 	testFiles
 	specs
 	// otherTargets compiles, for each target but the host, the corpus's cases and the units of the table of every target that hold a
-	// changed path, which the host's build and chain hold for the host alone.
+	// changed path, which the host's build and chain hold for the host alone, and runs a case the host skips on a target the host runs.
 	otherTargets
 
 	function name() returns String
 		return match self 'step'
+			reach gives "cases by reach"
 			corpus gives "corpus cases"
 			benchmarks gives "benchmark cases"
 			testFiles gives "test files"
@@ -24,17 +28,19 @@ export enum CaseStep
 	// what is what the cases of the step are, for the line of a step that has none.
 	function what() returns String
 		return match self 'step'
-			corpus gives "a program or a project of tests/ that the host runs, a fix case, or a path of a unit whose module a tier of the corpus joins (runtime/, stdlib/)"
+			reach gives "a .maxon file of a module of stdlib/ but its base (core, _helpers)"
+			corpus gives "a program or a project of tests/ that the host runs, a fix case, a case that reaches a changed module of stdlib/, or a path of a unit whose module a tier of the corpus joins (runtime/, stdlib/)"
 			benchmarks gives "a program of tests/bench/"
 			testFiles gives "a .maxtest file"
 			specs gives "a spec file or a row of specs/passed.txt"
-			otherTargets gives "a program or a project of tests/, a fix case, or a path of a unit compiled for every target, whose tier of the corpus (tests/runtime, tests/library) comes with it"
+			otherTargets gives "a program or a project of tests/, a fix case, a case that reaches a changed module of stdlib/, or a path of a unit compiled for every target, whose tier of the corpus (tests/runtime, tests/library) comes with it"
 		end 'step'
 	end 'what'
 
-	// cases are the step's cases of the selection.
+	// cases are the step's cases of the selection: of reach, the modules whose reach it adds.
 	function cases(selection Selection) returns StringArray
 		return match self 'step'
+			reach gives selection.reaching.clone()
 			corpus gives selection.corpus.clone()
 			benchmarks gives selection.benchmarks.clone()
 			testFiles gives selection.testFiles.clone()
@@ -51,7 +57,7 @@ export enum CaseStep
 	end 'summary'
 
 	// failure runs the step's cases and gives what failed, or "".
-	function failure(suite suites.Suite, selection Selection) returns String
+	function failure(suite suites.Suite, mutates selection Selection) returns String
 		if self.cases(selection).count() == 0 'none'
 			print("{self.name()}: ran no case, as no changed path is {self.what()}\n")
 			return ""
@@ -62,9 +68,10 @@ export enum CaseStep
 		return ""
 	end 'failure'
 
-	function run(suite suites.Suite, selection Selection) throws sys.Failure
+	function run(suite suites.Suite, mutates selection Selection) throws sys.Failure
 		match self 'step'
-			corpus then try runCorpus(suite, selection: selection)
+			reach then try addReach(suite, selection: selection)
+			corpus then try runCorpus(suite, cases: selection.corpus, t: suite.host.target)
 			benchmarks then try compileFor(suite, units: selection.benchmarks, targets: suites.targets())
 			testFiles then try suite.runTestFiles(selection.testFiles)
 			specs then try specs.selected(suite.compiler, files: selection.specFiles)
@@ -84,20 +91,39 @@ function otherTargetsCorpus(selection Selection) returns StringArray
 	return both(selection.corpus, b: selection.hostSkipped)
 end 'otherTargetsCorpus'
 
-// runCorpus runs the programs and projects on the host with their IR verified, then under each worker count those the runner finds
-// schedule.
-function runCorpus(suite suites.Suite, selection Selection) throws sys.Failure
-	try suite.compile(corpusArgs(selection.corpus, flags: suites.words(compilers.verifyIrFlag)))
-	var flags = suites.words("--behaviours --worker-counts={suites.behaviourWorkers}")
+// addReach adds, for each changed module of the library, the cases of the corpus that the compiler lists as reaching it, and says
+// how many each module reaches.
+function addReach(suite suites.Suite, mutates selection Selection) throws sys.Failure
+	for module in selection.reaching.clone() 'modules'
+		var args = suites.words("corpus --list")
+		args.push("--reaching={module}")
+		args.push(suites.corpusDirectory)
+		let listing = sys.lines(try suite.output(args))
+		print("by reach of {module}: {listing.count()} cases\n")
+		try selection.addReached(listing)
+	end 'modules'
+end 'addReach'
+
+// runCorpus runs the cases for the target t with their IR verified, then under each worker count those the runner finds schedule.
+function runCorpus(suite suites.Suite, cases StringArray, t String) throws sys.Failure
+	try compileCorpus(suite, units: cases, flags: suites.words("--target={t} {compilers.verifyIrFlag}"))
+	var flags = suites.words("--behaviours --target={t} --worker-counts={suites.behaviourWorkers}")
 	flags.push("--env-runner={try sys.absolute(suites.envRunnerPath())}")
-	try suite.compile(corpusArgs(selection.corpus, flags: flags))
+	try compileCorpus(suite, units: cases, flags: flags)
 end 'runCorpus'
 
-// compileForOtherTargets compiles, for each target but the host, the corpus's cases of the selection and its units, and runs none.
+// compileForOtherTargets compiles, for each target but the host, the corpus's cases of the selection and its units. The cases the
+// host skips are run instead on each target whose executables the host runs (x64-linux under WSL on Windows), so that a case
+// unsupported on the host is run before main and not only compiled; the runner skips one that names that target too.
 function compileForOtherTargets(suite suites.Suite, selection Selection) throws sys.Failure
-	let corpus = otherTargetsCorpus(selection)
 	for t in targetsBut(suite.host.target) 'targets'
-		if corpus.count() > 0 then try compileFor(suite, units: corpus, targets: suites.words(t))
+		if suites.runsExecutablesOf(suite.host.target, t: t) 'runs'
+			if selection.hostSkipped.count() > 0 then try runCorpus(suite, cases: selection.hostSkipped, t: t)
+			if selection.corpus.count() > 0 then try compileFor(suite, units: selection.corpus, targets: suites.words(t))
+		end 'runs' else 'compiles'
+			let corpus = otherTargetsCorpus(selection)
+			if corpus.count() > 0 then try compileFor(suite, units: corpus, targets: suites.words(t))
+		end 'compiles'
 		try suite.compileUnits(selection.units, t: t)
 	end 'targets'
 end 'compileForOtherTargets'
@@ -105,7 +131,7 @@ end 'compileForOtherTargets'
 // compileFor compiles the units for each of the targets, running none of them.
 function compileFor(suite suites.Suite, units StringArray, targets StringArray) throws sys.Failure
 	for t in targets 'targets'
-		try suite.compile(corpusArgs(units, flags: suites.compileOnlyFlags(t)))
+		try compileCorpus(suite, units: units, flags: suites.compileOnlyFlags(t))
 	end 'targets'
 end 'compileFor'
 
@@ -116,6 +142,38 @@ function targetsBut(host String) returns StringArray
 	end 'targets'
 	return out
 end 'targetsBut'
+
+// commandLineBudget is how many bytes of paths one run of the corpus is given: Windows refuses a command line past 32,767
+// characters, and the reach of one library module is hundreds of cases.
+let commandLineBudget = 24000
+
+// compileCorpus runs the corpus over the units with the flags, in as few runs as keep each within commandLineBudget.
+function compileCorpus(suite suites.Suite, units StringArray, flags StringArray) throws sys.Failure
+	for run in corpusRuns(units, flags: flags) 'runs'
+		try suite.compile(run)
+	end 'runs'
+end 'compileCorpus'
+
+typealias CorpusRuns = Array with StringArray
+
+// corpusRuns are the arguments of the runs of the corpus over the units, in order, each run with as many as fit commandLineBudget.
+function corpusRuns(units StringArray, flags StringArray) returns CorpusRuns
+	var runs = CorpusRuns.create(0)
+	var batch = StringArray.create(0)
+	var bytes = 0 as Count
+	for unit in units 'units'
+		let grown = try bytes + unit.byteLength() + 1 otherwise panic("gate: a run of the corpus past any length")
+		if batch.count() > 0 and grown > commandLineBudget 'full'
+			runs.push(corpusArgs(batch, flags: flags))
+			batch = StringArray.create(0)
+			bytes = 0
+		end 'full'
+		batch.push(unit.clone())
+		bytes = try bytes + unit.byteLength() + 1 otherwise panic("gate: a run of the corpus past any length")
+	end 'units'
+	if batch.count() > 0 then runs.push(corpusArgs(batch, flags: flags))
+	return runs
+end 'corpusRuns'
 
 function corpusArgs(units StringArray, flags StringArray) returns StringArray
 	var args = suites.words("corpus")
