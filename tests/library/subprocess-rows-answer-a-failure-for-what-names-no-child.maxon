@@ -3,8 +3,8 @@
 // the row, never a fault. A spawn that is refused, malformed or fails answers -1 and says why through the last error, whose
 // message is `os error N` for a code in Win32's words; what a failing spawn copied for the system (the working directory, the
 // environment's vector, the paths of the files of its streams) is freed on that way out as on any, which the heap's live count
-// shows, as the descriptors of the files it opened are closed. A step that is not served (a traced child off Windows), and a
-// detach whose stream would be a pipe that nothing drains, are refused, never ignored.
+// shows, as the descriptors of the files it opened are closed. A step that is not served (a traced child, and a detach that leads
+// no tree, off Windows), and a detach whose stream would be a pipe that nothing drains, are refused, never ignored.
 // native-only
 //> clean=true
 //> getPid=-1 waitCollect=-1 reader=0 text=0 0 released=true
@@ -13,7 +13,7 @@
 //> stale after the release: pid=-1 wait=-1 kind=0 stdout=0
 //> the slot is reused under a new generation: true old=-1 new=true
 //> missing program: -1 os error 2
-//> refused: an unserved step true, a detach with a piped stream 87
+//> refused: an unserved step true, a detach with a piped stream 87, a detach in the tree true
 //> files that cannot be opened: stdin file true at step 1, stdout file true at step 1
 //> malformed: kind 87 flags 87 environment 87 nul in directory 87 token with a NUL 87 no end 87 too few 87 block 87 nul in a path 87 output kind 87
 //> no leak: refused true malformed true missing true unmoved true stdin file true stdout file true block true file and block true
@@ -27,16 +27,26 @@ let parentEnvironment = 1
 
 // The flags of a spawn that the system does not serve, and the code that its refusal records. A traced child is served on Windows,
 // where what is refused is a traced one that also detaches with a stream that would be a pipe: a detach's own refusal, 87. Elsewhere
-// the traced flag alone is refused, as not supported, 50.
+// the traced flag alone is refused, as not supported, 50. So is the flag of a detach that leads no tree, the tests' door to a
+// breakaway, which Windows serves and refuses here as it refuses any detach with a stream that would be a pipe, 87.
 #if os(Windows)
 	let unservedFlags = 12
 
 	let unservedCode = 87
+
+	let detachInTreeCode = 87
 #else
 	let unservedFlags = 8
 
 	let unservedCode = 50
+
+	let detachInTreeCode = 50
 #endif
+
+let detachInTreeFlag = 16
+
+// A flag that no spawn knows, past every flag of spawnFlagsKnown.
+let unknownFlag = 32
 
 function appendToken(mutates out Blob, token String)
 	for b in token.bytes() 'each'
@@ -136,7 +146,9 @@ function main() returns ExitCode
 	let detachCode = code()
 	let unserved = spawn(selfBlob("plain"), argc: 3, cwd: "", envInherit: parentEnvironment, stdinKind: 0, stdoutKind: 2, flags: unservedFlags)
 	let unservedAnswer = code() == unservedCode
-	print("refused: an unserved step {unservedAnswer}, a detach with a piped stream {detachCode}\n")
+	let inTree = spawn(selfBlob("plain"), argc: 3, cwd: "", envInherit: parentEnvironment, stdinKind: 0, stdoutKind: 2, flags: detachInTreeFlag)
+	let inTreeAnswer = code() == detachInTreeCode
+	print("refused: an unserved step {unservedAnswer}, a detach with a piped stream {detachCode}, a detach in the tree {inTreeAnswer}\n")
 	let noSuchFile = "no-such-directory/nope.txt"
 	let stdinFile = spawnWith(selfBlob("plain"), argc: 3, env: environmentBlock(), envInherit: parentEnvironment, stdinKind: 3, stdinData: noSuchFile, stdoutKind: 2, stdoutData: "")
 	let stdinFileUnopened = notThere() and step() == 1
@@ -145,7 +157,7 @@ function main() returns ExitCode
 	print("files that cannot be opened: stdin file {stdinFileUnopened} at step {step()}, stdout file {stdoutFileUnopened} at step {step()}\n")
 	let kindWord = spawn(selfBlob("plain"), argc: 3, cwd: "", envInherit: parentEnvironment, stdinKind: 7, stdoutKind: 2, flags: 0)
 	let kindCode = code()
-	let flagsWord = spawn(selfBlob("plain"), argc: 3, cwd: "", envInherit: parentEnvironment, stdinKind: 0, stdoutKind: 2, flags: 16)
+	let flagsWord = spawn(selfBlob("plain"), argc: 3, cwd: "", envInherit: parentEnvironment, stdinKind: 0, stdoutKind: 2, flags: unknownFlag)
 	let flagsCode = code()
 	let environmentWord = spawn(selfBlob("plain"), argc: 3, cwd: "", envInherit: 2, stdinKind: 0, stdoutKind: 2, flags: 0)
 	let environmentWordCode = code()
@@ -168,7 +180,7 @@ function main() returns ExitCode
 	let outputKind = spawnWith(selfBlob("plain"), argc: 3, env: environmentBlock(), envInherit: parentEnvironment, stdinKind: 0, stdinData: "", stdoutKind: 4, stdoutData: "")
 	let outputKindCode = code()
 	print("malformed: kind {kindCode} flags {flagsCode} environment {environmentWordCode} nul in directory {directoryCode} token with a NUL {tokenCode} no end {noEndCode} too few {tooFewCode} block {blockCode} nul in a path {pathCode} output kind {outputKindCode}\n")
-	let refusedAll = detach == -1 and unserved == -1 and stdinFile == -1 and stdoutFile == -1
+	let refusedAll = detach == -1 and unserved == -1 and inTree == -1 and stdinFile == -1 and stdoutFile == -1
 	let malformedAll = kindWord == -1 and flagsWord == -1 and environmentWord == -1 and directoryNul == -1 and tokenNul == -1 and noEnd == -1 and tooFew == -1 and blockWord == -1 and pathNul == -1 and outputKind == -1
 	let refusedBlob = selfBlob("plain")
 	let before = HeapStats.allocationsLive()

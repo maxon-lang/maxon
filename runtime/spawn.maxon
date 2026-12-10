@@ -41,14 +41,21 @@ let spawnFlagDetach = 4 as Count
 
 let spawnFlagTraced = 8 as Count
 
-let spawnFlagsKnown = 15 as Count
+// The tests' door to a breakaway: a detach whose child leads no tree of its own, so that a sweep of its parent's tree still
+// reaches it by parent, as one reaches a process that a fork of msys's sh started outside the job (CREATE_BREAKAWAY_FROM_JOB).
+let spawnFlagDetachInTree = 16 as Count
+
+let spawnFlagsDetached = spawnFlagDetach or spawnFlagDetachInTree
+
+let spawnFlagsKnown = 31 as Count
 
 // The flags that a start of the system does not serve. A traced child is Windows's: its debugger is the thread that created it
-// (DEBUG_ONLY_THIS_PROCESS), where the other systems' debuggers attach to a process by its id.
+// (DEBUG_ONLY_THIS_PROCESS), where the other systems' debuggers attach to a process by its id. A detach that leads no tree is
+// Windows's too: a POSIX detach is a session of its own, which every walk of a tree leaves.
 #if os(Windows)
 	let spawnFlagsUnserved = 0 as Count
 #else
-	let spawnFlagsUnserved = spawnFlagTraced
+	let spawnFlagsUnserved = spawnFlagTraced or spawnFlagDetachInTree
 #endif
 
 // envInherit's values: a child whose environment is a block the caller made, and one that inherits this process's.
@@ -552,7 +559,7 @@ function spawnRefusal(argv Count, argc Count, cwd String, env Count, envInherit 
 	if (flags and spawnFlagsKnown) != flags then return refusedFailure(codeInvalidParameter)
 	if (flags and spawnFlagsUnserved) != 0 then return refusedFailure(codeNotSupported)
 	// A detached child is never waited for, so no pipe of the caller's could be served or drained.
-	if (flags and spawnFlagDetach) != 0 and (stdinKind == spawnStdinBytes or stdinKind == spawnStdinHold or stdoutKind == spawnOutputCollect or stderrKind == spawnOutputCollect) 'piped'
+	if (flags and spawnFlagsDetached) != 0 and (stdinKind == spawnStdinBytes or stdinKind == spawnStdinHold or stdoutKind == spawnOutputCollect or stderrKind == spawnOutputCollect) 'piped'
 		return refusedFailure(codeInvalidParameter)
 	end 'piped'
 	if not blobHoldsTokens(collectionData(argv), length: collectionLength(argv), argc: argc) 'tokens'
@@ -579,7 +586,7 @@ end 'prepareRun'
 
 // isDetached is whether a request is for a child that is never waited for.
 function isDetached(request Count) returns bool
-	return (wordAt(request, offset: requestFlagsOffset) and spawnFlagDetach) != 0
+	return (wordAt(request, offset: requestFlagsOffset) and spawnFlagsDetached) != 0
 end 'isDetached'
 
 // newRequest is a new request for the child of the argc tokens of a blob, whose standard streams are of the kinds given and whose
@@ -625,7 +632,8 @@ end 'storeText'
 // collected up to a limit, or the file that stdoutData and stderrData name, made or emptied. A kind, a flag or an environment that
 // is not served is refused. The cstrings are the two words of Strings: each system's start makes the zero-terminated copy it passes
 // the system and frees it before it returns. With the flag detach the child is one that is never waited for: its streams are none,
-// discarded, inherited or files, it leads a session of its own (on Windows it leaves every job it is in), no handle names it, and the
+// discarded, inherited or files, it leads a tree of its own (a session on POSIX; on Windows it leaves every job it is in for one of its
+// own, named for its id: leadOwnTree), which no end of a tree reaches, no handle names it, and the
 // answer is its process id, or -2 (detachRefused) where the job that this process runs in does not allow the breakaway, with the
 // code of the system's refusal recorded. A child of a POSIX system that has ended is waited for when the event queue takes its exit (eventProcessOrphan).
 function subprocessSpawn(argv Count, argc Count, cwd String, env Count, envInherit Count, stdinKind Count, stdinData String, stdoutKind Count, stdoutData String, stdoutLimit Count, stderrKind Count, stderrData String, stderrLimit Count, flags Count, stdinLength Count) returns Count
@@ -749,7 +757,7 @@ function subprocessSpawnStreaming(argv Count, argc Count, cwd String, flags Coun
 	let outputKind = spawnOutputInherit if (streams and streamingOutputInherit) != 0 else spawnOutputCollect
 	let errorKind = streamKindOf(streams, firstBit: streamingErrorsOntoOutput, firstKind: spawnOutputOntoOutput, secondBit: streamingErrorsInherit, secondKind: spawnOutputInherit, piped: spawnOutputCollect)
 	var refused = 0 as Count
-	if (spawnFlags and (spawnFlagDetach or spawnFlagsUnserved)) != 0 'unserved'
+	if (spawnFlags and (spawnFlagsDetached or spawnFlagsUnserved)) != 0 'unserved'
 		refused = refusedFailure(codeNotSupported)
 	end 'unserved' else if bothSet(streams, pair: streamingInputNone or streamingInputInherit) or bothSet(streams, pair: streamingErrorsOntoOutput or streamingErrorsInherit) 'both'
 		refused = refusedFailure(codeInvalidParameter)

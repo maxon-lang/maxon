@@ -2,10 +2,14 @@
 // child of this program (this program run again) starts a grandchild of its own, which stays in the child's tree on every host, and
 // says its id; the child's handle, opened by its id, ends both, and the grandchild's own handle finds it ended. The same end by
 // `StreamingSubprocess.endTree()`, which ends the tree of a child through the runtime's other row, answers `ended` as well, over the
-// one `TreeEnd`. Then a child that starts a grandchild detached and ends, so that the grandchild is an orphan whose root has
+// one `TreeEnd`. Then a child that starts a grandchild outside its tree and ends, so that the grandchild is an orphan whose root has
 // ended: where the host keeps the root's id for the handle (Windows, whose handle pins it and whose creation times link the orphan)
 // the end finds the orphan and ends it, and where it does not (Linux and macOS, whose orphans are init's or launchd's) the root
-// has no tree left to find and the end throws `notFound`, the orphan left running until the test ends it by its own handle. Not
+// has no tree left to find and the end throws `notFound`, the orphan left running until the test ends it by its own handle. The
+// grandchild leaves the tree by a detach: on Windows the runtime's door to a breakaway (the spawn flag of a detach that leads no
+// tree of its own), since a start by `runDetached()` leads one, which no end of another tree reaches; elsewhere `runDetached()`'s
+// own. Last, a child that is still running starts a grandchild by `runDetached()`, and the end of the child's tree leaves the
+// grandchild running on every host, until the test ends it by its own handle. Not
 // exercised: `killTree`'s refusal of the root (the row's -2, which throws `notPermitted`), since the only process this user is
 // refused is the host's most protected one, and a tree end of pid 1 is unsafe where the user is root (Linux: it would end init's
 // tree) and, on Windows, would sweep the System process's tree.
@@ -16,15 +20,20 @@
 //> the grandchild of that child has ended: true
 //> the end of the tree of a root that has ended: the host's answer: true
 //> its orphan: the host's answer: true
+//> the end of the tree of a child whose grandchild is detached: ended
+//> the detached grandchild outlives it: true
 
 // What a child that the kill ended has as its status, and, for a root that has ended and left an orphan, what the end of its tree
-// answers, and whether the orphan is ended by it, as the host has them.
+// answers, whether the orphan is ended by it, and the flag of the spawn that starts the orphan outside the root's tree, as the host
+// has them.
 #if os(Windows)
 	let killedStatus = "exited 1"
 
 	let endedRootAnswer = "ended"
 
 	let orphanEnded = true
+
+	let orphanFlag = 16
 #endif
 
 #if os(Linux)
@@ -33,6 +42,8 @@
 	let endedRootAnswer = "notFound"
 
 	let orphanEnded = false
+
+	let orphanFlag = 4
 #endif
 
 #if os(macOS)
@@ -41,7 +52,19 @@
 	let endedRootAnswer = "notFound"
 
 	let orphanEnded = false
+
+	let orphanFlag = 4
 #endif
+
+typealias Blob = Array with Byte
+
+let terminator = 0 as Byte
+
+let stdinNone = 0
+
+let outputDiscard = 0
+
+let parentEnvironment = 1
 
 // The wait that a process that is to have ended is given, and the least that a process that sleeps for ever is awaited.
 let endsWithinMs = 5000 as Count
@@ -77,20 +100,47 @@ function tree() returns ExitCode
 	return 0
 end 'tree'
 
-// leave is the child: it starts a grandchild detached, says its id and ends, which leaves the grandchild an orphan.
+function appendToken(mutates out Blob, token String)
+	for b in token.bytes() 'each'
+		out.push(b)
+	end 'each'
+	out.push(terminator)
+end 'appendToken'
+
+// leave is the child: it starts a grandchild outside its tree (orphanFlag), says its id and ends, which leaves the grandchild an
+// orphan.
 function leave() returns ExitCode
+	let own = try Process.executablePath() otherwise return 2
+	var argv = Blob.create(0)
+	appendToken(argv, token: own.path)
+	appendToken(argv, token: "child")
+	appendToken(argv, token: "idle")
+	var env = Blob.create(1)
+	env.push(terminator)
+	let empty = ""
+	let id = __Builtins.subprocessSpawn(argv.managed, 3, empty.cstr(), env.managed, parentEnvironment, stdinNone, empty.cstr(), outputDiscard, empty.cstr(), 0, outputDiscard, empty.cstr(), 0, orphanFlag, 0)
+	if id < 0 then return 3
+	print("{id}\n")
+	return 0
+end 'leave'
+
+// keep is the child: it starts a grandchild by runDetached(), says its id and reads its input to the end.
+function keep() returns ExitCode
 	let own = try Process.executablePath() otherwise return 2
 	var config = Configuration.create(MxExecutable.path(own))
 	config.arguments = selfArguments("idle")
 	let id = try config.runDetached() otherwise return 3
 	print("{id}\n")
+	var input = Console.stdin()
+	_ = try input.readToEnd() otherwise return 4
 	return 0
-end 'leave'
+end 'keep'
 
 function child(mode String) returns ExitCode
 	if mode == "idle" then return idle()
 	if mode == "tree" then return tree()
 	if mode == "leave" then return leave()
+	if mode == "keep" then return keep()
 	return 9
 end 'child'
 
@@ -214,6 +264,34 @@ function theEndedRoot() returns bool
 	return true
 end 'theEndedRoot'
 
+// endedByItsKill says whether the process of a handle ends within the wait that an ended process is given once it is killed.
+function endedByItsKill(handle ProcessHandle) returns bool
+	try handle.kill() otherwise return false
+	return endsSoon(handle)
+end 'endedByItsKill'
+
+// theDetachedSurvives ends the tree of a running child whose grandchild it started by runDetached(), and asks whether the grandchild
+// still runs, then ends the grandchild by its own handle.
+function theDetachedSurvives() returns bool
+	var streaming = try spawnSelf("keep") otherwise return false
+	let root = try streaming.processId() otherwise return false
+	let id = try grandchildOf(streaming) otherwise return false
+	let detached = try Process.open(id) otherwise return false
+	let handle = try Process.open(root) otherwise (e) 'unopened'
+		detached.close()
+		return false
+	end 'unopened'
+	print("the end of the tree of a child whose grandchild is detached: {killTreeOutcome(handle)}\n")
+	handle.close()
+	let running = not (try detached.hasEnded() otherwise true)
+	let ended = endedByItsKill(detached)
+	detached.close()
+	_ = terminationText(streaming)
+	streaming.release()
+	print("the detached grandchild outlives it: {running and ended}\n")
+	return true
+end 'theDetachedSurvives'
+
 // endsOrLeaves says whether the process of a handle has ended; one that has not is ended by its own kill, so that nothing is left.
 function endsOrLeaves(handle ProcessHandle) returns bool
 	let ended = try handle.hasEnded() otherwise return false
@@ -229,5 +307,6 @@ function main() returns ExitCode
 	if not theKillTree() then return 1
 	if not theEndTree() then return 2
 	if not theEndedRoot() then return 3
+	if not theDetachedSurvives() then return 4
 	return 0
 end 'main'

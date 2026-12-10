@@ -109,6 +109,10 @@ release's version as its heading when the release is cut.
 - `ProcessTrace.wait` takes the debuggee it waits on as `target TraceWaitTarget`, a union of `process(id)`, any thread of the
   process, and `thread(id)`, that thread alone, in place of `process DebuggeeProcessId`.
   Fix: write `trace.wait(budgetMs, target: TraceWaitTarget.process(id))` for `trace.wait(budgetMs, process: id)`.
+- On Windows a deadline, `endTree()` and `killTree()` no longer end a process the tree started with `runDetached()`, nor what
+  that process starts, as on Linux and macOS. A detached start leads a job object of its own, named `Local\maxon-tree-<pid>`,
+  which every end of a tree leaves.
+  Fix: end it by its id (`Process.open(pid)`, then `kill()` or `killTree()`).
 
 ### Fixed
 

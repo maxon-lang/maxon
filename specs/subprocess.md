@@ -1110,28 +1110,25 @@ armed=0 ready=ready endedCleanly=true leaked=0
 ```
 
 <!-- test: subprocess-a-deadline-spares-the-process-the-child-started-detached -->
-<!-- manual: runs 10.0 s: it waits for the detached grandchild to end by itself ten seconds after it started, past a deadline of three, which is waiting -->
 <!-- unsupported-targets: wasm32-wasi -->
 **A DEADLINE'S TREE KILL NEVER ENDS A PROCESS THE CHILD STARTED DETACHED.** Detaching is stated at the spawn,
-with `runDetached()`, so the process it starts is no part of the tree a deadline ends, though its parent is
-the child.
+with `runDetached()`, so the process it starts leads a tree of its own and is no part of the tree a deadline
+ends, though its parent is the child.
 
 The case runs itself three ways. The child starts a detached grandchild, prints its process id and sleeps far
 past the deadline. The parent ends the child with a `deadline:` and checks the grandchild is still
-alive half a second later. The grandchild ends by itself, ten seconds after it started, well past the check
-on a loaded host, and the parent waits for it so no process outlives the case.
+alive half a second later. Then the parent ends the grandchild by its id and waits for its end, so no
+process outlives the case.
 ```maxon
 let childSleepMs = 30000
 
-let detachedLifeMs = 10000
+let detachedLifeMs = 30000
 
-let deadlineMs = 3000
+let deadlineMs = 1000
 
 let graceMs = 500
 
-let selfEndBoundMs = 30000
-
-let pollMs = 50
+let endBoundMs = 5000
 
 function detachedIdFrom(line String) returns Pid throws ParseError
 	let parsed = try int.fromString(line.trim())
@@ -1141,17 +1138,21 @@ function detachedIdFrom(line String) returns Pid throws ParseError
 	return parsed
 end 'detachedIdFrom'
 
-function endsWithin(pid Pid, boundMs DurationMs) returns bool
-	var waited = 0 as DurationMs
-	while waited < boundMs 'poll'
-		if not Process.isAlive(pid) 'gone'
-			return true
-		end 'gone'
-		sleep(pollMs)
-		waited = try waited + pollMs otherwise panic("out of range")
-	end 'poll'
-	return not Process.isAlive(pid)
-end 'endsWithin'
+function killedAndEnded(handle ProcessHandle) returns bool
+	try handle.kill() otherwise return false
+	let found = try handle.waitExit(WaitDeadline.within(endBoundMs)) otherwise return false
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+end 'killedAndEnded'
+
+function endedByParent(pid Pid) returns bool
+	let handle = try Process.open(pid) otherwise return false
+	let ended = killedAndEnded(handle)
+	handle.close()
+	return ended
+end 'endedByParent'
 
 function argumentsFor(mode String) returns StringArray
 	var argv = StringArray.create(0)
@@ -1198,8 +1199,7 @@ function main() returns ExitCode
 	let pid = try detachedIdFrom(partial) otherwise panic("the child prints the detached grandchild's id before the deadline")
 	sleep(graceMs)
 	let survived = Process.isAlive(pid)
-	let endedByItself = endsWithin(pid, boundMs: selfEndBoundMs)
-	print("timed out {timedOut}, detached grandchild survived {survived}, ended by itself {endedByItself}\n")
+	print("timed out {timedOut}, detached grandchild survived {survived}, ended by the parent {endedByParent(pid)}\n")
 	return 0
 end 'main'
 ```
@@ -1207,7 +1207,7 @@ end 'main'
 0
 ```
 ```stdout
-timed out true, detached grandchild survived true, ended by itself true
+timed out true, detached grandchild survived true, ended by the parent true
 ```
 
 <!-- test: subprocess-a-detached-launch-of-a-directory-is-access-denied-not-a-job-refusal -->

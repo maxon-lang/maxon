@@ -3998,7 +3998,8 @@ end 'foundReport'
 	// a round finds a process that the ends were racing (descendantAfterKillRounds at most), each new one found from the parent
 	// that it was created by, which is kept open. A tree in a job has the log of the processes that joined it too, and a process
 	// whose parent has ended, which no list names, is of the tree where the log has a parent of its id that it may be the child of
-	// (sweepJoinedParent): a stub that a fork left, whose child left the job.
+	// (sweepJoinedParent): a stub that a fork left, whose child left the job. A process that leads a tree of its own (a detached
+	// start, leadsOwnTree) is never of another's, and nor is what is below it.
 	//
 	// A listed process: its id, its parent's and its creation time, which GetProcessTimes gives alike.
 	let sweepListedPidOffset = 0 as Count
@@ -4174,9 +4175,38 @@ end 'foundReport'
 		return false
 	end 'sweepJoinedParent'
 
+	// The job that a detached process leads its tree in is named for its id (leadOwnTree): a name of the session's namespace, which
+	// JOB_OBJECT_QUERY opens to ask whether a process is in it.
+	let treeJobPrefix = "Local\\maxon-tree-"
+
+	let jobObjectQuery = 0x4 as Count
+
+	// treeJobName is a new zero-terminated UTF-16 name of the job of the tree that a process of an id leads, which the caller frees.
+	function treeJobName(pid Count) returns Count
+		return wideOf("{treeJobPrefix}{pid}")
+	end 'treeJobName'
+
+	// leadsOwnTree is whether the process of an id leads a tree of its own: it is in the job named for its id. A process that has
+	// taken the id of an ended leader is not in that job, whose name goes with the leader's last handle.
+	function leadsOwnTree(pid Count) returns bool
+		let name = treeJobName(pid)
+		let job = __Raw.callImport3("OpenJobObjectW", arg1: jobObjectQuery, arg2: 0, arg3: name)
+		free(name)
+		if job == 0 then return false
+		var leads = false
+		let process = __Raw.callImport3("OpenProcess", arg1: processQueryLimited, arg2: 0, arg3: pid)
+		if process != 0 'opened'
+			leads = processInJob(process, job: job)
+			closeHandle(process)
+		end 'opened'
+		closeHandle(job)
+		return leads
+	end 'leadsOwnTree'
+
 	// sweepExtend adds to the members every process of a listing that descends from a member (sweepHasParent), or from a process
-	// that the log of the job notes (sweepJoinedParent), until a pass adds none. A process that is this one is never added, so what
-	// is below it is not reached through it.
+	// that the log of the job notes (sweepJoinedParent), until a pass adds none. Neither this process nor one that leads a tree of its
+	// own (leadsOwnTree, a detached start) is ever added, so what is below it is not reached through it. The leader is asked last, of
+	// a process that a link would add, as it costs two opens.
 	function sweepExtend(members Count, table Count, count Count, log Count) returns Count
 		let own = osProcessId()
 		var list = members
@@ -4188,7 +4218,7 @@ end 'foundReport'
 				let pid = __Raw.loadWord(listed, offset: sweepListedPidOffset)
 				let created = __Raw.loadWord(listed, offset: sweepListedCreatedOffset)
 				let parent = __Raw.loadWord(listed, offset: sweepListedParentOffset)
-				if pid != own and not sweepHas(list, pid: pid) and (sweepHasParent(list, parent: parent, created: created) or sweepJoinedParent(log, table: table, count: count, parent: parent, created: created)) 'below'
+				if pid != own and not sweepHas(list, pid: pid) and (sweepHasParent(list, parent: parent, created: created) or sweepJoinedParent(log, table: table, count: count, parent: parent, created: created)) and not leadsOwnTree(pid) 'below'
 					list = sweepPush(list, pid: pid, created: created)
 					grew = true
 				end 'below'
@@ -4348,9 +4378,8 @@ end 'foundReport'
 		return timed and created == wordAt(record, offset: openStartOffset)
 	end 'hostRootStands'
 
-	// hostEndOpenTree ends the open process of a record and every process that descends from it by parent (sweepEnd), a process that
-	// was detached from it included, which a Windows process keeps the id of its parent through: the README states the difference
-	// from the POSIX hosts, which leave one that leads a session of its own. Where the root has ended the sweep goes on, as the
+	// hostEndOpenTree ends the open process of a record and every process that descends from it by parent (sweepEnd) but one that
+	// leads a tree of its own and what is below it, as the POSIX hosts leave one that leads a session. Where the root has ended the sweep goes on, as the
 	// handle of the record keeps the id its own (and the sweep takes a process only by the creation time its parent's id and time
 	// allow: sweepHasParent, and sweepOpen's comparison of each id's creation time with the listing's). It gives 0, -1 where the id
 	// is not the root's (nothing was touched), -2 where the end of the root was refused (nothing was ended) and -3 where part of the

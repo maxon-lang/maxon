@@ -79,7 +79,7 @@
 
 	let processThreadOffset = 8
 
-	// The child is created suspended, to be watched before it runs, and resumed.
+	// The child is created suspended, to be watched (or, detached, put in a job of its own) before it runs, and resumed.
 	let createSuspended = 4
 
 	let resumeFailed = 0xFFFFFFFF
@@ -903,7 +903,7 @@ end 'osRunInput'
 #if os(Windows)
 	// spawnFlagRawLine is the request's flag, past the flags that a caller of a spawn may give (spawnFlagsKnown), that the line
 	// of its one token is the child's command line as it stands, with no quoting.
-	let spawnFlagRawLine = 16 as Count
+	let spawnFlagRawLine = 0x400 as Count
 
 	let commandLineArgc = 1 as Count
 
@@ -1353,6 +1353,22 @@ end 'osRunCommandLine'
 		return known and (limits and (jobBreakawayOk or jobSilentBreakawayOk)) == 0
 	end 'jobForbidsBreakaway'
 
+	// leadOwnTree puts a detached child, still suspended, in a job of its own named for its id (treeJobName), which marks it the
+	// leader of a tree that no end of another tree reaches (leadsOwnTree), and says whether the system took it. The job lets a
+	// process of it start one outside it and limits nothing else: it never ends a process. The child is given a handle of the
+	// job, as a name lives only while a handle of its object is open, and the child's handles close only when it ends.
+	function leadOwnTree(child Count, pid Count) returns bool
+		let name = treeJobName(pid)
+		let job = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: name)
+		free(name)
+		if job == 0 then return false
+		var held = jobLimitsSet(job, flags: jobBreakawayOk) and dword(__Raw.callImport2("AssignProcessToJobObject", arg1: job, arg2: child)) != 0
+		var given = 0 as Count
+		if held then held = dword(__Raw.callImport7("DuplicateHandle", arg1: thisProcessHandle, arg2: job, arg3: child, arg4: __Raw.addressOf(given), arg5: 0, arg6: 0, arg7: duplicateSameAccess)) != 0
+		closeHandle(job)
+		return held
+	end 'leadOwnTree'
+
 	// osEndChildrenWithProcess puts this process in a job that ends every process in it when this one ends, however it ends (the
 	// job's one handle is this process's, and is never closed), so that the children it starts, the one created suspended and not
 	// yet resumed among them, do not outlive it. The job lets a process of it start one that leaves it (the detach), unless the job
@@ -1384,8 +1400,9 @@ end 'osRunCommandLine'
 
 	// startChild starts the child that a request describes in the run, and gives 0, or the failure of the step that failed, with
 	// every pipe and handle it made closed. The child is created suspended, watched (eventProcessNew) and then resumed, so that
-	// its exit is not missed; a traced child is created as the debuggee of the calling thread (DEBUG_ONLY_THIS_PROCESS), whose
-	// debug events only that thread's machine can wait for; its standard handles are the ends of the run's pipes, the null device, a file, or the caller's own;
+	// its exit is not missed, or, detached, put in the job that marks it the leader of a tree (leadOwnTree) and resumed; a traced
+	// child is created as the debuggee of the calling thread (DEBUG_ONLY_THIS_PROCESS), whose debug events only that thread's
+	// machine can wait for; its standard handles are the ends of the run's pipes, the null device, a file, or the caller's own;
 	// the zero-terminated UTF-16 copies it makes of the command line, the directory and the environment are freed before it returns.
 	function startChild(request Count, run Count) returns Count
 		let opened = openRunStreams(request, run: run)
@@ -1398,14 +1415,13 @@ end 'osRunCommandLine'
 			wideDirectory = wideOfBytes(wordAt(request, offset: requestDirectoryOffset), length: directoryLength, uncounted: true)
 		end 'directory'
 		let detached = isDetached(request)
-		var creation = extendedStartupInfoPresent as Count
+		var creation = (extendedStartupInfoPresent or createSuspended) as Count
 		let flags = wordAt(request, offset: requestFlagsOffset)
 		if detached 'detach'
 			creation = creation or createDetachedProcess or createBreakawayFromJob
-		end 'detach' else 'watched'
-			creation = creation or createSuspended
-			if (flags and spawnFlagHideWindow) != 0 then creation = creation or createNoWindow
-		end 'watched'
+		end 'detach' else if (flags and spawnFlagHideWindow) != 0 'hidden'
+			creation = creation or createNoWindow
+		end 'hidden'
 		if (flags and spawnFlagNewGroup) != 0 then creation = creation or createNewProcessGroup
 		if (flags and spawnFlagTraced) != 0 then creation = creation or debugOnlyThisProcess
 		var wideEnvironment = noEnvironment as Count
@@ -1429,26 +1445,34 @@ end 'osRunCommandLine'
 		end 'spawn'
 		let child = wordAt(process, offset: processHandleOffset)
 		let thread = wordAt(process, offset: processThreadOffset)
+		let pid = __Raw.loadWord32(process, offset: processIdOffset)
+		var watch = noEntry as Count
 		if detached 'left'
-			closeHandle(thread)
-			closeHandle(child)
-			__Raw.storeWord(wait, offset: waitPidOffset, value: __Raw.loadWord32(process, offset: processIdOffset))
-			return 0
-		end 'left'
-		let watch = eventProcessNew(child)
-		if watch == noEntry 'unwatched'
-			abandonChild(child, thread: thread, wait: wait)
-			return setupFailure()
-		end 'unwatched'
+			// The child joins its own job before it runs, so that every process it starts is born in it.
+			if (flags and spawnFlagDetachInTree) == 0 and not leadOwnTree(child, pid: pid) 'unled'
+				abandonChild(child, thread: thread, wait: wait)
+				return setupFailure()
+			end 'unled'
+		end 'left' else 'watched'
+			watch = eventProcessNew(child)
+			if watch == noEntry 'unwatched'
+				abandonChild(child, thread: thread, wait: wait)
+				return setupFailure()
+			end 'unwatched'
+		end 'watched'
 		if dword(__Raw.callImport1("ResumeThread", arg1: thread)) == resumeFailed 'unresumed'
-			eventProcessFree(watch)
+			if watch != noEntry then eventProcessFree(watch)
 			abandonChild(child, thread: thread, wait: wait)
 			return setupFailure()
 		end 'unresumed'
 		closeHandle(thread)
-		__Raw.storeWord(wait, offset: waitChildOffset, value: child)
-		__Raw.storeWord(wait, offset: waitProcessOffset, value: watch)
-		__Raw.storeWord(wait, offset: waitPidOffset, value: __Raw.loadWord32(process, offset: processIdOffset))
+		if detached 'unwaited'
+			closeHandle(child)
+		end 'unwaited' else 'waited'
+			__Raw.storeWord(wait, offset: waitChildOffset, value: child)
+			__Raw.storeWord(wait, offset: waitProcessOffset, value: watch)
+		end 'waited'
+		__Raw.storeWord(wait, offset: waitPidOffset, value: pid)
 		return 0
 	end 'startChild'
 

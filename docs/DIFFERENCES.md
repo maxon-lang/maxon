@@ -1016,7 +1016,7 @@
   leaders (`setsid`, a detached start) are exempt there. **Windows**: the orphans of an ended root are still found (an
   open handle keeps the root's id from being recycled, the creation times link them, and
   for a child of this program the job and the members it noted),
-  and the answer is `ended`; the end also ends a detached descendant, which POSIX leaves; and what stays unlinked is an orphan
+  and the answer is `ended`; a detached descendant, which leads a job of its own, is left, as POSIX leaves it; and what stays unlinked is an orphan
   whose ended parent never was in the job or was not recorded (the job's join notice can be missed). Windows signals only `kill`
   (every other `Signal` is `unsupported`), and every end of a process there has the exit code 1. `StreamingSubprocess.kill()`
   and `signal(Signal)` are the same over the open process the child holds (`notFound` once it is released), and its `endTree`
@@ -1297,9 +1297,9 @@
   another process's, and a cgroup is out of scope), and it is not built. The windows that remain are the host's: a kill by id where
   Linux has no pidfd and on macOS (microseconds after the identity was read, the counter of ids having to wrap in them), and the
   group's kill of the root's own id. On Windows it is the sweep (`sweepEnd`, which the deadline of a run and `subprocessEndTree`
-  share): every process that descends from the root by the parent id and the creation times is opened, then ended, newest first, **a
-  process that was detached from the tree included, which a Windows process keeps no mark of**, so a tree end ends a descendant on
-  Windows that it leaves on Linux and macOS; and an orphan of a root that has ended is found there too (`0`), an open handle keeping
+  share): every process that descends from the root by the parent id and the creation times is opened, then ended, newest first,
+  but one that leads a tree of its own (a detached start, which is in the job `Local\maxon-tree-<pid>` named for its id) and what
+  is below it, as Linux and macOS leave a session leader; and an orphan of a root that has ended is found there too (`0`), an open handle keeping
   the id from being recycled (Microsoft's documented condition for trusting an id), and the creation times are compared besides, so
   a reused id is never swept (a record made stale, `-1` from `hostRootStands`). A refused
   member is skipped after the others are ended, and answers `-3` if it runs on. `__Builtins.debugProcessRetarget(handle, id)` (one of the debug rows, as `debugProcessSignal` is, and halted by the interpreter alike) is the
@@ -2062,7 +2062,9 @@
   (`subprocessDetach` is the same entry, as it is in maxon's lowering) starts a child that nothing waits for, its streams none,
   discarded, inherited or files (a piped one is refused), and answers its process id, -1 for a spawn that failed and -2 where the
   job this program runs in does not allow the breakaway (`SubprocessError.detachRefused`, with Win32's 5 recorded): on Windows
-  the child is created with `DETACHED_PROCESS` and `CREATE_BREAKAWAY_FROM_JOB` and no job watches it, on Linux it calls `setsid`
+  the child is created suspended with `DETACHED_PROCESS` and `CREATE_BREAKAWAY_FROM_JOB`, put in a job of its own named
+  `Local\maxon-tree-<pid>` (it allows breakaway and ends nothing; the child holds a handle of it, which keeps the name while it
+  lives) and resumed, and no job watches it, on Linux it calls `setsid`
   and on macOS the spawn has `POSIX_SPAWN_SETSID`, and a POSIX child that has ended is waited for by the event queue as it takes the child's exit (the
   child's pidfd on Linux, its `EVFILT_PROC` on macOS), where no green thread waits on it, which would keep the program from ending while it runs. A POSIX child starts with the default action of every signal but SIGHUP and SIGINT, whatever this process inherited (the Linux child resets them before its `execve`, the macOS spawn has `POSIX_SPAWN_SETSIGDEF`), as Go's `os/exec` children do, so a program started with SIGPIPE ignored does not hand that down (`tests/run/a-child-gets-the-default-sigpipe-action-under-a-parent-that-ignores-it.maxon`). A deadline ends the child and the tree it started and keeps the
   output it had written (the result's kind is `timedOut`, or `treeNotEnded` when part of the tree still ran five seconds after the
@@ -2071,8 +2073,8 @@
   `TerminateJobObject`), and the sweep that goes with it (`sweepEnd`, the runtime's one end of a tree on Windows, which the deadline,
   `subprocessEndTree` and `processEndTree` all share): the system's list of the processes gives each one's parent and creation time,
   and every process whose parent is of the tree and that was created after it is ended too, newest first, a process that left the
-  job (`CREATE_BREAKAWAY_FROM_JOB`, which a job lets any of its processes use, as a detached start does) and a detached one
-  included; each is opened before any end, so that no id is another's, and waited for, at most five seconds in all, and the list is read
+  job (`CREATE_BREAKAWAY_FROM_JOB`, which a job lets any of its processes use, as a detached start does) included, but a detached
+  start, which leads a job of its own, and what is below it; each is opened before any end, so that no id is another's, and waited for, at most five seconds in all, and the list is read
   again after the ends for what a fork that raced them made. `treeNotEnded` is what a process of the tree still running after that bound
   makes it, or a list that the system would not give. Windows keeps the id of a parent that has ended, so a process that left the
   job through a parent that had ended by then (msys's `sh -c 'sleep 60 & wait'`: the shell's fork leaves a stub that has ended when
@@ -2088,8 +2090,10 @@
   queue to the port, or that this program had not taken from it before the end, is missed), and a job's tree is ended as far as the
   sweep finds it: `treeNotEnded` says that a process that it found still ran, never that every process that was started has ended. On Linux and macOS
   the tree is the child's process group (the child leads one of its own) and what descends by parent from a member of the group, a
-  descendant that leads a session of its own (`setsid`) excepted: a detached start leaves it, where Windows' end reaches a detached
-  descendant too, since a Windows process is no session leader and nothing but its parent links it to the tree. A process that leads a
+  descendant that leads a session of its own (`setsid`) excepted: a detached start leaves it. On Windows a detached start leads a job
+  of its own, named `Local\maxon-tree-<pid>` for its id and held open by the process, and the sweep adds no process that is in the
+  job of its own id, so a detached start and what it starts are left there too; a process that broke away from the job without
+  such a job (msys's fork) is still swept. A process that leads a
   group of its own and is no session leader is ended with the tree on both. A child that no wait has taken keeps its id (a zombie
   holds it), so the end by the group is its own; once the child has been waited for, its id is free as soon as no member of the group
   holds it, and where a process has it the end does nothing by it (the group is gone: `reapedIdTaken`), the microseconds between that
