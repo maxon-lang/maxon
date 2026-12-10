@@ -246,6 +246,7 @@ v1.fe 81 [Host: [v1.fe]:81]
 
 <!-- test: http-client.an-ipv6-loopback-server-is-reached-by-its-bracketed-url -->
 <!-- procs: 1 -->
+<!-- host: ipv6 -->
 `http://[::1]:<port>/` reaches a server listening on the IPv6 loopback: the client connects to `::1` and sends the
 authority `[::1]:<port>` as `Host`. The peer is a raw listener so the case reads the `Host` line the client wrote.
 ```maxon

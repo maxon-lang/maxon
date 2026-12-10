@@ -66,6 +66,10 @@ let stdinPrefix = "// stdin:"
 // another system's only, as a path of Windows or a program that Windows has.
 let unsupportedTargetsPrefix = "// unsupported-targets:"
 
+// A program that needs a capability of the host (`// host: ipv6`, a HostCapability) runs only on a host that has it; the summary
+// names it where the host lacks it. A value that names no capability fails the read of the program.
+let hostPrefix = "// host:"
+
 let schedulesPrefix = "// schedules:"
 
 // A program may say whether its link gives it the scheduler (maxon-bin/backend/start.maxon), which nothing it does can show: a
@@ -187,6 +191,8 @@ type Expectation
 	var mentionsConcurrency as bool
 	// unsupportedTargets are the names of the targets the program does not run on, separated by commas.
 	var unsupportedTargets as String
+	// hosts are the capabilities of the host that the program needs (hostPrefix), without which it is skipped for the host.
+	var hosts as HostCapabilities
 	// saysScheduler is whether the program says whether its link gives it the scheduler, and scheduled what it says.
 	var saysScheduler as bool
 	var scheduled as bool
@@ -195,7 +201,7 @@ type Expectation
 	var build as BuildCase
 
 	static function new() returns Expectation
-		return Expectation{buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, stdout: "", stdin: "", memoryLimitMB: 0, deadlineMs: testRunDeadlineMs, nativeOnly: false, runsAlone: false, manual: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", saysScheduler: false, scheduled: false}
+		return Expectation{buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, stdout: "", stdin: "", memoryLimitMB: 0, deadlineMs: testRunDeadlineMs, nativeOnly: false, runsAlone: false, manual: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), saysScheduler: false, scheduled: false}
 	end 'new'
 end 'Expectation'
 
@@ -377,7 +383,13 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 		expect.manual = true
 	end 'manual' else if hasPrefix(line, prefix: unsupportedTargetsPrefix) 'targets'
 		expect.unsupportedTargets = trimSpace(afterPrefix(line, prefix: unsupportedTargetsPrefix)).clone()
-	end 'targets' else if hasPrefix(line, prefix: expectSchedulerPrefix) 'scheduler'
+	end 'targets' else if hasPrefix(line, prefix: hostPrefix) 'host'
+		let value = trimSpace(afterPrefix(line, prefix: hostPrefix))
+		match hostCapabilityNamed(value) 'capability'
+			some(capability) then expect.hosts.push(capability)
+			none then panic("test: {file}: malformed host: {value} names no capability of a host: write one of {hostCapabilityValues()}")
+		end 'capability'
+	end 'host' else if hasPrefix(line, prefix: expectSchedulerPrefix) 'scheduler'
 		let answer = trimSpace(afterPrefix(line, prefix: expectSchedulerPrefix))
 		if answer != schedulerUsed and answer != schedulerUnused 'malformed'
 			panic("test: {file}: malformed expect-scheduler: write {schedulerUsed} or {schedulerUnused}")
@@ -538,13 +550,14 @@ type CorpusOptions
 	// workingDirectory is where the spec tests' programs run (specRunDirectory); the corpus's run in the runner's own
 	// (inheritedDirectory).
 	var workingDirectory as String
-	// includesNetwork runs the spec tests that reach a real external host (commandline.networkFlag), which a run leaves out by default.
-	var includesNetwork as bool
+	// honours is what the run can honour of what its cases ask for: the environment (envRunner), the cases that reach a real external
+	// host (commandline.networkFlag), which a run leaves out by default, and the capabilities of the host that the run found.
+	var honours as RunHonours
 	// home is where the compiler's runtime and library are, which every program of the run is compiled with (ast.Home).
 	var home as ast.Home
 
 	static function new(consumes home ast.Home) returns CorpusOptions
-		return CorpusOptions{home: home, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), runner: TargetRunner.native, verifiesIr: false, preemptsFast: false, compilesOnly: false, interprets: false, workerCounts: project.CountList.create(0), envRunner: "", workingDirectory: inheritedDirectory, includesNetwork: false}
+		return CorpusOptions{home: home, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), runner: TargetRunner.native, verifiesIr: false, preemptsFast: false, compilesOnly: false, interprets: false, workerCounts: project.CountList.create(0), envRunner: "", workingDirectory: inheritedDirectory, honours: RunHonours.nothing()}
 	end 'new'
 end 'CorpusOptions'
 
@@ -617,7 +630,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'compileOnly' else if rest.get(i) == commandline.interpretFlag 'interpret'
 			corpus.interprets = true
 		end 'interpret' else if rest.get(i) == commandline.networkFlag 'network'
-			corpus.includesNetwork = true
+			corpus.honours.includesNetwork = true
 		end 'network' else if hasPrefix(rest.get(i), prefix: commandline.repeatFlag) 'repeat'
 			let runs = match consumes parseCount(afterPrefix(rest.get(i), prefix: commandline.repeatFlag)) 'runs'
 				some(n) gives n
@@ -671,6 +684,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			paths.push(rest.get(i).clone())
 		end 'positional'
 	end 'arguments'
+	corpus.honours.setsEnvironment = corpus.envRunner != ""
 	if mode == TestMode.specs and paths.count() == 0 'nearest'
 		let nearest = given.home.specs.clone()
 		if not nearest.isSome() 'none'
@@ -975,7 +989,11 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 		end 'copies'
 	end 'tests'
 	let tests = jobs.count()
-	return runJobs(prepareCachedRuntime(options.target, cacheDir: "", sharesLibrary: false, keepsLowered: false, verifies: options.verifiesIr, home: options.home), host: SharedRuntime.none(), jobs: jobs, files: SpecFiles.create(0), corpus: options.clone(), verbose: options.verbose, scratch: Scratch.make("test", suffix: executableExtension(options.target)), width: width, tally: Tally.corpus(CorpusTally.make(tests, slowest: options.slowest, copies: options.copies)))
+	let shared = prepareCachedRuntime(options.target, cacheDir: "", sharesLibrary: false, keepsLowered: false, verifies: options.verifiesIr, home: options.home)
+	var corpus = options.clone()
+	corpus.honours = probedHonours(options, jobs: jobs, shared: shared)
+	let tally = CorpusTally.make(tests, slowest: options.slowest, copies: options.copies, honours: corpus.honours.clone())
+	return runJobs(shared, host: SharedRuntime.none(), jobs: jobs, files: SpecFiles.create(0), corpus: corpus, verbose: options.verbose, scratch: Scratch.make("test", suffix: executableExtension(options.target)), width: width, tally: Tally.corpus(tally))
 end 'runTests'
 
 function refusedCorpus(reason String) returns ExitCode
@@ -1065,6 +1083,9 @@ end 'mayScheduleBehaviours'
 // stageProgram compiles the test program of job, which is test index of the run, to the executable at exe, and checks what
 // it can against what its directives say before the executable runs. The executable lives only as long as the test.
 function stageProgram(shared SharedRuntime, job CorpusJob, index Count, exe String, options CorpusOptions) returns Staged
+	// Before the target's skip, since the tally counts a program skipped for the host apart by the same test (CorpusTally.take).
+	let lacked = options.honours.hostSkipOf(job.expect.hosts)
+	if lacked.isSome() then return Staged.done(Finished.make(TestResult.unsupported(lacked.unwrap())))
 	if listsTarget(job.expect.unsupportedTargets, target: options.target.name()) 'unsupported'
 		return Staged.done(Finished.make(TestResult.unsupported("unsupported on {options.target.name()}")))
 	end 'unsupported'

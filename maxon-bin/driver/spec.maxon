@@ -713,11 +713,11 @@ let stdinFedLine = "hello"
 
 let assignmentSeparator = "="
 
-// directiveSkip is why a directive keeps this runner from running the test, or nothing when the runner can honour it: a
-// directive that sets the program's environment only when the runner can set it (setsEnvironment), and one that reaches a
-// real external host only in a run that includes those (includesNetwork). Each other reason names a feature of maxon's runtime
-// or of its runner that this compiler does not have.
-function directiveSkip(directive String, setsEnvironment bool, includesNetwork bool) returns Option with String
+// directiveSkip is why a directive keeps this runner from running the test, or nothing when the run can honour it (honours): a
+// directive that sets the program's environment only when the runner can set it, one that reaches a real external host only
+// in a run that includes those, and one that names a capability of the host only where the host has it. Each other reason
+// names a feature of maxon's runtime or of its runner that this compiler does not have.
+function directiveSkip(directive String, honours RunHonours) returns Option with String
 	let key = directiveKey(directive)
 	let value = directiveValue(directive)
 	if key == targetsDirective or key == skipOnDirective or key == processDirective or key == argsDirective or key == debugInfoDirective then return Option.none
@@ -727,7 +727,7 @@ function directiveSkip(directive String, setsEnvironment bool, includesNetwork b
 	end 'tier'
 	if key == procsDirective or key == preemptDirective or key == envDirective 'environment'
 		if key == envDirective and setsOwnVariable(value) then return Option.some("its env line sets a variable the runner sets itself ({value})")
-		if setsEnvironment then return Option.none
+		if honours.setsEnvironment then return Option.none
 		return Option.some("needs tools/envrun/ to set the program's environment ({commandline.envRunnerFlag}) ({key})")
 	end 'environment'
 	if key == runsDirective 'runs'
@@ -736,16 +736,22 @@ function directiveSkip(directive String, setsEnvironment bool, includesNetwork b
 	end 'runs'
 	if key == stdinDirective 'stdin'
 		if not stdinAnchor(value).isSome() then return Option.some("a stdin line that feeds the program nothing, which ends only at the deadline: {value}")
-		if setsEnvironment then return Option.none
+		if honours.setsEnvironment then return Option.none
 		return Option.some("needs tools/envrun/ to feed the program's standard input ({commandline.envRunnerFlag}) ({key})")
 	end 'stdin'
 	if key == networkDirective 'network'
 		if value != networkLiveValue then return Option.some("unknown value of network: {value}")
-		if includesNetwork then return Option.none
+		if honours.includesNetwork then return Option.none
 		return Option.some("reaches a real external host (network: live), which a run includes only with {commandline.networkFlag}")
 	end 'network'
+	if key == hostDirective 'host'
+		return match hostCapabilityNamed(value) 'capability'
+			some(capability) gives honours.hostSkip(capability)
+			none gives Option.some("unknown value of host: {value}")
+		end 'capability'
+	end 'host'
 	if key == logTraceDirective 'logTrace'
-		if setsEnvironment then return Option.none
+		if honours.setsEnvironment then return Option.none
 		return Option.some("needs tools/envrun/ to name the debug stream's segment to the program ({commandline.envRunnerFlag}) ({key})")
 	end 'logTrace'
 	if key == "MmTrace" or key == "AsyncTrace" then return Option.some(perAllocationTraceReason(key))
@@ -843,6 +849,20 @@ function runsAloneSpec(test SpecTest) returns bool
 	return false
 end 'runsAloneSpec'
 
+// hostNeeds are the capabilities of the host that the test's host directives name; a value that names none is no need but a
+// skip of its own (directiveSkip).
+function hostNeeds(test SpecTest) returns HostCapabilities
+	var needs = HostCapabilities.create(0)
+	for directive in test.directives 'directives'
+		if directiveKey(directive) != hostDirective then continue 'directives'
+		match hostCapabilityNamed(directiveValue(directive)) 'capability'
+			some(capability) then needs.push(capability)
+			none then continue 'directives'
+		end 'capability'
+	end 'directives'
+	return needs
+end 'hostNeeds'
+
 // fenceBase is the name of a result fence without its target, in small letters; fenceTarget is the target or nothing.
 function fenceBase(name String) returns String
 	let split = findText(name, needle: targetSeparator)
@@ -911,14 +931,13 @@ function runTargets(test SpecTest) returns ast.TargetList
 end 'runTargets'
 
 // skipReasonFor is why the runner does not run a test's program for a target, or nothing when it runs it: the conversion's
-// skip, a directive or a block that needs more than this compiler has yet (or an environment the runner cannot set, unless
-// setsEnvironment, or a real external host, unless includesNetwork).
-function skipReasonFor(test SpecTest, text String, target ast.Target, setsEnvironment bool, includesNetwork bool) returns Option with String
+// skip, a directive or a block that needs more than this compiler has yet, or a directive that the run cannot honour (honours).
+function skipReasonFor(test SpecTest, text String, target ast.Target, honours RunHonours) returns Option with String
 	if test.skips.count() > 0 then return Option.some(test.skips.get(0).clone())
 	let onTarget = targetSkip(test, target: target)
 	if onTarget.isSome() then return onTarget
 	for i in 0 upto test.directives.count() 'directives'
-		let reason = directiveSkip(test.directives.get(i), setsEnvironment: setsEnvironment, includesNetwork: includesNetwork)
+		let reason = directiveSkip(test.directives.get(i), honours: honours)
 		if reason.isSome() then return reason
 	end 'directives'
 	for i in 0 upto test.fences.count() 'fences'
@@ -1292,8 +1311,11 @@ type SpecRun
 	// toolRuns are the key and the time of the run of each test that has a deadline row (longDeadline) and passed, in the order of the
 	// tests: the first is the run that starts the tool cold, and finishSpecs prints them in one line.
 	var toolRuns as ast.StringList
+	// honours is what the run can honour of the tests' directives, whose capabilities of the host runSpecs fills in once it has
+	// selected the tests.
+	var honours as RunHonours
 
-	static function make(consumes options SpecOptions, before PassedRows, consumes listPath String, includesManual bool, slowest Count, consumes host String) returns SpecRun
+	static function make(consumes options SpecOptions, before PassedRows, consumes listPath String, includesManual bool, slowest Count, consumes host String, consumes honours RunHonours) returns SpecRun
 		var listed = TestSet.new()
 		var held = TestSet.new()
 		var scopes = ScopeIndex.new()
@@ -1305,7 +1327,7 @@ type SpecRun
 			if not options.selectsTest(keyFile(row.key), test: keyTest(row.key)) then unselected.push(row.key.clone())
 		end 'rows'
 		let recordsHere = recordsList(host)
-		return SpecRun{options: options, unselected: unselected, passed: 0, failed: 0, skipped: 0, reasons: ast.StringList.create(0), counts: project.CountList.create(0), indexes: ReasonIndex.new(), listed: listed, held: held, host: host, recordsHere: recordsHere, scopes: scopes, keptKeys: ast.StringList.create(0), lost: 0, includesManual: includesManual, byHand: ast.StringList.create(0), listPath: listPath, saved: ast.StringList.create(0), slowest: Slowest.make(slowest), toolRuns: ast.StringList.create(0)}
+		return SpecRun{options: options, unselected: unselected, passed: 0, failed: 0, skipped: 0, reasons: ast.StringList.create(0), counts: project.CountList.create(0), indexes: ReasonIndex.new(), listed: listed, held: held, host: host, recordsHere: recordsHere, scopes: scopes, keptKeys: ast.StringList.create(0), lost: 0, includesManual: includesManual, byHand: ast.StringList.create(0), listPath: listPath, saved: ast.StringList.create(0), slowest: Slowest.make(slowest), toolRuns: ast.StringList.create(0), honours: honours}
 	end 'make'
 
 	// countSkip counts a skipped test under its reason.
@@ -1355,13 +1377,14 @@ type SpecRun
 		end 'cause'
 	end 'leftOutReason'
 
-	// skippedForTarget is why the test does not run for the target of this run, though it may for another (targetSkip). A test of
-	// the list skipped so was recorded for another target, and is kept in the list rather than lost.
-	function skippedForTarget(test SpecTest) returns Option with String
+	// skippedForHost is whether the test does not run on the host of this run, though it may on another: its markers leave the
+	// run's target out (targetSkip), or it needs a capability that the host lacks. A test of the list skipped so was recorded on
+	// another host, and is kept in the list rather than lost.
+	function skippedForHost(test SpecTest) returns bool
 		let target = targetNamed(host)
 		if not target.isSome() then panic("test: the run is for {host}, which is no target of the compiler")
-		return targetSkip(test, target: target.unwrap())
-	end 'skippedForTarget'
+		return targetSkip(test, target: target.unwrap()).isSome() or honours.hostSkipOf(hostNeeds(test)).isSome()
+	end 'skippedForHost'
 
 	// notePass counts a test that passed, and says so when a run that reports new passes finds one that this host is not held
 	// to yet: one that is not listed, or, on a host that records, one under a scope that leaves it out.
@@ -1422,7 +1445,7 @@ type SpecRun
 				end 'lost'
 			end 'converted' else if inList 'kept'
 				keptKeys.push(job.key.clone())
-				if holds and options.requirePassed and not self.skippedForTarget(job.test).isSome() 'lost'
+				if holds and options.requirePassed and not self.skippedForHost(job.test) 'lost'
 					self.noteLost(job.key, what: "skipped: {result.detail}")
 				end 'lost'
 			end 'kept'
@@ -1743,7 +1766,7 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 			return diagnosticsExitCode
 		end 'missing'
 	end 'list'
-	let tally = SpecRun.make(options.clone(), before: before, listPath: listPath, includesManual: compiling.includesManual or compiling.compilesOnly, slowest: compiling.slowest, host: listedFor.clone())
+	var tally = SpecRun.make(options.clone(), before: before, listPath: listPath, includesManual: compiling.includesManual or compiling.compilesOnly, slowest: compiling.slowest, host: listedFor.clone(), honours: compiling.honours.clone())
 	var kept = ReplayedResults.make(ast.StringList.create(0), results: ResultList.create(0))
 	if options.replays() 'replay'
 		match consumes readReplayedResults(options.replayPath) 'read'
@@ -1791,7 +1814,10 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	end 'foreign'
 	let target = corpus.target.clone()
 	let sharesLibrary = options.sharesLibraryFor(jobs.count())
-	return runJobs(prepareCachedRuntime(target, cacheDir: cacheDir, sharesLibrary: sharesLibrary, keepsLowered: corpus.interprets, verifies: corpus.verifiesIr, home: corpus.home), host: host, jobs: jobs, files: files, corpus: corpus, verbose: options.verbose, scratch: Scratch.make("spec", suffix: executableExtension(target)), width: width, tally: Tally.spec(tally))
+	let shared = prepareCachedRuntime(target, cacheDir: cacheDir, sharesLibrary: sharesLibrary, keepsLowered: corpus.interprets, verifies: corpus.verifiesIr, home: corpus.home)
+	corpus.honours = probedHonours(compiling, jobs: jobs, shared: shared)
+	tally.honours = corpus.honours.clone()
+	return runJobs(shared, host: host, jobs: jobs, files: files, corpus: corpus, verbose: options.verbose, scratch: Scratch.make("spec", suffix: executableExtension(target)), width: width, tally: Tally.spec(tally))
 end 'runSpecs'
 
 // onlyNameFault is why the spec files that the run names (SpecOptions.only) are no files of the directory root, whose spec files
@@ -2119,7 +2145,7 @@ end 'fileStem'
 // or compiled to the executable at exe and checked against its result blocks as far as it can be before the executable runs.
 // A run that only compiles stops there (compiledOnly).
 function stageSpecTest(shared SharedRuntime, host SharedRuntime, job SpecJob, file SpecFile, index Count, exe String, options CorpusOptions) returns Staged
-	let reason = skipReasonFor(job.test, text: file.text, target: options.target, setsEnvironment: options.envRunner != "", includesNetwork: options.includesNetwork)
+	let reason = skipReasonFor(job.test, text: file.text, target: options.target, honours: options.honours)
 	if reason.isSome() then return Staged.done(Finished.make(TestResult.unsupported(reason.unwrap())))
 	if not job.test.hasSource then return Staged.done(Finished.make(TestResult.failed("the test has no maxon block")))
 	let source = file.text.sliceBytes(job.test.sourceStart, endPos: job.test.sourceFinish)

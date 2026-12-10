@@ -2003,6 +2003,7 @@ absolute-form http: alpn=http/1.1 HTTP/1.1 400 Bad Request |
 <!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
+<!-- host: ipv6 -->
 An `https://[::1]:<port>/` URL reaches a TLS server bound on the IPv6 loopback: the client dials the bare `::1`, runs the
 handshake with `::1` as the name the certificate must match (a leaf of its own, a CA-flagged P-256 certificate trusted as
 its own root, whose SAN holds `localhost`, `127.0.0.1` and `::1`), and the handler sees the bracketed authority in

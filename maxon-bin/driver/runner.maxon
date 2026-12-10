@@ -330,42 +330,50 @@ union Tally
 	spec(value SpecRun)
 end 'Tally'
 
-// CorpusTally is the tally of a run of the corpus: the failures, to list at the end, the tests unsupported on the target and left
-// out, which do not count as passed, and the tests that are run by hand, which the summary names.
+// CorpusTally is the tally of a run of the corpus: the failures, to list at the end, the tests unsupported on the target, skipped
+// for a capability the host lacks (honours) and left out, which do not count as passed, and the tests that are run by hand and
+// those skipped for the host, which the summary names.
 type CorpusTally
 	var tests as Count
 	var failures as ast.StringList
 	var unsupported as Count
 	var leftOut as Count
 	var byHand as ast.StringList
+	var forHost as ast.StringList
+	var honours as RunHonours
 	var slowest as Slowest
 	// copies is how many runs of each program the run was asked for (--repeat=N), or 1 when it was not.
 	var copies as Count
 
-	static function make(tests Count, slowest Count, copies Count) returns CorpusTally
-		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), slowest: Slowest.make(slowest), copies: copies}
+	static function make(tests Count, slowest Count, copies Count, consumes honours RunHonours) returns CorpusTally
+		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forHost: ast.StringList.create(0), honours: honours, slowest: Slowest.make(slowest), copies: copies}
 	end 'make'
 
-	// take counts the result of the test called name, of file, and prints its line, unless the run left it out.
-	function take(mutates self, name String, file String, result TestResult)
+	// take counts the result of the test of job and prints its line, unless the run left it out.
+	function take(mutates self, job CorpusJob, result TestResult)
 		if result.outcome == TestOutcome.testLeftOut 'leftOut'
 			leftOut = offsetBy(leftOut, by: 1)
 			return
 		end 'leftOut'
 		if result.outcome == TestOutcome.testManual 'byHand'
-			byHand.push(name.clone())
+			byHand.push(job.name.clone())
 			return
 		end 'byHand'
 		var status = "PASS"
 		if result.outcome == TestOutcome.testFailed 'failed'
 			status = "FAIL"
-			failures.push("{name}{hashPinNote(file)}: {result.detail}")
+			failures.push("{job.name}{hashPinNote(job.file)}: {result.detail}")
 		end 'failed' else if result.outcome == TestOutcome.testUnsupported 'unsupported'
 			status = "SKIP"
-			unsupported = offsetBy(unsupported, by: 1)
+			let lacked = honours.hostSkipOf(job.expect.hosts)
+			if lacked.isSome() 'forHost'
+				forHost.push("{job.name} ({lacked.unwrap()})")
+			end 'forHost' else 'onTarget'
+				unsupported = offsetBy(unsupported, by: 1)
+			end 'onTarget'
 		end 'unsupported'
-		print("{status}  {name}\n")
-		slowest.note(name, result: result)
+		print("{status}  {job.name}\n")
+		slowest.note(job.name, result: result)
 	end 'take'
 
 	// finish prints the failures and the counts, and gives the code the run exits with.
@@ -374,10 +382,12 @@ type CorpusTally
 		for i in 0 upto failures.count() 'failures'
 			print("{failures.get(i)}\n")
 		end 'failures'
-		let passed = try tests - failures.count() - unsupported - leftOut - byHand.count() otherwise panic("test: more failures than tests")
+		let passed = try tests - failures.count() - unsupported - leftOut - byHand.count() - forHost.count() otherwise panic("test: more failures than tests")
 		var manual = ""
 		if byHand.count() > 0 then manual = ", {byHand.count()} manual, left out: {byHand.joined(separator: ", ")}"
-		print("{passed} passed, {failures.count()} failed, {unsupported} unsupported on this target{manual}\n")
+		var host = ""
+		if forHost.count() > 0 then host = ", {forHost.count()} skipped for this host: {forHost.joined(separator: ", ")}"
+		print("{passed} passed, {failures.count()} failed, {unsupported} unsupported on this target{host}{manual}\n")
 		if copies > 1 then print("{copies} runs of each, {failures.count()} failed runs\n")
 		slowest.report()
 		if failures.count() == 0 then return 0
@@ -782,7 +792,7 @@ end 'earliestWaiting'
 function takenByCorpus(consumes tally CorpusTally, job Job, result TestResult) returns CorpusTally
 	var held = tally
 	match job 'job'
-		corpus(value) then held.take(value.name, file: value.file, result: result)
+		corpus(value) then held.take(value, result: result)
 		spec(_) then panic("test: a spec test in a run of the corpus")
 	end 'job'
 	return held
@@ -847,6 +857,26 @@ function leftOutResult(job Job) returns TestResult
 		spec(value) gives value.leftOutResult()
 	end 'job'
 end 'leftOutResult'
+
+// probedHonours is what the run's options let it honour, with the capabilities of the host that the jobs it runs need and the
+// host where they run has: each is probed once, after the jobs are selected, on the run's runtime (shared) and through its
+// runner, and none when no job that runs names one.
+function probedHonours(options CorpusOptions, jobs Jobs, shared SharedRuntime) returns RunHonours
+	var needed = HostCapabilities.create(0)
+	for job in jobs 'jobs'
+		if isLeftOut(job) then continue 'jobs'
+		let needs = match job 'job'
+			corpus(value) gives value.expect.hosts.clone()
+			spec(value) gives hostNeeds(value.test)
+		end 'job'
+		for capability in needs 'needs'
+			if not needed.contains(capability) then needed.push(capability)
+		end 'needs'
+	end 'jobs'
+	var honours = options.honours.clone()
+	honours.present = probedCapabilities(needed, compilesOnly: options.compilesOnly, shared: shared, runner: options.runner, target: options.target)
+	return honours
+end 'probedHonours'
 
 // runJobs runs the jobs on the lanes of a parallel loop, files being the spec files they are tests of, and gives the code the
 // process exits with, which the last result the board took in left, once every lane and the board have ended. host is the

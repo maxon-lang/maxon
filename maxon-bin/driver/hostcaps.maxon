@@ -1,0 +1,153 @@
+// The host's capabilities: facts about the machine that a case may need and no run can choose, found by probing it. A spec test
+// names one with `<!-- host: <value> -->` and a program of the corpus with `// host: <value>`; the case runs only on a host that has
+// it, and is unsupported on any other.
+
+let hostDirective = "host"
+
+let ipv6Loopback = "::1"
+
+// HostCapability is a fact about the host that a case may need: its word in a host directive, the probe that finds it and the
+// reason a case that needs it is skipped where it is missing.
+enum HostCapability
+	ipv6
+
+	function directiveValue() returns String
+		return match self 'capability'
+			ipv6 gives "ipv6"
+		end 'capability'
+	end 'directiveValue'
+
+	function lackedReason() returns String
+		let what = match self 'capability'
+			ipv6 gives "IPv6"
+		end 'capability'
+		return "needs a host with {what} ({hostDirective}: {self.directiveValue()}), which this host lacks"
+	end 'lackedReason'
+
+	// probeSource is the program that finds the capability where the run's cases run, started through the run's runner: it exits
+	// probePresentExit on a host that has it and probeAbsentExit on one that lacks it. IPv6 is there when a listener binds the
+	// loopback address ::1, as Go's supportsIPv6 asks, since a kernel without it refuses the bind as it would the case's.
+	function probeSource() returns String
+		return match self 'capability'
+			ipv6 gives "function main() returns ExitCode\n\tvar listener = try TcpListener.bind(\"{ipv6Loopback}\", port: 0) otherwise return {probeAbsentExit}\n\ttry listener.close() otherwise return {probeFailedExit}\n\treturn {probePresentExit}\nend 'main'\n"
+		end 'capability'
+	end 'probeSource'
+end 'HostCapability'
+
+typealias HostCapabilities = Array with HostCapability
+
+// A probe program says what it found by its exit code; any other end of it is a failure of the probe, never an absence.
+let probePresentExit = 0 as ExitCode
+
+let probeAbsentExit = 1 as ExitCode
+
+let probeFailedExit = 2 as ExitCode
+
+// hostProbeDeadlineMs is how long a probe program may run, the deadline of any test's program.
+let hostProbeDeadlineMs = testRunDeadlineMs
+
+// ProbeVerdict is what the run of a capability's probe program says: the host has it, lacks it, or the probe failed, which
+// stops the run.
+union ProbeVerdict
+	present
+	absent
+	failed(reason String)
+end 'ProbeVerdict'
+
+// probeVerdictOf is the verdict of a probe program's run through the runner, which ran says.
+function probeVerdictOf(capability HostCapability, runner TargetRunner, consumes ran ExecutableRun) returns ProbeVerdict
+	let what = "the probe of {hostDirective}: {capability.directiveValue()} through {runnerName(runner)}"
+	return match consumes ran 'ran'
+		ran(out) gives exitVerdict(out.exitCode(), what: what, stderr: out.stderr)
+		cannotStart(reason) gives ProbeVerdict.failed("{what} did not start: {reason}")
+		timedOut(report) gives ProbeVerdict.failed("{what} timed out: {report}")
+	end 'ran'
+end 'probeVerdictOf'
+
+function exitVerdict(code ExitCode, what String, stderr String) returns ProbeVerdict
+	if code == probePresentExit then return ProbeVerdict.present
+	if code == probeAbsentExit then return ProbeVerdict.absent
+	return ProbeVerdict.failed("{what} exited {exitCodeText(code)}, which is neither {probePresentExit} (present) nor {probeAbsentExit} (absent); stderr: {trimSpace(stderr)}")
+end 'exitVerdict'
+
+// probesPresent is whether the host where the run's cases run has the capability: its probe program is compiled on the run's
+// runtime for target and started once through runner. A probe that fails stops the run.
+function probesPresent(capability HostCapability, shared SharedRuntime, runner TargetRunner, target ast.Target) returns bool
+	let what = capability.directiveValue()
+	let dir = emptyTemporaryDirectory("minimaxon-host-probe", of: what).toString()
+	let source = project.joinPath(dir, name: "{what}{sourceExtension}")
+	let exe = project.joinPath(dir, name: "{what}{executableExtension(target)}")
+	try File.writeText(try FilePath.from(source) otherwise panic("hostcaps: {source} is not a path"), content: capability.probeSource()) otherwise panic("hostcaps: cannot write the probe {source}")
+	var errs = diag.ErrorList.create(0)
+	_ = compileForTest(shared, file: source, output: exe, inLibrary: false, verifies: false, preemptsFast: false, keepsIr: false, errs: errs)
+	if errs.count() > 0 then panic("hostcaps: the probe of {hostDirective}: {what} does not compile: {joinErrors(errs)}")
+	let ran = runExecutable(exe, runner: runner, directory: inheritedDirectory, environment: StringArray.create(0), envRunner: "", arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: hostProbeDeadlineMs)
+	let verdict = probeVerdictOf(capability, runner: runner, ran: ran)
+	removeTree(dir)
+	return match consumes verdict 'verdict'
+		present gives true
+		absent gives false
+		failed(reason) panic("hostcaps: {reason}")
+	end 'verdict'
+end 'probesPresent'
+
+// hostCapabilityNamed is the capability whose directive value is value, or nothing when no capability has it.
+function hostCapabilityNamed(value String) returns Option with HostCapability
+	for capability in HostCapability.allCases 'capabilities'
+		if capability.directiveValue() == value then return Option.some(capability)
+	end 'capabilities'
+	return Option.none
+end 'hostCapabilityNamed'
+
+// hostCapabilityValues are the directive values of every capability, for a message that names what may be written.
+function hostCapabilityValues() returns String
+	var values = ast.StringList.create(0)
+	for capability in HostCapability.allCases 'capabilities'
+		values.push(capability.directiveValue())
+	end 'capabilities'
+	return values.joined(separator: ", ")
+end 'hostCapabilityValues'
+
+// RunHonours is what a run of tests can honour of what a case asks for: setting its program's environment through
+// tools/envrun/ (commandline.envRunnerFlag), reaching a real external host (commandline.networkFlag), and the capabilities of
+// the host that the run holds present. A case that asks for what the run does not honour is unsupported in it.
+type RunHonours
+	var setsEnvironment as bool
+	var includesNetwork as bool
+	var present as HostCapabilities
+
+	static function make(setsEnvironment bool, includesNetwork bool, consumes present HostCapabilities) returns RunHonours
+		return RunHonours{setsEnvironment: setsEnvironment, includesNetwork: includesNetwork, present: present}
+	end 'make'
+
+	// nothing is what a run honours that no flag asks for more and that has probed the host for no capability.
+	static function nothing() returns RunHonours
+		return RunHonours.make(false, includesNetwork: false, present: HostCapabilities.create(0))
+	end 'nothing'
+
+	// hostSkip is why a case that needs the capability does not run, or nothing when the run holds it present.
+	function hostSkip(capability HostCapability) returns Option with String
+		if present.contains(capability) then return Option.none
+		return Option.some(capability.lackedReason())
+	end 'hostSkip'
+
+	// hostSkipOf is why a case that needs every one of the capabilities does not run: the first that the run lacks.
+	function hostSkipOf(needs HostCapabilities) returns Option with String
+		for capability in needs 'needs'
+			let reason = self.hostSkip(capability)
+			if reason.isSome() then return reason
+		end 'needs'
+		return Option.none
+	end 'hostSkipOf'
+end 'RunHonours'
+
+// probedCapabilities are the capabilities of needed that the host where the run's cases run has, each probed once through the
+// run's runner (probesPresent). A run that only compiles holds every one present, since it runs no program and so probes none.
+function probedCapabilities(needed HostCapabilities, compilesOnly bool, shared SharedRuntime, runner TargetRunner, target ast.Target) returns HostCapabilities
+	if compilesOnly then return HostCapability.allCases
+	var present = HostCapabilities.create(0)
+	for capability in needed 'needed'
+		if probesPresent(capability, shared: shared, runner: runner, target: target) then present.push(capability)
+	end 'needed'
+	return present
+end 'probedCapabilities'
