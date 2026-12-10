@@ -1,6 +1,6 @@
 ---
 name: convert-from-maxon
-description: How to pull code and tests from the maxon repository (c:\Users\Eric\Dev\maxon) into minimaxon with the converter (tools/convert/). Use when bringing a stdlib file or a self-contained maxon-bin piece into maxon-bin/, when triaging convert warnings, or when changing the converter itself.
+description: How to pull code and tests from the old compiler's checkout into minimaxon with the converter (tools/convert/). Use when bringing a stdlib file or a self-contained maxon-bin piece into maxon-bin/, when triaging convert warnings, or when changing the converter itself.
 ---
 
 # Converting from maxon
@@ -59,12 +59,12 @@ the spec conversion is run too (`dropBufferCStrings`, which `Process.maxon` need
 
 The tool lays out what it converts with the compiler's `fmt`, so build `maxon-bin\.maxon\maxon.exe` first (`.\tools\gate.ps1 build`), or name a
 compiler in the environment variable `MAXON_COMPILER`, then the tool itself (the gate builds it the same way, once in each run that
-converts). Run from the repository's root:
+converts). `<old>` below is the root of the old compiler's checkout. Run from the repository's root:
 
 ```powershell
 maxon-bin\.maxon\maxon.exe build tools/convert --output=bin\convert.exe
-bin\convert.exe --out=C:\temp\conv C:\Users\Eric\Dev\maxon\stdlib\Math.maxon   # one file, to a scratch dir
-bin\convert.exe --check C:\Users\Eric\Dev\maxon\stdlib                          # each warning kind, its count and files
+bin\convert.exe --out=C:\temp\conv <old>\stdlib\Math.maxon   # one file, to a scratch dir
+bin\convert.exe --check <old>\stdlib                          # each warning kind, its count and files
 ```
 
 The conversion of `stdlib/` ended at the cutover, when its last file graduated: nothing regenerates the library from maxon's,

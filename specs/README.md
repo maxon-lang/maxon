@@ -62,7 +62,7 @@ project`, for E3008), and is otherwise left as it was. A test that runs a progra
 collection, E3186) gets `<!-- skip: language difference: a loop holds the collection it walks -->`. Prose and expectation
 blocks are not touched.
 
-`bin\convert.exe --specs --check C:\Users\Eric\Dev\maxon\specs` (after `maxon-bin\.maxon\maxon.exe build tools/convert --output=bin\convert.exe`) prints the tests converted cleanly and skipped, and
+`bin\convert.exe --specs --check <old>\specs` (`<old>` is the root of the old compiler's checkout) (after `maxon-bin\.maxon\maxon.exe build tools/convert --output=bin\convert.exe`) prints the tests converted cleanly and skipped, and
 the kinds of warning by the number of tests they block, most blocking first.
 
 ## The list of passed tests

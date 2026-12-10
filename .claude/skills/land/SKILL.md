@@ -104,7 +104,7 @@ the skip table alone, specs, `stdlib/` or documents) builds `maxon-bin/` on the 
 (the fastest of two or three C2 builds, each after a wait of up to 30 s for the machine to settle, under the machine lock and **not** the landing lock), adds a row to `docs/self-compile-times.md`
 and pushes it as a commit of its own that changes only that file (under the landing lock for the fetch, rebase and push),
 and says so after `tier <x>` in the `Landed:` line. Never run `.\tools\gate.ps1 selftime` by hand after a task, never put a row in your
-own commit, and do not gate a row. The row's Host cell is this machine's name and its target (`eric-pc x64-windows`): the
+own commit, and do not gate a row. The row's Host cell is this machine's name and its target (`workstation x64-windows`): the
 lowercased hostname, or `MAXON_SELFTIME_MACHINE` when set (the cloud container sets it to `cloud`), and rows with no machine are the
 coordinator's. A landing of other changes has no such part. **Read the line for `WATCH:`**: it means C2's
 time on this machine is more than 3% over the median of this machine's last five rows, or its time per 1000 lines of `maxon-bin/` is
@@ -227,7 +227,7 @@ Main's last decided CI verdict (the newest commit of main whose status `ci/main-
 `.\tools\gate.ps1 specs --record` with no file records the whole directory.
 
 **When the full gate is required:** code whose effect only another lane shows and CI has no job for. Otherwise push
-the branch as `cloud/<name>` or `eric-pc/<name>`, which CI runs on every job, and land when the job that matters is
+the branch as `cloud/<name>` or `<machine>/<name>`, which CI runs on every job, and land when the job that matters is
 green: a Mac change to the Windows timed wait is the example.
 
 ## On the Mac

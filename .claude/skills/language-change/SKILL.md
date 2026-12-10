@@ -18,7 +18,7 @@ uncommitted change, which `tools/seed.ps1` (`tools/seed.sh`) does not make: brin
 
 ## 0. Look at current maxon first
 
-minimaxon is compatible with current maxon (`C:\Users\Eric\Dev\maxon`) except for deliberate language changes. Before
+minimaxon is compatible with current maxon (the old compiler's checkout) except for deliberate language changes. Before
 choosing a spelling, rule or message, see how maxon does it, and follow maxon unless the change is deliberate:
 
 - Syntax: `Grep` the construct in `docs/BNF_SYNTAX.md` and `docs/LANGUAGE_REFERENCE.md` (the reference is ~420 KB:

@@ -166,7 +166,7 @@ Since you're building the compiler itself, you can provide the AI with a "Mental
   coroutine-churn (1.4-1.7x), the same shape as x64. The record-resident context switch (8028c639c) is unmeasured on
   x64: the next windows/wsl run should A/B it.
 - Reference capabilities, stage 2: the Pony-style declared design was cancelled on 2026-10-24. The capability model
-  (`C:\Users\Eric\Dev\capmodel`, local only and never pushed, up to 39e94b1) keeps three findings about Maxon's own
+  (the `capmodel` checkout, local only and never pushed, up to 39e94b1) keeps three findings about Maxon's own
   runtime, which any replacement design must answer. None of the three has been checked against a HEAD compiler:
   - **Target first.** A write `x.b.n = f(…)` resolves its target chain before the right-hand side runs. If `f` swaps
     `x.b` out and sends it to a service, the write lands in an object that another thread now owns, so a
