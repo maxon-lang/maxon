@@ -1,0 +1,275 @@
+// Box joins: the registers of a function that hold one box, through the edges that pass it on. A register, each block
+// parameter an edge passes it to and each register an edge passes to those parameters are one class (a union over every
+// edge's argument and parameter, as out-of-SSA joins the operands of a phi); an argument that is 0 joins no class, since
+// nothing reads a field of it and its drop drops what the last drop left empty. A class whose every definition is a fresh
+// box, and none of whose values is live where another of its boxes is made, can keep its boxes in one set of slots: at any
+// point at most one of them is live.
+//
+// Liveness is of each value as SSA has it: a read by an instruction, a drop among them, is a use where it is, an edge's
+// argument a use at the end of the segment the edge leaves, and a read of the address of a field a use of the box. A block
+// parameter is defined where its block starts, so the argument an edge passes it does not overlap it.
+
+// noObj is what addrObj holds for a register that is no field's address.
+let noObj = 0 as Count
+
+export type BoxJoins
+	// By register: whether it is a fresh box, which the caller marks before find; its parent in the union, then its class;
+	// whether a const defines it as 0 and whether it is a block parameter; and, for the address of a field, its box plus 1,
+	// or noObj.
+	var fresh as Array with bool
+	var parent as Array with Count
+	var classOfReg as Array with Count
+	var zero as Array with bool
+	var param as Array with bool
+	var addrObj as Array with Count
+	// By class: how many of its definitions are fresh boxes, whether one is not, whether a block parameter is in it, and
+	// whether two of its values are live at once.
+	var freshDefs as Array with Count
+	var stale as Array with bool
+	var hasParam as Array with bool
+	var clash as Array with bool
+	// The reads of the registers of the classes whose liveness is found: the register, its segment and its place there (a
+	// read by instrs[k] at k + 1, as ir.Defs.place counts, and a terminator's after every instruction).
+	var useReg as Array with Count
+	var useSeg as Array with Count
+	var useKey as Array with Count
+	// The fresh boxes of the class under test, the segment of each instruction, and the segments a walk has reached and has
+	// still to visit.
+	var defReg as Array with Count
+	var segOf as Array with Count
+	var reached as Array with bool
+	var work as Array with Count
+	var flow as ir.Flow
+	var edges as ir.SuccessorVisitor
+	var scratch as ir.RegList
+
+	export static function new() returns BoxJoins
+		return BoxJoins{fresh: Array.create(0), parent: Array.create(0), classOfReg: Array.create(0), zero: Array.create(0), param: Array.create(0), addrObj: Array.create(0), freshDefs: Array.create(0), stale: Array.create(0), hasParam: Array.create(0), clash: Array.create(0), useReg: Array.create(0), useSeg: Array.create(0), useKey: Array.create(0), defReg: Array.create(0), segOf: Array.create(0), reached: Array.create(0), work: Array.create(0), flow: ir.Flow.new(), edges: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0)}
+	end 'new'
+
+	// find makes the classes of the registers of f, and finds which of the classes whose definitions are all fresh have two
+	// values live at once.
+	export function find(mutates self, f ir.IrFunction)
+		let n = f.regs.count()
+		parent.clear()
+		for r in 0 upto n 'regs'
+			parent.push(r)
+		end 'regs'
+		ir.resetFlags(zero, n: n)
+		ir.resetFlags(param, n: n)
+		ir.resetCounts(addrObj, n: n)
+		for k in 0 upto f.instrs.count() 'instrs'
+			if f.instrs.get(k).op == ir.Opcode.opConst and ir.constValue(f.instrs.get(k)) == 0 'zero'
+				table.setItemAt(zero, at: ir.regIndex(f.instrs.get(k).dst), value: true)
+			end 'zero' else if f.instrs.get(k).op == ir.Opcode.opFieldAddr 'address'
+				table.setItemAt(addrObj, at: ir.regIndex(f.instrs.get(k).dst), value: table.successor(ir.regIndex(ir.fieldAddrObj(f.instrs.get(k)))))
+			end 'address'
+		end 'instrs'
+		for bl in 0 upto f.blocks.count() 'blocks'
+			for i in 0 upto f.blocks.get(bl).paramCount 'params'
+				table.setItemAt(param, at: ir.regIndex(f.blockParam(bl, i: i)), value: true)
+			end 'params'
+			ir.visitBlock(edges, f: f, b: bl)
+			for e in 0 upto edges.out.count() 'edges'
+				let target = ir.blockIndex(edges.outAt(e))
+				for j in 0 upto edges.argsCountAt(e) 'args'
+					let arg = ir.regIndex(edges.argAt(f, e: e, j: j))
+					if not table.itemAt(zero, at: arg) then self.join(arg, other: ir.regIndex(f.blockParamAt(try f.blockAt(target).params + j otherwise panic("opt: a parameter past memory"))))
+				end 'args'
+			end 'edges'
+		end 'blocks'
+		self.number(n)
+		self.findClashes(f)
+	end 'find'
+
+	export function classOf(r Count) returns Count
+		return table.itemAt(classOfReg, at: r)
+	end 'classOf'
+
+	export function classCount() returns Count
+		return freshDefs.count()
+	end 'classCount'
+
+	// allFresh is whether every definition of the class c is a fresh box, of which it has at least one.
+	export function allFresh(c Count) returns bool
+		return table.itemAt(freshDefs, at: c) > 0 and not table.itemAt(stale, at: c)
+	end 'allFresh'
+
+	// interferes is whether a value of the class c, whose definitions are all fresh, is live where another of its boxes is made.
+	export function interferes(c Count) returns bool
+		return table.itemAt(clash, at: c)
+	end 'interferes'
+
+	function join(mutates self, r Count, other Count)
+		let a = self.root(r)
+		let b = self.root(other)
+		if a != b then table.setItemAt(parent, at: a, value: b)
+	end 'join'
+
+	function root(mutates self, r Count) returns Count
+		var at = r
+		while table.itemAt(parent, at: at) != at 'up'
+			let up = table.itemAt(parent, at: table.itemAt(parent, at: at))
+			table.setItemAt(parent, at: at, value: up)
+			at = up
+		end 'up'
+		return at
+	end 'root'
+
+	// number gives each root its class, and each class what its registers are.
+	function number(mutates self, n Count)
+		ir.resetCounts(classOfReg, n: n)
+		freshDefs.clear()
+		stale.clear()
+		hasParam.clear()
+		for r in 0 upto n 'roots'
+			if self.root(r) == r 'root'
+				table.setItemAt(classOfReg, at: r, value: freshDefs.count())
+				freshDefs.push(0)
+				stale.push(false)
+				hasParam.push(false)
+			end 'root'
+		end 'roots'
+		for r in 0 upto n 'members'
+			let top = self.root(r)
+			let c = table.itemAt(classOfReg, at: top)
+			table.setItemAt(classOfReg, at: r, value: c)
+			if table.itemAt(param, at: r) 'param'
+				table.setItemAt(hasParam, at: c, value: true)
+			end 'param' else if table.itemAt(fresh, at: r) 'fresh'
+				table.countUp(freshDefs, at: c)
+			end 'fresh' else 'stale'
+				table.setItemAt(stale, at: c, value: true)
+			end 'stale'
+		end 'members'
+	end 'number'
+
+	// tested is whether the class c needs its liveness: its boxes are all fresh and two of them, or one and a block
+	// parameter a loop may pass the last one to, may be live at once.
+	function tested(c Count) returns bool
+		return self.allFresh(c) and (table.itemAt(freshDefs, at: c) > 1 or table.itemAt(hasParam, at: c))
+	end 'tested'
+
+	function findClashes(mutates self, f ir.IrFunction)
+		ir.resetFlags(clash, n: self.classCount())
+		var any = false
+		for c in 0 upto self.classCount() 'classes'
+			any = any or self.tested(c)
+		end 'classes'
+		if not any then return
+		flow.build(f)
+		ir.resetCounts(segOf, n: f.instrs.count())
+		for s in 0 upto flow.segCount() 'segs'
+			for k in flow.segFirstAt(s) upto flow.segEndAt(s) 'instrs'
+				table.setItemAt(segOf, at: k, value: s)
+			end 'instrs'
+		end 'segs'
+		useReg.clear()
+		useSeg.clear()
+		useKey.clear()
+		for k in 0 upto f.instrs.count() 'instrs'
+			scratch.clear()
+			ir.instrReads(f, x: f.instrAt(k), out: scratch)
+			self.recordUses(table.itemAt(segOf, at: k), key: table.successor(k))
+		end 'instrs'
+		for bl in 0 upto f.blocks.count() 'terms'
+			scratch.clear()
+			ir.termReads(f, t: f.blocks.get(bl).term, out: scratch)
+			self.recordUses(table.predecessor(flow.segBaseAt(table.successor(bl))), key: self.endKey(f))
+		end 'terms'
+		for c in 0 upto self.classCount() 'tests'
+			if self.tested(c) 'tested'
+				let overlap = self.overlaps(f, c: c)
+				table.setItemAt(clash, at: c, value: overlap)
+			end 'tested'
+		end 'tests'
+	end 'findClashes'
+
+	// endKey is the place of a terminator's reads in its segment, after every instruction's.
+	function endKey(f ir.IrFunction) returns Count
+		return table.successor(f.instrs.count())
+	end 'endKey'
+
+	// recordUses records each read in scratch, at key in the segment seg, of a register of a tested class, a read of the
+	// address of a field as a read of its box.
+	function recordUses(mutates self, seg Count, key Count)
+		for i in 0 upto scratch.count() 'reads'
+			var r = ir.regIndex(scratch.get(i))
+			while table.itemAt(addrObj, at: r) != noObj 'box'
+				r = table.predecessor(table.itemAt(addrObj, at: r))
+			end 'box'
+			if self.tested(table.itemAt(classOfReg, at: r)) 'tested'
+				useReg.push(r)
+				useSeg.push(seg)
+				useKey.push(key)
+			end 'tested'
+		end 'reads'
+	end 'recordUses'
+
+	// overlaps is whether a register of the class c is live where a fresh box of c other than its own value is made.
+	function overlaps(mutates self, f ir.IrFunction, c Count) returns bool
+		defReg.clear()
+		for r in 0 upto f.regs.count() 'fresh'
+			if table.itemAt(classOfReg, at: r) == c and table.itemAt(fresh, at: r) then defReg.push(r)
+		end 'fresh'
+		for r in 0 upto f.regs.count() 'members'
+			if table.itemAt(classOfReg, at: r) == c and self.liveAtOther(f, r: r) then return true
+		end 'members'
+		return false
+	end 'overlaps'
+
+	// liveAtOther walks back from each read of r to its definition, and gives whether a fresh box of defReg other than r
+	// is made on the way.
+	function liveAtOther(mutates self, f ir.IrFunction, r Count) returns bool
+		ir.resetFlags(reached, n: flow.segCount())
+		work.clear()
+		let defined = flow.defs.definedAt(r)
+		let home = flow.defs.segAt(r)
+		let at = self.placeOf(r)
+		for u in 0 upto useReg.count() 'uses'
+			if table.itemAt(useReg, at: u) != r then continue 'uses'
+			let s = table.itemAt(useSeg, at: u)
+			let key = table.itemAt(useKey, at: u)
+			if defined and home == s and at < key 'local'
+				if self.madeIn(s, from: table.successor(at), before: key, own: r) then return true
+				continue 'uses'
+			end 'local'
+			if self.madeIn(s, from: 0, before: key, own: r) then return true
+			self.pushPredecessors(s)
+		end 'uses'
+		while work.count() > 0 'walk'
+			let s = work.pop()
+			if table.itemAt(reached, at: s) then continue 'walk'
+			table.setItemAt(reached, at: s, value: true)
+			if defined and home == s 'home'
+				if self.madeIn(s, from: table.successor(at), before: self.endKey(f), own: r) then return true
+				continue 'walk'
+			end 'home'
+			if self.madeIn(s, from: 0, before: self.endKey(f), own: r) then return true
+			self.pushPredecessors(s)
+		end 'walk'
+		return false
+	end 'liveAtOther'
+
+	// madeIn is whether a fresh box of defReg other than own is made in the segment s at a place from from up to before.
+	function madeIn(s Count, from Count, before Count, own Count) returns bool
+		for i in 0 upto defReg.count() 'defs'
+			let d = table.itemAt(defReg, at: i)
+			if d != own and flow.defs.segAt(d) == s and self.placeOf(d) >= from and self.placeOf(d) < before then return true
+		end 'defs'
+		return false
+	end 'madeIn'
+
+	function pushPredecessors(mutates self, s Count)
+		for e in flow.graph.pred.rowStart(s) upto flow.graph.pred.rowEnd(s) 'preds'
+			work.push(flow.graph.pred.entryAt(e))
+		end 'preds'
+	end 'pushPredecessors'
+
+	// placeOf is where in its segment the register r is defined, as ir.Defs.place counts.
+	function placeOf(r Count) returns Count
+		let at = flow.defs.instrAt(r)
+		if at == ir.noDef then return 0
+		return table.successor(at as Count)
+	end 'placeOf'
+end 'BoxJoins'

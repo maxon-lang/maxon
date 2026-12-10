@@ -1,0 +1,49 @@
+// A record chosen between two records made on the two arms of a select has no box: each arm's record is made where nothing
+// of the other is live, so the two share one set of slots, written literally or by a factory, one that throws among them.
+// expect-ir: main has no alloc
+// expect-ir: pick has no alloc
+// expect-ir: Tag.either has no alloc
+//> ab 2 xyz 8 3 1 5
+//> 0
+
+type Tag
+	let text as String
+	let weight as Count
+
+	static function make(consumes text String, weight Count) returns Tag
+		return Tag{text: text, weight: weight}
+	end 'make'
+
+	static function checked(text String) returns Tag throws TagError
+		if text.isEmpty() then throw TagError.empty
+		return Tag{text: text.clone(), weight: text.byteLength()}
+	end 'checked'
+
+	static function either(c bool) returns Count
+		let t = Tag{text: "ab", weight: 2} if c else Tag{text: "abcd", weight: 4}
+		return try t.text.byteLength() + t.weight otherwise 0
+	end 'either'
+end 'Tag'
+
+enum TagError
+	empty
+end 'TagError'
+
+function pick(c bool, text String) returns Count throws TagError
+	let r = Tag.make("", weight: 0) if c else (try Tag.checked(text))
+	return try r.text.byteLength() + r.weight otherwise 0
+end 'pick'
+
+function main() returns ExitCode
+	let c = CommandLine.args().count() < 100
+	let before = HeapStats.threadAllocations()
+	let m = Tag.make("ab", weight: 2) if c else (try Tag.checked("abc") otherwise panic("abc is a tag"))
+	let n = Tag.make("cd", weight: 1) if not c else (try Tag.checked("xyz") otherwise panic("xyz is a tag"))
+	let either = Tag.either(not c)
+	let picked = try pick(not c, text: "abc") otherwise 0
+	let none = try pick(c, text: "") otherwise 99
+	let after = HeapStats.threadAllocations()
+	print("{m.text} {m.weight} {n.text} {either} {n.weight} {try none + 1 otherwise 0} {try picked - 1 otherwise 0}\n")
+	print("{try after - before otherwise 99}\n")
+	return 0
+end 'main'
