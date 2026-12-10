@@ -1,0 +1,60 @@
+let labelStep = "print label.some"
+
+let wrongLabel = "\{\"event\":\"value\",\"value\":\{\"name\":\"label.some\",\"type\":\"String\",\"kind\":\"String\",\"display\":\"\\\"\\\" (len=0)\"\}\}"
+
+let rightLabel = "\{\"event\":\"value\",\"value\":\{\"name\":\"label.some\",\"type\":\"String\",\"kind\":\"String\",\"display\":\"\\\"tagged\\\" (len=6)\"\}\}"
+
+let stoppedReady = "\{\"event\":\"ready\",\"state\":\"stopped\"\}"
+
+let sessionName = "holdings.exe"
+
+function labelSteps() returns SessionSteps
+	var steps = SessionSteps.create(0)
+	steps.push(stopIn("run", owner: "main"))
+	steps.push(textOf("label.some", display: quoted("tagged", length: 6)))
+	return steps
+end 'labelSteps'
+
+function stopLine() returns String
+	return "{stopped("breakpoint", owner: "main")}\"file\":\"holdings.maxon\",\"line\":135\}"
+end 'stopLine'
+
+// sessionOutput is a batch session's standard output of the lines, with a program's output event among them.
+function sessionOutput(all Array with String) returns String
+	var text = ""
+	for line in all 'lines'
+		text = "{text}{line}\n"
+	end 'lines'
+	return "{text}{outputEvent("7")}\n"
+end 'sessionOutput'
+
+function differenceOf(output String) returns Difference
+	return match consumes sessionDifference(output, session: sessionName, steps: labelSteps()) 'difference'
+		some(d) gives d
+		none gives panic("no difference found in {output}")
+	end 'difference'
+end 'differenceOf'
+
+test 'a batch session that answers each command as its step expects has no difference'
+	let output = sessionOutput([parkedReady, stopLine(), stoppedReady, rightLabel, stoppedReady])
+	if sessionDifference(output, session: sessionName, steps: labelSteps()).isSome() then panic("a session as expected differs: {differenceOf(output).text()}")
+end 'a batch session that answers each command as its step expects has no difference'
+
+// The failure names the command whose answer differs, what was expected and the line the session wrote in its place.
+test 'a wrong answer names its command, the expected event and the line written'
+	let difference = differenceOf(sessionOutput([parkedReady, stopLine(), stoppedReady, wrongLabel, stoppedReady]))
+	if not difference.check.contains("`{labelStep}`, command 2 of 2 of the batch session of {sessionName}") then panic("the check is {difference.check}")
+	if not difference.expected.contains("tagged") then panic("the expected is {difference.expected}")
+	if difference.actual != wrongLabel then panic("the actual is {difference.actual}")
+	let text = difference.failure("the output").text()
+	if not text.contains("\n  expected: ") or not text.contains("\n  actual:   {wrongLabel}\n") or not text.endsWith("the output") then panic("the failure is {text}")
+end 'a wrong answer names its command, the expected event and the line written'
+
+test 'a session that ends early names the first missing line, and one that writes past its last ready the line past it'
+	let short = differenceOf(sessionOutput([parkedReady, stopLine(), stoppedReady]))
+	if not short.check.contains("`{labelStep}`") or short.actual != "no line: the session wrote 3 lines" then panic("the early end is {short.text()}")
+	let long = differenceOf(sessionOutput([parkedReady, stopLine(), stoppedReady, rightLabel, stoppedReady, rightLabel]))
+	if not long.check.startsWith("the end of the batch session") or long.actual != rightLabel then panic("the line past the end is {long.text()}")
+	let ready = differenceOf(sessionOutput([parkedReady, stopLine(), rightLabel]))
+	if not ready.check.startsWith("the ready line that ends the answer to `run`") or ready.actual != rightLabel then panic("the missing ready line is {ready.text()}")
+end 'a session that ends early names the first missing line, and one that writes past its last ready the line past it'
