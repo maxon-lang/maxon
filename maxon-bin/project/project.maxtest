@@ -143,9 +143,9 @@ test 'paths that differ only in the case of their letters are one place where th
 	let held = joinPath("Case", name: "Held")
 	let below = pathBelow(joinPath(held, name: "File.maxon"), dir: "case")
 	#if os(Windows)
-		if not below.isSome() or not samePath(held, b: "case/held") then panic("Windows folds the case of paths: Case/Held is case/held")
+		if not below.isSome() or not samePlace(held, b: "case/held") then panic("Windows folds the case of paths: Case/Held is case/held")
 	#else
-		if below.isSome() or samePath(held, b: "case/held") then panic("this host compares paths exactly: Case/Held is not case/held")
+		if below.isSome() or samePlace(held, b: "case/held") then panic("this host compares paths exactly: Case/Held is not case/held")
 	#endif
 end 'paths that differ only in the case of their letters are one place where the host folds the case of its paths'
 
@@ -243,3 +243,197 @@ test 'a file a generator writes is known by its name, whatever its extension'
 		if isGeneratedFile(name) then panic("project: {name} is known as generated")
 	end 'written'
 end 'a file a generator writes is known by its name, whatever its extension'
+
+// linkScratch is a scratch directory of its own for a test of links, made empty.
+function linkScratch(name String) returns FilePath
+	let base = try FilePath.from(ast.temporaryPath("project-{Process.id()}-{name}")) otherwise panic("the scratch path is not a path")
+	_ = Directory.removeTree(base)
+	if not Directory.create(base) then panic("the directory {base} cannot be made")
+	return base
+end 'linkScratch'
+
+// moduleMade makes the directory dir holding one source file called name.
+function moduleMade(dir FilePath, name String)
+	if not Directory.create(dir) then panic("the directory {dir} cannot be made")
+	try File.writeText(dir.join("{name}.maxon"), content: "export function {name.toLower()}() returns Count\n\treturn 1\nend '{name.toLower()}'\n") otherwise panic("the source in {dir} cannot be written")
+end 'moduleMade'
+
+let projectDirName = "proj"
+
+// LinkPlan is a link at a path below the project's root, made to a path below the scratch directory; both are written with "/".
+type LinkPlan
+	var at as String
+	var to as String
+
+	static function make(consumes at String, consumes to String) returns LinkPlan
+		return LinkPlan{at: at, to: to}
+	end 'make'
+end 'LinkPlan'
+
+function noNames() returns ast.StringList
+	return ast.StringList.create(0)
+end 'noNames'
+
+// belowDir is the path of relative, written with "/", below dir.
+function belowDir(dir FilePath, relative String) returns FilePath
+	let parts = relative.split("/")
+	var path = dir.join(try parts.first() otherwise panic("belowDir is given an empty path"))
+	for i in 1 upto parts.count() 'parts'
+		path = path.join(parts.get(i))
+	end 'parts'
+	return path
+end 'belowDir'
+
+// linkedProject makes, in a scratch directory called scratch, the project proj of the module a, the modules named by beside next
+// to it, the modules named by gone (made, linked to, then removed) and the links of plans. It returns the scratch directory.
+function linkedProject(scratch String, beside Array with String, gone Array with String, links Array with LinkPlan) returns FilePath
+	let base = linkScratch(scratch)
+	let root = base.join(projectDirName)
+	moduleMade(root.join("a"), name: "A")
+	for name in beside 'beside'
+		moduleMade(base.join(name), name: name)
+	end 'beside'
+	for name in gone 'gone'
+		moduleMade(base.join(name), name: name)
+	end 'gone'
+	for link in links 'links'
+		plantedLink(belowDir(root, relative: link.at), target: belowDir(base, relative: link.to))
+	end 'links'
+	for name in gone 'removed'
+		_ = Directory.removeTree(base.join(name))
+	end 'removed'
+	return base
+end 'linkedProject'
+
+// linksRemoved removes each link of plans, then the scratch directory base, so that no removal goes through a link.
+function linksRemoved(base FilePath, links Array with LinkPlan)
+	for link in links 'links'
+		removedLink(belowDir(base.join(projectDirName), relative: link.at))
+	end 'links'
+	_ = Directory.removeTree(base)
+end 'linksRemoved'
+
+// discoveredLinked is the project of linkedProject as discovery walks it on disk, its errors in errs.
+function discoveredLinked(scratch String, beside Array with String, gone Array with String, links Array with LinkPlan, mutates errs diag.ErrorList) returns ast.Project
+	let base = linkedProject(scratch, beside: beside, gone: gone, links: links)
+	let root = base.join(projectDirName)
+	var p = ast.Project.new(root.toString(), home: ast.Home.none())
+	discoverFilesInto(p, rootPath: root.toString(), files: SourceFiles.disk(), errs: errs)
+	linksRemoved(base, links: links)
+	return p
+end 'discoveredLinked'
+
+// moduleDirNames are the last names of the directories of p's modules below its root, in order.
+function moduleDirNames(p ast.Project) returns ast.StringList
+	var names = ast.StringList.create(0)
+	for m in 0 upto p.modules.count() 'modules'
+		let dir = p.modules.get(m).dir.clone()
+		if not samePlace(dir, b: p.root) then names.push(lastComponent(dir).clone())
+	end 'modules'
+	return names
+end 'moduleDirNames'
+
+// requireModules checks that the directories of p's modules below its root are expected, in order.
+function requireModules(p ast.Project, expected Array with String)
+	let names = moduleDirNames(p)
+	if names.count() != expected.count() then panic("expected the modules {expected.joined(separator: ", ")}, got {names.joined(separator: ", ")}")
+	for i in 0 upto names.count() 'names'
+		if names.get(i) != expected.get(i) then panic("expected the modules {expected.joined(separator: ", ")}, got {names.joined(separator: ", ")}")
+	end 'names'
+end 'requireModules'
+
+// requireOneError checks that errs is one error of code, at the path whose last name is at.
+function requireOneError(errs diag.ErrorList, code String, at String)
+	if errs.count() != 1 then panic("expected one {code} at {at}, got {errs.count()} errors")
+	let e = errs.get(0)
+	if e.code != code then panic("expected {code} at {at}, got {e.format()}")
+	if lastComponent(e.file) != at then panic("{code} is not at {at}: {e.format()}")
+end 'requireOneError'
+
+// requireRepeatedPlaceRefused checks that discovery of the project of module a with the one link, whose last name is at, refuses the
+// link as a place reached twice and finds no module but a.
+function requireRepeatedPlaceRefused(scratch String, consumes link LinkPlan, at String)
+	var errs = diag.ErrorList.create(0)
+	let p = discoveredLinked(scratch, beside: noNames(), gone: noNames(), links: [link], errs: errs)
+	requireOneError(errs, code: "E1907", at: at)
+	requireModules(p, expected: ["a"])
+end 'requireRepeatedPlaceRefused'
+
+test 'a link to a sibling directory of the project is refused at the link, and the directory it names is one module'
+	requireRepeatedPlaceRefused("sibling-link", link: LinkPlan.make("b", to: "proj/a"), at: "b")
+end 'a link to a sibling directory of the project is refused at the link, and the directory it names is one module'
+
+test 'a link to a directory above it is refused at the link, and the walk ends'
+	requireRepeatedPlaceRefused("ancestor-link", link: LinkPlan.make("a/up", to: "proj"), at: "up")
+end 'a link to a directory above it is refused at the link, and the walk ends'
+
+test 'a link to a directory outside the project is a module under the name of the link'
+	var errs = diag.ErrorList.create(0)
+	let p = discoveredLinked("outside-link", beside: ["outside"], gone: noNames(), links: [LinkPlan.make("ext", to: "outside")], errs: errs)
+	if errs.count() > 0 then panic("a link out of the project reported {errs.get(0).format()}")
+	requireModules(p, expected: ["a", "ext"])
+end 'a link to a directory outside the project is a module under the name of the link'
+
+test 'a file reached through two directory links is refused at the second'
+	var errs = diag.ErrorList.create(0)
+	let links = [LinkPlan.make("one", to: "outside"), LinkPlan.make("two", to: "outside")]
+	let p = discoveredLinked("two-links", beside: ["outside"], gone: noNames(), links: links, errs: errs)
+	requireOneError(errs, code: "E1907", at: "two")
+	requireModules(p, expected: ["a", "one"])
+end 'a file reached through two directory links is refused at the second'
+
+test 'a link and its physical path are one place, and so are a file not yet made below each'
+	let base = linkScratch("same-place")
+	let real = base.join("real")
+	moduleMade(real, name: "Real")
+	let link = base.join("link")
+	plantedLink(link, target: real)
+	let sameDir = samePlace(link.toString(), b: real.toString())
+	let sameFile = samePlace(link.join("Real.maxon").toString(), b: real.join("Real.maxon").toString())
+	let sameUnmade = samePlace(link.join("later").join("Later.maxon").toString(), b: real.join("later").join("Later.maxon").toString())
+	let below = placeBelow(link.join("later").toString(), dir: real.toString())
+	let apart = samePlace(link.toString(), b: base.toString())
+	removedLink(link)
+	_ = Directory.removeTree(base)
+	if not sameDir then panic("{link} and {real} are not one place")
+	if not sameFile then panic("a file through {link} and the same file in {real} are not one place")
+	if not sameUnmade then panic("a file not yet made through {link} and in {real} are not one place")
+	if not below.isSome() or below.unwrap() != "later" then panic("a directory not yet made through {link} does not lie below {real}")
+	if apart then panic("{link} and {base} are one place")
+end 'a link and its physical path are one place, and so are a file not yet made below each'
+
+test 'a directory that cannot be listed is refused, naming it and the reason'
+	let base = linkScratch("unlistable")
+	let plain = base.join("plain.txt")
+	try File.writeText(plain, content: "not a directory\n") otherwise panic("{plain} cannot be written")
+	let below = plain.join("sub").toString()
+	let listed = listEntries(below)
+	_ = Directory.removeTree(base)
+	let refusal = match consumes listed 'listed'
+		listed(_) panic("{below} below a file was listed")
+		unlistable(found) gives found
+	end 'listed'
+	if refusal.path != below then panic("the refusal names {refusal.path}, not {below}")
+	if refusal.reason != ListingFailure.notFound then panic("{below} is refused for another reason than notFound")
+	var errs = diag.ErrorList.create(0)
+	refusal.push(errs)
+	requireOneError(errs, code: "E1908", at: "sub")
+	if not errs.get(0).message.contains(below) then panic("E1908 does not name {below}: {errs.get(0).message}")
+end 'a directory that cannot be listed is refused, naming it and the reason'
+
+test 'a link whose directory is gone is refused at the link, and builds no module'
+	var errs = diag.ErrorList.create(0)
+	let p = discoveredLinked("dangling-link", beside: noNames(), gone: ["gone"], links: [LinkPlan.make("dangling", to: "gone")], errs: errs)
+	requireOneError(errs, code: "E1908", at: "dangling")
+	requireModules(p, expected: noNames())
+end 'a link whose directory is gone is refused at the link, and builds no module'
+
+test 'the source files of a project refuse a link whose directory is gone, as its load does'
+	let links = [LinkPlan.make("dangling", to: "gone")]
+	let base = linkedProject("dangling-sources", beside: noNames(), gone: ["gone"], links: links)
+	var errs = diag.ErrorList.create(0)
+	let files = sourceFiles(base.join(projectDirName).toString(), errs: errs)
+	linksRemoved(base, links: links)
+	requireOneError(errs, code: "E1908", at: "dangling")
+	if files.count() != 0 then panic("the refused directory gave its sources: {files.joined(separator: ", ")}")
+end 'the source files of a project refuse a link whose directory is gone, as its load does'

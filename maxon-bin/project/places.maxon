@@ -1,0 +1,152 @@
+typealias Identities = table.StringMap with String
+
+typealias Claims = table.StringMap with Claim
+
+// Places decides whether two paths name one place. A path's identity is its physical spelling, every link along it followed,
+// compared by the host's rule (FilePath.canonicalForCompare); a path that names nothing on disk takes its nearest existing
+// ancestor's identity with its remaining names. It holds the identities it has read, so one load or one event of the language
+// server reads each once, and a link retargeted after it is seen by the next holder: nothing refreshes a holder.
+export type Places
+	var identities as Identities
+
+	export static function new() returns Places
+		return Places{identities: Identities.new()}
+	end 'new'
+
+	// samePlace is whether paths a and b name one place. Paths spelled alike cost no system call.
+	export function samePlace(mutates self, a String, b String) returns bool
+		let fullA = absolutePath(a)
+		let fullB = absolutePath(b)
+		if sameSpelling(fullA, b: fullB) then return true
+		return sameSpelling(self.identityOf(fullA), b: self.identityOf(fullB))
+	end 'samePlace'
+
+	// placeBelow is what of path lies below the directory dir, its names apart by the native separator, where path is dir or lies
+	// below it by spelling or by identity: so a path is re-spelled under another spelling of its root, as joinPath(dir, rest).
+	export function placeBelow(mutates self, path String, dir String) returns Option with String
+		let full = absolutePath(path)
+		let base = absolutePath(dir)
+		match consumes belowAbsolute(full, base: base) 'spelled'
+			some(rest) then return Option.some(rest)
+			none then break
+		end 'spelled'
+		return belowAbsolute(self.identityOf(full), base: self.identityOf(base))
+	end 'placeBelow'
+
+	// holdsPlace is whether list names the place that path names, however either spells it.
+	export function holdsPlace(mutates self, list Array with String, path String) returns bool
+		for listed in list 'each'
+			if self.samePlace(listed, b: path) then return true
+		end 'each'
+		return false
+	end 'holdsPlace'
+
+	// identityOf is the identity of the absolute path full.
+	export function identityOf(mutates self, full String) returns String
+		let key = FilePath.canonicalForCompare(full)
+		var slot as Count
+		if self.identities.find(key, slot: slot) then return self.identities.valueAt(slot).clone()
+		let identity = self.readIdentity(full)
+		self.identities.insert(key, value: identity.clone())
+		return identity
+	end 'identityOf'
+
+	// A path the host cannot spell, as a project held in memory alone names its root, is no place on disk: its spelling is its
+	// identity.
+	function readIdentity(mutates self, full String) returns String
+		let given = try FilePath.from(full) otherwise return full.clone()
+		let physical = try given.resolvedPhysically() otherwise return self.identityBelowAncestor(full)
+		return absolutePath(physical.toString())
+	end 'readIdentity'
+
+	// identityBelowAncestor is the identity of the absolute path full, which names nothing the file system can resolve: its
+	// parent's identity with its last name, and at the root its spelling.
+	function identityBelowAncestor(mutates self, full String) returns String
+		let parent = parentDir(full)
+		if parent == full or parent == "." then return full.clone()
+		return joinPath(self.identityOf(parent), name: lastComponent(full))
+	end 'identityBelowAncestor'
+end 'Places'
+
+// sameSpelling is whether the absolute paths a and b are spelled alike by the host's rule.
+function sameSpelling(a String, b String) returns bool
+	return FilePath.canonicalForCompare(a) == FilePath.canonicalForCompare(b)
+end 'sameSpelling'
+
+// samePlace is Places.samePlace for a one-off comparison, which reads the identities afresh.
+export function samePlace(a String, b String) returns bool
+	var places = Places.new()
+	return places.samePlace(a, b: b)
+end 'samePlace'
+
+// placeBelow is Places.placeBelow for a one-off question, which reads the identities afresh.
+export function placeBelow(path String, dir String) returns Option with String
+	var places = Places.new()
+	return places.placeBelow(path, dir: dir)
+end 'placeBelow'
+
+// holdsPlace is Places.holdsPlace for a one-off question, which reads the identities afresh.
+export function holdsPlace(list Array with String, path String) returns bool
+	var places = Places.new()
+	return places.holdsPlace(list, path: path)
+end 'holdsPlace'
+
+// mayNameAnotherPlace is whether an entry of the kind its lstat read may name a place other than its own spelling's, so that
+// a walk stats it and takes its identity from resolvedPhysically. Irregular is here because Windows reports a junction so, as
+// Go 1.23 classes it.
+export function mayNameAnotherPlace(kind FileKind) returns bool
+	return match kind 'kind'
+		symbolicLink or
+		irregular gives true
+		regular or
+		directory or
+		namedPipe or
+		socket or
+		device or
+		characterDevice gives false
+	end 'kind'
+end 'mayNameAnotherPlace'
+
+// Claim is the spelling by which a walk first reached a place, and whether that spelling passed through a link.
+type Claim
+	var spelling as String
+	var linked as bool
+
+	static function make(consumes spelling String, linked bool) returns Claim
+		return Claim{spelling: spelling, linked: linked}
+	end 'make'
+end 'Claim'
+
+// Walk is one load's claim on the places its walks reach, the program's and the library's: each directory and file is reached
+// once, and a second reach is refused (claim) rather than settled by the order of the walk.
+export type Walk
+	export var places as Places
+	var claims as Claims
+
+	export static function new() returns Walk
+		return Walk{places: Places.new(), claims: Claims.new()}
+	end 'new'
+
+	// claim claims the place of identity, reached by spelling, which passed through a link where linked, and is whether it was
+	// unclaimed. A second reach is refused at the spelling that passed through a link, naming both spellings.
+	function claim(mutates self, identity String, spelling String, linked bool, mutates errs diag.ErrorList) returns bool
+		let key = FilePath.canonicalForCompare(identity)
+		var slot as Count
+		if not self.claims.find(key, slot: slot) 'unclaimed'
+			self.claims.insert(key, value: Claim.make(spelling.clone(), linked: linked))
+			return true
+		end 'unclaimed'
+		let first = self.claims.valueAt(slot)
+		if linked 'second'
+			pushReachedTwice(errs, through: spelling, other: first.spelling)
+		end 'second' else 'first'
+			pushReachedTwice(errs, through: first.spelling, other: spelling)
+		end 'first'
+		return false
+	end 'claim'
+end 'Walk'
+
+// pushReachedTwice refuses the spelling through, which passed through a link, as the place that the spelling other names too.
+function pushReachedTwice(mutates errs diag.ErrorList, through String, other String)
+	diag.pushLocatedError(errs, code: diag.errPlaceReachedTwice, message: diag.placeReachedTwice(through, other: other), file: through.clone(), line: 1 as Count, col: 1 as Count)
+end 'pushReachedTwice'

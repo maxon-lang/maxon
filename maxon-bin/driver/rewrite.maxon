@@ -120,7 +120,7 @@ function renameKeyword(rename Rename, paths ast.StringList) returns ExitCode
 		let filePath = try FilePath.from(file) otherwise panic("rewrite: {file} is not a path")
 		let text = try File.readText(filePath) otherwise panic("rewrite: cannot read {file}")
 		var edits = syntax.Edits.create(0)
-		if file.endsWith(markdownExtension) 'markdown'
+		if file.endsWith(project.markdownExtension) 'markdown'
 			let found = syntax.markdownKeywordEdits(file, text: text, old: rename.old, replacement: rename.replacement)
 			if found.refused > 0 'refused'
 				print("skipped  {found.refused} {markdownSkipText} {found.firstRefusalAt(0).format()}\n")
@@ -160,7 +160,7 @@ end 'renameKeyword'
 // parse has none, and is counted in skipped and named. The rewrite writes these edits and its check lists them, so the two
 // never differ.
 function singleLineIfEditsOfFile(file String, text String, mutates skipped Count) returns syntax.Edits
-	if file.endsWith(markdownExtension) 'markdown'
+	if file.endsWith(project.markdownExtension) 'markdown'
 		let found = syntax.markdownSingleLineIfEdits(file, text: text)
 		if found.refused > 0 'refused'
 			print("skipped  {found.refused} Maxon blocks of {file} that do not parse\n")
@@ -206,7 +206,7 @@ function rewriteAttributes(paths ast.StringList) returns ExitCode
 end 'rewriteAttributes'
 
 // collectNamedFiles is the .maxon, .maxtest and .md files under the directories of paths, and any other file a path names
-// itself (the program text of the fuzz lanes), or false, having said so, where a path cannot be read.
+// itself (the program text of the fuzz lanes), or false, having said so, where a path cannot be read or a directory listed.
 function collectNamedFiles(paths ast.StringList, mutates files ast.StringList) returns bool
 	for path in paths 'roots'
 		if not isReadable(path) 'unreadable'
@@ -214,7 +214,12 @@ function collectNamedFiles(paths ast.StringList, mutates files ast.StringList) r
 			return false
 		end 'unreadable'
 		if project.isDirectoryPath(path) 'directory'
-			collectSourceFiles(path, files: files)
+			var errs = diag.ErrorList.create(0)
+			collectSourceFiles(path, files: files, errs: errs)
+			if errs.count() > 0 'unlisted'
+				_ = report(errs)
+				return false
+			end 'unlisted'
 		end 'directory' else 'file'
 			files.push(path.clone())
 		end 'file'
@@ -501,24 +506,13 @@ function collectSpawns(mutates found ServiceRewrite, path String, home ast.Home)
 	end 'modules'
 end 'collectSpawns'
 
-// mentionsSpawn is whether a file of the program at path says `spawn`, which one that has none cannot hold.
-function mentionsSpawn(path String) returns bool
-	return programMentions(path, needle: spawnKeyword)
-end 'mentionsSpawn'
-
-// programMentions is whether a file of the program at path holds the text needle.
-function programMentions(path String, needle String) returns bool
-	var files = ast.StringList.create(0)
-	if project.isDirectoryPath(path) 'project'
-		files = project.sourceFiles(path)
-	end 'project' else 'file'
-		files.push(path.clone())
-	end 'file'
+// filesMention is whether one of the files holds the text needle.
+function filesMention(files ast.StringList, needle String) returns bool
 	for file in files 'files'
 		if readSourceText(file).contains(needle) then return true
 	end 'files'
 	return false
-end 'programMentions'
+end 'filesMention'
 
 // corpusTierOf is the directory of the corpus of tests that holds the program at path, under the corpus's root, which names the
 // tier its tests are compiled in (runtimeTierDir, libraryTierDir), or "" for a program outside a corpus.
@@ -549,8 +543,11 @@ function rewriteOwners(roots ast.StringList, home ast.Home) returns ExitCode
 	var checked = 0 as Count
 	var written = 0 as Count
 	var unended = 0 as Count
+	var errs = diag.ErrorList.create(0)
 	for program in programs 'programs'
-		if not mentionsSpawn(program) or programMentions(program, needle: expectsErrorText) then continue 'programs'
+		let files = programFiles(program, errs: errs)
+		if errs.count() > 0 then return report(errs)
+		if not filesMention(files, needle: spawnKeyword) or filesMention(files, needle: expectsErrorText) then continue 'programs'
 		let tier = corpusTierOf(program)
 		checked = table.successor(checked)
 		let prog = ownersProgramAt(program, tier: tier, home: home)
@@ -599,6 +596,7 @@ function serviceProgramsOf(root String, mutates programs ast.StringList) returns
 	end 'file'
 	let full = project.absolutePath(root)
 	var found = ast.StringList.create(0)
+	var errs = diag.ErrorList.create(0)
 	let holder = corpusRootAtOrAbove(full)
 	if not holder.isSome() 'project'
 		found.push(full.clone())
@@ -606,30 +604,34 @@ function serviceProgramsOf(root String, mutates programs ast.StringList) returns
 		let tests = holder.unwrap()
 		match directoryRole(full, root: tests) 'role'
 			programs or
-			benchmarks then collectServicePrograms(full, root: tests, found: found)
-			projects then collectProjectsOf(full, root: tests, found: found)
+			benchmarks then collectServicePrograms(full, root: tests, found: found, errs: errs)
+			projects then collectProjectsOf(full, root: tests, found: found, errs: errs)
 			ownProject then found.push(full.clone())
-			leftOut then collectServicePrograms(full, root: full, found: found)
+			leftOut then collectServicePrograms(full, root: full, found: found, errs: errs)
 		end 'role'
 	end 'corpus'
+	if errs.count() > 0 'unlisted'
+		_ = report(errs)
+		return false
+	end 'unlisted'
 	found.sort()
 	programs.append(found)
 	return true
 end 'serviceProgramsOf'
 
-function collectServicePrograms(dir String, root String, mutates found ast.StringList)
+function collectServicePrograms(dir String, root String, mutates found ast.StringList, mutates errs diag.ErrorList)
 	var files = ast.StringList.create(0)
-	collectPrograms(dir, root: root, includesBenchmarks: true, files: files)
+	collectCorpus(dir, root: root, role: DirectoryRole.programs, includesBenchmarks: true, files: files, errs: errs)
 	for file in files 'files'
 		if not file.endsWith(fixCaseExtension) then found.push(file.clone())
 	end 'files'
 end 'collectServicePrograms'
 
-function collectProjectsOf(dir String, root String, mutates found ast.StringList)
+function collectProjectsOf(dir String, root String, mutates found ast.StringList, mutates errs diag.ErrorList)
 	if directoryRole(project.parentDir(dir), root: root) == DirectoryRole.projects 'case'
 		found.push(dir.clone())
 	end 'case' else 'collection'
-		collectProjects(dir, files: found)
+		collectCorpus(dir, root: root, role: DirectoryRole.projects, includesBenchmarks: false, files: found, errs: errs)
 	end 'collection'
 end 'collectProjectsOf'
 
@@ -637,7 +639,7 @@ end 'collectProjectsOf'
 function rootOf(roots ast.StringList, file String) returns Option with Count
 	var index = 0 as Count
 	for root in roots 'roots'
-		if project.isWithinPath(file, root: root) then return Option.some(index)
+		if project.placeBelow(file, dir: root).isSome() then return Option.some(index)
 		index = table.successor(index)
 	end 'roots'
 	return Option.none
@@ -669,8 +671,11 @@ function rewriteServices(roots ast.StringList, home ast.Home) returns ExitCode
 		if not serviceProgramsOf(root, programs: programs) then return diagnosticsExitCode
 	end 'roots'
 	var found = ServiceRewrite.new()
+	var errs = diag.ErrorList.create(0)
 	for program in programs 'programs'
-		if mentionsSpawn(program) then collectSpawns(found, path: program, home: home)
+		let files = programFiles(program, errs: errs)
+		if errs.count() > 0 then return report(errs)
+		if filesMention(files, needle: spawnKeyword) then collectSpawns(found, path: program, home: home)
 	end 'programs'
 	var files = ast.StringList.create(0)
 	for target in found.targets 'files'

@@ -91,6 +91,22 @@ The compiler reports it as:
 
 - `--list runs no test, so it cannot be given with {flag}, which acts on the results of a run: leave out {flag} to list the tests, or leave out --list to run them`
 
+### E1907 — `placeReachedTwice`
+
+A project reaches one directory or file by two spellings, at least one of them through a symbolic link or a junction inside the project: a link to a directory the project already holds, to one of its ancestors, or two links to one directory. A project reaches each place once, so the second module would hold the same files; remove the link the message names.
+
+The compiler reports it as:
+
+- `'{through}' reaches through a link the place that '{other}' names, and a project reaches each directory and file once: remove the link`
+
+### E1908 — `directoryUnlistable`
+
+A directory of the project cannot be listed, or a symbolic link or junction in it cannot be followed, for the reason the system gave, which the message names: the walk of the project would compile less than the directory holds, so it is refused rather than read as empty. Make the directory readable, repoint or remove the link, or move the link under a name the walk leaves out (one starting with a dot, `bin` or `obj`).
+
+The compiler reports it as:
+
+- `'{path}' cannot be listed: {reason}`
+
 ## Parser (E2xxx)
 
 ### E2001 — `parserUnexpectedToken`

@@ -123,6 +123,8 @@ end 'isReservedTopLevel'
 // projectFileExtension ends the name of the file that marks the root of a project, as maxon's does.
 export let projectFileExtension = ".maxproj"
 
+export let markdownExtension = ".md"
+
 // isProjectFilePath is whether path names a project file.
 export function isProjectFilePath(path String) returns bool
 	return path.endsWith(projectFileExtension)
@@ -195,39 +197,14 @@ function nearestDirectory(start String, name String) returns Option with String
 	return Option.none
 end 'nearestDirectory'
 
-// samePath is whether paths a and b name one place (pathBelow).
-export function samePath(a String, b String) returns bool
-	return match pathBelow(a, dir: b) 'same'
-		some(rest) gives rest.isEmpty()
-		none gives false
-	end 'same'
-end 'samePath'
-
 // isHomeDirectory is whether path is the directory found, where one was. A home is found from the executable's physical path,
-// and path is spelled as its caller was given it, through any link, so the two are one place when the file system names them
-// alike, as well as when they are spelled alike.
+// and path is spelled as its caller was given it, through any link, so the two are compared as places.
 function isHomeDirectory(path String, found Option with String) returns bool
 	return match found 'found'
-		some(dir) gives samePath(path, b: dir) or samePhysicalPlace(path, b: dir)
+		some(dir) gives samePlace(path, b: dir)
 		none gives false
 	end 'found'
 end 'isHomeDirectory'
-
-// samePhysicalPlace is whether the file system names paths a and b alike, every link along them followed. A path it cannot name,
-// such as the root of a project held in memory alone, is no place on it.
-function samePhysicalPlace(a String, b String) returns bool
-	let physicalA = physicalSpelling(a)
-	let physicalB = physicalSpelling(b)
-	if not physicalA.isSome() or not physicalB.isSome() then return false
-	return samePath(physicalA.unwrap(), b: physicalB.unwrap())
-end 'samePhysicalPlace'
-
-// physicalSpelling is the path the file system names path by, or none where it names nothing there.
-function physicalSpelling(path String) returns Option with String
-	let given = try FilePath.from(path) otherwise return Option.none
-	let physical = try given.resolvedPhysically() otherwise return Option.none
-	return Option.some(physical.toString())
-end 'physicalSpelling'
 
 // isRuntimeDirectory is whether a project's directory is the runtime's source of home, which is then checked as the runtime: it
 // may call the __Raw intrinsics, and it is a library with no main.
@@ -261,10 +238,10 @@ end 'markCompiler'
 // path below that one, so no program module, which may not be called so (E3182), shares a path with it. A program that is the
 // runtime's source or the library's own gets none, and so does a compiler with no library beside it. A
 // project that holds the library already, checked once for many programs, keeps that one.
-function addLibrary(mutates p ast.Project, rootPath String, mutates errs diag.ErrorList)
+function addLibrary(mutates p ast.Project, rootPath String, mutates walk Walk, mutates errs diag.ErrorList)
 	if p.library.isSome() or not getsLibrary(p.home, rootPath: rootPath) then return
 	match consumes p.home.library.clone() 'found'
-		some(dir) then _ = addLibraryAt(p, dir: dir, memory: SourceFiles.disk(), errs: errs)
+		some(dir) then _ = addLibraryAt(p, dir: dir, memory: SourceFiles.disk(), walk: walk, errs: errs)
 		none then return
 	end 'found'
 end 'addLibrary'
@@ -281,7 +258,8 @@ end 'addLibraryFrom'
 // project that has no library, and parses none of them: a compile that reaches a module parses it.
 export function addLibraryFiles(mutates p ast.Project, dir String, files SourceFiles, mutates errs diag.ErrorList)
 	if p.library.isSome() or not getsLibrary(p.home, rootPath: p.root) then return
-	_ = addLibraryAt(p, dir: dir, memory: files, errs: errs)
+	var walk = Walk.new()
+	_ = addLibraryAt(p, dir: dir, memory: files, walk: walk, errs: errs)
 end 'addLibraryFiles'
 
 // getsLibrary is whether the program at rootPath is compiled with the standard library: any but the runtime's source and the
@@ -292,9 +270,9 @@ end 'getsLibrary'
 
 // addLibraryAt adds the modules of the library's source at dir to p and gives its root, or none when dir holds no module. Its
 // files are the ones in memory when there are any, as a project's are.
-function addLibraryAt(mutates p ast.Project, dir String, memory SourceFiles, mutates errs diag.ErrorList) returns Option with diag.ModuleID
+function addLibraryAt(mutates p ast.Project, dir String, memory SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns Option with diag.ModuleID
 	var nodes = DiscDirList.create(0)
-	let scanned = scanDirectory(nodes, dir: dir.clone(), modPath: ast.stdlibQualifier, isRoot: true, memory: memory, errs: errs)
+	let scanned = scanDirectory(nodes, reach: Reach.rootOf(dir, walk: walk), modPath: ast.stdlibQualifier, isRoot: true, memory: memory, walk: walk, errs: errs)
 	if not scanned.isSome() then return Option.none
 	refuseLibraryGroupFiles(nodes, errs: errs)
 	let first = p.modules.count()
@@ -463,16 +441,20 @@ end 'isLeftOutDirectoryName'
 
 // isWalked is whether a walk goes into the directory dir on disk: always where isGiven, the command having been given dir or a
 // path below it, whatever its name or what it holds, and otherwise unless its name is one discovery leaves out or it holds the
-// ignore marker (DirectoryListing.isWalked).
+// ignore marker (DirectoryListing.isWalked). One that cannot be listed is gone into, so that the walk's listing refuses it.
 export function isWalked(dir String, isGiven bool) returns bool
 	if isGiven then return true
-	return not isLeftOutDirectoryName(lastComponent(dir)) and DirectoryListing.of(dir).isWalked(false)
+	if isLeftOutDirectoryName(lastComponent(dir)) then return false
+	return match DirectoryListing.of(dir) 'listed'
+		listed(listing) gives listing.isWalked(false)
+		unlistable gives true
+	end 'listed'
 end 'isWalked'
 
 // listDirectory is what a directory of the project read with memory holds.
-function listDirectory(dir String, memory SourceFiles) returns DirectoryListing
+function listDirectory(dir String, memory SourceFiles) returns DirectoryListed
 	return match memory.mode 'mode'
-		whole gives listMemory(dir, memory: memory.files)
+		whole gives DirectoryListed.listed(listMemory(dir, memory: memory.files))
 		overDisk gives listOverDisk(dir, memory: memory.files)
 	end 'mode'
 end 'listDirectory'
@@ -481,9 +463,15 @@ end 'listDirectory'
 // files held in memory there and the directories below it that hold one, each once. A held file is the disk file at its path,
 // so it is sorted by the disk's rule: a held file of tests is no source file, and only a compile of tests adds it
 // (testFilesOf).
-function listOverDisk(dir String, memory SourceFileList) returns DirectoryListing
-	var listing = DirectoryListing.of(dir)
-	if memory.isEmpty() then return listing
+function listOverDisk(dir String, memory SourceFileList) returns DirectoryListed
+	// holdsDirectory admits a directory that is not on disk only for the files memory holds below it.
+	if not isDirectoryPath(dir) then return DirectoryListed.listed(listMemory(dir, memory: memory))
+	var listing as DirectoryListing
+	match consumes DirectoryListing.of(dir) 'disk'
+		listed(found) then listing = found
+		unlistable(refusal) then return DirectoryListed.unlistable(refusal)
+	end 'disk'
+	if memory.isEmpty() then return DirectoryListed.listed(listing)
 	let held = listMemory(dir, memory: memory)
 	for path in held.files 'files'
 		if endsWithMaxon(path) 'source'
@@ -497,44 +485,63 @@ function listOverDisk(dir String, memory SourceFileList) returns DirectoryListin
 	end 'dirs'
 	listing.ignored = listing.ignored or held.ignored
 	listing.sort()
-	return listing
+	return DirectoryListed.listed(listing)
 end 'listOverDisk'
 
-// DirectoryListing is what a directory holds, each list in order: the paths of its source files, of its files of tests and of
-// its project files, the names of the directories below it that may be modules, and whether it holds an ignore marker.
-type DirectoryListing
-	var files as ast.StringList
+// DirectoryListing is what a directory holds, each list in order: the paths of its source files, of its files of tests, of
+// its project files and of its other files, the names of the directories below it that may be modules, and whether it
+// holds an ignore marker.
+export type DirectoryListing
+	export var files as ast.StringList
 	var tests as ast.StringList
-	var projectFiles as ast.StringList
+	export var projectFiles as ast.StringList
+	// Discovery reads no other file, so sameAs leaves them out: one that comes or goes moves no listing.
+	export var others as ast.StringList
 	var dirs as ast.StringList
+	var links as Links
 	var ignored as bool
 
 	static function empty() returns DirectoryListing
-		return DirectoryListing{files: ast.StringList.create(0), tests: ast.StringList.create(0), projectFiles: ast.StringList.create(0), dirs: ast.StringList.create(0), ignored: false}
+		return DirectoryListing{files: ast.StringList.create(0), tests: ast.StringList.create(0), projectFiles: ast.StringList.create(0), others: ast.StringList.create(0), dirs: ast.StringList.create(0), links: Links.create(0), ignored: false}
 	end 'empty'
 
-	// of is what the directory holds on disk.
-	static function of(dir String) returns DirectoryListing
+	// linkIdentity is the identity of what the entry called name names where it is a link the walk followed.
+	function linkIdentity(name String) returns Option with String
+		for link in links 'links'
+			if link.name == name then return Option.some(link.identity.clone())
+		end 'links'
+		return Option.none
+	end 'linkIdentity'
+
+	// of is what the directory holds on disk, or why it cannot be listed (listEntries).
+	static function of(dir String) returns DirectoryListed
+		var entries as Entries
+		match consumes listEntries(dir) 'entries'
+			listed(found) then entries = found
+			unlistable(refusal) then return DirectoryListed.unlistable(refusal)
+		end 'entries'
 		var listing = DirectoryListing.empty()
-		let dirPath = try FilePath.from(dir) otherwise return listing
-		let listed = try Directory.list(dirPath) otherwise FilePathArray.create(0)
-		for i in 0 upto listed.count() 'split'
-			let name = lastComponent(listed.get(i).toString()).clone()
-			let full = joinPath(dir, name: name)
-			if isDirectoryPath(full) 'd'
-				if not isLeftOutDirectoryName(name) then listing.dirs.push(name)
-			end 'd' else if endsWithMaxon(name) 'f'
-				listing.files.push(full)
-			end 'f' else if endsWithMaxtest(name) 't'
-				listing.tests.push(full)
-			end 't' else if name.endsWith(projectFileExtension) 'p'
-				listing.projectFiles.push(full)
-			end 'p' else if name == ignoreMarkerName 'i'
+		for entry in entries 'split'
+			match entry.linkIdentity 'link'
+				some(identity) then listing.links.push(Link.make(entry.name.clone(), identity: identity.clone()))
+				none then break
+			end 'link'
+			if entry.isDirectory 'd'
+				if not isLeftOutDirectoryName(entry.name) then listing.dirs.push(entry.name.clone())
+			end 'd' else if endsWithMaxon(entry.name) 'f'
+				listing.files.push(entry.path.clone())
+			end 'f' else if endsWithMaxtest(entry.name) 't'
+				listing.tests.push(entry.path.clone())
+			end 't' else if entry.name.endsWith(projectFileExtension) 'p'
+				listing.projectFiles.push(entry.path.clone())
+			end 'p' else if entry.name == ignoreMarkerName 'i'
 				listing.ignored = true
-			end 'i'
+			end 'i' else 'o'
+				listing.others.push(entry.path.clone())
+			end 'o'
 		end 'split'
 		listing.sort()
-		return listing
+		return DirectoryListed.listed(listing)
 	end 'of'
 
 	// isWalked is whether a walk goes into what the directory holds: always where isGiven, the command having been given it or a
@@ -547,6 +554,7 @@ type DirectoryListing
 		files.sort()
 		tests.sort()
 		projectFiles.sort()
+		others.sort()
 		dirs.sort()
 	end 'sort'
 
@@ -565,11 +573,176 @@ type DirectoryListing
 		return found
 	end 'testFiles'
 
+	// filesEndingIn are the paths of the files, not directories, whose names end in suffix, in order.
+	function filesEndingIn(suffix String) returns ast.StringList
+		var found = ast.StringList.create(0)
+		addEndingIn(files, suffix: suffix, found: found)
+		addEndingIn(tests, suffix: suffix, found: found)
+		addEndingIn(projectFiles, suffix: suffix, found: found)
+		addEndingIn(others, suffix: suffix, found: found)
+		found.sort()
+		return found
+	end 'filesEndingIn'
+
 	function sameAs(other DirectoryListing) returns bool
 		let sameFiles = sameStrings(files, b: other.files) and sameStrings(tests, b: other.tests)
-		return ignored == other.ignored and sameFiles and sameStrings(projectFiles, b: other.projectFiles) and sameStrings(dirs, b: other.dirs)
+		let sameDirs = sameStrings(dirs, b: other.dirs) and sameLinks(links, b: other.links)
+		return ignored == other.ignored and sameFiles and sameStrings(projectFiles, b: other.projectFiles) and sameDirs
 	end 'sameAs'
 end 'DirectoryListing'
+
+function addEndingIn(paths ast.StringList, suffix String, mutates found ast.StringList)
+	for path in paths 'paths'
+		if path.endsWith(suffix) then found.push(path.clone())
+	end 'paths'
+end 'addEndingIn'
+
+// DirectoryListed is what a directory holds, or why the walk cannot list it.
+union DirectoryListed
+	listed(listing DirectoryListing)
+	unlistable(refusal Unlistable)
+end 'DirectoryListed'
+
+// listingOrRefused is the listing of listed, or none once errs refuses the directory it could not list.
+function listingOrRefused(consumes listed DirectoryListed, mutates errs diag.ErrorList) returns Option with DirectoryListing
+	match consumes listed 'listed'
+		listed(listing) then return Option.some(listing)
+		unlistable(refusal) then refusal.push(errs)
+	end 'listed'
+	return Option.none
+end 'listingOrRefused'
+
+// Link is an entry of a directory that names another place, by its name, and the identity of what it names (Places).
+type Link
+	var name as String
+	var identity as String
+
+	static function make(consumes name String, consumes identity String) returns Link
+		return Link{name: name, identity: identity}
+	end 'make'
+end 'Link'
+
+typealias Links = Array with Link
+
+function sameLinks(a Links, b Links) returns bool
+	if a.count() != b.count() then return false
+	for i in 0 upto a.count() 'each'
+		if a.get(i).name != b.get(i).name or a.get(i).identity != b.get(i).identity then return false
+	end 'each'
+	return true
+end 'sameLinks'
+
+// Entry is one entry of a directory on disk: its name, its path joined onto the directory's, whether it is a directory, and
+// for a link the walk followed, the identity of what it names; a link is a directory when what it names is one.
+type Entry
+	var name as String
+	var path as String
+	var isDirectory as bool
+	var linkIdentity as Option with String
+
+	static function make(consumes name String, consumes path String, isDirectory bool, consumes linkIdentity Option with String) returns Entry
+		return Entry{name: name, path: path, isDirectory: isDirectory, linkIdentity: linkIdentity}
+	end 'make'
+end 'Entry'
+
+typealias Entries = Array with Entry
+
+// EntriesListed are the entries of a directory on disk, or why the walk cannot list it or follow a link in it.
+union EntriesListed
+	listed(entries Entries)
+	unlistable(refusal Unlistable)
+end 'EntriesListed'
+
+// listEntries is the entries of the directory dir on disk, the one listing every walk of a project's directories reads. An
+// entry's name is tested first, then its own kind is read (File.linkMode), and only an entry that may name another place
+// (mayNameAnotherPlace) and whose name the walk does not leave out is followed: its kind and identity are what it names. A link
+// that cannot be followed refuses the listing at its own spelling, whatever its name, as a directory that cannot be listed does at
+// its: the walk would otherwise compile less than the directory holds.
+function listEntries(dir String) returns EntriesListed
+	let dirPath = try FilePath.from(dir) otherwise panic("project: the walk's directory {dir} is not a path")
+	let listed = try Directory.list(dirPath) otherwise (e) 'refused'
+		return EntriesListed.unlistable(Unlistable.make(dir.clone(), reason: listFailureOfListing(e)))
+	end 'refused'
+	var entries = Entries.create(0)
+	for i in 0 upto listed.count() 'entries'
+		let name = lastComponent(listed.get(i).toString()).clone()
+		let full = joinPath(dir, name: name)
+		let followable = not isLeftOutDirectoryName(name)
+		let entryPath = try FilePath.from(full) otherwise panic("project: the entry {full} that Directory.list gave is not a path")
+		let own = try File.linkMode(entryPath) otherwise (e) 'refused'
+			return EntriesListed.unlistable(Unlistable.make(full.clone(), reason: listFailureOfInfo(e)))
+		end 'refused'
+		if not mayNameAnotherPlace(own.kind) 'plain'
+			entries.push(Entry.make(name, path: full, isDirectory: own.kind == FileKind.directory, linkIdentity: Option.none))
+			continue 'entries'
+		end 'plain'
+		if not followable then continue 'entries'
+		let named = try File.mode(entryPath) otherwise (e) 'refused'
+			return EntriesListed.unlistable(Unlistable.make(full.clone(), reason: listFailureOfInfo(e)))
+		end 'refused'
+		let physical = try entryPath.resolvedPhysically() otherwise (e) 'refused'
+			return EntriesListed.unlistable(Unlistable.make(full.clone(), reason: listFailureOfResolve(e)))
+		end 'refused'
+		entries.push(Entry.make(name, path: full, isDirectory: named.kind == FileKind.directory, linkIdentity: Option.some(absolutePath(physical.toString()))))
+	end 'entries'
+	return EntriesListed.listed(entries)
+end 'listEntries'
+
+// ListingFailure is why the system refused the walk a directory's listing or a link's target.
+export enum ListingFailure
+	notFound
+	accessDenied
+	failed
+end 'ListingFailure'
+
+// reasonPhrase is the reason E1908's message gives for a failure.
+function reasonPhrase(failure ListingFailure) returns String
+	return match failure 'failure'
+		notFound gives "nothing that can be listed is there"
+		accessDenied gives "the system denies access to it"
+		failed gives "the system could not read it"
+	end 'failure'
+end 'reasonPhrase'
+
+function listFailureOfListing(e DirectoryListError) returns ListingFailure
+	return match e 'cause'
+		notFound gives ListingFailure.notFound
+		accessDenied gives ListingFailure.accessDenied
+		listFailed gives ListingFailure.failed
+	end 'cause'
+end 'listFailureOfListing'
+
+function listFailureOfInfo(e FileInfoError) returns ListingFailure
+	return match e 'cause'
+		notFound gives ListingFailure.notFound
+		accessDenied gives ListingFailure.accessDenied
+		busy or
+		failed gives ListingFailure.failed
+	end 'cause'
+end 'listFailureOfInfo'
+
+function listFailureOfResolve(e PathResolveError) returns ListingFailure
+	return match e 'cause'
+		notFound gives ListingFailure.notFound
+		accessDenied gives ListingFailure.accessDenied
+		failed gives ListingFailure.failed
+	end 'cause'
+end 'listFailureOfResolve'
+
+// Unlistable is a directory the walk cannot list, or a link in one that it cannot follow, at the spelling the walk reached it
+// by, and the system's reason.
+export type Unlistable
+	export var path as String
+	export var reason as ListingFailure
+
+	static function make(consumes path String, reason ListingFailure) returns Unlistable
+		return Unlistable{path: path, reason: reason}
+	end 'make'
+
+	export function push(mutates errs diag.ErrorList)
+		diag.pushLocatedError(errs, code: diag.errDirectoryUnlistable, message: diag.directoryUnlistable(path, reason: reasonPhrase(reason)), file: path.clone(), line: 1 as Count, col: 1 as Count)
+	end 'push'
+end 'Unlistable'
 
 // sameStrings is whether a and b hold the same texts in the same order.
 export function sameStrings(a ast.StringList, b ast.StringList) returns bool
@@ -580,20 +753,24 @@ export function sameStrings(a ast.StringList, b ast.StringList) returns bool
 	return true
 end 'sameStrings'
 
-// ListedDirectory is a directory at or under a project's root as the walk of its discovery listed it on disk, and whether the
-// walk went into it (DirectoryListing.isWalked).
+// ListedDirectory is a directory at or under a project's root as the walk of its discovery listed it on disk, whether the walk
+// went into it (DirectoryListing.isWalked), and where the directory above it is among those listed, none for the root.
 export type ListedDirectory
 	export var path as String
-	var listing as DirectoryListing
-	var walked as bool
+	export var listing as DirectoryListing
+	export var walked as bool
+	export var above as Option with Count
 
-	static function make(consumes path String, consumes listing DirectoryListing, walked bool) returns ListedDirectory
-		return ListedDirectory{path: path, listing: listing, walked: walked}
+	static function make(consumes path String, consumes listing DirectoryListing, walked bool, consumes above Option with Count) returns ListedDirectory
+		return ListedDirectory{path: path, listing: listing, walked: walked, above: above}
 	end 'make'
 
 	// listsTheSameNow is whether the directory lists on disk what it listed then: no file or directory below it came or went.
 	export function listsTheSameNow() returns bool
-		return listing.sameAs(DirectoryListing.of(path))
+		return match DirectoryListing.of(path) 'now'
+			listed(now) gives listing.sameAs(now)
+			unlistable gives false
+		end 'now'
 	end 'listsTheSameNow'
 end 'ListedDirectory'
 
@@ -602,22 +779,42 @@ export typealias ListedDirectories = Array with ListedDirectory
 // listedUnder are the directories at and under dir in the order discovery walks them, each as listed on disk: a directory, then
 // each directory below it that may be a module, by name, and none below one the walk does not go into, given being the path at
 // or below dir that the command was given (DirectoryListing.isWalked).
-export function listedUnder(dir String, given String) returns ListedDirectories
+// A directory that cannot be listed, dir among them when it is no directory on disk, or a place reached a second time, is refused
+// in errs, and nothing below it is listed.
+export function listedUnder(dir String, given String, mutates errs diag.ErrorList) returns ListedDirectories
 	var found = ListedDirectories.create(0)
-	if isDirectoryPath(dir) then addListedUnder(dir, given: given, found: found)
+	var walk = Walk.new()
+	addListedUnder(Reach.rootOf(dir, walk: walk), above: Option.none, given: given, walk: walk, found: found, errs: errs)
 	return found
 end 'listedUnder'
 
-function addListedUnder(dir String, given String, mutates found ListedDirectories)
-	let listing = DirectoryListing.of(dir)
-	let walked = listing.isWalked(isWithinPath(given, root: dir))
+function addListedUnder(reach Reach, consumes above Option with Count, given String, mutates walk Walk, mutates found ListedDirectories, mutates errs diag.ErrorList)
+	var listing as DirectoryListing
+	match consumes listingOrRefused(DirectoryListing.of(reach.dir), errs: errs) 'listed'
+		some(here) then listing = here
+		none then return
+	end 'listed'
+	let walked = listing.isWalked(walk.places.placeBelow(given, dir: reach.dir).isSome())
+	if walked and not walk.claim(reach.identity, spelling: reach.dir, linked: reach.linked, errs: errs) then return
 	let below = listing.dirs.clone()
-	found.push(ListedDirectory.make(dir.clone(), listing: listing, walked: walked))
+	let children = childReaches(reach, names: below, listing: listing)
+	let here = found.count()
+	found.push(ListedDirectory.make(reach.dir.clone(), listing: listing, walked: walked, above: above))
 	if not walked then return
-	for name in below 'below'
-		addListedUnder(joinPath(dir, name: name), given: given, found: found)
+	for child in children 'below'
+		addListedUnder(child, above: Option.some(here), given: given, walk: walk, found: found, errs: errs)
 	end 'below'
 end 'addListedUnder'
+
+typealias Reaches = Array with Reach
+
+function childReaches(reach Reach, names ast.StringList, listing DirectoryListing) returns Reaches
+	var children = Reaches.create(0)
+	for name in names 'names'
+		children.push(reach.below(name, listing: listing))
+	end 'names'
+	return children
+end 'childReaches'
 
 // SourceFile is a file of a program that is held in memory, named by the path it would have.
 export type SourceFile
@@ -709,7 +906,7 @@ export type SourceFiles
 end 'SourceFiles'
 
 // pathBelow is what of path lies below the directory dir, its names apart by the native separator: empty where path is dir
-// itself, none where it lies outside. Every test of whether a path is a directory or lies below it comes here: both are made
+// itself, none where it lies outside, by spelling alone (Places decides by place). Every such test comes here: both are made
 // absolute, so that no spelling of either (`.`, a relative path, either separator, a trailing one) decides it, and they are
 // compared whole names at a time, as the host compares paths (FilePath.canonicalForCompare).
 export function pathBelow(path String, dir String) returns Option with String
@@ -725,11 +922,6 @@ function belowAbsolute(full String, base String) returns Option with String
 	if full.byteLength() == n then return Option.some("")
 	return Option.some(full.sliceBytes(n + 1, endPos: full.byteLength()).clone())
 end 'belowAbsolute'
-
-// isWithinPath is whether the file or directory at path is the one at root or lies below it.
-export function isWithinPath(path String, root String) returns bool
-	return pathBelow(path, dir: root).isSome()
-end 'isWithinPath'
 
 // listMemory is listDirectory for the files that are held in memory, which a program names itself, and so its files of
 // tests are among its source files. A project held in memory is the one project, so it has no project files.
@@ -756,14 +948,6 @@ function listMemory(dir String, memory SourceFileList) returns DirectoryListing
 	return listing
 end 'listMemory'
 
-// holdsPath is whether list names the place that path names, however either spells it (samePath).
-function holdsPath(list ast.StringList, path String) returns bool
-	for listed in list 'each'
-		if samePath(listed, b: path) then return true
-	end 'each'
-	return false
-end 'holdsPath'
-
 // holdsDirectory is whether the directory dir is part of the project that memory is read with: below a held file where memory
 // is the whole project, and also on disk where it lies over the disk.
 function holdsDirectory(memory SourceFiles, dir String) returns bool
@@ -773,10 +957,44 @@ function holdsDirectory(memory SourceFiles, dir String) returns bool
 	end 'mode'
 end 'holdsDirectory'
 
-function scanDirectory(mutates nodes DiscDirList, consumes dir String, consumes modPath String, isRoot bool, memory SourceFiles, mutates errs diag.ErrorList) returns Option with Count
+// Reach is where a walk reaches a directory: its spelling from the root as the project was given, its identity (Places), and
+// whether the spelling passed through a link.
+type Reach
+	var dir as String
+	var identity as String
+	var linked as bool
+
+	static function make(consumes dir String, consumes identity String, linked bool) returns Reach
+		return Reach{dir: dir, identity: identity, linked: linked}
+	end 'make'
+
+	// rootOf is the reach of a walk's root, whose spelling is a door: no link inside the walk.
+	static function rootOf(dir String, mutates walk Walk) returns Reach
+		return Reach.make(dir.clone(), identity: walk.places.identityOf(absolutePath(dir)), linked: false)
+	end 'rootOf'
+
+	// below is the reach of the entry called name of this directory, listed in listing: a link the listing followed takes the
+	// identity of what it names, and every other entry the directory's identity with its name.
+	function below(name String, listing DirectoryListing) returns Reach
+		let spelled = joinPath(dir, name: name)
+		return match consumes listing.linkIdentity(name) 'link'
+			some(named) gives Reach.make(spelled, identity: named, linked: true)
+			none gives Reach.make(spelled, identity: joinPath(identity, name: name), linked: linked)
+		end 'link'
+	end 'below'
+end 'Reach'
+
+function scanDirectory(mutates nodes DiscDirList, reach Reach, consumes modPath String, isRoot bool, memory SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns Option with Count
+	let dir = reach.dir.clone()
 	if not holdsDirectory(memory, dir: dir) then return Option.none
-	var listing = listDirectory(dir, memory: memory)
+	var listing as DirectoryListing
+	match consumes listingOrRefused(listDirectory(dir, memory: memory), errs: errs) 'listed'
+		some(here) then listing = here
+		none then return Option.none
+	end 'listed'
 	if not listing.isWalked(isRoot) then return Option.none
+	if not walk.claim(reach.identity, spelling: dir, linked: reach.linked, errs: errs) then return Option.none
+	listing.files = claimedFiles(reach, listing: listing, walk: walk, errs: errs)
 	let holdsModuleFiles = listing.holdsModuleFiles()
 	let myIdx = nodes.count()
 	nodes.push(DiscoveredDir.make(modPath.clone(), dir: dir.clone()))
@@ -789,7 +1007,8 @@ function scanDirectory(mutates nodes DiscDirList, consumes dir String, consumes 
 		var childModPath = subName.clone()
 		if modPath != "" then childModPath = "{modPath}.{subName}"
 		let childDir = joinPath(dir, name: subName)
-		match scanDirectory(nodes, dir: childDir.clone(), modPath: childModPath, isRoot: false, memory: memory, errs: errs) 'res'
+		let childReach = reach.below(subName, listing: listing)
+		match scanDirectory(nodes, reach: childReach, modPath: childModPath, isRoot: false, memory: memory, walk: walk, errs: errs) 'res'
 			some(childIdx) then checkChildQualifier(isRoot, subName: subName, childDir: childDir, childIdx: childIdx, childNames: childNames, childIdxs: childIdxs, errs: errs)
 			none then break
 		end 'res'
@@ -800,6 +1019,17 @@ function scanDirectory(mutates nodes DiscDirList, consumes dir String, consumes 
 	if emptyMod then return Option.none
 	return Option.some(myIdx)
 end 'scanDirectory'
+
+// claimedFiles are the source files of listing, of the directory reach reaches, whose places the walk had not claimed: a file
+// reached a second time is refused at the spelling that passed through a link.
+function claimedFiles(reach Reach, listing DirectoryListing, mutates walk Walk, mutates errs diag.ErrorList) returns ast.StringList
+	var kept = ast.StringList.create(0)
+	for file in listing.files 'files'
+		let fileReach = reach.below(lastComponent(file), listing: listing)
+		if walk.claim(fileReach.identity, spelling: file, linked: fileReach.linked, errs: errs) then kept.push(file.clone())
+	end 'files'
+	return kept
+end 'claimedFiles'
 
 function checkChildQualifier(isRoot bool, consumes subName String, consumes childDir String, childIdx Count, mutates childNames ast.StringList, mutates childIdxs CountList, mutates errs diag.ErrorList)
 	if (not isQualifier(subName)) or (isRoot and isReservedTopLevel(subName)) 'bad'
@@ -822,19 +1052,37 @@ export function projectFilesIn(dir String) returns ast.StringList
 	return filesEndingIn(dir, suffix: projectFileExtension)
 end 'projectFilesIn'
 
-// filesEndingIn is the paths of the files, not directories, that the directory holds whose names end in suffix, in order.
+// filesEndingIn is the paths of the files, not directories, that the directory holds whose names end in suffix, in order. The
+// search upward for an enclosing project file asks it of directories above any project, so one that cannot be listed holds none.
 export function filesEndingIn(dir String, suffix String) returns ast.StringList
 	var found = ast.StringList.create(0)
-	let dirPath = try FilePath.from(dir) otherwise return found
-	let listed = try Directory.list(dirPath) otherwise FilePathArray.create(0)
-	for entry in listed 'entries'
-		let name = lastComponent(entry.toString()).clone()
-		let full = joinPath(dir, name: name)
-		if name.endsWith(suffix) and not isDirectoryPath(full) then found.push(full)
-	end 'entries'
-	found.sort()
+	if not isDirectoryPath(dir) then return found
+	match consumes listEntries(dir) 'listed'
+		listed(entries) then found = filesOf(entries, suffix: suffix)
+		unlistable then break
+	end 'listed'
 	return found
 end 'filesEndingIn'
+
+// filesListedIn is filesEndingIn for a directory a walk reaches: one that cannot be listed is refused in errs.
+export function filesListedIn(dir String, suffix String, mutates errs diag.ErrorList) returns ast.StringList
+	var found = ast.StringList.create(0)
+	match consumes listingOrRefused(DirectoryListing.of(dir), errs: errs) 'listed'
+		some(listing) then found = listing.filesEndingIn(suffix)
+		none then break
+	end 'listed'
+	return found
+end 'filesListedIn'
+
+// filesOf are the paths of the entries that are not directories whose names end in suffix, in order.
+function filesOf(entries Entries, suffix String) returns ast.StringList
+	var found = ast.StringList.create(0)
+	for entry in entries 'each'
+		if entry.name.endsWith(suffix) and not entry.isDirectory then found.push(entry.path.clone())
+	end 'each'
+	found.sort()
+	return found
+end 'filesOf'
 
 // enclosingDirectory is the directory that holds the absolute path dir, or none for the root of a drive.
 function enclosingDirectory(dir String) returns Option with String
@@ -890,7 +1138,7 @@ end 'governingProjectFile'
 export function governsDirectory(dir String) returns bool
 	let full = absolutePath(dir)
 	return match consumes governingProjectFile(full) 'governing'
-		some(file) gives samePath(parentDir(file), b: full)
+		some(file) gives samePlace(parentDir(file), b: full)
 		none gives false
 	end 'governing'
 end 'governsDirectory'
@@ -1323,11 +1571,11 @@ export function sourceDigest(path String, filePaths ast.StringList, fileTexts as
 end 'sourceDigest'
 
 // sourceFiles are the paths of the source files of the project at dir, directory by directory in the order of the walk, as the
-// project loads them.
-export function sourceFiles(dir String) returns ast.StringList
+// project loads them; what its load would refuse is refused in errs.
+export function sourceFiles(dir String, mutates errs diag.ErrorList) returns ast.StringList
 	var nodes = DiscDirList.create(0)
-	var errs = diag.ErrorList.create(0)
-	_ = scanDirectory(nodes, dir: dir.clone(), modPath: "", isRoot: true, memory: SourceFiles.disk(), errs: errs)
+	var walk = Walk.new()
+	_ = scanDirectory(nodes, reach: Reach.rootOf(dir, walk: walk), modPath: "", isRoot: true, memory: SourceFiles.disk(), walk: walk, errs: errs)
 	var files = ast.StringList.create(0)
 	for i in 0 upto nodes.count() 'directories'
 		for filePath in nodes.get(i).filePaths 'files'
@@ -1403,15 +1651,16 @@ end 'discoverFilesInto'
 // discoverDirectory adds the modules of the directory at rootPath, the files of which are the ones in memory when there are
 // any.
 function discoverDirectory(mutates p ast.Project, rootPath String, memory SourceFiles, mutates errs diag.ErrorList)
+	var walk = Walk.new()
 	if isLibraryDirectory(p.home, path: rootPath) 'library'
-		match addLibraryAt(p, dir: rootPath, memory: memory, errs: errs) 'root'
+		match addLibraryAt(p, dir: rootPath, memory: memory, walk: walk, errs: errs) 'root'
 			some(root) then p.rootModule = root
 			none then break
 		end 'root'
 		return
 	end 'library'
 	var nodes = DiscDirList.create(0)
-	_ = scanDirectory(nodes, dir: rootPath.clone(), modPath: "", isRoot: true, memory: memory, errs: errs)
+	_ = scanDirectory(nodes, reach: Reach.rootOf(rootPath, walk: walk), modPath: "", isRoot: true, memory: memory, walk: walk, errs: errs)
 	match memory.mode 'mode'
 		whole then break
 		overDisk then reportNestedProject(nodes, errs: errs)
@@ -1421,7 +1670,7 @@ function discoverDirectory(mutates p ast.Project, rootPath String, memory Source
 		p.rootModule = rootMid
 		p.moduleAt(ast.modIndex(rootMid)).tier.isRuntime = isRuntimeDirectory(p.home, path: rootPath)
 		if isCompilerDirectory(p.home, path: rootPath) or (p.stagedFrom != "" and isCompilerDirectory(p.home, path: p.stagedFrom)) then markCompiler(p)
-		addLibrary(p, rootPath: rootPath, errs: errs)
+		addLibrary(p, rootPath: rootPath, walk: walk, errs: errs)
 	end 'collect'
 end 'discoverDirectory'
 
@@ -1447,7 +1696,8 @@ function discoverSingleFile(mutates p ast.Project, path String, text String, mut
 	m.filePaths.push(path.clone())
 	let rootMid = ast.addModule(p, m: m)
 	p.rootModule = rootMid
-	addLibrary(p, rootPath: path, errs: errs)
+	var walk = Walk.new()
+	addLibrary(p, rootPath: path, walk: walk, errs: errs)
 	var files = SourceFileList.create(0)
 	files.push(SourceFile.make(path.clone(), text: text.clone()))
 	return SourceFiles.whole(files)
@@ -1491,7 +1741,10 @@ export function discoverRuntime(mutates p ast.Project)
 	var m = ast.Module.new(0 as diag.ModuleID, path: ast.runtimeQualifier, text: "", files: ast.FileSpanList.create(0))
 	m.dir = dir.clone()
 	m.tier.isRuntime = true
-	var listing = DirectoryListing.of(dir)
+	var listing = match consumes DirectoryListing.of(dir) 'listed'
+		listed(found) gives found
+		unlistable(refusal) panic("the runtime directory {refusal.path} cannot be listed: {reasonPhrase(refusal.reason)}")
+	end 'listed'
 	m.filePaths = exchange(listing.files, value: ast.StringList.create(0))
 	let mid = ast.addModule(p, m: m)
 	p.rootModule = mid
@@ -1500,22 +1753,37 @@ end 'discoverRuntime'
 // sourceFilesUnder are the paths of the source files of the modules at and under dir, in the order discovery walks them: a
 // directory's own files, then each directory below it that may be a module, by name, none where the walk does not go, given
 // being the path at or below dir that the command was given (listedUnder).
-export function sourceFilesUnder(dir String, given String) returns ast.StringList
+export function sourceFilesUnder(dir String, given String, mutates errs diag.ErrorList) returns ast.StringList
 	var found = ast.StringList.create(0)
-	addFilesUnder(dir, given: given, tests: false, includesManual: false, found: found)
+	addFilesUnder(dir, given: given, tests: false, includesManual: false, found: found, errs: errs)
 	return found
 end 'sourceFilesUnder'
 
 // testFilesUnder are the files of tests of the modules at and under dir, the directory the command was given, in the order
 // discovery walks them, those that are run by hand only when includesManual.
-export function testFilesUnder(dir String, includesManual bool) returns ast.StringList
+export function testFilesUnder(dir String, includesManual bool, mutates errs diag.ErrorList) returns ast.StringList
 	var found = ast.StringList.create(0)
-	addFilesUnder(dir, given: dir, tests: true, includesManual: includesManual, found: found)
+	addFilesUnder(dir, given: dir, tests: true, includesManual: includesManual, found: found, errs: errs)
 	return found
 end 'testFilesUnder'
 
-function addFilesUnder(dir String, given String, tests bool, includesManual bool, mutates found ast.StringList)
-	for listed in listedUnder(dir, given: given) 'listed'
+// formattedFilesUnder are the source files, files of tests and Markdown documents of each directory the walk goes into at and
+// under dir: what `fmt` and the commands that rewrite source read.
+export function formattedFilesUnder(dir String, mutates errs diag.ErrorList) returns ast.StringList
+	var found = ast.StringList.create(0)
+	for listed in listedUnder(dir, given: dir, errs: errs) 'listed'
+		if not listed.walked then continue 'listed'
+		found.append(listed.listing.files.clone())
+		found.append(listed.listing.tests.clone())
+		for other in listed.listing.others 'documents'
+			if other.endsWith(markdownExtension) then found.push(other.clone())
+		end 'documents'
+	end 'listed'
+	return found
+end 'formattedFilesUnder'
+
+function addFilesUnder(dir String, given String, tests bool, includesManual bool, mutates found ast.StringList, mutates errs diag.ErrorList)
+	for listed in listedUnder(dir, given: given, errs: errs) 'listed'
 		if not listed.walked then continue 'listed'
 		if tests 'tests'
 			found.append(listed.listing.testFiles(includesManual))
@@ -1531,12 +1799,21 @@ end 'addFilesUnder'
 export function sourceRootOf(dir String) returns String
 	var root = dir.clone()
 	var above = parentDir(root)
-	while above != root and above != "." and projectFilesIn(root).count() == 0 and DirectoryListing.of(above).holdsModuleFiles() 'up'
+	while above != root and above != "." and projectFilesIn(root).count() == 0 and holdsModuleFilesAbove(above) 'up'
 		root = above
 		above = parentDir(root)
 	end 'up'
 	return root
 end 'sourceRootOf'
+
+// holdsModuleFilesAbove is whether the directory above, which sourceRootOf's search upward reaches, holds source or tests: like
+// the search for an enclosing project file (filesEndingIn), it reads one that cannot be listed as holding none.
+function holdsModuleFilesAbove(above String) returns bool
+	return match DirectoryListing.of(above) 'listed'
+		listed(listing) gives listing.holdsModuleFiles()
+		unlistable gives false
+	end 'listed'
+end 'holdsModuleFilesAbove'
 
 // TestFileProject is the project that a file of tests is read in, as `test` compiles it: the source files under the root its
 // caller decided, and the file itself, whose tests may name those modules. No other file of tests is part of it.
@@ -1555,7 +1832,7 @@ end 'TestFileProject'
 export function testFileProject(path String, root String, mutates errs diag.ErrorList) returns Option with TestFileProject
 	let file = absolutePath(path)
 	var files = SourceFileList.create(0)
-	for source in sourceFilesUnder(root, given: file) 'sources'
+	for source in sourceFilesUnder(root, given: file, errs: errs) 'sources'
 		match consumes readTextFile(source) 'source'
 			some(text) then files.push(SourceFile.make(source.clone(), text: text))
 			none then return refuseTestFileProject(errs, unread: source)
@@ -1578,14 +1855,14 @@ end 'refuseTestFileProject'
 // file of a project, and of one named by a file of tests that file alone, the source around it being read to check it.
 export function mayChangeFile(root String, path String) returns bool
 	if not endsWithMaxtest(root) then return true
-	return samePath(path, b: root)
+	return samePlace(path, b: root)
 end 'mayChangeFile'
 
 // manualTestFilesUnder are the files of tests that are run by hand of the modules at and under dir, in the order discovery
 // walks them (testFilesUnder).
-export function manualTestFilesUnder(dir String) returns ast.StringList
+export function manualTestFilesUnder(dir String, mutates errs diag.ErrorList) returns ast.StringList
 	var found = ast.StringList.create(0)
-	for file in testFilesUnder(dir, includesManual: true) 'files'
+	for file in testFilesUnder(dir, includesManual: true, errs: errs) 'files'
 		if isManualTestFile(file) then found.push(file.clone())
 	end 'files'
 	return found
@@ -1594,13 +1871,14 @@ end 'manualTestFilesUnder'
 // addTestFiles adds to each module of p from first on whose directory is under (or is under) its files of tests read with
 // files, after its source files, which a compile of tests reads, those that are run by hand only when includesManual; it gives
 // how many it added.
-export function addTestFiles(mutates p ast.Project, first Count, under String, files SourceFiles, includesManual bool) returns Count
+export function addTestFiles(mutates p ast.Project, first Count, under String, files SourceFiles, includesManual bool, mutates errs diag.ErrorList) returns Count
 	if endsWithMaxtest(under) then return addOneTestFile(p, first: first, file: under)
 	var added = 0 as Count
+	var places = Places.new()
 	for m in first upto p.modules.count() 'modules'
 		let dir = p.moduleAt(m).dir.clone()
-		if isWithinPath(dir, root: under) 'tested'
-			added = try added + addModuleTestFiles(p, m: m, files: files, includesManual: includesManual) otherwise panic("project: more files of tests than memory")
+		if places.placeBelow(dir, dir: under).isSome() 'tested'
+			added = try added + addModuleTestFiles(p, m: m, files: files, includesManual: includesManual, errs: errs) otherwise panic("project: more files of tests than memory")
 		end 'tested'
 	end 'modules'
 	return added
@@ -1610,8 +1888,9 @@ end 'addTestFiles'
 // runs one file of tests; a file run by name is run, manual or not.
 function addOneTestFile(mutates p ast.Project, first Count, file String) returns Count
 	let dir = parentDir(file)
+	var places = Places.new()
 	for m in first upto p.modules.count() 'modules'
-		if samePath(p.modules.get(m).dir, b: dir) 'holder'
+		if places.samePlace(p.modules.get(m).dir, b: dir) 'holder'
 			p.modules.get(m).filePaths.push(file.clone())
 			return 1
 		end 'holder'
@@ -1622,15 +1901,15 @@ end 'addOneTestFile'
 // addEveryTestFile adds to each module of p from first on its files of tests read with files, the files its discovery was
 // given, after its source files, which a check of the project with its tests reads. A project named by a file of tests holds
 // that file already, and no other.
-export function addEveryTestFile(mutates p ast.Project, first Count, files SourceFiles)
+export function addEveryTestFile(mutates p ast.Project, first Count, files SourceFiles, mutates errs diag.ErrorList)
 	if endsWithMaxtest(p.root) then return
 	for m in first upto p.modules.count() 'modules'
-		_ = addModuleTestFiles(p, m: m, files: files, includesManual: true)
+		_ = addModuleTestFiles(p, m: m, files: files, includesManual: true, errs: errs)
 	end 'modules'
 end 'addEveryTestFile'
 
-function addModuleTestFiles(mutates p ast.Project, m Count, files SourceFiles, includesManual bool) returns Count
-	let tests = testFilesOf(p.moduleAt(m).dir, files: files, includesManual: includesManual)
+function addModuleTestFiles(mutates p ast.Project, m Count, files SourceFiles, includesManual bool, mutates errs diag.ErrorList) returns Count
+	let tests = testFilesOf(p.moduleAt(m).dir, files: files, includesManual: includesManual, errs: errs)
 	p.moduleAt(m).filePaths.append(tests.clone())
 	return tests.count()
 end 'addModuleTestFiles'
@@ -1638,18 +1917,23 @@ end 'addModuleTestFiles'
 // testFilesOf are the files of tests of the module at dir that a compile of tests adds to its source files, read with files,
 // in order: those on disk and those held there, each once, as a held file is the disk file at its path; and none where the
 // files are the whole program, whose discovery lists the files of tests it holds among its source files (listMemory).
-function testFilesOf(dir String, files SourceFiles, includesManual bool) returns ast.StringList
+function testFilesOf(dir String, files SourceFiles, includesManual bool, mutates errs diag.ErrorList) returns ast.StringList
 	return match files.mode 'mode'
 		whole gives ast.StringList.create(0)
-		overDisk gives testFilesOverDisk(dir, memory: files.files, includesManual: includesManual)
+		overDisk gives testFilesOverDisk(dir, memory: files.files, includesManual: includesManual, errs: errs)
 	end 'mode'
 end 'testFilesOf'
 
-function testFilesOverDisk(dir String, memory SourceFileList, includesManual bool) returns ast.StringList
-	var found = DirectoryListing.of(dir).testFiles(includesManual)
+function testFilesOverDisk(dir String, memory SourceFileList, includesManual bool, mutates errs diag.ErrorList) returns ast.StringList
+	var found as ast.StringList
+	match consumes listingOrRefused(DirectoryListing.of(dir), errs: errs) 'listed'
+		some(listing) then found = listing.testFiles(includesManual)
+		none then return ast.StringList.create(0)
+	end 'listed'
+	var places = Places.new()
 	for held in memory 'held'
 		let tested = endsWithMaxtest(held.path) and (includesManual or not isManualTestFile(held.path))
-		if tested and samePath(parentDir(held.path), b: dir) and not holdsPath(found, path: held.path) then found.push(held.path.clone())
+		if tested and places.samePlace(parentDir(held.path), b: dir) and not places.holdsPlace(found, path: held.path) then found.push(held.path.clone())
 	end 'held'
 	found.sort()
 	return found

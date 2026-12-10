@@ -296,8 +296,8 @@ type TestSubject
 
 	// testFiles are the files of tests the subject holds: its file, or those under its directory, the manual ones with
 	// includesManual.
-	function testFiles(includesManual bool) returns ast.StringList
-		if not isFile() then return project.testFilesUnder(dir, includesManual: includesManual)
+	function testFiles(includesManual bool, mutates errs diag.ErrorList) returns ast.StringList
+		if not isFile() then return project.testFilesUnder(dir, includesManual: includesManual, errs: errs)
 		var files = ast.StringList.create(0)
 		files.push(file.clone())
 		return files
@@ -515,8 +515,12 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 		end 'parts'
 		if not named then return refuseTestRun("`--filter={value}` names no pattern")
 	end 'values'
+	var walkErrs = diag.ErrorList.create(0)
+	let walked = subject.testFiles(flags.includesManual or flags.compilesOnly, errs: walkErrs)
+	let manual = manualLeftOut(subject, includesManual: flags.includesManual, errs: walkErrs)
+	if walkErrs.count() > 0 then return unparsedExit(walkErrs)
 	var others = ProjectTestsList.create(0)
-	let files = ownTests(subject, walked: subject.testFiles(flags.includesManual or flags.compilesOnly), home: options.home, others: others)
+	let files = ownTests(subject, walked: walked, home: options.home, others: others)
 	if others.count() > 0 and not flags.listOnly then return refuseOtherProjects(subject, others: others)
 	var discovery as Discovery
 	match consumes discoverTests(files, target: options.target, debugStream: options.debugStream) 'discovered'
@@ -560,7 +564,7 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 		print("ok: {total} tests of {subject.dir}{subject.file} compiled for {options.target.name()}\n")
 		return 0
 	end 'compileOnly'
-	return runBuiltTests(exe, root: subject.root, groups: discovery.groups, selected: selected, leftOut: leftOut, flags: flags, color: color, compileMs: Clock.elapsedMs(compileStarted) as Count, manual: manualLeftOut(subject, includesManual: flags.includesManual), pins: HashPins.forRun())
+	return runBuiltTests(exe, root: subject.root, groups: discovery.groups, selected: selected, leftOut: leftOut, flags: flags, color: color, compileMs: Clock.elapsedMs(compileStarted) as Count, manual: manual, pins: HashPins.forRun())
 end 'runSubject'
 
 // admitted is whether the lowered patterns select the test of the name in the file shown so, every test when there are none;
@@ -978,7 +982,12 @@ function buildTestBinary(subject TestSubject, groups TestGroups, options Options
 		return Option.none
 	end 'noMarker'
 	let staged = project.joinPath(buildRoot, name: stagedTreeDirName)
-	let problem = stageTests(subject, groups: groups, staged: staged, flags: flags)
+	var walkErrs = diag.ErrorList.create(0)
+	let problem = stageTests(subject, groups: groups, staged: staged, flags: flags, errs: walkErrs)
+	if walkErrs.count() > 0 'unlisted'
+		_ = report(walkErrs)
+		return Option.none
+	end 'unlisted'
 	if problem.isSome() 'refused'
 		_ = refuseTestRun(problem.unwrap())
 		return Option.none
@@ -1047,8 +1056,9 @@ end 'writeStagedFile'
 
 // stageTests writes the staged tree at staged, emptied first: a copy of every source file of the subject's project, at its
 // path from the project's root, the subject's files of tests each with its group's dispatcher appended, and
-// the entry beside the copy of the subject's own files. It is the problem that stopped it, or none.
-function stageTests(subject TestSubject, groups TestGroups, staged String, flags TestFlags) returns Option with String
+// the entry beside the copy of the subject's own files. It is the problem that stopped it, or none, errs naming a directory
+// of the subject's project that cannot be listed.
+function stageTests(subject TestSubject, groups TestGroups, staged String, flags TestFlags, mutates errs diag.ErrorList) returns Option with String
 	let stagedPath = try FilePath.from(staged) otherwise return Option.some("could not create the staging directory {staged}")
 	if not Directory.create(stagedPath) then return Option.some("could not create the staging directory {staged}")
 	let stuck = Directory.removeContents(stagedPath, waitForBusy: WaitDeadline.within(project.afterRunWaitMs))
@@ -1062,11 +1072,14 @@ function stageTests(subject TestSubject, groups TestGroups, staged String, flags
 	let base = subject.dir.clone() if not subject.isFile() else project.parentDir(subject.file)
 	let root = subject.root.clone()
 	let given = subject.file.clone() if subject.isFile() else subject.dir.clone()
-	for source in project.sourceFilesUnder(root, given: given) 'sources'
+	let sources = project.sourceFilesUnder(root, given: given, errs: errs)
+	let testFiles = subject.testFiles(true, errs: errs)
+	if errs.count() > 0 then return Option.none
+	for source in sources 'sources'
 		let problem = stageFile(project.absolutePath(source), root: root, staged: staged, appended: "")
 		if problem.isSome() then return problem
 	end 'sources'
-	for file in subject.testFiles(true) 'tests'
+	for file in testFiles 'tests'
 		var appended = ""
 		for group in groups 'groups'
 			if group.file == file then appended = fileDispatcherSource(group)
@@ -2048,9 +2061,9 @@ end 'runBuiltTests'
 
 // manualLeftOut is minimaxon's own line under the summary of a run of a directory's tests that names the files of tests run by
 // hand (project.isManualTestFile) that it left out, or nothing when it left none: maxon has no such files.
-function manualLeftOut(subject TestSubject, includesManual bool) returns String
+function manualLeftOut(subject TestSubject, includesManual bool, mutates errs diag.ErrorList) returns String
 	if includesManual or subject.isFile() then return ""
-	let files = project.manualTestFilesUnder(subject.dir)
+	let files = project.manualTestFilesUnder(subject.dir, errs: errs)
 	if files.count() == 0 then return ""
 	var names = ast.StringList.create(0)
 	for file in files 'each'

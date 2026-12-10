@@ -15,6 +15,14 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- A project's walk claims each directory and file once, by its physical path through every symbolic link and junction. A
+  link inside the project to a directory the walk reaches anyway (a sibling, or a directory above the link) is refused with
+  `E1907` at the link, where its modules compiled twice or, for a link above it, the walk did not end. A directory that cannot
+  be listed, and a link whose target is gone, are refused with `E1908`, naming the reason, where the walk read them as empty
+  and compiled without them; a dangling link with a `.maxon` name, which was `E1904` when its file was read, is `E1908` at the
+  walk. `fmt`, `rewrite`, `fix` and `corpus` of a directory walk the same way.
+  Fix: remove the link, or repoint it outside the project; make the directory readable; or move it under a name the walk
+  leaves out (one starting with `.`, `bin` or `obj`).
 - `Iface.handle with X` is the handle at `Iface with X`, its `with` judged as every written `with` is, and so is the `with`
   after a send's error, `Sink.take.sendError with X`. On an interface that declares no `uses`, and after a send's error, the
   argument compiled and was ignored; it is now `E2055`. A count other than the interface's associated types is `E2056`, and the
