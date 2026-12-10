@@ -242,33 +242,23 @@ type NistCurve implements CombPoints
 	// P-256 has arithmetic of its own (P256.maxon), whose fields keep their moduli as constants.
 	let ownArithmetic as bool
 
-	static function squaredOf(curve EcdsaCurve) returns CombModuli
-		let parameters = NistParameters.of(curve)
-		return CombModuli.create(nistModulus(parameters.primeHex).computeSquared(), order: nistModulus(parameters.orderHex).computeSquared())
-	end 'squaredOf'
+	// make is the literal factory that the curves' constants (nistCurve) are made of, so that each is laid out as data.
+	static function make(consumes primeField MontgomeryModulus, consumes scalarField MontgomeryModulus, consumes primeSquared WorkspaceLimbs, consumes orderSquared WorkspaceLimbs, consumes b WorkspaceLimbs, consumes generator NistAffinePoint, scalarBytes NistScalarBytes, hash sha2.HashAlgorithm, cache CombCurve, consumes comb FixedBaseComb, ownArithmetic bool) returns NistCurve
+		return Self{primeField: primeField, scalarField: scalarField, primeSquared: primeSquared, orderSquared: orderSquared, b: b, generator: generator, scalarBytes: scalarBytes, hash: hash, cache: cache, comb: comb, ownArithmetic: ownArithmetic}
+	end 'make'
 
-	export static function of(curve EcdsaCurve) returns NistCurve
-		let ownArithmetic = match curve 'own'
-			p256 gives true
-			p384 gives false
-		end 'own'
-		let squared = CombModuli.create(zeroLimbs(0), order: zeroLimbs(0)) if ownArithmetic else combModuli(NistParameters.of(curve).cache)
-		return made(curve, ownArithmetic: ownArithmetic, squared: squared)
-	end 'of'
-
-	// genericOf is the curve on the generic field of 32-bit limbs, its moduli computed, which P-384 uses and P-256 did: the
-	// reference that the test of P-256's own verification holds it to (p256VerifyDigest).
-	static function genericOf(curve EcdsaCurve) returns NistCurve
-		let parameters = NistParameters.of(curve)
-		return made(curve, ownArithmetic: false, squared: CombModuli.create(nistModulus(parameters.primeHex).computeSquared(), order: nistModulus(parameters.orderHex).computeSquared()))
-	end 'genericOf'
-
-	static function made(curve EcdsaCurve, ownArithmetic bool, squared CombModuli) returns NistCurve
+	// built computes the curve from its parameters, on P-256's own arithmetic or on the generic field of 32-bit limbs that
+	// P-384 uses: the generation of the curves' tables writes it as nistCurve's constants, and the test of P-256's own
+	// verification holds P-256 to its generic twin (p256VerifyDigest).
+	static function built(curve EcdsaCurve, ownArithmetic bool) returns NistCurve
 		let parameters = NistParameters.of(curve)
 		let primeField = nistModulus(parameters.primeHex)
+		let scalarField = nistModulus(parameters.orderHex)
+		let primeSquared = primeField.computeSquared()
+		let orderSquared = scalarField.computeSquared()
 		let comb = FixedBaseComb.create(primeField.slots, pointSlots: nistCoordinates, chunkCount: primeField.slots.limbCount)
-		return NistCurve{primeField: primeField, scalarField: nistModulus(parameters.orderHex), primeSquared: squared.prime.clone(), orderSquared: squared.order.clone(), b: nistLimbsFromHex(parameters.bHex), generator: (nistLimbsFromHex(parameters.gxHex), nistLimbsFromHex(parameters.gyHex)), scalarBytes: parameters.scalarBytes, hash: parameters.hash, cache: parameters.cache, comb: comb, ownArithmetic: ownArithmetic}
-	end 'made'
+		return make(primeField, scalarField: scalarField, primeSquared: primeSquared, orderSquared: orderSquared, b: nistLimbsFromHex(parameters.bHex), generator: (nistLimbsFromHex(parameters.gxHex), nistLimbsFromHex(parameters.gyHex)), scalarBytes: parameters.scalarBytes, hash: parameters.hash, cache: parameters.cache, comb: comb, ownArithmetic: ownArithmetic)
+	end 'built'
 
 	function tableAt(term Count) returns Count
 		return try nistTableSlot + term * self.comb.tableSlots() otherwise panic("out of range")
@@ -502,7 +492,7 @@ type NistCurve implements CombPoints
 end 'NistCurve'
 
 export function nistPublicKey(curve EcdsaCurve, privateKey ByteArray) returns ByteArray throws EcdhError
-	let nist = NistCurve.of(curve)
+	let nist = nistCurve(curve)
 	let d = try nist.decodeScalar(privateKey) otherwise throw EcdhError.invalidPrivateKey
 	return nist.encodePoint(nist.multiplyGenerator(d))
 end 'nistPublicKey'
@@ -522,7 +512,7 @@ public type EcdhP256
 
 	/// The 32-byte x-coordinate of `d · Q` for a private key `d` and a validated uncompressed peer point `Q`.
 	public static function sharedSecret(privateKey ByteArray, peerPublicKey ByteArray) returns ByteArray throws EcdhError
-		let curve = NistCurve.of(EcdsaCurve.p256)
+		let curve = nistCurve(EcdsaCurve.p256)
 		let d = try curve.decodeScalar(privateKey) otherwise throw EcdhError.invalidPrivateKey
 		let q = try curve.decodePoint(peerPublicKey) otherwise throw EcdhError.invalidPublicKey
 		let (x, _) = curve.multiplyAffine(d, point: q)
@@ -546,7 +536,7 @@ end 'EcdsaError'
 public type Ecdsa
 	/// Whether the strict-DER `signature` is valid for `message` under the uncompressed point `publicKey`.
 	public static function verify(curve EcdsaCurve, publicKey ByteArray, message ByteArray, signature ByteArray) returns bool throws EcdsaError
-		let nist = NistCurve.of(curve)
+		let nist = nistCurve(curve)
 		let q = try nist.decodePoint(publicKey) otherwise throw EcdsaError.invalidPublicKey
 		let (r, s) = try nistParseSignature(signature) otherwise throw EcdsaError.invalidSignatureEncoding
 		return nist.verifies(q, message: message, rContent: r, sContent: s)
@@ -562,7 +552,7 @@ end 'EcdsaSignError'
 public type EcdsaP256
 	/// The DER signature of `message` under a 32-byte private key, with the RFC 6979 nonce over HMAC-SHA-256.
 	public static function sign(privateKey ByteArray, message ByteArray) returns ByteArray throws EcdsaSignError
-		return try NistCurve.of(EcdsaCurve.p256).sign(privateKey, message: message)
+		return try nistCurve(EcdsaCurve.p256).sign(privateKey, message: message)
 	end 'sign'
 end 'EcdsaP256'
 
@@ -571,7 +561,7 @@ public type EcdsaP384
 	/// The DER signature of `message` under a 48-byte private key, with the RFC 6979 nonce over
 	/// HMAC-SHA-384.
 	public static function sign(privateKey ByteArray, message ByteArray) returns ByteArray throws EcdsaSignError
-		return try NistCurve.of(EcdsaCurve.p384).sign(privateKey, message: message)
+		return try nistCurve(EcdsaCurve.p384).sign(privateKey, message: message)
 	end 'sign'
 end 'EcdsaP384'
 
@@ -593,7 +583,7 @@ end 'p256ReferenceFieldApply'
 // p256VerifyDigest is Ecdsa.verify on P-256 for a 32-byte digest in place of the message, by P-256's own arithmetic, or with
 // reference by the generic field and the interleaved comb, for the test that holds the one to the other (tests/library).
 export function p256VerifyDigest(reference bool, publicKey ByteArray, digest ByteArray, signature ByteArray) returns bool
-	let curve = NistCurve.genericOf(EcdsaCurve.p256) if reference else NistCurve.of(EcdsaCurve.p256)
+	let curve = NistCurve.built(EcdsaCurve.p256, ownArithmetic: false) if reference else nistCurve(EcdsaCurve.p256)
 	let q = try curve.decodePoint(publicKey) otherwise return false
 	let (r, s) = try nistParseSignature(signature) otherwise return false
 	return curve.verifiesDigest(q, hashed: nistLimbsFromBytes(digest, start: 0, count: p256ScalarBytes), rContent: r, sContent: s)
