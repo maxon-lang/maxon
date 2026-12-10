@@ -39,7 +39,7 @@ typealias FieldTypes = Array with (Option with Count)
 // type.
 type RType
 	var kind as Kind
-	var module as String
+	var module as Option with String
 	var name as String
 	var width as Width
 	var read as ReadMode
@@ -49,24 +49,32 @@ type RType
 	var keys as Option with Count
 
 	static function scalar(consumes name String, width Width, read ReadMode) returns RType
-		return RType{kind: Kind.scalarKind, module: "", name: name, width: width, read: read, elem: 0, args: TypeIDs.create(0), decl: Option.none, keys: Option.none}
+		return RType{kind: Kind.scalarKind, module: Option.none, name: name, width: width, read: read, elem: 0, args: TypeIDs.create(0), decl: Option.none, keys: Option.none}
 	end 'scalar'
 
 	static function of(kind Kind, elem Count) returns RType
-		return RType{kind: kind, module: "", name: "", width: 0, read: ReadMode.wordRead, elem: elem, args: TypeIDs.create(0), decl: Option.none, keys: Option.none}
+		return RType{kind: kind, module: Option.none, name: "", width: 0, read: ReadMode.wordRead, elem: elem, args: TypeIDs.create(0), decl: Option.none, keys: Option.none}
 	end 'of'
 
 	static function named(kind Kind, consumes module String, consumes name String, consumes args TypeIDs, decl Count, width Width) returns RType
-		return RType{kind: kind, module: module, name: name, width: width, read: ReadMode.wordRead, elem: 0, args: args, decl: Option.some(decl), keys: Option.none}
+		return RType{kind: kind, module: Option.some(module), name: name, width: width, read: ReadMode.wordRead, elem: 0, args: args, decl: Option.some(decl), keys: Option.none}
 	end 'named'
 
 	// renamed is a scalar named by an alias.
-	function renamed(owner String, label String) returns RType
+	function renamed(owner Option with String, label String) returns RType
 		var r = self.clone()
 		r.module = owner.clone()
 		r.name = label.clone()
 		return r
 	end 'renamed'
+
+	// qualifier is how module home names the type's module, empty for a type of no module.
+	function qualifier(home String) returns String
+		return match module 'module'
+			some(m) gives qual(m, home: home)
+			none gives ""
+		end 'module'
+	end 'qualifier'
 
 	// declaration is the place of the declaration of a record, a union or an enum, which each of them has.
 	function declaration() returns Count
@@ -85,7 +93,7 @@ type RType
 
 	// link is how a digest names a value of the type: a FuncID or a TypeID of ast by its link name, anything else by itself.
 	function link() returns Link
-		if kind != Kind.scalarKind or module != linkModule then return Link.byValue
+		if kind != Kind.scalarKind or not tsv.holds(module, text: linkModule) then return Link.byValue
 		if name == "FuncID" then return Link.byFunctionName
 		if name == "TypeID" then return Link.byTypeName
 		return Link.byValue

@@ -90,7 +90,7 @@ end 'isVector'
 // hasConvention is whether a target has a convention of a role on a system.
 function hasConvention(t Target, role Role, system String) returns bool
 	for c in t.conventions 'conventions'
-		if c.role == role and c.system == system then return true
+		if c.role == role and tsv.holds(c.system, text: system) then return true
 	end 'conventions'
 	return false
 end 'hasConvention'
@@ -136,13 +136,14 @@ function checkConvention(t Target, c Convention, reserved RegBits, all RegBits) 
 	let lost = try mask(t, names: c.callerSaved)
 	let none = 0 as RegBits
 	if (kept and lost) != none or (kept and reserved) != none or (lost and reserved) != none or (kept or lost or reserved) != all then throw CheckError.notSplit(t.name.clone(), prefix: c.prefix.clone())
-	if c.number != "" 'number'
-		let m = try maskOf(t, name: c.number)
-		if (m and lost) == none or c.args.contains(c.number) or c.floatArgs.count() > 0 then throw CheckError.numberRegister(t.name.clone(), prefix: c.prefix.clone())
+	if c.number.isSome() 'number'
+		let number = tsv.held(c.number, what: "number register")
+		let m = try maskOf(t, name: number)
+		if (m and lost) == none or c.args.contains(number) or c.floatArgs.count() > 0 then throw CheckError.numberRegister(t.name.clone(), prefix: c.prefix.clone())
 	end 'number'
-	if (c.floatArgs.count() == 0) != (c.floatResult == "") then throw CheckError.floatResult(t.name.clone(), prefix: c.prefix.clone())
+	if (c.floatArgs.count() == 0) == c.floatResult.isSome() then throw CheckError.floatResult(t.name.clone(), prefix: c.prefix.clone())
 	var floats = c.floatArgs.clone()
-	if c.floatResult != "" then floats.push(c.floatResult.clone())
+	pushHeld(floats, o: c.floatResult)
 	for name in floats 'floats'
 		if not (try isVector(t, name: name)) then throw CheckError.notVector(t.name.clone(), prefix: c.prefix.clone(), name: name.clone())
 	end 'floats'
@@ -151,13 +152,26 @@ function checkConvention(t Target, c Convention, reserved RegBits, all RegBits) 
 		moved.push(name.clone())
 	end 'floatArgs'
 	moved.push(c.result.clone())
-	if c.floatResult != "" then moved.push(c.floatResult.clone())
-	if c.error != "" then moved.push(c.error.clone())
-	if c.secondResult != "" then moved.push(c.secondResult.clone())
+	pushHeld(moved, o: c.floatResult)
+	pushHeld(moved, o: c.error)
+	pushHeld(moved, o: c.secondResult)
 	for name in moved 'moved'
 		let m = try maskOf(t, name: name)
 		if (m and lost) == none then throw CheckError.notCallerSaved(t.name.clone(), prefix: c.prefix.clone(), name: name.clone())
 	end 'moved'
-	if c.secondResult != "" and (c.secondResult == c.result or c.secondResult == c.error) then throw CheckError.secondResult(t.name.clone(), prefix: c.prefix.clone())
-	if c.error != "" and (c.error == c.result or c.args.contains(c.error)) then throw CheckError.errorFlag(t.name.clone(), prefix: c.prefix.clone())
+	if c.secondResult.isSome() 'second'
+		let second = tsv.held(c.secondResult, what: "second result register")
+		if second == c.result or tsv.holds(c.error, text: second) then throw CheckError.secondResult(t.name.clone(), prefix: c.prefix.clone())
+	end 'second'
+	if c.error.isSome() 'error'
+		let error = tsv.held(c.error, what: "error flag register")
+		if error == c.result or c.args.contains(error) then throw CheckError.errorFlag(t.name.clone(), prefix: c.prefix.clone())
+	end 'error'
 end 'checkConvention'
+
+function pushHeld(mutates names StringArray, o Option with String)
+	match o 'o'
+		some(name) then names.push(name.clone())
+		none then return
+	end 'o'
+end 'pushHeld'

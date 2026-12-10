@@ -146,7 +146,7 @@ export type Gen
 		if t.startsWith(arrayWith) 'array'
 			let e = try resolve(module, text: tail(t, at: arrayWith.byteLength()), subst: subst, place: place)
 			let et = ty(e)
-			if et.kind == Kind.scalarKind and et.module == "" and et.name == "Byte" then return add(RType.of(Kind.bytesKind, elem: 0))
+			if et.kind == Kind.scalarKind and not et.module.isSome() and et.name == "Byte" then return add(RType.of(Kind.bytesKind, elem: 0))
 			return add(RType.of(Kind.arrayKind, elem: e))
 		end 'array'
 		if t.startsWith("int(") or t.startsWith("bits(") then return add(try rangeType(t, place: place))
@@ -175,7 +175,7 @@ export type Gen
 			if name == "FullRangeInt" then return add(RType.scalar("FullRangeInt", width: 8, read: ReadMode.signedRead))
 			if name == "Byte" then return add(RType.scalar("Byte", width: 1, read: ReadMode.checkedRead))
 			match builtinWordPattern(name) 'word'
-				some(pattern) then return add((try rangeType(pattern, place: place)).renamed("", label: name))
+				some(pattern) then return add((try rangeType(pattern, place: place)).renamed(Option.none, label: name))
 				none then break
 			end 'word'
 			throw Problem.unstorable(place.clone(), ty: t.clone())
@@ -196,7 +196,7 @@ export type Gen
 		if decl.kind == DeclKind.aliasDecl 'alias'
 			let t = try resolve(decl.module, text: decl.target, subst: Subst.create(), place: "{place} (typealias {decl.module}.{decl.name})")
 			let rt = ty(t)
-			if rt.kind == Kind.scalarKind then return add(rt.renamed(decl.module, label: decl.name))
+			if rt.kind == Kind.scalarKind then return add(rt.renamed(Option.some(decl.module.clone()), label: decl.name))
 			return t
 		end 'alias'
 		if decl.kind == DeclKind.recordDecl 'record'
@@ -235,7 +235,7 @@ export type Gen
 	end 'render'
 
 	function renderNamed(rt RType, home String) returns String
-		var s = "{qual(rt.module, home: home)}{rt.name}"
+		var s = "{rt.qualifier(home)}{rt.name}"
 		if rt.args.count() == 0 then return s
 		var parts = StringArray.create(0)
 		for a in rt.args 'args'
@@ -246,14 +246,14 @@ export type Gen
 
 	function renderScalar(rt RType, home String) returns String
 		if rt.name == "" then panic("cache: a range with no name has no text")
-		return "{qual(rt.module, home: home)}{rt.name}"
+		return "{rt.qualifier(home)}{rt.name}"
 	end 'renderScalar'
 
 	// mangle is the part of the names of t's functions after store, load and digest, in module home.
 	function mangle(t Count, home String) returns String
 		let rt = ty(t)
 		return match rt.kind 'kind'
-			scalarKind gives "{qualified(rt.module, home: home)}{output.upperFirst(rt.name)}"
+			scalarKind gives "{qualified(rt, home: home)}{output.upperFirst(rt.name)}"
 			boolKind gives "Bool"
 			stringKind gives "String"
 			bytesKind gives "Bytes"
@@ -276,7 +276,7 @@ export type Gen
 	end 'mangleKeys'
 
 	function mangleNamed(rt RType, home String) returns String
-		var s = "{qualified(rt.module, home: home)}{rt.name}"
+		var s = "{qualified(rt, home: home)}{rt.name}"
 		for (i, a) in rt.args.enumerated() 'args'
 			let joiner = "Of" if i == 0 else "And"
 			s = "{s}{joiner}{mangle(a, home: home)}"
@@ -289,33 +289,37 @@ export type Gen
 	// parts; an array's or a map's, which another module may store as well, the one that needs it.
 	function host(t Count, from String) returns String
 		let rt = ty(t)
-		if rt.kind == Kind.recordKind or rt.kind == Kind.unionKind 'own'
-			var h = rt.module.clone()
-			for a in rt.args 'args'
-				let ah = partHost(a)
-				if ah != "" and layerOf(ah) > layerOf(h) then h = ah
-			end 'args'
-			return h
-		end 'own'
+		if rt.kind == Kind.recordKind or rt.kind == Kind.unionKind then return ownHost(rt)
 		if rt.kind == Kind.arrayKind or rt.kind == Kind.intMapKind or rt.kind == Kind.stringMapKind then return from.clone()
 		panic("cache: a type with no functions of its own")
 	end 'host'
 
+	function ownHost(rt RType) returns String
+		var h = tsv.held(rt.module, what: "module of a record or a union")
+		for a in rt.args 'args'
+			let part = partHost(a)
+			if not part.isSome() then continue 'args'
+			let ah = tsv.held(part, what: "host of a part")
+			if layerOf(ah) > layerOf(h) then h = ah
+		end 'args'
+		return h
+	end 'ownHost'
+
 	// partHost is the module a part of an instance belongs to, or none for a part every module may name.
-	function partHost(t Count) returns String
+	function partHost(t Count) returns Option with String
 		let rt = ty(t)
 		return match rt.kind 'kind'
 			scalarKind or
 			enumKind gives rt.module.clone()
 			boolKind or
 			stringKind or
-			bytesKind gives ""
+			bytesKind gives Option.none
 			arrayKind or
 			frozenKind or
 			intMapKind or
 			stringMapKind gives partHost(rt.elem)
 			recordKind or
-			unionKind gives host(t, from: "")
+			unionKind gives Option.some(ownHost(rt))
 		end 'kind'
 	end 'partHost'
 
@@ -351,7 +355,7 @@ export type Gen
 	// values, by signed (the call that gives it by its bits).
 	function scalarRead(rt RType, name String, read String, signed String) returns String
 		return match rt.read 'read'
-			wordRead gives "{read} as Count" if rt.name == "Count" and rt.module == "" else "{read} as {name}"
+			wordRead gives "{read} as Count" if rt.name == "Count" and not rt.module.isSome() else "{read} as {name}"
 			signedRead gives "{read} as {name}"
 			checkedRead gives "try ({read} as {name}) otherwise panic(\"cache: a stored {name} is out of its range\")"
 			signedCheckedRead gives "try ({signed} as {name}) otherwise panic(\"cache: a stored {name} is out of its range\")"
@@ -609,7 +613,7 @@ export type Gen
 			b = "{b}end '{caseStore}'\n\n"
 		end 'caseStores'
 		b = "{b}{exp}function {load}(mutates r {reader}) returns {typeText}\n\tlet tag = r.word{tagBits}()\n"
-		let cons = "{qual(rt.module, home: home)}{rt.name}"
+		let cons = "{rt.qualifier(home)}{rt.name}"
 		for (i, c) in d.cases.enumerated() 'loads'
 			b = "{b}\tif tag == {i} '{c.name}'\n"
 			if c.payload.count() == 0 'bare'
@@ -648,13 +652,13 @@ end 'builtinWordPattern'
 
 // qual is how module home names a declaration of module.
 function qual(module String, home String) returns String
-	if module == "" or module == home then return ""
+	if module == home then return ""
 	return "{module}."
 end 'qual'
 
-// qualified is qual as a part of a function's name: the module's name with its first letter upper case.
-function qualified(module String, home String) returns String
-	return output.upperFirst(qual(module, home: home).replace(".", with: ""))
+// qualified is a type's qualifier as a part of a function's name: its module's name with its first letter upper case.
+function qualified(rt RType, home String) returns String
+	return output.upperFirst(rt.qualifier(home).replace(".", with: ""))
 end 'qualified'
 
 // paren wraps a type that is an instance, so that it can stand as the argument of another.

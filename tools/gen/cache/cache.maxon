@@ -169,6 +169,9 @@ type Table
 	end 'new'
 end 'Table'
 
+// LayerFiles are the code of each layer's file, in the order of the layers, none for a layer that stores no type.
+typealias LayerFiles = Array with Option with String
+
 // run is the file of every layer that stores a type, once the file of each that stores none is deleted.
 export function run() returns output.Outputs throws CacheError
 	let src = try output.readText(tablePath) otherwise (error) 'unread'
@@ -189,8 +192,8 @@ export function run() returns output.Outputs throws CacheError
 	for (i, m) in layers().enumerated() 'layers'
 		let code = try files.get(i) otherwise panic("cache: a layer with no file")
 		let path = "maxon-bin/{m}/{outputName}"
-		if code != "" 'written'
-			outs.push(output.Output.make(path, code: code.clone()))
+		if code.isSome() 'written'
+			outs.push(output.Output.make(path, code: tsv.held(code, what: "file of a layer")))
 			continue 'layers'
 		end 'written'
 		let at = try FilePath.from(path) otherwise panic("cache: {path} is not a path")
@@ -246,7 +249,7 @@ end 'fieldOf'
 
 extension Gen
 	// run makes the functions of the roots and the digests and of every type they reach, and gives each layer's file.
-	function run(mutates self) returns StringArray throws CacheError
+	function run(mutates self) returns LayerFiles throws CacheError
 		try readFieldRows() otherwise (problem) 'rows'
 			throw CacheError.problem(problem)
 		end 'rows'
@@ -272,7 +275,7 @@ extension Gen
 			sorted.sort()
 			throw CacheError.problems(sorted)
 		end 'refused'
-		var files = StringArray.create(0)
+		var files = LayerFiles.create(0)
 		for m in layers() 'layers'
 			var names = StringArray.create(0)
 			var places = SpecIndex.create()
@@ -283,7 +286,7 @@ extension Gen
 				places.upsert(name, value: i as Count)
 			end 'specs'
 			if names.count() == 0 'none'
-				files.push("")
+				files.push(Option.none)
 				continue 'layers'
 			end 'none'
 			names.sort()
@@ -293,7 +296,7 @@ extension Gen
 				let functions = try body(at) otherwise panic("cache: the functions of a spec are refused, which the queue wrote")
 				b = "{b}\n{functions}"
 			end 'names'
-			files.push(b)
+			files.push(Option.some(b))
 		end 'layers'
 		return files
 	end 'run'

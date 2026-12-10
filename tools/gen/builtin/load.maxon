@@ -141,7 +141,7 @@ export type EntryCall
 		for (i, p) in r.params.enumerated() 'params'
 			if p.ty.name == filePathName then paths = try paths + ((1 as Count) shl (i as Count)) otherwise panic("builtin: more parameters than the bits of a Count")
 		end 'params'
-		let path = r.result.name == filePathName or (r.result.name == selfName and holds(r.row.owner, text: filePathName))
+		let path = r.result.name == filePathName or (r.result.name == selfName and tsv.holds(r.row.owner, text: filePathName))
 		return EntryCall{hasResult: r.row.result.isSome(), givesPath: path, paths: paths, receives: r.row.owner.isSome() and not r.row.isStatic, fails: r.row.thrown.isSome()}
 	end 'ofRow'
 
@@ -203,8 +203,8 @@ end 'textOr'
 function sameLowering(a Fn, b Fn) returns bool
 	let f = a.row.clone()
 	let g = b.row.clone()
-	let sameEntry = sameText(f.entry, b: g.entry) and (not f.entry.isSome() or EntryCall.ofRow(a).same(EntryCall.ofRow(b)))
-	return sameEntry and sameText(f.lower, b: g.lower) and sortedFacts(f).joined(separator: wordSeparator) == sortedFacts(g).joined(separator: wordSeparator) and f.checked == g.checked and f.ownsOperands == g.ownsOperands and f.runtimeOnly == g.runtimeOnly and f.mayOverlap == g.mayOverlap and f.needsAvx2 == g.needsAvx2
+	let sameEntry = tsv.sameText(f.entry, b: g.entry) and (not f.entry.isSome() or EntryCall.ofRow(a).same(EntryCall.ofRow(b)))
+	return sameEntry and tsv.sameText(f.lower, b: g.lower) and sortedFacts(f).joined(separator: wordSeparator) == sortedFacts(g).joined(separator: wordSeparator) and f.checked == g.checked and f.ownsOperands == g.ownsOperands and f.runtimeOnly == g.runtimeOnly and f.mayOverlap == g.mayOverlap and f.needsAvx2 == g.needsAvx2
 end 'sameLowering'
 
 // Said is what the rows of an intrinsic read so far say of its columns, a column none where none of them says it, and whether
@@ -434,7 +434,7 @@ end 'keyedParam'
 // rawCalls is whether owner is a record of the table whose static functions are raw intrinsics, never for a free function.
 function rawCalls(t Types, owner Option with String) returns bool
 	for r in t.records 'records'
-		if holds(owner, text: r.key) then return r.rawCalls
+		if tsv.holds(owner, text: r.key) then return r.rawCalls
 	end 'records'
 	return false
 end 'rawCalls'
@@ -538,7 +538,7 @@ function loadRow(types Types, f FunctionRow, mutates names NameSet, runtime Runt
 	end 'result'
 	var r = Fn.make(f, params: params, result: result)
 	if f.generic.isSome() 'generic'
-		if method and (f.isStatic or isPrimOwner(f.owner) or not types.builtins.containsWhere(function(b BuiltinType) gives holds(f.owner, text: b.key))) then throw FnError.ownGeneric(key)
+		if method and (f.isStatic or isPrimOwner(f.owner) or not types.builtins.containsWhere(function(b BuiltinType) gives tsv.holds(f.owner, text: b.key))) then throw FnError.ownGeneric(key)
 		let parts = Cut.of(f.generic.clone().unwrap(), separator: wordSeparator)
 		if parts.after.isSome() and not types.capabilities.contains(parts.rest()) then throw FnError.noCapability(key, bound: parts.rest())
 		r.generic = Option.some(OwnParam.make(parts.before.clone(), bound: parts.after.clone()))
@@ -707,7 +707,7 @@ function checkEntry(f Fn, key String, runtime RuntimeTable) throws FnError
 	let entry = row.entry.clone().unwrap()
 	if row.lower.isSome() then throw FnError.lowerEntry(key.clone(), lower: row.lower.clone().unwrap())
 	if row.ownsOperands then throw FnError.entryLowering(key.clone())
-	if row.spans.isSome() and not holds(row.spans, text: entry) then throw FnError.entrySpans(key.clone(), entry: entry.clone(), spans: row.spans.clone().unwrap())
+	if row.spans.isSome() and not tsv.holds(row.spans, text: entry) then throw FnError.entrySpans(key.clone(), entry: entry.clone(), spans: row.spans.clone().unwrap())
 	if row.receiver.isSome() then throw FnError.entryReceiver(key.clone(), receiver: row.receiver.clone().unwrap())
 	if not isCallEntry(runtime, name: entry) then throw FnError.entryNoEntry(key.clone(), entry: entry)
 end 'checkEntry'
@@ -781,7 +781,7 @@ function checkFamilyAccess(built Built) throws FnError
 	for f in built.fns 'twins'
 		if not f.row.field.isSome() then continue 'twins'
 		for checked in built.fns 'checked'
-			if sameText(checked.row.proven, b: f.row.field) and not twins.contains(f.row.intrinsic) then twins.push(f.row.intrinsic.clone())
+			if tsv.sameText(checked.row.proven, b: f.row.field) and not twins.contains(f.row.intrinsic) then twins.push(f.row.intrinsic.clone())
 		end 'checked'
 	end 'twins'
 	for each in built.intrinsics 'intrinsics'
@@ -807,7 +807,7 @@ end 'isCallEntry'
 
 // mergeColumn is what the rows of an intrinsic say of a column after one more of them: the rows that say it say the same.
 function mergeColumn(intrinsic String, column String, have Option with String, row Option with String) returns Option with String throws FnError
-	if not row.isSome() or sameText(have, b: row) then return have.clone()
+	if not row.isSome() or tsv.sameText(have, b: row) then return have.clone()
 	if not have.isSome() then return row.clone()
 	throw FnError.disagreeColumn(intrinsic.clone(), column: column.clone(), have: have.clone().unwrap(), row: row.clone().unwrap())
 end 'mergeColumn'
@@ -826,7 +826,7 @@ end 'mergeWidth'
 // the same indexes, since the lowering fails with a case's index and knows nothing of the row.
 function checkSharedFailure(types Types, fns Fns, f FunctionRow) throws FnError
 	for other in fns 'others'
-		if other.row.intrinsic != f.intrinsic or sameText(other.row.thrown, b: f.thrown) then continue 'others'
+		if other.row.intrinsic != f.intrinsic or tsv.sameText(other.row.thrown, b: f.thrown) then continue 'others'
 		if not f.thrown.isSome() or not other.row.thrown.isSome() then throw FnError.disagreeThrows(f.intrinsic.clone())
 		let thrownKey = f.thrown.clone().unwrap()
 		let otherKey = other.row.thrown.clone().unwrap()
@@ -856,14 +856,14 @@ function checkTwins(t Built) throws FnError
 		var twinAt as Option with Count
 		twinAt = Option.none
 		for (i, other) in t.fns.enumerated() 'twins'
-			if not holds(other.row.field, text: proven) then continue 'twins'
+			if not tsv.holds(other.row.field, text: proven) then continue 'twins'
 			if twinAt.isSome() then throw FnError.twinTwice(key, proven: proven.clone())
 			twinAt = Option.some(i as Count)
 		end 'twins'
 		if not twinAt.isSome() then throw FnError.twinNone(key, proven: proven.clone())
 		let twin = (try t.fns.get(twinAt.clone().unwrap()) otherwise panic("builtin: a twin's place is past the rows")).row.clone()
 		let c = checked.row.clone()
-		let same = twin.key() == c.key() and sameText(twin.receiver, b: c.receiver) and twin.isStatic == c.isStatic and twin.params == c.params and sameText(twin.result, b: c.result) and twin.bounds == c.bounds
+		let same = twin.key() == c.key() and tsv.sameText(twin.receiver, b: c.receiver) and twin.isStatic == c.isStatic and twin.params == c.params and tsv.sameText(twin.result, b: c.result) and twin.bounds == c.bounds
 		if not same then throw FnError.twinDiffers(key, proven: proven.clone())
 		if twin.thrown.isSome() then throw FnError.twinThrows(key, proven: proven.clone())
 		let want = t.intrinsicOf(c.intrinsic)

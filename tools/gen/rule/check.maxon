@@ -101,7 +101,7 @@ function checkRules(file String, rules Rules, tg Target, tables Tables) returns 
 		var vars = Vars.empty()
 		r.pattern = try checkMatch(r, t: r.pattern, vars: vars, root: true, tg: tg, tables: tables)
 		if tg.selects then try checkMachineNames(r, vars: vars, tg: tg)
-		if r.cond.isSome() then _ = try rewriteExpr(r, expr: held(r.cond, what: "condition"), vars: vars, locals: false, open: tg.selects)
+		if r.cond.isSome() then _ = try rewriteExpr(r, expr: tsv.held(r.cond, what: "condition"), vars: vars, locals: false, open: tg.selects)
 		if tg.selects 'machine'
 			try checkMachineResults(r, vars: vars, tg: tg, tables: tables)
 		end 'machine' else 'generic'
@@ -308,7 +308,7 @@ function checkMatch(r Rule, t Term, mutates vars Vars, root bool, tg Target, tab
 	let o = opAt(tables, i: out.op)
 	if root and o.term and not tg.selects then throw r.fail("a generic rule rewrites an instruction, and {out.name} is a terminator")
 	if (not root or out.bind.isSome()) and not o.result.isSome() then throw r.fail("{out.name} gives no register for an operand to be")
-	if out.bind.isSome() then try declare(r, vars: vars, name: held(out.bind, what: "binding"), reg: true)
+	if out.bind.isSome() then try declare(r, vars: vars, name: tsv.held(out.bind, what: "binding"), reg: true)
 	let pos = positionals(o)
 	var args = Terms.create(0)
 	for (i, given) in out.args.enumerated() 'args'
@@ -354,16 +354,16 @@ function checkGenericResult(r Rule, vars Vars, tables Tables) returns Terms thro
 		if not vars.get(res.name).reg then throw r.fail("{res.name} is no register")
 		if not matched.result.isSome() then throw r.fail("{r.pattern.name} gives no register for {res.name} to replace")
 	end 'variable' else if res.kind == TermKind.op 'op'
-		if res.bind.isSome() then throw r.fail("{held(res.bind, what: "binding")}: binds the register of the rule's own instruction, which replaces the one it rewrites")
+		if res.bind.isSome() then throw r.fail("{tsv.held(res.bind, what: "binding")}: binds the register of the rule's own instruction, which replaces the one it rewrites")
 		var made = Made.empty()
 		res = try checkResult(r, t: res, vars: vars, made: made, root: true, tables: tables)
 		var unread as Option with String
 		unread = Option.none
 		for (i, made1) in made.names.enumerated() 'made'
 			if (try made.reads.get(i) otherwise panic("rule: a made register with no count")) != 0 then continue 'made'
-			if not unread.isSome() or before(made1, b: held(unread, what: "unread register")) then unread = Option.some(made1.clone())
+			if not unread.isSome() or before(made1, b: tsv.held(unread, what: "unread register")) then unread = Option.some(made1.clone())
 		end 'made'
-		if unread.isSome() then throw r.fail("{held(unread, what: "unread register")}: binds a register in a result that nothing after it reads")
+		if unread.isSome() then throw r.fail("{tsv.held(unread, what: "unread register")}: binds a register in a result that nothing after it reads")
 		if matched.result.isSome() != opAt(tables, i: res.op).result.isSome() then throw r.fail("{r.pattern.name} and {res.name} do not both give a register")
 	end 'op' else 'other'
 		throw r.fail("a generic rule rewrites to a register of the pattern or to an instruction")
@@ -454,7 +454,7 @@ function checkResult(r Rule, t Term, vars Vars, mutates made Made, root bool, ta
 		end 'variable' else if a.kind == TermKind.op 'op'
 			a = try checkResult(r, t: a, vars: vars, made: made, root: false, tables: tables)
 			if a.bind.isSome() 'binds'
-				let bound = held(a.bind, what: "binding")
+				let bound = tsv.held(a.bind, what: "binding")
 				if vars.has(bound) then throw r.fail("{bound}: binds a register in a result that the pattern names already")
 				if made.has(bound) then throw r.fail("{bound}: binds two registers in a result")
 				made.add(bound)
@@ -519,7 +519,7 @@ function checkUse(r Rule, vars Vars, tg Target, defined StringArray, res Term, p
 	if tg.isRegister(a.name) or defined.contains(a.name) then return
 	if not vars.has(a.name) then throw r.fail("{res.name}'s {p.name} reads {a.name}, which nothing defines before it")
 	if not vars.get(a.name).reg then throw r.fail("{a.name} is no register")
-	if holds(r.pattern.bind, value: a.name) then throw r.fail("{res.name}'s {p.name} reads {a.name}, the result, before a form defines it")
+	if tsv.holds(r.pattern.bind, text: a.name) then throw r.fail("{res.name}'s {p.name} reads {a.name}, the result, before a form defines it")
 end 'checkUse'
 
 // checkMachineResults refuses results that the selection code cannot build: a form that the instruction set does not have,
@@ -556,13 +556,13 @@ function checkMachineResults(r Rule, vars Vars, tg Target, tables Tables) throws
 				try checkUse(r, vars: vars, tg: tg, defined: defined, res: res, p: p, a: a)
 				if not tg.isRegister(a.name) 'defines'
 					defs = try defs + 1 otherwise panic("rule: definitions past a word")
-					if holds(root.bind, value: a.name) then defined.push(a.name.clone())
+					if tsv.holds(root.bind, text: a.name) then defined.push(a.name.clone())
 				end 'defines'
 			end 'reuse' else if p.role == isa.Role.def 'def'
 				if a.kind != TermKind.variable then throw r.fail("{res.name}'s {p.name} is a register: a variable or a register's name")
 				if tg.isRegister(a.name) then continue 'args'
 				if machineContext.contains(a.name) then throw r.fail("{a.name} is a name of the selector's, and no variable")
-				if vars.has(a.name) and not holds(root.bind, value: a.name) then throw r.fail("{res.name}'s {p.name} defines {a.name}, a register of the pattern")
+				if vars.has(a.name) and not tsv.holds(root.bind, text: a.name) then throw r.fail("{res.name}'s {p.name} defines {a.name}, a register of the pattern")
 				if defined.contains(a.name) then throw r.fail("{res.name}'s {p.name} defines {a.name} again: a two-address form redefines the register it reads")
 				defined.push(a.name.clone())
 				defs = try defs + 1 otherwise panic("rule: definitions past a word")
@@ -577,7 +577,7 @@ function checkMachineResults(r Rule, vars Vars, tg Target, tables Tables) throws
 		end 'args'
 	end 'results'
 	if opAt(tables, i: root.op).result.isSome() and defs == 0 then throw r.fail("{root.name} gives a register, and no form defines one")
-	if root.bind.isSome() and not defined.contains(held(root.bind, what: "binding")) then throw r.fail("no form defines {held(root.bind, what: "binding")}, the result")
+	if root.bind.isSome() and not defined.contains(tsv.held(root.bind, what: "binding")) then throw r.fail("no form defines {tsv.held(root.bind, what: "binding")}, the result")
 end 'checkMachineResults'
 
 // isEdgeVar is whether a variable is bound to a block that the instruction branches to, which a rel32 then goes to.
@@ -722,7 +722,7 @@ function repeats(t Term, mutates seen StringArray) returns bool
 end 'repeats'
 
 function opRepeats(t Term, mutates seen StringArray) returns bool
-	if t.bind.isSome() and seenAgain(held(t.bind, what: "binding"), seen: seen) then return true
+	if t.bind.isSome() and seenAgain(tsv.held(t.bind, what: "binding"), seen: seen) then return true
 	for a in t.args 'args'
 		if repeats(a, seen: seen) then return true
 	end 'args'
@@ -742,7 +742,7 @@ function coversTerm(p Term, q Term) returns bool
 		if p.text == "_" or not isNumber(p.text) then return true
 		return q.kind == TermKind.aux and q.text == p.text
 	end 'aux'
-	if q.kind != TermKind.op or p.op != q.op or p.cas.isSome() and not holds(q.cas, value: held(p.cas, what: "case")) then return false
+	if q.kind != TermKind.op or p.op != q.op or p.cas.isSome() and not tsv.holds(q.cas, text: tsv.held(p.cas, what: "case")) then return false
 	for (i, f) in p.flagNames.enumerated() 'flags'
 		let set = try p.flagSets.get(i) otherwise panic("rule: a flag with no value")
 		if not q.hasFlag(f) or q.flag(f) != set then return false
