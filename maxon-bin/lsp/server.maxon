@@ -639,7 +639,7 @@ export type Session
 		var open = false
 		for i in 0 upto documents.count() 'documents'
 			if not self.liesUnder(i, projectFile: path) then continue 'documents'
-			if project.samePath((try documents.get(i) otherwise panic("Session.projectFileSettled: no document is at the place")).path, b: path) then open = true
+			if project.samePlace((try documents.get(i) otherwise panic("Session.projectFileSettled: no document is at the place")).path, b: path) then open = true
 			self.arrived(i)
 		end 'documents'
 		// Announced once the documents are placed again, so that the first check of the project the run described keeps the run's
@@ -653,7 +653,7 @@ export type Session
 		let document = try documents.get(i) otherwise panic("Session.liesUnder: no document is at the place")
 		if not document.isFile then return false
 		return match consumes climbOf(document, folders: folders) 'climb'
-			projectFile(_, found) gives project.samePath(found, b: projectFile)
+			projectFile(_, found) gives project.samePlace(found, b: projectFile)
 			tier or
 			unrooted gives false
 		end 'climb'
@@ -936,7 +936,7 @@ export type Session
 			self.publishCheckedFile(snapshot, path: path)
 		end 'outside'
 		for path in projects.get(at).outside 'previous'
-			if not holdsPath(outside, path: path) and not self.holdsOpenPath(path) then publishCleared(uriOfPath(path))
+			if not project.holdsPlace(outside, path: path) and not self.holdsOpenPath(path) then publishCleared(uriOfPath(path))
 		end 'previous'
 		projects.get(at).outside = outside
 	end 'publishOutside'
@@ -954,7 +954,7 @@ export type Session
 
 	function holdsOpenPath(path String) returns bool
 		for document in documents 'documents'
-			if project.samePath(document.path, b: path) then return true
+			if project.samePlace(document.path, b: path) then return true
 		end 'documents'
 		return false
 	end 'holdsOpenPath'
@@ -1278,13 +1278,13 @@ end 'askToStop'
 
 // addRoot adds root to roots, once: targets that describe one root share one project.
 function addRoot(mutates roots Folders, root String)
-	if not holdsPath(roots, path: root) then roots.push(root.clone())
+	if not project.holdsPlace(roots, path: root) then roots.push(root.clone())
 end 'addRoot'
 
 // addPath adds path to paths, once: a file several outcomes rest on is stamped once.
 function addPath(mutates paths ast.StringList, path String)
 	for held in paths 'paths'
-		if project.samePath(held, b: path) then return
+		if project.samePlace(held, b: path) then return
 	end 'paths'
 	paths.push(path.clone())
 end 'addPath'
@@ -1437,10 +1437,10 @@ function noticeFoldersChanged(mutates session Session, call jsonrpc.Call)
 	let removed = foldersOf(folderUrisAt(call.doc, of: event, key: RemovedKey))
 	var kept = Folders.create(0)
 	for folder in session.folders 'kept'
-		if not holdsPath(removed, path: folder) then kept.push(folder.clone())
+		if not project.holdsPlace(removed, path: folder) then kept.push(folder.clone())
 	end 'kept'
 	for folder in added 'added'
-		if not holdsPath(kept, path: folder) then kept.push(folder.clone())
+		if not project.holdsPlace(kept, path: folder) then kept.push(folder.clone())
 	end 'added'
 	session.folders = kept
 	// A project built under a folder the client closed is dropped, not built again: a document's next change builds the
@@ -1448,13 +1448,6 @@ function noticeFoldersChanged(mutates session Session, call jsonrpc.Call)
 	session.dropProjects()
 	session.announceLoads()
 end 'noticeFoldersChanged'
-
-function holdsPath(folders Folders, path String) returns bool
-	for folder in folders 'folders'
-		if project.samePath(folder, b: path) then return true
-	end 'folders'
-	return false
-end 'holdsPath'
 
 function noticeFilesChanged(mutates session Session, call jsonrpc.Call)
 	session.refreshProjectFiles()
@@ -1530,7 +1523,7 @@ function filesBelow(snapshot frozen with Snapshot, root String) returns Count
 	var found = 0 as Count
 	for module in snapshot.project.modules 'modules'
 		for path in module.filePaths 'files'
-			if project.isWithinPath(path, root: root) and not project.endsWithMaxtest(path) then found = table.successor(found)
+			if project.placeBelow(path, dir: root).isSome() and not project.endsWithMaxtest(path) then found = table.successor(found)
 		end 'files'
 	end 'modules'
 	return found

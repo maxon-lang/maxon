@@ -199,9 +199,11 @@ type Expectation
 	// buildCase is whether the case is a build of its project file, and build what its directives say of it (buildcase.maxon).
 	var buildCase as bool
 	var build as BuildCase
+	// files are the program's files whose directives these are, in the order they were read.
+	var files as ast.StringList
 
 	static function new() returns Expectation
-		return Expectation{buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, stdout: "", stdin: "", memoryLimitMB: 0, deadlineMs: testRunDeadlineMs, nativeOnly: false, runsAlone: false, manual: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), saysScheduler: false, scheduled: false}
+		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, stdout: "", stdin: "", memoryLimitMB: 0, deadlineMs: testRunDeadlineMs, nativeOnly: false, runsAlone: false, manual: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), saysScheduler: false, scheduled: false}
 	end 'new'
 end 'Expectation'
 
@@ -414,20 +416,19 @@ function mentionsConcurrency(line String) returns bool
 	return findText(line, needle: asyncWord).isSome() or findText(line, needle: sleepWord).isSome() or findText(line, needle: schedulerWord).isSome() or findText(line, needle: parallelWord).isSome() or findText(line, needle: spawnWord).isSome() or findText(line, needle: postWord).isSome() or findText(line, needle: notifyAfterWord).isSome() or findText(line, needle: timerWord).isSome()
 end 'mentionsConcurrency'
 
-// readExpectation reads the directives of a program, a file or a project's directory, whose files are read in order.
-function readExpectation(program String) returns Expectation
+// readExpectation reads the directives of a program, a file or a project's directory, whose files are read in order. A project
+// whose walk errs refuses has its directives unread.
+function readExpectation(program String, mutates errs diag.ErrorList) returns Expectation
 	var expect = Expectation.new()
 	var stdout = ByteArray.create(0)
 	var stdin = ByteArray.create(0)
-	var files = ast.StringList.create(0)
-	if project.isDirectoryPath(program) 'project'
-		expect.isProject = true
-		files = project.sourceFiles(program)
-		files.append(project.projectFilesIn(program))
-		files.append(project.filesEndingIn(program, suffix: projectfile.taskFileExtension))
-	end 'project' else 'single'
-		files.push(program.clone())
-	end 'single'
+	expect.isProject = project.isDirectoryPath(program)
+	var files = programFiles(program, errs: errs)
+	if expect.isProject and errs.count() == 0 'drivers'
+		files.append(project.filesListedIn(program, suffix: project.projectFileExtension, errs: errs))
+		if errs.count() == 0 then files.append(project.filesListedIn(program, suffix: projectfile.taskFileExtension, errs: errs))
+	end 'drivers'
+	if errs.count() > 0 then return expect
 	for f in 0 upto files.count() 'files'
 		let lines = readLines(files.get(f))
 		for l in 0 upto lines.count() 'lines'
@@ -437,8 +438,18 @@ function readExpectation(program String) returns Expectation
 	end 'files'
 	expect.stdout = String.from(stdout)
 	expect.stdin = String.from(stdin)
+	expect.files = files
 	return expect
 end 'readExpectation'
+
+// programFiles are the files of the program at path: the source files of a project's directory, in the order of its load, which
+// refuses in errs what the load would, or the file itself.
+function programFiles(path String, mutates errs diag.ErrorList) returns ast.StringList
+	if project.isDirectoryPath(path) then return project.sourceFiles(path, errs: errs)
+	var files = ast.StringList.create(0)
+	files.push(path.clone())
+	return files
+end 'programFiles'
 
 enum DirectoryRole
 	programs
@@ -452,59 +463,80 @@ function holdsProjectFile(dir String) returns bool
 	return project.projectFilesIn(dir).count() > 0
 end 'holdsProjectFile'
 
-function ownRole(dir String, root String) returns DirectoryRole
+// ownRole is the role of the directory dir in a directory of programs of the corpus at root, walked being whether a walk goes
+// into it.
+function ownRole(dir String, root String, walked bool, holdsProjectFile bool) returns DirectoryRole
 	if dir == project.joinPath(root, name: modulesDir) then return DirectoryRole.projects
 	if dir == project.joinPath(root, name: benchDir) then return DirectoryRole.benchmarks
-	if not project.isWalked(dir, isGiven: false) then return DirectoryRole.leftOut
-	if holdsProjectFile(dir) then return DirectoryRole.ownProject
+	if not walked then return DirectoryRole.leftOut
+	if holdsProjectFile then return DirectoryRole.ownProject
 	return DirectoryRole.programs
 end 'ownRole'
 
+// directoryRole is the role of the directory dir at or under the corpus root, which the directories above it decide first. One on
+// the way that cannot be listed is gone into, so that the walk of the corpus refuses it (collectCorpus).
 function directoryRole(dir String, root String) returns DirectoryRole
 	if dir == root then return DirectoryRole.programs
-	if not project.isWithinPath(dir, root: root) then panic("test: {dir} is not within the corpus {root}")
+	if not project.placeBelow(dir, dir: root).isSome() then panic("test: {dir} is not within the corpus {root}")
 	let outer = directoryRole(project.parentDir(dir), root: root)
 	if outer != DirectoryRole.programs then return outer
-	return ownRole(dir, root: root)
+	return ownRole(dir, root: root, walked: project.isWalked(dir, isGiven: false), holdsProjectFile: holdsProjectFile(dir))
 end 'directoryRole'
 
-// collectPrograms adds the source files and the cases of fix under dir, by the role of each directory below the corpus root.
-function collectPrograms(dir String, root String, includesBenchmarks bool, mutates files ast.StringList)
-	let dirPath = try FilePath.from(dir) otherwise panic("test: {dir} is not a path")
-	let listed = try Directory.list(dirPath) otherwise panic("test: cannot read {dir}")
-	for i in 0 upto listed.count() 'entries'
-		let full = project.joinPath(dir, name: project.lastComponent(listed.get(i).toString()))
-		if project.isDirectoryPath(full) 'directory'
-			let role = directoryRole(full, root: root)
-			if role == DirectoryRole.benchmarks and not includesBenchmarks then continue 'entries'
-			match role 'role'
-				programs or
-				benchmarks then collectPrograms(full, root: root, includesBenchmarks: includesBenchmarks, files: files)
-				projects then collectProjects(full, files: files)
-				ownProject or
-				leftOut then continue 'entries'
-			end 'role'
-		end 'directory' else if isCorpusProgram(full) 'source'
-			files.push(full)
-		end 'source'
-	end 'entries'
-end 'collectPrograms'
+typealias DirectoryRoles = Array with DirectoryRole
+
+typealias HoldsProjects = Array with bool
+
+// collectCorpus adds to files the programs and cases of fix of each directory of programs at and under dir, a directory of the
+// corpus at root whose role is role, and each project of tests/modules there. The walk refuses in errs a directory it cannot
+// list and a place it reaches a second time.
+function collectCorpus(dir String, root String, role DirectoryRole, includesBenchmarks bool, mutates files ast.StringList, mutates errs diag.ErrorList)
+	var roles = DirectoryRoles.create(0)
+	// The directory of the projects of tests/modules is the one whose own role is projects; each below it is one project.
+	var holdsProjects = HoldsProjects.create(0)
+	// The walk lists each directory after the one above it, whose role decides first.
+	for listed in project.listedUnder(dir, given: dir, errs: errs) 'listed'
+		var held = role
+		var projects = role == DirectoryRole.projects
+		if listed.above.isSome() 'below'
+			let at = aboveOf(listed)
+			held = try roles.get(at) otherwise panic("test: the walk listed {listed.path} below no directory it listed")
+			projects = false
+			if held == DirectoryRole.programs 'own'
+				held = ownRole(listed.path, root: root, walked: listed.walked, holdsProjectFile: listed.listing.projectFiles.count() > 0)
+				projects = held == DirectoryRole.projects
+			end 'own'
+			let inProjects = try holdsProjects.get(at) otherwise panic("test: the walk listed {listed.path} below no directory it listed")
+			if inProjects and listed.walked then files.push(listed.path.clone())
+		end 'below'
+		roles.push(held)
+		holdsProjects.push(projects)
+		let takesPrograms = held == DirectoryRole.programs or (held == DirectoryRole.benchmarks and includesBenchmarks)
+		if not (takesPrograms and listed.walked) then continue 'listed'
+		files.append(listed.listing.files.clone())
+		for other in listed.listing.others 'fixCases'
+			if other.endsWith(fixCaseExtension) then files.push(other.clone())
+		end 'fixCases'
+	end 'listed'
+end 'collectCorpus'
+
+function aboveOf(listed project.ListedDirectory) returns Count
+	return match listed.above 'above'
+		some(at) gives at
+		none panic("test: the root of a walk has no directory above it")
+	end 'above'
+end 'aboveOf'
+
+// refusedWalk reports the directories a walk of the corpus refused.
+function refusedWalk(consumes refusals diag.ErrorList) returns ExitCode
+	var errs = refusals
+	return report(errs)
+end 'refusedWalk'
 
 // isCorpusProgram is whether the file is one that the corpus runs as a program of its own: a source file or a case of fix.
 function isCorpusProgram(file String) returns bool
 	return project.endsWithMaxon(file) or file.endsWith(fixCaseExtension)
 end 'isCorpusProgram'
-
-// collectProjects adds the directories of modulesRoot that are not left out below a walked root, each a project.
-function collectProjects(modulesRoot String, mutates files ast.StringList)
-	if not project.isDirectoryPath(modulesRoot) then return
-	let dirPath = try FilePath.from(modulesRoot) otherwise panic("test: {modulesRoot} is not a path")
-	let listed = try Directory.list(dirPath) otherwise panic("test: cannot read {modulesRoot}")
-	for i in 0 upto listed.count() 'entries'
-		let full = project.joinPath(modulesRoot, name: project.lastComponent(listed.get(i).toString()))
-		if project.isDirectoryPath(full) and project.isWalked(full, isGiven: false) then files.push(full)
-	end 'entries'
-end 'collectProjects'
 
 // behaviourRuns is how many times the corpus runs the executable of a program that schedules behaviours, within its job, unless
 // --repeat is given, which makes each program that many jobs of one run each (CorpusOptions.copies): each run is another
@@ -829,7 +861,7 @@ end 'refusalOfRole'
 function filesWithin(files ast.StringList, dir String) returns ast.StringList
 	var kept = ast.StringList.create(0)
 	for i in 0 upto files.count() 'each'
-		if project.isWithinPath(files.get(i), root: dir) then kept.push(files.get(i).clone())
+		if project.placeBelow(files.get(i), dir: dir).isSome() then kept.push(files.get(i).clone())
 	end 'each'
 	return kept
 end 'filesWithin'
@@ -863,9 +895,11 @@ end 'CorpusEntry'
 
 typealias CorpusEntries = Array with CorpusEntry
 
+// CorpusEntriesRead is what a run of the corpus takes, or why it refuses the paths: a reason, or the directories its walk refused.
 union CorpusEntriesRead
 	entries(value CorpusEntries)
 	refused(reason String)
+	unlisted(errs diag.ErrorList)
 end 'CorpusEntriesRead'
 
 typealias FileLists = Array with ast.StringList
@@ -887,12 +921,12 @@ type CorpusCollection
 	end 'new'
 
 	// within is the files of the corpus at root that are within the directory dir, in their order.
-	function within(mutates self, root String, dir String) returns ast.StringList
+	function within(mutates self, root String, dir String, mutates errs diag.ErrorList) returns ast.StringList
 		for i in 0 upto roots.count() 'known'
 			if roots.get(i) == root then return filesWithin(try files.get(i) otherwise panic("CorpusCollection: a root with no files"), dir: dir)
 		end 'known'
 		var collected = ast.StringList.create(0)
-		collectPrograms(root, root: root, includesBenchmarks: false, files: collected)
+		collectCorpus(root, root: root, role: DirectoryRole.programs, includesBenchmarks: false, files: collected, errs: errs)
 		collected.sort()
 		let kept = filesWithin(collected, dir: dir)
 		roots.push(root.clone())
@@ -923,9 +957,10 @@ end 'CorpusCollection'
 
 // corpusEntriesOf is the programs and projects that a run of the paths takes, each once and sorted by path: a program's path
 // takes it, in the corpus that holds it, and a directory's every program and project within it. A path in a directory whose
-// role the corpus refuses (refusalOfRole) refuses the run.
+// role the corpus refuses (refusalOfRole) refuses the run, and so does a directory the walk of a corpus refuses.
 function corpusEntriesOf(paths ast.StringList) returns CorpusEntriesRead
 	var collection = CorpusCollection.new()
+	var errs = diag.ErrorList.create(0)
 	for path in paths 'paths'
 		let given = project.absolutePath(path)
 		let isDirectory = project.isDirectoryPath(given)
@@ -947,9 +982,10 @@ function corpusEntriesOf(paths ast.StringList) returns CorpusEntriesRead
 			collection.take(given, root: root, isNamed: true)
 			continue 'paths'
 		end 'single'
-		for file in collection.within(root, dir: given) 'files'
+		for file in collection.within(root, dir: given, errs: errs) 'files'
 			collection.take(file, root: root, isNamed: file == given)
 		end 'files'
+		if errs.count() > 0 then return CorpusEntriesRead.unlisted(errs)
 	end 'paths'
 	return CorpusEntriesRead.entries(collection.entries())
 end 'corpusEntriesOf'
@@ -963,11 +999,14 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 	match consumes corpusEntriesOf(paths) 'read'
 		entries(value) then taken = value
 		refused(reason) then return refusedCorpus(reason)
+		unlisted(refusals) then return refusedWalk(refusals)
 	end 'read'
 	var jobs = Jobs.create(0)
 	for entry in taken 'tests'
 		let file = entry.file.clone()
-		var expect = readExpectation(file)
+		var walkErrs = diag.ErrorList.create(0)
+		var expect = readExpectation(file, errs: walkErrs)
+		if walkErrs.count() > 0 then return refusedWalk(walkErrs)
 		expect.checkOnly = options.compilesOnly or hasPrefix(file, prefix: tierPrefix(entry.root, tier: checkOnlyDir))
 		if hasPrefix(file, prefix: tierPrefix(entry.root, tier: runtimeTierDir)) 'runtimeTier'
 			expect.runtimeTier = true

@@ -1,0 +1,25 @@
+let SiblingCaseDirName = "cli-build-of-a-project-with-a-link-to-a-sibling-directory-refuses-the-link"
+
+let SiblingProgramSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let SiblingModuleSource = "export function one() returns Count\n\treturn 1\nend 'one'\n"
+
+let SecondReachCode = "E1907"
+
+// A walk that follows a link back into what it walked would never end, so the case holds the compiler to a deadline.
+let LinkWalkDeadlineMs = 60000
+
+test 'build of a project with a link to a sibling directory refuses the link'
+	let root = harness.freshOutsideCheckoutDir(SiblingCaseDirName)
+	let program = harness.stagingDir("{root.join("program")}")
+	harness.writeStagedFile(program.join("main.maxon"), content: SiblingProgramSource)
+	let real = harness.stagingDir("{program.join("real")}")
+	harness.writeStagedFile(real.join("one.maxon"), content: SiblingModuleSource)
+	let link = program.join("again")
+	harness.plantedDirectoryLink(link, target: "{real}")
+	let ran = harness.spawnCompiler(["build", "{program}", "--output={root.join("built")}"], staged: root, deadline: MxWaitDeadline.within(LinkWalkDeadlineMs as WaitDeadlineMs))
+	harness.removedDirectoryLink(link)
+	harness.discardStagedDir(root)
+	if ran.succeeded() then panic("`maxon build` of a project with a link to its sibling directory succeeded")
+	if not ran.stderr.contains(SecondReachCode) or not ran.stderr.contains("again") then panic("`maxon build` does not refuse the link `again` with {SecondReachCode}: {ran.stdout}{ran.stderr}")
+end 'build of a project with a link to a sibling directory refuses the link'

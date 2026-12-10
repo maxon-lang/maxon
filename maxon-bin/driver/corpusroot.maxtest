@@ -31,6 +31,16 @@ function makeTestDirectory(path String)
 	if not Directory.create(at) then panic("the directory {path} cannot be made")
 end 'makeTestDirectory'
 
+// programsOf are the files the corpus walk collects at and under dir, a directory of programs of the corpus at root, which
+// it lists with no refusal.
+function programsOf(dir String, root String, includesBenchmarks bool) returns ast.StringList
+	var files = ast.StringList.create(0)
+	var errs = diag.ErrorList.create(0)
+	collectCorpus(dir, root: root, role: DirectoryRole.programs, includesBenchmarks: includesBenchmarks, files: files, errs: errs)
+	if errs.count() > 0 then panic("the corpus walk of {dir} refused: {errs.get(0).format()}")
+	return files
+end 'programsOf'
+
 function writeEmptyTestFile(path String)
 	let at = try FilePath.from(path) otherwise panic("{path} is not a path")
 	try File.writeText(at, content: "") otherwise panic("{path} cannot be written")
@@ -127,8 +137,7 @@ test 'the walk collects the programs and the projects of the corpus and no file 
 	let corpus = RoleCorpus.of("walk", caseFile: "main.maxon")
 	let tests = corpus.tests.clone()
 	let sub = roleDirectoryHolding(tests, below: ["run", "sub"], file: "b.maxon")
-	var files = ast.StringList.create(0)
-	collectPrograms(tests, root: tests, includesBenchmarks: false, files: files)
+	var files = programsOf(tests, root: tests, includesBenchmarks: false)
 	files.sort()
 	var expected = ast.StringList.create(0)
 	expected.push(corpus.ofCase.clone())
@@ -139,8 +148,7 @@ test 'the walk collects the programs and the projects of the corpus and no file 
 	for i in 0 upto expected.count() 'each'
 		if files.get(i) != expected.get(i) then panic("walk: {files.get(i)} is collected, not {expected.get(i)}")
 	end 'each'
-	var withBenchmarks = ast.StringList.create(0)
-	collectPrograms(tests, root: tests, includesBenchmarks: true, files: withBenchmarks)
+	var withBenchmarks = programsOf(tests, root: tests, includesBenchmarks: true)
 	if withBenchmarks.count() != expected.count() + 1 then panic("walk: {withBenchmarks.count()} paths are collected with the benchmarks")
 	if not withBenchmarks.contains(project.joinPath(corpus.bench, name: "c.maxon")) then panic("walk: a benchmark is left out of a walk that includes them")
 	removeTree(project.parentDir(tests))
@@ -206,6 +214,7 @@ function requireCorpusNames(paths ast.StringList, want ast.StringList)
 	let entries = match consumes corpusEntriesOf(paths) 'read'
 		entries(value) gives value
 		refused(reason) panic("corpus: {paths.joined(separator: ", ")} is refused: {reason}")
+		unlisted(refusals) panic("corpus: the walk of {paths.joined(separator: ", ")} refused {refusals.count()} directories")
 	end 'read'
 	var names = ast.StringList.create(0)
 	for entry in entries 'each'
@@ -259,3 +268,17 @@ test 'spec-test refuses an --only= name that its directory does not hold, unless
 	let written = project.readTextFile(list)
 	if not written.isSome() or written.unwrap() != "a.md: one\n" then panic("spec-test: a record of a deleted --only= file does not drop its rows alone")
 end 'spec-test refuses an --only= name that its directory does not hold, unless the run records and so drops its rows'
+
+test 'a corpus walk refuses a directory it cannot list, naming it'
+	let tests = roleScratch("unlistable")
+	let plain = project.joinPath(tests, name: "plain.txt")
+	writeEmptyTestFile(plain)
+	let below = project.joinPath(plain, name: "sub")
+	var files = ast.StringList.create(0)
+	var errs = diag.ErrorList.create(0)
+	collectCorpus(below, root: tests, role: DirectoryRole.programs, includesBenchmarks: false, files: files, errs: errs)
+	if errs.count() != 1 or errs.get(0).code != "E1908" then panic("the corpus walk of {below} gave {errs.count()} errors, not one E1908")
+	if not errs.get(0).message.contains(below) then panic("E1908 does not name {below}: {errs.get(0).message}")
+	if files.count() != 0 then panic("the corpus walk of {below} collected {files.count()} files")
+	removeTree(project.parentDir(tests))
+end 'a corpus walk refuses a directory it cannot list, naming it'

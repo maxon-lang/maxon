@@ -266,10 +266,15 @@ function addFilesBelow(dir String, mutates files StringArray) throws Failure
 	end 'names'
 end 'addFilesBelow'
 
-// removeTree removes the directory and everything below it, as far as it can.
+// afterRunWaitMs is how long a removal asks a busy file again: Windows keeps the image of a program that has just ended
+// undeletable for a moment and gives no signal of its release (project.removeAfterRun).
+let afterRunWaitMs = 2000 as Count
+
+// removeTree removes the directory and everything below it, as far as it can, and waits for a file that a program has just
+// run from.
 export function removeTree(path String)
 	let at = try FilePath.from(path) otherwise return
-	_ = Directory.removeTree(at)
+	_ = Directory.removeTree(at, waitForBusy: WaitDeadline.within(afterRunWaitMs))
 end 'removeTree'
 
 // DirectoryWork is work done in a directory made for it alone, which inDirectory removes after it.
@@ -291,10 +296,11 @@ export function inScratch(prefix String, mutates work W) uses W throws Failure w
 	try inDirectory(try scratchDirectory(prefix), work: work)
 end 'inScratch'
 
-// remove removes the file, where it is.
+// remove removes the file, where it is, and waits for one that a program has just run from; a directory stays.
 export function remove(path String)
 	let at = try FilePath.from(path) otherwise return
-	try File.delete(at) otherwise return
+	if Directory.isDirectory(at) then return
+	_ = Directory.removeTree(at, waitForBusy: WaitDeadline.within(afterRunWaitMs))
 end 'remove'
 
 // temporaryDirectory makes a new directory whose name starts with prefix in the system's directory of temporary files, as

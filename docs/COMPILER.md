@@ -837,7 +837,13 @@ and reads a file of tests (`check --tests`, `fix`, a check of a `.maxtest` file)
   `.maxproj` file, whichever of the two projects is built; it is reported at the nested file with maxon's message. A directory
   that holds a `.maxonignore` file is left out of the walk, with everything below it, unless it is the root of the compile or on
   the way from the root to the path the command named, as `maxon test` of a directory or a file of tests below its root names
-  one (`DirectoryListing.isWalked`). A
+  one (`DirectoryListing.isWalked`). The walk claims each place once, by its identity: its physical path, every symbolic link
+  and junction along it followed (`project.Places`). A directory or file reached a second time, as a link to a sibling or to a
+  directory above it reaches it, is `E1907` at the spelling that passed through the link, and nothing below it is walked; a
+  link to a directory outside the project is a module under the link's name. A directory that cannot be listed, or a link in it
+  that cannot be followed (one whose target is gone), is `E1908`, naming it and the system's reason, since the walk would
+  otherwise compile less than the directory holds; a link whose name the walk leaves out is never followed. `fmt`, `corpus` and the
+  commands that rewrite source walk the same way (`project.listedUnder`). A
   project held in memory (the spec runner) has no `.maxproj`: its files are the project. The compiler finds `runtime/` and
   `stdlib/` from its own executable, so none of this changes where they are looked for.
 
