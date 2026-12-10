@@ -270,7 +270,7 @@ function readFleet() {
     .filter(comment => comment.body.startsWith(`<!-- fleet-${kind}:`))
     .map(comment => ({ comment, key: /^<!-- fleet-\w+:(.*?) -->/.exec(comment.body)[1], data: parseJsonBody(comment.body) }));
   const names = new Map(pick(ACCOUNT_NAME_KIND).map(entry => [entry.key, entry.data.name]));
-  return { issue, heartbeats: pick('heartbeat'), histories: pick('history'), baselines: pick(BASELINE_KIND), gates: pick(GATE_KIND), usages: pick(USAGE_KIND), names };
+  return { issue, finished: pick(FINISHED_KIND), heartbeats: pick('heartbeat'), histories: pick('history'), baselines: pick(BASELINE_KIND), gates: pick(GATE_KIND), usages: pick(USAGE_KIND), names };
 }
 
 function configDir() {
@@ -1248,13 +1248,19 @@ async function commandWake(options) {
   printFailing(memory.failing);
 }
 
+// A cloud session ends by itself, so nothing is left for the user to reap from the panel.
 function commandRetire(options) {
   const id = required(options, 'id');
   const archived = options.archived === 'yes';
-  const { issue, heartbeats } = readFleet();
+  const cloud = options.cloud === 'yes';
+  const { issue, heartbeats, finished } = readFleet();
   const beat = heartbeats.find(entry => entry.key === id);
 
-  if (!archived) {
+  if (cloud) {
+    for (const marker of finished.filter(entry => entry.key === id)) {
+      api('DELETE', `repos/${repo()}/issues/comments/${marker.comment.id}`, { repeat: REPEAT.safe });
+    }
+  } else if (!archived) {
     const data = {
       id,
       account: beat?.data.account ?? options.account ?? null,
@@ -1269,7 +1275,7 @@ function commandRetire(options) {
   for (const mailbox of mailboxes(id)) {
     api('PATCH', `repos/${repo()}/issues/${mailbox.number}`, { repeat: REPEAT.safe, body: { state: 'closed' } });
   }
-  console.log(`retired ${id}${archived ? ' (archived itself)' : '; finished marker posted for the panel'}`);
+  console.log(`retired ${id}${cloud ? ' (a cloud session, reaped)' : archived ? ' (archived itself)' : '; finished marker posted for the panel'}`);
 }
 
 const COMMANDS = {
