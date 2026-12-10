@@ -364,7 +364,8 @@ end 'forms'
   `throws`, writes no `return`, and its last statement is a `throw`. A call statement of the first, in any form (`fatal(9)`,
   `cli.fail("bad")`, a sibling method's `abandon()`), or a `try` statement that passes on the failure of such a call of the
   second (`try abandon()`), ends its block as a `panic` does: a function that ends in one needs no `return` (`E3013`), a
-  handler that ends in one leaves, and the statements after it are dead. A call of the first is also a value of any type,
+  handler that ends in one leaves, the statements after it are dead, and past an `if` whose block ends in one the
+  range analysis knows the condition was false (`if n < 16 then fail(n)` leaves `n - 16` needing no `try`). A call of the first is also a value of any type,
   as a `panic` is, so it can be an `otherwise`'s value (`try parse(s) otherwise fail("not a number")`). The declare stage
   sets the facts on the function's entry (`FuncFacts.diverges`, `alwaysThrows`): what the body shows alone, then, until a
   round finds no more, a function whose paths end in calls of ones already found (`check.inferDiverging`), reading a call
