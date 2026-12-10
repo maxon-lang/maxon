@@ -467,6 +467,8 @@ export type Fold
 			opLength gives self.evaluateLength(f, k: k)
 			opIsStrNiche gives self.evaluateStrNiche(f, k: k)
 			opCallRuntime gives self.evaluateRuntimeCall(f, k: k)
+			opLoadByte gives self.evaluateLoadByte(f, k: k)
+			opByteAt gives self.evaluateByteAt(f, k: k)
 			opDrop gives self.evaluateDrop(f, k: k)
 			opCmp gives self.evaluatePair(f, k: k, l: ir.cmpLeft(f.instrAt(k)), r: ir.cmpRight(f.instrAt(k)))
 			opComplement gives self.evaluateUnary(f, k: k, src: ir.complementSrc(f.instrAt(k)))
@@ -520,7 +522,6 @@ export type Fold
 			opRotateLeft32 or
 			opElemAddr or
 			opElemLoad or
-			opLoadByte or
 			opLoadWord or
 			opVecLoad or
 			opVecStore or
@@ -548,7 +549,6 @@ export type Fold
 			opBuffer or
 			opElemAt or
 			opElemAddrAt or
-			opByteAt or
 			opStrPtr or
 			opStrBytes or
 			opStrWord or
@@ -619,10 +619,24 @@ export type Fold
 	end 'evaluateLength'
 
 	function evaluateRuntimeCall(mutates self, mutates f ir.IrFunction, k Count) returns bool
-		if ir.callRuntimeSymbol(f.instrAt(k)) != ir.Rt.rtStrLen then return false
-		let text = f.argAt(ir.callRuntimeArgsStart(f.instrAt(k)))
-		return self.foldLiteralLength(f, k: k, text: text)
+		let symbol = ir.callRuntimeSymbol(f.instrAt(k))
+		let args = ir.callRuntimeArgsStart(f.instrAt(k))
+		if symbol == ir.Rt.rtStrLen then return self.foldLiteralLength(f, k: k, text: f.argAt(args))
+		if symbol == ir.Rt.rtStrByteAt then return self.foldLiteralByte(f, k: k, text: f.argAt(args), index: f.argAt(table.successor(args)), disp: ir.noDisplacement)
+		return false
 	end 'evaluateRuntimeCall'
+
+	function evaluateLoadByte(mutates self, mutates f ir.IrFunction, k Count) returns bool
+		if ir.loadByteOf(f.instrAt(k)) != ir.Collection.collectionString then return false
+		return self.foldLiteralByte(f, k: k, text: ir.loadByteSrc(f.instrAt(k)), index: ir.loadByteIndex(f.instrAt(k)), disp: ir.noDisplacement)
+	end 'evaluateLoadByte'
+
+	function evaluateByteAt(mutates self, mutates f ir.IrFunction, k Count) returns bool
+		let data = self.find(ir.byteAtData(f.instrAt(k)))
+		if not definedBy(f, defs: defs, r: data, op: ir.Opcode.opStrBytes) then return false
+		let text = ir.strBytesSrc(f.instrAt(defOf(defs, r: data)))
+		return self.foldLiteralByte(f, k: k, text: text, index: ir.byteAtIndex(f.instrAt(k)), disp: ir.byteAtDisp(f.instrAt(k)))
+	end 'evaluateByteAt'
 
 	function evaluateDrop(mutates self, f ir.IrFunction, k Count) returns bool
 		let src = ir.dropSrc(f.instrAt(k))
@@ -676,6 +690,18 @@ export type Fold
 		if not definedBy(f, defs: defs, r: src, op: ir.Opcode.opStr) then return false
 		return self.fold(f, k: k, v: ir.wordOfBits(ir.strText(f, x: f.instrAt(defOf(defs, r: src))).byteLength()))
 	end 'foldLiteralLength'
+
+	// foldLiteralByte folds the read k of the byte of the String text at index plus disp where text is a literal and the
+	// index is known and below its length. A read past it is left as it is, to the check that fails before it.
+	function foldLiteralByte(mutates self, mutates f ir.IrFunction, k Count, text ir.Reg, index ir.Reg, disp ir.Word) returns bool
+		let src = self.find(text)
+		let at = self.find(index)
+		if not definedBy(f, defs: defs, r: src, op: ir.Opcode.opStr) or not self.isKnown(at) then return false
+		let place = try self.valueOf(at) + disp otherwise return false
+		let literal = ir.strText(f, x: f.instrAt(defOf(defs, r: src)))
+		if place < 0 or place >= ir.wordOfBits(literal.byteLength()) then return false
+		return self.fold(f, k: k, v: literal.byteAtOrPanic(place as Count) as ir.Word)
+	end 'foldLiteralByte'
 
 	// fold makes the instruction k a constant v, which passes its check if it has one.
 	function fold(mutates self, mutates f ir.IrFunction, k Count, v ir.Word) returns bool

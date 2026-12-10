@@ -114,14 +114,7 @@ test 'rewrite'
 	expectKept(f, defs: flow.defs, at: subXY, label: "x - y")
 	// An unchecked -x of i64.min is i64.min, which a checked - of it would fail on.
 	expectKept(f, defs: flow.defs, at: negNegX, label: "a checked -(-x) of an unchecked -x")
-	let regs = f.regs.count()
-	let shift = expectRewrittenToInstr(f, defs: flow.defs, at: mulEight, label: "8 * x")
-	if shift.pre.count() != 1 or ir.constValue(shift.pre.get(0)) != 3 or shift.pre.get(0).dst != ir.regOf(regs) 'pre'
-		panic("8 * x: the shift count is not a new const 3")
-	end 'pre'
-	if shift.instr.op != ir.Opcode.opBin or ir.binOp(shift.instr) != ir.BinOp.binShl or ir.binLeft(shift.instr) != x or ir.binRight(shift.instr) != ir.regOf(regs) or ir.binHasFail(shift.instr) or shift.instr.dst != f.instrAt(mulEight).dst 'shl'
-		panic("8 * x: it is not rewritten to x shl 3")
-	end 'shl'
+	expectWithConstant(f, defs: flow.defs, at: mulEight, op: ir.BinOp.binShl, x: x, want: 3, label: "8 * x")
 	let cleared = expectRewrittenToInstr(f, defs: flow.defs, at: xorSelf, label: "x xor x")
 	if cleared.instr.op != ir.Opcode.opConst or ir.constValue(cleared.instr) != 0 or cleared.pre.count() != 0 'zero'
 		panic("x xor x: it is not rewritten to const 0")
@@ -749,3 +742,111 @@ test 'a parameter that each edge passes a register or a constant its chain says 
 	expectOps(f, op: ir.Opcode.opCmp, count: 1, label: "merged")
 	if f.blockParams.count() != 0 then panic("merged: {f.blockParams.count()} block parameters are left")
 end 'a parameter that each edge passes a register or a constant its chain says the register equals is the register'
+
+// The unchecked sums of a register and two constants are one sum of the register and the constants' sum, modulo the word,
+// and a sum less one of its operands is the other where the difference cannot fail. A checked sum keeps its own shape,
+// and so does a sum of a counter that is added to itself, as the loop of code that nothing reaches comes to.
+test 'sums with constants take one shape'
+	var f = operandFunction("sums", low: 3, high: 5)
+	let x = operandFirst
+	let y = operandSecond
+	let three = operandLow
+	let five = operandHigh
+	let fail = 0 as ir.BlockID
+	let most = f.newReg(ir.IrKind.kindScalar)
+	_ = emitTo(f, x: ir.newConst(most, value: 0x7FFFFFFFFFFFFFFF))
+	let counter = f.newReg(ir.IrKind.kindScalar)
+	let selfSum = emitTo(f, x: ir.newBin(counter, op: ir.BinOp.binAdd, left: counter, right: three, unsigned: true, fail: ir.noBlock))
+	let inner = binReg(f, op: ir.BinOp.binAdd, left: x, right: three, unsigned: true, fail: ir.noBlock)
+	let checkedInner = binReg(f, op: ir.BinOp.binAdd, left: x, right: three, unsigned: true, fail: fail)
+	let nearTop = binReg(f, op: ir.BinOp.binAdd, left: x, right: most, unsigned: false, fail: ir.noBlock)
+	let sumXY = binReg(f, op: ir.BinOp.binAdd, left: x, right: y, unsigned: false, fail: ir.noBlock)
+	let sumYX = binReg(f, op: ir.BinOp.binAdd, left: y, right: x, unsigned: true, fail: fail)
+	let unsignedSum = binReg(f, op: ir.BinOp.binAdd, left: x, right: y, unsigned: true, fail: fail)
+	let signedSum = binReg(f, op: ir.BinOp.binAdd, left: x, right: y, unsigned: false, fail: fail)
+	let gathered = emitBin(f, op: ir.BinOp.binAdd, left: five, right: inner, unsigned: false, fail: ir.noBlock)
+	let checkedOuter = emitBin(f, op: ir.BinOp.binAdd, left: inner, right: five, unsigned: true, fail: fail)
+	let overChecked = emitBin(f, op: ir.BinOp.binAdd, left: checkedInner, right: five, unsigned: true, fail: ir.noBlock)
+	let wraps = emitBin(f, op: ir.BinOp.binAdd, left: nearTop, right: five, unsigned: false, fail: ir.noBlock)
+	let overCounter = emitBin(f, op: ir.BinOp.binAdd, left: counter, right: five, unsigned: true, fail: ir.noBlock)
+	let lessX = emitBin(f, op: ir.BinOp.binSub, left: sumXY, right: x, unsigned: true, fail: ir.noBlock)
+	let swappedLessX = emitBin(f, op: ir.BinOp.binSub, left: sumYX, right: x, unsigned: false, fail: ir.noBlock)
+	let checkedLessY = emitBin(f, op: ir.BinOp.binSub, left: unsignedSum, right: y, unsigned: true, fail: fail)
+	let signedLessX = emitBin(f, op: ir.BinOp.binSub, left: signedSum, right: x, unsigned: false, fail: fail)
+	let checkedOfUnchecked = emitBin(f, op: ir.BinOp.binSub, left: sumXY, right: x, unsigned: false, fail: fail)
+	let mixedSigns = emitBin(f, op: ir.BinOp.binSub, left: unsignedSum, right: x, unsigned: false, fail: fail)
+	let flow = oneBlockFlow(f, ret: x)
+	expectWithConstant(f, defs: flow.defs, at: gathered, op: ir.BinOp.binAdd, x: x, want: 8, label: "5 + (x + 3)")
+	expectWithConstant(f, defs: flow.defs, at: wraps, op: ir.BinOp.binAdd, x: x, want: -9223372036854775804, label: "(x + i64.max) + 5")
+	expectKept(f, defs: flow.defs, at: checkedOuter, label: "a checked (x + 3) + 5")
+	expectKept(f, defs: flow.defs, at: overChecked, label: "(x + 3) + 5 of a checked x + 3")
+	expectKept(f, defs: flow.defs, at: selfSum, label: "a counter that is added to itself")
+	expectKept(f, defs: flow.defs, at: overCounter, label: "a sum of a counter that is added to itself")
+	expectRewrittenToReg(f, defs: flow.defs, at: lessX, want: y, label: "(x + y) - x")
+	expectRewrittenToReg(f, defs: flow.defs, at: swappedLessX, want: y, label: "(y + x) - x")
+	expectRewrittenToReg(f, defs: flow.defs, at: checkedLessY, want: x, label: "a checked unsigned (x + y) - y of a checked sum")
+	expectRewrittenToReg(f, defs: flow.defs, at: signedLessX, want: y, label: "a checked signed (x + y) - x of a checked sum")
+	expectKept(f, defs: flow.defs, at: checkedOfUnchecked, label: "a checked (x + y) - x of an unchecked sum, which may wrap")
+	expectKept(f, defs: flow.defs, at: mixedSigns, label: "a checked signed (x + y) - x of a checked unsigned sum")
+end 'sums with constants take one shape'
+
+// binReg appends the operation op of left and right to f and gives the register it defines.
+function binReg(mutates f ir.IrFunction, op ir.BinOp, left ir.Reg, right ir.Reg, unsigned bool, fail ir.BlockID) returns ir.Reg
+	let at = emitBin(f, op: op, left: left, right: right, unsigned: unsigned, fail: fail)
+	return f.instrAt(at).dst
+end 'binReg'
+
+// expectWithConstant holds the instruction at of f to be rewritten to the unchecked operation op of x and a new constant
+// want.
+function expectWithConstant(mutates f ir.IrFunction, defs ir.Defs, at Count, op ir.BinOp, x ir.Reg, want ir.Word, label String)
+	let regs = f.regs.count()
+	let out = expectRewrittenToInstr(f, defs: defs, at: at, label: label)
+	if out.pre.count() != 1 or ir.constValue(out.pre.get(0)) != want or out.pre.get(0).dst != ir.regOf(regs) 'pre'
+		panic("{label}: the constant is not a new const {want}")
+	end 'pre'
+	let made = out.instr
+	if made.op != ir.Opcode.opBin or ir.binOp(made) != op or ir.binLeft(made) != x or ir.binRight(made) != ir.regOf(regs) or ir.binHasFail(made) or made.dst != f.instrAt(at).dst 'made'
+		panic("{label}: it is not rewritten to x {ir.binOpText(op)} {want}")
+	end 'made'
+end 'expectWithConstant'
+
+// foldedLiteralReads is a function that reads two bytes of the literal "abc", folded and checked: the byte at 1 as the
+// expansion reads it, and the byte at at plus 1 as the split of the accesses does, at the address of the literal's bytes
+// with a displacement; it returns their xor.
+function foldedLiteralReads(mutates p ast.Project, at ir.Word, label String) returns ir.IrFunction
+	var b = ir.BpFn.new(p)
+	let entry = b.block()
+	let text = b.b.f.newReg(ir.IrKind.kindString)
+	let literal = b.b.str(text, text: "abc")
+	b.b.emit(entry, i: literal)
+	let one = b.konst(entry, value: 1)
+	let index = b.konst(entry, value: at)
+	let first = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(entry, i: ir.newLoadByte(first, src: text, index: one, of: ir.Collection.collectionString))
+	let data = b.b.f.newReg(ir.IrKind.kindScalar)
+	let box = b.b.f.newFrameBox()
+	b.b.emit(entry, i: ir.newStrBytes(data, src: text, box: box))
+	let last = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(entry, i: ir.newByteAt(last, data: data, index: index, disp: 1))
+	let both = b.bin(entry, op: ir.BinOp.binXor, left: first, right: last, fail: ir.noBlock)
+	b.b.terminate(entry, t: ir.newRet(both))
+	var f = b.b.finish()
+	foldedChecked(p, f: f, label: label)
+	expectOps(f, op: ir.Opcode.opLoadByte, count: 0, label: label)
+	return f
+end 'foldedLiteralReads'
+
+// A read of a byte of a literal String at an index the fold knows, below the literal's length, is the byte, as the expansion
+// makes it and as the split of the accesses does. The address goes with the reads, since only a read through it reads its
+// frame box. A read past the end stays, and so does the address it reads.
+test 'a byte of a literal at a known index below its length folds'
+	var p = ir.irProject()
+	let within = foldedLiteralReads(p, at: 1, label: "within")
+	expectOps(within, op: ir.Opcode.opByteAt, count: 0, label: "within")
+	expectOps(within, op: ir.Opcode.opStrBytes, count: 0, label: "within")
+	expectOps(within, op: ir.Opcode.opConst, count: 1, label: "within")
+	if ir.constValue(within.instrAt(0)) != (0x62 xor 0x63) as ir.Word then panic("within: the bytes of \"abc\" at 1 and 2 are not read")
+	let past = foldedLiteralReads(p, at: 2, label: "past")
+	expectOps(past, op: ir.Opcode.opByteAt, count: 1, label: "past")
+	expectOps(past, op: ir.Opcode.opStrBytes, count: 1, label: "past")
+end 'a byte of a literal at a known index below its length folds'
