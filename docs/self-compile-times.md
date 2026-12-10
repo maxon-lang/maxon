@@ -793,6 +793,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-10 | dd47ee68 | debugger: a local held as a union's String words reads its second word; the debug info step names what differed | 232414 | 4800 | 5170 | 4749 | 10371266 | 922.2 | — | vm x64-linux | C2 +7.9%, ms per 1000 lines +7.1% | 2503 |
 | 2026-12-10 | 29756ba9 | The String niche word is one abi.tsv row, stringNiche | 232406 | 4636 | 4510 | 4356 | 10371266 | 918.6 | — | vm x64-linux |  | 2334 |
 | 2026-12-10 | 6e9df840 | project: path identity is decided in one place, and the walk claims each place once and refuses what it cannot list | 232861 | 3025 | 2977 | 3112 | 10396586 | 969.6 | 1002.0 | desky x64-windows | C2 +8.8%, ms per 1000 lines +7.8%, Cached +3.9% | 1959 |
+| 2026-12-10 | 9a41ef41 | opt: boxes joined at a block parameter share one set of slots, and the inliner follows them | 233121 | 4494 | 4787 | 4700 | 10399682 | 918.6 | — | vm x64-linux | C2 +5.0%, ms per 1000 lines +3.6%, Cached +4.2% | 2607 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
