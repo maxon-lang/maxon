@@ -3571,6 +3571,13 @@ Up to four empty lines ahead of the request line are skipped. Header lines follo
 | `field(name HttpFieldName)` | `FieldLookup` | `found(value)`, the values of its lines joined by `, `, or `absent`. The name is matched without regard to case. |
 | `hasField(name HttpFieldName)` | `bool` | Whether the head has a field of that name; allocates nothing. |
 
+The server reads each head with `parseRequestHead`, which a program can call on bytes of its own:
+
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `parseRequestHead(bytes ByteArray, from Count, maxHead Count, maxLine Count, maxFields Count, mutates fields HeadFields)` | `HeadParse` | Read a request's head out of `bytes` from `from`, the bytes before it being those of requests already read: `parsed(head, through)`, where `through` is where the head ends; `needsMore`; or `refused(status)`, a 431 past `maxHead` bytes of head, `maxLine` of request line or `maxFields` field lines. Its field lines are read into `fields`, whose room each parse into it reuses, and the head keeps a copy of its own. |
+| `HeadFields.create()` | `HeadFields` | The fields a connection reads every head into, kept from one request to the next: `var fields = HeadFields.create()`, then `parseRequestHead(bytes, from: 0, maxHead: 32768, maxLine: 8192, maxFields: 100, fields: fields)` for each request. |
+
 ### HttpExchange
 
 An `HttpExchange` owns the request and the connection's socket for the handler's call. Each way to answer consumes it and
