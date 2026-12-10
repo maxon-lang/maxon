@@ -129,8 +129,13 @@ function p256Comb() returns FixedBaseComb
 	return FixedBaseComb.create(p256Slots(), pointSlots: p256Coordinates, chunkCount: p256ScalarChunks)
 end 'p256Comb'
 
-// The word helpers each return one word, so that the compiler inlines them and keeps their values in registers: a
-// helper returning a pair is a call through memory, and a variable a helper mutates lives in memory.
+function p256Load(ws WorkspaceLimbs, slot Count) returns (WorkspaceLimb, WorkspaceLimb, WorkspaceLimb, WorkspaceLimb)
+	let base = try slot * p256WordCount otherwise panic("out of range")
+	if ws.count() < p256WordCount or base > ws.count() - p256WordCount then panic("limb workspace: index past the operand")
+	return (ws.get(base), ws.get(base + 1), ws.get(base + 2), ws.get(base + 3))
+end 'p256Load'
+
+// p256Load and the word helpers are leaves, copied into each caller, where the words p256Load returns are registers.
 
 // p256High is the high word of the 128-bit product of two words.
 function p256High(a WorkspaceLimb, b WorkspaceLimb) returns WorkspaceLimb
@@ -155,19 +160,30 @@ function p256DifferenceWithBorrow(a WorkspaceLimb, b WorkspaceLimb, borrow Works
 	return __Builtins.subtractWithBorrow(a as Count, b as Count, borrow as Count) as WorkspaceLimb
 end 'p256DifferenceWithBorrow'
 
+// p256SubtractOnce stores s, a value of five words below 2q whose top word is 0 or 1, less q where that does not borrow,
+// keeping s by a mask where it does. Each difference is computed beside its borrow, so that the two share one
+// subtraction.
+function p256SubtractOnce(mutates ws WorkspaceLimbs, dst Count, s0 WorkspaceLimb, s1 WorkspaceLimb, s2 WorkspaceLimb, s3 WorkspaceLimb, top WorkspaceLimb, q0 WorkspaceLimb, q1 WorkspaceLimb, q2 WorkspaceLimb, q3 WorkspaceLimb)
+	let difference0 = p256DifferenceWithBorrow(s0, b: q0, borrow: p256Zero)
+	let borrow0 = p256BorrowOut(s0, b: q0, borrow: p256Zero)
+	let difference1 = p256DifferenceWithBorrow(s1, b: q1, borrow: borrow0)
+	let borrow1 = p256BorrowOut(s1, b: q1, borrow: borrow0)
+	let difference2 = p256DifferenceWithBorrow(s2, b: q2, borrow: borrow1)
+	let borrow2 = p256BorrowOut(s2, b: q2, borrow: borrow1)
+	let difference3 = p256DifferenceWithBorrow(s3, b: q3, borrow: borrow2)
+	let borrow3 = p256BorrowOut(s3, b: q3, borrow: borrow2)
+	let keep = p256BorrowOut(top, b: p256Zero, borrow: borrow3) * p256AllOnes
+	let dstBase = try dst * p256WordCount otherwise panic("out of range")
+	if ws.count() < p256WordCount or dstBase > ws.count() - p256WordCount then panic("limb workspace: index past the operand")
+	ws.set(dstBase, value: selectByMask(difference0, replacement: s0, mask: keep))
+	ws.set(dstBase + 1, value: selectByMask(difference1, replacement: s1, mask: keep))
+	ws.set(dstBase + 2, value: selectByMask(difference2, replacement: s2, mask: keep))
+	ws.set(dstBase + 3, value: selectByMask(difference3, replacement: s3, mask: keep))
+end 'p256SubtractOnce'
+
 function p256AddModulo(mutates ws WorkspaceLimbs, dst Count, a Count, b Count, q0 WorkspaceLimb, q1 WorkspaceLimb, q2 WorkspaceLimb, q3 WorkspaceLimb)
-	let aBase = try a * p256WordCount otherwise panic("out of range")
-	if ws.count() < p256WordCount or aBase > ws.count() - p256WordCount then panic("limb workspace: index past the operand")
-	let a0 = ws.get(aBase)
-	let a1 = ws.get(aBase + 1)
-	let a2 = ws.get(aBase + 2)
-	let a3 = ws.get(aBase + 3)
-	let bBase = try b * p256WordCount otherwise panic("out of range")
-	if ws.count() < p256WordCount or bBase > ws.count() - p256WordCount then panic("limb workspace: index past the operand")
-	let b0 = ws.get(bBase)
-	let b1 = ws.get(bBase + 1)
-	let b2 = ws.get(bBase + 2)
-	let b3 = ws.get(bBase + 3)
+	let (a0, a1, a2, a3) = p256Load(ws, slot: a)
+	let (b0, b1, b2, b3) = p256Load(ws, slot: b)
 	let carry2 = p256CarryOut(a0, b: b0, carry: p256Zero)
 	let sum1 = p256SumWithCarry(a0, b: b0, carry: p256Zero)
 	let carry4 = p256CarryOut(a1, b: b1, carry: carry2)
@@ -176,39 +192,13 @@ function p256AddModulo(mutates ws WorkspaceLimbs, dst Count, a Count, b Count, q
 	let sum5 = p256SumWithCarry(a2, b: b2, carry: carry4)
 	let carry8 = p256CarryOut(a3, b: b3, carry: carry6)
 	let sum7 = p256SumWithCarry(a3, b: b3, carry: carry6)
-	let borrow10 = p256BorrowOut(sum1, b: q0, borrow: p256Zero)
-	let difference9 = p256DifferenceWithBorrow(sum1, b: q0, borrow: p256Zero)
-	let borrow12 = p256BorrowOut(sum3, b: q1, borrow: borrow10)
-	let difference11 = p256DifferenceWithBorrow(sum3, b: q1, borrow: borrow10)
-	let borrow14 = p256BorrowOut(sum5, b: q2, borrow: borrow12)
-	let difference13 = p256DifferenceWithBorrow(sum5, b: q2, borrow: borrow12)
-	let borrow16 = p256BorrowOut(sum7, b: q3, borrow: borrow14)
-	let difference15 = p256DifferenceWithBorrow(sum7, b: q3, borrow: borrow14)
-	let borrow18 = p256BorrowOut(carry8, b: p256Zero, borrow: borrow16)
-	let difference17 = p256DifferenceWithBorrow(carry8, b: p256Zero, borrow: borrow16)
-	let keep = borrow18 * p256AllOnes
-	let dstBase = try dst * p256WordCount otherwise panic("out of range")
-	if ws.count() < p256WordCount or dstBase > ws.count() - p256WordCount then panic("limb workspace: index past the operand")
-	ws.set(dstBase, value: selectByMask(difference9, replacement: sum1, mask: keep))
-	ws.set(dstBase + 1, value: selectByMask(difference11, replacement: sum3, mask: keep))
-	ws.set(dstBase + 2, value: selectByMask(difference13, replacement: sum5, mask: keep))
-	ws.set(dstBase + 3, value: selectByMask(difference15, replacement: sum7, mask: keep))
+	p256SubtractOnce(ws, dst: dst, s0: sum1, s1: sum3, s2: sum5, s3: sum7, top: carry8, q0: q0, q1: q1, q2: q2, q3: q3)
 end 'p256AddModulo'
 
 // p256SubtractModulo is a - b, with q added back, all its words masked, when the difference borrowed.
 function p256SubtractModulo(mutates ws WorkspaceLimbs, dst Count, a Count, b Count, q0 WorkspaceLimb, q1 WorkspaceLimb, q2 WorkspaceLimb, q3 WorkspaceLimb)
-	let aBase = try a * p256WordCount otherwise panic("out of range")
-	if ws.count() < p256WordCount or aBase > ws.count() - p256WordCount then panic("limb workspace: index past the operand")
-	let a0 = ws.get(aBase)
-	let a1 = ws.get(aBase + 1)
-	let a2 = ws.get(aBase + 2)
-	let a3 = ws.get(aBase + 3)
-	let bBase = try b * p256WordCount otherwise panic("out of range")
-	if ws.count() < p256WordCount or bBase > ws.count() - p256WordCount then panic("limb workspace: index past the operand")
-	let b0 = ws.get(bBase)
-	let b1 = ws.get(bBase + 1)
-	let b2 = ws.get(bBase + 2)
-	let b3 = ws.get(bBase + 3)
+	let (a0, a1, a2, a3) = p256Load(ws, slot: a)
+	let (b0, b1, b2, b3) = p256Load(ws, slot: b)
 	let borrow2 = p256BorrowOut(a0, b: b0, borrow: p256Zero)
 	let difference1 = p256DifferenceWithBorrow(a0, b: b0, borrow: p256Zero)
 	let borrow4 = p256BorrowOut(a1, b: b1, borrow: borrow2)
@@ -245,18 +235,8 @@ enum P256Prime implements SlotField
 	// end p subtracted where that does not borrow. p's lowest word is all ones and its third 0, so each reduction row takes
 	// three products.
 	function multiply(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
-		let aBase = try a * p256WordCount otherwise panic("out of range")
-		if ws.count() < p256WordCount or aBase > ws.count() - p256WordCount then panic("limb workspace: index past the operand")
-		let a0 = ws.get(aBase)
-		let a1 = ws.get(aBase + 1)
-		let a2 = ws.get(aBase + 2)
-		let a3 = ws.get(aBase + 3)
-		let bBase = try b * p256WordCount otherwise panic("out of range")
-		if ws.count() < p256WordCount or bBase > ws.count() - p256WordCount then panic("limb workspace: index past the operand")
-		let b0 = ws.get(bBase)
-		let b1 = ws.get(bBase + 1)
-		let b2 = ws.get(bBase + 2)
-		let b3 = ws.get(bBase + 3)
+		let (a0, a1, a2, a3) = p256Load(ws, slot: a)
+		let (b0, b1, b2, b3) = p256Load(ws, slot: b)
 		let x5 = a0 * b3
 		let x6 = p256High(a0, b: b3)
 		let x7 = a0 * b2
@@ -422,37 +402,14 @@ enum P256Prime implements SlotField
 		let x171 = p256SumWithCarry(x152, b: x155, carry: x170)
 		let x172 = p256CarryOut(x152, b: x155, carry: x170)
 		let x173 = x172 + x153
-		let x174 = p256DifferenceWithBorrow(x165, b: p256P0, borrow: p256Zero)
-		let x175 = p256BorrowOut(x165, b: p256P0, borrow: p256Zero)
-		let x176 = p256DifferenceWithBorrow(x167, b: p256P1, borrow: x175)
-		let x177 = p256BorrowOut(x167, b: p256P1, borrow: x175)
-		let x178 = p256DifferenceWithBorrow(x169, b: p256Zero, borrow: x177)
-		let x179 = p256BorrowOut(x169, b: p256Zero, borrow: x177)
-		let x180 = p256DifferenceWithBorrow(x171, b: p256P3, borrow: x179)
-		let x181 = p256BorrowOut(x171, b: p256P3, borrow: x179)
-		let x183 = p256BorrowOut(x173, b: p256Zero, borrow: x181)
-		let x184 = selectByMask(x174, replacement: x165, mask: x183 * p256AllOnes)
-		let x185 = selectByMask(x176, replacement: x167, mask: x183 * p256AllOnes)
-		let x186 = selectByMask(x178, replacement: x169, mask: x183 * p256AllOnes)
-		let x187 = selectByMask(x180, replacement: x171, mask: x183 * p256AllOnes)
-		let dstBase = try dst * p256WordCount otherwise panic("out of range")
-		if ws.count() < p256WordCount or dstBase > ws.count() - p256WordCount then panic("limb workspace: index past the operand")
-		ws.set(dstBase, value: x184)
-		ws.set(dstBase + 1, value: x185)
-		ws.set(dstBase + 2, value: x186)
-		ws.set(dstBase + 3, value: x187)
+		p256SubtractOnce(ws, dst: dst, s0: x165, s1: x167, s2: x169, s3: x171, top: x173, q0: p256P0, q1: p256P1, q2: p256Zero, q3: p256P3)
 	end 'multiply'
 
 	// The square is a a / 2^256 mod p: fiat-crypto's p256Square, p256Mul's rows with a for b. It is not the
 	// multiplication with b = a, as n's square is: reading a's four words once leaves their registers free, and a square of p
 	// takes ~9% less time (the manual field bench), the complete doubling ~3% less.
 	function square(mutates ws WorkspaceLimbs, dst Count, a Count)
-		let aBase = try a * p256WordCount otherwise panic("out of range")
-		if ws.count() < p256WordCount or aBase > ws.count() - p256WordCount then panic("limb workspace: index past the operand")
-		let a0 = ws.get(aBase)
-		let a1 = ws.get(aBase + 1)
-		let a2 = ws.get(aBase + 2)
-		let a3 = ws.get(aBase + 3)
+		let (a0, a1, a2, a3) = p256Load(ws, slot: a)
 		let x5 = a0 * a3
 		let x6 = p256High(a0, b: a3)
 		let x7 = a0 * a2
@@ -618,25 +575,7 @@ enum P256Prime implements SlotField
 		let x171 = p256SumWithCarry(x152, b: x155, carry: x170)
 		let x172 = p256CarryOut(x152, b: x155, carry: x170)
 		let x173 = x172 + x153
-		let x174 = p256DifferenceWithBorrow(x165, b: p256P0, borrow: p256Zero)
-		let x175 = p256BorrowOut(x165, b: p256P0, borrow: p256Zero)
-		let x176 = p256DifferenceWithBorrow(x167, b: p256P1, borrow: x175)
-		let x177 = p256BorrowOut(x167, b: p256P1, borrow: x175)
-		let x178 = p256DifferenceWithBorrow(x169, b: p256Zero, borrow: x177)
-		let x179 = p256BorrowOut(x169, b: p256Zero, borrow: x177)
-		let x180 = p256DifferenceWithBorrow(x171, b: p256P3, borrow: x179)
-		let x181 = p256BorrowOut(x171, b: p256P3, borrow: x179)
-		let x183 = p256BorrowOut(x173, b: p256Zero, borrow: x181)
-		let x184 = selectByMask(x174, replacement: x165, mask: x183 * p256AllOnes)
-		let x185 = selectByMask(x176, replacement: x167, mask: x183 * p256AllOnes)
-		let x186 = selectByMask(x178, replacement: x169, mask: x183 * p256AllOnes)
-		let x187 = selectByMask(x180, replacement: x171, mask: x183 * p256AllOnes)
-		let dstBase = try dst * p256WordCount otherwise panic("out of range")
-		if ws.count() < p256WordCount or dstBase > ws.count() - p256WordCount then panic("limb workspace: index past the operand")
-		ws.set(dstBase, value: x184)
-		ws.set(dstBase + 1, value: x185)
-		ws.set(dstBase + 2, value: x186)
-		ws.set(dstBase + 3, value: x187)
+		p256SubtractOnce(ws, dst: dst, s0: x165, s1: x167, s2: x169, s3: x171, top: x173, q0: p256P0, q1: p256P1, q2: p256Zero, q3: p256P3)
 	end 'square'
 
 	function add(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
@@ -696,18 +635,8 @@ enum P256Order implements SlotField
 	// word; at the end n subtracted where that does not borrow. A square of n is this with b = a, as fiat-crypto's
 	// p256Square is p256Mul: n's squares are an inversion's alone, where a square of its own saves no measurable time.
 	function multiply(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
-		let aBase = try a * p256WordCount otherwise panic("out of range")
-		if ws.count() < p256WordCount or aBase > ws.count() - p256WordCount then panic("limb workspace: index past the operand")
-		let a0 = ws.get(aBase)
-		let a1 = ws.get(aBase + 1)
-		let a2 = ws.get(aBase + 2)
-		let a3 = ws.get(aBase + 3)
-		let bBase = try b * p256WordCount otherwise panic("out of range")
-		if ws.count() < p256WordCount or bBase > ws.count() - p256WordCount then panic("limb workspace: index past the operand")
-		let b0 = ws.get(bBase)
-		let b1 = ws.get(bBase + 1)
-		let b2 = ws.get(bBase + 2)
-		let b3 = ws.get(bBase + 3)
+		let (a0, a1, a2, a3) = p256Load(ws, slot: a)
+		let (b0, b1, b2, b3) = p256Load(ws, slot: b)
 		let x1 = a0 * b3
 		let x2 = p256High(a0, b: b3)
 		let x3 = a0 * b2
@@ -901,25 +830,7 @@ enum P256Order implements SlotField
 		let x195 = p256SumWithCarry(x169, b: x186, carry: x194)
 		let x196 = p256CarryOut(x169, b: x186, carry: x194)
 		let x197 = x196 + x170
-		let x198 = p256DifferenceWithBorrow(x189, b: p256N0, borrow: p256Zero)
-		let x199 = p256BorrowOut(x189, b: p256N0, borrow: p256Zero)
-		let x200 = p256DifferenceWithBorrow(x191, b: p256N1, borrow: x199)
-		let x201 = p256BorrowOut(x191, b: p256N1, borrow: x199)
-		let x202 = p256DifferenceWithBorrow(x193, b: p256N2, borrow: x201)
-		let x203 = p256BorrowOut(x193, b: p256N2, borrow: x201)
-		let x204 = p256DifferenceWithBorrow(x195, b: p256N3, borrow: x203)
-		let x205 = p256BorrowOut(x195, b: p256N3, borrow: x203)
-		let x206 = p256BorrowOut(x197, b: p256Zero, borrow: x205)
-		let x207 = selectByMask(x198, replacement: x189, mask: x206 * p256AllOnes)
-		let x208 = selectByMask(x200, replacement: x191, mask: x206 * p256AllOnes)
-		let x209 = selectByMask(x202, replacement: x193, mask: x206 * p256AllOnes)
-		let x210 = selectByMask(x204, replacement: x195, mask: x206 * p256AllOnes)
-		let dstBase = try dst * p256WordCount otherwise panic("out of range")
-		if ws.count() < p256WordCount or dstBase > ws.count() - p256WordCount then panic("limb workspace: index past the operand")
-		ws.set(dstBase, value: x207)
-		ws.set(dstBase + 1, value: x208)
-		ws.set(dstBase + 2, value: x209)
-		ws.set(dstBase + 3, value: x210)
+		p256SubtractOnce(ws, dst: dst, s0: x189, s1: x191, s2: x193, s3: x195, top: x197, q0: p256N0, q1: p256N1, q2: p256N2, q3: p256N3)
 	end 'multiply'
 
 	function square(mutates ws WorkspaceLimbs, dst Count, a Count)
