@@ -776,6 +776,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-10 | b17264be | A command case names the directory it runs in as <case-json>, and test-json pins its root | 229916 | 4582 | 4980 | 4475 | 10204674 | 907.0 | — | vm x64-linux |  | 2516 |
 | 2026-12-10 | 7c766e1b | A bool's not is the IR operation Not, and a branch on a not that only it reads branches on the bool with its sides swapped | 230481 | 2803 | 2870 | 2805 | 10183082 | 963.3 | 998.6 | desky x64-windows | Cached +3.7% | 1941 |
 | 2026-12-10 | 5d260e2b | A span names an origin, its module and inline site, so no count of either has a ceiling | 230566 | 2851 | 2976 | 2860 | 10187626 | 956.9 | 987.5 | desky x64-windows |  | 1892 |
+| 2026-12-10 | c0fa9ee3 | A leaf is measured in the form its copy takes: expanded, its accesses split and displaced, and merged | 230597 | 2930 | 3028 | 2908 | 10316138 | 952.8 | 986.3 | desky x64-windows | C2 +3.6%, ms per 1000 lines +3.4% | 1884 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
