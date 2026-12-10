@@ -268,10 +268,10 @@ end 'caseTest'
 // matchRoot checks the variant v against e's rule, which binds its variables in e, then matches the instruction instr,
 // whose opcode is already the pattern's, against the rest of the pattern and the rule's condition.
 function matchRoot(mutates b String, mutates e Emitter, v OpTerm, instr String, tables Tables) throws Problem
-	_ = try checkMatch(e.r, t: v, vars: e.vars, root: true, tg: e.tg, tables: tables)
+	_ = try checkMatch(e.r, t: v, vars: e.vars, root: true, tables: tables)
 	if v.bind.isSome() then bindOrCompare(b, e: e, name: tsv.held(v.bind, what: "binding"), expr: "{instr}.dst")
 	matchOp(b, e: e, t: v, instr: instr, tables: tables)
-	if e.r.cond.isSome() then reject(b, e: e, cond: "not ({try rewriteExpr(e.r, expr: tsv.held(e.r.cond, what: "condition"), vars: e.vars, locals: true, open: e.tg.selects())})")
+	if e.r.cond.isSome() then reject(b, e: e, cond: "not ({try e.tg.condition(e.r, vars: e.vars, locals: true)})")
 end 'matchRoot'
 
 // matchOp matches the instruction instr, whose opcode is already t's, against the rest of t.
@@ -306,14 +306,23 @@ function matchReg(mutates b String, mutates e Emitter, a Term, expr String, tabl
 	end 'term'
 end 'matchReg'
 
-// matchVariable binds the variable name to the register of expr, or asks that it be the same value as the one it is bound to.
+// matchVariable binds the variable name to the register of expr, or asks that it be the one it is bound to: in a generic rule
+// any register of the same value, in an instruction selection rule the same register.
 function matchVariable(mutates b String, mutates e Emitter, name String, expr String)
-	if e.bound.contains(name) and not e.tg.selects() 'same'
+	match e.tg 'target'
+		generic then matchValue(b, e: e, name: name, expr: expr)
+		machine then bindOrCompare(b, e: e, name: name, expr: expr)
+	end 'target'
+end 'matchVariable'
+
+// matchValue binds the variable name to the register of expr, or asks that it be the same value as the one it is bound to.
+function matchValue(mutates b String, mutates e Emitter, name String, expr String)
+	if e.bound.contains(name) 'same'
 		reject(b, e: e, cond: "not sameValue(fn, defs: defs, a: {expr}, b: {local(name)})")
 		return
 	end 'same'
 	bindOrCompare(b, e: e, name: name, expr: expr)
-end 'matchVariable'
+end 'matchValue'
 
 // matchDefinition matches the instruction that defines the register of expr against the op t.
 function matchDefinition(mutates b String, mutates e Emitter, t OpTerm, expr String, tables Tables)
@@ -322,13 +331,12 @@ function matchDefinition(mutates b String, mutates e Emitter, t OpTerm, expr Str
 	if t.bind.isSome() then bindOrCompare(b, e: e, name: tsv.held(t.bind, what: "binding"), expr: reg)
 	let def = e.temp("def")
 	let opName = opAt(tables, i: t.irOp().index).name.clone()
-	if e.tg.selects() 'selects'
-		reject(b, e: e, cond: "not sel.definedBy(fn, r: {reg}, op: ir.Opcode.op{opName})")
-		line(b, text: "let {def} = sel.defOf({reg})")
-	end 'selects' else 'generic'
-		reject(b, e: e, cond: "not definedBy(fn, defs: defs, r: {reg}, op: ir.Opcode.op{opName})")
-		line(b, text: "let {def} = defOf(defs, r: {reg})")
-	end 'generic'
+	let (defined, read) = match e.tg 'reads'
+		generic gives ("definedBy(fn, defs: defs, r: {reg}, op: ir.Opcode.op{opName})", "defOf(defs, r: {reg})")
+		machine gives ("sel.definedBy(fn, r: {reg}, op: ir.Opcode.op{opName})", "sel.defOf({reg})")
+	end 'reads'
+	reject(b, e: e, cond: "not {defined}")
+	line(b, text: "let {def} = {read}")
 	let ins = e.temp("ins")
 	line(b, text: "let {ins} = {instrAt(def)}")
 	matchOp(b, e: e, t: t, instr: ins, tables: tables)
