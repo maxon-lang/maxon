@@ -48,6 +48,10 @@ let protocolBeganTag = ">"
 
 let protocolEndedTag = "<"
 
+// protocolFailedAtTag starts the record that the compiler's test boundary (ir's leaveTest) writes when a TestFailure ends a test:
+// the file and line of the operation of the test's body that threw it. ir spells it again, since it cannot name the driver.
+let protocolFailedAtTag = "!"
+
 let protocolPass = "pass"
 
 let protocolFail = "fail"
@@ -1188,10 +1192,13 @@ type UnitResult
 	var threwCase as String
 	var threwFile as String
 	var threwLine as Count
+	// failedAt is the operation of the test's body whose failure ended the test, as the record that ended it names it; a test
+	// that panicked, crashed or ran out of time has none.
+	var failedAt as Option with FailureSite
 	var output as String
 
 	static function make(index Count, test DiscoveredTest, outcome UnitOutcome, nanos Count, consumes output String) returns UnitResult
-		return UnitResult{index: index, name: test.name.clone(), symbol: test.symbol.clone(), line: test.line, outcome: outcome, nanos: nanos, threwType: "", threwCase: "", threwFile: "", threwLine: 0, output: output}
+		return UnitResult{index: index, name: test.name.clone(), symbol: test.symbol.clone(), line: test.line, outcome: outcome, nanos: nanos, threwType: "", threwCase: "", threwFile: "", threwLine: 0, failedAt: Option.none, output: output}
 	end 'make'
 
 	function isFailure() returns bool
@@ -1200,6 +1207,16 @@ type UnitResult
 end 'UnitResult'
 
 typealias UnitResults = Array with UnitResult
+
+// FailureSite is the file and line of an operation of a test's body.
+type FailureSite
+	var file as String
+	var line as Count
+
+	static function make(file String, line Count) returns FailureSite
+		return FailureSite{file: file.clone(), line: line}
+	end 'make'
+end 'FailureSite'
 
 type UnitResultFile
 	var display as String
@@ -1222,13 +1239,15 @@ type Observed
 	var threwCase as String
 	var threwFile as String
 	var threwLine as Count
+	// failedAt is the site that the test boundary's record of a TestFailure names.
+	var failedAt as Option with FailureSite
 	var lines as ast.StringList
 	// left are the processes the test left running, as its frames name them, and countedLeft how many the executable counted.
 	var left as ast.StringList
 	var countedLeft as Count
 
 	static function fresh(index Count) returns Observed
-		return Observed{index: index, ended: false, passed: false, nanos: 0, threwType: "", threwCase: "", threwFile: "", threwLine: 0, lines: ast.StringList.create(0), left: ast.StringList.create(0), countedLeft: 0}
+		return Observed{index: index, ended: false, passed: false, nanos: 0, threwType: "", threwCase: "", threwFile: "", threwLine: 0, failedAt: Option.none, lines: ast.StringList.create(0), left: ast.StringList.create(0), countedLeft: 0}
 	end 'fresh'
 end 'Observed'
 
@@ -1512,7 +1531,17 @@ type StreamWalk
 					close()
 					return
 				end 'valid'
-			end 'ended' else if tag != protocolBeganTag and tag != protocolEndedTag and fields.count() == 4 'threw'
+			end 'ended' else if tag == protocolFailedAtTag and fields.count() == 3 'failedAt'
+				let at = protocolNumber(fields.get(2))
+				if at.isSome() 'valid'
+					if not inFlight 'stray'
+						stray.push("a test failure reported at {fields.get(1)}:{at.unwrap()} outside any test")
+						return
+					end 'stray'
+					current.failedAt = Option.some(FailureSite.make(fields.get(1), line: at.unwrap()))
+					return
+				end 'valid'
+			end 'failedAt' else if tag != protocolBeganTag and tag != protocolEndedTag and fields.count() == 4 'threw'
 				let at = protocolNumber(fields.get(3))
 				if at.isSome() 'valid'
 					if not inFlight 'stray'
@@ -1674,6 +1703,13 @@ function resultFor(group TestGroup, observation Observed, stray String) returns 
 		result.output = output.clone() if observation.lines.count() > 0 else stray.clone()
 		return result
 	end 'crashed'
+	// A test writes at most one of the two records that end it: the test boundary's of a TestFailure, or the threw record of
+	// any other error.
+	if observation.threwType != "" 'threw'
+		result.failedAt = Option.some(FailureSite.make(observation.threwFile, line: observation.threwLine))
+	end 'threw' else 'failure'
+		result.failedAt = observation.failedAt.clone()
+	end 'failure'
 	result.nanos = observation.nanos
 	if observation.countedLeft != observation.left.count() 'disagrees'
 		result.outcome = UnitOutcome.failed
@@ -2137,6 +2173,13 @@ function runJson(files UnitResultFiles, root String, flags TestFlags, reason Str
 				threw.number(doc, key: "line", value: result.threwLine)
 				row.node("threw", value: threw.object(doc))
 			end 'threw'
+			if result.failedAt.isSome() 'failedAt'
+				let site = result.failedAt.clone().unwrap()
+				var failedAt = JsonFields.new()
+				failedAt.text(doc, key: "file", value: site.file)
+				failedAt.number(doc, key: "line", value: site.line)
+				row.node("failedAt", value: failedAt.object(doc))
+			end 'failedAt'
 			if result.output != "" then row.text(doc, key: "output", value: result.output)
 			if result.isFailure() 'namesThePins'
 				row.text(doc, key: "hashSeed", value: pins.seed)

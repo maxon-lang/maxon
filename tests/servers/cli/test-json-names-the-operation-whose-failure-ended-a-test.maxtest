@@ -1,0 +1,136 @@
+let FailedAtCaseDirName = "cli-test-json-names-the-operation-whose-failure-ended-a-test"
+
+let FailedAtProgramSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let TestedDir = "tested"
+
+let TestedFileName = "tested.maxtest"
+
+let TestedFile = "tested/tested.maxtest"
+
+// FailedAtTestsSource holds one test of each way a test ends; the lines below name where each one's body failed.
+let FailedAtTestsSource = "test 'one passes'\n\ttry Expect.equal(1, expected: 1)\nend 'one passes'\n\ntest 'an assertion fails'\n\tlet n = 1\n\ttry Expect.equal(n, expected: 2)\nend 'an assertion fails'\n\nfunction expectSame(actual String, expected String) throws TestFailure\n\ttry Expect.equal(actual, expected: expected)\nend 'expectSame'\n\ntest 'a helper fails'\n\tlet one = \"one\"\n\ttry expectSame(one, expected: \"two\")\nend 'a helper fails'\n\ntest 'a caught failure is followed by another'\n\ttry Expect.isTrue(false) otherwise ignore\n\tlet n = 1\n\ttry Expect.equal(n, expected: 3)\nend 'a caught failure is followed by another'\n\nenum Refusal implements Error\n\trefused\nend 'Refusal'\n\nfunction refuse() throws Refusal\n\tthrow Refusal.refused\nend 'refuse'\n\ntest 'another error is thrown'\n\ttry refuse()\nend 'another error is thrown'\n\ntest 'a caught failure is followed by a panic'\n\ttry Expect.isTrue(false) otherwise ignore\n\tpanic(\"the test gave up\")\nend 'a caught failure is followed by a panic'\n"
+
+let PassingName = "one passes"
+
+let AssertionName = "an assertion fails"
+
+let AssertionLine = 7
+
+let HelperName = "a helper fails"
+
+// HelperCallLine is the test's call of the helper, and HelperAssertionLine the assertion inside the helper that failed.
+let HelperCallLine = 16
+
+let HelperAssertionLine = 11
+
+let LaterFailureName = "a caught failure is followed by another"
+
+let LaterFailureLine = 22
+
+let ThrowingName = "another error is thrown"
+
+let ThrowingLine = 34
+
+let PanickingName = "a caught failure is followed by a panic"
+
+let ProtocolWrapper = "@@maxon-test@@"
+
+let ResultsKey = "results"
+
+let FailedAtKey = "failedAt"
+
+let FileKey = "file"
+
+let LineKey = "line"
+
+let OutputKey = "output"
+
+// FailingRunExitCode is the code a run with a failing test exits with.
+let FailingRunExitCode = 1
+
+// ranFailedAtTests runs `maxon test` of the module `tested` of a project that holds the tests of FailedAtTestsSource, with the
+// extra arguments, and is what it wrote, which it fails the case for unless the run exited as a run with a failing test does.
+function ranFailedAtTests(extra StringArray) returns MxCollectedOutput
+	let root = harness.freshOutsideCheckoutDir(FailedAtCaseDirName)
+	harness.writeStagedFile(root.join("main.maxon"), content: FailedAtProgramSource)
+	let tested = harness.stagingDir("{root.join(TestedDir)}")
+	harness.writeStagedFile(tested.join(TestedFileName), content: FailedAtTestsSource)
+	var arguments = [TestCommandName, "{tested}"]
+	arguments.append(extra.clone())
+	let ran = harness.spawnCompiler(arguments, staged: root)
+	harness.discardStagedDir(root)
+	if ran.exitCode() != FailingRunExitCode then panic("`maxon {harness.joined(arguments, separator: " ")}` exited {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+	return ran
+end 'ranFailedAtTests'
+
+// failedAtReport is the JSON report of a run of the tests of FailedAtTestsSource, which it fails the case for where the run
+// wrote a record of the protocol on its standard error.
+function failedAtReport() returns JsonDoc
+	let ran = ranFailedAtTests([JsonFlag])
+	if ran.stderr.contains(ProtocolWrapper) then panic("the run wrote a record of the protocol on its standard error: {ran.stderr}")
+	return try Json.parse(ran.stdout) otherwise panic("the run wrote no JSON document: {ran.stdout}")
+end 'failedAtReport'
+
+// resultNamed is the node of the result of the test of that name in the report.
+function resultNamed(doc JsonDoc, name String) returns JsonNodeId
+	let results = try doc.getChild(doc.root, key: ResultsKey) otherwise panic("the report has no `{ResultsKey}`")
+	let count = try doc.arrayLength(results) otherwise panic("the report's `{ResultsKey}` is no array")
+	for index in 0 upto count 'results'
+		let result = try doc.arrayAt(results, index: index) otherwise panic("a result of the report below its length is missing")
+		if (try doc.getString(result, key: NameKey) otherwise panic("a result of the report has no `{NameKey}`")) == name then return result
+	end 'results'
+	panic("the report has no result of '{name}'")
+end 'resultNamed'
+
+// expectFailedAt fails unless the result of the test of that name says that the operation of its body on the line of
+// TestedFile failed, and its output holds no record of the protocol.
+function expectFailedAt(name String, line JsonInt) throws TestFailure
+	let doc = failedAtReport()
+	let result = resultNamed(doc, name: name)
+	let failedAt = try doc.getChild(result, key: FailedAtKey) otherwise panic("the result of '{name}' has no `{FailedAtKey}`")
+	try Expect.equal(try doc.getString(failedAt, key: FileKey) otherwise "", expected: TestedFile, message: "the file where '{name}' failed")
+	try Expect.equal(try doc.getInt(failedAt, key: LineKey) otherwise 0, expected: line, message: "the line where '{name}' failed")
+	let output = try doc.getString(result, key: OutputKey) otherwise ""
+	try Expect.isFalse(output.contains(ProtocolWrapper), message: "the output of '{name}' holds no record of the protocol: {output}")
+end 'expectFailedAt'
+
+// expectNoFailedAt fails unless the result of the test of that name names no operation where it failed, and its output holds
+// no record of the protocol.
+function expectNoFailedAt(name String) throws TestFailure
+	let doc = failedAtReport()
+	let result = resultNamed(doc, name: name)
+	try Expect.isFalse(doc.hasChild(result, key: FailedAtKey), message: "the result of '{name}' has no `{FailedAtKey}`")
+	let output = try doc.getString(result, key: OutputKey) otherwise ""
+	try Expect.isFalse(output.contains(ProtocolWrapper), message: "the output of '{name}' holds no record of the protocol: {output}")
+end 'expectNoFailedAt'
+
+test 'test --json names the assertion that failed a test'
+	try expectFailedAt(AssertionName, line: AssertionLine)
+end 'test --json names the assertion that failed a test'
+
+test 'test --json names the call of a helper whose assertion failed a test, not the assertion inside the helper'
+	try expectFailedAt(HelperName, line: HelperCallLine)
+end 'test --json names the call of a helper whose assertion failed a test, not the assertion inside the helper'
+
+test 'test --json names the failure that ended a test, not an earlier one the test caught'
+	try expectFailedAt(LaterFailureName, line: LaterFailureLine)
+end 'test --json names the failure that ended a test, not an earlier one the test caught'
+
+test 'test --json names where a test threw an error other than TestFailure'
+	try expectFailedAt(ThrowingName, line: ThrowingLine)
+end 'test --json names where a test threw an error other than TestFailure'
+
+test 'test --json names no failure of a test that panicked after it caught one'
+	try expectNoFailedAt(PanickingName)
+end 'test --json names no failure of a test that panicked after it caught one'
+
+test 'test --json names no failure of a test that passed'
+	try expectNoFailedAt(PassingName)
+end 'test --json names no failure of a test that passed'
+
+test 'test reports where an assertion failed in its own words and no record of the protocol'
+	let ran = ranFailedAtTests(StringArray.create(0))
+	try Expect.contains(ran.stdout, needle: "FAIL {TestedFile}:{HelperAssertionLine}: Expect.equal", message: "the report names the assertion inside the helper")
+	try Expect.isFalse(ran.stdout.contains(ProtocolWrapper) or ran.stderr.contains(ProtocolWrapper), message: "the report holds no record of the protocol: {ran.stdout}{ran.stderr}")
+end 'test reports where an assertion failed in its own words and no record of the protocol'

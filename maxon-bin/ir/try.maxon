@@ -92,29 +92,33 @@ export function failureBiased(mutates l Lowerer, p ast.Project, ms ast.ModuleSta
 	return stub
 end 'failureBiased'
 
-// leaveTest ends a test whose body failed with an error of the type l.thrownTy, as maxon's test does: TestFailure leaves the
-// test as it is, and any other error is reported on standard error (the line maxon's __TestReport.threw writes: the wrapper,
-// the error's type, its case, the file and the line of the operation, apart by the protocol's separator) and leaves it as
-// TestFailure.assertion, so that a test throws exactly TestFailure.
+// leaveTest ends a test whose body failed with an error of the type l.thrownTy, as maxon's test does, and reports on standard
+// error the file and the line of the body's operation that failed: TestFailure leaves the test after the record of the failure
+// (the wrapper, the tag testProtocolFailedAtTag, the file and the line, apart by the protocol's separator), and any other error
+// after the line maxon's __TestReport.threw writes (the wrapper, the error's type, its case, the file and the line, apart the
+// same way) as TestFailure.assertion, so that a test throws exactly TestFailure.
 function leaveTest(mutates l Lowerer, p ast.Project, ms ast.ModuleState, errorCase Count, err Reg, errDrop ast.TypeID, bias Word)
 	dropPending(l, first: 0 as Count, past: l.pending.count())
 	unwind(l, p: p, ms: ms, depth: 0 as Count)
 	let thrown = l.thrownTy
 	let failureTy = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).errTy
+	let module = p.moduleAt(l.mi)
+	let offset = module.tree.reportStartOf(l.thrownAt)
+	let file = ast.callerFilePath(module, offset: offset)
+	let line = ast.locateModuleOffset(module, offset: offset).line
+	let site = "{testProtocolSeparator}{file}{testProtocolSeparator}{line}{testProtocolWrapper}\n"
 	if thrown == failureTy 'testFailure'
+		let record = strReg(l, value: "{testProtocolWrapper}{testProtocolFailedAtTag}{site}")
+		emitWrite(l, stream: Rt.rtStderr, text: record)
 		var error = err
 		if error == noReg then error = konst(l, value: try table.successor(errorCase) as Word otherwise panic("ir: an error case is out of range"))
 		l.b.terminate(l.cur, t: newThrow(error))
 		return
 	end 'testFailure'
 	let caseText = thrownCaseText(l, p: p, ms: ms, errorCase: errorCase, err: err, errDrop: errDrop, bias: bias)
-	let module = p.moduleAt(l.mi)
-	let offset = module.tree.reportStartOf(l.thrownAt)
-	let file = ast.callerFilePath(module, offset: offset)
-	let line = ast.locateModuleOffset(module, offset: offset).line
 	let typeName = ast.typeEntry(ms.types, reads: p.types, t: ast.typeEntry(ms.types, reads: p.types, t: thrown).effectiveOrigin()).name.clone()
 	let head = strReg(l, value: "{testProtocolWrapper}{typeName}{testProtocolSeparator}")
-	let tail = strReg(l, value: "{testProtocolSeparator}{file}{testProtocolSeparator}{line}{testProtocolWrapper}\n")
+	let tail = strReg(l, value: site)
 	let opened = runtime(l, symbol: Rt.rtConcat, kind: IrKind.kindManaged, args: argsOf2(head, b: caseText))
 	let report = runtime(l, symbol: Rt.rtConcat, kind: IrKind.kindManaged, args: argsOf2(opened, b: tail))
 	emitWrite(l, stream: Rt.rtStderr, text: report)
@@ -125,10 +129,13 @@ function leaveTest(mutates l Lowerer, p ast.Project, ms ast.ModuleState, errorCa
 end 'leaveTest'
 
 // testProtocolWrapper and testProtocolSeparator are maxon's TestProtocolWrapper and TestProtocolSeparator, which bracket and
-// part a line of the protocol between an executable of tests and its runner (driver/testprotocol.maxon reads them).
+// part a line of the protocol between an executable of tests and its runner (the driver's test runner reads them), and
+// testProtocolFailedAtTag the driver's protocolFailedAtTag.
 let testProtocolWrapper = "@@maxon-test@@"
 
 let testProtocolSeparator = "\u001f"
+
+let testProtocolFailedAtTag = "!"
 
 // thrownCaseText is the name of the case of the error of the type l.thrownTy that an operation failed with, as an
 // interpolation of it writes it: errorCase where err is noReg, and otherwise the error in err, a word counted from bias or,
