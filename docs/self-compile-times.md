@@ -753,6 +753,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-09 | 14798cbf | Linux and macOS share one POSIX file layer, errno predicates and signal action, and a system call's scratch is uncounted | 229034 | 2867 | 2914 | 2897 | 10306602 | 963.6 | 996.4 | desky x64-windows |  | 1900 |
 | 2026-12-09 | 19b2d588 | The three systems start a child through one stream table and one run record, and Linux and macOS through one startChild | 229034 | 3040 | 3041 | 3034 | 10317994 | 969.7 | 1002.2 | desky x64-windows | busy machine | 2007 |
 | 2026-12-09 | 6bb52edc | The WSL runner hands a program its whole command line to /bin/sh as one quoted string | 229064 | 2899 | 2904 | 2891 | 10319018 | 968.8 | 1004.5 | desky x64-windows | Cached +3.9% | 1974 |
+| 2026-12-09 | d200cdcc | A detached start leads a tree of its own on Windows, and no end of another tree reaches it | 229064 | 2980 | 3055 | 2999 | 10319850 | 955.3 | 989.8 | desky x64-windows | C2 +3.8%, ms per 1000 lines +3.8% | 1917 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
