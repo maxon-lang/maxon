@@ -151,6 +151,9 @@ release's version as its heading when the release is cut.
   before the NUL. On Linux and macOS a name with an `=` found the variable before it when its value started with the rest
   (`A=1` gave `2` where `A` is `1=2`), and the name of an entry, a NUL and the name of the entry after it in memory gave that
   entry's value, after reading past the end of the first.
+- `Json.parse` of a string whose `\u` escape, or the low half of its surrogate pair, holds a byte that is not a hex digit
+  throws `JsonError.invalidEscape`, and one whose text ends inside such an escape throws `JsonError.unexpectedEof`. Both
+  ended the program with `panic: out of range`.
 
 ## 0.6.0 — 2026-12-05
 
