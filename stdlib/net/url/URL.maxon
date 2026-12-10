@@ -14,53 +14,58 @@ end 'URLError'
 public type URL implements core.Equatable, core.Stringable
 	public let scheme as String
 	public let path as String
-	var storedUserinfo as String
-	var storedHost as String
-	var storedPort as NetworkPort
-	var storedQuery as String
-	var storedFragment as String
-	var hasHost as bool
-	var hasUserinfo as bool
-	var hasPort as bool
-	var hasQuery as bool
-	var hasFragment as bool
-
-	// --- Always-available accessors ---
+	var storedUserinfo as urlsyntax.UrlOptionalPart
+	var storedHost as urlsyntax.UrlOptionalPart
+	var storedPort as urlsyntax.UrlOptionalPort
+	var storedQuery as urlsyntax.UrlOptionalPart
+	var storedFragment as urlsyntax.UrlOptionalPart
 
 	// --- Throwing accessors for optional fields ---
 
 	/// The host without the brackets of an IP literal, the address a socket connects to. Throws
 	/// `fieldNotPresent` for a URL without an authority.
 	public function host() returns String throws URLError
-		if not hasHost then throw URLError.fieldNotPresent
-		return urlsyntax.urlBareHost(storedHost)
+		return match storedHost 'held'
+			some(spelled) gives urlsyntax.urlBareHost(spelled)
+			none throws URLError.fieldNotPresent
+		end 'held'
 	end 'host'
 
 	/// The host as the authority spells it, an IP literal keeping its brackets: the form a `Host` header
 	/// and a serialized URL carry. Throws `fieldNotPresent` for a URL without an authority.
 	public function authorityHost() returns String throws URLError
-		if not hasHost then throw URLError.fieldNotPresent
-		return storedHost.clone()
+		return match storedHost 'held'
+			some(spelled) gives spelled.clone()
+			none throws URLError.fieldNotPresent
+		end 'held'
 	end 'authorityHost'
 
 	public function port() returns NetworkPort throws URLError
-		if not hasPort then throw URLError.fieldNotPresent
-		return storedPort
+		return match storedPort 'held'
+			some(number) gives number
+			none throws URLError.fieldNotPresent
+		end 'held'
 	end 'port'
 
 	public function userinfo() returns String throws URLError
-		if not hasUserinfo then throw URLError.fieldNotPresent
-		return storedUserinfo.clone()
+		return match storedUserinfo 'held'
+			some(text) gives text.clone()
+			none throws URLError.fieldNotPresent
+		end 'held'
 	end 'userinfo'
 
 	public function query() returns String throws URLError
-		if not hasQuery then throw URLError.fieldNotPresent
-		return storedQuery.clone()
+		return match storedQuery 'held'
+			some(text) gives text.clone()
+			none throws URLError.fieldNotPresent
+		end 'held'
 	end 'query'
 
 	public function fragment() returns String throws URLError
-		if not hasFragment then throw URLError.fieldNotPresent
-		return storedFragment.clone()
+		return match storedFragment 'held'
+			some(text) gives text.clone()
+			none throws URLError.fieldNotPresent
+		end 'held'
 	end 'fragment'
 
 	// --- Parsing ---
@@ -69,7 +74,7 @@ public type URL implements core.Equatable, core.Stringable
 		let parts = try urlsyntax.urlPartsOf(input) otherwise (failure) 'refusedParts'
 			throw urlErrorOf(failure)
 		end 'refusedParts'
-		return URL{scheme: parts.scheme.clone(), path: parts.path.clone(), storedUserinfo: parts.userinfo.clone(), storedHost: parts.host.clone(), storedPort: parts.port, storedQuery: parts.query.clone(), storedFragment: parts.fragment.clone(), hasHost: parts.hasHost, hasUserinfo: parts.hasUserinfo, hasPort: parts.hasPort, hasQuery: parts.hasQuery, hasFragment: parts.hasFragment}
+		return URL{scheme: parts.scheme, path: parts.path, storedUserinfo: parts.userinfo, storedHost: parts.host, storedPort: parts.port, storedQuery: parts.query, storedFragment: parts.fragment}
 	end 'parse'
 
 	export static function forOriginForm(scheme String, authority String, target String) returns URL throws URLError
@@ -79,14 +84,14 @@ public type URL implements core.Equatable, core.Stringable
 		let path = try urlsyntax.urlOriginFormOf(target) otherwise (failure) 'refusedPath'
 			throw urlErrorOf(failure)
 		end 'refusedPath'
-		return URL.ofRequestTarget(scheme, host: host.host, port: host.port, hasHost: true, hasPort: host.hasPort, path: path)
+		return URL.ofRequestTarget(scheme, host: urlsyntax.UrlOptionalPart.some(host.host.clone()), port: host.port, path: path)
 	end 'forOriginForm'
 
 	export static function forHostlessOriginForm(scheme String, target String) returns URL throws URLError
 		let path = try urlsyntax.urlOriginFormOf(target) otherwise (failure) 'refusedPath'
 			throw urlErrorOf(failure)
 		end 'refusedPath'
-		return URL.ofRequestTarget(scheme, host: "", port: 0, hasHost: false, hasPort: false, path: path)
+		return URL.ofRequestTarget(scheme, host: urlsyntax.UrlOptionalPart.none, port: urlsyntax.UrlOptionalPort.none, path: path)
 	end 'forHostlessOriginForm'
 
 	export static function forAbsoluteForm(scheme String, target String) returns URL throws URLError
@@ -100,25 +105,19 @@ public type URL implements core.Equatable, core.Stringable
 		return try URL.forOriginForm(scheme, authority: authority, target: originTarget)
 	end 'forAbsoluteForm'
 
-	static function ofRequestTarget(scheme String, host String, port NetworkPort, hasHost bool, hasPort bool, path urlsyntax.URLOriginForm) returns URL
-		return URL{scheme: scheme.clone(), path: path.path.clone(), storedUserinfo: "", storedHost: host.clone(), storedPort: port, storedQuery: path.query.clone(), storedFragment: "", hasHost: hasHost, hasUserinfo: false, hasPort: hasPort, hasQuery: path.hasQuery, hasFragment: false}
+	static function ofRequestTarget(scheme String, host urlsyntax.UrlOptionalPart, port urlsyntax.UrlOptionalPort, path urlsyntax.URLOriginForm) returns URL
+		return URL{scheme: scheme.clone(), path: path.path.clone(), storedUserinfo: urlsyntax.UrlOptionalPart.none, storedHost: host.clone(), storedPort: port.clone(), storedQuery: path.query.clone(), storedFragment: urlsyntax.UrlOptionalPart.none}
 	end 'ofRequestTarget'
 
 	// --- Serialization ---
 
 	public function toString() returns String
-		var result = ""
-		if not scheme.isEmpty() then result = "{scheme}:"
-		if hasHost 'hasAuthority'
-			result = "{result}//"
-			if hasUserinfo then result = "{result}{storedUserinfo}@"
-			result = "{result}{storedHost}"
-			if hasPort then result = "{result}:{storedPort}"
-		end 'hasAuthority'
-		result = "{result}{path}"
-		if hasQuery then result = "{result}?{storedQuery}"
-		if hasFragment then result = "{result}#{storedFragment}"
-		return result
+		let schemePart = "{scheme}:" if not scheme.isEmpty() else ""
+		let authority = match storedHost 'authority'
+			some(host) gives "//{urlDelimited(storedUserinfo, before: "", after: "@")}{host}{urlPortSuffix(storedPort)}"
+			none gives ""
+		end 'authority'
+		return "{schemePart}{authority}{path}{urlDelimited(storedQuery, before: "?", after: "")}{urlDelimited(storedFragment, before: "#", after: "")}"
 	end 'toString'
 
 	// --- Reference Resolution ---
@@ -127,110 +126,63 @@ public type URL implements core.Equatable, core.Stringable
 		// Base must have a scheme
 		if base.scheme.isEmpty() then throw URLError.relativeWithoutBase
 		// Empty reference returns base (with fragment cleared)
-		if reference.isEmpty() 'emptyRef'
-			return URL{scheme: base.scheme.clone(), path: base.path.clone(), storedUserinfo: base.storedUserinfo.clone(), storedHost: base.storedHost.clone(), storedPort: base.storedPort, storedQuery: base.storedQuery.clone(), storedFragment: "", hasHost: base.hasHost, hasUserinfo: base.hasUserinfo, hasPort: base.hasPort, hasQuery: base.hasQuery, hasFragment: false}
-		end 'emptyRef'
+		if reference.isEmpty() then return URL{scheme: base.scheme.clone(), path: base.path.clone(), storedUserinfo: base.storedUserinfo.clone(), storedHost: base.storedHost.clone(), storedPort: base.storedPort.clone(), storedQuery: base.storedQuery.clone(), storedFragment: urlsyntax.UrlOptionalPart.none}
 		let r = try URL.parse(reference)
-		// Target fields
-		var tScheme = ""
-		var tPath = ""
-		var tUserinfo = ""
-		var tHost = ""
-		var tPort = 0 as NetworkPort
-		var tQuery = ""
-		let tFragment = r.storedFragment
-		var tHasHost = false
-		var tHasUserinfo = false
-		var tHasPort = false
-		var tHasQuery = false
-		let tHasFragment = r.hasFragment
-		if not r.scheme.isEmpty() 'refHasScheme'
-			// Reference is a URI (not relative)
-			tScheme = r.scheme
-			tHost = r.storedHost
-			tHasHost = r.hasHost
-			tUserinfo = r.storedUserinfo
-			tHasUserinfo = r.hasUserinfo
-			tPort = r.storedPort
-			tHasPort = r.hasPort
-			tPath = urlsyntax.urlRemoveDotSegments(r.path)
-			tQuery = r.storedQuery
-			tHasQuery = r.hasQuery
-		end 'refHasScheme' else 'refRelative'
-			if r.hasHost 'refHasAuthority'
-				tHost = r.storedHost
-				tHasHost = r.hasHost
-				tUserinfo = r.storedUserinfo
-				tHasUserinfo = r.hasUserinfo
-				tPort = r.storedPort
-				tHasPort = r.hasPort
-				tPath = urlsyntax.urlRemoveDotSegments(r.path)
-				tQuery = r.storedQuery
-				tHasQuery = r.hasQuery
-			end 'refHasAuthority' else 'refNoAuthority'
-				if r.path.isEmpty() 'emptyPath'
-					tPath = base.path.clone()
-					if r.hasQuery 'refHasQuery'
-						tQuery = r.storedQuery
-						tHasQuery = true
-					end 'refHasQuery' else 'noRefQuery'
-						tQuery = base.storedQuery.clone()
-						tHasQuery = base.hasQuery
-					end 'noRefQuery'
-				end 'emptyPath' else 'hasRefPath'
-					if r.path.byteLength() > 0 'checkAbsolute'
-						if r.path.byteAtOrPanic(0) == urlsyntax.UrlSlashByte 'absolutePath'
-							tPath = urlsyntax.urlRemoveDotSegments(r.path)
-						end 'absolutePath' else 'relativePath'
-							let merged = urlsyntax.urlMergeBasePath(base.path, hasAuthority: base.hasHost, refPath: r.path)
-							tPath = urlsyntax.urlRemoveDotSegments(merged)
-						end 'relativePath'
-					end 'checkAbsolute'
-					tQuery = r.storedQuery
-					tHasQuery = r.hasQuery
-				end 'hasRefPath'
-				// Authority comes from base
-				tHost = base.storedHost.clone()
-				tHasHost = base.hasHost
-				tUserinfo = base.storedUserinfo.clone()
-				tHasUserinfo = base.hasUserinfo
-				tPort = base.storedPort
-				tHasPort = base.hasPort
-			end 'refNoAuthority'
-			// Scheme comes from base
-			tScheme = base.scheme.clone()
-		end 'refRelative'
-		return URL{scheme: tScheme, path: tPath, storedUserinfo: tUserinfo, storedHost: tHost, storedPort: tPort, storedQuery: tQuery, storedFragment: tFragment, hasHost: tHasHost, hasUserinfo: tHasUserinfo, hasPort: tHasPort, hasQuery: tHasQuery, hasFragment: tHasFragment}
+		// RFC 3986 5.2.2: a reference with a scheme or an authority keeps its own authority, path and query.
+		if not r.scheme.isEmpty() or r.storedHost.isSome() 'refAuthority'
+			let scheme = r.scheme.clone() if not r.scheme.isEmpty() else base.scheme.clone()
+			return URL{scheme: scheme, path: urlsyntax.urlRemoveDotSegments(r.path), storedUserinfo: r.storedUserinfo, storedHost: r.storedHost, storedPort: r.storedPort, storedQuery: r.storedQuery, storedFragment: r.storedFragment}
+		end 'refAuthority'
+		var path as String
+		var query as urlsyntax.UrlOptionalPart
+		if r.path.isEmpty() 'emptyPath'
+			path = base.path.clone()
+			query = r.storedQuery if r.storedQuery.isSome() else base.storedQuery.clone()
+		end 'emptyPath' else if r.path.byteAtOrPanic(0) == urlsyntax.UrlSlashByte 'absolutePath'
+			path = urlsyntax.urlRemoveDotSegments(r.path)
+			query = r.storedQuery
+		end 'absolutePath' else 'relativePath'
+			path = urlsyntax.urlRemoveDotSegments(urlsyntax.urlMergeBasePath(base.path, hasAuthority: base.storedHost.isSome(), refPath: r.path))
+			query = r.storedQuery
+		end 'relativePath'
+		return URL{scheme: base.scheme.clone(), path: path, storedUserinfo: base.storedUserinfo.clone(), storedHost: base.storedHost.clone(), storedPort: base.storedPort.clone(), storedQuery: query, storedFragment: r.storedFragment}
 	end 'resolve'
 
 	// --- Equatable ---
 
 	public function equals(other URL) returns bool
-		if scheme != other.scheme then return false
-		if path != other.path then return false
-		if hasHost != other.hasHost then return false
-		if hasHost 'compareHost'
-			if storedHost != other.storedHost then return false
-		end 'compareHost'
-		if hasPort != other.hasPort then return false
-		if hasPort 'comparePort'
-			if storedPort != other.storedPort then return false
-		end 'comparePort'
-		if hasUserinfo != other.hasUserinfo then return false
-		if hasUserinfo 'compareUI'
-			if storedUserinfo != other.storedUserinfo then return false
-		end 'compareUI'
-		if hasQuery != other.hasQuery then return false
-		if hasQuery 'compareQ'
-			if storedQuery != other.storedQuery then return false
-		end 'compareQ'
-		if hasFragment != other.hasFragment then return false
-		if hasFragment 'compareFrag'
-			if storedFragment != other.storedFragment then return false
-		end 'compareFrag'
-		return true
+		return scheme == other.scheme and path == other.path and urlSamePart(storedHost, other: other.storedHost) and urlSamePart(storedPort, other: other.storedPort) and urlSamePart(storedUserinfo, other: other.storedUserinfo) and urlSamePart(storedQuery, other: other.storedQuery) and urlSamePart(storedFragment, other: other.storedFragment)
 	end 'equals'
 end 'URL'
+
+// urlDelimited is `part` between its delimiters, and no text for a part the URL does not hold.
+function urlDelimited(part urlsyntax.UrlOptionalPart, before String, after String) returns String
+	return match part 'part'
+		some(text) gives "{before}{text}{after}"
+		none gives ""
+	end 'part'
+end 'urlDelimited'
+
+function urlPortSuffix(port urlsyntax.UrlOptionalPort) returns String
+	return match port 'port'
+		some(number) gives ":{number}"
+		none gives ""
+	end 'port'
+end 'urlPortSuffix'
+
+function urlSamePart(one core.Option with Part, other core.Option with Part) uses Part returns bool where Part implements core.Equatable
+	return match one 'one'
+		some(value) gives urlHolds(other, value: value)
+		none gives not other.isSome()
+	end 'one'
+end 'urlSamePart'
+
+function urlHolds(part core.Option with Part, value Part) uses Part returns bool where Part implements core.Equatable
+	return match part 'part'
+		some(held) gives held.equals(value)
+		none gives false
+	end 'part'
+end 'urlHolds'
 
 let SchemeAuthorityMark = "://"
 

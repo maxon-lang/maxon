@@ -88,6 +88,22 @@ typealias X509CheckedLinks = Array with X509CheckedLink
 
 typealias X509SignatureAttempts = int(0 to 100)
 
+typealias X509OptionalShortName = core.Option with String
+
+typealias X509OptionalPathLength = core.Option with X509PathLength
+
+typealias X509OptionalBasicConstraints = core.Option with X509BasicConstraints
+
+typealias X509OptionalKeyUsages = core.Option with X509KeyUsages
+
+typealias X509OptionalPurposes = core.Option with ByteArrays
+
+typealias X509OptionalSubjectAltName = core.Option with X509SubjectAltName
+
+typealias X509OptionalKeyId = core.Option with ByteArray
+
+typealias X509OptionalNameConstraints = core.Option with X509NameConstraints
+
 typealias X509TaggedField = (Count, ByteArray)
 
 typealias X509TaggedFields = Array with X509TaggedField
@@ -383,22 +399,20 @@ let x509ByteMask = 0xFF
 public type X509Attribute
 	/// The attribute type, dotted decimal, such as `2.5.4.3`.
 	public let oid as String
-	var storedShortName as String
-	var hasShortName as bool
+	var storedShortName as X509OptionalShortName
 	/// The decoded text.
 	public let value as String
 
 	/// `CN`, `O`, `OU` or `C` for 2.5.4.3, 2.5.4.10, 2.5.4.11 and 2.5.4.6; `absent` for any other type.
 	public function shortName() returns String throws X509FieldError
-		if not hasShortName then throw X509FieldError.absent
-		return storedShortName.clone()
+		return match storedShortName 'held'
+			some(name) gives name.clone()
+			none throws X509FieldError.absent
+		end 'held'
 	end 'shortName'
 
 	export static function create(oid ByteArray, value String) returns X509Attribute
-		if let shortName = try x509ShortName(oid) 'named'
-			return X509Attribute{oid: x509DottedOid(oid), storedShortName: shortName, hasShortName: true, value: value.clone()}
-		end 'named'
-		return X509Attribute{oid: x509DottedOid(oid), storedShortName: "", hasShortName: false, value: value.clone()}
+		return X509Attribute{oid: x509DottedOid(oid), storedShortName: x509ShortName(oid), value: value.clone()}
 	end 'create'
 end 'X509Attribute'
 
@@ -444,17 +458,18 @@ end 'X509PublicKey'
 public type X509BasicConstraints
 	/// Whether `cA` is true.
 	public let isCertificateAuthority as bool
-	var storedPathLength as X509PathLength
-	var hasPathLength as bool
+	var storedPathLength as X509OptionalPathLength
 
 	/// The pathLenConstraint.
 	public function pathLength() returns X509PathLength throws X509FieldError
-		if not hasPathLength then throw X509FieldError.absent
-		return storedPathLength
+		return match storedPathLength 'held'
+			some(limit) gives limit
+			none throws X509FieldError.absent
+		end 'held'
 	end 'pathLength'
 
-	export static function create(isCertificateAuthority bool, pathLength X509PathLength, hasPathLength bool) returns X509BasicConstraints
-		return X509BasicConstraints{isCertificateAuthority: isCertificateAuthority, storedPathLength: pathLength, hasPathLength: hasPathLength}
+	export static function create(isCertificateAuthority bool, consumes pathLength X509OptionalPathLength) returns X509BasicConstraints
+		return X509BasicConstraints{isCertificateAuthority: isCertificateAuthority, storedPathLength: pathLength}
 	end 'create'
 end 'X509BasicConstraints'
 
@@ -544,20 +559,13 @@ end 'X509NameConstraints'
 
 export type X509Extensions
 	export var seen = ByteArrays.create(0)
-	var basicConstraints = X509BasicConstraints.create(false, pathLength: 0, hasPathLength: false)
-	var hasBasicConstraints = false
-	var keyUsage = X509KeyUsages.create(0)
-	var hasKeyUsage = false
-	var extendedKeyUsage = ByteArrays.create(0)
-	var hasExtendedKeyUsage = false
-	var subjectAltName = X509SubjectAltName.create()
-	var hasSubjectAltName = false
-	var authorityKeyId = ByteArray.create(0)
-	var hasAuthorityKeyId = false
-	var subjectKeyId = ByteArray.create(0)
-	var hasSubjectKeyId = false
-	var nameConstraints = X509NameConstraints.create()
-	var hasNameConstraints = false
+	var basicConstraints = X509OptionalBasicConstraints.none
+	var keyUsage = X509OptionalKeyUsages.none
+	var extendedKeyUsage = X509OptionalPurposes.none
+	var subjectAltName = X509OptionalSubjectAltName.none
+	var authorityKeyId = X509OptionalKeyId.none
+	var subjectKeyId = X509OptionalKeyId.none
+	var nameConstraints = X509OptionalNameConstraints.none
 
 	export static function create() returns X509Extensions
 		return X509Extensions{}
@@ -586,26 +594,20 @@ export type X509Extensions
 
 	export function decode(mutates self, oid ByteArray, value ByteArray, critical bool) returns bool throws X509Error
 		if oid == x509OidBasicConstraints 'basicConstraints'
-			basicConstraints = try x509BasicConstraints(value)
-			hasBasicConstraints = true
+			basicConstraints = X509OptionalBasicConstraints.some(try x509BasicConstraints(value))
 		end 'basicConstraints' else if oid == x509OidKeyUsage 'keyUsage'
-			keyUsage = try x509KeyUsage(value)
-			hasKeyUsage = true
+			keyUsage = X509OptionalKeyUsages.some(try x509KeyUsage(value))
 		end 'keyUsage' else if oid == x509OidExtendedKeyUsage 'extendedKeyUsage'
-			extendedKeyUsage = try x509ExtendedKeyUsage(value)
-			hasExtendedKeyUsage = true
+			extendedKeyUsage = X509OptionalPurposes.some(try x509ExtendedKeyUsage(value))
 		end 'extendedKeyUsage' else if oid == x509OidSubjectAltName 'subjectAltName'
-			subjectAltName = try x509SubjectAltName(value)
-			hasSubjectAltName = true
+			subjectAltName = X509OptionalSubjectAltName.some(try x509SubjectAltName(value))
 		end 'subjectAltName' else if oid == x509OidAuthorityKeyId 'authorityKeyId'
 			try decodeAuthorityKeyId(value)
 		end 'authorityKeyId' else if oid == x509OidSubjectKeyId 'subjectKeyId'
 			var whole = try X509Reader.whole(value)
-			subjectKeyId = try whole.readOctetString()
-			hasSubjectKeyId = true
+			subjectKeyId = X509OptionalKeyId.some(try whole.readOctetString())
 		end 'subjectKeyId' else if oid == x509OidNameConstraints 'nameConstraints'
-			nameConstraints = try x509NameConstraints(value, critical: critical)
-			hasNameConstraints = true
+			nameConstraints = X509OptionalNameConstraints.some(try x509NameConstraints(value, critical: critical))
 		end 'nameConstraints' else 'unknown'
 			return false
 		end 'unknown'
@@ -623,8 +625,7 @@ export type X509Extensions
 			hasLast = true
 			if number == x509KeyIdentifierTag 'keyIdentifier'
 				var x509Reader = X509Reader.over(field)
-				authorityKeyId = try x509Reader.readImplicit(x509KeyIdentifierTag)
-				hasAuthorityKeyId = true
+				authorityKeyId = X509OptionalKeyId.some(try x509Reader.readImplicit(x509KeyIdentifierTag))
 			end 'keyIdentifier'
 		end 'eachField'
 	end 'decodeAuthorityKeyId'
@@ -664,57 +665,69 @@ public type Certificate
 
 	/// The basicConstraints extension.
 	public function basicConstraints() returns X509BasicConstraints throws X509FieldError
-		if not extensions.hasBasicConstraints then throw X509FieldError.absent
-		return extensions.basicConstraints.clone()
+		return match extensions.basicConstraints 'held'
+			some(constraints) gives constraints.clone()
+			none throws X509FieldError.absent
+		end 'held'
 	end 'basicConstraints'
 
 	/// The keyUsage bits that are set.
 	public function keyUsage() returns X509KeyUsages throws X509FieldError
-		if not extensions.hasKeyUsage then throw X509FieldError.absent
-		return extensions.keyUsage.clone()
+		return match extensions.keyUsage 'held'
+			some(usages) gives usages.clone()
+			none throws X509FieldError.absent
+		end 'held'
 	end 'keyUsage'
 
 	/// The extKeyUsage purposes, dotted decimal, in encoded order.
 	public function extendedKeyUsage() returns StringArray throws X509FieldError
-		if not extensions.hasExtendedKeyUsage then throw X509FieldError.absent
-		var purposes = StringArray.create(0)
-		for purpose in extensions.extendedKeyUsage 'eachPurpose'
-			purposes.push(x509DottedOid(purpose))
-		end 'eachPurpose'
-		return purposes
+		return match extensions.extendedKeyUsage 'held'
+			some(identifiers) gives x509DottedOids(identifiers)
+			none throws X509FieldError.absent
+		end 'held'
 	end 'extendedKeyUsage'
 
 	export function allows(purpose X509Purpose) returns bool
-		if not extensions.hasExtendedKeyUsage then return true
 		let identifier = match purpose 'identifier'
 			serverAuth gives x509OidServerAuth
 			clientAuth gives x509OidClientAuth
 		end 'identifier'
-		return extensions.extendedKeyUsage.contains(identifier) or extensions.extendedKeyUsage.contains(x509OidAnyExtendedKeyUsage)
+		return match extensions.extendedKeyUsage 'held'
+			some(identifiers) gives identifiers.contains(identifier) or identifiers.contains(x509OidAnyExtendedKeyUsage)
+			none gives true
+		end 'held'
 	end 'allows'
 
 	/// The subjectAltName extension.
 	public function subjectAltName() returns X509SubjectAltName throws X509FieldError
-		if not extensions.hasSubjectAltName then throw X509FieldError.absent
-		return extensions.subjectAltName.clone()
+		return match extensions.subjectAltName 'held'
+			some(names) gives names.clone()
+			none throws X509FieldError.absent
+		end 'held'
 	end 'subjectAltName'
 
 	/// The keyIdentifier of the authorityKeyIdentifier extension.
 	public function authorityKeyId() returns ByteArray throws X509FieldError
-		if not extensions.hasAuthorityKeyId then throw X509FieldError.absent
-		return extensions.authorityKeyId.clone()
+		return match extensions.authorityKeyId 'held'
+			some(identifier) gives identifier.clone()
+			none throws X509FieldError.absent
+		end 'held'
 	end 'authorityKeyId'
 
 	/// The subjectKeyIdentifier extension.
 	public function subjectKeyId() returns ByteArray throws X509FieldError
-		if not extensions.hasSubjectKeyId then throw X509FieldError.absent
-		return extensions.subjectKeyId.clone()
+		return match extensions.subjectKeyId 'held'
+			some(identifier) gives identifier.clone()
+			none throws X509FieldError.absent
+		end 'held'
 	end 'subjectKeyId'
 
 	/// The nameConstraints extension.
 	public function nameConstraints() returns X509NameConstraints throws X509FieldError
-		if not extensions.hasNameConstraints then throw X509FieldError.absent
-		return extensions.nameConstraints.clone()
+		return match extensions.nameConstraints 'held'
+			some(constraints) gives constraints.clone()
+			none throws X509FieldError.absent
+		end 'held'
 	end 'nameConstraints'
 
 	export static function create(fields X509TbsFields, extensions X509Extensions, tbsCertificate ByteArray, signature ByteArray) returns Certificate
@@ -1334,12 +1347,12 @@ function x509Attribute(member ByteArray) returns X509Attribute throws X509Error
 	return X509Attribute.create(oid, value: value)
 end 'x509Attribute'
 
-function x509ShortName(oid ByteArray) returns String throws X509FieldError
-	if oid == x509OidCommonName then return "CN"
-	if oid == x509OidOrganization then return "O"
-	if oid == x509OidOrganizationalUnit then return "OU"
-	if oid == x509OidCountry then return "C"
-	throw X509FieldError.absent
+function x509ShortName(oid ByteArray) returns X509OptionalShortName
+	if oid == x509OidCommonName then return X509OptionalShortName.some("CN")
+	if oid == x509OidOrganization then return X509OptionalShortName.some("O")
+	if oid == x509OidOrganizationalUnit then return X509OptionalShortName.some("OU")
+	if oid == x509OidCountry then return X509OptionalShortName.some("C")
+	return X509OptionalShortName.none
 end 'x509ShortName'
 
 function x509Validity(element ByteArray) returns (UnixSeconds, UnixSeconds) throws X509Error
@@ -1458,8 +1471,7 @@ function x509BasicConstraints(value ByteArray) returns X509BasicConstraints thro
 	var whole = try X509Reader.whole(value)
 	var cursor = X509FieldCursor.create(try whole.sequenceElements())
 	var isCertificateAuthority = false
-	var pathLength = 0 as X509PathLength
-	var hasPathLength = false
+	var pathLength = X509OptionalPathLength.none
 	if cursor.nextHasTag(x509TagBoolean) 'flag'
 		var x509Reader = X509Reader.over(try cursor.take())
 		isCertificateAuthority = try x509Reader.readBoolean()
@@ -1467,11 +1479,10 @@ function x509BasicConstraints(value ByteArray) returns X509BasicConstraints thro
 	end 'flag'
 	if cursor.nextHasTag(x509TagInteger) 'limit'
 		var x509Reader2 = X509Reader.over(try cursor.take())
-		pathLength = try x509PathLength(try x509Reader2.readSignedInteger())
-		hasPathLength = true
+		pathLength = X509OptionalPathLength.some(try x509PathLength(try x509Reader2.readSignedInteger()))
 	end 'limit'
 	if not cursor.isAtEnd() then throw X509Error.invalidEncoding
-	return X509BasicConstraints.create(isCertificateAuthority, pathLength: pathLength, hasPathLength: hasPathLength)
+	return X509BasicConstraints.create(isCertificateAuthority, pathLength: pathLength)
 end 'x509BasicConstraints'
 
 function x509PathLength(content ByteArray) returns X509PathLength throws X509Error
@@ -1650,6 +1661,14 @@ function x509IsMask(range ByteArray) returns bool
 	end 'eachOctet'
 	return true
 end 'x509IsMask'
+
+function x509DottedOids(identifiers ByteArrays) returns StringArray
+	var dotted = StringArray.create(0)
+	for identifier in identifiers 'eachIdentifier'
+		dotted.push(x509DottedOid(identifier))
+	end 'eachIdentifier'
+	return dotted
+end 'x509DottedOids'
 
 function x509DottedOid(content ByteArray) returns String
 	var text = ""
