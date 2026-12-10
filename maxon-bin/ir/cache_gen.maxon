@@ -345,6 +345,27 @@ function loadArrayOfReg(mutates r table.CacheReader) returns Array with Reg
 	return a
 end 'loadArrayOfReg'
 
+function storeArrayOfSpanOrigin(mutates w table.CacheWriter, v Array with SpanOrigin)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeSpanOrigin(w, v: item)
+	end 'items'
+end 'storeArrayOfSpanOrigin'
+
+function loadArrayOfSpanOrigin(mutates r table.CacheReader) returns Array with SpanOrigin
+	let n = r.items()
+	var a as Array with SpanOrigin
+	a = Array.create(0)
+	a.reserve(n)
+	let first = r.block(16, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 16 otherwise panic("cache: a place past memory")
+		a.push(SpanOrigin.cacheLoadAt(r, at: at))
+	end 'items'
+	return a
+end 'loadArrayOfSpanOrigin'
+
 function storeArrayOfString(mutates w table.CacheWriter, v Array with String)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -622,7 +643,9 @@ export function storeIrFunction(mutates w table.CacheWriter, v IrFunction)
 	storeArrayOfIndex(w, v: v.failTexts)
 	w.flag(v.keepsSpans)
 	storeArrayOfWord(w, v: v.spans)
+	storeArrayOfSpanOrigin(w, v: v.origins)
 	storeArrayOfDebugEntry(w, v: v.debug)
+	w.word64(v.inlineSites as Word64)
 	storeArrayOfBool(w, v: v.lengthened)
 end 'storeIrFunction'
 
@@ -666,9 +689,11 @@ extension IrFunction
 		let theFailTexts = loadArrayOfIndex(r)
 		let theKeepsSpans = r.flag()
 		let theSpans = loadArrayOfWord(r)
+		let theOrigins = loadArrayOfSpanOrigin(r)
 		let theDebug = loadArrayOfDebugEntry(r)
+		let theInlineSites = r.word64() as Count
 		let theLengthened = loadArrayOfBool(r)
-		return IrFunction{decl: theDecl, name: theName, paramCount: theParamCount, slots: theSlots, regs: theRegs, frameBoxes: theFrameBoxes, instrs: theInstrs, blocks: theBlocks, args: theArgs, blockParams: theBlockParams, types: theTypes, callees: theCallees, strings: theStrings, cases: theCases, tables: theTables, datums: theDatums, refusals: theRefusals, lazyRegions: theLazyRegions, usesArrays: theUsesArrays, usesBytes: theUsesBytes, usesOs: theUsesOs, bodies: theBodies, captureTypes: theCaptureTypes, captureOwned: theCaptureOwned, serviceType: theServiceType, linkReplaced: theLinkReplaced, level: theLevel, lendsResult: theLendsResult, floatParams: theFloatParams, floatResult: theFloatResult, stringParams: theStringParams, stringResult: theStringResult, floatStarts: theFloatStarts, floatMasks: theFloatMasks, failStarts: theFailStarts, failTexts: theFailTexts, keepsSpans: theKeepsSpans, spans: theSpans, debug: theDebug, lengthened: theLengthened}
+		return IrFunction{decl: theDecl, name: theName, paramCount: theParamCount, slots: theSlots, regs: theRegs, frameBoxes: theFrameBoxes, instrs: theInstrs, blocks: theBlocks, args: theArgs, blockParams: theBlockParams, types: theTypes, callees: theCallees, strings: theStrings, cases: theCases, tables: theTables, datums: theDatums, refusals: theRefusals, lazyRegions: theLazyRegions, usesArrays: theUsesArrays, usesBytes: theUsesBytes, usesOs: theUsesOs, bodies: theBodies, captureTypes: theCaptureTypes, captureOwned: theCaptureOwned, serviceType: theServiceType, linkReplaced: theLinkReplaced, level: theLevel, lendsResult: theLendsResult, floatParams: theFloatParams, floatResult: theFloatResult, stringParams: theStringParams, stringResult: theStringResult, floatStarts: theFloatStarts, floatMasks: theFloatMasks, failStarts: theFailStarts, failTexts: theFailTexts, keepsSpans: theKeepsSpans, spans: theSpans, origins: theOrigins, debug: theDebug, inlineSites: theInlineSites, lengthened: theLengthened}
 	end 'cacheLoad'
 end 'IrFunction'
 
@@ -716,6 +741,25 @@ extension Refusal
 		return Refusal{module: theModule, offset: theOffset, code: theCode, message: theMessage}
 	end 'cacheLoad'
 end 'Refusal'
+
+function storeSpanOrigin(mutates w table.CacheWriter, v SpanOrigin)
+	w.word64(v.module as Word64)
+	w.word64(v.site as Word64)
+end 'storeSpanOrigin'
+
+extension SpanOrigin
+	static function cacheLoad(mutates r table.CacheReader) returns SpanOrigin
+		let theModule = try (r.int64() as diag.ModuleID) otherwise panic("cache: a stored diag.ModuleID is out of its range")
+		let theSite = r.word64() as Count
+		return SpanOrigin{module: theModule, site: theSite}
+	end 'cacheLoad'
+
+	static function cacheLoadAt(r table.CacheReader, at Count) returns SpanOrigin
+		let theModule = try (r.int64At(at, offset: 0) as diag.ModuleID) otherwise panic("cache: a stored diag.ModuleID is out of its range")
+		let theSite = r.word64At(at, offset: 8) as Count
+		return SpanOrigin{module: theModule, site: theSite}
+	end 'cacheLoadAt'
+end 'SpanOrigin'
 
 function storeSwitchCase(mutates w table.CacheWriter, v SwitchCase)
 	w.word64(v.value as Word64)

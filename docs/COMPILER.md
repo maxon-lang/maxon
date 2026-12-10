@@ -2235,7 +2235,9 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
 - **Spans in the IR.** The lowering gives every instruction the span of the statement it lowers (`positionAt` in
   `lowerStmt`), and the code of no statement (the parameters taken, the return at the end) the declaration's, through the
   builder's `pos`, which `Builder.emit`, the one place instructions are made, writes into the column. A span is one word
-  (`ir.spanOf`): the module, the offset in its text, and the inline site, 0 for the function's own body. The passes carry the
+  (`ir.ownSpan`): the offset in its module's text and its origin, an index into the function's origins (`IrFunction.origins`),
+  each a module and an inline site, 0 for the function's own body, so neither the modules nor the sites have a count a span
+  cannot name. The code unit and the description of the link number their own origins the same way. The passes carry the
   column where they lay instructions out again (`ir.keepSpan`, `ir.takeSpans`): SSA construction, whose zeros of slots have
   no span; the fold, whose rewrites keep the slot and whose instructions put before another take that one's span; the
   expansion of the primitives, whose operations and trap block take the call's; leaf inlining; and the `opt.Editor` that
@@ -2244,8 +2246,8 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
   the line of the one that stays, which dominates it, and a rotated test is the header's line, as maxon's observing emitter
   reports them; `--verify-ir` holds the column to the instructions' count.
 - **Inline sites.** Leaf inlining makes the copy of a callee a site of the caller (`ir.inlineInto`): the callee and the
-  span of the call, whose site field is the site the call is in. The copy's instructions keep the callee's spans, their sites
-  moved after it, so nested copies keep their chain, maxon's inline-site table: a row in a copy names the callee's line, and the
+  span of the call, whose origin's site is the site the call is in. The copy's instructions keep the callee's spans, its
+  origins appended to the caller's with their sites moved after it, so nested copies keep their chain, maxon's inline-site table: a row in a copy names the callee's line, and the
   site says where it was called from.
 - **Spans in the machine IR.** Selection gives what it writes for an IR instruction that instruction's span
   (`MirFunction.pos`, written by `MirFunction.emit`), and the passes after it carry the column as they lay the instructions out
@@ -2895,8 +2897,8 @@ what a later pass such as reference counting or an optimization changes.
   gets a block of its own at the end that jumps there, so the verifier's last rule holds of all lowered IR. A behaviour's body (a service's message) and a closure's body are each an `IrFunction` of its own in `bodies` of the function around it.
 - `--emit-ir` prints a module's IR (`ir.moduleIrText`).
 - **Spans.** A build that writes debug info (`Project.keepsSpans`) keeps the source position of each instruction in a column beside the
-  instructions, `IrFunction.spans`, by instruction index, never in the record: one word, the module, the offset in its text and the
-  inline site (`maxon-bin/ir/spans.maxon`). Any other build leaves the column empty and no pass touches it. See "Debug info" for how
+  instructions, `IrFunction.spans`, by instruction index, never in the record: one word, the offset in its module's text and an
+  origin among `IrFunction.origins`, which names the module and the inline site (`maxon-bin/ir/spans.maxon`). Any other build leaves the column empty and no pass touches it. See "Debug info" for how
   each pass carries it.
 - The verifier (`ir.verifyIr`, `maxon-bin/ir/verify.maxon`) checks the rules every pass must keep: the flow is reducible, every
   edge back going to a block that dominates its source, so a loop is entered at its header alone (`Verifier.reducible`;

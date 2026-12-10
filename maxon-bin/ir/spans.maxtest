@@ -1,0 +1,56 @@
+// keptFunction is a function that keeps spans, with no instruction and no origin yet.
+function keptFunction(decl ast.FuncID) returns IrFunction
+	var f = IrFunction.new(decl, name: "kept{decl}", paramCount: 0 as Count)
+	f.keepsSpans = true
+	return f
+end 'keptFunction'
+
+// nestingCallee is a function whose own body is in module 2 and which holds count inline sites, the copy of site s in module
+// 3 and called from its own body.
+function nestingCallee(count Count) returns IrFunction
+	var callee = keptFunction(2)
+	_ = ownSpan(callee.origins, module: 2 as diag.ModuleID, offset: 0)
+	for s in 0 upto count 'sites'
+		callee.debug.push(DebugEntry.site(3 as ast.FuncID, call: spanAtOrigin(0, offset: try s as diag.U32 otherwise panic("a site past 32 bits"))))
+		callee.origins.push(SpanOrigin.make(3 as diag.ModuleID, site: table.successor(s)))
+	end 'sites'
+	callee.inlineSites = count
+	return callee
+end 'nestingCallee'
+
+function expectSpan(f IrFunction, span Word, module diag.ModuleID, site Count, offset diag.U32, what String)
+	if spanModule(f.origins, s: span) != module then panic("{what}: module {spanModule(f.origins, s: span)}, not {module}")
+	if spanSite(f.origins, s: span) != site then panic("{what}: site {spanSite(f.origins, s: span)}, not {site}")
+	if spanOffset(span) != offset then panic("{what}: offset {spanOffset(span)}, not {offset}")
+end 'expectSpan'
+
+// A function's own body names each module it is in once, and a module of no source has no span.
+test 'an own span names its module once'
+	var f = keptFunction(1)
+	let first = ownSpan(f.origins, module: 1 as diag.ModuleID, offset: 10)
+	let again = ownSpan(f.origins, module: 1 as diag.ModuleID, offset: 10)
+	let other = ownSpan(f.origins, module: 4 as diag.ModuleID, offset: 10)
+	if first != again then panic("one module's own body names two origins")
+	if f.origins.count() != 2 then panic("{f.origins.count()} origins of two modules")
+	expectSpan(f, span: other, module: 4 as diag.ModuleID, site: ownBody, offset: 10, what: "the other module's span")
+	if ownSpan(f.origins, module: -1 as diag.ModuleID, offset: 10) != noSpan then panic("a module of no source has a span")
+end 'an own span names its module once'
+
+// The sites of a copy are numbered after the caller's with no ceiling: one past 65535, the most a 16-bit field of a span named,
+// keeps its site, module and offset, as does the copy's own body and the call of a site inside it.
+test 'a copy holds more inline sites than 16 bits number'
+	let nested = 70000 as Count
+	var f = keptFunction(1)
+	let own = ownSpan(f.origins, module: 1 as diag.ModuleID, offset: 5)
+	_ = inlineInto(f, callee: nestingCallee(0), call: own)
+	let callee = nestingCallee(nested)
+	let base = inlineInto(f, callee: callee, call: own)
+	let copySite = 2 as Count
+	if f.inlineSites != copySite + nested then panic("{f.inlineSites} inline sites, not {copySite + nested}")
+	if sitesOf(f).count() != f.inlineSites then panic("{sitesOf(f).count()} sites in the debug list, not {f.inlineSites}")
+	expectSpan(f, span: own, module: 1 as diag.ModuleID, site: ownBody, offset: 5, what: "the caller's own span")
+	expectSpan(f, span: movedSpan(spanAtOrigin(0, offset: 7), base: base), module: 2 as diag.ModuleID, site: copySite, offset: 7, what: "the copy's own span")
+	expectSpan(f, span: movedSpan(spanAtOrigin(nested, offset: 12345), base: base), module: 3 as diag.ModuleID, site: copySite + nested, offset: 12345, what: "the span of the last site")
+	let lastCall = sitesOf(f).get(table.predecessor(sitesOf(f).count())).call
+	expectSpan(f, span: lastCall, module: 2 as diag.ModuleID, site: copySite, offset: (nested - 1) as diag.U32, what: "the call of the last site")
+end 'a copy holds more inline sites than 16 bits number'

@@ -37,7 +37,7 @@ export function writeSidecar(mutates p ast.Project, lines CodeLines, out FilePat
 		end 'before'
 		var origin = mxdbg.MxdbgOrigin.synthesized
 		if r < lines.rowOffsets.count() and lines.rowOffsets.get(r) < lines.endAt(f) 'placed'
-			origin = originOf(p, module: ir.spanModule(lines.rowSpanAt(r)))
+			origin = originOf(p, module: ir.spanModule(lines.origins, s: lines.rowSpanAt(r)))
 		end 'placed'
 		w.addFunction(lines.functions.get(f), displayName: lines.functions.get(f), origin: origin, codeStart: mxdbg.mxdbgWord(lines.startAt(f)), codeEnd: mxdbg.mxdbgWord(lines.endAt(f)), prologueOffset: mxdbg.mxdbgWord(lines.frameAt(f).prologue), frameSize: mxdbg.mxdbgWord(lines.frameAt(f).size), paramCount: mxdbg.mxdbgWord(lines.frameAt(f).params))
 		while local < lines.locals.count() and lines.localFunctionAt(local) == f 'locals'
@@ -51,10 +51,10 @@ export function writeSidecar(mutates p ast.Project, lines CodeLines, out FilePat
 	writeRows(w, p: p, lines: lines, firstFile: firstFile)
 	for s in 0 upto lines.siteCallees.count() 'sites'
 		let call = lines.siteCallAt(s)
-		let field = ir.spanSite(call)
+		let field = ir.spanSite(lines.origins, s: call)
 		var parent = mxdbg.MxdbgNoInlineSite
 		if field != ir.ownBody then parent = mxdbg.mxdbgWord(field - 1)
-		let place = SourcePlace.of(p, span: call, firstFile: firstFile)
+		let place = SourcePlace.of(p, span: call, origins: lines.origins, firstFile: firstFile)
 		w.addInlineSite(lines.siteCallees.get(s), parent: parent, callFileId: place.file, callLine: place.line, callColumn: place.column, origin: originOf(p, module: try siteModules.get(s) otherwise panic("siteModules: index out of range")))
 	end 'sites'
 	writeRanges(w, lines: lines)
@@ -107,9 +107,9 @@ type SourcePlace
 	var line as mxdbg.MxdbgIndex
 	var column as mxdbg.MxdbgIndex
 
-	static function of(p ast.Project, span ir.Word, firstFile project.CountList) returns SourcePlace
+	static function of(p ast.Project, span ir.Word, origins ir.SpanOrigins, firstFile project.CountList) returns SourcePlace
 		if span == ir.noSpan then return SourcePlace{file: mxdbg.MxdbgNoSourceFile, line: 0, column: 0}
-		let m = ast.modIndex(ir.spanModule(span))
+		let m = ast.modIndex(ir.spanModule(origins, s: span))
 		if m >= p.modules.count() or p.modules.get(m).files.count() == 0 'unheld'
 			return SourcePlace{file: mxdbg.MxdbgNoSourceFile, line: 0, column: 0}
 		end 'unheld'
@@ -136,7 +136,7 @@ function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, lines CodeLines, 
 		let entersFunction = f != lastFunction
 		lastFunction = f
 		let span = try lines.rowSpans.get(r) otherwise panic("backend: a row without a span")
-		let place = SourcePlace.of(p, span: span, firstFile: firstFile)
+		let place = SourcePlace.of(p, span: span, origins: lines.origins, firstFile: firstFile)
 		if place.file == mxdbg.MxdbgNoSourceFile then continue 'rows'
 		var flags = mxdbg.MxdbgLineFlagStatement
 		if entersFunction or place.file != lastFile or place.line != lastLine or span == lastSpan 'entry'
@@ -165,7 +165,7 @@ function writeRanges(mutates w mxdbg.MxdbgWriter, lines CodeLines)
 			end 'close'
 			f = f + 1
 		end 'function'
-		let field = ir.spanSite(lines.rowSpanAt(r))
+		let field = ir.spanSite(lines.origins, s: lines.rowSpanAt(r))
 		if open and (field == ir.ownBody or field - 1 != site) 'end'
 			w.addInlineRange(mxdbg.mxdbgWord(start), codeEnd: mxdbg.mxdbgWord(offset), site: mxdbg.mxdbgWord(site))
 			open = false
@@ -186,18 +186,19 @@ function siteModulesOf(p ast.Project, lines CodeLines) returns Array with diag.M
 	var modules as Array with diag.ModuleID
 	modules = Array.filled(lines.siteCallees.count(), value: noModule)
 	for r in 0 upto lines.rowSpans.count() 'rows'
-		noteSiteModule(modules, span: lines.rowSpans.get(r))
+		noteSiteModule(modules, origins: lines.origins, span: lines.rowSpans.get(r))
 	end 'rows'
 	for s in 0 upto lines.siteCalls.count() 'calls'
-		noteSiteModule(modules, span: lines.siteCalls.get(s))
+		noteSiteModule(modules, origins: lines.origins, span: lines.siteCalls.get(s))
 	end 'calls'
 	return modules
 end 'siteModulesOf'
 
-function noteSiteModule(mutates modules Array with diag.ModuleID, span ir.Word)
-	let field = ir.spanSite(span)
-	if span != ir.noSpan and field != ir.ownBody and (try modules.get(table.predecessor(field)) otherwise panic("modules: index out of range")) == noModule 'first'
-		try modules.set(field - 1, value: ir.spanModule(span)) otherwise panic("modules: index out of range")
+function noteSiteModule(mutates modules Array with diag.ModuleID, origins ir.SpanOrigins, span ir.Word)
+	if span == ir.noSpan then return
+	let field = ir.spanSite(origins, s: span)
+	if field != ir.ownBody and (try modules.get(table.predecessor(field)) otherwise panic("modules: index out of range")) == noModule 'first'
+		try modules.set(field - 1, value: ir.spanModule(origins, s: span)) otherwise panic("modules: index out of range")
 	end 'first'
 end 'noteSiteModule'
 

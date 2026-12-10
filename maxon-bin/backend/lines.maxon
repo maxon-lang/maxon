@@ -16,9 +16,11 @@ export type CodeLines
 	export var functions as ast.StringList
 	export var starts as project.CountList
 	export var ends as project.CountList
-	// rows are the offset of each row and its span, whose site field names sites + 1 as an IR function's names its own.
+	// rows are the offset of each row and its span, whose origin among origins names a site among sites as an IR function's
+	// names its own.
 	export var rowOffsets as project.CountList
 	export var rowSpans as ir.SpanList
+	export var origins as ir.SpanOrigins
 	// sites are the inline sites that a row, or a site a row is in, names: the callee's symbol and the call's span.
 	export var siteCallees as ast.StringList
 	export var siteCalls as ir.SpanList
@@ -30,7 +32,7 @@ export type CodeLines
 	export var localFunctions as project.CountList
 
 	static function new(base Count, textRva Count, codeSize Count, consumes buildId ByteArray) returns CodeLines
-		return CodeLines{base: base, textRva: textRva, codeSize: codeSize, buildId: buildId, functions: ast.StringList.create(0), starts: project.CountList.create(0), ends: project.CountList.create(0), rowOffsets: project.CountList.create(0), rowSpans: ir.SpanList.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), frames: DebugFrameList.create(0), locals: DebugLocalList.create(0), localFunctions: project.CountList.create(0)}
+		return CodeLines{base: base, textRva: textRva, codeSize: codeSize, buildId: buildId, functions: ast.StringList.create(0), starts: project.CountList.create(0), ends: project.CountList.create(0), rowOffsets: project.CountList.create(0), rowSpans: ir.SpanList.create(0), origins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), frames: DebugFrameList.create(0), locals: DebugLocalList.create(0), localFunctions: project.CountList.create(0)}
 	end 'new'
 
 	static function none() returns CodeLines
@@ -133,20 +135,24 @@ function describeUnit(mutates lines CodeLines, l LinkUnit, u CodeUnit)
 	var siteAt = SiteIndexes.filled(u.siteCallees.count(), value: noSite)
 	for r in 0 upto u.lineOffsets.count() 'used'
 		let s = containing(l.sectionStarts, offset: u.lineOffsets.get(r))
-		if s < sectionCount and l.liveCode.get(s) then useSite(siteAt, u: u, field: ir.spanSite(u.lineSpanAt(r)))
+		if s < sectionCount and l.liveCode.get(s) then useSite(siteAt, u: u, field: ir.spanSite(u.lineOrigins, s: u.lineSpanAt(r)))
 	end 'used'
+	// A site's call is in a site before it, so that site's place in the description is known when the call's origin is named.
+	var originAt = SiteIndexes.filled(u.lineOrigins.count(), value: noSite)
 	for t in 0 upto siteAt.count() 'sites'
 		if siteAt.get(t) != noSite 'kept'
 			siteAt.set(t, value: try (lines.siteCallees.count()) as ir.Index otherwise panic("link: more inline sites than an index names"))
 			lines.siteCallees.push(u.siteCalleeAt(t).clone())
-			lines.siteCalls.push(globalSpan(siteAt, span: u.siteCallAt(t)))
+			let call = globalSpan(lines, originAt: originAt, siteAt: siteAt, u: u, span: u.siteCallAt(t))
+			lines.siteCalls.push(call)
 		end 'kept'
 	end 'sites'
 	for r in 0 upto u.lineOffsets.count() 'rows'
 		let s = containing(l.sectionStarts, offset: u.lineOffsets.get(r))
 		if s < sectionCount and l.liveCode.get(s) 'live'
 			lines.rowOffsets.push(try sectionAt(l, s: s) + (u.lineOffsets.get(r) - l.sectionAt(s).code) otherwise panic("link: a row before its section"))
-			lines.rowSpans.push(globalSpan(siteAt, span: u.lineSpanAt(r)))
+			let span = globalSpan(lines, originAt: originAt, siteAt: siteAt, u: u, span: u.lineSpanAt(r))
+			lines.rowSpans.push(span)
 		end 'live'
 	end 'rows'
 end 'describeUnit'
@@ -158,16 +164,26 @@ function useSite(mutates siteAt SiteIndexes, u CodeUnit, field Count)
 		let t = at - 1
 		if (try siteAt.get(t) otherwise panic("siteAt: index out of range")) != noSite then return
 		try siteAt.set(t, value: 0) otherwise panic("siteAt: index out of range")
-		at = ir.spanSite(u.siteCallAt(t))
+		at = ir.spanSite(u.lineOrigins, s: u.siteCallAt(t))
 	end 'up'
 end 'useSite'
 
-// globalSpan is a span of a unit with its site field naming the site of the description it became.
-function globalSpan(siteAt SiteIndexes, span ir.Word) returns ir.Word
-	let field = ir.spanSite(span)
-	if span == ir.noSpan or field == ir.ownBody then return span
-	let global = try (try siteAt.get(field - 1) otherwise panic("siteAt: index out of range")) as Count otherwise panic("link: a row in a site the description left out")
-	return ir.withSite(span, site: table.successor(global))
+// globalSpan is a span of u as the description names it: by the description's origin that originAt gives for its origin
+// among u's, which is added the first time one names it, with the site the description made of the unit's (siteAt).
+function globalSpan(mutates lines CodeLines, mutates originAt SiteIndexes, siteAt SiteIndexes, u CodeUnit, span ir.Word) returns ir.Word
+	if span == ir.noSpan then return span
+	let o = ir.spanOrigin(span)
+	if (try originAt.get(o) otherwise panic("originAt: index out of range")) == noSite 'first'
+		var site = ir.spanSite(u.lineOrigins, s: span)
+		if site != ir.ownBody 'inlined'
+			let kept = try siteAt.get(site - 1) otherwise panic("siteAt: index out of range")
+			site = table.successor(try kept as Count otherwise panic("link: a row in a site the description left out"))
+		end 'inlined'
+		try originAt.set(o, value: try (lines.origins.count()) as ir.Index otherwise panic("link: more origins of spans than an index names")) otherwise panic("originAt: index out of range")
+		lines.origins.push(ir.SpanOrigin.make(ir.spanModule(u.lineOrigins, s: span), site: site))
+	end 'first'
+	let global = try (try originAt.get(o) otherwise panic("originAt: index out of range")) as Count otherwise panic("link: a span of an origin the description left out")
+	return ir.spanAtOrigin(global, offset: ir.spanOffset(span))
 end 'globalSpan'
 
 // placedIn is where an offset of a unit's code, in the section that starts at begin there, is in the code that places that

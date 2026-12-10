@@ -17,9 +17,9 @@ type Splicer
 	var headSpans as ir.SpanList
 	var tailSpans as ir.SpanList
 	var edge as ir.RegList
-	// The copy being made (open, enterCopy): its site, the call's result and error registers, the zeros its throws and returns
-	// pass for the one of them that is not there, and the block its exits go to.
-	var site as Count
+	// The copy being made (open, enterCopy): where its origins start among the function's, the call's result and error
+	// registers, the zeros its throws and returns pass for the one of them that is not there, and the block its exits go to.
+	var origins as Count
 	var dst as ir.Reg
 	var err as ir.Reg
 	var noValue as ir.Reg
@@ -27,7 +27,7 @@ type Splicer
 	var resume as Count
 
 	static function new() returns Splicer
-		return Splicer{head: ir.InstrList.create(0), tail: ir.InstrList.create(0), added: ir.BlockList.create(0), writingAdded: false, writing: 0, writingFirst: 0, ownBlocks: 0, keepsSpans: false, headSpans: ir.SpanList.create(0), tailSpans: ir.SpanList.create(0), edge: ir.RegList.create(0), site: ir.ownBody, dst: ir.noReg, err: ir.noReg, noValue: ir.noReg, noError: ir.noReg, resume: 0}
+		return Splicer{head: ir.InstrList.create(0), tail: ir.InstrList.create(0), added: ir.BlockList.create(0), writingAdded: false, writing: 0, writingFirst: 0, ownBlocks: 0, keepsSpans: false, headSpans: ir.SpanList.create(0), tailSpans: ir.SpanList.create(0), edge: ir.RegList.create(0), origins: 0, dst: ir.noReg, err: ir.noReg, noValue: ir.noReg, noError: ir.noReg, resume: 0}
 	end 'new'
 
 	// begin starts laying out f, which finish ends.
@@ -91,8 +91,8 @@ type Splicer
 	// callee that read its parameters (paramNames).
 	function open(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, span ir.Word) returns ir.RegList
 		dst = call.dst
-		site = ir.ownBody
-		if keepsSpans then site = ir.inlineInto(f, callee: callee, call: span)
+		origins = 0
+		if keepsSpans then origins = ir.inlineInto(f, callee: callee, call: span)
 		err = ir.noReg
 		if ir.callHasErrReg(call) then err = ir.callErrReg(call).unwrap()
 		return paramNames(f, call: call, callee: callee)
@@ -141,7 +141,7 @@ type Splicer
 	function copyInstr(mutates self, callee ir.IrFunction, k Count, at ir.Relocation)
 		var x = callee.instrAt(k).clone()
 		ir.relocateInstr(x, at: at)
-		self.push(x, span: ir.inlinedSpan(ir.spanAt(callee, k: k), base: site))
+		self.push(x, span: ir.movedSpan(ir.spanAt(callee, k: k), base: origins))
 	end 'copyInstr'
 
 	// copyBlock puts copies of the instructions of callee's block j but its reads of parameters, relocated by at, at the end of

@@ -536,8 +536,8 @@ type SourceRange
 		return SourceRange{held: true, module: module, start: start, finish: finish}
 	end 'make'
 
-	function holds(span ir.Word) returns bool
-		return ir.spanModule(span) == module and ir.spanOffset(span) >= start and ir.spanOffset(span) <= finish
+	function holds(spanModule diag.ModuleID, offset diag.U32) returns bool
+		return spanModule == module and offset >= start and offset <= finish
 	end 'holds'
 end 'SourceRange'
 
@@ -600,13 +600,15 @@ end 'verifyFunctionSpans'
 
 // verifySpan holds one span of f to the source it is in: own for its own body's, and sources[s] for site s's.
 function verifySpan(p ast.Project, f ir.IrFunction, own SourceRange, sources SourceRangeList, span ir.Word, what String)
-	if span == ir.noSpan or p.moduleAt(ast.modIndex(ir.spanModule(span))).files.count() == 0 then return
-	let field = ir.spanSite(span)
+	if span == ir.noSpan then return
+	let module = ir.spanModule(f.origins, s: span)
+	if p.moduleAt(ast.modIndex(module)).files.count() == 0 then return
+	let field = ir.spanSite(f.origins, s: span)
 	let inlined = field != ir.ownBody
 	let held = (try sources.get(table.predecessor(field)) otherwise panic("sources: index out of range")).held if inlined else own.held
-	let holds = (try sources.get(table.predecessor(field)) otherwise panic("sources: index out of range")).holds(span) if inlined else own.holds(span)
+	let holds = (try sources.get(table.predecessor(field)) otherwise panic("sources: index out of range")).holds(module, offset: ir.spanOffset(span)) if inlined else own.holds(module, offset: ir.spanOffset(span))
 	if held and not holds 'outside'
-		let at = ast.locateModuleOffset(p.moduleAt(ast.modIndex(ir.spanModule(span))), offset: ir.spanOffset(span))
+		let at = ast.locateModuleOffset(p.moduleAt(ast.modIndex(module)), offset: ir.spanOffset(span))
 		panic("driver: the span of {what} of {f.name} (site {field}) is at {at.file}:{at.line}:{at.col}, outside the source of the function it is in")
 	end 'outside'
 end 'verifySpan'

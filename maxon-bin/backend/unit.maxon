@@ -504,20 +504,21 @@ export type CodeUnit
 	// that what it writes next is the program's own code.
 	export var preemptible as bool
 	// lines are where the code of each statement starts, of the functions whose IR kept spans (docs/COMPILER.md, "Debug info"): a row
-	// is an offset of the code, in lineOffsets, and the span there, in lineSpans, whose site field names the unit's inline
-	// sites, siteCallees and siteCalls, as an IR function's names its own. A row holds until the next; code that no
-	// statement made, such as a spill, is the code of the row before it.
+	// is an offset of the code, in lineOffsets, and the span there, in lineSpans, whose origin among lineOrigins names a site
+	// among the unit's inline sites, siteCallees and siteCalls, as an IR function's names its own. A row holds until the next;
+	// code that no statement made, such as a spill, is the code of the row before it.
 	export var lineOffsets as project.CountList
 	export var lineSpans as ir.SpanList
+	export var lineOrigins as ir.SpanOrigins
 	export var siteCallees as ast.StringList
 	export var siteCalls as ir.SpanList
 	// debugFrames and debugLocals are, of the same functions, the frame of each and where each of their locals is over the
 	// stretches of their code (locals.maxon), in the order the functions were written.
 	export var debugFrames as DebugFrameList
 	export var debugLocals as DebugLocalList
-	// siteBase is where the sites of the function being written start, less one; opensRows says that the next row starts the
-	// function, at rowStart, so that its prologue is the code of its first statement.
-	var siteBase as Count
+	// originBase is where the origins of the function being written start among lineOrigins; opensRows says that the next row
+	// starts the function, at rowStart, so that its prologue is the code of its first statement.
+	var originBase as Count
 	var opensRows as bool
 	var rowStart as Count
 	var blockOpens as bool
@@ -528,24 +529,18 @@ export type CodeUnit
 	var tableEnds as bool
 
 	export static function new() returns CodeUnit
-		return CodeUnit{asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), sections: CodeSectionList.create(0), needed: RoutineSet.new(), preemptible: false, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), siteBase: 0, opensRows: false, rowStart: 0, blockOpens: false, tableEnd: 0, tableEnds: false}
+		return CodeUnit{asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), sections: CodeSectionList.create(0), needed: RoutineSet.new(), preemptible: false, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), lineOrigins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), originBase: 0, opensRows: false, rowStart: 0, blockOpens: false, tableEnd: 0, tableEnds: false}
 	end 'new'
 
-	// addSites makes the inline sites of the function to be written next, whose callees' link names are callees, the unit's.
-	export function addSites(mutates self, callees ast.StringList, sites ir.InlineSiteList)
-		siteBase = siteCallees.count()
+	// addSites makes the inline sites and the origins of the function to be written next, whose callees' link names are
+	// callees, the unit's.
+	export function addSites(mutates self, callees ast.StringList, sites ir.InlineSiteList, origins ir.SpanOrigins)
+		originBase = ir.appendOrigins(lineOrigins, from: origins, siteBase: siteCallees.count(), copySite: ir.ownBody)
 		for s in 0 upto sites.count() 'sites'
 			siteCallees.push((try callees.get(s) otherwise panic("callees: index out of range")).clone())
-			siteCalls.push(self.unitSpan(sites.get(s).call))
+			siteCalls.push(ir.movedSpan(sites.get(s).call, base: originBase))
 		end 'sites'
 	end 'addSites'
-
-	// unitSpan is a span of the function being written with its site named among the unit's.
-	function unitSpan(s ir.Word) returns ir.Word
-		let site = ir.spanSite(s)
-		if s == ir.noSpan or site == ir.ownBody then return s
-		return ir.withSite(s, site: try siteBase + site otherwise panic("backend: an inline site past memory"))
-	end 'unitSpan'
 
 	// startRows starts the rows of a function whose code is written from here.
 	export function startRows(mutates self)
@@ -567,7 +562,7 @@ export type CodeUnit
 		if not tableEnds or at < tableEnd or opensRows then return
 		tableEnds = false
 		let last = table.predecessor(lineOffsets.count())
-		let s = (try lineSpans.get(last) otherwise panic("lineSpans: index out of range")) if span == ir.noSpan else self.unitSpan(span)
+		let s = (try lineSpans.get(last) otherwise panic("lineSpans: index out of range")) if span == ir.noSpan else ir.movedSpan(span, base: originBase)
 		lineOffsets.push(tableEnd)
 		lineSpans.push(s)
 	end 'rowAfterTable'
@@ -585,7 +580,7 @@ export type CodeUnit
 	export function noteSpan(mutates self, span ir.Word, at Count)
 		self.rowAfterTable(span, at: at)
 		if span == ir.noSpan then return
-		let s = self.unitSpan(span)
+		let s = ir.movedSpan(span, base: originBase)
 		let opened = blockOpens
 		blockOpens = false
 		if opensRows 'first'
