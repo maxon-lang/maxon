@@ -14,13 +14,6 @@ function registers() returns target.RegisterFile
 	return target.RegisterFile.make(StringArray from ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi"], vector: StringArray from ["xmm0", "xmm1"], reserved: StringArray from ["rsp", "rbp"])
 end 'registers'
 
-// changed is the small table with the first place of old replaced by new.
-function changed(old String, new String) returns String
-	let table = smallTable()
-	if not table.contains(old) then panic("the small table has no {output.quoted(old)}")
-	return table.replaceFirst(old, with: new)
-end 'changed'
-
 // tableProblem is the refusal of a table's text, or empty where it generates.
 function tableProblem(src String) returns String
 	_ = try generate(src, file: registers()) otherwise (error) 'refused'
@@ -29,48 +22,39 @@ function tableProblem(src String) returns String
 	return ""
 end 'tableProblem'
 
-function expectProblem(src String, want String)
-	let got = tableProblem(src)
-	if got != want then panic("problem {output.quoted(got)}, want {output.quoted(want)}")
-end 'expectProblem'
-
-function expectCode(code String, want String)
-	if not code.contains(want) then panic("no {output.quoted(want)} in:\n{code}")
-end 'expectCode'
-
 test 'the small table generates its encoders, its twins, its choice and its sequence'
 	let code = try generate(smallTable(), file: registers()) otherwise panic("the small table is refused: {tableProblem(smallTable())}")
-	expectCode(code, want: "let rexBase = 0x40\n")
-	expectCode(code, want: "// mov dest, src: REX.W 89 /r.\nexport function encodeMovRegReg(mutates code ByteArray, dest X64Register, src X64Register)\n")
-	expectCode(code, want: "// vxorps dest, left, src: VEX.128.0F.W0 57 /r.\nexport function encodeVxorpsRegRegReg(")
-	expectCode(code, want: "// vxorps dest, left, src: VEX.256.0F.W0 57 /r.\nexport function encodeVxorpsYmmRegRegReg(")
-	expectCode(code, want: "export function chooseAddRegImm(imm Imm32) returns X64Form\n")
-	expectCode(code, want: "\tencodeSetccReg(code, cond: cond, dest: X64Register.rax)\n")
-	expectCode(code, want: "\t\t0 then encodeMovRegReg(code, dest: a, src: b)\n")
+	Expect.contains(code, needle: "let rexBase = 0x40\n")
+	Expect.contains(code, needle: "// mov dest, src: REX.W 89 /r.\nexport function encodeMovRegReg(mutates code ByteArray, dest X64Register, src X64Register)\n")
+	Expect.contains(code, needle: "// vxorps dest, left, src: VEX.128.0F.W0 57 /r.\nexport function encodeVxorpsRegRegReg(")
+	Expect.contains(code, needle: "// vxorps dest, left, src: VEX.256.0F.W0 57 /r.\nexport function encodeVxorpsYmmRegRegReg(")
+	Expect.contains(code, needle: "export function chooseAddRegImm(imm Imm32) returns X64Form\n")
+	Expect.contains(code, needle: "\tencodeSetccReg(code, cond: cond, dest: X64Register.rax)\n")
+	Expect.contains(code, needle: "\t\t0 then encodeMovRegReg(code, dest: a, src: b)\n")
 	let golden = try generateGolden(smallTable(), file: registers()) otherwise panic("the small table is refused: {tableProblem(smallTable())}")
-	expectCode(golden, want: "\t\t\"MovRegReg\" then encodeMovRegReg(code, dest: x64GoldenRegister(vals, at: 0), src: x64GoldenRegister(vals, at: 1))\n")
-	expectCode(golden, want: "\tout.push(\"XorpsRegReg VxorpsRegRegReg dup\")\n")
-	expectCode(golden, want: "\tout.push(\"VxorpsRegRegReg VxorpsYmmRegRegReg\")\n")
-	expectCode(golden, want: "\tout.push(\"AddRegImm AddRegImm8 AddRegImm32\")\n")
+	Expect.contains(golden, needle: "\t\t\"MovRegReg\" then encodeMovRegReg(code, dest: x64GoldenRegister(vals, at: 0), src: x64GoldenRegister(vals, at: 1))\n")
+	Expect.contains(golden, needle: "\tout.push(\"XorpsRegReg VxorpsRegRegReg dup\")\n")
+	Expect.contains(golden, needle: "\tout.push(\"VxorpsRegRegReg VxorpsYmmRegRegReg\")\n")
+	Expect.contains(golden, needle: "\tout.push(\"AddRegImm AddRegImm8 AddRegImm32\")\n")
 end 'the small table generates its encoders, its twins, its choice and its sequence'
 
 test 'a row the reader cannot read is refused at its line'
-	expectProblem("{smallTable()}bogus\tx\n", want: "maxon-bin/backend/x64.tsv:42: \"bogus\" is no kind of row: write const, cond, form, operand, twins, named, wide, choice, sequence or step")
-	expectProblem(changed("\t83\t/0", new: "\t83\t/x"), want: "maxon-bin/backend/x64.tsv:21: /x is no ModRM byte")
-	expectProblem(changed("\t0F 57\t", new: "\t0F 5\t"), want: "maxon-bin/backend/x64.tsv:33: 5 is no byte")
-	expectProblem(changed("operand\tMovRegReg\tdest\treg", new: "operand\tMovRegReg\tdest\tregister"), want: "maxon-bin/backend/x64.tsv:19: register is no operand kind")
-	expectProblem(changed("operand\tMovRegReg\tdest", new: "operand\tMovRegRe\tdest"), want: "maxon-bin/backend/x64.tsv:19: MovRegRe is not the form or sequence above")
-	expectProblem("{smallTable()}const\tx\t0x\n", want: "maxon-bin/backend/x64.tsv:42: 0x is no number")
+	Expect.equal(tableProblem("{smallTable()}bogus\tx\n"), expected: "maxon-bin/backend/x64.tsv:42: \"bogus\" is no kind of row: write const, cond, form, operand, twins, named, wide, choice, sequence or step")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\t83\t/0", new: "\t83\t/x")), expected: "maxon-bin/backend/x64.tsv:21: /x is no ModRM byte")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\t0F 57\t", new: "\t0F 5\t")), expected: "maxon-bin/backend/x64.tsv:33: 5 is no byte")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "operand\tMovRegReg\tdest\treg", new: "operand\tMovRegReg\tdest\tregister")), expected: "maxon-bin/backend/x64.tsv:19: register is no operand kind")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "operand\tMovRegReg\tdest", new: "operand\tMovRegRe\tdest")), expected: "maxon-bin/backend/x64.tsv:19: MovRegRe is not the form or sequence above")
+	Expect.equal(tableProblem("{smallTable()}const\tx\t0x\n"), expected: "maxon-bin/backend/x64.tsv:42: 0x is no number")
 end 'a row the reader cannot read is refused at its line'
 
 test 'a table that contradicts itself is refused at the row of the contradiction'
-	expectProblem(changed("\ntwins\n", new: "\n"), want: "maxon-bin/backend/x64.tsv:33: there is no form VxorpsRegRegReg")
-	expectProblem(changed("\tC3\t-\t-\tret", new: "\tC3\t-\t-\tcall ret"), want: "maxon-bin/backend/x64.tsv:27: Ret is both a call and a return")
-	expectProblem(changed("AddRegImm8 AddRegImm32", new: "AddRegImm8 AddRegImm33"), want: "maxon-bin/backend/x64.tsv:38: there is no form AddRegImm33")
-	expectProblem(changed("cond\tless\t0xC", new: "cond\tless\t0xD"), want: "maxon-bin/backend/x64.tsv:13: condition code less is 0xD, and MCond's case 12 is less")
-	expectProblem(changed("\tSetccReg\tcond rax", new: "\tSetccReg\tcond"), want: "maxon-bin/backend/x64.tsv:39: sequence SetccRax: SetccReg takes 2 arguments, not 1")
-	expectProblem(changed("\treadsFlags\t", new: "\t-\t"), want: "maxon-bin/backend/x64.tsv: readsFlags is true of no form or of every form")
-	expectProblem(changed("\t0F 57\t/r\t-\tcommutes", new: "\t0F 57\t/r\t-\tcommutes legacyOnly"), want: "maxon-bin/backend/x64.tsv:33: XorpsRegReg is legacy only and is no SHA form")
-	expectProblem(changed("\txorps\t", new: "\tsha1xorps\t").replaceFirst("wide\tXorpsRegReg\n", with: ""), want: "maxon-bin/backend/x64.tsv:33: XorpsRegReg is a SHA form and has a twin")
-	expectProblem(changed("wide\tXorpsRegReg", new: "wide\tMovRegReg"), want: "maxon-bin/backend/x64.tsv:37: MovRegReg is named by wideLegacy and has no twin to have a 256-bit counterpart of")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\ntwins\n", new: "\n")), expected: "maxon-bin/backend/x64.tsv:33: there is no form VxorpsRegRegReg")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\tC3\t-\t-\tret", new: "\tC3\t-\t-\tcall ret")), expected: "maxon-bin/backend/x64.tsv:27: Ret is both a call and a return")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "AddRegImm8 AddRegImm32", new: "AddRegImm8 AddRegImm33")), expected: "maxon-bin/backend/x64.tsv:38: there is no form AddRegImm33")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "cond\tless\t0xC", new: "cond\tless\t0xD")), expected: "maxon-bin/backend/x64.tsv:13: condition code less is 0xD, and MCond's case 12 is less")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\tSetccReg\tcond rax", new: "\tSetccReg\tcond")), expected: "maxon-bin/backend/x64.tsv:39: sequence SetccRax: SetccReg takes 2 arguments, not 1")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\treadsFlags\t", new: "\t-\t")), expected: "maxon-bin/backend/x64.tsv: readsFlags is true of no form or of every form")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\t0F 57\t/r\t-\tcommutes", new: "\t0F 57\t/r\t-\tcommutes legacyOnly")), expected: "maxon-bin/backend/x64.tsv:33: XorpsRegReg is legacy only and is no SHA form")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\txorps\t", new: "\tsha1xorps\t").replaceFirst("wide\tXorpsRegReg\n", with: "")), expected: "maxon-bin/backend/x64.tsv:33: XorpsRegReg is a SHA form and has a twin")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "wide\tXorpsRegReg", new: "wide\tMovRegReg")), expected: "maxon-bin/backend/x64.tsv:37: MovRegReg is named by wideLegacy and has no twin to have a 256-bit counterpart of")
 end 'a table that contradicts itself is refused at the row of the contradiction'

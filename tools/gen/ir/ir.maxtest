@@ -24,13 +24,6 @@ function smallTable() returns String
 	return "{smallEffects}{smallEnums}{smallFlags}{smallConst}{smallBin}{smallCmp}{smallLoad}{smallNot}{smallCall}{smallTerms}"
 end 'smallTable'
 
-// changed is the small table with the first place of old replaced by new.
-function changed(old String, new String) returns String
-	let table = smallTable()
-	if not table.contains(old) then panic("the small table has no {output.quoted(old)}")
-	return table.replaceFirst(old, with: new)
-end 'changed'
-
 // tableProblem is the refusal of a table's text, or empty where it generates.
 function tableProblem(src String) returns String
 	_ = try generate(src) otherwise (error) 'refused'
@@ -39,49 +32,34 @@ function tableProblem(src String) returns String
 	return ""
 end 'tableProblem'
 
-function expectProblem(src String, want String)
-	let got = tableProblem(src)
-	if got != want then panic("problem {output.quoted(got)}, want {output.quoted(want)}")
-end 'expectProblem'
-
-// codeOf is the file of path generated from the table.
-function codeOf(src String, path String) returns String
-	let outs = try generate(src) otherwise panic("a good table was refused: {tableProblem(src)}")
-	for o in outs 'outs'
-		if o.path == path then return o.code.clone()
-	end 'outs'
-	panic("no {path}")
-end 'codeOf'
-
-function expectCode(code String, want String)
-	if not code.contains(want) then panic("no {output.quoted(want)} in:\n{code}")
-end 'expectCode'
-
 test 'a small table generates the records, the accessors, the printer and the evaluators'
-	let code = codeOf(smallTable(), path: maxonFile)
-	expectCode(code, want: "export enum Opcode\n\topNone\n\topConst\n\topBin\n\topCmp\n\topLoadRaw\n\topNot\n\topCall\nend 'Opcode'\n")
-	expectCode(code, want: "// RawWidth is how many bits\n// a LoadRaw moves.\nexport enum RawWidth\n")
-	expectCode(code, want: "// flagChecked is on a Bin that may fail.\nexport let flagChecked = 2 as Byte\n")
-	expectCode(code, want: "export let effectFails = 64 as Count\n")
-	expectCode(code, want: "export function binLeft(x Instr) returns Reg\n\tif x.op != Opcode.opBin then wrongInstr(\"binLeft\", found: x.op)\n\treturn x.a\nend 'binLeft'\n")
-	expectCode(code, want: "export function binFail(x Instr) returns Option with BlockID\n")
-	expectCode(code, want: "// Jump goes to Target. Its edges pass no arguments; newJumpWith takes them.\nexport function newJump(target BlockID) returns Term\n")
-	expectCode(code, want: "export function newJumpWith(target BlockID, argsStart Index, argsCount Index) returns Term\n")
-	expectCode(code, want: "\t\tif binUnsigned(x) then text = \"\{text\}.u\"\n")
-	expectCode(code, want: "\tnames.push(\"add\")\n\tnames.push(\"add.u\")\n\tnames.push(\"call\")\n\tnames.push(\"cmp\")\n\tnames.push(\"cmp.eq\")\n")
-	let eval = codeOf(smallTable(), path: evalFile)
-	expectCode(eval, want: "export function evalBin(op BinOp, a Word, b Word, unsigned bool, checked bool, sets value Word) returns Outcome\n")
-	expectCode(eval, want: "export function evalCmp(op CmpOp, a Word, b Word, unsigned bool) returns bool\n")
-	expectCode(eval, want: "\t\t\tcmpEq gives x == y\n")
-	expectCode(eval, want: "export function evalNot(a Word) returns Word\n\treturn notWord(a)\nend 'evalNot'\n")
+	let outs = try generate(smallTable()) otherwise panic("a good table was refused: {tableProblem(smallTable())}")
+	let code = fixture.outputCode(outs, path: maxonFile)
+	Expect.contains(code, needle: "export enum Opcode\n\topNone\n\topConst\n\topBin\n\topCmp\n\topLoadRaw\n\topNot\n\topCall\nend 'Opcode'\n")
+	Expect.contains(code, needle: "// RawWidth is how many bits\n// a LoadRaw moves.\nexport enum RawWidth\n")
+	Expect.contains(code, needle: "// flagChecked is on a Bin that may fail.\nexport let flagChecked = 2 as Byte\n")
+	Expect.contains(code, needle: "export let effectFails = 64 as Count\n")
+	Expect.contains(code, needle: "export function binLeft(x Instr) returns Reg\n\tif x.op != Opcode.opBin then wrongInstr(\"binLeft\", found: x.op)\n\treturn x.a\nend 'binLeft'\n")
+	Expect.contains(code, needle: "export function binFail(x Instr) returns Option with BlockID\n")
+	Expect.contains(code, needle: "// Jump goes to Target. Its edges pass no arguments; newJumpWith takes them.\nexport function newJump(target BlockID) returns Term\n")
+	Expect.contains(code, needle: "export function newJumpWith(target BlockID, argsStart Index, argsCount Index) returns Term\n")
+	Expect.contains(code, needle: "\t\tif binUnsigned(x) then text = \"\{text\}.u\"\n")
+	Expect.contains(code, needle: "\tnames.push(\"add\")\n\tnames.push(\"add.u\")\n\tnames.push(\"call\")\n\tnames.push(\"cmp\")\n\tnames.push(\"cmp.eq\")\n")
+	let eval = fixture.outputCode(outs, path: evalFile)
+	Expect.contains(eval, needle: "export function evalBin(op BinOp, a Word, b Word, unsigned bool, checked bool, sets value Word) returns Outcome\n")
+	Expect.contains(eval, needle: "export function evalCmp(op CmpOp, a Word, b Word, unsigned bool) returns bool\n")
+	Expect.contains(eval, needle: "\t\t\tcmpEq gives x == y\n")
+	Expect.contains(eval, needle: "export function evalNot(a Word) returns Word\n\treturn notWord(a)\nend 'evalNot'\n")
 end 'a small table generates the records, the accessors, the printer and the evaluators'
 
 test 'a frame box spans one box, or the boxes that the words its count field holds fill'
 	let boxes = "instr\tZb\tvalue\tWrites\tnone\tzb in frame box \{Box\}\tZb is a box.\noperand\tZb\tBox\tframeBox\timm\t-\t-\t-\t-\ninstr\tZa\tvalue\t-\tnone\tza \{Words\} in frame box \{Box\}\tZa is an area.\noperand\tZa\tWords\tint\tc\t-\t-\t-\t-\noperand\tZa\tBox\tframeBox\timm\tc\t-\t-\t-\n"
-	let code = codeOf("{smallTable()}{boxes}", path: maxonFile)
-	expectCode(code, want: "\tif x.op == Opcode.opZb 'opZb'\n\t\tfirst = zbBox(x)\n\t\tcount = 1\n\t\treturn true\n\tend 'opZb'\n")
-	expectCode(code, want: "\tif x.op == Opcode.opZa 'opZa'\n\t\tfirst = zaBox(x)\n\t\tcount = frameAreaBoxes(zaWords(x))\n\t\treturn true\n\tend 'opZa'\n")
-	expectCode(code, want: "\tif x.op == Opcode.opZa 'opZa'\n\t\tx.imm = try first as Word otherwise panic(\"ir: za box is out of range\")\n\t\treturn\n\tend 'opZa'\n")
+	let table = "{smallTable()}{boxes}"
+	let outs = try generate(table) otherwise panic("a good table was refused: {tableProblem(table)}")
+	let code = fixture.outputCode(outs, path: maxonFile)
+	Expect.contains(code, needle: "\tif x.op == Opcode.opZb 'opZb'\n\t\tfirst = zbBox(x)\n\t\tcount = 1\n\t\treturn true\n\tend 'opZb'\n")
+	Expect.contains(code, needle: "\tif x.op == Opcode.opZa 'opZa'\n\t\tfirst = zaBox(x)\n\t\tcount = frameAreaBoxes(zaWords(x))\n\t\treturn true\n\tend 'opZa'\n")
+	Expect.contains(code, needle: "\tif x.op == Opcode.opZa 'opZa'\n\t\tx.imm = try first as Word otherwise panic(\"ir: za box is out of range\")\n\t\treturn\n\tend 'opZa'\n")
 end 'a frame box spans one box, or the boxes that the words its count field holds fill'
 
 test 'a dispatch of many operations is split by their ordinal'
@@ -89,68 +67,71 @@ test 'a dispatch of many operations is split by their ordinal'
 	for i in 0 upto 12 'more'
 		table = "{table}instr\tZz{i}\tvalue\t-\tnone\tzz{i}\tZz{i} is a test.\n"
 	end 'more'
-	let code = codeOf(table, path: maxonFile)
-	expectCode(code, want: "export function instrDef(x Instr) returns Option with Reg\n\tif x.op.ordinal < 10 'below10'\n\t\tif x.op.ordinal < 5 'below5'\n")
+	let outs = try generate(table) otherwise panic("a good table was refused: {tableProblem(table)}")
+	let code = fixture.outputCode(outs, path: maxonFile)
+	Expect.contains(code, needle: "export function instrDef(x Instr) returns Option with Reg\n\tif x.op.ordinal < 10 'below10'\n\t\tif x.op.ordinal < 5 'below5'\n")
 end 'a dispatch of many operations is split by their ordinal'
 
 test 'a row the table cannot read is refused at its line'
-	expectProblem("{smallTable()}bogus\tx\n", want: "maxon-bin/ir/ops.tsv:47: \"bogus\" is no kind of row: write effect, enum, case, flag, termflag, instr, term or operand")
-	expectProblem("{smallTable()}effect\tA\tB\n", want: "maxon-bin/ir/ops.tsv:47: an effect row has 2 tab-separated columns, found 3")
-	expectProblem("{smallTable()}case\tBinOp\tX\tx\t-\n", want: "maxon-bin/ir/ops.tsv:47: a case of BinOp, which is not the enum above it")
-	expectProblem("{smallTable()}operand\tConst\tX\treg\ta\t-\t-\t-\t-\n", want: "maxon-bin/ir/ops.tsv:47: an operand of Const, which is not the operation above it")
-	expectProblem(changed("operand\tRet\tValue\treg", new: "operand\tRet\tValue\tregister"), want: "maxon-bin/ir/ops.tsv:45: register is no kind of operand")
-	expectProblem(changed("term\tTrap\t-", new: "term\tTrap\tmaybe"), want: "maxon-bin/ir/ops.tsv:46: maybe is no result")
-	expectProblem(changed("\tcall notWord\t", new: "\tcall\t"), want: "maxon-bin/ir/ops.tsv:36: \"call\" is no way to compute")
-	expectProblem(changed("\tshift left\n", new: "\tshift up\n"), want: "maxon-bin/ir/ops.tsv:10: \"shift up\" is no way to compute")
-	expectProblem(changed("\" else \"", new: "else"), want: "maxon-bin/ir/ops.tsv:27: else is no text in double quotes")
-	expectProblem(changed("\tshift left\n", new: "\tdouble f mode\n"), want: "maxon-bin/ir/ops.tsv:10: \"double f mode\" is no way to compute")
+	Expect.equal(tableProblem("{smallTable()}bogus\tx\n"), expected: "maxon-bin/ir/ops.tsv:47: \"bogus\" is no kind of row: write effect, enum, case, flag, termflag, instr, term or operand")
+	Expect.equal(tableProblem("{smallTable()}effect\tA\tB\n"), expected: "maxon-bin/ir/ops.tsv:47: an effect row has 2 tab-separated columns, found 3")
+	Expect.equal(tableProblem("{smallTable()}case\tBinOp\tX\tx\t-\n"), expected: "maxon-bin/ir/ops.tsv:47: a case of BinOp, which is not the enum above it")
+	Expect.equal(tableProblem("{smallTable()}operand\tConst\tX\treg\ta\t-\t-\t-\t-\n"), expected: "maxon-bin/ir/ops.tsv:47: an operand of Const, which is not the operation above it")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "operand\tRet\tValue\treg", new: "operand\tRet\tValue\tregister")), expected: "maxon-bin/ir/ops.tsv:45: register is no kind of operand")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "term\tTrap\t-", new: "term\tTrap\tmaybe")), expected: "maxon-bin/ir/ops.tsv:46: maybe is no result")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\tcall notWord\t", new: "\tcall\t")), expected: "maxon-bin/ir/ops.tsv:36: \"call\" is no way to compute")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\tshift left\n", new: "\tshift up\n")), expected: "maxon-bin/ir/ops.tsv:10: \"shift up\" is no way to compute")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\" else \"", new: "else")), expected: "maxon-bin/ir/ops.tsv:27: else is no text in double quotes")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\tshift left\n", new: "\tdouble f mode\n")), expected: "maxon-bin/ir/ops.tsv:10: \"double f mode\" is no way to compute")
 end 'a row the table cannot read is refused at its line'
 
 test 'a function of a case may take a constant argument'
 	let doubles = "enum\tFUnaryOp\tFUnary\tFUnaryOp is the operation of an FUnary.\ncase\tFUnaryOp\tRound\tround\tdouble roundOf mode M.nearest\ncase\tFUnaryOp\tSqrt\tsqrt\tdouble sqrtOf\ninstr\tFUnary\tvalue\t-\tcases Op doubles\tf\{Op\} \{Src\}\tFUnary is Op of a double.\noperand\tFUnary\tOp\tenum\tsub\t-\tFUnaryOp\t-\t-\noperand\tFUnary\tSrc\treg\ta\t-\t-\t-\t-\n"
-	let eval = codeOf("{smallTable()}{doubles}", path: evalFile)
-	expectCode(eval, want: "\t\tfUnaryRound gives roundOf(x, mode: M.nearest)\n")
-	expectCode(eval, want: "\t\tfUnarySqrt gives sqrtOf(x)\n")
+	let table = "{smallTable()}{doubles}"
+	let outs = try generate(table) otherwise panic("a good table was refused: {tableProblem(table)}")
+	let eval = fixture.outputCode(outs, path: evalFile)
+	Expect.contains(eval, needle: "\t\tfUnaryRound gives roundOf(x, mode: M.nearest)\n")
+	Expect.contains(eval, needle: "\t\tfUnarySqrt gives sqrtOf(x)\n")
 end 'a function of a case may take a constant argument'
 
 test 'an operation the generator cannot make consistent code of is refused in the words of the generator'
-	expectProblem("{smallTable()}term\tTrap\t-\tExits\tnone\ttrap\tagain\n", want: "maxon-bin/ir/ops.tsv:47: Trap is in the table twice")
-	expectProblem(changed("term\tTrap\t-", new: "term\tTrap\tvalue"), want: "maxon-bin/ir/ops.tsv:46: terminator Trap gives a value; a terminator ends its block")
-	expectProblem("{changed("\ttrap\tTrap stops", new: "\ttrap \{E\}\tTrap stops")}operand\tTrap\tE\treg\tvalue\t-\t-\t-\t-\noperand\tTrap\tE\treg\tvalue\t-\t-\t-\t-\n", want: "maxon-bin/ir/ops.tsv:48: Trap has two operands named E")
-	expectProblem(changed("operand\tRet\tValue\treg\tvalue", new: "operand\tRet\tValue\treg\timm"), want: "maxon-bin/ir/ops.tsv:45: Ret.Value cannot be held in the field imm")
+	Expect.equal(tableProblem("{smallTable()}term\tTrap\t-\tExits\tnone\ttrap\tagain\n"), expected: "maxon-bin/ir/ops.tsv:47: Trap is in the table twice")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "term\tTrap\t-", new: "term\tTrap\tvalue")), expected: "maxon-bin/ir/ops.tsv:46: terminator Trap gives a value; a terminator ends its block")
+	Expect.equal(tableProblem("{fixture.replacedOnce(smallTable(), old: "\ttrap\tTrap stops", new: "\ttrap \{E\}\tTrap stops")}operand\tTrap\tE\treg\tvalue\t-\t-\t-\t-\noperand\tTrap\tE\treg\tvalue\t-\t-\t-\t-\n"), expected: "maxon-bin/ir/ops.tsv:48: Trap has two operands named E")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "operand\tRet\tValue\treg\tvalue", new: "operand\tRet\tValue\treg\timm")), expected: "maxon-bin/ir/ops.tsv:45: Ret.Value cannot be held in the field imm")
 	let zz = "{smallTable()}instr\tZz\tvalue\t-\tnone\t"
-	expectProblem("{zz}zz\{F\}\tZz.\noperand\tZz\tF\tfloats\ta\t-\t-\t-\t\" floats \"\n", want: "maxon-bin/ir/ops.tsv:48: Zz.F follows no list of registers in its field, by whose start its pool holds it")
-	expectProblem("{zz}zz \{A\}\{B\}\tZz.\noperand\tZz\tA\treg\ta\t-\t-\t-\t-\noperand\tZz\tB\treg\ta\t-\t-\t-\t-\n", want: "maxon-bin/ir/ops.tsv:49: Zz.B and Zz.A are both in the field a")
-	expectProblem("{zz}zz \{A\}\tZz.\noperand\tZz\tA\treg\ta\tb\t-\t-\t-\n", want: "maxon-bin/ir/ops.tsv:48: Zz.A has a count but is no list")
-	expectProblem("{zz}zz \{B\}\tZz.\noperand\tZz\tB\tframeBox\timm\tc\t-\t-\t-\n", want: "maxon-bin/ir/ops.tsv:48: Zz.B spans the words of the field c, which holds no int operand before it")
-	expectProblem("{zz}zz \{A\}\tZz.\noperand\tZz\tA\tmoreRegs\tc\t-\t-\t-\t-\n", want: "maxon-bin/ir/ops.tsv:48: Zz.A follows no list of registers")
-	expectProblem("{smallTable()}term\tZt\t-\t-\tnone\tzt \{T\}\{M\}\tZt.\noperand\tZt\tT\tblock\ttarget\t-\t-\t-\t-\noperand\tZt\tM\tmoreEdgeArgs\totherArgs\t-\t-\t-\t-\n", want: "maxon-bin/ir/ops.tsv:49: Zt.M follows no edge's arguments")
-	expectProblem("{smallTable()}term\tZt\t-\t-\tnone\tzt \{E\}\tZt.\noperand\tZt\tE\tedgeArgs\targs\ttargetArgs\t-\t-\t-\n", want: "maxon-bin/ir/ops.tsv:48: Zt.E follows no block that its edge goes to")
-	expectProblem("{zz}zz \{E\}\tZz.\noperand\tZz\tE\tenum\tsub\t-\tNope\t-\t-\n", want: "maxon-bin/ir/ops.tsv:48: Zz.E is of the enum Nope, which the table does not have")
-	expectProblem("{zz}zz\{F\}\tZz.\noperand\tZz\tF\tflag\tflags\t-\t-\tNope\t\" f\"\n", want: "maxon-bin/ir/ops.tsv:48: Zz.F names the flag \"Nope\", which it cannot have")
-	expectProblem("{zz}zz\{F\}\tZz.\noperand\tZz\tF\tflag\tflags\t-\t-\tChecked\t-\n", want: "maxon-bin/ir/ops.tsv:48: Zz.F: an optional operand, a flag or a float signature, and only one, has the text the printer writes when it is there")
-	expectProblem("{zz}zz\tZz.\noperand\tZz\tA\treg\ta\t-\t-\t-\t-\n", want: "maxon-bin/ir/ops.tsv:48: Zz does not print its operand A")
-	expectProblem("{zz}zz \{Q\}\tZz.\n", want: "maxon-bin/ir/ops.tsv:47: Zz prints \{Q\}, which is none of its operands")
-	expectProblem("{smallTable()}instr\tZz\tvalue\tTeleports\tnone\tzz\tZz.\n", want: "maxon-bin/ir/ops.tsv:47: Zz has the effect Teleports, which the table does not have")
-	expectProblem("{smallTable()}instr\tZz\tvalue\tExits\tnone\tzz\tZz.\n", want: "maxon-bin/ir/ops.tsv:47: Zz leaves the function but is no terminator")
-	expectProblem("{zz}zz \{\tZz.\n", want: "maxon-bin/ir/ops.tsv:47: template \"zz \{\" has an unclosed \{")
-	expectProblem(changed("\tnot \{Src\}\t", new: "\t\{Src\} not\t"), want: "maxon-bin/ir/ops.tsv:36: Not starts its text with operand Src, which has no fixed words")
-	expectProblem(changed("\tnot \{Src\}\t", new: "\tnot\" \{Src\}\t"), want: "maxon-bin/ir/ops.tsv:36: Not prints \"not\\\" \", which a Maxon string cannot hold as it is")
+	Expect.equal(tableProblem("{zz}zz\{F\}\tZz.\noperand\tZz\tF\tfloats\ta\t-\t-\t-\t\" floats \"\n"), expected: "maxon-bin/ir/ops.tsv:48: Zz.F follows no list of registers in its field, by whose start its pool holds it")
+	Expect.equal(tableProblem("{zz}zz \{A\}\{B\}\tZz.\noperand\tZz\tA\treg\ta\t-\t-\t-\t-\noperand\tZz\tB\treg\ta\t-\t-\t-\t-\n"), expected: "maxon-bin/ir/ops.tsv:49: Zz.B and Zz.A are both in the field a")
+	Expect.equal(tableProblem("{zz}zz \{A\}\tZz.\noperand\tZz\tA\treg\ta\tb\t-\t-\t-\n"), expected: "maxon-bin/ir/ops.tsv:48: Zz.A has a count but is no list")
+	Expect.equal(tableProblem("{zz}zz \{B\}\tZz.\noperand\tZz\tB\tframeBox\timm\tc\t-\t-\t-\n"), expected: "maxon-bin/ir/ops.tsv:48: Zz.B spans the words of the field c, which holds no int operand before it")
+	Expect.equal(tableProblem("{zz}zz \{A\}\tZz.\noperand\tZz\tA\tmoreRegs\tc\t-\t-\t-\t-\n"), expected: "maxon-bin/ir/ops.tsv:48: Zz.A follows no list of registers")
+	Expect.equal(tableProblem("{smallTable()}term\tZt\t-\t-\tnone\tzt \{T\}\{M\}\tZt.\noperand\tZt\tT\tblock\ttarget\t-\t-\t-\t-\noperand\tZt\tM\tmoreEdgeArgs\totherArgs\t-\t-\t-\t-\n"), expected: "maxon-bin/ir/ops.tsv:49: Zt.M follows no edge's arguments")
+	Expect.equal(tableProblem("{smallTable()}term\tZt\t-\t-\tnone\tzt \{E\}\tZt.\noperand\tZt\tE\tedgeArgs\targs\ttargetArgs\t-\t-\t-\n"), expected: "maxon-bin/ir/ops.tsv:48: Zt.E follows no block that its edge goes to")
+	Expect.equal(tableProblem("{zz}zz \{E\}\tZz.\noperand\tZz\tE\tenum\tsub\t-\tNope\t-\t-\n"), expected: "maxon-bin/ir/ops.tsv:48: Zz.E is of the enum Nope, which the table does not have")
+	Expect.equal(tableProblem("{zz}zz\{F\}\tZz.\noperand\tZz\tF\tflag\tflags\t-\t-\tNope\t\" f\"\n"), expected: "maxon-bin/ir/ops.tsv:48: Zz.F names the flag \"Nope\", which it cannot have")
+	Expect.equal(tableProblem("{zz}zz\{F\}\tZz.\noperand\tZz\tF\tflag\tflags\t-\t-\tChecked\t-\n"), expected: "maxon-bin/ir/ops.tsv:48: Zz.F: an optional operand, a flag or a float signature, and only one, has the text the printer writes when it is there")
+	Expect.equal(tableProblem("{zz}zz\tZz.\noperand\tZz\tA\treg\ta\t-\t-\t-\t-\n"), expected: "maxon-bin/ir/ops.tsv:48: Zz does not print its operand A")
+	Expect.equal(tableProblem("{zz}zz \{Q\}\tZz.\n"), expected: "maxon-bin/ir/ops.tsv:47: Zz prints \{Q\}, which is none of its operands")
+	Expect.equal(tableProblem("{smallTable()}instr\tZz\tvalue\tTeleports\tnone\tzz\tZz.\n"), expected: "maxon-bin/ir/ops.tsv:47: Zz has the effect Teleports, which the table does not have")
+	Expect.equal(tableProblem("{smallTable()}instr\tZz\tvalue\tExits\tnone\tzz\tZz.\n"), expected: "maxon-bin/ir/ops.tsv:47: Zz leaves the function but is no terminator")
+	Expect.equal(tableProblem("{zz}zz \{\tZz.\n"), expected: "maxon-bin/ir/ops.tsv:47: template \"zz \{\" has an unclosed \{")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\tnot \{Src\}\t", new: "\t\{Src\} not\t")), expected: "maxon-bin/ir/ops.tsv:36: Not starts its text with operand Src, which has no fixed words")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\tnot \{Src\}\t", new: "\tnot\" \{Src\}\t")), expected: "maxon-bin/ir/ops.tsv:36: Not prints \"not\\\" \", which a Maxon string cannot hold as it is")
 end 'an operation the generator cannot make consistent code of is refused in the words of the generator'
 
 test 'what an operation computes is refused where it says nothing or contradicts its cases'
-	expectProblem("{smallTable()}instr\tZz\tvalue\t-\tcases Op words\tzz\tZz.\n", want: "maxon-bin/ir/ops.tsv:47: Zz has no operand Op")
-	expectProblem("{smallTable()}instr\tZz\tvalue\t-\tcall f\tzz \{A\}\{B\}\{C\}\tZz.\noperand\tZz\tA\treg\ta\t-\t-\t-\t-\noperand\tZz\tB\treg\tb\t-\t-\t-\t-\noperand\tZz\tC\treg\tvalue\t-\t-\t-\t-\n", want: "maxon-bin/ir/ops.tsv:50: Zz has more than two registers, which an evaluator names a and b")
-	expectProblem("{smallTable()}instr\tZz\tvalue\t-\tcall f\tzz \{S\}\tZz.\noperand\tZz\tS\tslot\timm\t-\t-\t-\t-\n", want: "maxon-bin/ir/ops.tsv:48: Zz.S is computed from, but is neither a register, a word, a flag, nor the enum of its cases")
-	expectProblem("{smallTable()}instr\tZz\tvalue\t-\tcases W words\tzz.\{W\}\tZz.\noperand\tZz\tW\tenum\tsub\t-\tRawWidth\t-\t-\n", want: "maxon-bin/ir/ops.tsv:47: Zz: the cases of W compute nothing")
-	expectProblem(changed("instr\tConst\tvalue\t-\tnone", new: "instr\tConst\tvalue\t-\t-"), want: "maxon-bin/ir/ops.tsv:20: Const does not say what it computes: Eval is noEval for an operation that is no function of its operand words")
-	expectProblem(changed("call notWord", new: "call notWord notFits"), want: "maxon-bin/ir/ops.tsv:36: Not: it has a function that says whether its value fits if and only if it can be Checked")
-	expectProblem(changed("cases Op words\t\{Op\}", new: "cases Left words\t\{Op\}"), want: "maxon-bin/ir/ops.tsv:22: Bin computes by the cases of Left, which is no enum")
-	expectProblem(changed("case\tRawWidth\t8\t8\t-", new: "case\tRawWidth\t8\t8\tquotient"), want: "maxon-bin/ir/ops.tsv:15: RawWidth.8 computes something, but no operation computes by the cases of RawWidth")
-	expectProblem(changed("\tshift left\n", new: "\t-\n"), want: "maxon-bin/ir/ops.tsv:10: Bin.Shl computes nothing, and Bin computes by its cases")
-	expectProblem(changed("operand\tBin\tUnsigned\tflag\tflags\t-\t-\tUnsigned\t\".u\"\n", new: ""), want: "maxon-bin/ir/ops.tsv:8: Bin.Add needs the flags Unsigned and Checked of its operation")
-	expectProblem(changed("\tquotient\n", new: "\tholds less\n"), want: "maxon-bin/ir/ops.tsv:9: Bin.Div gives something other than the other cases of Op")
-	expectProblem(changed("\tholds equal\n", new: "\tholds\n"), want: "maxon-bin/ir/ops.tsv:12: Cmp.Eq holds for no order")
-	expectProblem(changed("\tholds equal\n", new: "\tholds less equal greater\n"), want: "maxon-bin/ir/ops.tsv:12: Cmp.Eq holds for orders that no comparison operator says")
-	expectProblem(changed("operand\tCmp\tUnsigned\tflag\tflags\t-\t-\tUnsigned\t\".u\"\n", new: "").replaceFirst("cmp.\{Op\}\{Unsigned\}", with: "cmp.\{Op\}"), want: "maxon-bin/ir/ops.tsv:28: Cmp compares integers with no flag that says whether they are unsigned")
+	Expect.equal(tableProblem("{smallTable()}instr\tZz\tvalue\t-\tcases Op words\tzz\tZz.\n"), expected: "maxon-bin/ir/ops.tsv:47: Zz has no operand Op")
+	Expect.equal(tableProblem("{smallTable()}instr\tZz\tvalue\t-\tcall f\tzz \{A\}\{B\}\{C\}\tZz.\noperand\tZz\tA\treg\ta\t-\t-\t-\t-\noperand\tZz\tB\treg\tb\t-\t-\t-\t-\noperand\tZz\tC\treg\tvalue\t-\t-\t-\t-\n"), expected: "maxon-bin/ir/ops.tsv:50: Zz has more than two registers, which an evaluator names a and b")
+	Expect.equal(tableProblem("{smallTable()}instr\tZz\tvalue\t-\tcall f\tzz \{S\}\tZz.\noperand\tZz\tS\tslot\timm\t-\t-\t-\t-\n"), expected: "maxon-bin/ir/ops.tsv:48: Zz.S is computed from, but is neither a register, a word, a flag, nor the enum of its cases")
+	Expect.equal(tableProblem("{smallTable()}instr\tZz\tvalue\t-\tcases W words\tzz.\{W\}\tZz.\noperand\tZz\tW\tenum\tsub\t-\tRawWidth\t-\t-\n"), expected: "maxon-bin/ir/ops.tsv:47: Zz: the cases of W compute nothing")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "instr\tConst\tvalue\t-\tnone", new: "instr\tConst\tvalue\t-\t-")), expected: "maxon-bin/ir/ops.tsv:20: Const does not say what it computes: Eval is noEval for an operation that is no function of its operand words")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "call notWord", new: "call notWord notFits")), expected: "maxon-bin/ir/ops.tsv:36: Not: it has a function that says whether its value fits if and only if it can be Checked")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "cases Op words\t\{Op\}", new: "cases Left words\t\{Op\}")), expected: "maxon-bin/ir/ops.tsv:22: Bin computes by the cases of Left, which is no enum")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "case\tRawWidth\t8\t8\t-", new: "case\tRawWidth\t8\t8\tquotient")), expected: "maxon-bin/ir/ops.tsv:15: RawWidth.8 computes something, but no operation computes by the cases of RawWidth")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\tshift left\n", new: "\t-\n")), expected: "maxon-bin/ir/ops.tsv:10: Bin.Shl computes nothing, and Bin computes by its cases")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "operand\tBin\tUnsigned\tflag\tflags\t-\t-\tUnsigned\t\".u\"\n", new: "")), expected: "maxon-bin/ir/ops.tsv:8: Bin.Add needs the flags Unsigned and Checked of its operation")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\tquotient\n", new: "\tholds less\n")), expected: "maxon-bin/ir/ops.tsv:9: Bin.Div gives something other than the other cases of Op")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\tholds equal\n", new: "\tholds\n")), expected: "maxon-bin/ir/ops.tsv:12: Cmp.Eq holds for no order")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\tholds equal\n", new: "\tholds less equal greater\n")), expected: "maxon-bin/ir/ops.tsv:12: Cmp.Eq holds for orders that no comparison operator says")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "operand\tCmp\tUnsigned\tflag\tflags\t-\t-\tUnsigned\t\".u\"\n", new: "").replaceFirst("cmp.\{Op\}\{Unsigned\}", with: "cmp.\{Op\}")), expected: "maxon-bin/ir/ops.tsv:28: Cmp compares integers with no flag that says whether they are unsigned")
 end 'what an operation computes is refused where it says nothing or contradicts its cases'
