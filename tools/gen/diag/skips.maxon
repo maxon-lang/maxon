@@ -58,13 +58,13 @@ type SkipRow
 	var kind as SkipKind
 	var expected as StringArray
 	var reported as StringArray
-	var file as String
-	var test as String
-	var cause as String
+	var file as Option with String
+	var test as Option with String
+	var cause as Option with String
 	var reason as String
 
 	static function of(kind SkipKind, consumes reason String) returns SkipRow
-		return SkipRow{kind: kind, expected: StringArray.create(0), reported: StringArray.create(0), file: "", test: "", cause: "", reason: reason}
+		return SkipRow{kind: kind, expected: StringArray.create(0), reported: StringArray.create(0), file: Option.none, test: Option.none, cause: Option.none, reason: reason}
 	end 'of'
 end 'SkipRow'
 
@@ -126,24 +126,27 @@ type SkipReader
 	function addTest(mutates self, row tsv.Row, kind SkipKind) throws SkipError
 		let at = row.line
 		var s = SkipRow.of(kind, reason: row.column(3))
-		s.file = row.column(1)
-		s.test = row.column(2)
-		let key = "{kind.name}\t{s.file}\t{s.test}"
-		if not s.file.endsWith(specSuffix) or s.file.contains("/") or s.file.contains("\\") or holdsForbidden(s.file) then throw SkipError.notSpecFile(at, file: s.file.clone())
-		if s.test == everyTest and kind != SkipKind.native and kind != SkipKind.deadline then throw SkipError.everyTest(at)
-		if s.test == "" or holdsForbidden(s.test) then throw SkipError.testName(at)
-		if named.contains(key) then throw SkipError.namedTwice(at, file: s.file.clone(), test: s.test.clone())
+		let file = row.column(1)
+		let test = row.column(2)
+		let key = "{kind.name}\t{file}\t{test}"
+		if not file.endsWith(specSuffix) or file.contains("/") or file.contains("\\") or holdsForbidden(file) then throw SkipError.notSpecFile(at, file: file.clone())
+		if test == everyTest and kind != SkipKind.native and kind != SkipKind.deadline then throw SkipError.everyTest(at)
+		if test == "" or holdsForbidden(test) then throw SkipError.testName(at)
+		if named.contains(key) then throw SkipError.namedTwice(at, file: file.clone(), test: test.clone())
 		named.insert(key)
+		s.file = Option.some(file.clone())
+		s.test = Option.some(test.clone())
 		try push(s, line: at)
 	end 'addTest'
 
 	function addCause(mutates self, row tsv.Row) throws SkipError
 		let at = row.line
 		var s = SkipRow.of(SkipKind.cause, reason: row.column(2))
-		s.cause = row.column(1)
-		if not isLowerName(s.cause) then throw SkipError.cause(at, cause: s.cause.clone())
-		if causes.contains(s.cause) then throw SkipError.causeTwice(at, cause: s.cause.clone())
-		causes.insert(s.cause.clone())
+		let cause = row.column(1)
+		if not isLowerName(cause) then throw SkipError.cause(at, cause: cause.clone())
+		if causes.contains(cause) then throw SkipError.causeTwice(at, cause: cause.clone())
+		causes.insert(cause.clone())
+		s.cause = Option.some(cause.clone())
 		try push(s, line: at)
 	end 'addCause'
 
@@ -292,7 +295,7 @@ function skipPushes(rows SkipRows) returns StringArray
 			native then pushes.push(testPush(r, constructor: "nativeOnly", line: line))
 			deadline then pushes.push(testPush(r, constructor: "slowTool", line: line))
 			target then pushes.push(testPush(r, constructor: "onTargets", line: line))
-			cause then pushes.push("\tskips.push(CodeSkip.causing(diag.ErrorCause.{r.cause}, line: {line}))\n")
+			cause then pushes.push("\tskips.push(CodeSkip.causing(diag.ErrorCause.{tsv.held(r.cause, what: "cause")}, line: {line}))\n")
 			code panic("diag: a code row, which declares a code and skips nothing, among the skip rows")
 		end 'kind'
 	end 'rows'
@@ -321,7 +324,7 @@ end 'codePushes'
 
 // testPush is the push of a row that names a spec file and a test of it.
 function testPush(r SkipRow, constructor String, line String) returns String
-	return "\tskips.push(CodeSkip.{constructor}({output.quoted(r.file)}, test: {output.quoted(r.test)}, line: {line}))\n"
+	return "\tskips.push(CodeSkip.{constructor}({output.quoted(tsv.held(r.file, what: "spec file"))}, test: {output.quoted(tsv.held(r.test, what: "test"))}, line: {line}))\n"
 end 'testPush'
 
 // skipExpr is the expression of a code as an argument that a CodeSkip constructor consumes: a constant is copied, a

@@ -32,30 +32,40 @@ enum Attribute
 	invert
 end 'Attribute'
 
-// Operand is one operand of a form: its parameter's name, what it is, and its field, which starts at the bit at and has
-// width bits; its access is none where it is no register.
+// BitField is where an operand's field is in the instruction word: it starts at the bit at and has width bits.
+type BitField
+	var at as FullRangeInt
+	var width as FullRangeInt
+
+	static function make(at FullRangeInt, width FullRangeInt) returns BitField
+		return BitField{at: at, width: width}
+	end 'make'
+end 'BitField'
+
+// Operand is one operand of a form: its parameter's name, what it is, and its field, none for a word, which no field holds;
+// its access is none where it is no register, and its scale none where its field counts no units.
 type Operand
 	var name as String
 	var kind as Kind
-	var at as FullRangeInt
-	var width as FullRangeInt
+	var field as Option with BitField
 	var access as Option with insn.Access
 	var vector as bool
 	var stack as bool
 	var signed as bool
 	var invert as bool
-	var scale as FullRangeInt
+	var scale as Option with FullRangeInt
 
 	static function named(consumes name String, kind Kind) returns Operand
-		return Operand{name: name, kind: kind, at: 0, width: 0, access: Option.none, vector: false, stack: false, signed: false, invert: false, scale: 0}
+		return Operand{name: name, kind: kind, field: Option.none, access: Option.none, vector: false, stack: false, signed: false, invert: false, scale: Option.none}
 	end 'named'
 
 	// read is an operand row.
 	static function read(row tsv.Row) returns Operand throws tsv.CellError
 		let word = row.column(3)
 		var o = Operand.named(row.column(2), kind: try Kind.fromName(word) otherwise throw tsv.CellError.notWord(row.line, word: word.clone(), words: Kind.allCaseNames))
-		o.at = try numberOrNone(row.column(4), line: row.line)
-		o.width = try numberOrNone(row.column(5), line: row.line)
+		let at = try tsv.optionalInteger(row.column(4), line: row.line)
+		let width = try tsv.optionalInteger(row.column(5), line: row.line)
+		if at.isSome() and width.isSome() then o.field = Option.some(BitField.make(at.unwrap(), width: width.unwrap()))
 		o.access = try insn.readAccess(row.column(6), line: row.line)
 		for attributeWord in tsv.words(row.column(7)) 'attributes'
 			let attribute = try Attribute.fromName(attributeWord) otherwise throw tsv.CellError.notWord(row.line, word: attributeWord.clone(), words: Attribute.allCaseNames)
@@ -66,9 +76,22 @@ type Operand
 				invert then o.invert = true
 			end 'attribute'
 		end 'attributes'
-		o.scale = try numberOrNone(row.column(8), line: row.line)
+		o.scale = try tsv.optionalInteger(row.column(8), line: row.line)
 		return o
 	end 'read'
+
+	// bits is the operand's field, which the check has made sure it has.
+	function bits() returns BitField
+		return field.clone().unwrap()
+	end 'bits'
+
+	// unitScale is the scale of a field that counts units, which the check has made sure it has.
+	function unitScale() returns FullRangeInt
+		return match scale 'scale'
+			some(s) gives s
+			none gives panic("arm64: {name} counts no units")
+		end 'scale'
+	end 'unitScale'
 end 'Operand'
 
 typealias Operands = Array with Operand
@@ -80,10 +103,10 @@ type Form
 	var opcode as tsv.Pattern
 	var operands as Operands
 	var direct as bool
-	var fixup as String
+	var fixup as Option with String
 
 	static function named(consumes name String, consumes mnemonic String, opcode tsv.Pattern, line Count) returns Form
-		return Form{core: insn.Form.named(name, line: line), mnemonic: mnemonic, opcode: opcode, operands: Operands.create(0), direct: false, fixup: ""}
+		return Form{core: insn.Form.named(name, line: line), mnemonic: mnemonic, opcode: opcode, operands: Operands.create(0), direct: false, fixup: Option.none}
 	end 'named'
 
 	// addOperand adds an operand, and a register to the registers its encoder takes.
@@ -108,20 +131,20 @@ end 'Form'
 
 typealias Forms = Array with Form
 
-// Constant is a name and the value that the generated Maxon gives it, a bit pattern where pattern says so.
+// ConstantValue is the value that the generated Maxon gives a constant: an integer, or a bit pattern.
+union ConstantValue
+	integer(value FullRangeInt)
+	bitPattern(bits tsv.Pattern)
+end 'ConstantValue'
+
+// Constant is a name and its value.
 type Constant
 	var name as String
-	var value as FullRangeInt
-	var bitsValue as tsv.Pattern
-	var pattern as bool
+	var value as ConstantValue
 
-	static function integer(consumes name String, value FullRangeInt) returns Constant
-		return Constant{name: name, value: value, bitsValue: 0, pattern: false}
-	end 'integer'
-
-	static function bitPattern(consumes name String, value tsv.Pattern) returns Constant
-		return Constant{name: name, value: 0, bitsValue: value, pattern: true}
-	end 'bitPattern'
+	static function make(consumes name String, consumes value ConstantValue) returns Constant
+		return Constant{name: name, value: value}
+	end 'make'
 end 'Constant'
 
 typealias Constants = Array with Constant
@@ -159,8 +182,8 @@ function readTable(src String, file target.RegisterFile) returns Table throws in
 			throw insn.Problem.cell(arch, error: error)
 		end 'shape'
 		match kind 'kind'
-			const then t.constants.push(Constant.integer(row.column(1), value: try insn.number(arch, cell: row.column(2), line: row.line)))
-			pattern then t.constants.push(Constant.bitPattern(row.column(1), value: try pattern(row.column(2), line: row.line)))
+			const then t.constants.push(Constant.make(row.column(1), value: ConstantValue.integer(try insn.number(arch, cell: row.column(2), line: row.line))))
+			pattern then t.constants.push(Constant.make(row.column(1), value: ConstantValue.bitPattern(try pattern(row.column(2), line: row.line))))
 			cond then t.conditions.push(try insn.Condition.read(arch, row: row))
 			named then try insn.readNamed(arch, named: t.named, row: row)
 			form then t.forms.push(try readForm(row))
@@ -204,16 +227,10 @@ end 'addOperand'
 function addFixup(mutates forms Forms, row tsv.Row) throws insn.Problem
 	try requireOwner(row, forms: forms)
 	var last = try forms.pop() otherwise panic("arm64: a fixup of no form")
-	if last.fixup != "" then throw insn.Problem.at(arch, line: row.line, what: "{last.core.name} has two fixups")
-	last.fixup = row.column(2)
+	if last.fixup.isSome() then throw insn.Problem.at(arch, line: row.line, what: "{last.core.name} has two fixups")
+	last.fixup = Option.some(row.column(2))
 	forms.push(last)
 end 'addFixup'
-
-// numberOrNone is a cell's integer, 0 where it is none.
-function numberOrNone(cell String, line Count) returns FullRangeInt throws tsv.CellError
-	if cell == tsv.noneCell then return 0
-	return try tsv.integer(cell, line: line)
-end 'numberOrNone'
 
 // pattern is a cell's bit pattern: 0x and up to 16 hexadecimal digits.
 function pattern(cell String, line Count) returns tsv.Pattern throws insn.Problem

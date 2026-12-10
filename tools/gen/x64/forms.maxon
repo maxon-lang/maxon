@@ -21,19 +21,28 @@ let typeRegister = "X64Register"
 
 let regText = "Reg"
 
-// Immediate is what an immediate or displacement kind is in Maxon: its type, the constants that bound it, and the helper
-// that appends the field.
-type Immediate
-	var ty as String
+// Bounds are the constants that bound an immediate narrower than the machine IR's.
+type Bounds
 	var lo as String
 	var hi as String
+
+	static function make(consumes lo String, consumes hi String) returns Bounds
+		return Bounds{lo: lo, hi: hi}
+	end 'make'
+end 'Bounds'
+
+// Immediate is what an immediate or displacement kind is in Maxon: its type, the constants that bound it, none for one as
+// wide as the machine IR's, and the helper that appends the field.
+type Immediate
+	var ty as String
+	var bounds as Option with Bounds
 	var writer as String
 
 	static function of(k Kind) returns Immediate
-		if k == Kind.imm8 then return Immediate{ty: "Imm8", lo: "imm8Min", hi: "imm8Max", writer: "writeImm8"}
-		if k == Kind.imm32 or k == Kind.rel32 then return Immediate{ty: "Imm32", lo: "imm32Min", hi: "imm32Max", writer: "writeImm32"}
-		if k == Kind.imm32U then return Immediate{ty: "Imm32U", lo: "0", hi: "imm32UMax", writer: "writeImm32U"}
-		if k == Kind.imm64 then return Immediate{ty: insn.typeWide, lo: "", hi: "", writer: "writeImm64"}
+		if k == Kind.imm8 then return Immediate{ty: "Imm8", bounds: Option.some(Bounds.make("imm8Min", hi: "imm8Max")), writer: "writeImm8"}
+		if k == Kind.imm32 or k == Kind.rel32 then return Immediate{ty: "Imm32", bounds: Option.some(Bounds.make("imm32Min", hi: "imm32Max")), writer: "writeImm32"}
+		if k == Kind.imm32U then return Immediate{ty: "Imm32U", bounds: Option.some(Bounds.make("0", hi: "imm32UMax")), writer: "writeImm32U"}
+		if k == Kind.imm64 then return Immediate{ty: insn.typeWide, bounds: Option.none, writer: "writeImm64"}
 		panic("x64: a kind with no immediate")
 	end 'of'
 end 'Immediate'
@@ -43,7 +52,11 @@ function isImmediate(k Kind) returns bool
 end 'isImmediate'
 
 // scaleBits is the SIB byte's scale field for a scale: its power of two.
-function scaleBits(scale FullRangeInt, line Count) returns Count throws insn.Problem
+function scaleBits(given Option with FullRangeInt, line Count) returns Count throws insn.Problem
+	let scale = match given 'given'
+		some(s) gives s
+		none throws insn.Problem.at(arch, line: line, what: "an indexed operand has no scale")
+	end 'given'
 	if scale == 1 then return 0
 	if scale == 2 then return 1
 	if scale == 4 then return 2
@@ -235,13 +248,18 @@ end 'vexTwin'
 // the register that it read beside it.
 function twinOperands(f Form) returns Operands throws insn.Problem
 	if not addsRegister(f) then return f.operands.clone()
-	var at = f.operands.count()
+	var found as Option with Count
+	found = Option.none
 	for (i, o) in f.operands.enumerated() 'ops'
 		if insn.isAccess(o.access, given: insn.Access.readWrite) 'found'
-			at = i as Count
+			found = Option.some(i as Count)
 			break 'ops'
 		end 'found'
 	end 'ops'
+	let at = match found 'at'
+		some(i) gives i
+		none gives panic("x64: {f.core.name} reuses a register and reads and writes no operand")
+	end 'at'
 	let dest = operandAt(f, i: at)
 	var first as Operand
 	var second as Operand

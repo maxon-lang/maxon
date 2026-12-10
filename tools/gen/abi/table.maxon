@@ -198,11 +198,15 @@ type Table
 	var arm64Only as Consts
 	var entry as EntryRows
 	var imports as Imports
-	var wordBytes as Count
 
 	static function empty() returns Table
-		return Table{consts: Consts.create(0), arm64Only: Consts.create(0), entry: EntryRows.create(0), imports: Imports.create(0), wordBytes: 0}
+		return Table{consts: Consts.create(0), arm64Only: Consts.create(0), entry: EntryRows.create(0), imports: Imports.create(0)}
 	end 'empty'
+
+	// wordBytes is the size of a word, which parseTable has found.
+	function wordBytes() returns Count
+		return try wordBytesOf(consts) otherwise panic("abi: a table with no size of a word")
+	end 'wordBytes'
 
 	// add reads a row of a kind the table has into the rows of its kind.
 	function add(mutates self, row tsv.Row, kind RowKind) throws tsv.CellError
@@ -220,12 +224,14 @@ export union TableError implements Error
 	cell(error tsv.CellError)
 	twice(line Count, name String)
 	noWordBytes
+	zeroWordBytes
 
 	export function text() returns String
 		return match self 'error'
 			cell(error) gives "{tablePath}:{error.text()}"
 			twice(line, name) gives "{tablePath}:{line}: {name} is declared twice"
 			noWordBytes gives "{tablePath} has no plain const row {wordBytesName}, which the words of the others are counted in"
+			zeroWordBytes gives "{tablePath}: the plain const row {wordBytesName} is 0, and a word is at least one byte"
 		end 'error'
 	end 'text'
 end 'TableError'
@@ -245,14 +251,14 @@ function parseTable(src String) returns Table throws TableError
 			throw TableError.cell(error)
 		end 'cell'
 	end 'rows'
-	table.wordBytes = try wordBytesOf(table.consts)
+	_ = try wordBytesOf(table.consts)
 	return table
 end 'parseTable'
 
 function wordBytesOf(consts Consts) returns Count throws TableError
 	for c in consts 'word'
 		if c.name != wordBytesName or not c.plain then continue 'word'
-		if c.value == 0 then throw TableError.noWordBytes
+		if c.value == 0 then throw TableError.zeroWordBytes
 		return c.value
 	end 'word'
 	throw TableError.noWordBytes
