@@ -2749,8 +2749,10 @@ what a later pass such as reference counting or an optimization changes.
     on x64 Windows.
   - **Carry pairs** (`maxon-bin/opt/carries.maxon`) run after copy elision: each carry or borrow out is put just after its
     word, the carry instruction of the same three words or, for an in of 0, an add (either order) or a subtract of its two
-    words that cannot fail, which becomes the word; the later of the two moves beside the earlier and reads its words. Then
-    what stands between the links of a chain (a constant, or a pure operation that is no carry instruction) goes above the
+    words that cannot fail, which becomes the word; the later of the two moves beside the earlier and reads its words. An out
+    and a word that no pair of their own block took, in two blocks where one dominates the other, pair too: the later goes up
+    into the earlier's block, so a borrow before a guard's branch pairs with its difference after it, and the blocks are
+    arranged again; the moved value is lengthened (`IrFunction.lengthen`). Then what stands between the links of a chain (a constant, or a pure operation that is no carry instruction) goes above the
     chain where it reads nothing the chain defines, so the backend's pairs and chains (`carry.sum` below) are found in a
     source that writes the out first, as P-256's arithmetic does, or the word as `a + b`.
   - **Copy elision** (`maxon-bin/opt/copies.maxon`) runs before it: a copy that is only lent (to an operation that `ir.operandUse` says reads or

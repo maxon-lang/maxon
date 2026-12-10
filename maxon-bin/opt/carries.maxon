@@ -6,13 +6,18 @@
 // operands need. This pass puts each pair in the backend's order and lifts what stands between the links of a chain above the
 // chain, so the out of each link is still in the flags when the next one reads it.
 //
-// A pair is an out and, in its block, the word of the same three words: a carry instruction that gives the word, or, for an
-// out whose carry or borrow in is the constant 0, an add that cannot fail of its two words in either order, or a subtract that
-// cannot fail of them in order, which give the same word. The later of the two is moved beside the earlier and reads the
-// earlier one's words, which are defined before it: the word goes just before its out, or the out just after its word. In SSA
-// form a definition moved earlier in its block is still before every read of it; an out moved up to its word needs its carry
-// in defined before the word, and where it is not the word goes down to its out if nothing between reads the word, and else
-// the pair is left as it is.
+// A pair is an out and the word of the same three words: a carry instruction that gives the word, or, for an out whose carry
+// or borrow in is the constant 0, an add that cannot fail of its two words in either order, or a subtract that cannot fail of
+// them in order, which give the same word. The later of the two is moved beside the earlier and reads the earlier one's words,
+// which are defined before it: the word goes just before its out, or the out just after its word. In SSA form a definition
+// moved earlier in its block is still before every read of it; an out moved up to its word needs its carry in defined before
+// the word, and where it is not the word goes down to its out if nothing between reads the word, and else the pair is left as
+// it is.
+//
+// The blocks are paired first. An out and a word that no pair of their own block took, in two blocks where one dominates the
+// other (a borrow before a guard's branch and its difference after it), are a pair too: the later goes up into the earlier's
+// block beside it, which is sound since a carry instruction is pure and the earlier one's words are defined there, and the
+// blocks are arranged again.
 //
 // A link of a chain is a pair whose carry in is the out of a pair before it in the block. What stands between two links, a
 // constant or a pure operation (motion.maxon) that is no carry instruction, goes above the chain's first pair where it reads
@@ -56,22 +61,101 @@ export type CarryPairs
 	var lastLifted as Array with Count
 	var arranged as Array with Count
 	var reads as ir.RegList
+	// The outs and the words, by the registers they define, that no pair of their own block took; by word, whether a pair
+	// across blocks took it.
+	var loneOuts as ir.RegList
+	var loneWords as ir.RegList
+	var taken as Array with bool
+	var editor as Editor
 
 	export static function new() returns CarryPairs
-		return CarryPairs{paired: 0, defAt: Array.create(0), first: 0, xs: ir.InstrList.create(0), spans: ir.SpanList.create(0), before: Array.create(0), after: Array.create(0), moved: Array.create(0), inPair: Array.create(0), order: Array.create(0), at: Array.create(0), chainFirst: Array.create(0), lifted: Array.create(0), nextLifted: Array.create(0), firstLifted: Array.create(0), lastLifted: Array.create(0), arranged: Array.create(0), reads: ir.RegList.create(0)}
+		return CarryPairs{paired: 0, defAt: Array.create(0), first: 0, xs: ir.InstrList.create(0), spans: ir.SpanList.create(0), before: Array.create(0), after: Array.create(0), moved: Array.create(0), inPair: Array.create(0), order: Array.create(0), at: Array.create(0), chainFirst: Array.create(0), lifted: Array.create(0), nextLifted: Array.create(0), firstLifted: Array.create(0), lastLifted: Array.create(0), arranged: Array.create(0), reads: ir.RegList.create(0), loneOuts: ir.RegList.create(0), loneWords: ir.RegList.create(0), taken: Array.create(0), editor: Editor.new()}
 	end 'new'
 
-	// arrange puts the carry pairs of f's blocks in the backend's order and their chains side by side, and gives whether it
-	// moved any instruction. f is in SSA form.
-	export function arrange(mutates self, mutates f ir.IrFunction) returns bool
+	// arrange puts the carry pairs of f in the backend's order and their chains side by side, and gives whether it moved any
+	// instruction. f is in SSA form; analysis is left with f's dominators where a pair was sought across blocks.
+	export function arrange(mutates self, mutates f ir.IrFunction, mutates analysis Analysis) returns bool
 		if not holdsCarryOut(f) then return false
+		loneOuts.clear()
+		loneWords.clear()
+		let pairedBefore = paired
+		let changed = self.arrangeBlocks(f)
+		if loneOuts.count() == 0 or loneWords.count() == 0 or not self.pairAcross(f, analysis: analysis) then return changed
+		// The blocks arranged again count every pair that f ends with, those of the first arrangement included.
+		paired = pairedBefore
+		_ = self.arrangeBlocks(f)
+		return true
+	end 'arrange'
+
+	function arrangeBlocks(mutates self, mutates f ir.IrFunction) returns bool
 		self.findDefs(f)
 		var changed = false
 		for b in 0 upto f.blocks.count() 'blocks'
 			if self.arrangeBlock(f, b: b) then changed = true
 		end 'blocks'
 		return changed
-	end 'arrange'
+	end 'arrangeBlocks'
+
+	// pairAcross pairs each lone out with a lone word in a block that dominates its own or that its own dominates, moving the
+	// later of the two up beside the earlier, and gives whether it paired any.
+	function pairAcross(mutates self, mutates f ir.IrFunction, mutates analysis Analysis) returns bool
+		self.findDefs(f)
+		analysis.dominators(f)
+		ir.resetFlags(taken, n: loneWords.count())
+		editor.begin(f)
+		var any = false
+		for i in 0 upto loneOuts.count() 'outs'
+			let o = table.itemAt(defAt, at: ir.regIndex(try loneOuts.get(i) otherwise panic("opt: an out past the lone ones")))
+			let j = self.wordAcross(f, o: o, analysis: analysis)
+			if j == noCarryPlace then continue
+			try taken.set(j, value: true) otherwise panic("opt: a word past the lone ones")
+			self.moveBeside(f, o: o, w: table.itemAt(defAt, at: ir.regIndex(try loneWords.get(j) otherwise panic("opt: a word past the lone ones"))), analysis: analysis)
+			any = true
+		end 'outs'
+		if any then editor.finish(f)
+		return any
+	end 'pairAcross'
+
+	// wordAcross is the first lone word not yet taken that pairs with the out at instruction o from a block in a line of
+	// dominance with its own, by its place in loneWords, or noCarryPlace. A word above the out gives the out its words, and
+	// a plain add or subtract its carry in as well, which must then be defined above the word.
+	function wordAcross(f ir.IrFunction, o Count, analysis Analysis) returns Count
+		let out = f.instrAt(o)
+		let so = analysis.flow.defs.segAt(ir.regIndex(out.dst))
+		if not analysis.flow.graph.reachedAt(so) then return noCarryPlace
+		for j in 0 upto loneWords.count() 'words'
+			if table.itemAt(taken, at: j) then continue
+			let w = table.itemAt(defAt, at: ir.regIndex(loneWords.get(j)))
+			let word = f.instrAt(w)
+			if not self.wordFor(f, x: word, out: out) then continue
+			let sw = analysis.flow.defs.segAt(ir.regIndex(word.dst))
+			if not analysis.flow.graph.reachedAt(sw) then continue
+			if analysis.flow.graph.dominates(so, b: sw) then return j
+			if analysis.flow.graph.dominates(sw, b: so) and (word.op == ir.Opcode.opCarry or analysis.flow.reaches(self.argOf(f, x: out, index: carryInPlace), seg: sw, key: table.successor(w))) then return j
+		end 'words'
+		return noCarryPlace
+	end 'wordAcross'
+
+	// moveBeside moves the later of the out at instruction o and the word at instruction w, in two blocks, up beside the
+	// other, reading its words, through the editor; the value it defines is then live where the program did not hold it.
+	function moveBeside(mutates self, mutates f ir.IrFunction, o Count, w Count, analysis Analysis)
+		let out = f.instrAt(o).clone()
+		let word = f.instrAt(w).clone()
+		let so = analysis.flow.defs.segAt(ir.regIndex(out.dst))
+		let sw = analysis.flow.defs.segAt(ir.regIndex(word.dst))
+		if analysis.flow.graph.dominates(so, b: sw) 'wordUp'
+			editor.replace(o, x: self.carryWord(f, word: word, out: out, words: ir.carryArgsStart(out)))
+			editor.replace(o, x: out.clone())
+			editor.remove(w)
+			f.lengthen(word.dst)
+			return
+		end 'wordUp'
+		let words = self.wordsOf(f, word: word, carryIn: self.argOf(f, x: out, index: carryInPlace))
+		editor.replace(w, x: self.carryWord(f, word: word, out: out, words: words))
+		editor.replace(w, x: outReading(out, words: words))
+		editor.remove(o)
+		f.lengthen(out.dst)
+	end 'moveBeside'
 
 	function findDefs(mutates self, f ir.IrFunction)
 		defAt.clear()
@@ -97,15 +181,19 @@ export type CarryPairs
 			if isCarryOut(x) then outs = outs + 1
 			xs.push(x.clone())
 		end 'copy'
-		if outs == 0 then return false
+		ir.resetFlags(inPair, n: n)
+		if outs == 0 'noOuts'
+			self.keepLone(n)
+			return false
+		end 'noOuts'
 		resetPlaces(before, n: n, value: noCarryPlace)
 		resetPlaces(after, n: n, value: noCarryPlace)
 		ir.resetFlags(moved, n: n)
-		ir.resetFlags(inPair, n: n)
 		var changed = false
 		for o in 0 upto n 'outs'
 			if isCarryOut(self.instr(o)) and self.pairOut(f, o: o) then changed = true
 		end 'outs'
+		self.keepLone(n)
 		order.clear()
 		for i in 0 upto n 'place'
 			if table.itemAt(moved, at: i) then continue
@@ -120,6 +208,21 @@ export type CarryPairs
 		self.write(f, n: n)
 		return true
 	end 'arrangeBlock'
+
+	// keepLone keeps the outs and the words among the block's n places that no pair took.
+	function keepLone(mutates self, n Count)
+		for i in 0 upto n 'places'
+			if table.itemAt(inPair, at: i) then continue
+			let dst = self.instr(i).dst
+			let out = isCarryOut(self.instr(i))
+			let word = not out and mayGiveWord(self.instr(i))
+			if out 'out'
+				loneOuts.push(dst)
+			end 'out' else if word 'word'
+				loneWords.push(dst)
+			end 'word'
+		end 'places'
+	end 'keepLone'
 
 	// pairOut finds the word of the out at place o and puts the two side by side, and gives whether it moved either.
 	function pairOut(mutates self, mutates f ir.IrFunction, o Count) returns bool
@@ -137,9 +240,7 @@ export type CarryPairs
 			// The out goes just after its word and reads the word's words.
 			let words = self.wordsOf(f, word: word, carryIn: carryIn)
 			self.setInstr(w, x: self.carryWord(f, word: word, out: out, words: words))
-			var up = out.clone()
-			up.a = try words as ir.Reg otherwise panic("opt: an argument past the pool")
-			self.setInstr(o, x: up)
+			self.setInstr(o, x: outReading(out, words: words))
 			if not adjacent 'apart'
 				try after.set(w, value: o) otherwise panic("opt: a place past the block's")
 				try moved.set(o, value: true) otherwise panic("opt: a place past the block's")
@@ -379,6 +480,25 @@ function holdsCarryOut(f ir.IrFunction) returns bool
 	end 'instrs'
 	return false
 end 'holdsCarryOut'
+
+// mayGiveWord is whether x may be the word of a pair: a carry instruction's sum or difference, or an add or a subtract that
+// cannot fail.
+function mayGiveWord(x ir.Instr) returns bool
+	if x.op == ir.Opcode.opCarry 'carry'
+		let op = ir.carryOp(x)
+		return op == ir.CarryOp.carrySum or op == ir.CarryOp.carryDifference
+	end 'carry'
+	if x.op != ir.Opcode.opBin or ir.binHasFail(x) then return false
+	let op = ir.binOp(x)
+	return op == ir.BinOp.binAdd or op == ir.BinOp.binSub
+end 'mayGiveWord'
+
+// outReading is the out out reading the three words at words in the pool.
+function outReading(out ir.Instr, words Count) returns ir.Instr
+	var up = out.clone()
+	up.a = try words as ir.Reg otherwise panic("opt: an argument past the pool")
+	return up
+end 'outReading'
 
 // isCarryOut is whether x is a carry or a borrow out.
 function isCarryOut(x ir.Instr) returns bool

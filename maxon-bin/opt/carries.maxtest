@@ -1,5 +1,5 @@
-// The carry pairs of a block (carries.maxon): each out goes beside its word, written before it or as a plain add, and what
-// stands between the links of a chain goes above the chain where it does not depend on it.
+// The carry pairs (carries.maxon): each out goes beside its word, written before it, as a plain add or in a block in a line of
+// dominance with its own, and what stands between the links of a chain goes above the chain where it does not depend on it.
 
 function pairsPush(mutates f ir.IrFunction, consumes x ir.Instr) returns ir.Reg
 	let dst = x.dst
@@ -17,13 +17,18 @@ function pairsZero(mutates f ir.IrFunction) returns ir.Reg
 	return pairsPush(f, x: ir.newConst(dst, value: 0))
 end 'pairsZero'
 
-function pairsCarry(mutates f ir.IrFunction, op ir.CarryOp, left ir.Reg, right ir.Reg, carryIn ir.Reg) returns ir.Reg
+function pairsCarryOf(mutates f ir.IrFunction, op ir.CarryOp, left ir.Reg, right ir.Reg, carryIn ir.Reg) returns ir.Instr
 	let start = try f.args.count() as ir.Reg otherwise panic("an argument past the pool")
 	f.args.push(left)
 	f.args.push(right)
 	f.args.push(carryIn)
 	let dst = f.newReg(ir.IrKind.kindScalar)
-	return pairsPush(f, x: ir.newCarry(dst, op: op, argsStart: start, argsCount: 3 as ir.Reg))
+	return ir.newCarry(dst, op: op, argsStart: start, argsCount: 3 as ir.Reg)
+end 'pairsCarryOf'
+
+function pairsCarry(mutates f ir.IrFunction, op ir.CarryOp, left ir.Reg, right ir.Reg, carryIn ir.Reg) returns ir.Reg
+	let x = pairsCarryOf(f, op: op, left: left, right: right, carryIn: carryIn)
+	return pairsPush(f, x: x)
 end 'pairsCarry'
 
 function pairsBin(mutates f ir.IrFunction, op ir.BinOp, left ir.Reg, right ir.Reg) returns ir.Reg
@@ -35,7 +40,8 @@ end 'pairsBin'
 function pairsClose(mutates f ir.IrFunction, r ir.Reg) returns bool
 	f.blocks.push(ir.Block.make(0, endAt: f.instrs.count(), params: 0, paramCount: 0, term: ir.newRet(r)))
 	var pairs = CarryPairs.new()
-	return pairs.arrange(f)
+	var analysis = Analysis.new()
+	return pairs.arrange(f, analysis: analysis)
 end 'pairsClose'
 
 // pairsPlace is where in f the register r is defined.
@@ -51,6 +57,75 @@ end 'pairsPlace'
 function expectRightAfter(f ir.IrFunction, first ir.Reg, then ir.Reg, label String)
 	if table.successor(pairsPlace(f, r: first)) != pairsPlace(f, r: then) then panic("{label}: %{then} is not right after %{first}")
 end 'expectRightAfter'
+
+// pairsBlockOf is the block of f that defines the register r.
+function pairsBlockOf(f ir.IrFunction, r ir.Reg) returns Count
+	let k = pairsPlace(f, r: r)
+	for b in 0 upto f.blocks.count() 'blocks'
+		if k >= f.blockAt(b).first and k < f.blockAt(b).endAt then return b
+	end 'blocks'
+	panic("%{r} is in no block")
+end 'pairsBlockOf'
+
+function guardEmit(mutates b ir.Builder, block ir.BlockID, consumes x ir.Instr) returns ir.Reg
+	let dst = x.dst
+	b.emit(block, i: x)
+	return dst
+end 'guardEmit'
+
+// GuardBlocks are the blocks of a function whose entry loads its parameters and the constant 0 and ends in a guard's branch,
+// to fail or on to body.
+type GuardBlocks
+	var entry as ir.BlockID
+	var body as ir.BlockID
+	var fail as ir.BlockID
+	var params as ir.RegList
+	var zero as ir.Reg
+
+	static function start(mutates b ir.Builder, consumes name String, paramCount Count) returns GuardBlocks
+		b.start(0 as ast.FuncID, name: name, paramCount: paramCount)
+		let entry = b.newBlock()
+		let body = b.newBlock()
+		let fail = b.newBlock()
+		var params = ir.RegList.create(0)
+		for at in 0 upto paramCount 'params'
+			let x = ir.newLoadParam(b.f.newReg(ir.IrKind.kindScalar), param: at)
+			params.push(guardEmit(b, block: entry, x: x))
+		end 'params'
+		let zeroConst = ir.newConst(b.f.newReg(ir.IrKind.kindScalar), value: 0)
+		let zero = guardEmit(b, block: entry, x: zeroConst)
+		return GuardBlocks{entry: entry, body: body, fail: fail, params: params, zero: zero}
+	end 'start'
+end 'GuardBlocks'
+
+function guardCarry(mutates b ir.Builder, block ir.BlockID, op ir.CarryOp, left ir.Reg, right ir.Reg, carryIn ir.Reg) returns ir.Reg
+	let x = pairsCarryOf(b.f, op: op, left: left, right: right, carryIn: carryIn)
+	return guardEmit(b, block: block, x: x)
+end 'guardCarry'
+
+function guardXor(mutates b ir.Builder, block ir.BlockID, left ir.Reg, right ir.Reg) returns ir.Reg
+	let x = ir.newBin(b.f.newReg(ir.IrKind.kindScalar), op: ir.BinOp.binXor, left: left, right: right, unsigned: true, fail: ir.noBlock)
+	return guardEmit(b, block: block, x: x)
+end 'guardXor'
+
+// guardFinish ends g's entry with the guard of a length check, to fail where length is below 4, the body with the return of
+// result and fail with failEnd, then finishes the function and arranges its carry pairs, which must move an instruction and
+// count pairs.
+function guardFinish(mutates b ir.Builder, g GuardBlocks, length ir.Reg, result ir.Reg, consumes failEnd ir.Term, pairs Count) returns ir.IrFunction
+	let four = ir.newConst(b.f.newReg(ir.IrKind.kindScalar), value: 4)
+	let limit = guardEmit(b, block: g.entry, x: four)
+	let test = ir.newCmp(b.f.newReg(ir.IrKind.kindScalar), op: ir.CmpOp.cmpLt, left: length, right: limit, unsigned: true)
+	let short = guardEmit(b, block: g.entry, x: test)
+	b.terminate(g.entry, t: ir.newBranch(short, ifTrue: g.fail, ifFalse: g.body))
+	b.terminate(g.body, t: ir.newRet(result))
+	b.terminate(g.fail, t: failEnd)
+	var f = b.finish()
+	var carries = CarryPairs.new()
+	var analysis = Analysis.new()
+	if not carries.arrange(f, analysis: analysis) then panic("nothing moved")
+	if carries.paired != pairs then panic("{carries.paired} pairs, not {pairs}")
+	return f
+end 'guardFinish'
 
 test 'a subtract written borrow first is one chain'
 	var f = ir.IrFunction.new(0 as ast.FuncID, name: "subtract", paramCount: 8)
@@ -124,3 +199,42 @@ test 'what stands between links goes above the chain where it can'
 	if pairsPlace(f, r: m1) > pairsPlace(f, r: s0) then panic("the masked word between the links stayed between them")
 	if pairsPlace(f, r: stays) < pairsPlace(f, r: c0) then panic("a product of the chain's out went above it")
 end 'what stands between links goes above the chain where it can'
+
+test 'differences after a guard go up beside their borrows'
+	var b = ir.Builder.new()
+	let g = GuardBlocks.start(b, name: "subtractOnce", paramCount: 5)
+	let s0 = table.itemAt(g.params, at: 0)
+	let s1 = table.itemAt(g.params, at: 1)
+	let q0 = table.itemAt(g.params, at: 2)
+	let q1 = table.itemAt(g.params, at: 3)
+	let borrow0 = guardCarry(b, block: g.entry, op: ir.CarryOp.carryBorrowOut, left: s0, right: q0, carryIn: g.zero)
+	let borrow1 = guardCarry(b, block: g.entry, op: ir.CarryOp.carryBorrowOut, left: s1, right: q1, carryIn: borrow0)
+	let d0 = guardCarry(b, block: g.body, op: ir.CarryOp.carryDifference, left: s0, right: q0, carryIn: g.zero)
+	let d1 = guardCarry(b, block: g.body, op: ir.CarryOp.carryDifference, left: s1, right: q1, carryIn: borrow0)
+	let both = guardXor(b, block: g.body, left: d0, right: d1)
+	let result = guardXor(b, block: g.body, left: both, right: borrow1)
+	let f = guardFinish(b, g: g, length: table.itemAt(g.params, at: 4), result: result, failEnd: ir.newTrap(), pairs: 2)
+	expectRightAfter(f, first: d0, then: borrow0, label: "the first pair")
+	expectRightAfter(f, first: borrow0, then: d1, label: "the link")
+	expectRightAfter(f, first: d1, then: borrow1, label: "the second pair")
+	if pairsBlockOf(f, r: d1) != pairsBlockOf(f, r: s0) then panic("a difference is not in its borrow's block")
+end 'differences after a guard go up beside their borrows'
+
+test 'a carry after a guard goes up beside its sum, and none pairs across sibling blocks'
+	var b = ir.Builder.new()
+	let g = GuardBlocks.start(b, name: "addOnce", paramCount: 4)
+	let x = table.itemAt(g.params, at: 0)
+	let y = table.itemAt(g.params, at: 1)
+	let h = table.itemAt(g.params, at: 2)
+	let sum = guardCarry(b, block: g.entry, op: ir.CarryOp.carrySum, left: x, right: y, carryIn: g.zero)
+	let carry = guardCarry(b, block: g.body, op: ir.CarryOp.carryCarryOut, left: x, right: y, carryIn: g.zero)
+	let apart = guardCarry(b, block: g.body, op: ir.CarryOp.carrySum, left: x, right: h, carryIn: g.zero)
+	let both = guardXor(b, block: g.body, left: sum, right: carry)
+	let result = guardXor(b, block: g.body, left: both, right: apart)
+	// The out of the sum in the body, in a block that neither dominates nor is dominated by the body.
+	let sibling = guardCarry(b, block: g.fail, op: ir.CarryOp.carryCarryOut, left: x, right: h, carryIn: g.zero)
+	let f = guardFinish(b, g: g, length: table.itemAt(g.params, at: 3), result: result, failEnd: ir.newRet(sibling), pairs: 1)
+	expectRightAfter(f, first: sum, then: carry, label: "the pair")
+	if pairsBlockOf(f, r: carry) != pairsBlockOf(f, r: x) then panic("the carry is not in its sum's block")
+	if pairsBlockOf(f, r: apart) == pairsBlockOf(f, r: sibling) then panic("a sum and a carry of sibling blocks were paired")
+end 'a carry after a guard goes up beside its sum, and none pairs across sibling blocks'
