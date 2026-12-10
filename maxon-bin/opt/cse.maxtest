@@ -1,6 +1,8 @@
 // The proof of indexes below lengths in the common subexpression elimination (cse.maxon): a branch on a fit test, that the
 // length is at least n and the index at most the length less n, proves the index below the length by n, which decides both
-// of a read's tests of its first and last byte, `index < length` and `index + n - 1 < length`.
+// of a read's tests of its first and last byte, `index < length` and `index + n - 1 < length`. A checked `x + C` that passed
+// says that x + c does not wrap for c from 0 to C, which takes the check off such a sum and, on a branch that says x + C is at
+// most a length, proves x below it by C.
 
 function fitsCmp(mutates b ir.Builder, block ir.BlockID, op ir.CmpOp, left ir.Reg, right ir.Reg) returns ir.Reg
 	let r = b.f.newReg(ir.IrKind.kindScalar)
@@ -20,27 +22,50 @@ function fitsKonst(mutates b ir.Builder, block ir.BlockID, value ir.Word) return
 	return r
 end 'fitsKonst'
 
+function fitsBranch(mutates b ir.Builder, block ir.BlockID, op ir.CmpOp, left ir.Reg, right ir.Reg, ifTrue ir.BlockID, ifFalse ir.BlockID)
+	let cond = fitsCmp(b, block: block, op: op, left: left, right: right)
+	b.terminate(block, t: ir.newBranch(cond, ifTrue: ifTrue, ifFalse: ifFalse))
+end 'fitsBranch'
+
+// eliminated runs the pass on f and gives it, which counts what it did.
+function eliminated(mutates f ir.IrFunction) returns Cse
+	var analysis = Analysis.new()
+	analysis.analyze(f)
+	var facts = LoopFacts.new()
+	facts.find(f, flow: analysis.flow)
+	var cse = Cse.new()
+	cse.eliminate(f, analysis: analysis, facts: facts)
+	return cse
+end 'eliminated'
+
 function fitsParam(mutates b ir.Builder, block ir.BlockID, param Count) returns ir.Reg
 	let r = b.f.newReg(ir.IrKind.kindScalar)
 	b.emit(block, i: ir.newLoadParam(r, param: param))
 	return r
 end 'fitsParam'
 
+// fitsStart starts b on a function named name of a length and an index, its two parameters, and gives its entry block, where
+// they are read.
+function fitsStart(mutates b ir.Builder, name String, sets length ir.Reg, sets index ir.Reg) returns ir.BlockID
+	b.start(0 as ast.FuncID, name: name.clone(), paramCount: 2)
+	let entry = b.newBlock()
+	length = fitsParam(b, block: entry, param: 0)
+	index = fitsParam(b, block: entry, param: 1)
+	return entry
+end 'fitsStart'
+
 test 'a fit test decides both tests of a read of a word'
 	var b = ir.Builder.new()
-	b.start(0 as ast.FuncID, name: "readWord", paramCount: 2)
-	let entry = b.newBlock()
+	var length as ir.Reg
+	var index as ir.Reg
+	let entry = fitsStart(b, name: "readWord", length: length, index: index)
 	let fits = b.newBlock()
 	let read = b.newBlock()
 	let missing = b.newBlock()
-	let length = fitsParam(b, block: entry, param: 0)
-	let index = fitsParam(b, block: entry, param: 1)
 	let width = fitsKonst(b, block: entry, value: 4)
-	let long = fitsCmp(b, block: entry, op: ir.CmpOp.cmpGe, left: length, right: width)
-	b.terminate(entry, t: ir.newBranch(long, ifTrue: fits, ifFalse: missing))
+	fitsBranch(b, block: entry, op: ir.CmpOp.cmpGe, left: length, right: width, ifTrue: fits, ifFalse: missing)
 	let limit = fitsBin(b, block: fits, op: ir.BinOp.binSub, left: length, right: width)
-	let inside = fitsCmp(b, block: fits, op: ir.CmpOp.cmpLe, left: index, right: limit)
-	b.terminate(fits, t: ir.newBranch(inside, ifTrue: read, ifFalse: missing))
+	fitsBranch(b, block: fits, op: ir.CmpOp.cmpLe, left: index, right: limit, ifTrue: read, ifFalse: missing)
 	let first = fitsCmp(b, block: read, op: ir.CmpOp.cmpLt, left: index, right: length)
 	let three = fitsKonst(b, block: read, value: 3)
 	let lastAt = fitsBin(b, block: read, op: ir.BinOp.binAdd, left: index, right: three)
@@ -49,11 +74,101 @@ test 'a fit test decides both tests of a read of a word'
 	b.terminate(read, t: ir.newRet(both))
 	b.terminate(missing, t: ir.newRet(width))
 	var f = b.finish()
-	var analysis = Analysis.new()
-	analysis.analyze(f)
-	var facts = LoopFacts.new()
-	facts.find(f, flow: analysis.flow)
-	var cse = Cse.new()
-	cse.eliminate(f, analysis: analysis, facts: facts)
+	let cse = eliminated(f)
 	if cse.decided != 2 then panic("the pass decided {cse.decided} of the read's two tests")
 end 'a fit test decides both tests of a read of a word'
+
+// sumsChecked is the sum of left and right, which fails to a block of its own where checked says so.
+function sumsChecked(mutates b ir.Builder, block ir.BlockID, left ir.Reg, right ir.Reg, unsigned bool, checked bool) returns ir.Reg
+	let fail = sumsFailure(b) if checked else ir.noBlock
+	let r = b.f.newReg(ir.IrKind.kindScalar)
+	b.emit(block, i: ir.newBin(r, op: ir.BinOp.binAdd, left: left, right: right, unsigned: unsigned, fail: fail))
+	return r
+end 'sumsChecked'
+
+// sumsFailure is a block that a check fails to, which returns 0.
+function sumsFailure(mutates b ir.Builder) returns ir.BlockID
+	let fail = b.newBlock()
+	let zero = fitsKonst(b, block: fail, value: 0)
+	b.terminate(fail, t: ir.newRet(zero))
+	return fail
+end 'sumsFailure'
+
+function sumsBounds(mutates b ir.Builder, block ir.BlockID, index ir.Reg, length ir.Reg)
+	let fail = sumsFailure(b)
+	b.emit(block, i: ir.newBounds(index, length: length, fail: fail))
+end 'sumsBounds'
+
+// expectSumChecked holds the sum that defines r in f to having a check where checked says so, and to having none otherwise.
+function expectSumChecked(f ir.IrFunction, r ir.Reg, checked bool, label String)
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrs.get(k).dst != r then continue 'instrs'
+		if ir.binHasFail(f.instrs.get(k)) != checked then panic("{label}: the sum %{r} has a check: {not checked}")
+		return
+	end 'instrs'
+	panic("{label}: nothing defines %{r}")
+end 'expectSumChecked'
+
+test 'a sum that passed its check takes the check off a later sum of the same register and a constant between 0 and its own'
+	var b = ir.Builder.new()
+	b.start(0 as ast.FuncID, name: "sums", paramCount: 1)
+	let entry = b.newBlock()
+	let x = fitsParam(b, block: entry, param: 0)
+	let three = fitsKonst(b, block: entry, value: 3)
+	let two = fitsKonst(b, block: entry, value: 2)
+	let four = fitsKonst(b, block: entry, value: 4)
+	let less = fitsKonst(b, block: entry, value: -3)
+	let lessOne = fitsKonst(b, block: entry, value: -1)
+	let one = fitsKonst(b, block: entry, value: 1)
+	let passed = sumsChecked(b, block: entry, left: x, right: three, unsigned: true, checked: true)
+	let within = sumsChecked(b, block: entry, left: two, right: x, unsigned: true, checked: true)
+	let beyond = sumsChecked(b, block: entry, left: x, right: four, unsigned: true, checked: true)
+	let passedDown = sumsChecked(b, block: entry, left: x, right: less, unsigned: false, checked: true)
+	let withinDown = sumsChecked(b, block: entry, left: x, right: lessOne, unsigned: false, checked: true)
+	let otherWay = sumsChecked(b, block: entry, left: x, right: one, unsigned: false, checked: true)
+	var total = fitsBin(b, block: entry, op: ir.BinOp.binXor, left: passed, right: within)
+	total = fitsBin(b, block: entry, op: ir.BinOp.binXor, left: total, right: beyond)
+	total = fitsBin(b, block: entry, op: ir.BinOp.binXor, left: total, right: passedDown)
+	total = fitsBin(b, block: entry, op: ir.BinOp.binXor, left: total, right: withinDown)
+	total = fitsBin(b, block: entry, op: ir.BinOp.binXor, left: total, right: otherWay)
+	b.terminate(entry, t: ir.newRet(total))
+	var f = b.finish()
+	_ = eliminated(f)
+	expectSumChecked(f, r: passed, checked: true, label: "x + 3")
+	expectSumChecked(f, r: within, checked: false, label: "2 + x")
+	expectSumChecked(f, r: beyond, checked: true, label: "x + 4")
+	expectSumChecked(f, r: passedDown, checked: true, label: "x + -3")
+	expectSumChecked(f, r: withinDown, checked: false, label: "x + -1")
+	expectSumChecked(f, r: otherWay, checked: true, label: "x + 1, signed")
+end 'a sum that passed its check takes the check off a later sum of the same register and a constant between 0 and its own'
+
+// sumsAtMost is a function of a length and an index that tests index + 3 against the length, the sum checked where checked
+// says so, and checks index, index + 2 and index + 3 below the length where the test says it is at most the length.
+function sumsAtMost(checked bool) returns ir.IrFunction
+	var b = ir.Builder.new()
+	var length as ir.Reg
+	var index as ir.Reg
+	let entry = fitsStart(b, name: "atMost", length: length, index: index)
+	let read = b.newBlock()
+	let missing = b.newBlock()
+	let three = fitsKonst(b, block: entry, value: 3)
+	let sum = sumsChecked(b, block: entry, left: index, right: three, unsigned: true, checked: checked)
+	fitsBranch(b, block: entry, op: ir.CmpOp.cmpGt, left: sum, right: length, ifTrue: missing, ifFalse: read)
+	sumsBounds(b, block: read, index: index, length: length)
+	let two = fitsKonst(b, block: read, value: 2)
+	let last = sumsChecked(b, block: read, left: index, right: two, unsigned: true, checked: true)
+	sumsBounds(b, block: read, index: last, length: length)
+	sumsBounds(b, block: read, index: sum, length: length)
+	b.terminate(read, t: ir.newRet(last))
+	b.terminate(missing, t: ir.newRet(three))
+	var f = b.finish()
+	_ = eliminated(f)
+	return f
+end 'sumsAtMost'
+
+test 'a branch that says a sum that passed its check is at most a length proves the register below it by the constant'
+	let proven = sumsAtMost(true)
+	if countOps(proven, op: ir.Opcode.opBounds) != 1 then panic("checked: {countOps(proven, op: ir.Opcode.opBounds)} bounds checks, not the one of index + 3")
+	let open = sumsAtMost(false)
+	if countOps(open, op: ir.Opcode.opBounds) != 3 then panic("unchecked: {countOps(open, op: ir.Opcode.opBounds)} bounds checks, not 3: a sum that may wrap proves nothing")
+end 'a branch that says a sum that passed its check is at most a length proves the register below it by the constant'

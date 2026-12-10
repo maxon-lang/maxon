@@ -73,8 +73,8 @@ export type Editor
 	// edges holds the edges of the terminator ir.visitBlock read, for storeEdges to write back.
 	export var edges as ir.SuccessorVisitor
 	export var changed as bool
-	// retargeted is whether a terminator lost an edge, which may leave a block unreached.
-	var retargeted as bool
+	// lostEdge is whether a terminator or a check lost an edge, which may leave a block unreached.
+	var lostEdge as bool
 	var reached as Array with bool
 	var work as Array with Count
 	var layout as Array with Count
@@ -88,7 +88,7 @@ export type Editor
 	var blocks as ir.BlockList
 
 	export static function new() returns Editor
-		return Editor{removed: Array.create(0), insteadHead: Array.create(0), insteadTail: Array.create(0), extras: ir.InstrList.create(0), extraNext: Array.create(0), extraSpans: ir.SpanList.create(0), laidSpans: ir.SpanList.create(0), extraHead: Array.create(0), extraTail: Array.create(0), addedHead: Array.create(0), addedNext: Array.create(0), original: 0, edges: ir.SuccessorVisitor.new(), changed: false, retargeted: false, reached: Array.create(0), work: Array.create(0), layout: Array.create(0), newID: ir.BlockIDList.create(0), order: Array.create(0), placeOf: Array.create(0), held: Array.create(0), blockParams: ir.RegList.create(0), blocks: ir.BlockList.create(0)}
+		return Editor{removed: Array.create(0), insteadHead: Array.create(0), insteadTail: Array.create(0), extras: ir.InstrList.create(0), extraNext: Array.create(0), extraSpans: ir.SpanList.create(0), laidSpans: ir.SpanList.create(0), extraHead: Array.create(0), extraTail: Array.create(0), addedHead: Array.create(0), addedNext: Array.create(0), original: 0, edges: ir.SuccessorVisitor.new(), changed: false, lostEdge: false, reached: Array.create(0), work: Array.create(0), layout: Array.create(0), newID: ir.BlockIDList.create(0), order: Array.create(0), placeOf: Array.create(0), held: Array.create(0), blockParams: ir.RegList.create(0), blocks: ir.BlockList.create(0)}
 	end 'new'
 
 	// begin starts the edits of f.
@@ -105,15 +105,24 @@ export type Editor
 		ir.resetCounts(addedHead, n: original)
 		ir.resetCounts(addedNext, n: original)
 		changed = false
-		retargeted = false
+		lostEdge = false
 	end 'begin'
 
 	// retarget puts t, which goes to fewer blocks, in place of the terminator of block b.
 	export function retarget(mutates self, mutates f ir.IrFunction, b Count, consumes t ir.Term)
 		f.blockAt(b).term = t
 		changed = true
-		retargeted = true
+		lostEdge = true
 	end 'retarget'
+
+	// uncheck makes the checked arithmetic k, which cannot fail where it is, one with no check, in place.
+	export function uncheck(mutates self, mutates f ir.IrFunction, k Count)
+		let x = f.instrAt(k)
+		let plain = ir.newBin(x.dst, op: ir.binOp(x), left: ir.binLeft(x), right: ir.binRight(x), unsigned: ir.binUnsigned(x), fail: ir.noBlock)
+		_ = exchange(f.instrAt(k), value: plain)
+		changed = true
+		lostEdge = true
+	end 'uncheck'
 
 	export function remove(mutates self, k Count)
 		try removed.set(k, value: true) otherwise panic("removed: index out of range")
@@ -289,7 +298,7 @@ export type Editor
 	// so the instructions that stay are moved down in place instead of copied (every copy of a record allocates).
 	export function finish(mutates self, mutates f ir.IrFunction)
 		if not changed then return
-		if extras.count() == 0 and f.blocks.count() == original and not retargeted and inOrder(f) and not self.removesFailing(f) 'inPlace'
+		if extras.count() == 0 and f.blocks.count() == original and not lostEdge and inOrder(f) and not self.removesFailing(f) 'inPlace'
 			self.compact(f)
 			return
 		end 'inPlace'

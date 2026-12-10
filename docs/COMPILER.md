@@ -2527,7 +2527,13 @@ what a later pass such as reference counting or an optimization changes.
   `default` arm takes its last arm untested, since the checker holds it to name every value.
 - The fold pass (`opt.Fold`, `maxon-bin/opt/fold.maxon`) runs next, on every function of a native build: one worklist that
   folds constants (by the IR's own meaning, `ir.evalBin` and the rest in `maxon-bin/ir/evaluate_gen.maxon`, which the interpreter
-  runs too), propagates copies, applies the rules of `generic.rules` (and, run again past a function's source form, those of
+  runs too), makes what a literal String says a constant (`opt.Fold.foldLiteralLength` and `foldLiteralByte`, the one place
+  that reads it: its length, and its byte at an index the fold knows below that length, read by a call of the runtime's entry,
+  by the expanded read or by the `byteat` at the address of its bytes with the displacement added, while a read past the
+  end is left to the check that fails before it), propagates copies, applies the rules of `generic.rules` (among them one
+  shape for sums with constants: an unchecked `(x + a) + b` is `x + (a + b)` modulo the word, unless `x` is itself such a sum,
+  which ends the rewrites at a counter added to itself in code nothing reaches, and `(x + y) - x` is `y` where the difference
+  is unchecked, or checked of a checked sum of its sign, which cannot fail; and, run again past a function's source form, those of
   `pressure.rules`, which may make an instruction hold more values at once than the one it replaces: maxon's
   `strengthReduceDivision`, where a division or a remainder by a constant other than 0, 1 and -1 is a shift for a power of
   two, with the bias that makes a signed one truncate, and otherwise the high word of a product with a multiplier that
@@ -2763,8 +2769,12 @@ what a later pass such as reference counting or an optimization changes.
     constant that the index is the sum or difference of, applied to the accesses the split made once the flow says where each index is
     defined, so that `a.get(i - 3)` is `elemat %buf, %i shl 3 disp -3` and the sum that was is left to nothing), so the buffer is a value that the passes below merge and move as any read: in
     `a.set(i, value: a.get(i) + x)` the buffer is read once for the read and the store, and a loop that writes no memory reads it in its
-    preheader. A byte read of a string needs no split: a String's first word is the address of its bytes, which the
-    access indexes as it is. A store of an element changes no array's box, length or buffer (`opt.storesElement`), so
+    preheader. A byte read of a String, and a word read of one, is split the same way, the read of the address of its
+    bytes being `strbytes`, which writes a String that holds its bytes in its two words to a frame box of the function.
+    Every address of the bytes of one String, of one register or of one parameter (which lowering reads again at each use),
+    is written to one frame box, so the reads of one String at any number of indexes merge into one address and cost the
+    frame one box; `strbytes` has no effect in the IR table, since only a read through its address reads the box, so the
+    fold removes one that nothing reads. A store of an element changes no array's box, length or buffer (`opt.storesElement`), so
     the passes below keep those reads across the stores of elements: in nbody's inner loop, which writes only elements,
     each array's box, length and buffer are read once an iteration for its two elements' reads and stores.
   - **Loop rotation** (`maxon-bin/opt/rotate.maxon`) turns a loop whose header tests whether to leave, as a `while` is lowered,
@@ -2828,7 +2838,12 @@ what a later pass such as reference counting or an optimization changes.
     counted loop's index is at its header (below the length at the guard and at each iteration's test); a bounds check
     of a proven index against its length goes with its failure block. A branch on `index <= length - n` (`n` a constant,
     no wrap) where the path also holds `length >= n` proves the index below the length by `n`, so `index + c` is below it for
-    each `c` under `n`; a branch that compares a value with a constant `n` of 0 or more and says it is at least `n` (`>=`, `>`
+    each `c` under `n`. A checked `x + C` (`C` a constant) that passed says that `x + C` does not wrap, everywhere the path
+    past its check dominates: a checked `x + c` of the same signedness there, with `c` from 0 to `C`, cannot fail either and
+    loses its check (a `c` past `C` keeps it), and a branch that says an unsigned `x + C` that does not wrap is at most a
+    length (`x + C <= length`, or `x + C > length` on its false side; `<` proves one more) proves `x` below the length by
+    `C`, as the subtraction's form does, so `if (try at + 3 otherwise return 0) > s.byteLength() then return` leaves the
+    reads at `at`, `at + 1` and `at + 2` with no check. A branch that compares a value with a constant `n` of 0 or more and says it is at least `n` (`>=`, `>`
     and `==`, `!=` with 0 where unsigned, each in either order and on either side of the branch) puts the value at least `n` on
     the path, whatever the test's form, so a constant index below `n` is proven below that value
     (`if needle.byteLength() == 0 then return 0` proves `needle.byteAt(0)`); an unsigned `<` of such an index and the length is decided, and a fold after the pass removes the
@@ -3541,7 +3556,7 @@ nothing.
   joins and every String the runtime makes (`ownedString`, which frees the room of a short one) keep to that one form, so two
   Strings of which one is held in its words are equal exactly when their words are, and a short Map key is hashed and compared
   with no access to memory. A short literal is an address and two loads from a 16-byte constant of its own, and the fold pass
-  makes the length of a literal a constant. Only a few accessors know the form: the length (`length.string`,
+  makes the length of a literal, and its byte at a known index below it, a constant. Only a few accessors know the form: the length (`length.string`,
   `__Raw.stringLength`, `rt.str.len`: the count or the word shifted, chosen by `csel` on arm64 and `cmov` on x64), the
   byte at an index (the word shifted down by the index's bytes, with no call), and `strbytes` (`__Raw.stringBytes`), the address
   of the bytes, which writes a String held in its words to a frame box of the function that asks and gives that box: the

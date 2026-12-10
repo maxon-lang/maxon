@@ -20,9 +20,16 @@ export type BufferSplit
 	// ByteAt), and rewrite is what a rule of generic.rules rewrites one to.
 	var accesses as Array with Count
 	var rewrite as Rewrite
+	// The frame box, plus 1, that the address of a String's bytes is written to, or noStringBox: stringBox by register of
+	// the function split, and paramBox by parameter for the registers that read one, by paramOfReg (the parameter plus 1,
+	// or readsNoParam). A register of SSA form holds one String, and so does a parameter, which lowering reads again at each
+	// use, so every address of its bytes holds the same bytes, and one box lets common subexpression elimination merge them.
+	var stringBox as Array with Count
+	var paramBox as Array with Count
+	var paramOfReg as Array with Count
 
 	export static function new() returns BufferSplit
-		return BufferSplit{held: ir.InstrList.create(0), spans: ir.SpanList.create(0), accesses: Array.create(0), rewrite: Rewrite.new()}
+		return BufferSplit{held: ir.InstrList.create(0), spans: ir.SpanList.create(0), accesses: Array.create(0), rewrite: Rewrite.new(), stringBox: Array.create(0), paramBox: Array.create(0), paramOfReg: Array.create(0)}
 	end 'new'
 
 	// split splits the element accesses of f, and says whether it had one. Its instructions are held while the walk writes
@@ -30,13 +37,14 @@ export type BufferSplit
 	export function split(mutates self, mutates f ir.IrFunction) returns bool
 		accesses.clear()
 		if not accessesElement(f) then return false
+		self.findParamReads(f)
 		var old = takeInstrs(f, held: held)
 		spans.clear()
 		var walk = ir.BlockWalk.start(f)
 		var k = 0 as Count
 		for x in old.drain() 'instrs'
 			walk.reach(f, k: k, written: f.instrs.count())
-			if splitInto(f, x: x) 'made'
+			if self.splitInto(f, x: x) 'made'
 				self.noteAccess(f)
 			end 'made' else 'kept'
 				f.instrs.push(x)
@@ -70,7 +78,93 @@ export type BufferSplit
 		end 'accesses'
 		return any
 	end 'displace'
+
+	// splitInto writes the instruction x after f's instructions, split, where it is an element access, and says whether it
+	// was; the caller writes any other instruction as it is, moved there, since a value held in place that a call consumes is
+	// a copy.
+	function splitInto(mutates self, mutates f ir.IrFunction, x ir.Instr) returns bool
+		let op = x.op
+		let dst = x.dst
+		let src = x.a
+		let index = x.b
+		if op == ir.Opcode.opElemLoad 'read'
+			let shift = ir.elemLoadShift(x)
+			let data = buffer(f, src: src)
+			f.instrs.push(ir.newElemAt(dst, data: data, index: index, shift: shift, disp: ir.noDisplacement))
+		end 'read' else if op == ir.Opcode.opElemAddr 'address'
+			let shift = ir.elemAddrShift(x)
+			let data = buffer(f, src: src)
+			f.instrs.push(ir.newElemAddrAt(dst, data: data, index: index, shift: shift, disp: ir.noDisplacement))
+		end 'address' else if splitsByte(x) 'byte'
+			let data = buffer(f, src: src)
+			f.instrs.push(ir.newByteAt(dst, data: data, index: index, disp: ir.noDisplacement))
+		end 'byte' else if op == ir.Opcode.opLoadWord 'word'
+			let data = self.bytesOf(f, src: src, of: ir.loadWordOf(x))
+			let at = f.newReg(ir.IrKind.kindScalar)
+			f.instrs.push(ir.newBin(at, op: ir.BinOp.binAdd, left: data, right: index, unsigned: true, fail: ir.noBlock))
+			f.instrs.push(ir.newLoadRaw(dst, addr: at, width: ir.rawWidthOfBits(ir.loadWordWidth(x))))
+		end 'word' else if splitsStringByte(x) 'string'
+			let data = self.stringBytes(f, src: src)
+			f.instrs.push(ir.newByteAt(dst, data: data, index: index, disp: ir.noDisplacement))
+		end 'string' else 'other'
+			return false
+		end 'other'
+		return true
+	end 'splitInto'
+
+	// stringBytes writes the address of the bytes of the String src after f's instructions and gives the register it is in:
+	// where the String holds its bytes in its two words, the frame box of src they are written to.
+	function stringBytes(mutates self, mutates f ir.IrFunction, src ir.Reg) returns ir.Reg
+		let r = ir.regIndex(src)
+		let param = try paramOfReg.get(r) otherwise panic("opt: a String register made by the split")
+		var box as Count
+		if param == readsNoParam 'register'
+			box = boxAt(f, boxes: stringBox, at: r)
+		end 'register' else 'param'
+			box = boxAt(f, boxes: paramBox, at: table.predecessor(param))
+		end 'param'
+		let data = f.newReg(ir.IrKind.kindScalar)
+		f.instrs.push(ir.newStrBytes(data, src: src, box: box))
+		return data
+	end 'stringBytes'
+
+	// findParamReads sets paramOfReg to the parameter each register of f reads, and leaves no box chosen.
+	function findParamReads(mutates self, f ir.IrFunction)
+		stringBox.clear()
+		paramBox.clear()
+		paramOfReg.clear()
+		paramOfReg.resize(f.regs.count())
+		for k in 0 upto f.instrs.count() 'instrs'
+			if f.instrAt(k).op != ir.Opcode.opLoadParam then continue 'instrs'
+			try paramOfReg.set(ir.regIndex(f.instrAt(k).dst), value: table.successor(ir.loadParamParam(f.instrAt(k)))) otherwise panic("opt: a register past the function's")
+		end 'instrs'
+	end 'findParamReads'
+
+	// bytesOf is the address of the bytes of src, an array or a byte array or a String as of says.
+	function bytesOf(mutates self, mutates f ir.IrFunction, src ir.Reg, of ir.Collection) returns ir.Reg
+		return match of 'of'
+			collectionArray gives buffer(f, src: src)
+			collectionString gives self.stringBytes(f, src: src)
+		end 'of'
+	end 'bytesOf'
 end 'BufferSplit'
+
+// noStringBox is what stringBox and paramBox hold for a String whose bytes have no frame box yet.
+let noStringBox = 0 as Count
+
+// readsNoParam is what paramOfReg holds for a register that reads no parameter.
+let readsNoParam = 0 as Count
+
+// boxAt is the frame box of f, at place at of boxes, that the address of a String's bytes is written to, made the first
+// time it is asked for.
+function boxAt(mutates f ir.IrFunction, mutates boxes Array with Count, at Count) returns Count
+	if at >= boxes.count() then boxes.resize(table.successor(at))
+	let box = try boxes.get(at) otherwise panic("opt: a frame box past its list")
+	if box != noStringBox then return table.predecessor(box)
+	let made = f.newFrameBox()
+	try boxes.set(at, value: table.successor(made)) otherwise panic("opt: a frame box past its list")
+	return made
+end 'boxAt'
 
 // hasDisplacement is whether op is an access of an element at an index that a buffer's address is given, which has a
 // displacement.
@@ -98,62 +192,12 @@ function rewritesAccess(mutates f ir.IrFunction, at Count, defs ir.Defs, mutates
 	return folded
 end 'rewritesAccess'
 
-// splitInto writes the instruction x after f's instructions, split, where it is an element access, and says whether it
-// was; the caller writes any other instruction as it is, moved there, since a value held in place that a call consumes is
-// a copy.
-function splitInto(mutates f ir.IrFunction, x ir.Instr) returns bool
-	let op = x.op
-	let dst = x.dst
-	let src = x.a
-	let index = x.b
-	if op == ir.Opcode.opElemLoad 'read'
-		let shift = ir.elemLoadShift(x)
-		let data = buffer(f, src: src)
-		f.instrs.push(ir.newElemAt(dst, data: data, index: index, shift: shift, disp: ir.noDisplacement))
-	end 'read' else if op == ir.Opcode.opElemAddr 'address'
-		let shift = ir.elemAddrShift(x)
-		let data = buffer(f, src: src)
-		f.instrs.push(ir.newElemAddrAt(dst, data: data, index: index, shift: shift, disp: ir.noDisplacement))
-	end 'address' else if splitsByte(x) 'byte'
-		let data = buffer(f, src: src)
-		f.instrs.push(ir.newByteAt(dst, data: data, index: index, disp: ir.noDisplacement))
-	end 'byte' else if op == ir.Opcode.opLoadWord 'word'
-		let data = bytesOf(f, src: src, of: ir.loadWordOf(x))
-		let at = f.newReg(ir.IrKind.kindScalar)
-		f.instrs.push(ir.newBin(at, op: ir.BinOp.binAdd, left: data, right: index, unsigned: true, fail: ir.noBlock))
-		f.instrs.push(ir.newLoadRaw(dst, addr: at, width: ir.rawWidthOfBits(ir.loadWordWidth(x))))
-	end 'word' else if splitsStringByte(x) 'string'
-		let data = stringBytes(f, src: src)
-		f.instrs.push(ir.newByteAt(dst, data: data, index: index, disp: ir.noDisplacement))
-	end 'string' else 'other'
-		return false
-	end 'other'
-	return true
-end 'splitInto'
-
 // buffer writes the read of the buffer of the array src after f's instructions and gives the register it reads into.
 function buffer(mutates f ir.IrFunction, src ir.Reg) returns ir.Reg
 	let data = f.newReg(ir.IrKind.kindScalar)
 	f.instrs.push(ir.newBuffer(data, src: src))
 	return data
 end 'buffer'
-
-// stringBytes writes the address of the bytes of the String src after f's instructions and gives the register it is in: where
-// the String holds its bytes in its two words, the frame box they are written to.
-function stringBytes(mutates f ir.IrFunction, src ir.Reg) returns ir.Reg
-	let data = f.newReg(ir.IrKind.kindScalar)
-	let box = f.newFrameBox()
-	f.instrs.push(ir.newStrBytes(data, src: src, box: box))
-	return data
-end 'stringBytes'
-
-// bytesOf is the address of the bytes of src, an array or a byte array or a String as of says.
-function bytesOf(mutates f ir.IrFunction, src ir.Reg, of ir.Collection) returns ir.Reg
-	return match of 'of'
-		collectionArray gives buffer(f, src: src)
-		collectionString gives stringBytes(f, src: src)
-	end 'of'
-end 'bytesOf'
 
 // accessesElement is whether f has an element access that the split splits.
 function accessesElement(f ir.IrFunction) returns bool
