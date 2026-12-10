@@ -3,12 +3,15 @@
  *
  * Starlight emits `twitter:card: summary_large_image` but no `og:image`, so every
  * shared docs link rendered as a blank card. This draws one PNG per docs page —
- * same dark grid and diamond-M as the site-wide card in scripts/make-og.mjs, with
+ * same dark grid and logo as the site-wide card in scripts/make-og.mjs, with
  * the page's own title on it.
  *
  * SVG is rasterised by sharp at build time, so nothing here runs in the browser.
  */
 import sharp from 'sharp';
+import logoSvg from '../assets/logo.svg?raw';
+
+const LOGO_HREF = `data:image/svg+xml;base64,${Buffer.from(logoSvg).toString('base64')}`;
 
 const WIDTH = 1200;
 const HEIGHT = 630;
@@ -105,12 +108,7 @@ export function ogSvg({ title, section }: { title: string; section: string }): s
   <rect width="${WIDTH}" height="${HEIGHT}" fill="url(#bg)"/>
   <rect width="${WIDTH}" height="${HEIGHT}" fill="url(#grid)"/>
 
-  <g transform="translate(96, 84)">
-    <g transform="scale(2.6)">
-      <path d="M8 1L14.5 4.5V11.5L8 15L1.5 11.5V4.5L8 1Z" fill="#00ADD8" fill-opacity="0.10" stroke="#00ADD8" stroke-width="1.1" stroke-linejoin="round"/>
-      <path d="M4 11V5L8 9L12 5V11" stroke="#00ADD8" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
-    </g>
-  </g>
+  <image x="96" y="84" width="42" height="42" href="${LOGO_HREF}"/>
   <text x="156" y="118" font-family="${SANS}" font-size="34" font-weight="700" fill="#ffffff">Maxon</text>
 
   <text x="96" y="238" font-family="${MONO}" font-size="26" fill="#00ADD8" letter-spacing="2">${escapeXml(section.toUpperCase())}</text>
