@@ -598,7 +598,7 @@ at any depth, carry the directives. A case of `tests/modules/` one of whose file
 directory of its own (a directory below one that holds no source, so that the project around it is the case alone, whatever the
 temporary directory holds), runs its own compiler's `build`, `run`, `test` or `execute` with the words there, for the host only, and holds the
 exit code to `// expect-exit:`, standard output to the `//>` lines or, where it has any, to hold the text of each
-`// expect-stdout:` line, standard error to hold the text of each `// expect-stderr:` line, and each `// expect-file: <path>` to name an executable the build wrote (the host's extension added). The runner (`maxon-bin/driver/test.maxon`) compiles every program to an executable, a program that
+`// expect-stdout:` line (where `<case-json>` stands for the directory the case runs in as a JSON string spells it, quotes included), standard error to hold the text of each `// expect-stderr:` line, and each `// expect-file: <path>` to name an executable the build wrote (the host's extension added). The runner (`maxon-bin/driver/test.maxon`) compiles every program to an executable, a program that
 must fail included, because some errors come after type checking (lowering refuses what has no native code yet), in
 the same process; the runtime is loaded, checked and compiled once per run and frozen, and each test is added to a copy of
 that project and linked with its code, which every compile only reads (`SharedRuntime` in `maxon-bin/driver/compile.maxon`, which a run of many spec tests extends with the standard library, see `maxon spec-test <specs-dir>`; the

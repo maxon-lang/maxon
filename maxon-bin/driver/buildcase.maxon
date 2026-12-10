@@ -12,6 +12,10 @@ let wholeLinePrefix = "// maxon:"
 
 let expectStdoutHoldsPrefix = "// expect-stdout:"
 
+// caseJsonMark in an expect-stdout line stands for the directory the case runs in, written as a JSON document writes the string,
+// quotes and escapes included: the directory is a new one each run, and on Windows a JSON string doubles its separators.
+let caseJsonMark = "<case-json>"
+
 let expectStderrPrefix = "// expect-stderr:"
 
 let expectFilePrefix = "// expect-file:"
@@ -71,7 +75,10 @@ end 'applyBuildDirective'
 function runBuildCase(dir String, expect Expectation, index Count) returns TestResult
 	// The case is copied a directory below one of its own, which holds no source, so that the project around it is the case
 	// alone (project.sourceRootOf) whatever source the temporary directory holds: a run of `test` copies the whole project.
-	let holder = emptyTemporaryDirectory("minimaxon-build-case", of: "{index}").toString()
+	// The case runs at its directory's physical path, which is how a run spells its working directory (macOS's temporary
+	// directory is below the link /var), so that caseJsonMark is the directory as the run names it.
+	let made = emptyTemporaryDirectory("minimaxon-build-case", of: "{index}")
+	let holder = (try made.resolvedPhysically() otherwise panic("test: the directory {made.toString()} just made has no physical path")).toString()
 	let staged = project.joinPath(holder, name: "case")
 	copyTree(dir, into: staged)
 	let compiler = checkout.runningImage()
@@ -93,7 +100,9 @@ function checkBuildOutput(out CollectedOutput, staged String, expect Expectation
 	let verdict = checkNativeExit(out, expect: expect) if expect.build.stdoutHolds.count() > 0 else checkNativeOutput(out, exe: expect.build.command, expect: expect)
 	if verdict.outcome != TestOutcome.testPassed then return verdict
 	let stdout = withoutCarriageReturns(out.stdout, loneToo: false)
-	for wanted in expect.build.stdoutHolds 'stdout'
+	let caseJson = Json.quote(staged)
+	for line in expect.build.stdoutHolds 'stdout'
+		let wanted = line.replace(caseJsonMark, with: caseJson)
 		if not findText(stdout, needle: wanted).isSome() then return TestResult.failed("stdout holds no `{wanted}`; stdout:\n{stdout}")
 	end 'stdout'
 	let held = checkStderrHolds(out, expect: expect)
