@@ -503,7 +503,7 @@ with C1 (which makes C2) and with C2, each without the build cache and inside th
 writes one row to `docs/self-compile-times.md` (`--table` names another file, `--commit` the revision the row is for, HEAD by default, `--note` its text, that commit's subject by
 default). The seed and C1 build once, and the time of C2 is the faster of two builds, with its memory; when the two are more than three percent apart, which is what the watch marks a row for, C2 builds a third time and the time is the fastest of the three. A row has the date of the commit, its first eight digits, the note, the lines of `maxon-bin/` that are not blank, the
 times of the seed, C1 and C2, the size in bytes of C2's code (`.text` of the PE file on Windows, `__text` of the Mach-O file on macOS, the first segment after the headers on Linux), the peaks
-of C2's memory, the host, which is the machine's name and its target (`eric-pc x64-windows`, `coordinator x64-windows`, `cloud x64-linux`), the mark of the watch, and the
+of C2's memory, the host, which is the machine's name and its target (`workstation x64-windows`, `coordinator x64-windows`, `cloud x64-linux`), the mark of the watch, and the
 cached rebuild: C2 rebuilding `maxon-bin/` with a warm build cache after a comment line is added to a source file of `check`, the fastest of its rebuilds, which are counted as C2's builds are, in a copy of the tree with a cache of its own
 (`tools/gate/selftouch`, which `gate selfab` times its touches with too), which the watch does not read. Every timed build runs a fresh copy
 of its compiler beside it (`FreshCopy`), since Windows keeps one placement of the code for each executable file. The machine's name is the

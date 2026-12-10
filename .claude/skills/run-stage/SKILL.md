@@ -5,7 +5,7 @@ description: The orchestrating (main) session's procedure for executing one stag
 
 # Running one stage of the plan
 
-The plan is `C:\Users\Eric\.gemini\antigravity\brain\de77fa0c-5fcc-4f70-b8fd-8c17e7a03ef2\plan.md`. This skill is for the
+The plan is the `plan.md` file the user names when starting the session. This skill is for the
 session that talks to the user. **A subagent never uses it:** it does the brief it was given, implements directly, and
 spawns no agents.
 
@@ -33,7 +33,7 @@ spawns no agents.
 - The compiler is `maxon-bin/`, built from the seed (`maxon-bin/AGENTS.md`, "Building and testing"). The generators
   (`tools/gen/`) and the gate (`tools/gate/`, started by `.\tools\gate.ps1`) are Maxon programs too; the repository holds no Go but the
   benchmarks' comparison peers.
-- Compatible with current maxon (`C:\Users\Eric\Dev\maxon`: `maxon-bin/`, `stdlib/`, `specs/`, `docs/`) except deliberate
+- Compatible with current maxon (the old compiler's checkout: `maxon-bin/`, `stdlib/`, `specs/`, `docs/`) except deliberate
   minimaxon changes, recorded in docs/DIFFERENCES.md "Where it differs from Maxon". Where maxon code is not converted it is still
   the reference for behaviour, edge cases and names.
 - Maxon code and tests are reused through the converter; converted files are regenerated, never hand-edited.
@@ -130,7 +130,7 @@ Goal: <one sentence>. Plan stage: <number and title in plan.md>; read only that 
 Files to change: <paths or globs>.
 Read (by Grep and line ranges; the large ones are never read whole):
   - minimaxon: <paths>
-  - maxon reference: <paths under C:\Users\Eric\Dev\maxon>
+  - maxon reference: <paths under the old compiler's checkout>
 Decisions that apply: <the relevant ones, quoted short>. Do not re-argue them.
 Skills to use: <language-change | write-self | convert-from-maxon | none>.
 Rules: AGENTS.md applies (no workarounds, no silent unhandled cases, no magic values, comments say why). Converted
