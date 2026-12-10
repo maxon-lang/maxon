@@ -1,0 +1,58 @@
+// The library's field helpers in little: a reader that tests its operand's place once and returns the five limbs at it as
+// a tuple (feLoad), and a writer that tests it once and stores five limbs (feStore). Each is a leaf on the form a copy
+// takes: expanded and folded, its accesses split and displaced, and its reads of the array's length and buffer merged, so
+// its caller holds its reads and writes and calls neither.
+// expect-ir: feMul does not call feLoad
+// expect-ir: feMul does not call feStore
+
+typealias Limb = bits(64)
+
+typealias Limbs = Array with Limb
+
+let limbCount = 5
+
+let limbMask = 0x7FFFFFFFFFFFF as Limb
+
+let carryBits = 51
+
+function offsetOf(slot Count) returns Count
+	return try slot * limbCount otherwise panic("out of range")
+end 'offsetOf'
+
+function feLoad(ws Limbs, slot Count) returns (Limb, Limb, Limb, Limb, Limb)
+	let base = offsetOf(slot)
+	if ws.count() < limbCount or base > ws.count() - limbCount then panic("limb workspace: index past the operand")
+	return (ws.get(base), ws.get(base + 1), ws.get(base + 2), ws.get(base + 3), ws.get(base + 4))
+end 'feLoad'
+
+function feStore(mutates ws Limbs, slot Count, l0 Limb, l1 Limb, l2 Limb, l3 Limb, l4 Limb)
+	let base = offsetOf(slot)
+	if ws.count() < limbCount or base > ws.count() - limbCount then panic("limb workspace: index past the operand")
+	ws.set(base, value: l0)
+	ws.set(base + 1, value: l1)
+	ws.set(base + 2, value: l2)
+	ws.set(base + 3, value: l3)
+	ws.set(base + 4, value: l4)
+end 'feStore'
+
+function feMul(mutates ws Limbs, dst Count, a Count, b Count)
+	let (a0, a1, a2, a3, a4) = feLoad(ws, slot: a)
+	let (b0, b1, b2, b3, b4) = feLoad(ws, slot: b)
+	let r0 = a0 * b0 + a1 * b4 + a2 * b3 + a3 * b2 + a4 * b1
+	let r1 = a0 * b1 + a1 * b0 + a2 * b4 + a3 * b3 + a4 * b2
+	let r2 = a0 * b2 + a1 * b1 + a2 * b0 + a3 * b4 + a4 * b3
+	let r3 = a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + a4 * b4
+	let r4 = a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0
+	feStore(ws, slot: dst, l0: r0 and limbMask, l1: (r1 and limbMask) + (r0 shr carryBits), l2: (r2 and limbMask) + (r1 shr carryBits), l3: (r3 and limbMask) + (r2 shr carryBits), l4: (r4 and limbMask) + (r3 shr carryBits))
+end 'feMul'
+
+function main() returns ExitCode
+	var ws = Limbs.create(3 * limbCount)
+	for i in 0 upto ws.count() 'fill'
+		ws.set(i, value: (i as Limb) * 7 + 3)
+	end 'fill'
+	feMul(ws, dst: 2, a: 0, b: 1)
+	let (l0, _, _, _, l4) = feLoad(ws, slot: 2)
+	print("{l0} {l4}\n")
+	return 0
+end 'main'

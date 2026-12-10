@@ -12,11 +12,12 @@
 // nothing the backend refuses. Calling nothing, it is never recursive. As SSA construction leaves every function, no edge
 // enters its entry, so the copy's entry is entered only by the call it replaces.
 //
-// The leaves are decided on the bodies as the fold left them, and copied as the expansion of the primitives (expand.maxon)
-// leaves them, which runs on every function before the first copy; a call is replaced only outside a block that ends in a
-// trap. A function whose calls were all copies of leaves is a leaf from then on, as maxon's followPromotedLeaves makes it,
-// so the functions are visited callees first (calleesFirst), and a caller copies such a leaf with its copies in it: a
-// predicate over a helper inlines whole. A copy of a function that throws joins the caller where the call did: its returns and its throws jump
+// The leaves are decided and copied as the expansion of the primitives (expand.maxon) and the fold leave them, which run on
+// every function before the first copy, a leaf's size counted in the form the passes after inlining give its copy: its
+// element accesses split and displaced (splitAccesses) and what it computes twice merged (mergeCommon) (judge); a call is
+// replaced only outside a block that ends in a trap. A function whose calls were all copies of leaves is a leaf from then
+// on, as maxon's followPromotedLeaves makes it, so the functions are visited callees first (calleesFirst), and a caller
+// copies such a leaf with its copies in it: a predicate over a helper inlines whole. A copy of a function that throws joins the caller where the call did: its returns and its throws jump
 // to the block after the call with the value and the error the call would have given (0 for the one that is not there),
 // so the caller's test of the error and its failure handling stay as lowering wrote them. Its drops, traps and panics, with
 // their messages and the places in them, are the callee's own, copied. A function that returns a borrowed place returns
@@ -85,8 +86,7 @@ let callOps = 4 as Count
 // path, with the few instructions its tests need: a size test is a subtraction of an offset from a length compared with a
 // constant (the constant, the length, the subtraction and the comparison: thinSizeTestOps), and a test of a flag is a load of a
 // word at an address, a mask and a comparison with zero (the address, the load, the two constants, the mask and the comparison:
-// thinMaskTestOps). The bodies are measured before the expansion of the primitives, so a word at a fixed address is two
-// instructions there, as the processor's features are.
+// thinMaskTestOps), as a word at a fixed address, the processor's features, is read.
 let thinTests = 2 as Count
 
 let thinCalls = 2 as Count
@@ -346,15 +346,20 @@ end 'NamedModules'
 function classifyAt(mutates o Optimizer, f ir.IrFunction, place Count, mutates own Leaves, mutates ownPreemptible Leaves, preemptible Preemptible, mutates verdicts InlineVerdicts)
 	if ast.funcSlotOf(f.decl) != own.slot then return
 	var kind as InlineKind
-	let verdict = judge(f, kind: kind)
+	let verdict = judge(o, f: f, kind: kind)
 	own.classify(f, place: place, kind: kind)
 	if not preemptible.all() and preemptible.holds(place) then ownPreemptible.classify(f, place: place, kind: kind)
 	verdicts.record(place, verdict: verdict)
 	o.lap(OptPhase.inlining)
 end 'classifyAt'
 
-// judge is why f is a leaf, a body or neither as it is (measure), and sets kind to which.
-function judge(f ir.IrFunction, sets kind InlineKind) returns InlineVerdict
+// judge is why f is a leaf, a body or neither, and sets kind to which, in one unit (measure). A body's budgets are held to f
+// as it is. A leaf's are held to the form the passes after inlining give its copy, where f is no leaf as it is and calls no
+// code of the program: its element accesses split and displaced (splitAccesses) and what it computes twice merged
+// (mergeCommon), on a copy of f, so that the bodies are copied and measured as they are. A function with a loop is measured
+// as it is, since those passes rotate its loops before they merge, and a value merged out of a loop's header and read
+// outside it would keep rotation from turning that loop (rotate.maxon).
+function judge(mutates o Optimizer, f ir.IrFunction, sets kind InlineKind) returns InlineVerdict
 	// A function a link may replace, or whose reach decides a link's choice, stays one call, so that the link finds it and
 	// its choice of the form holds at every call (ir.isLinkReplaced).
 	if f.linkReplaced 'linked'
@@ -375,6 +380,25 @@ function judge(f ir.IrFunction, sets kind InlineKind) returns InlineVerdict
 		kind = InlineKind.neither
 		return refusalOf(hot, cold: cold)
 	end 'neither'
+	if calls or isLeafSize(hot, cold: cold, calls: calls) then return sizedVerdict(f, hot: hot, cold: cold, calls: calls, kind: kind)
+	o.analysis.dominators(f)
+	if o.analysis.flow.graph.retreatFrom.count() > 0 then return sizedVerdict(f, hot: hot, cold: cold, calls: calls, kind: kind)
+	var copy = f.clone()
+	splitAccesses(o, f: copy)
+	o.facts.find(copy, flow: o.analysis.flow)
+	o.lap(OptPhase.analyses)
+	mergeCommon(o, f: copy)
+	var copyHot as Count
+	var copyCold as Count
+	var copyCalls as bool
+	// The copy keeps f's shape, and a size past a body's is past a leaf's, which is all these counts decide.
+	_ = measure(copy, hot: copyHot, cold: copyCold, calls: copyCalls)
+	return sizedVerdict(f, hot: copyHot, cold: copyCold, calls: copyCalls, kind: kind)
+end 'judge'
+
+// sizedVerdict is why f, a leaf or a body whose hot path and cold blocks are hot and cold long and which calls code of the
+// program on its hot path where calls says so, is the one it is, and sets kind to which.
+function sizedVerdict(f ir.IrFunction, hot Count, cold Count, calls bool, sets kind InlineKind) returns InlineVerdict
 	if isLeafSize(hot, cold: cold, calls: calls) 'leaf'
 		kind = InlineKind.leaf
 		return InlineVerdict.leaf(hot, budget: leafBudget(cold), cold: cold, coldBudget: maxLeafColdOps)
@@ -384,7 +408,7 @@ function judge(f ir.IrFunction, sets kind InlineKind) returns InlineVerdict
 	if hot > leafBudget(cold) then return InlineVerdict.overHot(hot, budget: leafBudget(cold))
 	if cold > maxLeafColdOps then return InlineVerdict.overCold(cold, budget: maxLeafColdOps)
 	panic("opt: a body of {f.name} is of a leaf's size")
-end 'judge'
+end 'sizedVerdict'
 
 // calleesFirst is the order to inline into the functions fns, of the module of the slot slot, in: each after the ones of
 // the module it calls, so that a function whose calls were all of leaves is a leaf by the time its callers are copied
@@ -885,7 +909,7 @@ end 'planInlining'
 // callee returns a box of its own that f only reads and drops (unboxesResult), within siteOps; and where callee is thin
 // (isThin), at any call. A thin body's copy keeps its calls, which the next round copies only where a loop holds the call or it
 // passes a constant, since a round of every function that copied a wrapper costs more than the copies save. The bodies are
-// found before the expansion of the primitives, which may grow one past a body's size.
+// found before their own calls are copied, which may grow one past a body's size.
 function chooseBody(mutates o Optimizer, f ir.IrFunction, k Count, callee ir.IrFunction, looped bool, flattened bool, mutates copied Count) returns bool
 	o.plan.forwardable = false
 	if flattened then return takeWhole(o, k: k, callee: callee, limit: maxCopiedOps, copied: copied)
@@ -1677,15 +1701,12 @@ end 'inlineRound'
 // has run on them: it expands their primitives (expand.maxon) and folds with the rules that may raise register pressure,
 // then replaces their calls of leaves, folds again each function that got a copy, and runs the passes after inlining; a
 // function's source form is the IR it had before all of them (sourceOf), since each can make a loop need more
-// registers. Every function is classified as the fold left it, then expanded and folded, before any is copied, so every
-// copy of a leaf is the same body. own, empty, becomes the module's leaves, and those that a function preemptible marks may
+// registers. Every function is expanded, folded and classified before any is copied, so every copy of a leaf is the same
+// body. own, empty, becomes the module's leaves, and those that a function preemptible marks may
 // copy are classified apart; named are the modules it may read, and verdicts takes why each function is or is not a leaf
 // where it explains. The types the functions name are read through tt and types, the module's view of the type table.
 export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList, mutates own Leaves, preemptible Preemptible, named NamedModules, mutates verdicts InlineVerdicts, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
 	var ownPreemptible = Leaves.of(own.slot)
-	for i in 0 upto fns.count() 'classify'
-		classifyAt(o, f: fns.get(i), place: i, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts)
-	end 'classify'
 	for i in 0 upto fns.count() 'expand'
 		_ = o.expander.expandFunction(fns.get(i))
 		o.lap(OptPhase.expansion)
@@ -1693,6 +1714,7 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 			o.fold.foldFunction(fns.get(i), raises: true)
 			o.lap(OptPhase.fold)
 		end 'raising'
+		classifyAt(o, f: fns.get(i), place: i, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts)
 	end 'expand'
 	let order = calleesFirst(fns, slot: own.slot)
 	o.params.findFramed(own, fns: fns, order: order, named: named, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
