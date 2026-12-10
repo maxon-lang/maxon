@@ -139,12 +139,13 @@ on the other account. Your fleet id is `orchestrator`.
   --seconds <working seconds>` — records one landing gate's working time, waiting for locks excluded.
 - `… poll [--dry-run]` — reads every account's usage with no session needed, and records it as that account's
   `fleet-usage:<account>` comment on the fleet issue (`--dry-run` prints it instead). The accounts are the
-  usage widget's list (`accounts.json` in the widget's directory, one Claude Code config directory each, and
-  Gemini through `agy usage --json`) and this machine's default login. It reads each login's OAuth access token
+  usage widget's list (its `accounts.json`, named by `git config --global maxon.fleetUsageAccounts <path>` or
+  by `--accounts <path>`; one Claude Code config directory each, and Gemini through `agy usage --json`) and
+  this machine's default login. It reads each login's OAuth access token
   from its `.credentials.json` and asks `GET /api/oauth/usage`, as the widget does; it never refreshes a
   token, because the widget and Claude Code refresh these files and a second refresher can get a login
-  revoked. An account it cannot read is named on stderr with its fix and the command exits 1. Only Desky runs
-  it: `… install-poller [--dry-run]` registers the Task Scheduler entry that runs it every 10 minutes while
+  revoked. An account it cannot read is named on stderr with its fix and the command exits 1. Only one machine
+  runs it, the one that has the widget: `… install-poller [--dry-run]` registers the Task Scheduler entry that runs it every 10 minutes while
   the user is logged on (running it again re-points the entry at the current checkout).
 
 ## The loop
@@ -247,12 +248,12 @@ account. Nothing is tracked per worker or per model.
   the sample lists none; neither is a licence to start workers there.
 
 A heartbeat names the account its session runs on, and its usage sample is recorded under the account
-the machine's `claude` login reads, which can be the other account; cloud sessions report none. Desky's
-poller (`poll`, above) samples every account whether or not it has a worker; its sample counts as live for
+the machine's `claude` login reads, which can be the other account; cloud sessions report none. The
+polling machine's poller (`poll`, above) samples every account whether or not it has a worker; its sample counts as live for
 30 minutes, and each budget row's `sampleSource` says whether the sample came from a heartbeat (`sdk`,
 `status-line`, `agy`) or the poll (`poll`). With neither live, `budget` paces on the account's last
 recorded sample and says how old it is: the poll has then failed for that account, so run `poll --dry-run`
-on Desky, which prints the account and the fix (an expired token means the usage widget is not running, or
+on the polling machine, which prints the account and the fix (an expired token means the usage widget is not running, or
 Claude Code has not been opened with that login).
 
 A window at 99% takes no work on that account until it resets; the other accounts carry

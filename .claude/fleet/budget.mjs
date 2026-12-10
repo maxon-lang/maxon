@@ -1,0 +1,138 @@
+// The pacing rule of `fleet.mjs budget`, as pure functions of what the fleet issue holds. Importing this file reads and
+// writes nothing: the fleet-panel mod imports it from the session's checkout, so it imports only Node's built-ins.
+
+export const TARGET_PERCENT = 95;
+export const START_BELOW_PERCENT = 85;
+export const STOP_PERCENT = 99;
+export const LIVE_HEARTBEAT_MINUTES = 30;
+export const MIN_RATE_SPAN_MINUTES = 20;
+export const HISTORY_HOURS = 12;
+export const HISTORY_SPACING_SECONDS = 240;
+export const SAME_WINDOW_TOLERANCE_SECONDS = 120;
+export const SCOPE_SEPARATOR = ':';
+export const PAUSE_ACTION = 'pause';
+export const STOP_ACTION = 'stop';
+export const PACE = { start: 'start', hold: 'hold', pause: 'pause' };
+export const ORCHESTRATOR_ID = 'orchestrator';
+export const STATE = { working: 'working', idle: 'idle', paused: 'paused' };
+
+// Usage windows last five hours or a week, so ten minutes loses nothing the pacing can use. It costs each account ~12 requests
+// an hour (a usage and a profile call per poll), against ~30 from the usage widget's own refresh, which reads the same
+// endpoint every two minutes. Three polls span the MIN_RATE_SPAN_MINUTES that `budget`'s burn rate needs.
+export const POLL_INTERVAL_MINUTES = 10;
+const POLL_MISSED_TOLERATED = 2;
+const POLL_LIVE_MINUTES = POLL_INTERVAL_MINUTES * (POLL_MISSED_TOLERATED + 1);
+
+const SECONDS_PER_MINUTE = 60;
+const SECONDS_PER_HOUR = 3600;
+
+export function usageAccount(row) {
+  return row.usage.account ?? row.account;
+}
+
+function openLimits(sample, now) {
+  return Object.fromEntries((sample?.limits ?? [])
+    .filter(limit => limit.resetsAt > now)
+    .map(limit => [limit.key, { used: limit.used, resetsAt: limit.resetsAt }]));
+}
+
+function burnRate(history, key, current, now) {
+  const points = history.filter(point =>
+    point.limits?.[key] &&
+    Math.abs(point.limits[key].resetsAt - current.resetsAt) < SAME_WINDOW_TOLERANCE_SECONDS &&
+    point.at >= now - HISTORY_HOURS * SECONDS_PER_HOUR);
+  if (points.length < 2) return null;
+  const first = points[0];
+  const last = points[points.length - 1];
+  const spanHours = (last.at - first.at) / SECONDS_PER_HOUR;
+  if (spanHours * 60 < MIN_RATE_SPAN_MINUTES) return null;
+  return (last.limits[key].used - first.limits[key].used) / spanHours;
+}
+
+function windowPace(current, rate, now) {
+  if (current.used >= TARGET_PERCENT) return { pace: PACE.pause, projected: current.used, why: `at ${current.used}%` };
+  if (rate === null) return { pace: PACE.start, projected: null, why: 'burn rate not yet measured' };
+
+  const hoursLeft = (current.resetsAt - now) / SECONDS_PER_HOUR;
+  const projected = current.used + rate * hoursLeft;
+  const why = `${rate.toFixed(2)}%/h, ${hoursLeft.toFixed(1)} h left, ${Math.round(projected)}% at the reset`;
+
+  if (projected > TARGET_PERCENT) return { pace: PACE.pause, projected, why };
+  return { pace: projected <= START_BELOW_PERCENT ? PACE.start : PACE.hold, projected, why };
+}
+
+function paceAction(pace, working, spent) {
+  if (spent) return working > 0 ? `${STOP_ACTION} ${working}` : `${STOP_ACTION} (start nothing)`;
+  if (working === 0 || pace === PACE.start) return 'start 1';
+  return pace === PACE.hold ? 'hold' : `${PAUSE_ACTION} 1`;
+}
+
+function slowest(paces) {
+  if (paces.includes(PACE.pause)) return PACE.pause;
+  return paces.includes(PACE.hold) ? PACE.hold : PACE.start;
+}
+
+// `heartbeats` are the heartbeat rows; `histories` and `usages` are `{ key: account, data }` entries as `fleet.mjs` reads them
+// from the fleet issue; `names` maps an account to its name. Returns the plan, one row per account, and the histories whose
+// stored comment now differs, for the caller to write if it may. Nothing passed in is modified.
+export function planBudget({ heartbeats, histories, usages, names, now }) {
+  const ageMinutes = at => (now - at) / SECONDS_PER_MINUTE;
+  const live = heartbeats.filter(row => ageMinutes(row.at) < LIVE_HEARTBEAT_MINUTES);
+  const heard = heartbeats.flatMap(row => row.usage ? [row.account, usageAccount(row)] : [row.account]);
+  const accounts = [...new Set([...heard, ...usages.map(entry => entry.key), ...histories.map(entry => entry.key), ...names.keys()])].sort();
+  const plan = [];
+  const changed = [];
+
+  for (const acct of accounts) {
+    const workers = live.filter(row => row.account === acct && row.id !== ORCHESTRATOR_ID);
+    const working = workers.filter(row => row.state === STATE.working).length;
+    const available = workers.length;
+    const polled = usages.find(entry => entry.key === acct)?.data;
+    const liveSample = [
+      ...live.filter(row => row.usage && usageAccount(row) === acct).map(row => row.usage),
+      ...(polled && ageMinutes(polled.at) < POLL_LIVE_MINUTES ? [polled] : []),
+    ].sort((a, b) => b.at - a.at)[0] ?? null;
+
+    const stored = histories.find(entry => entry.key === acct);
+    const recorded = JSON.stringify(stored?.data ?? []);
+    let history = [...(stored?.data ?? [])];
+    const lastPoint = history[history.length - 1] ?? null;
+
+    const sample = liveSample ?? (lastPoint ? { at: lastPoint.at, limits: Object.entries(lastPoint.limits).map(([key, limit]) => ({ key, ...limit })) } : null);
+    const open = Object.entries(openLimits(sample, now));
+    const limits = Object.fromEntries(open.filter(([key]) => !key.includes(SCOPE_SEPARATOR)));
+    const scoped = open.filter(([key]) => key.includes(SCOPE_SEPARATOR)).map(([key, limit]) => ({ key, used: limit.used }));
+
+    if (liveSample && (history.length === 0 || liveSample.at - history[history.length - 1].at >= HISTORY_SPACING_SECONDS)) {
+      history.push({ at: liveSample.at, limits });
+    }
+
+    const newest = history[history.length - 1];
+    history = history.filter(point => point === newest || point.at >= now - HISTORY_HOURS * SECONDS_PER_HOUR);
+    if (JSON.stringify(history) !== recorded) changed.push({ account: acct, comment: stored?.comment, history });
+
+    const windows = Object.entries(limits).map(([key, current]) => {
+      const rate = burnRate(history, key, current, now);
+      const paced = windowPace(current, rate, now);
+      return {
+        key,
+        used: current.used,
+        resetsAt: new Date(current.resetsAt * 1000).toISOString(),
+        rate: rate === null ? null : Number(rate.toFixed(2)),
+        projected: paced.projected === null ? null : Math.round(paced.projected),
+        why: paced.why,
+        pace: paced.pace,
+      };
+    });
+
+    const paced = !sample ? 'hold (no usage sample)'
+      : windows.length === 0 ? 'hold (no open account-wide window)'
+        : paceAction(slowest(windows.map(window => window.pace)), working, windows.some(window => window.used >= STOP_PERCENT));
+    const sampleAgeMinutes = sample ? Math.round(ageMinutes(sample.at)) : null;
+    const action = sample && !liveSample ? `${paced} (last sample ${sampleAgeMinutes} min old)` : paced;
+
+    plan.push({ account: acct, name: names.get(acct) ?? null, working, available, pace: paced, action, hasLiveSample: Boolean(liveSample), sampleSource: liveSample?.source ?? null, sampleAgeMinutes, windows, scoped });
+  }
+
+  return { plan, changed };
+}
