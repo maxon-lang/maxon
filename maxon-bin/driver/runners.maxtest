@@ -48,3 +48,23 @@ test 'a native run starts the executable with its own arguments alone'
 	if got.count() != 2 then panic("runners: a native run has {got.count()} arguments when it should have 2")
 	if got.get(0) != "" or got.get(1) != "a b" then panic("runners: a native run's arguments are not the program's")
 end 'a native run starts the executable with its own arguments alone'
+
+// stallSource prints to each stream and then sleeps far past stallDeadlineMs, so only the deadline ends it.
+let stallSource = "function main() returns ExitCode\n\tprint(\"before the stall\\n\")\n\tprintError(\"on the error stream\\n\")\n\tsleep(60000)\n\tprint(\"after the stall\\n\")\n\treturn 0\nend 'main'\n"
+
+let stallDeadlineMs = 750 as Count
+
+test 'a program that outlives its deadline is reported with what it wrote until it was ended'
+	let shared = prepareSharedRuntime(hostTarget(), home: project.findHome())
+	let root = emptyTemporaryDirectory("runner-deadline", of: "stall")
+	let report = match consumes runSource(shared, dir: root.toString(), name: "stall", source: stallSource, target: hostTarget(), runner: TargetRunner.native, deadlineMs: stallDeadlineMs, what: "the stalling program") 'run'
+		ran(out) gives panic("runners: the stalling program ended by itself, exit {programExitCode(out)}")
+		cannotStart(reason) gives panic("runners: the stalling program did not start: {reason}")
+		timedOut(report) gives report
+	end 'run'
+	_ = project.removeAfterRun(root)
+	for wanted in ["timed out: ", "stderr: on the error stream", "stdout, its end:\nbefore the stall"] 'wanted'
+		if not findText(report, needle: wanted).isSome() then panic("runners: the report of a stalled program holds no `{wanted}`: {report}")
+	end 'wanted'
+	if findText(report, needle: "after the stall").isSome() then panic("runners: the report of a stalled program holds what it never wrote: {report}")
+end 'a program that outlives its deadline is reported with what it wrote until it was ended'
