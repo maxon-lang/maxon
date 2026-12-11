@@ -214,8 +214,9 @@ with `node .claude/fleet/fleet.mjs land --task <n> --branch <branch>`:
 **Retiring.** Do not reuse the long-running sessions the user has retired for new tasks. Retire a session with `fleet.mjs retire` (above): it deletes the heartbeat and closes the mailbox, and posts the finished marker unless the session archived itself.
 
 **A cloud worker does one task.** When its `DONE` is accepted, reply `RETIRE` and retire it with
-`fleet.mjs retire --id <id> --cloud yes`, which reaps it at once (no finished marker for the panel): it is
-never given a second task. A further task goes to a new cloud session, started when the budget reads
+`fleet.mjs retire --id <id> --cloud yes`, which reaps it at once (no finished marker for the panel) and
+marks the id retired, so a heartbeat its session posts later is refused and hidden: it is never given a
+second task. A further task goes to a new cloud session, started when the budget reads
 `start` and every existing worker on the account is busy. Its brief makes it a fleet worker under a new
 id (`cloud-<n>`, never reused).
 
