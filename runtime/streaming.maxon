@@ -32,6 +32,17 @@ let pollRunningAnswer = 0xFFFFFFFFFFFFFFFF as Count
 
 let pollNoSuchChildAnswer = 0xFFFFFFFFFFFFFFFB as Count
 
+// What a wait and a poll answer for a child whose status went to another process (-4, runStatusLost).
+let reapedElsewhereAnswer = 0xFFFFFFFFFFFFFFFC as Count
+
+// exitAnswer is what a wait and a poll answer for a child that has exited: what its status says (its exit code, or the signal that
+// ended it), or reapedElsewhereAnswer where its status is lost.
+function exitAnswer(wait Count, signal bool) returns Count
+	if runStatusLost(wait) then return reapedElsewhereAnswer
+	let status = wordAt(wait, offset: waitStatusOffset)
+	return signalOf(status) if signal else exitCodeOf(status)
+end 'exitAnswer'
+
 // The streams of a read: maxon's StdioStream, 0 for the child's output and 1 for its error.
 let streamOutputWord = 0 as Count
 
@@ -413,7 +424,7 @@ function subprocessWaitExit(handle Count, ms Count) returns Count
 				answer = endTreeSurvived
 			end 'survived'
 		end 'late' else 'ended'
-			answer = exitCodeOf(wordAt(wait, offset: waitStatusOffset))
+			answer = exitAnswer(wait, signal: false)
 		end 'ended'
 	end 'exited' else 'aborted'
 		setLastError(systemFailure(failureStepProgram, code: codeInvalidHandle))
@@ -435,7 +446,7 @@ function subprocessPollExit(handle Count) returns Count
 	let child = streamingHold(handle)
 	if child == 0 then return pollNoSuchChildAnswer
 	var answer = pollRunningAnswer
-	if hasExited(child) then answer = exitCodeOf(wordAt(childWait(child), offset: waitStatusOffset))
+	if hasExited(child) then answer = exitAnswer(childWait(child), signal: false)
 	childDrop(child)
 	return answer
 end 'subprocessPollExit'
@@ -446,7 +457,7 @@ function subprocessExitSignal(handle Count) returns Count
 	let child = streamingHold(handle)
 	if child == 0 then return pollNoSuchChildAnswer
 	var answer = pollRunningAnswer
-	if hasExited(child) then answer = signalOf(wordAt(childWait(child), offset: waitStatusOffset))
+	if hasExited(child) then answer = exitAnswer(childWait(child), signal: true)
 	childDrop(child)
 	return answer
 end 'subprocessExitSignal'
@@ -479,6 +490,9 @@ function releaseStreaming(handle Count, child Count)
 	evictEntryOf(fieldAt(wait, offset: waitErrorOffset))
 	evictEntryOf(fieldAt(wait, offset: waitInputOffset))
 	eventEvict(wordAt(wait, offset: waitProcessOffset))
+	// A wait for the exit of a child whose status is lost parks on the child's own entry, which markLost evicts where it comes later.
+	let lost = __Raw.loadAcquire(wait, offset: waitLostOffset)
+	if lost != noEntry then eventEvict(lost)
 	while __Raw.atomicAdd(child, offset: childUsersOffset, value: 0) != 0 'users'
 		greenYield()
 	end 'users'

@@ -1739,8 +1739,8 @@ spawned=65 firstFailure=-1
 <!-- unsupported-targets: x64-windows -->
 ⛔⛔ **THE TWO POSIX DETACH CASES ABOVE ASSERT THE PID AND THE SLOT, AND NEITHER ASSERTS WHAT DETACHING IS
 FOR.** A detached child must be in a SESSION OF ITS OWN, so the terminal hangup that ends the parent never
-reaches it — that is the whole of what `DETACHED_PROCESS` buys and what `setsid()`/`POSIX_SPAWN_SETSID`
-deliver.
+reaches it — that is the whole of what leaving the caller's console (`CREATE_NO_WINDOW` on Windows) buys and what
+`setsid()`/`POSIX_SPAWN_SETSID` deliver.
 A child that merely led a process group of its own would answer a real pid and release its slot exactly as
 those two cases demand, and would still die with the parent's terminal.
 

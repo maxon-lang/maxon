@@ -62,7 +62,8 @@ let trackOff = 0 as Count
 // on their way, between the moment a start counts itself and the moment it records its child; and on macOS the entry of the
 // tracking's variable that every process below this one inherits (hostSeal), which an end looks for in an orphan's environment,
 // this process's unique id, below which no process is a descendant (hostTrack), and the table of launchd's children that an end
-// has read to be below it (predatingTake), which the host list's lock guards.
+// has read to be below it (predatingTake), which the host list's lock guards; and on Linux the ids of the reapers of the runs that
+// have not been let go (runReaperHeld), which that lock guards too.
 let trackGateOffset = 0 as Count
 
 let trackTokenOffset = 8 as Count
@@ -85,7 +86,13 @@ let trackMarkOffset = 72 as Count
 
 let trackPredatingOffset = 80 as Count
 
-let trackRecordBytes = 88 as Count
+let trackReapersOffset = 88 as Count
+
+let trackReapersCountOffset = 96 as Count
+
+let trackReapersCapacityOffset = 104 as Count
+
+let trackRecordBytes = 112 as Count
 
 // descendantEndBoundMs is how long an end may take to find, stop and end every process of its tree, maxon's five seconds.
 let descendantEndBoundMs = 5000 as Count
@@ -118,8 +125,9 @@ let gateReportBytes = 65536 as Count
 // The descendants an end found: a block of a header, the count and the capacity, and an entry of each, its id, the length of its
 // name and the name, sanitized, at most foundNameBytes of it, and the record of the open process that it is, which holds the identity
 // that every act on it is tied to (every entry of the end of an open process's tree and of the descendants of this process on Linux and
-// macOS; Windows' end of the descendants acts by the handle it opens for each, and holds none). The first entry is the
-// process the descendants descend from (this one, or the root of an open process's tree), which no report names.
+// macOS; Windows' end of the descendants acts by the handle it opens for each, and holds none), and its role (roleEnded and the
+// others). The first entry is the process the descendants descend from (this one, or the root of an open process's tree), which no
+// report names.
 let foundCountOffset = 0 as Count
 
 let foundCapacityOffset = 8 as Count
@@ -136,7 +144,19 @@ let foundNameBytes = 32 as Count
 
 let foundRecordOffset = 48 as Count
 
-let foundEntryBytes = 56 as Count
+let foundRoleOffset = 56 as Count
+
+let foundEntryBytes = 64 as Count
+
+// What an end does with a member. A live run's reaper of this process, whose run's answer is its relay's, is passed: never stopped,
+// killed, waited for or reported (walkRound). Any other run's reaper is ended as any member and never reported, since whether it is
+// still there depends on when it saw its program end (it exits then, as the tree's other processes do not): the report names the
+// processes the tree started, whatever the reapers did.
+let roleEnded = 0 as Count
+
+let rolePassed = 1 as Count
+
+let roleUnreported = 2 as Count
 
 // noMember is the record of an entry that has none.
 let noMember = 0 as Count
@@ -171,6 +191,8 @@ end 'descendantsAtStart'
 
 // descendantTracking is the tracking's record, or trackOff.
 function descendantTracking(scheduler Count) returns Count
+	// A process that has not made its scheduler (one that runs main alone) has decided no tracking.
+	if scheduler == noScheduler then return trackOff
 	return __Raw.loadAcquire(scheduler, offset: schedDescendantsOffset)
 end 'descendantTracking'
 
@@ -195,20 +217,7 @@ function descendantsAfterStart(tracking Count, pid Count, started bool)
 	let entry = hostStartedEntry(pid) if started else 0
 	spinLock(tracking, offset: trackHostLockOffset)
 	if started 'record'
-		let count = __Raw.loadWord(tracking, offset: trackHostCountOffset)
-		let capacity = __Raw.loadWord(tracking, offset: trackHostCapacityOffset)
-		var children = __Raw.loadWord(tracking, offset: trackHostOffset)
-		if count == capacity 'full'
-			let grown = __Raw.wrappingAdd(capacity, right: capacity)
-			let room = keep(entriesBytes(grown, each: wordBytes))
-			copyBytes(children, target: room, count: entriesBytes(capacity, each: wordBytes))
-			unkeep(children, bytes: entriesBytes(capacity, each: wordBytes))
-			children = room
-			__Raw.storeWord(tracking, offset: trackHostOffset, value: children)
-			__Raw.storeWord(tracking, offset: trackHostCapacityOffset, value: grown)
-		end 'full'
-		__Raw.storeWord(children, offset: entriesBytes(count, each: wordBytes), value: entry)
-		__Raw.storeWord(tracking, offset: trackHostCountOffset, value: __Raw.wrappingAdd(count, right: 1))
+		trackedPush(tracking, listOffset: trackHostOffset, countOffset: trackHostCountOffset, capacityOffset: trackHostCapacityOffset, value: entry)
 	end 'record'
 	_ = addWord(tracking, offset: trackHostStartingOffset, change: stepDown)
 	spinUnlock(tracking, offset: trackHostLockOffset)
@@ -1056,6 +1065,26 @@ function headedBytes(header Count, count Count, each Count) returns Count
 	return __Raw.wrappingAdd(header, right: entriesBytes(count, each: each))
 end 'headedBytes'
 
+// trackedPush adds a word to a list of the tracking's, kept for the life of the process (keep: a list that outlives main is no
+// box of the program's, which an allocated one would be to the leak check), whose words, count and room the tracking holds at
+// three offsets, and grows it where it is full. The caller holds the tracking's host lock.
+function trackedPush(tracking Count, listOffset Count, countOffset Count, capacityOffset Count, value Count)
+	let count = __Raw.loadWord(tracking, offset: countOffset)
+	let capacity = __Raw.loadWord(tracking, offset: capacityOffset)
+	var words = __Raw.loadWord(tracking, offset: listOffset)
+	if count == capacity 'full'
+		let grown = __Raw.wrappingAdd(capacity, right: capacity)
+		let room = keep(entriesBytes(grown, each: wordBytes))
+		copyBytes(words, target: room, count: entriesBytes(capacity, each: wordBytes))
+		unkeep(words, bytes: entriesBytes(capacity, each: wordBytes))
+		words = room
+		__Raw.storeWord(tracking, offset: listOffset, value: words)
+		__Raw.storeWord(tracking, offset: capacityOffset, value: grown)
+	end 'full'
+	__Raw.storeWord(words, offset: entriesBytes(count, each: wordBytes), value: value)
+	__Raw.storeWord(tracking, offset: countOffset, value: __Raw.wrappingAdd(count, right: 1))
+end 'trackedPush'
+
 // grownEntries is a list of the runtime's own, which keeps its capacity at capacityOffset and its entries of each bytes from
 // entriesOffset, with room for one entry past count: the list itself, or one of twice its capacity that holds its words, for which
 // it is freed.
@@ -1069,6 +1098,28 @@ function grownEntries(list Count, count Count, capacityOffset Count, entriesOffs
 	freeUncounted(list)
 	return moved
 end 'grownEntries'
+
+// wordsHas is whether the first count words at an address hold a value.
+function wordsHas(words Count, count Count, value Count) returns bool
+	for i in 0 upto count 'words'
+		if __Raw.loadWord(words, offset: entriesBytes(i, each: wordBytes)) == value then return true
+	end 'words'
+	return false
+end 'wordsHas'
+
+// wordsRemove takes a value out of the words at an address, whose count is the word at an offset of a record, the last word moved
+// into its place and the count one less, where they hold it.
+function wordsRemove(words Count, counted Count, countOffset Count, value Count)
+	let count = __Raw.loadWord(counted, offset: countOffset)
+	for i in 0 upto count 'words'
+		if __Raw.loadWord(words, offset: entriesBytes(i, each: wordBytes)) == value 'found'
+			let last = __Raw.wrappingSub(count, right: 1)
+			__Raw.storeWord(words, offset: entriesBytes(i, each: wordBytes), value: __Raw.loadWord(words, offset: entriesBytes(last, each: wordBytes)))
+			__Raw.storeWord(counted, offset: countOffset, value: last)
+			return
+		end 'found'
+	end 'words'
+end 'wordsRemove'
 
 // foundNew is an empty list of the descendants an end found, whose first entry is the process they descend from, with its record.
 function foundNew(root Count, record Count) returns Count
@@ -1100,6 +1151,10 @@ function foundRecordSet(found Count, index Count, record Count)
 	__Raw.storeWord(foundEntry(found, index: index), offset: foundRecordOffset, value: record)
 end 'foundRecordSet'
 
+function foundRoleIs(found Count, index Count, role Count) returns bool
+	return __Raw.loadWord(foundEntry(found, index: index), offset: foundRoleOffset) == role
+end 'foundRoleIs'
+
 // foundHas is whether the list holds the process of an id.
 function foundHas(found Count, pid Count) returns bool
 	for i in 0 upto foundCount(found) 'entries'
@@ -1117,6 +1172,7 @@ function foundPush(found Count, pid Count, name Count, nameLength Count) returns
 	__Raw.storeWord(entry, offset: foundPidOffset, value: pid)
 	__Raw.storeWord(entry, offset: foundNameLengthOffset, value: kept)
 	__Raw.storeWord(entry, offset: foundRecordOffset, value: noMember)
+	__Raw.storeWord(entry, offset: foundRoleOffset, value: roleEnded)
 	for i in 0 upto kept 'name'
 		let byte = __Raw.loadByte(name, offset: i)
 		let shown = byte if byte >= nameFirstPrintable and byte <= nameLastPrintable else nameReplacement
@@ -1126,11 +1182,12 @@ function foundPush(found Count, pid Count, name Count, nameLength Count) returns
 	return list
 end 'foundPush'
 
-// foundReport writes the line of each descendant the list holds into the report, a whole line where it fits in the capacity,
-// and gives the bytes the whole report needs.
+// foundReport writes the line of each descendant the list holds that is no reaper (roleEnded) into the report, a whole line where
+// it fits in the capacity, and gives the bytes the whole report needs.
 function foundReport(found Count, report Count, capacity Count) returns Count
 	var needed = 0 as Count
 	for i in 1 upto foundCount(found) 'entries'
+		if not foundRoleIs(found, index: i, role: roleEnded) then continue 'entries'
 		let entry = foundEntry(found, index: i)
 		let line = "{__Raw.loadWord(entry, offset: foundPidOffset)} {stringOfBytes(__Raw.wrappingAdd(entry, right: foundNameOffset), length: __Raw.loadWord(entry, offset: foundNameLengthOffset))}\n"
 		let length = __Raw.stringLength(line)
@@ -1186,59 +1243,60 @@ end 'foundReport'
 		return __Raw.wrappingAdd(table, right: entriesBytes(index, each: listedBytes))
 	end 'listedAt'
 
-	// endOwnGroupsBelow ends what an end of a group by its kill would leave: every process that descends by parent from a member
-	// of the group but is in no group of it, as a member's child that leads a group of its own is. It walks the processes the host
-	// lists, from the group's members down by their parents, as maxon's tree end walks the session, and sends the signal to each
-	// that it finds outside the group, to the group it leads where it leads one: a process that descends from the child is never
-	// this one, and leads no group that this one is in. It runs before the group's kill, while the members it walks from have not
-	// ended and the parents it walks by are theirs. A process that leads a session, as a detached child does, has left the
-	// session the walk is of: it is not ended, and nothing below it is walked.
-	function endOwnGroupsBelow(group Count, signal Count)
-		var count = 0 as Count
-		let table = hostListProcesses(__Raw.addressOf(count))
-		if table == 0 then return
-		let marks = allocUncounted(__Raw.wrappingAdd(count, right: 1))
-		for i in 0 upto count 'seed'
-			let member = __Raw.loadWord(listedAt(table, index: i), offset: listedGroupOffset) == group
-			__Raw.storeByte(marks, offset: i, value: 1 if member else 0)
-		end 'seed'
-		var grew = true
-		while grew 'walk'
-			grew = false
-			for i in 0 upto count 'processes'
-				if __Raw.loadByte(marks, offset: i) == 0 and __Raw.loadWord(listedAt(table, index: i), offset: listedLeaderOffset) == 0 and listedMarked(table, marks: marks, count: count, pid: __Raw.loadWord(listedAt(table, index: i), offset: listedParentOffset)) 'below'
-					__Raw.storeByte(marks, offset: i, value: 1)
-					grew = true
-				end 'below'
-			end 'processes'
-		end 'walk'
-		let own = osProcessId()
-		for i in 0 upto count 'end'
-			let listed = listedAt(table, index: i)
-			let pid = __Raw.loadWord(listed, offset: listedPidOffset)
-			let itsGroup = __Raw.loadWord(listed, offset: listedGroupOffset)
-			if __Raw.loadByte(marks, offset: i) != 0 and itsGroup != group and pid != own and __Raw.loadWord(listed, offset: listedEndedOffset) == 0 'outside'
-				if itsGroup == pid 'leads'
-					_ = signalProcess(__Raw.wrappingSub(0, right: pid), signal: signal)
-				end 'leads' else 'alone'
-					_ = signalProcess(pid, signal: signal)
-				end 'alone'
-			end 'outside'
-		end 'end'
-		freeUncounted(marks)
-		freeUncounted(table)
-	end 'endOwnGroupsBelow'
+	#if os(macOS)
+		// endOwnGroupsBelow ends what an end of a group by its kill would leave: every process that descends by parent from a member
+		// of the group but is in no group of it, as a member's child that leads a group of its own is. It walks the processes the host
+		// lists, from the group's members down by their parents, as maxon's tree end walks the session, and sends the signal to each
+		// that it finds outside the group, to the group it leads where it leads one: a process that descends from the child is never
+		// this one, and leads no group that this one is in. It runs before the group's kill, while the members it walks from have not
+		// ended and the parents it walks by are theirs. Only macOS ends a run's tree by its group: a Linux run's is its reaper's descendants.
+		function endOwnGroupsBelow(group Count, signal Count)
+			var count = 0 as Count
+			let table = hostListProcesses(__Raw.addressOf(count))
+			if table == 0 then return
+			let marks = allocUncounted(__Raw.wrappingAdd(count, right: 1))
+			for i in 0 upto count 'seed'
+				let member = __Raw.loadWord(listedAt(table, index: i), offset: listedGroupOffset) == group
+				__Raw.storeByte(marks, offset: i, value: 1 if member else 0)
+			end 'seed'
+			var grew = true
+			while grew 'walk'
+				grew = false
+				for i in 0 upto count 'processes'
+					if __Raw.loadByte(marks, offset: i) == 0 and listedMarked(table, marks: marks, count: count, pid: __Raw.loadWord(listedAt(table, index: i), offset: listedParentOffset)) 'below'
+						__Raw.storeByte(marks, offset: i, value: 1)
+						grew = true
+					end 'below'
+				end 'processes'
+			end 'walk'
+			let own = osProcessId()
+			for i in 0 upto count 'end'
+				let listed = listedAt(table, index: i)
+				let pid = __Raw.loadWord(listed, offset: listedPidOffset)
+				let itsGroup = __Raw.loadWord(listed, offset: listedGroupOffset)
+				if __Raw.loadByte(marks, offset: i) != 0 and itsGroup != group and pid != own and __Raw.loadWord(listed, offset: listedEndedOffset) == 0 'outside'
+					if itsGroup == pid 'leads'
+						_ = signalProcess(__Raw.wrappingSub(0, right: pid), signal: signal)
+					end 'leads' else 'alone'
+						_ = signalProcess(pid, signal: signal)
+					end 'alone'
+				end 'outside'
+			end 'end'
+			freeUncounted(marks)
+			freeUncounted(table)
+		end 'endOwnGroupsBelow'
 
-	// listedMarked is whether the process of an id is one the walk has marked.
-	function listedMarked(table Count, marks Count, count Count, pid Count) returns bool
-		if pid == 0 then return false
-		for i in 0 upto count 'processes'
-			if __Raw.loadWord(listedAt(table, index: i), offset: listedPidOffset) == pid 'found'
-				return __Raw.loadByte(marks, offset: i) != 0
-			end 'found'
-		end 'processes'
-		return false
-	end 'listedMarked'
+		// listedMarked is whether the process of an id is one the walk has marked.
+		function listedMarked(table Count, marks Count, count Count, pid Count) returns bool
+			if pid == 0 then return false
+			for i in 0 upto count 'processes'
+				if __Raw.loadWord(listedAt(table, index: i), offset: listedPidOffset) == pid 'found'
+					return __Raw.loadByte(marks, offset: i) != 0
+				end 'found'
+			end 'processes'
+			return false
+		end 'listedMarked'
+	#endif
 
 	// listedPut writes the words of a listed process at an index of the table.
 	function listedPut(table Count, index Count, pid Count, parent Count, group Count, ended bool, leader bool, name Count, nameLength Count)
@@ -1305,11 +1363,20 @@ end 'foundReport'
 	let idsFirstCapacity = 16 as Count
 
 	// The bits of schedTestHoldsOffset that a test of the runtime sets to hold an end after each round of its walk until the test has
-	// started what the next round is to find (testHoldEndRound), and that the held end sets while it waits, which the test clears to let
-	// it go (testEndRoundHeld). The rounds of an end race every process that forks, which a test cannot time otherwise.
+	// started what the next round is to find (testHoldEndRound), before each open of a listed child until the test has ended it
+	// (testHoldListedOpen), after the stop of each member it adopts until the test has ended it (testHoldMemberStopped), or on Linux
+	// between the open of a process's directory of threads and its read, as a walk lists its children, until the test has waited for
+	// it (testHoldChildrenOpened), and that the held end sets while it waits, which the test clears to let it go (testEndHeld). The
+	// rounds of an end race every process that forks or exits, which a test cannot time otherwise.
 	let testHoldEndRound = 4 as Count
 
-	let testEndRoundHeld = 8 as Count
+	let testEndHeld = 8 as Count
+
+	let testHoldListedOpen = 256 as Count
+
+	let testHoldMemberStopped = 512 as Count
+
+	let testHoldChildrenOpened = 1024 as Count
 
 	function idsNew(each Count) returns Count
 		let list = allocUncounted(headedBytes(idsEntriesOffset, count: idsFirstCapacity, each: each))
@@ -1367,9 +1434,7 @@ end 'foundReport'
 	// walkNote counts a process that the walk examined, once.
 	function walkNote(walk Count, pid Count)
 		let seen = __Raw.loadWord(walk, offset: walkSeenOffset)
-		for i in 0 upto idsCount(seen) 'seen'
-			if __Raw.loadWord(idsAt(seen, index: i, each: wordBytes), offset: 0) == pid then return
-		end 'seen'
+		if wordsHas(idsAt(seen, index: 0, each: wordBytes), count: idsCount(seen), value: pid) then return
 		let grown = idsGrown(seen, each: wordBytes)
 		__Raw.storeWord(idsAt(grown, index: __Raw.wrappingSub(idsCount(grown), right: 1), each: wordBytes), offset: 0, value: pid)
 		__Raw.storeWord(walk, offset: walkSeenOffset, value: grown)
@@ -1433,9 +1498,9 @@ end 'foundReport'
 
 	// walkChildren is a new list of the children of the process of an id, as candidates, from the round's index or from the host's
 	// files of its children; a list that the host could not read whole is said at the address.
-	function walkChildren(walk Count, pid Count, unlistedAddress Count) returns Count
+	function walkChildren(walk Count, pid Count, greenThread bool, unlistedAddress Count) returns Count
 		var candidates = idsNew(listedBytes)
-		if __Raw.loadWord(walk, offset: walkListsOffset) == 0 then return hostChildrenAdd(pid, candidates: candidates, unlistedAddress: unlistedAddress)
+		if __Raw.loadWord(walk, offset: walkListsOffset) == 0 then return hostChildrenAdd(pid, candidates: candidates, greenThread: greenThread, unlistedAddress: unlistedAddress)
 		let table = __Raw.loadWord(walk, offset: walkTableOffset)
 		let slots = __Raw.loadWord(walk, offset: walkSlotsOffset)
 		let links = __Raw.loadWord(walk, offset: walkLinksOffset)
@@ -1451,12 +1516,14 @@ end 'foundReport'
 	end 'walkChildren'
 
 	// walkRound adds to the list each live process that is a child of a member the list holds, stopped, from the first member down, so
-	// that a member it adds is walked in the same round, and gives the list; this process is never one. The end of a tree (leavers)
-	// leaves a process that leads a session of its own, as a detached child does, and what is below it, and skips one it cannot open;
+	// that a member it adds is walked in the same round, and gives the list; this process is never one, and a live run's reaper that the
+	// tracking holds (runReaperHeld) is a member that is never stopped, so the end passes through it to what is below. The end of a
+	// tree (leavers) leaves a process that leads a session of its own, as a detached child does, and what is below it, and skips one it cannot open;
 	// the end of the descendants takes both, and a live process that it cannot open makes its listing incomplete (adoptChild). A process
 	// is a member only once it is open and is the child of a member that is alive (memberOf), so it is stopped by its identity. A listing
-	// that the host could not give is said at the address. A round that a test holds (testHoldEndRound) waits after its walk.
-	function walkRound(walk Count, found Count, leavers bool, greenThread bool, unlistedAddress Count) returns Count
+	// that the host could not give is said at the address, and a listed child that had moved by its open at the other (adoptChild). A
+	// round that a test holds (testHoldEndRound) waits after its walk.
+	function walkRound(tracking Count, walk Count, found Count, leavers bool, greenThread bool, unlistedAddress Count, movedAddress Count) returns Count
 		if not walkRoundBegin(walk) 'unlisted'
 			__Raw.storeWord(unlistedAddress, offset: 0, value: set)
 			return found
@@ -1468,48 +1535,49 @@ end 'foundReport'
 		var at = 0 as Count
 		while at < foundCount(list) 'members'
 			let parent = foundRecord(list, index: at)
-			let candidates = walkChildren(walk, pid: foundPid(list, index: at), unlistedAddress: unlistedAddress)
+			let candidates = walkChildren(walk, pid: foundPid(list, index: at), greenThread: greenThread, unlistedAddress: unlistedAddress)
 			for i in 0 upto idsCount(candidates) 'candidates'
 				let listed = idsAt(candidates, index: i, each: listedBytes)
 				let pid = __Raw.loadWord(listed, offset: listedPidOffset)
 				walkNote(walk, pid: pid)
 				let left = leavers and __Raw.loadWord(listed, offset: listedLeaderOffset) != 0
 				if pid == own or __Raw.loadWord(listed, offset: listedEndedOffset) != 0 or left or foundHas(list, pid: pid) then continue 'candidates'
-				list = adoptChild(list, pid: pid, parent: parent, name: __Raw.wrappingAdd(listed, right: listedNameOffset), nameLength: __Raw.loadWord(listed, offset: listedNameLengthOffset), greenThread: greenThread, unlistedAddress: refusals)
+				let passed = reaperLive(tracking, pid: pid)
+				list = adoptChild(list, pid: pid, parent: parent, passed: passed, name: __Raw.wrappingAdd(listed, right: listedNameOffset), nameLength: __Raw.loadWord(listed, offset: listedNameLengthOffset), greenThread: greenThread, unlistedAddress: refusals, movedAddress: movedAddress)
 			end 'candidates'
 			freeUncounted(candidates)
 			at = __Raw.wrappingAdd(at, right: 1)
 		end 'members'
 		walkRoundEnd(walk)
-		endRoundHold(greenThread)
+		endHold(greenThread, hold: testHoldEndRound)
 		return list
 	end 'walkRound'
 
-	// endRoundHold waits, where a test of the runtime holds the rounds of an end (testHoldEndRound), until the test lets the end go.
-	function endRoundHold(greenThread bool)
+	// endHold waits, where a test of the runtime holds an end at a point (the bit of hold), until the test lets the end go.
+	function endHold(greenThread bool, hold Count)
 		let scheduler = schedulerOfThread()
-		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testHoldEndRound) == 0 then return
-		_ = __Raw.atomicAdd(scheduler, offset: schedTestHoldsOffset, value: testEndRoundHeld)
-		while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndRoundHeld) != 0 'held'
+		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and hold) == 0 then return
+		_ = __Raw.atomicAdd(scheduler, offset: schedTestHoldsOffset, value: testEndHeld)
+		while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) != 0 'held'
 			descendantPause(greenThread)
 		end 'held'
-	end 'endRoundHold'
+	end 'endHold'
 
 	// endRound is a round of an end: the walk of a tree (walkRound), and on macOS the end of the descendants' own round, which also finds
 	// the orphans that launchd adopted (adoptRound).
-	function endRound(tracking Count, walk Count, found Count, leavers bool, greenThread bool, unlistedAddress Count) returns Count
+	function endRound(tracking Count, walk Count, found Count, leavers bool, greenThread bool, unlistedAddress Count, movedAddress Count) returns Count
 		#if os(macOS)
-			if not leavers then return adoptRound(tracking, walk: walk, found: found, greenThread: greenThread, unlistedAddress: unlistedAddress)
+			if not leavers then return adoptRound(tracking, walk: walk, found: found, greenThread: greenThread, unlistedAddress: unlistedAddress, movedAddress: movedAddress)
 		#endif
-		return walkRound(walk, found: found, leavers: leavers, greenThread: greenThread, unlistedAddress: unlistedAddress)
+		return walkRound(tracking, walk: walk, found: found, leavers: leavers, greenThread: greenThread, unlistedAddress: unlistedAddress, movedAddress: movedAddress)
 	end 'endRound'
 
 	// endWalked ends the tree that a list holds the root of: round after round it stops every process it finds, until a round finds no
-	// new one, then kills them newest first and waits for them, and looks again, until a look finds none; a round that would follow
-	// once the deadline has passed, a listing the host could not give and a process that outlives the deadline fail the end. A root to
-	// kill (noMember for none: this process, whose descendants are ended) is killed after the first kills, with the group it leads where
-	// it leads one, and waited for; a look follows it too, for what it was forking. It gives the list, and stores at an address whether
-	// the end was complete.
+	// new one and no listed child had moved, then kills them newest first and waits for them, and looks again, until a look finds none;
+	// a round that would follow once the deadline has passed, a listing the host could not give and a process that outlives the deadline
+	// fail the end. A root to kill (noMember for none: this process, whose descendants are ended) is killed after the first kills, with
+	// the group it leads where it leads one, and waited for; a look follows it too, for what it was forking. It gives the list, and
+	// stores at an address whether the end was complete.
 	function endWalked(tracking Count, walk Count, found Count, leavers bool, greenThread bool, deadline Count, root Count, leads bool, completeAddress Count, unendedAddress Count) returns Count
 		var list = found
 		var complete = true
@@ -1521,9 +1589,10 @@ end 'foundReport'
 			while listing 'rounds'
 				let before = foundCount(list)
 				var unlisted = 0 as Count
-				list = endRound(tracking, walk: walk, found: list, leavers: leavers, greenThread: greenThread, unlistedAddress: __Raw.addressOf(unlisted))
+				var moved = 0 as Count
+				list = endRound(tracking, walk: walk, found: list, leavers: leavers, greenThread: greenThread, unlistedAddress: __Raw.addressOf(unlisted), movedAddress: __Raw.addressOf(moved))
 				if unlisted != 0 then complete = false
-				listing = complete and foundCount(list) != before
+				listing = complete and (foundCount(list) != before or moved != 0)
 				if listing and monotonicNanos() > deadline then complete = false
 				listing = listing and complete
 			end 'rounds'
@@ -1557,7 +1626,7 @@ end 'foundReport'
 		let found = endWalked(tracking, walk: walk, found: foundNew(osProcessId(), record: own), leavers: false, greenThread: greenThread, deadline: deadline, root: noMember, leads: false, completeAddress: __Raw.addressOf(complete), unendedAddress: unendedAddress)
 		walkRecord(walk)
 		walkRelease(walk)
-		reapAdoptedOrphans()
+		reapAdoptedOrphans(greenThread)
 		let needed = foundReport(found, report: report, capacity: capacity)
 		foundRelease(found)
 		memberRelease(own)
@@ -1571,7 +1640,7 @@ end 'foundReport'
 		var i = foundCount(found)
 		while i > from 'kill'
 			i = i - 1
-			_ = signalOpen(foundRecord(found, index: i), number: killSignal)
+			if not foundRoleIs(found, index: i, role: rolePassed) then _ = signalOpen(foundRecord(found, index: i), number: killSignal)
 		end 'kill'
 	end 'killFound'
 
@@ -1586,6 +1655,7 @@ end 'foundReport'
 	function foundAwaited(found Count, from Count, deadline Count, greenThread bool, unendedAddress Count) returns bool
 		var complete = true
 		for k in from upto foundCount(found) 'await'
+			if foundRoleIs(found, index: k, role: rolePassed) then continue 'await'
 			while foundRunning(found, index: k) 'running'
 				if monotonicNanos() > deadline 'late'
 					complete = false
@@ -1609,6 +1679,16 @@ end 'foundReport'
 		return processSignalFailed
 	end 'signalAnswerOf'
 
+	// reaperLive is whether an id is a reaper of this process's runs that the tracking holds (runReaperHeld): none without the tracking,
+	// and none on macOS, whose runs have no reaper.
+	function reaperLive(tracking Count, pid Count) returns bool
+		if tracking == trackOff then return false
+		spinLock(tracking, offset: trackHostLockOffset)
+		let live = wordsHas(__Raw.loadWord(tracking, offset: trackReapersOffset), count: __Raw.loadWord(tracking, offset: trackReapersCountOffset), value: pid)
+		spinUnlock(tracking, offset: trackHostLockOffset)
+		return live
+	end 'reaperLive'
+
 	// foundRecordOfPid is the record of the entry of an id, or noMember for an id that is no entry's or an entry that holds none.
 	function foundRecordOfPid(found Count, pid Count) returns Count
 		for i in 0 upto foundCount(found) 'entries'
@@ -1620,11 +1700,7 @@ end 'foundReport'
 	// startedHere is whether the tracking's list of the children the process started holds an entry (hostStartedEntry). The caller
 	// holds the list's lock.
 	function startedHere(tracking Count, entry Count) returns bool
-		let children = __Raw.loadWord(tracking, offset: trackHostOffset)
-		for i in 0 upto __Raw.loadWord(tracking, offset: trackHostCountOffset) 'children'
-			if __Raw.loadWord(children, offset: entriesBytes(i, each: wordBytes)) == entry then return true
-		end 'children'
-		return false
+		return wordsHas(__Raw.loadWord(tracking, offset: trackHostOffset), count: __Raw.loadWord(tracking, offset: trackHostCountOffset), value: entry)
 	end 'startedHere'
 
 	// memberOpen opens the process of an id as a member of an end: a record of the kind of an open process's, outside the handle table,
@@ -1670,43 +1746,100 @@ end 'foundReport'
 	// memberAdopted adds the open process of a record to the list, stopped by its identity and its stop confirmed, where it is linked to
 	// the list (the host's proof of it: a child of a member that is alive, or what the end of this process's descendants knows of an
 	// orphan), and gives the list. A process that is not linked, or that has ended since it was opened, is given back and not added: the
-	// one rule by which a process is stopped, killed and waited for as a member, in the end of a tree and in that of the descendants.
-	function memberAdopted(list Count, member Count, linked bool, name Count, nameLength Count, greenThread bool) returns Count
-		if not linked or signalOpen(member, number: stopSignal) == processSignalNotFound 'unlinked'
+	// one rule by which a process is stopped, killed and waited for as a member, in the end of a tree and in that of the descendants. A
+	// member the end passes through (passed) is added unstopped, and another run's reaper is added unreported (roleUnreported); a
+	// reaper is known by its arguments once its stop is confirmed, when it can no longer exec, and a process that was inside its exit
+	// when stopped, its arguments already gone, has ended by then and is given back: a reaper that saw its program end is met so.
+	function memberAdopted(list Count, member Count, linked bool, passed bool, name Count, nameLength Count, greenThread bool) returns Count
+		if not linked or (not passed and signalOpen(member, number: stopSignal) == processSignalNotFound) 'unlinked'
 			memberRelease(member)
 			return list
 		end 'unlinked'
-		confirmStopped(member, greenThread: greenThread)
+		var role = rolePassed if passed else roleEnded
 		let pid = wordAt(member, offset: openPidOffset)
-		let grown = foundPush(list, pid: pid, name: name, nameLength: nameLength)
-		foundRecordSet(grown, index: __Raw.wrappingSub(foundCount(grown), right: 1), record: member)
+		var shown = name
+		var shownLength = nameLength
+		let look = 0 if passed else allocUncounted(stopLookBytes)
+		if not passed 'stopped'
+			endHold(greenThread, hold: testHoldMemberStopped)
+			confirmStopped(member, greenThread: greenThread)
+			// The name is read before the check that the member has not ended, so that the id was its own when it was read. The
+			// listing's name is not the one shown: a process can execute between the listing and its stop.
+			var start = 0 as Count
+			if not stoppedName(pid, look: look, startAddress: __Raw.addressOf(start), lengthAddress: __Raw.addressOf(shownLength)) or hostEnded(member) 'ended'
+				freeUncounted(look)
+				memberRelease(member)
+				return list
+			end 'ended'
+			shown = fieldAt(look, offset: start)
+			#if os(Linux)
+				if runReaperOf(pid) then role = roleUnreported
+			#endif
+		end 'stopped'
+		let grown = foundPush(list, pid: pid, name: shown, nameLength: shownLength)
+		if not passed then freeUncounted(look)
+		let index = __Raw.wrappingSub(foundCount(grown), right: 1)
+		foundRecordSet(grown, index: index, record: member)
+		__Raw.storeWord(foundEntry(grown, index: index), offset: foundRoleOffset, value: role)
 		return grown
 	end 'memberAdopted'
+
+	// stopConfirmRounds is how many looks an end takes at a process it stopped before it lists the processes again: a process
+	// marked stopped can still be inside a fork, whose child the list would miss.
+	let stopConfirmRounds = 1000 as Count
+
+	// confirmStopped waits until the process of a record that an end stopped reads stopped, or has ended (stopSettled), a bounded
+	// number of looks, and sends the stop again, by the record's identity, at every look that reads it running: macOS can answer a
+	// SIGSTOP as delivered and never apply it (one sent to a shell that is forking was measured so, and a second stop takes at once),
+	// and Linux applies one only as the process returns to user mode, so a process inside its exit reads running, its arguments
+	// already gone, until it has ended. What an end reads of a member after its stop (its arguments, whether it has ended) holds
+	// only once this has returned. A stop is idempotent, so the resend touches nothing that took the first. Every look reads into one
+	// buffer, which is given back where the confirmation ends.
+	function confirmStopped(record Count, greenThread bool)
+		let look = allocUncounted(stopLookBytes)
+		for _ in 0 upto stopConfirmRounds 'looks'
+			if stopSettled(record, look: look) or signalOpen(record, number: stopSignal) == processSignalNotFound 'settled'
+				freeUncounted(look)
+				return
+			end 'settled'
+			descendantPause(greenThread)
+		end 'looks'
+		freeUncounted(look)
+	end 'confirmStopped'
 
 	// adoptChild opens the process of a listed id as a member and adds it to the list, as memberAdopted does, where it is the child of
 	// the member of a record (memberOf). A process whose identity the host will not let this user read, and that is not one that is
 	// gone, is one the end cannot reach by an identity, and the listing is then said to be incomplete. A setuid child is no such
-	// process: its identity reads on both hosts (hostMemberOpen), and it is ended as any other.
-	function adoptChild(list Count, pid Count, parent Count, name Count, nameLength Count, greenThread bool, unlistedAddress Count) returns Count
+	// process: its identity reads on both hosts (hostMemberOpen), and it is ended as any other. A listed child that is gone by its open
+	// or its stop, or is no longer the child of a member that is alive, has moved, which is said at an address: what it started went to
+	// the nearest subreaper above it, a member or this process, where only a new listing finds it (endWalked lists again). A test holds
+	// the open (testHoldListedOpen), between the listing and it.
+	function adoptChild(list Count, pid Count, parent Count, passed bool, name Count, nameLength Count, greenThread bool, unlistedAddress Count, movedAddress Count) returns Count
+		endHold(greenThread, hold: testHoldListedOpen)
 		var opened = 0 as Count
 		let member = memberOpen(pid, answerAddress: __Raw.addressOf(opened))
 		if member == noMember 'unopened'
-			if opened != processOpenNotFound then __Raw.storeWord(unlistedAddress, offset: 0, value: set)
+			__Raw.storeWord(movedAddress if opened == processOpenNotFound else unlistedAddress, offset: 0, value: set)
 			return list
 		end 'unopened'
-		return memberAdopted(list, member: member, linked: memberOf(member, parent: parent), name: name, nameLength: nameLength, greenThread: greenThread)
+		let before = foundCount(list)
+		let grown = memberAdopted(list, member: member, linked: memberOf(member, parent: parent), passed: passed, name: name, nameLength: nameLength, greenThread: greenThread)
+		if foundCount(grown) == before then __Raw.storeWord(movedAddress, offset: 0, value: set)
+		return grown
 	end 'adoptChild'
 
 	// hostDebugAdopt is whether the end of the descendants takes the process of an id that a listing named as a child of this process:
 	// it is opened and linked to this process's own record as adoptRound does it, and stopped where it is, which the end that follows
-	// ends. A process that is not this process's child, which is what an id taken since the listing is, is not stopped.
+	// ends, or taken unstopped where it is a live run's reaper, which the end passes through (walkRound). A process that is not this
+	// process's child, which is what an id taken since the listing is, is not stopped.
 	function hostDebugAdopt(tracking Count, pid Count) returns Count
 		var opened = 0 as Count
 		let own = memberOpen(osProcessId(), answerAddress: __Raw.addressOf(opened))
 		if own == noMember then return debugNotAdopted
 		var found = foundNew(osProcessId(), record: own)
 		var unlisted = 0 as Count
-		found = adoptChild(found, pid: pid, parent: own, name: 0, nameLength: 0, greenThread: true, unlistedAddress: __Raw.addressOf(unlisted))
+		var moved = 0 as Count
+		found = adoptChild(found, pid: pid, parent: own, passed: reaperLive(tracking, pid: pid), name: 0, nameLength: 0, greenThread: true, unlistedAddress: __Raw.addressOf(unlisted), movedAddress: __Raw.addressOf(moved))
 		let adopted = foundCount(found) > 1
 		foundRelease(found)
 		memberRelease(own)
@@ -1740,7 +1873,7 @@ end 'foundReport'
 	// hostEndOpenTree ends the open process of a record and what descends from it by parent, as the end of a child's tree does, and
 	// gives 0, -1 where the root has ended (or its id is another process's: nothing was touched, since what is below an id is of
 	// the tree only through the process that had it), -2 where the root's stop was refused (nothing was touched) or -3. The root is
-	// stopped first, by its identity, so that it starts no other process, and its stop is confirmed (macOS) as each member's is, so
+	// stopped first, by its identity, so that it starts no other process, and its stop is confirmed as each member's is, so
 	// that a fork it was making is done before the first round; each process below it that leads no session is found and stopped,
 	// each by the identity it was opened with and as a child of a member that is alive, then they are killed newest first, the root
 	// last with the group it leads, and waited for, all within descendantEndBoundMs (endWalked). A process whose parent had ended before
@@ -1755,18 +1888,25 @@ end 'foundReport'
 			if stopped != 0 then return stopped
 			confirmStopped(record, greenThread: true)
 		end 'stopping'
-		let leads = leadsGroup(record)
-		let walk = walkNew(root)
-		var complete = 0 as Count
-		var unended = 0 as Count
-		let found = endWalked(0, walk: walk, found: foundNew(root, record: record), leavers: true, greenThread: true, deadline: deadline, root: record, leads: leads, completeAddress: __Raw.addressOf(complete), unendedAddress: __Raw.addressOf(unended))
-		walkRecord(walk)
-		walkRelease(walk)
-		foundRelease(found)
-		if complete != 0 then return 0
+		if endBelow(record, leavers: true, killRoot: true, leads: leadsGroup(record), deadline: deadline) then return 0
 		setLastError(systemFailure(failureStepProgram, code: codeGeneralFailure))
 		return processEndTreeSurvived
 	end 'hostEndOpenTree'
+
+	// endBelow ends the tree of the open process of a record, walked from its id (endWalked, on a green thread), the root killed too where
+	// killRoot, and says whether the end was complete.
+	function endBelow(record Count, leavers bool, killRoot bool, leads bool, deadline Count) returns bool
+		let pid = wordAt(record, offset: openPidOffset)
+		let walk = walkNew(pid)
+		var complete = 0 as Count
+		var unended = 0 as Count
+		let root = record if killRoot else noMember
+		let found = endWalked(0, walk: walk, found: foundNew(pid, record: record), leavers: leavers, greenThread: true, deadline: deadline, root: root, leads: leads, completeAddress: __Raw.addressOf(complete), unendedAddress: __Raw.addressOf(unended))
+		walkRecord(walk)
+		walkRelease(walk)
+		foundRelease(found)
+		return complete != 0
+	end 'endBelow'
 
 	// cLengthWithin is the length of the zero-terminated text at an address, at most a number of bytes.
 	function cLengthWithin(address Count, most Count) returns Count
@@ -1812,10 +1952,7 @@ end 'foundReport'
 		let buffer = __Raw.frameBuffer(machineStatBytes)
 		let length = readSmallFile(machineStatPath, buffer: buffer, room: machineStatBytes)
 		if failed(length) then return false
-		var at = 0 as Count
-		while at < length and __Raw.loadByte(buffer, offset: at) != spaceByte 'label'
-			at = at + 1
-		end 'label'
+		var at = bytesStop(buffer, from: 0, limit: length, sought: spaceByte)
 		var busy = 0 as Count
 		var idle = 0 as Count
 		let value = __Raw.frameBuffer(wordBytes)
@@ -1891,11 +2028,7 @@ end 'foundReport'
 
 	// statNameStart is where the name of a stat starts: after its first opening parenthesis, which is before close, its last closing one.
 	function statNameStart(buffer Count, close Count) returns Count
-		var open = 0 as Count
-		while open < close and __Raw.loadByte(buffer, offset: open) != openParenByte 'open'
-			open = open + 1
-		end 'open'
-		return __Raw.wrappingAdd(open, right: 1)
+		return __Raw.wrappingAdd(bytesStop(buffer, from: 0, limit: close, sought: openParenByte), right: 1)
 	end 'statNameStart'
 
 	function isDigit(byte Byte) returns bool
@@ -1919,11 +2052,27 @@ end 'foundReport'
 		return ended
 	end 'processEnded'
 
+	// startedProcessLeft is whether this process is the real parent of the process of an id, and stores at an address whether that
+	// process has ended (set) or not (0).
+	function startedProcessLeft(pid Count, leftAddress Count) returns bool
+		let scratch = allocUncounted(statScratchBytes)
+		let numbers = fieldAt(scratch, offset: detailsStatBytes)
+		let read = statRead(pid, scratch: scratch)
+		let started = statHas(read, wanted: statBitParent) and __Raw.loadWord(numbers, offset: statParentOffset) == osProcessId()
+		__Raw.storeWord(leftAddress, offset: 0, value: set if endedState(statState(numbers, read: read)) else 0)
+		freeUncounted(scratch)
+		return started
+	end 'startedProcessLeft'
+
 	let startedFirstCapacity = 64 as Count
+
+	let reapersFirstCapacity = 8 as Count
 
 	function hostTrack(tracking Count) returns bool
 		__Raw.storeWord(tracking, offset: trackHostOffset, value: keep(entriesBytes(startedFirstCapacity, each: wordBytes)))
 		__Raw.storeWord(tracking, offset: trackHostCapacityOffset, value: startedFirstCapacity)
+		__Raw.storeWord(tracking, offset: trackReapersOffset, value: keep(entriesBytes(reapersFirstCapacity, each: wordBytes)))
+		__Raw.storeWord(tracking, offset: trackReapersCapacityOffset, value: reapersFirstCapacity)
 		return not failed(__Raw.syscall2(linuxSysPrctl, arg1: prSetChildSubreaper, arg2: 1))
 	end 'hostTrack'
 
@@ -1947,7 +2096,7 @@ end 'foundReport'
 	// function waits for, so its id is its own until the wait, and a wait that finds it already reaped takes nothing. The children
 	// are this process's walk's (walkChildren), and the list of started ones holds no child that has been waited for
 	// (descendantReaped), whose id an orphan may have taken.
-	function reapAdoptedOrphans()
+	function reapAdoptedOrphans(greenThread bool)
 		let tracking = descendantTracking(schedulerOfThread())
 		if tracking == trackOff then return
 		if __Raw.compareExchange(tracking, offset: trackHostLockOffset, expected: unset, desired: set) != unset 'busy'
@@ -1961,7 +2110,7 @@ end 'foundReport'
 		let walk = walkNew(own)
 		if walkRoundBegin(walk) 'listed'
 			var unlisted = 0 as Count
-			let children = walkChildren(walk, pid: own, unlistedAddress: __Raw.addressOf(unlisted))
+			let children = walkChildren(walk, pid: own, greenThread: greenThread, unlistedAddress: __Raw.addressOf(unlisted))
 			for i in 0 upto idsCount(children) 'children'
 				let listed = idsAt(children, index: i, each: listedBytes)
 				let pid = __Raw.loadWord(listed, offset: listedPidOffset)
@@ -1975,37 +2124,50 @@ end 'foundReport'
 		spinUnlock(tracking, offset: trackHostLockOffset)
 	end 'reapAdoptedOrphans'
 
-	// descendantReaped takes a child that the runtime has waited for off the tracking's list of the children the process started: its id
-	// is free from then, and an orphan that takes it is no started child (reapAdoptedOrphans).
+	// runReaperHeld puts the reaper of a run that has started in the tracking's list of the reapers, where it stays until it is waited
+	// for (descendantReaped), its id its own until then: an end of the descendants passes through each (walkRound), since one that
+	// killed a live run's reaper would make that run's answer statusLost by timing, and one that a run let go exits once its tree has.
+	// Without the tracking no end of the descendants is made, and nothing is kept.
+	function runReaperHeld(pid Count)
+		let tracking = descendantTracking(schedulerOfThread())
+		if tracking == trackOff then return
+		spinLock(tracking, offset: trackHostLockOffset)
+		trackedPush(tracking, listOffset: trackReapersOffset, countOffset: trackReapersCountOffset, capacityOffset: trackReapersCapacityOffset, value: pid)
+		spinUnlock(tracking, offset: trackHostLockOffset)
+	end 'runReaperHeld'
+
+	// descendantReaped takes a child that the runtime has waited for off the tracking's lists of the children the process started and
+	// of the reapers: its id is free from then, and an orphan that takes it is no started child (reapAdoptedOrphans).
 	function descendantReaped(pid Count)
 		let tracking = descendantTracking(schedulerOfThread())
 		if tracking == trackOff then return
 		spinLock(tracking, offset: trackHostLockOffset)
-		let children = __Raw.loadWord(tracking, offset: trackHostOffset)
-		let count = __Raw.loadWord(tracking, offset: trackHostCountOffset)
-		for i in 0 upto count 'children'
-			if __Raw.loadWord(children, offset: entriesBytes(i, each: wordBytes)) == pid 'found'
-				let last = __Raw.wrappingSub(count, right: 1)
-				__Raw.storeWord(children, offset: entriesBytes(i, each: wordBytes), value: __Raw.loadWord(children, offset: entriesBytes(last, each: wordBytes)))
-				__Raw.storeWord(tracking, offset: trackHostCountOffset, value: last)
-				break 'children'
-			end 'found'
-		end 'children'
+		wordsRemove(__Raw.loadWord(tracking, offset: trackHostOffset), counted: tracking, countOffset: trackHostCountOffset, value: pid)
+		wordsRemove(__Raw.loadWord(tracking, offset: trackReapersOffset), counted: tracking, countOffset: trackReapersCountOffset, value: pid)
 		spinUnlock(tracking, offset: trackHostLockOffset)
 	end 'descendantReaped'
 
 	// pidOfName is the id that a name of /proc is, or 0 for a name that is not a number.
 	function pidOfName(name Count) returns Count
 		var pid = 0 as Count
-		var at = 0 as Count
-		while __Raw.loadByte(name, offset: at) != terminatorByte 'digits'
-			let byte = __Raw.loadByte(name, offset: at)
-			if not isDigit(byte) or at >= decimalDigitsMax then return 0
-			pid = decimalStep(pid, digit: byte)
-			at = at + 1
-		end 'digits'
+		if not decimalRead(name, valueAddress: __Raw.addressOf(pid)) then return 0
 		return pid
 	end 'pidOfName'
+
+	// decimalRead stores at an address the number that the zero-terminated decimal digits at another address write, and says whether
+	// the text was one to decimalDigitsMax digits and nothing else.
+	function decimalRead(text Count, valueAddress Count) returns bool
+		var value = 0 as Count
+		var at = 0 as Count
+		while __Raw.loadByte(text, offset: at) != terminatorByte 'digits'
+			let byte = __Raw.loadByte(text, offset: at)
+			if not isDigit(byte) or at >= decimalDigitsMax then return false
+			value = decimalStep(value, digit: byte)
+			at = at + 1
+		end 'digits'
+		__Raw.storeWord(valueAddress, offset: 0, value: value)
+		return at != 0
+	end 'decimalRead'
 
 	let decimalDigitsMax = 10 as Count
 
@@ -2054,18 +2216,20 @@ end 'foundReport'
 	// hostChildrenAdd adds to a list of candidates each child of the process of an id that the children file of one of its threads
 	// names, with what the child's stat says (candidateOfStat), and gives the list. A process or a thread that is gone has none; a
 	// directory or a file that could not be read otherwise is said at the address.
-	function hostChildrenAdd(pid Count, candidates Count, unlistedAddress Count) returns Count
+	function hostChildrenAdd(pid Count, candidates Count, greenThread bool, unlistedAddress Count) returns Count
 		let fd = procOpen("/proc/{pid}/task", flags: linuxOpenDirectory, unlistedAddress: unlistedAddress)
 		if failed(fd) then return candidates
+		endHold(greenThread, hold: testHoldChildrenOpened)
 		var list = candidates
 		let buffer = allocUncounted(directoryBufferBytes)
 		let text = allocUncounted(childrenFileBytes)
 		let stat = allocUncounted(statScratchBytes)
 		var listing = true
 		while listing 'batches'
+			// The directory of a process that has been waited for since its open lists nothing: the read answers ENOENT.
 			let filled = __Raw.syscall3(linuxSysGetdents64, arg1: fd, arg2: buffer, arg3: directoryBufferBytes)
 			if failed(filled) 'failed'
-				__Raw.storeWord(unlistedAddress, offset: 0, value: set)
+				unlistedUnlessGone(filled, unlistedAddress: unlistedAddress)
 				listing = false
 			end 'failed' else if filled == 0 'done'
 				listing = false
@@ -2692,10 +2856,35 @@ end 'foundReport'
 		return linked
 	end 'hostChildOf'
 
-	// confirmStopped has nothing to wait for: a stop is delivered as the process returns to user mode, after any fork it was in has made
-	// its child, which the next listing finds.
-	function confirmStopped(record Count, greenThread bool)
-	end 'confirmStopped'
+	// The states of a stopped process: stopped by a signal, and stopped by a tracer.
+	let stateStopped = 0x54 as Byte
+
+	let stateTraced = 0x74 as Byte
+
+	let stopLookBytes = statScratchBytes
+
+	// stopSettled is whether the process of a record has ended, by its identity, or reads stopped or ended by its stat, read into a
+	// buffer of stopLookBytes, or has a stat no look can read: a stat that names another process is read only where the record's has
+	// ended.
+	function stopSettled(record Count, look Count) returns bool
+		if hostEnded(record) then return true
+		let read = statRead(wordAt(record, offset: openPidOffset), scratch: look)
+		if failed(read) then return true
+		let state = statState(fieldAt(look, offset: detailsStatBytes), read: read)
+		return state == stateStopped or state == stateTraced or endedState(state)
+	end 'stopSettled'
+
+	// stoppedName reads the stat of the process of an id into a look of stopLookBytes, and says whether it read one, with where its
+	// name starts in the look and its length stored at the addresses.
+	function stoppedName(pid Count, look Count, startAddress Count, lengthAddress Count) returns bool
+		let read = statRead(pid, scratch: look)
+		if not statHas(read, wanted: statBitState) then return false
+		let close = __Raw.loadWord(fieldAt(look, offset: detailsStatBytes), offset: statCloseOffset)
+		let start = statNameStart(look, close: close)
+		__Raw.storeWord(startAddress, offset: 0, value: start)
+		__Raw.storeWord(lengthAddress, offset: 0, value: __Raw.wrappingSub(close, right: start))
+		return true
+	end 'stoppedName'
 
 	// statusValue is whether a line of a status's bytes starts with the key, and then stores the number after the key (and its
 	// blanks), which is the first of the line's numbers, at an address.
@@ -2704,10 +2893,7 @@ end 'foundReport'
 		let keyBytes = __Raw.stringBytes(key)
 		var line = 0 as Count
 		while line < length 'lines'
-			var stop = line
-			while stop < length and __Raw.loadByte(status, offset: stop) != hostnameLineFeed 'line'
-				stop = stop + 1
-			end 'line'
+			let stop = bytesStop(status, from: line, limit: length, sought: hostnameLineFeed)
 			if __Raw.wrappingSub(stop, right: line) > keyLength and bytesEqual(fieldAt(status, offset: line), other: keyBytes, count: keyLength) 'matched'
 				var at = __Raw.wrappingAdd(line, right: keyLength)
 				while at < stop and (__Raw.loadByte(status, offset: at) == spaceByte or __Raw.loadByte(status, offset: at) == tabByte) 'blanks'
@@ -2952,10 +3138,6 @@ end 'foundReport'
 
 	let stateZombie = 5 as Byte
 
-	// stopConfirmRounds is how many looks an end takes at a process it stopped before it lists the processes again: a process
-	// marked stopped can still be inside a fork, whose child the list would miss.
-	let stopConfirmRounds = 1000 as Count
-
 	// stopSignal is SIGSTOP, which an end stops each descendant it finds with: a stopped process starts no other.
 	let stopSignal = 17 as Count
 
@@ -2999,6 +3181,10 @@ end 'foundReport'
 	let shortInfoBytes = 64 as Count
 
 	let shortInfoStatusOffset = 12 as Count
+
+	let shortInfoCommOffset = 16 as Count
+
+	let shortInfoCommBytes = 16 as Count
 
 	// stateIn is the state of the process of an id, or 0 where no process has it, read into a buffer of at least shortInfoBytes that
 	// the caller gives: a caller that asks for many processes (the listing's refused arm, a stop's confirmation) reads them all into
@@ -3273,7 +3459,7 @@ end 'foundReport'
 		return false
 	end 'hostWalksChildren'
 
-	function hostChildrenAdd(pid Count, candidates Count, unlistedAddress Count) returns Count
+	function hostChildrenAdd(pid Count, candidates Count, greenThread bool, unlistedAddress Count) returns Count
 		panic("macOS gives no list of a process's children: its walks read the listing")
 	end 'hostChildrenAdd'
 
@@ -3496,7 +3682,7 @@ end 'foundReport'
 		return started
 	end 'orphanOfStarted'
 
-	function reapAdoptedOrphans()
+	function reapAdoptedOrphans(greenThread bool)
 	end 'reapAdoptedOrphans'
 
 	// hostSeal writes the tracking's variable as maxon's macOS arm does (mrt_darwin_descendants_track), whether a token armed it
@@ -3558,24 +3744,22 @@ end 'foundReport'
 		return size
 	end 'procArgsOf'
 
-	// confirmStopped waits until the process of a record that an end stopped reads stopped, or has ended, a bounded number of looks,
-	// and sends the stop again, by the record's identity, at every look that reads it running: macOS can answer a SIGSTOP as delivered
-	// and never apply it (one sent to a shell that is forking was measured so, and a second stop takes at once), and a stop is
-	// idempotent, so the resend touches nothing that took the first. Every look reads into one buffer, which is given back where the
-	// confirmation ends.
-	function confirmStopped(record Count, greenThread bool)
-		let pid = wordAt(record, offset: openPidOffset)
-		let info = allocUncounted(shortInfoBytes)
-		for _ in 0 upto stopConfirmRounds 'looks'
-			let state = stateIn(pid, info: info)
-			if state == 0 or state == stateStopped or state == stateZombie or signalOpen(record, number: stopSignal) == processSignalNotFound 'settled'
-				freeUncounted(info)
-				return
-			end 'settled'
-			descendantPause(greenThread)
-		end 'looks'
-		freeUncounted(info)
-	end 'confirmStopped'
+	let stopLookBytes = shortInfoBytes
+
+	// stopSettled is whether the process of a record reads stopped, ended or gone, read into a buffer of stopLookBytes.
+	function stopSettled(record Count, look Count) returns bool
+		let state = stateIn(wordAt(record, offset: openPidOffset), info: look)
+		return state == 0 or state == stateStopped or state == stateZombie
+	end 'stopSettled'
+
+	// stoppedName reads the short info of the process of an id into a look of stopLookBytes, and says whether it read one, with where
+	// its name (pbsi_comm) starts in the look and its length stored at the addresses.
+	function stoppedName(pid Count, look Count, startAddress Count, lengthAddress Count) returns bool
+		if stateIn(pid, info: look) == 0 then return false
+		__Raw.storeWord(startAddress, offset: 0, value: shortInfoCommOffset)
+		__Raw.storeWord(lengthAddress, offset: 0, value: cLengthWithin(fieldAt(look, offset: shortInfoCommOffset), most: shortInfoCommBytes))
+		return true
+	end 'stoppedName'
 
 	// adoptOrphan adds to the list, as memberAdopted does, a process whose parent is launchd where it is one that the process's
 	// descendants made: its parent was a child this process started (orphanOfStarted), or its environment holds the tracking's entry
@@ -3587,7 +3771,7 @@ end 'foundReport'
 		let member = memberOpen(pid, answerAddress: __Raw.addressOf(opened))
 		if member == noMember then return list
 		let linked = orphanOfStarted(tracking, member: member) or (carriesNeedle(tracking, pid: pid, buffer: args) and not hostEnded(member))
-		return memberAdopted(list, member: member, linked: linked, name: name, nameLength: nameLength, greenThread: greenThread)
+		return memberAdopted(list, member: member, linked: linked, passed: false, name: name, nameLength: nameLength, greenThread: greenThread)
 	end 'adoptOrphan'
 
 	// A process whose unique id is below the tracking's mark was forked before this process was: xnu's forkproc takes every unique id
@@ -3687,8 +3871,9 @@ end 'foundReport'
 	// adoptRound lists every process and adds to the list each live one whose parent the list holds, or whose parent is launchd
 	// and was a child the process started (orphanOfStarted) or whose environment holds the tracking's entry (carriesNeedle),
 	// stopped, its stop confirmed, and gives the list. Each is opened first and linked by its identity (adoptChild, adoptOrphan), and
-	// counted as examined by the walk of the end. A child of launchd that predates the tracking is none of them, and is not opened.
-	function adoptRound(tracking Count, walk Count, found Count, greenThread bool, unlistedAddress Count) returns Count
+	// counted as examined by the walk of the end, and one that had moved by its open is said at an address (adoptChild). A child of
+	// launchd that predates the tracking is none of them, and is not opened.
+	function adoptRound(tracking Count, walk Count, found Count, greenThread bool, unlistedAddress Count, movedAddress Count) returns Count
 		var count = 0 as Count
 		let block = allProcesses(__Raw.addressOf(count))
 		if block == 0 'unlisted'
@@ -3710,7 +3895,7 @@ end 'foundReport'
 			let parentRecord = foundRecordOfPid(list, pid: parent)
 			if parentRecord != noMember 'child'
 				walkNote(walk, pid: pid)
-				list = adoptChild(list, pid: pid, parent: parentRecord, name: name, nameLength: cLengthWithin(name, most: kinfoCommBytes), greenThread: greenThread, unlistedAddress: unlistedAddress)
+				list = adoptChild(list, pid: pid, parent: parentRecord, passed: false, name: name, nameLength: cLengthWithin(name, most: kinfoCommBytes), greenThread: greenThread, unlistedAddress: unlistedAddress, movedAddress: movedAddress)
 			end 'child' else if parent == launchdPid 'orphan'
 				var start = 0 as Count
 				let started = kinfoStart(info, startAddress: __Raw.addressOf(start))
@@ -3937,6 +4122,39 @@ end 'foundReport'
 
 	let heldBytes = 16 as Count
 
+	// The file of the system's console host in the system directory, the room its name takes after the directory's path and a
+	// separator, and CompareStringOrdinal's choice to ignore case and its answer of equal texts.
+	let consoleHostFile = "conhost.exe"
+
+	let consoleHostNameUnits = 16 as Count
+
+	let ordinalIgnoreCase = 1 as Count
+
+	let ordinalEqual = 2 as Count
+
+	// isConsoleHost is whether the process of a handle runs the system's console host, the conhost.exe of the system directory. A
+	// console that the system makes for a process (a hidden one, CREATE_NO_WINDOW) is served by such a host, which the start made the
+	// process's child, so a member of its job, and which ends with its last client: no process of a tree started it, so an end of the
+	// tree ends it and never names it. NtQueryInformationProcess's ProcessConsoleHostProcess is no test of it: a client's answer
+	// can carry the flag that a host's does.
+	function isConsoleHost(process Count) returns bool
+		let image = allocUncounted(imagePathUnits * wideUnitBytes)
+		let expected = allocUncounted((imagePathUnits + consoleHostNameUnits) * wideUnitBytes)
+		var imageUnits = imagePathUnits as Count
+		let systemUnits = dword(__Raw.callImport2("GetSystemDirectoryW", arg1: expected, arg2: imagePathUnits))
+		var host = false
+		if systemUnits != 0 and systemUnits < imagePathUnits and dword(__Raw.callImport4("QueryFullProcessImageNameW", arg1: process, arg2: 0, arg3: image, arg4: __Raw.addressOf(imageUnits))) != 0 'named'
+			storeUnit(expected, index: systemUnits, value: pathSeparator)
+			let nameAt = __Raw.wrappingAdd(expected, right: entriesBytes(__Raw.wrappingAdd(systemUnits, right: 1), each: wideUnitBytes))
+			let nameUnits = utf16FromUtf8(__Raw.stringBytes(consoleHostFile), byteLength: __Raw.stringLength(consoleHostFile), dst: nameAt)
+			let expectedUnits = __Raw.wrappingAdd(__Raw.wrappingAdd(systemUnits, right: 1), right: nameUnits)
+			host = dword(imageUnits) == expectedUnits and dword(__Raw.callImport5("CompareStringOrdinal", arg1: image, arg2: expectedUnits, arg3: expected, arg4: expectedUnits, arg5: ordinalIgnoreCase)) == ordinalEqual
+		end 'named'
+		freeUncounted(expected)
+		freeUncounted(image)
+		return host
+	end 'isConsoleHost'
+
 	// jobMembersEnded ends the members of a job by its list of ids, round after round, at most descendantEndBoundMs from its start:
 	// each listed id is opened, and a process that is in the job and has not exited (jobMemberRunning, asked of the handle that is
 	// acted on, so that an id another process took between the listing and the open is left) is held, then each held one is
@@ -3947,7 +4165,7 @@ end 'foundReport'
 	// refused for any reason but that its id names none any more is withheld: the job's end may still reach it, so the job is listed
 	// again for it, and one still listed and refused once the bound has passed, or once another member ran on, still runs. The job
 	// is listed again until a round finds none running or withheld, or one that ran on. This process is never ended. Where a list of
-	// found processes is given, the address of its word, the first round names each member it holds in it. It gives how many members
+	// found processes is given, the address of its word, the first round names in it each member it holds but a console host (isConsoleHost). It gives how many members
 	// still ran after the bound, a listing that failed counting one, since the members are then not known to have ended, and notes
 	// the first that ran on at an address (noteUnended).
 	function jobMembersEnded(job Count, foundAddress Count, refusedAddress Count, greenThread bool, unendedAddress Count) returns Count
@@ -3985,7 +4203,7 @@ end 'foundReport'
 					closeHandle(process)
 					continue 'members'
 				end 'over'
-				if first and room != 0 'named'
+				if first and room != 0 and not isConsoleHost(process) 'named'
 					var nameLength = 0 as Count
 					let name = imageName(process, room: room, lengthAddress: __Raw.addressOf(nameLength))
 					__Raw.storeWord(foundAddress, offset: 0, value: foundPush(__Raw.loadWord(foundAddress, offset: 0), pid: pid, name: name, nameLength: nameLength))

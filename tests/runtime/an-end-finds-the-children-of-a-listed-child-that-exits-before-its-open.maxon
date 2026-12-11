@@ -1,0 +1,142 @@
+// An end of the descendants finds what a listed child started when that child exits between its listing and its open: the child's
+// own children go to the nearest subreaper, this program, whose children the round has already listed, so the end lists again. The
+// test holds the end before each open of a listed child (testHoldListedOpen); at the first, the open of the one child this program
+// started, a detached shell with a sleeper of its own, it kills the shell and waits until the sleeper is this program's child, then
+// lets the end go. That round finds no new process, so an end that did not list again would leave the sleeper running. The end runs
+// on a green thread of its own while main answers the holds.
+// unsupported-targets: x64-windows, arm64-macos
+//> the end is complete: true
+//> the shell was ended at the first open: true
+//> its sleeper was this program's child then: true
+//> its sleeper is running: false
+
+let shellScript = "sleep 60 & wait"
+
+let holdLookNanos = 200000 as Count
+
+let settleNanos = 1000000 as Count
+
+let settleLooks = 5000 as Count
+
+let childrenRoom = 4096 as Count
+
+// The record that the end's green thread shares with main: what the end answered, and whether it has returned.
+let endAnswerOffset = 0 as Count
+
+let endDoneOffset = 8 as Count
+
+let endRecordBytes = 16 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let shell = spawnDetached(shellScript)
+	let sleeper = firstChild(shell)
+	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: testHoldListedOpen)
+	let record = alloc(endRecordBytes)
+	__Raw.storeWord(record, offset: endDoneOffset, value: unset)
+	let ender = greenSpawn(__Raw.codeAddress("endRunner"))
+	greenSetArgument(ender, index: 0, value: record)
+	greenReady(ender)
+	var shellEnded = false
+	var adopted = false
+	while __Raw.loadAcquire(record, offset: endDoneOffset) == unset 'holds'
+		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'running'
+			greenSleep(holdLookNanos)
+			continue 'holds'
+		end 'running'
+		if not shellEnded 'first'
+			_ = signalProcess(shell, signal: linuxSigkill)
+			awaitEnded(shell)
+			shellEnded = true
+			adopted = parentOf(sleeper) == osProcessId()
+		end 'first'
+		_ = __Raw.atomicAdd(scheduler, offset: schedTestHoldsOffset, value: __Raw.wrappingSub(0, right: testEndHeld))
+	end 'holds'
+	_ = greenAwait(ender)
+	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: 0)
+	print("the end is complete: {__Raw.loadWord(record, offset: endAnswerOffset) != endFailed}\n")
+	print("the shell was ended at the first open: {shellEnded}\n")
+	print("its sleeper was this program's child then: {adopted}\n")
+	let running = processRunning(sleeper)
+	print("its sleeper is running: {running}\n")
+	if running then _ = signalProcess(sleeper, signal: linuxSigkill)
+	free(record)
+	return 0
+end 'main'
+
+// endRunner ends the descendants of this program on its own green thread and says in the record what the end answered.
+function endRunner(g Count) returns Count
+	let record = greenArgument(g, index: 0)
+	let report = bytesNew()
+	__Raw.storeWord(record, offset: endAnswerOffset, value: osEndDescendants(report, capacity: 0))
+	dropBytes(report)
+	__Raw.storeRelease(record, offset: endDoneOffset, value: set)
+	return 0
+end 'endRunner'
+
+function dropBytes(array Count)
+	let data = __Raw.loadWord(array, offset: arrayDataOffset)
+	if data != 0 then free(data)
+	free(array)
+end 'dropBytes'
+
+// spawnDetached starts /bin/sh with a script as a detached child, its streams discarded, which no run holds, and gives its id.
+function spawnDetached(script String) returns Count
+	let argv = bytesNew()
+	token(argv, text: "sh")
+	token(argv, text: "-c")
+	token(argv, text: script)
+	let env = bytesNew()
+	let pid = subprocessSpawn(argv, argc: 3, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: spawnFlagDetach, stdinLength: 0)
+	dropBytes(env)
+	dropBytes(argv)
+	if pid == noHandle then panic("the shell did not start")
+	return pid
+end 'spawnDetached'
+
+function token(argv Count, text String)
+	bytesAppendStr(argv, text: text)
+	bytesInsert(argv, index: bytesLength(argv), value: 0 as Byte)
+end 'token'
+
+// firstChild waits until the process of an id has started a child, which its children file names, and gives the child's id.
+function firstChild(pid Count) returns Count
+	let buffer = alloc(childrenRoom)
+	for _ in 0 upto settleLooks 'looks'
+		let length = readSmallFile("/proc/{pid}/task/{pid}/children", buffer: buffer, room: childrenRoom)
+		var child = 0 as Count
+		if not failed(length) 'read'
+			var at = 0 as Count
+			while at < length and isDigit(__Raw.loadByte(buffer, offset: at)) 'digits'
+				child = decimalStep(child, digit: __Raw.loadByte(buffer, offset: at))
+				at = at + 1
+			end 'digits'
+		end 'read'
+		if child != 0 'started'
+			free(buffer)
+			return child
+		end 'started'
+		greenSleep(settleNanos)
+	end 'looks'
+	panic("the shell {pid} did not start its sleeper")
+end 'firstChild'
+
+// awaitEnded waits until the process of an id has ended, which has given its children to their new parent.
+function awaitEnded(pid Count)
+	for _ in 0 upto settleLooks 'looks'
+		if not processRunning(pid) then return
+		greenSleep(settleNanos)
+	end 'looks'
+	panic("the killed shell {pid} did not end")
+end 'awaitEnded'
+
+// parentOf is the id of the parent of the process of an id, as its stat gives it.
+function parentOf(pid Count) returns Count
+	let scratch = alloc(statScratchBytes)
+	let numbers = fieldAt(scratch, offset: detailsStatBytes)
+	let read = statRead(pid, scratch: scratch)
+	if not statHas(read, wanted: statBitParent) then panic("the stat of {pid} gave no parent")
+	let parent = __Raw.loadWord(numbers, offset: statParentOffset)
+	free(scratch)
+	return parent
+end 'parentOf'

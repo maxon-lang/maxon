@@ -897,7 +897,7 @@
   and not the times, and the most committed memory (Windows' `PeakPagefileUsage`) is given only on Windows: Linux and macOS keep no
   such figure of a child that has ended, so it is `unsupported` there. `MxCollectedOutput.usage` and `StreamingSubprocess.usage()` give what the reap of the child measured (`wait4`, whose
   `ru_maxrss` is in KiB on Linux and in bytes on macOS; Linux's resident figures are approximate where the kernel counts pages per processor and gathers them lazily (measured: that `ru_maxrss` read 49.9 MiB for a child that held 50.2 MiB in 1 of 600 runs, and the resident memory of `Process.list`, which reads the `rss` of `/proc/<pid>/stat`, read 0 for the listing's own live process in 1 of 300 runs, where the details of a process read the sum that `VmRSS` of `/proc/<pid>/status` gives and never read 0 in 800 runs); `GetProcessTimes` and `PeakWorkingSetSize` on Windows), converted to
-  bytes and nanoseconds: for a streaming child it is known once `wait`, `pollExit` or `pollTermination` has reaped it, and every
+  bytes and nanoseconds: for a streaming child it is known once `wait`, `pollExit` or `pollTermination` has taken its status, and every
   figure is `unsupported` before that, after `release()`, and where the system gave none. The interpreter halts on the rows, so
   a program that asks is `// native-only`.
 - **`Process.list()` and `Process.entry(pid)` are minimaxon's, additions beyond maxon, which cannot list the processes of the host.**
@@ -963,7 +963,7 @@
   opened as the child starts, while nothing has reaped it, so its id is the child's own, and closed by `release()`): `details()`,
   `hasEnded()` and `waitExit(deadline)` read and wait through it, with `MxWaitDeadline` as the deadline, and `waitExit` gives the
   child's own exit code on every host (the one `wait` reports, 128 plus the signal for a child that a signal ended), after the process
-  has ended, from the child's own `wait()`, which reaps it. All three throw `ProcessError.notFound` once the child is released, and a second
+  has ended, from the child's own `wait()`, which takes its status. All three throw `ProcessError.notFound` once the child is released, and a second
   `release()` is as safe as it was. A child that cannot be opened ends the spawn (`spawnFailed`) through `release()` after `endTree()`.
   `wait`, `pollExit`, `pollTermination`, `endTree`, `usage` and `release` are as they were. The child holds the open process as a
   word, as it holds its runtime handle (`handle`, the word of the runtime's table for the child, its pipes and its process), both ended
@@ -1303,9 +1303,10 @@
   answer `0`; on Linux and macOS a tree whose root has ended can no longer be found (`-1`). **What the POSIX end covers when a live
   root's middle process has exited** (root, then a middle process that exited, then its child re-parented to init or launchd): the
   members of a process group that the root leads are ended with its group kill, and a process that is in no such group is not linked
-  (its parent is 1) and is left; a cheap improvement would be to record the processes of the tree, with their identities, as the
-  end finds them, which is the tree of a run's child only (`PR_SET_CHILD_SUBREAPER` makes orphans the caller's own children, never
-  another process's, and a cgroup is out of scope), and it is not built. The windows that remain are the host's: a kill by id where
+  (its parent is 1) and is left, because the host keeps no record of a process's tree beyond its parents and this end has no
+  reaper to hold it (a cgroup is out of scope). The tree of a run's child is not this one: a run on Linux has a reaper, the
+  subreaper that every process of the run's tree descends from whatever became of its parents (the run's tree, below). The
+  windows that remain are the host's: a kill by id where
   Linux has no pidfd and on macOS (microseconds after the identity was read, the counter of ids having to wrap in them), and the
   group's kill of the root's own id. On Windows it is the sweep (`sweepEnd`; the tree of a run's child is its outer job instead,
   below): every process that descends from the root by the parent id and the creation times is opened, then ended, newest first,
@@ -2096,12 +2097,18 @@
   started it is its debugger and receives its debug events (`DebugPort`, which waits for them on the machine that the thread's
   `MachinePin` holds, so that a program pins before its first wait and keeps to its machine from the spawn to the pin), as maxon's one
   translation of the flag word does for both spawn rows. The other systems refuse the flag traced, as a spawn that fails with Win32's 50
-  (not supported). An input that is held open (kind 4)
+  (not supported). **The runtime decides the console of every Windows child it creates** (`createChild`, the debugger's debuggee
+  included): the child shares this program's console, unless the flag hidden window asks for one of its own, and a child of a
+  program that has no console (`GetConsoleCP` gives 0, read at each start: a service, a GUI program, an agent's tool) always gets
+  one of its own; such a console is made with `CREATE_NO_WINDOW` and has no window to show, and the console programs the child starts
+  share it. Maxon, as Go, Rust and .NET do, gives a child of a program with no console none, so the system opens a window for it
+  and for each console program it starts. An input that is held open (kind 4)
   is a pipe that the run keeps open and never writes, and closes once the child has exited. A spawn with the flag detach
   (`subprocessDetach` is the same entry, as it is in maxon's lowering) starts a child that nothing waits for, its streams none,
   discarded, inherited or files (a piped one is refused), and answers its process id, -1 for a spawn that failed and -2 where the
   job this program runs in does not allow the breakaway (`SubprocessError.detachRefused`, with Win32's 5 recorded): on Windows
-  the child is created suspended with `DETACHED_PROCESS` and `CREATE_BREAKAWAY_FROM_JOB`, put in a job of its own named
+  the child is created suspended with `CREATE_NO_WINDOW` (a console of its own that has no window to show, where maxon's
+  `DETACHED_PROCESS` leaves it none, so that each console program it starts opens a window) and `CREATE_BREAKAWAY_FROM_JOB`, put in a job of its own named
   `Local\maxon-tree-<pid>` (it allows breakaway and ends nothing; the child holds a handle of it, which keeps the name while it
   lives) and resumed, inside the outer job of each run whose tree this program is of (below), and no job of its own run watches
   it, on Linux it calls `setsid`
@@ -2122,18 +2129,50 @@
   its handle says that it has ended, so the handle opened before the end is what says it has. `treeNotEnded` is what a member still
   running after that bound makes it, a member that refuses its open and is still listed then (as `Process.endDescendants`, which
   does not end its own job, counts it too), a list that the system would not give, or a job that still counts a process five seconds
-  after the end. No message of the job is read: Windows does not promise to deliver them, and the tree is what the job holds. On
-  Linux and macOS the tree is the child's process group (the child leads one of its own) and what descends by parent from a member
-  of the group, a descendant that leads a session of its own (`setsid`) excepted: a detached start leaves it. **This is a host
-  difference**: on Windows a detached start that a process of a run's tree makes leads a job of its own, named
-  `Local\maxon-tree-<pid>` for its id and held open by the process, which keeps it out of every walk of a tree by parent
-  (`killTree`), and it stays in the run's outer job and ends with the run's tree, its deadline and `endTree`, as
-  `Process.endDescendants` ends a detached descendant; a detach leaves every run of the program that starts it, and outlives that
-  program. A process that leads a
-  group of its own and is no session leader is ended with the tree on both. A child that no wait has taken keeps its id (a zombie
-  holds it), so the end by the group is its own; once the child has been waited for, its id is free as soon as no member of the group
-  holds it, and where a process has it the end does nothing by it (the group is gone: `reapedIdTaken`), the microseconds between that
-  look and a signal being the host's window. A POSIX child that a signal ended is `signalled` (the code is the
+  after the end. No message of the job is read: Windows does not promise to deliver them, and the tree is what the job holds.
+  **One rule gives the tree of a run on every host: every process the child starts, and every process they start, at any depth,
+  whatever became of their parents; a detach made by a process inside the tree belongs to it, and a program's own `runDetached`
+  belongs to none of its runs** (it leaves every run of the program that starts it, and outlives that program). Windows holds it by
+  the job: a detached start that a process of a run's tree makes leads a job of its own, named `Local\maxon-tree-<pid>` for its id
+  and held open by the process, which keeps it out of every walk of a tree by parent (`killTree`), and it stays in the run's outer
+  job and ends with the run's tree, its deadline and `endTree`, as `Process.endDescendants` ends a detached descendant. **On Linux
+  a run has a reaper**: the program's image started again from the clone child that the launch makes (an `execve` of
+  `/proc/self/exe`), which sets `PR_SET_CHILD_SUBREAPER`, starts the child as the launch did (the child leads a group of its own),
+  and watches the program's pidfd, so that it exits when the program ends and leaves the tree running. Every process the child
+  starts is a descendant of the reaper whatever became of its parents, and an end walks down from the reaper (the children of each
+  member, `/proc/<pid>/task/<tid>/children`, as `Process.endDescendants` walks), opens each member by its pidfd and start time, and
+  stops, kills and waits for it through that identity; no signal goes by a group id, so a grandchild that leads a group or a session
+  of its own and whose parent has exited, a detach made inside the tree, a nested run's child and a process whose parent ended
+  before the end began are all ended. The reaper is never an end's victim (`Process.endDescendants` ends what is below the reaper
+  of each run of the program and leaves the reaper); the reaper of another program's run that an end reaches is ended with the
+  tree, and no end answers a reaper, since whether one is still there when an end looks depends on when it saw its program end
+  (it exits then). An end that finds a listed process gone by its open, or no longer the child of a member, lists again, since what
+  that process started has gone to the nearest subreaper above it. The reaper reaps every child that is not the run's at once and pins the
+  run's child with `waitid` and `WNOWAIT`, so that its id cannot be taken while it is signalled; it relays the child's id and exec
+  errno first, then its status and rusage, over one `SOCK_SEQPACKET` pair. Whether the run has read the child's status decides how
+  it is released. A run that has (the end of `Subprocess.run` and the other collecting runs, `StreamingSubprocess.release()` after
+  its `wait` or a poll that saw the end) shuts its end of the pair for writing; the reaper reaps the child, answers with a record
+  that says whether it has a child left, and exits at once where it has none, which the program waits for. So when the call that
+  lets go of a waited run returns, its child is reaped; if it left no descendant running, no process of the run remains. A run
+  released before (`release()` of a child that still runs) closes its end, and the reaper reaps the child when it ends. The
+  run's child is a child of the reaper, not of the program: `getppid`, `/proc` and `ps` name the reaper (`maxon-reaper`, set by
+  `PR_SET_NAME`), a run costs one process more, and the child's `PR_SET_PDEATHSIG` fires when the program ends. The program is no
+  subreaper for its runs, and its own waits are unchanged. The reaper exits once the run is released and has no child left, so a
+  program that makes many runs keeps no process for a run whose tree is gone. A reaper ended from outside before it relayed the
+  child's status makes the run's answer `statusLost`, deterministically (the order of the relay's records decides), and an end of
+  such a run reaches only what descends from the child; one ended after it relayed the status leaves the run's answer as it was,
+  and the child is reaped by the next subreaper (or init), not by the release. The reaper is the same executable: the argument its start passes first is
+  reserved (a string that begins with the control byte 0x01; a program started with it and without both of the reaper's descriptors open
+  exits with 127 and a message that names it), the launch needs `/proc` mounted, and a start whose reaper cannot be started fails
+  as `spawnFailed` with a reason that names `/proc/self/exe` and the error number, never as a program not found. **On macOS** the
+  tree is the child's process group (the child leads one of its own) and what descends by parent from a member of a group the end
+  reaches, each member opened by its unique id and ended through it; a session leader (`setsid`, a detached start) is ended like
+  any other member, so a detach made inside the tree ends while its parent lives. **A limit of macOS**, which has no subreaper for
+  it: a process whose parent ended before the end began, and that is in none of the groups the end reaches, is left (`launchd`
+  adopted it), a grandchild that leads a group of its own and a detach among them. A child that no wait has taken keeps its id (a
+  zombie holds it), so on macOS the end by the group is its own; once the child has been waited for, its id is free as soon as no
+  member of the group holds it, and where a process has it the end does nothing by it (the group is gone: `reapedIdTaken`), the
+  microseconds between that look and a signal being the host's window. A POSIX child that a signal ended is `signalled` (the code is the
   signal's number) in a result, whose record keeps the raw wait status, while `Subprocess.run` goes on giving 128 plus the signal;
   a child whose tree was killed and that the kill ended reports the kill's code (1). `Subprocess.run`'s deadline ends the tree too.
   `subprocessReleaseHandle` closes the handles of a child that no wait took and leaves it running, as maxon's does; on Linux and macOS the event
@@ -2208,8 +2247,9 @@
   (`StreamingErrorOutput`: `pipe`, `ontoOutput`, `inherit`) are minimaxon's, an addition beyond maxon: a stream that is not a pipe
   cannot be taken (`takeStdout`, `takeStderr` throw `ioFailed` naming where it goes), reads as at its end, and `ChildPump` leaves it
   unread. A status that went to another process (`statusLost`, `reapedElsewhere`) is
-  declared and never given: only this program waits for its children, and maxon gives them only where its own debugger or test
-  harness reaps a child, which nothing of its library or spec tests does (they name them only in arms of a match). `subprocessKill` and
+  given only for a Linux run whose reaper was ended from outside before it relayed the child's status (the status went to the next
+  subreaper), where maxon gives them only where its own debugger or test harness reaps a child, which nothing of its library or
+  spec tests does (they name them only in arms of a match); the program waits for no other child's status. `subprocessKill` and
   `subprocessSendSignal` stay absent as built-ins, as in maxon, whose compiler does not provide them and whose library and spec tests
   call neither, and the bare `subp*` names stay unprovided; what ends or signals a process of any id is the rows `processSignal` and
   `processEndTree` below (`ProcessHandle.signal`, `kill` and `killTree`, which the library gives, a departure from maxon, which has

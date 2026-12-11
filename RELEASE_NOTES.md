@@ -195,6 +195,33 @@ release's version as its heading when the release is cut.
   last name, and an extension is never read from a name's leading dot.
   Fix: write a portable path with `/`, or pass it through `FilePath.fromSlash`; rename a file or a directory whose name holds
   a `\` meant as a separator.
+- On Linux and macOS a deadline and `StreamingSubprocess.endTree()` end a process that a process of the run's tree started
+  with `runDetached()`, and what that process starts, where they left it. A run's tree is every process its child starts, and
+  theirs, at any depth, whatever became of their parents, on every host, and a detach made inside it belongs to it, as on
+  Windows. On Linux the detach is ended also once its parent has exited; on macOS only while its parent lives. A program's own
+  `runDetached()` belongs to none of its runs, and a deadline and `endTree()` still leave it.
+  Fix: start a process that is to outlive a run's deadline from a program outside that run, not from a process of its tree.
+- On Linux a deadline and `StreamingSubprocess.endTree()` end a process of the run's tree whose parent had ended, where they
+  left it: a grandchild that leads a group of its own, and the child of a nested run that the run's child made. Each Linux run
+  has a reaper that every process of its tree descends from, so none escapes by losing its parent; macOS still leaves a
+  process whose parent ended before the end began and that is in none of the groups the end reaches.
+  Fix: start a process that is to outlive a run's deadline from a program outside that run, not from a process of its tree.
+- On Linux a run's child is a child of the run's reaper, not of the program: its `getppid`, its `/proc/<pid>/stat` and
+  `status`, `ps`, and the `parent` of its `Process.list()` entry name a process of the runtime called `maxon-reaper`, one more
+  process for each run until the run is released and its tree has ended. The child's `PR_SET_PDEATHSIG` fires when the
+  program ends, since the reaper ends with it. A start also needs `/proc` mounted, which the reaper's start reads, and fails
+  with `spawnFailed` naming `/proc/self/exe` where it is not. A `StreamingSubprocess` child that `wait()` has waited for is
+  reaped by `release()`, not by the wait: until the release its id is still its own, and a signal sent by that id alone
+  (`stopProcess`, `continueProcess`, another program's `kill`) reaches it and succeeds.
+  Fix: hand the child the program's id explicitly (an argument or a variable of its environment) where it read its parent's;
+  mount `/proc`; release a waited child before relying on its id naming no process.
+- On Windows a child of a program that has no console (a service, a GUI program, an agent's tool), started by `Subprocess.run`,
+  `Configuration.run`, `StreamingSubprocess` or `runDetached()`, gets a console of its own that has no window to show, which the
+  console programs it starts share, where it got a new console whose window the system opened. A detached child gets such a
+  console whether or not the program has one, where it had none (`DETACHED_PROCESS`), so each console program it started
+  opened a window. A child of a program that has a console shares it, as before, unless `windowsHideWindow` is set.
+  `Process.endDescendants()` ends the console host (`conhost.exe`) of such a console with its client and no longer answers it.
+  Fix: none needed; no option starts a child with a window of its own.
 
 ### Fixed
 

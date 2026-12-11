@@ -1,0 +1,372 @@
+// A Linux run's reaper: the program's own image, exec'd again by the run's launch (linux_subprocess.maxon) with the reserved
+// marker as its first argument, which starts the run's child and serves it until the program lets the run go. It is the child
+// subreaper of the run's tree, so every process the child starts, at any depth, whatever became of its parent, descends from it,
+// and an end of the run walks from it (subprocess.maxon: endTree). Its whole work is to pin, reap, relay and exit, as tini's and
+// containerd-shim's subreapers do: it relays the child's id and the errno of its exec (a START record), then the child's status and
+// usage read with WNOWAIT (a STATUS record), which leaves the child a zombie that keeps its id until the program lets the run go
+// by ending its side of the relay, and it reaps every other child at once. Once let go it reaps the child as soon as it has ended
+// and says so (a REAPED record), with whether it has a child left. It exits when the program ends, leaving the tree running, and
+// once it is let go and has no child left.
+//
+// It runs before the scheduler, the hash state or anything main would start exists, on the main thread alone: raw system calls and
+// allocUncounted only.
+
+#if os(Linux)
+	// The reaper's argument vector: its name, the marker, the decimal numbers of its end of the relay and of the program's pidfd, the
+	// child's program, then the child's own vector, which may be empty.
+	let reaperMarkerIndex = 1 as Count
+
+	let reaperRelayIndex = 2 as Count
+
+	let reaperPidfdIndex = 3 as Count
+
+	let reaperPathIndex = 4 as Count
+
+	let reaperVectorIndex = 5 as Count
+
+	// The marker's first byte is a control byte that no typed argument holds; the name after it is the reaper's own (runtime/README.md).
+	let reaperMarkByte = 0x01 as Byte
+
+	let reaperName = "maxon-reaper"
+
+	// The exit of a binary given the marker without the two fds of a run, with one fixed message: no fallback to a normal start.
+	let reaperRefusedMessage = "maxon-reaper: the reserved first argument of a Linux run's reaper was given without the run's two fds; a program is never started with it\n"
+
+	let reaperRefusedExitCode = 127 as Count
+
+	// The relay's records, one SEQPACKET message each, from the reaper to the program: START is the child's id and the errno of its exec
+	// (0 once it executed), STATUS the child's wait status, encoded as wait4 encodes it, then the struct rusage that waitid filled,
+	// REAPED whether the reaper has no child left once it has reaped the child, set or unset. The run reads each by its length.
+	let relayStartBytes = 16 as Count
+
+	let relayReapedBytes = 8 as Count
+
+	let relayStatusRusageOffset = 8 as Count
+
+	let relayStatusBytes = (relayStatusRusageOffset + linuxRusageBytes) as Count
+
+	let relayErrnoOffset = 8 as Count
+
+	// The reaper's poll: the program's pidfd, the relay, the signalfd of SIGCHLD, a struct pollfd each.
+	let reaperPollProgram = 0 as Count
+
+	let reaperPollRelay = 1 as Count
+
+	let reaperPollSignals = 2 as Count
+
+	let reaperPollCount = 3 as Count
+
+	let unpolledFd = 0xFFFFFFFFFFFFFFFF as Count
+
+	let sigchldMaskBit = 0x10000 as Count
+
+	// The wait status of a child that exited holds its code above waitExitShift; one that a signal ended holds the signal, with the
+	// core bit where it dumped.
+	let waitCoreBit = 0x80 as Count
+
+	let childrenPath = "/proc/thread-self/children"
+
+	let ownFdsPath = "/proc/self/fd"
+
+	// reaperAtStart serves the run of a process started as a run's reaper, and never returns; any other process goes on.
+	function reaperAtStart()
+		if startWord(0) <= reaperMarkerIndex or not isReaperMarker(startWord(1 + reaperMarkerIndex)) then return
+		serveRun()
+	end 'reaperAtStart'
+
+	// isReaperMarker is whether the zero-terminated argument at an address is the marker.
+	function isReaperMarker(argument Count) returns bool
+		if __Raw.loadByte(argument, offset: 0) != reaperMarkByte then return false
+		let length = __Raw.stringLength(reaperName)
+		if not bytesEqual(__Raw.wrappingAdd(argument, right: 1), other: __Raw.stringBytes(reaperName), count: length) then return false
+		return __Raw.loadByte(argument, offset: __Raw.wrappingAdd(length, right: 1)) == terminatorByte
+	end 'isReaperMarker'
+
+	// The bytes of a process's arguments that runReaperOf reads: room for a reaper's name and the marker, each with its terminator.
+	let reaperArgumentsBytes = 64 as Count
+
+	// runReaperOf is whether the process of an id is a run's reaper, of this program or any other: its first argument is the marker,
+	// which no other process is started with (a binary given it without a run's fds exits at once: refuseReaper).
+	function runReaperOf(pid Count) returns bool
+		let buffer = __Raw.frameBuffer(reaperArgumentsBytes)
+		let length = readSmallFile("/proc/{pid}/cmdline", buffer: buffer, room: reaperArgumentsBytes)
+		if failed(length) then return false
+		let at = bytesStop(buffer, from: 0, limit: length, sought: terminatorByte)
+		let markerEnd = __Raw.wrappingAdd(at, right: __Raw.wrappingAdd(__Raw.stringLength(reaperName), right: 2))
+		if markerEnd >= length then return false
+		return isReaperMarker(__Raw.wrappingAdd(buffer, right: __Raw.wrappingAdd(at, right: 1)))
+	end 'runReaperOf'
+
+	// decimalArgument is the fd that the decimal digits of an argument name, or noFd.
+	function decimalArgument(argument Count) returns Count
+		var fd = noFd
+		if not decimalRead(argument, valueAddress: __Raw.addressOf(fd)) then return noFd
+		return fd
+	end 'decimalArgument'
+
+	// serveRun is the reaper's life: it checks the two fds it was given, names itself, becomes the subreaper of what it starts, starts
+	// the child, relays START, gives up every fd it inherited from the program but its three, and serves the run (reaperLoop).
+	function serveRun()
+		if startWord(0) < reaperVectorIndex then refuseReaper()
+		let relay = decimalArgument(startWord(1 + reaperRelayIndex))
+		let program = decimalArgument(startWord(1 + reaperPidfdIndex))
+		if not fdOpen(relay) or not fdOpen(program) then refuseReaper()
+		let run = allocUncounted(runRecordBytes)
+		__Raw.storeWord(run, offset: runSessionOffset, value: unset)
+		nameReaper(run)
+		_ = __Raw.syscall3(linuxSysFcntl, arg1: relay, arg2: linuxFcntlSetDescriptorFlags, arg3: linuxFdCloseOnExec)
+		_ = __Raw.syscall3(linuxSysFcntl, arg1: program, arg2: linuxFcntlSetDescriptorFlags, arg3: linuxFdCloseOnExec)
+		_ = __Raw.syscall2(linuxSysPrctl, arg1: prSetChildSubreaper, arg2: 1)
+		let child = startReaped(run, relay: relay)
+		blockChildSignals(run)
+		quietOwnFds(run, relay: relay, program: program)
+		let signals = __Raw.syscall4(linuxSysSignalfd4, arg1: noFd, arg2: fieldAt(run, offset: runAllSignalsOffset), arg3: linuxSignalMaskBytes, arg4: linuxOpenCloseOnExec or linuxOpenNonblock)
+		if failed(signals) then exitProcess(reaperRefusedExitCode)
+		reaperLoop(run, child: child, relay: relay, program: program, signals: signals)
+	end 'serveRun'
+
+	// refuseReaper ends a binary given the marker without the arguments of a run's reaper.
+	function refuseReaper()
+		writeHandleBytes(stderrFd, data: __Raw.stringBytes(reaperRefusedMessage), length: __Raw.stringLength(reaperRefusedMessage))
+		exitProcess(reaperRefusedExitCode)
+	end 'refuseReaper'
+
+	// fdOpen is whether an fd is open in this process.
+	function fdOpen(fd Count) returns bool
+		return fd != noFd and not failed(__Raw.syscall2(linuxSysFcntl, arg1: fd, arg2: linuxFcntlGetDescriptorFlags))
+	end 'fdOpen'
+
+	// nameReaper gives the reaper its name, which ps and /proc show: an image exec'd from /proc/self/exe is otherwise named "exe".
+	function nameReaper(run Count)
+		let name = fieldAt(run, offset: runRelayRecordOffset)
+		let length = __Raw.stringLength(reaperName)
+		copyBytes(__Raw.stringBytes(reaperName), target: name, count: length)
+		__Raw.storeByte(name, offset: length, value: terminatorByte)
+		_ = __Raw.syscall2(linuxSysPrctl, arg1: linuxPrSetName, arg2: name)
+	end 'nameReaper'
+
+	// startReaped starts the child with the run's launch (cloneExec, whose child is execChild's reaped form), learns from its status
+	// pipe whether it executed, and relays START; a child that did not is reaped, and the reaper exits after relaying its errno.
+	function startReaped(run Count, relay Count) returns Count
+		__Raw.storeWord(run, offset: runLaunchKindOffset, value: launchReaped)
+		let status = fieldAt(run, offset: runStatusPipeOffset)
+		let made = __Raw.syscall2(linuxSysPipe2, arg1: status, arg2: linuxOpenCloseOnExec)
+		if failed(made) then relayStartAndExit(run, relay: relay, pid: 0, errno: errnoOf(made))
+		prepareClone(run)
+		let vector = __Raw.wrappingAdd(processStart(), right: wordsBytes(1 + reaperVectorIndex))
+		let pid = cloneExec(run, path: startWord(1 + reaperPathIndex), vector: vector, directory: noDirectory, envp: environment(), writers: noForkLock)
+		closeFd(pipeFd(status, writeEnd: true))
+		if failed(pid) 'unstarted'
+			closeFd(pipeFd(status, writeEnd: false))
+			relayStartAndExit(run, relay: relay, pid: 0, errno: errnoOf(pid))
+		end 'unstarted'
+		let unexecuted = execErrno(run)
+		if unexecuted != 0 'unexecuted'
+			_ = reaped(pid, options: noWaitOptions)
+			relayStartAndExit(run, relay: relay, pid: pid, errno: unexecuted)
+		end 'unexecuted'
+		relayStart(run, relay: relay, pid: pid, errno: 0)
+		return pid
+	end 'startReaped'
+
+	function relayStart(run Count, relay Count, pid Count, errno Count)
+		let record = fieldAt(run, offset: runRelayRecordOffset)
+		__Raw.storeWord(record, offset: 0, value: pid)
+		__Raw.storeWord(record, offset: relayErrnoOffset, value: errno)
+		relaySend(relay, record: record, length: relayStartBytes)
+	end 'relayStart'
+
+	function relayStartAndExit(run Count, relay Count, pid Count, errno Count)
+		relayStart(run, relay: relay, pid: pid, errno: errno)
+		exitProcess(0)
+	end 'relayStartAndExit'
+
+	// relaySend sends a record to the program; a program that has closed its end has let the run go, and a send to it fails with
+	// EPIPE and no signal.
+	function relaySend(relay Count, record Count, length Count)
+		while true 'send'
+			let sent = __Raw.syscall6(linuxSysSendto, arg1: relay, arg2: record, arg3: length, arg4: linuxMsgNosignal, arg5: 0, arg6: 0)
+			if not interrupted(sent) then return
+		end 'send'
+	end 'relaySend'
+
+	// blockChildSignals blocks SIGCHLD, which the signalfd then reads, once the child has started with the mask the reaper inherited.
+	function blockChildSignals(run Count)
+		let mask = fieldAt(run, offset: runAllSignalsOffset)
+		__Raw.storeWord(mask, offset: 0, value: sigchldMaskBit)
+		_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigBlock, arg2: mask, arg3: 0, arg4: linuxSignalMaskBytes)
+	end 'blockChildSignals'
+
+	// quietOwnFds gives up every fd the reaper holds of the program's but the relay and the program's pidfd: its standard streams, the
+	// child's, become the null device (never left closed, so that no later fd takes their numbers), and every other is closed, so that
+	// the reaper holds no other run's pipe and no file a run of it would find busy. close_range is Linux 5.9's and the floor is 5.3.
+	function quietOwnFds(run Count, relay Count, program Count)
+		let null = openNullDevice()
+		if not failed(null) 'null'
+			for stream in 0 upto standardStreams 'streams'
+				if null != stream then _ = __Raw.syscall3(linuxSysDup3, arg1: null, arg2: stream, arg3: noFlags)
+			end 'streams'
+			if null >= standardStreams then closeFd(null)
+		end 'null'
+		let directory = openPath(ownFdsPath, flags: linuxOpenDirectory, mode: 0)
+		if failed(directory) then return
+		let buffer = allocUncounted(directoryBufferBytes)
+		var listing = true
+		while listing 'batches'
+			let filled = __Raw.syscall3(linuxSysGetdents64, arg1: directory, arg2: buffer, arg3: directoryBufferBytes)
+			if filled <= 0 'done'
+				listing = false
+			end 'done' else 'batch'
+				var at = 0 as Count
+				while at < filled 'records'
+					let record = __Raw.wrappingAdd(buffer, right: at)
+					let fd = decimalArgument(__Raw.wrappingAdd(record, right: linuxDirentNameOffset))
+					if fd != noFd and fd >= standardStreams and fd != relay and fd != program and fd != directory then closeFd(fd)
+					at = __Raw.wrappingAdd(at, right: __Raw.loadWord16(record, offset: linuxDirentLengthOffset))
+				end 'records'
+			end 'batch'
+		end 'batches'
+		freeUncounted(buffer)
+		closeFd(directory)
+	end 'quietOwnFds'
+
+	// reaperLoop serves the run until the program ends, or until it has let the run go and the reaper has no child left. Each wake
+	// takes the child's status where it has ended (STATUS, once), reaps every other child, and reaps the child once the run is let go,
+	// then says REAPED with whether it has a child left: REAPED comes after that count, since a run that read STATUS waits for REAPED,
+	// and then for the reaper's exit where it has none, so that no process of the run remains when its release returns.
+	function reaperLoop(run Count, child Count, relay Count, program Count, signals Count)
+		let polls = allocUncounted(reaperPollCount * linuxPollFdBytes)
+		pollSet(polls, index: reaperPollProgram, fd: program)
+		pollSet(polls, index: reaperPollRelay, fd: relay)
+		pollSet(polls, index: reaperPollSignals, fd: signals)
+		let scratch = fieldAt(run, offset: runRelayRecordOffset)
+		var released = false
+		var pinned = child
+		var relayed = false
+		while true 'serve'
+			if not relayed and childStatusRelayed(scratch, relay: relay, child: child) then relayed = true
+			var reapedNow = false
+			if released and relayed and pinned != 0 'reap'
+				_ = reaped(pinned, options: noWaitOptions)
+				pinned = 0
+				reapedNow = true
+			end 'reap'
+			let others = reapOthers(pinned)
+			if reapedNow then relayReaped(scratch, relay: relay, childless: others == 0)
+			if released and pinned == 0 and others == 0 then exitProcess(0)
+			let ready = __Raw.syscall5(linuxSysPpoll, arg1: polls, arg2: reaperPollCount, arg3: noTimeout, arg4: 0, arg5: linuxSignalMaskBytes)
+			if not failed(ready) 'woken'
+				if pollAnswered(polls, index: reaperPollProgram) then exitProcess(0)
+				if pollAnswered(polls, index: reaperPollSignals) then drainSignals(signals, buffer: scratch)
+				if pollAnswered(polls, index: reaperPollRelay) and relayClosed(relay, buffer: scratch) 'released'
+					released = true
+					pollSet(polls, index: reaperPollRelay, fd: unpolledFd)
+				end 'released'
+			end 'woken'
+		end 'serve'
+	end 'reaperLoop'
+
+	function pollSet(polls Count, index Count, fd Count)
+		let poll = pollAt(polls, index: index)
+		__Raw.storeWord32(poll, offset: 0, value: fd)
+		__Raw.storeWord16(poll, offset: linuxPollFdEventsOffset, value: linuxPollIn)
+		__Raw.storeWord16(poll, offset: linuxPollFdReventsOffset, value: 0)
+	end 'pollSet'
+
+	function pollAnswered(polls Count, index Count) returns bool
+		return __Raw.loadWord16(pollAt(polls, index: index), offset: linuxPollFdReventsOffset) != 0
+	end 'pollAnswered'
+
+	function pollAt(polls Count, index Count) returns Count
+		return fieldAt(polls, offset: try index * linuxPollFdBytes otherwise panic("a poll of the reaper's past memory"))
+	end 'pollAt'
+
+	// drainSignals reads every SIGCHLD the signalfd holds, a struct signalfd_siginfo of linuxSiginfoBytes each, until it holds none.
+	function drainSignals(signals Count, buffer Count)
+		var draining = true
+		while draining 'signals'
+			draining = not failed(__Raw.syscall3(linuxSysRead, arg1: signals, arg2: buffer, arg3: linuxSiginfoBytes))
+		end 'signals'
+	end 'drainSignals'
+
+	// relayReaped sends REAPED; a run let go before it read STATUS has closed its end, and the send fails.
+	function relayReaped(record Count, relay Count, childless bool)
+		__Raw.storeWord(record, offset: 0, value: set if childless else unset)
+		relaySend(relay, record: record, length: relayReapedBytes)
+	end 'relayReaped'
+
+	// relayClosed is whether the program has ended its side of the relay, by a close or a shutdown for writing, which is how it lets the
+	// run go: the program sends nothing, and either reads as the end here.
+	function relayClosed(relay Count, buffer Count) returns bool
+		let got = __Raw.syscall3(linuxSysRead, arg1: relay, arg2: buffer, arg3: relayStatusBytes)
+		return not interrupted(got) and got <= 0
+	end 'relayClosed'
+
+	// childStatusRelayed relays STATUS where the child has ended, its status and usage read by waitid with WNOWAIT, which leaves it
+	// unreaped, and says whether it did.
+	function childStatusRelayed(record Count, relay Count, child Count) returns bool
+		let info = allocUncounted(linuxSiginfoBytes)
+		let answered = __Raw.syscall5(linuxSysWaitid, arg1: linuxIdPid, arg2: child, arg3: info, arg4: linuxWaitExited or linuxWaitNoWait or linuxWaitNoHang, arg5: fieldAt(record, offset: relayStatusRusageOffset))
+		let ended = not failed(answered) and __Raw.loadWord32(info, offset: linuxSiginfoPidOffset) == child
+		if ended 'ended'
+			__Raw.storeWord(record, offset: 0, value: waitStatusOfSiginfo(info))
+			relaySend(relay, record: record, length: relayStatusBytes)
+		end 'ended'
+		freeUncounted(info)
+		return ended
+	end 'childStatusRelayed'
+
+	// waitStatusOfSiginfo is the wait status, as wait4 encodes it, of a child that waitid's struct siginfo says has ended.
+	function waitStatusOfSiginfo(info Count) returns Count
+		let code = __Raw.loadWord32(info, offset: linuxSiginfoCodeOffset)
+		let status = __Raw.loadWord32(info, offset: linuxSiginfoStatusOffset)
+		if code == linuxChildExited then return (status and waitExitMask) shl waitExitShift
+		if code == linuxChildDumped then return (status and waitSignalMask) or waitCoreBit
+		return status and waitSignalMask
+	end 'waitStatusOfSiginfo'
+
+	// reapOthers reaps each child of the reaper's that has ended but the pinned one, by its id (P_PID, never P_ALL, which would answer
+	// the pinned zombie for ever), and gives how many children it has left, the pinned one included.
+	function reapOthers(pinned Count) returns Count
+		let fd = openPath(childrenPath, flags: linuxOpenReadOnly, mode: 0)
+		if failed(fd) then return 1
+		let text = allocUncounted(childrenFileBytes)
+		var left = 0 as Count
+		var child = 0 as Count
+		var reading = true
+		while reading 'reads'
+			let length = __Raw.syscall3(linuxSysRead, arg1: fd, arg2: text, arg3: childrenFileBytes)
+			if length <= 0 'done'
+				reading = false
+			end 'done' else 'read'
+				for at in 0 upto length 'bytes'
+					let byte = __Raw.loadByte(text, offset: at)
+					if isDigit(byte) 'digit'
+						child = decimalStep(child, digit: byte)
+					end 'digit' else if child != 0 'id'
+						if child == pinned or not reaped(child, options: waitNoHang) then left = __Raw.wrappingAdd(left, right: 1)
+						child = 0
+					end 'id'
+				end 'bytes'
+			end 'read'
+		end 'reads'
+		if child != 0 and (child == pinned or not reaped(child, options: waitNoHang)) then left = __Raw.wrappingAdd(left, right: 1)
+		freeUncounted(text)
+		closeFd(fd)
+		return left
+	end 'reapOthers'
+
+	// reaped waits for a child of the reaper by its id with wait4's options, and says whether it took it: raw, since the runtime's
+	// waits note a reaped child in the scheduler's tracking, which the reaper has not.
+	function reaped(pid Count, options Count) returns bool
+		while true 'wait'
+			let result = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: 0, arg3: options, arg4: noUsage)
+			if not interrupted(result) then return result == pid
+		end 'wait'
+		panic("a wait for a child left the loop that only its answer leaves")
+	end 'reaped'
+#else
+	// reaperAtStart has nothing to do: only a Linux run has a reaper.
+	function reaperAtStart()
+	end 'reaperAtStart'
+#endif

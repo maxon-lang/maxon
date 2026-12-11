@@ -1,0 +1,120 @@
+// On Linux each run's child is started by a reaper, a process of the runtime that is the subreaper of the run's tree. The reaper
+// watches the program that made the run and ends when the program does, and leaves the tree running. This program starts a program
+// of its own (itself run again, a run's child, which makes a run of its own: a member), which says the member's id and the id of the
+// member's parent, the reaper of the member's run, and then waits. This program asserts that the parent is a process other than the
+// program, kills the program, and waits for the reaper to end within a bound: it ends once its program has, without any release of
+// the run, and the member runs on, which this program then ends by its own kill, so nothing outlives the test.
+// unsupported-targets: x64-windows, arm64-macos
+// native-only
+//> the member's parent is the run's reaper and not the program: true
+//> the reaper ended when its program was killed: true
+//> the member runs on: true
+//> the member ends by its own kill: true
+
+let idleMs = 60000 as Milliseconds
+
+// The wait that a process that is to have ended is given.
+let endsWithinMs = 5000 as Count
+
+function selfArguments(mode String) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	arguments.push(mode.clone())
+	return arguments
+end 'selfArguments'
+
+function spawnMode(mode String) returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: selfArguments(mode))
+end 'spawnMode'
+
+// firstLine is the first line of a child's output.
+function firstLine(mutates streaming StreamingSubprocess) returns String throws MxSubprocessError
+	var out = try streaming.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("a child's output could not be read")
+	return match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+end 'firstLine'
+
+// member is the child of the program's run: it says its id and its parent's, and runs until it is ended.
+function member() returns ExitCode
+	let own = Process.id()
+	let entry = try Process.entry(own) otherwise return 2
+	print("{own} {entry.parent}\n")
+	sleep(idleMs)
+	return 0
+end 'member'
+
+// program starts the member, says what the member said and waits.
+function program() returns ExitCode
+	var started = try spawnMode("member") otherwise return 2
+	let said = try firstLine(started) otherwise return 3
+	print("{said}\n")
+	sleep(idleMs)
+	return 0
+end 'program'
+
+function child(mode String) returns ExitCode
+	if mode == "member" then return member()
+	if mode == "program" then return program()
+	return 9
+end 'child'
+
+// idAt is the id of a word of a line that the program said.
+function idAt(words StringArray, index Count) returns Pid throws ParseError
+	let word = try words.get(index) otherwise throw ParseError.invalidFormat
+	let number = try int.fromString(word.trim())
+	return try number as Pid otherwise throw ParseError.invalidFormat
+end 'idAt'
+
+// endedWithin says whether the process of a handle has ended within the wait that an ended process is given.
+function endedWithin(handle ProcessHandle) returns bool
+	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise return false
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+end 'endedWithin'
+
+// afterTheKill kills the program, which the handles that it opened first hold the identities of the reaper and the member for, and
+// says what became of the reaper and the member.
+function afterTheKill(mutates started StreamingSubprocess, reaperId Pid, memberId Pid) returns bool
+	let reaper = try Process.open(reaperId) otherwise return false
+	let running = try Process.open(memberId) otherwise (e) 'unopened'
+		reaper.close()
+		return false
+	end 'unopened'
+	try started.kill() otherwise (e) 'unkilled'
+		reaper.close()
+		running.close()
+		return false
+	end 'unkilled'
+	_ = try started.wait() otherwise 0
+	print("the reaper ended when its program was killed: {endedWithin(reaper)}\n")
+	reaper.close()
+	print("the member runs on: {not (try running.hasEnded() otherwise true)}\n")
+	try running.kill() otherwise (e) 'unkilled'
+		running.close()
+		return false
+	end 'unkilled'
+	print("the member ends by its own kill: {endedWithin(running)}\n")
+	running.close()
+	return true
+end 'afterTheKill'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 then return child(args.get(2))
+	var started = try spawnMode("program") otherwise return 1
+	let said = try firstLine(started) otherwise return 1
+	let words = said.split(" ")
+	let memberId = try idAt(words, index: 0) otherwise return 1
+	let reaperId = try idAt(words, index: 1) otherwise return 1
+	let programId = try started.processId() otherwise return 1
+	print("the member's parent is the run's reaper and not the program: {reaperId != programId}\n")
+	let ended = afterTheKill(started, reaperId: reaperId, memberId: memberId)
+	started.release()
+	return 0 if ended else 1
+end 'main'

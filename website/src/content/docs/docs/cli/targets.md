@@ -11,7 +11,7 @@ has the wait completion packets that the run watches the child's exit with: `NtC
 `NtAssociateWaitCompletionPacket` and `NtCancelWaitCompletionPacket`; on a system without them, as Wine can be, the run stops with a
 message that says so), or `x64-linux` or `arm64-linux`, a static ELF executable (`ET_EXEC` at maxon's fixed load
 address, 0x400000, with no interpreter, no dynamic section and no relocation, `EM_X86_64` or `EM_AARCH64`) that calls the kernel
-itself; the one it makes for a program that runs a child process needs Linux 5.3 or later, whose `pidfd_open` the run watches the child's exit with (on a kernel without it the run stops with a message that says so, and never polls instead). A name of no target is refused
+itself; the one it makes for a program that runs a child process needs Linux 5.3 or later, whose `pidfd_open` the run watches the child's exit with (on a kernel without it the run stops with a message that says so, and never polls instead), and `/proc` mounted, since each run's reaper is the program's own executable started again through `/proc/self/exe` (a start fails with `spawnFailed`, naming `/proc/self/exe`, where it is not). A name of no target is refused
 with the list of the targets and exit code 1, as maxon's is. The default is the system the compiler runs on (`hostTarget`, the
 `#if`s of `maxon-bin/driver/targets.maxon`: the architecture and the system the compiler was compiled for), and a `build` with no `--output=` names its executable with the target's extension, `.exe` or
 none. The target picks the branches of every `#if` of the compile, the runtime's among them (see "The runtime" in COMPILER.md), and is part of

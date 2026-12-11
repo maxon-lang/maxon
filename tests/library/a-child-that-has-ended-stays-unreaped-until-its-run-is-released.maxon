@@ -1,0 +1,132 @@
+// A child of a run that has exited is unreaped until its run is released, so that its id cannot be taken by another process while
+// the run signals it: it is a zombie (the state `Z` of /proc/<id>/stat) however long it has been one, and however many other
+// processes are reaped meanwhile, and a signal to it through the run answers `notFound`, which the runtime's own check of the end
+// gives, not the kernel, which answers a signal to an unreaped zombie with success. Once the run's wait has taken the child's status,
+// the release of the run returns with the child reaped: no process has its id then, with no wait. The child starts a grandchild,
+// says its id and exits; the grandchild waits for the child's exit by its id and exits too, and whatever adopts it reaps it: this
+// program waits for that, within a bound, and then finds the child still a zombie. Both are this program run again.
+// unsupported-targets: x64-windows, arm64-macos
+// native-only
+//> the child that has exited is a zombie: true
+//> the grandchild that was adopted is reaped: true
+//> the child is still a zombie after the grandchild's reap: true
+//> a signal to it is notFound: true
+//> the run knows that it has ended: true
+//> the child's wait gives its status: 0
+//> the child is reaped once the run is released: true
+
+// The wait that a phase that is to come is given, and the pause between looks.
+let withinMs = 5000 as Count
+
+let lookMs = 1
+
+// What /proc says of a process: none has the id, it has exited and is not reaped, or it is another state.
+let phaseGone = 0 as Count
+
+let phaseZombie = 1 as Count
+
+let phaseLive = 2 as Count
+
+function selfArguments(mode String, argument String) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	arguments.push(mode.clone())
+	arguments.push(argument.clone())
+	return arguments
+end 'selfArguments'
+
+function spawnMode(mode String, argument String) returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: selfArguments(mode, argument: argument))
+end 'spawnMode'
+
+// follower is the grandchild: it ends once the child, whose id it is given, has ended.
+function follower(argument String) returns ExitCode
+	let number = try int.fromString(argument) otherwise return 3
+	let parent = try number as Pid otherwise return 3
+	let handle = try Process.open(parent) otherwise return 0
+	_ = try handle.waitExit() otherwise (e) 'unwaited'
+		handle.close()
+		return 2
+	end 'unwaited'
+	handle.close()
+	return 0
+end 'follower'
+
+// quick is the child: it starts the grandchild, says its id and exits.
+function quick() returns ExitCode
+	var grandchild = try spawnMode("follower", argument: "{Process.id()}") otherwise return 2
+	let id = try grandchild.processId() otherwise return 3
+	print("{id}\n")
+	grandchild.release()
+	return 0
+end 'quick'
+
+function child(mode String, argument String) returns ExitCode
+	if mode == "follower" then return follower(argument)
+	if mode == "quick" then return quick()
+	return 9
+end 'child'
+
+// idOfFirstLine is the id that a child said, the first line of its output.
+function idOfFirstLine(mutates streaming StreamingSubprocess) returns Pid throws MxSubprocessError
+	var out = try streaming.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("a child's output could not be read")
+	let text = match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("a child did not say an id")
+	return try number as Pid otherwise throw MxSubprocessError.ioFailed("a child said an id that is none")
+end 'idOfFirstLine'
+
+// phaseOf is what /proc/<id>/stat says of the process of an id: the state follows the last `)`, which closes the name.
+function phaseOf(id Pid) returns Count
+	let path = try FilePath.from("/proc/{id}/stat") otherwise panic("the path of a process's stat is none")
+	if not File.exists(path) then return phaseGone
+	let text = try File.readText(path) otherwise return phaseGone
+	let parts = text.split(")")
+	let tail = try parts.get(try parts.count() - 1 otherwise 0) otherwise return phaseGone
+	return phaseZombie if tail.trim().startsWith("Z") else phaseLive
+end 'phaseOf'
+
+// reaches says whether the process of an id comes to a phase within the bound.
+function reaches(phase Count, id Pid) returns bool
+	var waited = 0 as Count
+	while phaseOf(id) != phase and waited < withinMs 'polls'
+		sleep(lookMs)
+		waited = waited + lookMs
+	end 'polls'
+	return phaseOf(id) == phase
+end 'reaches'
+
+// signalIsNotFound says whether a signal to the child through its run answered notFound.
+function signalIsNotFound(mutates started StreamingSubprocess) returns bool
+	try started.signal(Signal.user1) otherwise (e) 'refused'
+		return match e 'error'
+			notFound gives true
+			notPermitted or
+			unsupported or
+			failed gives false
+		end 'error'
+	end 'refused'
+	return false
+end 'signalIsNotFound'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 3 then return child(args.get(2), argument: args.get(3))
+	var started = try spawnMode("quick", argument: "") otherwise return 1
+	let id = try started.processId() otherwise return 1
+	let grandchild = try idOfFirstLine(started) otherwise return 1
+	print("the child that has exited is a zombie: {reaches(phaseZombie, id: id)}\n")
+	print("the grandchild that was adopted is reaped: {reaches(phaseGone, id: grandchild)}\n")
+	print("the child is still a zombie after the grandchild's reap: {phaseOf(id) == phaseZombie}\n")
+	print("a signal to it is notFound: {signalIsNotFound(started)}\n")
+	print("the run knows that it has ended: {try started.hasEnded() otherwise false}\n")
+	let status = try started.wait() otherwise return 1
+	print("the child's wait gives its status: {status}\n")
+	started.release()
+	print("the child is reaped once the run is released: {phaseOf(id) == phaseGone}\n")
+	return 0
+end 'main'

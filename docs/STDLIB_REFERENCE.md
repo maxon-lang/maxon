@@ -1829,7 +1829,7 @@ and WASI, matching what each platform can report.
 | `Process.id()` | `Pid` | — | This process's id. |
 | `Process.namespace()` | `String` | — | The pid space this process belongs to: the `/proc/self/ns/pid` link target on Linux, the boot-session UUID on macOS, the machine's `MachineGuid` on Windows; `""` when the host withholds it. Two processes may probe each other's ids when their namespaces are equal. |
 | `Process.isAlive(pid Pid)` | `bool` | — | True while the process with id `pid` is running; `false` once it has ended, whether or not its parent has reaped it, and for an id no host hands out (0, or one past 32 bits). |
-| `Process.endDescendants()` | `DescendantProcessArray` | — | End every process descended from this one that is still running, detached ones included, wait until each has ended, and answer them; a descendant that has already ended is left out. Panics when the host cannot list every descendant or one has not ended five seconds after its kill, and when the answer needs more than 64 KiB, which it reports after ending them all. `maxon test` and `spec-test` call it at the end of each test and case (see [Processes a test leaves](CLI_REFERENCE.md#commands)). A program that calls it tracks its descendants from startup, so the first call also finds the processes started before it. |
+| `Process.endDescendants()` | `DescendantProcessArray` | — | End every process descended from this one that is still running, detached ones included, wait until each has ended, and answer them; a descendant that has already ended is left out, and so is a Linux run's reaper: that of a run of this program is left, and any other is ended with the rest. On Windows the system's console host (`conhost.exe`) of a descendant's console is ended with it and not answered: no process started it. Panics when the host cannot list every descendant or one has not ended five seconds after its kill, and when the answer needs more than 64 KiB, which it reports after ending them all. `maxon test` and `spec-test` call it at the end of each test and case (see [Processes a test leaves](CLI_REFERENCE.md#commands)). A program that calls it tracks its descendants from startup, so the first call also finds the processes started before it. |
 | `Process.enterBackgroundPriority()` | `BackgroundPriority` | — | Put this process at background scheduling priority and answer the priority the OS reports afterwards: a priority class on Windows (`BELOW_NORMAL_PRIORITY_CLASS`, 16384), a nice value under POSIX (10). Children spawned afterwards inherit it. `BackgroundPriority` is `int(i64.min to i64.max)`. |
 | `Process.environmentVariable(name String)` | `String` | `ProcessIntrospectionError.variableUnset`, `.environmentUnreadable` | The variable's value. Names are case-insensitive on Windows (`Path` answers to `PATH`) and exact elsewhere. A name that holds a NUL names no variable, and on Linux and macOS neither does one that holds an `=`, which no entry's name does: either throws as an unset variable does. An unset variable throws; a variable set to `""` returns `""`. |
 | `Process.setEnvironmentVariable(name String, value String)` | — | `ProcessEnvironmentError.invalidName`, `.invalidValue`, `.changeFailed` | Set a variable of this process's own environment, as Go's `os.Setenv` does: every later `environmentVariable` and `currentEnvironmentEntries` gives the value, and so does every child started with `Environment.inherit` or `inheritUpdating`. A variable set before is replaced in place, a new one is added last. A name that is empty or holds `=` or a NUL is `invalidName`, a value with a NUL `invalidValue`; `changeFailed` is the host's refusal (Windows, for a value past 32,767 characters). Safe beside readers on other threads. Not run by the interpreter. |
@@ -2048,7 +2048,8 @@ end 'interrupt'
   parent has exited was re-parented to init or launchd and is no part of the tree unless it is in a process group the root leads; a tree
   whose root has ended can no longer be found (`notFound`). A descendant that leads a session of its own (`setsid`, a detached start)
   is exempt. On Windows the orphans of an ended root are still found, and a detached descendant, which leads a job of its own, is
-  exempt as on Linux and macOS.
+  exempt as on Linux and macOS. The tree of a run's child, which a deadline and `StreamingSubprocess.endTree()` end, is not this
+  one: it is every process the child started and theirs, whatever became of their parents ([MxSubprocessError](#mxsubprocesserror)).
 - **Signals.** Windows signals only `kill`, with the exit code 1; every other `Signal` is `unsupported` there.
 - **Listing.** On Linux the resident memory of a listing's entry is the kernel's approximate figure and can read low, even 0, for a small process,
   while `details()` of an opened process gives the exact one: open the process when the true figure matters. `peakCommit` is Windows's peak
@@ -2322,10 +2323,14 @@ assign the fields you need, then run it.
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `run()` | `MxCollectedOutput` | Run and collect. Throws `MxSubprocessError`. |
-| `runDetached()` | `Pid` | Start without waiting and return the process id. Standard streams are discarded. The process leads a tree of its own: a session on Linux and macOS, and on Windows a job object named `Local\maxon-tree-<pid>`, which it holds open until it ends. It and every process it starts are outside the tree of every child this program starts, and of any `killTree()`, and it outlives this program. On Linux and macOS it is outside the tree of any deadline and `endTree()` too; on Windows, where this program is itself of the tree of another program's run, it stays in that tree and ends with that run's deadline or `endTree()` ([MxSubprocessError](#mxsubprocesserror)). Throws `MxSubprocessError`: `detachRefused` on Windows when the job this program runs in does not allow breakaway, and `spawnFailed` on Linux when the child cannot start its own session. |
+| `runDetached()` | `Pid` | Start without waiting and return the process id. Standard streams are discarded. The process leads a tree of its own: a session on Linux and macOS, and on Windows a job object named `Local\maxon-tree-<pid>`, which it holds open until it ends. It and every process it starts are outside the tree of every child this program starts, and of any `killTree()`, and it outlives this program. It belongs to none of this program's runs, so no deadline or `endTree()` of theirs ends it. Where this program is itself of the tree of another program's run, the detach belongs to that tree and ends with that run's deadline or `endTree()` ([MxSubprocessError](#mxsubprocesserror)): on Windows through the run's job, on Linux through the run's reaper even when the detach's parent has exited, and on macOS while its parent lives (it is left once its parent has ended before the end began). Throws `MxSubprocessError`: `detachRefused` on Windows when the job this program runs in does not allow breakaway, and `spawnFailed` on Linux when the child cannot start its own session. |
 
 `PlatformOptions` has two `bool` fields, `windowsHideWindow` and `windowsCreateNewProcessGroup`;
-`PlatformOptions.defaults()` sets both false.
+`PlatformOptions.defaults()` sets both false. On Windows a child shares this program's console, and Ctrl+C at it reaches the
+child; `windowsHideWindow` gives the child a console of its own, which has no window to show, even when this program has one.
+A child of a program that has no console (a service, a GUI program, an agent's tool) and a detached child always get such a
+console, so no child, and no console program it starts, opens a window. `windowsCreateNewProcessGroup` makes the child lead a
+process group of its own.
 
 ### Environment, input and output
 
@@ -2430,7 +2435,9 @@ finds, or an `Executable.path` naming a missing file. `spawnFailed` is any other
 a `file` stream that cannot be opened and a `workingDirectory` that does not exist included, though either
 fails with a not-found code; its reason carries the OS error number (`os error 5`). A spawn whose pipe
 cannot be made throws it with the error of the call that failed, `os error 4` when the process has too many
-files open.
+files open. On Linux a run whose reaper cannot be started (`/proc` not mounted, or `/proc/self/exe` not
+executable) throws it too, with a reason that names `/proc/self/exe` and the error number, never as
+`executableNotFound`.
 
 `busy` is thrown when the operating system refuses to start an executable because it is open for writing.
 Windows and Linux refuse; macOS starts it. The refusal is a sharing violation (`os error 32`) on Windows and
@@ -2445,20 +2452,43 @@ text is usually the only evidence of why it hung. Both fields are empty when the
 collecting output, which is `StreamingSubprocess.wait`.
 
 A deadline ends the child's whole process tree, and so does [`StreamingSubprocess.endTree()`](#streamingsubprocess).
-On Linux and macOS the tree is the child and every process
-in the child's session descended from it by parent at the moment of the kill, however many there are: each
-is stopped as it is found, the search repeats until a full pass finds no new process, and then the
-descendants are killed, newest first, together with the child's process group. The child's process group is
-ended even when the child itself has already exited. A process started with `runDetached()`, any other
-process in another session, and everything such a process starts are outside the tree, as is a process
-already reparented to init, as one that double-forked is. On Windows the tree is every process that the
-child started and theirs, whether or not its parent still runs: the child is put in a job object that nothing
-leaves, and a process that breaks away from the job inside it (a fork of msys's `sh`) stays in it. A process
-that a process of the tree started with `runDetached()`, and everything it starts, is in the tree too and ends
-with it; one that this program started is in none of its children's trees. When the tree cannot be fully ended (on Linux `/proc`
+One rule gives the tree on every host: it is every process the child starts, and every process they start, at any
+depth, whatever became of their parents. A process of the tree that starts one with `runDetached()` makes it part of
+the tree, and it ends with it; a `runDetached()` that this program makes belongs to none of its runs, and no run's
+end reaches it. What holds the tree is the host's.
+
+- **Windows:** the child is put in a job object that nothing leaves, and a process that breaks away from the job
+  inside it (a fork of msys's `sh`) stays in it, so the tree is the job's members whether or not their parents still
+  run.
+- **Linux:** each run has a reaper, a process of the runtime that this program starts for the run and that starts the
+  child, so the reaper is the child's parent: the child's `getppid`, its `/proc/<pid>/status` and `ps` name the
+  reaper (`maxon-reaper`), not this program, and a run costs one process more. The reaper is a child subreaper, so
+  every process the child starts is its descendant, and so is every one of theirs whose parent has exited. An end walks
+  down from the reaper; each process it finds is opened by a pidfd and its start time, stopped, killed and waited for
+  through that identity, so that a process which took a listed id is never signalled, and each is ended however it was
+  started, a leader of a group or a session of its own included. The reaper of a run of this program is never an end's
+  victim; the reaper of another program's run that an end reaches (a run made inside the tree, or one whose program has
+  ended) is ended with the tree, and no end answers a reaper (`Process.endDescendants`, the frames of a test's exit
+  gate), since whether one is still there when an end looks depends on when it saw its program end. It
+  leaves at once when this program ends, leaving the tree running (a child's `PR_SET_PDEATHSIG` fires then, as its
+  parent has ended), and once the run is released and nothing of its tree is left. A run's reaper is the program's own executable started
+  again through `/proc/self/exe`, so a start throws `spawnFailed` where `/proc` is not mounted or that link cannot be
+  executed, its reason naming `/proc/self/exe` and the error number, never `executableNotFound`; its first argument, a
+  string that begins with the control byte 0x01, is reserved for the reaper, and a program started with such an
+  argument and without both of the reaper's descriptors open exits with 127 and a message that names the reserved argument.
+- **macOS:** the tree is the child's process group and every process that descends by parent from a member of the
+  groups the end reaches, found round after round, each stopped as it is found, the search repeating until a pass finds
+  no new process, and then killed, newest first, together with the groups; a session leader (a detach made inside the
+  tree) is ended like any other member. A process whose parent ended before the end began and that is in none of the
+  groups the end reaches is left, so a grandchild that leads a group of its own is ended only while its parent lives.
+  The group of a child that has been waited for is not signalled where another process has taken its id (the id is
+  free once no member holds it), the microseconds between that look and a signal being the host's window. The child's
+  group is ended even when the child itself has already exited.
+
+When the tree cannot be fully ended (on Linux `/proc`
 cannot be read or listed, on macOS `proc_listchildpids` fails or a process never confirms its stop, an
 allocation fails, a process in the tree refuses its stop or kill, as one running as another user does, a
-killed process is still running five seconds later, or the
+killed process is still running five seconds later, or on macOS the
 kill of an exited child's process group is refused), the deadline throws `treeNotEnded`, after the child itself is reaped. It
 carries the output `timeout` carries on the same path and the error code of the step that failed as an
 [`OsErrorCode`](#names-a-library-signature-asks-for). On Linux and macOS a process still running after those
@@ -2476,6 +2506,9 @@ child that has ended while another process took its exit status, so the status i
 deadline fired; once a deadline has fired the answer is `timeout` or `treeNotEnded` wherever the status went. It carries the
 output `run` collected; `wait` throws empty fields. Whether the status is available
 depends on whether the child finished dying before the process holding it, such as a debugger's stub, let it go.
+On Linux it is also the answer of a run whose reaper was ended from outside before it relayed the child's status
+(the reaper's report of the child's exit comes first, so the answer never depends on timing), and an end of that run's
+tree then reaches only what descends from the child.
 
 `displayReason()` renders any case as one line, such as
 `timed out after 5000ms, and the kill was sent to the child's whole process tree`. `timedOut()` is true for
@@ -2530,7 +2563,7 @@ request after request. A read or a wait parks the calling green thread, so its s
 | `outputHasEnded()` | `bool` | — | Whether reads have found the end of both `stdout` and `stderr`: `streamHasEnded` for each. |
 | `closeStdin()` | — | — | Close the child's stdin so it sees end of input. Idempotent. |
 | `wait(deadline MxWaitDeadline = MxWaitDeadline.none)` | exit code | `MxSubprocessError` | Park the calling green thread until the child exits, or until `deadline` passes ([MxWaitDeadline](#mxwaitdeadline)): then it throws `timeout` and kills the child's whole process tree, or `treeNotEnded` when that tree cannot be fully ended. A child whose exit status went to another process throws `statusLost`, and a failed wait `ioFailed`. Both deadline errors carry empty output fields — a streaming child's bytes belong to the caller reading the streams. |
-| `endTree()` | `TreeEnd` | — | Ends the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and returns once every process it killed has ended, waiting at most five seconds for them. The child may already have exited: what it left running is the tree. The answer is `ended` when the tree is gone, `survived(osError)` when the child is gone but part of its tree could not be ended or had not ended within those five seconds (its code as `treeNotEnded`'s, [MxSubprocessError](#mxsubprocesserror)), and `unconfirmed(reason)` when the kill was refused and no wait saw the child end within those five seconds, or the handle is released. |
+| `endTree()` | `TreeEnd` | — | Ends the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and returns once every process it killed has ended, waiting at most five seconds for them. The child may already have exited: what it left running is the tree, which is every process the child started and theirs at any depth, whatever became of their parents, as [MxSubprocessError](#mxsubprocesserror) states for each host. The answer is `ended` when the tree is gone, `survived(osError)` when the child is gone but part of its tree could not be ended or had not ended within those five seconds (its code as `treeNotEnded`'s, [MxSubprocessError](#mxsubprocesserror)), and `unconfirmed(reason)` when the kill was refused and no wait saw the child end within those five seconds, or the handle is released. |
 | `setDumpGrace(grace MxWaitDeadline)` | — | — | Give the child the dump grace of `Configuration.dumpGrace`: from then on a `wait` deadline and `endTree()` first ask the child for the dump of its runtime's state and wait up to the grace for it to exit, so its dump reaches the standard error the caller reads. `none` asks for no dump. Nothing after `release()`. |
 | `release()` | — | — | Free the OS handle. Idempotent. Forgetting it leaks the handle and a process slot. A reader taken from the child throws `StreamError.closed` afterwards. |
 | `released` | field | — | Whether the handle has been released. |

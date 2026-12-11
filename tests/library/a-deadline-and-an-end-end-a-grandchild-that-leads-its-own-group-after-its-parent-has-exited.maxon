@@ -1,0 +1,149 @@
+// A deadline of a wait (StreamingSubprocess.wait) and an `endTree()` end every process of a run's tree, a grandchild that leads a
+// group of its own whose parent has exited before the end began among them: the tree is every process the child starts, and theirs,
+// at any depth, whatever became of their parents. The child of this program starts a middle process, which starts the grandchild
+// (each by a run, so that it leads a group of its own on Linux and macOS) and ends; the child waits for the middle process, says the
+// grandchild's id and reads its input to the end. The three are this program run again. On Windows the job that holds the run, and on
+// Linux the run's reaper, which adopts the grandchild when its parent ends, find it; on macOS no process of the run's tree holds it
+// once its parent has ended and it is in a group the end does not reach, so it is left running, the documented limit, and this
+// program ends it by its own kill.
+// native-only
+//> the grandchild runs: true
+//> the deadline ended the tree: kind=2
+//> after the deadline the grandchild has ended as the host's rule says: true
+//> the end of the tree: ended
+//> after the end the grandchild has ended as the host's rule says: true
+
+#if os(macOS)
+	let endReachesGrandchild = false
+#else
+	let endReachesGrandchild = true
+#endif
+
+let idleMs = 60000 as Milliseconds
+
+// The wait that a process that is to have ended is given.
+let endsWithinMs = 5000 as Count
+
+let deadlineMilliseconds = 300
+
+function selfArguments(mode String) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	arguments.push(mode.clone())
+	return arguments
+end 'selfArguments'
+
+function spawnMode(mode String) returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: selfArguments(mode))
+end 'spawnMode'
+
+// idle is the grandchild: it runs until it is ended.
+function idle() returns ExitCode
+	sleep(idleMs)
+	return 0
+end 'idle'
+
+// idOfFirstLine is the id that a child said, the first line of its output.
+function idOfFirstLine(mutates streaming StreamingSubprocess) returns Pid throws MxSubprocessError
+	var out = try streaming.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("a child's output could not be read")
+	let text = match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("a child did not say an id")
+	return try number as Pid otherwise throw MxSubprocessError.ioFailed("a child said an id that is none")
+end 'idOfFirstLine'
+
+// middle starts the grandchild, says its id and ends at once, so that the grandchild's parent has exited while it runs.
+function middle() returns ExitCode
+	var grandchild = try spawnMode("idle") otherwise return 3
+	let id = try grandchild.processId() otherwise return 4
+	print("{id}\n")
+	grandchild.release()
+	return 0
+end 'middle'
+
+// away is the child: it starts the middle process, waits until it has ended, says the id that it said and reads its input to the end,
+// which it does until it is ended.
+function away() returns ExitCode
+	var started = try spawnMode("middle") otherwise return 3
+	let id = try idOfFirstLine(started) otherwise return 4
+	_ = try started.wait() otherwise return 5
+	started.release()
+	print("{id}\n")
+	var input = Console.stdin()
+	_ = try input.readToEnd() otherwise return 6
+	return 0
+end 'away'
+
+function child(mode String) returns ExitCode
+	if mode == "idle" then return idle()
+	if mode == "middle" then return middle()
+	if mode == "away" then return away()
+	return 9
+end 'child'
+
+// kindOf is the kind that a wait's deadline gave: 2 for timedOut, 3 for treeNotEnded, and 0 for a wait that did not end by its
+// deadline.
+function kindOf(mutates streaming StreamingSubprocess) returns Count
+	try 'wait'
+		_ = streaming.wait(MxWaitDeadline.within(deadlineMilliseconds))
+		return 0
+	end 'wait' otherwise (e) 'ended'
+		match e 'kind'
+			timeout then return 2
+			treeNotEnded then return 3
+			executableNotFound or
+			spawnFailed or
+			busy or
+			ioFailed or
+			detachRefused or
+			inputTooLarge or
+			statusLost then return 0
+		end 'kind'
+	end 'ended'
+end 'kindOf'
+
+function treeText(found TreeEnd) returns String
+	return match found 'found'
+		ended gives "ended"
+		survived(code) gives "survived {code}"
+		unconfirmed(reason) gives "unconfirmed: {reason}"
+	end 'found'
+end 'treeText'
+
+// endedOrLeft says whether the process of an id has ended, which a tree end that reached it waited for before it returned; one that
+// has not is ended by its own kill, so that nothing outlives the test.
+function endedOrLeft(id Pid) returns bool
+	let handle = try Process.open(id) otherwise return true
+	let ended = try handle.hasEnded() otherwise (e) 'unasked'
+		handle.close()
+		return false
+	end 'unasked'
+	if not ended 'left'
+		try handle.kill() otherwise panic("the grandchild that was left refused its kill")
+		_ = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the grandchild that was left was not waited for")
+	end 'left'
+	handle.close()
+	return ended
+end 'endedOrLeft'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 then return child(args.get(2))
+	var first = try spawnMode("away") otherwise return 1
+	let firstId = try idOfFirstLine(first) otherwise return 1
+	print("the grandchild runs: {Process.isAlive(firstId)}\n")
+	print("the deadline ended the tree: kind={kindOf(first)}\n")
+	first.release()
+	print("after the deadline the grandchild has ended as the host's rule says: {endedOrLeft(firstId) == endReachesGrandchild}\n")
+	var second = try spawnMode("away") otherwise return 1
+	let secondId = try idOfFirstLine(second) otherwise return 1
+	print("the end of the tree: {treeText(second.endTree())}\n")
+	print("after the end the grandchild has ended as the host's rule says: {endedOrLeft(secondId) == endReachesGrandchild}\n")
+	_ = try second.wait() otherwise 0
+	second.release()
+	return 0
+end 'main'

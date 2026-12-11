@@ -1,0 +1,253 @@
+// The console of a Windows child is decided by the runtime from the program's state (createChild): a child of a program that has no
+// console, attached or detached, gets a console of its own that has no window to show, and a child of a program that has a console
+// shares it. A child given no console has the system open a window for it and for each console program it starts, which a program
+// with no console (a service, a GUI program, an agent's tool) must never do.
+// This program is every process of the three cases, run again by its mode. A middle program that freed its console (FreeConsole)
+// starts a leaf with no flags, which says on its output, through the middle, whether it has a console that has no window (a console
+// that CREATE_NO_WINDOW made has none, where one the system made for a child given none has one). A middle started with the hidden window, which has a console of its own, starts a leaf with no flags, which
+// says whether the middle is among the processes of its console. A middle that freed its console detaches a leaf, which writes the
+// same verdict as the first to a file named for the case and this program's id, read here once it holds a line.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> a child of a program with no console has a console with no window to show: true
+//> a child of a program with a console shares it: true
+//> a detached child of a program with no console has a console with no window to show: true
+
+let aloneMode = "middle-alone"
+
+let sharingMode = "middle-sharing"
+
+let detachingMode = "middle-detaching"
+
+let hiddenLeafMode = "leaf-hidden"
+
+let sharedLeafMode = "leaf-shared"
+
+let verdictTrue = "true\n"
+
+let lineFeedByte = 0x0A
+
+// The flag of a spawn that gives the child a console of its own with no window, and how long a middle, and the file of the detached
+// leaf, are waited for.
+let hideWindowFlag = 1 as Count
+
+let middleDeadlineMs = 8000 as Count
+
+let fileBoundMs = 5000 as Count
+
+let watchMs = 10 as Count
+
+// What a middle exits with where its console was not freed or its leaf did not start.
+let consoleKept = 3 as ExitCode
+
+let leafUnstarted = 4 as ExitCode
+
+function say(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'say'
+
+// appendToken adds a text and its NUL to a blob of tokens.
+function appendToken(blob Count, text String)
+	appendBytesOf(blob, address: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+	let at = collectionExtend(blob, count: 1, elementBytes: byteBytes)
+	__Raw.storeByte(at, offset: 0, value: 0)
+end 'appendToken'
+
+// textOf is the text of the bytes of a byte array.
+function textOf(bytes Count) returns String
+	let length = collectionLength(bytes)
+	let room = __Raw.stringRoom(length)
+	if length != 0 then copyBytes(collectionData(bytes), target: room, count: length)
+	return stringOfRoom(room, length: length)
+end 'textOf'
+
+// ownArgument is the text of an argument that this program was started with, or empty where it has no such argument.
+function ownArgument(args Count, index Count) returns String
+	if collectionLength(args) <= index then return ""
+	let offset = collectionBytes(index, elementBytes: __Raw.stringSize())
+	let data = __Raw.loadWord(args, offset: arrayDataOffset)
+	let length = __Raw.stringLengthAt(data, offset: offset)
+	let room = __Raw.stringRoom(length)
+	if length != 0 then copyBytes(__Raw.stringBytesAt(data, offset: offset), target: room, count: length)
+	return stringOfRoom(room, length: length)
+end 'ownArgument'
+
+// dropArguments frees an array of strings that osArgs made: the room of each string that is not held inline, the buffer and the box.
+function dropArguments(args Count)
+	let data = __Raw.loadWord(args, offset: arrayDataOffset)
+	for index in 0 upto collectionLength(args) 'each'
+		let offset = collectionBytes(index, elementBytes: __Raw.stringSize())
+		if not holdsInline(__Raw.stringLengthAt(data, offset: offset)) 'room'
+			__Raw.freeStringRoom(__Raw.stringBytesAt(data, offset: offset))
+		end 'room'
+	end 'each'
+	free(data)
+	free(args)
+end 'dropArguments'
+
+#if os(Windows)
+	// The most processes the list of a console is read for.
+	let consoleListMost = 64 as Count
+
+	let processIdBytes = 4 as Count
+
+	// spawnSelf starts this program in a mode with an argument, its output collected, discarded or written to the file that path
+	// names, with the flags of a spawn, and gives its handle, or the process id of a detached one.
+	function spawnSelf(mode String, argument String, output Count, path String, flags Count) returns Count
+		var unset = 0 as Count
+		let executable = osExecutablePath(__Raw.addressOf(unset))
+		if unset != 0 then panic("the program's own path is unknown")
+		let blob = bytesNew()
+		appendToken(blob, text: executable)
+		appendToken(blob, text: mode)
+		appendToken(blob, text: argument)
+		let handle = subprocessSpawn(blob, argc: 3, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: output, stdoutData: path, stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: flags, stdinLength: 0)
+		free(collectionData(blob))
+		free(blob)
+		return handle
+	end 'spawnSelf'
+
+	// outputOf runs this program in a mode with an argument and the flags of a spawn, and gives what it wrote to its output.
+	function outputOf(mode String, argument String, flags Count) returns String
+		let handle = spawnSelf(mode, argument: argument, output: spawnOutputCollect, path: "", flags: flags)
+		if handle == noHandle then panic("the middle program did not start")
+		let result = subprocessWaitCollect(handle, ms: middleDeadlineMs)
+		let out = subprocessResultStdout(result)
+		let text = textOf(out)
+		free(collectionData(out))
+		free(out)
+		subprocessResultRelease(result)
+		subprocessReleaseHandle(handle)
+		return text
+	end 'outputOf'
+
+	// hasConsole is whether this process is attached to a console.
+	function hasConsole() returns bool
+		return dword(__Raw.callImport0("GetConsoleCP")) != 0
+	end 'hasConsole'
+
+	// hiddenConsole is whether this process has a console that has no window. The window's visibility is no test: a console that the
+	// system made for a child given none, which Windows Terminal hosts as the default terminal, has a window that says it is not
+	// visible while the terminal shows its tab.
+	function hiddenConsole() returns bool
+		return hasConsole() and __Raw.callImport0("GetConsoleWindow") == 0
+	end 'hiddenConsole'
+
+	// sharesConsoleWith is whether the process of an id is attached to this process's console.
+	function sharesConsoleWith(pid Count) returns bool
+		let list = allocUncounted(consoleListMost * processIdBytes)
+		let count = dword(__Raw.callImport2("GetConsoleProcessList", arg1: list, arg2: consoleListMost))
+		if count > consoleListMost then panic("more processes share the console than its list is read for")
+		var found = false
+		for index in 0 upto count 'each'
+			if (__Raw.loadWord32(list, offset: index * processIdBytes) as Count) == pid then found = true
+		end 'each'
+		freeUncounted(list)
+		return found
+	end 'sharesConsoleWith'
+
+	// freeConsole detaches this process from its console, and says whether it has none after.
+	function freeConsole() returns bool
+		_ = __Raw.callImport0("FreeConsole")
+		return not hasConsole()
+	end 'freeConsole'
+
+	// alone frees the console of this middle program, starts the leaf that says whether its console is hidden, and passes its
+	// output on.
+	function alone() returns ExitCode
+		if not freeConsole() then return consoleKept
+		say(outputOf(hiddenLeafMode, argument: "", flags: 0))
+		return 0
+	end 'alone'
+
+	// sharing starts the leaf that says whether it shares this middle program's console, and passes its output on.
+	function sharing() returns ExitCode
+		say(outputOf(sharedLeafMode, argument: itoa(osProcessId(), unsigned: true), flags: 0))
+		return 0
+	end 'sharing'
+
+	// detaching frees the console of this middle program and detaches the leaf that writes whether its console is hidden to a file.
+	function detaching(path String) returns ExitCode
+		if not freeConsole() then return consoleKept
+		let pid = spawnSelf(hiddenLeafMode, argument: "", output: spawnOutputFile, path: path, flags: spawnFlagDetach)
+		if pid == noHandle or pid == detachRefused then return leafUnstarted
+		return 0
+	end 'detaching'
+
+	// lineOf waits for the file that a path names to hold a line, as long as fileBoundMs, and gives its text, or empty where it has
+	// none.
+	function lineOf(path String) returns String
+		var waited = 0 as Count
+		while waited < fileBoundMs 'wait'
+			var failed = 0 as Count
+			let text = osReadText(path, errorAddress: __Raw.addressOf(failed))
+			let length = __Raw.stringLength(text)
+			if failed == 0 and length != 0 and __Raw.loadByte(__Raw.stringBytes(text), offset: __Raw.wrappingSub(length, right: 1)) == lineFeedByte then return text
+			sleepMs(watchMs)
+			waited = waited + watchMs
+		end 'wait'
+		return ""
+	end 'lineOf'
+
+	// detachedVerdict runs the middle program that detaches the leaf, holding its run until the leaf's file holds a line, and gives
+	// that line.
+	function detachedVerdict() returns String
+		var unset = 0 as Count
+		let path = "{osTemporaryPath(__Raw.addressOf(unset))}\\maxon-a-detached-child-s-console-{itoa(osProcessId(), unsigned: true)}.txt"
+		let handle = spawnSelf(detachingMode, argument: path, output: spawnOutputDiscard, path: "", flags: 0)
+		if handle == noHandle then panic("the middle program did not start")
+		let result = subprocessWaitCollect(handle, ms: middleDeadlineMs)
+		let code = subprocessResultStatusCode(result)
+		subprocessResultRelease(result)
+		var text = ""
+		if code == 0 then text = lineOf(path)
+		subprocessReleaseHandle(handle)
+		var failed = 0 as Count
+		osDelete(path, errorAddress: __Raw.addressOf(failed))
+		return text
+	end 'detachedVerdict'
+
+	function harness() returns ExitCode
+		say("a child of a program with no console has a console with no window to show: {streq(outputOf(aloneMode, argument: "", flags: 0), right: verdictTrue)}\n")
+		say("a child of a program with a console shares it: {streq(outputOf(sharingMode, argument: "", flags: hideWindowFlag), right: verdictTrue)}\n")
+		say("a detached child of a program with no console has a console with no window to show: {streq(detachedVerdict(), right: verdictTrue)}\n")
+		return 0
+	end 'harness'
+
+	function modeRun(mode String, argument String) returns ExitCode
+		if streq(mode, right: hiddenLeafMode) 'hidden'
+			say("{hiddenConsole()}\n")
+			return 0
+		end 'hidden'
+		if streq(mode, right: sharedLeafMode) 'shared'
+			say("{sharesConsoleWith(parsePid(argument))}\n")
+			return 0
+		end 'shared'
+		if streq(mode, right: aloneMode) then return alone()
+		if streq(mode, right: sharingMode) then return sharing()
+		if streq(mode, right: detachingMode) then return detaching(argument)
+		return harness()
+	end 'modeRun'
+
+	// parsePid is the process id that the decimal digits of a text give.
+	function parsePid(text String) returns Count
+		var pid = 0 as Count
+		for at in 0 upto __Raw.stringLength(text) 'digits'
+			let digit = __Raw.wrappingSub(__Raw.loadByte(__Raw.stringBytes(text), offset: at) as Count, right: 0x30)
+			if digit > 9 then panic("a process id that is not decimal")
+			pid = __Raw.wrappingAdd(try pid * 10 otherwise panic("a process id past a word"), right: digit)
+		end 'digits'
+		return pid
+	end 'parsePid'
+#else
+	function modeRun(mode String, argument String) returns ExitCode
+		panic("the console of a child is Windows's alone")
+	end 'modeRun'
+#endif
+
+function main() returns ExitCode
+	let own = osArgs()
+	let mode = ownArgument(own, index: 1)
+	let argument = ownArgument(own, index: 2)
+	dropArguments(own)
+	return modeRun(mode, argument: argument)
+end 'main'

@@ -105,7 +105,7 @@ session and the fault line of an x64 Windows program (Windows only), and the fau
 from `TMPDIR`, and uses `/tmp` when that is unset or empty, as maxon does (the gate's step "TMPDIR unset" holds it to that);
 the build cache is in maxon's cache root, as on every host (see "Build cache"). A Linux host never renews
 the seeds: the renewal runs on x64 Windows, which cross-builds the Linux seed, and every Linux gate holds that seed to
-reproducing itself (see `maxon-bin/AGENTS.md`, "Building and testing"). The host's kernel is Linux 5.3 or later (WSL 2's is), which the corpus's runs of child processes need.
+reproducing itself (see `maxon-bin/AGENTS.md`, "Building and testing"). The host's kernel is Linux 5.3 or later (WSL 2's is), which the corpus's runs of child processes need, and it has `/proc` mounted, which each run's reaper is started through.
 
 A test that starts a program of
 its system names the host's with `#if os(...)`, as maxon's spec tests do: its shell is `cmd.exe /c` on Windows and `sh -c`
@@ -2462,8 +2462,8 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
   child, so every `output` event comes before the `exit` event and the `ready` with state `ended`. A read of the pipe that
   breaks writes `debug: reading the program's output failed: <reason>` to standard error, closes the pipe, ends the program
   and exits 1. The session exits 0
-  when it completed, the program's exit code being data of its `exit` event, and 1 when it timed out (`--stop-timeout`, 10
-  seconds by default), saw a crash, or could not start. `debugger.sessionRefusal` refuses every session on a compiler that
+  when it completed, the program's exit code being data of its `exit` event, and 1 when it timed out waiting for a resumed program to stop (`--stop-timeout`, 10
+  seconds by default), saw a crash, or could not start: its own steps, the program's creation and its loader's breakpoint at the launch and its exit at the end, wait up to 10 seconds whatever the stop timeout. `debugger.sessionRefusal` refuses every session on a compiler that
   does not run on x64 Windows (`debug: a debug session runs on x64-windows only, and this compiler runs on <host target>`,
   exit 1), before the sidecar is read and after the arguments are checked; a file of tests (`.maxtest`) given as the executable
   is refused naming `maxon test <path>`, as `build` refuses one as the path to build.

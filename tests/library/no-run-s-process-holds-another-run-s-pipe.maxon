@@ -1,0 +1,122 @@
+// A run's process holds no pipe of another run: a child that a run starts while another run's pipes are open in this program, and
+// the process that starts it (on Linux the run's reaper, which the program execs again), hold none of them, so run A's output ends
+// when A's child ends, and A's input ends at the close of this program's end, though run B was made while A's pipes were open and
+// still lives. A child that held A's output would keep it from ending until B ended, which this program does not do until it has
+// looked. The child of run A says it is ready and reads its input to the end; the child of run B says its id and its parent's and
+// does the same; both are this program run again. This program closes A's input, which ends A's child, and reads A's output to its
+// end within a bound (a read that would wait for B is cancelled, and A's and B's trees are ended at the end either way, so that no
+// process outlives the test). Where the host has a reaper for a run (Linux) B's parent is not this program, and lives.
+// native-only
+//> run A's output ended while run B lived: true
+//> run B's child has a reaper of its own where the host has one, and it lives: true
+
+#if os(Linux)
+	let hostHasReaper = true
+#else
+	let hostHasReaper = false
+#endif
+
+// The wait that a read that is to end is given, and the pause between looks.
+let withinMs = 5000 as Count
+
+let lookMs = 1
+
+function selfArguments(mode String) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	arguments.push(mode.clone())
+	return arguments
+end 'selfArguments'
+
+function spawnMode(mode String) returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: selfArguments(mode))
+end 'spawnMode'
+
+// holder is the child of run A: it says that it is ready and reads its input to the end.
+function holder() returns ExitCode
+	print("ready\n")
+	var input = Console.stdin()
+	_ = try input.readToEnd() otherwise return 2
+	return 0
+end 'holder'
+
+// idler is the child of run B: it says its id and its parent's, and reads its input to the end.
+function idler() returns ExitCode
+	let own = Process.id()
+	let entry = try Process.entry(own) otherwise return 2
+	print("{own} {entry.parent}\n")
+	var input = Console.stdin()
+	_ = try input.readToEnd() otherwise return 3
+	return 0
+end 'idler'
+
+function child(mode String) returns ExitCode
+	if mode == "holder" then return holder()
+	if mode == "idler" then return idler()
+	return 9
+end 'child'
+
+// firstLine is the first line of the output that a reader gives, "" at its end.
+function firstLine(mutates reader ChildOutputReader) returns String throws MxSubprocessError
+	let said = try reader.readLine() otherwise throw MxSubprocessError.ioFailed("a child's output could not be read")
+	return match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+end 'firstLine'
+
+// readsToEnd reads what is left of the output that a reader gives, to its end, and says how many bytes there were.
+function readsToEnd(mutates reader ChildOutputReader) returns Count
+	let rest = try reader.readToEnd() otherwise return 0
+	return rest.count()
+end 'readsToEnd'
+
+// endsWithinTheBound says whether the read of a reader comes to the end of the output within the bound; a read that does not is
+// cancelled.
+function endsWithinTheBound(mutates reader ChildOutputReader) returns bool
+	let read = async readsToEnd(reader)
+	var waited = 0 as Count
+	while not read.isComplete() and waited < withinMs 'looks'
+		sleep(lookMs)
+		waited = waited + lookMs
+	end 'looks'
+	if read.isComplete() 'ended'
+		_ = await read
+		return true
+	end 'ended'
+	read.cancel()
+	return false
+end 'endsWithinTheBound'
+
+// parentOf is the id that the child of a run said was its parent's, the second word of the line it said.
+function parentOf(said String) returns Pid throws ParseError
+	let words = said.trim().split(" ")
+	let word = try words.get(1) otherwise throw ParseError.invalidFormat
+	let number = try int.fromString(word)
+	return try number as Pid otherwise throw ParseError.invalidFormat
+end 'parentOf'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 then return child(args.get(2))
+	var a = try spawnMode("holder") otherwise return 1
+	var outA = try a.takeStdout() otherwise return 1
+	_ = try firstLine(outA) otherwise return 1
+	var b = try spawnMode("idler") otherwise return 1
+	var outB = try b.takeStdout() otherwise return 1
+	let said = try firstLine(outB) otherwise return 1
+	let parent = try parentOf(said) otherwise return 1
+	a.closeStdin()
+	let ended = endsWithinTheBound(outA)
+	let lives = not (try b.hasEnded() otherwise true)
+	print("run A's output ended while run B lived: {ended and lives}\n")
+	let own = Process.id()
+	let reaper = (parent != own) == hostHasReaper
+	print("run B's child has a reaper of its own where the host has one, and it lives: {reaper and (Process.isAlive(parent) or not hostHasReaper)}\n")
+	_ = a.endTree()
+	_ = b.endTree()
+	a.release()
+	b.release()
+	return 0
+end 'main'

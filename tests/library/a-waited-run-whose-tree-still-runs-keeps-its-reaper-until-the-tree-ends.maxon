@@ -1,0 +1,166 @@
+// The release of a run whose wait took the child's status returns once the run's reaper, the parent the child had, has reaped
+// the child, however long the reaper takes: the reaper is stopped as the release begins, and a helper continues it a while
+// later. The reaper stays while a process of the run's tree still runs, and leaves once that process has ended, when it is
+// reaped. The child starts a grandchild that sleeps, says its id and exits; the grandchild is then the reaper's. This program
+// stops the reaper, starts the helper detached, releases the run, finds the child gone and the reaper and the grandchild
+// running, kills the grandchild, and waits, within a bound, for the reaper to be gone. All but the reaper are this program run
+// again.
+// unsupported-targets: x64-windows, arm64-macos
+// native-only
+//> the child's wait gives its status: 0
+//> the reaper is stopped: true
+//> the child is reaped once the run is released: true
+//> the reaper stays while the tree runs: true
+//> the grandchild still runs: true
+//> the reaper leaves once the tree has ended: true
+
+// The wait that a phase that is to come is given, the pause between looks, how long the grandchild sleeps unless it is killed,
+// and how long the helper waits before it continues the reaper.
+let withinMs = 5000 as Count
+
+let lookMs = 1
+
+let lingerMs = 60000 as Milliseconds
+
+let resumeMs = 200 as Milliseconds
+
+// What /proc says of a process: none has the id, it has exited and is not reaped, or it is another state.
+let phaseGone = 0 as Count
+
+let phaseZombie = 1 as Count
+
+let phaseLive = 2 as Count
+
+function selfArguments(mode String, argument String) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	arguments.push(mode.clone())
+	arguments.push(argument.clone())
+	return arguments
+end 'selfArguments'
+
+function spawnMode(mode String) returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: selfArguments(mode, argument: ""))
+end 'spawnMode'
+
+// startResume starts the helper, detached, which continues the process of an id after resumeMs.
+function startResume(id Pid) returns bool
+	let own = try Process.executablePath() otherwise return false
+	var configuration = Configuration.create(MxExecutable.path(own.clone()))
+	configuration.arguments = selfArguments("resume", argument: "{id}")
+	_ = try configuration.runDetached() otherwise return false
+	return true
+end 'startResume'
+
+// resume is the helper.
+function resume(argument String) returns ExitCode
+	let number = try int.fromString(argument) otherwise return 3
+	let id = try number as Pid otherwise return 3
+	sleep(resumeMs)
+	return 0 if continueProcess(id as DebuggeeProcessId) else 4
+end 'resume'
+
+// lingering is the grandchild: it sleeps until it is killed.
+function lingering() returns ExitCode
+	sleep(lingerMs)
+	return 0
+end 'lingering'
+
+// parent is the child: it starts the grandchild, says its id and exits.
+function parent() returns ExitCode
+	var grandchild = try spawnMode("lingering") otherwise return 2
+	let id = try grandchild.processId() otherwise return 3
+	print("{id}\n")
+	grandchild.release()
+	return 0
+end 'parent'
+
+function child(mode String, argument String) returns ExitCode
+	if mode == "lingering" then return lingering()
+	if mode == "parent" then return parent()
+	if mode == "resume" then return resume(argument)
+	return 9
+end 'child'
+
+// idOfFirstLine is the id that a child said, the first line of its output.
+function idOfFirstLine(mutates streaming StreamingSubprocess) returns Pid throws MxSubprocessError
+	var out = try streaming.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("a child's output could not be read")
+	let text = match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("a child did not say an id")
+	return try number as Pid otherwise throw MxSubprocessError.ioFailed("a child said an id that is none")
+end 'idOfFirstLine'
+
+// statTail is what /proc/<id>/stat says after the last `)`, which closes the name: the state, then the parent's id.
+function statTail(id Pid) returns String
+	let path = try FilePath.from("/proc/{id}/stat") otherwise panic("the path of a process's stat is none")
+	if not File.exists(path) then return ""
+	let text = try File.readText(path) otherwise return ""
+	let parts = text.split(")")
+	let tail = try parts.get(try parts.count() - 1 otherwise 0) otherwise return ""
+	return tail.trim().clone()
+end 'statTail'
+
+function phaseOf(id Pid) returns Count
+	let tail = statTail(id)
+	if tail == "" then return phaseGone
+	return phaseZombie if tail.startsWith("Z") else phaseLive
+end 'phaseOf'
+
+// stops says whether the process of an id comes to be stopped, the state `T`, within the bound: a stop applies once the process
+// next runs.
+function stops(id Pid) returns bool
+	var waited = 0 as Count
+	while not statTail(id).startsWith("T") and waited < withinMs 'polls'
+		sleep(lookMs)
+		waited = waited + lookMs
+	end 'polls'
+	return statTail(id).startsWith("T")
+end 'stops'
+
+// parentOf is the id of the parent of the process of an id, the field after the state.
+function parentOf(id Pid) returns Pid
+	let fields = statTail(id).split(" ")
+	let field = try fields.get(1) otherwise panic("a process's stat has no parent")
+	let number = try int.fromString(field) otherwise panic("a process's parent is no number")
+	return try number as Pid otherwise panic("a process's parent is no id")
+end 'parentOf'
+
+// reaches says whether the process of an id comes to a phase within the bound.
+function reaches(phase Count, id Pid) returns bool
+	var waited = 0 as Count
+	while phaseOf(id) != phase and waited < withinMs 'polls'
+		sleep(lookMs)
+		waited = waited + lookMs
+	end 'polls'
+	return phaseOf(id) == phase
+end 'reaches'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 3 then return child(args.get(2), argument: args.get(3))
+	var started = try spawnMode("parent") otherwise return 1
+	let id = try started.processId() otherwise return 1
+	let grandchild = try idOfFirstLine(started) otherwise return 1
+	let status = try started.wait() otherwise return 1
+	print("the child's wait gives its status: {status}\n")
+	let reaper = parentOf(id)
+	print("the reaper is stopped: {stopProcess(reaper as DebuggeeProcessId) and stops(reaper)}\n")
+	if not startResume(reaper) then return 1
+	started.release()
+	print("the child is reaped once the run is released: {phaseOf(id) == phaseGone}\n")
+	print("the reaper stays while the tree runs: {phaseOf(reaper) == phaseLive}\n")
+	print("the grandchild still runs: {phaseOf(grandchild) == phaseLive}\n")
+	let handle = try Process.open(grandchild) otherwise return 1
+	try handle.kill() otherwise (e) 'unkilled'
+		handle.close()
+		return 1
+	end 'unkilled'
+	handle.close()
+	print("the reaper leaves once the tree has ended: {reaches(phaseGone, id: reaper)}\n")
+	return 0
+end 'main'

@@ -220,6 +220,26 @@ end 'portResumeThread'
 
 	// The pause between two polls of a wait for a traced thread, as maxon's (PosixChildPollMs).
 	let tracePollNanos = 1000000 as Count
+
+	// A wait status whose low byte is waitStoppedLow reports a stop (WIFSTOPPED), not an end.
+	let waitStatusLowMask = 0xFF as Count
+
+	let waitStoppedLow = 0x7F as Count
+
+	// tracePauseNew is the struct timespec of a poll's pause (tracePause), which the caller frees.
+	function tracePauseNew() returns Count
+		let pause = allocUncounted(16)
+		__Raw.storeWord(pause, offset: 0, value: 0)
+		__Raw.storeWord(pause, offset: 8, value: tracePollNanos)
+		return pause
+	end 'tracePauseNew'
+
+	// tracePause sleeps a poll's pause, its machine let go meanwhile.
+	function tracePause(pause Count)
+		enterBlocking()
+		_ = sysNanosleep(pause, remaining: 0)
+		exitBlocking()
+	end 'tracePause'
 #endif
 
 // traceRequest is ptrace(a0 request, a1 pid, a2 address, a3 data), 1 where it succeeded and 0 where it failed.
@@ -254,26 +274,21 @@ function traceeRead(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count) returns Co
 	#endif
 end 'traceeRead'
 
-// traceAwait waits at most a1 milliseconds for a traced thread to report, polling wait4 on the id a2 (0 for any child, and a
+// traceAwait waits at most a1 milliseconds for a traced thread to report, polling wait4 on the id a2 (a thread's id, and a
 // negative one for a process's group), and gives the thread that reported, its status in the word at a0, or 0 where none did.
 function traceAwait(a0 Count, a1 Count, a2 Count) returns Count
 	#if os(Linux)
-		let who = __Raw.wrappingSub(0, right: 1) if a2 == 0 else a2
 		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: try a1 * nanosPerMilli otherwise panic("a wait for a traced thread past the clock"))
-		let pause = allocUncounted(16)
-		__Raw.storeWord(pause, offset: 0, value: 0)
-		__Raw.storeWord(pause, offset: 8, value: tracePollNanos)
+		let pause = tracePauseNew()
 		while true 'poll'
-			let reporter = __Raw.syscall4(linuxSysWait4, arg1: who, arg2: a0, arg3: traceWaitOptions, arg4: 0)
+			let reporter = __Raw.syscall4(linuxSysWait4, arg1: a2, arg2: a0, arg3: traceWaitOptions, arg4: 0)
 			if failed(reporter) then break 'poll'
 			if reporter != 0 'reported'
 				freeUncounted(pause)
 				return reporter
 			end 'reported'
 			if monotonicNanos() >= deadline then break 'poll'
-			enterBlocking()
-			_ = sysNanosleep(pause, remaining: 0)
-			exitBlocking()
+			tracePause(pause)
 		end 'poll'
 		freeUncounted(pause)
 		return 0
@@ -794,47 +809,126 @@ end 'profileSeizedOpen'
 
 // profileSeizedKill is maxon's __prof_seized_kill(table, thread): the process of a thread the table cannot detach is killed
 // rather than left stopped, and said so on standard error, once a table, since after the first kill every thread it holds is
-// of a dead process. Its words are pinned by specs/debuggee-sampler.md.
+// of a dead process; then every thread the table holds is collected (seizedCollectAll), and it holds none. Its words are pinned
+// by specs/debuggee-sampler.md.
 function profileSeizedKill(a0 Count, a1 Count)
 	#if os(Linux)
-		if __Raw.loadWord(a0, offset: seizedKilledOffset) != 0 then return
-		__Raw.storeWord(a0, offset: seizedKilledOffset, value: 1)
-		let pid = __Raw.loadWord(a0, offset: seizedPidOffset)
-		let thread = concat("sampler: thread ", right: itoa(a1, unsigned: true))
-		let process = concat(thread, right: concat(" of process ", right: itoa(pid, unsigned: true)))
-		let budget = concat(" could not be detached within ", right: itoa(seizedStopBudgetMillis, unsigned: true))
-		let line = concat(process, right: concat(budget, right: " ms, so the process was killed rather than left stopped\n"))
-		writeHandle(standardError(), text: line)
-		_ = osProcessSignal(pid, signal: seizedKillSignal)
+		if __Raw.loadWord(a0, offset: seizedKilledOffset) == 0 'first'
+			__Raw.storeWord(a0, offset: seizedKilledOffset, value: 1)
+			let pid = __Raw.loadWord(a0, offset: seizedPidOffset)
+			let thread = concat("sampler: thread ", right: itoa(a1, unsigned: true))
+			let process = concat(thread, right: concat(" of process ", right: itoa(pid, unsigned: true)))
+			let budget = concat(" could not be detached within ", right: itoa(seizedStopBudgetMillis, unsigned: true))
+			let line = concat(process, right: concat(budget, right: " ms, so the process was killed rather than left stopped\n"))
+			writeHandle(standardError(), text: line)
+			_ = osProcessSignal(pid, signal: seizedKillSignal)
+		end 'first'
+		seizedCollectAll(a0)
 	#else
 		panic("a seized table was asked of a system whose sampler seizes no thread")
 	#endif
 end 'profileSeizedKill'
 
+// profileSeizedCollect is __Builtins.profileSeizedCollect(table, thread): 1 where a thread the table holds has left and is
+// collected (seizedCollected), else 0.
+function profileSeizedCollect(a0 Count, a1 Count) returns Count
+	#if os(Linux)
+		return 1 if seizedCollected(a0, thread: a1) else 0
+	#else
+		panic("a seized table was asked of a system whose sampler seizes no thread")
+	#endif
+end 'profileSeizedCollect'
+
 #if os(Linux)
-	// seizedRelease is maxon's __prof_seized_release, the close of a seized table: every thread it holds is detached, the last
-	// first, then the pin is lifted and the pages given back. The unpin comes after the detaches since ptrace answers only the
-	// OS thread that attached: unpinned first, the green thread could move to a machine whose detach the kernel refuses, leaving
-	// the tracees stopped. A detach is refused while a tracee runs, so a refused one is interrupted, awaited and asked again,
-	// and a thread that still refuses and is still there has its process killed.
+	// seizedRelease is maxon's __prof_seized_release, the close of a seized table: every thread it holds is let go, the last first
+	// (seizedLetGo), or its process killed and every thread collected, then the pin is lifted and the pages given back. The unpin
+	// comes after since ptrace answers only the OS thread that attached: unpinned first, the green thread could move to a machine
+	// whose detach the kernel refuses, leaving the tracees stopped.
 	function seizedRelease(base Count)
-		let status = allocUncounted(8)
-		var remaining = __Raw.loadWord(base, offset: seizedCountOffset)
-		while remaining != 0 and __Raw.loadWord(base, offset: seizedKilledOffset) == 0 'eachSeized'
-			remaining = __Raw.wrappingSub(remaining, right: 1)
-			let thread = __Raw.loadWord(base, offset: __Raw.wrappingAdd(seizedThreadsOffset, right: try remaining * seizedWordBytes otherwise panic("a seized table holds more threads than its pages")))
-			if traceRequest(seizedPtraceDetach, a1: thread, a2: 0, a3: 0) != 0 then continue 'eachSeized'
-			_ = traceRequest(seizedPtraceInterrupt, a1: thread, a2: 0, a3: 0)
-			__Raw.storeWord(status, offset: 0, value: 0)
-			_ = traceAwait(status, a1: seizedStopBudgetMillis, a2: thread)
-			if traceRequest(seizedPtraceDetach, a1: thread, a2: 0, a3: 0) != 0 then continue 'eachSeized'
-			let pid = __Raw.loadWord(base, offset: seizedPidOffset)
-			if traceThreadSignal(pid, a1: thread, a2: 0) != 0 then profileSeizedKill(base, a1: thread)
+		while seizedCount(base) != 0 'eachSeized'
+			let last = __Raw.wrappingSub(seizedCount(base), right: 1)
+			let thread = seizedThreadAt(base, index: last)
+			if seizedLetGo(base, thread: thread) 'letGo'
+				__Raw.storeWord(base, offset: seizedCountOffset, value: last)
+			end 'letGo' else 'held'
+				profileSeizedKill(base, a1: thread)
+			end 'held'
 		end 'eachSeized'
-		freeUncounted(status)
 		seizedUnpin(__Raw.loadWord(base, offset: seizedPinOffset))
 		pagesRelease(base, bytes: seizedTableBytes)
 	end 'seizedRelease'
+
+	// seizedLetGo detaches a thread the table holds, or collects it where it has left (seizedCollected). A detach is refused
+	// while the thread runs, so a refused one is interrupted and asked again until it stops, within seizedStopBudgetMillis; it
+	// says whether the thread was let go.
+	function seizedLetGo(base Count, thread Count) returns bool
+		if seizedDetachedOrCollected(base, thread: thread) then return true
+		_ = traceRequest(seizedPtraceInterrupt, a1: thread, a2: 0, a3: 0)
+		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: seizedStopBudgetMillis * nanosPerMilli)
+		let pause = tracePauseNew()
+		var gone = false
+		while not gone and monotonicNanos() < deadline 'untilStopped'
+			tracePause(pause)
+			gone = seizedDetachedOrCollected(base, thread: thread)
+		end 'untilStopped'
+		freeUncounted(pause)
+		return gone
+	end 'seizedLetGo'
+
+	function seizedDetachedOrCollected(base Count, thread Count) returns bool
+		return traceRequest(seizedPtraceDetach, a1: thread, a2: 0, a3: 0) != 0 or seizedCollected(base, thread: thread)
+	end 'seizedDetachedOrCollected'
+
+	// seizedCollected is whether a thread the table holds has left and is collected. A traced thread that has left, its process
+	// with it, is hidden from its real parent's wait until its tracer waits for it, so this process collects it with that wait,
+	// which also takes a stop the thread reports meanwhile and keeps the thread. The leader of a process this one started is the
+	// exception: this process's own wait collects it, and a wait here would take the status that wait is owed, so it counts as
+	// collected once it has left.
+	function seizedCollected(base Count, thread Count) returns bool
+		if thread == __Raw.loadWord(base, offset: seizedPidOffset) 'leader'
+			var left = 0 as Count
+			if startedProcessLeft(thread, leftAddress: __Raw.addressOf(left)) then return left != 0
+		end 'leader'
+		let status = allocUncounted(wordBytes)
+		__Raw.storeWord(status, offset: 0, value: 0)
+		let reporter = __Raw.syscall4(linuxSysWait4, arg1: thread, arg2: status, arg3: traceWaitOptions, arg4: 0)
+		let word = __Raw.loadWord(status, offset: 0)
+		freeUncounted(status)
+		// A wait that does not block fails only where no thread of the id is this process's to wait for: it was collected.
+		if failed(reporter) then return true
+		return reporter != 0 and (word and waitStatusLowMask) != waitStoppedLow
+	end 'seizedCollected'
+
+	// seizedCollectAll waits until every thread the table holds is collected (seizedCollected), which each thread of a killed
+	// process is once it has ended, and leaves the table holding none. A leader is collected only after its other threads, so a
+	// pass keeps it for the next.
+	function seizedCollectAll(base Count)
+		let pause = tracePauseNew()
+		while seizedCount(base) != 0 'passes'
+			var kept = 0 as Count
+			for i in 0 upto seizedCount(base) 'threads'
+				let thread = seizedThreadAt(base, index: i)
+				if seizedCollected(base, thread: thread) then continue 'threads'
+				__Raw.storeWord(seizedSlotAt(base, index: kept), offset: 0, value: thread)
+				kept = __Raw.wrappingAdd(kept, right: 1)
+			end 'threads'
+			__Raw.storeWord(base, offset: seizedCountOffset, value: kept)
+			if kept != 0 then tracePause(pause)
+		end 'passes'
+		freeUncounted(pause)
+	end 'seizedCollectAll'
+
+	function seizedCount(base Count) returns Count
+		return __Raw.loadWord(base, offset: seizedCountOffset)
+	end 'seizedCount'
+
+	function seizedSlotAt(base Count, index Count) returns Count
+		return __Raw.wrappingAdd(base, right: __Raw.wrappingAdd(seizedThreadsOffset, right: try index * seizedWordBytes otherwise panic("a seized table holds more threads than its pages")))
+	end 'seizedSlotAt'
+
+	function seizedThreadAt(base Count, index Count) returns Count
+		return __Raw.loadWord(seizedSlotAt(base, index: index), offset: 0)
+	end 'seizedThreadAt'
 
 	// seizedUnpin lifts the pin a table holds by its token; 0 is a pin that had no machine to hold.
 	function seizedUnpin(token Count)
