@@ -1,0 +1,51 @@
+// File.info reads a file or a directory itself, with nothing asked of the system between the change and the read: a directory's
+// modified time moves when a file is added to it or removed from it, and a file still open for writing has the size written.
+// NTFS brings the copy of these that a directory's parent keeps up to date only when the directory is opened or the file closed,
+// so a stat from the parent's record (FindFirstFileW) gives the old time and the old size. The directory's time is first set far
+// in the past, so that a move is no matter of the clock's grain. It deletes what it made with Directory.removeTree, which the
+// interpreter does not run.
+// native-only
+//> set: true
+//> after an add: moved
+//> after a removal: moved
+//> open for writing: 4
+
+let longAgo = Timestamp.fromUnixSeconds(1000000000)
+
+let writtenText = "text"
+
+function modifiedTime(path FilePath) returns Timestamp
+	let info = try File.info(path) otherwise panic("no info of {path}")
+	return info.modifiedTime.clone()
+end 'modifiedTime'
+
+function setLongAgo(path FilePath)
+	try File.setTimes(path, accessedTime: longAgo, modifiedTime: longAgo) otherwise panic("cannot set the times of {path}")
+end 'setLongAgo'
+
+function movedText(path FilePath) returns String
+	return "moved" if modifiedTime(path) != longAgo else "not moved"
+end 'movedText'
+
+function main() returns ExitCode
+	let place = (try Directory.temporary() otherwise panic("no directory of temporary files")).join("minimaxon-object-stat-{Process.id()}")
+	_ = Directory.create(place)
+	let below = place.join("below")
+	_ = Directory.create(below)
+	setLongAgo(below)
+	print("set: {modifiedTime(below) == longAgo}\n")
+	let added = below.join("added.txt")
+	try File.writeText(added, content: "text") otherwise panic("cannot write the file")
+	print("after an add: {movedText(below)}\n")
+	setLongAgo(below)
+	try File.delete(added) otherwise panic("cannot delete the file")
+	print("after a removal: {movedText(below)}\n")
+	let open = place.join("open.bin")
+	var writer = try FileWriter.open(open) otherwise panic("cannot open the file")
+	try writer.write(writtenText.toByteArray()) otherwise panic("cannot write the file")
+	let size = (try File.info(open) otherwise panic("no info of the open file")).size
+	try writer.close() otherwise panic("cannot close the file")
+	print("open for writing: {size}\n")
+	_ = Directory.removeTree(place)
+	return 0
+end 'main'

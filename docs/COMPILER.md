@@ -2240,8 +2240,8 @@ text the check read of it, never in its bytes on disk now. The server's tests ho
   `lsp.Resolver` (`LspResolver` in `driver/serve.maxon`), and the source root each target describes is a project of the
   session. The roster that names the targets is read off the file's tokens, with no run (`projectfile.rosterOf`), so a refusal
   is placed at the name of its target. A project file is checked before its targets run, and no target runs if that check
-  finds errors. The stamps of the files a run rests on, and whether one moved, are taken in a service (`InputStamping`) the
-session's strand waits for. The build of a target's runner is `buildPath`'s, whose blocking work runs in its service (`BuildWork`) while
+  finds errors. The files a run rests on are entries of the session's disk record: their readings before the run (`RunBaseline`),
+after it and whether one moved are read in the record's service (`DiskRecords`), never on the session's strand. The build of a target's runner is `buildPath`'s, whose blocking work runs in its service (`BuildWork`) while
   the run's coroutine waits, so a slow build holds up no other project; the run's stop ends a build its gate holds
   (`BuildHold`), which the server's tests hold with a file named as the project file's last element followed by `.build` in
   the directory `MAXON_LSP_GATES` names.

@@ -306,7 +306,7 @@ end 'PendingCheck'
 
 // TargetOutcome is what the run of one target of a project file gave: the byte of the target's name in the project file, and
 // its resolution.
-type TargetOutcome
+export type TargetOutcome
 	var at as Count
 	var resolution as Resolution
 
@@ -315,10 +315,10 @@ type TargetOutcome
 	end 'make'
 end 'TargetOutcome'
 
-typealias TargetOutcomes = Array with TargetOutcome
+export typealias TargetOutcomes = Array with TargetOutcome
 
 // PendingRun is a run of a project file's targets, begun: the targets in the roster's order, the resolver that runs them, the
-// baseline it settles against, and the request that stops it.
+// baseline it settles against, the request that stops it, and the session's record of the disk, which reads its end.
 type PendingRun
 	var ident as ProjectIdent
 	var path as String
@@ -326,9 +326,10 @@ type PendingRun
 	var resolver as Resolver
 	var baseline as RunBaseline
 	var stop as projectfile.StopRequest.owner
+	var records as DiskRecords.handle
 
-	static function make(ident ProjectIdent, consumes path String, consumes targets projectfile.DeclaredTargets, consumes resolver Resolver, consumes baseline RunBaseline, consumes stop projectfile.StopRequest.owner) returns PendingRun
-		return PendingRun{ident: ident, path: path, targets: targets, resolver: resolver, baseline: baseline, stop: stop}
+	static function make(ident ProjectIdent, consumes path String, consumes targets projectfile.DeclaredTargets, consumes resolver Resolver, consumes baseline RunBaseline, consumes stop projectfile.StopRequest.owner, records DiskRecords.handle) returns PendingRun
+		return PendingRun{ident: ident, path: path, targets: targets, resolver: resolver, baseline: baseline, stop: stop, records: records.clone()}
 	end 'make'
 end 'PendingRun'
 
@@ -339,9 +340,9 @@ union CheckEnd
 	stopped(checker Checker)
 end 'CheckEnd'
 
-// RunEnd is how a run of a project file ended: with the settlement of what its targets gave and the stamps of what that rested
+// RunEnd is how a run of a project file ended: with the settlement of what its targets gave and the readings of what that rested
 // on, and whether one of them moved during the run, or stopped.
-union RunEnd
+export union RunEnd
 	ran(settlement Settlement, moved bool)
 	stopped
 end 'RunEnd'
@@ -397,51 +398,31 @@ function resolvedEvent(consumes pending PendingRun) returns SessionEvent
 	held.stop.handle.shutdown()
 	held.stop.wait()
 	if stopped then return SessionEvent.resolved(held.ident, projectFile: held.path.clone(), ending: RunEnd.stopped)
-	return SessionEvent.resolved(held.ident, projectFile: held.path.clone(), ending: ranEnd(held.path, outcomes: outcomes, baseline: held.baseline))
+	let asked = try held.records.ended(held.path.clone(), outcomes: outcomes, baseline: held.baseline.clone()) otherwise panic("resolvedEvent: the record of the disk ended before the run")
+	return SessionEvent.resolved(held.ident, projectFile: held.path.clone(), ending: await asked)
 end 'resolvedEvent'
 
-// ranEnd is the end of a run of the project file at path that was not stopped: the stamps of what each outcome rested on are
-// taken as soon as it ended, a file the baseline stamped keeping the stamp taken before the run read it.
-function ranEnd(path String, outcomes TargetOutcomes, baseline RunBaseline) returns RunEnd
-	// A run's end is no event of the session's, which it ends beside: it reads the identities afresh, once for its whole end.
-	var places = project.Places.new()
+// ranEnd is the end of a run of the project file at path that was not stopped, read through walk as soon as it ended: what each
+// outcome rested on, a file the baseline read keeping the reading taken before the run read it.
+function ranEnd(path String, outcomes TargetOutcomes, baseline RunBaseline, mutates walk project.Walk) returns RunEnd
 	var paths = ast.StringList.create(0)
-	addPath(paths, path: path, places: places)
+	paths.push(path.clone())
 	for outcome in outcomes 'outcomes'
 		let basis = match outcome.resolution 'basis'
 			described(_, rested) gives rested.clone()
 			refused(_, rested) gives rested.clone()
 		end 'basis'
-		for input in basis.projectFiles 'projectFiles'
-			addPath(paths, path: input, places: places)
-		end 'projectFiles'
-		for input in basis.inputs 'inputs'
-			addPath(paths, path: input, places: places)
-		end 'inputs'
+		paths.append(basis.projectFiles)
+		paths.append(basis.inputs)
 	end 'outcomes'
-	var unstamped = ast.StringList.create(0)
-	for input in paths 'unstamped'
-		if not stampIn(baseline.stamps, path: input, places: places).isSome() then unstamped.push(input.clone())
-	end 'unstamped'
-	let stampedNow = stampsNow(unstamped)
-	var stamps = InputStamps.create(0)
-	for input in paths 'stamps'
-		let stamp = match consumes stampIn(baseline.stamps, path: input, places: places) 'before'
-			some(before) gives before
-			none gives match consumes stampIn(stampedNow, path: input, places: places) 'now'
-				some(now) gives now
-				none panic("ranEnd: every path the baseline holds no stamp of was stamped now")
-			end 'now'
-		end 'before'
-		stamps.push(stamp)
-	end 'stamps'
-	let moved = anyMoved(freeze(stamps.clone())) or baseline.learnedMoved(stamps, places: places)
+	var moved as bool
+	let kept = baseline.restedOn(paths, walk: walk, moved: moved)
 	var roots = ast.StringList.create(0)
 	var refusals = PlacedRefusals.create(0)
 	for outcome in outcomes 'settled'
-		addOutcome(outcome, roots: roots, refusals: refusals, places: places)
+		addOutcome(outcome, roots: roots, refusals: refusals, places: walk.places)
 	end 'settled'
-	return RunEnd.ran(Settlement.make(roots, refusals: refusals, stamps: stamps), moved: moved)
+	return RunEnd.ran(Settlement.make(roots, refusals: refusals, kept: freeze(kept)), moved: moved)
 end 'ranEnd'
 
 typealias SessionEvents = Array with Promise with SessionEvent
@@ -578,7 +559,7 @@ export type Session
 	end 'ensureRun'
 
 	// startRun runs the project file at `at` again: its roster read anew, and each of its targets run beside the session, with the
-	// stamps of what its last resolution rested on taken first, so that an edit during the run is seen after it. A project file
+	// readings of what its last resolution rested on taken first, so that an edit during the run is seen after it. A project file
 	// whose targets cannot be read settles at once on that refusal; one that declares none settles on nothing.
 	function startRun(mutates self, at Count)
 		if at >= projectFiles.count() then panic("Session.startRun: no project file is at the place")
@@ -623,10 +604,24 @@ export type Session
 			some(held) then refusals.push(PlacedRefusal.make(0, refusal: held))
 			none then break 'refusal'
 		end 'refusal'
-		var stamps = InputStamps.create(0)
-		stamps.push(InputStamp.now(path))
-		self.settleProjectFile(at, settled: Option.some(Settlement.make(ast.StringList.create(0), refusals: refusals, stamps: stamps)), again: false)
+		let baseline = self.baselineOf(path, rested: freeze(project.DiskRecord.new()))
+		self.settleProjectFile(at, settled: Option.some(Settlement.make(ast.StringList.create(0), refusals: refusals, kept: share(baseline.kept))), again: false)
 	end 'settleRefused'
+
+	// baselineOf is the baseline, read in the record's service within this event, of a run about to begin of the project file at
+	// path, whose last resolution rested on the files rested holds (RunBaseline.taken).
+	function baselineOf(mutates self, path String, consumes rested frozen with project.DiskRecord) returns RunBaseline
+		return await (try records.baseline(path.clone(), rested: rested, event: eventNumber) otherwise panic("Session.baselineOf: the record of the disk ended before its question"))
+	end 'baselineOf'
+
+	// restedOf is what the last settled resolution of the project file at `at` rested on, where it settled on one.
+	function restedOf(mutates self, at Count) returns Option with frozen with project.DiskRecord
+		if at >= projectFiles.count() then panic("Session.restedOf: no project file is at the place")
+		return match projectFiles.get(at).settled 'settled'
+			some(settled) gives Option.some(share(settled.kept))
+			none gives Option.none
+		end 'settled'
+	end 'restedOf'
 
 	function beginRun(mutates self, at Count, consumes targets projectfile.DeclaredTargets, ident ProjectIdent, built bool)
 		if at >= projectFiles.count() then panic("Session.beginRun: no project file is at the place")
@@ -639,10 +634,15 @@ export type Session
 			self.settleRefused(at, refusal: Option.none)
 			return
 		end 'unbuilt'
-		let baseline = baselineOf(path, settled: projectFiles.get(at).settled, places: places)
+		let rested = match consumes self.restedOf(at) 'rested'
+			some(kept) gives kept
+			none gives freeze(project.DiskRecord.new())
+		end 'rested'
+		let baseline = self.baselineOf(path, rested: rested)
+		if at >= projectFiles.count() then panic("Session.beginRun: a baseline's read dropped a project file")
 		let request = spawn projectfile.StopRequest.create()
 		projectFiles.get(at).run = Option.some(ProjectFileRun.make(ident as Count, stop: request.handle))
-		events.push(async resolvedEvent(PendingRun.make(ident, path: path.clone(), targets: targets, resolver: compiler.resolver(), baseline: baseline, stop: request)))
+		events.push(async resolvedEvent(PendingRun.make(ident, path: path.clone(), targets: targets, resolver: compiler.resolver(), baseline: baseline, stop: request, records: records)))
 		sources.push(EventSource.run(ident))
 		self.announceLoads()
 	end 'beginRun'
@@ -795,10 +795,10 @@ export type Session
 		for at in 0 upto projectFiles.count() 'files'
 			if at >= projectFiles.count() then panic("Session.refreshProjectFiles: a run dropped a project file")
 			if projectFiles.get(at).run.isSome() then continue 'files'
-			let moved = match projectFiles.get(at).settled 'settled'
-				some(settled) gives anyMoved(freeze(settled.stamps.clone()))
+			let moved = match consumes self.restedOf(at) 'rested'
+				some(kept) gives await (try records.moved(kept, event: eventNumber) otherwise panic("Session.refreshProjectFiles: the record of the disk ended before its question"))
 				none gives false
-			end 'settled'
+			end 'rested'
 			if moved then self.startRun(at)
 		end 'files'
 	end 'refreshProjectFiles'
@@ -1354,27 +1354,6 @@ function addOutcome(outcome TargetOutcome, mutates roots ast.StringList, mutates
 	end 'resolution'
 end 'addOutcome'
 
-// baselineOf is the baseline, taken now, of a run about to begin of the project file at path: the moment, then the stamps of
-// the project file and of what its last resolution rested on. The moment is taken first, so that a file modified while the
-// stamps are taken is read as moved.
-function baselineOf(path String, settled Option with Settlement, mutates places project.Places) returns RunBaseline
-	let began = Timestamp.fromUnixNanos(WallClock.nowUnixNanos())
-	var paths = ast.StringList.create(0)
-	paths.push(path.clone())
-	match settled 'settled'
-		some(held) then addStampedPaths(paths, stamps: held.stamps, places: places)
-		none then break 'settled'
-	end 'settled'
-	return RunBaseline.make(began, stamps: stampsNow(paths))
-end 'baselineOf'
-
-// addStampedPaths adds to paths the path of each of stamps, once.
-function addStampedPaths(mutates paths ast.StringList, stamps InputStamps, mutates places project.Places)
-	for stamp in stamps 'stamps'
-		addPath(paths, path: stamp.path, places: places)
-	end 'stamps'
-end 'addStampedPaths'
-
 // askToStop asks the run to stop, and adds its ident to runs, whose ends the session then takes in.
 function askToStop(run ProjectFileRun, mutates runs Array with Count)
 	run.stop.shutdown()
@@ -1385,11 +1364,6 @@ end 'askToStop'
 function addRoot(mutates roots ast.StringList, root String, mutates places project.Places)
 	if not places.holdsPlace(roots, path: root) then roots.push(root.clone())
 end 'addRoot'
-
-// addPath adds path to paths, once: a file several outcomes rest on is stamped once.
-function addPath(mutates paths ast.StringList, path String, mutates places project.Places)
-	addRoot(paths, root: path, places: places)
-end 'addPath'
 
 // publishFindings sends the findings as the diagnostics of the file uri names, which no open document need hold.
 function publishFindings(uri String, findings Findings, lines LineIndex)

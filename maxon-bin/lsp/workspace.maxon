@@ -387,147 +387,6 @@ function directoryRootOf(document Document, dir String) returns ProjectRoot
 	return ProjectRoot.directory(dir.clone())
 end 'directoryRootOf'
 
-// InputStamp is a file a resolution rested on and its stamp, none where it was absent, with the digest of its bytes, none
-// where they could not be read.
-export type InputStamp
-	export var path as String
-	export var stamp as Option with FileStamp
-	export var bytes as Option with table.Digest
-
-	export static function now(path String) returns InputStamp
-		return InputStamp{path: path.clone(), stamp: stampOf(path), bytes: bytesDigestOf(path)}
-	end 'now'
-
-	// moved is whether the file is not as it was stamped: gone, come, or changed in its bytes. A stamp that differs while the
-	// bytes are the same is no move, as a rewrite of the same bytes changes no answer; a stamp that agrees is trusted without
-	// reading the file.
-	export function moved() returns bool
-		return match stampOf(path) 'now'
-			some(now) gives match stamp 'was'
-				some(was) gives now.changedSince(was) and self.bytesMoved()
-				none gives true
-			end 'was'
-			none gives stamp.isSome()
-		end 'now'
-	end 'moved'
-
-	function bytesMoved() returns bool
-		return match bytes 'was'
-			some(was) gives match bytesDigestOf(path) 'now'
-				some(now) gives not now.equals(was)
-				none gives true
-			end 'now'
-			none gives true
-		end 'was'
-	end 'bytesMoved'
-
-	// untouchedSince is whether the stamp shows the file present, and neither modified nor created at or after began.
-	export function untouchedSince(began Timestamp) returns bool
-		return match stamp 'stamp'
-			some(held) gives presentFromBefore(held, began: began)
-			none gives false
-		end 'stamp'
-	end 'untouchedSince'
-end 'InputStamp'
-
-function presentFromBefore(stamp FileStamp, began Timestamp) returns bool
-	return match stamp 'stamp'
-		present(_, modifiedTime, createdTime) gives isBefore(modifiedTime, began: began) and createdBefore(createdTime, began: began)
-		absent gives false
-	end 'stamp'
-end 'presentFromBefore'
-
-// createdBefore is whether the file was created before began, which a system that reports no creation time cannot refute.
-function createdBefore(created FileCreatedTime, began Timestamp) returns bool
-	return match created 'created'
-		time(value) gives isBefore(value, began: began)
-		notReported gives true
-	end 'created'
-end 'createdBefore'
-
-function isBefore(time Timestamp, began Timestamp) returns bool
-	return match time.compare(began) 'order'
-		lessThan gives true
-		equalTo or
-		greaterThan gives false
-	end 'order'
-end 'isBefore'
-
-export typealias InputStamps = Array with InputStamp
-
-function bytesDigestOf(path String) returns Option with table.Digest
-	return match consumes project.readTextFile(path) 'read'
-		some(text) gives Option.some(textDigestOf(text))
-		none gives Option.none
-	end 'read'
-end 'bytesDigestOf'
-
-function textDigestOf(text String) returns table.Digest
-	var h = table.Hasher.new()
-	h.addText(text)
-	return h.digest()
-end 'textDigestOf'
-
-// stampOf is the stamp of the file at path, or none where it cannot be read.
-export function stampOf(path String) returns Option with FileStamp
-	let at = try FilePath.from(path) otherwise return Option.none
-	let stamp = try FileStamp.of(at) otherwise return Option.none
-	return Option.some(stamp)
-end 'stampOf'
-
-// InputStamping stamps the files a project file's resolution rests on, and tells whether one moved: each stat, read and
-// digest, as many as the resolution has inputs, is a message's, which the session's strand only waits for.
-service InputStamping
-	static function create() returns Self
-		return Self{}
-	end 'create'
-
-	// stamped are the stamps now of paths, in their order.
-	export function stamped(consumes paths ast.StringList) returns InputStamps
-		var stamps = InputStamps.create(0)
-		for path in paths 'paths'
-			stamps.push(InputStamp.now(path))
-		end 'paths'
-		return stamps
-	end 'stamped'
-
-	// moved is whether a file of stamps is not as it was stamped.
-	export function moved(stamps frozen with InputStamps) returns bool
-		for stamp in stamps 'stamps'
-			if stamp.moved() then return true
-		end 'stamps'
-		return false
-	end 'moved'
-end 'InputStamping'
-
-// stampsNow are the stamps now of paths, in their order, which a service of their own takes.
-export function stampsNow(consumes paths ast.StringList) returns InputStamps
-	let work = spawn InputStamping.create()
-	let asked = try work.stamped(paths) otherwise panic("stampsNow: the stamping service ended before its question")
-	let stamps = await asked
-	work.handle.shutdown()
-	work.wait()
-	return stamps
-end 'stampsNow'
-
-// anyMoved is whether a file of stamps is not as it was stamped, which a service of its own answers.
-export function anyMoved(stamps frozen with InputStamps) returns bool
-	let work = spawn InputStamping.create()
-	let asked = try work.moved(share(stamps)) otherwise panic("anyMoved: the stamping service ended before its question")
-	let moved = await asked
-	work.handle.shutdown()
-	work.wait()
-	return moved
-end 'anyMoved'
-
-// stampIn is the stamp of path among stamps, where they hold one.
-export function stampIn(stamps InputStamps, path String, mutates places project.Places) returns Option with InputStamp
-	for stamp in stamps 'stamps'
-		if places.samePlace(stamp.path, b: path) then return Option.some(stamp.clone())
-	end 'stamps'
-	return Option.none
-end 'stampIn'
-
 // PlacedRefusal is a refusal of a project file's run, at the byte of the project file it is shown at: the name of the target
 // that was run, or the file's start for a refusal of the whole file.
 export type PlacedRefusal
@@ -542,14 +401,14 @@ end 'PlacedRefusal'
 export typealias PlacedRefusals = Array with PlacedRefusal
 
 // Settlement is the last resolution of a project file that ended: the root that each of its targets describes, in the
-// roster's order, the refusals, and the stamps of what it rested on.
+// roster's order, the refusals, and the readings of the files it rested on (RunBaseline.restedOn).
 export type Settlement
 	export var roots as ast.StringList
 	export var refusals as PlacedRefusals
-	export var stamps as InputStamps
+	export var kept as frozen with project.DiskRecord
 
-	export static function make(consumes roots ast.StringList, consumes refusals PlacedRefusals, consumes stamps InputStamps) returns Settlement
-		return Settlement{roots: roots, refusals: refusals, stamps: stamps}
+	export static function make(consumes roots ast.StringList, consumes refusals PlacedRefusals, consumes kept frozen with project.DiskRecord) returns Settlement
+		return Settlement{roots: roots, refusals: refusals, kept: kept}
 	end 'make'
 
 	// placementOf is the project of the first root, in the roster's order, that holds the document, and for the project file the
@@ -570,26 +429,45 @@ function describedRootOf(root String) returns ProjectRoot
 	return ProjectRoot.directory(root.clone())
 end 'describedRootOf'
 
-// RunBaseline is what a run of a project file settles against: the moment it began, and the stamps taken then of the project
-// file and of what its last resolution rested on. A file the run learns of has no stamp from before it, and its stamp is taken
-// after the run read it, so only a file present with both its times before the run began is known to be as the run read it.
+// RunBaseline is what a run of a project file settles against: the moment it began, and the readings of the disk record taken
+// before the run read anything, of the project file and of what its last resolution rested on. A file the run learns of has no
+// reading from before it, and its reading is taken after the run read it, so only a file present with both its times before
+// the run began is known to be as the run read it.
 export type RunBaseline
 	export var began as Timestamp
-	export var stamps as InputStamps
+	export var kept as frozen with project.DiskRecord
 
-	export static function make(consumes began Timestamp, consumes stamps InputStamps) returns RunBaseline
-		return RunBaseline{began: began, stamps: stamps}
-	end 'make'
+	// taken is the baseline, read through walk, of a run about to begin of the project file at path, whose last resolution
+	// rested on the files rested holds.
+	export static function taken(path String, rested project.DiskRecord, mutates walk project.Walk) returns RunBaseline
+		let began = Timestamp.fromUnixNanos(WallClock.nowUnixNanos())
+		var read = project.DiskRecord.new()
+		let key = walk.keyOf(path)
+		walk.view.keepFile(path, key: key, kept: read)
+		walk.view.keepAgain(rested, kept: read)
+		return RunBaseline{began: began, kept: freeze(read)}
+	end 'taken'
 
-	// learnedMoved is whether a file of stamps that the baseline holds no stamp of may not be as the run read it: it is gone, or
-	// it was modified or created since the run began. One absent throughout costs one more run, whose baseline then holds it.
-	export function learnedMoved(rested InputStamps, mutates places project.Places) returns bool
-		for stamp in rested 'stamps'
-			if stampIn(self.stamps, path: stamp.path, places: places).isSome() then continue 'stamps'
-			if not stamp.untouchedSince(began) then return true
-		end 'stamps'
-		return false
-	end 'learnedMoved'
+	// restedOn is the record of the files at paths that a run rested on: the baseline's reading of each it holds, and a reading
+	// now through walk of each other. moved is whether one may not be as the run read it: one the baseline holds has moved
+	// since, or another is absent now or was modified or created since the run began. One absent throughout costs one more
+	// run, whose baseline then holds it.
+	export function restedOn(paths ast.StringList, mutates walk project.Walk, sets moved bool) returns project.DiskRecord
+		var rested = project.DiskRecord.new()
+		var learnedMoved = false
+		for path in paths 'paths'
+			let key = walk.keyOf(path)
+			if rested.holds(key) then continue 'paths'
+			if self.kept.holds(key) 'before'
+				rested.keepFrom(key, other: self.kept)
+				continue 'paths'
+			end 'before'
+			walk.view.keepFile(path, key: key, kept: rested)
+			if not rested.fileSettledBefore(key, cutoff: began) then learnedMoved = true
+		end 'paths'
+		moved = learnedMoved or walk.view.movedSince(rested)
+		return rested
+	end 'restedOn'
 end 'RunBaseline'
 
 // ProjectFileRun is a run of a project file's targets in progress: its ident, and the request that stops it.

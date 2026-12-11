@@ -297,19 +297,28 @@ let infoNotReportedFlag = 4
 
 	let findDataNameOffset = 44
 
-	// Where WIN32_FIND_DATAW holds the attributes (a DWORD), the three FILETIMEs and the two halves of the size, the high
-	// one first. The FILETIMEs sit at offsets that are not multiples of 8, which a word load on x64 does not mind.
-	let findDataAttributesOffset = 0
+	// Where WIN32_FIND_DATAW, WIN32_FILE_ATTRIBUTE_DATA and BY_HANDLE_FILE_INFORMATION all hold the attributes (a DWORD) and the
+	// three FILETIMEs. The FILETIMEs sit at offsets that are not multiples of 8, which a word load on x64 does not mind.
+	let fileRecordAttributesOffset = 0
 
-	let findDataCreatedOffset = 4
+	let fileRecordCreatedOffset = 4
 
-	let findDataAccessedOffset = 12
+	let fileRecordAccessedOffset = 12
 
-	let findDataModifiedOffset = 20
+	let fileRecordModifiedOffset = 20
 
-	let findDataSizeHighOffset = 28
+	// Where WIN32_FILE_ATTRIBUTE_DATA holds the two halves of the size, the high one first, and where BY_HANDLE_FILE_INFORMATION
+	// holds them, a DWORD later.
+	let attributeDataSizeHighOffset = 28
 
-	let findDataSizeLowOffset = 32
+	let attributeDataSizeLowOffset = 32
+
+	let byHandleSizeHighOffset = 32
+
+	let byHandleSizeLowOffset = 36
+
+	// getFileExInfoStandard is GetFileExInfoStandard: GetFileAttributesExW fills a WIN32_FILE_ATTRIBUTE_DATA.
+	let getFileExInfoStandard = 0
 
 	let fileAttributeReadOnly = 0x1
 
@@ -359,7 +368,7 @@ let infoNotReportedFlag = 4
 	// fileTypePipe is GetFileType's answer for a named pipe.
 	let fileTypePipe = 3
 
-	// byHandleInformationBytes is the size of BY_HANDLE_FILE_INFORMATION, whose first DWORD is the file's attributes.
+	// byHandleInformationBytes is the size of BY_HANDLE_FILE_INFORMATION, which is room for a WIN32_FILE_ATTRIBUTE_DATA too.
 	let byHandleInformationBytes = 52
 
 	// Where BY_HANDLE_FILE_INFORMATION holds dwVolumeSerialNumber, nFileIndexHigh and nFileIndexLow, a DWORD each: together the
@@ -406,6 +415,13 @@ let infoNotReportedFlag = 4
 	function win32Error() returns Count
 		return __Raw.callImport0("GetLastError")
 	end 'win32Error'
+
+	// win32ErrorUnless is the error of a Win32 call that gives a BOOL, from what it gave, or 0 where it succeeded. It is called on
+	// the call's result at once, inside the caller's blocking bracket, so that no other call's error replaces it.
+	function win32ErrorUnless(succeeded Count) returns Count
+		if dword(succeeded) != 0 then return 0
+		return win32Error()
+	end 'win32ErrorUnless'
 
 	// dword is the low 32 bits of what a Win32 function returns, which is all that a DWORD or a BOOL has.
 	function dword(value Count) returns Count
@@ -1145,11 +1161,8 @@ let nanosPerFileTimeStep = 100 as Count
 	// logFileIdentity writes the identity of the file of a HANDLE, its volume's serial number and its file index
 	// (GetFileInformationByHandle), as two words at identity, and gives the Win32 error, read before exitBlocking, or 0.
 	function logFileIdentity(file Count, identity Count) returns Count
-		var win32 = 0 as Count
 		let info = allocUncounted(byHandleInformationBytes)
-		enterBlocking()
-		if dword(__Raw.callImport2("GetFileInformationByHandle", arg1: file, arg2: info)) == 0 then win32 = win32Error()
-		exitBlocking()
+		let win32 = handleInformation(file, information: info)
 		__Raw.storeWord(identity, offset: 0, value: __Raw.loadWord32(info, offset: byHandleVolumeSerialOffset))
 		__Raw.storeWord(identity, offset: wordBytes, value: (((__Raw.loadWord32(info, offset: byHandleFileIndexHighOffset) as Word64) shl 32) as Count) or __Raw.loadWord32(info, offset: byHandleFileIndexLowOffset))
 		freeUncounted(info)
@@ -1161,9 +1174,8 @@ let nanosPerFileTimeStep = 100 as Count
 	// A child that CreateProcessW makes inherits only the handles its attribute list names, so a writer's close has no child to
 	// wait for, and writes is not read.
 	function closeFileHandle(file Count, writes bool) returns Count
-		var win32 = 0 as Count
 		enterBlocking()
-		if dword(__Raw.callImport1("CloseHandle", arg1: file)) == 0 then win32 = win32Error()
+		let win32 = win32ErrorUnless(__Raw.callImport1("CloseHandle", arg1: file))
 		exitBlocking()
 		return win32
 	end 'closeFileHandle'
@@ -1233,9 +1245,8 @@ let nanosPerFileTimeStep = 100 as Count
 	// file system may hold it: its Win32 error, read before exitBlocking, or 0. A handle that was not opened to write and a console
 	// are refused, and the system's error is the one given.
 	function syncFileHandle(file Count) returns Count
-		var win32 = 0 as Count
 		enterBlocking()
-		if dword(__Raw.callImport1("FlushFileBuffers", arg1: file)) == 0 then win32 = win32Error()
+		let win32 = win32ErrorUnless(__Raw.callImport1("FlushFileBuffers", arg1: file))
 		exitBlocking()
 		return win32
 	end 'syncFileHandle'
@@ -1243,9 +1254,8 @@ let nanosPerFileTimeStep = 100 as Count
 	// sizeOfFileHandle stores the size of an open file's HANDLE, by GetFileSizeEx, at sizeAddress: its Win32 error, read before
 	// exitBlocking, or 0.
 	function sizeOfFileHandle(file Count, sizeAddress Count) returns Count
-		var win32 = 0 as Count
 		enterBlocking()
-		if dword(__Raw.callImport2("GetFileSizeEx", arg1: file, arg2: sizeAddress)) == 0 then win32 = win32Error()
+		let win32 = win32ErrorUnless(__Raw.callImport2("GetFileSizeEx", arg1: file, arg2: sizeAddress))
 		exitBlocking()
 		return win32
 	end 'sizeOfFileHandle'
@@ -1284,9 +1294,8 @@ let nanosPerFileTimeStep = 100 as Count
 		if exclusive then flags = flags or lockfileExclusiveLock
 		if not wait then flags = flags or lockfileFailImmediately
 		let overlapped = allocUncounted(overlappedBytes)
-		var win32 = 0 as Count
 		enterBlocking()
-		if dword(__Raw.callImport6("LockFileEx", arg1: file, arg2: flags, arg3: 0, arg4: lockEveryByte, arg5: lockEveryByte, arg6: overlapped)) == 0 then win32 = win32Error()
+		let win32 = win32ErrorUnless(__Raw.callImport6("LockFileEx", arg1: file, arg2: flags, arg3: 0, arg4: lockEveryByte, arg5: lockEveryByte, arg6: overlapped))
 		exitBlocking()
 		freeUncounted(overlapped)
 		return win32
@@ -1300,9 +1309,8 @@ let nanosPerFileTimeStep = 100 as Count
 	// unlockFileHandle is UnlockFileEx of the range lockFileHandle locks, as Go's filelock gives the lock up: its Win32 error or 0.
 	function unlockFileHandle(file Count) returns Count
 		let overlapped = allocUncounted(overlappedBytes)
-		var win32 = 0 as Count
 		enterBlocking()
-		if dword(__Raw.callImport5("UnlockFileEx", arg1: file, arg2: 0, arg3: lockEveryByte, arg4: lockEveryByte, arg5: overlapped)) == 0 then win32 = win32Error()
+		let win32 = win32ErrorUnless(__Raw.callImport5("UnlockFileEx", arg1: file, arg2: 0, arg3: lockEveryByte, arg4: lockEveryByte, arg5: overlapped))
 		exitBlocking()
 		freeUncounted(overlapped)
 		return win32
@@ -1518,9 +1526,8 @@ end 'osReadBinary'
 	function moveFile(source String, destination String, flags Count, errorAddress Count)
 		let wideSource = widePathOf(source)
 		let wideDestination = widePathOf(destination)
-		var win32 = 0 as Count
 		enterBlocking()
-		if dword(__Raw.callImport3("MoveFileExW", arg1: wideSource, arg2: wideDestination, arg3: flags)) == 0 then win32 = win32Error()
+		let win32 = win32ErrorUnless(__Raw.callImport3("MoveFileExW", arg1: wideSource, arg2: wideDestination, arg3: flags))
 		exitBlocking()
 		freeUncounted(wideSource)
 		freeUncounted(wideDestination)
@@ -1535,7 +1542,7 @@ end 'osReadBinary'
 	function directoryResolve(path Count, errorAddress Count) returns Count
 		let wide = widePathOfBytes(__Raw.loadWord(path, offset: osBytesDataOffset), length: __Raw.loadWord(path, offset: osBytesLengthOffset))
 		var win32 = 0 as Count
-		let handle = openWide(wide, access: noAccess, disposition: openExisting, flags: fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
+		let handle = openLinkTarget(wide, win32Address: __Raw.addressOf(win32))
 		if handle == invalidHandle 'refused'
 			endWithError(errorAddress, osError: win32, table: resolveFailures())
 			return 0
@@ -1561,9 +1568,8 @@ end 'osReadBinary'
 	// refused as busy (imageMapped).
 	function osDelete(path String, errorAddress Count)
 		let widePath = widePathOf(path)
-		var win32 = 0 as Count
 		enterBlocking()
-		if dword(__Raw.callImport1("DeleteFileW", arg1: widePath)) == 0 then win32 = win32Error()
+		var win32 = win32ErrorUnless(__Raw.callImport1("DeleteFileW", arg1: widePath))
 		if win32 == win32AccessDenied and imageMapped(widePath) then win32 = win32SharingViolation
 		exitBlocking()
 		freeUncounted(widePath)
@@ -1587,9 +1593,8 @@ end 'osReadBinary'
 	// osDeleteDirectory removes an empty directory: RemoveDirectoryW refuses one that holds an entry, and a file or a link.
 	function osDeleteDirectory(path String, errorAddress Count)
 		let widePath = widePathOf(path)
-		var win32 = 0 as Count
 		enterBlocking()
-		if dword(__Raw.callImport1("RemoveDirectoryW", arg1: widePath)) == 0 then win32 = win32Error()
+		let win32 = win32ErrorUnless(__Raw.callImport1("RemoveDirectoryW", arg1: widePath))
 		exitBlocking()
 		freeUncounted(widePath)
 		endWithError(errorAddress, osError: win32, table: directoryDeleteFailures())
@@ -1619,30 +1624,89 @@ end 'osReadBinary'
 
 	// osFileStat gives the time a file was last written as the Unix seconds it returns, and stores its nanoseconds, the size, the times
 	// it was made and last read (each as its seconds and the nanoseconds past them) and a word of its attributes (infoDirectoryFlag,
-	// infoReadOnlyFlag) at the addresses given. A time before 1970 is a negative count of seconds, as Go keeps it. FindFirstFileW
-	// reads the directory's record of the file, as maxon does, so a file that another process holds open is no failure.
+	// infoReadOnlyFlag) at the addresses given, of what a link names, as Linux's and macOS's stat give them (objectInformation). A
+	// time before 1970 is a negative count of seconds, as Go keeps it.
 	function osFileStat(path String, size Count, created Count, createdNanos Count, accessed Count, accessedNanos Count, modifiedNanos Count, attributes Count, errorAddress Count) returns Count
-		var findData as Count
-		if not directoryRecord(path, errorAddress: errorAddress, findData: findData) then return 0
-		let high = dword(__Raw.loadWord(findData, offset: findDataSizeHighOffset))
-		let low = dword(__Raw.loadWord(findData, offset: findDataSizeLowOffset))
+		var information as Count
+		if not objectInformation(path, errorAddress: errorAddress, information: information) then return 0
+		let high = __Raw.loadWord32(information, offset: attributeDataSizeHighOffset)
+		let low = __Raw.loadWord32(information, offset: attributeDataSizeLowOffset)
 		let highPart = try high shl dwordBits otherwise panic("a file's size is past a word")
 		__Raw.storeWord(size, offset: 0, value: highPart or low)
-		__Raw.storeWord(created, offset: 0, value: fileTimeUnixSeconds(findData, offset: findDataCreatedOffset))
-		__Raw.storeWord(createdNanos, offset: 0, value: fileTimeNanos(findData, offset: findDataCreatedOffset))
-		__Raw.storeWord(accessed, offset: 0, value: fileTimeUnixSeconds(findData, offset: findDataAccessedOffset))
-		__Raw.storeWord(accessedNanos, offset: 0, value: fileTimeNanos(findData, offset: findDataAccessedOffset))
-		let raw = dword(__Raw.loadWord(findData, offset: findDataAttributesOffset))
+		__Raw.storeWord(created, offset: 0, value: fileTimeUnixSeconds(information, offset: fileRecordCreatedOffset))
+		__Raw.storeWord(createdNanos, offset: 0, value: fileTimeNanos(information, offset: fileRecordCreatedOffset))
+		__Raw.storeWord(accessed, offset: 0, value: fileTimeUnixSeconds(information, offset: fileRecordAccessedOffset))
+		__Raw.storeWord(accessedNanos, offset: 0, value: fileTimeNanos(information, offset: fileRecordAccessedOffset))
+		let raw = __Raw.loadWord32(information, offset: fileRecordAttributesOffset)
 		var flags = 0 as Count
 		if (raw and fileAttributeDirectory) != 0 then flags = flags or infoDirectoryFlag
 		if (raw and fileAttributeReadOnly) != 0 then flags = flags or infoReadOnlyFlag
 		__Raw.storeWord(attributes, offset: 0, value: flags)
-		__Raw.storeWord(modifiedNanos, offset: 0, value: fileTimeNanos(findData, offset: findDataModifiedOffset))
-		let modified = fileTimeUnixSeconds(findData, offset: findDataModifiedOffset)
-		freeUncounted(findData)
+		__Raw.storeWord(modifiedNanos, offset: 0, value: fileTimeNanos(information, offset: fileRecordModifiedOffset))
+		let modified = fileTimeUnixSeconds(information, offset: fileRecordModifiedOffset)
+		freeUncounted(information)
 		succeed(errorAddress)
 		return modified
 	end 'osFileStat'
+
+	// objectInformation reads the attributes, times and size of what a path names into a new block the caller frees, in
+	// WIN32_FILE_ATTRIBUTE_DATA's layout, or ends with the error and gives false. It asks the file or directory itself: the copy of
+	// them in the parent directory's record (FindFirstFileW) NTFS brings up to date only when the directory is next opened or the
+	// file closed, so a file added to a directory, or the size of a file still being written, would be missed. GetFileAttributesExW
+	// answers for a link itself, so a reparse point is opened as osFileMode opens it, following it, and asked by its handle.
+	function objectInformation(path String, errorAddress Count, sets information Count) returns bool
+		information = allocUncounted(byHandleInformationBytes)
+		var win32 = attributeData(path, information: information)
+		if win32 == 0 and (__Raw.loadWord32(information, offset: fileRecordAttributesOffset) and fileAttributeReparsePoint) != 0 then win32 = linkTargetInformation(path, information: information)
+		if win32 != 0 'refused'
+			freeUncounted(information)
+			endWithError(errorAddress, osError: win32, table: fileAccessFailures())
+			return false
+		end 'refused'
+		return true
+	end 'objectInformation'
+
+	// attributeData fills a block of byHandleInformationBytes with the WIN32_FILE_ATTRIBUTE_DATA of what a path names, a link
+	// itself, and gives the Win32 error, read before exitBlocking, or 0.
+	function attributeData(path String, information Count) returns Count
+		let widePath = widePathOf(path)
+		enterBlocking()
+		let win32 = win32ErrorUnless(__Raw.callImport3("GetFileAttributesExW", arg1: widePath, arg2: getFileExInfoStandard, arg3: information))
+		exitBlocking()
+		freeUncounted(widePath)
+		return win32
+	end 'attributeData'
+
+	// linkTargetInformation fills a block of byHandleInformationBytes, in WIN32_FILE_ATTRIBUTE_DATA's layout, from what the link at a
+	// path names, and gives the Win32 error or 0.
+	function linkTargetInformation(path String, information Count) returns Count
+		var win32 = 0 as Count
+		let handle = openLinkTarget(widePathOf(path), win32Address: __Raw.addressOf(win32))
+		if handle == invalidHandle then return win32
+		win32 = handleInformation(handle, information: information)
+		closeHandle(handle)
+		let high = __Raw.loadWord32(information, offset: byHandleSizeHighOffset)
+		let low = __Raw.loadWord32(information, offset: byHandleSizeLowOffset)
+		__Raw.storeWord32(information, offset: attributeDataSizeHighOffset, value: high)
+		__Raw.storeWord32(information, offset: attributeDataSizeLowOffset, value: low)
+		return win32
+	end 'linkTargetInformation'
+
+	// openLinkTarget is a HANDLE of what a zero-terminated UTF-16 path names, which it frees: every link followed, a directory opened
+	// as a file is, and no access asked, so that no other open's sharing refuses it; or invalidHandle with the Win32 error stored at
+	// win32Address.
+	function openLinkTarget(widePath Count, win32Address Count) returns Count
+		return openWide(widePath, access: noAccess, disposition: openExisting, flags: fileFlagBackupSemantics, win32Address: win32Address)
+	end 'openLinkTarget'
+
+	// handleInformation fills a block of byHandleInformationBytes with the BY_HANDLE_FILE_INFORMATION of a HANDLE, and gives the Win32
+	// error, read before exitBlocking, or 0.
+	function handleInformation(handle Count, information Count) returns Count
+		enterBlocking()
+		let win32 = win32ErrorUnless(__Raw.callImport2("GetFileInformationByHandle", arg1: handle, arg2: information))
+		exitBlocking()
+		return win32
+	end 'handleInformation'
 
 	// fileWriteAttributes is FILE_WRITE_ATTRIBUTES, the right to set a file's times, which is all that Go's os.Chtimes opens a file
 	// for.
@@ -1684,7 +1748,7 @@ end 'osReadBinary'
 			return
 		end 'refused'
 		enterBlocking()
-		if dword(__Raw.callImport4("SetFileTime", arg1: handle, arg2: noCreationTime, arg3: times, arg4: __Raw.wrappingAdd(times, right: wordBytes))) == 0 then win32 = win32Error()
+		win32 = win32ErrorUnless(__Raw.callImport4("SetFileTime", arg1: handle, arg2: noCreationTime, arg3: times, arg4: __Raw.wrappingAdd(times, right: wordBytes)))
 		exitBlocking()
 		freeUncounted(times)
 		closeHandle(handle)
@@ -1692,12 +1756,12 @@ end 'osReadBinary'
 	end 'osSetTimes'
 
 	// osFileMode is the word of a file's kind (see modeKindShift), its permission bits not reported, which Windows has none
-	// of: the file a link names opened as directoryResolve opens it and asked its type and attributes, or, where followLinks
-	// is false, the directory's record of the link itself (linkModeOf).
+	// of: the file a link names opened (openLinkTarget) and asked its type and attributes, or, where followLinks is false, the
+	// directory's record of the link itself (linkModeOf).
 	function osFileMode(path String, followLinks bool, errorAddress Count) returns Count
 		if not followLinks then return linkModeOf(path, errorAddress: errorAddress)
 		var win32 = 0 as Count
-		let handle = openWide(widePathOf(path), access: noAccess, disposition: openExisting, flags: fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
+		let handle = openLinkTarget(widePathOf(path), win32Address: __Raw.addressOf(win32))
 		if handle == invalidHandle 'refused'
 			endWithError(errorAddress, osError: win32, table: fileAccessFailures())
 			return 0
@@ -1705,18 +1769,17 @@ end 'osReadBinary'
 		let info = allocUncounted(byHandleInformationBytes)
 		enterBlocking()
 		let fileType = dword(__Raw.callImport1("GetFileType", arg1: handle))
-		let read = dword(__Raw.callImport2("GetFileInformationByHandle", arg1: handle, arg2: info))
-		if read == 0 then win32 = win32Error()
 		exitBlocking()
+		win32 = handleInformation(handle, information: info)
 		closeHandle(handle)
-		let attributes = dword(__Raw.loadWord(info, offset: 0))
+		let attributes = __Raw.loadWord32(info, offset: fileRecordAttributesOffset)
 		freeUncounted(info)
 		var kind = modeKindRegular as ModeKind
 		if fileType == fileTypeChar 'character'
 			kind = modeKindCharacterDevice
 		end 'character' else if fileType == fileTypePipe 'pipe'
 			kind = modeKindNamedPipe
-		end 'pipe' else if read == 0 'unread'
+		end 'pipe' else if win32 != 0 'unread'
 			endWithError(errorAddress, osError: win32, table: fileAccessFailures())
 			return 0
 		end 'unread' else if (attributes and fileAttributeDirectory) != 0 'directory'
@@ -1726,14 +1789,25 @@ end 'osReadBinary'
 		return ((kind as Count) shl modeKindShift) or modeNoPermissionsFlag
 	end 'osFileMode'
 
-	// linkModeOf is osFileMode of the directory's record of a path (FindFirstFileW, which follows no link), as Go's os.Lstat
-	// reads its attributes and reparse tag.
+	// linkModeOf is osFileMode of a path's link itself, as Go's os.Lstat reads its attributes and reparse tag: the attributes of the
+	// object (attributeData, which follows no link and answers for a drive's root, which has no directory record), and only for a
+	// reparse point its tag, from the directory's record (FindFirstFileW), which no change to the link's target makes stale.
 	function linkModeOf(path String, errorAddress Count) returns Count
-		var findData as Count
-		if not directoryRecord(path, errorAddress: errorAddress, findData: findData) then return 0
-		let attributes = dword(__Raw.loadWord(findData, offset: findDataAttributesOffset))
-		let tag = dword(__Raw.loadWord(findData, offset: findDataReserved0Offset))
-		freeUncounted(findData)
+		let information = allocUncounted(byHandleInformationBytes)
+		let win32 = attributeData(path, information: information)
+		let attributes = __Raw.loadWord32(information, offset: fileRecordAttributesOffset)
+		freeUncounted(information)
+		if win32 != 0 'refused'
+			endWithError(errorAddress, osError: win32, table: fileAccessFailures())
+			return 0
+		end 'refused'
+		var tag = 0 as Count
+		if (attributes and fileAttributeReparsePoint) != 0 'reparse'
+			var findData as Count
+			if not directoryRecord(path, errorAddress: errorAddress, findData: findData) then return 0
+			tag = __Raw.loadWord32(findData, offset: findDataReserved0Offset)
+			freeUncounted(findData)
+		end 'reparse'
 		succeed(errorAddress)
 		return ((recordKind(attributes, tag: tag) as Count) shl modeKindShift) or modeNoPermissionsFlag
 	end 'linkModeOf'
@@ -1778,11 +1852,10 @@ end 'osReadBinary'
 		let buffer = allocUncounted(maximumReparseDataBytes)
 		var returned = 0 as Count
 		enterBlocking()
-		let done = dword(__Raw.callImport8("DeviceIoControl", arg1: handle, arg2: fsctlGetReparsePoint, arg3: 0, arg4: 0, arg5: buffer, arg6: maximumReparseDataBytes, arg7: __Raw.addressOf(returned), arg8: 0))
-		if done == 0 then win32 = win32Error()
+		win32 = win32ErrorUnless(__Raw.callImport8("DeviceIoControl", arg1: handle, arg2: fsctlGetReparsePoint, arg3: 0, arg4: 0, arg5: buffer, arg6: maximumReparseDataBytes, arg7: __Raw.addressOf(returned), arg8: 0))
 		exitBlocking()
 		closeHandle(handle)
-		if done == 0 'unread'
+		if win32 != 0 'unread'
 			freeUncounted(buffer)
 			if win32 == win32NotAReparsePoint 'notALink'
 				failWith(errorAddress, errorCase: linkNotALink)

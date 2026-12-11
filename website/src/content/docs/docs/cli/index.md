@@ -203,7 +203,7 @@ for all of its open documents.
 every project file it delegates to, and each file its description declares in `inputs`, an absent one included, by its bytes: a
 rewrite with the same bytes moves nothing), holds back every document under it: none is checked, and nothing is published from a
 source list the build may no longer use. A request about such a document is answered from the previous resolution, or, on the first
-run, waits for it. A file a run learns it rests on, which the run before it did not, is stamped only once the run ends: where it is
+run, waits for it. A file a run learns it rests on, which the run before it did not, is read only once the run ends: where it is
 absent then, or was modified or created after the run began, the run may have read other bytes, and the project file runs again. `maxon/projectLoading` is sent for every run, first or again, and one pair brackets one load of a project: `loading: true`
 when the run begins, `loading: false` when the first check of the project it describes ends, or when the project file settles where
 that project was loaded already (a run again). The run and that first check are one bracket on one path, the project file's
@@ -229,7 +229,7 @@ Checks run beside the session, one at a time for each project and side by side f
 files or compiles holds up neither a request on another project nor that project's check. A change to a document
 supersedes the check of its project that is running: that check stops, what it found is dropped, and the project is checked again from
 the texts as they are. A check compiles again only the modules whose own text, or the text of a module they reach, changed, and
-the diagnostics are the same as a fresh `maxon check` of the same texts would print. A change on disk, to a project's files or to the
+the diagnostics are the same as a fresh `maxon check` of the same texts would print. A change on disk, to a project's files, to a project file's inputs or to the
 library's, a file added or removed among them, is noticed at the next change or request that reads it, with no notification needed:
 the session keeps one record of what it has read of the disk (each directory's stamp and entries, each file's stamp and the digest of
 its bytes, never its text), which every project's check shares, and uses a reading only after its stamp, read again within that

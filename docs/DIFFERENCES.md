@@ -2650,6 +2650,12 @@
   `st_ctime`, the inode's last change, since a struct stat has no birth time. Here a file's birth time is given where the system
   records one, and `notReported` where it does not, so a program never takes a change time for a creation time; `FileInfo.create`
   takes one. The spec test that compares it with a number (`file-info.timestamps`) is skipped with this reason.
+- **On Windows `File.info` reads the file itself and follows a link, as it does on Linux and macOS.** maxon's reads the parent
+  directory's record of the path (`FindFirstFileW`), which NTFS brings up to date only when the directory is next opened or the
+  file closed: a directory's modified time stays where it was after a file is added to it, a file still being written has its
+  old size, and a link gives its own times and a size of 0. Here it is `GetFileAttributesExW`, and for a link the file it names
+  opened and asked by its handle, so a dangling link is `notFound`, a drive's root (`C:\`) has an answer, and a system paging
+  file, which refuses even a read of its attributes, is `busy`.
 - **An open file has a size and a position, which maxon's has not.** `__ManagedFile.size()` is the open file's size, by `fstat` on
   Linux and macOS and `GetFileSizeEx` on Windows, and `position()` where its next read starts, by `lseek` and `SetFilePointerEx`;
   each throws `__ManagedFileError.readFailed` where the system refuses it. maxon's `File.info` stats a path. A server states the

@@ -1,9 +1,9 @@
 // DiskRecords is the session's record of the disk (project.DiskRecord). It holds the record frozen and replaces it whole when it
 // learns, so every stat, listing, digest and merge of the session runs in it or in a check's own service, never on the session's
 // strand. A check's load reads through a view it takes before each lap and hands back what the lap learned; the session's own
-// questions (whether a stored check's places moved, the climbs and parse tiers of its open documents, a project file's roster or
-// text) read through the walk of the session's event that asks them, whose stamps and identities stand for the rest of that
-// event.
+// questions (whether a stored check's or a settled project file's places moved, the climbs and parse tiers of its open
+// documents, a project file's roster, text or run baseline) read through the walk of the session's event that asks them, whose
+// stamps and identities stand for the rest of that event.
 export service DiskRecords
 	var record as frozen with project.DiskRecord
 	var gates as project.WorkGates
@@ -42,6 +42,24 @@ export service DiskRecords
 		self.keep(walk)
 		return moved
 	end 'moved'
+
+	// baseline is the baseline of a run about to begin of the project file at path, whose last resolution rested on the files
+	// rested holds (RunBaseline.taken).
+	export function baseline(mutates self, consumes path String, consumes rested frozen with project.DiskRecord, event Count) returns RunBaseline
+		var walk = self.walkOf(event)
+		let baseline = RunBaseline.taken(path, rested: rested, walk: walk)
+		self.keep(walk)
+		return baseline
+	end 'baseline'
+
+	// ended is the end of a run of the project file at path that was not stopped (ranEnd). A run ends beside the session's events,
+	// so its end reads through a walk of its own.
+	export function ended(mutates self, consumes path String, consumes outcomes TargetOutcomes, consumes baseline RunBaseline) returns RunEnd
+		var walk = project.Walk.over(self.view())
+		let ending = ranEnd(path, outcomes: outcomes, baseline: baseline, walk: walk)
+		self.learn(walk.view.learning())
+		return ending
+	end 'ended'
 
 	// climbs are the placed climbs of the documents asked (placedClimbOf), below the workspace folders.
 	export function climbs(mutates self, consumes asked ClimbsAsked, consumes folders Folders, event Count) returns Climbs
