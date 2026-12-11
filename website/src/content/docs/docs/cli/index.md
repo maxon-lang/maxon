@@ -535,10 +535,18 @@ A compiled program ends with its own `main`'s code, or with one of the runtime's
 green thread, a sleep or any other wait) answers SIGQUIT (Ctrl-\ in a terminal, `kill -QUIT <pid>`) as Go's runtime does: within
 about 10 ms its monitor writes what the scheduler holds to standard error and the program ends with exit code 2. The dump is
 line by line, between a first line `maxon: SIGQUIT: runtime state` and a last line `maxon: SIGQUIT: end of runtime state`: who
-holds the event queue's claim and when its waiter wakes, the counts of event waiters, live green threads and behaviours, idle
-processors and idle threads, the earliest timer, and a line for each event entry in use (its address, its kind, the state of
-its read and of its write by name, whether it is closing and how many wait on it), under which a mode armed with a socket's
-message gets a line of the socket's own word and whether the two agree. The words are read without a lock, so a line is a
+holds the event queue's claim and when its waiter wakes, the counts of event waiters, live green threads and behaviours, made
+processors, idle processors (a processor no thread has taken yet is not made and counts as idle) and idle threads, the earliest
+timer, the length of the global run queue, the count of spinning threads, main's green thread and its status (or that main
+returned), a line for each made processor (its status by name, its schedule tick, the thread that holds it, its run queue's
+length, its run next, its live count and its earliest timer), a line for each thread that runs green threads (its number and
+address, the processor it holds, the green thread it runs and that one's status, whether it is idle, spinning or in a blocking
+call, and the green thread pinned to it), and a line for each event entry in use (its address, its kind, the state of its read
+and of its write by name, whether it is closing and how many wait on it), under which a mode armed with a socket's message gets
+a line of the socket's own word and whether the two agree, and a line of the service the message posts to: its gate (the
+messages queued, the places of slowed senders, and the flags closed, behind, muted and stopped now) and its tail (idle, or the
+newest request slot queued and the record that owns it). A word that holds none of the values a name stands for is written
+`illegal 0x<word>`. The words are read without a lock, so a line is a
 snapshot of a program that is still running. A program that watches `quit` ([`InterruptWatch`](/docs/stdlib/interrupts/#interruptwatch))
 gets the signal instead, and the dump comes back when its last watch of `quit` is cancelled. A program started with SIGQUIT ignored
 keeps it ignored, and a program that never runs the scheduler keeps the system's default, death by the signal (131 in a shell).

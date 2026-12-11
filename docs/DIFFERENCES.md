@@ -1380,8 +1380,10 @@
   signal's flags, the signal let through to the main thread), which, as the watch's handler does, takes no lock, allocates nothing
   and reaches the scheduler through `rt.mainContext` only to store 1 in its word of the dump (`schedDumpOffset`); the monitor reads
   the word each round, writes the dump to standard error (`runtime/dump.maxon`, the format in the CLI reference's exit codes) and
-  ends the process with 2. The dump is the scheduler's words, read without the lock, and every event entry in use, found on the
-  list of the pages of entries that `entryBlockMake` keeps in the scheduler's record; it has no stacks of green threads. The entry
+  ends the process with 2. The dump is the scheduler's words, read without the lock: its counts, main's green thread (which
+  `runMainGreen` writes in `schedMainGreenOffset`), every made processor, every thread on the list of all threads, and every event
+  entry in use, found on the list of the pages of entries that `entryBlockMake` keeps in the scheduler's record, with the gate and
+  tail of the service an armed record posts to; it has no stacks of green threads. The entry
   writes the handler's address in a word of the main thread's context that is the link of the idle threads once the scheduler runs
   (`contextDumpHandlerOffset`), which `makeScheduler` takes and clears, so a program built by a compiler that emits no handler
   (C1, by the seed) keeps the default. A watch of SIGQUIT keeps the action it found, the dump, and its last cancel gives it back; a

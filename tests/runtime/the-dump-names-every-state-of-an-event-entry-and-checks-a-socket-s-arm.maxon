@@ -1,7 +1,10 @@
 // The dump of the runtime's state (dump.maxon) writes each word an event entry's state may hold by what it is: the five names, a
 // green thread (an address, a multiple of a word), an armed record (a record's address with postedEntryTag), and any other word as
 // illegal. Under an entry whose mode holds an armed record it writes the word the record's socket holds of the mode, which agrees
-// where it is that record and disagrees where it is not (here the record with socketArmedClosed, as a close leaves it).
+// where it is that record and disagrees where it is not (here the record with socketArmedClosed, as a close leaves it), and the
+// gate and tail of the service the record posts to. A processor's line names each status its word may hold and any other word as
+// illegal, and writes an address that is 0 and a timer that is none as none. Every status of a green thread, of main and of a
+// thread's flags, every flag and count of a gate and each kind of tail is named, and a word that is none of them is illegal.
 // native-only
 //> 0: nobody
 //> 1: queued
@@ -13,33 +16,181 @@
 //> 4098: illegal 0x1002
 //> 6: illegal 0x6
 //> 5: armed record 0x4
+//> green 0: idle
+//> green 1: runnable
+//> green 2: running
+//> green 3: waiting
+//> green 4: notified
+//> green 5: dead
+//> green 9: illegal 0x9
+//> flag 0: no
+//> flag 1: yes
+//> flag 2: illegal 0x2
+//> gate 0x0: queued 0, parked 0
+//> gate 0x4000000000000001: queued 1, parked 0, closed
+//> gate 0x7800000200000003: queued 3, parked 2, closed, behind, muted, stopped now
+//> gate 0x800000000000000: illegal 0x800000000000000
+//> gate 0x8000000000000000: illegal 0x8000000000000000
+//> tail 0x0: idle
+//> tail 0x1001: illegal 0x1001
 // expect-stderr: read armed on socket 0x
 // expect-stderr: , agrees
 // expect-stderr: write armed on socket 0x
 // expect-stderr: , disagrees
-
-let testLineBytes = 128 as Count
+// expect-stderr: : gate queued 1, parked 0, closed, tail 0x
+// expect-stderr: processor 3: idle, tick 42, thread 0x2000, run queue 4, run next none, live 2, earliest timer in 0 ns
+// expect-stderr: processor 3: running, tick 42, thread 0x2000, run queue 4, run next none, live 2, earliest timer in 0 ns
+// expect-stderr: processor 3: syscall, tick 42, thread 0x2000, run queue 4, run next none, live 2, earliest timer in 0 ns
+// expect-stderr: processor 3: illegal 0x7, tick 42, thread 0x2000, run queue 4, run next none, live 2, earliest timer in 0 ns
+// expect-stderr: processor 3: running, tick 42, thread none, run queue 4, run next 0x3000, live 2, earliest timer none
+// expect-stderr: main: green thread none
+// expect-stderr: main: returned
+// expect-stderr: main: returned, drain decided
+// expect-stderr: main: illegal 0x7
+// expect-stderr: : processor 0, green thread none, idle yes, spinning no, blocking call illegal 0x7, locked to none
+// expect-stderr: : processor none, green thread none, idle no, spinning yes, blocking call yes, locked to 0x
+// expect-stderr: : processor illegal 0x10, green thread none, idle no, spinning no, blocking call no, locked to none
 
 let testRecordBytes = 128 as Count
 
 let testWords = [0, 1, 2, 3, 4, 4096, 4097, 4098, 6, 5]
 
+// procIdle, procRunning, procSyscall and a word that is none of them.
+let testProcStatuses = [0, 1, 2, 7]
+
+let testNow = 1000 as Count
+
+// greenIdle through greenDead and a word that is none of them.
+let testGreenStatuses = [0, 1, 2, 3, 4, 5, 9]
+
+// unset, set and a word that is neither.
+let testFlags = [0, 1, 2]
+
+// An empty gate; one closed with a message queued; every flag with counts; serviceStoppedNow without serviceClosed; a bit no
+// gate holds.
+let testGates = [0, 0x4000000000000001, 0x7800000200000003, 0x0800000000000000, 0x8000000000000000]
+
+// notQueued and a word that is no slot's.
+let testTails = [0, 0x1001]
+
+// unset, set, drainDecided and a word that is none of them.
+let testMainEnds = [0, 1, 2, 7]
+
+// The number of the fake thread, and a word that names no made processor.
+let testMachine = 5 as Count
+
+let testStrayProc = 0x10 as Count
+
 function main() returns ExitCode
-	let line = __Raw.frameBuffer(testLineBytes)
+	let line = __Raw.frameBuffer(dumpLineBytes)
 	for word in testWords 'words'
-		let at = dumpState(line, at: dumpText(line, at: dumpDecimal(line, at: 0, n: word), text: ": "), word: word)
-		__Raw.storeByte(line, offset: at, value: dumpLineEnd)
-		writeHandleBytes(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), data: line, length: __Raw.wrappingAdd(at, right: 1))
+		shown(line, at: dumpState(line, at: dumpText(line, at: dumpDecimal(line, at: 0, n: word), text: ": "), word: word))
 	end 'words'
+	for word in testGreenStatuses 'greens'
+		shown(line, at: dumpGreenState(line, at: dumpText(line, at: dumpDecimal(line, at: dumpText(line, at: 0, text: "green "), n: word), text: ": "), word: word))
+	end 'greens'
+	for word in testFlags 'flags'
+		shown(line, at: dumpFlag(line, at: dumpText(line, at: dumpDecimal(line, at: dumpText(line, at: 0, text: "flag "), n: word), text: ": "), word: word))
+	end 'flags'
+	for word in testGates 'gates'
+		shown(line, at: dumpGate(line, at: dumpText(line, at: dumpHex(line, at: dumpText(line, at: 0, text: "gate "), n: word), text: ": "), word: word))
+	end 'gates'
+	for word in testTails 'tails'
+		shown(line, at: dumpTail(line, at: dumpText(line, at: dumpHex(line, at: dumpText(line, at: 0, text: "tail "), n: word), text: ": "), word: word))
+	end 'tails'
+	dumpArms(line)
+	dumpProcs(line)
+	dumpThreadsAndMain(line)
+	return 0
+end 'main'
+
+// shown writes a line made at the start of a buffer to standard output.
+function shown(line Count, at Count)
+	__Raw.storeByte(line, offset: at, value: dumpLineEnd)
+	writeHandleBytes(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), data: line, length: __Raw.wrappingAdd(at, right: 1))
+end 'shown'
+
+// dumpArms writes a record armed in both modes, whose service holds a gate with one message queued and a tail that is another
+// record's slot.
+function dumpArms(line Count)
 	let record = alloc(testRecordBytes)
+	let queued = alloc(testRecordBytes)
 	let socket = alloc(socketBytes)
+	let svc = alloc(serviceBytes)
 	__Raw.storeWord(record, offset: postedSocketOffset(), value: socket)
+	__Raw.storeWord(record, offset: recordWordOffset(0), value: svc)
 	__Raw.storeWord(socket, offset: socketArmedReadOffset, value: record)
 	__Raw.storeWord(socket, offset: socketArmedWriteOffset, value: __Raw.wrappingAdd(record, right: socketArmedClosed))
+	__Raw.storeWord(svc, offset: serviceGateOffset, value: __Raw.wrappingAdd(serviceClosed, right: 1))
+	__Raw.storeWord(svc, offset: serviceTailOffset, value: requestSlot(queued))
+	__Raw.storeWord(requestSlot(queued), offset: requestOwnerOffset, value: queued)
 	let armed = __Raw.wrappingAdd(record, right: postedEntryTag)
 	dumpArm(line, mode: eventRead, word: armed, name: "read")
 	dumpArm(line, mode: eventWrite, word: armed, name: "write")
+	free(svc)
 	free(socket)
+	free(queued)
 	free(record)
-	return 0
-end 'main'
+end 'dumpArms'
+
+function dumpProcs(line Count)
+	let proc = alloc(procBytes)
+	__Raw.storeWord(proc, offset: procIdOffset, value: 3)
+	__Raw.storeWord(proc, offset: procSchedTickOffset, value: 42)
+	__Raw.storeWord(proc, offset: procThreadOffset, value: 0x2000)
+	__Raw.storeWord(proc, offset: procRunqHeadOffset, value: 5)
+	__Raw.storeWord(proc, offset: procRunqTailOffset, value: 9)
+	__Raw.storeWord(proc, offset: procRunNextOffset, value: 0)
+	__Raw.storeWord(proc, offset: procLiveOffset, value: 2)
+	__Raw.storeWord(proc, offset: procTimerNextOffset, value: testNow)
+	for status in testProcStatuses 'statuses'
+		__Raw.storeWord(proc, offset: procStatusOffset, value: status)
+		dumpProc(line, proc: proc, now: testNow)
+	end 'statuses'
+	__Raw.storeWord(proc, offset: procStatusOffset, value: procRunning)
+	__Raw.storeWord(proc, offset: procThreadOffset, value: 0)
+	__Raw.storeWord(proc, offset: procRunNextOffset, value: 0x3000)
+	__Raw.storeWord(proc, offset: procTimerNextOffset, value: noTimer)
+	dumpProc(line, proc: proc, now: testNow)
+	free(proc)
+end 'dumpProcs'
+
+// dumpThreadsAndMain writes main's line for each word of its end, and a thread's line for each flag and for a processor that is
+// none, made and stray, on a scheduler of one made processor.
+function dumpThreadsAndMain(line Count)
+	let scheduler = alloc(schedProcessorsOffset + wordBytes)
+	let proc = alloc(procBytes)
+	let context = alloc(contextBytes)
+	let block = alloc(threadBlockBytes)
+	let pinned = alloc(greenBytes)
+	__Raw.storeWord(scheduler, offset: schedMadeProcsOffset, value: 1)
+	__Raw.storeWord(scheduler, offset: schedProcessorsOffset, value: proc)
+	__Raw.storeWord(scheduler, offset: schedMainGreenOffset, value: noGreen)
+	for ended in testMainEnds 'ends'
+		__Raw.storeWord(scheduler, offset: schedMainEndedOffset, value: ended)
+		dumpMain(line, scheduler: scheduler)
+	end 'ends'
+	__Raw.storeWord(pinned, offset: greenStatusOffset, value: greenRunning)
+	__Raw.storeWord(context, offset: contextSchedSwitchOffset, value: block)
+	__Raw.storeWord(context, offset: contextGreenOffset, value: noGreen)
+	__Raw.storeWord(block, offset: threadBlockMachineOffset, value: testMachine)
+	threadLine(line, scheduler: scheduler, context: context, proc: proc, idle: set, spinning: unset, blocking: 7, pinned: noGreen)
+	threadLine(line, scheduler: scheduler, context: context, proc: noProc, idle: unset, spinning: set, blocking: set, pinned: pinned)
+	threadLine(line, scheduler: scheduler, context: context, proc: testStrayProc, idle: unset, spinning: unset, blocking: unset, pinned: noGreen)
+	free(pinned)
+	free(block)
+	free(context)
+	free(proc)
+	free(scheduler)
+end 'dumpThreadsAndMain'
+
+// threadLine writes the line of a thread whose words are a processor, its idle, spinning and blocking call flags, and the green
+// thread pinned to it.
+function threadLine(line Count, scheduler Count, context Count, proc Count, idle Count, spinning Count, blocking Count, pinned Count)
+	__Raw.storeWord(context, offset: contextProcOffset, value: proc)
+	__Raw.storeWord(context, offset: contextStoppedOffset, value: idle)
+	__Raw.storeWord(context, offset: contextSpinningOffset, value: spinning)
+	__Raw.storeWord(context, offset: contextSyscallOffset, value: blocking)
+	__Raw.storeWord(threadBlockSwitch(context), offset: threadBlockLockedOffset, value: pinned)
+	dumpThread(line, scheduler: scheduler, thread: context)
+end 'threadLine'
