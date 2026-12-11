@@ -813,6 +813,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-11 | 6bff51cf | stdlib: TlsExtension.extensionType is a match expression (#460 task 6) | 235331 | 2999 | 2993 | 2939 | 10575332 | 990.5 | 1021.4 | desky x64-windows |  | 1909 |
 | 2026-12-11 | 27e74f43 | tools/dupes: the stdlib ledger is audited (#460 task 6) | 235378 | 3103 | 3099 | 2947 | 10576164 | 979.9 | 1011.8 | desky x64-windows |  | 1914 |
 | 2026-12-11 | f1d7cce8 | Every array and String copy takes unzeroed storage from one runtime constructor | 235383 | 2906 | 2962 | 2975 | 10545764 | 979.2 | 1011.7 | desky x64-windows |  | 1916 |
+| 2026-12-11 | 1e7d2510 | ci: the macOS and Windows gates run main in one job and fuzz,cross in the other, and macOS main gets 40 minutes | 235383 | 2076 | 2103 | 2051 | 10351080 | 977.5 | — | joyces-macbook-pro.local arm64-macos |  | 1204 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
