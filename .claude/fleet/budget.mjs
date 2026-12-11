@@ -73,7 +73,7 @@ function startStep(acct, workers, requested, orchestratorAccount) {
   const idle = workers.filter(row => row.state !== STATE.working).map(row => row.id).sort();
   if (idle.length > 0) return `assign ${idle.join(' or ')} (fleet.mjs next, then fleet.mjs assign)`;
   if (requested.length > 0) return `cloud worker ${requested.join(', ')} requested: assign it on its READY`;
-  if (workers.length > 0 || acct === orchestratorAccount) return `every session is busy: once a planned task is ready, run fleet.mjs cloud --account ${acct}`;
+  if (workers.length > 0 || acct === orchestratorAccount) return `every session is busy: plan the next task now (fleet.mjs next, then a planner), then run fleet.mjs cloud --account ${acct}`;
   return 'no session runs on this account: ask the user to start one';
 }
 

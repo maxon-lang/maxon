@@ -269,7 +269,8 @@ account. Nothing is tracked per worker or per model.
 - **`start 1`** — the account has no worker on a task, or the projection at the reset is at or under
   the account's limit, or no burn rate is measured yet. The action names the step: `assign <idle workers>`;
   every session busy, `fleet.mjs cloud --account <label>`; a cloud worker already requested, its `READY`; no
-  session at all, a question to the user. Do the step it names once a planned task is ready to assign. `budget`
+  session at all, a question to the user. With no planned task ready, plan one at once (a planner on
+  `fleet.mjs next`), then do the step: a `start` is never left waiting for a task to appear. `budget`
   proposes one worker per wake, so the rate it measures keeps up with the change; ramp over several wakes.
 - **`pause 1`** — the projection passes the limit, and a worker is on a task. Start
   no new worker and assign no new task on it; a worker already on a task finishes it and gets the next
