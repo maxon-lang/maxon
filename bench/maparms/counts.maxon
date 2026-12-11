@@ -1,0 +1,170 @@
+// The arm begins. tools/scripts/bench-maparms.py builds the other arms by replacing this text up to where the arm ends: the
+// map type and how an insert row makes its map.
+public typealias CountCounts = Map with Count, Count
+
+function newCountCounts(expected Count) returns CountCounts
+	return CountCounts.create()
+end 'newCountCounts'
+
+// The arm ends.
+
+typealias CountArray = Array with Count
+
+public let benchmarkName = "maparms-counts"
+
+let operations = 1000000
+
+let largeSize = 1000000
+
+let cacheSize = 62500
+
+let smallSize = 1000
+
+// scatter spreads the keys over the whole word, as bench/hash's set-int rows do.
+let scatter = 2654435761
+
+public enum Workload
+	lookupLarge
+	lookupCache
+	lookupSmall
+	insertLarge
+	insertCache
+	insertSmall
+end 'Workload'
+
+public function nameOf(workload Workload) returns String
+	return match workload 'name'
+		lookupLarge gives "count-lookup-1m"
+		lookupCache gives "count-lookup-62k"
+		lookupSmall gives "count-lookup-1k"
+		insertLarge gives "count-insert-1m"
+		insertCache gives "count-insert-62k"
+		insertSmall gives "count-insert-1k"
+	end 'name'
+end 'nameOf'
+
+// Every row is the same number of operations: a table of fewer entries is passed over again until it is.
+public function baseIterationsOf(workload Workload) returns Count
+	return operations
+end 'baseIterationsOf'
+
+public function bytesOf(workload Workload) returns Count
+	return 0
+end 'bytesOf'
+
+function sizeOf(workload Workload) returns Count
+	return match workload 'size'
+		lookupLarge or
+		insertLarge gives largeSize
+		lookupCache or
+		insertCache gives cacheSize
+		lookupSmall or
+		insertSmall gives smallSize
+	end 'size'
+end 'sizeOf'
+
+function scrambledCounts(count Count) returns CountArray
+	var keys = CountArray.create(0)
+	for i in 0 upto count 'eachKey'
+		keys.push(try i * scatter otherwise panic("out of range"))
+	end 'eachKey'
+	return keys
+end 'scrambledCounts'
+
+function insertedCounts(keys CountArray) returns CountCounts
+	var map = newCountCounts(keys.count())
+	for (iter, key) in keys.enumerated() 'eachKey'
+		map.upsert(key, value: iter as Count)
+	end 'eachKey'
+	return map
+end 'insertedCounts'
+
+// lastValue is the map's second call site of `get`, as `bench/hash` has one beside its lookup loop: how many sites a generic
+// method has decides whether the inliner splices it.
+function lastValue(map CountCounts, keys CountArray) returns Count
+	let last = try keys.get(keys.count() - 1) otherwise panic("maparms: the keys are never empty")
+	return try map.get(last) otherwise panic("maparms: the last key was inserted")
+end 'lastValue'
+
+public type Fixtures
+	let largeKeys as CountArray
+	let cacheKeys as CountArray
+	let smallKeys as CountArray
+	let large as CountCounts
+	let cache as CountCounts
+	let small as CountCounts
+
+	public static function create(settings Settings) returns Fixtures
+		let largeKeys = scrambledCounts(largeSize)
+		let cacheKeys = scrambledCounts(cacheSize)
+		let smallKeys = scrambledCounts(smallSize)
+		let large = insertedCounts(largeKeys)
+		let cache = insertedCounts(cacheKeys)
+		let small = insertedCounts(smallKeys)
+		return Self{largeKeys: largeKeys, cacheKeys: cacheKeys, smallKeys: smallKeys, large: large, cache: cache, small: small}
+	end 'create'
+
+	function keysOf(workload Workload) returns borrowed CountArray
+		let size = sizeOf(workload)
+		if size == largeSize then return largeKeys
+		if size == cacheSize then return cacheKeys
+		return smallKeys
+	end 'keysOf'
+
+	function mapOf(workload Workload) returns borrowed CountCounts
+		let size = sizeOf(workload)
+		if size == largeSize then return large
+		if size == cacheSize then return cache
+		return small
+	end 'mapOf'
+end 'Fixtures'
+
+// An insert row's outcome holds the last map it made, so that the map is released after the clock is read.
+public union Outcome
+	plain(value Count)
+	keyed(value Count, table CountCounts)
+
+	public function answer() returns Count
+		return match self 'which'
+			plain(value) gives value
+			keyed(value, _) gives value
+		end 'which'
+	end 'answer'
+end 'Outcome'
+
+function passesOf(keys CountArray, iterations Count) returns Count
+	let passes = try iterations / keys.count() otherwise panic("maparms: the keys are never empty")
+	if (try passes * keys.count() otherwise panic("out of range")) != iterations then panic("maparms: a row of {iterations} operations over {keys.count()} keys")
+	return passes
+end 'passesOf'
+
+function lookUpKeys(map CountCounts, keys CountArray, iterations Count) returns Outcome
+	var sum = 0 as Count
+	for _ in 0 upto passesOf(keys, iterations: iterations) 'eachPass'
+		for key in keys 'eachKey'
+			sum = try sum + (try map.get(key) otherwise panic("maparms: every key was inserted")) otherwise panic("out of range")
+		end 'eachKey'
+	end 'eachPass'
+	return Outcome.plain(sum)
+end 'lookUpKeys'
+
+function insertKeys(keys CountArray, iterations Count) returns Outcome
+	var value = 0 as Count
+	var held = newCountCounts(0)
+	for _ in 0 upto passesOf(keys, iterations: iterations) 'eachPass'
+		held = insertedCounts(keys)
+		value = try value + held.count() + lastValue(held, keys: keys) otherwise panic("out of range")
+	end 'eachPass'
+	return Outcome.keyed(value, table: held)
+end 'insertKeys'
+
+public function runOnce(workload Workload, mutates f Fixtures, iterations Count) returns Outcome
+	return match workload 'byWorkload'
+		lookupLarge or
+		lookupCache or
+		lookupSmall gives lookUpKeys(f.mapOf(workload), keys: f.keysOf(workload), iterations: iterations)
+		insertLarge or
+		insertCache or
+		insertSmall gives insertKeys(f.keysOf(workload), iterations: iterations)
+	end 'byWorkload'
+end 'runOnce'

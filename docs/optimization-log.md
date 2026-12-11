@@ -3240,3 +3240,48 @@ x64-windows, desky, `clone()` of an `Array with Word` of each size and of an `Ar
 A 4 KiB or 64 KiB copy runs at about a third of its cost: the zeroing was a second full pass over storage the copy then wrote. An array of Strings saves less, its per-slot owner counts being most of its cost.
 
 `gate selfab --full --base=origin/main`, 11 runs each, interleaved: 3004.9 ms against 3013.4 ms (B/A 1.0028, pairs 0.9826 to 1.0258), within the noise. The compiler each makes of `maxon-bin/` holds 16,523 bounds tests both.
+
+### Result — 2026-12-11, the `Map` arms re-measured: the shared body is the specialised one, and #106's gate is not confirmed
+
+A measurement, not a change: maxon-lang/maxon#82's arms taken again with the compiler that replaced the one of the 2026-11-16 reading, for #106's gate and #82's close. arm64-macos on an Apple M3, go1.27.4, the `aes` hash tier, ns per operation. The instrument is now committed: `bench/maparms/` and `tools/scripts/bench-maparms.py`, whose arms are the program as it is (**G2**: the shared `Map`, `get` at two call sites as in `bench/hash`), **G1** (`get` at one), **S2** and **S1** (a textual copy of `Map` with `Key` and `Value` written out, derived from the library's own `Map.maxon` at each run and staged as a library module, since `__GroupMemory` is nameable only from the library, E3185), **P** (S2 inserting into a map made at its final size) and **K** (S2 with `get`'s probe written into the lookup loop), with Go's `map[string]int64` and `map[int64]int64` in the same interleaved session. A session is 5 interleaved rounds of every arm, each process the best of 5 repeats of 1,000,000 operations per row; three sessions, none discarded. Today's `bench/hash` rows on this host are in `docs/hash-benchmark-log.md`: `map-string-lookup` 46.54 against Go's 33.19 (1.40x, from 7.11x), `map-string-insert` 114.53 against 64.24 (1.78x, from 3.24x), `set-int-contains` 0.89x.
+
+**#106's gate**, shared lookup over specialised lookup, per session and the medians:
+
+| keys, entries | session 1 | session 2 | session 3 | median G2 / S2 | ratio |
+|---|---:|---:|---:|---:|---:|
+| `String`, 62,500 | 13.70 / 13.81 | 14.70 / 14.78 | 14.81 / 14.79 | 14.70 / 14.78 | 0.994 |
+| `String`, 1,000,000 | 44.98 / 44.55 | 44.90 / 44.66 | 44.30 / 43.99 | 44.90 / 44.55 | 1.008 |
+| `Count`, 62,500 | 5.18 / 5.14 | 5.40 / 5.39 | 5.54 / 5.54 | 5.40 / 5.39 | 1.000 |
+| `Count`, 1,000,000 | 18.44 / 18.76 | 18.52 / 18.19 | 18.89 / 18.91 | 18.52 / 18.76 | 0.987 |
+
+Verdict: **not confirmed**; no cell is near 1.2. The mechanism is in the IR (`--emit-ir`): the compiler lowers each instance of a generic type's method as a function of its own with the type arguments bound (`findInstances`; the shared arm's functions are named `(MapTable with (String, Count)).valueOf`), so the shared `valueOf` and the copy's are the same 125 lines, differing only in value numbers and a source position, with no witness or descriptor call. What #106 asks for is what the compiler does. For `Array` (#106, "what the plan must cover", item 1) per-instantiation compilation changes nothing: an `Array`'s operations are no functions at all in either arm but IR operations (`length.array`, `elemat`, `elemaddrat`), and the map's group storage is read the same way.
+
+**The call-site effect no longer holds.** `get` at one call site or at two compiles alike and reads alike (G1 against G2: 14.81 / 14.70 and 12.23 / 12.28 in cache; at 1,000,000 G1 is 1.3 ns faster on the same lookup IR, which is the binary's layout, not the program). The inliner decides by body size, not by sites: for `String` keys `lookUpKeys` calls `get` out of line at one site and at two (`valueOf` "stays a call: hot 104 over 28"), and for `Count` keys `get` and its probe are spliced into the loop at one site and at two. In `bench/hash`, `probeInts` holds no call: `Set.contains`, `Map.contains` and `find` are spliced, while `lookUpKeys` and `insertKeys` call `get`.
+
+**#82's lookup gap** (String keys, medians of the three sessions; shares of G2 − Go):
+
+| term | 1,000,000 | 62,500 | 1,000 | issue |
+|---|---:|---:|---:|---|
+| G2 / Go / gap | 44.90 / 34.74 / 10.17 | 14.70 / 8.50 / 6.20 | 12.28 / 6.34 / 5.95 | |
+| the shared body (G2 − S2) | 0.35 (3.4%) | −0.09 | 0.17 (2.9%) | |
+| `get` and `valueOf` out of line (S2 − K) | 2.82 (27.8%) | 2.63 (42.4%) | 1.84 (30.9%) | #439, #120 |
+| Go finds the same pointer on a hit; Maxon's stored keys are copies (Go over copied keys − Go) | 0.53 (5.2%) | 0.46 (7.4%) | 0.77 (13.0%) | none |
+| the String hash against `maphash.String` | 0.81 (7.9%) | 0.35 (5.6%) | 0.81 (13.6%) | #602 |
+| the concrete probe in the loop against Go's (K − Go over copied keys − hash) | 5.65 (55.6%) | 2.85 (46.0%) | 2.36 (39.6%) | none |
+
+**#82's insert gap**:
+
+| term | 1,000,000 | 62,500 | 1,000 | issue |
+|---|---:|---:|---:|---|
+| G2 / Go / gap | 115.28 / 67.97 / 47.31 | 95.53 / 41.52 / 54.01 | 67.44 / 37.54 / 29.90 | |
+| the shared body (G2 − S2) | 1.46 (3.1%) | 0.68 (1.3%) | 0.30 (1.0%) | |
+| growth beyond Go's ((S2 − P) − (Go − Go presized)) | 8.96 (18.9%) | 33.20 (61.5%) | 9.98 (33.4%) | #82's own table stage only (#207 was folded into it) |
+| the key's clone (a borrowed element moves into the map only as a copy, E3900) | 2.83 (6.0%) | 2.69 (5.0%) | 3.25 (10.9%) | none |
+| the String hash against Go's | 0.81 (1.7%) | 0.35 (0.6%) | 0.81 (2.7%) | |
+| the presized insert path against Go's presized (P − Go presized − clone − hash) | 33.25 (70.3%) | 17.10 (31.7%) | 15.57 (52.1%) | #439, #120 for its out-of-line part; the rest none |
+
+Growth per entry is 44.0 / 64.4 / 38.5 ns in S2 against 35.0 / 31.2 / 28.5 in Go; presized, the insert is 69.9 / 30.4 / 28.7 against 33.0 / 10.3 / 9.0. With `Count` keys Maxon's lookup is faster than Go's at every size (18.52 / 5.40 / 4.24 against 24.22 / 6.18 / 4.57) and its insert 1.40x, 1.39x and 1.00x Go.
+
+What the terms are. *Out of line*: for a `String` key, `get` calls `valueOf`, whose body is over the inliner's budget, so each lookup makes two calls; K, the same probe written into the loop, is call-free. *The copies*: an insert must clone a key it borrows, so every stored key is a record of its own and a hit compares bytes, where Go's map holds the caller's string and its compare returns on the same pointer; over copied keys Go reads 0.46 to 0.77 ns slower. *The probe*: K's loop holds no call (the hash is one runtime operation, five array-length checks, four element reads and an inlined String compare per lookup) and is still 2.4 ns in cache and 5.7 ns at 1,000,000 slower than Go's over copied keys; which of those operations costs it is not attributed by these arms. *Growth*: a table that grows hashes every entry it moves again and places it (`drain`), 1.3 to 2.1 times Go's growth cost per entry.
+
+Verdict on #82: **stays open.** Its close needs every term of 5% or more to name an open issue, and four do not: the concrete probe (40% to 56% of the lookup gap), the key copies at lookup (5% to 13%) and at insert (5% to 11%), and growth (19% to 62% of the insert gap), whose only home is #82's own table stage. The two String defects it waited on are gone from the path: the shared `valueOf` holds no call at all, so neither a key copy nor `String.equals` is left on it. What its first reading expected, about 75 ns at 1,000,000 and 28 to 31 ns in cache, is now 44.9 and 12.3 to 14.7.
