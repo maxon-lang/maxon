@@ -1606,19 +1606,19 @@ day 29, refused, 31, 1
 ```
 
 <!-- test: stdlib-user-shadows.a-library-method-keeps-the-librarys-answer-past-an-authors-static-extension-method-of-the-same-signature -->
-A program extends `String` with a static method named `countGraphemes` that takes what the library's free function of
-that name takes and answers otherwise. `count()` calls that function bare and keeps the library's answer; the program's
-static answers its own when the program calls it.
+A program extends `String` with a static method named `hashString` that takes what the library's free function of
+that name takes and answers otherwise. `hash()` calls that function bare and keeps the library's answer, which tells two
+strings apart; the program's static answers its own when the program calls it.
 ```maxon
 extension String
-	public static function countGraphemes(text String) returns GraphemeIndex
+	public static function hashString(text String) returns HashValue
 		return 99 if text.isEmpty() else 98
-	end 'countGraphemes'
+	end 'hashString'
 end 'String'
 
 function main() returns ExitCode
 	let word = "abc"
-	print("{word.count()} {String.countGraphemes("q")}\n")
+	print("{word.hash() == "abc".hash()} {word.hash() == "abd".hash()} {String.hashString("q")}\n")
 	return 0
 end 'main'
 ```
@@ -1626,7 +1626,7 @@ end 'main'
 0
 ```
 ```stdout
-3 98
+true false 98
 ```
 
 <!-- test: stdlib-user-shadows.a-library-extension-reads-the-librarys-alias-past-an-authors-member-alias-of-that-name -->

@@ -167,6 +167,13 @@ release's version as its heading when the release is cut.
   odd multiple of π/2 where it gave ±1e9 for a cosine of 0.
   Fix: update an expected output or a test that pinned the digits of a sine, cosine or tangent, and a test of `tan` that
   expected ±1e9.
+- The free function `countGraphemes(s)` is gone: `s.count()` is the number of grapheme clusters in `s`.
+  Fix: write `s.count()` for `countGraphemes(s)`.
+- `graphemeBreakProperty(cp)` returns the public enum `GraphemeBreak`, whose cases name the Grapheme_Cluster_Break values
+  (`other`, `carriageReturn`, `lineFeed`, `control`, `extend`, `zeroWidthJoiner`, `regionalIndicator`, `prepend`,
+  `spacingMark`, `leadingJamo`, `vowelJamo`, `trailingJamo`, `lvSyllable`, `lvtSyllable`), in place of the number
+  `BreakProperty`, which is gone. A value still compares with and interpolates as its number, from 0 to 13.
+  Fix: write `GraphemeBreak` for `BreakProperty`, and a case for a number, `GraphemeBreak.extend` for `4`.
 
 ### Fixed
 

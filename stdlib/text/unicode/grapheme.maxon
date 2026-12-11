@@ -11,7 +11,24 @@
 // None of them takes an `offset`/`len` window: with a `String` source a window is meaningless, since
 // a String IS its own window.
 
-public typealias BreakProperty = int(0 to 13)
+// UAX #29's Grapheme_Cluster_Break values. The first case's raw value makes an interpolation write the number, which
+// `grapheme-clusters.md`'s `graphemeBreakProperty` cases print.
+public enum GraphemeBreak
+	other = 0
+	carriageReturn
+	lineFeed
+	control
+	extend
+	zeroWidthJoiner
+	regionalIndicator
+	prepend
+	spacingMark
+	leadingJamo
+	vowelJamo
+	trailingJamo
+	lvSyllable
+	lvtSyllable
+end 'GraphemeBreak'
 
 // BytePos and GraphemeIndex are exported by stdlib/String.maxon.
 // How many regional-indicator codepoints run consecutively — a count of codepoints inside one
@@ -63,9 +80,7 @@ public function findGraphemeEnd(s String, startPos BytePos) returns BytePos
 			if nextByte >= AsciiLimit 'nextIsMultibyte'
 				// Decode the next codepoint and check if it's Extend, ZWJ, or SpacingMark
 				let nextCp = json.utf8DecodeAt(s, pos: startPos + 1)
-				let nextGbp = graphemeBreakProperty(nextCp)
-				// GB9: don't break before Extend(4) or ZWJ(5); GB9a: don't break before SpacingMark(8)
-				if nextGbp != 4 and nextGbp != 5 and nextGbp != 8 then return startPos + 1
+				if not joinsPrevious(graphemeBreakProperty(nextCp)) then return startPos + 1
 			end 'nextIsMultibyte' else 'nextIsAscii'
 				return startPos + 1
 			end 'nextIsAscii'
@@ -114,6 +129,14 @@ function findPrevCodepointStart(s String, pos BytePos) returns BytePos
 	return p
 end 'findPrevCodepointStart'
 
+// One step of a backward scan: the start of the codepoint before `pos`, and its break property. Only a loop's step calls
+// it, where the inliner copies it; findGraphemeStart's straight steps write it out, as a call there is on its hot path,
+// and so does extend_back, which carries the codepoint the helper does not return.
+function prevBreakProperty(s String, pos BytePos) returns (BytePos, GraphemeBreak)
+	let prevPos = findPrevCodepointStart(s, pos: pos)
+	return (prevPos, graphemeBreakProperty(json.utf8DecodeAt(s, pos: prevPos)))
+end 'prevBreakProperty'
+
 // findGraphemeStart - Find the start of the grapheme cluster ending at beforePos.
 // Scans backward from beforePos applying UAX #29 rules in reverse.
 // Returns the byte position where the grapheme cluster begins.
@@ -125,24 +148,21 @@ public function findGraphemeStart(s String, beforePos BytePos) returns BytePos
 	var gbp = graphemeBreakProperty(cp)
 	// The simple case: if this codepoint is Control/CR/LF, the grapheme is just this codepoint
 	// GB4/GB5: break around Control/CR/LF
-	if gbp == 3 or gbp == 1 or gbp == 2 'control_stop'
+	if breaksAround(gbp) 'control_stop'
 		// Special case GB3: CR+LF is a single grapheme
-		if gbp == 2 and pos > 0 'check_crlf'
-			var prevPos = findPrevCodepointStart(s, pos: pos)
-			var prevCp = json.utf8DecodeAt(s, pos: prevPos)
-			if prevCp == 13 then return prevPos
+		if gbp == GraphemeBreak.lineFeed and pos > 0 'check_crlf'
+			let prevPos = findPrevCodepointStart(s, pos: pos)
+			if json.utf8DecodeAt(s, pos: prevPos) == CarriageReturnByte then return prevPos
 		end 'check_crlf'
 		return pos
 	end 'control_stop'
-	// GB9: Extend(4) and ZWJ(5) don't break from what precedes them
-	// GB9a: SpacingMark(8) doesn't break from what precedes it
-	// Keep stepping backward through these combining characters
-	while pos > 0 and (gbp == 4 or gbp == 5 or gbp == 8) 'extend_back'
-		var prevPos = findPrevCodepointStart(s, pos: pos)
-		var prevCp = json.utf8DecodeAt(s, pos: prevPos)
-		var prevGbp = graphemeBreakProperty(prevCp)
+	// GB9 and GB9a: keep stepping backward through the combining characters
+	while pos > 0 and joinsPrevious(gbp) 'extend_back'
+		let prevPos = findPrevCodepointStart(s, pos: pos)
+		let prevCp = json.utf8DecodeAt(s, pos: prevPos)
+		let prevGbp = graphemeBreakProperty(prevCp)
 		// GB4: break after Control/CR/LF - the Extend attaches to nothing before
-		if prevGbp == 3 or prevGbp == 1 or prevGbp == 2 then return pos
+		if breaksAround(prevGbp) then return pos
 		// GB11: Extended_Pictographic Extend* ZWJ x Extended_Pictographic
 		// We are scanning backward through Extend/ZWJ. If we find an Extended_Pictographic,
 		// check if it is part of an emoji ZWJ sequence by looking at what follows pos.
@@ -160,17 +180,13 @@ public function findGraphemeStart(s String, beforePos BytePos) returns BytePos
 	// check if there's a ZWJ+Extend*+Extended_Pictographic before it.
 	if isExtendedPictographic(cp) and pos > 0 'check_emoji_zwj'
 		// Look backward for ZWJ (possibly preceded by Extend*)
-		let scanPos = pos
-		var prevPos = findPrevCodepointStart(s, pos: scanPos)
-		var prevCp = json.utf8DecodeAt(s, pos: prevPos)
-		var prevGbp = graphemeBreakProperty(prevCp)
+		var prevPos = findPrevCodepointStart(s, pos: pos)
+		var prevGbp = graphemeBreakProperty(json.utf8DecodeAt(s, pos: prevPos))
 		// Skip Extend characters before ZWJ
-		while prevGbp == 4 and prevPos > 0 'skip_extend_before_zwj'
-			prevPos = findPrevCodepointStart(s, pos: prevPos)
-			prevCp = json.utf8DecodeAt(s, pos: prevPos)
-			prevGbp = graphemeBreakProperty(prevCp)
+		while prevGbp == GraphemeBreak.extend and prevPos > 0 'skip_extend_before_zwj'
+			(prevPos, prevGbp) = prevBreakProperty(s, pos: prevPos)
 		end 'skip_extend_before_zwj'
-		if prevGbp == 5 and prevPos > 0 'found_zwj'
+		if prevGbp == GraphemeBreak.zeroWidthJoiner and prevPos > 0 'found_zwj'
 			// Found ZWJ, now check if Extended_Pictographic precedes it
 			let epPos = findPrevCodepointStart(s, pos: prevPos)
 			let epCp = json.utf8DecodeAt(s, pos: epPos)
@@ -181,28 +197,24 @@ public function findGraphemeStart(s String, beforePos BytePos) returns BytePos
 		end 'found_zwj'
 	end 'check_emoji_zwj'
 	// GB9b: Prepend x (don't break after Prepend)
-	if pos > 0 and gbp != 3 and gbp != 1 and gbp != 2 'check_prepend'
-		var prevPos = findPrevCodepointStart(s, pos: pos)
-		var prevCp = json.utf8DecodeAt(s, pos: prevPos)
-		var prevGbp = graphemeBreakProperty(prevCp)
-		if prevGbp == 7 then pos = prevPos
+	if pos > 0 and not breaksAround(gbp) 'check_prepend'
+		let prevPos = findPrevCodepointStart(s, pos: pos)
+		if graphemeBreakProperty(json.utf8DecodeAt(s, pos: prevPos)) == GraphemeBreak.prepend then pos = prevPos
 	end 'check_prepend'
 	// GB6-8: Hangul syllable sequences
-	if gbp == 11 'hangul_t'
+	if gbp == GraphemeBreak.trailingJamo 'hangul_t'
 		// T can be preceded by T, LVT, LV, or V
 		while pos > 0 'hangul_t_back'
-			var prevPos = findPrevCodepointStart(s, pos: pos)
-			var prevCp = json.utf8DecodeAt(s, pos: prevPos)
-			var prevGbp = graphemeBreakProperty(prevCp)
-			if prevGbp == 11 'more_t'
+			let (prevPos, prevGbp) = prevBreakProperty(s, pos: pos)
+			if prevGbp == GraphemeBreak.trailingJamo 'more_t'
 				pos = prevPos
 			end 'more_t' else 'not_t'
-				if prevGbp == 13 or prevGbp == 12 'lvt_or_lv'
+				if prevGbp == GraphemeBreak.lvtSyllable or prevGbp == GraphemeBreak.lvSyllable 'lvt_or_lv'
 					pos = prevPos
 					gbp = prevGbp
 					break
 				end 'lvt_or_lv' else 'not_hangul_before_t'
-					if prevGbp == 10 'v_before_t'
+					if prevGbp == GraphemeBreak.vowelJamo 'v_before_t'
 						pos = prevPos
 						gbp = prevGbp
 					end 'v_before_t'
@@ -211,16 +223,14 @@ public function findGraphemeStart(s String, beforePos BytePos) returns BytePos
 			end 'not_t'
 		end 'hangul_t_back'
 	end 'hangul_t'
-	if gbp == 10 or gbp == 12 'hangul_v_lv'
+	if gbp == GraphemeBreak.vowelJamo or gbp == GraphemeBreak.lvSyllable 'hangul_v_lv'
 		// V or LV can be preceded by V or L; LV can be preceded by L
 		while pos > 0 'hangul_v_back'
-			var prevPos = findPrevCodepointStart(s, pos: pos)
-			var prevCp = json.utf8DecodeAt(s, pos: prevPos)
-			var prevGbp = graphemeBreakProperty(prevCp)
-			if prevGbp == 10 and gbp == 10 'more_v'
+			let (prevPos, prevGbp) = prevBreakProperty(s, pos: pos)
+			if prevGbp == GraphemeBreak.vowelJamo and gbp == GraphemeBreak.vowelJamo 'more_v'
 				pos = prevPos
 			end 'more_v' else 'not_v'
-				if prevGbp == 9 'l_before_v'
+				if prevGbp == GraphemeBreak.leadingJamo 'l_before_v'
 					pos = prevPos
 					break
 				end 'l_before_v'
@@ -228,22 +238,18 @@ public function findGraphemeStart(s String, beforePos BytePos) returns BytePos
 			end 'not_v'
 		end 'hangul_v_back'
 	end 'hangul_v_lv'
-	if gbp == 13 'hangul_lvt'
+	if gbp == GraphemeBreak.lvtSyllable 'hangul_lvt'
 		// LVT can be preceded by L
 		if pos > 0 'check_l_before_lvt'
-			var prevPos = findPrevCodepointStart(s, pos: pos)
-			var prevCp = json.utf8DecodeAt(s, pos: prevPos)
-			var prevGbp = graphemeBreakProperty(prevCp)
-			if prevGbp == 9 then pos = prevPos
+			let prevPos = findPrevCodepointStart(s, pos: pos)
+			if graphemeBreakProperty(json.utf8DecodeAt(s, pos: prevPos)) == GraphemeBreak.leadingJamo then pos = prevPos
 		end 'check_l_before_lvt'
 	end 'hangul_lvt'
-	if gbp == 9 'hangul_l'
+	if gbp == GraphemeBreak.leadingJamo 'hangul_l'
 		// L can be preceded by more L
 		while pos > 0 'hangul_l_back'
-			var prevPos = findPrevCodepointStart(s, pos: pos)
-			var prevCp = json.utf8DecodeAt(s, pos: prevPos)
-			var prevGbp = graphemeBreakProperty(prevCp)
-			if prevGbp == 9 'more_l'
+			let (prevPos, prevGbp) = prevBreakProperty(s, pos: pos)
+			if prevGbp == GraphemeBreak.leadingJamo 'more_l'
 				pos = prevPos
 			end 'more_l' else 'not_l'
 				break
@@ -253,14 +259,12 @@ public function findGraphemeStart(s String, beforePos BytePos) returns BytePos
 	// GB12-13: Regional Indicators pair up from the start of the run.
 	// Walk backward to find the start of the RI run, count total RIs.
 	// If even count, break at pairs; if odd, the first RI is unpaired.
-	if gbp == 6 'ri_check'
+	if gbp == GraphemeBreak.regionalIndicator 'ri_check'
 		var riStart = pos
 		var riCount = 1 as RegionalIndicatorCount
 		while riStart > 0 'ri_back'
-			var prevPos = findPrevCodepointStart(s, pos: riStart)
-			var prevCp = json.utf8DecodeAt(s, pos: prevPos)
-			var prevGbp = graphemeBreakProperty(prevCp)
-			if prevGbp == 6 'more_ri'
+			let (prevPos, prevGbp) = prevBreakProperty(s, pos: riStart)
+			if prevGbp == GraphemeBreak.regionalIndicator 'more_ri'
 				riStart = prevPos
 				riCount = try riCount + 1 otherwise panic("out of range")
 			end 'more_ri' else 'not_ri'
@@ -290,16 +294,15 @@ end 'findGraphemeStart'
 // Count grapheme helpers
 // ============================================
 
-// THE THREE BULK WALKS, AND THE ONE SHORTCUT THEY ARE ALLOWED.
+// THE TWO BULK WALKS, AND THE ONE SHORTCUT THEY ARE ALLOWED.
 //
 // Each converts between byte positions and grapheme counts by stepping `findGraphemeEnd` one
-// cluster at a time — Θ(clusters), with a real call per step, since the bootstrap has no inliner.
+// cluster at a time — Θ(clusters), with a real call per step.
 //
-// `String.hasSingleByteGraphemes()` collapses all three to arithmetic, and it is the ONLY predicate
+// `String.hasSingleByteGraphemes()` collapses both to arithmetic, and it is the ONLY predicate
 // that may: the string has already been classified, at construction, as one byte per grapheme, so
 // byte offsets and grapheme indices ARE the same number. That is applying a fact the string states
-// about itself, not a second opinion about where clusters end — which is exactly what the old
-// `isAscii` shortcut was, and why it split CR+LF ten different ways.
+// about itself, not a second opinion about where clusters end: an is-ASCII test splits CR+LF.
 //
 // The shortcut lives HERE, in the file that owns UAX #29, rather than in `String`'s methods. There
 // is one place that knows what the flag licenses, and callers stay unaware of it.
@@ -308,20 +311,6 @@ end 'findGraphemeStart'
 // cost what `count()` costs — ×2.4 at 64 bytes rising to ×6.5 at 100k. `for c in s` does NOT get one
 // and does not need one: it steps a cluster at a time either way, and routing every step through
 // `findGraphemeEnd` measured +1.3%, inside noise, next to the Character it allocates per step.
-
-/// Count the total number of grapheme clusters in a String.
-public function countGraphemes(s String) returns string.GraphemeIndex
-	let len = s.byteLength()
-	// One byte per cluster, so the byte length IS the cluster count — the cast is the change of purpose.
-	if s.hasSingleByteGraphemes() then return len
-	var graphemeCount = 0 as string.GraphemeIndex
-	var pos = 0 as BytePos
-	while pos < len 'countLoop'
-		pos = findGraphemeEnd(s, startPos: pos)
-		graphemeCount = try graphemeCount + 1 otherwise panic("out of range")
-	end 'countLoop'
-	return graphemeCount
-end 'countGraphemes'
 
 /// Convert a byte index to a grapheme (character) index
 /// Returns the number of grapheme clusters before the byte position
@@ -370,55 +359,53 @@ public function graphemeOffsetToBytePos(s String, startBytePos BytePos, count st
 	return pos
 end 'graphemeOffsetToBytePos'
 
-// Grapheme_Cluster_Break property values (used as return values):
-//   0 = Other, 1 = CR, 2 = LF, 3 = Control, 4 = Extend, 5 = ZWJ,
-//   6 = Regional_Indicator, 7 = Prepend, 8 = SpacingMark,
-//   9 = L, 10 = V, 11 = T, 12 = LV, 13 = LVT
-
 // Get Grapheme_Cluster_Break property for a codepoint
-// Returns: 0=Other, 1=CR, 2=LF, 3=Control, 4=Extend, 5=ZWJ,
-//          6=Regional_Indicator, 7=Prepend, 8=SpacingMark,
-//          9=L, 10=V, 11=T, 12=LV, 13=LVT
-public function graphemeBreakProperty(cp Codepoint) returns BreakProperty
-	// CR (return 1)
-	if cp == 13 then return 1
-	// LF (return 2)
-	if cp == 10 then return 2
-	// Control characters (return 3)
-	if cp < 32 or (cp >= 127 and cp < 160) then return 3
-	// ZWJ U+200D (return 5)
-	if cp == 8205 then return 5
-	// Regional Indicators U+1F1E6..U+1F1FF (return 6)
-	if cp >= 127462 and cp <= 127487 then return 6
+public function graphemeBreakProperty(cp Codepoint) returns GraphemeBreak
+	if cp == 13 then return GraphemeBreak.carriageReturn
+	if cp == 10 then return GraphemeBreak.lineFeed
+	if cp < 32 or (cp >= 127 and cp < 160) then return GraphemeBreak.control
+	// ZWJ U+200D
+	if cp == 8205 then return GraphemeBreak.zeroWidthJoiner
+	// Regional Indicators U+1F1E6..U+1F1FF
+	if cp >= 127462 and cp <= 127487 then return GraphemeBreak.regionalIndicator
 	// Hangul syllables U+AC00..U+D7A3
 	if cp >= 44032 and cp <= 55203 'hangul'
 		let sindex = cp - 44032
 		if sindex mod 28 == 0 'lv'
-			return 12 // LV
+			return GraphemeBreak.lvSyllable
 		end 'lv' else 'lvt'
-			return 13 // LVT
+			return GraphemeBreak.lvtSyllable
 		end 'lvt'
 	end 'hangul'
-	// Hangul Jamo L U+1100..U+115F (return 9)
-	if cp >= 4352 and cp <= 4447 then return 9
-	// Hangul Jamo V U+1160..U+11A7 (return 10)
-	if cp >= 4448 and cp <= 4519 then return 10
-	// Hangul Jamo T U+11A8..U+11FF (return 11)
-	if cp >= 4520 and cp <= 4607 then return 11
-	// Skin tone modifiers U+1F3FB..U+1F3FF (return 4 = Extend)
-	if cp >= 127995 and cp <= 127999 then return 4
-	// Variation selectors U+FE00..U+FE0F (return 4 = Extend)
-	if cp >= 65024 and cp <= 65039 then return 4
-	// Combining Diacritical Marks U+0300..U+036F (return 4 = Extend)
-	if cp >= 768 and cp <= 879 then return 4
-	// Format characters that are Control (return 3)
+	// Hangul Jamo L U+1100..U+115F
+	if cp >= 4352 and cp <= 4447 then return GraphemeBreak.leadingJamo
+	// Hangul Jamo V U+1160..U+11A7
+	if cp >= 4448 and cp <= 4519 then return GraphemeBreak.vowelJamo
+	// Hangul Jamo T U+11A8..U+11FF
+	if cp >= 4520 and cp <= 4607 then return GraphemeBreak.trailingJamo
+	// Skin tone modifiers U+1F3FB..U+1F3FF
+	if cp >= 127995 and cp <= 127999 then return GraphemeBreak.extend
+	// Variation selectors U+FE00..U+FE0F
+	if cp >= 65024 and cp <= 65039 then return GraphemeBreak.extend
+	// Combining Diacritical Marks U+0300..U+036F
+	if cp >= 768 and cp <= 879 then return GraphemeBreak.extend
+	// Format characters that are Control
 	// ZWSP U+200B, LRM/RLM U+200E-200F, Line/Para separators U+2028-202E
-	if cp == 8203 or (cp >= 8206 and cp <= 8207) or (cp >= 8232 and cp <= 8238) then return 3
-	// ZWNJ U+200C (return 4 = Extend)
-	if cp == 8204 then return 4
-	// Other (return 0)
-	return 0
+	if cp == 8203 or (cp >= 8206 and cp <= 8207) or (cp >= 8232 and cp <= 8238) then return GraphemeBreak.control
+	// ZWNJ U+200C
+	if cp == 8204 then return GraphemeBreak.extend
+	return GraphemeBreak.other
 end 'graphemeBreakProperty'
+
+// GB4 and GB5: a cluster always breaks before and after Control, CR and LF.
+function breaksAround(gbp GraphemeBreak) returns bool
+	return gbp == GraphemeBreak.control or gbp == GraphemeBreak.carriageReturn or gbp == GraphemeBreak.lineFeed
+end 'breaksAround'
+
+// GB9 and GB9a: a cluster never breaks before Extend, ZWJ or SpacingMark.
+function joinsPrevious(gbp GraphemeBreak) returns bool
+	return gbp == GraphemeBreak.extend or gbp == GraphemeBreak.zeroWidthJoiner or gbp == GraphemeBreak.spacingMark
+end 'joinsPrevious'
 
 // Check if codepoint has Extended_Pictographic property (emoji base)
 public function isExtendedPictographic(cp Codepoint) returns bool
@@ -483,59 +470,39 @@ function graphemeStateRiIsOdd(state GraphemeStateBits) returns bool
 end 'graphemeStateRiIsOdd'
 
 // Check if there should be a grapheme break between two codepoints
-// prevGbp: Grapheme_Cluster_Break property of previous codepoint
-// currGbp: Grapheme_Cluster_Break property of current codepoint
-// prevCp: Previous codepoint value (needed for Extended_Pictographic check)
 // currCp: Current codepoint value (needed for Extended_Pictographic check)
 // state: State for tracking RI counts and emoji sequences
 //
 // Returns true if there should be a break BEFORE the current codepoint
-function isGraphemeBreak(prevGbp BreakProperty, currGbp BreakProperty, currCp Codepoint, state GraphemeStateBits) returns bool
+function isGraphemeBreak(prevGbp GraphemeBreak, currGbp GraphemeBreak, currCp Codepoint, state GraphemeStateBits) returns bool
 	// GB3: Do not break between CR and LF (CR × LF)
-	// prevGbp == 1 (CR) and currGbp == 2 (LF)
-	if prevGbp == 1 and currGbp == 2 then return false
-	// GB4: Break after Control, CR, or LF
-	// prevGbp == 3 (Control) or prevGbp == 1 (CR) or prevGbp == 2 (LF)
-	if prevGbp == 3 or prevGbp == 1 or prevGbp == 2 then return true
-	// GB5: Break before Control, CR, or LF
-	if currGbp == 3 or currGbp == 1 or currGbp == 2 then return true
+	if prevGbp == GraphemeBreak.carriageReturn and currGbp == GraphemeBreak.lineFeed then return false
+	// GB4 and GB5: Break after and before Control, CR, or LF
+	if breaksAround(prevGbp) or breaksAround(currGbp) then return true
 	// GB6: Do not break Hangul syllable sequences (L × L/V/LV/LVT)
-	// prevGbp == 9 (L)
-	if prevGbp == 9 'gb6'
-		// currGbp == 9 (L), 10 (V), 12 (LV), or 13 (LVT)
-		if currGbp == 9 or currGbp == 10 or currGbp == 12 or currGbp == 13 then return false
+	if prevGbp == GraphemeBreak.leadingJamo 'gb6'
+		if currGbp == GraphemeBreak.leadingJamo or currGbp == GraphemeBreak.vowelJamo or currGbp == GraphemeBreak.lvSyllable or currGbp == GraphemeBreak.lvtSyllable then return false
 	end 'gb6'
 	// GB7: Do not break Hangul syllable sequences (LV/V × V/T)
-	// prevGbp == 12 (LV) or 10 (V)
-	if prevGbp == 12 or prevGbp == 10 'gb7'
-		// currGbp == 10 (V) or 11 (T)
-		if currGbp == 10 or currGbp == 11 then return false
+	if prevGbp == GraphemeBreak.lvSyllable or prevGbp == GraphemeBreak.vowelJamo 'gb7'
+		if currGbp == GraphemeBreak.vowelJamo or currGbp == GraphemeBreak.trailingJamo then return false
 	end 'gb7'
 	// GB8: Do not break Hangul syllable sequences (LVT/T × T)
-	// prevGbp == 13 (LVT) or 11 (T)
-	if prevGbp == 13 or prevGbp == 11 'gb8'
-		// currGbp == 11 (T)
-		if currGbp == 11 then return false
+	if prevGbp == GraphemeBreak.lvtSyllable or prevGbp == GraphemeBreak.trailingJamo 'gb8'
+		if currGbp == GraphemeBreak.trailingJamo then return false
 	end 'gb8'
-	// GB9: Do not break before Extend or ZWJ (× Extend/ZWJ)
-	// currGbp == 4 (Extend) or 5 (ZWJ)
-	if currGbp == 4 or currGbp == 5 then return false
-	// GB9a: Do not break before SpacingMark (× SpacingMark)
-	// currGbp == 8 (SpacingMark)
-	if currGbp == 8 then return false
+	// GB9 and GB9a: Do not break before Extend, ZWJ or SpacingMark
+	if joinsPrevious(currGbp) then return false
 	// GB9b: Do not break after Prepend (Prepend ×)
-	// prevGbp == 7 (Prepend)
-	if prevGbp == 7 then return false
+	if prevGbp == GraphemeBreak.prepend then return false
 	// GB11: Do not break within emoji ZWJ sequences
 	// \p{Extended_Pictographic} Extend* ZWJ × \p{Extended_Pictographic}
-	// prevGbp == 5 (ZWJ)
-	if prevGbp == 5 and isExtendedPictographic(currCp) 'gb11'
+	if prevGbp == GraphemeBreak.zeroWidthJoiner and isExtendedPictographic(currCp) 'gb11'
 		if graphemeStateInEmojiSeq(state) then return false
 	end 'gb11'
 	// GB12-13: Do not break within emoji flag sequences
 	// Only pair up RIs; odd-numbered RIs break before next RI
-	// prevGbp == 6 (Regional_Indicator) and currGbp == 6
-	if prevGbp == 6 and currGbp == 6 'gb12'
+	if prevGbp == GraphemeBreak.regionalIndicator and currGbp == GraphemeBreak.regionalIndicator 'gb12'
 		if graphemeStateRiIsOdd(state) then return false
 	end 'gb12'
 	// GB999: Otherwise, break everywhere
@@ -546,10 +513,9 @@ end 'isGraphemeBreak'
 //
 // BOTH fields reset unless this codepoint extends them: the count survives only across an unbroken run of
 // Regional Indicators, and the emoji flag only while an Extended_Pictographic base is still being extended.
-function graphemeStateUpdate(state GraphemeStateBits, gbp BreakProperty, cp Codepoint) returns GraphemeStateBits
-	// Track Regional Indicator sequences (gbp == 6)
+function graphemeStateUpdate(state GraphemeStateBits, gbp GraphemeBreak, cp Codepoint) returns GraphemeStateBits
 	var riCount = 0 as RegionalIndicatorCount
-	if gbp == 6 'ri_update'
+	if gbp == GraphemeBreak.regionalIndicator 'ri_update'
 		// The shift UNPACKS a count out of the bitfield, so the pattern becomes a quantity here — a
 		// zero-filling shift on an unsigned-topped operand, so the result cannot be negative.
 		riCount = try ((state shr GraphemeStateRiShift) as RegionalIndicatorCount) + 1 otherwise panic("out of range")
@@ -560,8 +526,7 @@ function graphemeStateUpdate(state GraphemeStateBits, gbp BreakProperty, cp Code
 		inEmojiSeq = true
 	end 'emoji_base' else 'not_emoji_base'
 		if graphemeStateInEmojiSeq(state) 'emoji_continue'
-			// gbp == 4 (Extend) or 5 (ZWJ)
-			if gbp == 4 or gbp == 5 then inEmojiSeq = true
+			if gbp == GraphemeBreak.extend or gbp == GraphemeBreak.zeroWidthJoiner then inEmojiSeq = true
 		end 'emoji_continue'
 	end 'not_emoji_base'
 	if inEmojiSeq 'packEmoji'

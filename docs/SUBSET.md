@@ -2358,7 +2358,7 @@ its value, in its module (`ir.visitConstant`). What it reads is `unicodeGeneralC
 General_Category of a code point through `__Builtins.ucdByteAt("__ucd_bmp", offset: cp)` and `__Builtins.ucdI64At("__ucd_supp", index: i)`
 (see `__Builtins`), whose tables `tools/gen/unicode` writes from `DerivedGeneralCategory.txt` with the same bytes as maxon's
 `ucd_bmp.bin` and `ucd_supp.bin`. maxon's `helpers/string/grapheme.maxon` (UAX #29: `graphemeBreakProperty`,
-`isExtendedPictographic`, `findGraphemeEnd`, `countGraphemes` and the rest) is converted to `stdlib/text/unicode/grapheme.maxon`;
+`isExtendedPictographic`, `findGraphemeEnd` and the rest) is converted to `stdlib/text/unicode/grapheme.maxon`;
 the String built-ins count clusters with the runtime's own segmenter (`runtime/textops.maxon`), which gives the same answers. A Character is two words, laid out as a String is: one of 1 to 15
 bytes holds them in its two words as every String of so few bytes does (see "The IR" in COMPILER.md), so its words are the words of the
 String of its bytes, it owns nothing, its copy and drop are the two words, and making a String of it copies the words; a
