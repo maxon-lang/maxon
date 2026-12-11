@@ -190,11 +190,25 @@ lane of its own attempt; once it has ended it is one like any other, so a run wh
 In `ci.yml` the job also publishes the verdict as the commit status `ci/main-verdict` on the run's commit (`publish`, which is
 `report` and the status), but not for a pull request's run, which tests a merge rather than the commit; that status and the issue
 of a red main (below) are `ci.yml`'s alone. A workflow that only another calls (`arm64-compiler.yml`, `on: workflow_call`) runs
-inside its caller's run, and has neither the job nor a place in `ci-rerun.yml`'s list. `tools/scripts/test-workflows.sh`, in
-`linux-x64`'s helper tests, holds every workflow to this: it fails when a workflow lacks the job `verdict` or has another shape of
-it, when one is missing from `ci-rerun.yml`'s list, when a second `workflow_run` workflow appears, when an action is pinned at two
-versions (every workflow pins `actions/checkout@v5`, `actions/upload-artifact@v6` and `actions/download-artifact@v7`, the Node 24
-releases), and when an `upload-artifact` step does not overwrite, as a re-run of its job meets the artifact its first attempt kept.
+inside its caller's run, and has neither the job nor a place in `ci-rerun.yml`'s list.
+
+The job `verdict` also weighs each lane that ran on a runner against its job's `timeout-minutes`, or GitHub's 360 when the job
+has none. It reads the limits from the run's workflow file and each file that one calls, which its sparse checkout holds, and maps
+a lane to its job by the job's key or `name:`, that name followed by a matrix's values in parentheses, or `<caller> / <job>` for a
+job of a called workflow. A lane that GitHub skipped or never placed is not weighed. The log and the run's summary get a table of
+each lane's time, limit and share of it, and a lane over 75% of its limit gets the warning `Near its time limit`. A lane that maps
+to no single job gets an error annotation naming it. Neither changes the verdict: a runner's speed is no property of the program.
+On `main`, `ci.yml`'s job opens the issue "A CI lane is near its time limit" when a lane is over that share and no such issue is
+open, naming the lanes, their times and limits and the commits the run covers. Nothing closes it automatically: the commit that
+restores the margin does.
+
+`tools/scripts/test-workflows.sh`, in `linux-x64`'s helper tests, holds every workflow to this. It reads them through
+`tools/scripts/lib/workflow-facts.sh`, the reader the job `verdict` weighs the lanes by, and fails when a workflow lacks the job
+`verdict` or has another shape of it, when one is missing from `ci-rerun.yml`'s list, when a second `workflow_run` workflow
+appears, when an action is pinned at two versions (every workflow pins `actions/checkout@v5`, `actions/upload-artifact@v6` and
+`actions/download-artifact@v7`, the Node 24 releases), when an `upload-artifact` step does not overwrite, as a re-run of its job
+meets the artifact its first attempt kept, and when a lane of a run could not be mapped to its one job: a job whose `name:` is
+an expression, or whose `timeout-minutes:` is not a number, or a name that another job's lanes begin with.
 
 An undecided verdict is `pending` while `.github/workflows/ci-rerun.yml` will still re-run its lanes, and `error` once it will not.
 `ci-rerun.yml` starts when a run of any other workflow ends (`workflow_run`, whose list names each), and re-runs the failed jobs of

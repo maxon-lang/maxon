@@ -12,16 +12,22 @@
 #                                                          the state of the status: success, failure, pending or error
 #   ci-verdict.sh state <owner/repo> <run id> <attempt>    that attempt's state, a tab, and its description
 #   ci-verdict.sh report <owner/repo> <run id> <attempt>   the state as one workflow annotation, and as the step output `state`
-#                                                          when GITHUB_OUTPUT is set; exits 0 whatever the verdict
-#   ci-verdict.sh publish <owner/repo> <run id> <attempt>  report, then posts the state as ci/main-verdict on the run's commit,
-#                                                          but for a pull request's run, which tests a merge, not the commit
+#                                                          when GITHUB_OUTPUT is set; then each lane's time against its limit
+#                                                          (margins); exits 0 whatever the verdict
+#   ci-verdict.sh publish <owner/repo> <run id> <attempt>  report, which also posts the state as ci/main-verdict on the run's
+#                                                          commit before the margins, but for a pull request's run, which tests
+#                                                          a merge, not the commit
 #   ci-verdict.sh rerun <owner/repo> <run id> <attempt>    re-runs the attempt's failed jobs when its state is pending
 #   ci-verdict.sh status <owner/repo> <commit>             the commit's ci/main-verdict as "<state> <url>", or nothing
 #   ci-verdict.sh last-decided <owner/repo> <commit>       the newest commit before <commit> whose verdict is decided, as "<sha> <state>"
 #   ci-verdict.sh decided-after <owner/repo> <commit>      how many of main's commits after <commit> have a decided verdict
+#   ci-verdict.sh covered <owner/repo> <commit>            the commits from the last decided one to <commit>, newest first, as a
+#                                                          Markdown list
+#   ci-verdict.sh open-issue <owner/repo> <title>          the oldest open issue an app opened with the title, or nothing
 #
-# Every <owner/repo> may be gh's `{owner}/{repo}` but last-decided's and decided-after's. GH_TOKEN needs `actions: read`
-# (`actions: write` for rerun) and `statuses: write` for publish.
+# Every <owner/repo> may be gh's `{owner}/{repo}` but last-decided's, decided-after's, covered's and open-issue's. GH_TOKEN
+# needs `actions: read` (`actions: write` for rerun) and `statuses: write` for publish. report and publish read the run's workflow
+# file, and each one it calls, at its path under the current directory: the job `verdict` checks them out.
 
 set -euo pipefail
 
@@ -33,6 +39,15 @@ VerdictJob="verdict"
 MaxAttempts=4
 DescriptionLimit=140
 HistoryDepth=100
+# A lane over this share of its limit is near it. Runner speed is no property of the program, so it warns and never changes the
+# verdict.
+MarginPercent=75
+NearLimitOutput="near-limit"
+NearLimitDelimiter="NEAR_LIMIT_END"
+SecondsPerMinute=60
+
+# A job with no runner and no step never ran on one: GitHub skipped it, or its broker never placed it.
+JobDefinitions='def runnerless: (.runner_id // 0) == 0 and ((.steps // []) | length) == 0;'
 
 die() {
 	echo "ci-verdict.sh: $*" >&2
@@ -51,8 +66,8 @@ need_number() {
 # it while it waited, or it was cancelled by hand. It is unstarted; any other attempt with no lane is refused.
 classify_jobs() {
 	local conclusion="$1"
-	jq -r --arg verdict "$VerdictJob" --arg conclusion "$conclusion" '
-		def never_acquired: .conclusion == "cancelled" and (.runner_id // 0) == 0 and ((.steps // []) | length) == 0;
+	jq -r --arg verdict "$VerdictJob" --arg conclusion "$conclusion" "$JobDefinitions"'
+		def never_acquired: .conclusion == "cancelled" and runnerless;
 		[.jobs[] | select(.name != $verdict or .status == "completed")] as $lanes
 		| ($lanes | map(select(.status != "completed")) | map(.name)) as $open
 		| ($lanes | map(select(.status == "completed" and (.conclusion | IN("success", "skipped", "neutral", "failure", "timed_out", "cancelled") | not))) | map("\(.name) (\(.conclusion))")) as $unhandled
@@ -131,23 +146,24 @@ describe() {
 	Description="${text:0:$DescriptionLimit}"
 }
 
-# Sets State, Description, Level, Title, Event, Sha and RunUrl for the attempt. A newer run on the run's branch would be
-# displaced by a re-run, which joins the branch's concurrency group, and a newer attempt has already re-run it: either makes an
-# undecided attempt final.
+# Sets State, Description, Level, Title, Event, Sha, RunUrl, WorkflowFile and Jobs for the attempt. A newer run on the run's
+# branch would be displaced by a re-run, which joins the branch's concurrency group, and a newer attempt has already re-run it:
+# either makes an undecided attempt final.
 attempt_state() {
 	local repo="$1" id="$2" attempt="$3" run branch number latest workflow same conclusion classified newer verdict lanes superseded eligible
 	need_number "$id" "the run id"
 	need_number "$attempt" "the attempt"
 
 	run="$(gh api "repos/$repo/actions/runs/$id" \
-		--jq '[.event, .head_branch, .run_number, .run_attempt, .workflow_id, .head_sha, .html_url, (.head_repository.full_name == .repository.full_name)] | @tsv')"
-	IFS=$'\t' read -r Event branch number latest workflow Sha RunUrl same <<<"$run"
+		--jq '[.event, .head_branch, .run_number, .run_attempt, .workflow_id, .head_sha, .html_url, (.head_repository.full_name == .repository.full_name), .path] | @tsv')"
+	IFS=$'\t' read -r Event branch number latest workflow Sha RunUrl same WorkflowFile <<<"$run"
 	need_number "$number" "the run number"
 	need_number "$latest" "the run's attempt"
 	need_number "$workflow" "the workflow id"
 
 	conclusion="$(gh api "repos/$repo/actions/runs/$id/attempts/$attempt" --jq '.conclusion // ""')"
-	classified="$(gh api "repos/$repo/actions/runs/$id/attempts/$attempt/jobs?per_page=100" | classify_jobs "$conclusion")"
+	Jobs="$(gh api "repos/$repo/actions/runs/$id/attempts/$attempt/jobs?per_page=100")"
+	classified="$(classify_jobs "$conclusion" <<<"$Jobs")"
 	IFS=$'\t' read -r verdict lanes <<<"$classified"
 
 	newer="$(gh api -X GET "repos/$repo/actions/workflows/$workflow/runs" -f branch="$branch" -F per_page=100 \
@@ -162,25 +178,78 @@ attempt_state() {
 	describe "$verdict" "$State" "$lanes" "$attempt" "$eligible" "$superseded"
 }
 
+duration() {
+	echo "$(($1 / SecondsPerMinute))m $(($1 % SecondsPerMinute))s"
+}
+
+# Each lane that ran on a runner, weighed against the limit of its job in <workflow file>: a table in the log and the job's
+# summary, a warning for each lane near its limit, and those lanes as the step output near-limit. A lane that maps to no job is
+# an error annotation naming it and is not weighed; neither changes the verdict.
+margins() {
+	local workflow="$1" jobs="$2" lanes weighed lane seconds mapped limit share table near="" annotations=""
+	# ci-rerun.yml's checkout has this script and not the library, and never weighs a lane.
+	. "$(dirname "${BASH_SOURCE[0]}")/lib/workflow-facts.sh"
+
+	if ! lanes="$(workflow_lanes "$workflow")"; then
+		printf '::error title=Lanes not weighed::the jobs of the workflow %s could not be read, so no lane is weighed against its limit\n' "$workflow"
+		return
+	fi
+
+	weighed="$(jq -r "$JobDefinitions"'
+		.jobs[] | select(.status == "completed" and (runnerless | not))
+		| [.name, ((.completed_at | fromdateiso8601) - (.started_at | fromdateiso8601))] | @tsv' <<<"$jobs")"
+	table="## Time against the limit"$'\n\n'"| Lane | Time | Limit | Share |"$'\n'"| --- | --- | --- | --- |"
+	while IFS=$'\t' read -r lane seconds; do
+		[ -n "$lane" ] || continue
+		if ! mapped="$(workflow_lane_limit "$lanes" "$lane")"; then
+			annotations="$annotations::error title=Lane not weighed::the lane \"$lane\" matches no single job of $workflow, so its time is not weighed against a limit"$'\n'
+			continue
+		fi
+		limit="${mapped##*$'\t'}"
+		share=$((seconds * 100 / (limit * SecondsPerMinute)))
+		table="$table"$'\n'"| $lane | $(duration "$seconds") | ${limit}m | $share% |"
+		if [ $((seconds * 100)) -gt $((MarginPercent * limit * SecondsPerMinute)) ]; then
+			annotations="$annotations::warning title=Near its time limit::$lane took $(duration "$seconds") of its ${limit}m limit ($share%), over the $MarginPercent% margin"$'\n'
+			near="$near- \`$lane\`: $(duration "$seconds") of its ${limit}m limit ($share%)"$'\n'
+		fi
+	done <<<"$weighed"
+
+	printf '%s\n%s' "$table" "$annotations"
+	if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+		printf '%s\n' "$table" >>"$GITHUB_STEP_SUMMARY"
+	fi
+	if [ -n "$near" ] && [ -n "${GITHUB_OUTPUT:-}" ]; then
+		printf '%s<<%s\n%s%s\n' "$NearLimitOutput" "$NearLimitDelimiter" "$near" "$NearLimitDelimiter" >>"$GITHUB_OUTPUT"
+	fi
+}
+
 # The lanes' own conclusions already make the run red, so a red verdict fails no step of its own.
-report() {
-	attempt_state "$@"
+announce() {
 	printf '::%s title=%s::%s\n' "$Level" "$Title" "$Description"
 	if [ -n "${GITHUB_OUTPUT:-}" ]; then
 		echo "state=$State" >>"$GITHUB_OUTPUT"
 	fi
 }
 
+report() {
+	attempt_state "$@"
+	announce
+	margins "$WorkflowFile" "$Jobs"
+}
+
+# The status is posted before the margins are weighed, so that nothing the margins meet can keep a verdict from its readers.
 publish() {
 	local repo="$1"
-	report "$@"
+	attempt_state "$@"
+	announce
 	if [ "$Event" = pull_request ]; then
 		echo "No $VerdictContext for a pull request's run" >&2
-		return
+	else
+		gh api -X POST "repos/$repo/statuses/$Sha" -f state="$State" -f context="$VerdictContext" \
+			-f target_url="$RunUrl" -f description="$Description" --silent
+		echo "$VerdictContext of $Sha: $State ($Description)" >&2
 	fi
-	gh api -X POST "repos/$repo/statuses/$Sha" -f state="$State" -f context="$VerdictContext" \
-		-f target_url="$RunUrl" -f description="$Description" --silent
-	echo "$VerdictContext of $Sha: $State ($Description)" >&2
+	margins "$WorkflowFile" "$Jobs"
 }
 
 rerun() {
@@ -203,6 +272,7 @@ commit_status() {
 # Each commit of <expression>'s history, newest first, as "<sha> <state>", the state in GraphQL's capitals or NONE.
 history_verdicts() {
 	local repo="$1" expression="$2"
+	# shellcheck disable=SC2016
 	gh api graphql -f owner="${repo%%/*}" -f name="${repo#*/}" -f expression="$expression" -F depth="$HistoryDepth" -f query='
 		query($owner: String!, $name: String!, $expression: String!, $depth: Int!) {
 			repository(owner: $owner, name: $name) {
@@ -224,6 +294,26 @@ first_decided_before() {
 decided_before_commit() {
 	local commit="$1"
 	awk -v commit="$commit" '$1 == commit { reached = 1 } !reached && ($2 == "SUCCESS" || $2 == "FAILURE") { n++ } END { print n + 0 }'
+}
+
+covered_commits() {
+	local repo="$1" commit="$2" base
+	base="$(history_verdicts "$repo" "$commit" | first_decided_before)"
+	base="${base%% *}"
+	if [ -z "$base" ]; then
+		echo "- \`$commit\`"
+		return
+	fi
+	# shellcheck disable=SC2016
+	gh api "repos/$repo/compare/$base...$commit" \
+		--jq '.commits | reverse | .[] | "- `\(.sha[0:10])` \(.commit.message | split("\n")[0])"'
+}
+
+# The search behind --author finds no issue of the Actions bot, so the author is matched here.
+open_issue() {
+	local repo="$1" title="$2"
+	gh issue list -R "$repo" --state open --limit 100 --json number,title,author \
+		--jq "[.[] | select(.title == \"$title\" and .author.is_bot)] | sort_by(.number)[0].number // empty"
 }
 
 main() {
@@ -259,6 +349,12 @@ main() {
 		decided-after)
 			[ $# -eq 2 ] || die "usage: ci-verdict.sh decided-after <owner/repo> <commit>"
 			history_verdicts "$1" main | decided_before_commit "$2" ;;
+		covered)
+			[ $# -eq 2 ] || die "usage: ci-verdict.sh covered <owner/repo> <commit>"
+			covered_commits "$@" ;;
+		open-issue)
+			[ $# -eq 2 ] || die "usage: ci-verdict.sh open-issue <owner/repo> <title>"
+			open_issue "$@" ;;
 		*) die "no command '$command' (see the head of tools/scripts/ci-verdict.sh)" ;;
 	esac
 }

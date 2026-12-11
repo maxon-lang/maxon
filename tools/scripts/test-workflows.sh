@@ -2,9 +2,10 @@
 #
 # Holds every workflow of .github/workflows/ to the rule of docs/COMPILER.md, "Continuous integration": each workflow with runs
 # of its own is named in the list of the one workflow_run workflow (ci-rerun.yml) and ends in the job `verdict`, the same lines
-# everywhere, and every action is pinned at one version. A workflow that only another calls (workflow_call) has no run of its
-# own and is neither. It reads the files line by line in the repository's own layout, so it runs on every host with nothing
-# fetched; a layout it cannot read fails, naming the file.
+# everywhere, each lane a run of it can have maps to one job, whose time limit the verdict weighs it against, and every action
+# is pinned at one version. A workflow that only another calls (workflow_call) has no run of its own and is neither. It reads the
+# files through tools/scripts/lib/workflow-facts.sh, the verdict's own reader; a layout it cannot read fails, naming the file. Run
+# on the repository's workflows, it also runs itself on workflows that must be refused.
 #
 # Usage: tools/scripts/test-workflows.sh [<workflows directory>]
 
@@ -12,6 +13,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$repo_root"
+. tools/scripts/lib/workflow-facts.sh
 workflows="${1:-.github/workflows}"
 
 # The one workflow whose verdict job also posts the commit status ci/main-verdict and keeps the issue of a red main.
@@ -24,43 +26,6 @@ failures=0
 fail() {
 	echo "test-workflows.sh: FAIL: $*" >&2
 	failures=$((failures + 1))
-}
-
-# A file's facts, one a line: `name <name>`, `trigger <event>`, `job <id>`, `list <names>` (a workflow_run's `workflows:`),
-# `uses <action> <version>` and `upload <line> <yes|no>` (whether an upload-artifact step overwrites).
-facts() {
-	awk '
-		{ sub(/\r$/, "") }
-		function indent(line) { match(line, /^ */); return RLENGTH }
-		function close_step() {
-			if (upload_line) print "upload", upload_line, (overwrite ? "yes" : "no")
-			upload_line = 0; overwrite = 0; step_indent = -1
-		}
-		/^[^ #][^:]*:/ {
-			section = $0; sub(/:.*/, "", section)
-			if (section == "name") { value = $0; sub(/^name:[ ]*/, "", value); print "name", value }
-			if (section == "on" && $0 !~ /^on:[ ]*$/) print "layout on: is not a block of events"
-			next
-		}
-		section == "on" && /^  [A-Za-z_]+:/ { event = $0; sub(/^  /, "", event); sub(/:.*/, "", event); print "trigger", event }
-		section == "on" && /^    workflows:/ {
-			if ($0 !~ /^    workflows: \[[^]]*\][ ]*$/) { print "layout workflows: is not one flow list"; next }
-			value = $0; sub(/^[^[]*\[/, "", value); sub(/\].*/, "", value); gsub(/,[ ]*/, " ", value); print "list", value
-		}
-		section == "jobs" && /^  [A-Za-z0-9_-]+:[ ]*$/ { job = $0; sub(/^  /, "", job); sub(/:.*/, "", job); print "job", job }
-		/^ *- / || (step_indent >= 0 && $0 !~ /^ *$/ && indent($0) <= step_indent) { close_step() }
-		/^ *- / { step_indent = indent($0) }
-		/uses: / {
-			action = $0; sub(/.*uses: */, "", action); sub(/[ ]+#.*/, "", action)
-			if (action !~ /^\.\//) {
-				version = action; sub(/@.*/, "", action); sub(/^[^@]*@/, "", version)
-				print "uses", action, version
-				if (action == "actions/upload-artifact") upload_line = NR
-			}
-		}
-		/^ +overwrite: true[ ]*$/ { overwrite = 1 }
-		END { close_step() }
-	' "$1"
 }
 
 field() {
@@ -77,7 +42,8 @@ verdict_job() {
 		printf '      %s\n' "$permission"
 	done
 	# A workflow's `defaults` may name a directory the sparse checkout does not have, hence the step's own working directory.
-	printf '%s\n' "    steps:" "      - uses: actions/checkout@PIN" "        with:" "          sparse-checkout: tools/scripts/ci-verdict.sh" \
+	printf '%s\n' "    steps:" "      - uses: actions/checkout@PIN" "        with:" "          sparse-checkout: |" \
+		"            tools/scripts/ci-verdict.sh" "            tools/scripts/lib/workflow-facts.sh" "            .github/workflows/" \
 		"          sparse-checkout-cone-mode: false" "          persist-credentials: false" "      - name: Verdict" "        id: verdict" \
 		"        working-directory: ." "        env:" "          GH_TOKEN: \${{ github.token }}" \
 		"        run: bash tools/scripts/ci-verdict.sh $command \"\$GITHUB_REPOSITORY\" \"\$GITHUB_RUN_ID\" \"\$GITHUB_RUN_ATTEMPT\""
@@ -114,13 +80,65 @@ check_verdict() {
 	fi
 }
 
+# A lane is its job's name, or that name and a matrix's values: each must map back to its own job alone.
+check_lanes() {
+	local file="$1" lanes name lane mapped
+	if ! lanes="$(workflow_lanes "$file")"; then
+		fail "$file: the lanes of its runs cannot be read (above)"
+		return
+	fi
+
+	while IFS=$'\t' read -r name _; do
+		for lane in "$name" "$name (matrix)"; do
+			mapped="$(workflow_lane_limit "$lanes" "$lane" 2>/dev/null)" || mapped=""
+			[ "${mapped%%$'\t'*}" = "$name" ] \
+				|| fail "$file: a run's lane \"$lane\" does not map to the job named \"$name\" alone, so the verdict cannot weigh its time against a limit: rename one of the jobs"
+		done
+	done <<<"$lanes"
+}
+
+# Runs this script on a directory of <workflow name> with <jobs>, before its job verdict, and a workflow_run workflow listing it;
+# the run must fail, saying <refusal>.
+expect_refused() {
+	local label="$1" refusal="$2" jobs="$3" dir output rc=0
+	temp_make dir test-workflows
+	dir="$TempMade"
+	printf '%s\n' "name: rerun" "" "on:" "  workflow_run:" "    workflows: [refused]" "" "jobs:" "  rerun:" "    runs-on: ubuntu-latest" \
+		>"$dir/rerun.yml"
+	{
+		printf '%s\n' "name: refused" "" "on:" "  push:" "" "jobs:" "$jobs"
+		verdict_job "$(printf '%s\n' "$jobs" | sed -n 's/^  \([A-Za-z0-9_-]*\):[ ]*$/\1/p' | paste -sd, - | sed 's/,/, /g')" report \
+			| sed 's#actions/checkout@PIN#actions/checkout@v5#'
+	} >"$dir/refused.yml"
+
+	output="$(bash "$repo_root/tools/scripts/test-workflows.sh" "$dir" 2>&1)" || rc=$?
+	[ "$rc" -eq 1 ] || fail "self-test, $label: the run exited $rc, not 1: $output"
+	case "$output" in
+		*"$refusal"*) ;;
+		*) fail "self-test, $label: the run did not say '$refusal': $output" ;;
+	esac
+}
+
+if [ $# -eq 0 ]; then
+	. tools/scripts/lib/system-temp.sh
+	expect_refused "a job name that is an expression" "the name: of the job build is an expression" \
+		"$(printf '%s\n' "  build:" "    name: Build \${{ matrix.os }}" "    runs-on: ubuntu-latest")"
+	expect_refused "a job name that another job's lanes begin with" "does not map to the job named \"build (x64)\" alone" \
+		"$(printf '%s\n' "  build:" "    runs-on: ubuntu-latest" "  pinned:" "    name: build (x64)" "    runs-on: ubuntu-latest")"
+
+	ci_lanes="$(workflow_lanes .github/workflows/ci.yml)"
+	grep -q "^arm64-compiler / build"$'\t'"[0-9][0-9]*$" <<<"$ci_lanes" \
+		|| fail "the lanes of ci.yml have no 'arm64-compiler / build', the job of the workflow it calls: $ci_lanes"
+	grep -qx "verdict"$'\t'"5" <<<"$ci_lanes" || fail "the lanes of ci.yml have no 'verdict' with its 5 minutes: $ci_lanes"
+fi
+
 shopt -s nullglob
 files=("$workflows"/*.yml "$workflows"/*.yaml)
 [ "${#files[@]}" -gt 0 ] || { echo "test-workflows.sh: no workflow in $workflows" >&2; exit 2; }
 
 rerunners=() listed="" run_names="" pins=""
 for file in "${files[@]}"; do
-	file_facts="$(facts "$file")"
+	file_facts="$(workflow_facts "$file")"
 	name="$(field name <<<"$file_facts")"
 	triggers="$(field trigger <<<"$file_facts")"
 	jobs="$(field job <<<"$file_facts")"
@@ -150,6 +168,7 @@ for file in "${files[@]}"; do
 	else
 		run_names="$run_names$name"$'\n'
 		check_verdict "$file" "$name" "$jobs"
+		check_lanes "$file"
 	fi
 done
 
