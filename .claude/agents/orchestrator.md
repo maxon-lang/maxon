@@ -220,8 +220,14 @@ with `node .claude/fleet/fleet.mjs land --task <n> --branch <branch>`:
 `fleet.mjs retire --id <id> --cloud yes`, which reaps it at once (no finished marker for the panel) and
 marks the id retired, so a heartbeat its session posts later is refused and hidden: it is never given a
 second task. A further task goes to a new cloud session, started when the budget reads
-`start` and every existing worker on the account is busy. Its brief makes it a fleet worker under a new
-id (`cloud-<n>`, never reused).
+`start`, a planned task is ready to assign now, and every existing worker on the account is busy. Its
+brief makes it a fleet worker under a new id (`cloud-<n>`, never reused).
+
+**Starting a cloud worker.** A cloud session bills the account of the app that starts it. On the account
+the orchestrator runs on, start it yourself (`start_session`, target cloud). On any other account, send a
+`REQUEST` to a worker logged in to that account, asking it to start the cloud session from its own app,
+on maxon-lang/maxon from main, with the brief's prompt, while it keeps its own task; it answers with the
+session's link or why it could not. Never ask the user to start a session for an account that has a worker.
 
 ## Sizing the fleet to the plans
 
@@ -242,7 +248,8 @@ account. Nothing is tracked per worker or per model.
 - **`start 1`** — the account has no worker on a task, or the projection at the reset is at or under
   the account's limit, or no burn rate is measured yet: assign a task to one of that account's idle or paused workers.
   `budget` proposes one worker per wake, so the rate it measures keeps up with the change; ramp over
-  several wakes. An account with no session to take the task is a question to the user.
+  several wakes. When every session on the account is busy, start a cloud worker on it ("Starting a cloud
+  worker", above). Only an account with no session at all is a question to the user.
 - **`pause 1`** — the projection passes the limit, and a worker is on a task. Start
   no new worker and assign no new task on it; a worker already on a task finishes it and gets the next
   one, since the account keeps one working.
