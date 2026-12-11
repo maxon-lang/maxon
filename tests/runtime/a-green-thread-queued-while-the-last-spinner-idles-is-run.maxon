@@ -1,0 +1,35 @@
+// A green thread that goes to the global run queue while the last spinning thread is between the idling of its processor and the
+// end of its spinning is run: the wake of the green thread finds a thread spinning and starts none, so the spinner's check of the
+// queues once it stops spinning must take it from the global run queue. The lost-wake hold (testHoldLostWake) puts each party at
+// its point: main's thread, back from a blocking call in which it lost the one processor (testHoldPublishedWaiter), finds no idle
+// processor; the spinner then idles that processor and waits; main's green thread goes to the global run queue and its wake is
+// decided; the spinner goes on. One processor is the only count at which no other thread runs the queue.
+//> a green thread queued while the last spinner idled ran
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	if procCount(scheduler) == 1 'held'
+		__Raw.storeWord(scheduler, offset: schedTestHoldsOffset, value: testHoldPublishedWaiter + testHoldLostWake)
+		let entry = eventUserNew()
+		let deliverer = greenSpawn(__Raw.codeAddress("lostDeliverer"))
+		greenSetArgument(deliverer, index: 0, value: entry)
+		greenReady(deliverer)
+		let status = eventWait(entry, mode: eventRead, deadline: eventNoDeadline)
+		__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: 0)
+		if status != eventReady then panic("the held wait ended with status {status}, not with its event")
+		_ = greenAwait(deliverer)
+		eventUserFree(entry)
+	end 'held'
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: "a green thread queued while the last spinner idled ran\n")
+	return 0
+end 'main'
+
+// lostDeliverer signals its entry once main's wait has published itself.
+function lostDeliverer(g Count) returns Count
+	let entry = greenArgument(g, index: 0)
+	while __Raw.loadAcquire(entry, offset: eventRead) == eventNobody 'unpublished'
+		greenYield()
+	end 'unpublished'
+	eventSignal(entry)
+	return 0
+end 'lostDeliverer'
