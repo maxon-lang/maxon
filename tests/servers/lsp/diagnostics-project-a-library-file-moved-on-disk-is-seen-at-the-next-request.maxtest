@@ -1,0 +1,100 @@
+let LibraryMovedCaseDirName = "diagnostics-project-library-moved"
+
+let LibraryMovedProjectDirName = "diagnostics-project-library-moved-project"
+
+let LibraryMovedMainFileName = "main.maxon"
+
+let LibraryMovedStdlibDirName = "stdlib"
+
+let LibraryMovedCoreDirName = "core"
+
+let LibraryMovedHelperFileName = "StagedHelper.maxon"
+
+let LibraryMovedHelperSource = "public function stagedHelper() returns Count\n\treturn 1\nend 'stagedHelper'\n"
+
+// The helper's source once it takes an argument, which the program's call does not pass.
+let LibraryMovedChangedHelperSource = "public function stagedHelper(n Count) returns Count\n\treturn n\nend 'stagedHelper'\n"
+
+let LibraryMovedSource = "function main() returns ExitCode\n\tlet n = stagedHelper()\n\treturn 0 if n > 0 else 1\nend 'main'\n"
+
+// Where the hover asks: the name of `main`.
+let LibraryMovedHoverLine = 0 as LspCoordinate
+
+let LibraryMovedHoverCharacter = 9 as LspCoordinate
+
+// A time before the cutoff of every reading, so that the library's core directory and its helper are recorded once read.
+let LibraryMovedSettledSeconds = 946_684_800 as UnixSeconds
+
+// LibraryMovedEdit is what a case does to the staged library between the first check and the request.
+enum LibraryMovedEdit
+	added
+	changed
+end 'LibraryMovedEdit'
+
+test 'project diagnostics: a library file added on disk is seen at the next request'
+	try requireTheLibraryMoveSeen(LibraryMovedEdit.added, note: "The program calls a function that a library file added after its first check declares.")
+end 'project diagnostics: a library file added on disk is seen at the next request'
+
+test 'project diagnostics: a library file changed on disk is digested again at the next request'
+	try requireTheLibraryMoveSeen(LibraryMovedEdit.changed, note: "The program calls a library function whose file was changed after its first check to take an argument.")
+end 'project diagnostics: a library file changed on disk is digested again at the next request'
+
+// requireTheLibraryMoveSeen checks a program against a staged library, makes edit to the library on disk, asks a request, and
+// requires the check that the request finds due to publish what the library now says.
+function requireTheLibraryMoveSeen(edit LibraryMovedEdit, note String) throws TestFailure
+	let caseDir = harness.freshOutsideCheckoutDir(LibraryMovedCaseDirName)
+	let checkout = harness.stagedCheckoutIn(caseDir)
+	let core = checkout.join(LibraryMovedStdlibDirName).join(LibraryMovedCoreDirName)
+	harness.stageStoredTree(Directory.currentPath().join(LibraryMovedStdlibDirName), into: checkout.join(LibraryMovedStdlibDirName))
+	if edit == LibraryMovedEdit.changed then harness.writeCorpusFile(core, fileName: LibraryMovedHelperFileName, content: LibraryMovedHelperSource)
+	settledOnDisk(core)
+	let slot = harness.installTestedCompiler(checkout)
+	let project = stagedProjectDiagnosticsRoot(LibraryMovedProjectDirName)
+	harness.writeCorpusFile(project, fileName: LibraryMovedMainFileName, content: LibraryMovedSource)
+	var client = LspClient.start(binary: slot)
+	if let answered = try publishedAroundTheLibraryEdit(client, project: project, core: core, edit: edit) 'answered'
+		client.release()
+		harness.discardStagedDir(project)
+		harness.discardStagedDir(caseDir)
+		let (before, after) = answered
+		let (wantBefore, wantAfter) = expectedCounts(edit)
+		try Expect.equal(before.count(), expected: wantBefore, message: "{note} The first check published {before.count()} diagnostics, not {wantBefore}: {projectDiagnosticsRendering(before)}")
+		try Expect.equal(after.count(), expected: wantAfter, message: "{note} The check at the request after the edit published {after.count()} diagnostics, not {wantAfter}, so the library as it is on disk was not read again: {projectDiagnosticsRendering(after)}")
+	end 'answered' else (e) 'failed'
+		harness.discardStagedDir(caseDir)
+		try abandonedStagedSession(client, staged: project, failure: e, doing: "a request after a library file moved on disk did not publish the program's check again")
+	end 'failed'
+end 'requireTheLibraryMoveSeen'
+
+// expectedCounts are the counts of the program's diagnostics before and after the edit: an added helper resolves the call, a
+// changed one refuses it.
+function expectedCounts(edit LibraryMovedEdit) returns (Count, Count)
+	return match edit 'edit'
+		added gives (1, 0)
+		changed gives (0, 1)
+	end 'edit'
+end 'expectedCounts'
+
+// settledOnDisk gives the directory dir and every file in it a time before any reading's cutoff.
+function settledOnDisk(dir FilePath)
+	let settled = Timestamp.fromUnixSeconds(LibraryMovedSettledSeconds)
+	for entry in harness.listing(dir) 'entries'
+		try File.setTimes(entry, accessedTime: settled.clone(), modifiedTime: settled.clone()) otherwise panic("the gate could not run — could not set the times of {entry}")
+	end 'entries'
+	try File.setTimes(dir, accessedTime: settled.clone(), modifiedTime: settled.clone()) otherwise panic("the gate could not run — could not set the times of {dir}")
+end 'settledOnDisk'
+
+// publishedAroundTheLibraryEdit gives what the program's first check published, and what the check that a hover finds due
+// after the edit to the library published.
+function publishedAroundTheLibraryEdit(mutates client LspClient, project FilePath, core FilePath, edit LibraryMovedEdit) returns (PublishedDiagnosticArray, PublishedDiagnosticArray) throws LspClientError
+	let uri = fileUriOf(project.join(LibraryMovedMainFileName))
+	try client.openedAtRoot(project, uri: uri, content: LibraryMovedSource)
+	let before = try client.awaitPublishedDiagnostics(uri)
+	match edit 'edit'
+		added then harness.writeCorpusFile(core, fileName: LibraryMovedHelperFileName, content: LibraryMovedHelperSource)
+		changed then harness.writeCorpusFile(core, fileName: LibraryMovedHelperFileName, content: LibraryMovedChangedHelperSource)
+	end 'edit'
+	_ = try client.hover(uri, line: LibraryMovedHoverLine, character: LibraryMovedHoverCharacter)
+	let after = try client.awaitPublishedDiagnostics(uri)
+	return (before.items.clone(), after.items.clone())
+end 'publishedAroundTheLibraryEdit'

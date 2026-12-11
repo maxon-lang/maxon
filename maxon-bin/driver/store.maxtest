@@ -39,7 +39,7 @@ type EditSequence
 	var version as Count
 
 	static function start() returns EditSequence
-		var s = EditSequence{files: project.SourceFileList.create(0), store: CheckStore.make(lsp.ProjectRoot.directory(editRoot), options: Options.new(checkoutHome()), gates: WorkGates.none()), version: 0}
+		var s = EditSequence{files: project.SourceFileList.create(0), store: CheckStore.make(lsp.ProjectRoot.directory(editRoot), options: Options.new(checkoutHome()), gates: project.WorkGates.none()), version: 0}
 		s.put("", file: "main.maxon", text: rootText)
 		s.put("top", file: "top.maxon", text: topText)
 		s.put("mid", file: "mid.maxon", text: midText)
@@ -94,7 +94,7 @@ type EditSequence
 	function step(mutates self, what String, rechecked StringArray)
 		version = table.successor(version)
 		let snapshot = checkedBy(store, files: project.SourceFiles.overDisk(files.clone()), version: version)
-		var fresh = CheckStore.make(lsp.ProjectRoot.directory(editRoot), options: Options.new(checkoutHome()), gates: WorkGates.none())
+		var fresh = CheckStore.make(lsp.ProjectRoot.directory(editRoot), options: Options.new(checkoutHome()), gates: project.WorkGates.none())
 		let expected = checkedBy(fresh, files: project.SourceFiles.overDisk(files.clone()), version: version)
 		if snapshot.version != version then panic("{what}: the snapshot is of version {snapshot.version}, not {version}")
 		let got = formattedErrors(snapshot.errors)
@@ -117,24 +117,42 @@ type EditSequence
 		let stop = request.handle
 		request.handle.shutdown()
 		request.wait()
-		match consumes store.check(project.SourceFiles.overDisk(files.clone()), version: version, stop: stop) 'answer'
+		match consumes recordedCheck(store, files: project.SourceFiles.overDisk(files.clone()), version: version, stop: stop) 'answer'
 			checked panic("{what}: a check whose stop ended before it began was not stopped")
 			stopped then return
 		end 'answer'
 	end 'stoppedStep'
 end 'EditSequence'
 
-// checkedBy is the snapshot of a check of the store whose stop never ends.
+// recordedCheck is the store's check of files, which reads the disk through a record of its own.
+function recordedCheck(mutates store CheckStore, consumes files project.SourceFiles, version Count, stop projectfile.StopRequest.handle) returns lsp.CheckAnswer
+	let records = spawn lsp.DiskRecords.create(project.WorkGates.none())
+	let answer = store.check(files, version: version, stop: stop, records: records.handle)
+	records.handle.shutdown()
+	records.wait()
+	return answer
+end 'recordedCheck'
+
+// checkedBy is the snapshot of a check of the store whose stop never ends, which reads the disk through a record of its own.
 function checkedBy(mutates store CheckStore, files project.SourceFiles, version Count) returns frozen with lsp.Snapshot
+	let records = spawn lsp.DiskRecords.create(project.WorkGates.none())
+	let snapshot = checkedThrough(store, files: files, version: version, records: records.handle)
+	records.handle.shutdown()
+	records.wait()
+	return snapshot
+end 'checkedBy'
+
+// checkedThrough is the snapshot of a check of the store whose stop never ends, which reads the disk through records.
+function checkedThrough(mutates store CheckStore, files project.SourceFiles, version Count, records lsp.DiskRecords.handle) returns frozen with lsp.Snapshot
 	let request = spawn projectfile.StopRequest.create()
-	let answer = store.check(files.clone(), version: version, stop: request.handle)
+	let answer = store.check(files.clone(), version: version, stop: request.handle, records: records)
 	request.handle.shutdown()
 	request.wait()
 	return match consumes answer 'answer'
 		checked(snapshot) gives snapshot
 		stopped panic("store: a check whose stop never ended was stopped")
 	end 'answer'
-end 'checkedBy'
+end 'checkedThrough'
 
 function formattedErrors(errs diag.ErrorList) returns String
 	var text = ""
@@ -203,3 +221,63 @@ test 'a check stopped before it begins leaves the store as it was, and the next 
 	s.stoppedStep("a body edit, stopped")
 	s.step("the body edit checked, keeping what the first check kept", rechecked: lowAndUp.split(commaText))
 end 'a check stopped before it begins leaves the store as it was, and the next check reports what a fresh check reports'
+
+let keptMainText = "function main() returns ExitCode\n\treturn 0 if shelf.shelved() == 0 else 1\nend 'main'\n"
+
+// keptShelfText returns a string as a count: one error, at the `return` of its second line.
+let keptShelfText = "export function shelved() returns Count\n\treturn \"abcdefghijklm\"\nend 'shelved'\n"
+
+// rewrittenShelfText is keptShelfText rewritten at its length, its `return` a line further down, so that the kept error's
+// place falls on the comment above it.
+let rewrittenShelfText = "export function shelved() returns Count\n\t//\n\treturn \"abcdefghi\"\nend 'shelved'\n"
+
+// keptWord is what the kept error underlines in the text it was checked in.
+let keptWord = "return"
+
+// settledFileTime is the time the shelf's file is given, long before any moment a view reads at.
+let settledFileTime = 1_600_000_000 as UnixSeconds
+
+function writtenSettled(path FilePath, text String)
+	try File.writeText(path, content: text) otherwise panic("{path} cannot be written")
+	let time = Timestamp.fromUnixSeconds(settledFileTime)
+	try File.setTimes(path, accessedTime: time.clone(), modifiedTime: time) otherwise panic("the times of {path} cannot be set")
+end 'writtenSettled'
+
+// onlyErrorOf is the one error of the snapshot.
+function onlyErrorOf(snapshot frozen with lsp.Snapshot, what String) returns diag.CompileError
+	if snapshot.errors.count() != 1 then panic("{what}: the check reports\n{formattedErrors(snapshot.errors)}not one error")
+	return snapshot.errors.get(0).clone()
+end 'onlyErrorOf'
+
+test 'a module kept by a settled stamp that agrees keeps the text it was checked in, and its error is placed there, whatever the disk holds now'
+	let root = emptyTemporaryDirectory("store", of: "kept-text")
+	let shelfDir = root.join("shelf")
+	if not Directory.create(shelfDir) then panic("the directory {shelfDir} cannot be made")
+	writtenSettled(root.join("main.maxon"), text: keptMainText)
+	let shelf = shelfDir.join("shelved.maxon")
+	writtenSettled(shelf, text: keptShelfText)
+	var store = CheckStore.make(lsp.ProjectRoot.directory(root.toString()), options: Options.new(checkoutHome()), gates: project.WorkGates.none())
+	// A moment of reading an hour ahead of the clock settles every place staged here, whose stamps the record then keeps.
+	let moment = Timestamp.fromUnixSeconds(try WallClock.nowUnixSeconds() + 3600 otherwise panic("the clock reads past the last second"))
+	let records = spawn lsp.DiskRecords.at(project.WorkGates.none(), moment: moment)
+	let first = checkedThrough(store, files: project.SourceFiles.disk(), version: 1, records: records.handle)
+	writtenSettled(shelf, text: rewrittenShelfText)
+	let second = checkedThrough(store, files: project.SourceFiles.disk(), version: 2, records: records.handle)
+	records.handle.shutdown()
+	records.wait()
+	removeTree(root.toString())
+	let error = onlyErrorOf(second, what: "the second check")
+	if formattedErrors(second.errors) != formattedErrors(first.errors) then panic("the second check reports\n{formattedErrors(second.errors)}where the first reported\n{formattedErrors(first.errors)}")
+	if programModules(second) != "" then panic("the second check checked again [{programModules(second)}] of a project whose stamps all agree with the record's")
+	let text = match consumes lsp.checkedTextIn(second, path: error.file) 'checked'
+		some(read) gives read
+		none panic("the second check holds no text of {error.file}")
+	end 'checked'
+	if text != keptShelfText then panic("the second check holds the text\n{text}\nof the kept module, not the one it was checked in")
+	var places = project.Places.new()
+	let findings = lsp.findingsOf(second, document: lsp.Document.opened(lsp.uriOfPath(error.file), text: text.clone(), version: 0), places: places)
+	if findings.count() != 1 then panic("the kept error gives {findings.count()} findings on its file, not 1")
+	let finding = findings.get(0)
+	let underlined = text.sliceBytes(finding.begin, endPos: finding.until)
+	if underlined != keptWord then panic("the kept error underlines '{underlined}' of the text it was checked in, not '{keptWord}'")
+end 'a module kept by a settled stamp that agrees keeps the text it was checked in, and its error is placed there, whatever the disk holds now'

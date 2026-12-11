@@ -9,10 +9,8 @@ let LspServerCommandName = "lsp"
 // The flag that makes a server answer its session itself rather than decide on `initialize` whether to relay it.
 let RelayedServerFlag = "--relayed"
 
-let StagedTierDirName = "tier"
-
 // How long the server is given to exit once its stdin is closed or `exit` has been sent. It is well
-// under `maxon test`'s 5000 ms shard deadline on purpose: a server that hangs should be reported by this
+// under `maxon test`'s deadline of a process of tests on purpose: a server that hangs should be reported by this
 // client, naming the request, rather than by the harness killing the whole file.
 public let ServerExitDeadlineMs = 3000
 
@@ -535,6 +533,29 @@ typealias SkippedMessageTally = int(0 to i64.max)
 
 let UnaddressedMessageBudget = 64 as SkippedMessageTally
 
+// How long the client waits for the server's next message: well under `maxon test`'s deadline of a process of tests, and well
+// over a cold check of a project against the whole library.
+let FrameSilenceBoundMs = 60000 as DurationMs
+
+let FramePollPauseMs = 1
+
+typealias HeldReader = Option with ChildOutputReader
+
+// FrameOutcome is what one read of a framed message gave: its body, or why there was none.
+union FrameOutcome
+	read(body String)
+	failed(detail String)
+end 'FrameOutcome'
+
+// framedFrom reads one framed message with reader, and gives the reader back with what the read gave.
+function framedFrom(consumes reader ChildOutputReader) returns (ChildOutputReader, FrameOutcome)
+	var owned = reader
+	let body = try owned.readContentLengthFrame() otherwise (failure) 'unframed'
+		return (owned, FrameOutcome.failed(failure.displayReason()))
+	end 'unframed'
+	return (owned, FrameOutcome.read(body))
+end 'framedFrom'
+
 public type WatchRegistration
 	public let baseUri as String
 	public let pattern as String
@@ -561,7 +582,7 @@ end 'WatchedFileChange'
 
 public type LspClient
 	var server as StreamingSubprocess
-	var replies as ChildOutputReader
+	var replies as HeldReader
 	var nextRequestId as LspRequestIdNumber
 	var watchesFiles as bool
 	// Every server-initiated request seen and not yet taken, in arrival order. Each is answered with a
@@ -585,7 +606,7 @@ public type LspClient
 		let what = "`{binary} {LspServerCommandName}`"
 		var spawned = harness.spawnServer(binary, arguments: argv, environment: environment, what: what)
 		let replies = harness.serverOutput(spawned, what: what)
-		return Self{server: spawned, replies: replies, nextRequestId: FirstRequestId, watchesFiles: true, serverRequests: StringArray.create(0), notifications: StringArray.create(0)}
+		return Self{server: spawned, replies: HeldReader.some(replies), nextRequestId: FirstRequestId, watchesFiles: true, serverRequests: StringArray.create(0), notifications: StringArray.create(0)}
 	end 'start'
 
 	public function declareNoFileWatching(mutates self)
@@ -712,6 +733,19 @@ public type LspClient
 		var message = emptyParamsMessage(doc, method: MethodInitialized)
 		try self.sendNotification(doc, message: message)
 	end 'initialized'
+
+	// openedAtRoot begins a session rooted at root and opens the document uri in it.
+	public function openedAtRoot(mutates self, root FilePath, uri String, content String) throws LspClientError
+		_ = try self.initializeAtRoot(root)
+		try self.initialized()
+		try self.openDocument(uri, content: content)
+	end 'openedAtRoot'
+
+	// publishedOnOpen opens the document uri and gives the diagnostics its check publishes.
+	public function publishedOnOpen(mutates self, uri String, content String) returns PublishedDiagnostics throws LspClientError
+		try self.openDocument(uri, content: content)
+		return try self.awaitPublishedDiagnostics(uri)
+	end 'publishedOnOpen'
 
 	public function shutdown(mutates self) throws LspClientError
 		var doc = JsonDoc.create()
@@ -1299,10 +1333,35 @@ public type LspClient
 		end 'writeFailed'
 	end 'writeFrame'
 
+	// readFrame is the server's next message, read beside this strand so that a server that falls silent fails the wait here,
+	// within FrameSilenceBoundMs, rather than by the runner's kill of the whole process. A read that outlives the bound is
+	// abandoned with the reader, and every later read fails.
 	function readFrame(mutates self) returns String throws LspClientError
-		return try self.replies.readContentLengthFrame() otherwise (e) 'unframed'
-			throw LspClientError.transportFailed(e.displayReason())
-		end 'unframed'
+		var reader as ChildOutputReader
+		match consumes exchange(self.replies, value: HeldReader.none) 'held'
+			some(held) then reader = held
+			none then throw LspClientError.transportFailed("an earlier read outlived {FrameSilenceBoundMs} ms and was abandoned")
+		end 'held'
+		let pending = async framedFrom(reader)
+		let started = Clock.nowMs()
+		var silent = false
+		while not pending.isComplete() 'awaitFrame'
+			if Clock.elapsedMs(started) >= FrameSilenceBoundMs 'silent'
+				silent = true
+				break 'awaitFrame'
+			end 'silent'
+			sleep(FramePollPauseMs)
+		end 'awaitFrame'
+		if silent 'abandoned'
+			pending.cancel()
+			throw LspClientError.transportFailed("no message arrived from the server within {FrameSilenceBoundMs} ms")
+		end 'abandoned'
+		let (kept, outcome) = await pending
+		self.replies = HeldReader.some(kept)
+		match consumes outcome 'outcome'
+			read(body) then return body
+			failed(detail) then throw LspClientError.transportFailed(detail)
+		end 'outcome'
 	end 'readFrame'
 
 	// Read messages until the one addressed to `id` arrives. Anything else — a notification, or a reply

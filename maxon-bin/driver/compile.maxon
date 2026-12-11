@@ -33,16 +33,13 @@ type PathBuild
 	end 'settled'
 end 'PathBuild'
 
-// buildGateSuffix ends the name of the gate file that holds a build (WorkGates): the last element of the built path, then this.
-let buildGateSuffix = ".build"
-
 // BuildHold is what holds a build of the language server: the gates of its tests, and the stop of the run it builds the
 // runner of. A build of the command line has none.
 type BuildHold
-	var gates as WorkGates
+	var gates as project.WorkGates
 	var stop as projectfile.StopRequest.handle
 
-	static function make(consumes gates WorkGates, consumes stop projectfile.StopRequest.handle) returns BuildHold
+	static function make(consumes gates project.WorkGates, consumes stop projectfile.StopRequest.handle) returns BuildHold
 		return BuildHold{gates: gates, stop: stop}
 	end 'make'
 end 'BuildHold'
@@ -50,7 +47,7 @@ end 'BuildHold'
 // gateHolds is whether the gate of hold holds the build of path; a build with no hold has no gate.
 function gateHolds(hold Option with BuildHold, path String) returns bool
 	return match hold 'hold'
-		some(held) gives held.gates.holds("{project.lastComponent(path)}{buildGateSuffix}")
+		some(held) gives held.gates.holds(project.WorkGate.build, name: project.lastComponent(path))
 		none gives false
 	end 'hold'
 end 'gateHolds'
@@ -115,7 +112,8 @@ service BuildWork
 		if errs.count() > 0 then return BuildStep.refused(errs)
 		let first = p.modules.count()
 		var memory as project.SourceFiles
-		match consumes discoverChecked(p, rootPath: path, files: project.SourceFiles.disk(), options: cached, errs: errs) 'found'
+		var walk = project.Walk.new()
+		match consumes discoverChecked(p, rootPath: path, files: project.SourceFiles.disk(), options: cached, walk: walk, errs: errs) 'found'
 			some(found) then memory = found
 			none then return BuildStep.refused(errs)
 		end 'found'
@@ -205,7 +203,8 @@ function compileProject(path String, output String, options Options, mutates err
 	let ready = runtimeFor(p, path: path, output: output, options: options, errs: errs)
 	if errs.count() > 0 then return
 	let first = p.modules.count()
-	match consumes project.discoverProjectInto(p, rootPath: path, testsRoot: testsRootOf(path, decided: options.testsRoot), files: project.SourceFiles.disk(), errs: errs) 'found'
+	var walk = project.Walk.new()
+	match consumes project.discoverProjectInto(p, rootPath: path, testsRoot: testsRootOf(path, decided: options.testsRoot), files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
 		some(memory) then _ = compileDiscovered(p, memory: memory, first: first, ready: ready, output: output, options: options, errs: errs)
 		none then return
 	end 'found'
@@ -372,7 +371,8 @@ function prepareLibrary(mutates p ast.Project, mutates ready backend.UnitList, m
 	if dir == "" then return false
 	var errs = diag.ErrorList.create(0)
 	let first = p.modules.count()
-	let memory = match consumes project.discoverProjectInto(p, rootPath: dir, testsRoot: Option.none, files: project.SourceFiles.disk(), errs: errs) 'discovered'
+	var walk = project.Walk.new()
+	let memory = match consumes project.discoverProjectInto(p, rootPath: dir, testsRoot: Option.none, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'discovered'
 		some(found) gives found
 		none gives project.SourceFiles.disk()
 	end 'discovered'
@@ -430,7 +430,8 @@ end 'SharedLibrary'
 // compileLibrary checks the library's source at dir as the project p, which is empty, as far as a check without an output
 // goes.
 function compileLibrary(mutates p ast.Project, dir String, options Options, mutates errs diag.ErrorList) returns Generated
-	match consumes project.discoverProjectInto(p, rootPath: dir, testsRoot: Option.none, files: project.SourceFiles.disk(), errs: errs) 'found'
+	var walk = project.Walk.new()
+	match consumes project.discoverProjectInto(p, rootPath: dir, testsRoot: Option.none, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
 		some(memory) then return compileDiscovered(p, memory: memory, first: 0, ready: Ready.none(), output: "", options: options, errs: errs)
 		none then return Generated.nothing()
 	end 'found'
@@ -512,7 +513,8 @@ function compileProjectWith(shared SharedRuntime, path String, output String, op
 	var p = shared.projectForProgram(options)
 	let first = p.modules.count()
 	var generated = Generated.nothing()
-	match consumes project.discoverProjectInto(p, rootPath: path, testsRoot: Option.none, files: project.SourceFiles.disk(), errs: errs) 'found'
+	var walk = project.Walk.new()
+	match consumes project.discoverProjectInto(p, rootPath: path, testsRoot: Option.none, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
 		some(memory) then generated = compileDiscovered(p, memory: memory, first: first, ready: shared.readyFor(options), output: output, options: options, errs: errs)
 		none then generated = Generated.nothing()
 	end 'found'
@@ -572,7 +574,8 @@ end 'prepareRuntime'
 function loadedRuntime(mutates p ast.Project, runtimeOptions Options) returns Option with backend.UnitList
 	let setup = cacheSetupOf(p, compiled: ast.CompiledSet.from(0, count: p.modules.count()), options: runtimeOptions)
 	var digest = table.Digest.none()
-	match consumes project.moduleSourceDigest(p.moduleAt(0), memory: project.SourceFiles.disk()) 'digested'
+	var walk = project.Walk.new()
+	match consumes project.moduleSourceDigest(p.moduleAt(0), memory: project.SourceFiles.disk(), walk: walk) 'digested'
 		some(found) then digest = found
 		none then return Option.none
 	end 'digested'

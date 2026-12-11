@@ -1,0 +1,34 @@
+// keptOf is what a view of an empty record used of the file at path: its reading, as a stored check keeps it.
+function keptOf(path FilePath) returns frozen with project.DiskRecord
+	var walk = project.Walk.over(project.DiskView.over(freeze(project.DiskRecord.new()), gates: project.WorkGates.none()))
+	if not walk.digest(path.toString()).isSome() then panic("the file {path} cannot be read")
+	return freeze(exchange(walk.view.used, value: project.DiskRecord.new()))
+end 'keptOf'
+
+function movedIn(records DiskRecords.handle, kept frozen with project.DiskRecord, event Count) returns bool
+	return await (try records.moved(share(kept), event: event) otherwise panic("the record of the disk ended before its question"))
+end 'movedIn'
+
+function writtenFile(path FilePath, text String)
+	try File.writeText(path, content: text) otherwise panic("the file {path} cannot be written")
+end 'writtenFile'
+
+test 'the record reads a place once in an event, and again in the next'
+	let base = try FilePath.from(ast.temporaryPath("lsp-{Process.id()}-diskrecords")) otherwise panic("the scratch path is not a path")
+	_ = Directory.removeTree(base)
+	if not Directory.create(base) then panic("the directory {base} cannot be made")
+	let file = base.join("kept.maxon")
+	writtenFile(file, text: "first")
+	let kept = keptOf(file)
+	let records = spawn DiskRecords.create(project.WorkGates.none())
+	let unchanged = movedIn(records.handle, kept: kept, event: 1)
+	writtenFile(file, text: "second, and longer")
+	let sameEvent = movedIn(records.handle, kept: kept, event: 1)
+	let nextEvent = movedIn(records.handle, kept: kept, event: 2)
+	records.handle.shutdown()
+	records.wait()
+	_ = Directory.removeTree(base)
+	if unchanged then panic("a file whose bytes are the ones kept moved")
+	if sameEvent then panic("a second question of one event read the file again, where the event's first reading stands")
+	if not nextEvent then panic("a question of the next event did not read the changed file again")
+end 'the record reads a place once in an event, and again in the next'

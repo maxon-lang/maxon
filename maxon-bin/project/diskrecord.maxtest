@@ -1,0 +1,204 @@
+// settledMoment is a moment of reading an hour from now, before which every place a test makes is settled.
+function settledMoment() returns Timestamp
+	return Timestamp.fromUnixSeconds(try WallClock.nowUnixSeconds() + 3600 otherwise panic("the clock reads past the last second"))
+end 'settledMoment'
+
+// unsettledMoment is a moment of reading before which no place a test makes was settled.
+function unsettledMoment() returns Timestamp
+	return Timestamp.fromUnixSeconds(0)
+end 'unsettledMoment'
+
+// fixedTime is a time a test gives a place, so that its stamp is known whatever the clock reads.
+function fixedTime(seconds UnixSeconds) returns Timestamp
+	return Timestamp.fromUnixSeconds(seconds)
+end 'fixedTime'
+
+function walkOver(record DiskRecord, moment Timestamp) returns Walk
+	return Walk.over(DiskView.at(freeze(record.clone()), moment: moment))
+end 'walkOver'
+
+function writtenFile(path FilePath, text String)
+	try File.writeText(path, content: text) otherwise panic("the file {path} cannot be written")
+end 'writtenFile'
+
+function timesSet(path FilePath, time Timestamp)
+	try File.setTimes(path, accessedTime: time, modifiedTime: time) otherwise panic("the times of {path} cannot be set")
+end 'timesSet'
+
+// listedThrough is the listing of dir that walk's view gives.
+function listedThrough(dir FilePath, mutates walk Walk) returns DirectoryListing
+	return match consumes DirectoryListing.of(dir.toString(), walk: walk) 'listed'
+		listed(listing) gives listing
+		unlistable(refusal) panic("the directory {refusal.path} cannot be listed")
+	end 'listed'
+end 'listedThrough'
+
+function digestThrough(file FilePath, mutates walk Walk) returns table.Digest
+	return match consumes walk.digest(file.toString()) 'digest'
+		some(found) gives found
+		none panic("the file {file} cannot be read")
+	end 'digest'
+end 'digestThrough'
+
+function requireReads(reads DiskReads, listings Count, contents Count, what String)
+	if reads.listings != listings or reads.contents != contents then panic("{what}: {reads.listings} listings and {reads.contents} contents were read, not {listings} and {contents}")
+end 'requireReads'
+
+// recordedOf is what a settled view learns of the directory dir and its file, both given a time long past first: a moment of
+// reading ahead of the clock records a place the real cutoff would not, and a change made within the same tick of a coarse file
+// time (a Linux jiffy) as the place's last one leaves its stamp as it was.
+function recordedOf(dir FilePath, file FilePath) returns DiskRecord
+	let held = fixedTime(1_600_000_000)
+	timesSet(file, time: held)
+	timesSet(dir, time: held)
+	var walk = walkOver(DiskRecord.new(), moment: settledMoment())
+	_ = listedThrough(dir, walk: walk)
+	_ = digestThrough(file, walk: walk)
+	let learned = walk.view.learning()
+	if learned.count() != 2 then panic("a settled view learned {learned.count()} readings of a directory and its file")
+	return learned
+end 'recordedOf'
+
+// Reread is what a settled view of a record read again of a directory and its file.
+type Reread
+	var files as Count
+	var digest as table.Digest
+	var reads as DiskReads
+
+	static function make(files Count, consumes digest table.Digest, consumes reads DiskReads) returns Reread
+		return Self{files: files, digest: digest, reads: reads}
+	end 'make'
+
+	function require(listings Count, contents Count, sources Count, text String, what String)
+		requireReads(self.reads, listings: listings, contents: contents, what: what)
+		if self.files != sources then panic("{what}: the directory lists {self.files} source files, not {sources}")
+		if not self.digest.equals(contentDigest(text)) then panic("{what}: the digest is not that of the file's bytes")
+	end 'require'
+end 'Reread'
+
+function rereadOf(dir FilePath, file FilePath, record DiskRecord) returns Reread
+	var walk = walkOver(record, moment: settledMoment())
+	let files = listedThrough(dir, walk: walk).files.count()
+	let digest = digestThrough(file, walk: walk)
+	return Reread.make(files, digest: digest, reads: walk.view.reads.clone())
+end 'rereadOf'
+
+// movedNow is whether a place of record has moved, as a settled view reads it now.
+function movedNow(record DiskRecord) returns bool
+	var walk = walkOver(record, moment: settledMoment())
+	return walk.view.movedSince(record)
+end 'movedNow'
+
+test 'a reading whose stamp agrees is used again, and neither the listing nor the bytes are read'
+	let base = linkScratch("diskrecord-agrees")
+	let file = base.join("A.maxon")
+	writtenFile(file, text: "let a = 1\n")
+	let reread = rereadOf(base, file: file, record: recordedOf(base, file: file))
+	_ = Directory.removeTree(base)
+	reread.require(0, contents: 0, sources: 1, text: "let a = 1\n", what: "a view of an agreeing record")
+end 'a reading whose stamp agrees is used again, and neither the listing nor the bytes are read'
+
+test 'a reading whose stamp changed is read again'
+	let base = linkScratch("diskrecord-changed")
+	let file = base.join("A.maxon")
+	writtenFile(file, text: "let a = 1\n")
+	let record = recordedOf(base, file: file)
+	writtenFile(file, text: "let a = 22\n")
+	writtenFile(base.join("B.maxon"), text: "let b = 1\n")
+	let reread = rereadOf(base, file: file, record: record)
+	let moved = movedNow(record)
+	_ = Directory.removeTree(base)
+	reread.require(1, contents: 1, sources: 2, text: "let a = 22\n", what: "a view of a record whose stamps changed")
+	if not moved then panic("a directory that gained a file and a file whose bytes changed did not move")
+end 'a reading whose stamp changed is read again'
+
+test 'a reading modified or created within the cutoff is used and not recorded'
+	let base = linkScratch("diskrecord-unsettled")
+	let file = base.join("A.maxon")
+	writtenFile(file, text: "let a = 1\n")
+	var walk = walkOver(DiskRecord.new(), moment: unsettledMoment())
+	let listing = listedThrough(base, walk: walk)
+	_ = digestThrough(file, walk: walk)
+	let used = walk.view.used.count()
+	let learned = walk.view.learning().count()
+	_ = Directory.removeTree(base)
+	if listing.files.count() != 1 then panic("the unsettled directory lists {listing.files.count()} source files, not 1")
+	if used != 2 then panic("the view used {used} readings of a directory and its file, not 2")
+	if learned != 0 then panic("the view learned {learned} readings made within the cutoff")
+end 'a reading modified or created within the cutoff is used and not recorded'
+
+test 'a link retargeted inside a directory whose stamp agrees is seen'
+	let base = linkScratch("diskrecord-retarget")
+	let one = base.join("one")
+	let two = base.join("two")
+	let dir = base.join("dir")
+	for made in [one.clone(), two.clone(), dir.clone()] 'made'
+		if not Directory.create(made) then panic("the directory {made} cannot be made")
+	end 'made'
+	let link = dir.join("linked")
+	let held = fixedTime(1_600_000_000)
+	plantedLink(link, target: one)
+	timesSet(dir, time: held)
+	var first = walkOver(DiskRecord.new(), moment: settledMoment())
+	_ = listedThrough(dir, walk: first)
+	let record = first.view.learning()
+	removedLink(link)
+	plantedLink(link, target: two)
+	timesSet(dir, time: held)
+	var walk = walkOver(record, moment: settledMoment())
+	let listing = listedThrough(dir, walk: walk)
+	let reads = walk.view.reads.clone()
+	let named = listing.linkIdentity("linked")
+	let twoIdentity = walk.places.identityOf(absolutePath(two.toString()))
+	let moved = movedNow(record)
+	removedLink(link)
+	_ = Directory.removeTree(base)
+	if record.count() != 1 then panic("a settled view learned {record.count()} readings of one directory")
+	requireReads(reads, listings: 0, contents: 0, what: "a view of a directory whose stamp agrees")
+	if reads.links != 1 then panic("the view followed {reads.links} links of a directory that holds one")
+	let retargeted = match named 'named'
+		some(identity) gives sameSpelling(identity, b: twoIdentity)
+		none gives false
+	end 'named'
+	if not retargeted then panic("the link does not name its new target {twoIdentity}")
+	if not moved then panic("a directory whose link was retargeted did not move")
+end 'a link retargeted inside a directory whose stamp agrees is seen'
+
+test 'a file whose bytes are the same under a new stamp has not moved, and one whose bytes changed has'
+	let base = linkScratch("diskrecord-same-bytes")
+	let file = base.join("A.maxon")
+	writtenFile(file, text: "let a = 1\n")
+	timesSet(file, time: fixedTime(1_600_000_000))
+	var first = walkOver(DiskRecord.new(), moment: settledMoment())
+	_ = digestThrough(file, walk: first)
+	let record = first.view.learning()
+	timesSet(file, time: fixedTime(1_700_000_000))
+	var same = walkOver(record, moment: settledMoment())
+	let sameMoved = same.view.movedSince(record)
+	let sameReads = same.view.reads.clone()
+	writtenFile(file, text: "let a = 2\n")
+	let changedMoved = movedNow(record)
+	_ = Directory.removeTree(base)
+	if record.count() != 1 then panic("a settled view learned {record.count()} readings of one file")
+	if sameMoved then panic("a file rewritten with the same bytes moved")
+	if sameReads.contents != 1 then panic("a file under a new stamp was read {sameReads.contents} times, not once")
+	if not changedMoved then panic("a file whose bytes changed did not move")
+end 'a file whose bytes are the same under a new stamp has not moved, and one whose bytes changed has'
+
+test 'a view of no record reads everything and learns nothing'
+	let base = linkScratch("diskrecord-empty")
+	let file = base.join("A.maxon")
+	writtenFile(file, text: "let a = 1\n")
+	var walk = Walk.new()
+	for _ in 0 upto 2 'twice'
+		_ = listedThrough(base, walk: walk)
+		_ = digestThrough(file, walk: walk)
+	end 'twice'
+	let reads = walk.view.reads.clone()
+	let records = walk.view.records()
+	let learned = walk.view.learning().count()
+	_ = Directory.removeTree(base)
+	if records then panic("a view of no record records")
+	requireReads(reads, listings: 2, contents: 2, what: "a view of no record")
+	if learned != 0 then panic("a view of no record learned {learned} readings")
+end 'a view of no record reads everything and learns nothing'

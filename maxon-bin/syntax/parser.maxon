@@ -1,8 +1,9 @@
-// ParseResult is what a parse made: a module, or the errors that refused it; or, in a parse that recovers from syntax errors,
-// the module with what they refused left out of it (recoverDeclaration) and the errors.
+// ParseResult is what a parse made: a module, or the errors that refused it, with the module's text and files alone, which
+// place them; or, in a parse that recovers from syntax errors, the module with what they refused left out of it
+// (recoverDeclaration) and the errors.
 export union ParseResult
 	ok(module ast.ParsedModule)
-	err(errors diag.ErrorList)
+	err(unparsed ast.ParsedModule, errors diag.ErrorList)
 	recovered(module ast.ParsedModule, errors diag.ErrorList)
 end 'ParseResult'
 
@@ -2103,14 +2104,14 @@ function parseSourceInto(module diag.ModuleID, consumes path String, consumes sr
 	end 'lex' otherwise 'refused'
 		failed = true
 	end 'refused'
-	if failed then return ParseResult.err(errs)
+	if failed then return ParseResult.err(src.unparsed(module), errors: errs)
 	var resolved = Resolved.make(Tokens.create(0), lines: ast.StringList.create(0))
 	try 'directives'
 		resolved = resolveBuildDirectives(src, toks: toks, target: target, debugStream: debugStream, formatting: everyBranch, errs: errs)
 	end 'directives' otherwise 'unresolved'
 		failed = true
 	end 'unresolved'
-	if failed then return ParseResult.err(errs)
+	if failed then return ParseResult.err(src.unparsed(module), errors: errs)
 	let files = src.files.clone()
 	var p = Parser.new(src, toks: exchange(resolved.toks, value: Tokens.create(0)), module: module)
 	p.libraryTier = libraryTier
@@ -2121,7 +2122,7 @@ function parseSourceInto(module diag.ModuleID, consumes path String, consumes sr
 	layoutAsConsequences(p)
 	addNameUses(p.nameUses, toks: p.toks, keywords: p.nameWords, from: 0)
 	if p.errors.count() > 0 and not p.recovers 'syntaxErrors'
-		return ParseResult.err(exchange(p.errors, value: diag.ErrorList.create(0)))
+		return ParseResult.err(p.src.unparsed(module), errors: exchange(p.errors, value: diag.ErrorList.create(0)))
 	end 'syntaxErrors'
 	var m = ast.ParsedModule.new(module, text: "", files: files)
 	m.tree = exchange(p.tree, value: ast.Tree.new(module, text: ""))
