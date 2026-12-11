@@ -436,9 +436,12 @@
   parameter is read-only already, and a generic body cannot give a frozen value of a `T` it holds. Of any other type it is
   `frozen with T`.
 
-- x64-linux: `FilePath.from` turns a backslash into a slash
-  and refuses nothing on Linux, as maxon's does. A run of a program found on `PATH` looks for it as `execvp` does, in the run's
-  own `PATH`; the run passes the child the run's environment.
+- On Linux and macOS `/` is a path's one separator and `\` is a byte of a name, where maxon's `FilePath.from` turns a
+  backslash into a slash: `FilePath.from`, the literal, every `FilePath` method, `File` and `Directory` keep it, and a file
+  URL's `%5C` decodes to it. `FilePath.isSeparator`, `rootLengthOf` and `joinedSpelling` are the library's one decision of
+  the host's path syntax, and the runtime's `isPathSeparator` its own below the library. `FilePath.from` refuses nothing on
+  Linux and macOS but a URL that is not a file URL. A run of a program found on `PATH` looks for it as `execvp` does, in the
+  run's own `PATH`; the run passes the child the run's environment.
 - `Process.setExitCode(code)` sets the code the process ends with when `main` returns, in place of `main`'s; the last
   code set before `main` returns wins, so a message of a service that `main` waits for may set it. Maxon has none.
 - **There is no `acquire`, and no cown: a service is the unit of shared state.** maxon's `acquire a, b 'm' ... end 'm'`

@@ -183,6 +183,12 @@ release's version as its heading when the release is cut.
   A build of Wine that does not implement them, where 0.6.0 ran children through the messages of their job object, now stops
   the program with a message that names the three calls when it starts such a child.
   Fix: run the program on a Wine that implements `NtCreateWaitCompletionPacket` and its two siblings, or on Windows.
+- On Linux and macOS `\` is a byte of a file's name, as the system reads it, where `FilePath.from` and `FilePath from "…"`
+  turned it into `/`: a `FilePath` keeps it, and `filename`, `parent`, `stem`, `join`, `normalize`, `relativeTo`,
+  `startsWith` and `isInside` read it as part of a name, so `C:\Users\a.txt` is one name there, with no parent. A file URL's
+  `%5C` decodes to `\`. `FilePath.join` of a base that ends in several separators writes one, where it kept them all and wrote
+  none. Windows reads both separators and writes `\`, as before.
+  Fix: write a portable path with `/`, or pass it through `FilePath.fromSlash`.
 
 ### Fixed
 

@@ -12,13 +12,9 @@
 
 	let stderrFd = 2
 
-	// The bytes of a path that the runtime reads: the separator, the other one that FilePath.from turns into it, as maxon's
-	// does, the terminator of a C string, and the dot of a directory's `.` and `..`.
-	let slashByte = 0x2F as Byte
-
+	// The bytes of a path that the runtime reads: its one separator, the terminator of a C string, and the dot of a
+	// directory's `.` and `..`.
 	let pathSeparator = 0x2F
-
-	let otherSeparator = 0x5C
 
 	let terminatorByte = 0 as Byte
 
@@ -31,6 +27,12 @@
 	let noNewAction = 0 as Count
 
 	let noRemaining = 0 as Count
+
+	// isPathSeparator is whether a byte of a path separates two of its names: on Linux and macOS a slash alone, so a backslash
+	// is a byte of a name. FilePath.isSeparator makes the same decision above the runtime.
+	function isPathSeparator(byte Count) returns bool
+		return byte == pathSeparator
+	end 'isPathSeparator'
 
 	// interrupted is whether a call failed because a signal broke it off, so that it is made again, unready whether it failed
 	// because the fd has nothing yet, and noSuchProcess whether no process or process group has the id it named.
@@ -382,7 +384,7 @@
 		let pathLength = __Raw.stringLength(path)
 		let pathBytes = __Raw.stringBytes(path)
 		let nameLength = cLength(name)
-		let separate = pathLength != 0 and __Raw.loadByte(pathBytes, offset: pathLength - 1) != slashByte
+		let separate = pathLength != 0 and not isPathSeparator(__Raw.loadByte(pathBytes, offset: pathLength - 1) as Count)
 		var length = __Raw.wrappingAdd(pathLength, right: nameLength)
 		if separate then length = __Raw.wrappingAdd(length, right: 1)
 		let bytes = __Raw.stringRoom(length)
@@ -394,7 +396,7 @@
 	function storeJoined(target Count, directory Count, directoryLength Count, name Count, nameLength Count, separate bool)
 		if directoryLength != 0 then copyBytes(directory, target: target, count: directoryLength)
 		var at = directoryLength
-		if separate then at = storeNextByte(target, offset: at, value: slashByte)
+		if separate then at = storeNextByte(target, offset: at, value: pathSeparator)
 		if nameLength != 0 then copyBytes(name, target: __Raw.wrappingAdd(target, right: at), count: nameLength)
 	end 'storeJoined'
 

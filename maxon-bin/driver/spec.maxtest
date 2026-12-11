@@ -188,3 +188,40 @@ test 'a run that only compiles compiles no probe and holds every capability pres
 	let found = probedCapabilities([HostCapability.ipv6], compilesOnly: true, shared: SharedRuntime.none(), runner: TargetRunner.native, target: hostTarget())
 	if found.count() != HostCapability.allCases.count() then panic("a run that only compiles holds {found.count()} capabilities present")
 end 'a run that only compiles compiles no probe and holds every capability present'
+
+// fencedText is the text that a test's result blocks are cut from: the unqualified stdout, then the Windows one.
+let fencedText = "generic\nwindows\n"
+
+// targetOrPanic is the compiler's target of that name.
+function targetOrPanic(name String) returns ast.Target
+	let target = targetNamed(name)
+	if not target.isSome() then panic("{name} is no target of the compiler")
+	return target.unwrap()
+end 'targetOrPanic'
+
+function requireFence(test SpecTest, base String, target String, want String)
+	let got = skipText(fenceText(test, text: fencedText, base: base, target: targetOrPanic(target)))
+	if got != want then panic("the {base} block on {target} is \"{got}\", want \"{want}\"")
+end 'requireFence'
+
+test 'a result block for a target replaces the unqualified one on that target alone, and every other target runs against the unqualified one'
+	// The qualified block comes first, so a first-found rule would hand it to every target.
+	var test = SpecTest.make("t")
+	for base in ["Stdout", "Exitcode", "Stderr", "Maxoncstderr", "Log-trace"] 'eachKind'
+		test.fences.push(SpecFence.make("{base}:x64-windows", start: 8, finish: 15))
+		test.fences.push(SpecFence.make(base.toLower(), start: 0, finish: 7))
+	end 'eachKind'
+	for target in ast.knownTargets() 'eachTarget'
+		requireSkip(targetSkip(test, target: target), want: "none", what: "the skip on {target.name()}")
+	end 'eachTarget'
+	for base in [stdoutFence, exitFence, stderrFence, compilerErrorFence, logTraceFence] 'eachBase'
+		requireFence(test, base: base, target: "x64-windows", want: "windows")
+		requireFence(test, base: base, target: "x64-linux", want: "generic")
+		requireFence(test, base: base, target: "arm64-macos", want: "generic")
+	end 'eachBase'
+	var windowsOnly = SpecTest.make("w")
+	windowsOnly.fences.push(SpecFence.make("Stdout:x64-windows", start: 8, finish: 15))
+	requireSkip(targetSkip(windowsOnly, target: targetOrPanic("x64-linux")), want: "none", what: "the skip of a test with only a Windows block")
+	requireFence(windowsOnly, base: stdoutFence, target: "x64-linux", want: "none")
+	requireFence(windowsOnly, base: stdoutFence, target: "x64-windows", want: "windows")
+end 'a result block for a target replaces the unqualified one on that target alone, and every other target runs against the unqualified one'

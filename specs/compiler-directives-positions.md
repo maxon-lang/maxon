@@ -75,8 +75,8 @@ end 'main'
 ```
 
 <!-- test: directives.type-body-static-function -->
-A `type` body, around a `static function` with no `#else` — the exact shape of
-the `#if os(Windows)` block around `hasInvalidChars` in the `FilePath` type body of `stdlib/FilePath.maxon`.
+A `type` body, around a `static function` with no `#else` — the shape of the `#if os(Windows)` block around
+`hasDrivePrefix` in the library's extension of `FilePath`.
 ```maxon
 type Holder
 	#if testing(false)

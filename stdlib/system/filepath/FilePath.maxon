@@ -13,12 +13,13 @@
 	let DrivePrefixLength = 2
 
 	let PathSeparatorByteLength = 1
+
+	// Where a UNC root's server name starts, after its two leading separators.
+	let UncServerStart = 2
 #else
 	let pathSeparator = "/"
 
 	let pathSeparatorByte = 47
-
-	let otherSeparatorByte = 92
 #endif
 
 public enum PathResolveError implements Error
@@ -40,8 +41,6 @@ let CurrentDirectoryComponent = "."
 
 let ParentDirectoryComponent = ".."
 
-let SchemeSeparator = "://"
-
 let SlashSeparator = "/"
 
 let ExtensionDotByte = 46
@@ -57,76 +56,91 @@ export enum ParentComponentRule
 end 'ParentComponentRule'
 
 extension FilePath
-	/// The EMPTY path, built without the `create` ladder - and NOT as a shorthand.
-	///
-	/// `create` resolves a file URL first, trimming and reading its text as a URL does. That buys nothing
-	/// here: the empty string has no scheme to resolve, no character to refuse and no separator to normalize, so
-	/// `create("")` and this answer the same `FilePath{path: ""}`.
+	/// The empty path.
 	public static function empty() returns FilePath
 		return FilePath{path: ""}
 	end 'empty'
-
-	/// Resolve URL, validate characters, normalize separators.
-	export static function create(input String) returns FilePath throws FilePathError
-		let resolved = try resolveFileURL(input)
-		#if os(Windows)
-			if hasInvalidChars(resolved) then throw FilePathError.invalidCharacter
-		#endif
-		return FilePath{path: normalizeSeparators(resolved)}
-	end 'create'
-
-	#if os(Windows)
-		/// Check for characters that are invalid in Windows filesystem paths:
-		/// control chars (0x00-0x1F), <, >, ", |, ?, *
-		static function hasInvalidChars(path String) returns bool
-			let len = path.byteLength()
-			var i = 0 as BytePos
-			while i < len 'scan'
-				let b = path.byteAtOrPanic(i as Count)
-				if b <= 31 then return true
-				// < = 60, > = 62, " = 34, | = 124, ? = 63, * = 42
-				if b == 60 or b == 62 or b == 34 or b == 124 or b == 63 or b == 42 then return true
-				i = i + 1
-			end 'scan'
-			return false
-		end 'hasInvalidChars'
-	#endif
-
-	/// Replace non-native separators with the platform-native separator.
-	static function normalizeSeparators(path String) returns String
-		#if os(Windows)
-			return path.replace("/", with: "\\")
-		#else
-			return path.replace("\\", with: "/")
-		#endif
-	end 'normalizeSeparators'
-
-	/// Detect file:// URLs and extract the percent-decoded filesystem path.
-	/// Returns the path unchanged if not a URL.
-	/// Throws FilePathError.notFileURL for non-file URL schemes, and malformedURL for text holding
-	/// `://` that `URL.parse` refuses (urlsyntax.urlPartsOf, its reading).
-	static function resolveFileURL(input String) returns String throws FilePathError
-		if not input.contains(SchemeSeparator) then return input.clone()
-		// Parse as URL
-		let address = try urlsyntax.urlPartsOf(input) otherwise throw FilePathError.malformedURL
-		// Check scheme is "file"
-		if address.scheme != "file" then throw FilePathError.notFileURL
-		#if os(Windows)
-			// file:///C:/path produces path "/C:/path" — strip leading slash before drive letter
-			let filePath = urlsyntax.urlPercentDecoded(address.path)
-			if filePath.byteLength() == 0 or filePath.byteAtOrPanic(0) != otherSeparatorByte then return filePath
-			let afterSlash = try filePath.addressableBytes().slice(1, filePath.byteLength()) otherwise panic("FilePath: drive-strip slice — the path opens with a slash")
-			let unslashed = String.init(afterSlash)
-			return unslashed if hasDrivePrefix(unslashed) else filePath
-		#else
-			return urlsyntax.urlPercentDecoded(address.path)
-		#endif
-	end 'resolveFileURL'
 
 	/// The platform-native path separator string.
 	public static function separator() returns String
 		return pathSeparator
 	end 'separator'
+
+	/// Whether `byte` separates two names of a path on this host: `/` on Linux and macOS, where `\` is a byte of a
+	/// name, and `\` or `/` on Windows. Every reading of a path's separators asks it.
+	public static function isSeparator(byte Byte) returns bool
+		#if os(Windows)
+			return byte == pathSeparatorByte or byte == otherSeparatorByte
+		#else
+			return byte == pathSeparatorByte
+		#endif
+	end 'isSeparator'
+
+	/// How many leading bytes of `spelling` are its root, which `normalize` keeps as it is and `parent` stops at: every
+	/// leading `/` on Linux and macOS; on Windows `C:\`, a drive-relative `C:`, a UNC `\\server\share\` or a leading `\`.
+	public static function rootLengthOf(spelling String) returns BytePos
+		let len = spelling.byteLength()
+		#if os(Windows)
+			if hasDriveRoot(spelling) then return DrivePrefixLength + PathSeparatorByteLength
+			if hasDrivePrefix(spelling) then return DrivePrefixLength
+			if len >= UncServerStart and isSeparator(spelling.byteAtOrPanic(0)) and isSeparator(spelling.byteAtOrPanic(1)) 'unc'
+				let serverEnd = separatorAtOrEnd(spelling, from: UncServerStart)
+				if serverEnd == len then return len
+				let shareEnd = separatorAtOrEnd(spelling, from: try serverEnd + 1 otherwise panic("out of range"))
+				return len if shareEnd == len else (try shareEnd + 1 otherwise panic("out of range"))
+			end 'unc'
+		#endif
+		var rootEnd = 0 as BytePos
+		while rootEnd < len and isSeparator(spelling.byteAtOrPanic(rootEnd as Count)) 'leadingSeparators'
+			rootEnd = rootEnd + 1
+		end 'leadingSeparators'
+		return rootEnd
+	end 'rootLengthOf'
+
+	/// `name` joined onto `base` with one separator between them. An empty `base` gives `name`, and `.` gives `./name`.
+	/// The separators that end `base` after its root are dropped, and a `base` that is only a root is followed directly
+	/// by `name`. On Windows each `/` of `name` is written as `\`. `name` is not cleaned and no `..` is folded, so a `..`
+	/// after a symbolic link is left for the filesystem to answer.
+	public static function joinedSpelling(base String, name String) returns String
+		let written = fromSlash(name)
+		if base.isEmpty() then return written
+		let rootLength = rootLengthOf(base)
+		var baseEnd = base.byteLength() as BytePos
+		while baseEnd > rootLength 'trailingSeparators'
+			let last = baseEnd - 1
+			if not isSeparator(base.byteAtOrPanic(last as Count)) then break 'trailingSeparators'
+			baseEnd = last
+		end 'trailingSeparators'
+		let kept = urlsyntax.urlByteRange(base, from: 0, until: baseEnd)
+		if baseEnd == rootLength then return "{kept}{written}"
+		return "{kept}{pathSeparator}{written}"
+	end 'joinedSpelling'
+
+	/// Where the last name of `spelling` starts: after its last separator, or at 0 when it holds none.
+	static function nameStartOf(spelling String) returns BytePos
+		var at = spelling.byteLength() as BytePos
+		while at > 0 'eachByte'
+			at = at - 1
+			if isSeparator(spelling.byteAtOrPanic(at as Count)) then return at + 1
+		end 'eachByte'
+		return 0
+	end 'nameStartOf'
+
+	/// The names of `spelling` after its first `rootLength` bytes, split at each separator: two separators in a row
+	/// have an empty name between them.
+	static function namesAfter(rootLength BytePos, spelling String) returns PathComponentArray
+		var names = PathComponentArray.create(0)
+		let len = spelling.byteLength() as BytePos
+		var start = rootLength
+		for at in rootLength upto len 'eachByte'
+			if isSeparator(spelling.byteAtOrPanic(at as Count)) 'separator'
+				names.push(urlsyntax.urlByteRange(spelling, from: start, until: at))
+				start = at + 1
+			end 'separator'
+		end 'eachByte'
+		names.push(urlsyntax.urlByteRange(spelling, from: start, until: len))
+		return names
+	end 'namesAfter'
 
 	/// `path` with each of the host's separators written as `/`, Go's `filepath.ToSlash`. Only the host's separator
 	/// is replaced: where it is `/` the text comes back unchanged, so a `\` in a Linux or macOS file name is kept.
@@ -141,18 +155,13 @@ extension FilePath
 	end 'fromSlash'
 
 	// --- Containment test ---
-	/// True when this path lies inside `dir` (i.e. `dir` is a proper
-	/// ancestor directory of `self`, or `self == dir`). Component-
-	/// aware: appends the platform separator before testing the
-	/// prefix so `/foo/bar` is NOT considered to be inside `/foo/ba`.
-	/// Case semantics match `equals` (case-insensitive on Windows,
-	/// exact on POSIX).
+	/// True when this path lies inside `dir` (i.e. `dir` is a proper ancestor directory of `self`, or `self == dir`).
+	/// Component-aware, as `startsWith` is, so `/foo/bar` is NOT considered to be inside `/foo/ba`. Case semantics
+	/// match `equals` (case-insensitive on Windows, exact on POSIX).
 	public function isInside(dir FilePath) returns bool
 		if equals(dir) then return true
-		let dirStr = dir.path.clone()
-		if dirStr.isEmpty() then return false
-		let needle = "{dir.comparisonSpelling()}{pathSeparator}"
-		return comparisonSpelling().startsWith(needle)
+		if dir.path.isEmpty() then return false
+		return startsWith(dir)
 	end 'isInside'
 
 	// --- Query ---
@@ -161,19 +170,18 @@ extension FilePath
 	end 'isEmpty'
 
 	public function isAbsolute() returns bool
-		let len = path.byteLength()
-		// A leading separator: a POSIX root, and on Windows a UNC `\\server` or a drive-rooted `\path` too. The
-		// path's separators are normalized on construction, so only the native one can lead.
-		if len >= 1 and path.byteAtOrPanic(0) == pathSeparatorByte then return true
+		// A leading separator: a root on Linux and macOS, and on Windows a UNC `\\server` or a drive-rooted `\path` too.
+		if path.byteLength() >= 1 and isSeparator(path.byteAtOrPanic(0)) then return true
 		#if os(Windows)
-			if hasDriveRoot() then return true
+			if hasDriveRoot(path) then return true
 		#endif
 		return false
 	end 'isAbsolute'
 
 	#if os(Windows)
-		function hasDriveRoot() returns bool
-			return hasDrivePrefix(path) and path.byteLength() > DrivePrefixLength and path.byteAtOrPanic(DrivePrefixLength) == pathSeparatorByte
+		/// Does `spelled` open with a drive letter, its colon and a separator (`C:\`)?
+		static function hasDriveRoot(spelled String) returns bool
+			return hasDrivePrefix(spelled) and spelled.byteLength() > DrivePrefixLength and isSeparator(spelled.byteAtOrPanic(DrivePrefixLength))
 		end 'hasDriveRoot'
 
 		/// Does `spelled` open with a drive letter and its colon (`C:`)?
@@ -181,6 +189,16 @@ extension FilePath
 			if spelled.byteLength() < DrivePrefixLength then return false
 			return urlsyntax.urlIsAlpha(spelled.byteAtOrPanic(0)) and spelled.byteAtOrPanic(1) == DriveColonByte
 		end 'hasDrivePrefix'
+
+		/// The offset of the first separator of `spelling` at or after `from`, or its length when there is none.
+		static function separatorAtOrEnd(spelling String, from BytePos) returns BytePos
+			let len = spelling.byteLength()
+			var at = from
+			while at < len and not isSeparator(spelling.byteAtOrPanic(at as Count)) 'scan'
+				at = at + 1
+			end 'scan'
+			return at
+		end 'separatorAtOrEnd'
 	#endif
 
 	public function isRelative() returns bool
@@ -190,10 +208,9 @@ extension FilePath
 	// --- Component extraction ---
 	/// Get the filename (last path component). Returns the full path if no separator.
 	public function filename() returns String
-		let len = path.byteLength() as BytePos
-		let nameStart = urlsyntax.urlAfterLastByte(path, from: 0, until: len, byte: pathSeparatorByte)
+		let nameStart = nameStartOf(path)
 		if nameStart == 0 then return path.clone()
-		return urlsyntax.urlByteRange(path, from: nameStart, until: len)
+		return urlsyntax.urlByteRange(path, from: nameStart, until: path.byteLength() as BytePos)
 	end 'filename'
 
 	/// Get the file extension including the dot, or empty string if none.
@@ -225,11 +242,11 @@ extension FilePath
 	/// A root has no parent, and neither does a relative path with no separator; both throw
 	/// `FilePathError.noParent`, which is what ends such a walk.
 	public function parent() returns FilePath throws FilePathError
-		let nameStart = urlsyntax.urlAfterLastByte(path, from: 0, until: path.byteLength() as BytePos, byte: pathSeparatorByte)
+		let nameStart = nameStartOf(path)
 		// Asked before the root reckoning below, which counts a drive-relative `C:` as a root: `C:foo` names
 		// the drive's working directory, not the drive, so it has no parent to answer.
 		if nameStart == 0 then throw FilePathError.noParent
-		let rootLength = rootByteLength()
+		let rootLength = rootLengthOf(path)
 		if path.byteLength() == rootLength then throw FilePathError.noParent
 		if nameStart <= rootLength then return FilePath{path: rootSpelling(rootLength)}
 		let parentBytes = try path.addressableBytes().slice(0, nameStart - 1) otherwise panic("FilePath.parent: the separator lies within the path")
@@ -237,14 +254,9 @@ extension FilePath
 	end 'parent'
 
 	// --- Manipulation ---
-	/// Join this path with a child component using the platform-native separator.
+	/// This path with `component` joined on, as `joinedSpelling` joins a name onto a base.
 	public function join(component String) returns FilePath
-		if path.isEmpty() then return FilePath{path: normalizeSeparators(component)}
-		let normalized = normalizeSeparators(component)
-		// Check if path already ends with a separator
-		let lastByte = path.byteAtOrPanic(try path.byteLength() - 1 otherwise panic("out of range"))
-		if lastByte == pathSeparatorByte then return FilePath{path: "{path}{normalized}"}
-		return FilePath{path: "{path}{pathSeparator}{normalized}"}
+		return FilePath{path: joinedSpelling(path, name: component)}
 	end 'join'
 
 	/// Join with another FilePath component.
@@ -276,11 +288,10 @@ extension FilePath
 			cancelsThePreviousName gives true
 			keptForTheFilesystem gives false
 		end 'rule'
-		let rootLength = rootByteLength()
+		let rootLength = rootLengthOf(path)
 		let rooted = isAbsolute()
-		let rest = try path.addressableBytes().slice(rootLength, path.byteLength()) otherwise panic("FilePath.folded: the root is a prefix of the path")
 		var kept = PathComponentArray.create(0)
-		for component in String.init(rest).split(pathSeparator) 'eachComponent'
+		for component in namesAfter(rootLength, spelling: path) 'eachComponent'
 			if component.isEmpty() or component == CurrentDirectoryComponent then continue
 			if cancelsParents and component == ParentDirectoryComponent 'climb'
 				if not kept.isEmpty() 'hasAPrevious'
@@ -304,27 +315,6 @@ extension FilePath
 		return FilePath{path: spelling}
 	end 'folded'
 
-	/// How many leading bytes of the path are its root, which `normalize` keeps as it is: `/` (every leading
-	/// separator) on POSIX; on Windows `C:\`, a drive-relative `C:`, a UNC `\\server\share\` or a rooted `\`.
-	export function rootByteLength() returns BytePos
-		let len = path.byteLength()
-		#if os(Windows)
-			if hasDriveRoot() then return DrivePrefixLength + PathSeparatorByteLength
-			if hasDrivePrefix(path) then return DrivePrefixLength
-			if len >= 2 and path.byteAtOrPanic(0) == pathSeparatorByte and path.byteAtOrPanic(1) == pathSeparatorByte 'unc'
-				let serverEnd = separatorAtOrEnd(2)
-				if serverEnd == len then return len
-				let shareEnd = separatorAtOrEnd(try serverEnd + 1 otherwise panic("out of range"))
-				return len if shareEnd == len else (try shareEnd + 1 otherwise panic("out of range"))
-			end 'unc'
-		#endif
-		var rootEnd = 0 as BytePos
-		while rootEnd < len and path.byteAtOrPanic(rootEnd as Count) == pathSeparatorByte 'leadingSeparators'
-			rootEnd = rootEnd + 1
-		end 'leadingSeparators'
-		return rootEnd
-	end 'rootByteLength'
-
 	/// The root's text: every leading POSIX separator collapses to one, and any other root is kept as written.
 	function rootSpelling(rootLength BytePos) returns String
 		#if os(Windows)
@@ -334,18 +324,6 @@ extension FilePath
 			return "" if rootLength == 0 else pathSeparator
 		#endif
 	end 'rootSpelling'
-
-	#if os(Windows)
-		/// The offset of the first separator at or after `from`, or the path's length when there is none.
-		function separatorAtOrEnd(from BytePos) returns BytePos
-			let len = path.byteLength()
-			var at = from
-			while at < len and path.byteAtOrPanic(at as Count) != pathSeparatorByte 'scan'
-				at = at + 1
-			end 'scan'
-			return at
-		end 'separatorAtOrEnd'
-	#endif
 
 	// --- Resolution ---
 	/// This path anchored at the directory `base`: a relative path is joined onto `base` and an absolute
@@ -416,7 +394,7 @@ extension FilePath
 
 	#if os(Windows)
 		function joinedOntoItsDrive(base FilePath) returns FilePath
-			if not base.hasDriveRoot() or canonicalForCompare(drivePrefix()) != canonicalForCompare(base.drivePrefix()) 'anotherDrivesDirectory'
+			if not hasDriveRoot(base.path) or canonicalForCompare(drivePrefix()) != canonicalForCompare(base.drivePrefix()) 'anotherDrivesDirectory'
 				return FilePath{path: path.clone()}
 			end 'anotherDrivesDirectory'
 			let rest = try path.addressableBytes().slice(DrivePrefixLength, path.byteLength()) otherwise panic("FilePath.joinedOntoItsDrive: a drive prefix is the path's first two bytes")
@@ -452,8 +430,7 @@ extension FilePath
 		var trimmedBase = FilePath{path: basePath.clone()}
 		if baseLen > 0 'maybeTrim'
 			let baseBytes = basePath.addressableBytes()
-			let lastByte = basePath.byteAtOrPanic(baseLen - 1)
-			if lastByte == pathSeparatorByte or lastByte == otherSeparatorByte 'trailingSep'
+			if isSeparator(basePath.byteAtOrPanic(baseLen - 1)) 'trailingSep'
 				let trimmedManaged = try baseBytes.slice(0, baseLen - 1) otherwise 'trimErr'
 					panic("FilePath.relativeTo: trim slice — baseLen > 0 guaranteed")
 				end 'trimErr'
@@ -467,8 +444,7 @@ extension FilePath
 		// startsWith guarantees the byte at trimmedLen is a separator. Skip it.
 		var start = trimmedLen
 		let selfBytes = path.addressableBytes()
-		let firstByte = path.byteAtOrPanic(start)
-		if firstByte == pathSeparatorByte or firstByte == otherSeparatorByte then start = start + 1
+		if isSeparator(path.byteAtOrPanic(start)) then start = start + 1
 		if start >= selfLen then return FilePath{path: ""}
 		let relManaged = try selfBytes.slice(start, selfLen) otherwise 'sliceErr'
 			panic("FilePath.relativeTo: slice — start < selfLen guaranteed")
@@ -487,8 +463,7 @@ extension FilePath
 		let selfLen = selfStr.byteLength()
 		// Exact match or next character is a separator
 		if prefixLen == selfLen then return true
-		let nextByte = selfStr.byteAtOrPanic(prefixLen)
-		return nextByte == pathSeparatorByte or nextByte == otherSeparatorByte
+		return isSeparator(selfStr.byteAtOrPanic(prefixLen))
 	end 'startsWith'
 end 'FilePath'
 

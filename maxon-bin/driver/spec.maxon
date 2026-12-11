@@ -894,8 +894,9 @@ function fenceSkip(fence SpecFence) returns Option with String
 	return Option.none
 end 'fenceSkip'
 
-// targetSkip is why the test does not run for a target: its directive excludes the target, it has a result block for
-// another target, or its source names a type of the library that the target's system does not have yet (ast.missingFacility).
+// targetSkip is why the test does not run for a target: its directive excludes the target, or its source names a type of the
+// library that the target's system does not have yet (ast.missingFacility). A result block for another target is no reason:
+// the test runs there against its unqualified block (resultFence).
 function targetSkip(test SpecTest, target ast.Target) returns Option with String
 	let name = target.name()
 	for i in 0 upto test.facilities.count() 'facilities'
@@ -911,15 +912,11 @@ function targetSkip(test SpecTest, target ast.Target) returns Option with String
 			if listsTarget(directiveKey(value), target: name) then return Option.some("skipped on {name}: {directiveValue(value)}")
 		end 'skipOn'
 	end 'directives'
-	for i in 0 upto test.fences.count() 'fences'
-		let fenced = fenceTarget(test.fences.get(i).name)
-		if fenced != "" and fenced != name then return Option.some("a result block for the target {fenced}")
-	end 'fences'
 	return Option.none
 end 'targetSkip'
 
 // runTargets are the targets the test runs for, in the order of the compiler's targets; the first of them when none is
-// left, as for a test with result blocks for two targets, which runs nowhere.
+// left, as for a test whose directives exclude every target.
 function runTargets(test SpecTest) returns ast.TargetList
 	let known = ast.knownTargets()
 	var runs = ast.TargetList.create(0)
@@ -947,18 +944,20 @@ function skipReasonFor(test SpecTest, text String, target ast.Target, honours Ru
 	return Option.none
 end 'skipReasonFor'
 
-// resultFence is the block of the test with that name, the one qualified for the target when there is one and the
-// unqualified one otherwise.
+// resultFence is the block of the test with that name that holds on the target: the one qualified for the target when there
+// is one, and the unqualified one otherwise. A block qualified for another target never holds here, so every kind of result
+// block replaces the unqualified one on its own target alone.
 function resultFence(test SpecTest, base String, target ast.Target) returns Option with SpecFence
 	var best = 0 as Count
 	var found = false
 	for i in 0 upto test.fences.count() 'fences'
 		if fenceBase(test.fences.get(i).name) == base 'named'
-			if fenceTarget(test.fences.get(i).name) == target.name() then return Option.some(test.fences.get(i).clone())
-			if not found 'first'
+			let fenced = fenceTarget(test.fences.get(i).name)
+			if fenced == target.name() then return Option.some(test.fences.get(i).clone())
+			if fenced == "" and not found 'firstUnqualified'
 				best = i
 				found = true
-			end 'first'
+			end 'firstUnqualified'
 		end 'named'
 	end 'fences'
 	if not found then return Option.none

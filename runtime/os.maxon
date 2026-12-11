@@ -385,12 +385,11 @@ let infoNotReportedFlag = 4
 	// made to hold.
 	let longPathUnits = 32768
 
-	// A drive's root, `C:\`, is the one path whose separator at the end osTemporaryPath keeps: its units, and where its colon is.
+	// A drive's root, `C:\`, is the one path whose separator at the end osTemporaryPath keeps: its units.
 	let driveRootUnits = 3 as Count
 
-	let driveRootColonIndex = 1 as Count
-
-	let driveColonUnit = 0x3A as Count
+	// The colon after a drive's letter.
+	let driveColonByte = 0x3A
 
 	// maxEnvironmentReads is how many times a variable's value is read again when it grows between the call that sizes it
 	// and the one that reads it.
@@ -565,9 +564,9 @@ function hexValue(byte Count) returns Count
 	return 16
 end 'hexValue'
 
-// copyPathBytes copies the bytes of a path from source, from at to length, into dest, the native separator in place of
-// other, and a URL's percent escapes decoded where decodes says so; it gives how many bytes it wrote.
-function copyPathBytes(source Count, at Count, length Count, dest Count, other Count, native Count, decodes bool) returns Count
+// copyPathBytes copies the bytes of a path from source, from at to length, into dest, with a URL's percent escapes decoded
+// where decodes says so and, on Windows, each separator written as a backslash; it gives how many bytes it wrote.
+function copyPathBytes(source Count, at Count, length Count, dest Count, decodes bool) returns Count
 	var i = at
 	var out = 0 as Count
 	while i < length 'copy'
@@ -581,7 +580,10 @@ function copyPathBytes(source Count, at Count, length Count, dest Count, other C
 				i = __Raw.wrappingAdd(i, right: 2)
 			end 'hex'
 		end 'escape'
-		__Raw.storeByte(dest, offset: out, value: try (native if byte == other else byte) as Byte otherwise 0)
+		#if os(Windows)
+			if isPathSeparator(byte) then byte = pathSeparator
+		#endif
+		__Raw.storeByte(dest, offset: out, value: try byte as Byte otherwise 0)
 		out = __Raw.wrappingAdd(out, right: 1)
 	end 'copy'
 	return out
@@ -820,8 +822,8 @@ let nanosPerFileTimeStep = 100 as Count
 			failWith(errorAddress, errorCase: pathUnavailable)
 			return noString()
 		end 'failed'
-		let isDriveRoot = units == driveRootUnits and unitAt(buffer, index: driveRootColonIndex) == driveColonUnit
-		if not isDriveRoot and unitAt(buffer, index: units - 1) == pathSeparator then units = units - 1
+		let isDriveRoot = units == driveRootUnits and isDrivePrefix(unitAt(buffer, index: 0), colon: unitAt(buffer, index: 1))
+		if not isDriveRoot and isPathSeparator(unitAt(buffer, index: units - 1)) then units = units - 1
 		let text = stringOfUnits(buffer, units: units)
 		freeUncounted(buffer)
 		succeed(errorAddress)
@@ -968,16 +970,23 @@ let nanosPerFileTimeStep = 100 as Count
 
 	let widePathDevice = 3 as Count
 
-	// isSeparatorUnit is whether a unit is either separator.
-	function isSeparatorUnit(unit Count) returns bool
+	// isPathSeparator is whether a byte of UTF-8 or a unit of UTF-16 separates two names of a path: on Windows a backslash or a
+	// slash, of which a backslash is written. FilePath.isSeparator makes the same decision above the runtime.
+	function isPathSeparator(unit Count) returns bool
 		return unit == pathSeparator or unit == otherSeparator
-	end 'isSeparatorUnit'
+	end 'isPathSeparator'
 
 	// isLetterUnit is whether a unit is a letter of the alphabet, in either case.
 	function isLetterUnit(unit Count) returns bool
 		let folded = unit or asciiCaseOffset
 		return folded >= asciiUpperA + asciiCaseOffset and folded <= asciiUpperZ + asciiCaseOffset
 	end 'isLetterUnit'
+
+	// isDrivePrefix is whether two units, or two bytes, are a drive letter and its colon, as a drive's root and a
+	// drive-relative path begin.
+	function isDrivePrefix(letter Count, colon Count) returns bool
+		return isLetterUnit(letter) and colon == driveColonByte
+	end 'isDrivePrefix'
 
 	// hasDevicePrefix is whether a zero-terminated UTF-16 path of units units begins \\?\ or \\.\.
 	function hasDevicePrefix(text Count, units Count) returns bool
@@ -994,10 +1003,8 @@ let nanosPerFileTimeStep = 100 as Count
 		if units < rootProbeUnits then return widePathRelative
 		let first = unitAt(text, index: 0)
 		let second = unitAt(text, index: 1)
-		if isSeparatorUnit(first) and isSeparatorUnit(second) then return widePathShare
-		if isLetterUnit(first) and second == driveColonByte and isSeparatorUnit(unitAt(text, index: 2)) 'drive'
-			return widePathDrive
-		end 'drive'
+		if isPathSeparator(first) and isPathSeparator(second) then return widePathShare
+		if isDrivePrefix(first, colon: second) and isPathSeparator(unitAt(text, index: 2)) then return widePathDrive
 		return widePathRelative
 	end 'widePathRootOf'
 
@@ -1080,8 +1087,7 @@ let nanosPerFileTimeStep = 100 as Count
 	// startsWithDrive is whether the length bytes at bytes, from the index at, open with a drive letter and its colon.
 	function startsWithDrive(bytes Count, length Count, at Count) returns bool
 		if length < __Raw.wrappingAdd(at, right: 2) then return false
-		let letter = __Raw.loadByte(bytes, offset: at) as Count
-		return isLetterUnit(letter) and (__Raw.loadByte(bytes, offset: __Raw.wrappingAdd(at, right: 1)) as Count) == driveColonByte
+		return isDrivePrefix(__Raw.loadByte(bytes, offset: at) as Count, colon: __Raw.loadByte(bytes, offset: __Raw.wrappingAdd(at, right: 1)) as Count)
 	end 'startsWithDrive'
 
 	// openFile is the handle of a file that CreateFileW opened, or invalidHandle with the Win32 error stored at win32Address.
@@ -1164,7 +1170,7 @@ let nanosPerFileTimeStep = 100 as Count
 		if length <= pipePrefixBytes then return false
 		for i in 0 upto pipePrefixBytes 'prefix'
 			var byte = __Raw.loadByte(path, offset: i)
-			if byte == otherSeparator then byte = pathSeparator
+			if isPathSeparator(byte as Count) then byte = pathSeparator
 			if byte >= asciiUpperA and byte <= asciiUpperZ then byte = byte + asciiCaseOffset
 			if byte != stringByteAt(pipePrefix, index: i) then return false
 		end 'prefix'
@@ -1361,8 +1367,9 @@ let nanosPerFileTimeStep = 100 as Count
 	end 'writeFile'
 #endif
 
-// osPathFrom is a path with the native separator in place of the other one, of a file URL its path. Windows refuses a
-// character it does not allow in a path; a Linux or macOS path may hold any other byte.
+// osPathFrom is a path, of a file URL its path, with each separator written as a backslash on Windows; on Linux and macOS
+// its bytes are kept, a backslash among them. Windows refuses a character it does not allow in a path; a Linux or macOS
+// path may hold any other byte.
 function osPathFrom(path String, errorAddress Count) returns String
 	let length = __Raw.stringLength(path)
 	let source = __Raw.stringBytes(path)
@@ -1379,11 +1386,11 @@ function osPathFrom(path String, errorAddress Count) returns String
 	end 'url'
 	let start = fileURLPathStart(source, length: length)
 	let dest = __Raw.stringRoom(length)
-	var written = copyPathBytes(source, at: start, length: length, dest: dest, other: otherSeparator as Count, native: pathSeparator as Count, decodes: start > 0)
+	var written = copyPathBytes(source, at: start, length: length, dest: dest, decodes: start > 0)
 	#if os(Windows)
 		if start > 0 and startsWithDrive(dest, length: written, at: 1) 'drive'
 			// file:///C:/path is the path C:\path: the slash before the drive letter is not part of it, the colon escaped or not.
-			written = copyPathBytes(source, at: __Raw.wrappingAdd(start, right: 1), length: length, dest: dest, other: otherSeparator as Count, native: pathSeparator as Count, decodes: true)
+			written = copyPathBytes(source, at: __Raw.wrappingAdd(start, right: 1), length: length, dest: dest, decodes: true)
 		end 'drive'
 	#endif
 	succeed(errorAddress)
@@ -1860,7 +1867,7 @@ end 'osReadBinary'
 		var skip = 0 as Count
 		var share = false
 		if not relative and units >= objectManagerPrefixUnits and unitAt(start, index: 0) == pathSeparator and unitAt(start, index: 1) == questionMarkByte and unitAt(start, index: 2) == questionMarkByte and unitAt(start, index: 3) == pathSeparator 'objectManager'
-			if units > objectManagerPrefixUnits + 1 and unitAt(start, index: objectManagerPrefixUnits + 1) == driveColonByte 'drive'
+			if units > objectManagerPrefixUnits + 1 and isDrivePrefix(unitAt(start, index: objectManagerPrefixUnits), colon: unitAt(start, index: objectManagerPrefixUnits + 1)) 'drive'
 				skip = objectManagerPrefixUnits
 			end 'drive' else if units >= uncPrefixUnits and unitAt(start, index: 4) == upperUUnit and unitAt(start, index: 5) == upperNUnit and unitAt(start, index: 6) == upperCUnit and unitAt(start, index: 7) == pathSeparator 'unc'
 				// The backslash that ends `UNC\` is the second of the two, after the one written first.
@@ -1936,7 +1943,7 @@ end 'osReadBinary'
 		let units = wideLength(widePath)
 		for i in 1 upto units 'prefixes'
 			let unit = unitAt(widePath, index: i)
-			if unit == pathSeparator or unit == otherSeparator 'separator'
+			if isPathSeparator(unit) 'separator'
 				storeUnit(widePath, index: i, value: 0)
 				createDirectoryAt(widePath)
 				storeUnit(widePath, index: i, value: unit)
@@ -1959,7 +1966,7 @@ end 'osReadBinary'
 	function pushEntryPath(entries Count, path String, name Count, units Count)
 		let pathLength = __Raw.stringLength(path)
 		let pathBytes = __Raw.stringBytes(path)
-		let separate = pathLength != 0 and __Raw.loadByte(pathBytes, offset: __Raw.wrappingSub(pathLength, right: 1)) != pathSeparator
+		let separate = pathLength != 0 and not isPathSeparator(__Raw.loadByte(pathBytes, offset: __Raw.wrappingSub(pathLength, right: 1)) as Count)
 		if units >= textUnitLimit then panic("entry name too long to list")
 		let bytes = __Raw.stringRoom(__Raw.wrappingAdd(__Raw.wrappingAdd(pathLength, right: 1), right: units * maxUtf8BytesPerUnit))
 		if pathLength != 0 then copyBytes(pathBytes, target: bytes, count: pathLength)
