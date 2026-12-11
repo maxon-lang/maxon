@@ -1,0 +1,49 @@
+// A map grows and splits its tables while removals leave tombstones in them, at sizes around each grow and each split:
+// every entry a grow or a split moves keeps its key and its value, no removed key comes back, and a walk visits each entry
+// once. String keys and values make every move a move of owned boxes, which the leak check counts.
+typealias Names = Map with (String, String)
+
+typealias Present = Array with bool
+
+function checked(size Count) returns Count
+	var names = Names.create()
+	var present = Present.filled(size, value: false)
+	for i in 0 upto size 'fill'
+		names.upsert("key{i}", value: "value{i}")
+		try present.set(i, value: true) otherwise panic("present: index out of range")
+		if i mod 3 == 2 'thin'
+			let gone = try i - 1 otherwise panic("a removal follows an insert")
+			if not names.remove("key{gone}") then panic("size {size}: key{gone} was not there to remove")
+			try present.set(gone, value: false) otherwise panic("present: index out of range")
+		end 'thin'
+	end 'fill'
+	var expected = 0 as Count
+	for i in 0 upto size 'check'
+		let held = try present.get(i) otherwise panic("present: index out of range")
+		if names.contains("key{i}") != held then panic("size {size}: key{i} is {"held" if names.contains("key{i}") else "gone"}")
+		if held 'value'
+			expected = try expected + 1 otherwise panic("a count past memory")
+			let value = try names.get("key{i}") otherwise panic("size {size}: key{i} has no value")
+			if value != "value{i}" then panic("size {size}: key{i} holds {value}")
+		end 'value'
+	end 'check'
+	if names.count() != expected then panic("size {size}: a count of {names.count()} for {expected} entries")
+	var walked = 0 as Count
+	for (key, value) in names 'walk'
+		if value.count() != key.count() + 2 then panic("size {size}: {key} walks with {value}")
+		walked = try walked + 1 otherwise panic("a count past memory")
+	end 'walk'
+	if walked != expected then panic("size {size}: a walk of {walked} entries for {expected}")
+	return expected
+end 'checked'
+
+function main() returns ExitCode
+	var total = 0 as Count
+	for size in [1, 7, 8, 9, 16, 17, 100, 897, 1000, 1793, 3000, 10000, 20000] 'sizes'
+		total = try total + checked(size) otherwise panic("a count past memory")
+	end 'sizes'
+	print("{total}\n")
+	return 0
+end 'main'
+
+//> 24570

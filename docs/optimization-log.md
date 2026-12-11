@@ -3304,3 +3304,39 @@ arm64-macos on an Apple M3, `bench/maparms/strings.maxon` (the G2 arm, the progr
 Every key, `key{i}`, holds its bytes in its words, so its clone is no call at all: about 1.05 ns of each insert. The rest of the insert's saving, 2.2 to 4.4 ns, is the drop of the group buffers that growth drains and of the map at the end, whose String slots are each a test where each was a call. The lookup and hash rows moved by no more than 2.1%.
 
 `gate selfab --full`, 11 runs each, interleaved: 2100.5 ms against 2087.5 ms (B/A 0.9938, pairs 0.9687 to 1.0254), within the noise. The compiler each makes of `maxon-bin/` holds 16,515 and 16,517 bounds tests.
+
+### Result — 2026-12-11, a grow or a split moves each entry once, unchecked, into a table only a drain can fill (#636)
+
+Growth moved every entry of a table through `place(vacancy(hash))`, which tests the slot it gets and counts each entry into `used` and `growthLeft` with an overflow check, after erasing it from the source (a control byte and `used` written per entry); a split drained the full table twice, once for each half, walking every group twice and hashing every entry left in it again. Now `MapTable.drain` is one pass for a grow and a split alike: each entry is hashed once under the map's seed, its pair taken, and placed by `MovingTable.putFresh` into the first free slot of its probe in a fresh table, with no test and no count, as Go's `uncheckedPutSlot`; the source's controls and counts are never written again, and it is dropped at once, as Go never reads a table it has grown out of. The fresh tables are a type of their own: `MovingTable` holds the `left` and `right` tables of a split (an entry goes to the one its hash's bit names) and is made only by its `create`, empty, which refuses a drain of more entries than a table's growth takes: that one check per drain bounds every probe. A grow's `right` is a one-group table that no entry reaches and `finished` drops, because an `Option`'s payload is a `let` and cannot be handed to `putFresh` to fill. Nothing can erase from a `MovingTable` or insert into it, its `finished` gives the tables back, left first, with their counts set once from the control words, and `MapTable` has no unchecked placement of its own. Placement is unchanged: each table receives its entries in the source's slot order and takes the slot `vacancy` gave in a table with no tombstone, so a walk's order is byte-identical under a pinned seed (three seeds, maps of 1,000 to 300,000 entries with removals, before and after). Go decrements `growthLeft` and panics per entry; Maxon counts once, which is the per-entry `try` the survey's arm E measured.
+
+The drain is a method of the table it empties, and it picks the side itself. Written as a method of `MovingTable` taking the source as a `mutates` parameter, it read the source's groups through that parameter four times per entry, a load of where the table lies before each (the IR's `loadat` of the parameter, where a receiver's groups are one `field`); written to call a `MovingTable.placeMoved` that picked the side, it made two calls per `String` entry, since `putFresh` is over the inliner's budget there (110 ops), so `placeMoved` is no leaf and stays a call. Either left the change 0.3 to 1.7 ns behind ALL on the `String` rows. As it is, its loop is ALL's `drainSplit` op for op: one call per entry and one load of the destination's place.
+
+arm64-macos on an Apple M3, go1.27.4, the `aes` tier, ns per operation, three interleaved sessions of `--rounds 5 --repeats 5`, each with **R** (S2 over `origin/main`'s `Map.maxon`, the arm of `bench-maparms.py` that replaces the survey's A, B, D, DA, E and ALL), S2 (this change) and ALL rebuilt on `origin/main`'s map with the survey's substitutions. Base / change / ALL:
+
+| row | session 1 | session 2 | session 3 | median saving | change − ALL, median |
+|---|---:|---:|---:|---:|---:|
+| `String` insert, 1,000,000 | 109.17 / 94.22 / 93.80 | 109.07 / 94.10 / 94.17 | 108.90 / 94.12 / 93.76 | 14.95 (13.7%) | +0.36 |
+| `String` insert, 62,500 | 90.19 / 75.45 / 75.55 | 90.60 / 75.74 / 75.43 | 90.50 / 76.01 / 75.57 | 14.76 (16.3%) | +0.31 |
+| `String` insert, 1,000 | 63.12 / 54.19 / 54.79 | 62.81 / 54.86 / 54.06 | 62.69 / 54.12 / 55.18 | 8.62 (13.7%) | −0.59 |
+| `Count` insert, 1,000,000 | 53.23 / 47.26 / 47.19 | 53.12 / 47.36 / 47.11 | 53.26 / 47.15 / 47.07 | 5.97 (11.2%) | +0.08 |
+| `Count` insert, 62,500 | 44.22 / 38.13 / 39.21 | 44.30 / 38.93 / 39.27 | 44.32 / 38.80 / 39.44 | 5.50 (12.4%) | −0.64 |
+| `Count` insert, 1,000 | 29.20 / 26.05 / 26.02 | 29.21 / 26.50 / 25.64 | 29.07 / 25.46 / 26.08 | 3.15 (10.8%) | +0.02 |
+
+The change is ALL: on every row but one the difference changes sign between sessions or is below 0.5%, and on `Count` at 62,500 the change is ahead in all three (0.35 to 1.07 ns); the IR has no op in the change's loop that ALL's lacks, and both make one call per entry on both key types. Every lookup row is within 0.1 ns (0.8%) of the base.
+
+**The insert gap after the change**, against Go (S2 − Go), and what is left of growth:
+
+| row | gap before | gap after | the walk, `String` (W − S2) − `Count` (W − S2) | C against H (drop and free not timed) |
+|---|---:|---:|---:|---:|
+| `String`, 1,000,000 | 43.82 | 28.17 | 1.90 − 1.85 = 0.04 (0.2%) | −7.49 |
+| `String`, 62,500 | 48.46 | 34.18 | 2.02 − 2.12 = −0.09 (−0.3%) | 0.35 |
+| `String`, 1,000 | 25.35 | 16.86 | 2.33 − 1.83 = 0.50 (3.0%) | −1.56 |
+| `Count`, 1,000,000 | 14.60 | 8.45 | (no walk) | −7.52 |
+| `Count`, 62,500 | 11.86 | 6.64 | (no walk) | −0.86 |
+| `Count`, 1,000 | −0.36 | −3.34 | (no walk) | −1.14 |
+
+**The drop walk is not a term of 5%.** W, which clears every slot of each drained table before its drop, is no instrument of the walk itself: a `Count` table's drop has no walk at all (`dropArray` has no loop where no column is managed), yet its W − S2 is 1.8 to 2.1 ns, as large as a `String` table's, so W measures its own clear loop. The walk of a `String` table is therefore its W − S2 less a `Count` table's, which is at most 0.5 ns (3% of the gap after the change) and within the noise on the other two rows: it needs no `__GroupMemory` member and no issue. C stays negative: a table that is kept rather than freed cannot be reused, so drained tables are still freed at once. What remains of the gap is outside growth's moves: the key's clone, a fresh table's allocation and zero fill, the bounds tests of each `__GroupMemory` access (#635) and the take's two zero stores per entry.
+
+`bench/hash`, `tools/scripts/bench-hash.py --compiler <origin/main's map> --tiers aes`, six sessions, base / change: `set-int-insert` 59.15 / 52.77, 59.01 / 52.74, 59.21 / 53.02, 59.38 / 52.73, 61.30 / 55.19, 62.15 / 54.34 (−10.8%); `set-int-contains` 17.99 / 18.03, 17.52 / 18.02, 17.37 / 17.93, 17.96 / 18.04, 18.51 / 18.76, 18.67 / 18.29 (the difference −0.38 to +0.56, within the noise); `map-string-insert` 109.48 / 94.01, 109.54 / 94.57, 109.21 / 93.69 (−14.1%). `gate selfab --full`, 11 runs each, interleaved: B/A 1.0039 (pairs 0.9726 to 1.0682), within the noise.
+
+The harnesses that force a hash tier through `MAXON_HASH_TIER` (`bench-hash.py`, `bench-maparms.py`) built their programs without `--hash-env`, so every arm ran the best tier whatever it was told: the `software` rows of `bench-hash.py` since the compiler's cutover are the `aes` tier's. Both now build with it.
