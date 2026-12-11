@@ -76,10 +76,16 @@ let OutcomeUnloadable = "unloadable"
 // for itself; any other decides on `initialize` whether to relay to the compiler its client's checkout builds (relayRouteOf).
 export function serve(consumes compiler Compiler, relayed bool) returns ExitCode
 	let methods = sessionMethods()
-	var session = Session.make(compiler, capabilities: capabilitiesText(methods))
+	let records = spawn DiskRecords.create(project.WorkGates.ofEnvironment())
+	var session = Session.make(compiler, capabilities: capabilitiesText(methods), records: records.handle)
 	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
 	let code = served(session, methods: methods, input: input.handle, relayed: relayed)
+	// Every way a session ends comes here: its checks message the record until stopWork has taken in their ends, and the record's
+	// wait never returns until it is shut down.
+	session.stopWork()
+	records.handle.shutdown()
 	jsonrpc.endInput(input)
+	records.wait()
 	return code
 end 'serve'
 
@@ -107,13 +113,9 @@ function served(mutates session Session, methods SessionMethods, input jsonrpc.C
 			resolved(ident, projectFile, ending) then session.runEnded(ident, projectFile: projectFile, ending: ending)
 			generated(id, answer) then answerGenerated(id, answer: answer)
 		end 'event'
-		if ending.isSome() 'ending'
-			session.stopWork()
-			return ending.unwrap()
-		end 'ending'
+		if ending.isSome() then return ending.unwrap()
 		if not session.exited then session.startDue()
 	end 'events'
-	session.stopWork()
 	return exitCodeOf(session.shutdownRequested)
 end 'served'
 
@@ -250,17 +252,17 @@ type ProjectEntry
 		end 'stop'
 	end 'supersede'
 
-	// readFilesMoved is whether a file the last check read from disk has moved or gone since (Checker.readFilesMoved), which
-	// no notification need say: a request then finds the project due.
-	function readFilesMoved() returns bool
+	// readFilesMoved is whether a place the last check read from disk has moved or gone since, as the event asks
+	// (Checker.readFilesMoved), which no notification need say: a request then finds the project due.
+	function readFilesMoved(records DiskRecords.handle, event Count) returns bool
 		return match checker 'held'
-			some(held) gives held.readFilesMoved()
+			some(held) gives held.readFilesMoved(records, event: event)
 			none panic("ProjectEntry.readFilesMoved: a running check holds the checker")
 		end 'held'
 	end 'readFilesMoved'
 
 	// begin takes the checker for a check of the files, the project's texts as they are now.
-	function begin(mutates self, consumes files project.SourceFiles) returns PendingCheck
+	function begin(mutates self, consumes files project.SourceFiles, records DiskRecords.handle) returns PendingCheck
 		version = table.successor(version)
 		due = false
 		if load == FirstLoad.notBegun then load = FirstLoad.running
@@ -270,7 +272,7 @@ type ProjectEntry
 		end 'held'
 		let request = spawn projectfile.StopRequest.create()
 		stop = Option.some(request.handle)
-		return PendingCheck.make(ident, checker: taken, files: files, version: version, stop: request)
+		return PendingCheck.make(ident, checker: taken, files: files, version: version, stop: request, records: records)
 	end 'begin'
 
 	// ended takes the checker back from a check, and is whether what it found is of the texts as they are: no change since
@@ -295,9 +297,10 @@ type PendingCheck
 	var files as project.SourceFiles
 	var version as Count
 	var stop as projectfile.StopRequest.owner
+	var records as DiskRecords.handle
 
-	static function make(ident ProjectIdent, consumes checker Checker, consumes files project.SourceFiles, version Count, consumes stop projectfile.StopRequest.owner) returns PendingCheck
-		return PendingCheck{ident: ident, checker: checker, files: files, version: version, stop: stop}
+	static function make(ident ProjectIdent, consumes checker Checker, consumes files project.SourceFiles, version Count, consumes stop projectfile.StopRequest.owner, records DiskRecords.handle) returns PendingCheck
+		return PendingCheck{ident: ident, checker: checker, files: files, version: version, stop: stop, records: records.clone()}
 	end 'make'
 end 'PendingCheck'
 
@@ -368,15 +371,6 @@ union EventSource
 			run(of) gives of == ident
 		end 'source'
 	end 'isOf'
-
-	function isGenerate() returns bool
-		return match self 'source'
-			generate gives true
-			client or
-			check or
-			run gives false
-		end 'source'
-	end 'isGenerate'
 end 'EventSource'
 
 // generatedEvent runs the generate the request id asks for beside the session, which waits for its compile's service.
@@ -462,7 +456,7 @@ end 'clientEvent'
 // coroutines run meanwhile.
 function checkedEvent(consumes pending PendingCheck) returns SessionEvent
 	var held = pending
-	let answer = held.checker.check(exchange(held.files, value: project.SourceFiles.disk()), version: held.version, stop: held.stop.handle)
+	let answer = held.checker.check(exchange(held.files, value: project.SourceFiles.disk()), version: held.version, stop: held.stop.handle, records: held.records)
 	// The compile's watches of the request hold the project's service until the request ends, so it ends with its check.
 	held.stop.handle.shutdown()
 	held.stop.wait()
@@ -490,9 +484,13 @@ export type Session
 	// places holds the identities read while the session takes one event (takeEvent), so a link retargeted between two events
 	// is seen at the second.
 	var places as project.Places
+	// records is the session's record of the disk, which serve owns and ends once stopWork has taken in every check.
+	var records as DiskRecords.handle
+	// eventNumber is the number of the event the session takes, by which the record reads each stamp once in an event.
+	var eventNumber as Count
 
-	static function make(consumes compiler Compiler, consumes capabilities String) returns Session
-		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted, places: project.Places.new()}
+	static function make(consumes compiler Compiler, consumes capabilities String, records DiskRecords.handle) returns Session
+		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted, places: project.Places.new(), records: records.clone(), eventNumber: 0}
 	end 'make'
 
 	function newIdent(mutates self) returns ProjectIdent
@@ -832,9 +830,10 @@ export type Session
 	function takeEvent(mutates self, at Count) returns SessionEvent
 		_ = try sources.remove(at) otherwise panic("Session.takeEvent: an event past the session's")
 		let pending = try events.remove(at) otherwise panic("Session.takeEvent: an event past the session's")
-		let event = await pending
+		let taken = await pending
 		places = project.Places.new()
-		return event
+		eventNumber = table.successor(eventNumber)
+		return taken
 	end 'takeEvent'
 
 	// startDue begins a check of every project a document of which changed since its last check began, beside the session,
@@ -854,7 +853,7 @@ export type Session
 	function startCheck(mutates self, at Count, consumes buffers project.SourceFileList)
 		if at >= projects.count() then panic("Session.startCheck: no project is at the place")
 		let ident = projects.get(at).ident
-		let pending = projects.get(at).begin(project.SourceFiles.overDisk(buffers))
+		let pending = projects.get(at).begin(project.SourceFiles.overDisk(buffers), records: records)
 		self.announceLoadOf(at)
 		events.push(async checkedEvent(pending))
 		sources.push(EventSource.check(ident))
@@ -1016,7 +1015,7 @@ export type Session
 		let ident = projects.get(at).ident
 		if projects.get(at).checking() then self.awaitEventOf(ident)
 		if at >= projects.count() then panic("Session.settle: no project is at the place")
-		if not projects.get(at).due and projects.get(at).snapshot.isSome() and not projects.get(at).readFilesMoved() then return
+		if not projects.get(at).due and projects.get(at).snapshot.isSome() and not projects.get(at).readFilesMoved(records, event: eventNumber) then return
 		let root = projects.get(at).root.clone()
 		let buffers = self.buffersOf(root)
 		self.startCheck(at, buffers: buffers)
@@ -1065,23 +1064,23 @@ export type Session
 		sources.push(EventSource.generate(stop))
 	end 'startGenerate'
 
-	// stopWork asks every generate, running check and run of a project file to stop, and takes in the end of each: the session
-	// ends with every request answered, no check running and no project file's program alive.
+	// stopWork asks every generate, running check and run of a project file to stop, and takes in the end of every event the
+	// session awaits, the check of a project it dropped among them: the session ends with every request answered, no check
+	// running and no project file's program alive.
 	function stopWork(mutates self)
-		self.stopGenerates()
+		self.askGeneratesToStop()
 		self.dropProjectFiles()
-		for at in 0 upto projects.count() 'projects'
-			if at >= projects.count() then panic("Session.stopWork: a check's end dropped a project")
-			if not projects.get(at).checking() then continue 'projects'
-			projects.get(at).supersede()
-			let ident = projects.get(at).ident
-			self.awaitEventOf(ident)
+		for mutates entry in projects 'projects'
+			if entry.checking() then entry.supersede()
 		end 'projects'
+		while not sources.isEmpty() 'awaited'
+			self.takeIn(self.takeEvent(0))
+		end 'awaited'
 	end 'stopWork'
 
-	// stopGenerates asks every generate the session awaits to stop, and answers each as it ends: one stopped before its compile
-	// is refused as cancelled.
-	function stopGenerates(mutates self)
+	// askGeneratesToStop asks every generate the session awaits to stop: one stopped before its compile is refused as cancelled
+	// when its end is taken in.
+	function askGeneratesToStop(mutates self)
 		for source in sources 'sources'
 			match source 'source'
 				generate(stop) then stop.shutdown()
@@ -1090,12 +1089,7 @@ export type Session
 				run then continue 'sources'
 			end 'source'
 		end 'sources'
-		for at in 0 upto sources.count() 'generates'
-			while at < sources.count() and sources.get(at).isGenerate() 'taken'
-				self.takeIn(self.takeEvent(at))
-			end 'taken'
-		end 'generates'
-	end 'stopGenerates'
+	end 'askGeneratesToStop'
 
 	// projectOf is the place of the project the document at i belongs to, held from now on where it was not.
 	function projectOf(mutates self, i Count) returns Count

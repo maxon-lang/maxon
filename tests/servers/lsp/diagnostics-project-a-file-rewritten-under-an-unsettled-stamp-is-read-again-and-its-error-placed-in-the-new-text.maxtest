@@ -1,0 +1,85 @@
+let CheckedTextDirName = "diagnostics-project-checked-text"
+
+let CheckedTextModuleDirName = "shelf"
+
+let CheckedTextMainFileName = "main.maxon"
+
+let CheckedTextShelfFileName = "broken.maxon"
+
+// The main document calls into the shelf module, so that the compile reaches the whole of it.
+let CheckedTextMainSource = "function main() returns ExitCode\n\treturn 0 if shelf.shelved() == 0 else 1\nend 'main'\n"
+
+// A second version of the main document's same text, which checks the project again.
+let CheckedTextSecondVersion = 2
+
+// The shelf module's file as the first check reads it: a string returned as a count, an error at the `return` of its second line.
+let CheckedTextShelfRead = "export function shelved() returns Count\n\treturn \"abcdefghijklm\"\nend 'shelved'\n"
+
+// The same file rewritten on disk at the same length, the same error a line further down, so that the first text's place of
+// it falls on the comment above it.
+let CheckedTextShelfRewritten = "export function shelved() returns Count\n\t//\n\treturn \"abcdefghi\"\nend 'shelved'\n"
+
+// The word both texts' error underlines.
+let CheckedTextErrorWord = "return"
+
+// UnsettledFileTime is the first moment of the year 2100: a file modified then is never settled for the session's record of the
+// disk, whatever the clock reads, so no check records what it read of it.
+let UnsettledFileTime = 4_102_444_800 as UnixSeconds
+
+test 'project diagnostics: a file rewritten under an agreeing but unsettled stamp is read again, and its error is placed in the new text'
+	let root = stagedProjectDiagnosticsRoot(CheckedTextDirName)
+	harness.writeCorpusFile(root, fileName: CheckedTextMainFileName, content: CheckedTextMainSource)
+	let shelfDir = createdStagingDirectory(CheckedTextModuleDirName, under: root)
+	harness.writeCorpusFile(shelfDir, fileName: CheckedTextShelfFileName, content: CheckedTextShelfRead)
+	let shelf = shelfDir.join(CheckedTextShelfFileName)
+	pinnedUnsettledTime(shelf)
+	var client = LspClient.start()
+	if let published = try publishedAcrossARewrite(client, root: root, shelfDir: shelfDir) 'answered'
+		client.release()
+		harness.discardStagedDir(root)
+		let (read, rewritten) = published
+		let first = try onlyProjectDiagnostic(ProjectDiagnosticsProbe.published(read.items.clone()), note: "`{CheckedTextModuleDirName}/{CheckedTextShelfFileName}` returns a string as a count, and no document holds it, so the first check publishes that error on the file.")
+		let second = try onlyProjectDiagnostic(ProjectDiagnosticsProbe.published(rewritten.items.clone()), note: "the second check read the rewritten file again, whose stamp is unsettled, and publishes its one error on the file.")
+		try Expect.equal(try underlinedIn(CheckedTextShelfRead, range: first.range), expected: CheckedTextErrorWord, message: "the first publish placed the error on {rangeText(first.range)}, which is not the `{CheckedTextErrorWord}` of the text the first check read. Published: {projectDiagnosticsRendering(read.items)}")
+		try Expect.isTrue(rangeText(second.range) != rangeText(first.range), message: "the second publish placed the error on {rangeText(second.range)}, where the first check placed it: the rewritten file was not read again, or this case could not tell the two texts apart.")
+		try Expect.equal(try underlinedIn(CheckedTextShelfRewritten, range: second.range), expected: CheckedTextErrorWord, message: "the second check read the rewritten file again, and its error is placed in that new text; {rangeText(second.range)} is not its `{CheckedTextErrorWord}`. Published: {projectDiagnosticsRendering(rewritten.items)}")
+	end 'answered' else (e) 'failed'
+		abandonedStagedSession(client, staged: root, failure: e, doing: "the session did not publish the error of a file no document holds across a rewrite of that file")
+	end 'failed'
+end 'project diagnostics: a file rewritten under an agreeing but unsettled stamp is read again, and its error is placed in the new text'
+
+// pinnedUnsettledTime sets the modified time of the file at path to UnsettledFileTime, the same moment each time, so that bytes
+// rewritten at their length leave the file's stamp as it was.
+function pinnedUnsettledTime(path FilePath)
+	let time = Timestamp.fromUnixSeconds(UnsettledFileTime)
+	try File.setTimes(path, accessedTime: time.clone(), modifiedTime: time) otherwise panic("the times of {path} cannot be set")
+end 'pinnedUnsettledTime'
+
+// publishedAcrossARewrite opens the main document, takes the shelf file's publish, rewrites that file on disk at its length
+// with its stamp kept, sends the main document's text again as a new version, and takes the shelf file's next publish.
+function publishedAcrossARewrite(mutates client LspClient, root FilePath, shelfDir FilePath) returns (PublishedDiagnostics, PublishedDiagnostics) throws LspClientError
+	let mainUri = fileUriOf(root.join(CheckedTextMainFileName))
+	let shelfUri = fileUriOf(shelfDir.join(CheckedTextShelfFileName))
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	try client.openDocument(mainUri, content: CheckedTextMainSource)
+	_ = try client.awaitProjectCheckPublish(mainUri)
+	let read = try client.awaitPublishedDiagnostics(shelfUri)
+	harness.writeCorpusFile(shelfDir, fileName: CheckedTextShelfFileName, content: CheckedTextShelfRewritten)
+	pinnedUnsettledTime(shelfDir.join(CheckedTextShelfFileName))
+	try client.changeDocument(mainUri, content: CheckedTextMainSource, version: CheckedTextSecondVersion)
+	_ = try client.awaitProjectCheckPublish(mainUri)
+	let rewritten = try client.awaitPublishedDiagnostics(shelfUri)
+	return (read, rewritten)
+end 'publishedAcrossARewrite'
+
+// underlinedIn is the part of text that range covers.
+function underlinedIn(text String, range LspRange) returns String throws LspClientError
+	let begin = try byteOffsetOfPosition(text, line: range.startLine, character: range.startCharacter)
+	let finish = try byteOffsetOfPosition(text, line: range.endLine, character: range.endCharacter)
+	return text.sliceBytes(begin as Count, endPos: finish as Count).clone()
+end 'underlinedIn'
+
+function rangeText(range LspRange) returns String
+	return "{range.startLine}:{range.startCharacter}-{range.endLine}:{range.endCharacter}"
+end 'rangeText'

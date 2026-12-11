@@ -63,6 +63,12 @@ export type Places
 		return identity
 	end 'identityOf'
 
+	// know holds identity as the identity of the absolute path full, which a walk found as readIdentity would read it.
+	function know(mutates self, full String, identity String)
+		let key = FilePath.canonicalForCompare(full)
+		if not self.identities.has(key) then self.identities.insert(key, value: identity.clone())
+	end 'know'
+
 	// A path the host cannot spell, as a project held in memory alone names its root, is no place on disk: its spelling is its
 	// identity.
 	function readIdentity(mutates self, full String) returns String
@@ -140,14 +146,48 @@ type Claim
 end 'Claim'
 
 // Walk is one load's claim on the places its walks reach, the program's and the library's: each directory and file is reached
-// once, and a second reach is refused (claim) rather than settled by the order of the walk.
+// once, and a second reach is refused (claim) rather than settled by the order of the walk. It is the project layer's one door
+// to the disk: every listing, stat and read of a file goes through its view (DiskView).
 export type Walk
 	export var places as Places
+	export var view as DiskView
 	var claims as Claims
 
+	// new is a walk whose view records nothing and reads everything, as a command-line load's.
 	export static function new() returns Walk
-		return Walk{places: Places.new(), claims: Claims.new()}
+		return Walk.over(DiskView.none())
 	end 'new'
+
+	export static function over(consumes view DiskView) returns Walk
+		return Walk{places: Places.new(), view: view, claims: Claims.new()}
+	end 'over'
+
+	// placeKey is the identity by which the view records what path names, and none where the view records nothing.
+	export function placeKey(mutates self, path String) returns Option with String
+		if not self.view.records() then return Option.none
+		return Option.some(self.places.identityOf(absolutePath(path)))
+	end 'placeKey'
+
+	// reached tells the walk's places the identity that its walk found for path, as Places would read it, so that the view
+	// keys a place the walk reached without reading its identity again.
+	function reached(mutates self, path String, identity String)
+		if self.view.records() then self.places.know(absolutePath(path), identity: identity)
+	end 'reached'
+
+	export function isDirectory(mutates self, path String) returns bool
+		let key = self.placeKey(path)
+		return self.view.isDirectory(path, identity: key)
+	end 'isDirectory'
+
+	export function text(mutates self, path String) returns Option with String
+		let key = self.placeKey(path)
+		return self.view.text(path, identity: key)
+	end 'text'
+
+	export function digest(mutates self, path String) returns Option with table.Digest
+		let key = self.placeKey(path)
+		return self.view.digest(path, identity: key)
+	end 'digest'
 
 	// claim claims the place of identity, reached by spelling, which passed through a link where linked, and is whether it was
 	// unclaimed. A second reach is refused at the spelling that passed through a link, naming both spellings.

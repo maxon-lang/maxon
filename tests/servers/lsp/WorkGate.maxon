@@ -1,9 +1,12 @@
 // The variable the server reads its work gates from: while a gate file exists in the directory it names, the work it gates
 // is held. A project's check is gated by a file named as the last element of the project's root, a build of a path by one
-// named as the path's last element followed by WorkGateBuildSuffix.
+// named as the path's last element followed by WorkGateBuildSuffix, and the listings and file reads of the server's record of
+// the disk at or below a directory by one named as the directory's last element followed by WorkGateReadSuffix.
 let WorkGatesVariable = "MAXON_LSP_GATES"
 
 let WorkGateBuildSuffix = ".build"
+
+let WorkGateReadSuffix = ".read"
 
 let WorkGateFileContent = "held"
 
@@ -29,11 +32,27 @@ type WorkGate
 		return WorkGate.closedNamed("{built.filename()}{WorkGateBuildSuffix}", gatesDirName: gatesDirName)
 	end 'closedOnBuildOf'
 
+	// openOnReadsOf is the gate of the reads at or below a directory whose last element is dirName, open: nothing holds them
+	// until the case closes it.
+	static function openOnReadsOf(dirName String, gatesDirName String) returns WorkGate
+		return WorkGate.openNamed("{dirName}{WorkGateReadSuffix}", gatesDirName: gatesDirName)
+	end 'openOnReadsOf'
+
 	static function closedNamed(gate String, gatesDirName String) returns WorkGate
-		let gates = harness.freshOutsideCheckoutDir(gatesDirName)
-		harness.writeCorpusFile(gates, fileName: gate, content: WorkGateFileContent)
-		return WorkGate{gates: gates.clone(), file: gates.join(gate)}
+		let named = WorkGate.openNamed(gate, gatesDirName: gatesDirName)
+		named.close()
+		return named
 	end 'closedNamed'
+
+	static function openNamed(gate String, gatesDirName String) returns WorkGate
+		let gates = harness.freshOutsideCheckoutDir(gatesDirName)
+		return WorkGate{gates: gates.clone(), file: gates.join(gate)}
+	end 'openNamed'
+
+	// close holds the work it gates from now on: its file is written.
+	function close()
+		harness.writeCorpusFile(gates, fileName: file.filename(), content: WorkGateFileContent)
+	end 'close'
 
 	// environment is the environment of a server whose work this gate holds.
 	function environment() returns Environment

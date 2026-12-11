@@ -222,7 +222,11 @@ Checks run beside the session, one at a time for each project and side by side f
 files or compiles holds up neither a request on another project nor that project's check. A change to a document
 supersedes the check of its project that is running: that check stops, what it found is dropped, and the project is checked again from
 the texts as they are. A check compiles again only the modules whose own text, or the text of a module they reach, changed, and
-the diagnostics are the same as a fresh `maxon check` of the same texts would print. Each check that covers a version sends one
+the diagnostics are the same as a fresh `maxon check` of the same texts would print. A change on disk, to a project's files or to the
+library's, a file added or removed among them, is noticed at the next change or request that reads it, with no notification needed:
+the session keeps one record of what it has read of the disk (each directory's stamp and entries, each file's stamp and the digest of
+its bytes, never its text), which every project's check shares, and uses a reading only after its stamp, read again within that
+change or request, agrees; a file modified or created less than 2 s before it is read is read again at the next. Each check that covers a version sends one
 `window/logMessage` (`type` 4), `maxon: project check <uri> version <version> <outcome>`, where `<outcome>` is `published` (the
 version the check covers last, its diagnostics published), `unloadable` (a source of the project could not be read, or the walk
 of the project refused its root, so no module of it was loaded; every document of the project shows why at its start) or
@@ -556,7 +560,7 @@ dump, the same lines, follows as on Linux and macOS. Ctrl-C and Ctrl-Break stay 
 | `MAXON_TEST_SCRATCH`, `MAXON_TEST_PROJECT_SCRATCH` | `test` (written, not read) | Set for each test process to its two scratch directories, read through [`TestScratch`](STDLIB_REFERENCE.md#testscratch) |
 | `MAXON_TEST_COMPILER` | `test` (written, not read) | Set for each test process to the executable of the `maxon` that runs the tests, read through [`TestCompiler`](STDLIB_REFERENCE.md#testcompiler): a test that starts the compiler starts the one under test |
 | `MAXON_HASH_SEED`, `MAXON_HASH_TIER` | `interp` and the runners | The interpreter reads them as a compiled program does (below) |
-| `MAXON_LSP_GATES` | `lsp`, once as the session starts | For the language server's tests: a directory of gate files, each holding its work until the file is removed. A file named as the last element of a project's root holds every check of that project before each step of its load, discovery and the read of each module; a file named as a project file's last element followed by `.build` (`app.maxproj.build`) holds the build of each runner of that project file before it starts. Unset or empty, nothing is held |
+| `MAXON_LSP_GATES` | `lsp`, once as the session starts | For the language server's tests: a directory of gate files, each holding its work until the file is removed. A file named as the last element of a project's root holds every check of that project before each step of its load, discovery and the read of each module; a file named as a project file's last element followed by `.build` (`app.maxproj.build`) holds the build of each runner of that project file before it starts; a file named as a directory's last element followed by `.read` (`stdlib.read`) holds every listing and file read of the session's record of the disk at or below a directory of that name, and never a stat. Unset or empty, nothing is held |
 
 **Read by a compiled program at run time:**
 

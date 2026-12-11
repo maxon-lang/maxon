@@ -1,0 +1,44 @@
+let LibraryOnceFirstDirName = "diagnostics-project-library-once-first"
+
+let LibraryOnceSecondDirName = "diagnostics-project-library-once-second"
+
+let LibraryOnceGatesDirName = "diagnostics-project-library-once-gates"
+
+let LibraryOnceMainFileName = "main.maxon"
+
+// The last element of the library's directory, whose reads the gate holds once the first project is checked.
+let LibraryOnceLibraryDirName = "stdlib"
+
+let LibraryOnceSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+test 'project diagnostics: a second project reads nothing of the library again'
+	let first = stagedProjectDiagnosticsRoot(LibraryOnceFirstDirName)
+	harness.writeCorpusFile(first, fileName: LibraryOnceMainFileName, content: LibraryOnceSource)
+	let second = stagedProjectDiagnosticsRoot(LibraryOnceSecondDirName)
+	harness.writeCorpusFile(second, fileName: LibraryOnceMainFileName, content: LibraryOnceSource)
+	let gate = WorkGate.openOnReadsOf(LibraryOnceLibraryDirName, gatesDirName: LibraryOnceGatesDirName)
+	var client = LspClient.start(environment: gate.environment())
+	if let published = try secondPublishedPastTheLibraryGate(client, first: first, second: second, gate: gate) 'answered'
+		client.release()
+		gate.discard()
+		harness.discardStagedDir(first)
+		harness.discardStagedDir(second)
+		try Expect.equal(published.count(), expected: 0, message: "the second project is a clean program, and its check published {published.count()} diagnostics: {projectDiagnosticsRendering(published)}")
+	end 'answered' else (e) 'failed'
+		gate.discard()
+		harness.discardStagedDir(second)
+		abandonedStagedSession(client, staged: first, failure: e, doing: "the second project's check read the library again, which the session's record of the disk holds from the first project's check, so the gate on the library's reads held it")
+	end 'failed'
+end 'project diagnostics: a second project reads nothing of the library again'
+
+// secondPublishedPastTheLibraryGate checks the first project, closes the gate on the library's reads, then opens the second
+// project's document and gives what its check published, which it publishes only where it reads nothing of the library.
+function secondPublishedPastTheLibraryGate(mutates client LspClient, first FilePath, second FilePath, gate WorkGate) returns PublishedDiagnosticArray throws LspClientError
+	let firstUri = fileUriOf(first.join(LibraryOnceMainFileName))
+	let secondUri = fileUriOf(second.join(LibraryOnceMainFileName))
+	try client.openedAtRoot(first, uri: firstUri, content: LibraryOnceSource)
+	_ = try client.awaitPublishedDiagnostics(firstUri)
+	gate.close()
+	let published = try client.publishedOnOpen(secondUri, content: LibraryOnceSource)
+	return published.items.clone()
+end 'secondPublishedPastTheLibraryGate'

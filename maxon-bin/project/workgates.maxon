@@ -1,0 +1,70 @@
+// workGatesVariable names the directory of the work gates (WorkGates).
+let workGatesVariable = "MAXON_LSP_GATES"
+
+// gateStatsPerStep is how many times a held step finds its gate file before it answers held: a held step lasts a while, and
+// the stop is still tested often.
+let gateStatsPerStep = 100 as Count
+
+// WorkGate is a kind of work that a test of the language server holds, by the suffix that ends its gate file's name after a
+// place's last name: a project's check (its root's), a build (the built path's), and the listings and file reads that a view of
+// the disk record makes at or below a directory (the directory's). A stat is never held.
+export union WorkGate
+	check
+	build
+	read
+
+	function suffix() returns String
+		return match self 'gate'
+			check gives ""
+			build gives ".build"
+			read gives ".read"
+		end 'gate'
+	end 'suffix'
+end 'WorkGate'
+
+// WorkGates is where a test of the language server holds its blocking work: the directory that MAXON_LSP_GATES names, read
+// once for a session, in which a gate file holds the work it names while it exists; or none.
+export type WorkGates
+	var directory as Option with String
+
+	export static function none() returns WorkGates
+		return WorkGates{directory: Option.none}
+	end 'none'
+
+	export static function ofEnvironment() returns WorkGates
+		let named = try Process.environmentVariable(workGatesVariable) otherwise return WorkGates.none()
+		if named.isEmpty() then return WorkGates.none()
+		return WorkGates{directory: Option.some(named)}
+	end 'ofEnvironment'
+
+	// holds is whether the gate of the kind gate named for the place name holds its work: the gates' directory holds its file,
+	// and every stat of a bounded run finds it there. The run blocks, and never sleeps or parks.
+	export function holds(gate WorkGate, name String) returns bool
+		var gates as String
+		match directory 'directory'
+			some(named) then gates = named.clone()
+			none then return false
+		end 'directory'
+		let file = try FilePath.from(joinPath(gates, name: "{name}{gate.suffix()}")) otherwise return false
+		if not File.exists(file.clone()) then return false
+		for _ in 0 upto gateStatsPerStep 'stats'
+			if not File.exists(file.clone()) then return false
+		end 'stats'
+		return true
+	end 'holds'
+
+	// awaitReadOf blocks while a read gate of path, or of a directory above it, holds a read of it.
+	function awaitReadOf(path String)
+		if not directory.isSome() then return
+		var place = path.clone()
+		while true 'around'
+			let name = lastComponent(place)
+			while self.holds(WorkGate.read, name: name) 'held'
+				continue 'held'
+			end 'held'
+			let around = parentDir(place)
+			if around == place or around == "." then return
+			place = around
+		end 'around'
+	end 'awaitReadOf'
+end 'WorkGates'

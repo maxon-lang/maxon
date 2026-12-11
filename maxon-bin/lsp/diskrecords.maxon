@@ -1,0 +1,62 @@
+// DiskRecords is the session's record of the disk (project.DiskRecord). It holds the record frozen and replaces it whole when it
+// learns, so every stat, listing, digest and merge of the session runs in it or in a check's own service, never on the session's
+// strand. A check's load reads through a view it takes before each lap and hands back what the lap learned; a question whether a
+// stored check's places moved reads through the view of the session's event that asks it, whose stamps stand for the rest of
+// that event.
+export service DiskRecords
+	var record as frozen with project.DiskRecord
+	var gates as project.WorkGates
+	var eventNumber as Count
+	var eventView as HeldView
+	var moment as Option with Timestamp
+
+	export static function create(consumes gates project.WorkGates) returns Self
+		return Self{record: freeze(project.DiskRecord.new()), gates: gates, eventNumber: 0, eventView: HeldView.none, moment: Option.none}
+	end 'create'
+
+	// at is a record whose every view reads at moment, not at the clock: a test that sets it ahead of the clock settles what it
+	// stages (project.DiskView.at).
+	export static function at(consumes gates project.WorkGates, consumes moment Timestamp) returns Self
+		return Self{record: freeze(project.DiskRecord.new()), gates: gates, eventNumber: 0, eventView: HeldView.none, moment: Option.some(moment)}
+	end 'at'
+
+	// view is a view of the record as it is now, for one lap of a check's load.
+	export function view(mutates self) returns project.DiskView
+		return match moment 'moment'
+			some(fixed) gives project.DiskView.gatedAt(share(record), moment: fixed.clone(), gates: gates.clone())
+			none gives project.DiskView.over(share(record), gates: gates.clone())
+		end 'moment'
+	end 'view'
+
+	// learn merges into the record what a view learned.
+	export function learn(mutates self, consumes learned project.DiskRecord)
+		if learned.count() == 0 then return
+		record = freeze(record.merged(learned))
+	end 'learn'
+
+	// moved is whether a place that kept holds has moved since (project.DiskView.movedSince), read through the view of the
+	// session's event: a second question of the same event reuses what the first read, and a later event reads again.
+	export function moved(mutates self, kept frozen with project.DiskRecord, event Count) returns bool
+		var view = self.viewOf(event)
+		let moved = view.movedSince(kept)
+		let learned = view.learning()
+		eventView = Option.some(view)
+		self.learn(learned)
+		return moved
+	end 'moved'
+
+	// viewOf is the view of the event: the one its first question made, or a new view of the record.
+	function viewOf(mutates self, event Count) returns project.DiskView
+		let held = exchange(eventView, value: HeldView.none)
+		if event == eventNumber 'same'
+			match consumes held 'held'
+				some(view) then return view
+				none then break
+			end 'held'
+		end 'same'
+		eventNumber = event
+		return self.view()
+	end 'viewOf'
+end 'DiskRecords'
+
+typealias HeldView = Option with project.DiskView
