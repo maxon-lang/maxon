@@ -1,0 +1,135 @@
+// A process that a child of a run starts by `runDetached()` ends with the run's tree on Windows, at a deadline of a wait
+// (StreamingSubprocess.wait) and at an `endTree()`: the detach leaves the inner job that holds the child and stays in the run's outer
+// job, which nothing leaves, and whose members are the tree. On Linux and macOS it leads a session of its own, which every walk of a
+// tree leaves, and it outlives both ends until this program ends it. The child is this program run again: it starts the detached
+// process, says its id and reads its input to the end.
+// native-only
+//> the detached process runs: true
+//> the deadline ended the tree: kind=2
+//> after the deadline the detached process: the host's answer: true
+//> the end of the tree: ended
+//> after the end the detached process: the host's answer: true
+
+#if os(Windows)
+	let detachEnds = true
+#else
+	let detachEnds = false
+#endif
+
+let idleMs = 60000 as Milliseconds
+
+// The wait that a process that is to have ended is given.
+let endsWithinMs = 5000 as Count
+
+let deadlineMilliseconds = 300
+
+function selfArguments(mode String) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	arguments.push(mode.clone())
+	return arguments
+end 'selfArguments'
+
+// idle is the detached process: it runs until it is ended.
+function idle() returns ExitCode
+	sleep(idleMs)
+	return 0
+end 'idle'
+
+// keep is the child: it starts the detached process, says its id and reads its input to the end.
+function keep() returns ExitCode
+	let own = try Process.executablePath() otherwise return 2
+	var config = Configuration.create(MxExecutable.path(own))
+	config.arguments = selfArguments("idle")
+	let id = try config.runDetached() otherwise return 3
+	print("{id}\n")
+	var input = Console.stdin()
+	_ = try input.readToEnd() otherwise return 4
+	return 0
+end 'keep'
+
+function child(mode String) returns ExitCode
+	if mode == "idle" then return idle()
+	if mode == "keep" then return keep()
+	return 9
+end 'child'
+
+function spawnKeep() returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: selfArguments("keep"))
+end 'spawnKeep'
+
+// detachedOf is the id that the child said, the first line of its output.
+function detachedOf(mutates streaming StreamingSubprocess) returns Pid throws MxSubprocessError
+	var out = try streaming.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("the child's output could not be read")
+	let text = match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the child did not say an id")
+	return try number as Pid otherwise throw MxSubprocessError.ioFailed("the child said an id that is none")
+end 'detachedOf'
+
+// kindOf is the kind that a wait's deadline gave: 2 for timedOut, 3 for treeNotEnded, and 0 for a wait that did not end by its
+// deadline.
+function kindOf(mutates streaming StreamingSubprocess) returns Count
+	try 'wait'
+		_ = streaming.wait(MxWaitDeadline.within(deadlineMilliseconds))
+		return 0
+	end 'wait' otherwise (e) 'ended'
+		match e 'kind'
+			timeout then return 2
+			treeNotEnded then return 3
+			executableNotFound or
+			spawnFailed or
+			busy or
+			ioFailed or
+			detachRefused or
+			inputTooLarge or
+			statusLost then return 0
+		end 'kind'
+	end 'ended'
+end 'kindOf'
+
+function treeText(found TreeEnd) returns String
+	return match found 'found'
+		ended gives "ended"
+		survived(code) gives "survived {code}"
+		unconfirmed(reason) gives "unconfirmed: {reason}"
+	end 'found'
+end 'treeText'
+
+// endedOrLeft says whether the process of an id has ended, which a tree end that reached it waited for before it returned; one that
+// has not is ended by its own kill, so that nothing outlives the test.
+function endedOrLeft(id Pid) returns bool
+	let handle = try Process.open(id) otherwise return true
+	let ended = try handle.hasEnded() otherwise (e) 'unasked'
+		handle.close()
+		return false
+	end 'unasked'
+	if not ended 'left'
+		try handle.kill() otherwise panic("the detached process that was left refused its kill")
+		_ = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the detached process that was left was not waited for")
+	end 'left'
+	handle.close()
+	return ended
+end 'endedOrLeft'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 then return child(args.get(2))
+	var first = try spawnKeep() otherwise return 1
+	let firstId = try detachedOf(first) otherwise return 1
+	print("the detached process runs: {Process.isAlive(firstId)}\n")
+	print("the deadline ended the tree: kind={kindOf(first)}\n")
+	first.release()
+	print("after the deadline the detached process: the host's answer: {endedOrLeft(firstId) == detachEnds}\n")
+	var second = try spawnKeep() otherwise return 1
+	let secondId = try detachedOf(second) otherwise return 1
+	print("the end of the tree: {treeText(second.endTree())}\n")
+	print("after the end the detached process: the host's answer: {endedOrLeft(secondId) == detachEnds}\n")
+	_ = try second.wait() otherwise 0
+	second.release()
+	return 0
+end 'main'

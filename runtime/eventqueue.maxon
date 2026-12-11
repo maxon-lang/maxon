@@ -119,11 +119,8 @@ let entryKindProcess = 3 as Count
 
 let nanosPerMilli = 1000000 as Count
 
-// The bits of schedTestHoldsOffset, which only a test of the runtime sets: every job message of a process's entry is dropped, as
-// the system may drop any (Windows); a waiter that has published itself in a state word is held there, before it parks, until
-// another thread has delivered an event to it.
-let testDropJobMessages = 1 as Count
-
+// The bit of schedTestHoldsOffset, which only a test of the runtime sets: a waiter that has published itself in a state word is held
+// there, before it parks, until another thread has delivered an event to it.
 let testHoldPublishedWaiter = 2 as Count
 
 // eventRegister registers a handle with the event queue and gives its event entry, or noEntry when the event queue refuses
@@ -701,12 +698,9 @@ end 'tookBreak'
 
 	let overlappedBytes = 32 as Count
 
-	// The values of a job object that holds a process and the tree it starts, and reports to the port each process that joins it:
-	// JobObjectAssociateCompletionPortInformation and JobObjectExtendedLimitInformation, whose JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-	// is 144 bytes with its LimitFlags, 32 bits, at 16; and JOB_OBJECT_LIMIT_BREAKAWAY_OK, which lets a process of the job start one
-	// that leaves it (CREATE_BREAKAWAY_FROM_JOB) and keeps every other child of its processes in it.
-	let jobAssociateCompletionPort = 7 as Count
-
+	// The values of the job objects that hold a process and the tree it starts: JobObjectExtendedLimitInformation, whose
+	// JOBOBJECT_EXTENDED_LIMIT_INFORMATION is 144 bytes with its LimitFlags, 32 bits, at 16; and JOB_OBJECT_LIMIT_BREAKAWAY_OK, which
+	// lets a process of the job start one that leaves it (CREATE_BREAKAWAY_FROM_JOB) and keeps every other child of its processes in it.
 	let jobExtendedLimitInformation = 9 as Count
 
 	let jobRecordBytes = 144 as Count
@@ -715,12 +709,8 @@ end 'tookBreak'
 
 	let jobBreakawayOk = 0x800 as Count
 
-	// JOB_OBJECT_MSG_NEW_PROCESS, whose OVERLAPPED word is the id of a process that the job took in: one a process of the job created
-	// (inside it, not by a breakaway) or the one that was assigned.
-	let jobMessageNewProcess = 6 as Count
-
 	// waitPacketMessage is the IoStatusInformation that every wait packet is tied with, which its completion gives as the
-	// OVERLAPPED_ENTRY's dwNumberOfBytesTransferred, as a job's message gives its id there: no job message's, whose ids start at 1.
+	// OVERLAPPED_ENTRY's dwNumberOfBytesTransferred.
 	let waitPacketMessage = 0 as Count
 
 	// A process's and an open process's exit's entry hold their wait packet where a handle's holds the OVERLAPPED of a read.
@@ -737,11 +727,6 @@ end 'tookBreak'
 	let jobAccountingBytes = 48 as Count
 
 	let jobActiveProcessesOffset = 40 as Count
-
-	// The JOBOBJECT_ASSOCIATE_COMPLETION_PORT: the completion key and the port.
-	let jobPortKeyOffset = 0 as Count
-
-	let jobPortOffset = 8 as Count
 
 	// initEventQueue makes the completion port and finds ntdll's three calls of a wait completion packet (Windows 8's), all of them or
 	// none, which the wait timer and the watch of a process's exit tie to the port.
@@ -870,7 +855,7 @@ end 'tookBreak'
 					list = pollCompleted(__Raw.loadWord(entry, offset: windowsEntryOverlappedOffset), list: list)
 				end 'poll' else 'operation'
 					// The wait timer's expiry ends the wait and names no event: the thread looks at its timers.
-					if key != eventTimerKey then list = eventQueuedForCompletion(scheduler, entry: entry, key: key, list: list)
+					if key != eventTimerKey then list = eventQueuedForCompletion(entry, key: key, list: list)
 				end 'operation'
 			end 'completion'
 			entry = __Raw.wrappingAdd(entry, right: windowsEntryBytes)
@@ -882,19 +867,17 @@ end 'tookBreak'
 	// does: it signals the mode that it completes, and joins the green thread that waits there to the list, which it gives back. A
 	// completion that the entry's kind does not say is its own is left out: the system may hold one for an entry that is free or
 	// that another kind of entry was made of since.
-	function eventQueuedForCompletion(scheduler Count, entry Count, key Count, list Count) returns Count
+	function eventQueuedForCompletion(entry Count, key Count, list Count) returns Count
 		let kind = __Raw.loadAcquire(key, offset: entryKindOffset)
-		let overlapped = __Raw.loadWord(entry, offset: windowsEntryOverlappedOffset)
 		if kind == entryKindProcess or kind == entryKindExit 'watched'
-			// The exit is the wait packet's alone: the system does not promise to deliver a job's messages, so none of them is an
-			// exit. A process's job reports each process that joins it, which its log notes (processMemberNoted).
-			let message = dword(__Raw.loadWord32(entry, offset: windowsEntryTransferredOffset))
-			if message == waitPacketMessage then return eventQueuedInto(key, mode: eventRead, list: list)
-			if kind == entryKindProcess and message == jobMessageNewProcess and (__Raw.loadWord(scheduler, offset: schedTestHoldsOffset) and testDropJobMessages) == 0 'joined'
-				processMemberNoted(key, pid: overlapped)
-			end 'joined'
-			return list
+			// The wait packet is the only completion that such an entry is the key of: no job object reports to the port, and these
+			// entries have a free list of their own (freeListOf).
+			if dword(__Raw.loadWord32(entry, offset: windowsEntryTransferredOffset)) != waitPacketMessage 'foreign'
+				panic("runtime: a process's event entry took a completion that is not its wait packet's")
+			end 'foreign'
+			return eventQueuedInto(key, mode: eventRead, list: list)
 		end 'watched'
+		let overlapped = __Raw.loadWord(entry, offset: windowsEntryOverlappedOffset)
 		if kind == entryKindUser then return eventQueuedInto(key, mode: eventRead, list: list)
 		if kind == entryKindHandle and overlapped == __Raw.wrappingAdd(key, right: entryWriteOverlappedOffset) 'write'
 			return eventQueuedInto(key, mode: eventWrite, list: list)
@@ -1028,90 +1011,19 @@ end 'tookBreak'
 		postCompletion(__Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset), key: entry)
 	end 'eventSignal'
 
-	// The log of a job's entry: the processes that joined the job (JOB_OBJECT_MSG_NEW_PROCESS), each with its id, a creation time and
-	// whether that time is exact. The sweep that ends the job's tree reads it to link a process that left the job to a parent that
-	// has ended, which no list of the processes names. The block is the entry's for good (in the word of its write OVERLAPPED, which
-	// no process's entry uses) and the entry's next job empties it, so the memory is bounded by the most jobs open at once, and each
-	// job's log by joinedSlots: a job that takes in more notes the first joinedSlots only. A slot is taken by an increment of the
-	// count and is read once its id, which is written last, is not 0.
-	let processLogWordOffset = entryWriteOverlappedOffset
-
-	let joinedCountOffset = 0 as Count
-
-	let joinedFirstOffset = 8 as Count
-
-	let joinedPidOffset = 0 as Count
-
-	let joinedCreatedOffset = 8 as Count
-
-	let joinedBoundOffset = 16 as Count
-
-	let joinedBytes = 24 as Count
-
-	let joinedSlots = 512 as Count
-
-	let joinedLogBytes = (joinedFirstOffset + joinedSlots * joinedBytes) as Count
-
-	// joinedSlot is the address of a slot of a job's log.
-	function joinedSlot(log Count, index Count) returns Count
-		return __Raw.wrappingAdd(log, right: headedBytes(joinedFirstOffset, count: index, each: joinedBytes))
-	end 'joinedSlot'
-
-	// processLogOpen gives an entry's log for a new job, made where the entry has none, and empty: the ids of the slots the last job
-	// used are cleared before the count is, so that a slot a late message takes is not read as a past job's.
-	function processLogOpen(entry Count)
-		var log = __Raw.loadWord(entry, offset: processLogWordOffset)
-		if log == 0 'made'
-			log = keep(joinedLogBytes)
-			__Raw.storeWord(entry, offset: processLogWordOffset, value: log)
-			return
-		end 'made'
-		let used = __Raw.loadAcquire(log, offset: joinedCountOffset)
-		for i in 0 upto (used if used < joinedSlots else joinedSlots) 'slots'
-			__Raw.storeWord(joinedSlot(log, index: i), offset: joinedPidOffset, value: 0)
-		end 'slots'
-		__Raw.storeRelease(log, offset: joinedCountOffset, value: 0)
-	end 'processLogOpen'
-
-	// processMemberNoted notes a process that the job of an entry took in, with the creation time that the process gives where the id
-	// names a process that is in the job (one that has ended is, for as long as a handle of it is open). Where it is not (it is gone
-	// already, or another process has the id) the time of the note is noted, marked as an upper bound: the process was created before
-	// it, which the sweep's rule for a child of it reads (joinedMayParent).
-	function processMemberNoted(entry Count, pid Count)
-		let log = __Raw.loadWord(entry, offset: processLogWordOffset)
-		if log == 0 then return
-		let index = __Raw.atomicAdd(log, offset: joinedCountOffset, value: 1)
-		if index >= joinedSlots then return
-		var created = 0 as Count
-		var read = false
-		let process = __Raw.callImport3("OpenProcess", arg1: processQueryLimited, arg2: 0, arg3: pid)
-		if process != 0 'opened'
-			let times = __Raw.frameBuffer(processTimesBytes)
-			read = processInJob(process, job: __Raw.loadWord(entry, offset: entryHandleOffset)) and readProcessTimes(process, times: times)
-			if read then created = __Raw.loadWord(times, offset: 0)
-			closeHandle(process)
-		end 'opened'
-		if not read then _ = __Raw.callImport1("GetSystemTimePreciseAsFileTime", arg1: __Raw.addressOf(created))
-		let slot = joinedSlot(log, index: index)
-		__Raw.storeWord(slot, offset: joinedCreatedOffset, value: created)
-		__Raw.storeWord(slot, offset: joinedBoundOffset, value: unset if read else set)
-		__Raw.storeRelease(slot, offset: joinedPidOffset, value: pid)
-	end 'processMemberNoted'
-
-	// processWatch makes a job object that holds the process and every process it starts (but one that breaks away from it), whose
-	// handle the entry holds, and ties a wait packet to the process's handle (waitPacketTie), or gives noEntry. The entry is reported
-	// ready once the process itself has exited, whatever the rest of the tree does; the job serves the end of the tree and its log.
-	// The packet is tied after the job holds the process, whose start the caller holds until then. Without wait packets the program
-	// stops: a wait that polled instead would be a different wait.
+	// processWatch puts the process in the jobs that hold its tree (jobsNested), the outer of which the entry holds, and ties a wait
+	// packet to the process's handle (waitPacketTie), or gives noEntry. The entry is reported ready once the process itself has exited,
+	// whatever the rest of the tree does; the outer job's members are the tree that its end ends. The packet is tied after the jobs hold
+	// the process, whose start the caller holds until then. Without wait packets the program stops: a wait that polled instead would be
+	// a different wait.
 	function processWatch(scheduler Count, process Count) returns Count
 		if __Raw.loadWord(scheduler, offset: schedWaitCreateOffset) == 0 'missing'
 			panic("waiting for a child process needs ntdll's NtCreateWaitCompletionPacket, NtAssociateWaitCompletionPacket and NtCancelWaitCompletionPacket, which Windows 8 and later has")
 		end 'missing'
-		let job = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
+		let job = jobsNested(process)
 		if job == 0 then return noEntry
 		let entry = entryTake(scheduler, kind: entryKindProcess, handle: job)
-		processLogOpen(entry)
-		if not jobHolds(job, process: process, entry: entry, port: __Raw.loadWord(scheduler, offset: schedEventQueueOffset)) or not waitPacketTie(scheduler, entry: entry, object: process) 'unwatched'
+		if not waitPacketTie(scheduler, entry: entry, object: process) 'unwatched'
 			entryGive(scheduler, entry: entry)
 			closeHandle(job)
 			return noEntry
@@ -1152,22 +1064,33 @@ end 'tookBreak'
 		return taken
 	end 'jobLimitsSet'
 
-	// jobHolds has a job's limits let a process of it start one that leaves it and no other, its notifications go to the port with
-	// the entry as their key, and the process in it, and says whether each took.
-	function jobHolds(job Count, process Count, entry Count, port Count) returns bool
-		var held = jobLimitsSet(job, flags: jobBreakawayOk)
-		if held 'associate'
-			let record = allocUncounted(jobRecordBytes)
-			__Raw.storeWord(record, offset: jobPortKeyOffset, value: entry)
-			__Raw.storeWord(record, offset: jobPortOffset, value: port)
-			held = dword(__Raw.callImport4("SetInformationJobObject", arg1: job, arg2: jobAssociateCompletionPort, arg3: record, arg4: wordBytes + wordBytes)) != 0
-			freeUncounted(record)
-		end 'associate'
-		if held then held = dword(__Raw.callImport2("AssignProcessToJobObject", arg1: job, arg2: process)) != 0
-		return held
-	end 'jobHolds'
+	// jobsNested puts a process in a new job that lets nothing leave it, and then in a new job inside that one that lets a process of it
+	// start one that leaves it, and gives the outer job, or 0 with the handles it made closed. A breakaway from the inner job stops at
+	// the outer one, as Windows climbs a breakaway only up to the first job that forbids it, so the outer job holds every process that
+	// the process starts and theirs, a detach and msys's fork included, whether or not its parent still runs. The inner job's handle
+	// is closed: the job lives while a process is in it, and only the outer one is listed or ended.
+	function jobsNested(process Count) returns Count
+		let outer = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
+		if outer == 0 then return 0
+		if dword(__Raw.callImport2("AssignProcessToJobObject", arg1: outer, arg2: process)) == 0 'unassigned'
+			closeHandle(outer)
+			return 0
+		end 'unassigned'
+		let inner = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
+		if inner == 0 'unmade'
+			closeHandle(outer)
+			return 0
+		end 'unmade'
+		let held = jobLimitsSet(inner, flags: jobBreakawayOk) and dword(__Raw.callImport2("AssignProcessToJobObject", arg1: inner, arg2: process)) != 0
+		closeHandle(inner)
+		if not held 'refused'
+			closeHandle(outer)
+			return 0
+		end 'refused'
+		return outer
+	end 'jobsNested'
 
-	// processWatchClose closes the job object of a process's entry.
+	// processWatchClose closes the outer job object of a process's entry.
 	function processWatchClose(job Count)
 		closeHandle(job)
 	end 'processWatchClose'

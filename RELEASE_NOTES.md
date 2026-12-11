@@ -132,10 +132,13 @@ release's version as its heading when the release is cut.
 - `ProcessTrace.wait` takes the debuggee it waits on as `target TraceWaitTarget`, a union of `process(id)`, any thread of the
   process, and `thread(id)`, that thread alone, in place of `process DebuggeeProcessId`.
   Fix: write `trace.wait(budgetMs, target: TraceWaitTarget.process(id))` for `trace.wait(budgetMs, process: id)`.
-- On Windows a deadline, `endTree()` and `killTree()` no longer end a process the tree started with `runDetached()`, nor what
-  that process starts, as on Linux and macOS. A detached start leads a job object of its own, named `Local\maxon-tree-<pid>`,
-  which every end of a tree leaves.
-  Fix: end it by its id (`Process.open(pid)`, then `kill()` or `killTree()`).
+- On Windows `ProcessHandle.killTree()` no longer ends a process the tree started with `runDetached()`, nor what that process
+  starts, as on Linux and macOS. A detached start leads a job object of its own, named `Local\maxon-tree-<pid>`, which every
+  walk of a tree by parent leaves. A deadline and `StreamingSubprocess.endTree()` of a child still end such a process, as
+  0.6.0's did: it stays in the job object that holds the child's tree, which nothing of the tree leaves. A detach leaves every
+  run of the program that starts it, and outlives that program.
+  Fix: end it by its id (`Process.open(pid)`, then `kill()` or `killTree()`); start a process that is to outlive a run's
+  deadline from a program outside that run.
 - `parseRequestHead` takes the `HeadFields` it reads the field lines into, `mutates fields HeadFields`, after `maxFields`, so a
   caller that parses one request after another reuses their room, as the server's connection does.
   Fix: make one with `var fields = HeadFields.create()` and pass it to each call, `parseRequestHead(bytes, from: 0,
@@ -186,6 +189,16 @@ release's version as its heading when the release is cut.
 - On Windows a wait for a child's exit could wait to its deadline, or after a deadline's kill forever, when the system did not
   deliver the message of the child's job object that said the child had ended, which Windows does not promise to deliver. The
   exit is now read from the child's process handle, which nothing can lose.
+- On Windows a deadline and `StreamingSubprocess.endTree()` could leave running, and still answer that the tree had ended, a
+  process that broke away from the child's job object (a fork of msys's `sh`) through a parent that had ended by then: the end
+  found it only through the job's messages, which Windows does not promise to deliver and which it kept for the job's first 512
+  processes. The child's tree is now what a job object holds that nothing of the tree leaves, and the end ends every process of
+  it.
+- On Windows a tree's end could end a process outside the tree: a deadline or `StreamingSubprocess.endTree()` one whose
+  parent's id had been taken by an unrelated process before the job's message about the tree's process of that id was read,
+  and any of them and `ProcessHandle.killTree()` the child of a process that took the id of a process of the tree that refused
+  to be opened. A child's tree is now its job object's members, and `killTree()` links a child to a process of the tree by its
+  id only while the end holds that id or its list of the processes names that process there.
 
 - A DER length whose octets run out throws `DerError`, an X.509 name whose hex digit is malformed throws
   `X509Malformation`, and the resolver passes on the error of reading an answer's name, where each panicked with an

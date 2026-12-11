@@ -1,0 +1,62 @@
+// The sweep that ends an open process's tree on Windows links a listed process to a member by its parent's id only while that id is
+// the member's: a member with no handle (one whose open was refused) may have ended, and a later process may hold its id, whose
+// children are no part of the tree. The listing here is made by hand, of ids that name no process: a member that no handle pins,
+// created at 100, whose id the listing holds as a process created at 200, does not take that process's child, created at 300; the
+// same member created at 200, which the listing then holds itself, does; and a member that its handle pins, whose id the listing no
+// longer holds (it has ended), takes its child.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> a child of a later holder of an unpinned member's id is linked: false
+//> a child of an unpinned member that the listing holds is linked: true
+//> a child of a pinned member that has ended is linked: true
+
+// Ids that are multiples of four, as Windows gives them, past any that it gives.
+let memberId = 0x7FFFFF00 as Count
+
+let childId = 0x7FFFFF04 as Count
+
+let holderParentId = 0x7FFFFF08 as Count
+
+let memberCreated = 100 as Count
+
+let holderCreated = 200 as Count
+
+let childCreated = 300 as Count
+
+// pinnedMark stands for the handle of a member, which the link asks only whether there is one.
+let pinnedMark = 1 as Count
+
+function main() returns ExitCode
+	print("a child of a later holder of an unpinned member's id is linked: {childLinked(memberCreated, handle: 0, holderListed: true)}\n")
+	print("a child of an unpinned member that the listing holds is linked: {childLinked(holderCreated, handle: 0, holderListed: true)}\n")
+	print("a child of a pinned member that has ended is linked: {childLinked(memberCreated, handle: pinnedMark, holderListed: false)}\n")
+	return 0
+end 'main'
+
+// childLinked sweeps a listing of the child, and of the holder of the member's id where it is listed, from one member, which the
+// sweep found running and holds by a handle or not, and says whether the child was added.
+function childLinked(created Count, handle Count, holderListed bool) returns bool
+	var members = sweepPush(sweepNew(), pid: memberId, created: created)
+	let member = sweepAt(members, index: 0)
+	__Raw.storeWord(member, offset: memberHandleOffset, value: handle)
+	__Raw.storeWord(member, offset: memberStateOffset, value: memberRunning)
+	let table = allocUncounted(entriesBytes(2, each: sweepListedBytes))
+	var count = 0 as Count
+	if holderListed 'holder'
+		listedSet(table, index: count, pid: memberId, parent: holderParentId, created: holderCreated)
+		count = count + 1
+	end 'holder'
+	listedSet(table, index: count, pid: childId, parent: memberId, created: childCreated)
+	count = count + 1
+	members = sweepExtend(members, table: table, count: count)
+	let linked = sweepHas(members, pid: childId)
+	freeUncounted(table)
+	freeUncounted(members)
+	return linked
+end 'childLinked'
+
+function listedSet(table Count, index Count, pid Count, parent Count, created Count)
+	let listed = __Raw.wrappingAdd(table, right: entriesBytes(index, each: sweepListedBytes))
+	__Raw.storeWord(listed, offset: sweepListedPidOffset, value: pid)
+	__Raw.storeWord(listed, offset: sweepListedParentOffset, value: parent)
+	__Raw.storeWord(listed, offset: sweepListedCreatedOffset, value: created)
+end 'listedSet'
