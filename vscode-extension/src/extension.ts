@@ -4,8 +4,6 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import {
-	CloseAction,
-	ErrorHandler,
 	LanguageClient,
 	LanguageClientOptions,
 	RevealOutputChannelOn,
@@ -23,6 +21,7 @@ import {
 	noLanguageServerMessage
 } from './compilerLocator';
 import { claudePluginFlag, ClaudePluginChoice, ClaudePluginName, firstRunnable, InstallMessages, installMessages, installRoot, installRootUnavailable, installedCompilerPath, parsePrintedRoot, printRootFlag } from './installerOptions';
+import { MaxonLanguageClient } from './languageClient';
 import { log, initLogger } from './logger';
 import { RestartCoordinator } from './restartCoordinator';
 import { CompilerExplorerViewProvider } from './compilerExplorerPanel';
@@ -73,7 +72,7 @@ export function getClient(): LanguageClient | undefined {
 
 function workspaceTrustGranted(): void {
 	const client = state?.client;
-	if (client && client.state !== State.Stopped) {
+	if (client && hasServer(client)) {
 		client.sendNotification(WorkspaceTrustNotificationMethod, trustGrantedParams()).catch(
 			error => log(`Could not tell the language server the workspace is trusted: ${error}`)
 		);
@@ -109,11 +108,7 @@ function buildTooltip(): vscode.MarkdownString {
 	md.isTrusted = { enabledCommands: [RestartLanguageServerCommand, ShowLanguageServerOutputCommand] };
 	md.supportThemeIcons = true;
 
-	const stateLabel =
-		lastClientState === State.Running ? '$(check) Running' :
-		lastClientState === State.Starting ? '$(sync~spin) Starting…' :
-		'$(error) Stopped';
-	md.appendMarkdown(`**Maxon Language Server** — ${stateLabel}\n\n`);
+	md.appendMarkdown(`**Maxon Language Server** — ${stateLabel(lastClientState)}\n\n`);
 
 	appendCompiler(md);
 
@@ -128,6 +123,34 @@ function buildTooltip(): vscode.MarkdownString {
 	return md;
 }
 
+function stateLabel(clientState: State): string {
+	switch (clientState) {
+		case State.Running:
+			return '$(check) Running';
+		case State.Starting:
+			return '$(sync~spin) Starting…';
+		case State.Stopped:
+		case State.StartFailed:
+			return '$(error) Stopped';
+		default:
+			throw new Error(`stateLabel: unhandled client state ${clientState}`);
+	}
+}
+
+// A client that is stopped, or whose start failed, has no server to tell anything, and refuses `stop()`.
+function hasServer(client: LanguageClient): boolean {
+	switch (client.state) {
+		case State.Starting:
+		case State.Running:
+			return true;
+		case State.Stopped:
+		case State.StartFailed:
+			return false;
+		default:
+			throw new Error(`hasServer: unhandled client state ${client.state}`);
+	}
+}
+
 function compilerVersionText(client: LanguageClient, clientState: State): string {
 	const reported = client.initializeResult?.serverInfo?.version;
 	if (reported) {
@@ -140,6 +163,7 @@ function compilerVersionText(client: LanguageClient, clientState: State): string
 		case State.Starting:
 			return 'reported once the language server has started';
 		case State.Stopped:
+		case State.StartFailed:
 			return 'unknown (the language server is not running)';
 		default:
 			throw new Error(`compilerVersionText: unhandled client state ${clientState}`);
@@ -219,6 +243,7 @@ function updateStatusBar() {
 			statusBarItem.backgroundColor = undefined;
 			break;
 		case State.Stopped:
+		case State.StartFailed:
 			statusBarItem.text = '$(maxon-logo)';
 			statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.errorBackground');
 			break;
@@ -260,11 +285,12 @@ function disposeClientSubscriptions() {
 	clientSubscriptions = [];
 }
 
-function subscribeToClient(client: LanguageClient) {
+function subscribeToClient(client: MaxonLanguageClient) {
 	disposeClientSubscriptions();
 	loadingProjectRoots.clear();
 	applyClientState(client.state);
 	clientSubscriptions.push(
+		client.onEndedBeforeAnswering(() => reportNoLanguageServer(client)),
 		client.onDidChangeState((e) => applyClientState(e.newState)),
 		client.onNotification(ProjectLoadingNotification, onProjectLoading)
 	);
@@ -344,59 +370,6 @@ function serverOptionsFor(compilerExecutable: string): ServerOptions {
 		command: compilerExecutable,
 		args: [LanguageServerCommand]
 	};
-}
-
-// `revealOutputChannelOn: Never` quiets only the client's ordinary error notifications. A start
-// failure, a crash with no restart left and a failed restart pass `'force'`, which ignores that
-// setting.
-//
-// A server whose connection ends before it answers `initialize` is a compiler without `maxon lsp`:
-// a release before it refuses the command and exits at once. That is told apart by the protocol
-// alone, never by what the compiler printed, and is not restarted.
-//
-// The connection ends in one of two orders, and both must be recorded before `start()` fails. When
-// the server exits before `initialize` is written, the write fails and rejects `initialize` at
-// once: its output's close is reported only after `start()` has failed.
-class MaxonLanguageClient extends LanguageClient {
-	private endedUnanswered = false;
-
-	public override error(message: string, data?: any, _showNotification?: boolean | 'force'): void {
-		super.error(message, data, false);
-	}
-
-	public override createDefaultErrorHandler(maxRestartCount?: number): ErrorHandler {
-		const fallback = super.createDefaultErrorHandler(maxRestartCount);
-		return {
-			error: (error, message, count) => {
-				// A message is passed only for a write that failed.
-				if (message !== undefined) {
-					this.recordEndIfUnanswered();
-				}
-
-				return fallback.error(error, message, count);
-			},
-			closed: () => {
-				if (!this.recordEndIfUnanswered()) {
-					return fallback.closed();
-				}
-
-				return { action: CloseAction.DoNotRestart, handled: true };
-			}
-		};
-	}
-
-	private recordEndIfUnanswered(): boolean {
-		if (this.initializeResult !== undefined) {
-			return false;
-		}
-
-		this.endedUnanswered = true;
-		return true;
-	}
-
-	get endedBeforeAnswering(): boolean {
-		return this.endedUnanswered;
-	}
 }
 
 function createClient(compilerExecutable: string, clientOptions: LanguageClientOptions): MaxonLanguageClient {
@@ -725,9 +698,8 @@ export function restartClient(): Promise<void> {
 	return restarts.request();
 }
 
-// A client whose start failed refuses `stop()`, and has no server left to stop.
 async function stopClient(client: LanguageClient): Promise<void> {
-	if (client.state !== State.Stopped) {
+	if (hasServer(client)) {
 		await client.stop();
 	}
 }
@@ -761,33 +733,28 @@ async function performRestart(): Promise<void> {
 	await startClient(active);
 }
 
-// A start that fails because the compiler has no `maxon lsp` is said once, as a message offering
-// Install, and the server stays stopped: no other compiler is tried in its place.
+// A compiler without `maxon lsp` is said once, as a message offering Install, and the server stays
+// stopped: no other compiler is tried in its place.
+function reportNoLanguageServer(client: MaxonLanguageClient): void {
+	const active = state;
+	if (active?.client !== client) {
+		return;
+	}
+
+	active.serverProblem = noLanguageServerMessage(active.compilerExecutable);
+	updateStatusBar();
+	offerInstallForNoLanguageServer(active.compilerExecutable);
+}
+
 async function startClient(active: ExtensionState): Promise<void> {
 	const client = active.client;
 	active.serverProblem = undefined;
 
-	let failure: unknown;
 	try {
 		await client.start();
 	} catch (error) {
-		failure = error ?? new Error('the client refused to start');
-	}
-
-	// `start()` resolves when the connection closes during it: the client drops the promise it returns.
-	if (failure === undefined && client.state !== State.Running) {
-		failure = new Error(`the client is ${State[client.state]} after starting`);
-	}
-
-	if (failure !== undefined) {
-		if (state === active && active.client === client && client.endedBeforeAnswering) {
-			active.serverProblem = noLanguageServerMessage(active.compilerExecutable);
-			updateStatusBar();
-			offerInstallForNoLanguageServer(active.compilerExecutable);
-		}
-
-		log(`LSP client start failed: ${failure}`);
-		throw failure;
+		log(`LSP client start failed: ${error}`);
+		throw error;
 	}
 
 	log('LSP client started successfully');
@@ -859,7 +826,7 @@ function registerGuarded(feature: string, register: () => void): void {
 }
 
 export async function activate(ctx: vscode.ExtensionContext) {
-	const outputChannel = vscode.window.createOutputChannel('Maxon Language Server');
+	const outputChannel = vscode.window.createOutputChannel('Maxon Language Server', { log: true });
 	initLogger(outputChannel);
 	log('Maxon extension activating...');
 
