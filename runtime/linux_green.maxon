@@ -128,7 +128,7 @@
 
 	// takeEvents takes what is ready, waiting up to delay nanoseconds for something when nothing is, into the thread's block,
 	// and gives the list of the green threads it readied. A user event's eventfd that was readable is read, so it is not
-	// reported again; a handle's event readies a wait to read, to write, or both, an error or a hang-up both.
+	// reported again, and its event is the take's whose read took its count (drainEventfd); a handle's event readies a wait to read, to write, or both, an error or a hang-up both.
 	function takeEvents(context Count, delay Count) returns Count
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		let events = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
@@ -146,13 +146,11 @@
 		for i in 0 upto got 'events'
 			let key = __Raw.loadWord(event, offset: linuxEpollEventDataOffset)
 			if key == eventBreakKey 'break'
-				drainEventfd(context, fd: __Raw.loadWord(scheduler, offset: schedEventBreakOffset))
-				tookBreak(scheduler, delay: delay)
+				if drainEventfd(context, fd: __Raw.loadWord(scheduler, offset: schedEventBreakOffset)) then tookBreak(scheduler, delay: delay)
 			end 'break' else 'entry'
 				let kind = __Raw.loadAcquire(key, offset: entryKindOffset)
 				if kind == entryKindUser 'user'
-					drainEventfd(context, fd: __Raw.loadWord(key, offset: entryHandleOffset))
-					list = eventQueuedInto(key, mode: eventRead, list: list)
+					if drainEventfd(context, fd: __Raw.loadWord(key, offset: entryHandleOffset)) then list = eventQueuedInto(key, mode: eventRead, list: list)
 				end 'user' else if kind == entryKindHandle and not takeOrphan(scheduler, entry: key) 'handle'
 					let mask = __Raw.loadWord32(event, offset: 0)
 					if (mask and (linuxEpollIn or linuxEpollRdhup or linuxEpollHup or linuxEpollErr)) != 0 'readable'
@@ -168,9 +166,11 @@
 		return list
 	end 'takeEvents'
 
-	// drainEventfd reads an eventfd's count to 0, into the thread's block.
-	function drainEventfd(context Count, fd Count)
-		_ = __Raw.syscall3(linuxSysRead, arg1: fd, arg2: __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockClockOffset), arg3: eventfdWordBytes)
+	// drainEventfd reads an eventfd's count to 0, into the thread's block, and says whether it read one. The eventfd is registered
+	// level-triggered, so takes at once may each be told it is readable; only the one whose read takes the count has its event, so
+	// that one signal is one event.
+	function drainEventfd(context Count, fd Count) returns bool
+		return not failed(__Raw.syscall3(linuxSysRead, arg1: fd, arg2: __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockClockOffset), arg3: eventfdWordBytes))
 	end 'drainEventfd'
 
 	// signalEventfd adds 1 to an eventfd's count, which makes it readable.

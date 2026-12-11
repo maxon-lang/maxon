@@ -893,7 +893,10 @@ output is written in place under no lock.
 ## Targets
 
 `--target=<arch>-<os>` (on `build`, `run`, `check`, `test` and the runners `selftest`, `corpus` and `spec-test`; `execute` takes none, as maxon's) names what a compile is for, as maxon spells it: `x64-windows`, a PE
-executable that imports kernel32, or `x64-linux` or `arm64-linux`, a static ELF executable (`ET_EXEC` at maxon's fixed load
+executable that imports kernel32 (the one it makes for a program that runs a child process needs Windows 8 or later, whose ntdll
+has the wait completion packets that the run watches the child's exit with: `NtCreateWaitCompletionPacket`,
+`NtAssociateWaitCompletionPacket` and `NtCancelWaitCompletionPacket`; on a system without them, as Wine can be, the run stops with a
+message that says so), or `x64-linux` or `arm64-linux`, a static ELF executable (`ET_EXEC` at maxon's fixed load
 address, 0x400000, with no interpreter, no dynamic section and no relocation, `EM_X86_64` or `EM_AARCH64`) that calls the kernel
 itself; the one it makes for a program that runs a child process needs Linux 5.3 or later, whose `pidfd_open` the run watches the child's exit with (on a kernel without it the run stops with a message that says so, and never polls instead). A name of no target is refused
 with the list of the targets and exit code 1, as maxon's is. The default is the system the compiler runs on (`hostTarget`, the

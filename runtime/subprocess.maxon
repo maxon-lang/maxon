@@ -1226,20 +1226,9 @@ end 'osRunCommandLine'
 		return dword(__Raw.callImport3("K32GetProcessMemoryInfo", arg1: process, arg2: counters, arg3: windowsProcessMemoryCountersBytes)) != 0
 	end 'readMemoryCounters'
 
-	// childExited is whether the child has exited, which its handle says, and keeps its exit code in the wait then. The job reports
-	// the child's exit (processHasExited), or that it holds no process, a moment before the handle is signalled, and an entry may
-	// hold an event of its last owner: a handle that is not signalled and a job that has reported the child's exit or holds no
-	// process is a child that has exited; any other is one that runs.
+	// childExited is whether the child has exited, which its handle says (exitedNow), and keeps its exit code in the wait then.
 	function childExited(wait Count, child Count) returns bool
-		if dword(__Raw.callImport2("WaitForSingleObject", arg1: child, arg2: 0)) != waitObjectSignalled 'unsignalled'
-			let watch = wordAt(wait, offset: waitProcessOffset)
-			if not processHasExited(watch) and jobActiveProcesses(wordAt(watch, offset: entryHandleOffset)) != 0 'running'
-				return false
-			end 'running'
-			enterBlocking()
-			_ = __Raw.callImport2("WaitForSingleObject", arg1: child, arg2: infinite)
-			exitBlocking()
-		end 'unsignalled'
+		if not exitedNow(wait) then return false
 		var exitCode = 0 as Count
 		_ = __Raw.callImport2("GetExitCodeProcess", arg1: child, arg2: __Raw.addressOf(exitCode))
 		__Raw.storeWord(wait, offset: waitStatusOffset, value: exitCode)

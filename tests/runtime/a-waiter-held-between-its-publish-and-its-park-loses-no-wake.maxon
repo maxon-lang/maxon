@@ -1,0 +1,90 @@
+// A wake that comes between a waiter's publication in an entry's state word and its park is not lost: each round holds the waiter
+// there (testHoldPublishedWaiter) until a green thread of the round has delivered an event to the entry, by a signal that the
+// event queue takes or by a kick, and every wait ends with its event. Every other round's wait has a deadline that the round lets
+// fall due while the waiter is held. A deadline that passes before the waiter publishes itself ends the wait at once, which
+// delivers nothing, and the round is made again; such a wait that ends with an event took one that an earlier round delivered
+// twice.
+//> 1000 held waits each ended with their event, 500 of them past a deadline that fell due while they were held
+
+let heldRounds = 1000 as Count
+
+// heldDeadlineNanos is how far a round's deadline is: long enough that a wait has published itself before it on most rounds.
+let heldDeadlineNanos = 300000 as Count
+
+// The record of a round: its entry, its deadline, whether it kicks rather than signals, and whether its wait has returned.
+let heldEntryOffset = 0 as Count
+
+let heldDeadlineOffset = 8 as Count
+
+let heldKicksOffset = 16 as Count
+
+let heldDoneOffset = 24 as Count
+
+let heldRoundBytes = 32 as Count
+
+// What a round's green thread gives: whether it delivered an event.
+let heldDelivered = 1 as Count
+
+let heldUndelivered = 0 as Count
+
+function main() returns ExitCode
+	__Raw.storeWord(schedulerOf(__Raw.threadContext()), offset: schedTestHoldsOffset, value: testHoldPublishedWaiter)
+	let entry = eventUserNew()
+	let round = alloc(heldRoundBytes)
+	__Raw.storeWord(round, offset: heldEntryOffset, value: entry)
+	var ended = 0 as Count
+	var pastDeadline = 0 as Count
+	var missed = 0 as Count
+	while ended < heldRounds 'rounds'
+		var deadline = eventNoDeadline
+		if ended mod 2 == 1 then deadline = eventDeadline(heldDeadlineNanos)
+		__Raw.storeWord(round, offset: heldDeadlineOffset, value: deadline)
+		__Raw.storeWord(round, offset: heldKicksOffset, value: set if ended mod 4 >= 2 else unset)
+		__Raw.storeRelease(round, offset: heldDoneOffset, value: unset)
+		let deliverer = greenSpawn(__Raw.codeAddress("heldDeliverer"))
+		greenSetArgument(deliverer, index: 0, value: round)
+		greenReady(deliverer)
+		let status = eventWait(entry, mode: eventRead, deadline: deadline)
+		__Raw.storeRelease(round, offset: heldDoneOffset, value: set)
+		if greenAwait(deliverer) == heldDelivered 'delivered'
+			if status != eventReady then panic("held wait {ended} ended with status {status}, not with its event")
+			ended = __Raw.wrappingAdd(ended, right: 1)
+			if deadline != eventNoDeadline then pastDeadline = __Raw.wrappingAdd(pastDeadline, right: 1)
+		end 'delivered' else 'missed'
+			if status != eventExpired then panic("held wait {ended} ended with status {status} before it was published")
+			missed = __Raw.wrappingAdd(missed, right: 1)
+			if missed > heldRounds then panic("the deadline of every round passed before its wait was published")
+		end 'missed'
+	end 'rounds'
+	free(round)
+	eventUserFree(entry)
+	heldWrite("{ended} held waits each ended with their event, {pastDeadline} of them past a deadline that fell due while they were held\n")
+	return 0
+end 'main'
+
+// heldDeliverer delivers the event of its round once the round's waiter has published itself and the round's deadline, if any, has
+// fallen due, and says whether it did: a wait that its deadline ended before it published itself is given none.
+function heldDeliverer(g Count) returns Count
+	let round = greenArgument(g, index: 0)
+	let entry = __Raw.loadWord(round, offset: heldEntryOffset)
+	while __Raw.loadAcquire(entry, offset: eventRead) == eventNobody 'unpublished'
+		if __Raw.loadAcquire(round, offset: heldDoneOffset) == set then return heldUndelivered
+		greenYield()
+	end 'unpublished'
+	let deadline = __Raw.loadWord(round, offset: heldDeadlineOffset)
+	if deadline != eventNoDeadline 'due'
+		while nanotime(__Raw.threadContext()) <= deadline 'early'
+			greenYield()
+		end 'early'
+	end 'due'
+	if __Raw.loadWord(round, offset: heldKicksOffset) == set 'kick'
+		eventKick(entry)
+	end 'kick' else 'signal'
+		eventSignal(entry)
+	end 'signal'
+	return heldDelivered
+end 'heldDeliverer'
+
+function heldWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'heldWrite'

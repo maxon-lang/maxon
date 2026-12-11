@@ -4510,15 +4510,17 @@ so the code at `run` must have released and freed what the behaviour holds by th
   Windows, where it holds the two OVERLAPPEDs, and 64 on Linux and macOS, one cache line: the `entry` rows of `maxon-bin/backend/abi.tsv`; entries are made a
   page of the page heap at a time, so each is aligned to its size and shares no line with a record of another kind), or a process's
   (`eventProcessNew`), ready once a child the caller started has exited: its pidfd (`pidfd_open`, Linux 5.3) registered as a
-  handle on Linux, a kqueue `EVFILT_PROC` with `NOTE_EXIT` on macOS, and on Windows a job object that holds the child alone
-  and posts its "no process left" notification to the completion port, keyed by the entry, or an open process's exit
+  handle on Linux, a kqueue `EVFILT_PROC` with `NOTE_EXIT` on macOS, and on Windows a wait completion packet that ties the
+  child's process handle to the completion port, keyed by the entry, as an open process's exit's does (the child's job object
+  holds its tree, and its messages, whose delivery Windows does not promise, are never the exit; the program stops on a system
+  without wait packets, as it does on a Linux without `pidfd_open`), or an open process's exit
   (`eventExitNew`), one entry for each wait for the end of a process that a program opened, whoever started it: a duplicate of
   the process's pidfd registered as a handle on Linux, a kqueue of its own that holds `EVFILT_PROC` with `NOTE_EXIT` (one filter
   for a pid is all a kqueue holds, so one in the event queue's own kqueue would serve one wait only) and that the event queue's kqueue
   reports readable, on macOS (the entry registers the read filter alone, and its unregister deletes that one filter and no other,
   where a handle's deletes both: `kevent` stops a changelist at its first error; the kqueue reports the exit once, so the entry's
-  wait also reads its kqueue for the event, and a pid whose filter the kqueue refuses has no entry), and on Windows a wait completion packet (`NtCreateWaitCompletionPacket`, the calls the
-  wait timer uses) that ties the process's handle to the completion port, keyed by the entry. A wait
+  wait also reads its kqueue for the event, and a pid whose filter the kqueue refuses has no entry), and on Windows a wait completion packet (`NtCreateWaitCompletionPacket` and its two siblings, found
+  once as the event queue is made, the calls the wait timer uses) that ties the process's handle to the completion port, keyed by the entry. A wait
   (`eventWait`) ends at an event, at its deadline (a timer of the same heap, which a wait whose event came first takes
   off it, so a wait allocates nothing), at an eviction (`eventEvict`, which `eventForget` does before it waits out the
   waits in progress and takes the handle off the event queue) or at its coroutine's cancel; on Windows a wait that ends

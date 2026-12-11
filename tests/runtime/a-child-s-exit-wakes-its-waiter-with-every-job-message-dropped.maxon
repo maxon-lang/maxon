@@ -1,0 +1,99 @@
+// A child's exit wakes the wait for it from the child's process handle, never from its job's messages, which the system does not
+// promise to deliver: with every job message of a process's entry dropped (testDropJobMessages), a child that exits with 3 is
+// waited for with 3, one that a kill ends while a wait is parked on it gives the kill's code, and a wait whose 200 ms deadline ends
+// the child's tree gives the deadline's answer, -2, and returns. Each of the first two waits has a deadline, so a wake that never
+// comes shows as -2.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> own exit: 3
+//> kill: 7
+//> deadline: -2
+
+let dropWaitMillis = 3000 as Count
+
+let dropDeadlineMillis = 200 as Count
+
+let dropKillCode = 7 as Count
+
+// dropParkNanos is how long the kill waits for its waiter to park on the child's exit.
+let dropParkNanos = 100000000 as Count
+
+function main() returns ExitCode
+	__Raw.storeWord(schedulerOf(__Raw.threadContext()), offset: schedTestHoldsOffset, value: testDropJobMessages)
+	dropOwnExit()
+	dropKill()
+	dropDeadline()
+	return 0
+end 'main'
+
+// dropOwnExit waits for a child that exits with 3 at once.
+function dropOwnExit()
+	let child = dropSpawn(dropShellExitThree(), tokens: 4)
+	dropWrite("own exit: {itoa(subprocessWaitExit(child, ms: dropWaitMillis), unsigned: false)}\n")
+	subprocessReleaseHandle(child)
+end 'dropOwnExit'
+
+// dropKill parks a green thread on the exit of a child that would wait for twenty seconds, and ends the child alone with a code of
+// its own once the green thread has had the time to park.
+function dropKill()
+	let child = dropSpawn(dropSleeper(), tokens: 4)
+	let waiter = greenSpawn(__Raw.codeAddress("dropKillWaiter"))
+	greenSetArgument(waiter, index: 0, value: child)
+	greenReady(waiter)
+	greenSleep(dropParkNanos)
+	let record = childHold(child)
+	if record == 0 then panic("the child to kill has no record")
+	let process = wordAt(childWait(record), offset: waitChildOffset)
+	if dword(__Raw.callImport2("TerminateProcess", arg1: process, arg2: dropKillCode)) == 0 then panic("the kill of the child was refused")
+	childDrop(record)
+	dropWrite("kill: {itoa(greenAwait(waiter), unsigned: false)}\n")
+	subprocessReleaseHandle(child)
+end 'dropKill'
+
+function dropKillWaiter(g Count) returns Count
+	return subprocessWaitExit(greenArgument(g, index: 0), ms: dropWaitMillis)
+end 'dropKillWaiter'
+
+// dropDeadline waits 200 ms for a child that would wait for twenty seconds.
+function dropDeadline()
+	let child = dropSpawn(dropSleeper(), tokens: 4)
+	dropWrite("deadline: {itoa(subprocessWaitExit(child, ms: dropDeadlineMillis), unsigned: false)}\n")
+	subprocessReleaseHandle(child)
+end 'dropDeadline'
+
+// dropSpawn starts a blob of tokens as a streaming child, frees the blob and gives the child's handle.
+function dropSpawn(blob Count, tokens Count) returns Count
+	let child = subprocessSpawnStreaming(blob, argc: tokens, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
+	free(collectionData(blob))
+	free(blob)
+	if child == noHandle then panic("a child did not start")
+	return child
+end 'dropSpawn'
+
+function dropShellExitThree() returns Count
+	let blob = bytesNew()
+	dropAppend(blob, text: "cmd.exe")
+	dropAppend(blob, text: "/c")
+	dropAppend(blob, text: "exit")
+	dropAppend(blob, text: "3")
+	return blob
+end 'dropShellExitThree'
+
+function dropSleeper() returns Count
+	let blob = bytesNew()
+	dropAppend(blob, text: "ping")
+	dropAppend(blob, text: "-n")
+	dropAppend(blob, text: "20")
+	dropAppend(blob, text: "127.0.0.1")
+	return blob
+end 'dropSleeper'
+
+// dropAppend adds a text and its NUL to a blob of tokens.
+function dropAppend(blob Count, text String)
+	appendBytesOf(blob, address: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+	let at = collectionExtend(blob, count: 1, elementBytes: byteBytes)
+	__Raw.storeByte(at, offset: 0, value: 0)
+end 'dropAppend'
+
+function dropWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'dropWrite'
