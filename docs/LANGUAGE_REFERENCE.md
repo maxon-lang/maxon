@@ -2015,9 +2015,10 @@ end 'Shape'
   a conforming type the compiler supplies the member to, which for a `type` is its `clone`. The compiler's
   member is the one every call reaches, whatever layer declares the extension and whatever layer declares
   the type. A conformer the compiler supplies nothing to takes the default. To give a `type` a `clone` of its
-  own, declare it in the type's body or in an `extension` of the type. An `enum` or a `union` takes no
-  default from an interface extension, so the `hash` and `equals` of a payload-free enum are always the
-  compiler's.
+  own, declare it in the type's body or in an `extension` of the type. An `enum` and a `union` take the
+  defaults as a `type` does, and the members the compiler supplies them outrank a default of the same
+  name: the `hash` and `equals` of a payload-free enum that declares none of its own, and the
+  `fromName` and `fromRawValue` read on the enum or union's name.
 
 ### Conditional Extensions
 

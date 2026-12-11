@@ -1743,7 +1743,7 @@ end 'Box'
 ```
 
 An extension of an interface (`extension Valued`) adds its methods to every type that implements the interface where the
-extension is seen, but an enum or a union, which takes no default from one as in maxon (`E4006` for a call of one on it), to a type parameter bounded by it and to a value of it. As in Hylo and Swift, each method is generic over
+extension is seen, an enum and a union among them, to a type parameter bounded by it and to a value of it. As in Hylo and Swift, each method is generic over
 the type that implements the interface, which is `Self` inside, and over the interface's associated types, which are the
 conformer's bindings (`Element` in `extension Holder` of `interface Holder uses Element`). Its body is checked once,
 against the interface: it calls what the interface requires and what extensions of it add, on `self` or bare, and names
