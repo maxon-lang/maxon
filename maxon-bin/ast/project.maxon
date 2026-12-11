@@ -43,6 +43,17 @@ export function declKey(ref DeclRef) returns Count
 	return (m shl 32) or (ref.ordinal as Count)
 end 'declKey'
 
+// funcBrandDecl is the typealias that made the function type t a brand (FuncBrand), whose key its origin holds spelled in
+// decimal.
+export function funcBrandDecl(tt TypeSlot, reads TypeTable, t TypeID) returns DeclRef
+	if not funcIsBrand(tt, reads: reads, t: t) then panic("ast: the brand of a function type that is none")
+	var key = 0 as Count
+	for digit in typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).brandKey.toByteArray() 'digits'
+		key = try key * 10 + (digit - 48) as Count otherwise panic("ast: the key of a brand is no number")
+	end 'digits'
+	return declOfKey(key)
+end 'funcBrandDecl'
+
 // declOfKey is the declaration whose key is key (declKey).
 export function declOfKey(key Count) returns DeclRef
 	let module = try ((key shr 32) - 1) as diag.ModuleID otherwise panic("ast: the key {key} is of no module")
@@ -1020,7 +1031,7 @@ export type Project
 	// monitor reads it, as a build given --debugstream does (docs/SUBSET.md, "The debug stream"); every other build writes no code for them.
 	export var debugStream as bool
 	// keepsSpans makes the lowering keep the source position of each instruction, and the backend the lines of the code it
-	// writes, for the debug info that a build with --debug-info writes (ir.IrFunction.spans).
+	// writes, for the debug info that a build writes (ir.IrFunction.spans).
 	export var keepsSpans as bool
 	export var rootModule as diag.ModuleID
 	// library is the root module of the standard library's source when the project holds it (see "Modules" in docs/COMPILER.md). It
@@ -1303,19 +1314,26 @@ export function moduleLinkPath(p Project, modID diag.ModuleID) returns String
 	return path
 end 'moduleLinkPath'
 
-function typeLinkNamesIn(p Project, tt TypeSlot, reads TypeTable, args TypeIDList) returns StringList
+// TypeNaming is what a name of a type is for: the link name, which the code of a type is named and linked by, or the debug key,
+// which the debug info merges the description of a type under (debugTypeKeyIn).
+enum TypeNaming
+	link
+	debug
+end 'TypeNaming'
+
+function typeLinkNamesIn(p Project, tt TypeSlot, reads TypeTable, args TypeIDList, naming TypeNaming) returns StringList
 	var names = StringList.create(0)
 	for i in 0 upto args.count() 'each'
-		names.push(typeLinkNameIn(p, tt: tt, reads: reads, t: args.get(i)))
+		names.push(typeNamedIn(p, tt: tt, reads: reads, t: args.get(i), naming: naming))
 	end 'each'
 	return names
 end 'typeLinkNamesIn'
 
 // nominalLinkName is the link name of a declared type, and of an instance of a generic one.
-function nominalLinkName(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns String
+function nominalLinkName(p Project, tt TypeSlot, reads TypeTable, t TypeID, naming TypeNaming) returns String
 	let origin = typeEntry(tt, reads: reads, t: t).effectiveOrigin()
 	if typeEntry(tt, reads: reads, t: origin).isTuple 'tuple'
-		return "({typeLinkNamesIn(p, tt: tt, reads: reads, args: typeEntry(tt, reads: reads, t: t).typeArgs).joined(separator: ", ")})"
+		return "({typeLinkNamesIn(p, tt: tt, reads: reads, args: typeEntry(tt, reads: reads, t: t).typeArgs, naming: naming).joined(separator: ", ")})"
 	end 'tuple'
 	if not typeEntry(tt, reads: reads, t: origin).hasDecl 'undeclared'
 		panic("the type {typeEntry(tt, reads: reads, t: origin).name} has no declaration, so no module can be named for its code")
@@ -1324,14 +1342,26 @@ function nominalLinkName(p Project, tt TypeSlot, reads TypeTable, t TypeID) retu
 	let base = "{moduleLinkPath(p, modID: declaring)}{linkSeparator}{typeEntry(tt, reads: reads, t: origin).name}"
 	if typeEntry(tt, reads: reads, t: t).typeArgs.count() == 0 then return base
 	if statesCount(tt, reads: reads, t: t) 'counted'
-		return countedSpelling(base, count: "{statedCount(tt, reads: reads, t: t)}", element: typeLinkNameIn(p, tt: tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).typeArgAt(0)))
+		return countedSpelling(base, count: "{statedCount(tt, reads: reads, t: t)}", element: typeNamedIn(p, tt: tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).typeArgAt(0), naming: naming))
 	end 'counted'
-	return instanceSpelling(base, args: typeLinkNamesIn(p, tt: tt, reads: reads, args: typeEntry(tt, reads: reads, t: t).typeArgs))
+	return instanceSpelling(base, args: typeLinkNamesIn(p, tt: tt, reads: reads, args: typeEntry(tt, reads: reads, t: t).typeArgs, naming: naming))
 end 'nominalLinkName'
 
 // typeLinkName is the link name of a type. Two integer aliases of one name are told apart by their ranges, which is all the
 // code for an integer type depends on.
 export function typeLinkNameIn(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns String
+	return typeNamedIn(p, tt: tt, reads: reads, t: t, naming: TypeNaming.link)
+end 'typeLinkNameIn'
+
+// debugTypeKeyIn is the key of the type t that the debug info merges the descriptions of its units' types under: one key for
+// each type a description tells apart, where a link name may be several's. It is the link name, which fixes a value's layout,
+// with a function type's brand, by its module and name, and its capture mark, and an interface's module and type arguments,
+// at every depth; no symbol is named by it.
+export function debugTypeKeyIn(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns String
+	return typeNamedIn(p, tt: tt, reads: reads, t: t, naming: TypeNaming.debug)
+end 'debugTypeKeyIn'
+
+function typeNamedIn(p Project, tt TypeSlot, reads TypeTable, t TypeID, naming TypeNaming) returns String
 	return match typeKind(tt, reads: reads, t: t) 'k'
 		invalid gives typeEntry(tt, reads: reads, t: t).name.clone()
 		primBool gives typeEntry(tt, reads: reads, t: t).name.clone()
@@ -1340,51 +1370,74 @@ export function typeLinkNameIn(p Project, tt TypeSlot, reads TypeTable, t TypeID
 		primCString gives typeEntry(tt, reads: reads, t: t).name.clone()
 		primVoid gives typeEntry(tt, reads: reads, t: t).name.clone()
 		primNever gives typeEntry(tt, reads: reads, t: t).name.clone()
-		typeParam gives typeParamLinkName(p, tt: tt, reads: reads, t: t)
-		interfaceTy gives typeEntry(tt, reads: reads, t: t).name.clone()
+		typeParam gives typeParamLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
+		interfaceTy gives interfaceLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
 		intRange gives intLinkName(tt, reads: reads, t: t)
 		constInt gives "integer constant {typeEntry(tt, reads: reads, t: t).minVal.toString()}"
 		floatRange gives floatLinkName(tt, reads: reads, t: t)
 		constFloat gives "float constant {floatLowBits(tt, reads: reads, t: t)}"
-		record gives nominalLinkName(p, tt: tt, reads: reads, t: t)
-		enumTy gives nominalLinkName(p, tt: tt, reads: reads, t: t)
-		unionTy gives nominalLinkName(p, tt: tt, reads: reads, t: t)
-		builtinArray gives nominalLinkName(p, tt: tt, reads: reads, t: t)
-		builtinSlotKey gives nominalLinkName(p, tt: tt, reads: reads, t: t)
-		builtinLogSink gives nominalLinkName(p, tt: tt, reads: reads, t: t)
-		builtinVector128 gives nominalLinkName(p, tt: tt, reads: reads, t: t)
-		builtinVector256 gives nominalLinkName(p, tt: tt, reads: reads, t: t)
-		builtinFrozen gives nominalLinkName(p, tt: tt, reads: reads, t: t)
-		builtinCursor gives nominalLinkName(p, tt: tt, reads: reads, t: t)
-		builtinView gives nominalLinkName(p, tt: tt, reads: reads, t: t)
-		builtinGroups gives nominalLinkName(p, tt: tt, reads: reads, t: t)
-		builtinPromise gives nominalLinkName(p, tt: tt, reads: reads, t: t)
-		builtinReply gives nominalLinkName(p, tt: tt, reads: reads, t: t)
-		builtinService gives nominalLinkName(p, tt: tt, reads: reads, t: t)
-		builtinOwner gives nominalLinkName(p, tt: tt, reads: reads, t: t)
-		funcTy gives funcTypeLinkName(p, tt: tt, reads: reads, t: t)
+		record gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
+		enumTy gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
+		unionTy gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
+		builtinArray gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
+		builtinSlotKey gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
+		builtinLogSink gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
+		builtinVector128 gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
+		builtinVector256 gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
+		builtinFrozen gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
+		builtinCursor gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
+		builtinView gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
+		builtinGroups gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
+		builtinPromise gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
+		builtinReply gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
+		builtinService gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
+		builtinOwner gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
+		funcTy gives funcTypeLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
 	end 'k'
-end 'typeLinkNameIn'
+end 'typeNamedIn'
 
 // typeParamLinkName is the link name of a type parameter: its name, and for the Self of an extension of a primitive family the
 // family, so that the statics of the extensions of every integer and every float are told apart.
-function typeParamLinkName(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns String
+function typeParamLinkName(p Project, tt TypeSlot, reads TypeTable, t TypeID, naming TypeNaming) returns String
 	let family = typeEntry(tt, reads: reads, t: t).family
 	if family == noType then return typeEntry(tt, reads: reads, t: t).name.clone()
-	return "{typeEntry(tt, reads: reads, t: t).name}{familyLinkMark}{typeLinkNameIn(p, tt: tt, reads: reads, t: family)}"
+	return "{typeEntry(tt, reads: reads, t: t).name}{familyLinkMark}{typeNamedIn(p, tt: tt, reads: reads, t: family, naming: naming)}"
 end 'typeParamLinkName'
 
 let familyLinkMark = " of "
 
-// funcTypeLinkName is the link name of a function type: its conventions, its parameters and its result.
-function funcTypeLinkName(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns String
+// interfaceLinkName is the link name of an interface, its name, which a value of any interface is laid out alike under; its debug
+// key adds its module and its type arguments, which the debug info names it by.
+function interfaceLinkName(p Project, tt TypeSlot, reads TypeTable, t TypeID, naming TypeNaming) returns String
+	let name = typeEntry(tt, reads: reads, t: t).name.clone()
+	return match naming 'naming'
+		link gives name
+		debug gives instanceSpelling("{moduleLinkPath(p, modID: declaringModuleIn(tt, reads: reads, t: t))}{linkSeparator}{name}", args: typeLinkNamesIn(p, tt: tt, reads: reads, args: typeEntry(tt, reads: reads, t: t).typeArgs, naming: naming))
+	end 'naming'
+end 'interfaceLinkName'
+
+// brandLinkMark and capturesLinkMark begin what a function type's debug key adds to its link name.
+let brandLinkMark = " brand "
+
+let capturesLinkMark = " mutates captures"
+
+// funcTypeLinkName is the link name of a function type: its conventions, its parameters and its result. Its debug key adds its
+// brand and whether it mutates what it captures, which its code does not depend on and the debug info names it by.
+function funcTypeLinkName(p Project, tt TypeSlot, reads TypeTable, t TypeID, naming TypeNaming) returns String
 	var b = ByteArray.create(0)
 	b.append("function(".toByteArray())
 	for i in 0 upto funcParamCount(tt, reads: reads, t: t) 'params'
 		if i > 0 then b.append(", ".toByteArray())
-		b.append("{funcParamConv(tt, reads: reads, t: t, index: i).keyword()} {typeLinkNameIn(p, tt: tt, reads: reads, t: funcParamType(tt, reads: reads, t: t, index: i))}".toByteArray())
+		b.append("{funcParamConv(tt, reads: reads, t: t, index: i).keyword()} {typeNamedIn(p, tt: tt, reads: reads, t: funcParamType(tt, reads: reads, t: t, index: i), naming: naming)}".toByteArray())
 	end 'params'
-	b.append(") {typeLinkNameIn(p, tt: tt, reads: reads, t: funcResult(tt, reads: reads, t: t))}".toByteArray())
+	b.append(") {typeNamedIn(p, tt: tt, reads: reads, t: funcResult(tt, reads: reads, t: t), naming: naming)}".toByteArray())
+	if naming == TypeNaming.debug 'debug'
+		if funcIsBrand(tt, reads: reads, t: t) 'brand'
+			let brand = funcBrandDecl(tt, reads: reads, t: t)
+			b.append("{brandLinkMark}{moduleLinkPath(p, modID: brand.module)}{linkSeparator}{typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).name}".toByteArray())
+		end 'brand'
+		if funcMutatesCaptures(tt, reads: reads, t: t) then b.append(capturesLinkMark.toByteArray())
+	end 'debug'
 	return String.from(b)
 end 'funcTypeLinkName'
 
@@ -1431,7 +1484,7 @@ export function funcLinkNameIn(p Project, tt TypeSlot, reads TypeTable, ft FuncS
 	let owner = funcEntry(ft, funcReads: funcReads, f: fid).ownerTy
 	let iface = funcEntry(ft, funcReads: funcReads, f: fid).extendedIface
 	if iface != noType 'ofInterface'
-		let args = typeLinkNamesIn(p, tt: tt, reads: reads, args: funcEntry(ft, funcReads: funcReads, f: fid).typeArgs).joined(separator: ", ")
+		let args = typeLinkNamesIn(p, tt: tt, reads: reads, args: funcEntry(ft, funcReads: funcReads, f: fid).typeArgs, naming: TypeNaming.link).joined(separator: ", ")
 		return "{moduleLinkPath(p, modID: funcEntry(ft, funcReads: funcReads, f: fid).module)}{linkSeparator}{extensionLinkWord} {typeLinkNameIn(p, tt: tt, reads: reads, t: iface)}.{name}[{args}]{witnessSuffix(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)}"
 	end 'ofInterface'
 	if owner != noType 'method'
@@ -1443,7 +1496,7 @@ export function funcLinkNameIn(p Project, tt TypeSlot, reads TypeTable, ft FuncS
 		end 'byArgument'
 		let own = methodOwnArgs(tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)
 		if own.count() > 0 'own'
-			text = "{text}[{typeLinkNamesIn(p, tt: tt, reads: reads, args: own).joined(separator: ", ")}]"
+			text = "{text}[{typeLinkNamesIn(p, tt: tt, reads: reads, args: own, naming: TypeNaming.link).joined(separator: ", ")}]"
 		end 'own'
 		let declaring = funcEntry(ft, funcReads: funcReads, f: fid).module
 		if declaring != declaringModuleIn(tt, reads: reads, t: owner) 'extension'
@@ -1453,7 +1506,7 @@ export function funcLinkNameIn(p Project, tt TypeSlot, reads TypeTable, ft FuncS
 	end 'method'
 	let base = "{moduleLinkPath(p, modID: funcEntry(ft, funcReads: funcReads, f: fid).module)}{linkSeparator}{name}"
 	if funcEntry(ft, funcReads: funcReads, f: fid).typeArgs.count() > 0 'instance'
-		return "{base}[{typeLinkNamesIn(p, tt: tt, reads: reads, args: funcEntry(ft, funcReads: funcReads, f: fid).typeArgs).joined(separator: ", ")}]{witnessSuffix(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)}"
+		return "{base}[{typeLinkNamesIn(p, tt: tt, reads: reads, args: funcEntry(ft, funcReads: funcReads, f: fid).typeArgs, naming: TypeNaming.link).joined(separator: ", ")}]{witnessSuffix(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)}"
 	end 'instance'
 	return base
 end 'funcLinkNameIn'

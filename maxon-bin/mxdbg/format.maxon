@@ -4,9 +4,9 @@
 // not delta-encoded, because a reader binary-searches it. The header's slots are not in the order of the sections: the slots
 // run lines, locals, types, coverage, fields, and the sections lines, types, fields, locals, coverage.
 //
-// minimaxon writes this version's layout whole and fills the sections it describes so far (docs/COMPILER.md, "Debug info"): the header,
+// minimaxon writes this version's layout whole and fills the sections it describes (docs/COMPILER.md, "Debug info"): the header,
 // the files, the functions, the line table, the types and their fields, the locals, the inline sites and their code ranges,
-// and the layout figures. The coverage points, the constant words and the globals are there, each with no record.
+// the constant words, the globals and the layout figures. The coverage points are there with no record.
 
 // MXDBG and three zero bytes, so that the header stays 4- and 8-byte aligned. A reader that does not see them refuses the file.
 let MxdbgMagicByte0 = 77 as Byte
@@ -126,13 +126,23 @@ let MxdbgInlineSiteEntrySize = 28 as Count
 // Disjoint and ascending by codeStart; nesting lives in the site's parent.
 let MxdbgInlineRangeEntrySize = 12 as Count
 
+// A constant word is four bytes of a value the code never holds where a reader could find it: a Constant's that is past the
+// local's figure, or a FoldedAggregate's box, laid out as the box would be, a word of it two constant words, the low first.
 let MxdbgConstEntrySize = 4 as Count
+
+export let MxdbgConstWord = 0 as Count
 
 let MxdbgGlobalEntrySize = 16 as Count
 
+// A global is a word of the runtime a reader reads in the stopped program (ir.rtReadables): its name, where it is from the
+// image's base, and how many bytes it takes.
+export let MxdbgGlobalImageOffset = 8 as Count
+
+export let MxdbgGlobalSlotBytes = 12 as Count
+
 let MxdbgLayoutEntrySize = 12 as Count
 
-let MxdbgLayoutFigure = 8 as Count
+export let MxdbgLayoutFigure = 8 as Count
 
 // MxdbgNoInlineSite is the parent of a site that is in the function's own body; MxdbgNoSourceFile the file of a call that
 // no statement made.
@@ -287,30 +297,45 @@ export let MxdbgNoElementType = 4294967295 as MxdbgIndex
 export let MxdbgTypeFlagSigned = 1 as MxdbgIndex
 
 // Where a local is, maxon's: a displacement from the frame pointer, a register by its number in the target's register file
-// (the general ones, then the vector ones), or nowhere over its code.
-export let MxdbgLocKindStackSlot = 0 as MxdbgIndex
+// (the general ones, then the vector ones), nowhere over its code, a value the figure is (or the constant words from the
+// figure on are, MxdbgLocalFlagConstantWords), or a box the constant words from the figure on are.
+export enum MxdbgLocKind
+	stackSlot
+	register
+	optimizedOut
+	constant
+	foldedAggregate
+end 'MxdbgLocKind'
 
-export let MxdbgLocKindRegister = 1 as MxdbgIndex
+// mxdbgLocKindWord is the word a location kind is written as.
+export function mxdbgLocKindWord(kind MxdbgLocKind) returns MxdbgIndex
+	return match kind 'kind'
+		stackSlot gives 0
+		register gives 1
+		optimizedOut gives 2
+		constant gives 3
+		foldedAggregate gives 4
+	end 'kind'
+end 'mxdbgLocKindWord'
 
-export let MxdbgLocKindOptimizedOut = 2 as MxdbgIndex
-
-export let MxdbgLocKindConstant = 3 as MxdbgIndex
-
-export let MxdbgLocKindFoldedAggregate = 4 as MxdbgIndex
+// mxdbgLocKindOf is the location kind written as the word, or none for a word that is none.
+export function mxdbgLocKindOf(word MxdbgIndex) returns Option with MxdbgLocKind
+	for kind in MxdbgLocKind.allCases 'kinds'
+		if mxdbgLocKindWord(kind) == word then return Option.some(kind)
+	end 'kinds'
+	return Option.none
+end 'mxdbgLocKindOf'
 
 // mxdbgLocKindName is how a dump spells a location kind.
-export function mxdbgLocKindName(kind MxdbgIndex) returns String
-	if kind == MxdbgLocKindStackSlot then return "stack"
-	if kind == MxdbgLocKindRegister then return "register"
-	if kind == MxdbgLocKindOptimizedOut then return "optimized-out"
-	if kind == MxdbgLocKindConstant then return "constant"
-	if kind == MxdbgLocKindFoldedAggregate then return "folded"
-	return "{kind}"
+export function mxdbgLocKindName(kind MxdbgLocKind) returns String
+	return match kind 'kind'
+		stackSlot gives "stack"
+		register gives "register"
+		optimizedOut gives "optimized-out"
+		constant gives "constant"
+		foldedAggregate gives "folded-aggregate"
+	end 'kind'
 end 'mxdbgLocKindName'
-
-function mxdbgLocKindIsKnown(kind MxdbgIndex) returns bool
-	return kind <= MxdbgLocKindFoldedAggregate
-end 'mxdbgLocKindIsKnown'
 
 // A local's flags: indirect, maxon's, says that its location holds an address (of the box of a record, a union or an array,
 // or of the words of a record held in place); secondWord, minimaxon's, that the record is of the second word of a String, the
@@ -322,6 +347,15 @@ export let MxdbgLocalFlagIndirect = 1 as MxdbgIndex
 export let MxdbgLocalFlagSecondWord = 2 as MxdbgIndex
 
 export let MxdbgLocalFlagByRef = 4 as MxdbgIndex
+
+// constantWords, minimaxon's, says that a Constant's value is past its figure, which is then the first of the two constant
+// words that hold it.
+export let MxdbgLocalFlagConstantWords = 8 as MxdbgIndex
+
+// mxdbgHoldsConstantWords is whether a local of the kind word and the flags is held by the constant words from its figure on.
+export function mxdbgHoldsConstantWords(kindWord MxdbgIndex, flags MxdbgIndex) returns bool
+	return kindWord == mxdbgLocKindWord(MxdbgLocKind.foldedAggregate) or (kindWord == mxdbgLocKindWord(MxdbgLocKind.constant) and (flags and MxdbgLocalFlagConstantWords) != 0)
+end 'mxdbgHoldsConstantWords'
 
 export let MxdbgLineCodeOffset = 0 as Count
 
@@ -429,9 +463,15 @@ function mxdbgFigureWord(value MxdbgRecordFigure) returns MxdbgIndex
 	return value as MxdbgIndex
 end 'mxdbgFigureWord'
 
+// mxdbgHalfFigure is the constant word that holds the low or the high half of a word's bits.
+export function mxdbgHalfFigure(bits Count, high bool) returns MxdbgRecordFigure
+	let half = (bits shr wordBits) if high else (bits and lowWordMask)
+	return mxdbgSignedWord(mxdbgWord(half))
+end 'mxdbgHalfFigure'
+
 function mxdbgSignedWord(raw MxdbgIndex) returns MxdbgRecordFigure
 	if raw > MxdbgSignedWordMax 'negative'
-		return try (0 - ((MxdbgWordModulus - (raw as Count)) as MxdbgRecordFigure)) as MxdbgRecordFigure otherwise panic("mxdbg: a figure past 32 bits")
+		return ((raw as FullRangeInt) - (MxdbgWordModulus as FullRangeInt)) as MxdbgRecordFigure
 	end 'negative'
 	return raw as MxdbgRecordFigure
 end 'mxdbgSignedWord'

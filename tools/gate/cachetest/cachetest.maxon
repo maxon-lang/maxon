@@ -12,8 +12,11 @@
 // of it with a module that sorts before the others are built on one cache, the copy with --verify-cache, so that the modules
 // they share, at other places among the compile's modules, are held to the summaries of the first build; and two compiles that
 // differ only in a module's tier (runTiers), or in what its declare does about the program's entry (runEntry), share a cache
-// and are each held to the uncached build. All of it runs on the machine's workers and again on one, each with a cache of its
-// own. The gate's step cache runs it.
+// and are each held to the uncached build. Every build writes debug info, and a build held to another is held to its sidecar
+// too: after an edit that moves only a leaf main inlines, in a project whose edited module compiles again while the modules around
+// it, with the instances of a generic made in their bodies, come from the cache (runMixed), and for locals of three types of one
+// link name (runBrands). All of it runs on the machine's workers and again on one, each with a cache of its own. The gate's step
+// cache runs it.
 
 let testCase = "a-leaf-of-a-named-module-is-inlined"
 
@@ -29,6 +32,20 @@ let leafBefore = "\t\treturn i\n\tend 'inside'"
 let leafAfter = "\t\treturn i + 1\n\tend 'inside'"
 
 let printedBeforeEdit = "7909"
+
+let gaugesModule = "gauges"
+
+// movedLeaf begins a leaf that main inlines, which an edit moves a line down with a comment above it (leafNote), and
+// keptAfterLeaf the comment line that the edit takes out below it, so that the leaves after it, whose IR names the lines of
+// their panics, keep their lines: the leaf's module's public text and its IR stay as they were, and its spans do not.
+let movedLeaf = "export function lengthOf("
+
+let leafNote = "// lengthOf counts the bytes of s.\n"
+
+let keptAfterLeaf = "// weighted is a body, over a leaf's size, and scaled a body that calls it twice, so that a loop that calls scaled is flattened\n"
+
+// sidecarSuffix ends the name of the debug info that a build writes beside its executable.
+let sidecarSuffix = ".mxdbg"
 
 let editsOfMain = 2
 
@@ -129,11 +146,30 @@ type Run
 		return try self.buildIn(uncachedEnv, name: name)
 	end 'uncached'
 
-	// same builds with the cache and fails saying what when the executable is not want.
-	function same(name String, want ByteArray, what String) throws sys.Failure
-		let got = try self.cached(name)
-		if got != want then throw sys.fail(what)
+	// sidecarOf is the debug info that a build writes beside the executable of the build of the name.
+	function sidecarOf(name String) returns String
+		return "{self.exeOf(name)}{sidecarSuffix}"
+	end 'sidecarOf'
+
+	// same builds with the cache and fails saying what when the executable or its debug info is not the build's of the name
+	// other.
+	function same(name String, other String, what String) throws sys.Failure
+		_ = try self.cached(name)
+		try self.alike(name, other: other, what: what)
 	end 'same'
+
+	// heldColdAndWarm builds the project uncached, and then cold and warm with the cache, each held to the uncached build.
+	function heldColdAndWarm() throws sys.Failure
+		_ = try self.uncached(uncachedName)
+		try self.same("cold", other: uncachedName, what: "the cold build differs from the uncached one")
+		try self.same("warm", other: uncachedName, what: "the warm build differs from the uncached one")
+	end 'heldColdAndWarm'
+
+	// alike fails saying what when the executable or the debug info of the build of the name is not the build's of the name other.
+	function alike(name String, other String, what String) throws sys.Failure
+		if (try sys.readBytes(self.exeOf(name))) != (try sys.readBytes(self.exeOf(other))) then throw sys.fail(what)
+		if (try sys.readBytes(self.sidecarOf(name))) != (try sys.readBytes(self.sidecarOf(other))) then throw sys.fail("{what}, in its debug info")
+	end 'alike'
 
 	// heldToUncached builds the project with the cache, over the executable of its previous cached build, and holds it to the
 	// uncached build of the same source: a failed build must leave that executable untouched, its time included, since a
@@ -146,7 +182,7 @@ type Run
 		let previousTime = try modifiedTime(exe)
 		try endedAlike(try self.attempt(env, name: cachedName, flags: noFlags), uncached: uncached, what: what)
 		if uncached.succeeded 'succeeded'
-			if (try sys.readBytes(exe)) != (try sys.readBytes(exeOf(uncachedName))) then throw sys.fail("after {what} the cached build's executable differs from the uncached one")
+			try self.alike(cachedName, other: uncachedName, what: "after {what} the cached build's executable differs from the uncached one")
 			return
 		end 'succeeded'
 		if (try sys.readBytes(exe)) != previous or (try modifiedTime(exe)) != previousTime then throw sys.fail("after {what} the cached build failed, as the uncached one does, and still wrote the executable")
@@ -169,8 +205,23 @@ type Run
 		if not cold.contains(runtimeCompileReport) then throw sys.fail("an uncached build's timings have no \"{runtimeCompileReport}\", so that a warm build has none shows nothing")
 		let warm = try self.built(env, name: "warm-timings", flags: timings)
 		if warm.contains(runtimeCompileReport) then throw sys.fail("a warm build compiled the runtime: its code was not found in the cache under its source's key")
+		if not loweredNothing(warm) then throw sys.fail("a warm build lowered a module, whose unit was not found in the cache: {warm}")
 	end 'runtimeNotCompiled'
 end 'Run'
+
+// loweredStage begins the row of the stage lower in a --timings report, whose milliseconds follow it.
+let loweredStage = "  lower "
+
+let noMilliseconds = " 0.0 "
+
+// loweredNothing is whether a --timings report gives the stage lower no time, as a compile whose every module's unit came from
+// the cache does.
+function loweredNothing(report String) returns bool
+	for line in report.split("\n") 'lines'
+		if line.startsWith(loweredStage) then return line.contains(noMilliseconds)
+	end 'lines'
+	return false
+end 'loweredNothing'
 
 function endedAlike(cached sys.Ran, uncached sys.Ran, what String) throws sys.Failure
 	if cached.ending != uncached.ending or cached.output != uncached.output 'differs'
@@ -197,18 +248,17 @@ type CaseRun implements sys.DirectoryWork
 		if procs != "" then env.upsert(maxProcsVariable.clone(), value: procs.clone())
 		let uncachedEnv = compilers.cacheOffIn(env)
 		let r = Run.make(compiler, root: root, project: project, env: env, uncachedEnv: uncachedEnv)
-		let uncached = try r.uncached("uncached")
-		try r.same("cold", want: uncached, what: "the cold build differs from the uncached one")
-		try r.same("warm", want: uncached, what: "the warm build differs from the uncached one")
+		try r.heldColdAndWarm()
 		try r.runtimeNotCompiled()
-		let leaf = FilePath.joinedSpelling(FilePath.joinedSpelling(project, name: "gauges"), name: "gauges.maxon")
-		let text = try sys.readText(leaf)
-		let edited = text.replaceFirst(leafBefore, with: leafAfter)
-		if edited == text then throw sys.fail("the leaf to edit is not in the test project")
-		try sys.writeText(leaf, text: edited)
-		let editedUncached = try r.uncached("edited-uncached")
-		try r.same("edited", want: editedUncached, what: "after a misprediction the build differs from the uncached one")
-		try r.same("edited-warm", want: editedUncached, what: "the warm build of the edited source differs from the uncached one")
+		// The module that inlines a leaf that moved must not keep the rows of its unit.
+		try Edit.make(moduleFile(gaugesModule), before: movedLeaf, after: "{leafNote}{movedLeaf}").apply(project)
+		try Edit.make(moduleFile(gaugesModule), before: keptAfterLeaf, after: "").apply(project)
+		_ = try r.uncached("moved-uncached")
+		try r.same("moved", other: "moved-uncached", what: "after an inlined leaf moved the build differs from the uncached one")
+		try Edit.make(moduleFile(gaugesModule), before: leafBefore, after: leafAfter).apply(project)
+		_ = try r.uncached("edited-uncached")
+		try r.same("edited", other: "edited-uncached", what: "after a misprediction the build differs from the uncached one")
+		try r.same("edited-warm", other: "edited-uncached", what: "the warm build of the edited source differs from the uncached one")
 		let printed = try sys.capture("", env: sys.noEnvironment(), name: r.exeOf("edited"), args: StringArray.create(0))
 		if printed.trim() == printedBeforeEdit then throw sys.fail("the edited leaf did not change what the program prints")
 		// Two edits of main's body: the first checks the module main names again and keeps its checked state, the second loads that
@@ -218,8 +268,8 @@ type CaseRun implements sys.DirectoryWork
 		for n in 1 upto editsOfMain + 1 'edits'
 			let probe = "\tif total == {firstProbe + n} 'probe'\n\t\tprint(\"probe\")\n\tend 'probe'\n\tprint("
 			try sys.writeText(mainPath, text: mainText.replace("\tprint(", with: probe))
-			let mainUncached = try r.uncached("main{n}-uncached")
-			try r.same("main{n}", want: mainUncached, what: "after edit {n} of main the build differs from the uncached one")
+			_ = try r.uncached("main{n}-uncached")
+			try r.same("main{n}", other: "main{n}-uncached", what: "after edit {n} of main the build differs from the uncached one")
 		end 'edits'
 		if not (try keptCheckedState(selftouch.moduleCacheIn(FilePath.joinedSpelling(root, name: cacheDirectory)))) then throw sys.fail("no checked state was kept")
 		_ = try r.built(r.env, name: "verified", flags: verifyCacheFlags())
@@ -409,6 +459,12 @@ function runEditCases(root String, compiler String, env EnvMap, uncachedEnv EnvM
 	try runEntry(FilePath.joinedSpelling(root, name: entryLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'entry'
 		failures.push("{entryLabel}: {error.text()}")
 	end 'entry'
+	try runMixed(FilePath.joinedSpelling(root, name: mixedLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'mixed'
+		failures.push("{mixedLabel}: {error.text()}")
+	end 'mixed'
+	try runBrands(FilePath.joinedSpelling(root, name: brandsLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'brands'
+		failures.push("{brandsLabel}: {error.text()}")
+	end 'brands'
 	if failures.count() > 0 then throw sys.fail("{failures.count()} cases of edits failed:\n{failures.joined(separator: "\n")}")
 end 'runEditCases'
 
@@ -448,7 +504,8 @@ function runMovedModules(root String, compiler String, env EnvMap, uncachedEnv E
 	try writeModule(second.project, module: earlyModule, text: earlyModuleText)
 	try Edit.make(mainFile, before: "\treturn 0\n", after: "\t_ = {earlyModule}.first()\n\treturn 0\n").apply(second.project)
 	_ = try second.built(second.env, name: cachedName, flags: verifyCacheFlags())
-	if (try sys.readBytes(second.exeOf(cachedName))) != (try second.uncached(uncachedName)) then throw sys.fail("the build with --verify-cache of the project with a module before the others differs from its uncached build")
+	_ = try second.uncached(uncachedName)
+	try second.alike(cachedName, other: uncachedName, what: "the build with --verify-cache of the project with a module before the others differs from its uncached build")
 end 'runMovedModules'
 
 let tiersLabel = "tiers"
@@ -584,3 +641,60 @@ function runEditCase(c EditCase, root String, compiler String, env EnvMap, uncac
 		try r.heldToUncached(step.what)
 	end 'steps'
 end 'runEditCase'
+
+// coldAndWarm builds the project at project, written under root, uncached, then cold and warm on a cache of its own, each held
+// to the uncached build, and gives the run.
+function coldAndWarm(root String, project String, compiler String, env EnvMap, uncachedEnv EnvMap) returns Run throws sys.Failure
+	let r = Run.make(compiler, root: root, project: project, env: cacheUnder(root, env: env), uncachedEnv: uncachedEnv.clone())
+	try r.heldColdAndWarm()
+	return r
+end 'coldAndWarm'
+
+let mixedLabel = "mixed"
+
+let holderModule = "holder"
+
+let workerModule = "worker"
+
+let holderText = "export type Holder uses T\n\texport var value as T\n\texport var count as Count\n\n\texport static function of(consumes value T, count Count) returns Self\n\t\treturn Self\{value: value, count: count\}\n\tend 'of'\nend 'Holder'\n\nexport function hold(consumes value T, count Count) uses T returns Holder with T\n\treturn Holder.of(value, count: count)\nend 'hold'\n"
+
+// workerText makes an instance of holder's generic type in a body, and mixedRootText another, so that each is in no table of
+// a module whose unit the cache holds.
+let workerText = "function note()\n\tprint(\"\")\nend 'note'\n\nexport function work(n Count) returns Count\n\tlet h = holder.hold(\"work\", count: n)\n\tnote()\n\treturn try h.count + h.value.byteLength() otherwise n\nend 'work'\n"
+
+let mixedRootText = "function main() returns ExitCode\n\tlet h = holder.hold(3 as Count, count: 4)\n\tif (try worker.work(h.value) + h.count otherwise 0) != 11 then return 1\n\treturn 0\nend 'main'\n"
+
+// runMixed builds a project whose worker, edited in a body that no other module copies, compiles again while main and holder
+// come from the cache: the debug info must be the uncached build's, the types of the instances made in their bodies included.
+function runMixed(root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
+	let project = FilePath.joinedSpelling(root, name: projectDirectory)
+	try writeModule(project, module: holderModule, text: holderText)
+	try writeModule(project, module: workerModule, text: workerText)
+	try sys.writeText(FilePath.joinedSpelling(project, name: mainFile), text: mixedRootText)
+	try grownLine(moduleFile(workerModule), line: noteLine, copies: uncopiedBodyLines).apply(project)
+	let r = try coldAndWarm(root, project: project, compiler: compiler, env: env, uncachedEnv: uncachedEnv)
+	try Edit.make(moduleFile(workerModule), before: "hold(\"work\"", after: "hold(\"worked\"").apply(project)
+	_ = try r.uncached("edited-uncached")
+	try r.same("edited", other: "edited-uncached", what: "the build with worker compiled again differs from the uncached one")
+end 'runMixed'
+
+let brandsLabel = "brands"
+
+// brandsRootText has a local of each of two brands of one function type's shape and one of the shape itself: three types of
+// one link name, which the debug info names apart.
+let brandsRootText = "typealias Callback = function(Count) returns Count\n\ntypealias Handler = function(Count) returns Count\n\nfunction twice(n Count) returns Count\n\treturn try n + n otherwise 0\nend 'twice'\n\nfunction apply(f Callback, h Handler, n Count) returns Count\n\tlet g = twice\n\treturn try f(n) + h(n) + g(n) otherwise 0\nend 'apply'\n\nfunction main() returns ExitCode\n\tif apply(twice, h: twice, n: 1) != 6 then return 1\n\treturn 0\nend 'main'\n"
+
+let brandsTypeNames = ["] Callback ", "] Handler ", "] fn(Count) returns Count "]
+
+// runBrands builds a project whose locals have three types of one link name, cold and warm, and holds the warm build's debug info
+// to the uncached build's and to naming the three.
+function runBrands(root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
+	let project = FilePath.joinedSpelling(root, name: projectDirectory)
+	try sys.makeDirectories(project)
+	try sys.writeText(FilePath.joinedSpelling(project, name: mainFile), text: brandsRootText)
+	let r = try coldAndWarm(root, project: project, compiler: compiler, env: env, uncachedEnv: uncachedEnv)
+	let types = try sys.capture("", env: sys.noEnvironment(), name: compiler, args: ["debug", "--dump-info", r.exeOf("warm"), "types"])
+	for name in brandsTypeNames 'names'
+		if not types.contains(name) then throw sys.fail("the warm build's debug info names no type \"{name}\": {types}")
+	end 'names'
+end 'runBrands'

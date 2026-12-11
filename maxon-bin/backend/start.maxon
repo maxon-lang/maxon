@@ -15,14 +15,6 @@ let mainAloneSymbol = "rt.mainAlone"
 // The single-thread forms of the scheduler's routines are named in maxon-bin/ir/linkswaps.maxon (ir.schedulerSwaps), which this
 // link's substitutes and the inliner's refusal both read.
 
-let pinDepthSymbol = "g.pinDepth"
-
-// exitCodeSymbol and exitSetSymbol are the code that Process.setExitCode set last in a program without the scheduler, and
-// whether it set one.
-let exitCodeSymbol = "g.exitCode"
-
-let exitSetSymbol = "g.exitSet"
-
 // schedulerChoice is how the link decides whether a program runs the scheduler. The first witness is rt.stackSwitch: running
 // a green thread and leaving one are the only switches of a stack, so a behaviour, a coroutine, a sleep, a yield and an await
 // each reach it, through the runtime's code that starts or parks a green thread, and nothing else does once the scheduler's
@@ -73,11 +65,15 @@ end 'linkOptions'
 // emitStartData reserves the words of Process.setExitCode, of the pins in a program without the scheduler, and of the
 // processor's features that rt.cpuAtStart stores.
 function emitStartData(mutates u CodeUnit, options RuntimeOptions)
-	u.defineData(ir.rtSymbol(ir.Rt.rtCpuFeatures), size: wordBytes)
-	u.defineData(exitCodeSymbol, size: wordBytes)
-	u.defineData(exitSetSymbol, size: wordBytes)
-	u.defineData(pinDepthSymbol, size: wordBytes)
+	for rt in startDataGlobals() 'globals'
+		u.defineData(ir.rtSymbol(rt), size: globalBytes(rt))
+	end 'globals'
 end 'emitStartData'
+
+// startDataGlobals are the globals emitStartData reserves, in the order of the unit's data.
+function startDataGlobals() returns ir.RtList
+	return [ir.Rt.rtCpuFeatures, ir.Rt.rtExitCode, ir.Rt.rtExitSet, ir.Rt.rtPinDepth] as ir.RtList
+end 'startDataGlobals'
 
 // keepDebugStreamNames puts the table of the names of a build given --debugstream in the entry unit's data, as maxon's build
 // carries it, the table a monitor finds in the executable by its magic and resolves a log event's name by
@@ -123,17 +119,17 @@ function emitStartRoutines(mutates u CodeUnit, a ast.TargetArch, calls EntryCall
 	// makes nothing, rt.unbracketed, in any other build and where nothing else reaches the hash state).
 	rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtHashAtStart))
 	rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtMainGreen))
-	rLoadSymbol(u, a: a, dst: rWork, symbol: exitSetSymbol)
+	rLoadSymbol(u, a: a, dst: rWork, symbol: ir.rtSymbol(ir.Rt.rtExitSet))
 	rTest(u, a: a, left: rWork, right: rWork)
 	rBranch(u, a: a, cond: MCond.equal, label: mains)
-	rLoadSymbol(u, a: a, dst: rResult, symbol: exitCodeSymbol)
+	rLoadSymbol(u, a: a, dst: rResult, symbol: ir.rtSymbol(ir.Rt.rtExitCode))
 	u.asm.bind(mains)
 	rLeaveStub(u, a: a)
 	rRet(u, a: a)
 	beginLeafRoutine(u, a: a, symbol: ir.setExitCodeAloneSymbol)
-	rStoreSymbol(u, a: a, symbol: exitCodeSymbol, src: rArg)
+	rStoreSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtExitCode), src: rArg)
 	rMovImm(u, a: a, dst: rWork, imm: 1)
-	rStoreSymbol(u, a: a, symbol: exitSetSymbol, src: rWork)
+	rStoreSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtExitSet), src: rWork)
 	rRet(u, a: a)
 	beginLeafRoutine(u, a: a, symbol: ir.unbracketedSymbol)
 	rRet(u, a: a)
@@ -163,23 +159,23 @@ end 'enterStartStub'
 // emitPinsAlone writes the single-thread forms of the pins, each a section of its own.
 function emitPinsAlone(mutates u CodeUnit, a ast.TargetArch)
 	beginLeafRoutine(u, a: a, symbol: ir.pinAloneSymbol)
-	rLoadSymbol(u, a: a, dst: rWork, symbol: pinDepthSymbol)
+	rLoadSymbol(u, a: a, dst: rWork, symbol: ir.rtSymbol(ir.Rt.rtPinDepth))
 	rAddImm(u, a: a, dst: rWork, imm: 1)
-	rStoreSymbol(u, a: a, symbol: pinDepthSymbol, src: rWork)
+	rStoreSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtPinDepth), src: rWork)
 	rMovImm(u, a: a, dst: rResult, imm: 1)
 	rRet(u, a: a)
 	beginLeafRoutine(u, a: a, symbol: ir.unpinAloneSymbol)
 	let unheld = u.asm.newLabel()
-	rLoadSymbol(u, a: a, dst: rWork, symbol: pinDepthSymbol)
+	rLoadSymbol(u, a: a, dst: rWork, symbol: ir.rtSymbol(ir.Rt.rtPinDepth))
 	rTest(u, a: a, left: rWork, right: rWork)
 	rBranch(u, a: a, cond: MCond.equal, label: unheld)
 	rAddImm(u, a: a, dst: rWork, imm: -1)
-	rStoreSymbol(u, a: a, symbol: pinDepthSymbol, src: rWork)
+	rStoreSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtPinDepth), src: rWork)
 	rRet(u, a: a)
 	u.asm.bind(unheld)
 	rJumpSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtPinUnheld))
 	beginLeafRoutine(u, a: a, symbol: ir.pinDepthAloneSymbol)
-	rLoadSymbol(u, a: a, dst: rResult, symbol: pinDepthSymbol)
+	rLoadSymbol(u, a: a, dst: rResult, symbol: ir.rtSymbol(ir.Rt.rtPinDepth))
 	rRet(u, a: a)
 end 'emitPinsAlone'
 

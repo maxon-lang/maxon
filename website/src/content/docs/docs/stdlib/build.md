@@ -40,7 +40,7 @@ end 'gen_tool'
 | `Build.emitBuildConfig(config BuildConfig)` | — | Write one configuration as a JSON object, every string JSON-escaped; `build`, `buildWithConfig` and `delegate` use it. |
 
 `output` omits the extension; the compiler adds `.exe` on Windows.
-`debugInfo` controls the `<output>.mxdbg` debug sidecar, which is written only with `--debug-info` on the command line.
+`debugInfo` controls the `<output>.mxdbg` debug sidecar, which is written unless `--no-debug-info` is given on the command line.
 
 ## BuildConfig
 

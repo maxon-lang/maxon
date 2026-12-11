@@ -1,8 +1,8 @@
-// The lines of a linked executable's code, which a build with --debug-info describes in its sidecar (docs/COMPILER.md, "Debug info"):
-// the functions the link kept, with where each starts and ends in the code and its frame, and the rows of their units' line
+// The lines of a linked executable's code, which a build that writes debug info describes in its sidecar (docs/COMPILER.md, "Debug
+// info"): the functions the link kept, with where each starts and ends in the code and its frame, the rows of their units' line
 // tables (CodeUnit.lineOffsets) and their locals (CodeUnit.debugLocals) at their places in it, with the inline sites the rows
-// name. Like the map of the code's symbols it
-// observes the layout and changes nothing of it, so the executable is the same with it or without.
+// name and the types the locals have, merged from their units'. Like the map of the code's symbols it observes the layout and
+// changes nothing of it, so the executable is the same with it or without.
 
 // CodeLines are a linked executable's lines: offsets count from the start of its code, which is at textRva from base.
 export type CodeLines
@@ -26,13 +26,21 @@ export type CodeLines
 	export var siteCalls as ir.SpanList
 	// frames are each function's frame, all 0 for one that no frame describes (code that no IR made); locals are the locals
 	// of the functions at their places in the code, a function's after those of the ones before it, and localFunctions the
-	// function of each.
+	// function of each, whose ty is its type's place among types, those of the units' locals merged.
 	export var frames as DebugFrameList
 	export var locals as DebugLocalList
 	export var localFunctions as project.CountList
+	export var types as DebugTypeMerge
+	// constWords are the units' constant words that the locals kept name, which a local's value then indexes.
+	export var constWords as ConstWords
+	// globals are the globals of the runtime a debugger reads (ir.rtReadables) that the executable holds: each's name, where it
+	// is from the image's base, and its bytes.
+	export var globalNames as ast.StringList
+	export var globalOffsets as project.CountList
+	export var globalBytes as project.CountList
 
 	static function new(base Count, textRva Count, codeSize Count, consumes buildId ByteArray) returns CodeLines
-		return CodeLines{base: base, textRva: textRva, codeSize: codeSize, buildId: buildId, functions: ast.StringList.create(0), starts: project.CountList.create(0), ends: project.CountList.create(0), rowOffsets: project.CountList.create(0), rowSpans: ir.SpanList.create(0), origins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), frames: DebugFrameList.create(0), locals: DebugLocalList.create(0), localFunctions: project.CountList.create(0)}
+		return CodeLines{base: base, textRva: textRva, codeSize: codeSize, buildId: buildId, functions: ast.StringList.create(0), starts: project.CountList.create(0), ends: project.CountList.create(0), rowOffsets: project.CountList.create(0), rowSpans: ir.SpanList.create(0), origins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), frames: DebugFrameList.create(0), locals: DebugLocalList.create(0), localFunctions: project.CountList.create(0), types: DebugTypeMerge.new(), constWords: ConstWords.create(0), globalNames: ast.StringList.create(0), globalOffsets: project.CountList.create(0), globalBytes: project.CountList.create(0)}
 	end 'new'
 
 	static function none() returns CodeLines
@@ -78,14 +86,31 @@ export function codeBuildId(code ByteArray) returns ByteArray
 end 'codeBuildId'
 
 // describeLines is the lines of the code that the link laid out: the live sections of every unit, in the order of the code,
-// and the rows of each that fall in one.
-function describeLines(links LinkUnitList, units LinkUnits, code ByteArray, image Image) returns CodeLines
+// and the rows of each that fall in one, with the globals a debugger reads.
+function describeLines(links LinkUnitList, units LinkUnits, code ByteArray, image Image, symbols SymbolIds, defined LinkTargetList, target ast.Target) returns CodeLines
 	var lines = CodeLines.new(image.base, textRva: image.textRva, codeSize: code.count(), buildId: codeBuildId(code))
 	for u in 0 upto links.count() 'units'
 		describeUnit(lines, l: links.get(u), u: units.at(u))
 	end 'units'
+	describeGlobals(lines, links: links, symbols: symbols, defined: defined, image: image, target: target)
 	return lines
 end 'describeLines'
+
+// describeGlobals adds each global a debugger reads that the target's executable defines (definedGlobals), where the link put
+// it: one that no live code refers to is not in the image, as a function the link leaves out has no record.
+function describeGlobals(mutates lines CodeLines, links LinkUnitList, symbols SymbolIds, defined LinkTargetList, image Image, target ast.Target)
+	let held = definedGlobals(target)
+	for rt in ir.rtReadables() 'readables'
+		if not held.contains(rt) then continue 'readables'
+		let at = (try defined.get(lookupSymbol(symbols, symbol: ir.rtSymbol(rt))) otherwise panic("defined: index out of range")).clone()
+		if at.kind != LinkTargetKind.linkData then panic("backend: the runtime's stub defines {ir.rtText(rt)}, which the link holds no data of")
+		let l = try links.get(at.unit) otherwise panic("links: index out of range")
+		if not l.liveDataAt(at.part) then continue 'readables'
+		lines.globalNames.push(ir.rtText(rt))
+		lines.globalOffsets.push(pieceRva(l, piece: at.part, offset: at.offset, image: image))
+		lines.globalBytes.push(globalBytes(rt))
+	end 'readables'
+end 'describeGlobals'
 
 typealias SiteIndexes = Array with ir.Index
 
@@ -97,6 +122,10 @@ function describeUnit(mutates lines CodeLines, l LinkUnit, u CodeUnit)
 	var symbol = 0 as Count
 	var frame = 0 as Count
 	var local = 0 as Count
+	if u.debugTypeRoots.count() > 0 then panic("backend: a unit whose locals' types closeUnitTypes did not describe")
+	var merged = project.CountList.filled(u.debugTypes.count(), value: unmerged)
+	var rebased = table.IntMap.new() as table.IntMap with Count
+	if u.debugTypes.count() > 0 then _ = lines.types.placeOf(u.debugTypes, at: u.debugTypes.voidAt, merged: merged)
 	let sectionCount = l.liveCode.count()
 	for s in 0 upto sectionCount 'sections'
 		let begin = l.sectionAt(s).code
@@ -126,6 +155,8 @@ function describeUnit(mutates lines CodeLines, l LinkUnit, u CodeUnit)
 				var placed = u.debugLocals.get(local).clone()
 				placed.start = placedIn(at, offset: placed.start, begin: begin)
 				placed.stop = placedIn(at, offset: placed.stop, begin: begin)
+				placed.ty = lines.types.placeOf(u.debugTypes, at: placed.ty, merged: merged)
+				if placed.words > 0 then placed.value = keptWords(lines, rebased: rebased, u: u, local: placed)
 				lines.locals.push(placed)
 				lines.localFunctions.push(table.predecessor(lines.functions.count()))
 			end 'kept'
@@ -156,6 +187,23 @@ function describeUnit(mutates lines CodeLines, l LinkUnit, u CodeUnit)
 		end 'live'
 	end 'rows'
 end 'describeUnit'
+
+// keptWords is where the description holds the constant words of u that local names, which the first local of u that names
+// them copies there, as rebased then says for the rest.
+function keptWords(mutates lines CodeLines, mutates rebased table.IntMap with Count, u CodeUnit, local DebugLocal) returns mxdbg.MxdbgRecordFigure
+	let first = try local.value as Count otherwise panic("backend: a local's constant words before the unit's first")
+	var at = lines.constWords.count()
+	var slot as Count
+	if rebased.find(first, slot: slot) 'copied'
+		at = rebased.valueAt(slot)
+	end 'copied' else 'first'
+		for w in first upto try first + local.words otherwise panic("backend: constant words past memory") 'words'
+			lines.constWords.push(try u.debugConstWords.get(w) otherwise panic("backend: a local's constant words past the unit's"))
+		end 'words'
+		rebased.insert(first, value: at)
+	end 'first'
+	return try at as mxdbg.MxdbgRecordFigure otherwise panic("backend: constant words past a figure")
+end 'keptWords'
 
 // useSite marks the unit's site that a site field names used, and the sites its call is in.
 function useSite(mutates siteAt SiteIndexes, u CodeUnit, field Count)

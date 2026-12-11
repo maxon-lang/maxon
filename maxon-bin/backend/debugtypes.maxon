@@ -1,7 +1,7 @@
 // The type table of the debug info (docs/COMPILER.md, "Debug info"), maxon's (maxon-bin/Compiler/Debug/MxdbgTypeTable.maxon): every
-// type a local of the program has, and every type a field, a case or an element of one of them has, closed by a worklist,
-// each by its kind, size, alignment, signedness, fields and element type as minimaxon lays it out, numbered in the order of
-// their names, which is the type id a field or a local names. How a holder keeps a value comes from the layout table alone
+// type a local of the program has, and every type a field, a case or an element of one of them has, closed by a worklist for
+// each unit and merged from the units' by their keys, each by its kind, size, alignment, signedness, fields and element type
+// as minimaxon lays it out, numbered in the order of their names, which is the type id a field or a local names. How a holder keeps a value comes from the layout table alone
 // (ir.holding), matched on every case: a word or two in place; a record, a union and an array the address of a box (ir.recordBoxBytes,
 // a union's first word its case index); a record held in place its fields' words themselves where a field or an element
 // holds it (kind inPlaceStruct, its own entry beside the struct's, which a variable's address of the words is); an enum its
@@ -65,49 +65,186 @@ function isAddress(h ir.Holding) returns bool
 	end 'holding'
 end 'isAddress'
 
-type DebugTypes
-	// By the place each was found at: the type, whether the entry is of it held in place, its name, kind, size, alignment,
-	// flags, whether a variable's word of it is an address, its element's reference and whether it has one, and its fields
-	// from fieldFirst up to the next one's.
-	var keys as ast.TypeIDList
-	var inPlace as BoolList
-	var found as table.IntMap with Count
-	var names as ast.StringList
-	var kinds as Array with mxdbg.MxdbgIndex
-	var sizes as project.CountList
-	var aligns as project.CountList
-	var flags as Array with mxdbg.MxdbgIndex
-	var addresses as BoolList
-	var elements as project.CountList
-	var hasElement as BoolList
-	var fieldFirst as project.CountList
-	var fieldNames as ast.StringList
-	var fieldOffsets as project.CountList
-	var fieldRefs as project.CountList
-	// pending are the references still to describe; order is the places in the order of their names, and idOf the type id of
-	// each place, once sealed.
-	var pending as project.CountList
-	var order as project.CountList
-	var idOf as project.CountList
+// inPlaceKeyMark ends the key of the entry of a type held in place, beside the entry of the type as a variable holds it.
+let inPlaceKeyMark = " in place"
 
-	static function new() returns DebugTypes
-		return DebugTypes{keys: ast.TypeIDList.create(0), inPlace: BoolList.create(0), found: table.IntMap.new(), names: ast.StringList.create(0), kinds: Array.create(0), sizes: project.CountList.create(0), aligns: project.CountList.create(0), flags: Array.create(0), addresses: BoolList.create(0), elements: project.CountList.create(0), hasElement: BoolList.create(0), fieldFirst: project.CountList.create(0), fieldNames: ast.StringList.create(0), fieldOffsets: project.CountList.create(0), fieldRefs: project.CountList.create(0), pending: project.CountList.create(0), order: project.CountList.create(0), idOf: project.CountList.create(0)}
+// severalValuesKey is the key of the entry of noType, which no type's key (ast.debugTypeKeyIn) is.
+let severalValuesKey = "<several values>"
+
+// DebugTypeEntry is a described type: its key, its name, kind, size, alignment and flags, whether a variable's word of it is
+// an address, its element's place where it has one, and where its fields start among its table's.
+export type DebugTypeEntry
+	export var key as String
+	export var name as String
+	export var kind as mxdbg.MxdbgIndex
+	export var size as Count
+	export var align as Count
+	export var flag as mxdbg.MxdbgIndex
+	export var address as bool
+	export var hasElement as bool
+	export var element as Count
+	export var fieldFirst as Count
+
+	export static function make(consumes key String, consumes name String, kind mxdbg.MxdbgIndex, size Count, align Count, flag mxdbg.MxdbgIndex, address bool) returns DebugTypeEntry
+		return DebugTypeEntry{key: key, name: name, kind: kind, size: size, align: align, flag: flag, address: address, hasElement: false, element: 0, fieldFirst: 0}
+	end 'make'
+
+	// describesAlike is whether other gives the type the same name and layout, its element and fields aside.
+	function describesAlike(other DebugTypeEntry) returns bool
+		return name == other.name and kind == other.kind and size == other.size and align == other.align and flag == other.flag and address == other.address and hasElement == other.hasElement
+	end 'describesAlike'
+end 'DebugTypeEntry'
+
+// DebugTypeField is a field of a described type: its name, its offset, and its type's place.
+export type DebugTypeField
+	export var name as String
+	export var offset as Count
+	export var ref as Count
+
+	export static function make(consumes name String, offset Count, ref Count) returns DebugTypeField
+		return DebugTypeField{name: name, offset: offset, ref: ref}
+	end 'make'
+end 'DebugTypeField'
+
+// UnitDebugTypes are described types, each under its key: those a unit's locals have, closed at the unit's emit
+// (closeUnitTypes), and those of an executable's, merged from its units' by their keys (DebugTypeMerge). voidAt is the place
+// of void, which every closed unit's types describe.
+export type UnitDebugTypes
+	export var entries as Array with DebugTypeEntry
+	export var fields as Array with DebugTypeField
+	export var voidAt as Count
+
+	export static function new() returns UnitDebugTypes
+		return UnitDebugTypes{entries: Array.create(0), fields: Array.create(0), voidAt: 0}
 	end 'new'
 
-	// close describes the type of a variable and every type it refers to.
-	function close(mutates self, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID)
-		self.closeRef(p, ms: ms, ref: refOf(t, inPlace: false))
-	end 'close'
+	export function count() returns Count
+		return entries.count()
+	end 'count'
+
+	// add adds entry, whose fields are the ones added after it, and gives its place.
+	export function add(mutates self, consumes entry DebugTypeEntry) returns Count
+		var placed = entry
+		placed.fieldFirst = fields.count()
+		entries.push(placed)
+		return table.predecessor(entries.count())
+	end 'add'
+
+	export function setElement(mutates self, at Count, ref Count)
+		(try entries.get(at) otherwise panic("UnitDebugTypes.entries: an index past the end")).hasElement = true
+		(try entries.get(at) otherwise panic("UnitDebugTypes.entries: an index past the end")).element = ref
+	end 'setElement'
+
+	export function entryAt(at Count) returns borrowed DebugTypeEntry
+		return try entries.get(at) otherwise panic("UnitDebugTypes.entries: an index past the end")
+	end 'entryAt'
+
+	export function fieldAt(at Count) returns borrowed DebugTypeField
+		return try fields.get(at) otherwise panic("UnitDebugTypes.fields: an index past the end")
+	end 'fieldAt'
+
+	// fieldEnd is where the fields of the entry at at end.
+	export function fieldEnd(at Count) returns Count
+		if table.successor(at) < entries.count() then return self.entryAt(table.successor(at)).fieldFirst
+		return fields.count()
+	end 'fieldEnd'
+
+	// writeInto adds the entries and their fields to w in the order of their names, the order of their places among entries of
+	// one name, and gives the type id that order gives each entry, by place.
+	export function writeInto(mutates w mxdbg.MxdbgWriter) returns project.CountList
+		var order = project.CountList.create(0)
+		for i in 0 upto entries.count() 'places'
+			order.push(i)
+		end 'places'
+		var scratch = project.CountList.filled(order.count(), value: 0)
+		sortByName(order, scratch: scratch, entries: entries, from: 0, to: order.count())
+		var ids = project.CountList.filled(entries.count(), value: 0)
+		for id in 0 upto order.count() 'ids'
+			try ids.set(order.get(id), value: id) otherwise panic("ids: index out of range")
+		end 'ids'
+		for at in order 'types'
+			let entry = self.entryAt(at)
+			var element = mxdbg.MxdbgNoElementType
+			if entry.hasElement then element = idOf(ids, at: entry.element)
+			w.addType(entry.name, kind: entry.kind, size: mxdbg.mxdbgWord(entry.size), align: mxdbg.mxdbgWord(entry.align), elementTypeId: element, flags: entry.flag)
+			for f in entry.fieldFirst upto self.fieldEnd(at) 'fields'
+				w.addField(self.fieldAt(f).name, offset: mxdbg.mxdbgWord(self.fieldAt(f).offset), typeId: idOf(ids, at: self.fieldAt(f).ref))
+			end 'fields'
+		end 'types'
+		return ids
+	end 'writeInto'
+end 'UnitDebugTypes'
+
+// idOf is the type id of the entry at at, which ids gives by place.
+export function idOf(ids project.CountList, at Count) returns mxdbg.MxdbgIndex
+	return mxdbg.mxdbgWord(try ids.get(at) otherwise panic("backend: the debug info names a type it did not describe"))
+end 'idOf'
+
+// closeUnitTypes describes the types the locals of u name (CodeUnit.debugTypeOf), and every type they refer to, in p's tables as
+// the task of u's module, ms, holds them, which hold every type its code names: a unit the build cache keeps is read in
+// compiles whose tables lack the types its module made in bodies, and holds no handle. A root keeps its place, which the locals
+// name.
+export function closeUnitTypes(p ast.Project, mutates ms ast.ModuleState, mutates u CodeUnit)
+	if not p.keepsSpans then return
+	foldConstantTypes(p, ms: ms, u: u)
+	var types = DebugTypes.new()
+	for t in u.debugTypeRoots 'roots'
+		types.describeRoot(p, ms: ms, ref: refOf(t, inPlace: false))
+	end 'roots'
+	let void = refOf(p.builtins.voidTy, inPlace: false)
+	types.closeRef(p, ms: ms, ref: void)
+	u.debugTypes = types.finish(void)
+	u.debugTypeRoots.clear()
+	u.debugRootAt = table.IntMap.new()
+end 'closeUnitTypes'
+
+// DebugTypes is the closing of a unit's types: its entries, the place of each reference described, and the references still
+// to describe. An entry's element and fields name references until finish places them.
+type DebugTypes
+	var described as UnitDebugTypes
+	var found as table.IntMap with Count
+	var pending as project.CountList
+
+	static function new() returns DebugTypes
+		return DebugTypes{described: UnitDebugTypes.new(), found: table.IntMap.new(), pending: project.CountList.create(0)}
+	end 'new'
+
+	// describeRoot describes ref, which takes the next place, and leaves the references it refers to pending.
+	function describeRoot(mutates self, p ast.Project, mutates ms ast.ModuleState, ref Count)
+		if found.has(ref) then panic("backend: a unit names a type of its locals twice")
+		self.describe(p, ms: ms, ref: ref)
+	end 'describeRoot'
 
 	function closeRef(mutates self, p ast.Project, mutates ms ast.ModuleState, ref Count)
-		if found.has(ref) then return
-		pending.push(ref)
+		if not found.has(ref) then pending.push(ref)
+		self.close(p, ms: ms)
+	end 'closeRef'
+
+	// close describes every reference pending and those they refer to.
+	function close(mutates self, p ast.Project, mutates ms ast.ModuleState)
 		while pending.count() > 0 'work'
 			let next = pending.pop()
 			if found.has(next) then continue 'work'
 			self.describe(p, ms: ms, ref: next)
 		end 'work'
-	end 'closeRef'
+	end 'close'
+
+	// finish is the entries with their elements and fields placed, and voidRef's place.
+	function finish(mutates self, voidRef Count) returns UnitDebugTypes
+		for i in 0 upto described.entries.count() 'elements'
+			let entry = described.entryAt(i)
+			if entry.hasElement then described.setElement(i, ref: self.placeOf(entry.element))
+		end 'elements'
+		for i in 0 upto described.fields.count() 'fields'
+			described.fields.get(i).ref = self.placeOf(described.fields.get(i).ref)
+		end 'fields'
+		described.voidAt = self.placeOf(voidRef)
+		return exchange(described, value: UnitDebugTypes.new())
+	end 'finish'
+
+	function placeOf(ref Count) returns Count
+		return found.expect(ref, what: "backend: the debug info names a type it did not describe")
+	end 'placeOf'
 
 	// begin starts the entry of the reference ref, which describe then completes; a variable's word of the type is an address
 	// where ir.holding says so.
@@ -117,31 +254,19 @@ type DebugTypes
 		if not isInPlaceRef(ref) and t != ast.noType 'variable'
 			address = isAddress(ir.holding(ms.types, reads: p.types, b: p.builtins, t: t, holder: ir.Holder.inVariable))
 		end 'variable'
-		found.insert(ref, value: keys.count())
-		keys.push(t)
-		inPlace.push(isInPlaceRef(ref))
-		names.push(name)
-		kinds.push(kind)
-		sizes.push(size)
-		aligns.push(align)
-		flags.push(flag)
-		addresses.push(address)
-		elements.push(0)
-		hasElement.push(false)
-		fieldFirst.push(fieldNames.count())
+		var key = severalValuesKey
+		if t != ast.noType then key = ast.debugTypeKeyIn(p, tt: ms.types, reads: p.types, t: t)
+		if isInPlaceRef(ref) then key = "{key}{inPlaceKeyMark}"
+		found.insert(ref, value: described.add(DebugTypeEntry.make(key, name: name, kind: kind, size: size, align: align, flag: flag, address: address)))
 	end 'begin'
 
 	function addField(mutates self, consumes name String, offset Count, ref Count)
-		fieldNames.push(name)
-		fieldOffsets.push(offset)
-		fieldRefs.push(ref)
+		described.fields.push(DebugTypeField.make(name, offset: offset, ref: ref))
 		if not found.has(ref) then pending.push(ref)
 	end 'addField'
 
 	function setElement(mutates self, ref Count)
-		let last = table.predecessor(keys.count())
-		try elements.set(last, value: ref) otherwise panic("elements: index out of range")
-		try hasElement.set(last, value: true) otherwise panic("hasElement: index out of range")
+		described.setElement(table.predecessor(described.count()), ref: ref)
 		if not found.has(ref) then pending.push(ref)
 	end 'setElement'
 
@@ -257,64 +382,101 @@ type DebugTypes
 			self.addField(ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(c).name.clone(), offset: caseWord(p, ms: ms, t: t, kind: kind, caseIndex: c), ref: try payloads.get(c) otherwise panic("payloads: index out of range"))
 		end 'fields'
 	end 'describeCases'
-
-	// seal numbers the types in the order of their names, the order they were found in among types of one name.
-	function seal(mutates self)
-		order.clear()
-		for i in 0 upto keys.count() 'places'
-			order.push(i)
-		end 'places'
-		var scratch = project.CountList.filled(order.count(), value: 0)
-		sortByName(order, scratch: scratch, names: names, from: 0, to: order.count())
-		idOf = project.CountList.filled(keys.count(), value: 0)
-		for id in 0 upto order.count() 'ids'
-			try idOf.set(order.get(id), value: id) otherwise panic("idOf: index out of range")
-		end 'ids'
-	end 'seal'
-
-	// idOfRef is the type id of the entry ref, which closeRef has described.
-	function idOfRef(ref Count) returns mxdbg.MxdbgIndex
-		let place = try found.get(ref) otherwise panic("backend: the debug info names a type it did not describe")
-		return mxdbg.mxdbgWord(try idOf.get(place) otherwise panic("idOf: index out of range"))
-	end 'idOfRef'
-
-	// idOfType is the type id of t as a variable holds it, which close has described.
-	function idOfType(t ast.TypeID) returns mxdbg.MxdbgIndex
-		return self.idOfRef(refOf(t, inPlace: false))
-	end 'idOfType'
-
-	// isAddressOfType is whether the word a variable of the type t holds is an address (ir.holding), which close has described.
-	function isAddressOfType(t ast.TypeID) returns bool
-		let place = try found.get(refOf(t, inPlace: false)) otherwise panic("backend: the debug info names a type it did not describe")
-		return try addresses.get(place) otherwise panic("addresses: index out of range")
-	end 'isAddressOfType'
-
-	// writeInto adds the sealed types and their fields to w, in the order of their ids.
-	function writeInto(mutates w mxdbg.MxdbgWriter)
-		for id in 0 upto order.count() 'types'
-			let at = order.get(id)
-			var element = mxdbg.MxdbgNoElementType
-			if (try hasElement.get(at) otherwise panic("hasElement: index out of range")) then element = self.idOfRef(try elements.get(at) otherwise panic("elements: index out of range"))
-			w.addType(try names.get(at) otherwise panic("names: index out of range"), kind: try kinds.get(at) otherwise panic("kinds: index out of range"), size: mxdbg.mxdbgWord(try sizes.get(at) otherwise panic("sizes: index out of range")), align: mxdbg.mxdbgWord(try aligns.get(at) otherwise panic("aligns: index out of range")), elementTypeId: element, flags: try flags.get(at) otherwise panic("flags: index out of range"))
-			var stop = fieldNames.count()
-			if table.successor(at) < fieldFirst.count() then stop = try fieldFirst.get(table.successor(at)) otherwise panic("fieldFirst: index out of range")
-			for f in (try fieldFirst.get(at) otherwise panic("fieldFirst: index out of range")) upto stop 'fields'
-				w.addField(try fieldNames.get(f) otherwise panic("fieldNames: index out of range"), offset: mxdbg.mxdbgWord(try fieldOffsets.get(f) otherwise panic("fieldOffsets: index out of range")), typeId: self.idOfRef(try fieldRefs.get(f) otherwise panic("fieldRefs: index out of range")))
-			end 'fields'
-		end 'types'
-	end 'writeInto'
 end 'DebugTypes'
 
-// sortByName sorts the places from up to to of order by their names, stably, through scratch: a merge sort.
-function sortByName(mutates order project.CountList, mutates scratch project.CountList, names ast.StringList, from Count, to Count)
+// DebugTypeMerge is the types of an executable's debug info, merged from those of its units under their keys
+// (ast.debugTypeKeyIn), which more than one unit may describe a type under: by key, its place, and by place and by field, the
+// keys of its element and of its fields' types, which a duplicate is held to.
+export type DebugTypeMerge
+	export var types as UnitDebugTypes
+	var byKey as table.StringMap with Count
+	var elementKeys as ast.StringList
+	var fieldKeys as ast.StringList
+	// pending are the places among the unit being merged of the entries added whose element and fields are still to place.
+	var pending as project.CountList
+
+	export static function new() returns DebugTypeMerge
+		return DebugTypeMerge{types: UnitDebugTypes.new(), byKey: table.StringMap.new(), elementKeys: ast.StringList.create(0), fieldKeys: ast.StringList.create(0), pending: project.CountList.create(0)}
+	end 'new'
+
+	// placeOf is the place of the entry of u's at at, and of every entry it refers to, merged where merged tells it by u's place
+	// (unmerged before): added where its key is new, and held to the entry already under it otherwise.
+	export function placeOf(mutates self, u UnitDebugTypes, at Count, mutates merged project.CountList) returns Count
+		let place = self.claim(u, at: at, merged: merged)
+		while pending.count() > 0 'refs'
+			let next = pending.pop()
+			let own = try merged.get(next) otherwise panic("merged: index out of range")
+			if u.entryAt(next).hasElement 'element'
+				let element = self.claim(u, at: u.entryAt(next).element, merged: merged)
+				types.setElement(own, ref: element)
+			end 'element'
+			var g = types.entryAt(own).fieldFirst
+			for f in u.entryAt(next).fieldFirst upto u.fieldEnd(next) 'fields'
+				let ref = self.claim(u, at: u.fieldAt(f).ref, merged: merged)
+				(try types.fields.get(g) otherwise panic("UnitDebugTypes.fields: an index past the end")).ref = ref
+				g = table.successor(g)
+			end 'fields'
+		end 'refs'
+		return place
+	end 'placeOf'
+
+	// claim is the place of the entry of u's at at: one merged already, the entry under its key, which it must describe as u's
+	// does, or a new one, whose element and fields are left pending.
+	function claim(mutates self, u UnitDebugTypes, at Count, mutates merged project.CountList) returns Count
+		let known = try merged.get(at) otherwise panic("merged: index out of range")
+		if known != unmerged then return known
+		let entry = u.entryAt(at)
+		var slot as Count
+		if byKey.find(entry.key, slot: slot) 'known'
+			let place = byKey.valueAt(slot)
+			self.holdTo(u, at: at, place: place)
+			try merged.set(at, value: place) otherwise panic("merged: index out of range")
+			return place
+		end 'known'
+		let place = types.add(entry.clone())
+		byKey.insert(entry.key.clone(), value: place)
+		elementKeys.push(u.entryAt(entry.element).key.clone() if entry.hasElement else "")
+		for f in entry.fieldFirst upto u.fieldEnd(at) 'fields'
+			types.fields.push(DebugTypeField.make(u.fieldAt(f).name.clone(), offset: u.fieldAt(f).offset, ref: 0))
+			fieldKeys.push(u.entryAt(u.fieldAt(f).ref).key.clone())
+		end 'fields'
+		try merged.set(at, value: place) otherwise panic("merged: index out of range")
+		pending.push(at)
+		return place
+	end 'claim'
+
+	// holdTo panics where u's entry at at describes its type otherwise than the entry at place, of the same key: a key names one
+	// layout and one name, so two descriptions of it are a fault of the compiler.
+	function holdTo(u UnitDebugTypes, at Count, place Count)
+		let entry = u.entryAt(at)
+		var same = entry.describesAlike(types.entryAt(place))
+		if same and entry.hasElement then same = u.entryAt(entry.element).key == (try elementKeys.get(place) otherwise panic("elementKeys: index out of range"))
+		let count = try u.fieldEnd(at) - entry.fieldFirst otherwise panic("backend: fields that end before they start")
+		let first = types.entryAt(place).fieldFirst
+		if same and count != (try types.fieldEnd(place) - first otherwise panic("backend: fields that end before they start")) then same = false
+		for i in 0 upto count 'fields'
+			if not same then break 'fields'
+			let mine = u.fieldAt(try entry.fieldFirst + i otherwise panic("backend: a field past memory"))
+			let g = try first + i otherwise panic("backend: a field past memory")
+			same = mine.name == types.fieldAt(g).name and mine.offset == types.fieldAt(g).offset and u.entryAt(mine.ref).key == (try fieldKeys.get(g) otherwise panic("fieldKeys: index out of range"))
+		end 'fields'
+		if not same then panic("backend: the debug info describes the type of the key {entry.key} in two ways, as {entry.name} and as {types.entryAt(place).name}")
+	end 'holdTo'
+end 'DebugTypeMerge'
+
+// unmerged is a place of a unit's types that no merge has placed yet (DebugTypeMerge.placeOf).
+export let unmerged = 18446744073709551615 as Count
+
+// sortByName sorts the places from up to to of order by the names of their entries, stably, through scratch: a merge sort.
+function sortByName(mutates order project.CountList, mutates scratch project.CountList, entries Array with DebugTypeEntry, from Count, to Count)
 	if from >= to or table.successor(from) >= to then return
 	let mid = from + (to - from) / 2
-	sortByName(order, scratch: scratch, names: names, from: from, to: mid)
-	sortByName(order, scratch: scratch, names: names, from: mid, to: to)
+	sortByName(order, scratch: scratch, entries: entries, from: from, to: mid)
+	sortByName(order, scratch: scratch, entries: entries, from: mid, to: to)
 	var i = from as Count
 	var j = mid as Count
 	for k in from upto to 'merge'
-		if j >= to or (i < mid and not diag.stringLess(try names.get(try order.get(j) otherwise panic("order: index out of range")) otherwise panic("names: index out of range"), b: try names.get(try order.get(i) otherwise panic("order: index out of range")) otherwise panic("names: index out of range"))) 'left'
+		if j >= to or (i < mid and not diag.stringLess((try entries.get(try order.get(j) otherwise panic("order: index out of range")) otherwise panic("entries: index out of range")).name, b: (try entries.get(try order.get(i) otherwise panic("order: index out of range")) otherwise panic("entries: index out of range")).name)) 'left'
 			try scratch.set(k, value: try order.get(i) otherwise panic("order: index out of range")) otherwise panic("scratch: index out of range")
 			i = table.successor(i)
 		end 'left' else 'right'

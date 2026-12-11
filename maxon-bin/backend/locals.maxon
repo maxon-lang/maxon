@@ -13,21 +13,23 @@
 // its own at that block's start. Where two values of one name are live, the name
 // is the one defined last, by the layout, which is the order of dominance.
 
-// DebugLocal is a binding over a stretch of a unit's code, from start up to end: its name and type, where it is (a location
-// kind of the sidecar and its figure: a register's number, a displacement from the frame pointer), whether it is the
-// second word of a String, and whether it is a parameter the caller's place holds (byRef).
+// DebugLocal is a binding over a stretch of a unit's code, from start up to end: its name and its type's place among the unit's
+// debug types (CodeUnit.debugTypeOf), where it is (a location kind of the sidecar and its figure: a register's number, a
+// displacement from the frame pointer, a constant, or the first of the words of CodeUnit.debugConstWords that hold its value,
+// words of them), whether it is the second word of a String, and whether it is a parameter the caller's place holds (byRef).
 export type DebugLocal
 	export var name as String
-	export var ty as ast.TypeID
-	export var kind as mxdbg.MxdbgIndex
+	export var ty as Count
+	export var kind as mxdbg.MxdbgLocKind
 	export var value as mxdbg.MxdbgRecordFigure
+	export var words as Count
 	export var start as Count
 	export var stop as Count
 	export var second as bool
 	export var byRef as bool
 
-	static function make(consumes name String, ty ast.TypeID, kind mxdbg.MxdbgIndex, value mxdbg.MxdbgRecordFigure, start Count, stop Count, second bool, byRef bool) returns DebugLocal
-		return DebugLocal{name: name, ty: ty, kind: kind, value: value, start: start, stop: stop, second: second, byRef: byRef}
+	static function make(consumes name String, ty Count, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, words Count, start Count, stop Count, second bool, byRef bool) returns DebugLocal
+		return DebugLocal{name: name, ty: ty, kind: kind, value: value, words: words, start: start, stop: stop, second: second, byRef: byRef}
 	end 'make'
 end 'DebugLocal'
 
@@ -72,6 +74,9 @@ typealias MNamedList = Array with MNamed
 let firstWord = 0 as Count
 
 let secondWord = 1 as Count
+
+// recordWords is how many words of a binding there may be: the first, and the second of a String.
+let recordWords = 2 as Count
 
 // noValue is a slot no value is spilled to, a piece of a binding that is its slot's or a fixed register's, or the fixed
 // register of a piece that is in none; mixedSlot a slot that holds more than
@@ -243,14 +248,35 @@ type LocalHarvest
 	// the coloured function's instructions are once harvest ends.
 	var outBinding as project.CountList
 	var outWord as project.CountList
-	var outKind as Array with mxdbg.MxdbgIndex
+	var outKind as Array with mxdbg.MxdbgLocKind
 	var outValue as Array with FullRangeInt
 	var outBlock as project.CountList
 	var outLo as project.CountList
 	var outHi as project.CountList
+	// The names of the function's locals: by debug entry, the number of a local's name among nameCount in the order of the
+	// names (nameOf); the key of each named word (wordKey); and a listing by key (bucketByKey) in keyFirst and keyMembers, of
+	// the named words while harvest groups them and of the records while finish adds the gaps of the parameters.
+	var nameOf as project.CountList
+	var nameCount as Count
+	var order as project.CountList
+	var wordKey as project.CountList
+	var keyFirst as project.CountList
+	var keyMembers as project.CountList
+	// The records finish has placed of one name and word and not yet put in the order of the code: each one's place among the
+	// records above, its stretch of code and its type.
+	var pendingRecord as project.CountList
+	var pendingStart as project.CountList
+	var pendingStop as project.CountList
+	var pendingType as project.CountList
+	// The key and the start of each record finish added before the gaps of the parameters, from its first on.
+	var placedKey as project.CountList
+	var placedStart as project.CountList
+	// By name, how many locals have it and how many of those have a place.
+	var nameLocals as project.CountList
+	var namePlaced as project.CountList
 
 	static function new() returns LocalHarvest
-		return LocalHarvest{named: MNamedList.create(0), rootOf: project.CountList.create(0), slotValue: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketBlock: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), copyFrom: project.CountList.create(0), copyTo: project.CountList.create(0), edgesInto: project.CountList.create(0), family: project.CountList.create(0), pieceBinding: project.CountList.create(0), pieceBlock: project.CountList.create(0), pieceLo: project.CountList.create(0), pieceHi: project.CountList.create(0), pieceMember: project.CountList.create(0), pieceKey: project.CountList.create(0), pieceDisp: Array.create(0), pieceFixed: project.CountList.create(0), storeSlot: project.CountList.create(0), storeAt: project.CountList.create(0), readSlot: project.CountList.create(0), readAt: project.CountList.create(0), readValue: project.CountList.create(0), blocks: project.CountList.create(0), points: project.CountList.create(0), stamp: project.CountList.create(0), liveStamp: project.CountList.create(0), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), blockHead: project.CountList.create(0), pieceNext: project.CountList.create(0), scratch: project.CountList.create(0), mark: 0, work: project.CountList.create(0), outBinding: project.CountList.create(0), outWord: project.CountList.create(0), outKind: Array.create(0), outValue: Array.create(0), outBlock: project.CountList.create(0), outLo: project.CountList.create(0), outHi: project.CountList.create(0)}
+		return LocalHarvest{named: MNamedList.create(0), rootOf: project.CountList.create(0), slotValue: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketBlock: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), copyFrom: project.CountList.create(0), copyTo: project.CountList.create(0), edgesInto: project.CountList.create(0), family: project.CountList.create(0), pieceBinding: project.CountList.create(0), pieceBlock: project.CountList.create(0), pieceLo: project.CountList.create(0), pieceHi: project.CountList.create(0), pieceMember: project.CountList.create(0), pieceKey: project.CountList.create(0), pieceDisp: Array.create(0), pieceFixed: project.CountList.create(0), storeSlot: project.CountList.create(0), storeAt: project.CountList.create(0), readSlot: project.CountList.create(0), readAt: project.CountList.create(0), readValue: project.CountList.create(0), blocks: project.CountList.create(0), points: project.CountList.create(0), stamp: project.CountList.create(0), liveStamp: project.CountList.create(0), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), blockHead: project.CountList.create(0), pieceNext: project.CountList.create(0), scratch: project.CountList.create(0), mark: 0, work: project.CountList.create(0), outBinding: project.CountList.create(0), outWord: project.CountList.create(0), outKind: Array.create(0), outValue: Array.create(0), outBlock: project.CountList.create(0), outLo: project.CountList.create(0), outHi: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingRecord: project.CountList.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0)}
 	end 'new'
 
 	// harvest finds where each named word of fn is, which s spilled and c coloured and rewrote.
@@ -263,20 +289,24 @@ type LocalHarvest
 		outLo.clear()
 		outHi.clear()
 		self.findFamilies(fn, s: s, c: c)
+		self.groupWords(f)
 		for i in 0 upto named.count() 'groups'
-			if self.seenBefore(f, i: i) then continue 'groups'
+			let key = table.itemAt(wordKey, at: i)
+			let first = table.itemAt(keyFirst, at: key)
+			if table.itemAt(keyMembers, at: first) != i then continue 'groups'
+			let upTo = table.itemAt(keyFirst, at: table.successor(key))
 			let word = (try named.get(i) otherwise panic("named: index out of range")).word
 			self.clearPieces()
-			for j in i upto named.count() 'members'
-				if not self.sameWord(f, a: i, b: j) then continue 'members'
-				let entry = try named.get(j) otherwise panic("named: index out of range")
+			let framed = self.onlyFramed(first, upTo: upTo)
+			for m in first upto upTo 'members'
+				let entry = try named.get(table.itemAt(keyMembers, at: m)) otherwise panic("named: index out of range")
 				let binding = entry.binding
 				let reg = entry.reg
 				let disp = entry.disp
 				let incoming = entry.incoming
 				if reg == noMReg 'framed'
-					if self.onlyFramed(f, i: i) 'whole'
-						self.record(binding, word: word, kind: mxdbg.MxdbgLocKindStackSlot, value: disp, block: wholeFunction, lo: 0, hi: 0)
+					if framed 'whole'
+						self.record(binding, word: word, kind: mxdbg.MxdbgLocKind.stackSlot, value: disp, block: wholeFunction, lo: 0, hi: 0)
 					end 'whole' else 'everyBlock'
 						self.addFramePieces(c, binding: binding, disp: disp)
 					end 'everyBlock'
@@ -293,19 +323,25 @@ type LocalHarvest
 		self.renumber(fn, c: c)
 	end 'harvest'
 
-	// seenBefore is whether a named word before i is the same word of a binding of the same name as i's, which its group
-	// described: the bindings of one name are one group, so that where two are live the one defined last is the name's.
-	function seenBefore(f ir.IrFunction, i Count) returns bool
-		for j in 0 upto i 'before'
-			if self.sameWord(f, a: j, b: i) then return true
-		end 'before'
-		return false
-	end 'seenBefore'
+	// groupWords numbers the names of f's locals (nameOf) and lists the named words by name and word: the words of the bindings
+	// of one name are one group, described where its first word is, so that where two are live the one defined last is the
+	// name's.
+	function groupWords(mutates self, f ir.IrFunction)
+		nameCount = nameNumbers(f, order: order, nameOf: nameOf)
+		wordKey.clear()
+		order.clear()
+		for (j, entry) in named.enumerated() 'words'
+			wordKey.push(wordKeyOf(nameOf, binding: entry.binding, word: entry.word))
+			order.push(j as Count)
+		end 'words'
+		bucketByKey(order, keyOf: wordKey, keyCount: try nameCount * recordWords otherwise panic("backend: more names than a count holds"), first: keyFirst, members: keyMembers)
+	end 'groupWords'
 
-	// onlyFramed is whether every word of i's group is in the frame, so that each holds its name over the whole function.
-	function onlyFramed(f ir.IrFunction, i Count) returns bool
-		for j in i upto named.count() 'members'
-			if self.sameWord(f, a: i, b: j) and named.get(j).reg != noMReg then return false
+	// onlyFramed is whether every word of the group from first up to upTo of keyMembers is in the frame, so that each holds its
+	// name over the whole function.
+	function onlyFramed(first Count, upTo Count) returns bool
+		for m in first upto upTo 'members'
+			if (try named.get(table.itemAt(keyMembers, at: m)) otherwise panic("named: index out of range")).reg != noMReg then return false
 		end 'members'
 		return true
 	end 'onlyFramed'
@@ -317,11 +353,6 @@ type LocalHarvest
 			self.addPiece(b, lo: c.origBlocks.get(b).first, hi: c.origBlocks.get(b).endAt, member: noValue, key: 0, binding: binding, disp: disp, fixed: noValue)
 		end 'blocks'
 	end 'addFramePieces'
-
-	// sameWord is whether the named words a and b are the same word of bindings of one name.
-	function sameWord(f ir.IrFunction, a Count, b Count) returns bool
-		return (try named.get(a) otherwise panic("named: index out of range")).word == (try named.get(b) otherwise panic("named: index out of range")).word and f.debugAt((try named.get(a) otherwise panic("named: index out of range")).binding).name == f.debugAt((try named.get(b) otherwise panic("named: index out of range")).binding).name
-	end 'sameWord'
 
 	// findFamilies finds the value each spill slot holds, the value each reload reloads, the brackets and the copies.
 	function findFamilies(mutates self, fn MirFunction, s Spiller, c Colourer)
@@ -686,11 +717,11 @@ type LocalHarvest
 				let next = try points.get(t) otherwise panic("points: index out of range")
 				let fixed = try pieceFixed.get(best) otherwise panic("pieceFixed: index out of range")
 				if fixed != noValue 'fixed'
-					self.record(binding, word: word, kind: mxdbg.MxdbgLocKindRegister, value: try fixed as FullRangeInt otherwise panic("backend: a register past a figure"), block: b, lo: k, hi: next)
+					self.record(binding, word: word, kind: mxdbg.MxdbgLocKind.register, value: try fixed as FullRangeInt otherwise panic("backend: a register past a figure"), block: b, lo: k, hi: next)
 				end 'fixed' else if m == noValue 'slot'
-					self.record(binding, word: word, kind: mxdbg.MxdbgLocKindStackSlot, value: disp, block: b, lo: k, hi: next)
+					self.record(binding, word: word, kind: mxdbg.MxdbgLocKind.stackSlot, value: disp, block: b, lo: k, hi: next)
 				end 'slot' else 'register'
-					self.record(binding, word: word, kind: mxdbg.MxdbgLocKindRegister, value: try c.locAt(m, b: b, k: k) as FullRangeInt otherwise panic("backend: a register past a figure"), block: b, lo: k, hi: next)
+					self.record(binding, word: word, kind: mxdbg.MxdbgLocKind.register, value: try c.locAt(m, b: b, k: k) as FullRangeInt otherwise panic("backend: a register past a figure"), block: b, lo: k, hi: next)
 				end 'register'
 			end 'spans'
 		end 'blocks'
@@ -753,7 +784,7 @@ type LocalHarvest
 	end 'inBracket'
 
 	// record adds a record, or extends the last one where it is the same place and goes on from there.
-	function record(mutates self, binding Count, word Count, kind mxdbg.MxdbgIndex, value FullRangeInt, block Count, lo Count, hi Count)
+	function record(mutates self, binding Count, word Count, kind mxdbg.MxdbgLocKind, value FullRangeInt, block Count, lo Count, hi Count)
 		let n = outBinding.count()
 		if n > 0 and block != wholeFunction 'extend'
 			let last = n - 1
@@ -789,18 +820,18 @@ type LocalHarvest
 	// finish gives the unit the frame of fn, which f was selected into and the encoder has just written as lay says, and the
 	// records of its locals at their places in the code: a binding with none is optimized out over the whole function.
 	function finish(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout)
+		if nameOf.count() != f.debug.count() then panic("backend: the locals of a function that harvest did not name")
 		let functionEnd = u.asm.pos()
 		let frameReady = frameSetupEndOf(fn, lay: lay)
 		u.debugFrames.push(DebugFrame.make(lay.codeStart, size: debugFrameSize(fn, framed: lay.framed), params: f.paramCount, prologue: try prologueEndOf(fn, lay: lay) - lay.codeStart otherwise panic("backend: a prologue that ends before its function")))
 		var placed = BoolList.create(f.debug.count())
+		let folds = foldsOf(u, f: f)
 		let firstRecord = u.debugLocals.count()
-		var group = firstRecord
+		placedKey.clear()
+		placedStart.clear()
 		for i in 0 upto outBlock.count() 'records'
-			if i > 0 and ((try outWord.get(i) otherwise panic("outWord: index out of range")) != (try outWord.get(table.predecessor(i)) otherwise panic("outWord: index out of range")) or f.debugAt(try outBinding.get(i) otherwise panic("outBinding: index out of range")).name != f.debugAt(try outBinding.get(table.predecessor(i)) otherwise panic("outBinding: index out of range")).name) 'nextGroup'
-				settleRecords(u.debugLocals, from: group)
-				group = u.debugLocals.count()
-			end 'nextGroup'
-			let b = outBlock.get(i)
+			if i > 0 and ((try outWord.get(i) otherwise panic("outWord: index out of range")) != (try outWord.get(table.predecessor(i)) otherwise panic("outWord: index out of range")) or table.itemAt(nameOf, at: try outBinding.get(i) otherwise panic("outBinding: index out of range")) != table.itemAt(nameOf, at: try outBinding.get(table.predecessor(i)) otherwise panic("outBinding: index out of range"))) then self.settle(u, f: f, folds: folds)
+			let b = table.itemAt(outBlock, at: i)
 			var start = frameReady
 			var stop = functionEnd
 			if b != wholeFunction 'stretch'
@@ -815,30 +846,101 @@ type LocalHarvest
 			if start == notPlaced or stop == notPlaced or start >= stop then continue 'records'
 			let binding = try outBinding.get(i) otherwise panic("outBinding: index out of range")
 			try placed.set(binding, value: true) otherwise panic("placed: index out of range")
-			u.debugLocals.push(DebugLocal.make(f.debugAt(binding).name.clone(), ty: f.debugAt(binding).ty, kind: try outKind.get(i) otherwise panic("outKind: index out of range"), value: try (try outValue.get(i) otherwise panic("outValue: index out of range")) as mxdbg.MxdbgRecordFigure otherwise panic("backend: a location past the sidecar's figure"), start: start, stop: stop, second: (try outWord.get(i) otherwise panic("outWord: index out of range")) == secondWord, byRef: f.debugAt(binding).byRef))
+			pendingRecord.push(i)
+			pendingStart.push(start)
+			pendingStop.push(stop)
+			pendingType.push(u.debugTypeOf(f.debugAt(binding).ty))
 		end 'records'
-		settleRecords(u.debugLocals, from: group)
-		let described = u.debugLocals.count()
-		for (j, entry) in named.enumerated() 'params'
-			if f.debugAt(entry.binding).param == ir.noBinding or self.wordBefore(j as Count, entry: entry) then continue 'params'
-			try placed.set(entry.binding, value: true) otherwise panic("placed: index out of range")
-			addGaps(u.debugLocals, from: firstRecord, to: described, name: f.debugAt(entry.binding).name, ty: f.debugAt(entry.binding).ty, second: entry.word == secondWord, byRef: f.debugAt(entry.binding).byRef, start: lay.codeStart, stop: functionEnd)
-		end 'params'
+		self.settle(u, f: f, folds: folds)
+		self.addParamGaps(u, f: f, placed: placed, firstRecord: firstRecord, start: lay.codeStart, stop: functionEnd)
+		self.countNames(f, placed: placed)
 		for i in 0 upto f.debug.count() 'unplaced'
-			if f.debug.get(i).kind == ir.DebugKind.debugLocal and not (try placed.get(i) otherwise panic("placed: index out of range")) and not namePlaced(f, placed: placed, name: f.debug.get(i).name) and lay.codeStart < functionEnd 'gone'
-				u.debugLocals.push(DebugLocal.make(f.debug.get(i).name.clone(), ty: f.debug.get(i).ty, kind: mxdbg.MxdbgLocKindOptimizedOut, value: 0, start: lay.codeStart, stop: functionEnd, second: false, byRef: f.debug.get(i).byRef))
-			end 'gone'
+			if f.debug.get(i).kind != ir.DebugKind.debugLocal or (try placed.get(i) otherwise panic("placed: index out of range")) or lay.codeStart >= functionEnd then continue 'unplaced'
+			let name = table.itemAt(nameOf, at: i)
+			if table.itemAt(namePlaced, at: name) > 0 then continue 'unplaced'
+			let ty = u.debugTypeOf(f.debug.get(i).ty)
+			var held = LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, words: 0)
+			let fold = (try folds.get(i) otherwise panic("folds: index out of range")).clone()
+			if fold.isSome() and table.itemAt(nameLocals, at: name) == 1 then held = fold.unwrap()
+			u.debugLocals.push(DebugLocal.make(f.debug.get(i).name.clone(), ty: ty, kind: held.kind, value: held.value, words: held.words, start: lay.codeStart, stop: functionEnd, second: false, byRef: f.debug.get(i).byRef))
 		end 'unplaced'
 	end 'finish'
 
-	// wordBefore is whether a named word before j is the same word of the same binding as entry, j's.
-	function wordBefore(j Count, entry MNamed) returns bool
-		for (i, other) in named.enumerated() 'before'
-			if i as Count >= j then return false
-			if other.binding == entry.binding and other.word == entry.word then return true
-		end 'before'
-		return false
-	end 'wordBefore'
+	// settle adds the pending records, of one name and word, to u in the order of the code, each joined to the one before it
+	// where both say the same place and the code of one goes on into the other's, and notes the key and start of each it adds.
+	function settle(mutates self, mutates u CodeUnit, f ir.IrFunction, folds LocalFolds)
+		let first = u.debugLocals.count()
+		orderByCount(order, counts: pendingStart)
+		for p in order 'pending'
+			let i = table.itemAt(pendingRecord, at: p)
+			let start = table.itemAt(pendingStart, at: p)
+			let stop = table.itemAt(pendingStop, at: p)
+			let binding = try outBinding.get(i) otherwise panic("outBinding: index out of range")
+			let word = try outWord.get(i) otherwise panic("outWord: index out of range")
+			var held = LocalFold.make(try outKind.get(i) otherwise panic("outKind: index out of range"), value: try (try outValue.get(i) otherwise panic("outValue: index out of range")) as mxdbg.MxdbgRecordFigure otherwise panic("backend: a location past the sidecar's figure"), words: 0)
+			let fold = (try folds.get(binding) otherwise panic("folds: index out of range")).clone()
+			if fold.isSome() then held = fold.unwrap()
+			let count = u.debugLocals.count()
+			if count > first 'joins'
+				let last = table.predecessor(count)
+				if table.itemAt(u.debugLocals, at: last).kind == held.kind and table.itemAt(u.debugLocals, at: last).value == held.value and table.itemAt(u.debugLocals, at: last).stop >= start 'same'
+					if stop > table.itemAt(u.debugLocals, at: last).stop then (try u.debugLocals.get(last) otherwise panic("debugLocals: index out of range")).stop = stop
+					continue 'pending'
+				end 'same'
+			end 'joins'
+			u.debugLocals.push(DebugLocal.make(f.debugAt(binding).name.clone(), ty: table.itemAt(pendingType, at: p), kind: held.kind, value: held.value, words: held.words, start: start, stop: stop, second: word == secondWord, byRef: f.debugAt(binding).byRef))
+			placedKey.push(wordKeyOf(nameOf, binding: binding, word: word))
+			placedStart.push(start)
+		end 'pending'
+		pendingRecord.clear()
+		pendingStart.clear()
+		pendingStop.clear()
+		pendingType.clear()
+	end 'settle'
+
+	// addParamGaps adds, for each word of a parameter, a record that it is optimized out over each stretch of the code from
+	// start up to stop that none of the records from firstRecord on of its name and word holds it over.
+	function addParamGaps(mutates self, mutates u CodeUnit, f ir.IrFunction, mutates placed BoolList, firstRecord Count, start Count, stop Count)
+		orderByCount(order, counts: placedStart)
+		bucketByKey(order, keyOf: placedKey, keyCount: try nameCount * recordWords otherwise panic("backend: more names than a count holds"), first: keyFirst, members: keyMembers)
+		var seen = BoolList.create(f.debug.count() * recordWords)
+		for entry in named 'params'
+			let own = try entry.binding * recordWords + entry.word otherwise panic("backend: more locals than a count holds")
+			let before = table.itemAt(seen, at: own)
+			table.setItemAt(seen, at: own, value: true)
+			if f.debugAt(entry.binding).param == ir.noBinding or before then continue 'params'
+			try placed.set(entry.binding, value: true) otherwise panic("placed: index out of range")
+			let ty = u.debugTypeOf(f.debugAt(entry.binding).ty)
+			let key = wordKeyOf(nameOf, binding: entry.binding, word: entry.word)
+			var at = start
+			for m in table.itemAt(keyFirst, at: key) upto table.itemAt(keyFirst, at: table.successor(key)) 'records'
+				if at >= stop then break 'records'
+				let record = try firstRecord + table.itemAt(keyMembers, at: m) otherwise panic("backend: a record past a count")
+				let recordStart = table.itemAt(u.debugLocals, at: record).start
+				let recordStop = table.itemAt(u.debugLocals, at: record).stop
+				if recordStart > at 'gap'
+					let gapEnd = recordStart if recordStart < stop else stop
+					optimizedOutOver(u, f: f, entry: entry, ty: ty, start: at, stop: gapEnd)
+					at = gapEnd
+				end 'gap'
+				if recordStop > at then at = recordStop
+			end 'records'
+			if at < stop then optimizedOutOver(u, f: f, entry: entry, ty: ty, start: at, stop: stop)
+		end 'params'
+	end 'addParamGaps'
+
+	// countNames counts, by name, the locals of f that have it (nameLocals) and those of them that have a place (namePlaced).
+	function countNames(mutates self, f ir.IrFunction, placed BoolList)
+		nameLocals.clear()
+		nameLocals.resize(nameCount)
+		namePlaced.clear()
+		namePlaced.resize(nameCount)
+		for i in 0 upto f.debug.count() 'locals'
+			if f.debug.get(i).kind != ir.DebugKind.debugLocal then continue 'locals'
+			table.countUp(nameLocals, at: table.itemAt(nameOf, at: i))
+			if table.itemAt(placed, at: i) then table.countUp(namePlaced, at: table.itemAt(nameOf, at: i))
+		end 'locals'
+	end 'countNames'
 end 'LocalHarvest'
 
 // heldThrough is, where the code that instruction k of the function before colouring became (with what colouring put before
@@ -854,63 +956,257 @@ function heldThrough(fn MirFunction, s Spiller, c Colourer, k Count, number RegN
 	return Option.none
 end 'heldThrough'
 
-// namePlaced is whether a binding of f of the name has a place somewhere, which the name then is.
-function namePlaced(f ir.IrFunction, placed BoolList, name String) returns bool
-	for i in 0 upto f.debug.count() 'bindings'
-		if (try placed.get(i) otherwise panic("placed: index out of range")) and f.debug.get(i).kind == ir.DebugKind.debugLocal and f.debug.get(i).name == name then return true
-	end 'bindings'
-	return false
-end 'namePlaced'
+// optimizedOutOver adds a record to u that the named word entry, of f, is optimized out from start up to stop.
+function optimizedOutOver(mutates u CodeUnit, f ir.IrFunction, entry MNamed, ty Count, start Count, stop Count)
+	u.debugLocals.push(DebugLocal.make(f.debugAt(entry.binding).name.clone(), ty: ty, kind: mxdbg.MxdbgLocKind.optimizedOut, value: 0, words: 0, start: start, stop: stop, second: entry.word == secondWord, byRef: f.debugAt(entry.binding).byRef))
+end 'optimizedOutOver'
 
-// addGaps adds a record that the word of the name is optimized out over each stretch of the code from start up to stop that no
-// record of the list from from up to to holds it over.
-function addGaps(mutates list DebugLocalList, from Count, to Count, name String, ty ast.TypeID, second bool, byRef bool, start Count, stop Count)
-	var at = start
-	while at < stop 'gaps'
-		var held = at
-		var next = stop
-		for i in from upto to 'records'
-			let r = try list.get(i) otherwise panic("list: index out of range")
-			if r.name != name or r.second != second then continue 'records'
-			if r.start <= at and r.stop > held then held = r.stop
-			if r.start > at and r.start < next then next = r.start
+// nameNumbers gives each local of f's debug list the number of its name, in the order of the names, through order (nameOf),
+// and every other entry noName, and is how many names there are.
+function nameNumbers(f ir.IrFunction, mutates order project.CountList, mutates nameOf project.CountList) returns Count
+	order.clear()
+	nameOf.clear()
+	for i in 0 upto f.debug.count() 'entries'
+		nameOf.push(noName)
+		if f.debug.get(i).kind == ir.DebugKind.debugLocal then order.push(i)
+	end 'entries'
+	order.sortBy(function(a Count, b Count) gives f.debugAt(a).name.compare(f.debugAt(b).name))
+	var names = 0 as Count
+	for k in 0 upto order.count() 'sorted'
+		let i = order.get(k)
+		if k == 0 or f.debugAt(i).name != f.debugAt(table.itemAt(order, at: table.predecessor(k))).name then names = table.successor(names)
+		table.setItemAt(nameOf, at: i, value: table.predecessor(names))
+	end 'sorted'
+	return names
+end 'nameNumbers'
+
+// noName is the name number of a debug entry that is not a local.
+let noName = 18446744073709551615 as Count
+
+// wordKeyOf is the key of the word of the binding: one key for each word of each name of nameOf.
+function wordKeyOf(nameOf project.CountList, binding Count, word Count) returns Count
+	let name = table.itemAt(nameOf, at: binding)
+	if name == noName then panic("backend: a named word of a debug entry that is not a local")
+	return try name * recordWords + word otherwise panic("backend: more names than a count holds")
+end 'wordKeyOf'
+
+// bucketByKey lists the places by their keys (keyOf, each below keyCount), those of one key in the order of places: the places
+// of the key k are those of members from first[k] up to first[k + 1].
+function bucketByKey(places project.CountList, keyOf project.CountList, keyCount Count, mutates first project.CountList, mutates members project.CountList)
+	// first[k + 1] counts the places of k and then, summed, is where k's start: placing each moves it on to where k + 1's start.
+	first.clear()
+	first.resize(try keyCount + 2 otherwise panic("backend: more keys than a count holds"))
+	for place in places 'count'
+		table.countUp(first, at: try table.itemAt(keyOf, at: place) + 2 otherwise panic("backend: a key past a count"))
+	end 'count'
+	for k in 2 upto first.count() 'sum'
+		table.setItemAt(first, at: k, value: try table.itemAt(first, at: k) + table.itemAt(first, at: table.predecessor(k)) otherwise panic("backend: more places than a count holds"))
+	end 'sum'
+	members.clear()
+	members.resize(places.count())
+	for place in places 'place'
+		let slot = table.successor(table.itemAt(keyOf, at: place))
+		table.setItemAt(members, at: table.itemAt(first, at: slot), value: place)
+		table.countUp(first, at: slot)
+	end 'place'
+	first.truncate(table.successor(keyCount))
+end 'bucketByKey'
+
+// orderByCount lists the places of counts by their counts, places of one count in their own order.
+function orderByCount(mutates order project.CountList, counts project.CountList)
+	order.clear()
+	for k in 0 upto counts.count() 'places'
+		order.push(k)
+	end 'places'
+	order.sortBy(function(a Count, b Count) gives table.countOrder(table.itemAt(counts, at: a), b: table.itemAt(counts, at: b)))
+end 'orderByCount'
+
+// LocalFold is where a record says a local's word is: a location kind, its figure, and how many constant words from the
+// figure on hold it.
+type LocalFold
+	var kind as mxdbg.MxdbgLocKind
+	var value as mxdbg.MxdbgRecordFigure
+	var words as Count
+
+	static function make(kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, words Count) returns LocalFold
+		return LocalFold{kind: kind, value: value, words: words}
+	end 'make'
+end 'LocalFold'
+
+typealias LocalFolds = Array with Option with LocalFold
+
+// foldsOf is, by entry of f's debug list, the value of a local that is the one register an instruction makes from a constant
+// (foldOf), which holds it wherever the local has a record, and none for every other entry. A parameter, a local in the frame
+// and a local that holds more than one register have none.
+function foldsOf(mutates u CodeUnit, f ir.IrFunction) returns LocalFolds
+	var folds as LocalFolds
+	folds = LocalFolds.filled(f.debug.count(), value: Option.none)
+	var valueOf = ir.RegList.filled(f.debug.count(), value: ir.noReg)
+	var changes = BoolList.create(f.debug.count())
+	for i in 0 upto f.debug.count() 'values'
+		if f.debug.get(i).kind != ir.DebugKind.debugValue then continue 'values'
+		let binding = f.debug.get(i).binding
+		let held = try valueOf.get(binding) otherwise panic("valueOf: index out of range")
+		if held == ir.noReg 'first'
+			try valueOf.set(binding, value: f.debug.get(i).reg) otherwise panic("valueOf: index out of range")
+		end 'first' else if held != f.debug.get(i).reg 'another'
+			try changes.set(binding, value: true) otherwise panic("changes: index out of range")
+		end 'another'
+	end 'values'
+	var defAt = project.CountList.filled(f.regs.count(), value: notPlaced)
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrAt(k).op == ir.Opcode.opConst or f.instrAt(k).op == ir.Opcode.opDatum then try defAt.set(ir.regIndex(f.instrAt(k).dst), value: k) otherwise panic("defAt: index out of range")
+	end 'instrs'
+	for i in 0 upto f.debug.count() 'locals'
+		let entry = f.debug.get(i)
+		if entry.kind != ir.DebugKind.debugLocal or entry.param != ir.noBinding or entry.slot != ir.noBinding or (try changes.get(i) otherwise panic("changes: index out of range")) then continue 'locals'
+		let r = try valueOf.get(i) otherwise panic("valueOf: index out of range")
+		if r == ir.noReg then continue 'locals'
+		let k = try defAt.get(ir.regIndex(r)) otherwise panic("defAt: index out of range")
+		if k != notPlaced then try folds.set(i, value: foldOf(u, f: f, x: f.instrAt(k))) otherwise panic("folds: index out of range")
+	end 'locals'
+	return folds
+end 'foldsOf'
+
+// foldOf is the value the instruction x makes, which is a Const or a Datum: a number (constantFold), or the words of a
+// constant's box where every one is plain (plainBits), none where one is an address, which is where the link puts it.
+function foldOf(mutates u CodeUnit, f ir.IrFunction, x ir.Instr) returns Option with LocalFold
+	if x.op == ir.Opcode.opConst then return Option.some(constantFold(u, bits: ir.bitsOfWord(ir.constValue(x))))
+	let d = try f.datums.get(ir.datumItem(x)) otherwise panic("backend: a Datum of a datum the function does not hold")
+	let root = (try d.boxes.get(d.root) otherwise panic("backend: a datum whose root is past its boxes")).clone()
+	if root.shape != ir.DatumShape.words then return Option.none
+	var bits = project.CountList.create(0)
+	for w in root.first upto try root.first + root.count otherwise panic("backend: a constant past memory") 'words'
+		let plain = plainBits(d, w: w)
+		if not plain.isSome() then return Option.none
+		bits.append(plain.clone().unwrap())
+	end 'words'
+	return Option.some(LocalFold.make(mxdbg.MxdbgLocKind.foldedAggregate, value: addConstantWords(u, bits: bits), words: constantWordsOf(bits)))
+end 'foldOf'
+
+// constantFold is a Constant of the word bits: in the record's figure where its signed value fits it, else in two constant words
+// added to u's.
+function constantFold(mutates u CodeUnit, bits Count) returns LocalFold
+	if bits <= figureMostBits or bits >= figureLeastBits then return LocalFold.make(mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgHalfFigure(bits, high: false), words: 0)
+	var words = project.CountList.create(0)
+	words.push(bits)
+	return LocalFold.make(mxdbg.MxdbgLocKind.constant, value: addConstantWords(u, bits: words), words: constantWordsOf(words))
+end 'constantFold'
+
+// figureMostBits and figureLeastBits are the bits of the highest and the lowest word a record's figure holds.
+let figureMostBits = 0x7FFFFFFF as Count
+
+let figureLeastBits = 0xFFFFFFFF80000000 as Count
+
+// foldConstantTypes makes a Constant of each record of u that is optimized out where its type is a constant type, whose value
+// the type is: a local whose register a pass removed, such as `let x = 7`, whose reads are the constant. A record that
+// another of its name and word overlaps stays optimized out, as which local the name is there is not known.
+function foldConstantTypes(p ast.Project, ms ast.ModuleState, mutates u CodeUnit)
+	let overlapped = overlappedRecords(u.debugLocals)
+	for k in 0 upto u.debugLocals.count() 'records'
+		if table.itemAt(u.debugLocals, at: k).kind != mxdbg.MxdbgLocKind.optimizedOut or table.itemAt(overlapped, at: k) then continue 'records'
+		let bits = constantBitsOfType(p, ms: ms, t: try u.debugTypeRoots.get(table.itemAt(u.debugLocals, at: k).ty) otherwise panic("backend: a local of a type the unit does not name"))
+		if not bits.isSome() then continue 'records'
+		let fold = constantFold(u, bits: bits.unwrap())
+		(try u.debugLocals.get(k) otherwise panic("debugLocals: index out of range")).kind = fold.kind
+		(try u.debugLocals.get(k) otherwise panic("debugLocals: index out of range")).value = fold.value
+		(try u.debugLocals.get(k) otherwise panic("debugLocals: index out of range")).words = fold.words
+	end 'records'
+end 'foldConstantTypes'
+
+// overlappedRecords is, by record of the list, whether another record of its name and word holds over code that it holds
+// over. The records are ordered by their names and words, then by where they start: in that order a record overlaps another of
+// its name and word exactly where one before it stops past its start or the next one starts before its stop, as no record is
+// empty.
+function overlappedRecords(list DebugLocalList) returns BoolList
+	var order = project.CountList.create(list.count(), zeroed: false)
+	for k in 0 upto list.count() 'places'
+		order.push(k)
+	end 'places'
+	order.sortBy(function(a Count, b Count) gives recordOrder(list, a: a, b: b))
+	var overlapped = BoolList.create(list.count())
+	var at = 0 as Count
+	while at < order.count() 'groups'
+		let head = order.get(at)
+		var stopsBefore = 0 as Count
+		while at < order.count() and sameNameAndWord(list, a: head, b: order.get(at)) 'records'
+			let own = table.itemAt(list, at: order.get(at))
+			if own.start >= own.stop then panic("backend: an empty record of a local")
+			let next = table.successor(at)
+			let laterStarts = next < order.count() and sameNameAndWord(list, a: head, b: order.get(next)) and table.itemAt(list, at: order.get(next)).start < own.stop
+			if stopsBefore > own.start or laterStarts then try overlapped.set(order.get(at), value: true) otherwise panic("overlapped: index out of range")
+			if own.stop > stopsBefore then stopsBefore = own.stop
+			at = next
 		end 'records'
-		if held > at 'held'
-			at = held
-			continue 'gaps'
-		end 'held'
-		list.push(DebugLocal.make(name.clone(), ty: ty, kind: mxdbg.MxdbgLocKindOptimizedOut, value: 0, start: at, stop: next, second: second, byRef: byRef))
-		at = next
-	end 'gaps'
-end 'addGaps'
+	end 'groups'
+	return overlapped
+end 'overlappedRecords'
 
-// settleRecords puts the records of one word of a binding, from from on, in the order of the code, and joins each to the one
-// before it where both say the same place and the code of one goes on into the other's.
-function settleRecords(mutates list DebugLocalList, from Count)
-	if list.count() <= from then return
-	for i in table.successor(from) upto list.count() 'sort'
-		var j = i
-		while j > from and (try list.get(table.predecessor(j)) otherwise panic("list: index out of range")).start > (try list.get(j) otherwise panic("list: index out of range")).start 'back'
-			let earlier = (try list.get(j - 1) otherwise panic("list: index out of range")).clone()
-			try list.set(j - 1, value: (try list.get(j) otherwise panic("list: index out of range")).clone()) otherwise panic("list: index out of range")
-			try list.set(j, value: earlier) otherwise panic("list: index out of range")
-			j = j - 1
-		end 'back'
-	end 'sort'
-	var kept = from
-	for i in from upto list.count() 'merge'
-		if kept > from 'joins'
-			let last = kept - 1
-			if (try list.get(last) otherwise panic("list: index out of range")).kind == list.get(i).kind and (try list.get(last) otherwise panic("list: index out of range")).value == list.get(i).value and (try list.get(last) otherwise panic("list: index out of range")).stop >= list.get(i).start 'same'
-				if list.get(i).stop > (try list.get(last) otherwise panic("list: index out of range")).stop then (try list.get(last) otherwise panic("list: index out of range")).stop = list.get(i).stop
-				continue 'merge'
-			end 'same'
-		end 'joins'
-		if kept != i then try list.set(kept, value: list.get(i).clone()) otherwise panic("list: index out of range")
-		kept = table.successor(kept)
-	end 'merge'
-	list.truncate(kept)
-end 'settleRecords'
+function sameNameAndWord(list DebugLocalList, a Count, b Count) returns bool
+	return table.itemAt(list, at: a).second == table.itemAt(list, at: b).second and table.itemAt(list, at: a).name == table.itemAt(list, at: b).name
+end 'sameNameAndWord'
+
+// recordOrder is the order of the records a and b of the list by their names, their words, then where they start.
+function recordOrder(list DebugLocalList, a Count, b Count) returns Ordering
+	let byName = table.itemAt(list, at: a).name.compare(table.itemAt(list, at: b).name)
+	if byName != Ordering.equalTo then return byName
+	let byWord = table.countOrder(1 if table.itemAt(list, at: a).second else 0, b: 1 if table.itemAt(list, at: b).second else 0)
+	if byWord != Ordering.equalTo then return byWord
+	return table.countOrder(table.itemAt(list, at: a).start, b: table.itemAt(list, at: b).start)
+end 'recordOrder'
+
+// constantBitsOfType is the word a value of the type t is wherever it is held, for a constant type, and none for any other.
+function constantBitsOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Option with Count
+	return match ast.typeKind(ms.types, reads: p.types, t: t) 'kind'
+		constInt or
+		constFloat gives Option.some(ast.typeEntry(ms.types, reads: p.types, t: t).minVal.lo)
+		primBool or
+		primString or
+		primCharacter or
+		primCString or
+		primVoid or
+		primNever or
+		intRange or
+		floatRange or
+		record or
+		enumTy or
+		unionTy or
+		builtinArray or
+		builtinSlotKey or
+		builtinLogSink or
+		builtinVector128 or
+		builtinVector256 or
+		invalid or
+		builtinFrozen or
+		builtinCursor or
+		builtinView or
+		builtinGroups or
+		builtinPromise or
+		builtinReply or
+		builtinService or
+		builtinOwner or
+		typeParam or
+		interfaceTy or
+		funcTy gives Option.none
+	end 'kind'
+end 'constantBitsOfType'
+
+// constantWordsPerWord is how many of the sidecar's constant words a word of the machine takes.
+let constantWordsPerWord = 2 as Count
+
+function constantWordsOf(bits project.CountList) returns Count
+	return bits.count() * constantWordsPerWord
+end 'constantWordsOf'
+
+// addConstantWords adds the words, each its low half first, to u's constant words, and gives where they start.
+function addConstantWords(mutates u CodeUnit, bits project.CountList) returns mxdbg.MxdbgRecordFigure
+	let first = try u.debugConstWords.count() as mxdbg.MxdbgRecordFigure otherwise panic("backend: constant words past a figure")
+	for word in bits 'words'
+		u.debugConstWords.push(mxdbg.mxdbgHalfFigure(word, high: false))
+		u.debugConstWords.push(mxdbg.mxdbgHalfFigure(word, high: true))
+	end 'words'
+	return first
+end 'addConstantWords'
 
 // newIndex is where the code of the instruction k of the function before the rewrite starts after it, with the copies the
 // rewrite put before it: a change of place at k is one there, so the stretches on either side of it still meet.

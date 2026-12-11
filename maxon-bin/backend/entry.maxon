@@ -87,18 +87,28 @@ function entryStubOf(target ast.Target) returns EntryStub
 	end 'arch'
 end 'entryStubOf'
 
-typealias RuntimeGlobals = Array with ir.Rt
-
 // runtimeGlobals are the globals of the runtime's source that a stub defines and its entry sets, in the order of the
 // unit's data.
-function runtimeGlobals(stub EntryStub) returns RuntimeGlobals
+function runtimeGlobals(stub EntryStub) returns ir.RtList
 	return match stub 'stub'
-		x64Windows gives [ir.Rt.rtHeap, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtTlsOffset, ir.Rt.rtMainContext] as RuntimeGlobals
-		x64Linux gives [ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtMainContext, ir.Rt.rtProcessStart] as RuntimeGlobals
-		arm64Linux gives [ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart] as RuntimeGlobals
-		arm64Macos gives [ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtTlsOffset] as RuntimeGlobals
+		x64Windows gives [ir.Rt.rtHeap, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtTlsOffset, ir.Rt.rtMainContext] as ir.RtList
+		x64Linux gives [ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtMainContext, ir.Rt.rtProcessStart] as ir.RtList
+		arm64Linux gives [ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart] as ir.RtList
+		arm64Macos gives [ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtTlsOffset] as ir.RtList
 	end 'stub'
 end 'runtimeGlobals'
+
+// definedGlobals are the globals of the runtime that an executable for the target defines: its stub's and the start data's.
+function definedGlobals(target ast.Target) returns ir.RtList
+	var all = runtimeGlobals(entryStubOf(target))
+	all.append(startDataGlobals())
+	return all
+end 'definedGlobals'
+
+// globalBytes is how many bytes a global of the runtime takes: a thread's context for the main thread's, else a word.
+function globalBytes(rt ir.Rt) returns Count
+	return contextBytes if rt == ir.Rt.rtMainContext else wordBytes
+end 'globalBytes'
 
 // emitRuntime is the unit with the entry point, the start of a thread the runtime makes, the fault handler, the green
 // threads' code and the globals the runtime's source reads, for the target the executable runs on. calls are the
@@ -108,7 +118,7 @@ function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target
 	let count = options.countAllocations
 	var u = CodeUnit.new()
 	for rt in runtimeGlobals(stub) 'globals'
-		u.defineData(ir.rtSymbol(rt), size: contextBytes if rt == ir.Rt.rtMainContext else wordBytes)
+		u.defineData(ir.rtSymbol(rt), size: globalBytes(rt))
 	end 'globals'
 	emitStartData(u, options: options)
 	u.beginSection()

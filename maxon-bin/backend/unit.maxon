@@ -12,6 +12,9 @@ typealias StringOffsets = table.StringMap with Count
 
 typealias WordOffsets = table.IntMap with Count
 
+// ConstWords are constant words of the sidecar (mxdbg.MxdbgConstWord), each four bytes of a value no code holds.
+export typealias ConstWords = Array with mxdbg.MxdbgRecordFigure
+
 // vectorAlignment is the boundary a vector constant's piece starts on, which the aligned 16-byte load that reads it needs.
 let vectorAlignment = 16 as Count
 
@@ -516,6 +519,14 @@ export type CodeUnit
 	// stretches of their code (locals.maxon), in the order the functions were written.
 	export var debugFrames as DebugFrameList
 	export var debugLocals as DebugLocalList
+	// debugTypeRoots are the types the locals have, as the unit's making names them, whose place among them a local's ty is,
+	// until closeUnitTypes describes them, which empties them, as debugTypes, where each keeps its place.
+	export var debugTypeRoots as ast.TypeIDList
+	export var debugRootAt as table.IntMap with Count
+	export var debugTypes as UnitDebugTypes
+	// debugConstWords are the constant words of the values of the locals whose kind holds them (mxdbg.mxdbgHoldsConstantWords),
+	// which such a local's value indexes.
+	export var debugConstWords as ConstWords
 	// originBase is where the origins of the function being written start among lineOrigins; opensRows says that the next row
 	// starts the function, at rowStart, so that its prologue is the code of its first statement.
 	var originBase as Count
@@ -529,7 +540,7 @@ export type CodeUnit
 	var tableEnds as bool
 
 	export static function new() returns CodeUnit
-		return CodeUnit{asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), sections: CodeSectionList.create(0), needed: RoutineSet.new(), preemptible: false, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), lineOrigins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), originBase: 0, opensRows: false, rowStart: 0, blockOpens: false, tableEnd: 0, tableEnds: false}
+		return CodeUnit{asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), sections: CodeSectionList.create(0), needed: RoutineSet.new(), preemptible: false, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), lineOrigins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), debugTypeRoots: ast.TypeIDList.create(0), debugRootAt: table.IntMap.new(), debugTypes: UnitDebugTypes.new(), debugConstWords: ConstWords.create(0), originBase: 0, opensRows: false, rowStart: 0, blockOpens: false, tableEnd: 0, tableEnds: false}
 	end 'new'
 
 	// addSites makes the inline sites and the origins of the function to be written next, whose callees' link names are
@@ -541,6 +552,17 @@ export type CodeUnit
 			siteCalls.push(ir.movedSpan(sites.get(s).call, base: originBase))
 		end 'sites'
 	end 'addSites'
+
+	// debugTypeOf is the place of the type t among the unit's debugTypeRoots, which a local of that type names.
+	export function debugTypeOf(mutates self, t ast.TypeID) returns Count
+		let next = debugTypeRoots.count()
+		let at = debugRootAt.getOr(t as Count, fallback: next)
+		if at == next 'new'
+			debugTypeRoots.push(t)
+			debugRootAt.insert(t as Count, value: next)
+		end 'new'
+		return at
+	end 'debugTypeOf'
 
 	// startRows starts the rows of a function whose code is written from here.
 	export function startRows(mutates self)

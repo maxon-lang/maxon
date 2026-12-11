@@ -72,7 +72,7 @@ function pushDatumWord(mutates data DataSection, d ir.Datum, w Count, boxAt proj
 	let word = d.wordAt(w).clone()
 	match word.part 'part'
 		scalar then pushU64(data.bytes, v: ir.bitsOfWord(word.value))
-		text then pushText(data, d: d, index: try word.value as Count otherwise panic("backend: a string of a constant that is not one"), textAt: textAt)
+		text then pushText(data, d: d, index: textIndexOf(word), textAt: textAt)
 		box then pushPointer(data, target: try boxAt.get(try word.value as Count otherwise panic("backend: a box of a constant that is not one")) otherwise panic("boxAt: index out of range"))
 		stringNiche then pushStringNiche(data)
 	end 'part'
@@ -80,15 +80,47 @@ end 'pushDatumWord'
 
 // pushStringNiche writes the two words of the String niche.
 function pushStringNiche(mutates data DataSection)
-	pushU64(data.bytes, v: 0)
-	pushU64(data.bytes, v: ast.stringNiche)
+	pushWords(data.bytes, words: stringNicheBits())
 end 'pushStringNiche'
+
+function stringNicheBits() returns project.CountList
+	return [0, ast.stringNiche] as project.CountList
+end 'stringNicheBits'
+
+// inlineTextBits are the two words of a String that holds its bytes in them (holdsInline), or none for one that does not.
+function inlineTextBits(text String) returns Option with project.CountList
+	if not holdsInline(text) then return Option.none
+	return Option.some([ir.bitsOfWord(inlineTextWord(text, from: 0, count: wordBytes) as ir.Word), ir.bitsOfWord(inlineStringWord(text) as ir.Word)] as project.CountList)
+end 'inlineTextBits'
+
+function textIndexOf(word ir.DatumWord) returns Count
+	return try word.value as Count otherwise panic("backend: a string of a constant that is not one")
+end 'textIndexOf'
+
+function pushWords(mutates bytes ByteArray, words project.CountList)
+	for word in words 'words'
+		pushU64(bytes, v: word)
+	end 'words'
+end 'pushWords'
+
+// plainBits are the bits of the word w of d where no address is among them, which are the same wherever the link puts the
+// datum: a number's, the String niche's two, and the two of a String that holds its bytes. A box's address and a String's
+// bytes are none.
+function plainBits(d ir.Datum, w Count) returns Option with project.CountList
+	let word = d.wordAt(w)
+	return match word.part 'part'
+		scalar gives Option.some([ir.bitsOfWord(word.value)] as project.CountList)
+		stringNiche gives Option.some(stringNicheBits())
+		text gives inlineTextBits(d.textAt(textIndexOf(word)))
+		box gives Option.none
+	end 'part'
+end 'plainBits'
 
 // pushText writes a String of the datum's texts: the address of its bytes, which the link fills in, and its word.
 function pushText(mutates data DataSection, d ir.Datum, index Count, textAt project.CountList)
-	if holdsInline(d.textAt(index)) 'inline'
-		pushU64(data.bytes, v: ir.bitsOfWord(inlineTextWord(d.textAt(index), from: 0, count: wordBytes) as ir.Word))
-		pushU64(data.bytes, v: ir.bitsOfWord(inlineStringWord(d.textAt(index)) as ir.Word))
+	let inline = inlineTextBits(d.textAt(index))
+	if inline.isSome() 'inline'
+		pushWords(data.bytes, words: inline.clone().unwrap())
 		return
 	end 'inline'
 	pushPointer(data, target: try textAt.get(index) otherwise panic("textAt: index out of range"))

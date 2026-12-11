@@ -91,7 +91,7 @@ if [ -z "$under_gate" ]; then
 		if [ ! -x "$gate" ] || [ "$kept_content" != "$built" ]; then
 			rm -f "$stamp"
 			build_status=0
-			env $builder_env "$builder" build tools/gate --output="$gate" || build_status=$?
+			env $builder_env "$builder" build tools/gate --no-debug-info --output="$gate" || build_status=$?
 			if [ "$build_status" -ne 0 ]; then
 				seed_tag=$(bash tools/scripts/fetch-seed.sh --print-record --output="$builder" 2>/dev/null) || seed_tag=none
 				[ -n "$seed_tag" ] || seed_tag=none

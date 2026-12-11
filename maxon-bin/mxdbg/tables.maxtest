@@ -1,0 +1,50 @@
+// writerOfMain is a writer of one function, main, over 16 bytes of code, and one type, Pair, a box of one word.
+function writerOfMain() returns MxdbgWriter
+	var w = MxdbgWriter.create()
+	w.addFunction("main", displayName: "main", origin: MxdbgOrigin.authored, codeStart: 0, codeEnd: 16, prologueOffset: 0, frameSize: 0, paramCount: 0)
+	w.addType("Pair", kind: MxdbgTypeKindStruct, size: 8, align: 8, elementTypeId: MxdbgNoElementType, flags: 0)
+	return w
+end 'writerOfMain'
+
+// built is the sidecar w builds, with no build id.
+function built(mutates w MxdbgWriter) returns ByteArray
+	return w.build(ByteArray.create(0), targetTriple: "x64-linux", sourceRoot: "", compilerVersion: "test")
+end 'built'
+
+test 'a global and the constant words round-trip from the writer to the reader'
+	var w = writerOfMain()
+	let first = w.addConstantWord(7)
+	_ = w.addConstantWord(-1)
+	w.addLocal("pair", locKind: MxdbgLocKind.foldedAggregate, locValue: try first as MxdbgRecordFigure otherwise panic("a figure past 32 bits"), typeId: 0, scopeStart: 0, scopeEnd: 16, flags: 0, site: MxdbgNoInlineSite)
+	w.addGlobal("g.mainContext", imageOffset: 8192, slotBytes: 64)
+	let r = match consumes MxdbgReader.parse(built(w)) 'parsed'
+		read(reader) gives reader
+		refused(reason) gives panic("the sidecar was refused: {reason}")
+	end 'parsed'
+	if r.globalCount() != 1 or r.nameOf(r.globals, i: 0) != "g.mainContext" then panic("the global's name")
+	if r.word(r.globals, i: 0, field: MxdbgGlobalImageOffset) != 8192 or r.word(r.globals, i: 0, field: MxdbgGlobalSlotBytes) != 64 then panic("the global's offset and bytes")
+	if r.constantWordCount() != 2 or r.figureAt(r.consts, i: 0, field: MxdbgConstWord) != 7 or r.figureAt(r.consts, i: 1, field: MxdbgConstWord) != -1 then panic("the constant words")
+	if r.localKind(0) != MxdbgLocKind.foldedAggregate or r.figureAt(r.locals, i: 0, field: MxdbgLocalLocValue) != 0 then panic("the folded local")
+	if r.constantBits(0, offset: 0).unwrap() != 0xFFFFFFFF00000007 then panic("the word of the constant words")
+	if r.constantBits(0, offset: 8).isSome() then panic("a word past the constant words")
+end 'a global and the constant words round-trip from the writer to the reader'
+
+test 'a local whose constant words are past the table is refused'
+	var w = writerOfMain()
+	_ = w.addConstantWord(1)
+	w.addLocal("big", locKind: MxdbgLocKind.constant, locValue: 0, typeId: 0, scopeStart: 0, scopeEnd: 16, flags: MxdbgLocalFlagConstantWords, site: MxdbgNoInlineSite)
+	var image = built(w)
+	patchDword(image, offset: MxdbgOffConstCount, value: 0)
+	match consumes MxdbgReader.parse(image) 'parsed'
+		read(_) then panic("a local past the constant table was read")
+		refused(reason) then expectReason(reason, want: "local 0 names a constant word past the constant table")
+	end 'parsed'
+end 'a local whose constant words are past the table is refused'
+
+function expectReason(reason String, want String)
+	if reason != want then panic("refused for {reason}, want {want}")
+end 'expectReason'
+
+test 'the figure of a word with only its sign bit set is the lowest figure'
+	if mxdbgHalfFigure(0x80000000, high: false) != i32.min or mxdbgHalfFigure(0xFFFFFFFF00000000, high: true) != -1 then panic("the halves of a word with the sign bits set")
+end 'the figure of a word with only its sign bit set is the lowest figure'
