@@ -22,7 +22,7 @@ const ACCOUNT_NAME_WIDTH = 12;
 const STATES = Object.values(STATE);
 const LIVENESS = { waiting: 'waiting', live: 'live', stale: 'stale', silent: 'silent' };
 const LABELS = { mailbox: 'mailbox', task: 'task', fleet: 'fleet' };
-// A fleet task names the public issues it works on as maxon#<n>, in its title or body.
+// A fleet task names the public issues it works on as maxon#<n> in its title; its body names others it must not touch.
 const PUBLIC_ISSUE_REFERENCE = /maxon#(\d+)/g;
 const FLEET_ISSUE_TITLE = 'fleet';
 const USAGE_FILE = 'plan-usage.json';
@@ -799,7 +799,7 @@ function requireBudgetRoom(to, options) {
 }
 
 function publicIssuesOf(task) {
-  return [...new Set([...`${task.title}\n${task.body ?? ''}`.matchAll(PUBLIC_ISSUE_REFERENCE)].map(match => Number(match[1])))];
+  return [...new Set([...task.title.matchAll(PUBLIC_ISSUE_REFERENCE)].map(match => Number(match[1])))];
 }
 
 // One task per worker, and no public issue in two open tasks: `others` are the open tasks besides the one being given.

@@ -126,7 +126,7 @@ on the other account. Your fleet id is `orchestrator`.
   sets its public issues back to `Ready`), `budget` (an account's action changed to `start` or `stop`, and on `stop`
   it sends every working session there a `PAUSE` handover; a change to `pause` asks nothing of you and
   wakes no one), `unprioritized` (an open Roadmap issue without a priority), `stale-claim` (an open
-  Roadmap issue In progress that no open fleet task names as `maxon#<n>`: it unassigns it and sets it back to
+  Roadmap issue In progress that no open fleet task names as `maxon#<n>` in its title: it unassigns it and sets it back to
   `Ready`, unless a class plan holds it), `release` (a
   parked task with nothing open left to wait on: it sends its owner `GO`) and `metrics` (the self-compile table, per Host cell:
   against the median of that host's five rows before, C2 ms or C2 ms per 1000 lines more than 3% over
