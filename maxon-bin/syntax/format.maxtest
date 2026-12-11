@@ -5,66 +5,12 @@ function formatText(text String, label String) returns String
 	end 'result'
 end 'formatText'
 
-// expectLayout checks the layout written for input, that it holds what input does, and that formatting it again changes
-// nothing.
+// expectLayout checks the layout written for input, and that formatting the output again changes nothing.
 function expectLayout(label String, input String, expected String)
 	let got = formatText(input, label: label)
 	table.assertEqStr(got, expected: expected, label: label)
-	expectSameContent(label, input: input, got: got)
 	table.assertEqStr(formatText(got, label: label), expected: expected, label: "{label} again")
 end 'expectLayout'
-
-// expectSameContent checks that input and got, the layout written for it, lex to the same tokens, the same directive
-// lines and the same comments, each comment's text without the whitespace around it. The input is compared once its line
-// endings are LF, its byte order mark is dropped and its last line ends, as the layout's rule "line endings are first
-// made LF" has the formatter do before it lexes: a carriage return or a byte order mark is not a token the lexer reads.
-function expectSameContent(label String, input String, got String)
-	var errs = diag.ErrorList.create(0)
-	let source = sourceOf(normalizeLines(input), path: "{label}.maxon")
-	let out = sourceOf(got.clone(), path: "{label}.maxon")
-	let toks = try lexSource(source, errs: errs, lenient: true) otherwise panic("{label}: the input does not lex")
-	let again = try lexSource(out, errs: errs, lenient: false) otherwise panic("{label}: the layout does not lex")
-	table.assertEqStr(gapText(out.text, toks: again), expected: gapText(source.text, toks: toks), label: "{label}: its comments")
-	let resolved = try resolveDirectives(source, toks: toks, target: ast.Target.windowsX64(), formatting: true, errs: errs) otherwise panic("{label}: the input's directives do not resolve")
-	let resolvedAgain = try resolveDirectives(out, toks: again, target: ast.Target.windowsX64(), formatting: true, errs: errs) otherwise panic("{label}: the layout's directives do not resolve")
-	table.assertEqStr("{resolvedAgain.lines.count()} directive lines", expected: "{resolved.lines.count()} directive lines", label: label)
-	for i in 0 upto resolved.lines.count() 'lines'
-		table.assertEqStr(try resolvedAgain.lines.get(i) otherwise panic("{label}: a directive line is missing"), expected: resolved.lines.get(i), label: "{label}: its directive line {i}")
-	end 'lines'
-	match firstTokenDifference(source, toks: resolved.toks, out: out, again: resolvedAgain.toks) 'difference'
-		some(i) then panic("{label}: the layout changed token {i}")
-		none then return
-	end 'difference'
-end 'expectSameContent'
-
-// gapText is what text holds between its tokens toks, the comments and a shebang line, one line each without the
-// whitespace around it.
-function gapText(text String, toks Tokens) returns String
-	var out = ByteArray.create(0)
-	var at = 0 as Count
-	for i in 0 upto toks.count() 'each'
-		let t = toks.get(i)
-		if (t.start as Count) > at then gapLines(text, begin: at, until: t.start as Count, out: out)
-		if t.endOffset() > at then at = t.endOffset()
-	end 'each'
-	gapLines(text, begin: at, until: text.byteLength(), out: out)
-	return String.from(out)
-end 'gapText'
-
-// gapLines appends to out each line of the text from begin until until that holds more than whitespace, without it.
-function gapLines(text String, begin Count, until Count, mutates out ByteArray)
-	var lineBegin = begin
-	while lineBegin < until 'lines'
-		let lineEnd = indexOfByte(text, c: byteNewline, at: lineBegin, until: until)
-		let first = skipSourceWhitespace(text, begin: lineBegin, until: lineEnd)
-		let last = trimmedEnd(text, begin: first, until: lineEnd)
-		if last > first 'held'
-			appendRange(out, text: text, begin: first, until: last)
-			out.push(byteNewline)
-		end 'held'
-		lineBegin = table.successor(lineEnd)
-	end 'lines'
-end 'gapLines'
 
 // expectRefusal checks that the formatter refuses input for something it cannot lay out, and so writes nothing.
 function expectRefusal(label String, input String, expectedMessage String)

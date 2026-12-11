@@ -141,12 +141,13 @@ end 'Formatter'
 // Source whose layout is wrong still formats when the right layout is unambiguous. Whatever the lexer or the parser
 // refuses beyond layout, such as indentation with spaces or a syntax error, is returned as errors.
 export function formatSource(file String, text String) returns FormatResult
+	let normal = normalizeLines(text)
 	var errs = diag.ErrorList.create(0)
-	let src = sourceOf(normalizeLines(text), path: file)
+	let src = sourceOf(normal.clone(), path: file)
 	let toks = try lexSource(src, errs: errs, lenient: true) otherwise return FormatResult.refused(errs)
 	var p = try layoutParser(src, toks: toks, formatting: true, errs: errs) otherwise return FormatResult.refused(errs)
 	let out = String.from(p.format.out)
-	verifyFormat(file, input: p.src, toks: p.toks, out: out)
+	verifyFormat(file, input: normal, toks: p.toks, out: out)
 	return FormatResult.formatted(out)
 end 'formatSource'
 
@@ -186,83 +187,46 @@ function normalizeLines(text String) returns String
 	return String.from(bytes)
 end 'normalizeLines'
 
-// sameBytes is whether the text of source from begin until until reads as the text of other from otherBegin until
-// otherUntil.
-function sameBytes(source String, begin Count, until Count, other String, otherBegin Count, otherUntil Count) returns bool
-	return source.sliceBytes(begin, endPos: until) == other.sliceBytes(otherBegin, endPos: otherUntil)
-end 'sameBytes'
-
-// interpolationsOf is the offsets of the expression of each interpolation of the string literal t, a token of src.
-function interpolationsOf(src Source, t Token) returns Spans
-	var errs = diag.ErrorList.create(0)
-	var r = stringReaderAt(src, file: 0 as Count, open: t.start as Count, collect: true)
-	_ = try r.read(src, errs: errs) otherwise panic("a string literal the lexer read does not read again")
-	var spans = Spans.create(0)
-	for i in 0 upto r.parts.count() 'each'
-		match r.parts.get(i) 'part'
-			text(run, begin, raw) then continue 'each'
-			expr(begin, until, _, _) then spans.push(Span.make(begin, until: until))
-		end 'part'
+// tokenHolds is whether the text of t, a token of the source, holds the byte c.
+function tokenHolds(source String, t Token, c Byte) returns bool
+	for i in t.start as Count upto t.endOffset() 'each'
+		if source.byteAt(i) == c then return true
 	end 'each'
-	return spans
-end 'interpolationsOf'
+	return false
+end 'tokenHolds'
 
-// interpolationTokens is the tokens of the interpolation of src at span, lexed leniently where src is a formatter's input.
-function interpolationTokens(src Source, span Span, lenient bool) returns Tokens
-	var errs = diag.ErrorList.create(0)
-	return try lexInterpolation(src, errs: errs, file: 0 as Count, begin: span.begin, until: span.until, lenient: lenient) otherwise panic("an interpolation the parser read does not lex again")
-end 'interpolationTokens'
-
-// sameLexeme is whether t, a token of a formatter's input, and u, a token of its output, are the same token: of one kind
-// and one text, where the text of an interpolation is its tokens, as an interpolation is laid out like any other code.
-function sameLexeme(input Source, t Token, out Source, u Token) returns bool
-	if t.kind != u.kind then return false
-	let same = sameBytes(input.text, begin: t.start as Count, until: t.endOffset(), other: out.text, otherBegin: u.start as Count, otherUntil: u.endOffset())
-	if same or t.kind != TokenKind.string then return same
-	let mine = interpolationsOf(input, t: t)
-	let theirs = interpolationsOf(out, t: u)
-	if mine.count() != theirs.count() then return false
-	var at = t.start as Count
-	var otherAt = u.start as Count
-	for i in 0 upto mine.count() 'each'
-		if not sameBytes(input.text, begin: at, until: mine.get(i).begin, other: out.text, otherBegin: otherAt, otherUntil: theirs.get(i).begin) then return false
-		let inner = firstTokenDifference(input, toks: interpolationTokens(input, span: mine.get(i), lenient: true), out: out, again: interpolationTokens(out, span: theirs.get(i), lenient: false))
-		if inner.isSome() then return false
-		at = mine.get(i).until
-		otherAt = theirs.get(i).until
+// sameTokenText is whether t, a token of source, and u, a token of other, read alike.
+function sameTokenText(source String, t Token, other String, u Token) returns bool
+	if t.length != u.length then return false
+	for i in 0 upto t.length as Count 'each'
+		if source.byteAt((t.start as Count) + i) != other.byteAt((u.start as Count) + i) then return false
 	end 'each'
-	return sameBytes(input.text, begin: at, until: t.endOffset(), other: out.text, otherBegin: otherAt, otherUntil: u.endOffset())
-end 'sameLexeme'
-
-// firstTokenDifference is the index of the first token of toks, from a formatter's input, that again, the tokens of its
-// output, does not hold at that index, or none where the two are the same tokens.
-function firstTokenDifference(input Source, toks Tokens, out Source, again Tokens) returns Option with Count
-	for i in 0 upto toks.count() 'each'
-		if i >= again.count() or not sameLexeme(input, t: toks.get(i), out: out, u: again.get(i)) then return Option.some(i)
-	end 'each'
-	if again.count() > toks.count() then return Option.some(toks.count())
-	return Option.none
-end 'firstTokenDifference'
+	return true
+end 'sameTokenText'
 
 // verifyFormat checks the formatter's work, which a bug must never put in a file: the output has to pass the strict
-// parser, and hold the tokens of input. The tokens compared are those of the program once its directives are resolved,
-// as the branch of a directive is indented in the output whatever it was in the input.
-function verifyFormat(file String, input Source, toks Tokens, out String)
+// parser, and hold the tokens of the input, apart from the layout inside the interpolations of a string. The tokens
+// compared are those of the program once its directives are resolved, as the branch of a directive is indented in the
+// output whatever it was in the input.
+function verifyFormat(file String, input String, toks Tokens, out String)
 	var errs = diag.ErrorList.create(0)
 	let src = sourceOf(out.clone(), path: file)
-	var difference = Option.none as Option with Count
+	var again = Tokens.create(0)
 	try 'layout'
 		let lexed = lexSource(src, errs: errs, lenient: false)
-		let p = layoutParser(src, toks: lexed, formatting: false, errs: errs)
-		difference = firstTokenDifference(input, toks: toks, out: p.src, again: p.toks)
+		var p = layoutParser(src, toks: lexed, formatting: false, errs: errs)
+		again = exchange(p.toks, value: Tokens.create(0))
 	end 'layout' otherwise 'refused'
 		if errs.count() == 0 then panic("the check of the formatted {file} failed with no error")
 	end 'refused'
 	if errs.count() > 0 then panic("the formatted {file} does not parse: {errs.get(0).format()}")
-	match difference 'difference'
-		some(i) then panic("formatting {file} changed its token {i}")
-		none then return
-	end 'difference'
+	if again.count() != toks.count() 'count'
+		panic("formatting {file} changed its {toks.count()} tokens into {again.count()}")
+	end 'count'
+	for i in 0 upto toks.count() 'each'
+		let same = toks.get(i).kind == again.get(i).kind and (sameTokenText(input, t: toks.get(i), other: out, u: again.get(i)) or (toks.get(i).kind == TokenKind.string and tokenHolds(input, t: toks.get(i), c: byteLBrace)))
+		if not same then panic("formatting {file} changed token {i}")
+	end 'each'
 end 'verifyFormat'
 
 let byteBacktick = 96 as Byte

@@ -3377,9 +3377,7 @@ character that breaks the rule.
   it by one space. A `/* */` comment is an error (`E2001`), and one that the file ends `E1007`.
 - Exactly one blank line separates two top-level declarations, and a comment block after the last one. Inside a
   type, an enum or a union, exactly one blank line comes before each function (a method or a static function), unless
-  it is the first line of the body; a comment above the function goes after the blank line. Where a blank line comes
-  before a declaration or a function, and at the start of a file, the comment lines above it may be split into
-  paragraphs by one blank line each, and set apart from it by one more. An interface lists its
+  it is the first line of the body; a comment above the function goes after the blank line. An interface lists its
   functions, one signature per line, with no blank lines between them. The leading clause lines of a body, its `requires`
   lines and the CPU-level marker `__Raw.avx2Level()` after them, are followed by exactly one blank line before its first
   statement, with none between them and none where nothing follows (an interface's function); the parser's
