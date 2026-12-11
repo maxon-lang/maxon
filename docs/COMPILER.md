@@ -302,7 +302,7 @@ steps with what it lacks, and never skips them), and, on an arm64 Linux host alo
 held to their invariants, the same as CI's native job runs; an x64 host only compiles it), every program of `tests/bench/` compiled, and none run, with `--verify-ir` for each of the four targets (`corpus tests/bench --target=<target> --verify-ir --compile-only`), every program of `examples/` and `bench/` carried through code generation, and none run, for each of the four targets (`examples and benchmarks`, `check <program> --codegen --verify-ir --target=<target>`: a directory that holds a `main.maxon` is one program, a benchmark compared with Go is compiled with `bench/common/BenchProgram.maxon` beside it in a directory of their own, as `tools/scripts/bench_common.py` stages them, and a directory with a `.maxonignore` is left out), the compiler's own source
 built, and not run, for `arm64-linux` and `arm64-macos` (`build maxon-bin --target=<target> --verify-ir` with `MAXON_RUN_CACHE_ROOT=off`), the corpus and every unit of the table of every target (below) compiled, and none run, for each target whose executables the host does not run (`compiles for <target>`: `arm64-linux` and `arm64-macos` on Windows and x64 Linux, `x64-windows` on x64 Linux and the Mac, `x64-linux` on the Mac and in a `--host-only` run; `corpus --compile-only --target=<target> --verify-ir`: a compiler panic fails it), every function of the standard library, and every instance of a generic that the library makes, carried through code generation for the host's target and each target whose executables it runs, whether or not a program calls it, as maxon's `check-stdlib` does (`stdlib compiles for <target>`, `check stdlib --codegen --verify-ir --target=<target>`, under a second a target: a program compiles only what it reaches, so a library function that none reaches would otherwise never meet the back end; for the other targets it is the library's unit of the table), and every spec test compiled, and none run, for the one foreign target that `specsCompiledFor` in `tools/gate/suites` names for the host, the one no other lane runs them for (`x64-windows` on the Mac, none on Windows or Linux, since the Mac's gate and CI run `arm64-macos`'s spec tests natively on every push; `spec-test specs --compile-only --target=<target>`: a spec test must compile as its blocks say wherever the host's compile of it does), the build cache (a project whose main inlines a leaf of the module it names, built cold, warm and after
 an edit of the leaf that the order mispredicts, on every worker and on one, each executable held to the uncached build of the same
-source, and `--verify-cache`), the debug info (programs built for each target and `maxon-bin` for x64 Windows with and without `--debug-info`, each executable the same and every span verified, and a stack overflow's `rip=` symbolized to its line on x64 Windows, x64 Linux and, on CI's native arm64 job, arm64 Linux; see "Debug info"), every spec test (`spec-test specs --interpret --require-passed`, which fails when a test that `specs/passed.txt` lists does not pass,
+source, and `--verify-cache`), the debug info (programs built for each target and `maxon-bin` for x64 Windows with and without `--no-debug-info`, each executable the same and every span verified, and a stack overflow's `rip=` symbolized to its line on x64 Windows, x64 Linux and, on CI's native arm64 job, arm64 Linux; see "Debug info"), every spec test (`spec-test specs --interpret --require-passed`, which fails when a test that `specs/passed.txt` lists does not pass,
 counts the new passes, and runs each test that passes under the interpreter too, for a proven access out of range alone), the tests that expect a compile error again on a library of their own each (`specs unshared`: `spec-test specs --require-passed --no-shared-library --only-errors`, see below), `fuzz` (300 generated programs, each one the checker accepts run clean under the interpreter), and `fuzz --proofs --native` (180 programs that aim at the range analysis's proofs, run under the interpreter and as executables), `fuzz --services --count=200` (200 send graphs of up to four services under the oracles of backpressure). It stops at the
 first step that fails. A run whose parts include `main` ends with the step `compiler reproduces itself`: the host's seed builds
 C1 of the tree, C1 builds C2 and C2 builds C3, which must be byte-identical to C2 (about 8 seconds on a desktop). It runs on
@@ -1317,7 +1317,7 @@ tests`.
 | Generator | Source of truth | Writes |
 |---|---|---|
 | `tools/gen/grammar` | `maxon-bin/syntax/Maxon.g4`; `maxon-bin/syntax/keywords.tsv`, the class of each keyword of the grammar and of each name that is a word only in a place of it, whose header says what each kind of row holds, and `tools/gen/grammar/maxon.tmLanguage.template.json` | `maxon-bin/syntax/parser_gen.maxon`, `maxon-bin/syntax/tokens_gen.maxon`, `maxon-bin/ast/nodes_gen.maxon`, the keywords the converter reserves, with those an operand may be (`tools/convert/reserved_gen.maxon`), and the editor's grammar, `vscode-extension/syntaxes/maxon.tmLanguage.json`, whose keyword patterns the table gives; generation fails on a keyword the table does not classify and on a row whose word or place the grammar does not have |
-| `tools/gen/builtin` | `maxon-bin/ast/builtins_types.tsv` (the built-in types), `maxon-bin/ast/builtins_functions.tsv`, `builtins_library.tsv` and `builtins_raw.tsv` (the built-in functions and methods, each with its intrinsic), `maxon-bin/ir/runtime_entries.tsv` (the runtime's units, entries and the functions of `runtime/` that define them), whose headers say what each kind of row holds, which it reads and checks (the types each row names, a row's receiver, columns, spans, entry and twin, the rows of one intrinsic agreeing, each entry's unit, role and effect on arrays, each runtime function's signature, each native drop of a library type and an internal entry, each host failure of an enum row, once, each library file declaring what its rows name), the interpreter's entry functions (`maxon-bin/interp/*.maxon`, whether each throws), and the runtime's files the interpreter and the lexer share | `maxon-bin/ast/builtins_gen.maxon`, `maxon-bin/ast/builtins_record_gen.maxon` (the `Builtins` record, its `empty()` and `isCapability`: a field for each type row, function handle and primitive of the table, and the few fields the `extraField` rows list), `maxon-bin/ir/runtime_gen.maxon`, `maxon-bin/ir/intrinsics_gen.maxon`, `maxon-bin/check/builtins_gen.maxon`, `maxon-bin/interp/builtins_gen.maxon`, `maxon-bin/interp/failures_gen.maxon` (the error word of each enum the table's `hostFailure` rows name: the program's case of the host failure's own name), the top-level names of the built-ins, which the converter leaves out of a converted library file (`tools/convert/builtins_gen.maxon`), and `maxon-bin/interp/textops_gen.maxon`, `maxon-bin/syntax/textops_gen.maxon`, `maxon-bin/interp/ucd_gen.maxon`, `maxon-bin/interp/hashfold_gen.maxon` |
+| `tools/gen/builtin` | `maxon-bin/ast/builtins_types.tsv` (the built-in types), `maxon-bin/ast/builtins_functions.tsv`, `builtins_library.tsv` and `builtins_raw.tsv` (the built-in functions and methods, each with its intrinsic), `maxon-bin/ir/runtime_entries.tsv` (the runtime's units, entries, the functions of `runtime/` that define them and the globals a debugger reads), whose headers say what each kind of row holds, which it reads and checks (the types each row names, a row's receiver, columns, spans, entry and twin, the rows of one intrinsic agreeing, each entry's unit, role and effect on arrays, each runtime function's signature, each native drop of a library type and an internal entry, each readable row and a global entry, each host failure of an enum row, once, each library file declaring what its rows name), the interpreter's entry functions (`maxon-bin/interp/*.maxon`, whether each throws), and the runtime's files the interpreter and the lexer share | `maxon-bin/ast/builtins_gen.maxon`, `maxon-bin/ast/builtins_record_gen.maxon` (the `Builtins` record, its `empty()` and `isCapability`: a field for each type row, function handle and primitive of the table, and the few fields the `extraField` rows list), `maxon-bin/ir/runtime_gen.maxon`, `maxon-bin/ir/intrinsics_gen.maxon`, `maxon-bin/check/builtins_gen.maxon`, `maxon-bin/interp/builtins_gen.maxon`, `maxon-bin/interp/failures_gen.maxon` (the error word of each enum the table's `hostFailure` rows name: the program's case of the host failure's own name), the top-level names of the built-ins, which the converter leaves out of a converted library file (`tools/convert/builtins_gen.maxon`), and `maxon-bin/interp/textops_gen.maxon`, `maxon-bin/syntax/textops_gen.maxon`, `maxon-bin/interp/ucd_gen.maxon`, `maxon-bin/interp/hashfold_gen.maxon` |
 | `tools/gen/diag` | `maxon-bin/diag/codes.tsv`, `maxon-bin/diag/messages.tsv`, `maxon-bin/driver/skips.tsv` (the code pairs and the tests `fix specs` skips; it names codes of the first) | `maxon-bin/diag/codes_gen.maxon`, `maxon-bin/diag/descriptions_gen.maxon` (what each code refuses, a line a code, which `diag.describeCode` reads), `maxon-bin/diag/messages_gen.maxon`, `maxon-bin/driver/skips_gen.maxon` |
 | `tools/gen/instructions` | `docs/WRITING_MAXON_CODE.md` (its preamble: the text between the title and the first `##` heading, without the closing `---`) | `maxon-bin/mcp/instructions_gen.maxon` (`AgentInstructions`, what `maxon mcp` answers `initialize` with) |
 | `tools/gen/library` | `stdlib/files.txt` | `maxon-bin/driver/librarydirs_gen.maxon` (`libraryModuleOfDirectory`, the spec runner's tiers of the library's directories) |
@@ -2096,15 +2096,19 @@ can be made compiles without the cache, as maxon's library cache does, and `maxo
   module copies of it, its declarations, layouts, constants, generic and extension bodies and the leaves it inlines, and,
   folded in, what those depend on, so the leaf that an instance in the module copies from a module that only a module it
   names names is in its key with nothing added to the key (the inline reads the leaves of exactly the modules the summaries
-  fold in). Editing any other body changes the module's key, and its summary only where the edit changes its facts.
+  fold in). In a build that keeps spans the leaves' part also holds what a module that copies a leaf copies with it and the IR's
+  text does not print (`addLeafDebug`): the span of each instruction, the module of each of their origins by its path, and the
+  debug list, a type by its debug key (below, "Debug info"), so an edit that only moves a leaf in its file changes the summary.
+  Editing any other body changes the module's key, and its summary only where the edit changes its facts.
 - **The key** of a module (`keyOf`) is the digest of the compile's base (`CompileKeyInputs`: the compiler's identity, the
-  target, the options that change what a module compiles to, and for a program the runtime's source), the module's own inputs
+  target, the options that change what a module compiles to, whether the compile keeps spans, which a build that writes debug
+  info does and whose IR and units then carry them, and for a program the runtime's source), the module's own inputs
   (`UnitKeyInputs`: its path, its tier, which its parse and check read, and what the order decided for it, `OrderInputs`), its
   source and the summaries and shown texts the summary holds of other modules. Both are records whose digests `tools/gen/cache`
   generates (`digest` rows), so a field added to one is in every key, and `unitKeyHasher` is the one place a key of a module's
   unit begins. Handles, the project's directory, the schedule and the number of workers are in no key. Every compile asks one
   predicate whether it uses the cache (`usesBuildCache`): a compile that keeps what a module taken from the cache does not make
-  again (its IR, debug spans, every error or every finding of the owner analysis) uses none. A module whose key found an entry
+  again (its IR, every error or every finding of the owner analysis) uses none. A module whose key found an entry
   and that reports an error sited in itself stops the compile with an internal error naming the module and the code: no
   compile that finds an error keeps an entry, so its key leaves out something its check reads.
 - **The runtime is not compiled where the cache holds its code.** Before any stage of the runtime's compile, `prepareRuntime`
@@ -2118,18 +2122,22 @@ can be made compiles without the cache, as maxon's library cache does, and `maxo
   tree, resolution or type, since nothing after the runtime's compile reads them. The files are read and hashed on every build,
   never keyed by their size or time: what decides which code is linked is the hash of its bytes. An entry exists only for a
   compile of the same compiler whose `program` stage (`checkRuntimeFunctions`) passed, so a hit has nothing to check. On a miss
-  the runtime is compiled whole, as it is for `--emit-ir`, `--verify-ir`, `--debug-info` and `--verify-cache` (which compiles it
-  to hold its unit to the entry), and its entry is written. `tools/gate/cachetest`, the gate's cache step, holds a warm build's `--timings` to report no
-  compile of the runtime.
+  the runtime is compiled whole, as it is for `--emit-ir`, `--verify-ir` and `--verify-cache` (which compiles it
+  to hold its unit to the entry), and its entry is written. The sidecar of a build that linked the shell's unit places the
+  runtime's rows in its files read again, which must still make the digest the shell holds (`ShellSources`). `tools/gate/cachetest`,
+  the gate's cache step, holds a warm build's `--timings` to report no compile of the runtime and no lowering of a module, and the
+  executable and the sidecar of every cached build to the uncached build's.
 - **The compiler's identity** (`compilerIdentity`) is its build ID, Go's: the link writes into every image that holds the
   build ID's field (the text `maxon build id ` and 32 zeros, which only the compiler's source declares) the digest of the image
   as it is with the zeros, before Mach-O signs it (`backend.stampBuildId`), so the compiler reads its identity from a constant
   instead of hashing its executable, a tenth of a warm build. It is the same for the same image on every machine, so C2 == C3
   holds. A compiler whose link wrote none, as the seeds', hashes its executable whole.
 - **An entry** (`<key>.entry`) holds a magic text, the layout's version, the key, the module's summary, the digest of the unit's
-  bytes and the unit (`backend.writeUnit`: its code, fixups, data, pieces, pointers, symbols and sections, each array written
-  straight). A unit carries its drop and copy routines (`backend.carryRoutines`), so it holds no handle and nothing is relocated
-  when it is read back (`backend.readUnit`). Every file of the cache is written to a file of its own and renamed to its name,
+  bytes and the unit (`backend.writeUnit`: its code, fixups, data, pieces, pointers, symbols and sections, and its rows, their
+  origins and inline sites, its frames, its locals and their types, each array written straight). A unit carries its drop and
+  copy routines (`backend.carryRoutines`) and the types of its locals as plain records under their debug keys
+  (`backend.closeUnitTypes`), and names the module of each origin of its spans by its path (`backend.UnitModules`), so it holds
+  no handle and nothing is relocated when it is read back (`backend.readUnit`). Every file of the cache is written to a file of its own and renamed to its name,
   and only where nothing is there yet (`writeWhole`), so a reader never meets half of one and a file a reader found is replaced
   under it only when two compiles wrote it at once; a file that is no whole entry of this layout under its key is no entry, and one whose unit's bytes differ
   from their digest stops the compile, naming the file to delete.
@@ -2292,11 +2300,11 @@ beside the executable, maxon's `.mxdbg` format, and drives the unmodified execut
 part: the source positions carried from the lowering to the machine code, the sidecar with its line table, its types and
 where each local is, `debug --symbolize` and `--dump-info`, which read it, and the debugger's batch mode on x64 Windows.
 
-- **Only with the flag.** `build --debug-info` writes `<out>.mxdbg` (`foo.exe.mxdbg`, maxon's name) and an executable byte for
-  byte the one a build without the flag makes: every input of the sidecar is an observation of code already laid out, and
-  nothing of it reaches the code, the data or the headers. A build without the flag keeps no position anywhere: the columns
+- **Unless `--no-debug-info`.** `build`, `run` and `test` write `<out>.mxdbg` (`foo.exe.mxdbg`, maxon's name) and an executable byte for
+  byte the one a `--no-debug-info` build makes: every input of the sidecar is an observation of code already laid out, and
+  nothing of it reaches the code, the data or the headers. A `--no-debug-info` build keeps no position anywhere: the columns
   below stay empty, a pass that makes or lays out instructions tests a flag of the function that is always false, and a
-  build of `maxon-bin` takes the time it took before, within the noise (1,545, 1,520 and 1,620 against 1,523, 1,528 and 1,606 ms, best of nine in three interleaved rounds, with the names of locals; with the flag it takes about 1.8 s and writes a sidecar of 10 MB). A build with it compiles without the build cache, whose units keep no lines.
+  cold build of `maxon-bin` takes about 4.2 s, against about 4.9 s and a sidecar of 31 MB where the sidecar is written (best of nine in three interleaved rounds). A build that writes it uses the build cache, whose units then carry their rows, frames, locals and types ("Build cache"), under keys of its own: a warm build of `maxon-bin` takes about 1.1 s, against about 0.75 s with `--no-debug-info`, and its sidecar is the cold build's byte for byte.
 - **Spans in the IR.** The lowering gives every instruction the span of the statement it lowers (`positionAt` in
   `lowerStmt`), and the code of no statement (the parameters taken, the return at the end) the declaration's, through the
   builder's `pos`, which `Builder.emit`, the one place instructions are made, writes into the column. A span is one word
@@ -2347,7 +2355,16 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
   holds, at each reload, the value that the spills reaching it store. Where two values of one name are live, the name is
   the one defined last in the layout, which is the order of dominance. A slot that stays in the frame, and on x64 a
   parameter on the stack, hold their local from the frame setup's end to the function's; arm64 loads a parameter on the
-  stack in its prologue. A local that is nowhere is optimized out over the whole function. The encoder notes where each
+  stack in its prologue. A local that is nowhere is optimized out over the whole function. A local that holds one register,
+  which a `Const` or a `Datum` makes (`foldsOf`), is that constant wherever it has a record, and over the whole function
+  where it has none and no other local has its name: a `constant`, its value in the record's figure where it fits it and
+  else in two constant words, or a `folded aggregate`, the words of the datum's box, only where every word is a plain value
+  (`plainBits`: no box's address and no String's bytes, which are where the link puts them). The constant words are the
+  unit's (`CodeUnit.debugConstWords`), which the link copies to the executable's and the locals' figures with them
+  (`keptWords`). A local of a constant type (`const(7)`, a float literal's) is its type's value, by the same rules, wherever it
+  would be optimized out and no other local of its name holds there (`foldConstantTypes`, as its unit closes its types): a
+  `let x = 7`, whose register is gone by selection. The encoder
+  notes where each
   instruction's code starts, and where two instructions are written as one (an `ldp` or `stp`, a `lea`, a branch over a
   jump) puts the second where that one ends, so a record that starts or stops between them does so there. The link
   places each unit's records with its live sections (`describeLines`), with each function's frame: its size below the
@@ -2361,7 +2378,12 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
   there; on arm64 it checks that no branch of the params program's loop goes to that address, and on x64-windows that a
   breakpoint on the loop's function stops once. The code after a jump table opens a row of its own (`CodeUnit.noteTableEnd`).
 - **Types** (`maxon-bin/backend/debugtypes.maxon`, maxon's `MxdbgTypeTable`) are every type a local has, closed over their
-  fields, cases and elements, numbered in the order of their names: a value is a word and a String two in place (`stringValueBytes`,
+  fields, cases and elements, numbered in the order of their names. Each unit closes the types of its locals at its emit, while
+  its module's tables hold every type its code names (`closeUnitTypes`), into plain records under their debug keys
+  (`ast.debugTypeKeyIn`): the link name, which fixes a value's layout, with what tells apart the types the debug info names
+  apart under one link name, a function type's brand and capture mark and an interface's module and type arguments. The link
+  merges the units' records by those keys (`DebugTypeMerge`), and two that differ under one key stop the build with an
+  internal error. A value is a word and a String two in place (`stringValueBytes`,
   kind `string`, no fields: a reader takes its words by the layout's constants), a record, a union held in a box and an array the address of a box (`struct` with its fields at their
   offsets, `union` with a field per case at its case index typed by its payload, `array` with its element type), a union held as a word
   that word (`unionWord`, its cases without a payload at the word that stands for each: the case index, or the niche), a union
@@ -2386,14 +2408,23 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
   program's relative to its root), the functions with their code ranges, frames, windows of rows and of locals and origin
   (`authored`, `library`, `runtime`, `synthesized`), the line table (20-byte rows with the `statement` and `line-entry`
   flags), the types and their fields, the locals (a register by its number in the target's register file, a slot by its
-  displacement from the frame pointer, `indirect` for the address of a box), the inline sites and the disjoint code ranges
-  under each, and the layout figures `ImageTextRva` and `ImageTextBytes`. The build id is the
+  displacement from the frame pointer, `indirect` for the address of a box, a constant by its value or, with the flag
+  `constantWords` (8, minimaxon's), by its first constant word, a folded aggregate by its first constant word), the inline
+  sites and the disjoint code ranges under each, the constant words (4 bytes each, a value's bytes as its box or its word
+  lays them out, a word's low half first), the globals and the layout figures `ImageTextRva` and `ImageTextBytes`. The
+  globals are the runtime's words a debugger reads, the `readable` rows of `maxon-bin/ir/runtime_entries.tsv`
+  (`ir.rtReadables`: `g.mainContext`, through which the scheduler is found, `g.tlsSlot`, `g.tlsOffset`, `g.processStart`,
+  `g.pinDepth`, `g.exitCode` and `g.exitSet`), each with where the link put it from the image's base and its bytes: one the
+  target's stub and start data do not define has no record, nor does one no live code refers to, which the link leaves
+  out of the image (`describeGlobals`). The build id is the
   first eight bytes of the SHA-256 of the code, maxon's, which `debug` takes again of the executable's code (in a PE image
   the section at `ImageTextRva`, in an ELF or Mach-O image the file at that offset) and refuses a sidecar of another build.
   "Where it differs from Maxon" lists what v1 leaves empty.
 - **`debug --dump-info`** prints the sections as maxon's does: each function with its frame and its locals (a register by
-  its name, a slot as `[rbp-0x18]` or `[x29+0x20]`, an indirect value marked `*`, a String's second word as such) and the
-  types with their fields. A spec test with `<!-- DebugInfo -->` is built with `--debug-info` and its sidecar walked as
+  its name, a slot as `[rbp-0x18]` or `[x29+0x20]`, an indirect value marked `*`, a String's second word as such, a
+  constant as `constant 7`, and with the constant words that hold it, `words [first, end) = ...`, one past its figure and a
+  folded aggregate, its window as many words as its type's bytes), the types with their fields, the constant words
+  (`consts`, each `[i] word=<n>`) and the globals (`globals`, each `[i] <name>  imageOffset=0x<hex>  slotBytes=<n>`). A spec test with `<!-- DebugInfo -->` is built with debug info and its sidecar walked as
   maxon's runner walks it: it loads, names some type, and gives the functions windows of locals with no gap or overlap.
 - **`debug --symbolize`** takes code offsets, the `image=0x<offset>` of a sampler that counts from the image's start (macOS's
   `sample` prints `load address ... + 0x720`, and the code starts after the Mach-O header, 0x400 in: the sidecar records where),
@@ -2401,7 +2432,7 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
   records: on Windows the loader may move the image, so an address maps only when it was loaded there) and prints maxon's line
   for each, `0x1290  main.maxon:6:2  (in export::down)`, and under it each inlined call the code is in, innermost first,
   `  inlined export::square called at main.maxon:12:3`.
-- **The debugger** (`maxon-bin/debugger`, maxon's `maxon-bin/Debug/`) drives an executable that a build with `--debug-info` made
+- **The debugger** (`maxon-bin/debugger`, maxon's `maxon-bin/Debug/`) drives an executable that a build without `--no-debug-info` made
   from outside it, on x64 Windows: `debug --batch --commands=<cmd;cmd;...|@file|-> [--stop-timeout=<seconds>] <exe> [-- <args>...]`
   launches the program under the debug port (`Debuggee`) from a green thread pinned to its machine, parks it at the loader's
   stop before any of its code runs, answers the commands in order with one JSON object per line, maxon's events

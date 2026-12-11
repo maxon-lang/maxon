@@ -4,7 +4,8 @@
 // payload after it; an array's length first and its buffer's address third), an enum its case index. A union held as a word
 // is that word, and one held as its payload's String words those words, the String niche for its case with none. A record
 // held in place among the words of a field or an element is its fields at that place, and a parameter taken by `mutates` or
-// `sets` is found at the address its location holds. How each is held is the layout table's (ir.holding); the sidecar's
+// `sets` is found at the address its location holds. A constant local is the value its record or the sidecar's constant words
+// hold, and a folded aggregate its box laid out in the constant words. How each is held is the layout table's (ir.holding); the sidecar's
 // types and local flags carry it here.
 
 let optimizedOutReason = "optimized-out"
@@ -52,12 +53,30 @@ let packedElementBytes = 1 as Count
 
 let unionPayloadAt = 8 as Count
 
-// Source is where a value is: words already read (a String's two), a place in the program's memory, or nowhere.
+// Source is where a value is: words already read (a String's two), a place in the program's memory, a place offset bytes
+// into the value the sidecar's constant words from first hold, or nowhere.
 union Source
 	words(first Count, second Count)
 	memory(address Count)
+	folded(first Count, offset Count)
 	nowhere
 end 'Source'
+
+// shifted is the place by bytes past the place source, a box's or a record's held in place, whose field is there.
+function shifted(source Source, by Count) returns Source
+	return match source 'source'
+		memory(address) gives Source.memory(plus(address, by: by))
+		folded(first, offset) gives Source.folded(first, offset: plus(offset, by: by))
+		words(_, _) gives panic("debugger: words already read are no place a field is in")
+		nowhere gives Source.nowhere
+	end 'source'
+end 'shifted'
+
+// ProgramMemory is the memory of the stopped program, which a value is read from.
+export interface ProgramMemory
+	function readMemory(address Count, count Count) returns Option with ByteArray
+	function readWord(address Count) returns Option with Count
+end 'ProgramMemory'
 
 // Reading is what a value is read with: the program's memory, the sidecar, and the stopped frame's registers and frame
 // pointer.
@@ -72,7 +91,7 @@ end 'Reading'
 
 // renderLocals is the locals of the function at the stop that hold a value at its offset, each name once, in the order the
 // sidecar lists them.
-export function renderLocals(host WindowsHost, reader mxdbg.MxdbgReader, f Count, offset Count, reading Reading) returns ValueTree
+export function renderLocals(host M, reader mxdbg.MxdbgReader, f Count, offset Count, reading Reading) uses M returns ValueTree where M implements ProgramMemory
 	var tree = ValueTree.new()
 	var names = StringArray.create(0)
 	let held = reader.windowOf(reader.funcs, i: f, firstField: mxdbg.MxdbgFuncLocalFirst, countField: mxdbg.MxdbgFuncLocalCount)
@@ -98,7 +117,7 @@ end 'hasLocal'
 
 // renderLocal is one local of a name: the record of its first word that holds at the offset, and, where it is a String's two
 // words (a String, or a union held as them), the record of its second word.
-export function renderLocal(mutates tree ValueTree, host WindowsHost, reader mxdbg.MxdbgReader, f Count, offset Count, reading Reading, name String) returns Count
+export function renderLocal(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, f Count, offset Count, reading Reading, name String) uses M returns Count where M implements ProgramMemory
 	let window = reader.windowOf(reader.funcs, i: f, firstField: mxdbg.MxdbgFuncLocalFirst, countField: mxdbg.MxdbgFuncLocalCount)
 	var held as Option with Count
 	var second as Option with Count
@@ -109,7 +128,7 @@ export function renderLocal(mutates tree ValueTree, host WindowsHost, reader mxd
 	for k in window.first upto window.stop 'locals'
 		if reader.nameOf(reader.locals, i: k) != name then continue 'locals'
 		typeId = reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalTypeId) as Count
-		if reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalLocKind) == mxdbg.MxdbgLocKindOptimizedOut 'gone'
+		if reader.localKind(k) == mxdbg.MxdbgLocKind.optimizedOut 'gone'
 			optimizedOut = true
 			continue 'locals'
 		end 'gone'
@@ -127,6 +146,9 @@ export function renderLocal(mutates tree ValueTree, host WindowsHost, reader mxd
 		return missing(tree, name: name, typeName: "", kind: "", reason: notLiveHereReason)
 	end 'missing'
 	let record = held.unwrap()
+	if reader.localKind(record) == mxdbg.MxdbgLocKind.foldedAggregate 'folded'
+		return renderBox(tree, host: host, reader: reader, name: name, typeId: typeId, box: Source.folded(reader.word(reader.locals, i: record, field: mxdbg.MxdbgLocalLocValue) as Count, offset: 0))
+	end 'folded'
 	let w1 = recordWord(host, record: record, reader: reader, reading: reading)
 	if not w1.isSome() then return missing(tree, name: name, typeName: typeName, kind: "", reason: readFailedReason)
 	if (reader.word(reader.locals, i: record, field: mxdbg.MxdbgLocalFlags) and mxdbg.MxdbgLocalFlagByRef) != 0 'byRef'
@@ -146,23 +168,32 @@ export function renderLocal(mutates tree ValueTree, host WindowsHost, reader mxd
 	return renderTyped(tree, host: host, reader: reader, name: name, typeId: typeId, source: Source.words(w1.unwrap(), second: w2))
 end 'renderLocal'
 
-// recordWord is the word a local's record says where to find: a register of the stopped frame, or a slot from its frame
-// pointer.
-function recordWord(host WindowsHost, record Count, reader mxdbg.MxdbgReader, reading Reading) returns Option with Count
-	let kind = reader.word(reader.locals, i: record, field: mxdbg.MxdbgLocalLocKind)
-	let value = reader.localValue(record)
-	if kind == mxdbg.MxdbgLocKindRegister 'register'
-		if value < 0 or value as Count >= registerFileSize then return Option.none
-		let number = value as Count
-		if number >= generalRegisters then return Option.some(contextVectorLow(reading.context, number: number - generalRegisters))
-		return Option.some(contextRegister(reading.context, number: number))
-	end 'register'
-	if kind == mxdbg.MxdbgLocKindStackSlot 'slot'
-		let displacement = value as Word
-		return host.readWord(plus(reading.fp, by: displacement as Count))
-	end 'slot'
-	return Option.none
+// recordWord is the word a local's record says where to find: a register of the stopped frame, a slot from its frame pointer,
+// or the constant it is.
+function recordWord(host M, record Count, reader mxdbg.MxdbgReader, reading Reading) uses M returns Option with Count where M implements ProgramMemory
+	let value = reader.figureAt(reader.locals, i: record, field: mxdbg.MxdbgLocalLocValue)
+	return match reader.localKind(record) 'kind'
+		register gives registerWord(reading, value: value)
+		stackSlot gives host.readWord(plus(reading.fp, by: displacementWord(value)))
+		constant gives reader.constantValue(record)
+		foldedAggregate gives panic("debugger: a folded aggregate is the words of its box, which renderLocal renders, and no one word")
+		optimizedOut gives panic("debugger: an optimized-out record has no word, and renderLocal reads none")
+	end 'kind'
 end 'recordWord'
+
+// displacementWord is a displacement from the frame pointer as the word plus adds to it.
+function displacementWord(value mxdbg.MxdbgRecordFigure) returns Count
+	let displacement = value as Word
+	return displacement as Count
+end 'displacementWord'
+
+// registerWord is the stopped frame's register whose number is value, none for a number past the register file.
+function registerWord(reading Reading, value mxdbg.MxdbgRecordFigure) returns Option with Count
+	if value < 0 or value as Count >= registerFileSize then return Option.none
+	let number = value as Count
+	if number >= generalRegisters then return Option.some(contextVectorLow(reading.context, number: number - generalRegisters))
+	return Option.some(contextRegister(reading.context, number: number))
+end 'registerWord'
 
 function missing(mutates tree ValueTree, name String, typeName String, kind String, reason String) returns Count
 	return tree.add(ValueNode.make(name.clone(), typeName: typeName.clone(), kind: kind.clone(), display: "", unavailable: reason.clone(), children: project.CountList.create(0)))
@@ -177,21 +208,22 @@ function withChildren(mutates tree ValueTree, name String, typeName String, kind
 end 'withChildren'
 
 // firstWord is the word a value is: the one read, or the one at its place.
-function firstWord(host WindowsHost, source Source) returns Option with Count
+function firstWord(host M, reader mxdbg.MxdbgReader, source Source) uses M returns Option with Count where M implements ProgramMemory
 	return match source 'source'
 		words(first, second) gives Option.some(first)
 		memory(address) gives host.readWord(address)
+		folded(first, offset) gives reader.constantBits(first, offset: offset)
 		nowhere gives Option.none
 	end 'source'
 end 'firstWord'
 
 // renderTyped renders a value of a type from where it is.
-function renderTyped(mutates tree ValueTree, host WindowsHost, reader mxdbg.MxdbgReader, name String, typeId Count, source Source) returns Count
+function renderTyped(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, source Source) uses M returns Count where M implements ProgramMemory
 	let typeName = reader.nameOf(reader.types, i: typeId)
 	let kindWord = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)
 	let kind = mxdbg.mxdbgTypeKindName(kindWord)
 	if kindWord == mxdbg.MxdbgTypeKindString 'string'
-		return renderString(tree, host: host, name: name, typeName: typeName, kind: kind, source: source)
+		return renderString(tree, host: host, reader: reader, name: name, typeName: typeName, kind: kind, source: source)
 	end 'string'
 	if kindWord == mxdbg.MxdbgTypeKindUnionString 'unionString'
 		return renderUnionString(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, source: source)
@@ -199,7 +231,7 @@ function renderTyped(mutates tree ValueTree, host WindowsHost, reader mxdbg.Mxdb
 	if mxdbg.mxdbgTypeKindIsInPlace(kindWord) 'inPlace'
 		return renderInPlace(tree, host: host, reader: reader, name: name, typeId: typeId, source: source)
 	end 'inPlace'
-	let read = firstWord(host, source: source)
+	let read = firstWord(host, reader: reader, source: source)
 	if not read.isSome() then return missing(tree, name: name, typeName: typeName, kind: kind, reason: readFailedReason)
 	let raw = read.unwrap()
 	if kindWord == mxdbg.MxdbgTypeKindPrimitive 'primitive'
@@ -223,13 +255,10 @@ function renderTyped(mutates tree ValueTree, host WindowsHost, reader mxdbg.Mxdb
 	if kindWord == mxdbg.MxdbgTypeKindEnum 'enum'
 		return rendered(tree, name: name, typeName: typeName, kind: kind, display: caseName(reader, typeId: typeId, tag: raw))
 	end 'enum'
-	if kindWord == mxdbg.MxdbgTypeKindStruct 'struct'
+	if kindWord == mxdbg.MxdbgTypeKindStruct or kindWord == mxdbg.MxdbgTypeKindUnion 'boxed'
 		if raw == 0 then return rendered(tree, name: name, typeName: typeName, kind: kind, display: nullDisplay)
-		return renderFields(tree, host: host, reader: reader, name: name, typeId: typeId, at: raw)
-	end 'struct'
-	if kindWord == mxdbg.MxdbgTypeKindUnion 'union'
-		return renderUnion(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, box: raw)
-	end 'union'
+		return renderBox(tree, host: host, reader: reader, name: name, typeId: typeId, box: Source.memory(raw))
+	end 'boxed'
 	if kindWord == mxdbg.MxdbgTypeKindUnionWord 'unionWord'
 		return renderUnionWord(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, raw: raw)
 	end 'unionWord'
@@ -248,29 +277,39 @@ end 'renderTyped'
 
 // renderInPlace is a record held among the words of its holder: its fields are at its place, which the holder's field or
 // element gives.
-function renderInPlace(mutates tree ValueTree, host WindowsHost, reader mxdbg.MxdbgReader, name String, typeId Count, source Source) returns Count
+function renderInPlace(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, source Source) uses M returns Count where M implements ProgramMemory
 	let typeName = reader.nameOf(reader.types, i: typeId)
 	let kind = mxdbg.mxdbgTypeKindName(reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord))
 	return match source 'source'
 		words(_, _) gives missing(tree, name: name, typeName: typeName, kind: kind, reason: layoutNotDescribedReason)
-		memory(address) gives renderFields(tree, host: host, reader: reader, name: name, typeId: typeId, at: address)
+		memory(_) gives renderFields(tree, host: host, reader: reader, name: name, typeId: typeId, at: source)
+		folded(_, _) gives renderFields(tree, host: host, reader: reader, name: name, typeId: typeId, at: source)
 		nowhere gives missing(tree, name: name, typeName: typeName, kind: kind, reason: readFailedReason)
 	end 'source'
 end 'renderInPlace'
 
-// renderFields is a record whose fields are at the address at, each at its offset.
-function renderFields(mutates tree ValueTree, host WindowsHost, reader mxdbg.MxdbgReader, name String, typeId Count, at Count) returns Count
+// renderBox is a record or a union from its box, which is at the place box: in the program's memory, or the constant words of
+// a folded aggregate.
+function renderBox(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, box Source) uses M returns Count where M implements ProgramMemory
+	let kindWord = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)
+	if kindWord == mxdbg.MxdbgTypeKindStruct then return renderFields(tree, host: host, reader: reader, name: name, typeId: typeId, at: box)
+	if kindWord == mxdbg.MxdbgTypeKindUnion then return renderUnion(tree, host: host, reader: reader, name: name, typeId: typeId, kind: mxdbg.mxdbgTypeKindName(kindWord), box: box)
+	return missing(tree, name: name, typeName: reader.nameOf(reader.types, i: typeId), kind: mxdbg.mxdbgTypeKindName(kindWord), reason: layoutNotDescribedReason)
+end 'renderBox'
+
+// renderFields is a record whose fields are at the place at, each at its offset.
+function renderFields(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, at Source) uses M returns Count where M implements ProgramMemory
 	var children = project.CountList.create(0)
 	let held = reader.windowOf(reader.types, i: typeId, firstField: mxdbg.MxdbgTypeFieldFirst, countField: mxdbg.MxdbgTypeFieldCount)
 	for k in held.first upto held.stop 'fields'
-		children.push(renderTyped(tree, host: host, reader: reader, name: reader.nameOf(reader.fields, i: k), typeId: reader.word(reader.fields, i: k, field: mxdbg.MxdbgFieldTypeId) as Count, source: Source.memory(plus(at, by: reader.word(reader.fields, i: k, field: mxdbg.MxdbgFieldOffset) as Count))))
+		children.push(renderTyped(tree, host: host, reader: reader, name: reader.nameOf(reader.fields, i: k), typeId: reader.word(reader.fields, i: k, field: mxdbg.MxdbgFieldTypeId) as Count, source: shifted(at, by: reader.word(reader.fields, i: k, field: mxdbg.MxdbgFieldOffset) as Count)))
 	end 'fields'
 	return withChildren(tree, name: name, typeName: reader.nameOf(reader.types, i: typeId), kind: mxdbg.mxdbgTypeKindName(reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)), display: structDisplay, children: children)
 end 'renderFields'
 
 // renderString is a String's text, as maxon's display has it: quoted, with its length.
-function renderString(mutates tree ValueTree, host WindowsHost, name String, typeName String, kind String, source Source) returns Count
-	let words = stringWords(host, source: source)
+function renderString(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeName String, kind String, source Source) uses M returns Count where M implements ProgramMemory
+	let words = stringWords(host, reader: reader, source: source)
 	if not words.isSome() 'unread'
 		return missing(tree, name: name, typeName: typeName, kind: kind, reason: readFailedReason)
 	end 'unread'
@@ -314,35 +353,34 @@ type StringWords
 	end 'make'
 end 'StringWords'
 
-function stringWords(host WindowsHost, source Source) returns Option with StringWords
+function stringWords(host M, reader mxdbg.MxdbgReader, source Source) uses M returns Option with StringWords where M implements ProgramMemory
 	return match source 'source'
 		words(first, second) gives Option.some(StringWords.make(first, lengthWord: second))
-		memory(address) gives stringWordsAt(host, address: address)
+		memory(_) gives stringWordsAt(host, reader: reader, place: source)
+		folded(_, _) gives stringWordsAt(host, reader: reader, place: source)
 		nowhere gives Option.none
 	end 'source'
 end 'stringWords'
 
-function stringWordsAt(host WindowsHost, address Count) returns Option with StringWords
-	let first = host.readWord(address)
-	let second = host.readWord(plus(address, by: wordBytes))
+function stringWordsAt(host M, reader mxdbg.MxdbgReader, place Source) uses M returns Option with StringWords where M implements ProgramMemory
+	let first = firstWord(host, reader: reader, source: place)
+	let second = firstWord(host, reader: reader, source: shifted(place, by: wordBytes))
 	if not first.isSome() or not second.isSome() then return Option.none
 	return Option.some(StringWords.make(first.unwrap(), lengthWord: second.unwrap()))
 end 'stringWordsAt'
 
-// renderUnion is the case a union's box holds, with its payload as a child.
-function renderUnion(mutates tree ValueTree, host WindowsHost, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, box Count) returns Count
-	let typeName = reader.nameOf(reader.types, i: typeId)
-	if box == 0 then return rendered(tree, name: name, typeName: typeName, kind: kind, display: nullDisplay)
-	let read = host.readWord(box)
-	if not read.isSome() then return missing(tree, name: name, typeName: typeName, kind: kind, reason: readFailedReason)
-	return renderChosenCase(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, chosen: CaseChoice.atOffset(read.unwrap()), payload: Source.memory(plus(box, by: unionPayloadAt)))
+// renderUnion is the case a union's box, at the place box, holds, with its payload as a child.
+function renderUnion(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, box Source) uses M returns Count where M implements ProgramMemory
+	let read = firstWord(host, reader: reader, source: box)
+	if not read.isSome() then return missing(tree, name: name, typeName: reader.nameOf(reader.types, i: typeId), kind: kind, reason: readFailedReason)
+	return renderChosenCase(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, chosen: CaseChoice.atOffset(read.unwrap()), payload: shifted(box, by: unionPayloadAt))
 end 'renderUnion'
 
 // renderUnionString is the case a union held as its payload's String words holds (UnionString): the case with no payload
 // where the words are the String niche, and else the case that carries the String, which the words are.
-function renderUnionString(mutates tree ValueTree, host WindowsHost, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, source Source) returns Count
+function renderUnionString(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, source Source) uses M returns Count where M implements ProgramMemory
 	let typeName = reader.nameOf(reader.types, i: typeId)
-	let words = stringWords(host, source: source)
+	let words = stringWords(host, reader: reader, source: source)
 	if not words.isSome() then return missing(tree, name: name, typeName: typeName, kind: kind, reason: readFailedReason)
 	let held = words.unwrap()
 	let niche = held.bytesAt == 0 and held.lengthWord == ast.stringNiche
@@ -365,7 +403,7 @@ end 'CaseChoice'
 
 // renderChosenCase is the case of the union typeId that chosen names, with its payload, read from payload, as a child where
 // the debug info describes it (carriesPayload): an offset that no case has is shown as the tag it is.
-function renderChosenCase(mutates tree ValueTree, host WindowsHost, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, chosen CaseChoice, payload Source) returns Count
+function renderChosenCase(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, chosen CaseChoice, payload Source) uses M returns Count where M implements ProgramMemory
 	let typeName = reader.nameOf(reader.types, i: typeId)
 	let cases = reader.windowOf(reader.types, i: typeId, firstField: mxdbg.MxdbgTypeFieldFirst, countField: mxdbg.MxdbgTypeFieldCount)
 	for k in cases.first upto cases.stop 'cases'
@@ -395,7 +433,7 @@ let offsetSignBit = 0x80000000 as Count
 
 // renderUnionWord is the case a union held as a word holds (UnionWord): a case with no payload where the word is the one its
 // field's offset gives, and else the case that carries a payload, which is the word itself.
-function renderUnionWord(mutates tree ValueTree, host WindowsHost, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, raw Count) returns Count
+function renderUnionWord(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, raw Count) uses M returns Count where M implements ProgramMemory
 	let typeName = reader.nameOf(reader.types, i: typeId)
 	let cases = reader.windowOf(reader.types, i: typeId, firstField: mxdbg.MxdbgTypeFieldFirst, countField: mxdbg.MxdbgTypeFieldCount)
 	var carrier = Option.none as Option with Count
@@ -418,14 +456,14 @@ function renderUnionWord(mutates tree ValueTree, host WindowsHost, reader mxdbg.
 	return withChildren(tree, name: name, typeName: typeName, kind: kind, display: reader.nameOf(reader.fields, i: k), children: children)
 end 'renderUnionWord'
 
-function payloadChild(mutates tree ValueTree, host WindowsHost, reader mxdbg.MxdbgReader, field Count, raw Count) returns project.CountList
+function payloadChild(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, field Count, raw Count) uses M returns project.CountList where M implements ProgramMemory
 	var children = project.CountList.create(0)
 	children.push(renderTyped(tree, host: host, reader: reader, name: reader.nameOf(reader.fields, i: field), typeId: reader.word(reader.fields, i: field, field: mxdbg.MxdbgFieldTypeId) as Count, source: Source.words(raw, second: 0)))
 	return children
 end 'payloadChild'
 
 // renderArray is an array's length and its first elements as children.
-function renderArray(mutates tree ValueTree, host WindowsHost, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, box Count) returns Count
+function renderArray(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, box Count) uses M returns Count where M implements ProgramMemory
 	let typeName = reader.nameOf(reader.types, i: typeId)
 	if box == 0 then return rendered(tree, name: name, typeName: typeName, kind: kind, display: nullDisplay)
 	let length = host.readWord(plus(box, by: arrayLengthAt))
@@ -452,7 +490,7 @@ end 'renderArray'
 // renderElement is the element of an array at the address at: the byte that a packed buffer holds in place of a word, or the
 // value at its place in a buffer that keeps each element's words, which the array's stride (its type's size, from the layout
 // table) says.
-function renderElement(mutates tree ValueTree, host WindowsHost, reader mxdbg.MxdbgReader, element Count, at Count, stride Count, index Count) returns Count
+function renderElement(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, element Count, at Count, stride Count, index Count) uses M returns Count where M implements ProgramMemory
 	if stride == packedElementBytes 'packed'
 		let b = host.readMemory(at, count: packedElementBytes)
 		if not b.isSome() 'unread'
@@ -474,7 +512,7 @@ end 'caseName'
 let signBit = 0x8000000000000000 as Count
 
 // signedText is a word read as a signed integer.
-function signedText(raw Count) returns String
+export function signedText(raw Count) returns String
 	if raw < signBit then return "{raw}"
 	return "-{((0 as Word) - (raw as Word)) as Count}"
 end 'signedText'
@@ -516,7 +554,7 @@ function floatText(raw Count) returns String
 end 'floatText'
 
 // renderPath renders a local and then the field each dotted name after it names, maxon's `print` of a path.
-export function renderPath(host WindowsHost, reader mxdbg.MxdbgReader, f Count, offset Count, reading Reading, path String) returns Option with ValueTree
+export function renderPath(host M, reader mxdbg.MxdbgReader, f Count, offset Count, reading Reading, path String) uses M returns Option with ValueTree where M implements ProgramMemory
 	let parts = splitDots(path)
 	if parts.count() == 0 or not hasLocal(reader, f: f, name: parts.get(0)) then return Option.none
 	var tree = ValueTree.new()

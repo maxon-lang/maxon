@@ -149,7 +149,10 @@ type Options
 
 	// buildsFor makes these the options of the programs that command builds: a runner and execute build theirs to run them
 	// themselves (buildsToRun); build and run deliver theirs, whatever they then run, and no other command runs what it builds.
-	function buildsFor(mutates self, command String)
+	// Build, run and test write the debug info of the program they build unless writesDebugInfo is false (--no-debug-info);
+	// no other command writes any.
+	function buildsFor(mutates self, command String, writesDebugInfo bool)
+		debugInfo = writesDebugInfo and (command == commandline.buildCommandName or command == commandline.runCommandName or command == commandline.testCommandName)
 		if isRunner(command) then buildsToRun(RunImage.runner)
 		if command == commandline.executeCommandName then buildsToRun(RunImage.executed)
 	end 'buildsFor'
@@ -186,6 +189,7 @@ export function run(args Array with String) returns ExitCode
 	var unknownTarget = ""
 	var malformedDefine = ""
 	var programArguments = false
+	var writesDebugInfo = true
 	for i in 1 upto args.count() 'arguments'
 		let arg = args.get(i)
 		if programArguments 'program'
@@ -222,10 +226,8 @@ export function run(args Array with String) returns ExitCode
 				options.preemptsFast = true
 			end 'fastPreemption' else if arg == commandline.debugStreamFlag 'debugStream'
 				options.debugStream = true
-			end 'debugStream' else if arg == commandline.debugInfoFlag 'debugInfo'
-				options.debugInfo = true
-			end 'debugInfo' else if arg == commandline.noDebugInfoFlag 'noDebugInfo'
-				options.debugInfo = false
+			end 'debugStream' else if arg == commandline.noDebugInfoFlag 'noDebugInfo'
+				writesDebugInfo = false
 			end 'noDebugInfo' else if arg == commandline.reverseModulesFlag 'reverse'
 				options.reversesModules = true
 			end 'reverse' else if arg == commandline.verifyReadsFlag 'verifyReads'
@@ -281,7 +283,7 @@ export function run(args Array with String) returns ExitCode
 	var rest = StringArray.create(0)
 	rest.push(command.clone())
 	rest.append(words.clone())
-	options.buildsFor(command)
+	options.buildsFor(command, writesDebugInfo: writesDebugInfo)
 	if runsAtBackgroundPriority(command) then _ = Process.enterBackgroundPriority()
 	if endsChildrenWithItself(command) then _ = __Builtins.endChildrenWithProcess()
 	if command == commandline.corpusCommandName then return testCommand(rest, given: options, mode: TestMode.corpus)

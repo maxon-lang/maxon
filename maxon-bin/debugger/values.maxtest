@@ -1,0 +1,68 @@
+// NoMemory is a stopped program whose memory a test holds no value to be read from.
+type NoMemory implements ProgramMemory
+	static function new() returns NoMemory
+		return NoMemory{}
+	end 'new'
+
+	function readMemory(address Count, count Count) returns Option with ByteArray
+		panic("the value was read from the program's memory at {address}, {count} bytes")
+	end 'readMemory'
+
+	function readWord(address Count) returns Option with Count
+		panic("the value was read from the program's word at {address}")
+	end 'readWord'
+end 'NoMemory'
+
+// foldedSidecar is the sidecar of main, whose locals are limit, the constant 7, big, a constant past a figure, and tile, a
+// union's box folded into its constant words: the case square, 2, with the payload 3.
+function foldedSidecar() returns mxdbg.MxdbgReader
+	var w = mxdbg.MxdbgWriter.create()
+	w.addFunction("main", displayName: "main", origin: mxdbg.MxdbgOrigin.authored, codeStart: 0, codeEnd: 16, prologueOffset: 0, frameSize: 0, paramCount: 0)
+	w.addType("Count", kind: mxdbg.MxdbgTypeKindIntRanged, size: 8, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	w.addType("Shape", kind: mxdbg.MxdbgTypeKindUnion, size: 16, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	w.addField("empty", offset: 0, typeId: 2)
+	w.addField("square", offset: 2, typeId: 0)
+	w.addType("void", kind: mxdbg.MxdbgTypeKindPrimitive, size: 0, align: 1, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	let big = w.addConstantWord(mxdbg.mxdbgHalfFigure(12345678901, high: false))
+	_ = w.addConstantWord(mxdbg.mxdbgHalfFigure(12345678901, high: true))
+	let tile = w.addConstantWord(2)
+	for word in [0, 3, 0] as Array with mxdbg.MxdbgRecordFigure 'tile'
+		_ = w.addConstantWord(word)
+	end 'tile'
+	addOverMain(w, name: "limit", kind: mxdbg.MxdbgLocKind.constant, value: 7, typeId: 0, flags: 0)
+	addOverMain(w, name: "big", kind: mxdbg.MxdbgLocKind.constant, value: big, typeId: 0, flags: mxdbg.MxdbgLocalFlagConstantWords)
+	addOverMain(w, name: "tile", kind: mxdbg.MxdbgLocKind.foldedAggregate, value: tile, typeId: 1, flags: 0)
+	var built = w.build(ByteArray.create(0), targetTriple: "x64-windows", sourceRoot: "", compilerVersion: "test")
+	return match consumes mxdbg.MxdbgReader.parse(built) 'parsed'
+		read(reader) gives reader
+		refused(reason) gives panic("the sidecar was refused: {reason}")
+	end 'parsed'
+end 'foldedSidecar'
+
+// addOverMain adds a local that holds over the whole of main, whose figure is value.
+function addOverMain(mutates w mxdbg.MxdbgWriter, name String, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgIndex, typeId mxdbg.MxdbgIndex, flags mxdbg.MxdbgIndex)
+	w.addLocal(name, locKind: kind, locValue: try value as mxdbg.MxdbgRecordFigure otherwise panic("a figure past 32 bits"), typeId: typeId, scopeStart: 0, scopeEnd: 16, flags: flags, site: mxdbg.MxdbgNoInlineSite)
+end 'addOverMain'
+
+// renderedNamed is the display of the local of the name at the start of main.
+function renderedNamed(mutates tree ValueTree, reader mxdbg.MxdbgReader, name String) returns Count
+	return renderLocal(tree, host: NoMemory.new(), reader: reader, f: 0, offset: 0, reading: Reading.make(ByteArray.create(0), fp: 0), name: name)
+end 'renderedNamed'
+
+test 'a constant local is its figure, or the constant words it names, read from no memory'
+	let reader = foldedSidecar()
+	var tree = ValueTree.new()
+	let limit = renderedNamed(tree, reader: reader, name: "limit")
+	if tree.nodeAt(limit).display != "7" then panic("limit shows '{tree.nodeAt(limit).display}' ({tree.nodeAt(limit).unavailable})")
+	let big = renderedNamed(tree, reader: reader, name: "big")
+	if tree.nodeAt(big).display != "12345678901" then panic("big shows '{tree.nodeAt(big).display}' ({tree.nodeAt(big).unavailable})")
+end 'a constant local is its figure, or the constant words it names, read from no memory'
+
+test 'a folded aggregate local is its box in the constant words, read from no memory'
+	let reader = foldedSidecar()
+	var tree = ValueTree.new()
+	let tile = renderedNamed(tree, reader: reader, name: "tile")
+	if tree.nodeAt(tile).display != "square" or tree.nodeAt(tile).children.count() != 1 then panic("tile shows '{tree.nodeAt(tile).display}' ({tree.nodeAt(tile).unavailable})")
+	let side = tree.nodeAt(tile).children.get(0)
+	if tree.nodeAt(side).display != "3" then panic("tile's payload shows '{tree.nodeAt(side).display}' ({tree.nodeAt(side).unavailable})")
+end 'a folded aggregate local is its box in the constant words, read from no memory'

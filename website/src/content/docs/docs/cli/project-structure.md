@@ -115,7 +115,7 @@ and macOS); the compiler creates the output directory if it is missing. The keys
 | `sources` | list of strings, required unless `directory` | The one file or directory to compile. |
 | `directory` | string | A directory whose own `.maxproj` file describes this build. Stating it alongside `sources` or `rebuild_with_output` is refused, and so is an empty string. |
 | `target` | string | With `directory`, which of the delegated project's targets to build, as `maxon build` spells it; without it, its sole one. An empty string is refused. |
-| `debug_info` | `true` or `false` | Whether the description allows the `.mxdbg` sidecar (default `true`); it is written only when the command line also gives `--debug-info`. |
+| `debug_info` | `true` or `false` | Whether the description allows the `.mxdbg` sidecar (default `true`); it is written unless the command line gives `--no-debug-info`. |
 | `version` | string | A dotted version stamped into the binary: a `VS_VERSIONINFO` resource on Windows and `LC_SOURCE_VERSION` on macOS. Linux binaries carry no product version. Without it, the binary reports `0.0.0.0`, and a missing component is 0. A component that is not a number is refused on every target, and one the target's field cannot hold is refused too: each Windows component holds 0 to 65535 (four at most); on macOS the first holds 0 to 16777215 and the next four 0 to 1023. |
 | `defines` | list of `name=value` strings | The same as `--define=` on the command line. |
 | `rebuild_with_output` | `true` or `false` | Run the written program with this command's own arguments once the build succeeds (default `false`). See [Building again with the written program](#building-again-with-the-written-program). |
@@ -198,7 +198,7 @@ project. Two or more positionals are refused.
 |--------------|-----------------|--------|
 | `--output=<path>` | `output` | The command line's path |
 | `--define=<name>=<value>` | `defines` | Both apply; for the same name, the command line's value wins |
-| `--debug-info` | `debug_info` | The sidecar is written only when the command line gives the flag and the description allows it |
+| `--no-debug-info` | `debug_info` | The sidecar is written unless the command line gives the flag or the description says `false` |
 | `--target=<cpu>-<os>` | *(no key)* | The built program uses the command line's target; the project file itself is always built for the host |
 
 ### Building again with the written program

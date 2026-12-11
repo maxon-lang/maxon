@@ -1727,7 +1727,7 @@ Full flags and a worked example: `docs/CLI_REFERENCE.md`.
 | `--target=ARCH-OS` | Compile for another target: `x64-windows`, `x64-linux`, `arm64-linux`, `arm64-macos` (default: the host) |
 | `--define=NAME=VALUE` | Replace a top-level `String` constant's written-out default |
 | `--emit-ir` | Also write the lowered IR beside the executable, as `<output>.ir` |
-| `--debug-info` | Also write the `<output>.mxdbg` debug-info sidecar |
+| `--no-debug-info` | Do not write the `<output>.mxdbg` debug-info sidecar (`build`, `run` and `test` write it by default) |
 | `--timings` | Print the time of each stage of the compile |
 
 ### Test Options (spec-test)

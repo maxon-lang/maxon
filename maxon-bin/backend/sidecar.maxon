@@ -1,6 +1,6 @@
 // The debug info of an executable, the `.mxdbg` sidecar beside it (docs/COMPILER.md, "Debug info"), from the lines of its code that the
 // link described: its files, its functions and their frames, its line table, its types (debugtypes.maxon) and each function's
-// locals, its inline sites and the code under each, and the layout figures by which a reader finds its code. Each row's span is placed in its file here, from the module's text, so the units and the
+// locals, its inline sites and the code under each, the constant words of its constant locals, the runtime's globals a reader reads, and the layout figures by which a reader finds its code. Each row's span is placed in its file here, from the module's text, so the units and the
 // link carry offsets only.
 
 // compilerStamp is the compiler a sidecar says wrote it.
@@ -10,24 +10,18 @@ let compilerStamp = "minimaxon"
 let noModule = -1 as diag.ModuleID
 
 // writeSidecar writes the sidecar of the executable at out, whose code lines describes, beside it.
-export function writeSidecar(mutates p ast.Project, lines CodeLines, out FilePath) throws FileWriteError
+export function writeSidecar(p ast.Project, lines CodeLines, out FilePath) throws FileWriteError
 	var w = mxdbg.MxdbgWriter.create()
+	let shells = ShellSources.of(p)
 	var firstFile = project.CountList.create(0)
 	for m in 0 upto p.modules.count() 'modules'
 		firstFile.push(w.fileCount())
-		for file in p.modules.get(m).files 'files'
-			w.addFile(recordedPath(p, m: m, path: file.path))
-		end 'files'
+		match shells.slotOf(m) 'shell'
+			some(slot) then addFiles(w, p: p, m: m, files: shells.filesAt(slot))
+			none then addFiles(w, p: p, m: m, files: p.modules.get(m).files)
+		end 'shell'
 	end 'modules'
-	var types = DebugTypes.new()
-	var ms = ast.lendProject(p)
-	types.close(p, ms: ms, t: p.builtins.voidTy)
-	for i in 0 upto lines.locals.count() 'localTypes'
-		types.close(p, ms: ms, t: lines.locals.get(i).ty)
-	end 'localTypes'
-	ast.giveBack(p, ms: ms)
-	types.seal()
-	types.writeInto(w)
+	let ids = lines.types.types.writeInto(w)
 	let siteModules = siteModulesOf(p, lines: lines)
 	var r = 0 as Count
 	var local = 0 as Count
@@ -41,23 +35,29 @@ export function writeSidecar(mutates p ast.Project, lines CodeLines, out FilePat
 		end 'placed'
 		w.addFunction(lines.functions.get(f), displayName: lines.functions.get(f), origin: origin, codeStart: mxdbg.mxdbgWord(lines.startAt(f)), codeEnd: mxdbg.mxdbgWord(lines.endAt(f)), prologueOffset: mxdbg.mxdbgWord(lines.frameAt(f).prologue), frameSize: mxdbg.mxdbgWord(lines.frameAt(f).size), paramCount: mxdbg.mxdbgWord(lines.frameAt(f).params))
 		while local < lines.locals.count() and lines.localFunctionAt(local) == f 'locals'
-			writeLocal(w, types: types, local: lines.locals.get(local))
+			writeLocal(w, types: lines.types.types, ids: ids, local: lines.locals.get(local))
 			local = local + 1
 		end 'locals'
 	end 'functions'
 	if local != lines.locals.count() 'apart'
 		panic("backend: the debug info's locals from {local} of {lines.locals.count()} are not in the order of their functions")
 	end 'apart'
-	writeRows(w, p: p, lines: lines, firstFile: firstFile)
+	writeRows(w, p: p, shells: shells, lines: lines, firstFile: firstFile)
 	for s in 0 upto lines.siteCallees.count() 'sites'
 		let call = lines.siteCallAt(s)
 		let field = ir.spanSite(lines.origins, s: call)
 		var parent = mxdbg.MxdbgNoInlineSite
 		if field != ir.ownBody then parent = mxdbg.mxdbgWord(field - 1)
-		let place = SourcePlace.of(p, span: call, origins: lines.origins, firstFile: firstFile)
+		let place = SourcePlace.of(p, shells: shells, span: call, origins: lines.origins, firstFile: firstFile)
 		w.addInlineSite(lines.siteCallees.get(s), parent: parent, callFileId: place.file, callLine: place.line, callColumn: place.column, origin: originOf(p, module: try siteModules.get(s) otherwise panic("siteModules: index out of range")))
 	end 'sites'
 	writeRanges(w, lines: lines)
+	for word in lines.constWords 'constants'
+		_ = w.addConstantWord(word)
+	end 'constants'
+	for g in 0 upto lines.globalNames.count() 'globals'
+		w.addGlobal(lines.globalNames.get(g), imageOffset: mxdbg.mxdbgWord(try lines.globalOffsets.get(g) otherwise panic("globalOffsets: index out of range")), slotBytes: mxdbg.mxdbgWord(try lines.globalBytes.get(g) otherwise panic("globalBytes: index out of range")))
+	end 'globals'
 	w.placeImageAt(lines.base)
 	w.addLayoutFigure(mxdbg.ImageTextRvaFigureName, figure: figureOf(lines.textRva))
 	w.addLayoutFigure(mxdbg.ImageTextBytesFigureName, figure: figureOf(lines.codeSize))
@@ -65,16 +65,34 @@ export function writeSidecar(mutates p ast.Project, lines CodeLines, out FilePat
 	try File.writeBinary(try FilePath.from(sidecarPathOf(out.toString())) otherwise panic("backend: the sidecar of {out.toString()} is not a path"), content: bytes)
 end 'writeSidecar'
 
+// addFiles adds the files of module m of p to the sidecar's.
+function addFiles(mutates w mxdbg.MxdbgWriter, p ast.Project, m Count, files ast.FileSpanList)
+	for file in files 'files'
+		w.addFile(recordedPath(p, m: m, path: file.path))
+	end 'files'
+end 'addFiles'
+
 // writeLocal adds a local of the function added last: indirect where the layout table says a variable of its type holds an
 // address and it has a place, by reference where the caller's place holds it, and the second word of a String as such.
-function writeLocal(mutates w mxdbg.MxdbgWriter, types DebugTypes, local DebugLocal)
+function writeLocal(mutates w mxdbg.MxdbgWriter, types UnitDebugTypes, ids project.CountList, local DebugLocal)
 	var flags = 0 as mxdbg.MxdbgIndex
-	let placed = local.kind == mxdbg.MxdbgLocKindStackSlot or local.kind == mxdbg.MxdbgLocKindRegister
-	if placed and types.isAddressOfType(local.ty) then flags = flags or mxdbg.MxdbgLocalFlagIndirect
+	if isPlaced(local.kind) and types.entryAt(local.ty).address then flags = flags or mxdbg.MxdbgLocalFlagIndirect
 	if local.byRef then flags = flags or mxdbg.MxdbgLocalFlagByRef
 	if local.second then flags = flags or mxdbg.MxdbgLocalFlagSecondWord
-	w.addLocal(local.name, locKind: local.kind, locValue: local.value, typeId: types.idOfType(local.ty), scopeStart: mxdbg.mxdbgWord(local.start), scopeEnd: mxdbg.mxdbgWord(local.stop), flags: flags, site: mxdbg.MxdbgNoInlineSite)
+	if local.kind == mxdbg.MxdbgLocKind.constant and local.words > 0 then flags = flags or mxdbg.MxdbgLocalFlagConstantWords
+	w.addLocal(local.name, locKind: local.kind, locValue: local.value, typeId: idOf(ids, at: local.ty), scopeStart: mxdbg.mxdbgWord(local.start), scopeEnd: mxdbg.mxdbgWord(local.stop), flags: flags, site: mxdbg.MxdbgNoInlineSite)
 end 'writeLocal'
+
+// isPlaced is whether a local of the kind is at a place of the stopped program, which may hold the address of its value.
+function isPlaced(kind mxdbg.MxdbgLocKind) returns bool
+	return match kind 'kind'
+		stackSlot or
+		register gives true
+		optimizedOut or
+		constant or
+		foldedAggregate gives false
+	end 'kind'
+end 'isPlaced'
 
 // recordedPath is how the sidecar names a file of module m, as maxon's does: one of the runtime or of the standard library by
 // its tier, runtime/<file> or the module's path and the file (stdlib/...), and one of the program relative to its root, which
@@ -101,28 +119,99 @@ function figureOf(n Count) returns mxdbg.MxdbgRecordFigure
 end 'figureOf'
 
 // SourcePlace is where a span is in the sidecar's files, or MxdbgNoSourceFile for one with no source: no statement's, or one
-// of a module whose text the compile no longer holds (the runtime's, under a runner that shares it).
+// of a module that holds no text and is no shell.
 type SourcePlace
 	var file as mxdbg.MxdbgIndex
 	var line as mxdbg.MxdbgIndex
 	var column as mxdbg.MxdbgIndex
 
-	static function of(p ast.Project, span ir.Word, origins ir.SpanOrigins, firstFile project.CountList) returns SourcePlace
-		if span == ir.noSpan then return SourcePlace{file: mxdbg.MxdbgNoSourceFile, line: 0, column: 0}
+	static function of(p ast.Project, shells ShellSources, span ir.Word, origins ir.SpanOrigins, firstFile project.CountList) returns SourcePlace
+		if span == ir.noSpan then return SourcePlace.none()
 		let m = ast.modIndex(ir.spanModule(origins, s: span))
-		if m >= p.modules.count() or p.modules.get(m).files.count() == 0 'unheld'
-			return SourcePlace{file: mxdbg.MxdbgNoSourceFile, line: 0, column: 0}
-		end 'unheld'
-		let offset = ir.spanOffset(span)
-		let j = ast.findFileIndex(p.modules.get(m).files, offset: offset)
-		let at = ast.locateInFile(p.modules.get(m).tree.text, files: p.modules.get(m).files, file: j, offset: offset)
-		return SourcePlace{file: mxdbg.mxdbgWord(try (try firstFile.get(m) otherwise panic("firstFile: index out of range")) + j otherwise panic("backend: a file past memory")), line: mxdbg.mxdbgWord(at.line), column: mxdbg.mxdbgWord(at.col)}
+		if m >= p.modules.count() then return SourcePlace.none()
+		let first = try firstFile.get(m) otherwise panic("firstFile: index out of range")
+		match shells.slotOf(m) 'shell'
+			some(slot) then return SourcePlace.inText(shells.textAt(slot), files: shells.filesAt(slot), first: first, offset: ir.spanOffset(span))
+			none then break
+		end 'shell'
+		if p.modules.get(m).files.count() == 0 then return SourcePlace.none()
+		return SourcePlace.inText(p.modules.get(m).tree.text, files: p.modules.get(m).files, first: first, offset: ir.spanOffset(span))
 	end 'of'
+
+	static function none() returns SourcePlace
+		return SourcePlace{file: mxdbg.MxdbgNoSourceFile, line: 0, column: 0}
+	end 'none'
+
+	// inText is the place of offset in a module's text, made of files, the first of which is the sidecar's file first.
+	static function inText(text String, files ast.FileSpanList, first Count, offset diag.U32) returns SourcePlace
+		let j = ast.findFileIndex(files, offset: offset)
+		let at = ast.locateInFile(text, files: files, file: j, offset: offset)
+		return SourcePlace{file: mxdbg.mxdbgWord(try first + j otherwise panic("backend: a file past memory")), line: mxdbg.mxdbgWord(at.line), column: mxdbg.mxdbgWord(at.col)}
+	end 'inText'
 end 'SourcePlace'
+
+// ShellSources are the texts of the modules of p that are shells, with their files' names and the digest of their source and
+// none of its text: the runtime whose unit the build cache held (loadedRuntime) or that a runner shares (ast.dropBody). Each is
+// read again from its files, as its parse would join them, which must still be the source its unit was made from.
+type ShellSources
+	var modules as project.CountList
+	var texts as ast.StringList
+	var files as Array with ast.FileSpanList
+
+	static function of(p ast.Project) returns ShellSources
+		var shells = ShellSources{modules: project.CountList.create(0), texts: ast.StringList.create(0), files: Array.create(0)}
+		for m in 0 upto p.modules.count() 'modules'
+			if isShell(p.modules.get(m)) then shells.read(p.modules.get(m), m: m)
+		end 'modules'
+		return shells
+	end 'of'
+
+	// read adds the text of the shell module, of index m, read from its files.
+	function read(mutates self, module ast.Module, m Count)
+		var walk = project.Walk.new()
+		var read = ast.StringList.create(0)
+		var digests = project.Digests.create(0)
+		for path in module.filePaths 'files'
+			let text = match consumes project.SourceFiles.disk().readText(path, walk: walk) 'file'
+				some(found) gives found
+				none panic("backend: the file {path} of module {module.path}, whose unit the debug info describes, cannot be read")
+			end 'file'
+			digests.push(project.contentDigest(text))
+			read.push(text)
+		end 'files'
+		if not project.sourceDigest(module.path, filePaths: module.filePaths, fileDigests: digests).equals(module.sourceDigest) 'changed'
+			panic("backend: the source of module {module.path} changed after its unit was made, so the debug info cannot place its code")
+		end 'changed'
+		var joined = ast.JoinedFiles.of(module.filePaths, texts: read)
+		modules.push(m)
+		texts.push(exchange(joined.text, value: ""))
+		files.push(exchange(joined.files, value: ast.FileSpanList.create(0)))
+	end 'read'
+
+	function slotOf(m Count) returns Option with Count
+		for slot in 0 upto modules.count() 'shells'
+			if modules.get(slot) == m then return Option.some(slot)
+		end 'shells'
+		return Option.none
+	end 'slotOf'
+
+	function textAt(slot Count) returns borrowed String
+		return try texts.get(slot) otherwise panic("ShellSources.texts: an index past the end")
+	end 'textAt'
+
+	function filesAt(slot Count) returns borrowed ast.FileSpanList
+		return try files.get(slot) otherwise panic("ShellSources.files: an index past the end")
+	end 'filesAt'
+end 'ShellSources'
+
+// isShell is whether the module holds no text of a source it was compiled from, whose digest it holds.
+function isShell(module ast.Module) returns bool
+	return module.files.count() == 0 and module.filePaths.count() > 0 and not module.sourceDigest.equals(table.Digest.none())
+end 'isShell'
 
 // writeRows writes the line table: a row where control enters a line is a line entry, the first of each function's too, and
 // a row that repeats the span of the row before: the unit writes one where an exit begins.
-function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, lines CodeLines, firstFile project.CountList)
+function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, shells ShellSources, lines CodeLines, firstFile project.CountList)
 	var f = 0 as Count
 	var lastFunction = lines.functions.count()
 	var lastFile = mxdbg.MxdbgNoSourceFile
@@ -136,7 +225,7 @@ function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, lines CodeLines, 
 		let entersFunction = f != lastFunction
 		lastFunction = f
 		let span = try lines.rowSpans.get(r) otherwise panic("backend: a row without a span")
-		let place = SourcePlace.of(p, span: span, origins: lines.origins, firstFile: firstFile)
+		let place = SourcePlace.of(p, shells: shells, span: span, origins: lines.origins, firstFile: firstFile)
 		if place.file == mxdbg.MxdbgNoSourceFile then continue 'rows'
 		var flags = mxdbg.MxdbgLineFlagStatement
 		if entersFunction or place.file != lastFile or place.line != lastLine or span == lastSpan 'entry'

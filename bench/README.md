@@ -626,7 +626,7 @@ stitched GHASH of `aesCtr`, which hashes each octet as it writes the next. The p
 1 GiB with the coroutine: 348 asks and 590 signals in 1.09 s, about 3.2 asks a 10 ms slice where the design is one; with the
 service: 21 asks and 209 signals in 0.57 s, most of them asks again of a thread that has not yet taken its stop.
 
-Where the time goes (`sample` of a `--debug-info` build, symbolized with `maxon debug --symbolize`):
+Where the time goes (`sample` of a build that wrote its debug info, symbolized with `maxon debug --symbolize`):
 - The transfer, with the same suite: the ChaCha20 key stream. It ran on a portable loop over 32-bit words, where Go's is
   NEON assembly, and now runs four blocks at a time on the vectors (`runtime/chacha.maxon`, `__Builtins.chacha20Xor`): the key
   stream alone 1,240 MB/s at 16 KiB, Poly1305 3,790 MB/s (64-bit limbs with `mulHigh`), so a seal is three quarters ChaCha20.
@@ -675,7 +675,7 @@ session, main and the change and Go alternated, on a busier Mac than the table's
 the same tables, the zero digits skipped), and the TLS 1.3 handshake, best of 3 of 2,000, 735 to 705 µs of CPU (Go 315).
 The dudect check of k G (tests/library, by hand): t = -1.08.
 
-Neither sampling profiler gives this split here. `sample` of a `--debug-info` build (two runs of 7 s, 8,622 busy samples)
+Neither sampling profiler gives this split here. `sample` of a build that wrote its debug info (two runs of 7 s, 8,622 busy samples)
 put 43% of the busy samples in the digests (`runtime::shaCompress` 17%, `Digest.finalize` 10%, `hmac` 9%), 22% in
 allocation and copies (`runtime::alloc` 5%, `free` 4%, `collectionExtend`, `collectionReserve`), 15% in `read`, and 4% in
 the curves, against the clock's 76% for the curves; Go's pprof of its own program put 81% in `syscall.rawsyscalln` and

@@ -67,7 +67,7 @@ calls' process trees (`204`). Calls across all sessions run concurrently.
 | `dump_ir` | `maxon build --emit-ir`: the IR a program compiles to |
 | `lookup_error_code` | what an error code means (`E3014` or `3014`), from the table of the compiler's own codes |
 | `version` | `maxon version` |
-| `debug_start` | opens the client's debug session on an `executable` built with `--debug-info`, or on a `path` or `source` it builds first, with the program's `arguments` and a `stopTimeoutSeconds` (`0.001` to `3600`, default `10`) the debugger waits for a resumed program to stop |
+| `debug_start` | opens the client's debug session on an `executable` built without `--no-debug-info`, or on a `path` or `source` it builds first, with the program's `arguments` and a `stopTimeoutSeconds` (`0.001` to `3600`, default `10`) the debugger waits for a resumed program to stop |
 | `debug_break` | `break <target>`: `file.maxon:LINE`, a bare `LINE` of the file of `main`, a function's name or `*0x<offset>` |
 | `debug_clear` | `clear <target>` |
 | `debug_continue` | `continue`: runs the program to its next stop or its end |

@@ -35,7 +35,7 @@ let moduleCacheFolder = "modules"
 // no entry.
 let entryMagic = "maxon module cache entry"
 
-let entryFormat = 3 as Count
+let entryFormat = 4 as Count
 
 let entryExtension = ".entry"
 
@@ -173,6 +173,8 @@ end 'builtId'
 type CacheSetup
 	var dir as String
 	var base as table.Digest
+	// modules are the compile's modules by their paths, which its units' entries name them by.
+	var modules as backend.UnitModules
 	var verifies as bool
 	// speculates takes the summary that a module whose source changed made the last time its shown text and the summaries of
 	// the modules it names were what they are (UnitKeyKind.speculation) for the one it will make, so that the modules that name it find
@@ -182,11 +184,11 @@ type CacheSetup
 	var now as Option with Count
 
 	static function off() returns CacheSetup
-		return CacheSetup{dir: "", base: table.Digest.none(), verifies: false, speculates: false, now: Option.none}
+		return CacheSetup{dir: "", base: table.Digest.none(), modules: backend.UnitModules.none(), verifies: false, speculates: false, now: Option.none}
 	end 'off'
 
-	static function make(consumes dir String, consumes base table.Digest, verifies bool, speculates bool, consumes now Option with Count) returns CacheSetup
-		return CacheSetup{dir: dir, base: base, verifies: verifies, speculates: speculates, now: now}
+	static function make(consumes dir String, consumes base table.Digest, consumes modules backend.UnitModules, verifies bool, speculates bool, consumes now Option with Count) returns CacheSetup
+		return CacheSetup{dir: dir, base: base, modules: modules, verifies: verifies, speculates: speculates, now: now}
 	end 'make'
 
 	function enabled() returns bool
@@ -197,10 +199,10 @@ end 'CacheSetup'
 // usesBuildCache is whether a compile with options uses the build cache, which every site that could use it asks: one that
 // names the cache's directory and keeps nothing that a module the cache holds does not make again, since such a module runs no
 // stage after its constants. That is its IR (emitIr, keepsIrText, keepsLowered), the verdicts of its inline (explainsInline),
-// its debug info's spans (debugInfo), and every error and every finding of the owner analysis of its check (reportsAll,
-// reportsOwners), which an entry, made by a compile that found no error and reported no finding, never holds.
+// and every error and every finding of the owner analysis of its check (reportsAll, reportsOwners), which an entry, made by a
+// compile that found no error and reported no finding, never holds. Its debug info is in the units an entry holds.
 function usesBuildCache(options Options) returns bool
-	return options.cacheDir != "" and not (freshReports(options) or options.keepsIrText or options.keepsLowered or options.debugInfo or options.reportsAll or options.reportsOwners)
+	return options.cacheDir != "" and not (freshReports(options) or options.keepsIrText or options.keepsLowered or options.reportsAll or options.reportsOwners)
 end 'usesBuildCache'
 
 // takeCache gives options the build cache at dir, whose keys hold the compiler of the digest compiler, for the compile to use
@@ -223,12 +225,15 @@ export type CompileKeyInputs
 	var preemptsFast as bool
 	var debugStream as bool
 	var verifyIr as bool
+	// keepsSpans is whether the compile keeps the spans of its code and the debug facts of its units, which its IR and units then
+	// carry and those of a compile that keeps none do not.
+	var keepsSpans as bool
 	var runtime as KeyedRuntime
 
 	static function of(p ast.Project, compiled ast.CompiledSet, options Options) returns CompileKeyInputs
 		var runtime = KeyedRuntime.compiled
 		if compiled.moduleCount() > 0 and not compiled.compiles(0) and p.moduleAt(0).tier.isRuntime then runtime = KeyedRuntime.linked(p.moduleAt(0).sourceDigest.clone())
-		return CompileKeyInputs{compiler: options.compiler.clone(), target: p.target.clone(), countAllocations: options.countAllocations, countsBoundsTests: options.countsBoundsTests, preemptsFast: options.preemptsFast, debugStream: options.debugStream, verifyIr: options.verifyIr, runtime: runtime}
+		return CompileKeyInputs{compiler: options.compiler.clone(), target: p.target.clone(), countAllocations: options.countAllocations, countsBoundsTests: options.countsBoundsTests, preemptsFast: options.preemptsFast, debugStream: options.debugStream, verifyIr: options.verifyIr, keepsSpans: options.debugInfo, runtime: runtime}
 	end 'of'
 end 'CompileKeyInputs'
 
@@ -249,7 +254,7 @@ function cacheSetupOf(p ast.Project, compiled ast.CompiledSet, options Options) 
 	h.addText(entryMagic)
 	h.addCount(entryFormat)
 	digestCompileKeyInputs(h, v: CompileKeyInputs.of(p, compiled: compiled, options: options))
-	return CacheSetup.make(options.cacheDir.clone(), base: h.digest(), verifies: options.verifiesCache, speculates: options.speculates and not options.verifiesCache, now: fileSystemNow(options.cacheDir))
+	return CacheSetup.make(options.cacheDir.clone(), base: h.digest(), modules: backend.UnitModules.of(p), verifies: options.verifiesCache, speculates: options.speculates and not options.verifiesCache, now: fileSystemNow(options.cacheDir))
 end 'cacheSetupOf'
 
 // ModuleDigests are what a module's key and summary are made from: its source and its public text, which its parse makes,
@@ -449,6 +454,7 @@ function leafDigest(p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, le
 	for i in 0 upto fns.count() 'functions'
 		if leaves.holds(fns.get(i).decl) or leaves.holdsSharedBody(fns.get(i).decl) 'leaf'
 			h.addText(ir.irText(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fns.get(i)))
+			if p.keepsSpans then addLeafDebug(h, p: p, ms: ms, f: fns.get(i))
 		end 'leaf'
 	end 'functions'
 	for f in fns 'framed'
@@ -457,6 +463,55 @@ function leafDigest(p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, le
 	end 'framed'
 	return h.digest()
 end 'leafDigest'
+
+// addLeafDebug adds to h what a module that copies the leaf f copies with it where the compile keeps spans, which its IR's text
+// does not print: the span of each instruction, an offset into its module's text that an edit moving the leaf alone changes;
+// the module of each origin by its path, and its site; and its debug list, a type by its debug key and a function by its link
+// name.
+function addLeafDebug(mutates h table.Hasher, p ast.Project, ms ast.ModuleState, f ir.IrFunction)
+	h.addCount(f.spans.count())
+	for span in f.spans 'spans'
+		addSpan(h, span: span)
+	end 'spans'
+	h.addCount(f.origins.count())
+	for origin in f.origins 'origins'
+		h.addText(p.moduleAt(ast.modIndex(origin.module)).path)
+		h.addCount(origin.site)
+	end 'origins'
+	h.addCount(f.debug.count())
+	for entry in f.debug 'debug'
+		h.addCount(entry.kind.ordinal)
+		match entry.kind 'kind'
+			debugSite then addDebugSite(h, p: p, ms: ms, entry: entry)
+			debugLocal then addDebugLocal(h, p: p, ms: ms, entry: entry)
+			debugValue then addDebugValue(h, entry: entry)
+		end 'kind'
+	end 'debug'
+end 'addLeafDebug'
+
+function addDebugSite(mutates h table.Hasher, p ast.Project, ms ast.ModuleState, entry ir.DebugEntry)
+	h.addText(ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: entry.callee))
+	addSpan(h, span: entry.call)
+end 'addDebugSite'
+
+function addDebugLocal(mutates h table.Hasher, p ast.Project, ms ast.ModuleState, entry ir.DebugEntry)
+	h.addText(entry.name)
+	h.addText(ast.debugTypeKeyIn(p, tt: ms.types, reads: p.types, t: entry.ty))
+	h.addCount(entry.param)
+	h.addCount(entry.slot)
+	h.addBool(entry.byRef)
+end 'addDebugLocal'
+
+function addDebugValue(mutates h table.Hasher, entry ir.DebugEntry)
+	h.addCount(entry.binding)
+	h.addCount(try entry.reg as Count otherwise panic("driver: a debug value in no register"))
+end 'addDebugValue'
+
+// addSpan adds a span to h, or that there is none.
+function addSpan(mutates h table.Hasher, span ir.Word)
+	h.addBool(span == ir.noSpan)
+	if span != ir.noSpan then h.addCount(try span as Count otherwise panic("driver: a span below its origin"))
+end 'addSpan'
 
 // Summaries are the summaries of the modules a compile compiles, by their place among them.
 typealias Summaries = Array with table.Digest
@@ -680,47 +735,47 @@ function readEntry(setup CacheSetup, key table.Digest) returns Option with Cache
 	return Option.some(CachedEntry.make(summary, check: check, payload: payload))
 end 'readEntry'
 
-// writeEntry keeps unit, of a module whose summary is summary, in the cache at dir under key: written whole to a file of its
+// writeEntry keeps unit, of a module whose summary is summary, in the cache of setup under key: written whole to a file of its
 // own and moved to the entry's name (writeWhole), so that no reader meets half of it. An entry that another compile wrote first is
 // the same bytes, and is kept.
-function writeEntry(dir String, key table.Digest, summary table.Digest, unit backend.CodeUnit)
+function writeEntry(setup CacheSetup, key table.Digest, summary table.Digest, unit backend.CodeUnit)
 	var body = table.ByteWriter.new()
-	backend.writeUnit(unit, w: body)
+	backend.writeUnit(unit, w: body, modules: setup.modules)
 	var check = table.Hasher.new()
 	check.addBytes(body.bytes)
 	var w = headWriter(entryMagic, format: entryFormat, key: key)
 	w.digest(summary)
 	w.digest(check.digest())
 	w.run(body.bytes)
-	writeWhole(entryPath(dir, key: key), bytes: w.bytes)
+	writeWhole(entryPath(setup.dir, key: key), bytes: w.bytes)
 end 'writeEntry'
 
-// unitOf is the unit that the entry found under key holds.
-function unitOf(found Option with CachedEntry, dir String, key table.Digest) returns backend.CodeUnit
+// unitOf is the unit that the entry found under key in the cache of setup holds.
+function unitOf(found Option with CachedEntry, setup CacheSetup, key table.Digest) returns backend.CodeUnit
 	return match found 'f'
-		some(entry) gives unitIn(entry, dir: dir, key: key)
+		some(entry) gives unitIn(entry, setup: setup, key: key)
 		none panic("driver: the unit of an entry that was not found")
 	end 'f'
 end 'unitOf'
 
 // unitIn is the unit that entry, found under key, holds; an entry whose bytes are not those it was written with is damage of
 // the cache that no compile can go on from, as the module's stages that would make its unit did not run.
-function unitIn(entry CachedEntry, dir String, key table.Digest) returns backend.CodeUnit
+function unitIn(entry CachedEntry, setup CacheSetup, key table.Digest) returns backend.CodeUnit
 	var check = table.Hasher.new()
 	check.addText(entry.payload)
 	var r = table.ByteReader.of(entry.payload.clone())
-	let unit = backend.readUnit(r)
+	let unit = backend.readUnit(r, modules: setup.modules)
 	if not check.digest().equals(entry.check) or r.broken or not r.atEnd() 'damaged'
-		panic("driver: the build cache's entry {entryPath(dir, key: key)} is damaged; delete it")
+		panic("driver: the build cache's entry {entryPath(setup.dir, key: key)} is damaged; delete it")
 	end 'damaged'
 	return unit
 end 'unitIn'
 
 // holdToEntry holds unit, which the emit of the module at path made where the compile verifies the cache, to the unit of the
 // entry found under its key: a difference is a fault of the key, which leaves out something the unit is made from.
-function holdToEntry(found Option with CachedEntry, unit backend.CodeUnit, path String)
+function holdToEntry(found Option with CachedEntry, unit backend.CodeUnit, setup CacheSetup, path String)
 	var body = table.ByteWriter.new()
-	backend.writeUnit(unit, w: body)
+	backend.writeUnit(unit, w: body, modules: setup.modules)
 	let made = String.from(body.bytes)
 	let kept = match found 'f'
 		some(entry) gives entry.payload.clone()

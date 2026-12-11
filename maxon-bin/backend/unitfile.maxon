@@ -1,12 +1,46 @@
-// A code unit as bytes, which a build cache keeps: the arrays the link reads, each written straight, and nothing that only
-// the unit's making reads (its labels, which are bound, and the offsets of the strings and words it put in its data once).
-// A unit that carries its routines (carryRoutines) asks for none, so it holds no handle and means the same in any compile.
+// A code unit as bytes, which a build cache keeps: the arrays the link reads and the debug info describes, each written
+// straight, and nothing that only the unit's making reads (its labels, which are bound, and the offsets of the strings and
+// words it put in its data once). A unit that carries its routines (carryRoutines) asks for none, and one whose locals' types
+// are closed (closeUnitTypes) names them by their keys, so it holds no handle but the module of each origin of its spans,
+// which it names by its path (UnitModules), and means the same in any compile.
 
-// writeUnit lays out u, which asks for no routine, in w.
-export function writeUnit(u CodeUnit, mutates w table.ByteWriter)
+// UnitModules are the modules of a compile by their paths, which a kept unit names the module of each origin of its spans by.
+export type UnitModules
+	var paths as ast.StringList
+	var places as table.StringMap with Count
+
+	export static function of(p ast.Project) returns UnitModules
+		var modules = UnitModules.none()
+		for m in 0 upto p.modules.count() 'modules'
+			if modules.places.has(p.modules.get(m).path) then panic("backend: two modules of one compile have the path {p.modules.get(m).path}")
+			modules.places.insert(p.modules.get(m).path.clone(), value: m)
+			modules.paths.push(p.modules.get(m).path.clone())
+		end 'modules'
+		return modules
+	end 'of'
+
+	// none are the modules of a compile that keeps no unit.
+	export static function none() returns UnitModules
+		return UnitModules{paths: ast.StringList.create(0), places: table.StringMap.new()}
+	end 'none'
+
+	function pathOf(module diag.ModuleID) returns borrowed String
+		return try paths.get(ast.modIndex(module)) otherwise panic("backend: a span of a kept unit names a module past the compile's")
+	end 'pathOf'
+
+	function moduleOf(path String) returns diag.ModuleID
+		let m = try places.get(path) otherwise panic("backend: a kept unit names the module {path}, which its compile has not")
+		return try m as diag.ModuleID otherwise panic("backend: a module past a module's id")
+	end 'moduleOf'
+end 'UnitModules'
+
+// writeUnit lays out u, which asks for no routine and whose locals' types are closed, in w, naming modules by their paths in
+// modules.
+export function writeUnit(u CodeUnit, mutates w table.ByteWriter, modules UnitModules)
 	if u.needed.list.count() > 0 'asks'
 		panic("backend: a unit that asks for routines is kept, which another compile could not make")
 	end 'asks'
+	if u.debugTypeRoots.count() > 0 then panic("backend: a unit whose locals' types are not closed is kept, which names them by their handles")
 	w.run(u.asm.code)
 	w.count(u.asm.dataFixups.count())
 	for i in 0 upto u.asm.dataFixups.count() 'data'
@@ -56,7 +90,120 @@ export function writeUnit(u CodeUnit, mutates w table.ByteWriter)
 		w.count(u.sections.get(i).stackBytes)
 		w.flag(u.sections.get(i).stackKnown)
 	end 'sections'
+	writeLines(u, w: w, modules: modules)
+	writeDebugTypes(w, types: u.debugTypes)
 end 'writeUnit'
+
+// writeLines lays out the rows of u, their origins and sites, and its frames and locals.
+function writeLines(u CodeUnit, mutates w table.ByteWriter, modules UnitModules)
+	w.count(u.lineOffsets.count())
+	for i in 0 upto u.lineOffsets.count() 'rows'
+		w.count(u.lineOffsets.get(i))
+		writeSpan(w, span: u.lineSpanAt(i))
+	end 'rows'
+	w.count(u.lineOrigins.count())
+	for origin in u.lineOrigins 'origins'
+		w.text(modules.pathOf(origin.module))
+		w.count(origin.site)
+	end 'origins'
+	w.count(u.siteCallees.count())
+	for i in 0 upto u.siteCallees.count() 'sites'
+		w.text(u.siteCalleeAt(i))
+		writeSpan(w, span: u.siteCallAt(i))
+	end 'sites'
+	w.count(u.debugFrames.count())
+	for frame in u.debugFrames 'frames'
+		w.count(frame.start)
+		w.count(frame.size)
+		w.count(frame.params)
+		w.count(frame.prologue)
+	end 'frames'
+	w.count(u.debugLocals.count())
+	for local in u.debugLocals 'locals'
+		w.text(local.name)
+		w.count(local.ty)
+		w.count(mxdbg.mxdbgLocKindWord(local.kind) as Count)
+		writeFigure(w, figure: local.value)
+		w.count(local.words)
+		w.count(local.start)
+		w.count(local.stop)
+		w.flag(local.second)
+		w.flag(local.byRef)
+	end 'locals'
+	w.count(u.debugConstWords.count())
+	for word in u.debugConstWords 'constants'
+		writeFigure(w, figure: word)
+	end 'constants'
+end 'writeLines'
+
+// figureBias moves a location's figure, signed in 32 bits, into what a count holds.
+let figureBias = 2147483648 as FullRangeInt
+
+function writeFigure(mutates w table.ByteWriter, figure mxdbg.MxdbgRecordFigure)
+	w.count(((figure as FullRangeInt) + figureBias) as Count)
+end 'writeFigure'
+
+function readFigure(mutates r table.ByteReader) returns mxdbg.MxdbgRecordFigure
+	return try (try (r.count() as FullRangeInt) - figureBias otherwise panic("backend: a kept figure below its bias")) as mxdbg.MxdbgRecordFigure otherwise panic("backend: a kept figure past 32 bits")
+end 'readFigure'
+
+// writeSpan lays out a span, or that there is none.
+function writeSpan(mutates w table.ByteWriter, span ir.Word)
+	w.flag(span == ir.noSpan)
+	if span != ir.noSpan then w.count(try span as Count otherwise panic("backend: a span below its origin"))
+end 'writeSpan'
+
+function readSpan(mutates r table.ByteReader) returns ir.Word
+	if r.flag() then return ir.noSpan
+	return try r.count() as ir.Word otherwise panic("backend: a kept span past a word")
+end 'readSpan'
+
+function writeDebugTypes(mutates w table.ByteWriter, types UnitDebugTypes)
+	w.count(types.entries.count())
+	for entry in types.entries 'types'
+		w.text(entry.key)
+		w.text(entry.name)
+		w.count(entry.kind as Count)
+		w.count(entry.size)
+		w.count(entry.align)
+		w.count(entry.flag as Count)
+		w.flag(entry.address)
+		w.flag(entry.hasElement)
+		w.count(entry.element)
+		w.count(entry.fieldFirst)
+	end 'types'
+	w.count(types.fields.count())
+	for field in types.fields 'fields'
+		w.text(field.name)
+		w.count(field.offset)
+		w.count(field.ref)
+	end 'fields'
+	w.count(types.voidAt)
+end 'writeDebugTypes'
+
+function readDebugTypes(mutates r table.ByteReader) returns UnitDebugTypes
+	var types = UnitDebugTypes.new()
+	for _ in 0 upto r.items() 'types'
+		let key = r.text()
+		let name = r.text()
+		let kind = mxdbg.mxdbgWord(r.count())
+		let size = r.count()
+		let align = r.count()
+		let flag = mxdbg.mxdbgWord(r.count())
+		var entry = DebugTypeEntry.make(key, name: name, kind: kind, size: size, align: align, flag: flag, address: r.flag())
+		entry.hasElement = r.flag()
+		entry.element = r.count()
+		entry.fieldFirst = r.count()
+		types.entries.push(entry)
+	end 'types'
+	for _ in 0 upto r.items() 'fields'
+		let name = r.text()
+		let offset = r.count()
+		types.fields.push(DebugTypeField.make(name, offset: offset, ref: r.count()))
+	end 'fields'
+	types.voidAt = r.count()
+	return types
+end 'readDebugTypes'
 
 function writeSymbols(mutates w table.ByteWriter, defs SymbolDefList)
 	w.count(defs.count())
@@ -67,8 +214,8 @@ function writeSymbols(mutates w table.ByteWriter, defs SymbolDefList)
 	end 'defs'
 end 'writeSymbols'
 
-// readUnit reads back a unit that writeUnit laid out; r is broken if what it reads is not one.
-export function readUnit(mutates r table.ByteReader) returns CodeUnit
+// readUnit reads back a unit that writeUnit laid out, its modules named in modules; r is broken if what it reads is not one.
+export function readUnit(mutates r table.ByteReader, modules UnitModules) returns CodeUnit
 	var u = CodeUnit.new()
 	u.asm.code = r.run()
 	for _ in 0 upto r.items() 'data'
@@ -113,8 +260,48 @@ export function readUnit(mutates r table.ByteReader) returns CodeUnit
 		section.stackKnown = r.flag()
 		u.sections.push(section)
 	end 'sections'
+	readLines(u, r: r, modules: modules)
+	u.debugTypes = readDebugTypes(r)
 	return u
 end 'readUnit'
+
+function readLines(mutates u CodeUnit, mutates r table.ByteReader, modules UnitModules)
+	for _ in 0 upto r.items() 'rows'
+		u.lineOffsets.push(r.count())
+		u.lineSpans.push(readSpan(r))
+	end 'rows'
+	for _ in 0 upto r.items() 'origins'
+		let module = modules.moduleOf(r.text())
+		u.lineOrigins.push(ir.SpanOrigin.make(module, site: r.count()))
+	end 'origins'
+	for _ in 0 upto r.items() 'sites'
+		u.siteCallees.push(r.text())
+		u.siteCalls.push(readSpan(r))
+	end 'sites'
+	for _ in 0 upto r.items() 'frames'
+		let start = r.count()
+		let size = r.count()
+		let params = r.count()
+		u.debugFrames.push(DebugFrame.make(start, size: size, params: params, prologue: r.count()))
+	end 'frames'
+	for _ in 0 upto r.items() 'locals'
+		let name = r.text()
+		let ty = r.count()
+		let kind = match consumes mxdbg.mxdbgLocKindOf(mxdbg.mxdbgWord(r.count())) 'kind'
+			some(known) gives known
+			none gives panic("backend: a kept local of a location kind the sidecar has not")
+		end 'kind'
+		let value = readFigure(r)
+		let words = r.count()
+		let start = r.count()
+		let stop = r.count()
+		let second = r.flag()
+		u.debugLocals.push(DebugLocal.make(name, ty: ty, kind: kind, value: value, words: words, start: start, stop: stop, second: second, byRef: r.flag()))
+	end 'locals'
+	for _ in 0 upto r.items() 'constants'
+		u.debugConstWords.push(readFigure(r))
+	end 'constants'
+end 'readLines'
 
 function readSymbols(mutates r table.ByteReader) returns SymbolDefList
 	var defs = SymbolDefList.create(0)

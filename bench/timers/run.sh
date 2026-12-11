@@ -14,7 +14,7 @@ cd "$(dirname "$0")/../.."
 : "${PROCS:=1 2 4 8}" "${COUNTS:=100000 1000000}" "${STORM_MS:=1500}" "${CHURN_SERVICES:=16}" "${CHURN_TIMERS:=4096}"
 : "${CHURN_MS:=1500}" "${IDLE_N:=1000000}" "${IDLE:=5s}" "${COMPILER:=maxon-bin/.maxon/maxon}"
 if [ -z "$TIMERS" ]; then
-	"$COMPILER" build bench/timers/timers.maxon --output=bin/timers
+	"$COMPILER" build bench/timers/timers.maxon --no-debug-info --output=bin/timers
 	TIMERS=bin/timers
 fi
 if [ -z "$GOBENCH" ]; then

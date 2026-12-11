@@ -13,9 +13,6 @@
 - **The library's `aesHardwareAvailable` is public.** `test` names the hash tier a failure ran under, `aes` where the processor
   has AES, and the runner, a Maxon program, asks the library (`stdlib/crypto/aes`), where maxon's compiler reaches its helper
   internally.
-- **`test` writes no debug info unless `--debug-info`.** maxon's `test` writes the executable's `.mxdbg` beside it by default; here
-  it follows minimaxon's `build`, which writes none unless asked, so that a compile of tests uses the build cache (a compile with
-  debug info does not) and writes no 14 MB file for `selftest`.
 - **`test` names the files of tests run by hand that it left out.** A `*.manual.maxtest` file is minimaxon's (see "Manual tests" in COMPILER.md),
   and the line ` N manual files, left out: ...` under the summary is minimaxon's own.
 - **`test` puts its entry beside the tested directory and writes the protocol inline**, and a built-in operation that fails in a
@@ -787,10 +784,12 @@
   `__Builtins.debug*`: the compiler, which is no library tier, calls it, so its Win32 verbs are static functions of a built-in
   record over handles, ids and byte arrays (a `DEBUG_EVENT`, a `CONTEXT`), and the debugger decodes them, where maxon's
   library holds a scratch region and decodes them into `DebugPortEvent` and `RegisterBlock`. A read has no 512-byte limit.
-- **Debug info is written only with `--debug-info`**, where maxon writes it by default and turns it off with `--no-debug-info`,
-  which minimaxon takes as the default: a build that does not ask for it pays nothing for it (see "Debug info" in COMPILER.md). Its sidecar
-  is maxon's format, version 12, with these sections empty so far: the coverage points, the constant words and the globals of
-  the runtime's contract. A function's display name is its symbol; a row is where the span of the code changes (every
+- **The debug info sidecar**, which `build`, `run` and `test` write unless `--no-debug-info` (see "Debug info" in COMPILER.md),
+  is maxon's format, version 12, with the coverage points empty so far. The globals are this runtime's words
+  (`g.mainContext`, `g.tlsSlot`, `g.tlsOffset`, `g.processStart`, `g.pinDepth`, `g.exitCode`, `g.exitSet`, those the target
+  defines and the link keeps), where maxon's had words this runtime has not (the green threads' list, the hold epoch, the
+  saved frame). A constant word is four bytes of a value's layout, a word two of them, where maxon's held one field's value. A
+  function's display name is its symbol; a row is where the span of the code changes (every
   statement's start, and the code of inlined bodies), a line entry where its line differs from the row's before it or it
   starts its function; the layout table adds `ImageTextBytes`, the length of the code the build id hashes, beside maxon's
   `ImageTextRva`; and the header names the compiler as `minimaxon`. The types are minimaxon's layout: a String is two words in
@@ -798,7 +797,10 @@
   the kind `string` is not indirect; an enum's and a union's cases are at their case index, not a raw tag; every integer is
   8 bytes. A register is numbered as the target's register file numbers it (the general registers, then the vector ones),
   and a type is named as the checker spells it. The locals of an inlined body are not described yet (maxon's carry their
-  inline site), no local is a constant or a folded record, and a local's records say where it is held, not its lexical scope.
+  inline site), and a local's records say where it is held, not its lexical scope. A local is a constant where its type is
+  a constant type, and a constant or a folded record
+  where its one register is a constant's, a constant past the record's figure in two constant words (the flag
+  `constantWords`, 8, minimaxon's) where maxon's is optimized out.
 - A compiled program frees each value where its owner dies, as the IR says (see "Drops" in COMPILER.md and "Native freeing" in COMPILER.md), with one
   free and no reference counting; Maxon counts references. A panic and a fault print no backtrace after their line
   (the spec runner leaves maxon's `Stack trace:` lines out of what it compares). A frozen value, a service's record and a

@@ -1,4 +1,4 @@
-// The debug info step: debug info is written only with --debug-info and must leave the executable as it is. Programs are
+// The debug info step: debug info is written unless --no-debug-info and must leave the executable as it is. Programs are
 // built for every target with and without it, and self for the host, with every span verified (--verify-ir), and the
 // executables compared. The sidecar of self must be walkable, and on every target that of a program whose locals are in
 // registers, in frame slots and in two words (a String) must say so, with its record's fields. Every parameter word of
@@ -8,7 +8,8 @@
 // runs. On x64 Windows a batch session of the debugger drives the locals program (debug --batch) and its events are held
 // to sessionSteps, and a conversational session (debug, its commands as standard input) is held to conversationLines. The
 // holdings program is built for every target too, its dump held to holdingsExpected, and on x64 Windows a batch session reads
-// back the values that every holder keeps in every way the layout table has. The programs are the corpus's
+// back the values that every holder keeps in every way the layout table has. The constants program's dump, on every target, must
+// hold its constant locals, their constant words and the globals (constantsExpected). The programs are the corpus's
 // tests/check/debug-info-*.maxon, which the step builds under the names its expectations give them. On x64 Windows the
 // batch sessions of a program that writes to both streams and reads its input are held to their output events, and those of
 // one that writes between its stops to the command whose run wrote each line.
@@ -27,7 +28,7 @@ let peDllCharacteristics = 94
 
 let peDynamicBase = 64 as Byte
 
-let debugPrograms = ["overflow", "locals", "holdings", "params"]
+let debugPrograms = ["overflow", "locals", "holdings", "params", "constants"]
 
 let debugProgramPrefix = "debug-info-"
 
@@ -46,6 +47,8 @@ union Expect
 	// inRegister is a local of the name in a register, inSlot one of the names in a frame slot.
 	inRegister(name String)
 	inSlot(names String)
+	// placedGlobal is a global of the name at an image offset that is not 0, with its bytes.
+	placedGlobal(name String)
 
 	// holds is whether the output holds what is expected.
 	function holds(text String) returns bool
@@ -56,7 +59,8 @@ union Expect
 			lineEnds or
 			line or
 			inRegister or
-			inSlot gives anyLine(all, expect: self)
+			inSlot or
+			placedGlobal gives anyLine(all, expect: self)
 			block(header, following) gives blockHeld(all, header: header, following: following)
 		end 'expect'
 	end 'holds'
@@ -71,6 +75,7 @@ union Expect
 			block gives false
 			inRegister(name) gives inRegisterLine(text, name: name)
 			inSlot(names) gives inSlotLine(text, names: names)
+			placedGlobal(name) gives placedGlobalLine(text, name: name)
 		end 'expect'
 	end 'matchesLine'
 
@@ -84,6 +89,7 @@ union Expect
 			block(header, following) gives "the lines [n] {header} / {following.joined(separator: " / ")}"
 			inRegister(name) gives "the local {name} in a register"
 			inSlot(names) gives "one of the locals {names} in a frame slot"
+			placedGlobal(name) gives "the global {name} at an image offset that is not 0, with its bytes"
 		end 'expect'
 	end 'text'
 end 'Expect'
@@ -188,6 +194,22 @@ function inRegisterLine(text String, name String) returns bool
 	return i > 1 and rest.sliceBytes(i, endPos: rest.byteLength()).startsWith("  :")
 end 'inRegisterLine'
 
+// placedGlobalLine is a line of the dump's globals, `    [<n>] <name>  imageOffset=0x<hex>  slotBytes=<n>`, of the name, at an
+// offset that is not 0.
+function placedGlobalLine(text String, name String) returns bool
+	if not text.startsWith("    [") then return false
+	let start = afterMark(text, mark: "] {name}  imageOffset=0x", from: 0)
+	if not start.isSome() then return false
+	let from = start.unwrap()
+	let bytesMark = "  slotBytes="
+	let found = indexFrom(text, needle: bytesMark, from: from)
+	if not found.isSome() then return false
+	let to = found.unwrap()
+	let offset = hexValue(text, from: from, to: to)
+	if not offset.isSome() or offset.unwrap() == 0 then return false
+	return allDigits(text.sliceBytes(try to + bytesMark.byteLength() otherwise text.byteLength(), endPos: text.byteLength()).clone())
+end 'placedGlobalLine'
+
 // inSlotLine is a line of a local of one of the one-letter names whose place is a frame slot, `[rbp±0x<hex>]` or `[x29±0x<hex>]`,
 // then `  :`.
 function inSlotLine(text String, names String) returns bool
@@ -255,6 +277,23 @@ function localsExpected() returns Expects
 	all.push(Expect.lineStarts("        +0x0008  name : String"))
 	return all
 end 'localsExpected'
+
+// constantsExpected is what the dump of the constants program must show: a constant in its record's figure, one past it in two
+// constant words, each of a register's constant or of a constant type's value, a union's box folded into its constant words, the
+// constant words by their field, and the main thread's context among the globals with each record's fields.
+function constantsExpected() returns Expects
+	var all = Expects.create(0)
+	all.push(wholeLine(["        limit  [0x", ")  constant 7  : Count"]))
+	all.push(wholeLine(["        big  [0x", ")  constant 12345678901 words [", ") = -539222987 2  : Count"]))
+	all.push(wholeLine(["        tile  [0x", ")  folded-aggregate words [", ") = 2 0 2 0  : Shape"]))
+	all.push(wholeLine(["        seven  [0x", ")  constant 7  : const(7)"]))
+	all.push(wholeLine(["        ratio  [0x", ")  constant 4612811918334230528 words [", ") = 0 1074003968  : float"]))
+	all.push(Expect.lineStarts("  constant words ("))
+	all.push(wholeLine(["    [", "] word=-539222987"]))
+	all.push(Expect.lineStarts("  globals ("))
+	all.push(Expect.placedGlobal("g.mainContext"))
+	return all
+end 'constantsExpected'
 
 // eventStart is the start of a session's event of a stop or a breakpoint in the function, in the file.
 function breakpointSet(owner String, file String) returns String
@@ -501,6 +540,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 			try paramsHeld(suite, exe: FilePath.joinedSpelling(root, name: "params-{t}.exe"), t: t)
 			try imageOffsetsSymbolize(suite, exe: FilePath.joinedSpelling(root, name: "overflow-{t}.exe"))
 			try requireDumpHolds(suite, exe: FilePath.joinedSpelling(root, name: "holdings-{t}.exe"), expected: holdingsExpected(), what: "the holdings of the program built for {t}")
+			try requireDumpHolds(suite, exe: FilePath.joinedSpelling(root, name: "constants-{t}.exe"), expected: constantsExpected(), what: "the constants of the program built for {t}")
 		end 'targets'
 		if suite.host.windows() 'session'
 			try debuggerSession(suite, session: FilePath.joinedSpelling(root, name: "locals-x64-windows.exe"))
@@ -879,10 +919,18 @@ end 'lineRange'
 
 // pastMark is where the text after mark starts on a dump's line of what, past from.
 function pastMark(text String, mark String, from Count, what String) returns Count
-	let found = indexFrom(text, needle: mark, from: from)
-	if not found.isSome() then panic("gate: a {what}'s line with no \"{mark}\": {text}")
-	return try found.unwrap() + mark.byteLength() otherwise panic("gate: an offset past memory")
+	return match consumes afterMark(text, mark: mark, from: from) 'found'
+		some(at) gives at
+		none gives panic("gate: a {what}'s line with no \"{mark}\": {text}")
+	end 'found'
 end 'pastMark'
+
+// afterMark is where the text after mark starts, past from, or nothing where mark is not there.
+function afterMark(text String, mark String, from Count) returns Option with Count
+	let found = indexFrom(text, needle: mark, from: from)
+	if not found.isSome() then return Option.none
+	return Option.some(try found.unwrap() + mark.byteLength() otherwise panic("gate: an offset past memory"))
+end 'afterMark'
 
 // hexValue is the number the lowercase hexadecimal digits of the text from from up to to spell, or nothing where another byte
 // is among them or there is none.
@@ -929,16 +977,19 @@ function buildOne(suite Suite, source String, out String, flags StringArray) ret
 	return try sys.readBytes(out)
 end 'buildOne'
 
-// sameExecutable builds the source with the flags and without debug info, and with it, and fails when the two differ or the
-// second has no sidecar.
+// sameExecutable builds the source with the flags and --no-debug-info, and with the flags alone, and fails when the two differ,
+// when the first has a sidecar or when the second has none.
 function sameExecutable(suite Suite, root String, source String, flags StringArray, name String) throws sys.Failure
-	let plain = try buildOne(suite, source: source, out: FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: "plain"), name: "{name}.exe"), flags: flags)
+	var plainFlags = flags.clone()
+	plainFlags.push(hosts.noDebugInfoFlag.clone())
+	let plainOut = FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: "plain"), name: "{name}.exe")
+	let plain = try buildOne(suite, source: source, out: plainOut, flags: plainFlags)
 	var described = flags.clone()
-	described.push("--debug-info")
 	described.push(compilers.verifyIrFlag)
 	let out = FilePath.joinedSpelling(root, name: "{name}.exe")
 	let built = try buildOne(suite, source: source, out: out, flags: described)
-	if plain != built then throw sys.fail("debug info: --debug-info changes the executable of {source} [{flags.joined(separator: " ")}]")
+	if plain != built then throw sys.fail("debug info: the debug info changes the executable of {source} [{flags.joined(separator: " ")}]")
+	if File.exists(try sys.pathOf("{plainOut}.mxdbg")) then throw sys.fail("debug info: a sidecar beside the {hosts.noDebugInfoFlag} build of {source} [{flags.joined(separator: " ")}]")
 	if not File.exists(try sys.pathOf("{out}.mxdbg")) then throw sys.fail("debug info: no sidecar beside the build of {source} [{flags.joined(separator: " ")}]")
 end 'sameExecutable'
 
@@ -1064,10 +1115,8 @@ end 'outputSessions'
 function debugBuilt(suite Suite, root String, name String, source String) returns String throws sys.Failure
 	let path = FilePath.joinedSpelling(root, name: "{name}.maxon")
 	try sys.writeText(path, text: source)
-	var flags = StringArray.create(0)
-	flags.push("--debug-info")
 	let exe = FilePath.joinedSpelling(root, name: "{name}.exe")
-	_ = try buildOne(suite, source: path, out: exe, flags: flags)
+	_ = try buildOne(suite, source: path, out: exe, flags: StringArray.create(0))
 	return exe
 end 'debugBuilt'
 
@@ -1232,9 +1281,10 @@ function dumpedPart(suite Suite, exe String, parts Array with String) returns St
 	return dump.output.clone()
 end 'dumpedPart'
 
-// requireDumpHolds fails where the dump of the functions and types of exe does not hold what is expected, or cannot be made.
+// requireDumpHolds fails where the dump of the functions, types, constant words and globals of exe does not hold what is expected,
+// or cannot be made.
 function requireDumpHolds(suite Suite, exe String, expected Expects, what String) throws sys.Failure
-	let dump = try dumpedPart(suite, exe: exe, parts: ["functions", "types"])
+	let dump = try dumpedPart(suite, exe: exe, parts: ["functions", "types", "consts", "globals"])
 	for e in expected 'expected'
 		if not e.holds(dump) then throw Difference.make(what, expected: e.text(), actual: noLineHoldsIt).failure(dump)
 	end 'expected'
@@ -1406,10 +1456,9 @@ end 'imageOffsetsSymbolize'
 
 // textRva is the figure of the layout's line `ImageTextRva = <n>`, where the code starts in the image.
 function textRva(layout String) returns Option with Count
-	let marker = "ImageTextRva = "
-	let at = indexFrom(layout, needle: marker, from: 0)
+	let at = afterMark(layout, mark: "ImageTextRva = ", from: 0)
 	if not at.isSome() then return Option.none
-	let start = try at.unwrap() + marker.byteLength() otherwise layout.byteLength()
+	let start = at.unwrap()
 	var stop = start
 	while stop < layout.byteLength() and isDigit(layout.byteAt(stop)) 'digits'
 		stop = stop + 1

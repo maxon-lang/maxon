@@ -1,65 +1,52 @@
 ---
 title: Debugger
-description: The parts of maxon debug — the .mxdbg debug-info sidecar, the host debug backend and the debugger itself.
+description: The parts of maxon debug — the .mxdbg debug-info sidecar, its writer and reader, and the debugger that reads it.
 sidebar:
   order: 6
 ---
 
-`maxon debug` debugs a native program interactively: breakpoints, stepping, backtraces and locals. What it
-offers a user is under [Debugging and Profiling](../CLI_REFERENCE.md#debugging-and-profiling); this page is an
-outline of its parts and is not yet a full account of them.
+`maxon debug` debugs a native program from outside it: breakpoints, stepping, backtraces and locals, on x64 Windows,
+and it reads the debug info of an executable on every host. What it offers a user is under
+[Debugging and Profiling](../CLI_REFERENCE.md#debugging-and-profiling); this page is an outline of its parts.
 
 ## The parts
 
 | Part | Where | Role |
 | --- | --- | --- |
-| Debug-info emission | `maxon-bin/Compiler/Debug/` | `MxdbgEmit`, `MxdbgWriter`, `MxdbgTypeTable` and `MxdbgFormat` write the `.mxdbg` sidecar beside the executable; `MxdbgReader` reads it back. |
-| The runtime contract | `maxon-bin/Compiler/Debug/DebugContract.maxon` | The roster of `.data` words and record offsets the sidecar publishes, so a debugger outside the process can find the scheduler's own state and see whether the runtime has started (`__mrt_program_started`). Each word is published with the width of its slot. |
-| The host backend | `maxon-bin/Debug/Backend/` | The one funnel onto the host's debug interface, the register file, the stop events, and the scratch pages a stopped thread's registers travel through. `BackendChoice` picks a backend off the host triple and `DebugBackendUnion` is the one face the debugger asks through: `WindowsBackend` over a debug port, `PtraceBackend` over `ptrace`, `GdbRemoteBackend` over the GDB remote serial protocol to Apple's `debugserver`. |
-| The debugger | `maxon-bin/Debug/Debugger/` | The session, the command REPL and batch mode, breakpoint conditions, symbol lookup, value rendering, threads, and the `X64Decode` and `Arm64Decode` instruction decoders it steps and unwinds with. |
-| The child process | `maxon-bin/Debug/TargetChild.maxon` | Launches and controls the program being debugged. |
-| The command | `maxon-bin/Debug/DebugCommand.maxon` | The `maxon debug` entry point, including `--dump-info` and `--symbolize`. |
+| The format | `maxon-bin/mxdbg/format.maxon` | The `.mxdbg` byte layout: a header of (offset, count) pairs, one array of fixed-width records for each section, and a string pool. |
+| The writer and the reader | `maxon-bin/mxdbg/writer.maxon`, `reader.maxon` | `MxdbgWriter` takes the records in the order of the code and lays the sections out; `MxdbgReader` parses a file, refusing one whose magic, version or tables are wrong, and reads each record in place by index. |
+| The sidecar | `maxon-bin/backend/sidecar.maxon` | `writeSidecar` turns the lines of a linked executable's code into the files, functions, line table, types, locals, inline sites, constant words, globals and layout figures, and writes `<out>.mxdbg` beside it. |
+| The lines | `maxon-bin/backend/lines.maxon` | Places each unit's line rows, locals, their constant words and inline sites at their offsets in the linked code, records where each kept function starts and ends, and where the link put each global a debugger reads. |
+| The locals | `maxon-bin/backend/locals.maxon` | Reads, once allocation is done, where each local and parameter is over each stretch of a function's code, or the constant a local's one register is, and the function's frame. |
+| The types | `maxon-bin/backend/debugtypes.maxon` | Closes the types the locals name, with the types of their fields, cases and elements, and numbers them in the order of their names. |
+| The debugger | `maxon-bin/debugger/` | The session (`session.maxon`), the commands (`commands.maxon`), the engine that plants traps and runs, steps and walks to a stop (`engine.maxon`), symbol lookup and frames (`symbols.maxon`), values (`values.maxon`), the answers and their rendering (`replies.maxon`, `text.maxon`), the instruction lengths a breakpoint needs (`decode.maxon`) and the Windows host (`host_windows.maxon`). |
+| The command | `maxon-bin/driver/debug.maxon` | The `maxon debug` entry point, including `--dump-info` and `--symbolize`. |
 
-The debugger drives the program from outside it, through the host's own debug interface, so a debuggee
-carries its `.mxdbg` sidecar and nothing else of the debugger. With `--trace`, the debugger also reads the
-[debug stream](debug-stream.md) and shows the events that led to each stop.
+A build writes the sidecar unless it is given `--no-debug-info` (or its project file says `debug_info: false`), and the
+executable is the same bytes either way: every record is an observation of code already laid out. The debugger drives
+the unmodified executable through the host's debug interface, so a debuggee carries nothing of the debugger.
+
+## The sidecar
+
+A row of the line table is where the span of the code changes, 20 bytes at a fixed stride so that a reader binary-searches
+it; a function has its frame, its locals and the inline sites whose code it holds. The reader refuses a sidecar whose build
+id differs from the executable's code, so a sidecar of another build is never believed. `debug --dump-info <exe>` prints the
+sections, and `debug --symbolize <exe> <offset>...` names the function, file, line and column of code offsets.
 
 ## The session
 
-**The program is the driver's own child on every host.** On Windows and Linux the driver spawns it as its
-debugger. On macOS the driver spawns it with `POSIX_SPAWN_START_SUSPENDED` and starts
-`debugserver --attach=<pid> -R 127.0.0.1:<port>` (with `--unmask-signals` where the host's `debugserver`
-takes it), which connects back to a port the driver is already listening on. The program's output reaches
-the driver on its own pipes on every host, and a program left running after a detach reports its own exit
-code. While `debugserver` is attached, macOS makes it the program's parent, so closing a session kills the
-program through the stub, closes the stub, and then reaps the program. A detach waits for the stub to exit and
-reaps it before the session polls the program, because a program that died while the stub held it cannot be
-waited on until then. The stub's own output is drained
-while the session runs, and a session whose stub exits or times out before connecting is refused with
-what the stub printed.
+The session starts the program as the debugger's child under the debug port, parked at the loader's stop before any of its
+code runs, and answers the commands in order: a batch writes one JSON object per line and a `ready` line after the launch
+and after each command; a conversation writes text after a prompt. The thread that waits for the debug events is the one
+that started the program, so the session pins its green thread to its machine before the launch.
 
-**Registers.** A stop reply carries the general registers of the thread that stopped; another thread's
-come from its `qThreadStopInfo` reply, and `p` reads any register those replies leave out. Vector registers are read
-when the debugger first asks for one, on every host.
+**Resuming off a breakpoint.** The engine lifts the trap, single-steps the thread over the instruction and plants the trap
+again. Every other thread is suspended for that one step, so a trap is out only while the stepping thread runs.
 
-**Resuming off a breakpoint.** The debugger restores the original instruction, single-steps the thread
-over it and plants the trap again. Every other thread is held for that one step (suspended on Windows,
-left stopped under `ptrace` and `debugserver`), so the trap is out only while the stepping thread runs. A
-thread that exits during the step has its trap planted again before the others are released.
+**Stepping.** A line, a call or a return is walked out of the line table, the inline sites and what each instruction did to
+the stack; the lengths of the instructions between a row and an address come from `decode.maxon`, so that a trap is never
+written inside one.
 
-**Pausing.** Each backend reports the true reason for a stop. While a pause is pending, a breakpoint whose
-condition holds is reported as the breakpoint and answers the pause; a stop the debugger would resume on
-its own is reported as the pause. On macOS the entry stop and a pause both arrive as a halt of the stub's:
-the first halt is the entry, and a halt with no pause pending is resumed unseen. A program's own `SIGINT`
-is passed on to it. Any stop the debugger reports ends a step still outstanding on another thread. A
-pause that lands while the program is still being started (in the loader, or in `mrt_start` ahead of
-its call into the program) lets the program run and asks again, until the pause's deadline. The
-runtime's `__mrt_program_started` byte, which the entry stub writes just before that call (ahead of
-`__gt_run_main`, or of `__module_init` and `main`), tells the two apart; a binary whose sidecar lacks the
-byte is paused where it lands. A pause that stands in no frame of the program's own presents the runtime
-frames it stands in instead.
-
-**Detaching** restores every byte the debugger wrote and lets the program run on. Under `ptrace`, a stop
-signal still owed by a thread is taken first, and every signal owed to the program is delivered with the
-detach. On Windows, every stepping thread's trap flag is cleared and every queued debug event is continued
-before the process is released.
+**Frames and values.** A stopped thread's frames are unwound by the frame pointer, with the frames of inlined calls inside each;
+a local's value is read from the register or the frame slot its record names, or taken from the record's constant or the
+sidecar's constant words, and rendered by its type.

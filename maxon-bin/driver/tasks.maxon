@@ -1074,7 +1074,7 @@ end 'preemptibleFunctions'
 function emitModule(c Compile, mutates work ModuleWork, known Known, inputs ast.Inputs, mutates timing TaskTiming, mutates errs diag.ErrorList) returns frozen with Product
 	let m = ast.modIndex(work.home.module)
 	if c.cache.enabled() and work.found.isSome() and not c.cache.verifies 'kept'
-		work.unit = unitOf(work.found, dir: c.cache.dir, key: work.key)
+		work.unit = unitOf(work.found, setup: c.cache, key: work.key)
 		keepChecked(c, work: work)
 		return share(try known.get(c.compiled.slotOf(m)) otherwise panic("known: index out of range"))
 	end 'kept'
@@ -1084,19 +1084,20 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, inputs ast.
 		work.key = keyOf(c, p: view, m: m, kind: UnitKeyKind.unit, own: work.digests, summaries: summariesOf(known), shown: shownOf(known), order: work.order)
 		work.found = readEntry(c.cache, key: work.key)
 		if work.found.isSome() and not c.cache.verifies 'hit'
-			work.unit = unitOf(work.found, dir: c.cache.dir, key: work.key)
+			work.unit = unitOf(work.found, setup: c.cache, key: work.key)
 			return giveTask(work, ms: ms, stage: Stage.emit)
 		end 'hit'
 	end 'probe'
 	var forms = Relowering.new(work.copies.clone(), inRuntime: ast.isRuntimeModule(view, modID: ms.module))
 	work.unit = backend.emitModule(view, ms: ms, fns: work.code, forms: forms, verifies: c.options.verifyIr, clock: timing.emit, errs: errs)
 	backend.carryRoutines(view, ms: ms, u: work.unit)
+	backend.closeUnitTypes(view, ms: ms, u: work.unit)
 	if c.cache.enabled() and errs.count() == 0 'keep'
 		if work.found.isSome() 'verify'
-			holdToEntry(work.found, unit: work.unit, path: work.home.path())
+			holdToEntry(work.found, unit: work.unit, setup: c.cache, path: work.home.path())
 		end 'verify' else 'write'
 			if compilesRuntimeAlone(c, p: view, m: m) then holdToRuntimeProbe(UnitKeyInputs.of(view.moduleAt(m), order: work.order))
-			writeEntry(c.cache.dir, key: work.key, summary: work.digests.summary, unit: work.unit)
+			writeEntry(c.cache, key: work.key, summary: work.digests.summary, unit: work.unit)
 		end 'write'
 		keepChecked(c, work: work)
 	end 'keep'

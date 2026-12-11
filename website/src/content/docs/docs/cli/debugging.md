@@ -12,8 +12,8 @@ command and the sanitizer are also not in this release.
 
 ## What works
 
-- **Debug info on every target.** `maxon build --debug-info` writes the executable's debug info beside it, as `<out>.mxdbg`, and leaves
-  the executable byte for byte the one a build without it makes.
+- **Debug info on every target.** `maxon build` writes the executable's debug info beside it, as `<out>.mxdbg`, and leaves
+  the executable byte for byte the one `maxon build --no-debug-info` makes.
 - **The debugger on x64 Windows.** `maxon debug [--stop-timeout=<seconds>] <exe> [-- <args>...]` is a conversation at a prompt, and
   `maxon debug --batch --commands=<cmd;cmd;...|@file|-> <exe>` runs commands without one (`-` reads them from standard input).
 - **Symbolizing on every host.** `maxon debug --symbolize <exe> <offset>` names the function, the file, line and column of a code
