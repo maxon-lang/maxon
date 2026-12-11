@@ -185,6 +185,34 @@ test 'a file whose bytes are the same under a new stamp has not moved, and one w
 	if not changedMoved then panic("a file whose bytes changed did not move")
 end 'a file whose bytes are the same under a new stamp has not moved, and one whose bytes changed has'
 
+// keptOf is the record of the file at path that a settled view keeps (DiskView.keepFile).
+function keptOf(file FilePath) returns DiskRecord
+	var walk = walkOver(DiskRecord.new(), moment: settledMoment())
+	var kept = DiskRecord.new()
+	let key = walk.keyOf(file.toString())
+	walk.view.keepFile(file.toString(), key: key, kept: kept)
+	return kept
+end 'keptOf'
+
+test 'a file kept absent has moved once it is present, and a file kept under the same bytes and a new stamp has not'
+	let base = linkScratch("diskrecord-kept")
+	let file = base.join("inputs.txt")
+	let absent = keptOf(file)
+	let stillAbsent = movedNow(absent)
+	writtenFile(file, text: "a\n")
+	timesSet(file, time: fixedTime(1_600_000_000))
+	let appeared = movedNow(absent)
+	let present = keptOf(file)
+	writtenFile(file, text: "a\n")
+	timesSet(file, time: fixedTime(1_700_000_000))
+	let sameBytes = movedNow(present)
+	_ = Directory.removeTree(base)
+	if absent.count() != 1 or present.count() != 1 then panic("a view kept {absent.count()} and {present.count()} readings of one file")
+	if stillAbsent then panic("a file kept absent that is still absent moved")
+	if not appeared then panic("a file kept absent that is present now did not move")
+	if sameBytes then panic("a file kept under the same bytes and a new stamp moved")
+end 'a file kept absent has moved once it is present, and a file kept under the same bytes and a new stamp has not'
+
 test 'a view of no record reads everything and learns nothing'
 	let base = linkScratch("diskrecord-empty")
 	let file = base.join("A.maxon")

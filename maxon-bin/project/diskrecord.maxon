@@ -173,24 +173,36 @@ export type FileReading
 	end 'make'
 end 'FileReading'
 
-// Reading is what a view read of one place.
+// Reading is what a view read of one place: a file kept (DiskView.keepFile) where none could be read is absent, which a view
+// keeps for the rest of it and never learns.
 union Reading
 	directory(reading DirectoryReading)
 	file(reading FileReading)
+	absent
 
 	function asDirectory() returns Option with DirectoryReading
 		return match self 'kind'
 			directory(reading) gives Option.some(reading.clone())
-			file gives Option.none
+			file or
+			absent gives Option.none
 		end 'kind'
 	end 'asDirectory'
 
 	function asFile() returns Option with FileReading
 		return match self 'kind'
 			file(reading) gives Option.some(reading.clone())
-			directory gives Option.none
+			directory or
+			absent gives Option.none
 		end 'kind'
 	end 'asFile'
+
+	function isAbsent() returns bool
+		return match self 'kind'
+			absent gives true
+			directory or
+			file gives false
+		end 'kind'
+	end 'isAbsent'
 end 'Reading'
 
 typealias Readings = Array with Reading
@@ -259,9 +271,43 @@ export type DiskRecord
 				some(held) gives held.stamp.agrees(learned.stamp) and held.names.covers(learned.names) and not learned.names.covers(held.names)
 				none gives false
 			end 'held'
-			file gives false
+			file or
+			absent gives false
 		end 'than'
 	end 'holdsWider'
+
+	// holds is whether the record holds a reading of the place identity names.
+	export function holds(identity String) returns bool
+		return index.has(identity)
+	end 'holds'
+
+	// keepFrom keeps in this record the reading of identity that other holds.
+	export function keepFrom(mutates self, identity String, other DiskRecord)
+		match consumes other.readingOf(identity) 'reading'
+			some(reading) then self.put(identity, reading: reading)
+			none then panic("project: a record keeps a reading of {identity} that the other does not hold")
+		end 'reading'
+	end 'keepFrom'
+
+	// fileSettledBefore is whether the record's reading of identity, a kept file, shows the file present and neither modified nor
+	// created at or after cutoff.
+	export function fileSettledBefore(identity String, cutoff Timestamp) returns bool
+		return match consumes readingOf(identity) 'reading'
+			some(found) gives match found 'kind'
+				file(reading) gives reading.stamp.settledBefore(cutoff)
+				absent gives false
+				directory panic("project: a kept file of {identity} is read as a directory")
+			end 'kind'
+			none panic("project: the record holds no reading of {identity}")
+		end 'reading'
+	end 'fileSettledBefore'
+
+	// absentAt is whether the record's reading of identity is absent.
+	function absentAt(identity String) returns bool
+		var slot as Count
+		if not index.find(identity, slot: slot) then return false
+		return (try readings.get(index.valueAt(slot)) otherwise panic("project: an indexed reading past the record")).isAbsent()
+	end 'absentAt'
 
 	function readingOf(identity String) returns Option with Reading
 		var slot as Count
@@ -479,6 +525,7 @@ export type DiskView
 	end 'digest'
 
 	function keyedDigest(mutates self, path String, key String) returns Option with table.Digest
+		if self.used.absentAt(key) then return Option.none
 		match consumes self.used.fileOf(key) 'used'
 			some(reading) then return Option.some(reading.digest.clone())
 			none then break
@@ -497,8 +544,31 @@ export type DiskView
 		return digestOfContent(content)
 	end 'keyedDigest'
 
+	// keepFile keeps in kept, once, the reading now of the file at path, which key names: its stamp and the digest of its bytes,
+	// or absent where none can be read.
+	export function keepFile(mutates self, path String, key String, mutates kept DiskRecord)
+		if kept.holds(key) then return
+		_ = self.keyedDigest(path, key: key)
+		match consumes self.used.fileOf(key) 'read'
+			some(reading) then kept.put(key, reading: Reading.file(reading))
+			none then self.keepAbsent(key, kept: kept)
+		end 'read'
+	end 'keepFile'
+
+	function keepAbsent(mutates self, key String, mutates kept DiskRecord)
+		self.used.put(key, reading: Reading.absent)
+		kept.put(key, reading: Reading.absent)
+	end 'keepAbsent'
+
+	// keepAgain keeps in kept the reading now of each place that was holds, a kept file, at its identity.
+	export function keepAgain(mutates self, was DiskRecord, mutates kept DiskRecord)
+		for identity in was.identities 'places'
+			self.keepFile(identity, key: identity, kept: kept)
+		end 'places'
+	end 'keepAgain'
+
 	// movedSince is whether a place that kept holds has moved since (fileMoved, directoryMoved), each read at its identity
-	// through this view; a place that cannot be read now has moved.
+	// through this view; a file that cannot be read now has moved, unless it was kept absent, and then it moved where it can.
 	export function movedSince(mutates self, kept DiskRecord) returns bool
 		for (at, identity) in kept.identities.enumerated() 'places'
 			let was = (try kept.readings.get(at as Count) otherwise panic("project: a recorded identity has no reading")).clone()
@@ -511,6 +581,7 @@ export type DiskView
 		return match consumes was 'was'
 			file(reading) gives self.fileMovedNow(identity, was: reading)
 			directory(reading) gives self.directoryMovedNow(identity, was: reading)
+			absent gives self.keyedDigest(identity, key: identity).isSome()
 		end 'was'
 	end 'placeMoved'
 

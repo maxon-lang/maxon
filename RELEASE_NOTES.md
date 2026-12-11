@@ -15,6 +15,12 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- On Windows `File.info`, and `FileStamp.of` with it, reads the file or directory itself and follows a symbolic link or a
+  junction, as on Linux and macOS: a link gives the size and times of what it names where it gave its own, a dangling link
+  throws `notFound` where it answered, and a system paging file throws `busy`. A directory's modified time moves as soon as an
+  entry is added or removed, and a file still being written has the size written, where both lagged until the directory was
+  next listed or the file closed.
+  Fix: a program that wanted the link itself reads its kind with `File.linkMode` and its text with `File.readLink`.
 - A project's walk claims each directory and file once, by its physical path through every symbolic link and junction. A
   link inside the project to a directory the walk reaches anyway (a sibling, or a directory above the link) is refused with
   `E1907` at the link, where its modules compiled twice or, for a link above it, the walk did not end. A directory that cannot
