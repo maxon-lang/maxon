@@ -818,6 +818,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-11 | 06001b67 | A Windows run's tree is its outer job's membership, ended losslessly | 235383 | 3100 | 3041 | 3033 | 10541412 | 983.7 | 1018.7 | desky x64-windows |  | 1891 |
 | 2026-12-11 | d0fbf459 | The POSIX ends walk a tree's children, and no end stops at a round cap | 235383 | 2995 | 2969 | 2916 | 10541348 | 983.3 | 1015.0 | desky x64-windows |  | 1881 |
 | 2026-12-11 | 33a84c6b | runtime, stdlib: a backslash is a name byte on Linux and macOS, and one separator test per OS decides every site | 235382 | 2053 | 2070 | 2040 | 10355816 | 975.0 | — | joyces-macbook-pro.local arm64-macos |  | 1207 |
+| 2026-12-11 | d11dea65 | runtime: the last spinning thread's re-check takes the global run queue too | 235382 | 4296 | 3634 | 3022 | 10539620 | 1010.5 | 1039.2 | desky x64-windows |  | 1950 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
