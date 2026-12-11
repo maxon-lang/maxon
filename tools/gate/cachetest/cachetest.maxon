@@ -72,7 +72,7 @@ export function run(compiler String) throws sys.Failure
 end 'run'
 
 function casePath(name String) returns String
-	return sys.joined(sys.joined("tests", rel: "modules"), rel: name)
+	return FilePath.joinedSpelling(FilePath.joinedSpelling("tests", name: "modules"), name: name)
 end 'casePath'
 
 // Run is one run of the test: the copy of the project, its cache, the environments of its builds and the flags every one of
@@ -92,7 +92,7 @@ type Run
 	// exeOf is where the build of the name is: every build is under one file name, each in a directory of its own, since a Mach-O
 	// image is signed under its file's name.
 	function exeOf(name String) returns String
-		return sys.joined(sys.joined(root, rel: name), rel: "program{hosts.executableSuffix()}")
+		return FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: name), name: "program{hosts.executableSuffix()}")
 	end 'exeOf'
 
 	function buildArgs(name String, flags StringArray) returns StringArray throws sys.Failure
@@ -190,10 +190,10 @@ type CaseRun implements sys.DirectoryWork
 	var procs as String
 
 	function runIn(mutates self, root String) throws sys.Failure
-		let project = sys.joined(root, rel: projectDirectory)
+		let project = FilePath.joinedSpelling(root, name: projectDirectory)
 		try sys.copyTree(testCase, to: project)
 		var env = EnvMap.create()
-		env.upsert(selftouch.cacheVariable.clone(), value: sys.joined(root, rel: cacheDirectory))
+		env.upsert(selftouch.cacheVariable.clone(), value: FilePath.joinedSpelling(root, name: cacheDirectory))
 		if procs != "" then env.upsert(maxProcsVariable.clone(), value: procs.clone())
 		let uncachedEnv = compilers.cacheOffIn(env)
 		let r = Run.make(compiler, root: root, project: project, env: env, uncachedEnv: uncachedEnv)
@@ -201,7 +201,7 @@ type CaseRun implements sys.DirectoryWork
 		try r.same("cold", want: uncached, what: "the cold build differs from the uncached one")
 		try r.same("warm", want: uncached, what: "the warm build differs from the uncached one")
 		try r.runtimeNotCompiled()
-		let leaf = sys.joined(sys.joined(project, rel: "gauges"), rel: "gauges.maxon")
+		let leaf = FilePath.joinedSpelling(FilePath.joinedSpelling(project, name: "gauges"), name: "gauges.maxon")
 		let text = try sys.readText(leaf)
 		let edited = text.replaceFirst(leafBefore, with: leafAfter)
 		if edited == text then throw sys.fail("the leaf to edit is not in the test project")
@@ -213,7 +213,7 @@ type CaseRun implements sys.DirectoryWork
 		if printed.trim() == printedBeforeEdit then throw sys.fail("the edited leaf did not change what the program prints")
 		// Two edits of main's body: the first checks the module main names again and keeps its checked state, the second loads that
 		// state instead.
-		let mainPath = sys.joined(project, rel: mainFile)
+		let mainPath = FilePath.joinedSpelling(project, name: mainFile)
 		let mainText = try sys.readText(mainPath)
 		for n in 1 upto editsOfMain + 1 'edits'
 			let probe = "\tif total == {firstProbe + n} 'probe'\n\t\tprint(\"probe\")\n\tend 'probe'\n\tprint("
@@ -221,9 +221,9 @@ type CaseRun implements sys.DirectoryWork
 			let mainUncached = try r.uncached("main{n}-uncached")
 			try r.same("main{n}", want: mainUncached, what: "after edit {n} of main the build differs from the uncached one")
 		end 'edits'
-		if not (try keptCheckedState(selftouch.moduleCacheIn(sys.joined(root, rel: cacheDirectory)))) then throw sys.fail("no checked state was kept")
+		if not (try keptCheckedState(selftouch.moduleCacheIn(FilePath.joinedSpelling(root, name: cacheDirectory)))) then throw sys.fail("no checked state was kept")
 		_ = try r.built(r.env, name: "verified", flags: verifyCacheFlags())
-		try runEditCases(sys.joined(root, rel: editsDirectory), compiler: compiler, env: r.env, uncachedEnv: r.uncachedEnv)
+		try runEditCases(FilePath.joinedSpelling(root, name: editsDirectory), compiler: compiler, env: r.env, uncachedEnv: r.uncachedEnv)
 	end 'runIn'
 
 	// run stages the run inside the checkout, as the tiers case's copy of the compiler finds the standard library and the
@@ -257,7 +257,7 @@ type Edit
 	end 'make'
 
 	function apply(project String) throws sys.Failure
-		let path = sys.joined(project, rel: file)
+		let path = FilePath.joinedSpelling(project, name: file)
 		let text = try sys.readText(path)
 		let edited = text.replaceFirst(before, with: after)
 		if edited == text then throw sys.fail("the text to edit is not in {path}: \"{before}\"")
@@ -302,12 +302,12 @@ end 'EditCase'
 typealias EditCases = Array with EditCase
 
 function moduleFile(module String) returns String
-	return sys.joined(module, rel: "{module}{sourceSuffix}")
+	return FilePath.joinedSpelling(module, name: "{module}{sourceSuffix}")
 end 'moduleFile'
 
 function writeModule(project String, module String, text String) throws sys.Failure
-	try sys.makeDirectories(sys.joined(project, rel: module))
-	try sys.writeText(sys.joined(project, rel: moduleFile(module)), text: text)
+	try sys.makeDirectories(FilePath.joinedSpelling(project, name: module))
+	try sys.writeText(FilePath.joinedSpelling(project, name: moduleFile(module)), text: text)
 end 'writeModule'
 
 // grownLine repeats a line of a body copies times.
@@ -396,17 +396,17 @@ end 'editCases'
 function runEditCases(root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
 	var failures = StringArray.create(0)
 	for c in editCases() 'cases'
-		try runEditCase(c, root: sys.joined(root, rel: c.label), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'failed'
+		try runEditCase(c, root: FilePath.joinedSpelling(root, name: c.label), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'failed'
 			failures.push("{c.label} ({c.project}): {error.text()}")
 		end 'failed'
 	end 'cases'
-	try runMovedModules(sys.joined(root, rel: movedLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'moved'
+	try runMovedModules(FilePath.joinedSpelling(root, name: movedLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'moved'
 		failures.push("{movedLabel} ({movedProject}): {error.text()}")
 	end 'moved'
-	try runTiers(sys.joined(root, rel: tiersLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'tiers'
+	try runTiers(FilePath.joinedSpelling(root, name: tiersLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'tiers'
 		failures.push("{tiersLabel}: {error.text()}")
 	end 'tiers'
-	try runEntry(sys.joined(root, rel: entryLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'entry'
+	try runEntry(FilePath.joinedSpelling(root, name: entryLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'entry'
 		failures.push("{entryLabel}: {error.text()}")
 	end 'entry'
 	if failures.count() > 0 then throw sys.fail("{failures.count()} cases of edits failed:\n{failures.joined(separator: "\n")}")
@@ -420,7 +420,7 @@ end 'verifyCacheFlags'
 // entries one case would otherwise find of another's.
 function cacheUnder(root String, env EnvMap) returns EnvMap
 	var own = env.clone()
-	own.upsert(selftouch.cacheVariable.clone(), value: sys.joined(root, rel: cacheDirectory))
+	own.upsert(selftouch.cacheVariable.clone(), value: FilePath.joinedSpelling(root, name: cacheDirectory))
 	return own
 end 'cacheUnder'
 
@@ -438,12 +438,12 @@ let earlyModuleText = "export function first() returns Count\n\treturn 1\nend 'f
 // depend on a module's place: --verify-cache makes every summary again and holds it to the entry.
 function runMovedModules(root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
 	let shared = cacheUnder(root, env: env)
-	let firstRoot = sys.joined(root, rel: "first")
-	let first = Run.make(compiler, root: firstRoot, project: sys.joined(firstRoot, rel: projectDirectory), env: shared.clone(), uncachedEnv: uncachedEnv.clone())
+	let firstRoot = FilePath.joinedSpelling(root, name: "first")
+	let first = Run.make(compiler, root: firstRoot, project: FilePath.joinedSpelling(firstRoot, name: projectDirectory), env: shared.clone(), uncachedEnv: uncachedEnv.clone())
 	try sys.copyTree(casePath(movedProject), to: first.project)
 	_ = try first.cached(cachedName)
-	let secondRoot = sys.joined(root, rel: "second")
-	let second = Run.make(compiler, root: secondRoot, project: sys.joined(secondRoot, rel: projectDirectory), env: shared, uncachedEnv: uncachedEnv.clone())
+	let secondRoot = FilePath.joinedSpelling(root, name: "second")
+	let second = Run.make(compiler, root: secondRoot, project: FilePath.joinedSpelling(secondRoot, name: projectDirectory), env: shared, uncachedEnv: uncachedEnv.clone())
 	try sys.copyTree(casePath(movedProject), to: second.project)
 	try writeModule(second.project, module: earlyModule, text: earlyModuleText)
 	try Edit.make(mainFile, before: "\treturn 0\n", after: "\t_ = {earlyModule}.first()\n\treturn 0\n").apply(second.project)
@@ -490,7 +490,7 @@ type Drafts
 	end 'staged'
 
 	function draft(n Count) throws sys.Failure
-		try sys.writeText(sys.joined(project, rel: mainFile), text: "{draftMark}{n}\n{rootText}")
+		try sys.writeText(FilePath.joinedSpelling(project, name: mainFile), text: "{draftMark}{n}\n{rootText}")
 	end 'draft'
 end 'Drafts'
 
@@ -499,11 +499,11 @@ end 'Drafts'
 // builds in the program's tier must equal the uncached one: after one build in the compiler's tier, whose units the cache holds,
 // and after two more, the second of which keeps the reader's checked state, which a build that finds it restores.
 function runTiers(root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
-	let copyDirectory = sys.joined(root, rel: tiersCompilerDirectory)
+	let copyDirectory = FilePath.joinedSpelling(root, name: tiersCompilerDirectory)
 	try sys.makeDirectories(copyDirectory)
-	let copy = sys.joined(copyDirectory, rel: try sys.baseName(compiler))
+	let copy = FilePath.joinedSpelling(copyDirectory, name: try sys.baseName(compiler))
 	try sys.copyFile(compiler, to: copy)
-	let drafts = try Drafts.staged(sys.joined(root, rel: tiersProjectDirectory), module: readerModule, text: readerText, rootText: tiersRootText)
+	let drafts = try Drafts.staged(FilePath.joinedSpelling(root, name: tiersProjectDirectory), module: readerModule, text: readerText, rootText: tiersRootText)
 	let shared = cacheUnder(root, env: env)
 	let compilerTier = Run.make(copy, root: root, project: drafts.project, env: shared.clone(), uncachedEnv: uncachedEnv.clone())
 	let programTier = Run.make(compiler, root: root, project: drafts.project, env: shared, uncachedEnv: uncachedEnv.clone())
@@ -553,8 +553,8 @@ let entryRootText = "export function used() returns Count\n\treturn zed.code()\n
 // the module whose main is the program's entry in a build and no entry in those runs. A build on that cache must equal the
 // uncached one, and its program end with what that main returns.
 function runEntry(root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
-	let drafts = try Drafts.staged(sys.joined(root, rel: projectDirectory), module: entryModule, text: entryModuleText, rootText: entryRootText)
-	try sys.writeText(sys.joined(drafts.project, rel: entryTestFile), text: entryTestText)
+	let drafts = try Drafts.staged(FilePath.joinedSpelling(root, name: projectDirectory), module: entryModule, text: entryModuleText, rootText: entryRootText)
+	try sys.writeText(FilePath.joinedSpelling(drafts.project, name: entryTestFile), text: entryTestText)
 	let r = Run.make(compiler, root: root, project: drafts.project, env: cacheUnder(root, env: env), uncachedEnv: uncachedEnv.clone())
 	for n in 0 upto lastDraft 'drafts'
 		try drafts.draft(n)
@@ -570,7 +570,7 @@ function runEntry(root String, compiler String, env EnvMap, uncachedEnv EnvMap) 
 end 'runEntry'
 
 function runEditCase(c EditCase, root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
-	let project = sys.joined(root, rel: projectDirectory)
+	let project = FilePath.joinedSpelling(root, name: projectDirectory)
 	try sys.copyTree(casePath(c.project), to: project)
 	try c.grown.apply(project)
 	var r = Run.make(compiler, root: root, project: project, env: cacheUnder(root, env: env), uncachedEnv: uncachedEnv.clone())

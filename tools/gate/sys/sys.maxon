@@ -59,13 +59,6 @@ export function noEnvironment() returns EnvMap
 	return EnvMap.create()
 end 'noEnvironment'
 
-// executableOf is the program to run of a name: a path where it holds a separator, else a name the system searches its
-// PATH for, as Go's exec.Command takes it.
-function executableOf(name String) returns MxExecutable throws Failure
-	if not name.contains("/") and not name.contains("\\") then return MxExecutable.name(name.clone())
-	return MxExecutable.path(try FilePath.from(name) otherwise throw fail("{name} is not a path"))
-end 'executableOf'
-
 // commandText is a program and its arguments as one line, as a failure names them.
 export function commandText(name String, args StringArray) returns String
 	if args.count() == 0 then return name.clone()
@@ -101,7 +94,7 @@ end 'ranWithin'
 let keptBytes = 16 * 1024 * 1024
 
 function ranConfigured(dir String, env EnvMap, name String, args StringArray, input String, deadline MxWaitDeadline, consumes standardOutput OutputDestination) returns Ran throws Failure
-	var config = Configuration.create(try executableOf(name))
+	var config = Configuration.create(MxExecutable.name(name.clone()))
 	config.standardOutput = standardOutput
 	config.standardError = OutputDestination.collect(keptBytes)
 	config.deadline = deadline.clone()
@@ -164,22 +157,19 @@ export function capture(dir String, env EnvMap, name String, args StringArray) r
 	return out.output.clone()
 end 'capture'
 
-// joined is the path rel under dir, with the system's separator between them.
-export function joined(dir String, rel String) returns String
-	if dir == "" then return rel.clone()
-	let separator = FilePath.separator()
-	if dir.endsWith(separator) or dir.endsWith("/") then return "{dir}{rel}"
-	return "{dir}{separator}{rel}"
-end 'joined'
-
 // pathOf is the text as a path.
 export function pathOf(path String) returns FilePath throws Failure
 	return try FilePath.from(path) otherwise throw fail("{path} is not a path")
 end 'pathOf'
 
-// absolute is a path made absolute from the gate's working directory.
+// absolutePath is a path made absolute from the gate's working directory.
+export function absolutePath(path String) returns FilePath throws Failure
+	return (try pathOf(path)).resolve(Directory.currentPath())
+end 'absolutePath'
+
+// absolute is the spelling of absolutePath.
 export function absolute(path String) returns String throws Failure
-	return (try pathOf(path)).resolve(Directory.currentPath()).toString()
+	return (try absolutePath(path)).toString()
 end 'absolute'
 
 // directoryOf is the directory that holds path.
@@ -232,13 +222,13 @@ export function copyTree(from String, to String) throws Failure
 	let listed = try Directory.list(filePath) otherwise throw fail("cannot list {from}")
 	for entry in listed 'each'
 		let name = entry.filename()
-		let source = joined(from, rel: name)
+		let source = FilePath.joinedSpelling(from, name: name)
 		if Directory.isDirectory(try pathOf(source)) 'directory'
-			try copyTree(source, to: joined(to, rel: name))
+			try copyTree(source, to: FilePath.joinedSpelling(to, name: name))
 		end 'directory' else 'file'
 			let data = try readBytes(source)
-			let filePath = try pathOf(joined(to, rel: name))
-			try File.writeBinary(filePath, content: data) otherwise throw fail("cannot write {joined(to, rel: name)}")
+			let filePath = try pathOf(FilePath.joinedSpelling(to, name: name))
+			try File.writeBinary(filePath, content: data) otherwise throw fail("cannot write {FilePath.joinedSpelling(to, name: name)}")
 		end 'file'
 	end 'each'
 end 'copyTree'
@@ -265,7 +255,7 @@ end 'filesBelow'
 
 function addFilesBelow(dir String, mutates files StringArray) throws Failure
 	for name in try sortedNames(dir) 'names'
-		let path = joined(dir, rel: name)
+		let path = FilePath.joinedSpelling(dir, name: name)
 		if Directory.isDirectory(try pathOf(path)) 'directory'
 			if not isLeftOutDirectoryName(name) then try addFilesBelow(path, files: files)
 		end 'directory' else 'file'
@@ -322,7 +312,7 @@ end 'temporaryDirectory'
 export function temporaryDirectoryIn(parent String, prefix String) returns String throws Failure
 	try makeDirectories(parent)
 	for attempt in 0 upto 10000 'names'
-		let dir = joined(parent, rel: "{prefix}{Process.id()}-{Clock.nowNanos()}-{attempt}")
+		let dir = FilePath.joinedSpelling(parent, name: "{prefix}{Process.id()}-{Clock.nowNanos()}-{attempt}")
 		let at = try pathOf(dir)
 		if Directory.isDirectory(at) then continue 'names'
 		if Directory.create(at) then return dir
@@ -511,5 +501,5 @@ end 'isGeneratedPath'
 // (ast.temporaryPath), so that what the gate builds is where the compiler's own test executables are.
 export function scratchDirectory(prefix String) returns String throws Failure
 	let base = (try Directory.temporary() otherwise throw fail("the system names no directory of temporary files")).toString()
-	return try temporaryDirectoryIn(joined(base, rel: "minimaxon"), prefix: prefix)
+	return try temporaryDirectoryIn(FilePath.joinedSpelling(base, name: "minimaxon"), prefix: prefix)
 end 'scratchDirectory'

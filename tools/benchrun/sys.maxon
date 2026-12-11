@@ -16,13 +16,6 @@ function fail(message String) returns Failure
 	return Failure.failed(message.clone())
 end 'fail'
 
-// executableOf is the program to run of a name: a path where it holds a separator, else a name the system searches its PATH
-// for, as Go's exec.Command takes it.
-function executableOf(name String) returns MxExecutable throws Failure
-	if not name.contains("/") and not name.contains("\\") then return MxExecutable.name(name.clone())
-	return MxExecutable.path(try FilePath.from(name) otherwise throw fail("{name} is not a path"))
-end 'executableOf'
-
 function commandText(name String, args StringArray) returns String
 	if args.count() == 0 then return name.clone()
 	return "{name} {args.joined(separator: " ")}"
@@ -37,7 +30,7 @@ end 'endingOf'
 
 // configured is a run of the program in dir ("" for benchrun's own) with benchrun's environment updated by env.
 function configured(dir String, env EnvMap, name String, args StringArray) returns Configuration throws Failure
-	var config = Configuration.create(try executableOf(name))
+	var config = Configuration.create(MxExecutable.name(name.clone()))
 	config.arguments = args.clone()
 	config.environment = Environment.inheritUpdating(env.clone())
 	if dir != "" then config.workingDirectory = WorkingDirectory.at(try pathOf(dir))
@@ -118,14 +111,6 @@ function trimmed(text String) returns String
 	return text.sliceBytes(start, endPos: stop).clone()
 end 'trimmed'
 
-// joined is the path rel under dir, with the system's separator between them.
-function joined(dir String, rel String) returns String
-	if dir == "" then return rel.clone()
-	let separator = FilePath.separator()
-	if dir.endsWith(separator) or dir.endsWith("/") then return "{dir}{rel}"
-	return "{dir}{separator}{rel}"
-end 'joined'
-
 function pathOf(path String) returns FilePath throws Failure
 	return try FilePath.from(path) otherwise throw fail("{path} is not a path")
 end 'pathOf'
@@ -185,7 +170,7 @@ end 'removeTree'
 function temporaryDirectory(prefix String) returns String throws Failure
 	let parent = (try Directory.temporary() otherwise throw fail("the system names no directory of temporary files")).toString()
 	for attempt in 0 upto 10000 'names'
-		let dir = joined(parent, rel: "{prefix}{Process.id()}-{Clock.nowNanos()}-{attempt}")
+		let dir = FilePath.joinedSpelling(parent, name: "{prefix}{Process.id()}-{Clock.nowNanos()}-{attempt}")
 		let at = try pathOf(dir)
 		if Directory.isDirectory(at) then continue 'names'
 		if Directory.create(at) then return dir
@@ -216,7 +201,7 @@ function onPath(name String) returns bool
 	let path = try Process.environmentVariable("PATH") otherwise ""
 	for dir in path.split(pathListSeparator()) 'dirs'
 		if dir == "" then continue 'dirs'
-		let at = try FilePath.from(joined(dir, rel: "{name}{executableSuffix()}")) otherwise continue 'dirs'
+		let at = try FilePath.from(FilePath.joinedSpelling(dir, name: "{name}{executableSuffix()}")) otherwise continue 'dirs'
 		if File.exists(at) then return true
 	end 'dirs'
 	return false

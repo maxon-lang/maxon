@@ -51,7 +51,7 @@ export type FreshCopy
 	export static function of(executable String) returns FreshCopy throws sys.Failure
 		let path = try sys.pathOf(executable)
 		let dir = try sys.temporaryDirectoryIn(try sys.directoryOf(executable), prefix: freshPrefix)
-		let copy = sys.joined(dir, rel: path.filename())
+		let copy = FilePath.joinedSpelling(dir, name: path.filename())
 		try sys.copyFile(executable, to: copy) otherwise (error) 'refused'
 			sys.removeTree(dir)
 			throw error
@@ -67,7 +67,7 @@ end 'FreshCopy'
 
 // moduleCacheIn is the directory of the build cache under the root of maxon's caches named root.
 export function moduleCacheIn(root String) returns String
-	return sys.joined(sys.joined(root, rel: "maxon"), rel: "modules")
+	return FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: "maxon"), name: "modules")
 end 'moduleCacheIn'
 
 // scratchName is the prefix of the temporary directory that holds the copy.
@@ -109,15 +109,15 @@ export type Copy
 
 	function fill(mutates self, tree String, source String, modules StringArray) throws sys.Failure
 		for name in ["maxon-bin", "runtime", "stdlib"] 'trees'
-			try sys.copyTree(sys.joined(tree, rel: name), to: sys.joined(dir, rel: name))
+			try sys.copyTree(FilePath.joinedSpelling(tree, name: name), to: FilePath.joinedSpelling(dir, name: name))
 		end 'trees'
-		let bin = sys.joined(dir, rel: binName)
+		let bin = FilePath.joinedSpelling(dir, name: binName)
 		try sys.makeDirectories(bin)
-		self.compiler = sys.joined(bin, rel: (try sys.pathOf(source)).filename())
+		self.compiler = FilePath.joinedSpelling(bin, name: (try sys.pathOf(source)).filename())
 		try sys.copyFile(source, to: self.compiler)
 		self.spelling = try hosts.outputSpelling(self.compiler)
 		for module in modules 'modules'
-			let file = try touchedFile(sys.joined(sys.joined(dir, rel: "maxon-bin"), rel: module))
+			let file = try touchedFile(FilePath.joinedSpelling(FilePath.joinedSpelling(dir, name: "maxon-bin"), name: module))
 			let text = try sys.readText(file)
 			files.push(file)
 			originals.push(text)
@@ -133,12 +133,12 @@ export type Copy
 	// build builds maxon-bin/ of the copy with its cache, which the first build fills, and gives the timed run, with what the compiler
 	// wrote.
 	export function build(mutates log String) returns Timed throws sys.Failure
-		let output = sys.joined(sys.joined(dir, rel: binName), rel: "{outputName}{hosts.executableSuffix()}")
+		let output = FilePath.joinedSpelling(FilePath.joinedSpelling(dir, name: binName), name: "{outputName}{hosts.executableSuffix()}")
 		var args = StringArray.create(0)
 		args.push("build")
 		args.push("maxon-bin")
 		args.append(hosts.outputArgs(spelling, path: output))
-		let timed = try timedBuild(dir, cache: sys.joined(dir, rel: cacheName), compiler: compiler, args: args)
+		let timed = try timedBuild(dir, cache: FilePath.joinedSpelling(dir, name: cacheName), compiler: compiler, args: args)
 		log = "{log}{timed.out.output}"
 		if not timed.out.succeeded then throw sys.fail("{compiler} build maxon-bin: {timed.out.ending}")
 		return timed
@@ -160,7 +160,7 @@ end 'Copy'
 // touchedFile is the first source file of the module's directory by name that no generator writes.
 function touchedFile(moduleDir String) returns String throws sys.Failure
 	for name in try sys.sortedNames(moduleDir) 'names'
-		let path = sys.joined(moduleDir, rel: name)
+		let path = FilePath.joinedSpelling(moduleDir, name: name)
 		if not Directory.isDirectory(try sys.pathOf(path)) and name.endsWith(sourceSuffix) and not sys.isGeneratedFile(name) then return path
 	end 'names'
 	throw sys.fail("{moduleDir} has no source file that is not generated")

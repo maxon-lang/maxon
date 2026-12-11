@@ -468,22 +468,22 @@ type DebugInfoCheck implements sys.DirectoryWork
 	var suite as Suite
 
 	function runIn(mutates self, root String) throws sys.Failure
-		let checks = sys.joined("tests", rel: "check")
+		let checks = FilePath.joinedSpelling("tests", name: "check")
 		var programs = StringArray.create(0)
 		for name in debugPrograms 'programs'
-			let at = sys.joined(root, rel: "{name}.maxon")
-			try sys.writeText(at, text: try sys.readText(sys.joined(checks, rel: "{debugProgramPrefix}{name}.maxon")))
+			let at = FilePath.joinedSpelling(root, name: "{name}.maxon")
+			try sys.writeText(at, text: try sys.readText(FilePath.joinedSpelling(checks, name: "{debugProgramPrefix}{name}.maxon")))
 			programs.push(at)
 		end 'programs'
 		for name in ["arithmetic", "array-methods", "generics"] 'corpus'
-			programs.push(sys.joined(sys.joined("tests", rel: "run"), rel: "{name}.maxon"))
+			programs.push(FilePath.joinedSpelling(FilePath.joinedSpelling("tests", name: "run"), name: "{name}.maxon"))
 		end 'corpus'
 		// A Mach-O image is signed under its file's name, so both builds of a program have one.
-		try sys.makeDirectories(sys.joined(root, rel: "plain"))
+		try sys.makeDirectories(FilePath.joinedSpelling(root, name: "plain"))
 		let compiler = suite.compiler.clone()
 		try sameExecutable(suite, root: root, source: try sys.absolute("maxon-bin"), flags: StringArray.create(0), name: "self")
-		let selfExe = sys.joined(root, rel: "self.exe")
-		let functionsDump = sys.joined(root, rel: "self-functions.txt")
+		let selfExe = FilePath.joinedSpelling(root, name: "self.exe")
+		let functionsDump = FilePath.joinedSpelling(root, name: "self-functions.txt")
 		let functions = try sys.ranInto("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", selfExe.clone(), "functions"]), path: functionsDump)
 		if not functions.succeeded then throw sys.fail("debug info: the functions of the sidecar of self cannot be walked: {functions.ending}\n{firstBytes(functions.output, count: 400)}")
 		try describedParameters(try sys.readText(functionsDump), what: "self", held: false)
@@ -497,15 +497,15 @@ type DebugInfoCheck implements sys.DirectoryWork
 				flags.push("--target={t}")
 				try sameExecutable(suite, root: root, source: p, flags: flags, name: name)
 			end 'programs'
-			try requireDumpHolds(suite, exe: sys.joined(root, rel: "locals-{t}.exe"), expected: localsExpected(), what: "the locals of the program built for {t}")
-			try paramsHeld(suite, exe: sys.joined(root, rel: "params-{t}.exe"), t: t)
-			try imageOffsetsSymbolize(suite, exe: sys.joined(root, rel: "overflow-{t}.exe"))
-			try requireDumpHolds(suite, exe: sys.joined(root, rel: "holdings-{t}.exe"), expected: holdingsExpected(), what: "the holdings of the program built for {t}")
+			try requireDumpHolds(suite, exe: FilePath.joinedSpelling(root, name: "locals-{t}.exe"), expected: localsExpected(), what: "the locals of the program built for {t}")
+			try paramsHeld(suite, exe: FilePath.joinedSpelling(root, name: "params-{t}.exe"), t: t)
+			try imageOffsetsSymbolize(suite, exe: FilePath.joinedSpelling(root, name: "overflow-{t}.exe"))
+			try requireDumpHolds(suite, exe: FilePath.joinedSpelling(root, name: "holdings-{t}.exe"), expected: holdingsExpected(), what: "the holdings of the program built for {t}")
 		end 'targets'
 		if suite.host.windows() 'session'
-			try debuggerSession(suite, session: sys.joined(root, rel: "locals-x64-windows.exe"))
-			try batchEvents(suite, session: sys.joined(root, rel: "holdings-x64-windows.exe"), steps: holdingsSteps(try sys.readText(sys.joined(root, rel: "holdings.maxon"))))
-			try batchEvents(suite, session: sys.joined(root, rel: "params-x64-windows.exe"), steps: paramsSteps())
+			try debuggerSession(suite, session: FilePath.joinedSpelling(root, name: "locals-x64-windows.exe"))
+			try batchEvents(suite, session: FilePath.joinedSpelling(root, name: "holdings-x64-windows.exe"), steps: holdingsSteps(try sys.readText(FilePath.joinedSpelling(root, name: "holdings.maxon"))))
+			try batchEvents(suite, session: FilePath.joinedSpelling(root, name: "params-x64-windows.exe"), steps: paramsSteps())
 			try outputSessions(suite, root: root)
 			try steppedSession(suite, root: root)
 			try downSessions(suite, root: root)
@@ -513,7 +513,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 		end 'session'
 		try refusals(suite, root: root)
 		for t in ["x64-windows", "x64-linux", "arm64-linux"] 'faults'
-			let exe = sys.joined(root, rel: "overflow-{t}.exe")
+			let exe = FilePath.joinedSpelling(root, name: "overflow-{t}.exe")
 			let runner = try faultRunner(suite.host, t: t, exe: exe)
 			if runner.why != "" 'skipped'
 				skip("debug info: the fault line of {t}", why: runner.why)
@@ -932,11 +932,11 @@ end 'buildOne'
 // sameExecutable builds the source with the flags and without debug info, and with it, and fails when the two differ or the
 // second has no sidecar.
 function sameExecutable(suite Suite, root String, source String, flags StringArray, name String) throws sys.Failure
-	let plain = try buildOne(suite, source: source, out: sys.joined(sys.joined(root, rel: "plain"), rel: "{name}.exe"), flags: flags)
+	let plain = try buildOne(suite, source: source, out: FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: "plain"), name: "{name}.exe"), flags: flags)
 	var described = flags.clone()
 	described.push("--debug-info")
 	described.push(compilers.verifyIrFlag)
-	let out = sys.joined(root, rel: "{name}.exe")
+	let out = FilePath.joinedSpelling(root, name: "{name}.exe")
 	let built = try buildOne(suite, source: source, out: out, flags: described)
 	if plain != built then throw sys.fail("debug info: --debug-info changes the executable of {source} [{flags.joined(separator: " ")}]")
 	if not File.exists(try sys.pathOf("{out}.mxdbg")) then throw sys.fail("debug info: no sidecar beside the build of {source} [{flags.joined(separator: " ")}]")
@@ -1062,11 +1062,11 @@ end 'outputSessions'
 
 // debugBuilt writes source as the program name under root and builds it with debug info, and is its executable.
 function debugBuilt(suite Suite, root String, name String, source String) returns String throws sys.Failure
-	let path = sys.joined(root, rel: "{name}.maxon")
+	let path = FilePath.joinedSpelling(root, name: "{name}.maxon")
 	try sys.writeText(path, text: source)
 	var flags = StringArray.create(0)
 	flags.push("--debug-info")
-	let exe = sys.joined(root, rel: "{name}.exe")
+	let exe = FilePath.joinedSpelling(root, name: "{name}.exe")
 	_ = try buildOne(suite, source: path, out: exe, flags: flags)
 	return exe
 end 'debugBuilt'
@@ -1328,18 +1328,18 @@ end 'inputSession'
 // refusals holds `debug` to its refusals: a file of tests named as the program, by `build` too, and a session on a host other
 // than x64 Windows, each refused by name before any sidecar is read.
 function refusals(suite Suite, root String) throws sys.Failure
-	let tests = sys.joined(root, rel: "program.maxtest")
+	let tests = FilePath.joinedSpelling(root, name: "program.maxtest")
 	try sys.writeText(tests, text: "test 'nothing'\nend 'nothing'\n")
 	let debugged = try debugRan(suite, rest: ["--batch", "--commands=help", tests.clone()], input: "")
 	if debugged.succeeded or not debugged.output.contains("is a file of tests, not a program") then throw sys.fail("debug info: debug of a file of tests is not refused by name: {debugged.output}")
 	var buildArgs = StringArray.create(0)
 	buildArgs.push("build")
 	buildArgs.push(tests.clone())
-	buildArgs.push("--output={sys.joined(root, rel: "tests.exe")}")
+	buildArgs.push("--output={FilePath.joinedSpelling(root, name: "tests.exe")}")
 	let built = try sys.ran("", env: suite.env, name: suite.compiler, args: buildArgs)
 	if built.succeeded or not built.output.contains("is a file of tests, not a program") then throw sys.fail("debug info: build of a file of tests is not refused by name: {built.output}")
 	if suite.host.windows() then return
-	let session = try debugRan(suite, rest: ["--batch", "--commands=help", sys.joined(root, rel: "locals-{suite.host.target}.exe")], input: "")
+	let session = try debugRan(suite, rest: ["--batch", "--commands=help", FilePath.joinedSpelling(root, name: "locals-{suite.host.target}.exe")], input: "")
 	let refusal = "debug: a debug session runs on x64-windows only, and this compiler runs on {suite.host.target}"
 	if session.succeeded or not session.output.contains(refusal) then throw sys.fail("debug info: a batch session on {suite.host.target} is not refused by name: {session.output}")
 end 'refusals'
@@ -1361,7 +1361,7 @@ end 'FaultRunner'
 // Linux host alone (runsTarget), so it is held to its fault line there, in the debug-info lane of armLinuxLanes.
 function faultRunner(h Host, t String, exe String) returns FaultRunner throws sys.Failure
 	if h.windows() and t == "x64-windows" 'pinned'
-		let fixed = sys.joined(try sys.directoryOf(exe), rel: "fixed.exe")
+		let fixed = FilePath.joinedSpelling(try sys.directoryOf(exe), name: "fixed.exe")
 		try pinnedImage(exe, to: fixed)
 		return FaultRunner.make(fixed, args: StringArray.create(0), why: "")
 	end 'pinned'
