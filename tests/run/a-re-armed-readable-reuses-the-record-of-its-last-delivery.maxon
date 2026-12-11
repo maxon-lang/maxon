@@ -1,0 +1,122 @@
+// A service that holds an accepted connection and arms its readable again from the handler of each delivery, as a kept
+// connection re-arms its socket, allocates for each delivery only boxes the compiler and the runtime have yet to place,
+// exactly 5, until they do:
+// - the arm: the message union's box (1) and the PostedMessage's one word (1), which a box consumed by a `destructs` method
+//   keeps; its `when` record is the one of the delivery before it, whose arm was spent as its event queued it and which the
+//   runtime kept on the service (runtime/service.maxon, "The reused posted record"), and comes, as every record does,
+//   through the heap's uncounted doors;
+// - the read: ReadInto.read (1), a union a function too large to copy returns, into the buffer the service keeps, and the
+//   read that would wait after it, ReadInto.wouldBlock, a case without a payload and so the executable's one box of its case;
+// - the ack: trySend's copy of the String's bytes, an empty byte array's box (1) and, once the byte is appended, its
+//   elements (1) (runtime/bytes.maxon's bytesNew and bytesAppendStr).
+// What it allocates is counted in this process with the peer in a child (this program run as `peer <port> <n>`). The order
+// is forced: the handler reads until a read would wait, arms the socket and only then acks, and the peer sends its next byte
+// only once the ack has come, so each byte comes after the arm made for it, in an edge of its own, and is taken by a delivery
+// of its own; none finds nothing and none takes two. The count is of two runs of the child, the second of twice the bytes,
+// so what a connection costs once, the service's spawn and its first arm, the delivery of the peer's end, its stop and the
+// wait for the child, falls out.
+// Windows's sockets arm through AFD poll records of their own (runtime/windows_poll.maxon), whose count is not this one's
+// and has not been taken. Not interpreted: it counts the runtime's boxes, which the interpreter's posted records are not.
+// unsupported-targets: x64-windows
+// native-only
+//> allocations per re-armed readable: 5
+let ReadChunk = 64 as ReadCapacity
+
+let Ack = "!"
+
+let Ping = "?"
+
+let Rounds = 200 as Count
+
+service Echo implements Ends
+	var client as TcpClient
+	var arrived as ByteArray
+
+	static function create(consumes client TcpClient) returns Self
+		var state = Self{client: client, arrived: ByteArray.create(ReadChunk as ElementIndex, zeroed: false)}
+		state.client.notifyReadable(self.handle.post(Echo.Message.readable))
+		return state
+	end 'create'
+
+	export function readable(mutates self)
+		var blocked = false
+		var ended = false
+		while not blocked and not ended 'drain'
+			let got = try self.client.readAvailableInto(self.arrived, most: ReadChunk) otherwise panic("a read that never waits")
+			match got 'read'
+				read(_) then self.arrived.truncate(0)
+				wouldBlock then blocked = true
+				ended then ended = true
+			end 'read'
+		end 'drain'
+		if ended 'end'
+			self.stop()
+			return
+		end 'end'
+		self.client.notifyReadable(self.handle.post(Echo.Message.readable))
+		_ = try self.client.trySend(Ack) otherwise panic("the ack is sent")
+	end 'readable'
+
+	function finish(consumes self)
+		try self.client.close() otherwise ignore
+	end 'finish'
+end 'Echo'
+
+// peer sends a byte n times, each once the ack of the one before it has come, and then ends the connection.
+function peer(port NetworkPort, n Count)
+	var c = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("the peer connects")
+	try c.setReadDeadline(5000) otherwise panic("a read deadline is set")
+	for i in 0 upto n 'each'
+		_ = try c.send(Ping) otherwise panic("the byte is sent")
+		let ack = try c.readSome(1) otherwise panic("the ack is read")
+		if ack.count() == 0 then panic("the service ended the connection")
+	end 'each'
+	try c.close() otherwise ignore
+end 'peer'
+
+// served is how many boxes this process allocated while a service echoed a child's n bytes.
+function served(me FilePath, mutates listener TcpListener, n Count) returns Count
+	var argv = StringArray.create(0)
+	argv.push("peer")
+	argv.push("{listener.port()}")
+	argv.push("{n}")
+	var child = try StreamingSubprocess.spawn(MxExecutable.path(me.clone()), arguments: argv) otherwise panic("the peer starts")
+	let accepted = try listener.accept() otherwise panic("the peer's connection is accepted")
+	let before = HeapStats.processAllocations()
+	let echo = spawn Echo.create(accepted)
+	let done = echo.stopped()
+	await done
+	let code = try child.wait() otherwise panic("the peer ends")
+	let after = HeapStats.processAllocations()
+	echo.handle.shutdown()
+	echo.wait()
+	child.release()
+	if code != 0 then panic("the peer failed with {code}")
+	return try after - before otherwise 0
+end 'served'
+
+function digits(text String) returns Count
+	var v = 0 as Count
+	for b in text.bytes() 'each'
+		v = try v * 10 + ((b as Count) - 48) otherwise panic("a count")
+	end 'each'
+	return v
+end 'digits'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 3 and args.get(1) == "peer" 'peer'
+		let port = try digits(args.get(2)) as NetworkPort otherwise return 2
+		peer(port, n: digits(args.get(3)))
+		return 0
+	end 'peer'
+	let me = try Process.executablePath() otherwise return 2
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener on the loopback")
+	_ = served(me, listener: listener, n: Rounds)
+	let once = served(me, listener: listener, n: Rounds)
+	let twice = served(me, listener: listener, n: Rounds * 2)
+	let each = try ((try twice - once otherwise 0) + Rounds / 2) / Rounds otherwise 0
+	print("allocations per re-armed readable: {each}\n")
+	try listener.close() otherwise ignore
+	return 0
+end 'main'
