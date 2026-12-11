@@ -1,8 +1,9 @@
 // The monitor, Go's sysmon: a thread of its own that holds no processor, runs no green thread and allocates no box (it frees
 // some, the dead timers it sweeps when it hands off a processor, so its heap is among those a sum of the boxes reads), and
 // wakes every monitorFirstMicros, sleeping longer while it finds nothing to do, up to monitorLongestMicros. Each round it
-// takes events when no thread has for eventsStaleNanos, starts a thread for a timer that is due when no thread waits in the
-// event queue, and retakes processors: a processor whose green thread has run for preemptNanos is asked to stop it, and asked
+// first ends the process with the dump of the runtime's state where SIGQUIT asked for one (dump.maxon), then it takes events
+// when no thread has for eventsStaleNanos, starts a thread for a timer that is due when no thread waits in the event queue, and
+// retakes processors: a processor whose green thread has run for preemptNanos is asked to stop it, and asked
 // again until it does (askAgain), and one whose thread has been in a blocking call since the monitor's last look, while
 // there is other work or no thread to do it, is taken and handed to another thread. Only a processor taken makes the
 // monitor's next sleep short, and an ask again due sooner cuts it. It runs the page heap's release pass when one is due (pagesTick), as Go's
@@ -45,10 +46,8 @@ let syscallRetakeNanos = 10000000 as Count
 
 let nanosPerMicro = 1000 as Count
 
-// startMonitor starts the monitor's thread once, by whichever thread makes the first behaviour or green thread.
+// startMonitor starts the monitor's thread, which makeScheduler does once, so that every program that runs the scheduler has one.
 function startMonitor(scheduler Count)
-	if __Raw.loadAcquire(scheduler, offset: schedStartedOffset) == set then return
-	if __Raw.compareExchange(scheduler, offset: schedStartedOffset, expected: unset, desired: set) != unset then return
 	let context = keep(contextBytes)
 	__Raw.storeWord(context, offset: contextSchedulerOffset, value: scheduler)
 	__Raw.storeWord(context, offset: contextSchedSwitchOffset, value: keep(threadBlockBytes))
@@ -81,6 +80,7 @@ function monitorMain(context Count)
 		let napMicros = __Raw.wrappingAdd(nap, right: nanosPerMicro - 1) / nanosPerMicro
 		if napMicros < sleep then sleep = napMicros
 		sleepMicros(context, micros: sleep)
+		if __Raw.loadAcquire(scheduler, offset: schedDumpOffset) != unset then dumpAndExit(context, scheduler: scheduler)
 		let now = nanotime(context)
 		takeEventsIfStale(context, scheduler: scheduler, now: now)
 		let next = timersNext(scheduler)

@@ -520,9 +520,22 @@ A compiled program ends with its own `main`'s code, or with one of the runtime's
 | Code | Meaning |
 |------|---------|
 | `1` | A panic, and a bad `MAXON_HASH_SEED` or `MAXON_HASH_TIER` (below) |
+| `2` | On Linux and macOS, SIGQUIT to a program that runs the scheduler, which writes the dump of the runtime's state (below) to standard error first |
 | `70` | A fatal error of the runtime: `fatal error: <reason>` on standard error |
 | `99` | The leak check: a program built with `--count-allocations` (as `maxon test` and `maxon corpus` build every program) returned from `main` with a box, a behaviour or a green thread still live. `maxon test` reports it as `LEAKED` |
 | `141` | On Linux and macOS, a write to a standard stream whose reader has gone, where SIGPIPE did not already end the process |
+
+**SIGQUIT dumps the runtime's state.** On Linux and macOS a program that runs the scheduler (one that starts a behaviour, a
+green thread, a sleep or any other wait) answers SIGQUIT (Ctrl-\ in a terminal, `kill -QUIT <pid>`) as Go's runtime does: within
+about 10 ms its monitor writes what the scheduler holds to standard error and the program ends with exit code 2. The dump is
+line by line, between a first line `maxon: SIGQUIT: runtime state` and a last line `maxon: SIGQUIT: end of runtime state`: who
+holds the event queue's claim and when its waiter wakes, the counts of event waiters, live green threads and behaviours, idle
+processors and idle threads, the earliest timer, and a line for each event entry in use (its address, its kind, the state of
+its read and of its write by name, whether it is closing and how many wait on it), under which a mode armed with a socket's
+message gets a line of the socket's own word and whether the two agree. The words are read without a lock, so a line is a
+snapshot of a program that is still running. A program that watches `quit` ([`InterruptWatch`](/docs/stdlib/interrupts/#interruptwatch))
+gets the signal instead, and the dump comes back when its last watch of `quit` is cancelled. A program started with SIGQUIT ignored
+keeps it ignored, and a program that never runs the scheduler keeps the system's default, death by the signal (131 in a shell).
 
 ### Environment Variables
 

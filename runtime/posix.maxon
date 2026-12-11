@@ -24,9 +24,11 @@
 
 	let dotEntryByte = 0x2E as Byte
 
-	// noOldAction is the action sigaction is not asked to give back, and noRemaining the timespec nanosleep is not asked to
-	// fill with what is left of its sleep.
+	// noOldAction is the action sigaction is not asked to give back, noNewAction the one it is not asked to set, and noRemaining the
+	// timespec nanosleep is not asked to fill with what is left of its sleep.
 	let noOldAction = 0 as Count
+
+	let noNewAction = 0 as Count
 
 	let noRemaining = 0 as Count
 
@@ -73,10 +75,10 @@
 		return 0
 	end 'writeAll'
 
-	// writeHandle writes a string to an fd, all of it.
-	function writeHandle(handle Count, text String)
-		_ = writeAll(handle, data: __Raw.stringBytes(text), length: __Raw.stringLength(text))
-	end 'writeHandle'
+	// writeHandleBytes writes the bytes at an address to an fd, all of them.
+	function writeHandleBytes(handle Count, data Count, length Count)
+		_ = writeAll(handle, data: data, length: length)
+	end 'writeHandleBytes'
 
 	// readStandardInput reads up to count bytes of standard input to room and gives how many it read: 0 at the end of the
 	// stream, which a failure is as well.
@@ -111,6 +113,27 @@
 		freeUncounted(action)
 		if not taken then panic("cannot set the preemption signal's action")
 	end 'initPreemption'
+
+	// initDump makes rt.dumpHandler SIGQUIT's action for every thread, with the preemption signal's flags, and lets SIGQUIT through
+	// to the main thread, which lives as long as the process; the handler asks the monitor for the dump of the runtime's state
+	// (dump.maxon). A watch of SIGQUIT keeps the action it found, this one, and its last cancel gives it back (actionTaken). A SIGQUIT
+	// the process was started with ignored stays ignored, and a program whose compiler emitted no handler (C1, by the seed) keeps the
+	// default. The handler's address comes in a word of the main thread's context that is the link of the idle threads once the
+	// scheduler runs (contextDumpHandlerOffset), so it is cleared here, before the main thread can idle.
+	function initDump(mainContext Count)
+		let handler = __Raw.loadWord(mainContext, offset: contextDumpHandlerOffset)
+		__Raw.storeWord(mainContext, offset: contextDumpHandlerOffset, value: 0)
+		if handler == 0 then return
+		let action = allocUncounted(sigactionBytes)
+		if not signalActionRead(dumpSignal, found: action) then panic("cannot read the action of SIGQUIT")
+		if not foundIgnored(action) 'dump'
+			if not signalActionTaken(dumpSignal, handler: handler, flags: preemptActionFlags, action: action, found: noOldAction) 'refused'
+				panic("cannot set the action of SIGQUIT")
+			end 'refused'
+			_ = unblockSignals(signalSetBit(dumpSignal))
+		end 'dump'
+		freeUncounted(action)
+	end 'initDump'
 
 	// newStat is room for a struct stat, scratch that a system call fills in the blocking bracket, which may resume the green
 	// thread on another thread, so it comes and goes through the heap's uncounted doors.

@@ -1375,10 +1375,20 @@
   whose id is the open process's id, where the process was started in a group of its own (`CREATE_NEW_PROCESS_GROUP`) on this
   console, and to every process in it that shares this console (`GenerateConsoleCtrlEvent`); the system gives `0` where it took the
   event and `1` where it did not (for example a process that leads no group or has no console of this program's), and the runtime
-  checks neither condition. Linux and macOS never call it. **It differs from Go** in two things: SIGQUIT keeps the system's
-  default (death by the signal, which a shell reports as 131, with a core where core dumps are enabled), not Go's dump
-  and exit 2; and a signal other than SIGHUP and SIGINT that the program was started with ignored stays ignored while nothing watches
-  it, where Go's runtime would install its handler and die by it. On Windows the time-out that the system gives a handler holds
+  checks neither condition. Linux and macOS never call it. **SIGQUIT dumps the runtime's state**, as Go's runtime does on Linux
+  and macOS: `makeScheduler` starts the monitor and then makes the emitted `rt.dumpHandler` SIGQUIT's action (with the preemption
+  signal's flags, the signal let through to the main thread), which, as the watch's handler does, takes no lock, allocates nothing
+  and reaches the scheduler through `rt.mainContext` only to store 1 in its word of the dump (`schedDumpOffset`); the monitor reads
+  the word each round, writes the dump to standard error (`runtime/dump.maxon`, the format in the CLI reference's exit codes) and
+  ends the process with 2. The dump is the scheduler's words, read without the lock, and every event entry in use, found on the
+  list of the pages of entries that `entryBlockMake` keeps in the scheduler's record; it has no stacks of green threads. The entry
+  writes the handler's address in a word of the main thread's context that is the link of the idle threads once the scheduler runs
+  (`contextDumpHandlerOffset`), which `makeScheduler` takes and clears, so a program built by a compiler that emits no handler
+  (C1, by the seed) keeps the default. A watch of SIGQUIT keeps the action it found, the dump, and its last cancel gives it back; a
+  program that never runs the scheduler, and one started with SIGQUIT ignored, keep the system's action (death by the signal,
+  which a shell reports as 131, or the ignore). **It differs from Go** in that a signal other than SIGHUP and SIGINT that the
+  program was started with ignored stays ignored while nothing watches it, SIGQUIT among them, where Go's runtime would install its
+  handler and die by it (Go keeps an ignored SIGHUP or SIGINT alone). On Windows the time-out that the system gives a handler holds
   only for the close of the console. The interpreter halts on the rows.
 - **`__Builtins.subprocessResultUsage` and `subprocessChildUsage` give the most memory a child had committed** (figure 4, bit 2 of
   figure 0) where the system keeps it of a process that has ended: Windows' peak pagefile usage. Linux and macOS do not (a reaped

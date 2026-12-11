@@ -5,7 +5,8 @@
 // more than a store of 1 in the hub's word of the signal and one wake of the hub. It takes no lock, allocates nothing and calls no
 // code of the runtime. The entry keeps its address in the main thread's context (contextInterruptHandlerOffset), where the runtime
 // finds it. The scheduler's record is there whenever the handler is an action, since the watch that installs it makes the hub, which
-// needs the scheduler, first.
+// needs the scheduler, first. rt.dumpHandler, SIGQUIT's action on Linux and macOS, reaches the scheduler the same way and only
+// stores its word of the dump.
 
 // hubUnmade is the most that the scheduler's word of the hub holds while there is no hub: 0, or 1 while the first watch makes it.
 let hubUnmade = 1
@@ -13,29 +14,85 @@ let hubUnmade = 1
 // pendingStored is what the handler stores in the hub's word of a signal that came.
 let pendingStored = 1
 
-// interruptSymbol is the handler's symbol.
+// interruptSymbol is the handler's symbol, and dumpSymbol rt.dumpHandler's, the action of SIGQUIT (runtime/dump.maxon).
 function interruptSymbol() returns String
 	return ir.rtSymbol(ir.Rt.rtInterruptHandler)
 end 'interruptSymbol'
 
-// emitX64InterruptAddress keeps the handler's address in the main thread's context, through two registers the entry holds nothing in.
-function emitX64InterruptAddress(mutates u CodeUnit, context X64Register, handler X64Register)
+function dumpSymbol() returns String
+	return ir.rtSymbol(ir.Rt.rtDumpHandler)
+end 'dumpSymbol'
+
+// hasDumpHandler is whether the stub of a system writes rt.dumpHandler: Windows has no SIGQUIT.
+function hasDumpHandler(system ast.TargetSystem) returns bool
+	return match system 'system'
+		linux gives true
+		macos gives true
+		windows gives false
+	end 'system'
+end 'hasDumpHandler'
+
+// emitX64HandlerAddresses keeps the handlers' addresses in the main thread's context, through two registers the entry holds nothing
+// in: rt.interruptHandler's, and rt.dumpHandler's where the system has one.
+function emitX64HandlerAddresses(mutates u CodeUnit, context X64Register, handler X64Register, system ast.TargetSystem)
 	u.asm.leaSymbol(context, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
 	u.asm.leaSymbol(handler, symbol: interruptSymbol())
 	u.asm.store(context, disp: imm32Of(contextInterruptHandlerOffset), src: handler)
-end 'emitX64InterruptAddress'
+	if hasDumpHandler(system) 'dump'
+		u.asm.leaSymbol(handler, symbol: dumpSymbol())
+		u.asm.store(context, disp: imm32Of(contextDumpHandlerOffset), src: handler)
+	end 'dump'
+end 'emitX64HandlerAddresses'
 
-// emitArm64InterruptAddress is emitX64InterruptAddress on arm64.
-function emitArm64InterruptAddress(mutates u CodeUnit, context Arm64Register, handler Arm64Register)
+// emitArm64HandlerAddresses is emitX64HandlerAddresses on arm64.
+function emitArm64HandlerAddresses(mutates u CodeUnit, context Arm64Register, handler Arm64Register, system ast.TargetSystem)
 	u.asm.arm64Address(context, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
 	u.asm.arm64Address(handler, symbol: interruptSymbol())
 	u.asm.arm64Store(context, disp: contextInterruptHandlerOffset, src: handler)
-end 'emitArm64InterruptAddress'
+	if hasDumpHandler(system) 'dump'
+		u.asm.arm64Address(handler, symbol: dumpSymbol())
+		u.asm.arm64Store(context, disp: contextDumpHandlerOffset, src: handler)
+	end 'dump'
+end 'emitArm64HandlerAddresses'
+
+// emitX64SchedulerOf loads rt.mainContext's scheduler into a register, and emitArm64SchedulerOf on arm64.
+function emitX64SchedulerOf(mutates u CodeUnit, into X64Register)
+	u.asm.leaSymbol(into, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	u.asm.load(into, base: into, disp: imm32Of(contextSchedulerOffset))
+end 'emitX64SchedulerOf'
+
+function emitArm64SchedulerOf(mutates u CodeUnit, into Arm64Register)
+	u.asm.arm64Address(into, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	u.asm.arm64Load(into, base: into, disp: contextSchedulerOffset)
+end 'emitArm64SchedulerOf'
+
+// emitX64DumpHandler writes the x64 Linux rt.dumpHandler (System V), on the thread's signal stack: for the reasons that the
+// interrupt handler does no more, it stores 1 in the scheduler's word of the dump and returns, and the monitor writes the dump at its
+// next round. The scheduler is made before makeScheduler makes the handler SIGQUIT's action.
+function emitX64DumpHandler(mutates u CodeUnit)
+	u.beginSection()
+	u.defineCode(dumpSymbol())
+	emitX64SchedulerOf(u, into: X64Register.rax)
+	u.asm.movImm(X64Register.rcx, imm: pendingStored)
+	u.asm.store(X64Register.rax, disp: imm32Of(schedDumpOffset), src: X64Register.rcx)
+	u.asm.ret()
+end 'emitX64DumpHandler'
+
+// emitArm64DumpHandler is emitX64DumpHandler on arm64 (AAPCS64), for Linux and macOS alike: it calls nothing, so it keeps no frame,
+// and stores with a release, as the interrupt handler does.
+function emitArm64DumpHandler(mutates u CodeUnit)
+	u.beginSection()
+	u.defineCode(dumpSymbol())
+	emitArm64SchedulerOf(u, into: interruptHub)
+	u.asm.arm64AddImm(interruptAt, src: interruptHub, value: schedDumpOffset)
+	u.asm.arm64MovImm(interruptOne, value: pendingStored)
+	encodeArm64Stlr(u.asm.code, src: interruptOne, base: interruptAt)
+	u.asm.arm64Ret()
+end 'emitArm64DumpHandler'
 
 // emitX64HubOrLeave loads the hub into a register from rt.mainContext's scheduler, and goes to a label where there is none yet.
 function emitX64HubOrLeave(mutates u CodeUnit, hub X64Register, leave LabelID)
-	u.asm.leaSymbol(hub, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
-	u.asm.load(hub, base: hub, disp: imm32Of(contextSchedulerOffset))
+	emitX64SchedulerOf(u, into: hub)
 	u.asm.load(hub, base: hub, disp: imm32Of(schedInterruptsOffset))
 	u.asm.cmpImm(hub, imm: hubUnmade)
 	u.asm.jcc(MCond.belowEqual, label: leave)
@@ -96,8 +153,7 @@ function emitArm64InterruptHandler(mutates u CodeUnit, system ast.TargetSystem)
 	u.defineCode(interruptSymbol())
 	let leave = u.asm.newLabel()
 	u.asm.arm64Enter()
-	u.asm.arm64Address(interruptHub, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
-	u.asm.arm64Load(interruptHub, base: interruptHub, disp: contextSchedulerOffset)
+	emitArm64SchedulerOf(u, into: interruptHub)
 	u.asm.arm64Load(interruptHub, base: interruptHub, disp: schedInterruptsOffset)
 	u.asm.arm64CmpImm(interruptHub, value: hubUnmade)
 	u.asm.arm64BranchIf(MCond.belowEqual, label: leave)

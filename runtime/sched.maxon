@@ -1262,7 +1262,8 @@ end 'wakeThread'
 // processor 0. On Linux and macOS it opens the null device at each standard fd that the process started with closed
 // (reopenStandardFds) before the event queue, or anything else, takes the number: every fd the runtime opens, a spawn's pipes
 // among them, comes after the scheduler. There too it raises the soft open-file limit to the hard one (raiseFileLimit,
-// ulimit.maxon), as Go's start-up does.
+// ulimit.maxon), as Go's start-up does. Last it starts the monitor, and on Linux and macOS then makes rt.dumpHandler SIGQUIT's
+// action (initDump): the handler reaches the scheduler through the main thread's context, which initThread has written.
 function makeScheduler(mainContext Count) returns Count
 	let procs = workerCount()
 	let scheduler = keep(try schedProcessorsOffset + procs * wordBytes otherwise panic("too many processors for memory"))
@@ -1290,6 +1291,10 @@ function makeScheduler(mainContext Count) returns Count
 	initEventQueue(scheduler)
 	initPreemption()
 	acquireProc(mainContext, proc: main)
+	startMonitor(scheduler)
+	#if os(Linux) or os(macOS)
+		initDump(mainContext)
+	#endif
 	return scheduler
 end 'makeScheduler'
 

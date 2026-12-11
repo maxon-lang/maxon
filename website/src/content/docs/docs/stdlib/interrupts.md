@@ -147,3 +147,5 @@ end 'main'
 - **A child in a process group of its own** gets no Ctrl-C on Windows, only Ctrl-Break, as in Go.
 - **Signals whose default ignores them** (`resume`, `windowChange`) keep the runtime's handler after the last cancel on Linux and macOS, which drops
   what comes; the program cannot see the difference.
+- **`quit` replaces the dump.** On Linux and macOS SIGQUIT asks a program that runs the scheduler for the dump of the runtime's state and ends it
+  with exit code 2 ([CLI reference](/docs/cli/)); a watch of `quit` takes the signal instead, and the last cancel gives the dump back.
