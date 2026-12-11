@@ -304,6 +304,39 @@ export function extensionMethod(p Project, ms ModuleState, from diag.ModuleID, o
 	return MethodLookup.absent
 end 'extensionMethod'
 
+// methodLookup is what the name finds among the methods of a value of type t for code of the module from: the method the
+// declaration of the type has (for String, Character or a word, its built-in one), else what the extensions of the type that
+// the module sees add, which are its own and those of the modules it names, else what the extensions it sees add to the
+// interfaces that the type implements there. Each outranks the next, so a type's own method is the one called wherever the
+// type is known, and an enum's granted hash and equals are among its own. The check of a call and the IR's witness of a
+// conformance both ask it, so the two reach one method.
+export function methodLookup(p Project, ms ModuleState, from diag.ModuleID, t TypeID, name String) returns MethodLookup
+	var own = noFunc
+	if hasPrimitiveMethods(p.builtins, t: t) 'primitive'
+		match primitiveMethod(p.builtins, t: t, name: name) 'method'
+			some(fid) then own = fid
+			none then break
+		end 'method'
+	end 'primitive' else 'declared'
+		match typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t)).findMethod(name) 'method'
+			some(fid) then own = fid
+			none then break
+		end 'method'
+	end 'declared'
+	if own != noFunc and not runsBuiltin(p, ms: ms, t: t, fid: own) 'library'
+		return extensionMethod(p, ms: ms, from: from, owner: extensionKey(p, ms: ms, t: t).unwrap(), name: elementwiseMethod(funcEntry(ms.funcs, funcReads: p.funcs, f: own).intrinsic))
+	end 'library'
+	if own != noFunc then return MethodLookup.found(own)
+	let key = extensionKey(p, ms: ms, t: t)
+	// The library's elementwise methods of an array are reached through the array's built-in ones alone, never by their own
+	// names.
+	if key.isSome() and builtinOfElementwise(name) == "" 'extensions'
+		let ofType = extensionMethod(p, ms: ms, from: from, owner: key.unwrap(), name: name)
+		if not ofType.isAbsent() then return ofType
+	end 'extensions'
+	return interfaceExtensionMethod(p, ms: ms, from: from, have: seenInterfaces(p, ms: ms, from: from, t: t), name: name)
+end 'methodLookup'
+
 // An AliasLookup is what a typealias's name finds among the ones that extensions add to a type: nothing, one, or two of
 // different modules, which is ambiguous.
 export union AliasLookup

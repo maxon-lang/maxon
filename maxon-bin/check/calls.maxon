@@ -482,38 +482,16 @@ function methodNamed(p ast.Project, ms ast.ModuleState, t ast.TypeID, name Strin
 	end 'method'
 end 'methodNamed'
 
-// methodLookup is what the name finds among the methods of a value of type t for the code of the module being checked:
-// the method the declaration of the type has, else what the extensions of the type that the module sees add, which are
-// its own and those of the modules it names, else what the extensions it sees add to the interfaces that the type
-// implements there. Each outranks the next, so a type's own method is the one called wherever the type is known, and an
-// enum's granted hash and equals are among its own.
-function methodLookup(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.MethodLookup
-	var own = methodNamed(p, ms: ms, t: t, name: name)
-	if ast.hasPrimitiveMethods(p.builtins, t: t) then own = primitiveMethodNamed(p, t: t, name: name)
-	if own != ast.noFunc and not ast.runsBuiltin(p, ms: ms, t: t, fid: own) 'library'
-		return ast.extensionMethod(p, ms: ms, from: c.modID, owner: ast.extensionKey(p, ms: ms, t: t).unwrap(), name: ast.elementwiseMethod(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: own).intrinsic))
-	end 'library'
-	if own != ast.noFunc then return ast.MethodLookup.found(own)
-	let key = ast.extensionKey(p, ms: ms, t: t)
-	// The library's elementwise methods of an array are reached through the array's built-in ones alone, never by their own
-	// names.
-	if key.isSome() and ast.builtinOfElementwise(name) == "" 'extensions'
-		let ofType = ast.extensionMethod(p, ms: ms, from: c.modID, owner: key.unwrap(), name: name)
-		if not ofType.isAbsent() then return ofType
-	end 'extensions'
-	return ast.interfaceExtensionMethod(p, ms: ms, from: c.modID, have: ast.seenInterfaces(p, ms: ms, from: c.modID, t: t), name: name)
-end 'methodLookup'
-
 // methodOf sets method to the method that the name finds for a value of type t, or none, and is false where two methods
 // that extensions add under the name are ambiguous, which it refuses at node.
 function methodOf(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, node ast.NodeID, sets method ast.FuncID, mutates errs diag.ErrorList) returns bool
-	return lookedUp(c, p: p, ms: ms, t: t, name: name, node: node, lookup: methodLookup(c, p: p, ms: ms, t: t, name: name), method: method, errs: errs)
+	return lookedUp(c, p: p, ms: ms, t: t, name: name, node: node, lookup: ast.methodLookup(p, ms: ms, from: c.modID, t: t, name: name), method: method, errs: errs)
 end 'methodOf'
 
 // uniqueMethod is the method that the name finds for a value of type t, or none where it finds none or two. A caller that
 // would refuse the two asks methodOf.
 function uniqueMethod(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID
-	return match consumes methodLookup(c, p: p, ms: ms, t: t, name: name) 'lookup'
+	return match consumes ast.methodLookup(p, ms: ms, from: c.modID, t: t, name: name) 'lookup'
 		found(fid) gives fid
 		absent or
 		ambiguous gives ast.noFunc

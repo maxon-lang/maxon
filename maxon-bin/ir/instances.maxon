@@ -166,56 +166,21 @@ export function logSinkWriter(p ast.Project, mutates ms ast.ModuleState, module 
 	return witnessFor(p, ms: ms, module: module, site: site, recv: writer, name: ast.logWriteMethod, conformance: module, errs: errs)
 end 'logSinkWriter'
 
-// witnessFor is the method of that name that meets a requirement for the type recv: the type's own, or else the one that
-// an extension of the type adds where the module of the conformance sees it, as an instance for a generic type's
-// arguments, or else the instance for recv of the one that an extension of an interface it implements adds there.
+// witnessFor is the method of that name that meets a requirement for the type recv, as the module of the conformance looks
+// it up (ast.methodLookup): the instance for recv of one that an extension of an interface adds, a built-in one as it is,
+// since a call through the bound lowers it in place (lowerBuiltinWitness), and any other at its instance for recv.
 function witnessFor(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, recv ast.TypeID, name String, conformance diag.ModuleID, mutates errs diag.ErrorList) returns Option with ast.FuncID
-	let origin = ast.typeEntry(ms.types, reads: p.types, t: recv).effectiveOrigin()
-	match consumes ast.typeEntry(ms.types, reads: p.types, t: origin).findMethod(name) 'found'
-		some(method) then return ownWitness(p, ms: ms, module: module, site: site, method: method, recv: recv, conformance: conformance, errs: errs)
-		none then break
-	end 'found'
-	// A built-in method of String meets a requirement as it is: a call through the bound lowers it in place
-	// (lowerBuiltinWitness).
-	if ast.hasPrimitiveMethods(p.builtins, t: recv) 'primitive'
-		match ast.primitiveMethod(p.builtins, t: recv, name: name) 'builtin'
-			some(fid) then return Option.some(fid)
-			none then break
-		end 'builtin'
-	end 'primitive'
-	let key = ast.extensionKey(p, ms: ms, t: recv)
-	if key.isSome() 'extensions'
-		match consumes ast.extensionMethod(p, ms: ms, from: conformance, owner: key.unwrap(), name: name) 'ofType'
-			found(fid) then return instantiateMethod(p, ms: ms, module: module, site: site, method: fid, recv: recv, errs: errs)
-			absent then break
-			ambiguous(_, _) then panic("the conformance of {ast.typeName(ms.types, reads: p.types, t: recv)} in {ast.describeModule(p, modID: conformance)} has two methods '{name}'")
-		end 'ofType'
-	end 'extensions'
-	let have = ast.seenInterfaces(p, ms: ms, from: conformance, t: recv)
-	match consumes ast.interfaceExtensionMethod(p, ms: ms, from: conformance, have: have, name: name) 'ofInterface'
-		found(fid) then return instantiateExtension(p, ms: ms, module: module, site: site, method: fid, recv: recv, have: have, errs: errs)
-		absent then panic("the conformance of {ast.typeName(ms.types, reads: p.types, t: recv)} in {ast.describeModule(p, modID: conformance)} has no method '{name}'")
-		ambiguous(_, _) then panic("the conformance of {ast.typeName(ms.types, reads: p.types, t: recv)} in {ast.describeModule(p, modID: conformance)} has two methods '{name}'")
+	let method = match consumes ast.methodLookup(p, ms: ms, from: conformance, t: recv, name: name) 'lookup'
+		found(fid) gives fid
+		absent gives panic("the conformance of {ast.typeName(ms.types, reads: p.types, t: recv)} in {ast.describeModule(p, modID: conformance)} has no method '{name}'")
+		ambiguous(_, _) gives panic("the conformance of {ast.typeName(ms.types, reads: p.types, t: recv)} in {ast.describeModule(p, modID: conformance)} has two methods '{name}'")
+	end 'lookup'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType 'ofInterface'
+		return instantiateExtension(p, ms: ms, module: module, site: site, method: method, recv: recv, have: ast.seenInterfaces(p, ms: ms, from: conformance, t: recv), errs: errs)
 	end 'ofInterface'
-end 'witnessFor'
-
-// ownWitness is the method of the type recv's own that meets a requirement: a built-in one of a built-in generic type (an
-// Array's equals) as it is, since a call through the bound lowers it in place (lowerBuiltinWitness), but for an array's
-// equals that the library's elementwise method is instead (ast.runsBuiltin), and any other at its instance for recv.
-function ownWitness(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, method ast.FuncID, recv ast.TypeID, conformance diag.ModuleID, mutates errs diag.ErrorList) returns Option with ast.FuncID
-	if not ast.runsBuiltin(p, ms: ms, t: recv, fid: method) 'library'
-		let name = ast.elementwiseMethod(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).intrinsic)
-		match consumes ast.extensionMethod(p, ms: ms, from: conformance, owner: ast.extensionKey(p, ms: ms, t: recv).unwrap(), name: name) 'elementwise'
-			found(fid) then return instantiateMethod(p, ms: ms, module: module, site: site, method: fid, recv: recv, errs: errs)
-			absent then panic("the conformance of {ast.typeName(ms.types, reads: p.types, t: recv)} in {ast.describeModule(p, modID: conformance)} has no method '{name}'")
-			ambiguous(_, _) then panic("the conformance of {ast.typeName(ms.types, reads: p.types, t: recv)} in {ast.describeModule(p, modID: conformance)} has two methods '{name}'")
-		end 'elementwise'
-	end 'library'
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).intrinsic != ast.Intrinsic.intrNone 'builtIn'
-		return Option.some(method)
-	end 'builtIn'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).intrinsic != ast.Intrinsic.intrNone then return Option.some(method)
 	return instantiateMethod(p, ms: ms, module: module, site: site, method: method, recv: recv, errs: errs)
-end 'ownWitness'
+end 'witnessFor'
 
 // instantiateExtension is the instance for the type recv, which implements the interfaces have, of a method that an
 // extension of an interface adds.
