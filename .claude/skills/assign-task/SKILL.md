@@ -27,7 +27,9 @@ An open `metrics` finding for this worker's own landing comes before any other i
 ("Watching the compiler's speed and memory" in the orchestrator's instructions). Otherwise
 `fleet.mjs next` lists the candidates in this order, with every rule below that a script can check already
 applied (Ready, unassigned, a priority, no class work, nothing open blocking it, no open task naming it);
-areas and host are yours to judge. Highest priority first (`P0`, then `P1`, `P2`, `P3`; the Roadmap's `Priority` field). Within one
+areas and host are yours to judge. By the maintainer's ruling, feature parity with the old compiler leads:
+every `P0` first, then the `returns-later` issues, then other work, and `performance` issues last. Within
+each, highest priority first (`P0`, then `P1`, `P2`, `P3`; the Roadmap's `Priority` field). Within one
 priority prefer:
 1. work that unblocks other tasks;
 2. the next milestone's open issues;
