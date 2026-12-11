@@ -821,6 +821,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-11 | d11dea65 | runtime: the last spinning thread's re-check takes the global run queue too | 235382 | 4296 | 3634 | 3022 | 10539620 | 1010.5 | 1039.2 | desky x64-windows |  | 1950 |
 | 2026-12-11 | 0e4065d6 | The compiler decides no path syntax: FilePath reads every separator and root | 235243 | 5739 | 5751 | 5767 | 10534396 | 928.9 | — | vm x64-linux | C2 +16.2%, ms per 1000 lines +15.8%, Cached +12.6% | 3089 |
 | 2026-12-11 | 4df9c946 | backend: a String's drop and copy call its routine only where its word needs it, by one predicate | 235321 | 2075 | 2115 | 2049 | 10435492 | 978.8 | — | joyces-macbook-pro.local arm64-macos |  | 1206 |
+| 2026-12-11 | 08189c7a | Debug info by default, the build cache kept for it, the sidecar's globals and constant words filled | 236418 | 4343 | 4380 | 4228 | 10681406 | 934.1 | — | vm x64-linux |  | 2329 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
