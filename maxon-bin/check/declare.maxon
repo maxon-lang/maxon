@@ -19,22 +19,35 @@ function suppliedMember(p ast.Project, ms ast.ModuleState, t ast.TypeID, name St
 	return Option.none
 end 'suppliedMember'
 
-// refusesSupplied refuses, at off, a method that a declaration names after a member the compiler gives the type t, and is
-// whether it did.
-function refusesSupplied(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, off diag.U32, mutates errs diag.ErrorList) returns bool
+// A DeclaredMember is what a declaration gives a type under a name, which a member the compiler supplies already takes: a
+// method, a static let and a field share one name space.
+enum DeclaredMember
+	method
+	staticLet
+	field
+end 'DeclaredMember'
+
+// refusesSupplied refuses, at off, a member that a declaration gives the type t under the name of one the compiler gives it,
+// and is whether it did.
+function refusesSupplied(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, declared DeclaredMember, name String, off diag.U32, mutates errs diag.ErrorList) returns bool
 	match consumes suppliedMember(p, ms: ms, t: t, name: name) 'supplied'
-		some(member) then refuseSupplied(c, member: member, off: off, errs: errs)
+		some(member) then refuseSupplied(c, member: member, declared: declared, off: off, errs: errs)
 		none then return false
 	end 'supplied'
 	return true
 end 'refusesSupplied'
 
 // refuseSupplied refuses, at off, a declaration of the member that the compiler supplies (E3006).
-function refuseSupplied(c Checker, member SuppliedMember, off diag.U32, mutates errs diag.ErrorList)
+function refuseSupplied(c Checker, member SuppliedMember, declared DeclaredMember, off diag.U32, mutates errs diag.ErrorList)
+	let noun = match declared 'd'
+		method gives "method"
+		staticLet gives "static let"
+		field gives "field"
+	end 'd'
 	let text = match member 'm'
-		deepCopy gives "'{cloneMethod}' is built in for every type; name the method something else"
-		caseByName gives "'{fromNameMethod}' is built in for every enum and union; name the function something else"
-		caseByRawValue gives "'{fromRawValueMethod}' is built in for every enum; name the function something else"
+		deepCopy gives "'{cloneMethod}' is built in for every type; name the {noun} something else"
+		caseByName gives "'{fromNameMethod}' is built in for every enum and union; name the {noun} something else"
+		caseByRawValue gives "'{fromRawValueMethod}' is built in for every enum; name the {noun} something else"
 	end 'm'
 	checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: text, errs: errs)
 end 'refuseSupplied'
@@ -485,7 +498,7 @@ function declareSignature(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let off = offsetOf(c, p: p, ms: ms, node: m.id)
 	if m.name == cloneMethod 'clone'
 		if not requiresBuiltinClone(c, p: p, ms: ms, it: it, m: m) 'other'
-			refuseSupplied(c, member: SuppliedMember.deepCopy, off: off, errs: errs)
+			refuseSupplied(c, member: SuppliedMember.deepCopy, declared: DeclaredMember.method, off: off, errs: errs)
 			return
 		end 'other'
 		// The built-in clone() of a Copyable type is the method, so the interface asks its conformers to be Copyable.

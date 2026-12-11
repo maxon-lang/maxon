@@ -108,8 +108,8 @@ and every enum type has:
 | `Type.fromName(name)` | the case with that name; throws `noSuchCaseName` when none matches |
 | `Type.fromRawValue(raw)` | the case with that raw value; throws `noSuchRawValue` when none matches |
 
-`fromName` (on every enum and union) and `fromRawValue` are built in: a method of either name that the enum
-declares, in its body or in an extension, is **E3006**.
+`fromName` (on every enum and union) and `fromRawValue` are built in: a method or a static let of either name
+that the enum declares, in its body or in an extension, is **E3006**.
 
 ```maxon
 enum Color
