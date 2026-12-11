@@ -38,7 +38,7 @@ suite('Registration Test Suite', () => {
 		await activateMaxonExtension();
 
 		const logged: string[] = [];
-		initLogger({ appendLine: (line: string) => logged.push(line) } as unknown as vscode.OutputChannel);
+		initLogger({ info: (line: string) => logged.push(line) } as unknown as vscode.LogOutputChannel);
 		const ctx = { subscriptions: [] as vscode.Disposable[] } as unknown as vscode.ExtensionContext;
 
 		try {
