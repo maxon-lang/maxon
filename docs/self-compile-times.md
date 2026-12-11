@@ -814,6 +814,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-11 | 27e74f43 | tools/dupes: the stdlib ledger is audited (#460 task 6) | 235378 | 3103 | 3099 | 2947 | 10576164 | 979.9 | 1011.8 | desky x64-windows |  | 1914 |
 | 2026-12-11 | f1d7cce8 | Every array and String copy takes unzeroed storage from one runtime constructor | 235383 | 2906 | 2962 | 2975 | 10545764 | 979.2 | 1011.7 | desky x64-windows |  | 1916 |
 | 2026-12-11 | 1e7d2510 | ci: the macOS and Windows gates run main in one job and fuzz,cross in the other, and macOS main gets 40 minutes | 235383 | 2076 | 2103 | 2051 | 10351080 | 977.5 | — | joyces-macbook-pro.local arm64-macos |  | 1204 |
+| 2026-12-11 | 319cd7ac | A Windows child's exit wakes its waiter from the process handle, never from job messages | 235383 | 2957 | 2959 | 2931 | 10545828 | 981.6 | 1012.2 | desky x64-windows |  | 1928 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
