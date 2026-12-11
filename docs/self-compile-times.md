@@ -801,6 +801,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-10 | 07ebbcb9 | A try covers failures of one error type (E3991) | 233917 | 5192 | 5280 | 5274 | 10420668 | 920.9 | — | vm x64-linux | C2 +11.1%, ms per 1000 lines +10.3%, Cached +18.7% | 3094 |
 | 2026-12-10 | 2d85a84d | fuzz: generated programs keep one error type per try (E3991), and the generators' tests check their shapes | 234544 | 3009 | 3120 | 3122 | 10547556 | 990.4 | 1022.4 | desky x64-windows | C2 +4.7%, ms per 1000 lines +4.1% | 1965 |
 | 2026-12-11 | a5f61416 | opt: trip counts relative to a start, and the copies of a counted loop keep no test | 234467 | 5171 | 5115 | 4965 | 10538556 | 933.1 | — | vm x64-linux | C2 +4.6%, ms per 1000 lines +3.6%, Cached +12.1% | 2922 |
+| 2026-12-11 | 1ab6b238 | test: a timed-out run reports what the program wrote until it was ended | 234557 | 5002 | 5038 | 4761 | 10540732 | 929.4 | — | vm x64-linux |  | 2553 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
