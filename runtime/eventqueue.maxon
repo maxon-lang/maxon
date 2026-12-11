@@ -512,16 +512,19 @@ function entryTake(scheduler Count, kind Count, handle Count) returns Count
 	return entry
 end 'entryTake'
 
-// entryBlockMake makes a page of entries, zeroed, which the runtime keeps for the life of the process: it gives the first, and puts the
-// rest on a free list (the offset of the scheduler's record that holds its first), the first of them first. Entries of a page of
-// their own, a page being aligned to a multiple of eventEntryBytes, lie on lines that no record of another kind (a green thread's,
-// a group's) shares, which carving them among those would not keep: the poller and the processors write an entry's words as its
-// connection is used, and the neighbours of an entry are other connections'.
+// entryBlockMake makes a page of entries, zeroed, which the runtime keeps for the life of the process: the room of its first entry is
+// the page's header, whose word links it to the page made before it on the scheduler's list of pages (schedEntryPagesOffset), which
+// the dump walks (dump.maxon); it gives the entry after the header, and puts the rest on a free list (the offset of the scheduler's
+// record that holds its first), the first of them first. Entries of a page of their own, a page being aligned to a multiple of
+// eventEntryBytes, lie on lines that no record of another kind (a green thread's, a group's) shares, which carving them among those
+// would not keep: the poller and the processors write an entry's words as its connection is used, and the neighbours of an entry are
+// other connections'.
 function entryBlockMake(scheduler Count, list Count) returns Count
-	let block = keep(pageBytes)
-	let second = __Raw.wrappingAdd(block, right: eventEntryBytes)
+	let page = keep(pageBytes)
+	let first = entryOfPage(page, slot: entryPageFirstSlot)
+	let second = entryOfPage(page, slot: entryPageFirstSlot + 1)
 	var last = second
-	for _ in 2 upto pageBytes / eventEntryBytes 'link'
+	for _ in entryPageFirstSlot + 2 upto entriesPerPage 'link'
 		let next = __Raw.wrappingAdd(last, right: eventEntryBytes)
 		__Raw.storeWord(last, offset: entryLinkOffset, value: next)
 		last = next
@@ -529,9 +532,25 @@ function entryBlockMake(scheduler Count, list Count) returns Count
 	spinLock(scheduler, offset: schedLockOffset)
 	__Raw.storeWord(last, offset: entryLinkOffset, value: __Raw.loadWord(scheduler, offset: list))
 	__Raw.storeWord(scheduler, offset: list, value: second)
+	__Raw.storeWord(page, offset: entryPageNextOffset, value: __Raw.loadWord(scheduler, offset: schedEntryPagesOffset))
+	__Raw.storeRelease(scheduler, offset: schedEntryPagesOffset, value: page)
 	spinUnlock(scheduler, offset: schedLockOffset)
-	return block
+	return first
 end 'entryBlockMake'
+
+// entriesPerPage is how many entries' rooms a page of entries has, the header's among them, and entryPageFirstSlot the room of its
+// first entry, after the header.
+let entriesPerPage = pageBytes / eventEntryBytes
+
+let entryPageFirstSlot = 1 as Count
+
+// entryPageNextOffset is where a page's header holds the page made before it, 0 for the first.
+let entryPageNextOffset = 0 as Count
+
+// entryOfPage is the entry in a room of a page.
+function entryOfPage(page Count, slot Count) returns Count
+	return __Raw.wrappingAdd(page, right: try slot * eventEntryBytes otherwise panic("an entry's room past memory"))
+end 'entryOfPage'
 
 // entryGive puts an entry on the free list. Its state words keep what came: a wait of its next owner may take an
 // event of its last as a wake whose call finds nothing.

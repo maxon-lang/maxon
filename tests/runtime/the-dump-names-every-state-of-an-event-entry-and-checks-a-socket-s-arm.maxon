@@ -1,0 +1,45 @@
+// The dump of the runtime's state (dump.maxon) writes each word an event entry's state may hold by what it is: the five names, a
+// green thread (an address, a multiple of a word), an armed record (a record's address with postedEntryTag), and any other word as
+// illegal. Under an entry whose mode holds an armed record it writes the word the record's socket holds of the mode, which agrees
+// where it is that record and disagrees where it is not (here the record with socketArmedClosed, as a close leaves it).
+// native-only
+//> 0: nobody
+//> 1: queued
+//> 2: claimed by deadline
+//> 3: claimed by close
+//> 4: claimed by cancel
+//> 4096: green thread 0x1000
+//> 4097: armed record 0x1000
+//> 4098: illegal 0x1002
+//> 6: illegal 0x6
+//> 5: armed record 0x4
+// expect-stderr: read armed on socket 0x
+// expect-stderr: , agrees
+// expect-stderr: write armed on socket 0x
+// expect-stderr: , disagrees
+
+let testLineBytes = 128 as Count
+
+let testRecordBytes = 128 as Count
+
+let testWords = [0, 1, 2, 3, 4, 4096, 4097, 4098, 6, 5]
+
+function main() returns ExitCode
+	let line = __Raw.frameBuffer(testLineBytes)
+	for word in testWords 'words'
+		let at = dumpState(line, at: dumpText(line, at: dumpDecimal(line, at: 0, n: word), text: ": "), word: word)
+		__Raw.storeByte(line, offset: at, value: dumpLineEnd)
+		writeHandleBytes(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), data: line, length: __Raw.wrappingAdd(at, right: 1))
+	end 'words'
+	let record = alloc(testRecordBytes)
+	let socket = alloc(socketBytes)
+	__Raw.storeWord(record, offset: postedSocketOffset(), value: socket)
+	__Raw.storeWord(socket, offset: socketArmedReadOffset, value: record)
+	__Raw.storeWord(socket, offset: socketArmedWriteOffset, value: __Raw.wrappingAdd(record, right: socketArmedClosed))
+	let armed = __Raw.wrappingAdd(record, right: postedEntryTag)
+	dumpArm(line, mode: eventRead, word: armed, name: "read")
+	dumpArm(line, mode: eventWrite, word: armed, name: "write")
+	free(socket)
+	free(record)
+	return 0
+end 'main'

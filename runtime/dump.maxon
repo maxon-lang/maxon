@@ -1,0 +1,321 @@
+// The dump of the runtime's state that SIGQUIT asks for, for a program that hangs: rt.dumpHandler stores 1 in schedDumpOffset
+// (initDump makes it SIGQUIT's action on Linux and macOS), as the monitor's sleep does on Windows when another process sets the
+// named event of the dump (askDump), and the monitor, at its next round, writes the dump to standard error
+// and ends the process with dumpExitCode, as Go's runtime ends on SIGQUIT. It reads the scheduler's words as the deadlock detector
+// does, but without the lock, which a stuck thread may hold: each word is read once, plainly or with an acquire, so two words of
+// one line may be a moment apart. It allocates nothing and parks on nothing: each line is made in a buffer of the monitor's frame
+// and written whole.
+//
+// The format, one line each, which a tool may read:
+//   maxon: SIGQUIT: runtime state
+//   event queue: <who holds its claim>
+//   take until: none | in N ns | N ns ago
+//   event waiters: N
+//   live: N
+//   idle processors: N of N
+//   idle threads: N of N
+//   earliest timer: none | in N ns | N ns ago
+//   entry 0x<address>: <kind>, read <state>, write <state>, closing N, waiting N
+//     <mode> armed on socket 0x<address>: armed word 0x<word>, agrees | disagrees
+//   maxon: SIGQUIT: end of runtime state
+// with a line of each event entry in use, each page's newest first, and under an entry the line of each mode that holds an armed
+// record. A state is a name, a green thread, an armed record or an illegal word (entryStateOf).
+
+// dumpExitCode is what the process ends with once the dump is written, Go's on SIGQUIT.
+let dumpExitCode = 2 as Count
+
+#if os(Windows)
+	// The name of the event that asks a process for its dump is dumpEventPrefix and the process's id in decimal: the parent of a run
+	// knows its child by that id alone. Local is the session's namespace, which a console's processes share.
+	let dumpEventPrefix = "Local\\maxon-dump-"
+
+	// EVENT_MODIFY_STATE, the one access SetEvent needs.
+	let eventModifyState = 2 as Count
+
+	let notInherited = 0 as Count
+
+	// dumpEventName is the new zero-terminated UTF-16 name of the dump's event of a process's id, which the caller frees with
+	// freeUncounted.
+	function dumpEventName(pid Count) returns Count
+		let prefixBytes = __Raw.stringLength(dumpEventPrefix)
+		let digits = decimalLength(pid, unsigned: true)
+		let length = __Raw.wrappingAdd(prefixBytes, right: digits)
+		let text = allocUncounted(length)
+		copyBytes(__Raw.stringBytes(dumpEventPrefix), target: text, count: prefixBytes)
+		writeDecimal(__Raw.wrappingAdd(text, right: prefixBytes), n: pid, unsigned: true, length: digits)
+		let name = wideOfBytes(text, length: length)
+		freeUncounted(text)
+		return name
+	end 'dumpEventName'
+
+	// makeDumpEvent makes the process's event of the dump, which the monitor's sleep waits on (sleepMicros), before the monitor
+	// starts. It is manual-reset: the ask is a latch, as schedDumpOffset is, so a wait that ends for another reason leaves it set
+	// for the next. An event of the name that is there already is one that an earlier process of the same id left to a handle
+	// that outlived it, whose ask was never this process's, so it is cleared.
+	function makeDumpEvent(scheduler Count)
+		let name = dumpEventName(osProcessId())
+		let event = __Raw.callImport4("CreateEventW", arg1: noEventAttributes, arg2: manualReset, arg3: startsUnset, arg4: name)
+		let found = win32Error()
+		freeUncounted(name)
+		if event == 0 then panic("cannot make the event of the dump")
+		if found == win32AlreadyExists then _ = __Raw.callImport1("ResetEvent", arg1: event)
+		__Raw.storeWord(scheduler, offset: schedDumpEventOffset, value: event)
+	end 'makeDumpEvent'
+
+	// askDump asks the process of an id for the dump of its runtime's state by setting its event, and says whether it could: a
+	// process with no such event runs no scheduler of a Maxon program. The caller holds a handle of the process, so the id is
+	// no other process's.
+	function askDump(pid Count) returns bool
+		let name = dumpEventName(pid)
+		let event = __Raw.callImport3("OpenEventW", arg1: eventModifyState, arg2: notInherited, arg3: name)
+		freeUncounted(name)
+		if event == 0 then return false
+		_ = __Raw.callImport1("SetEvent", arg1: event)
+		closeHandle(event)
+		return true
+	end 'askDump'
+#else
+	// askDump asks the process of an id for the dump of its runtime's state with SIGQUIT, sent to it alone and not to its group,
+	// and says whether the signal was sent. The caller has looked that the child is not waited for yet, so the id is its own.
+	function askDump(pid Count) returns bool
+		return not failed(signalProcess(pid, signal: dumpSignal))
+	end 'askDump'
+#endif
+
+// dumpLineBytes is the room a line is made in, past the longest line the dump writes.
+let dumpLineBytes = 512 as Count
+
+let dumpHeader = "maxon: SIGQUIT: runtime state"
+
+let dumpFooter = "maxon: SIGQUIT: end of runtime state"
+
+let dumpLineEnd = 10 as Byte
+
+let hexDigits = "0123456789abcdef"
+
+let hexDigitBits = 4 as Count
+
+let hexDigitMask = 15 as Count
+
+// noEntryPage ends the list of the pages of entries.
+let noEntryPage = 0 as Count
+
+// wordAlignMask holds the bits below a word's alignment, which a green thread's address has clear.
+let wordAlignMask = 7 as Count
+
+// What a state word of an event entry holds (eventqueue.maxon): each of its names, a green thread that waits, an armed record, or
+// a word that is none of these.
+enum EntryState
+	nobody
+	queued
+	claimedByDeadline
+	claimedByClose
+	claimedByCancel
+	greenThread
+	armedRecord
+	illegal
+end 'EntryState'
+
+function entryStateOf(word Count) returns EntryState
+	if word == eventNobody then return EntryState.nobody
+	if word == eventQueued then return EntryState.queued
+	if word == eventClaimedByDeadline then return EntryState.claimedByDeadline
+	if word == eventClaimedByClose then return EntryState.claimedByClose
+	if word == eventClaimedByCancel then return EntryState.claimedByCancel
+	if isArmedWord(word) then return EntryState.armedRecord
+	if (word and wordAlignMask) == 0 then return EntryState.greenThread
+	return EntryState.illegal
+end 'entryStateOf'
+
+// dumpAndExit writes the dump, on the monitor's thread, and ends the process.
+function dumpAndExit(context Count, scheduler Count)
+	let line = __Raw.frameBuffer(dumpLineBytes)
+	let now = nanotime(context)
+	dumpLine(line, length: dumpText(line, at: 0, text: dumpHeader))
+	dumpEventQueue(line, scheduler: scheduler, now: now)
+	dumpCount(line, label: "event waiters: ", count: __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset))
+	dumpCount(line, label: "live: ", count: liveCount(scheduler))
+	dumpCountOf(line, label: "idle processors: ", count: __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset), of: procCount(scheduler))
+	dumpCountOf(line, label: "idle threads: ", count: __Raw.loadAcquire(scheduler, offset: schedIdleThreadCountOffset), of: __Raw.loadAcquire(scheduler, offset: schedMachinesOffset))
+	dumpTime(line, label: "earliest timer: ", when: timersNext(scheduler), none: noTimer, now: now)
+	dumpEntries(line, scheduler: scheduler)
+	dumpLine(line, length: dumpText(line, at: 0, text: dumpFooter))
+	exitProcess(dumpExitCode)
+end 'dumpAndExit'
+
+// dumpEventQueue writes who holds the event queue's claim (schedLastTakeOffset), and when the thread that waits there wakes for a
+// timer.
+function dumpEventQueue(line Count, scheduler Count, now Count)
+	let last = __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset)
+	var at = dumpText(line, at: 0, text: "event queue: ")
+	if last == 0 'waited'
+		at = dumpText(line, at: at, text: "claimed by a thread that waits in it")
+	end 'waited' else if last == neverTaken 'never'
+		at = dumpText(line, at: at, text: "never taken")
+	end 'never' else if last == takeInHand 'monitor'
+		at = dumpText(line, at: at, text: "taken by the monitor, its events in hand")
+	end 'monitor' else 'taken'
+		at = dumpWhen(line, at: dumpText(line, at: at, text: "last taken "), when: last, now: now)
+	end 'taken'
+	dumpLine(line, length: at)
+	dumpTime(line, label: "take until: ", when: __Raw.loadAcquire(scheduler, offset: schedTakeUntilOffset), none: 0, now: now)
+end 'dumpEventQueue'
+
+// dumpEntries writes a line of each event entry in use, from every page the runtime made (entryBlockMake).
+function dumpEntries(line Count, scheduler Count)
+	var page = __Raw.loadAcquire(scheduler, offset: schedEntryPagesOffset)
+	while page != noEntryPage 'pages'
+		for slot in entryPageFirstSlot upto entriesPerPage 'entries'
+			let entry = entryOfPage(page, slot: slot)
+			let kind = __Raw.loadAcquire(entry, offset: entryKindOffset)
+			if kind != entryKindFree then dumpEntry(line, entry: entry, kind: kind)
+		end 'entries'
+		page = __Raw.loadWord(page, offset: entryPageNextOffset)
+	end 'pages'
+end 'dumpEntries'
+
+function dumpEntry(line Count, entry Count, kind Count)
+	let read = __Raw.loadAcquire(entry, offset: eventRead)
+	let write = __Raw.loadAcquire(entry, offset: eventWrite)
+	var at = dumpHex(line, at: dumpText(line, at: 0, text: "entry "), n: entry)
+	at = dumpKind(line, at: dumpText(line, at: at, text: ": "), kind: kind)
+	at = dumpState(line, at: dumpText(line, at: at, text: ", read "), word: read)
+	at = dumpState(line, at: dumpText(line, at: at, text: ", write "), word: write)
+	at = dumpDecimal(line, at: dumpText(line, at: at, text: ", closing "), n: __Raw.loadAcquire(entry, offset: entryClosingOffset))
+	at = dumpDecimal(line, at: dumpText(line, at: at, text: ", waiting "), n: __Raw.loadAcquire(entry, offset: entryWaitingOffset))
+	#if os(Windows)
+		at = dumpHex(line, at: dumpText(line, at: at, text: ", poll state "), n: __Raw.loadAcquire(entry, offset: pollStateOffset))
+	#endif
+	dumpLine(line, length: at)
+	dumpArm(line, mode: eventRead, word: read, name: "  read")
+	dumpArm(line, mode: eventWrite, word: write, name: "  write")
+end 'dumpEntry'
+
+// dumpKind writes the name of an entry's kind.
+function dumpKind(line Count, at Count, kind Count) returns Count
+	if kind == entryKindUser then return dumpText(line, at: at, text: "user")
+	if kind == entryKindHandle then return dumpText(line, at: at, text: "handle")
+	if kind == entryKindProcess then return dumpText(line, at: at, text: "process")
+	#if os(Windows)
+		if kind == entryKindSocket then return dumpText(line, at: at, text: "socket")
+	#endif
+	#if os(Windows) or os(macOS)
+		if kind == entryKindExit then return dumpText(line, at: at, text: "exit")
+	#endif
+	return dumpHex(line, at: dumpText(line, at: at, text: "illegal kind "), n: kind)
+end 'dumpKind'
+
+// dumpState writes what a state word holds, by its name where it has one.
+function dumpState(line Count, at Count, word Count) returns Count
+	return match entryStateOf(word) 'state'
+		nobody gives dumpText(line, at: at, text: "nobody")
+		queued gives dumpText(line, at: at, text: "queued")
+		claimedByDeadline gives dumpText(line, at: at, text: "claimed by deadline")
+		claimedByClose gives dumpText(line, at: at, text: "claimed by close")
+		claimedByCancel gives dumpText(line, at: at, text: "claimed by cancel")
+		greenThread gives dumpHex(line, at: dumpText(line, at: at, text: "green thread "), n: word)
+		armedRecord gives dumpHex(line, at: dumpText(line, at: at, text: "armed record "), n: __Raw.wrappingSub(word, right: postedEntryTag))
+		illegal gives dumpHex(line, at: dumpText(line, at: at, text: "illegal "), n: word)
+	end 'state'
+end 'dumpState'
+
+// dumpArm writes, for a mode whose state word holds an armed record, the word the socket the record names holds of the mode
+// (socketNotify), and whether it agrees with the entry's: the record the state word holds less postedEntryTag, where a socket's
+// close may have added socketArmedClosed since.
+function dumpArm(line Count, mode Count, word Count, name String)
+	if not isArmedWord(word) then return
+	let record = __Raw.wrappingSub(word, right: postedEntryTag)
+	let socket = __Raw.loadAcquire(record, offset: postedSocketOffset())
+	var at = dumpText(line, at: 0, text: name)
+	if socket == 0 'none'
+		dumpLine(line, length: dumpText(line, at: at, text: " armed with a record that names no socket"))
+		return
+	end 'none'
+	at = dumpHex(line, at: dumpText(line, at: at, text: " armed on socket "), n: socket)
+	let armed = __Raw.loadAcquire(socket, offset: socketArmedOffset(mode))
+	at = dumpHex(line, at: dumpText(line, at: at, text: ": armed word "), n: armed)
+	if armed == record 'agrees'
+		at = dumpText(line, at: at, text: ", agrees")
+	end 'agrees' else 'disagrees'
+		at = dumpText(line, at: at, text: ", disagrees")
+	end 'disagrees'
+	dumpLine(line, length: at)
+end 'dumpArm'
+
+// dumpCount writes a line of a label and a count, read as signed, since a sum read without the lock may be a moment below 0, and
+// dumpCountOf one of a count of a whole.
+function dumpCount(line Count, label String, count Count)
+	dumpLine(line, length: dumpDecimal(line, at: dumpText(line, at: 0, text: label), n: count))
+end 'dumpCount'
+
+function dumpCountOf(line Count, label String, count Count, of Count)
+	let at = dumpDecimal(line, at: dumpText(line, at: 0, text: label), n: count)
+	dumpLine(line, length: dumpDecimal(line, at: dumpText(line, at: at, text: " of "), n: of))
+end 'dumpCountOf'
+
+// dumpTime writes a line of a label and a time against now, or none where it is the value that says there is none.
+function dumpTime(line Count, label String, when Count, none Count, now Count)
+	let at = dumpText(line, at: 0, text: label)
+	if when == none 'none'
+		dumpLine(line, length: dumpText(line, at: at, text: "none"))
+		return
+	end 'none'
+	dumpLine(line, length: dumpWhen(line, at: at, when: when, now: now))
+end 'dumpTime'
+
+// dumpWhen writes a time of the monotonic clock against now: how far ahead, or how long ago.
+function dumpWhen(line Count, at Count, when Count, now Count) returns Count
+	if when >= now then return dumpText(line, at: dumpDecimal(line, at: dumpText(line, at: at, text: "in "), n: __Raw.wrappingSub(when, right: now)), text: " ns")
+	return dumpText(line, at: dumpDecimal(line, at: at, n: __Raw.wrappingSub(now, right: when)), text: " ns ago")
+end 'dumpWhen'
+
+// dumpText puts a literal's bytes in a line at a place, and gives the place after them.
+function dumpText(line Count, at Count, text String) returns Count
+	let length = __Raw.stringLength(text)
+	let past = dumpRoomTo(at, bytes: length)
+	if length != 0 then copyBytes(__Raw.stringBytes(text), target: __Raw.wrappingAdd(line, right: at), count: length)
+	return past
+end 'dumpText'
+
+// dumpDecimal puts the decimal digits of a word, read as signed, in a line at a place, and gives the place after them.
+function dumpDecimal(line Count, at Count, n Count) returns Count
+	let length = decimalLength(n, unsigned: false)
+	let past = dumpRoomTo(at, bytes: length)
+	writeDecimal(__Raw.wrappingAdd(line, right: at), n: n, unsigned: false, length: length)
+	return past
+end 'dumpDecimal'
+
+// dumpHex puts 0x and the hex digits of a word, with no zeros before the first that is not, in a line at a place, and gives the
+// place after them.
+function dumpHex(line Count, at Count, n Count) returns Count
+	let digitsAt = dumpText(line, at: at, text: "0x")
+	var digits = 1 as Count
+	var rest = n shr hexDigitBits
+	while rest != 0 'count'
+		digits = __Raw.wrappingAdd(digits, right: 1)
+		rest = rest shr hexDigitBits
+	end 'count'
+	let past = dumpRoomTo(digitsAt, bytes: digits)
+	var place = past
+	var value = n
+	for _ in 0 upto digits 'digit'
+		place = __Raw.wrappingSub(place, right: 1)
+		__Raw.storeByte(line, offset: place, value: __Raw.loadByte(__Raw.stringBytes(hexDigits), offset: value and hexDigitMask))
+		value = value shr hexDigitBits
+	end 'digit'
+	return past
+end 'dumpHex'
+
+// dumpRoomTo is the place after a number of bytes put at a place of a line, which the line's room holds, with one byte more for
+// the end of the line.
+function dumpRoomTo(at Count, bytes Count) returns Count
+	let past = try at + bytes otherwise panic("a line of the runtime's dump past its room")
+	if past >= dumpLineBytes then panic("a line of the runtime's dump past its room")
+	return past
+end 'dumpRoomTo'
+
+// dumpLine ends a line of a length and writes it to standard error.
+function dumpLine(line Count, length Count)
+	__Raw.storeByte(line, offset: length, value: dumpLineEnd)
+	writeHandleBytes(standardError(), data: line, length: __Raw.wrappingAdd(length, right: 1))
+end 'dumpLine'

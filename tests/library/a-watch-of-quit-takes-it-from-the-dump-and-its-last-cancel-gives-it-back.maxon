@@ -1,0 +1,93 @@
+// SIGQUIT asks a program that runs the scheduler for the dump of its runtime's state, and a watch of `quit` replaces the dump: the
+// program sends itself `quit` while two watches have it, each takes it as its next and the program goes on; the first cancel leaves
+// the other watching, and a second `quit` is its next too. Once the last watch is cancelled the dump is SIGQUIT's action again, so the
+// third `quit` ends the program with the dump on standard error and the code 2. First, a child of this program started through
+// `/bin/sh` with `trap '' QUIT` finds SIGQUIT ignored, which the dump leaves so: it sends itself `quit`, lives through it, says so
+// and ends with 0 (a dump would end it with 2 at the monitor's next round, within the child's wait).
+// native-only
+// unsupported-targets: x64-windows
+// expect-exit: 2
+// expect-stderr: maxon: SIGQUIT: runtime state
+// expect-stderr: maxon: SIGQUIT: end of runtime state
+//> a child started with quit ignored lives through it: true
+//> two watches of quit each take it, and the program lives: true
+//> the watch left after a cancel takes the next: true
+//> the last cancel gives quit back to the dump
+
+// The script that starts the child with SIGQUIT ignored: the shell ignores it and replaces itself with the program, its path `$0`,
+// how long the child waits after its `quit` for a dump that should not come, and the most the child may take to end.
+let ignoringScript = "trap '' QUIT; exec \"$0\" child"
+
+let childWaitMs = 200 as Milliseconds
+
+let endLimitMs = 5000
+
+function signalSelf(signal Signal) returns bool
+	let own = try Process.open(Process.id()) otherwise return false
+	let sent = sendTo(own, signal: signal)
+	own.close()
+	return sent
+end 'signalSelf'
+
+function sendTo(handle ProcessHandle, signal Signal) returns bool
+	try handle.signal(signal) otherwise return false
+	return true
+end 'sendTo'
+
+function took(mutates w InterruptWatch) returns bool
+	return match w.next() 'reading'
+		value(signal) gives signal == Signal.quit
+		unsupported gives false
+		denied gives false
+		ended gives false
+	end 'reading'
+end 'took'
+
+function watching() returns InterruptWatch
+	return try InterruptWatch.watch([Signal.quit]) otherwise panic("quit is watched on Linux and macOS")
+end 'watching'
+
+// child is the program started with quit ignored, which sends itself quit and lives.
+function child() returns ExitCode
+	if not signalSelf(Signal.quit) then return 1
+	sleep(childWaitMs)
+	print("lived through quit\n")
+	return 0
+end 'child'
+
+// ignoredChildLives starts the child through the shell, and says whether it lived through its quit and ended with 0.
+function ignoredChildLives() returns bool
+	let own = try Process.executablePath() otherwise panic("this program's path is known")
+	let sh = try FilePath.from("/bin/sh") otherwise panic("/bin/sh is a path")
+	var arguments = StringArray.create(0)
+	arguments.push("-c")
+	arguments.push(ignoringScript)
+	arguments.push(own.path)
+	var started = try StreamingSubprocess.spawn(MxExecutable.path(sh), arguments: arguments) otherwise panic("the shell starts")
+	var reader = try started.takeStdout() otherwise panic("the output of a child just started")
+	let read = try reader.readLine() otherwise return false
+	let lived = match consumes read 'read'
+		line(text) gives text == "lived through quit"
+		ended gives false
+	end 'read'
+	let ended = try started.wait(MxWaitDeadline.within(endLimitMs)) otherwise return false
+	started.release()
+	return lived and ended == 0
+end 'ignoredChildLives'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return child()
+	print("a child started with quit ignored lives through it: {ignoredChildLives()}\n")
+	var first = watching()
+	var second = watching()
+	let both = signalSelf(Signal.quit) and took(first) and took(second)
+	print("two watches of quit each take it, and the program lives: {both}\n")
+	first.cancel()
+	let left = signalSelf(Signal.quit) and took(second)
+	print("the watch left after a cancel takes the next: {left}\n")
+	second.cancel()
+	print("the last cancel gives quit back to the dump\n")
+	if not signalSelf(Signal.quit) then panic("the program could not send itself quit")
+	sleep(10000)
+	panic("the program outlived its dump")
+end 'main'

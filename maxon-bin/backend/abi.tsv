@@ -182,6 +182,7 @@ const	contextStartCodeOffset	21	words	runtime	-	where a thread's context holds t
 const	contextHashOffset	22	words	runtime	-	where the main thread's context holds the address of the process's hash state (hashStateBytes), 0 until the first hash that needs the seed makes it; every other thread's context holds it too once that thread has read it from the main thread's, so a hash reads it from its own thread's context.
 const	contextStackGuardOffset	23	words	runtime backend	-	where a thread's context holds the lowest address of the guard of the thread's own stack, the reserve it started on, which the fault handler holds a fault's stack pointer to; the entry writes the main thread's and a worker's start the worker's, and 0 is a stack the handler knows nothing of.
 const	contextInterruptHandlerOffset	21	words	runtime backend	-	where the main thread's context holds the address of rt.interruptHandler, the handler of a watched interrupt (runtime/interrupts.maxon), which the entry writes so that the runtime can make it a signal's action or the console's control handler: the word of contextStartCodeOffset, which only a thread the runtime starts reads, and never the main thread's, so the main context of a program built by a compiler that emits no handler (the seed, for C1) holds 0 there and needs no word past its layout.
+const	contextDumpHandlerOffset	20	words	runtime backend	-	where the main thread's context holds the address of rt.dumpHandler, the action of SIGQUIT on Linux and macOS (runtime/dump.maxon), which the entry writes and makeScheduler takes and clears before the scheduler runs: the word of contextIdleNextOffset, which links the main thread on the list of idle threads only once the scheduler runs, so the main context of a program built by a compiler that emits no such handler (the seed, for C1) holds 0 there and needs no word past its layout.
 const	contextBytes	24	words	runtime backend	-	the size of a thread's context.
 
 # The interrupts' hub (runtime/interrupts.maxon): what rt.interruptHandler reads and writes of it. A word for each signal's
@@ -370,7 +371,7 @@ const	schedCounterGlobalPushes	13	plain	runtime ir	-	the count of pushes on the 
 const	schedProcsOffset	0	words	runtime	-	where the scheduler's record holds how many processors there are (Go's gomaxprocs): the processors the process may use, or what MAXON_MAX_PROCS asks.
 const	schedMadeProcsOffset	1	words	runtime	-	where the scheduler's record holds how many processors are made: a processor is made when a thread first takes it, and those made are the first of the ids, under the lock.
 const	schedLockOffset	2	words	runtime	-	where the scheduler's record holds its lock (Go's sched.lock): 1 while a thread holds it.
-const	schedStartedOffset	3	words	runtime	-	where the scheduler's record holds 1 once the monitor's thread is started, which the first behaviour or green thread does.
+const	schedDumpOffset	3	words	runtime backend	-	where the scheduler's record holds 1 once the dump of the runtime's state is asked for (runtime/dump.maxon), which rt.dumpHandler stores, reaching the record through rt.mainContext as rt.interruptHandler does, and the monitor reads each round.
 const	schedExitSetOffset	4	words	runtime	-	where the scheduler's record holds 1 once Process.setExitCode has been called.
 const	schedExitCodeOffset	5	words	runtime	-	where the scheduler's record holds the code that Process.setExitCode set last, which the process ends with in place of main's when main returns.
 const	schedRunqHeadOffset	6	words	runtime	-	where the scheduler's record holds the oldest green thread of the global run queue, linked through greenLinkOffset, under the lock.
@@ -450,7 +451,9 @@ const	schedProcessKernelBytesOffset	329	words	runtime	-	where the scheduler's re
 const	schedIdleThreadCountOffset	330	words	runtime	-	where the scheduler's record holds how many threads wait on the list of idle threads (Go's sched.nmidle), stepped under the lock by the list's three doors, so it is the list's length.
 const	schedLockedThreadCountOffset	331	words	runtime	-	where the scheduler's record holds how many threads are counted as waiting for what only another thread can give them (Go's sched.nmidlelocked): a thread that waits for its pinned green thread, and the bracket of a party that holds a processor or events outside every thread (the monitor's retake and take), stepped under the lock.
 const	schedInterruptsOffset	332	words	runtime backend	-	where the scheduler's record holds the address of the interrupts' hub (the interrupt rows below), 0 until the first watch of an interrupt, which makes it for the life of the process, and 1 while that watch makes it: the handler reaches it through rt.mainContext and its scheduler, never a thread's own context, since the system may run it on a thread that is not the runtime's; the record is the runtime's, so the word needs nothing of the layout the compiler emits.
-const	schedProcessorsOffset	333	words	runtime	-	where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
+const	schedEntryPagesOffset	333	words	runtime	-	where the scheduler's record holds the newest page of event entries, each page linked to the one before it through its first entry's room (entryBlockMake), stored with a release under the lock and read with an acquire by the dump, which walks every entry; a page is never freed.
+const	schedDumpEventOffset	334	words	runtime	-	where the scheduler's record holds, on Windows, the named event Local\maxon-dump-<pid> that another process sets to ask for the dump of the runtime's state (runtime/dump.maxon), which makeScheduler makes before it starts the monitor and every sleep of the monitor waits on with its timer.
+const	schedProcessorsOffset	335	words	runtime	-	where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
 
 # A processor (Go's P): what a thread must hold to run green threads, its local run queue (a ring that its owner puts
 # at the tail of and that the owner and thieves take from the head of, and runnext, the green thread readied last),
@@ -942,6 +945,7 @@ const	linuxEinprogress	115	plain	runtime	-	EINPROGRESS: a non-blocking connect t
 const	linuxSigkill	9	plain	runtime	-	SIGKILL.
 const	linuxSighup	1	plain	runtime	-	SIGHUP, which a child keeps ignored when this process was started with it ignored, as Go's children do.
 const	linuxSigint	2	plain	runtime	-	SIGINT, which a child keeps ignored when this process was started with it ignored, as Go's children do.
+const	linuxSigquit	3	plain	runtime	-	SIGQUIT, which asks a program that runs the scheduler for the dump of its state (runtime/dump.maxon) unless a watch has it.
 const	linuxSigstop	19	plain	runtime	-	SIGSTOP, whose action cannot be changed.
 const	linuxSigcont	18	plain	runtime	-	SIGCONT, whose default action, past continuing a stopped process, is to ignore it.
 const	linuxSigwinch	28	plain	runtime	-	SIGWINCH, whose default action is to ignore it.
@@ -1122,6 +1126,7 @@ const	macosSigfpe	8	plain	runtime backend	-	SIGFPE.
 const	macosSigkill	9	plain	runtime	-	SIGKILL.
 const	macosSighup	1	plain	runtime	-	SIGHUP, which a child keeps ignored when this process was started with it ignored, as Go's children do.
 const	macosSigint	2	plain	runtime	-	SIGINT, which a child keeps ignored when this process was started with it ignored, as Go's children do.
+const	macosSigquit	3	plain	runtime	-	SIGQUIT, which asks a program that runs the scheduler for the dump of its state (runtime/dump.maxon) unless a watch has it.
 const	macosSigstop	17	plain	runtime	-	SIGSTOP, whose action cannot be changed.
 const	macosSigchld	20	plain	runtime	-	SIGCHLD, which the runtime's waits for children are told by: no watch may take it.
 const	macosSigcont	19	plain	runtime	-	SIGCONT, whose default action, past continuing a stopped process, is to ignore it.

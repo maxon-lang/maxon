@@ -142,8 +142,9 @@ end 'wordAt'
 // queue's clock reads it, whether the deadline ended a wait, what the child ended with (its wait status, or on Windows its
 // exit code), the child's process id and when it started (the event queue's clock, in nanoseconds), whether the tree of the child
 // was ended, whether part of it was still running after that, whether a POSIX child has been waited for (its status kept), how many of
-// the processes that a Windows sweep ended the tree by (endTree) were still running after its bound, what the reap that took the
-// child's status measured of it (a usage), and a record for each of the two output streams and for the input.
+// the processes that a Windows sweep ended the tree by (endTree) were still running after its bound, the dump grace in milliseconds
+// (askedForDump, 0 for none), what the reap that took the child's status measured of it (a usage), and a record for each of the two
+// output streams and for the input.
 let waitProcessOffset = 0
 
 let waitChildOffset = 8
@@ -166,7 +167,9 @@ let waitReapedOffset = 72
 
 let waitSweptOffset = 80
 
-let waitUsageOffset = 88
+let waitDumpGraceOffset = 88
+
+let waitUsageOffset = 96
 
 let waitOutputOffset = waitUsageOffset + usageBytes
 
@@ -630,9 +633,38 @@ end 'startHelper'
 
 // killTree ends the child's tree, which the deadline of a run does, and says in the wait that it has.
 function killTree(wait Count)
+	askedForDump(wait)
 	_ = endTree(wait)
 	__Raw.storeWord(wait, offset: waitKilledOffset, value: set)
 end 'killTree'
+
+// noDumpGrace is the dump grace of a child that is not asked for its dump.
+let noDumpGrace = 0 as Count
+
+// askedForDump is where the end of a child's tree at a deadline, and an end of it that the caller asks for (endTreeOf), ask a child
+// that has a dump grace (subprocessDumpGrace) for the dump of its runtime's state (askDump) and give it that long to exit before the
+// tree is ended; the run stays one that the deadline ended. A child that has ended is not asked, since its id may be another's by
+// then, and one that cannot be asked, a Windows process that runs no Maxon scheduler, is given no grace. The look at the child is a
+// green sleep, as the end of the tree's is, so the run's streams go on reading what the child writes of its dump.
+function askedForDump(wait Count)
+	let grace = wordAt(wait, offset: waitDumpGraceOffset)
+	if grace == noDumpGrace or exitedNow(wait) then return
+	if not askDump(wordAt(wait, offset: waitPidOffset)) then return
+	let bound = try osClockMillis() + grace otherwise panic("a dump grace past the end of the clock")
+	while not exitedNow(wait) 'grace'
+		if osClockMillis() >= bound then return
+		sleepMs(treePollMs)
+	end 'grace'
+end 'askedForDump'
+
+// streamDeadline is the deadline of the streams of a run: the run's, past the dump grace, so that the dump the child writes as the
+// deadline asks for it is read.
+function streamDeadline(wait Count) returns Count
+	let deadline = wordAt(wait, offset: waitDeadlineOffset)
+	let grace = wordAt(wait, offset: waitDumpGraceOffset)
+	if deadline == eventNoDeadline or grace == noDumpGrace then return deadline
+	return try deadline + sleepNanos(grace) otherwise panic("a deadline past the end of the clock")
+end 'streamDeadline'
 
 // waitForExit parks the running green thread until the child of a wait has exited, which it says, until the wait's deadline, which
 // ends the child's tree (killTree) and is waited on, or until the entry of the child's exit is evicted or the green thread is
@@ -665,12 +697,13 @@ function exitWaiterMain(g Count) returns Count
 end 'exitWaiterMain'
 
 // streamReaderMain reads a stream's pipe to its end, in the stream record that is its green thread's argument, until the
-// run's deadline, and closes the end. A read that fails ends the stream, as the end of the data does.
+// deadline of the run's streams (streamDeadline), and closes the end. A read that fails ends the stream, as the end of the data
+// does.
 function streamReaderMain(g Count) returns Count
 	let stream = greenArgument(g, index: 0)
 	let wait = wordAt(stream, offset: streamWaitOffset)
 	let entry = wordAt(stream, offset: endEntryOffset)
-	let deadline = wordAt(wait, offset: waitDeadlineOffset)
+	let deadline = streamDeadline(wait)
 	while true 'read'
 		let got = readChunk(stream, entry: entry, deadline: deadline)
 		if got == 0 then break 'read'
@@ -706,12 +739,12 @@ function keptOf(stream Count, length Count, got Count) returns Count
 end 'keptOf'
 
 // inputWriterMain writes the input of a run to its pipe, in the input record that is its green thread's argument, until the
-// run's deadline, and closes the end, which ends the child's input. A write that fails is a child that stopped reading, which
-// is no failure of the run, and an end that a caller closed is the end of what is written.
+// deadline of the run's streams (streamDeadline), and closes the end, which ends the child's input. A write that fails is a child
+// that stopped reading, which is no failure of the run, and an end that a caller closed is the end of what is written.
 function inputWriterMain(g Count) returns Count
 	let input = greenArgument(g, index: 0)
 	let wait = wordAt(input, offset: inputWaitOffset)
-	let written = writeAllThrough(input, offset: endEntryOffset, address: wordAt(input, offset: inputTextOffset), length: wordAt(input, offset: inputLengthOffset), most: inputChunkBytes, deadline: wordAt(wait, offset: waitDeadlineOffset))
+	let written = writeAllThrough(input, offset: endEntryOffset, address: wordAt(input, offset: inputTextOffset), length: wordAt(input, offset: inputLengthOffset), most: inputChunkBytes, deadline: streamDeadline(wait))
 	if written == transferExpired then markExpired(wait)
 	releaseOurEnd(input)
 	return 0
@@ -1144,6 +1177,11 @@ end 'osRunCommandLine'
 
 	// The answer of WaitForSingleObject for a handle that is signalled.
 	let waitObjectSignalled = 0
+
+	// exitedNow is whether the child of a wait has ended, which its handle says, a look that never blocks.
+	function exitedNow(wait Count) returns bool
+		return dword(__Raw.callImport2("WaitForSingleObject", arg1: wordAt(wait, offset: waitChildOffset), arg2: 0)) == waitObjectSignalled
+	end 'exitedNow'
 
 	// GetProcessTimes writes four FILETIMEs, a word of 100 ns ticks each, which noteChildUsage gives one block of: the process's
 	// creation and exit times, which it does not use, and then its kernel (system) and user times.
@@ -2053,7 +2091,7 @@ end 'osRunCommandLine'
 			endOwnGroupsBelow(pid, signal: killSignal)
 			let refused = killChild(pid)
 			if leaderEnded and refused == 0 then return 0
-			if not leaderEnded and (isReaped(wait) or childWaited(wait, child: pid, options: waitNoHang)) 'leader'
+			if not leaderEnded and exitedNow(wait) 'leader'
 				// The kill after the leader's end reaches everything it was starting as the earlier ones went out.
 				leaderEnded = true
 				continue 'ending'
@@ -2063,6 +2101,12 @@ end 'osRunCommandLine'
 		end 'ending'
 		panic("the end of a child's tree left the loop that only its answers leave")
 	end 'endTree'
+
+	// exitedNow is whether the child of a wait has ended, a look that never blocks: a child that has ended is waited for, its wait
+	// status kept in the wait.
+	function exitedNow(wait Count) returns bool
+		return isReaped(wait) or childWaited(wait, child: wordAt(wait, offset: waitPidOffset), options: waitNoHang)
+	end 'exitedNow'
 
 	// endAndReap ends a child that no wait has taken where the caller may block, and waits for it: the kill, the wait for the leader,
 	// which the kill ends, and the kill again, for what the leader was starting as the first went out (endTree).
@@ -2089,7 +2133,7 @@ end 'osRunCommandLine'
 		let bound = __Raw.wrappingAdd(osClockMillis(), right: treeEndBoundMs)
 		while true 'poll'
 			reapAdoptedOrphans()
-			if (isReaped(wait) or childWaited(wait, child: pid, options: waitNoHang)) and (reapedIdTaken(pid) or noSuchProcess(signalGroup(pid, signal: noSignal))) 'gone'
+			if exitedNow(wait) and (reapedIdTaken(pid) or noSuchProcess(signalGroup(pid, signal: noSignal))) 'gone'
 				return true
 			end 'gone'
 			if osClockMillis() >= bound then return false

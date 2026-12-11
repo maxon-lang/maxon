@@ -1,0 +1,29 @@
+// SIGQUIT asks a program that runs the scheduler for the dump of its runtime's state (dump.maxon): a green thread parks on a user
+// event entry, and once the entry's read state holds it the program sends itself SIGQUIT and waits for that green thread, which
+// nothing wakes. The monitor writes the dump to standard error, the parked entry among it, and ends the program with 2.
+// native-only
+// unsupported-targets: x64-windows
+// expect-exit: 2
+// expect-stderr: maxon: SIGQUIT: runtime state
+// expect-stderr: event waiters: 1
+// expect-stderr: : user, read green thread 0x
+// expect-stderr: , write nobody, closing 0, waiting 1
+// expect-stderr: maxon: SIGQUIT: end of runtime state
+
+function main() returns ExitCode
+	let entry = eventUserNew()
+	let waiter = greenSpawn(__Raw.codeAddress("testWaiter"))
+	greenSetArgument(waiter, index: 0, value: entry)
+	greenReady(waiter)
+	while __Raw.loadAcquire(entry, offset: eventRead) != waiter 'parked'
+		greenYield()
+	end 'parked'
+	if failed(signalProcess(osProcessId(), signal: dumpSignal)) then panic("the program could not send itself SIGQUIT")
+	_ = greenAwait(waiter)
+	panic("the program outlived its dump")
+end 'main'
+
+function testWaiter(g Count) returns Count
+	_ = eventWait(greenArgument(g, index: 0), mode: eventRead, deadline: eventNoDeadline)
+	return 0
+end 'testWaiter'

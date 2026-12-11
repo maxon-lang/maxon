@@ -276,6 +276,9 @@ let contextStackGuardOffset = 184 as Count
 // contextInterruptHandlerOffset is where the main thread's context holds the address of rt.interruptHandler, the handler of a watched interrupt (runtime/interrupts.maxon), which the entry writes so that the runtime can make it a signal's action or the console's control handler: the word of contextStartCodeOffset, which only a thread the runtime starts reads, and never the main thread's, so the main context of a program built by a compiler that emits no handler (the seed, for C1) holds 0 there and needs no word past its layout.
 let contextInterruptHandlerOffset = 168 as Count
 
+// contextDumpHandlerOffset is where the main thread's context holds the address of rt.dumpHandler, the action of SIGQUIT on Linux and macOS (runtime/dump.maxon), which the entry writes and makeScheduler takes and clears before the scheduler runs: the word of contextIdleNextOffset, which links the main thread on the list of idle threads only once the scheduler runs, so the main context of a program built by a compiler that emits no such handler (the seed, for C1) holds 0 there and needs no word past its layout.
+let contextDumpHandlerOffset = 160 as Count
+
 // contextBytes is the size of a thread's context.
 let contextBytes = 192 as Count
 
@@ -639,8 +642,8 @@ let schedMadeProcsOffset = 8 as Count
 // schedLockOffset is where the scheduler's record holds its lock (Go's sched.lock): 1 while a thread holds it.
 let schedLockOffset = 16 as Count
 
-// schedStartedOffset is where the scheduler's record holds 1 once the monitor's thread is started, which the first behaviour or green thread does.
-let schedStartedOffset = 24 as Count
+// schedDumpOffset is where the scheduler's record holds 1 once the dump of the runtime's state is asked for (runtime/dump.maxon), which rt.dumpHandler stores, reaching the record through rt.mainContext as rt.interruptHandler does, and the monitor reads each round.
+let schedDumpOffset = 24 as Count
 
 // schedExitSetOffset is where the scheduler's record holds 1 once Process.setExitCode has been called.
 let schedExitSetOffset = 32 as Count
@@ -864,8 +867,14 @@ let schedLockedThreadCountOffset = 2648 as Count
 // schedInterruptsOffset is where the scheduler's record holds the address of the interrupts' hub (the interrupt rows below), 0 until the first watch of an interrupt, which makes it for the life of the process, and 1 while that watch makes it: the handler reaches it through rt.mainContext and its scheduler, never a thread's own context, since the system may run it on a thread that is not the runtime's; the record is the runtime's, so the word needs nothing of the layout the compiler emits.
 let schedInterruptsOffset = 2656 as Count
 
+// schedEntryPagesOffset is where the scheduler's record holds the newest page of event entries, each page linked to the one before it through its first entry's room (entryBlockMake), stored with a release under the lock and read with an acquire by the dump, which walks every entry; a page is never freed.
+let schedEntryPagesOffset = 2664 as Count
+
+// schedDumpEventOffset is where the scheduler's record holds, on Windows, the named event Local\maxon-dump-<pid> that another process sets to ask for the dump of the runtime's state (runtime/dump.maxon), which makeScheduler makes before it starts the monitor and every sleep of the monitor waits on with its timer.
+let schedDumpEventOffset = 2672 as Count
+
 // schedProcessorsOffset is where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
-let schedProcessorsOffset = 2664 as Count
+let schedProcessorsOffset = 2680 as Count
 
 // procIdOffset is where a processor holds its index among the processors.
 let procIdOffset = 0 as Count
@@ -1755,6 +1764,9 @@ let linuxSighup = 1 as Count
 // linuxSigint is SIGINT, which a child keeps ignored when this process was started with it ignored, as Go's children do.
 let linuxSigint = 2 as Count
 
+// linuxSigquit is SIGQUIT, which asks a program that runs the scheduler for the dump of its state (runtime/dump.maxon) unless a watch has it.
+let linuxSigquit = 3 as Count
+
 // linuxSigstop is SIGSTOP, whose action cannot be changed.
 let linuxSigstop = 19 as Count
 
@@ -2189,6 +2201,9 @@ let macosSighup = 1 as Count
 
 // macosSigint is SIGINT, which a child keeps ignored when this process was started with it ignored, as Go's children do.
 let macosSigint = 2 as Count
+
+// macosSigquit is SIGQUIT, which asks a program that runs the scheduler for the dump of its state (runtime/dump.maxon) unless a watch has it.
+let macosSigquit = 3 as Count
 
 // macosSigstop is SIGSTOP, whose action cannot be changed.
 let macosSigstop = 17 as Count

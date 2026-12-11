@@ -872,13 +872,22 @@ function subprocessResultRelease(result Count)
 	free(record)
 end 'subprocessResultRelease'
 
+// subprocessDumpGrace gives a child a dump grace of ms milliseconds, 0 for none: the deadline of a wait for it, and an end of its
+// tree, ask it for the dump of its runtime's state first and give it that long to exit (askedForDump). A word that names no live
+// child is skipped.
+function subprocessDumpGrace(handle Count, ms Count)
+	let child = handleFind(handle, kind: childKind, remove: false)
+	if child == 0 then return
+	__Raw.storeWord(waitOf(wordAt(child, offset: childRunOffset)), offset: waitDumpGraceOffset, value: ms)
+end 'subprocessDumpGrace'
+
 // The word that subprocessEndTree answers for a tree that is still running after the kill, -3.
 let endTreeSurvived = 0xFFFFFFFFFFFFFFFD as Count
 
 // subprocessEndTree ends the child and every process it started, and gives 0 once none is left running, -3 when part of the tree
 // still runs after the bound that the end is given (the failure recorded as ERROR_GEN_FAILURE), and -1 for a word that names no child
 // that no wait has taken, or for a kill that the system refused (its error recorded). A child whose tree is ended and that is waited
-// for after answers what became of it as any other.
+// for after answers what became of it as any other. A child with a dump grace is asked for its dump first (askedForDump).
 function subprocessEndTree(handle Count) returns Count
 	let child = childHold(handle)
 	if child == 0 'none'
@@ -905,6 +914,7 @@ end 'subprocessEndTree'
 // -1 for a kill that the system refused.
 function endTreeOf(child Count) returns Count
 	let wait = waitOf(wordAt(child, offset: childRunOffset))
+	askedForDump(wait)
 	let refused = endTree(wait)
 	if refused != 0 'refused'
 		setLastError(systemFailure(failureStepProgram, code: win32CodeOf(refused)))
