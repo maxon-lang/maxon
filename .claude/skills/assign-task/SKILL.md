@@ -99,7 +99,7 @@ work. Then it opens the task issue, titled `<worker>: <goal> (maxon#<n>)` (the p
 
 - A `PROGRESS` that reports full-suite runs, repeated gate runs on an unchanged tree, or gates before the
   change is finished gets the testing line back.
-- A task returned to open sets its issue back to `Ready` and unassigns it (the wake does this for a silent owner).
+- A task returned to open sets its issue back to `Ready` and unassigns it.
 - A task moved to another worker is never retitled: close its fleet task issue (`not planned`, naming
   why) and open a fresh one for the new owner, so the panel's clock and the title's owner both start over.
 - On the `DONE`, `fleet.mjs done` closes the task, checks the issues its commit fixes are closed, sets one it left open back to `Ready`, and releases its waiters.

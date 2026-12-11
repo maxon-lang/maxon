@@ -122,8 +122,8 @@ on the other account. Your fleet id is `orchestrator`.
   `message` (an unread message, with its id and body), or, new since it started, `main-red` (main's
   last decided CI verdict, the commit status `ci/main-verdict`, is red: it asks every live session whether its task
   pushed one of the suspects, the commits since the last green verdict), `silent` (the heartbeat of a session holding a
-  task is over 60 minutes old: it sends a `PING`; still silent 60 minutes later, it closes the task as not planned and
-  sets its public issues back to `Ready`), `budget` (an account's action changed to `start` or `stop`, and on `stop`
+  task is over 60 minutes old: it sends a `PING`; still silent 60 minutes later, it fires again for you to notify the user, since a
+  session is often held by a permission dialog only they can answer; the task stays its owner's), `budget` (an account's action changed to `start` or `stop`, and on `stop`
   it sends every working session there a `PAUSE` handover; a change to `pause` asks nothing of you and
   wakes no one), `unprioritized` (an open Roadmap issue without a priority), `stale-claim` (an open
   Roadmap issue In progress that no open fleet task names as `maxon#<n>` in its title: it unassigns it and sets it back to
@@ -202,7 +202,8 @@ owner you have already sent a `PING`:
    revert its commit, or start a one-task cloud worker on it, whichever clears main soonest. CI holds
    up no landing: no worker waits for a run before it pushes, and `fleet.mjs done` checks none.
 3. `budget`: do the step a `start` names ("Sizing", below); on `stop`, put each handover `PROGRESS` on its task issue.
-4. `silent`: nothing more unless the line says the task returned to open: then assign it again.
+4. `silent`: when the line says its `PING` went unanswered, send the user a `PushNotification` naming the session,
+   its task and its machine. Never take the task off it.
 5. `unprioritized`: an open Roadmap issue without a priority, including bugs the project added by itself
    and issues others filed (`node .claude/roadmap/unprioritized.mjs` lists them all). Give each one a
    priority now (`status.mjs <n> Ready <P>`). The fleet panel's Roadmap card shows the same count.

@@ -1547,26 +1547,17 @@ function askAboutRed(context, run) {
   return `${CI_WORKFLOW} is red on ${MAIN_BRANCH} at ${run.headSha}: ${run.url}; ${asked}. File the ci-red issue (file-issue) and assign it ahead of everything to the culprit, or the next free worker by the next wake`;
 }
 
-// A task whose owner stays silent a period after its PING goes back to open: the task closes as not planned, and its public
-// issues go back to Ready unless another open task names them.
-function returnTask(fleet, row) {
-  const task = get(`repos/${repo()}/issues/${row.task}`).data;
-  if (task.state !== 'open') return;
-  api('POST', `repos/${repo()}/issues/${task.number}/comments`, { repeat: REPEAT.once, body: { body: `Returned to open: ${row.id} has been silent since ${new Date(row.at * 1000).toISOString()} (last state ${row.state}), and a PING got no answer.` } });
-  api('PATCH', `repos/${repo()}/issues/${task.number}`, { repeat: REPEAT.safe, body: { state: 'closed', state_reason: 'not_planned' } });
-  const stillNamed = taskIssueNumbers(openIssues(LABELS.task));
-  for (const issue of publicIssuesOf(task).filter(issue => !stillNamed.has(issue))) unclaimIssue(issue);
-}
-
-function silentLine(context, row) {
+// A silent owner keeps its task: a session is often held by a permission dialog only the user can answer, so an unanswered
+// PING goes to the user, under a key of its own so that the wake fires again for it.
+function silentFinding(context, row) {
   const base = `${row.id} (task ${row.task}, ${row.state}) last heartbeat ${Math.round(ageMinutes(row.at))} min ago`;
   const key = `${row.id}@${row.at}`;
   const pinged = context.notices.at(`ping:${key}`);
   if (pinged === null || !context.act) {
-    return `${base}; ${once(context, `ping:${key}`, () => postMessage(ORCHESTRATOR_ID, row.id, `PING ${row.task}\n\nNo heartbeat for ${Math.round(ageMinutes(row.at))} minutes: answer with a PROGRESS.`), 'PING sent')}`;
+    return { key, line: `${base}; ${once(context, `ping:${key}`, () => postMessage(ORCHESTRATOR_ID, row.id, `PING ${row.task}\n\nNo heartbeat for ${Math.round(ageMinutes(row.at))} minutes: answer with a PROGRESS.`), 'PING sent')}` };
   }
-  if (nowSeconds() - pinged < SILENT_HEARTBEAT_MINUTES * 60) return `${base}; PING sent, waiting for its answer`;
-  return `${base}; ${once(context, `returned:${key}`, () => returnTask(context.fleet, row), `task ${row.task} returned to open and its issues to Ready: assign it again`)}`;
+  if (nowSeconds() - pinged < SILENT_HEARTBEAT_MINUTES * 60) return { key, line: `${base}; PING sent, waiting for its answer` };
+  return { key: `${key} unanswered`, line: `${base}; its PING went unanswered: PushNotification the user that ${row.id} (task ${row.task}, on ${row.machine}) is silent, maybe held by a permission dialog. Its task stays its own` };
 }
 
 function pauseLines(context, entry) {
@@ -1599,7 +1590,7 @@ const WAKE_CHECKS = [
     name: 'silent',
     findings: context => heartbeatRows(context.fleet)
       .filter(row => liveness(row) === LIVENESS.silent)
-      .map(row => ({ key: `${row.id}@${row.at}`, line: silentLine(context, row) })),
+      .map(row => silentFinding(context, row)),
   },
   {
     name: 'budget',
