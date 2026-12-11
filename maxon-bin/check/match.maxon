@@ -335,7 +335,7 @@ end 'blockStatementKeyword'
 // joinArm types the value an arm gives and joins its type with the types of the arms before it.
 function joinArm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, expect ast.TypeID, mutates state MatchState, mutates errs diag.ErrorList)
 	let given = checkExpecting(c, p: p, ms: ms, e: value, want: expect, errs: errs)
-	let t = expectedInterface(c, p: p, ms: ms, node: value, t: given, expect: expect, errs: errs)
+	let t = expectedGiven(c, p: p, ms: ms, node: value, t: given, expect: expect, errs: errs)
 	if t == ast.noType then return
 	if refusesJoinedBrand(c, p: p, ms: ms, joined: state.brand, value: value, clash: Clash.arms, off: state.at, errs: errs) 'brands'
 		state.clashed = true
@@ -355,18 +355,21 @@ function joinArm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, v
 	state.clashed = true
 end 'joinArm'
 
-// expectedInterface is the type of the value node, of type t, that an arm or a branch gives where the interface expect is
-// needed: the value is put in a box of the interface there, so that arms giving different conformers join, as maxon's do,
-// and noType where it cannot be. Anywhere else it is t.
-function expectedInterface(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, t ast.TypeID, expect ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if t == ast.noType or expect == ast.noType or t == expect or ast.typeKind(ms.types, reads: p.types, t: expect) != ast.TypeKind.interfaceTy or ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.interfaceTy 'other'
-		return t
-	end 'other'
+// expectedGiven is the type of the value node, of type t, that an arm or a branch gives where expect is needed, so that
+// arms giving values of different types that each go there join, as maxon's do: where expect is an interface the value is
+// put in a box of it, and where expect is a number and t an enum with a number behind it the value is that number, as
+// where it is passed or returned; noType where it cannot be. Anywhere else it is t.
+function expectedGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, t ast.TypeID, expect ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	if t == ast.noType or expect == ast.noType or t == expect then return t
+	let wanted = ast.typeKind(ms.types, reads: p.types, t: expect)
+	let boxed = wanted == ast.TypeKind.interfaceTy and ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.interfaceTy
+	let numbered = (wanted == ast.TypeKind.intRange or wanted == ast.TypeKind.floatRange) and numberBehind(p, ms: ms, t: t) != ast.noType
+	if not boxed and not numbered then return t
 	if not coerce(c, p: p, ms: ms, node: node, at: offsetOf(c, p: p, ms: ms, node: node), src: t, target: expect, wrong: Mismatch.expectedGot, errs: errs) 'refused'
 		return ast.noType
 	end 'refused'
 	return expect
-end 'expectedInterface'
+end 'expectedGiven'
 
 // matchEndOffset is where maxon reports a match that does not cover its subject: the 'end' that closes it.
 function matchEndOffset(c Checker, p ast.Project, ms ast.ModuleState, core ast.NodeID) returns diag.U32

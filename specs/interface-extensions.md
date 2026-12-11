@@ -1158,9 +1158,9 @@ end 'main'
 ```
 
 <!-- test: interface-extensions.a-payload-free-enum-keeps-the-hash-and-equals-the-compiler-grants -->
-An enum is never a conformer an interface extension is expanded over, and the compiler grants it `hash` and `equals`,
-so an enum used as a `Map` key hashes and compares through the granted members whatever an extension of an interface it
-implements declares under those names.
+The compiler grants a payload-free enum `hash` and `equals` as members of its own, which outrank the defaults of an
+extension of an interface it implements, so an enum used as a `Map` key hashes and compares through the granted members
+whatever such an extension declares under those names, at a call on the enum and through a bound alike.
 ```maxon
 typealias Score = int(i64.min to i64.max)
 
@@ -1210,6 +1210,138 @@ end 'main'
 ```
 ```stdout
 2 false false
+```
+
+<!-- test: interface-extensions.an-enum-and-a-union-take-an-extensions-members-on-a-call-on-them-and-through-a-bound -->
+An `enum` and a `union` take an interface extension's members as a `type` does: a default meets a requirement the
+conformer does not declare, a member the conformer declares keeps its own, and an alias over an associated type is
+instantiated at the conformer's binding. A call on the conformer and a call through a bound reach the same member.
+```maxon
+typealias Total = int(0 to 1000)
+
+interface Scaled uses Unit
+	function unit() returns Unit
+	function label() returns String
+end 'Scaled'
+
+extension Scaled
+	typealias Units = Array with Unit
+
+	function label() returns String
+		return "default"
+	end 'label'
+
+	function units() returns Units
+		var all = Units{}
+		all.push(self.unit())
+		all.push(self.unit())
+		return all
+	end 'units'
+end 'Scaled'
+
+enum Coin implements Scaled with Total
+	penny
+	dime
+
+	function unit() returns Total
+		return match self 'which'
+			penny gives 1
+			dime gives 10
+		end 'which'
+	end 'unit'
+end 'Coin'
+
+union Weight implements Scaled with Total
+	grams(amount Total)
+	nothing
+
+	function unit() returns Total
+		return match self 'which'
+			grams(amount) gives amount
+			nothing gives 0
+		end 'which'
+	end 'unit'
+
+	function label() returns String
+		return "weight"
+	end 'label'
+end 'Weight'
+
+function throughBound(value T) uses T returns String where T implements Scaled with Total
+	return "{value.label()} {value.units().count()}"
+end 'throughBound'
+
+function main() returns ExitCode
+	let coin = Coin.dime
+	let weight = Weight.grams(7)
+	print("{coin.label()} {coin.units().count()} | {throughBound(coin)}\n")
+	print("{weight.label()} {weight.units().count()} | {throughBound(weight)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+default 2 | default 2
+weight 2 | weight 2
+```
+
+<!-- test: interface-extensions.an-enums-granted-members-outrank-an-extensions-at-every-door -->
+The `hash`, `equals` and `fromName` the compiler gives an enum outrank an interface extension's members of those
+names: a call on the enum, a call through a bound and `==` all reach the compiler's, and an instance method of the
+extension named `fromName` is a method of the enum's values beside the compiler's lookup on the type.
+```maxon
+interface Named
+	function label() returns String
+end 'Named'
+
+extension Named
+	function hash() returns HashValue
+		print("extension hash\n")
+		return 99
+	end 'hash'
+
+	function equals(other Self) returns bool
+		print("extension equals\n")
+		return true
+	end 'equals'
+
+	function fromName() returns String
+		return "extension fromName"
+	end 'fromName'
+end 'Named'
+
+enum Color implements Named
+	red
+	green
+
+	function label() returns String
+		return "color"
+	end 'label'
+end 'Color'
+
+function digest(value T) uses T returns HashValue where T implements Hashable
+	return value.hash()
+end 'digest'
+
+function same(a T, b T) uses T returns bool where T implements Equatable
+	return a.equals(b)
+end 'same'
+
+function main() returns ExitCode
+	let red = Color.red
+	let green = Color.green
+	let found = try Color.fromName("green") otherwise panic("no green")
+	print("{red.hash() == green.hash()} {digest(red) == digest(green)} {red.equals(green)} {same(red, b: green)} {red == green} {found == green} {red.fromName()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+false false false false false true extension fromName
 ```
 
 <!-- test: interface-extensions.a-conformers-own-clone-beats-the-compilers-and-the-extensions -->

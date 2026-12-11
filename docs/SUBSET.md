@@ -1743,7 +1743,7 @@ end 'Box'
 ```
 
 An extension of an interface (`extension Valued`) adds its methods to every type that implements the interface where the
-extension is seen, but an enum or a union, which takes no default from one as in maxon (`E4006` for a call of one on it), to a type parameter bounded by it and to a value of it. As in Hylo and Swift, each method is generic over
+extension is seen, an enum and a union among them, to a type parameter bounded by it and to a value of it. As in Hylo and Swift, each method is generic over
 the type that implements the interface, which is `Self` inside, and over the interface's associated types, which are the
 conformer's bindings (`Element` in `extension Holder` of `interface Holder uses Element`). Its body is checked once,
 against the interface: it calls what the interface requires and what extensions of it add, on `self` or bare, and names
@@ -2155,8 +2155,10 @@ Interpolating an enum value that has raw values writes the raw value, and an enu
 
 **The number behind an enum value.** A value of an enum whose cases write integers or floats, or none (its cases' indexes),
 is that number in an arithmetic, a bitwise operator and a comparison with a number, as maxon's is: `State.running >= State.idle`,
-`ordering == 0`, `Weight.light + Weight.heavy` (6.5, a float), `-w`, `c and c`, `not c`, and a float-backed value passed where a float is
-expected. `==` and `!=` of two values of one enum compare the cases, as a match does, and two different enums are not
+`ordering == 0`, `Weight.light + Weight.heavy` (6.5, a float), `-w`, `c and c`, `not c`, and wherever a number of its kind is
+expected: an integer-backed value passed, returned or stored where an integer range is expected (that its numbers fit), a
+float-backed one where a float is, and the value an arm of a match or a branch of a conditional gives there, so that an arm
+giving `Kind.ack` and one giving a `Wire` join as a `Wire`. `==` and `!=` of two values of one enum compare the cases, as a match does, and two different enums are not
 compared (`E3005`). A case written out is its raw value as a constant; any other value reads the raw value of its case when
 it runs (`rawReads`, the switch `.rawValue` lowers to).
 

@@ -24,11 +24,112 @@ typealias SeriesTermLimit = int(2 to 64)
 // `mathPi` reads as the module constant it is and a bare `pi` would read as a local.
 let mathPi = 3.141592653589793
 
-let mathTwoPi = 6.283185307179586
-
 let mathPiHalf = 1.5707963267948966
 
 let mathPiQuarter = 0.7853981633974483
+
+let mathFourOverPi = 1.2732395447351628
+
+// π/4 in three parts for the Cody–Waite reduction, as Go's sin.go splits it: the first two end in zero bits, so their
+// products with an octant count below `mathPayneHanekThreshold` are exact, and the third carries the rest.
+let mathPiQuarterHigh = 0.78539812564849854
+
+let mathPiQuarterMiddle = 3.7748947079307982e-8
+
+let mathPiQuarterLow = 2.6951514290790595e-15
+
+// 2^29, Go's reduceThreshold: past it an octant count times `mathPiQuarterHigh` is no longer exact.
+let mathPayneHanekThreshold = 536870912.0
+
+// The words of the Payne–Hanek reduction and its 4/π digits.
+typealias TrigWord = bits(64)
+
+typealias FourOverPiDigits = FixedArray with 20 TrigWord
+
+// The digit a reduction's three words start at: the largest double's exponent starts at 16, and a word reads its digit and
+// the next.
+typealias FourOverPiLeadDigit = int(0 to 16) implements FourOverPiDigit
+
+typealias FourOverPiDigit = int(0 to 18) implements ElementIndex
+
+let mathWordBits = 64 as TrigWord
+
+let mathSignificandBits = 52 as TrigWord
+
+let mathExponentMask = 0x7FF as TrigWord
+
+let mathSignificandMask = 0xFFFFFFFFFFFFF as TrigWord
+
+let mathImplicitBit = 0x10000000000000 as TrigWord
+
+// A double's biased exponent less this is the bit of 4/π at which the product of its significand and three words of the
+// digits has the octant in its top three bits and the fraction of π/4 below them.
+let mathFourOverPiBitBias = 1014 as TrigWord
+
+let mathOctantShift = 61 as TrigWord
+
+let mathOctantMask = 7 as TrigWord
+
+// The octant bit that is the lower half turn for the sine, and the one that is an odd quarter turn for the tangent.
+let mathHalfTurnOctant = 4 as TrigWord
+
+let mathQuarterTurnOctant = 2 as TrigWord
+
+let mathDigitShift = 6 as TrigWord
+
+let mathDigitBitMask = 63 as TrigWord
+
+// The fraction of π/4 is taken as two halves of 53 bits, each exact as a double, scaled by 2^-53 and 2^-106.
+let mathFractionHalfBits = 53 as TrigWord
+
+let mathFractionUpperScale = 1.1102230246251565e-16
+
+let mathFractionLowerScale = 1.2325951644078309e-32
+
+// The digits of 4/π, 4/π = Σ digit[i]·2^(-64i), Go's mPi4: enough for the exponent of the largest double.
+let mathFourOverPiDigits = FourOverPiDigits from [0x0000000000000001, 0x45f306dc9c882a53, 0xf84eafa3ea69bb81, 0xb6c52b3278872083, 0xfca2c757bd778ac3, 0x6e48dc74849ba5c0, 0x0c925dd413a32439, 0xfc3bd63962534e7d, 0xd1046bea5d768909, 0xd338e04d68befc82, 0x7323ac7306a673e9, 0x3908bf177bf25076, 0x3ff12fffbc0b301f, 0xde5e2316b414da3e, 0xda6cfd9e4f96136e, 0x9e8c7ecd3cbfd45a, 0xea4f758fd7cbe2f6, 0x7a0e73ef14a525d4, 0xd7f6bf623f1aba10, 0xac06608df8f6d757]
+
+// Go's sin.go kernels within π/4, each named by the power of z it multiplies: sin(z) = z + Σ s·z^n and
+// cos(z) = 1 - z²/2 + Σ c·z^n.
+let mathSinZ3 = -0.16666666666666630
+
+let mathSinZ5 = 0.0083333333333221182
+
+let mathSinZ7 = -0.00019841269829589539
+
+let mathSinZ9 = 0.0000027557313621385722
+
+let mathSinZ11 = -2.5050747762857807e-8
+
+let mathSinZ13 = 1.5896230157654656e-10
+
+let mathCosZ4 = 0.041666666666666595
+
+let mathCosZ6 = -0.0013888888888873056
+
+let mathCosZ8 = 0.000024801587288851704
+
+let mathCosZ10 = -2.7557314179296740e-7
+
+let mathCosZ12 = 2.0875700841974730e-9
+
+let mathCosZ14 = -1.1358536521387682e-11
+
+// Go's tan.go kernel within π/4: tan(z) = z + z·z²·P(z²)/Q(z²), Q monic, each coefficient named by the power of z² it
+// multiplies.
+let mathTanP0 = -17956525.197648488
+
+let mathTanP1 = 1153516.6483858742
+
+let mathTanP2 = -13093.693918138379
+
+let mathTanQ0 = -53869575.592945464
+
+let mathTanQ1 = 25008380.182335790
+
+let mathTanQ2 = -1320892.3444021097
+
+let mathTanQ3 = 13681.296347069296
 
 let mathLn2 = 0.6931471805599453
 
@@ -86,64 +187,93 @@ let mathNegativeInfinityBits = mathFloatSignBit or mathInfinityBits
 let mathQuietNaNBits = mathInfinityBits or mathQuietNaNSignificandBit
 
 public type Math
-	/// Bring an angle into [-π, π] by whole turns, which is where both trigonometric series below
-	/// converge fast enough for their term counts. Shared by `sin` and `cos`: the loop pair was
-	/// written out twice, and a reduction is exactly the kind of code where one copy gets fixed.
-	static function reduceToPiRange(x FullRangeFloat) returns FullRangeFloat
-		var angle = x
-		while angle > mathPi 'reduce_pos'
-			angle = angle - mathTwoPi
-		end 'reduce_pos'
-		while angle < -mathPi 'reduce_neg'
-			angle = angle + mathTwoPi
-		end 'reduce_neg'
-		return angle
-	end 'reduceToPiRange'
+	/// The even octant of a `magnitude` and its remainder, magnitude = octant·π/4 + remainder modulo 2π with |remainder|
+	/// <= π/4, as Go's math reduces it: Cody–Waite below `mathPayneHanekThreshold` and Payne–Hanek at and past it, a
+	/// constant cost at any magnitude. Of +inf or a NaN the remainder is a NaN, and so is every kernel of it.
+	static function octantOf(magnitude FullRangeFloat) returns (TrigWord, FullRangeFloat)
+		// magnitude - magnitude is a NaN exactly where magnitude is +inf or a NaN.
+		let offset = magnitude - magnitude
+		if offset != 0.0 then return (0, offset)
+		if magnitude >= mathPayneHanekThreshold then return Math.payneHanek(magnitude)
+		let count = trunc(magnitude * mathFourOverPi) as TrigWord
+		// An odd octant rounds up to the even one above it, so the remainder is measured from a multiple of π/2.
+		let octant = count + (count and 1)
+		let y = octant as FullRangeFloat
+		return (octant and mathOctantMask, ((magnitude - y * mathPiQuarterHigh) - y * mathPiQuarterMiddle) - y * mathPiQuarterLow)
+	end 'octantOf'
 
-	/// Calculate the sine of an angle (in radians)
-	/// Uses Taylor series: sin(x) = x - x^3/3! + x^5/5! - x^7/7! + ...
+	/// The even octant and the remainder of a finite `magnitude` at or past `mathPayneHanekThreshold`, magnitude =
+	/// octant·π/4 + remainder modulo 2π with |remainder| <= π/4, by Go's trigReduce: the significand times the three words
+	/// of 4/π at its exponent, whose top three bits are the octant and the rest the fraction of π/4. The fraction is
+	/// rounded to a double from its top 106 bits where Go truncates it to 53, which loses most of a small remainder's bits.
+	static function payneHanek(magnitude FullRangeFloat) returns (TrigWord, FullRangeFloat)
+		let pattern = Math.bitsOf(magnitude) as TrigWord
+		let significand = (pattern and mathSignificandMask) or mathImplicitBit
+		let place = ((pattern shr mathSignificandBits) and mathExponentMask) - mathFourOverPiBitBias
+		let digit = try (place shr mathDigitShift) as FourOverPiLeadDigit otherwise panic("Math: a double's exponent is past the digits of 4/π")
+		let shift = place and mathDigitBitMask
+		let middle = Math.fourOverPiWord(digit + 1, shift: shift)
+		let middleLow = middle * significand
+		let bottomHigh = __Builtins.mulHigh(Math.fourOverPiWord(digit + 2, shift: shift) as Count, significand as Count) as TrigWord
+		let low = middleLow + bottomHigh
+		let carry = __Builtins.addCarryOut(middleLow as Count, bottomHigh as Count, 0) as TrigWord
+		let middleHigh = __Builtins.mulHigh(middle as Count, significand as Count) as TrigWord
+		let high = Math.fourOverPiWord(digit, shift: shift) * significand + middleHigh + carry
+		var octant = high shr mathOctantShift
+		let fractionShift = mathWordBits - mathOctantShift
+		var fractionHigh = (high shl fractionShift) or (low shr mathOctantShift)
+		var fractionLow = low shl fractionShift
+		var sign = 1.0 as FullRangeFloat
+		if (octant and 1) == 1 'roundsUp'
+			// Measured from the octant above, the remainder is the fraction less one: its 128-bit negation, exact.
+			octant = (octant + 1) and mathOctantMask
+			let borrow = __Builtins.subtractBorrowOut(0, fractionLow as Count, 0) as TrigWord
+			fractionLow = -fractionLow
+			fractionHigh = -fractionHigh - borrow
+			sign = -1.0
+		end 'roundsUp'
+		let spare = mathWordBits - mathFractionHalfBits
+		let upper = (fractionHigh shr spare) as FullRangeFloat
+		let lower = (((fractionHigh shl mathFractionHalfBits) shr spare) or (fractionLow shr (spare + spare))) as FullRangeFloat
+		return (octant, sign * (upper * mathFractionUpperScale + lower * mathFractionLowerScale) * mathPiQuarter)
+	end 'payneHanek'
+
+	/// The 64 bits of 4/π that start `shift` bits into digit `digit`.
+	static function fourOverPiWord(digit FourOverPiDigit, shift TrigWord) returns TrigWord
+		return (mathFourOverPiDigits.get(digit) shl shift) or (mathFourOverPiDigits.get(digit + 1) shr (mathWordBits - shift))
+	end 'fourOverPiWord'
+
+	/// sin(octant·π/4 + z) of an even octant and |z| <= π/4: Go's sine kernel of z on a multiple of π and its cosine kernel
+	/// a quarter turn on, negated in the lower half of the turn.
+	static function sinOfOctant(octant TrigWord, z FullRangeFloat) returns FullRangeFloat
+		let zz = z * z
+		var y as FullRangeFloat
+		if (octant and mathQuarterTurnOctant) == 0 'sine'
+			y = z + z * zz * (((((mathSinZ13 * zz + mathSinZ11) * zz + mathSinZ9) * zz + mathSinZ7) * zz + mathSinZ5) * zz + mathSinZ3)
+		end 'sine' else 'cosine'
+			y = 1.0 - 0.5 * zz + zz * zz * (((((mathCosZ14 * zz + mathCosZ12) * zz + mathCosZ10) * zz + mathCosZ8) * zz + mathCosZ6) * zz + mathCosZ4)
+		end 'cosine'
+		if (octant and mathHalfTurnOctant) != 0 then return -y
+		return y
+	end 'sinOfOctant'
+
+	/// Calculate the sine of an angle (in radians) as Go's math does: `sinOfOctant` of its magnitude's `octantOf`, with the
+	/// angle's sign. ±inf and NaN give NaN.
 	public static function sin(x FullRangeFloat) returns FullRangeFloat
-		// Returning `x` rather than the literal 0.0 is what makes sin(-0.0) == -0.0, as IEEE 754
-		// requires of every odd function. (cos needs no such care: it is even, and cos(-0.0) is 1.0.)
+		// Returning `x` rather than the literal 0.0 is what makes sin(-0.0) == -0.0, as IEEE 754 requires of every odd
+		// function: the path below works on |x|.
 		if x == 0.0 then return x
-		let angle = Math.reduceToPiRange(x)
-		// Term n is (-1)^n x^(2n+1)/(2n+1)!, the one before times -x^2/((2n)(2n+1)).
-		//
-		// Exclusive bound: `n` runs 1…11, so 11 correction terms follow the leading `angle`. Term n
-		// is x^(2n+1)/(2n+1)!, so at the worst reduced argument |x| = π the first omitted term is
-		// π^25/25! ≈ 1.7e-13. Here the SERIES, not rounding, sets the accuracy — raising this bound
-		// would tighten sin, and would move every committed result that depends on it.
-		let sin_series_term_limit = 12
-		return Math.alternatingSeries(angle, xSquared: angle * angle, denominatorShift: 1.0, termLimit: sin_series_term_limit)
+		let (octant, z) = Math.octantOf(abs(x))
+		let y = Math.sinOfOctant(octant, z: z)
+		if x < 0.0 then return -y
+		return y
 	end 'sin'
 
-	/// Calculate the cosine of an angle (in radians)
-	/// Uses Taylor series: cos(x) = 1 - x^2/2! + x^4/4! - x^6/6! + ...
+	/// Calculate the cosine of an angle (in radians), the sine of its magnitude a quarter turn on. ±inf and NaN give NaN.
 	public static function cos(x FullRangeFloat) returns FullRangeFloat
-		// Handle zero case
-		if x == 0.0 then return 1.0
-		let angle = Math.reduceToPiRange(x)
-		// Term n is (-1)^n x^(2n)/(2n)!, the one before times -x^2/((2n)(2n-1)).
-		//
-		// Exclusive bound: `n` runs 1…11, so 11 correction terms follow the leading 1. Term n is
-		// x^(2n)/(2n)!, so at the worst reduced argument |x| = π the first omitted term is
-		// π^24/24! ≈ 1.3e-12 — as in `sin`, the series is the accuracy limit, not rounding.
-		let cos_series_term_limit = 12
-		return Math.alternatingSeries(1.0, xSquared: angle * angle, denominatorShift: -1.0, termLimit: cos_series_term_limit)
+		let (octant, z) = Math.octantOf(abs(x))
+		return Math.sinOfOctant(octant + mathQuarterTurnOctant, z: z)
 	end 'cos'
-
-	/// The alternating series whose leading term is `first` and whose term n is the one before times
-	/// -x^2/((2n)(2n + denominatorShift)), for n from 1 below `termLimit`: sin's with the angle and 1, cos's with 1 and -1.
-	static function alternatingSeries(first FullRangeFloat, xSquared FullRangeFloat, denominatorShift FullRangeFloat, termLimit SeriesTermLimit) returns FullRangeFloat
-		var term = first
-		var sum = first
-		for k in 1 upto (termLimit as ElementIndex) 'series'
-			let two_n = 2.0 * (k as FullRangeFloat)
-			term = term * (-xSquared) / (two_n * (two_n + denominatorShift))
-			sum = sum + term
-		end 'series'
-		return sum
-	end 'alternatingSeries'
 
 	/// Calculate e^x where e is Euler's number
 	/// Uses Taylor series: e^x = 1 + x + x^2/2! + x^3/3! + ...
@@ -409,26 +539,18 @@ public type Math
 		return result
 	end 'log2'
 
-	/// Calculate the tangent of an angle (in radians)
-	/// Uses the identity: tan(x) = sin(x) / cos(x)
+	/// Calculate the tangent of an angle (in radians) as Go's math does: Go's kernel of the remainder within π/4 after
+	/// `octantOf`, and its negated reciprocal an odd quarter turn on. ±inf and NaN give NaN.
 	public static function tan(x FullRangeFloat) returns FullRangeFloat
-		// Returning `x` rather than the literal 0.0 keeps tan(-0.0) == -0.0, as IEEE 754 requires.
-		// The general path would preserve it anyway — sin(-0.0)/cos(-0.0) is -0.0/1.0 — so this is
-		// the shortcut being made to agree with the arithmetic it stands in for.
+		// Returning `x` keeps tan(-0.0) == -0.0, as IEEE 754 requires: the path below works on |x|.
 		if x == 0.0 then return x
-		// tan(x) = sin(x) / cos(x)
-		let s = Math.sin(x)
-		let c = Math.cos(x)
-		// Avoid division by zero near π/2, 3π/2, etc.
-		// cos(x) is very small near these points
-		if c == 0.0 'div_zero'
-			// Return a large value with correct sign
-			if s > 0.0 then return 1000000000.0
-			return -1000000000.0
-		end 'div_zero'
-		// `c` is guarded non-zero just above (its sign is unknown, so no single float ranged type
-		// expresses "non-zero"). The guaranteed-safe divide rides `try`; the `otherwise` is unreachable.
-		return (s / c)
+		let (octant, z) = Math.octantOf(abs(x))
+		let zz = z * z
+		// Go returns z itself below z² = 1e-14, where z³/3 is still up to ~15 ulps of it: the kernel is taken at every z.
+		var y = z + z * (zz * ((mathTanP2 * zz + mathTanP1) * zz + mathTanP0) / ((((zz + mathTanQ3) * zz + mathTanQ2) * zz + mathTanQ1) * zz + mathTanQ0))
+		if (octant and mathQuarterTurnOctant) != 0 then y = -1.0 / y
+		if x < 0.0 then return -y
+		return y
 	end 'tan'
 
 	/// True when `value` is a mathematical integer. `pow` asks this of its exponent from several
