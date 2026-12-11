@@ -1,4 +1,165 @@
-ceiling 37
+audited
 
-reason findGraphemeStart writes its backward step (the start of the codepoint before a position, then that codepoint's break property) out at five sites, and prevBreakProperty serves the other five: at the four straight sites (check_crlf, the first step of check_emoji_zwj, check_prepend, check_l_before_lvt) a call is on the hot path (+5.2% ascii and +8.5% mixed measured as a call in findGraphemeStart, #460 task 6), and at extend_back the helper returns no codepoint, so that loop would decode the base twice (+7% mixed)
+reason a forward sweep with the left run held against a backward sweep with the right run held, ties going opposite ways for stability; CPython's merge_lo/merge_hi keep them apart
+stdlib/collections/array/mergeSort.maxon	extension Array.mergeHeldLeft
+stdlib/collections/array/mergeSort.maxon	extension Array.mergeHeldRight
+
+reason Knuth's network: the compare-exchanges of the four- and eight-element sorting networks, written out pair by pair as the network lists them
+stdlib/collections/array/smallSort.maxon	extension Array.sortNetwork4
+stdlib/collections/array/smallSort.maxon	extension Array.sortNetwork4
+stdlib/collections/array/smallSort.maxon	extension Array.sortNetwork8
+stdlib/collections/array/smallSort.maxon	extension Array.sortNetwork8
+
+reason Knuth's network: the compare-exchanges of the four- and eight-element sorting networks, written out pair by pair as the network lists them
+stdlib/collections/array/smallSort.maxon	extension Array.sortNetwork4
+stdlib/collections/array/smallSort.maxon	extension Array.sortNetwork4
+stdlib/collections/array/smallSort.maxon	extension Array.sortNetwork8
+stdlib/collections/array/smallSort.maxon	extension Array.sortNetwork8
+
+reason Knuth's network: the compare-exchanges of the four- and eight-element sorting networks, written out pair by pair as the network lists them
+stdlib/collections/array/smallSort.maxon	extension Array.sortNetwork4
+stdlib/collections/array/smallSort.maxon	extension Array.sortNetwork8
+
+reason Knuth's network: the compare-exchanges of the four- and eight-element sorting networks, written out pair by pair as the network lists them
+stdlib/collections/array/smallSort.maxon	extension Array.sortNetwork4
+stdlib/collections/array/smallSort.maxon	extension Array.sortNetwork8
+
+reason Knuth's network: the compare-exchanges of the four- and eight-element sorting networks, written out pair by pair as the network lists them
+stdlib/collections/array/smallSort.maxon	extension Array.sortNetwork4
+stdlib/collections/array/smallSort.maxon	extension Array.sortNetwork8
+
+reason Knuth's network: the compare-exchanges of the four- and eight-element sorting networks, written out pair by pair as the network lists them
+stdlib/collections/array/smallSort.maxon	extension Array.sortNetwork8
+stdlib/collections/array/smallSort.maxon	extension Array.sortNetwork8
+
+reason Knuth's network: the compare-exchanges of the four- and eight-element sorting networks, written out pair by pair as the network lists them
+stdlib/collections/array/smallSort.maxon	extension Array.sortNetwork8
+stdlib/collections/array/smallSort.maxon	extension Array.sortNetwork8
+
+reason find gives the slot and valueOf reads the value in its own probe loop, as Go's mapaccess does: a lookup through find's slot would walk back from the map to the table and the slot for the value
+stdlib/collections/map/Map.maxon	MapTable.find
+stdlib/collections/map/Map.maxon	MapTable.valueOf
+
+reason ShiftRows, MixColumns and AddRoundKey in one pass over the eight bit-planes, each plane with its own carry terms (t7 enters planes 0, 1, 3 and 4; planes 2, 5, 6 and 7 take t(i-1) alone): the round as aes_ct64's three calls (shiftRows; mixColumns; addRoundKey) measured +7% on software AES-GCM, against an A/A of 1.0006 (#460 task 6)
+stdlib/crypto/aes/AesBitsliced.maxon	AesState.shiftMixAddKey
+stdlib/crypto/aes/AesBitsliced.maxon	AesState.shiftMixAddKey
+
+reason the shared steps already are applyBehindMask, digestRange, ghashMaskedTag and ghashAppendTag: seal hashes its own output and appends the tag to it, open hashes its input and checks the tag in a buffer of its own before the plaintext leaves
+stdlib/crypto/aes/AesGcm.maxon	AesGcmSoftware.open
+stdlib/crypto/aes/AesGcm.maxon	AesGcmSoftware.seal
+
+reason addition against subtraction biased by 2p, as Go's edwards25519 writes Add and Subtract
+stdlib/crypto/curves/Curve25519.maxon	feAdd
+stdlib/crypto/curves/Curve25519.maxon	feSub
+
+reason feMul against feSquare: 15 products against 25 is a real saving, as in Go's edwards25519; the shared part is the last limb's sum handed to feSettle
+stdlib/crypto/curves/Curve25519.maxon	feMul
+stdlib/crypto/curves/Curve25519.maxon	feSquare
+
+reason the schoolbook product against the CIOS Montgomery product, which reduces after each row; both already call the one row, limbMultiplyAccumulate
+stdlib/crypto/curves/LimbWorkspace.maxon	MontgomeryModulus.multiply
+stdlib/crypto/curves/LimbWorkspace.maxon	limbMultiplyInto
+
+reason the word loop's two runs over the top limbs acc[w] and acc[w+1] (after the product row, after the reduction row), through checked workspace accesses: holding them in locals across the loop, Go bigmod's shape, measured P-384 +2.6-3.9% after one reshape (#460 task 6), and the guarded form (branch wip/169-cf1) stays unlanded until maxon#379 decides the placement
+stdlib/crypto/curves/LimbWorkspace.maxon	MontgomeryModulus.multiply
+stdlib/crypto/curves/LimbWorkspace.maxon	MontgomeryModulus.multiply
+
+reason a subtraction with its borrow from bit 63 against a multiply-accumulate with its carry from bit 32; Go keeps `bits.Sub64` and `bits.Add64`/`Mul64` apart
+stdlib/crypto/curves/LimbWorkspace.maxon	limbBorrowChain
+stdlib/crypto/curves/LimbWorkspace.maxon	limbMultiplyAccumulate
+
+reason each P-256 field's SlotField conformance binds its own modulus words (p's against n's) to the shared p256AddModulo and p256SubtractModulo, and a generic cannot skip a requirement's implementation; triple is one default method of extension SlotField
+stdlib/crypto/curves/P256.maxon	P256Order.add..P256Order.subtract
+stdlib/crypto/curves/P256.maxon	P256Prime.add..P256Prime.subtract
+
+reason a product row passes no constant and is over the leaf size, so no copying rule puts it into the multiply; eight calls returning five words each would sit in P-256's field multiply. fiat writes the rows out
+stdlib/crypto/curves/P256.maxon	P256Order.multiply
+stdlib/crypto/curves/P256.maxon	P256Prime.multiply
+stdlib/crypto/curves/P256.maxon	P256Prime.square
+
+reason fiat's rows written out for each modulus: p's lowest word is all ones and its third 0, so the prime's reduction row takes three products where the order's takes four, with its factor -1/n mod 2^64; Go has no fiat file for n
+stdlib/crypto/curves/P256.maxon	P256Order.multiply
+stdlib/crypto/curves/P256.maxon	P256Prime.multiply
+
+reason P-256's field square stays its own function, as Go's fiat keeps p256Square: squaring through the multiply measured 9.6% slower per square (#460 task 6, C2a)
+stdlib/crypto/curves/P256.maxon	P256Prime.multiply
+stdlib/crypto/curves/P256.maxon	P256Prime.square
+
+reason the EFD formulas dbl-2001-b and add-2007-bl step for step, as the complete formulas are written line for line: the listing is how a constant-time formula is reviewed, and their shared tail is p256JacobianTail
+stdlib/crypto/curves/P256.maxon	p256JacobianAdd
+stdlib/crypto/curves/P256.maxon	p256JacobianDouble
+
+reason the EFD formulas dbl-2001-b and add-2007-bl step for step, as the complete formulas are written line for line: the listing is how a constant-time formula is reviewed, and their shared tail is p256JacobianTail
+stdlib/crypto/curves/P256.maxon	p256JacobianAdd
+stdlib/crypto/curves/P256.maxon	p256JacobianDouble
+
+reason the EFD formulas dbl-2001-b and add-2007-bl step for step, as the complete formulas are written line for line: the listing is how a constant-time formula is reviewed, and their shared tail is p256JacobianTail
+stdlib/crypto/curves/P256.maxon	p256JacobianDouble
+stdlib/crypto/curves/P256.maxon	p256JacobianDouble
+
+reason the numbered steps of Renes-Costello-Batina 2016 Algorithms 4 and 6 (a = -3), written line for line as Go's nistec template writes them, and onCurve's curve equation, the same field steps on slots of its own. The listing is how a constant-time formula is reviewed; a helper spanning steps the paper does not name couples the temporary slots of add, double and the check
+stdlib/crypto/curves/SlotField.maxon	completeAdd
+stdlib/crypto/curves/SlotField.maxon	completeDouble
+stdlib/crypto/curves/SlotField.maxon	onCurve
+
+reason the numbered steps of Renes-Costello-Batina 2016 Algorithms 4 and 6 (a = -3), written line for line as Go's nistec template writes them. The listing is how a constant-time formula is reviewed; a helper spanning steps the paper does not name couples the temporary slots of add and double
+stdlib/crypto/curves/SlotField.maxon	completeAdd
+stdlib/crypto/curves/SlotField.maxon	completeDouble
+
+reason the numbered steps of Renes-Costello-Batina 2016 Algorithms 4 and 6 (a = -3), written line for line as Go's nistec template writes them. The listing is how a constant-time formula is reviewed; a helper spanning steps the paper does not name couples the temporary slots of add and double
+stdlib/crypto/curves/SlotField.maxon	completeAdd
+stdlib/crypto/curves/SlotField.maxon	completeAdd
+stdlib/crypto/curves/SlotField.maxon	completeAdd
+
+reason the numbered steps of Renes-Costello-Batina 2016 Algorithms 4 and 6 (a = -3), written line for line as Go's nistec template writes them. The listing is how a constant-time formula is reviewed; a helper spanning steps the paper does not name couples the temporary slots of add and double
+stdlib/crypto/curves/SlotField.maxon	completeAdd
+stdlib/crypto/curves/SlotField.maxon	completeAdd
+stdlib/crypto/curves/SlotField.maxon	completeDouble
+
+reason the numbered steps of Renes-Costello-Batina 2016 Algorithms 4 and 6 (a = -3), written line for line as Go's nistec template writes them. The listing is how a constant-time formula is reviewed; a helper spanning steps the paper does not name couples the temporary slots of add and double
+stdlib/crypto/curves/SlotField.maxon	completeDouble
+stdlib/crypto/curves/SlotField.maxon	completeDouble
+
+reason the numbered steps of Renes-Costello-Batina 2016 Algorithms 4 and 6 (a = -3), written line for line as Go's nistec template writes them. The listing is how a constant-time formula is reviewed; a helper spanning steps the paper does not name couples the temporary slots of add and double
+stdlib/crypto/curves/SlotField.maxon	completeDouble
+stdlib/crypto/curves/SlotField.maxon	completeDouble
+
+reason the four quarters of FIPS 180-4, each with its own function and constant; Go's sha1block writes four loops; one loop would branch every round
+stdlib/crypto/sha2/Sha1.maxon	sha1Compress
+stdlib/crypto/sha2/Sha1.maxon	sha1Compress
+
+reason SHA-256 against SHA-512: different word widths, round functions and counts; Go's block functions are apart
+stdlib/crypto/sha2/Sha2.maxon	sha256Compress
+stdlib/crypto/sha2/Sha2.maxon	sha512Compress
+
+reason one accessor per optional public field, each throwing when its field is absent
+stdlib/crypto/x509/X509.maxon	Certificate.authorityKeyId
+stdlib/crypto/x509/X509.maxon	Certificate.basicConstraints
+stdlib/crypto/x509/X509.maxon	Certificate.keyUsage
+stdlib/crypto/x509/X509.maxon	Certificate.nameConstraints
+stdlib/crypto/x509/X509.maxon	Certificate.subjectAltName
+stdlib/crypto/x509/X509.maxon	Certificate.subjectKeyId
+
+reason one accessor per optional public field, each throwing when its field is absent
+stdlib/crypto/x509/X509.maxon	X509Attribute.shortName
+stdlib/net/url/URL.maxon	URL.authorityHost
+stdlib/net/url/URL.maxon	URL.fragment
+stdlib/net/url/URL.maxon	URL.query
+stdlib/net/url/URL.maxon	URL.userinfo
+
+reason log against log2: the same two guards (non-positive, +inf) and the same normalize-then-series shape, over different normalization ranges and term counts; log2 normalizes by exact halvings so that every power of two comes back an exact integer
+stdlib/math/Math.maxon	Math.log
+stdlib/math/Math.maxon	Math.log2
+
+reason one public method per readiness a socket can be armed for, each one `socketNotify`; Go's pollDesc keeps waitRead/waitWrite over wait(mode) the same way, and one breaking `notify(when:)` was refused (#460 task 6)
+stdlib/net/net/TcpClient.maxon	extension TcpClient.notifyReadable
+stdlib/net/net/TcpClient.maxon	extension TcpClient.notifyWritable
+stdlib/net/net/TcpListener.maxon	extension TcpListener.notifyAcceptable
+
+reason two phases of the TLS 1.2 client, each with its own set of allowed messages and its own arms: a CertificateRequest is taken only before ServerHelloDone
+stdlib/net/tls/Tls12ClientFlow.maxon	Tls12ClientFlow.onCertificateRequest
+stdlib/net/tls/Tls12ClientFlow.maxon	Tls12ClientFlow.onServerHelloDone
+
+reason the GB6-8 rule bodies: hangul_t_back walks back over T and stops taking one LVT, LV or V, hangul_v_back over V and stops taking one L, each its own rule of UAX #29, both stepping by prevBreakProperty
+stdlib/text/unicode/grapheme.maxon	findGraphemeStart
 stdlib/text/unicode/grapheme.maxon	findGraphemeStart
