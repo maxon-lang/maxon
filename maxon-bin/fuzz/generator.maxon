@@ -404,6 +404,8 @@ type Generator
 		return rng.pick(n)
 	end 'pick'
 
+	// fresh is a new local's name. A record's fields are f0, f1 and on, so no prefix is f: a method's local would shadow a field
+	// of self (E3006).
 	function fresh(mutates self, prefix String) returns String
 		names = table.successor(names)
 		return "{prefix}{names}"
@@ -429,6 +431,18 @@ type Generator
 	function indentLess(mutates self)
 		indent = table.predecessor(indent)
 	end 'indentLess'
+
+	// openBlock starts the body of a block statement, which is a scope of its own: a variable an expression in it declares, as
+	// the argument of a sets parameter is, goes out of scope at its end (E2004).
+	function openBlock(mutates self)
+		self.indentMore()
+		self.push()
+	end 'openBlock'
+
+	function closeBlock(mutates self)
+		self.pop()
+		self.indentLess()
+	end 'closeBlock'
 
 	// Types
 	// managedTypes is every type the program's declarations name, so a value of any of them can be made.
@@ -738,17 +752,18 @@ type Generator
 		self.line("{kwReturn} {typeName}\{{inits.joined(separator: ", ")}\}")
 		self.indentLess()
 		self.line("{kwEnd} 'make'")
+		// No method is named as a function of library.txt: a bare call of that function in a method would name the method.
 		for spec in 0 upto 6 'specs'
 			var name = "read"
 			var recv = ""
 			var params = ParamList.create(0)
 			var specHasRet = false
 			var specRet = tCount
-			if spec == 1 'bump'
-				name = "bump"
+			if spec == 1 'advance'
+				name = "advance"
 				recv = kwMutates.clone()
 				params.push(Param.make("by", t: tCount, conv: ""))
-			end 'bump' else if spec == 2 'finish'
+			end 'advance' else if spec == 2 'finish'
 				name = "finish"
 				recv = kwConsumes.clone()
 				specHasRet = true
@@ -801,8 +816,7 @@ type Generator
 		loop = 0
 		let allowance = self.pickFrom(4, n: 4)
 		budget = allowance
-		self.indentMore()
-		self.push()
+		self.openBlock()
 		let start = out.count()
 		while budget > 0 'body'
 			self.stmt(2)
@@ -812,8 +826,7 @@ type Generator
 			self.line("{kwReturn} {value}")
 		end 'returned'
 		if out.count() == start then self.line(printedText("m"))
-		self.pop()
-		self.indentLess()
+		self.closeBlock()
 		self.line("{kwEnd} '{m.name}'")
 		scopes = savedScopes
 		hasRet = savedHasRet
@@ -1169,8 +1182,9 @@ type Generator
 				let cv = c.unwrap()
 				let e = self.elementOf(cv, mutable: false)
 				if e.isSome() 'element'
+					// Passed to keep, the element is moved wherever the value stands: a binding's initial value would borrow it.
 					let p = e.unwrap()
-					return Option.some(self.placeAt(p).src.clone())
+					return Option.some("keep({self.placeAt(p).src})")
 				end 'element'
 			end 'collection'
 			// A field of a value that is only a temporary.
@@ -1409,10 +1423,6 @@ type Generator
 		let stateB = self.moveState()
 		self.mergeTwo(stateA, b: stateB)
 		let test = self.boolExpr(below)
-		if t == tCount 'count'
-			// Two constants unify to a plain integer, which does not fit Count without a cast.
-			return "(({a} {kwIf} {test} {kwElse} {b}) {kwAs} Count)"
-		end 'count'
 		return "({a} {kwIf} {test} {kwElse} {b})"
 	end 'condExpr'
 
@@ -1751,15 +1761,13 @@ type Generator
 	function guardedBegin(mutates self) returns GuardMark
 		let saved = exchange(guards, value: StringList.create(0))
 		let mark = GuardMark.make(saved, start: out.count())
-		self.indentMore()
-		self.push()
+		self.openBlock()
 		return mark
 	end 'guardedBegin'
 
 	function guardedEnd(mutates self, consumes mark GuardMark)
 		if out.count() == mark.start then self.line(printNothing)
-		self.pop()
-		self.indentLess()
+		self.closeBlock()
 		var lines = StringList.create(0)
 		for i in mark.start upto out.count() 'taken'
 			lines.push(out.get(i).clone())
@@ -1934,8 +1942,7 @@ type Generator
 
 	// nonEmptyBlock writes the statements of a block, at least one.
 	function nonEmptyBlock(mutates self, count Count, depth Depth)
-		self.indentMore()
-		self.push()
+		self.openBlock()
 		let n = self.pickFrom(1, n: count)
 		let start = out.count()
 		var i = 0 as Count
@@ -1944,8 +1951,7 @@ type Generator
 			i = i + 1
 		end 'statements'
 		if out.count() == start then self.line(printedText("."))
-		self.pop()
-		self.indentLess()
+		self.closeBlock()
 	end 'nonEmptyBlock'
 
 	function actDeclare(mutates self, depth Depth) returns bool
@@ -1988,12 +1994,10 @@ type Generator
 	// assignInScope assigns the variable name an owned value in a block of its own: a variable that the value declares (a
 	// sets argument's) is not seen after it.
 	function assignInScope(mutates self, name String, t Count)
-		self.indentMore()
-		self.push()
+		self.openBlock()
 		let value = self.owned(t, depth: 1)
 		self.line("{name} = {value}")
-		self.pop()
-		self.indentLess()
+		self.closeBlock()
 	end 'assignInScope'
 
 	// openIf writes the head of an if statement with a fresh test.
@@ -2226,8 +2230,7 @@ type Generator
 		loop = table.successor(loop)
 		self.push()
 		_ = self.declare(index, t: tCount, owned: false, mutable: false)
-		self.indentMore()
-		self.push()
+		self.openBlock()
 		let n = self.pickFrom(1, n: 3)
 		let start = out.count()
 		var i = 0 as Count
@@ -2236,8 +2239,7 @@ type Generator
 			i = i + 1
 		end 'statements'
 		if out.count() == start then self.line(printed(index))
-		self.pop()
-		self.indentLess()
+		self.closeBlock()
 		self.pop()
 		loop = table.predecessor(loop)
 		self.line("{kwEnd} {label}")
@@ -2267,11 +2269,11 @@ type Generator
 		let label = self.label()
 		self.openIf(label, level: 1)
 		let state = self.moveState()
-		self.indentMore()
+		self.openBlock()
 		let returnT = ret
 		let value = self.owned(returnT, depth: 2)
 		self.line("{kwReturn} {value}")
-		self.indentLess()
+		self.closeBlock()
 		self.restoreMoves(state)
 		self.line("{kwEnd} {label}")
 		return true
@@ -2327,7 +2329,9 @@ type Generator
 			let pattern = self.armPattern(arms.get(i).clone())
 			self.declareBound(pattern.bound)
 			if gives.isSome() 'value'
-				let value = self.owned(gives.clone().unwrap(), depth: lower(depth))
+				// The match is a binding's initial value, which gives an arm no type to fit.
+				let t = gives.clone().unwrap()
+				let value = self.typedOf(t, value: self.owned(t, depth: lower(depth)))
 				texts.push("{pattern.text} {kwGives} {value}")
 			end 'value' else 'statement'
 				let action = self.armAction(pattern.bound)
@@ -2520,9 +2524,10 @@ type Generator
 			let held = self.placeOf(Kind.kSlotKey, e: elem, mutable: false)
 			if held.isSome() 'some'
 				let kept = self.fresh("v")
-				self.line("{kwLet} {kept} = {name}.remove({self.placeAt(held.unwrap()).src})")
-				let optionT = self.instanceOf(Kind.kOption, e: elem)
-				_ = self.declare(kept, t: optionT, owned: true, mutable: false)
+				let key = self.placeAt(held.unwrap()).src.clone()
+				let fallback = self.owned(elem, depth: 2)
+				self.line("{kwLet} {kept} = {kwTry} {name}.remove({key}) {kwOtherwise} {fallback}")
+				_ = self.declare(kept, t: elem, owned: true, mutable: false)
 				return true
 			end 'some'
 			return false
@@ -2792,15 +2797,15 @@ type Generator
 			let text = self.fresh("s")
 			let value = self.owned(tString, depth: lower(depth))
 			self.line("{kwLet} {text} = {value}")
-			let f = self.fresh("f")
+			let f = self.fresh("g")
 			let generic = "dup" if self.chance(50) else "keep"
 			self.line("{kwLet} {f} = {generic}({kwFunction}() {kwGives} {text}.byteLength() {kwAs} Count)")
 			self.line("{kwLet} {name} = {f}()")
 		end 'owning' else if n == 1 'scalar'
 			let k = self.fresh("k")
 			let count = self.countExpr(lower(depth))
-			self.line("{kwLet} {k} = {count}")
-			let f = self.fresh("f")
+			self.line("{kwLet} {k} = {typed(Kind.kCount, value: count)}")
+			let f = self.fresh("g")
 			self.line("{kwLet} {f} = dup({kwFunction}() {kwGives} {k})")
 			self.line("{kwLet} {name} = {f}()")
 		end 'scalar' else 'lent'
@@ -2866,8 +2871,7 @@ type Generator
 		ret = fnRet
 		loop = 0
 		budget = 14
-		self.indentMore()
-		self.push()
+		self.openBlock()
 		for i in 0 upto setParams.count() 'sets'
 			if not self.careless() 'initialised'
 				let v = setParams.get(i)
@@ -2885,8 +2889,7 @@ type Generator
 			let value = self.owned(fnRet, depth: 2)
 			self.line("{kwReturn} {value}")
 		end 'return'
-		self.pop()
-		self.indentLess()
+		self.closeBlock()
 		self.line("{kwEnd} '{name}'")
 		self.blank()
 		self.pop()
@@ -2902,15 +2905,13 @@ type Generator
 		hasRet = false
 		loop = 0
 		budget = 40
-		self.indentMore()
-		self.push()
+		self.openBlock()
 		self.preamble()
 		while budget > 0 'body'
 			self.stmt(3)
 		end 'body'
 		self.line("{kwReturn} 0")
-		self.pop()
-		self.indentLess()
+		self.closeBlock()
 		self.line("{kwEnd} 'main'")
 	end 'mainFunction'
 
@@ -3061,8 +3062,7 @@ type Generator
 	end 'bothElement'
 
 	function bothWith(mutates self, borrowed Count) returns bool
-		let wantMutable = not self.careless()
-		let found = self.anyPlace(wantMutable)
+		let found = self.anyPlace(true)
 		if not found.isSome() then return false
 		var changed = found.unwrap()
 		let adversarial = self.adversarial()

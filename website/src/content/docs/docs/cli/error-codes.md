@@ -212,6 +212,7 @@ The compiler reports it as:
 - `Unsupported: field '{field}' of the '{structName}' backing, which case '{caseName}' of '{kindWord} {typeName}' writes no value for — a struct backing supplies one constant PER CASE for every field, defaults included, because reading one field selects it from every case`
 - `Unsupported: the constant written for field '{field}' of the '{structName}' backing, which is declared '{fieldType}' — a backing field takes an INT literal for an integer field, a 'true'/'false' for a 'bool' field, an int or float literal for a float field, '<ThatEnum>.<case>' of THAT enum for a field of a declared enum, and a nested constant of THAT type (a literal or a factory call) for a field of a declared 'type'`
 - `Unsupported: parameter '{name}' with no type — the compiler infers an omitted parameter type only for a closure literal passed where the parameter is declared with a function type; every other parameter declares its type`
+- `Unsupported: 'and fallthrough' into the payload-binding arm '{caseName}' of '{kindWord} {typeName}' — the preceding arm matched a DIFFERENT case, so on that edge these bindings would destructure a case the value does not hold (reading another case's slots, or a slot that arm already moved out and nulled). Fall through into a payload-free arm, or give this arm its own body`
 - `'async' must be applied to a call — 'async f(…)' or 'async Type.staticMethod(…)' (got '{got}')`
 - `'async {base}.…' spawns a method on a VALUE, and a spawn has no receiver: it starts a linked function by address on the argument words it is handed, and nothing carries a receiver or its ownership across the green-thread boundary. Spawn a free function or a 'Type.staticMethod(…)' that takes the value as an argument`
 - `'async {callee}(…)' must return a value the green thread can carry in R8, or void — a 'float' result is returned in XMM0, which the hand-assembled trampoline never captures, and a result held at an interface type or an opaque type parameter is released through a companion the green-thread struct does not carry. A managed String/struct/array result is accepted: it is one heap pointer, and the await takes the thread's reference`
@@ -436,6 +437,12 @@ The compiler reports it as:
 ### E2069 — `fixedArraySizeMalformed`
 
 The count of a fixed array is not an integer literal from 1 to 4294967295.
+
+The compiler reports it as:
+
+- `A 'FixedArray' element count runs from 1 to {limit}, and its element count is {count}`
+- `A 'FixedArray' element count runs from 1 to {limit}, and the element count of a 'FixedArray' type is an integer literal, not '{spelling}'`
+- `A 'FixedArray' element count runs from 1 to {limit}, and create's length is the constant {value}`
 
 ### E2070 — `ucdTableLabelUnknown`
 

@@ -3786,7 +3786,11 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   on the edges of the rules: about two programs in five are careless and break rules throughout, and two in five of the rest
   break exactly one rule of sharing, once (a frozen value changed or taken apart or a method of it that changes it called, a borrowed
   place held across a later operand), so that a rule
-  the checker lacked would be all that stands between that program and the interpreter. Every program it accepts must run
+  the checker lacked would be all that stands between that program and the interpreter. A refusal is no failure only when
+  every error in it is one of the rules the generator aims at (`aimedRefusals` in `maxon-bin/driver/fuzz.maxon`: exclusivity,
+  use after a move, a move out of a borrow or a field, use before initialization, a change to a frozen value, a closure's
+  borrow, a lazy parameter read twice or changed by its argument, and a `sets` parameter left unset); a refusal with any
+  other code is a hole in the generator and fails the run, with the seed and the program. Every program it accepts must run
   clean, and one that does not is a hole. Each accepted program is
   also checked again with a shape planted at the start of main (`maxon-bin/fuzz/planted.maxon`): a read of a place followed,
   in the same expression or statement, by a call that moves or replaces it while the read still holds it (an interpolated
@@ -3798,7 +3802,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   cannot fail is `E3944`, which is no fault of the program: a program refused for that alone runs after `fix` removes those
   `try`s and nothing else. `maxon-bin/driver/fuzz.maxtest` checks, without running them, the services lane's program and a
   sample of seeds of each generator as a run judges them, so a rule that refuses a generated shape fails `selftest` before a
-  fuzz step meets it; the main generator's sample may be refused only for the codes of `toleratedRefusals`. The command runs its seeds in worker processes, loads each program from memory
+  fuzz step meets it, judged by the one predicate the run uses (`refusalFault`). The command runs its seeds in worker processes, loads each program from memory
   (`project.loadSourceInto`), and with `--native` also builds each accepted program that has an executable, with its
   allocations counted, and compares it with the interpreter's: the same output and exit code, and no box left live.
   The programs with no slot map, which are the ones with an executable, freeze and share values in half the seeds.

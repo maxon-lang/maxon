@@ -1,6 +1,7 @@
 // The fuzz command: it writes random programs the checker should accept, checks them, runs each under the tracking interpreter,
 // and reports a program the checker accepted that the interpreter convicts of a memory-model violation or a leak (a hole in the
-// checker or in the lowering), a program that the checker refuses (a hole in the generator, when it does not parse) and, with
+// checker or in the lowering), a program that the checker refuses for a rule the generator does not aim at or that does not
+// parse (a hole in the generator) and, with
 // --native, one whose executable gives other output than the interpreter. A program is a pure function of its seed, so a failure
 // is reproduced by its seed alone. With --proofs the programs are the proof generator's (maxon-bin/fuzz/proofs.maxon), which aims at the
 // range analysis's proofs of access and arithmetic: each is fixed by the compiler's own fix pass, which removes the handler of an
@@ -225,7 +226,7 @@ end 'isStaticRefusal'
 
 // GeneratedRun is what happened to one generated program.
 type GeneratedRun
-	// rejected says that the front end refused the program, which is no failure unless it did not parse.
+	// rejected says that the front end refused the program, which refusalFault judges.
 	var rejected as bool
 	var syntaxFail as bool
 	var rejectedCode as String
@@ -607,31 +608,26 @@ function judgedProgram(options FuzzOptions, seed Count, library String, librarie
 end 'judgedProgram'
 
 // refusalFault is why the checker's refusal of a program fails the run, or none where it refused nothing or the options'
-// generator writes programs that a refusal of that kind does not fault.
+// generator writes programs that a refusal of that kind does not fault: a main generator's program may be refused only by
+// rules it aims at, for every error of the refusal.
 function refusalFault(outcome GeneratedRun, options FuzzOptions) returns Option with String
 	if outcome.syntaxFail then return Option.some("the generator wrote a program that does not parse: {outcome.rejectedText}")
 	if not outcome.rejected then return Option.none
 	if options.concurrent then return Option.some("the checker refuses the program after the fix, which a concurrency program is written never to need: {outcome.rejectedText}")
-	if options.proofs and not isStaticRefusal(outcome.rejectedCode) 'proofs'
+	if options.proofs 'proofs'
+		if isStaticRefusal(outcome.rejectedCode) then return Option.none
 		return Option.some("the checker refuses the program after the fix, which a proof program never needs: {outcome.rejectedText}")
 	end 'proofs'
+	let aimed = aimedRefusals()
+	for code in outcome.rejectedCodes 'codes'
+		if not aimed.contains(code) then return Option.some("the checker refuses the program with {code}, a rule the generator never aims at: {outcome.rejectedText}")
+	end 'codes'
 	return Option.none
 end 'refusalFault'
 
-// untoleratedRefusal is the first code of the refusal of a main generator's program that toleratedRefusals does not hold, or
-// none: such a refusal is a shape of the generator that a rule of the language refuses, which it never aims at.
-function untoleratedRefusal(outcome GeneratedRun) returns Option with String
-	let tolerated = toleratedRefusals()
-	for code in outcome.rejectedCodes 'codes'
-		if not tolerated.contains(code) then return Option.some(code.clone())
-	end 'codes'
-	return Option.none
-end 'untoleratedRefusal'
-
-// toleratedRefusals are the codes a main generator's program may be refused for: the rules of ownership, moves,
+// aimedRefusals are the codes a main generator's program may be refused for: the rules of ownership, moves,
 // initialization, frozen values, closures' borrows and lazy parameters, which it writes toward the edges of.
-// The codes from errTypeMismatch on are the generator's known defects.
-function toleratedRefusals() returns ast.StringList
+function aimedRefusals() returns ast.StringList
 	var codes = ast.StringList.create(0)
 	codes.push(diag.errExclusivity)
 	codes.push(diag.errUseAfterMove)
@@ -643,21 +639,13 @@ function toleratedRefusals() returns ast.StringList
 	codes.push(diag.errLazyReadTwice)
 	codes.push(diag.errLazyArgumentChanges)
 	codes.push(diag.errSetNotInitialized)
-	codes.push(diag.errTypeMismatch)
-	codes.push(diag.errCastOperandIsACast)
-	codes.push(diag.errUncheckedFailure)
-	codes.push(diag.errUnsupportedFeature)
-	codes.push(diag.errDuplicateDefinition)
-	codes.push(diag.errEnumUnknownCase)
-	codes.push(diag.errInvalidFieldAccess)
-	codes.push(diag.errAssignToImmutable)
-	codes.push(diag.errMatchNotExhaustive)
 	return codes
-end 'toleratedRefusals'
+end 'aimedRefusals'
 
-// fuzzWorker runs the programs of the seeds in this process, and says how they went as a line of counts. A program that is
-// refused is no failure, since most of what the generator writes is written to reach the edges of the rules; a program that is
-// accepted and then breaks a rule is a hole in the checker, and one that is not well formed is a bug in the generator.
+// fuzzWorker runs the programs of the seeds in this process, and says how they went as a line of counts. A program refused by
+// a rule its generator aims at is no failure, since most of what the generator writes is written to reach the edges of those
+// rules; a program that is accepted and then breaks a rule is a hole in the checker, and one refused otherwise is a bug in the
+// generator.
 function fuzzWorker(options FuzzOptions, library String) returns ExitCode
 	var tally = FuzzTally.new()
 	var shared = nativeRuntime(options)

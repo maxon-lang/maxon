@@ -1,9 +1,19 @@
 // A sample's seeds are as many as one test checks in about 2 s, from a generator's own cost a program. The main generator's
-// ends at seed 790, whose program writes a list's insert under a try inside a try block: the shape that would put bare
-// arithmetic and the insert's failure under one handler (E3991) were the value not written by ownedUnderTry.
-let mainSampleFirst = 787 as Count
+// samples are seeds whose programs write the shapes that a rule outside aimedRefusals refuses where the generator writes them
+// wrongly. Removed values: a slot map's remove under a try, with what reads the value it gives (a match, its methods).
+let mainRemovedSeeds = [95 as Count, 7 as Count, 8 as Count, 110 as Count]
 
-let mainSampleCount = 4 as Count
+// Counts that name their alias: a constant bound to a count and a conditional count, each cast to Count where nothing else
+// gives it one (E3005, E3057), and never a cast of a cast (E2079); a method's function value, whose name is no field's (E3006).
+let mainCountSeeds = [16 as Count, 4 as Count, 11 as Count, 229 as Count]
+
+// The place both changes, which is always one the program may change (E2013).
+let mainChangedSeeds = [72 as Count, 121 as Count, 128 as Count, 141 as Count]
+
+// Scopes and names: a list's insert under a try inside a try block, whose value is written by ownedUnderTry (E3991); a bare
+// bump in a method, which no method's name takes (E2013); a sets argument written in a return's block (E2004); an element
+// moved through keep, which a binding would only borrow (E2013).
+let mainScopeSeeds = [790 as Count, 283 as Count, 321 as Count, 4303 as Count, 1054 as Count]
 
 let proofSampleFirst = 1 as Count
 
@@ -20,26 +30,29 @@ function fuzzSampleOptions(proofs bool, concurrent bool) returns FuzzOptions
 	return options
 end 'fuzzSampleOptions'
 
-// requireSampleChecks checks the programs of the seeds from first, count of them, as a run of the options' generator judges
-// them, without running them, and panics at the first refusal the run fails for, or, for the main generator, at one it does
-// not tolerate.
-function requireSampleChecks(options FuzzOptions, generator String, first Count, count Count)
+// requireSampleChecks checks the programs of the seeds as a run of the options' generator judges them, without running them,
+// and panics at the first refusal the run fails for.
+function requireSampleChecks(options FuzzOptions, generator String, seeds project.CountList)
 	let found = libraryText(options.home, name: libraryFileOf(options))
 	if not found.isSome() then panic("fuzz: no {libraryFileOf(options)} in the checkout")
 	let library = found.unwrap()
 	let libraries = proofLibraries(options)
-	let last = try first + count otherwise panic("fuzz: a sample past the largest seed")
-	for seed in first upto last 'seeds'
+	for seed in seeds 'seeds'
 		let judged = judgedProgram(options, seed: seed, library: library, libraries: libraries, runs: false)
 		let fault = refusalFault(judged.outcome, options: options)
 		if fault.isSome() then panic("fuzz: the {generator}'s seed {seed}: {fault.unwrap()}")
-		if options.proofs or options.concurrent then continue 'seeds'
-		let untolerated = untoleratedRefusal(judged.outcome)
-		if untolerated.isSome() 'untolerated'
-			panic("fuzz: the {generator}'s seed {seed} is refused with {untolerated.unwrap()}, which it never aims at: {judged.outcome.rejectedText}")
-		end 'untolerated'
 	end 'seeds'
 end 'requireSampleChecks'
+
+// seedsFrom are the seeds from first, count of them.
+function seedsFrom(first Count, count Count) returns project.CountList
+	var seeds = project.CountList.create(0)
+	let last = try first + count otherwise panic("fuzz: a sample past the largest seed")
+	for seed in first upto last 'seeds'
+		seeds.push(seed)
+	end 'seeds'
+	return seeds
+end 'seedsFrom'
 
 test 'the services lane program passes the checker'
 	let home = checkoutHome()
@@ -54,14 +67,26 @@ test 'the services lane program passes the checker'
 	end 'refused'
 end 'the services lane program passes the checker'
 
-test 'a sample of the main generator programs is refused only for codes it tolerates'
-	requireSampleChecks(fuzzSampleOptions(false, concurrent: false), generator: "main generator", first: mainSampleFirst, count: mainSampleCount)
-end 'a sample of the main generator programs is refused only for codes it tolerates'
+test 'main generator programs with removed values are refused only by rules it aims at'
+	requireSampleChecks(fuzzSampleOptions(false, concurrent: false), generator: "main generator", seeds: mainRemovedSeeds)
+end 'main generator programs with removed values are refused only by rules it aims at'
+
+test 'main generator programs with counts are refused only by rules it aims at'
+	requireSampleChecks(fuzzSampleOptions(false, concurrent: false), generator: "main generator", seeds: mainCountSeeds)
+end 'main generator programs with counts are refused only by rules it aims at'
+
+test 'main generator programs with changed places are refused only by rules it aims at'
+	requireSampleChecks(fuzzSampleOptions(false, concurrent: false), generator: "main generator", seeds: mainChangedSeeds)
+end 'main generator programs with changed places are refused only by rules it aims at'
+
+test 'main generator programs with scopes and names are refused only by rules it aims at'
+	requireSampleChecks(fuzzSampleOptions(false, concurrent: false), generator: "main generator", seeds: mainScopeSeeds)
+end 'main generator programs with scopes and names are refused only by rules it aims at'
 
 test 'a sample of the proof generator programs passes the checker after the fix'
-	requireSampleChecks(fuzzSampleOptions(true, concurrent: false), generator: "proof generator", first: proofSampleFirst, count: proofSampleCount)
+	requireSampleChecks(fuzzSampleOptions(true, concurrent: false), generator: "proof generator", seeds: seedsFrom(proofSampleFirst, count: proofSampleCount))
 end 'a sample of the proof generator programs passes the checker after the fix'
 
 test 'a sample of the concurrency generator programs passes the checker'
-	requireSampleChecks(fuzzSampleOptions(false, concurrent: true), generator: "concurrency generator", first: concurrentSampleFirst, count: concurrentSampleCount)
+	requireSampleChecks(fuzzSampleOptions(false, concurrent: true), generator: "concurrency generator", seeds: seedsFrom(concurrentSampleFirst, count: concurrentSampleCount))
 end 'a sample of the concurrency generator programs passes the checker'
