@@ -105,9 +105,9 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   holds the one list of steps (docs/COMPILER.md, "Building on Linux" and "Building on macOS"). A step is added or changed there, never
   in a script.
 - **CI** (`.github/workflows/ci.yml`, docs/COMPILER.md, "Continuous integration") runs the Linux gate (as three jobs at once, `--part=main`,
-  `--part=fuzz` and `--part=cross` of `./tools/gate.sh check`) and the macOS gate (two jobs, `--part=main,fuzz` and `--part=cross`) and, natively on GitHub's
+  `--part=fuzz` and `--part=cross` of `./tools/gate.sh check`) and the macOS gate (two jobs, `--part=main` and `--part=fuzz,cross`) and, natively on GitHub's
   arm64 Linux runner, the `arm64-linux` lanes (`./tools/gate.sh suites <compiler>`) on every push; on GitHub's Windows runner, which has no
-  WSL distribution or Mac, it runs the lanes of x64 Windows alone (`.\tools\gate.ps1 check --host-only`, as two jobs at once, `--part=main,fuzz` and `--part=cross`).
+  WSL distribution or Mac, it runs the lanes of x64 Windows alone (`.\tools\gate.ps1 check --host-only`, as two jobs at once, `--part=main` and `--part=fuzz,cross`).
 - **A landing on `main` is `.\tools\gate.ps1 land`** (`./tools/gate.sh land`) (docs/COMPILER.md, "Tests"; `.claude/skills/land`): the focused gate on the branch, then
   a rebase and, when main gained more than rows of the self compile times, the focused gate again on the rebased tip, without the
   landing lock, then the lock on origin (the branch `land-lock`, so that agents on several machines push one at a time) and a

@@ -1,6 +1,6 @@
-# The gate on the hosts GitHub runs: x64 Linux runs `./tools/gate.sh check` in three parts at once and arm64 macOS in two, arm64 Linux, which
+# The gate on the hosts GitHub runs: x64 Linux runs `./tools/gate.sh check` in three parts at once and arm64 macOS in two (main, and fuzz with cross), arm64 Linux, which
 # has no seed, runs natively the lanes of a compiler that another job cross-built, and x64 Windows runs the lanes of its own target
-# in two parts (`gate check --host-only --part=...`: the runner has no WSL distribution or Mac, and the run names each step it leaves out)
+# in two parts the same way (`gate check --host-only --part=...`: the runner has no WSL distribution or Mac, and the run names each step it leaves out)
 # (docs/COMPILER.md, "Continuous integration"). Every job's tools/gate.ps1 or tools/gate.sh fetches the seed that tools/scripts/seed-tag pins
 # (tools/scripts/fetch-seed.sh, with the workflow's token) into .bootstrap/ before it builds anything.
 name: ci
@@ -141,11 +141,10 @@ jobs:
       - name: Lanes
         run: ./tools/gate.sh suites bin/maxon-arm64-linux
 
-  # The arm64 macOS gate is two jobs that run at once (it took 28 to 29 minutes in one, against its timeout of 30): the part main
-  # with the fuzz steps, and the part cross.
+  # The arm64 macOS gate is two jobs that run at once: the part main, and the parts fuzz and cross.
   macos-arm64:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
       # macOS gives a process the task of another (task_for_pid, which a test that samples its child asks for) only where
@@ -157,8 +156,8 @@ jobs:
           /usr/sbin/DevToolsSecurity -status
       - name: Archive tests
         run: bash tools/scripts/test-archive.sh
-      - name: Gate, the parts main and fuzz
-        run: ./tools/gate.sh check --part=main,fuzz
+      - name: Gate, the part main
+        run: ./tools/gate.sh check --part=main
       - *extension-role
       - *extension-node
       - *extension-suite
@@ -175,11 +174,11 @@ jobs:
         run: |
           sudo /usr/sbin/DevToolsSecurity -enable
           /usr/sbin/DevToolsSecurity -status
-      - name: Gate, the part cross
-        run: ./tools/gate.sh check --part=cross
+      - name: Gate, the parts fuzz and cross
+        run: ./tools/gate.sh check --part=fuzz,cross
 
-  # The x64 Windows gate is two jobs that run at once (it took 33 to 35 minutes in one): the part main with the fuzz steps, which
-  # also holds the proof that the compiler reproduces itself, and the part cross. Each has the runner's settings below.
+  # The x64 Windows gate is two jobs that run at once: the part main, which also holds the proof that the compiler reproduces
+  # itself, and the parts fuzz and cross. Each has the runner's settings below.
   windows-x64:
     runs-on: windows-latest
     timeout-minutes: 40
@@ -196,8 +195,8 @@ jobs:
         run: '& (.\tools\scripts\git-bash.ps1) tools/scripts/test-archive.sh'
       # The runner has no WSL or Mac, so the gate runs only the lanes of x64 Windows, names each step it leaves out and
       # still compiles for the other targets (tools/gate/suites, ownLanes).
-      - name: Gate, the parts main and fuzz
-        run: .\tools\gate.ps1 check --host-only --part=main,fuzz
+      - name: Gate, the part main
+        run: .\tools\gate.ps1 check --host-only --part=main
       - *extension-role
       - *extension-node
       - *extension-suite
@@ -211,9 +210,9 @@ jobs:
           git config --global core.autocrlf false
           git config --global core.longpaths true
       - uses: actions/checkout@v5
-      # The compiles for x64-linux, arm64-linux and arm64-macos.
-      - name: Gate, the part cross
-        run: .\tools\gate.ps1 check --host-only --part=cross
+      # The fuzz steps and the compiles for x64-linux, arm64-linux and arm64-macos.
+      - name: Gate, the parts fuzz and cross
+        run: .\tools\gate.ps1 check --host-only --part=fuzz,cross
 
   # The verdict of this attempt, as every workflow's job `verdict` reports it (tools/scripts/ci-verdict.sh; docs/COMPILER.md,
   # "Continuous integration"), and here also the commit status ci/main-verdict of the run's commit, which every reader of CI's
