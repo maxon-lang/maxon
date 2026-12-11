@@ -2228,6 +2228,12 @@ With `git` on `PATH`, it prints `true 0 true`.
 
 ### MxSubprocess
 
+`dumpGrace` asks a Maxon program for the dump of its runtime's state before the deadline ends it: with `within(ms)`, the
+deadline first sends the child SIGQUIT on Linux and macOS (to the child alone, not its group) or sets its event
+`Local\maxon-dump-<pid>` on Windows ([CLI reference](CLI_REFERENCE.md), exit codes), waits up to `ms` for it to exit, and
+then ends the tree as it would; the collected standard error holds the dump, and the run is still a `timeout`. A child that has
+exited by the deadline, and on Windows one that runs no Maxon scheduler, is not asked and gets no wait. `none` asks for no dump.
+
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `MxSubprocess.run(executable MxExecutable, arguments StringArray, workingDirectory WorkingDirectory = WorkingDirectory.inherit, deadline MxWaitDeadline = MxWaitDeadline.none)` | `MxCollectedOutput` | Inherit the environment, no stdin, collect stdout and stderr up to 16 MiB each, and wait for the child as `deadline` allows ([MxWaitDeadline](#mxwaitdeadline)). |
@@ -2306,6 +2312,7 @@ assign the fields you need, then run it.
 | `standardOutput` | `OutputDestination` | `collect` up to 16 MiB |
 | `standardError` | `OutputDestination` | `collect` up to 16 MiB |
 | `deadline` | [`MxWaitDeadline`](#mxwaitdeadline) | `none` |
+| `dumpGrace` | [`MxWaitDeadline`](#mxwaitdeadline) | `none` |
 | `platformOptions` | `PlatformOptions` | `PlatformOptions.defaults()` |
 
 | Method | Returns | Description |
@@ -2519,6 +2526,7 @@ request after request. A read or a wait parks the calling green thread, so its s
 | `closeStdin()` | — | — | Close the child's stdin so it sees end of input. Idempotent. |
 | `wait(deadline MxWaitDeadline = MxWaitDeadline.none)` | exit code | `MxSubprocessError` | Park the calling green thread until the child exits, or until `deadline` passes ([MxWaitDeadline](#mxwaitdeadline)): then it throws `timeout` and kills the child's whole process tree, or `treeNotEnded` when that tree cannot be fully ended. A child whose exit status went to another process throws `statusLost`, and a failed wait `ioFailed`. Both deadline errors carry empty output fields — a streaming child's bytes belong to the caller reading the streams. |
 | `endTree()` | `TreeEnd` | — | Ends the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and returns once every process it killed has ended, waiting at most five seconds for them. The child may already have exited: what it left running is the tree. The answer is `ended` when the tree is gone, `survived(osError)` when the child is gone but part of its tree could not be ended or had not ended within those five seconds (its code as `treeNotEnded`'s, [MxSubprocessError](#mxsubprocesserror)), and `unconfirmed(reason)` when the kill was refused and no wait saw the child end within those five seconds, or the handle is released. |
+| `setDumpGrace(grace MxWaitDeadline)` | — | — | Give the child the dump grace of `Configuration.dumpGrace`: from then on a `wait` deadline and `endTree()` first ask the child for the dump of its runtime's state and wait up to the grace for it to exit, so its dump reaches the standard error the caller reads. `none` asks for no dump. Nothing after `release()`. |
 | `release()` | — | — | Free the OS handle. Idempotent. Forgetting it leaks the handle and a process slot. A reader taken from the child throws `StreamError.closed` afterwards. |
 | `released` | field | — | Whether the handle has been released. |
 

@@ -545,6 +545,9 @@ keeps it ignored, and a program that never runs the scheduler keeps the system's
 Windows has no SIGQUIT: there another process asks for the dump by setting the named event `Local\maxon-dump-<pid>` (`<pid>` the
 program's process id in decimal), which the program makes as its scheduler starts and its monitor waits on beside its timer, and the
 dump, the same lines, follows as on Linux and macOS. Ctrl-C and Ctrl-Break stay the console's interrupt, which a program may watch.
+`maxon test`, `maxon corpus` and `maxon spec-test` ask a program for its dump when it outlives its deadline, and its `timed out`
+report carries the dump in the program's standard error; the library's `Configuration.dumpGrace` does the same for any program
+([STDLIB_REFERENCE](/docs/stdlib/io/#configuration)).
 
 ### Environment Variables
 

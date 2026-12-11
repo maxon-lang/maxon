@@ -502,12 +502,17 @@ public type Configuration
 	/// The kill-after deadline. What it kills is the child's whole process
 	/// TREE: a child that is a shell takes every process it started with it.
 	public var deadline as MxWaitDeadline
+	/// The dump grace of the deadline: when it is `within`, the deadline first asks the child for the dump of its
+	/// runtime's state (SIGQUIT to the child alone on Linux and macOS, its event `Local\maxon-dump-<pid>` on Windows) and
+	/// waits that long for it to exit before it ends the tree, so a Maxon program's dump is in the collected standard error.
+	/// The run is still a `timeout`. `none`, the default, asks for no dump.
+	public var dumpGrace as MxWaitDeadline
 	public var platformOptions as PlatformOptions
 
 	/// Build a Configuration with sensible defaults: empty argv, the given working directory, inherited
 	/// env, no stdin, both output streams collected up to 16 MiB, no timeout.
 	public static function create(executable MxExecutable, workingDirectory WorkingDirectory = WorkingDirectory.inherit) returns Configuration
-		return Configuration{executable: executable.clone(), arguments: StringArray.create(0), workingDirectory: workingDirectory.clone(), environment: Environment.inherit, standardInput: InputSource.none, standardOutput: OutputDestination.collect(defaultCaptureLimit), standardError: OutputDestination.collect(defaultCaptureLimit), deadline: MxWaitDeadline.none, platformOptions: PlatformOptions.defaults()}
+		return Configuration{executable: executable.clone(), arguments: StringArray.create(0), workingDirectory: workingDirectory.clone(), environment: Environment.inherit, standardInput: InputSource.none, standardOutput: OutputDestination.collect(defaultCaptureLimit), standardError: OutputDestination.collect(defaultCaptureLimit), deadline: MxWaitDeadline.none, dumpGrace: MxWaitDeadline.none, platformOptions: PlatformOptions.defaults()}
 	end 'create'
 
 	/// Run the configured subprocess and collect its output. Blocks the
@@ -554,6 +559,7 @@ public type MxSubprocess
 		let handle = __Builtins.subprocessSpawn(operands.argv.addressableBytes(), operands.argc, operands.workingDirectoryOperand(), operands.environment.block.addressableBytes(), operands.environment.source, stdinTriple.kind, stdinTriple.data.cstr(), stdoutTriple.kind, stdoutTriple.data.cstr(), stdoutTriple.limit, stderrTriple.kind, stderrTriple.data.cstr(), stderrTriple.limit, flags, stdinTriple.data.byteLength())
 		if handle == SpawnFailedAnswer then throw spawnFailure(operands.executablePath)
 		let pid = __Builtins.subprocessGetPid(handle)
+		__Builtins.subprocessDumpGrace(handle, runtimeWaitMs(config.dumpGrace))
 		let result = __Builtins.subprocessWaitCollect(handle, runtimeWaitMs(config.deadline))
 		let osError = process.lastOsErrorCode()
 		if result == WaitFailedAnswer 'waitFailed'
@@ -1202,6 +1208,13 @@ public type StreamingSubprocess is noncopyable
 		if rc == EndTreeSurvivedAnswer then return process.TreeEnd.survived(process.lastOsErrorCode())
 		panic("StreamingSubprocess.endTree: the runtime answered {rc}, which is none of {EndTreeEndedAnswer}, {EndTreeUnconfirmedAnswer} and {EndTreeSurvivedAnswer}")
 	end 'endTree'
+
+	/// Give the child the dump grace of `Configuration.dumpGrace`: from then on a `wait` deadline and `endTree` first ask the child
+	/// for the dump of its runtime's state and wait up to the grace for it to exit, so a Maxon program writes its dump to the
+	/// standard error the caller drains. `none` asks for no dump, as a child that was never given a grace.
+	public function setDumpGrace(grace MxWaitDeadline)
+		if not released then __Builtins.subprocessDumpGrace(try handle as FullRangeInt otherwise panic("out of range"), runtimeWaitMs(grace))
+	end 'setDumpGrace'
 
 	/// Ends the child alone, as `ProcessHandle.kill` ends any process, over the open process this child holds: the runtime's one
 	/// signal row, not a second path. The child is left for `wait` or `pollExit` to reap, and a child that ended and has not been

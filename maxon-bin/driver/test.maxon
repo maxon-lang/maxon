@@ -1369,7 +1369,8 @@ end 'StandardInput'
 // runExecutable runs the executable at exe with the arguments and the standard input, through the runner of its target, in
 // directory, or in the runner's working directory for inheritedDirectory, for no longer than deadlineMs. An environment of
 // assignments (NAME=VALUE), and a fed standard input, are given to the executable alone by envRunner, tools/envrun/; with
-// neither it inherits the runner's environment.
+// neither it inherits the runner's environment. The deadline asks the executable for the dump of its runtime's state first
+// (dumpGraceMs), so a program that hangs is reported with it.
 function runExecutable(exe String, runner TargetRunner, directory String, environment StringArray, envRunner String, arguments StringArray, input StandardInput, deadlineMs Count) returns ExecutableRun
 	let exePath = try FilePath.from(exe) otherwise return ExecutableRun.cannotStart("{exe} is not a path")
 	var started = runnerExecutable(runner, exe: exePath)
@@ -1380,15 +1381,19 @@ function runExecutable(exe String, runner TargetRunner, directory String, enviro
 		text(bytes) then text = bytes.clone()
 		fedAfter(anchor, fedLine) then feed = envRunnerFeed(anchor, fedLine: fedLine)
 	end 'input'
+	var dumpGrace = MxWaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
 	if environment.count() > 0 or feed.count() > 0 'envRunner'
 		let endsAtMs = try deadlineMs - envRunnerGraceMs otherwise return ExecutableRun.cannotStart("the deadline of {deadlineMs} ms is no longer than the {envRunnerGraceMs} ms by which tools/envrun/ ends the executable sooner")
 		startArguments = envRunnerArguments(environment, feed: feed, started: started, arguments: startArguments, endsAtMs: endsAtMs)
 		started = MxExecutable.name(envRunner.clone())
+		// The program's own parent, envrun, asks it for the dump; envrun itself is ended without one.
+		dumpGrace = MxWaitDeadline.none
 	end 'envRunner'
 	var config = Configuration.create(started, workingDirectory: startDirectory(directory, input: text))
 	config.arguments = startArguments
 	config.standardInput = InputSource.bytes(text) if directory == inheritedDirectory else InputSource.inherit
 	config.deadline = MxWaitDeadline.within(try deadlineMs as WaitDeadlineMs otherwise panic("test: a deadline of no time"))
+	config.dumpGrace = dumpGrace
 	try 'run'
 		return ExecutableRun.ran(config.run())
 	end 'run' otherwise (e) 'failed'
@@ -1411,14 +1416,27 @@ end 'runExecutable'
 // through runner, in the runner's working directory with no input, for no longer than deadlineMs. A program that does not
 // compile is a fault of the runner's, which panics naming it as what.
 function runSource(shared SharedRuntime, dir String, name String, source String, target ast.Target, runner TargetRunner, deadlineMs Count, what String) returns ExecutableRun
-	let path = project.joinPath(dir, name: "{name}{sourceExtension}")
-	let exe = project.joinPath(dir, name: "{name}{executableExtension(target)}")
-	try File.writeText(try FilePath.from(path) otherwise panic("test: {path} is not a path"), content: source) otherwise panic("test: cannot write {path}")
-	var errs = diag.ErrorList.create(0)
-	_ = compileForTest(shared, file: path, output: exe, inLibrary: false, verifies: false, preemptsFast: false, keepsIr: false, errs: errs)
-	if errs.count() > 0 then panic("test: {what} does not compile: {joinErrors(errs)}")
+	let exe = compileSource(shared, dir: dir, name: name, source: source, target: target, what: what)
 	return runExecutable(exe, runner: runner, directory: inheritedDirectory, environment: StringArray.create(0), envRunner: "", arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: deadlineMs)
 end 'runSource'
+
+// compileSource writes a program's source into the directory dir as name and compiles it on the shared runtime for target, giving
+// the executable's path; a program that does not compile is a fault of the runner's, which panics naming it as what.
+function compileSource(shared SharedRuntime, dir String, name String, source String, target ast.Target, what String) returns String
+	let path = project.joinPath(dir, name: "{name}{sourceExtension}")
+	try File.writeText(try FilePath.from(path) otherwise panic("test: {path} is not a path"), content: source) otherwise panic("test: cannot write {path}")
+	return compileFile(shared, file: path, dir: dir, name: name, target: target, what: what)
+end 'compileSource'
+
+// compileFile compiles a program's file on the shared runtime for target into the directory dir as name, giving the executable's
+// path; a program that does not compile is a fault of the runner's, which panics naming it as what.
+function compileFile(shared SharedRuntime, file String, dir String, name String, target ast.Target, what String) returns String
+	let exe = project.joinPath(dir, name: "{name}{executableExtension(target)}")
+	var errs = diag.ErrorList.create(0)
+	_ = compileForTest(shared, file: file, output: exe, inLibrary: false, verifies: false, preemptsFast: false, keepsIr: false, errs: errs)
+	if errs.count() > 0 then panic("test: {what} does not compile: {joinErrors(errs)}")
+	return exe
+end 'compileFile'
 
 // startDirectory is the working directory of a run in directory, or in the runner's for inheritedDirectory. A child that starts in
 // a directory inherits the runner's standard input, so it is given no input of its own.
