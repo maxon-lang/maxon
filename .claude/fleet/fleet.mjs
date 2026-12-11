@@ -461,7 +461,7 @@ const MS_PER_SECOND = 1000;
 const TOKEN_EXPIRY_MARGIN_SECONDS = 60;
 const HTTP_REJECTED = [401, 403];
 const CREDENTIALS_FILE = '.credentials.json';
-const WIDGET_PROVIDER = { claude: 'claude', gemini: 'gemini' };
+const ACCOUNT_PROVIDER = { claude: 'claude', gemini: 'gemini' };
 const USAGE_ACCOUNTS_CONFIG_KEY = 'maxon.fleetUsageAccounts';
 const DEFAULT_LOGIN_DIR = join(homedir(), '.claude');
 const REPOSITORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -627,7 +627,7 @@ function windowLimit(key, percent, resetsAt, active) {
   return { key, used: percent, resetsAt: Math.round(resetsAtMs / MS_PER_SECOND), active };
 }
 
-// The usage widget's `parse_usage`: `limits` where the response has them, the older named windows for what they do not list.
+// `limits` where the response has them, the older named windows for what they do not list.
 function usageLimits(body) {
   const listed = Array.isArray(body.limits) ? body.limits : [];
   if (!Array.isArray(body.limits) && !Object.keys(LEGACY_USAGE_WINDOWS).some(name => name in body)) {
@@ -677,21 +677,21 @@ function expandPath(text) {
   return text.replace(/^~(?=$|[\\/])/, homedir()).replace(/%([^%]+)%/g, (whole, name) => process.env[name] ?? whole);
 }
 
-// The accounts are the usage widget's own list, plus this machine's default login.
+// The accounts file names logins, so it lives outside the repository, on the polling machine only.
 function pollTargets(options) {
   const file = options.accounts ?? globalGitConfig(USAGE_ACCOUNTS_CONFIG_KEY);
-  if (!file) fail(`\`poll\` needs the usage widget's accounts file: pass --accounts <path>, or run \`git config --global ${USAGE_ACCOUNTS_CONFIG_KEY} <path to the usage widget's accounts.json>\``);
-  if (!existsSync(file)) fail(`the usage widget's account list ${file} does not exist; \`poll\` reads its accounts from it`);
+  if (!file) fail(`\`poll\` needs the fleet's accounts file: pass --accounts <path>, or run \`git config --global ${USAGE_ACCOUNTS_CONFIG_KEY} <path>\` (a JSON file outside the repository: {"accounts": [{"name", "config_dir"} or {"name", "provider": "${ACCOUNT_PROVIDER.gemini}", "gemini_dir"?}]})`);
+  if (!existsSync(file)) fail(`the fleet's accounts file ${file} does not exist; \`poll\` reads its accounts from it`);
 
   const listed = JSON.parse(readFileSync(file, 'utf8')).accounts;
   if (!Array.isArray(listed)) fail(`${file} has no "accounts" list`);
 
   const targets = [{ title: 'the default login', dir: DEFAULT_LOGIN_DIR }];
   for (const entry of listed) {
-    const kind = entry.provider ?? WIDGET_PROVIDER.claude;
-    if (kind === WIDGET_PROVIDER.gemini) targets.push({ title: entry.name, geminiDir: entry.gemini_dir && expandPath(entry.gemini_dir) });
-    else if (kind === WIDGET_PROVIDER.claude && entry.config_dir) targets.push({ title: entry.name, dir: expandPath(entry.config_dir) });
-    else fail(`${file}: the account ${entry.name} has neither a config_dir nor provider "${WIDGET_PROVIDER.gemini}"`);
+    const kind = entry.provider ?? ACCOUNT_PROVIDER.claude;
+    if (kind === ACCOUNT_PROVIDER.gemini) targets.push({ title: entry.name, geminiDir: entry.gemini_dir && expandPath(entry.gemini_dir) });
+    else if (kind === ACCOUNT_PROVIDER.claude && entry.config_dir) targets.push({ title: entry.name, dir: expandPath(entry.config_dir) });
+    else fail(`${file}: the account ${entry.name} has neither a config_dir nor provider "${ACCOUNT_PROVIDER.gemini}"`);
   }
 
   const seen = new Set();

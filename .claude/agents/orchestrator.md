@@ -139,14 +139,15 @@ on the other account. Your fleet id is `orchestrator`.
   --seconds <working seconds>` — records one landing gate's working time, waiting for locks excluded.
 - `… poll [--dry-run]` — reads every account's usage with no session needed, and records it as that account's
   `fleet-usage:<account>` comment on the fleet issue (`--dry-run` prints it instead). The accounts are the
-  usage widget's list (its `accounts.json`, named by `git config --global maxon.fleetUsageAccounts <path>` or
-  by `--accounts <path>`; one Claude Code config directory each, and Gemini through `agy usage --json`) and
+  fleet's accounts file, a JSON file kept outside the repository on the polling machine (named by
+  `git config --global maxon.fleetUsageAccounts <path>` or by `--accounts <path>`; `{"accounts": [...]}`, each
+  entry a `name` with a Claude Code `config_dir`, or `"provider": "gemini"` read through `agy usage --json`), and
   this machine's default login. It reads each login's OAuth access token
   from its `.credentials.json` and asks `GET /api/oauth/usage`. An expired token it refreshes itself, under a
   lock file beside the credentials: it re-reads them inside the lock (Claude Code may have rotated them), never
   resends a refresh token the server refused (it keeps that token's digest beside the credentials), and merges
-  the answer into the file as it is at the write. Refresh tokens are single-use, so nothing else may refresh
-  these logins: the usage widget stays off. An account it cannot read is named on stderr with its fix and the
+  the answer into the file as it is at the write. Refresh tokens are single-use, so no other tool may refresh
+  these logins. An account it cannot read is named on stderr with its fix and the
   command exits 1. Only one machine runs it: `… install-poller [--dry-run]` registers the Task Scheduler entry that runs it every 10 minutes while
   the user is logged on (running it again re-points the entry at the current checkout).
 
