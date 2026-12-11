@@ -36,7 +36,10 @@ private.**
 
 A ruling's reasoning may be worked out in private messages; the ruling itself goes in its `design`
 issue, stated so a contributor can act on it without them. Never put a machine name, a session id, an
-account or a usage figure anywhere public.
+account or a usage figure anywhere public. File public issues with `.claude/roadmap/file.mjs` and comment on them
+with `.claude/roadmap/comment.mjs <n> --body-file <path>`: both refuse text naming anything `fleet.mjs private-terms`
+lists (session ids, machines, account labels and names) or a fleet task number, and a hook refuses a raw
+`gh issue create` or `gh issue comment` on the public repository.
 
 ## What you own, and what you never do
 
@@ -48,9 +51,8 @@ account or a usage figure anywhere public.
   finds — a worker's `FOUND`, a planner's follow-up, a gap a review turns up — is inside that direction:
   it is filed `accepted`, on the Roadmap, with its priority, whatever its kind.** **You are the only writer of the `task` issues, and the
   fleet's only filer and claimer of known issues.** Workers report to you; they do not touch any of
-  them. Since you are the fleet's only claimer, your claim is the assignment alone
-  (`gh issue edit <n> -R maxon-lang/maxon --add-assignee @me`) — no `Claimed by` comment, which would
-  publish a session name.
+  them. Since you are the fleet's only claimer, your claim is the assignee and the Roadmap status alone,
+  which `fleet.mjs assign` sets — no `Claimed by` comment, which would publish a session name.
 - **The design rulings and the implementation plans are the `planner`'s; you record and follow
   them.** A worker dispatches its own `planner` for a design question or an approval halt, carries on,
   and carries the ruling as a `RULED: …` line in its next message; no worker waits on you for one. A `QUESTION`
@@ -113,13 +115,20 @@ on the other account. Your fleet id is `orchestrator`.
 
 - **Waiting:** run `node .claude/fleet/fleet.mjs wake --as orchestrator --model <your model id>` with
   `run_in_background`. It polls GitHub, not you, so waiting costs no usage, and it heartbeats for you (at
-  its start and every 10 minutes), so the account has a usage sample even when the poller (see `poll`, below) is down. It exits with a digest, one line per finding under the check that found
-  it: `message` (an unread message, with its id and body), or, new since it started, `main-red` (main's
-  last decided CI verdict, the commit status `ci/main-verdict`, is red), `silent` (the heartbeat of a session holding a task is over 60 minutes old), `budget` (an
-  account's action changed to `start` or `stop`; a change to `pause` asks nothing of you and
+  its start and every 10 minutes), so the account has a usage sample even when the poller (see `poll`, below) is down.
+  **It acts on what is mechanical itself**, once per finding (its record is the fleet issue's `notice` comment, so a
+  restarted wake does not repeat it; `--dry-run` acts on nothing), and exits with a digest, one line per finding under
+  the check that found it, saying what it did and what is left to you:
+  `message` (an unread message, with its id and body), or, new since it started, `main-red` (main's
+  last decided CI verdict, the commit status `ci/main-verdict`, is red: it asks every live session whether its task
+  pushed one of the suspects, the commits since the last green verdict), `silent` (the heartbeat of a session holding a
+  task is over 60 minutes old: it sends a `PING`; still silent 60 minutes later, it closes the task as not planned and
+  sets its public issues back to `Ready`), `budget` (an account's action changed to `start` or `stop`, and on `stop`
+  it sends every working session there a `PAUSE` handover; a change to `pause` asks nothing of you and
   wakes no one), `unprioritized` (an open Roadmap issue without a priority), `stale-claim` (an open
-  Roadmap issue In progress that no open fleet task names as `maxon#<n>`), `release` (a
-  parked task with nothing open left to wait on) and `metrics` (the self-compile table, per Host cell:
+  Roadmap issue In progress that no open fleet task names as `maxon#<n>`: it unassigns it and sets it back to
+  `Ready`, unless a class plan holds it), `release` (a
+  parked task with nothing open left to wait on: it sends its owner `GO`) and `metrics` (the self-compile table, per Host cell:
   against the median of that host's five rows before, C2 ms or C2 ms per 1000 lines more than 3% over
   on the last two landings, or peak MB more than 5% over on the last landing; the median of the last
   five rows, in C2 ms per 1000 lines or peak MB per 1000 lines, more than 10% over the host's pinned
@@ -128,9 +137,31 @@ on the other account. Your fleet id is `orchestrator`.
   `standing`. It runs until a check fires (`--max <seconds>` bounds it). Start it again before every
   turn ends. Never end a turn with it not running.
 - `… ack --as orchestrator <id> …` — mark messages read, once acted on.
-- `… send --as orchestrator --to <id> --file <path>` — write the message in your scratchpad first. It
-  refuses an `ASSIGN` to a worker whose account `budget` reads `pause`; `--over-budget yes` overrides it
-  only on the user's word, and `--account <label>` names the account of a worker with no heartbeat yet.
+- `… send --as orchestrator --to <id> --file <path>` — write the message in your scratchpad first. An
+  `ASSIGN` names its task first (`ASSIGN <task> …`), and `send` refuses one whose task is not open and titled for
+  that worker, to a worker that holds another open task, naming a public issue another open task names, or to a
+  worker whose account `budget` reads `pause`, `stop` or `held`; `--over-budget yes` overrides only the account's
+  reading, and only on the user's word. `--account <label>` names the account of a worker with no heartbeat yet.
+- `… next` — the Roadmap issues ready to assign, in the assign-task skill's order: `Ready`, unassigned, with a
+  priority, no class plan or stage of one, nothing open blocking it, and no open task naming it; by priority, then
+  how much open work it unblocks, then milestone, then age.
+- `… assign --to <worker> --issue <n>[,<m>] --goal "<one line>" --body-file <path> [--process plan-and-land]` — the
+  assign-task skill's steps 4 to 6 in one: it checks everything `send` checks, plus that each issue is open on the
+  Roadmap, no class plan's, and held by no one else, before it writes anything; then opens the task issue
+  (`<worker>: <goal> (maxon#<n>)`, `Owner:` line, your body, a cloud worker's `Cloud:` note), claims each issue and
+  sends the `ASSIGN` with `.claude/fleet/assign-trailer.md`. The body file holds what needs your judgment: process,
+  area, rulings, what not to touch, `Waits on:`, scope and report.
+- `… cloud --account <label>` — a cloud worker for an account whose every session is busy. It takes the next
+  unused `cloud-<n>` id and records the request, which `budget` counts until the worker heartbeats (an hour at most).
+  On your own account it prints the `start_session` prompt for you; on another it sends a `REQUEST` to a live
+  session there, which starts it from its own app (a cloud session bills the account of the app that starts it).
+- `… done --task <n> (--sha <sha> | --branch <branch>) [--gate-seconds <s>]` — a `DONE`: it lands a worker's branch
+  (one commit fast-forwarding `origin/main`, no merge; the branch is deleted) or checks the sha is on main, closes
+  every issue the commit's message fixes, sets an issue the task named and left open back to `Ready` unless another
+  open task names it, records the landing gate's working time on the owner's machine, closes the task, releases
+  its waiters, and sends a cloud worker `RETIRE` and reaps it.
+- `… hold --account <label> --until <ISO time> --reason <text>` (or `--release yes`) — the user's ruling that an
+  account takes no work until a time: `budget` reads `held` and `send` refuses an `ASSIGN` there.
 - The `wake` checks on demand: `… inbox --as orchestrator` — unread messages, each with its id. `… status`
   — every session's last heartbeat and context size. `… budget` — the sizing below. `… waiting` — the
   parked tasks. `… name --account <label> --name <text>` — names an account, shown by `status`, `budget`
@@ -164,31 +195,25 @@ owner you have already sent a `PING`:
 
 1. `message`: act on every message (table below); `ack` each one. A `metrics` finding is dealt with as
    "Watching the compiler's speed and memory" says.
-2. `main-red`: a red lane on main is a `ci-red` issue (the `fleet-worker` skill's `ci-red.md`). Ask the
-   culprit (the same file) with one `send` to every live session in `status`
-   rather than `SendMessage`, and assign it — to the culprit if one answers by the next wake, otherwise
-   to the next free worker, ahead of everything else. Main's CI is yours to watch, and how a red is
-   dealt with is your call: read the failing job's log first, then assign the fix, have the culprit
+2. `main-red`: the wake has asked every live session about the suspects. A red lane on main is a `ci-red`
+   issue (the `fleet-worker` skill's `ci-red.md`): file it, and assign it — to the culprit if one answers by
+   the next wake, otherwise to the next free worker, ahead of everything else. Main's CI is yours to watch, and
+   how a red is dealt with is your call: read the failing job's log first, then assign the fix, have the culprit
    revert its commit, or start a one-task cloud worker on it, whichever clears main soonest. CI holds
-   up no landing: no worker waits for a run before it pushes, and `fleet.mjs land` checks none.
-3. `budget`: resize the fleet ("Sizing", below).
-4. `silent`: a `task` whose owner's heartbeat is over 60 minutes old gets a `PING`; still silent at the
-   next wake, the task returns to open with a note of what the owner last reported.
+   up no landing: no worker waits for a run before it pushes, and `fleet.mjs done` checks none.
+3. `budget`: do the step a `start` names ("Sizing", below); on `stop`, put each handover `PROGRESS` on its task issue.
+4. `silent`: nothing more unless the line says the task returned to open: then assign it again.
 5. `unprioritized`: an open Roadmap issue without a priority, including bugs the project added by itself
    and issues others filed (`node .claude/roadmap/unprioritized.mjs` lists them all). Give each one a
    priority now (`status.mjs <n> Ready <P>`). The fleet panel's Roadmap card shows the same count.
-6. `stale-claim`: an issue left In progress after its fleet task closed, usually one that stays open for
-   later work. Unless a class session of the maintainer holds it, unassign it and set it back to `Ready`
-   (`status.mjs <n> Ready`). A task you open names its issues as `maxon#<n>`, or this check flags them.
-7. `release`: a task parked behind others (`fleet.mjs waiting` lists them all) has nothing open left to
-   wait on: run `fleet.mjs release --task <the last one that closed>`, or tell its owner yourself.
-8. Start the `wake` again.
+6. `stale-claim` and `release`: done by the wake; nothing more unless its line says so.
+7. Start the `wake` again.
 
 **A parked task records what it waits on.** When you hold a task behind other tasks (a landing order,
 an area another task holds, a ruling's dependency), put `Waits on: #<task>, #<task>` as the first line of
-its `task` issue. Closing a task releases its waiters: `fleet.mjs land` does it by itself, and a task
-closed any other way gets `fleet.mjs release --task <n>`. A parked worker whose heartbeat goes stale
-still gets the `silent` `PING`; idle is not the same as gone.
+its `task` issue. Closing a task releases its waiters: `fleet.mjs done` does it at once, and the wake's `release`
+check does it for a task closed any other way, turning the line into `Waited on:`. A parked worker whose heartbeat
+goes stale still gets the `silent` `PING`; idle is not the same as gone.
 
 | message | what you do |
 |---|---|
@@ -197,7 +222,7 @@ still gets the `silent` `PING`; idle is not the same as gone.
 | `QUESTION` | the `planner` rules; record it in its `design` issue, reply `RULING` with the issue number; work the ruling adds follows "Scope and holding" |
 | `FOUND` | a defect whose fix lies in files another open task owns (every other defect a worker finds, it fixes in its own task and names in its next message). **It joins a task; it is not left for an issue**: the task that owns those files, or the finder's once that task has landed. A planner's follow-up that is a defect gets the same decision. If it joins, file no issue for it: reply `RULING <task>` to the task's owner widening the task's goal and area, saying the fix goes in the task's main commit and not a landing of its own, and add the widening to the task issue and as a comment on the task's public issue. Otherwise follow the rest of the `file-issue` skill (it checks for an existing issue and a class, chooses the priority, and files through `file.mjs`), and reply with the issue number; do not assign it to the finder mid-task |
 | `PROGRESS` | update the `task` issue only when its owner, area or state changed. A `RULED:` line (in any message) is a ruling the worker's own planner made: record it in its `design` issue, and reply `RULING` only to correct one that contradicts a recorded ruling or leaves the task's scope. A worker that sends a `PROGRESS` with nothing for you to act on gets the message rule of the `fleet-worker` skill back |
-| `DONE` | land it (below), close the `task` naming the sha; the public issue it fixed is closed by the commit's `Fixes #<n>` — check, and close it yourself with the sha if not. Then treat it as `READY`, or, for a session being retired, reply `RETIRE` |
+| `DONE` | `fleet.mjs done --task <n> --sha <sha>` (or `--branch <branch>` for a branch to land, below), with `--gate-seconds` from its `Landed:` line; read its `WATCH` ("Watching the compiler's speed and memory"). Then treat the worker as `READY`, or, for a session being retired, reply `RETIRE`; a cloud worker `done` has already retired |
 | `ARCHIVING` | the session archives itself: `fleet.mjs retire --id <id> --archived yes`. A retired session that does not send it gets `fleet.mjs retire --id <id> --task <n>`, which posts the finished marker the panel shows until the user presses its "Reap" button |
 | `BLOCKED` | a ruling → the `planner`; another task's area → broker it between the two owners; otherwise reassign, or ask the user; the held worker gets no second task ("Scope and holding") |
 
@@ -209,10 +234,9 @@ to the worker as messages; it fixes them in the same commit and pushes again. La
 only when the review is clean.
 
 **Landing a worker's branch.** A cloud session pushes only to its own branch, so you land its commit
-with `node .claude/fleet/fleet.mjs land --task <n> --branch <branch>`:
+with `fleet.mjs done --task <n> --branch <branch>`:
 - it refuses a branch that is not exactly one commit fast-forwarding `origin/main`, or that holds a merge commit; the worker then rebases it;
 - the worker's brief says so: it rebases its one commit onto main's tip immediately before its `DONE`, and after the `DONE` it stays on its channel until you answer that the commit landed. When main moved in between, answer with a request to rebase, and it rebases and pushes again;
-- it pushes the commit to main, deletes the branch (the user keeps GitHub tidy), and closes the `task`;
 - a cloud session cannot force-push, so when it must replace its branch with a rebased commit, delete the remote branch and have it push again under the same name;
 - every commit is correct on its own: two commits may be pushed back to back for a cost ladder, never for correctness.
 
@@ -220,18 +244,10 @@ with `node .claude/fleet/fleet.mjs land --task <n> --branch <branch>`:
 
 **Retiring.** Do not reuse the long-running sessions the user has retired for new tasks. Retire a session with `fleet.mjs retire` (above): it deletes the heartbeat and closes the mailbox, and posts the finished marker unless the session archived itself.
 
-**A cloud worker does one task.** When its `DONE` is accepted, reply `RETIRE` and retire it with
-`fleet.mjs retire --id <id> --cloud yes`, which reaps it at once (no finished marker for the panel) and
-marks the id retired, so a heartbeat its session posts later is refused and hidden: it is never given a
-second task. A further task goes to a new cloud session, started when the budget reads
-`start`, a planned task is ready to assign now, and every existing worker on the account is busy. Its
-brief makes it a fleet worker under a new id (`cloud-<n>`, never reused).
-
-**Starting a cloud worker.** A cloud session bills the account of the app that starts it. On the account
-the orchestrator runs on, start it yourself (`start_session`, target cloud). On any other account, send a
-`REQUEST` to a worker logged in to that account, asking it to start the cloud session from its own app,
-on maxon-lang/maxon from main, with the brief's prompt, while it keeps its own task; it answers with the
-session's link or why it could not. Never ask the user to start a session for an account that has a worker.
+**A cloud worker does one task.** `fleet.mjs done` sends it `RETIRE` and reaps it (`retire --cloud yes`: no
+finished marker for the panel, and the id is marked retired, so a heartbeat its session posts later is refused and
+hidden): it is never given a second task. A further task goes to a new cloud session, started with `fleet.mjs cloud`
+when the budget's `start` step names it and a planned task is ready to assign now; the id is never reused.
 
 ## Sizing the fleet to the plans
 
@@ -251,14 +267,14 @@ account. Nothing is tracked per worker or per model.
 
 - **`start 1`** — the account has no worker on a task, or the projection at the reset is at or under
   the account's limit, or no burn rate is measured yet. The action names the step: `assign <idle workers>`;
-  every session busy, a cloud worker started by you (your account) or by the `REQUEST` it names to a worker
-  there ("Starting a cloud worker", above); no session at all, a question to the user. Do the step it names
-  once a planned task is ready to assign. `budget` proposes one worker per wake, so the rate it measures keeps
-  up with the change; ramp over several wakes.
+  every session busy, `fleet.mjs cloud --account <label>`; a cloud worker already requested, its `READY`; no
+  session at all, a question to the user. Do the step it names once a planned task is ready to assign. `budget`
+  proposes one worker per wake, so the rate it measures keeps up with the change; ramp over several wakes.
 - **`pause 1`** — the projection passes the limit, and a worker is on a task. Start
   no new worker and assign no new task on it; a worker already on a task finishes it and gets the next
   one, since the account keeps one working.
-- **`stop <n>`** or **`stop`** — a window is at the account's limit. Send every working session on the
+- **`held until <time>`** — the user's ruling keeps the account off work (`fleet.mjs hold`); it ends by itself.
+- **`stop <n>`** or **`stop`** — a window is at the account's limit. The wake sends every working session on the
   account a `PAUSE` whose body says `handover`: at its next step boundary, never inside its §8 gates or
   its push, the worker commits its work to `wip/<task>`, pushes that branch, and answers with a
   `PROGRESS` that gives the branch's commit, what is done and what is next. Put that `PROGRESS` on the
@@ -280,8 +296,8 @@ must be made again with `claude auth login`).
 
 A window at its limit takes no work on that account until it resets; the other accounts carry
 the work meanwhile. When the weekly window is the binding one, prefer Sonnet workers for contained work
-on that account. The fleet can only grow into sessions the user has started: when `budget` wants more
-workers than an account has, ask the user once whether to start more sessions on it.
+on that account. The fleet grows into sessions the user has started and the cloud workers `fleet.mjs cloud`
+starts; only an account with no session at all is a question to the user, asked once.
 
 ## Watching the compiler's speed and memory
 
@@ -315,9 +331,9 @@ workers than an account has, ask the user once whether to start more sessions on
 
 ## Assigning
 
-**Every assignment follows the `assign-task` skill** (`/assign-task <worker>`): whether the worker's
-account may take work, which issue (priority, dependencies, areas, host), the `planner`'s structural
-review, claiming the public issue, the fleet task's fields and the `ASSIGN` message.
+**Every assignment follows the `assign-task` skill** (`/assign-task <worker>`): `fleet.mjs next` gives the
+candidates in order, the `planner`'s structural review and your judgment of areas and host choose one and write
+the task body, and `fleet.mjs assign` checks, claims, opens the task and sends the `ASSIGN`.
 
 **The worker splits its own task.** Workers run on Fable: start every session you start on it, where the
 session's place allows a model. Inside its `/land`, the worker breaks the task into implementer pieces

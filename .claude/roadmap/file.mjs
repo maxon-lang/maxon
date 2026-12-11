@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { REPEAT, gh } from '../lib/gh.mjs';
+import { requirePublicText } from './public-text.mjs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -34,6 +36,8 @@ const accepted = options.label.includes(ACCEPTED_LABEL);
 const onRoadmap = accepted && options.label.some(label => ROADMAP_LABELS.includes(label));
 if (onRoadmap && !PRIORITIES.includes(options.priority)) fail(`an accepted ${options.label.filter(label => ROADMAP_LABELS.includes(label)).join('/')} goes on the Roadmap and needs --priority (${PRIORITIES.join(', ')}); follow the file-issue skill`);
 if (!onRoadmap && options.priority) fail('only an accepted bug or design goes on the Roadmap with a priority; other issues land on the Backlog, and moving one to the Roadmap is the maintainer\'s decision');
+
+requirePublicText(`${options.title}\n${readFileSync(options['body-file'], 'utf8')}`, fail);
 
 const args = ['issue', 'create', '-R', REPO, '--title', options.title, '--body-file', options['body-file']];
 for (const label of options.label) args.push('--label', label);

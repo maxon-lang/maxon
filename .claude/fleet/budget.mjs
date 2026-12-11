@@ -12,6 +12,9 @@ export const SAME_WINDOW_TOLERANCE_SECONDS = 120;
 export const SCOPE_SEPARATOR = ':';
 export const PAUSE_ACTION = 'pause';
 export const STOP_ACTION = 'stop';
+export const HELD_ACTION = 'held';
+// A cloud session sends READY within minutes of its start; a request older than this has failed, and the step asks again.
+const CLOUD_REQUEST_MINUTES = 60;
 export const PACE = { start: 'start', pause: 'pause' };
 export const ORCHESTRATOR_ID = 'orchestrator';
 export const STATE = { working: 'working', idle: 'idle', paused: 'paused' };
@@ -65,15 +68,12 @@ function paceAction(pace, working, spent) {
 }
 
 // A `start` names who takes the task, so the step never rests on the orchestrator remembering it: an idle session there,
-// else a cloud worker, which bills the account of the app that starts it — the orchestrator's own app on its account, a
-// busy worker's app on any other.
-function startStep(acct, workers, orchestratorAccount) {
+// else a cloud worker (`fleet.mjs cloud`, which knows who can start one on the account), else the user.
+function startStep(acct, workers, requested, orchestratorAccount) {
   const idle = workers.filter(row => row.state !== STATE.working).map(row => row.id).sort();
-  if (idle.length > 0) return `assign ${idle.join(' or ')}`;
-  if (acct === orchestratorAccount) return 'every session is busy: start a cloud worker yourself (start_session, target cloud)';
-
-  const busy = workers.map(row => row.id).sort();
-  if (busy.length > 0) return `every session is busy: send ${busy[0]} a REQUEST to start a cloud worker on this account from its app`;
+  if (idle.length > 0) return `assign ${idle.join(' or ')} (fleet.mjs next, then fleet.mjs assign)`;
+  if (requested.length > 0) return `cloud worker ${requested.join(', ')} requested: assign it on its READY`;
+  if (workers.length > 0 || acct === orchestratorAccount) return `every session is busy: once a planned task is ready, run fleet.mjs cloud --account ${acct}`;
   return 'no session runs on this account: ask the user to start one';
 }
 
@@ -84,7 +84,9 @@ function slowest(paces) {
 // `heartbeats` are the heartbeat rows; `histories` and `usages` are `{ key: account, data }` entries as `fleet.mjs` reads them
 // from the fleet issue; `names` maps an account to its name. Returns the plan, one row per account, and the histories whose
 // stored comment now differs, for the caller to write if it may. Nothing passed in is modified.
-export function planBudget({ heartbeats, histories, usages, names, now }) {
+// `holds` are the user's rulings that keep an account off work until a time, and `clouds` the cloud workers requested and not
+// yet heard from, both `{ key, data }` entries; the fleet panel passes neither.
+export function planBudget({ heartbeats, histories, usages, names, now, holds = [], clouds = [] }) {
   const ageMinutes = at => (now - at) / SECONDS_PER_MINUTE;
   const live = heartbeats.filter(row => ageMinutes(row.at) < LIVE_HEARTBEAT_MINUTES);
   const heard = heartbeats.flatMap(row => row.usage ? [row.account, usageAccount(row)] : [row.account]);
@@ -136,11 +138,16 @@ export function planBudget({ heartbeats, histories, usages, names, now }) {
       };
     });
 
-    const paced = !sample ? 'hold (no usage sample)'
-      : windows.length === 0 ? 'hold (no open account-wide window)'
-        : paceAction(slowest(windows.map(window => window.pace)), working, windows.some(window => window.used >= limit));
+    const held = holds.find(entry => entry.key === acct && entry.data.until > now)?.data;
+    const requested = clouds
+      .filter(entry => entry.data.account === acct && ageMinutes(entry.data.at) < CLOUD_REQUEST_MINUTES && !heartbeats.some(row => row.id === entry.key))
+      .map(entry => entry.key);
+    const paced = held ? `${HELD_ACTION} until ${new Date(held.until * 1000).toISOString()} (the user's ruling: ${held.reason})`
+      : !sample ? 'hold (no usage sample)'
+        : windows.length === 0 ? 'hold (no open account-wide window)'
+          : paceAction(slowest(windows.map(window => window.pace)), working, windows.some(window => window.used >= limit));
     const sampleAgeMinutes = sample ? Math.round(ageMinutes(sample.at)) : null;
-    const stepped = paced.startsWith(PACE.start) ? `${paced}: ${startStep(acct, workers, orchestratorAccount)}` : paced;
+    const stepped = paced.startsWith(PACE.start) ? `${paced}: ${startStep(acct, workers, requested, orchestratorAccount)}` : paced;
     const action = sample && !liveSample ? `${stepped} (last sample ${sampleAgeMinutes} min old)` : stepped;
 
     plan.push({ account: acct, name: names.get(acct) ?? null, working, available, limit, pace: paced, action, hasLiveSample: Boolean(liveSample), sampleSource: liveSample?.source ?? null, sampleAgeMinutes, windows, scoped });

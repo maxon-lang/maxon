@@ -5,9 +5,9 @@ import { createHash } from 'node:crypto';
 import { homedir, hostname } from 'node:os';
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { inProgressIssues, unprioritizedIssues } from '../roadmap/items.mjs';
+import { STATUS, claimedIssues, assignableIssues, isClassWork, roadmapIssue, unprioritizedIssues } from '../roadmap/items.mjs';
 import { REPEAT, GhError, gh, api, runGh, ghOutcome, sleep } from '../lib/gh.mjs';
-import { LIVE_HEARTBEAT_MINUTES, SCOPE_SEPARATOR, PAUSE_ACTION, STOP_ACTION, PACE, STATE, POLL_INTERVAL_MINUTES, planBudget } from './budget.mjs';
+import { LIVE_HEARTBEAT_MINUTES, SCOPE_SEPARATOR, PAUSE_ACTION, STOP_ACTION, HELD_ACTION, ORCHESTRATOR_ID, PACE, STATE, POLL_INTERVAL_MINUTES, planBudget } from './budget.mjs';
 
 const SESSION_KEY = 'session';
 const STATUS_LINE_LIMIT_KINDS = { five_hour: SESSION_KEY, seven_day: 'weekly_all' };
@@ -274,7 +274,7 @@ function readFleet() {
   const names = new Map(pick(ACCOUNT_NAME_KIND).map(entry => [entry.key, entry.data.name]));
   const retired = new Set(pick(RETIRED_KIND).map(entry => entry.key));
   const beats = pick('heartbeat');
-  return { issue, finished: pick(FINISHED_KIND), retired, heartbeats: beats.filter(entry => !retired.has(entry.key)), retiredBeats: beats.filter(entry => retired.has(entry.key)), histories: pick('history'), baselines: pick(BASELINE_KIND), gates: pick(GATE_KIND), usages: pick(USAGE_KIND), names };
+  return { issue, finished: pick(FINISHED_KIND), retired, heartbeats: beats.filter(entry => !retired.has(entry.key)), retiredBeats: beats.filter(entry => retired.has(entry.key)), histories: pick('history'), baselines: pick(BASELINE_KIND), gates: pick(GATE_KIND), usages: pick(USAGE_KIND), holds: pick(HOLD_KIND), clouds: pick(CLOUD_KIND), notices: pick(NOTICE_KIND), names };
 }
 
 function configDir() {
@@ -776,17 +776,18 @@ const ASSIGN_KIND = 'ASSIGN';
 const OVER_BUDGET_OPTION = 'over-budget';
 const OVER_BUDGET_CONSENT = 'yes';
 
-function recipient(to, options) {
+// A requested cloud worker has no heartbeat before its first ASSIGN, and bills the account its request recorded.
+function recipient(to, options, fleet = readFleet()) {
   if (options.account !== undefined && !ACCOUNT_LABEL_PATTERN.test(options.account)) fail(`the account label must be ${ACCOUNT_LABEL_LENGTH} lowercase hex digits`);
-  const beat = readFleet().heartbeats.find(entry => entry.key === to)?.data;
-  if (options.account === undefined && !beat) fail(`${to} has no heartbeat, so its account's budget is unknown; pass --account <label> for the account it will run on`);
-  return options.account ?? beat.account;
+  const known = fleet.heartbeats.find(entry => entry.key === to)?.data.account ?? fleet.clouds.find(entry => entry.key === to)?.data.account;
+  if (options.account === undefined && !known) fail(`${to} has no heartbeat, so its account's budget is unknown; pass --account <label> for the account it will run on`);
+  return options.account ?? known;
 }
 
 function requireBudgetRoom(to, options) {
   const acct = recipient(to, options);
   const entry = budgetPlan().find(row => row.account === acct);
-  if (!entry || !(entry.action.startsWith(PAUSE_ACTION) || entry.action.startsWith(STOP_ACTION))) return;
+  if (!entry || ![PAUSE_ACTION, STOP_ACTION, HELD_ACTION].some(action => entry.action.startsWith(action))) return;
 
   const reason = `account ${acct} reads "${entry.action}"`;
   if (options[OVER_BUDGET_OPTION] === OVER_BUDGET_CONSENT) {
@@ -797,14 +798,226 @@ function requireBudgetRoom(to, options) {
   fail(`refusing ASSIGN to ${to}: ${reason} (${windows}). Such an account takes no new task; reply PAUSE instead. Only on the user's explicit word, pass --${OVER_BUDGET_OPTION} ${OVER_BUDGET_CONSENT}`);
 }
 
+function publicIssuesOf(task) {
+  return [...new Set([...`${task.title}\n${task.body ?? ''}`.matchAll(PUBLIC_ISSUE_REFERENCE)].map(match => Number(match[1])))];
+}
+
+// One task per worker, and no public issue in two open tasks: `others` are the open tasks besides the one being given.
+function requireFreeWorker(to, others) {
+  const held = others.find(issue => ownerOf(issue) === to);
+  if (held) fail(`${to} already holds task ${held.number}: one task per worker. Clear it, or close it as not planned, first`);
+}
+
+function requireUnclaimed(numbers, others) {
+  for (const number of numbers) {
+    const twin = others.find(issue => publicIssuesOf(issue).includes(number));
+    if (twin) fail(`maxon#${number} is already task ${twin.number}'s (${ownerOf(twin)}); no issue is assigned twice`);
+  }
+}
+
+// The task issue's `<worker>: ` title names its owner.
+function requireAssignable(to, taskNumber) {
+  const tasks = openIssues(LABELS.task);
+  const task = tasks.find(issue => issue.number === taskNumber);
+  if (!task) fail(`task ${taskNumber} is not an open task issue`);
+  if (ownerOf(task) !== to) fail(`task ${taskNumber} is ${ownerOf(task) ?? 'nobody'}'s (its title's prefix), not ${to}'s`);
+
+  const others = tasks.filter(issue => issue.number !== taskNumber);
+  requireFreeWorker(to, others);
+  requireUnclaimed(publicIssuesOf(task), others);
+}
+
+function postMessage(from, to, text) {
+  const box = ensureIssue(LABELS.mailbox, mailboxTitle(to));
+  return api('POST', `repos/${repo()}/issues/${box.number}/comments`, { repeat: REPEAT.once, body: { body: `FROM ${from}\n\n${text}` } });
+}
+
 function commandSend(options) {
   const from = required(options, 'as');
   const to = required(options, 'to');
   const text = readFileSync(required(options, 'file'), 'utf8').trim();
-  if (text.split(/\s/, 1)[0] === ASSIGN_KIND) requireBudgetRoom(to, options);
-  const box = ensureIssue(LABELS.mailbox, mailboxTitle(to));
-  const posted = api('POST', `repos/${repo()}/issues/${box.number}/comments`, { repeat: REPEAT.once, body: { body: `FROM ${from}\n\n${text}` } });
-  console.log(`sent ${posted.id} to ${to}`);
+  const [kind, task] = text.split(/\s+/, 2);
+  if (kind === ASSIGN_KIND) {
+    if (!/^\d+$/.test(task ?? '')) fail('an ASSIGN names its task number first: ASSIGN <task> …');
+    requireAssignable(to, Number(task));
+    requireBudgetRoom(to, options);
+  }
+  console.log(`sent ${postMessage(from, to, text).id} to ${to}`);
+}
+
+const HOLD_RELEASE_OPTION = 'release';
+
+function commandHold(options) {
+  const label = required(options, 'account');
+  if (!ACCOUNT_LABEL_PATTERN.test(label)) fail(`the account label must be ${ACCOUNT_LABEL_LENGTH} lowercase hex digits`);
+  const fleet = readFleet();
+  const existing = fleet.holds.find(entry => entry.key === label);
+
+  if (options[HOLD_RELEASE_OPTION] === 'yes') {
+    if (existing) api('DELETE', `repos/${repo()}/issues/comments/${existing.comment.id}`, { repeat: REPEAT.safe });
+    console.log(`account ${accountTitle(fleet.names, label)} is no longer held`);
+    return;
+  }
+
+  const until = Date.parse(required(options, 'until')) / 1000;
+  if (!Number.isFinite(until) || until <= nowSeconds()) fail('--until must be a future ISO time, e.g. 2026-12-12T05:00Z');
+  const reason = required(options, 'reason');
+  upsertComment(fleet.issue, existing?.comment, HOLD_KIND, label, { until, reason, at: Math.round(nowSeconds()) });
+  console.log(`account ${accountTitle(fleet.names, label)} takes no work until ${new Date(until * 1000).toISOString()}: ${reason}`);
+}
+
+// Every word that would tie public text to the fleet: session ids, machines, account labels and names. The fleet repository's
+// owner is left out, since the public issues are assigned to that login anyway, and so is a term too short to name anything
+// by itself (a machine called `vm`), which would refuse ordinary compiler prose.
+const MIN_PRIVATE_TERM_LENGTH = 4;
+
+function privateTerms(fleet = readFleet()) {
+  const owner = repo().split('/')[0];
+  const beats = [...fleet.heartbeats, ...fleet.retiredBeats].map(entry => entry.data);
+  const terms = [
+    ...beats.flatMap(row => [row.id, row.machine, row.account]),
+    ...fleet.finished.map(entry => entry.key),
+    ...fleet.retired,
+    ...fleet.names.keys(),
+    ...fleet.names.values(),
+    hostname(),
+  ];
+  return [...new Set(terms.filter(term => typeof term === 'string' && term.length >= MIN_PRIVATE_TERM_LENGTH && term !== ORCHESTRATOR_ID))]
+    .filter(term => term.toLowerCase() !== owner.toLowerCase())
+    .sort();
+}
+
+function commandPrivateTerms() {
+  console.log(JSON.stringify(privateTerms()));
+}
+
+const STATUS_SCRIPT = join(dirname(FLEET_SCRIPT), '..', 'roadmap', 'status.mjs');
+const ASSIGN_TRAILER = join(dirname(FLEET_SCRIPT), 'assign-trailer.md');
+const PROCESSES = ['land', 'plan-and-land'];
+const CLOUD_ID_PATTERN = /^cloud-(\d+)$/;
+const CLOUD_PROMPT = id => `Join the Maxon fleet as a worker with the id ${id}: run \`/fleet-worker ${id}\`, follow the fleet-worker skill, send READY to the orchestrator, and start only on its ASSIGN.`;
+
+function setRoadmapStatus(number, status) {
+  const result = spawnSync(process.execPath, [STATUS_SCRIPT, String(number), status], { encoding: 'utf8' });
+  if (result.status !== 0) throw new Error(`status.mjs ${number} ${status}: ${(result.stderr || result.stdout).trim()}`);
+}
+
+// The fleet's claim on a public issue is its assignee and its Roadmap status; `@me` is the fleet repository's owner.
+function claimIssue(number) {
+  gh(['issue', 'edit', String(number), '-R', PUBLIC_REPO, '--add-assignee', '@me'], { repeat: REPEAT.safe });
+  setRoadmapStatus(number, STATUS.inProgress);
+}
+
+function unclaimIssue(number) {
+  gh(['issue', 'edit', String(number), '-R', PUBLIC_REPO, '--remove-assignee', '@me'], { repeat: REPEAT.safe });
+  setRoadmapStatus(number, STATUS.ready);
+}
+
+function taskIssueNumbers(tasks = openIssues(LABELS.task)) {
+  return new Set(tasks.flatMap(publicIssuesOf));
+}
+
+const DEFAULT_NEXT_SHOWN = 10;
+
+function commandNext(options) {
+  const taken = taskIssueNumbers();
+  const shown = Number(options.limit ?? DEFAULT_NEXT_SHOWN);
+  const ready = assignableIssues().filter(issue => !taken.has(issue.number)).slice(0, shown);
+  if (ready.length === 0) {
+    console.log('no Roadmap issue is ready to assign');
+    return;
+  }
+  for (const issue of ready) {
+    const labels = issue.labels.nodes.map(label => label.name).join(',');
+    const blocking = issue.blocking.nodes.filter(link => link.state === 'OPEN').length;
+    console.log(`#${issue.number} ${issue.priority} [${labels}]${issue.milestone ? ` ${issue.milestone.title}` : ''}${blocking ? ` unblocks ${blocking}` : ''} ${issue.title}`);
+  }
+}
+
+function cloudNote(id, acct) {
+  return CLOUD_ID_PATTERN.test(id)
+    ? `\n\n**Cloud:** heartbeat with \`--account ${acct}\` (a cloud session cannot name its own account). Never force-push: to replace your branch, delete it and push again under the same name. Heartbeat while you work.`
+    : '';
+}
+
+// What needs judgment arrives in --body-file (the goal, area, rulings, what not to touch, scope and report); the rest of the
+// assign-task skill's steps are done here, in its order, and every check runs before the first write.
+function commandAssign(options) {
+  const to = required(options, 'to');
+  const goal = required(options, 'goal');
+  const process = options.process ?? PROCESSES[0];
+  if (!PROCESSES.includes(process)) fail(`--process is one of ${PROCESSES.join(', ')}`);
+  const numbers = required(options, 'issue').split(',').map(Number);
+  if (numbers.some(number => !Number.isInteger(number) || number <= 0)) fail('--issue takes public issue numbers, comma-separated');
+  const body = readFileSync(required(options, 'body-file'), 'utf8').trim();
+  if (/^Owner:/m.test(body)) fail('the body file starts after the Owner line, which assign writes');
+
+  const fleet = readFleet();
+  const tasks = openIssues(LABELS.task);
+  requireFreeWorker(to, tasks);
+  requireUnclaimed(numbers, tasks);
+  for (const number of numbers) {
+    const issue = roadmapIssue(number);
+    if (!issue) fail(`maxon#${number} is not an open issue on the Roadmap; only Roadmap work is assigned`);
+    if (isClassWork(issue)) fail(`maxon#${number} is a class plan or one of its stages: those are the maintainer's, never the fleet's`);
+    const others = issue.assignees.nodes.map(node => node.login).filter(login => login.toLowerCase() !== repo().split('/')[0].toLowerCase());
+    if (others.length > 0) fail(`maxon#${number} is assigned to ${others.join(', ')}; never assign one someone else holds`);
+  }
+  const acct = recipient(to, options, fleet);
+  requireBudgetRoom(to, { ...options, account: acct });
+
+  // The task issue goes first: the wake's stale-claim check reverts an issue In progress that no open task names.
+  const references = numbers.map(number => `maxon#${number}`).join(', ');
+  const owner = `Owner: ${to} (${fleet.names.get(acct) ?? acct})`;
+  const taskBody = `${owner}\n\n${body}${cloudNote(to, acct)}`;
+  const task = api('POST', `repos/${repo()}/issues`, { repeat: REPEAT.once, body: { title: `${to}: ${goal} (${references})`, body: taskBody, labels: [LABELS.task] } });
+  for (const number of numbers) claimIssue(number);
+
+  const trailer = readFileSync(ASSIGN_TRAILER, 'utf8').trim().replaceAll('{task}', String(task.number));
+  const message = `${ASSIGN_KIND} ${task.number} /${process} maxon-lang/maxon#${numbers[0]} — ${goal}\n\n${taskBody}\n\n${trailer}`;
+  const sent = postMessage(ORCHESTRATOR_ID, to, message);
+
+  const request = fleet.clouds.find(entry => entry.key === to);
+  if (request) api('DELETE', `repos/${repo()}/issues/comments/${request.comment.id}`, { repeat: REPEAT.safe });
+  console.log(`task ${task.number} opened for ${to}: ${task.html_url}; ${references} claimed; ASSIGN ${sent.id} sent`);
+}
+
+function nextCloudId(fleet) {
+  const ids = [
+    ...fleet.heartbeats.map(entry => entry.key),
+    ...fleet.retiredBeats.map(entry => entry.key),
+    ...fleet.retired,
+    ...fleet.finished.map(entry => entry.key),
+    ...fleet.clouds.map(entry => entry.key),
+    ...openIssues(LABELS.mailbox).map(issue => issue.title.replace(mailboxTitle(''), '')),
+  ];
+  const used = ids.map(id => CLOUD_ID_PATTERN.exec(id)?.[1]).filter(Boolean).map(Number);
+  return `cloud-${Math.max(0, ...used) + 1}`;
+}
+
+// A cloud session bills the account of the app that starts it: the orchestrator's own on its account, a worker's on any other.
+function commandCloud(options) {
+  const acct = required(options, 'account');
+  if (!ACCOUNT_LABEL_PATTERN.test(acct)) fail(`the account label must be ${ACCOUNT_LABEL_LENGTH} lowercase hex digits`);
+  const fleet = readFleet();
+  const id = nextCloudId(fleet);
+  const prompt = CLOUD_PROMPT(id);
+  const orchestrator = fleet.heartbeats.find(entry => entry.key === ORCHESTRATOR_ID)?.data.account;
+  const record = by => api('POST', `repos/${repo()}/issues/${fleet.issue.number}/comments`, { repeat: REPEAT.once, body: { body: jsonBody(CLOUD_KIND, id, { account: acct, by, at: Math.round(nowSeconds()) }) } });
+
+  if (acct === orchestrator) {
+    record(ORCHESTRATOR_ID);
+    console.log(`start ${id} yourself: start_session, target cloud, repository ${PUBLIC_REPO}, branch ${MAIN_BRANCH}, prompt:\n${prompt}`);
+    return;
+  }
+
+  const starter = heartbeatRows(fleet).find(row => row.account === acct && row.id !== ORCHESTRATOR_ID && liveness(row) !== LIVENESS.silent && !CLOUD_ID_PATTERN.test(row.id));
+  if (!starter) fail(`no live session on account ${accountTitle(fleet.names, acct)} can start a cloud worker; ask the user to start a session there`);
+  const keep = starter.task ? ` Keep working on task ${starter.task} yourself.` : '';
+  const request = `REQUEST${starter.task ? ` ${starter.task}` : ''} start one cloud agent on your account (${fleet.names.get(acct) ?? acct}) as a new fleet worker.${keep}\n\n- Launch it on ${PUBLIC_REPO}, from ${MAIN_BRANCH}.\n- Its prompt: "${prompt}"\n- Reply with one line: the cloud session's name or link, or why you couldn't start it.`;
+  postMessage(ORCHESTRATOR_ID, starter.id, request);
+  record(starter.id);
+  console.log(`asked ${starter.id} to start ${id} on account ${accountTitle(fleet.names, acct)}; assign it on its READY`);
 }
 
 function commandInbox(options) {
@@ -930,8 +1143,8 @@ function commandStatus() {
 }
 
 function budgetPlan(fleet = readFleet()) {
-  const { issue, heartbeats, histories, usages, names } = fleet;
-  const { plan, changed } = planBudget({ heartbeats: heartbeats.map(entry => entry.data), histories, usages, names, now: nowSeconds() });
+  const { issue, heartbeats, histories, usages, names, holds, clouds } = fleet;
+  const { plan, changed } = planBudget({ heartbeats: heartbeats.map(entry => entry.data), histories, usages, names, holds, clouds, now: nowSeconds() });
   for (const { account, comment, history } of changed) upsertComment(issue, comment, 'history', account, history);
   return plan;
 }
@@ -946,6 +1159,13 @@ const FINISHED_KIND = 'finished';
 // A reaped cloud worker's id is never reused, and its session may still post one last heartbeat after
 // the reap: the marker keeps that id off every reader and refuses its heartbeats.
 const RETIRED_KIND = 'retired';
+// The user's ruling that an account takes no work until a time.
+const HOLD_KIND = 'hold';
+// A cloud worker requested and not yet heard from, with the account it will bill.
+const CLOUD_KIND = 'cloud';
+// What the wake has already done once about a finding (a PING, a PAUSE, a question about a red main), keyed by what it
+// acted on, so that a later round or a restarted wake does not do it again.
+const NOTICE_KIND = 'notice';
 
 function git(args) {
   const result = spawnSync('git', args, { encoding: 'utf8' });
@@ -953,9 +1173,11 @@ function git(args) {
   return result.stdout.trim();
 }
 
-function commandLand(options) {
-  const task = required(options, 'task');
-  const branch = required(options, 'branch');
+const SHORT_SHA_LENGTH = 9;
+const FIXES_PATTERN = /\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+#(\d+)/gi;
+
+// A cloud session pushes only to its own branch: its one commit fast-forwards main, and the branch goes.
+function landBranch(branch) {
   const main = `${MAIN_REMOTE}/${MAIN_BRANCH}`;
   const tip = `${MAIN_REMOTE}/${branch}`;
   git(['fetch', '--quiet', MAIN_REMOTE, MAIN_BRANCH, branch]);
@@ -965,13 +1187,65 @@ function commandLand(options) {
   if (spawnSync('git', ['merge-base', '--is-ancestor', main, tip]).status !== 0) fail(`${branch} does not fast-forward ${main}; the worker rebases it`);
   if (git(['rev-list', '--merges', `${main}..${tip}`])) fail(`${branch} holds a merge commit; the worker rebases it`);
 
-  const sha = git(['rev-parse', '--short=9', tip]);
+  const sha = git(['rev-parse', `--short=${SHORT_SHA_LENGTH}`, tip]);
   git(['push', '--quiet', MAIN_REMOTE, `${tip}:refs/heads/${MAIN_BRANCH}`]);
   git(['push', '--quiet', MAIN_REMOTE, '--delete', branch]);
-  api('POST', `repos/${repo()}/issues/${task}/comments`, { repeat: REPEAT.once, body: { body: `Landed as ${sha} (${branch} fast-forwarded to ${MAIN_BRANCH} and deleted).` } });
-  api('PATCH', `repos/${repo()}/issues/${task}`, { repeat: REPEAT.safe, body: { state: 'closed' } });
-  console.log(`landed ${sha}; ${branch} deleted; task ${task} closed`);
-  releaseWaiters(task);
+  return sha;
+}
+
+function requireOnMain(given) {
+  git(['fetch', '--quiet', MAIN_REMOTE, MAIN_BRANCH]);
+  const sha = git(['rev-parse', `--short=${SHORT_SHA_LENGTH}`, `${given}^{commit}`]);
+  if (spawnSync('git', ['merge-base', '--is-ancestor', sha, `${MAIN_REMOTE}/${MAIN_BRANCH}`]).status !== 0) fail(`${sha} is not on ${MAIN_REMOTE}/${MAIN_BRANCH}; a DONE names a landed commit, or pass --branch for one to land`);
+  return sha;
+}
+
+function publicIssueState(number) {
+  return JSON.parse(gh(['api', `repos/${PUBLIC_REPO}/issues/${number}`], { repeat: REPEAT.safe })).state;
+}
+
+// A DONE, as the orchestrator's table says: the commit is on main, every issue its message fixes is closed, an issue the task
+// named and left open goes back to Ready unless another open task names it, the gate time is recorded, waiters are released,
+// and a cloud worker, which does one task, is retired.
+function commandDone(options) {
+  const number = Number(required(options, 'task'));
+  const task = get(`repos/${repo()}/issues/${number}`).data;
+  if (task.state !== 'open') fail(`task ${number} is not open`);
+  if ((options.branch === undefined) === (options.sha === undefined)) fail('give --sha for a commit on main, or --branch for a worker\'s branch to land');
+  const owner = ownerOf(task);
+
+  const sha = options.branch ? landBranch(options.branch) : requireOnMain(options.sha);
+  const fixed = [...git(['log', '-1', '--format=%B', sha]).matchAll(FIXES_PATTERN)].map(match => Number(match[1]));
+  for (const issue of fixed.filter(issue => publicIssueState(issue) === 'open')) {
+    gh(['issue', 'close', String(issue), '-R', PUBLIC_REPO, '-c', `Fixed by ${sha}.`], { repeat: REPEAT.safe });
+    console.log(`maxon#${issue} closed: ${sha} fixes it`);
+  }
+
+  const stillNamed = taskIssueNumbers(openIssues(LABELS.task).filter(issue => issue.number !== number));
+  for (const issue of publicIssuesOf(task).filter(issue => !fixed.includes(issue) && !stillNamed.has(issue))) {
+    if (publicIssueState(issue) !== 'open') continue;
+    unclaimIssue(issue);
+    console.log(`maxon#${issue} stays open with work left: back to Ready, unassigned`);
+  }
+
+  if (options['gate-seconds'] !== undefined) {
+    const machine = options.machine ?? readFleet().heartbeats.find(entry => entry.key === owner)?.data.machine;
+    if (!machine) fail(`${owner} has no heartbeat to name its machine; pass --machine`);
+    commandGate({ machine, commit: sha, seconds: options['gate-seconds'] });
+  }
+
+  const how = options.branch ? `Landed as ${sha} (${options.branch} fast-forwarded to ${MAIN_BRANCH} and deleted).` : `Landed as ${sha}.`;
+  api('POST', `repos/${repo()}/issues/${number}/comments`, { repeat: REPEAT.once, body: { body: how } });
+  api('PATCH', `repos/${repo()}/issues/${number}`, { repeat: REPEAT.safe, body: { state: 'closed' } });
+  console.log(`task ${number} closed at ${sha}`);
+  releaseWaiters(number);
+
+  if (owner && CLOUD_ID_PATTERN.test(owner)) {
+    postMessage(ORCHESTRATOR_ID, owner, `RETIRE\n\nTask ${number} landed as ${sha}. A cloud worker does one task: your session ends here.`);
+    commandRetire({ id: owner, cloud: 'yes' });
+  } else if (owner) {
+    console.log(`${owner} is free: fleet.mjs next, then fleet.mjs assign --to ${owner}`);
+  }
 }
 
 const WAITS_ON_PATTERN = /^Waits on:\s*(.+)$/im;
@@ -1000,30 +1274,23 @@ function taskNumbers(numbers) {
   return numbers.map(number => `#${number}`).join(', ');
 }
 
+// The `Waits on:` line becomes `Waited on:`, so a released task is never parked, or released, again.
+function releaseTask({ issue: waiter, owner }) {
+  if (!owner) return `task ${waiter.number} has nothing open left to wait on, but no owner in its title: tell its worker yourself`;
+  postMessage(ORCHESTRATOR_ID, owner, `GO ${waiter.number}\n\nEvery task it waited on is closed. Rebase onto origin/main and carry on.`);
+  const body = waiter.body.replace(WAITS_ON_PATTERN, (line, list) => `Waited on: ${list} (released ${new Date().toISOString()})`);
+  api('PATCH', `repos/${repo()}/issues/${waiter.number}`, { repeat: REPEAT.safe, body: { body } });
+  return `task ${waiter.number}: GO sent to ${owner}`;
+}
+
 function releaseWaiters(closedTask) {
-  const closed = Number(closedTask);
-  for (const { issue: waiter, owner, pending } of parkedTasks(closed)) {
-    if (pending.length > 0) {
-      console.log(`task ${waiter.number} (${owner}) still waits on ${taskNumbers(pending)}`);
-      continue;
-    }
-    const body = `GO ${waiter.number}\n\nEvery task it waited on is closed (the last was task ${closed}). Rebase onto origin/main and carry on.`;
-    if (owner) {
-      const box = ensureIssue(LABELS.mailbox, mailboxTitle(owner));
-      api('POST', `repos/${repo()}/issues/${box.number}/comments`, { repeat: REPEAT.once, body: { body } });
-    }
-    api('POST', `repos/${repo()}/issues/${waiter.number}/comments`, { repeat: REPEAT.once, body: { body: `Released: task ${closed} closed, nothing left to wait on.` } });
-    console.log(`task ${waiter.number}: GO sent to ${owner ?? '(no owner in title; tell it yourself)'}`);
+  for (const parked of parkedTasks(Number(closedTask))) {
+    console.log(parked.pending.length > 0 ? `task ${parked.issue.number} (${parked.owner}) still waits on ${taskNumbers(parked.pending)}` : releaseTask(parked));
   }
 }
 
-function commandRelease(options) {
-  releaseWaiters(required(options, 'task'));
-}
-
 function parkedLine({ issue, owner, pending }) {
-  const state = pending.length === 0 ? 'READY TO RELEASE (nothing open left): run release' : `waits on ${taskNumbers(pending)}`;
-  return `task ${issue.number} (${owner ?? '?'}): ${state}`;
+  return `task ${issue.number} (${owner ?? '?'}): waits on ${taskNumbers(pending)}`;
 }
 
 function commandWaiting() {
@@ -1218,18 +1485,104 @@ const MAIN_VERDICTS_QUERY = `query($owner: String!, $name: String!, $branch: Str
 }`;
 
 // Main's last decided verdict (docs/COMPILER.md, "Continuous integration"): a commit whose verdict is undecided (pending or
-// error, a lane GitHub never gave a runner) is passed over, as the next decided run covers it.
+// error, a lane GitHub never gave a runner) is passed over, as the next decided run covers it. The suspects of a red are the
+// commits after the last green verdict, up to the red one (the ci-red procedure).
 function redMain() {
   const [owner, name] = PUBLIC_REPO.split('/');
   const answer = JSON.parse(gh(['api', 'graphql', '-f', `query=${MAIN_VERDICTS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`,
     '-f', `branch=${MAIN_BRANCH}`, '-F', `depth=${MAIN_COMMITS_SCANNED}`], { repeat: REPEAT.safe }));
-  const decided = answer.data.repository.ref.target.history.nodes.find(commit => VERDICTS_DECIDED.includes(commit.status?.context?.state));
-  return decided?.status.context.state === VERDICT_RED ? [{ headSha: decided.oid, url: decided.status.context.targetUrl }] : [];
+  const commits = answer.data.repository.ref.target.history.nodes;
+  const verdict = commit => commit.status?.context?.state;
+  const red = commits.findIndex(commit => VERDICTS_DECIDED.includes(verdict(commit)));
+  if (red < 0 || verdict(commits[red]) !== VERDICT_RED) return [];
+
+  const green = commits.findIndex((commit, index) => index > red && verdict(commit) === VERDICT_GREEN);
+  const suspects = commits.slice(red, green < 0 ? commits.length : green).map(commit => commit.oid.slice(0, SHORT_SHA_LENGTH));
+  return [{ headSha: commits[red].oid, url: commits[red].status.context.targetUrl, suspects }];
 }
 
 // `pause` and `hold` leave every worker as it is, so only a pace the orchestrator acts on wakes it.
 function budgetAsksAction(pace) {
   return pace.startsWith(PACE.start) || pace.startsWith(STOP_ACTION);
+}
+
+const NOTICE_KEY = 'wake';
+const NOTICE_KEPT_DAYS = 7;
+const SECONDS_PER_DAY = 86400;
+
+// The wake's own record of what it has done, one comment on the fleet issue, kept a week.
+function notices(fleet) {
+  const entry = fleet.notices.find(candidate => candidate.key === NOTICE_KEY);
+  const seen = { ...(entry?.data ?? {}) };
+  let comment = entry?.comment;
+  return {
+    at: key => seen[key] ?? null,
+    record(key) {
+      const now = Math.round(nowSeconds());
+      seen[key] = now;
+      for (const [old, at] of Object.entries(seen)) if (at < now - NOTICE_KEPT_DAYS * SECONDS_PER_DAY) delete seen[old];
+      comment = upsertComment(fleet.issue, comment, NOTICE_KIND, NOTICE_KEY, seen);
+    },
+  };
+}
+
+// Does `deed` once per key, when the wake may act; the line says what was done, or what would be.
+function once(context, key, deed, description) {
+  if (!context.act) return `${description} (not done: --dry-run)`;
+  if (context.notices.at(key) !== null) return `${description} (done earlier)`;
+  deed();
+  context.notices.record(key);
+  return description;
+}
+
+function liveWorkers(fleet) {
+  return heartbeatRows(fleet).filter(row => row.id !== ORCHESTRATOR_ID && liveness(row) !== LIVENESS.silent);
+}
+
+function askAboutRed(context, run) {
+  const workers = liveWorkers(context.fleet);
+  const question = `PING ci-red\n\n${CI_WORKFLOW} is red on ${MAIN_BRANCH} at ${run.headSha.slice(0, SHORT_SHA_LENGTH)}: ${run.url}\nSuspects (after the last green verdict): ${run.suspects.join(' ')}\nDid your current task push one of these? If so, say so: you take this red ahead of the rest of your task (the ci-red procedure).`;
+  const asked = once(context, `red:${run.headSha}`, () => workers.forEach(row => postMessage(ORCHESTRATOR_ID, row.id, question)),
+    `asked ${workers.map(row => row.id).join(', ') || 'no live session'} whether their task pushed one of ${run.suspects.join(' ')}`);
+  return `${CI_WORKFLOW} is red on ${MAIN_BRANCH} at ${run.headSha}: ${run.url}; ${asked}. File the ci-red issue (file-issue) and assign it ahead of everything to the culprit, or the next free worker by the next wake`;
+}
+
+// A task whose owner stays silent a period after its PING goes back to open: the task closes as not planned, and its public
+// issues go back to Ready unless another open task names them.
+function returnTask(fleet, row) {
+  const task = get(`repos/${repo()}/issues/${row.task}`).data;
+  if (task.state !== 'open') return;
+  api('POST', `repos/${repo()}/issues/${task.number}/comments`, { repeat: REPEAT.once, body: { body: `Returned to open: ${row.id} has been silent since ${new Date(row.at * 1000).toISOString()} (last state ${row.state}), and a PING got no answer.` } });
+  api('PATCH', `repos/${repo()}/issues/${task.number}`, { repeat: REPEAT.safe, body: { state: 'closed', state_reason: 'not_planned' } });
+  const stillNamed = taskIssueNumbers(openIssues(LABELS.task));
+  for (const issue of publicIssuesOf(task).filter(issue => !stillNamed.has(issue))) unclaimIssue(issue);
+}
+
+function silentLine(context, row) {
+  const base = `${row.id} (task ${row.task}, ${row.state}) last heartbeat ${Math.round(ageMinutes(row.at))} min ago`;
+  const key = `${row.id}@${row.at}`;
+  const pinged = context.notices.at(`ping:${key}`);
+  if (pinged === null || !context.act) {
+    return `${base}; ${once(context, `ping:${key}`, () => postMessage(ORCHESTRATOR_ID, row.id, `PING ${row.task}\n\nNo heartbeat for ${Math.round(ageMinutes(row.at))} minutes: answer with a PROGRESS.`), 'PING sent')}`;
+  }
+  if (nowSeconds() - pinged < SILENT_HEARTBEAT_MINUTES * 60) return `${base}; PING sent, waiting for its answer`;
+  return `${base}; ${once(context, `returned:${key}`, () => returnTask(context.fleet, row), `task ${row.task} returned to open and its issues to Ready: assign it again`)}`;
+}
+
+function pauseLines(context, entry) {
+  const working = liveWorkers(context.fleet).filter(row => row.account === entry.account && row.state === STATE.working && row.task);
+  return working.map(row => once(context, `pause:${row.id}:${row.task}:${entry.pace}`,
+    () => postMessage(ORCHESTRATOR_ID, row.id, `PAUSE ${row.task} handover\n\nYour account is at its limit (${entry.action}). At your next step boundary, never inside your §8 gates or your push, commit your work to wip/${row.task}, push that branch, and answer with a PROGRESS giving the branch's commit, what is done and what is next.`),
+    `PAUSE handover sent to ${row.id} (task ${row.task}): put its PROGRESS on the task issue`));
+}
+
+function staleClaimLine(context, issue) {
+  const base = `#${issue.number} is claimed (${issue.status}, assigned to ${issue.assignees.nodes.map(node => node.login).join(', ') || 'no one'}) but no open fleet task names it: ${issue.title}`;
+  if (isClassWork(issue)) return `${base}; a class plan's, so the maintainer's: left as it is`;
+  // The fleet claims under the maintainer's own login, so an assignee alone may be the maintainer's own claim; only the
+  // In progress status, which the maintainer's sessions do not set without a task, is the fleet's for certain.
+  if (issue.status !== STATUS.inProgress) return `${base}; may be the maintainer's own: if it is the fleet's, run fleet.mjs assign for it (it takes the claim over) or unassign it`;
+  return `${base}; ${once(context, `unclaimed:${issue.number}:${Math.round(nowSeconds())}`, () => unclaimIssue(issue.number), 'set back to Ready and unassigned')}`;
 }
 
 const WAKE_CHECKS = [
@@ -1240,19 +1593,19 @@ const WAKE_CHECKS = [
   },
   {
     name: 'main-red',
-    findings: () => redMain().map(run => ({ key: run.headSha, line: `${CI_WORKFLOW} is red on ${MAIN_BRANCH} at ${run.headSha}: ${run.url}` })),
+    findings: context => redMain().map(run => ({ key: run.headSha, line: askAboutRed(context, run) })),
   },
   {
     name: 'silent',
-    findings: ({ fleet }) => heartbeatRows(fleet)
+    findings: context => heartbeatRows(context.fleet)
       .filter(row => liveness(row) === LIVENESS.silent)
-      .map(row => ({ key: `${row.id}@${row.at}`, line: `${row.id} (task ${row.task}, ${row.state}) last heartbeat ${Math.round(ageMinutes(row.at))} min ago` })),
+      .map(row => ({ key: `${row.id}@${row.at}`, line: silentLine(context, row) })),
   },
   {
     name: 'budget',
-    findings: ({ fleet }) => budgetPlan(fleet).filter(entry => budgetAsksAction(entry.pace)).map(entry => ({
+    findings: context => budgetPlan(context.fleet).filter(entry => budgetAsksAction(entry.pace)).map(entry => ({
       key: `${entry.account} ${entry.pace}`,
-      line: `account ${accountTitle(fleet.names, entry.account)}: ${entry.action}`,
+      line: [`account ${accountTitle(context.fleet.names, entry.account)}: ${entry.action}`, ...(entry.pace.startsWith(STOP_ACTION) ? pauseLines(context, entry) : [])].join('; '),
     })),
   },
   {
@@ -1265,31 +1618,36 @@ const WAKE_CHECKS = [
   },
   {
     name: 'stale-claim',
-    findings: () => {
-      const named = new Set(openIssues(LABELS.task)
-        .flatMap(task => [...`${task.title}\n${task.body ?? ''}`.matchAll(PUBLIC_ISSUE_REFERENCE)].map(match => match[1])));
-      return inProgressIssues()
-        .filter(issue => !named.has(String(issue.number)))
-        .map(issue => ({ key: String(issue.number), line: `#${issue.number} is In progress but no open fleet task names it: ${issue.title}` }));
+    findings: context => {
+      const named = taskIssueNumbers();
+      return claimedIssues(repo().split('/')[0])
+        .filter(issue => !named.has(issue.number))
+        .map(issue => ({ key: String(issue.number), line: staleClaimLine(context, issue) }));
     },
   },
   {
     name: 'release',
-    findings: () => parkedTasks()
+    findings: context => parkedTasks()
       .filter(task => task.pending.length === 0)
-      .map(task => ({ key: String(task.issue.number), line: parkedLine(task) })),
+      .map(task => ({ key: String(task.issue.number), line: context.act ? releaseTask(task) : `task ${task.issue.number} (${task.owner}): nothing open left to wait on (not released: --dry-run)` })),
   },
 ];
 
 // A check whose gh calls still fail after their retries answers with its error and the others go on; one that needs the fleet
-// fails with the fleet's read, made once a round.
-async function evaluateChecks(id) {
+// fails with the fleet's read, made once a round. Only the orchestrator's wake acts on what it finds.
+async function evaluateChecks(id, act) {
   const fleet = await ghOutcome(readFleet);
+  let recorded = null;
   const context = {
     id,
+    act: act && id === ORCHESTRATOR_ID,
     get fleet() {
       if (fleet.error) throw fleet.error;
       return fleet.value;
+    },
+    get notices() {
+      recorded ??= notices(context.fleet);
+      return recorded;
     },
   };
   const results = [];
@@ -1344,7 +1702,7 @@ async function commandWake(options) {
   let standing = [];
 
   const fired = await watch(seconds(options, 'interval', DEFAULT_POLL_SECONDS), max, beat, async () => {
-    const round = wakeRound(await evaluateChecks(id), memory);
+    const round = wakeRound(await evaluateChecks(id, options[DRY_RUN_OPTION] !== true), memory);
     standing = round.standing;
     return round.news.some(result => result.findings.length > 0) ? round.news : null;
   });
@@ -1399,8 +1757,7 @@ function commandRetire(options) {
 }
 
 const COMMANDS = {
-  land: commandLand,
-  release: commandRelease,
+  done: commandDone,
   waiting: commandWaiting,
   retire: commandRetire,
   init: commandInit,
@@ -1418,6 +1775,11 @@ const COMMANDS = {
   gate: commandGate,
   poll: commandPoll,
   'install-poller': commandInstallPoller,
+  hold: commandHold,
+  'private-terms': commandPrivateTerms,
+  next: commandNext,
+  assign: commandAssign,
+  cloud: commandCloud,
 };
 
 const [name, ...rest] = process.argv.slice(2);
