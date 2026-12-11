@@ -58,7 +58,7 @@ end 'ProbeVerdict'
 function probeVerdictOf(capability HostCapability, runner TargetRunner, consumes ran ExecutableRun) returns ProbeVerdict
 	let what = "the probe of {hostDirective}: {capability.directiveValue()} through {runnerName(runner)}"
 	return match consumes ran 'ran'
-		ran(out) gives exitVerdict(out.exitCode(), what: what, stderr: out.stderr)
+		ran(out) gives exitVerdict(programExitCode(out), what: what, stderr: out.stderr)
 		cannotStart(reason) gives ProbeVerdict.failed("{what} did not start: {reason}")
 		timedOut(report) gives ProbeVerdict.failed("{what} timed out: {report}")
 	end 'ran'
@@ -75,14 +75,7 @@ end 'exitVerdict'
 function probesPresent(capability HostCapability, shared SharedRuntime, runner TargetRunner, target ast.Target) returns bool
 	let what = capability.directiveValue()
 	let root = emptyTemporaryDirectory("minimaxon-host-probe", of: what)
-	let dir = root.toString()
-	let source = project.joinPath(dir, name: "{what}{sourceExtension}")
-	let exe = project.joinPath(dir, name: "{what}{executableExtension(target)}")
-	try File.writeText(try FilePath.from(source) otherwise panic("hostcaps: {source} is not a path"), content: capability.probeSource()) otherwise panic("hostcaps: cannot write the probe {source}")
-	var errs = diag.ErrorList.create(0)
-	_ = compileForTest(shared, file: source, output: exe, inLibrary: false, verifies: false, preemptsFast: false, keepsIr: false, errs: errs)
-	if errs.count() > 0 then panic("hostcaps: the probe of {hostDirective}: {what} does not compile: {joinErrors(errs)}")
-	let ran = runExecutable(exe, runner: runner, directory: inheritedDirectory, environment: StringArray.create(0), envRunner: "", arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: hostProbeDeadlineMs)
+	let ran = runSource(shared, dir: root.toString(), name: what, source: capability.probeSource(), target: target, runner: runner, deadlineMs: hostProbeDeadlineMs, what: "the probe of {hostDirective}: {what}")
 	let verdict = probeVerdictOf(capability, runner: runner, ran: ran)
 	for stuck in project.removeAfterRun(root) 'stuck'
 		printError("test: cannot remove {stuck.toString()}, left by the probe of {hostDirective}: {what}\n")

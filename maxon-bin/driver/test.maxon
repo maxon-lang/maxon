@@ -1261,7 +1261,7 @@ function runInterpreted(compiled CompiledProgram, expect Expectation) returns Te
 			return TestResult.failed("the interpreter does not model what the program uses{atSeed}: {trimSpace(out.stderr)}")
 		end 'unmodelled'
 		if code != expect.exit 'exit'
-			return TestResult.failed("the interpreter exited {exitCodeText(code)}, expected {exitCodeText(expect.exit)}{atSeed}; stderr: {trimSpace(out.stderr)}{stdoutNote(out.stdout)}")
+			return TestResult.failed("the interpreter exited {exitCodeText(code)}, expected {exitCodeText(expect.exit)}{atSeed}{streamsNote(out.stdout, stderr: out.stderr)}")
 		end 'exit'
 		if out.stdout != expect.stdout 'stdout'
 			return TestResult.failed("the interpreter's stdout differs{atSeed}\n--- expected\n{expect.stdout}--- actual\n{out.stdout}")
@@ -1315,23 +1315,42 @@ let scheduleSeeds = 20 as Count
 
 // ExecutableRun is how running an executable ended: with its output and exit code, by not starting, with the case of the error
 // that the start failed with, or by outliving the deadline, which ended its process tree: the report says how long it had, how many
-// processors the machine has and the worker count it ran under.
+// processors the machine has, the worker count it ran under and what it wrote until it was ended.
 union ExecutableRun
-	ran(out CollectedOutput)
+	ran(out MxCollectedOutput)
 	cannotStart(reason String)
 	timedOut(report String)
 end 'ExecutableRun'
 
+// signalExitBase is what a child that a signal ended exits with below its signal's number, as a POSIX shell reports it.
+let signalExitBase = 128 as ExitCode
+
+// programExitCode is the exit code of a run, a child that a signal ended exiting with signalExitBase and its signal's number, so
+// that no signal reads as an exit code a test expects.
+function programExitCode(out MxCollectedOutput) returns ExitCode
+	return match out.status 'status'
+		exited(code) gives code as ExitCode
+		signalled(signal) gives try signalExitBase + (signal as ExitCode) otherwise panic("test: a signal past an exit code's range")
+	end 'status'
+end 'programExitCode'
+
+// streamsNote is what a failure's report adds of a program's two output streams: its standard error and the end of its standard
+// output.
+function streamsNote(stdout String, stderr String) returns String
+	return "; stderr: {trimSpace(stderr)}{stdoutNote(stdout)}"
+end 'streamsNote'
+
 // timedOutReport is what a failure says of a program that outlived deadlineMs and was ended with its process tree, so that a hang
 // costs one test's deadline and is named by its test with the counts it hung under: the machine's processors, the runner's own
 // (what the process may use, or MAXON_MAX_PROCS: runWorkers), and the worker count (MAXON_MAX_PROCS) of its environment, or the
-// runner's own where the environment sets none.
-function timedOutReport(deadlineMs Count, environment StringArray) returns String
+// runner's own where the environment sets none; and with what it wrote until it was ended, which says where it stalled. survivors is
+// what a tree that the end did not wholly end adds.
+function timedOutReport(deadlineMs Count, environment StringArray, survivors String, stdout String, stderr String) returns String
 	var workers = workerCountText()
 	for assignment in environment 'each'
 		if hasPrefix(assignment, prefix: "{workerCountVariable}=") then workers = assignment.clone()
 	end 'each'
-	return "timed out: the program ran past its deadline of {deadlineMs} ms and its process tree was ended; the machine has {Scheduler.machineCpuCount()} processors and the runner counts {runWorkers()} available to it, {workers}"
+	return "timed out: the program ran past its deadline of {deadlineMs} ms and its process tree was ended{survivors}; the machine has {Scheduler.machineCpuCount()} processors and the runner counts {runWorkers()} available to it, {workers}{streamsNote(stdout, stderr: stderr)}"
 end 'timedOutReport'
 
 // inheritedDirectory is the directory of runExecutable that starts the executable in the runner's working directory.
@@ -1351,7 +1370,6 @@ end 'StandardInput'
 // neither it inherits the runner's environment.
 function runExecutable(exe String, runner TargetRunner, directory String, environment StringArray, envRunner String, arguments StringArray, input StandardInput, deadlineMs Count) returns ExecutableRun
 	let exePath = try FilePath.from(exe) otherwise return ExecutableRun.cannotStart("{exe} is not a path")
-	let deadline = WaitDeadline.within(deadlineMs)
 	var started = runnerExecutable(runner, exe: exePath)
 	var startArguments = runnerArguments(runner, exe: exe, arguments: arguments)
 	var text = ""
@@ -1363,19 +1381,22 @@ function runExecutable(exe String, runner TargetRunner, directory String, enviro
 	if environment.count() > 0 or feed.count() > 0 'envRunner'
 		let endsAtMs = try deadlineMs - envRunnerGraceMs otherwise return ExecutableRun.cannotStart("the deadline of {deadlineMs} ms is no longer than the {envRunnerGraceMs} ms by which tools/envrun/ ends the executable sooner")
 		startArguments = envRunnerArguments(environment, feed: feed, started: started, arguments: startArguments, endsAtMs: endsAtMs)
-		started = Executable.name(envRunner.clone())
+		started = MxExecutable.name(envRunner.clone())
 	end 'envRunner'
+	var config = Configuration.create(started, workingDirectory: startDirectory(directory, input: text))
+	config.arguments = startArguments
+	config.standardInput = InputSource.bytes(text) if directory == inheritedDirectory else InputSource.inherit
+	config.deadline = MxWaitDeadline.within(try deadlineMs as WaitDeadlineMs otherwise panic("test: a deadline of no time"))
 	try 'run'
-		let out = startExecutable(started, arguments: startArguments, directory: directory, input: text, deadline: deadline)
-		return ExecutableRun.ran(out)
+		return ExecutableRun.ran(config.run())
 	end 'run' otherwise (e) 'failed'
 		match e 'kind'
-			timeout then return ExecutableRun.timedOut(timedOutReport(deadlineMs, environment: environment))
+			timeout(_, stdout, stderr) then return ExecutableRun.timedOut(timedOutReport(deadlineMs, environment: environment, survivors: "", stdout: stdout, stderr: stderr))
+			treeNotEnded(_, stdout, stderr, osError) then return ExecutableRun.timedOut(timedOutReport(deadlineMs, environment: environment, survivors: ", but part of it outlived the end (os error {osError})", stdout: stdout, stderr: stderr))
 			executableNotFound then return ExecutableRun.cannotStart("SubprocessError.executableNotFound: the system found no such program")
-			spawnFailed then return ExecutableRun.cannotStart("SubprocessError.spawnFailed: the system refused to start the program")
+			spawnFailed(reason) then return ExecutableRun.cannotStart("SubprocessError.spawnFailed: the system refused to start the program ({reason})")
 			busy then return ExecutableRun.cannotStart("SubprocessError.busy: the system found the file busy (ETXTBSY or EBUSY, a sharing violation on Windows)")
-			ioFailed then return ExecutableRun.cannotStart("SubprocessError.ioFailed: the pipes to the program could not be made or read")
-			treeNotEnded then return ExecutableRun.cannotStart("SubprocessError.treeNotEnded")
+			ioFailed(reason) then return ExecutableRun.cannotStart("SubprocessError.ioFailed: the pipes to the program could not be made or read ({reason})")
 			detachRefused then return ExecutableRun.cannotStart("SubprocessError.detachRefused")
 			inputTooLarge then return ExecutableRun.cannotStart("SubprocessError.inputTooLarge")
 			statusLost then return ExecutableRun.cannotStart("SubprocessError.statusLost: the program's exit status was lost")
@@ -1384,16 +1405,26 @@ function runExecutable(exe String, runner TargetRunner, directory String, enviro
 	panic("test: the run of {exe} ended in no case of its error")
 end 'runExecutable'
 
-// startExecutable runs the executable with the arguments and the input as its standard input in directory, or in the runner's
-// working directory for inheritedDirectory, until the deadline. A child that starts in a directory is given no input.
-function startExecutable(executable Executable, arguments StringArray, directory String, input String, deadline WaitDeadline) returns CollectedOutput throws SubprocessError
-	if directory == inheritedDirectory 'inherited'
-		return try __Builtins.runWithInput(executable, arguments: arguments, input: input, deadline: deadline)
-	end 'inherited'
+// runSource writes a program's source into the directory dir as name, compiles it on the shared runtime for target, and runs it
+// through runner, in the runner's working directory with no input, for no longer than deadlineMs. A program that does not
+// compile is a fault of the runner's, which panics naming it as what.
+function runSource(shared SharedRuntime, dir String, name String, source String, target ast.Target, runner TargetRunner, deadlineMs Count, what String) returns ExecutableRun
+	let path = project.joinPath(dir, name: "{name}{sourceExtension}")
+	let exe = project.joinPath(dir, name: "{name}{executableExtension(target)}")
+	try File.writeText(try FilePath.from(path) otherwise panic("test: {path} is not a path"), content: source) otherwise panic("test: cannot write {path}")
+	var errs = diag.ErrorList.create(0)
+	_ = compileForTest(shared, file: path, output: exe, inLibrary: false, verifies: false, preemptsFast: false, keepsIr: false, errs: errs)
+	if errs.count() > 0 then panic("test: {what} does not compile: {joinErrors(errs)}")
+	return runExecutable(exe, runner: runner, directory: inheritedDirectory, environment: StringArray.create(0), envRunner: "", arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: deadlineMs)
+end 'runSource'
+
+// startDirectory is the working directory of a run in directory, or in the runner's for inheritedDirectory. A child that starts in
+// a directory inherits the runner's standard input, so it is given no input of its own.
+function startDirectory(directory String, input String) returns WorkingDirectory
+	if directory == inheritedDirectory then return WorkingDirectory.inherit
 	if input != "" then panic("test: a program that starts in the directory {directory} cannot be given standard input")
-	let at = try FilePath.from(directory) otherwise panic("test: the working directory {directory} is not a path")
-	return try Subprocess.runInDirectory(executable, arguments: arguments, directory: at, deadline: deadline)
-end 'startExecutable'
+	return WorkingDirectory.at(try FilePath.from(directory) otherwise panic("test: the working directory {directory} is not a path"))
+end 'startDirectory'
 
 // runNative runs the executable and checks its output and exit code against what the program expects. The memory limit
 // of the directive is not enforced.
@@ -1409,7 +1440,7 @@ end 'runNative'
 
 // checkProgramOutput is whether a program's native run exited as the test expects, wrote its standard output, and wrote
 // the text of each expect-stderr line to its standard error, which the interpreter's run is not held to.
-function checkProgramOutput(out CollectedOutput, exe String, expect Expectation) returns TestResult
+function checkProgramOutput(out MxCollectedOutput, exe String, expect Expectation) returns TestResult
 	let verdict = checkNativeOutput(out, exe: exe, expect: expect)
 	if verdict.outcome != TestOutcome.testPassed then return verdict
 	return checkStderrHolds(out, expect: expect)
@@ -1446,7 +1477,7 @@ function stdoutNote(text String) returns String
 	return "" if tail.byteLength() == 0 else "; stdout, its end:\n{tail}"
 end 'stdoutNote'
 
-function checkNativeOutput(out CollectedOutput, exe String, expect Expectation) returns TestResult
+function checkNativeOutput(out MxCollectedOutput, exe String, expect Expectation) returns TestResult
 	let verdict = checkNativeExit(out, expect: expect)
 	if verdict.outcome != TestOutcome.testPassed then return verdict
 	let actual = withoutCarriageReturns(out.stdout, loneToo: false)
@@ -1457,14 +1488,14 @@ function checkNativeOutput(out CollectedOutput, exe String, expect Expectation) 
 end 'checkNativeOutput'
 
 // checkNativeExit is whether a program exited with the code the test expects.
-function checkNativeExit(out CollectedOutput, expect Expectation) returns TestResult
-	let code = out.exitCode()
+function checkNativeExit(out MxCollectedOutput, expect Expectation) returns TestResult
+	let code = programExitCode(out)
 	if code != expect.exit 'exit'
 		var limit = ""
 		if expect.memoryLimitMB > 0 'limited'
 			limit = " (the program may have used more than its {expect.memoryLimitMB} MB, which fails an allocation and crashes it)"
 		end 'limited'
-		return TestResult.failed("exit {exitCodeText(code)}, expected {exitCodeText(expect.exit)}{limit}; stderr: {trimSpace(out.stderr)}{stdoutNote(out.stdout)}")
+		return TestResult.failed("exit {exitCodeText(code)}, expected {exitCodeText(expect.exit)}{limit}{streamsNote(out.stdout, stderr: out.stderr)}")
 	end 'exit'
 	return TestResult.of(TestOutcome.testPassed)
 end 'checkNativeExit'
