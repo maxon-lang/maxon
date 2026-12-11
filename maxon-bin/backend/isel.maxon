@@ -564,6 +564,26 @@ export type Selector
 		self.callSymbol(u.needed.lookup(kind, ty: ty))
 	end 'callRoutineOf'
 
+	// skipUnlessStringNeeds goes to block unless the String's word has a bit that its routine of kind acts on
+	// (RoutineKind.stringBits): a String that owns no bytes, a literal or one that holds its bytes in its words, has nothing
+	// to drop, and one that is no view as well is its own copy, which its word says in place.
+	function skipUnlessStringNeeds(mutates self, kind RoutineKind, word MReg, block MBlockID)
+		let bits = self.newTemp()
+		self.maskInto(bits, src: word, mask: kind.stringBits())
+		self.branchIfZero(bits, block: block)
+	end 'skipUnlessStringNeeds'
+
+	// dropString drops the String of type ty in the registers bytes and word, calling its routine only where its word needs it.
+	function dropString(mutates self, ty ast.TypeID, bytes MReg, word MReg)
+		let done = mir.addBlock()
+		self.skipUnlessStringNeeds(RoutineKind.dropRoutine, word: word, block: done)
+		self.addArg(bytes, float: false)
+		self.addArg(word, float: false)
+		self.callSymbol(u.needed.lookup(RoutineKind.dropRoutine, ty: ty))
+		self.jumpBare(done)
+		mir.writeBlock(done)
+	end 'dropString'
+
 	// allocInto allocates a box of a number of bytes into dst.
 	function allocInto(mutates self, dst MReg, bytes Count)
 		self.allocWith(dst, bytes: bytes, entry: ir.Rt.rtAlloc)
@@ -584,6 +604,22 @@ export type Selector
 		args.push(value)
 		self.jumpTo(block)
 	end 'jumpWith'
+
+	// jumpWithString jumps to a block that takes a String, passing its two words.
+	function jumpWithString(mutates self, block MBlockID, bytes MReg, word MReg)
+		args.clear()
+		args.push(bytes)
+		args.push(word)
+		self.jumpTo(block)
+	end 'jumpWithString'
+
+	// jumpWithReturned jumps to a block that takes a String, passing the two words that the call selected last returned.
+	function jumpWithReturned(mutates self, block MBlockID)
+		let bytes = self.returned()
+		let word = self.newTemp()
+		self.copy(word, src: physOfNumber(internalSecondResultOf(arch)))
+		self.jumpWithString(block, bytes: bytes, word: word)
+	end 'jumpWithReturned'
 
 	// reach jumps to a block where paths meet, passing value when the block takes it.
 	function reach(mutates self, block MBlockID, value MReg, keeps bool)
@@ -1800,17 +1836,9 @@ function asyncThunkSymbol(callee String) returns String
 	return "async {callee}"
 end 'asyncThunkSymbol'
 
-// A String that owns no bytes, a literal, a view or one that holds its bytes in its words, has nothing to drop, which its
-// word says in place, so its drop routine is called only for one that owns them.
 function emitDropValue(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	if isStringReg(fn, r: ir.dropSrc(ins)) 'string'
-		let done = sel.mir.addBlock()
-		let owned = sel.newTemp()
-		sel.maskInto(owned, src: sel.secondOf(ir.dropSrc(ins)), mask: stringOwnedBit)
-		sel.branchIfZero(owned, block: done)
-		sel.callRoutineOf(RoutineKind.dropRoutine, ty: ir.dropTy(fn, x: ins), value: ir.dropSrc(ins))
-		sel.jumpBare(done)
-		sel.mir.writeBlock(done)
+		sel.dropString(ir.dropTy(fn, x: ins), bytes: vregOf(ir.dropSrc(ins)), word: sel.secondOf(ir.dropSrc(ins)))
 		return
 	end 'string'
 	sel.callRoutineOf(RoutineKind.dropRoutine, ty: ir.dropTy(fn, x: ins), value: ir.dropSrc(ins))
@@ -1820,9 +1848,24 @@ function emitDropAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.dropPlace(vregOf(ir.dropAtAddr(ins)), disp: 0, ty: ir.dropAtTy(fn, x: ins))
 end 'emitDropAt'
 
+// The copy of a String that skipUnlessStringNeeds passes over is the source's own two words, which join the routine's.
 function emitCopyValue(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	sel.callRoutineOf(RoutineKind.copyRoutine, ty: ir.copyTy(fn, x: ins), value: ir.copySrc(ins))
-	sel.takeResult(ins.dst, float: false)
+	let src = ir.copySrc(ins)
+	if not isStringReg(fn, r: src) 'word'
+		sel.callRoutineOf(RoutineKind.copyRoutine, ty: ir.copyTy(fn, x: ins), value: src)
+		sel.takeResult(ins.dst, float: false)
+		return
+	end 'word'
+	if ins.dst == ir.noReg then panic("backend: in {sel.fnSymbol}, the copy of a String that keeps no result")
+	let same = sel.mir.addBlock()
+	let done = sel.mir.addBlock()
+	sel.skipUnlessStringNeeds(RoutineKind.copyRoutine, word: sel.secondOf(src), block: same)
+	sel.callRoutineOf(RoutineKind.copyRoutine, ty: ir.copyTy(fn, x: ins), value: src)
+	sel.jumpWithReturned(done)
+	sel.mir.writeBlock(same)
+	sel.jumpWithString(done, bytes: vregOf(src), word: sel.secondOf(src))
+	sel.mir.writeBlock(done)
+	sel.addParamOf(ins.dst)
 end 'emitCopyValue'
 
 // emitSwitch makes an indexed jump of a switch that Indexed is on, and otherwise compares the value with each case in turn, a

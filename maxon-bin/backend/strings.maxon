@@ -102,7 +102,7 @@ extension Selector
 	function orMaskInto(mutates self, dst MReg, src MReg, mask FullRangeInt)
 		match arch 'arch'
 			x64 then self.x64OrMaskInto(dst, src: src, mask: mask)
-			arm64 then self.arm64Instr(Arm64Form.orrRegMask, a: dst, b: src, c: noMReg, aux: 0, imm: mask)
+			arm64 then self.arm64LogicalInto(Arm64Form.orrRegMask, register: Arm64Form.orrRegReg, dst: dst, src: src, mask: mask)
 		end 'arch'
 	end 'orMaskInto'
 
@@ -110,9 +110,19 @@ extension Selector
 	function maskInto(mutates self, dst MReg, src MReg, mask FullRangeInt)
 		match arch 'arch'
 			x64 then self.target(chooseAndRegImm(try mask as Imm32 otherwise panic("backend: a mask past 32 bits")), a: dst, b: src, c: noMReg, aux: 0, imm: mask)
-			arm64 then self.arm64Instr(Arm64Form.andRegMask, a: dst, b: src, c: noMReg, aux: 0, imm: mask)
+			arm64 then self.arm64LogicalInto(Arm64Form.andRegMask, register: Arm64Form.andRegReg, dst: dst, src: src, mask: mask)
 		end 'arch'
 	end 'maskInto'
+
+	// arm64LogicalInto sets dst to src and mask by a logical operation of arm64, whose form immediate takes the mask only where
+	// it is a logical immediate (a run of ones, rotated and repeated), and whose form register takes any other in a register.
+	function arm64LogicalInto(mutates self, immediate Arm64Form, register Arm64Form, dst MReg, src MReg, mask FullRangeInt)
+		if arm64IsLogicalImmediate(mask) 'immediate'
+			self.arm64Instr(immediate, a: dst, b: src, c: noMReg, aux: 0, imm: mask)
+			return
+		end 'immediate'
+		self.arm64Instr(register, a: dst, b: src, c: self.constant(mask), aux: 0, imm: 0)
+	end 'arm64LogicalInto'
 
 	// referAddressInto sets dst to the address that refers names.
 	function referAddressInto(mutates self, dst MReg, refers Referent)
@@ -161,13 +171,13 @@ extension Selector
 	function dropPlace(mutates self, base MReg, disp Imm32, ty ast.TypeID)
 		let value = self.load(base, disp: disp)
 		self.storeImm(base, disp: disp, value: 0)
-		self.addArg(value, float: false)
 		if stringPlaces.contains(ty as Count) 'string'
 			let word = self.load(base, disp: secondWordDisp(disp))
 			self.storeImm(base, disp: secondWordDisp(disp), value: 0)
-			self.addArg(word, float: false)
+			self.dropString(ty, bytes: value, word: word)
+			return
 		end 'string'
-		self.callSymbol(u.needed.lookup(RoutineKind.dropRoutine, ty: ty))
+		self.callRoutine(RoutineKind.dropRoutine, ty: ty, value: value)
 	end 'dropPlace'
 end 'Selector'
 
@@ -230,20 +240,11 @@ function emitStringView(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.orInto(flags, a: shifted, b: ascii)
 	let word = sel.newTemp()
 	sel.orMaskInto(word, src: flags, mask: stringViewBit)
-	sel.args.clear()
-	sel.args.push(bytes)
-	sel.args.push(word)
-	sel.jumpTo(done)
+	sel.jumpWithString(done, bytes: bytes, word: word)
 	sel.mir.writeBlock(small)
 	sel.addWords(fn, start: start, count: ir.callRuntimeArgsCount(ins))
 	sel.callSymbol(ir.rtSymbol(ir.Rt.rtStrView))
-	let first = sel.returned()
-	let second = sel.newTemp()
-	sel.copy(second, src: physOfNumber(internalSecondResultOf(sel.arch)))
-	sel.args.clear()
-	sel.args.push(first)
-	sel.args.push(second)
-	sel.jumpTo(done)
+	sel.jumpWithReturned(done)
 	sel.mir.writeBlock(done)
 	sel.addParamOf(ins.dst)
 end 'emitStringView'

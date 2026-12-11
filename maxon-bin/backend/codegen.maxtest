@@ -509,8 +509,8 @@ test 'an element at a constant index is a displacement'
 	var p = ir.irProject()
 	let element = addFunction(p, name: "element", errTy: ast.noType)
 	let field = addFunction(p, name: "field", errTy: ast.noType)
-	let elementBytes = codeOf(p, f: elementReader(element, index: 5)).count()
-	let fieldBytes = codeOf(p, f: fieldReader(field, offset: 40)).count()
+	let elementBytes = unitOf(p, f: elementReader(element, index: 5)).asm.code.count()
+	let fieldBytes = unitOf(p, f: fieldReader(field, offset: 40)).asm.code.count()
 	if elementBytes != fieldBytes then panic("a read of the element at a constant index is {elementBytes} bytes of code, and of the word at its offset {fieldBytes}")
 end 'an element at a constant index is a displacement'
 
@@ -529,8 +529,8 @@ function expectDisplacedGrowth(target ast.Target, disp ir.Word, growth Count, wh
 	p.target = target.clone()
 	let plain = addFunction(p, name: "plain", errTy: ast.noType)
 	let displaced = addFunction(p, name: "displaced", errTy: ast.noType)
-	let plainBytes = codeOf(p, f: displacedReader(plain, disp: ir.noDisplacement)).count()
-	let displacedBytes = codeOf(p, f: displacedReader(displaced, disp: disp)).count()
+	let plainBytes = unitOf(p, f: displacedReader(plain, disp: ir.noDisplacement)).asm.code.count()
+	let displacedBytes = unitOf(p, f: displacedReader(displaced, disp: disp)).asm.code.count()
 	let expectedBytes = try plainBytes + growth otherwise panic("a read longer than memory")
 	if displacedBytes != expectedBytes then panic("a read at the index {what} is {displacedBytes} bytes of code, and at the index {plainBytes}: it is not {more} more")
 end 'expectDisplacedGrowth'
@@ -573,8 +573,8 @@ test 'a swap of 32 bits is shorter than a swap of the word and a shift'
 	var p = ir.irProject()
 	let half = addFunction(p, name: "half", errTy: ast.noType)
 	let whole = addFunction(p, name: "whole", errTy: ast.noType)
-	let halfBytes = codeOf(p, f: swappedReader(half, width: 32, down: 0)).count()
-	let wholeBytes = codeOf(p, f: swappedReader(whole, width: 64, down: 32)).count()
+	let halfBytes = unitOf(p, f: swappedReader(half, width: 32, down: 0)).asm.code.count()
+	let wholeBytes = unitOf(p, f: swappedReader(whole, width: 64, down: 32)).asm.code.count()
 	if halfBytes >= wholeBytes then panic("a swap of 32 bits is {halfBytes} bytes of code, and of the word brought down by 32 {wholeBytes}")
 end 'a swap of 32 bits is shorter than a swap of the word and a shift'
 
@@ -605,8 +605,8 @@ function bmiFunction(decl ast.FuncID, level ast.CpuLevel) returns ir.IrFunction
 	return b.f
 end 'bmiFunction'
 
-// codeOf is the code that f is selected and encoded to.
-function codeOf(mutates p ast.Project, consumes f ir.IrFunction) returns ByteArray
+// unitOf is the unit that f is selected and encoded to.
+function unitOf(mutates p ast.Project, consumes f ir.IrFunction) returns CodeUnit
 	var ms = ast.lendProject(p)
 	var forms = AsWritten.new()
 	var clock = EmitClock.off()
@@ -614,8 +614,8 @@ function codeOf(mutates p ast.Project, consumes f ir.IrFunction) returns ByteArr
 	let unit = emitModule(p, ms: ms, fns: ir.oneFunction(f), forms: forms, verifies: true, clock: clock, errs: errs)
 	ast.giveBack(p, ms: ms)
 	if errs.count() > 0 then panic("backend: a function of a test is refused: {errs.get(0).message}")
-	return unit.asm.code.clone()
-end 'codeOf'
+	return unit
+end 'unitOf'
 
 // codeByte is the byte of code at an offset.
 function codeByte(code ByteArray, at Count) returns Count
@@ -677,8 +677,8 @@ test 'a function at level avx2 takes BMI2 instructions'
 	p.target = ast.Target.linuxX64()
 	let high = addFunction(p, name: "high", errTy: ast.noType)
 	let low = addFunction(p, name: "low", errTy: ast.noType)
-	let elevated = codeOf(p, f: bmiFunction(high, level: ast.CpuLevel.avx2))
-	let baseline = codeOf(p, f: bmiFunction(low, level: ast.CpuLevel.baseline))
+	let elevated = unitOf(p, f: bmiFunction(high, level: ast.CpuLevel.avx2)).asm.code.clone()
+	let baseline = unitOf(p, f: bmiFunction(low, level: ast.CpuLevel.baseline)).asm.code.clone()
 	let rorx = vexCount(elevated, escape: 3, pp: 3, opcode: 0xF0)
 	let shlx = vexCount(elevated, escape: 2, pp: 1, opcode: 0xF7)
 	let shrx = vexCount(elevated, escape: 2, pp: 3, opcode: 0xF7)
@@ -753,3 +753,89 @@ test 'a copy routine takes its storage unzeroed from the runtime'
 	requireStorage(p, ty: texts, name: "Array with String", wanted: ir.Rt.rtArrayRoom)
 	requireStorage(p, ty: p.builtins.stringTy, name: "String", wanted: ir.Rt.rtAllocUnzeroed)
 end 'a copy routine takes its storage unzeroed from the runtime'
+
+// stringRoutines copies the String at the start of the box it is given, whose word is known only when it runs, and drops
+// the copy; with routines false it reads nothing, the code the copy and the drop are measured against.
+function stringRoutines(decl ast.FuncID, text ast.TypeID, routines bool) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "strings", paramCount: 1)
+	let box = loadedParam(b, param: 0)
+	if routines 'routines'
+		let read = b.loadString(box, offset: 0)
+		let copied = b.copyOf(read, ty: text)
+		b.drop(copied, ty: text)
+	end 'routines'
+	b.finish(ir.newRet(box))
+	return b.f
+end 'stringRoutines'
+
+// arm64's conditional branches are b.cond, which the bits of arm64CondMask name, and cbz, cbnz, tbz and tbnz, which those
+// of arm64CompareMask name.
+let arm64CondMask = 0xFF000010 as Count
+
+let arm64CondBranch = 0x54000000 as Count
+
+let arm64CompareMask = 0x7C000000 as Count
+
+let arm64CompareBranch = 0x34000000 as Count
+
+let arm64InstrBytes = 4 as Count
+
+// x64's conditional branch is jcc rel32, 0F and 80 to 8F, the one form of it that the encoder writes.
+let x64JccEscape = 0x0F as Count
+
+let x64JccFirst = 0x80 as Count
+
+let x64JccLast = 0x8F as Count
+
+// conditionalBranches is how many conditional branches the code of a function of an architecture holds. x64's are read as
+// their two bytes anywhere, so a count is compared with that of other code of the same shape.
+function conditionalBranches(code ByteArray, arch ast.TargetArch) returns Count
+	var found = 0 as Count
+	match arch 'arch'
+		x64 then found = x64ConditionalBranches(code)
+		arm64 then found = arm64ConditionalBranches(code)
+	end 'arch'
+	return found
+end 'conditionalBranches'
+
+function arm64ConditionalBranches(code ByteArray) returns Count
+	var found = 0 as Count
+	for i in 0 upto code.count() / arm64InstrBytes 'words'
+		let word = readLittle(code, at: product(i, b: arm64InstrBytes), width: arm64InstrBytes)
+		if (word and arm64CondMask) == arm64CondBranch or (word and arm64CompareMask) == arm64CompareBranch then found = sum(found, b: 1)
+	end 'words'
+	return found
+end 'arm64ConditionalBranches'
+
+function x64ConditionalBranches(code ByteArray) returns Count
+	var found = 0 as Count
+	for at in 1 upto code.count() 'bytes'
+		let second = codeByte(code, at: at)
+		if codeByte(code, at: at - 1) == x64JccEscape and second >= x64JccFirst and second <= x64JccLast then found = sum(found, b: 1)
+	end 'bytes'
+	return found
+end 'x64ConditionalBranches'
+
+// expectStringTests requires the selected code of a String's copy and of its drop on a target to branch on the String's word
+// before each call of its routine: a conditional branch more than the code without them, for each.
+function expectStringTests(target ast.Target)
+	var p = ir.irProject()
+	p.target = target.clone()
+	let text = p.builtins.stringTy
+	let plain = addFunction(p, name: "plain", errTy: ast.noType)
+	let tested = addFunction(p, name: "tested", errTy: ast.noType)
+	let without = conditionalBranches(unitOf(p, f: stringRoutines(plain, text: text, routines: false)).asm.code, arch: target.arch)
+	let u = unitOf(p, f: stringRoutines(tested, text: text, routines: true))
+	if not callsSymbol(u, symbol: u.needed.lookup(RoutineKind.copyRoutine, ty: text)) then panic("the copy of a String calls no copy routine")
+	if not callsSymbol(u, symbol: u.needed.lookup(RoutineKind.dropRoutine, ty: text)) then panic("the drop of a String calls no drop routine")
+	let branches = conditionalBranches(u.asm.code, arch: target.arch)
+	let routineCalls = 2 as Count
+	if branches != sum(without, b: routineCalls) then panic("a String's copy and drop take {branches} conditional branches, and the code without them {without}: not one for each routine call")
+end 'expectStringTests'
+
+// A String's copy and drop call its routine only where its word has a bit the routine acts on (stringRoutineBits), tested
+// in the selected code, so a literal, a short String and a drop of a view make no call.
+test 'a String copy and drop test the word before the routine call'
+	expectStringTests(ast.Target.linuxX64())
+	expectStringTests(ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux))
+end 'a String copy and drop test the word before the routine call'
