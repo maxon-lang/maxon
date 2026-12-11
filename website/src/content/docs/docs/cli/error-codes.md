@@ -597,7 +597,7 @@ The compiler reports it as:
 
 ### E3006 — `duplicateDefinition`
 
-A name is declared twice where only one declaration is allowed.
+A name is declared twice where only one declaration is allowed, or a method is named after a member the compiler builds in: clone on any type, fromName on an enum or union, fromRawValue on an enum. Give the method another name.
 
 The compiler reports it as:
 

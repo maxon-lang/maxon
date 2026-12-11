@@ -421,3 +421,47 @@ end 'main'
 ```exitcode
 9
 ```
+
+<!-- test: the-built-in-fromname-meets-a-static-requirement -->
+An enum declares no `fromName` of its own (E3006): the lookup the compiler gives it meets an interface's `static`
+requirement of that name when the requirement declares the lookup's signature.
+```maxon
+interface Parsed
+	static function fromName(name String) returns Self throws __EnumLookupError
+end 'Parsed'
+
+enum Color implements Parsed
+	red
+	green
+end 'Color'
+
+function main() returns ExitCode
+	let found = try Color.fromName("green") otherwise panic("no green")
+	return 3 if found == Color.green else 1
+end 'main'
+```
+```exitcode
+3
+```
+
+<!-- test: a-static-fromname-requirement-of-another-signature-is-refused -->
+A `static` requirement named `fromName` that the built-in lookup does not meet cannot be met at all, since the enum may
+not declare one: here the requirement does not throw.
+```maxon
+interface Parsed
+	static function fromName(name String) returns Self
+end 'Parsed'
+
+enum Color implements Parsed
+	red
+	green
+end 'Color'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: <fragment>:6:6: Partial interface implementation: type 'Color' has 1 method(s) with wrong signature:
+  - fromName() is the lookup built in for every enum and union, which takes a String and returns 'Self' throwing __EnumLookupError, as Parsed's requirement must declare it
+```

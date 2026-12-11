@@ -15,6 +15,11 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- An enum or a union that declares a method named `fromName`, or an enum that declares one named `fromRawValue`, in its body
+  or in an extension, is `E3006`, as a `clone` declared anywhere is. A call on the type's name always reached the built-in
+  lookup, so the declared method was never called by that spelling; it only met an interface's requirement of its name.
+  Fix: rename the method. A `static` requirement of that name is met by the built-in lookup when the requirement declares its
+  signature, `static function fromName(name String) returns Self throws __EnumLookupError`.
 - On Windows `File.info`, and `FileStamp.of` with it, reads the file or directory itself and follows a symbolic link or a
   junction, as on Linux and macOS: a link gives the size and times of what it names where it gave its own, a dangling link
   throws `notFound` where it answered, and a system paging file throws `busy`. A directory's modified time moves as soon as an

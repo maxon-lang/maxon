@@ -2018,7 +2018,12 @@ end 'Shape'
   own, declare it in the type's body or in an `extension` of the type. An `enum` and a `union` take the
   defaults as a `type` does, and the members the compiler supplies them outrank a default of the same
   name: the `hash` and `equals` of a payload-free enum that declares none of its own, and the
-  `fromName` and `fromRawValue` read on the enum or union's name.
+  `fromName` and `fromRawValue` read on the enum or union's name. Those two lookups are the compiler's alone:
+  an enum or a union that declares its own `fromName`, or an enum that declares its own `fromRawValue`, in its
+  body or in an extension, is **E3006**, as a `clone` declared anywhere is. The lookup meets an interface's
+  `static` requirement of its name when the requirement declares the lookup's signature, `static function
+  fromName(name String) returns Self throws __EnumLookupError` (a raw value in place of the `String` for
+  `fromRawValue`); a requirement of that name with any other signature is **E3016**.
 
 ### Conditional Extensions
 
@@ -2349,6 +2354,9 @@ and every enum type has:
 | `Type.allCaseNames` | an `Array with String` of every case name |
 | `Type.fromName(name)` | the case with that name; throws `noSuchCaseName` when none matches |
 | `Type.fromRawValue(raw)` | the case with that raw value; throws `noSuchRawValue` when none matches |
+
+`fromName` (on every enum and union) and `fromRawValue` are built in: a method of either name that the enum
+declares, in its body or in an extension, is **E3006**.
 
 ```maxon
 enum Color
