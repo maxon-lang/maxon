@@ -1109,17 +1109,25 @@ end 'main'
 armed=0 ready=ready endedCleanly=true leaked=0
 ```
 
-<!-- test: subprocess-a-deadline-spares-the-process-the-child-started-detached -->
+<!-- test: subprocess-a-deadline-ends-the-process-the-child-started-detached-on-windows-and-spares-it-on-posix -->
 <!-- unsupported-targets: wasm32-wasi -->
-**A DEADLINE'S TREE KILL NEVER ENDS A PROCESS THE CHILD STARTED DETACHED.** Detaching is stated at the spawn,
-with `runDetached()`, so the process it starts leads a tree of its own and is no part of the tree a deadline
-ends, though its parent is the child.
+**A DEADLINE ENDS THE PROCESS THE CHILD STARTED DETACHED ON WINDOWS, AND NEVER ON LINUX AND MACOS.** Detaching is
+stated at the spawn, with `runDetached()`. On Linux and macOS the process it starts leads a session of its own and
+is no part of the tree a deadline ends, though its parent is the child. On Windows it leaves the job that holds the
+child but stays in the run's outer job, which nothing leaves, and whose members are the tree: the deadline ends it.
 
 The case runs itself three ways. The child starts a detached grandchild, prints its process id and sleeps far
-past the deadline. The parent ends the child with a `deadline:` and checks the grandchild is still
-alive half a second later. Then the parent ends the grandchild by its id and waits for its end, so no
-process outlives the case.
+past the deadline. The parent ends the child with a `deadline:` and checks the grandchild half a second later: it
+is gone on Windows and alive elsewhere. Then the parent ends the grandchild by its id, which finds it still
+there on POSIX alone, and waits for its end, so no process outlives the case. Each answer is printed as whether
+it is the host's.
 ```maxon
+#if os(Windows)
+	let deadlineEndsDetached = true
+#else
+	let deadlineEndsDetached = false
+#endif
+
 let childSleepMs = 30000
 
 let detachedLifeMs = 30000
@@ -1199,7 +1207,8 @@ function main() returns ExitCode
 	let pid = try detachedIdFrom(partial) otherwise panic("the child prints the detached grandchild's id before the deadline")
 	sleep(graceMs)
 	let survived = Process.isAlive(pid)
-	print("timed out {timedOut}, detached grandchild survived {survived}, ended by the parent {endedByParent(pid)}\n")
+	let endedNow = endedByParent(pid)
+	print("timed out {timedOut}, detached grandchild survived as the host's rule says {survived == not deadlineEndsDetached}, ended by the parent as the host's rule says {endedNow == not deadlineEndsDetached}\n")
 	return 0
 end 'main'
 ```
@@ -1207,7 +1216,7 @@ end 'main'
 0
 ```
 ```stdout
-timed out true, detached grandchild survived true, ended by the parent true
+timed out true, detached grandchild survived as the host's rule says true, ended by the parent as the host's rule says true
 ```
 
 <!-- test: subprocess-a-detached-launch-of-a-directory-is-access-denied-not-a-job-refusal -->
