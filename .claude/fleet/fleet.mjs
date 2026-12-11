@@ -1028,9 +1028,13 @@ function commandAck(options, given) {
   const id = required(options, 'as');
   const ids = given.flatMap(arg => String(arg).split(ACK_SEPARATOR)).filter(Boolean);
   if (ids.length === 0) fail('ack needs the ids of the messages read');
+  const boxes = mailboxes(id);
+  const own = new Set(boxes.flatMap(box => mailboxComments(box)).map(comment => String(comment.id)));
+  const foreign = ids.filter(comment => !own.has(comment));
+  if (foreign.length > 0) fail(`ack: ${foreign.join(', ')} not in ${id}'s mailbox; a sender never acks its own message`);
   for (const comment of ids) api('POST', `repos/${repo()}/issues/comments/${comment}/reactions`, { repeat: REPEAT.safe, body: { content: READ_REACTION } });
   const acked = new Set(ids.map(String));
-  for (const box of mailboxes(id)) advanceWatermark(box, acked);
+  for (const box of boxes) advanceWatermark(box, acked);
   console.log(`acknowledged ${ids.length}`);
 }
 
