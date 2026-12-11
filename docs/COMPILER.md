@@ -2531,7 +2531,7 @@ what a later pass such as reference counting or an optimization changes.
   that reads it: its length, and its byte at an index the fold knows below that length, read by a call of the runtime's entry,
   by the expanded read or by the `byteat` at the address of its bytes with the displacement added, while a read past the
   end is left to the check that fails before it), propagates copies, applies the rules of `generic.rules` (among them one
-  shape for sums with constants: an unchecked `(x + a) + b` is `x + (a + b)` modulo the word, unless `x` is itself such a sum,
+  shape for sums with constants: an unchecked `(x + a) + b` is `x + (a + b)` modulo the word, as unsigned as the outer sum, unless `x` is itself such a sum,
   which ends the rewrites at a counter added to itself in code nothing reaches, and `(x + y) - x` is `y` where the difference
   is unchecked, or checked of a checked sum of its sign, which cannot fail; and, run again past a function's source form, those of
   `pressure.rules`, which may make an instruction hold more values at once than the one it replaces: maxon's
@@ -2616,7 +2616,7 @@ what a later pass such as reference counting or an optimization changes.
   times, at most the unroller's `maxUnrolledTrips` (16), is no level of it, since the unroller copies such a loop in full:
   the count is the unroller's own (`TripCounter`, which finds the test at the header before rotation and at the latch
   after it), run on the body's constants and those its call passes, down the tree (`seedKnown`, what `prunedCost` knows of
-  a body), so a body that copies each of a point's three coordinates in a loop is one loop deep. A nest does a nest's work per call, so its call
+  a body), and on sums of the body's registers, with no passed sums, since the plan has no dominators of the tree, so a body that copies each of a point's three coordinates in a loop is one loop deep. A nest does a nest's work per call, so its call
   costs little beside it and a second copy only doubles the loop's code: a loop that calls `MontgomeryModulus.power`'s `multiply` twice per
   bit is left calling it. A body one loop deep, whose loops are innermost, is copied at every call: its call, and the spills
   of the loop's values around it, are paid on every run of its loop, and the copies leave a nest that calls nothing. So a
@@ -2784,13 +2784,20 @@ what a later pass such as reference counting or an optimization changes.
     most `maxRotationCopies` (16) operations; the header's parameters become parameters of the block it entered the loop by
     and, where the code after the loop reads them, of the exit, each read renamed by the region of the dominator tree it
     is in, and a loop with a read anywhere else is left as it is. `for` loops are lowered rotated already.
-  - **Loop unrolling** (`maxon-bin/opt/unroll.maxon`) copies an innermost loop that runs a constant number of times, at most
-    `maxUnrolledTrips` (16), once for each time before the loop, each copy's way back going on to the next and the last
-    one's to the loop; SSA construction and the fold then know each copy's counter and decide its test, so nothing
-    reaches the loop: `for i in 0 upto 4` that pushes the bytes of a word keeps no counter and shifts by constants. The
-    count is found by running the test of the one block that goes back on the header's parameters that enter as constants;
-    a copy whose test the fold cannot decide goes on, and the loop runs what is left, so nothing rests on the count but
-    the growth, at most `maxUnrolledInstrs` (384) operations a loop. What is copied is the loop's region: its blocks and the
+  - **Loop unrolling** (`maxon-bin/opt/unroll.maxon`) copies an innermost loop that runs a known number of times, at most
+    `maxUnrolledTrips` (16), once for each time before the loop. The copies keep no test of the loop's: each copy's latch
+    jumps to the next copy and the last one's leaves the loop, so nothing reaches the loop: `for i in 0 upto 4` that pushes
+    the bytes of a word keeps no counter and shifts by constants, and `for pos in at upto at + 3` reads at `at`, `at + 1`
+    and `at + 2` with no test between. The count is found by running the test of the one block that goes back on the values
+    the header's parameters enter with (`TripCounter`), and the copies rest on it being exact. A value there is a constant or
+    a register from outside the loop plus a constant (the reads of one of the function's parameters are one register): a
+    sum or a difference with a constant moves the constant, by the word's arithmetic, and anything else is unknown. Two
+    values of one register are compared by their constants only where the larger, `K`, is that of a sum of the register and
+    `K` that cannot wrap, and the smaller is at least 0 in the comparison's signedness (`orderedByWords`): a checked sum,
+    which the loop reads only past its check, or one that a checked sum which passed on every path into the loop covers
+    (`PassedSums.covers`, the rule common subexpression elimination unchecks such a sum by, so a bound whose check it took
+    off in the module that inlines it still counts). Then no sum from 0 to `K` wraps and the words order as the values do;
+    otherwise the count is unknown. The count bounds the growth, at most `maxUnrolledInstrs` (384) operations a loop. What is copied is the loop's region: its blocks and the
     blocks outside it that only its failing instructions enter (a bounds check's failure block). A failure is the one way
     into its block, so each copy gets its own copy of them, whose operations count toward the growth, and what they go on
     to is shared. A value the code after the loop reads goes through a
@@ -2853,7 +2860,9 @@ what a later pass such as reference counting or an optimization changes.
     loses its check (a `c` past `C` keeps it), and a branch that says an unsigned `x + C` that does not wrap is at most a
     length (`x + C <= length`, or `x + C > length` on its false side; `<` proves one more) proves `x` below the length by
     `C`, as the subtraction's form does, so `if (try at + 3 otherwise return 0) > s.byteLength() then return` leaves the
-    reads at `at`, `at + 1` and `at + 2` with no check. A branch that compares a value with a constant `n` of 0 or more and says it is at least `n` (`>=`, `>`
+    reads at `at`, `at + 1` and `at + 2` with no check. A comparison of two sums of one register and constants (the register
+    alone adds 0) is decided as the unroller's count decides one (`orderedByWords`), where the larger sum is checked or such
+    a passed sum covers it: the guard that rotation leaves before `for pos in at upto at + 3`, `at >= at + 3`, is false. A branch that compares a value with a constant `n` of 0 or more and says it is at least `n` (`>=`, `>`
     and `==`, `!=` with 0 where unsigned, each in either order and on either side of the branch) puts the value at least `n` on
     the path, whatever the test's form, so a constant index below `n` is proven below that value
     (`if needle.byteLength() == 0 then return 0` proves `needle.byteAt(0)`); an unsigned `<` of such an index and the length is decided, and a fold after the pass removes the

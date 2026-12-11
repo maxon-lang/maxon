@@ -124,15 +124,13 @@ export type Cse
 	var leastReg as ir.RegList
 	var leastBy as Array with Count
 	var leastMarks as Array with Count
-	// The sums of a register and a constant whose check passed on the path, as the register beside the constant and whether
-	// the sum is unsigned, which the walk forgets back to a mark as it leaves the segment after the check.
-	var passedBase as ir.RegList
-	var passedBy as Array with ir.Word
-	var passedUnsigned as Array with bool
+	// The sums of a register and a constant whose check passed on the path, which the walk forgets back to a mark as it
+	// leaves the segment after the check.
+	var passed as PassedSums
 	var passedMarks as Array with Count
 
 	export static function new() returns Cse
-		return Cse{passedBase: ir.RegList.create(0), passedBy: Array.create(0), passedUnsigned: Array.create(0), passedMarks: Array.create(0), leastReg: ir.RegList.create(0), leastBy: Array.create(0), leastMarks: Array.create(0), provenSlack: Array.create(0), decided: 0, merged: 0, editor: Editor.new(), entry: Array.create(0), exit: Array.create(0), outsideEntry: Array.create(0), outsideExit: Array.create(0), versions: 0, repl: ir.RegList.create(0), replaced: false, slotInstr: Array.create(0), slotVersion: Array.create(0), slotStamp: Array.create(0), stamp: 0, mask: 0, filled: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), regs: ir.RegList.create(0), constant: Array.create(0), constantValue: Array.create(0), foldedAt: Array.create(0), reads: Array.create(0), known: Array.create(0), learned: ir.RegList.create(0), learnedMarks: Array.create(0), asked: Condition.new(), pathFact: Condition.new(), probe: ir.Instr.make(ir.Opcode.opCmp), provenIndex: ir.RegList.create(0), provenLength: ir.RegList.create(0), provenMarks: Array.create(0)}
+		return Cse{passed: PassedSums.new(), passedMarks: Array.create(0), leastReg: ir.RegList.create(0), leastBy: Array.create(0), leastMarks: Array.create(0), provenSlack: Array.create(0), decided: 0, merged: 0, editor: Editor.new(), entry: Array.create(0), exit: Array.create(0), outsideEntry: Array.create(0), outsideExit: Array.create(0), versions: 0, repl: ir.RegList.create(0), replaced: false, slotInstr: Array.create(0), slotVersion: Array.create(0), slotStamp: Array.create(0), stamp: 0, mask: 0, filled: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), regs: ir.RegList.create(0), constant: Array.create(0), constantValue: Array.create(0), foldedAt: Array.create(0), reads: Array.create(0), known: Array.create(0), learned: ir.RegList.create(0), learnedMarks: Array.create(0), asked: Condition.new(), pathFact: Condition.new(), probe: ir.Instr.make(ir.Opcode.opCmp), provenIndex: ir.RegList.create(0), provenLength: ir.RegList.create(0), provenMarks: Array.create(0)}
 	end 'new'
 
 	// eliminate removes the redundant instructions of f, which is in SSA form and keeps the verifier's rules, and which
@@ -157,9 +155,7 @@ export type Cse
 		leastReg.clear()
 		leastBy.clear()
 		leastMarks.clear()
-		passedBase.clear()
-		passedBy.clear()
-		passedUnsigned.clear()
+		passed.truncate(0)
 		passedMarks.clear()
 		editor.begin(f)
 		self.walk(f, analysis: analysis, facts: facts)
@@ -367,12 +363,7 @@ export type Cse
 					_ = leastReg.pop()
 					_ = try leastBy.pop() otherwise panic("opt: an empty walk")
 				end 'unlearn'
-				let passedMark = try passedMarks.pop() otherwise panic("opt: an empty walk")
-				while passedBase.count() > passedMark 'unpass'
-					_ = passedBase.pop()
-					_ = try passedBy.pop() otherwise panic("opt: an empty walk")
-					_ = try passedUnsigned.pop() otherwise panic("opt: an empty walk")
-				end 'unpass'
+				passed.truncate(try passedMarks.pop() otherwise panic("opt: an empty walk"))
 				_ = stack.pop()
 				_ = try cursor.pop() otherwise panic("opt: an empty walk")
 			end 'leave'
@@ -389,17 +380,15 @@ export type Cse
 		learnedMarks.push(learned.count())
 		provenMarks.push(provenIndex.count())
 		leastMarks.push(leastReg.count())
-		passedMarks.push(passedBase.count())
+		passedMarks.push(passed.count())
 		self.learnBranch(f, s: s, analysis: analysis)
 		self.learnParams(f, s: s, analysis: analysis)
-		if s != analysis.flow.segBaseAt(analysis.flow.segBlockAt(s)) 'afterCheck'
-			// The check that ended the segment before this one passed here. One the walk unchecked was recorded where it is.
-			let k = table.predecessor(analysis.flow.segEndAt(table.predecessor(s)))
-			if not editor.isRemoved(k) and ir.instrCanFail(f.instrAt(k)) 'passed'
-				if keyed(motionOf(f.instrAt(k))) then self.record(f, k: k, v: noVersion)
-				self.learnPassed(f.instrAt(k))
-			end 'passed'
-		end 'afterCheck'
+		// The check that ended the segment before this one passed here. One the walk unchecked was recorded where it is.
+		var check as Count
+		if passedCheck(f, flow: analysis.flow, s: s, k: check) and not editor.isRemoved(check) 'passed'
+			if keyed(motionOf(f.instrAt(check))) then self.record(f, k: check, v: noVersion)
+			self.learnPassed(f, x: f.instrAt(check), analysis: analysis)
+		end 'passed'
 		var v = try entry.get(s) otherwise panic("entry: index out of range")
 		var w = try outsideEntry.get(s) otherwise panic("outsideEntry: index out of range")
 		let last = facts.clobberAt(s)
@@ -424,7 +413,7 @@ export type Cse
 			var seen = noVersion
 			if m == Motion.read then seen = w if readsBeyondElements(f, defs: analysis.flow.defs, x: f.instrAt(k)) else v
 			var earlier = self.lookup(f, x: f.instrAt(k), v: seen)
-			if earlier == noEntry and ir.instrCanFail(f.instrAt(k)) and self.passedCovers(f.instrAt(k)) 'cannotWrap'
+			if earlier == noEntry and ir.instrCanFail(f.instrAt(k)) and self.passedCovers(f, x: f.instrAt(k), analysis: analysis) 'cannotWrap'
 				editor.uncheck(f, k: k)
 				earlier = self.lookup(f, x: f.instrAt(k), v: seen)
 			end 'cannotWrap'
@@ -491,53 +480,36 @@ export type Cse
 		let x = d.unwrap()
 		var base as ir.Reg
 		var by as ir.Word
-		if not self.sumOf(x, base: base, by: by) or not ir.binUnsigned(x) or by <= 0 then return
+		if not self.sumOf(f, x: x, analysis: analysis, base: base, by: by) or not ir.binUnsigned(x) or by <= 0 then return
 		// A checked sum that sum names passed its check, since its result is defined only past it.
-		if not ir.binHasFail(x) and not self.passedCovers(x) then return
+		if not ir.binHasFail(x) and not self.passedCovers(f, x: x, analysis: analysis) then return
 		let margin = try ir.bitsOfWord(by) + slack otherwise return
 		self.prove(base, length: self.canon(length), slack: margin)
 	end 'proveBase'
 
 	// learnPassed records the sum of a register and a constant that the check x makes, where x is one, as one that does not
 	// wrap on the path past it.
-	function learnPassed(mutates self, x ir.Instr)
+	function learnPassed(mutates self, f ir.IrFunction, x ir.Instr, analysis Analysis)
 		var base as ir.Reg
 		var by as ir.Word
-		if not self.sumOf(x, base: base, by: by) then return
-		passedBase.push(base)
-		passedBy.push(by)
-		passedUnsigned.push(ir.binUnsigned(x))
+		if self.sumOf(f, x: x, analysis: analysis, base: base, by: by) then passed.learn(base, by: by, isUnsigned: ir.binUnsigned(x))
 	end 'learnPassed'
 
-	// passedCovers is whether x adds to a register a constant between 0 and one that a sum of the same register and signedness
-	// that passed its check on the path added, so that x does not wrap either.
-	function passedCovers(x ir.Instr) returns bool
+	// passedCovers is whether x adds to a register a constant that a sum that passed its check on the path covers, so that x
+	// does not wrap either. The registers sumOf gives are final where it gives them: a register is replaced only where the
+	// walk meets its definition, which dominates every sum that reads it.
+	function passedCovers(f ir.IrFunction, x ir.Instr, analysis Analysis) returns bool
 		var base as ir.Reg
 		var by as ir.Word
-		if not self.sumOf(x, base: base, by: by) then return false
-		let unsigned = ir.binUnsigned(x)
-		for i in 0 upto passedBase.count() 'passed'
-			if table.itemAt(passedUnsigned, at: i) != unsigned or not self.sameOperand(self.canon(passedBase.get(i)), b: base) then continue 'passed'
-			if addsWithin(by, most: table.itemAt(passedBy, at: i), unsigned: unsigned) then return true
-		end 'passed'
-		return false
+		return self.sumOf(f, x: x, analysis: analysis, base: base, by: by) and passed.covers(base, by: by, isUnsigned: ir.binUnsigned(x))
 	end 'passedCovers'
 
 	// sumOf sets base and by where x adds the constant by to the register base, on either side, and gives whether it does.
-	function sumOf(x ir.Instr, sets base ir.Reg, sets by ir.Word) returns bool
-		base = ir.noReg
-		by = 0
-		if x.op != ir.Opcode.opBin or ir.binOp(x) != ir.BinOp.binAdd then return false
-		var constantAt = ir.binRight(x)
-		var other = ir.binLeft(x)
-		if self.isConstant(other) 'swapped'
-			constantAt = ir.binLeft(x)
-			other = ir.binRight(x)
-		end 'swapped'
-		if not self.isConstant(constantAt) or self.isConstant(other) then return false
-		base = self.canon(other)
-		by = try constantValue.get(ir.regIndex(constantAt)) otherwise panic("constantValue: index out of range")
-		return true
+	function sumOf(f ir.IrFunction, x ir.Instr, analysis Analysis, sets base ir.Reg, sets by ir.Word) returns bool
+		var added as ir.Reg
+		let found = constantSum(f, defOf: analysis.flow.defs.instr, x: x, base: added, by: by)
+		base = self.canon(added) if found else ir.noReg
+		return found
 	end 'sumOf'
 
 	// learnLeast records the register that the branch on cond says is at least a number, where the comparison of it with a
@@ -605,6 +577,7 @@ export type Cse
 		if table.itemAt(known, at: ir.regIndex(x.dst)) != Decided.unknown then return
 		var said = self.decidedByIndex(f, x: x, analysis: analysis)
 		if said == Decided.unknown then said = self.decidedOnPath(f, x: x)
+		if said == Decided.unknown then said = self.decidedBySums(f, x: x, analysis: analysis)
 		if said == Decided.unknown then return
 		table.setItemAt(known, at: ir.regIndex(x.dst), value: said)
 		learned.push(x.dst)
@@ -620,6 +593,39 @@ export type Cse
 		if not self.provenBelow(f, index: ir.cmpLeft(x), length: ir.cmpRight(x), analysis: analysis) then return Decided.unknown
 		return decidedBy(op == ir.CmpOp.cmpLt)
 	end 'decidedByIndex'
+
+	// decidedBySums is what the comparison x says of two sums of one register and constants, a register alone adding 0,
+	// where the words decide it (orderedByWords): the guard that rotation leaves before a loop from at to at + 3.
+	function decidedBySums(f ir.IrFunction, x ir.Instr, analysis Analysis) returns Decided
+		let unsigned = ir.cmpUnsigned(x)
+		var leftBase as ir.Reg
+		var a as ir.Word
+		let leftCannotWrap = self.sumAt(f, r: ir.cmpLeft(x), unsigned: unsigned, analysis: analysis, base: leftBase, by: a)
+		var rightBase as ir.Reg
+		var b as ir.Word
+		let rightCannotWrap = self.sumAt(f, r: ir.cmpRight(x), unsigned: unsigned, analysis: analysis, base: rightBase, by: b)
+		if leftBase != rightBase or self.isConstant(leftBase) then return Decided.unknown
+		var holds as bool
+		if not orderedByWords(ir.cmpOp(x), unsigned: unsigned, a: a, b: b, leftCannotWrap: leftCannotWrap, rightCannotWrap: rightCannotWrap, holds: holds) then return Decided.unknown
+		return decidedBy(holds)
+	end 'decidedBySums'
+
+	// sumAt sets base and by to the register and the constant that r adds, or r and 0, and gives whether the sum cannot
+	// wrap on the path, in the signedness unsigned says: a checked one, which r names only past its check, or one that a
+	// passed sum covers.
+	function sumAt(f ir.IrFunction, r ir.Reg, unsigned bool, analysis Analysis, sets base ir.Reg, sets by ir.Word) returns bool
+		base = self.canon(r)
+		by = 0
+		let d = self.definedBy(f, r: base, op: ir.Opcode.opBin, analysis: analysis)
+		if not d.isSome() then return false
+		let x = d.unwrap()
+		var added as ir.Reg
+		var amount as ir.Word
+		if not self.sumOf(f, x: x, analysis: analysis, base: added, by: amount) then return false
+		base = added
+		by = amount
+		return ir.binUnsigned(x) == unsigned and (ir.binHasFail(x) or self.passedCovers(f, x: x, analysis: analysis))
+	end 'sumAt'
 
 	// decidedOnPath is what the path to the comparison x decided of it (implied): what a branch on the path decided of a
 	// comparison of the same operands that the table holds, the other way or with the operands swapped (the same one is
@@ -822,7 +828,7 @@ export type Cse
 			let sum = found.unwrap()
 			var added as ir.Reg
 			var by as ir.Word
-			if self.sumOf(sum, base: added, by: by) and ir.binUnsigned(sum) and by >= 0 'added'
+			if self.sumOf(f, x: sum, analysis: analysis, base: added, by: by) and ir.binUnsigned(sum) and by >= 0 'added'
 				base = added
 				amount = ir.bitsOfWord(by)
 			end 'added'
@@ -885,14 +891,6 @@ function leastWhere(op ir.CmpOp, n Count, unsigned bool) returns Option with Cou
 		cmpLe gives Option.none
 	end 'op'
 end 'leastWhere'
-
-// addsWithin is whether by lies between 0 and most, as unsigned words where unsigned says so: a value that most is added to
-// without wrapping has by added to it without wrapping too.
-function addsWithin(by ir.Word, most ir.Word, unsigned bool) returns bool
-	if unsigned then return ir.bitsOfWord(by) <= ir.bitsOfWord(most)
-	if most >= 0 then return by >= 0 and by <= most
-	return by <= 0 and by >= most
-end 'addsWithin'
 
 // leastNonZero is 1 where an unsigned test says a value is not n and n is 0.
 function leastNonZero(n Count, unsigned bool) returns Option with Count

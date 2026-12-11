@@ -1,16 +1,15 @@
-// Loop unrolling: an innermost loop that runs a constant number of times, at most maxUnrolledTrips, gets that many copies
-// of itself in a row before it, each copy's way back going on to the next copy and the last one's to the loop. The fold
-// that follows then knows the counter in each copy as a constant and decides each copy's test, so the last copy leaves
-// and nothing reaches the loop any more: a loop of `for i in 0 upto 4` that pushes a byte of a word per iteration keeps no
-// counter, and computes each byte's shift as a constant.
+// Loop unrolling: an innermost loop that runs a known number of times, at most maxUnrolledTrips, gets that many copies of
+// itself in a row before it. The copies keep no test of the loop's: each copy's latch goes on to the next copy, and the
+// last one's leaves, so nothing reaches the loop any more. A loop of `for i in 0 upto 4` that pushes a byte of a word per
+// iteration keeps no counter, and the fold computes each byte's shift as a constant; one of `for pos in at upto at + 3`
+// reads at, at + 1 and at + 2 with no test between.
 //
-// The count is found by running the loop's test on its counter (TripCounter): the header's parameters that enter as
-// constants, the values they get on the way back, and the test of the one block that goes back, each a constant, an
-// arithmetic operation or a comparison of them. Nothing rests on the count being right: a copy whose test the fold cannot
-// decide goes on, and the loop runs what is left. The count bounds the growth: the copies of a loop add at most
-// maxUnrolledInstrs instructions. The inliner counts the loops of a body it copies with the same counter, before rotation,
-// where the test is the header's (inline.maxon, pushBlockDepths), so that a loop it takes for one the unroller copies in
-// full is one.
+// The count is found by running the loop's test on its counter (TripCounter): the values the header's parameters enter
+// with, the values they get on the way back, and the test of the one block that goes back, each a constant or a register
+// from outside the loop plus a constant, through arithmetic and comparisons. The copies rest on the count being exact. The
+// count bounds the growth: the copies of a loop add at most maxUnrolledInstrs instructions. The inliner counts the loops of
+// a body it copies with the same counter, before rotation, where the test is the header's (inline.maxon,
+// pushBlockDepths), so that a loop it takes for one the unroller copies in full is one.
 //
 // A value the loop defines that code after it reads is kept in a slot, stored after each of its definitions (at the top of
 // its block, for a block parameter) and loaded before each such read, so SSA construction joins the values of the copies
@@ -80,6 +79,8 @@ export type Unroller
 	var trips as Count
 	var counter as TripCounter
 	var nothingKnown as KnownWords
+	// passedAtLoop is the sums whose checks passed on every path into the loop being decided (findPassed).
+	var passedAtLoop as PassedSums
 	// copies is how many copies rewrite makes: trips, or one where the first iteration is peeled, or, where chained, one fewer
 	// than the loop's body is repeated in it.
 	var copies as Count
@@ -115,7 +116,7 @@ export type Unroller
 	var planOutside as ir.RegList
 
 	export static function new() returns Unroller
-		return Unroller{unrolled: 0, fullRoom: 0, room: 0, whole: false, grown: 0, editor: Editor.new(), inLoop: Array.create(0), inRegion: Array.create(0), regionBlocks: Array.create(0), loopSpan: 0, head: 0, latch: 0, entering: 0, backOnTrue: false, trips: 0, counter: TripCounter.new(), nothingKnown: KnownWords.new(), copies: 0, chained: false, definedIn: Array.create(0), slotOf: Array.create(0), outside: ir.RegList.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), opened: Array.create(0), taken: Array.create(0), datums: Array.create(0), tables: Array.create(0), fits: Array.create(0), roundBlocks: 0, claimedInstrs: Array.create(0), claimedTerms: Array.create(0), editedInstrs: Array.create(0), editedTerms: Array.create(0), plans: Array.create(0), planBlocks: Array.create(0), planOutside: ir.RegList.create(0)}
+		return Unroller{unrolled: 0, fullRoom: 0, room: 0, whole: false, grown: 0, editor: Editor.new(), inLoop: Array.create(0), inRegion: Array.create(0), regionBlocks: Array.create(0), loopSpan: 0, head: 0, latch: 0, entering: 0, backOnTrue: false, trips: 0, counter: TripCounter.new(), nothingKnown: KnownWords.new(), passedAtLoop: PassedSums.new(), copies: 0, chained: false, definedIn: Array.create(0), slotOf: Array.create(0), outside: ir.RegList.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), opened: Array.create(0), taken: Array.create(0), datums: Array.create(0), tables: Array.create(0), fits: Array.create(0), roundBlocks: 0, claimedInstrs: Array.create(0), claimedTerms: Array.create(0), editedInstrs: Array.create(0), editedTerms: Array.create(0), plans: Array.create(0), planBlocks: Array.create(0), planOutside: ir.RegList.create(0)}
 	end 'new'
 
 	// unroll is one round of unrolling f, and gives whether it copied a loop. Every innermost loop is decided against
@@ -133,7 +134,7 @@ export type Unroller
 			if self.decide(f, l: l, analysis: analysis, facts: facts) and self.claim(f) 'copied'
 				if whole then fullRoom = try fullRoom - grown otherwise panic("opt: an unroll past the function's room")
 				if not whole then room = try room - grown otherwise panic("opt: a copy past the function's room")
-				plans.push(UnrollPlan.make(head, latch: latch, entering: entering, backOnTrue: backOnTrue, copies: copies, chained: chained, loopSpan: loopSpan, blocksAt: planBlocks.count(), blockCount: regionBlocks.count(), outsideAt: planOutside.count(), outsideCount: outside.count()))
+				plans.push(UnrollPlan.make(head, latch: latch, entering: entering, backOnTrue: backOnTrue, copies: copies, whole: whole, chained: chained, loopSpan: loopSpan, blocksAt: planBlocks.count(), blockCount: regionBlocks.count(), outsideAt: planOutside.count(), outsideCount: outside.count()))
 				planBlocks.append(regionBlocks.clone())
 				planOutside.append(outside.clone())
 			end 'copied'
@@ -190,7 +191,8 @@ export type Unroller
 		chained = false
 		whole = false
 		var counts as Count
-		let counted = counter.count(f, defOf: analysis.flow.defs.instr, given: nothingKnown, base: 0, head: head, latch: latch, entering: entering, inLoop: inLoop, limit: maxCountedTrips, trips: counts)
+		self.findPassed(f, analysis: analysis)
+		let counted = counter.count(f, defOf: analysis.flow.defs.instr, given: nothingKnown, passed: passedAtLoop, base: 0, head: head, latch: latch, entering: entering, inLoop: inLoop, limit: maxCountedTrips, trips: counts)
 		trips = counts
 		if counted and trips <= maxUnrolledTrips and (try size * trips otherwise maxUnrolledInstrs + 1) <= maxUnrolledInstrs 'unrolled'
 			whole = true
@@ -205,6 +207,21 @@ export type Unroller
 		if grown > (fullRoom if whole else room) then return false
 		return self.findOutside(f)
 	end 'decide'
+
+	// findPassed makes passedAtLoop the sums of a register and a constant whose checks passed on every path into the loop's
+	// header: the checks before the segments that dominate it.
+	function findPassed(mutates self, f ir.IrFunction, analysis Analysis)
+		passedAtLoop.truncate(0)
+		var s = analysis.flow.segBaseAt(head)
+		while s != 0 'dominators'
+			s = analysis.flow.graph.idomAt(s)
+			var k as Count
+			if not passedCheck(f, flow: analysis.flow, s: s, k: k) then continue 'dominators'
+			var base as ir.Reg
+			var by as ir.Word
+			if constantSum(f, defOf: analysis.flow.defs.instr, x: f.instrAt(k), base: base, by: by) then passedAtLoop.learn(base, by: by, isUnsigned: ir.binUnsigned(f.instrAt(k)))
+		end 'dominators'
+	end 'findPassed'
 
 	// claim is whether the rewrite of the loop decide found reads and edits nothing that the rewrite of a loop the round
 	// already copies edits, or edits what it reads, and if so claims what it reads and edits: the instructions and
@@ -240,6 +257,7 @@ export type Unroller
 		entering = plan.entering
 		backOnTrue = plan.backOnTrue
 		copies = plan.copies
+		whole = plan.whole
 		chained = plan.chained
 		loopSpan = plan.loopSpan
 		regionBlocks.clear()
@@ -263,6 +281,7 @@ export type Unroller
 	function copiesOnce(mutates self)
 		trips = 1
 		copies = 1
+		whole = false
 		chained = false
 	end 'copiesOnce'
 
@@ -579,7 +598,7 @@ export type Unroller
 			let at = ir.Relocation.make(names.clone(), blocks: blocks, args: 0, cases: 0, slots: 0, bodies: 0, frameBoxes: 0, strings: 0, types: 0, callees: 0, datums: datums.clone(), tables: tables.clone())
 			for j in 0 upto perCopy 'copy'
 				let b = table.itemAt(regionBlocks, at: j)
-				self.copyBlock(f, b: b, before: head if j < loopSpan else b, at: at, defs: defs, leaves: last or not chained)
+				self.copyBlock(f, b: b, before: head if j < loopSpan else b, at: at, defs: defs, latchTo: self.latchCopy(last))
 			end 'copy'
 			if f.keepsSpans 'bound'
 				for i in 0 upto debugCount 'values'
@@ -601,10 +620,20 @@ export type Unroller
 		editor.retargetEdges(f, b: entering, from: ir.blockOf(head), to: first)
 	end 'rewrite'
 
+	// latchCopy is what the copy of the latch does, in the last copy where last says so. The copies of a loop whose count is
+	// known keep no test: each but the last goes on to the next and the last leaves, so the count must be exact (TripCounter).
+	// In a chain, the last copy's test is the one test of the trip, and the copies before it go on; a peeled copy's loop runs
+	// a count that is not known.
+	function latchCopy(last bool) returns LatchCopy
+		if not last and (whole or chained) then return LatchCopy.onward
+		if whole then return LatchCopy.leaves
+		return LatchCopy.tests
+	end 'latchCopy'
+
 	// copyBlock adds a copy of the region's block b, laid out before block before, its registers and blocks moved by at,
-	// with a store into its slot of each value it defines that code after the loop reads. A copy that does not leave the
-	// loop, the latch's test of a chain of copies that is not its last, is a jump to the next.
-	function copyBlock(mutates self, mutates f ir.IrFunction, b Count, before Count, at ir.Relocation, defs ir.Defs, leaves bool)
+	// with a store into its slot of each value it defines that code after the loop reads, and a latch that does as latchTo
+	// says.
+	function copyBlock(mutates self, mutates f ir.IrFunction, b Count, before Count, at ir.Relocation, defs ir.Defs, latchTo LatchCopy)
 		params.clear()
 		for i in 0 upto f.blockAt(b).paramCount 'params'
 			params.push(ir.renamedReg(at.names, r: f.blockParam(b, i: i)))
@@ -631,15 +660,15 @@ export type Unroller
 		var t = f.blockAt(b).term.clone()
 		ir.relocateTerm(t, at: at)
 		self.copyEdgeArgs(f, t: t, at: at)
-		if b == latch and not leaves then t = sideJump(t, holds: backOnTrue, target: self.backTarget(t))
+		if b == latch 'latch'
+			match latchTo 'does'
+				tests then break
+				onward then t = sideJump(t, holds: backOnTrue, target: latchTarget(t, onTrue: backOnTrue))
+				leaves then t = sideJump(t, holds: not backOnTrue, target: latchTarget(t, onTrue: not backOnTrue))
+			end 'does'
+		end 'latch'
 		f.blockAt(nb).term = t
 	end 'copyBlock'
-
-	// backTarget is where the way back of the latch's branch t goes.
-	function backTarget(t ir.Term) returns ir.BlockID
-		if backOnTrue then return ir.branchIfTrue(t)
-		return ir.branchIfFalse(t)
-	end 'backTarget'
 
 	// copyPool gives x, a copy of an instruction of the loop that reads its registers from args (ir.instrPool), a range of
 	// its own, with the registers of the copy and the float signature of the call, so that the copies hold only what they
@@ -768,14 +797,16 @@ export type Unroller
 end 'Unroller'
 
 // UnrollPlan is a loop a round copies, as decide left it: its header, the block that goes back to it, the block that enters
-// it, the edge of the latch's branch that goes back, how many copies and whether they are chained, how many of its region's
-// blocks are the loop's, and where its region's blocks and its values that code after it reads start in the round's lists.
+// it, the edge of the latch's branch that goes back, how many copies and whether they are its count or chained, how many of
+// its region's blocks are the loop's, and where its region's blocks and its values that code after it reads start in the
+// round's lists.
 type UnrollPlan
 	export var head as Count
 	export var latch as Count
 	export var entering as Count
 	export var backOnTrue as bool
 	export var copies as Count
+	export var whole as bool
 	export var chained as bool
 	export var loopSpan as Count
 	export var blocksAt as Count
@@ -783,10 +814,23 @@ type UnrollPlan
 	export var outsideAt as Count
 	export var outsideCount as Count
 
-	export static function make(head Count, latch Count, entering Count, backOnTrue bool, copies Count, chained bool, loopSpan Count, blocksAt Count, blockCount Count, outsideAt Count, outsideCount Count) returns UnrollPlan
-		return UnrollPlan{head: head, latch: latch, entering: entering, backOnTrue: backOnTrue, copies: copies, chained: chained, loopSpan: loopSpan, blocksAt: blocksAt, blockCount: blockCount, outsideAt: outsideAt, outsideCount: outsideCount}
+	export static function make(head Count, latch Count, entering Count, backOnTrue bool, copies Count, whole bool, chained bool, loopSpan Count, blocksAt Count, blockCount Count, outsideAt Count, outsideCount Count) returns UnrollPlan
+		return UnrollPlan{head: head, latch: latch, entering: entering, backOnTrue: backOnTrue, copies: copies, whole: whole, chained: chained, loopSpan: loopSpan, blocksAt: blocksAt, blockCount: blockCount, outsideAt: outsideAt, outsideCount: outsideCount}
 	end 'make'
 end 'UnrollPlan'
+
+// LatchCopy is what the copy of a loop's latch does: keeps its test, goes the way back, or leaves the loop.
+enum LatchCopy
+	tests
+	onward
+	leaves
+end 'LatchCopy'
+
+// latchTarget is where the true edge of the branch t goes where onTrue says so, and its false edge otherwise.
+function latchTarget(t ir.Term, onTrue bool) returns ir.BlockID
+	if onTrue then return ir.branchIfTrue(t)
+	return ir.branchIfFalse(t)
+end 'latchTarget'
 
 // claimOne claims place at of claimed where claiming, and gives whether it was free otherwise.
 function claimOne(mutates claimed Array with bool, at Count, claiming bool) returns bool
@@ -869,27 +913,40 @@ end 'KnownWords'
 // TripCounter counts how many times a loop runs its body (count), for the unroller and for the inliner's measure of the loop
 // nest that a copy brings: one counter, so that a loop the inliner takes for one the unroller copies in full is one. Its
 // arrays are scratch, kept from one loop to the next.
+//
+// A value is a register beside a word added to it, or a constant (no register). A register the loop does not define is
+// itself plus 0, a sum or a difference of a value and a constant moves the word, and anything else is unknown. Two values
+// of one register compare as their words only where that is what the machine does (orderedByWords), so the count of a loop
+// from at to at + 3 is 3 whatever at holds.
 export type TripCounter
 	// The loop being counted: its header, and where the registers of the function start in the KnownWords it was given.
 	var header as Count
 	var givenBase as Count
-	// The values of the header's parameters while the test is run, by their place, and whether each is known.
+	// The values of the header's parameters while the test is run, by their place: whether each is known, the register it
+	// is relative to (ir.noReg for a constant) and the word.
 	var known as Array with bool
+	var bases as ir.RegList
 	var values as ir.WordList
 	var nextKnown as Array with bool
+	var nextBases as ir.RegList
 	var nextValues as ir.WordList
+	// loopDefined is, by register, whether the loop defines it; one it does not holds one value while the loop runs.
+	var loopDefined as Array with bool
+	// paramReads is, by parameter of the function, the register that stands for its reads (findParamReads).
+	var paramReads as ir.RegList
 	var edges as ir.SuccessorVisitor
 
 	export static function new() returns TripCounter
-		return TripCounter{header: 0, givenBase: 0, known: Array.create(0), values: ir.WordList.create(0), nextKnown: Array.create(0), nextValues: ir.WordList.create(0), edges: ir.SuccessorVisitor.new()}
+		return TripCounter{header: 0, givenBase: 0, known: Array.create(0), bases: ir.RegList.create(0), values: ir.WordList.create(0), nextKnown: Array.create(0), nextBases: ir.RegList.create(0), nextValues: ir.WordList.create(0), loopDefined: Array.create(0), paramReads: ir.RegList.create(0), edges: ir.SuccessorVisitor.new()}
 	end 'new'
 
 	// count runs the exit test of a loop of f from the values its header's parameters enter with, and sets trips to how many
 	// times the loop runs its body; it gives whether that is a constant no more than limit. head is the loop's header, latch
 	// the one block of it that goes back to head, entering the one block outside it that enters it, and inLoop its blocks;
-	// defOf is the instruction that defines each register, or ir.noDef, and given what is known of the registers from base
-	// on. The test is the latch's where rotation left it there, and the header's otherwise (exitTest).
-	function count(mutates self, f ir.IrFunction, defOf Array with ir.Index, given KnownWords, base Count, head Count, latch Count, entering Count, inLoop Array with bool, limit Count, sets trips Count) returns bool
+	// defOf is the instruction that defines each register, or ir.noDef, given what is known of the registers from base on,
+	// and passed the sums whose checks passed on every path into the loop. The test is the latch's where rotation left it
+	// there, and the header's otherwise (exitTest).
+	function count(mutates self, f ir.IrFunction, defOf Array with ir.Index, given KnownWords, passed PassedSums, base Count, head Count, latch Count, entering Count, inLoop Array with bool, limit Count, sets trips Count) returns bool
 		trips = 0
 		var cond as ir.Reg
 		var staysOnTrue as bool
@@ -901,49 +958,93 @@ export type TripCounter
 		if not soleEdge(edges, f: f, from: latch, to: head, start: back) then return false
 		header = head
 		givenBase = base
+		self.markLoopDefined(f, inLoop: inLoop)
+		self.findParamReads(f)
 		let pc = f.blockAt(head).paramCount
 		ir.resetFlags(known, n: pc)
 		ir.resetFlags(nextKnown, n: pc)
 		ir.resetWords(values, n: pc)
 		ir.resetWords(nextValues, n: pc)
-		self.step(f, defOf: defOf, given: given, from: start)
+		bases.clear()
+		nextBases.clear()
+		for _ in 0 upto pc 'bases'
+			bases.push(ir.noReg)
+			nextBases.push(ir.noReg)
+		end 'bases'
+		self.step(f, defOf: defOf, given: given, passed: passed, from: start)
 		// A test at the latch follows the body, so the run whose test leaves has run the body; one at the header leaves first.
 		if atLatch then trips = 1
 		while true 'runs'
+			var relative as ir.Reg
 			var c as ir.Word
-			if not self.evaluate(f, defOf: defOf, given: given, r: cond, depth: 0, value: c) then return false
+			if not self.evaluate(f, defOf: defOf, given: given, passed: passed, r: cond, depth: 0, base: relative, value: c) or relative != ir.noReg 'unknown'
+				return false
+			end 'unknown'
 			if (c != 0) != staysOnTrue then return true
 			trips = table.successor(trips)
 			if trips > limit then return false
-			self.step(f, defOf: defOf, given: given, from: back)
+			self.step(f, defOf: defOf, given: given, passed: passed, from: back)
 		end 'runs'
 		panic("opt: a count of trips past its runs")
 	end 'count'
 
+	// markLoopDefined makes loopDefined mark the registers that the blocks inLoop marks define, as parameters or by
+	// instructions.
+	function markLoopDefined(mutates self, f ir.IrFunction, inLoop Array with bool)
+		ir.resetFlags(loopDefined, n: f.regs.count())
+		for b in 0 upto f.blocks.count() 'blocks'
+			if not table.itemAt(inLoop, at: b) then continue 'blocks'
+			for i in 0 upto f.blockAt(b).paramCount 'params'
+				table.setItemAt(loopDefined, at: ir.regIndex(f.blockParam(b, i: i)), value: true)
+			end 'params'
+			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+				let dst = f.instrAt(k).dst
+				if dst != ir.noReg then table.setItemAt(loopDefined, at: ir.regIndex(dst), value: true)
+			end 'instrs'
+		end 'blocks'
+	end 'markLoopDefined'
+
+	// findParamReads makes paramReads, by parameter of f, the first register that reads it.
+	function findParamReads(mutates self, f ir.IrFunction)
+		paramReads.clear()
+		for _ in 0 upto f.paramCount 'params'
+			paramReads.push(ir.noReg)
+		end 'params'
+		for k in 0 upto f.instrs.count() 'instrs'
+			if f.instrs.get(k).op != ir.Opcode.opLoadParam then continue 'instrs'
+			let p = ir.loadParamParam(f.instrs.get(k))
+			if table.itemAt(paramReads, at: p) == ir.noReg then table.setItemAt(paramReads, at: p, value: f.instrs.get(k).dst)
+		end 'instrs'
+	end 'findParamReads'
+
 	// step gives the header's parameters the values of the arguments from pool place from on, evaluated with the values
 	// they have.
-	function step(mutates self, f ir.IrFunction, defOf Array with ir.Index, given KnownWords, from Count)
+	function step(mutates self, f ir.IrFunction, defOf Array with ir.Index, given KnownWords, passed PassedSums, from Count)
 		let pc = f.blockAt(header).paramCount
 		for i in 0 upto pc 'next'
+			var relative as ir.Reg
 			var v as ir.Word
 			let arg = f.argAt(sum(from, b: i))
-			table.setItemAt(nextKnown, at: i, value: self.evaluate(f, defOf: defOf, given: given, r: arg, depth: 0, value: v))
+			table.setItemAt(nextKnown, at: i, value: self.evaluate(f, defOf: defOf, given: given, passed: passed, r: arg, depth: 0, base: relative, value: v))
+			table.setItemAt(nextBases, at: i, value: relative)
 			table.setItemAt(nextValues, at: i, value: v)
 		end 'next'
 		for i in 0 upto pc 'params'
 			table.setItemAt(known, at: i, value: table.itemAt(nextKnown, at: i))
+			table.setItemAt(bases, at: i, value: table.itemAt(nextBases, at: i))
 			table.setItemAt(values, at: i, value: table.itemAt(nextValues, at: i))
 		end 'params'
 	end 'step'
 
-	// evaluate sets value to what r holds when the header's parameters hold values, and gives whether that is known: r is
-	// a known parameter, a register given knows, a constant, or an arithmetic operation or a comparison of known values that
-	// does not fail.
-	function evaluate(f ir.IrFunction, defOf Array with ir.Index, given KnownWords, r ir.Reg, depth Count, sets value ir.Word) returns bool
+	// evaluate sets base and value to what r holds when the header's parameters hold theirs, the register base plus value or
+	// the constant value where base is ir.noReg, and gives whether that is known.
+	function evaluate(f ir.IrFunction, defOf Array with ir.Index, given KnownWords, passed PassedSums, r ir.Reg, depth Count, sets base ir.Reg, sets value ir.Word) returns bool
+		base = ir.noReg
 		value = 0
 		if depth > maxCounterDepth then return false
 		for i in 0 upto f.blockAt(header).paramCount 'params'
 			if f.blockParam(header, i: i) == r 'param'
+				base = table.itemAt(bases, at: i)
 				value = table.itemAt(values, at: i)
 				return table.itemAt(known, at: i)
 			end 'param'
@@ -954,32 +1055,101 @@ export type TripCounter
 			return true
 		end 'given'
 		let at = table.itemAt(defOf, at: ir.regIndex(r))
-		if at == ir.noDef then return false
-		let k = at as Count
-		let op = f.instrAt(k).op
-		if op == ir.Opcode.opConst 'const'
-			value = ir.constValue(f.instrAt(k))
-			return true
-		end 'const'
-		if op != ir.Opcode.opBin and op != ir.Opcode.opCmp then return false
-		let bin = op == ir.Opcode.opBin
-		var a as ir.Word
-		if not self.evaluate(f, defOf: defOf, given: given, r: ir.binLeft(f.instrAt(k)) if bin else ir.cmpLeft(f.instrAt(k)), depth: table.successor(depth), value: a) 'unknownLeft'
-			return false
-		end 'unknownLeft'
-		var b as ir.Word
-		if not self.evaluate(f, defOf: defOf, given: given, r: ir.binRight(f.instrAt(k)) if bin else ir.cmpRight(f.instrAt(k)), depth: table.successor(depth), value: b) 'unknownRight'
-			return false
-		end 'unknownRight'
-		if bin 'bin'
-			var result as ir.Word
-			let outcome = ir.evalBin(ir.binOp(f.instrAt(k)), a: a, b: b, unsigned: ir.binUnsigned(f.instrAt(k)), checked: ir.binHasFail(f.instrAt(k)), value: result)
-			value = result
-			return outcome == ir.Outcome.outcomeValue
-		end 'bin'
-		if ir.evalCmp(ir.cmpOp(f.instrAt(k)), a: a, b: b, unsigned: ir.cmpUnsigned(f.instrAt(k))) then value = 1
+		if at != ir.noDef 'defined'
+			let x = f.instrAt(at as Count)
+			if x.op == ir.Opcode.opConst 'const'
+				value = ir.constValue(x)
+				return true
+			end 'const'
+			if x.op == ir.Opcode.opBin or x.op == ir.Opcode.opCmp 'op'
+				var opBase as ir.Reg
+				var opValue as ir.Word
+				if self.evaluateOp(f, defOf: defOf, given: given, passed: passed, x: x, depth: depth, base: opBase, value: opValue) 'known'
+					base = opBase
+					value = opValue
+					return true
+				end 'known'
+			end 'op'
+			// The reads of one of f's parameters are one value, which common subexpression elimination, after the
+			// unroller, merges.
+			if x.op == ir.Opcode.opLoadParam 'param'
+				base = table.itemAt(paramReads, at: ir.loadParamParam(x))
+				return true
+			end 'param'
+		end 'defined'
+		if table.itemAt(loopDefined, at: ir.regIndex(r)) then return false
+		base = r
+		value = 0
 		return true
 	end 'evaluate'
+
+	// evaluateOp sets base and value to what x, an arithmetic operation or a comparison, gives (evaluate), and gives whether
+	// that is known. A sum with a constant moves a register's word by the word's arithmetic: whether the register plus the
+	// word wrapped is asked where two of them are compared (orderedByWords).
+	function evaluateOp(f ir.IrFunction, defOf Array with ir.Index, given KnownWords, passed PassedSums, x ir.Instr, depth Count, sets base ir.Reg, sets value ir.Word) returns bool
+		base = ir.noReg
+		value = 0
+		let bin = x.op == ir.Opcode.opBin
+		let left = ir.binLeft(x) if bin else ir.cmpLeft(x)
+		let right = ir.binRight(x) if bin else ir.cmpRight(x)
+		var leftBase as ir.Reg
+		var a as ir.Word
+		var rightBase as ir.Reg
+		var b as ir.Word
+		if not self.evaluatePair(f, defOf: defOf, given: given, passed: passed, left: left, right: right, depth: depth, leftBase: leftBase, a: a, rightBase: rightBase, b: b) then return false
+		if not bin 'cmp'
+			if leftBase != rightBase then return false
+			let unsigned = ir.cmpUnsigned(x)
+			if leftBase == ir.noReg 'constants'
+				if ir.evalCmp(ir.cmpOp(x), a: a, b: b, unsigned: unsigned) then value = 1
+				return true
+			end 'constants'
+			let leftCannotWrap = self.cannotWrap(f, defOf: defOf, given: given, passed: passed, r: left, base: leftBase, by: a, unsigned: unsigned, depth: depth)
+			let rightCannotWrap = self.cannotWrap(f, defOf: defOf, given: given, passed: passed, r: right, base: leftBase, by: b, unsigned: unsigned, depth: depth)
+			var holds as bool
+			if not orderedByWords(ir.cmpOp(x), unsigned: unsigned, a: a, b: b, leftCannotWrap: leftCannotWrap, rightCannotWrap: rightCannotWrap, holds: holds) then return false
+			if holds then value = 1
+			return true
+		end 'cmp'
+		let op = ir.binOp(x)
+		var result as ir.Word
+		if leftBase == ir.noReg and rightBase == ir.noReg 'constants'
+			let outcome = ir.evalBin(op, a: a, b: b, unsigned: ir.binUnsigned(x), checked: ir.binHasFail(x), value: result)
+			value = result
+			return outcome == ir.Outcome.outcomeValue
+		end 'constants'
+		let moves = op == ir.BinOp.binAdd or (op == ir.BinOp.binSub and rightBase == ir.noReg)
+		if not moves or (leftBase != ir.noReg and rightBase != ir.noReg) then return false
+		if ir.evalBin(op, a: a, b: b, unsigned: true, checked: false, value: result) != ir.Outcome.outcomeValue then return false
+		base = rightBase if leftBase == ir.noReg else leftBase
+		value = result
+		return true
+	end 'evaluateOp'
+
+	// cannotWrap is whether r adds by to base, of the signedness unsigned says, with a sum that cannot wrap: a checked one,
+	// whose value the loop reads only past its check, or one that a sum that passed on the way into the loop covers.
+	function cannotWrap(f ir.IrFunction, defOf Array with ir.Index, given KnownWords, passed PassedSums, r ir.Reg, base ir.Reg, by ir.Word, unsigned bool, depth Count) returns bool
+		let at = table.itemAt(defOf, at: ir.regIndex(r))
+		if at == ir.noDef then return false
+		let x = f.instrAt(at as Count)
+		if x.op != ir.Opcode.opBin or ir.binOp(x) != ir.BinOp.binAdd or ir.binUnsigned(x) != unsigned then return false
+		var leftBase as ir.Reg
+		var a as ir.Word
+		var rightBase as ir.Reg
+		var b as ir.Word
+		if not self.evaluatePair(f, defOf: defOf, given: given, passed: passed, left: ir.binLeft(x), right: ir.binRight(x), depth: depth, leftBase: leftBase, a: a, rightBase: rightBase, b: b) then return false
+		let addsRight = rightBase == ir.noReg and b == by and leftBase == base and a == 0
+		let addsLeft = leftBase == ir.noReg and a == by and rightBase == base and b == 0
+		if not addsRight and not addsLeft then return false
+		return ir.binHasFail(x) or passed.covers(ir.binLeft(x) if addsRight else ir.binRight(x), by: by, isUnsigned: unsigned)
+	end 'cannotWrap'
+
+	// evaluatePair evaluates left and right a level below depth (evaluate), and gives whether both are known.
+	function evaluatePair(f ir.IrFunction, defOf Array with ir.Index, given KnownWords, passed PassedSums, left ir.Reg, right ir.Reg, depth Count, sets leftBase ir.Reg, sets a ir.Word, sets rightBase ir.Reg, sets b ir.Word) returns bool
+		let leftKnown = self.evaluate(f, defOf: defOf, given: given, passed: passed, r: left, depth: table.successor(depth), base: leftBase, value: a)
+		let rightKnown = self.evaluate(f, defOf: defOf, given: given, passed: passed, r: right, depth: table.successor(depth), base: rightBase, value: b)
+		return leftKnown and rightKnown
+	end 'evaluatePair'
 end 'TripCounter'
 
 // findDefs makes defOf, for each register of f, the instruction that defines it, or ir.noDef for a block parameter.

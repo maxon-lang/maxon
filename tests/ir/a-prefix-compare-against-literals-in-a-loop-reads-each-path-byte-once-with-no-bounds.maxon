@@ -1,0 +1,47 @@
+// The library's urlStartsWithAt, copied into a loop against three literals: its loop runs from `at` to `at + prefix`'s
+// length, a count relative to `at` that the checked `at + 3` bounds, so each copy is unrolled, the copies' tests are gone and
+// each literal's bytes fold. Behind `prefixEnd <= path.byteLength()` no read of the path is checked. Exactly the path's
+// reads are left: "../" reads 3 bytes, "./" 2 and "/./" 3, and nothing reads a literal's bytes, so the one frame box is
+// the path's.
+// expect-ir: skipDots has no bounds
+// expect-ir: skipDots has 8 byteat
+// expect-ir: skipDots has 1 frame boxes
+
+function urlStartsWithAt(text String, at BytePos, prefix String) returns bool
+	let prefixEnd = try at + prefix.byteLength() otherwise panic("out of range")
+	if prefixEnd > text.byteLength() then return false
+	for pos in at upto prefixEnd 'eachByte'
+		if text.byteAtOrPanic(pos as Count) != prefix.byteAtOrPanic(pos - at) then return false
+	end 'eachByte'
+	return true
+end 'urlStartsWithAt'
+
+function skipDots(path String) returns BytePos
+	let len = path.byteLength()
+	var pos = 0 as BytePos
+	var skipped = 0 as BytePos
+	while pos < len 'loop'
+		if urlStartsWithAt(path, at: pos, prefix: "../") 'parent'
+			pos = pos + 3
+			skipped = try skipped + 1 otherwise panic("out of range")
+			continue
+		end 'parent'
+		if urlStartsWithAt(path, at: pos, prefix: "./") 'current'
+			pos = pos + 2
+			skipped = try skipped + 1 otherwise panic("out of range")
+			continue
+		end 'current'
+		if urlStartsWithAt(path, at: pos, prefix: "/./") 'slashCurrent'
+			pos = pos + 2
+			skipped = try skipped + 1 otherwise panic("out of range")
+			continue
+		end 'slashCurrent'
+		pos = pos + 1
+	end 'loop'
+	return skipped
+end 'skipDots'
+
+function main() returns ExitCode
+	print("{skipDots("../a/./b/../c")} {skipDots("./x")}\n")
+	return 0
+end 'main'

@@ -44,10 +44,10 @@
 // into that loop or that function at most once (bringsLoopOnce): a nest does a nest's work per call, so a second copy
 // doubles the hot code for a call that costs little beside it. A body whose loops are innermost is copied at every such
 // call, since its call and the spills around it are paid on every run of its one loop. A loop that the copy runs a known
-// number of times, from the body's constants and those its call passes, at most the unroller's maxUnrolledTrips, is no
-// level of a nest, since the unroller copies it in full (TripCounter, the unroller's own count). Whether a function has no
-// loop is decided on the function as it entered inlining, so a loop that one round's copy brings leaves the code around it
-// straight for the next, and a nest that a round copies into that code is counted there over every round. The copies
+// number of times, from the body's constants, those its call passes and sums of its own registers, at most the unroller's
+// maxUnrolledTrips, is no level of a nest, since the unroller copies it in full (TripCounter, the unroller's own count).
+// Whether a function has no loop is decided on the function as it entered inlining, so a loop that one round's copy brings
+// leaves the code around it straight for the next, and a nest that a round copies into that code is counted there over every round. The copies
 // may hold calls, of bodies whose arguments are now constants or which are now in a loop, so a function is planned again
 // after its copies are folded, up to maxInlineRounds times, and copies at most maxCopiedOps in all. A body that calls code
 // of the program is copied by another module only where each function it names has the handle in every compile that its
@@ -772,9 +772,12 @@ export type InlinePlan
 	// treeKnown is what the copies on the walk's path down the tree know of their registers (seedKnown), a level for each
 	// function on it: its first level, from findPlanFacts on, is f's own constants.
 	var treeKnown as KnownWords
+	// noPassed is the sums whose checks pass on the way into a loop of a copy, of which the plan, which has no dominators of
+	// the tree it walks, knows none: a loop the copy bounds only by a sum that such a check covers is a level of the nest.
+	var noPassed as PassedSums
 
 	export static function new() returns InlinePlan
-		return InlinePlan{copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), walked: KnownWords.new(), prunedCalls: false, decided: 0, forwardable: false, args: KnownWords.new(), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), classState: Array.create(0), straight: false, callerHead: Array.create(0), callerNext: Array.create(0), callerOf: Array.create(0), analyzed: Marks.create(0), queried: Leaves.empty(), calledFromLoop: Leaves.empty(), callersFound: false, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0), loopCopied: Marks.create(0), blockGraph: ir.Graph.new(), blockLoops: ir.GraphLoops.new(), blockDepths: Array.create(0), loopLevels: Array.create(0), inLoop: Marks.create(0), defOf: Array.create(0), counter: TripCounter.new(), treeKnown: KnownWords.new()}
+		return InlinePlan{copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), walked: KnownWords.new(), prunedCalls: false, decided: 0, forwardable: false, args: KnownWords.new(), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), classState: Array.create(0), straight: false, callerHead: Array.create(0), callerNext: Array.create(0), callerOf: Array.create(0), analyzed: Marks.create(0), queried: Leaves.empty(), calledFromLoop: Leaves.empty(), callersFound: false, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0), loopCopied: Marks.create(0), blockGraph: ir.Graph.new(), blockLoops: ir.GraphLoops.new(), blockDepths: Array.create(0), loopLevels: Array.create(0), inLoop: Marks.create(0), defOf: Array.create(0), counter: TripCounter.new(), treeKnown: KnownWords.new(), noPassed: PassedSums.new()}
 	end 'new'
 
 	function addrObjAt(at Count) returns borrowed Count
@@ -1496,7 +1499,7 @@ function runsShort(mutates plan InlinePlan, g ir.IrFunction, l Count, knownBase 
 	end 'preds'
 	if latches != 1 or entries != 1 then return false
 	var trips as Count
-	return plan.counter.count(g, defOf: plan.defOf, given: plan.treeKnown, base: knownBase, head: head, latch: latch, entering: entering, inLoop: plan.inLoop, limit: maxUnrolledTrips, trips: trips)
+	return plan.counter.count(g, defOf: plan.defOf, given: plan.treeKnown, passed: plan.noPassed, base: knownBase, head: head, latch: latch, entering: entering, inLoop: plan.inLoop, limit: maxUnrolledTrips, trips: trips)
 end 'runsShort'
 
 // copiesEveryCall is the walk of treeCost over the calls of g, whose blocks' loop depths plan.blockDepths holds from base
