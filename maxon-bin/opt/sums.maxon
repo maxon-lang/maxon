@@ -1,0 +1,98 @@
+// A checked sum of a register and a constant, x + C, that passed shows that x + c does not wrap for every c between 0 and C,
+// wherever the segment after its check dominates. Common subexpression elimination keeps such sums for the path of its walk
+// and takes the checks off the sums they cover; the unroller keeps them for the path to a loop, whose count asks whether
+// the sum it is bounded by can wrap (TripCounter). Both ask covers, so a sum whose check the one took off is still one
+// that cannot wrap to the other.
+
+// PassedSums are sums whose checks passed on a path, each as its register beside its constant and whether it is unsigned.
+export type PassedSums
+	var bases as ir.RegList
+	var bys as ir.WordList
+	var unsigned as Array with bool
+
+	export static function new() returns PassedSums
+		return PassedSums{bases: ir.RegList.create(0), bys: ir.WordList.create(0), unsigned: Array.create(0)}
+	end 'new'
+
+	export function count() returns Count
+		return bases.count()
+	end 'count'
+
+	// truncate forgets the sums from place n on.
+	export function truncate(mutates self, n Count)
+		bases.truncate(n)
+		bys.truncate(n)
+		unsigned.truncate(n)
+	end 'truncate'
+
+	export function learn(mutates self, base ir.Reg, by ir.Word, isUnsigned bool)
+		bases.push(base)
+		bys.push(by)
+		unsigned.push(isUnsigned)
+	end 'learn'
+
+	// covers is whether base + by, unsigned where isUnsigned says so, cannot wrap: a passed sum of the same register and
+	// signedness added a constant that by lies between 0 and.
+	export function covers(base ir.Reg, by ir.Word, isUnsigned bool) returns bool
+		for i in 0 upto bases.count() 'passed'
+			if table.itemAt(unsigned, at: i) != isUnsigned or bases.get(i) != base then continue 'passed'
+			if addsWithin(by, most: table.itemAt(bys, at: i), unsigned: isUnsigned) then return true
+		end 'passed'
+		return false
+	end 'covers'
+end 'PassedSums'
+
+// addsWithin is whether by lies between 0 and most, as unsigned words where unsigned says so: a value that most is added to
+// without wrapping has by added to it without wrapping too.
+function addsWithin(by ir.Word, most ir.Word, unsigned bool) returns bool
+	if unsigned then return ir.bitsOfWord(by) <= ir.bitsOfWord(most)
+	if most >= 0 then return by >= 0 and by <= most
+	return by <= 0 and by >= most
+end 'addsWithin'
+
+// orderedByWords is whether the comparison how of base + a with base + b, of the signedness unsigned says, is decided by a
+// and b alone, and sets holds to what it says. It is where the larger word, K, is that of a sum that cannot wrap
+// (leftCannotWrap, rightCannotWrap), so that no base + c with c between 0 and K wraps, and the smaller word is at least 0.
+function orderedByWords(how ir.CmpOp, unsigned bool, a ir.Word, b ir.Word, leftCannotWrap bool, rightCannotWrap bool, sets holds bool) returns bool
+	holds = false
+	let leftAtMost = ir.evalCmp(ir.CmpOp.cmpLe, a: a, b: b, unsigned: unsigned)
+	let rightAtMost = ir.evalCmp(ir.CmpOp.cmpLe, a: b, b: a, unsigned: unsigned)
+	if not ir.evalCmp(ir.CmpOp.cmpGe, a: a if leftAtMost else b, b: 0, unsigned: unsigned) then return false
+	if not ((leftAtMost and rightCannotWrap) or (rightAtMost and leftCannotWrap)) then return false
+	holds = ir.evalCmp(how, a: a, b: b, unsigned: unsigned)
+	return true
+end 'orderedByWords'
+
+// constantSum sets base and by where x adds the constant by to the register base, on either side, and gives whether it does;
+// defOf is the instruction that defines each register of f, or ir.noDef.
+function constantSum(f ir.IrFunction, defOf Array with ir.Index, x ir.Instr, sets base ir.Reg, sets by ir.Word) returns bool
+	base = ir.noReg
+	by = 0
+	if x.op != ir.Opcode.opBin or ir.binOp(x) != ir.BinOp.binAdd then return false
+	var left as ir.Word
+	var right as ir.Word
+	let leftConstant = constantOf(f, defOf: defOf, r: ir.binLeft(x), value: left)
+	if leftConstant == constantOf(f, defOf: defOf, r: ir.binRight(x), value: right) then return false
+	base = ir.binRight(x) if leftConstant else ir.binLeft(x)
+	by = left if leftConstant else right
+	return true
+end 'constantSum'
+
+// constantOf is whether a constant defines r, a register of f, and sets value to it.
+function constantOf(f ir.IrFunction, defOf Array with ir.Index, r ir.Reg, sets value ir.Word) returns bool
+	value = 0
+	if ir.regIndex(r) >= defOf.count() then return false
+	let at = table.itemAt(defOf, at: ir.regIndex(r))
+	if at == ir.noDef or f.instrAt(at as Count).op != ir.Opcode.opConst then return false
+	value = ir.constValue(f.instrAt(at as Count))
+	return true
+end 'constantOf'
+
+// passedCheck is whether segment s of f's flow starts past a check in its block, the instruction that can fail and ends the
+// segment before it, which every path into s passed, and sets k to that instruction.
+function passedCheck(f ir.IrFunction, flow ir.Flow, s Count, sets k Count) returns bool
+	k = 0
+	if s == flow.segBaseAt(flow.segBlockAt(s)) then return false
+	k = table.predecessor(flow.segEndAt(table.predecessor(s)))
+	return ir.instrCanFail(f.instrAt(k))
+end 'passedCheck'

@@ -3191,3 +3191,33 @@ The compiler's own allocations, building `maxon-bin/` with the cache off, counte
 - **Build with the cache off (`--full`):** 4808.5 ms against 4813.7 ms (0.9989, pairs 0.9270 to 1.0951).
 
 The ranges overlap. The IR of the compiler each makes of `maxon-bin/` holds 15,628 bounds tests and 188 empty-slot reads (`origin/main`) against 15,698 and 188 (this change). All 70 are in the code this change adds or rewrites, 65 of them in `BoxJoins`: both compilers make 15,628 of `origin/main`'s tree. The timings were taken before `ir.markDefs` took the marking of `BoxSlots.findBoxes` and the inliner's `findPlanFacts`, after which the compiler C makes of `origin/main`'s tree is byte-identical.
+
+### Result — 2026-12-11, a counted loop is unrolled whatever checks it holds and wherever its counter starts, and a literal's bytes fold (#615)
+
+`URL.resolve`'s relative rows ran over `29bbeb7f93^`'s in the entry above, all of it in `urlRemoveDotSegments`, whose `urlStartsWithAt` compares against a literal in a loop. Four changes fix it by general rules in `maxon-bin/opt`, none of them at the URL site:
+
+- **T1 (`03efec9fd`):** a byte read of a literal String at a known index below its length is a constant, beside the fold of its length; unchecked `(x + a) + b` is `x + (a + b)`, and `(x + y) - x` is `y`; the address of a String's bytes takes one frame box per String register.
+- **T2 (`062a87f09`):** a checked `x + C` that passed proves that `x + c` does not wrap for `c` from 0 to `C`, so such a checked sum loses its check, and a branch `x + C <= length` proves `x` below the length by `C`.
+- **T3:** a loop with checks is copied, each copy with its own failure blocks, and rounds with a function's budget of 1536 added instructions replace the cap of 4 unrolled loops.
+- **T4:** a loop's count is found relative to an unknown start. A value is a register from outside the loop plus a constant, and two of one register compare as their constants where the larger is a sum that cannot wrap: a checked one, or one that a passed checked sum covers (`PassedSums.covers`, the rule by which common subexpression elimination unchecks such a sum, so a bound unchecked in the module a copy comes from still counts). With the count known, the copies keep no test, and the guard that rotation leaves before the loop (`at >= at + 3`) is decided by the same rule. The rule that gathers the constants of unchecked sums now keeps the outer sum's signedness: it made every gathered sum signed, so the proof of an unsigned index below a length missed the last read of an unrolled loop.
+
+x64-linux, the bench and method of the entry above (`urlbench2.maxon`, whole-program cachegrind I refs per `resolve`, 200,000 timed laps and 1,000 warm-up). A is `29bbeb7f93^`'s compiler and library, rebuilt in a worktree of its own (its executable is byte-identical to the one measured above); C is this change. The hand-written column is the entry above's C with A's `urlRemoveDotSegments` put back.
+
+| `resolve`, URL | A | C | hand-written |
+|---|---|---|---|
+| authority, short | 23,220 | 22,131 | |
+| relative, short | 14,847 | 14,392 | 14,489 |
+| authority, long | 40,772 | 39,569 | |
+| relative, long | 21,101 | 20,730 | 20,786 |
+| authority, rfc | 5,448 | 4,969 | |
+| relative, rfc | 8,048 | 7,565 | |
+
+All six rows are below A, and both relative rows below the hand-written comparison. `urlRemoveDotSegments` alone (callgrind, through `--emit-map`, 21,000 `resolve` calls) runs 500 instructions per call against A's 667 in the short relative row, and 744 against 901 in the long one. Its IR holds no bounds test (A's: 12), 21 byte reads (as A's) and 1 frame box (A's: 21): each prefix test reads the path's bytes at `pos`, `pos + 1`, ... against constants behind the one test of `pos + N` against the length.
+
+`gate selfab --base=origin/main` (T1 and T2 against T1 to T4), 11 runs each, interleaved:
+
+- **Cached rebuild after touching a leaf module (driver):** 2366.9 ms against 2331.1 ms (B/A 1.0154, pairs 0.9224 to 1.0872).
+- **Cached rebuild after touching a low module (diag):** 884.5 ms against 890.3 ms (0.9935, pairs 0.9043 to 1.1530).
+- **Build with the cache off (`--full`):** 5028.6 ms against 5002.9 ms (1.0051, pairs 0.9044 to 1.0736).
+
+The ranges overlap. Cachegrind counts the compiler that T3 makes and the one this change makes, each building this tree's `maxon-bin/`, at 106.92 G and 107.07 G instructions (+0.13%). The IR of the compiler each version makes of `maxon-bin/` holds 15,754 bounds tests (`origin/main`) against 16,590 (T1 to T4): T3's copies of loops with checks carry the checks that no fact removes, each copy running once what the loop ran per trip. On this tree, T3's compiler leaves 16,607 bounds tests and 73,352 comparisons, and this change's 16,590 and 73,336.
