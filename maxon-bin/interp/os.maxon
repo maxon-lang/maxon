@@ -33,51 +33,37 @@ function programPath(vm Vm, text String) returns FilePath
 	return pathOf(anchored(vm.workingDirectory, text: text))
 end 'programPath'
 
-let colonByte = 58 as Byte
-
-let slashByte = 47 as Byte
-
 let backslashByte = 92 as Byte
 
-function isSeparatorByte(b Byte, windows bool) returns bool
-	return b == slashByte or (windows and b == backslashByte)
-end 'isSeparatorByte'
-
-// hasDrive is whether a path starts with a drive's letter and a colon, which only Windows reads so.
-function hasDrive(text String, windows bool) returns bool
-	if not windows or text.byteLength() < 2 or text.byteAt(1) != colonByte then return false
-	let letter = text.byteAt(0)
-	return (letter >= 65 and letter <= 90) or (letter >= 97 and letter <= 122)
-end 'hasDrive'
-
-// sameLetter is whether two drive letters are one, whatever their case.
-function sameLetter(a Byte, b Byte) returns bool
-	return a == b or (a >= 65 and a <= 90 and (a as Count) + 32 == (b as Count)) or (b >= 65 and b <= 90 and (b as Count) + 32 == (a as Count))
-end 'sameLetter'
+// driveOf is the drive that the root of directory names, the root without the separators that end it, where the root does
+// not start with a separator: only a Windows drive's does not.
+function driveOf(directory String) returns Option with String
+	let rootLength = FilePath.rootLengthOf(directory) as Count
+	if rootLength == 0 or FilePath.isSeparator(directory.byteAt(0)) then return Option.none
+	var driveEnd = rootLength
+	while driveEnd > 0 and FilePath.isSeparator(directory.byteAt(driveEnd - 1)) 'trailing'
+		driveEnd = driveEnd - 1
+	end 'trailing'
+	return Option.some(directory.sliceBytes(0, endPos: driveEnd).clone())
+end 'driveOf'
 
 // anchored is the text of a path as the process whose working directory is directory reads it, which names a file: a relative path
-// follows directory, a path that names a drive alone (`C:name`) follows it when its drive is the same and is left to the
-// system's own working directory on that drive when not, and one that names a root alone (`\name`) is on directory's drive.
-// Anything else names its file already.
+// follows directory, a path whose root names a drive alone (`C:name`) follows it when its drive is the same and is left to the
+// system's own working directory on that drive when not, and one whose root is a single separator (`\name`) is on directory's
+// drive, where directory has one. Anything else names its file already.
 function anchored(directory String, text String) returns String
-	let windows = ast.hostSeparator() == "\\"
-	let separator = ast.hostSeparator()
-	let first = text.byteAt(0)
-	if hasDrive(text, windows: windows) 'drive'
-		if text.byteLength() > 2 and isSeparatorByte(text.byteAt(2), windows: windows) then return text.clone()
-		if hasDrive(directory, windows: windows) and sameLetter(directory.byteAt(0), b: first) 'sameDrive'
-			return "{directory}{separator}{text.sliceBytes(2, endPos: text.byteLength())}"
+	let rootLength = FilePath.rootLengthOf(text) as Count
+	if rootLength == 0 then return FilePath.joinedSpelling(directory, name: text)
+	let drive = driveOf(directory)
+	if not FilePath.isSeparator(text.byteAt(rootLength - 1)) 'driveAlone'
+		let named = FilePath.canonicalForCompare(text.sliceBytes(0, endPos: rootLength))
+		if drive.isSome() and FilePath.canonicalForCompare(drive.unwrap()) == named 'sameDrive'
+			return FilePath.joinedSpelling(directory, name: text.sliceBytes(rootLength, endPos: text.byteLength()))
 		end 'sameDrive'
 		return text.clone()
-	end 'drive'
-	if isSeparatorByte(first, windows: windows) 'rooted'
-		let secondIsSeparator = text.byteLength() > 1 and isSeparatorByte(text.byteAt(1), windows: windows)
-		if windows and hasDrive(directory, windows: windows) and not secondIsSeparator 'onItsDrive'
-			return "{directory.sliceBytes(0, endPos: 2)}{text}"
-		end 'onItsDrive'
-		return text.clone()
-	end 'rooted'
-	return "{directory}{separator}{text}"
+	end 'driveAlone'
+	if rootLength == 1 and drive.isSome() then return "{drive.unwrap()}{text}"
+	return text.clone()
 end 'anchored'
 
 // childDirectory is where a child that runs in directory starts: the directory anchored as a path is, or the run's own working
@@ -685,9 +671,9 @@ end 'output'
 
 // isPath is whether the text of an executable says where it is, rather than naming it for the system to search for.
 function isPath(text String) returns bool
+	if FilePath.rootLengthOf(text) > 0 then return true
 	for i in 0 upto text.byteLength() 'each'
-		let c = text.byteAt(i)
-		if c == 92 or c == 47 or c == 58 then return true
+		if FilePath.isSeparator(text.byteAt(i)) then return true
 	end 'each'
 	return false
 end 'isPath'

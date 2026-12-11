@@ -467,8 +467,8 @@ end 'holdsProjectFile'
 // ownRole is the role of the directory dir in a directory of programs of the corpus at root, walked being whether a walk goes
 // into it.
 function ownRole(dir String, root String, walked bool, holdsProjectFile bool) returns DirectoryRole
-	if dir == project.joinPath(root, name: modulesDir) then return DirectoryRole.projects
-	if dir == project.joinPath(root, name: benchDir) then return DirectoryRole.benchmarks
+	if dir == FilePath.joinedSpelling(root, name: modulesDir) then return DirectoryRole.projects
+	if dir == FilePath.joinedSpelling(root, name: benchDir) then return DirectoryRole.benchmarks
 	if not walked then return DirectoryRole.leftOut
 	if holdsProjectFile then return DirectoryRole.ownProject
 	return DirectoryRole.programs
@@ -730,7 +730,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	let command = commandline.corpusCommandName if mode == TestMode.corpus else commandline.specTestCommandName
 	for path in paths 'paths'
 		if mode == TestMode.specs and endsWith(path, suffix: specExtension) 'specName'
-			let fault = validateSpecName(path, display: project.lastComponent(path))
+			let fault = validateSpecName(path, display: ast.lastComponent(path))
 			if fault.isSome() then return refusedSpec(fault.unwrap())
 		end 'specName'
 		if not project.isOnDisk(path) 'missing'
@@ -872,7 +872,7 @@ end 'filesWithin'
 function corpusRootAtOrAbove(start String) returns Option with String
 	var dir = start.clone()
 	while true 'up'
-		if project.lastComponent(dir) == project.testsDirName then return Option.some(dir)
+		if ast.lastComponent(dir) == project.testsDirName then return Option.some(dir)
 		let parent = project.parentDir(dir)
 		if parent == dir or parent == "." then return Option.none
 		dir = parent
@@ -1044,7 +1044,7 @@ end 'refusedCorpus'
 
 // tierPrefix is the start of the path of every program of the tier's directory of the corpus at root.
 function tierPrefix(root String, tier String) returns String
-	return project.joinPath(project.joinPath(root, name: tier), name: "")
+	return FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: tier), name: "")
 end 'tierPrefix'
 
 // prepareSharedRuntime is the runtime of the target that every compile of a run of tests links with, checked and compiled
@@ -1423,7 +1423,7 @@ end 'runSource'
 // compileSource writes a program's source into the directory dir as name and compiles it on the shared runtime for target, giving
 // the executable's path; a program that does not compile is a fault of the runner's, which panics naming it as what.
 function compileSource(shared SharedRuntime, dir String, name String, source String, target ast.Target, what String) returns String
-	let path = project.joinPath(dir, name: "{name}{sourceExtension}")
+	let path = FilePath.joinedSpelling(dir, name: "{name}{sourceExtension}")
 	try File.writeText(try FilePath.from(path) otherwise panic("test: {path} is not a path"), content: source) otherwise panic("test: cannot write {path}")
 	return compileFile(shared, file: path, dir: dir, name: name, target: target, what: what)
 end 'compileSource'
@@ -1431,7 +1431,7 @@ end 'compileSource'
 // compileFile compiles a program's file on the shared runtime for target into the directory dir as name, giving the executable's
 // path; a program that does not compile is a fault of the runner's, which panics naming it as what.
 function compileFile(shared SharedRuntime, file String, dir String, name String, target ast.Target, what String) returns String
-	let exe = project.joinPath(dir, name: "{name}{executableExtension(target)}")
+	let exe = FilePath.joinedSpelling(dir, name: "{name}{executableExtension(target)}")
 	var errs = diag.ErrorList.create(0)
 	_ = compileForTest(shared, file: file, output: exe, inLibrary: false, verifies: false, preemptsFast: false, keepsIr: false, errs: errs)
 	if errs.count() > 0 then panic("test: {what} does not compile: {joinErrors(errs)}")
@@ -1542,7 +1542,7 @@ end 'appliedSpecFix'
 function runSpecFixTest(file String, expected String, exe String, home ast.Home) returns TestResult
 	let text = withoutCarriageReturns(readText(file), loneToo: false)
 	let wanted = withoutCarriageReturns(readText(expected), loneToo: false)
-	let display = project.lastComponent(withoutSuffix(expected, suffix: fixedExtension)).clone()
+	let display = ast.lastComponent(withoutSuffix(expected, suffix: fixedExtension)).clone()
 	match consumes specFixFailure(display, text: text, wanted: wanted, exe: exe, home: home, showOut: true, differs: "fixed, it is not {expected}") 'once'
 		some(failure) then return failure
 		none then break

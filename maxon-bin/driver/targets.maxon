@@ -56,11 +56,10 @@ let singleQuoteByte = 0x27 as Byte
 
 let wslMountRoot = "/mnt/"
 
-let driveColon = 0x3A as Byte
+// A drive is named by its letter and a colon, and WSL mounts it under the letter.
+let driveLetterLength = 1 as Count
 
-let windowsSeparator = 0x5C as Byte
-
-let wslSeparator = 0x2F as Byte
+let drivePrefixLength = 2 as Count
 
 // runnerFor is the runner of the target's executables on the system the compiler runs on, or none when there is none.
 function runnerFor(target ast.Target) returns Option with TargetRunner
@@ -194,19 +193,15 @@ function posixQuoted(text String) returns String
 	return String.from(out)
 end 'posixQuoted'
 
-// wslPath is the path in WSL of a Windows path with a drive, C:\dir\file as /mnt/c/dir/file.
+// wslPath is the path in WSL of a Windows path with a drive, C:\dir\file as /mnt/c/dir/file. Only Windows runs WSL, so path
+// is read as the host reads it.
 function wslPath(path String) returns String
-	if path.byteLength() < 2 or path.byteAt(1) != driveColon 'noDrive'
+	let rootLength = FilePath.rootLengthOf(path) as Count
+	if rootLength == 0 or FilePath.isSeparator(path.byteAt(0)) 'noDrive'
 		panic("test: the executable {path} has no drive, which WSL would find it on")
 	end 'noDrive'
-	var out = ByteArray.create(0)
-	out.append(wslMountRoot.toByteArray())
-	out.append(path.sliceBytes(0, endPos: 1).toLower().toByteArray())
-	for i in 2 upto path.byteLength() 'bytes'
-		let c = path.byteAt(i)
-		out.push(wslSeparator if c == windowsSeparator else c)
-	end 'bytes'
-	return String.from(out)
+	let letter = path.sliceBytes(0, endPos: driveLetterLength).toLower()
+	return "{wslMountRoot}{letter}{FilePath.toSlash(path.sliceBytes(drivePrefixLength, endPos: path.byteLength()))}"
 end 'wslPath'
 
 // executableExtension is what the name of an executable for the target ends with, as maxon names them: the target

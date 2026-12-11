@@ -262,7 +262,7 @@ end 'buildNamingOf'
 // (project.governsDirectory) and so names no target, and the directory is one of the outer project's, as it is to a command
 // given no word or another spelling of the path; and otherwise the refusal.
 function namingOfUnread(word String, dir String, consumes refusal Refusal) returns BuildNaming
-	let path = word.clone() if project.isAbsolutePath(word) else project.joinPath(dir, name: word)
+	let path = word.clone() if project.isAbsolutePath(word) else FilePath.joinedSpelling(dir, name: word)
 	if project.isOnDisk(path) and not project.governsDirectory(dir) then return BuildNaming.byPaths
 	return BuildNaming.refused(refusal)
 end 'namingOfUnread'
@@ -422,7 +422,7 @@ function declaredTaskStep(taskFile String, tasks DeclaredTargets, words ast.Stri
 	let word = try words.first() otherwise return listedTasks(tasks, taskFile: taskFile)
 	let named = entryNameOf(word)
 	if not declares(tasks, name: named) 'undeclared'
-		var said = "error: {project.lastComponent(taskFile)} declares no task `{word}`.\n"
+		var said = "error: {ast.lastComponent(taskFile)} declares no task `{word}`.\n"
 		if tasks.count() == 0 then said = "{said}{noTasksIn(taskFile)}"
 		return Step.refused(Refusal.listing(said, targets: tasks), basis: Basis.none())
 	end 'undeclared'
@@ -445,7 +445,7 @@ function listedTasks(tasks DeclaredTargets, taskFile String) returns Step
 end 'listedTasks'
 
 function noTasksIn(taskFile String) returns String
-	return "{project.lastComponent(taskFile)} declares no tasks.\n"
+	return "{ast.lastComponent(taskFile)} declares no tasks.\n"
 end 'noTasksIn'
 
 // TestPlan is what `test` compiles the tests of in a directory, maxon's projectInputs: the directory's modules as they are,
@@ -474,7 +474,7 @@ function declaredTestPlan(projectFile String, targets DeclaredTargets, word Stri
 		return TestPlan.refused(Refusal.listing("error: {projectFile} declares no target `{word}`.\n", targets: targets))
 	end 'named'
 	if targets.count() == 0 then return TestPlan.walk
-	if targets.count() > 1 then return TestPlan.refused(Refusal.listing("error: {project.lastComponent(projectFile)} declares {targets.count()} targets, and `maxon test` compiles the sources of a project's one target:\n", targets: targets))
+	if targets.count() > 1 then return TestPlan.refused(Refusal.listing("error: {ast.lastComponent(projectFile)} declares {targets.count()} targets, and `maxon test` compiles the sources of a project's one target:\n", targets: targets))
 	let target = targets.first()
 	return TestPlan.sources(sourcesStep(projectFile, target: target.name, dir: dir))
 end 'declaredTestPlan'
@@ -507,7 +507,7 @@ export function outsideRoots(path String, projectFile String, roots ast.StringLi
 		named = "{named}, '{root}'" if named != "" else "'{root}'"
 	end 'roots'
 	var errs = diag.ErrorList.create(0)
-	diag.pushLocatedError(errs, code: diag.errPathInNoRoot, message: diag.pathInNoRoot(path, projectFile: project.lastComponent(projectFile), roots: named), file: projectFile.clone(), line: 1 as Count, col: 1 as Count)
+	diag.pushLocatedError(errs, code: diag.errPathInNoRoot, message: diag.pathInNoRoot(path, projectFile: ast.lastComponent(projectFile), roots: named), file: projectFile.clone(), line: 1 as Count, col: 1 as Count)
 	return Refusal.coded(errs, text: "")
 end 'outsideRoots'
 
@@ -525,7 +525,7 @@ end 'TargetChoice'
 // soleTargetOf is the one target of a project file; several are listed rather than guessed at, since picking one would report
 // success for a build nobody asked for.
 function soleTargetOf(projectFile String, targets DeclaredTargets) returns TargetChoice
-	let file = project.lastComponent(projectFile)
+	let file = ast.lastComponent(projectFile)
 	if targets.count() == 0 then return TargetChoice.refused(Refusal.saying("error: {file} declares no targets.\n"))
 	if targets.count() > 1 then return TargetChoice.refused(Refusal.listing("error: {file} declares {targets.count()} targets. Name one:\n", targets: targets))
 	let target = targets.first()
@@ -549,7 +549,7 @@ end 'rebasedOnManifest'
 
 function anchoredUnder(spelling String, dir String) returns String
 	if project.isAbsolutePath(spelling) then return spelling.clone()
-	return project.joinPath(dir, name: spelling)
+	return FilePath.joinedSpelling(dir, name: spelling)
 end 'anchoredUnder'
 
 function workingDirectoryOf(base ManifestBase) returns WorkingDirectory
@@ -591,7 +591,7 @@ end 'runnerPath'
 
 // unbuiltRunner is the step after a run whose program could not be compiled, refused with the compile's diagnostics.
 export function unbuiltRunner(request RunRequest, consumes diagnostics diag.ErrorList) returns Step
-	return Step.refused(Refusal.coded(diagnostics, text: "error: {project.lastComponent(request.manifest)} could not be built — the reason is above\n"), basis: request.basis.clone())
+	return Step.refused(Refusal.coded(diagnostics, text: "error: {ast.lastComponent(request.manifest)} could not be built — the reason is above\n"), basis: request.basis.clone())
 end 'unbuiltRunner'
 
 // stepAfterRun runs the program of the run, which the driver compiled to runner, with its standard streams where streams says,
@@ -608,7 +608,7 @@ end 'stepAfterRun'
 // refusal, which a run that exited 0 exits from with refusedExitCode.
 function describedNothingBy(request RunRequest, code ExitCode, consumes retained String) returns Step
 	if request.kind == RunKind.task then return Step.ended(code)
-	let refusal = Refusal.make("error: {project.lastComponent(request.manifest)} exited {code} and described no build\n", listed: ast.StringList.create(0), code: refusedExitCode if code == 0 else code, diagnostics: diag.ErrorList.create(0), retained: retained)
+	let refusal = Refusal.make("error: {ast.lastComponent(request.manifest)} exited {code} and described no build\n", listed: ast.StringList.create(0), code: refusedExitCode if code == 0 else code, diagnostics: diag.ErrorList.create(0), retained: retained)
 	return Step.refused(refusal, basis: request.basis.clone())
 end 'describedNothingBy'
 
@@ -624,7 +624,7 @@ end 'ProgramRun'
 // describe its build to. Only the description is read back; what the program prints is its own, or its caller's where streams
 // captures it.
 function runManifestProgram(request RunRequest, runner String, streams ProgramStreams) returns ProgramRun
-	let file = project.lastComponent(request.manifest).clone()
+	let file = ast.lastComponent(request.manifest).clone()
 	if request.kind == RunKind.built and streams.forwardsOutput() then print("Compiled the build runner ({file})\n")
 	let description = "{runner}{buildDescriptionSuffix}"
 	let stale = leftBehind(description)
@@ -995,7 +995,7 @@ end 'FieldFault'
 // malformedField is the refusal of the manifest's description for fault, which says what is wrong with the field.
 function malformedField(fault FieldFault, manifest String) returns Refusal
 	return match fault 'fault'
-		malformed(key, error) gives Refusal.saying("error: {project.lastComponent(manifest)}'s `{key}` {error.problem()}\n")
+		malformed(key, error) gives Refusal.saying("error: {ast.lastComponent(manifest)}'s `{key}` {error.problem()}\n")
 	end 'fault'
 end 'malformedField'
 
@@ -1114,7 +1114,7 @@ function resolveDescription(described String, request RunRequest) returns Step
 	var basis = request.basis.clone()
 	let doc = try Json.parse("[{described}]") otherwise return Step.refused(notABuild(described, manifest: manifest), basis: basis.clone())
 	let count = try doc.arrayLength(doc.root) otherwise panic("manifest: a description is read inside brackets, so its root is an array")
-	if count > 1 then return Step.refused(Refusal.saying("error: {project.lastComponent(manifest)} described {count} builds in one run, and a target or a task describes one. Give each build its own.\n"), basis: basis.clone())
+	if count > 1 then return Step.refused(Refusal.saying("error: {ast.lastComponent(manifest)} described {count} builds in one run, and a target or a task describes one. Give each build its own.\n"), basis: basis.clone())
 	let chosen = try doc.arrayAt(doc.root, index: 0) otherwise return Step.refused(notABuild(described, manifest: manifest), basis: basis.clone())
 	var description = Description.make(doc, node: chosen, manifest: manifest.clone(), base: request.base.clone())
 	let fields = try DescribedFields.read(description, basis: basis) otherwise (fault) 'malformed'
@@ -1127,7 +1127,7 @@ end 'resolveDescription'
 // resolveOwn is the build of a description that states its own sources: one source root, which an empty list does not name,
 // since reading it as this directory would compile the whole tree under a command that named nothing.
 function resolveOwn(consumes description Description, consumes fields DescribedFields, consumes basis Basis) returns Step
-	let file = project.lastComponent(description.manifest).clone()
+	let file = ast.lastComponent(description.manifest).clone()
 	let sources = fields.sources.count()
 	if sources == 0 then return Step.refused(Refusal.saying("error: {file} named no sources to compile.\nUse `Build.buildWithConfig` with a non-empty `{sourcesKey}`.\n"), basis: basis)
 	if sources > 1 then return Step.refused(Refusal.saying("error: {file} named {sources} sources, and a build compiles one source root.\nName in `{sourcesKey}` the one directory that holds them all.\n"), basis: basis)
@@ -1136,7 +1136,7 @@ function resolveOwn(consumes description Description, consumes fields DescribedF
 end 'resolveOwn'
 
 function notABuild(described String, manifest String) returns Refusal
-	return Refusal.saying("error: {project.lastComponent(manifest)} described something that is not a build.\nIt must write what `Build.build(source)` or `Build.buildWithConfig(config)` writes. It wrote:\n{described}\n")
+	return Refusal.saying("error: {ast.lastComponent(manifest)} described something that is not a build.\nIt must write what `Build.build(source)` or `Build.buildWithConfig(config)` writes. It wrote:\n{described}\n")
 end 'notABuild'
 
 // resolveDelegated is the build of a description that hands the whole of it to another directory's project file, which no
@@ -1149,13 +1149,13 @@ function resolveDelegated(description Description, fields DescribedFields, depth
 end 'resolveDelegated'
 
 function delegatedWith(key String, manifest String) returns Refusal
-	return Refusal.saying("error: {project.lastComponent(manifest)} states both a `{directoryKey}` and `{key}`.\nA delegated build hands the whole description to that directory's `{project.projectFileExtension}` file; it cannot also state `{key}` of its own.\n")
+	return Refusal.saying("error: {ast.lastComponent(manifest)} states both a `{directoryKey}` and `{key}`.\nA delegated build hands the whole description to that directory's `{project.projectFileExtension}` file; it cannot also state `{key}` of its own.\n")
 end 'delegatedWith'
 
 // resolveDelegation runs the target that word names of the project file of directory, or its one target where word is empty,
 // in that directory.
 function resolveDelegation(directory String, word String, manifest String, base ManifestBase, depth Count, kind RunKind, consumes basis Basis) returns Step
-	let file = project.lastComponent(manifest).clone()
+	let file = ast.lastComponent(manifest).clone()
 	if depth >= maxDelegationDepth then return Step.refused(Refusal.saying("error: {file} delegates more than {maxDelegationDepth} deep, which is a cycle.\n"), basis: basis)
 	let stated = rebasedOnManifest(directory, base: base)
 	if not isPathText(stated) then return Step.refused(Refusal.saying("error: {file}'s `{directoryKey}` holds `{directory}`, which is not a path\n"), basis: basis)
@@ -1227,9 +1227,9 @@ end 'buildOf'
 // statedOrDefaultOutput is the output the description states, or else the name of its project file under projectProductsDir.
 function statedOrDefaultOutput(stated String, manifest String) returns String
 	if stated != "" then return stated.clone()
-	let file = project.lastComponent(manifest)
+	let file = ast.lastComponent(manifest)
 	let stem = file.sliceBytes(0, endPos: try file.byteLength() - project.projectFileExtension.byteLength() otherwise panic("manifest: a project file's name is shorter than its extension"))
-	return project.joinPath(projectProductsDir, name: stem)
+	return FilePath.joinedSpelling(projectProductsDir, name: stem)
 end 'statedOrDefaultOutput'
 
 // executableOutput is the executable a build writes for output: output itself where it already ends in the target's extension,
@@ -1253,31 +1253,11 @@ end 'PathOutput'
 export function pathOutput(path String, requested String, target ast.Target) returns PathOutput
 	if requested != "" then return PathOutput.named(executableOutput(requested, target: target))
 	let suffix = ast.executableSuffix(target.system)
-	if not project.isDirectoryPath(path) then return PathOutput.named("{withoutExtension(path)}{suffix}")
+	if not project.isDirectoryPath(path) then return PathOutput.named("{project.withoutExtension(path)}{suffix}")
 	let absolute = project.absolutePath(path)
-	let name = project.lastComponent(absolute)
-	if name == "" or name.endsWith(":") then return PathOutput.refused(Refusal.saying("error: {path} has no name for its executable to take. Name the output with {commandline.outputFlag}<path>\n"))
-	return PathOutput.named(project.joinPath(path, name: "{name}{suffix}"))
+	if FilePath.rootLengthOf(absolute) == absolute.byteLength() then return PathOutput.refused(Refusal.saying("error: {path} has no name for its executable to take. Name the output with {commandline.outputFlag}<path>\n"))
+	return PathOutput.named(FilePath.joinedSpelling(path, name: "{ast.lastComponent(absolute)}{suffix}"))
 end 'pathOutput'
-
-// withoutExtension is the path without the extension of its last component.
-function withoutExtension(path String) returns String
-	var at = path.byteLength()
-	while at > 0 'back'
-		let before = at - 1
-		let c = path.byteAt(before)
-		if c == slashByte or c == backslashByte then return path.clone()
-		if c == dotByte then return path.sliceBytes(0, endPos: before).clone()
-		at = before
-	end 'back'
-	return path.clone()
-end 'withoutExtension'
-
-let slashByte = 47 as Byte
-
-let backslashByte = 92 as Byte
-
-let dotByte = 46 as Byte
 
 // makeDirectoryOf makes the directories that the file at path is to be in, where they are not there.
 function makeDirectoryOf(path String)

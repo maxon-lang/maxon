@@ -187,8 +187,14 @@ release's version as its heading when the release is cut.
   turned it into `/`: a `FilePath` keeps it, and `filename`, `parent`, `stem`, `join`, `normalize`, `relativeTo`,
   `startsWith` and `isInside` read it as part of a name, so `C:\Users\a.txt` is one name there, with no parent. A file URL's
   `%5C` decodes to `\`. `FilePath.join` of a base that ends in several separators writes one, where it kept them all and wrote
-  none. Windows reads both separators and writes `\`, as before.
-  Fix: write a portable path with `/`, or pass it through `FilePath.fromSlash`.
+  none. Windows reads both separators and writes `\`, as before. The compiler reads paths so too: on Linux and macOS a `\`
+  in a path it is given, in a project file or in the name of a source file or a directory is a byte of the name (a module
+  directory so named is refused with `E3182`, as any name that is no qualifier), and `X:` starts no drive, so `c:x` is a
+  relative path. Under the interpreter (`maxon interp`, the runners' `--interpret`) a program run by a name that holds a
+  `\` or a colon there, and no `/`, is searched for as the system searches. A program's executable is named after its
+  last name, and an extension is never read from a name's leading dot.
+  Fix: write a portable path with `/`, or pass it through `FilePath.fromSlash`; rename a file or a directory whose name holds
+  a `\` meant as a separator.
 
 ### Fixed
 
