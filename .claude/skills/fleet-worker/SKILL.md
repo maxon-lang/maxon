@@ -142,7 +142,8 @@ skill and never this one.
   `ASSIGN`, `RULING`, `STOP`, `RETIRE`, `PAUSE`, `RESUME` and `PING`; answer a `PING` with `PROGRESS`.
 - **`RETIRE`:** your work is finished and your session ends. If you have the desktop app's
   `archive_session` tool, send `ARCHIVING`, then archive yourself (`session_id: "self"`). Without it,
-  `step --state idle`, tell the user the session can be archived, and stop.
+  stop every wait and heartbeat (a cloud worker's id is retired, and `fleet.mjs` refuses its heartbeats),
+  tell the user the session can be archived, and stop.
 - **Nothing about the fleet goes in this repository**, which is public: no session id, machine, account or
   usage figure in a commit, a file, a public issue or a comment on one.
 - **No answer from the orchestrator within 30 minutes:** tell the user, and fall back to the user and

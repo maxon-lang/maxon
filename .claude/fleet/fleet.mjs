@@ -270,7 +270,9 @@ function readFleet() {
     .filter(comment => comment.body.startsWith(`<!-- fleet-${kind}:`))
     .map(comment => ({ comment, key: /^<!-- fleet-\w+:(.*?) -->/.exec(comment.body)[1], data: parseJsonBody(comment.body) }));
   const names = new Map(pick(ACCOUNT_NAME_KIND).map(entry => [entry.key, entry.data.name]));
-  return { issue, finished: pick(FINISHED_KIND), heartbeats: pick('heartbeat'), histories: pick('history'), baselines: pick(BASELINE_KIND), gates: pick(GATE_KIND), usages: pick(USAGE_KIND), names };
+  const retired = new Set(pick(RETIRED_KIND).map(entry => entry.key));
+  const beats = pick('heartbeat');
+  return { issue, finished: pick(FINISHED_KIND), retired, heartbeats: beats.filter(entry => !retired.has(entry.key)), retiredBeats: beats.filter(entry => retired.has(entry.key)), histories: pick('history'), baselines: pick(BASELINE_KIND), gates: pick(GATE_KIND), usages: pick(USAGE_KIND), names };
 }
 
 function configDir() {
@@ -779,7 +781,8 @@ async function commandHeartbeat(options) {
     contextTokens: context,
     usage,
   };
-  const { issue, heartbeats } = readFleet();
+  const { issue, heartbeats, retired } = readFleet();
+  if (retired.has(id)) fail(`${id} is retired: end this session; a retired id never heartbeats again`);
   upsertComment(issue, heartbeats.find(entry => entry.key === id)?.comment, 'heartbeat', id, data);
   const sampleNote = !usage ? ' (no usage sample yet)' : usage.account === label ? '' : ` (its usage sample is account ${usage.account}'s)`;
   console.log(`heartbeat ${id} ${state} on account ${label}${sampleNote}${context === null ? ' (no context size)' : ''}`);
@@ -842,6 +845,9 @@ function commandBudget() {
 const MAIN_REMOTE = 'origin';
 const MAIN_BRANCH = 'main';
 const FINISHED_KIND = 'finished';
+// A reaped cloud worker's id is never reused, and its session may still post one last heartbeat after
+// the reap: the marker keeps that id off every reader and refuses its heartbeats.
+const RETIRED_KIND = 'retired';
 
 function git(args) {
   const result = spawnSync('git', args, { encoding: 'utf8' });
@@ -1253,12 +1259,18 @@ function commandRetire(options) {
   const id = required(options, 'id');
   const archived = options.archived === 'yes';
   const cloud = options.cloud === 'yes';
-  const { issue, heartbeats, finished } = readFleet();
+  const { issue, heartbeats, retiredBeats, retired, finished } = readFleet();
   const beat = heartbeats.find(entry => entry.key === id);
 
   if (cloud) {
     for (const marker of finished.filter(entry => entry.key === id)) {
       api('DELETE', `repos/${repo()}/issues/comments/${marker.comment.id}`, { repeat: REPEAT.safe });
+    }
+    for (const stale of retiredBeats.filter(entry => entry.key === id)) {
+      api('DELETE', `repos/${repo()}/issues/comments/${stale.comment.id}`, { repeat: REPEAT.safe });
+    }
+    if (!retired.has(id)) {
+      api('POST', `repos/${repo()}/issues/${issue.number}/comments`, { repeat: REPEAT.once, body: { body: jsonBody(RETIRED_KIND, id, { id, at: Math.round(nowSeconds()) }) } });
     }
   } else if (!archived) {
     const data = {
