@@ -404,6 +404,7 @@ function findRunnable(context Count) returns Count
 			if stolen != noGreen then return stolen
 		end 'steal'
 		sweepForQuiet(scheduler)
+		lostWakeHold(scheduler, mark: 0, waitFor: testNoProcSeen)
 		spinLock(scheduler, offset: schedLockOffset)
 		if globalQueued(scheduler) 'late'
 			let late = globalGet(scheduler, proc: proc, most: 0)
@@ -453,15 +454,45 @@ function idleAfterMain(context Count, scheduler Count) returns bool
 end 'idleAfterMain'
 
 // idleProc is the thread going idle, under the lock, which it lets go: its processor joins the idle ones and it stops
-// spinning. It says whether it was spinning, after which Go's findRunnable looks at every run queue once more
-// (takeProcForQueued).
+// spinning. It says whether it was spinning, after which Go's findRunnable looks at every run queue once more, the global
+// one first (takeProcForQueued).
 function idleProc(context Count, scheduler Count) returns bool
 	idleProcPut(scheduler, proc: releaseProc(context))
 	unlockForDrain(scheduler)
 	if __Raw.loadWord(context, offset: contextSpinningOffset) != set then return false
+	lostWakeHold(scheduler, mark: testSpinnerIdled, waitFor: testRequeueDone)
 	_ = stopSpinning(context, scheduler: scheduler)
 	return true
 end 'idleProc'
+
+// The lost-wake hold: bits of schedTestHoldsOffset that a test of the runtime sets (testHoldLostWake) to hold a green thread's
+// requeue, by a thread back from a blocking call, between the last spinning thread's idling of its processor and the end of its
+// spinning, which no timing reaches otherwise. Each of the other bits is set once by its one party and waited for by another.
+let testHoldLostWake = 16 as Count
+
+// testNoProcSeen is set by the thread back from a blocking call that found no idle processor (exitBlocking); the spinning thread
+// waits for it before its last look at the global run queue (findRunnable).
+let testNoProcSeen = 32 as Count
+
+// testSpinnerIdled is set by the spinning thread once it has idled its processor, still spinning (idleProc); the thread back from
+// the blocking call waits for it before its green thread goes to the global run queue.
+let testSpinnerIdled = 64 as Count
+
+// testRequeueDone is set by that thread once its green thread is on the global run queue and its wake decided (execute); the
+// spinning thread waits for it before it stops spinning.
+let testRequeueDone = 128 as Count
+
+// lostWakeHold marks a point of the lost-wake hold reached (mark, or 0 for none) and waits until the point waitFor names is
+// reached, where a test holds it; one load of the word otherwise.
+function lostWakeHold(scheduler Count, mark Count, waitFor Count)
+	let holds = __Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset)
+	if (holds and testHoldLostWake) == 0 then return
+	if (holds and mark) != mark then _ = __Raw.atomicAdd(scheduler, offset: schedTestHoldsOffset, value: mark)
+	var round = 0 as Count
+	while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and waitFor) != waitFor 'held'
+		round = spinBackoff(round)
+	end 'held'
+end 'lostWakeHold'
 
 // mayStartSpinning is whether the thread may look for work on the other processors, which it marks itself as doing: Go
 // limits the spinning threads to half the busy processors, so that a burst of wakes does not have every idle thread
@@ -490,24 +521,34 @@ function stopSpinning(context Count, scheduler Count) returns Count
 	return before
 end 'stopSpinning'
 
-// takeProcForQueued is Go's check of every run queue after a thread stops spinning: work that was readied while it
-// spun, whose readier saw a spinning thread and woke none, would otherwise wait. When some queue holds work the thread
-// takes an idle processor and spins again.
+// takeProcForQueued is Go's check of every run queue, the global one first, after a thread stops spinning: work that was
+// readied while it spun, whose readier saw a spinning thread and woke none, would otherwise wait. When some queue holds
+// work the thread takes an idle processor and spins again. The global queue is read in the hold that takes the processor,
+// which must come after stopSpinning's atomic step: a readier whose put follows the read then sees this thread's spinning
+// ended, and wakes a thread itself unless another spins, which checks in its turn.
 function takeProcForQueued(context Count, scheduler Count) returns bool
-	let procs = madeProcs(scheduler)
-	for i in 0 upto procs 'procs'
-		if not runqEmpty(procAt(scheduler, index: i)) 'queued'
-			spinLock(scheduler, offset: schedLockOffset)
-			let proc = idleProcGet(scheduler)
-			spinUnlock(scheduler, offset: schedLockOffset)
-			if proc == noProc then return false
-			acquireProc(context, proc: proc)
-			markSpinning(context, scheduler: scheduler)
-			return true
-		end 'queued'
+	spinLock(scheduler, offset: schedLockOffset)
+	var proc = noProc
+	if globalQueued(scheduler) then proc = idleProcGet(scheduler)
+	spinUnlock(scheduler, offset: schedLockOffset)
+	if proc == noProc and ringsQueued(scheduler) 'rings'
+		spinLock(scheduler, offset: schedLockOffset)
+		proc = idleProcGet(scheduler)
+		spinUnlock(scheduler, offset: schedLockOffset)
+	end 'rings'
+	if proc == noProc then return false
+	acquireProc(context, proc: proc)
+	markSpinning(context, scheduler: scheduler)
+	return true
+end 'takeProcForQueued'
+
+// ringsQueued is whether some processor's ring holds work, read without the lock.
+function ringsQueued(scheduler Count) returns bool
+	for i in 0 upto madeProcs(scheduler) 'procs'
+		if not runqEmpty(procAt(scheduler, index: i)) then return true
 	end 'procs'
 	return false
-end 'takeProcForQueued'
+end 'ringsQueued'
 
 // resetSpinning is Go's: a spinning thread that found work stops spinning, and when it was the last one and a processor
 // is idle it wakes another, which may find more.
