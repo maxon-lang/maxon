@@ -460,20 +460,19 @@ public type Map uses Key, Value implements core.Iterable with (Entry, MapIterato
 	/// Throws if the key already exists
 	/// Grows the table the key goes to when its slots in use pass 7/8 of them
 	public function insert(mutates self, consumes key Key, consumes value Value) throws MapError where Key implements Droppable, Value implements Droppable
-		allocate()
-		let hash = hashOf(key)
-		let t = tableOf(hash)
-		_ = try (try tables.get(t) otherwise panic("tables: index out of range")).find(key, hash: hash) otherwise 'absent'
-			putAbsent(key, value: value, hash: hash)
-			return
-		end 'absent'
-		throw MapError.keyAlreadyExists
+		try put(key, value: value, replacing: false)
 	end 'insert'
 
 	/// Insert or update a key-value pair in the map
 	/// If the key already exists, updates the value
 	/// Grows the table the key goes to when its slots in use pass 7/8 of them
 	public function upsert(mutates self, consumes key Key, consumes value Value) where Key implements Droppable, Value implements Droppable
+		try put(key, value: value, replacing: true) otherwise panic("Map.upsert: a present key's value is replaced, never refused")
+	end 'upsert'
+
+	// put moves in an entry whose key the map does not hold, and for a key it holds replaces the value or refuses it, as
+	// Go's mapassign finds the key's slot or an empty one in a single lookup.
+	function put(mutates self, consumes key Key, consumes value Value, replacing bool) throws MapError where Key implements Droppable, Value implements Droppable
 		allocate()
 		let hash = hashOf(key)
 		let t = tableOf(hash)
@@ -481,8 +480,9 @@ public type Map uses Key, Value implements core.Iterable with (Entry, MapIterato
 			putAbsent(key, value: value, hash: hash)
 			return
 		end 'absent'
+		if not replacing then throw MapError.keyAlreadyExists
 		(try tables.get(t) otherwise panic("tables: index out of range")).groups.setSecond(slot, value: value)
-	end 'upsert'
+	end 'put'
 
 	// putAbsent moves in an entry whose key the map does not hold. A table with no growth left first prunes its
 	// tombstones, and grows or splits where that frees too few, after which the key's table is looked up again.
