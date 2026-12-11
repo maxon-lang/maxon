@@ -207,15 +207,21 @@
 	function waitMeasured(pid Count, wait Count, options Count) returns Count
 		let rusage = allocUncounted(linuxRusageBytes)
 		let result = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: fieldAt(wait, offset: waitStatusOffset), arg3: options, arg4: rusage)
-		if result == pid then noteRusage(fieldAt(wait, offset: waitUsageOffset), rusage: rusage)
+		if result == pid 'reaped'
+			noteRusage(fieldAt(wait, offset: waitUsageOffset), rusage: rusage)
+			descendantReaped(pid)
+		end 'reaped'
 		freeUncounted(rusage)
 		return result
 	end 'waitMeasured'
 
 	// waitChild waits for a child to end, or with waitNoHang asks whether it has, its wait status at an address, and gives its pid,
-	// 0 for a child that has not, or -errno.
+	// 0 for a child that has not, or -errno. A child that it waited for leaves the tracking's list of started ones (descendantReaped),
+	// as one that waitMeasured waited for does.
 	function waitChild(pid Count, status Count, options Count) returns Count
-		return __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: status, arg3: options, arg4: noUsage)
+		let result = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: status, arg3: options, arg4: noUsage)
+		if result == pid then descendantReaped(pid)
+		return result
 	end 'waitChild'
 
 	// orphanArmed is whether the event queue watches the process of an orphan's entry, which a pidfd always does.

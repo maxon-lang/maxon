@@ -1277,12 +1277,15 @@
   the row. `processEndTree(handle)` ends the process and the tree below it as the host knows it, whoever started it, and answers `0`
   once none is left running, `-1` for a word that names no open process, for a root that has ended on Linux and macOS and for a root
   whose id another process has taken, `-2` where the end of the root was refused (nothing was ended) and `-3` where part of the tree
-  still ran five seconds after (`descendantEndBoundMs`), its error the last failure's. **The tree is the host's, and every act on it is
+  still ran, or the tree still made processes, five seconds after the end began (`descendantEndBoundMs`), its error the last failure's. **The tree is the host's, and every act on it is
   tied to the identity of the process it is on, never to an id alone.** On Linux and macOS it is the process, stopped first, by its own
-  identity, so that it forks no more, and what descends from it by parent, found round after round and each stopped as found until a
-  round finds none, then killed newest first, the root last with the process group it leads
+  identity, so that it forks no more, and what descends from it by parent, walked down from the root through the children of each
+  member (on Linux `/proc/<pid>/task/<tid>/children`, so that no process outside the tree is read; where a kernel has no such file, and
+  on macOS, one listing of every process a round, indexed by parent), round after round and each stopped as found until a round finds
+  none, then killed newest first, the root last with the process group it leads
   where it leads one (a kill of every member of the group, a process
-  placed in it that does not descend from the root included), and waited for; a
+  placed in it that does not descend from the root included), and waited for, then walked again after the kills until a round finds
+  none, for what a fork that raced a stop made; there is no cap on the rounds, and an end that has not finished by the bound fails; a
   descendant that leads a session of its own (`setsid`, a detached start) is exempt and so is what is below it, and a process whose
   parent had ended before the end began is init's and no part of it. A process the listing names is a member only once it is
   opened (the pidfd and start time of Linux, the unique id of macOS: `memberOpen`), is the child of a member that is alive (its parent
@@ -1314,7 +1317,8 @@
   **The end of this process's own descendants (`Process.endDescendants`, the gate at exit) holds the same rule.** On Linux and macOS
   its root is a record of this process's own identity, a listed process is a descendant only once it is opened and is the child of
   a member the list holds (this process's record for its children, which on Linux are the orphans the subreaper adopted), and it is
-  stopped, killed and waited for by that record (`adoptRound`, `memberAdopted`, the helpers the end of a tree uses). On macOS an
+  stopped, killed and waited for by that record (`walkRound` on Linux, the walk the end of a tree makes, and `adoptRound` on macOS,
+  which lists every process for the orphans that launchd adopted; `memberAdopted`). On macOS an
   orphan that launchd adopted is opened first too: it is a descendant by its parent's unique id (the one the kernel recorded, against the
   children this process started) or by the entry in its environment, read of the process the record names and counted only if that
   process had not ended since. A live descendant that the host refuses to open is not left unreported: the listing is incomplete
