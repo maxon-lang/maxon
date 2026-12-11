@@ -3797,7 +3797,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   its seed; the generator draws from `maxon-bin/fuzz/rand.maxon` and the generic library every program starts with is
   `maxon-bin/fuzz/library.txt`. The generator writes a `try` on every piece of arithmetic, and one that the analysis proves
   cannot fail is `E3944`, which is no fault of the program: a program refused for that alone runs after `fix` removes those
-  `try`s and nothing else. The command runs its seeds in worker processes, loads each program from memory
+  `try`s and nothing else. `maxon-bin/driver/fuzz.maxtest` checks, without running them, the services lane's program and a
+  sample of seeds of each generator as a run judges them, so a rule that refuses a generated shape fails `selftest` before a
+  fuzz step meets it; the main generator's sample may be refused only for the codes of `toleratedRefusals`. The command runs its seeds in worker processes, loads each program from memory
   (`project.loadSourceInto`), and with `--native` also builds each accepted program that has an executable, with its
   allocations counted, and compares it with the interpreter's: the same output and exit code, and no box left live.
   The programs with no slot map, which are the ones with an executable, freeze and share values in half the seeds.

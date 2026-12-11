@@ -1,0 +1,67 @@
+// A sample's seeds are as many as one test checks in about 2 s, from a generator's own cost a program. The main generator's
+// ends at seed 790, whose program writes a list's insert under a try inside a try block: the shape that would put bare
+// arithmetic and the insert's failure under one handler (E3991) were the value not written by ownedUnderTry.
+let mainSampleFirst = 787 as Count
+
+let mainSampleCount = 4 as Count
+
+let proofSampleFirst = 1 as Count
+
+let proofSampleCount = 5 as Count
+
+let concurrentSampleFirst = 1 as Count
+
+let concurrentSampleCount = 8 as Count
+
+function fuzzSampleOptions(proofs bool, concurrent bool) returns FuzzOptions
+	var options = FuzzOptions.new(checkoutHome())
+	options.proofs = proofs
+	options.concurrent = concurrent
+	return options
+end 'fuzzSampleOptions'
+
+// requireSampleChecks checks the programs of the seeds from first, count of them, as a run of the options' generator judges
+// them, without running them, and panics at the first refusal the run fails for, or, for the main generator, at one it does
+// not tolerate.
+function requireSampleChecks(options FuzzOptions, generator String, first Count, count Count)
+	let found = libraryText(options.home, name: libraryFileOf(options))
+	if not found.isSome() then panic("fuzz: no {libraryFileOf(options)} in the checkout")
+	let library = found.unwrap()
+	let libraries = proofLibraries(options)
+	let last = try first + count otherwise panic("fuzz: a sample past the largest seed")
+	for seed in first upto last 'seeds'
+		let judged = judgedProgram(options, seed: seed, library: library, libraries: libraries, runs: false)
+		let fault = refusalFault(judged.outcome, options: options)
+		if fault.isSome() then panic("fuzz: the {generator}'s seed {seed}: {fault.unwrap()}")
+		if options.proofs or options.concurrent then continue 'seeds'
+		let untolerated = untoleratedRefusal(judged.outcome)
+		if untolerated.isSome() 'untolerated'
+			panic("fuzz: the {generator}'s seed {seed} is refused with {untolerated.unwrap()}, which it never aims at: {judged.outcome.rejectedText}")
+		end 'untolerated'
+	end 'seeds'
+end 'requireSampleChecks'
+
+test 'the services lane program passes the checker'
+	let home = checkoutHome()
+	let program = libraryText(home, name: servicesProgramFileName)
+	if not program.isSome() then panic("fuzz: no {servicesProgramFileName} in the checkout")
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new("", home: home.clone())
+	_ = loadServices(p, program: program.unwrap(), errs: errs)
+	if errs.count() > 0 'refused'
+		diag.sortErrors(errs)
+		panic("fuzz: the checker refuses the services lane's program: {joinErrors(errs)}")
+	end 'refused'
+end 'the services lane program passes the checker'
+
+test 'a sample of the main generator programs is refused only for codes it tolerates'
+	requireSampleChecks(fuzzSampleOptions(false, concurrent: false), generator: "main generator", first: mainSampleFirst, count: mainSampleCount)
+end 'a sample of the main generator programs is refused only for codes it tolerates'
+
+test 'a sample of the proof generator programs passes the checker after the fix'
+	requireSampleChecks(fuzzSampleOptions(true, concurrent: false), generator: "proof generator", first: proofSampleFirst, count: proofSampleCount)
+end 'a sample of the proof generator programs passes the checker after the fix'
+
+test 'a sample of the concurrency generator programs passes the checker'
+	requireSampleChecks(fuzzSampleOptions(false, concurrent: true), generator: "concurrency generator", first: concurrentSampleFirst, count: concurrentSampleCount)
+end 'a sample of the concurrency generator programs passes the checker'
