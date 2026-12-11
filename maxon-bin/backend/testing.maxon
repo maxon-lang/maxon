@@ -105,18 +105,39 @@ function x64RuntimeUnit(system ast.TargetSystem, count bool) returns CodeUnit
 	end 'system'
 end 'x64RuntimeUnit'
 
-// newTestRuntime is the unit of a test runtime that holds the count of live boxes and begins with alloc.
-function newTestRuntime() returns CodeUnit
+// newTestRuntime is the unit of a test runtime that holds the count of live boxes, its array room (emitTestArrayRoom), and
+// then begins with alloc, which allocUnzeroed is too: a test runtime's boxes are always zeroed.
+function newTestRuntime(a ast.TargetArch) returns CodeUnit
 	var u = CodeUnit.new()
 	u.defineData(testLiveSymbol, size: wordBytes)
+	emitTestArrayRoom(u, a: a)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtAlloc))
+	u.defineCode(ir.rtSymbol(ir.Rt.rtAllocUnzeroed))
 	return u
 end 'newTestRuntime'
+
+// emitTestArrayRoom is rt.array.room of a test runtime: an array box whose length and capacity are the length it is given,
+// and its room right after its words in the same box, which the drop of a copy then sees as the box's own.
+function emitTestArrayRoom(mutates u CodeUnit, a ast.TargetArch)
+	u.defineCode(ir.rtSymbol(ir.Rt.rtArrayRoom))
+	routinePrologue(u, a: a, locals: 0)
+	rMul(u, a: a, dst: rArg, src: rArgWord)
+	rAddImm(u, a: a, dst: rArg, imm: imm32Of(arrayHeaderBytes))
+	rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtAlloc))
+	takeResult(u, a: a)
+	rLoad(u, a: a, dst: rSecond, base: rFrame, disp: routineArg)
+	rStore(u, a: a, base: rWork, disp: arrayLengthOffset, src: rSecond)
+	rStore(u, a: a, base: rWork, disp: arrayCapacityOffset, src: rSecond)
+	rMov(u, a: a, dst: rSecond, src: rWork)
+	rAddImm(u, a: a, dst: rSecond, imm: imm32Of(arrayHeaderBytes))
+	rStore(u, a: a, base: rWork, disp: arrayDataOffset, src: rSecond)
+	routineReturn(u, a: a)
+end 'emitTestArrayRoom'
 
 // windowsRuntimeUnit is the test runtime of x64 Windows, whose entries call Windows by Win64.
 function windowsRuntimeUnit(count bool) returns CodeUnit
 	let result = x64InternalResult
-	var u = newTestRuntime()
+	var u = newTestRuntime(ast.TargetArch.x64)
 	asmPrologue(u)
 	u.asm.mov(r8, src: x64InternalArg(0))
 	u.asm.loadSymbol(rcx, symbol: ir.rtSymbol(ir.Rt.rtHeap))
@@ -170,7 +191,7 @@ end 'windowsRuntimeUnit'
 // own, which free leaves mapped, since a test program is short and only the count of live boxes is checked.
 function linuxRuntimeUnit(count bool) returns CodeUnit
 	let result = x64InternalResult
-	var u = newTestRuntime()
+	var u = newTestRuntime(ast.TargetArch.x64)
 	u.asm.mov(rsi, src: x64InternalArg(0))
 	u.asm.movImm(rdi, imm: noAddress)
 	emitLinuxMapRest(u, reserve: false)
@@ -213,7 +234,7 @@ end 'linuxRuntimeUnit'
 // macOS and system calls on Linux. As on x64 Linux, alloc maps each box on pages of its own, which free leaves mapped.
 function arm64RuntimeUnit(system ast.TargetSystem, count bool) returns CodeUnit
 	let result = arm64InternalResult
-	var u = newTestRuntime()
+	var u = newTestRuntime(ast.TargetArch.arm64)
 	u.asm.arm64Enter()
 	u.asm.arm64Mov(arm64StubArg(1), src: arm64InternalArg(0))
 	u.asm.arm64MovImm(arm64StubArg(0), value: noAddress)

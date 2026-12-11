@@ -1,0 +1,53 @@
+// An array made with its count known takes its box and its room from the runtime's array room (runtime/arrays.maxon,
+// arrayRoom): one allocation where the elements take at most 232 bytes, two past that, and a box alone for none. A copy
+// (clone), a fill (filled) and a String's bytes (toByteArray) are each made so. The interpreter's objects stand for boxes
+// whatever their buffers, so the counts are the native heap's.
+// native-only
+typealias Words = Array with Count
+
+typealias Lists = Array with Words
+
+// allocationsOfClone is how many boxes the copy of an array of count words allocates.
+function allocationsOfClone(count Count) returns HeapCount
+	let source = Words.filled(count, value: count)
+	let before = HeapStats.threadAllocations()
+	let copy = source.clone()
+	let allocs = try HeapStats.threadAllocations() - before otherwise panic("out of range")
+	if copy.count() != count then panic("copy")
+	return allocs
+end 'allocationsOfClone'
+
+// allocationsOfFill is how many boxes an array of count copies of a word allocates. It is kept in a list, which holds it on
+// the heap, where an array that only its function names may be an area of the frame.
+function allocationsOfFill(count Count) returns HeapCount
+	var held = Lists.create(1, zeroed: false)
+	let before = HeapStats.threadAllocations()
+	held.push(Words.filled(count, value: 3))
+	let allocs = try HeapStats.threadAllocations() - before otherwise panic("out of range")
+	if held.get(0).count() != count then panic("fill")
+	return allocs
+end 'allocationsOfFill'
+
+// allocationsOfBytes is how many boxes the bytes of a String of count bytes, which owns them, allocate.
+function allocationsOfBytes(count Count) returns HeapCount
+	var text = ""
+	for _ in 0 upto count 'each'
+		text = "{text}x"
+	end 'each'
+	let before = HeapStats.threadAllocations()
+	let bytes = text.toByteArray()
+	let allocs = try HeapStats.threadAllocations() - before otherwise panic("out of range")
+	if bytes.count() != count then panic("bytes")
+	return allocs
+end 'allocationsOfBytes'
+
+function main() returns ExitCode
+	print("clone {allocationsOfClone(29)} {allocationsOfClone(30)} {allocationsOfClone(0)}\n")
+	print("filled {allocationsOfFill(29)} {allocationsOfFill(30)} {allocationsOfFill(0)}\n")
+	print("bytes {allocationsOfBytes(232)} {allocationsOfBytes(233)}\n")
+	return 0
+end 'main'
+
+//> clone 1 2 1
+//> filled 1 2 1
+//> bytes 1 2

@@ -4,20 +4,7 @@
 // case of the error that the operation throws plus 1, or to 0 when it did not fail. What such an entry returns on a failure
 // is nothing to read.
 
-// What the entries read of an array and of a byte array until the array routines' layouts are in layout.maxon.
-let osArrayHeaderBytes = 24 as Count
-
-let osArrayLengthOffset = 0 as Count
-
-let osArrayCapacityOffset = 8 as Count
-
-let osArrayDataOffset = 16 as Count
-
 let osArrayLimit = 0x100000000
-
-let osBytesLengthOffset = 0 as Count
-
-let osBytesDataOffset = 16 as Count
 
 #if os(Windows)
 	// The Win32 values the entries use.
@@ -640,31 +627,12 @@ function noString() returns String
 	return ""
 end 'noString'
 
-// stringArrayNew is a new array with no strings.
-function stringArrayNew() returns Count
-	return alloc(osArrayHeaderBytes)
-end 'stringArrayNew'
-
 // stringArrayPush puts the string that owns room (__Raw.stringRoom) of a length at the end of an array of strings, which
-// grows by the growth policy (arrays.maxon).
+// grows by the growth policy (collectionExtend).
 function stringArrayPush(array Count, room Count, textLength Count)
-	let elementBytes = __Raw.stringSize()
-	let length = __Raw.loadWord(array, offset: osArrayLengthOffset)
-	let capacity = __Raw.loadWord(array, offset: osArrayCapacityOffset)
-	if length >= osArrayLimit then panic("array too long to build")
-	if length == capacity 'grow'
-		let grown = grownCapacity(capacity, required: length + 1)
-		let data = alloc(collectionBytes(grown, elementBytes: elementBytes))
-		let old = __Raw.loadWord(array, offset: osArrayDataOffset)
-		if length != 0 then copyBytes(old, target: data, count: collectionBytes(length, elementBytes: elementBytes))
-		// A buffer the box holds itself (heldInBox), as a copy of the array may, stays in it unused.
-		if not heldInBox(array, buffer: old) then free(old)
-		__Raw.storeWord(array, offset: osArrayDataOffset, value: data)
-		__Raw.storeWord(array, offset: osArrayCapacityOffset, value: grown)
-	end 'grow'
-	let data = __Raw.loadWord(array, offset: osArrayDataOffset)
-	storeOwnedString(data, offset: collectionBytes(length, elementBytes: elementBytes), bytes: room, length: textLength, ascii: false)
-	__Raw.storeWord(array, offset: osArrayLengthOffset, value: length + 1)
+	if collectionLength(array) >= osArrayLimit then panic("array too long to build")
+	let at = collectionExtend(array, count: 1, elementBytes: __Raw.stringSize())
+	storeOwnedString(at, offset: 0, bytes: room, length: textLength, ascii: false)
 end 'stringArrayPush'
 
 // pushBytes puts a new string of a copy of a number of bytes at an address at the end of an array of strings.
@@ -713,7 +681,7 @@ let nanosPerFileTimeStep = 100 as Count
 		var length as Count
 		var scratch as Count
 		let line = processCommandLine(length, scratch: scratch)
-		let args = stringArrayNew()
+		let args = arrayNew()
 		var position = skipSeparators(line, length: length, position: 0)
 		while position < length 'each'
 			position = nextArgument(line, length: length, position: position, scratch: scratch)
@@ -1436,7 +1404,7 @@ end 'osWriteTextMode'
 // osWriteBinaryModeSpan replaces a file with the count bytes of a byte array from at, a span that lies in it, as
 // osWriteTextMode does.
 function osWriteBinaryModeSpan(path String, content Count, at Count, count Count, executable bool, errorAddress Count)
-	let data = __Raw.wrappingAdd(__Raw.loadWord(content, offset: osBytesDataOffset), right: at)
+	let data = __Raw.wrappingAdd(__Raw.loadWord(content, offset: arrayDataOffset), right: at)
 	writeContent(path, data: data, length: count, executable: executable, errorAddress: errorAddress)
 end 'osWriteBinaryModeSpan'
 
@@ -1540,7 +1508,7 @@ end 'osReadBinary'
 	// \\?\UNC\ and a share (FilePath.dosSpellingOf drops the prefix). It sets the error word with a __ManagedDirectoryError's case
 	// and gives 0 where the open is refused or the path does not fit.
 	function directoryResolve(path Count, errorAddress Count) returns Count
-		let wide = widePathOfBytes(__Raw.loadWord(path, offset: osBytesDataOffset), length: __Raw.loadWord(path, offset: osBytesLengthOffset))
+		let wide = widePathOfBytes(__Raw.loadWord(path, offset: arrayDataOffset), length: __Raw.loadWord(path, offset: arrayLengthOffset))
 		var win32 = 0 as Count
 		let handle = openLinkTarget(wide, win32Address: __Raw.addressOf(win32))
 		if handle == invalidHandle 'refused'
@@ -2015,7 +1983,7 @@ end 'osReadBinary'
 			return noBox
 		end 'open'
 		freeUncounted(widePattern)
-		let entries = stringArrayNew()
+		let entries = arrayNew()
 		let name = __Raw.wrappingAdd(findData, right: findDataNameOffset)
 		var more = true
 		while more 'entries'

@@ -710,8 +710,7 @@ end 'wordAddress'
 // in the buffer of the array box in second.
 function indexedWordAddress(mutates u CodeUnit, a ast.TargetArch, offset Count)
 	rLoad(u, a: a, dst: rSecond, base: rSecond, disp: arrayDataOffset)
-	rMovImm(u, a: a, dst: rThird, imm: wordBytes)
-	rMul(u, a: a, dst: rWork, src: rThird)
+	scaleBy(u, a: a, value: rWork, scratch: rThird, factor: wordBytes)
 	rAdd(u, a: a, dst: rSecond, src: rWork)
 	if offset != 0 'offset'
 		rAddImm(u, a: a, dst: rSecond, imm: imm32Of(try offset * wordBytes otherwise panic("a column past memory")))
@@ -752,11 +751,16 @@ end 'lengthWords'
 function loadWordsLimit(mutates u CodeUnit, a ast.TargetArch, perLength Count)
 	rLoad(u, a: a, dst: rSecond, base: rFrame, disp: routineArg)
 	rLoad(u, a: a, dst: rThird, base: rSecond, disp: arrayLengthOffset)
-	if perLength != 1 'scaled'
-		rMovImm(u, a: a, dst: rWork, imm: try perLength as FullRangeInt otherwise panic("routines: an element past memory"))
-		rMul(u, a: a, dst: rThird, src: rWork)
-	end 'scaled'
+	scaleBy(u, a: a, value: rThird, scratch: rWork, factor: perLength)
 end 'loadWordsLimit'
+
+// scaleBy multiplies the value register by a factor, through the scratch register, which it leaves as it is where the
+// factor is 1.
+function scaleBy(mutates u CodeUnit, a ast.TargetArch, value RoutineReg, scratch RoutineReg, factor Count)
+	if factor == 1 then return
+	rMovImm(u, a: a, dst: scratch, imm: try factor as FullRangeInt otherwise panic("routines: an element past memory"))
+	rMul(u, a: a, dst: value, src: scratch)
+end 'scaleBy'
 
 // beginIndexLoop starts a loop over the words of the buffer of the array box that the argument is, perLength of them for
 // each one its length counts, by the index at indexDisp from 0: each trip starts at the label it gives, with the index in
@@ -795,63 +799,22 @@ function freeBuffer(mutates u CodeUnit, a ast.TargetArch)
 	u.asm.bind(held)
 end 'freeBuffer'
 
-// boxWithBuffer allocates the box of a copy and its buffer of the bytes the work register holds, above 0, which it keeps in
-// the local at bytesDisp, and stores them in the locals at headerDisp and bufferDisp: one allocation, the buffer right after
-// the box's words, where the bytes are at most arrayInlineBytes (runtime/arrays.maxon, heldInBox), and else two. It gives
-// the box the length the local at lengthDisp holds, as its capacity too, and the buffer, leaving the box in the second
-// register and the buffer in data.
-function boxWithBuffer(mutates u CodeUnit, a ast.TargetArch, bytesDisp Imm32, headerDisp Imm32, bufferDisp Imm32, lengthDisp Imm32, data RoutineReg)
-	rStore(u, a: a, base: rFrame, disp: bytesDisp, src: rWork)
-	let apart = u.asm.newLabel()
-	let made = u.asm.newLabel()
-	rLoad(u, a: a, dst: rWork, base: rFrame, disp: bytesDisp)
-	rCmpImm(u, a: a, left: rWork, imm: imm32Of(arrayInlineBytes))
-	rBranch(u, a: a, cond: MCond.above, label: apart)
-	rAddImm(u, a: a, dst: rWork, imm: imm32Of(arrayHeaderBytes))
-	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAlloc)
-	rStore(u, a: a, base: rFrame, disp: headerDisp, src: rWork)
-	rAddImm(u, a: a, dst: rWork, imm: imm32Of(arrayHeaderBytes))
-	rStore(u, a: a, base: rFrame, disp: bufferDisp, src: rWork)
-	rJump(u, a: a, label: made)
-	u.asm.bind(apart)
-	allocate(u, a: a, bytes: arrayHeaderBytes)
-	rStore(u, a: a, base: rFrame, disp: headerDisp, src: rWork)
-	rLoad(u, a: a, dst: rWork, base: rFrame, disp: bytesDisp)
-	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAlloc)
-	rStore(u, a: a, base: rFrame, disp: bufferDisp, src: rWork)
-	u.asm.bind(made)
-	rLoad(u, a: a, dst: rSecond, base: rFrame, disp: headerDisp)
-	rLoad(u, a: a, dst: rWork, base: rFrame, disp: lengthDisp)
-	rStore(u, a: a, base: rSecond, disp: arrayLengthOffset, src: rWork)
-	rStore(u, a: a, base: rSecond, disp: arrayCapacityOffset, src: rWork)
-	rLoad(u, a: a, dst: data, base: rFrame, disp: bufferDisp)
-	rStore(u, a: a, base: rSecond, disp: arrayDataOffset, src: data)
-end 'boxWithBuffer'
-
-// beginArrayCopy starts a routine that copies the array box its argument is in: it keeps the length in the local at
-// lengthDisp, goes to the label it gives, which endArrayCopy binds, where the length is 0, and else makes the copy's box
-// and buffer of elementBytes for each the length counts (boxWithBuffer).
-function beginArrayCopy(mutates u CodeUnit, a ast.TargetArch, locals Count, elementBytes Count, bytesDisp Imm32, headerDisp Imm32, bufferDisp Imm32, lengthDisp Imm32, data RoutineReg) returns LabelID
-	let empty = u.asm.newLabel()
+// beginArrayCopy starts a routine that copies the array box its argument is in: the runtime makes the copy's box, its length
+// and its capacity the source's length of elementBytes each (rt.array.room), which it keeps in the local at headerDisp and
+// leaves in the work register. Its room is not zeroed: the routine writes every byte of it before it returns the box, and
+// nothing that drops reaches the box before then.
+function beginArrayCopy(mutates u CodeUnit, a ast.TargetArch, locals Count, elementBytes Count, headerDisp Imm32)
 	routinePrologue(u, a: a, locals: locals)
-	rLoad(u, a: a, dst: rSecond, base: rFrame, disp: routineArg)
-	rLoad(u, a: a, dst: rWork, base: rSecond, disp: arrayLengthOffset)
-	rStore(u, a: a, base: rFrame, disp: lengthDisp, src: rWork)
-	rBranchOnZero(u, a: a, reg: rWork, cond: MCond.equal, label: empty)
-	if elementBytes != 1 'scaled'
-		rMovImm(u, a: a, dst: rThird, imm: try elementBytes as FullRangeInt otherwise panic("routines: an element past memory"))
-		rMul(u, a: a, dst: rWork, src: rThird)
-	end 'scaled'
-	boxWithBuffer(u, a: a, bytesDisp: bytesDisp, headerDisp: headerDisp, bufferDisp: bufferDisp, lengthDisp: lengthDisp, data: data)
-	return empty
+	rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineArg)
+	rLoad(u, a: a, dst: rArg, base: rWork, disp: arrayLengthOffset)
+	rMovImm(u, a: a, dst: rArgWord, imm: try elementBytes as FullRangeInt otherwise panic("routines: an element past memory"))
+	rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtArrayRoom))
+	takeResult(u, a: a)
+	rStore(u, a: a, base: rFrame, disp: headerDisp, src: rWork)
 end 'beginArrayCopy'
 
-// endArrayCopy returns the box of a copy that the local at headerDisp holds, from done; from empty, the copy of an empty
-// array, it is first a box alone, as a new one is.
-function endArrayCopy(mutates u CodeUnit, a ast.TargetArch, headerDisp Imm32, empty LabelID, done LabelID)
-	u.asm.bind(empty)
-	allocate(u, a: a, bytes: arrayHeaderBytes)
-	rStore(u, a: a, base: rFrame, disp: headerDisp, src: rWork)
+// endArrayCopy returns the box of a copy that the local at headerDisp holds, from done.
+function endArrayCopy(mutates u CodeUnit, a ast.TargetArch, headerDisp Imm32, done LabelID)
 	u.asm.bind(done)
 	rLoad(u, a: a, dst: rWork, base: rFrame, disp: headerDisp)
 	routineReturn(u, a: a)
@@ -1874,18 +1837,18 @@ function copyUnion(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates 
 	routineReturn(u, a: a)
 end 'copyUnion'
 
-// copyArray makes a header and a buffer of exactly the length, one allocation where the buffer is small (boxWithBuffer),
-// with a copy of each element of an array, or of each word of a buffer of groups, by its type.
+// copyArray makes a box with room for exactly the length (beginArrayCopy) and writes into it a copy of each element of an
+// array, or of each word of a buffer of groups, by its type: every word of the room, an empty managed slot as 0. A buffer of
+// groups is a whole number of groups (ir.lowerGroupsCreate makes the only one, and nothing changes its length), so the trips
+// of a group's stride cover its words exactly.
 function copyArray(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
 	let header = routineLocal0
-	let length = routineLocal1
-	let index = routineLocal2
-	let buffer = routineLocal3
+	let index = routineLocal1
 	let done = u.asm.newLabel()
 	let columns = ArrayColumns.make(p, ms: ms, ty: ty)
 	let perLength = lengthWords(ms.types, reads: p.types, ty: ty, stride: columns.stride)
 	let elementBytes = try perLength * wordBytes otherwise panic("routines: an element past memory")
-	let empty = beginArrayCopy(u, a: a, locals: 6, elementBytes: elementBytes, bytesDisp: routineLocal4, headerDisp: header, bufferDisp: buffer, lengthDisp: length, data: rWork)
+	beginArrayCopy(u, a: a, locals: 4, elementBytes: elementBytes, headerDisp: header)
 	let top = beginIndexLoop(u, a: a, indexDisp: index, perLength: perLength, out: done)
 	for j in 0 upto columns.types.count() 'columns'
 		wordAddress(u, a: a, boxDisp: routineArg, indexDisp: index, offset: columns.startOf(j))
@@ -1901,18 +1864,18 @@ function copyArray(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates 
 			end 'managed'
 		end 'word'
 		u.asm.bind(empty)
-		rStore(u, a: a, base: rFrame, disp: routineLocal4, src: rWork)
-		rStore(u, a: a, base: rFrame, disp: routineLocal5, src: rResultWord)
+		rStore(u, a: a, base: rFrame, disp: routineLocal2, src: rWork)
+		rStore(u, a: a, base: rFrame, disp: routineLocal3, src: rResultWord)
 		wordAddress(u, a: a, boxDisp: header, indexDisp: index, offset: columns.startOf(j))
-		rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineLocal4)
+		rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineLocal2)
 		rStore(u, a: a, base: rSecond, disp: 0, src: rWork)
 		if ast.heldAsString(ms.types, reads: p.types, t: columns.types.get(j)) 'second'
-			rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineLocal5)
+			rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineLocal3)
 			rStore(u, a: a, base: rSecond, disp: imm32Of(stringWordOffset), src: rWork)
 		end 'second'
 	end 'columns'
 	nextIndex(u, a: a, indexDisp: index, stride: columns.stride, top: top)
-	endArrayCopy(u, a: a, headerDisp: header, empty: empty, done: done)
+	endArrayCopy(u, a: a, headerDisp: header, done: done)
 end 'copyArray'
 
 // copyString is a new String of a copy of the bytes, which it owns, where the String owns them or is a view of another's:
@@ -1933,7 +1896,7 @@ function copyString(mutates u CodeUnit, a ast.TargetArch, checks bool)
 	u.asm.bind(owned)
 	rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineLocal0)
 	rShrImm(u, a: a, dst: rWork, shift: stringLengthShift)
-	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAlloc)
+	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAllocUnzeroed)
 	rStore(u, a: a, base: rFrame, disp: routineLocal1, src: rWork)
 	rMov(u, a: a, dst: rCopyTo, src: rWork)
 	rLoad(u, a: a, dst: rCopyFrom, base: rFrame, disp: routineArg)
@@ -1956,20 +1919,17 @@ function returnString(mutates u CodeUnit, a ast.TargetArch, firstDisp Imm32)
 end 'returnString'
 
 // copyPlain is a copy of an array whose elements are copied as their bytes, elementBytes each (ir.plainElementBytes): a
-// header, and a buffer of the length's elements with the source's bytes in one copy, one allocation where the buffer is
-// small (boxWithBuffer).
+// box with room for exactly the length (beginArrayCopy) and the source's bytes in one copy, which an empty array skips.
 function copyPlain(mutates u CodeUnit, a ast.TargetArch, elementBytes Count)
 	let header = routineLocal0
-	let length = routineLocal1
-	let buffer = routineLocal2
-	let bytes = routineLocal3
 	let done = u.asm.newLabel()
-	let empty = beginArrayCopy(u, a: a, locals: 4, elementBytes: elementBytes, bytesDisp: bytes, headerDisp: header, bufferDisp: buffer, lengthDisp: length, data: rThird)
-	rMov(u, a: a, dst: rCopyTo, src: rThird)
+	beginArrayCopy(u, a: a, locals: 1, elementBytes: elementBytes, headerDisp: header)
+	rLoad(u, a: a, dst: rSecond, base: rWork, disp: arrayLengthOffset)
+	rBranchOnZero(u, a: a, reg: rSecond, cond: MCond.equal, label: done)
+	scaleBy(u, a: a, value: rSecond, scratch: rThird, factor: elementBytes)
+	rLoad(u, a: a, dst: rCopyTo, base: rWork, disp: arrayDataOffset)
 	rLoad(u, a: a, dst: rCopyFrom, base: rFrame, disp: routineArg)
 	rLoad(u, a: a, dst: rCopyFrom, base: rCopyFrom, disp: arrayDataOffset)
-	rLoad(u, a: a, dst: rSecond, base: rFrame, disp: bytes)
 	rCopyBytes(u, a: a)
-	rJump(u, a: a, label: done)
-	endArrayCopy(u, a: a, headerDisp: header, empty: empty, done: done)
+	endArrayCopy(u, a: a, headerDisp: header, done: done)
 end 'copyPlain'
