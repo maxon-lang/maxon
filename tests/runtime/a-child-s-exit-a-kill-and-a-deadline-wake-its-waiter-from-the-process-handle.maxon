@@ -1,0 +1,97 @@
+// A child's exit wakes the wait for it from the child's process handle, the one completion that a process's event entry has (no
+// job object reports to the event queue): a child that exits with 3 is waited for with 3, one that a kill ends while a wait is
+// parked on it gives the kill's code, and a wait whose 200 ms deadline ends the child's tree gives the deadline's answer, -2, and
+// returns. Each of the first two waits has a deadline, so a wake that never comes shows as -2.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> own exit: 3
+//> kill: 7
+//> deadline: -2
+
+let wakeWaitMillis = 3000 as Count
+
+let wakeDeadlineMillis = 200 as Count
+
+let wakeKillCode = 7 as Count
+
+// wakeParkNanos is how long the kill waits for its waiter to park on the child's exit.
+let wakeParkNanos = 100000000 as Count
+
+function main() returns ExitCode
+	wakeOwnExit()
+	wakeKill()
+	wakeDeadline()
+	return 0
+end 'main'
+
+// wakeOwnExit waits for a child that exits with 3 at once.
+function wakeOwnExit()
+	let child = wakeSpawn(wakeShellExitThree(), tokens: 4)
+	wakeWrite("own exit: {itoa(subprocessWaitExit(child, ms: wakeWaitMillis), unsigned: false)}\n")
+	subprocessReleaseHandle(child)
+end 'wakeOwnExit'
+
+// wakeKill parks a green thread on the exit of a child that would wait for twenty seconds, and ends the child alone with a code of
+// its own once the green thread has had the time to park.
+function wakeKill()
+	let child = wakeSpawn(wakeSleeper(), tokens: 4)
+	let waiter = greenSpawn(__Raw.codeAddress("wakeKillWaiter"))
+	greenSetArgument(waiter, index: 0, value: child)
+	greenReady(waiter)
+	greenSleep(wakeParkNanos)
+	let record = childHold(child)
+	if record == 0 then panic("the child to kill has no record")
+	let process = wordAt(childWait(record), offset: waitChildOffset)
+	if dword(__Raw.callImport2("TerminateProcess", arg1: process, arg2: wakeKillCode)) == 0 then panic("the kill of the child was refused")
+	childDrop(record)
+	wakeWrite("kill: {itoa(greenAwait(waiter), unsigned: false)}\n")
+	subprocessReleaseHandle(child)
+end 'wakeKill'
+
+function wakeKillWaiter(g Count) returns Count
+	return subprocessWaitExit(greenArgument(g, index: 0), ms: wakeWaitMillis)
+end 'wakeKillWaiter'
+
+// wakeDeadline waits 200 ms for a child that would wait for twenty seconds.
+function wakeDeadline()
+	let child = wakeSpawn(wakeSleeper(), tokens: 4)
+	wakeWrite("deadline: {itoa(subprocessWaitExit(child, ms: wakeDeadlineMillis), unsigned: false)}\n")
+	subprocessReleaseHandle(child)
+end 'wakeDeadline'
+
+// wakeSpawn starts a blob of tokens as a streaming child, frees the blob and gives the child's handle.
+function wakeSpawn(blob Count, tokens Count) returns Count
+	let child = subprocessSpawnStreaming(blob, argc: tokens, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
+	free(collectionData(blob))
+	free(blob)
+	if child == noHandle then panic("a child did not start")
+	return child
+end 'wakeSpawn'
+
+function wakeShellExitThree() returns Count
+	let blob = bytesNew()
+	wakeAppend(blob, text: "cmd.exe")
+	wakeAppend(blob, text: "/c")
+	wakeAppend(blob, text: "exit")
+	wakeAppend(blob, text: "3")
+	return blob
+end 'wakeShellExitThree'
+
+function wakeSleeper() returns Count
+	let blob = bytesNew()
+	wakeAppend(blob, text: "ping")
+	wakeAppend(blob, text: "-n")
+	wakeAppend(blob, text: "20")
+	wakeAppend(blob, text: "127.0.0.1")
+	return blob
+end 'wakeSleeper'
+
+// wakeAppend adds a text and its NUL to a blob of tokens.
+function wakeAppend(blob Count, text String)
+	appendBytesOf(blob, address: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+	let at = collectionExtend(blob, count: 1, elementBytes: byteBytes)
+	__Raw.storeByte(at, offset: 0, value: 0)
+end 'wakeAppend'
+
+function wakeWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'wakeWrite'

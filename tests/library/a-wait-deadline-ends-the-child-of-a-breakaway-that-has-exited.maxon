@@ -1,0 +1,186 @@
+// A deadline of a wait (StreamingSubprocess.wait) ends a process whose parent broke away from the job that holds the child's tree on
+// Windows and has ended by then: the run's tree is what its outer job holds, which a breakaway from the inner job never leaves, so the
+// grandchild's own child is ended with the tree although no process of the tree is its parent any more and its parent never was in
+// the inner job. The child of this program starts a stub through the runtime's door to a breakaway (the spawn flag of a detach that
+// leads no tree of its own, CREATE_BREAKAWAY_FROM_JOB as msys's sh forks with), whose standard output is the child's, so it says the
+// id of a process it starts that runs until it is ended, and ends at once; the child waits for the stub to have ended, says so and
+// reads its input to the end. All of them are this program run again. This program reads both lines, ends the child's tree at a
+// deadline and asks whether the stub's child has ended: the result is timedOut (kind 2), and the process has ended with the tree. A
+// job that forbids the breakaway keeps the stub from being started, which the program says.
+// native-only
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> the stub's child runs: true
+//> the deadline ended the tree: kind=2
+//> after the deadline the stub's child has ended: true
+
+typealias Blob = Array with Byte
+
+let terminator = 0 as Byte
+
+let stdinNone = 0
+
+let outputDiscard = 0
+
+let outputInherit = 1
+
+let noFlags = 0
+
+let detachInTreeFlag = 16
+
+let parentEnvironment = 1
+
+let idleMs = 60000 as Milliseconds
+
+// The wait that the stub is given to end once it has said its child's id.
+let stubEndsWithinMs = 5000 as Count
+
+let deadlineMilliseconds = 300
+
+function appendToken(mutates out Blob, token String)
+	for b in token.bytes() 'each'
+		out.push(b)
+	end 'each'
+	out.push(terminator)
+end 'appendToken'
+
+// selfBlob is this program and the arguments that make it a child of a mode.
+function selfBlob(mode String) returns Blob
+	var argv = Blob.create(0)
+	let executable = try Process.executablePath() otherwise return argv
+	appendToken(argv, token: executable.path)
+	appendToken(argv, token: "child")
+	appendToken(argv, token: mode)
+	return argv
+end 'selfBlob'
+
+// spawnBlob starts the program that a blob of tokens names with the flags and its output as the kind says, and gives its handle, or
+// -1; a detached start gives the id of the process.
+function spawnBlob(argv Blob, tokens Count, stdoutKind Count, flags Count) returns FullRangeInt
+	var env = Blob.create(1)
+	env.push(terminator)
+	let empty = ""
+	return __Builtins.subprocessSpawn(argv.managed, tokens, empty.cstr(), env.managed, parentEnvironment, stdinNone, empty.cstr(), stdoutKind, empty.cstr(), 0, outputDiscard, empty.cstr(), 0, flags, 0)
+end 'spawnBlob'
+
+// beat is the stub's child: it runs until it is ended.
+function beat() returns ExitCode
+	sleep(idleMs)
+	return 0
+end 'beat'
+
+// stub is the breakaway: it starts its child, says the child's id and ends at once, leaving the child running.
+function stub() returns ExitCode
+	let started = spawnBlob(selfBlob("beat"), tokens: 3, stdoutKind: outputDiscard, flags: noFlags)
+	if started < 0 then return 3
+	let id = __Builtins.subprocessGetPid(started)
+	if id <= 0 then return 4
+	print("{id}\n")
+	return 0
+end 'stub'
+
+// stubEnded says whether the process of an id has ended within the wait that the stub is given.
+function stubEnded(id Pid) returns bool
+	let handle = try Process.open(id) otherwise return true
+	let found = try handle.waitExit(WaitDeadline.within(stubEndsWithinMs)) otherwise (e) 'unwaited'
+		handle.close()
+		return false
+	end 'unwaited'
+	handle.close()
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+end 'stubEnded'
+
+// away is the child: it starts the stub, which writes to the child's own output, waits for it to have ended, says so and reads its
+// input to the end, which it does until it is ended.
+function away() returns ExitCode
+	let started = spawnBlob(selfBlob("stub"), tokens: 3, stdoutKind: outputInherit, flags: detachInTreeFlag)
+	if started < 0 then return 3
+	let id = started as Pid
+	if not stubEnded(id) then return 5
+	print("the stub has ended\n")
+	var input = Console.stdin()
+	_ = try input.readToEnd() otherwise return 4
+	return 0
+end 'away'
+
+function child(mode String) returns ExitCode
+	if mode == "beat" then return beat()
+	if mode == "stub" then return stub()
+	if mode == "away" then return away()
+	return 9
+end 'child'
+
+// lineOf is the next line of the child's output, which is empty where it has none.
+function lineOf(mutates out ChildOutputReader) returns String throws MxSubprocessError
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("the child's output could not be read")
+	return match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+end 'lineOf'
+
+// stubChildOf is the id that the stub said, the first line of the child's output, once the second has said that the stub has ended.
+function stubChildOf(mutates streaming StreamingSubprocess) returns Pid throws MxSubprocessError
+	var out = try streaming.takeStdout()
+	let text = try lineOf(out)
+	let ended = try lineOf(out)
+	if ended != "the stub has ended" then throw MxSubprocessError.ioFailed("the child did not say that the stub has ended")
+	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the stub did not say an id")
+	return try number as Pid otherwise throw MxSubprocessError.ioFailed("the stub said an id that is none")
+end 'stubChildOf'
+
+// spawnAway starts the child whose stub broke away from its job.
+function spawnAway() returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	arguments.push("away")
+	return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: arguments)
+end 'spawnAway'
+
+// kindOf is the kind that a wait's deadline gave: 2 for timedOut, 3 for treeNotEnded, and 0 for a wait that did not end by its
+// deadline.
+function kindOf(mutates streaming StreamingSubprocess) returns Count
+	try 'wait'
+		_ = streaming.wait(MxWaitDeadline.within(deadlineMilliseconds))
+		return 0
+	end 'wait' otherwise (e) 'ended'
+		match e 'kind'
+			timeout then return 2
+			treeNotEnded then return 3
+			executableNotFound or
+			spawnFailed or
+			busy or
+			ioFailed or
+			detachRefused or
+			inputTooLarge or
+			statusLost then return 0
+		end 'kind'
+	end 'ended'
+end 'kindOf'
+
+// endLeft ends the process of an id, if it runs, so that one that outlived the run does not outlive the test.
+function endLeft(id Pid)
+	if not Process.isAlive(id) then return
+	let word = __Builtins.processOpen(id as Count, 0, 0)
+	_ = __Builtins.processSignal(word, 9)
+	__Builtins.processClose(word)
+end 'endLeft'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 then return child(try args.get(2) otherwise "")
+	var streaming = try spawnAway() otherwise return 1
+	let id = try stubChildOf(streaming) otherwise (e) 'unstarted'
+		print("the stub did not start (a job that forbids the breakaway?): {e.displayReason()}\n")
+		return 1
+	end 'unstarted'
+	print("the stub's child runs: {Process.isAlive(id)}\n")
+	print("the deadline ended the tree: kind={kindOf(streaming)}\n")
+	streaming.release()
+	print("after the deadline the stub's child has ended: {not Process.isAlive(id)}\n")
+	endLeft(id)
+	return 0
+end 'main'

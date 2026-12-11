@@ -782,7 +782,7 @@ assign the fields you need, then run it.
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `run()` | `MxCollectedOutput` | Run and collect. Throws `MxSubprocessError`. |
-| `runDetached()` | `Pid` | Start without waiting and return the process id. Standard streams are discarded. The process leads a tree of its own: a session on Linux and macOS, and on Windows a job object named `Local\maxon-tree-<pid>`, which it holds open until it ends. It and every process it starts are outside the tree of any deadline, `endTree()` and `killTree()` ([MxSubprocessError](#mxsubprocesserror)). Throws `MxSubprocessError`: `detachRefused` on Windows when the job this program runs in does not allow breakaway, and `spawnFailed` on Linux when the child cannot start its own session. |
+| `runDetached()` | `Pid` | Start without waiting and return the process id. Standard streams are discarded. The process leads a tree of its own: a session on Linux and macOS, and on Windows a job object named `Local\maxon-tree-<pid>`, which it holds open until it ends. It and every process it starts are outside the tree of every child this program starts, and of any `killTree()`, and it outlives this program. On Linux and macOS it is outside the tree of any deadline and `endTree()` too; on Windows, where this program is itself of the tree of another program's run, it stays in that tree and ends with that run's deadline or `endTree()` ([MxSubprocessError](#mxsubprocesserror)). Throws `MxSubprocessError`: `detachRefused` on Windows when the job this program runs in does not allow breakaway, and `spawnFailed` on Linux when the child cannot start its own session. |
 
 `PlatformOptions` has two `bool` fields, `windowsHideWindow` and `windowsCreateNewProcessGroup`;
 `PlatformOptions.defaults()` sets both false.
@@ -911,10 +911,11 @@ is stopped as it is found, the search repeats until a full pass finds no new pro
 descendants are killed, newest first, together with the child's process group. The child's process group is
 ended even when the child itself has already exited. A process started with `runDetached()`, any other
 process in another session, and everything such a process starts are outside the tree, as is a process
-already reparented to init, as one that double-forked is. On Windows the tree is the child's job object
-and every process descended by parent from a process of it, one that broke away from the job included; a
-process started with `runDetached()` leads a job of its own, and it and everything it starts are outside
-the tree. When the tree cannot be fully ended (on Linux `/proc`
+already reparented to init, as one that double-forked is. On Windows the tree is every process that the
+child started and theirs, whether or not its parent still runs: the child is put in a job object that nothing
+leaves, and a process that breaks away from the job inside it (a fork of msys's `sh`) stays in it. A process
+that a process of the tree started with `runDetached()`, and everything it starts, is in the tree too and ends
+with it; one that this program started is in none of its children's trees. When the tree cannot be fully ended (on Linux `/proc`
 cannot be read or listed, on macOS `proc_listchildpids` fails or a process never confirms its stop, an
 allocation fails, a process in the tree refuses its stop or kill, as one running as another user does, a
 killed process is still running five seconds later, or the

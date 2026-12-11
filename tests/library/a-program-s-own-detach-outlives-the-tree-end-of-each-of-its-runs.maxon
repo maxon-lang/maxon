@@ -1,0 +1,111 @@
+// A process that this program starts by `runDetached()` leaves every run that this program starts: the deadline of a wait
+// (StreamingSubprocess.wait) and an `endTree()` of a child of it end the child's tree and leave the detached process running, on
+// every host, until this program ends it by its own handle. On Windows the detach leaves the jobs of this program's own runs, which
+// are inside the jobs this program is in, and its children are put in jobs inside those. The children are this program run again,
+// which run until they are ended.
+// native-only
+//> the detached process runs: true
+//> the deadline ended the tree: kind=2
+//> after the deadline the detached process runs: true
+//> the end of the tree: ended
+//> after the end the detached process runs: true
+//> the detached process ends by its own kill: true
+
+let idleMs = 60000 as Milliseconds
+
+// The wait that a process that is to have ended is given.
+let endsWithinMs = 5000 as Count
+
+let deadlineMilliseconds = 300
+
+function selfArguments(mode String) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	arguments.push(mode.clone())
+	return arguments
+end 'selfArguments'
+
+// idle is a child and the detached process: it runs until it is ended.
+function idle() returns ExitCode
+	sleep(idleMs)
+	return 0
+end 'idle'
+
+function spawnIdle() returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: selfArguments("idle"))
+end 'spawnIdle'
+
+// kindOf is the kind that a wait's deadline gave: 2 for timedOut, 3 for treeNotEnded, and 0 for a wait that did not end by its
+// deadline.
+function kindOf(mutates streaming StreamingSubprocess) returns Count
+	try 'wait'
+		_ = streaming.wait(MxWaitDeadline.within(deadlineMilliseconds))
+		return 0
+	end 'wait' otherwise (e) 'ended'
+		match e 'kind'
+			timeout then return 2
+			treeNotEnded then return 3
+			executableNotFound or
+			spawnFailed or
+			busy or
+			ioFailed or
+			detachRefused or
+			inputTooLarge or
+			statusLost then return 0
+		end 'kind'
+	end 'ended'
+end 'kindOf'
+
+function treeText(found TreeEnd) returns String
+	return match found 'found'
+		ended gives "ended"
+		survived(code) gives "survived {code}"
+		unconfirmed(reason) gives "unconfirmed: {reason}"
+	end 'found'
+end 'treeText'
+
+// runs says whether the process of a handle has not ended.
+function runs(handle ProcessHandle) returns bool
+	return not (try handle.hasEnded() otherwise true)
+end 'runs'
+
+// endedByItsKill says whether the process of a handle ends within the wait that an ended process is given once it is killed.
+function endedByItsKill(handle ProcessHandle) returns bool
+	try handle.kill() otherwise return false
+	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise return false
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+end 'endedByItsKill'
+
+// theRunsEnd ends the tree of one child at a deadline and of another by endTree, and says after each whether the detached process
+// of a handle runs.
+function theRunsEnd(detached ProcessHandle) returns bool
+	print("the detached process runs: {runs(detached)}\n")
+	var first = try spawnIdle() otherwise return false
+	print("the deadline ended the tree: kind={kindOf(first)}\n")
+	first.release()
+	print("after the deadline the detached process runs: {runs(detached)}\n")
+	var second = try spawnIdle() otherwise return false
+	print("the end of the tree: {treeText(second.endTree())}\n")
+	_ = try second.wait() otherwise 0
+	second.release()
+	print("after the end the detached process runs: {runs(detached)}\n")
+	return true
+end 'theRunsEnd'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 then return idle()
+	let own = try Process.executablePath() otherwise return 1
+	var config = Configuration.create(MxExecutable.path(own))
+	config.arguments = selfArguments("idle")
+	let id = try config.runDetached() otherwise return 1
+	let detached = try Process.open(id) otherwise return 1
+	let ran = theRunsEnd(detached)
+	print("the detached process ends by its own kill: {endedByItsKill(detached)}\n")
+	detached.close()
+	return 0 if ran else 1
+end 'main'

@@ -142,7 +142,7 @@ end 'wordAt'
 // queue's clock reads it, whether the deadline ended a wait, what the child ended with (its wait status, or on Windows its
 // exit code), the child's process id and when it started (the event queue's clock, in nanoseconds), whether the tree of the child
 // was ended, whether part of it was still running after that, whether a POSIX child has been waited for (its status kept), how many of
-// the processes that a Windows sweep ended the tree by (endTree) were still running after its bound, the dump grace in milliseconds
+// the processes of the tree that a Windows end of it (endTree) found were still running after its bound, the dump grace in milliseconds
 // (askedForDump, 0 for none), what the reap that took the child's status measured of it (a usage), and a record for each of the two
 // output streams and for the input.
 let waitProcessOffset = 0
@@ -1134,24 +1134,21 @@ end 'osRunCommandLine'
 		_ = __Raw.callImport2("TerminateProcess", arg1: child, arg2: killedExitCode)
 	end 'killChild'
 
-	// endTree ends the child and every process of its tree, and gives the Win32 error of a kill that was refused, or 0. The tree is
-	// what its job holds, which TerminateJobObject ends, and what the sweep finds below the child by parent (sweepEnd), which holds
-	// the processes that left the job (a process that was created with CREATE_BREAKAWAY_FROM_JOB, which the job lets any of its
-	// processes do): the sweep waits for each, at most descendantEndBoundMs, and says in the wait how many still ran (treeEnded).
+	// endTree ends the child and every process of its tree, and gives the Win32 error of an end of the tree that was refused, or 0.
+	// The tree is the members of the outer job that the child was put in (jobsNested), which a process that breaks away from the inner
+	// job, a detach or msys's fork, never leaves: the end of the job and of its members by its list (jobMembersEnded) waits for each, at
+	// most descendantEndBoundMs, ends any that the job's end was racing, and says in the wait how many still ran (treeEnded).
 	function endTree(wait Count) returns Count
 		let job = wordAt(wordAt(wait, offset: waitProcessOffset), offset: entryHandleOffset)
-		let log = wordAt(wordAt(wait, offset: waitProcessOffset), offset: processLogWordOffset)
-		let times = allocUncounted(processTimesBytes)
-		var created = 0 as Count
-		if readProcessTimes(wordAt(wait, offset: waitChildOffset), times: times) then created = __Raw.loadWord(times, offset: 0)
-		freeUncounted(times)
-		var survived = 0 as Count
-		let refused = sweepEnd(job, log: log, rootPid: wordAt(wait, offset: waitPidOffset), rootCreated: created, survivedAddress: __Raw.addressOf(survived))
+		var refused = 0 as Count
+		var unended = 0 as Count
+		let survived = jobMembersEnded(job, foundAddress: noFoundList, refusedAddress: __Raw.addressOf(refused), greenThread: true, unendedAddress: __Raw.addressOf(unended))
 		__Raw.storeWord(wait, offset: waitSweptOffset, value: survived)
 		return refused
 	end 'endTree'
 
-	// jobActiveProcesses is how many processes of a job are running: the child and the tree it started.
+	// jobActiveProcesses is how many processes of a job are running, those of the jobs inside it included: the child and the tree it
+	// started.
 	function jobActiveProcesses(job Count) returns Count
 		let accounting = allocUncounted(jobAccountingBytes)
 		if dword(__Raw.callImport5("QueryInformationJobObject", arg1: job, arg2: jobBasicAccountingInformation, arg3: accounting, arg4: jobAccountingBytes, arg5: noReturnSize)) == 0 'refused'
@@ -1162,9 +1159,9 @@ end 'osRunCommandLine'
 		return active
 	end 'jobActiveProcesses'
 
-	// treeEnded waits, as long as treeEndBoundMs, until the job of the child holds no process, and says whether it came to and the
-	// sweep that ended the tree found no process of it running after its own bound: a process that left the job is no part of the
-	// job's count, so the job's being empty says nothing of it.
+	// treeEnded waits, as long as treeEndBoundMs, until the outer job of the child holds no process, which counts a process that the
+	// end could not open, and says whether it came to and the end of the job's members (endTree) found none running after its own
+	// bound.
 	function treeEnded(wait Count) returns bool
 		let job = wordAt(wordAt(wait, offset: waitProcessOffset), offset: entryHandleOffset)
 		let bound = __Raw.wrappingAdd(osClockMillis(), right: treeEndBoundMs)
@@ -1338,7 +1335,8 @@ end 'osRunCommandLine'
 	let createUnicodeEnvironment = 0x400
 
 	// createDetachedProcess is DETACHED_PROCESS, which a child with no console of its parent's is created with, and
-	// createBreakawayFromJob CREATE_BREAKAWAY_FROM_JOB, which leaves the jobs the caller is in, as a detached child does.
+	// createBreakawayFromJob CREATE_BREAKAWAY_FROM_JOB, which leaves the jobs the caller is in up to the first that forbids it, as a
+	// detached child does.
 	let createDetachedProcess = 0x8
 
 	let createBreakawayFromJob = 0x01000000
@@ -1366,9 +1364,10 @@ end 'osRunCommandLine'
 	end 'jobForbidsBreakaway'
 
 	// leadOwnTree puts a detached child, still suspended, in a job of its own named for its id (treeJobName), which marks it the
-	// leader of a tree that no end of another tree reaches (leadsOwnTree), and says whether the system took it. The job lets a
-	// process of it start one outside it and limits nothing else: it never ends a process. The child is given a handle of the
-	// job, as a name lives only while a handle of its object is open, and the child's handles close only when it ends.
+	// leader of a tree that no walk of another tree by parent reaches (leadsOwnTree), and says whether the system took it. The job
+	// lets a process of it start one outside it and limits nothing else: it never ends a process. It is inside the outer job of each
+	// run whose tree this process is of (jobsNested), whose end ends it. The child is given a handle of the job, as a name lives
+	// only while a handle of its object is open, and the child's handles close only when it ends.
 	function leadOwnTree(child Count, pid Count) returns bool
 		let name = treeJobName(pid)
 		let job = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: name)

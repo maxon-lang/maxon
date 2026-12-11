@@ -3526,20 +3526,11 @@ end 'foundReport'
 		return waited == waitTimeout
 	end 'processRunning'
 
-	// hostTrack puts this process in a job that lets nothing leave it, and then in a job inside it that lets a child leave, so that
-	// a detached child, which breaks away from the inner one, still lands in the outer one, which nothing this process starts can
-	// leave; the record keeps the outer job.
+	// hostTrack puts this process in the nested jobs that a run's child is put in (jobsNested), whose outer one nothing this process
+	// starts can leave, a detached child included; the record keeps the outer job.
 	function hostTrack(tracking Count) returns bool
-		let outer = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
+		let outer = jobsNested(thisProcessHandle)
 		if outer == 0 then return false
-		if dword(__Raw.callImport2("AssignProcessToJobObject", arg1: outer, arg2: thisProcessHandle)) == 0 'unassigned'
-			closeHandle(outer)
-			return false
-		end 'unassigned'
-		let inner = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
-		if inner == 0 or not jobLimitsSet(inner, flags: jobBreakawayOk) or dword(__Raw.callImport2("AssignProcessToJobObject", arg1: inner, arg2: thisProcessHandle)) == 0 'innerRefused'
-			return false
-		end 'innerRefused'
 		__Raw.storeWord(tracking, offset: trackHostOffset, value: outer)
 		return true
 	end 'hostTrack'
@@ -3595,64 +3586,142 @@ end 'foundReport'
 		return processInJob(process, job: job) and dword(__Raw.callImport2("WaitForSingleObject", arg1: process, arg2: noWait)) == waitTimeout
 	end 'jobMemberRunning'
 
+	// processOpenedToEnd opens the process of an id with the access to end it, to ask about it and to wait for it, which keeps its id
+	// from any other process while the handle is open, or gives 0 with the system's error left to read.
+	function processOpenedToEnd(pid Count) returns Count
+		return __Raw.callImport3("OpenProcess", arg1: processTerminate or processQueryLimited or processSynchronize, arg2: 0, arg3: pid)
+	end 'processOpenedToEnd'
+
+	// endedByDeadline waits for the process of a handle to have ended, at most until a deadline (the monotonic clock, in nanoseconds),
+	// and says whether it had. The wait blocks the thread, which a green thread tells the scheduler of; the gate, which ends the
+	// process once main has returned, keeps its processor, as it sleeps by the thread's own sleep (descendantPause).
+	function endedByDeadline(process Count, deadline Count, greenThread bool) returns bool
+		var left = 0 as Count
+		let now = monotonicNanos()
+		if now < deadline then left = __Raw.wrappingSub(deadline, right: now) / nanosPerMilli
+		if greenThread then enterBlocking()
+		let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: process, arg2: left))
+		if greenThread then exitBlocking()
+		return waited == waitObjectSignalled
+	end 'endedByDeadline'
+
 	// hostDebugAdopt is whether the end of the descendants takes the process of a listed id: it is in the job and runs. Windows has
 	// no listing that names a parent, so what a stale listing can name is a process the job does not hold.
 	function hostDebugAdopt(tracking Count, pid Count) returns Count
-		let process = __Raw.callImport3("OpenProcess", arg1: processTerminate or processQueryLimited or processSynchronize, arg2: 0, arg3: pid)
+		let process = processOpenedToEnd(pid)
 		if process == 0 then return debugNotAdopted
 		let adopted = jobMemberRunning(process, job: __Raw.loadWord(tracking, offset: trackHostOffset))
 		closeHandle(process)
 		return debugAdopted if adopted else debugNotAdopted
 	end 'hostDebugAdopt'
 
-	// hostEndDescendants lists the processes of the outer job, and names and ends each that is still in it and has not exited,
-	// then lists again until only this process is left; the report is the first list's.
-	function hostEndDescendants(tracking Count, report Count, capacity Count, greenThread bool, unendedAddress Count) returns Count
-		let job = __Raw.loadWord(tracking, offset: trackHostOffset)
+	// noFoundList is the address of the list of found processes of an end of a job's members that names none, and noJobEnd the address
+	// of the refusal of the job's end of one that does not end the job (jobMembersEnded).
+	let noFoundList = 0 as Count
+
+	let noJobEnd = 0 as Count
+
+	// A process that an end of a job's members holds: its handle and its id.
+	let heldHandleOffset = 0 as Count
+
+	let heldPidOffset = 8 as Count
+
+	let heldBytes = 16 as Count
+
+	// jobMembersEnded ends the members of a job by its list of ids, round after round, at most descendantEndBoundMs from its start:
+	// each listed id is opened, and a process that is in the job and has not exited (jobMemberRunning, asked of the handle that is
+	// acted on, so that an id another process took between the listing and the open is left) is held, then each held one is
+	// terminated and waited for. The handles are opened before any end: a process that the job's end or its own reaches leaves the
+	// job's list before its handle is signalled, so only a handle opened before tells when it has ended. Where the job is to be ended
+	// as a whole (refusedAddress is not noJobEnd), the first round ends it (TerminateJobObject) once its members are held, which reaches
+	// what no list named yet, and writes the system's error of a refusal, or 0, at that address. A listed member whose open is
+	// refused for any reason but that its id names none any more is withheld: the job's end may still reach it, so the job is listed
+	// again for it, and one still listed and refused once the bound has passed, or once another member ran on, still runs. The job
+	// is listed again until a round finds none running or withheld, or one that ran on. This process is never ended. Where a list of
+	// found processes is given, the address of its word, the first round names each member it holds in it. It gives how many members
+	// still ran after the bound, a listing that failed counting one, since the members are then not known to have ended, and notes
+	// the first that ran on at an address (noteUnended).
+	function jobMembersEnded(job Count, foundAddress Count, refusedAddress Count, greenThread bool, unendedAddress Count) returns Count
 		let own = osProcessId()
-		var found = foundNew(own, record: noMember)
-		var complete = true
-		var first = true
-		let room = allocUncounted(imagePathUnits * (wideUnitBytes + maxUtf8BytesPerUnit))
 		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: descendantEndBoundMs * nanosPerMilli)
+		var first = true
+		var room = 0 as Count
+		if foundAddress != noFoundList then room = allocUncounted(imagePathUnits * (wideUnitBytes + maxUtf8BytesPerUnit))
+		var survived = 0 as Count
 		var listing = true
 		while listing 'rounds'
 			let ids = jobIds(job)
 			if ids == 0 'unlisted'
-				complete = false
+				survived = __Raw.wrappingAdd(survived, right: 1)
 				break 'rounds'
 			end 'unlisted'
+			let listed = __Raw.loadWord32(ids, offset: jobListedOffset)
+			// One entry more than the list names, as an empty job lists none and no box is of no bytes.
+			let held = allocUncounted(entriesBytes(__Raw.wrappingAdd(listed, right: 1), each: heldBytes))
 			var live = 0 as Count
-			for i in 0 upto __Raw.loadWord32(ids, offset: jobListedOffset) 'members'
+			var withheld = 0 as Count
+			var firstWithheld = 0 as Count
+			for i in 0 upto listed 'members'
 				let pid = __Raw.loadWord(ids, offset: headedBytes(jobIdsOffset, count: i, each: wordBytes))
 				if pid == own then continue 'members'
-				let process = __Raw.callImport3("OpenProcess", arg1: processTerminate or processQueryLimited or processSynchronize, arg2: 0, arg3: pid)
-				if process == 0 then continue 'members'
-				if jobMemberRunning(process, job: job) 'running'
-					live = __Raw.wrappingAdd(live, right: 1)
-					if first 'named'
-						var nameLength = 0 as Count
-						let name = imageName(process, room: room, lengthAddress: __Raw.addressOf(nameLength))
-						found = foundPush(found, pid: pid, name: name, nameLength: nameLength)
-					end 'named'
-					_ = __Raw.callImport2("TerminateProcess", arg1: process, arg2: terminatedExitCode)
-					let left = __Raw.wrappingSub(deadline, right: monotonicNanos()) / nanosPerMilli
-					if monotonicNanos() > deadline or dword(__Raw.callImport2("WaitForSingleObject", arg1: process, arg2: left)) == waitTimeout 'late'
-						complete = false
-						noteUnended(unendedAddress, pid: pid)
-					end 'late'
-				end 'running'
-				closeHandle(process)
+				let process = processOpenedToEnd(pid)
+				if process == 0 'refused'
+					if win32Error() != errorInvalidParameter 'withheld'
+						if withheld == 0 then firstWithheld = pid
+						withheld = __Raw.wrappingAdd(withheld, right: 1)
+					end 'withheld'
+					continue 'members'
+				end 'refused'
+				if not jobMemberRunning(process, job: job) 'over'
+					closeHandle(process)
+					continue 'members'
+				end 'over'
+				if first and room != 0 'named'
+					var nameLength = 0 as Count
+					let name = imageName(process, room: room, lengthAddress: __Raw.addressOf(nameLength))
+					__Raw.storeWord(foundAddress, offset: 0, value: foundPush(__Raw.loadWord(foundAddress, offset: 0), pid: pid, name: name, nameLength: nameLength))
+				end 'named'
+				let slot = __Raw.wrappingAdd(held, right: entriesBytes(live, each: heldBytes))
+				__Raw.storeWord(slot, offset: heldHandleOffset, value: process)
+				__Raw.storeWord(slot, offset: heldPidOffset, value: pid)
+				live = __Raw.wrappingAdd(live, right: 1)
 			end 'members'
 			freeUncounted(ids)
+			if first and refusedAddress != noJobEnd 'whole'
+				var refused = 0 as Count
+				if dword(__Raw.callImport2("TerminateJobObject", arg1: job, arg2: killedExitCode)) == 0 then refused = win32Error()
+				__Raw.storeWord(refusedAddress, offset: 0, value: refused)
+			end 'whole'
+			for i in 0 upto live 'ends'
+				let slot = __Raw.wrappingAdd(held, right: entriesBytes(i, each: heldBytes))
+				let process = __Raw.loadWord(slot, offset: heldHandleOffset)
+				_ = __Raw.callImport2("TerminateProcess", arg1: process, arg2: terminatedExitCode)
+				if not endedByDeadline(process, deadline: deadline, greenThread: greenThread) 'late'
+					survived = __Raw.wrappingAdd(survived, right: 1)
+					noteUnended(unendedAddress, pid: __Raw.loadWord(slot, offset: heldPidOffset))
+				end 'late'
+				closeHandle(process)
+			end 'ends'
+			freeUncounted(held)
 			first = false
-			listing = live != 0 and complete
+			if withheld != 0 and (survived != 0 or monotonicNanos() >= deadline) 'heldOut'
+				survived = __Raw.wrappingAdd(survived, right: withheld)
+				noteUnended(unendedAddress, pid: firstWithheld)
+			end 'heldOut'
+			listing = (live != 0 or withheld != 0) and survived == 0
 			if listing then descendantPause(greenThread)
 		end 'rounds'
-		freeUncounted(room)
+		if room != 0 then freeUncounted(room)
+		return survived
+	end 'jobMembersEnded'
+
+	// hostEndDescendants ends the members of the outer job (jobMembersEnded), naming those of its first list in the report.
+	function hostEndDescendants(tracking Count, report Count, capacity Count, greenThread bool, unendedAddress Count) returns Count
+		var found = foundNew(osProcessId(), record: noMember)
+		let survived = jobMembersEnded(__Raw.loadWord(tracking, offset: trackHostOffset), foundAddress: __Raw.addressOf(found), refusedAddress: noJobEnd, greenThread: greenThread, unendedAddress: unendedAddress)
 		let needed = foundReport(found, report: report, capacity: capacity)
 		freeUncounted(found)
-		return needed if complete else endFailed
+		return needed if survived == 0 else endFailed
 	end 'hostEndDescendants'
 
 	// The listing of the processes is one call of NtQuerySystemInformation(SystemProcessInformation), which gives every process's id,
@@ -3910,7 +3979,7 @@ end 'foundReport'
 	// open read, the handle that the record holds pinning the id for as long as it is open. A process that has ended refuses
 	// TerminateProcess with ACCESS_DENIED, which its handle's signal tells from a refusal.
 	function hostSignal(record Count, number Count) returns Count
-		let process = __Raw.callImport3("OpenProcess", arg1: processTerminate or processQueryLimited or processSynchronize, arg2: 0, arg3: wordAt(record, offset: openPidOffset))
+		let process = processOpenedToEnd(wordAt(record, offset: openPidOffset))
 		if process == 0 'unopened'
 			let error = win32Error()
 			if error == errorInvalidParameter then return processSignalNotFound
@@ -3940,19 +4009,16 @@ end 'foundReport'
 		return answer
 	end 'hostSignal'
 
-	// The sweep ends a tree where the job that a child's tree is in cannot hold all of it, which is every tree of a process that is
-	// not a child (it has no job), and a child's own where a process of it was created outside its job (CREATE_BREAKAWAY_FROM_JOB,
-	// which a job that allows a detach lets any process of it use, and which a fork of msys's sh uses where it can). The system's
-	// list of the processes gives each one's parent and creation time, and a process is of the tree where its parent is, and it
-	// was created after its parent: Windows keeps the id of a parent that has ended, which another process may have taken, and
-	// that process is created after the one whose child this is. Every process of the tree is opened first, which keeps its id from
-	// being another's, and is the one listed only if its creation time is: then the job is ended, then each process, newest
-	// first, and each is waited for, at most descendantEndBoundMs from the start. The list is read again after the ends, as often as
-	// a round finds a process that the ends were racing (descendantAfterKillRounds at most), each new one found from the parent
-	// that it was created by, which is kept open. A tree in a job has the log of the processes that joined it too, and a process
-	// whose parent has ended, which no list names, is of the tree where the log has a parent of its id that it may be the child of
-	// (sweepJoinedParent): a stub that a fork left, whose child left the job. A process that leads a tree of its own (a detached
-	// start, leadsOwnTree) is never of another's, and nor is what is below it.
+	// The sweep ends the tree of an open process, which no job of this runtime holds (a run's child's tree is its outer job's
+	// members, jobMembersEnded). The system's list of the processes gives each one's parent and creation time, and a process is of the
+	// tree where its parent is, and it was created after its parent: Windows keeps the id of a parent that has ended, which another
+	// process may have taken, and that process is created after the one whose child this is. A member links a child by its id only
+	// while the id is the member's: its handle pins it, or the listing in hand holds it at the member's creation time
+	// (sweepHasParent). Every process of the tree is opened first, which keeps its id from being another's, and is the one listed only
+	// if its creation time is: then each process is ended, newest first, and each is waited for, at most descendantEndBoundMs from the
+	// start. The list is read again after the ends, as often as a round finds a process that the ends were racing
+	// (descendantAfterKillRounds at most), each new one found from the parent that it was created by, which is kept open. A process
+	// that leads a tree of its own (a detached start, leadsOwnTree) is never of another's, and nor is what is below it.
 	//
 	// A listed process: its id, its parent's and its creation time, which GetProcessTimes gives alike.
 	let sweepListedPidOffset = 0 as Count
@@ -3963,8 +4029,8 @@ end 'foundReport'
 
 	let sweepListedBytes = 24 as Count
 
-	// The members of a sweep: a block of a header, the count and the capacity, and an entry of each: its id, its creation time (0 for
-	// one that the job holds that no list named, which the job vouches for), the handle that holds it open, and its state.
+	// The members of a sweep: a block of a header, the count and the capacity, and an entry of each: its id, its creation time, the
+	// handle that holds it open (0 for none), and its state.
 	let sweepCountOffset = 0 as Count
 
 	let sweepCapacityOffset = 8 as Count
@@ -3995,12 +4061,6 @@ end 'foundReport'
 	let memberRunning = 3 as Count
 
 	let memberOther = 4 as Count
-
-	// noJob is the job of a tree that is in none, and noLog the log of the processes that joined a job (eventqueue.maxon) of one
-	// that has none.
-	let noJob = 0 as Count
-
-	let noLog = 0 as Count
 
 	function sweepNew() returns Count
 		let members = allocUncounted(headedBytes(sweepEntriesOffset, count: sweepFirstCapacity, each: memberBytes))
@@ -4039,14 +4099,24 @@ end 'foundReport'
 	end 'sweepPush'
 
 	// sweepHasParent is whether the members hold the parent of a process that was created at a time: one with the parent's id that
-	// was created no later than the process, which no process that has taken the id of a parent that ended is.
-	function sweepHasParent(members Count, parent Count, created Count) returns bool
+	// was created no later than the process and whose id is its own still (sweepOwnsId), which no process that has taken the id of a
+	// parent that ended is.
+	function sweepHasParent(members Count, table Count, count Count, parent Count, created Count) returns bool
 		for i in 0 upto sweepCount(members) 'members'
 			let member = sweepAt(members, index: i)
-			if __Raw.loadWord(member, offset: memberPidOffset) == parent and __Raw.loadWord(member, offset: memberStateOffset) != memberOther and created >= __Raw.loadWord(member, offset: memberCreatedOffset) then return true
+			if __Raw.loadWord(member, offset: memberPidOffset) == parent and created >= __Raw.loadWord(member, offset: memberCreatedOffset) and sweepOwnsId(member, table: table, count: count) then return true
 		end 'members'
 		return false
 	end 'sweepHasParent'
+
+	// sweepOwnsId is whether the id of a member is the member's and no later process's: its handle pins it, or the listing in hand
+	// holds the id at the member's creation time. A member that has no handle (one listed and not yet opened, one whose open was
+	// refused, one that was not the process listed) may have ended, and its id be another's, whose children are not of the tree.
+	function sweepOwnsId(member Count, table Count, count Count) returns bool
+		if __Raw.loadWord(member, offset: memberHandleOffset) != 0 then return true
+		let holder = sweepHolder(table, count: count, pid: __Raw.loadWord(member, offset: memberPidOffset))
+		return holder != 0 and __Raw.loadWord(holder, offset: sweepListedCreatedOffset) == __Raw.loadWord(member, offset: memberCreatedOffset)
+	end 'sweepOwnsId'
 
 	// sweepListing gives a table of every process the system lists, with its parent and creation time, and their count at an
 	// address, or 0 where the system could not list them. No process takes more bytes in the system's block than an entry of the
@@ -4088,38 +4158,6 @@ end 'foundReport'
 		return 0
 	end 'sweepHolder'
 
-	// joinedMayParent is whether a process created at a time may be a child of the process that a slot of the log of a job notes,
-	// which is not a member of the sweep (it had ended, or was another process's by now). A process whose creation time the log has
-	// exactly is its parent's if it was created no earlier, and unless its id is held now by a process that is not it and was created
-	// no later than the child, which may be that process's own child: one created before the holder was is not. A process that the
-	// log has only a time before which it was created (it had ended already when the note was made) was created before it, since
-	// the ending of a parent leaves no child to be created; a holder of its id created later than that time cannot be its child's.
-	function joinedMayParent(slot Count, table Count, count Count, created Count) returns bool
-		let noted = __Raw.loadWord(slot, offset: joinedCreatedOffset)
-		if __Raw.loadWord(slot, offset: joinedBoundOffset) == set then return created <= noted
-		if created < noted then return false
-		let holder = sweepHolder(table, count: count, pid: __Raw.loadWord(slot, offset: joinedPidOffset))
-		if holder == 0 then return true
-		let holderCreated = __Raw.loadWord(holder, offset: sweepListedCreatedOffset)
-		// Reject the candidate when its parent id is now held by a live process created at or before the candidate: that process may be
-		// its real parent, so the recorded dead member is not proven to be. A current holder created after the candidate cannot be its
-		// parent, so the recorded member stands.
-		return holderCreated == noted or holderCreated > created
-	end 'joinedMayParent'
-
-	// sweepJoinedParent is whether the log of a job notes a process of the id of a parent that a process created at a time may be a
-	// child of (joinedMayParent): a process that left the job, whose parent had ended before the sweep began, is linked to the tree by
-	// the parent that the job took in.
-	function sweepJoinedParent(log Count, table Count, count Count, parent Count, created Count) returns bool
-		if log == noLog then return false
-		let noted = __Raw.loadAcquire(log, offset: joinedCountOffset)
-		for i in 0 upto (noted if noted < joinedSlots else joinedSlots) 'noted'
-			let slot = joinedSlot(log, index: i)
-			if __Raw.loadAcquire(slot, offset: joinedPidOffset) == parent and joinedMayParent(slot, table: table, count: count, created: created) then return true
-		end 'noted'
-		return false
-	end 'sweepJoinedParent'
-
 	// The job that a detached process leads its tree in is named for its id (leadOwnTree): a name of the session's namespace, which
 	// JOB_OBJECT_QUERY opens to ask whether a process is in it.
 	let treeJobPrefix = "Local\\maxon-tree-"
@@ -4148,11 +4186,10 @@ end 'foundReport'
 		return leads
 	end 'leadsOwnTree'
 
-	// sweepExtend adds to the members every process of a listing that descends from a member (sweepHasParent), or from a process
-	// that the log of the job notes (sweepJoinedParent), until a pass adds none. Neither this process nor one that leads a tree of its
-	// own (leadsOwnTree, a detached start) is ever added, so what is below it is not reached through it. The leader is asked last, of
-	// a process that a link would add, as it costs two opens.
-	function sweepExtend(members Count, table Count, count Count, log Count) returns Count
+	// sweepExtend adds to the members every process of a listing that descends from a member (sweepHasParent), until a pass adds none.
+	// Neither this process nor one that leads a tree of its own (leadsOwnTree, a detached start) is ever added, so what is below it is
+	// not reached through it. The leader is asked last, of a process that a link would add, as it costs two opens.
+	function sweepExtend(members Count, table Count, count Count) returns Count
 		let own = osProcessId()
 		var list = members
 		var grew = true
@@ -4163,7 +4200,7 @@ end 'foundReport'
 				let pid = __Raw.loadWord(listed, offset: sweepListedPidOffset)
 				let created = __Raw.loadWord(listed, offset: sweepListedCreatedOffset)
 				let parent = __Raw.loadWord(listed, offset: sweepListedParentOffset)
-				if pid != own and not sweepHas(list, pid: pid) and (sweepHasParent(list, parent: parent, created: created) or sweepJoinedParent(log, table: table, count: count, parent: parent, created: created)) and not leadsOwnTree(pid) 'below'
+				if pid != own and not sweepHas(list, pid: pid) and sweepHasParent(list, table: table, count: count, parent: parent, created: created) and not leadsOwnTree(pid) 'below'
 					list = sweepPush(list, pid: pid, created: created)
 					grew = true
 				end 'below'
@@ -4172,27 +4209,11 @@ end 'foundReport'
 		return list
 	end 'sweepExtend'
 
-	// sweepJob adds to the members the processes that the job holds that they do not hold already, whose parents the list did not
-	// show (a process whose parent had ended before the sweep began): the job vouches for each.
-	function sweepJob(members Count, job Count) returns Count
-		if job == noJob then return members
-		let ids = jobIds(job)
-		if ids == 0 then return members
-		let own = osProcessId()
-		var list = members
-		for i in 0 upto __Raw.loadWord32(ids, offset: jobListedOffset) 'ids'
-			let pid = __Raw.loadWord(ids, offset: headedBytes(jobIdsOffset, count: i, each: wordBytes))
-			if pid != own and not sweepHas(list, pid: pid) then list = sweepPush(list, pid: pid, created: 0)
-		end 'ids'
-		freeUncounted(ids)
-		return list
-	end 'sweepJob'
-
 	// sweepOpen opens a listed member with the access to end it and to wait for it, which keeps its id from another process, and
-	// keeps the handle if the process is the one that was listed: its creation time is the one listed, or, for one that only the job
-	// named, the job holds it. It gives the Win32 error of an open that was refused, and else 0.
-	function sweepOpen(member Count, job Count) returns Count
-		let process = __Raw.callImport3("OpenProcess", arg1: processTerminate or processQueryLimited or processSynchronize, arg2: 0, arg3: __Raw.loadWord(member, offset: memberPidOffset))
+	// keeps the handle if the process is the one that was listed: its creation time is the one listed. It gives the Win32 error of an
+	// open that was refused, and else 0.
+	function sweepOpen(member Count) returns Count
+		let process = processOpenedToEnd(__Raw.loadWord(member, offset: memberPidOffset))
 		if process == 0 'unopened'
 			let error = win32Error()
 			if error == errorInvalidParameter 'gone'
@@ -4203,28 +4224,18 @@ end 'foundReport'
 			return error
 		end 'unopened'
 		var created = 0 as Count
-		let timed = creationTimeOf(process, createdAddress: __Raw.addressOf(created))
-		let listed = __Raw.loadWord(member, offset: memberCreatedOffset)
-		var same = false
-		if timed and listed != 0 'ofTime'
-			same = created == listed
-		end 'ofTime' else if timed and job != noJob 'ofJob'
-			same = processInJob(process, job: job)
-		end 'ofJob'
-		if not same 'other'
+		if not creationTimeOf(process, createdAddress: __Raw.addressOf(created)) or created != __Raw.loadWord(member, offset: memberCreatedOffset) 'other'
 			closeHandle(process)
 			__Raw.storeWord(member, offset: memberStateOffset, value: memberOther)
 			return 0
 		end 'other'
-		__Raw.storeWord(member, offset: memberCreatedOffset, value: created)
 		__Raw.storeWord(member, offset: memberHandleOffset, value: process)
 		__Raw.storeWord(member, offset: memberStateOffset, value: memberHeld)
 		return 0
 	end 'sweepOpen'
 
 	// sweepTerminate ends the open members from an index on, newest first. The handle of a member has the access to end it, so a refusal
-	// is a process that is ending already (the end of the job is, for the members it holds, which answers ACCESS_DENIED until the
-	// process is gone): the wait that follows says whether it ended.
+	// is a process that is ending already, which answers ACCESS_DENIED until it is gone: the wait that follows says whether it ended.
 	function sweepTerminate(members Count, from Count)
 		var i = sweepCount(members)
 		while i > from 'terminate'
@@ -4237,36 +4248,31 @@ end 'foundReport'
 		end 'terminate'
 	end 'sweepTerminate'
 
-	// sweepWait waits for each open member from an index on to have ended, at most until the deadline (the monotonic clock, in
-	// nanoseconds), and notes which had. The wait blocks the thread, which the scheduler is told.
+	// sweepWait waits for each open member from an index on to have ended, at most until the deadline (endedByDeadline), and notes
+	// which had.
 	function sweepWait(members Count, from Count, deadline Count)
 		for i in from upto sweepCount(members) 'members'
 			let member = sweepAt(members, index: i)
 			if __Raw.loadWord(member, offset: memberStateOffset) == memberHeld 'held'
-				var left = 0 as Count
-				if monotonicNanos() < deadline then left = __Raw.wrappingSub(deadline, right: monotonicNanos()) / nanosPerMilli
-				enterBlocking()
-				let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: __Raw.loadWord(member, offset: memberHandleOffset), arg2: left))
-				exitBlocking()
-				__Raw.storeWord(member, offset: memberStateOffset, value: memberEnded if waited == waitObjectSignalled else memberRunning)
+				let ended = endedByDeadline(__Raw.loadWord(member, offset: memberHandleOffset), deadline: deadline, greenThread: true)
+				__Raw.storeWord(member, offset: memberStateOffset, value: memberEnded if ended else memberRunning)
 			end 'held'
 		end 'members'
 	end 'sweepWait'
 
-	// sweepEnd ends the tree of a root process, whose id is pinned by a handle the caller holds, and, where the tree is in a job, the
-	// job, and gives the Win32 error of a refused end of the job or of the open of the root, or 0, and at an address how many
-	// processes were still running after descendantEndBoundMs (a tree that the system could not list counts one: it is not known to
-	// have ended). The root is opened first: where it refuses the open, nothing is ended.
-	function sweepEnd(job Count, log Count, rootPid Count, rootCreated Count, survivedAddress Count) returns Count
+	// sweepEnd ends the tree of a root process, whose id is pinned by a handle the caller holds, and gives the Win32 error of the
+	// refused open of the root, or 0, and at an address how many processes were still running after descendantEndBoundMs (a tree that
+	// the system could not list counts one: it is not known to have ended). The root is opened first: where it refuses the open,
+	// nothing is ended.
+	function sweepEnd(rootPid Count, rootCreated Count, survivedAddress Count) returns Count
 		var members = sweepPush(sweepNew(), pid: rootPid, created: rootCreated)
-		let denied = sweepOpen(sweepAt(members, index: 0), job: job)
+		let denied = sweepOpen(sweepAt(members, index: 0))
 		if denied != 0 'denied'
 			freeUncounted(members)
 			__Raw.storeWord(survivedAddress, offset: 0, value: 0)
 			return denied
 		end 'denied'
 		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: descendantEndBoundMs * nanosPerMilli)
-		var refused = 0 as Count
 		var listable = true
 		var processed = 0 as Count
 		var rounds = 0 as Count
@@ -4277,15 +4283,13 @@ end 'foundReport'
 			if table == 0 'unlisted'
 				listable = false
 			end 'unlisted' else 'listed'
-				members = sweepExtend(members, table: table, count: count, log: log)
+				members = sweepExtend(members, table: table, count: count)
 				freeUncounted(table)
 			end 'listed'
-			if rounds == 0 then members = sweepJob(members, job: job)
 			for i in processed upto sweepCount(members) 'open'
 				let member = sweepAt(members, index: i)
-				if __Raw.loadWord(member, offset: memberStateOffset) == memberListed then _ = sweepOpen(member, job: job)
+				if __Raw.loadWord(member, offset: memberStateOffset) == memberListed then _ = sweepOpen(member)
 			end 'open'
-			if rounds == 0 and job != noJob and dword(__Raw.callImport2("TerminateJobObject", arg1: job, arg2: killedExitCode)) == 0 then refused = win32Error()
 			sweepTerminate(members, from: processed)
 			sweepWait(members, from: processed, deadline: deadline)
 			let found = sweepCount(members)
@@ -4303,7 +4307,7 @@ end 'foundReport'
 		end 'ends'
 		freeUncounted(members)
 		__Raw.storeWord(survivedAddress, offset: 0, value: running)
-		return refused
+		return 0
 	end 'sweepEnd'
 
 	// hostRootStands is whether the id of a record still names the process that its open pinned: the creation time of the process that
@@ -4328,7 +4332,7 @@ end 'foundReport'
 	function hostEndOpenTree(record Count) returns Count
 		if not hostRootStands(record) then return processEndTreeNotFound
 		var survived = 0 as Count
-		let refused = sweepEnd(noJob, log: noLog, rootPid: wordAt(record, offset: openPidOffset), rootCreated: wordAt(record, offset: openStartOffset), survivedAddress: __Raw.addressOf(survived))
+		let refused = sweepEnd(wordAt(record, offset: openPidOffset), rootCreated: wordAt(record, offset: openStartOffset), survivedAddress: __Raw.addressOf(survived))
 		if refused != 0 'refused'
 			setLastError(systemFailure(failureStepProgram, code: refused))
 			return processEndTreeNotPermitted
