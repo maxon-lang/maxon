@@ -61,48 +61,31 @@ export function isManualTestFile(name String) returns bool
 	return name.endsWith(".manual.maxtest")
 end 'isManualTestFile'
 
-// trimTrailingSlash is a path without the separators it ends in, except one that is the root, which a path joined to it
-// keeps so that it does not become relative to the working directory.
-function trimTrailingSlash(p String) returns borrowed String
-	var endPos = p.byteLength()
-	while endPos > 0 'trim'
-		let lastIdx = endPos - 1
-		let ch = p.byteAt(lastIdx)
-		if ch != 47 and ch != 92 then break 'trim'
-		if endPos == 1 or (endPos == 3 and p.byteAt(1 as Count) == 58) then break 'trim'
-		endPos = lastIdx
-	end 'trim'
-	return p.sliceBytes(0 as Count, endPos: endPos)
-end 'trimTrailingSlash'
-
-export function joinPath(dir String, name String) returns String
-	let clean = trimTrailingSlash(dir)
-	if clean == "" or clean == "." 'cur'
-		if clean == "." then return ".{ast.hostSeparator()}{name}"
-		return name.clone()
-	end 'cur'
-	let cn = clean.byteLength()
-	if cn > 0 'chkLast'
-		let last = clean.byteAt(cn - 1)
-		if last == 47 or last == 92 then return "{clean}{name}"
-	end 'chkLast'
-	return "{clean}{ast.hostSeparator()}{name}"
-end 'joinPath'
-
-// parentDir is the directory a path is in: the path up to its last separator, or '.' for a path that has none.
+// parentDir is the directory a path is in: the path up to its last separator after its root, the root whole where it has
+// none there (a root is its own parent), or '.' for a path that has neither.
 export function parentDir(path String) returns String
+	let rootLength = FilePath.rootLengthOf(path) as Count
 	var i = path.byteLength()
-	while i > 0 'back'
+	while i > rootLength 'back'
 		let prev = i - 1
-		let ch = path.byteAt(prev)
-		if isSeparator(ch) 'sep'
-			if prev == 0 then return path.sliceBytes(0 as Count, endPos: 1 as Count).clone()
-			return path.sliceBytes(0 as Count, endPos: prev).clone()
-		end 'sep'
+		if FilePath.isSeparator(path.byteAt(prev)) then return path.sliceBytes(0 as Count, endPos: prev).clone()
 		i = prev
 	end 'back'
-	return "."
+	if rootLength == 0 then return "."
+	return path.sliceBytes(0 as Count, endPos: rootLength).clone()
 end 'parentDir'
+
+// withoutExtension is path without the extension of its last name, from that name's last dot on, as FilePath.stem reads it:
+// a dot that starts the name (`.gitignore`) starts no extension.
+export function withoutExtension(path String) returns String
+	let nameStart = try path.byteLength() - ast.lastComponent(path).byteLength() otherwise panic("project: the last name of a path is longer than the path")
+	var at = path.byteLength()
+	while at > nameStart + 1 'back'
+		at = at - 1
+		if path.byteAt(at) == dotByte then return path.sliceBytes(0, endPos: at).clone()
+	end 'back'
+	return path.clone()
+end 'withoutExtension'
 
 function isQualifier(name String) returns bool
 	if name == "" or ast.isReserved(name) then return false
@@ -146,20 +129,8 @@ export let compilerDirName = "maxon-bin"
 // isCheckoutDirectory is whether dir is the root of a checkout of the repository: it holds the runtime's, the library's and the
 // compiler's sources.
 export function isCheckoutDirectory(dir String, mutates walk Walk) returns bool
-	return walk.isDirectory(joinPath(dir, name: runtimeDirName)) and walk.isDirectory(joinPath(dir, name: libraryDirName)) and walk.isDirectory(joinPath(dir, name: compilerDirName))
+	return walk.isDirectory(FilePath.joinedSpelling(dir, name: runtimeDirName)) and walk.isDirectory(FilePath.joinedSpelling(dir, name: libraryDirName)) and walk.isDirectory(FilePath.joinedSpelling(dir, name: compilerDirName))
 end 'isCheckoutDirectory'
-
-let slashByte = 47 as Byte
-
-let backslashByte = 92 as Byte
-
-// nativeSeparatorByte is the separator of the paths of the system the compiler runs on (ast.hostSeparator), which it
-// joins paths with, and Directory.list and absolutePath give, as maxon's FilePath has it.
-function nativeSeparatorByte() returns Byte
-	return ast.hostSeparator().byteAt(0)
-end 'nativeSeparatorByte'
-
-let colonByte = 58 as Byte
 
 let dotByte = 46 as Byte
 
@@ -188,7 +159,7 @@ end 'homeFrom'
 function nearestDirectory(start String, name String) returns Option with String
 	var dir = start.clone()
 	while true 'up'
-		let candidate = joinPath(dir, name: name)
+		let candidate = FilePath.joinedSpelling(dir, name: name)
 		if isDirectoryPath(candidate) then return Option.some(candidate)
 		let parent = parentDir(dir)
 		if parent == dir or parent == "." then return Option.none
@@ -292,7 +263,7 @@ function refuseLibraryGroupFiles(nodes DiscDirList, mutates errs diag.ErrorList)
 		let isRoot = node.modPath == ast.stdlibQualifier
 		if not isRoot and node.children.count() == 0 then continue 'nodes'
 		for file in node.filePaths 'files'
-			diag.pushLocatedError(errs, code: diag.errLibraryRootFile, message: groupFileMessage(lastComponent(file), group: node.modPath, isRoot: isRoot), file: file.clone(), line: 1 as Count, col: 1 as Count)
+			diag.pushLocatedError(errs, code: diag.errLibraryRootFile, message: groupFileMessage(ast.lastComponent(file), group: node.modPath, isRoot: isRoot), file: file.clone(), line: 1 as Count, col: 1 as Count)
 		end 'files'
 	end 'nodes'
 end 'refuseLibraryGroupFiles'
@@ -337,49 +308,54 @@ function qualifierHead(qualifier String) returns String
 	return qualifier.clone()
 end 'qualifierHead'
 
-export function isSeparator(c Byte) returns bool
-	return c == slashByte or c == backslashByte
-end 'isSeparator'
-
-// isAbsolutePath is whether a path names its drive or starts at a root, so that it does not depend on the working
-// directory.
+// isAbsolutePath is whether a path has a root, so that it does not depend on the working directory.
 export function isAbsolutePath(path String) returns bool
-	let n = path.byteLength()
-	if n >= 2 and path.byteAt(1) == colonByte then return true
-	return n >= 1 and isSeparator(path.byteAt(0))
+	return FilePath.rootLengthOf(path) > 0
 end 'isAbsolutePath'
 
-// absolutePath is a path from the working directory's, with the native separator, without '.' and '..' and without a
-// trailing separator, as Go's filepath.Abs gives it.
+// absolutePath is a path from the working directory's, with the host's separator, without '.' and '..' and without a
+// separator after its last name, as Go's filepath.Abs gives it: a root alone is written whole.
 export function absolutePath(path String) returns String
 	var full = path.clone()
-	if not isAbsolutePath(path) then full = joinPath(Directory.currentPath().toString(), name: path)
+	if not isAbsolutePath(path) then full = FilePath.joinedSpelling(Directory.currentPath().toString(), name: path)
+	let rootLength = FilePath.rootLengthOf(full) as Count
 	var parts = ast.StringList.create(0)
-	var start = 0 as Count
+	var start = rootLength
 	let n = full.byteLength()
-	for i in 0 upto n 'scan'
-		if isSeparator(full.byteAt(i)) 'cut'
+	for i in rootLength upto n 'scan'
+		if FilePath.isSeparator(full.byteAt(i)) 'cut'
 			addPathPart(parts, part: full.sliceBytes(start, endPos: i).clone())
 			start = i + 1
 		end 'cut'
 	end 'scan'
 	addPathPart(parts, part: full.sliceBytes(start, endPos: n).clone())
-	var out = ByteArray.create(0)
+	var out = rootSpelling(full.sliceBytes(0, endPos: rootLength)).toByteArray()
+	let separator = FilePath.separator().byteAt(0)
 	for i in 0 upto parts.count() 'join'
-		if i > 0 then out.push(nativeSeparatorByte())
+		if i > 0 then out.push(separator)
 		out.append(parts.get(i).toByteArray())
 	end 'join'
 	return String.from(out)
 end 'absolutePath'
 
-// addPathPart adds what lies between two separators to the parts of a path: '..' goes back one, below the drive only, and
-// '.' and an empty part go nowhere, except the empty one before the first separator of a path that starts at a root.
+// rootSpelling is how absolutePath writes the root of an absolute path: a root of separators alone as one, as Go's
+// filepath.Clean writes it, and any other with the host's separator.
+function rootSpelling(root String) returns String
+	if root.isEmpty() then panic("project: absolutePath of a path with no root")
+	for i in 0 upto root.byteLength() 'each'
+		if not FilePath.isSeparator(root.byteAt(i)) then return FilePath.fromSlash(root)
+	end 'each'
+	return FilePath.separator()
+end 'rootSpelling'
+
+// addPathPart adds a name that lies after the root of a path to its parts: '..' goes back one, never above the root, and '.'
+// and an empty name go nowhere.
 function addPathPart(mutates parts ast.StringList, consumes part String)
 	if part == ".." 'back'
-		if parts.count() > 1 then _ = parts.pop()
+		if parts.count() > 0 then _ = parts.pop()
 		return
 	end 'back'
-	if part != "." and (part != "" or parts.count() == 0) then parts.push(part)
+	if part != "." and part != "" then parts.push(part)
 end 'addPathPart'
 
 // isDirectoryPath is whether text names a directory; a text that is no path names none.
@@ -418,17 +394,6 @@ export function removeAfterRun(path FilePath) returns FilePathArray
 	return Directory.removeTree(path, waitForBusy: WaitDeadline.within(afterRunWaitMs))
 end 'removeAfterRun'
 
-// lastComponent is what follows the last separator of a path that Directory.list gave: the entry's name.
-export function lastComponent(path String) returns borrowed String
-	var at = path.byteLength()
-	while at > 0 'back'
-		let before = at - 1
-		if path.byteAt(before) == nativeSeparatorByte() then break 'back'
-		at = before
-	end 'back'
-	return path.sliceBytes(at, endPos: path.byteLength())
-end 'lastComponent'
-
 // isLeftOutDirectoryName is whether a directory of this name is left out of what discovers a program and of what a command
 // walks below the path it is given: one whose name starts with a dot (the products of a build, a tool's own files), and bin
 // and obj.
@@ -442,7 +407,7 @@ end 'isLeftOutDirectoryName'
 // ignore marker (DirectoryListing.isWalked). One that cannot be listed is gone into, so that the walk's listing refuses it.
 export function isWalked(dir String, isGiven bool) returns bool
 	if isGiven then return true
-	if isLeftOutDirectoryName(lastComponent(dir)) then return false
+	if isLeftOutDirectoryName(ast.lastComponent(dir)) then return false
 	var walk = Walk.new()
 	return match DirectoryListing.of(dir, walk: walk) 'listed'
 		listed(listing) gives listing.isWalked(false)
@@ -526,7 +491,7 @@ export type DirectoryListing
 				some(target) then listing.links.push(Link.make(entry.name.clone(), identity: target.identity.clone()))
 				none then break
 			end 'link'
-			let path = joinPath(dir, name: entry.name)
+			let path = FilePath.joinedSpelling(dir, name: entry.name)
 			if entry.isDirectory() 'd'
 				if not isLeftOutDirectoryName(entry.name) then listing.dirs.push(entry.name.clone())
 			end 'd' else if endsWithMaxon(entry.name) 'f'
@@ -931,9 +896,11 @@ end 'pathBelow'
 function belowAbsolute(full String, base String) returns Option with String
 	let n = base.byteLength()
 	if full.byteLength() < n then return Option.none
-	if full.byteLength() > n and full.byteAt(n) != nativeSeparatorByte() then return Option.none
 	if FilePath.canonicalForCompare(full.sliceBytes(0, endPos: n)) != FilePath.canonicalForCompare(base) then return Option.none
 	if full.byteLength() == n then return Option.some("")
+	// A base that is a root alone ends in its separator (absolutePath keeps it), and the names below it follow directly.
+	if FilePath.rootLengthOf(base) == n then return Option.some(full.sliceBytes(n, endPos: full.byteLength()).clone())
+	if not FilePath.isSeparator(full.byteAt(n)) then return Option.none
 	return Option.some(full.sliceBytes(n + 1, endPos: full.byteLength()).clone())
 end 'belowAbsolute'
 
@@ -948,7 +915,7 @@ function listMemory(dir String, memory SourceFileList) returns DirectoryListing
 		if not below.isSome() then continue 'each'
 		let rest = below.unwrap()
 		if rest.isEmpty() then continue 'each'
-		let names = rest.split(ast.hostSeparator())
+		let names = rest.split(FilePath.separator())
 		let name = try names.first() otherwise panic("project: a path below a directory with no name")
 		if names.count() > 1 'below'
 			if not listing.dirs.contains(name) then listing.dirs.push(name.clone())
@@ -981,10 +948,10 @@ type Reach
 	// below is the reach of the entry called name of this directory, listed in listing: a link the listing followed takes the
 	// identity of what it names, and every other entry the directory's identity with its name.
 	function below(name String, listing DirectoryListing) returns Reach
-		let spelled = joinPath(dir, name: name)
+		let spelled = FilePath.joinedSpelling(dir, name: name)
 		return match consumes listing.linkIdentity(name) 'link'
 			some(named) gives Reach.make(spelled, identity: named, linked: true)
-			none gives Reach.make(spelled, identity: joinPath(identity, name: name), linked: linked)
+			none gives Reach.make(spelled, identity: FilePath.joinedSpelling(identity, name: name), linked: linked)
 		end 'link'
 	end 'below'
 end 'Reach'
@@ -1017,7 +984,7 @@ function scanDirectory(mutates nodes DiscDirList, reach Reach, consumes modPath 
 		let subName = listing.dirs.get(i).clone()
 		var childModPath = subName.clone()
 		if modPath != "" then childModPath = "{modPath}.{subName}"
-		let childDir = joinPath(dir, name: subName)
+		let childDir = FilePath.joinedSpelling(dir, name: subName)
 		let childReach = reach.below(subName, listing: listing)
 		match scanDirectory(nodes, reach: childReach, modPath: childModPath, isRoot: false, memory: memory, walk: walk, errs: errs, misnamed: misnamed) 'res'
 			some(childIdx) then checkChildQualifier(isRoot, subName: subName, childDir: childDir, childIdx: childIdx, childNames: childNames, childIdxs: childIdxs, errs: misnamed)
@@ -1045,7 +1012,7 @@ end 'scanRoot'
 function claimedFiles(reach Reach, listing DirectoryListing, mutates walk Walk, mutates errs diag.ErrorList) returns ast.StringList
 	var kept = ast.StringList.create(0)
 	for file in listing.files 'files'
-		let fileReach = reach.below(lastComponent(file), listing: listing)
+		let fileReach = reach.below(ast.lastComponent(file), listing: listing)
 		walk.reached(file, identity: fileReach.identity)
 		if walk.claims.claim(fileReach.identity, spelling: file, linked: fileReach.linked, errs: errs) then kept.push(file.clone())
 	end 'files'
@@ -1101,7 +1068,7 @@ end 'filesListedIn'
 function filesOf(dir String, entries Entries) returns ast.StringList
 	var found = ast.StringList.create(0)
 	for entry in entries 'each'
-		if not entry.isDirectory() then found.push(joinPath(dir, name: entry.name))
+		if not entry.isDirectory() then found.push(FilePath.joinedSpelling(dir, name: entry.name))
 	end 'each'
 	found.sort()
 	return found
@@ -1109,16 +1076,10 @@ end 'filesOf'
 
 // enclosingDirectory is the directory that holds the absolute path dir, or none for the root of a drive.
 function enclosingDirectory(dir String) returns Option with String
-	var parent = parentDir(dir)
-	if isDriveName(parent) then parent = "{parent}\\"
+	let parent = parentDir(dir)
 	if parent == "." or parent == dir then return Option.none
 	return Option.some(parent)
 end 'enclosingDirectory'
-
-// isDriveName is whether a path is a drive's name alone, without the separator that makes it the drive's root.
-function isDriveName(path String) returns bool
-	return path.byteLength() == 2 and path.byteAt(1 as Count) == colonByte
-end 'isDriveName'
 
 // nearestProjectFile is the project file of the nearest directory, from the absolute path dir upward, that holds one.
 export function nearestProjectFile(dir String, mutates walk Walk) returns Option with String
@@ -1169,7 +1130,7 @@ end 'governsDirectory'
 
 // pushNestedProject reports the project file nested, which lies below the project of the project file outer.
 function pushNestedProject(mutates errs diag.ErrorList, consumes nested String, outer String)
-	diag.pushLocatedError(errs, code: diag.errNestedProjectFile, message: diag.nestedProjectFile(lastComponent(nested), outer: outer), file: nested, line: 1 as Count, col: 1 as Count)
+	diag.pushLocatedError(errs, code: diag.errNestedProjectFile, message: diag.nestedProjectFile(ast.lastComponent(nested), outer: outer), file: nested, line: 1 as Count, col: 1 as Count)
 end 'pushNestedProject'
 
 // reportEnclosed reports the project file nested when the directory above, or one above it, holds another project file.
@@ -1503,7 +1464,7 @@ end 'declaredByBody'
 // fileNameAt is the name of the file of the module that holds the offset, without its directory.
 function fileNameAt(m ast.ParsedModule, offset diag.U32) returns String
 	for i in 0 upto m.files.count() 'each'
-		if offset >= m.files.get(i).start and offset < m.files.get(i).endOff then return ast.fileNameOf(m.files.get(i).path).clone()
+		if offset >= m.files.get(i).start and offset < m.files.get(i).endOff then return ast.lastComponent(m.files.get(i).path).clone()
 	end 'each'
 	panic("the offset {offset} is in no file of the module")
 end 'fileNameAt'
@@ -1586,7 +1547,7 @@ export function sourceDigest(path String, filePaths ast.StringList, fileDigests 
 	var h = table.Hasher.new()
 	h.addText(path)
 	for i in 0 upto fileDigests.count() 'files'
-		h.addText(lastComponent(try filePaths.get(i) otherwise panic("a file of the module's source has no path")))
+		h.addText(ast.lastComponent(try filePaths.get(i) otherwise panic("a file of the module's source has no path")))
 		h.addDigest(fileDigests.get(i))
 	end 'files'
 	return h.digest()

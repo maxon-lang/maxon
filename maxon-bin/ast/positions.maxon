@@ -90,11 +90,11 @@ export function locateModuleOffset(m Module, offset diag.U32) returns ErrorLocat
 	return locateTextOffset(m.tree.text, files: m.files, offset: offset)
 end 'locateModuleOffset'
 
-// panicLocation is where a panic of the program is, as maxon's runtime names it: the last component of the file's path,
-// whichever separator it uses, and the line.
+// panicLocation is where a panic of the program is, as maxon's runtime names it: the last component of the file's path and
+// the line.
 export function panicLocation(m Module, offset diag.U32) returns String
 	let loc = locateModuleOffset(m, offset: offset)
-	return "{fileNameOf(loc.file)}:{loc.line}"
+	return "{lastComponent(loc.file)}:{loc.line}"
 end 'panicLocation'
 
 // callerFilePath is how `__file__` names the file that holds offset: its name below the directory of its module, whose path
@@ -102,7 +102,7 @@ end 'panicLocation'
 // host. It is a path of the project and not of the machine, so that two checkouts of one commit build the same program.
 export function callerFilePath(m Module, offset diag.U32) returns String
 	let location = locateModuleOffset(m, offset: offset)
-	let name = fileNameOf(location.file)
+	let name = lastComponent(location.file)
 	if m.isQualifierRoot() then return name.clone()
 	let modulePath = libraryPathOf(m) if m.tier.isLibrary else m.path.clone()
 	return "{directoryOfModulePath(modulePath)}/{name}"
@@ -124,17 +124,17 @@ end 'directoryOfModulePath'
 // moduleNameSeparator is the byte that separates the names of a module's path.
 let moduleNameSeparator = 46 as Byte
 
-// fileNameOf is the last component of a path, whichever separator it uses.
-export function fileNameOf(path String) returns borrowed String
+// lastComponent is the last name of a path: what follows its last separator, or the whole text where it has none. It reads
+// text, not a FilePath, since a label such as <stdlib> that stands for a file is not a path the host could spell.
+export function lastComponent(path String) returns borrowed String
 	var at = path.byteLength()
 	while at > 0 'back'
 		let before = at - 1
-		let c = path.byteAt(before)
-		if c == backslashByte or c == slashByte then break 'back'
+		if FilePath.isSeparator(path.byteAt(before)) then break 'back'
 		at = before
 	end 'back'
 	return path.sliceBytes(at, endPos: path.byteLength())
-end 'fileNameOf'
+end 'lastComponent'
 
 export function locateSite(mods ModuleList, site diag.Site) returns ErrorLocation
 	if site.module < 0 then return ErrorLocation.make("<stdlib>", line: 0 as Count, col: 0 as Count)

@@ -491,7 +491,7 @@ type LoadedSpec
 
 	// load validates path's display name, reads it and parses its tests, or returns the bare refusal reason.
 	static function load(path String) returns SpecFileLoad
-		let display = project.lastComponent(path).clone()
+		let display = ast.lastComponent(path).clone()
 		let nameFault = validateSpecName(path, display: display)
 		if nameFault.isSome() then return SpecFileLoad.refused(nameFault.unwrap())
 		return LoadedSpec.fromText(path, display: display, text: readText(path))
@@ -1087,7 +1087,7 @@ end 'sectionFiles'
 function sectionFilesIn(root String, sections SourceSections) returns project.SourceFileList
 	var files = project.SourceFileList.create(0)
 	for i in 0 upto sections.count() 'files'
-		files.push(project.SourceFile.make(project.joinPath(root, name: FilePath.fromSlash(sections.get(i).name)), text: "{sections.get(i).text}\n"))
+		files.push(project.SourceFile.make(FilePath.joinedSpelling(root, name: FilePath.fromSlash(sections.get(i).name)), text: "{sections.get(i).text}\n"))
 	end 'files'
 	return files
 end 'sectionFilesIn'
@@ -1118,8 +1118,10 @@ end 'withoutProject'
 
 // projectPrefix begins the path of each file of a multi-file test.
 function projectPrefix() returns String
-	return "{projectRoot}{ast.hostSeparator()}"
+	return "{projectRoot}{FilePath.separator()}"
 end 'projectPrefix'
+
+let slashByte = 47 as Byte
 
 // directoryEnd is where the directory part of a portable path ends, past its last separator.
 function directoryEnd(path String) returns Count
@@ -1494,7 +1496,7 @@ end 'finishSpecs'
 // of it. It is the run's own, named for its process, so two runs never share one, and it is made empty at the start of the
 // run and removed at its end.
 function specRunDirectory(root String) returns String
-	return project.joinPath(project.parentDir(specsDirectory(root)), name: "{specRunPrefix}{Process.id()}")
+	return FilePath.joinedSpelling(project.parentDir(specsDirectory(root)), name: "{specRunPrefix}{Process.id()}")
 end 'specRunDirectory'
 
 // specsDirectory is the directory of the spec files at root: root, or the directory of the one file it is.
@@ -1511,7 +1513,7 @@ let specRunPrefix = ".spec-run-"
 // (cacheIsOff).
 function specCacheDirectory(runDirectory String) returns String
 	if cacheIsOff() then return ""
-	let dir = project.joinPath(runDirectory, name: specCacheName)
+	let dir = FilePath.joinedSpelling(runDirectory, name: specCacheName)
 	if not makeDirectories(dir) then return ""
 	return dir
 end 'specCacheDirectory'
@@ -1709,8 +1711,8 @@ function specFiles(path String) returns ast.StringList
 	end 'file'
 	let listed = try Directory.list(try FilePath.from(path) otherwise panic("test: {path} is not a path")) otherwise panic("test: cannot read {path}")
 	for i in 0 upto listed.count() 'entries'
-		let name = project.lastComponent(listed.get(i).toString()).clone()
-		if endsWith(name, suffix: specExtension) then files.push(project.joinPath(path, name: name))
+		let name = ast.lastComponent(listed.get(i).toString()).clone()
+		if endsWith(name, suffix: specExtension) then files.push(FilePath.joinedSpelling(path, name: name))
 	end 'entries'
 	files.sort()
 	return files
@@ -1732,7 +1734,7 @@ end 'refusedList'
 // are compiled for and whether they are only compiled; a run that runs them is for the host.
 function runSpecs(path String, options SpecOptions, compiling CorpusOptions, width RunWidth) returns ExitCode
 	let root = project.absolutePath(path)
-	let listPath = project.joinPath(root, name: passedListName)
+	let listPath = FilePath.joinedSpelling(root, name: passedListName)
 	var before = PassedRows.create(0)
 	let listedFor = compiling.target.name()
 	if options.record and not recordsList(listedFor) 'unrecording'
@@ -1777,7 +1779,7 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	var jobs = Jobs.create(0)
 	var loaded = LoadedSpecs.create(0)
 	for specPath in paths 'named'
-		if not options.namesFile(project.lastComponent(specPath)) then continue 'named'
+		if not options.namesFile(ast.lastComponent(specPath)) then continue 'named'
 		match consumes LoadedSpec.load(specPath) 'spec'
 			loaded(parsed) then loaded.push(parsed)
 			refused(message) then return refusedSpec(message)
@@ -1836,18 +1838,21 @@ function onlyNameFault(options SpecOptions, root String, paths ast.StringList) r
 	return Option.none
 end 'onlyNameFault'
 
-// isFileName is whether the text names a file and no directory: it holds no separator of any host.
+// isFileName is whether the text names a file and no directory on every host: it holds no separator of any host.
 function isFileName(text String) returns bool
-	for i in 0 upto text.byteLength() 'bytes'
-		if project.isSeparator(text.byteAt(i)) then return false
-	end 'bytes'
+	for separator in anyHostSeparators 'separators'
+		if text.contains(separator) then return false
+	end 'separators'
 	return true
 end 'isFileName'
+
+// anyHostSeparators are the separators of the paths of every host, which a name that is the same on every host holds none of.
+let anyHostSeparators = ["/", "\\"]
 
 // holdsSpecFile is whether one of the paths is of the spec file of that name.
 function holdsSpecFile(paths ast.StringList, name String) returns bool
 	for path in paths 'paths'
-		if project.lastComponent(path) == name then return true
+		if ast.lastComponent(path) == name then return true
 	end 'paths'
 	return false
 end 'holdsSpecFile'
@@ -2135,7 +2140,7 @@ end 'readText'
 
 // fileStem is the name of a file without its directory and its extension.
 function fileStem(file String) returns String
-	let name = project.lastComponent(file)
+	let name = ast.lastComponent(file)
 	if endsWith(name, suffix: specExtension) then return withoutSuffix(name, suffix: specExtension).clone()
 	return name.clone()
 end 'fileStem'

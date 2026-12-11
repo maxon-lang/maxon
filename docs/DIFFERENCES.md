@@ -439,7 +439,7 @@
 - On Linux and macOS `/` is a path's one separator and `\` is a byte of a name, where maxon's `FilePath.from` turns a
   backslash into a slash: `FilePath.from`, the literal, every `FilePath` method, `File` and `Directory` keep it, and a file
   URL's `%5C` decodes to it. `FilePath.isSeparator`, `rootLengthOf` and `joinedSpelling` are the library's one decision of
-  the host's path syntax, and the runtime's `isPathSeparator` its own below the library. `FilePath.from` refuses nothing on
+  the host's path syntax, which the compiler asks too, and the runtime's `isPathSeparator` its own below the library. `FilePath.from` refuses nothing on
   Linux and macOS but a URL that is not a file URL. A run of a program found on `PATH` looks for it as `execvp` does, in the
   run's own `PATH`; the run passes the child the run's environment.
 - `Process.setExitCode(code)` sets the code the process ends with when `main` returns, in place of `main`'s; the last

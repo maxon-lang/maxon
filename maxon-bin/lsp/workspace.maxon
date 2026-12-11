@@ -47,7 +47,7 @@ function untitledPathOf(uri String) returns String
 	for b in uri.toByteArray() 'bytes'
 		if ast.isIdentByte(b) then stem.push(b)
 	end 'bytes'
-	let base = project.joinPath(Directory.currentPath().toString(), name: UntitledStem)
+	let base = FilePath.joinedSpelling(Directory.currentPath().toString(), name: UntitledStem)
 	return "{base}{String.from(stem)}{MaxonExtension}"
 end 'untitledPathOf'
 
@@ -137,7 +137,7 @@ export function spelledUnder(path String, root ProjectRoot, mutates places proje
 	if root.isSingleFile() then return root.path()
 	let dir = root.path()
 	return match consumes places.placeBelow(path, dir: dir) 'below'
-		some(rest) gives project.joinPath(dir, name: rest)
+		some(rest) gives FilePath.joinedSpelling(dir, name: rest)
 		none panic("spelledUnder: a document the project reads lies outside its root")
 	end 'below'
 end 'spelledUnder'
@@ -162,7 +162,7 @@ export type AnswerSpelling
 			none then return path.clone()
 		end 'below'
 		return match asker 'asker'
-			some(dir) gives dir.clone() if rest.isEmpty() else project.joinPath(dir, name: rest)
+			some(dir) gives dir.clone() if rest.isEmpty() else FilePath.joinedSpelling(dir, name: rest)
 			none gives path.clone()
 		end 'asker'
 	end 'spelled'
@@ -542,7 +542,7 @@ end 'uriOfPath'
 // isLibraryTier is whether dir is the runtime's or the standard library's directory of a checkout, which `maxon check` reads
 // whole as the tier, with no project file.
 function isLibraryTier(dir String, mutates walk project.Walk) returns bool
-	let name = project.lastComponent(dir)
+	let name = ast.lastComponent(dir)
 	if name != project.runtimeDirName and name != project.libraryDirName then return false
 	return project.isCheckoutDirectory(project.parentDir(dir), walk: walk)
 end 'isLibraryTier'
@@ -561,7 +561,7 @@ function parsedInLibraryTier(path String, mutates walk project.Walk) returns boo
 end 'parsedInLibraryTier'
 
 function isCompilerTier(dir String, mutates walk project.Walk) returns bool
-	return project.lastComponent(dir) == project.compilerDirName and project.isCheckoutDirectory(project.parentDir(dir), walk: walk)
+	return ast.lastComponent(dir) == project.compilerDirName and project.isCheckoutDirectory(project.parentDir(dir), walk: walk)
 end 'isCompilerTier'
 
 // ceilingOf is a spelling of the innermost workspace folder that holds path, where one does, which the climb meets by identity.
@@ -589,7 +589,9 @@ function spellingAbove(full String, rest String) returns Option with String
 	if m == 0 then return Option.some(full.clone())
 	if m >= n or not full.endsWith(rest) then return Option.none
 	let cut = n - m - 1
-	if full.byteAt(cut) != ast.hostSeparator().byteAt(0) then return Option.none
+	if not FilePath.isSeparator(full.byteAt(cut)) then return Option.none
+	// A rest directly below a root follows the root's own separator, which the root keeps (project.pathBelow).
+	if cut < FilePath.rootLengthOf(full) then return Option.some(full.sliceBytes(0, endPos: cut + 1).clone())
 	return Option.some(full.sliceBytes(0, endPos: cut).clone())
 end 'spellingAbove'
 

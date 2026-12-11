@@ -943,8 +943,8 @@ connection to 127.0.0.1 goes to the more specific listener, the other program's,
 whose clients are local listens on the loopback address; the two programs above accept with a deadline and listen again where the
 port they were given was taken so.
 The compiler cross-compiles itself: `build maxon-bin --target=x64-linux` makes a Linux compiler, which checks and builds programs
-under WSL, and builds itself there to the same bytes. On Linux a compiler finds `runtime/` as on Windows and joins paths
-with `/` (`nativeSeparator` of `maxon-bin/project`); its build cache is in maxon's cache root as Linux has it (`HOME`, then `TMPDIR`; see
+under WSL, and builds itself there to the same bytes. On Linux a compiler finds `runtime/` as on Windows and reads and
+joins paths as the library's `FilePath` does there, `/` their one separator and `\` a byte of a name; its build cache is in maxon's cache root as Linux has it (`HOME`, then `TMPDIR`; see
 "Build cache"), and `execute` and `test` put their executables under `TMPDIR`.
 
 `--target=arm64-macos` builds an arm64 macOS executable. Apple's system calls are not a stable interface, so every call of

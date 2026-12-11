@@ -54,9 +54,14 @@ let emptyMain = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
 // heldMain is the files of a project held whole in memory whose one file of source is main.maxon, of the text main.
 function heldMain(main String) returns project.SourceFiles
 	var files = project.SourceFiles.whole(project.SourceFileList.create(0))
-	files.files.push(project.SourceFile.make(project.joinPath("<project>", name: "main.maxon"), text: main.clone()))
+	addHeld(files, name: "main.maxon", text: main)
 	return files
 end 'heldMain'
+
+// addHeld adds to the files of a project held in memory the file called name below its root, of the text text.
+function addHeld(mutates files project.SourceFiles, name String, text String)
+	files.files.push(project.SourceFile.make(FilePath.joinedSpelling("<project>", name: name), text: text.clone()))
+end 'addHeld'
 
 // loadTestFiles is the project of the files, which are given as a path and its text, held in memory in one directory.
 function loadTestFiles(files project.SourceFiles, mutates errs diag.ErrorList) returns ast.Project
@@ -67,7 +72,7 @@ end 'loadTestFiles'
 
 function heldSuite(main String, suite String) returns project.SourceFiles
 	var files = heldMain(main)
-	files.files.push(project.SourceFile.make(project.joinPath("<project>", name: "suite.maxtest"), text: suite.clone()))
+	addHeld(files, name: "suite.maxtest", text: suite)
 	return files
 end 'heldSuite'
 
@@ -104,3 +109,21 @@ test 'files of tests'
 	ast.locateAllErrors(r.modules, errs: outsideErrs)
 	expectFirstCode(outsideErrs, code: "E2058", what: "a test outside a file of tests is not refused")
 end 'files of tests'
+
+// On Linux and macOS a backslash is a byte of a name, which sorts after a digit: the entry of a0 comes first. On Windows it
+// separates the module a, which comes before a0.
+test 'the second entry function is the later one in the order of the paths of the program, a backslash compared as the host reads it'
+	var files = project.SourceFiles.whole(project.SourceFileList.create(0))
+	addHeld(files, name: "a\\x.maxon", text: emptyMain)
+	addHeld(files, name: "a0/m.maxon", text: emptyMain)
+	var errs = diag.ErrorList.create(0)
+	var p = loadTestFiles(files, errs: errs)
+	_ = frontEnd(p, makesProgram: true, errs: errs)
+	ast.locateAllErrors(p.modules, errs: errs)
+	#if os(Windows)
+		let second = "m.maxon"
+	#else
+		let second = "a\\x.maxon"
+	#endif
+	if errs.count() != 1 or errs.get(0).code != "E3006" or ast.lastComponent(errs.get(0).file) != second then panic("the entry of {second} is not the one refused: {errs.count()} errors")
+end 'the second entry function is the later one in the order of the paths of the program, a backslash compared as the host reads it'
