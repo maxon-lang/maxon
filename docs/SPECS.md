@@ -82,11 +82,13 @@ gate's exit 99, happens after the last `print` and passes a stdout-only case.
 #### Per-target stdout
 
 When a program's stdout differs by target (e.g. `FilePath` prints `\` on
-x64-windows but `/` on wasm32-wasi), use target-qualified `Stdout:<target>`
-blocks instead of the bare `stdout` block. The runner picks the block matching
-the target under test; a bare `stdout` block, if also present, is the fallback
-for targets without a qualified block. `Maxoncstderr:<target>` and
-`Stderr:<target>` are the other two fences that take this qualifier.
+x64-windows but `/` on wasm32-wasi), add a target-qualified `Stdout:<target>`
+block beside the bare `stdout` block. The runner holds the test to the block
+qualified for the target under test, and every other target to the bare block:
+a qualified block never keeps the test off another target, so a test with a
+`Stdout:x64-windows` block and no bare one asserts that every other target
+prints nothing. `Exitcode:<target>`, `Stderr:<target>`,
+`Maxoncstderr:<target>` and `Log-trace:<target>` take the qualifier the same way.
 
 ```Stdout:x64-windows
 C:\Users\test

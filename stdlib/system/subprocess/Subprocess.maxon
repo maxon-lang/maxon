@@ -667,19 +667,27 @@ end 'launchPathInWorkingDirectory'
 // working directory, and would run a file there that shadows the tool.
 function resolveByName(name String, workingDirectory WorkingDirectory) returns String throws MxSubprocessError
 	let asPath = try FilePath.from(name) otherwise throw MxSubprocessError.executableNotFound(name.clone())
-	let carriesADirectory = asPath.rootByteLength() > 0 or asPath.filename() != asPath.path
-	let lookup = launchPathInWorkingDirectory(asPath, workingDirectory: workingDirectory) if carriesADirectory else name.clone()
+	let carriesDirectory = carriesADirectory(asPath.path)
+	let lookup = launchPathInWorkingDirectory(asPath, workingDirectory: workingDirectory) if carriesDirectory else name.clone()
 	#if os(Windows)
 		return String.init(__Builtins.subprocessResolveOnPath(lookup.cstr()))
 	#else
-		let dirSeparator = "/"
-		if carriesADirectory then return lookup
+		if carriesDirectory then return lookup
 		let resolved = String.init(__Builtins.subprocessResolveOnPath(lookup.cstr()))
 		// The walk never answers the working directory on POSIX, so a hit always carries a directory.
-		if not resolved.contains(dirSeparator) then throw MxSubprocessError.executableNotFound(name.clone())
+		if not carriesADirectory(resolved) then throw MxSubprocessError.executableNotFound(name.clone())
 		return resolved
 	#endif
 end 'resolveByName'
+
+// Whether a path's spelling names a directory as well as a name: it has a root or a separator.
+function carriesADirectory(spelling String) returns bool
+	if FilePath.rootLengthOf(spelling) > 0 then return true
+	for at in 0 upto spelling.byteLength() 'eachByte'
+		if FilePath.isSeparator(spelling.byteAtOrPanic(at)) then return true
+	end 'eachByte'
+	return false
+end 'carriesADirectory'
 
 /// Pack argc strings (executable name + argv) back-to-back into a single
 /// NUL-separated buffer. Each token contributes `utf-8 bytes + 0x00`. The

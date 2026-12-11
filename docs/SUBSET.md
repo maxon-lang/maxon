@@ -2288,7 +2288,7 @@ joins only the marks in a few ranges; here every Extend, SpacingMark and Prepend
 GB9c is not implemented. `StringIndex` is `Equatable` and `Comparable` by its grapheme index alone
 (`stdlib/core/String.maxon`), and `String` has `split` (`stdlib/text/string`), as in maxon, but a piece is one `findFirst` of the rest of the string, not a `contains` and then a
 `findFirst`: a library function that asks whether a text holds a needle and then where searches twice, and a `replace` that returns a copy
-when nothing matches is not guarded by a scan (`FilePath.normalizeSeparators`).
+when nothing matches is not guarded by a scan (`FilePath.toSlash`).
 
 The search behind `contains`, `findFirst` and the searches of `replace` and `split` is `stringFind` of `runtime/textops.maxon` (the text
 that the interpreter and `maxon-bin/syntax` share). `stringFind` is the dispatch on the needle and the room, and it is no more than that for a

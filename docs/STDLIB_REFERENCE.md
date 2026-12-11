@@ -1308,9 +1308,10 @@ Output: `hello 5 false`, `false true`, `no such file`.
 
 ## FilePath
 
-`FilePath` is a filesystem path. Construction normalizes separators to the host's (`\` on Windows, `/`
-elsewhere) and accepts `file://` URLs, which are converted to paths with their percent escapes decoded
-(`file:///tmp/a%20b` is `/tmp/a b`). It implements `Equatable`, `Hashable`,
+`FilePath` is a filesystem path. On Linux and macOS `/` is the one separator and `\` is a byte of a name, which
+construction, every method, `File` and `Directory` keep; on Windows both `\` and `/` separate, and construction writes
+each as `\`. Construction accepts `file://` URLs, which are converted to paths with their percent escapes decoded
+(`file:///tmp/a%20b` is `/tmp/a b`, and `%5C` is a `\`). It implements `Equatable`, `Hashable`,
 `Stringable` and `InitableFromStringLiteral`. Equality and hashing follow the host filesystem:
 case-insensitive on Windows, byte-exact elsewhere. A path of any length is a valid `FilePath`, and on
 Windows every `File` and `Directory` method takes it: the runtime resolves a relative path, or one of 248
@@ -1326,9 +1327,12 @@ already spelled `\\?\` or `\\.\` is passed as written.
 | `FilePath.from(path String)` | `FilePath` | Throws `FilePathError.invalidCharacter` on Windows for a control character (NUL included) or one of `< > " \| ? *`, `notFileURL` for a URL whose scheme is other than `file`, or `malformedURL` for text holding `://` that `URL.parse` refuses. |
 | `FilePath.empty()` | `FilePath` | The empty path. |
 | `FilePath.separator()` | `String` | The host separator. |
+| `FilePath.isSeparator(byte Byte)` | `bool` | Whether `byte` separates a path's names on this host: `/` on Linux and macOS, `\` or `/` on Windows. |
+| `FilePath.rootLengthOf(spelling String)` | `BytePos` | How many leading bytes of `spelling` are its root: every leading `/` on Linux and macOS; on Windows `C:\`, a drive-relative `C:`, a UNC `\\server\share\` or a leading `\`. |
+| `FilePath.joinedSpelling(base String, name String)` | `String` | `name` joined onto `base`: an empty `base` gives `name` and `.` gives `./name`; the separators ending `base` after its root are dropped and one is written, and a `base` that is only a root is followed directly by `name`. On Windows each `/` of `name` is written as `\`. `name` is not cleaned and no `..` is folded. |
 | `FilePath.toSlash(path String)` | `String` | `path` with each host separator written as `/`, as Go's `filepath.ToSlash`. Only the host's separator is replaced: on Linux and macOS the text comes back unchanged, so a `\` in a file name is kept. |
 | `FilePath.fromSlash(path String)` | `String` | `path` with each `/` written as the host separator, as Go's `filepath.FromSlash`; unchanged on Linux and macOS. |
-| `path` | field, `String` | The normalized text. |
+| `path` | field, `String` | The text, its separators written as `\` on Windows. |
 
 ### Components
 
@@ -1343,7 +1347,7 @@ already spelled `\\?\` or `\\.\` is passed as written.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `join(component String)` | `FilePath` | Append a component with the host separator. |
+| `join(component String)` | `FilePath` | `FilePath.joinedSpelling(path, name: component)` as a path. |
 | `joinPath(component FilePath)` | `FilePath` | Append another path. |
 | `changeExtension(newExt String)` | `FilePath` | Replace or add an extension; include the dot (`".exe"`). |
 | `anchoredAt(base FilePath)` | `FilePath` | A relative path joined onto `base`, or an absolute path kept. Only what cannot change the file named is folded — `.` components, repeated separators and a trailing one — and every `..` is left for the filesystem, so through a symbolic link it names the file the spelling names. On Windows a drive-relative path (`C:foo`) is joined onto a `base` rooted on the same drive; against any other `base` it stays drive-relative, because it names that drive's current directory. |

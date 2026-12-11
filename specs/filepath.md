@@ -96,11 +96,8 @@ end 'main'
 ```exitcode
 0
 ```
-```Stdout:x64-windows
-C:\test.txt
-```
 ```stdout
-C:/test.txt
+C:\test.txt
 ```
 
 <!-- test: filepath-from-method -->
@@ -122,7 +119,12 @@ hello.maxon
 ```maxon
 function main() returns ExitCode
 	let p = FilePath from "C:\\Users\\test.txt"
-	print("{p.filename()}\n")
+	#if os(Windows)
+		let name = "test.txt"
+	#else
+		let name = "C:\\Users\\test.txt"
+	#endif
+	print("{p.filename() == name}\n")
 	return 0
 end 'main'
 ```
@@ -130,7 +132,7 @@ end 'main'
 0
 ```
 ```stdout
-test.txt
+true
 ```
 
 <!-- test: filepath-filename-fwd -->
@@ -229,8 +231,11 @@ stem:'.gitignore'
 ```maxon
 function main() returns ExitCode
 	let p = FilePath from "C:\\Users\\test.txt"
-	let parent = try p.parent() otherwise panic("no parent")
-	print("{parent}\n")
+	if let parent = try p.parent() 'hasParent'
+		print("{parent}\n")
+	end 'hasParent' else 'noParent'
+		print("caught noParent\n")
+	end 'noParent'
 	return 0
 end 'main'
 ```
@@ -241,7 +246,7 @@ end 'main'
 C:\Users
 ```
 ```stdout
-C:/Users
+caught noParent
 ```
 
 <!-- test: filepath-parent-fwd -->
@@ -322,8 +327,11 @@ caught noParent
 ```maxon
 function main() returns ExitCode
 	let p = FilePath from "C:\\foo"
-	let parent = try p.parent() otherwise panic("no parent")
-	print("{parent}\n")
+	if let parent = try p.parent() 'hasParent'
+		print("{parent}\n")
+	end 'hasParent' else 'noParent'
+		print("caught noParent\n")
+	end 'noParent'
 	return 0
 end 'main'
 ```
@@ -334,7 +342,7 @@ end 'main'
 C:\
 ```
 ```stdout
-C:
+caught noParent
 ```
 
 <!-- test: filepath-parent-of-drive-root-throws -->
@@ -352,19 +360,19 @@ end 'main'
 ```exitcode
 0
 ```
-```Stdout:x64-windows
-caught noParent
-```
 ```stdout
-C:
+caught noParent
 ```
 
 <!-- test: filepath-parent-under-unc-root -->
 ```maxon
 function main() returns ExitCode
 	let p = FilePath from "\\\\server\\share\\foo"
-	let parent = try p.parent() otherwise panic("no parent")
-	print("{parent}\n")
+	if let parent = try p.parent() 'hasParent'
+		print("{parent}\n")
+	end 'hasParent' else 'noParent'
+		print("caught noParent\n")
+	end 'noParent'
 	return 0
 end 'main'
 ```
@@ -375,7 +383,7 @@ end 'main'
 \\server\share\
 ```
 ```stdout
-//server/share
+caught noParent
 ```
 
 <!-- test: filepath-parent-drive-relative-throws -->
@@ -450,7 +458,7 @@ end 'main'
 C:\Users\test
 ```
 ```stdout
-C:/Users/test
+C:\Users/test
 ```
 
 <!-- test: filepath-join-trailing-sep -->
@@ -469,7 +477,7 @@ end 'main'
 C:\Users\test
 ```
 ```stdout
-C:/Users/test
+C:\Users\/test
 ```
 
 <!-- test: filepath-join-chain -->
@@ -488,7 +496,7 @@ end 'main'
 C:\Users\docs\readme.md
 ```
 ```stdout
-C:/Users/docs/readme.md
+C:\Users/docs/readme.md
 ```
 
 <!-- test: filepath-is-absolute-drive -->
@@ -512,9 +520,12 @@ absolute
 ```maxon
 function main() returns ExitCode
 	let p = FilePath from "\\\\server\\share"
-	if p.isAbsolute() 'abs'
-		print("absolute\n")
-	end 'abs'
+	#if os(Windows)
+		let absolute = true
+	#else
+		let absolute = false
+	#endif
+	print("{p.isAbsolute() == absolute}\n")
 	return 0
 end 'main'
 ```
@@ -522,7 +533,7 @@ end 'main'
 0
 ```
 ```stdout
-absolute
+true
 ```
 
 <!-- test: filepath-is-relative -->
@@ -586,11 +597,8 @@ end 'main'
 ```exitcode
 0
 ```
-```Stdout:x64-windows
-C:\Users\file.md
-```
 ```stdout
-C:/Users/file.md
+C:\Users\file.md
 ```
 
 <!-- test: filepath-normalize -->
@@ -821,7 +829,7 @@ end 'main'
 C:\Users\docs
 ```
 ```stdout
-C:/Users/docs
+C:\Users/docs
 ```
 
 <!-- test: filepath-resolve-absolute-unchanged -->
@@ -841,7 +849,7 @@ end 'main'
 C:\Users\file.txt
 ```
 ```stdout
-C:/Other/C:/Users/file.txt
+C:\Other/C:\Users\file.txt
 ```
 
 <!-- test: filepath-resolve-folds-dot-segments -->
@@ -1003,6 +1011,174 @@ end 'main'
 [/work/project/C:./x] [/elsewhere/C:./x] true
 ```
 
+<!-- test: filepath-from-keeps-a-backslash-on-linux-and-macos -->
+On Linux and macOS `/` is a path's one separator and `\` a byte of a name: `from`, the literal and a file URL's
+`%5C` keep it. On Windows both separate, and `\` is written.
+```maxon
+function expect(label String, got String, windows String, other String)
+	#if os(Windows)
+		let wanted = windows.clone()
+	#else
+		let wanted = other.clone()
+	#endif
+	if got == wanted 'same'
+		print("{label}\n")
+	end 'same' else 'differs'
+		print("{label}: [{got}], not [{wanted}]\n")
+	end 'differs'
+end 'expect'
+
+function main() returns ExitCode
+	let literal = FilePath from "a\\b/x.txt"
+	let called = try FilePath.from("a\\b/x.txt") otherwise panic("a\\b/x.txt is a path")
+	let url = try FilePath.from("file:///tmp/a%5Cb") otherwise panic("a file URL is a path")
+	expect("literal", got: literal.path, windows: "a\\b\\x.txt", other: "a\\b/x.txt")
+	expect("from", got: called.path, windows: "a\\b\\x.txt", other: "a\\b/x.txt")
+	expect("file URL", got: url.path, windows: "\\tmp\\a\\b", other: "/tmp/a\\b")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+literal
+from
+file URL
+```
+
+<!-- test: filepath-a-backslash-is-a-byte-of-a-name-on-linux-and-macos -->
+```maxon
+function expect(label String, got String, windows String, other String)
+	#if os(Windows)
+		let wanted = windows.clone()
+	#else
+		let wanted = other.clone()
+	#endif
+	if got == wanted 'same'
+		print("{label}\n")
+	end 'same' else 'differs'
+		print("{label}: [{got}], not [{wanted}]\n")
+	end 'differs'
+end 'expect'
+
+function main() returns ExitCode
+	let p = FilePath from "top/a\\b.txt"
+	let inner = FilePath from "top/a"
+	let parent = try p.parent() otherwise panic("top/a\\b.txt has a parent")
+	let relative = try p.relativeTo(FilePath from "top") otherwise panic("top/a\\b.txt is inside top")
+	let climbing = FilePath from "top/a\\..\\b.txt"
+	let folded = climbing.normalize()
+	expect("filename", got: p.filename(), windows: "b.txt", other: "a\\b.txt")
+	expect("parent", got: parent.path, windows: "top\\a", other: "top")
+	expect("stem", got: p.stem(), windows: "b", other: "a\\b")
+	expect("relativeTo", got: relative.path, windows: "a\\b.txt", other: "a\\b.txt")
+	expect("startsWith", got: "{p.startsWith(inner)}", windows: "true", other: "false")
+	expect("isInside", got: "{p.isInside(inner)}", windows: "true", other: "false")
+	expect("normalize", got: folded.path, windows: "top\\b.txt", other: "top/a\\..\\b.txt")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+filename
+parent
+stem
+relativeTo
+startsWith
+isInside
+normalize
+```
+
+<!-- test: filepath-is-separator-and-root-length-of -->
+```maxon
+function expect(label String, got String, windows String, other String)
+	#if os(Windows)
+		let wanted = windows.clone()
+	#else
+		let wanted = other.clone()
+	#endif
+	if got == wanted 'same'
+		print("{label}\n")
+	end 'same' else 'differs'
+		print("{label}: [{got}], not [{wanted}]\n")
+	end 'differs'
+end 'expect'
+
+function main() returns ExitCode
+	expect("isSeparator(47)", got: "{FilePath.isSeparator(47)}", windows: "true", other: "true")
+	expect("isSeparator(92)", got: "{FilePath.isSeparator(92)}", windows: "true", other: "false")
+	expect("rootLengthOf /x", got: "{FilePath.rootLengthOf("/x")}", windows: "1", other: "1")
+	expect("rootLengthOf //x", got: "{FilePath.rootLengthOf("//x")}", windows: "3", other: "2")
+	expect("rootLengthOf c:x", got: "{FilePath.rootLengthOf("c:x")}", windows: "2", other: "0")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+isSeparator(47)
+isSeparator(92)
+rootLengthOf /x
+rootLengthOf //x
+rootLengthOf c:x
+```
+
+<!-- test: filepath-joined-spelling-is-the-one-joiner -->
+`joinedSpelling` drops the separators that end the base after its root, writes one, and follows a base that is only a
+root directly; `join` is `joinedSpelling` on the path, whose spelling `from` has already written.
+```maxon
+function expect(label String, got String, windows String, other String)
+	#if os(Windows)
+		let wanted = windows.clone()
+	#else
+		let wanted = other.clone()
+	#endif
+	if got == wanted 'same'
+		print("{label}\n")
+	end 'same' else 'differs'
+		print("{label}: [{got}], not [{wanted}]\n")
+	end 'differs'
+end 'expect'
+
+function expectJoins(base String, windows String, windowsJoined String, other String)
+	let p = try FilePath.from(base) otherwise panic("unspellable path '{base}'")
+	let joined = p.join("x/y")
+	expect("joinedSpelling [{base}]", got: FilePath.joinedSpelling(base, name: "x/y"), windows: windows, other: other)
+	expect("join [{base}]", got: joined.path, windows: windowsJoined, other: other)
+end 'expectJoins'
+
+function main() returns ExitCode
+	expectJoins("", windows: "x\\y", windowsJoined: "x\\y", other: "x/y")
+	expectJoins(".", windows: ".\\x\\y", windowsJoined: ".\\x\\y", other: "./x/y")
+	expectJoins("a/", windows: "a\\x\\y", windowsJoined: "a\\x\\y", other: "a/x/y")
+	expectJoins("a//", windows: "a\\x\\y", windowsJoined: "a\\x\\y", other: "a/x/y")
+	expectJoins("/", windows: "/x\\y", windowsJoined: "\\x\\y", other: "/x/y")
+	expectJoins("C:\\", windows: "C:\\x\\y", windowsJoined: "C:\\x\\y", other: "C:\\/x/y")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+joinedSpelling []
+join []
+joinedSpelling [.]
+join [.]
+joinedSpelling [a/]
+join [a/]
+joinedSpelling [a//]
+join [a//]
+joinedSpelling [/]
+join [/]
+joinedSpelling [C:\]
+join [C:\]
+```
+
 <!-- test: filepath-path-immutable -->
 ```maxon
 function main() returns ExitCode
@@ -1035,7 +1211,7 @@ end 'main'
 C:\Users\docs
 ```
 ```stdout
-C:/Users/docs
+C:\Users/docs
 ```
 
 <!-- test: filepath-join-empty-base -->
@@ -1083,11 +1259,8 @@ end 'main'
 ```exitcode
 0
 ```
-```Stdout:x64-windows
-C:\valid\path.txt
-```
 ```stdout
-C:/valid/path.txt
+C:\valid\path.txt
 ```
 
 ### File URL Support
@@ -1229,11 +1402,8 @@ end 'main'
 ```exitcode
 0
 ```
-```Stdout:x64-windows
-C:\Users\normal\path.txt
-```
 ```stdout
-C:/Users/normal/path.txt
+C:\Users\normal\path.txt
 ```
 
 <!-- test: filepath-file-url-empty-path -->

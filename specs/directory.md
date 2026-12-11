@@ -1938,3 +1938,75 @@ unremoved 0
 ```exitcode
 0
 ```
+
+### A backslash is a byte of a name on Linux and macOS
+
+On Linux and macOS a file or a directory may hold `\` in its name, and every `Directory` and `File` operation keeps it:
+`Directory.create` of `x\y/z` makes `x\y` and `z` inside it. On Windows `\` separates, as `/` does. The names are made at
+run time, since a Windows checkout cannot hold such a file.
+
+<!-- test: a-backslash-is-a-byte-of-a-name-on-linux-and-macos -->
+```maxon
+let baseName = "test_backslash_names_3f8a"
+
+function expect(label String, got String, windows String, other String)
+	#if os(Windows)
+		let wanted = windows.clone()
+	#else
+		let wanted = other.clone()
+	#endif
+	if got == wanted 'same'
+		print("{label}\n")
+	end 'same' else 'differs'
+		print("{label}: [{got}], not [{wanted}]\n")
+	end 'differs'
+end 'expect'
+
+function listed(dir FilePath) returns String
+	let entries = try Directory.list(dir) otherwise return "unlisted"
+	var names = StringArray.create(0)
+	for entry in entries 'eachEntry'
+		names.push(entry.filename())
+	end 'eachEntry'
+	names.sort()
+	return "[{names.joined(separator: " ")}]"
+end 'listed'
+
+function main() returns ExitCode
+	let base = try FilePath.from(baseName) otherwise return 1
+	_ = Directory.removeTree(base)
+	if not Directory.create(base) then return 2
+	let nested = try FilePath.from("{baseName}/x\\y/z") otherwise return 3
+	let made = Directory.create(nested)
+	expect("create", got: "{made}", windows: "true", other: "true")
+	expect("list", got: listed(base), windows: "[x]", other: "[x\\y]")
+	expect("list inside", got: listed(base.join("x\\y")), windows: "[z]", other: "[z]")
+	#if os(Windows)
+		if not Directory.create(base.join("a")) then return 4
+	#endif
+	let file = base.join("a\\b.txt")
+	try File.writeText(file, content: "hello") otherwise return 5
+	let content = try File.readText(file) otherwise "unread"
+	expect("read", got: content, windows: "hello", other: "hello")
+	let renamed = base.join("a\\c.txt")
+	try File.rename(file, to: renamed) otherwise return 6
+	expect("rename", got: "{listed(base)} {File.exists(file)} {File.exists(renamed)}", windows: "[a x] false true", other: "[a\\c.txt x\\y] false true")
+	try File.delete(renamed) otherwise return 7
+	try Directory.delete(nested) otherwise return 8
+	try Directory.delete(base.join("x\\y")) otherwise return 9
+	expect("delete", got: listed(base), windows: "[a x]", other: "[]")
+	if not Directory.removeTree(base).isEmpty() then return 10
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+create
+list
+list inside
+read
+rename
+delete
+```

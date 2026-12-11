@@ -1501,13 +1501,7 @@ end 'osRunCommandLine'
 
 	let listSeparatorByte = 0x3B
 
-	let portableSeparatorByte = 0x2F
-
 	let extensionDotByte = 0x2E
-
-	let driveColonByte = 0x3A
-
-	let driveSpecBytes = 2
 
 	// fullPathOf is a new zero-terminated UTF-8 full path of the zero-terminated UTF-16 path at an address, or 0 when Windows
 	// gives none.
@@ -1531,7 +1525,7 @@ end 'osRunCommandLine'
 		var at = 0 as Count
 		if directoryLength != 0 'directory'
 			copyBytes(directory, target: text, count: directoryLength)
-			at = storeNextByte(text, offset: directoryLength, value: backslashByte)
+			at = storeNextByte(text, offset: directoryLength, value: pathSeparator)
 		end 'directory'
 		if nameLength != 0 'name'
 			copyBytes(name, target: __Raw.wrappingAdd(text, right: at), count: nameLength)
@@ -1605,7 +1599,7 @@ end 'osRunCommandLine'
 		let subdirectoryLength = __Raw.stringLength(legacySystemSubdirectory)
 		let legacy = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(windowsLength, right: subdirectoryLength), right: 2))
 		copyBytes(windows, target: legacy, count: windowsLength)
-		var at = storeNextByte(legacy, offset: windowsLength, value: backslashByte)
+		var at = storeNextByte(legacy, offset: windowsLength, value: pathSeparator)
 		copyBytes(__Raw.stringBytes(legacySystemSubdirectory), target: __Raw.wrappingAdd(legacy, right: at), count: subdirectoryLength)
 		at = __Raw.wrappingAdd(at, right: subdirectoryLength)
 		__Raw.storeByte(legacy, offset: at, value: 0)
@@ -1641,14 +1635,12 @@ end 'osRunCommandLine'
 		for i in 0 upto length 'scan'
 			let byte = __Raw.loadByte(name, offset: i)
 			if byte == extensionDotByte then asGiven = true
-			if byte == backslashByte or byte == portableSeparatorByte 'separator'
+			if isPathSeparator(byte as Count) 'separator'
 				asGiven = false
 				carriesPath = true
 			end 'separator'
 		end 'scan'
-		if not carriesPath and length >= driveSpecBytes and __Raw.loadByte(name, offset: 1) == driveColonByte 'drive'
-			carriesPath = true
-		end 'drive'
+		if not carriesPath and startsWithDrive(name, length: length, at: 0) then carriesPath = true
 		var extensionsUnset = 0 as Count
 		let readExtensions = osEnvironmentVariable(extensionsVariable, errorAddress: __Raw.addressOf(extensionsUnset))
 		var extensions = __Raw.stringBytes(readExtensions)
@@ -1664,7 +1656,7 @@ end 'osRunCommandLine'
 		let executable = osExecutablePath(__Raw.addressOf(executableUnset))
 		if executableUnset == 0 'executable'
 			var directoryLength = __Raw.stringLength(executable)
-			while directoryLength != 0 and __Raw.loadByte(__Raw.stringBytes(executable), offset: __Raw.wrappingSub(directoryLength, right: 1)) != backslashByte 'trim'
+			while directoryLength != 0 and not isPathSeparator(__Raw.loadByte(__Raw.stringBytes(executable), offset: __Raw.wrappingSub(directoryLength, right: 1)) as Count) 'trim'
 				directoryLength = __Raw.wrappingSub(directoryLength, right: 1)
 			end 'trim'
 			if directoryLength > 1 'directory'
@@ -1886,7 +1878,7 @@ end 'osRunCommandLine'
 	// when there is none.
 	function resolveProgram(name Count, length Count) returns Count
 		for i in 0 upto length 'separator'
-			if __Raw.loadByte(name, offset: i) == slashByte then return cStringOfBytes(name, length: length)
+			if isPathSeparator(__Raw.loadByte(name, offset: i) as Count) then return cStringOfBytes(name, length: length)
 		end 'separator'
 		var unset = 0 as Count
 		let search = osEnvironmentVariable(searchPathVariable, errorAddress: __Raw.addressOf(unset))
