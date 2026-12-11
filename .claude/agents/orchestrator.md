@@ -246,10 +246,11 @@ the action; model-scoped windows (`weekly_scoped:<model>`) are listed in the out
 account. Nothing is tracked per worker or per model.
 
 - **`start 1`** — the account has no worker on a task, or the projection at the reset is at or under
-  the account's limit, or no burn rate is measured yet: assign a task to one of that account's idle or paused workers.
-  `budget` proposes one worker per wake, so the rate it measures keeps up with the change; ramp over
-  several wakes. When every session on the account is busy, start a cloud worker on it ("Starting a cloud
-  worker", above). Only an account with no session at all is a question to the user.
+  the account's limit, or no burn rate is measured yet. The action names the step: `assign <idle workers>`;
+  every session busy, a cloud worker started by you (your account) or by the `REQUEST` it names to a worker
+  there ("Starting a cloud worker", above); no session at all, a question to the user. Do the step it names
+  once a planned task is ready to assign. `budget` proposes one worker per wake, so the rate it measures keeps
+  up with the change; ramp over several wakes.
 - **`pause 1`** — the projection passes the limit, and a worker is on a task. Start
   no new worker and assign no new task on it; a worker already on a task finishes it and gets the next
   one, since the account keeps one working.

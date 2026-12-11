@@ -64,6 +64,19 @@ function paceAction(pace, working, spent) {
   return working === 0 || pace === PACE.start ? 'start 1' : `${PAUSE_ACTION} 1`;
 }
 
+// A `start` names who takes the task, so the step never rests on the orchestrator remembering it: an idle session there,
+// else a cloud worker, which bills the account of the app that starts it — the orchestrator's own app on its account, a
+// busy worker's app on any other.
+function startStep(acct, workers, orchestratorAccount) {
+  const idle = workers.filter(row => row.state !== STATE.working).map(row => row.id).sort();
+  if (idle.length > 0) return `assign ${idle.join(' or ')}`;
+  if (acct === orchestratorAccount) return 'every session is busy: start a cloud worker yourself (start_session, target cloud)';
+
+  const busy = workers.map(row => row.id).sort();
+  if (busy.length > 0) return `every session is busy: send ${busy[0]} a REQUEST to start a cloud worker on this account from its app`;
+  return 'no session runs on this account: ask the user to start one';
+}
+
 function slowest(paces) {
   return paces.includes(PACE.pause) ? PACE.pause : PACE.start;
 }
@@ -127,7 +140,8 @@ export function planBudget({ heartbeats, histories, usages, names, now }) {
       : windows.length === 0 ? 'hold (no open account-wide window)'
         : paceAction(slowest(windows.map(window => window.pace)), working, windows.some(window => window.used >= limit));
     const sampleAgeMinutes = sample ? Math.round(ageMinutes(sample.at)) : null;
-    const action = sample && !liveSample ? `${paced} (last sample ${sampleAgeMinutes} min old)` : paced;
+    const stepped = paced.startsWith(PACE.start) ? `${paced}: ${startStep(acct, workers, orchestratorAccount)}` : paced;
+    const action = sample && !liveSample ? `${stepped} (last sample ${sampleAgeMinutes} min old)` : stepped;
 
     plan.push({ account: acct, name: names.get(acct) ?? null, working, available, limit, pace: paced, action, hasLiveSample: Boolean(liveSample), sampleSource: liveSample?.source ?? null, sampleAgeMinutes, windows, scoped });
   }
