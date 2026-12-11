@@ -26,6 +26,16 @@ operation by row and arm. The arms (the script's docstring has the detail):
 | `S2`, `S1` | `G2` and `G1` over a textual copy of the library's `Map` with `Key` and `Value` written out |
 | `P` | `S2` whose insert rows make their map at its final size |
 | `K` | `S2` whose lookup row runs `get`'s probe in its own loop |
+| `R` | `S2` over the copy of `Map.maxon` at the git revision `--base` (default `origin/main`): `R` against `S2` is what the tree's `Map` changes |
+
+The growth arms (maxon-lang/maxon#636) are `S2` over a variant of the copy, each made by substitutions that fail unless they
+match as often as the variant expects. They split the cost of a move between a table and the next.
+
+| Arm | What it changes in `S2` |
+|---|---|
+| `H` | the insert rows hold every map they make until the clock is read: `C`'s control |
+| `C` | `H` whose map keeps each table it drains, so their drops (the walk and the free) are not timed; a new table then never reuses a drained one's memory |
+| `W` | each drained table is walked once more before its drop, clearing every slot: `W` - `S2` bounds the drop's walk from above |
 
 The copies cannot be ordinary programs: `Map` stores its groups in `__GroupMemory`, which only a source file of the library
 may name (E3185). So the script stages a copy of the compiler with copies of `stdlib/` and `runtime/` beside it, derives
@@ -33,5 +43,9 @@ each copy from that `stdlib/`'s `Map.maxon` by text substitution (failing if a g
 module of its own and builds the copies' arms with that compiler. The copies therefore always follow `Map`.
 
 ```
-python3 tools/scripts/bench-maparms.py [--rounds 5] [--repeats 5] [--tier aes] [--out-dir <dir>] [--json <file>]
+python3 tools/scripts/bench-maparms.py [--rounds 5] [--repeats 5] [--tier aes] [--arms G2,S2,...] [--base <rev>] [--out-dir <dir>]
+                                       [--json <file>]
 ```
+
+`--arms` names the kinds to build and run (every one by default); Go always runs. Every Maxon arm is built with `--hash-env`,
+so that `--tier` reaches it through `MAXON_HASH_TIER`.

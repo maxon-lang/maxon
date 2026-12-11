@@ -137,7 +137,8 @@ def log_rows(context, order, best, seen, maxon_runnables, note):
 def run_bench(args):
     tiers = parse_tiers(args.tiers)
     go_arms = [GO_ARM_OF_TIER[tier] for tier in tiers]
-    built = bench_common.build_programs(SPEC, args, reserved_labels=[GO_ARM_NAME, GO_SOFTWARE_ARM_NAME], variant_tags=GO_VARIANT_TAGS)
+    built = bench_common.build_programs(SPEC, args, reserved_labels=[GO_ARM_NAME, GO_SOFTWARE_ARM_NAME], variant_tags=GO_VARIANT_TAGS,
+                                        maxon_args=(bench_common.HASH_ENV_FLAG,))
     context = bench_common.run_context(bench_common.host_description(), built, args)
     bench_common.print_run_header(SPEC, context, args, built, details=[f"tiers {TIER_SEPARATOR.join(tiers)}"])
 

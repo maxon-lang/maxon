@@ -30,6 +30,9 @@ SLOT_LABEL = "slot"
 # Every Maxon arm is built with the leak check, so a run that ends with a box, a behaviour or a green thread live exits
 # with the compiler's leakExitCode, read from its own table so that no harness spells it.
 LEAK_CHECK_FLAG = "--count-allocations"
+# A program reads MAXON_HASH_SEED and MAXON_HASH_TIER only when it is built with this flag: a harness that forces a tier through
+# the environment builds its arms with it.
+HASH_ENV_FLAG = "--hash-env"
 ABI_TABLE = os.path.join(REPO, "maxon-bin", "backend", "abi.tsv")
 
 
