@@ -170,7 +170,9 @@ for all of its open documents.
 - A document is rooted at the nearest directory above it, stopping at the workspace folder that holds it, that is a library tier
   (the `runtime/` or `stdlib/` of a checkout of the compiler, which are read as `maxon check` reads them) or that holds a `.maxproj`
   file. A client that names no folder gets the climb to the volume root; a folder added or removed with
-  `workspace/didChangeWorkspaceFolders` changes where the climb stops, and the projects held are checked again.
+  `workspace/didChangeWorkspaceFolders` changes where the climb stops, and the projects held are checked again. The climb reads the
+  directories through the session's record of the disk (below), once in each change or request for every open document, so a
+  `.maxproj` made or removed above an open document places it again at the next change or request.
 - A file, a folder and a project reached by two spellings (through a symbolic link or a junction) are one place, as they are to
   `maxon build`. A workspace folder opened under two spellings stays open until the last of them is removed, and a change of folders
   drops only the projects whose root lies in no folder still open. A project is held once for its root, under the spelling it was

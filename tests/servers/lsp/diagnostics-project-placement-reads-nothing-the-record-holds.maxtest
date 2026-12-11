@@ -1,0 +1,81 @@
+let RecordedPlacementDirName = "diagnostics-project-recorded-placement"
+
+let RecordedNoteDirName = "diagnostics-project-recorded-untrusted-note"
+
+let RecordedGatesDirName = "diagnostics-project-recorded-gates"
+
+let RecordedDocumentFileName = "main.maxon"
+
+let RecordedDocumentSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let RecordedProjectFileName = "app.maxproj"
+
+// A project file that declares a target, which an untrusted workspace never runs and notes so on the file.
+let RecordedProjectFileSource = "export function build() returns ExitCode\n\tBuild.build(\".\")\n\treturn 0\nend 'build'\n"
+
+let RecordedSecondVersion = 2
+
+test 'project diagnostics: with the reads of a settled project held, a change and a request are answered from the record'
+	let root = harness.freshOutsideCheckoutDir(RecordedPlacementDirName)
+	harness.writeCorpusFile(root, fileName: RecordedDocumentFileName, content: RecordedDocumentSource)
+	settledStaging()
+	let gate = WorkGate.openOnReadsOf(RecordedPlacementDirName, gatesDirName: RecordedGatesDirName)
+	var client = LspClient.start(environment: gate.environment())
+	if let listed = try listedPastTheReadGate(client, root: root, gate: gate) 'answered'
+		client.release()
+		gate.discard()
+		harness.discardStagedDir(root)
+		let placed = try soleProject(listed, note: "the one document lies in the workspace folder, which holds no project file.")
+		try Expect.isTrue(placed.isSingleFile, message: "the document is a program of its own, but it was answered as part of {placed.rootPath}")
+	end 'answered' else (e) 'failed'
+		gate.discard()
+		abandonedStagedSession(client, staged: root, failure: e, doing: "the session read the settled project again, which its record of the disk holds, so the gate on the project's reads held a change or a request")
+	end 'failed'
+end 'project diagnostics: with the reads of a settled project held, a change and a request are answered from the record'
+
+test 'project diagnostics: with the reads of a settled project held, an untrusted project file is still noted'
+	let root = harness.freshOutsideCheckoutDir(RecordedNoteDirName)
+	harness.writeCorpusFile(root, fileName: RecordedProjectFileName, content: RecordedProjectFileSource)
+	harness.writeCorpusFile(root, fileName: RecordedDocumentFileName, content: RecordedDocumentSource)
+	settledStaging()
+	let gate = WorkGate.openOnReadsOf(RecordedNoteDirName, gatesDirName: RecordedGatesDirName)
+	var client = LspClient.start(environment: gate.environment())
+	if let items = try notedPastTheReadGate(client, root: root, gate: gate) 'answered'
+		client.release()
+		gate.discard()
+		harness.discardStagedDir(root)
+		expectOneInformationNote(items)
+	end 'answered' else (e) 'failed'
+		gate.discard()
+		abandonedStagedSession(client, staged: root, failure: e, doing: "the session read the project file again to note it, though its text is the open document's, so the gate on the project's reads held the note")
+	end 'failed'
+end 'project diagnostics: with the reads of a settled project held, an untrusted project file is still noted'
+
+// listedPastTheReadGate opens the document and takes its check's publish, closes the gate on the project's reads, then changes
+// the document, takes that check's publish and lists the projects.
+function listedPastTheReadGate(mutates client LspClient, root FilePath, gate WorkGate) returns ListProjectsResult throws LspClientError
+	let uri = fileUriOf(root.join(RecordedDocumentFileName))
+	try client.openedAtRoot(root, uri: uri, content: RecordedDocumentSource)
+	_ = try client.awaitProjectCheckPublish(uri)
+	gate.close()
+	try client.changeDocument(uri, content: RecordedDocumentSource, version: RecordedSecondVersion)
+	_ = try client.awaitProjectCheckPublish(uri)
+	let listed = try client.listProjects()
+	gate.open()
+	return listed
+end 'listedPastTheReadGate'
+
+// notedPastTheReadGate opens the project file in an untrusted session and takes its publish, closes the gate on the project's
+// reads, then changes the project file's document and gives what that check published.
+function notedPastTheReadGate(mutates client LspClient, root FilePath, gate WorkGate) returns PublishedDiagnosticArray throws LspClientError
+	let uri = fileUriOf(root.join(RecordedProjectFileName))
+	_ = try client.initializeAtRootWithTrust(root, trusted: false)
+	try client.initialized()
+	try client.openDocument(uri, content: RecordedProjectFileSource)
+	_ = try client.awaitPublishedDiagnostics(uri)
+	gate.close()
+	try client.changeDocument(uri, content: RecordedProjectFileSource, version: RecordedSecondVersion)
+	let published = try client.awaitPublishedDiagnostics(uri)
+	gate.open()
+	return published.items
+end 'notedPastTheReadGate'

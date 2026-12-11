@@ -1,0 +1,77 @@
+let PlacedAgainMadeDirName = "project-roots-placed-again-made"
+
+let PlacedAgainRemovedDirName = "project-roots-placed-again-removed"
+
+let PlacedAgainSourceDirName = "src"
+
+let PlacedAgainDocumentFileName = "main.maxon"
+
+let PlacedAgainProjectFileName = "app.maxproj"
+
+// A project file that declares no target, which places a document below it in its directory's project without a run.
+let PlacedAgainProjectFileSource = ""
+
+let PlacedAgainDocumentSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// SettledStagingMs is how long a case waits after staging for its files to be older than the 2 s within which the server's
+// record of the disk keeps nothing it reads, so that the first request records the directories its climb lists.
+let SettledStagingMs = 2500 as Milliseconds
+
+test 'project roots: a project file made above an open document places it in its directory at the next request'
+	let root = harness.freshOutsideCheckoutDir(PlacedAgainMadeDirName)
+	let sources = createdStagingDirectory(PlacedAgainSourceDirName, under: root)
+	harness.writeCorpusFile(sources, fileName: PlacedAgainDocumentFileName, content: PlacedAgainDocumentSource)
+	settledStaging()
+	var client = LspClient.start()
+	if let listed = try listedAcrossAProjectFile(client, root: root, sources: sources, made: true) 'answered'
+		client.release()
+		let (before, after) = listed
+		harness.discardStagedDir(root)
+		let alone = try soleProject(before, note: "the one document sits in `{PlacedAgainSourceDirName}/` with no project file above it in the workspace folder.")
+		try Expect.isTrue(alone.isSingleFile, message: "with no project file above it the document is a program of its own, but it was answered as part of {alone.rootPath}")
+		let placed = try soleProject(after, note: "`{PlacedAgainProjectFileName}` was made in the workspace folder above the open document.")
+		try requireProjectRootedAtADirectory(placed, expectedTail: PlacedAgainMadeDirName, note: "the project file made above the document places it in the project file's directory at the next request, which reads the directory again since its stamp changed.")
+	end 'answered' else (e) 'failed'
+		abandonedStagedSession(client, staged: root, failure: e, doing: "the session did not list the document's project across the project file being made")
+	end 'failed'
+end 'project roots: a project file made above an open document places it in its directory at the next request'
+
+test 'project roots: a project file removed above an open document places it back alone at the next request'
+	let root = harness.freshOutsideCheckoutDir(PlacedAgainRemovedDirName)
+	harness.writeCorpusFile(root, fileName: PlacedAgainProjectFileName, content: PlacedAgainProjectFileSource)
+	let sources = createdStagingDirectory(PlacedAgainSourceDirName, under: root)
+	harness.writeCorpusFile(sources, fileName: PlacedAgainDocumentFileName, content: PlacedAgainDocumentSource)
+	settledStaging()
+	var client = LspClient.start()
+	if let listed = try listedAcrossAProjectFile(client, root: root, sources: sources, made: false) 'answered'
+		client.release()
+		let (before, after) = listed
+		harness.discardStagedDir(root)
+		let placed = try soleProject(before, note: "`{PlacedAgainProjectFileName}` lies in the workspace folder above the open document.")
+		try requireProjectRootedAtADirectory(placed, expectedTail: PlacedAgainRemovedDirName, note: "the project file above the document places it in the project file's directory.")
+		let alone = try soleProject(after, note: "`{PlacedAgainProjectFileName}` was removed from above the open document.")
+		try Expect.isTrue(alone.isSingleFile, message: "with the project file above it removed the document is a program of its own at the next request, but it was answered as part of {alone.rootPath}")
+	end 'answered' else (e) 'failed'
+		abandonedStagedSession(client, staged: root, failure: e, doing: "the session did not list the document's project across the project file being removed")
+	end 'failed'
+end 'project roots: a project file removed above an open document places it back alone at the next request'
+
+// settledStaging waits until what the case staged is older than the cutoff of the server's record of the disk.
+function settledStaging()
+	sleep(SettledStagingMs)
+end 'settledStaging'
+
+// listedAcrossAProjectFile opens the document, lists the projects, makes the project file in root where made and removes it
+// otherwise, and lists the projects again.
+function listedAcrossAProjectFile(mutates client LspClient, root FilePath, sources FilePath, made bool) returns (ListProjectsResult, ListProjectsResult) throws LspClientError
+	let uri = fileUriOf(sources.join(PlacedAgainDocumentFileName))
+	try client.openedAtRoot(root, uri: uri, content: PlacedAgainDocumentSource)
+	let before = try client.listProjects()
+	if made 'made'
+		harness.writeCorpusFile(root, fileName: PlacedAgainProjectFileName, content: PlacedAgainProjectFileSource)
+	end 'made' else 'removed'
+		try File.delete(root.join(PlacedAgainProjectFileName)) otherwise panic("the test could not run: could not delete {PlacedAgainProjectFileName}")
+	end 'removed'
+	let after = try client.listProjects()
+	return (before, after)
+end 'listedAcrossAProjectFile'

@@ -32,3 +32,55 @@ test 'the record reads a place once in an event, and again in the next'
 	if sameEvent then panic("a second question of one event read the file again, where the event's first reading stands")
 	if not nextEvent then panic("a question of the next event did not read the changed file again")
 end 'the record reads a place once in an event, and again in the next'
+
+let LibraryDocumentUri = "library"
+
+let CompilerDocumentUri = "compiler"
+
+let ProgramDocumentUri = "program"
+
+// climbsIn are the placed climbs, in event, of a document of the library, one of the compiler and one beside them in the
+// directory at base.
+function climbsIn(records DiskRecords.handle, base FilePath, event Count) returns Climbs
+	var asked = ClimbsAsked.create(0)
+	asked.push(ClimbAsked.make(LibraryDocumentUri, path: base.join(project.libraryDirName).join("a.maxon").toString()))
+	asked.push(ClimbAsked.make(CompilerDocumentUri, path: base.join(project.compilerDirName).join("b.maxon").toString()))
+	asked.push(ClimbAsked.make(ProgramDocumentUri, path: base.join("c.maxon").toString()))
+	return await (try records.climbs(asked, folders: Folders.create(0), event: event) otherwise panic("the record of the disk ended before its question"))
+end 'climbsIn'
+
+// tiersOf is whether each document climbsIn asks for is parsed in the library tier: the library's, the compiler's, the other's.
+function tiersOf(climbs Climbs) returns String
+	return "{tierOf(climbs, uri: LibraryDocumentUri)} {tierOf(climbs, uri: CompilerDocumentUri)} {tierOf(climbs, uri: ProgramDocumentUri)}"
+end 'tiersOf'
+
+function tierOf(climbs Climbs, uri String) returns bool
+	return match consumes climbIn(climbs, uri: uri) 'placed'
+		some(placed) gives placed.libraryTier
+		none panic("the record's service climbed no document of {uri}")
+	end 'placed'
+end 'tierOf'
+
+function madeDirectory(dir FilePath)
+	if not Directory.create(dir) then panic("the directory {dir} cannot be made")
+end 'madeDirectory'
+
+test 'the parse tier of a document is read once in an event, and again in the next'
+	let base = try FilePath.from(ast.temporaryPath("lsp-{Process.id()}-tiers")) otherwise panic("the scratch path is not a path")
+	_ = Directory.removeTree(base)
+	madeDirectory(base)
+	madeDirectory(base.join(project.runtimeDirName))
+	madeDirectory(base.join(project.libraryDirName))
+	madeDirectory(base.join(project.compilerDirName))
+	let records = spawn DiskRecords.create(project.WorkGates.none())
+	let checkout = tiersOf(climbsIn(records.handle, base: base, event: 1))
+	_ = Directory.removeTree(base.join(project.runtimeDirName))
+	let sameEvent = tiersOf(climbsIn(records.handle, base: base, event: 1))
+	let nextEvent = tiersOf(climbsIn(records.handle, base: base, event: 2))
+	records.handle.shutdown()
+	records.wait()
+	_ = Directory.removeTree(base)
+	if checkout != "true true false" then panic("the tiers of a checkout's documents are {checkout}")
+	if sameEvent != checkout then panic("a second question of one event read the checkout again: {sameEvent}")
+	if nextEvent != "false false false" then panic("the next event did not see the checkout gone: {nextEvent}")
+end 'the parse tier of a document is read once in an event, and again in the next'

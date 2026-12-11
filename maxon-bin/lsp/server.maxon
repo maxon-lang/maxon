@@ -488,9 +488,12 @@ export type Session
 	var records as DiskRecords.handle
 	// eventNumber is the number of the event the session takes, by which the record reads each stamp once in an event.
 	var eventNumber as Count
+	// climbs are the placed climbs of the open documents that the event read (placedClimbAt); a change of the folders, which cap
+	// them, empties them.
+	var climbs as Climbs
 
 	static function make(consumes compiler Compiler, consumes capabilities String, records DiskRecords.handle) returns Session
-		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted, places: project.Places.new(), records: records.clone(), eventNumber: 0}
+		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted, places: project.Places.new(), records: records.clone(), eventNumber: 0, climbs: Climbs.create(0)}
 	end 'make'
 
 	function newIdent(mutates self) returns ProjectIdent
@@ -500,9 +503,50 @@ export type Session
 	end 'newIdent'
 
 	function placementAt(mutates self, i Count) returns Placement
+		let climb = self.climbAt(i)
 		if i >= documents.count() then panic("Session.placementAt: no document is at the place")
-		return placementOf(documents.get(i), folders: folders, files: projectFiles, trusted: trusted, places: places)
+		return placementOf(documents.get(i), climb: climb, files: projectFiles, trusted: trusted, places: places)
 	end 'placementAt'
+
+	function climbAt(mutates self, i Count) returns Climb
+		return match consumes self.placedClimbAt(i) 'placed'
+			some(placed) gives placed.climb.clone()
+			none gives Climb.unrooted
+		end 'placed'
+	end 'climbAt'
+
+	// libraryTierAt is whether the document at i is parsed in the library tier, which only a file document can be.
+	function libraryTierAt(mutates self, i Count) returns bool
+		return match consumes self.placedClimbAt(i) 'placed'
+			some(placed) gives placed.libraryTier
+			none gives false
+		end 'placed'
+	end 'libraryTierAt'
+
+	// placedClimbAt is the placed climb of the document at i, which a document that is no file has none of. The record's service
+	// climbs every open file document the event has not climbed yet, in one question, so that no stat or listing runs on the
+	// session's strand.
+	function placedClimbAt(mutates self, i Count) returns Option with PlacedClimb
+		if i >= documents.count() then panic("Session.placedClimbAt: no document is at the place")
+		if not documents.get(i).isFile then return Option.none
+		let uri = documents.get(i).uri.clone()
+		let held = climbIn(climbs, uri: uri)
+		if held.isSome() then return held
+		var asked = ClimbsAsked.create(0)
+		for document in documents 'documents'
+			if document.isFile and not climbIn(climbs, uri: document.uri).isSome() then asked.push(ClimbAsked.make(document.uri.clone(), path: document.path.clone()))
+		end 'documents'
+		let found = await (try records.climbs(asked, folders: folders.clone(), event: eventNumber) otherwise panic("Session.placedClimbAt: the record of the disk ended before its question"))
+		climbs.append(found)
+		let climbed = climbIn(climbs, uri: uri)
+		if not climbed.isSome() then panic("Session.placedClimbAt: the record's service climbed no document of the uri")
+		return climbed
+	end 'placedClimbAt'
+
+	// rosterOf is the roster of the project file at path (projectfile.rosterOf), of the text held where one is.
+	function rosterOf(mutates self, path String, consumes held Option with String) returns projectfile.Roster
+		return await (try records.roster(path.clone(), held: held, event: eventNumber) otherwise panic("Session.rosterOf: the record of the disk ended before its question"))
+	end 'rosterOf'
 
 	// isInAt is whether the document at i is checked in the project of root.
 	function isInAt(mutates self, i Count, root ProjectRoot) returns bool
@@ -517,7 +561,7 @@ export type Session
 		if not trusted then return
 		if i >= documents.count() then panic("Session.ensureRunOf: no document is at the place")
 		if not documents.get(i).isFile then return
-		match consumes climbOf(documents.get(i), folders: folders, places: places) 'climb'
+		match consumes self.climbAt(i) 'climb'
 			projectFile(_, path) then self.ensureRun(path)
 			tier or
 			unrooted then return
@@ -541,7 +585,8 @@ export type Session
 		// Two runs of one project file would compile its runner to one path, which the first one's program holds.
 		if projectFiles.get(at).run.isSome() then panic("Session.startRun: a project file runs once at a time")
 		let path = projectFiles.get(at).path.clone()
-		let roster = projectfile.rosterOf(path)
+		let roster = self.rosterOf(path, held: Option.none)
+		if at >= projectFiles.count() then panic("Session.startRun: a roster's read dropped a project file")
 		// The roster is held before the check, so that a first run's project file is not published until the run settles
 		// (awaitsRun).
 		projectFiles.get(at).roster = roster.clone()
@@ -653,7 +698,7 @@ export type Session
 	function liesUnder(mutates self, i Count, projectFile String) returns bool
 		if i >= documents.count() then panic("Session.liesUnder: no document is at the place")
 		if not documents.get(i).isFile then return false
-		return match consumes climbOf(documents.get(i), folders: folders, places: places) 'climb'
+		return match consumes self.climbAt(i) 'climb'
 			projectFile(_, found) gives places.samePlace(found, b: projectFile)
 			tier or
 			unrooted gives false
@@ -691,7 +736,8 @@ export type Session
 
 	// publishRunsAlone publishes, on the project file at path, which no check ran on, what the server's runs of it found.
 	function publishRunsAlone(mutates self, path String)
-		let text = match consumes project.readTextFile(path) 'read'
+		let asked = try records.text(path.clone(), event: eventNumber) otherwise panic("Session.publishRunsAlone: the record of the disk ended before its question")
+		let text = match consumes await asked 'read'
 			some(read) gives read
 			none gives ""
 		end 'read'
@@ -736,9 +782,10 @@ export type Session
 	end 'findingsFor'
 
 	// addRunFindings adds, on the project file document, the refusals of the server's runs of it, or, where the workspace is
-	// untrusted, the note that its source list waits for trust.
+	// untrusted, the note that its source list waits for trust, which the targets of the document's text decide: the note is
+	// placed in that text.
 	function addRunFindings(mutates self, mutates findings Findings, document Document)
-		let untrustedRunner = not trusted and runsTargets(projectfile.rosterOf(document.path))
+		let untrustedRunner = not trusted and runsTargets(self.rosterOf(document.path, held: Option.some(document.text.clone())))
 		let refusals = self.refusalsOf(document.path) if trusted else PlacedRefusals.create(0)
 		addProjectFileFindings(findings, refusals: refusals, untrustedRunner: untrustedRunner, document: document, places: places)
 	end 'addRunFindings'
@@ -832,6 +879,7 @@ export type Session
 		let pending = try events.remove(at) otherwise panic("Session.takeEvent: an event past the session's")
 		let taken = await pending
 		places = project.Places.new()
+		climbs = Climbs.create(0)
 		eventNumber = table.successor(eventNumber)
 		return taken
 	end 'takeEvent'
@@ -1421,6 +1469,7 @@ function answerInitialize(mutates session Session, call jsonrpc.Call) returns js
 		end 'folder'
 	end 'folders'
 	session.folders = folders
+	session.climbs = Climbs.create(0)
 	session.trusted = isTrusted(call.doc)
 	var doc = JsonDoc.create()
 	let parsed = try Json.parse(session.capabilities) otherwise panic("Session: the capabilities are the registry's own JSON")
@@ -1495,6 +1544,7 @@ function noticeFoldersChanged(mutates session Session, call jsonrpc.Call)
 			none then continue 'added'
 		end 'folder'
 	end 'added'
+	session.climbs = Climbs.create(0)
 	// A project whose root no held folder holds is dropped, not built again: a document's next change builds the project it
 	// now belongs to.
 	session.dropOutsideFolders()

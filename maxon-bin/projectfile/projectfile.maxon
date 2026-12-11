@@ -32,9 +32,9 @@ union DriverFileSearch
 end 'DriverFileSearch'
 
 // driverFileSearchIn is what the directory dir holds of the files that end in extension.
-function driverFileSearchIn(dir String, extension String) returns DriverFileSearch
-	if not project.isDirectoryPath(dir) then return DriverFileSearch.unlisted(dir.clone())
-	let found = project.filesEndingIn(dir, suffix: extension)
+function driverFileSearchIn(dir String, extension String, mutates walk project.Walk) returns DriverFileSearch
+	if not walk.isDirectory(dir) then return DriverFileSearch.unlisted(dir.clone())
+	let found = project.filesEndingIn(dir, suffix: extension, walk: walk)
 	let first = try found.first() otherwise return DriverFileSearch.none
 	if found.count() == 1 then return DriverFileSearch.found(first.clone())
 	let second = try found.get(1) otherwise panic("manifest: a list of two driver files has no second")
@@ -110,21 +110,26 @@ end 'Roster'
 
 // rosterIn is the roster of the file ending in extension that dir holds, which maxon refuses when the directory holds two.
 export function rosterIn(dir String, extension String) returns Roster
-	return match consumes driverFileSearchIn(dir, extension: extension) 'search'
+	var walk = project.Walk.new()
+	return match consumes driverFileSearchIn(dir, extension: extension, walk: walk) 'search'
 		none gives Roster.noProjectFile
-		found(path) gives rosterOf(path)
+		found(path) gives rosterOf(path, held: Option.none, walk: walk)
 		several(first, second) gives Roster.refused(Refusal.saying("error: {first} and {second} are both in one directory, which holds one {extension} file at most. Merge them into one, or move one into a directory of its own\n"))
 		unlisted(path) gives Roster.refused(Refusal.saying("error: directory not found: {path}\n"))
 	end 'search'
 end 'rosterIn'
 
-// rosterOf is the targets that the project file at path declares, in their order, read off its tokens. A file that cannot be
-// read is refused as the compile refuses a source it cannot read, and one below another project is refused before anything of
-// it runs, whichever command or session reads it.
-export function rosterOf(path String) returns Roster
+// rosterOf is the targets that the project file at path declares, in their order, read off its tokens: of its text held where
+// one is, and of the file read through walk otherwise. A file that cannot be read is refused as the compile refuses a source it
+// cannot read, and one below another project is refused before anything of it runs, whichever command or session reads it.
+export function rosterOf(path String, consumes held Option with String, mutates walk project.Walk) returns Roster
 	var errs = diag.ErrorList.create(0)
-	if project.reportNestedBelow(path, dir: project.parentDir(path), errs: errs) then return Roster.refused(Refusal.coded(errs, text: ""))
-	match consumes project.readTextFile(path) 'read'
+	if project.reportNestedBelow(path, dir: project.parentDir(path), walk: walk, errs: errs) then return Roster.refused(Refusal.coded(errs, text: ""))
+	let read = match consumes held 'held'
+		some(text) gives Option.some(text)
+		none gives walk.text(path)
+	end 'held'
+	match consumes read 'read'
 		some(text) then return rosterOfText(text, path: path)
 		none then break
 	end 'read'

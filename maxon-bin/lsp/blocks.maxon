@@ -63,15 +63,15 @@ type FileTree
 	end 'byteOf'
 end 'FileTree'
 
-// blocksOf are the blocks of the document as a parse of its current text holds them, declarations and statements. It reads
-// no snapshot, so a request that asks for them never waits for a check.
-export function blocksOf(document Document) returns Blocks
+// blocksOf are the blocks of the document as a parse of its current text holds them, declarations and statements, in the library
+// tier where libraryTier (Session.libraryTierAt). It reads no snapshot, so a request that asks for them never waits for a check.
+export function blocksOf(document Document, libraryTier bool) returns Blocks
 	var blocks = Blocks.create(0)
 	var files = ast.StringList.create(0)
 	files.push(document.path.clone())
 	var texts = ast.StringList.create(0)
 	texts.push(document.text.clone())
-	let parsed = syntax.parseModuleFiles(BufferModule, path: document.path.clone(), filePaths: files, fileTexts: texts, target: ast.Target.host(), debugStream: false, libraryTier: parsedInLibraryTier(document), recovers: true, minted: ast.StringList.create(0))
+	let parsed = syntax.parseModuleFiles(BufferModule, path: document.path.clone(), filePaths: files, fileTexts: texts, target: ast.Target.host(), debugStream: false, libraryTier: libraryTier, recovers: true, minted: ast.StringList.create(0))
 	match parsed 'parsed'
 		ok(module) then addBlocks(module, into: blocks)
 		recovered(module, _) then addBlocks(module, into: blocks)
@@ -88,23 +88,6 @@ function addBlocks(module ast.ParsedModule, mutates into Blocks)
 	addDeclarationBlocks(module.tree, decls: module.decls, span: span, into: into)
 	addStatementBlocks(module.tree, span: span, into: into)
 end 'addBlocks'
-
-// parsedInLibraryTier is whether the document is a file of a checkout's runtime, standard library or compiler, which its
-// project parses in the library tier, where a declaration may take the names reserved for the tier.
-function parsedInLibraryTier(document Document) returns bool
-	if not document.isFile then return false
-	var dir = project.parentDir(document.path)
-	while not isLibraryTier(dir) and not isCompilerTier(dir) 'climb'
-		let above = project.parentDir(dir)
-		if above == dir or above == "" or above == "." then return false
-		dir = above
-	end 'climb'
-	return true
-end 'parsedInLibraryTier'
-
-function isCompilerTier(dir String) returns bool
-	return project.lastComponent(dir) == project.compilerDirName and project.isCheckoutDirectory(project.parentDir(dir))
-end 'isCompilerTier'
 
 function addDeclarationBlocks(tree ast.Tree, decls ast.DeclList, span FileTree, mutates into Blocks)
 	for decl in decls 'decls'
