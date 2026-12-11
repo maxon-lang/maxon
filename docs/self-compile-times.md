@@ -805,6 +805,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-10 | c881ca14 | project, lsp: one disk record; the store's reads go through it | 235221 | 3012 | 3008 | 2990 | 10578084 | 985.7 | 1019.0 | desky x64-windows |  | 1929 |
 | 2026-12-10 | 0e8550e6 | lsp, project: placement and rosters read the disk through the record | 235400 | 3061 | 3020 | 2975 | 10585444 | 991.9 | 1023.3 | desky x64-windows |  | 1915 |
 | 2026-12-10 | c656aed9 | tests: a kept answer's allocations are counted with no arm between answers, and a re-armed readable's on their own | 235422 | 2059 | 2050 | 2043 | 10399720 | 973.7 | — | joyces-macbook-pro.local arm64-macos | C2 +3.4% | 1233 |
+| 2026-12-10 | baf1aee2 | lsp, project: a project file's inputs come from the disk record | 235379 | 3123 | 3254 | 3074 | 10588772 | 987.9 | 1021.0 | desky x64-windows |  | 1948 |
 | 2026-12-11 | a5f61416 | opt: trip counts relative to a start, and the copies of a counted loop keep no test | 234467 | 5171 | 5115 | 4965 | 10538556 | 933.1 | — | vm x64-linux | C2 +4.6%, ms per 1000 lines +3.6%, Cached +12.1% | 2922 |
 | 2026-12-11 | 1ab6b238 | test: a timed-out run reports what the program wrote until it was ended | 234557 | 5002 | 5038 | 4761 | 10540732 | 929.4 | — | vm x64-linux |  | 2553 |
 | 2026-12-11 | b66b825d | runtime: a cgroup limit number that an int64 does not hold is refused as Go refuses it | 234557 | 5065 | 5050 | 5137 | 10540860 | 942.6 | — | vm x64-linux | C2 +7.2%, ms per 1000 lines +6.9%, Cached +3.4% | 2743 |
