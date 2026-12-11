@@ -117,7 +117,8 @@ on the other account. Your fleet id is `orchestrator`.
   it: `message` (an unread message, with its id and body), or, new since it started, `main-red` (main's
   last decided CI verdict, the commit status `ci/main-verdict`, is red), `silent` (the heartbeat of a session holding a task is over 60 minutes old), `budget` (an
   account's action changed to `start` or `stop`; a change to `pause` asks nothing of you and
-  wakes no one), `unprioritized` (an open Roadmap issue without a priority), `release` (a
+  wakes no one), `unprioritized` (an open Roadmap issue without a priority), `stale-claim` (an open
+  Roadmap issue In progress that no open fleet task names as `maxon#<n>`), `release` (a
   parked task with nothing open left to wait on) and `metrics` (the self-compile table, per Host cell:
   against the median of that host's five rows before, C2 ms or C2 ms per 1000 lines more than 3% over
   on the last two landings, or peak MB more than 5% over on the last landing; the median of the last
@@ -176,9 +177,12 @@ owner you have already sent a `PING`:
 5. `unprioritized`: an open Roadmap issue without a priority, including bugs the project added by itself
    and issues others filed (`node .claude/roadmap/unprioritized.mjs` lists them all). Give each one a
    priority now (`status.mjs <n> Ready <P>`). The fleet panel's Roadmap card shows the same count.
-6. `release`: a task parked behind others (`fleet.mjs waiting` lists them all) has nothing open left to
+6. `stale-claim`: an issue left In progress after its fleet task closed, usually one that stays open for
+   later work. Unless a class session of the maintainer holds it, unassign it and set it back to `Ready`
+   (`status.mjs <n> Ready`). A task you open names its issues as `maxon#<n>`, or this check flags them.
+7. `release`: a task parked behind others (`fleet.mjs waiting` lists them all) has nothing open left to
    wait on: run `fleet.mjs release --task <the last one that closed>`, or tell its owner yourself.
-7. Start the `wake` again.
+8. Start the `wake` again.
 
 **A parked task records what it waits on.** When you hold a task behind other tasks (a landing order,
 an area another task holds, a ruling's dependency), put `Waits on: #<task>, #<task>` as the first line of

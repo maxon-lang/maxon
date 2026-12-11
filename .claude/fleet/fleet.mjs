@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { homedir, hostname } from 'node:os';
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { unprioritizedIssues } from '../roadmap/unprioritized.mjs';
+import { inProgressIssues, unprioritizedIssues } from '../roadmap/items.mjs';
 import { REPEAT, GhError, gh, api, runGh, ghOutcome, sleep } from '../lib/gh.mjs';
 import { LIVE_HEARTBEAT_MINUTES, SCOPE_SEPARATOR, PAUSE_ACTION, STOP_ACTION, PACE, STATE, POLL_INTERVAL_MINUTES, planBudget } from './budget.mjs';
 
@@ -22,6 +22,8 @@ const ACCOUNT_NAME_WIDTH = 12;
 const STATES = Object.values(STATE);
 const LIVENESS = { waiting: 'waiting', live: 'live', stale: 'stale', silent: 'silent' };
 const LABELS = { mailbox: 'mailbox', task: 'task', fleet: 'fleet' };
+// A fleet task names the public issues it works on as maxon#<n>, in its title or body.
+const PUBLIC_ISSUE_REFERENCE = /maxon#(\d+)/g;
 const FLEET_ISSUE_TITLE = 'fleet';
 const USAGE_FILE = 'plan-usage.json';
 const READ_REACTION = '+1';
@@ -1260,6 +1262,16 @@ const WAKE_CHECKS = [
   {
     name: 'unprioritized',
     findings: () => unprioritizedIssues().map(issue => ({ key: String(issue.number), line: `#${issue.number} ${issue.title}` })),
+  },
+  {
+    name: 'stale-claim',
+    findings: () => {
+      const named = new Set(openIssues(LABELS.task)
+        .flatMap(task => [...`${task.title}\n${task.body ?? ''}`.matchAll(PUBLIC_ISSUE_REFERENCE)].map(match => match[1])));
+      return inProgressIssues()
+        .filter(issue => !named.has(String(issue.number)))
+        .map(issue => ({ key: String(issue.number), line: `#${issue.number} is In progress but no open fleet task names it: ${issue.title}` }));
+    },
   },
   {
     name: 'release',
