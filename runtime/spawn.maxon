@@ -72,6 +72,9 @@ let resultTimedOut = 2 as Count
 
 let resultTreeNotEnded = 3 as Count
 
+// A child whose status went to another process (runStatusLost): a Linux run whose reaper ended before it relayed it.
+let resultReapedElsewhere = 4 as Count
+
 // A word that names no live child or result, which every row that answers a word answers.
 let noHandle = 0xFFFFFFFFFFFFFFFF as Count
 
@@ -107,6 +110,16 @@ let failureStepProgram = 0 as Count
 let failureStepStream = 1 as Count
 
 let failureStepDirectory = 2 as Count
+
+// The step of a Linux run's reaper, the program's own image executed again (selfImagePath), whose failure names that path and
+// is never a program that was not found.
+let failureStepReaper = 3 as Count
+
+// selfImagePath is the program's own image, which the kernel keeps for the life of the process however its file is renamed or
+// replaced: a Linux run's reaper is executed from it.
+let selfImagePath = "/proc/self/exe"
+
+let reaperFailureSeparator = ": "
 
 // The Win32 codes of the failures the contract has no system call for: a spawn it does not serve (ERROR_NOT_SUPPORTED), one whose
 // words are malformed (ERROR_INVALID_PARAMETER), one it could not set up (ERROR_GEN_FAILURE) and a word that names no child
@@ -796,7 +809,10 @@ function subprocessWaitCollect(handle Count, ms Count) returns Count
 		if wordAt(wait, offset: waitSurvivedOffset) != 0 then lateKind = resultTreeNotEnded
 		__Raw.storeWord(result, offset: resultStatusKindOffset, value: lateKind)
 		__Raw.storeWord(result, offset: resultStatusCodeOffset, value: killedCodeOf(status))
-	end 'late' else 'ended'
+	end 'late' else if runStatusLost(wait) 'lost'
+		__Raw.storeWord(result, offset: resultStatusKindOffset, value: resultReapedElsewhere)
+		__Raw.storeWord(result, offset: resultStatusCodeOffset, value: 0)
+	end 'lost' else 'ended'
 		__Raw.storeWord(result, offset: resultStatusKindOffset, value: statusKindOf(status))
 		__Raw.storeWord(result, offset: resultStatusCodeOffset, value: statusCodeOf(status))
 	end 'ended'
@@ -957,11 +973,17 @@ end 'subprocessLastErrorCode'
 // The text of subprocessLastErrorMessage: the prefix, then the code in decimal.
 let errorMessagePrefix = "os error "
 
-// subprocessLastErrorMessage is a new byte array of `os error N` for the code of the last failure, empty when nothing has failed.
+// subprocessLastErrorMessage is a new byte array of `os error N` for the code of the last failure, after `/proc/self/exe: ` for a
+// failure of a Linux run's reaper, empty when nothing has failed.
 function subprocessLastErrorMessage() returns Count
 	let bytes = bytesNew()
-	let code = failureCodeOf(subprocessLastErrorCode())
+	let word = subprocessLastErrorCode()
+	let code = failureCodeOf(word)
 	if code == 0 then return bytes
+	if failureStepOf(word) == failureStepReaper 'reaper'
+		appendBytesOf(bytes, address: __Raw.stringBytes(selfImagePath), length: __Raw.stringLength(selfImagePath))
+		appendBytesOf(bytes, address: __Raw.stringBytes(reaperFailureSeparator), length: __Raw.stringLength(reaperFailureSeparator))
+	end 'reaper'
 	let digits = itoa(code, unsigned: true)
 	appendBytesOf(bytes, address: __Raw.stringBytes(errorMessagePrefix), length: __Raw.stringLength(errorMessagePrefix))
 	appendBytesOf(bytes, address: __Raw.stringBytes(digits), length: __Raw.stringLength(digits))

@@ -486,7 +486,7 @@
 
 			function indexOf(thread debuggee.DebuggeeThreadId) returns SeizedSlot
 				for index in 0 upto self.count() 'eachSeized'
-					if self.word(self.slotOf(index)) == (try thread as debuggee.RegisterWord otherwise panic("out of range")) then return SeizedSlot.at(index)
+					if self.threadAt(index) == thread then return SeizedSlot.at(index)
 				end 'eachSeized'
 				return SeizedSlot.none
 			end 'indexOf'
@@ -521,10 +521,9 @@
 				self.setWord(SeizedTableCountOffset, value: try last as debuggee.RegisterWord otherwise panic("out of range"))
 			end 'removeAt'
 
-			function killProcessHolding(thread debuggee.DebuggeeThreadId)
-				self.remove(thread)
-				__Builtins.profileSeizedKill(self.base(), try thread as debuggee.RegisterWord otherwise panic("out of range"))
-			end 'killProcessHolding'
+			export function threadAt(index SeizedCount) returns debuggee.DebuggeeThreadId
+				return try self.word(self.slotOf(index)) as debuggee.DebuggeeThreadId otherwise panic("out of range")
+			end 'threadAt'
 
 			export function release(mutates self)
 				self.table.release()
@@ -1234,18 +1233,21 @@
 			end 'holdForStop'
 
 			function detachedOrGone(thread debuggee.DebuggeeThreadId, owed debuggee.DebuggeeSignal) returns bool
-				if self.trace.detach(thread, signal: owed) or ((try thread as debuggee.RegisterWord otherwise panic("out of range")) != self.pid and self.trace.reapedGone(thread)) or self.threadState(try thread as debuggee.RegisterWord otherwise panic("out of range")).hasLeft() 'noLongerHeld'
+				let raw = try thread as debuggee.RegisterWord otherwise panic("out of range")
+				if self.trace.detach(thread, signal: owed) or __Builtins.profileSeizedCollect(self.seized.base(), raw) != 0 'noLongerHeld'
 					self.seized.remove(thread)
 					return true
 				end 'noLongerHeld'
 				return false
 			end 'detachedOrGone'
 
+			// A thread still held at the budget has its process killed, and the table collects every thread it holds, as a traced
+			// thread that has left is hidden from its real parent until its tracer waits for it (the runtime's seizedCollected).
 			function letGo(thread debuggee.DebuggeeThreadId, owed debuggee.DebuggeeSignal) returns bool
 				let started = Clock.nowNanos()
 				while not self.detachedOrGone(thread, owed: owed) 'untilItHasStopped'
 					if Clock.elapsedNanos(started) > TraceStopBudgetNanos 'outOfTime'
-						self.seized.killProcessHolding(thread)
+						__Builtins.profileSeizedKill(self.seized.base(), try thread as debuggee.RegisterWord otherwise panic("out of range"))
 						return false
 					end 'outOfTime'
 					self.pauseAfterSpinning(started)

@@ -110,6 +110,13 @@ let timedOut = 4
 
 let treeNotEnded = 5
 
+let statusLost = 8
+
+// runStatusLost is whether the child of a wait has ended with its status lost: a Linux run whose reaper ended before it relayed it.
+function runStatusLost(wait Count) returns bool
+	return wordAt(wait, offset: waitLostOffset) != noEntry and wordAt(wait, offset: waitReapedOffset) == 0
+end 'runStatusLost'
+
 // inputChunkBytes is the most of a run's input that one write offers the pipe of the child's standard input.
 let inputChunkBytes = 65536
 
@@ -143,8 +150,9 @@ end 'wordAt'
 // exit code), the child's process id and when it started (the event queue's clock, in nanoseconds), whether the tree of the child
 // was ended, whether part of it was still running after that, whether a POSIX child has been waited for (its status kept), how many of
 // the processes of the tree that a Windows end of it (endTree) found were still running after its bound, the dump grace in milliseconds
-// (askedForDump, 0 for none), what the reap that took the child's status measured of it (a usage), and a record for each of the two
-// output streams and for the input.
+// (askedForDump, 0 for none), on Linux the pid of the run's reaper and the entry of the child's own exit once the reaper ended before it
+// relayed the child's status (noEntry until then: the status is lost, runStatusLost), what the reap that took the child's status
+// measured of it (a usage), and a record for each of the two output streams and for the input.
 let waitProcessOffset = 0
 
 let waitChildOffset = 8
@@ -169,7 +177,11 @@ let waitSweptOffset = 80
 
 let waitDumpGraceOffset = 88
 
-let waitUsageOffset = 96
+let waitReaperOffset = 96
+
+let waitLostOffset = 104
+
+let waitUsageOffset = 112
 
 let waitOutputOffset = waitUsageOffset + usageBytes
 
@@ -676,7 +688,9 @@ function waitForExit(wait Count) returns bool
 	var deadline = wordAt(wait, offset: waitDeadlineOffset)
 	while true 'exit'
 		if childExited(wait, child: child) then return true
-		let status = eventWait(process, mode: eventRead, deadline: deadline)
+		// A run whose status is lost waits for the child's own exit (markLost).
+		let lost = __Raw.loadAcquire(wait, offset: waitLostOffset)
+		let status = eventWait(process if lost == noEntry else lost, mode: eventRead, deadline: deadline)
 		if status == eventReady then continue 'exit'
 		if status != eventExpired then return false
 		markExpired(wait)
@@ -756,7 +770,7 @@ end 'inputWriterMain'
 // exit, the entries of the ends of its pipes that the run uses, and the bytes and the length of the input that is written. The
 // run's own green thread parks until the green threads that read, write and wait have finished: one for each pipe the run has, so
 // that a stream that is not collected has none; the ends and the exit's entry are closed and given back by then, and the
-// streams' texts are the caller's to store or free.
+// streams' texts are the caller's to store or free; the exit's entry is the run's until it is let go (finishRun).
 function awaitChild(wait Count, deadlineMs Count) returns bool
 	__Raw.storeWord(wait, offset: waitDeadlineOffset, value: runDeadline(deadlineMs))
 	let outputRecord = fieldAt(wait, offset: waitOutputOffset)
@@ -786,7 +800,6 @@ function awaitChild(wait Count, deadlineMs Count) returns bool
 	if inputWriter != noGreen then _ = greenAwait(inputWriter)
 	let expired = wordAt(wait, offset: waitExpiredOffset) != 0
 	if expired then endDeadlineTree(wait)
-	eventProcessFree(wordAt(wait, offset: waitProcessOffset))
 	return expired
 end 'awaitChild'
 
@@ -849,6 +862,12 @@ function runChild(executable String, arguments Count, directory String, hasInput
 		failWith(errorAddress, errorCase: treeNotEnded if survived else timedOut)
 		return 0
 	end 'late'
+	if runStatusLost(wait) 'lost'
+		freeStreams(run)
+		freeUncounted(run)
+		failWith(errorAddress, errorCase: statusLost)
+		return 0
+	end 'lost'
 	storeStream(stdout, stream: fieldAt(wait, offset: waitOutputOffset))
 	storeStream(stderr, stream: fieldAt(wait, offset: waitErrorOffset))
 	return runExitCode(run, errorAddress: errorAddress)
@@ -859,7 +878,9 @@ end 'runChild'
 function startRequest(request Count, run Count) returns Count
 	let held = descendantsBeforeStart()
 	let failure = startChild(request, run: run)
-	descendantsAfterStart(held, pid: wordAt(waitOf(run), offset: waitPidOffset), started: failure == 0)
+	// This process's own child is a Linux run's reaper, where the run has one.
+	let reaper = wordAt(waitOf(run), offset: waitReaperOffset)
+	descendantsAfterStart(held, pid: reaper if reaper != 0 else wordAt(waitOf(run), offset: waitPidOffset), started: failure == 0)
 	freeUncounted(request)
 	return failure
 end 'startRequest'
@@ -989,7 +1010,7 @@ function osRunCommandLine(line String, errorAddress Count) returns Count
 	end 'failed'
 	// The streams are this process's, so they hold no text: their rooms go as an expired run's do.
 	freeStreams(run)
-	if runExpired(run) 'lost'
+	if runExpired(run) or runStatusLost(waitOf(run)) 'lost'
 		freeUncounted(run)
 		failWith(errorAddress, errorCase: runProcessStatusLost)
 		return 0
@@ -1086,8 +1107,14 @@ end 'osRunCommandLine'
 	// describe, inheriting those handles and no others, with the creation flags given, in the directory that the zero-terminated
 	// UTF-16 path names, or in the caller's working directory for noCurrentDirectory, with the environment that the zero-terminated
 	// block of UTF-16 names, or the caller's own for noEnvironment, and gives the Win32 error of the step that failed, or 0 when the
-	// child was created, its handles in the run's process record.
+	// child was created, its handles in the run's process record. The child shares this program's console, unless the flags ask for
+	// a hidden one of its own or this program has none, which every child the runtime creates is held to here: a child given no
+	// console has the system open a window for it, and for each console program it starts.
 	function createChild(command Count, run Count, flags Count, directory Count, environment Count) returns Count
+		// GetConsoleCP is read at each start, as a program may free or attach a console at any time; the console's window says
+		// nothing, since a process that CREATE_NO_WINDOW made has a console and no window.
+		var creation = flags
+		if dword(__Raw.callImport0("GetConsoleCP")) == 0 then creation = creation or createNoWindow
 		let startup = fieldAt(run, offset: runStartupOffset)
 		let inherited = fieldAt(run, offset: runInheritedOffset)
 		__Raw.storeWord32(startup, offset: startupSizeOffset, value: startupBytes)
@@ -1116,7 +1143,7 @@ end 'osRunCommandLine'
 			// before the pin is taken. For every other child, win32Error reads the creating thread's last error before exitBlocking.
 			let traced = (flags and debugOnlyThisProcess) != 0
 			if not traced then enterBlocking()
-			let created = __Raw.callImport10("CreateProcessW", arg1: noApplication, arg2: command, arg3: noSecurity, arg4: noThreadSecurity, arg5: inheritHandles, arg6: flags, arg7: environment, arg8: directory, arg9: startup, arg10: fieldAt(run, offset: runProcessOffset))
+			let created = __Raw.callImport10("CreateProcessW", arg1: noApplication, arg2: command, arg3: noSecurity, arg4: noThreadSecurity, arg5: inheritHandles, arg6: creation, arg7: environment, arg8: directory, arg9: startup, arg10: fieldAt(run, offset: runProcessOffset))
 			if dword(created) == 0 then failure = win32Error()
 			if not traced then exitBlocking()
 		end 'update'
@@ -1252,8 +1279,9 @@ end 'osRunCommandLine'
 		closeOurEnds(wait)
 	end 'renounceRun'
 
-	// finishRun closes the child's process handle, once its wait has ended.
+	// finishRun gives back the entry of the child's exit and closes its process handle, once its wait has ended.
 	function finishRun(run Count)
+		eventProcessFree(wordAt(waitOf(run), offset: waitProcessOffset))
 		closeHandle(wordAt(waitOf(run), offset: waitChildOffset))
 	end 'finishRun'
 
@@ -1325,7 +1353,7 @@ end 'osRunCommandLine'
 
 	let nullDeviceName = "NUL"
 
-	// createNoWindow is CREATE_NO_WINDOW, which a child that hides its window is created with, createNewProcessGroup
+	// createNoWindow is CREATE_NO_WINDOW, which gives a child a console of its own that has no window to show, createNewProcessGroup
 	// CREATE_NEW_PROCESS_GROUP, which a child that is a group of its own is, and createUnicodeEnvironment the flag of an
 	// environment block of UTF-16.
 	let createNoWindow = 0x08000000
@@ -1334,11 +1362,8 @@ end 'osRunCommandLine'
 
 	let createUnicodeEnvironment = 0x400
 
-	// createDetachedProcess is DETACHED_PROCESS, which a child with no console of its parent's is created with, and
-	// createBreakawayFromJob CREATE_BREAKAWAY_FROM_JOB, which leaves the jobs the caller is in up to the first that forbids it, as a
-	// detached child does.
-	let createDetachedProcess = 0x8
-
+	// createBreakawayFromJob is CREATE_BREAKAWAY_FROM_JOB, which leaves the jobs the caller is in up to the first that forbids it, as
+	// a detached child does.
 	let createBreakawayFromJob = 0x01000000
 
 	// jobSilentBreakawayOk is JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, which, as jobBreakawayOk does, lets a job's process start one
@@ -1428,11 +1453,10 @@ end 'osRunCommandLine'
 		let detached = isDetached(request)
 		var creation = (extendedStartupInfoPresent or createSuspended) as Count
 		let flags = wordAt(request, offset: requestFlagsOffset)
-		if detached 'detach'
-			creation = creation or createDetachedProcess or createBreakawayFromJob
-		end 'detach' else if (flags and spawnFlagHideWindow) != 0 'hidden'
-			creation = creation or createNoWindow
-		end 'hidden'
+		// A detached child leaves this program's console for a hidden one of its own: DETACHED_PROCESS, which would leave it with none,
+		// has the system open a window for each console program it starts.
+		if detached or (flags and spawnFlagHideWindow) != 0 then creation = creation or createNoWindow
+		if detached then creation = creation or createBreakawayFromJob
 		if (flags and spawnFlagNewGroup) != 0 then creation = creation or createNewProcessGroup
 		if (flags and spawnFlagTraced) != 0 then creation = creation or debugOnlyThisProcess
 		var wideEnvironment = noEnvironment as Count
@@ -1554,10 +1578,7 @@ end 'osRunCommandLine'
 		end 'given'
 		var start = 0 as Count
 		while start <= extensionsLength 'extensions'
-			var stop = start
-			while stop < extensionsLength and __Raw.loadByte(extensions, offset: stop) != listSeparatorByte 'member'
-				stop = __Raw.wrappingAdd(stop, right: 1)
-			end 'member'
+			let stop = bytesStop(extensions, from: start, limit: extensionsLength, sought: listSeparatorByte)
 			if stop != start 'present'
 				let found = programIn(directory, directoryLength: directoryLength, name: name, nameLength: nameLength, extension: __Raw.wrappingAdd(extensions, right: start), extensionLength: __Raw.wrappingSub(stop, right: start))
 				if found != 0 then return found
@@ -1610,10 +1631,7 @@ end 'osRunCommandLine'
 	function foundOnPath(path Count, pathLength Count, name Count, nameLength Count, asGiven bool, extensions Count, extensionsLength Count) returns Count
 		var start = 0 as Count
 		while start <= pathLength 'directories'
-			var stop = start
-			while stop < pathLength and __Raw.loadByte(path, offset: stop) != listSeparatorByte 'directory'
-				stop = __Raw.wrappingAdd(stop, right: 1)
-			end 'directory'
+			let stop = bytesStop(path, from: start, limit: pathLength, sought: listSeparatorByte)
 			if stop != start 'present'
 				let found = foundIn(__Raw.wrappingAdd(path, right: start), directoryLength: __Raw.wrappingSub(stop, right: start), name: name, nameLength: nameLength, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
 				if found != 0 then return found
@@ -1905,7 +1923,7 @@ end 'osRunCommandLine'
 	// startChild starts the child that a request describes in the run, and gives 0, or the failure of the step that failed, with
 	// every pipe and fd it made closed. The system's launchChild makes the child, of the program's path, the vector of the arguments,
 	// the zero-terminated copy of the directory and the vector of the environment, which are freed before it returns, on every way
-	// out, and keeps its pid in the run's wait.
+	// out, and keeps its pid in the run's wait; an attached run's child is then watched (each system's watchChild).
 	function startChild(request Count, run Count) returns Count
 		let blob = wordAt(request, offset: requestArgvOffset)
 		let program = resolveProgram(blob, length: terminatedLength(blob))
@@ -1935,65 +1953,8 @@ end 'osRunCommandLine'
 			return failure
 		end 'unlaunched'
 		if isDetached(request) then return 0
-		let pid = wordAt(wait, offset: waitPidOffset)
-		let watch = eventProcessNew(pid)
-		if watch == noEntry 'unwatched'
-			endAndReap(run, pid: pid)
-			closeOurEnds(wait)
-			return setupFailure()
-		end 'unwatched'
-		__Raw.storeWord(wait, offset: waitChildOffset, value: pid)
-		__Raw.storeWord(wait, offset: waitProcessOffset, value: watch)
-		return 0
+		return watchChild(run)
 	end 'startChild'
-
-	// renounceRun gives up a child that no wait has taken, as maxon's release does: the ends of its pipes are closed, and the
-	// child is left running, with its group, for the event queue to wait for once it ends (eventProcessOrphan), which a child that
-	// has been waited for already needs no more of than its entry given back.
-	function renounceRun(run Count)
-		let wait = waitOf(run)
-		closeOurEnds(wait)
-		if isReaped(wait) 'reaped'
-			eventProcessFree(wordAt(wait, offset: waitProcessOffset))
-		end 'reaped' else 'running'
-			eventProcessOrphan(wordAt(wait, offset: waitProcessOffset), pid: wordAt(wait, offset: waitChildOffset))
-		end 'running'
-	end 'renounceRun'
-
-	// finishRun gives back what a child holds once its wait has ended, which on Linux and macOS is nothing: the pid was waited for.
-	function finishRun(run Count)
-	end 'finishRun'
-
-	// reap waits for the child to end and gives its wait status.
-	function reap(run Count, pid Count) returns Count
-		let wait = waitOf(run)
-		while true 'wait'
-			let result = waitMeasured(pid, wait: wait, options: noWaitOptions)
-			if not interrupted(result) then return __Raw.loadWord32(fieldAt(wait, offset: waitStatusOffset), offset: 0)
-		end 'wait'
-		panic("a wait for a child left the loop that only its answer leaves")
-	end 'reap'
-
-	// reapChild waits for a child that has not run, or that is ended, and gives its wait status.
-	function reapChild(run Count, pid Count) returns Count
-		enterBlocking()
-		let status = reap(run, pid: pid)
-		exitBlocking()
-		return status
-	end 'reapChild'
-
-	// childWaited waits for the child with the options of wait4, its wait status kept in the wait, and gives whether it had ended
-	// (and it is waited for then): a child that has not been waited for may always be.
-	function childWaited(wait Count, child Count, options Count) returns bool
-		while true 'wait'
-			let result = waitMeasured(child, wait: wait, options: options)
-			if interrupted(result) then continue 'wait'
-			if failed(result) then panic("cannot wait for a child that has not been waited for")
-			if result == child then markReaped(wait)
-			return result == child
-		end 'wait'
-		panic("a wait for a child left the loop that only its answer leaves")
-	end 'childWaited'
 
 	// orphanEnded is whether a child that nothing waits for has ended, which it waits for if so: without waiting for one that has
 	// not, and a pid that is not a child of this process, one that something else waited for, is gone.
@@ -2029,96 +1990,4 @@ end 'osRunCommandLine'
 		let watch = eventProcessNew(pid)
 		if watch != noEntry then eventProcessOrphan(watch, pid: pid)
 	end 'noteDetached'
-
-	// killChild sends the kill to the processes of the child's group: every child leads a group of its own. It gives the errno of a
-	// kill that was refused, or 0: a group with no member left is ended.
-	function killChild(pid Count) returns Count
-		let result = signalGroup(pid, signal: killSignal)
-		if failed(result) and not noSuchProcess(result) then return errnoOf(result)
-		return 0
-	end 'killChild'
-
-	// endTree ends the child and every process of its group, which is every one it started that did not leave it, and every
-	// process that descends from a member of the group by parent but leads a group of its own (endOwnGroupsBelow), as maxon's
-	// tree end walks the session; it gives the errno of a kill that was refused, or 0. The processes are ending when it returns (treeEnded).
-	//
-	// A process that is inside a fork when a signal is sent to its group can leave the process that the fork makes out of it (macOS
-	// does), and that one would outlive the kill and hold what the tree holds, the child's pipes. So the kill is sent again, as long
-	// as treeEndBoundMs, until the leader has ended, which a leader that has ended forks no more, and once more after it: that one
-	// reaches everything the leader started. The leader is waited for as it ends, its wait status kept in the wait, so that a wait
-	// for the child after finds it ended and says by what.
-	//
-	// macOS refuses a kill of a group whose members have all ended and are not waited for yet (EPERM, where Linux gives ESRCH):
-	// the leader until it is waited for here, and the processes it started until the system, their parent once the leader is
-	// gone, has waited for them. So a refusal is the tree's answer only when it lasts: the kill is sent again until it is not
-	// refused, or treeEndBoundMs has passed and the refusal is given.
-	//
-	// THE ID OF THE CHILD. While the child has not been waited for, its id is its own: a process that has ended stays a zombie, which
-	// keeps the id, until its parent waits for it. Once it has been waited for (by an earlier wait, which a run's deadline that comes
-	// after its end finds, or by this end's own look) the id is free for another process as soon as no member of the group holds it, and
-	// a group is named by that id alone: a process that took it, and leads a group of its own, would have the group's kill and the walk
-	// below it. So nothing is done by the id once it has been waited for and a process has it (reapedIdTaken): no process of the tree has
-	// it then, since a member of the group keeps the id from every other process, and the tree is gone. What remains is the window
-	// between that look and a signal, which an id needs the system's counter to wrap to be taken in.
-	function endTree(wait Count) returns Count
-		let pid = wordAt(wait, offset: waitPidOffset)
-		let bound = __Raw.wrappingAdd(osClockMillis(), right: treeEndBoundMs)
-		var leaderEnded = false
-		while true 'ending'
-			reapAdoptedOrphans()
-			if (leaderEnded or isReaped(wait)) and reapedIdTaken(pid) then return 0
-			// What descends from a member but leads a group of its own is ended first, while its parent is still the member.
-			endOwnGroupsBelow(pid, signal: killSignal)
-			let refused = killChild(pid)
-			if leaderEnded and refused == 0 then return 0
-			if not leaderEnded and exitedNow(wait) 'leader'
-				// The kill after the leader's end reaches everything it was starting as the earlier ones went out.
-				leaderEnded = true
-				continue 'ending'
-			end 'leader'
-			if osClockMillis() >= bound then return refused
-			sleepMs(treePollMs)
-		end 'ending'
-		panic("the end of a child's tree left the loop that only its answers leave")
-	end 'endTree'
-
-	// exitedNow is whether the child of a wait has ended, a look that never blocks: a child that has ended is waited for, its wait
-	// status kept in the wait.
-	function exitedNow(wait Count) returns bool
-		return isReaped(wait) or childWaited(wait, child: wordAt(wait, offset: waitPidOffset), options: waitNoHang)
-	end 'exitedNow'
-
-	// endAndReap ends a child that no wait has taken where the caller may block, and waits for it: the kill, the wait for the leader,
-	// which the kill ends, and the kill again, for what the leader was starting as the first went out (endTree).
-	function endAndReap(run Count, pid Count)
-		_ = killChild(pid)
-		if not isReaped(waitOf(run)) 'unreaped'
-			_ = reapChild(run, pid: pid)
-			if not reapedIdTaken(pid) then _ = killChild(pid)
-		end 'unreaped'
-	end 'endAndReap'
-
-	// reapedIdTaken is whether a process has the id of a child that has been waited for: a process that has ended and is not waited for
-	// holds its id, and so does a member of its group, so an id that a process has is another's (endTree).
-	function reapedIdTaken(pid Count) returns bool
-		return processNamed(pid)
-	end 'reapedIdTaken'
-
-	// treeEnded waits, as long as treeEndBoundMs, until the child has been waited for and its group has no member, and says whether it
-	// came to: a group outlives its leader, and a member that has ended stays in it until its parent has waited for it. A process that
-	// has the child's id once the child was waited for is another's, which no member of the group lets take it (reapedIdTaken), so the
-	// group is gone, and a group of that id is not the child's to wait for.
-	function treeEnded(wait Count) returns bool
-		let pid = wordAt(wait, offset: waitPidOffset)
-		let bound = __Raw.wrappingAdd(osClockMillis(), right: treeEndBoundMs)
-		while true 'poll'
-			reapAdoptedOrphans()
-			if exitedNow(wait) and (reapedIdTaken(pid) or noSuchProcess(signalGroup(pid, signal: noSignal))) 'gone'
-				return true
-			end 'gone'
-			if osClockMillis() >= bound then return false
-			sleepMs(treePollMs)
-		end 'poll'
-		panic("a wait for the end of a child's tree left the loop that only its answers leave")
-	end 'treeEnded'
 #endif

@@ -10,6 +10,10 @@
 /// from a green thread it yields to the scheduler at the wait, from a plain
 /// call it blocks the OS thread.
 ///
+/// When the call that lets go of a waited run returns (`MxSubprocess.run`, `Configuration.run`, or
+/// `StreamingSubprocess.release()` once the child's `wait` has taken its status), its child is reaped, and
+/// if it left no descendant running, no process of the run remains, on every host.
+///
 /// Not available on `wasm32-wasi` — WASI has no process-spawn primitives.
 /// Code that needs to compile on every supported target must `#if os(Wasi)`
 /// around its MxSubprocess use.
@@ -375,7 +379,11 @@ end 'TerminationStatus'
 /// `statusLost` is a child that ended while another process took its exit status, so a wait or a collect
 /// has no status to report. It carries the output as `timeout` does; the fields are empty where the layer
 /// that threw was not collecting output. Whether the status is available depends on whether the child
-/// finished dying before the process holding it, such as a debugger's stub, let it go.
+/// finished dying before the process holding it, such as a debugger's stub, let it go. On Linux it is also a run whose
+/// reaper (the runtime's process that holds the run's tree, named `maxon-reaper`) was ended from outside before it relayed the
+/// child's status: an end of that run's tree then reaches only what descends from the child. A reaper ended from outside after
+/// it relayed the status leaves the run's answer as it was, and the child is reaped by the next subreaper (or init), not by the
+/// run's release.
 public union MxSubprocessError implements Error
 	executableNotFound(name String)
 	spawnFailed(reason String)
@@ -472,6 +480,8 @@ end 'MxCollectedOutput'
 
 /// OS-specific knobs that don't fit cleanly into the cross-platform surface.
 public type PlatformOptions
+	/// On Windows, a console of the child's own, which has no window to show, even when this program has one: the child does not
+	/// share this program's console, nor Ctrl+C at it. A child of a program that has no console, and a detached child, always get one.
 	public var windowsHideWindow as bool
 	public var windowsCreateNewProcessGroup as bool
 
@@ -524,10 +534,12 @@ public type Configuration
 
 	/// Spawn the configured subprocess detached from the parent and return
 	/// its pid. stdin/stdout/stderr are forced to discard since the parent
-	/// won't be around to drain pipe ends. The child is outside the process
-	/// tree of every child this program starts, and outlives this program; on
-	/// Windows the deadline or `endTree()` of a run whose tree this program is
-	/// of ends it. Throws `detachRefused` on Windows when the job this
+	/// won't be around to drain pipe ends. The child belongs to no run of this
+	/// program: it is outside the process tree of every child this program
+	/// starts, and outlives this program. A detach made by a process inside
+	/// the tree of another program's run belongs to that tree, as
+	/// `StreamingSubprocess.endTree` states, so the run's deadline or
+	/// `endTree()` ends it. Throws `detachRefused` on Windows when the job this
 	/// program runs in does not allow breakaway, and `spawnFailed` on Linux when
 	/// the child cannot start its own session.
 	public function runDetached() returns Pid throws MxSubprocessError
@@ -921,11 +933,13 @@ end 'attachedFlagsFor'
 // Which step of a spawn failed, as the runtime records it above the OS code in the word
 // `__Builtins.subprocessLastErrorCode` answers; `GtRuntime` stores them from this enum.
 // A spawn opens its standard streams, and on POSIX its working directory, before it launches anything, and
-// each fails with the same not-found codes a missing executable does; only the runtime knows which step it was.
+// each fails with the same not-found codes a missing executable does; only the runtime knows which step it was. On Linux the
+// start of a run's reaper (`/proc/self/exe` executed again) is a step of its own, whose failure is never a missing executable.
 public enum SpawnPreparation
 	none = 0
 	standardStream = 1
 	workingDirectory = 2
+	reaper = 3
 end 'SpawnPreparation'
 
 let spawnPreparationShift = 32
@@ -1207,9 +1221,15 @@ public type StreamingSubprocess is noncopyable
 	end 'wait'
 
 	/// End the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and return once the
-	/// child itself is gone. The child may already have exited: what it left running is the tree. On Linux and macOS a process that
-	/// a process of the tree started with `runDetached()` is outside it; on Windows it is ended too. A handle `release()` has given
-	/// back answers `unconfirmed`.
+	/// child itself is gone. The child may already have exited: what it left running is the tree. The tree is every process the
+	/// child starts, and every process they start, at any depth, whatever became of their parents; a process of the tree that
+	/// starts one with `runDetached()` makes it part of the tree, and a `runDetached()` this program makes belongs to none of its
+	/// runs. What holds the tree is the host's: on Windows the job the child is put in; on Linux the run's reaper, a process of
+	/// the runtime that is the subreaper of the run, so that every descendant of the child is its descendant whoever its parent
+	/// was; on macOS the child's process group and what descends by parent from a member of a group the end reaches, so that a
+	/// process whose parent ended before the end began and that is in none of those groups is left; a group id that another
+	/// process took once the child was waited for is not signalled, the microseconds between that look and a signal being the
+	/// host's window. A handle `release()` has given back answers `unconfirmed`.
 	public function endTree() returns process.TreeEnd
 		if released then return process.TreeEnd.unconfirmed("the child was released")
 		let rc = __Builtins.subprocessEndTree(try handle as FullRangeInt otherwise panic("out of range"))
@@ -1267,7 +1287,7 @@ public type StreamingSubprocess is noncopyable
 	/// Has the child ended, and how? `pollExit`'s answer, naming the signal that killed a child on Linux or
 	/// macOS as `signalled(signal)`. Never blocks and never kills. An `ended` answer of another handle's wait
 	/// (`ProcessHandle.waitExit`) does not mean that this poll has seen the child ended yet (macOS tells a watcher of the end before
-	/// the child can be reaped): read a child's status through its own `wait`, which reaps it.
+	/// the child can be reaped): read a child's status through its own `wait`, which takes it.
 	public function pollTermination() returns TerminationPoll
 		return match self.pollExit() 'polled'
 			running gives TerminationPoll.running
@@ -1278,9 +1298,9 @@ public type StreamingSubprocess is noncopyable
 
 	/// What the child used, as the reap that took it measured it: its processor time, its peak resident memory and, on Windows, the
 	/// most memory it had committed (`unsupported` elsewhere). An
-	/// addition beyond maxon. It is known once the child has been reaped, by `wait`, `pollExit` or `pollTermination`; every
-	/// figure is `unsupported` before that, after `release()`, where the system gives none, and for a child that nothing
-	/// reaped (a detached one).
+	/// addition beyond maxon. It is known once the child's status has been taken, by `wait`, `pollExit` or `pollTermination`;
+	/// every figure is `unsupported` before that, after `release()`, where the system gives none, and for a child whose status
+	/// nothing takes (a detached one).
 	public function usage() returns process.ProcessUse
 		if released then return noUsage()
 		let word = try handle as FullRangeInt otherwise return noUsage()
@@ -1338,7 +1358,9 @@ public type StreamingSubprocess is noncopyable
 	/// released handle afterwards: the throwing methods refuse it through
 	/// `requireLive`, and `closeStdin` and `release` are idempotent no-ops
 	/// whose postcondition a released child already satisfies. A reader taken from this child
-	/// answers `StreamError.closed` afterwards.
+	/// answers `StreamError.closed` afterwards. Where `wait` (or a poll that saw the end) has taken
+	/// the child's status, the child is reaped when this returns, and if it left no descendant
+	/// running, no process of the run remains; a child released before then is reaped when it ends.
 	public function release(mutates self)
 		if not released 'notYet'
 			__Builtins.subprocessReleaseHandle(try handle as FullRangeInt otherwise panic("out of range"))

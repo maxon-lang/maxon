@@ -1,0 +1,138 @@
+// An end of the descendants is complete when a member is waited for between the open of its directory of threads and the read of
+// that directory, as the walk lists the member's children: the read then answers that the process is gone, which has no children,
+// and not that the listing failed. A run's reaper, which an end passes through unstopped and which exits by itself, is the case met.
+// This program starts a detached shell that becomes a sleeper. The test holds the end between each such open and its read
+// (testHoldChildrenOpened); at the second, which is that of the sleeper, stopped by then, it kills the sleeper and waits until it
+// has been waited for, then lets the end go. The end answers the sleeper, which it had stopped. The end runs on a green thread of its own while main
+// answers the holds.
+// unsupported-targets: x64-windows, arm64-macos
+//> the child was waited for while its directory was open: true
+//> the end is complete: true
+//> the end answered the child alone: true
+
+let shellScript = "exec sleep 60"
+
+// The sleeper's name as /proc/<id>/comm gives it, which is how the end's report names it too, a line each.
+let sleeperComm = "sleep\n"
+
+// The hold at the open of the sleeper's directory: the first is this program's own.
+let childOpenedHold = 2 as Count
+
+let holdLookNanos = 200000 as Count
+
+let settleNanos = 1000000 as Count
+
+let settleLooks = 5000 as Count
+
+let readRoom = 4096 as Count
+
+// The record that the end's green thread shares with main: what the end answered, whether it has returned, and its report.
+let endAnswerOffset = 0 as Count
+
+let endDoneOffset = 8 as Count
+
+let endReportOffset = 16 as Count
+
+let endRecordBytes = 24 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let child = spawnDetached(shellScript)
+	awaitSleeper(child)
+	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: testHoldChildrenOpened)
+	let record = alloc(endRecordBytes)
+	__Raw.storeWord(record, offset: endDoneOffset, value: unset)
+	let report = bytesNew()
+	bytesFill(report, count: readRoom, value: 0)
+	__Raw.storeWord(record, offset: endReportOffset, value: report)
+	let ender = greenSpawn(__Raw.codeAddress("endRunner"))
+	greenSetArgument(ender, index: 0, value: record)
+	greenReady(ender)
+	var holds = 0 as Count
+	var reaped = false
+	while __Raw.loadAcquire(record, offset: endDoneOffset) == unset 'holds'
+		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'running'
+			greenSleep(holdLookNanos)
+			continue 'holds'
+		end 'running'
+		holds = __Raw.wrappingAdd(holds, right: 1)
+		if holds == childOpenedHold 'childOpened'
+			_ = signalProcess(child, signal: linuxSigkill)
+			reaped = awaitReaped(child)
+		end 'childOpened'
+		_ = __Raw.atomicAdd(scheduler, offset: schedTestHoldsOffset, value: __Raw.wrappingSub(0, right: testEndHeld))
+	end 'holds'
+	_ = greenAwait(ender)
+	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: 0)
+	let needed = __Raw.loadWord(record, offset: endAnswerOffset)
+	print("the child was waited for while its directory was open: {reaped}\n")
+	print("the end is complete: {needed != endFailed}\n")
+	let answered = bytesToStringSpan(report, at: 0, count: needed) if needed != endFailed and needed <= readRoom else ""
+	print("the end answered the child alone: {answered == "{child} {sleeperComm}"}\n")
+	dropBytes(report)
+	free(record)
+	return 0
+end 'main'
+
+// endRunner ends the descendants of this program on its own green thread and says in the record what the end answered.
+function endRunner(g Count) returns Count
+	let record = greenArgument(g, index: 0)
+	__Raw.storeWord(record, offset: endAnswerOffset, value: osEndDescendants(__Raw.loadWord(record, offset: endReportOffset), capacity: readRoom))
+	__Raw.storeRelease(record, offset: endDoneOffset, value: set)
+	return 0
+end 'endRunner'
+
+function dropBytes(array Count)
+	let data = __Raw.loadWord(array, offset: arrayDataOffset)
+	if data != 0 then free(data)
+	free(array)
+end 'dropBytes'
+
+// spawnDetached starts /bin/sh with a script as a detached child, its streams discarded, which no run holds, and gives its id.
+function spawnDetached(script String) returns Count
+	let argv = bytesNew()
+	token(argv, text: "sh")
+	token(argv, text: "-c")
+	token(argv, text: script)
+	let env = bytesNew()
+	let pid = subprocessSpawn(argv, argc: 3, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: spawnFlagDetach, stdinLength: 0)
+	dropBytes(env)
+	dropBytes(argv)
+	if pid == noHandle then panic("the shell did not start")
+	return pid
+end 'spawnDetached'
+
+function token(argv Count, text String)
+	bytesAppendStr(argv, text: text)
+	bytesInsert(argv, index: bytesLength(argv), value: 0 as Byte)
+end 'token'
+
+// awaitReaped waits for the killed child of an id, and says whether it has been waited for: by this wait, or by the runtime's,
+// which waits for the children the program started and may take it first, after which the id's stat is gone.
+function awaitReaped(pid Count) returns bool
+	var status = 0 as Count
+	_ = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: __Raw.addressOf(status), arg3: 0, arg4: 0)
+	let scratch = alloc(statScratchBytes)
+	var gone = false
+	for _ in 0 upto settleLooks 'looks'
+		gone = failed(statRead(pid, scratch: scratch))
+		if gone then break 'looks'
+		greenSleep(settleNanos)
+	end 'looks'
+	free(scratch)
+	return gone
+end 'awaitReaped'
+
+// awaitSleeper waits until the shell of an id has become its sleeper, whose name the end answers it by.
+function awaitSleeper(pid Count)
+	let buffer = alloc(readRoom)
+	for _ in 0 upto settleLooks 'looks'
+		let length = readSmallFile("/proc/{pid}/comm", buffer: buffer, room: readRoom)
+		if not failed(length) and stringOfBytes(buffer, length: length) == sleeperComm 'became'
+			free(buffer)
+			return
+		end 'became'
+		greenSleep(settleNanos)
+	end 'looks'
+	panic("the shell {pid} did not become its sleeper")
+end 'awaitSleeper'

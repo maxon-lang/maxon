@@ -1,14 +1,14 @@
 // The library lists the processes the host runs (`Process.list`) and finds one by its id (`Process.entry`), each as a `ProcessEntry`: its
 // id, its parent's, its name, and its start, its processor time and its resident memory as readings that say why they are absent. This
 // program finds its own entry, with a name, a start between a few minutes ago and now, its processor time and a resident memory;
-// finds itself in the list whole; runs itself as a child, which finds its parent to be this process; and is told `notFound` for an id
-// no host hands out.
+// finds itself in the list whole; runs itself as a child, which finds its parent to be this process or, on Linux, its run's reaper
+// (`maxon-reaper`) whose parent is this process; and is told `notFound` for an id no host hands out.
 // native-only
 //> own entry: pid=true name=true start=true cpu=true resident=true
 //> the list holds this process once, and more: true
 //> an entry outlives its list: true
 //> a listing allocates little: true
-//> the child finds its parent to be this process: true
+//> the child's parent is this process or, on Linux, its run's reaper whose parent is this process: true
 //> an id no host hands out: notFound=true
 
 // What a start may lie before the present: the minutes this program has run for, far more than it has.
@@ -85,23 +85,44 @@ function aListingAllocatesLittle() returns bool
 	return spent <= allowed
 end 'aListingAllocatesLittle'
 
-// child says whose child it is: the parent of its own entry.
-function child() returns ExitCode
-	let own = try Process.entry(Process.id()) otherwise return 3
-	print("{own.parent}\n")
+let reaperName = "maxon-reaper"
+
+let parentIsTheProgram = "the program"
+
+let parentIsTheProgramsReaper = "the program's reaper"
+
+let parentIsAnother = "another process"
+
+// whoseChild says what the parent of this process is to the program with the id: the program, its run's reaper (a process named
+// `maxon-reaper` whose parent is the program), or another. It reads the parent while this process runs, since a reaper is there
+// only as long as the child it stands for.
+function whoseChild(program Pid) returns String
+	let own = try Process.entry(Process.id()) otherwise return parentIsAnother
+	if own.parent == program then return parentIsTheProgram
+	let parent = try Process.entry(own.parent) otherwise return parentIsAnother
+	if parent.name() == reaperName and parent.parent == program then return parentIsTheProgramsReaper
+	return parentIsAnother
+end 'whoseChild'
+
+// child says whose child it is to the program with the id it is given.
+function child(argument String) returns ExitCode
+	let number = try int.fromString(argument) otherwise return 3
+	let program = try number as Pid otherwise return 3
+	print("{whoseChild(program)}\n")
 	return 0
 end 'child'
 
-// childFindsItsParent is whether the child of this program finds this process as its parent.
+// childFindsItsParent is whether the child of this program finds its parent to be this process or its run's reaper whose parent is this process.
 function childFindsItsParent() returns bool
 	let me = try Process.executablePath() otherwise return false
 	var argv = StringArray.create(0)
 	argv.push("child")
+	argv.push("{Process.id()}")
 	var config = Configuration.create(MxExecutable.path(me.clone()))
 	config.arguments = argv
 	let result = try config.run() otherwise return false
 	if result.exitCode() != 0 then return false
-	return result.stdout == "{Process.id()}\n"
+	return result.stdout == "{parentIsTheProgram}\n" or result.stdout == "{parentIsTheProgramsReaper}\n"
 end 'childFindsItsParent'
 
 // isNotFound says whether the id has no process.
@@ -122,7 +143,7 @@ let noHostHandsOut = 0xFFFFFFFFFFFF as Pid
 
 function main() returns ExitCode
 	let args = CommandLine.args()
-	if args.count() > 1 then return child()
+	if args.count() > 2 then return child(args.get(2))
 	let own = try Process.entry(Process.id()) otherwise return 1
 	print("own entry: pid={own.pid == Process.id()} name={own.name().byteLength() > 0} start={startIsRecent(own.startTime())} cpu={cpuIsKnown(own.cpu())} resident={residentIsKnown(own.resident())}\n")
 	let all = try Process.list() otherwise return 2
@@ -133,7 +154,7 @@ function main() returns ExitCode
 	print("the list holds this process once, and more: {mine == 1 and all.count() > 1}\n")
 	print("an entry outlives its list: {theEntryOutlivesItsList()}\n")
 	print("a listing allocates little: {aListingAllocatesLittle()}\n")
-	print("the child finds its parent to be this process: {childFindsItsParent()}\n")
+	print("the child's parent is this process or, on Linux, its run's reaper whose parent is this process: {childFindsItsParent()}\n")
 	print("an id no host hands out: notFound={isNotFound(noHostHandsOut)}\n")
 	return 0
 end 'main'

@@ -879,7 +879,7 @@ let schedMainGreenOffset = 2680 as Count
 // schedWaitCreateOffset is where the scheduler's record holds, on Windows, the address of ntdll's NtCreateWaitCompletionPacket, found by name with its two siblings when the event queue is made, 0 where ntdll lacks any of the three (Wine): the wait timer then has no packet, and a child's exit cannot be watched.
 let schedWaitCreateOffset = 2688 as Count
 
-// schedTestHoldsOffset is where the scheduler's record holds the bits that a test of the runtime (tests/runtime) sets to hold the runtime at a point that its timing cannot reach otherwise (the event queue's testHoldPublishedWaiter, an end's testHoldEndRound, the scheduler's testHoldLostWake), 0 in every other program, read with one load where each bit is acted on.
+// schedTestHoldsOffset is where the scheduler's record holds the bits that a test of the runtime (tests/runtime) sets to hold the runtime at a point that its timing cannot reach otherwise (the event queue's testHoldPublishedWaiter, an end's testHoldEndRound, testHoldListedOpen, testHoldMemberStopped and testHoldChildrenOpened, the scheduler's testHoldLostWake), 0 in every other program, read with one load where each bit is acted on.
 let schedTestHoldsOffset = 2696 as Count
 
 // schedDescendantWalkOffset is where the scheduler's record holds how the walks of an end find the children of a process (process.maxon, hostWalksChildren): undecided (0) until the first walk, then by the files of the children of each thread on Linux, or by an index of the listing of every process, for the life of the process.
@@ -1377,6 +1377,15 @@ let linuxSockNonblock = 2048 as Count
 // linuxSockCloexec is SOCK_CLOEXEC: a socket, or an accepted one, that an execve closes.
 let linuxSockCloexec = 524288 as Count
 
+// linuxAfUnix is AF_UNIX: a socket of this machine's, as socketpair makes them.
+let linuxAfUnix = 1 as Count
+
+// linuxSockSeqpacket is SOCK_SEQPACKET: a connected socket that keeps the bounds of each message, which one read takes whole.
+let linuxSockSeqpacket = 5 as Count
+
+// linuxMsgNosignal is MSG_NOSIGNAL: a send to a socket whose peer has closed fails with EPIPE and sends no SIGPIPE.
+let linuxMsgNosignal = 16384 as Count
+
 // linuxSolSocket is SOL_SOCKET: the level of a socket's own options.
 let linuxSolSocket = 1 as Count
 
@@ -1469,6 +1478,9 @@ let linuxSigurg = 23 as Count
 
 // linuxSigUnblock is SIG_UNBLOCK: rt_sigprocmask lets the signals of the set through and leaves the others as they are.
 let linuxSigUnblock = 1 as Count
+
+// linuxSigBlock is SIG_BLOCK: rt_sigprocmask adds the signals of the set to the mask.
+let linuxSigBlock = 0 as Count
 
 // linuxSigSetMask is SIG_SETMASK: rt_sigprocmask makes the set the mask.
 let linuxSigSetMask = 2 as Count
@@ -1574,6 +1586,9 @@ let linuxOpenNonblock = 2048 as Count
 
 // linuxFcntlGetDescriptorFlags is F_GETFD: fails with EBADF for an fd that is not open.
 let linuxFcntlGetDescriptorFlags = 1 as Count
+
+// linuxFdCloseOnExec is FD_CLOEXEC: the flag of F_SETFD that an execve closes the fd by.
+let linuxFdCloseOnExec = 1 as Count
 
 // linuxFcntlSetDescriptorFlags is F_SETFD: with 0, an fd that an execve keeps.
 let linuxFcntlSetDescriptorFlags = 2 as Count
@@ -1685,6 +1700,39 @@ let linuxRusageSystemOffset = 16 as Count
 
 // linuxRusageMaxRssOffset is where a struct rusage holds ru_maxrss, the largest resident set the child had, in KiB.
 let linuxRusageMaxRssOffset = 32 as Count
+
+// linuxIdPid is P_PID: waitid waits for the child of the id.
+let linuxIdPid = 1 as Count
+
+// linuxWaitExited is WEXITED: waitid takes a child that has ended.
+let linuxWaitExited = 4 as Count
+
+// linuxWaitNoWait is WNOWAIT: waitid reads the child's status and leaves it unreaped.
+let linuxWaitNoWait = 16777216 as Count
+
+// linuxWaitNoHang is WNOHANG: a wait answers at once for a child that has not ended.
+let linuxWaitNoHang = 1 as Count
+
+// linuxSiginfoBytes is the size of a struct siginfo.
+let linuxSiginfoBytes = 128 as Count
+
+// linuxSiginfoCodeOffset is where a struct siginfo holds si_code, 32 bits: how a child ended (linuxChildExited and the rest).
+let linuxSiginfoCodeOffset = 8 as Count
+
+// linuxSiginfoPidOffset is where a struct siginfo holds si_pid, 32 bits: the child a waitid took, 0 where none had ended.
+let linuxSiginfoPidOffset = 16 as Count
+
+// linuxSiginfoStatusOffset is where a struct siginfo holds si_status, 32 bits: the exit code, or the signal that ended the child.
+let linuxSiginfoStatusOffset = 24 as Count
+
+// linuxChildExited is CLD_EXITED: si_code of a child that exited.
+let linuxChildExited = 1 as Count
+
+// linuxChildDumped is CLD_DUMPED: si_code of a child that a signal ended with a core dump.
+let linuxChildDumped = 3 as Count
+
+// linuxPrSetName is PR_SET_NAME: prctl names the calling thread, which ps and /proc/<pid>/comm show.
+let linuxPrSetName = 15 as Count
 
 // linuxRusageMaxRssUnitBytes is the bytes in a unit of ru_maxrss.
 let linuxRusageMaxRssUnitBytes = 1024 as Count
@@ -2478,6 +2526,15 @@ let entryLinkOffset = 48 as Count
 	// linuxSysPrctl is prctl(option, argument): PR_SET_CHILD_SUBREAPER makes the process the parent of its descendants' orphans.
 	let linuxSysPrctl = 167 as Count
 
+	// linuxSysWaitid is waitid(which, id, siginfo, options, usage): with WNOWAIT the child's status and usage are read and the child is left a zombie, its id its own.
+	let linuxSysWaitid = 95 as Count
+
+	// linuxSysSignalfd4 is signalfd4(fd, mask, size of the mask, flags): an fd that the blocked signals of the mask are read from.
+	let linuxSysSignalfd4 = 74 as Count
+
+	// linuxSysSocketpair is socketpair(domain, type, protocol, fds): two connected sockets.
+	let linuxSysSocketpair = 199 as Count
+
 	// linuxSysFutex is futex(address, operation, value, timeout, address2, value3).
 	let linuxSysFutex = 98 as Count
 
@@ -2720,6 +2777,15 @@ let entryLinkOffset = 48 as Count
 
 	// linuxSysPrctl is prctl(option, argument): PR_SET_CHILD_SUBREAPER makes the process the parent of its descendants' orphans.
 	let linuxSysPrctl = 157 as Count
+
+	// linuxSysWaitid is waitid(which, id, siginfo, options, usage): with WNOWAIT the child's status and usage are read and the child is left a zombie, its id its own.
+	let linuxSysWaitid = 247 as Count
+
+	// linuxSysSignalfd4 is signalfd4(fd, mask, size of the mask, flags): an fd that the blocked signals of the mask are read from.
+	let linuxSysSignalfd4 = 289 as Count
+
+	// linuxSysSocketpair is socketpair(domain, type, protocol, fds): two connected sockets.
+	let linuxSysSocketpair = 53 as Count
 
 	// linuxSysFutex is futex(address, operation, value, timeout, address2, value3).
 	let linuxSysFutex = 202 as Count

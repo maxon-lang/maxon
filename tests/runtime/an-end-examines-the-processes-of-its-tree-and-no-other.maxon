@@ -1,15 +1,20 @@
 // An end of a tree reads the processes of its tree and no other, whatever else runs: the count of the distinct processes it examined
 // (schedDescendantExaminedOffset) is its tree's size, both where the walk reads the files of each process's children and where it reads
 // the listing of every process by its index (schedDescendantWalkOffset set to walkByListing, as on a kernel without those files). The
-// tree is a shell with three sleepers in the background; the end of the descendants counts this program and the four, and the end of
-// the shell's own tree counts the four while a sibling runs beside it. Each child that a run waited for leaves the tracking's list of the
-// children this program started, whose id an orphan may take next (descendantReaped), so the list is empty once every run has been
-// waited for.
+// tree is a shell with three sleepers in the background; the end of the descendants counts this program, the reaper of the run that
+// holds the shell (which it walks through) and the four, and the end of the shell's own tree counts the four while a sibling runs
+// beside it. The end of a run, which walks from the run's reaper, counts the four and the reaper, while another run runs beside it,
+// whose reaper and tree it never reads. A run's reaper is the child of this program that the tracking's list of the children it started
+// holds: a run let go has its reaper exit once its tree has, and the event queue waits for it, which takes it off the list
+// (descendantReaped), since an orphan may take its id next. Until then the end of the descendants lists it too, so each waits until the
+// list holds the reaper of its own run alone, and the list is empty once every run has been let go and its reaper waited for.
 // unsupported-targets: x64-windows, arm64-macos
-//> children: the end of the descendants ended its tree: true, examined 5 of 5
+//> children: the end of the descendants ended its tree: true, examined 6 of 6
 //> children: the end of a tree ended it: true, examined 4 of 4
-//> listing: the end of the descendants ended its tree: true, examined 5 of 5
+//> children: the end of a run ended its tree: true, examined 5 of 5
+//> listing: the end of the descendants ended its tree: true, examined 6 of 6
 //> listing: the end of a tree ended it: true, examined 4 of 4
+//> listing: the end of a run ended its tree: true, examined 5 of 5
 //> started children still listed: 0
 
 let treeScript = "sleep 60 & sleep 60 & sleep 60 & wait"
@@ -22,6 +27,8 @@ let exitWaitMs = 10000 as Count
 
 let settleMicros = 1000 as Count
 
+let settleNanos = settleMicros * 1000
+
 let settleLooks = 5000 as Count
 
 let childrenRoom = 4096 as Count
@@ -31,6 +38,7 @@ function main() returns ExitCode
 	__Raw.storeRelease(schedulerOf(__Raw.threadContext()), offset: schedDescendantWalkOffset, value: walkByListing)
 	endBoth("listing")
 	let tracking = descendantTracking(schedulerOf(__Raw.threadContext()))
+	awaitStarted(0)
 	print("started children still listed: {__Raw.loadWord(tracking, offset: trackHostCountOffset)}\n")
 	return 0
 end 'main'
@@ -39,8 +47,9 @@ end 'main'
 function endBoth(way String)
 	let tree = spawnShell(treeScript)
 	settle(subprocessGetPid(tree))
+	awaitStarted(1)
 	let answer = endDescendants()
-	print("{way}: the end of the descendants ended its tree: {answer != endFailed}, examined {examined()} of 5\n")
+	print("{way}: the end of the descendants ended its tree: {answer != endFailed}, examined {examined()} of 6\n")
 	finish(tree)
 	let other = spawnShell(treeScript)
 	let sibling = spawnShell(siblingScript)
@@ -52,6 +61,15 @@ function endBoth(way String)
 	finish(other)
 	_ = endDescendants()
 	finish(sibling)
+	let run = spawnShell(treeScript)
+	let alongside = spawnShell(siblingScript)
+	settle(subprocessGetPid(run))
+	__Raw.storeRelease(schedulerOf(__Raw.threadContext()), offset: schedDescendantExaminedOffset, value: 0)
+	let runEnd = subprocessEndTree(run)
+	print("{way}: the end of a run ended its tree: {runEnd == 0}, examined {examined()} of 5\n")
+	finish(run)
+	_ = endDescendants()
+	finish(alongside)
 end 'endBoth'
 
 // endDescendants ends the descendants of this program and gives what the end answered, with no report.
@@ -110,6 +128,16 @@ function settle(pid Count)
 	end 'looks'
 	panic("the shell {pid} did not start its sleepers")
 end 'settle'
+
+// awaitStarted waits until the tracking's list of the children this program started holds a number of them.
+function awaitStarted(count Count)
+	let tracking = descendantTracking(schedulerOf(__Raw.threadContext()))
+	for _ in 0 upto settleLooks 'looks'
+		if __Raw.loadAcquire(tracking, offset: trackHostCountOffset) == count then return
+		greenSleep(settleNanos)
+	end 'looks'
+	panic("the reapers of the runs let go were not waited for")
+end 'awaitStarted'
 
 // finish waits for the run of a handle, which an end has ended, and gives the handle back.
 function finish(handle Count)

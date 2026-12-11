@@ -4,13 +4,13 @@
 // of its name and the name, zero-padded to a whole word (the processList and processRecord rows of maxon-bin/backend/abi.tsv). This
 // program lists the processes and finds itself, with a name, a start time, CPU times, resident memory and threads, all known and
 // in range (Linux's resident memory in the listing is the global part of the kernel's per-processor page counters, which read 0 for
-// this process in 1 of 300 runs, so it is held to being known and no more); it runs itself as a child, which lists them and says whose child it finds itself; and a buffer that is too small is
+// this process in 1 of 300 runs, so it is held to being known and no more); it runs itself as a child, which lists them and finds its parent to be this process or, on Linux, its run's reaper (`maxon-reaper`) whose parent is this process; and a buffer that is too small is
 // answered with the bytes the listing needs, which the next buffer holds.
 // native-only
 //> own record: found=true name=true start=true times=true resident=true threads=true
 //> own start is positive and so is a tick: true
 //> a small buffer is told what the listing needs: true
-//> the child finds its parent to be this process: true
+//> the child's parent is this process or, on Linux, its run's reaper whose parent is this process: true
 
 let wordBytes = 8 as Count
 
@@ -97,30 +97,53 @@ function ownRecord(bytes ByteArray) returns Count
 	return recordOf(bytes, pid: Process.id() as Count)
 end 'ownRecord'
 
-// child lists the processes and says whose child it is.
-function child() returns ExitCode
+let reaperName = "maxon-reaper"
+
+let parentIsTheProgram = "the program"
+
+let parentIsTheProgramsReaper = "the program's reaper"
+
+let parentIsAnother = "another process"
+
+// whoseChild says what the parent in a record of a listing is to the program with the id: the program, its run's reaper (a process
+// named `maxon-reaper` whose parent is the program), or another. The child reads it while it runs, since a reaper is there only as
+// long as the child it stands for.
+function whoseChild(bytes ByteArray, record Count, program Pid) returns String
+	let parentId = fieldAt(bytes, record: record, field: parentOffset) as Pid
+	if parentId == program then return parentIsTheProgram
+	let parent = try Process.entry(parentId) otherwise return parentIsAnother
+	if parent.name() == reaperName and parent.parent == program then return parentIsTheProgramsReaper
+	return parentIsAnother
+end 'whoseChild'
+
+// child lists the processes and says whose child it is to the program with the id it is given.
+function child(argument String) returns ExitCode
+	let number = try int.fromString(argument) otherwise return 3
+	let program = try number as Pid otherwise return 3
 	let bytes = listing()
 	let at = ownRecord(bytes)
 	if at == 0 then return 3
-	print("{fieldAt(bytes, record: at, field: parentOffset)}\n")
+	print("{whoseChild(bytes, record: at, program: program)}\n")
 	return 0
 end 'child'
 
-// childFindsItsParent is whether the child of this program lists the processes and finds this process as its parent.
+// childFindsItsParent is whether the child of this program lists the processes and finds its parent to be this process or its run's
+// reaper whose parent is this process.
 function childFindsItsParent() returns bool
 	let me = try Process.executablePath() otherwise return false
 	var argv = StringArray.create(0)
 	argv.push("child")
+	argv.push("{Process.id()}")
 	var config = Configuration.create(MxExecutable.path(me.clone()))
 	config.arguments = argv
 	let result = try config.run() otherwise return false
 	if result.exitCode() != 0 then return false
-	return result.stdout == "{Process.id()}\n"
+	return result.stdout == "{parentIsTheProgram}\n" or result.stdout == "{parentIsTheProgramsReaper}\n"
 end 'childFindsItsParent'
 
 function main() returns ExitCode
 	let args = CommandLine.args()
-	if args.count() > 1 then return child()
+	if args.count() > 2 then return child(args.get(2))
 	let bytes = listing()
 	let at = ownRecord(bytes)
 	if at == 0 'absent'
@@ -138,6 +161,6 @@ function main() returns ExitCode
 	var small = ByteArray.create(tooSmall as ElementIndex)
 	let told = __Builtins.processList(small.managed, tooSmall)
 	print("a small buffer is told what the listing needs: {told > (tooSmall as FullRangeInt)}\n")
-	print("the child finds its parent to be this process: {childFindsItsParent()}\n")
+	print("the child's parent is this process or, on Linux, its run's reaper whose parent is this process: {childFindsItsParent()}\n")
 	return 0
 end 'main'

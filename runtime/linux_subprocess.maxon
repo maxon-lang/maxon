@@ -1,20 +1,22 @@
 // Running a program on Linux, which has no call that spawns one: the run clones the process as vfork does, and the child
-// puts the write ends of two pipes in place of its standard output and error and executes the program (execve), as
-// maxon's runtime builds a child out of clone, pipe2, dup3 and execve. The child runs in the run's memory, on its stack,
-// while the run's thread waits in the clone until the child has executed the program or exited (CLONE_VM | CLONE_VFORK, as
-// glibc's posix_spawn and Go's forkExec make a child), so a start copies no page tables and costs the same however large
-// the run's process is; what the child may do in that time is execChild's. The clone holds the fork lock (linux.maxon), so that
-// the child never gets a copy of a file that a write has open, and the child first closes its copy of each file open for
-// writing through an open file (the writers' list), so that it never holds one that a run of that file then fails on as busy.
-// The status pipe, closed on exec, tells the run whether
-// the execve failed and with what errno: a child that executed the program closes it unwritten. The run reads both
-// output pipes as the child goes on, through the event queue, so that a child that fills one cannot block waiting for the run to
-// read the other, and watches for the child's exit through the pidfd of the child (eventProcessNew), which epoll reports
-// readable once it has ended; the child is then waited for, which returns at once. The child's environment is the run's own, or a
-// block of the caller's. It leads a process group of its own, which ends the tree it starts (subprocess.maxon: endTree). Its
-// standard input is the run's, none (the null device), a file or a fourth pipe, which the run writes the input into as the child
-// reads it, through the event queue too, and its output and error are pipes, the null device, files or the run's own
-// (subprocess.maxon).
+// puts the write ends of two pipes in place of its standard output and error and executes (execve), as maxon's runtime builds a
+// child out of clone, pipe2, dup3 and execve. The child runs in the run's memory, on its stack, while the run's thread waits in the
+// clone until the child has executed or exited (CLONE_VM | CLONE_VFORK, as glibc's posix_spawn and Go's forkExec make a child), so a
+// start copies no page tables and costs the same however large the run's process is; what the child may do in that time is
+// execChild's. The clone holds the fork lock (linux.maxon), so that the child never gets a copy of a file that a write has open, and
+// the child first closes its copy of each file open for writing through an open file (the writers' list), so that it never holds one
+// that a run of that file then fails on as busy. The status pipe, closed on exec, tells the run whether the execve failed and with
+// what errno: a child that executed closes it unwritten.
+//
+// An attached run's clone executes the program's own image again (/proc/self/exe) as the run's reaper (linux_reaper.maxon), with
+// the run's streams, directory, limit and environment, and the reaper starts the program the run names with the same launch. So the
+// run's tree is the reaper's descendants, whatever became of their parents. The reaper and the run talk over a SEQPACKET relay: the
+// reaper sends the child's id and the errno of its exec (START), then its status and usage (STATUS), and holds the child unreaped
+// until the run ends its side, which is how the run lets it go (letRunGo); a run that read STATUS then reads the reaper's REAPED.
+// The run waits on the relay through the event queue, and ends the tree by walking it from the reaper (endTree). A detached child
+// has no reaper: it belongs to no run, and the clone executes it directly. A child leads a process group of its own; its standard
+// input is the run's, none (the null device), a file or a fourth pipe, and its output and error are pipes, the null device, files or
+// the run's own (subprocess.maxon).
 
 #if os(Linux)
 	// What a run keeps from runSystemOffset on Linux: the status pipe as pipe2 writes it (the read end then the write end, 32 bits
@@ -40,95 +42,292 @@
 	// or 0 where the process did not raise it (ulimit.maxon).
 	let runFileLimitOffset = (runSessionOffset + wordBytes) as Count
 
-	let runRecordBytes = (runFileLimitOffset + wordBytes) as Count
+	// What the clone executes (launchDirect, launchReaper, launchReaped); the relay as socketpair writes it (the run's end then the
+	// reaper's, 32 bits each); the pidfd of the program that the reaper watches; the reaper's argument vector and the block its texts
+	// are in; and the room of one relay record.
+	let runLaunchKindOffset = (runFileLimitOffset + wordBytes) as Count
+
+	let runRelayOffset = (runLaunchKindOffset + wordBytes) as Count
+
+	let runProgramPidfdOffset = (runRelayOffset + pipeFdsBytes) as Count
+
+	let runReaperVectorOffset = (runProgramPidfdOffset + wordBytes) as Count
+
+	let runRelayRecordOffset = (runReaperVectorOffset + wordBytes) as Count
+
+	let runRecordBytes = (runRelayRecordOffset + relayStatusBytes) as Count
 
 	let pipeFdsBytes = 8
 
 	let pipeWriteEndOffset = 4
+
+	// The clone of a detached child executes it; the clone of an attached run's executes the reaper; the reaper's clone executes the
+	// run's child, and does only what the reaper's own start did not (execChild).
+	let launchDirect = 0 as Count
+
+	let launchReaper = 1 as Count
+
+	let launchReaped = 2 as Count
 
 	// execFailedExitCode is what a child whose execve failed exits with, as a shell's does.
 	let execFailedExitCode = 127
 
 	let noUsage = 0
 
+	// reaperDecimalsBytes is the room of the decimal digits of the reaper's two fds and their terminators in its arguments.
+	let reaperDecimalsBytes = 24 as Count
+
 	function pipeFd(pipes Count, writeEnd bool) returns Count
 		return __Raw.loadWord32(pipes, offset: pipeWriteEndOffset if writeEnd else 0)
 	end 'pipeFd'
 
+	// relayFd is the run's end of a run's relay, or the reaper's.
+	function relayFd(run Count, reaperEnd bool) returns Count
+		return pipeFd(fieldAt(run, offset: runRelayOffset), writeEnd: reaperEnd)
+	end 'relayFd'
+
 	// launchChild makes the child of a run that startChild filled, of the program's path, the vector of the arguments, the
-	// zero-terminated directory unless it is noDirectory and the vector of the environment, and keeps its pid in the run's wait. It
-	// gives 0, or the failure of the step that failed, with the status pipe closed and a child that did not execute the program waited
-	// for. The clone holds the fork lock alone and every signal blocked (execChild), and the status pipe is read once the clone has
-	// returned, which is once the child has executed the program or exited.
+	// zero-terminated directory unless it is noDirectory and the vector of the environment: an attached run's through its reaper,
+	// whose START it reads, a detached child directly. It keeps the child's pid in the run's wait, and an attached run's reaper's, and
+	// gives 0, or the failure of the step that failed, with the status pipe and the relay closed and a clone that did not execute
+	// waited for.
 	function launchChild(run Count, request Count, path Count, vector Count, directory Count, envp Count) returns Count
 		let status = fieldAt(run, offset: runStatusPipeOffset)
 		let made = __Raw.syscall2(linuxSysPipe2, arg1: status, arg2: linuxOpenCloseOnExec)
 		if failed(made) then return pipeFailure(win32CodeOf(errnoOf(made)))
-		__Raw.storeWord(run, offset: runSessionOffset, value: set if isDetached(request) else unset)
+		let detached = isDetached(request)
+		__Raw.storeWord(run, offset: runSessionOffset, value: set if detached else unset)
+		var image = path
+		var imageVector = vector
+		if not detached 'reaper'
+			let unprepared = prepareReaper(run, path: path, vector: vector)
+			if unprepared != 0 'unprepared'
+				closeFd(pipeFd(status, writeEnd: false))
+				closeFd(pipeFd(status, writeEnd: true))
+				return unprepared
+			end 'unprepared'
+			let arguments = wordAt(run, offset: runReaperVectorOffset)
+			image = wordAt(arguments, offset: 0)
+			imageVector = fieldAt(arguments, offset: wordBytes)
+		end 'reaper'
 		prepareClone(run)
 		let lock = forkLock()
 		enterBlocking()
 		holdForkAlone(lock)
-		_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigSetMask, arg2: fieldAt(run, offset: runAllSignalsOffset), arg3: fieldAt(run, offset: runCloneMaskOffset), arg4: linuxSignalMaskBytes)
-		let pid = __Raw.syscall5(linuxSysClone, arg1: linuxCloneChildFlags, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
-		if pid == 0 then execChild(run, path: path, vector: vector, directory: directory, envp: envp, writers: lock)
-		_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigSetMask, arg2: fieldAt(run, offset: runCloneMaskOffset), arg3: 0, arg4: linuxSignalMaskBytes)
+		let pid = cloneExec(run, path: image, vector: imageVector, directory: directory, envp: envp, writers: lock)
 		releaseForkAlone(lock)
 		exitBlocking()
 		closeFd(pipeFd(status, writeEnd: true))
+		if not detached then releaseReaperArguments(run)
 		if failed(pid) 'spawn'
 			closeFd(pipeFd(status, writeEnd: false))
+			if not detached then closeFd(relayFd(run, reaperEnd: false))
 			return systemFailure(failureStepProgram, code: errnoOf(pid))
 		end 'spawn'
 		let unexecuted = execErrno(run)
 		if unexecuted != 0 'unexecuted'
-			_ = reapChild(run, pid: pid)
+			reapClone(pid)
+			if not detached then closeFd(relayFd(run, reaperEnd: false))
 			if (unexecuted and unmovedMark) != 0 then return systemFailure(failureStepDirectory, code: unexecuted and failureCodeMask)
+			if (unexecuted and reaperMark) != 0 then return systemFailure(failureStepReaper, code: unexecuted and failureCodeMask)
 			return systemFailure(failureStepProgram, code: unexecuted)
 		end 'unexecuted'
-		__Raw.storeWord(waitOf(run), offset: waitPidOffset, value: pid)
-		return 0
+		if detached 'direct'
+			__Raw.storeWord(waitOf(run), offset: waitPidOffset, value: pid)
+			return 0
+		end 'direct'
+		return reaperStarted(run, reaper: pid)
 	end 'launchChild'
 
-	// execChild is the child of a run: it closes its copy of each fd of the writers' list, which the fork lock that the run
-	// holds alone keeps as it is, before any step that may fail and end it (closeWriters, linux.maxon); it leads a process group
-	// of its own (a session of its own for a detached child), puts the fds that the run names (an end of a pipe, a
-	// file or the null device) in place of its standard input, output and error, in that order, which dup3 leaves open on exec, moves
-	// to the zero-terminated directory unless that is noDirectory, gives itself back the open-file limit the process started with where
-	// the process raised it (restoreFileLimit, as Go's child does), and executes the program with the environment that the vector
-	// of its entries is. When a step fails it writes the errno down the status pipe and exits.
+	// prepareReaper makes what the clone of an attached run reads to execute the reaper: the relay, and the program's own pidfd, both
+	// above the standard streams so that the clone's placing of the child's streams never lands on them and closed on exec but in
+	// the clone (keepRelay), and the reaper's argument vector, in memory the clone only reads. It gives 0, or the failure, with what
+	// it made closed.
+	function prepareReaper(run Count, path Count, vector Count) returns Count
+		__Raw.storeWord(run, offset: runLaunchKindOffset, value: launchReaper)
+		let pair = fieldAt(run, offset: runRelayOffset)
+		let made = __Raw.syscall4(linuxSysSocketpair, arg1: linuxAfUnix, arg2: linuxSockSeqpacket or linuxSockCloexec, arg3: 0, arg4: pair)
+		if failed(made) then return pipeFailure(win32CodeOf(errnoOf(made)))
+		let ours = aboveStreams(pipeFd(pair, writeEnd: false))
+		let theirs = aboveStreams(pipeFd(pair, writeEnd: true))
+		let program = aboveStreams(__Raw.syscall2(linuxSysPidfdOpen, arg1: osProcessId(), arg2: 0))
+		if failed(ours) or failed(theirs) or failed(program) 'unmade'
+			if not failed(ours) then closeFd(ours)
+			if not failed(theirs) then closeFd(theirs)
+			if not failed(program) then closeFd(program)
+			let failure = ours if failed(ours) else (theirs if failed(theirs) else program)
+			return pipeFailure(win32CodeOf(errnoOf(failure)))
+		end 'unmade'
+		__Raw.storeWord32(pair, offset: 0, value: ours)
+		__Raw.storeWord32(pair, offset: pipeWriteEndOffset, value: theirs)
+		__Raw.storeWord(run, offset: runProgramPidfdOffset, value: program)
+		__Raw.storeWord(run, offset: runReaperVectorOffset, value: reaperVector(path, vector: vector, relay: theirs, program: program))
+		return 0
+	end 'prepareReaper'
+
+	// aboveStreams is an fd, or a copy of it at 3 or above that is closed on exec where it is a standard stream's number (one this
+	// process had closed), the fd then closed; or -errno.
+	function aboveStreams(fd Count) returns Count
+		if failed(fd) or fd >= standardStreams then return fd
+		let copy = __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlDupCloseOnExec, arg3: standardStreams)
+		closeFd(fd)
+		return copy
+	end 'aboveStreams'
+
+	// reaperVector is a new block of what the clone executes the reaper with: the address of /proc/self/exe's path in its first word,
+	// the vector of the reaper's arguments (linux_reaper.maxon) after it, and the texts they name after that. The child's program
+	// and its vector are the run's, which stay until the clone returns.
+	function reaperVector(path Count, vector Count, relay Count, program Count) returns Count
+		var argc = 0 as Count
+		while wordAt(vector, offset: wordsBytes(argc)) != 0 'count'
+			argc = __Raw.wrappingAdd(argc, right: 1)
+		end 'count'
+		// The image's word, the reaper's arguments before the child's, the child's, and the vector's null.
+		let words = __Raw.wrappingAdd(__Raw.wrappingAdd(argc, right: reaperVectorIndex), right: 2)
+		let nameLength = __Raw.stringLength(reaperName)
+		let imageLength = __Raw.stringLength(selfImagePath)
+		let nameBytes = __Raw.wrappingAdd(nameLength, right: 1)
+		let markedBytes = __Raw.wrappingAdd(nameBytes, right: 1)
+		let textBytes = __Raw.wrappingAdd(__Raw.wrappingAdd(__Raw.wrappingAdd(imageLength, right: 1), right: __Raw.wrappingAdd(nameBytes, right: markedBytes)), right: reaperDecimalsBytes)
+		let block = allocUncounted(__Raw.wrappingAdd(wordsBytes(words), right: textBytes))
+		let arguments = fieldAt(block, offset: wordBytes)
+		var at = fieldAt(block, offset: wordsBytes(words))
+		__Raw.storeWord(block, offset: 0, value: at)
+		at = storedText(at, bytes: __Raw.stringBytes(selfImagePath), length: imageLength)
+		__Raw.storeWord(arguments, offset: 0, value: at)
+		at = storedText(at, bytes: __Raw.stringBytes(reaperName), length: nameLength)
+		__Raw.storeWord(arguments, offset: reaperMarkerIndex * wordBytes, value: at)
+		__Raw.storeByte(at, offset: 0, value: reaperMarkByte)
+		at = storedText(fieldAt(at, offset: 1), bytes: __Raw.stringBytes(reaperName), length: nameLength)
+		__Raw.storeWord(arguments, offset: reaperRelayIndex * wordBytes, value: at)
+		at = storedDecimal(at, value: relay)
+		__Raw.storeWord(arguments, offset: reaperPidfdIndex * wordBytes, value: at)
+		_ = storedDecimal(at, value: program)
+		__Raw.storeWord(arguments, offset: reaperPathIndex * wordBytes, value: path)
+		for i in 0 upto argc 'arguments'
+			__Raw.storeWord(arguments, offset: wordsBytes(__Raw.wrappingAdd(reaperVectorIndex, right: i)), value: wordAt(vector, offset: wordsBytes(i)))
+		end 'arguments'
+		__Raw.storeWord(arguments, offset: wordsBytes(__Raw.wrappingAdd(reaperVectorIndex, right: argc)), value: 0)
+		return block
+	end 'reaperVector'
+
+	// storedText copies bytes and a terminator to an address and gives the address after them.
+	function storedText(at Count, bytes Count, length Count) returns Count
+		copyBytes(bytes, target: at, count: length)
+		__Raw.storeByte(at, offset: length, value: terminatorByte)
+		return fieldAt(at, offset: __Raw.wrappingAdd(length, right: 1))
+	end 'storedText'
+
+	// storedDecimal writes the decimal digits of a number that is not negative and a terminator at an address and gives the address
+	// after them.
+	function storedDecimal(at Count, value Count) returns Count
+		let digits = itoa(value, unsigned: true)
+		return storedText(at, bytes: __Raw.stringBytes(digits), length: __Raw.stringLength(digits))
+	end 'storedDecimal'
+
+	// releaseReaperArguments closes this process's copies of what only the reaper keeps, once the clone has returned, and frees the
+	// reaper's vector.
+	function releaseReaperArguments(run Count)
+		closeFd(relayFd(run, reaperEnd: true))
+		closeFd(wordAt(run, offset: runProgramPidfdOffset))
+		freeUncounted(wordAt(run, offset: runReaperVectorOffset))
+	end 'releaseReaperArguments'
+
+	// reaperStarted reads the reaper's START, which it sends once the child's exec has succeeded or failed, while the thread blocks as
+	// on the status pipe, and keeps the child's pid and the reaper's in the run's wait. A reaper that did not start the child, or ended
+	// before it said, is waited for and the start fails.
+	function reaperStarted(run Count, reaper Count) returns Count
+		let relay = relayFd(run, reaperEnd: false)
+		let record = fieldAt(run, offset: runRelayRecordOffset)
+		enterBlocking()
+		let got = readRetrying(relay, buffer: record, length: relayStatusBytes)
+		exitBlocking()
+		var failure = 0 as Count
+		if got != relayStartBytes 'silent'
+			failure = setupFailure()
+		end 'silent' else if wordAt(record, offset: relayErrnoOffset) != 0 'unexecuted'
+			failure = systemFailure(failureStepProgram, code: wordAt(record, offset: relayErrnoOffset))
+		end 'unexecuted'
+		if failure != 0 'failed'
+			closeFd(relay)
+			reapClone(reaper)
+			return failure
+		end 'failed'
+		setFdStatusFlags(relay, flags: fdStatusFlags(relay) or linuxOpenNonblock)
+		let wait = waitOf(run)
+		__Raw.storeWord(wait, offset: waitPidOffset, value: wordAt(record, offset: 0))
+		__Raw.storeWord(wait, offset: waitReaperOffset, value: reaper)
+		return 0
+	end 'reaperStarted'
+
+	// reapClone waits for this process's own child, a clone that did not execute or a reaper that ended, in the blocking bracket.
+	function reapClone(pid Count)
+		enterBlocking()
+		orphanReap(pid)
+		exitBlocking()
+	end 'reapClone'
+
+	// cloneExec clones the process as vfork does, with every signal blocked, and has the child execute (execChild); it gives the
+	// child's pid or -errno once the child has executed or exited. The caller holds what orders the clone (launchChild's fork lock).
+	function cloneExec(run Count, path Count, vector Count, directory Count, envp Count, writers Count) returns Count
+		_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigSetMask, arg2: fieldAt(run, offset: runAllSignalsOffset), arg3: fieldAt(run, offset: runCloneMaskOffset), arg4: linuxSignalMaskBytes)
+		let pid = __Raw.syscall5(linuxSysClone, arg1: linuxCloneChildFlags, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
+		if pid == 0 then execChild(run, path: path, vector: vector, directory: directory, envp: envp, writers: writers)
+		_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigSetMask, arg2: fieldAt(run, offset: runCloneMaskOffset), arg3: 0, arg4: linuxSignalMaskBytes)
+		return pid
+	end 'cloneExec'
+
+	// execChild is the child of a clone: it closes its copy of each fd of the writers' list, which the fork lock that the run holds
+	// alone keeps as it is, before any step that may fail and end it (closeWriters, linux.maxon); it leads a process group of its own
+	// (a session of its own for a detached child), puts the fds that the run names (an end of a pipe, a file or the null device) in
+	// place of its standard input, output and error, in that order, which dup3 leaves open on exec, moves to the zero-terminated
+	// directory unless that is noDirectory, gives itself back the open-file limit the process started with where the process raised it
+	// (restoreFileLimit, as Go's child does), keeps the relay and the program's pidfd open where it executes the reaper, and executes
+	// with the environment that the vector of its entries is. The reaper's own clone only leads a group and executes: the reaper's
+	// start did the rest for it. When a step fails it writes the errno down the status pipe and exits.
 	//
-	// The child shares the run's memory and runs on the run's stack below the frame of launchChild, while the run's thread
-	// waits in the clone, as Go's forkAndExecInChild1 does. So it makes only raw system calls and reads what the run made
-	// for it before the clone and the writers' list: it allocates nothing, takes no lock, changes no state of the scheduler, and returns from
-	// nothing (execve or exit_group ends it), so no frame of the run's is used again. The words it writes to the run's frame
-	// past the clone are the ones the run writes itself when it resumes (the compiler takes the call of execChild for one
-	// that returns, so a value the run holds across the clone keeps its place on the child's path too), and its own frames are
-	// below the run's stack pointer. Every signal is blocked from before the clone, so that no handler runs on the shared
-	// memory: the child gives the preemption signal and a watched interrupt, the signals with a handler, their default action, in its own table of
-	// actions, which clone without CLONE_SIGHAND copies, and gives itself the run's mask back just before the execve, which
-	// keeps the mask, as a forked child had it.
+	// The child shares its parent's memory and runs on its stack below the frame of cloneExec, while the parent's thread waits in the
+	// clone, as Go's forkAndExecInChild1 does. So it makes only raw system calls and reads what the parent made for it before the clone
+	// and the writers' list: it allocates nothing, takes no lock, changes no state of the scheduler, and returns from nothing (execve
+	// or exit_group ends it), so no frame of the parent's is used again. The words it writes to the parent's frame past the clone are
+	// the ones the parent writes itself when it resumes (the compiler takes the call of execChild for one that returns, so a value the
+	// parent holds across the clone keeps its place on the child's path too), and its own frames are below the parent's stack pointer.
+	// Every signal is blocked from before the clone, so that no handler runs on the shared memory: the child gives the preemption
+	// signal and a watched interrupt, the signals with a handler, their default action, in its own table of actions, which clone
+	// without CLONE_SIGHAND copies, and gives itself the parent's mask back just before the execve, which keeps the mask, as a forked
+	// child had it.
 	function execChild(run Count, path Count, vector Count, directory Count, envp Count, writers Count)
-		closeWriters(writers)
-		defaultActions(run)
+		let kind = wordAt(run, offset: runLaunchKindOffset)
+		if kind != launchReaped 'run'
+			closeWriters(writers)
+			defaultActions(run)
+		end 'run'
 		if wordAt(run, offset: runSessionOffset) != 0 'session'
 			failChildUnless(run, result: __Raw.syscall0(linuxSysSetsid))
 		end 'session' else 'group'
 			failChildUnless(run, result: __Raw.syscall2(linuxSysSetpgid, arg1: 0, arg2: 0))
 		end 'group'
-		// The output is placed before the error, whose fd is the child's stdout when the error is onto the output.
-		for stream in 0 upto standardStreams 'streams'
-			let fd = wordAt(run, offset: __Raw.wrappingAdd(runChildStreamsOffset, right: stream * wordBytes))
-			if fd != noFd then failChildUnless(run, result: placeFd(fd, at: stream))
-		end 'streams'
-		if directory != noDirectory 'directory'
-			let moved = __Raw.syscall1(linuxSysChdir, arg1: directory)
-			if failed(moved) then failChild(run, errno: errnoOf(moved) or unmovedMark)
-		end 'directory'
-		restoreFileLimit(wordAt(run, offset: runFileLimitOffset))
+		if kind != launchReaped 'placed'
+			// The output is placed before the error, whose fd is the child's stdout when the error is onto the output.
+			for stream in 0 upto standardStreams 'streams'
+				let fd = wordAt(run, offset: __Raw.wrappingAdd(runChildStreamsOffset, right: stream * wordBytes))
+				if fd != noFd then failChildUnless(run, result: placeFd(fd, at: stream))
+			end 'streams'
+			if directory != noDirectory 'directory'
+				let moved = __Raw.syscall1(linuxSysChdir, arg1: directory)
+				if failed(moved) then failChild(run, errno: errnoOf(moved) or unmovedMark)
+			end 'directory'
+			restoreFileLimit(wordAt(run, offset: runFileLimitOffset))
+		end 'placed'
+		if kind == launchReaper 'kept'
+			failChildUnless(run, result: __Raw.syscall3(linuxSysFcntl, arg1: relayFd(run, reaperEnd: true), arg2: linuxFcntlSetDescriptorFlags, arg3: 0))
+			failChildUnless(run, result: __Raw.syscall3(linuxSysFcntl, arg1: wordAt(run, offset: runProgramPidfdOffset), arg2: linuxFcntlSetDescriptorFlags, arg3: 0))
+		end 'kept'
 		failChildUnless(run, result: __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigSetMask, arg2: fieldAt(run, offset: runCloneMaskOffset), arg3: 0, arg4: linuxSignalMaskBytes))
 		let result = __Raw.syscall3(linuxSysExecve, arg1: path, arg2: vector, arg3: envp)
-		failChild(run, errno: errnoOf(result))
+		var errno = errnoOf(result)
+		if kind == launchReaper then errno = errno or reaperMark
+		failChild(run, errno: errno)
 	end 'execChild'
 
 	// defaultActions gives the child the default action of every signal but an ignored SIGHUP or SIGINT, in its own table of actions,
@@ -137,7 +336,7 @@
 	// before the execve; and every signal that this process was started with ignored, SIGPIPE above all, whose ignored action an
 	// execve would otherwise hand down. So a program the runtime starts gets the actions a program started by Go's os/exec gets,
 	// where the child gives every signal the runtime handles its default and keeps only an ignored SIGHUP or SIGINT ignored
-	// (Go's clearSignalHandlers), whatever this process inherited.
+	// (Go's clearSignalHandlers), whatever this process inherited. A reaper hands its child the actions it was started with.
 	function defaultActions(run Count)
 		var signal = 1 as Count
 		while signal <= linuxLastSignal 'signals'
@@ -178,10 +377,13 @@
 	end 'failChild'
 
 	// unmovedMark is set in what a child writes down the status pipe when it could not move to its directory, which fails
-	// the spawn whatever the errno, as CreateProcessW fails it on Windows, rather than saying the program was not found.
+	// the spawn whatever the errno, as CreateProcessW fails it on Windows, rather than saying the program was not found; reaperMark
+	// where the execve that failed was the reaper's, of /proc/self/exe, which no program the caller named is.
 	let unmovedMark = 0x100000000
 
-	// execErrno is the errno that the child of a run wrote down the status pipe, which it closes, or 0 when the pipe closed
+	let reaperMark = 0x200000000
+
+	// execErrno is the errno that the child of a clone wrote down the status pipe, which it closes, or 0 when the pipe closed
 	// unwritten, as an execve that succeeded closes it.
 	function execErrno(run Count) returns Count
 		let status = pipeFd(fieldAt(run, offset: runStatusPipeOffset), writeEnd: false)
@@ -191,8 +393,8 @@
 		return 0
 	end 'execErrno'
 
-	// noteRusage keeps what the struct rusage that wait4 filled says of the child in a usage: its peak memory in bytes, which the
-	// struct counts in KiB, and its CPU times in nanoseconds. A figure that does not fit a word of bytes or nanoseconds is absent.
+	// noteRusage keeps what a struct rusage says of the child in a usage: its peak memory in bytes, which the struct counts in KiB,
+	// and its CPU times in nanoseconds. A figure that does not fit a word of bytes or nanoseconds is absent.
 	function noteRusage(usage Count, rusage Count)
 		let peakKib = __Raw.loadWord(rusage, offset: linuxRusageMaxRssOffset)
 		if peakKib >= 0 and peakKib <= usageKibMost then noteUsageMemory(usage, bytes: peakKib * linuxRusageMaxRssUnitBytes)
@@ -201,23 +403,8 @@
 		noteUsageTimevals(usage, userSeconds: __Raw.loadWord(user, offset: 0), userMicros: __Raw.loadWord(user, offset: linuxTimevalMicrosOffset), systemSeconds: __Raw.loadWord(system, offset: 0), systemMicros: __Raw.loadWord(system, offset: linuxTimevalMicrosOffset))
 	end 'noteRusage'
 
-	// waitMeasured is wait4 for a child of a run with the options, which keeps the child's wait status in the run's wait and, where
-	// it took the child, what the system measured of the child in the wait's usage: the one way a child that has a wait is waited
-	// for, so that every reap of it measures it. It gives the pid, 0 for a child that has not ended, or -errno.
-	function waitMeasured(pid Count, wait Count, options Count) returns Count
-		let rusage = allocUncounted(linuxRusageBytes)
-		let result = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: fieldAt(wait, offset: waitStatusOffset), arg3: options, arg4: rusage)
-		if result == pid 'reaped'
-			noteRusage(fieldAt(wait, offset: waitUsageOffset), rusage: rusage)
-			descendantReaped(pid)
-		end 'reaped'
-		freeUncounted(rusage)
-		return result
-	end 'waitMeasured'
-
 	// waitChild waits for a child to end, or with waitNoHang asks whether it has, its wait status at an address, and gives its pid,
-	// 0 for a child that has not, or -errno. A child that it waited for leaves the tracking's list of started ones (descendantReaped),
-	// as one that waitMeasured waited for does.
+	// 0 for a child that has not, or -errno. A child that it waited for leaves the tracking's list of started ones (descendantReaped).
 	function waitChild(pid Count, status Count, options Count) returns Count
 		let result = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: status, arg3: options, arg4: noUsage)
 		if result == pid then descendantReaped(pid)
@@ -234,16 +421,189 @@
 		closeFd(__Raw.loadWord(entry, offset: entryHandleOffset))
 	end 'orphanClose'
 
-	// childExited is whether the child has exited, which it waits for if so, its wait status kept in the wait then. It never waits
-	// otherwise: the entry that its pidfd is may hold an event of its last owner, so a wake of the entry is no proof.
+	// watchChild makes the relay the run's event entry, which wakes the run's wait for the child's exit, and opens the child, pinned
+	// by its reaper, as the identity that a signal and an end of the tree go by. A run it cannot watch is ended and let go.
+	function watchChild(run Count) returns Count
+		let wait = waitOf(run)
+		let pid = wordAt(wait, offset: waitPidOffset)
+		let relay = relayFd(run, reaperEnd: false)
+		var opened = 0 as Count
+		let child = memberOpen(pid, answerAddress: __Raw.addressOf(opened))
+		var entry = noEntry
+		if child != noMember then entry = eventRegister(relay)
+		if entry == noEntry 'unwatched'
+			if child != noMember then memberRelease(child)
+			// The reaper holds the child unreaped until the relay closes, so its id is its own here.
+			_ = signalProcess(pid, signal: killSignal)
+			closeFd(relay)
+			noteDetached(wordAt(wait, offset: waitReaperOffset))
+			closeOurEnds(wait)
+			return setupFailure()
+		end 'unwatched'
+		__Raw.storeWord(wait, offset: waitProcessOffset, value: entry)
+		__Raw.storeWord(wait, offset: waitChildOffset, value: child)
+		runReaperHeld(wordAt(wait, offset: waitReaperOffset))
+		return 0
+	end 'watchChild'
+
+	// runOfWait is the run whose wait a wait is.
+	function runOfWait(wait Count) returns Count
+		return __Raw.wrappingSub(wait, right: runWaitOffset)
+	end 'runOfWait'
+
+	// childExited is whether the child has exited, which the relay says (STATUS, its status and usage kept in the wait then), or,
+	// where the relay ended before it said (the reaper was ended from outside, statusLost), the child's pidfd. It never waits.
 	function childExited(wait Count, child Count) returns bool
-		return isReaped(wait) or childWaited(wait, child: child, options: waitNoHang)
+		if isReaped(wait) then return true
+		if wordAt(wait, offset: waitLostOffset) != noEntry then return hostEnded(child)
+		let entry = wordAt(wait, offset: waitProcessOffset)
+		let record = fieldAt(runOfWait(wait), offset: runRelayRecordOffset)
+		while true 'read'
+			let got = __Raw.syscall3(linuxSysRead, arg1: __Raw.loadWord(entry, offset: entryHandleOffset), arg2: record, arg3: relayStatusBytes)
+			if interrupted(got) then continue 'read'
+			if got == relayStatusBytes 'status'
+				__Raw.storeWord(wait, offset: waitStatusOffset, value: wordAt(record, offset: 0))
+				noteRusage(fieldAt(wait, offset: waitUsageOffset), rusage: fieldAt(record, offset: relayStatusRusageOffset))
+				markReaped(wait)
+				return true
+			end 'status'
+			if failed(got) and errnoOf(got) == eagain then return false
+			// The relay ended, or failed, before STATUS: the order of the records decides, never their timing.
+			markLost(wait, child: child)
+			return hostEnded(child)
+		end 'read'
+		panic("a read of a run's relay left the loop that only its answers leave")
 	end 'childExited'
 
-	// signalGroup sends a signal to the process group that the child leads, which the child's pid names, and gives 0 or -errno.
-	function signalGroup(pid Count, signal Count) returns Count
-		return __Raw.syscall2(linuxSysKill, arg1: __Raw.wrappingSub(0, right: pid), arg2: signal)
-	end 'signalGroup'
+	// markLost says in the wait that the child's status is lost, and gives the wait for its exit an entry of the child's own pidfd.
+	// A release that evicted the run's entry before the watch was made would not see the watch, so the watch is evicted here then.
+	function markLost(wait Count, child Count)
+		let watch = eventExitNew(wordAt(child, offset: openHostOffset))
+		if watch == noEntry then panic("cannot watch the child of a run whose reaper was ended")
+		__Raw.storeRelease(wait, offset: waitLostOffset, value: watch)
+		if evicted(wordAt(wait, offset: waitProcessOffset)) then eventEvict(watch)
+	end 'markLost'
+
+	// exitedNow is whether the child of a wait has ended, a look that never blocks (childExited).
+	function exitedNow(wait Count) returns bool
+		return childExited(wait, child: wordAt(wait, offset: waitChildOffset))
+	end 'exitedNow'
+
+	// endTree ends every process of the run's tree: the reaper's descendants, walked from it, each opened (a pidfd and its start time),
+	// stopped, killed and waited for by that identity (endWalked, leavers false: a detach made inside the tree is the tree's). The
+	// reaper is the walk's root, never stopped or killed: its run's answer is its STATUS. Where the reaper was ended from outside
+	// (statusLost), the end reaches what it can from the child down, the child the root it kills. It gives 0: no signal goes by an id.
+	function endTree(wait Count) returns Count
+		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: treeEndBoundMs * nanosPerMilli)
+		var opened = 0 as Count
+		let reaper = memberOpen(wordAt(wait, offset: waitReaperOffset), answerAddress: __Raw.addressOf(opened))
+		if reaper == noMember or hostEnded(reaper) 'lost'
+			if reaper != noMember then memberRelease(reaper)
+			_ = endBelow(wordAt(wait, offset: waitChildOffset), leavers: false, killRoot: true, leads: false, deadline: deadline)
+			return 0
+		end 'lost'
+		_ = endBelow(reaper, leavers: false, killRoot: false, leads: false, deadline: deadline)
+		memberRelease(reaper)
+		return 0
+	end 'endTree'
+
+	// treeEnded waits, as long as treeEndBoundMs, until the run has the child's status and a walk from the reaper lists no process
+	// that has not ended, and says whether it came to: the reaper's descendants are the tree. Where the reaper was ended from outside,
+	// what the run can reach is the child, and its end is the tree's.
+	function treeEnded(wait Count) returns bool
+		let bound = __Raw.wrappingAdd(osClockMillis(), right: treeEndBoundMs)
+		while true 'poll'
+			if exitedNow(wait) 'exited'
+				if wordAt(wait, offset: waitLostOffset) != noEntry then return true
+				if not treeLive(wordAt(wait, offset: waitReaperOffset)) then return true
+			end 'exited'
+			if osClockMillis() >= bound then return false
+			sleepMs(treePollMs)
+		end 'poll'
+		panic("a wait for the end of a child's tree left the loop that only its answers leave")
+	end 'treeEnded'
+
+	// treeLive is whether a process below the reaper of an id has not ended, by one round of a walk from it: the reaper is this
+	// process's child, unreaped until the run lets it go, so its id is its own.
+	function treeLive(reaper Count) returns bool
+		let walk = walkNew(reaper)
+		var live = false
+		if walkRoundBegin(walk) 'listed'
+			var pending = idsNew(wordBytes)
+			pending = idsGrown(pending, each: wordBytes)
+			__Raw.storeWord(idsAt(pending, index: 0, each: wordBytes), offset: 0, value: reaper)
+			var at = 0 as Count
+			while not live and at < idsCount(pending) 'members'
+				var unlisted = 0 as Count
+				let candidates = walkChildren(walk, pid: __Raw.loadWord(idsAt(pending, index: at, each: wordBytes), offset: 0), greenThread: true, unlistedAddress: __Raw.addressOf(unlisted))
+				for i in 0 upto idsCount(candidates) 'candidates'
+					let listed = idsAt(candidates, index: i, each: listedBytes)
+					if __Raw.loadWord(listed, offset: listedEndedOffset) == 0 then live = true
+				end 'candidates'
+				freeUncounted(candidates)
+				at = at + 1
+			end 'members'
+			freeUncounted(pending)
+		end 'listed' else 'unlisted'
+			live = true
+		end 'unlisted'
+		walkRelease(walk)
+		return live
+	end 'treeLive'
+
+	// letRunGo lets a run go, and gives back the child's identity and the run's entries. Whether the run read the child's STATUS is the
+	// one thing that decides how. One that did is let go at once (reaperChildless): the reaper has reaped the child when this returns,
+	// and has exited, and is waited for here, where it has no child left. One that did not closes the relay, and the reaper reaps the
+	// child when it ends. A reaper that this does not wait for exits once it has no child left, and the event queue reaps it then
+	// (noteDetached).
+	function letRunGo(wait Count)
+		let entry = wordAt(wait, offset: waitProcessOffset)
+		if entry != noEntry then eventForget(entry)
+		__Raw.storeWord(wait, offset: waitProcessOffset, value: noEntry)
+		let lost = wordAt(wait, offset: waitLostOffset)
+		if lost != noEntry then eventExitFree(lost)
+		let child = wordAt(wait, offset: waitChildOffset)
+		if child != noMember then memberRelease(child)
+		__Raw.storeWord(wait, offset: waitChildOffset, value: noMember)
+		let run = runOfWait(wait)
+		let reaper = wordAt(wait, offset: waitReaperOffset)
+		if entry != noEntry and isReaped(wait) and reaperChildless(run) 'childless'
+			reapClone(reaper)
+		end 'childless' else 'tree'
+			noteDetached(reaper)
+		end 'tree'
+		if entry != noEntry then closeFd(relayFd(run, reaperEnd: false))
+	end 'letRunGo'
+
+	// reaperChildless lets the reaper of a run that read STATUS go, and waits until it has reaped the child: the shutdown of the run's
+	// end of the relay for writing reads as its end in the reaper, which then reaps the child and says REAPED, read here blocking. It
+	// says whether REAPED said the reaper has no child left, which it exits at once then. A relay that ends before REAPED is a reaper
+	// ended from outside: the child it pinned is the next subreaper's to reap (statusLost).
+	function reaperChildless(run Count) returns bool
+		let relay = relayFd(run, reaperEnd: false)
+		let record = fieldAt(run, offset: runRelayRecordOffset)
+		_ = shutdownWriteCall(relay)
+		setFdStatusFlags(relay, flags: __Raw.wrappingSub(fdStatusFlags(relay), right: linuxOpenNonblock))
+		enterBlocking()
+		let got = readRetrying(relay, buffer: record, length: relayStatusBytes)
+		exitBlocking()
+		if got == relayReapedBytes then return wordAt(record, offset: 0) != unset
+		if got == 0 then return false
+		panic("a run's relay answered its release with neither REAPED nor its end")
+	end 'reaperChildless'
+
+	// renounceRun gives up a child that no wait has taken, as maxon's release does: the ends of its pipes are closed and the run is let
+	// go (letRunGo), its tree left running.
+	function renounceRun(run Count)
+		let wait = waitOf(run)
+		closeOurEnds(wait)
+		letRunGo(wait)
+	end 'renounceRun'
+
+	// finishRun lets the run go once its wait has ended (letRunGo).
+	function finishRun(run Count)
+		letRunGo(waitOf(run))
+	end 'finishRun'
 
 	// prepareClone fills what the clone and its child read of the run's record: the set of every signal, SIG_DFL's struct
 	// sigaction, and the open-file limit the process started with, where it raised it.

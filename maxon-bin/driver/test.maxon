@@ -1382,10 +1382,12 @@ function runExecutable(exe String, runner TargetRunner, directory String, enviro
 		fedAfter(anchor, fedLine) then feed = envRunnerFeed(anchor, fedLine: fedLine)
 	end 'input'
 	var dumpGrace = MxWaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
+	var throughEnvRunner = false
 	if environment.count() > 0 or feed.count() > 0 'envRunner'
 		let endsAtMs = try deadlineMs - envRunnerGraceMs otherwise return ExecutableRun.cannotStart("the deadline of {deadlineMs} ms is no longer than the {envRunnerGraceMs} ms by which tools/envrun/ ends the executable sooner")
 		startArguments = envRunnerArguments(environment, feed: feed, started: started, arguments: startArguments, endsAtMs: endsAtMs)
 		started = MxExecutable.name(envRunner.clone())
+		throughEnvRunner = true
 		// The program's own parent, envrun, asks it for the dump; envrun itself is ended without one.
 		dumpGrace = MxWaitDeadline.none
 	end 'envRunner'
@@ -1400,7 +1402,7 @@ function runExecutable(exe String, runner TargetRunner, directory String, enviro
 		match e 'kind'
 			timeout(_, stdout, stderr) then return ExecutableRun.timedOut(timedOutReport(deadlineMs, environment: environment, survivors: "", stdout: stdout, stderr: stderr))
 			treeNotEnded(_, stdout, stderr, osError) then return ExecutableRun.timedOut(timedOutReport(deadlineMs, environment: environment, survivors: ", but part of it outlived the end (os error {osError})", stdout: stdout, stderr: stderr))
-			executableNotFound then return ExecutableRun.cannotStart("SubprocessError.executableNotFound: the system found no such program")
+			executableNotFound then return ExecutableRun.cannotStart(notFoundReport(envRunner, throughEnvRunner: throughEnvRunner))
 			spawnFailed(reason) then return ExecutableRun.cannotStart("SubprocessError.spawnFailed: the system refused to start the program ({reason})")
 			busy then return ExecutableRun.cannotStart("SubprocessError.busy: the system found the file busy (ETXTBSY or EBUSY, a sharing violation on Windows)")
 			ioFailed(reason) then return ExecutableRun.cannotStart("SubprocessError.ioFailed: the pipes to the program could not be made or read ({reason})")
@@ -1411,6 +1413,14 @@ function runExecutable(exe String, runner TargetRunner, directory String, enviro
 	end 'failed'
 	panic("test: the run of {exe} ended in no case of its error")
 end 'runExecutable'
+
+// notFoundReport is what a run says when the system found no program to start. A run through the env runner starts only
+// the env runner itself, which reports a program of its own that it cannot find, so the program missing is the env runner:
+// the built tools/envrun/, not its source directory.
+function notFoundReport(envRunner String, throughEnvRunner bool) returns String
+	if throughEnvRunner then return "SubprocessError.executableNotFound: the system found no program {envRunner} to start the executable through; {commandline.envRunnerFlag} takes the built tools/envrun/ (the gate builds it as bin/envrun), not its source directory"
+	return "SubprocessError.executableNotFound: the system found no such program"
+end 'notFoundReport'
 
 // runSource writes a program's source into the directory dir as name, compiles it on the shared runtime for target, and runs it
 // through runner, in the runner's working directory with no input, for no longer than deadlineMs. A program that does not

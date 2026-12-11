@@ -179,7 +179,8 @@ end 'interrupt'
   parent has exited was re-parented to init or launchd and is no part of the tree unless it is in a process group the root leads; a tree
   whose root has ended can no longer be found (`notFound`). A descendant that leads a session of its own (`setsid`, a detached start)
   is exempt. On Windows the orphans of an ended root are still found, and a detached descendant, which leads a job of its own, is
-  exempt as on Linux and macOS.
+  exempt as on Linux and macOS. The tree of a run's child, which a deadline and `StreamingSubprocess.endTree()` end, is not this
+  one: it is every process the child started and theirs, whatever became of their parents ([MxSubprocessError](/docs/stdlib/io/#mxsubprocesserror)).
 - **Signals.** Windows signals only `kill`, with the exit code 1; every other `Signal` is `unsupported` there.
 - **Listing.** On Linux the resident memory of a listing's entry is the kernel's approximate figure and can read low, even 0, for a small process,
   while `details()` of an opened process gives the exact one: open the process when the true figure matters. `peakCommit` is Windows's peak

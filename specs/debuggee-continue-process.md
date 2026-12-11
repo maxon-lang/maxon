@@ -50,9 +50,10 @@ reaped false
 
 <!-- test: a-stop-answers-true-for-a-live-child-and-false-for-a-reaped-one -->
 <!-- unsupported-targets: x64-windows, wasm32-wasi -->
-The program spawns a child that waits on its stdin, stops it, continues it, then closes its stdin so it ends, and waits
-for it, so the child is reaped. Stopping the program itself would stop the test. Windows and wasm32-wasi are excluded
-because they have no POSIX signals to send, so the call panics there; wasm32-wasi also cannot spawn the child.
+The program spawns a child that waits on its stdin, stops it, continues it, then closes its stdin so it ends, waits
+for it and releases it, so the child is reaped. Stopping the program itself would stop the test. Windows and wasm32-wasi
+are excluded because they have no POSIX signals to send, so the call panics there; wasm32-wasi also cannot spawn the
+child.
 
 ```maxon
 function main() returns ExitCode
@@ -64,8 +65,8 @@ function main() returns ExitCode
 	child.closeStdin()
 	let code = try child.wait() otherwise panic("the child could not be waited for")
 	print("exited {code}\n")
-	print("reaped {stopProcess(id as DebuggeeProcessId)}\n")
 	child.release()
+	print("reaped {stopProcess(id as DebuggeeProcessId)}\n")
 	return 0
 end 'main'
 ```

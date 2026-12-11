@@ -1,0 +1,178 @@
+// An end of the descendants names each process it ended by the program the process runs once the end has stopped it, not by the one
+// it ran when the end listed it: a process can execute another program between the two. The test holds the end before each open of
+// a listed child (testHoldListedOpen); at the first, the open of the one child this program started, a detached shell that executes
+// sleep on a hangup, it sends the hangup and waits until the shell is sleep, then lets the end go. The end runs on a green thread of
+// its own while main answers the holds.
+// unsupported-targets: x64-windows, arm64-macos
+//> the end is complete: true
+//> the shell executed sleep at the first open: true
+//> the end names it: sleep
+
+let shellScript = "trap 'exec sleep 60' HUP; while :; do :; done"
+
+let executedName = "sleep"
+
+let holdLookNanos = 200000 as Count
+
+let settleNanos = 1000000 as Count
+
+let settleLooks = 5000 as Count
+
+let fileRoom = 4096 as Count
+
+let reportRoom = 4096 as Count
+
+// The mask line of /proc/<pid>/status of the signals a process catches, in hexadecimal; SIGHUP is its lowest bit.
+let caughtKey = "SigCgt:\t"
+
+let hangupBit = 1 as Byte
+
+// The record that the end's green thread shares with main: what the end answered, and whether it has returned.
+let endAnswerOffset = 0 as Count
+
+let endDoneOffset = 8 as Count
+
+let endReportOffset = 16 as Count
+
+let endRecordBytes = 24 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let shell = spawnDetached(shellScript)
+	awaitCaughtHangup(shell)
+	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: testHoldListedOpen)
+	let record = alloc(endRecordBytes)
+	__Raw.storeWord(record, offset: endDoneOffset, value: unset)
+	__Raw.storeWord(record, offset: endReportOffset, value: alloc(reportRoom))
+	let ender = greenSpawn(__Raw.codeAddress("endRunner"))
+	greenSetArgument(ender, index: 0, value: record)
+	greenReady(ender)
+	var executed = false
+	var held = false
+	while __Raw.loadAcquire(record, offset: endDoneOffset) == unset 'holds'
+		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'running'
+			greenSleep(holdLookNanos)
+			continue 'holds'
+		end 'running'
+		if not held 'first'
+			_ = signalProcess(shell, signal: linuxSighup)
+			executed = awaitNamed(shell, name: executedName)
+			held = true
+		end 'first'
+		_ = __Raw.atomicAdd(scheduler, offset: schedTestHoldsOffset, value: __Raw.wrappingSub(0, right: testEndHeld))
+	end 'holds'
+	_ = greenAwait(ender)
+	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: 0)
+	let needed = __Raw.loadWord(record, offset: endAnswerOffset)
+	let report = __Raw.loadWord(record, offset: endReportOffset)
+	print("the end is complete: {needed != endFailed}\n")
+	print("the shell executed sleep at the first open: {executed}\n")
+	if needed != endFailed and needed <= reportRoom then print("the end names it: {reportedName(report, length: needed, pid: shell)}\n")
+	free(report)
+	free(record)
+	return 0
+end 'main'
+
+// endRunner ends the descendants of this program on its own green thread and says in the record what the end answered, its report
+// written into the record's buffer.
+function endRunner(g Count) returns Count
+	let record = greenArgument(g, index: 0)
+	var unended = 0 as Count
+	let answer = hostEndDescendants(descendantTracking(schedulerOfThread()), report: __Raw.loadWord(record, offset: endReportOffset), capacity: reportRoom, greenThread: true, unendedAddress: __Raw.addressOf(unended))
+	__Raw.storeWord(record, offset: endAnswerOffset, value: answer)
+	__Raw.storeRelease(record, offset: endDoneOffset, value: set)
+	return 0
+end 'endRunner'
+
+function dropBytes(array Count)
+	let data = __Raw.loadWord(array, offset: arrayDataOffset)
+	if data != 0 then free(data)
+	free(array)
+end 'dropBytes'
+
+// spawnDetached starts /bin/sh with a script as a detached child, its streams discarded, which no run holds, and gives its id.
+function spawnDetached(script String) returns Count
+	let argv = bytesNew()
+	token(argv, text: "sh")
+	token(argv, text: "-c")
+	token(argv, text: script)
+	let env = bytesNew()
+	let pid = subprocessSpawn(argv, argc: 3, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: spawnFlagDetach, stdinLength: 0)
+	dropBytes(env)
+	dropBytes(argv)
+	if pid == noHandle then panic("the shell did not start")
+	return pid
+end 'spawnDetached'
+
+function token(argv Count, text String)
+	bytesAppendStr(argv, text: text)
+	bytesInsert(argv, index: bytesLength(argv), value: 0 as Byte)
+end 'token'
+
+// awaitCaughtHangup waits until the shell of an id has set its trap: a hangup sent before then would end it.
+function awaitCaughtHangup(pid Count)
+	let buffer = alloc(fileRoom)
+	for _ in 0 upto settleLooks 'looks'
+		let length = readSmallFile("/proc/{pid}/status", buffer: buffer, room: fileRoom)
+		if not failed(length) and catchesHangup(buffer, length: length) 'caught'
+			free(buffer)
+			return
+		end 'caught'
+		greenSleep(settleNanos)
+	end 'looks'
+	panic("the shell {pid} did not set its trap")
+end 'awaitCaughtHangup'
+
+// catchesHangup is whether a status's mask of caught signals has SIGHUP's bit, the last of its hexadecimal digits.
+function catchesHangup(status Count, length Count) returns bool
+	var start = 0 as Count
+	var stop = 0 as Count
+	if not prefixedLine(status, length: length, prefix: caughtKey, startAddress: __Raw.addressOf(start), stopAddress: __Raw.addressOf(stop)) then return false
+	return (__Raw.loadByte(status, offset: __Raw.wrappingSub(stop, right: 1)) and hangupBit) != 0
+end 'catchesHangup'
+
+// prefixedLine finds the first line of a buffer that starts with a prefix and holds more than it, and stores where the line starts
+// and where it stops, before its newline, at the addresses; it says whether there is one.
+function prefixedLine(buffer Count, length Count, prefix String, startAddress Count, stopAddress Count) returns bool
+	let prefixLength = __Raw.stringLength(prefix)
+	var line = 0 as Count
+	while line < length 'lines'
+		var stop = line
+		while stop < length and __Raw.loadByte(buffer, offset: stop) != newlineByte 'line'
+			stop = __Raw.wrappingAdd(stop, right: 1)
+		end 'line'
+		if __Raw.wrappingSub(stop, right: line) > prefixLength and bytesEqual(fieldAt(buffer, offset: line), other: __Raw.stringBytes(prefix), count: prefixLength) 'found'
+			__Raw.storeWord(startAddress, offset: 0, value: line)
+			__Raw.storeWord(stopAddress, offset: 0, value: stop)
+			return true
+		end 'found'
+		line = __Raw.wrappingAdd(stop, right: 1)
+	end 'lines'
+	return false
+end 'prefixedLine'
+
+// awaitNamed waits until the process of an id is named a name, which its comm file says, and says whether it came to.
+function awaitNamed(pid Count, name String) returns bool
+	let buffer = alloc(fileRoom)
+	let nameLength = __Raw.stringLength(name)
+	for _ in 0 upto settleLooks 'looks'
+		let length = readSmallFile("/proc/{pid}/comm", buffer: buffer, room: fileRoom)
+		if not failed(length) and length == __Raw.wrappingAdd(nameLength, right: 1) and bytesEqual(buffer, other: __Raw.stringBytes(name), count: nameLength) 'named'
+			free(buffer)
+			return true
+		end 'named'
+		greenSleep(settleNanos)
+	end 'looks'
+	free(buffer)
+	return false
+end 'awaitNamed'
+
+// reportedName is the name the line of an id gives in an end's report, lines of an id and a name.
+function reportedName(report Count, length Count, pid Count) returns String
+	let prefix = "{pid} "
+	var start = 0 as Count
+	var stop = 0 as Count
+	if not prefixedLine(report, length: length, prefix: prefix, startAddress: __Raw.addressOf(start), stopAddress: __Raw.addressOf(stop)) then panic("the end's report has no line of {pid}")
+	let nameStart = __Raw.wrappingAdd(start, right: __Raw.stringLength(prefix))
+	return stringOfBytes(fieldAt(report, offset: nameStart), length: __Raw.wrappingSub(stop, right: nameStart))
+end 'reportedName'

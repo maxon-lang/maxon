@@ -1,0 +1,120 @@
+// An end of the descendants answers the processes of the tree and no run's reaper. This program starts a middle program, which
+// starts a sleeper, says its id and waits for it, so that when the end looks the middle program's run is in flight: on Linux its
+// reaper (`maxon-reaper`) stands between the middle program and the sleeper, and the end ends it with them and leaves it out of
+// its answer, since whether a reaper is still there when an end looks depends on when it saw its program end. Both are this
+// program again; the end answers the middle program and the sleeper, and no reaper, on every host.
+// native-only
+//> the end answered the middle program: true
+//> the end answered the sleeper: true
+//> the end answered a reaper: false
+//> the sleeper no longer runs: true
+
+let idleMs = 30000 as Milliseconds
+
+let reaperName = "maxon-reaper"
+
+// spawnSelf starts this program in a mode with its output piped.
+function spawnSelf(mode String) returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	arguments.push(mode.clone())
+	return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: arguments)
+end 'spawnSelf'
+
+// idOf is the id that a child said, the first line of its output.
+function idOf(mutates streaming StreamingSubprocess) returns Pid throws MxSubprocessError
+	var out = try streaming.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("a child's output could not be read")
+	let text = match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("a child did not say an id")
+	return try number as Pid otherwise throw MxSubprocessError.ioFailed("a child said an id that is none")
+end 'idOf'
+
+// middle starts the sleeper, says its id once it runs, and waits for it.
+function middle() returns ExitCode
+	var started = try spawnSelf("beat") otherwise return 3
+	let sleeper = try idOf(started) otherwise (e) 'unsaid'
+		started.release()
+		return 3
+	end 'unsaid'
+	print("{sleeper}\n")
+	_ = try started.wait() otherwise (e) 'unwaited'
+		started.release()
+		return 3
+	end 'unwaited'
+	started.release()
+	return 0
+end 'middle'
+
+// beat is the sleeper: it says its id and runs until it is ended.
+function beat() returns ExitCode
+	print("{Process.id()}\n")
+	sleep(idleMs)
+	return 0
+end 'beat'
+
+// endSleeper ends the sleeper by a handle opened by its id where it still runs, and waits for its end.
+function endSleeper(sleeper Pid)
+	if not Process.isAlive(sleeper) then return
+	let handle = try Process.open(sleeper) otherwise return
+	try handle.kill() otherwise (e) 'unkilled'
+		handle.close()
+		return
+	end 'unkilled'
+	_ = try handle.waitExit() otherwise (e) 'unwaited'
+		handle.close()
+		return
+	end 'unwaited'
+	handle.close()
+end 'endSleeper'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 'mode'
+		let mode = args.get(2)
+		if mode == "middle" then return middle()
+		if mode == "beat" then return beat()
+		return 9
+	end 'mode'
+	// The first end arms the tracking of the descendants, as every program that ends them does.
+	_ = Process.endDescendants()
+	var started = try spawnSelf("middle") otherwise (e) 'unspawned'
+		print("the middle program did not start: {e.displayReason()}\n")
+		return 1
+	end 'unspawned'
+	let middleId = try started.processId() otherwise (e) 'unknown'
+		print("the middle program has no id: {e.displayReason()}\n")
+		started.release()
+		return 1
+	end 'unknown'
+	let sleeper = try idOf(started) otherwise (e) 'unsaid'
+		print("the sleeper did not start: {e.displayReason()}\n")
+		started.release()
+		return 1
+	end 'unsaid'
+	let found = Process.endDescendants()
+	var middleAnswered = false
+	var sleeperAnswered = false
+	var reaperAnswered = false
+	for entry in found 'entries'
+		if entry.pid == middleId then middleAnswered = true
+		if entry.pid == sleeper then sleeperAnswered = true
+		if entry.name == reaperName then reaperAnswered = true
+	end 'entries'
+	print("the end answered the middle program: {middleAnswered}\n")
+	print("the end answered the sleeper: {sleeperAnswered}\n")
+	print("the end answered a reaper: {reaperAnswered}\n")
+	print("the sleeper no longer runs: {not Process.isAlive(sleeper)}\n")
+	_ = try started.wait() otherwise (e) 'unwaited'
+		started.release()
+		endSleeper(sleeper)
+		return 0
+	end 'unwaited'
+	started.release()
+	endSleeper(sleeper)
+	return 0
+end 'main'

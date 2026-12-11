@@ -13,6 +13,14 @@ export let commandsFromInput = "-"
 // defaultStopTimeoutMs is how long a session waits for a stop when its front end names no bound, maxon's 10 seconds.
 export let defaultStopTimeoutMs = 10000 as Count
 
+// sessionEventWaitMs bounds the waits of the session's own steps, which no stop timeout bounds: the program's creation and its
+// loader's breakpoint at the launch, and its exit once the session ends it. The stop timeout bounds the wait for a resumed program
+// to stop, and a short one (a client's that expects the program to run on) must not fail a start, or leave the program ending, on
+// a machine whose load makes those steps late.
+let sessionEventWaitMs = 10000 as Count
+
+let millisPerSecond = 1000 as Count
+
 let replPrompt = "(maxon debug) "
 
 // stdinChunkBytes is how much of standard input one read asks for, maxon's StreamChunkBytes.
@@ -210,7 +218,7 @@ export function runSession(exe String, consumes reader mxdbg.MxdbgReader, argume
 		return sessionFailed
 	end 'unpinned'
 	let output = front.output.clone()
-	let code = match consumes WindowsHost.launch(exe, arguments: arguments, output: output, budgetMs: budgetMs) 'launched'
+	let code = match consumes WindowsHost.launch(exe, arguments: arguments, output: output) 'launched'
 		launched(host) gives drive(host, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
 		refused(reason) gives refusedSession(exe, reason: reason)
 	end 'launched'
@@ -226,7 +234,11 @@ end 'refusedSession'
 function drive(consumes host WindowsHost, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count, consumes front FrontEnd) returns ExitCode
 	var engine = DebugEngine.make(host, reader: reader, textRva: textRva, budgetMs: budgetMs)
 	if not engine.waitLoader() 'neverStopped'
-		printError("debug: the program ended before the debugger could stop it\n")
+		if engine.state == ProgramState.ended 'ended'
+			printError("debug: the program ended before the debugger could stop it\n")
+		end 'ended' else 'late'
+			printError("debug: the program did not reach the loader's breakpoint within {sessionEventWaitMs / millisPerSecond} seconds\n")
+		end 'late'
 		engine.terminate()
 		return sessionFailed
 	end 'neverStopped'
