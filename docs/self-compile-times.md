@@ -822,6 +822,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-11 | 0e4065d6 | The compiler decides no path syntax: FilePath reads every separator and root | 235243 | 5739 | 5751 | 5767 | 10534396 | 928.9 | — | vm x64-linux | C2 +16.2%, ms per 1000 lines +15.8%, Cached +12.6% | 3089 |
 | 2026-12-11 | 4df9c946 | backend: a String's drop and copy call its routine only where its word needs it, by one predicate | 235321 | 2075 | 2115 | 2049 | 10435492 | 978.8 | — | joyces-macbook-pro.local arm64-macos |  | 1206 |
 | 2026-12-11 | 08189c7a | Debug info by default, the build cache kept for it, the sidecar's globals and constant words filled | 236418 | 4343 | 4380 | 4228 | 10681406 | 934.1 | — | vm x64-linux |  | 2329 |
+| 2026-12-11 | bd2595c8 | fmt: the old engine cases are layout tests of the new formatter, and every layout test checks the content kept | 236451 | 2068 | 2039 | 2054 | 10481316 | 979.8 | — | joyces-macbook-pro.local arm64-macos |  | 1224 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
