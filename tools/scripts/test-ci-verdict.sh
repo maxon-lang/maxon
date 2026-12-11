@@ -20,21 +20,39 @@ assert_eq() {
 	[ "$actual" = "$expected" ] || fail "$label: got '$actual', expected '$expected'"
 }
 
+assert_contains() {
+	local haystack="$1" needle="$2" label="$3"
+	case "$haystack" in
+		*"$needle"*) ;;
+		*) fail "$label: expected '$needle' in '$haystack'" ;;
+	esac
+}
+
+assert_lacks() {
+	local haystack="$1" needle="$2" label="$3"
+	case "$haystack" in
+		*"$needle"*) fail "$label: expected no '$needle' in '$haystack'" ;;
+	esac
+}
+
 temp_make dir test-ci-verdict
 work="$TempMade"
 calls="$work/calls"
 
-# A job as the jobs API gives it: a runner id of 0 and no steps is how GitHub leaves a job its broker never placed.
+# A job as the jobs API gives it: a runner id of 0 and no steps is how GitHub leaves a job its broker never placed. It starts at
+# noon and runs <seconds>, ten minutes unless given.
 job() {
-	local name="$1" status="$2" conclusion="$3" runner="$4" steps="$5" list="" i
+	local name="$1" status="$2" conclusion="$3" runner="$4" steps="$5" seconds="${6:-600}" list="" i end
 	for ((i = 0; i < steps; i++)); do
 		list="$list${list:+,}{\"name\":\"step $i\"}"
 	done
-	printf '{"name":"%s","status":"%s","conclusion":%s,"runner_id":%s,"steps":[%s]}' "$name" "$status" "$conclusion" "$runner" "$list"
+	end="$(printf '2026-12-11T%02d:%02d:%02dZ' $((12 + seconds / 3600)) $((seconds % 3600 / 60)) $((seconds % 60)))"
+	printf '{"name":"%s","status":"%s","conclusion":%s,"runner_id":%s,"steps":[%s],"started_at":"2026-12-11T12:00:00Z","completed_at":"%s"}' \
+		"$name" "$status" "$conclusion" "$runner" "$list" "$end"
 }
 
 lane() {
-	job "$1" completed "\"$2\"" "$3" "$4"
+	job "$1" completed "\"$2\"" "$3" "$4" "${5:-600}"
 }
 
 never_acquired() {
@@ -65,7 +83,7 @@ ran_then_cancelled="$(jobs_file ran-then-cancelled.json "$(lane windows-x64 canc
 runner_then_cancelled="$(jobs_file runner-then-cancelled.json "$(lane windows-x64 cancelled 1000023741 0)" "$(verdict_running)")"
 steps_then_cancelled="$(jobs_file steps-then-cancelled.json "$(lane windows-x64 cancelled 0 2)" "$(verdict_running)")"
 # The jobs of run 47948441834's first attempt, where GitHub never placed macos-arm64.
-unplaced="$(jobs_file unplaced.json "$(never_acquired macos-arm64)" "$(lane windows-x64-cross success 1000023740 6)" "$(lane macos-arm64-cross success 1000023745 6)" "$(lane arm64-compiler success 1000023736 7)" "$(lane linux-x64-fuzz success 1000023737 5)" "$(lane windows-x64 success 1000023741 6)" "$(lane linux-x64-cross success 1000023738 5)" "$(lane linux-x64 success 1000023739 6)" "$(lane linux-arm64 success 1000023744 8)" "$(verdict_running)")"
+unplaced="$(jobs_file unplaced.json "$(never_acquired macos-arm64)" "$(lane windows-x64-cross success 1000023740 6)" "$(lane macos-arm64-cross success 1000023745 6)" "$(lane "arm64-compiler / build" success 1000023736 7)" "$(lane linux-x64-fuzz success 1000023737 5)" "$(lane windows-x64 success 1000023741 6)" "$(lane linux-x64-cross success 1000023738 5)" "$(lane linux-x64 success 1000023739 6)" "$(lane linux-arm64 success 1000023744 8)" "$(verdict_running)")"
 unplaced_both="$(jobs_file unplaced-both.json "$(never_acquired macos-arm64)" "$(never_acquired macos-arm64-cross)" "$(lane linux-x64 success 1000023739 6)" "$(verdict_running)")"
 unplaced_and_failed="$(jobs_file unplaced-and-failed.json "$(never_acquired macos-arm64)" "$(lane linux-x64 failure 1000023739 6)" "$(verdict_running)")"
 unplaced_dependency="$(jobs_file unplaced-dependency.json "$(never_acquired arm64-compiler)" "$(lane linux-arm64 skipped null 0)" "$(verdict_running)")"
@@ -136,19 +154,24 @@ if (rerun_eligible maybe) >/dev/null 2>&1; then
 	fail "rerun_eligible maybe must be refused"
 fi
 
-# GitHub, from fixtures, first on PATH so that ci-green.sh's calls reach it too: a GET answers with its endpoint's fixture
-# through the caller's jq, a POST is recorded. gh's own jq ends a line with a bare newline, which jq on Windows does not.
+# GitHub, from fixtures, first on PATH so that ci-green.sh's calls reach it too: a GET and an issue list answer with their
+# fixture through the caller's jq, a POST is recorded. gh's own jq ends a line with a bare newline, which jq on Windows does not.
 mkdir -p "$work/bin"
+# shellcheck disable=SC2016
 printf '%s\n' '#!/usr/bin/env bash
 set -euo pipefail
-[ "$1" = api ] || { echo "unexpected gh $*" >&2; exit 3; }
-shift
 endpoint="" expression="" method=GET fields=""
+case "$1 ${2:-}" in
+	"issue list") endpoint="issue list"; shift 2 ;;
+	"api "*) shift ;;
+	*) echo "unexpected gh $*" >&2; exit 3 ;;
+esac
 while [ $# -gt 0 ]; do
 	case "$1" in
 		-X) method="$2"; shift 2 ;;
 		--jq) expression="$2"; shift 2 ;;
 		-f|-F) fields="$fields $2"; shift 2 ;;
+		-R|--state|--limit|--json) shift 2 ;;
 		--silent) shift ;;
 		*) endpoint="$1"; shift ;;
 	esac
@@ -164,6 +187,9 @@ case "$endpoint" in
 	repos/o/r/actions/workflows/99/runs) fixture="$STUB_DIR/runs.json" ;;
 	repos/o/r/actions/workflows/ci.yml/runs\?head_sha=abc123\&per_page=100) fixture="$STUB_DIR/commit-runs.json" ;;
 	repos/o/r/commits/abc123/status\?per_page=100) fixture="$STUB_DIR/status.json" ;;
+	repos/o/r/compare/c1...abc123) fixture="$STUB_DIR/compare.json" ;;
+	graphql) fixture="$STUB_DIR/history.json" ;;
+	"issue list") fixture="$STUB_DIR/issues.json" ;;
 	*) echo "no fixture for GET $endpoint" >&2; exit 3 ;;
 esac
 if [ -n "$expression" ]; then
@@ -174,10 +200,11 @@ fi' >"$work/bin/gh"
 chmod +x "$work/bin/gh"
 export PATH="$work/bin:$PATH" STUB_DIR="$work" STUB_CALLS="$calls"
 
+# The run's workflow file is ci.yml unless given, which report reads under the current directory, the repository's root.
 stage_run() {
-	local event="$1" branch="$2" latest="$3" head_repository="$4" newer="$5" status="${6:-in_progress}"
-	printf '{"event":"%s","head_branch":"%s","status":"%s","run_number":12,"run_attempt":%s,"workflow_id":99,"head_sha":"abc123","html_url":"https://github.com/o/r/actions/runs/7","head_repository":{"full_name":"%s"},"repository":{"full_name":"o/r"}}\n' \
-		"$event" "$branch" "$status" "$latest" "$head_repository" >"$work/run.json"
+	local event="$1" branch="$2" latest="$3" head_repository="$4" newer="$5" status="${6:-in_progress}" path="${7:-.github/workflows/ci.yml}"
+	printf '{"event":"%s","head_branch":"%s","status":"%s","run_number":12,"run_attempt":%s,"workflow_id":99,"head_sha":"abc123","html_url":"https://github.com/o/r/actions/runs/7","head_repository":{"full_name":"%s"},"repository":{"full_name":"o/r"},"path":"%s"}\n' \
+		"$event" "$branch" "$status" "$latest" "$head_repository" "$path" >"$work/run.json"
 	stage_attempt null
 	if [ "$newer" = yes ]; then
 		printf '{"workflow_runs":[{"run_number":13},{"run_number":12},{"run_number":11}]}\n' >"$work/runs.json"
@@ -263,11 +290,19 @@ assert_eq "$Description" "green" "the description of a green attempt"
 
 outputs="$work/outputs"
 
-# The annotation `report` writes and the step output it leaves.
+# The verdict's annotation is the first line report writes; the margins follow it.
+first_line() {
+	printf '%s\n' "${1%%$'\n'*}"
+}
+
+# The annotation `report` writes and the step output it leaves; every lane of ci.yml's maps to its job.
 expect_report() {
-	local attempt="$1" want="$2" state="$3" label="$4"
+	local attempt="$1" want="$2" state="$3" label="$4" output
 	: >"$outputs"
-	assert_eq "$(GITHUB_OUTPUT="$outputs" bash tools/scripts/ci-verdict.sh report o/r 7 "$attempt")" "$want" "$label"
+	output="$(GITHUB_OUTPUT="$outputs" bash tools/scripts/ci-verdict.sh report o/r 7 "$attempt")"
+	assert_eq "$(first_line "$output")" "$want" "$label"
+	assert_contains "$output" "| linux-x64 | 10m 0s | 40m | 25% |" "$label: the margins"
+	assert_lacks "$output" "title=Lane" "$label: the margins"
 	assert_eq "$(cat "$outputs")" "state=$state" "$label: the step output"
 	assert_eq "$(cat "$calls")" "" "$label: report posts nothing"
 }
@@ -284,16 +319,16 @@ export STUB_JOBS="$green"
 stage_run push main 1 o/r no
 expect_report 1 "::notice title=Green::green" success "report of a green attempt"
 stage_run push main 1 o/r no
-assert_eq "$(env -u GITHUB_OUTPUT bash tools/scripts/ci-verdict.sh report o/r 7 1)" "::notice title=Green::green" "report outside Actions"
+assert_eq "$(first_line "$(env -u GITHUB_OUTPUT bash tools/scripts/ci-verdict.sh report o/r 7 1)")" "::notice title=Green::green" "report outside Actions"
 
 export STUB_JOBS="$unplaced"
 stage_run push main 1 o/r no
 : >"$outputs"
-assert_eq "$(GITHUB_OUTPUT="$outputs" bash tools/scripts/ci-verdict.sh publish o/r 7 1 2>/dev/null)" "::warning title=Never placed::undecided: macos-arm64 got no runner; re-run 1 of 3 is due" "publish reports"
+assert_eq "$(first_line "$(GITHUB_OUTPUT="$outputs" bash tools/scripts/ci-verdict.sh publish o/r 7 1 2>/dev/null)")" "::warning title=Never placed::undecided: macos-arm64 got no runner; re-run 1 of 3 is due" "publish reports"
 assert_eq "$(cat "$outputs")" "state=pending" "publish leaves the step output"
 assert_eq "$(cat "$calls")" "POST repos/o/r/statuses/abc123 state=pending context=ci/main-verdict target_url=https://github.com/o/r/actions/runs/7 description=undecided: macos-arm64 got no runner; re-run 1 of 3 is due" "publish posts the status"
 stage_run pull_request cloud/x 1 o/r no
-assert_eq "$(publish o/r 7 1 2>/dev/null)" "::warning title=Never placed::undecided: macos-arm64 got no runner; re-run 1 of 3 is due" "publish reports a pull request's run"
+assert_eq "$(first_line "$(publish o/r 7 1 2>/dev/null)")" "::warning title=Never placed::undecided: macos-arm64 got no runner; re-run 1 of 3 is due" "publish reports a pull request's run"
 assert_eq "$(cat "$calls")" "" "publish posts no status for a pull request's run"
 
 stage_run push main 1 o/r no
@@ -324,14 +359,6 @@ stage_attempt '"startup_failure"'
 if (attempt_state o/r 7 1) >/dev/null 2>&1; then
 	fail "an attempt with no job that did not start must be refused, not given a state"
 fi
-
-assert_contains() {
-	local haystack="$1" needle="$2" label="$3"
-	case "$haystack" in
-		*"$needle"*) ;;
-		*) fail "$label: expected '$needle' in '$haystack'" ;;
-	esac
-}
 
 stage_status() {
 	if [ -z "$1" ]; then
@@ -396,5 +423,112 @@ c4 ERROR")" "" "no decided commit"
 assert_eq "$(decided_before_commit c4 <<<"$history")" 0 "only undecided commits after c4"
 assert_eq "$(decided_before_commit c1 <<<"$history")" 1 "one decided commit after c1"
 assert_eq "$(decided_before_commit c0 <<<"$history")" 2 "a commit older than the history"
+
+printf '{"data":{"repository":{"object":{"history":{"nodes":[%s]}}}}}\n' \
+	'{"oid":"abc123","status":null},{"oid":"c2","status":{"context":{"state":"PENDING"}}},{"oid":"c1","status":{"context":{"state":"SUCCESS"}}}' \
+	>"$work/history.json"
+printf '%s\n' '{"commits":[{"sha":"c2c2c2c2c2c2c2","commit":{"message":"The second\n\nIts body"}},{"sha":"abc123abc123abc123","commit":{"message":"The third"}}]}' \
+	>"$work/compare.json"
+assert_eq "$(covered_commits o/r abc123)" "- \`abc123abc1\` The third
+- \`c2c2c2c2c2\` The second" "the commits since the last decided one, newest first"
+printf '{"data":{"repository":{"object":{"history":{"nodes":[%s]}}}}}\n' '{"oid":"abc123","status":null},{"oid":"c2","status":null}' \
+	>"$work/history.json"
+assert_eq "$(covered_commits o/r abc123)" "- \`abc123\`" "no decided commit before: the run covers its own"
+assert_eq "$(bash tools/scripts/ci-verdict.sh covered o/r abc123)" "- \`abc123\`" "covered by the command line, as ci.yml's steps ask"
+
+near_title="A CI lane is near its time limit"
+printf '[%s]\n' "{\"number\":5,\"title\":\"$near_title\",\"author\":{\"is_bot\":true}},{\"number\":3,\"title\":\"$near_title\",\"author\":{\"is_bot\":true}},{\"number\":2,\"title\":\"$near_title\",\"author\":{\"is_bot\":false}},{\"number\":1,\"title\":\"CI is red on main\",\"author\":{\"is_bot\":true}}" \
+	>"$work/issues.json"
+assert_eq "$(open_issue o/r "$near_title")" 3 "the oldest open issue an app opened with the title"
+assert_eq "$(bash tools/scripts/ci-verdict.sh open-issue o/r "CI is red on main")" 1 "the issue of a red main, beside one of another title"
+printf '[%s]\n' "{\"number\":2,\"title\":\"$near_title\",\"author\":{\"is_bot\":false}}" >"$work/issues.json"
+assert_eq "$(open_issue o/r "$near_title")" "" "no open issue an app opened with the title"
+
+# The margins: a workflow of lanes with and without a limit, a matrix and a called workflow, read under the directory report
+# runs in, as a job verdict reads its checkout.
+flows="$work/margins/.github/workflows"
+mkdir -p "$flows"
+printf '%s\n' "name: lanes" "" "on:" "  push:" "" "jobs:" \
+	"  under:" "    runs-on: ubuntu-latest" "    timeout-minutes: 40" \
+	"  over:" "    runs-on: ubuntu-latest" "    timeout-minutes: 20" \
+	"  edge:" "    runs-on: ubuntu-latest" "    timeout-minutes: \"20\"" \
+	"  unlimited:" "    runs-on: ubuntu-latest" \
+	"  install:" "    name: Install" "    strategy:" "      matrix:" "        os: [a, b]" "    runs-on: ubuntu-latest" "    timeout-minutes: 10" \
+	"  compiler:" "    uses: ./.github/workflows/called.yml" \
+	"  later:" "    runs-on: ubuntu-latest" >"$flows/lanes.yml"
+printf '%s\n' "name: called" "" "on:" "  workflow_call:" "" "jobs:" "  build:" "    runs-on: ubuntu-latest" "    timeout-minutes: 15" \
+	>"$flows/called.yml"
+
+margins_jobs="$(jobs_file margins.json "$(lane under success 1000023801 3 600)" "$(lane over success 1000023802 3 960)" "$(lane edge success 1000023803 3 900)" "$(lane unlimited success 1000023804 3 5400)" "$(lane "Install (a, x)" success 1000023805 3 540)" "$(never_acquired "Install (b, y)")" "$(lane "compiler / build" success 1000023806 3 360)" "$(lane later skipped null 0)" "$(verdict_running)")"
+near_green="$(jobs_file near-green.json "$(lane under success 1000023801 3 600)" "$(lane over success 1000023802 3 960)" "$(verdict_running)")"
+stray="$(jobs_file stray.json "$(lane under success 1000023801 3 600)" "$(lane stray success 1000023809 3 600)" "$(verdict_running)")"
+table_head="## Time against the limit
+
+| Lane | Time | Limit | Share |
+| --- | --- | --- | --- |"
+over_warning="::warning title=Near its time limit::over took 16m 0s of its 20m limit (80%), over the 75% margin"
+summary="$work/summary"
+
+# report run from the margins' directory, as the job verdict runs it from its checkout, with GITHUB_STEP_SUMMARY.
+report_in_checkout() {
+	: >"$outputs"
+	: >"$summary"
+	(cd "$work/margins" && GITHUB_OUTPUT="$outputs" GITHUB_STEP_SUMMARY="$summary" bash "$repo_root/tools/scripts/ci-verdict.sh" "${1:-report}" o/r 7 1)
+}
+
+export STUB_JOBS="$margins_jobs"
+stage_run push main 1 o/r no in_progress .github/workflows/lanes.yml
+assert_eq "$(report_in_checkout)" "::warning title=Never placed::undecided: Install (b, y) got no runner; re-run 1 of 3 is due
+$table_head
+| under | 10m 0s | 40m | 25% |
+| over | 16m 0s | 20m | 80% |
+| edge | 15m 0s | 20m | 75% |
+| unlimited | 90m 0s | 360m | 25% |
+| Install (a, x) | 9m 0s | 10m | 90% |
+| compiler / build | 6m 0s | 15m | 40% |
+$over_warning
+::warning title=Near its time limit::Install (a, x) took 9m 0s of its 10m limit (90%), over the 75% margin" \
+	"the margins: under, over and at the threshold, no limit (360), a matrix lane and a called workflow's; the lanes with no runner are not weighed"
+assert_eq "$(cat "$summary")" "$table_head
+| under | 10m 0s | 40m | 25% |
+| over | 16m 0s | 20m | 80% |
+| edge | 15m 0s | 20m | 75% |
+| unlimited | 90m 0s | 360m | 25% |
+| Install (a, x) | 9m 0s | 10m | 90% |
+| compiler / build | 6m 0s | 15m | 40% |" "the margins in the job's summary"
+assert_eq "$(cat "$outputs")" "state=pending
+near-limit<<NEAR_LIMIT_END
+- \`over\`: 16m 0s of its 20m limit (80%)
+- \`Install (a, x)\`: 9m 0s of its 10m limit (90%)
+NEAR_LIMIT_END" "the lanes near their limits as the step output"
+
+export STUB_JOBS="$near_green"
+assert_eq "$(classified "$near_green")" "green	" "a lane near its limit is classified as any other"
+stage_run push main 1 o/r no in_progress .github/workflows/lanes.yml
+assert_eq "$(report_in_checkout)" "::notice title=Green::green
+$table_head
+| under | 10m 0s | 40m | 25% |
+| over | 16m 0s | 20m | 80% |
+$over_warning" "a lane near its limit leaves the verdict green"
+assert_eq "$(cat "$outputs")" "state=success
+near-limit<<NEAR_LIMIT_END
+- \`over\`: 16m 0s of its 20m limit (80%)
+NEAR_LIMIT_END" "the step output of a green attempt with a lane near its limit"
+
+export STUB_JOBS="$stray"
+stage_run push main 1 o/r no in_progress .github/workflows/lanes.yml
+assert_eq "$(report_in_checkout 2>/dev/null)" "::notice title=Green::green
+$table_head
+| under | 10m 0s | 40m | 25% |
+::error title=Lane not weighed::the lane \"stray\" matches no single job of .github/workflows/lanes.yml, so its time is not weighed against a limit" \
+	"a lane that matches no job is named, and the verdict stays green"
+assert_eq "$(cat "$outputs")" "state=success" "a lane that matches no job leaves only the state"
+
+stage_run push main 1 o/r no in_progress .github/workflows/gone.yml
+assert_eq "$(report_in_checkout publish 2>/dev/null)" "::notice title=Green::green
+::error title=Lanes not weighed::the jobs of the workflow .github/workflows/gone.yml could not be read, so no lane is weighed against its limit" \
+	"a workflow file the checkout lacks weighs no lane, and the verdict stays green"
+assert_eq "$(cat "$calls")" "POST repos/o/r/statuses/abc123 state=success context=ci/main-verdict target_url=https://github.com/o/r/actions/runs/7 description=green" \
+	"publish posts the status whatever the margins meet"
 
 echo "test-ci-verdict.sh: all cases passed"

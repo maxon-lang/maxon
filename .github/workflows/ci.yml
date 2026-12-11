@@ -236,7 +236,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          sparse-checkout: tools/scripts/ci-verdict.sh
+          sparse-checkout: |
+            tools/scripts/ci-verdict.sh
+            tools/scripts/lib/workflow-facts.sh
+            .github/workflows/
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Verdict
@@ -254,13 +257,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           title="CI is red on main"
-          base=$(bash tools/scripts/ci-verdict.sh last-decided "$GH_REPO" "$GITHUB_SHA" | cut -d' ' -f1)
-          covered="- \`$GITHUB_SHA\`"
-          if [ -n "$base" ]; then
-            # shellcheck disable=SC2016
-            covered=$(gh api "repos/$GH_REPO/compare/$base...$GITHUB_SHA" \
-              --jq '.commits | reverse | .[] | "- `\(.sha[0:10])` \(.commit.message | split("\n")[0])"')
-          fi
+          covered=$(bash tools/scripts/ci-verdict.sh covered "$GH_REPO" "$GITHUB_SHA")
           {
             echo "## Commits this run covers"
             echo
@@ -280,9 +277,7 @@ jobs:
             echo "A newer commit of main has a decided verdict: it decides the issue."
             exit 0
           fi
-          # The search behind --author finds no issue of the Actions bot, so the author is matched here.
-          issue=$(gh issue list --state open --limit 100 --json number,title,author \
-            --jq "[.[] | select(.title == \"$title\" and .author.is_bot)] | sort_by(.number)[0].number // empty")
+          issue=$(bash tools/scripts/ci-verdict.sh open-issue "$GH_REPO" "$title")
           if [ "$STATE" = failure ] && [ -z "$issue" ]; then
             gh issue create --title "$title" --body "The run at $GITHUB_SHA failed: $RUN_URL
 
@@ -292,3 +287,26 @@ jobs:
           elif [ "$STATE" = success ] && [ -n "$issue" ]; then
             gh issue close "$issue" --comment "Green again at $GITHUB_SHA: $RUN_URL"
           fi
+      # One issue stands for the lanes near their time limits, whatever the verdict; the commit that restores the margin closes it.
+      - name: Open the issue of a lane near its time limit
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.verdict.outputs.near-limit != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NEAR_LIMIT: ${{ steps.verdict.outputs.near-limit }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="A CI lane is near its time limit"
+          issue=$(bash tools/scripts/ci-verdict.sh open-issue "$GH_REPO" "$title")
+          if [ -n "$issue" ]; then
+            echo "Issue #$issue stands for it already."
+            exit 0
+          fi
+          covered=$(bash tools/scripts/ci-verdict.sh covered "$GH_REPO" "$GITHUB_SHA")
+          gh issue create --title "$title" --body "The run at $GITHUB_SHA has lanes near their time limits: $RUN_URL
+
+          $NEAR_LIMIT
+
+          It covers these commits, newest first:
+
+          $covered"
