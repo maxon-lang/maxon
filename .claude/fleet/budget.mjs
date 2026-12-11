@@ -17,8 +17,7 @@ export const ORCHESTRATOR_ID = 'orchestrator';
 export const STATE = { working: 'working', idle: 'idle', paused: 'paused' };
 
 // Usage windows last five hours or a week, so ten minutes loses nothing the pacing can use. It costs each account ~12 requests
-// an hour (a usage and a profile call per poll), against ~30 from the usage widget's own refresh, which reads the same
-// endpoint every two minutes. Three polls span the MIN_RATE_SPAN_MINUTES that `budget`'s burn rate needs.
+// an hour (a usage and a profile call per poll). Three polls span the MIN_RATE_SPAN_MINUTES that `budget`'s burn rate needs.
 export const POLL_INTERVAL_MINUTES = 10;
 const POLL_MISSED_TOLERATED = 2;
 const POLL_LIVE_MINUTES = POLL_INTERVAL_MINUTES * (POLL_MISSED_TOLERATED + 1);

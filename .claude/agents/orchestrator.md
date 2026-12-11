@@ -142,10 +142,12 @@ on the other account. Your fleet id is `orchestrator`.
   usage widget's list (its `accounts.json`, named by `git config --global maxon.fleetUsageAccounts <path>` or
   by `--accounts <path>`; one Claude Code config directory each, and Gemini through `agy usage --json`) and
   this machine's default login. It reads each login's OAuth access token
-  from its `.credentials.json` and asks `GET /api/oauth/usage`, as the widget does; it never refreshes a
-  token, because the widget and Claude Code refresh these files and a second refresher can get a login
-  revoked. An account it cannot read is named on stderr with its fix and the command exits 1. Only one machine
-  runs it, the one that has the widget: `… install-poller [--dry-run]` registers the Task Scheduler entry that runs it every 10 minutes while
+  from its `.credentials.json` and asks `GET /api/oauth/usage`. An expired token it refreshes itself, under a
+  lock file beside the credentials: it re-reads them inside the lock (Claude Code may have rotated them), never
+  resends a refresh token the server refused (it keeps that token's digest beside the credentials), and merges
+  the answer into the file as it is at the write. Refresh tokens are single-use, so nothing else may refresh
+  these logins: the usage widget stays off. An account it cannot read is named on stderr with its fix and the
+  command exits 1. Only one machine runs it: `… install-poller [--dry-run]` registers the Task Scheduler entry that runs it every 10 minutes while
   the user is logged on (running it again re-points the entry at the current checkout).
 
 ## The loop
@@ -260,8 +262,8 @@ polling machine's poller (`poll`, above) samples every account whether or not it
 30 minutes, and each budget row's `sampleSource` says whether the sample came from a heartbeat (`sdk`,
 `status-line`, `agy`) or the poll (`poll`). With neither live, `budget` paces on the account's last
 recorded sample and says how old it is: the poll has then failed for that account, so run `poll --dry-run`
-on the polling machine, which prints the account and the fix (an expired token means the usage widget is not running, or
-Claude Code has not been opened with that login).
+on the polling machine, which prints the account and the fix (a refresh token the server refused means that login
+must be made again with `claude auth login`).
 
 A window at its limit takes no work on that account until it resets; the other accounts carry
 the work meanwhile. When the weekly window is the binding one, prefer Sonnet workers for contained work

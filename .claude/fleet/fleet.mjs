@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { readFileSync, existsSync, readdirSync, statSync, openSync, readSync, closeSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, statSync, openSync, readSync, closeSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir, hostname } from 'node:os';
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
@@ -458,7 +458,6 @@ const OAUTH_BETA = 'oauth-2025-04-20';
 const POLL_USER_AGENT = 'maxon-fleet-poller/1.0';
 const POLL_HTTP_TIMEOUT_MS = 20000;
 const MS_PER_SECOND = 1000;
-const SECONDS_PER_MINUTE = 60;
 const TOKEN_EXPIRY_MARGIN_SECONDS = 60;
 const HTTP_REJECTED = [401, 403];
 const CREDENTIALS_FILE = '.credentials.json';
@@ -473,7 +472,16 @@ const LEGACY_USAGE_WINDOWS = {
   seven_day_sonnet: `weekly_scoped${SCOPE_SEPARATOR}Sonnet`,
 };
 const SCHEMA_CHANGED_FIX = 'the endpoint changed shape; update `windowLimit` and `usageLimits` in .claude/fleet/fleet.mjs';
-const NEVER_REFRESH_REASON = 'this tool never refreshes a token: refresh tokens are single-use, and a second refresher racing the widget and Claude Code can get the login revoked';
+const OAUTH_TOKEN_URL = 'https://platform.claude.com/v1/oauth/token';
+const CLAUDE_CODE_CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
+const REFRESH_LOCK_FILE = '.credentials.fleet-lock';
+const DEAD_REFRESH_FILE = '.credentials.fleet-dead';
+const REFRESH_LOCK_STALE_SECONDS = 60;
+const REFRESH_LOCK_WAIT_SECONDS = 30;
+const REFRESH_LOCK_RETRY_SECONDS = 0.25;
+const REFRESH_REFUSED = [400, 401];
+const REFRESH_GRANT_DEAD = 'invalid_grant';
+const PRIVATE_FILE_MODE = 0o600;
 
 class PollError extends Error {
   constructor(message, fix) {
@@ -486,25 +494,113 @@ function claudeCommand(dir) {
   return dir === DEFAULT_LOGIN_DIR ? 'claude' : `CLAUDE_CONFIG_DIR=${dir} claude`;
 }
 
-function readAccessToken(dir) {
-  const path = join(dir, CREDENTIALS_FILE);
-  const relogin = `log in again with \`${claudeCommand(dir)} auth login\` (or the usage widget's Re-login account)`;
-  if (!existsSync(path)) throw new PollError(`${path} does not exist`, relogin);
+function reloginFix(dir) {
+  return `log in again with \`${claudeCommand(dir)} auth login\``;
+}
 
-  let oauth;
+function readOauth(path, dir) {
+  if (!existsSync(path)) throw new PollError(`${path} does not exist`, reloginFix(dir));
+
+  let credentials;
   try {
-    oauth = JSON.parse(readFileSync(path, 'utf8')).claudeAiOauth;
+    credentials = JSON.parse(readFileSync(path, 'utf8'));
   } catch {
-    throw new PollError(`${path} is not readable JSON`, 'nothing, when the widget or Claude Code was writing it: the next poll reads it again');
+    throw new PollError(`${path} is not readable JSON`, 'nothing, when Claude Code was writing it: the next poll reads it again');
   }
-  if (!oauth?.accessToken) throw new PollError(`${path} holds no claudeAiOauth access token`, relogin);
+  if (!credentials.claudeAiOauth?.accessToken) throw new PollError(`${path} holds no claudeAiOauth access token`, reloginFix(dir));
+  return { credentials, oauth: credentials.claudeAiOauth };
+}
 
-  const secondsLeft = oauth.expiresAt / MS_PER_SECOND - nowSeconds();
-  if (secondsLeft < TOKEN_EXPIRY_MARGIN_SECONDS) {
-    const when = secondsLeft <= 0 ? `expired ${Math.round(-secondsLeft / SECONDS_PER_MINUTE)} min ago` : 'expires within a minute';
-    throw new PollError(`its access token ${when}, so this account's sample is stale`, `keep the usage widget running, or open \`${claudeCommand(dir)}\`, so one of them refreshes ${path}; ${NEVER_REFRESH_REASON}`);
+function stillValid(oauth) {
+  return oauth.expiresAt / MS_PER_SECOND - nowSeconds() >= TOKEN_EXPIRY_MARGIN_SECONDS;
+}
+
+function tokenDigest(token) {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+// Refresh tokens are single-use, and replaying a spent one can get the whole login revoked. So a refresh holds a lock
+// file beside the credentials, re-reads them inside it (Claude Code may have rotated them already), never resends a
+// token the server refused (its digest is kept beside the credentials), and merges its answer into the file as it is
+// at the write.
+function withRefreshLock(dir, body) {
+  const lock = join(dir, REFRESH_LOCK_FILE);
+  const giveUp = nowSeconds() + REFRESH_LOCK_WAIT_SECONDS;
+
+  for (;;) {
+    try {
+      closeSync(openSync(lock, 'wx', PRIVATE_FILE_MODE));
+      break;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      if (nowSeconds() - statSync(lock).mtimeMs / MS_PER_SECOND > REFRESH_LOCK_STALE_SECONDS) {
+        rmSync(lock, { force: true });
+        continue;
+      }
+      if (nowSeconds() > giveUp) throw new PollError(`${lock} has been held for over ${REFRESH_LOCK_WAIT_SECONDS} s`, 'nothing, while another poll refreshes this login: the next poll reads its answer');
+      sleep(REFRESH_LOCK_RETRY_SECONDS);
+    }
   }
-  return oauth.accessToken;
+
+  return body().finally(() => rmSync(lock, { force: true }));
+}
+
+async function refreshedAccessToken(dir, path) {
+  return withRefreshLock(dir, async () => {
+    const { oauth } = readOauth(path, dir);
+    if (stillValid(oauth)) return oauth.accessToken;
+
+    const spent = oauth.refreshToken;
+    const deadFile = join(dir, DEAD_REFRESH_FILE);
+    if (!spent) throw new PollError(`${path} holds no refresh token`, reloginFix(dir));
+    if (existsSync(deadFile) && readFileSync(deadFile, 'utf8').trim() === tokenDigest(spent)) {
+      throw new PollError(`its refresh token was refused for good`, reloginFix(dir));
+    }
+
+    let response;
+    try {
+      response = await fetch(OAUTH_TOKEN_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'User-Agent': POLL_USER_AGENT },
+        body: JSON.stringify({ grant_type: 'refresh_token', refresh_token: spent, client_id: CLAUDE_CODE_CLIENT_ID }),
+        signal: AbortSignal.timeout(POLL_HTTP_TIMEOUT_MS),
+      });
+    } catch (error) {
+      throw new PollError(`the token refresh was not reached (${error.cause?.code ?? error.name})`, 'check the network; the next poll tries again');
+    }
+
+    if (!response.ok) {
+      const latest = readOauth(path, dir).oauth;
+      if (latest.refreshToken !== spent && stillValid(latest)) return latest.accessToken;
+
+      const answer = await response.text();
+      if (REFRESH_REFUSED.includes(response.status) && answer.includes(REFRESH_GRANT_DEAD)) {
+        writeFileSync(deadFile, tokenDigest(spent), { mode: PRIVATE_FILE_MODE });
+        throw new PollError(`its refresh token was refused for good (HTTP ${response.status})`, reloginFix(dir));
+      }
+      throw new PollError(`the token refresh answered HTTP ${response.status}`, 'the next poll tries again; if it keeps failing the endpoint changed');
+    }
+
+    const answer = await response.json();
+    if (!answer.access_token) throw new PollError('the token refresh answered with no access_token', 'the endpoint changed shape; update `refreshedAccessToken` in .claude/fleet/fleet.mjs');
+
+    const { credentials } = readOauth(path, dir);
+    const merged = credentials.claudeAiOauth;
+    merged.accessToken = answer.access_token;
+    if (answer.refresh_token) merged.refreshToken = answer.refresh_token;
+    if (answer.expires_in) merged.expiresAt = Math.round((nowSeconds() + Number(answer.expires_in)) * MS_PER_SECOND);
+
+    const staged = `${path}.fleet-tmp`;
+    writeFileSync(staged, JSON.stringify(credentials, null, 2), { mode: PRIVATE_FILE_MODE });
+    renameSync(staged, path);
+    return merged.accessToken;
+  });
+}
+
+async function accessToken(dir) {
+  const path = join(dir, CREDENTIALS_FILE);
+  const { oauth } = readOauth(path, dir);
+  return stillValid(oauth) ? oauth.accessToken : refreshedAccessToken(dir, path);
 }
 
 async function oauthGet(base, path, token, rejectedFix) {
@@ -551,13 +647,13 @@ function usageLimits(body) {
 }
 
 async function claudeUsage(dir, base) {
-  const rejectedFix = `log in again with \`${claudeCommand(dir)} auth login\` (or the usage widget's Re-login account)`;
+  const rejectedFix = reloginFix(dir);
   const fromRoot = relative(REPOSITORY_ROOT, resolve(dir));
   if (!fromRoot.startsWith('..') && !isAbsolute(fromRoot)) {
     throw new PollError(`${dir} is inside the repository`, 'keep a login directory outside the checkout, where no commit can pick its credentials up');
   }
 
-  const token = readAccessToken(dir);
+  const token = await accessToken(dir);
   const orgId = (await oauthGet(base, OAUTH_PROFILE_PATH, token, rejectedFix)).organization?.uuid;
   if (!orgId) throw new PollError(`${OAUTH_PROFILE_PATH} names no organization`, SCHEMA_CHANGED_FIX);
 
