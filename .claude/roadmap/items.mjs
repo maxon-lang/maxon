@@ -66,12 +66,27 @@ function milestoneDue(issue) {
   return issue.milestone?.dueOn ? Date.parse(issue.milestone.dueOn) : issue.milestone ? Number.MAX_SAFE_INTEGER - 1 : Number.MAX_SAFE_INTEGER;
 }
 
-// The assign-task skill's order: priority; then work that unblocks other work; then the next milestone's; then the oldest.
+const PARITY_LABEL = 'returns-later';
+const PERFORMANCE_LABEL = 'performance';
+const FOCUS = Object.freeze({ urgent: 0, parity: 1, other: 2, performance: 3 });
+
+// The maintainer's ruling: feature parity with the old compiler comes before other work, and performance
+// work last; a P0 defect still comes first.
+function focusOf(issue) {
+  const labels = issue.labels.nodes.map(node => node.name);
+  if (issue.priority === PRIORITIES[0]) return FOCUS.urgent;
+  if (labels.includes(PARITY_LABEL)) return FOCUS.parity;
+  if (labels.includes(PERFORMANCE_LABEL)) return FOCUS.performance;
+  return FOCUS.other;
+}
+
+// The assign-task skill's order: focus; priority; then work that unblocks other work; then the next milestone's; then the oldest.
 export function assignableIssues() {
   return openItems()
     .filter(issue => issue.status === STATUS.ready && issue.priority && issue.assignees.nodes.length === 0)
     .filter(issue => !isClassWork(issue) && openCount(issue.blockedBy) === 0)
-    .sort((a, b) => PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority)
+    .sort((a, b) => focusOf(a) - focusOf(b)
+      || PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority)
       || openCount(b.blocking) - openCount(a.blocking)
       || milestoneDue(a) - milestoneDue(b)
       || a.number - b.number);
