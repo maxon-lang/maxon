@@ -810,6 +810,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-11 | 1ab6b238 | test: a timed-out run reports what the program wrote until it was ended | 234557 | 5002 | 5038 | 4761 | 10540732 | 929.4 | — | vm x64-linux |  | 2553 |
 | 2026-12-11 | b66b825d | runtime: a cgroup limit number that an int64 does not hold is refused as Go refuses it | 234557 | 5065 | 5050 | 5137 | 10540860 | 942.6 | — | vm x64-linux | C2 +7.2%, ms per 1000 lines +6.9%, Cached +3.4% | 2743 |
 | 2026-12-11 | 4fd05714 | check: an enum or a union takes an interface extension's methods (#460 task 6) | 235380 | 2932 | 2943 | 2999 | 10575268 | 993.3 | 1025.3 | desky x64-windows |  | 1922 |
+| 2026-12-11 | 6bff51cf | stdlib: TlsExtension.extensionType is a match expression (#460 task 6) | 235331 | 2999 | 2993 | 2939 | 10575332 | 990.5 | 1021.4 | desky x64-windows |  | 1909 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
