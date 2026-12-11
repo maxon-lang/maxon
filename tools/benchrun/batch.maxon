@@ -67,22 +67,22 @@ typealias Programs = Array with Program
 // findPrograms lists the benchmarks of the repository at root, by name, and fails on a program that has no Go counterpart,
 // so that a benchmark added to one language is never silently left out of the comparison.
 function findPrograms(root String) returns Programs throws Failure
-	let dir = joined(root, rel: benchDir)
+	let dir = FilePath.joinedSpelling(root, name: benchDir)
 	let dirPath = try pathOf(dir)
 	let listed = try Directory.list(dirPath) otherwise throw fail("open {dir}: cannot list it")
 	var names = StringArray.create(0)
 	for entry in listed 'entries'
 		let file = entry.filename()
-		if not file.endsWith(sourceExtension) or Directory.isDirectory(try pathOf(joined(dir, rel: file))) then continue 'entries'
+		if not file.endsWith(sourceExtension) or Directory.isDirectory(try pathOf(FilePath.joinedSpelling(dir, name: file))) then continue 'entries'
 		names.push(file.sliceBytes(0, endPos: try file.byteLength() - sourceExtension.byteLength() otherwise panic("findPrograms: {file} is shorter than its extension")).clone())
 	end 'entries'
 	names.sort()
 	var programs = Programs.create(0)
 	for name in names 'names'
 		let source = "{benchDir}/{name}{sourceExtension}"
-		let goMain = joined(joined(joined(dir, rel: goCounterparts), rel: name), rel: "main.go")
+		let goMain = FilePath.joinedSpelling(FilePath.joinedSpelling(FilePath.joinedSpelling(dir, name: goCounterparts), name: name), name: "main.go")
 		if not File.exists(try pathOf(goMain)) then throw fail("{source} has no Go counterpart: {goMain} does not exist")
-		let expected = try readExpected(joined(root, rel: source))
+		let expected = try readExpected(FilePath.joinedSpelling(root, name: source))
 		programs.push(Program.make(name, source: source, goPackage: "./{name}", expected: expected))
 	end 'names'
 	return programs
@@ -139,9 +139,9 @@ function buildBatch(o BuildOptions) throws Failure
 	let compiler = try absolute(o.compiler)
 	let out = try absolute(o.out)
 	for impl in impls() 'impls'
-		try makeDirectories(joined(out, rel: impl))
+		try makeDirectories(FilePath.joinedSpelling(out, name: impl))
 	end 'impls'
-	let goModule = joined(joined(o.root, rel: benchDir), rel: goCounterparts)
+	let goModule = FilePath.joinedSpelling(FilePath.joinedSpelling(o.root, name: benchDir), name: goCounterparts)
 	var goEnv = EnvMap.create()
 	goEnv.upsert("GOOS", value: o.target.goos.clone())
 	goEnv.upsert("GOARCH", value: o.target.goarch.clone())
@@ -156,20 +156,20 @@ function buildBatch(o BuildOptions) throws Failure
 		mx.push(p.source.clone())
 		mx.push("--hash-env")
 		mx.push("--target={o.target.name}")
-		mx.push("--output={joined(joined(out, rel: implMinimaxon), rel: exe)}")
+		mx.push("--output={FilePath.joinedSpelling(FilePath.joinedSpelling(out, name: implMinimaxon), name: exe)}")
 		try runCommand(o.root, env: EnvMap.create(), name: compiler, args: mx)
 		var g = StringArray.create(0)
 		g.push("build")
 		g.push("-o")
-		g.push(joined(joined(out, rel: implGo), rel: exe))
+		g.push(FilePath.joinedSpelling(FilePath.joinedSpelling(out, name: implGo), name: exe))
 		g.push(p.goPackage.clone())
 		try runCommand(goModule, env: goEnv, name: goCommand, args: g)
 	end 'programs'
-	try writeManifest(joined(out, rel: manifestName), o: o, goCommand: goCommand, compiler: compiler, programs: programs)
-	let scripts = joined(o.root, rel: scriptsDir)
-	try copyFile(joined(scripts, rel: runShellName), to: joined(out, rel: runShellName), executable: true)
-	try copyFile(joined(scripts, rel: runPowerShellName), to: joined(out, rel: runPowerShellName), executable: false)
-	try copyFile(joined(o.root, rel: freshCopyScript), to: joined(out, rel: freshCopyName), executable: false)
+	try writeManifest(FilePath.joinedSpelling(out, name: manifestName), o: o, goCommand: goCommand, compiler: compiler, programs: programs)
+	let scripts = FilePath.joinedSpelling(o.root, name: scriptsDir)
+	try copyFile(FilePath.joinedSpelling(scripts, name: runShellName), to: FilePath.joinedSpelling(out, name: runShellName), executable: true)
+	try copyFile(FilePath.joinedSpelling(scripts, name: runPowerShellName), to: FilePath.joinedSpelling(out, name: runPowerShellName), executable: false)
+	try copyFile(FilePath.joinedSpelling(o.root, name: freshCopyScript), to: FilePath.joinedSpelling(out, name: freshCopyName), executable: false)
 end 'buildBatch'
 
 // writeManifest writes what run.sh and run.ps1 need to know about the batch: its target, its programs and each program's

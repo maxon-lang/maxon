@@ -208,16 +208,16 @@ end 'writeTestFile'
 
 test 'a conversion from specs of other content than the pin is refused before the converted files are deleted'
 	let base = (try Directory.temporary() otherwise panic("no directory of temporary files")).toString()
-	let dir = joinPath(base, rel: "convert-pin-{Process.id()}")
-	let specs = joinPath(dir, rel: "specs")
-	let source = joinPath(dir, rel: "maxon-specs")
-	writeTestFile(joinPath(specs, rel: "kept.md"), text: "## Tests\n")
-	writeTestFile(joinPath(source, rel: "new.md"), text: "## Tests\n")
-	writeTestFile(joinPath(specs, rel: pinFileName), text: "tree 0000000000000000000000000000000000000000 commit ba3b9618af1ee04753ad46b726d900e7038f8c77\n")
+	let dir = FilePath.joinedSpelling(base, name: "convert-pin-{Process.id()}")
+	let specs = FilePath.joinedSpelling(dir, name: "specs")
+	let source = FilePath.joinedSpelling(dir, name: "maxon-specs")
+	writeTestFile(FilePath.joinedSpelling(specs, name: "kept.md"), text: "## Tests\n")
+	writeTestFile(FilePath.joinedSpelling(source, name: "new.md"), text: "## Tests\n")
+	writeTestFile(FilePath.joinedSpelling(specs, name: pinFileName), text: "tree 0000000000000000000000000000000000000000 commit ba3b9618af1ee04753ad46b726d900e7038f8c77\n")
 	var args = StringArray.create(0)
 	args.append(["--specs", "--out={specs}", source.clone()])
 	let code = runMain(args)
-	let kept = File.exists(try FilePath.from(joinPath(specs, rel: "kept.md")) otherwise panic("not a path"))
+	let kept = File.exists(try FilePath.from(FilePath.joinedSpelling(specs, name: "kept.md")) otherwise panic("not a path"))
 	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("not a path"))
 	if code != exitUsage then panic("the conversion ended {code}, not refused")
 	if not kept then panic("a refused conversion deleted a converted file")
@@ -456,3 +456,58 @@ test 'a try over a call and a cast covers the call alone'
 	expectHolds(res.text, part: "\tif ((try parse(s) otherwise 0) as Byte) > 1 then return 1\n", what: "the call in brackets")
 	expectHolds(res.text, part: "\tlet e = try parse(s) as Byte otherwise 'failed'\n", what: "the block handler")
 end 'a try over a call and a cast covers the call alone'
+
+test 'a path walkFiles joined is cut back to the name it was joined from, whatever ends its base'
+	for base in ["base", "base/", "base//", ".", "", "/"] 'bases'
+		let full = FilePath.joinedSpelling(base, name: "a/b.maxon")
+		expectText(FilePath.toSlash(relativePath(full, base: base)), want: "a/b.maxon", what: "the path of {base} cut back")
+	end 'bases'
+end 'a path walkFiles joined is cut back to the name it was joined from, whatever ends its base'
+
+test 'the files of a directory are found under the names they were joined from, with or without a separator ending it'
+	let temporary = (try Directory.temporary() otherwise panic("no directory of temporary files")).toString()
+	let dir = FilePath.joinedSpelling(temporary, name: "convert-walk-{Process.id()}")
+	writeTestFile(FilePath.joinedSpelling(dir, name: "top.maxon"), text: "")
+	writeTestFile(FilePath.joinedSpelling(dir, name: "inner/deep.maxon"), text: "")
+	writeTestFile(FilePath.joinedSpelling(dir, name: ".hidden/left.maxon"), text: "")
+	for base in [dir.clone(), FilePath.joinedSpelling(dir, name: "")] 'bases'
+		var files = StringArray.create(0)
+		walkFiles(base, isRoot: true, ext: sourceExt, files: files)
+		files.sort()
+		var names = StringArray.create(0)
+		for file in files 'each'
+			names.push(FilePath.toSlash(relativePath(file, base: base)))
+		end 'each'
+		expectText(names.joined(separator: ","), want: "inner/deep.maxon,top.maxon", what: "the names under {base}")
+	end 'bases'
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("not a path"))
+end 'the files of a directory are found under the names they were joined from, with or without a separator ending it'
+
+test 'a backslash is a separator of a path only where the system says so'
+	let file = "base/a\\b.maxon"
+	#if os(Windows)
+		expectText(relativePath(file, base: "base"), want: "a\\b.maxon", what: "the path under base")
+		expectText(baseName(file), want: "b.maxon", what: "the last name")
+	#else
+		expectText(relativePath(file, base: "base"), want: "a\\b.maxon", what: "the path under base")
+		expectText(baseName(file), want: "a\\b.maxon", what: "the last name")
+		expectText(relativePath("base\\a.maxon", base: "base"), want: "\\a.maxon", what: "a backslash after the base is a byte of the name")
+	#endif
+end 'a backslash is a separator of a path only where the system says so'
+
+#if os(Windows)
+#else
+	test 'a file whose name holds a backslash is walked and named whole'
+		let temporary = (try Directory.temporary() otherwise panic("no directory of temporary files")).toString()
+		let dir = FilePath.joinedSpelling(temporary, name: "convert-name-{Process.id()}")
+		let name = "one\\two.maxon"
+		writeTestFile(FilePath.joinedSpelling(dir, name: name), text: "")
+		var files = StringArray.create(0)
+		walkFiles(dir, isRoot: true, ext: sourceExt, files: files)
+		let found = files.count()
+		let listed = relativePath(try files.get(0) otherwise panic("{found} files were found, not the one named {name}"), base: dir)
+		_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("not a path"))
+		if found != 1 then panic("{found} files were found, not the one named {name}")
+		expectText(listed, want: name, what: "the name of the file")
+	end 'a file whose name holds a backslash is walked and named whole'
+#endif

@@ -53,12 +53,12 @@ type Staged
 	// where ownRecord says one.
 	static function make(pinFile String, rootRecord String, ownRecord String) returns Staged
 		let parent = try sys.temporaryDirectory("seedfor-") otherwise panic("no temporary directory")
-		let tree = sys.joined(parent, rel: "tree")
-		let pinPath = sys.joined(tree, rel: pinFile)
+		let tree = FilePath.joinedSpelling(parent, name: "tree")
+		let pinPath = FilePath.joinedSpelling(tree, name: pinFile)
 		try sys.makeDirectories(try sys.directoryOf(pinPath)) otherwise panic("the tree was not staged")
 		try sys.writeText(pinPath, text: "{pinnedRelease}\n") otherwise panic("the pin was not written")
-		let rootSeed = try seedWithRecord(sys.joined(parent, rel: "root-seed"), record: rootRecord) otherwise panic("the seed was not staged")
-		let own = sys.joined(tree, rel: try hosts.seedPath(stagedTarget) otherwise panic("{stagedTarget} has no seed"))
+		let rootSeed = try seedWithRecord(FilePath.joinedSpelling(parent, name: "root-seed"), record: rootRecord) otherwise panic("the seed was not staged")
+		let own = FilePath.joinedSpelling(tree, name: try hosts.seedPath(stagedTarget) otherwise panic("{stagedTarget} has no seed"))
 		if ownRecord != "" then _ = try seedWithRecord(own, record: ownRecord) otherwise panic("the own seed was not staged")
 		return Staged{parent: parent, tree: tree, rootSeed: rootSeed, own: own}
 	end 'make'
@@ -73,7 +73,7 @@ end 'Staged'
 function refusalFor(pinFile String, rootRecord String, target String) returns String
 	let staged = Staged.make(pinFile, rootRecord: rootRecord, ownRecord: "")
 	_ = try seedCopiedInto(staged.tree, target: target, rootSeed: staged.rootSeed) otherwise (error) 'refused'
-		let copied = File.exists(try sys.pathOf(sys.joined(staged.tree, rel: ".bootstrap")) otherwise panic("no path"))
+		let copied = File.exists(try sys.pathOf(FilePath.joinedSpelling(staged.tree, name: ".bootstrap")) otherwise panic("no path"))
 		staged.remove()
 		if copied then panic("the repository's seed was copied into a tree it was refused for")
 		return error.text().clone()
@@ -137,8 +137,8 @@ type StagedFetch implements SeedFetcher
 
 	function fetch(mutates self, tree String) throws sys.Failure
 		fetches = try fetches + 1 otherwise panic("the fetches overflow their count")
-		let pin = (try sys.readText(sys.joined(tree, rel: seedPinFile))).trim().clone()
-		_ = try seedWithRecord(sys.joined(tree, rel: try hosts.seedPath(stagedTarget)), record: recordOf(pin))
+		let pin = (try sys.readText(FilePath.joinedSpelling(tree, name: seedPinFile))).trim().clone()
+		_ = try seedWithRecord(FilePath.joinedSpelling(tree, name: try hosts.seedPath(stagedTarget)), record: recordOf(pin))
 	end 'fetch'
 end 'StagedFetch'
 
@@ -150,7 +150,7 @@ function pinnedSeedOf(staged Staged, mutates fetcher StagedFetch, fetches Count)
 	end 'refused'
 	let want = try sys.absolute(staged.own) otherwise panic("no absolute path")
 	let record = try sys.readText("{staged.own}{seedRecordSuffix}") otherwise ""
-	let pin = (try sys.readText(sys.joined(staged.tree, rel: seedPinFile)) otherwise "").trim().clone()
+	let pin = (try sys.readText(FilePath.joinedSpelling(staged.tree, name: seedPinFile)) otherwise "").trim().clone()
 	if given == want and fetcher.fetches == fetches and record == recordOf(pin) then return
 	staged.remove()
 	panic("the seed is {given} after {fetcher.fetches} fetches, recorded as {record}; want {want} after {fetches}, recorded as {recordOf(pin)}")
@@ -181,7 +181,7 @@ test 'a pin moved after the seed was given, as by a rebase, is read again and it
 	let staged = Staged.make(seedPinFile, rootRecord: recordOf(pinnedRelease), ownRecord: recordOf(pinnedRelease))
 	var fetcher = StagedFetch.make()
 	pinnedSeedOf(staged, fetcher: fetcher, fetches: 0)
-	try sys.writeText(sys.joined(staged.tree, rel: seedPinFile), text: "seed-b\n") otherwise panic("the pin was not moved")
+	try sys.writeText(FilePath.joinedSpelling(staged.tree, name: seedPinFile), text: "seed-b\n") otherwise panic("the pin was not moved")
 	pinnedSeedOf(staged, fetcher: fetcher, fetches: 1)
 	staged.remove()
 end 'a pin moved after the seed was given, as by a rebase, is read again and its release fetched'

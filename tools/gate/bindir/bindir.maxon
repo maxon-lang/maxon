@@ -183,18 +183,15 @@ end 'verdictOf'
 
 // entryOf is the name of the entry of dir that the path is or is inside, none when it is outside dir or dir itself.
 export function entryOf(dir String, path String) returns Option with String
-	let absDir = try sys.absolute(dir) otherwise return Option.none
-	let absPath = try sys.absolute(path) otherwise return Option.none
-	let separator = FilePath.separator()
-	var prefix = "{absDir}{separator}"
-	if absDir.endsWith(separator) then prefix = absDir.clone()
-	if not absPath.startsWith(prefix) or absPath.byteLength() == prefix.byteLength() then return Option.none
-	let rest = absPath.sliceBytes(prefix.byteLength(), endPos: absPath.byteLength())
-	let parts = rest.split(separator)
-	if parts.count() == 0 then return Option.none
-	let first = parts.get(0)
+	let base = try sys.absolutePath(dir) otherwise return Option.none
+	let target = try sys.absolutePath(path) otherwise return Option.none
+	var entry = try target.relativeTo(base) otherwise return Option.none
+	while true 'ascend'
+		entry = try entry.parent() otherwise break 'ascend'
+	end 'ascend'
+	let first = entry.filename()
 	if first == "" or first == ".." then return Option.none
-	return Option.some(first.clone())
+	return Option.some(first)
 end 'entryOf'
 
 // cleanBin removes from dir what no running step needs: the entries that no tool owns and the outputs of steps that did not end,
@@ -227,7 +224,7 @@ export function cleanBin(dir String, keep StringArray)
 			kept then continue 'names'
 			removed(reason) then why = reason.clone()
 		end 'verdict'
-		let path = sys.joined(dir, rel: name)
+		let path = FilePath.joinedSpelling(dir, name: name)
 		let entryPath = try sys.pathOf(path) otherwise continue 'names'
 		if Directory.isDirectory(entryPath) 'directory'
 			_ = Directory.removeTree(entryPath)
