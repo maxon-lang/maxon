@@ -332,21 +332,40 @@ end 'takeExitClaim'
 
 	// sleepMicros sleeps the monitor for at least a number of microseconds, as Go's usleep2HighRes does: on a waitable
 	// timer of high resolution, set to a relative time (a negative count of 100 ns), where the system makes one (Windows 10
-	// 1803 on), and otherwise by Sleep, which counts milliseconds at the system's timer resolution, by default 15.6 ms, so
-	// that the monitor's short sleeps and its asks again would come no faster than that.
+	// 1803 on), and otherwise for a count of milliseconds at the system's timer resolution, by default 15.6 ms, so
+	// that the monitor's short sleeps and its asks again would come no faster than that. Either wait ends too when another process
+	// sets the event of the dump (askDump), which stores 1 in schedDumpOffset, as rt.dumpHandler does on Linux and macOS.
 	function sleepMicros(context Count, micros Count)
-		let timer = __Raw.loadWord(__Raw.loadWord(context, offset: contextSchedulerOffset), offset: schedMonitorTimerOffset)
+		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+		let asked = __Raw.loadWord(scheduler, offset: schedDumpEventOffset)
+		let timer = __Raw.loadWord(scheduler, offset: schedMonitorTimerOffset)
 		if timer != 0 'precise'
 			var due = __Raw.wrappingSub(0, right: try micros * hundredNanosPerMicro otherwise panic("a sleep past a word of 100 ns"))
 			if dword(__Raw.callImport6("SetWaitableTimer", arg1: timer, arg2: __Raw.addressOf(due), arg3: 0, arg4: 0, arg5: 0, arg6: 0)) != 0 'set'
-				_ = __Raw.callImport2("WaitForSingleObject", arg1: timer, arg2: waitForever)
+				let handles = __Raw.frameBuffer(sleepHandlesBytes)
+				__Raw.storeWord(handles, offset: 0, value: asked)
+				__Raw.storeWord(handles, offset: wordBytes, value: timer)
+				noteDumpAsked(scheduler, waited: __Raw.callImport4("WaitForMultipleObjects", arg1: sleepHandles, arg2: handles, arg3: waitAny, arg4: waitForever))
 				return
 			end 'set'
 		end 'precise'
 		var millis = (__Raw.wrappingAdd(micros, right: nanosPerMicro - 1) / nanosPerMicro) as Count
 		if millis == 0 then millis = 1
-		_ = __Raw.callImport1("Sleep", arg1: millis)
+		noteDumpAsked(scheduler, waited: __Raw.callImport2("WaitForSingleObject", arg1: asked, arg2: millis))
 	end 'sleepMicros'
+
+	// A sleep waits on the event of the dump and on the timer, the event first, so that the answer names it when both are set.
+	let sleepHandles = 2 as Count
+
+	let sleepHandlesBytes = 16 as Count
+
+	// waitAny is WaitForMultipleObjects's bWaitAll, false: the wait ends on either handle.
+	let waitAny = 0 as Count
+
+	// noteDumpAsked stores the ask for the dump where a wait of a sleep ended on the event of the dump, its first handle.
+	function noteDumpAsked(scheduler Count, waited Count)
+		if dword(waited) == waitObjectSignalled then __Raw.storeRelease(scheduler, offset: schedDumpOffset, value: set)
+	end 'noteDumpAsked'
 
 	// nanotime is the monotonic clock in nanoseconds.
 	function nanotime(context Count) returns Count

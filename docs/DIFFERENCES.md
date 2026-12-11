@@ -1388,8 +1388,21 @@
   program that never runs the scheduler, and one started with SIGQUIT ignored, keep the system's action (death by the signal,
   which a shell reports as 131, or the ignore). **It differs from Go** in that a signal other than SIGHUP and SIGINT that the
   program was started with ignored stays ignored while nothing watches it, SIGQUIT among them, where Go's runtime would install its
-  handler and die by it (Go keeps an ignored SIGHUP or SIGINT alone). On Windows the time-out that the system gives a handler holds
-  only for the close of the console. The interpreter halts on the rows.
+  handler and die by it (Go keeps an ignored SIGHUP or SIGINT alone). **On Windows the dump is asked by a named event**, where Go
+  has none: `makeScheduler` makes the manual-reset event `Local\maxon-dump-<pid>` (`makeDumpEvent`, before it starts the monitor;
+  an event of that name that is there already, an earlier process's of the same id, is reset), the monitor's every sleep waits on it
+  and its timer together (`WaitForMultipleObjects`, the event first), and a wait that ends on it stores 1 in `schedDumpOffset`, so
+  the dump and the exit with 2 are the same routine on every system. Ctrl-C and Ctrl-Break stay the interrupt they were, and
+  `CTRL_BREAK_EVENT` asks for no dump. `askDump(pid)` is the runtime's one way of asking a child: SIGQUIT to the process alone
+  (`kill`, never its group) on Linux and macOS, `OpenEventW`, `SetEvent` and `CloseHandle` on Windows, where a process with no
+  such event runs no Maxon scheduler and is not asked. On Windows the time-out that the system gives a handler holds only for the
+  close of the console. The interpreter halts on the rows.
+- **`__Builtins.subprocessDumpGrace(handle, ms)` gives a child a dump grace**, an addition beyond maxon: the deadline of a wait for
+  it (`subprocessWaitCollect`, `subprocessWaitExit`) and `subprocessEndTree` first ask it for its dump (`askedForDump`, the one place
+  both come through: a child that has exited is not asked, since its id may be another's by then) and look every millisecond, with a
+  green sleep, for up to `ms` for it to exit, and only then end its tree; the run stays one that the deadline ended. The streams of
+  the run read until the deadline and the grace (`streamDeadline`), so the dump the child writes is collected. 0 is no grace, and a
+  word that names no live child is skipped. The interpreter halts on the row.
 - **`__Builtins.subprocessResultUsage` and `subprocessChildUsage` give the most memory a child had committed** (figure 4, bit 2 of
   figure 0) where the system keeps it of a process that has ended: Windows' peak pagefile usage. Linux and macOS do not (a reaped
   Linux child has no address space to read `VmPeak` from, `wait4` gives no such figure, and macOS's footprint peak is read from a live

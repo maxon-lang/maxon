@@ -1,5 +1,6 @@
 // The dump of the runtime's state that SIGQUIT asks for, for a program that hangs: rt.dumpHandler stores 1 in schedDumpOffset
-// (initDump makes it SIGQUIT's action on Linux and macOS), and the monitor, at its next round, writes the dump to standard error
+// (initDump makes it SIGQUIT's action on Linux and macOS), as the monitor's sleep does on Windows when another process sets the
+// named event of the dump (askDump), and the monitor, at its next round, writes the dump to standard error
 // and ends the process with dumpExitCode, as Go's runtime ends on SIGQUIT. It reads the scheduler's words as the deadlock detector
 // does, but without the lock, which a stuck thread may hold: each word is read once, plainly or with an acquire, so two words of
 // one line may be a moment apart. It allocates nothing and parks on nothing: each line is made in a buffer of the monitor's frame
@@ -22,6 +23,64 @@
 
 // dumpExitCode is what the process ends with once the dump is written, Go's on SIGQUIT.
 let dumpExitCode = 2 as Count
+
+#if os(Windows)
+	// The name of the event that asks a process for its dump is dumpEventPrefix and the process's id in decimal: the parent of a run
+	// knows its child by that id alone. Local is the session's namespace, which a console's processes share.
+	let dumpEventPrefix = "Local\\maxon-dump-"
+
+	// EVENT_MODIFY_STATE, the one access SetEvent needs.
+	let eventModifyState = 2 as Count
+
+	let notInherited = 0 as Count
+
+	// dumpEventName is the new zero-terminated UTF-16 name of the dump's event of a process's id, which the caller frees with
+	// freeUncounted.
+	function dumpEventName(pid Count) returns Count
+		let prefixBytes = __Raw.stringLength(dumpEventPrefix)
+		let digits = decimalLength(pid, unsigned: true)
+		let length = __Raw.wrappingAdd(prefixBytes, right: digits)
+		let text = allocUncounted(length)
+		copyBytes(__Raw.stringBytes(dumpEventPrefix), target: text, count: prefixBytes)
+		writeDecimal(__Raw.wrappingAdd(text, right: prefixBytes), n: pid, unsigned: true, length: digits)
+		let name = wideOfBytes(text, length: length)
+		freeUncounted(text)
+		return name
+	end 'dumpEventName'
+
+	// makeDumpEvent makes the process's event of the dump, which the monitor's sleep waits on (sleepMicros), before the monitor
+	// starts. It is manual-reset: the ask is a latch, as schedDumpOffset is, so a wait that ends for another reason leaves it set
+	// for the next. An event of the name that is there already is one that an earlier process of the same id left to a handle
+	// that outlived it, whose ask was never this process's, so it is cleared.
+	function makeDumpEvent(scheduler Count)
+		let name = dumpEventName(osProcessId())
+		let event = __Raw.callImport4("CreateEventW", arg1: noEventAttributes, arg2: manualReset, arg3: startsUnset, arg4: name)
+		let found = win32Error()
+		freeUncounted(name)
+		if event == 0 then panic("cannot make the event of the dump")
+		if found == win32AlreadyExists then _ = __Raw.callImport1("ResetEvent", arg1: event)
+		__Raw.storeWord(scheduler, offset: schedDumpEventOffset, value: event)
+	end 'makeDumpEvent'
+
+	// askDump asks the process of an id for the dump of its runtime's state by setting its event, and says whether it could: a
+	// process with no such event runs no scheduler of a Maxon program. The caller holds a handle of the process, so the id is
+	// no other process's.
+	function askDump(pid Count) returns bool
+		let name = dumpEventName(pid)
+		let event = __Raw.callImport3("OpenEventW", arg1: eventModifyState, arg2: notInherited, arg3: name)
+		freeUncounted(name)
+		if event == 0 then return false
+		_ = __Raw.callImport1("SetEvent", arg1: event)
+		closeHandle(event)
+		return true
+	end 'askDump'
+#else
+	// askDump asks the process of an id for the dump of its runtime's state with SIGQUIT, sent to it alone and not to its group,
+	// and says whether the signal was sent. The caller has looked that the child is not waited for yet, so the id is its own.
+	function askDump(pid Count) returns bool
+		return not failed(signalProcess(pid, signal: dumpSignal))
+	end 'askDump'
+#endif
 
 // dumpLineBytes is the room a line is made in, past the longest line the dump writes.
 let dumpLineBytes = 512 as Count

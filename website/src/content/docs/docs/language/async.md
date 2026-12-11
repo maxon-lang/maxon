@@ -667,7 +667,8 @@ as it does for a leak. Exit code 70 with `fatal error: <reason>` on stderr is a 
 compiler or its runtime, worth reporting with the program that produced it. Exit code 2 with
 `fatal error: cannot open standard fds` is the start-up check described under [Entry Point](/docs/language/overview/#entry-point). On Linux and
 macOS, SIGQUIT ends a program that runs the scheduler with exit code 2, after the dump of its runtime's state on stderr,
-unless the program watches `quit` (the [CLI reference](/docs/cli/) describes the dump).
+unless the program watches `quit`; on Windows the event `Local\maxon-dump-<pid>` does (the [CLI reference](/docs/cli/)
+describes the dump).
 
 ## Targets
 

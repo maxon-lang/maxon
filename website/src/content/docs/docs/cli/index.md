@@ -520,7 +520,7 @@ A compiled program ends with its own `main`'s code, or with one of the runtime's
 | Code | Meaning |
 |------|---------|
 | `1` | A panic, and a bad `MAXON_HASH_SEED` or `MAXON_HASH_TIER` (below) |
-| `2` | On Linux and macOS, SIGQUIT to a program that runs the scheduler, which writes the dump of the runtime's state (below) to standard error first |
+| `2` | The dump of the runtime's state (below), asked of a program that runs the scheduler by SIGQUIT on Linux and macOS and by its event `Local\maxon-dump-<pid>` on Windows, which it writes to standard error first |
 | `70` | A fatal error of the runtime: `fatal error: <reason>` on standard error |
 | `99` | The leak check: a program built with `--count-allocations` (as `maxon test` and `maxon corpus` build every program) returned from `main` with a box, a behaviour or a green thread still live. `maxon test` reports it as `LEAKED` |
 | `141` | On Linux and macOS, a write to a standard stream whose reader has gone, where SIGPIPE did not already end the process |
@@ -536,6 +536,9 @@ message gets a line of the socket's own word and whether the two agree. The word
 snapshot of a program that is still running. A program that watches `quit` ([`InterruptWatch`](/docs/stdlib/interrupts/#interruptwatch))
 gets the signal instead, and the dump comes back when its last watch of `quit` is cancelled. A program started with SIGQUIT ignored
 keeps it ignored, and a program that never runs the scheduler keeps the system's default, death by the signal (131 in a shell).
+Windows has no SIGQUIT: there another process asks for the dump by setting the named event `Local\maxon-dump-<pid>` (`<pid>` the
+program's process id in decimal), which the program makes as its scheduler starts and its monitor waits on beside its timer, and the
+dump, the same lines, follows as on Linux and macOS. Ctrl-C and Ctrl-Break stay the console's interrupt, which a program may watch.
 
 ### Environment Variables
 
