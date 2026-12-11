@@ -17,8 +17,7 @@ export const ORCHESTRATOR_ID = 'orchestrator';
 export const STATE = { working: 'working', idle: 'idle', paused: 'paused' };
 
 // Usage windows last five hours or a week, so ten minutes loses nothing the pacing can use. It costs each account ~12 requests
-// an hour (a usage and a profile call per poll), against ~30 from the usage widget's own refresh, which reads the same
-// endpoint every two minutes. Three polls span the MIN_RATE_SPAN_MINUTES that `budget`'s burn rate needs.
+// an hour (a usage and a profile call per poll). Three polls span the MIN_RATE_SPAN_MINUTES that `budget`'s burn rate needs.
 export const POLL_INTERVAL_MINUTES = 10;
 const POLL_MISSED_TOLERATED = 2;
 const POLL_LIVE_MINUTES = POLL_INTERVAL_MINUTES * (POLL_MISSED_TOLERATED + 1);
@@ -63,6 +62,19 @@ function windowPace(current, rate, now, limit) {
 function paceAction(pace, working, spent) {
   if (spent) return working > 0 ? `${STOP_ACTION} ${working}` : STOP_ACTION;
   return working === 0 || pace === PACE.start ? 'start 1' : `${PAUSE_ACTION} 1`;
+}
+
+// A `start` names who takes the task, so the step never rests on the orchestrator remembering it: an idle session there,
+// else a cloud worker, which bills the account of the app that starts it — the orchestrator's own app on its account, a
+// busy worker's app on any other.
+function startStep(acct, workers, orchestratorAccount) {
+  const idle = workers.filter(row => row.state !== STATE.working).map(row => row.id).sort();
+  if (idle.length > 0) return `assign ${idle.join(' or ')}`;
+  if (acct === orchestratorAccount) return 'every session is busy: start a cloud worker yourself (start_session, target cloud)';
+
+  const busy = workers.map(row => row.id).sort();
+  if (busy.length > 0) return `every session is busy: send ${busy[0]} a REQUEST to start a cloud worker on this account from its app`;
+  return 'no session runs on this account: ask the user to start one';
 }
 
 function slowest(paces) {
@@ -128,7 +140,8 @@ export function planBudget({ heartbeats, histories, usages, names, now }) {
       : windows.length === 0 ? 'hold (no open account-wide window)'
         : paceAction(slowest(windows.map(window => window.pace)), working, windows.some(window => window.used >= limit));
     const sampleAgeMinutes = sample ? Math.round(ageMinutes(sample.at)) : null;
-    const action = sample && !liveSample ? `${paced} (last sample ${sampleAgeMinutes} min old)` : paced;
+    const stepped = paced.startsWith(PACE.start) ? `${paced}: ${startStep(acct, workers, orchestratorAccount)}` : paced;
+    const action = sample && !liveSample ? `${stepped} (last sample ${sampleAgeMinutes} min old)` : stepped;
 
     plan.push({ account: acct, name: names.get(acct) ?? null, working, available, limit, pace: paced, action, hasLiveSample: Boolean(liveSample), sampleSource: liveSample?.source ?? null, sampleAgeMinutes, windows, scoped });
   }

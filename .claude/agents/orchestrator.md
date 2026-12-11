@@ -117,7 +117,8 @@ on the other account. Your fleet id is `orchestrator`.
   it: `message` (an unread message, with its id and body), or, new since it started, `main-red` (main's
   last decided CI verdict, the commit status `ci/main-verdict`, is red), `silent` (the heartbeat of a session holding a task is over 60 minutes old), `budget` (an
   account's action changed to `start` or `stop`; a change to `pause` asks nothing of you and
-  wakes no one), `unprioritized` (an open Roadmap issue without a priority), `release` (a
+  wakes no one), `unprioritized` (an open Roadmap issue without a priority), `stale-claim` (an open
+  Roadmap issue In progress that no open fleet task names as `maxon#<n>`), `release` (a
   parked task with nothing open left to wait on) and `metrics` (the self-compile table, per Host cell:
   against the median of that host's five rows before, C2 ms or C2 ms per 1000 lines more than 3% over
   on the last two landings, or peak MB more than 5% over on the last landing; the median of the last
@@ -139,13 +140,16 @@ on the other account. Your fleet id is `orchestrator`.
   --seconds <working seconds>` — records one landing gate's working time, waiting for locks excluded.
 - `… poll [--dry-run]` — reads every account's usage with no session needed, and records it as that account's
   `fleet-usage:<account>` comment on the fleet issue (`--dry-run` prints it instead). The accounts are the
-  usage widget's list (its `accounts.json`, named by `git config --global maxon.fleetUsageAccounts <path>` or
-  by `--accounts <path>`; one Claude Code config directory each, and Gemini through `agy usage --json`) and
+  fleet's accounts file, a JSON file kept outside the repository on the polling machine (named by
+  `git config --global maxon.fleetUsageAccounts <path>` or by `--accounts <path>`; `{"accounts": [...]}`, each
+  entry a `name` with a Claude Code `config_dir`, or `"provider": "gemini"` read through `agy usage --json`), and
   this machine's default login. It reads each login's OAuth access token
-  from its `.credentials.json` and asks `GET /api/oauth/usage`, as the widget does; it never refreshes a
-  token, because the widget and Claude Code refresh these files and a second refresher can get a login
-  revoked. An account it cannot read is named on stderr with its fix and the command exits 1. Only one machine
-  runs it, the one that has the widget: `… install-poller [--dry-run]` registers the Task Scheduler entry that runs it every 10 minutes while
+  from its `.credentials.json` and asks `GET /api/oauth/usage`. An expired token it refreshes itself, under a
+  lock file beside the credentials: it re-reads them inside the lock (Claude Code may have rotated them), never
+  resends a refresh token the server refused (it keeps that token's digest beside the credentials), and merges
+  the answer into the file as it is at the write. Refresh tokens are single-use, so no other tool may refresh
+  these logins. An account it cannot read is named on stderr with its fix and the
+  command exits 1. Only one machine runs it: `… install-poller [--dry-run]` registers the Task Scheduler entry that runs it every 10 minutes while
   the user is logged on (running it again re-points the entry at the current checkout).
 
 ## The loop
@@ -173,9 +177,12 @@ owner you have already sent a `PING`:
 5. `unprioritized`: an open Roadmap issue without a priority, including bugs the project added by itself
    and issues others filed (`node .claude/roadmap/unprioritized.mjs` lists them all). Give each one a
    priority now (`status.mjs <n> Ready <P>`). The fleet panel's Roadmap card shows the same count.
-6. `release`: a task parked behind others (`fleet.mjs waiting` lists them all) has nothing open left to
+6. `stale-claim`: an issue left In progress after its fleet task closed, usually one that stays open for
+   later work. Unless a class session of the maintainer holds it, unassign it and set it back to `Ready`
+   (`status.mjs <n> Ready`). A task you open names its issues as `maxon#<n>`, or this check flags them.
+7. `release`: a task parked behind others (`fleet.mjs waiting` lists them all) has nothing open left to
    wait on: run `fleet.mjs release --task <the last one that closed>`, or tell its owner yourself.
-7. Start the `wake` again.
+8. Start the `wake` again.
 
 **A parked task records what it waits on.** When you hold a task behind other tasks (a landing order,
 an area another task holds, a ruling's dependency), put `Waits on: #<task>, #<task>` as the first line of
@@ -217,8 +224,14 @@ with `node .claude/fleet/fleet.mjs land --task <n> --branch <branch>`:
 `fleet.mjs retire --id <id> --cloud yes`, which reaps it at once (no finished marker for the panel) and
 marks the id retired, so a heartbeat its session posts later is refused and hidden: it is never given a
 second task. A further task goes to a new cloud session, started when the budget reads
-`start` and every existing worker on the account is busy. Its brief makes it a fleet worker under a new
-id (`cloud-<n>`, never reused).
+`start`, a planned task is ready to assign now, and every existing worker on the account is busy. Its
+brief makes it a fleet worker under a new id (`cloud-<n>`, never reused).
+
+**Starting a cloud worker.** A cloud session bills the account of the app that starts it. On the account
+the orchestrator runs on, start it yourself (`start_session`, target cloud). On any other account, send a
+`REQUEST` to a worker logged in to that account, asking it to start the cloud session from its own app,
+on maxon-lang/maxon from main, with the brief's prompt, while it keeps its own task; it answers with the
+session's link or why it could not. Never ask the user to start a session for an account that has a worker.
 
 ## Sizing the fleet to the plans
 
@@ -237,9 +250,11 @@ the action; model-scoped windows (`weekly_scoped:<model>`) are listed in the out
 account. Nothing is tracked per worker or per model.
 
 - **`start 1`** — the account has no worker on a task, or the projection at the reset is at or under
-  the account's limit, or no burn rate is measured yet: assign a task to one of that account's idle or paused workers.
-  `budget` proposes one worker per wake, so the rate it measures keeps up with the change; ramp over
-  several wakes. An account with no session to take the task is a question to the user.
+  the account's limit, or no burn rate is measured yet. The action names the step: `assign <idle workers>`;
+  every session busy, a cloud worker started by you (your account) or by the `REQUEST` it names to a worker
+  there ("Starting a cloud worker", above); no session at all, a question to the user. Do the step it names
+  once a planned task is ready to assign. `budget` proposes one worker per wake, so the rate it measures keeps
+  up with the change; ramp over several wakes.
 - **`pause 1`** — the projection passes the limit, and a worker is on a task. Start
   no new worker and assign no new task on it; a worker already on a task finishes it and gets the next
   one, since the account keeps one working.
@@ -260,8 +275,8 @@ polling machine's poller (`poll`, above) samples every account whether or not it
 30 minutes, and each budget row's `sampleSource` says whether the sample came from a heartbeat (`sdk`,
 `status-line`, `agy`) or the poll (`poll`). With neither live, `budget` paces on the account's last
 recorded sample and says how old it is: the poll has then failed for that account, so run `poll --dry-run`
-on the polling machine, which prints the account and the fix (an expired token means the usage widget is not running, or
-Claude Code has not been opened with that login).
+on the polling machine, which prints the account and the fix (a refresh token the server refused means that login
+must be made again with `claude auth login`).
 
 A window at its limit takes no work on that account until it resets; the other accounts carry
 the work meanwhile. When the weekly window is the binding one, prefer Sonnet workers for contained work
