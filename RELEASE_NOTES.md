@@ -174,8 +174,18 @@ release's version as its heading when the release is cut.
   `spacingMark`, `leadingJamo`, `vowelJamo`, `trailingJamo`, `lvSyllable`, `lvtSyllable`), in place of the number
   `BreakProperty`, which is gone. A value still compares with and interpolates as its number, from 0 to 13.
   Fix: write `GraphemeBreak` for `BreakProperty`, and a case for a number, `GraphemeBreak.extend` for `4`.
+- On Windows a program that starts a child and waits for it (`MxSubprocess`, `StreamingSubprocess`) learns the
+  child's exit from a wait completion packet tied to the child's process handle, which needs ntdll's
+  `NtCreateWaitCompletionPacket`, `NtAssociateWaitCompletionPacket` and `NtCancelWaitCompletionPacket` (Windows 8 and later).
+  A build of Wine that does not implement them, where 0.6.0 ran children through the messages of their job object, now stops
+  the program with a message that names the three calls when it starts such a child.
+  Fix: run the program on a Wine that implements `NtCreateWaitCompletionPacket` and its two siblings, or on Windows.
 
 ### Fixed
+
+- On Windows a wait for a child's exit could wait to its deadline, or after a deadline's kill forever, when the system did not
+  deliver the message of the child's job object that said the child had ended, which Windows does not promise to deliver. The
+  exit is now read from the child's process handle, which nothing can lose.
 
 - A DER length whose octets run out throws `DerError`, an X.509 name whose hex digit is malformed throws
   `X509Malformation`, and the resolver passes on the error of reading an answer's name, where each panicked with an

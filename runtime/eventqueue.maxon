@@ -24,8 +24,8 @@
 // - A process's (eventProcessNew), which an exit of a process the caller started readies in the mode eventRead, the kernel
 //   telling the event queue, with no thread of the runtime's to wait on the process: on Linux the process's pidfd
 //   (pidfd_open, the kernel's from 5.3), which an entry of a handle holds and epoll reports readable once the process has
-//   ended; on macOS a kqueue's EVFILT_PROC with NOTE_EXIT; on Windows a job object that holds the process and the tree it starts, whose
-//   notification of the process's own exit is a completion posted to the port, keyed by the entry.
+//   ended; on macOS a kqueue's EVFILT_PROC with NOTE_EXIT; on Windows a wait completion packet that ties the process's handle to the
+//   port, keyed by the entry, beside a job object that holds the process and the tree it starts, whose messages are never the exit.
 // - An open process's exit (eventExitNew), the exit of any process that a program has opened, which readies a wait in the mode
 //   eventRead once the process has ended, with no thread of the runtime's to wait on it either. Each wait has an entry of its own, so
 //   that any number of waits may be parked on one process, each with its own deadline and its own end: on Linux a duplicate of the
@@ -119,6 +119,13 @@ let entryKindProcess = 3 as Count
 
 let nanosPerMilli = 1000000 as Count
 
+// The bits of schedTestHoldsOffset, which only a test of the runtime sets: every job message of a process's entry is dropped, as
+// the system may drop any (Windows); a waiter that has published itself in a state word is held there, before it parks, until
+// another thread has delivered an event to it.
+let testDropJobMessages = 1 as Count
+
+let testHoldPublishedWaiter = 2 as Count
+
 // eventRegister registers a handle with the event queue and gives its event entry, or noEntry when the event queue refuses
 // it.
 function eventRegister(handle Count) returns Count
@@ -190,7 +197,8 @@ end 'eventUserFree'
 // with eventReady once the process has exited, or noEntry when the system refused to watch it. The process is named as the
 // system names it for this: its pid on Linux and macOS, its process handle on Windows, where the caller starts it suspended and
 // resumes it once it is watched, since a job object takes a process that has not ended. On a Linux whose kernel lacks
-// pidfd_open the program stops with a message that says so, never waits another way.
+// pidfd_open, and on a Windows without wait completion packets, the program stops with a message that says so, never waits another
+// way.
 function eventProcessNew(process Count) returns Count
 	return processWatch(schedulerOf(__Raw.threadContext()), process: process)
 end 'eventProcessNew'
@@ -296,7 +304,7 @@ end 'eventWait'
 // eviction and a cancel end it too, as they do before it parks; the wait for a cancelled operation's completion is not
 // ended so.
 function eventWaitOnce(scheduler Count, g Count, entry Count, mode Count, deadline Count, ending bool) returns Count
-	let context = __Raw.threadContext()
+	var context = __Raw.threadContext()
 	if ending 'early'
 		if __Raw.loadAcquire(entry, offset: entryClosingOffset) == set then return eventClosed
 		if isCancelled(g) then return eventCancelled
@@ -316,6 +324,10 @@ function eventWaitOnce(scheduler Count, g Count, entry Count, mode Count, deadli
 	_ = __Raw.atomicExchange(g, offset: greenEventOffset, value: __Raw.wrappingAdd(entry, right: mode))
 	if deadline != eventNoDeadline then _ = greenTimerArm(context, g: g, due: deadline, checkCancel: false)
 	if __Raw.compareExchange(entry, offset: mode, expected: eventNobody, desired: g) == eventNobody 'wait'
+		if (__Raw.loadWord(scheduler, offset: schedTestHoldsOffset) and testHoldPublishedWaiter) != 0 'held'
+			heldUntilDelivered(entry, mode: mode)
+			context = __Raw.threadContext()
+		end 'held'
 		// An eviction, a cancel or a deadline that came before the state word was the green thread's found no waiter to
 		// ready, and is seen now: the green thread claims its own wake, or parks for the ready of the claim that came first.
 		var claim = eventNobody
@@ -354,6 +366,19 @@ function eventWaitOnce(scheduler Count, g Count, entry Count, mode Count, deadli
 	if state == eventClaimedByCancel then return eventCancelled
 	return eventReady
 end 'eventWaitOnce'
+
+// heldUntilDelivered keeps a waiter that has published itself in a state word from parking until another thread has delivered an
+// event there (testHoldPublishedWaiter), so that a test holds every wake in the window between the publication and the park. The
+// green thread is in a blocking call meanwhile, so that its processor runs the party that delivers, and may come back on another
+// thread.
+function heldUntilDelivered(entry Count, mode Count)
+	enterBlocking()
+	var round = 0 as Count
+	while __Raw.loadAcquire(entry, offset: mode) != eventQueued 'held'
+		round = spinBackoff(round)
+	end 'held'
+	exitBlocking()
+end 'heldUntilDelivered'
 
 // eventTaken is the status of a wait that took the event of its mode. Where the event is a completion (an operation of a handle on
 // Windows) it is the wait's own to report whatever else ended the wait: the operation's result is in its OVERLAPPED and no other
@@ -664,7 +689,7 @@ end 'tookBreak'
 
 	let genericAll = 0x10000000 as Count
 
-	// signaledByte is the BOOLEAN that NtAssociateWaitCompletionPacket sets where the timer has expired already.
+	// signaledByte is the BOOLEAN that NtAssociateWaitCompletionPacket sets where the object is signalled already.
 	let signaledByte = 0xFF as Count
 
 	// skipOnSuccess is FILE_SKIP_COMPLETION_PORT_ON_SUCCESS | FILE_SKIP_SET_EVENT_ON_HANDLE: an operation that completes
@@ -676,12 +701,10 @@ end 'tookBreak'
 
 	let overlappedBytes = 32 as Count
 
-	// The values of a job object that holds a process and the tree it starts, and reports each exit of a process in it to the port:
+	// The values of a job object that holds a process and the tree it starts, and reports to the port each process that joins it:
 	// JobObjectAssociateCompletionPortInformation and JobObjectExtendedLimitInformation, whose JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-	// is 144 bytes with its LimitFlags, 32 bits, at 16; JOB_OBJECT_LIMIT_BREAKAWAY_OK, which lets a process of the job start one
-	// that leaves it (CREATE_BREAKAWAY_FROM_JOB) and keeps every other child of its processes in it; and the messages
-	// JOB_OBJECT_MSG_EXIT_PROCESS and JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS, whose OVERLAPPED word is the id of the process that ended, and
-	// JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO, the message that says no process is left in it, which is how a kill of the job is reported (it sends no exit message for a process it ends).
+	// is 144 bytes with its LimitFlags, 32 bits, at 16; and JOB_OBJECT_LIMIT_BREAKAWAY_OK, which lets a process of the job start one
+	// that leaves it (CREATE_BREAKAWAY_FROM_JOB) and keeps every other child of its processes in it.
 	let jobAssociateCompletionPort = 7 as Count
 
 	let jobExtendedLimitInformation = 9 as Count
@@ -692,21 +715,20 @@ end 'tookBreak'
 
 	let jobBreakawayOk = 0x800 as Count
 
-	let jobMessageActiveProcessZero = 4 as Count
-
 	// JOB_OBJECT_MSG_NEW_PROCESS, whose OVERLAPPED word is the id of a process that the job took in: one a process of the job created
 	// (inside it, not by a breakaway) or the one that was assigned.
 	let jobMessageNewProcess = 6 as Count
 
-	let jobMessageExitProcess = 7 as Count
+	// waitPacketMessage is the IoStatusInformation that every wait packet is tied with, which its completion gives as the
+	// OVERLAPPED_ENTRY's dwNumberOfBytesTransferred, as a job's message gives its id there: no job message's, whose ids start at 1.
+	let waitPacketMessage = 0 as Count
 
-	let jobMessageAbnormalExitProcess = 8 as Count
+	// A process's and an open process's exit's entry hold their wait packet where a handle's holds the OVERLAPPED of a read.
+	let entryPacketOffset = entryReadOverlappedOffset
 
-	// A process's entry on Windows holds, where a handle's holds the OVERLAPPED of a read, the id of the process it watches and
-	// whether that process has been reported as ended.
-	let processIdWordOffset = entryReadOverlappedOffset
-
-	let processExitedWordOffset = (entryReadOverlappedOffset + wordBytes) as Count
+	// NtCancelWaitCompletionPacket's RemoveSignaledPacket: a completion that the packet queued and no thread has taken out of the
+	// port is taken back.
+	let removeSignaledPacket = 1 as Count
 
 	// JobObjectBasicAccountingInformation, whose JOBOBJECT_BASIC_ACCOUNTING_INFORMATION holds the count of the processes active
 	// in the job at 40, 32 bits.
@@ -721,11 +743,21 @@ end 'tookBreak'
 
 	let jobPortOffset = 8 as Count
 
-	// initEventQueue makes the completion port.
+	// initEventQueue makes the completion port and finds ntdll's three calls of a wait completion packet (Windows 8's), all of them or
+	// none, which the wait timer and the watch of a process's exit tie to the port.
 	function initEventQueue(scheduler Count)
 		let port = __Raw.callImport4("CreateIoCompletionPort", arg1: invalidHandle, arg2: 0, arg3: 0, arg4: anyConcurrency)
 		if port == 0 then panic("cannot make the event queue's completion port")
 		__Raw.storeWord(scheduler, offset: schedEventQueueOffset, value: port)
+		let native = libraryLoaded("ntdll.dll")
+		let create = libraryFunction(native, name: "NtCreateWaitCompletionPacket")
+		let associate = libraryFunction(native, name: "NtAssociateWaitCompletionPacket")
+		let cancel = libraryFunction(native, name: "NtCancelWaitCompletionPacket")
+		if create != 0 and associate != 0 and cancel != 0 'packets'
+			__Raw.storeWord(scheduler, offset: schedWaitCreateOffset, value: create)
+			__Raw.storeWord(scheduler, offset: schedWaitAssociateOffset, value: associate)
+			__Raw.storeWord(scheduler, offset: schedWaitCancelOffset, value: cancel)
+		end 'packets'
 		initWaitTimer(scheduler)
 	end 'initEventQueue'
 
@@ -742,23 +774,23 @@ end 'tookBreak'
 			askFineTimerTick()
 			return
 		end 'coarse'
-		let native = libraryLoaded("ntdll.dll")
-		let create = libraryFunction(native, name: "NtCreateWaitCompletionPacket")
-		let associate = libraryFunction(native, name: "NtAssociateWaitCompletionPacket")
-		let cancel = libraryFunction(native, name: "NtCancelWaitCompletionPacket")
-		var packet = 0 as Count
-		if create != 0 and associate != 0 and cancel != 0 'packets'
-			_ = __Raw.callHost3(create, arg1: __Raw.addressOf(packet), arg2: genericAll, arg3: 0)
-		end 'packets'
+		let packet = waitPacketMade(scheduler)
 		if packet == 0 'unpacketed'
 			closeHandle(timer)
 			return
 		end 'unpacketed'
 		__Raw.storeWord(scheduler, offset: schedWaitTimerOffset, value: timer)
-		__Raw.storeWord(scheduler, offset: schedWaitAssociateOffset, value: associate)
-		__Raw.storeWord(scheduler, offset: schedWaitCancelOffset, value: cancel)
 		__Raw.storeWord(scheduler, offset: schedWaitPacketOffset, value: packet)
 	end 'initWaitTimer'
+
+	// waitPacketMade is a new wait completion packet, or 0 where the system has none or refused one.
+	function waitPacketMade(scheduler Count) returns Count
+		let create = __Raw.loadWord(scheduler, offset: schedWaitCreateOffset)
+		if create == 0 then return 0
+		var packet = 0 as Count
+		_ = __Raw.callHost3(create, arg1: __Raw.addressOf(packet), arg2: genericAll, arg3: 0)
+		return packet
+	end 'waitPacketMade'
 
 	// askFineTimerTick is Go's osRelax(false) where the system makes no high-resolution timer: winmm's timeBeginPeriod(1), found by
 	// name since the executable imports from kernel32 alone, which makes the system's timer tick 1 ms for the whole process (Go
@@ -778,17 +810,39 @@ end 'tookBreak'
 	function eventTimerQueue(scheduler Count, delay Count) returns bool
 		let packet = __Raw.loadWord(scheduler, offset: schedWaitPacketOffset)
 		if packet == 0 then return false
-		let cancelled = dword(__Raw.callHost2(__Raw.loadWord(scheduler, offset: schedWaitCancelOffset), arg1: packet, arg2: 1))
+		let cancelled = waitPacketCancelled(scheduler, packet: packet)
 		if cancelled != statusSuccess and cancelled != statusCancelled then return false
 		let timer = __Raw.loadWord(scheduler, offset: schedWaitTimerOffset)
 		var due = __Raw.wrappingSub(0, right: delay / waitTimerUnitNanos)
 		if dword(__Raw.callImport6("SetWaitableTimer", arg1: timer, arg2: __Raw.addressOf(due), arg3: 0, arg4: 0, arg5: 0, arg6: 0)) == 0 'unset'
 			return false
 		end 'unset'
-		var signaled = 0 as Count
-		let tied = dword(__Raw.callHost8(__Raw.loadWord(scheduler, offset: schedWaitAssociateOffset), arg1: packet, arg2: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg3: timer, arg4: eventTimerKey, arg5: 0, arg6: 0, arg7: 0, arg8: __Raw.addressOf(signaled)))
-		return tied == statusSuccess and (signaled and signaledByte) != 0
+		return waitPacketAssociated(scheduler, packet: packet, object: timer, key: eventTimerKey) == packetSignalled
 	end 'eventTimerQueue'
+
+	// The outcomes of a tie of a wait packet to an object (waitPacketAssociated): the system refused it; the packet is tied, and its
+	// completion comes once the object is signalled; the object is signalled already, and the packet is not tied.
+	let packetUntied = 0 as Count
+
+	let packetTied = 1 as Count
+
+	let packetSignalled = 2 as Count
+
+	// waitPacketAssociated ties a wait packet to an object, its completion keyed by key and holding waitPacketMessage, and gives the
+	// outcome.
+	function waitPacketAssociated(scheduler Count, packet Count, object Count, key Count) returns Count
+		var signaled = 0 as Count
+		let tied = dword(__Raw.callHost8(__Raw.loadWord(scheduler, offset: schedWaitAssociateOffset), arg1: packet, arg2: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg3: object, arg4: key, arg5: 0, arg6: statusSuccess, arg7: waitPacketMessage, arg8: __Raw.addressOf(signaled)))
+		if tied != statusSuccess then return packetUntied
+		if (signaled and signaledByte) != 0 then return packetSignalled
+		return packetTied
+	end 'waitPacketAssociated'
+
+	// waitPacketCancelled cancels a wait packet's tie, taking back a completion that it queued and no thread has taken out of the port,
+	// and gives the system's status.
+	function waitPacketCancelled(scheduler Count, packet Count) returns Count
+		return dword(__Raw.callHost2(__Raw.loadWord(scheduler, offset: schedWaitCancelOffset), arg1: packet, arg2: removeSignaledPacket))
+	end 'waitPacketCancelled'
 
 	// takeEvents takes what has completed, waiting up to delay nanoseconds for something when nothing has, into the thread's
 	// block, and gives the list of the green threads it readied. A completion of a handle's operation names the OVERLAPPED
@@ -816,7 +870,7 @@ end 'tookBreak'
 					list = pollCompleted(__Raw.loadWord(entry, offset: windowsEntryOverlappedOffset), list: list)
 				end 'poll' else 'operation'
 					// The wait timer's expiry ends the wait and names no event: the thread looks at its timers.
-					if key != eventTimerKey then list = eventQueuedForCompletion(entry, key: key, list: list)
+					if key != eventTimerKey then list = eventQueuedForCompletion(scheduler, entry: entry, key: key, list: list)
 				end 'operation'
 			end 'completion'
 			entry = __Raw.wrappingAdd(entry, right: windowsEntryBytes)
@@ -828,26 +882,20 @@ end 'tookBreak'
 	// does: it signals the mode that it completes, and joins the green thread that waits there to the list, which it gives back. A
 	// completion that the entry's kind does not say is its own is left out: the system may hold one for an entry that is free or
 	// that another kind of entry was made of since.
-	function eventQueuedForCompletion(entry Count, key Count, list Count) returns Count
+	function eventQueuedForCompletion(scheduler Count, entry Count, key Count, list Count) returns Count
 		let kind = __Raw.loadAcquire(key, offset: entryKindOffset)
 		let overlapped = __Raw.loadWord(entry, offset: windowsEntryOverlappedOffset)
-		if kind == entryKindProcess 'process'
-			// The join of a process to the job is noted (processMemberNoted). A job's other notifications, and the exit of a process
-			// of the tree that is not the one the entry watches, say nothing of that process. The exit of the process itself is reported as its own, and a job that a kill ended
-			// reports only that no process is left in it, which is the process's exit too.
+		if kind == entryKindProcess or kind == entryKindExit 'watched'
+			// The exit is the wait packet's alone: the system does not promise to deliver a job's messages, so none of them is an
+			// exit. A process's job reports each process that joins it, which its log notes (processMemberNoted).
 			let message = dword(__Raw.loadWord32(entry, offset: windowsEntryTransferredOffset))
-			if message == jobMessageNewProcess 'joined'
+			if message == waitPacketMessage then return eventQueuedInto(key, mode: eventRead, list: list)
+			if kind == entryKindProcess and message == jobMessageNewProcess and (__Raw.loadWord(scheduler, offset: schedTestHoldsOffset) and testDropJobMessages) == 0 'joined'
 				processMemberNoted(key, pid: overlapped)
-				return list
 			end 'joined'
-			if (message == jobMessageExitProcess or message == jobMessageAbnormalExitProcess) and overlapped == __Raw.loadWord(key, offset: processIdWordOffset) 'exited'
-				__Raw.storeRelease(key, offset: processExitedWordOffset, value: set)
-				return eventQueuedInto(key, mode: eventRead, list: list)
-			end 'exited'
-			if message == jobMessageActiveProcessZero then return eventQueuedInto(key, mode: eventRead, list: list)
 			return list
-		end 'process'
-		if kind == entryKindUser or kind == entryKindExit then return eventQueuedInto(key, mode: eventRead, list: list)
+		end 'watched'
+		if kind == entryKindUser then return eventQueuedInto(key, mode: eventRead, list: list)
 		if kind == entryKindHandle and overlapped == __Raw.wrappingAdd(key, right: entryWriteOverlappedOffset) 'write'
 			return eventQueuedInto(key, mode: eventWrite, list: list)
 		end 'write'
@@ -879,8 +927,11 @@ end 'tookBreak'
 		return __Raw.callImport4("CreateIoCompletionPort", arg1: handle, arg2: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg3: entry, arg4: anyConcurrency) != 0
 	end 'entryRegister'
 
-	// entryUnregister has nothing to do: a handle leaves the port when it is closed, and no operation of it is pending.
+	// entryUnregister unties the wait packet of a process's or an open process's exit's entry (waitPacketUntie), before the entry is
+	// given back. A handle's has nothing to do: a handle leaves the port when it is closed, and no operation of it is pending.
 	function entryUnregister(scheduler Count, entry Count)
+		let kind = __Raw.loadWord(entry, offset: entryKindOffset)
+		if kind == entryKindProcess or kind == entryKindExit then waitPacketUntie(scheduler, entry: entry)
 	end 'entryUnregister'
 
 	// eventOverlapped is the OVERLAPPED of a mode of a handle's entry, cleared, for its next operation, which the
@@ -1047,30 +1098,50 @@ end 'tookBreak'
 		__Raw.storeRelease(slot, offset: joinedPidOffset, value: pid)
 	end 'processMemberNoted'
 
-	// processWatch makes a job object that holds the process and every process it starts (but one that breaks away from it) and
-	// posts a completion keyed by the entry as each of them exits, whose handle the entry holds, or gives noEntry. The entry
-	// is reported ready once the process itself has exited (processHasExited), whatever the rest of the tree does.
+	// processWatch makes a job object that holds the process and every process it starts (but one that breaks away from it), whose
+	// handle the entry holds, and ties a wait packet to the process's handle (waitPacketTie), or gives noEntry. The entry is reported
+	// ready once the process itself has exited, whatever the rest of the tree does; the job serves the end of the tree and its log.
+	// The packet is tied after the job holds the process, whose start the caller holds until then. Without wait packets the program
+	// stops: a wait that polled instead would be a different wait.
 	function processWatch(scheduler Count, process Count) returns Count
-		let id = dword(__Raw.callImport1("GetProcessId", arg1: process))
-		if id == 0 then return noEntry
+		if __Raw.loadWord(scheduler, offset: schedWaitCreateOffset) == 0 'missing'
+			panic("waiting for a child process needs ntdll's NtCreateWaitCompletionPacket, NtAssociateWaitCompletionPacket and NtCancelWaitCompletionPacket, which Windows 8 and later has")
+		end 'missing'
 		let job = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
 		if job == 0 then return noEntry
 		let entry = entryTake(scheduler, kind: entryKindProcess, handle: job)
-		__Raw.storeWord(entry, offset: processIdWordOffset, value: id)
-		__Raw.storeRelease(entry, offset: processExitedWordOffset, value: unset)
 		processLogOpen(entry)
-		if not jobHolds(job, process: process, entry: entry, port: __Raw.loadWord(scheduler, offset: schedEventQueueOffset)) 'unheld'
+		if not jobHolds(job, process: process, entry: entry, port: __Raw.loadWord(scheduler, offset: schedEventQueueOffset)) or not waitPacketTie(scheduler, entry: entry, object: process) 'unwatched'
 			entryGive(scheduler, entry: entry)
 			closeHandle(job)
 			return noEntry
-		end 'unheld'
+		end 'unwatched'
 		return entry
 	end 'processWatch'
 
-	// processHasExited is whether the process of an entry has been reported as exited by its job.
-	function processHasExited(entry Count) returns bool
-		return __Raw.loadAcquire(entry, offset: processExitedWordOffset) == set
-	end 'processHasExited'
+	// waitPacketTie makes a wait completion packet that ties an object to the port, keyed by an entry, which the object's becoming
+	// signalled completes, and says whether it did; the entry holds the packet (entryPacketOffset) for waitPacketUntie. An object that
+	// is signalled already is not tied, and the system says so: the entry has its event kept.
+	function waitPacketTie(scheduler Count, entry Count, object Count) returns bool
+		let packet = waitPacketMade(scheduler)
+		if packet == 0 then return false
+		let outcome = waitPacketAssociated(scheduler, packet: packet, object: object, key: entry)
+		if outcome == packetUntied 'untied'
+			closeHandle(packet)
+			return false
+		end 'untied'
+		__Raw.storeWord(entry, offset: entryPacketOffset, value: packet)
+		if outcome == packetSignalled then __Raw.storeRelease(entry, offset: eventRead, value: eventQueued)
+		return true
+	end 'waitPacketTie'
+
+	// waitPacketUntie cancels the wait packet of an entry (waitPacketCancelled) and closes it. A completion that a thread took out of
+	// the port already finds the entry free or another owner's, whose waiter asks the host.
+	function waitPacketUntie(scheduler Count, entry Count)
+		let packet = __Raw.loadWord(entry, offset: entryPacketOffset)
+		_ = waitPacketCancelled(scheduler, packet: packet)
+		closeHandle(packet)
+	end 'waitPacketUntie'
 
 	// jobLimitsSet gives a job the limits whose flags a LimitFlags word names, and says whether the system took them.
 	function jobLimitsSet(job Count, flags Count) returns bool
@@ -1104,37 +1175,17 @@ end 'tookBreak'
 	// exitWatchNew makes a wait completion packet that ties a process's handle (opened with SYNCHRONIZE) to the port, keyed by an entry
 	// of its own, which the handle's becoming signalled completes; the entry holds the packet. A packet is tied to one object once, so
 	// a process that every wait of it has one for needs no job object, which a process joins one of only, and a foreign process cannot
-	// be put into one of ours. The three calls are ntdll's, found by name as initWaitTimer finds them, and where the system has none
-	// of them there is no entry. A handle that is signalled already is not tied, and the system says so: the entry has its event kept.
+	// be put into one of ours. Where the system has no wait packets (initEventQueue) there is no entry.
 	function exitWatchNew(scheduler Count, process Count) returns Count
-		let native = libraryLoaded("ntdll.dll")
-		let create = libraryFunction(native, name: "NtCreateWaitCompletionPacket")
-		let associate = libraryFunction(native, name: "NtAssociateWaitCompletionPacket")
-		if create == 0 or associate == 0 or libraryFunction(native, name: "NtCancelWaitCompletionPacket") == 0 then return noEntry
-		var packet = 0 as Count
-		_ = __Raw.callHost3(create, arg1: __Raw.addressOf(packet), arg2: genericAll, arg3: 0)
-		if packet == 0 then return noEntry
-		let entry = entryTake(scheduler, kind: entryKindExit, handle: packet)
-		var signaled = 0 as Count
-		let tied = dword(__Raw.callHost8(associate, arg1: packet, arg2: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg3: process, arg4: entry, arg5: 0, arg6: 0, arg7: 0, arg8: __Raw.addressOf(signaled)))
-		if tied != statusSuccess 'untied'
-			entryGive(scheduler, entry: entry)
-			closeHandle(packet)
-			return noEntry
-		end 'untied'
-		if (signaled and signaledByte) != 0 then __Raw.storeRelease(entry, offset: eventRead, value: eventQueued)
-		return entry
+		let entry = entryTake(scheduler, kind: entryKindExit, handle: process)
+		if waitPacketTie(scheduler, entry: entry, object: process) then return entry
+		entryGive(scheduler, entry: entry)
+		return noEntry
 	end 'exitWatchNew'
 
-	// exitWatchFree cancels the packet of an entry, which takes a completion that the system has queued and no thread has taken out of
-	// the port, closes it and gives the entry back. A completion that a thread took already finds an entry that is free or another
-	// wait's, whose waiter asks the host.
+	// exitWatchFree unties the packet of an entry and gives the entry back (entryUnregister).
 	function exitWatchFree(entry Count)
-		let packet = __Raw.loadWord(entry, offset: entryHandleOffset)
-		let cancel = libraryFunction(libraryLoaded("ntdll.dll"), name: "NtCancelWaitCompletionPacket")
-		_ = __Raw.callHost2(cancel, arg1: packet, arg2: 1)
-		closeHandle(packet)
-		entryGive(schedulerOf(__Raw.threadContext()), entry: entry)
+		eventRelease(entry)
 	end 'exitWatchFree'
 
 	// exitWatchSeen has nothing to say: the packet completes only once the process's handle is signalled, which the caller asks.

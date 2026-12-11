@@ -191,24 +191,16 @@
 
 	let setFilePointerExSlot = 200 as Count
 
-	// ntdll's wait completion packet calls, which tie an event to the completion port: where the system lacks them (before
-	// Windows 8) the slots stay 0 and a file is not sent.
-	let ntCreateWaitPacketSlot = 208 as Count
-
-	let ntAssociateWaitPacketSlot = 216 as Count
-
-	let ntCancelWaitPacketSlot = 224 as Count
-
 	// mswsock's ConnectEx, which WSAIoctl gives (connectExFind).
-	let connectExSlot = 232 as Count
+	let connectExSlot = 208 as Count
 
 	// winsockGroupsOffset is where the table holds the first of the groups of AFD handles that have room for a socket, and
 	// winsockSpareGroupsOffset the first of the group records that are free, both under the scheduler's lock.
-	let winsockGroupsOffset = 240 as Count
+	let winsockGroupsOffset = 216 as Count
 
-	let winsockSpareGroupsOffset = 248 as Count
+	let winsockSpareGroupsOffset = 224 as Count
 
-	let winsockTableBytes = 256 as Count
+	let winsockTableBytes = 232 as Count
 
 	// winsockTable is the table of the process's sockets, which the first call makes: ws2_32 loaded and started, and the functions
 	// the sockets call found (keptOnce).
@@ -255,9 +247,6 @@
 		winsockFind(table, slot: wsaGetOverlappedResultSlot, module: winsock, name: "WSAGetOverlappedResult")
 		winsockFind(table, slot: transmitFileSlot, module: extensions, name: "TransmitFile")
 		winsockFind(table, slot: setFilePointerExSlot, module: kernel, name: "SetFilePointerEx")
-		__Raw.storeWord(table, offset: ntCreateWaitPacketSlot, value: libraryFunction(native, name: "NtCreateWaitCompletionPacket"))
-		__Raw.storeWord(table, offset: ntAssociateWaitPacketSlot, value: libraryFunction(native, name: "NtAssociateWaitCompletionPacket"))
-		__Raw.storeWord(table, offset: ntCancelWaitPacketSlot, value: libraryFunction(native, name: "NtCancelWaitCompletionPacket"))
 		let data = allocUncounted(winsockDataBytes)
 		let started = dword(__Raw.callHost2(__Raw.loadWord(table, offset: wsaStartupSlot), arg1: winsockVersion, arg2: data))
 		freeUncounted(data)
@@ -664,14 +653,11 @@
 	// the socket's close, cancels it, which resets the connection, and waits in the blocking bracket for the cancel to
 	// complete, since the kernel writes into the OVERLAPPED until it has.
 	function transmitOverlapped(fd Count, file Count, from Count, count Count, deadline Count) returns Count
-		let create = winsockFunction(ntCreateWaitPacketSlot)
-		let associate = winsockFunction(ntAssociateWaitPacketSlot)
-		let cancel = winsockFunction(ntCancelWaitPacketSlot)
-		if create == 0 or associate == 0 or cancel == 0 then return __Raw.wrappingSub(0, right: einval)
+		let scheduler = schedulerOf(__Raw.threadContext())
 		let event = __Raw.callImport4("CreateEventW", arg1: noEventAttributes, arg2: manualReset, arg3: startsUnset, arg4: noEventName)
 		if event == 0 then return __Raw.wrappingSub(0, right: einval)
-		var packet = 0 as Count
-		if dword(__Raw.callHost3(create, arg1: __Raw.addressOf(packet), arg2: genericAll, arg3: 0)) != statusSuccess 'unpacketed'
+		let packet = waitPacketMade(scheduler)
+		if packet == 0 'unpacketed'
 			closeHandle(event)
 			return __Raw.wrappingSub(0, right: einval)
 		end 'unpacketed'
@@ -679,11 +665,9 @@
 		let overlapped = allocUncounted(overlappedBytes)
 		__Raw.storeWord(overlapped, offset: overlappedOffsetOffset, value: from)
 		__Raw.storeWord(overlapped, offset: overlappedEventOffset, value: event)
-		let port = __Raw.loadWord(schedulerOf(__Raw.threadContext()), offset: schedEventQueueOffset)
-		var signaled = 0 as Count
 		var moved = 0 as Count
 		var failure = 0 as Count
-		if dword(__Raw.callHost8(associate, arg1: packet, arg2: port, arg3: event, arg4: entry, arg5: 0, arg6: 0, arg7: 0, arg8: __Raw.addressOf(signaled))) != statusSuccess 'untied'
+		if waitPacketAssociated(scheduler, packet: packet, object: event, key: entry) == packetUntied 'untied'
 			failure = __Raw.wrappingSub(0, right: einval)
 		end 'untied' else 'tied'
 			failure = transmitStarted(fd, file: file, count: count, overlapped: overlapped, entry: entry, deadline: deadline)
@@ -692,7 +676,7 @@
 			var flags = 0 as Count
 			failure = boolResult(__Raw.callHost5(winsockFunction(wsaGetOverlappedResultSlot), arg1: fd, arg2: overlapped, arg3: __Raw.addressOf(moved), arg4: 0, arg5: __Raw.addressOf(flags)))
 		end 'completed'
-		_ = __Raw.callHost2(cancel, arg1: packet, arg2: 1)
+		_ = waitPacketCancelled(scheduler, packet: packet)
 		closeHandle(packet)
 		closeHandle(event)
 		eventUserFree(entry)
