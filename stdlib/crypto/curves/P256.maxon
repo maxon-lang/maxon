@@ -84,11 +84,8 @@ let p256LookedSlot = p256PointCSlot + p256Coordinates
 
 let p256TableSlot = p256LookedSlot + p256Coordinates
 
-// A workspace of a field's operations alone, its values from p256FieldSlots: a signature's, a verification's scalars, a
-// test's or a bench's.
+// A workspace of a field's operations alone, its values from p256FieldSlots: a test's or a bench's.
 let p256FieldWorkspaceSlots = 20
-
-let p256OrderInverseSlot = p256FieldSlots
 
 // 2^256 mod p and mod n, a field's one in Montgomery form; 2^512 mod p and mod n, by which a value is taken into it.
 let p256FieldOne = WorkspaceLimbs from [0x1, 0xFFFFFFFF00000000, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFE]
@@ -598,6 +595,14 @@ enum P256Prime implements SlotField
 		squareTimes(ws, field: self, dst: running, a: running, times: 2)
 		multiply(ws, dst: dst, a: running, b: a)
 	end 'invert'
+
+	function loadMontgomery(mutates ws WorkspaceLimbs, slot Count, value WorkspaceLimbs)
+		p256LoadMontgomery(ws, field: self, slot: slot, words: p256Words(value))
+	end 'loadMontgomery'
+
+	function readPlain(mutates ws WorkspaceLimbs, slot Count) returns WorkspaceLimbs
+		return p256Limbs(p256ReadPlain(ws, field: self, slot: slot))
+	end 'readPlain'
 end 'P256Prime'
 
 enum P256Order implements SlotField
@@ -899,6 +904,14 @@ enum P256Order implements SlotField
 		multiply(ws, dst: p256InverseRunning, a: p256InverseRunning, b: p256Inverse1111)
 		p256Slots().copy(ws, dst: dst, src: p256InverseRunning)
 	end 'invert'
+
+	function loadMontgomery(mutates ws WorkspaceLimbs, slot Count, value WorkspaceLimbs)
+		p256LoadMontgomery(ws, field: self, slot: slot, words: p256Words(value))
+	end 'loadMontgomery'
+
+	function readPlain(mutates ws WorkspaceLimbs, slot Count) returns WorkspaceLimbs
+		return p256Limbs(p256ReadPlain(ws, field: self, slot: slot))
+	end 'readPlain'
 end 'P256Order'
 
 // p256Words is the four words of eight 32-bit limbs, the lowest first, as NistCurve holds a P-256 value.
@@ -992,7 +1005,7 @@ function p256Affine(mutates ws WorkspaceLimbs, point Count) returns (bool, NistA
 	P256Prime.modulus.invert(ws, dst: inverse, a: z)
 	P256Prime.modulus.multiply(ws, dst: x, a: point, b: inverse)
 	P256Prime.modulus.multiply(ws, dst: y, a: try point + 1 otherwise panic("out of range"), b: inverse)
-	return (atInfinity == p256Zero, (p256Limbs(p256ReadPlain(ws, field: P256Prime.modulus, slot: x)), p256Limbs(p256ReadPlain(ws, field: P256Prime.modulus, slot: y))))
+	return (atInfinity == p256Zero, (P256Prime.modulus.readPlain(ws, slot: x), P256Prime.modulus.readPlain(ws, slot: y)))
 end 'p256Affine'
 
 // The generator's window tables, Go's layout for P-256 without its assembly (nistec's p256.go): table w, for w from 0 to
@@ -1349,58 +1362,24 @@ function p256DoubleMultiple(first WorkspaceLimbs, second WorkspaceLimbs, point N
 	return p256Affine(ws, point: p256PointASlot)
 end 'p256DoubleMultiple'
 
-// p256OrderInverseWorkspace is a workspace of n's operations holding 1/k mod n at p256OrderInverseSlot, for a scalar k of
-// eight 32-bit limbs that is not 0.
-function p256OrderInverseWorkspace(scalar WorkspaceLimbs) returns WorkspaceLimbs
-	var ws = p256FieldWorkspace(p256FieldWorkspaceSlots, order: true)
-	p256LoadMontgomery(ws, field: P256Order.modulus, slot: p256OrderInverseSlot, words: p256Words(scalar))
-	P256Order.modulus.invert(ws, dst: p256OrderInverseSlot, a: p256OrderInverseSlot)
-	return ws
-end 'p256OrderInverseWorkspace'
-
-// p256SignatureS is ECDSA's s = (e + r d) / k mod n for the nonce k, the key d, r and the digest e, each eight 32-bit limbs.
-function p256SignatureS(nonce WorkspaceLimbs, key WorkspaceLimbs, r WorkspaceLimbs, hashed WorkspaceLimbs) returns WorkspaceLimbs
-	var ws = p256OrderInverseWorkspace(nonce)
-	let d = p256OrderInverseSlot + 1
-	let rm = p256OrderInverseSlot + 2
-	let e = p256OrderInverseSlot + 3
-	p256LoadMontgomery(ws, field: P256Order.modulus, slot: d, words: p256Words(key))
-	p256LoadMontgomery(ws, field: P256Order.modulus, slot: rm, words: p256Words(r))
-	p256LoadMontgomery(ws, field: P256Order.modulus, slot: e, words: p256Words(hashed))
-	P256Order.modulus.multiply(ws, dst: d, a: d, b: rm)
-	P256Order.modulus.add(ws, dst: e, a: e, b: d)
-	P256Order.modulus.multiply(ws, dst: e, a: p256OrderInverseSlot, b: e)
-	return p256Limbs(p256ReadPlain(ws, field: P256Order.modulus, slot: e))
-end 'p256SignatureS'
-
-// p256VerifyScalars is ECDSA verification's u1 = e / s and u2 = r / s mod n.
-function p256VerifyScalars(s WorkspaceLimbs, hashed WorkspaceLimbs, r WorkspaceLimbs) returns (WorkspaceLimbs, WorkspaceLimbs)
-	var ws = p256OrderInverseWorkspace(s)
-	let first = p256OrderInverseSlot + 1
-	let second = p256OrderInverseSlot + 2
-	p256LoadMontgomery(ws, field: P256Order.modulus, slot: first, words: p256Words(hashed))
-	P256Order.modulus.multiply(ws, dst: first, a: first, b: p256OrderInverseSlot)
-	p256LoadMontgomery(ws, field: P256Order.modulus, slot: second, words: p256Words(r))
-	P256Order.modulus.multiply(ws, dst: second, a: second, b: p256OrderInverseSlot)
-	return (p256Limbs(p256ReadPlain(ws, field: P256Order.modulus, slot: first)), p256Limbs(p256ReadPlain(ws, field: P256Order.modulus, slot: second)))
-end 'p256VerifyScalars'
-
 // p256FieldApply is one operation of the field of p, or of n with order, on two 32-byte big-endian values below 2^256,
 // each taken into Montgomery form, for the test that holds these fields to the generic one they replaced (tests/library).
 export function p256FieldApply(order bool, op FieldApplyOp, a ByteArray, b ByteArray) returns ByteArray
 	var ws = p256FieldWorkspace(p256FieldWorkspaceSlots, order: order)
-	if order then return p256FieldApplied(ws, field: P256Order.modulus, op: op, a: a, b: b)
-	return p256FieldApplied(ws, field: P256Prime.modulus, op: op, a: a, b: b)
+	if order then return p256FieldApplied(ws, field: P256Order.modulus, base: p256FieldSlots, op: op, a: a, b: b)
+	return p256FieldApplied(ws, field: P256Prime.modulus, base: p256FieldSlots, op: op, a: a, b: b)
 end 'p256FieldApply'
 
-function p256FieldApplied(mutates ws WorkspaceLimbs, field F, op FieldApplyOp, a ByteArray, b ByteArray) uses F returns ByteArray where F implements SlotField
-	let x = p256FieldSlots
-	let y = p256FieldSlots + 1
-	let r = p256FieldSlots + 2
-	p256LoadMontgomery(ws, field: field, slot: x, words: p256Words(nistLimbsFromBytes(a, start: 0, count: p256ScalarBytes)))
-	p256LoadMontgomery(ws, field: field, slot: y, words: p256Words(nistLimbsFromBytes(b, start: 0, count: p256ScalarBytes)))
+// p256FieldApplied is p256FieldApply in a workspace of the field whose slots from base are free, P-256's own or the
+// generic reference.
+function p256FieldApplied(mutates ws WorkspaceLimbs, field F, base Count, op FieldApplyOp, a ByteArray, b ByteArray) uses F returns ByteArray where F implements SlotField
+	let x = base
+	let y = try base + 1 otherwise panic("out of range")
+	let r = try base + 2 otherwise panic("out of range")
+	field.loadMontgomery(ws, slot: x, value: nistLimbsFromBytes(a, start: 0, count: p256ScalarBytes))
+	field.loadMontgomery(ws, slot: y, value: nistLimbsFromBytes(b, start: 0, count: p256ScalarBytes))
 	applyFieldOp(ws, field: field, op: op, result: r, x: x, y: y)
-	return nistBytesFromLimbs(p256Limbs(p256ReadPlain(ws, field: field, slot: r)))
+	return nistBytesFromLimbs(field.readPlain(ws, slot: r))
 end 'p256FieldApplied'
 
 // p256FieldTimes is the nanoseconds of times multiplications and then times squarings in the field of p, or of n with

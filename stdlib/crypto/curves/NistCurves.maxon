@@ -26,7 +26,16 @@ let nistTableSlot = nistLookedSlot + nistCoordinates
 
 let nistFieldSlots = 16
 
-let nistOrderInverseSlot = montgomeryFirstFreeSlot
+// ECDSA's scalars lie in the formulas' temporaries of a workspace of the order's field, above every curve's own slots.
+let ecdsaInverseSlot = formulaTemporarySlot
+
+let ecdsaHashSlot = ecdsaInverseSlot + 1
+
+let ecdsaRSlot = ecdsaHashSlot + 1
+
+let ecdsaKeySlot = ecdsaRSlot + 1
+
+let ecdsaWorkspaceSlots = ecdsaKeySlot + 1
 
 let nistUncompressedTag = 0x04 as Byte
 
@@ -194,6 +203,32 @@ function nistDerEncodedInteger(value WorkspaceLimbs) returns ByteArray
 	return der.derElement(nistDerIntegerTag, contents: content)
 end 'nistDerEncodedInteger'
 
+// ecdsaQuotients leaves e / k and r / k mod n, in Montgomery form, at ecdsaHashSlot and ecdsaRSlot, for the digest e, r
+// and a divisor k that is not 0, in a workspace of the order's field that each curve lays out.
+function ecdsaQuotients(mutates ws WorkspaceLimbs, field F, divisor WorkspaceLimbs, hashed WorkspaceLimbs, r WorkspaceLimbs) uses F where F implements SlotField
+	field.loadMontgomery(ws, slot: ecdsaInverseSlot, value: divisor)
+	field.invert(ws, dst: ecdsaInverseSlot, a: ecdsaInverseSlot)
+	field.loadMontgomery(ws, slot: ecdsaHashSlot, value: hashed)
+	field.multiply(ws, dst: ecdsaHashSlot, a: ecdsaHashSlot, b: ecdsaInverseSlot)
+	field.loadMontgomery(ws, slot: ecdsaRSlot, value: r)
+	field.multiply(ws, dst: ecdsaRSlot, a: ecdsaRSlot, b: ecdsaInverseSlot)
+end 'ecdsaQuotients'
+
+// ecdsaSignatureS is ECDSA's s = (e + r d) / k mod n for the nonce k and the key d, as e / k + (r / k) d.
+function ecdsaSignatureS(mutates ws WorkspaceLimbs, field F, nonce WorkspaceLimbs, key WorkspaceLimbs, r WorkspaceLimbs, hashed WorkspaceLimbs) uses F returns WorkspaceLimbs where F implements SlotField
+	ecdsaQuotients(ws, field: field, divisor: nonce, hashed: hashed, r: r)
+	field.loadMontgomery(ws, slot: ecdsaKeySlot, value: key)
+	field.multiply(ws, dst: ecdsaRSlot, a: ecdsaRSlot, b: ecdsaKeySlot)
+	field.add(ws, dst: ecdsaHashSlot, a: ecdsaHashSlot, b: ecdsaRSlot)
+	return field.readPlain(ws, slot: ecdsaHashSlot)
+end 'ecdsaSignatureS'
+
+// ecdsaVerifyScalars is ECDSA verification's u1 = e / s and u2 = r / s mod n.
+function ecdsaVerifyScalars(mutates ws WorkspaceLimbs, field F, s WorkspaceLimbs, hashed WorkspaceLimbs, r WorkspaceLimbs) uses F returns (WorkspaceLimbs, WorkspaceLimbs) where F implements SlotField
+	ecdsaQuotients(ws, field: field, divisor: s, hashed: hashed, r: r)
+	return (field.readPlain(ws, slot: ecdsaHashSlot), field.readPlain(ws, slot: ecdsaRSlot))
+end 'ecdsaVerifyScalars'
+
 function nistSignatureEncoding(r WorkspaceLimbs, s WorkspaceLimbs) returns ByteArray
 	var content = nistDerEncodedInteger(r)
 	content.append(nistDerEncodedInteger(s))
@@ -297,9 +332,7 @@ type NistCurve implements CombPoints
 		self.primeField.invert(ws, dst: inverse, a: try point + 2 otherwise panic("out of range"))
 		self.primeField.multiply(ws, dst: x, a: point, b: inverse)
 		self.primeField.multiply(ws, dst: y, a: try point + 1 otherwise panic("out of range"), b: inverse)
-		self.primeField.multiply(ws, dst: x, a: x, b: montgomeryUnitSlot)
-		self.primeField.multiply(ws, dst: y, a: y, b: montgomeryUnitSlot)
-		return (self.primeField.slots.read(ws, slot: x), self.primeField.slots.read(ws, slot: y))
+		return (self.primeField.readPlain(ws, slot: x), self.primeField.readPlain(ws, slot: y))
 	end 'affine'
 
 	function multiplyAffine(scalar WorkspaceLimbs, point NistAffinePoint) returns NistAffinePoint
@@ -401,62 +434,42 @@ type NistCurve implements CombPoints
 		let r = try signatureScalar(rContent) otherwise return false
 		let s = try signatureScalar(sContent) otherwise return false
 		if self.ownArithmetic 'own'
-			let (first, second) = p256VerifyScalars(s, hashed: hashed, r: r)
-			let (atInfinity, point) = p256DoubleMultiple(first, second: second, point: q)
+			var ownWs = p256FieldWorkspace(ecdsaWorkspaceSlots, order: true)
+			let (ownFirst, ownSecond) = ecdsaVerifyScalars(ownWs, field: P256Order.modulus, s: s, hashed: hashed, r: r)
+			let (atInfinity, point) = p256DoubleMultiple(ownFirst, second: ownSecond, point: q)
 			if atInfinity then return false
 			return limbsEqual(self.scalarField.reduceOnce(point.0), b: r)
 		end 'own'
-		var orderWs = orderInverseWorkspace(s)
-		let first = nistOrderInverseSlot + 1
-		let second = nistOrderInverseSlot + 2
-		self.scalarField.loadMontgomery(orderWs, slot: first, value: hashed)
-		self.scalarField.multiply(orderWs, dst: first, a: first, b: nistOrderInverseSlot)
-		self.scalarField.multiply(orderWs, dst: first, a: first, b: montgomeryUnitSlot)
-		self.scalarField.loadMontgomery(orderWs, slot: second, value: r)
-		self.scalarField.multiply(orderWs, dst: second, a: second, b: nistOrderInverseSlot)
-		self.scalarField.multiply(orderWs, dst: second, a: second, b: montgomeryUnitSlot)
+		var orderWs = orderWorkspace()
+		let (first, second) = ecdsaVerifyScalars(orderWs, field: self.scalarField, s: s, hashed: hashed, r: r)
 		var ws = workspace(2)
 		loadPoint(ws, slot: nistPointBSlot, point: self.generator)
 		loadPoint(ws, slot: nistPointCSlot, point: q)
 		self.comb.buildTable(ws, points: self, table: tableAt(0), base: nistPointBSlot)
 		self.comb.buildTable(ws, points: self, table: tableAt(1), base: nistPointCSlot)
-		self.comb.multiply(ws, points: self, table: tableAt(0), scalars: CombScalars from [self.scalarField.slots.read(orderWs, slot: first), self.scalarField.slots.read(orderWs, slot: second)], looked: nistLookedSlot, result: nistPointASlot)
+		self.comb.multiply(ws, points: self, table: tableAt(0), scalars: CombScalars from [first, second], looked: nistLookedSlot, result: nistPointASlot)
 		if limbsAreZero(self.primeField.slots.read(ws, slot: nistPointASlot + 2)) then return false
 		let (x, _) = affine(ws, point: nistPointASlot)
 		return limbsEqual(self.scalarField.reduceOnce(x), b: r)
 	end 'verifiesDigest'
 
-	// orderInverseWorkspace is a workspace of n's operations holding 1/k mod n at nistOrderInverseSlot, for a scalar k that
-	// is not 0.
-	function orderInverseWorkspace(scalar WorkspaceLimbs) returns WorkspaceLimbs
-		var ws = self.scalarField.workspace(nistFieldSlots, squared: self.orderSquared)
-		self.scalarField.loadMontgomery(ws, slot: nistOrderInverseSlot, value: scalar)
-		self.scalarField.invert(ws, dst: nistOrderInverseSlot, a: nistOrderInverseSlot)
-		return ws
-	end 'orderInverseWorkspace'
+	function orderWorkspace() returns WorkspaceLimbs
+		return self.scalarField.workspace(ecdsaWorkspaceSlots, squared: self.orderSquared)
+	end 'orderWorkspace'
 
 	export function signature(nonce WorkspaceLimbs, key WorkspaceLimbs, hashed WorkspaceLimbs) returns ByteArray throws NistRefusal
 		let k = try scalar(nonce) otherwise throw NistRefusal.rejectedNonce
 		let (x, _) = multiplyGenerator(k)
 		let r = self.scalarField.reduceOnce(x)
 		if limbsAreZero(r) then throw NistRefusal.rejectedNonce
+		var s as WorkspaceLimbs
 		if self.ownArithmetic 'own'
-			let s = p256SignatureS(k, key: key, r: r, hashed: hashed)
-			if limbsAreZero(s) then throw NistRefusal.rejectedNonce
-			return nistSignatureEncoding(r, s: s)
-		end 'own'
-		var ws = orderInverseWorkspace(k)
-		let keyMontgomery = nistOrderInverseSlot + 1
-		let rMontgomery = nistOrderInverseSlot + 2
-		let hashMontgomery = nistOrderInverseSlot + 3
-		self.scalarField.loadMontgomery(ws, slot: keyMontgomery, value: key)
-		self.scalarField.loadMontgomery(ws, slot: rMontgomery, value: r)
-		self.scalarField.loadMontgomery(ws, slot: hashMontgomery, value: hashed)
-		self.scalarField.multiply(ws, dst: keyMontgomery, a: keyMontgomery, b: rMontgomery)
-		self.scalarField.add(ws, dst: hashMontgomery, a: hashMontgomery, b: keyMontgomery)
-		self.scalarField.multiply(ws, dst: hashMontgomery, a: nistOrderInverseSlot, b: hashMontgomery)
-		self.scalarField.multiply(ws, dst: hashMontgomery, a: hashMontgomery, b: montgomeryUnitSlot)
-		let s = self.scalarField.slots.read(ws, slot: hashMontgomery)
+			var ownWs = p256FieldWorkspace(ecdsaWorkspaceSlots, order: true)
+			s = ecdsaSignatureS(ownWs, field: P256Order.modulus, nonce: k, key: key, r: r, hashed: hashed)
+		end 'own' else 'generic'
+			var ws = orderWorkspace()
+			s = ecdsaSignatureS(ws, field: self.scalarField, nonce: k, key: key, r: r, hashed: hashed)
+		end 'generic'
 		if limbsAreZero(s) then throw NistRefusal.rejectedNonce
 		return nistSignatureEncoding(r, s: s)
 	end 'signature'
@@ -570,14 +583,7 @@ end 'EcdsaP384'
 export function p256ReferenceFieldApply(order bool, op FieldApplyOp, a ByteArray, b ByteArray) returns ByteArray
 	let field = nistModulus(p256OrderHex if order else p256PrimeHex)
 	var ws = field.workspace(nistFieldSlots, squared: field.computeSquared())
-	let x = montgomeryFirstFreeSlot
-	let y = montgomeryFirstFreeSlot + 1
-	let r = montgomeryFirstFreeSlot + 2
-	field.loadMontgomery(ws, slot: x, value: nistLimbsFromBytes(a, start: 0, count: p256ScalarBytes))
-	field.loadMontgomery(ws, slot: y, value: nistLimbsFromBytes(b, start: 0, count: p256ScalarBytes))
-	applyFieldOp(ws, field: field, op: op, result: r, x: x, y: y)
-	field.multiply(ws, dst: r, a: r, b: montgomeryUnitSlot)
-	return nistBytesFromLimbs(field.slots.read(ws, slot: r))
+	return p256FieldApplied(ws, field: field, base: montgomeryFirstFreeSlot, op: op, a: a, b: b)
 end 'p256ReferenceFieldApply'
 
 // p256VerifyDigest is Ecdsa.verify on P-256 for a 32-byte digest in place of the message, by P-256's own arithmetic, or with
