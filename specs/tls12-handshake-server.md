@@ -2526,7 +2526,7 @@ type OptionalExtendedMasterSecret implements TlsClientHelloSource
 		let message = try tlsDecodeClientHello(built.clone()) otherwise panic("the ClientHello the config builds decodes")
 		var kept = TlsExtensionArray.create(0)
 		for item in tlsExtensionsOf(message.extensions()) 'eachExtension'
-			if item.extensionType() != TlsExtensionKind.extendedMasterSecret.code() 'other'
+			if item.extensionType() != TlsExtensionKind.extendedMasterSecret 'other'
 				kept.push(item.clone())
 			end 'other'
 		end 'eachExtension'
@@ -2582,7 +2582,7 @@ function serverHelloOffersExtendedMasterSecret(firstRecord ByteArray) returns bo
 	let message = tlsRecordPart(body, start: 0, endIndex: 4 + length)
 	let decoded = try tlsDecodeHandshake(message, protocol: TlsProtocol.tls13) otherwise panic("the first record of a server holds a ServerHello")
 	return match decoded 'decoded'
-		serverHello(hello) gives TlsExtensionScan.ofBlock(hello.extensions()).types.contains(TlsExtensionKind.extendedMasterSecret.code())
+		serverHello(hello) gives TlsExtensionScan.ofBlock(hello.extensions()).types.contains(TlsExtensionKind.extendedMasterSecret)
 		default panic("the first message of a server is a ServerHello")
 	end 'decoded'
 end 'serverHelloOffersExtendedMasterSecret'
@@ -2807,7 +2807,7 @@ type OptionalExtendedMasterSecret implements TlsClientHelloSource
 		let message = try tlsDecodeClientHello(built.clone()) otherwise panic("the ClientHello the config builds decodes")
 		var kept = TlsExtensionArray.create(0)
 		for item in tlsExtensionsOf(message.extensions()) 'eachExtension'
-			if item.extensionType() != TlsExtensionKind.extendedMasterSecret.code() 'other'
+			if item.extensionType() != TlsExtensionKind.extendedMasterSecret 'other'
 				kept.push(item.clone())
 			end 'other'
 		end 'eachExtension'
@@ -2863,7 +2863,7 @@ function serverHelloOffersExtendedMasterSecret(firstRecord ByteArray) returns bo
 	let message = tlsRecordPart(body, start: 0, endIndex: 4 + length)
 	let decoded = try tlsDecodeHandshake(message, protocol: TlsProtocol.tls13) otherwise panic("the first record of a server holds a ServerHello")
 	return match decoded 'decoded'
-		serverHello(hello) gives TlsExtensionScan.ofBlock(hello.extensions()).types.contains(TlsExtensionKind.extendedMasterSecret.code())
+		serverHello(hello) gives TlsExtensionScan.ofBlock(hello.extensions()).types.contains(TlsExtensionKind.extendedMasterSecret)
 		default panic("the first message of a server is a ServerHello")
 	end 'decoded'
 end 'serverHelloOffersExtendedMasterSecret'
@@ -3084,7 +3084,7 @@ type OptionalExtendedMasterSecret implements TlsClientHelloSource
 		let message = try tlsDecodeClientHello(built.clone()) otherwise panic("the ClientHello the config builds decodes")
 		var kept = TlsExtensionArray.create(0)
 		for item in tlsExtensionsOf(message.extensions()) 'eachExtension'
-			if item.extensionType() != TlsExtensionKind.extendedMasterSecret.code() 'other'
+			if item.extensionType() != TlsExtensionKind.extendedMasterSecret 'other'
 				kept.push(item.clone())
 			end 'other'
 		end 'eachExtension'
@@ -3140,7 +3140,7 @@ function serverHelloOffersExtendedMasterSecret(firstRecord ByteArray) returns bo
 	let message = tlsRecordPart(body, start: 0, endIndex: 4 + length)
 	let decoded = try tlsDecodeHandshake(message, protocol: TlsProtocol.tls13) otherwise panic("the first record of a server holds a ServerHello")
 	return match decoded 'decoded'
-		serverHello(hello) gives TlsExtensionScan.ofBlock(hello.extensions()).types.contains(TlsExtensionKind.extendedMasterSecret.code())
+		serverHello(hello) gives TlsExtensionScan.ofBlock(hello.extensions()).types.contains(TlsExtensionKind.extendedMasterSecret)
 		default panic("the first message of a server is a ServerHello")
 	end 'decoded'
 end 'serverHelloOffersExtendedMasterSecret'

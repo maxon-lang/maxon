@@ -2016,7 +2016,7 @@ function exercise(label String, certificate ByteArray, key TlsPrivateKey, scheme
 			print("{label} {scheme.name} rejected {failure}\n")
 		end 'rejected'
 		try scheme.requireSignature(publicKey, message: other, signature: signature) otherwise (failure) 'forged'
-			print("{label} {scheme.name} {scheme.code()} verifies, other message {failure}\n")
+			print("{label} {scheme.name} {scheme.rawValue} verifies, other message {failure}\n")
 		end 'forged'
 	end 'eachScheme'
 end 'exercise'
