@@ -1,0 +1,101 @@
+// An end of the descendants whose tree makes a new process after each of its kills, for more rounds than any cap, ends every one and
+// is complete: it walks again after each kill until a round finds no new process. The test holds the end after each round of its walk
+// (testHoldEndRound) and, at every hold that follows a round that found nothing new, which the kills come after, starts one more child
+// of this program, which the next round finds; the forks race the rounds otherwise, which no test could time. The end runs on a green
+// thread of its own while main answers the holds.
+// unsupported-targets: x64-windows, arm64-macos
+//> the end is complete: true
+//> children started after kills: 20
+//> children still running: 0
+
+let lateChildren = 20 as Count
+
+let sleeperScript = "sleep 60"
+
+let exitWaitMs = 10000 as Count
+
+let holdLookNanos = 200000 as Count
+
+// The record that the end's green thread shares with main: what the end answered, and whether it has returned.
+let endAnswerOffset = 0 as Count
+
+let endDoneOffset = 8 as Count
+
+let endRecordBytes = 16 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let handles = alloc(entriesBytes(__Raw.wrappingAdd(lateChildren, right: 1), each: wordBytes))
+	__Raw.storeWord(handles, offset: 0, value: spawnShell(sleeperScript))
+	var started = 1 as Count
+	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: testHoldEndRound)
+	let record = alloc(endRecordBytes)
+	__Raw.storeWord(record, offset: endDoneOffset, value: unset)
+	let ender = greenSpawn(__Raw.codeAddress("endRunner"))
+	greenSetArgument(ender, index: 0, value: record)
+	greenReady(ender)
+	var holds = 0 as Count
+	while __Raw.loadAcquire(record, offset: endDoneOffset) == unset 'holds'
+		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndRoundHeld) == 0 'running'
+			greenSleep(holdLookNanos)
+			continue 'holds'
+		end 'running'
+		holds = __Raw.wrappingAdd(holds, right: 1)
+		// The first round finds the first child; every even hold follows a round that found nothing new, after which the end kills.
+		if holds mod 2 == 0 and started <= lateChildren 'fork'
+			__Raw.storeWord(handles, offset: entriesBytes(started, each: wordBytes), value: spawnShell(sleeperScript))
+			started = __Raw.wrappingAdd(started, right: 1)
+		end 'fork'
+		_ = __Raw.atomicAdd(scheduler, offset: schedTestHoldsOffset, value: __Raw.wrappingSub(0, right: testEndRoundHeld))
+	end 'holds'
+	_ = greenAwait(ender)
+	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: 0)
+	print("the end is complete: {__Raw.loadWord(record, offset: endAnswerOffset) != endFailed}\n")
+	print("children started after kills: {__Raw.wrappingSub(started, right: 1)}\n")
+	var running = 0 as Count
+	for i in 0 upto started 'children'
+		let handle = __Raw.loadWord(handles, offset: entriesBytes(i, each: wordBytes))
+		if processRunning(subprocessGetPid(handle)) then running = running + 1
+		_ = subprocessWaitExit(handle, ms: exitWaitMs)
+		subprocessReleaseHandle(handle)
+	end 'children'
+	print("children still running: {running}\n")
+	free(record)
+	free(handles)
+	return 0
+end 'main'
+
+// endRunner ends the descendants of this program on its own green thread and says in the record what the end answered.
+function endRunner(g Count) returns Count
+	let record = greenArgument(g, index: 0)
+	let report = bytesNew()
+	__Raw.storeWord(record, offset: endAnswerOffset, value: osEndDescendants(report, capacity: 0))
+	dropBytes(report)
+	__Raw.storeRelease(record, offset: endDoneOffset, value: set)
+	return 0
+end 'endRunner'
+
+function dropBytes(array Count)
+	let data = __Raw.loadWord(array, offset: arrayDataOffset)
+	if data != 0 then free(data)
+	free(array)
+end 'dropBytes'
+
+// spawnShell starts /bin/sh with a script, its streams discarded, and gives the run's handle.
+function spawnShell(script String) returns Count
+	let argv = bytesNew()
+	token(argv, text: "sh")
+	token(argv, text: "-c")
+	token(argv, text: script)
+	let env = bytesNew()
+	let handle = subprocessSpawn(argv, argc: 3, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: 0)
+	dropBytes(env)
+	dropBytes(argv)
+	if handle == noHandle then panic("the shell did not start")
+	return handle
+end 'spawnShell'
+
+function token(argv Count, text String)
+	bytesAppendStr(argv, text: text)
+	bytesInsert(argv, index: bytesLength(argv), value: 0 as Byte)
+end 'token'
