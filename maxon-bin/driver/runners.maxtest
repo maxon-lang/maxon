@@ -68,3 +68,51 @@ test 'a program that outlives its deadline is reported with what it wrote until 
 	end 'wanted'
 	if findText(report, needle: "after the stall").isSome() then panic("runners: the report of a stalled program holds what it never wrote: {report}")
 end 'a program that outlives its deadline is reported with what it wrote until it was ended'
+
+// acceptSource parks on the event entry of a listener that nothing connects to, so only the deadline ends it.
+let acceptSource = "function main() returns ExitCode\n\tvar listener = try TcpListener.bind(\"127.0.0.1\", port: 0) otherwise return 1\n\tprint(\"listening\\n\")\n\tvar server = try listener.accept() otherwise (e) 'unaccepted'\n\t\ttry listener.close() otherwise ignore\n\t\treturn 2\n\tend 'unaccepted'\n\ttry server.close() otherwise ignore\n\ttry listener.close() otherwise ignore\n\treturn 0\nend 'main'\n"
+
+// The deadline of a run through tools/envrun/, which ends the program envRunnerGraceMs sooner.
+let envRunDeadlineMs = envRunnerGraceMs + stallDeadlineMs
+
+// requireDump holds the report of a program that the deadline ended while it was parked on an event entry to the dump of its
+// runtime's state that the deadline asked it for: its first and last lines and the line of the parked entry.
+function requireDump(report String, route String)
+	for wanted in ["timed out: ", "stdout, its end:\nlistening", "maxon: SIGQUIT: runtime state\n", "\nentry 0x", ", read green thread 0x", "maxon: SIGQUIT: end of runtime state"] 'wanted'
+		if not findText(report, needle: wanted).isSome() then panic("runners: the report of a program parked at its deadline, run {route}, holds no `{wanted}`: {report}")
+	end 'wanted'
+end 'requireDump'
+
+// timedOutOf is the report of a run that the deadline ended, which the run must be.
+function timedOutOf(consumes run ExecutableRun, route String) returns String
+	return match consumes run 'run'
+		ran(out) gives panic("runners: the parked program, run {route}, ended by itself, exit {programExitCode(out)}")
+		cannotStart(reason) gives panic("runners: the parked program, run {route}, did not start: {reason}")
+		timedOut(report) gives report
+	end 'run'
+end 'timedOutOf'
+
+test 'a program parked at its deadline is reported with the dump of its runtime state'
+	let shared = prepareSharedRuntime(hostTarget(), home: project.findHome())
+	let root = emptyTemporaryDirectory("runner-deadline", of: "dump")
+	let report = timedOutOf(runSource(shared, dir: root.toString(), name: "parked", source: acceptSource, target: hostTarget(), runner: TargetRunner.native, deadlineMs: stallDeadlineMs, what: "the parked program"), route: "by the runner")
+	_ = project.removeAfterRun(root)
+	requireDump(report, route: "by the runner")
+end 'a program parked at its deadline is reported with the dump of its runtime state'
+
+test 'tools/envrun asks the program it runs for the dump at its own deadline'
+	let shared = prepareSharedRuntime(hostTarget(), home: project.findHome())
+	let root = emptyTemporaryDirectory("runner-deadline", of: "envrun-dump")
+	let runtimeDir = match shared.p.home.runtime 'runtime'
+		some(dir) gives dir.clone()
+		none gives panic("runners: no runtime directory, beside which tools/ lies")
+	end 'runtime'
+	let envRunSource = project.joinPath(project.parentDir(runtimeDir), name: "tools/envrun/main.maxon")
+	let envRun = compileFile(shared, file: envRunSource, dir: root.toString(), name: "envrun", target: hostTarget(), what: "tools/envrun")
+	let exe = compileSource(shared, dir: root.toString(), name: "parked", source: acceptSource, target: hostTarget(), what: "the parked program")
+	var environment = StringArray.create(0)
+	environment.push("{workerCountVariable}=2")
+	let report = timedOutOf(runExecutable(exe, runner: TargetRunner.native, directory: inheritedDirectory, environment: environment, envRunner: envRun, arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: envRunDeadlineMs), route: "through tools/envrun")
+	_ = project.removeAfterRun(root)
+	requireDump(report, route: "through tools/envrun")
+end 'tools/envrun asks the program it runs for the dump at its own deadline'

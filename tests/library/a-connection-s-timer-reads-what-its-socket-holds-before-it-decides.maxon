@@ -1,0 +1,107 @@
+// A connection's timer and the server's stop decide on what the connection's socket holds when their message runs, not on
+// what the connection was told of: a request that has come is read and answered, though no readable message ever came.
+//
+// The order is forced, not raced: the client sends its whole request in one write, and the accepted socket is armed first
+// with a probe service's message, which comes once the bytes have landed and takes the socket's edge with it. Only then is
+// the socket handed to Conn.create, whose own arm finds no edge, and no byte comes after it, so the connection is never
+// posted readable. The first connection's head deadline is short, and its timer's message runs with the request unread;
+// the second's is long, and the server's stop is posted to it instead. Each request says `Connection: close`, so the
+// answer is read to the connection's end.
+//
+// On Windows the AFD arm completes on bytes already buffered, so there Conn.create's arm is posted readable and the
+// connection is answered whichever message decides: the case holds the order on Linux and macOS only.
+// native-only
+//> by the head deadline: HTTP/1.1 200 OK | GET /deadline
+//> by the stop: HTTP/1.1 200 OK | GET /stop
+
+// The content type of the answers: maxon's text/plain, with no charset.
+let PlainText = HttpFieldValue from "text/plain"
+
+// A head deadline that passes while the test waits for the answer, and one that does not within the test's run.
+let ShortHeadDeadlineMs = 50
+
+let LongHeadDeadlineMs = 60000
+
+let ReadDeadlineMs = 5000
+
+// Echo answers each request with its method and target.
+type Echo implements HttpHandler
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		let method = "GET" if exchange.request.method == HttpMethod.get else "other"
+		let line = "{method} {exchange.request.target()}"
+		return exchange.respondWith(StatusCode.ok, body: line, contentType: PlainText)
+	end 'handle'
+end 'Echo'
+
+// Probe is told once the accepted socket has bytes to read, which ends it.
+service Probe
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function landed(mutates self)
+		self.stop()
+	end 'landed'
+end 'Probe'
+
+// shown is an answer's status line and its body, which are what the case pins: its Date field is the second it was made.
+function shown(text String) returns String
+	let lineEnd = try text.findFirst("\r\n") otherwise return "{text} [no status line]"
+	let headEnd = try text.findFirst("\r\n\r\n") otherwise return "{text} [no head end]"
+	let bodyStart = try headEnd.bytePos() + 4 otherwise return "{text} [no body]"
+	return "{text.sliceBytes(0, endPos: lineEnd.bytePos())} | {text.sliceBytes(bodyStart, endPos: text.byteLength())}"
+end 'shown'
+
+// readToEnd reads what the server sends until it closes the connection.
+function readToEnd(mutates client TcpClient) returns String
+	var all = ByteArray.create(0)
+	while true 'reading'
+		let chunk = try client.readSome(4096) otherwise return "{String.from(all)} [the read failed]"
+		if chunk.isEmpty() then break 'reading'
+		all.append(chunk)
+	end 'reading'
+	return shown(String.from(all))
+end 'readToEnd'
+
+// landed arms the accepted socket with a probe's message and gives the socket back once it has come: the bytes sent have
+// landed, and the edge they made is spent.
+function landed(consumes accepted TcpClient) returns TcpClient
+	var socket = accepted
+	let probe = spawn Probe.create()
+	let done = probe.stopped()
+	socket.notifyReadable(probe.post(Probe.Message.landed))
+	await done
+	probe.wait()
+	return socket
+end 'landed'
+
+// answered sends `target`'s request on a new connection of `listener` and gives what the server answered, once a Conn of
+// `headDeadlineMs` has the accepted socket; `stops` posts the server's stop to the connection at once.
+function answered(mutates listener TcpListener, target String, headDeadlineMs SocketDeadlineMs, stops bool) returns String
+	var client = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("a connection to the listener")
+	try client.setReadDeadline(ReadDeadlineMs) otherwise panic("a read deadline on the client")
+	_ = try client.send("GET {target} HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n") otherwise panic("a send of the request")
+	let accepted = try listener.accept() otherwise panic("the server's end of the connection")
+	var config = ServerConfig.create()
+	config.headDeadlineMs = headDeadlineMs
+	let conn = spawn Conn.create(landed(accepted), handler: freeze(Echo.create()), config: freeze(config), security: freeze(ConnSecurity.plain))
+	if stops 'stop'
+		try conn.stopGracefully() otherwise panic("a send to a connection that runs")
+	end 'stop'
+	let answer = readToEnd(client)
+	try client.close() otherwise ignore
+	conn.wait()
+	return answer
+end 'answered'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener on the loopback")
+	print("by the head deadline: {answered(listener, target: "/deadline", headDeadlineMs: ShortHeadDeadlineMs, stops: false)}\n")
+	print("by the stop: {answered(listener, target: "/stop", headDeadlineMs: LongHeadDeadlineMs, stops: true)}\n")
+	try listener.close() otherwise ignore
+	return 0
+end 'main'

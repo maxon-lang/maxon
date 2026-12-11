@@ -2,30 +2,36 @@
 // into the buffer the connection keeps from one answer to the next, the answer is written into the buffer its Wire keeps and
 // leaves in one send, and a request read whole is answered at once, its head deadline never armed and its head never held.
 // What it allocates, counted in the server's process with the client in a child (this program run as `client <port> <n>`),
-// is boxes the compiler and the runtime have yet to place, exactly 12 an answer, until they do (a union stored in the
+// is boxes the compiler and the runtime have yet to place, exactly 8 an answer, until they do (a union stored in the
 // connection's state and taken out and put back, WireSlot and ConnTimer, is its payload's box, a case without a payload,
 // as BodyFraming.none, OwnHandle.spent and the handler's StatusCode.ok and HttpFieldValue.plainText, is the executable's
 // one box of its case or its payload's 0, and the tuple HttpAnswered.apart gives is moved apart in slots, so none of them
 // costs anything):
-// - a union a function too large to copy returns: ReadInto.read (1), FieldLine.field (1), HeadParse.parsed (1);
-// - the one-word union of the connection's handle each message makes, OwnHandle.held (1);
-// - the posted message of the socket's arm: the message's box (1) and the PostedMessage's one word (1), which a box
-//   consumed by a `destructs` method keeps; its `when` record is the one of the arm before it, whose delivery has finished,
-//   which the runtime kept on the connection's service (runtime/service.maxon, "The reused posted record");
+// - a union a function too large to copy returns: FieldLine.field (1), HeadParse.parsed (1);
 // - what the handler is handed and gives back, each a record of its own: the head's copy of its bytes (1, its box and its
 //   bytes one allocation, runtime/arrays.maxon's arrayNewWith), its copy of its field ranges out of the HeadFields the
 //   connection reads every head into (1, their box and elements one allocation as well), the RequestHead (1), the empty
 //   body (1), the HttpExchange (1) and the HttpAnswered (1).
-// The count is of two runs of the client on one connection each, the second of twice the requests, so what a connection
-// costs once, its accept, its buffers' first growth and its close, falls out; it depends on no buffer size of the system.
+// A read's ReadInto.read (1) and the one-word union of the connection's handle each message makes, OwnHandle.held (1), are
+// costs of a read and of a delivery, not of an answer, and the socket's arm, the posted message's box and its word (2, the
+// re-armed readable's own case counts them), one of a wait for more: here all the answers counted come of one read in one
+// delivery, with no arm between them. The order is forced: the child connects to a server that is bound and does not serve
+// yet, sends all its requests in one send and says so, and only then does the server serve, so the requests are queued
+// before the accepted socket's registration, come in its one edge, are read in one read and are answered with no arm between
+// them. Requests sent one by one would not be: each after the first waits, in the child's kernel, for the server's
+// acknowledgement of those before it (Nagle's algorithm), which the server's kernel delays, and comes in an edge of its own.
+// The count is of two runs of the child, the second of twice the requests, so what a connection costs once, its serve and
+// accept, its buffers' first growth, its one read and delivery, the one arm after its last answer, its close and the wait for
+// the child, falls out. The two bounds that keep the order: the twice run's requests, 27 bytes each, fit the connection's one
+// read of ReadChunkBytes (16384), and its answers, 130 bytes each, fit any loopback buffer, so no send waits.
 // Windows's sockets arm and send through AFD poll records of their own (runtime/windows_poll.maxon), whose count is not
 // this one's and has not been taken.
 // unsupported-targets: x64-windows
 // native-only
-//> allocations per kept answer: 12
+//> allocations per kept answer: 8
 let Greeting = "Hello, world!"
 
-let Requests = 200 as Count
+let Requests = 50 as Count
 
 type Hello implements HttpHandler
 	static function create() returns Self
@@ -37,21 +43,23 @@ type Hello implements HttpHandler
 	end 'handle'
 end 'Hello'
 
-// client sends n requests on one connection, each once the answer to the one before it has come whole.
+// client sends n requests on one connection, says so in the one line it prints, and then reads the n answers.
 function client(port NetworkPort, n Count)
 	var c = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("the client connects")
 	try c.setReadDeadline(5000) otherwise panic("a read deadline is set")
-	let request = "GET / HTTP/1.1\r\nHost: a\r\n\r\n"
-	let answerBytes = answerLength()
+	var requests = ""
 	for i in 0 upto n 'each'
-		_ = try c.send(request) otherwise panic("the request is sent")
-		var got = 0 as Count
-		while got < answerBytes 'answer'
-			let piece = try c.readSome(4096) otherwise panic("the answer is read")
-			if piece.count() == 0 then panic("the server closed a kept connection")
-			got = try got + piece.count() otherwise panic("a count")
-		end 'answer'
+		requests = "{requests}GET / HTTP/1.1\r\nHost: a\r\n\r\n"
 	end 'each'
+	_ = try c.send(requests) otherwise panic("the requests are sent")
+	print("sent\n")
+	let answerBytes = try answerLength() * n otherwise panic("a count")
+	var got = 0 as Count
+	while got < answerBytes 'answers'
+		let piece = try c.readSome(4096) otherwise panic("the answers are read")
+		if piece.count() == 0 then panic("the server closed a kept connection")
+		got = try got + piece.count() otherwise panic("a count")
+	end 'answers'
 	try c.close() otherwise ignore
 end 'client'
 
@@ -59,18 +67,27 @@ function answerLength() returns Count
 	return "HTTP/1.1 200 OK\r\nDate: Thu, 01 Jan 1970 00:00:00 GMT\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 13\r\n\r\nHello, world!".byteLength()
 end 'answerLength'
 
-// served is how many boxes the server's process allocated while a child sent n requests on one connection.
-function served(me FilePath, port NetworkPort, n Count) returns Count
+// served is how many boxes the server's process allocated while it served a child's n requests, sent before it served.
+function served(me FilePath, n Count) returns Count
+	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("the server binds")
 	var argv = StringArray.create(0)
 	argv.push("client")
-	argv.push("{port}")
+	argv.push("{server.port()}")
 	argv.push("{n}")
-	var config = Configuration.create(MxExecutable.path(me.clone()))
-	config.arguments = argv
+	var child = try StreamingSubprocess.spawn(MxExecutable.path(me.clone()), arguments: argv) otherwise panic("the client starts")
+	var output = try child.takeStdout() otherwise panic("the client's output is taken")
+	let sent = match consumes try output.readLine() otherwise panic("the client's line is read") 'sent'
+		line(_) gives true
+		ended gives false
+	end 'sent'
+	if not sent then panic("the client ended before it sent its requests")
 	let before = HeapStats.processAllocations()
-	let result = try config.run() otherwise panic("the client runs")
+	let serving = server.serve(freeze(Hello.create()))
+	let code = try child.wait() otherwise panic("the client ends")
 	let after = HeapStats.processAllocations()
-	if result.exitCode() != 0 then panic("the client failed with {result.exitCode()}")
+	serving.stop(1000)
+	child.release()
+	if code != 0 then panic("the client failed with {code}")
 	return try after - before otherwise 0
 end 'served'
 
@@ -90,14 +107,10 @@ function main() returns ExitCode
 		return 0
 	end 'client'
 	let me = try Process.executablePath() otherwise return 2
-	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("the server binds")
-	let port = server.port()
-	let serving = server.serve(freeze(Hello.create()))
-	_ = served(me, port: port, n: Requests)
-	let once = served(me, port: port, n: Requests)
-	let twice = served(me, port: port, n: Requests * 2)
+	_ = served(me, n: Requests)
+	let once = served(me, n: Requests)
+	let twice = served(me, n: Requests * 2)
 	let each = try ((try twice - once otherwise 0) + Requests / 2) / Requests otherwise 0
 	print("allocations per kept answer: {each}\n")
-	serving.stop(1000)
 	return 0
 end 'main'

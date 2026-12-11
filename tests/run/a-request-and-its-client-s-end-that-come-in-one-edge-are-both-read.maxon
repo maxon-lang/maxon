@@ -1,0 +1,83 @@
+// A kept connection whose client sent its request and then ended its side is answered and then closed at once, long before
+// its idle timeout. The order is forced: the server is bound but does not serve while the client connects, sends a keep-alive
+// GET and shuts its writes down, so the request and the end of input are queued on the accepted socket before it is
+// registered, and its registration reports both in one edge (EPOLLET on Linux, EV_CLEAR on macOS). The read that takes the
+// request comes back short and the end is seen only by the read after it: a server that arms after a short read gets no other
+// edge, and reads the end only when a timer of the connection reads what its socket holds, the first a second after the
+// answer (the idle buffer's grace). The client waits for the end half a second, so a missed end prints `[the read failed]`.
+// native-only
+//> status: HTTP/1.1 200 OK
+//> body: GET /one HTTP/1.1
+//> then: [end of input]
+
+// before is the text before the first mark, or all of it where it has none.
+function before(text String, mark String) returns String
+	let at = try text.findFirst(mark) otherwise return text.clone()
+	return text.sliceBytes(0, endPos: at.bytePos()).clone()
+end 'before'
+
+// after is the text past the first mark, or nothing where it has none.
+function after(text String, mark String) returns String
+	let at = try text.findFirst(mark) otherwise return ""
+	let past = try at.bytePos() + mark.byteLength() otherwise panic("a mark found in the text ends within it")
+	return text.sliceBytes(past, endPos: text.byteLength()).clone()
+end 'after'
+
+// The content type of the answers: maxon's text/plain, with no charset.
+let PlainText = HttpFieldValue from "text/plain"
+
+// Echo answers each request with its request line.
+type Echo implements HttpHandler
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		let line = "GET {exchange.request.target()} HTTP/1.{exchange.request.minorVersion}"
+		return exchange.respondWith(StatusCode.ok, body: line, contentType: PlainText)
+	end 'handle'
+end 'Echo'
+
+// The body of the answer, which ends it.
+let Body = "GET /one HTTP/1.1"
+
+// The server keeps an idle connection for a minute, so only the end of input it reads closes one within the client's wait.
+let IdleTimeoutMs = 60000
+
+let AnswerDeadlineMs = 5000
+
+// Half the idle buffer's grace, the first timer of the connection after its answer.
+let EndDeadlineMs = 500
+
+let ReadChunk = 4096
+
+// endOf is what the read after the whole answer finds.
+function endOf(mutates client TcpClient) returns String
+	let rest = try client.readSome(ReadChunk) otherwise return "[the read failed]"
+	return "[end of input]" if rest.isEmpty() else "[more: {String.from(rest)}]"
+end 'endOf'
+
+function main() returns ExitCode
+	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("a server on the loopback")
+	var client = try TcpClient.connect("127.0.0.1", port: server.port()) otherwise panic("a connection to the server")
+	_ = try client.send("GET /one HTTP/1.1\r\nHost: a\r\n\r\n") otherwise panic("the request sent")
+	try client.shutdownWrite() otherwise panic("the client's end of input sent")
+	var config = ServerConfig.create()
+	config.idleTimeoutMs = IdleTimeoutMs
+	let serving = server.serve(freeze(Echo.create()), config: config)
+	try client.setReadDeadline(AnswerDeadlineMs) otherwise panic("a read deadline on the client")
+	var all = ByteArray.create(0)
+	while after(String.from(all), mark: "\r\n\r\n") != Body 'answer'
+		let chunk = try client.readSome(ReadChunk) otherwise break 'answer'
+		if chunk.isEmpty() then break 'answer'
+		all.append(chunk)
+	end 'answer'
+	let text = String.from(all)
+	print("status: {before(text, mark: "\r\n")}\n")
+	print("body: {after(text, mark: "\r\n\r\n")}\n")
+	try client.setReadDeadline(EndDeadlineMs) otherwise panic("a read deadline on the client")
+	print("then: {endOf(client)}\n")
+	serving.stop(1000)
+	try client.close() otherwise ignore
+	return 0
+end 'main'

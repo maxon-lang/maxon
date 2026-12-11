@@ -12,14 +12,26 @@
 //   take until: none | in N ns | N ns ago
 //   event waiters: N
 //   live: N
+//   made processors: N of N
 //   idle processors: N of N
 //   idle threads: N of N
 //   earliest timer: none | in N ns | N ns ago
+//   global run queue: N
+//   spinning threads: N
+//   main: green thread <green> | returned | returned, drain decided | illegal 0x<word>
+//   processor N: idle | running | syscall | illegal 0x<word>, tick N, thread none | 0x<address>, run queue N,
+//     run next none | 0x<address>, live N, earliest timer none | in N ns | N ns ago
+//   thread N at 0x<address>: processor none | N | illegal 0x<address>, green thread <green>, idle <flag>, spinning <flag>,
+//     blocking call <flag>, locked to <green>
 //   entry 0x<address>: <kind>, read <state>, write <state>, closing N, waiting N
 //     <mode> armed on socket 0x<address>: armed word 0x<word>, agrees | disagrees
+//       service 0x<address>: gate <gate>, tail idle | 0x<slot> of record 0x<address> | illegal 0x<word>
 //   maxon: SIGQUIT: end of runtime state
-// with a line of each event entry in use, each page's newest first, and under an entry the line of each mode that holds an armed
-// record. A state is a name, a green thread, an armed record or an illegal word (entryStateOf).
+// with a line of each made processor, of each thread that runs green threads, newest first, and of each event entry in use,
+// each page's newest first, and under an entry the line of each mode that holds an armed record and of the service that record
+// posts to. A processor that no thread has taken yet is not made and counts as idle (idleProcPop). A state is a name, a green
+// thread, an armed record or an illegal word (entryStateOf); a green thread is none or its address and status (greenStateOf); a
+// flag is no, yes or an illegal word; a gate is its counts and the names of its flags, or an illegal word (dumpGate).
 
 // dumpExitCode is what the process ends with once the dump is written, Go's on SIGQUIT.
 let dumpExitCode = 2 as Count
@@ -135,9 +147,21 @@ function dumpAndExit(context Count, scheduler Count)
 	dumpEventQueue(line, scheduler: scheduler, now: now)
 	dumpCount(line, label: "event waiters: ", count: __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset))
 	dumpCount(line, label: "live: ", count: liveCount(scheduler))
+	dumpCountOf(line, label: "made processors: ", count: madeProcs(scheduler), of: procCount(scheduler))
 	dumpCountOf(line, label: "idle processors: ", count: __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset), of: procCount(scheduler))
 	dumpCountOf(line, label: "idle threads: ", count: __Raw.loadAcquire(scheduler, offset: schedIdleThreadCountOffset), of: __Raw.loadAcquire(scheduler, offset: schedMachinesOffset))
 	dumpTime(line, label: "earliest timer: ", when: timersNext(scheduler), none: noTimer, now: now)
+	dumpCount(line, label: "global run queue: ", count: __Raw.loadAcquire(scheduler, offset: schedRunqSizeOffset))
+	dumpCount(line, label: "spinning threads: ", count: __Raw.loadAcquire(scheduler, offset: schedSpinningOffset))
+	dumpMain(line, scheduler: scheduler)
+	for index in 0 upto madeProcs(scheduler) 'procs'
+		dumpProc(line, proc: procAt(scheduler, index: index), now: now)
+	end 'procs'
+	var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+	while thread != noThread 'threads'
+		dumpThread(line, scheduler: scheduler, thread: thread)
+		thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
+	end 'threads'
 	dumpEntries(line, scheduler: scheduler)
 	dumpLine(line, length: dumpText(line, at: 0, text: dumpFooter))
 	exitProcess(dumpExitCode)
@@ -160,6 +184,164 @@ function dumpEventQueue(line Count, scheduler Count, now Count)
 	dumpLine(line, length: at)
 	dumpTime(line, label: "take until: ", when: __Raw.loadAcquire(scheduler, offset: schedTakeUntilOffset), none: 0, now: now)
 end 'dumpEventQueue'
+
+// What a processor's status word holds (procStatusOffset): each of its names, or a word that is none of them.
+enum ProcState
+	idle
+	running
+	syscall
+	illegal
+end 'ProcState'
+
+function procStateOf(word Count) returns ProcState
+	if word == procIdle then return ProcState.idle
+	if word == procRunning then return ProcState.running
+	if word == procSyscall then return ProcState.syscall
+	return ProcState.illegal
+end 'procStateOf'
+
+// dumpProc writes a processor's line: its status, its schedule tick, the thread that holds it, its local run queue's length and
+// its runnext, its live count and its earliest timer. The run queue's head and tail are two reads, so its length may be a
+// moment old.
+function dumpProc(line Count, proc Count, now Count)
+	let status = __Raw.loadAcquire(proc, offset: procStatusOffset)
+	var at = dumpDecimal(line, at: dumpText(line, at: 0, text: "processor "), n: __Raw.loadWord(proc, offset: procIdOffset))
+	at = dumpText(line, at: at, text: ": ")
+	at = match procStateOf(status) 'status'
+		idle gives dumpText(line, at: at, text: "idle")
+		running gives dumpText(line, at: at, text: "running")
+		syscall gives dumpText(line, at: at, text: "syscall")
+		illegal gives dumpHex(line, at: dumpText(line, at: at, text: "illegal "), n: status)
+	end 'status'
+	at = dumpDecimal(line, at: dumpText(line, at: at, text: ", tick "), n: __Raw.loadAcquire(proc, offset: procSchedTickOffset))
+	at = dumpWordOrNone(line, at: dumpText(line, at: at, text: ", thread "), word: __Raw.loadAcquire(proc, offset: procThreadOffset))
+	let head = __Raw.loadAcquire(proc, offset: procRunqHeadOffset)
+	let tail = __Raw.loadAcquire(proc, offset: procRunqTailOffset)
+	at = dumpDecimal(line, at: dumpText(line, at: at, text: ", run queue "), n: __Raw.wrappingSub(tail, right: head))
+	at = dumpWordOrNone(line, at: dumpText(line, at: at, text: ", run next "), word: __Raw.loadAcquire(proc, offset: procRunNextOffset))
+	at = dumpDecimal(line, at: dumpText(line, at: at, text: ", live "), n: __Raw.loadAcquire(proc, offset: procLiveOffset))
+	dumpLine(line, length: dumpWhenOrNone(line, at: dumpText(line, at: at, text: ", earliest timer "), when: __Raw.loadAcquire(proc, offset: procTimerNextOffset), none: noTimer, now: now))
+end 'dumpProc'
+
+// dumpWordOrNone writes an address, or none where it is 0.
+function dumpWordOrNone(line Count, at Count, word Count) returns Count
+	if word == 0 then return dumpText(line, at: at, text: "none")
+	return dumpHex(line, at: at, n: word)
+end 'dumpWordOrNone'
+
+// What schedMainEndedOffset holds (unset, set, drainDecided), or a word that is none of them.
+enum MainState
+	running
+	returned
+	drainDecided
+	illegal
+end 'MainState'
+
+function mainStateOf(word Count) returns MainState
+	if word == unset then return MainState.running
+	if word == set then return MainState.returned
+	if word == drainDecided then return MainState.drainDecided
+	return MainState.illegal
+end 'mainStateOf'
+
+// dumpMain writes main's green thread while main runs; once it has returned its record may be another green thread's (greenTake),
+// so only that it returned.
+function dumpMain(line Count, scheduler Count)
+	let ended = __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset)
+	let at = dumpText(line, at: 0, text: "main: ")
+	let past = match mainStateOf(ended) 'main'
+		running gives dumpGreen(line, at: dumpText(line, at: at, text: "green thread "), g: __Raw.loadAcquire(scheduler, offset: schedMainGreenOffset))
+		returned gives dumpText(line, at: at, text: "returned")
+		drainDecided gives dumpText(line, at: at, text: "returned, drain decided")
+		illegal gives dumpHex(line, at: dumpText(line, at: at, text: "illegal "), n: ended)
+	end 'main'
+	dumpLine(line, length: past)
+end 'dumpMain'
+
+// What a green thread's status word holds (greenStatusOffset): each of its names, or a word that is none of them.
+enum GreenState
+	idle
+	runnable
+	running
+	waiting
+	notified
+	dead
+	illegal
+end 'GreenState'
+
+function greenStateOf(word Count) returns GreenState
+	if word == greenIdle then return GreenState.idle
+	if word == greenRunnable then return GreenState.runnable
+	if word == greenRunning then return GreenState.running
+	if word == greenWaiting then return GreenState.waiting
+	if word == greenNotified then return GreenState.notified
+	if word == greenDead then return GreenState.dead
+	return GreenState.illegal
+end 'greenStateOf'
+
+// dumpGreen writes a green thread by its address and status, or none where the word is 0. A green thread's record is carved and
+// never given back, so any address the runtime wrote is one to read.
+function dumpGreen(line Count, at Count, g Count) returns Count
+	if g == noGreen then return dumpText(line, at: at, text: "none")
+	let named = dumpText(line, at: dumpHex(line, at: at, n: g), text: " ")
+	return dumpGreenState(line, at: named, word: __Raw.loadAcquire(g, offset: greenStatusOffset))
+end 'dumpGreen'
+
+function dumpGreenState(line Count, at Count, word Count) returns Count
+	return match greenStateOf(word) 'status'
+		idle gives dumpText(line, at: at, text: "idle")
+		runnable gives dumpText(line, at: at, text: "runnable")
+		running gives dumpText(line, at: at, text: "running")
+		waiting gives dumpText(line, at: at, text: "waiting")
+		notified gives dumpText(line, at: at, text: "notified")
+		dead gives dumpText(line, at: at, text: "dead")
+		illegal gives dumpHex(line, at: dumpText(line, at: at, text: "illegal "), n: word)
+	end 'status'
+end 'dumpGreenState'
+
+// dumpThread writes a thread's line: its number and its context, which a processor's line names it by, the processor it holds (in a blocking call the one it left), the green thread
+// it runs, whether it waits with no processor, spins or is in a blocking call, and the green thread pinned to it.
+function dumpThread(line Count, scheduler Count, thread Count)
+	let block = threadBlockSwitch(thread)
+	var at = dumpDecimal(line, at: dumpText(line, at: 0, text: "thread "), n: __Raw.loadWord(block, offset: threadBlockMachineOffset))
+	at = dumpHex(line, at: dumpText(line, at: at, text: " at "), n: thread)
+	at = dumpProcOf(line, at: dumpText(line, at: at, text: ": processor "), scheduler: scheduler, proc: __Raw.loadAcquire(thread, offset: contextProcOffset))
+	at = dumpGreen(line, at: dumpText(line, at: at, text: ", green thread "), g: __Raw.loadAcquire(thread, offset: contextGreenOffset))
+	at = dumpFlag(line, at: dumpText(line, at: at, text: ", idle "), word: __Raw.loadAcquire(thread, offset: contextStoppedOffset))
+	at = dumpFlag(line, at: dumpText(line, at: at, text: ", spinning "), word: __Raw.loadAcquire(thread, offset: contextSpinningOffset))
+	at = dumpFlag(line, at: dumpText(line, at: at, text: ", blocking call "), word: __Raw.loadAcquire(thread, offset: contextSyscallOffset))
+	dumpLine(line, length: dumpGreen(line, at: dumpText(line, at: at, text: ", locked to "), g: __Raw.loadAcquire(block, offset: threadBlockLockedOffset)))
+end 'dumpThread'
+
+// dumpProcOf writes the id of the made processor a word names, none where it is 0, and the word as illegal where it names none.
+function dumpProcOf(line Count, at Count, scheduler Count, proc Count) returns Count
+	if proc == noProc then return dumpText(line, at: at, text: "none")
+	for index in 0 upto madeProcs(scheduler) 'procs'
+		if procAt(scheduler, index: index) == proc then return dumpDecimal(line, at: at, n: index)
+	end 'procs'
+	return dumpHex(line, at: dumpText(line, at: at, text: "illegal "), n: proc)
+end 'dumpProcOf'
+
+// What a flag word of a thread's context holds (unset, set), or a word that is neither.
+enum FlagState
+	no
+	yes
+	illegal
+end 'FlagState'
+
+function flagStateOf(word Count) returns FlagState
+	if word == unset then return FlagState.no
+	if word == set then return FlagState.yes
+	return FlagState.illegal
+end 'flagStateOf'
+
+function dumpFlag(line Count, at Count, word Count) returns Count
+	return match flagStateOf(word) 'flag'
+		no gives dumpText(line, at: at, text: "no")
+		yes gives dumpText(line, at: at, text: "yes")
+		illegal gives dumpHex(line, at: dumpText(line, at: at, text: "illegal "), n: word)
+	end 'flag'
+end 'dumpFlag'
 
 // dumpEntries writes a line of each event entry in use, from every page the runtime made (entryBlockMake).
 function dumpEntries(line Count, scheduler Count)
@@ -228,19 +410,69 @@ function dumpArm(line Count, mode Count, word Count, name String)
 	let socket = __Raw.loadAcquire(record, offset: postedSocketOffset())
 	var at = dumpText(line, at: 0, text: name)
 	if socket == 0 'none'
-		dumpLine(line, length: dumpText(line, at: at, text: " armed with a record that names no socket"))
-		return
-	end 'none'
-	at = dumpHex(line, at: dumpText(line, at: at, text: " armed on socket "), n: socket)
-	let armed = __Raw.loadAcquire(socket, offset: socketArmedOffset(mode))
-	at = dumpHex(line, at: dumpText(line, at: at, text: ": armed word "), n: armed)
-	if armed == record 'agrees'
-		at = dumpText(line, at: at, text: ", agrees")
-	end 'agrees' else 'disagrees'
-		at = dumpText(line, at: at, text: ", disagrees")
-	end 'disagrees'
+		at = dumpText(line, at: at, text: " armed with a record that names no socket")
+	end 'none' else 'socket'
+		at = dumpHex(line, at: dumpText(line, at: at, text: " armed on socket "), n: socket)
+		let armed = __Raw.loadAcquire(socket, offset: socketArmedOffset(mode))
+		at = dumpHex(line, at: dumpText(line, at: at, text: ": armed word "), n: armed)
+		if armed == record 'agrees'
+			at = dumpText(line, at: at, text: ", agrees")
+		end 'agrees' else 'disagrees'
+			at = dumpText(line, at: at, text: ", disagrees")
+		end 'disagrees'
+	end 'socket'
 	dumpLine(line, length: at)
+	dumpService(line, svc: __Raw.loadWord(record, offset: recordWordOffset(0)))
 end 'dumpArm'
+
+// dumpService writes the service a posted record posts to: its mailbox's gate (queueOn's count and flags) and its tail, the
+// newest request slot queued on it (linkBehind's), with the record that owns that slot.
+function dumpService(line Count, svc Count)
+	var at = dumpHex(line, at: dumpText(line, at: 0, text: "    service "), n: svc)
+	at = dumpGate(line, at: dumpText(line, at: at, text: ": gate "), word: __Raw.loadAcquire(svc, offset: serviceGateOffset))
+	dumpLine(line, length: dumpTail(line, at: dumpText(line, at: at, text: ", tail "), word: __Raw.loadAcquire(svc, offset: serviceTailOffset)))
+end 'dumpService'
+
+// serviceGateKnown is every bit a gate may hold; serviceStoppedNow is set only with serviceClosed (stopNowRecord).
+let serviceGateKnown = serviceClosed or serviceBehind or serviceMuted or serviceStoppedNow or serviceParked or serviceQueued
+
+function dumpGate(line Count, at Count, word Count) returns Count
+	let stoppedOpen = (word and serviceStoppedNow) != 0 and (word and serviceClosed) == 0
+	if (word and serviceGateKnown) != word or stoppedOpen then return dumpHex(line, at: dumpText(line, at: at, text: "illegal "), n: word)
+	var past = dumpDecimal(line, at: dumpText(line, at: at, text: "queued "), n: word and serviceQueued)
+	past = dumpDecimal(line, at: dumpText(line, at: past, text: ", parked "), n: (word and serviceParked) / serviceParkedUnit)
+	past = dumpGateFlag(line, at: past, word: word, flag: serviceClosed, name: ", closed")
+	past = dumpGateFlag(line, at: past, word: word, flag: serviceBehind, name: ", behind")
+	past = dumpGateFlag(line, at: past, word: word, flag: serviceMuted, name: ", muted")
+	return dumpGateFlag(line, at: past, word: word, flag: serviceStoppedNow, name: ", stopped now")
+end 'dumpGate'
+
+function dumpGateFlag(line Count, at Count, word Count, flag Count, name String) returns Count
+	if (word and flag) == 0 then return at
+	return dumpText(line, at: at, text: name)
+end 'dumpGateFlag'
+
+// What a service's tail holds (serviceTailOffset): notQueued, a request slot, which is a multiple of a word, or a word that is
+// neither.
+enum TailState
+	idle
+	slot
+	illegal
+end 'TailState'
+
+function tailStateOf(word Count) returns TailState
+	if word == notQueued then return TailState.idle
+	if (word and wordAlignMask) == 0 then return TailState.slot
+	return TailState.illegal
+end 'tailStateOf'
+
+function dumpTail(line Count, at Count, word Count) returns Count
+	return match tailStateOf(word) 'tail'
+		idle gives dumpText(line, at: at, text: "idle")
+		slot gives dumpHex(line, at: dumpText(line, at: dumpHex(line, at: at, n: word), text: " of record "), n: __Raw.loadAcquire(word, offset: requestOwnerOffset))
+		illegal gives dumpHex(line, at: dumpText(line, at: at, text: "illegal "), n: word)
+	end 'tail'
+end 'dumpTail'
 
 // dumpCount writes a line of a label and a count, read as signed, since a sum read without the lock may be a moment below 0, and
 // dumpCountOf one of a count of a whole.
@@ -255,13 +487,13 @@ end 'dumpCountOf'
 
 // dumpTime writes a line of a label and a time against now, or none where it is the value that says there is none.
 function dumpTime(line Count, label String, when Count, none Count, now Count)
-	let at = dumpText(line, at: 0, text: label)
-	if when == none 'none'
-		dumpLine(line, length: dumpText(line, at: at, text: "none"))
-		return
-	end 'none'
-	dumpLine(line, length: dumpWhen(line, at: at, when: when, now: now))
+	dumpLine(line, length: dumpWhenOrNone(line, at: dumpText(line, at: 0, text: label), when: when, none: none, now: now))
 end 'dumpTime'
+
+function dumpWhenOrNone(line Count, at Count, when Count, none Count, now Count) returns Count
+	if when == none then return dumpText(line, at: at, text: "none")
+	return dumpWhen(line, at: at, when: when, now: now)
+end 'dumpWhenOrNone'
 
 // dumpWhen writes a time of the monotonic clock against now: how far ahead, or how long ago.
 function dumpWhen(line Count, at Count, when Count, now Count) returns Count

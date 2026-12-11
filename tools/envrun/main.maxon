@@ -4,7 +4,7 @@
 // ends the command when the deadline passes, since the runner can end only the process it started and not the one that
 // process started:
 //
-//	envrun [--deadline=MS] [--feed-after=LINE --feed=LINE] NAME=VALUE... command [argument...]
+//	envrun [--deadline=MS [--dump-grace=MS]] [--feed-after=LINE --feed=LINE] NAME=VALUE... command [argument...]
 //
 // With --feed-after the command's standard input is a pipe that envrun writes nothing to until a line of the command's
 // standard output is LINE, and then the line of --feed, and closes it, as maxon's queued input does: maxon's spec runner does
@@ -12,7 +12,8 @@
 // on its own. The command's two output streams then come through the library's pump (ChildPump), a line at a time, as maxon's
 // runner of such a test reads them.
 //
-// The command's output and exit code are envrun's. When the deadline passes envrun ends the command's process tree and then
+// The command's output and exit code are envrun's. When the deadline passes envrun asks the command for the dump of its runtime's
+// state, with --dump-grace, and gives it that long to end (the library's dump grace), then ends the command's process tree and then
 // waits, so that the runner, whose deadline it is, ends envrun and reports the run as timed out as it would for a command with
 // no envrun.
 //
@@ -28,6 +29,8 @@ let exitFailed = 125 as ExitCode
 
 let deadlineFlag = "--deadline="
 
+let dumpGraceFlag = "--dump-grace="
+
 let feedAfterFlag = "--feed-after="
 
 let feedFlag = "--feed="
@@ -36,7 +39,7 @@ let wslEnvironment = "WSLENV"
 
 let wslSeparator = ":"
 
-let usage = "usage: envrun [--deadline=MS] NAME=VALUE... command [argument...]"
+let usage = "usage: envrun [--deadline=MS [--dump-grace=MS]] NAME=VALUE... command [argument...]"
 
 // expiredWaitMs is how long envrun waits once it has ended the command at the deadline: longer than any runner's deadline, so
 // that the runner ends it first.
@@ -57,10 +60,11 @@ let equalsByte = 61 as Byte
 
 let slashByte = 47 as Byte
 
-// Request is what the command line asks: the deadline (0 for none), the feed, the assignments, and the command and its
-// arguments.
+// Request is what the command line asks: the deadline (0 for none), the dump grace (none for no dump), the feed, the assignments,
+// and the command and its arguments.
 type Request
 	var deadlineMs as Count
+	var dumpGrace as MxWaitDeadline
 	var feeds as bool
 	var anchor as String
 	var feed as String
@@ -70,7 +74,7 @@ type Request
 	var arguments as StringArray
 
 	static function empty() returns Self
-		return Self{deadlineMs: 0, feeds: false, anchor: "", feed: "", environment: EnvMap.create(), names: StringArray.create(0), name: "", arguments: StringArray.create(0)}
+		return Self{deadlineMs: 0, dumpGrace: MxWaitDeadline.none, feeds: false, anchor: "", feed: "", environment: EnvMap.create(), names: StringArray.create(0), name: "", arguments: StringArray.create(0)}
 	end 'empty'
 end 'Request'
 
@@ -82,14 +86,16 @@ function main() returns ExitCode
 	var request = Request.empty()
 	var at = 0 as Count
 	if args.count() > 0 and args.get(0).startsWith(deadlineFlag) 'deadline'
-		let text = args.get(0).sliceBytes(deadlineFlag.byteLength(), endPos: args.get(0).byteLength()).clone()
-		let ms = try Count.fromString(text) otherwise 0
-		if ms < 1 'refused'
-			printError("envrun: {deadlineFlag} takes a number of milliseconds from 1\n")
-			return exitUsage
-		end 'refused'
+		let ms = flagMs(args.get(0), flag: deadlineFlag)
+		if ms < 1 then return refusedMs(deadlineFlag)
 		request.deadlineMs = ms
 		at = 1
+		if args.count() > at and args.get(at).startsWith(dumpGraceFlag) 'grace'
+			let grace = flagMs(args.get(at), flag: dumpGraceFlag)
+			if grace < 1 then return refusedMs(dumpGraceFlag)
+			request.dumpGrace = MxWaitDeadline.within(grace as WaitDeadlineMs)
+			at = at + 1
+		end 'grace'
 	end 'deadline'
 	if args.count() > at + 1 and args.get(at).startsWith(feedAfterFlag) and args.get(at + 1).startsWith(feedFlag) 'feed'
 		request.anchor = withoutPrefix(args.get(at), prefix: feedAfterFlag)
@@ -122,6 +128,17 @@ function main() returns ExitCode
 	if request.feeds then return runFed(request)
 	return runInherited(request)
 end 'main'
+
+// flagMs is the number of milliseconds that arg, a flag, gives after it, or 0 for no number.
+function flagMs(arg String, flag String) returns Count
+	return try Count.fromString(withoutPrefix(arg, prefix: flag)) otherwise 0
+end 'flagMs'
+
+// refusedMs says that a flag was given no number of milliseconds from 1.
+function refusedMs(flag String) returns ExitCode
+	printError("envrun: {flag} takes a number of milliseconds from 1\n")
+	return exitUsage
+end 'refusedMs'
 
 // withoutPrefix is the text after prefix, which it starts with.
 function withoutPrefix(text String, prefix String) returns String
@@ -186,6 +203,7 @@ function runInherited(request Request) returns ExitCode
 	config.standardOutput = OutputDestination.inherit
 	config.standardError = OutputDestination.inherit
 	if request.deadlineMs > 0 then config.deadline = MxWaitDeadline.within(request.deadlineMs as WaitDeadlineMs)
+	config.dumpGrace = request.dumpGrace.clone()
 	let out = try config.run() otherwise (e) 'notRun'
 		if e.deadlineFired() then return expired()
 		return failed(e.displayReason())
@@ -224,6 +242,7 @@ function runFed(request Request) returns ExitCode
 	var child = try StreamingSubprocess.spawnWithEnvironment(executable, arguments: request.arguments.clone(), workingDirectory: WorkingDirectory.inherit, environment: Environment.inheritUpdating(request.environment.clone())) otherwise (e) 'unstarted'
 		return failed(e.displayReason())
 	end 'unstarted'
+	child.setDumpGrace(request.dumpGrace)
 	var pump = try ChildPump.of(child) otherwise (e) 'untaken'
 		child.release()
 		return failed(e.displayReason())
