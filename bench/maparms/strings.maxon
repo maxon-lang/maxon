@@ -1,0 +1,219 @@
+// The arm begins. tools/scripts/bench-maparms.py builds the other arms by replacing this text up to where the arm ends: the
+// map type and how an insert row makes its map.
+public typealias StringCounts = Map with String, Count
+
+function newStringCounts(expected Count) returns StringCounts
+	return StringCounts.create()
+end 'newStringCounts'
+
+// The arm ends.
+
+public let benchmarkName = "maparms-strings"
+
+let operations = 1000000
+
+let largeSize = 1000000
+
+let cacheSize = 62500
+
+let smallSize = 1000
+
+let keyPrefix = "key"
+
+public enum Workload
+	lookupLarge
+	lookupCache
+	lookupSmall
+	insertLarge
+	insertCache
+	insertSmall
+	hashLarge
+	hashCache
+	hashSmall
+	cloneLarge
+	cloneCache
+	cloneSmall
+end 'Workload'
+
+public function nameOf(workload Workload) returns String
+	return match workload 'name'
+		lookupLarge gives "string-lookup-1m"
+		lookupCache gives "string-lookup-62k"
+		lookupSmall gives "string-lookup-1k"
+		insertLarge gives "string-insert-1m"
+		insertCache gives "string-insert-62k"
+		insertSmall gives "string-insert-1k"
+		hashLarge gives "string-hash-1m"
+		hashCache gives "string-hash-62k"
+		hashSmall gives "string-hash-1k"
+		cloneLarge gives "string-clone-1m"
+		cloneCache gives "string-clone-62k"
+		cloneSmall gives "string-clone-1k"
+	end 'name'
+end 'nameOf'
+
+// Every row is the same number of operations: a table of fewer entries is passed over again until it is.
+public function baseIterationsOf(workload Workload) returns Count
+	return operations
+end 'baseIterationsOf'
+
+public function bytesOf(workload Workload) returns Count
+	return 0
+end 'bytesOf'
+
+function sizeOf(workload Workload) returns Count
+	return match workload 'size'
+		lookupLarge or
+		insertLarge or
+		hashLarge or
+		cloneLarge gives largeSize
+		lookupCache or
+		insertCache or
+		hashCache or
+		cloneCache gives cacheSize
+		lookupSmall or
+		insertSmall or
+		hashSmall or
+		cloneSmall gives smallSize
+	end 'size'
+end 'sizeOf'
+
+function keyStrings(count Count) returns StringArray
+	var keys = StringArray.create(0)
+	for i in 0 upto count 'eachKey'
+		keys.push("{keyPrefix}{i}")
+	end 'eachKey'
+	return keys
+end 'keyStrings'
+
+function insertedKeys(keys StringArray) returns StringCounts
+	var map = newStringCounts(keys.count())
+	for (iter, key) in keys.enumerated() 'eachKey'
+		map.upsert(key.clone(), value: iter as Count)
+	end 'eachKey'
+	return map
+end 'insertedKeys'
+
+// lastValue is the map's second call site of `get`, as `bench/hash` has one beside its lookup loop: how many sites a generic
+// method has decides whether the inliner splices it.
+function lastValue(map StringCounts, keys StringArray) returns Count
+	let last = try keys.get(keys.count() - 1) otherwise panic("maparms: the keys are never empty")
+	return try map.get(last) otherwise panic("maparms: the last key was inserted")
+end 'lastValue'
+
+public type Fixtures
+	let largeKeys as StringArray
+	let cacheKeys as StringArray
+	let smallKeys as StringArray
+	let large as StringCounts
+	let cache as StringCounts
+	let small as StringCounts
+
+	public static function create(settings Settings) returns Fixtures
+		let largeKeys = keyStrings(largeSize)
+		let cacheKeys = keyStrings(cacheSize)
+		let smallKeys = keyStrings(smallSize)
+		let large = insertedKeys(largeKeys)
+		let cache = insertedKeys(cacheKeys)
+		let small = insertedKeys(smallKeys)
+		return Self{largeKeys: largeKeys, cacheKeys: cacheKeys, smallKeys: smallKeys, large: large, cache: cache, small: small}
+	end 'create'
+
+	function keysOf(workload Workload) returns borrowed StringArray
+		let size = sizeOf(workload)
+		if size == largeSize then return largeKeys
+		if size == cacheSize then return cacheKeys
+		return smallKeys
+	end 'keysOf'
+
+	function mapOf(workload Workload) returns borrowed StringCounts
+		let size = sizeOf(workload)
+		if size == largeSize then return large
+		if size == cacheSize then return cache
+		return small
+	end 'mapOf'
+end 'Fixtures'
+
+// An insert row's outcome holds the last map it made, so that the map is released after the clock is read.
+public union Outcome
+	plain(value Count)
+	keyed(value Count, table StringCounts)
+
+	public function answer() returns Count
+		return match self 'which'
+			plain(value) gives value
+			keyed(value, _) gives value
+		end 'which'
+	end 'answer'
+end 'Outcome'
+
+function passesOf(keys StringArray, iterations Count) returns Count
+	let passes = try iterations / keys.count() otherwise panic("maparms: the keys are never empty")
+	if (try passes * keys.count() otherwise panic("out of range")) != iterations then panic("maparms: a row of {iterations} operations over {keys.count()} keys")
+	return passes
+end 'passesOf'
+
+function lookUpKeys(map StringCounts, keys StringArray, iterations Count) returns Outcome
+	var sum = 0 as Count
+	for _ in 0 upto passesOf(keys, iterations: iterations) 'eachPass'
+		for key in keys 'eachKey'
+			sum = try sum + (try map.get(key) otherwise panic("maparms: every key was inserted")) otherwise panic("out of range")
+		end 'eachKey'
+	end 'eachPass'
+	return Outcome.plain(sum)
+end 'lookUpKeys'
+
+function insertKeys(keys StringArray, iterations Count) returns Outcome
+	var value = 0 as Count
+	var held = newStringCounts(0)
+	for _ in 0 upto passesOf(keys, iterations: iterations) 'eachPass'
+		held = insertedKeys(keys)
+		value = try value + held.count() + lastValue(held, keys: keys) otherwise panic("out of range")
+	end 'eachPass'
+	return Outcome.keyed(value, table: held)
+end 'insertKeys'
+
+// hashKeys counts the keys whose hash differs from the one before, which every key's does, so the digest is the same in Go.
+function hashKeys(keys StringArray, iterations Count) returns Outcome
+	var previous = 0 as HashValue
+	var changed = 0 as Count
+	for _ in 0 upto passesOf(keys, iterations: iterations) 'eachPass'
+		for key in keys 'eachKey'
+			let hash = key.hash()
+			if hash != previous then changed = try changed + 1 otherwise panic("out of range")
+			previous = hash
+		end 'eachKey'
+	end 'eachPass'
+	return Outcome.plain(changed)
+end 'hashKeys'
+
+// cloneKeys copies each key as an insert row must (a borrowed element cannot be moved into the map, E3900) and holds the
+// copies until the pass ends, as an insert row's map does. Go has no such row: its map stores the caller's string.
+function cloneKeys(keys StringArray, iterations Count) returns Outcome
+	var copies = 0 as Count
+	for _ in 0 upto passesOf(keys, iterations: iterations) 'eachPass'
+		var held = StringArray.create(0)
+		for key in keys 'eachKey'
+			held.push(key.clone())
+		end 'eachKey'
+		copies = try copies + held.count() otherwise panic("out of range")
+	end 'eachPass'
+	return Outcome.plain(copies)
+end 'cloneKeys'
+
+public function runOnce(workload Workload, mutates f Fixtures, iterations Count) returns Outcome
+	return match workload 'byWorkload'
+		lookupLarge or
+		lookupCache or
+		lookupSmall gives lookUpKeys(f.mapOf(workload), keys: f.keysOf(workload), iterations: iterations)
+		insertLarge or
+		insertCache or
+		insertSmall gives insertKeys(f.keysOf(workload), iterations: iterations)
+		hashLarge or
+		hashCache or
+		hashSmall gives hashKeys(f.keysOf(workload), iterations: iterations)
+		cloneLarge or
+		cloneCache or
+		cloneSmall gives cloneKeys(f.keysOf(workload), iterations: iterations)
+	end 'byWorkload'
+end 'runOnce'
