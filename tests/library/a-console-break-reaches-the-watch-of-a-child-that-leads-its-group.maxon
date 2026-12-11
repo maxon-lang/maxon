@@ -39,7 +39,8 @@ let hideWindow = 1
 let newProcessGroup = 2
 
 // The exit code of a process that a console's control event ended (STATUS_CONTROL_C_EXIT), what the grandchild that lives exits
-// with, what a child exits with where a step failed, how long a child may take, and the most of a line a child reads.
+// with, what a grandchild exits with where a step failed, how long a grandchild and a middle child may take, and the most of a
+// line a child reads.
 let controlCExit = 3221225786 as FullRangeInt
 
 let lived = 7 as FullRangeInt
@@ -49,6 +50,23 @@ let failedStep = 3 as ExitCode
 let livedCode = 7 as ExitCode
 
 let aliveLimitMillis = 5000 as Count
+
+let middleLimitMillis = 20000 as Count
+
+// What a middle child exits with where one of its steps failed, each apart from 0, livedCode and failedStep.
+let spawnFailed = 11 as ExitCode
+
+let noReadyLine = 12 as ExitCode
+
+let noProcessId = 13 as ExitCode
+
+let openFailed = 14 as ExitCode
+
+let breakRefused = 15 as ExitCode
+
+let grandchildFailed = 16 as ExitCode
+
+let waitFailed = 17 as ExitCode
 
 let readMost = 64 as Count
 
@@ -124,33 +142,46 @@ function grandchild(mode String) returns ExitCode
 end 'grandchild'
 
 // middle is the child with a console of its own: it starts a grandchild of a mode that leads a group of its own, waits for its line,
-// opens it by its id, sends its group the break and exits with the grandchild's exit code, or failedStep where a step failed.
+// opens it by its id, sends its group the break and exits with 0 where the break ended the grandchild, livedCode where it took
+// the break and lived, and else with the code of the step that failed, which the parent prints.
 function middle(mode String) returns ExitCode
 	let handle = spawnWith(wordsOf("grandchild", second: mode), flags: newProcessGroup)
-	if handle == -1 then return failedStep
-	if __Builtins.subprocessReadAvailable(handle, streamOutput, outputMost).length() == 0 then return failedStep
-	let id = try __Builtins.subprocessGetPid(handle) as Count otherwise return failedStep
+	if handle == -1 then return spawnFailed
+	if __Builtins.subprocessReadAvailable(handle, streamOutput, outputMost).length() == 0 then return noReadyLine
+	let id = try __Builtins.subprocessGetPid(handle) as Count otherwise return noProcessId
 	let word = __Builtins.processOpen(id, 0, 0)
-	if word < 0 then return failedStep
+	if word < 0 then return openFailed
 	let sent = __Builtins.processConsoleBreak(word)
 	__Builtins.processClose(word)
-	if sent != 0 then return failedStep
+	if sent != 0 then return breakRefused
 	let code = __Builtins.subprocessWaitExit(handle, aliveLimitMillis)
 	__Builtins.subprocessReleaseHandle(handle)
 	if code == lived then return livedCode
 	if code == controlCExit then return 0
-	return failedStep
+	if code == failedStep as FullRangeInt then return grandchildFailed
+	return waitFailed
 end 'middle'
 
-// broken runs a middle child of a mode with a hidden window, and gives its exit code.
+// broken runs a middle child of a mode with a hidden window, and gives its exit code. The middle waits for its grandchild for up
+// to aliveLimitMillis itself, so its own wait here is longer: a slow grandchild is then the middle's code, not this wait's.
+// The middle leads a group of its own as well. A break reaches every process of the console whose group number is the one it
+// names, and a process that leads no group inherits its parent's number, which may name a leader that has exited and whose id
+// the system gives the grandchild: the break would then end the middle too. The middle's own id is never a grandchild's.
 function broken(mode String) returns FullRangeInt
-	let handle = spawnWith(wordsOf("middle", second: mode), flags: hideWindow)
+	let handle = spawnWith(wordsOf("middle", second: mode), flags: hideWindow or newProcessGroup)
 	if handle == -1 then return -1
 	__Builtins.subprocessCloseStdin(handle)
-	let code = __Builtins.subprocessWaitExit(handle, aliveLimitMillis)
+	let code = __Builtins.subprocessWaitExit(handle, middleLimitMillis)
 	__Builtins.subprocessReleaseHandle(handle)
 	return code
 end 'broken'
+
+// report prints whether a mode's middle exited with the code it should, and the code it did exit with where it did not.
+function report(claim String, mode String, wanted FullRangeInt)
+	let code = broken(mode)
+	print("{claim}: {code == wanted}\n")
+	if code != wanted then print("  the middle child of {mode} exited with {code}\n")
+end 'report'
 
 function main() returns ExitCode
 	let words = CommandLine.args()
@@ -161,8 +192,8 @@ function main() returns ExitCode
 		return grandchild(mode)
 	end 'child'
 	print("a next with a deadline and nothing pending gives 0, and a take nothing: {idle()}\n")
-	print("a grandchild that watches the interrupt takes the break and lives: {broken("watching") == lived}\n")
-	print("a grandchild that watches nothing dies by the break: {broken("plain") == 0}\n")
-	print("a grandchild whose watch was cancelled dies by the break: {broken("cancelled") == 0}\n")
+	report("a grandchild that watches the interrupt takes the break and lives", mode: "watching", wanted: lived)
+	report("a grandchild that watches nothing dies by the break", mode: "plain", wanted: 0)
+	report("a grandchild whose watch was cancelled dies by the break", mode: "cancelled", wanted: 0)
 	return 0
 end 'main'

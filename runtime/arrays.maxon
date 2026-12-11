@@ -4,8 +4,8 @@
 // elements of an array are words that the caller owns once they are moved out; the routines only ever move bytes, and
 // never free an element.
 //
-// A box made for a count it is told (arrayNewWith), or by a copy, whose elements take at most arrayInlineBytes, holds them
-// itself: one allocation, its buffer the address right after its words (heldInBox), as maxon's managed memory co-allocates
+// A box made for a count it is told (arrayRoom: arrayNewWith, a copy), whose elements take at most arrayInlineBytes, holds
+// them itself: one allocation, its buffer the address right after its words (heldInBox), as maxon's managed memory co-allocates
 // a small buffer. Such a buffer is never freed, nor grown or handed to the heap as a block: when the array outgrows it,
 // its elements move to a buffer of the heap's and the bytes stay in the box unused. The box of an array made empty is
 // alone, and its first push gives it a buffer of the heap's.
@@ -15,25 +15,35 @@ function arrayNew() returns Count
 	return alloc(arrayHeaderBytes)
 end 'arrayNew'
 
-// arrayNewWith is a new empty array with room for count elements of elementBytes bytes each: one allocation of the box and
-// the room where the room is at most arrayInlineBytes, and else a box and a buffer of the heap's, as a reserve gives.
+// arrayNewWith is a new empty array with room for count elements of elementBytes bytes each (arrayRoom).
 function arrayNewWith(count Count, elementBytes Count) returns Count
-	let bytes = collectionBytes(count, elementBytes: elementBytes)
-	if bytes == 0 then return alloc(arrayHeaderBytes)
-	if bytes > arrayInlineBytes 'apart'
-		let box = alloc(arrayHeaderBytes)
-		collectionMove(box, capacity: count, elementBytes: elementBytes)
-		return box
-	end 'apart'
-	// The room past the length is written before it is read (grownBox), so only the box's words are written here.
-	let box = allocUnzeroed(__Raw.wrappingAdd(arrayHeaderBytes, right: bytes))
+	let box = arrayRoom(count, elementBytes: elementBytes)
 	__Raw.storeWord(box, offset: arrayLengthOffset, value: 0)
-	__Raw.storeWord(box, offset: arrayCapacityOffset, value: count)
-	__Raw.storeWord(box, offset: arrayDataOffset, value: __Raw.wrappingAdd(box, right: arrayHeaderBytes))
 	return box
 end 'arrayNewWith'
 
-// heldInBox is whether buffer is the room of the box itself, which arrayNewWith or a copy made with it.
+// arrayRoom is a new array whose length and capacity are both length elements of elementBytes bytes each, for a caller
+// that writes every element before anything reads it: a copy, or a fill. Its room is not zeroed: one allocation of the box
+// and the room where the room is at most arrayInlineBytes, and else a box and a buffer of the heap's; a box alone for none.
+function arrayRoom(length Count, elementBytes Count) returns Count
+	let bytes = collectionBytes(length, elementBytes: elementBytes)
+	if bytes == 0 then return alloc(arrayHeaderBytes)
+	var box = noBox
+	var buffer = noBox
+	if bytes > arrayInlineBytes 'apart'
+		box = alloc(arrayHeaderBytes)
+		buffer = allocUnzeroed(bytes)
+	end 'apart' else 'held'
+		box = allocUnzeroed(__Raw.wrappingAdd(arrayHeaderBytes, right: bytes))
+		buffer = __Raw.wrappingAdd(box, right: arrayHeaderBytes)
+	end 'held'
+	__Raw.storeWord(box, offset: arrayLengthOffset, value: length)
+	__Raw.storeWord(box, offset: arrayCapacityOffset, value: length)
+	__Raw.storeWord(box, offset: arrayDataOffset, value: buffer)
+	return box
+end 'arrayRoom'
+
+// heldInBox is whether buffer is the room of the box itself, which arrayRoom made.
 function heldInBox(box Count, buffer Count) returns bool
 	return buffer == __Raw.wrappingAdd(box, right: arrayHeaderBytes)
 end 'heldInBox'

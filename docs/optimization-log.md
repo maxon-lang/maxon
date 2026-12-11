@@ -3221,3 +3221,22 @@ All six rows are below A, and both relative rows below the hand-written comparis
 - **Build with the cache off (`--full`):** 5028.6 ms against 5002.9 ms (1.0051, pairs 0.9044 to 1.0736).
 
 The ranges overlap. Cachegrind counts the compiler that T3 makes and the one this change makes, each building this tree's `maxon-bin/`, at 106.92 G and 107.07 G instructions (+0.13%). The IR of the compiler each version makes of `maxon-bin/` holds 15,754 bounds tests (`origin/main`) against 16,590 (T1 to T4): T3's copies of loops with checks carry the checks that no fact removes, each copy running once what the loop ran per trip. On this tree, T3's compiler leaves 16,607 bounds tests and 73,352 comparisons, and this change's 16,590 and 73,336.
+
+### Result — 2026-12-11, every array and String copy takes unzeroed storage from one runtime constructor (#609)
+
+A copy writes every byte of what it copies, so zeroing its storage first was paid twice. `copyArray` and `copyPlain` (the backend's copy routines) now call `arrayRoom` (`rt.array.room`), the one body behind `arrayNewWith`: a box and its room in one unzeroed allocation up to `arrayInlineBytes` (232 bytes), a zeroed box and an unzeroed room above it, a box alone for no elements. `copyString` and `__Raw.stringRoom` take `rt.allocUnzeroed`. `copyPlain` copies the bytes in one copy, as it did; `copyArray` keeps its per-column stores. `filled`, `toByteArray` and a byte string literal size their array once (`arrayNewWith`), which made them one allocation up to 232 bytes where they were two.
+
+x64-windows, desky, `clone()` of an `Array with Word` of each size and of an `Array with String` of 64 Strings of about 40 bytes; each size copies 256 MiB in all (the Strings 200,000 times). 21 rounds, the three executables interleaved in each round (A, B, then A again as the control); the median of each column, nanoseconds per `clone()`:
+
+| case | A (`origin/main`) | A again | B (this change) | B/A | A/A |
+|---|---:|---:|---:|---:|---:|
+| 16 B | 14.5 | 14.5 | 14.1 | 0.976 | 1.002 |
+| 232 B | 24.1 | 24.3 | 18.2 | 0.754 | 1.007 |
+| 4 KiB | 170.5 | 171.5 | 61.2 | 0.359 | 1.006 |
+| 64 KiB | 3,304.2 | 3,294.1 | 945.8 | 0.286 | 0.997 |
+| 1 MiB | 79,475.0 | 79,631.6 | 37,827.0 | 0.476 | 1.002 |
+| 64 Strings | 1,343.4 | 1,341.9 | 1,205.9 | 0.898 | 0.999 |
+
+A 4 KiB or 64 KiB copy runs at about a third of its cost: the zeroing was a second full pass over storage the copy then wrote. An array of Strings saves less, its per-slot owner counts being most of its cost.
+
+`gate selfab --full --base=origin/main`, 11 runs each, interleaved: 3004.9 ms against 3013.4 ms (B/A 1.0028, pairs 0.9826 to 1.0258), within the noise. The compiler each makes of `maxon-bin/` holds 16,523 bounds tests both.

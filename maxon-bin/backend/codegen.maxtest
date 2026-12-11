@@ -234,14 +234,8 @@ function addRoutineTypes(mutates p ast.Project, pair ast.TypeID) returns Routine
 	named.push(ast.CaseFieldInfo.make("n", ty: stringTy))
 	shapeEntry.cases.push(ast.CaseInfo.make("named", payload: named, hasRaw: false, rawValue: ast.I128.zero()))
 	let shape = allocRootType(p, entry: shapeEntry)
-	var pairArgs = ast.TypeIDList.create(0)
-	pairArgs.push(pair)
-	var shared = ast.lendProject(p)
-	let pairs = ast.instantiateType(shared.types, reads: p.types, origin: p.builtins.arrayOrigin, args: pairArgs)
-	var byteArgs = ast.TypeIDList.create(0)
-	byteArgs.push(p.builtins.byteTy)
-	let bytes = ast.instantiateType(shared.types, reads: p.types, origin: p.builtins.arrayOrigin, args: byteArgs)
-	ast.giveBack(p, ms: shared)
+	let pairs = arrayType(p, element: pair)
+	let bytes = arrayType(p, element: p.builtins.byteTy)
 	return RoutineTypes.make(plain, shape: shape, pairs: pairs, bytes: bytes, text: stringTy)
 end 'addRoutineTypes'
 
@@ -713,3 +707,49 @@ test 'equal vector constants share one piece on a vector boundary'
 		panic("the vector constants are not two read-only pieces on a vector boundary beside the word")
 	end 'pieces'
 end 'equal vector constants share one piece on a vector boundary'
+
+// arrayType is the array of element, instantiated in p.
+function arrayType(mutates p ast.Project, element ast.TypeID) returns ast.TypeID
+	var args = ast.TypeIDList.create(0)
+	args.push(element)
+	var shared = ast.lendProject(p)
+	let ty = ast.instantiateType(shared.types, reads: p.types, origin: p.builtins.arrayOrigin, args: args)
+	ast.giveBack(p, ms: shared)
+	return ty
+end 'arrayType'
+
+// copyRoutineOf is a unit of the copy routine of ty alone.
+function copyRoutineOf(mutates p ast.Project, ty ast.TypeID) returns CodeUnit
+	var ms = ast.lendProject(p)
+	var u = CodeUnit.new()
+	emitRoutine(u, a: p.target.arch, p: p, ms: ms, routine: TypeRoutine.make(RoutineKind.copyRoutine, ty: ty, symbol: "copy"))
+	ast.giveBack(p, ms: ms)
+	return u
+end 'copyRoutineOf'
+
+// callsSymbol is whether the code of u calls symbol.
+function callsSymbol(u CodeUnit, symbol String) returns bool
+	for i in 0 upto u.asm.symbolFixups.count() 'fixups'
+		if u.asm.symbolFixups.get(i).symbol == symbol then return true
+	end 'fixups'
+	return false
+end 'callsSymbol'
+
+// requireStorage panics unless the copy routine of ty, called name, takes its storage from the entry wanted and never
+// from rt.alloc.
+function requireStorage(mutates p ast.Project, ty ast.TypeID, name String, wanted ir.Rt)
+	let u = copyRoutineOf(p, ty: ty)
+	if not callsSymbol(u, symbol: ir.rtSymbol(wanted)) then panic("the copy of {name} does not call {ir.rtSymbol(wanted)}")
+	if callsSymbol(u, symbol: ir.rtSymbol(ir.Rt.rtAlloc)) then panic("the copy of {name} allocates with rt.alloc")
+end 'requireStorage'
+
+// An array's copy takes its box and its room from the runtime's array room, whose one body decides between a room in the box
+// and a buffer of its own, and a String's copy takes its room unzeroed: each writes every byte of what it is given.
+test 'a copy routine takes its storage unzeroed from the runtime'
+	var p = ir.irProject()
+	let words = arrayType(p, element: p.builtins.countTy)
+	let texts = arrayType(p, element: p.builtins.stringTy)
+	requireStorage(p, ty: words, name: "Array with Count", wanted: ir.Rt.rtArrayRoom)
+	requireStorage(p, ty: texts, name: "Array with String", wanted: ir.Rt.rtArrayRoom)
+	requireStorage(p, ty: p.builtins.stringTy, name: "String", wanted: ir.Rt.rtAllocUnzeroed)
+end 'a copy routine takes its storage unzeroed from the runtime'

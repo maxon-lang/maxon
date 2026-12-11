@@ -1,0 +1,159 @@
+// A copy writes every byte of the storage it takes, which the heap does not zero: the slot of a dropped value is handed back,
+// as it was, to the next box of its size, so a copy that skipped a byte would show what was there before. soil fills a slot
+// of every size of a box with all-ones words and drops it, and each copy after it is checked whole: plain arrays whose room
+// their box holds (232 bytes), a buffer of their own (4 KiB) and a large one (16 KiB); an array of Strings, slots of Strings
+// and of boxes with empty slots, which a copy keeps empty; a Map; and a String's copy and a join, whose rooms are a String's.
+// native-only
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+// Index is a count of words or slots of a case.
+typealias Index = int(0 to 4096)
+
+typealias Kept = Array with Ints
+
+typealias Texts = Array with String
+
+typealias TextSlots = Slots with String
+
+typealias TokenSlots = Slots with Token
+
+typealias Names = Map with (String, String)
+
+// largestSoiledWords is the most words of an array soil makes: past the largest small box, so each of a large box's runs
+// up to it is dirty too.
+let largestSoiledWords = 2100 as Count
+
+// Token holds a String of its own, so a slot holds it as a box, which an empty slot holds as 0.
+type Token
+	export var id as Index
+	export var name as String
+
+	static function make(id Index) returns Self
+		return Self{id: id, name: long(id as Count)}
+	end 'make'
+end 'Token'
+
+// soil makes an array of all-ones words of every count up to largestSoiledWords and drops it at once, so the slot it took
+// is the next of its size the heap gives. An array kept in a list stays on the heap, where one that only its function names
+// may be an area of the frame.
+function soil()
+	var kept = Kept.create(1, zeroed: false)
+	for words in 1 upto largestSoiledWords 'each'
+		kept.push(Ints.filled(words, value: -1))
+		_ = kept.pop()
+	end 'each'
+end 'soil'
+
+// wordOf is the word an array that counted makes holds at index i.
+function wordOf(i Index) returns Int
+	return (i * 3 + 1) as Int
+end 'wordOf'
+
+function counted(count Index) returns Ints
+	var ints = Ints.create(0)
+	for i in 0 upto count 'each'
+		ints.push(wordOf(i))
+	end 'each'
+	return ints
+end 'counted'
+
+// plainCopy is whether the copy of an array of count words, made after soil, holds exactly its source's words.
+function plainCopy(count Index) returns bool
+	let source = counted(count)
+	soil()
+	let copy = source.clone()
+	if copy.count() != count as Count then return false
+	for i in 0 upto count 'each'
+		if (try copy.get(i as ElementIndex) otherwise -1) != wordOf(i) then return false
+	end 'each'
+	return true
+end 'plainCopy'
+
+// long is a String of its own bytes, too long to be held in a String's words.
+function long(n Count) returns String
+	return "a String of its own, number {n}"
+end 'long'
+
+function textsCopy() returns bool
+	var texts = Texts.create(0)
+	for i in 0 upto 20 'each'
+		texts.push(long(i) if i mod 3 != 0 else "")
+	end 'each'
+	soil()
+	let copy = texts.clone()
+	for i in 0 upto 20 'each'
+		let want = long(i) if i mod 3 != 0 else ""
+		if (try copy.get(i) otherwise "missing") != want then return false
+	end 'each'
+	return copy.count() == 20
+end 'textsCopy'
+
+function textSlotsCopy() returns bool
+	var slots = TextSlots.create(12)
+	for i in 0 upto 12 'each'
+		if i mod 2 == 1 then try slots.put(i, value: long(i)) otherwise panic("put")
+	end 'each'
+	soil()
+	let copy = slots.clone()
+	for i in 0 upto 12 'each'
+		if copy.isEmpty(i) != (i mod 2 == 0) then return false
+		if i mod 2 == 1 and (try copy.get(i) otherwise "missing") != long(i) then return false
+	end 'each'
+	return true
+end 'textSlotsCopy'
+
+function tokenSlotsCopy() returns bool
+	var slots = TokenSlots.create(24)
+	for i in 0 upto 24 'each'
+		if i mod 3 == 0 then try slots.put(i, value: Token.make(i)) otherwise panic("put")
+	end 'each'
+	soil()
+	let copy = slots.clone()
+	for i in 0 upto 24 'each'
+		if copy.isEmpty(i) != (i mod 3 != 0) then return false
+		if i mod 3 == 0 and (try copy.get(i) otherwise panic("get")).id != i then return false
+	end 'each'
+	return true
+end 'tokenSlotsCopy'
+
+function namesCopy() returns bool
+	var names = Names.create()
+	for i in 0 upto 40 'each'
+		names.upsert("key {i}", value: long(i))
+	end 'each'
+	soil()
+	let copy = names.clone()
+	if copy.count() != 40 then return false
+	for i in 0 upto 40 'each'
+		if (try copy.get("key {i}") otherwise "missing") != long(i) then return false
+	end 'each'
+	return true
+end 'namesCopy'
+
+function stringCopy() returns bool
+	let text = "{long(7)} and then some more of its own bytes"
+	soil()
+	let copy = text.clone()
+	return copy == "a String of its own, number 7 and then some more of its own bytes" and copy.byteLength() == text.byteLength()
+end 'stringCopy'
+
+function joined() returns bool
+	let left = long(1)
+	let right = long(2)
+	soil()
+	let both = "{left}{right}"
+	return both == "a String of its own, number 1a String of its own, number 2"
+end 'joined'
+
+function main() returns ExitCode
+	print("inline {plainCopy(29)}, apart {plainCopy(512)}, large {plainCopy(2048)}\n")
+	print("strings {textsCopy()}, slots of strings {textSlotsCopy()}, slots of boxes {tokenSlotsCopy()}\n")
+	print("map {namesCopy()}, string {stringCopy()}, join {joined()}\n")
+	return 0
+end 'main'
+
+//> inline true, apart true, large true
+//> strings true, slots of strings true, slots of boxes true
+//> map true, string true, join true
