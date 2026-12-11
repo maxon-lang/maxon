@@ -1,14 +1,18 @@
 // A kept connection that no request comes on is closed once ServerConfig.idleTimeoutMs has passed since its last answer, with
-// nothing sent (RFC 9112 §9.5). A request that comes before then is answered, and its wait starts again. The timeout is a
-// tenth of a second here.
+// nothing sent (RFC 9112 §9.5). A request that comes before then is answered, as is one sent while the answer before it was
+// still to be made.
 //
-// The second request must reach the idle wait within the timeout however late either side runs: a client that sleeps
-// between the answer and its next request is late on a loaded machine, and its request then crosses the close and is reset.
-// So the first answer is deferred to Hold, and the client sends the second request before it lets Hold answer: the
-// connection writes the first answer, begins its idle wait and reads the second request in that one message.
+// Nothing here rests on how soon a request sent reaches the server. The requests to be answered go to a server whose idle
+// timeout is a minute, which no step of the client comes near, so each is within its wait by construction: /two is sent
+// while the answer to /one is deferred to Hold, and answered once the client lets Hold answer, and /three once /two's answer
+// has come. The close is on a second server, whose timeout is a tenth of a second, where the client sends nothing after its
+// one answer. A request that lands as an idle timer fires is read before the timer decides, which the library case of a
+// connection's timer that reads what its socket holds before it decides holds without a race.
 // native-only
 //> answered: HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 17\r\n\r\nGET /one HTTP/1.1
-//> within the timeout: HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 17\r\n\r\nGET /two HTTP/1.1
+//> sent while it was held: HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 17\r\n\r\nGET /two HTTP/1.1
+//> within the wait: HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 19\r\n\r\nGET /three HTTP/1.1
+//> on the short timeout: HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 19\r\n\r\nGET /alone HTTP/1.1
 //> then, idle: [closed]
 //> stopped
 function shown(text String) returns String
@@ -232,13 +236,24 @@ function methodName(method HttpMethod) returns String
 	end 'method'
 end 'methodName'
 
-function main() returns ExitCode
+// The idle timeout of the server whose requests are answered, far past any step of the client, and of the one that closes.
+let LongIdleTimeoutMs = 60000
+
+let ShortIdleTimeoutMs = 100
+
+// serving serves Echo on the loopback under `idleTimeoutMs`, and gives the port it is bound to.
+function serving(hold Hold.handle, idleTimeoutMs SocketDeadlineMs, mutates port NetworkPort) returns HttpServing
 	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("a server on the loopback")
-	let port = server.port()
+	port = server.port()
 	var config = ServerConfig.create()
-	config.idleTimeoutMs = 100
+	config.idleTimeoutMs = idleTimeoutMs
+	return server.serve(freeze(Echo.create(hold)), config: config)
+end 'serving'
+
+function main() returns ExitCode
 	let hold = spawn Hold.create()
-	let serving = server.serve(freeze(Echo.create(hold.handle)), config: config)
+	var port = 0 as NetworkPort
+	let waiting = serving(hold.handle, idleTimeoutMs: LongIdleTimeoutMs, port: port)
 	var answers = connected(port)
 	answers.send("GET /one HTTP/1.1\r\nHost: a\r\n\r\n")
 	// /two is sent only once the connection has read /one, or both would come in one read, as a pipelined request.
@@ -246,10 +261,18 @@ function main() returns ExitCode
 	answers.send("GET /two HTTP/1.1\r\nHost: a\r\n\r\n")
 	try hold.release() otherwise panic("a send to a service that runs")
 	print("answered: {answers.next()}\n")
-	print("within the timeout: {answers.next()}\n")
-	print("then, idle: {answers.next()}\n")
+	print("sent while it was held: {answers.next()}\n")
+	answers.send("GET /three HTTP/1.1\r\nHost: a\r\n\r\n")
+	print("within the wait: {answers.next()}\n")
 	answers.close()
-	serving.stop(1000)
+	waiting.stop(1000)
+	let closing = serving(hold.handle, idleTimeoutMs: ShortIdleTimeoutMs, port: port)
+	var alone = connected(port)
+	alone.send("GET /alone HTTP/1.1\r\nHost: a\r\n\r\n")
+	print("on the short timeout: {alone.next()}\n")
+	print("then, idle: {alone.next()}\n")
+	alone.close()
+	closing.stop(1000)
 	hold.handle.shutdown()
 	hold.wait()
 	print("stopped\n")

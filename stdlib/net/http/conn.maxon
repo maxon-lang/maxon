@@ -125,24 +125,29 @@ export service Conn implements services.Ends
 		if self.phase == ConnPhase.closed then self.stop()
 	end 'readable'
 
-	// The timer of the phase has fired: an idle wait, a linger, or a head that never began ends in a close; a request that
-	// began and stalled is answered 408 first, and the connection lingers. The socket is armed in every phase that has a timer,
-	// so what the linger reads now is read without arming it.
+	// The timer of the phase has fired. Its decision is made on what the socket holds now, whichever message came first: the
+	// connection catches up first, and a fire it moved past is spent. Otherwise an idle wait, a linger, or a head that never
+	// began ends in a close; a request that began and stalled is answered 408 first, and the connection lingers. The socket is
+	// armed in every phase that has a timer, so what is read here is read without arming it.
 	export function timedOut(mutates self)
 		// A deferred answer runs on no timer of the connection's: the fire is of the phase before it.
 		if self.phase == ConnPhase.deferred then return
-		// An idle wait past its grace gives the buffer back and goes on for the rest of the wait.
 		if self.phase == ConnPhase.closed 'refused'
 			self.stop()
 			return
 		end 'refused'
+		var me = OwnHandle.held(self.handle)
+		if self.catchUp(me) 'movedOn'
+			if self.phase == ConnPhase.closed then self.stop()
+			return
+		end 'movedOn'
+		// An idle wait past its grace gives the buffer back and goes on for the rest of the wait.
 		if self.phase == ConnPhase.idle and self.idleRestMs > 0 'grace'
 			self.arrived = ByteArray.create(0)
 			self.consumed = 0
 			var wire = self.takeWire()
 			wire.giveBack()
 			self.putWire(wire)
-			var me = OwnHandle.held(self.handle)
 			let rest = self.idleRestMs
 			self.idleRestMs = 0
 			self.arm(rest, me: me)
@@ -154,7 +159,6 @@ export service Conn implements services.Ends
 			self.stop()
 			return
 		end 'quiet'
-		var me = OwnHandle.held(self.handle)
 		self.refuse(StatusCode.requestTimeout, me: me)
 		if self.phase != ConnPhase.closed then self.readRequest(false, me: me)
 		if self.phase == ConnPhase.closed then self.stop()
@@ -164,15 +168,38 @@ export service Conn implements services.Ends
 	export function stopGracefully(mutates self)
 		self.stopping = true
 		// What came before the stop is read first, so a request sent before it is answered.
-		if self.phase != ConnPhase.closed 'reading'
-			var me = OwnHandle.held(self.handle)
-			self.readRequest(false, me: me)
-		end 'reading'
+		var me = OwnHandle.held(self.handle)
+		_ = self.catchUp(me)
 		if self.phase == ConnPhase.idle or (self.phase == ConnPhase.readingHead and self.arrived.count() == self.consumed) 'idle'
 			self.close()
 		end 'idle'
 		if self.phase == ConnPhase.closed then self.stop()
 	end 'stopGracefully'
+
+	// catchUp reads what has come, without arming the socket, does what it allows, and gives whether the connection moved on:
+	// it closed, waits for an answer deferred, or entered a phase, which arms a timer of its own. The phase's timer is held out
+	// of the state meanwhile, so a timer in the state after is the fact that the connection entered one; the phase's is then
+	// ended, and otherwise goes back with the phase's decision still to make.
+	function catchUp(mutates self, mutates me OwnHandle) returns bool
+		let phaseTimer = exchange(self.timer, value: ConnTimer.none)
+		self.readRequest(false, me: me)
+		let entered = match self.timer 'entered'
+			armed(_) gives true
+			none gives false
+		end 'entered'
+		if not entered and self.phase != ConnPhase.closed and self.phase != ConnPhase.deferred 'stayed'
+			let made = exchange(self.timer, value: phaseTimer)
+			match consumes made 'made'
+				armed(other) then panic("Conn.catchUp: a connection that stayed in its phase armed no timer")
+				none then return false
+			end 'made'
+		end 'stayed'
+		match consumes phaseTimer 'ended'
+			armed(spent) then spent.cancel()
+			none then break
+		end 'ended'
+		return true
+	end 'catchUp'
 
 	/// The answer deferred by the request being answered has come from its responder: write it, and go on as after any answer.
 	/// A connection that is not waiting for one has closed, and the answer goes nowhere.
