@@ -2155,8 +2155,10 @@ Interpolating an enum value that has raw values writes the raw value, and an enu
 
 **The number behind an enum value.** A value of an enum whose cases write integers or floats, or none (its cases' indexes),
 is that number in an arithmetic, a bitwise operator and a comparison with a number, as maxon's is: `State.running >= State.idle`,
-`ordering == 0`, `Weight.light + Weight.heavy` (6.5, a float), `-w`, `c and c`, `not c`, and a float-backed value passed where a float is
-expected. `==` and `!=` of two values of one enum compare the cases, as a match does, and two different enums are not
+`ordering == 0`, `Weight.light + Weight.heavy` (6.5, a float), `-w`, `c and c`, `not c`, and wherever a number of its kind is
+expected: an integer-backed value passed, returned or stored where an integer range is expected (that its numbers fit), a
+float-backed one where a float is, and the value an arm of a match or a branch of a conditional gives there, so that an arm
+giving `Kind.ack` and one giving a `Wire` join as a `Wire`. `==` and `!=` of two values of one enum compare the cases, as a match does, and two different enums are not
 compared (`E3005`). A case written out is its raw value as a constant; any other value reads the raw value of its case when
 it runs (`rawReads`, the switch `.rawValue` lowers to).
 

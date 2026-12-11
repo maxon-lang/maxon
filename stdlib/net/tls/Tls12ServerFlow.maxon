@@ -33,7 +33,7 @@ type Tls12ServerChoice
 	var answersPointFormats as bool
 
 	export static function create(suite Tls12CipherSuite, scheme TlsSignatureScheme, group TlsGroupCode, alpn TlsAlpnChoice, hello TlsClientHello, scan TlsExtensionScan) returns Tls12ServerChoice
-		return Self{suite: suite, scheme: scheme, group: group, alpn: alpn.clone(), acknowledgesName: scan.types.contains(TlsExtensionKind.serverName.code()), extendedMasterSecret: scan.types.contains(TlsExtensionKind.extendedMasterSecret.code()), secureRenegotiation: scan.types.contains(TlsExtensionKind.renegotiationInfo.code()) or hello.cipherSuites().contains(tlsRenegotiationScsv), answersPointFormats: scan.types.contains(TlsExtensionKind.ecPointFormats.code())}
+		return Self{suite: suite, scheme: scheme, group: group, alpn: alpn.clone(), acknowledgesName: scan.types.contains(TlsExtensionKind.serverName), extendedMasterSecret: scan.types.contains(TlsExtensionKind.extendedMasterSecret), secureRenegotiation: scan.types.contains(TlsExtensionKind.renegotiationInfo) or hello.cipherSuites().contains(tlsRenegotiationScsv), answersPointFormats: scan.types.contains(TlsExtensionKind.ecPointFormats)}
 	end 'create'
 end 'Tls12ServerChoice'
 
@@ -130,8 +130,8 @@ function tls12Negotiate(config TlsServerConfig, hello TlsClientHello, scan TlsEx
 	end 'fallback'
 	if scan.renegotiated.count() != 0 then throw TlsHandshakeError.handshakeFailure
 	let suite = try tls12ChooseSuite(config, hello: hello)
-	if not scan.types.contains(TlsExtensionKind.supportedGroups.code()) then throw TlsHandshakeError.handshakeFailure
-	if scan.types.contains(TlsExtensionKind.ecPointFormats.code()) and not scan.pointFormats.contains(tlsUncompressedPointFormat) 'pointFormats'
+	if not scan.types.contains(TlsExtensionKind.supportedGroups) then throw TlsHandshakeError.handshakeFailure
+	if scan.types.contains(TlsExtensionKind.ecPointFormats) and not scan.pointFormats.contains(tlsUncompressedPointFormat) 'pointFormats'
 		throw TlsHandshakeError.illegalParameter
 	end 'pointFormats'
 	let group = try config.preferredGroup(scan)
@@ -170,7 +170,7 @@ end 'tls12ServerHello'
 
 function tls12KeyExchange(config TlsServerConfig, entropy TlsServerEntropy, choice Tls12ServerChoice, parameters Tls12Parameters, secret TlsKeySecret) returns Tls12ServerKeyExchange throws TlsHandshakeError
 	let signature = try config.key.sign(choice.scheme, message: try parameters.signedParameters(choice.group, publicKey: secret.publicKey), salt: entropy.pssSalt)
-	return Tls12ServerKeyExchange.create(choice.group, publicKey: secret.publicKey, signatureScheme: choice.scheme.code(), signature: signature)
+	return Tls12ServerKeyExchange.create(choice.group, publicKey: secret.publicKey, signatureScheme: choice.scheme, signature: signature)
 end 'tls12KeyExchange'
 
 function tls12CertificateRequest(config TlsServerConfig) returns TlsHandshakeMessage
@@ -178,6 +178,6 @@ function tls12CertificateRequest(config TlsServerConfig) returns TlsHandshakeMes
 	for authority in config.clientAuthorities 'eachAuthority'
 		authorities.push(authority.clone())
 	end 'eachAuthority'
-	let types = ByteArray from [Tls12CertificateType.rsaSign.code(), Tls12CertificateType.ecdsaSign.code()]
+	let types = ByteArray from [Tls12CertificateType.rsaSign, Tls12CertificateType.ecdsaSign]
 	return TlsHandshakeMessage.tls12CertificateRequest(Tls12CertificateRequest.create(types, signatureSchemes: config.clientSignatureAlgorithms, authorities: authorities))
 end 'tls12CertificateRequest'
