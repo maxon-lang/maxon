@@ -187,8 +187,8 @@ interleaved runs, the codec with `ROUNDS=50000`:
 
 parse-get is 0.61 times Go's: the parser scans the head's bytes once, keeps its fields as ranges of one copy of the head and
 makes a String only of what the handler is handed. parse-post-64k is 0.32 times Go's: the body's 64 KiB are copied once, by
-`Array.slice`; it was 12475 while the body was also made a String (`String.from`, a second copy that also checks the bytes are
-UTF-8, about 9 µs of the 64 KiB), and 126383 before `Array.slice` copied a span of plain data in one copy (`rt.array.appendSpan`).
+`toArray()` of its slice; it was 12475 while the body was also made a String (`String.from`, a second copy that also checks
+the bytes are UTF-8, about 9 µs of the 64 KiB), and 126383 before `Array.slice` copied a span of plain data in one copy (`rt.array.appendSpan`).
 The writes are the converted codec's, 1.4 to 1.5 times Go's; write-64k reads about 4% slower after the parse lanes than alone,
 as the heap they leave lays the 64 KiB strings out differently.
 
@@ -443,10 +443,11 @@ kept; four powers in place of eight would save the same 128 bytes and halve the 
 
 ## slice: copying a span of an array
 
-What `Array.slice` costs a byte, against Go's `make` and `copy` of the same.
+What copying a span out of an array (`slice(a, endIndex: b).toArray()`; a slice alone is a view and copies nothing) costs a
+byte, against Go's `make` and `copy` of the same.
 
-- `bench/slice/slice.maxon <rounds>` slices the whole of a 64 KiB `ByteArray`, and of an `Array with Count` of 8192 elements
-  (64 KiB of words), `rounds` times each, and prints `result <lane> <ns a round> <ps a byte>`.
+- `bench/slice/slice.maxon <rounds>` copies out the whole of a 64 KiB `ByteArray`, and of an `Array with Count` of 8192
+  elements (64 KiB of words), `rounds` times each, and prints `result <lane> <ns a round> <ps a byte>`.
 - `bench/slice/gobench` (Go, `go build` only) makes a new slice of the length and copies the array into it.
 - `bench/slice/run.sh` builds both and runs each; `ROUNDS` sets the rounds (20000 by default).
 
