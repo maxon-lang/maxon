@@ -184,18 +184,18 @@ export union Climb
 	unrooted
 end 'Climb'
 
-// climbOf is the climb of the file document. A project file's climb ends at itself where the disk holds it: one the disk does not
-// hold marks no project, as for `maxon build`.
-export function climbOf(document Document, folders Folders, mutates places project.Places) returns Climb
-	if project.isProjectFilePath(document.path) then return projectFileClimbOf(document.path, places: places)
-	let ceiling = ceilingOf(document.path, folders: folders, places: places)
-	var dir = project.parentDir(document.path)
+// climbOf is the climb of the file at path, read through walk, which the record's service holds for the event (DiskRecords). A
+// project file's climb ends at itself where the disk holds it: one the disk does not hold marks no project, as for `maxon build`.
+export function climbOf(path String, folders Folders, mutates walk project.Walk) returns Climb
+	if project.isProjectFilePath(path) then return projectFileClimbOf(path, walk: walk)
+	let ceiling = ceilingOf(path, folders: folders, places: walk.places)
+	var dir = project.parentDir(path)
 	while true 'climb'
-		if isLibraryTier(dir) then return Climb.tier(dir)
-		let found = project.projectFilesIn(dir)
+		if isLibraryTier(dir, walk: walk) then return Climb.tier(dir)
+		let found = project.projectFilesIn(dir, walk: walk)
 		if found.count() > 0 then return Climb.projectFile(dir, path: found.get(0).clone())
 		let atCeiling = match ceiling 'ceiling'
-			some(top) gives places.samePlace(dir, b: top)
+			some(top) gives walk.places.samePlace(dir, b: top)
 			none gives false
 		end 'ceiling'
 		if atCeiling then break 'climb'
@@ -206,13 +206,53 @@ export function climbOf(document Document, folders Folders, mutates places proje
 	return Climb.unrooted
 end 'climbOf'
 
-function projectFileClimbOf(path String, mutates places project.Places) returns Climb
+function projectFileClimbOf(path String, mutates walk project.Walk) returns Climb
 	let dir = project.parentDir(path)
-	for found in project.projectFilesIn(dir) 'files'
-		if places.samePlace(found, b: path) then return Climb.projectFile(dir, path: path.clone())
+	for found in project.projectFilesIn(dir, walk: walk) 'files'
+		if walk.places.samePlace(found, b: path) then return Climb.projectFile(dir, path: path.clone())
 	end 'files'
 	return Climb.unrooted
 end 'projectFileClimbOf'
+
+// PlacedClimb is the climb of the open document of uri, and whether its own parse is in the library tier (parsedInLibraryTier),
+// as the event that asked for them read them.
+export type PlacedClimb
+	export var uri as String
+	export var climb as Climb
+	export var libraryTier as bool
+
+	export static function make(consumes uri String, consumes climb Climb, libraryTier bool) returns PlacedClimb
+		return PlacedClimb{uri: uri, climb: climb, libraryTier: libraryTier}
+	end 'make'
+end 'PlacedClimb'
+
+export typealias Climbs = Array with PlacedClimb
+
+// placedClimbOf is the placed climb of the open file document of uri at path, read through walk.
+export function placedClimbOf(uri String, path String, folders Folders, mutates walk project.Walk) returns PlacedClimb
+	let climb = climbOf(path, folders: folders, walk: walk)
+	return PlacedClimb.make(uri.clone(), climb: climb, libraryTier: parsedInLibraryTier(path, walk: walk))
+end 'placedClimbOf'
+
+// climbIn is the placed climb of the document of uri among climbs, where they hold it.
+export function climbIn(climbs Climbs, uri String) returns Option with PlacedClimb
+	for placed in climbs 'climbs'
+		if placed.uri == uri then return Option.some(placed.clone())
+	end 'climbs'
+	return Option.none
+end 'climbIn'
+
+// ClimbAsked is an open file document whose climb the session asks the record's service for: its uri and its path.
+export type ClimbAsked
+	export var uri as String
+	export var path as String
+
+	export static function make(consumes uri String, consumes path String) returns ClimbAsked
+		return ClimbAsked{uri: uri, path: path}
+	end 'make'
+end 'ClimbAsked'
+
+export typealias ClimbsAsked = Array with ClimbAsked
 
 // Placement is where a document stands: checked in the project of a root; a project file, checked as a program of its own (the
 // store's check of it, as `maxon check <file>.maxproj` reads it) and in the project it describes, which none is while its
@@ -267,14 +307,14 @@ function heldBy(placed Option with ProjectRoot, root ProjectRoot, mutates places
 	end 'placed'
 end 'heldBy'
 
-// placementOf is the one place that decides where the document stands: a document that is no file is a program of its own; one
-// in a library tier is in the tier's directory; a project file the disk holds is in the project it describes (describedIn),
-// and a document under one is in the project its resolution describes, or in the project file's directory, as `maxon check
-// <directory>` reads it, where the workspace is untrusted or the project file runs no target (runsTargets); any other is a
-// program of its own.
-export function placementOf(document Document, folders Folders, files ProjectFiles, trusted bool, mutates places project.Places) returns Placement
+// placementOf is the one place that decides where the document stands, from its climb: a document that is no file is a program
+// of its own; one in a library tier is in the tier's directory; a project file the disk holds is in the project it describes
+// (describedIn), and a document under one is in the project its resolution describes, or in the project file's directory, as
+// `maxon check <directory>` reads it, where the workspace is untrusted or the project file runs no target (runsTargets); any
+// other is a program of its own.
+export function placementOf(document Document, consumes climb Climb, files ProjectFiles, trusted bool, mutates places project.Places) returns Placement
 	if not document.isFile then return Placement.checked(ProjectRoot.single(document.path.clone()))
-	return match consumes climbOf(document, folders: folders, places: places) 'climb'
+	return match consumes climb 'climb'
 		tier(dir) gives Placement.checked(directoryRootOf(document, dir: dir))
 		projectFile(dir, path) gives placementUnder(document, dir: dir, projectFile: path, files: files, trusted: trusted, places: places)
 		unrooted gives Placement.checked(ProjectRoot.single(document.path.clone()))
@@ -623,11 +663,28 @@ end 'uriOfPath'
 
 // isLibraryTier is whether dir is the runtime's or the standard library's directory of a checkout, which `maxon check` reads
 // whole as the tier, with no project file.
-function isLibraryTier(dir String) returns bool
+function isLibraryTier(dir String, mutates walk project.Walk) returns bool
 	let name = project.lastComponent(dir)
 	if name != project.runtimeDirName and name != project.libraryDirName then return false
-	return project.isCheckoutDirectory(project.parentDir(dir))
+	return project.isCheckoutDirectory(project.parentDir(dir), walk: walk)
 end 'isLibraryTier'
+
+// parsedInLibraryTier is whether the file at path is a file of a checkout's runtime, standard library or compiler, which its
+// project parses in the library tier, where a declaration may take the names reserved for the tier. Unlike the climb, it passes
+// project files and workspace folders.
+function parsedInLibraryTier(path String, mutates walk project.Walk) returns bool
+	var dir = project.parentDir(path)
+	while not isLibraryTier(dir, walk: walk) and not isCompilerTier(dir, walk: walk) 'climb'
+		let above = project.parentDir(dir)
+		if above == dir or above == "" or above == "." then return false
+		dir = above
+	end 'climb'
+	return true
+end 'parsedInLibraryTier'
+
+function isCompilerTier(dir String, mutates walk project.Walk) returns bool
+	return project.lastComponent(dir) == project.compilerDirName and project.isCheckoutDirectory(project.parentDir(dir), walk: walk)
+end 'isCompilerTier'
 
 // ceilingOf is a spelling of the innermost workspace folder that holds path, where one does, which the climb meets by identity.
 function ceilingOf(path String, folders Folders, mutates places project.Places) returns Option with String

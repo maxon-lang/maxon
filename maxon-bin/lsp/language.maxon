@@ -75,10 +75,15 @@ type Asked
 	// checkedPath is the document's path as the check read it, spelled under its project's root.
 	var checkedPath as String
 	var spelling as AnswerSpelling
+	var libraryTier as bool
 
-	static function of(consumes document Document, consumes snapshot frozen with Snapshot, consumes checkedPath String, consumes spelling AnswerSpelling) returns Asked
-		return Asked{document: document, snapshot: snapshot, checkedPath: checkedPath, spelling: spelling}
+	static function of(consumes document Document, consumes snapshot frozen with Snapshot, consumes checkedPath String, consumes spelling AnswerSpelling, libraryTier bool) returns Asked
+		return Asked{document: document, snapshot: snapshot, checkedPath: checkedPath, spelling: spelling, libraryTier: libraryTier}
 	end 'of'
+
+	function blocks() returns Blocks
+		return blocksOf(document, libraryTier: libraryTier)
+	end 'blocks'
 
 	// uriOf is the uri that names the file at path, spelled as the check read it, to the document that asked: its own uri for
 	// its own file, and the file under the asker's spelling of the project's root otherwise.
@@ -106,7 +111,8 @@ extension Session
 		let document = openedAt(at)
 		let checked = spelledUnder(document.path, root: root, places: places)
 		let spelling = AnswerSpelling.of(root, path: document.path, checked: checked)
-		return Asked.of(document, snapshot: snapshot, checkedPath: checked, spelling: spelling)
+		let libraryTier = self.libraryTierAt(at)
+		return Asked.of(document, snapshot: snapshot, checkedPath: checked, spelling: spelling, libraryTier: libraryTier)
 	end 'askedAt'
 
 	// opened is the open document the request names, as it stands, for a request its text answers without a check.
@@ -116,6 +122,11 @@ extension Session
 			none gives Option.none
 		end 'open'
 	end 'opened'
+
+	function blocksAt(mutates self, at Count) returns Blocks
+		let libraryTier = self.libraryTierAt(at)
+		return blocksOf(openedAt(at), libraryTier: libraryTier)
+	end 'blocksAt'
 
 	// openedAt is the open document a request found at the index.
 	function openedAt(at Count) returns Document
@@ -148,15 +159,15 @@ end 'answerDocumentList'
 
 function pushDocumentList(mutates session Session, at Count, list DocumentList, mutates into JsonNodeIdArray, mutates doc JsonDoc)
 	match list 'list'
-		symbols then pushSymbols(session.openedAt(at), into: into, doc: doc)
-		foldingRanges then pushFoldingRanges(session.openedAt(at), into: into, doc: doc)
+		symbols then pushSymbols(session.openedAt(at), blocks: session.blocksAt(at), into: into, doc: doc)
+		foldingRanges then pushFoldingRanges(session.openedAt(at), blocks: session.blocksAt(at), into: into, doc: doc)
 		codeActions(start, finish) then pushActions(session, at: at, start: start, finish: finish, into: into, doc: doc)
 	end 'list'
 end 'pushDocumentList'
 
-function pushSymbols(document Document, mutates into JsonNodeIdArray, mutates doc JsonDoc)
+function pushSymbols(document Document, blocks Blocks, mutates into JsonNodeIdArray, mutates doc JsonDoc)
 	let lines = document.lines()
-	for block in blocksOf(document) 'blocks'
+	for block in blocks 'blocks'
 		if not block.topLevel or block.kind == BlockKind.labelled then continue 'blocks'
 		match block.closer 'closer'
 			some(at) then into.push(symbolNode(block, closer: at, lines: lines, doc: doc))
@@ -196,9 +207,9 @@ function answerFoldingRange(mutates session Session, call jsonrpc.Call) returns 
 	return answerDocumentList(session, call: call, list: DocumentList.foldingRanges)
 end 'answerFoldingRange'
 
-function pushFoldingRanges(document Document, mutates into JsonNodeIdArray, mutates doc JsonDoc)
+function pushFoldingRanges(document Document, blocks Blocks, mutates into JsonNodeIdArray, mutates doc JsonDoc)
 	let lines = document.lines()
-	for block in blocksOf(document) 'blocks'
+	for block in blocks 'blocks'
 		let startLine = lines.lineOf(block.opener)
 		let endLine = match block.closer 'closer'
 			some(at) gives lines.lineOf(at)
@@ -215,16 +226,16 @@ end 'pushFoldingRanges'
 // The name that opens a block and the name inside its end label are edited together.
 function answerLinkedEditingRange(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
 	let position = try positionOf(call) otherwise return jsonrpc.Reply.invalidParams(call)
-	match consumes session.opened(call) 'opened'
-		some(document) then return linkedRangesAt(document, position: position)
+	match session.requestedDocument(call) 'open'
+		some(at) then return linkedRangesAt(session.openedAt(at), blocks: session.blocksAt(at), position: position)
 		none then return jsonrpc.Reply.nothing()
-	end 'opened'
+	end 'open'
 end 'answerLinkedEditingRange'
 
-function linkedRangesAt(document Document, position TextPosition) returns jsonrpc.Reply
+function linkedRangesAt(document Document, blocks Blocks, position TextPosition) returns jsonrpc.Reply
 	let lines = document.lines()
 	let at = lines.byteOf(position)
-	for block in blocksOf(document) 'blocks'
+	for block in blocks 'blocks'
 		if block.isNamedAt(at) then return linkedPair(block, lines: lines)
 	end 'blocks'
 	return jsonrpc.Reply.nothing()

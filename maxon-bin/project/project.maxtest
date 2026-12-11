@@ -114,16 +114,43 @@ end 'a path that names no file or directory is refused as a source that cannot b
 test 'a file of tests that cannot be read is refused as a source that cannot be read'
 	var errs = diag.ErrorList.create(0)
 	let missing = joinPath("maxon-bin/project", name: "no-such-tests.maxtest")
-	if testFileProject(missing, root: "maxon-bin/project", errs: errs).isSome() then panic("testFileProject of a missing file of tests returned a project")
+	var walk = Walk.new()
+	if testFileProject(missing, root: "maxon-bin/project", walk: walk, errs: errs).isSome() then panic("testFileProject of a missing file of tests returned a project")
 	requireUnreadable(errs, name: "no-such-tests.maxtest")
 end 'a file of tests that cannot be read is refused as a source that cannot be read'
+
+// listingsOfTestFileProject are the listings that walk's view made for the project of the file of tests testFile in the project
+// at root.
+function listingsOfTestFileProject(testFile FilePath, root FilePath, mutates walk Walk) returns Count
+	var errs = diag.ErrorList.create(0)
+	let found = testFileProject(testFile.toString(), root: root.toString(), walk: walk, errs: errs)
+	if not found.isSome() or errs.count() > 0 then panic("the project of {testFile} could not be read: {errs.count()} errors")
+	return walk.view.reads.listings
+end 'listingsOfTestFileProject'
+
+test 'the project of a file of tests is listed through the walk it is given, and a record that holds it lists nothing again'
+	let root = linkScratch("test-file-project")
+	moduleMade(root.join("top"), name: "Top")
+	moduleMade(root.join("below"), name: "Below")
+	let testFile = root.join("top").join("top.maxtest")
+	writtenFile(testFile, text: "test 'top'\n\tExpect.equal(top(), expected: 1)\nend 'top'\n")
+	var first = walkOver(DiskRecord.new(), moment: settledMoment())
+	let firstListings = listingsOfTestFileProject(testFile, root: root, walk: first)
+	let learned = first.view.learning()
+	var second = walkOver(learned, moment: settledMoment())
+	let secondListings = listingsOfTestFileProject(testFile, root: root, walk: second)
+	_ = Directory.removeTree(root)
+	if firstListings == 0 then panic("the project of a file of tests was listed outside the walk it was given")
+	if secondListings != 0 then panic("a walk over a record that holds the project of a file of tests listed it {secondListings} times again")
+end 'the project of a file of tests is listed through the walk it is given, and a record that holds it lists nothing again'
 
 test 'a source file of a module that cannot be read when the module is parsed is refused as a source that cannot be read'
 	var files = SourceFileList.create(0)
 	files.push(SourceFile.make(joinPath("<project>", name: "gone.maxon"), text: "function main() returns ExitCode\n\treturn 0\nend 'main'\n"))
 	var errs = diag.ErrorList.create(0)
 	var p = ast.Project.new("<project>", home: ast.Home.none())
-	if not discoverFilesInto(p, rootPath: "<project>", files: SourceFiles.whole(files), errs: errs) then panic("the project held in memory has no root module")
+	var walk = Walk.new()
+	if not discoverFilesInto(p, rootPath: "<project>", files: SourceFiles.whole(files), walk: walk, errs: errs) then panic("the project held in memory has no root module")
 	parseModules(p, first: 0, memory: SourceFiles.whole(SourceFileList.create(0)), errs: errs)
 	requireUnreadable(errs, name: "gone.maxon")
 end 'a source file of a module that cannot be read when the module is parsed is refused as a source that cannot be read'
@@ -156,7 +183,8 @@ function requireModulesFound(root String, app String, util String)
 	files.push(SourceFile.make(util.clone(), text: "export function zero() returns ExitCode\n\treturn 0\nend 'zero'\n"))
 	var errs = diag.ErrorList.create(0)
 	var p = ast.Project.new(root.clone(), home: ast.Home.none())
-	if not discoverFilesInto(p, rootPath: root, files: SourceFiles.whole(files), errs: errs) then panic("the project at {root} has no root module")
+	var walk = Walk.new()
+	if not discoverFilesInto(p, rootPath: root, files: SourceFiles.whole(files), walk: walk, errs: errs) then panic("the project at {root} has no root module")
 	var found = ast.StringList.create(0)
 	for m in 0 upto p.modules.count() 'modules'
 		found.push(p.modules.get(m).path.clone())
@@ -318,7 +346,8 @@ function discoveredLinked(scratch String, beside Array with String, gone Array w
 	let base = linkedProject(scratch, beside: beside, gone: gone, links: links)
 	let root = base.join(projectDirName)
 	var p = ast.Project.new(root.toString(), home: ast.Home.none())
-	_ = discoverFilesInto(p, rootPath: root.toString(), files: SourceFiles.disk(), errs: errs)
+	var walk = Walk.new()
+	_ = discoverFilesInto(p, rootPath: root.toString(), files: SourceFiles.disk(), walk: walk, errs: errs)
 	linksRemoved(base, links: links)
 	return p
 end 'discoveredLinked'
@@ -482,7 +511,8 @@ test 'the search for a project file reads only the entries named as project file
 	let root = base.join(projectDirName)
 	let projectFile = root.join("app{projectFileExtension}")
 	try File.writeText(projectFile, content: "") otherwise panic("{projectFile} cannot be written")
-	let found = projectFilesIn(root.toString())
+	var walk = Walk.new()
+	let found = projectFilesIn(root.toString(), walk: walk)
 	linksRemoved(base, links: links)
 	if found.count() != 1 or found.get(0) != projectFile.toString() then panic("the project file {projectFile} beside a dangling link was not found: [{found.joined(separator: ", ")}]")
 end 'the search for a project file reads only the entries named as project files: a link whose directory is gone hides none'

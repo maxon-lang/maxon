@@ -144,15 +144,24 @@ function admitted(entries Entries, names EntryNames) returns Entries
 	return kept
 end 'admitted'
 
-// DirectoryReading is a directory as a view read it: its stamp and its entries.
+// DirectoryReading is a directory as a view read it: its stamp, which of its entries the listing read, and those entries.
 export type DirectoryReading
 	var stamp as DiskStamp
+	var names as EntryNames
 	var entries as Entries
 
-	static function make(consumes stamp DiskStamp, consumes entries Entries) returns DirectoryReading
-		return DirectoryReading{stamp: stamp, entries: entries}
+	static function make(consumes stamp DiskStamp, consumes names EntryNames, consumes entries Entries) returns DirectoryReading
+		return DirectoryReading{stamp: stamp, names: names, entries: entries}
 	end 'make'
 end 'DirectoryReading'
+
+// covering is found where it holds every entry that a listing of names holds.
+function covering(consumes found Option with DirectoryReading, names EntryNames) returns Option with DirectoryReading
+	return match consumes found 'found'
+		some(reading) gives Option.some(reading) if reading.names.covers(names) else Option.none
+		none gives Option.none
+	end 'found'
+end 'covering'
 
 // FileReading is a file as a view read it: its stamp and the digest of its bytes (contentDigest). No text is kept.
 export type FileReading
@@ -191,12 +200,15 @@ export function fileMoved(was FileReading, now FileReading) returns bool
 	return not was.digest.equals(now.digest)
 end 'fileMoved'
 
-// directoryMoved is whether a directory moved between two readings: its stamp changed, which an entry added, removed or renamed
-// changes, or one of its links names another place or kind, which a retargeted link may do under the same stamp.
+// directoryMoved is whether a directory moved between two readings, now covering the names was read: its stamp changed, which an
+// entry added, removed or renamed changes, or one of its links names another place or kind, which a retargeted link may do under
+// the same stamp.
 export function directoryMoved(was DirectoryReading, now DirectoryReading) returns bool
-	if not was.stamp.agrees(now.stamp) or was.entries.count() != now.entries.count() then return true
+	if not was.stamp.agrees(now.stamp) then return true
+	let held = admitted(now.entries, names: was.names)
+	if was.entries.count() != held.count() then return true
 	for i in 0 upto was.entries.count() 'entries'
-		if not was.entries.get(i).sameTarget(now.entries.get(i)) then return true
+		if not was.entries.get(i).sameTarget(held.get(i)) then return true
 	end 'entries'
 	return false
 end 'directoryMoved'
@@ -233,10 +245,23 @@ export type DiskRecord
 			record.index.insert(identity.clone(), value: at as Count)
 		end 'index'
 		for (at, identity) in learned.identities.enumerated() 'learned'
-			record.put(identity, reading: (try learned.readings.get(at as Count) otherwise panic("project: a recorded identity has no reading")).clone())
+			let reading = (try learned.readings.get(at as Count) otherwise panic("project: a recorded identity has no reading")).clone()
+			if not record.holdsWider(identity, than: reading) then record.put(identity, reading: reading)
 		end 'learned'
 		return record
 	end 'merged'
+
+	// holdsWider is whether the record holds a listing of the directory identity under the stamp of than that reads more names than
+	// it: a check's whole listing and an event's listing of some names of one directory may be learned in either order.
+	function holdsWider(identity String, than Reading) returns bool
+		return match than 'than'
+			directory(learned) gives match self.directoryOf(identity) 'held'
+				some(held) gives held.stamp.agrees(learned.stamp) and held.names.covers(learned.names) and not learned.names.covers(held.names)
+				none gives false
+			end 'held'
+			file gives false
+		end 'than'
+	end 'holdsWider'
 
 	function readingOf(identity String) returns Option with Reading
 		var slot as Count
@@ -382,8 +407,8 @@ export type DiskView
 	end 'isPresent'
 
 	// entries is what the directory dir holds that names admits, or why it cannot be listed. Where the view records, a reading
-	// whose stamp agrees is used with its links followed again, and a whole listing is otherwise read and noted; a listing of some
-	// names alone that the record cannot answer is noted by nothing.
+	// whose stamp agrees and that read those names is used with its links followed again, and a listing of those names is
+	// otherwise read and noted.
 	export function entries(mutates self, dir String, identity Option with String, names EntryNames) returns EntriesListed
 		return match identity 'keyed'
 			some(key) gives self.keyedEntries(dir, key: key, names: names)
@@ -392,7 +417,7 @@ export type DiskView
 	end 'entries'
 
 	function keyedEntries(mutates self, dir String, key String, names EntryNames) returns EntriesListed
-		match consumes self.used.directoryOf(key) 'used'
+		match consumes covering(self.used.directoryOf(key), names: names) 'used'
 			some(reading) then return EntriesListed.listed(admitted(reading.entries, names: names))
 			none then break
 		end 'used'
@@ -402,23 +427,27 @@ export type DiskView
 			unstamped then return self.listed(dir, names: names)
 		end 'stamp'
 		if not stamp.isDirectory then return self.listed(dir, names: names)
-		let recorded = self.recordedDirectory(key, stamp: stamp)
-		if not recorded.isSome() and not names.isEvery() then return self.listed(dir, names: names)
+		let recorded = covering(self.recordedDirectory(key, stamp: stamp), names: names)
+		var read = names.clone()
+		match recorded 'read'
+			some(reading) then read = reading.names.clone()
+			none then break
+		end 'read'
 		var entries as Entries
-		match consumes self.directoryNow(dir, recorded: recorded) 'now'
+		match consumes self.directoryNow(dir, recorded: recorded, names: names) 'now'
 			listed(found) then entries = found
 			unlistable(refusal) then return EntriesListed.unlistable(refusal)
 		end 'now'
 		let kept = admitted(entries, names: names)
-		self.note(key, stamp: stamp, reading: Reading.directory(DirectoryReading.make(stamp.clone(), entries: entries)))
+		self.note(key, stamp: stamp, reading: Reading.directory(DirectoryReading.make(stamp.clone(), names: read, entries: entries)))
 		return EntriesListed.listed(kept)
 	end 'keyedEntries'
 
-	// directoryNow is the entries of dir now: the recorded ones with their links followed again, or a whole listing.
-	function directoryNow(mutates self, dir String, consumes recorded Option with DirectoryReading) returns EntriesListed
+	// directoryNow is the entries of dir now: the recorded ones with their links followed again, or a listing of names.
+	function directoryNow(mutates self, dir String, consumes recorded Option with DirectoryReading, names EntryNames) returns EntriesListed
 		return match consumes recorded 'recorded'
 			some(reading) gives self.relinked(dir, entries: reading.entries)
-			none gives self.listed(dir, names: EntryNames.every)
+			none gives self.listed(dir, names: names)
 		end 'recorded'
 	end 'directoryNow'
 
@@ -494,7 +523,7 @@ export type DiskView
 	end 'fileMovedNow'
 
 	function directoryMovedNow(mutates self, identity String, was DirectoryReading) returns bool
-		match consumes self.keyedEntries(identity, key: identity, names: EntryNames.every) 'now'
+		match consumes self.keyedEntries(identity, key: identity, names: was.names) 'now'
 			listed then break
 			unlistable then return true
 		end 'now'
