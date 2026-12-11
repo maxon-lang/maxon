@@ -51,6 +51,16 @@ export enum RoutineKind
 			copyRoutine gives "copy"
 		end 'kind'
 	end 'symbolPrefix'
+
+	// stringBits are the bits of a String's word under which the routine has work to do: a drop frees owned bytes, and a
+	// copy copies owned bytes or a view's. A String with none of them owns nothing and is its own copy, so every site that
+	// calls a String's routine tests them first, and the routine's own entry test serves the callers through a routine word.
+	function stringBits() returns FullRangeInt
+		return match self 'kind'
+			dropRoutine gives stringOwnedBit
+			copyRoutine gives stringOwnedBit or stringViewBit
+		end 'kind'
+	end 'stringBits'
 end 'RoutineKind'
 
 // TypeRoutine is the routine that drops or copies a value of one type. Its symbol is the kind and the type's link name, so
@@ -536,12 +546,35 @@ end 'wordOf'
 
 // callStringRoutine calls the routine of a kind of the String type ty with the String at an offset of the address in base.
 function callStringRoutine(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, kind RoutineKind, base RoutineReg, offset Count, ty ast.TypeID)
-	let symbol = u.needed.symbol(p, ms: ms, kind: kind, ty: ty)
 	rMov(u, a: a, dst: rCopyFrom, src: base)
 	rLoad(u, a: a, dst: rArgWord, base: rCopyFrom, disp: imm32Of(wordOf(offset)))
 	rLoad(u, a: a, dst: rArg, base: rCopyFrom, disp: imm32Of(offset))
-	rCallSymbol(u, a: a, symbol: symbol)
+	callStringArgs(u, a: a, p: p, ms: ms, kind: kind, ty: ty)
 end 'callStringRoutine'
+
+// callStringArgs calls the routine of a kind of the String type ty with the String in rArg and rArgWord where its word needs
+// it: a copy it skips gives the same two words, in the result registers as the routine gives them.
+function callStringArgs(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, kind RoutineKind, ty ast.TypeID)
+	let symbol = u.needed.symbol(p, ms: ms, kind: kind, ty: ty)
+	let skip = u.asm.newLabel()
+	skipUnlessWordHas(u, a: a, word: rArgWord, bits: kind.stringBits(), done: skip)
+	rCallSymbol(u, a: a, symbol: symbol)
+	match kind 'kind'
+		dropRoutine then u.asm.bind(skip)
+		copyRoutine then skipToSameWords(u, a: a, skip: skip)
+	end 'kind'
+end 'callStringArgs'
+
+// skipToSameWords ends the copy of a String whose routine skip jumps past: the result registers take rArg and rArgWord,
+// the String that is its own copy.
+function skipToSameWords(mutates u CodeUnit, a ast.TargetArch, skip LabelID)
+	let done = u.asm.newLabel()
+	rJump(u, a: a, label: done)
+	u.asm.bind(skip)
+	rMov(u, a: a, dst: rResult, src: rArg)
+	rMov(u, a: a, dst: rResultWord, src: rArgWord)
+	u.asm.bind(done)
+end 'skipToSameWords'
 
 // dropValueAt drops the managed value at an offset of the address in base, which may be rWork or rSecond.
 function dropValueAt(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, base RoutineReg, offset Count, ty ast.TypeID)
@@ -903,9 +936,13 @@ end 'keepHeld'
 
 // dropKept drops the value of type ty that keepHeld kept.
 function dropKept(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
-	let symbol = u.needed.symbol(p, ms: ms, kind: RoutineKind.dropRoutine, ty: ty)
 	rLoad(u, a: a, dst: rArgWord, base: rFrame, disp: routineLocal1)
 	rLoad(u, a: a, dst: rArg, base: rFrame, disp: routineLocal0)
+	if ast.heldAsString(ms.types, reads: p.types, t: ty) 'string'
+		callStringArgs(u, a: a, p: p, ms: ms, kind: RoutineKind.dropRoutine, ty: ty)
+		return
+	end 'string'
+	let symbol = u.needed.symbol(p, ms: ms, kind: RoutineKind.dropRoutine, ty: ty)
 	rCallSymbol(u, a: a, symbol: symbol)
 end 'dropKept'
 
@@ -1655,11 +1692,17 @@ end 'behaviourWordDisp'
 // skipUnlessBits goes to done unless the word of the String in the first local has one of bits set, and leaves the word
 // in the second register.
 function skipUnlessBits(mutates u CodeUnit, a ast.TargetArch, bits FullRangeInt, done LabelID)
-	rMovImm(u, a: a, dst: rWork, imm: bits)
 	rLoad(u, a: a, dst: rSecond, base: rFrame, disp: routineLocal0)
-	rTest(u, a: a, left: rSecond, right: rWork)
-	rBranch(u, a: a, cond: MCond.equal, label: done)
+	skipUnlessWordHas(u, a: a, word: rSecond, bits: bits, done: done)
 end 'skipUnlessBits'
+
+// skipUnlessWordHas goes to done unless the String's word in word has one of bits set, and leaves rWork holding anything.
+// A String's routine is called behind it with the bits of RoutineKind.stringBits.
+function skipUnlessWordHas(mutates u CodeUnit, a ast.TargetArch, word RoutineReg, bits FullRangeInt, done LabelID)
+	rMovImm(u, a: a, dst: rWork, imm: bits)
+	rTest(u, a: a, left: word, right: rWork)
+	rBranch(u, a: a, cond: MCond.equal, label: done)
+end 'skipUnlessWordHas'
 
 // checkAsciiBit has the runtime check the bytes of the owned String that the routine's argument and its first local hold,
 // where its ASCII bit is set (Project.checksStrings).
@@ -1680,7 +1723,7 @@ function dropString(mutates u CodeUnit, a ast.TargetArch, checks bool)
 	let done = u.asm.newLabel()
 	routinePrologue(u, a: a, locals: 1)
 	rStore(u, a: a, base: rFrame, disp: routineLocal0, src: rArgWord)
-	skipUnlessBits(u, a: a, bits: stringOwnedBit, done: done)
+	skipUnlessWordHas(u, a: a, word: rArgWord, bits: RoutineKind.dropRoutine.stringBits(), done: done)
 	if checks then checkAsciiBit(u, a: a)
 	endDrop(u, a: a, done: done)
 end 'dropString'
@@ -1887,7 +1930,7 @@ function copyString(mutates u CodeUnit, a ast.TargetArch, checks bool)
 	let owned = u.asm.newLabel()
 	routinePrologue(u, a: a, locals: 2)
 	rStore(u, a: a, base: rFrame, disp: routineLocal0, src: rArgWord)
-	skipUnlessBits(u, a: a, bits: stringOwnedBit or stringViewBit, done: shared)
+	skipUnlessWordHas(u, a: a, word: rArgWord, bits: RoutineKind.copyRoutine.stringBits(), done: shared)
 	if checks then checkAsciiBit(u, a: a)
 	skipUnlessBits(u, a: a, bits: stringViewBit, done: owned)
 	rMovImm(u, a: a, dst: rWork, imm: stringViewBit - stringOwnedBit)

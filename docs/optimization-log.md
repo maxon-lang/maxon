@@ -3285,3 +3285,22 @@ Growth per entry is 44.0 / 64.4 / 38.5 ns in S2 against 35.0 / 31.2 / 28.5 in Go
 What the terms are. *Out of line*: for a `String` key, `get` calls `valueOf`, whose body is over the inliner's budget, so each lookup makes two calls; K, the same probe written into the loop, is call-free. *The copies*: an insert must clone a key it borrows, so every stored key is a record of its own and a hit compares bytes, where Go's map holds the caller's string and its compare returns on the same pointer; over copied keys Go reads 0.46 to 0.77 ns slower. *The probe*: K's loop holds no call (the hash is one runtime operation, five array-length checks, four element reads and an inlined String compare per lookup) and is still 2.4 ns in cache and 5.7 ns at 1,000,000 slower than Go's over copied keys; which of those operations costs it is not attributed by these arms. *Growth*: a table that grows hashes every entry it moves again and places it (`drain`), 1.3 to 2.1 times Go's growth cost per entry.
 
 Verdict on #82: **stays open.** Its close needs every term of 5% or more to name an open issue, and four do not: the concrete probe (40% to 56% of the lookup gap), the key copies at lookup (5% to 13%) and at insert (5% to 11%), and growth (19% to 62% of the insert gap), whose only home is #82's own table stage. The two String defects it waited on are gone from the path: the shared `valueOf` holds no call at all, so neither a key copy nor `String.equals` is left on it. What its first reading expected, about 75 ns at 1,000,000 and 28 to 31 ns in cache, is now 44.9 and 12.3 to 14.7.
+
+### Result — 2026-12-11, a String's drop and copy call its routine only where its word needs it (#634)
+
+A String owns nothing unless its word's owned bit says so, and is its own copy unless that bit or the view bit is set; only the drop of a String value tested its word first, and every other drop and copy called the routine, which then made the test itself. Now one predicate per assembler level decides it, by the bits `RoutineKind.stringBits` names (the owned bit for a drop, the owned or the view bit for a copy): `Selector.skipUnlessStringNeeds` in instruction selection, for the drop and the copy of a value and the drop of a place, and `skipUnlessWordHas` in the routines, for a record's field, a union's payload, an array's element (every slot of a `Map`'s group buffer, empty or not, is now a test where it was a call) and a frozen value's or a service's String. A copy that calls nothing is the source's two words, which join the routine's result. `dropString` and `copyString` keep their entry test, through the same bits, for the callers that reach them through a routine word: an interface's table and the runtime's descriptors test nothing first. x64 and arm64 change together, through the routines' `r*` helpers and the selector's shared ones.
+
+arm64-macos on an Apple M3, `bench/maparms/strings.maxon` (the G2 arm, the program as it is) built by `origin/main`'s compiler (base) and by this change's, interleaved in one session: 5 rounds of the two processes, the order alternating, each process the best of 5 repeats of 1,000,000 operations per row, the session the best of its rounds; two sessions, ns per operation:
+
+| row | session 1 base | change | change − base | session 2 base | change | change − base |
+|---|---:|---:|---:|---:|---:|---:|
+| insert, 1,000,000 | 116.09 | 112.82 | −3.27 (−2.8%) | 118.00 | 113.01 | −5.00 (−4.2%) |
+| insert, 62,500 | 95.21 | 89.80 | −5.41 (−5.7%) | 95.65 | 90.90 | −4.75 (−5.0%) |
+| insert, 1,000 | 67.70 | 63.25 | −4.46 (−6.6%) | 66.62 | 62.75 | −3.87 (−5.8%) |
+| `cloneKeys`, 1,000,000 | 2.85 | 1.76 | −1.09 (−38.3%) | 2.85 | 1.77 | −1.08 (−37.9%) |
+| `cloneKeys`, 62,500 | 2.69 | 1.65 | −1.04 (−38.7%) | 2.69 | 1.65 | −1.04 (−38.6%) |
+| `cloneKeys`, 1,000 | 3.25 | 2.20 | −1.05 (−32.3%) | 3.25 | 2.21 | −1.04 (−32.0%) |
+
+Every key, `key{i}`, holds its bytes in its words, so its clone is no call at all: about 1.05 ns of each insert. The rest of the insert's saving, 2.2 to 4.4 ns, is the drop of the group buffers that growth drains and of the map at the end, whose String slots are each a test where each was a call. The lookup and hash rows moved by no more than 2.1%.
+
+`gate selfab --full`, 11 runs each, interleaved: 2100.5 ms against 2087.5 ms (B/A 0.9938, pairs 0.9687 to 1.0254), within the noise. The compiler each makes of `maxon-bin/` holds 16,515 and 16,517 bounds tests.

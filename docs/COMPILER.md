@@ -3517,7 +3517,7 @@ interpreter and native code free exactly there.
 | `drop %r T` | the value in a register: a temporary that nothing took, an element removed and discarded, the value given to `array.filled` |
 | `%r = move s2` | reads a slot and leaves it empty: a whole local that moves (a binding, a `consumes` argument, a return, a field, a branch of a conditional) |
 | `%r = moveat %a` | reads the value at an address and leaves it empty: the payload that leaves the box of a union that `match consumes` takes apart, the String that leaves each element of the array `Directory.list` gives, for the `FilePath` made of it to take its place, and the value that `exchange` takes from a place |
-| `%r = copy %s T` | a deep copy of the owned value in `%s`, which stays where it is: a new box for each record, union and array inside it, a new string for each string that is not a literal, and another owner of the same box for a frozen value |
+| `%r = copy %s T` | a deep copy of the owned value in `%s`, which stays where it is: a new box for each record, union and array inside it, a new string for each String that owns its bytes or is a view, the same two words for any other (a literal, a String held in its words), and another owner of the same box for a frozen value |
 
 The box of a record whose type the library declares with a native drop (`__ManagedPages`, `__ManagedHandle`:
 `ast.libraryNativeDrop`) is made by an `alloc` that names that drop (`alloc 16 drop 1`, `ir.nativeDropEntryOf`): native code
@@ -3599,8 +3599,13 @@ nothing.
   words themselves (`__Raw.stringFirstWord`, `stringSecondWord`, `stringOfWords`). `rt.str.view` stays in place for a long
   view of a String that is not held in its words, and calls `runtime::stringView` otherwise. A join, an append and a
   concatenation of at most 15 bytes are made in the words with no allocation; a buffer that a join or an append grows is
-  made with 16 bytes of slack past the bytes, so a part held in its words goes in as its two word stores. The drop of a String
-  value tests the owned bit in place and calls the routine only when it is set.
+  made with 16 bytes of slack past the bytes, so a part held in its words goes in as its two word stores. A String's drop and
+  copy test its word in place and call its routine only where it has a bit that the routine acts on
+  (`RoutineKind.stringBits`): a drop the owned bit, a copy the owned bit or the view bit, and a copy that calls nothing is the
+  same two words. The test is made where the String is dropped or copied, in instruction selection (a value, a place) and in
+  the routines of what holds one (a record's field, a union's payload, an array's element, each slot of a `Map`'s groups), on
+  x64 and arm64 alike; the routines `dropString` and `copyString` test it again at their entry, for the callers that reach
+  them through a routine word (an interface's table, a descriptor), which test nothing first.
 - **The ASCII bit** of a String's word says that every byte is below 0x80 and none is a carriage return, which a line
   feed after it would join in one grapheme cluster: each cluster and each code point is then one byte. It is set only
   where the bytes are examined anyway: a literal's at compile time, a String made of bytes the runtime has just written
