@@ -10,12 +10,6 @@ let fromRawValueMethod = "fromRawValue"
 // builds it from the arguments after the name.
 let fromNameMethod = "fromName"
 
-// isFromName is whether the member name of a call written on the type nt is the lookup of the names of an enum or a union.
-function isFromName(p ast.Project, ms ast.ModuleState, nt ast.TypeID, name String) returns bool
-	let kind = kindOfType(p, ms: ms, t: nt)
-	return name == fromNameMethod and (kind == ast.TypeKind.enumTy or kind == ast.TypeKind.unionTy)
-end 'isFromName'
-
 // callEnumFromName types `Type.fromName(name)`, whose one argument is a String. A literal names its case where it is written,
 // as in maxon: one that names no case is E3034 at the member, and one that names a case with a payload takes the payload as
 // the arguments after the name, in the order the case declares it, and is that case's constructor.
@@ -79,20 +73,49 @@ function fromNameLookup(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	return nt
 end 'fromNameLookup'
 
-// isFromRawValue is whether the member name of a call written on the type nt is the lookup of the raw values of an enum.
-function isFromRawValue(p ast.Project, ms ast.ModuleState, nt ast.TypeID, name String) returns bool
-	return name == fromRawValueMethod and kindOfType(p, ms: ms, t: nt) == ast.TypeKind.enumTy
-end 'isFromRawValue'
+// hasRawLookup is whether a call reaches the fromRawValue of the enum t: an enum whose raw values are records or functions has
+// none (refuseFromRawValue).
+function hasRawLookup(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	let orig = ast.originOf(ms.types, reads: p.types, t: t)
+	return ast.typeEntry(ms.types, reads: p.types, t: orig).rawKind != ast.RawKind.value or ast.rawTypeOf(p, ms: ms, t: orig) == p.builtins.characterTy
+end 'hasRawLookup'
+
+// requireSuppliedLookup files what the lookup that the compiler gives the type own under the static requirement's name
+// (member) lacks of want, the requirement's signature there: it meets it exactly when it takes one value the lookup takes, by
+// 'let', and gives a 'Self' it owns, throwing __EnumLookupError. No declaration may replace the lookup, so any other
+// signature is a mismatch.
+function requireSuppliedLookup(p ast.Project, ms ast.ModuleState, own ast.TypeID, member SuppliedMember, want ast.RequirementAt, wantResult ast.ResultConv, sigName String, ifaceName String, mutates lacks Shortfall)
+	if suppliedLookupMeets(p, ms: ms, own: own, member: member, want: want, wantResult: wantResult) then return
+	let taken = "a String" if member == SuppliedMember.caseByName else "a raw value of '{nameOfType(p, ms: ms, t: own)}'"
+	lacks.addWrong("{sigName}() is the lookup built in for every {caseOwners(member)}, which takes {taken} and returns 'Self' throwing __EnumLookupError, as {ifaceName}'s requirement must declare it", fix: diag.Fix.none())
+end 'requireSuppliedLookup'
+
+// caseOwners names the types that the compiler gives the lookup member.
+function caseOwners(member SuppliedMember) returns String
+	return match member 'm'
+		deepCopy gives panic("'{cloneMethod}' is no lookup of a case")
+		caseByName gives "enum and union"
+		caseByRawValue gives "enum"
+	end 'm'
+end 'caseOwners'
+
+function suppliedLookupMeets(p ast.Project, ms ast.ModuleState, own ast.TypeID, member SuppliedMember, want ast.RequirementAt, wantResult ast.ResultConv) returns bool
+	if want.specs.count() != 1 or want.result != own or want.thrown != p.builtins.enumLookupErrorTy or wantResult != ast.ResultConv.resultOwned then return false
+	if want.specs.get(0).conv != ast.Convention.convLet then return false
+	let taken = want.specs.get(0).ty
+	return match member 'm'
+		deepCopy gives panic("an interface requires a static '{cloneMethod}', which its declaration refuses")
+		caseByName gives taken == p.builtins.stringTy
+		caseByRawValue gives hasRawLookup(p, ms: ms, t: own) and rawValueArgumentSuits(p, ms: ms, kind: ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: own)).rawKind, t: taken)
+	end 'm'
+end 'suppliedLookupMeets'
 
 // callEnumFromRawValue types `Enum.fromRawValue(raw)`, whose argument is typed by itself: a number for an enum of integers or
 // of floats, and never the other, a String for an enum of strings and a Character for one of characters. A constant that no case writes is refused where it is
 // written, as maxon does, though the call still stands for the `try` that covers it. An enum of records or of functions has no
 // such member.
 function callEnumFromRawValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let orig = ast.originOf(ms.types, reads: p.types, t: nt)
-	if ast.typeEntry(ms.types, reads: p.types, t: orig).rawKind == ast.RawKind.value and ast.rawTypeOf(p, ms: ms, t: orig) != p.builtins.characterTy 'valued'
-		return refuseFromRawValue(c, p: p, ms: ms, call: call, nt: nt, errs: errs)
-	end 'valued'
+	if not hasRawLookup(p, ms: ms, t: nt) then return refuseFromRawValue(c, p: p, ms: ms, call: call, nt: nt, errs: errs)
 	var specs = ast.ParamSpecList.create(0)
 	specs.push(ast.ParamSpec.make(positionalName.clone(), ty: ast.noType, conv: ast.Convention.convLet))
 	var ordered as ast.NodeIDList

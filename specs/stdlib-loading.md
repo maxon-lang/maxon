@@ -1076,7 +1076,7 @@ lower
 ### The corpus segmenter and the synthesized one, side by side
 
 ⭐ **TWO IMPLEMENTATIONS OF ONE TABLE EXIST, AND THIS IS THE ONLY PLACE THEY ANSWER THE SAME
-QUESTION.** `countGraphemes(s)` is `stdlib/helpers/string/grapheme.maxon`'s own UAX #29 walk, written
+QUESTION.** `byteIndexToGraphemeIndex(s, byteIdx: s.byteLength() as BytePos)` is `stdlib/text/unicode/grapheme.maxon`'s own UAX #29 walk, written
 in Maxon over `String.byteAt`; `s.count()` is the segmenter the compiler SYNTHESIZES
 (`GraphemeRuntime`), which reads no stdlib at all. Nothing else in the tree makes them disagree
 observably — `grapheme-clusters.md`'s 21 cases exercise one side or the other, never both on one
@@ -1088,7 +1088,7 @@ expectation to adjust.
 <!-- test: stdlib-loading.the-corpus-segmenter-agrees-with-the-synthesized-one -->
 ```maxon
 function report(s String)
-	print("{countGraphemes(s)} {s.count()}\n")
+	print("{byteIndexToGraphemeIndex(s, byteIdx: s.byteLength() as BytePos)} {s.count()}\n")
 end 'report'
 
 function main() returns ExitCode
@@ -1115,15 +1115,15 @@ end 'main'
 1 1
 ```
 
-⚠⚠ **`hasSingleByteGraphemes()` IS ANSWERED A CONSTANT `false`, AND THREE CORPUS FUNCTIONS READ IT —
+⚠⚠ **`hasSingleByteGraphemes()` IS ANSWERED A CONSTANT `false`, AND TWO CORPUS FUNCTIONS READ IT —
 THE CASE ABOVE DRIVES ONE OF THEM.** The compiler's String record carries `isAscii@40`, the
 WEAKER fact, so serving it would count `"\r\n"` as two clusters; `false` declines the shortcut and hands
 every input to the walk, which is the definition. That is only sound if it is sound at EVERY reading
-site, and `countGraphemes` is one of three — `byteIndexToGraphemeIndex` and `graphemeOffsetToBytePos`
-each carry their own shortcut, with their own boundary arithmetic (`byteIdx >= len`, `count > 0`,
-`startBytePos < len`) that the walk has to reproduce.
+site: `byteIndexToGraphemeIndex` and `graphemeOffsetToBytePos` each carry their own shortcut, with their
+own boundary arithmetic (`byteIdx >= len`, `count > 0`, `startBytePos < len`) that the walk has to
+reproduce.
 
-The case below is the other two, on both sides of the divide: an ASCII string and a CR+LF one. A
+The case below is both, on both sides of the divide: an ASCII string and a CR+LF one. A
 failure here means the walk and the shortcut have come apart, which is what the constant `false`
 exists to make impossible.
 

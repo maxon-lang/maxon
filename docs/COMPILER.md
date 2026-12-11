@@ -1006,9 +1006,10 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   has graduated too (`ascii`, `base64`, `characterset`, `json`, `string`, `unicode`: the 8 files `Ascii.maxon`,
   `Base64.maxon`, `CharacterSet.maxon`, `Json.maxon` with its `utf8.maxon` and `utf16.maxon`, `String.maxon` and
   `Unicode.maxon`) and maxon's `helpers/string/unicodeCategory.maxon` (in `text/generalcategory`) and
-  `helpers/string/grapheme.maxon` (in `text/unicode`), each with every name of maxon's file (`unicodeGeneralCategory`, its
-  `GeneralCategory` and `GC_MASK_*`; `graphemeBreakProperty`, `isExtendedPictographic`, `findGraphemeEnd`, `findGraphemeStart`,
-  `countGraphemes`, `byteIndexToGraphemeIndex`, `graphemeOffsetToBytePos` and the state of the break rules); the generated
+  `helpers/string/grapheme.maxon` (in `text/unicode`), each with the names of maxon's file (`unicodeGeneralCategory`, its
+  `GeneralCategory` and `GC_MASK_*`; `graphemeBreakProperty`, whose values are the enum `GraphemeBreak`,
+  `isExtendedPictographic`, `findGraphemeEnd`, `findGraphemeStart`, `byteIndexToGraphemeIndex`, `graphemeOffsetToBytePos`
+  and the state of the break rules); the generated
   `unicodeCategory_gen.maxon` that `unicodeCategory.maxon` replaced is gone, and its tables are the ones `tools/gen/unicode`
   writes to `runtime/ucdtables_gen.maxon` for `__Builtins.ucdByteAt` and `ucdI64At` (see "Text" in SUBSET.md). What the group holds besides (`character`, `parsable`) was never converted.
   `String.maxon` is a pair, since its conversion was split: `text/string/String.maxon`

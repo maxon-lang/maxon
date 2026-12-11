@@ -451,8 +451,8 @@ end 'main'
 <!-- test: single-byte-grapheme-flag-declines-a-cr -->
 ### The one-byte-per-grapheme flag declines a CR
 
-A String's record carries `singleByteGraphemes@40`, and the corpus's three bulk walks
-(`countGraphemes`, `byteIndexToGraphemeIndex`, `graphemeOffsetToBytePos`) collapse to arithmetic when it
+A String's record carries `singleByteGraphemes@40`, and the corpus's two bulk walks
+(`byteIndexToGraphemeIndex`, `graphemeOffsetToBytePos`) collapse to arithmetic when it
 is set. The flag is therefore only sound if it is CR-FREE as well as ASCII: CR+LF is a SINGLE cluster
 under GB3, so a string holding a CR must decline the shortcut even though every one of its bytes is
 ASCII. Verified RED by removing the CR test from the literal scan, which reports the BYTE length 4.

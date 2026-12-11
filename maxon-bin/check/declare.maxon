@@ -1,6 +1,57 @@
 // cloneMethod is the name of the deep copy that every type has.
 let cloneMethod = "clone"
 
+// A SuppliedMember is a member that the compiler gives a type, which no declaration of the type or extension of it may
+// give it again: a call written on the type reaches the supplied one before any declared one.
+enum SuppliedMember
+	deepCopy
+	caseByName
+	caseByRawValue
+end 'SuppliedMember'
+
+// suppliedMember is the member that the compiler gives the type t under the name, or none: clone for every type, fromName for
+// every enum and union, and fromRawValue for every enum.
+function suppliedMember(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns Option with SuppliedMember
+	if name == cloneMethod then return Option.some(SuppliedMember.deepCopy)
+	let kind = kindOfType(p, ms: ms, t: t)
+	if name == fromNameMethod and (kind == ast.TypeKind.enumTy or kind == ast.TypeKind.unionTy) then return Option.some(SuppliedMember.caseByName)
+	if name == fromRawValueMethod and kind == ast.TypeKind.enumTy then return Option.some(SuppliedMember.caseByRawValue)
+	return Option.none
+end 'suppliedMember'
+
+// A DeclaredMember is what a declaration gives a type under a name, which a member the compiler supplies already takes: a
+// method, a static let and a field share one name space.
+enum DeclaredMember
+	method
+	staticLet
+	field
+end 'DeclaredMember'
+
+// refusesSupplied refuses, at off, a member that a declaration gives the type t under the name of one the compiler gives it,
+// and is whether it did.
+function refusesSupplied(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, declared DeclaredMember, name String, off diag.U32, mutates errs diag.ErrorList) returns bool
+	match consumes suppliedMember(p, ms: ms, t: t, name: name) 'supplied'
+		some(member) then refuseSupplied(c, member: member, declared: declared, off: off, errs: errs)
+		none then return false
+	end 'supplied'
+	return true
+end 'refusesSupplied'
+
+// refuseSupplied refuses, at off, a declaration of the member that the compiler supplies (E3006).
+function refuseSupplied(c Checker, member SuppliedMember, declared DeclaredMember, off diag.U32, mutates errs diag.ErrorList)
+	let noun = match declared 'd'
+		method gives "method"
+		staticLet gives "static let"
+		field gives "field"
+	end 'd'
+	let text = match member 'm'
+		deepCopy gives "'{cloneMethod}' is built in for every type; name the {noun} something else"
+		caseByName gives "'{fromNameMethod}' is built in for every enum and union; name the {noun} something else"
+		caseByRawValue gives "'{fromRawValueMethod}' is built in for every enum; name the {noun} something else"
+	end 'm'
+	checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: text, errs: errs)
+end 'refuseSupplied'
+
 // enumWord and unionWord are how a message names the kind of a type that has cases.
 let enumWord = "enum"
 
@@ -447,7 +498,7 @@ function declareSignature(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let off = offsetOf(c, p: p, ms: ms, node: m.id)
 	if m.name == cloneMethod 'clone'
 		if not requiresBuiltinClone(c, p: p, ms: ms, it: it, m: m) 'other'
-			checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{cloneMethod}' is built in for every type; name the method something else", errs: errs)
+			refuseSupplied(c, member: SuppliedMember.deepCopy, declared: DeclaredMember.method, off: off, errs: errs)
 			return
 		end 'other'
 		// The built-in clone() of a Copyable type is the method, so the interface asks its conformers to be Copyable.
