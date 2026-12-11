@@ -268,7 +268,8 @@ type Generator
 	var heldSin as bool
 	// inMain is set while the statements of main are written, which run: nothing is sure to call another function.
 	var inMain as bool
-	// tries is how many try blocks with a handler enclose the statement being written, in its own function.
+	// tries is how many try blocks with a handler enclose the statement being written, in its own function, when a block is the
+	// nearest cover of what fails there: it is 0 while an operand of a try expression is written (ownedUnderTry).
 	var tries as Count
 	// sinning is set while the statement that is a targeted program's one sin is written.
 	var sinning as bool
@@ -1209,6 +1210,16 @@ type Generator
 		end 'copy'
 		return Option.none
 	end 'ownedFromStorage'
+
+	// ownedUnderTry is an owned value for an operand of a try expression beside what fails with another error type. That try is
+	// the nearest cover of the value, so bare arithmetic in it would put a second error type under its handler (E3991).
+	function ownedUnderTry(mutates self, t Count, depth Depth) returns String
+		let enclosing = tries
+		tries = 0
+		let value = self.owned(t, depth: depth)
+		tries = enclosing
+		return value
+	end 'ownedUnderTry'
 
 	// owned is an expression of type t whose value the receiver owns: it is fresh, a copy, or a variable moved.
 	function owned(mutates self, t Count, depth Depth) returns String
@@ -2433,7 +2444,7 @@ type Generator
 		let collection = self.varAt(v).name.clone()
 		let n = self.pick(6)
 		if n < 2 and mutable 'set'
-			let value = self.owned(elem, depth: 1)
+			let value = self.ownedUnderTry(elem, depth: 1)
 			self.line("{kwTry} {collection}.set(0, value: {value}) {kwOtherwise} panic(\"the collection is empty\")")
 		end 'set' else if n < 3 and self.managed(elem) 'copy'
 			let name = self.fresh("v")
@@ -2612,7 +2623,7 @@ type Generator
 			if self.pick(2) == 1 then adder = "prepend"
 			self.addElement(name, e: element, add: adder)
 		end 'add' else if n < 3 'insert'
-			let value = self.owned(element, depth: 2)
+			let value = self.ownedUnderTry(element, depth: 2)
 			self.line("{kwTry} {name}.insert({name}.count() / 2, value: {value}) {kwOtherwise} ignore")
 		end 'insert' else if n < 4 'take'
 			let kept = self.fresh("v")
