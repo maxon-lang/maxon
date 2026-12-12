@@ -1,30 +1,198 @@
 let DapCommandName = "dap"
 
+// Kept under the per-file test deadline, so an adapter that ignores its closed stdin is ended by `release` rather than timing
+// the whole file out.
 let AdapterExitDeadlineMs = 10000
 
-public let InitializeCommand = "initialize"
+// Full width on purpose: every one is a number the adapter sends, and a narrower range would turn an out-of-protocol value
+// into a range-check panic instead of a failed assertion.
+public typealias DapNumber = int(i64.min to i64.max)
 
-public let LaunchCommand = "launch"
+public typealias DapReference = int(i64.min to i64.max)
 
-public let SetBreakpointsCommand = "setBreakpoints"
+typealias DapSequenceNumber = int(1 to i64.max)
 
-public let ConfigurationDoneCommand = "configurationDone"
+public typealias SourceLine = int(1 to u32.max)
 
-public let StackTraceCommand = "stackTrace"
+public typealias SourceColumn = int(1 to u32.max)
 
-public let ContinueCommand = "continue"
+let FirstSequenceNumber = 1
 
-public let DisconnectCommand = "disconnect"
+let FirstSourceLine = 1 as SourceLine
 
-public let InitializedEvent = "initialized"
+let AnchorMarker = "// anchor: "
 
-public let StoppedEvent = "stopped"
+public let FixturesDirName = "tests/servers/dap/fixtures"
 
-public let ExitedEvent = "exited"
+public union DapClientError implements Error
+	failed(reason String)
 
-public let TerminatedEvent = "terminated"
+	public function message() returns String
+		return match self 'error'
+			failed(reason) gives reason.clone()
+		end 'error'
+	end 'message'
+end 'DapClientError'
 
-public let MainThreadId = 1 as JsonInt
+public union DapAdapterExit
+	clean
+	failed(reason String)
+end 'DapAdapterExit'
+
+public interface DapSession
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+end 'DapSession'
+
+union DapSessionOutcome
+	completed
+	broke(reason String)
+end 'DapSessionOutcome'
+
+public typealias JsonDocArray = Array with JsonDoc
+
+typealias DapMessageTest = function(JsonDoc) returns bool
+
+// `release` runs before any assertion: an `Expect` that threw first would skip it, and an unreleased `StreamingSubprocess`
+// leaks and exits the run 101.
+public function dapRunSession(mutates session S, completing String, file String = __file__, line SourceLineNumber = __line__) uses S throws TestFailure where S implements DapSession
+	var client = DapClient.start()
+	var outcome = DapSessionOutcome.completed
+	try session.drive(client) otherwise (failure) 'broke'
+		outcome = DapSessionOutcome.broke(failure.message())
+	end 'broke'
+	let exit = client.release()
+	match outcome 'session'
+		completed then break
+		broke(reason) then try Expect.fail("the session did not {completing}: {reason}", file: file, line: line)
+	end 'session'
+	match exit 'adapter'
+		clean then break
+		failed(reason) then try Expect.fail("the session did {completing}, but {reason}", file: file, line: line)
+	end 'adapter'
+end 'dapRunSession'
+
+// DapClient drives one `maxon dap` over its stdio under Content-Length framing. A message read while the client waits for
+// another is kept, in arrival order, for a later wait: an event can arrive ahead of the response it follows
+// (`configurationDone` answers before its `stopped` event), so nothing read is dropped.
+public type DapClient
+	var process as StreamingSubprocess
+	var reader as harness.FramedReader
+	var nextSequenceNumber as DapSequenceNumber
+	var stashed as StringArray
+
+	public static function start(binary FilePath = harness.testedCompilerPath()) returns DapClient
+		let what = "`{binary} {DapCommandName}`"
+		var spawned = harness.spawnServer(binary, arguments: [DapCommandName], environment: Environment.inherit, what: what)
+		let out = harness.serverOutput(spawned, what: what)
+		return Self{process: spawned, reader: harness.FramedReader.over(out), nextSequenceNumber: FirstSequenceNumber, stashed: StringArray.create(0)}
+	end 'start'
+
+	// release ends the adapter's input, which ends its session, and says whether it exited 0 in time.
+	public function release(mutates self) returns DapAdapterExit
+		self.process.closeStdin()
+		let code = try self.process.wait(MxWaitDeadline.within(AdapterExitDeadlineMs)) otherwise (failure) 'unexited'
+			_ = self.process.endTree()
+			self.process.release()
+			return DapAdapterExit.failed("the adapter did not exit within {AdapterExitDeadlineMs} ms of its stdin closing ({failure.displayReason()}), so it was ended")
+		end 'unexited'
+		self.process.release()
+		if code != 0 then return DapAdapterExit.failed("the adapter exited {code} when its stdin closed, where a session that ended cleanly exits 0")
+		return DapAdapterExit.clean
+	end 'release'
+
+	public function request(mutates self, command String, argumentsJson String = "\{\}") returns JsonDoc throws DapClientError
+		let seq = self.nextSequenceNumber
+		self.nextSequenceNumber = try seq + 1 otherwise panic("DapClient: the requests' sequence numbers ran out")
+		let body = "\{\"seq\":{seq},\"type\":\"request\",\"command\":{Json.quote(command)},\"arguments\":{argumentsJson}\}"
+		try harness.writeFramed(self.process, body: body) otherwise (failure) 'unsent'
+			throw DapClientError.failed("sending `{command}` failed: {failure.explained()}")
+		end 'unsent'
+		return try self.awaitMessageMatching(function(doc) gives dapAnswersRequest(doc, seq: seq), wanted: "the response to `{command}`")
+	end 'request'
+
+	public function awaitEvent(mutates self, kind String) returns JsonDoc throws DapClientError
+		return try self.awaitMessageMatching(function(doc) gives dapIsEvent(doc, kind: kind), wanted: "a `{kind}` event")
+	end 'awaitEvent'
+
+	public function awaitOutputContaining(mutates self, needle String) returns JsonDoc throws DapClientError
+		return try self.awaitMessageMatching(function(doc) gives dapIsOutputContaining(doc, needle: needle), wanted: "output holding `{needle}`")
+	end 'awaitOutputContaining'
+
+	// holdsEvent is whether an event of a kind has arrived and is kept unread: what the client knows of the order of a
+	// response and an event.
+	public function holdsEvent(kind String) returns bool
+		for body in self.stashed 'eachStashed'
+			let doc = try Json.parse(body) otherwise panic("DapClient: a kept message no longer parses: {body}")
+			if dapIsEvent(doc, kind: kind) then return true
+		end 'eachStashed'
+		return false
+	end 'holdsEvent'
+
+	function awaitMessageMatching(mutates self, matches DapMessageTest, wanted String) returns JsonDoc throws DapClientError
+		for at in 0 upto self.stashed.count() 'stashed'
+			let kept = try self.stashed.get(at) otherwise panic("DapClient: a kept message vanished")
+			let doc = try Json.parse(kept) otherwise panic("DapClient: a kept message no longer parses: {kept}")
+			if matches(doc) 'found'
+				_ = try self.stashed.remove(at) otherwise panic("DapClient: a kept message vanished")
+				return doc
+			end 'found'
+		end 'stashed'
+		var read = 0 as harness.SkippedMessageTally
+		while read < harness.UnaddressedMessageBudget 'await'
+			let body = try self.readBody(wanted)
+			let doc = try Json.parse(body) otherwise throw DapClientError.failed("a message of the adapter is not JSON: {body}")
+			if matches(doc) then return doc
+			self.stashed.push(body)
+			read = read + 1
+		end 'await'
+		throw DapClientError.failed("{wanted} did not arrive among {harness.UnaddressedMessageBudget} messages")
+	end 'awaitMessageMatching'
+
+	// collectOutputUntil is the output that arrives before the first event of the kind until, kept or new; every other
+	// message stays kept.
+	public function collectOutputUntil(mutates self, until String) returns DapOutputPieceArray throws DapClientError
+		var collected = DapOutputPieceArray.create(0)
+		var kept = StringArray.create(0)
+		var arrived = false
+		for body in self.stashed 'eachStashed'
+			if arrived 'pastTheEvent'
+				kept.push(body.clone())
+				continue
+			end 'pastTheEvent'
+			let doc = try Json.parse(body) otherwise panic("DapClient: a kept message no longer parses: {body}")
+			if dapIsEvent(doc, kind: OutputEvent) 'anOutput'
+				collected.push(try dapOutputPieceOf(doc))
+				continue
+			end 'anOutput'
+			if dapIsEvent(doc, kind: until) 'theEvent'
+				arrived = true
+				continue
+			end 'theEvent'
+			kept.push(body.clone())
+		end 'eachStashed'
+		self.stashed = kept
+		if arrived then return collected
+		var read = 0 as harness.SkippedMessageTally
+		while read < harness.UnaddressedMessageBudget 'await'
+			let body = try self.readBody("a `{until}` event")
+			let doc = try Json.parse(body) otherwise throw DapClientError.failed("a message of the adapter is not JSON: {body}")
+			if dapIsEvent(doc, kind: until) then return collected
+			if dapIsEvent(doc, kind: OutputEvent) 'anOutput'
+				collected.push(try dapOutputPieceOf(doc))
+			end 'anOutput' else 'somethingElse'
+				self.stashed.push(body)
+			end 'somethingElse'
+			read = read + 1
+		end 'await'
+		throw DapClientError.failed("a `{until}` event did not arrive among {harness.UnaddressedMessageBudget} messages")
+	end 'collectOutputUntil'
+
+	function readBody(mutates self, wanted String) returns String throws DapClientError
+		return try self.reader.next() otherwise (failure) 'broken'
+			throw DapClientError.failed("the adapter's stream broke while the client waited for {wanted}: {failure.explained()}")
+		end 'broken'
+	end 'readBody'
+end 'DapClient'
 
 let TypeKey = "type"
 
@@ -38,170 +206,471 @@ let SuccessKey = "success"
 
 let MessageKey = "message"
 
+let OutputCategoryKey = "category"
+
+let OutputTextKey = "output"
+
 let ResponseType = "response"
 
 let EventType = "event"
 
-public typealias DapSeq = int(0 to i64.max)
+public let InitializedEvent = "initialized"
 
-public union DapClientError implements Error
-	failed(reason String)
+public let StoppedEvent = "stopped"
 
-	public function message() returns String
-		return match self 'error'
-			failed(reason) gives reason.clone()
-		end 'error'
-	end 'message'
-end 'DapClientError'
+public let OutputEvent = "output"
 
-// DapWanted is the message a client waits for: the response to one of its requests, or an event of a kind.
-union DapWanted
-	response(seq DapSeq)
-	event(kind String)
+public let ExitedEvent = "exited"
 
-	function matches(doc JsonDoc) returns bool
-		let kind = try doc.getString(doc.root, key: TypeKey) otherwise ""
-		return match self 'wanted'
-			response(seq) gives kind == ResponseType and (try doc.getInt(doc.root, key: RequestSeqKey) otherwise -1) == (seq as JsonInt)
-			event(name) gives kind == EventType and (try doc.getString(doc.root, key: EventKey) otherwise "") == name
-		end 'wanted'
-	end 'matches'
+public let TerminatedEvent = "terminated"
 
-	function described() returns String
-		return match self 'wanted'
-			response(seq) gives "the response to request {seq}"
-			event(name) gives "a `{name}` event"
-		end 'wanted'
-	end 'described'
-end 'DapWanted'
+public let StdoutCategory = "stdout"
 
-// DapClient drives one `maxon dap` over its stdio under Content-Length framing. A message read while the client waits for
-// another is kept, in arrival order, for a later wait: an event can arrive ahead of the response it follows.
-//
-// `close` or `abort` MUST end every client: a dropped `StreamingSubprocess` leaks, and a leak is exit 101.
-public type DapClient
-	var process as StreamingSubprocess
-	var reader as harness.FramedReader
-	var seq as DapSeq
-	var stashed as StringArray
+public let BreakpointReason = "breakpoint"
 
-	public static function start(binary FilePath = harness.testedCompilerPath()) returns DapClient
-		let what = "`{binary} {DapCommandName}`"
-		var spawned = harness.spawnServer(binary, arguments: [DapCommandName], environment: Environment.inherit, what: what)
-		let out = harness.serverOutput(spawned, what: what)
-		return Self{process: spawned, reader: harness.FramedReader.over(out), seq: 0, stashed: StringArray.create(0)}
-	end 'start'
+public let StepReason = "step"
 
-	// request sends a request and is its response.
-	public function request(mutates self, command String, argumentsJson String = "\{\}") returns JsonDoc throws DapClientError
-		self.seq = try self.seq + 1 otherwise panic("DapClient: the requests' sequence numbers ran out")
-		let body = "\{\"seq\":{self.seq},\"type\":\"request\",\"command\":{Json.quote(command)},\"arguments\":{argumentsJson}\}"
-		try harness.writeFramed(self.process, body: body) otherwise (failure) 'unsent'
-			throw DapClientError.failed("sending `{command}` failed: {failure.explained()}")
-		end 'unsent'
-		return try self.awaited(DapWanted.response(self.seq))
-	end 'request'
+public let PauseReason = "pause"
 
-	public function awaitEvent(mutates self, kind String) returns JsonDoc throws DapClientError
-		return try self.awaited(DapWanted.event(kind.clone()))
-	end 'awaitEvent'
+public let EntryReason = "entry"
 
-	function awaited(mutates self, wanted DapWanted) returns JsonDoc throws DapClientError
-		for at in 0 upto self.stashed.count() 'stashed'
-			let kept = try self.stashed.get(at) otherwise panic("DapClient: a kept message vanished")
-			let doc = try Json.parse(kept) otherwise panic("DapClient: a kept message no longer parses")
-			if wanted.matches(doc) 'found'
-				_ = try self.stashed.remove(at) otherwise panic("DapClient: a kept message vanished")
-				return doc
-			end 'found'
-		end 'stashed'
-		var read = 0 as harness.SkippedMessageTally
-		while read < harness.UnaddressedMessageBudget 'await'
-			let body = try self.reader.next() otherwise (failure) 'broken'
-				throw DapClientError.failed("the adapter's stream broke while the client waited for {wanted.described()}: {failure.explained()}")
-			end 'broken'
-			let doc = try Json.parse(body) otherwise throw DapClientError.failed("a message of the adapter is not JSON: {body}")
-			if wanted.matches(doc) then return doc
-			self.stashed.push(body)
-			read = read + 1
-		end 'await'
-		throw DapClientError.failed("{wanted.described()} did not arrive among {harness.UnaddressedMessageBudget} messages")
-	end 'awaited'
+public let ExceptionReason = "exception"
 
-	// close ends the adapter's input, which ends its session, and is its exit code.
-	public function close(mutates self) returns ExitInt throws DapClientError
-		self.process.closeStdin()
-		let code = try self.process.wait(MxWaitDeadline.within(AdapterExitDeadlineMs)) otherwise (failure) 'unexited'
-			self.abort()
-			throw DapClientError.failed("the adapter did not exit within {AdapterExitDeadlineMs} ms of its input ending: {failure.displayReason()}")
-		end 'unexited'
-		self.process.release()
-		return code
-	end 'close'
+function dapIsEvent(doc JsonDoc, kind String) returns bool
+	let messageType = try doc.getString(doc.root, key: TypeKey) otherwise return false
+	if messageType != EventType then return false
+	return (try doc.getString(doc.root, key: EventKey) otherwise "") == kind
+end 'dapIsEvent'
 
-	public function abort(mutates self)
-		_ = self.process.endTree()
-		self.process.release()
-	end 'abort'
-end 'DapClient'
+function dapIsOutputContaining(doc JsonDoc, needle String) returns bool
+	if not dapIsEvent(doc, kind: OutputEvent) then return false
+	let piece = try dapOutputPieceOf(doc) otherwise return false
+	return piece.text.contains(needle)
+end 'dapIsOutputContaining'
 
-public function succeeded(doc JsonDoc) returns bool
-	return try doc.getBool(doc.root, key: SuccessKey) otherwise false
-end 'succeeded'
+function dapAnswersRequest(doc JsonDoc, seq DapSequenceNumber) returns bool
+	let messageType = try doc.getString(doc.root, key: TypeKey) otherwise return false
+	if messageType != ResponseType then return false
+	let answered = try doc.getInt(doc.root, key: RequestSeqKey) otherwise return false
+	return answered as DapNumber == seq as DapNumber
+end 'dapAnswersRequest'
 
-// refusal is the message of a failed response, or the whole response where it has none.
-public function refusal(doc JsonDoc) returns String
-	return try doc.getString(doc.root, key: MessageKey) otherwise Json.stringify(doc)
-end 'refusal'
+function dapOutputPieceOf(doc JsonDoc) returns DapOutputPiece throws DapClientError
+	let bodyId = try doc.getChild(doc.root, key: BodyKey) otherwise throw DapClientError.failed("an output event has no body: {Json.stringify(doc)}")
+	let category = try doc.getString(bodyId, key: OutputCategoryKey) otherwise throw DapClientError.failed("an output event has no category: {Json.stringify(doc)}")
+	let text = try doc.getString(bodyId, key: OutputTextKey) otherwise throw DapClientError.failed("an output event has no text: {Json.stringify(doc)}")
+	return DapOutputPiece.create(category, text: text)
+end 'dapOutputPieceOf'
 
-public function bodyOf(doc JsonDoc) returns JsonNodeId
-	return try doc.getChild(doc.root, key: BodyKey) otherwise panic("a message has no `{BodyKey}`: {Json.stringify(doc)}")
-end 'bodyOf'
+public type DapOutputPiece
+	public var category as String
+	public var text as String
 
-public function bodyText(doc JsonDoc, key String) returns String
-	return try doc.getString(bodyOf(doc), key: key) otherwise panic("a body has no text `{key}`: {Json.stringify(doc)}")
-end 'bodyText'
+	public static function create(category String, text String) returns DapOutputPiece
+		return Self{category: category.clone(), text: text.clone()}
+	end 'create'
+end 'DapOutputPiece'
 
-public function bodyNumber(doc JsonDoc, key String) returns JsonInt
-	return try doc.getInt(bodyOf(doc), key: key) otherwise panic("a body has no number `{key}`: {Json.stringify(doc)}")
-end 'bodyNumber'
+public typealias DapOutputPieceArray = Array with DapOutputPiece
 
-// listed are the objects of a body's array at key.
-public function listed(doc JsonDoc, key String) returns JsonNodeIdArray
-	let list = try doc.getChild(bodyOf(doc), key: key) otherwise panic("a body has no `{key}`: {Json.stringify(doc)}")
-	let count = try doc.arrayLength(list) otherwise panic("a body's `{key}` is no array: {Json.stringify(doc)}")
+public function dapOutputOf(pieces DapOutputPieceArray, category String) returns String
+	var collected = ""
+	for piece in pieces 'eachPiece'
+		if piece.category == category then collected = "{collected}{piece.text}"
+	end 'eachPiece'
+	return collected
+end 'dapOutputOf'
+
+public function dapSuccess(doc JsonDoc) returns bool
+	return try doc.getBool(doc.root, key: SuccessKey) otherwise panic("dap tests: a response carries no `{SuccessKey}`: {Json.stringify(doc)}")
+end 'dapSuccess'
+
+public function dapRefusal(doc JsonDoc) returns String
+	if dapSuccess(doc) then panic("dap tests: a refusal was read off a response that succeeded: {Json.stringify(doc)}")
+	return try doc.getString(doc.root, key: MessageKey) otherwise panic("dap tests: a refused response carries no `{MessageKey}`: {Json.stringify(doc)}")
+end 'dapRefusal'
+
+public function dapDescribed(doc JsonDoc) returns String
+	return Json.stringify(doc)
+end 'dapDescribed'
+
+function dapBody(doc JsonDoc) returns JsonNodeId
+	return try doc.getChild(doc.root, key: BodyKey) otherwise panic("dap tests: a message carries no `{BodyKey}`: {Json.stringify(doc)}")
+end 'dapBody'
+
+public function dapBodyString(doc JsonDoc, key String) returns String
+	return try doc.getString(dapBody(doc), key: key) otherwise panic("dap tests: a message body carries no `{key}`: {Json.stringify(doc)}")
+end 'dapBodyString'
+
+public function dapBodyNumber(doc JsonDoc, key String) returns DapNumber
+	return try doc.getInt(dapBody(doc), key: key) otherwise panic("dap tests: a message body carries no `{key}`: {Json.stringify(doc)}")
+end 'dapBodyNumber'
+
+public function dapCapability(doc JsonDoc, name String) returns bool
+	return try doc.getBool(dapBody(doc), key: name) otherwise panic("dap tests: the `initialize` capabilities name no `{name}`: {Json.stringify(doc)}")
+end 'dapCapability'
+
+// dapCapabilityAbsent is whether the capabilities leave a name out or set it false: the protocol reads both as unsupported.
+public function dapCapabilityAbsent(doc JsonDoc, name String) returns bool
+	return not (try doc.getBool(dapBody(doc), key: name) otherwise false)
+end 'dapCapabilityAbsent'
+
+let BreakpointsKey = "breakpoints"
+
+let StackFramesKey = "stackFrames"
+
+let ScopesKey = "scopes"
+
+let VariablesKey = "variables"
+
+let ThreadsKey = "threads"
+
+let TargetsKey = "targets"
+
+let NameKey = "name"
+
+let LabelKey = "label"
+
+let LineKey = "line"
+
+let ColumnKey = "column"
+
+let VerifiedKey = "verified"
+
+let ValueKey = "value"
+
+let IdKey = "id"
+
+let VariablesReferenceKey = "variablesReference"
+
+function dapListNodes(doc JsonDoc, key String) returns JsonNodeIdArray
 	var nodes = JsonNodeIdArray.create(0)
-	for i in 0 upto count 'items'
-		nodes.push(try doc.arrayAt(list, index: i) otherwise panic("a body's `{key}` lost an item: {Json.stringify(doc)}"))
-	end 'items'
+	let listId = try doc.getChild(dapBody(doc), key: key) otherwise panic("dap tests: a message body carries no `{key}`: {Json.stringify(doc)}")
+	let count = try doc.arrayLength(listId) otherwise panic("dap tests: `{key}` is not an array: {Json.stringify(doc)}")
+	for i in 0 upto count 'eachElement'
+		nodes.push(try doc.arrayAt(listId, index: i) otherwise panic("dap tests: `{key}` lost an element: {Json.stringify(doc)}"))
+	end 'eachElement'
 	return nodes
-end 'listed'
+end 'dapListNodes'
 
-// itemAt is the object at index of a body's array at key.
-public function itemAt(doc JsonDoc, key String, index Count) returns JsonNodeId
-	return try listed(doc, key: key).get(index) otherwise panic("a body's `{key}` has no item {index}: {Json.stringify(doc)}")
-end 'itemAt'
+public typealias BreakpointIndex = int(0 to 1000)
 
-public function numberAt(doc JsonDoc, key String, index Count, field String) returns JsonInt
-	return try doc.getInt(itemAt(doc, key: key, index: index), key: field) otherwise panic("item {index} of `{key}` has no number `{field}`: {Json.stringify(doc)}")
-end 'numberAt'
+function dapBreakpointNode(doc JsonDoc, index BreakpointIndex) returns JsonNodeId
+	return try dapListNodes(doc, key: BreakpointsKey).get(index as ElementIndex) otherwise panic("dap tests: `setBreakpoints` answered fewer than {index + 1} breakpoints: {Json.stringify(doc)}")
+end 'dapBreakpointNode'
 
-public function textAt(doc JsonDoc, key String, index Count, field String) returns String
-	return try doc.getString(itemAt(doc, key: key, index: index), key: field) otherwise panic("item {index} of `{key}` has no text `{field}`: {Json.stringify(doc)}")
-end 'textAt'
+public function dapBreakpointVerified(doc JsonDoc, index BreakpointIndex) returns bool
+	return try doc.getBool(dapBreakpointNode(doc, index: index), key: VerifiedKey) otherwise panic("dap tests: a breakpoint carries no `{VerifiedKey}`: {Json.stringify(doc)}")
+end 'dapBreakpointVerified'
 
-public function launchArguments(program FilePath) returns String
+public function dapBreakpointLine(doc JsonDoc, index BreakpointIndex) returns DapNumber
+	return try doc.getInt(dapBreakpointNode(doc, index: index), key: LineKey) otherwise panic("dap tests: a breakpoint carries no `{LineKey}`: {Json.stringify(doc)}")
+end 'dapBreakpointLine'
+
+public function dapBreakpointHasMessage(doc JsonDoc, index BreakpointIndex) returns bool
+	let message = try doc.getString(dapBreakpointNode(doc, index: index), key: MessageKey) otherwise return false
+	return not message.isEmpty()
+end 'dapBreakpointHasMessage'
+
+public typealias DapNumberArray = Array with DapNumber
+
+public typealias FramePosition = int(0 to 1000)
+
+function dapNumbersOf(doc JsonDoc, key String, field String) returns DapNumberArray
+	var values = DapNumberArray.create(0)
+	for node in dapListNodes(doc, key: key) 'eachElement'
+		values.push((try doc.getInt(node, key: field) otherwise panic("dap tests: an element of `{key}` carries no `{field}`: {Json.stringify(doc)}")) as DapNumber)
+	end 'eachElement'
+	return values
+end 'dapNumbersOf'
+
+function dapStringsOf(doc JsonDoc, key String, field String) returns StringArray
+	var values = StringArray.create(0)
+	for node in dapListNodes(doc, key: key) 'eachElement'
+		values.push(try doc.getString(node, key: field) otherwise panic("dap tests: an element of `{key}` carries no `{field}`: {Json.stringify(doc)}"))
+	end 'eachElement'
+	return values
+end 'dapStringsOf'
+
+public function dapStackFrameNames(doc JsonDoc) returns StringArray
+	return dapStringsOf(doc, key: StackFramesKey, field: NameKey)
+end 'dapStackFrameNames'
+
+public function dapStackFrameLines(doc JsonDoc) returns DapNumberArray
+	return dapNumbersOf(doc, key: StackFramesKey, field: LineKey)
+end 'dapStackFrameLines'
+
+public function dapStackFrameColumns(doc JsonDoc) returns DapNumberArray
+	return dapNumbersOf(doc, key: StackFramesKey, field: ColumnKey)
+end 'dapStackFrameColumns'
+
+public function dapStackFrameIds(doc JsonDoc) returns DapNumberArray
+	return dapNumbersOf(doc, key: StackFramesKey, field: IdKey)
+end 'dapStackFrameIds'
+
+public function dapThreadIds(doc JsonDoc) returns DapNumberArray
+	return dapNumbersOf(doc, key: ThreadsKey, field: IdKey)
+end 'dapThreadIds'
+
+public function dapThreadNames(doc JsonDoc) returns StringArray
+	return dapStringsOf(doc, key: ThreadsKey, field: NameKey)
+end 'dapThreadNames'
+
+public function dapScopeNames(doc JsonDoc) returns StringArray
+	return dapStringsOf(doc, key: ScopesKey, field: NameKey)
+end 'dapScopeNames'
+
+public function dapVariableNames(doc JsonDoc) returns StringArray
+	return dapStringsOf(doc, key: VariablesKey, field: NameKey)
+end 'dapVariableNames'
+
+public function dapCompletionLabels(doc JsonDoc) returns StringArray
+	return dapStringsOf(doc, key: TargetsKey, field: LabelKey)
+end 'dapCompletionLabels'
+
+public function dapFrameNumberAt(values DapNumberArray, frame FramePosition) returns DapNumber
+	return try values.get(frame as ElementIndex) otherwise panic("dap tests: a stack of {values.count()} frames holds no frame {frame}")
+end 'dapFrameNumberAt'
+
+public function dapFrameNameAt(names StringArray, frame FramePosition) returns String
+	return try names.get(frame as ElementIndex).clone() otherwise panic("dap tests: a stack of {names.count()} frames holds no frame {frame}: {harness.joined(names, separator: harness.Space)}")
+end 'dapFrameNameAt'
+
+public function dapFrameIdAt(doc JsonDoc, frame FramePosition) returns DapReference
+	return dapFrameNumberAt(dapStackFrameIds(doc), frame: frame)
+end 'dapFrameIdAt'
+
+public function dapScopeReference(doc JsonDoc, name String) returns DapReference
+	return dapNumberNamed(doc, key: ScopesKey, name: name, field: VariablesReferenceKey)
+end 'dapScopeReference'
+
+public function dapVariableValue(doc JsonDoc, name String) returns String
+	for node in dapListNodes(doc, key: VariablesKey) 'eachVariable'
+		let seen = try doc.getString(node, key: NameKey) otherwise panic("dap tests: a variable carries no `{NameKey}`: {Json.stringify(doc)}")
+		if seen == name then return try doc.getString(node, key: ValueKey) otherwise panic("dap tests: the variable `{name}` carries no `{ValueKey}`: {Json.stringify(doc)}")
+	end 'eachVariable'
+	panic("dap tests: `variables` names no `{name}`: {Json.stringify(doc)}")
+end 'dapVariableValue'
+
+function dapNumberNamed(doc JsonDoc, key String, name String, field String) returns DapNumber
+	for node in dapListNodes(doc, key: key) 'eachElement'
+		let seen = try doc.getString(node, key: NameKey) otherwise panic("dap tests: an element of `{key}` carries no `{NameKey}`: {Json.stringify(doc)}")
+		if seen == name then return try doc.getInt(node, key: field) otherwise panic("dap tests: `{name}` of `{key}` carries no `{field}`: {Json.stringify(doc)}")
+	end 'eachElement'
+	panic("dap tests: `{key}` names no `{name}`: {Json.stringify(doc)}")
+end 'dapNumberNamed'
+
+public function dapListLength(doc JsonDoc, key String) returns DapNumber
+	return dapListNodes(doc, key: key).count()
+end 'dapListLength'
+
+public function dapInitializeArguments(countsFromOne bool = true) returns String
+	return "\{\"adapterID\":\"maxon\",\"clientID\":\"maxon-tests\",\"linesStartAt1\":{countsFromOne},\"columnsStartAt1\":{countsFromOne},\"pathFormat\":\"path\"\}"
+end 'dapInitializeArguments'
+
+public function dapLaunchArguments(program FilePath) returns String
 	return "\{\"program\":{Json.quote("{program}")}\}"
-end 'launchArguments'
+end 'dapLaunchArguments'
 
-public function sourceBreakpointsArguments(source FilePath, lines Array with JsonInt) returns String
-	var asked = StringArray.create(0)
-	for line in lines 'lines'
-		asked.push("\{\"line\":{line}\}")
-	end 'lines'
-	return "\{\"source\":\{\"path\":{Json.quote("{source}")}\},\"breakpoints\":[{asked.joined(separator: ",")}]\}"
-end 'sourceBreakpointsArguments'
+public function dapLaunchArgumentsWithEnv(program FilePath, envJson String) returns String
+	return "\{\"program\":{Json.quote("{program}")},\"env\":{envJson}\}"
+end 'dapLaunchArgumentsWithEnv'
 
-public function threadArguments(threadId JsonInt) returns String
+// dapGatedLaunchArguments launches a program that waits for the file gate, named as its one argument, before its long call.
+public function dapGatedLaunchArguments(program FilePath, gate FilePath, stopTimeoutSeconds DapNumber) returns String
+	return "\{\"program\":{Json.quote("{program}")},\"args\":[{Json.quote("{gate}")}],\"stopTimeoutSeconds\":{stopTimeoutSeconds}\}"
+end 'dapGatedLaunchArguments'
+
+public function dapSetBreakpointsArguments(source FilePath, line SourceLine) returns String
+	return "\{\"source\":\{\"path\":{Json.quote("{source}")}\},\"breakpoints\":[\{\"line\":{line}\}]\}"
+end 'dapSetBreakpointsArguments'
+
+public function dapSetConditionalBreakpointArguments(source FilePath, line SourceLine, condition String) returns String
+	return "\{\"source\":\{\"path\":{Json.quote("{source}")}\},\"breakpoints\":[\{\"line\":{line},\"condition\":{Json.quote(condition)}\}]\}"
+end 'dapSetConditionalBreakpointArguments'
+
+public function dapClearBreakpointsArguments(source FilePath) returns String
+	return "\{\"source\":\{\"path\":{Json.quote("{source}")}\},\"breakpoints\":[]\}"
+end 'dapClearBreakpointsArguments'
+
+public function dapSetFunctionBreakpointsArguments(name String) returns String
+	return "\{\"breakpoints\":[\{\"name\":{Json.quote(name)}\}]\}"
+end 'dapSetFunctionBreakpointsArguments'
+
+public function dapThreadArguments(threadId DapNumber) returns String
 	return "\{\"threadId\":{threadId}\}"
-end 'threadArguments'
+end 'dapThreadArguments'
+
+public function dapScopesArguments(frameId DapReference) returns String
+	return "\{\"frameId\":{frameId}\}"
+end 'dapScopesArguments'
+
+public function dapVariablesArguments(reference DapReference) returns String
+	return "\{\"variablesReference\":{reference}\}"
+end 'dapVariablesArguments'
+
+public function dapEvaluateArguments(expression String, context String, frameId DapReference) returns String
+	return "\{\"expression\":{Json.quote(expression)},\"context\":{Json.quote(context)},\"frameId\":{frameId}\}"
+end 'dapEvaluateArguments'
+
+public function dapCompletionsArguments(text String) returns String
+	return "\{\"text\":{Json.quote(text)},\"column\":{text.byteLength() + 1}\}"
+end 'dapCompletionsArguments'
+
+public let InitializeCommand = "initialize"
+
+public let LaunchCommand = "launch"
+
+public let SetBreakpointsCommand = "setBreakpoints"
+
+public let SetFunctionBreakpointsCommand = "setFunctionBreakpoints"
+
+public let ConfigurationDoneCommand = "configurationDone"
+
+public let ThreadsCommand = "threads"
+
+public let StackTraceCommand = "stackTrace"
+
+public let ScopesCommand = "scopes"
+
+public let VariablesCommand = "variables"
+
+public let EvaluateCommand = "evaluate"
+
+public let CompletionsCommand = "completions"
+
+public let ContinueCommand = "continue"
+
+public let NextCommand = "next"
+
+public let StepInCommand = "stepIn"
+
+public let StepOutCommand = "stepOut"
+
+public let PauseCommand = "pause"
+
+public let DisconnectCommand = "disconnect"
+
+public let TerminateCommand = "terminate"
+
+public let LocalsScopeName = "Locals"
+
+public let ReplContext = "repl"
+
+public let HoverContext = "hover"
+
+public let NoFrame = 0
+
+public let SteppingFixtureName = "stepping"
+
+public let ValuesFixtureName = "values"
+
+public let WorkersFixtureName = "workers"
+
+public let SpinFixtureName = "spin"
+
+public let IdleFixtureName = "idlegt"
+
+public let SpinSignalFixtureName = "spinsignal"
+
+public let LiveSpinFixtureName = "livespin"
+
+public let HeaplessFixtureName = "heapless"
+
+public let CrashFixtureName = "crash"
+
+public let ConditionFixtureName = "condition"
+
+public let SplicedFixtureName = "spliced"
+
+public let TwoDirsFixtureName = "twodirs"
+
+public let LeafPairFixtureName = "leafpair"
+
+public let FaultCalleeFixtureName = "faultcallee"
+
+public let GatedCallFixtureName = "clearedreturn"
+
+public let BacklogFixtureName = "backlog"
+
+public let LongCallAnchor = "main-long-call"
+
+public let AfterAnchor = "main-after"
+
+public let HitBodyAnchor = "hit-body"
+
+public let InnerLoopAnchor = "inner-loop"
+
+public let OuterCallAnchor = "outer-call"
+
+public let RenderedAnchor = "rendered"
+
+public let HotAnchor = "hot"
+
+public let WorkerLoopAnchor = "worker-loop"
+
+public let RenderFunctionName = "export::render"
+
+public let InnerFunctionName = "export::inner"
+
+public let MainFunctionName = "export::main"
+
+public let LabelLocalName = "label"
+
+public let LabelLocalText = "parcel"
+
+public let SingleProcessorEnv = "\{\"MAXON_MAX_PROCS\":\"1\"\}"
+
+public let GateFileName = "gate"
+
+public let GateOpenText = "open\n"
+
+// A walk over the gated call waits on the case, not on the clock: this bounds only a walk the case never releases.
+public let GatedWalkBudgetSeconds = 60
+
+// stagedFixtureTree is a fresh directory of the test scratch directory holding the fixture's files, unwrapped.
+public function stagedFixtureTree(fixturesDir String, caseLabel String, fixture String) returns FilePath
+	let staged = harness.stagingDir("{harness.testScratchDir().join(caseLabel)}")
+	harness.clearStagedTree(staged)
+	harness.stageStoredTree(harness.fixtureDir("{fixturesDir}/{fixture}"), into: staged)
+	return staged
+end 'stagedFixtureTree'
+
+function stagedLines(program FilePath) returns StringArray
+	let text = try File.readText(program) otherwise panic("the gate could not run — could not read {program}")
+	return text.split("\n")
+end 'stagedLines'
+
+// anchorLine is the one line of program that ends in `// anchor: <anchor>`.
+public function anchorLine(program FilePath, anchor String) returns SourceLine
+	let marker = "{AnchorMarker}{anchor}"
+	var found = FirstSourceLine
+	var carriers = 0 as Count
+	let lines = stagedLines(program)
+	for at in 0 upto lines.count() 'eachLine'
+		if lines.get(at).trim().endsWith(marker) 'thisAnchor'
+			found = try (at + 1) as SourceLine otherwise panic("a line number is positive")
+			carriers = carriers + 1
+		end 'thisAnchor'
+	end 'eachLine'
+	if carriers != 1 then panic("the gate could not run — {carriers} lines of {program} carry '{marker}'; exactly one must, or the case names a line it is not about.")
+	return found
+end 'anchorLine'
+
+// declarationLine is the first line of the staged program that begins with needle.
+public function declarationLine(staged FilePath, needle String) returns SourceLine
+	let lines = stagedLines(staged.join(harness.StagedProgramFileName))
+	for at in 0 upto lines.count() 'eachLine'
+		if lines.get(at).startsWith(needle) then return try (at + 1) as SourceLine otherwise panic("a line number is positive")
+	end 'eachLine'
+	panic("the gate could not run — the staged source under {staged} has no line beginning `{needle}`.")
+end 'declarationLine'
+
+// sourceColumnOf is the one-based column at which spelling first starts on a line of the staged program.
+public function sourceColumnOf(staged FilePath, line SourceLine, spelling String) returns SourceColumn
+	let program = staged.join(harness.StagedProgramFileName)
+	let text = (try stagedLines(program).get(line - FirstSourceLine) otherwise panic("the gate could not run — {program} has no line {line}.")).clone()
+	let before = (try text.split(spelling).get(0) otherwise panic("splitting a line always answers its first piece")).clone()
+	if before == text then panic("the gate could not run — line {line} of {program} does not spell '{spelling}'.")
+	return try (before.count() + 1) as SourceColumn otherwise panic("a column is positive")
+end 'sourceColumnOf'

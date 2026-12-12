@@ -1,0 +1,50 @@
+let ConsoleStepCaseLabel = "a-step-typed-in-the-debug-console-reaches-its-stop"
+
+let TypedNextWord = "next"
+
+// The call the console's step walks over waits on a gate file that the case opens only once the step is answered, so the
+// walk is under way, and still walking, whenever the adapter is asked to watch it.
+type ConsoleStepSession implements DapSession
+	let launchArguments as String
+	let source as FilePath
+	let gate as FilePath
+	let anchored as SourceLine
+	var evaluated as bool
+	var landedReason as String
+	var landedLines as DapNumberArray
+
+	static function create(consumes launchArguments String, consumes source FilePath, consumes gate FilePath, anchored SourceLine) returns ConsoleStepSession
+		return Self{launchArguments: launchArguments, source: source, gate: gate, anchored: anchored, evaluated: false, landedReason: "", landedLines: DapNumberArray.create(0)}
+	end 'create'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		_ = try client.request(LaunchCommand, argumentsJson: self.launchArguments)
+		_ = try client.awaitEvent(InitializedEvent)
+		_ = try client.request(SetBreakpointsCommand, argumentsJson: dapSetBreakpointsArguments(self.source, line: self.anchored))
+		_ = try client.request(ConfigurationDoneCommand)
+		let threadId = dapBodyNumber(try client.awaitEvent(StoppedEvent), key: "threadId")
+		_ = try client.request(SetBreakpointsCommand, argumentsJson: dapClearBreakpointsArguments(self.source))
+		let frameId = dapFrameIdAt(try client.request(StackTraceCommand, argumentsJson: dapThreadArguments(threadId)), frame: 0)
+		self.evaluated = dapSuccess(try client.request(EvaluateCommand, argumentsJson: dapEvaluateArguments(TypedNextWord, context: ReplContext, frameId: frameId)))
+		harness.writeStagedFile(self.gate, content: GateOpenText)
+		self.landedReason = dapBodyString(try client.awaitEvent(StoppedEvent), key: "reason")
+		self.landedLines = dapStackFrameLines(try client.request(StackTraceCommand, argumentsJson: dapThreadArguments(threadId)))
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'ConsoleStepSession'
+
+test 'a next typed in the debug console over a long call is watched until it lands'
+	if not harness.sessionsRun() then return
+	let staged = stagedFixtureTree(FixturesDirName, caseLabel: ConsoleStepCaseLabel, fixture: GatedCallFixtureName)
+	let program = staged.join(harness.StagedProgramFileName)
+	let executable = harness.buildStagedSource(program, staged: staged)
+	let gate = staged.join(GateFileName)
+	let after = anchorLine(program, anchor: AfterAnchor)
+	var session = ConsoleStepSession.create(dapGatedLaunchArguments(executable, gate: gate, stopTimeoutSeconds: GatedWalkBudgetSeconds), source: program.clone(), gate: gate.clone(), anchored: anchorLine(program, anchor: LongCallAnchor))
+	try dapRunSession(session, completing: "land the console's next with a stopped event")
+	harness.discardStagedDir(staged)
+	try Expect.isTrue(session.evaluated, message: "`{TypedNextWord}` typed in the debug console is a debugger command, and `{EvaluateCommand}` must accept it")
+	try Expect.equal(session.landedReason, expected: StepReason, message: "a walk started from the console runs over a long call, so its stop arrives only if the adapter watches that walk as it watches one started by `{NextCommand}`; it said `{session.landedReason}`")
+	try Expect.equal(dapFrameNumberAt(session.landedLines, frame: 0), expected: after as DapNumber, message: "the console's `{TypedNextWord}` lands on the line after the call")
+end 'a next typed in the debug console over a long call is watched until it lands'
