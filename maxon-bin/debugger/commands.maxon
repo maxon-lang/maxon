@@ -147,10 +147,12 @@ function shapeText(shape ArgumentShape) returns String
 end 'shapeText'
 
 // Requirement is what state of the program a command needs before it is answered: none, a program the session holds (at a
-// stop or running), one stopped, or one running.
+// stop or running), one held with no motion pending (parked or stopped), one stopped, or one running. A motion while one is
+// pending is refused by this state alone.
 enum Requirement
 	nothing
 	live
+	halted
 	stopped
 	running
 end 'Requirement'
@@ -162,9 +164,9 @@ function requirement(name CommandName) returns Requirement
 		trace gives Requirement.nothing
 		breakAt or
 		clearAt or
-		run or
-		resume or
 		detach gives Requirement.live
+		run or
+		resume gives Requirement.halted
 		stepInto or
 		stepOver or
 		finish or
@@ -395,7 +397,7 @@ let notStartedMessage = "the program is parked before its first line: `continue`
 
 let programGoneMessage = "the program is no longer running"
 
-let runningMessage = "the program is running: it must stop before it can be stepped"
+let runningMessage = "the program is running: it must stop first, at a stop of its own or at `pause`"
 
 let alreadyStoppedMessage = "the program is already stopped"
 
@@ -426,9 +428,12 @@ export type DebugSession uses H where H implements DebugHost
 	export var engine as DebugEngine with H
 	export var over as bool
 	var selected as Option with Count
+	// motionAsked is whether the last command began a motion or asked the pending one to pause: what a front end that answers
+	// a command once the program stops waits on.
+	export var motionAsked as bool
 
 	export static function make(consumes engine DebugEngine with H) returns Self
-		return Self{engine: engine, over: false, selected: Option.none}
+		return Self{engine: engine, over: false, selected: Option.none, motionAsked: false}
 	end 'make'
 
 	// takeOutput is the lines the program wrote since the last take, the one way out of the host's output queue.
@@ -443,6 +448,7 @@ export type DebugSession uses H where H implements DebugHost
 
 	// run answers one command line.
 	export function run(mutates self, line String) returns DebugReplies
+		motionAsked = false
 		return match consumes parseCommand(line) 'parsed'
 			command(parsed) gives self.perform(parsed)
 			unknown(word) gives [DebugReply.failed("'{word}' is not a debugger command")]
@@ -453,6 +459,7 @@ export type DebugSession uses H where H implements DebugHost
 
 	// perform answers a command: quit with no answer, every other with one.
 	export function perform(mutates self, command DebugCommand) returns DebugReplies
+		motionAsked = false
 		let refused = self.refusal(command)
 		if refused.isSome() then return [refused.unwrap()]
 		var replies = DebugReplies.create(0)
@@ -462,11 +469,11 @@ export type DebugSession uses H where H implements DebugHost
 			breakAt(target, condition) then replies.push(self.arm(target, condition: condition))
 			clearAt(target) then replies.push(self.clear(target))
 			run or
-			resume then replies.push(self.resumed())
+			resume then replies = self.begun(engine.resume())
 			stepInto or
 			stepOver or
 			finish or
-			runUntil then replies.push(self.moved(command))
+			runUntil then replies = self.begun(self.moved(command))
 			backtrace then replies.push(self.backtrace())
 			printPath(path) then replies.push(self.printPath(path))
 			locals then replies.push(self.locals())
@@ -475,7 +482,7 @@ export type DebugSession uses H where H implements DebugHost
 			greenSelect(id) then replies.push(self.select(id))
 			greenPark(id) then replies.push(self.hold(id, holding: true))
 			greenResume(id) then replies.push(self.hold(id, holding: false))
-			pause then replies.push(self.paused())
+			pause then replies = self.begun(engine.pause())
 			detach then replies.push(self.detached())
 			trace(lines) then replies.push(self.traced(lines))
 		end 'which'
@@ -490,19 +497,51 @@ export type DebugSession uses H where H implements DebugHost
 			ended gives Option.some(DebugReply.failed(programGoneMessage))
 			detached gives Option.some(DebugReply.failed(detachedMessage))
 			detachFailed gives Option.some(DebugReply.failed(detachFailedMessage))
-			parked gives Option.none if needs == Requirement.live else Option.some(DebugReply.failed(notStartedMessage))
+			parked gives Option.none if needs == Requirement.live or needs == Requirement.halted else Option.some(DebugReply.failed(notStartedMessage))
 			stopped gives Option.some(DebugReply.failed(alreadyStoppedMessage)) if needs == Requirement.running else Option.none
-			running gives Option.some(DebugReply.failed(runningMessage)) if needs == Requirement.stopped else Option.none
+			running gives Option.some(DebugReply.failed(runningMessage)) if needs == Requirement.stopped or needs == Requirement.halted else Option.none
 		end 'state'
 	end 'refusal'
 
+	// advance is the front ends' one wait on the program: the pending motion's, for at most boundMs. A settlement ends the
+	// selection, as the selected green thread may have run, or be gone.
+	export function advance(mutates self, boundMs Count) returns Progress
+		let progress = engine.advance(boundMs)
+		match progress 'progress'
+			settled then selected = Option.none
+			running then break
+		end 'progress'
+		return progress
+	end 'advance'
+
+	// begun is the answer of a command that begins a motion or asks a pause of one: none where it did, its refusal where not.
+	function begun(mutates self, consumes refused Option with DebugReply) returns DebugReplies
+		motionAsked = not refused.isSome()
+		return match consumes refused 'refused'
+			some(reply) gives [reply]
+			none gives DebugReplies.create(0)
+		end 'refused'
+	end 'begun'
+
+	// awaitClient is the one wait of a front end for its client's next message: the pending motion advances meanwhile, in slices,
+	// and its settlement is given where it comes first, with the message still asked.
+	export function awaitClient(mutates self, consumes asked Promise with jsonrpc.ClientRead) returns Awaited
+		while engine.isMoving() and not asked.isComplete() 'advancing'
+			match consumes self.advance(motionSliceMs) 'progress'
+				settled(reply) then return Awaited.settled([reply], asked: asked)
+				running then continue 'advancing'
+			end 'progress'
+		end 'advancing'
+		return Awaited.message(await asked)
+	end 'awaitClient'
+
 	// moved answers a command that moves the stopped program on. Neither a fault, which ends the program when it goes on, nor a
 	// pause that stopped no thread in the program's code can be moved from.
-	function moved(mutates self, command DebugCommand) returns DebugReply
+	function moved(mutates self, command DebugCommand) returns Option with DebugReply
 		let name = command.name()
-		if selected.isSome() then return DebugReply.failed("'{spelling(name)}' is refused while green thread {idText(selected)} is selected: `{spelling(CommandName.greenSelect)}` with no id clears the selection")
-		if engine.stoppedFor(StopReason.fault) then return DebugReply.failed("'{spelling(name)}' is refused: {faultIsTerminalReason}")
-		if engine.stopReport().outsideProgram then return DebugReply.failed("'{spelling(name)}' is refused: {pausedOutsideProgramReason}")
+		if selected.isSome() then return Option.some(DebugReply.failed("'{spelling(name)}' is refused while green thread {idText(selected)} is selected: `{spelling(CommandName.greenSelect)}` with no id clears the selection"))
+		if engine.stoppedFor(StopReason.fault) then return Option.some(DebugReply.failed("'{spelling(name)}' is refused: {faultIsTerminalReason}"))
+		if engine.stopReport().outsideProgram then return Option.some(DebugReply.failed("'{spelling(name)}' is refused: {pausedOutsideProgramReason}"))
 		return match command 'which'
 			stepInto gives engine.walk(WalkMode.into)
 			stepOver gives engine.walk(WalkMode.over)
@@ -529,12 +568,12 @@ export type DebugSession uses H where H implements DebugHost
 	end 'moved'
 
 	// runUntil runs the stopped program on to a later line of its frame, or to where a target names, maxon's until.
-	function runUntil(mutates self, target String) returns DebugReply
+	function runUntil(mutates self, target String) returns Option with DebugReply
 		if target == "" then return engine.walk(WalkMode.pastThisLine)
 		let resolved = self.resolvedTarget(target)
 		if resolved.action == "" then return engine.runUntil(resolved.offsets)
 		let why = resolved.reason if resolved.action == refusedAction else resolved.action
-		return DebugReply.failed("'{spelling(CommandName.runUntil)}' cannot run to '{target}': {why}")
+		return Option.some(DebugReply.failed("'{spelling(CommandName.runUntil)}' cannot run to '{target}': {why}"))
 	end 'runUntil'
 
 	// traced answers `trace`: the latest lines of the debug stream of a session started with --trace.
@@ -574,18 +613,7 @@ export type DebugSession uses H where H implements DebugHost
 		end 'rendered'
 	end 'printPath'
 
-	// resumed, paused and detached run, pause and detach the program, each ending the selection: the selected green thread may
-	// run, or be gone, by the next stop.
-	function resumed(mutates self) returns DebugReply
-		selected = Option.none
-		return engine.resume()
-	end 'resumed'
-
-	function paused(mutates self) returns DebugReply
-		selected = Option.none
-		return engine.pause()
-	end 'paused'
-
+	// detached lets the program go, ending the selection, as the program's green threads are no longer the session's.
 	function detached(mutates self) returns DebugReply
 		selected = Option.none
 		return engine.detach()
@@ -651,25 +679,19 @@ export type DebugSession uses H where H implements DebugHost
 		var rounds = 0 as Count
 		while engine.state != ProgramState.ended and rounds < finishRounds 'untilItEnds'
 			rounds = rounds + 1
-			let reply = engine.resume()
-			let timedOut = match reply 'which'
-				timedOut gives true
-				breakpoint or
-				stopped or
-				walked or
-				locals or
-				value or
-				exited or
-				crashed or
-				failed or
-				help or
-				detached or
-				traced or
-				threads or
-				greenThread gives false
-			end 'which'
-			replies.push(reply)
-			if timedOut then break 'untilItEnds'
+			if not engine.isMoving() 'halted'
+				let refused = engine.resume()
+				if refused.isSome() then panic("debugger: a run to the program's end was refused")
+			end 'halted'
+			var late = false
+			match consumes self.advance(engine.budgetMs) 'progress'
+				settled(reply) then replies.push(reply)
+				running then late = true
+			end 'progress'
+			if late 'late'
+				replies.push(DebugReply.timedOut(engine.waitingFor()))
+				break 'untilItEnds'
+			end 'late'
 		end 'untilItEnds'
 		return replies
 	end 'letItFinish'
@@ -772,6 +794,13 @@ export type DebugSession uses H where H implements DebugHost
 		end 'arming'
 	end 'conditionArmedAt'
 end 'DebugSession'
+
+// Awaited is what a front end's wait for its client came to: the client's message, or the settlement of the pending motion
+// with the message still asked.
+export union Awaited
+	message(read jsonrpc.ClientRead)
+	settled(replies DebugReplies, asked Promise with jsonrpc.ClientRead)
+end 'Awaited'
 
 let starByte = 42 as Byte
 

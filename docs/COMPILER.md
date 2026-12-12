@@ -2496,24 +2496,22 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
   64 KiB, a longer one handed out in pieces) and is its one turner: it turns it between the 5 ms slices of every wait for a
   debug event, in every idle turn and in each take of the output, taking at most 64 KiB a turn so that a program that floods
   its output cannot hold the debugger out of the wait. The host prints nothing: its `OutputSink` (`host.maxon`) appends each
-  line to a queue on the host face, and `DebugSession.takeOutput` is the only way out of it. A batch takes the queue after each command and at the
+  line to a queue on the host face, and `DebugSession.takeOutput` is the only way out of it. A batch takes the queue after each slice of a command's motion, after each command and at the
   session's end and writes each line as an `output` event (`{"event":"output","text":"..."}`, a byte that starts no
   well-formed UTF-8 sequence as U+FFFD) ahead of that answer's events, so nothing is written between a `ready` and the next
   command; a conversation's queue stays empty. Windows holds every thread of a debugged program at each debug event until it
   is answered, so a session that waits for its next command from standard input reads it through `jsonrpc`'s `ClientInput`
   (`Framing.line`, asked by `askNext`: on a green thread of its own, a CR before the line feed dropped, a last line with no
-  line feed delivered, a line of nothing but blanks skipped), and while the program runs or is detached the host takes idle
-  turns (`WindowsHost.idle`, one 5 ms slice each): a turn answers the host's own bookkeeping (a thread made or ended, a
-  library loaded) and pumps the output into the queue, and holds a stop or the end unanswered, which the next command's wait
-  takes first. When the program exits (`EXIT_PROCESS`) the host ends the child's tree if the session ended it, drains the
+  line feed delivered, a line of nothing but blanks skipped), and while it waits `DebugSession.awaitClient` advances the pending motion in 5 ms slices, each answering the host's own bookkeeping (a thread made or ended, a
+  library loaded) and pumping the output into the queue, which past about 4 MiB stops turning until a front end takes it, so the program blocks on its pipe and nothing is lost (the tail drain at its exit and the wait for a detached program's end ignore that cap, each bounded in time); a stop or end it comes to is held and written at the head of the next command's answer, after the program's output and before that command's events. The engine holds the one motion that is pending (`PendingMotion`: a `RunTo` of every thread to the next stop, which `run`, `continue`, `finish` and `until` with a target begin, or a `Walk` of a line, which `step`, `next` and `until` begin), and `DebugEngine.advance` is the debugger's one wait on the program: a step of one instruction keeps the other threads held across its slices, plants its trap again only where one still stands, and is undone by `abandonStep` when a pause, a detach or the session's end cuts it off; `pause` asks the pending motion to settle at the pause, a run at the stop the break-in makes and a walk at its own thread's place. A batch or conversation command that begins a motion, or `pause`, advances it until it settles or `--stop-timeout` passes, which answers `timeout` and leaves the motion pending; another motion is refused while one is. When the program exits (`EXIT_PROCESS`) the host ends the child's tree if the session ended it, drains the
   pipe's tail (`PumpTail.begin(1000, capMs: 10000)`: until the pipe has been silent for 1 s, or 10 s have passed) and
   releases the child, so every `output` event comes before the `exit` event and the `ready` with state `ended`. A read of
   the pipe that breaks closes the pipe and is kept on the queue (`OutputSink.broken`); the session then writes `debug:
   reading the program's output failed: <reason>` to standard error, ends the program and exits 1. A read of standard input
   that fails (a line over 64 MiB) ends the session with `debug: <reason>` and exit 1. The session exits 0
-  when it completed, the program's exit code being data of its `exit` event, and 1 when it ended with the program running (a
-  `run` or `continue` that waits past `--stop-timeout`, 10 seconds by default, leaves it running, and a later stop, a `pause`'s
-  among them, clears that), timed out in a step, saw a crash, failed to detach, outlived a detached program's bound, or could
+  when it completed, the program's exit code being data of its `exit` event, and 1 when it ended with a motion pending (a
+  motion that waits past `--stop-timeout`, 10 seconds by default, leaves it pending, and its settlement, a `pause`'s among
+  them, clears that), saw a crash, failed to detach, outlived a detached program's bound, or could
   not start: its own steps, the program's creation and its loader's breakpoint at the launch and its exit at the end, wait up to 10 seconds whatever the stop timeout. A session runs on the hosts `debugger.hostChoice` serves, and it refuses every session on a compiler that
   does not run on x64 Windows (`debug: a debug session runs on x64-windows only, and this compiler runs on <host target>`,
   exit 1), before the sidecar is read and after the arguments are checked; a file of tests (`.maxtest`) given as the executable

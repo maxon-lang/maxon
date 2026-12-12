@@ -22,7 +22,6 @@ end 'HostLaunch'
 // no promise (the output pump's) nor meet another interface's bound (ProgramMemory's, which the values read through).
 export interface DebugHost extends ProgramMemory, Droppable
 	function wait(mutates self, budgetMs Count) returns HostEvent
-	function idle(mutates self) returns bool
 	function handOn(mutates self)
 	function writeMemory(address Count, bytes ByteArray) returns bool
 	function context(thread Count) returns Option with ByteArray
@@ -73,19 +72,29 @@ export union ProgramOutput
 	end 'standardError'
 end 'ProgramOutput'
 
-// OutputSink is the host's queue of the lines the program wrote that no front end has taken, and why a read of them failed,
-// which the session reports.
+// outputQueueCapBytes is about how much of the program's output the host queues for a front end that has not taken it: past it
+// the pump stops turning and the program blocks on its pipe until the queue is taken, so nothing it writes is lost.
+let outputQueueCapBytes = 4194304 as Count
+
+// OutputSink is the host's queue of the lines the program wrote that no front end has taken, their bytes, and why a read of
+// them failed, which the session reports.
 type OutputSink implements ChildLineSink
 	var lines as StringArray
+	var queuedBytes as Count
 	var brokenBy as Option with String
 
 	static function new() returns OutputSink
-		return OutputSink{lines: StringArray.create(0), brokenBy: Option.none}
+		return OutputSink{lines: StringArray.create(0), queuedBytes: 0, brokenBy: Option.none}
 	end 'new'
 
 	function heard(mutates self, stream StdioStream, text String)
 		lines.push(text.clone())
+		queuedBytes = plus(queuedBytes, by: text.byteLength())
 	end 'heard'
+
+	function isFull() returns bool
+		return queuedBytes >= outputQueueCapBytes
+	end 'isFull'
 
 	// A broken read drops its reader, which closes the debugger's end of the pipe, so the program's further writes fail
 	// instead of blocking.

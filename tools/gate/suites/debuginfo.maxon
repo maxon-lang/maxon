@@ -1133,8 +1133,41 @@ function outputSessions(suite Suite, root String) throws sys.Failure
 		let said = outputEventsOf(events)
 		if said.joined(separator: "\n") != expected.joined(separator: "\n") then throw Difference.make("the output events of {session}, in order", expected: shownLines(expected), actual: shownLines(said)).failure(out.standardOutput)
 	end 'sessions'
-	try quietDetachedSession(suite, root: root)
+	let detach = try debugBuilt(suite, root: root, name: "detach", source: detachProgram)
+	try quietDetachedSession(suite, root: root, exe: detach)
+	try heldSettlementSession(suite, root: root, exe: detach)
+	try floodSession(suite, root: root)
 end 'outputSessions'
+
+let floodLineCount = 40000 as Count
+
+let floodPadding = "...................................................................................................."
+
+function floodLine(i Count) returns String
+	return "flood {i} {floodPadding}"
+end 'floodLine'
+
+// floodProgram writes some 5 MiB of numbered lines in one run, past the cap of the host's queue of the program's output.
+function floodProgram() returns String
+	return "function main() returns ExitCode\n\tfor i in 0 upto {floodLineCount} 'flood'\n\t\tprint(\"flood \{i\} {floodPadding}\\n\")\n\tend 'flood'\n\treturn 0\nend 'main'\n"
+end 'floodProgram'
+
+// floodSession runs the flood program under the batch to its exit and holds each of its lines to its output event, whole and
+// in order: the batch takes the host's queue after each slice of a motion's wait, so a program that writes more than the
+// queue's cap during one motion never blocks on it.
+function floodSession(suite Suite, root String) throws sys.Failure
+	let exe = try debugBuilt(suite, root: root, name: "flood", source: floodProgram())
+	let commands = "--commands=continue"
+	let out = try batchRan(suite, session: exe, commands: commands)
+	let session = "the batch session {commands} of the flood program"
+	if not out.succeeded then throw sys.fail("debug info: {session} fails ({out.ending})")
+	let said = outputEventsOf(outputLines(out.standardOutput))
+	if said.count() != floodLineCount then throw sys.fail("debug info: {session} wrote {said.count()} output events for the program's {floodLineCount} lines")
+	for i in 0 upto floodLineCount 'lines'
+		let expected = outputEvent(floodLine(i))
+		if said.get(i) != expected then throw Difference.make("output event {i} of {session}", expected: expected, actual: said.get(i)).failure("")
+	end 'lines'
+end 'floodSession'
 
 // detachProgram writes a line from a function the session stops in, then waits for the file its first argument names, writes
 // a second line and makes the file its second argument names: so its second line is written only once the case lets it, and
@@ -1176,15 +1209,15 @@ type FedSession
 		return FedSession{said: StringArray.create(0), detachedAt: 0, errors: StringArray.create(0)}
 	end 'new'
 
-	// problem feeds the session the commands that detach the detach program at said, lets the program write its second line,
-	// then holds the session's standard output quiet while it waits for the next command, ends its input and reads it to its
-	// end; it is the first thing that went otherwise.
-	function problem(mutates self, mutates child StreamingSubprocess, mutates pump ChildPump, go String, written String) returns Option with String
-		try child.writeStdin(detachedCommands) otherwise (e) 'unwritten'
+	// problem feeds the session the feed's first commands and reads its output up to the line the feed awaits, lets the program
+	// write its second line, then holds the session's standard output quiet while it waits for the next command, feeds it the
+	// later commands, ends its input and reads it to its end; it is the first thing that went otherwise.
+	function problem(mutates self, mutates child StreamingSubprocess, mutates pump ChildPump, go String, written String, feed FeedPlan) returns Option with String
+		try child.writeStdin(feed.first) otherwise (e) 'unwritten'
 			return Option.some("its commands could not be written: {e.displayReason()}")
 		end 'unwritten'
-		let detached = self.readUntil(pump, until: Option.some(detachedReady), waitMs: detachedAnswerMs)
-		if detached != ReadEnd.reached then return Option.some("it wrote no `{detachedReady}`: its output {readEndText(detached)}")
+		let detached = self.readUntil(pump, until: Option.some(feed.awaited.clone()), waitMs: detachedAnswerMs)
+		if detached != ReadEnd.reached then return Option.some("it wrote no `{feed.awaited}`: its output {readEndText(detached)}")
 		detachedAt = said.count()
 		try sys.writeText(go, text: "") otherwise (e) 'ungone'
 			return Option.some("the case could not let the program go on: {e.text()}")
@@ -1196,8 +1229,13 @@ type FedSession
 			sleep(detachedPollMs)
 		end 'second'
 		let quiet = self.readUntil(pump, until: Option.none, waitMs: detachedQuietMs)
-		if said.count() > detachedAt then return Option.some("it wrote `{said.get(detachedAt)}` after the ready line of `detach`, while it waited for its next command")
-		if quiet != ReadEnd.timedOut then return Option.some("its output {readEndText(quiet)} while it waited for its next command after `detach`")
+		if said.count() > detachedAt then return Option.some("it wrote `{said.get(detachedAt)}` after `{feed.awaited}`, while it waited for its next command")
+		if quiet != ReadEnd.timedOut then return Option.some("its output {readEndText(quiet)} while it waited for its next command after `{feed.awaited}`")
+		if feed.later != "" 'later'
+			try child.writeStdin(feed.later) otherwise (e) 'unwritten'
+				return Option.some("its later commands could not be written: {e.displayReason()}")
+			end 'unwritten'
+		end 'later'
 		child.closeStdin()
 		let ending = self.readUntil(pump, until: Option.none, waitMs: detachedAnswerMs)
 		if ending != ReadEnd.ended then return Option.some("after the end of its input its output {readEndText(ending)}")
@@ -1248,6 +1286,12 @@ type FedSession
 		return Option.some(ReadEnd.broke)
 	end 'broken'
 
+	// requireLinesFrom fails where the lines of its standard output from an index on are not the expected ones.
+	function requireLinesFrom(from Count, expected StringArray, what String) throws sys.Failure
+		let after = (try said.slice(from, endIndex: said.count()) otherwise panic("gate: the lines of a session past their count")).toArray()
+		if after.joined(separator: "\n") != expected.joined(separator: "\n") then throw Difference.make(what, expected: shownLines(expected), actual: shownLines(after)).failure(self.shown())
+	end 'requireLinesFrom'
+
 	// shown is what the session wrote, as a failure shows it.
 	function shown() returns String
 		return "standard output:\n{said.joined(separator: "\n")}\nstandard error:\n{errors.joined(separator: "\n")}"
@@ -1266,32 +1310,68 @@ end 'readEndText'
 // quietDetachedSession runs the batch session of the detach program with its commands on standard input, written while it
 // runs: once it has answered `detach` it writes nothing while it waits for its next command, though the program writes its
 // second line and ends meanwhile, and the end of its input brings that line, then the program's exit.
-function quietDetachedSession(suite Suite, root String) throws sys.Failure
-	let exe = try debugBuilt(suite, root: root, name: "detach", source: detachProgram)
-	let go = FilePath.joinedSpelling(root, name: "detach-go.txt")
-	let written = FilePath.joinedSpelling(root, name: "detach-written.txt")
+function quietDetachedSession(suite Suite, root String, exe String) throws sys.Failure
 	let session = "the batch session of the detach program fed `break said`, `run` and `detach` on standard input"
-	var child = try sys.spawned("", env: suite.env, name: suite.compiler, args: debugArgs(["--batch", "--commands=-", exe.clone(), "--", go.clone(), written.clone()]))
-	var pump = try ChildPump.of(child) otherwise (e) 'untaken'
-		_ = child.endTree()
-		child.release()
-		throw sys.fail("debug info: the output of {session} cannot be read: {e.displayReason()}")
-	end 'untaken'
-	var fed = FedSession.new()
-	let problem = fed.problem(child, pump: pump, go: go, written: written)
-	_ = child.endTree()
-	pump.release(child)
-	if problem.isSome() then throw sys.fail("debug info: {session}: {problem.unwrap()}\n{fed.shown()}")
+	let fed = try fedSession(suite, root: root, exe: exe, flags: StringArray.create(0), feed: FeedPlan.make(detachedCommands, awaited: detachedReady, later: ""), session: session)
 	let expected = outputEvents(lines(["before", "after"]))
 	let said = outputEventsOf(fed.said)
 	if said.joined(separator: "\n") != expected.joined(separator: "\n") then throw Difference.make("the output events of {session}, in order", expected: shownLines(expected), actual: shownLines(said)).failure(fed.shown())
 	// The first line may come in the answer to `detach` or after the end of the input, as the program ran meanwhile.
 	var from = fed.detachedAt
 	if from < fed.said.count() and fed.said.get(from) == outputEvent("before") then from = from + 1
-	let after = (try fed.said.slice(from, endIndex: fed.said.count()) otherwise panic("gate: the lines of a session past their count")).toArray()
-	let ending = lines([outputEvent("after"), exitEvent])
-	if after.joined(separator: "\n") != ending.joined(separator: "\n") then throw Difference.make("the lines of {session} after the end of its input", expected: shownLines(ending), actual: shownLines(after)).failure(fed.shown())
+	try fed.requireLinesFrom(from, expected: lines([outputEvent("after"), exitEvent]), what: "the lines of {session} after the end of its input")
 end 'quietDetachedSession'
+
+// fedSession runs the batch session of the detach program with its commands on standard input as the feed plans them, and is
+// what it wrote.
+function fedSession(suite Suite, root String, exe String, flags Array with String, feed FeedPlan, session String) returns FedSession throws sys.Failure
+	let go = FilePath.joinedSpelling(root, name: "{feed.label()}-go.txt")
+	let written = FilePath.joinedSpelling(root, name: "{feed.label()}-written.txt")
+	var args = ["--batch", "--commands=-"]
+	args.append(flags.clone())
+	args.append([exe.clone(), "--", go.clone(), written.clone()])
+	var child = try sys.spawned("", env: suite.env, name: suite.compiler, args: debugArgs(args))
+	var pump = try ChildPump.of(child) otherwise (e) 'untaken'
+		_ = child.endTree()
+		child.release()
+		throw sys.fail("debug info: the output of {session} cannot be read: {e.displayReason()}")
+	end 'untaken'
+	var fed = FedSession.new()
+	let problem = fed.problem(child, pump: pump, go: go, written: written, feed: feed)
+	_ = child.endTree()
+	pump.release(child)
+	if problem.isSome() then throw sys.fail("debug info: {session}: {problem.unwrap()}\n{fed.shown()}")
+	return fed
+end 'fedSession'
+
+// heldSettlementSession runs the batch session of the detach program with `run` on standard input, under a stop timeout the
+// program outlasts while it waits: once the case lets it go on, it writes its second line and ends while the session waits for
+// its next command, and the session writes nothing until that command comes, whose answer is headed by the line and the end.
+function heldSettlementSession(suite Suite, root String, exe String) throws sys.Failure
+	let session = "the batch session of the detach program fed `run`, then `backtrace` once the program ended"
+	let fed = try fedSession(suite, root: root, exe: exe, flags: [oneSecondStops], feed: FeedPlan.make("run\n", awaited: runningReady, later: "backtrace\n"), session: session)
+	let expected = lines([outputEvent("after"), exitEvent, "\{\"event\":\"error\",\"message\":\"the program is no longer running\"\}", endedReady])
+	try fed.requireLinesFrom(fed.detachedAt, expected: expected, what: "the lines of {session} after the ready line of its timeout")
+end 'heldSettlementSession'
+
+let runningReady = "\{\"event\":\"ready\",\"state\":\"running\"\}"
+
+// FeedPlan is what a fed session is given on standard input: its first commands, the line it is read up to before the case
+// lets the program go on, and the commands after its quiet wait, before the input ends.
+type FeedPlan
+	var first as String
+	var awaited as String
+	var later as String
+
+	static function make(first String, awaited String, later String) returns FeedPlan
+		return FeedPlan{first: first.clone(), awaited: awaited.clone(), later: later.clone()}
+	end 'make'
+
+	// label tells the files of one plan's session from another's.
+	function label() returns String
+		return "held" if later != "" else "quiet"
+	end 'label'
+end 'FeedPlan'
 
 // outputEventsOf are the output events among the lines of a session's standard output, in order.
 function outputEventsOf(events StringArray) returns StringArray
@@ -1529,7 +1609,8 @@ end 'MotionRun'
 // motionSessions hold until, pause and detach on the motion program: until runs a loop out, or to a line or a function,
 // and a breakpoint it meets on the way, or where it runs to, answers it; pause stops a program that spins in its own code
 // there, and one that sleeps in no code of its own with no frame to step from, and clears the failure of the timeout before
-// it; a session that ends with the program running fails; a detached program refuses every command that inspects or moves
+// it; an `until` in a loop that never ends waits past the timeout with the step pending, refuses `continue` meanwhile, and
+// settles at `pause` at the stepping thread's place; a session that ends with a motion pending fails; a detached program refuses every command that inspects or moves
 // it, and the session's end waits for the program's own.
 function motionSessions(suite Suite, root String) throws sys.Failure
 	let exe = try debugBuilt(suite, root: root, name: "motion", source: motionProgram)
@@ -1548,23 +1629,27 @@ function motionSessions(suite Suite, root String) throws sys.Failure
 	for steps in [past, toFunction, onTarget] 'held'
 		_ = try exitedSession(suite, exe: exe, steps: steps)
 	end 'held'
-	let timedOut = wholeLine(["\{\"event\":\"timeout\",\"waitingFor\":\"a stop\"\}"])
-	var spinning = brokenAt(turn, owner: "spin", cleared: true)
-	spinning.push(SessionStep.make("continue", event: timedOut.clone()))
+	var spinning = spunBy(turn, command: "continue", waitingFor: "a stop")
 	for paused in [false, true] 'spinning'
-		if paused then spinning.push(SessionStep.make("pause", event: Expect.lineStarts(stopped("pause", owner: "spin"))))
+		if paused then spinning.push(pausedInSpin())
 		_ = try motionSession(suite, exe: exe, steps: spinning, run: MotionRun.timed(lines(["spin"]), succeeds: paused))
 	end 'spinning'
 	var sleeping = SessionSteps.create(0)
-	sleeping.push(SessionStep.make("run", event: timedOut.clone()))
+	sleeping.push(SessionStep.make("run", event: timedOutFor("a stop")))
 	sleeping.push(SessionStep.make("pause", event: Expect.lineStarts("\{\"event\":\"stop\",\"reason\":\"pause\",\"location\":\"paused-in-no-program-code\",")))
 	sleeping.push(refusedWith("next", message: "'next' is refused: paused-in-no-program-code"))
 	_ = try motionSession(suite, exe: exe, steps: sleeping, run: MotionRun.timed(lines(["sleep", "long"]), succeeds: true))
+	var overSpin = spunBy(turn, command: "until", waitingFor: "a step")
+	overSpin.push(refusedWith("continue", message: runningMessage))
+	overSpin.push(pausedInSpin())
+	_ = try motionSession(suite, exe: exe, steps: overSpin, run: MotionRun.timed(lines(["spin"]), succeeds: true))
 	try detachedSession(suite, exe: exe, steps: brokenAt(body, owner: "main", cleared: false), refused: lines(["backtrace", "pause"]))
 end 'motionSessions'
 
 // oneSecondStops is the stop budget of a session that waits for a program that does not stop.
 let oneSecondStops = "--stop-timeout=1"
+
+let runningMessage = "the program is running: it must stop first, at a stop of its own or at `pause`"
 
 let detachedMessage = "the session has detached from the program, so it runs on by itself and can no longer be inspected or controlled: only `quit` remains"
 
@@ -1605,6 +1690,22 @@ end 'pushBreak'
 function stopAt(command String, reason String, owner String, line Count, file String) returns SessionStep
 	return SessionStep.make(command, event: Expect.lineStarts("{stopped(reason, owner: owner)}\"file\":\"{file}\",\"line\":{line},"))
 end 'stopAt'
+
+// spunBy stops the motion program at the line of spin's endless loop and moves it with command, which waits past the stop
+// timeout for what it names.
+function spunBy(turn Count, command String, waitingFor String) returns SessionSteps
+	var steps = brokenAt(turn, owner: "spin", cleared: true)
+	steps.push(SessionStep.make(command, event: timedOutFor(waitingFor)))
+	return steps
+end 'spunBy'
+
+function timedOutFor(waitingFor String) returns Expect
+	return wholeLine(["\{\"event\":\"timeout\",\"waitingFor\":\"{waitingFor}\"\}"])
+end 'timedOutFor'
+
+function pausedInSpin() returns SessionStep
+	return SessionStep.make("pause", event: Expect.lineStarts(stopped("pause", owner: "spin")))
+end 'pausedInSpin'
 
 function refusedWith(command String, message String) returns SessionStep
 	return SessionStep.make(command, event: wholeLine(["\{\"event\":\"error\",\"message\":\"{message}\"\}"]))

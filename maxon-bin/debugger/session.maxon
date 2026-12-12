@@ -59,25 +59,27 @@ type CommandFeed
 		return CommandFeed{listed: listed, at: 0, fromInput: fromInput}
 	end 'make'
 
-	function next(mutates self, input jsonrpc.ClientInput.handle, mutates engine DebugEngine with H) uses H returns jsonrpc.ClientRead where H implements DebugHost
-		if fromInput then return awaitClient(input, engine: engine)
+	// next is the next command line. A settlement the pending motion came to while the line was awaited goes into held, for
+	// the head of the next answer: nothing is written between a ready line and the next command.
+	function next(mutates self, input jsonrpc.ClientInput.handle, mutates session DebugSession with H, mutates held DebugReplies) uses H returns jsonrpc.ClientRead where H implements DebugHost
+		if fromInput 'input'
+			return match consumes session.awaitClient(jsonrpc.askNext(input)) 'awaited'
+				message(read) gives read
+				settled(replies, asked) gives heldThenAwaited(replies, asked: asked, held: held)
+			end 'awaited'
+		end 'input'
 		if at >= listed.count() then return jsonrpc.ClientRead.ended
 		at = at + 1
 		return jsonrpc.ClientRead.message(listed.get(at - 1).clone())
 	end 'next'
 end 'CommandFeed'
 
-// awaitClient is the client's next line of standard input. Windows holds a debugged program at each debug event until it is
-// answered, so while the line has not come and the program runs, the host takes its idle turns, which queue its output for the
-// next answer.
-function awaitClient(input jsonrpc.ClientInput.handle, mutates engine DebugEngine with H) uses H returns jsonrpc.ClientRead where H implements DebugHost
-	let asked = jsonrpc.askNext(input)
-	var idling = engine.state == ProgramState.running or engine.state == ProgramState.detached
-	while idling and not asked.isComplete() 'idle'
-		idling = engine.host.idle()
-	end 'idle'
+// heldThenAwaited holds a settlement and awaits the line still asked: no motion is pending once one settled, so nothing is
+// left to advance while it comes.
+function heldThenAwaited(consumes replies DebugReplies, consumes asked Promise with jsonrpc.ClientRead, mutates held DebugReplies) returns jsonrpc.ClientRead
+	held.append(replies)
 	return await asked
-end 'awaitClient'
+end 'heldThenAwaited'
 
 // Rendering is how a session writes its answers: JSON events framed by ready lines, or text after a prompt.
 enum Rendering
@@ -135,6 +137,20 @@ export type FrontEnd
 			end 'which'
 		end 'replies'
 	end 'write'
+
+	// settledWithin advances the motion a command began, or the pause it asked, until it settles or the stop timeout passes,
+	// writing the program's output after each slice; a timeout leaves the motion pending.
+	function settledWithin(mutates session DebugSession with H) uses H returns DebugReplies where H implements DebugHost
+		let started = Clock.nowMs()
+		while true 'slices'
+			match consumes session.advance(motionSliceMs) 'progress'
+				settled(reply) then return [reply]
+				running then self.write(session.takeOutput(), replies: DebugReplies.create(0))
+			end 'progress'
+			if Clock.remainingMs(started, deadlineMs: session.engine.budgetMs as DurationMs) == 0 then return [DebugReply.timedOut(session.engine.waitingFor())]
+		end 'slices'
+		panic("debugger: the slices of a command's motion ended")
+	end 'settledWithin'
 end 'FrontEnd'
 
 function printLines(lines StringArray)
@@ -197,20 +213,27 @@ function drive(consumes launch HostLaunch with H, executable String, consumes re
 	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.line)
 	var unreadInput as Option with String
 	unreadInput = Option.none
+	var held = DebugReplies.create(0)
 	face.prompt(session.engine.state)
 	while true 'commands'
 		var line = ""
-		match consumes face.feed.next(input.handle, engine: session.engine) 'read'
+		match consumes face.feed.next(input.handle, session: session, held: held) 'read'
 			message(text) then line = text
 			ended then break 'commands'
 			broken(detail) then unreadInput = Option.some(detail)
 		end 'read'
 		if unreadInput.isSome() then break 'commands'
+		face.write(session.takeOutput(), replies: exchange(held, value: DebugReplies.create(0)))
 		let replies = session.run(line)
 		face.write(session.takeOutput(), replies: replies)
+		if session.motionAsked 'moving'
+			let settled = face.settledWithin(session)
+			face.write(session.takeOutput(), replies: settled)
+		end 'moving'
 		if session.over or session.outputFailure().isSome() then break 'commands'
 		face.prompt(session.engine.state)
 	end 'commands'
+	face.write(session.takeOutput(), replies: held)
 	jsonrpc.endInput(input)
 	if face.rendering == Rendering.text then print("\n")
 	if not session.outputFailure().isSome() 'ending'

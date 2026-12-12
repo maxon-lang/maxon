@@ -90,6 +90,132 @@ union Outcome
 	timedOut
 end 'Outcome'
 
+// motionSliceMs is one wait of a motion on the host: the grain at which a front end takes the program's output and looks for
+// its client's next message while the program runs.
+export let motionSliceMs = 5 as Count
+
+// ReturnPoint is the place in the program's code a frame returns to, and the stack pointer its thread has there.
+type ReturnPoint
+	var offset as Count
+	var sp as Count
+
+	static function make(offset Count, sp Count) returns ReturnPoint
+		return ReturnPoint{offset: offset, sp: sp}
+	end 'make'
+end 'ReturnPoint'
+
+// RunTo is a run of every thread to the program's next stop: maxon's run and continue with no targets and no return point,
+// finish's with the stopped frame's return point, and until's with the places it names and that return point.
+type RunTo
+	var targets as project.CountList
+	var back as Option with ReturnPoint
+
+	static function make(consumes targets project.CountList, consumes back Option with ReturnPoint) returns RunTo
+		return RunTo{targets: targets, back: back}
+	end 'make'
+
+	static function free() returns RunTo
+		return RunTo.make(project.CountList.create(0), back: Option.none)
+	end 'free'
+end 'RunTo'
+
+// StepInFlight is the one instruction a thread steps with every other thread held: where it stood, and whether a trap stood
+// there, whose byte the step put back.
+type StepInFlight
+	var thread as Count
+	var pc as Count
+	var standing as bool
+
+	static function make(thread Count, pc Count, standing bool) returns StepInFlight
+		return StepInFlight{thread: thread, pc: pc, standing: standing}
+	end 'make'
+end 'StepInFlight'
+
+// WalkPhase is what a walk waits for: the instruction its thread steps, or the return of a call it runs over.
+union WalkPhase
+	stepping
+	over(back ReturnPoint)
+end 'WalkPhase'
+
+// Walk is a walk of lines, maxon's step, next and until with no target: the line and the depth of inlining it started at, the
+// stack pointer above the frame it started in, whether it left its line, the function it steps into past its prologue, and
+// where its thread stood before the instruction it steps.
+type Walk
+	var mode as WalkMode
+	var start as Position
+	var startDepth as Count
+	var frameTop as Count
+	var left as bool
+	var entering as bool
+	var callee as Count
+	var beforeSp as Count
+	var beforePc as Count
+	var phase as WalkPhase
+
+	static function make(mode WalkMode, consumes start Position, startDepth Count, frameTop Count) returns Walk
+		return Walk{mode: mode, start: start, startDepth: startDepth, frameTop: frameTop, left: false, entering: false, callee: 0, beforeSp: 0, beforePc: 0, phase: WalkPhase.stepping}
+	end 'make'
+
+	function returnPoint() returns Option with ReturnPoint
+		return match phase 'phase'
+			stepping gives Option.none
+			over(back) gives Option.some(back.clone())
+		end 'phase'
+	end 'returnPoint'
+end 'Walk'
+
+// Motion is how the program moves from one stop to the next.
+union Motion
+	run(to RunTo)
+	walk(w Walk)
+
+	// waitingFor is what a front end that stops waiting on the motion says it waited for.
+	function waitingFor() returns String
+		return match self 'which'
+			run gives "a stop"
+			walk gives "a step"
+		end 'which'
+	end 'waitingFor'
+
+	// targets are the places the motion runs to, its own traps beside its return point.
+	function targets() returns project.CountList
+		return match self 'which'
+			run(to) gives to.targets.clone()
+			walk gives project.CountList.create(0)
+		end 'which'
+	end 'targets'
+
+	function returnPoint() returns Option with ReturnPoint
+		return match self 'which'
+			run(to) gives to.back.clone()
+			walk(w) gives w.returnPoint()
+		end 'which'
+	end 'returnPoint'
+end 'Motion'
+
+// PendingMotion is the motion the program makes from the command that began it until it settles, and whether a pause asked it
+// to settle at the pause.
+type PendingMotion
+	var motion as Motion
+	var pauseAsked as bool
+
+	static function make(consumes motion Motion, pauseAsked bool) returns PendingMotion
+		return PendingMotion{motion: motion, pauseAsked: pauseAsked}
+	end 'make'
+end 'PendingMotion'
+
+// Turn is what an outcome makes of a pending motion: the motion as it goes on, or the outcome it settles at.
+union Turn
+	goOn(motion Motion)
+	settled(motion Motion, outcome Outcome)
+end 'Turn'
+
+// Progress is what a wait on the pending motion came to: its settlement, or a motion still running when the wait's bound passed.
+export union Progress
+	settled(reply DebugReply)
+	running
+end 'Progress'
+
 export type DebugEngine uses H where H implements DebugHost
 	export var host as H
 	export var reader as mxdbg.MxdbgReader
@@ -102,12 +228,14 @@ export type DebugEngine uses H where H implements DebugHost
 	export var faultCode as Count
 	var passFault as bool
 	export var budgetMs as Count
-	// failedSession is a failure the session's end cannot undo: a crash, a step's timeout, a failed detach or a detached program
-	// that outlived its bound. A program left running at the end fails the session too, by its state.
+	// failedSession is a failure the session's end cannot undo: a crash, a failed detach or a detached program that outlived its
+	// bound. A session that ends with a motion pending fails too, by its state.
 	export var failedSession as bool
-	// The return point of a step: its offset, and the stack pointer a thread has there when it returns from the frame.
-	var returnOffset as Count
-	var returnSp as Count
+	// pending is the motion the program makes, from the command that began it until it settles: the program runs while one is
+	// pending, and only then.
+	var pending as Option with PendingMotion
+	// inFlight is the one instruction a thread steps with every other thread held, which the motion's waits carry across slices.
+	var inFlight as Option with StepInFlight
 	// breakInThreads are the program's threads when a pause broke in, until the trap of the thread it broke in with arrives.
 	var breakInThreads as Option with project.CountList
 	// lifted are the offsets of traps written back since the program started: a thread may have taken one before its byte was
@@ -120,7 +248,7 @@ export type DebugEngine uses H where H implements DebugHost
 
 	export static function make(consumes host H, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count) returns Self
 		let base = plus(host.imageBase(), by: textRva)
-		return Self{host: host, reader: reader, textBase: base, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: Option.none, faultCode: 0, passFault: false, budgetMs: budgetMs, failedSession: false, returnOffset: 0, returnSp: 0, breakInThreads: Option.none, lifted: project.CountList.create(0), conditionUnread: false, holdsPlaced: false}
+		return Self{host: host, reader: reader, textBase: base, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: Option.none, faultCode: 0, passFault: false, budgetMs: budgetMs, failedSession: false, pending: Option.none, inFlight: Option.none, breakInThreads: Option.none, lifted: project.CountList.create(0), conditionUnread: false, holdsPlaced: false}
 	end 'make'
 
 	// waitLoader takes the loader's breakpoint, before any of the program's code runs, where the session parks it.
@@ -199,7 +327,6 @@ export type DebugEngine uses H where H implements DebugHost
 		while traps.count() > 0 'traps'
 			self.writeBack(traps.count() - 1)
 		end 'traps'
-		returnSp = 0
 	end 'liftEveryTrap'
 
 	// liftHolds lets go every green thread a debugger holds, before the session lets the program go or ends it.
@@ -328,12 +455,11 @@ export type DebugEngine uses H where H implements DebugHost
 		end 'read'
 	end 'programCounter'
 
-	// stepInstruction runs one instruction of a thread with every other thread held, lifting a trap it stands on and
-	// planting it again after; a stop of another thread at a trap meanwhile is put back on its trap for later.
-	function stepInstruction(mutates self, t Count) returns Outcome
+	// beginStep starts one instruction of a thread with every other thread held, the byte of a trap it stands on put back for
+	// the instruction; a stop of another thread at a trap meanwhile is put back on its trap for later.
+	function beginStep(mutates self, t Count)
 		let pc = self.programCounter(t)
-		let offset = minus(pc, by: textBase)
-		let held = self.trapAt(offset)
+		let held = self.trapAt(minus(pc, by: textBase))
 		let standing = held.isSome()
 		if standing 'lift'
 			var original = ByteArray.create(0)
@@ -342,18 +468,35 @@ export type DebugEngine uses H where H implements DebugHost
 		end 'lift'
 		host.holdThreads(Option.some(t))
 		_ = host.setTrapFlag(t, armed: true)
-		self.releaseFault()
-		var outcome = Outcome.timedOut
-		var waiting = true
-		while waiting 'events'
-			let event = host.wait(budgetMs)
-			outcome = self.classify(event)
-			waiting = self.isHeldBack(outcome, stepping: t)
-		end 'events'
-		if standing and not host.ended() then _ = host.writeMemory(pc, bytes: trapBytes())
+		inFlight = Option.some(StepInFlight.make(t, pc: pc, standing: standing))
+	end 'beginStep'
+
+	// stepOffFrom begins the step that takes a thread off a trap it stands on, before the program runs on.
+	function stepOffFrom(mutates self, t Count)
+		if self.trapAt(minus(self.programCounter(t), by: textBase)).isSome() then self.beginStep(t)
+	end 'stepOffFrom'
+
+	function stepInFlight() returns StepInFlight
+		if not inFlight.isSome() then panic("debugger: no step is in flight")
+		return inFlight.clone().unwrap()
+	end 'stepInFlight'
+
+	// landStep ends the step in flight and lets the held threads go. Its trap is planted again only where one still stands: a
+	// clear while the step was in flight lifted it, and the byte there is the program's again.
+	function landStep(mutates self)
+		let step = self.stepInFlight()
+		if step.standing and not host.ended() and self.trapAt(minus(step.pc, by: textBase)).isSome() then _ = host.writeMemory(step.pc, bytes: trapBytes())
+		inFlight = Option.none
 		host.letHeldGo()
-		return outcome
-	end 'stepInstruction'
+	end 'landStep'
+
+	// abandonStep undoes a step that a pause, a detach or the session's end cut off before it landed: its thread's trap flag is
+	// cleared, and it lands where it stands.
+	function abandonStep(mutates self)
+		if not inFlight.isSome() then return
+		_ = host.setTrapFlag(self.stepInFlight().thread, armed: false)
+		self.landStep()
+	end 'abandonStep'
 
 	// isHeldBack is whether a stop that comes while one thread steps is left for later, so the step's wait goes on: another
 	// thread's stop at a trap, put back on it, and the stops a run passes.
@@ -423,62 +566,158 @@ export type DebugEngine uses H where H implements DebugHost
 		end 'pending'
 	end 'isBreakIn'
 
-	// runFree lets the program run, every thread, from where it stands until a stop, the return point, its end or the
-	// budget, stepping over a trap the stopped thread stands on first, and passing the stops isPassed names.
-	function runFree(mutates self, pausing bool) returns Outcome
-		var standing = Option.none as Option with Count
-		if state != ProgramState.running then standing = Option.some(thread)
-		while true 'run'
-			if standing.isSome() 'standing'
-				let first = self.stepOffTrap(standing.unwrap())
-				if first.isSome() then return first.unwrap()
-			end 'standing'
+	// isMoving is whether a motion is pending.
+	export function isMoving() returns bool
+		return pending.isSome()
+	end 'isMoving'
+
+	// waitingFor is what a front end that stops waiting on the pending motion says it waited for.
+	export function waitingFor() returns String
+		return match pending 'pending'
+			some(p) gives p.motion.waitingFor()
+			none gives panic("debugger: no motion is pending")
+		end 'pending'
+	end 'waitingFor'
+
+	// advance is the debugger's one wait on the program: the pending motion's, for at most boundMs in slices of the host's
+	// wait. It gives the motion's settlement, or running where the bound passed first, which leaves the motion pending and
+	// fails nothing.
+	export function advance(mutates self, boundMs Count) returns Progress
+		if not pending.isSome() then panic("debugger: an advance with no motion pending")
+		let started = Clock.nowMs()
+		while true 'slices'
 			self.releaseFault()
-			let event = host.wait(budgetMs)
+			let event = host.wait(motionSliceMs)
 			let outcome = self.classify(event)
-			if not self.isPassed(outcome, pausing: pausing) then return self.arrivalOf(outcome)
-			standing = Option.some(outcomeThread(outcome))
-		end 'run'
-		return Outcome.timedOut
-	end 'runFree'
+			let settled = self.heard(outcome)
+			if settled.isSome() then return Progress.settled(settled.unwrap())
+			if Clock.remainingMs(started, deadlineMs: boundMs as DurationMs) == 0 then return Progress.running
+		end 'slices'
+		panic("debugger: the slices of a motion ended")
+	end 'advance'
+
+	// heard is what an outcome makes of the pending motion: its settlement, or none where it goes on.
+	function heard(mutates self, outcome Outcome) returns Option with DebugReply
+		if kindOf(outcome) == OutcomeKind.timedOut then return Option.none
+		var p = self.takePending()
+		let pausing = p.pauseAsked
+		let motion = exchange(p.motion, value: Motion.run(RunTo.free()))
+		match consumes self.turned(motion, pausing: pausing, outcome: outcome) 'turn'
+			goOn(next) then pending = Option.some(PendingMotion.make(next, pauseAsked: pausing))
+			settled(last, final) then return Option.some(self.settledBy(last, outcome: final))
+		end 'turn'
+		return Option.none
+	end 'heard'
+
+	function takePending(mutates self) returns PendingMotion
+		return match consumes exchange(self.pending, value: Option.none as Option with PendingMotion) 'pending'
+			some(p) gives p
+			none gives panic("debugger: no motion is pending")
+		end 'pending'
+	end 'takePending'
+
+	// turned is a motion after an outcome. A step in flight waits on past the stops it holds back, and a pause's break-in cuts
+	// it off; the stop of a run settles a pause where the program stands, and a walk's at its own thread's place.
+	function turned(mutates self, consumes motion Motion, pausing bool, outcome Outcome) returns Turn
+		var m = motion
+		if inFlight.isSome() 'step'
+			if pausing and kindOf(outcome) == OutcomeKind.brokeIn 'paused'
+				self.abandonStep()
+				let paused = match m 'motion'
+					run gives outcome.clone()
+					walk gives self.walkPause()
+				end 'motion'
+				return Turn.settled(m, outcome: paused)
+			end 'paused'
+			if self.isHeldBack(outcome, stepping: self.stepInFlight().thread) then return Turn.goOn(m)
+			self.landStep()
+			return match consumes m 'motion'
+				run(to) gives self.runStepped(to, pausing: pausing, outcome: outcome)
+				walk(w) gives self.walkStepped(w, pausing: pausing, outcome: outcome)
+			end 'motion'
+		end 'step'
+		return match consumes m 'motion'
+			run(to) gives self.runOn(to, pausing: pausing, outcome: outcome)
+			walk(w) gives self.walkOver(w, pausing: pausing, outcome: outcome)
+		end 'motion'
+	end 'turned'
+
+	// runStepped is a run after its step off a trap: on, or what that step met instead.
+	function runStepped(mutates self, consumes to RunTo, pausing bool, outcome Outcome) returns Turn
+		if outcomeStoppedFor(outcome, why: StopReason.step) then return Turn.goOn(Motion.run(to))
+		return self.runOn(to, pausing: pausing, outcome: outcome)
+	end 'runStepped'
+
+	// runOn is a run after a stop: on from a stop it passes, stepping the thread off the trap it stands on, and else settled
+	// there.
+	function runOn(mutates self, consumes to RunTo, pausing bool, outcome Outcome) returns Turn
+		let back = to.back.clone()
+		if self.isPassed(outcome, pausing: pausing, back: back) 'passed'
+			self.stepOffFrom(outcomeThread(outcome))
+			return Turn.goOn(Motion.run(to))
+		end 'passed'
+		return Turn.settled(Motion.run(to), outcome: self.arrivalOf(outcome, back: back))
+	end 'runOn'
+
+	// settledBy ends a motion at an outcome: its own traps are lifted, and the outcome is where the program now stands.
+	function settledBy(mutates self, consumes motion Motion, outcome Outcome) returns DebugReply
+		self.liftTrapsOf(motion)
+		return self.settle(outcome)
+	end 'settledBy'
+
+	function liftTrapsOf(mutates self, motion Motion)
+		self.liftRunTargets(motion.targets())
+		let back = motion.returnPoint()
+		if back.isSome() then _ = self.lift(back.unwrap().offset, purpose: TrapPurpose.returnPoint)
+	end 'liftTrapsOf'
+
+	// abandonMotion ends a motion that will not settle, at a detach or the session's end: a step in flight is undone and the
+	// motion's traps are lifted.
+	function abandonMotion(mutates self)
+		self.abandonStep()
+		match consumes exchange(self.pending, value: Option.none as Option with PendingMotion) 'pending'
+			some(p) then self.liftTrapsOf(p.motion)
+			none then return
+		end 'pending'
+	end 'abandonMotion'
 
 	// isPassed is whether a run goes on from a stop: a trap none of whose purposes stops there, a lifted trap, and the trap of
-	// a pause's break-in that a stop beat to the pause, unless this run answers a pause.
-	function isPassed(outcome Outcome, pausing bool) returns bool
+	// a pause's break-in that a stop beat to the pause, unless a pause is asked.
+	function isPassed(outcome Outcome, pausing bool, back Option with ReturnPoint) returns bool
 		return match outcome 'which'
 			passed gives true
 			brokeIn gives not pausing
-			stopped gives self.isPassedTrap(outcome)
+			stopped gives self.isPassedTrap(outcome, back: back)
 			arrived or
 			exited or
 			timedOut gives false
 		end 'which'
 	end 'isPassed'
 
-	// stepOffTrap steps a thread off a trap it stands on, and gives the outcome when that step was itself a stop.
-	function stepOffTrap(mutates self, t Count) returns Option with Outcome
-		if not self.trapAt(minus(self.programCounter(t), by: textBase)).isSome() then return Option.none
-		let outcome = self.stepInstruction(t)
-		if outcomeStoppedFor(outcome, why: StopReason.step) then return Option.none
-		return Option.some(outcome)
-	end 'stepOffTrap'
-
-	// arrivalOf is a stop at the return point by the frame the step returns from, or at a place `until` runs to where no
+	// arrivalOf is a stop at the return point by the frame that returns there, or at a place `until` runs to where no
 	// breakpoint stands, which is an arrival.
-	function arrivalOf(outcome Outcome) returns Outcome
+	function arrivalOf(outcome Outcome, back Option with ReturnPoint) returns Outcome
 		let st = outcomeThread(outcome)
-		if self.isAtReturnPoint(outcome) and self.stackPointerOf(st) == returnSp then return Outcome.arrived(st)
-		if self.isAtRunTarget(outcome) then return Outcome.arrived(st)
+		if self.isReturnOf(outcome, back: back) or self.isAtRunTarget(outcome) then return Outcome.arrived(st)
 		return outcome.clone()
 	end 'arrivalOf'
 
 	// isPassedTrap is whether a stop is at a trap none of whose purposes stops there: a breakpoint whose condition fails, or
-	// the return point reached by another frame than the step's, where `until` runs to no place.
-	function isPassedTrap(outcome Outcome) returns bool
+	// the return point reached by another frame than the one that returns there, where `until` runs to no place.
+	function isPassedTrap(outcome Outcome, back Option with ReturnPoint) returns bool
 		let held = self.trapOf(outcome)
 		if not held.isSome() or self.trapHolds(held.unwrap(), purpose: TrapPurpose.runTarget) or self.breakpointStops(outcome) then return false
-		return not (self.isAtReturnPoint(outcome) and self.stackPointerOf(outcomeThread(outcome)) == returnSp)
+		return not self.isReturnOf(outcome, back: back)
 	end 'isPassedTrap'
+
+	// isReturnOf is whether an outcome is the return a return point waits for: a stop at its trap by a thread with its stack
+	// pointer.
+	function isReturnOf(outcome Outcome, back Option with ReturnPoint) returns bool
+		return match back 'back'
+			some(r) gives outcomeStoppedFor(outcome, why: StopReason.breakpoint) and minus(outcomeAddress(outcome), by: textBase) == r.offset and self.stackPointerOf(outcomeThread(outcome)) == r.sp
+			none gives false
+		end 'back'
+	end 'isReturnOf'
 
 	// isAtRunTarget is whether an outcome is a stop at a trap that a place `until` runs to holds and no breakpoint stops at.
 	function isAtRunTarget(outcome Outcome) returns bool
@@ -496,11 +735,6 @@ export type DebugEngine uses H where H implements DebugHost
 		return (try traps.get(i) otherwise panic("traps: index out of range")).holds(purpose)
 	end 'trapHolds'
 
-	// isAtReturnPoint is whether an outcome is a stop at the trap of the return point a step runs to, by whatever frame.
-	function isAtReturnPoint(outcome Outcome) returns bool
-		return returnSp != 0 and outcomeStoppedFor(outcome, why: StopReason.breakpoint) and minus(outcomeAddress(outcome), by: textBase) == returnOffset
-	end 'isAtReturnPoint'
-
 	function stackPointerOf(t Count) returns Count
 		return match consumes host.context(t) 'read'
 			some(c) gives contextRegister(c, number: stackPointerNumber)
@@ -508,7 +742,7 @@ export type DebugEngine uses H where H implements DebugHost
 		end 'read'
 	end 'stackPointerOf'
 
-	// settle records how an outcome left the program: stopped at a thread, ended, or still running past the budget.
+	// settle records how an outcome left the program: stopped at a thread, or ended.
 	function settle(mutates self, outcome Outcome) returns DebugReply
 		return match outcome 'which'
 			stopped(st, why, fault, address) gives self.stopAt(st, why: why, fault: fault)
@@ -516,7 +750,7 @@ export type DebugEngine uses H where H implements DebugHost
 			brokeIn(st) gives self.pausedStop(st)
 			passed(st) gives panic("debugger: a run settled on a stop it passes")
 			exited(code) gives self.ended(code)
-			timedOut gives self.timedOut()
+			timedOut gives panic("debugger: a motion settled on its wait's slice")
 		end 'which'
 	end 'settle'
 
@@ -567,25 +801,48 @@ export type DebugEngine uses H where H implements DebugHost
 		return DebugReply.exited(code)
 	end 'ended'
 
-	function timedOut(mutates self) returns DebugReply
+	// began makes a motion the pending one, which the program runs under until it settles; a command that begins a motion
+	// gives no answer of its own.
+	function began(mutates self, consumes motion Motion) returns Option with DebugReply
 		state = ProgramState.running
-		return DebugReply.timedOut("a stop")
-	end 'timedOut'
+		pending = Option.some(PendingMotion.make(motion, pauseAsked: false))
+		return Option.none
+	end 'began'
 
-	// resume runs the program to its next stop, maxon's run and continue.
-	export function resume(mutates self) returns DebugReply
-		self.clearReturnPoint()
-		let outcome = self.runFree(false)
-		return self.settle(outcome)
+	// resume begins the run to the program's next stop, maxon's run and continue.
+	export function resume(mutates self) returns Option with DebugReply
+		return self.runTo(RunTo.free())
 	end 'resume'
 
-	// pause breaks into the running program, maxon's pause. The first stop answers it: the break-in's, or another that beat
-	// it, after which the break-in's trap is passed by the run it comes in.
-	export function pause(mutates self) returns DebugReply
-		if not host.breakIn() then return DebugReply.failed("the program cannot be interrupted: the system refused to break into it")
+	// runTo begins a run whose targets are planted, planting its return point, from where the stopped thread stands.
+	function runTo(mutates self, consumes to RunTo) returns Option with DebugReply
+		let back = to.back.clone()
+		if back.isSome() 'back'
+			let at = back.unwrap().offset
+			if not self.plant(at, purpose: TrapPurpose.returnPoint) 'unwritable'
+				self.liftRunTargets(to.targets)
+				return Option.some(DebugReply.failed("the code at {hexWord(at)} cannot be written, so the stopped frame's return cannot be run to"))
+			end 'unwritable'
+		end 'back'
+		self.stepOffFrom(thread)
+		return self.began(Motion.run(to))
+	end 'runTo'
+
+	// pause breaks into the running program, maxon's pause, and asks the pending motion to settle at the pause. A run's first
+	// stop answers it: the break-in's, or another that beat it, after which the break-in's trap is passed by the run it comes in.
+	export function pause(mutates self) returns Option with DebugReply
+		if not host.breakIn() then return Option.some(DebugReply.failed("the program cannot be interrupted: the system refused to break into it"))
 		breakInThreads = Option.some(host.threadList())
-		return self.settle(self.runFree(true))
+		var p = self.takePending()
+		p.pauseAsked = true
+		pending = Option.some(p)
+		return Option.none
 	end 'pause'
+
+	// walkPause is the stop a pause makes of a walk: at its own thread's place.
+	function walkPause() returns Outcome
+		return Outcome.stopped(thread, reason: StopReason.pause, fault: 0, address: 0)
+	end 'walkPause'
 
 	// detach lets the program go, maxon's detach: every trap is lifted and every event the system has for the session is
 	// answered before it stops reporting the program's events, since the system hands an event it drops to the program as an
@@ -594,6 +851,7 @@ export type DebugEngine uses H where H implements DebugHost
 	// program go, so that it runs on from where it stood and not from wherever the drain let it reach. An end that came first is
 	// reported as itself.
 	export function detach(mutates self) returns DebugReply
+		self.abandonMotion()
 		self.liftHolds()
 		self.liftEveryTrap()
 		if state == ProgramState.running and not breakInThreads.isSome() and host.breakIn() then breakInThreads = Option.some(host.threadList())
@@ -643,28 +901,6 @@ export type DebugEngine uses H where H implements DebugHost
 		return DebugReply.timedOut("the detached program's end")
 	end 'awaitDetachedEnd'
 
-	function clearReturnPoint(mutates self)
-		if returnSp != 0 'set'
-			let at = returnOffset
-			_ = self.lift(at, purpose: TrapPurpose.returnPoint)
-			returnSp = 0
-		end 'set'
-	end 'clearReturnPoint'
-
-	// runToReturn runs the program until the frame whose return lands at an address with a stack pointer returns there.
-	function runToReturn(mutates self, address Count, sp Count) returns Outcome
-		let at = minus(address, by: textBase)
-		returnOffset = at
-		returnSp = sp
-		if not self.plant(at, purpose: TrapPurpose.returnPoint) 'unwritable'
-			returnSp = 0
-			return Outcome.stopped(thread, reason: StopReason.trap, fault: 0, address: address)
-		end 'unwritable'
-		let outcome = self.runFree(false)
-		self.clearReturnPoint()
-		return outcome
-	end 'runToReturn'
-
 	// stoppedFrames are the frames of the stopped thread, none where its registers cannot be read.
 	function stoppedFrames() returns PhysicalFrames
 		return threadFrames(self, thread: thread)
@@ -682,32 +918,34 @@ export type DebugEngine uses H where H implements DebugHost
 		return returnOf(self, frame: try frames.get(0) otherwise panic("debugger: a frame with a caller is no frame"))
 	end 'callerReturn'
 
-	// finish runs the stopped frame to its return, maxon's finish.
-	export function finish(mutates self) returns DebugReply
+	// returnPointOf is a frame's return as the return point a run waits for.
+	function returnPointOf(r Return) returns ReturnPoint
+		return ReturnPoint.make(minus(r.address, by: textBase), sp: r.sp)
+	end 'returnPointOf'
+
+	// finish begins the run of the stopped frame to its return, maxon's finish.
+	export function finish(mutates self) returns Option with DebugReply
 		let frames = self.stoppedFrames()
-		if not self.hasProgramCaller(frames) then return DebugReply.failed("'finish' needs a caller frame, and the stop is in the outermost frame")
+		if not self.hasProgramCaller(frames) then return Option.some(DebugReply.failed("'finish' needs a caller frame, and the stop is in the outermost frame"))
 		let back = self.callerReturn(frames)
-		if not back.isSome() then return DebugReply.failed("the stopped frame's return cannot be found")
-		let r = back.unwrap()
-		let outcome = self.runToReturn(r.address, sp: r.sp)
-		return self.settle(outcome)
+		if not back.isSome() then return Option.some(DebugReply.failed("the stopped frame's return cannot be found"))
+		return self.runTo(RunTo.make(project.CountList.create(0), back: Option.some(self.returnPointOf(back.unwrap()))))
 	end 'finish'
 
-	// runUntil runs the program until a thread reaches one of the offsets, or the stopped frame returns to the program's code,
-	// maxon's until with a target (gdb's advance); the places it ran to are lifted however the run ends.
-	export function runUntil(mutates self, offsets project.CountList) returns DebugReply
+	// runUntil begins the run of the program until a thread reaches one of the offsets, or the stopped frame returns to the
+	// program's code, maxon's until with a target (gdb's advance); the places it runs to are lifted however the run ends.
+	export function runUntil(mutates self, offsets project.CountList) returns Option with DebugReply
 		for i in 0 upto offsets.count() 'plant'
 			if not self.plant(offsets.get(i), purpose: TrapPurpose.runTarget) 'unwritable'
 				self.liftRunTargets(offsets)
-				return DebugReply.failed("the code at {hexWord(offsets.get(i))} cannot be written, so 'until' cannot run to it")
+				return Option.some(DebugReply.failed("the code at {hexWord(offsets.get(i))} cannot be written, so 'until' cannot run to it"))
 			end 'unwritable'
 		end 'plant'
-		let outcome = match consumes self.callerReturn(self.stoppedFrames()) 'back'
-			some(r) gives self.runToReturn(r.address, sp: r.sp)
-			none gives self.runFree(false)
+		let back = match consumes self.callerReturn(self.stoppedFrames()) 'back'
+			some(r) gives Option.some(self.returnPointOf(r))
+			none gives Option.none as Option with ReturnPoint
 		end 'back'
-		self.liftRunTargets(offsets)
-		return self.settle(outcome)
+		return self.runTo(RunTo.make(offsets.clone(), back: back))
 	end 'runUntil'
 
 	function liftRunTargets(mutates self, offsets project.CountList)
@@ -723,74 +961,120 @@ export type DebugEngine uses H where H implements DebugHost
 		end 'f'
 	end 'functionOf'
 
-	// walk steps a line, maxon's step (into calls of the program's own functions), next (over every call) and until with no
-	// target (over every call, to a later line): one instruction at a time, a call that is run over run to its return at full
-	// speed, until control enters a line of the frame it started in that ends the walk (walkEnds), enters a function it steps
-	// into past its prologue, or returns from that frame.
-	export function walk(mutates self, mode WalkMode) returns DebugReply
+	// walk begins the walk of a line, maxon's step (into calls of the program's own functions), next (over every call) and until
+	// with no target (over every call, to a later line): one instruction at a time, a call that is run over run to its return at
+	// full speed, until control enters a line of the frame it started in that ends the walk (walkEnds), enters a function it
+	// steps into past its prologue, or returns from that frame.
+	export function walk(mutates self, mode WalkMode) returns Option with DebugReply
 		let startContext = match consumes self.context() 'read'
 			some(c) gives c
 			none gives ByteArray.create(0)
 		end 'read'
-		if startContext.count() == 0 then return DebugReply.failed("the stopped thread's registers cannot be read")
+		if startContext.count() == 0 then return Option.some(DebugReply.failed("the stopped thread's registers cannot be read"))
 		let startOffset = minus(contextProgramCounter(startContext), by: textBase)
-		let start = positionOf(reader, offset: startOffset)
-		let startDepth = siteDepth(reader, offset: startOffset)
 		let frames = physicalFrames(self, seed: contextSeed(startContext))
 		var frameTop = 0 as Count
 		if frames.count() > 0 'framed'
 			let back = returnOf(self, frame: frames.get(0))
 			if back.isSome() then frameTop = back.unwrap().sp
 		end 'framed'
-		let deadline = plus(Clock.nowNanos() as Count, by: try budgetMs * nanosPerMilli otherwise budgetMs)
-		var left = false
-		var entering = false
-		var callee = 0 as Count
-		while (Clock.nowNanos() as Count) < deadline 'instructions'
-			let beforeSp = self.stackPointerOf(thread)
-			let beforePc = self.programCounter(thread)
-			let t = thread
-			let outcome = self.stepInstruction(t)
-			if not outcomeStoppedFor(outcome, why: StopReason.step) or outcomeThread(outcome) != t then return self.settle(outcome)
-			var sp = self.stackPointerOf(thread)
-			var offset = minus(self.programCounter(thread), by: textBase)
-			if sp == minus(beforeSp, by: wordBytes) and self.calledFrom(beforePc, sp: sp) 'called'
-				let found = reader.functionAt(offset)
-				let known = found.isSome()
-				let f = found.unwrap() if known else 0
-				if mode == WalkMode.into and known and isAuthored(reader, f: f) 'stepIn'
-					entering = true
-					callee = f
-				end 'stepIn' else 'runOver'
-					let ret = host.readWord(sp)
-					let arrival = self.runToReturn(ret.unwrap(), sp: plus(sp, by: wordBytes))
-					if not isArrival(arrival) then return self.settle(arrival)
-					thread = outcomeThread(arrival)
-					// The return point may be a line's first instruction, which the walk must stop at before it steps on.
-					sp = self.stackPointerOf(thread)
-					offset = minus(self.programCounter(thread), by: textBase)
-				end 'runOver'
-			end 'called'
-			if entering 'entering'
-				if offset >= bodyStart(reader, f: callee) and offset < reader.word(reader.funcs, i: callee, field: mxdbg.MxdbgFuncCodeEnd) as Count 'inBody'
-					return self.settle(Outcome.arrived(thread))
-				end 'inBody'
-				continue 'instructions'
-			end 'entering'
-			if frameTop != 0 and sp >= frameTop 'returned'
-				let landing = reader.functionAt(offset)
-				if landing.isSome() and isAuthored(reader, f: landing.unwrap()) 'program'
-					return self.settle(Outcome.arrived(thread))
-				end 'program'
-				return self.resume()
-			end 'returned'
-			let here = positionOf(reader, offset: offset)
-			if here.line != start.line or here.file != start.file then left = true
-			if isLineEntry(reader, offset: offset) and walkEnds(mode, here: here, start: start, left: left, depth: siteDepth(reader, offset: offset), startDepth: startDepth) then return self.settle(Outcome.arrived(thread))
-		end 'instructions'
-		failedSession = true
-		return DebugReply.timedOut("a step")
+		let w = Walk.make(mode, start: positionOf(reader, offset: startOffset), startDepth: siteDepth(reader, offset: startOffset), frameTop: frameTop)
+		return match consumes self.nextInstruction(w, sp: self.stackPointerOf(thread)) 'first'
+			goOn(motion) gives self.began(motion)
+			settled gives panic("debugger: a walk settled before its first instruction")
+		end 'first'
 	end 'walk'
+
+	// nextInstruction begins the step of the walk's next instruction.
+	function nextInstruction(mutates self, consumes walk Walk, sp Count) returns Turn
+		var w = walk
+		w.beforeSp = sp
+		w.beforePc = self.programCounter(thread)
+		self.beginStep(thread)
+		return Turn.goOn(Motion.walk(w))
+	end 'nextInstruction'
+
+	// walkStepped is a walk after its step landed. The walk's own instruction ends it where it was no step of its thread, and a
+	// pause asked meanwhile settles it there; a step off a trap while a call is run over goes on with the run.
+	function walkStepped(mutates self, consumes walk Walk, pausing bool, outcome Outcome) returns Turn
+		if walk.returnPoint().isSome() 'over'
+			if outcomeStoppedFor(outcome, why: StopReason.step) then return Turn.goOn(Motion.walk(walk))
+			return self.walkOver(walk, pausing: pausing, outcome: outcome)
+		end 'over'
+		if not outcomeStoppedFor(outcome, why: StopReason.step) or outcomeThread(outcome) != thread then return Turn.settled(Motion.walk(walk), outcome: outcome.clone())
+		if pausing then return Turn.settled(Motion.walk(walk), outcome: self.walkPause())
+		return self.stepped(walk)
+	end 'walkStepped'
+
+	// stepped is a walk after its thread stepped an instruction: a call it made is stepped into or run over at full speed, and
+	// else the walk goes on from where the thread stands.
+	function stepped(mutates self, consumes walk Walk) returns Turn
+		var w = walk
+		let sp = self.stackPointerOf(thread)
+		let offset = minus(self.programCounter(thread), by: textBase)
+		if sp == minus(w.beforeSp, by: wordBytes) and self.calledFrom(w.beforePc, sp: sp) 'called'
+			let found = reader.functionAt(offset)
+			let known = found.isSome()
+			let f = found.unwrap() if known else 0
+			if not (w.mode == WalkMode.into and known and isAuthored(reader, f: f)) then return self.runOver(w, sp: sp)
+			w.entering = true
+			w.callee = f
+		end 'called'
+		return self.walkedTo(w)
+	end 'stepped'
+
+	// runOver runs a call the walk's thread made to its return, the return point planted at the address it pushed.
+	function runOver(mutates self, consumes walk Walk, sp Count) returns Turn
+		var w = walk
+		let ret = host.readWord(sp).unwrap()
+		if not self.plant(minus(ret, by: textBase), purpose: TrapPurpose.returnPoint) then return Turn.settled(Motion.walk(w), outcome: Outcome.stopped(thread, reason: StopReason.trap, fault: 0, address: ret))
+		w.phase = WalkPhase.over(ReturnPoint.make(minus(ret, by: textBase), sp: plus(sp, by: wordBytes)))
+		self.stepOffFrom(thread)
+		return Turn.goOn(Motion.walk(w))
+	end 'runOver'
+
+	// walkOver is a walk after a stop while it runs a call over: on from a stop the run passes, settled at a stop it does not,
+	// and at the call's return the walk goes on from there, which may be a line's first instruction that ends it.
+	function walkOver(mutates self, consumes walk Walk, pausing bool, outcome Outcome) returns Turn
+		let back = walk.returnPoint()
+		if pausing and kindOf(outcome) == OutcomeKind.brokeIn then return Turn.settled(Motion.walk(walk), outcome: self.walkPause())
+		if self.isPassed(outcome, pausing: pausing, back: back) 'passed'
+			self.stepOffFrom(outcomeThread(outcome))
+			return Turn.goOn(Motion.walk(walk))
+		end 'passed'
+		let arrival = self.arrivalOf(outcome, back: back)
+		if kindOf(arrival) != OutcomeKind.arrived then return Turn.settled(Motion.walk(walk), outcome: arrival)
+		_ = self.lift(back.unwrap().offset, purpose: TrapPurpose.returnPoint)
+		var w = walk
+		w.phase = WalkPhase.stepping
+		thread = outcomeThread(arrival)
+		return self.walkedTo(w)
+	end 'walkOver'
+
+	// walkedTo is the walk where its thread now stands: ended where it entered the body of the function it steps into, returned
+	// to the program's code from the frame it started in, or reached a line that ends it; run on where that frame returned
+	// elsewhere; and else on to its next instruction.
+	function walkedTo(mutates self, consumes walk Walk) returns Turn
+		var w = walk
+		let sp = self.stackPointerOf(thread)
+		let offset = minus(self.programCounter(thread), by: textBase)
+		if w.entering 'entering'
+			let inBody = offset >= bodyStart(reader, f: w.callee) and offset < reader.word(reader.funcs, i: w.callee, field: mxdbg.MxdbgFuncCodeEnd) as Count
+			if inBody then return Turn.settled(Motion.walk(w), outcome: Outcome.arrived(thread))
+			return self.nextInstruction(w, sp: sp)
+		end 'entering'
+		if w.frameTop != 0 and sp >= w.frameTop 'returned'
+			let landing = reader.functionAt(offset)
+			if landing.isSome() and isAuthored(reader, f: landing.unwrap()) then return Turn.settled(Motion.walk(w), outcome: Outcome.arrived(thread))
+			self.stepOffFrom(thread)
+			return Turn.goOn(Motion.run(RunTo.free()))
+		end 'returned'
+		let here = positionOf(reader, offset: offset)
+		if here.line != w.start.line or here.file != w.start.file then w.left = true
+		let ends = isLineEntry(reader, offset: offset) and walkEnds(w.mode, here: here, start: w.start, left: w.left, depth: siteDepth(reader, offset: offset), startDepth: w.startDepth)
+		if ends then return Turn.settled(Motion.walk(w), outcome: Outcome.arrived(thread))
+		return self.nextInstruction(w, sp: sp)
+	end 'walkedTo'
 
 	// calledFrom is whether the word at the top of the stack is a return address just past the instruction at before: the
 	// instruction pushed it, so it was a call.
@@ -834,8 +1118,8 @@ export type DebugEngine uses H where H implements DebugHost
 			ended gives false
 		end 'state'
 		if reportsEnd 'running'
+			self.abandonMotion()
 			self.liftHolds()
-			host.letHeldGo()
 			host.terminate()
 			var waiting = true
 			while waiting 'drain'
@@ -853,8 +1137,6 @@ export type DebugEngine uses H where H implements DebugHost
 		host.abandon()
 	end 'terminate'
 end 'DebugEngine'
-
-let nanosPerMilli = 1000000 as Count
 
 // walkEnds is whether a line entry a walk reaches ends it: step's and next's once control left the line the walk started on,
 // next's only at the depth of inlining it started at or out of it, and until's only on a later line of the file it started
@@ -904,18 +1186,26 @@ function outcomeAddress(outcome Outcome) returns Count
 	end 'which'
 end 'outcomeAddress'
 
-// isArrival is whether a step's run reached its return point; the thread it arrived on may be another, the green thread
-// having moved.
-function isArrival(outcome Outcome) returns bool
+// OutcomeKind is which case of Outcome an outcome is.
+enum OutcomeKind
+	stopped
+	arrived
+	brokeIn
+	passed
+	exited
+	timedOut
+end 'OutcomeKind'
+
+function kindOf(outcome Outcome) returns OutcomeKind
 	return match outcome 'which'
-		arrived gives true
-		stopped or
-		brokeIn or
-		passed or
-		exited or
-		timedOut gives false
+		stopped gives OutcomeKind.stopped
+		arrived gives OutcomeKind.arrived
+		brokeIn gives OutcomeKind.brokeIn
+		passed gives OutcomeKind.passed
+		exited gives OutcomeKind.exited
+		timedOut gives OutcomeKind.timedOut
 	end 'which'
-end 'isArrival'
+end 'kindOf'
 
 // longestInstruction is the most bytes an x64 instruction takes.
 let longestInstruction = 15 as Count

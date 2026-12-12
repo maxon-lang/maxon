@@ -99,13 +99,9 @@ export type WindowsHost implements DebugHost
 	var pendingThread as Count
 	var pendingUnhandled as bool
 	var pending as bool
-	// held is a stop or the end that an idle turn took and left unanswered, for the next wait.
-	var held as Option with ByteArray
 	var sawLoader as bool
 	var suspended as Handles
 	var programEnded as bool
-	// detached is a program the host let go: no debug event comes from it, and its end is the child's.
-	var detached as bool
 	// The child owns the process handle, the pipe and the job; the debug port owns the stops, the end and the exit code, so
 	// nothing here waits on the child or signals it. The pump's cell is empty once the child is released.
 	var child as StreamingSubprocess
@@ -144,7 +140,7 @@ export type WindowsHost implements DebugHost
 		end 'pumped'
 		var pump = PumpCell.create("the program's output pump")
 		pump.fill(made)
-		var host = WindowsHost{processId: id as Count, process: 0, loadedAt: 0, threads: ThreadEntries.create(0), pendingProcess: 0, pendingThread: 0, pendingUnhandled: false, pending: false, held: Option.none, sawLoader: false, suspended: Handles.create(0), programEnded: false, detached: false, child: child, pump: pump, output: OutputSink.new(), endedBySession: false, trace: trace}
+		var host = WindowsHost{processId: id as Count, process: 0, loadedAt: 0, threads: ThreadEntries.create(0), pendingProcess: 0, pendingThread: 0, pendingUnhandled: false, pending: false, sawLoader: false, suspended: Handles.create(0), programEnded: false, child: child, pump: pump, output: OutputSink.new(), endedBySession: false, trace: trace}
 		while host.process == 0 'created'
 			let event = host.waitEvent(sessionEventWaitMs)
 			if event.count() == 0 'none'
@@ -195,7 +191,8 @@ export type WindowsHost implements DebugHost
 
 	// takeOutput is what the program wrote since the last take, after a turn of the pump.
 	export function takeOutput(mutates self) returns StringArray
-		self.pumpOutput()
+		self.pumpOutput(true)
+		output.queuedBytes = 0
 		return exchange(output.lines, value: StringArray.create(0))
 	end 'takeOutput'
 
@@ -246,13 +243,9 @@ export type WindowsHost implements DebugHost
 		pendingUnhandled = true
 	end 'handOn'
 
-	// wait gives the program's next stop or its end: the one an idle turn holds, else the next after the event that waits is
-	// released, answering the events that are the host's own bookkeeping.
+	// wait gives the program's next stop or its end, the next after the event that waits is released, answering the events that
+	// are the host's own bookkeeping.
 	export function wait(mutates self, budgetMs Count) returns HostEvent
-		match consumes exchange(self.held, value: Option.none as Option with ByteArray) 'held'
-			some(event) then return self.reported(event)
-			none then break
-		end 'held'
 		while true 'pump'
 			self.release()
 			let event = self.waitEvent(budgetMs)
@@ -262,28 +255,6 @@ export type WindowsHost implements DebugHost
 		end 'pump'
 		panic("debugger: the event pump ended")
 	end 'wait'
-
-	// idle is one turn of the host while a session waits for its next command with the program running. Windows holds every
-	// thread of a debugged program at each debug event until it is answered, so the turn answers the host's own bookkeeping and
-	// pumps the output, and holds a stop or the end unanswered for the next wait. It gives whether the host still takes events:
-	// false once it holds one, or while an event waits for the engine.
-	export function idle(mutates self) returns bool
-		if detached 'detached'
-			self.pumpOutput()
-			sleep(eventSliceMs as Milliseconds)
-			return true
-		end 'detached'
-		if held.isSome() or pending or programEnded then return false
-		let event = self.waitEvent(eventSliceMs)
-		if event.count() == 0 then return true
-		self.note(event)
-		if not self.bookkept(event) 'stop'
-			held = Option.some(event)
-			return false
-		end 'stop'
-		self.release()
-		return true
-	end 'idle'
 
 	// bookkept does the host's own bookkeeping of an event and gives whether it was that: the program's exceptions and its end
 	// are the engine's, and any other event is only answered.
@@ -407,7 +378,7 @@ export type WindowsHost implements DebugHost
 	// its events, and the child, its output and its tree stay the session's. The handles the program's events gave are the host's
 	// to close once the program is let go. It gives whether the system let it go.
 	export function detach(mutates self) returns bool
-		if pending or held.isSome() then panic("debugger: a detach with an event that waits")
+		if pending then panic("debugger: a detach with an event that waits")
 		let freed = Debuggee.detach(processId)
 		self.letHeldGo()
 		if not freed then return false
@@ -416,16 +387,16 @@ export type WindowsHost implements DebugHost
 		end 'threads'
 		Debuggee.closeHandle(process)
 		threads.clear()
-		detached = true
 		return true
 	end 'detach'
 
 	// awaitOwnEnd waits within the bound for a detached program to end by itself, queuing its output meanwhile, and gives its
-	// exit code; past the bound it ends the program's tree and gives none.
+	// exit code; past the bound it ends the program's tree and gives none. No front end takes the queue during this wait, so the
+	// cap does not hold it, as the bound does.
 	export function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
 		let started = Clock.nowMs()
 		while true 'waiting'
-			self.pumpOutput()
+			self.pumpOutput(false)
 			match child.pollExit() 'poll'
 				exited(code) then return Option.some(self.endedBy(code))
 				running then break
@@ -460,18 +431,19 @@ export type WindowsHost implements DebugHost
 		while true 'slices'
 			let event = Debuggee.waitEvent(eventSliceMs)
 			if event.count() > 0 then return event
-			self.pumpOutput()
+			self.pumpOutput(true)
 			if Clock.remainingMs(started, deadlineMs: budgetMs as DurationMs) == 0 then return event
 		end 'slices'
 		panic("debugger: the sliced wait ended")
 	end 'waitEvent'
 
 	// pumpOutput queues what the program has written since the last turn, at most a turn's bytes, so a program that floods its
-	// output cannot hold the debugger out of its event wait; and keeps what a traced one wrote to its debug stream: drained
-	// only at `trace`, a running program would fill the ring, and its producer drops the newest events of a full one.
-	function pumpOutput(mutates self)
+	// output cannot hold the debugger out of its event wait, and none past the queue's cap where capped; and keeps what a traced
+	// one wrote to its debug stream: drained only at `trace`, a running program would fill the ring, and its producer drops the
+	// newest events of a full one.
+	function pumpOutput(mutates self, capped bool)
 		self.drainStream()
-		if pump.isEmpty() then return
+		if pump.isEmpty() or (capped and output.isFull()) then return
 		let turning = pump.take()
 		let turned = self.turned(turning)
 		pump.fill(turned)
