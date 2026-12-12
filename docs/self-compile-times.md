@@ -840,6 +840,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-12 | 36277fef | debugger: one instruction-set table and one register file, the seam a macOS host needs | 243733 | 2159 | 2185 | 2161 | 10739244 | 1018.7 | — | joyces-macbook-pro.local arm64-macos | C2 +5.2% | 1229 |
 | 2026-12-12 | 964354ff | runtime: a macOS run's tree end waits for each process it kills outside the child's group | 243733 | 2246 | 2186 | 2159 | 10739500 | 1010.5 | — | joyces-macbook-pro.local arm64-macos |  | 1246 |
 | 2026-12-12 | ec12063d | debuggee: the Mach surface of the debugger's macOS host, and a traced child on macOS started suspended | 244055 | 2175 | 2217 | 2170 | 10750892 | 1020.3 | — | joyces-macbook-pro.local arm64-macos |  | 1249 |
+| 2026-12-12 | bc0818ed | check: range analysis and the ownership merges cost what changes, not every local | 244464 | 5646 | 5641 | 5666 | 10957052 | 971.1 | — | vm x64-linux | C2 +14.1% | 2674 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
